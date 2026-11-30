@@ -1158,3 +1158,8 @@
 @media(prefers-reduced-motion:reduce) {
     .ops-executive *,.ops-product-drawer * {scroll-behavior:auto!important;animation-duration:.01ms!important;transition-duration:.01ms!important;}
 }
+
+.ops-trend-tools{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:12px;padding-top:10px;border-top:1px solid var(--ops-line-soft);}
+.ops-trend-data{max-width:100%;min-width:0;max-height:240px;overflow:auto;margin-top:10px;border:1px solid var(--ops-line);border-radius:7px;}
+.ops-executive .ops-trend-data .ops-table{min-width:0;table-layout:auto;}
+.ops-trend-data th{white-space:nowrap;}
