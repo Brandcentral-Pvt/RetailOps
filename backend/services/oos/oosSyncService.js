@@ -195,12 +195,20 @@ async function requestResync({ runId, asin, revision, requestedBy, preStatus } =
 
 async function dispatchResync(sellerId, asinCode, channel, jobId) {
   try {
-    // Increment dispatch attempt
-    await updateJobStatus(jobId, 'RUNNING', { dispatchAttempt: 1 });
+    const job = await getResyncJob(jobId);
+    if (!job || job.SellerId !== sellerId || job.AsinCode !== asinCode || job.Channel !== channel || !job.RequestedBy) {
+      throw httpError(403, 'The original synchronization account and item scope are required.', 'seller_sync_access_changed');
+    }
+    // Preserve the original actor across retries. A manual request must never
+    // become a trusted system schedule just because it runs in the background.
+    await updateJobStatus(jobId, 'RUNNING', { dispatchAttempt: Number(job.DispatchAttempt || 0) + 1 });
 
     const result = await liveDataSyncService.syncSellerLiveData(sellerId, {
-      asinCodes: [asinCode],
+      asinCodes: [asinCode], userId: job.RequestedBy,
     });
+    if (!result?.runId || result.sellerId !== sellerId || result.status !== 'COMPLETED' || result.terminal !== true || result.success !== true) {
+      throw httpError(409, 'Live synchronization has not confirmed completion for this request.', 'LIVE_SYNC_INCOMPLETE');
+    }
 
     // Fetch the post-sync observation from Asins table using the job's channel
     const pool = await getPool();
@@ -220,7 +228,6 @@ async function dispatchResync(sellerId, asinCode, channel, jobId) {
     if (postSyncObs) {
       const retailOps = { state: classifyPostSync(postSyncObs) };
       // Use the job's persisted RequestedAt (not current time) for freshness comparison
-      const job = await getResyncJob(jobId);
       const requestedAt = job.RequestedAt ? new Date(job.RequestedAt) : new Date();
       outcome = applyResyncVerification(
         { sellerId, channel, asin: asinCode, requestedAt },
@@ -233,9 +240,9 @@ async function dispatchResync(sellerId, asinCode, channel, jobId) {
       outcome.resolved ? 'VERIFIED_RECOVERED' : 'OPEN_DISCREPANCY',
       {
         postStatus: outcome.status,
-        observationTime: new Date(),
+        observationTime: postSyncObs?.LastScrapedAt || null,
         completedAt: new Date(),
-        resultJson: { outcome },
+        resultJson: { outcome, liveSyncRunId: result.runId },
       }
     );
 
@@ -256,20 +263,21 @@ async function dispatchResync(sellerId, asinCode, channel, jobId) {
     // Increment dispatch attempt and retry if under limit
     const job = await getResyncJob(jobId);
     if (job) {
-      const nextAttempt = Number(job.DispatchAttempt || 0) + 1;
-      if (nextAttempt < MAX_DISPATCH_ATTEMPTS) {
+      const attempt = Number(job.DispatchAttempt || 0);
+      const accessStopped = ['seller_sync_access_changed', 'seller_sync_paused'].includes(err.code);
+      if (!accessStopped && attempt < MAX_DISPATCH_ATTEMPTS) {
         // Retry with backoff
         setTimeout(() => {
           dispatchResync(sellerId, asinCode, channel, jobId).catch(() => {});
-        }, 2000 * nextAttempt);
-        await updateJobStatus(jobId, 'QUEUED', { dispatchAttempt: nextAttempt });
+        }, 2000 * Math.max(1, attempt));
+        await updateJobStatus(jobId, 'QUEUED', { dispatchAttempt: attempt });
         return;
       }
       // Terminal failure after max attempts
       await updateJobStatus(jobId, 'FAILED', {
-        dispatchAttempt: nextAttempt,
+        dispatchAttempt: attempt,
         completedAt: new Date(),
-        failureCode: 'MAX_ATTEMPTS_EXCEEDED',
+        failureCode: accessStopped ? err.code : 'MAX_ATTEMPTS_EXCEEDED',
         error: err.message,
       });
     }

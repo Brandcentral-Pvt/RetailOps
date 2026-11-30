@@ -1,5 +1,5 @@
 const { sql, getPool } = require('../database/db');
-const { LiveSyncTracker, ScraperTracker, LiveSyncTrackerClass, ScraperTrackerClass } = require('../services/syncTracker');
+const { LiveSyncTrackerClass, ScraperTrackerClass } = require('../services/syncTracker');
 
 /**
  * GET /api/tracking/live-sync/runs
@@ -8,7 +8,7 @@ const { LiveSyncTracker, ScraperTracker, LiveSyncTrackerClass, ScraperTrackerCla
 async function getLiveSyncRuns(req, res) {
     try {
         const limit = parseInt(req.query.limit) || 50;
-        const runs = await LiveSyncTracker.getRecentRuns(limit);
+        const runs = await LiveSyncTrackerClass.getRecentRuns(limit);
         return res.json({ success: true, runs });
     } catch (err) {
         return res.status(500).json({ success: false, error: err.message });
@@ -53,7 +53,7 @@ async function getScraperRuns(req, res) {
     try {
         const limit = parseInt(req.query.limit) || 50;
         const marketplace = req.query.marketplace || null;
-        const runs = await ScraperTracker.getRecentRuns(limit, marketplace);
+        const runs = await ScraperTrackerClass.getRecentRuns(limit, marketplace);
         return res.json({ success: true, runs });
     } catch (err) {
         return res.status(500).json({ success: false, error: err.message });
@@ -110,7 +110,7 @@ async function getTrackingSummary(req, res) {
                 SUM(FailedAsins) as failedAsins,
                 MAX(StartTime) as lastRun
             FROM LiveSyncRuns
-            WHERE RunDate >= DATEADD(day, -30, CAST(dbo.GetEnvDate() AS DATE))
+            WHERE SellerScopeId IS NULL AND RunDate >= DATEADD(day, -30, CAST(dbo.GetEnvDate() AS DATE))
         `);
         
         // Recent scraper runs stats
@@ -130,7 +130,7 @@ async function getTrackingSummary(req, res) {
         const today = new Date().toISOString().split('T')[0];
         const todayLiveSync = await pool.request()
             .input('date', sql.Date, today)
-            .query(`SELECT COUNT(*) as count, Status FROM LiveSyncRuns WHERE RunDate = @date GROUP BY Status`);
+            .query(`SELECT COUNT(*) as count, Status FROM LiveSyncRuns WHERE SellerScopeId IS NULL AND RunDate = @date GROUP BY Status`);
         
         const todayScraper = await pool.request()
             .input('date', sql.Date, today)

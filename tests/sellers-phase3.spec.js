@@ -112,6 +112,10 @@ async function mockWorkspace(page, options = {}) {
         : state.principal });
     }
     if (path === '/api/asins/stats') return send({ total: 8509 });
+    if (path.startsWith('/api/market-sync/sync/status/')) return send({
+      sellerId: decodeURIComponent(path.split('/').at(-1)),
+      liveSync: { runId: null, status: 'IDLE', terminal: false },
+    });
     if (path === '/api/sellers/options') {
       state.calls.push({ kind: 'options', params: Object.fromEntries(params) });
       return state.failOptions ? send({ success: false, error: 'Manager directory unavailable.' }, 503) : send({ success: true, data: managers });

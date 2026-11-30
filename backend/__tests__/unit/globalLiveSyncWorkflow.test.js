@@ -11,8 +11,8 @@
  *     lock) instead of always claiming success;
  *   - the global lock TTL outlives the run timeout, so a long run cannot
  *     silently lose its lock and start a concurrent second run;
- *   - the per-seller last-run lookup filters on EntityId, not on a
- *     Description LIKE that never matched.
+ *   - per-seller status reads the requested durable run, never process-local
+ *     activity or an unrelated historical SystemLogs entry.
  */
 
 let mockState = { pool: null, lockResult: null, sharedState: null, abortSignal: null };
@@ -103,14 +103,19 @@ describe('global live sync — start contract', () => {
     test('startGlobalSync accepts, detaches the run, and returns promptly', async () => {
         // The run itself is stubbed: we only assert the handoff contract.
         const original = liveDataSyncService.syncAllSellers;
-        liveDataSyncService.syncAllSellers = jest.fn(() => new Promise(() => {}));
+        liveDataSyncService.syncAllSellers = jest.fn(options => {
+            options._onAdmitted({ accepted: true, status: 'STARTED', runId: 'new-global-run' });
+            return new Promise(() => {});
+        });
 
         const res = await liveDataSyncService.startGlobalSync({ concurrency: 1 });
 
         expect(res.accepted).toBe(true);
-        expect(liveDataSyncService.syncAllSellers).toHaveBeenCalledWith({ concurrency: 1 });
-        // The probe lock is released before handing off to the real run.
-        expect(mockReleaseLock).toHaveBeenCalled();
+        expect(res.runId).toBe('new-global-run');
+        expect(liveDataSyncService.syncAllSellers).toHaveBeenCalledWith(expect.objectContaining({ concurrency: 1, _onAdmitted: expect.any(Function) }));
+        // The engine owns one lock for the whole run; no probe/reacquire gap.
+        expect(mockAcquireLock).not.toHaveBeenCalled();
+        expect(mockReleaseLock).not.toHaveBeenCalled();
 
         liveDataSyncService.syncAllSellers = original;
     });
@@ -173,39 +178,30 @@ describe('global live sync — lock lifetime', () => {
     });
 });
 
-describe('per-seller sync status — last-run lookup', () => {
-    test('filters SystemLogs on EntityId, not on a never-matching Description LIKE', async () => {
-        const pool = makeFakePool([
-            { match: /FROM SystemLogs/i, rows: [{ CreatedAt: '2026-10-20', Metadata: '{"totalAsins":5,"successCount":4,"failedCount":1,"duration":1200}' }] },
-            { match: /FROM Asins/i, rows: [{ lastOcto: null }] },
-            { match: /FROM Sellers/i, rows: [] },
+describe('per-seller live sync status: authoritative run lookup', () => {
+    test('passes the exact runId to durable status and ignores local activity and SystemLogs', async () => {
+        mockState.pool = makeFakePool([
+            { match: /FROM SystemLogs/i, rows: [{ CreatedAt: '2026-10-20', Metadata: '{"successCount":99}' }] },
+            { match: /FROM dbo.Asins/i, rows: [{ lastOcto: null }] },
         ]);
-        mockState.pool = pool;
-
-        // Import after mocks are in place.
-        const controller = require('../../controllers/marketDataSyncController');
-
-        const req = {
-            params: { sellerId: 'S1' },
-            user: { role: 'admin', assignedSellers: [] },
+        const snapshot = {
+            sellerId: 'S1', runId: 'live-exact', status: 'INTERRUPTED', terminal: true,
+            progress: { processed: 4, total: 5 }, lastRun: '2026-10-20',
+            lastResult: { totalAsins: 5, success: 4, failed: 0, skipped: 0, pending: 1, duration: 1200 },
+            error: 'The worker stopped reporting progress.',
         };
-        let payload = null;
-        const res = {
-            statusCode: 200,
-            status(code) { this.statusCode = code; return this; },
-            json(body) { payload = body; return this; },
-        };
-
-        await controller.getSellerSyncStatus(req, res);
-
-        const logCall = pool.callWhere(/FROM SystemLogs/i);
-        expect(logCall).toBeTruthy();
-        expect(logCall.sql).toMatch(/EntityId\s*=\s*@sellerId/i);
-        expect(logCall.sql).not.toMatch(/Description\s+LIKE/i);
-        expect(logCall.inputs.sellerId).toBe('S1');
-
-        expect(payload.liveSync.lastRun).toBe('2026-10-20');
-        expect(payload.liveSync.lastResult).toEqual({ totalAsins: 5, success: 4, failed: 1, duration: 1200 });
+        const spy = jest.spyOn(liveDataSyncService, 'getSellerLiveSyncStatus').mockResolvedValue(snapshot);
+        try {
+            const controller = require('../../controllers/marketDataSyncController');
+            const req = { params: { sellerId: 'S1' }, query: { runId: 'live-exact' }, user: { Id: 'admin', role: 'admin', assignedSellers: [] } };
+            let payload;
+            const res = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { payload = body; return this; } };
+            await controller.getSellerSyncStatus(req, res);
+            expect(spy).toHaveBeenCalledWith('S1', 'live-exact');
+            expect(mockState.pool.callWhere(/FROM SystemLogs/i)).toBeNull();
+            expect(payload.liveSync).toEqual(snapshot);
+            expect(payload.octoparseSync.nextRun).toBeNull();
+        } finally { spy.mockRestore(); }
     });
 });
 

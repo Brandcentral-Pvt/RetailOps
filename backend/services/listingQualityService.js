@@ -9,9 +9,11 @@ class ListingQualityService {
    * Analyze all aspects of an ASIN and save to database
    * @param {string} asinId - The internal database ID of the ASIN
    */
-  async analyzeAndSaveFull(asinId) {
+  async analyzeAndSaveFull(asinId, { pool: suppliedPool } = {}) {
     try {
-      const pool = await getPool();
+      // Sync workers pass their guarded transaction so derived writes share
+      // the same ownership and seller-access boundary as the catalog update.
+      const pool = suppliedPool || await getPool();
       const result = await pool.request()
         .input('id', sql.VarChar, asinId)
         .query(`
