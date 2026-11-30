@@ -1,0 +1,92 @@
+.modal {
+  max-width: calc(100vw - 24px);
+  padding-bottom: 0;
+}
+
+.modal :global(.ant-modal-container),
+.modal :global(.ant-modal-content) {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 32px);
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 16px;
+}
+
+.modal :global(.ant-modal-header) {
+  flex: none;
+  margin: 0;
+  padding: 20px 48px 18px 24px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.modal :global(.ant-modal-body) {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #0f172a;
+}
+
+.title > svg { flex: none; }
+.title > span { overflow-wrap: anywhere; }
+
+.workspace {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.tabs { flex: none; }
+.tabs > button { min-width: 0; }
+
+.body {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  padding: 24px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.fileChooser {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.modal .importAction {
+  color: #fff;
+  background: #18181b;
+  border-color: #18181b;
+}
+
+.modal .importAction:disabled {
+  color: #475569;
+  background: #e2e8f0;
+  border-color: #cbd5e1;
+  opacity: 1;
+}
+
+@media (max-width: 640px) {
+  .modal { max-width: calc(100vw - 16px); margin: 8px auto; }
+  .modal :global(.ant-modal-container),
+  .modal :global(.ant-modal-content) { max-height: calc(100dvh - 16px); }
+  .modal :global(.ant-modal-header) { padding: 16px 44px 14px 16px; }
+  .body { padding: 16px; }
+}

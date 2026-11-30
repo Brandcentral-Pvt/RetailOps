@@ -3,7 +3,9 @@
   --seller-muted: #64748b;
   display: flex;
   flex-direction: column;
-  flex: 1 1 0;
+  /* The production route is a bounded flex scroller. Size this page from its
+     content so its panels cannot collapse to fit a single viewport. */
+  flex: 1 0 auto;
   min-width: 0;
   width: 100%;
   max-width: 100%;
@@ -13,6 +15,7 @@
   background: #f6f8fb;
   color: #172b4d;
 }
+.workspace > * { flex-shrink: 0; }
 .section { min-width: 0; }
 .overviewPanel, .filterPanel { min-width: 0; background: #fff; border: 1px solid var(--seller-border); border-radius: 14px; overflow: hidden; }
 .notice { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 12px 16px; background: #fff8ed; border: 1px solid #f3d8ab; border-radius: 12px; color: #885713; }
