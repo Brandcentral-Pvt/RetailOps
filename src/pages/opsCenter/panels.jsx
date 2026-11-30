@@ -294,7 +294,7 @@ const MP_LABELS = {
     myntra: 'Myntra',
 };
 
-export const MixPanel = ({ dashboardRaw, status, onRetry }) => {
+export const MixPanel = ({ dashboardRaw, status, onRetry, span=4 }) => {
     const [basis, setBasis] = useState('gms');
     const [showDonut, setShowDonut] = useState(false);
 
@@ -362,7 +362,7 @@ export const MixPanel = ({ dashboardRaw, status, onRetry }) => {
     return (
         <Panel
             id="ops-mix"
-            span={4}
+            span={span}
             kicker="Marketplace mix"
             meta={total > 0 ? (effective === 'gms' ? `${fmtINR(total)} GMS` : `${fmtNum(total)} ASINs`) : undefined}
             actions={(
