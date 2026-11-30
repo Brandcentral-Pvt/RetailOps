@@ -18,9 +18,9 @@ The workspace includes:
 - Current catalog availability and refresh evidence, open and overdue task counts, SLA breaches and recent completion measures.
 - An operational assessment using the existing versioned `operations-v1` policy, with risk evidence and next actions.
 
-Section states are `ready`, `partial`, `empty`, `restricted`, `not_applicable` and `unavailable`. Missing metrics display as N/A. A real observed zero remains zero. Financial chart gaps remain gaps, and accessible daily tables expose the same observations. Missing or restricted evidence cannot produce an unqualified healthy label.
+Section states are `ready`, `partial`, `empty`, `restricted`, `not_applicable` and `unavailable`. Missing metrics display as N/A. A real observed zero remains zero. Financial chart gaps remain disconnected, isolated observations retain visible point markers, and accessible daily tables expose the same observations. Missing or restricted evidence cannot produce an unqualified healthy label.
 
-Current catalog and task evidence is explicitly separate from the historical financial dates. The snapshot records the database business clock. Refresh is explicit; access-change events close the workspace and discard its data. Requests are aborted on close and scope changes, and obsolete responses cannot overwrite a newer request. A failed target-page read may preserve other sections from the same scope, but authentication, authorization and missing-seller responses clear the retained snapshot.
+Current catalog and task evidence is explicitly separate from the historical financial dates. The snapshot records the database business clock. The toolbar supports explicit refresh; existing seller and catalog workspace updates also invalidate the open snapshot. Access-change events close the workspace and discard its data. Requests are aborted on close and scope changes, and obsolete responses cannot overwrite a newer request. A failed target-page read may preserve other sections from the same scope, but authentication, authorization and missing-seller responses clear the retained snapshot.
 
 ## API and access contract
 

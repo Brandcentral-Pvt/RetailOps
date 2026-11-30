@@ -102,7 +102,16 @@ function DailyTrend({ rows, period, series, currency, label }) {
           <YAxis tickFormatter={compactAxis} width={55} tick={{ fontSize: 10, fill: '#64748b' }} axisLine={false} tickLine={false} />
           <Tooltip labelFormatter={calendarDate} formatter={(value, name) => [money(value, currency), name]} contentStyle={{ borderRadius: 10, fontSize: 12, border: '1px solid #e2e8f0' }} />
           <Legend wrapperStyle={{ fontSize: 11, paddingTop: 8 }} iconType="plainline" />
-          {series.map(item => <Line key={item.key} dataKey={item.key} name={item.label} stroke={item.color} strokeWidth={2} type="linear" connectNulls={false} dot={days.length < 15 ? { r: 2 } : false} activeDot={{ r: 4 }} isAnimationActive={false} />)}
+          {series.map(item => <Line key={item.key} dataKey={item.key} name={item.label} stroke={item.color} strokeWidth={2} type="linear" connectNulls={false}
+            dot={({ cx, cy, index, payload }) => {
+              if (!known(payload?.[item.key]) || !Number.isFinite(cx) || !Number.isFinite(cy)) return null;
+              // An isolated observation has no line segment. Keep its marker at
+              // every range length so real observations never become blank gaps.
+              const isolated = !known(days[index - 1]?.[item.key]) && !known(days[index + 1]?.[item.key]);
+              if (days.length >= 15 && !isolated) return null;
+              return <circle key={`${item.key}-${index}`} cx={cx} cy={cy} r={3} fill={item.color} stroke="#fff" strokeWidth={1}
+                data-testid="seller-intelligence-observation-point" data-series={item.key} data-date={payload.date} data-value={payload[item.key]} />;
+            }} activeDot={{ r: 4 }} isAnimationActive={false} />)}
         </LineChart>
       </ResponsiveContainer>
     </div>

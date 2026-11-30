@@ -126,6 +126,30 @@ async function fit(page){
   expect(workspace.scroll).toBeLessThanOrEqual(workspace.width+1);
   await expect(dialog(page).getByRole('button',{name:'Close seller intelligence',exact:true})).toBeInViewport({ratio:1});
 }
+async function isolatedObservations(page,name,label,series){
+  const chart=sectionOf(page,name).locator(`[aria-label="${label}"]`);
+  await chart.scrollIntoViewIfNeeded();
+  const points=chart.getByTestId('seller-intelligence-observation-point');
+  await expect(points).toHaveCount(series.length*2);
+  for(const key of series){
+    const metricPoints=chart.locator(`[data-testid="seller-intelligence-observation-point"][data-series="${key}"]`);
+    await expect(metricPoints).toHaveCount(2);
+    // Read the actual rendered SVG points, including zero-valued observations.
+    // Missing calendar days must not acquire a fabricated zero point.
+    const rows=await metricPoints.evaluateAll(nodes=>nodes.map(node=>({date:node.getAttribute('data-date'),value:node.getAttribute('data-value')})));
+    expect(rows.map(row=>row.date)).toEqual(['2026-11-01','2026-11-30']);
+    expect(rows[0].value).toBe('0');expect(Number(rows[1].value)).toBeGreaterThan(0);
+  }
+  for(let index=0;index<await points.count();index++){
+    const point=points.nth(index);await expect(point).toBeVisible();await expect(point).toBeInViewport({ratio:0.5});
+    const bounds=await point.boundingBox();expect(bounds.width).toBeGreaterThan(0);expect(bounds.height).toBeGreaterThan(0);
+  }
+  // With only isolated observations, a real curve may contain move/close
+  // commands, but never a line or curve joining the intervening null dates.
+  const curves=await chart.locator('.recharts-line-curve').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('d')||''));
+  for(const curve of curves)expect(curve).not.toMatch(/[LCHVQSTA]/i);
+  return chart;
+}
 async function revoke(page){await page.evaluate(async()=>{const{getSocket}=await import('/src/services/realtimeService.ts');getSocket().emitEvent(['access_profile_changed',{}]);});}
 
 for(const viewport of [{width:1366,height:768},{width:390,height:800}]){
@@ -137,15 +161,20 @@ for(const viewport of [{width:1366,height:768},{width:390,height:800}]){
       const popup=page.locator('.ant-picker-dropdown:visible');await expect(popup).toBeVisible();
       const bounds=await popup.evaluate(node=>{const r=node.getBoundingClientRect();return {left:r.left,right:r.right,width:innerWidth};});
       expect(bounds.left).toBeGreaterThanOrEqual(-1);expect(bounds.right).toBeLessThanOrEqual(bounds.width+1);
+      await expect(popup.getByText('Last 7 days',{exact:true})).toBeInViewport({ratio:1});
       await screenshot(page,testInfo,'seller-intelligence-calendar-390');
       await page.keyboard.press('Escape');await expect(popup).not.toBeVisible();await expect(dialog(page)).toBeVisible();
     }
     await sectionOf(page,'gms').scrollIntoViewIfNeeded();await expect(sectionOf(page,'gms')).toContainText('INR 2,16,652.25');
     await expect(sectionOf(page,'gms')).toContainText('Customer returns');await fit(page);
     await screenshot(page,testInfo,`seller-intelligence-gms-${viewport.width}`);
+    await isolatedObservations(page,'gms','Daily GMS ordered revenue',['orderedRevenue']);
+    await screenshot(page,testInfo,`seller-intelligence-gms-isolated-observations-${viewport.width}`);
     await sectionOf(page,'ads').scrollIntoViewIfNeeded();await expect(sectionOf(page,'ads')).toContainText('TACoS');await expect(sectionOf(page,'ads')).toContainText('10%');
     await expect(sectionOf(page,'ads')).not.toContainText('1000.0000000000');await fit(page);
     await screenshot(page,testInfo,`seller-intelligence-ads-${viewport.width}`);
+    await isolatedObservations(page,'ads','Daily advertising sales and spend',['totalSales','spend']);
+    await screenshot(page,testInfo,`seller-intelligence-ads-isolated-observations-${viewport.width}`);
     await sectionOf(page,'targets').scrollIntoViewIfNeeded();await expect(sectionOf(page,'targets')).toContainText('Observed partial actual: INR 1,000.00');
     await screenshot(page,testInfo,`seller-intelligence-targets-${viewport.width}`);
     await sectionOf(page,'tasks').scrollIntoViewIfNeeded();await expect(sectionOf(page,'tasks')).toContainText('Resolve missing listing images');await fit(page);
@@ -155,6 +184,22 @@ for(const viewport of [{width:1366,height:768},{width:390,height:800}]){
     expect(state.calls).toHaveLength(1);expect(state.calls[0]).toEqual({startDate:'2026-11-01',endDate:'2026-11-30',targetPage:'1'});
   });
 }
+
+test('mobile reporting presets remain fully visible and apply their dates without clipped controls',async({page},testInfo)=>{
+  await page.setViewportSize({width:390,height:800});
+  const state=await mockWorkspace(page);await openWorkspace(page);await openIntelligence(page);await loaded(page);
+  await page.locator('#seller-intelligence-range').click();
+  const popup=page.locator('.ant-picker-dropdown:visible');await expect(popup).toBeVisible();
+  const preset=popup.getByText('Last 7 days',{exact:true});
+  await expect(preset).toBeVisible();await expect(preset).toBeInViewport({ratio:1});
+  const bounds=await preset.boundingBox();expect(bounds.width).toBeGreaterThanOrEqual(48);expect(bounds.height).toBeGreaterThanOrEqual(20);
+  await screenshot(page,testInfo,'seller-intelligence-mobile-usable-calendar');
+  await preset.click();await expect(popup).not.toBeVisible();await loaded(page);await fit(page);
+  await expect.poll(()=>state.calls.length).toBe(2);
+  expect(state.calls.at(-1)).toEqual({startDate:'2026-11-24',endDate:'2026-11-30',targetPage:'1'});
+  await expect(dialog(page)).toContainText('Performance: 24 Nov 2026 to 30 Nov 2026');
+  await screenshot(page,testInfo,'seller-intelligence-mobile-applied-preset');
+});
 
 test('loading and fatal failure preserve an actionable retry and do not display stale metrics',async({page},testInfo)=>{
   const hold=deferred(),state=await mockWorkspace(page,{hold,fail:true});await openWorkspace(page);await openIntelligence(page);
