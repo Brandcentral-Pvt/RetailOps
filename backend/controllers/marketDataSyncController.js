@@ -804,7 +804,7 @@ exports.getSellerSyncStatus = async (req, res) => {
         if (activeLiveSync) {
             if (activeLiveSync.status === 'FAILED') {
                 liveSyncStatus = 'FAILED';
-                liveSyncError = activeLiveSync.fatalError;
+                liveSyncError = 'Live sync failed. Review the recorded run.';
             } else {
                 liveSyncStatus = 'RUNNING';
                 liveSyncProgress = {
@@ -1034,7 +1034,9 @@ exports.getGlobalSyncTasks = async (req, res) => {
         }
 
         const sellersResult = await request.query(query);
-        const sellers = sellersResult.recordset;
+        const access=require('../services/sellerSecurity');
+        const permitted=access.marketScope(req.user);
+        const sellers=sellersResult.recordset.filter(s=>!permitted||permitted.includes(access.market(s.Marketplace)));
         
         if (sellers.length === 0) {
             return res.json({ success: true, tasks: [] });
