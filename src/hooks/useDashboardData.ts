@@ -70,6 +70,8 @@ export function useDashboardData(filters: DashboardFilters) {
         endDate:dashboardDateKey(filters.dateRange.end),
     });
     const scope=orch.scope;
+    const operationsReady=orch.operationsReady;
+    const overviewFailed=orch.sectionStatus.kpis==='error';
     // A role change invalidates authorization, not just a chart. Reload the
     // authenticated profile; the principal-keyed dashboard then remounts.
     useEffect(()=>{
@@ -84,7 +86,7 @@ export function useDashboardData(filters: DashboardFilters) {
         socket.on('access_profile_changed',revalidate);
         return ()=>{active=false;controller?.abort();socket.off('access_profile_changed',revalidate);};
     },[socket,principal,refreshUser,orch.forceRefresh]);
-    const scopeKey=scope?JSON.stringify([scope.unrestricted,scope.empty,scope.sellerIds]):'unresolved';
+    const scopeKey=scope?JSON.stringify([scope.unrestricted,scope.empty,[...scope.sellerIds].sort(),scope.managerId]):'unresolved';
     const canTasks=canDashboardPermission(user,'tasks_view');
     const canPipeline=canDashboardPermission(user,'scraping_view');
     // Logs are system-wide, not seller/date filtered. Never request them for
@@ -116,7 +118,7 @@ export function useDashboardData(filters: DashboardFilters) {
     // table while the workspace renders TaskInstances.
     const tasksQuery = useQuery({
         queryKey: ['tasks','dashboard',principal,scopeKey,filters.managerId,filters.sellerId],
-        enabled:!!principal&&!!scope&&!scope.empty&&canTasks,
+        enabled:!!principal&&!!scope&&!scope.empty&&canTasks&&operationsReady,
         queryFn: async ({signal}) => {
             const params={sellerId:filters.sellerId==='all'?undefined:filters.sellerId,managerId:filters.managerId==='all'?undefined:filters.managerId};
             const r=await apiClient.get('/dashboard/tasks',{params,signal});
@@ -171,14 +173,12 @@ export function useDashboardData(filters: DashboardFilters) {
     const optimizationTasks=canTasks&&scope&&!scope.empty&&!tasksQuery.isError?(tasksQuery.data?.instances??[]).filter(t=>matchesDashboardScope(scope,t.sellerId)):[];
     // ✅ Explicit task-section state so the dashboard can render an
     // unavailable state instead of a silent zero count.
-    const tasksLoading=canTasks&&!!scope&&!scope.empty&&tasksQuery.isPending;
-    const tasksError = tasksQuery.isError
-        ? ((tasksQuery.error as any)?.message ?? 'Tasks failed to load')
-        : null;
+    const tasksLoading=canTasks&&!overviewFailed&&(!scope||(!scope.empty&&tasksQuery.isPending));
+    const tasksError=overviewFailed?'Dashboard scope unavailable':tasksQuery.isError?((tasksQuery.error as any)?.message??'Tasks failed to load'):null;
 
     const logsQuery=useQuery({
         queryKey:['dashboard','activity',principal],
-        enabled:canLogs,
+        enabled:canLogs&&operationsReady,
         queryFn:async({signal})=>{
             const r=await apiClient.get('/logs',{params:{limit:10},signal});
             return r.data?.data??[];
@@ -187,22 +187,23 @@ export function useDashboardData(filters: DashboardFilters) {
     });
     const pipelineQuery=useQuery({
         queryKey:['dashboard','pipeline',principal,scopeKey,filters.sellerId,filters.managerId],
-        enabled:!!principal&&!!scope&&!scope.empty&&canPipeline,
+        enabled:!!principal&&!!scope&&!scope.empty&&canPipeline&&operationsReady,
         queryFn:async({signal})=>{
             const r=await apiClient.get('/market-sync/tasks',{params:{sellerId:filters.sellerId==='all'?undefined:filters.sellerId,managerId:filters.managerId==='all'?undefined:filters.managerId},signal});
             return r.data?.tasks??[];
         },
-        staleTime:30_000,gcTime:0,placeholderData:undefined,refetchInterval:30_000,retry:false,
+        staleTime:30_000,gcTime:0,placeholderData:undefined,refetchInterval:60_000,refetchIntervalInBackground:false,retry:false,
     });
     const activityLogs=canLogs&&!logsQuery.isError?logsQuery.data??[]:[];
     const scrapeTasks=canPipeline&&scope&&!scope.empty&&!pipelineQuery.isError?(pipelineQuery.data??[]).filter(t=>matchesDashboardScope(scope,t.sellerId)):[];
-    const loadLogs=useCallback(()=>canLogs?logsQuery.refetch():Promise.resolve(),[canLogs,logsQuery.refetch]);
-    const loadPipeline=useCallback(()=>canPipeline&&scope&&!scope.empty?pipelineQuery.refetch():Promise.resolve(),[canPipeline,scope,pipelineQuery.refetch]);
+    const loadLogs=useCallback(()=>canLogs&&operationsReady?logsQuery.refetch({cancelRefetch:false}):Promise.resolve(),[canLogs,operationsReady,logsQuery.refetch]);
+    const loadPipeline=useCallback(()=>canPipeline&&operationsReady&&scope&&!scope.empty?pipelineQuery.refetch({cancelRefetch:false}):Promise.resolve(),[canPipeline,operationsReady,scope,pipelineQuery.refetch]);
     useEffect(()=>{
         if(!socket||!canLogs)return;
-        const invalidate=()=>{void loadLogs();};
+        let timer:ReturnType<typeof setTimeout>|undefined;
+        const invalidate=()=>{if(timer!==undefined)return;timer=setTimeout(()=>{timer=undefined;if(!document.hidden)void loadLogs();},3000);};
         socket.on('system_log_changed',invalidate);
-        return ()=>{socket.off('system_log_changed',invalidate);};
+        return ()=>{clearTimeout(timer);socket.off('system_log_changed',invalidate);};
     },[socket,canLogs,loadLogs]);
 
     // Compute module stats
@@ -350,7 +351,7 @@ export function useDashboardData(filters: DashboardFilters) {
         canTasks,canPipeline,canLogs,
         optionsError:optionsQuery.isError,
         optionsLoading:optionsQuery.isPending,
-        pipelineStatus:scope?.empty?'ready':pipelineQuery.isError?'error':pipelineQuery.isPending?'loading':'ready',
+        pipelineStatus:overviewFailed?'error':scope?.empty?'ready':pipelineQuery.isError?'error':pipelineQuery.isPending?'loading':'ready',
         activityStatus:logsQuery.isError?'error':logsQuery.isPending?'loading':'ready',
         sectionStatus: orch.sectionStatus,
         
@@ -360,7 +361,7 @@ export function useDashboardData(filters: DashboardFilters) {
         
         // Actions
         refresh:async()=>{
-            await Promise.all([orch.forceRefresh?.(),loadLogs(),loadPipeline(),optionsQuery.refetch(),...(canTasks&&scope&&!scope.empty?[tasksQuery.refetch()]:[])]);
+            await Promise.all([orch.forceRefresh?.(),loadLogs(),loadPipeline(),optionsQuery.refetch({cancelRefetch:false}),...(canTasks&&operationsReady&&scope&&!scope.empty?[tasksQuery.refetch({cancelRefetch:false})]:[])]);
         },
         loadPipeline,
     };
