@@ -50,7 +50,7 @@ export function useRealTimeDashboard(options?: RealTimeDashboardOptions) {
     useEffect(()=>{
         const bus=EVENT_BUS;
         const invalidator=createDashboardInvalidator({
-            invalidate:(key:QueryKey)=>{void queryClient.invalidateQueries({queryKey:key,refetchType:'active'},{cancelRefetch:false});}
+            invalidate:(key:QueryKey)=>{void queryClient.invalidateQueries({queryKey:key,refetchType:document.hidden?'none':'active'},{cancelRefetch:false});}
         });
         const onConnected=()=>setConnection({connected:true,reconnecting:false,failedSince:null});
         const onDisconnected=()=>setConnection({connected:false,reconnecting:true});
@@ -60,6 +60,8 @@ export function useRealTimeDashboard(options?: RealTimeDashboardOptions) {
         const handlers=[['realtime:connected',onConnected],['realtime:disconnected',onDisconnected],['realtime:error',onError],
             ['realtime:dataUpdated',scheduleFinancial],['realtime:invalidateAll',scheduleFinancial]] as const;
         for(const [name,handler] of handlers)bus.on(name,handler as EventListener);
+        const onVisible=()=>{if(document.hidden)return;for(const key of [...FINANCIAL_KEYS,['alerts','dashboard'],['tasks','dashboard'],['dashboard','pipeline'],['dashboard','activity'],['dashboard','options']])void queryClient.refetchQueries({queryKey:key,type:'active',stale:true},{cancelRefetch:false});};
+        document.addEventListener('visibilitychange',onVisible);
         const unsubs=Object.entries(REALTIME_KEYS).map(([channel,keys])=>subscribe(channel,()=>{
             markData();keys.forEach(key=>invalidator.add(key));
         }));
@@ -70,7 +72,7 @@ export function useRealTimeDashboard(options?: RealTimeDashboardOptions) {
             return ()=>bus.off('socket:'+channel,handler as EventListener);
         });
         return ()=>{
-            invalidator.dispose();
+            invalidator.dispose();document.removeEventListener('visibilitychange',onVisible);
             for(const [name,handler] of handlers)bus.off(name,handler as EventListener);
             unsubs.forEach(off=>off());local.forEach(off=>off());
         };
