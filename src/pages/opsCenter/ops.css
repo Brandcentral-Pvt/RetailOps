@@ -1125,8 +1125,8 @@
     .ops-context-strip {grid-template-columns:repeat(2,minmax(0,1fr));}
     .ops-context-item:nth-child(2) {border-right:0;}
     .ops-context-item:last-child {grid-column:1/-1;border-top:1px solid var(--ops-line-soft);padding-top:10px;}
-    .ops-executive .ops-grid>section:not(#ops-top-products):not(#ops-portfolio):not(#ops-coverage):not(#ops-insights) {grid-column:span 6!important;}
-    .ops-executive #ops-trend,.ops-executive #ops-goals {grid-column:span 12!important;}
+    .ops-executive .ops-grid>section[data-span='4'],.ops-executive .ops-grid>section[data-span='6'] {grid-column:span 6!important;}
+    .ops-executive .ops-grid>section[data-span='8'] {grid-column:span 12!important;}
 }
 @container ops-dashboard (max-width:800px) {
     .ops-kpi-grid,.ops-kpi-loading {grid-template-columns:repeat(2,minmax(0,1fr));}
