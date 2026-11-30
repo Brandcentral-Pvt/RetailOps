@@ -38,7 +38,7 @@
     "@visactor/vchart": "^2.1.7",
     "antd": "^6.7.1",
     "apexcharts": "^8.9.1",
-    "axios": "^1.16.1",
+    "axios": "^1.21.1",
     "bootstrap": "^5.3.8",
     "bootstrap-icons": "^1.13.2",
     "chart.js": "^4.6.1",
@@ -85,7 +85,7 @@
     "tailwind-merge": "^3.7.1",
     "use-stick-to-bottom": "^1.1.6",
     "xlsx": "^0.18.5",
-    "zustand": "^5.0.15"
+    "zustand": "^5.1.0"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.13.0",
