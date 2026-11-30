@@ -13,6 +13,18 @@ const marketplaceLabel = value => {
 
 const recordedDate = value => recordedSellerTimestampParts(value) || { date: value ? 'Unknown timestamp' : 'Never synced', time: null };
 
+function SellerLiveSyncResult({ seller, run, canSync, onLiveSync, onCheckLiveSync }) {
+  const presentation = sellerSyncPresentation(run);
+  if (!presentation) return null;
+  return <div role="status" aria-label={`Live sync for ${seller.name}`} data-testid={`seller-live-sync-${seller._id}`} data-run-id={run.runId || ''} data-status={run.status} className={styles.liveSyncResult}>
+    <Tooltip title={presentation.explanation}><Tag color={presentation.color}>{presentation.label}</Tag></Tooltip>
+    {presentation.summary && <small>{presentation.summary}</small>}
+    {presentation.explanation && <small>{presentation.explanation}</small>}
+    {run.status === 'UNKNOWN' ? <Button type="link" size="small" style={{ padding: 0, height: 'auto' }} onClick={() => onCheckLiveSync(seller._id)}>Check status</Button>
+      : canSync && seller.status === 'Active' && canRetrySellerSync(run) && <Button type="link" size="small" style={{ padding: 0, height: 'auto' }} onClick={() => onLiveSync(seller._id)}>Retry live sync</Button>}
+  </div>;
+}
+
 function SellerActions({ seller, canEdit, canManage, canViewCatalog, canImport, canSync, canReadSync, syncingIds, liveSyncingIds, liveSyncStatus, onOpen, onIntelligence, onEdit, onCatalog, onImport, onSync, onLiveSync, onCheckLiveSync, onPriority, onToggleStatus }) {
   const trigger = useRef(null);
   const active = seller.status === 'Active';
@@ -46,17 +58,20 @@ export default function SellerTable({ sellers, loading, error, total, page, limi
   const sorted = key => ({ sorter: true, sortOrder: sortBy === key ? (sortOrder === 'asc' ? 'ascend' : 'descend') : null });
   const columns = [
     {
-      title: 'STORE DETAILS', key: 'name', dataIndex: 'name', fixed: 'left', width: mobile ? 180 : 280, ...sorted('name'),
+      title: 'STORE DETAILS', key: 'name', dataIndex: 'name', fixed: 'left', width: mobile ? 180 : 280, className: styles.pinnedCell, ...sorted('name'),
       onCell: () => ({ 'data-testid': 'seller-identity' }),
-      render: (_, seller) => <div className={styles.identity}>
-        <span className={styles.sellerAvatar} aria-hidden="true">{seller.name?.slice(0, 2).toUpperCase() || 'SE'}</span>
-        <div className={styles.identityText}>
-          <div className={styles.nameLine}>
-            <Tooltip title={seller.name}><button type="button" className={styles.sellerName} aria-label={`Open ${seller.name}`} onClick={() => onOpen(seller)}>{seller.name}</button></Tooltip>
-            {seller.isPriority && <Star size={13} className={styles.priorityIcon} aria-label="Priority seller" />}
+      render: (_, seller) => <div className={styles.identityCell}>
+        <div className={styles.identity}>
+          <span className={styles.sellerAvatar} aria-hidden="true">{seller.name?.slice(0, 2).toUpperCase() || 'SE'}</span>
+          <div className={styles.identityText}>
+            <div className={styles.nameLine}>
+              <Tooltip title={seller.name}><button type="button" className={styles.sellerName} aria-label={`Open ${seller.name}`} onClick={() => onOpen(seller)}>{seller.name}</button></Tooltip>
+              {seller.isPriority && <Star size={13} className={styles.priorityIcon} aria-label="Priority seller" />}
+            </div>
+            <span className={styles.sellerId} title={seller.sellerId || undefined}>{seller.sellerId || 'No external ID recorded'}</span>
           </div>
-          <span className={styles.sellerId} title={seller.sellerId || undefined}>{seller.sellerId || 'No external ID recorded'}</span>
         </div>
+        {mobile && canReadSync && <SellerLiveSyncResult seller={seller} run={liveSyncStatuses[seller._id]} {...{ canSync, onLiveSync, onCheckLiveSync }} />}
       </div>,
     },
     { title: 'MARKETPLACE', key: 'marketplace', dataIndex: 'marketplace', width: 150, ...sorted('marketplace'), render: value => <Tag className={styles.marketTag}>{marketplaceLabel(value)}</Tag> },
@@ -79,24 +94,16 @@ export default function SellerTable({ sellers, loading, error, total, page, limi
       title: 'LAST SYNC', key: 'lastScraped', dataIndex: 'lastScraped', width: 200, ...sorted('lastScraped'),
       render: (value, seller) => {
         const record = recordedDate(value);
-        const run = canReadSync ? liveSyncStatuses[seller._id] : null;
-        const presentation = sellerSyncPresentation(run);
         return <div className={styles.syncCell}>
           <span>{record.date}</span>
           <small>{syncingIds.has(seller._id) ? 'Requesting catalog sync' : record.time ? `${record.time} recorded` : 'No recorded sync'}</small>
-          {presentation && <div role="status" aria-label={`Live sync for ${seller.name}`} data-testid={`seller-live-sync-${seller._id}`} data-run-id={run.runId || ''} data-status={run.status} style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 3 }}>
-            <Tooltip title={presentation.explanation}><Tag color={presentation.color} style={{ margin: 0, whiteSpace: 'normal' }}>{presentation.label}</Tag></Tooltip>
-            {presentation.summary && <small>{presentation.summary}</small>}
-            {presentation.explanation && <small>{presentation.explanation}</small>}
-            {run.status === 'UNKNOWN' ? <Button type="link" size="small" style={{ padding: 0, height: 'auto' }} onClick={() => onCheckLiveSync(seller._id)}>Check status</Button>
-              : canSync && seller.status === 'Active' && canRetrySellerSync(run) && <Button type="link" size="small" style={{ padding: 0, height: 'auto' }} onClick={() => onLiveSync(seller._id)}>Retry live sync</Button>}
-          </div>}
+          {!mobile && canReadSync && <SellerLiveSyncResult seller={seller} run={liveSyncStatuses[seller._id]} {...{ canSync, onLiveSync, onCheckLiveSync }} />}
         </div>;
       },
     },
     { title: 'STATUS', key: 'status', dataIndex: 'status', width: 105, ...sorted('status'), render: status => <span className={`${styles.status} ${status === 'Active' ? styles.statusActive : styles.statusPaused}`}><span aria-hidden="true" />{status === 'Active' ? 'Active' : 'Paused'}</span> },
     {
-      title: <span className={styles.srOnly}>Actions</span>, key: 'actions', width: 62, fixed: mobile ? undefined : 'right', align: 'center',
+      title: <span className={styles.srOnly}>Actions</span>, key: 'actions', width: 62, fixed: mobile ? undefined : 'right', className: mobile ? undefined : styles.pinnedCell, align: 'center',
       render: (_, seller) => <SellerActions {...{ seller, canEdit, canManage, canViewCatalog, canImport, canSync, canReadSync, syncingIds, liveSyncingIds, liveSyncStatus: liveSyncStatuses[seller._id], onOpen, onIntelligence, onEdit, onCatalog, onImport, onSync, onLiveSync, onCheckLiveSync, onPriority, onToggleStatus }} />,
     },
   ];

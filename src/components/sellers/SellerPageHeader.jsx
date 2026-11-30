@@ -15,22 +15,22 @@ export default function SellerPageHeader({
   const operations = [
     {
       key: 'sync', label: globalSyncing ? 'Sync in progress' : 'Sync all sellers',
-      icon: <ThunderboltOutlined />, disabled: globalSyncing,
+      icon: <ThunderboltOutlined aria-hidden="true" />, disabled: globalSyncing,
       onClick: handleGlobalLiveSync,
     },
     ...(onIngestAll ? [{
       key: 'ingest', label: 'Fetch completed sync results',
-      icon: <CloudDownloadOutlined />, onClick: onIngestAll,
+      icon: <CloudDownloadOutlined aria-hidden="true" />, onClick: onIngestAll,
     }] : []),
     ...(onOpenPool ? [{
       key: 'pool', label: 'Manage sync task pool',
-      icon: <DatabaseOutlined />, onClick: onOpenPool,
+      icon: <DatabaseOutlined aria-hidden="true" />, onClick: onOpenPool,
     }] : []),
     ...(onRestartOctoparse ? [
       { type: 'divider' },
       {
         key: 'restart', label: 'Restart all provider tasks',
-        icon: <ReloadOutlined />, danger: true, disabled: globalSyncing,
+        icon: <ReloadOutlined aria-hidden="true" />, danger: true, disabled: globalSyncing,
         onClick: onRestartOctoparse,
       },
     ] : []),

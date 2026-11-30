@@ -252,14 +252,65 @@ test('status discovery is bounded to four visible Amazon requests and is cancell
 for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 800 }]) {
   test(`sync result labels, counts and retry remain reachable at ${viewport.width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport); await mockWorkspace(page, { latest: partial() }); await open(page);
-    const status = statusFor(page); await status.scrollIntoViewIfNeeded(); await expect(status).toContainText('Partially completed');
+    const table = page.getByTestId('seller-table');
+    const identity = table.locator(`tr[data-row-key="${seller._id}"]`).getByTestId('seller-identity');
+    const status = statusFor(page); await expect(status).toHaveCount(1);
+    await expect(status).toContainText('Partially completed');
+    await expect(status).toContainText('2/5 updated · 1 failed · 2 pending');
+    await expect(status).toContainText('Some provider results remain unavailable.');
+    await identity.scrollIntoViewIfNeeded();
+    const pinnedLeft = await identity.evaluate(node => node.getBoundingClientRect().left);
+    await table.locator('.ant-table-body').evaluate(node => { node.scrollLeft = node.scrollWidth; });
+    await expect.poll(() => identity.evaluate(node => node.getBoundingClientRect().left)).toBeCloseTo(pinnedLeft, 0);
+    await status.scrollIntoViewIfNeeded();
+    await expect.poll(() => status.evaluate(node => Boolean(node.closest('[data-testid="seller-identity"]')))).toBe(viewport.width < 768);
+    if (viewport.width < 768) {
+      expect(await status.evaluate(node => {
+        const rect = node.getBoundingClientRect(), cell = node.closest('td').getBoundingClientRect();
+        return rect.left >= cell.left && rect.right <= cell.right && rect.top >= cell.top && rect.bottom <= cell.bottom;
+      })).toBe(true);
+    }
+    await identity.getByRole('button', { name: `Open ${seller.name}`, exact: true }).click({ trial: true });
     const retry = status.getByRole('button', { name: 'Retry live sync', exact: true });
-    await retry.scrollIntoViewIfNeeded(); await expect(retry).toBeInViewport({ ratio: 1 });
+    await expect(retry).toHaveCount(1); await expect(retry).toBeInViewport({ ratio: 1 });
+    await retry.click({ trial: true });
     const bounds = await status.evaluate(node => { const rect = node.getBoundingClientRect(); return { width: node.clientWidth, scroll: node.scrollWidth, height: rect.height }; });
     expect(bounds.scroll).toBeLessThanOrEqual(bounds.width + 1); expect(bounds.height).toBeGreaterThan(0);
+    // Geometry alone misses a scrolling cell painting over the pinned identity.
+    // Every wrapped line and the pinned cells must receive hits above that layer.
+    const obscuredText = await status.evaluate(node => {
+      const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+      const obscured = [];
+      while (walker.nextNode()) {
+        const text = walker.currentNode;
+        if (!text.textContent.trim()) continue;
+        const range = document.createRange(); range.selectNodeContents(text);
+        for (const rect of range.getClientRects()) {
+          if (!rect.width || !rect.height) continue;
+          for (const x of [rect.left + Math.min(2, rect.width / 2), rect.left + rect.width / 2, rect.right - Math.min(2, rect.width / 2)]) {
+            const target = document.elementFromPoint(x, rect.top + rect.height / 2);
+            if (!target || !node.contains(target)) obscured.push(text.textContent.trim());
+          }
+        }
+      }
+      return obscured;
+    });
+    expect(obscuredText).toEqual([]);
+    for (const pinned of [identity, table.getByRole('columnheader', { name: 'STORE DETAILS', exact: true }),
+      table.locator(`tr[data-row-key="${seller._id}"] .ant-table-selection-column`), table.locator('thead .ant-table-selection-column')]) {
+      expect(await pinned.evaluate(node => {
+        const rect = node.getBoundingClientRect();
+        return [rect.left + 3, rect.left + rect.width / 2, rect.right - 3].every(x => {
+          const target = document.elementFromPoint(x, rect.top + rect.height / 2);
+          return target && node.contains(target);
+        });
+      })).toBe(true);
+    }
     const pageBounds = await page.evaluate(() => ({ width: innerWidth, scroll: document.documentElement.scrollWidth }));
     expect(pageBounds.scroll).toBeLessThanOrEqual(pageBounds.width + 1);
     await page.screenshot({ path: testInfo.outputPath(`seller-sync-result-${viewport.width}.png`), animations: 'disabled' });
+    await page.getByRole('button', { name: `Actions for ${seller.name}`, exact: true }).click();
+    await expect(page.getByRole('menuitem', { name: 'Check live sync status', exact: true })).toBeVisible();
   });
 }
 

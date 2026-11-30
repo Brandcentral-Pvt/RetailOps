@@ -10,7 +10,7 @@ The changes repair existing provider workflows and reuse their durable history. 
 
 ### Playwright jobs
 
-`ScrapeJobHistory` and `ScrapeJobDetails` remain the authorities for job identity, selection, ownership, results and cancellation. Admission canonicalizes the supplied internal catalog IDs against SQL, verifies every seller, deduplicates the selection and writes the job and its details in one transaction. Detail insertion uses `OPENJSON`, including for a 500-record selection, rather than one insertion round trip per record.
+`ScrapeJobHistory` and `ScrapeJobDetails` remain the authorities for job identity, selection, ownership, results and cancellation. Admission canonicalizes the supplied internal catalog IDs against SQL, verifies every seller, deduplicates the selection and writes the job and its details in one transaction. Detail insertion uses `OPENJSON`, including for a 500-record selection, rather than one insertion round trip per record. Selected HTTP requests are limited to 500 records; full-seller scraper admission is limited to 100,000 catalog records and rejects larger requests explicitly.
 
 SQL application locks serialize admission and execution capacity across API processes. Duplicate compatible requests reuse the recorded job. A different selection for an already active seller, or overlapping bulk work, is rejected rather than silently omitted. Execution claims a renewable 120-second lease by default. Heartbeats extend only a currently valid lease; an expired owner cannot resurrect itself. The existing global job limit applies across workers, rather than once per PM2 process.
 
@@ -18,13 +18,13 @@ Recovery reads internal IDs from the detail ledger. Completed items remain compl
 
 Cancellation is persisted and observed by other workers. An in-flight provider response cannot commit after cancellation has won the transaction. A stale lease cannot finalize a replacement worker's run. Status and counts are read from SQL. Expired running leases are presented as queued for recovery; they are not presented as confirmed live execution. Cancellation acknowledgement remains nonterminal until the recorded result is cancelled.
 
-The scheduler retains startup and hourly recovery. Its completeness retry passes catalog row identities, and a cancellation or newly ineligible result stops that seller's retries within the current sweep. Global sweep completion counts exclude failed sellers and distinguish complete, partial and failed outcomes.
+The scheduler retains startup and hourly recovery, with at most 100 jobs considered per pass. A lease that is still valid during startup can wait until the next hourly sweep after expiry; expiry alone does not immediately start a replacement worker. Its completeness retry passes catalog row identities, and a cancellation or newly ineligible result stops that seller's retries within the current sweep. Global sweep completion counts exclude failed sellers and distinguish complete, partial and failed outcomes.
 
 ### Seller live sync
 
 Individual seller runs share `LiveSyncRuns` with a `SellerScopeId` discriminator. `SellerLiveSyncItems` records the exact accepted catalog IDs and product codes. Existing global runs remain separate in history and aggregate reporting, so parent and child totals are not added together.
 
-A request returns its durable `runId` only after admission commits. Concurrent requests for the same seller follow the existing active run. A run has a renewable 120-second SQL lease; Redis quota and provider concurrency controls remain in use, but process-local maps do not answer seller status. Status reads or a new admission reconcile an expired run to `INTERRUPTED`.
+A request returns its durable `runId` only after admission commits. Concurrent requests reuse the seller's active run only when its ledger covers their eligible selection; a request containing additional products receives `409 seller_sync_scope_busy`. A run has a renewable 120-second SQL lease; Redis quota and provider concurrency controls remain in use, but process-local maps do not answer seller status. Status reads or a new admission reconcile an expired run to `INTERRUPTED`.
 
 Live recovery is an explicit retry into a new run. `retryRunId` is validated against the selected seller and must name a terminal run. SQL reloads only failed or unfinished items from that run. Successfully completed and intentionally skipped items are excluded, and a selected-ASIN retry cannot expand to the full seller catalog.
 
