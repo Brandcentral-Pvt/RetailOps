@@ -20,6 +20,13 @@ async function mock(page,{failYesterday=false,withOperations=false,manyProducts=
   const send=(body,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(body)});
   if(path.endsWith('/auth/me'))return send({success:true,data:withOperations?{...user,permissions:[...user.permissions,'tasks_view','targets_view']}:user});
   if(path.endsWith('/dashboard/options'))return send({success:true,data:{sellers:[{id:'s1',name:'Seller'}],managers:[]}});
+  if(path.endsWith('/dashboard/operations')){
+   const sellerId=u.searchParams.get('sellerId'),managerId=u.searchParams.get('managerId');
+   const effectiveScope={...scope,managerId};
+   calls.push({mode:'operations',sellerId,managerId,start:u.searchParams.get('startDate'),end:u.searchParams.get('endDate')});
+   const seller={sellerId:'s1',sellerName:'Seller',marketplace:'amazon.in',health:{score:null,observedWeight:30,maxWeight:100,severity:'critical',evidence:{stock:{weight:40,value:null},catalog:{weight:30,value:null},gms:{weight:15,value:28.57},ads:{weight:15,value:14.29}}},catalog:{active:3,knownStock:2,outOfStock:1,oosPct:50,fresh:1,stale:1,unknownScrape:1,lastScrapedAt:'2026-11-28T10:00:00'},sources:{gms:{state:'partial',latestDate:'2026-11-28',observedDays:2,expectedDays:7,lagDays:2},ads:{state:'stale',latestDate:'2026-11-25',observedDays:1,expectedDays:7,lagDays:5}},tasks:withOperations?{open:3,overdue:2,slaBreached:1,completed30d:3,completedWithDue30d:2,onTime30d:1,onTimePct:50,reworked30d:1}:null,sync:null};
+   return send({success:true,scope:effectiveScope,data:{asOf:'2026-11-30T10:00:00',sellerCount:1,policy:{minScoreWeight:70},sellers:[seller],riskCount:2,riskCounts:{critical:1,warning:1,info:0},risks:[{id:'s1:stock',code:'stock',sellerId:'s1',sellerName:'Seller',severity:'critical',message:'Last reported stock risk',action:'Review affected listings.',panel:'ops-seller-health'},{id:'s1:ads_stale',code:'ads_stale',sellerId:'s1',sellerName:'Seller',severity:'warning',message:'Advertising report date is stale',action:'Check reporting coverage.',panel:'ops-source-freshness'}]}});
+  }
   if(path.endsWith('/dashboard/tasks'))return send({success:true,scope,instances:[{Id:'t1',Title:'Priority example',Status:'ASSIGNED',DashboardStatus:'PENDING',SellerId:'s1',SellerName:'Seller',Priority:'HIGH'}],summary:{total:205,overdue:40,slaBreached:2,slaAtRisk:3,counts:{PENDING:205}}});
   if(path.endsWith('/dashboard/targets'))return send({success:true,scope,data:[{Id:'goal1',SellerId:'s1',SellerName:'Seller',GoalType:'GMS',TotalTargetValue:'1000',overallAchieved:null,observedActual:100,period:{start:'2026-11-01',end:'2026-11-30'},coverage:{coveredDays:1,expectedDays:28},status:'unknown'}]});
   if(path.endsWith('/dashboard')){
@@ -174,4 +181,26 @@ test('Phase 5 manual refresh bypasses financial cache and preserves selected dat
  expect(refreshed.every(c=>c.start===initial.start&&c.end===initial.end&&c.sellerId===initial.sellerId&&c.managerId===initial.managerId)).toBeTruthy();
  await expect(gmsTile(page)).toHaveText('₹111');
  await expect(page.getByRole('button',{name:'Refresh data'})).toBeEnabled();
+});
+
+test('Phase 6 risk triage, freshness, task coverage and seller filtering use scoped live observations',async({page})=>{
+ const {release,calls}=await mock(page,{withOperations:true});release();
+ await page.goto('/tests/fixtures/dashboard-range.html');
+ await expect(gmsTile(page)).toHaveText('₹111');
+ const risk=page.locator('#ops-risk-queue');
+ await expect(risk.getByText('Last reported stock risk')).toBeVisible();
+ await expect(risk.getByText('Advertising report date is stale')).toBeVisible();
+ await risk.getByRole('button',{name:'Critical 1'}).click();
+ await expect(risk.getByText('Advertising report date is stale')).toHaveCount(0);
+ await expect(risk.getByText('Next action: Review affected listings.')).toBeVisible();
+ await risk.getByRole('button',{name:'View evidence'}).click();
+ await expect(page.locator('#ops-seller-health')).toBeVisible();
+ await expect(page.locator('#ops-seller-health')).toContainText('30/100 evidence weight');
+ await expect(page.locator('#ops-source-freshness')).toContainText('Stale report date');
+ await expect(page.locator('#ops-task-performance')).toContainText('50.0%');
+ await expect(page.locator('#ops-task-performance')).toContainText('1 of 2 with due dates');
+ await expect(page.locator('#ops-sync-history')).toHaveCount(0);
+ await risk.getByRole('button',{name:'Filter seller'}).click();
+ await expect.poll(()=>calls.some(x=>x.mode==='operations'&&x.sellerId==='s1')).toBe(true);
+ expect(calls.filter(x=>x.mode==='operations').every(x=>x.start===null&&x.end===null)).toBe(true);
 });
