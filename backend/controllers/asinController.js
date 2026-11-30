@@ -1780,6 +1780,10 @@ exports.importFromCsv = async (req, res) => {
     const { sellerId } = req.body;
     if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
 
+    const sellerSecurity=require('../services/sellerSecurity');
+    try{await sellerSecurity.checkedSeller({pool:await getPool(),sql,user:req.user,id:sellerId,active:true});}
+    catch(e){if(req.file&&fs.existsSync(req.file.path))fs.unlinkSync(req.file.path);return sellerSecurity.sendError(res,e);}
+
     const workbook = XLSX.readFile(req.file.path);
     // 1. Initial attempt to read data
     let data = [];
