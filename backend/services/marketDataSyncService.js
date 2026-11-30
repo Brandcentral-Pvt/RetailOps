@@ -2492,7 +2492,7 @@ class MarketDataSyncService {
             };
 
             // Build SQL UPDATE
-            const setClause = Object.keys(updates).map((k, i) => `${k} = @val${i}`).join(', ');
+            const setClause = Object.keys(updates).map((k, i) => k==='Status'?`Status=CASE WHEN SellerPauseOwned=1 OR Status IN ('Archived','Inactive') THEN Status ELSE @val${i} END`:`${k} = @val${i}`).join(', ');
             const request = pool.request();
             Object.keys(updates).forEach((k, i) => {
                 request.input(`val${i}`, updates[k]);
