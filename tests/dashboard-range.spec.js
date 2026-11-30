@@ -24,7 +24,7 @@ async function mock(page,{failYesterday=false,withOperations=false,manyProducts=
   if(path.endsWith('/dashboard/targets'))return send({success:true,scope,data:[{Id:'goal1',SellerId:'s1',SellerName:'Seller',GoalType:'GMS',TotalTargetValue:'1000',overallAchieved:null,observedActual:100,period:{start:'2026-11-01',end:'2026-11-30'},coverage:{coveredDays:1,expectedDays:28},status:'unknown'}]});
   if(path.endsWith('/dashboard')){
    const start=u.searchParams.get('startDate'),end=u.searchParams.get('endDate'),mode=u.searchParams.get('mode');
-   calls.push({start,end,mode,sellerId:u.searchParams.get('sellerId'),managerId:u.searchParams.get('managerId')});
+   calls.push({start,end,mode,sellerId:u.searchParams.get('sellerId'),managerId:u.searchParams.get('managerId'),refresh:u.searchParams.get('refresh')});
    const selected=start===yesterday&&end===yesterday;
    if(selected&&failYesterday)return send({error:'Gateway timeout'},504);
    if(mode==='products'&&!selected)await firstProducts;
@@ -158,4 +158,20 @@ test('Phase 4 product inspection, search, pagination and scope reset',async({pag
  await page.getByRole('button',{name:'Reset scope'}).click();
  await expect(page.getByRole('button',{name:'Reset scope'})).toBeDisabled();
  await expect(page.getByRole('button',{name:'Sync sources'})).toHaveCount(0);
+});
+
+test('Phase 5 manual refresh bypasses financial cache and preserves selected dates and seller',async({page})=>{
+ const {release,calls}=await mock(page,{manyProducts:true});release();
+ await page.goto('/tests/fixtures/dashboard-range.html');
+ await expect(gmsTile(page)).toHaveText('₹111');
+ await expect(page.getByTestId('dashboard-product-table')).toBeVisible();
+ const initial=calls.find(c=>c.mode==='overview');
+ expect(initial).toBeDefined();
+ const before=calls.length;
+ await page.getByRole('button',{name:'Refresh data'}).click();
+ await expect.poll(()=>calls.slice(before).filter(c=>c.refresh==='1').map(c=>c.mode).sort()).toEqual(['overview','products']);
+ const refreshed=calls.slice(before).filter(c=>c.refresh==='1');
+ expect(refreshed.every(c=>c.start===initial.start&&c.end===initial.end&&c.sellerId===initial.sellerId&&c.managerId===initial.managerId)).toBeTruthy();
+ await expect(gmsTile(page)).toHaveText('₹111');
+ await expect(page.getByRole('button',{name:'Refresh data'})).toBeEnabled();
 });

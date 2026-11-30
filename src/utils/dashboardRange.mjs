@@ -30,6 +30,7 @@ export function matchesDashboardPeriod(data,start,end){
 export function dashboardErrorText(error){
  const body=error?.response?.data;
  if(error?.response?.status===400&&typeof body?.error==='string')return body.error;
+ if(error?.response?.status===429)return 'Dashboard reporting is busy. Retry shortly.';
  if(error?.response?.status===403)return 'You no longer have access to this selection.';
  if(error?.code==='ECONNABORTED'||error?.response?.status===502||error?.response?.status===504)return 'Dashboard request timed out. Retry or select a shorter date range.';
  return 'Dashboard data could not be loaded. Retry this selection.';

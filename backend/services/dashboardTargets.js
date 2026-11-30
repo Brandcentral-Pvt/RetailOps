@@ -5,6 +5,7 @@ const {buildOwnerBatch}=require('./dashboardFinancialRead');
 const {metricProjection,exactSum}=require('./dashboardFinancialMetrics');
 const {projection:adsProjection,summarize:adsSummary}=require('./dashboardAdsMetrics');
 const {buildInClause}=require('../utils/sqlHelpers');
+const {queryWithDeadline}=require('./dashboardReadBudget');
 const pad=n=>String(n).padStart(2,'0');
 const dayKey=d=>d instanceof Date?d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate()):String(d).slice(0,10);
 const dayCount=(a,b)=>a>b?0:(Date.parse(b)-Date.parse(a))/86400000+1;
@@ -46,13 +47,13 @@ function shapeTarget(t,{today,gmsRows,adsRows}){
  return {...t,period,through:expectedDays?through:null,overallAchieved:actual,observedActual:observed,progress,status,closed,
   coverage:{coveredDays,expectedDays,complete},definition:'full_target_period_actual_through_today'};
 }
-async function readDashboardTargets({pool,sql,scope,startDate,endDate,today=dayKey(new Date())}){
+async function readDashboardTargets({pool,sql,scope,startDate,endDate,today=dayKey(new Date()),signal}){
  validateWindow(startDate,endDate);
  if(scope.empty)return [];
  const req=pool.request();
  const where=scope.unrestricted?'':' AND t.SellerId IN ('+buildInClause(req,'targetSeller',scope.sellerIds)+')';
  req.input('from',sql.VarChar(10),startDate).input('to',sql.VarChar(10),endDate);
- const r=await req.query(`
+ const r=await queryWithDeadline(req,`
  SELECT TOP(1001) t.Id,t.SellerId,s.Name AS SellerName,t.BrandManager,UPPER(t.GoalType) AS GoalType,
  UPPER(t.TargetType) AS TargetType,t.[Year],t.[Month],CONVERT(varchar(50),t.TotalTargetValue) AS TotalTargetValue
  FROM dbo.GmsTargets t JOIN dbo.Sellers s ON s.Id=t.SellerId
@@ -60,7 +61,7 @@ async function readDashboardTargets({pool,sql,scope,startDate,endDate,today=dayK
  AND ((UPPER(t.TargetType)='YEARLY' AND t.[Year] BETWEEN YEAR(CONVERT(date,@from,23)) AND YEAR(CONVERT(date,@to,23)))
  OR (UPPER(t.TargetType)='MONTHLY' AND t.[Month] BETWEEN 1 AND 12 AND t.[Year]*100+t.[Month] BETWEEN YEAR(CONVERT(date,@from,23))*100+MONTH(CONVERT(date,@from,23)) AND YEAR(CONVERT(date,@to,23))*100+MONTH(CONVERT(date,@to,23))))
  ORDER BY t.[Year],t.[Month],t.SellerId,t.GoalType,t.Id;
- `);
+ `,signal);
  if(r.recordset.length>1000)throw new AdsScopeError('dashboard_targets_too_large','Narrow the seller or date selection for target analytics.',422);
  const targets=r.recordset.filter(t=>targetPeriod(t));
  const active=targets.filter(t=>targetPeriod(t).start<=today);
@@ -82,7 +83,7 @@ async function readDashboardTargets({pool,sql,scope,startDate,endDate,today=dayK
  AND AP.SellerId IN (${ids.map((_,i)=>'@dashSeller_'+i).join(',')})
  GROUP BY AP.SellerId,AP.Marketplace,AP.Currency,s.Marketplace,AP.Date;
  `:"SELECT CAST(NULL AS varchar(50)) AS SellerId WHERE 1=0;";
- const data=await request.query(gms+ads);
+ const data=await queryWithDeadline(request,gms+ads,signal);
  if(data.recordsets?.length!==2)throw Error('Unexpected dashboard target result');
  const gmsRows=data.recordsets[0],adsRows=data.recordsets[1].filter(row=>{
   const ctx=resolveContext({Id:row.SellerId,Marketplace:row.CatalogMarketplace});

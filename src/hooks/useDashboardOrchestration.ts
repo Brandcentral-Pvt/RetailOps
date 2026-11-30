@@ -3,16 +3,16 @@
  */
 
 import {
-    useCallback, useEffect, useMemo
+    useCallback, useEffect, useMemo,useRef
 } from 'react';
 import {
     useQuery, useQueryClient, type QueryKey
 } from '@tanstack/react-query';
 import { apiClient } from '../lib/api-client';
 import { useDashboardStore } from '../store/dashboardStore';
-import { EVENT_BUS } from '../store/eventBus';
 
 import { useRealTimeDashboard } from './useRealTimeDashboard';
+import {useDashboardStages} from './useDashboardStages';
 import { useOptimisticMutation } from './useOptimisticMutation';
 import { useAuth } from '../contexts/AuthContext';
 import { dashboardPrincipal,canDashboardPermission,matchesDashboardScope } from '../utils/dashboardScope.mjs';
@@ -62,10 +62,9 @@ function makeBackoffFn(baseMs: number) {
 
 export function useDashboardOrchestration(cfg: OrchestrationConfig = {}) {
     const {
-        pollIntervalSeconds: pollInt = 60, // ✅ default polling ON (60s) — dashboard was static before
+        pollIntervalSeconds: pollInt = 120,
         sseEndpoint,
         sseSilenceThresholdSeconds: sseSilence = 15,
-        defaultRetryAttempts: rawRetries = 3,
         backoffBaseMs: rawBaseMs = 1_000,
         sellerId,
         managerId,
@@ -74,11 +73,9 @@ export function useDashboardOrchestration(cfg: OrchestrationConfig = {}) {
         period,
     } = cfg;
 
-    const retries = Math.max(rawRetries, 1);
     const baseMs = Math.max(rawBaseMs, 100);
 
     const qc = useQueryClient();
-    const relay = EVENT_BUS; // module singleton — stable reference
 
     // ── Stable backoff functions (created once per hook invocation) ───────────
     const dashboardBackoff = useMemo(() => makeBackoffFn(baseMs), [baseMs]);
@@ -93,78 +90,65 @@ export function useDashboardOrchestration(cfg: OrchestrationConfig = {}) {
     // No placeholder data or progressive snapshots across authorization keys.
     // Each request is independently authorized by its endpoint.
     const filters={sellerId,managerId,startDate,endDate,period};
+    const manualRefresh=useRef(false);
     const rangeError=dashboardRangeError(startDate,endDate);
     const retryTransient=(count:number,error:any)=>count<1&&![400,401,403,404,422,429,502,504].includes(error?.response?.status)&&error?.code!=='ECONNABORTED';
     const dashboardQuery=useQuery({
         queryKey:[...QK_DASHBOARD,'scoped',principal,sellerId??'all',managerId??'all',startDate,endDate,period],
         enabled:!!principal&&!rangeError,
         queryFn:async({signal})=>{
-            const data=(await apiClient.get('/dashboard',{params:{...filters,mode:'overview'},signal,timeout:45000})).data;
+            const data=(await apiClient.get('/dashboard',{params:{...filters,mode:'overview',refresh:manualRefresh.current?'1':undefined},signal,timeout:45000})).data;
             if(!data?.scope||typeof data.scope.empty!=='boolean'||typeof data.scope.unrestricted!=='boolean'||!Array.isArray(data.scope.sellerIds))throw Error('Dashboard scope unavailable');
             if(!matchesDashboardPeriod(data,startDate,endDate))throw Error('Dashboard response date range mismatch');
             return data;
         },
         staleTime:60_000,gcTime:0,placeholderData:undefined,refetchOnWindowFocus:false,refetchOnReconnect:true,
         retry:retryTransient,
-        retryDelay:dashboardBackoff,refetchInterval:pollInt>0?pollInt*1000:false,
+        retryDelay:dashboardBackoff,refetchInterval:pollInt>0?pollInt*1000:false,refetchIntervalInBackground:false,
     });
     const dashData=rangeError||dashboardQuery.isError?null:dashboardQuery.data??null;
     const scope=dashData?.scope;
-    const scopeKey=scope?JSON.stringify([scope.unrestricted,scope.empty,scope.sellerIds]):'unresolved';
+    const scopeKey=scope?JSON.stringify([scope.unrestricted,scope.empty,[...scope.sellerIds].sort(),scope.managerId]):'unresolved';
     const scopedEnabled=!!principal&&!!scope&&!scope.empty;
+    const stageKey=scopedEnabled?JSON.stringify([principal,scopeKey,sellerId??'all',managerId??'all',startDate,endDate,period]):null;
+    const stages=useDashboardStages(stageKey);
     const productsQuery=useQuery({
         queryKey:[...QK_DASHBOARD,'products',principal,sellerId??'all',managerId??'all',startDate,endDate,period,scopeKey],
-        enabled:scopedEnabled,
+        enabled:scopedEnabled&&stages.products,
         queryFn:async({signal})=>{
-            const data=(await apiClient.get('/dashboard',{params:{...filters,mode:'products'},signal,timeout:45000})).data;
+            const data=(await apiClient.get('/dashboard',{params:{...filters,mode:'products',refresh:manualRefresh.current?'1':undefined},signal,timeout:45000})).data;
             if(!matchesDashboardPeriod(data,startDate,endDate)||!sameDashboardScope(data.scope,scope)||!Array.isArray(data.tableData))throw Error('Dashboard product response scope or date range mismatch');
             return data;
         },
         staleTime:60_000,gcTime:0,placeholderData:undefined,refetchOnWindowFocus:false,refetchOnReconnect:true,
-        retry:retryTransient,retryDelay:dashboardBackoff,
+        retry:retryTransient,retryDelay:dashboardBackoff,refetchInterval:pollInt>0?pollInt*1000+15000:false,refetchIntervalInBackground:false,
     });
     const targetsQuery=useQuery({
         queryKey:[...QK_TARGETS,'dashboard',principal,sellerId??'all',managerId??'all',scopeKey,startDate,endDate],
-        enabled:scopedEnabled&&canTargets,
+        enabled:scopedEnabled&&canTargets&&stages.targets,
         queryFn:async({signal})=>{
             const r=await apiClient.get('/dashboard/targets',{params:{sellerId,managerId,startDate:dashData?.period?.startDate,endDate:dashData?.period?.endDate},signal,timeout:45000});
             if(!sameDashboardScope(r.data?.scope,scope)||!Array.isArray(r.data?.data))throw Error('Dashboard target scope mismatch');
             return r.data.data;
         },
         staleTime:60_000,gcTime:0,placeholderData:undefined,refetchOnWindowFocus:false,
-        retry:(count,error:any)=>![400,401,403,404,422].includes(error?.response?.status)&&count<retries,
-        retryDelay:targetsBackoff,
+        retry:retryTransient,
+        retryDelay:targetsBackoff,refetchInterval:pollInt>0?Math.max(180000,pollInt*1000):false,refetchIntervalInBackground:false,
     });
     const alertsQuery=useQuery({
         queryKey:[...QK_ALERTS,'dashboard',principal,sellerId??'all',managerId??'all',scopeKey],
-        enabled:scopedEnabled,
+        enabled:scopedEnabled&&stages.operations,
         queryFn:async({signal})=>{
             const r=await apiClient.get('/alerts',{params:{sellerId,managerId},signal});
             return r.data?.data??r.data;
         },
         staleTime:60_000,gcTime:0,placeholderData:undefined,refetchOnWindowFocus:false,
-        retry:(count,error:any)=>![400,401,403,404,422].includes(error?.response?.status)&&count<2,
-        retryDelay:alertsBackoff,
+        retry:retryTransient,
+        retryDelay:alertsBackoff,refetchInterval:60000,refetchIntervalInBackground:false,
     });
 
-    // ── 7 · Event bus → React Query bridge ───────────────────────────────────
-    // ✅ Fix 8: cleanup returned directly — no unsubBridge ref needed
-    useEffect(() => {
-        const onInvalidate = (evt: any) => {
-            if (evt?.queryKey) void qc.invalidateQueries({ queryKey: evt.queryKey });
-        };
-        const onGlobal = () => {
-            void qc.invalidateQueries({ queryKey: QK_DASHBOARD as unknown as QueryKey, exact: false });
-        };
-
-        relay.on('realtime:dataUpdated', onInvalidate);
-        relay.on('realtime:invalidateAll', onGlobal);
-
-        return () => {
-            relay.off('realtime:dataUpdated', onInvalidate);
-            relay.off('realtime:invalidateAll', onGlobal);
-        };
-    }, [qc, relay]);
+    // Realtime invalidation is centralized in useRealTimeDashboard, avoiding
+    // duplicate cancellation/restart of the same queries.
 
     // ── 8 · Optimistic mutations ──────────────────────────────────────────────
 
@@ -224,8 +208,13 @@ export function useDashboardOrchestration(cfg: OrchestrationConfig = {}) {
         // refetch — React Query keeps showing current data until fresh data
         // lands, and the progressive loader updates in place.
         if(rangeError)return;
-        await Promise.all([dashboardQuery.refetch(),...(scopedEnabled?[productsQuery.refetch(),alertsQuery.refetch(),...(canTargets?[targetsQuery.refetch()]:[])]:[])]);
-    }, [dashboardQuery.refetch,productsQuery.refetch,alertsQuery.refetch,targetsQuery.refetch,scopedEnabled,canTargets,rangeError]);
+        if(manualRefresh.current)return;
+        manualRefresh.current=true;
+        try{
+            stages.activate();
+            await Promise.all([dashboardQuery.refetch({cancelRefetch:false}),...(scopedEnabled?[...(stages.products?[productsQuery.refetch({cancelRefetch:false})]:[]),...(stages.operations?[alertsQuery.refetch({cancelRefetch:false})]:[]),...(canTargets&&stages.targets?[targetsQuery.refetch({cancelRefetch:false})]:[])]:[])]);
+        }finally{manualRefresh.current=false;}
+    }, [dashboardQuery.refetch,productsQuery.refetch,alertsQuery.refetch,targetsQuery.refetch,scopedEnabled,canTargets,rangeError,stages.activate,stages.products,stages.operations,stages.targets]);
 
     // ✅ Fix 2 + Fix 14: correct mutation call signature + real async wait
     const updateAsinTag = useCallback(
@@ -282,8 +271,8 @@ export function useDashboardOrchestration(cfg: OrchestrationConfig = {}) {
     const productStatus=dashStatus==='error'?'error':scope?.empty?'ready':productsQuery.isError?'error':productsData?'ready':'loading';
     const sectionStatus={
         kpis:dashStatus,revenueSeries:dashStatus,adsPerformance:dashStatus,categories:dashStatus,topProducts:productStatus,
-        alerts:!scope?'loading':scope.empty?'ready':alertsQuery.isError?'error':alertsQuery.isSuccess?'ready':'loading',
-        targets:!canTargets?'forbidden':!scope?'loading':scope.empty?'ready':targetsQuery.isError?'error':targetsQuery.isSuccess?'ready':'loading',
+        alerts:dashStatus==='error'?'error':!scope?'loading':scope.empty?'ready':alertsQuery.isError?'error':alertsQuery.isSuccess?'ready':'loading',
+        targets:!canTargets?'forbidden':dashStatus==='error'?'error':!scope?'loading':scope.empty?'ready':targetsQuery.isError?'error':targetsQuery.isSuccess?'ready':'loading',
     };
     const errors:Record<string,string>={};
     if(rangeError||dashboardQuery.isError)errors.kpis=rangeError||dashboardErrorText(dashboardQuery.error);
@@ -297,6 +286,7 @@ export function useDashboardOrchestration(cfg: OrchestrationConfig = {}) {
         sectionStatus,
         scope,
         principal,
+        operationsReady:stages.operations,
         // Section data
         kpis: kpisData,
         alerts: alertsData2,
@@ -330,7 +320,7 @@ export function useDashboardOrchestration(cfg: OrchestrationConfig = {}) {
         forceReload: forceRefresh,  // alias
 
         // Sync metadata
-        syncTimestamp: dashData?new Date(dashboardQuery.dataUpdatedAt).toISOString():null,
+        syncTimestamp: dashData?(dashData.performance?.financialReadAt||new Date(dashboardQuery.dataUpdatedAt).toISOString()):null,
         connectionStatus: connection.connected
             ? 'connected'
             : connection.reconnecting

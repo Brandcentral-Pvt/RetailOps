@@ -1,6 +1,8 @@
 const { sql, getPool } = require('../database/db');
 const { dateWindow }=require('../utils/gmsPhase1');
 const {readFinancialBatch}=require('../services/dashboardFinancialRead');
+const {loadFinancial}=require('../services/dashboardFinancialCache');
+const {admission,queryWithDeadline}=require('../services/dashboardReadBudget');
 const {exactSum,percentage:pct,change:deltaPct,rounded:round2,periodCoverage}=require('../services/dashboardFinancialMetrics');
 const { AdsScopeError } = require('../services/adsCanonicalScope');
 const dashboardScope=require('../services/dashboardScope');
@@ -56,6 +58,7 @@ exports.getDashboardData = async (req, res) => {
     const { period = '30d', startDate: startQuery, endDate: endQuery, sellerId,managerId,mode='full' } = req.query;
     if(!['full','overview','products'].includes(mode))throw new AdsScopeError('invalid_dashboard_mode','Invalid dashboard section.',400);
     const started=Date.now();
+    const refresh=req.query.refresh==='1';
 
     const range=parseDashboardWindow(startQuery,endQuery,period);
     const pool=await getPool();
@@ -99,36 +102,34 @@ exports.getDashboardData = async (req, res) => {
     const prevEndKey = toDateKey(prevEnd);
     const isCurrentRow = (row) => toDateKey(row.Date) >= startKey;
 
-    const reportRequest=buildDashReq()
-      .input('startDate',sql.Date,startDate)
-      .input('endDate',sql.Date,endDate)
-      .input('prevStart',sql.Date,prevStart);
-    // Start the bounded financial batch immediately. Cancel it if a date change
-    // closes the connection. All GMS outputs share one resolved fact set.
-    const financialPromise=readFinancialBatch({request:reportRequest,scope:canonicalScope,mode,signal:requestController.signal})
-      .then(data=>({data}),error=>({error}));
+    // Authorization is resolved anew before any cache lookup. The admission
+    // gate is used only for actual SQL work, not Redis hits.
+    const financialPromise=loadFinancial({
+      pool,user:req.user,scope:canonicalScope,mode,startDate:startKey,endDate:endKey,days,refresh,signal:requestController.signal,
+      load:()=>admission.run(()=>readFinancialBatch({request:buildDashReq().input('startDate',sql.Date,startDate).input('endDate',sql.Date,endDate).input('prevStart',sql.Date,prevStart),scope:canonicalScope,mode,signal:requestController.signal}),requestController.signal)
+    }).then(value=>value,error=>({error}));
 
     // 2. Aggregate Counts (parallel independent queries - each with own request)
     const hasExplicitFilter=canonicalScope.managerId!==null||canonicalScope.requested.length>0||canonicalScope.empty;
     const emptyResult={recordset:[]};
+    const readMeta=(request,query)=>queryWithDeadline(request,query,requestController.signal);
     const [
       sellerCountsResult,
-      asinCountsResult,
+      catalogResult,
       alertsResult,
       userActionStatsResult,
       teamActionStatsPromise,
-      asinsGroupedResult,
       sellersMapResult,
-    ] = mode==='products'?[emptyResult,emptyResult,emptyResult,emptyResult,emptyResult,emptyResult,emptyResult]:await Promise.all([
-      buildDashReq().query(`
+    ] = mode==='products'?[emptyResult,emptyResult,emptyResult,emptyResult,emptyResult,emptyResult]:await Promise.all([
+      readMeta(buildDashReq(),`
         SELECT 
           COUNT(*) as Total,
           SUM(CASE WHEN IsActive = 1 THEN 1 ELSE 0 END) as Active
         FROM Sellers ${sellerFilter}
       `),
-      buildDashReq().query(`
+      readMeta(buildDashReq(),`
         SELECT 
-          COUNT(*) as Total,
+          SellerId,GROUPING(SellerId) AS IsTotal,COUNT(*) as Total,
           SUM(CASE WHEN Status IN ('Active', 'Scraping') THEN 1 ELSE 0 END) as Active,
           SUM(CASE WHEN Status IN ('Active', 'Scraping')
                    AND (AvailabilityStatus LIKE '%unavailable%' OR AvailabilityStatus LIKE '%out of stock%')
@@ -136,36 +137,37 @@ exports.getDashboardData = async (req, res) => {
           SUM(CASE WHEN CreatedAt >= DATEADD(month, DATEDIFF(month, 0, GETDATE()), 0) THEN 1 ELSE 0 END) as NewThisMonth,
           SUM(ISNULL(CurrentPrice, 0)) as PortfolioValue
         FROM Asins ${asinFilter}
+        GROUP BY GROUPING SETS ((SellerId),());
       `),
-      buildDashReq().query(`
+      readMeta(buildDashReq(),`
         SELECT TOP 5 Id, Severity, Message, CreatedAt 
         FROM Alerts ${alertFilter} 
         ORDER BY CreatedAt DESC
       `),
-      hasExplicitFilter?Promise.resolve({recordset:[]}):pool.request()
-        .input('userId', sql.VarChar, req.user.Id || req.user._id.toString())
-        .query(`
+      hasExplicitFilter?Promise.resolve({recordset:[]}):readMeta(pool.request()
+        .input('userId', sql.VarChar, req.user.Id || req.user._id.toString()),`
           SELECT Status, COUNT(*) as Count 
           FROM Actions 
           WHERE AssignedTo = @userId 
           GROUP BY Status
         `),
       isGlobalUser&&!hasExplicitFilter
-        ? pool.request().query(`
+        ? readMeta(pool.request(),`
             SELECT Status, COUNT(*) as Count FROM Actions GROUP BY Status
           `)
         : Promise.resolve({ recordset: [] }),
-      buildDashReq().query('SELECT SellerId, COUNT(*) as Count FROM Asins '+asinFilter+' GROUP BY SellerId'),
-      buildDashReq().query('SELECT Id, Marketplace FROM Sellers '+sellerFilter)
+      readMeta(buildDashReq(),'SELECT Id, Marketplace FROM Sellers '+sellerFilter)
     ]);
     const financial=await financialPromise;
     if(requestController.signal.aborted)return;
     if(financial.error)throw financial.error;
     const {data:{gmsDaily,adsDaily,sellerRows,sellingRows,topRows,sparkRows,portfolioRows}}=financial;
-    console.info('[dashboard financial read]',{mode,days,elapsedMs:Date.now()-started,gmsDays:gmsDaily.length,products:topRows.length});
+    const performance={cache:financial.status,financialReadAt:financial.readAt,elapsedMs:Date.now()-started};
+    console.info('[dashboard financial read]',{mode,days,...performance,gmsDays:gmsDaily.length,products:topRows.length,...admission.stats()});
 
     const sellerCounts = sellerCountsResult;
-    const asinCounts = asinCountsResult;
+    const asinCounts={recordset:catalogResult.recordset.filter(r=>r.IsTotal===1)};
+    const asinsGroupedResult={recordset:catalogResult.recordset.filter(r=>r.IsTotal===0).map(r=>({SellerId:r.SellerId,Count:r.Total}))};
     const { recordset: userActionRows } = userActionStatsResult;
 
     const userStats = { pending: 0, inProgress: 0, review: 0, completed: 0, total: 0 };
@@ -348,6 +350,7 @@ exports.getDashboardData = async (req, res) => {
 
     const response = {
       scope:dashboardScope.publicScope(canonicalScope),
+      performance,
       kpi,
       revenue: revenueData,
       areaSeries,
@@ -435,7 +438,7 @@ exports.getDashboardData = async (req, res) => {
       gmsByMarketplace,portfolio,
     };
 
-    if(mode==='products')return res.json({scope:response.scope,period:response.period,tableData,rankedAsins:topRows.length,rankedRevenue:round2(rankedTotal),gmsRevenue:response.gms.revenue,portfolio});
+    if(mode==='products')return res.json({scope:response.scope,period:response.period,performance,tableData,rankedAsins:topRows.length,rankedRevenue:round2(rankedTotal),gmsRevenue:response.gms.revenue,portfolio});
     res.json({...response,productsIncluded:mode==='full'});
   } catch (error) {
     requestController.abort();
@@ -443,6 +446,7 @@ exports.getDashboardData = async (req, res) => {
       if(!(error instanceof AdsScopeError))console.error('[dashboard read failed]',error.code||error.name,error.message);
       const timeout=error.code==='ETIMEOUT';
       const status=error instanceof AdsScopeError?error.status:timeout?504:500;
+      if(status===429)res.set?.('Retry-After','5');
       res.status(status).json({error:error instanceof AdsScopeError?error.message:timeout?'Dashboard query timed out. Retry or narrow the date range.':'Dashboard data unavailable',code:error instanceof AdsScopeError?error.code:timeout?'dashboard_timeout':'dashboard_unavailable'});
     }
   } finally {
@@ -590,22 +594,31 @@ exports.getDashboardOptions=async(req,res)=>{
  catch(e){return res.status(e instanceof AdsScopeError?e.status:500).json({success:false,code:e.code||'dashboard_options_unavailable',message:e instanceof AdsScopeError?e.message:'Dashboard options unavailable.'});}
 };
 
-exports.getDashboardTasks=async(req,res)=>{
- res.set('Cache-Control','private, no-store');
- try{
-  const pool=await getPool();
-  const scope=await dashboardScope.resolveDashboardScope({pool,sql,user:req.user,sellerId:req.query.sellerId,managerId:req.query.managerId});
-  const data=await require('../services/dashboardTaskIntelligence').readTaskSnapshot({pool,sql,scope});
-  return res.json({success:true,...data,total:data.summary.total,scope:dashboardScope.publicScope(scope)});
- }catch(e){return res.status(e instanceof AdsScopeError?e.status:500).json({success:false,message:e instanceof AdsScopeError?e.message:'Dashboard tasks unavailable.'});}
-};
-
-exports.getDashboardTargets=async(req,res)=>{
- res.set('Cache-Control','private, no-store');
- try{
-  const pool=await getPool();
-  const scope=await dashboardScope.resolveDashboardScope({pool,sql,user:req.user,sellerId:req.query.sellerId,managerId:req.query.managerId});
-  const data=await require('../services/dashboardTargets').readDashboardTargets({pool,sql,scope,startDate:req.query.startDate,endDate:req.query.endDate});
-  return res.json({success:true,data,scope:dashboardScope.publicScope(scope)});
- }catch(e){return res.status(e instanceof AdsScopeError?e.status:500).json({success:false,message:e instanceof AdsScopeError?e.message:'Dashboard targets unavailable.'});}
-};
+// Independent heavy secondary reads share the same admission budget and
+// stop on disconnect. Scope is always re-resolved before admission.
+function scopedSecondary(read){
+ return async(req,res)=>{
+  res.set?.('Cache-Control','private, no-store');
+  const controller=new AbortController();
+  const onClose=()=>{if(!res.writableEnded)controller.abort();};
+  res.once?.('close',onClose);
+  try{
+   const pool=await getPool();
+   const scope=await dashboardScope.resolveDashboardScope({pool,sql,user:req.user,sellerId:req.query.sellerId,managerId:req.query.managerId});
+   const data=await admission.run(()=>read({pool,sql,scope,signal:controller.signal},req),controller.signal);
+   if(!controller.signal.aborted&&!res.destroyed)res.json({success:true,...data,scope:dashboardScope.publicScope(scope)});
+  }catch(e){
+   if(controller.signal.aborted||res.destroyed||res.headersSent)return;
+   const status=e instanceof AdsScopeError?e.status:e.code==='ETIMEOUT'?504:500;
+   if(status===429)res.set?.('Retry-After','5');
+   res.status(status).json({success:false,message:e instanceof AdsScopeError?e.message:status===504?'Dashboard query timed out.':'Dashboard section unavailable.'});
+  }finally{res.off?.('close',onClose);}
+ };
+}
+exports.getDashboardTasks=scopedSecondary(async args=>{
+ const data=await require('../services/dashboardTaskIntelligence').readTaskSnapshot(args);
+ return {...data,total:data.summary.total};
+});
+exports.getDashboardTargets=scopedSecondary(async(args,req)=>({
+ data:await require('../services/dashboardTargets').readDashboardTargets({...args,startDate:req.query.startDate,endDate:req.query.endDate})
+}));

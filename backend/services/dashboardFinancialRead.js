@@ -48,11 +48,11 @@ function buildFinancialBatch(scope,mode='full'){
  // The products response includes daily GMS totals for the exact same
  // snapshot/denominator, not a client-supplied total.
  const daily=`
- SELECT g.Date,${p('OrderedRevenue','Revenue')},${p('OrderedUnits','Units',undefined,0)},${p('ShippedRevenue','ShippedRevenue')},${p('CustomerReturns','Returns',undefined,0)}
+ SELECT CONVERT(char(10),g.Date,23) AS [Date],${p('OrderedRevenue','Revenue')},${p('OrderedUnits','Units',undefined,0)},${p('ShippedRevenue','ShippedRevenue')},${p('CustomerReturns','Returns',undefined,0)}
  FROM #DashGms g GROUP BY g.Date ORDER BY g.Date;
  `;
  const overview=mode==='products'?'':`
- SELECT AP.Date,${adsProjection('AP')} FROM dbo.AdsProductDailyFacts AP
+ SELECT CONVERT(char(10),AP.Date,23) AS [Date],${adsProjection('AP')} FROM dbo.AdsProductDailyFacts AP
  WHERE AP.Date>=@prevStart AND AP.Date<DATEADD(day,1,@endDate) AND AP.ReportType='daily' AND AP.Currency='INR' ${adScope} GROUP BY AP.Date;
  SELECT g.SellerId,S.Name AS SellerName,S.Marketplace,
  ${p('OrderedRevenue','Revenue',current)},${p('OrderedUnits','Units',current,0)},${p('OrderedRevenue','PrevRevenue',prior)},
@@ -83,7 +83,7 @@ function buildFinancialBatch(scope,mode='full'){
  AD.FactRows,AD.AdSales,AD.AdSalesCount,AD.AdSpend,AD.AdSpendCount,AD.TotalSales,AD.TotalSalesCount,AD.OrganicSales,AD.OrganicSalesCount,AD.Orders,AD.OrdersCount,AD.Impressions,AD.ImpressionsCount,AD.Clicks,AD.ClicksCount,AD.acosPairCount,AD.tacosPairCount,AD.adSharePairCount,AD.roasPairCount,AD.ctrPairCount,AD.cpcPairCount,AD.Conversions,AD.ConversionsCount,AD.TotalUnits,AD.TotalUnitsCount,AD.cvrPairCount
  FROM #DashLeaders L JOIN dbo.Asins A ON A.Id=L.CatalogId JOIN dbo.Sellers S ON S.Id=L.SellerId
  LEFT JOIN AdsAgg AD ON AD.Asin=L.Asin AND AD.SellerId=L.SellerId ORDER BY L.RankNumber;
- SELECT g.Asin,g.SellerId,g.Date,${p('OrderedRevenue','Revenue')},${p('OrderedUnits','Units',undefined,0)}
+ SELECT g.Asin,g.SellerId,CONVERT(char(10),g.Date,23) AS [Date],${p('OrderedRevenue','Revenue')},${p('OrderedUnits','Units',undefined,0)}
  FROM #DashGms g JOIN #DashLeaders L ON L.Asin=g.Asin AND L.SellerId=g.SellerId AND L.CatalogId=g.CatalogId
  WHERE g.Date>=@startDate AND L.RankNumber<=25 GROUP BY g.Asin,g.SellerId,g.Date;
  -- The Pareto denominator is every mapped seller-ASIN with positive,
@@ -119,15 +119,11 @@ function buildFinancialBatch(scope,mode='full'){
  return base+daily+overview+products+'DROP TABLE #DashGms;';
 }
 async function readFinancialBatch({request,scope,mode,signal}){
- if(signal?.aborted)throw new AdsScopeError('dashboard_cancelled','Dashboard request cancelled.',499);
- const cancel=()=>{try{request.cancel();}catch(_){}};
- signal?.addEventListener('abort',cancel,{once:true});
- try{
-  const result=await request.query(buildFinancialBatch(scope,mode));
+ const {queryWithDeadline}=require('./dashboardReadBudget');
+ const result=await queryWithDeadline(request,buildFinancialBatch(scope,mode),signal);
   const r=result.recordsets;
   const count=mode==='full'?7:mode==='overview'?4:4;
   if(!Array.isArray(r)||r.length!==count)throw Error('Unexpected dashboard result sets');
   return {gmsDaily:r[0],adsDaily:mode==='products'?[]:r[1],sellerRows:mode==='products'?[]:r[2],sellingRows:mode==='products'?[]:r[3],topRows:mode==='overview'?[]:r[mode==='full'?4:1],sparkRows:mode==='overview'?[]:r[mode==='full'?5:2],portfolioRows:mode==='overview'?[]:r[mode==='full'?6:3]};
- }finally{signal?.removeEventListener('abort',cancel);}
 }
 module.exports={buildOwnerBatch,buildFinancialBatch,readFinancialBatch};
