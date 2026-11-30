@@ -139,7 +139,7 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - name: Verify seller data engine and responsive workspace
-        run: npx playwright test tests/sellers-phase2.spec.js tests/sellers-phase3.spec.js tests/sellers-phase4.spec.js
+        run: npx playwright test tests/sellers-phase2.spec.js tests/sellers-phase3.spec.js tests/sellers-phase4.spec.js --max-failures=3
       - uses: actions/upload-artifact@v4
         if: always()
         with:

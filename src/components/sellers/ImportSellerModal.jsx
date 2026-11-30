@@ -193,10 +193,10 @@ export default function ImportSellerModal({ onClose, onComplete }) {
     <div className={styles.footerActions}>
       <Button aria-label="Close seller import" onClick={requestClose} disabled={pendingWrite}>Close</Button>
       {tab === 'upload' && <>
-        {!batch && <Button type="primary" onClick={validate} disabled={!file || disabled} loading={busy === 'validate'}>Validate file</Button>}
+        {!batch && <Button type="primary" aria-label="Validate file" onClick={validate} disabled={!file || disabled} loading={busy === 'validate'}>Validate file</Button>}
         {batch && <Button onClick={newFile} disabled={disabled || uncertain}>New file</Button>}
-        {batch && ['READY', 'INVALID'].includes(batch.status) && <Button onClick={cancel} disabled={disabled || uncertain} loading={busy === 'cancel'}>Cancel batch</Button>}
-        {batch?.status === 'READY' && <Button type="primary" onClick={confirm} disabled={disabled || uncertain || !batch.canConfirm} loading={busy === 'confirm'}>Confirm import</Button>}
+        {batch && ['READY', 'INVALID'].includes(batch.status) && <Button aria-label="Cancel batch" onClick={cancel} disabled={disabled || uncertain} loading={busy === 'cancel'}>Cancel batch</Button>}
+        {batch?.status === 'READY' && <Button type="primary" aria-label="Confirm import" onClick={confirm} disabled={disabled || uncertain || !batch.canConfirm} loading={busy === 'confirm'}>Confirm import</Button>}
       </>}
     </div>
   </div>;
@@ -223,8 +223,8 @@ export default function ImportSellerModal({ onClose, onComplete }) {
               <span className={styles.muted}>{file ? `${(file.size / 1024).toFixed(1)} KiB selected` : 'Save your spreadsheet as CSV UTF-8.'}</span>
               <input ref={fileInput} type="file" accept=".csv,text/csv" aria-label="Seller CSV file" disabled={disabled}
                 onChange={event => { chooseFile(event.target.files?.[0]); event.target.value = ''; }} className={styles.fileInput} />
-              <div className={styles.uploadActions}><Button icon={<UploadOutlined />} disabled={disabled} onClick={() => fileInput.current?.click()}>{file ? 'Choose another file' : 'Choose CSV file'}</Button>
-                <Button icon={<DownloadOutlined />} disabled={disabled} loading={busy === 'template'} onClick={() => download('template')}>Download CSV template</Button></div>
+              <div className={styles.uploadActions}><Button icon={<UploadOutlined aria-hidden="true" />} aria-label={file ? 'Choose another file' : 'Choose CSV file'} disabled={disabled} onClick={() => fileInput.current?.click()}>{file ? 'Choose another file' : 'Choose CSV file'}</Button>
+                <Button icon={<DownloadOutlined aria-hidden="true" />} aria-label="Download CSV template" disabled={disabled} loading={busy === 'template'} onClick={() => download('template')}>Download CSV template</Button></div>
             </div>
             <div className={styles.requirements}><h3>File requirements</h3><dl>
               <div><dt>Required columns</dt><dd><code>name</code>, <code>sellerId</code>, <code>marketplace</code></dd></div>
@@ -234,7 +234,7 @@ export default function ImportSellerModal({ onClose, onComplete }) {
             </dl><p>New sellers are active. Catalog uploads and synchronization are separate actions after onboarding.</p></div>
           </> : <>
             <div className={styles.batchHeading}><div><h3>{batch.fileName}</h3><p>Created {dateTime(batch.createdAt)}</p></div><Tag color={status.color}>{status.label}</Tag>
-              <Button icon={<ReloadOutlined />} disabled={disabled} loading={busy === 'detail'} onClick={() => loadBatch(batch.id, pagination.page)}>Refresh status</Button></div>
+              <Button icon={<ReloadOutlined aria-hidden="true" />} aria-label="Refresh status" disabled={disabled} loading={busy === 'detail'} onClick={() => loadBatch(batch.id, pagination.page)}>Refresh status</Button></div>
             <div className={styles.summary}>{[['Source rows', summary?.totalRows], ['Valid rows', summary?.validRows], ['Rows to correct', summary?.invalidRows], ['Sellers created', summary?.createdCount]].map(([label, value]) => <div key={label}><span>{label}</span><strong>{count(value)}</strong></div>)}</div>
             {batch.status === 'READY' && <Alert type="info" showIcon title="Ready for your confirmation" description={`${count(summary?.validRows)} sellers will be created together. Review the rows and account managers below. This preview expires ${dateTime(batch.expiresAt)}.`} />}
             {batch.status === 'INVALID' && <Alert type="error" showIcon title="Correct the file before importing" description={`${count(summary?.invalidRows)} rows need correction. Download the error CSV, update the source file and validate it again. No sellers were created by this batch.`} />}
@@ -242,7 +242,7 @@ export default function ImportSellerModal({ onClose, onComplete }) {
             {previewRemoved && <Alert type="warning" showIcon title={`Batch ${status.label.toLowerCase()}`} description="This batch cannot create sellers. Only the file name, summary and timestamps are retained. Preview rows and error downloads are no longer available. Choose a new file and validate it again." />}
             {uncertain && <Alert type="warning" showIcon title="Confirmation status needs checking" description="Keep this batch and refresh its status before retrying. You can also reopen it from My import history." />}
             {!previewRemoved && <><div className={styles.rowsHeading}><div><h3>Seller rows</h3><p>{count(summary?.errorCount)} validation issues. Scroll the table sideways for all details.</p></div>
-              {Number(summary?.errorCount) > 0 && <Button icon={<DownloadOutlined />} disabled={disabled} loading={busy === 'errors'} onClick={() => download('errors')}>Download error CSV</Button>}</div>
+              {Number(summary?.errorCount) > 0 && <Button icon={<DownloadOutlined aria-hidden="true" />} aria-label="Download error CSV" disabled={disabled} loading={busy === 'errors'} onClick={() => download('errors')}>Download error CSV</Button>}</div>
             <div data-testid="seller-import-rows"><Table size="small" rowKey="row" columns={rowColumns} dataSource={batch.rows || []} loading={busy === 'detail'} pagination={false} scroll={{ x: 885 }} tableLayout="fixed" />
               <Pagination className={styles.pagination} size="small" current={pagination.page} pageSize={pagination.limit} total={pagination.total} showSizeChanger={false} disabled={disabled}
                 showTotal={(total, range) => `${range[0]} to ${range[1]} of ${count(total)} rows`} onChange={page => loadBatch(batch.id, page)} /></div></>}
@@ -250,7 +250,7 @@ export default function ImportSellerModal({ onClose, onComplete }) {
           </>}
         </> : <>
           <div className={styles.historyHeading}><div><h3>My import history</h3><p>Review your saved validation batches, results and error reports. Ready previews are available for 24 hours.</p></div>
-            <Button icon={<ReloadOutlined />} disabled={disabled} loading={busy === 'history'} onClick={() => loadHistory(history.pagination.page)}>Refresh history</Button></div>
+            <Button icon={<ReloadOutlined aria-hidden="true" />} aria-label="Refresh history" disabled={disabled} loading={busy === 'history'} onClick={() => loadHistory(history.pagination.page)}>Refresh history</Button></div>
           <div data-testid="seller-import-history"><Table size="small" rowKey="id" dataSource={history.items || []} loading={busy === 'history'} pagination={false} scroll={{ x: 800 }} tableLayout="fixed"
             locale={{ emptyText: 'No seller imports yet' }} columns={[
               { title: 'File', dataIndex: 'fileName', width: 235, ellipsis: true },

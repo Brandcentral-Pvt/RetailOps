@@ -59,7 +59,7 @@ export default function SellerPageHeader({
             </Dropdown>
           )}
           {canManage && onOpenImportSellers && (
-            <Button icon={<UploadOutlined />} onClick={onOpenImportSellers} className={styles.headerButton}>
+            <Button icon={<UploadOutlined aria-hidden="true" />} aria-label="Import sellers" onClick={onOpenImportSellers} className={styles.headerButton}>
               Import sellers
             </Button>
           )}
