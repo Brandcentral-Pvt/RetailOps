@@ -71,7 +71,7 @@ const ScopedOpsCenter = () => {
         userSellers, managers, activityLogs, scrapeTasks,
         optimizationTasks, topProducts, orch,
         refresh, matchesManagerFilter,
-        canTasks,canPipeline,canLogs,optionsError,pipelineStatus,activityStatus,tasksLoading,taskSummary,
+        canTasks,canPipeline,canLogs,optionsError,optionsLoading,pipelineStatus,activityStatus,tasksLoading,taskSummary,
         tasksError, sectionStatus,
     } = useDashboardData(dashboardFilters);
 
@@ -175,7 +175,7 @@ const ScopedOpsCenter = () => {
     return <div className="ops ops-executive" data-testid="dashboard-root">
         <DashboardHeader startDate={startDate} endDate={endDate} period={period} scope={orch.scope} stats={stats}
             syncTimestamp={orch.syncTimestamp} connectionStatus={orch.connectionStatus} filters={filters} setFilters={setFilters}
-            sellers={userSellers} managers={managers} optionsError={optionsError} optionsLoading={false}
+            sellers={userSellers} managers={managers} optionsError={optionsError} optionsLoading={optionsLoading}
             refreshing={refreshing} onRefresh={handleRefresh} canSync={hasPermission('scraping_manage')&&orch.scope?.unrestricted}
             syncing={syncing} onSync={handleSync} onJump={jumpTo}/>
         {orch.scope?.empty&&<div className="ops-banner" role="status">No authorized sellers match the selected filters.</div>}
@@ -192,7 +192,7 @@ const ScopedOpsCenter = () => {
         <DashboardSection id="ops-sales" title="Sales & advertising" description="Compare reporting periods, explore trends and filter by seller.">
             {panel('Performance trend',8,<TrendPanel dashboardRaw={raw} status={sectionStatus?.revenueSeries} onRetry={handleRefresh} mode={chartMode} onMode={handleMode} focusSeries={focusSeries} onFocusSeries={handleFocusSeries}/>)}
             {panel('Seller leaderboard',4,<BrandLeaderboardPanel rows={raw?.gmsBySeller||[]} status={sectionStatus?.kpis} onRetry={handleRefresh} activeSellerId={filters.sellerId!=='all'?filters.sellerId:null} onSelectSeller={id=>setFilters(f=>({...f,sellerId:id}))} selectable={selectableSellers} periodDays={period?.days}/>)}
-            {panel('Marketplace mix',4,<MixPanel dashboardRaw={raw} status={sectionStatus?.categories} onRetry={handleRefresh}/>)}
+            {panel('Marketplace mix',4,<MixPanel span={hasPermission('targets_view')?4:12} dashboardRaw={raw} status={sectionStatus?.categories} onRetry={handleRefresh}/>)}
             {hasPermission('targets_view')&&panel('Target performance',8,<AchievementPanel targets={visibleTargets} status={sectionStatus?.targets} onRetry={handleRefresh}/>)}
         </DashboardSection>
 
