@@ -32,11 +32,14 @@ function normaliseManagerList(res) {
 const AddSellerModal = memo(({
   onClose, onSave, isAdmin, isGlobalUser, initialData
 }) => {
-  const { hasPermission } = useAuth();
+  const {user}=useAuth();
+  const grants=user?.permissions||[];
+  const hasMarketGrant=['marketplace_amazon','marketplace_ajio','marketplace_myntra'].some(p=>grants.includes(p));
+  const canMarket=p=>!hasMarketGrant||grants.includes('*')||grants.includes(p);
 
-  const canAccessAmazon = isAdmin || hasPermission('marketplace_amazon');
-  const canAccessAjio = isAdmin || hasPermission('marketplace_ajio');
-  const canAccessMyntra = isAdmin || hasPermission('marketplace_myntra');
+  const canAccessAmazon = canMarket('marketplace_amazon');
+  const canAccessAjio = canMarket('marketplace_ajio');
+  const canAccessMyntra = canMarket('marketplace_myntra');
 
   const defaultMarketplace = useMemo(() => {
     if (canAccessAmazon) return 'amazon.in';
@@ -166,7 +169,7 @@ const AddSellerModal = memo(({
                   required />
               }
               rules={[{
-                required: true,
+                required: !isEditMode,
                 message: 'Seller ID is required'
               }]}
               style={{ marginBottom: 0 }}>
