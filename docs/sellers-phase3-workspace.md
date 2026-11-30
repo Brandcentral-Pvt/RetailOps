@@ -58,7 +58,7 @@ Local verification during implementation:
 - Production frontend build passed.
 - Targeted ESLint passed for changed Sellers components, page and browser fixtures/specifications.
 - All 22 native tests passed with zero skips: the 12 existing contracts, 7 tests executing the real catalog controller through a dependency-stubbed SQL transport and 3 recorded-timestamp tests.
-- Recorded timestamp checks cover UTC, India and US browser timezone settings, invalid values, leap days and year boundaries. Table, profile and catalog views preserve the same database business-clock fields.
+- Recorded timestamp checks run in UTC, India and US process timezones and cover invalid values, leap days and year boundaries. Table, profile and catalog views preserve the same database business-clock fields.
 - The native catalog cases verify invalid-input rejection before pool acquisition, effective limits, filtered versus raw totals, page clamping, offsets, stable sort ties, authoritative seller path identity and unchanged global behavior.
 
 Browser checks run the real page and providers against controlled HTTP/socket inputs. They cover responsive containment and pinned identity at 1600, 1100, 768 and 390 pixels, filter consistency, detail errors and authorization changes, form validation and failed/pending saves, manager assignment protection, paginated catalog search, read-only permissions and paused seller restrictions. Screenshots are retained in the workflow artifact for visual review.

@@ -17,7 +17,7 @@ export default function SellerLandscape({ data, loading, error, onRetry }) {
       <section data-testid="seller-landscape" role="alert" className={styles.insightsError}>
         <ExclamationCircleOutlined aria-hidden="true" />
         <div><strong>Seller statistics could not be loaded.</strong><p>Retry to reload marketplace and sync statistics.</p></div>
-        <Button icon={<ReloadOutlined />} onClick={onRetry}>Retry statistics</Button>
+        <Button aria-label="Retry statistics" icon={<ReloadOutlined aria-hidden="true" />} onClick={onRetry}>Retry statistics</Button>
       </section>
     );
   }

@@ -29,9 +29,9 @@ function CatalogRecord({ record, onClose }) {
   }
   if (!marketplaceUrl && /^amazon/.test(marketplace)) marketplaceUrl = `https://www.amazon.in/dp/${encodeURIComponent(codeFor(record))}`;
   if (!marketplaceUrl && marketplace === 'ajio') marketplaceUrl = `https://www.ajio.com/p/${encodeURIComponent(codeFor(record))}`;
-  return <Modal open centered title={`Product details: ${codeFor(record)}`} width={600} className={styles.formModal} onCancel={onClose} footer={<Button onClick={onClose}>Close product details</Button>}>
+  return <Modal open centered zIndex={1080} rootClassName={styles.catalogSubdialog} title={`Product details: ${codeFor(record)}`} width={600} className={styles.formModal} onCancel={onClose} footer={<Button onClick={onClose}>Close product details</Button>}>
     <div className={styles.subDialogBody}>
-      {images.length > 0 && <Image.PreviewGroup><div className={styles.productGallery}>{images.slice(0, 7).map((src, index) => <Image key={src} src={src} alt={`${codeFor(record)} product image ${index + 1}`} width={index ? 64 : 150} height={index ? 80 : 160} styles={{ image: { objectFit: 'contain' } }} />)}</div></Image.PreviewGroup>}
+      {images.length > 0 && <Image.PreviewGroup preview={{ zIndex: 1100 }}><div className={styles.productGallery}>{images.slice(0, 7).map((src, index) => <Image key={src} src={src} alt={`${codeFor(record)} product image ${index + 1}`} width={index ? 64 : 150} height={index ? 80 : 160} styles={{ image: { objectFit: 'contain' } }} />)}</div></Image.PreviewGroup>}
       <p>{record.title || 'Product title has not been recorded.'}</p>
       <dl className={styles.detailsGrid}>
         {[
@@ -55,7 +55,7 @@ function CatalogRecord({ record, onClose }) {
 function CatalogEdit({ record, onClose, onSave, busy, error }) {
   const [sku, setSku] = useState(record.sku || '');
   const [status, setStatus] = useState(record.status || 'Active');
-  return <Modal open centered title={`Edit product: ${codeFor(record)}`} width={500} className={styles.formModal} onCancel={() => !busy && onClose()} keyboard={!busy} mask={{ closable: !busy }} closable={{ disabled: busy }}
+  return <Modal open centered zIndex={1080} rootClassName={styles.catalogSubdialog} title={`Edit product: ${codeFor(record)}`} width={500} className={styles.formModal} onCancel={() => !busy && onClose()} keyboard={!busy} mask={{ closable: !busy }} closable={{ disabled: busy }}
     footer={<Space><Button disabled={busy} onClick={onClose}>Cancel</Button><Button type="primary" loading={busy} onClick={() => onSave({ sku: sku.trim(), status })}>Save product changes</Button></Space>}>
     <div className={styles.subDialogBody}>
       {error && <Alert role="alert" type="error" showIcon title="Product could not be saved" description={error} />}
@@ -71,7 +71,7 @@ function CatalogAdd({ seller, onClose, onAdd, busy, error }) {
   const codes = [...new Set(text.split(/[\s,;]+/).map(value => value.trim().toUpperCase()).filter(Boolean))];
   const amazon = /^amazon/i.test(seller.marketplace || '');
   const invalid = codes.filter(code => amazon ? !/^[A-Z0-9]{10}$/.test(code) : code.length > 100);
-  return <Modal open centered title={`Add ASINs: ${seller.name}`} width={580} className={styles.formModal} onCancel={() => !busy && onClose()} keyboard={!busy} mask={{ closable: !busy }} closable={{ disabled: busy }}
+  return <Modal open centered zIndex={1080} rootClassName={styles.catalogSubdialog} title={`Add ASINs: ${seller.name}`} width={580} className={styles.formModal} onCancel={() => !busy && onClose()} keyboard={!busy} mask={{ closable: !busy }} closable={{ disabled: busy }}
     footer={<Space><Button disabled={busy} onClick={onClose}>Cancel</Button><Button type="primary" loading={busy} disabled={!codes.length || invalid.length > 0 || codes.length > 500} onClick={() => onAdd(codes)}>Add {codes.length || ''} ASINs</Button></Space>}>
     <div className={styles.subDialogBody}>
       <p>{amazon ? 'Enter Amazon ASINs with 10 letters or numbers.' : 'Enter the marketplace identifiers for this seller.'} Use one per line or separate them with commas. A single submission supports up to 500 identifiers.</p>
@@ -135,6 +135,7 @@ export default function SellerAsinsModal({
   function confirmDelete(record) {
     if (!editable || !canDelete) return;
     confirm.confirm({
+      zIndex: 1080, rootClassName: styles.catalogSubdialog,
       title: `Delete ${codeFor(record)}?`,
       content: 'This permanently removes the catalog record. Archive it instead if its history needs to be retained.',
       okText: 'Delete product', cancelText: 'Cancel', okButtonProps: { danger: true },
@@ -173,6 +174,7 @@ export default function SellerAsinsModal({
   function confirmBulkDelete() {
     if (!editable || !canDelete || !selected.length) return;
     confirm.confirm({
+      zIndex: 1080, rootClassName: styles.catalogSubdialog,
       title: `Delete ${selected.length} selected products?`,
       content: 'This permanently removes the selected catalog records. Selection contains only records on the current page.',
       okText: 'Delete selected', cancelText: 'Cancel', okButtonProps: { danger: true },
@@ -218,7 +220,7 @@ export default function SellerAsinsModal({
       if (editable) {
         items.push({ key: 'edit', label: 'Edit product', disabled: busy, onClick: () => { setActionError(null); setEditing(record); } });
         if (['Active', 'Paused'].includes(record.status)) items.push({ key: 'status', label: record.status === 'Active' ? 'Pause product' : 'Resume product', disabled: busy, onClick: () => write('Updating product...', () => onToggleStatus?.(rowId(record), record.status)) });
-        if (record.status !== 'Archived') items.push({ key: 'archive', label: 'Archive product', disabled: busy, onClick: () => confirm.confirm({ title: `Archive ${codeFor(record)}?`, content: 'The record is retained and removed from the current catalog view.', okText: 'Archive product', onOk: async () => { if (!await write('Archiving product...', () => onUpdateAsin?.(rowId(record), { status: 'Archived' }))) throw new Error('Archive failed.'); } }) });
+        if (record.status !== 'Archived') items.push({ key: 'archive', label: 'Archive product', disabled: busy, onClick: () => confirm.confirm({ zIndex: 1080, rootClassName: styles.catalogSubdialog, title: `Archive ${codeFor(record)}?`, content: 'The record is retained and removed from the current catalog view.', okText: 'Archive product', onOk: async () => { if (!await write('Archiving product...', () => onUpdateAsin?.(rowId(record), { status: 'Archived' }))) throw new Error('Archive failed.'); } }) });
       }
       if (canSync && active && record.status !== 'Archived') items.push({ key: 'sync', label: 'Sync product', disabled: busy, onClick: () => write('Starting product sync...', () => onSyncAsin?.(rowId(record))) });
       if (editable && canDelete) items.push({ type: 'divider' }, { key: 'delete', label: 'Delete product', danger: true, disabled: busy, onClick: () => confirmDelete(record) });

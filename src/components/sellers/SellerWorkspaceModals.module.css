@@ -1,3 +1,6 @@
+/* The application fixes modal masks/wrappers to global CSS variables. Local
+   variables give secondary catalog dialogs their own layer above the catalog. */
+.catalogSubdialog { --z-modal-mask: 1070; --z-modal: 1080; }
 .dialogTitle { display: flex; align-items: center; gap: 10px; min-width: 0; color: #0f172a; }
 .dialogTitle > span { overflow-wrap: anywhere; }
 .formModal, .catalogModal { max-width: calc(100vw - 24px); }
@@ -41,7 +44,7 @@
 .detailItem { min-width: 0; }
 .detailItem dt { font-size: 11px; color: #64748b; font-weight: 600; margin-bottom: 5px; }
 .detailItem dd { margin: 0; color: #334155; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
-.detailItem code { font-size: 12px; }
+.detailItem code { font-size: 12px; color: inherit; }
 .countGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .countGrid > div { padding: 14px 16px; background: #f8fafc; border-radius: 10px; }
 .countGrid span { display: block; color: #64748b; font-size: 12px; }

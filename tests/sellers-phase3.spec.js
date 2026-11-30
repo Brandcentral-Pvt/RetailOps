@@ -218,7 +218,7 @@ async function emitAccessChange(page) {
 }
 
 async function capture(page, testInfo, name) {
-  await page.screenshot({ path: testInfo.outputPath(`${name}.png`), fullPage: true, animations: 'disabled' });
+  await page.screenshot({ path: testInfo.outputPath(`${name}.png`), fullPage: false, animations: 'disabled' });
 }
 
 async function assertDialogFits(dialog) {
@@ -264,6 +264,10 @@ for (const width of [1600, 1100, 768, 390]) {
     }
     await page.getByTestId('seller-table').evaluate(node => node.querySelectorAll('.ant-table-content,.ant-table-body').forEach(element => { element.scrollLeft = 0; }));
     await capture(page, testInfo, `sellers-${width}`);
+    await page.getByTestId('seller-table').scrollIntoViewIfNeeded();
+    await capture(page, testInfo, `sellers-table-${width}`);
+    await page.getByTestId('seller-landscape').scrollIntoViewIfNeeded();
+    await capture(page, testInfo, `sellers-overview-${width}`);
     expect(errors).toEqual([]);
   });
 }
@@ -452,7 +456,8 @@ test('catalog uses bounded pages, resets search and selection, and reports filte
   await expect.poll(() => state.calls.filter(call => call.kind === 'catalog').at(-1)?.params).toMatchObject({ page: '1', search: 'SKU-127' });
   await expect(catalogRows(page)).toHaveCount(1);
   await expect(catalogRows(page).first()).toContainText('B000000127');
-  await expect(catalog(page).locator('.ant-pagination-next')).toHaveAttribute('aria-disabled', 'true');
+  await expect(catalog(page).locator('.ant-pagination-next').getByRole('button')).toBeDisabled();
+  await expect(catalog(page)).toContainText('1 matching records');
   await page.getByRole('textbox', { name: 'Search seller catalog', exact: true }).fill('');
   await selectOption(page, 'Catalog status', 'Active');
   await expect.poll(() => state.calls.filter(call => call.kind === 'catalog').at(-1)?.params).toMatchObject({ page: '1', status: 'Active' });
@@ -490,7 +495,18 @@ test('catalog readers can inspect products without selection, imports, writes or
   await expect(product).toContainText('#12 in Home accessories');
   await expect(product.getByRole('link', { name: 'Open marketplace listing', exact: true })).toHaveAttribute('href', 'https://www.amazon.in/dp/B000000001');
   await expect(product.getByRole('button', { name: /Edit|Delete|Save|Sync/i })).toHaveCount(0);
+  const catalogLayer = await catalog(page).evaluate(node => Number.parseInt(getComputedStyle(node.closest('.ant-modal-wrap')).zIndex, 10));
+  const productMaskLayer = await product.evaluate(node => {
+    const mask = node.closest('.ant-modal-root')?.querySelector('.ant-modal-mask');
+    return mask ? Number.parseInt(getComputedStyle(mask).zIndex, 10) : null;
+  });
+  expect(Number.isFinite(catalogLayer)).toBe(true);
+  expect(Number.isFinite(productMaskLayer)).toBe(true);
+  expect(productMaskLayer).toBeGreaterThan(catalogLayer);
   await capture(page, testInfo, 'seller-product-inspection');
+  await product.getByRole('button', { name: 'Close product details', exact: true }).click();
+  await expect(product).not.toBeVisible();
+  await expect(catalog(page)).toBeVisible();
 });
 
 test('catalog failure is distinct from empty results and retry restores the bounded page', async ({ page }, testInfo) => {
