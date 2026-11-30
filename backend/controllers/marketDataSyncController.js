@@ -3,48 +3,69 @@ const { sql, getPool } = require('../database/db');
 const marketDataSyncService = require('../services/marketDataSyncService');
 const liveDataSyncService = require('../services/liveDataSyncService');
 const { updateSellerAsinCount } = require('./asinController');
+const { assertSyncExecutionAccess, syncError } = require('../services/sellerSyncExecutionAccess');
+const { runId: validateLiveRunId } = require('../services/sellerLiveSyncStore');
 
-/**
- * Delegate an on-demand seller scrape to the in-house scrapers.
- * Ajio → AjioScraperService, Amazon → Playwright job runner.
- * Fire-and-forget; progress is streamed over Socket.IO.
- */
-function startInHouseScrape(seller, userId) {
-    const marketplace = (seller.Marketplace || '').toLowerCase();
-    return (async () => {
-        if (marketplace === 'ajio') {
-            const ajioScraperService = require('../services/ajioScraperService');
-            const result = await ajioScraperService.scrapeAllSellerProducts(seller.Id, {
-                maxProducts: parseInt(process.env.AJIO_SCRAPER_CRON_MAX_PRODUCTS_PER_SELLER || '10000', 10),
-                delayMs: parseInt(process.env.AJIO_SCRAPER_CRON_DELAY_MS || '600', 10),
-                concurrency: parseInt(process.env.AJIO_SCRAPER_CONCURRENT_PAGES || '2', 10),
-                full: false,
-            });
-            if (result.skipped) {
-                console.log(`[mkt-sync] Ajio scrape already running for seller ${seller.Id} — skipped duplicate`);
-            } else {
-                console.log(`[mkt-sync] Ajio scrape done for ${seller.Name}: ${result.scraped} ok, ${result.failed} failed`);
-            }
-            return;
-        }
+function syncActorId(req) {
+    const id = req.user?.Id || req.user?._id;
+    if (typeof id !== 'string' || !id || id.length > 50) throw syncError('seller_sync_actor_required', 'A current authenticated account is required.', 401);
+    return id;
+}
 
-        const playwrightScraperRunner = require('../services/playwrightScraperRunner');
-        const asins = await playwrightScraperRunner.getSellerAsins(seller.Id);
-        if (!asins.length) {
-            console.log(`[mkt-sync] No ASINs to scrape for ${seller.Name}`);
-            return;
-        }
-        const result = await playwrightScraperRunner.startJob({
-            sellerId: seller.Id,
-            asins,
-            userId: userId || null,
-            jobType: 'SCRAPE',
-            targetType: 'SELLER',
-        });
-        console.log(`[mkt-sync] Playwright scrape started for ${seller.Name} (job ${result.jobId})`);
-    })().catch(err => {
-        console.error(`[mkt-sync] In-house scrape failed for seller ${seller.Id}:`, err.message);
+function syncFailure(res, error) {
+    const known = /^(seller_sync_|scraper_|invalid_)/.test(error.code || '');
+    const status = known ? error.statusCode || error.status || 500 : 500;
+    return res.status(status >= 400 && status < 600 ? status : 500).json({
+        success: false, code: known ? error.code : 'seller_sync_failed',
+        error: known ? error.message : 'Synchronization could not be accepted. Try again.',
     });
+}
+
+async function startInHouseScrape(seller, userId, selectedIds = null) {
+    const marketplace = String(seller.Marketplace || '').toLowerCase();
+    if (marketplace === 'ajio') {
+        const result = await require('../services/ajioScraperService').scrapeAllSellerProducts(seller.Id, {
+            maxProducts: parseInt(process.env.AJIO_SCRAPER_CRON_MAX_PRODUCTS_PER_SELLER || '10000', 10),
+            delayMs: parseInt(process.env.AJIO_SCRAPER_CRON_DELAY_MS || '600', 10),
+            concurrency: parseInt(process.env.AJIO_SCRAPER_CONCURRENT_PAGES || '2', 10), full: false,
+        });
+        return { provider: 'ajio', durable: false, status: result.skipped ? 'IN_PROGRESS' : 'FINISHED', result };
+    }
+    if (!marketplace.startsWith('amazon')) throw syncError('seller_sync_marketplace', 'This seller marketplace has no configured scraper.', 400);
+    const runner = require('../services/playwrightScraperRunner');
+    let asins = await runner.getSellerAsins(seller.Id);
+    if (selectedIds) {
+        const selected = new Set(selectedIds);
+        asins = asins.filter(a => selected.has(a.Id));
+    }
+    if (!asins.length) throw syncError('seller_sync_empty', 'There are no eligible ASINs to synchronize.', 409);
+    const result = await runner.startJob({ sellerId: seller.Id, asins, userId, jobType: 'SCRAPE', targetType: 'SELLER' });
+    if (!result?.jobId || result.accepted === false) throw syncError('seller_sync_not_accepted', 'The scraper did not accept this job.', 409);
+    return { provider: 'playwright', durable: true, ...result };
+}
+
+async function admitSellerScrape(sellerId, userId, options = {}) {
+    const pool = await getPool();
+    await assertSyncExecutionAccess({ pool, sql, sellerId, userId });
+    const seller = (await pool.request().input('id', sql.VarChar(50), sellerId)
+        .query('SELECT * FROM dbo.Sellers WHERE Id=@id;')).recordset[0];
+    const rows = (await pool.request().input('sellerId', sql.VarChar(50), sellerId)
+        .query(`SELECT Id,AsinCode FROM dbo.Asins WHERE SellerId=@sellerId AND SellerPauseOwned=0
+            AND (Status IS NULL OR Status NOT IN('Archived','Inactive','Paused'));`)).recordset;
+    const selected = options.targetAsins ? rows.filter(a => options.targetAsins.includes(a.Id)) : rows;
+    if (!selected.length) throw syncError('seller_sync_empty', 'There are no eligible ASINs to synchronize.', 409);
+    if (marketDataSyncService.isConfigured() && process.env.AUTOMATION_ENABLED === 'true') {
+        // This provider retains its own task monitoring. Its response must not
+        // pretend to be a durable Playwright/live run or rewrite lifecycle.
+        await assertSyncExecutionAccess({ pool, sql, sellerId, userId });
+        const accepted = await marketDataSyncService.syncSellerAsinsToOctoparse(sellerId, {
+            triggerScrape: true, fullSync: options.fullSync === true, forceReRun: options.forceReRun === true,
+            targetAsins: selected.map(a => a.Id), userId,
+        });
+        if (!accepted) throw syncError('seller_sync_not_accepted', 'The provider did not accept this synchronization request.', 409);
+        return { sellerId, provider: 'octoparse', durable: false, status: 'REQUESTED', accepted: true };
+    }
+    return { sellerId, accepted: true, ...await startInHouseScrape(seller, userId, selected.map(a => a.Id)) };
 }
 
 /**
@@ -102,93 +123,14 @@ const generateAndValidateMarketplaceUrls = (asins, seller) => {
  */
 exports.syncAsin = async (req, res) => {
     try {
-        const { id } = req.params;
+        const userId = syncActorId(req);
         const pool = await getPool();
-
-        // 1. Fetch ASIN with Seller info
-        const asinResult = await pool.request()
-            .input('id', sql.VarChar, id)
-            .query(`
-                SELECT A.*, S.Name as SellerName, S.OctoparseId 
-                FROM Asins A
-                LEFT JOIN Sellers S ON A.SellerId = S.Id
-                WHERE A.Id = @id
-            `);
-
-        const asin = asinResult.recordset[0];
-        if (!asin) {
-            return res.status(404).json({ success: false, error: 'ASIN not found' });
-        }
-
-        // 2. Security check
-        const roleName = req.user?.role?.Name || req.user?.role?.name || req.user?.role;
-        const isGlobalUser = isGlobalUserRole(roleName);
-        const isAssigned = req.user && req.user.assignedSellers.includes(asin.SellerId);
-
-        if (!isGlobalUser && !isAssigned && asin.SellerId) {
-            return res.status(403).json({ success: false, error: 'Unauthorized access to ASIN sync' });
-        }
-
-        const taskId = asin.OctoparseId;
-
-        // 3. Check if sync already in progress
-        if (asin.ScrapeStatus === 'SCRAPING') {
-            return res.status(400).json({ success: false, error: 'Sync already in progress' });
-        }
-
-        // 4. Update status to scraping in SQL
-        await pool.request()
-            .input('id', sql.VarChar, id)
-            .query("UPDATE Asins SET ScrapeStatus = 'SCRAPING', Status = 'Scraping', UpdatedAt = dbo.GetEnvDate() WHERE Id = @id");
-
-        const isConfigured = marketDataSyncService.isConfigured();
-        const automationEnabled = process.env.AUTOMATION_ENABLED === 'true';
-        let useDirect = (!taskId || !isConfigured) && !automationEnabled;
-
-        // Silent decision log
-
-        if (!useDirect) {
-            try {
-                // Option A: Use Octoparse (Managed Task)
-                // Silent sync start
-                
-                // Trigger batch sync logic (which handles URL injection and scrape start)
-                const syncStarted = await marketDataSyncService.syncSellerAsinsToOctoparse(asin.SellerId, { triggerScrape: true });
-
-                if (!syncStarted) {
-                    throw new Error('Failed to start sync via automated service');
-                }
-
-                return res.json({
-                    success: true,
-                    message: 'Market data sync initiated and automated monitoring started (Octoparse)',
-                    status: 'SCRAPING'
-                });
-            } catch (octoError) {
-                console.error(`❌ Octoparse Sync failed for ${asin.AsinCode}:`, octoError.message);
-                
-                // Revert status if sync fails
-                await pool.request()
-                    .input('id', sql.VarChar, id)
-                    .query("UPDATE Asins SET ScrapeStatus = 'FAILED', Status = 'Error', UpdatedAt = dbo.GetEnvDate() WHERE Id = @id");
-
-                return res.status(400).json({ 
-                    success: false, 
-                    error: 'Octoparse Sync failed: ' + octoError.message
-                });
-            }
-        } else {
-            // Fallback or direct sync not implemented here, use manual upload
-            return res.status(400).json({ 
-                success: false, 
-                error: 'Octoparse is not configured and direct sync is disabled.' 
-            });
-        }
-
-    } catch (error) {
-        console.error('Market Sync Controller Error:', error.message);
-        res.status(500).json({ success: false, error: 'Internal Market Sync Error: ' + error.message });
-    }
+        const asin = (await pool.request().input('id', sql.VarChar(50), req.params.id)
+            .query('SELECT Id,SellerId FROM dbo.Asins WHERE Id=@id;')).recordset[0];
+        if (!asin?.SellerId) throw syncError('seller_sync_asin_not_found', 'ASIN not found.', 404);
+        const accepted = await admitSellerScrape(asin.SellerId, userId, { targetAsins: [asin.Id] });
+        return res.json({ success: true, ...accepted });
+    } catch (error) { return syncFailure(res, error); }
 };
 
 /**
@@ -217,217 +159,41 @@ exports.handleSyncComplete = async (req, res) => {
  */
 exports.syncSellerAsins = async (req, res) => {
     try {
-        const { sellerId } = req.params;
-        const pool = await getPool();
-
-        // 1. Fetch Seller
-        const sellerResult = await pool.request()
-            .input('id', sql.VarChar, sellerId)
-            .query("SELECT * FROM Sellers WHERE Id = @id");
-
-        const seller = sellerResult.recordset[0];
-        if (!seller) {
-            return res.status(404).json({ success: false, error: 'Seller not found' });
-        }
-
-        // 2. Security check
-        const roleName = req.user?.role?.Name || req.user?.role?.name || req.user?.role;
-        const isGlobalUser = isGlobalUserRole(roleName);
-        const isAssigned = req.user && req.user.assignedSellers.includes(sellerId);
-
-        if (!isGlobalUser && !isAssigned) {
-            return res.status(403).json({ success: false, error: 'Unauthorized to trigger sync for this seller' });
-        }
-
-        const isConfigured = marketDataSyncService.isConfigured();
-        const automationEnabled = process.env.AUTOMATION_ENABLED === 'true';
-        const isOctoparseReady = isConfigured && automationEnabled;
-
-        if (isOctoparseReady) {
-            // Octoparse path: injects URLs → starts scraping → polls results → writes to DB
-            // Works for BOTH Amazon and Ajio
-            await pool.request()
-                .input('sellerId', sql.VarChar, sellerId)
-                .query("UPDATE Asins SET ScrapeStatus = 'SCRAPING', Status = 'Scraping', UpdatedAt = dbo.GetEnvDate() WHERE SellerId = @sellerId AND (Status IS NULL OR Status != 'Inactive')");
-
-            try {
-                const fullSync = req.body?.fullSync === true || req.query?.fullSync === 'true';
-                const forceReRun = req.body?.forceReRun === true || req.query?.forceReRun === 'true';
-
-                const syncStarted = await marketDataSyncService.syncSellerAsinsToOctoparse(sellerId, {
-                    triggerScrape: true,
-                    fullSync,
-                    forceReRun
-                });
-
-                if (!syncStarted) {
-                    throw new Error('Octoparse sync service failed to initialize');
-                }
-
-                return res.json({
-                    success: true,
-                    message: `Scrape initiated for ${seller.Name}. Data will appear when the task completes.`,
-                });
-            } catch (octoError) {
-                console.error(`❌ Octoparse Sync failed for ${seller.Name}:`, octoError.message);
-
-                await pool.request()
-                    .input('sellerId', sql.VarChar, sellerId)
-                    .query("UPDATE Asins SET ScrapeStatus = 'FAILED', Status = 'Error', UpdatedAt = dbo.GetEnvDate() WHERE SellerId = @sellerId AND ScrapeStatus = 'SCRAPING'");
-
-                return res.status(400).json({
-                    success: false,
-                    error: 'Sync failed: ' + octoError.message
-                });
-            }
-        } else {
-            // No Octoparse — run the in-house scrapers on-demand (marketplace-aware).
-            const marketplace = (seller.Marketplace || '').toLowerCase();
-            if (marketplace !== 'ajio' && marketplace !== 'amazon' && marketplace !== 'amazon.in') {
-                return res.status(400).json({
-                    success: false,
-                    error: 'Scraping not configured for this seller.',
-                    hint: `Marketplace '${seller.Marketplace || 'unknown'}' is not supported by the in-house scrapers. ` +
-                          'Set it to Ajio or Amazon, or configure Octoparse in .env.'
-                });
-            }
-
-            await pool.request()
-                .input('sellerId', sql.VarChar, sellerId)
-                .query("UPDATE Asins SET ScrapeStatus = 'SCRAPING', Status = 'Scraping', UpdatedAt = dbo.GetEnvDate() WHERE SellerId = @sellerId AND (Status IS NULL OR Status != 'Inactive')");
-
-            startInHouseScrape(seller, req.user?.Id || req.user?._id);
-
-            return res.json({
-                success: true,
-                message: `Scrape started for ${seller.Name} via in-house ${marketplace === 'ajio' ? 'Ajio' : 'Playwright'} scraper. Progress is streamed live.`,
-            });
-        }
-
-    } catch (error) {
-        console.error('Sync Error:', error.message);
-        res.status(500).json({ success: false, error: 'Sync Error: ' + error.message });
-    }
+        const accepted = await admitSellerScrape(req.params.sellerId, syncActorId(req), {
+            fullSync: req.body?.fullSync === true || req.query?.fullSync === 'true',
+            forceReRun: req.body?.forceReRun === true || req.query?.forceReRun === 'true',
+        });
+        return res.json({ success: true, ...accepted });
+    } catch (error) { return syncFailure(res, error); }
 };
 
-/**
- * Trigger batch sync for all active ASINs across all sellers assigned to the user.
- */
+/** Admit each eligible seller before reporting its accepted job. */
 exports.syncAllAsins = async (req, res) => {
-    // Silent entry
     try {
+        const userId = syncActorId(req);
         const pool = await getPool();
-        const roleName = req.user?.role?.Name || req.user?.role?.name || req.user?.role;
-        const isGlobalUser = isGlobalUserRole(roleName);
-
-        // 1. Fetch Active, Error, Pending ASINs for assigned sellers
-        let asinsQuery = "SELECT Id, SellerId FROM Asins WHERE (Status IS NULL OR Status != 'Inactive')";
-        const request = pool.request();
-
-        if (!isGlobalUser) {
-            if (!req.user.assignedSellers || req.user.assignedSellers.length === 0) {
-                return res.json({ success: true, message: 'No active ASINs to sync (no assigned sellers)' });
+        const role = req.user?.role?.Name || req.user?.role?.name || req.user?.role;
+        const sellers = (await pool.request()
+            .input('global', sql.Bit, isGlobalUserRole(role))
+            .input('assigned', sql.NVarChar(sql.MAX), JSON.stringify(req.user?.assignedSellers || []))
+            .query(`SELECT s.Id FROM dbo.Sellers s WHERE s.IsActive=1
+                AND (@global=1 OR s.Id IN(SELECT value FROM OPENJSON(@assigned)))
+                AND EXISTS(SELECT 1 FROM dbo.Asins a WHERE a.SellerId=s.Id AND a.SellerPauseOwned=0
+                    AND (a.Status IS NULL OR a.Status NOT IN('Archived','Inactive','Paused')));`)).recordset;
+        const results = [];
+        // Bounded admission preserves each provider's own rate and task locks.
+        let next = 0;
+        await Promise.all(Array.from({ length: Math.min(2, sellers.length) }, async () => {
+            while (next < sellers.length) {
+                const sellerId = sellers[next++].Id;
+                try { results.push({ success: true, ...await admitSellerScrape(sellerId, userId, { fullSync: true }) }); }
+                catch (error) { results.push({ sellerId, success: false, code: error.code || 'seller_sync_failed', error: 'Synchronization was not accepted for this seller.' }); }
             }
-            request.input('assignedSellersJson', sql.NVarChar, JSON.stringify(req.user.assignedSellers));
-            asinsQuery += ` AND SellerId IN (SELECT value FROM OPENJSON(@assignedSellersJson))`;
-        }
-
-        const asinsResult = await request.query(asinsQuery);
-        const asins = asinsResult.recordset;
-
-        if (asins.length === 0) {
-            return res.json({ success: true, message: 'No active ASINs to sync' });
-        }
-
-        // 2. Check which sellers have sync methods available
-        const sellerIds = [...new Set(asins.map(a => a.SellerId).filter(Boolean))];
-        const sellersResult = await pool.request()
-            .query(`SELECT Id, Marketplace, OctoparseId, LiveSyncClientId, LiveSyncClientSecret 
-                    FROM Sellers WHERE Id IN (${sellerIds.map((_, i) => `@sid${i}`).join(',')})`);
-        sellerIds.forEach((id, i) => pool.request().input(`sid${i}`, sql.VarChar, id));
-        
-        const sellerMap = {};
-        sellersResult.recordset.forEach(s => { sellerMap[s.Id] = s; });
-        
-        const syncableSellerIds = sellerIds.filter(id => {
-            const s = sellerMap[id];
-            if (!s) return false;
-            const marketplace = (s.Marketplace || '').toLowerCase();
-            const isAmazon = marketplace === 'amazon.in' || marketplace === 'amazon';
-            const isAjio = marketplace === 'ajio';
-            const hasLiveSync = s.LiveSyncClientId && s.LiveSyncClientSecret;
-            const hasOctoparse = s.OctoparseId && marketDataSyncService.isConfigured();
-            return isAmazon || isAjio || hasLiveSync || hasOctoparse;
-        });
-
-        // Only update status for ASINs belonging to syncable sellers
-        const syncableAsinIds = asins.filter(a => syncableSellerIds.includes(a.SellerId)).map(a => a.Id);
-        const skippedCount = asins.length - syncableAsinIds.length;
-        
-        if (syncableAsinIds.length === 0) {
-            return res.json({ success: true, message: 'No sellers have sync methods configured. Use Bulk Import to upload catalog data.', count: 0 });
-        }
-
-        await pool.request()
-            .input('asinIdsJson', sql.NVarChar, JSON.stringify(syncableAsinIds))
-            .query(`UPDATE Asins SET ScrapeStatus = 'SCRAPING', Status = 'Scraping', UpdatedAt = dbo.GetEnvDate() WHERE Id IN (SELECT value FROM OPENJSON(@asinIdsJson))`);
-        
-        // Force-Clear any stale locks for these specific sellers
-        syncableSellerIds.forEach(id => marketDataSyncService.syncLocks.delete(id.toString()));
-        console.log(`🧹 Cleared status locks for ${syncableSellerIds.length} sellers to allow fresh sync.`);
-
-        // Fire and forget background process
-        setTimeout(async () => {
-            console.log(`🚀 Starting ${syncableSellerIds.length} sync tasks simultaneously...`);
-            
-            const triggerPromises = syncableSellerIds.map(async (sellerId) => {
-                const seller = sellerMap[sellerId];
-                const automationEnabled = process.env.AUTOMATION_ENABLED === 'true';
-                const useOctoparse = !!(seller && seller.OctoparseId && marketDataSyncService.isConfigured() && automationEnabled);
-                try {
-                    if (!useOctoparse) {
-                        // In-house scrapers (Ajio + Amazon) replace Octoparse when it isn't ready.
-                        startInHouseScrape(seller, req.user?.Id || req.user?._id);
-                    } else {
-                        await marketDataSyncService.syncSellerAsinsToOctoparse(sellerId, { 
-                            fullSync: true,
-                            forceReRun: true,
-                            triggerScrape: true
-                        });
-                    }
-                    console.log(`✅ Task triggered for seller ${sellerId}`);
-                    return { sellerId, success: true };
-                } catch (err) {
-                    console.error(`❌ Task trigger failed for seller ${sellerId}:`, err.message);
-                    
-                    // Revert status for ASINs belonging to this seller to prevent them getting stuck in SCRAPING
-                    try {
-                        const localPool = await getPool();
-                        await localPool.request()
-                            .input('sellerId', sql.VarChar, sellerId)
-                            .query("UPDATE Asins SET ScrapeStatus = 'FAILED', Status = 'Error', UpdatedAt = dbo.GetEnvDate() WHERE SellerId = @sellerId AND ScrapeStatus = 'SCRAPING'");
-                    } catch(revertErr) {
-                        console.error(`❌ Status revert failed for seller ${sellerId}:`, revertErr.message);
-                    }
-                    
-                    return { sellerId, success: false, error: err.message };
-                }
-            });
-
-            await Promise.all(triggerPromises);
-            // Silent trigger completion
-        }, 0);
-
-        res.json({
-            success: true,
-            message: `Global sync initiated for ${syncableAsinIds.length} ASINs${skippedCount > 0 ? ` (${skippedCount} skipped — no sync method configured)` : ''}`,
-            count: syncableAsinIds.length,
-            skipped: skippedCount
-        });
-    } catch (error) {
-        console.error('Global Sync Error:', error.message);
-        res.status(500).json({ success: false, error: 'Internal Global Sync Error: ' + error.message });
-    }
+        }));
+        const accepted = results.filter(r => r.success);
+        return res.json({ success: accepted.length > 0 || !sellers.length, accepted: accepted.length,
+            failed: results.length - accepted.length, count: accepted.reduce((n, r) => n + (r.total || 0), 0), results });
+    } catch (error) { return syncFailure(res, error); }
 };
 
 /**
@@ -753,156 +519,30 @@ exports.getSyncStatus = async (req, res) => {
 exports.getSellerSyncStatus = async (req, res) => {
     try {
         const { sellerId } = req.params;
+        const role = req.user?.role?.Name || req.user?.role?.name || req.user?.role;
+        if (!isGlobalUserRole(role) && !(req.user?.assignedSellers || []).includes(sellerId)) {
+            throw syncError('seller_sync_access_changed', 'Seller access is unavailable.', 403);
+        }
+        const requestedRunId = req.query?.runId == null ? null : validateLiveRunId(req.query.runId);
+        const liveSync = await liveDataSyncService.getSellerLiveSyncStatus(sellerId, requestedRunId);
         const pool = await getPool();
-        
-        const roleName = req.user?.role?.Name || req.user?.role?.name || req.user?.role;
-        const isGlobalUser = isGlobalUserRole(roleName);
-        const isAssigned = req.user && req.user.assignedSellers.includes(sellerId);
-
-        if (!isGlobalUser && !isAssigned) {
-            return res.status(403).json({ success: false, error: 'Unauthorized' });
-        }
-
-        const activeLiveSync = liveDataSyncService.activeSyncs.get(sellerId.toString());
-        
-        // SystemLogs.EntityId holds the seller id (see _logSync), which is what
-        // we must filter on — the old `Description LIKE '%seller <id>%'` never
-        // matched, because the description is the seller NAME, so `lastRun`/
-        // `lastResult` were permanently null.
-        const logResult = await pool.request()
-            .input('sellerId', sql.VarChar, sellerId.toString())
-            .query(`
-                SELECT TOP 1 CreatedAt, Metadata
-                FROM SystemLogs
-                WHERE Type = 'LIVE_SYNC' AND EntityId = @sellerId
-                ORDER BY CreatedAt DESC
-            `);
-            
-        const lastLiveLog = logResult.recordset[0];
-        let lastLiveMetadata = null;
-        if (lastLiveLog && lastLiveLog.Metadata) {
-            try {
-                lastLiveMetadata = JSON.parse(lastLiveLog.Metadata);
-            } catch (e) {}
-        }
-
-        const octoResult = await pool.request()
-            .input('sellerId', sql.VarChar, sellerId)
-            .query(`
-                SELECT MAX(LastScrapedAt) as lastOcto
-                FROM Asins
-                WHERE SellerId = @sellerId
-            `);
-        
-        const lastOcto = octoResult.recordset[0]?.lastOcto;
-
-        // Determine live sync status
-        let liveSyncStatus = 'IDLE';
-        let liveSyncProgress = null;
-        let liveSyncError = null;
-        
-        if (activeLiveSync) {
-            if (activeLiveSync.status === 'FAILED') {
-                liveSyncStatus = 'FAILED';
-                liveSyncError = 'Live sync failed. Review the recorded run.';
-            } else {
-                liveSyncStatus = 'RUNNING';
-                liveSyncProgress = {
-                    processed: activeLiveSync.successCount,
-                    total: activeLiveSync.totalAsins
-                };
-            }
-        }
-
-        res.json({
-            sellerId: sellerId,
-            liveSync: {
-                status: liveSyncStatus,
-                lastRun: lastLiveLog?.CreatedAt || null,
-                lastResult: lastLiveMetadata ? {
-                    totalAsins: lastLiveMetadata.totalAsins,
-                    success: lastLiveMetadata.successCount,
-                    failed: lastLiveMetadata.failedCount,
-                    duration: lastLiveMetadata.duration
-                } : null,
-                progress: liveSyncProgress,
-                error: liveSyncError
-            },
-            octoparseSync: {
-                status: 'SCHEDULED',
-                lastRun: lastOcto || null,
-                nextRun: 'Daily at 2 AM',
-                handles: 'A+ Content & Rating Breakdown'
-            }
-        });
-        
-    } catch (error) {
-        res.status(500).json({ error: error.message });
-    }
+        const octo = (await pool.request().input('sellerId', sql.VarChar(50), sellerId)
+            .query(`SELECT MAX(LastScrapedAt) AS lastOcto FROM dbo.Asins
+                WHERE SellerId=@sellerId AND LastSyncSource='OCTOPARSE';`)).recordset[0];
+        return res.json({ sellerId, liveSync, octoparseSync: {
+            status: 'UNKNOWN', lastRun: octo?.lastOcto || null, nextRun: null,
+        } });
+    } catch (error) { return syncFailure(res, error); }
 };
 
-/**
- * Trigger Live Data Sync for a seller (uses obfuscated API credentials).
- */
 exports.triggerLiveSync = async (req, res) => {
     try {
         const { sellerId } = req.params;
-        
-        // Check if sync is already running
-        const existingSync = liveDataSyncService.activeSyncs.get(sellerId.toString());
-        if (existingSync) {
-            return res.json({
-                success: true,
-                message: 'Live sync already in progress for this seller',
-                sellerId,
-                status: 'IN_PROGRESS',
-                progress: {
-                    processed: existingSync.successCount,
-                    total: existingSync.totalAsins
-                }
-            });
-        }
-        
-        // Start sync in background (returns immediately to client)
-        // The frontend polls /sync/status/:sellerId for completion
-        liveDataSyncService.syncSellerLiveData(sellerId)
-            .then(result => {
-                console.log(`Live sync completed for seller ${sellerId}:`, {
-                    success: result.success,
-                    updated: result.updatedAsins,
-                    failed: result.failedAsins
-                });
-            })
-            .catch(e => {
-                console.error(`Live sync failed for seller ${sellerId}:`, e.message);
-                // Store error in activeSyncs so status endpoint can report it
-                liveDataSyncService.activeSyncs.set(sellerId.toString(), {
-                    sellerId: sellerId,
-                    status: 'FAILED',
-                    fatalError: e.message,
-                    totalAsins: 0,
-                    successCount: 0,
-                    failedCount: 0
-                });
-                // Auto-cleanup after 30 seconds
-                setTimeout(() => {
-                    liveDataSyncService.activeSyncs.delete(sellerId.toString());
-                }, 30000);
-            });
-        
-        res.json({
-            success: true,
-            message: 'Live data sync started. Updates will appear within minutes.',
-            sellerId,
-            estimatedTime: 'Usually completes in 1-5 minutes'
-        });
-        
-    } catch (error) {
-        res.status(500).json({ 
-            success: false,
-            error: error.message 
-        });
-    }
+        const userId = syncActorId(req);
+        const retryRunId = req.body?.retryRunId == null ? null : validateLiveRunId(req.body.retryRunId);
+        const accepted = await liveDataSyncService.startSellerLiveSync(sellerId, { userId, retryRunId });
+        return res.json({ success: true, ...accepted });
+    } catch (error) { return syncFailure(res, error); }
 };
 
 /**
@@ -943,7 +583,7 @@ exports.syncAsinsLive = async (req, res) => {
         asinIds.forEach((id, i) => request.input(`id${i}`, sql.VarChar, id));
 
         const found = await request.query(`
-            SELECT Id, AsinCode, SellerId, Status, Marketplace
+            SELECT Id, AsinCode, SellerId, Status, Marketplace, SellerPauseOwned
             FROM Asins
             WHERE Id IN (${placeholders})
         `);
@@ -965,8 +605,8 @@ exports.syncAsinsLive = async (req, res) => {
         }
 
         // Creators API covers Amazon only — Ajio rows are scraped in-house.
-        const isAmazon = (r) => String(r.Marketplace || '').toLowerCase() !== 'ajio';
-        const syncable = allowed.filter(isAmazon);
+        const isAmazon = (r) => !r.Marketplace || String(r.Marketplace).toLowerCase().startsWith('amazon');
+        const syncable = allowed.filter(r => isAmazon(r) && !r.SellerPauseOwned && !['Archived','Inactive','Paused'].includes(r.Status));
         const skippedMarketplace = allowed.length - syncable.length;
 
         // Group by seller: the sync engine is seller-scoped.
@@ -986,35 +626,23 @@ exports.syncAsinsLive = async (req, res) => {
             });
         }
 
-        // Fire and forget — the client polls status / listens on Socket.IO.
-        const sellers = [...bySeller.entries()];
-        (async () => {
-            for (const [sellerId, asinCodes] of sellers) {
-                try {
-                    await liveDataSyncService.syncSellerLiveData(sellerId, { asinCodes });
-                } catch (e) {
-                    console.error(`[live-asins] Live sync failed for seller ${sellerId}:`, e.message);
-                }
+        const userId = syncActorId(req);
+        const runs = [];
+        for (const [sellerId, asinCodes] of bySeller) {
+            try {
+                const admitted = await liveDataSyncService.startSellerLiveSync(sellerId, { asinCodes, userId });
+                runs.push({ ...admitted, requestedAsins: asinCodes.length });
+            } catch (error) {
+                runs.push({ sellerId, accepted: false, code: error.code || 'seller_sync_failed', error: 'Synchronization was not accepted for this seller.' });
             }
-        })().catch((e) => console.error('[live-asins] Live sync runner crashed:', e.message));
-
-        return res.json({
-            success: true,
-            message: `Live sync started for ${syncable.length} ASIN(s) across ${bySeller.size} seller(s).`,
-            requested: asinIds.length,
-            matched: rows.length,
-            syncing: syncable.length,
-            sellers: bySeller.size,
-            skipped: {
-                unauthorized: rows.length - allowed.length,
-                notAmazon: skippedMarketplace,
-                missingAsinCode: skippedNoAsin,
-            },
+        }
+        const accepted = runs.filter(r => r.accepted);
+        return res.status(accepted.length ? 200 : 409).json({
+            success: accepted.length > 0, runs, requested: asinIds.length, matched: rows.length,
+            syncing: accepted.reduce((n, r) => n + r.requestedAsins, 0), sellers: accepted.length,
+            skipped: { unauthorized: rows.length - allowed.length, notAmazon: skippedMarketplace, missingAsinCode: skippedNoAsin },
         });
-    } catch (error) {
-        console.error('[live-asins] Failed to start live sync:', error.message);
-        return res.status(500).json({ success: false, error: error.message });
-    }
+    } catch (error) { return syncFailure(res, error); }
 };
 
 /**
@@ -1340,6 +968,7 @@ exports.syncAllLiveSync = async (req, res) => {
         // claiming success while another instance already owns the run.
         const started = await liveDataSyncService.startGlobalSync({
             sellerIds: sellerIds || null,
+            userId: syncActorId(req),
         });
 
         if (!started.accepted) {
@@ -1354,13 +983,11 @@ exports.syncAllLiveSync = async (req, res) => {
 
         return res.json({
             success: true,
-            message: 'Global live sync started. All sellers with Amazon ASINs will be synced.',
-            estimatedTime: 'Usually completes in 5-15 minutes depending on seller count',
+            message: 'Global live sync accepted. Follow its recorded run progress.',
             runId: started.runId
         });
     } catch (error) {
-        console.error('Global Live Sync Error:', error.message);
-        return res.status(500).json({ success: false, error: error.message });
+        return syncFailure(res, error);
     }
 };
 
@@ -1384,8 +1011,7 @@ exports.abortGlobalLiveSync = async (req, res) => {
             reason: result.reason,
         });
     } catch (error) {
-        console.error('Abort Global Live Sync Error:', error.message);
-        return res.status(500).json({ success: false, error: error.message });
+        return syncFailure(res, error);
     }
 };
 
@@ -1395,8 +1021,10 @@ exports.abortGlobalLiveSync = async (req, res) => {
  * Falls back to in-process/Redis status if no runId provided.
  */
 exports.getGlobalLiveSyncStatus = async (req, res) => {
+    res.set?.('Cache-Control', 'private, no-store');
     try {
-        const { runId } = req.query;
+        const { runId } = req.query || {};
+        if (runId !== undefined) validateLiveRunId(runId);
         let status;
 
         if (runId) {
@@ -1411,7 +1039,7 @@ exports.getGlobalLiveSyncStatus = async (req, res) => {
         }
         res.json({ success: true, ...status });
     } catch (error) {
-        res.status(500).json({ success: false, error: error.message });
+        return syncFailure(res, error);
     }
 };
 
@@ -1468,8 +1096,7 @@ exports.restartAllOctoparseTasks = async (req, res) => {
         }
 
         // 3. Clear all sync locks
-        marketDataSyncService.syncLocks.clear();
-        console.log(`🧹 [RESTART] Cleared all sync locks`);
+        // Existing provider work retains its lock until its owner releases it.
 
         // 4. Wait for tasks to stabilize
         await new Promise(r => setTimeout(r, 3000));
@@ -1478,11 +1105,7 @@ exports.restartAllOctoparseTasks = async (req, res) => {
         const results = [];
         for (const seller of sellers) {
             try {
-                await marketDataSyncService.syncSellerAsinsToOctoparse(seller.Id, {
-                    triggerScrape: true,
-                    fullSync: true,
-                    forceReRun: true
-                });
+                await admitSellerScrape(seller.Id, syncActorId(req), { fullSync: true, forceReRun: true });
                 results.push({ sellerId: seller.Id, name: seller.Name, success: true });
                 console.log(`✅ [RESTART] Re-synced: ${seller.Name}`);
             } catch (e) {

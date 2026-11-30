@@ -4,15 +4,15 @@
  * The sync ENGINE (LiveDataSyncService) is seller-scoped, while ASIN Manager
  * selects individual ASINs that can span several sellers. This route is the
  * adapter between the two: it resolves ASIN ids -> owning sellers and calls
- * syncSellerLiveData(sellerId, { asinCodes }) once per seller.
+ * startSellerLiveSync(sellerId, { asinCodes, userId }) once per seller.
  *
  * These tests pin that contract, plus the things that are easy to get wrong:
  *   - validation (empty / oversize / unknown ids);
  *   - seller-scope enforcement for non-global users;
  *   - Ajio rows are never sent to the Creators API;
  *   - rows without an ASIN code are skipped rather than crashed on;
- *   - the response is sent BEFORE the background sync runs (fire-and-forget),
- *     so a slow/hanging sync can never block the HTTP request.
+ *   - the response includes durable admission receipts before background
+ *     provider execution, while admission failures remain visible.
  */
 
 const express = require('express');
@@ -55,9 +55,9 @@ jest.mock('../../middleware/auth', () => {
 const syncCalls = [];
 jest.mock('../../services/liveDataSyncService', () => ({
     activeSyncs: new Map(),
-    syncSellerLiveData: async (sellerId, options) => {
+    startSellerLiveSync: async (sellerId, options) => {
         syncCalls.push({ sellerId, options });
-        return { success: true };
+        return { accepted: true, sellerId, runId: `live-${sellerId}`, status: 'QUEUED', reused: false };
     },
     syncAllSellers: async () => ({ success: true }),
 }));
@@ -88,7 +88,7 @@ const poolWithAsins = (rows) => makeFakePool([
     { match: /FROM Asins\s+WHERE Id IN/i, rows },
 ]);
 
-const GLOBAL = { role: 'admin', permissions: [], assignedSellers: [] };
+const GLOBAL = { Id: 'admin', role: 'admin', permissions: [], assignedSellers: [] };
 
 beforeEach(() => {
     syncCalls.length = 0;
@@ -132,8 +132,8 @@ describe('POST /api/market-sync/sync-asins-live', () => {
 
         expect(res.status).toBe(200);
         expect(res.body).toMatchObject({ success: true, syncing: 3, sellers: 2 });
-        // The sync runs in the background; let the microtask queue drain.
-        await new Promise((r) => setImmediate(r));
+        expect(res.body.runs.map(run => run.runId)).toEqual(['live-S1', 'live-S2']);
+        expect(syncCalls.every(call => call.options.userId === 'admin')).toBe(true);
 
         expect(syncCalls).toHaveLength(2);
         const bySeller = Object.fromEntries(syncCalls.map((c) => [c.sellerId, c.options.asinCodes]));
@@ -174,7 +174,7 @@ describe('POST /api/market-sync/sync-asins-live', () => {
     });
 
     test('a scoped user cannot live-sync another seller\'s ASINs', async () => {
-        mockState.user = { role: 'user', permissions: ['scraping_manage'], assignedSellers: ['S1'] };
+        mockState.user = { Id: 'manager', role: 'user', permissions: ['scraping_manage'], assignedSellers: ['S1'] };
         mockState.pool = poolWithAsins([
             { Id: 'a1', AsinCode: 'B01', SellerId: 'S1', Marketplace: 'amazon.in' },
             { Id: 'a2', AsinCode: 'B02', SellerId: 'S9', Marketplace: 'amazon.in' },
@@ -192,7 +192,7 @@ describe('POST /api/market-sync/sync-asins-live', () => {
     });
 
     test('refuses when the user has no access to ANY requested seller', async () => {
-        mockState.user = { role: 'user', permissions: ['scraping_manage'], assignedSellers: ['S1'] };
+        mockState.user = { Id: 'manager', role: 'user', permissions: ['scraping_manage'], assignedSellers: ['S1'] };
         mockState.pool = poolWithAsins([
             { Id: 'a1', AsinCode: 'B01', SellerId: 'S9', Marketplace: 'amazon.in' },
         ]);

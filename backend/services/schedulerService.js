@@ -254,7 +254,7 @@ class SchedulerService {
                         })
                     });
 
-                    let totals = { sellers: 0, sellersIncomplete: 0, jobs: 0, asinsScraped: 0 };
+                    let totals = { sellers: 0, sellersIncomplete: 0, sellersFailed: 0, jobs: 0, asinsScraped: 0 };
 
                     for (const sellerId of sortedSellerIds) {
                         try {
@@ -297,6 +297,14 @@ class SchedulerService {
                                     });
                                     
                                     totals.asinsScraped += final.completedAsins || 0;
+                                    // A user cancellation or newly ineligible
+                                    // seller must not be restarted by the next
+                                    // completeness retry in this same sweep.
+                                    if (['CANCELLED', 'SKIPPED', 'NOT_FOUND'].includes(final.status)) {
+                                        throw Object.assign(new Error(`Seller synchronization stopped with status ${final.status}.`), {
+                                            syncStatus: final.status === 'NOT_FOUND' ? 'FAILED' : final.status,
+                                        });
+                                    }
                                     return true;
                                 };
 
@@ -308,7 +316,7 @@ class SchedulerService {
                                 } else {
                                     // Later waves: ONLY the still-incomplete ASINs.
                                     const incomplete = await asinCompletenessService.listIncompleteAsins(sellerId, { limit: maxAsinsPerSeller });
-                                    await canMoveOn(incomplete.map((a) => a.AsinCode));
+                                    await canMoveOn(incomplete);
                                 }
 
                                 const completeness = await asinCompletenessService.getSellerCompleteness(sellerId);
@@ -347,16 +355,20 @@ class SchedulerService {
                             logger.info(`Scraper sync seller ${sellerId}: ${finalCompleteness.complete}/${finalCompleteness.total} ASINs complete (${finalCompleteness.percent}%)`);
                             if (sellerInfo.totalAsins) logger.info(`   (started day at ${sellerInfo.completeAsins}/${sellerInfo.totalAsins} ASINs complete)`);
                         } catch (err) {
+                            totals.sellersFailed++;
                             logger.error(`Scraper sync failed for seller ${sellerId}:`, err.message, { stack: err.stack });
-                            await ScraperTracker.completeSeller(sellerId, 'FAILED', err.message);
+                            await ScraperTracker.completeSeller(sellerId, err.syncStatus || 'FAILED', err.message);
                         }
                     }
 
                     // Complete the run
-                    await ScraperTracker.completeRun('COMPLETED', {
+                    const completeSellers = totals.sellers - totals.sellersIncomplete - totals.sellersFailed;
+                    const runStatus = totals.sellersIncomplete || totals.sellersFailed
+                        ? (completeSellers > 0 || totals.asinsScraped > 0 ? 'PARTIAL' : 'FAILED') : 'COMPLETED';
+                    await ScraperTracker.completeRun(runStatus, {
                         processedSellers: totals.sellers,
-                        completeSellers: totals.sellers - totals.sellersIncomplete,
-                        incompleteSellers: totals.sellersIncomplete,
+                        completeSellers,
+                        incompleteSellers: totals.sellersIncomplete + totals.sellersFailed,
                         totalJobs: totals.jobs,
                         totalAsinsScraped: totals.asinsScraped
                     });

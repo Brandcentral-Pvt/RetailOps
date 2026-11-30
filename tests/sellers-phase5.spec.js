@@ -113,7 +113,10 @@ async function openWorkspace(page,entry='/sellers'){
 }
 async function openIntelligence(page){
   const trigger=page.getByRole('button',{name:`Actions for ${seller.name}`,exact:true});
-  await trigger.click();await page.getByRole('menuitem',{name:'Seller intelligence',exact:true}).click();
+  await trigger.click();
+  // Keep drawer tests independent of the popup's scale/placement animation.
+  const item=page.getByRole('menuitem',{name:'Seller intelligence',exact:true});
+  await expect(item).toBeVisible();await item.focus();await expect(item).toBeFocused();await item.press('Enter');
   await expect(dialog(page)).toBeVisible();return trigger;
 }
 async function loaded(page){await expect(sectionOf(page,'health')).toBeVisible();}

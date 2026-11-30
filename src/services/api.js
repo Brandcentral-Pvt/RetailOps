@@ -430,17 +430,21 @@ export const marketSyncApi = {
     return res.json();
   },
 
-  triggerLiveSync: async (sellerId) => {
-    const res = await fetch(`${API_BASE}/market-sync/sync/live/${sellerId}`, {
+  triggerLiveSync: async (sellerId, { signal, retryRunId } = {}) => {
+    const res = await fetch(`${API_BASE}/market-sync/sync/live/${encodeURIComponent(sellerId)}`, {
       method: 'POST',
-      headers: { ...getAuthHeader() },
+      headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+      credentials: 'include', signal,
+      body: JSON.stringify(retryRunId ? { retryRunId } : {}),
     });
     return handleResponse(res, 'Failed to trigger live sync');
   },
 
-  getSellerSyncStatus: async (sellerId) => {
-    const res = await fetch(`${API_BASE}/market-sync/sync/status/${sellerId}`, {
+  getSellerSyncStatus: async (sellerId, { runId, signal } = {}) => {
+    const query = runId ? `?${new URLSearchParams({ runId })}` : '';
+    const res = await fetch(`${API_BASE}/market-sync/sync/status/${encodeURIComponent(sellerId)}${query}`, {
       headers: { ...getAuthHeader() },
+      credentials: 'include', cache: 'no-store', signal,
     });
     return handleResponse(res, 'Failed to fetch seller sync status');
   },
@@ -464,12 +468,13 @@ export const marketSyncApi = {
     return handleResponse(res, 'Failed to trigger live sync');
   },
 
-  getLiveSyncAllStatus: async (runId) => {
+  getLiveSyncAllStatus: async (runId, { signal } = {}) => {
     const url = runId
-      ? `${API_BASE}/market-sync/sync-all-live/status?runId=${runId}`
+      ? `${API_BASE}/market-sync/sync-all-live/status?runId=${encodeURIComponent(runId)}`
       : `${API_BASE}/market-sync/sync-all-live/status`;
     const res = await fetch(url, {
       headers: { ...getAuthHeader() },
+      credentials: 'include', cache: 'no-store', signal,
     });
     return handleResponse(res, 'Failed to fetch global sync status');
   },

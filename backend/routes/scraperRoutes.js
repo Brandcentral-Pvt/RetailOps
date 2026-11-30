@@ -1,24 +1,38 @@
+'use strict';
 const express = require('express');
 const router = express.Router();
 const { sql, getPool } = require('../database/db');
 const playwrightScraperService = require('../services/playwrightScraperService');
 const scraperRunner = require('../services/playwrightScraperRunner');
 const ajioScraperService = require('../services/ajioScraperService');
-const { authenticate, requirePermission, checkSellerAccess } = require('../middleware/auth');
+const { authenticate, requirePermission, requireAnyPermission } = require('../middleware/auth');
+const access = require('../middleware/sellerSyncAccess');
+const security = require('../services/sellerSecurity');
+const { checkedScraperJob, listScraperJobs, publicDetail, scopedScraperStats, scopedSellerSummary } = require('../services/scraperJobAccess');
 
-/**
- * Resolve a seller row (mainly for its marketplace) so the scraper routes can
- * dispatch to the right engine: Ajio → AjioScraperService, Amazon → Playwright.
- */
-async function getSellerById(sellerId) {
-    const pool = await getPool();
-    const r = await pool.request()
-        .input('id', sql.VarChar, sellerId)
-        .query('SELECT Id, Name, Marketplace FROM Sellers WHERE Id = @id');
-    return r.recordset[0] || null;
+router.use((_req, res, next) => { res.set?.('Cache-Control', 'private, no-store'); next(); });
+
+const canRead = requireAnyPermission(['scraping_view', 'scraping_manage']);
+const canManage = requirePermission('scraping_manage');
+function actorId(req) {
+    const id = req.user?.Id || req.user?._id;
+    if (typeof id !== 'string' || !id) throw security.deny('A synchronization account is required.');
+    return id;
+}
+function sendError(res, err) {
+    const status = Number(err.status || err.statusCode);
+    if ([400, 403, 404, 409, 429].includes(status) && typeof err.code === 'string') {
+        return res.status(status).json({ success: false, error: err.message, code: err.code });
+    }
+    console.error('[scraper operation failed]', err.code || err.name || 'unknown');
+    return res.status(500).json({ success: false, error: 'Synchronization is unavailable. Please try again.' });
+}
+async function authorizedJob(req, pool) {
+    return checkedScraperJob({ pool, sql, user: req.user, jobId: req.params.jobId });
 }
 
-/** Start an Ajio batch scrape in the background (progress via Socket.IO). */
+// Ajio keeps its existing provider workflow. It does not return an Amazon job
+// identifier or claim completion; durable Amazon status is a separate contract.
 function startAjioScrape(seller, res) {
     ajioScraperService.scrapeAllSellerProducts(seller.Id, {
         maxProducts: parseInt(process.env.AJIO_SCRAPER_CRON_MAX_PRODUCTS_PER_SELLER || '10000', 10),
@@ -26,292 +40,152 @@ function startAjioScrape(seller, res) {
         concurrency: parseInt(process.env.AJIO_SCRAPER_CONCURRENT_PAGES || '2', 10),
         full: false,
     })
-        .then(r => console.log(`[scraper] Ajio scrape done for ${seller.Name}: ${r.scraped} ok, ${r.failed} failed`))
-        .catch(e => console.error(`[scraper] Ajio scrape failed for seller ${seller.Id}:`, e.message));
-    return res.json({ success: true, message: `Ajio scrape started for ${seller.Name}. Progress streams via Socket.IO.` });
+        .then(r => console.log(`[scraper] Ajio scrape finished: ${r.scraped} succeeded, ${r.failed} failed`))
+        .catch(e => console.error('[scraper] Ajio scrape failed:', e.code || e.name));
+    return res.json({ success: true, message: 'Ajio synchronization requested. Progress is available in its provider workflow.' });
 }
 
-/**
- * In-house Playwright scraper endpoints (replaces Octoparse).
- * Mounted at /api/scraper
- */
+async function startSeller(req, res, sellerId) {
+    const pool = await getPool();
+    const seller = await security.checkedSeller({ pool, sql, user: req.user, id: sellerId, active: true });
+    const { asinIds = [], onlyMissing = false } = req.body || {};
+    if (!Array.isArray(asinIds) || typeof onlyMissing !== 'boolean') throw security.invalid('Invalid catalog selection.');
+    if (security.market(seller.Marketplace) === 'ajio') {
+        if (asinIds.length) throw security.invalid('Selected-record synchronization is not supported by this Ajio endpoint.');
+        return startAjioScrape(seller, res);
+    }
+    let asins;
+    if (asinIds.length) {
+        await access.checkAsinRows(req, asinIds);
+        const ids = [...new Set(asinIds)];
+        asins = (await pool.request().input('ids', sql.NVarChar(sql.MAX), JSON.stringify(ids))
+            .input('sellerId', sql.VarChar(50), sellerId)
+            .query('SELECT Id,AsinCode,SellerId FROM dbo.Asins WHERE SellerId=@sellerId AND Id IN (SELECT value FROM OPENJSON(@ids))')).recordset;
+        if (asins.length !== ids.length) throw security.deny('Every selected catalog record must belong to this seller.');
+    } else {
+        asins = await scraperRunner.getSellerAsins(sellerId, { onlyMissing });
+    }
+    if (!asins.length) return res.json({ success: true, status: 'SKIPPED', message: 'No eligible catalog records to synchronize.', total: 0 });
+    const result = await scraperRunner.startJob({ sellerId, asins, userId: actorId(req) });
+    return res.json({ success: true, ...result });
+}
 
-// Health check — verifies Playwright loads
-router.get('/health', async (req, res) => {
+// Browser health requires the same permission as the scraper workspace.
+router.get('/health', authenticate, canRead, async (req, res) => {
     try {
         const browser = await playwrightScraperService.getBrowser();
-        const version = browser.version();
-        res.json({
-            success: true,
-            ready: true,
-            browserVersion: version,
-            headless: playwrightScraperService.headless,
-        });
+        res.json({ success: true, ready: true, browserVersion: browser.version(), headless: playwrightScraperService.headless });
     } catch (err) {
-        res.status(500).json({ success: false, ready: false, error: err.message });
+        res.status(503).json({ success: false, ready: false, error: 'Scraper browser is unavailable.' });
     }
 });
 
-// Test scrape a single ASIN
-router.post('/test', authenticate, requirePermission('scraping_manage'), async (req, res) => {
+// Arbitrary provider queries are reserved for unrestricted operators.
+router.post('/test', authenticate, canManage, access.globalSync, async (req, res) => {
     try {
-        const { asin } = req.body;
-        if (!asin) return res.status(400).json({ success: false, error: 'ASIN is required' });
-
-        const data = await playwrightScraperService.scrapeAsin(asin);
-        res.json({ success: true, data });
-    } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
-    }
+        const asin = req.body?.asin;
+        if (typeof asin !== 'string' || !/^[A-Z0-9]{10}$/.test(asin)) throw security.invalid('One valid Amazon ASIN is required.');
+        res.json({ success: true, data: await playwrightScraperService.scrapeAsin(asin) });
+    } catch (err) { sendError(res, err); }
 });
 
-// Start a scrape job for a seller's ASINs (Playwright batch -> DB)
-router.post('/scrape/start', authenticate, requirePermission('scraping_manage'), checkSellerAccess, async (req, res) => {
+router.post('/scrape/start', authenticate, canManage, access.bodySeller, async (req, res) => {
+    try { await startSeller(req, res, req.body.sellerId); }
+    catch (err) { sendError(res, err); }
+});
+
+router.post('/scrape/start-bulk', authenticate, canManage, access.bulkAsins, async (req, res) => {
     try {
-        const { sellerId, asinIds = [], onlyMissing = false } = req.body;
-        if (!sellerId) return res.status(400).json({ success: false, error: 'sellerId is required' });
-
-        const seller = await getSellerById(sellerId);
-        if (seller && (seller.Marketplace || '').toLowerCase() === 'ajio') {
-            return startAjioScrape(seller, res);
-        }
-
-        let asins = [];
-        if (asinIds && asinIds.length) {
-            const pool = await getPool();
-            const chunks = [];
-            for (let i = 0; i < asinIds.length; i += 30) {
-                chunks.push(asinIds.slice(i, i + 30));
-            }
-            for (const chunk of chunks) {
-                const placeholders = chunk.map((_, i) => `@id${i}`).join(',');
-                const request = pool.request();
-                chunk.forEach((id, i) => request.input(`id${i}`, sql.VarChar, id));
-                const resQuery = await request.query(`SELECT Id, AsinCode, SellerId FROM Asins WHERE Id IN (${placeholders})`);
-                asins = asins.concat(resQuery.recordset);
-            }
-        } else {
-            asins = await scraperRunner.getSellerAsins(sellerId, { onlyMissing });
-        }
-
-        if (!asins.length) {
-            return res.status(200).json({ success: true, message: 'No ASINs to scrape', total: 0 });
-        }
-
-        const result = await scraperRunner.startJob({
-            sellerId,
-            asins,
-            userId: req.user.Id || req.user._id,
-        });
-
+        const pool = await getPool(), ids = [...new Set(req.body.asinIds)];
+        const asins = (await pool.request().input('ids', sql.NVarChar(sql.MAX), JSON.stringify(ids))
+            .query('SELECT Id,AsinCode,SellerId FROM dbo.Asins WHERE Id IN (SELECT value FROM OPENJSON(@ids))')).recordset;
+        if (asins.length !== ids.length) throw security.deny('A selected catalog record is no longer available.');
+        const result = await scraperRunner.startJob({ asins, userId: actorId(req), jobType: 'SCRAPE', targetType: 'BULK' });
         res.json({ success: true, ...result });
-    } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
-    }
+    } catch (err) { sendError(res, err); }
 });
 
-// Start scraping all selected ASINs (global)
-router.post('/scrape/start-bulk', authenticate, requirePermission('scraping_manage'), async (req, res) => {
+router.get('/scrape/status/:jobId', authenticate, canRead, async (req, res) => {
+    try { res.json({ success: true, job: await authorizedJob(req, await getPool()) }); }
+    catch (err) { sendError(res, err); }
+});
+
+router.post('/scrape/cancel/:jobId', authenticate, canManage, async (req, res) => {
     try {
-        const { asinIds = [] } = req.body;
-        if (!asinIds.length) return res.status(400).json({ success: false, error: 'asinIds are required' });
-
-        const pool = await getPool();
-        const asins = [];
-        for (let i = 0; i < asinIds.length; i += 30) {
-            const chunk = asinIds.slice(i, i + 30);
-            const placeholders = chunk.map((_, idx) => `@id${idx}`).join(',');
-            const request = pool.request();
-            chunk.forEach((id, idx) => request.input(`id${idx}`, sql.VarChar, id));
-            const resQuery = await request.query(`SELECT Id, AsinCode, SellerId FROM Asins WHERE Id IN (${placeholders})`);
-            asins.push(...resQuery.recordset);
-        }
-
-        const result = await scraperRunner.startJob({
-            asins,
-            userId: req.user.Id || req.user._id,
-            jobType: 'SCRAPE',
-            targetType: 'BULK',
-        });
-
+        await authorizedJob(req, await getPool());
+        const result = await scraperRunner.cancelJob(req.params.jobId, actorId(req));
         res.json({ success: true, ...result });
-    } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
-    }
+    } catch (err) { sendError(res, err); }
 });
 
-// Get status of a job
-router.get('/scrape/status/:jobId', authenticate, requirePermission('scraping_view'), async (req, res) => {
+router.post('/scrape/retry/:jobId', authenticate, canManage, async (req, res) => {
     try {
-        const job = await scraperRunner.getJob(req.params.jobId);
-        if (!job) return res.status(404).json({ success: false, error: 'Job not found' });
-        res.json({ success: true, job });
-    } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
-    }
-});
-
-// Cancel a job
-router.post('/scrape/cancel/:jobId', authenticate, requirePermission('scraping_manage'), async (req, res) => {
-    try {
-        const result = await scraperRunner.cancelJob(req.params.jobId);
+        await authorizedJob(req, await getPool());
+        const result = await scraperRunner.retryJob(req.params.jobId, actorId(req));
         res.json({ success: true, ...result });
-    } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
-    }
+    } catch (err) { sendError(res, err); }
 });
 
-// Retry failed ASINs of a job
-router.post('/scrape/retry/:jobId', authenticate, requirePermission('scraping_manage'), async (req, res) => {
+router.get('/jobs', authenticate, canRead, async (req, res) => {
     try {
-        const result = await scraperRunner.retryJob(req.params.jobId, req.user.Id || req.user._id);
-        res.json({ success: true, ...result });
-    } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
-    }
-});
-
-// Job history list
-router.get('/jobs', authenticate, requirePermission('scraping_view'), async (req, res) => {
-    try {
-        const { limit = 20, status } = req.query;
-        const jobs = await scraperRunner.getJobs({ limit: parseInt(limit, 10) || 20, status });
+        const raw = req.query.limit;
+        if (raw !== undefined && (typeof raw !== 'string' || !/^\d+$/.test(raw))) throw security.invalid('Invalid job history limit.');
+        const jobs = await listScraperJobs({ pool: await getPool(), sql, user: req.user, limit: raw === undefined ? 20 : Number(raw), status: req.query.status });
         res.json({ success: true, jobs });
-    } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
-    }
+    } catch (err) { sendError(res, err); }
 });
 
-// Job detail rows (per-ASIN)
-router.get('/jobs/:jobId/details', authenticate, requirePermission('scraping_view'), async (req, res) => {
+router.get('/jobs/:jobId/details', authenticate, canRead, async (req, res) => {
     try {
+        await authorizedJob(req, await getPool());
         const details = await scraperRunner.getJobDetails(req.params.jobId);
-        res.json({ success: true, details });
-    } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
-    }
+        res.json({ success: true, details: details.map(publicDetail) });
+    } catch (err) { sendError(res, err); }
 });
 
-// Overall stats
-router.get('/stats', authenticate, requirePermission('scraping_view'), async (req, res) => {
+router.get('/stats', authenticate, canRead, async (req, res) => {
     try {
-        const stats = await scraperRunner.getStats();
+        const stats = await scopedScraperStats({ pool: await getPool(), sql, user: req.user });
         res.json({ success: true, stats });
-    } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
-    }
+    } catch (err) { sendError(res, err); }
 });
 
-// Adaptive concurrency telemetry — live view of dynamic throttling state
-router.get('/adaptive-concurrency', authenticate, requirePermission('scraping_view'), async (req, res) => {
-    try {
-        const adaptiveStats = playwrightScraperService.getAdaptiveStats();
-        res.json({ success: true, adaptive: adaptiveStats });
-    } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
-    }
+router.get('/adaptive-concurrency', authenticate, canRead, access.globalSync, async (req, res) => {
+    try { res.json({ success: true, adaptive: playwrightScraperService.getAdaptiveStats() }); }
+    catch (err) { sendError(res, err); }
 });
 
-// Seller scrape summary
-router.get('/sellers/summary', authenticate, requirePermission('scraping_view'), async (req, res) => {
-    try {
-        const summary = await scraperRunner.getSellerSummary();
-        res.json({ success: true, sellers: summary });
-    } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
-    }
+router.get('/sellers/summary', authenticate, canRead, async (req, res) => {
+    try { res.json({ success: true, sellers: await scopedSellerSummary({ pool: await getPool(), sql, user: req.user }) }); }
+    catch (err) { sendError(res, err); }
 });
 
-// Replace the Octoparse "Sync Seller" button: scrape + ingest in one hit
-router.post('/sync-seller/:sellerId', authenticate, requirePermission('scraping_manage'), checkSellerAccess, async (req, res) => {
-    try {
-        const { asinIds = [], onlyMissing = false } = req.body || {};
-
-        const seller = await getSellerById(req.params.sellerId);
-        if (seller && (seller.Marketplace || '').toLowerCase() === 'ajio') {
-            return startAjioScrape(seller, res);
-        }
-
-        let asins = [];
-        if (asinIds && asinIds.length) {
-            const pool = await getPool();
-            for (let i = 0; i < asinIds.length; i += 30) {
-                const chunk = asinIds.slice(i, i + 30);
-                const placeholders = chunk.map((_, idx) => `@id${idx}`).join(',');
-                const request = pool.request();
-                chunk.forEach((id, idx) => request.input(`id${idx}`, sql.VarChar, id));
-                const resQuery = await request.query(`SELECT Id, AsinCode, SellerId FROM Asins WHERE Id IN (${placeholders}) AND SellerId = @sellerId`);
-                asins = asins.concat(resQuery.recordset);
-            }
-        } else {
-            asins = await scraperRunner.getSellerAsins(req.params.sellerId, { onlyMissing });
-        }
-
-        if (!asins.length) {
-            return res.status(200).json({ success: true, message: 'No ASINs to sync for this seller', total: 0 });
-        }
-
-        const result = await scraperRunner.startJob({
-            sellerId: req.params.sellerId,
-            asins,
-            userId: req.user.Id || req.user._id,
-        });
-
-        res.json({ success: true, message: 'Playwright scrape started', ...result });
-    } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
-    }
+router.post('/sync-seller/:sellerId', authenticate, canManage, access.singleSeller(), async (req, res) => {
+    try { await startSeller(req, res, req.params.sellerId); }
+    catch (err) { sendError(res, err); }
 });
 
-// Sync status for a seller (scraper-based progress)
-router.get('/sync-status/:sellerId', authenticate, requirePermission('scraping_view'), checkSellerAccess, async (req, res) => {
+router.get('/sync-status/:sellerId', authenticate, canRead, access.singleSeller(false), async (req, res) => {
     try {
-        const pool = await getPool();
-        const sellerId = req.params.sellerId;
-        const [seller, lastJob, syncRows] = await Promise.all([
-            pool.request().input('id', sql.VarChar, sellerId)
-                .query(`
-                    SELECT Id, Name, Marketplace, LastSyncAt as LastOctoparseSyncAt
-                    FROM Sellers WHERE Id = @id
-                `),
-            pool.request().input('sellerId', sql.VarChar, sellerId)
-                .query(`
-                    SELECT TOP 1 * FROM ScrapeJobHistory
-                    WHERE TargetId = @sellerId OR TargetType = 'BULK'
-                    ORDER BY CreatedAt DESC
-                `),
-            pool.request().input('sellerId', sql.VarChar, sellerId)
-                .query(`
-                    SELECT
-                        COUNT(*) as TotalAsins,
-                        SUM(CASE WHEN LastSyncSource = 'SCRAPER' THEN 1 ELSE 0 END) as scraperSynced,
-                        SUM(CASE WHEN LastSyncSource = 'LIVE' THEN 1 ELSE 0 END) as liveSynced,
-                        SUM(CASE WHEN LastSyncSource = 'OCTOPARSE' THEN 1 ELSE 0 END) as octoparseSynced,
-                        SUM(CASE WHEN ScrapeStatus = 'COMPLETED' THEN 1 ELSE 0 END) as scrapedOk,
-                        SUM(CASE WHEN ScrapeStatus = 'FAILED' THEN 1 ELSE 0 END) as scrapedFailed,
-                        MAX(LastScrapedAt) as lastScrapedAt
-                    FROM Asins WHERE SellerId = @sellerId
-                `),
+        const pool = await getPool(), sellerId = req.params.sellerId;
+        const [seller, jobs, counts] = await Promise.all([
+            pool.request().input('id', sql.VarChar(50), sellerId)
+                .query('SELECT Id,Name,Marketplace,LastSyncAt AS LastOctoparseSyncAt FROM dbo.Sellers WHERE Id=@id'),
+            listScraperJobs({ pool, sql, user: req.user, sellerId, limit: 1 }),
+            pool.request().input('sellerId', sql.VarChar(50), sellerId).query(`SELECT COUNT(*) AS TotalAsins,
+                SUM(CASE WHEN LastSyncSource='SCRAPER' THEN 1 ELSE 0 END) AS scraperSynced,
+                SUM(CASE WHEN LastSyncSource='LIVE' THEN 1 ELSE 0 END) AS liveSynced,
+                SUM(CASE WHEN LastSyncSource='OCTOPARSE' THEN 1 ELSE 0 END) AS octoparseSynced,
+                SUM(CASE WHEN ScrapeStatus='COMPLETED' THEN 1 ELSE 0 END) AS scrapedOk,
+                SUM(CASE WHEN ScrapeStatus='FAILED' THEN 1 ELSE 0 END) AS scrapedFailed,
+                MAX(LastScrapedAt) AS lastScrapedAt FROM dbo.Asins WHERE SellerId=@sellerId`),
         ]);
-
-        const countRow = syncRows.recordset[0] || {};
-        res.json({
-            success: true,
-            seller: seller.recordset[0] || null,
-            lastJob: lastJob.recordset[0] || null,
-            summary: {
-                totalAsins: countRow.TotalAsins || 0,
-                scraperSynced: countRow.scraperSynced || 0,
-                liveSynced: countRow.liveSynced || 0,
-                octoparseSynced: countRow.octoparseSynced || 0,
-                scrapedOk: countRow.scrapedOk || 0,
-                scrapedFailed: countRow.scrapedFailed || 0,
-                lastScrapedAt: countRow.lastScrapedAt || null,
-            },
-        });
-    } catch (err) {
-        res.status(500).json({ success: false, error: err.message });
-    }
+        const row = counts.recordset[0] || {};
+        res.json({ success: true, seller: seller.recordset[0] || null, lastJob: jobs[0] || null,
+            summary: { totalAsins: row.TotalAsins || 0, scraperSynced: row.scraperSynced || 0,
+                liveSynced: row.liveSynced || 0, octoparseSynced: row.octoparseSynced || 0,
+                scrapedOk: row.scrapedOk || 0, scrapedFailed: row.scrapedFailed || 0, lastScrapedAt: row.lastScrapedAt || null } });
+    } catch (err) { sendError(res, err); }
 });
 
 module.exports = router;

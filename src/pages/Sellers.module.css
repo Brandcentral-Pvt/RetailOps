@@ -37,9 +37,22 @@
 .sellerTable :global(.ant-table-measure-row) { height: 0 !important; }
 .sellerTable :global(.ant-table-measure-row > td) { height: 0 !important; padding: 0 !important; border: 0 !important; }
 .sellerTable :global(.ant-table-tbody) > tr:hover > td { background: #f4f8fd; }
-.sellerTable :global(.ant-table-cell-fix-left), .sellerTable :global(.ant-table-cell-fix-right) { background: #fff; }
+/* Keep pinned cells opaque and above scrolling content. Global table overrides
+   reset cell layers, and Ant Design 6 no longer uses the old fix-left classes. */
+.sellerTable :global(.ant-table-thead) > tr > th { z-index: 1 !important; }
+.sellerTable :global(.ant-table-thead) > tr > th.pinnedCell,
+.sellerTable :global(.ant-table-thead) > tr > th:global(.ant-table-selection-column) { z-index: 4 !important; background: #f8fafc !important; }
+.sellerTable :global(.ant-table-tbody) > tr > td.pinnedCell,
+.sellerTable :global(.ant-table-tbody) > tr > td:global(.ant-table-selection-column) { z-index: 3 !important; background: #fff !important; }
+.sellerTable :global(.ant-table-tbody) > tr:hover > td.pinnedCell,
+.sellerTable :global(.ant-table-tbody) > tr:hover > td:global(.ant-table-selection-column),
+.sellerTable :global(.ant-table-tbody) > tr > td.pinnedCell:global(.ant-table-cell-row-hover) { background: var(--bc-slate-100, #f1f5f9) !important; }
+.sellerTable :global(.ant-table-tbody) > tr:global(.ant-table-row-selected) > td.pinnedCell,
+.sellerTable :global(.ant-table-tbody) > tr:global(.ant-table-row-selected) > td:global(.ant-table-selection-column) { background: #e6f4ff !important; }
+.pinnedCell { position: sticky; background-clip: padding-box; }
 .sellerTable :global(.ant-table-selection-column) { padding-left: 10px; padding-right: 4px; }
 .sellerTable :global(.ant-table-body) { overscroll-behavior: contain; scrollbar-gutter: stable; }
+.identityCell { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .identity { display: flex; align-items: center; gap: 11px; min-width: 0; }
 .sellerAvatar { width: 36px; height: 36px; border: 1px solid #d4e3f3; border-radius: 10px; display: flex; flex-shrink: 0; align-items: center; justify-content: center; background: #edf5ff; color: #326798; font-weight: 700; font-size: 12px; }
 .identityText { min-width: 0; }
@@ -60,6 +73,9 @@
 .inventoryButton span, .inventoryValue span { font-size: 10px; color: var(--seller-muted); }
 .syncCell { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: #45566f; }
 .syncCell small { color: var(--seller-muted); font-size: 10px; }
+.liveSyncResult { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; font-size: 11px; color: #45566f; }
+.liveSyncResult :global(.ant-tag) { margin: 0; white-space: normal; }
+.liveSyncResult small { color: var(--seller-muted); font-size: 10px; }
 .status { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 550; }
 .status > span { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
 .statusActive { color: #287345; }

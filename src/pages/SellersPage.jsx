@@ -1,5 +1,5 @@
 import React, {
-  useState, useEffect, useCallback,
+  useState, useEffect, useLayoutEffect, useCallback, useMemo,
   useRef, Suspense, lazy
 } from 'react';
 import { useDebounce } from '../hooks/useDebounce';
@@ -20,6 +20,8 @@ import styles from './Sellers.module.css';
 import { PERMISSIONS } from '../constants/permissions';
 import { dashboardPrincipal, isDashboardGlobal } from '../utils/dashboardScope.mjs';
 import SellerTable from '../components/sellers/SellerTable';
+import useSellerSyncRuns from '../components/sellers/useSellerSyncRuns';
+import { globalSyncOutcome } from '../components/sellers/sellerSyncPresentation.mjs';
 import { sellerFilterParams, sellerListParams, sellerFilterKey, sellerListKey } from '../components/sellers/sellerReadState.mjs';
 
 const AddSellerModal = lazy(() => import('../components/sellers/AddSellerModal'));
@@ -53,6 +55,7 @@ const ScopedSellersPage = () => {
   const permitted=p=>grants.includes('*')||grants.includes(p);
   const canManage=permitted(PERMISSIONS.SELLER_MANAGE);
   const canSync=permitted(PERMISSIONS.SCRAPING_MANAGE);
+  const canReadSync=canSync||permitted(PERMISSIONS.SCRAPING_VIEW);
   const canViewCatalog=permitted('asinmanager_view');
   const canManageCatalog=permitted('asinmanager_manage');
   const canImportCatalog=permitted('asinmanager_import');
@@ -100,11 +103,17 @@ const ScopedSellersPage = () => {
   const [catalogQuery, setCatalogQuery] = useState({ page: 1, limit: 50, search: '', status: 'all' });
   const [catalogDataKey, setCatalogDataKey] = useState(null);
   const [selectedSellerIds, setSelectedSellerIds] = useState([]);
+  const [selectionKey, setSelectionKey] = useState(null);
   const [bulkImportConfig, setBulkImportConfig] = useState({ sellerId: '', tab: 'catalog' });
   const [poolStats, setPoolStats] = useState({ total: 0, assigned: 0, available: 0 });
   const [syncingIds, setSyncingIds] = useState(new Set());
-  const [liveSyncingIds, setLiveSyncingIds] = useState(new Set());
-  const [liveSyncStatuses, setLiveSyncStatuses] = useState({});
+  const [globalSyncing, setGlobalSyncing] = useState(false);
+  const [globalAborting, setGlobalAborting] = useState(false);
+  const [globalSyncProgress, setGlobalSyncProgress] = useState(null);
+  const globalSyncPollRef = useRef(null);
+  const globalSyncRunRef = useRef(null);
+  const globalSyncReadRef = useRef(null);
+  const globalSyncScopeVersion = useRef(0);
 
   // Stable toast ref
   const toastRef = useRef(addToast);
@@ -121,11 +130,15 @@ const ScopedSellersPage = () => {
   // A new filter, page size or sort has page 1 immediately. There is no second
   // effect issuing a request for the old page before the reset is committed.
   const page = paginationState.key === listContextKey ? paginationState.page : 1;
-  const setPage = useCallback(nextPage => setPaginationState({ key: listContextKey, page: nextPage }), [listContextKey]);
-  const currentRead = { ...filterState, page, limit, sortBy, sortOrder, listContextKey };
+  const setPage = nextPage => setPaginationState({ key: listContextKey, page: nextPage });
+  const currentRead = useMemo(() => ({ activeTab, marketplaceFilter, managerFilter, statusFilter: 'all', search: debouncedSearch,
+    page, limit, sortBy, sortOrder, listContextKey }), [activeTab, marketplaceFilter, managerFilter, debouncedSearch, page, limit, sortBy, sortOrder, listContextKey]);
   const queryKey = sellerListKey(currentRead);
+  // Reset dependent controls before children render a new query scope.
+  if (paginationState.key !== listContextKey) setPaginationState({ key: listContextKey, page: 1 });
+  if (selectionKey !== queryKey) { setSelectionKey(queryKey); setSelectedSellerIds([]); }
   const filterStateRef = useRef(currentRead);
-  filterStateRef.current = currentRead;
+  useLayoutEffect(() => { filterStateRef.current = currentRead; }, [currentRead]);
   const sellers = !accessBlocked && listDataKey === queryKey ? sellerRows : EMPTY_SELLERS;
   const totalItems = !accessBlocked && listDataKey === queryKey ? storedTotalItems : 0;
   const dbStats = !accessBlocked && statsDataKey === filterKey ? statsData : null;
@@ -165,9 +178,9 @@ const ScopedSellersPage = () => {
   const lastLoadedListKey = useRef(null);
   const lastLoadedCatalogKey = useRef(null);
   const debouncedCatalogSearch = useDebounce(catalogQuery.search, 350);
-  const catalogRead = { ...catalogQuery, search: debouncedCatalogSearch, revision: detailRefreshKey };
+  const catalogRead = useMemo(() => ({ ...catalogQuery, search: debouncedCatalogSearch, revision: detailRefreshKey }), [catalogQuery, debouncedCatalogSearch, detailRefreshKey]);
   const catalogStateRef = useRef(catalogRead);
-  catalogStateRef.current = catalogRead;
+  useLayoutEffect(() => { catalogStateRef.current = catalogRead; }, [catalogRead]);
   const catalogKey = catalogReadKey(selectedSeller?._id, catalogRead);
   const catalogSearchPending = catalogQuery.search.trim() !== debouncedCatalogSearch.trim();
   const visibleAsins = !accessBlocked && !catalogSearchPending && catalogDataKey === catalogKey ? sellerAsins : [];
@@ -237,22 +250,21 @@ const ScopedSellersPage = () => {
     }
   }, []);
 
-  const refreshOptions = useCallback(async () => {
+  const refreshOptions = useCallback(() => {
     if (accessPending.current || !mounted.current) return;
     optionsRequest.current?.abort();
     const controller = new AbortController();
     optionsRequest.current = controller;
-    setOptionsError(null);
-    try {
-      const response = await sellerApi.getOptions({ signal: controller.signal });
+    return sellerApi.getOptions({ signal: controller.signal }).then(response => {
       if (controller.signal.aborted || optionsRequest.current !== controller) return;
       if (!response?.success || !Array.isArray(response.data)) throw new Error('Invalid manager options response.');
       setManagersList(response.data);
-    } catch (err) {
+      setOptionsError(null);
+    }).catch(err => {
       if (controller.signal.aborted || optionsRequest.current !== controller) return;
       setManagersList([]);
       setOptionsError(err.message || 'Manager filters could not be loaded.');
-    }
+    });
   }, []);
 
   const refreshWorkspace = useCallback(async ({ silent = false, options = false } = {}) => {
@@ -282,6 +294,59 @@ const ScopedSellersPage = () => {
     }, 400);
   }, [refreshWorkspace]);
 
+  const {
+    runs: liveSyncStatuses, syncingIds: liveSyncingIds, start: handleLiveSync,
+    checkStatus: handleCheckLiveSync, refreshActive: refreshLiveSync, invalidate: invalidateLiveSync,
+  } = useSellerSyncRuns({
+    sellers, enabled: canReadSync && !accessBlocked, canStart: canSync,
+    accessPending, onTerminal: scheduleWorkspaceRefresh, onToast: (...args) => toastRef.current(...args),
+  });
+
+  const finishGlobalSync = useCallback((response, runId) => {
+    if (!mounted.current || accessPending.current || !globalSyncActiveRef.current) return;
+    const outcome = globalSyncOutcome(response, runId);
+    globalSyncActiveRef.current = false;
+    clearInterval(globalSyncPollRef.current);
+    globalSyncPollRef.current = null;
+    setGlobalSyncing(false);
+    setGlobalSyncProgress(null);
+    toastRef.current(outcome.message, outcome.type);
+    scheduleWorkspaceRefresh();
+  }, [scheduleWorkspaceRefresh]);
+
+  const readGlobalSync = useCallback(async () => {
+    if (!mounted.current || accessPending.current || !globalSyncActiveRef.current || globalSyncReadRef.current) return;
+    const controller = new AbortController();
+    globalSyncReadRef.current = controller;
+    const current = () => mounted.current && !accessPending.current && globalSyncActiveRef.current
+      && !controller.signal.aborted && globalSyncReadRef.current === controller;
+    let runId = globalSyncRunRef.current;
+    try {
+      let response = await marketSyncApi.getLiveSyncAllStatus(runId, { signal: controller.signal });
+      if (!current()) return;
+      // The worker snapshot is only discovery. Terminal messages use the
+      // persisted record for the exact run, including after page refresh.
+      if (!runId && response?.globalProgress?.runId) {
+        runId = response.globalProgress.runId;
+        globalSyncRunRef.current = runId;
+        response = await marketSyncApi.getLiveSyncAllStatus(runId, { signal: controller.signal });
+        if (!current()) return;
+      }
+      if (response?.isRunning === true && (!runId || response.runId === runId)) {
+        const progress = response.globalProgress || response;
+        setGlobalSyncProgress({
+          status: 'RUNNING', activeSyncs: response.runningSellers ?? response.activeSyncs ?? 0,
+          abortRequested: !!response.abortRequested,
+          progressText: progress.totalSellers ? `${progress.processedSellers ?? 0}/${progress.totalSellers} sellers` : null,
+        });
+      } else finishGlobalSync(response, runId);
+    } catch {
+      if (current()) finishGlobalSync(null, runId);
+    } finally {
+      if (globalSyncReadRef.current === controller) globalSyncReadRef.current = null;
+    }
+  }, [finishGlobalSync]);
+
   useEffect(() => {
     mounted.current = true;
     const pending = eventRefresh.current;
@@ -293,14 +358,12 @@ const ScopedSellersPage = () => {
       statsRequest.current?.abort();
       optionsRequest.current?.abort();
       asinRequest.current?.abort();
+      globalSyncReadRef.current?.abort();
       clearTimeout(pending.timer);
       pending.timer = null;
     };
   }, []);
 
-  useEffect(() => {
-    setPaginationState(previous => previous.key === listContextKey ? previous : { key: listContextKey, page: 1 });
-  }, [listContextKey]);
   useEffect(() => { void refreshOptions(); }, [refreshOptions]);
   useEffect(() => {
     if (lastLoadedListKey.current !== queryKey) void loadSellers();
@@ -317,15 +380,11 @@ const ScopedSellersPage = () => {
     const handleAsinsUpdated = () => scheduleWorkspaceRefresh();
     const handleLiveSyncCompleted = data => {
       scheduleWorkspaceRefresh();
-      if (globalSyncActiveRef.current) return;
-      toastRef.current(`Live sync complete: ${data.updatedAsins} ASINs updated in ${(data.duration / 1000).toFixed(1)}s`, 'success');
+      // Socket events only prompt an authoritative read for the tracked run.
+      void refreshLiveSync(data);
     };
-    const handleLiveSyncAllCompleted = data => {
-      globalSyncActiveRef.current = false;
-      if (globalSyncPollRef.current) { clearInterval(globalSyncPollRef.current); globalSyncPollRef.current = null; }
-      setGlobalSyncing(false);
-      if (data?.aborted) toastRef.current(`Global sync stopped after ${data.sellersProcessed ?? 0} of ${data.totalSellers} sellers.`, 'warning');
-      else toastRef.current(`Global sync complete: ${data.success} sellers, ${data.totalAsinsUpdated} ASINs in ${(data.duration / 1000).toFixed(1)}s`, 'success');
+    const handleLiveSyncAllCompleted = () => {
+      void readGlobalSync();
       scheduleWorkspaceRefresh();
     };
     socket.on('SELLERS_UPDATED', handleSellersUpdated);
@@ -338,10 +397,10 @@ const ScopedSellersPage = () => {
       socket.off('liveSync:completed', handleLiveSyncCompleted);
       socket.off('liveSyncAll:completed', handleLiveSyncAllCompleted);
     };
-  }, [socket, scheduleWorkspaceRefresh]);
+  }, [socket, scheduleWorkspaceRefresh, refreshLiveSync, readGlobalSync]);
 
   const profileRefresh = useRef(refreshUser);
-  profileRefresh.current = refreshUser;
+  useLayoutEffect(() => { profileRefresh.current = refreshUser; }, [refreshUser]);
   const principal = dashboardPrincipal(currentUser);
   useEffect(() => {
     if (!socket) return;
@@ -352,6 +411,12 @@ const ScopedSellersPage = () => {
       controller = new AbortController();
       const signal = controller.signal;
       accessPending.current = true;
+      invalidateLiveSync();
+      globalSyncScopeVersion.current++;
+      globalSyncReadRef.current?.abort(); globalSyncReadRef.current = null;
+      clearInterval(globalSyncPollRef.current); globalSyncPollRef.current = null;
+      globalSyncActiveRef.current = false; globalSyncRunRef.current = null;
+      setGlobalSyncing(false); setGlobalSyncProgress(null);
       confirmations.current.forEach(dialog => dialog.destroy()); confirmations.current.clear();
       setAccessBlocked(true);
       listRequest.current?.abort(); statsRequest.current?.abort(); optionsRequest.current?.abort(); asinRequest.current?.abort();
@@ -390,23 +455,18 @@ const ScopedSellersPage = () => {
     accessRetry.current = handler;
     socket.on('access_profile_changed', handler);
     return () => { active = false; controller?.abort(); socket.off('access_profile_changed', handler); };
-  }, [socket, principal, refreshWorkspace, currentUser?.Id, currentUser?._id, currentUser?.id]);
+  }, [socket, principal, refreshWorkspace, invalidateLiveSync, currentUser?.Id, currentUser?._id, currentUser?.id]);
 
   // Pool stats
-  const fetchPoolStats = useCallback(async () => {
-    try {
-      const res = await marketSyncApi.getPoolStatus();
-      if (res.success) setPoolStats(res.stats);
-    } catch (err) { console.error('Failed to fetch pool stats:', err); }
+  const fetchPoolStats = useCallback(() => {
+    return marketSyncApi.getPoolStatus().then(res => {
+      if (mounted.current && !accessPending.current && res.success) setPoolStats(res.stats);
+    }).catch(err => { console.error('Failed to fetch pool stats:', err); });
   }, []);
 
   useEffect(() => {
     if (canGlobalSync) fetchPoolStats();
   }, [canGlobalSync, fetchPoolStats]);
-
-  useEffect(() => {
-    setSelectedSellerIds([]);
-  }, [queryKey]);
 
   // Mutation side effects must not execute inside React state updaters.
   const pendingWrites=useRef(new Set());
@@ -573,99 +633,6 @@ const ScopedSellersPage = () => {
     }
   }, []);
 
-  // ── Live Sync (PA-API) trigger ─────────────────────────────────────────
-  const handleLiveSync = useCallback(async (sellerId) => {
-    setLiveSyncingIds(prev => new Set(prev).add(sellerId));
-    setLiveSyncStatuses(prev => ({ ...prev, [sellerId]: { status: 'STARTING' } }));
-    try {
-      const res = await marketSyncApi.triggerLiveSync(sellerId);
-      if (res.success) {
-        if (res.status === 'IN_PROGRESS') {
-          toastRef.current('Live sync already running. Showing progress...', 'info');
-        } else {
-          toastRef.current('Live sync started. Updates will appear within minutes.', 'success');
-        }
-        setLiveSyncStatuses(prev => ({ ...prev, [sellerId]: { status: 'RUNNING', progress: res.progress || null } }));
-      } else {
-        toastRef.current(res.error || 'Failed to start live sync', 'error');
-        setLiveSyncingIds(prev => { const n = new Set(prev); n.delete(sellerId); return n; });
-        setLiveSyncStatuses(prev => ({ ...prev, [sellerId]: { status: 'ERROR', error: res.error } }));
-      }
-    } catch (error) {
-      console.error('Failed to start live sync:', error);
-      if (error?.response?.status === 429) {
-        console.error(`[429] Rate limit exceeded : too many live sync requests`);
-      } else if (error?.response?.status === 500) {
-        console.error('[500] Internal server error : PA-API service may be down');
-      }
-      toastRef.current(error.message, 'error');
-      setLiveSyncingIds(prev => { const n = new Set(prev); n.delete(sellerId); return n; });
-      setLiveSyncStatuses(prev => ({ ...prev, [sellerId]: { status: 'ERROR', error: error.message } }));
-    }
-  }, []);
-
-  // ── Live Sync status polling (stable interval using refs) ──────────────
-  const liveSyncingIdsRef = useRef(liveSyncingIds);
-  liveSyncingIdsRef.current = liveSyncingIds;
-
-  useEffect(() => {
-    const interval = setInterval(async () => {
-      const currentIds = liveSyncingIdsRef.current;
-      if (currentIds.size === 0) return;
-
-      for (const sellerId of currentIds) {
-        try {
-          const status = await marketSyncApi.getSellerSyncStatus(sellerId);
-          const syncStatus = status.liveSync?.status;
-
-          if (syncStatus === 'RUNNING') {
-            setLiveSyncStatuses(prev => ({
-              ...prev,
-              [sellerId]: {
-                status: 'RUNNING',
-                progress: status.liveSync.progress
-              }
-            }));
-          } else if (syncStatus === 'FAILED') {
-            // Sync failed
-            setLiveSyncingIds(prev => { const n = new Set(prev); n.delete(sellerId); return n; });
-            setLiveSyncStatuses(prev => ({
-              ...prev,
-              [sellerId]: {
-                status: 'ERROR',
-                error: status.liveSync.error || 'Sync failed',
-                lastRun: status.liveSync.lastRun
-              }
-            }));
-            toastRef.current(`Live sync failed: ${status.liveSync.error || 'Unknown error'}`, 'error');
-          } else {
-            // Sync finished (IDLE or COMPLETED)
-            setLiveSyncingIds(prev => { const n = new Set(prev); n.delete(sellerId); return n; });
-            setLiveSyncStatuses(prev => ({
-              ...prev,
-              [sellerId]: {
-                status: 'COMPLETE',
-                lastResult: status.liveSync.lastResult,
-                lastRun: status.liveSync.lastRun
-              }
-            }));
-            if (status.liveSync.lastResult) {
-              const r = status.liveSync.lastResult;
-              toastRef.current(`Live sync complete: ${r.success}/${r.totalAsins} ASINs updated in ${(r.duration / 1000).toFixed(1)}s`, 'success');
-            } else {
-              toastRef.current('Live sync complete.', 'success');
-            }
-            // Refresh seller list to show updated metrics
-            scheduleWorkspaceRefresh();
-          }
-        } catch (e) {
-          console.error('Live sync poll error:', e);
-        }
-      }
-    }, 8000); // Poll every 8 seconds
-    return () => clearInterval(interval);
-  }, [scheduleWorkspaceRefresh]); // Reads current seller IDs from the ref
-
   const handleCatalogSync = useCallback((seller) => {
     if (!canImportCatalog || seller.status !== 'Active' || accessPending.current) return;
     if (!['amazon', 'amazon.in', 'amazon india', 'amazon_in', 'amazon-in', 'ajio'].includes(String(seller.marketplace || '').trim().toLowerCase())) return;
@@ -702,11 +669,6 @@ const ScopedSellersPage = () => {
   }, [selectedSellerIds, canSync]);
 
   // ── Global Live Sync All ──────────────────────────────────────────────
-  const [globalSyncing, setGlobalSyncing] = useState(false);
-  const [globalAborting, setGlobalAborting] = useState(false);
-  const [globalSyncProgress, setGlobalSyncProgress] = useState(null);
-  const globalSyncPollRef = useRef(null);
-
   // ── Restart All Octoparse Tasks ─────────────────────────────────────────
   const handleRestartOctoparse = useCallback(async () => {
     if (accessPending.current) return;
@@ -742,50 +704,31 @@ const ScopedSellersPage = () => {
 
   // Poll the global-sync status every 10s until the run finishes. Extracted so
   // both "start" and "re-attach after reload" share one implementation.
-  const attachGlobalSyncPoll = useCallback(() => {
+  const attachGlobalSyncPoll = useCallback((runId = null) => {
     if (globalSyncPollRef.current) clearInterval(globalSyncPollRef.current);
+    globalSyncRunRef.current = runId;
     globalSyncActiveRef.current = true;
     setGlobalSyncing(true);
-    globalSyncPollRef.current = setInterval(async () => {
-      try {
-        const status = await marketSyncApi.getLiveSyncAllStatus();
-        const gp = status.globalProgress || {};
-        setGlobalSyncProgress({
-          status: status.isRunning ? 'RUNNING' : 'COMPLETE',
-          activeSyncs: status.activeSyncs || 0,
-          syncs: status.syncs || [],
-          abortRequested: !!status.abortRequested,
-          progressText: gp.totalSellers
-            ? `${gp.processedSellers || 0}/${gp.totalSellers} sellers${gp.currentSeller?.name ? ` : ${gp.currentSeller.name}` : ''}`
-            : null,
-        });
-        if (!status.isRunning && status.activeSyncs === 0) {
-          clearInterval(globalSyncPollRef.current);
-          globalSyncPollRef.current = null;
-          globalSyncActiveRef.current = false;
-          setGlobalSyncing(false);
-          toastRef.current('Global live sync completed!', 'success');
-          scheduleWorkspaceRefresh();
-        }
-      } catch (e) {
-        console.error('Global sync poll error:', e);
-      }
-    }, 10000);
-  }, [scheduleWorkspaceRefresh]);
+    globalSyncPollRef.current = setInterval(() => { void readGlobalSync(); }, 10000);
+  }, [readGlobalSync]);
 
   const handleGlobalLiveSync = useCallback(async () => {
+    if (accessPending.current) return;
+    const version = globalSyncScopeVersion.current;
     setGlobalSyncing(true);
     setGlobalSyncProgress({ status: 'STARTING', sellers: 0, asins: 0 });
     try {
       const res = await marketSyncApi.triggerLiveSyncAll();
+      if (!mounted.current || accessPending.current || version !== globalSyncScopeVersion.current) return;
       if (res.success) {
-        toastRef.current('Global live sync started for all brands', 'success');
-        attachGlobalSyncPoll();
+        toastRef.current('Global live sync accepted. Following its recorded progress.', 'info');
+        attachGlobalSyncPoll(res.runId || null);
       } else {
         toastRef.current(res.error || 'Failed to start global sync', 'error');
         setGlobalSyncing(false);
       }
     } catch (error) {
+      if (!mounted.current || accessPending.current || version !== globalSyncScopeVersion.current) return;
       console.error('Failed to start global live sync:', error);
       // 409 = another run (possibly another instance) owns the sync: not an
       // error the user can act on : tell them it is already running and attach
@@ -839,10 +782,11 @@ const ScopedSellersPage = () => {
   useEffect(() => {
     if(!canGlobalSync)return;
     let cancelled = false;
+    const controller = new AbortController();
     (async () => {
       try {
-        const status = await marketSyncApi.getLiveSyncAllStatus();
-        if (cancelled) return;
+        const status = await marketSyncApi.getLiveSyncAllStatus(null, { signal: controller.signal });
+        if (cancelled || accessPending.current || !mounted.current) return;
         if (status?.isRunning) {
           const gp = status.globalProgress || {};
           setGlobalSyncProgress({
@@ -854,11 +798,11 @@ const ScopedSellersPage = () => {
               ? `${gp.processedSellers || 0}/${gp.totalSellers} sellers${gp.currentSeller?.name ? ` : ${gp.currentSeller.name}` : ''}`
               : null,
           });
-          attachGlobalSyncPoll();
+          attachGlobalSyncPoll(status.runId || status.globalProgress?.runId || null);
         }
       } catch { /* Nothing running or no permission. */ }
     })();
-    return () => { cancelled = true; };
+    return () => { cancelled = true; controller.abort(); };
   }, [attachGlobalSyncPoll,canGlobalSync]);
 
   const handleIngestAll = useCallback(async () => {
@@ -920,9 +864,9 @@ const ScopedSellersPage = () => {
       <SellerTable sellers={sellers} loading={listLoading} error={error} total={totalItems} page={page} limit={limit} sortBy={sortBy} sortOrder={sortOrder}
         onSortChange={setSort} onPageChange={setPage} onPageSizeChange={setLimit} selectedIds={selectedSellerIds} onSelectionChange={setSelectedSellerIds}
         canEdit={canManage && isGlobalUser && !accessBlocked} canManage={canManage && !accessBlocked} canViewCatalog={canViewCatalog && !accessBlocked}
-        canImport={canImportCatalog && !accessBlocked} canSync={canSync && !accessBlocked} syncingIds={syncingIds} liveSyncingIds={liveSyncingIds} liveSyncStatuses={liveSyncStatuses}
+        canImport={canImportCatalog && !accessBlocked} canSync={canSync && !accessBlocked} canReadSync={canReadSync && !accessBlocked} syncingIds={syncingIds} liveSyncingIds={liveSyncingIds} liveSyncStatuses={liveSyncStatuses}
         onOpen={seller => setDetailSeller(seller)} onIntelligence={openIntelligence} onEdit={handleEditSeller} onCatalog={handleViewAsins} onImport={handleCatalogSync}
-        onSync={handleSyncSeller} onLiveSync={handleLiveSync} onPriority={handleTogglePriority} onToggleStatus={handleToggleStatus}
+        onSync={handleSyncSeller} onLiveSync={handleLiveSync} onCheckLiveSync={handleCheckLiveSync} onPriority={handleTogglePriority} onToggleStatus={handleToggleStatus}
         hasFilters={hasActiveFilters} onReset={resetFilters} onAdd={() => { setEditingSeller(null); setShowAddModal(true); }} />
       <div className={styles.section}><SellerLandscape data={dbStats} loading={statsLoading || (!statsError && !dbStats)} error={statsError} onRetry={() => accessBlocked ? accessRetry.current?.() : refreshStats()} /></div>
       <Suspense fallback={null}>

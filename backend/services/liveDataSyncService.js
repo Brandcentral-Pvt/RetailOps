@@ -4,13 +4,15 @@ const creatorsApiRateGate = require('./creatorsApiRateGate');
 const SystemLogService = require('./SystemLogService');
 const notificationController = require('../controllers/notificationController');
 const listingQualityService = require('./listingQualityService');
-const rulesetEngineService = require('./rulesetEngineService');
 const playwrightScraperService = require('./playwrightScraperService');
 const asinCompletenessService = require('./asinCompletenessService');
 const { isBuyBoxWinner } = require('../utils/buyBoxUtils');
 const { asinUsableSqlFor } = require('../utils/asinUtils');
 const EventEmitter = require('events');
-const { LiveSyncTracker } = require('./syncTracker');
+const { LiveSyncTracker, LiveSyncTrackerClass } = require('./syncTracker');
+const { AsyncLocalStorage } = require('node:async_hooks');
+const { SellerLiveSyncStore, safeMessage, ACCESS_ERRORS } = require('./sellerLiveSyncStore');
+const { syncError } = require('./sellerSyncExecutionAccess');
 
 // Transient account-level Creators API conditions (TPD exhausted, throttled,
 // no healthy credential). These must NOT count batches as 'failed' — the
@@ -66,7 +68,9 @@ class LiveDataSyncService extends EventEmitter {
         this._globalSyncAbortReason = null;    // why the run was stopped, if aborted
         this._abortCheckAt = 0;                // throttle clock for the shared abort poll
         this._lastGlobalSummary = null;        // summary of the last finished global run
-        this._pendingScrapes = new Set();   // in-flight scraper enrichment / full-scrape promises
+        this._sellerRuns = new SellerLiveSyncStore({ getPool, sql });
+        this._runContext = new AsyncLocalStorage();
+        this._runPromises = new Map(); // Local lifetime only. Never used to answer status.
     }
 
     // Rate limiter — 1 req/sec per account, coordinated across ALL processes
@@ -176,271 +180,213 @@ class LiveDataSyncService extends EventEmitter {
     // ============================================
     // 🚀 MAIN: Live Sync for Seller (Public Method)
     // ============================================
-    async syncSellerLiveData(sellerId, options = {}) {
-        const startTime = Date.now();
-        const sellerIdStr = sellerId.toString();
-
-        if (this.activeSyncs.has(sellerIdStr)) {
-            return {
-                error: 'Live sync already in progress for this seller',
-                status: 'IN_PROGRESS'
-            };
+    async startSellerLiveSync(sellerId, options = {}) {
+        const admitted = await this._sellerRuns.admit({ sellerId, ...options });
+        if (!admitted.reused) {
+            // Admission is durable before an HTTP caller sees a run identifier.
+            // A crash in this handoff expires as INTERRUPTED, never completed.
+            const promise = new Promise(resolve => setImmediate(resolve))
+                .then(() => this._executeSellerRun(admitted.run, options));
+            this._runPromises.set(admitted.run.runId, promise);
+            promise.catch(error => console.error('[liveDataSync] Seller run stopped:', error.code || 'seller_sync_failed'))
+                .finally(() => this._runPromises.delete(admitted.run.runId));
         }
-
-        // Cross-PM2-instance guard: the same seller must never be synced by two
-        // workers at once (that doubles RPM usage against one Amazon account).
-        const sellerLock = await creatorsApiRateGate.acquireLock(`syncseller:${sellerIdStr}`, {
-            ttlMs: 8 * 60 * 60 * 1000,
-            maxWaitMs: 3000,
-            retryMs: 800,
-        });
-        if (!sellerLock) {
-            return {
-                error: 'Live sync already in progress for this seller (another instance)',
-                status: 'IN_PROGRESS'
-            };
-        }
-
-        const stats = {
-            sellerId: sellerIdStr,
-            syncType: 'LIVE',
-            totalAsins: 0,
-            successCount: 0,
-            failedCount: 0,
-            failedAsinCodes: [],
-            pendingAsinCodes: [],
-            pausedReason: null,
-            pausedMessage: null,
-            errors: [],
-            duration: 0
+        return {
+            accepted: true, sellerId, runId: admitted.run.runId,
+            status: admitted.snapshot.status, reused: admitted.reused,
         };
+    }
 
-        this.activeSyncs.set(sellerIdStr, stats);
+    async getSellerLiveSyncStatus(sellerId, runId = null) {
+        return this._sellerRuns.get(sellerId, runId);
+    }
 
-        try {
-            const pool = await getPool();
+    async syncSellerLiveData(sellerId, options = {}) {
+        const admitted = await this._sellerRuns.admit({ sellerId, ...options });
+        if (admitted.reused) return this._sellerResult(admitted.snapshot, { reused: true });
+        return this._executeSellerRun(admitted.run, options);
+    }
 
-            // 1. Get ALL active ASINs (Amazon-only: this service talks to the
-            //    Amazon Creators API, so Ajio article codes / corrupt codes must
-            //    never be pulled in — they'd poison every batch they land in).
-            const asinsResult = await pool.request()
-                .input('sellerId', sql.VarChar, sellerIdStr)
-                .query(`
-                    SELECT a.Id, a.AsinCode, a.UploadedPrice
-                    FROM Asins a
-                    WHERE a.SellerId = @sellerId
-                    AND EXISTS(SELECT 1 FROM dbo.Sellers s WHERE s.Id=a.SellerId AND s.IsActive=1)
-                    AND a.Status IN ('Active', 'Error', 'Scraping')
-                    AND a.AsinCode IS NOT NULL
-                    AND (a.Marketplace IS NULL OR LOWER(a.Marketplace) LIKE 'amazon%')
-                    AND ${asinUsableSqlFor('a.AsinCode')}
-                    ORDER BY a.AsinCode
-                `);
+    _sellerResult(snapshot, extra = {}) {
+        const counts = snapshot.lastResult;
+        return {
+            accepted: true, success: snapshot.status === 'COMPLETED', sellerId: snapshot.sellerId,
+            runId: snapshot.runId, status: snapshot.status, terminal: snapshot.terminal,
+            totalAsins: counts.totalAsins, updatedAsins: counts.success, failedAsins: counts.failed,
+            skippedAsins: counts.skipped, pendingAsinsCount: counts.pending,
+            pausedReason: snapshot.reason || (snapshot.terminal ? null : 'IN_PROGRESS'),
+            pausedMessage: snapshot.error, duration: counts.duration,
+            ...extra,
+        };
+    }
 
-            const allAsins = asinsResult.recordset;
-
-            // Optional scope: re-sync ONLY the passed-in ASIN codes (used by the
-            // completeness loop to finish the gaps instead of re-doing the seller).
-            const { asinCodes } = options;
-            const scopedAsins = (asinCodes && asinCodes.length)
-                ? allAsins.filter((a) => asinCodes.includes(a.AsinCode))
-                : allAsins;
-
-            stats.totalAsins = scopedAsins.length;
-
-            if (scopedAsins.length === 0) {
-                throw new Error('No active ASINs found for this seller');
-            }
-
-            // 1b. Fetch seller name once for this sync (used for BuyBox winner logic)
-            let sellerName = sellerIdStr;
-            try {
-                const nameResult = await pool.request()
-                    .input('id', sql.VarChar, sellerIdStr)
-                    .query('SELECT Name FROM Sellers WHERE Id = @id');
-                if (nameResult.recordset.length > 0) {
-                    sellerName = nameResult.recordset[0].Name;
-                }
-            } catch (e) { /* use sellerId as fallback */ }
-
-            console.log(`Live sync: Seller ${sellerIdStr} (${sellerName}) - ${allAsins.length} ASINs`);
-
-            this.emit('liveSync:started', {
-                sellerId: sellerIdStr,
-                totalAsins: allAsins.length
-            });
-
-            // 2. Create batches (from the scoped set when this is a completeness pass)
-            const batches = this._createBatches(scopedAsins, this._config.maxPerRequest);
-            const totalBatches = batches.length;
-
-            // 3. Process batches SEQUENTIALLY (Amazon API: 1 TPS per account).
-            //    Account-level transients (TPD exhausted / throttled / no credential)
-            //    PAUSE the seller instead of burning its ASINs as 'failed' — the
-            //    completeness loop picks the remaining ASINs up on the next attempt.
-            let completedCount = 0;
-
-            for (const batch of batches) {
-                if (await this._isGlobalSyncAborted()) break;
-
-                const credId = this._selectBestCred();
-                if (!credId) {
-                    console.error(`⛔ No available credential (all throttled or TPD exhausted)`);
-                    stats.pausedReason = 'NO_CREDENTIAL';
-                    stats.pausedMessage = 'No available credential (all throttled or TPD exhausted)';
-                    for (const asinRecord of batch) {
-                        stats.pendingAsinCodes.push(asinRecord.AsinCode);
-                    }
-                    break;
-                }
-
-                try {
-                    await this._processBatch(sellerIdStr, batch, credId, stats, sellerName);
-                    completedCount++;
-
-                    const progress = Math.round((completedCount / totalBatches) * 100);
-                    this.emit('liveSync:progress', {
-                        sellerId: sellerIdStr,
-                        progress,
-                        processed: completedCount,
-                        total: totalBatches
-                    });
-                } catch (e) {
-                    if (e.code === 'CREATORS_TPD' || e.code === 'CREATORS_THROTTLED') {
-                        stats.pausedReason = e.code;
-                        stats.pausedMessage = e.message;
-                        for (const asinRecord of batch) {
-                            stats.pendingAsinCodes.push(asinRecord.AsinCode);
-                        }
-                        console.log(`  ⏸️ Pausing seller ${sellerIdStr} sync (${e.code}): ${e.message}. ${stats.pendingAsinCodes.length} ASIN(s) deferred.`);
-                        break;
-                    }
-                    stats.errors.push({ batch: completedCount, error: e.message });
-                    for (const asinRecord of batch) {
-                        stats.failedCount++;
-                        stats.failedAsinCodes.push(asinRecord.AsinCode);
-                    }
-                    console.log(`  ⏳ Batch failed: ${e.message}`);
-                }
-            }
-
-            // Wait for queued scraper enrichment / full-scrape applies so
-            // post-sync analysis and completion reflect the final scraped data.
-            if (this._pendingScrapes.size > 0) {
-                const pending = [...this._pendingScrapes];
-                console.log(`   Waiting for ${pending.length} scraper queue item(s) to apply...`);
-                await Promise.allSettled(pending);
-            }
-
-            stats.duration = Date.now() - startTime;
-
-            if (stats.pausedReason) {
-                console.log(`Live sync PAUSED: Seller ${sellerIdStr} ({ stats }), ${stats.pendingAsinCodes.length} ASINs deferred until account recovers`);
-
-                // Fallback to in-house scraper when TPD/throttle hits and config enabled
-                if (this._config.fallbackToScraperOnTpd && stats.pendingAsinCodes.length > 0) {
-                    console.log(`🔄 TPD/Throttle fallback: triggering full scraper for ${stats.pendingAsinCodes.length} pending ASINs`);
-                    try {
-                        await this._scrapeFallbackForSeller(sellerIdStr, stats.pendingAsinCodes, stats, sellerName);
-                    } catch (scrapeErr) {
-                        console.error(`  ⚠ Scraper fallback failed: ${scrapeErr.message}`);
-                    }
-                }
-            } else {
-                console.log(`Live sync complete: Seller ${sellerIdStr}`, {
-                    success: stats.successCount,
-                    failed: stats.failedCount,
-                    duration: `${(stats.duration / 1000).toFixed(2)}s`
-                });
-            }
-
-            // 5. Post-sync actions (may take time for LQS analysis)
-            try {
-                await this._triggerPostSync(sellerIdStr, allAsins);
-            } catch (postSyncErr) {
-                console.error(`Post-sync actions failed for seller ${sellerIdStr}:`, postSyncErr.message);
-                // Don't fail the whole sync for post-sync errors
-            }
-
-            // 6. Log sync
-            await this._logSync(sellerIdStr, stats);
-
-            // 7. Emit socket event for real-time UI updates
-            try {
-                const SocketService = require('./socketService');
-                const io = SocketService.getIo();
-                if (io) {
-                    console.log(`⚡ Emitting liveSync:completed for ${sellerIdStr}`);
-                    io.emit('liveSync:completed', {
-                        sellerId: sellerIdStr,
-                        totalAsins: stats.totalAsins,
-                        updatedAsins: stats.successCount,
-                        failedAsins: stats.failedCount,
-                        failedAsinCodes: stats.failedAsinCodes,
-                        duration: stats.duration
-                    });
-                    // Also emit ASIN update event for ASIN manager auto-refresh
-                    console.log(`⚡ Emitting ASINS_UPDATED for ${sellerIdStr}`);
-                    io.emit('ASINS_UPDATED', { sellerId: sellerIdStr });
-                } else {
-                    console.warn('⚠️ SocketService not initialized, skipping socket emission');
-                }
-            } catch (e) { console.error('Socket emission error:', e.message); }
-
-            // 8. If there are failed ASINs (real/per-ASIN failures), schedule auto-retry.
-            //    Skip when the run was paused for TPD/throttle — retrying mid-cooldown
-            //    is what caused the 429 cascade; the completeness loop resumes later.
-            if (stats.failedAsinCodes.length > 0 && !stats.pausedReason) {
-                const failedCodes = [...stats.failedAsinCodes];
-                console.log(`🔄 Scheduling re-sync for ${failedCodes.length} failed ASINs in 10s...`);
-
-                setTimeout(async () => {
-                    try {
-                        await this._resyncFailedAsins(sellerIdStr, failedCodes);
-                    } catch (reSyncErr) {
-                        console.error(`Re-sync of failed ASINs error:`, reSyncErr.message);
-                    }
-                }, 10000);
-            } else if (stats.pausedReason) {
-                console.log(`⏸️ Skipping failed-ASIN re-sync (paused: ${stats.pausedReason}).`);
-            }
-
-            // 9. Notify users about sync results
-            await this._notifySyncResult(sellerIdStr, stats);
-
-            stats.completedAt = new Date().toISOString();
-            stats.status = 'COMPLETED';
-            this.emit('liveSync:completed', stats);
-
-            return {
-                success: stats.pausedReason ? false : true,
-                sellerId: sellerIdStr,
-                totalAsins: stats.totalAsins,
-                updatedAsins: stats.successCount,
-                failedAsins: stats.failedCount,
-                failedAsinCodes: stats.failedAsinCodes,
-                pendingAsinsCount: stats.pendingAsinCodes.length,
-                pendingAsinCodes: stats.pendingAsinCodes,
-                pausedReason: stats.pausedReason || null,
-                pausedMessage: stats.pausedMessage || null,
-                duration: stats.duration,
-                completedAt: stats.completedAt
-            };
-
-        } catch (error) {
-            stats.fatalError = error.message;
-            stats.status = 'FAILED';
-            console.error(`Live sync failed for seller ${sellerIdStr}:`, error);
-
-            this.emit('liveSync:failed', { sellerId: sellerIdStr, error: error.message });
-
-            throw new Error(`Live sync failed: ${error.message}`);
-
-        } finally {
-            // Always clean up after ALL operations complete (success or failure)
-            this.activeSyncs.delete(sellerIdStr);
-            await creatorsApiRateGate.releaseLock(`syncseller:${sellerIdStr}`, sellerLock);
+    async _assertRun() {
+        const context = this._runContext.getStore();
+        if (!context || context.stopped) throw syncError(context?.stopCode || 'seller_sync_lease_lost', 'Synchronization ownership is unavailable.', 409);
+        await this._sellerRuns.fence(context.run);
+        if (context.global && await this._isGlobalSyncAborted()) {
+            throw syncError('seller_sync_cancelled', safeMessage('seller_sync_cancelled'), 409);
         }
+        return context;
+    }
+
+    async _executeSellerRun(run, options) {
+        const context = { run, global: options.global === true, stopped: false };
+        return this._runContext.run(context, async () => {
+            const started = Date.now();
+            let sellerLock = null;
+            let heartbeat = null;
+            let deadline = null;
+            let reason = null;
+            let snapshot;
+            let heartbeatBusy = false;
+            let rejectStop;
+            const stop = new Promise((_, reject) => { rejectStop = reject; });
+            // Both provider calls and a stalled worker have a bounded lifetime.
+            const stopRun = code => {
+                if (context.stopped) return;
+                context.stopped = true;
+                context.stopCode = code;
+                rejectStop(syncError(code, safeMessage(code), 409));
+            };
+            const work = async () => {
+                await this._sellerRuns.claim(run);
+                sellerLock = await creatorsApiRateGate.acquireLock(`syncseller:${run.sellerId}`, {
+                    ttlMs: 120000, maxWaitMs: 3000, retryMs: 800,
+                });
+                if (!sellerLock) throw syncError('seller_sync_provider_busy', safeMessage('seller_sync_provider_busy'), 409);
+                await this._assertRun();
+                const initial = await this._sellerRuns.items(run);
+                this.activeSyncs.set(run.sellerId, { runId: run.runId, status: 'RUNNING', totalAsins: initial.length });
+                this.emit('liveSync:started', { sellerId: run.sellerId, runId: run.runId, totalAsins: initial.length });
+                const batches = this._createBatches(initial, this._config.maxPerRequest);
+                for (const original of batches) {
+                    await this._assertRun();
+                    const batch = await this._freshLiveBatch(original);
+                    if (!batch.length) continue;
+                    const credId = this._selectBestCred();
+                    if (!credId) { reason = 'NO_CREDENTIAL'; break; }
+                    try {
+                        await this._processBatch(run.sellerId, batch, credId, null, run.sellerName);
+                    } catch (error) {
+                        if (this._isRunStop(error)) throw error;
+                        if (['CREATORS_TPD', 'CREATORS_THROTTLED'].includes(error.code)) {
+                            reason = error.code;
+                            break;
+                        }
+                        for (const asin of batch) await this._sellerRuns.mark(run, asin.Id, 'FAILED', 'seller_sync_failed');
+                    }
+                    const progress = await this._sellerRuns.get(run.sellerId, run.runId);
+                    this.emit('liveSync:progress', { sellerId: run.sellerId, runId: run.runId, ...progress.progress });
+                }
+                if (reason && this._config.fallbackToScraperOnTpd) {
+                    const pending = (await this._sellerRuns.items(run)).filter(a => a.Status === 'PENDING').map(a => a.AsinCode);
+                    await this._scrapeFallbackForSeller(run.sellerId, pending, null, run.sellerName);
+                    const remaining = await this._sellerRuns.items(run);
+                    if (!remaining.some(item => item.Status === 'PENDING')) {
+                        reason = remaining.some(item => item.Status === 'FAILED') ? 'seller_sync_failed' : null;
+                    }
+                }
+                await this._assertRun();
+                const completed = (await this._sellerRuns.items(run)).filter(a => a.Status === 'COMPLETED');
+                await this._triggerPostSync(run.sellerId, completed);
+            };
+            try {
+                heartbeat = setInterval(async () => {
+                    if (heartbeatBusy || context.stopped) return;
+                    heartbeatBusy = true;
+                    try { await this._sellerRuns.heartbeat(run); }
+                    catch { stopRun('seller_sync_lease_lost'); }
+                    finally { heartbeatBusy = false; }
+                }, 20000);
+                heartbeat.unref?.();
+                deadline = setTimeout(() => stopRun('seller_sync_timeout'), this._config.sellerTimeoutMs || 2 * 60 * 60 * 1000);
+                deadline.unref?.();
+                await Promise.race([work(), stop]);
+            } catch (error) {
+                reason = this._isRunStop(error) || ['NO_CREDENTIAL','CREATORS_TPD','CREATORS_THROTTLED','seller_sync_provider_busy'].includes(error.code)
+                    ? error.code : 'seller_sync_failed';
+            } finally {
+                clearInterval(heartbeat);
+                clearTimeout(deadline);
+                context.stopped = true;
+                // Finishing uses the token fence but intentionally does not
+                // require revoked actor access just to record cancellation.
+                try {
+                    try { snapshot = await this._sellerRuns.finish(run, reason); }
+                    catch (error) {
+                        if (error.code !== 'seller_sync_lease_lost') throw error;
+                        snapshot = await this._sellerRuns.get(run.sellerId, run.runId);
+                    }
+                } finally {
+                    if (this.activeSyncs.get(run.sellerId)?.runId === run.runId) this.activeSyncs.delete(run.sellerId);
+                    await creatorsApiRateGate.releaseLock(`syncseller:${run.sellerId}`, sellerLock);
+                }
+            }
+            const result = this._sellerResult(snapshot);
+            result.duration = Date.now() - started;
+            // Legacy global callers retain their counts; the durable item
+            // ledger is the only source for seller UI state and completion.
+            const items = await (await getPool()).request().input('runId', sql.VarChar(50), run.runId)
+                .query('SELECT AsinId,AsinCode,Status FROM dbo.SellerLiveSyncItems WHERE RunId=@runId;');
+            result.failedAsinCodes = items.recordset.filter(a => a.Status === 'FAILED').map(a => a.AsinCode);
+            result.pendingAsinCodes = items.recordset.filter(a => a.Status === 'PENDING').map(a => a.AsinCode);
+            const stats = { ...result, successCount: result.updatedAsins, failedCount: result.failedAsins, pendingAsinCodes: result.pendingAsinCodes };
+            await this._logSync(run.sellerId, stats);
+            await this._notifySyncResult(run.sellerId, stats, run.userId);
+            this.emit('liveSync:completed', stats);
+            try {
+                const io = require('./socketService').getIo();
+                io?.emit('liveSync:completed', { runId: run.runId, status: result.status });
+                if (result.updatedAsins) io?.emit('ASINS_UPDATED', { runId: run.runId });
+            } catch { /* Event transport does not determine completion. */ }
+            if (options.global) result.itemResults = items.recordset.map(item => ({ asinId: item.AsinId, status: item.Status }));
+            return result;
+        });
+    }
+
+    _isRunStop(error) {
+        return ACCESS_ERRORS.has(error.code) || ['seller_sync_lease_lost','seller_sync_cancelled','seller_sync_timeout'].includes(error.code);
+    }
+
+    async _freshLiveBatch(original) {
+        const { run } = await this._assertRun();
+        const found = await (await getPool()).request().input('sellerId', sql.VarChar(50), run.sellerId)
+            .input('ids', sql.NVarChar(sql.MAX), JSON.stringify(original.map(a => a.Id)))
+            .query(`SELECT Id,AsinCode,UploadedPrice FROM dbo.Asins WHERE SellerId=@sellerId
+                AND Id IN(SELECT value FROM OPENJSON(@ids)) AND SellerPauseOwned=0
+                AND (Status IS NULL OR Status NOT IN('Archived','Inactive','Paused'))
+                AND (Marketplace IS NULL OR LOWER(Marketplace) LIKE 'amazon%');`);
+        const batch = [];
+        for (const asin of original) {
+            const row = found.recordset.find(a => a.Id === asin.Id && a.AsinCode === asin.AsinCode);
+            if (row) batch.push(row);
+            else await this._sellerRuns.mark(run, asin.Id, 'SKIPPED', 'seller_sync_item_ineligible');
+        }
+        return batch;
+    }
+
+    async _withLiveWrite(asinId, sellerId, write, { complete = true } = {}) {
+        const { run } = await this._assertRun();
+        if (run.sellerId !== sellerId) throw syncError('seller_sync_scope_changed', 'Synchronization seller scope changed.', 409);
+        return this._sellerRuns.transaction(async (tx, db) => {
+            await this._sellerRuns.fence(run, tx, { lock: true });
+            const item = await this._sellerRuns.item(run, asinId, tx);
+            if ((complete && item.Status !== 'PENDING') || (!complete && item.Status !== 'COMPLETED')) return false;
+            const eligible = (await db.request().input('asinId', sql.VarChar(50), asinId)
+                .input('sellerId', sql.VarChar(50), sellerId).input('code', sql.NVarChar(100), item.AsinCode)
+                .query(`SELECT * FROM dbo.Asins WITH(UPDLOCK,HOLDLOCK) WHERE Id=@asinId AND SellerId=@sellerId
+                    AND AsinCode=@code AND SellerPauseOwned=0 AND (Status IS NULL OR Status NOT IN('Archived','Inactive','Paused'))
+                    AND (Marketplace IS NULL OR LOWER(Marketplace) LIKE 'amazon%');`)).recordset[0];
+            if (!eligible) {
+                if (complete) await this._sellerRuns.mark(run, asinId, 'SKIPPED', 'seller_sync_item_ineligible', tx);
+                return false;
+            }
+            await write(tx, db, eligible);
+            if (complete) await this._sellerRuns.mark(run, asinId, 'COMPLETED', null, tx);
+            else await this._sellerRuns.fence(run, tx, { lock: true });
+            return true;
+        });
     }
 
     // ============================================
@@ -454,39 +400,54 @@ class LiveDataSyncService extends EventEmitter {
      * "started" from "already running" without waiting hours for completion.
      */
     async startGlobalSync(options = {}) {
-        if (this._globalSyncRunning) {
-            return { accepted: false, status: 'IN_PROGRESS', error: 'Global live sync already in progress' };
-        }
-
-        // Cross-worker claim: only one instance may own the global run. Cheap
-        // probe lock; syncAllSellers re-acquires it for the whole run.
-        const probe = await creatorsApiRateGate.acquireLock('syncAllSellers', {
-            ttlMs: 60 * 1000,
-            maxWaitMs: 0,
-            retryMs: 0,
-        });
-        if (!probe) {
-            return { accepted: false, status: 'IN_PROGRESS', error: 'Global live sync already in progress (another instance)' };
-        }
-        await creatorsApiRateGate.releaseLock('syncAllSellers', probe);
-
-        const promise = this.syncAllSellers(options);
-        // Detach — the request must not wait for a multi-hour run.
-        Promise.resolve(promise)
-            .then((result) => {
-                if (result?.error) {
-                    console.warn('[liveDataSync] Global sync not started:', result.error);
-                } else {
-                    console.log('Global live sync completed:', result?.summary, 'runId:', result?.runId);
-                }
+        if (this._globalSyncRunning) return { accepted: false, status: 'IN_PROGRESS', error: 'Global live sync already in progress' };
+        let settled = false;
+        let resolveAdmission;
+        let rejectAdmission;
+        const admission = new Promise((resolve, reject) => { resolveAdmission = resolve; rejectAdmission = reject; });
+        const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            rejectAdmission(syncError('seller_sync_admission_timeout', 'Global synchronization admission timed out. Check run status before retrying.', 503));
+        }, this._config.globalAdmissionMs || 45000);
+        const onAdmitted = receipt => {
+            if (settled) return false;
+            settled = true;
+            clearTimeout(timer);
+            resolveAdmission(receipt);
+            return true;
+        };
+        // The existing owner keeps its global lock from acquisition through
+        // completion. HTTP acceptance follows the persisted manifest, not a
+        // probe lock or a timing guess about another asynchronous operation.
+        Promise.resolve(this.syncAllSellers({ ...options, _onAdmitted: onAdmitted }))
+            .then(result => {
+                if (!settled) onAdmitted({ accepted: false, status: result?.status || 'FAILED', error: result?.error || 'Global synchronization was not accepted.' });
             })
-            .catch((e) => console.error('Global live sync failed:', e.message));
+            .catch(error => {
+                if (!settled) {
+                    settled = true;
+                    clearTimeout(timer);
+                    rejectAdmission(error);
+                } else console.error('[liveDataSync] Global run stopped:', error.code || 'global_sync_failed');
+            });
+        return admission;
+    }
 
-        // Give the engine a tick to flip its in-process flag so an immediate
-        // status poll reflects RUNNING rather than a race-y idle.
-        await this._delay(10);
-        // Return runId so the frontend can poll with it
-        return { accepted: true, status: 'STARTED', runId: this._globalSyncProgress?.runId };
+    _reconcileSellerAttempts(attempts) {
+        const items = new Map();
+        for (const result of attempts) {
+            for (const item of result.itemResults || []) items.set(item.asinId, item.status);
+        }
+        if (!items.size) {
+            const result = attempts.at(-1) || {};
+            return { totalAsins: result.totalAsins || 0, updated: result.updatedAsins || 0,
+                failed: result.failedAsins || 0, skipped: result.skippedAsins || 0, pending: result.pendingAsinsCount || 0 };
+        }
+        const statuses = [...items.values()];
+        return { totalAsins: items.size, updated: statuses.filter(s => s === 'COMPLETED').length,
+            failed: statuses.filter(s => s === 'FAILED').length, skipped: statuses.filter(s => s === 'SKIPPED').length,
+            pending: statuses.filter(s => s === 'PENDING').length };
     }
 
     async syncAllSellers(options = {}) {
@@ -508,7 +469,11 @@ class LiveDataSyncService extends EventEmitter {
         // otherwise every PM2 instance runs the same seller list -> N× RPM.
         // The lock MUST outlive the run: a TTL shorter than globalTimeoutMs would
         // silently expire mid-run and let a second worker start a concurrent sync.
-        const globalLock = await creatorsApiRateGate.acquireLock('syncAllSellers', {
+        let globalLock;
+        let sellers = [];
+        let runId;
+        try {
+        globalLock = await creatorsApiRateGate.acquireLock('syncAllSellers', {
             ttlMs: globalTimeoutMs + 5 * 60 * 1000,
             maxWaitMs: 3000,
             retryMs: 1000,
@@ -517,6 +482,13 @@ class LiveDataSyncService extends EventEmitter {
             this._globalSyncRunning = false;
             return { error: 'Global live sync already in progress (another instance)', status: 'IN_PROGRESS' };
         }
+
+        this._globalSyncProgress = null;
+        this._lastGlobalSummary = null;
+        this._globalSyncAborted = false;
+        this._globalSyncAbortReason = null;
+        this._abortCheckAt = 0;
+        await creatorsApiRateGate.clearGlobalSyncAbort().catch(() => {});
 
         // Build the seller list FIRST so we can create the durable run record
         const pool = await getPool();
@@ -527,7 +499,7 @@ class LiveDataSyncService extends EventEmitter {
                    COUNT(a.Id) - ISNULL(SUM(CASE WHEN (${hardPredicate}) THEN 1 ELSE 0 END), 0) AS IncompleteCount
             FROM Sellers s
             JOIN Asins a ON a.SellerId = s.Id
-            WHERE s.IsActive = 1 AND a.Status = 'Active' AND a.AsinCode LIKE 'B0%'
+            WHERE s.IsActive = 1 AND a.SellerPauseOwned=0 AND a.Status = 'Active' AND a.AsinCode LIKE 'B0%'
             GROUP BY s.Id, s.Name, s.SyncPriority
             HAVING COUNT(a.Id) > 0
         `;
@@ -541,18 +513,18 @@ class LiveDataSyncService extends EventEmitter {
         `;
 
         const sellersResult = await request.query(sellersQuery);
-        const sellers = sellersResult.recordset;
+        sellers = sellersResult.recordset;
 
         console.log(`⚡ Live sync all: ${sellers.length} sellers (${sellers.reduce((s, v) => s + v.AsinCount, 0)} ASINs)`);
         console.log(`   Config: concurrency=${concurrency}, retries=${maxRetries}, delay=${this._config.sellerDelay}ms, timeout=${globalTimeoutMs}ms`);
         this.emit('liveSyncAll:started', { totalSellers: sellers.length });
 
         // Create durable run record with expected seller manifest
-        const runId = await LiveSyncTracker.startRun({
+        runId = await LiveSyncTracker.startRun({
             triggerType: 'MANUAL',
             totalSellers: sellers.length,
             totalAsins: sellers.reduce((s, v) => s + v.AsinCount, 0),
-            createdBy: 'user',
+            createdBy: options.userId || 'system',
             sellers: sellers.map(s => ({
                 sellerId: s.Id,
                 sellerName: s.Name,
@@ -574,6 +546,24 @@ class LiveDataSyncService extends EventEmitter {
             owner: process.pid,
         };
         this._publishGlobalSyncState();
+
+        if (options._onAdmitted && options._onAdmitted({ accepted: true, status: 'STARTED', runId }) === false) {
+            throw syncError('seller_sync_admission_timeout', 'Global synchronization admission timed out.', 503);
+        }
+        } catch (error) {
+            this._globalSyncRunning = false;
+            if (globalLock) {
+                if (LiveSyncTracker.currentRunId) {
+                    await LiveSyncTracker.completeRun('FAILED', { errorMessage: 'Global synchronization could not complete admission.' }).catch(() => {});
+                }
+                await creatorsApiRateGate.releaseLock('syncAllSellers', globalLock);
+            }
+            if (this._globalSyncProgress) {
+                this._globalSyncProgress = { ...this._globalSyncProgress, status: 'FAILED', running: false };
+                this._publishGlobalSyncState();
+            }
+            throw error;
+        }
 
         // Global timeout safety net. Must stay referenced until the run ends —
         // a GC'd timeout would silently stop working. Cleared in finally.
@@ -637,7 +627,7 @@ class LiveDataSyncService extends EventEmitter {
                             this._globalSyncProgress.currentSeller.attempt = attempt;
                             await this._delay(this._config.retryDelay);
                         }
-                        sellerResult = await this.syncSellerLiveData(seller.Id);
+                        sellerResult = await this.syncSellerLiveData(seller.Id, { global: true, userId: options.userId ?? null });
                         break;
                     } catch (err) {
                         lastError = err;
@@ -651,31 +641,32 @@ class LiveDataSyncService extends EventEmitter {
                     continue;
                 }
 
+                const attempts = [sellerResult];
+                let aggregate = this._reconcileSellerAttempts(attempts);
                 // Update seller progress with results so far
                 await LiveSyncTracker.updateSellerProgress(seller.Id, {
-                    updatedAsins: sellerResult.updatedAsins || 0,
-                    failedAsins: sellerResult.failedAsins || 0
+                    updatedAsins: aggregate.updated,
+                    failedAsins: aggregate.failed,
+                    skippedAsins: aggregate.skipped,
                 });
 
                 // TPD is permanent for the day — don't waste completeness retries.
                 // 429 throttle is temporary but can last hours — skip completeness retries
                 // and defer to next run rather than burning retries on same throttle.
-                if (sellerResult.pausedReason === 'CREATORS_TPD' || sellerResult.pausedReason === 'CREATORS_THROTTLED') {
+                if (sellerResult.pausedReason || !sellerResult.success) {
                     console.log(`  ${progress} ⏸️  ${seller.Name}: ${sellerResult.pausedReason}, deferring remaining ${sellerResult.pendingAsinsCount || 0} ASIN(s) to a later run.`);
-                    await LiveSyncTracker.completeSeller(seller.Id, 'PARTIAL', sellerResult.pausedReason);
-                    results.push({
-                        sellerId: seller.Id, name: seller.Name,
-                        status: 'PARTIAL', pausedReason: sellerResult.pausedReason,
-                        updated: sellerResult.updatedAsins || 0, failed: sellerResult.failedAsins || 0,
-                        pending: sellerResult.pendingAsinsCount || 0,
-                        duration: sellerResult.duration || 0
-                    });
+                    const failed = ['FAILED','CANCELLED','INTERRUPTED'].includes(sellerResult.status) && !aggregate.updated;
+                    const status = failed ? 'FAILED' : sellerResult.status === 'SKIPPED' ? 'SKIPPED' : 'PARTIAL';
+                    await LiveSyncTracker.completeSeller(seller.Id, status, sellerResult.pausedReason);
+                    results.push({ sellerId: seller.Id, name: seller.Name, status,
+                        pausedReason: sellerResult.pausedReason, ...aggregate, duration: sellerResult.duration || 0 });
                     continue;
                 }
 
                 // 2) Completeness gate: keep refining THIS seller (only its gaps)
                 //    until complete or the attempt cap is exhausted.
-                let completeness = await asinCompletenessService.getSellerCompleteness(seller.Id);
+                const completenessScope = { scopeWhere: "SellerPauseOwned=0 AND (Status IS NULL OR Status NOT IN('Archived','Inactive','Paused')) AND (Marketplace IS NULL OR LOWER(Marketplace) LIKE 'amazon%')" };
+                let completeness = await asinCompletenessService.getSellerCompleteness(seller.Id, completenessScope);
                 let completenessAttempt = 0;
                 while (completeness.incomplete > 0 && completenessAttempt < maxSellerAttempts) {
                     if (await this._isGlobalSyncAborted()) break;
@@ -683,24 +674,34 @@ class LiveDataSyncService extends EventEmitter {
                     completenessAttempt++;
                     this._globalSyncProgress.currentSeller.attempt = maxRetries + completenessAttempt;
 
-                    const incompleteAsins = await asinCompletenessService.listIncompleteAsins(seller.Id, { limit: 500 });
+                    const incompleteAsins = await asinCompletenessService.listIncompleteAsins(seller.Id, { limit: 500, ...completenessScope });
                     if (incompleteAsins.length === 0) break;
 
                     console.log(`  ${progress} 🔁 ${seller.Name} — completeness pass ${completenessAttempt}/${maxSellerAttempts}: re-syncing ${incompleteAsins.length} incomplete ASIN(s)`);
                     try {
-                        await this.syncSellerLiveData(seller.Id, { asinCodes: incompleteAsins.map((a) => a.AsinCode) });
+                        sellerResult = await this.syncSellerLiveData(seller.Id, { asinCodes: incompleteAsins.map((a) => a.AsinCode), global: true, userId: options.userId ?? null });
+                        attempts.push(sellerResult);
+                        if (sellerResult.status !== 'COMPLETED' || !sellerResult.terminal || !sellerResult.success) break;
                     } catch (err) {
-                        console.warn(`  ${progress} ⚠️  ${seller.Name} completeness pass ${completenessAttempt} failed: ${err.message}`);
+                        lastError = err;
+                        console.warn(`  ${progress} Completeness pass could not finish: ${err.code || 'seller_sync_failed'}`);
+                        break;
                     }
-                    completeness = await asinCompletenessService.getSellerCompleteness(seller.Id);
+                    completeness = await asinCompletenessService.getSellerCompleteness(seller.Id, completenessScope);
                 }
 
-                const missing = await asinCompletenessService.getMissingFieldBreakdown(seller.Id);
+                const missing = await asinCompletenessService.getMissingFieldBreakdown(seller.Id, completenessScope);
                 console.log(`  ${progress} ${completeness.incomplete === 0 ? '✅' : '⚠️'} ${seller.Name}: ${completeness.complete}/${completeness.total} ASINs complete (${completeness.percent}%)${completeness.incomplete > 0 ? `, ${completeness.incomplete} still incomplete; missing ${JSON.stringify(omitZero(missing))}` : ''} in ${((sellerResult.duration || 0) / 1000).toFixed(1)}s`);
 
-                const sellerStatus = completeness.incomplete > 0 ? 'PARTIAL' : 'SUCCESS';
+                aggregate = this._reconcileSellerAttempts(attempts);
+                const freshlyComplete = !lastError && sellerResult.terminal && sellerResult.status === 'COMPLETED' && sellerResult.success
+                    && !aggregate.failed && !aggregate.pending && !aggregate.skipped;
+                const sellerStatus = completeness.incomplete > 0 || !freshlyComplete ? 'PARTIAL' : 'SUCCESS';
                 await LiveSyncTracker.completeSeller(seller.Id, sellerStatus, completeness.incomplete > 0 ? `Incomplete ASINs: ${completeness.incomplete}` : null);
                 await LiveSyncTracker.updateSellerProgress(seller.Id, {
+                    updatedAsins: aggregate.updated,
+                    failedAsins: aggregate.failed,
+                    skippedAsins: aggregate.skipped,
                     completeAsins: completeness.complete,
                     totalAsins: completeness.total,
                     incompleteAsins: completeness.incomplete,
@@ -712,12 +713,9 @@ class LiveDataSyncService extends EventEmitter {
                     sellerId: seller.Id,
                     name: seller.Name,
                     status: sellerStatus,
-                    updated: sellerResult.updatedAsins || 0,
-                    failed: sellerResult.failedAsins || 0,
-                    pending: sellerResult.pendingAsinsCount || 0,
+                    ...aggregate,
                     pausedReason: sellerResult.pausedReason || null,
                     completeAsins: completeness.complete,
-                    totalAsins: completeness.total,
                     incompleteAsins: completeness.incomplete,
                     completePercent: completeness.percent,
                     missingFields: missing,
@@ -737,6 +735,8 @@ class LiveDataSyncService extends EventEmitter {
                 failed: results.filter(r => r.status === 'FAILED').length,
                 skipped: results.filter(r => r.status === 'SKIPPED').length,
                 totalAsinsUpdated: results.reduce((sum, r) => sum + (r.updated || 0), 0),
+                totalAsinsFailed: results.reduce((sum, r) => sum + (r.failed || 0), 0),
+                totalAsinsSkipped: results.reduce((sum, r) => sum + (r.skipped || 0), 0),
                 totalAsins: totalAsinsAll,
                 totalAsinsComplete: completeAsinsAll,
                 completenessPercent: totalAsinsAll > 0 ? +((completeAsinsAll / totalAsinsAll) * 100).toFixed(1) : 100,
@@ -753,7 +753,7 @@ class LiveDataSyncService extends EventEmitter {
                 try {
                     const SocketService = require('./socketService');
                     const io = SocketService.getIo();
-                    if (io) io.emit('liveSyncAll:aborted', summary);
+                    if (io) io.emit('liveSyncAll:aborted', { runId });
                 } catch (e) { /* socket not critical */ }
             }
 
@@ -766,8 +766,8 @@ class LiveDataSyncService extends EventEmitter {
                 const SocketService = require('./socketService');
                 const io = SocketService.getIo();
                 if (io) {
-                    io.emit('liveSyncAll:completed', summary);
-                    io.emit('ASINS_UPDATED', { type: 'bulk', sellerCount: summary.success });
+                    io.emit('liveSyncAll:completed', { runId });
+                    io.emit('ASINS_UPDATED', { runId });
                 }
             } catch (e) { /* socket not critical */ }
 
@@ -796,7 +796,9 @@ class LiveDataSyncService extends EventEmitter {
             } else if (runError) {
                 terminalStatus = 'FAILED';
             } else if (runCompletedNormally) {
-                terminalStatus = 'COMPLETED';
+                const summary = this._lastGlobalSummary;
+                terminalStatus = summary.failed && !summary.success && !summary.partial ? 'FAILED'
+                    : summary.partial || summary.failed || summary.skipped || summary.sellersProcessed < summary.totalSellers ? 'PARTIAL' : 'COMPLETED';
             } else {
                 terminalStatus = 'FAILED';
             }
@@ -818,13 +820,20 @@ class LiveDataSyncService extends EventEmitter {
             };
             await LiveSyncTracker.completeRun(terminalStatus, {
                 ...finalSummary,
-                errorMessage: runError?.message || (wasAborted ? this._globalSyncAbortReason : null)
+                processedSellers: finalSummary.sellersProcessed || 0,
+                successfulSellers: finalSummary.success || 0,
+                failedSellers: finalSummary.failed || 0,
+                updatedAsins: finalSummary.totalAsinsUpdated || 0,
+                failedAsins: finalSummary.totalAsinsFailed || 0,
+                skippedAsins: finalSummary.totalAsinsSkipped || 0,
+                errorMessage: runError ? 'Global synchronization failed.' : (wasAborted ? 'Global synchronization was cancelled.' : null)
             });
 
             this._globalSyncProgress = {
                 ...this._globalSyncProgress,
                 status: terminalStatus,
                 running: false,
+                summary: finalSummary,
                 abortRequested: false,
                 currentSeller: null,
                 completedAt: new Date().toISOString(),
@@ -853,7 +862,7 @@ class LiveDataSyncService extends EventEmitter {
         // Prefer whichever view says "running" — a running worker must never be
         // reported as idle just because its state write failed or expired.
         const isRunning = localRunning || !!(shared && shared.running);
-        const progress = (localProgress || shared) || null;
+        const progress = (localRunning ? localProgress || shared : shared || localProgress) || null;
 
         const syncs = Array.from(this.activeSyncs.values()).map(s => ({
             sellerId: s.sellerId,
@@ -893,12 +902,12 @@ class LiveDataSyncService extends EventEmitter {
     async getGlobalSyncStatusByRunId(runId) {
         if (!runId) return null;
         try {
-            const run = await LiveSyncTracker.getRun(runId);
+            const run = await LiveSyncTrackerClass.getRun(runId);
             if (!run) return null;
 
             const sellers = run.sellers || [];
             const totalSellers = sellers.length;
-            const completedSellers = sellers.filter(s => ['SUCCESS', 'PARTIAL', 'FAILED'].includes(s.Status)).length;
+            const completedSellers = sellers.filter(s => ['SUCCESS', 'COMPLETED', 'PARTIAL', 'FAILED', 'SKIPPED', 'CANCELLED'].includes(s.Status)).length;
             const runningSellers = sellers.filter(s => s.Status === 'RUNNING').length;
             const pendingSellers = sellers.filter(s => s.Status === 'PENDING').length;
 
@@ -919,10 +928,12 @@ class LiveDataSyncService extends EventEmitter {
                 summary: {
                     totalSellers: run.TotalSellers,
                     success: run.SuccessfulSellers,
-                    partial: run.PartialSellers || sellers.filter(s => s.Status === 'PARTIAL').length,
+                    partial: sellers.filter(s => s.Status === 'PARTIAL').length,
+                    skipped: sellers.filter(s => s.Status === 'SKIPPED').length,
                     failed: run.FailedSellers,
                     totalAsins: run.TotalAsins,
                     updatedAsins: run.UpdatedAsins,
+                    totalAsinsUpdated: run.UpdatedAsins,
                     failedAsins: run.FailedAsins,
                     completenessPercent: run.TotalAsins > 0 ? +((run.TotalAsinsComplete || 0) / run.TotalAsins * 100).toFixed(1) : 100,
                     duration: run.EndTime ? new Date(run.EndTime) - new Date(run.StartTime) : Date.now() - new Date(run.StartTime),
@@ -945,8 +956,8 @@ class LiveDataSyncService extends EventEmitter {
                 }))
             };
         } catch (e) {
-            console.warn('[liveDataSync] getGlobalSyncStatusByRunId failed:', e.message);
-            return null;
+            console.warn('[liveDataSync] Global run status unavailable:', e.code || e.name);
+            throw syncError('seller_sync_status_unavailable', 'Recorded synchronization status is unavailable. Try again.', 503);
         }
     }
 
@@ -1013,6 +1024,7 @@ class LiveDataSyncService extends EventEmitter {
         await Promise.allSettled(
             codes.map(async (code) => {
                 try {
+                    await this._assertRun();
                     const r = await playwrightScraperService.scrapeAsin(code, opts);
                     if (r && r.title) {
                         results.set(code, opts.full ? r : {
@@ -1028,6 +1040,7 @@ class LiveDataSyncService extends EventEmitter {
                 }
             }),
         );
+        await this._assertRun();
         return { results, errors };
     }
 
@@ -1036,43 +1049,28 @@ class LiveDataSyncService extends EventEmitter {
     // Runs AFTER the API batch write, so scraped values always win without
     // clobbering API-provided fields.
     // ============================================
-    async _applyScrapeEnrichment(results,ownerSellerId) {
-        if (!(results instanceof Map) || results.size === 0) return;
-        for (const [code, d] of results) {
+    async _applyScrapeEnrichment(results, ownerSellerId) {
+        if (!(results instanceof Map) || !results.size) return;
+        const { run } = await this._assertRun();
+        const items = (await this._sellerRuns.items(run)).filter(a => a.Status === 'COMPLETED');
+        for (const item of items) {
+            const d = results.get(item.AsinCode);
+            if (!d) continue;
             try {
-                const pool = await getPool();
-                await pool.request()
-                    .input('asin', sql.NVarChar, code)
-                    .input('ownerSellerId',sql.VarChar,ownerSellerId)
-                    .input('rating', sql.Decimal(3, 2), d.rating)
-                    .input('reviewCount', sql.Int, d.reviewCount)
-                    .input('hasAplus', sql.Bit, d.hasAplus)
-                    .query(`
-                        UPDATE Asins SET
-                            Rating = ISNULL(@rating, Rating),
-                            ReviewCount = ISNULL(@reviewCount, ReviewCount),
-                            HasAplus = ISNULL(@hasAplus, HasAplus),
-                            LastScrapedAt = dbo.GetEnvDate(),
-                            LastSyncSource = 'LIVE',
-                            UpdatedAt = dbo.GetEnvDate()
-                        WHERE AsinCode = @asin AND SellerId=@ownerSellerId AND SellerPauseOwned=0 AND Status NOT IN ('Archived','Inactive')
-                    `);
-                await pool.request()
-                    .input('asin', sql.NVarChar, code)
-                    .input('ownerSellerId',sql.VarChar,ownerSellerId)
-                    .input('rating', sql.Decimal(3, 2), d.rating)
-                    .input('reviewCount', sql.Int, d.reviewCount)
-                    .query(`
-                        UPDATE h SET
-                            Rating = ISNULL(@rating, h.Rating),
-                            ReviewCount = ISNULL(@reviewCount, h.ReviewCount)
-                        FROM AsinHistory h
-                        INNER JOIN Asins a ON a.Id = h.AsinId
-                        WHERE a.AsinCode = @asin AND a.SellerId=@ownerSellerId AND a.SellerPauseOwned=0
-                          AND CAST(h.Date AS DATE) = CAST(dbo.GetEnvDate() AS DATE)
-                    `);
-            } catch (e) {
-                console.warn(`  ⚠ Scrape enrichment apply failed for ${code}: ${e.message}`);
+                await this._withLiveWrite(item.Id, ownerSellerId, async (tx, db) => {
+                    const updated = await db.request().input('id', sql.VarChar(50), item.Id)
+                        .input('rating', sql.Decimal(3, 2), d.rating)
+                        .input('reviewCount', sql.Int, d.reviewCount).input('hasAplus', sql.Bit, d.hasAplus)
+                        .query(`UPDATE dbo.Asins SET Rating=ISNULL(@rating,Rating),ReviewCount=ISNULL(@reviewCount,ReviewCount),
+                            HasAplus=ISNULL(@hasAplus,HasAplus),UpdatedAt=dbo.GetEnvDate() WHERE Id=@id;`);
+                    if (updated.rowsAffected[0] !== 1) throw syncError('seller_sync_write_conflict', 'The catalog item could not be committed.', 409);
+                    await this._upsertAsinHistory(tx, item.Id, { rating: d.rating, reviewCount: d.reviewCount, source: 'LIVE' });
+                }, { complete: false });
+            } catch (error) {
+                if (this._isRunStop(error)) throw error;
+                // Optional rating enrichment does not undo the already
+                // committed API result or claim that an enrichment write won.
+                console.warn('[liveDataSync] Optional enrichment was not applied');
             }
         }
     }
@@ -1082,19 +1080,18 @@ class LiveDataSyncService extends EventEmitter {
     // ============================================
     async _applyFullScrape(results,ownerSellerId) {
         if (!(results instanceof Map) || results.size === 0) return;
-        for (const [code, d] of results) {
+        const { run } = await this._assertRun();
+        const items = (await this._sellerRuns.items(run)).filter(a => a.Status === 'PENDING');
+        for (const item of items) {
+            const code = item.AsinCode;
+            const d = results.get(code);
+            if (!d) continue;
             try {
-                const pool = await getPool();
-                const row = await pool.request()
-                    .input('asin', sql.NVarChar, code)
-                    .input('ownerSellerId',sql.VarChar,ownerSellerId)
-                    .query("SELECT TOP(1) Id FROM Asins WHERE AsinCode=@asin AND SellerId=@ownerSellerId AND SellerPauseOwned=0 AND Status NOT IN ('Archived','Inactive') ORDER BY Id");
-                if (!row.recordset[0]) continue;
-
+                await this._withLiveWrite(item.Id, ownerSellerId, async (transaction, pool) => {
                 const hasDeal = !!(d.dealBadge && d.dealBadge.trim() && !/no deal/i.test(d.dealBadge));
                 const dealBadge = (d.dealBadge ?? '').toString().trim().slice(0, 100);
-                await pool.request()
-                    .input('id', sql.VarChar, row.recordset[0].Id)
+                const updated = await pool.request()
+                    .input('id', sql.VarChar, item.Id)
                     .input('title', sql.NVarChar(sql.MAX), d.title)
                     .input('currentPrice', sql.Decimal(18, 2), d.currentPrice)
                     .input('mrp', sql.Decimal(18, 2), d.mrp)
@@ -1145,13 +1142,14 @@ class LiveDataSyncService extends EventEmitter {
                             LastScrapeStatus = 'COMPLETED',
                             LastScrapedAt = dbo.GetEnvDate(),
                             LastSyncSource = 'SCRAPER',
-                            Status = CASE WHEN SellerPauseOwned=1 OR Status IN ('Archived','Inactive') THEN Status ELSE 'Active' END,
                             UpdatedAt = dbo.GetEnvDate()
                         WHERE Id = @id
                     `);
 
+                if (updated.rowsAffected[0] !== 1) throw syncError('seller_sync_write_conflict', 'The catalog item could not be committed.', 409);
+
                 // Record today's history snapshot for the full-scraped ASIN
-                await this._upsertAsinHistory(pool, row.recordset[0].Id, {
+                await this._upsertAsinHistory(transaction, item.Id, {
                     price: d.currentPrice,
                     mrp: d.mrp,
                     bsr: d.bsr,
@@ -1160,8 +1158,10 @@ class LiveDataSyncService extends EventEmitter {
                     reviewCount: d.reviewCount,
                     source: 'SCRAPER'
                 });
-            } catch (e) {
-                console.warn(`  ⚠ Full scrape apply failed for ${code}: ${e.message}`);
+                });
+            } catch (error) {
+                if (this._isRunStop(error)) throw error;
+                await this._sellerRuns.mark(run, item.Id, 'FAILED', 'seller_sync_write_failed');
             }
         }
     }
@@ -1203,199 +1203,88 @@ class LiveDataSyncService extends EventEmitter {
     // ============================================
     // Internal: Process Batch
     // ============================================
-    async _processBatch(sellerId, batch, credId, stats, sellerName = null) {
-        // Drop ASIN codes that Amazon will reject. One invalid member fails the
-        // entire GetItems request (400 FieldValidationFailed), so filter them
-        // out before building the payload and record them as failed.
-        const invalidAsins = batch.filter(a => !isValidAsinCode(a.AsinCode));
-        if (invalidAsins.length > 0) {
-            for (const a of invalidAsins) {
-                stats.failedCount++;
-                stats.failedAsinCodes.push(a.AsinCode);
-                stats.errors.push({ asin: a.AsinCode, error: 'Invalid ASIN format' });
-            }
-            console.warn(`⚠️ [LiveSync] Skipped ${invalidAsins.length} invalid ASIN code(s): ${invalidAsins.slice(0, 5).map(a => a.AsinCode).join(', ')}${invalidAsins.length > 5 ? '…' : ''}`);
-            batch = batch.filter(a => isValidAsinCode(a.AsinCode));
-            if (batch.length === 0) return;
+    async _processBatch(sellerId, batch, credId, _stats, sellerName = null) {
+        const { run } = await this._assertRun();
+        for (const asin of batch.filter(a => !isValidAsinCode(a.AsinCode))) {
+            await this._sellerRuns.mark(run, asin.Id, 'FAILED', 'invalid_asin_code');
         }
-
-        const codes = batch.map(a => a.AsinCode);
-        let lastError = null;
-
+        batch = batch.filter(a => isValidAsinCode(a.AsinCode));
+        if (!batch.length) return;
+        const codes = [...new Set(batch.map(a => a.AsinCode))];
+        let lastError;
+        let data;
+        // A credential rotation shares this bounded retry budget. Recursive
+        // retries previously reset the attempt limit after every rotation.
         for (let attempt = 0; attempt <= this._config.maxRetries; attempt++) {
             try {
-                if (this._isCredThrottled(credId)) {
-                    const throttledCred = this._selectBestCred();
-                    if (throttledCred && throttledCred !== credId) {
-                        console.log(`   Credential '${credId}' throttled, switching to '${throttledCred}'`);
-                        return this._processBatch(sellerId, batch, throttledCred, stats, sellerName);
-                    }
-                    throw new Error(`Credential '${credId}' is throttled — waiting`);
+                await this._assertRun();
+                const accountKey = creatorsApiRateGate.accountKeyFor(credId);
+                if (await creatorsApiRateGate.getRemaining(accountKey) <= 0) {
+                    throw creatorsTransient('CREATORS_TPD', 'Provider daily quota exhausted');
                 }
-
-                // Check TPD limit before making request (account-wide, durable ledger)
-                const tpdRemaining = await creatorsApiRateGate.getRemaining('primary');
-                if (tpdRemaining <= 0) {
-                    console.warn(`⛔ Creators API daily TPD quota reached (${creatorsApiRateGate.getEffectiveTpdLimit()}/day)`);
-                    throw creatorsTransient('CREATORS_TPD', 'Creators API daily TPD quota reached');
-                }
-
                 const credInfo = this._getCredInfo(credId);
                 const api = this._getSdkApi(credId);
-
-                // Fire scraper enrichment concurrently — runs during rate-limit wait + API call
-                let scrapePromise = null;
-                if (this._config.scraperEnrichment) {
-                    scrapePromise = this._scrapeEnrichmentBatch(codes);
-                }
-
-                // Strict 1 req/s rate limit (shared account-wide), then record
-                // this attempt against the durable daily quota.
                 await this._rateLimit(credId);
-                const accountKey = creatorsApiRateGate.accountKeyFor(credId);
-                const reserved = await creatorsApiRateGate.recordRequest(accountKey);
-                if (!reserved) {
-                    console.warn(`⛔ Creators API daily TPD quota reached for '${accountKey}' (${creatorsApiRateGate.getEffectiveTpdLimit()}/day)`);
-                    throw creatorsTransient('CREATORS_TPD', 'Creators API daily TPD quota reached');
+                await this._assertRun();
+                if (!await creatorsApiRateGate.recordRequest(accountKey)) {
+                    throw creatorsTransient('CREATORS_TPD', 'Provider daily quota exhausted');
                 }
-
-                const { GetItemsRequestContent } = CreatorsApiSdk;
-                const request = new GetItemsRequestContent();
+                await this._sellerRuns.attempt(run, batch.map(a => a.Id));
+                const request = new CreatorsApiSdk.GetItemsRequestContent();
                 request.partnerTag = credInfo.partnerTag;
                 request.itemIds = codes;
                 request.resources = this._getResources();
                 request.itemIdType = 'ASIN';
                 request.marketplace = credInfo.marketplace;
-
-                const response_and_data = await api.getItemsWithHttpInfo(credInfo.marketplace, request);
-                const data = response_and_data.data;
-                const response = response_and_data.response;
-
-                // Track TPD from successful request
-                this._updateRateFromHeader(response.headers, credId);
-
-                const items = data.itemsResult?.items || [];
-
-                const savePromises = [];
-                const fullScrapeCodes = [];
-                for (const asinRecord of batch) {
-                    const item = items.find(i => i.asin === asinRecord.AsinCode);
-                    if (!item) {
-                        // API cannot serve this ASIN → full Playwright scrape fallback
-                        fullScrapeCodes.push(asinRecord.AsinCode);
-                        continue;
-                    }
-
-                    savePromises.push((async () => {
-                        try {
-                            await this._updateAsinFromLiveSync(asinRecord.Id, sellerId, item, asinRecord, null, sellerName);
-                            stats.successCount++;
-                        } catch (e) {
-                            stats.failedCount++;
-                            stats.failedAsinCodes.push(asinRecord.AsinCode);
-                            stats.errors.push({ asin: asinRecord.AsinCode, error: e.message });
-                        }
-                    })());
-                }
-
-                await Promise.all(savePromises);
-
-                // Scraper enrichment applies in the BACKGROUND after this batch's
-                // API write completes (guaranteed ordering → scraped values win).
-                if (scrapePromise) {
-                    const apply = scrapePromise
-                        .then(({ results }) => this._applyScrapeEnrichment(results,sellerId))
-                        .catch((e) => console.warn(`  ⚠ Scraper enrichment apply failed: ${e.message}`));
-                    this._pendingScrapes.add(apply);
-                    apply.finally(() => this._pendingScrapes.delete(apply));
-                }
-
-                // Full scrape fallback for API-inaccessible ASINs (background queue)
-                if (fullScrapeCodes.length > 0) {
-                    const applyFull = this._scrapeEnrichmentBatch(fullScrapeCodes, { full: true })
-                        .then(async ({ results, errors }) => {
-                            await this._applyFullScrape(results,sellerId);
-                            for (const code of fullScrapeCodes) {
-                                if (results.has(code)) {
-                                    stats.successCount++;
-                                } else {
-                                    stats.failedCount++;
-                                    stats.failedAsinCodes.push(code);
-                                    const err = errors.get(code) ?? 'Scrape fallback failed';
-                                    stats.errors.push({ asin: code, error: err });
-                                }
-                            }
-                        })
-                        .catch((e) => {
-                            console.warn(`  ⚠ Full scrape fallback failed: ${e.message}`);
-                            for (const code of fullScrapeCodes) {
-                                stats.failedCount++;
-                                stats.failedAsinCodes.push(code);
-                                stats.errors.push({ asin: code, error: e.message });
-                            }
-                        });
-                    this._pendingScrapes.add(applyFull);
-                    applyFull.finally(() => this._pendingScrapes.delete(applyFull));
-                }
-
-                return; // Success
-
+                const result = await api.getItemsWithHttpInfo(credInfo.marketplace, request);
+                data = result.data;
+                this._updateRateFromHeader(result.response?.headers || {}, credId);
+                break;
             } catch (error) {
+                if (this._isRunStop(error) || error.code === 'CREATORS_TPD') throw error;
                 lastError = error;
                 const status = error.status || error.response?.status;
-
-                // SDK errors carry status at top level; body and headers via response
-                const resp = error.response || {};
-                if (error.body || resp.body) {
-                    const body = JSON.stringify(error.body || resp.body || {}).substring(0, 500);
-                    console.error(`❌ [LiveSync] API ${status} for batch [${codes?.slice(0, 3).join(', ')}...]: ${body}`);
-                }
-
-                // 429: The ACCOUNT is rate-limited (both credentials share the same Amazon
-                // partner tag/account — a 429 is NOT a token problem). Set an
-                // account-wide cooldown on the gate (seen by every caller + every
-                // PM2 worker) and retry the SAME credential after backoff. NEVER
-                // flip credentials on 429 — flipping just burns the other token's
-                // budget into the same throttle and resets the attempt counter.
                 if (status === 429 || error.code === 'CREATORS_THROTTLED') {
-                    const retryAfterSec = parseInt((resp.headers || {})['retry-after'] || '0', 10);
-                    const backoffMs = retryAfterSec > 0
-                        ? retryAfterSec * 1000
-                        : Math.min(10000 * Math.pow(2, attempt), 80000);
-
-                    this._credThrottledUntil.set(credId, Date.now() + backoffMs);
-                    creatorsApiRateGate.cooldownAfter429(creatorsApiRateGate.accountKeyFor(credId), backoffMs);
-                    console.warn(`⏳ [429] Account cooled down for ${(backoffMs / 1000).toFixed(0)}s (attempt ${attempt + 1}/${this._config.maxRetries + 1})`);
-
-                    // Wait out the cooldown + min-gap (both honored by the gate).
-                    // If the gate still can't grant a slot (long cooldown), it throws
-                    // CREATORS_THROTTLED which lands back here with attempt++.
-                    try {
-                        await this._rateLimit(credId);
-                    } catch (cooldownErr) {
-                        if (cooldownErr.code === 'CREATORS_THROTTLED') continue;
-                        throw cooldownErr;
-                    }
-                    continue;
-                }
-
-                // 401/400: Rotate token and try the other credential
-                if ((status === 401 || status === 400) && attempt < this._config.maxRetries) {
+                    const retryAfter = parseInt(error.response?.headers?.['retry-after'] || '0', 10);
+                    const backoff = retryAfter > 0 ? Math.min(retryAfter * 1000, 5 * 60 * 1000) : Math.min(10000 * (2 ** attempt), 80000);
+                    this._credThrottledUntil.set(credId, Date.now() + backoff);
+                    await creatorsApiRateGate.cooldownAfter429(creatorsApiRateGate.accountKeyFor(credId), backoff);
+                    lastError = creatorsTransient('CREATORS_THROTTLED', 'Provider request throttled');
+                } else if (status === 400 || status === 401) {
                     this._sdkClients.delete(credId);
-                    console.warn(`🔄 [${status}] Rotating credential '${credId}', trying fallback (attempt ${attempt + 1})`);
-                    const fallbackCred = this._selectBestCred();
-                    if (fallbackCred && fallbackCred !== credId) {
-                        await this._delay(this._config.retryDelay);
-                        return this._processBatch(sellerId, batch, fallbackCred, stats, sellerName);
-                    }
-                    await this._delay(this._config.retryDelay);
-                    continue;
+                    credId = this._selectBestCred() || credId;
                 }
+                if (attempt < this._config.maxRetries) await this._delay(this._config.retryDelay);
             }
         }
-
-        // All retries exhausted
-        if (lastError) throw lastError;
+        if (!data) throw lastError || new Error('Provider response unavailable');
+        await this._assertRun();
+        const items = data.itemsResult?.items || [];
+        const fallback = [];
+        const updated = [];
+        for (const asin of batch) {
+            const item = items.find(i => i.asin === asin.AsinCode);
+            if (!item) { fallback.push(asin); continue; }
+            try {
+                if (await this._updateAsinFromLiveSync(asin.Id, sellerId, item, asin, null, sellerName)) updated.push(asin.AsinCode);
+            } catch (error) {
+                if (this._isRunStop(error)) throw error;
+                await this._sellerRuns.mark(run, asin.Id, 'FAILED', 'seller_sync_write_failed');
+            }
+        }
+        // All applies finish before the run can become terminal. Each write
+        // repeats actor, seller, lifecycle, item scope and lease validation.
+        if (this._config.scraperEnrichment && updated.length) {
+            const { results } = await this._scrapeEnrichmentBatch([...new Set(updated)]);
+            await this._applyScrapeEnrichment(results, sellerId);
+        }
+        if (fallback.length) {
+            const { results } = await this._scrapeEnrichmentBatch([...new Set(fallback.map(a => a.AsinCode))], { full: true });
+            await this._applyFullScrape(results, sellerId);
+            for (const asin of fallback) {
+                if (!results.has(asin.AsinCode)) await this._sellerRuns.mark(run, asin.Id, 'FAILED', 'seller_sync_provider_missing');
+            }
+        }
     }
 
     // Mark an ASIN as not accessible via API (permanent failure)
@@ -1404,11 +1293,8 @@ class LiveDataSyncService extends EventEmitter {
     // 🔥 KEY: Update ALL Fields EXCEPT A+ and Rating Breakdown
     // ============================================
     async _updateAsinFromLiveSync(asinId, sellerId, item, asinRecord = null, scrapeData = null, sellerName = null) {
-        const pool = await getPool();
-        const transaction = new sql.Transaction(pool);
-
-        try {
-            await transaction.begin();
+        return this._withLiveWrite(asinId, sellerId, async (transaction, _db, current) => {
+            asinRecord = current;
 
             const extracted = this._extractFields(item, sellerName);
 
@@ -1439,8 +1325,9 @@ class LiveDataSyncService extends EventEmitter {
             // - HasAplus, AplusContent, AplusModuleCount (from Octoparse)
             // - RatingBreakdown (from Octoparse)
 
-            await new sql.Request(transaction)
+            const updated = await new sql.Request(transaction)
                 .input('asinId', sql.VarChar, asinId)
+                .input('ownerSellerId', sql.VarChar(50), sellerId)
                 .input('title', sql.NVarChar(sql.MAX), extracted.title)
                 .input('parentAsin', sql.NVarChar, extracted.parentAsin)
                 .input('currentPrice', sql.Decimal(18, 2), extracted.priceAmount)
@@ -1520,11 +1407,15 @@ class LiveDataSyncService extends EventEmitter {
                         DiscountPercentage = ISNULL(@discount, DiscountPercentage),
                         LastScrapedAt = dbo.GetEnvDate(),
                         LastSyncSource = 'LIVE',
-                        Status = CASE WHEN SellerPauseOwned=1 OR Status IN ('Archived','Inactive') THEN Status ELSE 'Active' END,
+                        ScrapeStatus = 'COMPLETED',
+                        LastScrapeStatus = 'COMPLETED',
                         UpdatedAt = dbo.GetEnvDate(),
                         AvailabilityStatus = ISNULL(@availability, AvailabilityStatus)
-                    WHERE Id = @asinId
+                    WHERE Id = @asinId AND SellerId=@ownerSellerId AND SellerPauseOwned=0
+                      AND (Status IS NULL OR Status NOT IN('Archived','Inactive','Paused'))
                 `);
+
+            if (updated.rowsAffected[0] !== 1) throw syncError('seller_sync_write_conflict', 'The catalog item could not be committed.', 409);
 
             // Upsert today's AsinHistory snapshot (price/mrp/bsr/subBSR/rating/reviews).
             // MERGE keyed on (AsinId, Date) — re-syncs update the same-day row
@@ -1539,12 +1430,7 @@ class LiveDataSyncService extends EventEmitter {
                 source: 'LIVE'
             });
 
-            await transaction.commit();
-
-        } catch (error) {
-            await transaction.rollback();
-            throw error;
-        }
+        });
     }
 
     // ============================================
@@ -1877,28 +1763,21 @@ class LiveDataSyncService extends EventEmitter {
         ];
     }
 
-    async _triggerPostSync(sellerId, allAsins) {
-        try {
-            console.log(`Running post-sync operations for seller: ${sellerId}`);
-            for (const asin of allAsins) {
-                try {
-                    await listingQualityService.analyzeAndSaveFull(asin.Id);
-                } catch (e) {
-                    console.error(`LQS analysis failed for ASIN ${asin.Id}:`, e.message);
-                }
-            }
-
-            // Rulesets/Alerts engine execution if present
+    async _triggerPostSync(sellerId, completedAsins) {
+        // LQS is local derived data. Keep its writes behind exactly the same
+        // actor, lifecycle and lease fence as the provider data it analyzes.
+        for (const asin of completedAsins) {
             try {
-                if (rulesetEngineService && typeof rulesetEngineService.runForSeller === 'function') {
-                    await rulesetEngineService.runForSeller(sellerId);
-                }
-            } catch (e) {
-                console.error(`RulesetEngineService run failed for seller ${sellerId}:`, e.message);
+                await this._withLiveWrite(asin.Id, sellerId, async (_tx, db) => {
+                    await listingQualityService.analyzeAndSaveFull(asin.Id, { pool: db });
+                }, { complete: false });
+            } catch (error) {
+                if (this._isRunStop(error)) throw error;
+                console.warn('[liveDataSync] Optional listing quality analysis was not applied');
             }
-        } catch (e) {
-            console.error('Post-sync actions failed:', e);
         }
+        // Automated rules have their own scheduler. Calling runForSeller here
+        // also evaluated global rulesets outside the selected seller's scope.
     }
 
     async _logSync(sellerId, stats) {
@@ -1920,7 +1799,7 @@ class LiveDataSyncService extends EventEmitter {
                 entityType: 'SELLER',
                 entityId: sellerId,
                 entityTitle: sellerName,
-                description: `Live data sync completed for ${sellerName}. Total: ${stats.totalAsins}, Success: ${stats.successCount}, Failed: ${stats.failedCount}, Duration: ${(stats.duration / 1000).toFixed(1)}s`,
+                description: `Live data sync ${String(stats.status || 'UNKNOWN').toLowerCase()} for ${sellerName}. Total: ${stats.totalAsins}, Updated: ${stats.successCount}, Failed: ${stats.failedCount}, Skipped: ${stats.skippedAsins || 0}, Pending: ${stats.pendingAsinsCount || 0}, Duration: ${(stats.duration / 1000).toFixed(1)}s`,
                 metadata: { ...stats, sellerName }
             });
         } catch (e) {
@@ -1931,137 +1810,14 @@ class LiveDataSyncService extends EventEmitter {
     // ============================================
     // Re-sync only failed ASINs (called after main sync)
     // ============================================
-    async _resyncFailedAsins(sellerId, failedCodes) {
-        const pool = await getPool();
-        const startTime = Date.now();
-        const stats = {
-            sellerId,
-            syncType: 'RE_SYNC',
-            totalAsins: failedCodes.length,
-            successCount: 0,
-            failedCount: 0,
-            failedAsinCodes: [],
-            errors: []
-        };
-
-        try {
-            console.log(`🔄 Re-sync: Starting for ${failedCodes.length} failed ASINs...`);
-
-            const request = pool.request()
-                .input('sellerId', sql.VarChar, sellerId);
-            failedCodes.forEach((code, i) => request.input(`code${i}`, sql.VarChar, code));
-            const asinsResult = await request.query(`
-                    SELECT a.Id, a.AsinCode, a.UploadedPrice
-                    FROM Asins a
-                    WHERE a.SellerId = @sellerId
-                    AND (a.Marketplace IS NULL OR LOWER(a.Marketplace) LIKE 'amazon%')
-                    AND ${asinUsableSqlFor('a.AsinCode')}
-                    AND a.AsinCode IN (${failedCodes.map((_, i) => `@code${i}`).join(',')})
-                `);
-            const asinsToRetry = asinsResult.recordset;
-
-            if (asinsToRetry.length === 0) {
-                console.log(`🔄 Re-sync: No ASINs found to retry`);
-                return;
-            }
-
-            // Fetch seller name once for this re-sync (used for BuyBox winner logic)
-            let sellerName = sellerId;
-            try {
-                const nameResult = await pool.request()
-                    .input('id', sql.VarChar, sellerId)
-                    .query('SELECT Name FROM Sellers WHERE Id = @id');
-                if (nameResult.recordset.length > 0) {
-                    sellerName = nameResult.recordset[0].Name;
-                }
-            } catch (e) { /* fallback */ }
-
-            const batches = this._createBatches(asinsToRetry, this._config.maxPerRequest);
-
-            for (const batch of batches) {
-                const credId = this._selectBestCred();
-                if (!credId) {
-                    console.log(`⛔ Re-sync: No available credential (all throttled or TPD exhausted), skipping remaining`);
-                    stats.failedCount += batch.length;
-                    batch.forEach(a => stats.failedAsinCodes.push(a.AsinCode));
-                    continue;
-                }
-                try {
-                    await this._processBatch(sellerId, batch, credId, stats, sellerName);
-                } catch (e) {
-                    stats.errors.push({ error: e.message });
-                    batch.forEach(a => stats.failedAsinCodes.push(a.AsinCode));
-                }
-            }
-            stats.duration = Date.now() - startTime;
-
-            console.log(`🔄 Re-sync complete: Seller ${sellerId}`, {
-                success: stats.successCount,
-                failed: stats.failedCount,
-                duration: `${(stats.duration / 1000).toFixed(2)}s`
-            });
-
-            // Emit socket events for UI refresh
-            try {
-                const SocketService = require('./socketService');
-                const io = SocketService.getIo();
-                if (io) {
-                    io.emit('liveSync:reSyncCompleted', {
-                        sellerId,
-                        retried: failedCodes.length,
-                        successCount: stats.successCount,
-                        failedCount: stats.failedCount,
-                        failedAsinCodes: stats.failedAsinCodes,
-                        duration: stats.duration
-                    });
-                    io.emit('ASINS_UPDATED', { sellerId });
-                }
-            } catch (e) { console.error('Socket emission error:', e.message); }
-
-            // Log re-sync
-            try {
-                const nameResult = await pool.request()
-                    .input('id', sql.VarChar, sellerId)
-                    .query('SELECT Name FROM Sellers WHERE Id = @id');
-                if (nameResult.recordset.length > 0) {
-                    sellerName = nameResult.recordset[0].Name;
-                }
-            } catch (e) { /* fallback */ }
-
-            await SystemLogService.log({
-                type: 'RE_SYNC',
-                entityType: 'SELLER',
-                entityId: sellerId,
-                entityTitle: sellerName,
-                description: `Re-sync of ${failedCodes.length} failed ASINs for ${sellerName}. Success: ${stats.successCount}, Still Failed: ${stats.failedCount}, Duration: ${(stats.duration / 1000).toFixed(1)}s${stats.failedAsinCodes.length > 0 ? '. Still failed: ' + stats.failedAsinCodes.slice(0, 5).join(', ') + (stats.failedAsinCodes.length > 5 ? '...' : '') : ''}`,
-                metadata: { ...stats, sellerName, failedAsinCodes: stats.failedAsinCodes }
-            });
-
-            // Notify users about re-sync result
-            const failedStill = stats.failedAsinCodes.length;
-            const reSyncMsg = failedStill === 0
-                ? `✅ Re-sync successful! All ${stats.successCount} previously failed ASINs for ${sellerName} are now synced.`
-                : `⚠️ Re-sync for ${sellerName}: ${stats.successCount} recovered, ${failedStill} still failing. ASINs: ${stats.failedAsinCodes.slice(0, 3).join(', ')}${failedStill > 3 ? '...' : ''}`;
-
-            await this._sendNotificationToAllAdmins('RE_SYNC', sellerId, sellerName, reSyncMsg);
-
-        } catch (error) {
-            console.error(`🔄 Re-sync error for seller ${sellerId}:`, error.message);
-            await SystemLogService.log({
-                type: 'RE_SYNC_ERROR',
-                entityType: 'SELLER',
-                entityId: sellerId,
-                entityTitle: sellerId,
-                description: `Re-sync failed for seller ${sellerId}: ${error.message}`,
-                metadata: { error: error.message, failedCodes }
-            });
-        }
+    async _resyncFailedAsins(sellerId, failedCodes, options = {}) {
+        return this.syncSellerLiveData(sellerId, { ...options, asinCodes: failedCodes });
     }
 
     // ============================================
     // Notify users about sync result
     // ============================================
-    async _notifySyncResult(sellerId, stats) {
+    async _notifySyncResult(sellerId, stats, userId = null) {
         try {
             let sellerName = sellerId;
             try {
@@ -2074,35 +1830,13 @@ class LiveDataSyncService extends EventEmitter {
                 }
             } catch (e) { /* fallback */ }
 
-            const message = stats.failedCount === 0
-                ? `✅ Live sync completed for ${sellerName}. All ${stats.successCount} ASINs updated successfully.`
-                : `⚠️ Live sync for ${sellerName}: ${stats.successCount} updated, ${stats.failedCount} failed. Re-sync scheduled in 30s for ${stats.failedCount} failed ASINs.`;
+            const message = `Live sync ${stats.status.toLowerCase()} for ${sellerName}: ${stats.successCount} updated, ${stats.failedCount} failed, ${stats.skippedAsins || 0} skipped, ${stats.pendingAsinsCount || 0} pending.`;
+            if (userId) {
+                await notificationController.createNotification(userId, 'LIVE_SYNC', 'Seller', sellerId, message);
+            }
 
-            await this._sendNotificationToAllAdmins('LIVE_SYNC', sellerId, sellerName, message);
         } catch (e) {
             console.error('Failed to send sync notification:', e.message);
-        }
-    }
-
-    // ============================================
-    // Helper: Send notification to all active users
-    // ============================================
-    async _sendNotificationToAllAdmins(type, referenceId, referenceTitle, message) {
-        try {
-            const pool = await getPool();
-            const users = await pool.request().query('SELECT Id FROM Users WHERE IsActive = 1');
-
-            for (const user of users.recordset) {
-                await notificationController.createNotification(
-                    user.Id,
-                    type,
-                    'Seller',
-                    referenceId,
-                    message
-                );
-            }
-        } catch (e) {
-            console.error('Failed to send admin notifications:', e.message);
         }
     }
 
@@ -2110,78 +1844,22 @@ class LiveDataSyncService extends EventEmitter {
    * Full scraper fallback when TPD/throttle hits — scrapes all pending ASINs
    * using the in-house Playwright scraper (same as Ajio flow).
    */
-  async _scrapeFallbackForSeller(sellerId, pendingAsinCodes, stats, sellerName = null) {
-    console.log(`  🕷️  Scraper fallback: starting full scrape for ${pendingAsinCodes.length} ASINs`);
-    this._globalSyncProgress.currentSeller.status = 'SCRAPING_FALLBACK';
-    this._publishGlobalSyncState();
-
-    const scraperRunner = require('./playwrightScraperRunner');
-    const sellerNameSafe = sellerName || sellerId;
-
-    // Process in chunks to respect scraper concurrency
-    const chunkSize = parseInt(process.env.SCRAPER_FALLBACK_CHUNK_SIZE || '50', 10);
-    let processed = 0;
-    let scraped = 0;
-    let failed = 0;
-
-    for (let i = 0; i < pendingAsinCodes.length; i += chunkSize) {
-      if (await this._isGlobalSyncAborted()) break;
-
-      const chunk = pendingAsinCodes.slice(i, i + chunkSize);
-      console.log(`  🕷️  Scraper fallback: chunk ${Math.floor(i / chunkSize) + 1}/${Math.ceil(pendingAsinCodes.length / chunkSize)} (${chunk.length} ASINs)`);
-
-      try {
-        // Use the same scraper runner as the scheduled scraper sync
-        const job = await scraperRunner.startJob({
-          sellerId,
-          asins: chunk,
-          userId: null,
-          options: { timeout: this._config.scraperTimeout }
-        });
-
-        // Wait for job completion
-        const result = await scraperRunner.waitForJob(job.jobId, {
-          timeoutMs: Math.max(this._config.scraperTimeout * chunk.length, 5 * 60 * 1000)
-        });
-
-        processed += chunk.length;
-        scraped += result.completedAsins || 0;
-        failed += result.failedAsins || 0;
-
-        stats.successCount += result.completedAsins || 0;
-        stats.failedCount += result.failedAsins || 0;
-        stats.failedAsinCodes = stats.failedAsinCodes.filter(c => !chunk.includes(c));
-        stats.pendingAsinCodes = stats.pendingAsinCodes.filter(c => !chunk.includes(c));
-
-        console.log(`  🕷️  Scraper fallback: chunk done — ${result.completedAsins || 0} ok, ${result.failedAsins || 0} failed`);
-
-        // Small delay between chunks
-        if (i + chunkSize < pendingAsinCodes.length) {
-          await this._delay(2000);
-        }
-
-      } catch (chunkErr) {
-        console.error(`  ⚠ Scraper fallback chunk failed: ${chunkErr.message}`);
-        failed += chunk.length;
+  async _scrapeFallbackForSeller(sellerId, pendingAsinCodes, _stats, _sellerName = null) {
+    const { run } = await this._assertRun();
+    const pendingCodes = new Set(pendingAsinCodes);
+    const items = (await this._sellerRuns.items(run)).filter(a => a.Status === 'PENDING' && pendingCodes.has(a.AsinCode));
+    // Full fallback remains inside the parent's run and ownership fence. A
+    // separate rating-only scraper job is not proof of a live data refresh.
+    for (const original of this._createBatches(items, this._config.maxPerRequest)) {
+      const batch = await this._freshLiveBatch(original);
+      if (!batch.length) continue;
+      await this._sellerRuns.attempt(run, batch.map(a => a.Id));
+      const { results } = await this._scrapeEnrichmentBatch([...new Set(batch.map(a => a.AsinCode))], { full: true });
+      await this._applyFullScrape(results, sellerId);
+      for (const item of batch) {
+        if (!results.has(item.AsinCode)) await this._sellerRuns.mark(run, item.Id, 'FAILED', 'seller_sync_scraper_failed');
       }
     }
-
-    // Update stats
-    stats.successCount += scraped;
-    stats.failedCount += failed;
-    stats.pendingAsinCodes = []; // All attempted
-    stats.pausedReason = null; // Cleared — we attempted scrapers
-
-    console.log(`  ✅ Scraper fallback complete: ${scraped} scraped, ${failed} failed`);
-    this._globalSyncProgress.currentSeller.status = 'SCRAPING_FALLBACK_DONE';
-    this._publishGlobalSyncState();
-
-    // Recalculate completeness
-    try {
-      const asinCompletenessService = require('./asinCompletenessService');
-      const completeness = await asinCompletenessService.getSellerCompleteness(sellerId);
-      console.log(`  📊 Post-fallback completeness: ${completeness.complete}/${completeness.total} (${completeness.percent}%)`);
-    } catch (e) { /* ignore */ }
   }
 
   _createBatches(items, size) {
@@ -2198,3 +1876,4 @@ class LiveDataSyncService extends EventEmitter {
 }
 
 module.exports = new LiveDataSyncService();
+module.exports.LiveDataSyncService = LiveDataSyncService;

@@ -1,5 +1,9 @@
 const { sql, getPool, generateId } = require('../database/db');
 
+// Seller runs share the table but have separate scoped endpoints. Ownership
+// tokens must never be returned by the global tracking API.
+const LIVE_RUN_FIELDS = 'Id,RunDate,StartTime,EndTime,Status,TriggerType,TotalSellers,ProcessedSellers,SuccessfulSellers,FailedSellers,TotalAsins,UpdatedAsins,FailedAsins,SkippedAsins,ErrorMessage,DetailsJson,CreatedBy,CreatedAt,UpdatedAt';
+
 class LiveSyncTracker {
     constructor() {
         this.currentRunId = null;
@@ -196,7 +200,7 @@ class LiveSyncTracker {
         const pool = await getPool();
         const runResult = await pool.request()
             .input('id', sql.VarChar, runId)
-            .query('SELECT * FROM LiveSyncRuns WHERE Id = @id');
+            .query(`SELECT ${LIVE_RUN_FIELDS} FROM LiveSyncRuns WHERE Id = @id AND SellerScopeId IS NULL`);
         
         if (!runResult.recordset[0]) return null;
 
@@ -217,7 +221,7 @@ class LiveSyncTracker {
         const pool = await getPool();
         const result = await pool.request()
             .input('limit', sql.Int, limit)
-            .query('SELECT TOP (@limit) * FROM LiveSyncRuns ORDER BY CreatedAt DESC');
+            .query(`SELECT TOP (@limit) ${LIVE_RUN_FIELDS} FROM LiveSyncRuns WHERE SellerScopeId IS NULL ORDER BY CreatedAt DESC,Id DESC`);
         return result.recordset;
     }
 

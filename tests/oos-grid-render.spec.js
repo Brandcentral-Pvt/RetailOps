@@ -18,7 +18,10 @@ test('grid renders server priority groups and only badges isNewAsin rows', async
   await page.goto('/tests/fixtures/grid.html');
 
   const root = page.locator('#root');
-  await expect(root).toContainText('Nova Retail LLC');
+  // Seller context belongs to the task view; this fixture mounts only its grid.
+  for (const asin of ['B000000080', 'B000000020', 'B0000000UN', 'B0000000NW']) {
+    await expect(root.getByText(asin, { exact: true })).toBeVisible();
+  }
   await expect(root.getByText('80%', { exact: true })).toHaveCount(2);
   await expect(root.getByText('20%', { exact: true })).toHaveCount(1);
   await expect(root.getByText('GMS_UNVERIFIED', { exact: true })).toHaveCount(1);

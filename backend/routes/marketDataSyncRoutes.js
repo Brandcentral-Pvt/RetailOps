@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const marketSyncController = require('../controllers/marketDataSyncController');
-const { authenticate, requirePermission } = require('../middleware/auth');
+const { authenticate, requirePermission, requireAnyPermission } = require('../middleware/auth');
 const access=require('../middleware/sellerSyncAccess');
 
 /**
@@ -13,7 +13,7 @@ const access=require('../middleware/sellerSyncAccess');
 router.get('/status', authenticate, requirePermission('scraping_view'), marketSyncController.getSyncStatus);
 
 // Sync status for specific seller
-router.get('/sync/status/:sellerId', authenticate, requirePermission('scraping_view'), access.singleSeller(false), marketSyncController.getSellerSyncStatus);
+router.get('/sync/status/:sellerId', authenticate, requireAnyPermission(['scraping_view', 'scraping_manage']), access.singleSeller(false), marketSyncController.getSellerSyncStatus);
 
 // Trigger Live Sync for specific seller
 router.post('/sync/live/:sellerId', authenticate, requirePermission('scraping_manage'), access.singleSeller(), marketSyncController.triggerLiveSync);
