@@ -89,7 +89,7 @@ export default function SellerAsinsModal({
   onRefresh, pagination = { page: 1, limit: 50, total: 0, totalPages: 0 },
   onPageChange, loading = false, error = null, searchQuery = '', onSearchChange,
   statusFilter = 'all', onStatusChange, canView = false, canManage = false,
-  canImport = false, canSync = false, canDelete = false,
+  canImport = false, canSync = false, canDelete = false, onImport,
 }) {
   const { addToast } = useToast();
   const [confirm, contextHolder] = Modal.useModal();
@@ -99,10 +99,10 @@ export default function SellerAsinsModal({
   const [editing, setEditing] = useState(null);
   const [inspecting, setInspecting] = useState(null);
   const [adding, setAdding] = useState(false);
-  const fileInput = useRef(null);
   const writing = useRef(false);
   const mounted = useRef(true);
   const active = seller?.status === 'Active';
+  const supportsFileImport = ['amazon', 'amazon.in', 'amazon india', 'amazon_in', 'amazon-in', 'ajio'].includes(String(seller?.marketplace || '').trim().toLowerCase());
   const editable = canView && canManage && active;
   const busy = Boolean(busyLabel);
   const key = JSON.stringify([seller?._id, pagination.page, pagination.limit, searchQuery, statusFilter]);
@@ -189,23 +189,6 @@ export default function SellerAsinsModal({
     });
   }
 
-  async function upload(event) {
-    const input = event.target;
-    const file = input.files?.[0];
-    if (!file || !canImport || !canView || !active) return;
-    if (!/\.(csv|xlsx|xls)$/i.test(file.name)) {
-      setActionError('Choose a CSV or Excel catalog file.');
-      input.value = '';
-      return;
-    }
-    await write('Importing catalog...', async () => {
-      const response = await asinApi.importCsv(file, seller._id);
-      await onRefresh?.();
-      if (mounted.current) addToast(response?.message || 'Catalog import completed.', 'success');
-    });
-    input.value = '';
-  }
-
   const columns = [
     { title: 'PRODUCT', key: 'product', width: 220, fixed: 'left', render: (_, record) => <div className={styles.catalogProduct}>
       {record.imageUrl ? <img src={record.imageUrl} alt="" loading="lazy" /> : <span className={styles.catalogPlaceholder}><Package size={17} /></span>}
@@ -254,10 +237,11 @@ export default function SellerAsinsModal({
             <Select className={styles.catalogStatus} aria-label="Catalog status" options={STATUS_OPTIONS} value={statusFilter} onChange={onStatusChange} disabled={busy} />
             <div className={styles.catalogTools}>
               <Button aria-label="Refresh catalog" icon={<RefreshCw size={15} />} onClick={onRefresh} loading={loading} disabled={busy} />
-              {canImport && <><input ref={fileInput} type="file" accept=".csv,.xlsx,.xls" hidden onChange={upload} /><Button icon={<Upload size={15} />} disabled={!active || busy} onClick={() => fileInput.current?.click()}>Import catalog</Button></>}
+              {canImport && supportsFileImport && onImport && <Button icon={<Upload size={15} />} disabled={!active || busy} onClick={() => onImport(seller)}>Import catalog</Button>}
               {canManage && <Button type="primary" icon={<Plus size={15} />} disabled={!active || busy} onClick={() => { setActionError(null); setAdding(true); }}>Add ASINs</Button>}
             </div>
           </div>
+          {canImport && !supportsFileImport && <Alert className={styles.catalogNotice} type="info" showIcon title="Catalog file import is available for Amazon.in and Ajio sellers." />}
           {editable && selected.length > 0 && <div className={styles.catalogSelection}><span>{selected.length} selected on this page</span><Space wrap size={6}>
             <Button size="small" disabled={busy} onClick={() => bulkStatus('Active')}>Mark active</Button><Button size="small" disabled={busy} onClick={() => bulkStatus('Paused')}>Mark paused</Button>
             {canDelete && <Button size="small" danger disabled={busy} onClick={confirmBulkDelete}>Delete selected</Button>}

@@ -1499,7 +1499,7 @@ const api = {
     });
     if (!res.ok) {
       const error = await res.json().catch(() => ({}));
-      throw new Error(error.message || `Request failed: ${res.statusText}`);
+      throw new Error(error.message || (typeof error.error === 'string' && error.error) || `Request failed: ${res.statusText}`);
     }
     return res.json();
   },

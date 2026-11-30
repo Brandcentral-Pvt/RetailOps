@@ -183,7 +183,7 @@ exports.deleteSeller=async(req,res)=>{
 };
 exports.importSellers=async(req,res)=>{
  noStore(res);
- return res.status(501).json({success:false,error:'Seller bulk onboarding is not implemented yet.'});
+ return res.status(409).json({success:false,code:'seller_import_preview_required',error:'Seller onboarding now requires a saved CSV preview and explicit confirmation. Refresh the application and use Import sellers.'});
 };
 exports.lifecycle=lifecycle;
 exports.replaceManagers=replaceManagers;

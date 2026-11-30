@@ -27,6 +27,7 @@ const SellerDetailsDrawer = lazy(() => import('../components/sellers/SellerDetai
 const SellerAsinsModal = lazy(() => import('../components/sellers/SellerAsinsModal'));
 const PoolManagementModal = lazy(() => import('../components/sellers/PoolManagementModal'));
 const BulkImportModal = lazy(() => import('../components/asins/BulkImportModal'));
+const ImportSellerModal = lazy(() => import('../components/sellers/ImportSellerModal'));
 
 const EMPTY_SELLERS = [];
 
@@ -84,6 +85,7 @@ const ScopedSellersPage = () => {
   const [detailSeller, setDetailSeller] = useState(null);
   const [detailRefreshKey, setDetailRefreshKey] = useState(0);
   const [showBulkImportModal, setShowBulkImportModal] = useState(false);
+  const [showSellerImportModal, setShowSellerImportModal] = useState(false);
   const [showAsinModal, setShowAsinModal] = useState(false);
   const [showPoolModal, setShowPoolModal] = useState(false);
   const [selectedSeller, setSelectedSeller] = useState(null);
@@ -345,7 +347,7 @@ const ScopedSellersPage = () => {
       setSellers([]); setTotalItems(0); setListDataKey(null); setStatsData(null); setStatsDataKey(null); setManagersList([]);
       setError(null); setStatsError(null); setOptionsError(null); setLoading(true); setStatsLoading(true);
       setShowAsinModal(false); setSelectedSeller(null); selectedSellerRef.current = null; setSellerAsins([]); setDetailSeller(null); setAsinError(null); setCatalogDataKey(null); lastLoadedCatalogKey.current = null;
-      setShowAddModal(false); setEditingSeller(null); setShowBulkImportModal(false); setShowPoolModal(false); setSelectedSellerIds([]);
+      setShowAddModal(false); setEditingSeller(null); setShowBulkImportModal(false); setShowSellerImportModal(false); setShowPoolModal(false); setSelectedSellerIds([]);
       try {
         const response = await fetch(`${import.meta.env.VITE_API_URL || '/api'}/auth/me`, { credentials: 'include', cache: 'no-store', signal });
         if (!response.ok) throw new Error('Authorization refresh failed.');
@@ -649,6 +651,7 @@ const ScopedSellersPage = () => {
 
   const handleCatalogSync = useCallback((seller) => {
     if (!canImportCatalog || seller.status !== 'Active' || accessPending.current) return;
+    if (!['amazon', 'amazon.in', 'amazon india', 'amazon_in', 'amazon-in', 'ajio'].includes(String(seller.marketplace || '').trim().toLowerCase())) return;
     const isAjio = seller.marketplace?.toLowerCase() === 'ajio';
     setBulkImportConfig({ sellerId: seller._id, tab: isAjio ? 'ajio_catalog' : 'catalog' });
     setShowBulkImportModal(true);
@@ -866,6 +869,7 @@ const ScopedSellersPage = () => {
       <SellerPageHeader totalItems={totalItems} loading={listLoading} error={error}
         scopeLabel={isGlobalUser ? 'Your permitted seller portfolio' : 'Your assigned sellers'}
         onOpenAddStore={() => { setEditingSeller(null); setShowAddModal(true); }}
+        onOpenImportSellers={() => { if (canManage && isGlobalUser && !accessPending.current) setShowSellerImportModal(true); }}
         globalSyncing={globalSyncing} handleGlobalLiveSync={handleGlobalLiveSync}
         onRestartOctoparse={handleRestartOctoparse} canManage={canManage && isGlobalUser && !accessBlocked}
         canGlobalSync={canGlobalSync && !accessBlocked} onOpenPool={() => setShowPoolModal(true)} onIngestAll={handleIngestAll} />
@@ -877,7 +881,7 @@ const ScopedSellersPage = () => {
         marketplaceFilter={marketplaceFilter} onMarketplaceChange={setMarketplaceFilter} managerFilter={managerFilter} onManagerChange={setManagerFilter}
         canAccessAmazon={canAccessAmazon} canAccessAjio={canAccessAjio} canAccessMyntra={canAccessMyntra} managersList={managersList}
         onRefresh={() => accessBlocked ? accessRetry.current?.() : refreshWorkspace({ options: true })} loading={listLoading} error={error}
-        canCatalogImport={canImportCatalog && !accessBlocked}
+        canCatalogImport={canImportCatalog && (canAccessAmazon || canAccessAjio) && !accessBlocked}
         onOpenBulkImport={() => { setBulkImportConfig({ sellerId: '', tab: 'catalog' }); setShowBulkImportModal(true); }}
         sellersLength={sellers.length} totalItems={totalItems} onReset={resetFilters} hasActiveFilters={hasActiveFilters} />
       </section>
@@ -918,9 +922,11 @@ const ScopedSellersPage = () => {
           searchQuery={catalogQuery.search} onSearchChange={search => setCatalogQuery(previous => ({ ...previous, search, page: 1 }))}
           statusFilter={catalogQuery.status} onStatusChange={status => setCatalogQuery(previous => ({ ...previous, status, page: 1 }))}
           canView={canViewCatalog} canManage={canManageCatalog} canImport={canImportCatalog} canSync={canSync}
+          onImport={handleCatalogSync}
           canDelete={canManageCatalog && currentUser?.role?.name === 'admin'} />}
         {showPoolModal && !accessBlocked && <PoolManagementModal stats={poolStats} onClose={() => setShowPoolModal(false)} onRefresh={fetchPoolStats} />}
         {showBulkImportModal && !accessBlocked && <BulkImportModal key={`${bulkImportConfig.sellerId}-${bulkImportConfig.tab}`} isOpen onClose={() => setShowBulkImportModal(false)} onComplete={() => refreshWorkspace({ silent: true })} initialSellerId={bulkImportConfig.sellerId} initialTab={bulkImportConfig.tab} />}
+        {showSellerImportModal && canManage && isGlobalUser && !accessBlocked && <ImportSellerModal onClose={() => setShowSellerImportModal(false)} onComplete={() => refreshWorkspace({ silent: true, options: true })} />}
       </Suspense>
     </div>
   );

@@ -2,7 +2,7 @@ import React from 'react';
 import { Button, Dropdown } from 'antd';
 import {
   PlusOutlined, DownOutlined, ThunderboltOutlined, ReloadOutlined,
-  DatabaseOutlined, CloudDownloadOutlined,
+  DatabaseOutlined, CloudDownloadOutlined, UploadOutlined,
 } from '@ant-design/icons';
 import styles from './SellerWorkspaceChrome.module.css';
 
@@ -10,7 +10,7 @@ export default function SellerPageHeader({
   totalItems, loading, error, scopeLabel = 'Your authorized sellers',
   onOpenAddStore, globalSyncing, handleGlobalLiveSync,
   onRestartOctoparse, canManage, canGlobalSync,
-  onOpenPool, onIngestAll,
+  onOpenPool, onIngestAll, onOpenImportSellers,
 }) {
   const operations = [
     {
@@ -57,6 +57,11 @@ export default function SellerPageHeader({
                 Operations <DownOutlined />
               </Button>
             </Dropdown>
+          )}
+          {canManage && onOpenImportSellers && (
+            <Button icon={<UploadOutlined aria-hidden="true" />} aria-label="Import sellers" onClick={onOpenImportSellers} className={styles.headerButton}>
+              Import sellers
+            </Button>
           )}
           {canManage && (
             <Button type="primary" icon={<PlusOutlined />} onClick={onOpenAddStore} className={styles.headerButton}>
