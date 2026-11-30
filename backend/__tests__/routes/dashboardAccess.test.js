@@ -64,7 +64,7 @@ const { makeDashboardPool } = require('../../testUtils/dashboardBatchFixture');
 const NOW = new Date();
 
 const dashboardPool = () => makeDashboardPool([
-    { match: /SUM\(CASE WHEN Status IN/, rows: [{ Total: 10, Active: 8, OutOfStock: 1, NewThisMonth: 2, PortfolioValue: 5000 }] },
+    { match: /SUM\(CASE WHEN Status IN/, rows: [{ IsTotal:1,Total: 10, Active: 8, OutOfStock: 1, NewThisMonth: 2, PortfolioValue: 5000 },{IsTotal:0,SellerId:'s1',Total:10}] },
     { match: /COUNT\(\*\) as Total/, rows: [{ Total: 3, Active: 2 }] },
     { match: /TOP 5/, rows: [] },
     { match: /FROM Actions/, rows: [{ Status: 'Pending', Count: 2 }] },
@@ -81,7 +81,6 @@ const dashboardPool = () => makeDashboardPool([
             Clicks:40,FactRows:1,AdSalesCount:1,AdSpendCount:1,TotalSalesCount:1,OrganicSalesCount:1,OrdersCount:1,ImpressionsCount:1,ClicksCount:1,acosPairCount:1,tacosPairCount:1,adSharePairCount:1,roasPairCount:1,ctrPairCount:1,cpcPairCount:1,TotalSales:500,
         }],
     },
-    { match: /SELECT SellerId, COUNT\(\*\) as Count/, rows: [{ SellerId: 's1', Count: 4 }] },
     { match: /SELECT Id, Marketplace FROM Sellers/, rows: [{ Id: 's1', Marketplace: 'Amazon' }] },
     {
         // GMS-ranked top products: revenue/units come from GmsDailyPerformance.
