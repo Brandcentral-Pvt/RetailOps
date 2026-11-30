@@ -41,10 +41,10 @@ function parseFilters(query={}){
  const marketplace=str('marketplace',50);
  if(marketplace&&!Object.hasOwn(MARKETPLACES,market(marketplace)))throw invalid('Unsupported marketplace.');
  const manager=str('manager',50);if(manager&&/[,\s*]/.test(manager))throw invalid('Invalid manager.');
- // Existing consumers request 500/5000. Bound rather than silently returning
+ // Existing consumers request 500/1000/5000. Bound rather than silently returning
  // an unlabelled huge list: page metadata always reports the effective limit.
  const requestedLimit=int(query.limit,200,1,100000,'page size');
- const limit=Math.min(requestedLimit,500),page=int(query.page,1,1,1000000,'page');
+ const limit=Math.min(requestedLimit,1000),page=int(query.page,1,1,1000000,'page');
  return {page,limit,status,marketplace:marketplace?market(marketplace):null,manager,search:str('search',200)};
 }
 function bindScope(req,sql,user,filters={},alias='S'){
