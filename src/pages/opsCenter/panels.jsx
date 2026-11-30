@@ -636,25 +636,27 @@ export const AlertsPanel = ({ alerts = [], status, onRetry, canOpen=true }) => {
 export const PipelinePanel = ({ tasks = [], onRetry, status }) => {
     const [filter, setFilter] = useState(null);
     const statusOf = (t) => {
-        const s = String(t.status || 'IDLE').toUpperCase();
-        return ['RUNNING', 'COMPLETED', 'FAILED'].includes(s) ? s : 'IDLE';
+        const s = String(t.status || 'UNKNOWN').toUpperCase();
+        return ['RUNNING','COMPLETED','FAILED','STOPPED','PAUSED'].includes(s)?s:'UNKNOWN';
     };
     const count = (s) => tasks.filter((t) => statusOf(t) === s).length;
     const segments = [
         { key: 'RUNNING', label: 'Running', value: count('RUNNING'), color: PIPELINE_COLORS.running },
         { key: 'COMPLETED', label: 'Completed', value: count('COMPLETED'), color: PIPELINE_COLORS.completed },
         { key: 'FAILED', label: 'Failed', value: count('FAILED'), color: PIPELINE_COLORS.failed },
-        { key: 'IDLE', label: 'Idle', value: count('IDLE'), color: PIPELINE_COLORS.idle },
+        {key:'STOPPED',label:'Stopped',value:count('STOPPED'),color:PIPELINE_COLORS.idle},
+        {key:'PAUSED',label:'Paused',value:count('PAUSED'),color:OPS_COLOR.warn},
+        {key:'UNKNOWN',label:'Status unavailable',value:count('UNKNOWN'),color:OPS_COLOR.slate},
     ];
     const top = tasks.filter((t) => !filter || statusOf(t) === filter).slice(0, 4);
     const colorOf = (s) => (s === 'RUNNING' ? PIPELINE_COLORS.running : s === 'COMPLETED' ? PIPELINE_COLORS.completed : s === 'FAILED' ? PIPELINE_COLORS.failed : PIPELINE_COLORS.idle);
 
     return (
-        <Panel id="ops-pipeline" span={6} kicker="Sync pipeline" meta={`${tasks.length} tracked runs`}>
+        <Panel id="ops-pipeline" span={6} kicker="Octoparse status" meta={`${tasks.length} configured seller tasks · remote observation`}>
             {status==='loading'?<MiniState tone="loading" title="Loading pipeline" />:status === 'error' ? (
                 <MiniState tone="error" title="Pipeline unavailable" note="Sync status could not be loaded." onRetry={onRetry} />
             ) : tasks.length === 0 ? (
-                <MiniState tone="empty" title="No sync activity" note="No marketplace sync runs recorded yet." />
+                <MiniState tone="empty" title="No configured Octoparse tasks" note="Recorded live API and in-house scraper outcomes appear separately." />
             ) : (
                 <>
                     <SegmentedBar segments={segments} onSelect={setFilter} selected={filter} />
@@ -663,7 +665,7 @@ export const PipelinePanel = ({ tasks = [], onRetry, status }) => {
                         {top.map((t, i) => {
                             const s = statusOf(t);
                             return (
-                                <div className="ops-item" key={t.id || t.taskId || i}>
+                                <div className="ops-item" key={t.sellerId || t.id || t.taskId || i}>
                                     <span className="ops-item__dot" style={{ background: colorOf(s) }} />
                                     <div className="ops-item__body">
                                         <div className="ops-item__title">{t.sellerName || t.sellerId || 'Seller sync'}</div>
@@ -672,7 +674,7 @@ export const PipelinePanel = ({ tasks = [], onRetry, status }) => {
                                             {t.updatedAt || t.completedAt || t.startedAt ? ` · ${timeAgo(t.updatedAt || t.completedAt || t.startedAt)}` : ''}
                                         </div>
                                     </div>
-                                    <span className="ops-item__time" style={{ color: s === 'FAILED' ? OPS_COLOR.neg : undefined }}>{s}</span>
+                                    <span className="ops-item__time" style={{ color: s === 'FAILED' ? OPS_COLOR.neg : undefined }}>{s==='UNKNOWN'?'Unavailable':s}</span>
                                 </div>
                             );
                         })}
