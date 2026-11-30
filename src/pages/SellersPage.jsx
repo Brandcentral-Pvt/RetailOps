@@ -72,9 +72,15 @@ const SellersPage = () => {
   const { setPageMeta } = useHeader();
   const socket = useSocket();
 
+  const grants=currentUser?.permissions||[];
+  const permitted=p=>grants.includes('*')||grants.includes(p);
+  const canManage=permitted(PERMISSIONS.SELLER_MANAGE);
+  const canSync=permitted(PERMISSIONS.SCRAPING_MANAGE);
+  const hasMarketGrant=['marketplace_amazon','marketplace_ajio','marketplace_myntra'].some(p=>grants.includes(p));
+  const canGlobalSync=isGlobalUser&&canSync&&(!hasMarketGrant||grants.includes('*')||['marketplace_amazon','marketplace_ajio','marketplace_myntra'].every(p=>grants.includes(p)));
   const isBrandManager = useMemo(() => {
     const role = (currentUser?.role?.name || currentUser?.role?.displayName || '').toString().toLowerCase();
-    return role === 'brand manager';
+    return role.replace(/[\s-]+/g,'_') === 'brand_manager';
   }, [currentUser?.role]);
 
   const canViewEmail = useMemo(() => {
@@ -140,9 +146,9 @@ const SellersPage = () => {
   const filterStateRef = useRef({ page, limit, activeTab, marketplaceFilter, managerFilter, statusFilter, search: debouncedSearch });
   useEffect(() => { filterStateRef.current = { page, limit, activeTab, marketplaceFilter, managerFilter, statusFilter, search: debouncedSearch }; });
 
-  const canAccessAmazon = isAdmin || hasPermission(PERMISSIONS.MARKETPLACE_AMAZON);
-  const canAccessAjio = isAdmin || hasPermission(PERMISSIONS.MARKETPLACE_AJIO);
-  const canAccessMyntra = isAdmin || hasPermission(PERMISSIONS.MARKETPLACE_MYNTRA);
+  const canAccessAmazon = !hasMarketGrant||permitted(PERMISSIONS.MARKETPLACE_AMAZON);
+  const canAccessAjio = !hasMarketGrant||permitted(PERMISSIONS.MARKETPLACE_AJIO);
+  const canAccessMyntra = !hasMarketGrant||permitted(PERMISSIONS.MARKETPLACE_MYNTRA);
 
   // Init marketplace filter once
   const marketplaceInitRef = useRef(false);
@@ -164,6 +170,7 @@ const SellersPage = () => {
   }, []);
 
   // ── Core fetch (stable — never changes) ────────────────────────────────
+  const listRequest=useRef(null);
   const loadSellers = useCallback(async (params = {}) => {
     const {
       page: p = 1, limit: l = 50,
@@ -175,6 +182,8 @@ const SellersPage = () => {
       silent = false
     } = params;
 
+    listRequest.current?.abort();
+    const controller=new AbortController();listRequest.current=controller;
     if (!silent) setLoading(true);
     try {
       const response = await sellerApi.getAll({
@@ -183,7 +192,8 @@ const SellersPage = () => {
         marketplace: mf !== 'all' ? mf : undefined,
         manager: mgr !== 'all' ? mgr : undefined,
         search: q || undefined,
-      });
+      },{signal:controller.signal});
+      if(controller.signal.aborted||listRequest.current!==controller)return;
 
       let list = [];
       let total = 0;
@@ -206,14 +216,16 @@ const SellersPage = () => {
       setTotalItems(total);
       setError(null);
     } catch (error) {
+      if(controller.signal.aborted||listRequest.current!==controller)return;
       console.error('Failed to load sellers:', error);
       toastRef.current('Network error: Could not connect to data service', 'error');
       setError('Failed to load sellers');
       setSellers([]);
     } finally {
-      if (!silent) setLoading(false);
+      if(listRequest.current===controller&&!controller.signal.aborted)setLoading(false);
     }
   }, []); // stable forever
+  useEffect(()=>()=>listRequest.current?.abort(),[]);
 
   // Fetch aggregated stats from backend whenever filters change
   useEffect(() => {
@@ -303,111 +315,44 @@ const SellersPage = () => {
   }, []);
 
   useEffect(() => {
-    if (isGlobalUser) fetchPoolStats();
-  }, [isGlobalUser, fetchPoolStats]);
+    if (canGlobalSync) fetchPoolStats();
+  }, [canGlobalSync, fetchPoolStats]);
 
   useEffect(() => {
     setSelectedSellerIds([]);
   }, [page, activeTab, marketplaceFilter, managerFilter, debouncedSearch]);
 
-  // ── OPTIMISTIC: Toggle status (instant — no refetch) ──────────────────
-  const handleToggleStatus = useCallback(async (sellerId) => {
-    let previousStatus;
-    // ① Instant UI — read current state from prev
-    setSellers(prev => {
-      const seller = prev.find(s => s._id === sellerId);
-      if (!seller) return prev;
-      previousStatus = seller.status;
-      const newStatus = seller.status === 'Active' ? 'Paused' : 'Active';
-      // Fire API call outside setState (async)
-      sellerApi.update(sellerId, { status: newStatus })
-        .then(() => {
-          setSellers(p => p.map(s => s._id === sellerId ? { ...s, _saving: false } : s));
-        })
-        .catch((e) => {
-          console.error('Failed to update status:', e);
-          setSellers(p => p.map(s => s._id === sellerId ? { ...s, status: previousStatus, _saving: false } : s));
-          toastRef.current('Failed to update status', 'error');
-        });
-      return prev.map(s => s._id === sellerId ? { ...s, status: newStatus, _saving: true } : s);
-    });
-  }, []);
-
-  // ── OPTIMISTIC: Toggle Priority ─────────────────────────────────────────
-  const handleTogglePriority = useCallback(async (sellerId) => {
-    let previousPriority;
-    setSellers(prev => {
-      const seller = prev.find(s => s._id === sellerId);
-      if (!seller) return prev;
-      previousPriority = seller.isPriority;
-      const newPriority = !seller.isPriority;
-      sellerApi.update(sellerId, { isPriority: newPriority })
-        .then(() => {
-          setSellers(p => p.map(s => s._id === sellerId ? { ...s, _savingPriority: false } : s));
-          toastRef.current(newPriority ? 'Marked as High Priority' : 'Removed from High Priority', 'success');
-        })
-        .catch((e) => {
-          console.error('Failed to update priority:', e);
-          setSellers(p => p.map(s => s._id === sellerId ? { ...s, isPriority: previousPriority, _savingPriority: false } : s));
-          toastRef.current('Failed to update priority', 'error');
-        });
-      return prev.map(s => s._id === sellerId ? { ...s, isPriority: newPriority, _savingPriority: true } : s);
-    });
-  }, []);
-
-  // ── OPTIMISTIC: Delete seller (instant — no refetch) ──────────────────
-  const handleDeleteSeller = useCallback(async (sellerId) => {
-    let snapshot;
-    // ① Remove instantly
-    setSellers(prev => {
-      snapshot = prev.find(s => s._id === sellerId);
-      return prev.filter(s => s._id !== sellerId);
-    });
-    setTotalItems(prev => prev - 1);
-    try {
-      await sellerApi.delete(sellerId);
-      toastRef.current('Seller deleted.', 'success');
-    } catch (error) {
-      console.error('Failed to delete seller:', error);
-      // ② Rollback
-      if (snapshot) setSellers(prev => [snapshot, ...prev]);
-      setTotalItems(prev => prev + 1);
-      toastRef.current('Failed to delete: ' + error.message, 'error');
-    }
-  }, []);
+  // Mutation side effects must not execute inside React state updaters.
+  const pendingWrites=useRef(new Set());
+  const writeSeller=useCallback(async(sellerId,patch)=>{
+    if(pendingWrites.current.has(sellerId))return;
+    pendingWrites.current.add(sellerId);
+    setSellers(prev=>prev.map(s=>s._id===sellerId?{...s,_saving:true,_savingPriority:true}:s));
+    try{
+      await sellerApi.update(sellerId,patch);
+      toastRef.current('Seller updated.','success');
+      await loadSellersRef.current({...filterStateRef.current,silent:true});
+    }catch(e){toastRef.current(e.message||'Seller update failed','error');}
+    finally{pendingWrites.current.delete(sellerId);setSellers(prev=>prev.map(s=>s._id===sellerId?{...s,_saving:false,_savingPriority:false}:s));}
+  },[]);
+  const handleToggleStatus=useCallback(sellerId=>{
+    const seller=sellers.find(s=>s._id===sellerId);
+    if(seller&&canManage)return writeSeller(sellerId,{status:seller.status==='Active'?'Paused':'Active'});
+  },[sellers,canManage,writeSeller]);
+  const handleTogglePriority=useCallback(sellerId=>{
+    const seller=sellers.find(s=>s._id===sellerId);
+    if(seller&&canManage&&isGlobalUser)return writeSeller(sellerId,{isPriority:!seller.isPriority});
+  },[sellers,canManage,isGlobalUser,writeSeller]);
 
   // ── OPTIMISTIC: Add / Edit seller ─────────────────────────────────────
-  const handleAddSeller = useCallback(async (sellerData) => {
-    try {
-      if (editingSeller) {
-        // ① Patch locally right away
-        setSellers(prev => prev.map(s =>
-          s._id === editingSeller._id ? { ...s, ...sellerData, _saving: true } : s
-        ));
-        await sellerApi.update(editingSeller._id, sellerData);
-        // ② Confirm
-        setSellers(prev => prev.map(s =>
-          s._id === editingSeller._id ? { ...s, _saving: false } : s
-        ));
-        toastRef.current('Seller updated.', 'success');
-      } else {
-        // For creates: call API, then prepend returned record
-        const res = await sellerApi.create(sellerData);
-        const newSeller = res?.data || res?.seller || { ...sellerData, _id: `tmp_${Date.now()}` };
-        setSellers(prev => [newSeller, ...prev]);
-        setTotalItems(prev => prev + 1);
-        toastRef.current('Seller added.', 'success');
-      }
-      setShowAddModal(false);
-      setEditingSeller(null);
-    } catch (error) {
-      console.error('Failed to save seller:', error);
-      if (editingSeller) {
-        void loadSellers({ page, limit, activeTab, marketplaceFilter, managerFilter, statusFilter, search: debouncedSearch, silent: true });
-      }
-      toastRef.current('Failed to save: ' + error.message, 'error');
-    }
-  }, [editingSeller, page, limit, activeTab, marketplaceFilter, managerFilter, statusFilter, debouncedSearch, loadSellers]);
+  const handleAddSeller=useCallback(async sellerData=>{
+    if(!canManage||!isGlobalUser)throw Error('Seller management permission required.');
+    if(editingSeller)await sellerApi.update(editingSeller._id,sellerData);
+    else await sellerApi.create(sellerData);
+    toastRef.current(editingSeller?'Seller updated.':'Seller added.','success');
+    setShowAddModal(false);setEditingSeller(null);
+    await loadSellers({...filterStateRef.current,silent:true});
+  },[canManage,isGlobalUser,editingSeller,loadSellers]);
 
   const handleEditSeller = useCallback((seller) => {
     setEditingSeller(seller);
@@ -886,7 +831,7 @@ const SellersPage = () => {
 
     return (
       <Space size={4}>
-        {isGlobalUser && (
+        {isGlobalUser && canManage && (
           <Tooltip title="Edit Details">
             <Button type="text" size="small" icon={<Edit3 size={14} />}
               onClick={() => handleEditSeller(seller)} style={{ color: 'var(--text-muted, #94a3b8)' }} />
@@ -896,7 +841,7 @@ const SellersPage = () => {
           <Button type="text" size="small" icon={<Package size={14} />}
             onClick={() => handleViewAsins(seller)} style={{ color: 'var(--text-muted, #94a3b8)' }} />
         </Tooltip>
-        <Tooltip title="Catalog Sync">
+        {canSync&&isActive&&<><Tooltip title="Catalog Sync">
           <Button type="text" size="small" icon={<FileUp size={14} />}
             onClick={() => handleCatalogSync(seller)} style={{ color: 'var(--text-muted, #94a3b8)' }} />
         </Tooltip>
@@ -937,7 +882,8 @@ const SellersPage = () => {
             </Tooltip>
           );
         })()}
-        {isGlobalUser && (
+        </>}
+        {isGlobalUser && canManage && (
           <Tooltip title={seller.isPriority ? 'Remove High Priority' : 'Set as High Priority'}>
             <Button
               type="text" size="small"
@@ -947,7 +893,7 @@ const SellersPage = () => {
             />
           </Tooltip>
         )}
-        <Tooltip title={isActive ? 'Pause Store' : 'Resume Store'}>
+        {canManage&&<Tooltip title={isActive ? 'Pause Store' : 'Resume Store'}>
           <Button
             type={isActive ? 'text' : 'primary'} size="small"
             icon={isActive ? <Pause size={14} /> : <Play size={14} />}
@@ -960,27 +906,14 @@ const SellersPage = () => {
                 : { background: 'var(--text-success, #2E7D32)', borderColor: 'var(--text-success, #2E7D32)', color: '#fff' })
             }}
           />
-        </Tooltip>
-        {hasPermission(PERMISSIONS.SELLER_DELETE) && (
-          <Popconfirm
-            title="Delete this seller?"
-            description="All ASINs will also be permanently deleted."
-            onConfirm={() => handleDeleteSeller(seller._id)}
-            okText="Delete" cancelText="Cancel"
-            okButtonProps={{ danger: true }} placement="left"
-          >
-            <Tooltip title="Delete Store">
-              <Button type="text" size="small" danger
-                icon={<Trash2 size={14} />} style={{ color: 'var(--text-danger, #D32F2F)' }} />
-            </Tooltip>
-          </Popconfirm>
-        )}
+        </Tooltip>}
+
       </Space>
     );
   }, [
     isBrandManager, isGlobalUser, syncingIds, liveSyncingIds, liveSyncStatuses,
     handleEditSeller, handleViewAsins, handleCatalogSync,
-    handleSyncSeller, handleLiveSync, handleToggleStatus, handleTogglePriority, handleDeleteSeller, hasPermission
+    handleSyncSeller, handleLiveSync, handleToggleStatus, handleTogglePriority, canManage,canSync
   ]);
 
   // ── Table columns ──────────────────────────────────────────────────────
@@ -1118,6 +1051,7 @@ const SellersPage = () => {
         handleGlobalLiveSync={handleGlobalLiveSync}
         onRestartOctoparse={handleRestartOctoparse}
         isBrandManager={isBrandManager}
+        canManage={canManage&&isGlobalUser} canGlobalSync={canGlobalSync}
       />
 
       {/* ── Row 2: Stats Strip ────────────────────────────────────── */}
@@ -1151,7 +1085,7 @@ const SellersPage = () => {
         onRefresh={() => loadSellers({ page, limit, activeTab, marketplaceFilter, managerFilter, statusFilter, search: debouncedSearch })}
         loading={loading}
         isBrandManager={isBrandManager}
-        isGlobalUser={isGlobalUser}
+        isGlobalUser={canGlobalSync}
         poolStats={poolStats}
         onOpenPool={() => setShowPoolModal(true)}
         onOpenBulkImport={() => { setBulkImportConfig({ sellerId: '', tab: 'catalog' }); setShowBulkImportModal(true); }}
@@ -1173,7 +1107,7 @@ const SellersPage = () => {
       </div>
 
       {/* ── Global Live Sync Progress ──────────────────────────────── */}
-      {globalSyncing && globalSyncProgress && (
+      {canGlobalSync&&globalSyncing && globalSyncProgress && (
         <div style={{
           padding: '10px 24px',
           background: '#FFEBEE',
@@ -1211,7 +1145,7 @@ const SellersPage = () => {
       )}
 
       {/* ── Bulk action bar ───────────────────────────────────────── */}
-      {selectedSellerIds.length > 0 && (
+      {canSync&&selectedSellerIds.length > 0 && (
         <div className={styles.slideDown} style={{
           padding: '8px 24px', background: 'var(--text-primary, #0f172a)', color: '#fff',
           display: 'flex', justifyContent: 'space-between', alignItems: 'center',
@@ -1249,7 +1183,7 @@ const SellersPage = () => {
             dataSource={sellers}
             rowKey="_id"
             loading={loading}
-            rowSelection={rowSelection}
+            rowSelection={canSync?rowSelection:undefined}
             size="middle"
             className={styles.premiumSellerTable}
             pagination={{
