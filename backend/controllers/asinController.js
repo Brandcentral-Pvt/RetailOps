@@ -143,7 +143,7 @@ exports.getAsins = async (req, res) => {
     } = req.query;
 
     // Support fallback to params in case Express query object is immutable
-    const seller = req.query.seller || req.query.sellerId || req.params.sellerId;
+    const seller = req.params.sellerId || req.query.seller || req.query.sellerId;
 
     const pageNum = parseInt(page);
     const limitNum = parseInt(limit);
