@@ -640,6 +640,7 @@ export const roleApi = {
 
 // Seller API
 export const sellerApi = {
+  getOptions: async () => handleResponse(await fetch(`${API_BASE}/sellers/options`,{headers:getAuthHeader(),credentials:'include',cache:'no-store'}),'Failed to load seller options'),
   getAll: async (params = {}, options = {}) => {
     const {noCache,...rest}=params;
     const query=new URLSearchParams(Object.entries(rest).filter(([,v])=>v!==undefined&&v!==null&&v!=='')).toString();
