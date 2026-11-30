@@ -1156,22 +1156,15 @@ exports.getProductData = async (req, res) => {
     }
 };
 
-exports.getSellerData = async (req, res) => {
-    try {
-        const { sellerId } = req.params;
-        const pool = await getPool();
-        const result = await pool.request()
-            .input('sellerId', sql.VarChar, sellerId)
-            .query("SELECT * FROM Sellers WHERE Id = @sellerId");
-
-        if (result.recordset.length === 0) {
-            return res.status(404).json({ success: false, message: 'Seller not found' });
-        }
-
-        res.json({ success: true, data: result.recordset[0] });
-    } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
-    }
+exports.getSellerData=async(req,res)=>{
+ const security=require('../services/sellerSecurity');
+ res.set?.('Cache-Control','private, no-store');
+ try{
+  if(!security.has(req.user,'seller_view'))throw security.deny();
+  const pool=await getPool();
+  const row=await security.checkedSeller({pool,sql,user:req.user,id:req.params.sellerId});
+  return res.json({success:true,data:{Id:row.Id,Name:row.Name,Marketplace:row.Marketplace,SellerId:row.SellerId,IsActive:row.IsActive}});
+ }catch(e){return security.sendError(res,e);}
 };
 
 exports.getMonthlyPerformance = async (req, res) => {
