@@ -46,7 +46,7 @@
     "p-limit": "^7.3.3",
     "playwright": "^1.65.1",
     "pm2": "^7.1.0",
-    "puppeteer": "^25.18.1",
+    "puppeteer": "^25.19.0",
     "puppeteer-extra": "^3.3.6",
     "puppeteer-extra-plugin-stealth": "^2.7.0",
     "redis": "^6.4.0",
@@ -60,7 +60,7 @@
     "winston-daily-rotate-file": "^5.0.0",
     "xlsx": "^0.18.5",
     "xmldom": "^0.6.0",
-    "xpath": "^0.0.36",
+    "xpath": "^0.1.0",
     "zxcvbn": "^4.4.2"
   },
   "keywords": [],
