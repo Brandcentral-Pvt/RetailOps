@@ -339,7 +339,7 @@ const BulkImportModal = ({ isOpen, onClose, onComplete, initialSellerId = '', in
                                     </button>
                                 </div>
                             ) : (
-                                <button type="button" disabled={controlsDisabled} className="w-100 cursor-pointer m-0 py-2 border-0 bg-transparent" onClick={() => fileInput.current?.click()}>
+                                <button type="button" disabled={controlsDisabled} className={`${styles.fileChooser} w-100 cursor-pointer m-0 py-2 border-0 bg-transparent`} onClick={() => fileInput.current?.click()}>
                                     <Upload size={28} className="text-zinc-400 mb-2" />
                                     <p className="text-zinc-600 mb-0 fw-semibold" style={{ fontSize: 'var(--font-size-sm)' }}>Choose {activeTab === 'octoparse' ? 'JSON' : 'Excel/CSV'} file</p>
                                     <p className="text-zinc-400 mb-0" style={{ fontSize: 'var(--font-size-xs)' }}>Click or drag file here</p>
@@ -411,10 +411,10 @@ const BulkImportModal = ({ isOpen, onClose, onComplete, initialSellerId = '', in
                         </button>
                         <button
                             type="button"
-                            className="btn btn-dark flex-grow-1 d-flex align-items-center justify-content-center gap-2"
+                            className={`${styles.importAction} btn btn-dark flex-grow-1 d-flex align-items-center justify-content-center gap-2`}
                             onClick={handleUpload}
                             disabled={!file || controlsDisabled}
-                            style={{ borderRadius: 'var(--radius-md)', fontSize: 'var(--font-size-sm)', fontWeight: 600, background: '#18181b' }}
+                            style={{ borderRadius: 'var(--radius-md)', fontSize: 'var(--font-size-sm)', fontWeight: 600 }}
                         >
                             {uploading ? (
                                 <><span className="icon-[svg-spinners--eclipse]" style={{ fontSize: 15 }} aria-hidden="true" /> Processing...</>
