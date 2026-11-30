@@ -108,6 +108,12 @@ These synthetic development measurements verify the reduced catalog read work of
 
 Production migration 110, cache purge and credential review from Phase 1 remain separate deployment checks. Production performance and deployed-browser verification remain release checks.
 
+### GitHub verification
+
+The dedicated [Sellers Phase 2 workflow](https://github.com/Brandcentral-Pvt/RetailOps/actions/runs/46367131279) passed contracts, SQL and frontend checks on implementation commit `c3a8bbf84a7e886bc9a089d71e43f65f7b97b210`. Its Chromium job executed all seven browser tests successfully, including delayed responses, failed reads and authorization revocation.
+
+The shared Ads/Dashboard workflow exposed a Dashboard test locator defect that also failed on [the Phase 1 commit](https://github.com/Brandcentral-Pvt/RetailOps/actions/runs/46364525545). The test tried to click the hidden accessibility option created by Ant Design's virtual select. The test-only repair clicks the rendered dropdown row and retains the selected seller request and reset assertions. Check the latest PR head's workflow results before merging.
+
 ## Rollout and rollback
 
 1. Complete Sellers contracts, disposable SQL tests and browser checks on the PR's actual head commit.
