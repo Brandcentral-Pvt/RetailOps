@@ -1,0 +1,25 @@
+# Sellers Phase 1: security and transactional integrity
+
+## Changes and compatibility
+
+- Seller list, detail, stats and manager options use fresh authenticated seller scope. Explicit marketplace grants narrow that scope; historical roles seeded without marketplace grants retain their existing assigned-seller entitlement (global roles retain their existing global scope). Wildcard permissions retain unrestricted marketplace access. This compatibility policy is not a blanket deny-by-default marketplace policy; audit existing grants before changing it.
+- All seller read DTOs are allowlisted. No raw live-sync client ID, client secret, partner tag, Credentials, Settings or future database columns are serialized. Seller/manager contact emails require global seller management access. Credential writes require global seller scope plus scraping_manage and are accepted verbatim (not passed through HTML sanitization). Shared Creators API credentials remain supported.
+- Remove the generic Redis seller:list route cache, process-local seller cache and browser seller list/detail cache. Responses use private, no-store. Existing old Redis entries must be purged separately during deployment; old credentials should be reviewed and rotated.
+- Create and update use SQL transactions; lock seller updates and validate active eligible manager accounts. Replace only manager mappings, preserving other direct user assignments. Notifications are post-commit best effort and never include credentials. Automatic remote Octoparse task provisioning on seller creation is deliberately removed; use the authorized sync setup operation explicitly.
+- Seller identity (marketplace and external seller ID) is immutable on update pending a controlled financial/catalog identity migration. New sellers require an external identifier because the schema defines SellerId as NOT NULL UNIQUE. Bulk seller CSV import remains unavailable pending Phase 4; its UI button is disabled.
+- Migration 110 records seller-pause provenance. Pausing archives only non-inactive, non-archived rows, preserving original statuses including null. Resume restores only rows owned by that pause and still archived; independent archived/inactive rows are not activated. Old archives have no reliable provenance and are left unchanged. Busy Scraping rows reject pause. The live and Octoparse sync paths preserve archived status on late writes.
+- Permanent seller deletion returns 409 and no deletion button is offered. Retention/deletion across Ads, GMS, PEMS and other dependencies needs an explicit approved policy. Pause is the reversible alternative.
+- Global sync/pool/restart/repair operations require global scope and no marketplace narrowing in addition to scraping_manage. Explicit seller/ASIN operations verify current scope and active seller. Seller catalog detail, matching, bulk create, selected updates/deletes and single-seller file import receive the same scope checks; a path seller ID cannot be overridden by query parameters. Broader catalog imports and scheduler/worker race certification remain later work.
+- Seller list page size is capped at 1,000, detail at 200, selected ASIN operations at 500. Legacy landscape is explicitly a sample if its 500-row fetch truncates the population. Full-population landscape replacement is Phase 2. Client-side table sorting is not changed in Phase 1.
+
+## Deployment gate
+
+1. Run all required GitHub checks, including the new sellersPhase1 contract and SQL Server tests. Apply migration 110 before backend deployment. No new environment variables.
+2. Deploy backend and frontend together. Verify old seller:list Redis cache entries have been deleted using the existing cache namespace invalidation function (do not flush unrelated namespaces). Restart backend workers to clear the old process-local cache and reload browsers.
+3. Review and rotate previously exposed seller-specific integration secrets with the relevant provider. Verify account and shared Creators configuration separately. Do not log or paste credentials. No production credential access or rotation was performed by this PR.
+4. Verify restricted seller_view, global seller_manage, scraping_manage, marketplace-restricted and wildcard roles; compare list/stats filters, manager assignment replacement and lifecycle provenance. Use a non-production seller for lifecycle tests. Review old paused seller records before resuming; original pre-110 archive states cannot be inferred.
+5. Check the production migration record, actual SQL behavior, browser action visibility, and sync jobs. The migration is additive; never drop provenance columns while paused records depend on them.
+
+## Remaining
+
+No claim of production credential compromise, full repository-wide authorization audit, worker-wide transactional coordination or production validation. Permanent deletion, bulk onboarding, comprehensive ASIN import security, seller analytics and performance improvements require their scheduled phases. The global compatibility policy for no marketplace grants is a deployment decision that must be reviewed with operations owners.
