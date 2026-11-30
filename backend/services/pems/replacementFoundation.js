@@ -136,11 +136,11 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
   }
   async function retireTemplate({templateId,actorId}) {
     return transaction(async tx=>{
-      const row=await lockTemplate(tx,templateId);
       const user=await administrator(tx,actorId);
+      const row=await lockTemplate(tx,templateId);
       if (row.RetiredAt) return {id:row.Id,retired:true,alreadyRetired:true,retiredAt:row.RetiredAt};
       const result=await tx.request().input('id',sql.VarChar(50),row.Id).input('actor',sql.VarChar(50),user.Id).query(
-        'UPDATE dbo.PemsTaskTemplates SET IsActive=0,AutoAssign=0,NextScheduledDate=NULL,RetiredAt=SYSUTCDATETIME(),RetiredBy=@actor,UpdatedAt=dbo.GetEnvDate() OUTPUT inserted.RetiredAt WHERE Id=@id AND RetiredAt IS NULL;');
+        'DECLARE @changed TABLE(RetiredAt datetime2(3)); UPDATE dbo.PemsTaskTemplates SET IsActive=0,AutoAssign=0,NextScheduledDate=NULL,RetiredAt=SYSUTCDATETIME(),RetiredBy=@actor,UpdatedAt=dbo.GetEnvDate() OUTPUT inserted.RetiredAt INTO @changed WHERE Id=@id AND RetiredAt IS NULL; SELECT RetiredAt FROM @changed;');
       if (result.recordset.length!==1) throw error('TASK_TEMPLATE_CONFLICT','Template retirement was not committed.');
       return {id:row.Id,retired:true,alreadyRetired:false,retiredAt:result.recordset[0].RetiredAt};
     });
@@ -181,7 +181,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
       if(v.Status!=='DRAFT' || v.Revision!==expectedRevision) throw error('TASK_VERSION_CONFLICT','The draft changed or was published.');
       const res=await tx.request().input('vid',sql.VarChar(50),v.Id).input('rev',sql.Int,expectedRevision)
         .input('json',sql.NVarChar(sql.MAX),d.json).input('hash',sql.Char(64),d.hash)
-        .query("UPDATE dbo.PemsTaskTemplateVersions SET DefinitionJson=@json,DefinitionHash=@hash,Revision=Revision+1 OUTPUT inserted.Revision WHERE Id=@vid AND Status='DRAFT' AND Revision=@rev;");
+        .query("DECLARE @changed TABLE(Revision int); UPDATE dbo.PemsTaskTemplateVersions SET DefinitionJson=@json,DefinitionHash=@hash,Revision=Revision+1 OUTPUT inserted.Revision INTO @changed WHERE Id=@vid AND Status='DRAFT' AND Revision=@rev; SELECT Revision FROM @changed;");
       if(res.recordset.length!==1)throw error('TASK_VERSION_CONFLICT','The draft changed.');
       return {id:v.Id,revision:res.recordset[0].Revision,hash:d.hash,status:'DRAFT'};
     });
@@ -198,7 +198,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
       for (const a of d.assigneeIds) {const executor=await actor(tx,a);assertCapability(executor,'tasks_view');assertCapability(executor,'tasks_execute');}
       const reviewer=await actor(tx,d.reviewerId);assertCapability(reviewer,'tasks_view');assertCapability(reviewer,'tasks_approve');
       const res=await tx.request().input('vid',sql.VarChar(50),v.Id).input('rev',sql.Int,expectedRevision).input('actor',sql.VarChar(50),user.Id)
-        .query("UPDATE dbo.PemsTaskTemplateVersions SET Status='PUBLISHED',PublishedBy=@actor,PublishedAtUtc=SYSUTCDATETIME() OUTPUT inserted.Id WHERE Id=@vid AND Status='DRAFT' AND Revision=@rev;");
+        .query("DECLARE @changed TABLE(Id varchar(50)); UPDATE dbo.PemsTaskTemplateVersions SET Status='PUBLISHED',PublishedBy=@actor,PublishedAtUtc=SYSUTCDATETIME() OUTPUT inserted.Id INTO @changed WHERE Id=@vid AND Status='DRAFT' AND Revision=@rev; SELECT Id FROM @changed;");
       if(res.recordset.length!==1)throw error('TASK_VERSION_CONFLICT','Publication was not committed.');
       return {id:v.Id,version:v.VersionNumber,status:'PUBLISHED',alreadyPublished:false};
     });
@@ -214,8 +214,10 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
     assertPortfolio(user,eligible,{...deps,active:true});return eligible;
   }
   async function taskPortfolio(tx,taskId) {
-    return (await tx.request().input('tid',sql.VarChar(50),taskId)
-      .query('SELECT b.SellerId AS Id,s.Marketplace,s.IsActive FROM dbo.PemsTaskBrands b LEFT JOIN dbo.Sellers s ON s.Id=b.SellerId WHERE b.TaskInstanceId=@tid ORDER BY b.SellerId;')).recordset;
+    const rows=(await tx.request().input('tid',sql.VarChar(50),taskId)
+      .query('SELECT b.SellerId AS Id,b.MarketplaceSnapshot,s.Marketplace,s.IsActive FROM dbo.PemsTaskBrands b LEFT JOIN dbo.Sellers s ON s.Id=b.SellerId WHERE b.TaskInstanceId=@tid ORDER BY b.SellerId;')).recordset;
+    if(rows.some(s=>!s.MarketplaceSnapshot || security.market(s.Marketplace)!==s.MarketplaceSnapshot))throw deny();
+    return rows;
   }
   async function admitOccurrence({templateId,versionId,actorId,assigneeId,occurrenceAtUtc}) {
     requireEnabled();id(assigneeId);const when=utc(occurrenceAtUtc);
@@ -229,10 +231,12 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
       const executor=await actor(tx,assigneeId);assertCapability(executor,'tasks_view');assertCapability(executor,'tasks_execute');
       const reviewer=await actor(tx,d.reviewerId);assertCapability(reviewer,'tasks_view');assertCapability(reviewer,'tasks_approve');
       const existing=(await tx.request().input('tid',sql.VarChar(50),t.Id).input('when',sql.DateTime2(3),when).input('who',sql.VarChar(50),assigneeId)
-        .query('SELECT Id,ReplacementVersionId FROM dbo.PemsTaskInstances WITH(UPDLOCK,HOLDLOCK) WHERE TemplateId=@tid AND ReplacementOccurrenceUtc=@when AND ReplacementOriginalAssigneeId=@who AND ReplacementVersionId IS NOT NULL;')).recordset[0];
+        .query('SELECT Id,ReplacementVersionId,ReviewerId,AssignedTo FROM dbo.PemsTaskInstances WITH(UPDLOCK,HOLDLOCK) WHERE TemplateId=@tid AND ReplacementOccurrenceUtc=@when AND ReplacementOriginalAssigneeId=@who AND ReplacementVersionId IS NOT NULL;')).recordset[0];
       if(existing){
         const pinned=await taskPortfolio(tx,existing.Id);
-        for(const u of [manager,executor,reviewer])assertPortfolio(u,pinned,deps);
+        if(existing.AssignedTo!==executor.Id)throw deny();
+        const pinnedReviewer=await actor(tx,existing.ReviewerId);assertCapability(pinnedReviewer,'tasks_view');assertCapability(pinnedReviewer,'tasks_approve');
+        for(const u of [manager,executor,pinnedReviewer])assertPortfolio(u,pinned,deps);
         return {id:existing.Id,versionId:existing.ReplacementVersionId,reused:true};
       }
       const sellers=await portfolio(tx,executor,d.marketplace);
@@ -244,7 +248,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
         templateId:t.Id,title:d.name,description:d.description,status:'DRAFT',
         assignedTo:assigneeId,reviewerId:d.reviewerId,createdBy:manager.Id,
         frequency:'ONE_TIME',slaHours:d.slaHours,dueDate:new Date(when.valueOf()+d.slaHours*3600000),
-        source:'REPLACEMENT',sourceId:v.Id,brands:sellers.map(s=>({id:s.Id,name:s.Name})),
+        source:'REPLACEMENT',sourceId:v.Id,brands:sellers.map(s=>({id:s.Id,name:s.Name,marketplace:d.marketplace})),
         sellerName:sellers.length===1?sellers[0].Name:sellers.length+' sellers'
       },{transaction:tx,replacement:{versionId:v.Id,occurrence:when,originalAssigneeId:assigneeId,view}});
       // Snapshot eligible internal catalog rows in one set-based statement.

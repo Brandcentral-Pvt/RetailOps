@@ -49,7 +49,7 @@ const sopStats = (tpl) => {
 /* ──────────────────────────────────────────────────
    Template Card (grid view)
    ────────────────────────────────────────────────── */
-function TemplateCard({ tpl, canManage, onView, onEdit, onClone, onDelete, onCreate }) {
+function TemplateCard({ tpl, canManage, canRetire, onView, onEdit, onClone, onDelete, onCreate }) {
   const meta = CATEGORY_META[tpl.Category] || CATEGORY_META.GENERAL;
   const { phases, steps, mins } = sopStats(tpl);
   const pri = PRIORITIES[tpl.Priority] || PRIORITIES.MEDIUM;
@@ -92,7 +92,7 @@ function TemplateCard({ tpl, canManage, onView, onEdit, onClone, onDelete, onCre
           <Tooltip title="View"><Button size="small" type="text" icon={<EyeOutlined />} onClick={() => onView(tpl)} aria-label="View" /></Tooltip>
           {canManage && !tpl.RetiredAt && <Tooltip title="Edit"><Button size="small" type="text" icon={<EditOutlined />} onClick={() => onEdit(tpl)} aria-label="Edit" /></Tooltip>}
           {canManage && <Tooltip title="Clone"><Button size="small" type="text" icon={<CopyOutlined />} onClick={() => onClone(tpl)} aria-label="Clone" /></Tooltip>}
-          {canManage && !tpl.RetiredAt && (
+          {canRetire && !tpl.RetiredAt && (
             <Popconfirm title="Retire this template?" description="Stops new tasks and schedules. Existing task history is preserved." onConfirm={() => onDelete(tpl.Id)} okText="Retire" okButtonProps={{ danger: true }}>
               <Button size="small" type="text" danger icon={<DeleteOutlined />} aria-label="Retire" />
             </Popconfirm>
@@ -115,6 +115,7 @@ export default function TaskTemplatesPage() {
   // Permission-aware: the route already requires tasks_manage, but actions are
   // gated individually so the UI never offers an operation the user cannot do.
   const canManage = isAdmin || isGlobalUser || hasPermission('tasks_manage');
+  const canRetire = Boolean(isGlobalUser || isAdmin) && hasPermission('tasks_manage');
 
   const [templates, setTemplates] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -244,7 +245,7 @@ export default function TaskTemplatesPage() {
           <Tooltip title="View"><Button type="text" size="small" icon={<EyeOutlined />} onClick={() => navigate(`/tasks/templates/${r.Id}`)} aria-label="View" /></Tooltip>
           {canManage && !r.RetiredAt && <Tooltip title="Edit"><Button type="text" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)} aria-label="Edit" /></Tooltip>}
           {canManage && <Tooltip title="Clone"><Button type="text" size="small" icon={<CopyOutlined />} onClick={() => openClone(r)} aria-label="Clone" /></Tooltip>}
-          {canManage && !r.RetiredAt && (
+          {canRetire && !r.RetiredAt && (
             <Popconfirm title="Retire template?" description="Existing task history is preserved." okText="Retire" onConfirm={() => handleDelete(r.Id)}><Button type="text" size="small" danger icon={<DeleteOutlined />} aria-label="Retire" /></Popconfirm>
           )}
         </Space>
@@ -323,7 +324,7 @@ export default function TaskTemplatesPage() {
         ) : viewMode === 'grid' ? (
           <div className="tpl-grid">
             {templates.map(tpl => (
-              <TemplateCard key={tpl.Id} tpl={tpl} canManage={canManage} onView={(t) => navigate(`/tasks/templates/${t.Id}`)} onEdit={openEdit} onClone={openClone} onDelete={handleDelete} onCreate={handleRunTemplate} />
+              <TemplateCard key={tpl.Id} tpl={tpl} canManage={canManage} canRetire={canRetire} onView={(t) => navigate(`/tasks/templates/${t.Id}`)} onEdit={openEdit} onClone={openClone} onDelete={handleDelete} onCreate={handleRunTemplate} />
             ))}
           </div>
         ) : (

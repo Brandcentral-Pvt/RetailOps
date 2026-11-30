@@ -22,6 +22,8 @@ async function up(pool, sql) {
         ALTER TABLE dbo.PemsTaskTemplates ADD RetiredAt datetime2(3) NULL;
       IF COL_LENGTH('dbo.PemsTaskTemplates','RetiredBy') IS NULL
         ALTER TABLE dbo.PemsTaskTemplates ADD RetiredBy varchar(50) NULL;
+      IF COL_LENGTH('dbo.PemsTaskBrands','MarketplaceSnapshot') IS NULL
+        ALTER TABLE dbo.PemsTaskBrands ADD MarketplaceSnapshot varchar(50) NULL;
       IF COL_LENGTH('dbo.PemsTaskInstances','ReplacementVersionId') IS NULL
         ALTER TABLE dbo.PemsTaskInstances ADD ReplacementVersionId varchar(50) NULL;
       IF COL_LENGTH('dbo.PemsTaskInstances','ReplacementOccurrenceUtc') IS NULL
@@ -64,6 +66,8 @@ async function up(pool, sql) {
         CREATE UNIQUE INDEX UX_PemsInstance_ReplacementOccurrence
           ON dbo.PemsTaskInstances(TemplateId,ReplacementOccurrenceUtc,ReplacementOriginalAssigneeId)
           WHERE ReplacementVersionId IS NOT NULL;
+      IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.PemsTaskBrands') AND name='UX_PemsTaskBrands_OwnerMarket')
+        CREATE UNIQUE INDEX UX_PemsTaskBrands_OwnerMarket ON dbo.PemsTaskBrands(TaskInstanceId,SellerId,MarketplaceSnapshot);
       IF OBJECT_ID('dbo.PemsTaskCatalogItems','U') IS NULL
       BEGIN
         CREATE TABLE dbo.PemsTaskCatalogItems(
@@ -76,8 +80,8 @@ async function up(pool, sql) {
           Brand nvarchar(255) NULL,
           SignalCode varchar(40) NOT NULL,
           CreatedAtUtc datetime2(3) NOT NULL DEFAULT SYSUTCDATETIME(),
-          CONSTRAINT FK_PemsCatalogItem_Portfolio FOREIGN KEY(TaskInstanceId,SellerId)
-            REFERENCES dbo.PemsTaskBrands(TaskInstanceId,SellerId),
+          CONSTRAINT FK_PemsCatalogItem_Portfolio FOREIGN KEY(TaskInstanceId,SellerId,Marketplace)
+            REFERENCES dbo.PemsTaskBrands(TaskInstanceId,SellerId,MarketplaceSnapshot),
           CONSTRAINT UQ_PemsCatalogItem_Identity UNIQUE(TaskInstanceId,SellerId,Marketplace,CatalogId,SignalCode),
           CONSTRAINT UQ_PemsCatalogItem_IncidentOwner UNIQUE(Id,SellerId,Marketplace,CatalogId,SignalCode)
         );

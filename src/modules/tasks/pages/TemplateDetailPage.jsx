@@ -13,6 +13,7 @@ import {
 } from '@ant-design/icons';
 import { useNavigate, useParams } from 'react-router-dom';
 import tasksApi from '../services/tasksApi';
+import { useAuth } from '../../../contexts/AuthContext';
 import { FREQUENCIES, CATEGORIES, PRIORITIES, DEPARTMENTS } from '../constants';
 // See the note in TaskTemplatesPage.jsx: this page renders .tpl-detail-* and
 // .sop-* classes from tasks.css and is code-split, so it needs its own import.
@@ -34,6 +35,8 @@ export default function TemplateDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { message } = App.useApp();
+  const { hasPermission, isAdmin, isGlobalUser } = useAuth();
+  const canRetire = Boolean(isGlobalUser || isAdmin) && hasPermission('tasks_manage');
   const [template, setTemplate] = useState(null);
   const [analytics, setAnalytics] = useState({});
   const [assignmentRules, setAssignmentRules] = useState(null);
@@ -268,9 +271,9 @@ export default function TemplateDetailPage() {
               <Button disabled={Boolean(template.RetiredAt)} type="primary" icon={<PlayCircleOutlined />} size="large" onClick={() => navigate(`/tasks/operations?template=${id}&new=1`)} style={{ borderRadius: 12, fontWeight: 700, background: 'linear-gradient(135deg,#10b981,#059669)', border: 'none', boxShadow: '0 8px 20px -8px rgba(16,185,129,0.5)' }}>Run task from template</Button>
               <Button disabled={Boolean(template.RetiredAt)} icon={<EditOutlined />} size="large" onClick={() => navigate(`/tasks/templates?edit=${id}`)} style={{ borderRadius: 12, fontWeight: 600 }}>Edit</Button>
               <Button icon={<CopyOutlined />} size="large" onClick={() => navigate(`/tasks/templates?clone=${id}`)} style={{ borderRadius: 12, fontWeight: 600 }}>Clone</Button>
-              <Popconfirm disabled={Boolean(template.RetiredAt)} title="Retire this template?" description="Stops new tasks and schedules. Existing task history is preserved." onConfirm={handleDelete} okText="Retire" okButtonProps={{ danger: true }}>
+              {canRetire && !template.RetiredAt && <Popconfirm title="Retire this template?" description="Stops new tasks and schedules. Existing task history is preserved." onConfirm={handleDelete} okText="Retire" okButtonProps={{ danger: true }}>
                 <Button danger icon={<DeleteOutlined />} size="large" style={{ borderRadius: 12 }} disabled={Boolean(template.RetiredAt)} loading={deleting}>Retire</Button>
-              </Popconfirm>
+              </Popconfirm>}
             </Space>
           </div>
 

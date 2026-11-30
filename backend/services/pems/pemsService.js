@@ -411,8 +411,9 @@ async function createInstance(data, context = {}) {
         .input('sellerId', sql.VarChar, String(b.id))
         .input('sellerName', sql.NVarChar, b.name || '')
         .input('sortOrder', sql.Int, i)
-        .query(`INSERT INTO PemsTaskBrands (Id, TaskInstanceId, SellerId, SellerName, SortOrder)
-                VALUES (@id, @taskInstanceId, @sellerId, @sellerName, @sortOrder)`);
+        .input('marketSnapshot', sql.VarChar, replacement ? b.marketplace : null)
+        .query(`INSERT INTO PemsTaskBrands (Id, TaskInstanceId, SellerId, SellerName, SortOrder${replacement ? ', MarketplaceSnapshot' : ''})
+                VALUES (@id, @taskInstanceId, @sellerId, @sellerName, @sortOrder${replacement ? ', @marketSnapshot' : ''})`);
     }
   }
 
