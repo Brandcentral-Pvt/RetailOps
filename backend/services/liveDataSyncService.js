@@ -229,6 +229,7 @@ class LiveDataSyncService extends EventEmitter {
                     SELECT a.Id, a.AsinCode, a.UploadedPrice
                     FROM Asins a
                     WHERE a.SellerId = @sellerId
+                    AND EXISTS(SELECT 1 FROM dbo.Sellers s WHERE s.Id=a.SellerId AND s.IsActive=1)
                     AND a.Status IN ('Active', 'Error', 'Scraping')
                     AND a.AsinCode IS NOT NULL
                     AND (a.Marketplace IS NULL OR LOWER(a.Marketplace) LIKE 'amazon%')
