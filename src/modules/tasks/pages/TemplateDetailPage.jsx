@@ -89,8 +89,8 @@ export default function TemplateDetailPage() {
 
   const handleDelete = async () => {
     setDeleting(true);
-    try { await tasksApi.deleteTemplate(id); message.success('Template deleted'); navigate('/tasks/templates'); }
-    catch { message.error('Delete failed'); }
+    try { await tasksApi.deleteTemplate(id); message.success('Template retired'); navigate('/tasks/templates'); }
+    catch (err) { message.error(err.message || 'Retirement failed'); }
     finally { setDeleting(false); }
   };
 
@@ -146,7 +146,7 @@ export default function TemplateDetailPage() {
       children: (
         <Descriptions bordered size="middle" column={2} contentStyle={{ fontSize: 13 }} labelStyle={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: '#64748b', width: 160 }}>
           <Descriptions.Item label="Template Code" span={1}><Text code style={{ fontSize: 12 }}>{template.TaskCode}</Text></Descriptions.Item>
-          <Descriptions.Item label="Status" span={1}><Tag color={template.IsActive ? 'success' : 'default'} style={{ borderRadius: 10 }}>{template.IsActive ? 'Active' : 'Draft'}</Tag></Descriptions.Item>
+          <Descriptions.Item label="Status" span={1}><Tag color={template.IsActive ? 'success' : 'default'} style={{ borderRadius: 10 }}>{template.RetiredAt ? 'Retired' : template.IsActive ? 'Active' : 'Draft'}</Tag></Descriptions.Item>
           <Descriptions.Item label="Name" span={2}><Text strong style={{ fontSize: 14 }}>{template.Name}</Text></Descriptions.Item>
           <Descriptions.Item label="Description" span={2}>{template.Description || <Text type="secondary">—</Text>}</Descriptions.Item>
           <Descriptions.Item label="Department"><Tag color="blue" style={{ borderRadius: 10 }}>{template.Department || 'Operations'}</Tag></Descriptions.Item>
@@ -255,7 +255,7 @@ export default function TemplateDetailPage() {
               <div style={{ minWidth: 0 }}>
                 <Space size={8} style={{ marginBottom: 6 }}>
                   <Text code style={{ fontSize: 11 }}>{template.TaskCode}</Text>
-                  <Tag color={template.IsActive ? 'success' : 'default'} style={{ borderRadius: 10, margin: 0 }}>{template.IsActive ? 'Active' : 'Draft'}</Tag>
+                  <Tag color={template.IsActive ? 'success' : 'default'} style={{ borderRadius: 10, margin: 0 }}>{template.RetiredAt ? 'Retired' : template.IsActive ? 'Active' : 'Draft'}</Tag>
                   <Tag style={{ borderRadius: 10, background: pri.bg, color: pri.color, border: 'none', fontWeight: 700 }}>{pri.label} priority</Tag>
                   <Tag style={{ borderRadius: 10, background: meta.bg, color: meta.color, border: 'none', fontWeight: 700 }}>{meta.label}</Tag>
                   <Tag style={{ borderRadius: 10 }}>v{template.TemplateVersion || 1}</Tag>
@@ -265,11 +265,11 @@ export default function TemplateDetailPage() {
               </div>
             </div>
             <Space wrap>
-              <Button type="primary" icon={<PlayCircleOutlined />} size="large" onClick={() => navigate(`/tasks/operations?template=${id}&new=1`)} style={{ borderRadius: 12, fontWeight: 700, background: 'linear-gradient(135deg,#10b981,#059669)', border: 'none', boxShadow: '0 8px 20px -8px rgba(16,185,129,0.5)' }}>Run task from template</Button>
-              <Button icon={<EditOutlined />} size="large" onClick={() => navigate(`/tasks/templates?edit=${id}`)} style={{ borderRadius: 12, fontWeight: 600 }}>Edit</Button>
+              <Button disabled={Boolean(template.RetiredAt)} type="primary" icon={<PlayCircleOutlined />} size="large" onClick={() => navigate(`/tasks/operations?template=${id}&new=1`)} style={{ borderRadius: 12, fontWeight: 700, background: 'linear-gradient(135deg,#10b981,#059669)', border: 'none', boxShadow: '0 8px 20px -8px rgba(16,185,129,0.5)' }}>Run task from template</Button>
+              <Button disabled={Boolean(template.RetiredAt)} icon={<EditOutlined />} size="large" onClick={() => navigate(`/tasks/templates?edit=${id}`)} style={{ borderRadius: 12, fontWeight: 600 }}>Edit</Button>
               <Button icon={<CopyOutlined />} size="large" onClick={() => navigate(`/tasks/templates?clone=${id}`)} style={{ borderRadius: 12, fontWeight: 600 }}>Clone</Button>
-              <Popconfirm title="Delete this template?" description="Existing tasks created from it are kept." onConfirm={handleDelete} okText="Delete" okButtonProps={{ danger: true }}>
-                <Button danger icon={<DeleteOutlined />} size="large" style={{ borderRadius: 12 }} loading={deleting}>Delete</Button>
+              <Popconfirm disabled={Boolean(template.RetiredAt)} title="Retire this template?" description="Stops new tasks and schedules. Existing task history is preserved." onConfirm={handleDelete} okText="Retire" okButtonProps={{ danger: true }}>
+                <Button danger icon={<DeleteOutlined />} size="large" style={{ borderRadius: 12 }} disabled={Boolean(template.RetiredAt)} loading={deleting}>Retire</Button>
               </Popconfirm>
             </Space>
           </div>

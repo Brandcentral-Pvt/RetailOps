@@ -67,7 +67,7 @@ function TemplateCard({ tpl, canManage, onView, onEdit, onClone, onDelete, onCre
         </div>
         <Space size={4}>
           <Tag style={{ margin: 0, borderRadius: 8, background: pri.bg, color: pri.color, border: 'none', fontSize: 9, fontWeight: 700 }}>{pri.label}</Tag>
-          {tpl.IsActive ? <Tag color="success" style={{ margin: 0, fontSize: 9, borderRadius: 8 }}>Active</Tag> : <Tag style={{ margin: 0, fontSize: 9, borderRadius: 8 }}>Draft</Tag>}
+          {tpl.RetiredAt ? <Tag style={{ margin: 0, fontSize: 9, borderRadius: 8 }}>Retired</Tag> : tpl.IsActive ? <Tag color="success" style={{ margin: 0, fontSize: 9, borderRadius: 8 }}>Active</Tag> : <Tag style={{ margin: 0, fontSize: 9, borderRadius: 8 }}>Draft</Tag>}
         </Space>
       </div>
       <div>
@@ -88,13 +88,13 @@ function TemplateCard({ tpl, canManage, onView, onEdit, onClone, onDelete, onCre
           {mins > 0 && <span className="tpl-card__stat"><b>{mins}m</b> est.</span>}
         </div>
         <Space size={4} onClick={e => e.stopPropagation()}>
-          {canManage && <Tooltip title="Create a task from this template"><Button size="small" type="text" icon={<PlayCircleOutlined />} onClick={() => onCreate(tpl)} aria-label="Run template" /></Tooltip>}
+          {canManage && !tpl.RetiredAt && <Tooltip title="Create a task from this template"><Button size="small" type="text" icon={<PlayCircleOutlined />} onClick={() => onCreate(tpl)} aria-label="Run template" /></Tooltip>}
           <Tooltip title="View"><Button size="small" type="text" icon={<EyeOutlined />} onClick={() => onView(tpl)} aria-label="View" /></Tooltip>
-          {canManage && <Tooltip title="Edit"><Button size="small" type="text" icon={<EditOutlined />} onClick={() => onEdit(tpl)} aria-label="Edit" /></Tooltip>}
+          {canManage && !tpl.RetiredAt && <Tooltip title="Edit"><Button size="small" type="text" icon={<EditOutlined />} onClick={() => onEdit(tpl)} aria-label="Edit" /></Tooltip>}
           {canManage && <Tooltip title="Clone"><Button size="small" type="text" icon={<CopyOutlined />} onClick={() => onClone(tpl)} aria-label="Clone" /></Tooltip>}
-          {canManage && (
-            <Popconfirm title="Delete this template?" description="Historical task instances are kept." onConfirm={() => onDelete(tpl.Id)} okText="Delete" okButtonProps={{ danger: true }}>
-              <Button size="small" type="text" danger icon={<DeleteOutlined />} aria-label="Delete" />
+          {canManage && !tpl.RetiredAt && (
+            <Popconfirm title="Retire this template?" description="Stops new tasks and schedules. Existing task history is preserved." onConfirm={() => onDelete(tpl.Id)} okText="Retire" okButtonProps={{ danger: true }}>
+              <Button size="small" type="text" danger icon={<DeleteOutlined />} aria-label="Retire" />
             </Popconfirm>
           )}
         </Space>
@@ -182,10 +182,10 @@ export default function TaskTemplatesPage() {
   useEffect(() => { loadSummary(); }, [loadSummary]);
 
   const openCreate = () => { setEditingTemplate(null); setBuilderOpen(true); };
-  const openEdit = (record) => { setEditingTemplate(record); setBuilderOpen(true); };
+  const openEdit = (record) => { if (record.RetiredAt) { message.warning('Retired templates cannot be edited. Clone to create a new draft.'); return; } setEditingTemplate(record); setBuilderOpen(true); };
   const openClone = (r) => {
     // Clone carries the full definition; the server assigns a fresh id/code.
-    setEditingTemplate({ ...r, Id: null, TaskCode: null, Name: `${r.Name} (Copy)`, IsActive: false });
+    setEditingTemplate({ ...r, Id: null, TaskCode: null, RetiredAt: null, RetiredBy: null, Name: `${r.Name} (Copy)`, IsActive: false });
     setBuilderOpen(true);
   };
 
@@ -208,8 +208,8 @@ export default function TaskTemplatesPage() {
   /* eslint-enable react-hooks/set-state-in-effect */
 
   const handleDelete = async (id) => {
-    try { await tasksApi.deleteTemplate(id); message.success('Template deleted'); loadTemplates(page); loadSummary(); }
-    catch { message.error('Delete failed'); }
+    try { await tasksApi.deleteTemplate(id); message.success('Template retired'); loadTemplates(page); loadSummary(); }
+    catch (err) { message.error(err.message || 'Retirement failed'); }
   };
 
   const handleRunTemplate = (tpl) => navigate(`/tasks/operations?template=${tpl.Id}&new=1`);
@@ -235,17 +235,17 @@ export default function TaskTemplatesPage() {
     { title: 'Frequency', dataIndex: 'Frequency', key: 'freq', width: 100, render: (v) => <Text style={{ fontSize: 11, color: '#64748b' }}>{FREQUENCIES.find(f => f.value === v)?.label || v}</Text> },
     { title: 'SOP', key: 'sop', width: 90, render: (_, r) => { const { phases } = sopStats(r); return phases > 0 ? <Tag color="blue" style={{ fontSize: 10, borderRadius: 8 }}>{phases} phases</Tag> : <Tag style={{ fontSize: 10, borderRadius: 8 }}>No SOP</Tag>; } },
     { title: 'Assignment', key: 'assign', width: 110, render: (_, r) => r.AutoAssign ? <Tag icon={<ThunderboltOutlined />} color="purple" style={{ fontSize: 10, borderRadius: 8 }}>Auto</Tag> : <Text style={{ fontSize: 11, color: '#64748b' }}>Manual</Text> },
-    { title: 'Status', dataIndex: 'IsActive', key: 'status', width: 90, filters: [{ text: 'Active', value: true }, { text: 'Draft', value: false }], onFilter: (val, r) => !!r.IsActive === val, render: (v) => v ? <Tag color="success" style={{ borderRadius: 8, fontSize: 10 }}>Active</Tag> : <Tag style={{ borderRadius: 8, fontSize: 10 }}>Draft</Tag> },
+    { title: 'Status', dataIndex: 'IsActive', key: 'status', width: 90, filters: [{ text: 'Active', value: true }, { text: 'Draft', value: false }], onFilter: (val, r) => !!r.IsActive === val, render: (v,r) => r.RetiredAt ? <Tag style={{ borderRadius: 8, fontSize: 10 }}>Retired</Tag> : v ? <Tag color="success" style={{ borderRadius: 8, fontSize: 10 }}>Active</Tag> : <Tag style={{ borderRadius: 8, fontSize: 10 }}>Draft</Tag> },
     {
       title: '', key: 'actions', width: 180, fixed: 'right', align: 'right',
       render: (_, r) => (
         <Space size={0}>
-          {canManage && <Tooltip title="Run"><Button type="text" size="small" icon={<PlayCircleOutlined />} onClick={() => handleRunTemplate(r)} aria-label="Run" /></Tooltip>}
+          {canManage && !r.RetiredAt && <Tooltip title="Run"><Button type="text" size="small" icon={<PlayCircleOutlined />} onClick={() => handleRunTemplate(r)} aria-label="Run" /></Tooltip>}
           <Tooltip title="View"><Button type="text" size="small" icon={<EyeOutlined />} onClick={() => navigate(`/tasks/templates/${r.Id}`)} aria-label="View" /></Tooltip>
-          {canManage && <Tooltip title="Edit"><Button type="text" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)} aria-label="Edit" /></Tooltip>}
+          {canManage && !r.RetiredAt && <Tooltip title="Edit"><Button type="text" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)} aria-label="Edit" /></Tooltip>}
           {canManage && <Tooltip title="Clone"><Button type="text" size="small" icon={<CopyOutlined />} onClick={() => openClone(r)} aria-label="Clone" /></Tooltip>}
-          {canManage && (
-            <Popconfirm title="Delete?" onConfirm={() => handleDelete(r.Id)}><Button type="text" size="small" danger icon={<DeleteOutlined />} aria-label="Delete" /></Popconfirm>
+          {canManage && !r.RetiredAt && (
+            <Popconfirm title="Retire template?" description="Existing task history is preserved." okText="Retire" onConfirm={() => handleDelete(r.Id)}><Button type="text" size="small" danger icon={<DeleteOutlined />} aria-label="Retire" /></Popconfirm>
           )}
         </Space>
       ),

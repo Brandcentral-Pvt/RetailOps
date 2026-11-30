@@ -223,66 +223,24 @@ async function updateTemplate(id, data) {
   return true;
 }
 
-async function deleteTemplate(id) {
-  const pool = await getPool();
-  
-  return withTransaction(async (tx) => {
-    // Delete assignment rules first (FK constraint)
-    await tx.request()
-      .input('id', sql.VarChar, id)
-      .query('DELETE FROM PemsAssignmentRules WHERE TemplateId = @id');
-    
-    // Check if template has instances
-    const instanceCheck = await tx.request()
-      .input('id', sql.VarChar, id)
-      .query('SELECT COUNT(*) as cnt FROM PemsTaskInstances WHERE TemplateId = @id');
-    
-    const instanceCount = instanceCheck.recordset[0]?.cnt || 0;
-    
-    if (instanceCount > 0) {
-      // Delete related sub-tasks, activities, evidence, reviews, audit logs, notifications first
-      // These are linked to instances, so we need to get instance IDs first
-      const instanceIdsResult = await tx.request()
-        .input('id', sql.VarChar, id)
-        .query('SELECT Id FROM PemsTaskInstances WHERE TemplateId = @id');
-      
-      const instanceIds = instanceIdsResult.recordset.map(r => r.Id);
-      
-      if (instanceIds.length > 0) {
-        const idList = instanceIds.map((_, i) => `@id${i}`).join(',');
-        const request = tx.request();
-        instanceIds.forEach((instId, i) => request.input(`id${i}`, sql.VarChar, instId));
-        
-        // Delete in correct order due to FK constraints (children first)
-        await request.query(`DELETE FROM PemsSubTasks WHERE TaskInstanceId IN (${idList})`);
-        await request.query(`DELETE FROM PemsActivities WHERE TaskInstanceId IN (${idList})`);
-        await request.query(`DELETE FROM PemsEvidence WHERE TaskInstanceId IN (${idList})`);
-        await request.query(`DELETE FROM PemsTaskReviews WHERE TaskInstanceId IN (${idList})`);
-        await request.query(`DELETE FROM PemsTaskAuditLogs WHERE TaskInstanceId IN (${idList})`);
-        await request.query(`DELETE FROM PemsNotifications WHERE TaskInstanceId IN (${idList})`);
-      }
-      
-      // Delete instances
-      await tx.request()
-        .input('id', sql.VarChar, id)
-        .query('DELETE FROM PemsTaskInstances WHERE TemplateId = @id');
-    }
-    
-    // Finally delete the template
-    await tx.request().input('id', sql.VarChar, id).query('DELETE FROM PemsTaskTemplates WHERE Id = @id');
-  });
+async function deleteTemplate(id, actorId) {
+  return require('./replacementFoundation').retireTemplate({templateId:id,actorId});
 }
 
 // ═══════════════════════════════════════════════════════
 // TASK INSTANCES
 // ═══════════════════════════════════════════════════════
 
-async function createInstance(data) {
-  return withTransaction(async (tx) => {
+async function createInstance(data, context = {}) {
+  const replacement = context.replacement;
+  if (replacement && (!context.transaction || !require('./replacementFoundation').enabled())) {
+    throw Object.assign(new Error('Replacement admission is disabled.'), {status:409,code:'TASK_FOUNDATION_DISABLED'});
+  }
+  const create = async (tx) => {
   const pool = tx;
   const id = genId();
-  const countResult = await pool.request().query('SELECT COUNT(*) as c FROM PemsTaskInstances');
-  const instanceCode = genCode('TASK', countResult.recordset[0].c + 1);
+  const countResult = replacement ? null : await pool.request().query('SELECT COUNT(*) as c FROM PemsTaskInstances');
+  const instanceCode = replacement ? `TASK-${id}` : genCode('TASK', countResult.recordset[0].c + 1);
   const now = new Date();
   const dueDate = data.dueDate || getNextDueDate(data.frequency || 'ONE_TIME');
 
@@ -313,7 +271,7 @@ async function createInstance(data) {
     tplRow = tplResult.recordset[0];
   }
   const department = data.department || tplRow?.Department || 'Operations';
-  const viewPin = await taskInstanceSnapshot.resolveViewPin(pool, data.templateId);
+  const viewPin = replacement ? {pinned:true,viewDefinitionId:null,snapshotJson:JSON.stringify(replacement.view)} : await taskInstanceSnapshot.resolveViewPin(pool, data.templateId);
   const pinnedWorkflow = viewPin.pinned && viewPin.snapshotJson ? JSON.parse(viewPin.snapshotJson).workflow : null;
   const isV2Workflow = Boolean(pinnedWorkflow);
   if (isV2Workflow) taskWorkflowV2Execution.assertExecutableWorkflow(pinnedWorkflow);
@@ -360,17 +318,20 @@ async function createInstance(data) {
     .input('category', sql.NVarChar, data.category || department)
     .input('viewDefinitionId', sql.VarChar, viewPin.viewDefinitionId)
     .input('viewDefinitionSnapshot', sql.NVarChar(sql.MAX), viewPin.snapshotJson)
+    .input('replacementVersionId', sql.VarChar, replacement?.versionId || null)
+    .input('replacementOccurrenceUtc', sql.DateTime2, replacement?.occurrence || null)
+    .input('replacementOriginalAssigneeId', sql.VarChar, replacement?.originalAssigneeId || null)
     .query(`
       INSERT INTO PemsTaskInstances
         (Id, InstanceCode, TemplateId, SellerId, SellerName, AssignedTo, AssigneeName,
          ReviewerId, ReviewerName, Department, Status, ReviewStatus, Frequency, Title, Description,
          Priority, Target, Achievement, SLAStatus, SLAHours, DueDate, AssignedAt,
-         Attachments, Tags, Source, SourceId, SourceRef, Asins, Category${viewPin.pinned ? ', ViewDefinitionId, ViewDefinitionSnapshot' : ''})
+         Attachments, Tags, Source, SourceId, SourceRef, Asins, Category${viewPin.pinned ? ', ViewDefinitionId, ViewDefinitionSnapshot' : ''}${replacement ? ', ReplacementVersionId, ReplacementOccurrenceUtc, ReplacementOriginalAssigneeId' : ''})
       VALUES
         (@id, @instanceCode, @templateId, @sellerId, @sellerName, @assignedTo, @assigneeName,
          @reviewerId, @reviewerName, @department, @status, @reviewStatus, @frequency, @title, @description,
          @priority, @target, @achievement, @slaStatus, @slaHours, @dueDate, @assignedAt,
-         @attachments, @tags, @source, @sourceId, @sourceRef, @asins, @category${viewPin.pinned ? ', @viewDefinitionId, @viewDefinitionSnapshot' : ''})
+         @attachments, @tags, @source, @sourceId, @sourceRef, @asins, @category${viewPin.pinned ? ', @viewDefinitionId, @viewDefinitionSnapshot' : ''}${replacement ? ', @replacementVersionId, @replacementOccurrenceUtc, @replacementOriginalAssigneeId' : ''})
     `);
 
   // Create subtasks from template definitions
@@ -472,7 +433,8 @@ async function createInstance(data) {
   await writeAuditLog(id, 'CREATED', null, requestedStatus, data.createdBy, data.assigneeName, 'Task instance created', tx);
 
   return { id, instanceCode };
-  });
+  };
+  return context.transaction ? create(context.transaction) : withTransaction(create);
 }
 
 // ── Pagination & server-side filter helpers ──
