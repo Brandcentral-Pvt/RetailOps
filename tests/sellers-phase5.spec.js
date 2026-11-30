@@ -119,9 +119,13 @@ async function openIntelligence(page){
 async function loaded(page){await expect(sectionOf(page,'health')).toBeVisible();}
 async function screenshot(page,testInfo,name){await page.screenshot({path:testInfo.outputPath(`${name}.png`),animations:'disabled'});}
 async function fit(page){
-  const bounds=await dialog(page).evaluate(node=>{const r=node.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:innerWidth,height:innerHeight};});
-  expect(bounds.left).toBeGreaterThanOrEqual(-1);expect(bounds.right).toBeLessThanOrEqual(bounds.width+1);
-  expect(bounds.top).toBeGreaterThanOrEqual(-1);expect(bounds.bottom).toBeLessThanOrEqual(bounds.height+1);
+  // The drawer is visible while its entrance transform is still moving.
+  // Wait for the same viewport constraints to hold after that transition.
+  await expect(async()=>{
+    const bounds=await dialog(page).evaluate(node=>{const r=node.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:innerWidth,height:innerHeight};});
+    expect(bounds.left).toBeGreaterThanOrEqual(-1);expect(bounds.right).toBeLessThanOrEqual(bounds.width+1);
+    expect(bounds.top).toBeGreaterThanOrEqual(-1);expect(bounds.bottom).toBeLessThanOrEqual(bounds.height+1);
+  }).toPass({timeout:5000});
   const workspace=await page.getByTestId('seller-intelligence').evaluate(node=>({width:node.clientWidth,scroll:node.scrollWidth}));
   expect(workspace.scroll).toBeLessThanOrEqual(workspace.width+1);
   await expect(dialog(page).getByRole('button',{name:'Close seller intelligence',exact:true})).toBeInViewport({ratio:1});
@@ -190,6 +194,27 @@ test('mobile reporting presets remain fully visible and apply their dates withou
   const state=await mockWorkspace(page);await openWorkspace(page);await openIntelligence(page);await loaded(page);
   await page.locator('#seller-intelligence-range').click();
   const popup=page.locator('.ant-picker-dropdown:visible');await expect(popup).toBeVisible();
+  for(const label of ['Today','Yesterday','Last 7 days','Last 30 days','This month','Previous month']){
+    const option=popup.getByText(label,{exact:true});
+    await expect(option).toBeVisible();await expect(option).toBeInViewport({ratio:1});
+    const text=await option.evaluate(node=>{
+      const range=document.createRange();range.selectNodeContents(node);
+      const rect=node.getBoundingClientRect();
+      return {clientWidth:node.clientWidth,scrollWidth:node.scrollWidth,clientHeight:node.clientHeight,scrollHeight:node.scrollHeight,
+        bounds:{left:rect.left,right:rect.right,top:rect.top,bottom:rect.bottom},
+        textRects:Array.from(range.getClientRects()).filter(value=>value.width>0&&value.height>0)
+          .map(value=>({left:value.left,right:value.right,top:value.top,bottom:value.bottom}))};
+    });
+    expect(text.scrollWidth,`${label} must fit horizontally`).toBeLessThanOrEqual(text.clientWidth+1);
+    expect(text.scrollHeight,`${label} must fit vertically`).toBeLessThanOrEqual(text.clientHeight+1);
+    expect(text.textRects.length,`${label} must render its text`).toBeGreaterThan(0);
+    for(const rect of text.textRects){
+      expect(rect.left,`${label} text left`).toBeGreaterThanOrEqual(text.bounds.left-1);
+      expect(rect.right,`${label} text right`).toBeLessThanOrEqual(text.bounds.right+1);
+      expect(rect.top,`${label} text top`).toBeGreaterThanOrEqual(text.bounds.top-1);
+      expect(rect.bottom,`${label} text bottom`).toBeLessThanOrEqual(text.bounds.bottom+1);
+    }
+  }
   const preset=popup.getByText('Last 7 days',{exact:true});
   await expect(preset).toBeVisible();await expect(preset).toBeInViewport({ratio:1});
   const bounds=await preset.boundingBox();expect(bounds.width).toBeGreaterThanOrEqual(48);expect(bounds.height).toBeGreaterThanOrEqual(20);
