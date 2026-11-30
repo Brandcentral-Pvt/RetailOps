@@ -40,6 +40,11 @@ on:
       - 'backend/controllers/dashboardController.js'
       - 'backend/services/dashboardFinancialMetrics.js'
       - 'backend/services/dashboardFinancialRead.js'
+      - 'backend/services/dashboardFinancialCache.js'
+      - 'backend/services/dashboardReadBudget.js'
+      - 'backend/testUtils/dashboardPhase5.*'
+      - 'src/utils/dashboardInvalidation.mjs'
+      - 'src/services/__tests__/dashboardPerformance.test.mjs'
       - 'backend/services/dashboardAdsMetrics.js'
       - 'backend/services/dashboardIntelligence.js'
       - 'backend/services/dashboardTargets.js'
@@ -143,6 +148,8 @@ jobs:
           node --check backend/controllers/dashboardController.js
           node --check backend/services/dashboardFinancialMetrics.js
           node --check backend/services/dashboardFinancialRead.js
+          node --check backend/services/dashboardFinancialCache.js
+          node --check backend/services/dashboardReadBudget.js
           node --check backend/services/dashboardAdsMetrics.js
           node --check backend/services/dashboardIntelligence.js
           node --check backend/services/dashboardTargets.js
@@ -151,7 +158,7 @@ jobs:
           node --check backend/controllers/alertsController.js
           node --check backend/controllers/marketDataSyncController.js
           node --check backend/services/SystemLogService.js
-          node --test backend/testUtils/dashboardPhase1.contract.node.cjs backend/testUtils/dashboardPhase2.scope.node.cjs backend/testUtils/dashboardPhase3.contract.node.cjs
+          node --test backend/testUtils/dashboardPhase1.contract.node.cjs backend/testUtils/dashboardPhase2.scope.node.cjs backend/testUtils/dashboardPhase3.contract.node.cjs backend/testUtils/dashboardPhase5.contract.node.cjs
           node --check backend/controllers/targetController.js
           node --check backend/controllers/adsCanonicalExportController.js
           node --check backend/services/adsExportSnapshot.js
@@ -228,7 +235,7 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
-      - run: node --test src/services/__tests__/sessionRestore.test.mjs src/services/__tests__/adsNumberFormat.test.mjs src/services/__tests__/adsOverviewModel.test.mjs src/services/__tests__/adsWorkspacePerformance.test.mjs src/services/__tests__/dashboardScope.test.mjs src/services/__tests__/dashboardRange.test.mjs
+      - run: node --test src/services/__tests__/sessionRestore.test.mjs src/services/__tests__/adsNumberFormat.test.mjs src/services/__tests__/adsOverviewModel.test.mjs src/services/__tests__/adsWorkspacePerformance.test.mjs src/services/__tests__/dashboardScope.test.mjs src/services/__tests__/dashboardRange.test.mjs src/services/__tests__/dashboardPerformance.test.mjs
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: npx playwright test tests/ads-layout.spec.js tests/dashboard-range.spec.js
