@@ -137,12 +137,12 @@ exports.createSeller=async(req,res)=>{
   const id=generateId();
   const created=await withTransaction(async tx=>{
    const values={isActive:true,isPriority:false,plan:'Starter',scrapeLimit:100,liveSyncEnabled:false,...v};
-   if(values.liveSyncEnabled&&(!values.liveSyncClientId||!values.liveSyncClientSecret))throw security.invalid('Both integration credentials are required to enable live sync.');
+   if(Boolean(values.liveSyncClientId)!==Boolean(values.liveSyncClientSecret))throw security.invalid('Supply both integration credentials or neither.');
    const request=tx.request().input('id',sql.VarChar,id),bound=bindWrite(request,values);
    await request.query('INSERT INTO dbo.Sellers(Id,'+bound.columns.join(',')+',CreatedAt,UpdatedAt) VALUES(@id,'+bound.params.join(',')+',dbo.GetEnvDate(),dbo.GetEnvDate())');
    const changes=await replaceManagers(tx,id,v.assignedUserIds||[]);
    const row=(await tx.request().input('id',sql.VarChar,id).query('SELECT '+SELECT_COLUMNS+' FROM dbo.Sellers S WHERE S.Id=@id')).recordset[0];
-   return {changes,data:security.publicSeller(row,req.user)};
+   return {changes,data:{...security.publicSeller(row,req.user),managers:changes.added.map(m=>({_id:m.Id,firstName:m.FirstName,lastName:m.LastName,...(security.contactAllowed(req.user)?{email:m.Email}:{})})),totalAsins:0,activeAsins:0}};
   });
   res.status(201).json({success:true,data:created.data});
   await postCommit(req.user,id,v.name,v.marketplace,'CREATE',created.changes);
@@ -173,7 +173,7 @@ exports.updateSeller=async(req,res)=>{
    delete v.marketplace;delete v.sellerId;
    if(v.liveSyncEnabled!==undefined||v.liveSyncClientId!==undefined||v.liveSyncClientSecret!==undefined){
     const existing=(await tx.request().input('id',sql.VarChar,id).query("SELECT LiveSyncEnabled,CASE WHEN NULLIF(LiveSyncClientId,'') IS NOT NULL THEN 1 ELSE 0 END AS HasId,CASE WHEN NULLIF(LiveSyncClientSecret,'') IS NOT NULL THEN 1 ELSE 0 END AS HasSecret FROM dbo.Sellers WHERE Id=@id")).recordset[0];
-    if((v.liveSyncEnabled??!!existing.LiveSyncEnabled)&&(!(v.liveSyncClientId===undefined?existing.HasId:v.liveSyncClientId)||!(v.liveSyncClientSecret===undefined?existing.HasSecret:v.liveSyncClientSecret)))throw security.invalid('Both integration credentials are required while live sync is enabled.');
+    if((v.liveSyncClientId!==undefined||v.liveSyncClientSecret!==undefined)&&Boolean(v.liveSyncClientId===undefined?existing.HasId:v.liveSyncClientId)!==Boolean(v.liveSyncClientSecret===undefined?existing.HasSecret:v.liveSyncClientSecret))throw security.invalid('Supply both integration credentials or neither.');
    }
    if(v.isActive!==undefined)await lifecycle(tx,id,current.IsActive,v.isActive);
    const request=tx.request().input('id',sql.VarChar,id),bound=bindWrite(request,v);
@@ -200,3 +200,18 @@ exports.importSellers=async(req,res)=>{
 };
 exports.lifecycle=lifecycle;
 exports.replaceManagers=replaceManagers;
+
+exports.getSellerOptions=async(req,res)=>{
+ noStore(res);
+ try{
+  const pool=await getPool(),user=req.user;
+  const canAssign=security.globalUser(user)&&security.has(user,'seller_manage');
+  let request=pool.request(),where='';
+  if(!canAssign){
+   where=security.bindScope(request,sql,user,{});
+   where=' AND EXISTS(SELECT 1 FROM dbo.UserSellers us JOIN dbo.Sellers S ON S.Id=us.SellerId'+where+' AND us.UserId=u.Id)';
+  }
+  const rows=(await request.query("SELECT DISTINCT u.Id,u.FirstName,u.LastName,u.Email,u.IsActive,r.Name AS RoleName FROM dbo.Users u JOIN dbo.Roles r ON r.Id=u.RoleId WHERE u.IsActive=1"+where+" ORDER BY u.FirstName,u.LastName,u.Id")).recordset;
+  return res.json({success:true,data:rows.filter(managerRole).map(u=>({_id:u.Id,firstName:u.FirstName,lastName:u.LastName,role:{name:normalizeRoleName(u.RoleName)},...(security.contactAllowed(user)?{email:u.Email}:{})}))});
+ }catch(e){return error(res,e);}
+};
