@@ -622,3 +622,7 @@ exports.getDashboardTasks=scopedSecondary(async args=>{
 exports.getDashboardTargets=scopedSecondary(async(args,req)=>({
  data:await require('../services/dashboardTargets').readDashboardTargets({...args,startDate:req.query.startDate,endDate:req.query.endDate})
 }));
+
+exports.getDashboardOperations=scopedSecondary(async(args,req)=>({
+ data:await require('../services/dashboardOperationalIntelligence').readOperationalIntelligence({...args,user:req.user})
+}));
