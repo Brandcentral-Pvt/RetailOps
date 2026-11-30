@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Alert, Button, Drawer, Empty, Skeleton, Space, Tag } from 'antd';
-import { ArrowUpRight, Building2, Package, RefreshCw, ShieldCheck, Users } from 'lucide-react';
+import { ArrowUpRight, Building2, ChartNoAxesCombined, Package, RefreshCw, ShieldCheck, Users } from 'lucide-react';
 import { sellerApi } from '../../services/api';
 import styles from './SellerWorkspaceModals.module.css';
 import { formatRecordedSellerTimestamp as recordedDate } from './sellerPresentation.mjs';
@@ -17,7 +17,7 @@ function Detail({ label, children }) {
 
 export default function SellerDetailsDrawer({
   seller, onClose, refreshKey = 0, canEdit = false, canViewCatalog = false,
-  canSync = false, onEdit, onOpenCatalog, onSync, syncing = false,
+  canSync = false, onEdit, onOpenCatalog, onOpenIntelligence, onSync, syncing = false,
 }) {
   const id = seller?._id || seller?.id;
   const [attempt, setAttempt] = useState(0);
@@ -54,6 +54,7 @@ export default function SellerDetailsDrawer({
             <Tag color={profile.status === 'Active' ? 'success' : 'default'}>{profile.status === 'Active' ? 'Active' : 'Paused'}</Tag>
           </div>
           <div className={styles.detailActions}>
+            {onOpenIntelligence && <Button aria-label="Seller intelligence" icon={<ChartNoAxesCombined size={15} aria-hidden="true" />} onClick={() => onOpenIntelligence(profile)}>Seller intelligence</Button>}
             {canViewCatalog && <Button type="primary" icon={<Package size={15} />} onClick={() => onOpenCatalog?.(profile)}>Open catalog</Button>}
             {canEdit && <Button onClick={() => onEdit?.(profile)}>Edit seller</Button>}
             {canSync && profile.status === 'Active' && <Button icon={<RefreshCw size={15} />} loading={syncing} onClick={() => onSync?.(profile._id || profile.id)}>Sync seller</Button>}

@@ -39,6 +39,7 @@ import {
 } from '@ant-design/icons';
 import tasksApi from '../services/tasksApi';
 import { useSearchParams } from 'react-router-dom';
+import SellerSourceRoute from '../../../components/common/SellerSourceRoute';
 import { WORKFLOW_STATUSES, FREQUENCIES, PRIORITIES, DEPARTMENTS, TASK_LIST_GRID, TASK_LIST_MIN_WIDTH } from '../constants';
 import { isOverdue } from '../utils/taskHealth';
 import '../tasks.css';
@@ -282,6 +283,10 @@ const ListSkeleton = () => (
 );
 
 export default function TaskInstancesPage() {
+  return <SellerSourceRoute>{scope => <SellerTaskInstances initialSellerId={scope.sellerId} />}</SellerSourceRoute>;
+}
+
+function SellerTaskInstances({ initialSellerId }) {
   const { message, modal } = App.useApp();
   const { user: currentUser } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -298,7 +303,7 @@ export default function TaskInstancesPage() {
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [disputesOnly, setDisputesOnly] = useState(false);
   const [showFilterPanel, setShowFilterPanel] = useState(false);
-  const [filters, setFilters] = useState({ department: null, seller: null, manager: null, reviewer: null, priority: null, status: null, health: null, frequency: null, source: null });
+  const [filters, setFilters] = useState({ department: null, seller: initialSellerId || null, manager: null, reviewer: null, priority: null, status: null, health: null, frequency: null, source: null });
   const [automationStats, setAutomationStats] = useState({ total: 0, open: 0, overdue: 0, byRuleset: [] });
   const [selectedIds, setSelectedIds] = useState(new Set());
   const [lastSync, setLastSync] = useState(null);
@@ -548,7 +553,10 @@ export default function TaskInstancesPage() {
     const isNew = searchParams.get('new');
     if (tplId && isNew) {
       openWizard({ templateId: tplId });
-      setSearchParams({}, { replace: true });
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('template');
+      nextParams.delete('new');
+      setSearchParams(nextParams, { replace: true });
     }
   }, [templates, searchParams]); // eslint-disable-line
 

@@ -1,6 +1,6 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useRef } from 'react';
 import { Button, Dropdown, Empty, Grid, Pagination, Select, Table, Tag, Tooltip } from 'antd';
-import { ArrowUpRight, Ellipsis, FolderOpen, Pause, Pencil, Play, RefreshCw, Star, Upload, Zap } from 'lucide-react';
+import { ArrowUpRight, ChartNoAxesCombined, Ellipsis, FolderOpen, Pause, Pencil, Play, RefreshCw, Star, Upload, Zap } from 'lucide-react';
 import styles from '../../pages/Sellers.module.css';
 import { recordedSellerTimestampParts } from './sellerPresentation.mjs';
 
@@ -12,11 +12,13 @@ const marketplaceLabel = value => {
 
 const recordedDate = value => recordedSellerTimestampParts(value) || { date: value ? 'Unknown timestamp' : 'Never synced', time: null };
 
-function SellerActions({ seller, canEdit, canManage, canViewCatalog, canImport, canSync, syncingIds, liveSyncingIds, onOpen, onEdit, onCatalog, onImport, onSync, onLiveSync, onPriority, onToggleStatus }) {
+function SellerActions({ seller, canEdit, canManage, canViewCatalog, canImport, canSync, syncingIds, liveSyncingIds, onOpen, onIntelligence, onEdit, onCatalog, onImport, onSync, onLiveSync, onPriority, onToggleStatus }) {
+  const trigger = useRef(null);
   const active = seller.status === 'Active';
   const busy = Boolean(seller._saving || syncingIds.has(seller._id) || liveSyncingIds.has(seller._id));
   const items = [
     { key: 'details', label: 'Seller details', icon: <ArrowUpRight size={15} />, onClick: () => onOpen(seller) },
+    ...(onIntelligence ? [{ key: 'intelligence', label: 'Seller intelligence', icon: <ChartNoAxesCombined size={15} aria-hidden="true" />, onClick: () => onIntelligence(seller, trigger.current) }] : []),
     ...(canViewCatalog ? [{ key: 'catalog', label: 'Open catalog', icon: <FolderOpen size={15} />, onClick: () => onCatalog(seller) }] : []),
     ...(canEdit ? [{ key: 'edit', label: 'Edit seller', icon: <Pencil size={15} />, disabled: busy, onClick: () => onEdit(seller) }] : []),
     ...(canImport && ['Amazon.in', 'Ajio'].includes(marketplaceLabel(seller.marketplace)) ? [{ key: 'import', label: 'Import catalog', icon: <Upload size={15} />, disabled: !active || busy, onClick: () => onImport(seller) }] : []),
@@ -32,11 +34,11 @@ function SellerActions({ seller, canEdit, canManage, canViewCatalog, canImport, 
     ] : []),
   ];
   return <Dropdown menu={{ items }} trigger={['click']} placement="bottomRight">
-    <Button type="text" aria-label={`Actions for ${seller.name}`} icon={<Ellipsis size={18} />} className={styles.actionButton} />
+    <Button ref={trigger} data-seller-actions={seller._id} type="text" aria-label={`Actions for ${seller.name}`} icon={<Ellipsis size={18} />} className={styles.actionButton} />
   </Dropdown>;
 }
 
-export default function SellerTable({ sellers, loading, error, total, page, limit, sortBy, sortOrder, onSortChange, onPageChange, onPageSizeChange, selectedIds, onSelectionChange, canEdit, canManage, canViewCatalog, canImport, canSync, syncingIds, liveSyncingIds, liveSyncStatuses, onOpen, onEdit, onCatalog, onImport, onSync, onLiveSync, onPriority, onToggleStatus, hasFilters, onReset, onAdd }) {
+export default function SellerTable({ sellers, loading, error, total, page, limit, sortBy, sortOrder, onSortChange, onPageChange, onPageSizeChange, selectedIds, onSelectionChange, canEdit, canManage, canViewCatalog, canImport, canSync, syncingIds, liveSyncingIds, liveSyncStatuses, onOpen, onIntelligence, onEdit, onCatalog, onImport, onSync, onLiveSync, onPriority, onToggleStatus, hasFilters, onReset, onAdd }) {
   const screens = Grid.useBreakpoint();
   const mobile = !screens.md;
   const sorted = key => ({ sorter: true, sortOrder: sortBy === key ? (sortOrder === 'asc' ? 'ascend' : 'descend') : null });
@@ -83,7 +85,7 @@ export default function SellerTable({ sellers, loading, error, total, page, limi
     { title: 'STATUS', key: 'status', dataIndex: 'status', width: 105, ...sorted('status'), render: status => <span className={`${styles.status} ${status === 'Active' ? styles.statusActive : styles.statusPaused}`}><span aria-hidden="true" />{status === 'Active' ? 'Active' : 'Paused'}</span> },
     {
       title: <span className={styles.srOnly}>Actions</span>, key: 'actions', width: 62, fixed: mobile ? undefined : 'right', align: 'center',
-      render: (_, seller) => <SellerActions {...{ seller, canEdit, canManage, canViewCatalog, canImport, canSync, syncingIds, liveSyncingIds, onOpen, onEdit, onCatalog, onImport, onSync, onLiveSync, onPriority, onToggleStatus }} />,
+      render: (_, seller) => <SellerActions {...{ seller, canEdit, canManage, canViewCatalog, canImport, canSync, syncingIds, liveSyncingIds, onOpen, onIntelligence, onEdit, onCatalog, onImport, onSync, onLiveSync, onPriority, onToggleStatus }} />,
     },
   ];
   const rowSelection = useMemo(() => canSync ? {

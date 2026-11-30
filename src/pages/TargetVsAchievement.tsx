@@ -19,6 +19,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { getAchievementTier } from '../utils/targets';
 import { sellerApi } from '../services/api';
 import ImportTargetsModal from '../components/targets/ImportTargetsModal';
+import SellerSourceRoute from '../components/common/SellerSourceRoute';
 
 const { Text, Title } = Typography;
 const { Option } = Select;
@@ -465,7 +466,7 @@ const GroupedTable = memo(({
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
-const TargetVsAchievement = () => {
+const TargetVsAchievement = ({ initialSellerId = '' }: { initialSellerId?: string }) => {
     const navigate = useNavigate();
     const perms = useTargetPermissions();
     const { user } = useAuth();
@@ -493,11 +494,16 @@ const TargetVsAchievement = () => {
 
     const sellerMap = useMemo(() => {
         const map = new Map<string, string>();
+        // Source links can address a seller beyond the directory's first page.
+        // Authorized target rows already include that seller's display name.
+        targets.forEach(t => {
+            if (t.SellerId && t.SellerName) map.set(t.SellerId, t.SellerName);
+        });
         sellers.forEach(s => {
             map.set(s._id || s.id, s.name || '');
         });
         return map;
-    }, [sellers]);
+    }, [sellers, targets]);
 
     const filteredSellers = useMemo(() => {
         if (!user) return [];
@@ -540,7 +546,7 @@ const TargetVsAchievement = () => {
     const [searchText, setSearchText] = useState('');
 
     // ── Filter states ──────────────────────────────────────────────────
-    const [filterSeller, setFilterSeller] = useState<string>('');
+    const [filterSeller, setFilterSeller] = useState<string>(initialSellerId);
     const [filterManager, setFilterManager] = useState<string>('');
     const [filterGoalType, setFilterGoalType] = useState<string>('');
 
@@ -1511,4 +1517,8 @@ export const ConnectionBanner = memo(({ targets }: { targets: any[] }) => {
     );
 });
 
-export default React.memo(TargetVsAchievement);
+function SellerTargetsRoute() {
+    return <SellerSourceRoute>{(scope: { sellerId: string | null }) => <TargetVsAchievement initialSellerId={scope.sellerId || ''} />}</SellerSourceRoute>;
+}
+
+export default React.memo(SellerTargetsRoute);

@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const sellerController = require('../controllers/sellerController');
 const sellerImports = require('../controllers/sellerImportController');
+const sellerIntelligence = require('../controllers/sellerIntelligenceController');
 const { authenticate, requirePermission } = require('../middleware/auth');
 
 // Scope is enforced afresh inside the controller. Do not use the generic
@@ -17,6 +18,7 @@ router.get('/imports/:importId/errors', authenticate, requirePermission('seller_
 router.post('/imports/:importId/confirm', authenticate, requirePermission('seller_manage'), sellerImports.confirm);
 router.post('/imports/:importId/cancel', authenticate, requirePermission('seller_manage'), sellerImports.cancel);
 router.get('/imports/:importId', authenticate, requirePermission('seller_manage'), sellerImports.get);
+router.get('/:id/intelligence', authenticate, requirePermission('seller_view'), sellerIntelligence.get);
 router.get('/:id', authenticate, requirePermission('seller_view'), sellerController.getSeller);
 router.post('/', authenticate, requirePermission('seller_manage'), sellerController.createSeller);
 router.put('/:id', authenticate, requirePermission('seller_manage'), sellerController.updateSeller);
