@@ -13,13 +13,14 @@ const presets=[
  {label:'Previous month',value:()=>[dayjs().subtract(1,'month').startOf('month'),dayjs().subtract(1,'month').endOf('month')]}
 ];
 const outsideCalendar=d=>!d?.isValid()||d.isBefore(dayjs('2000-01-01'),'day')||d.isAfter(dayjs('2099-12-31'),'day');
-export default function ReportDateRangePicker({startDate,endDate,onDateRangeChange,idPrefix,ariaLabel='Reporting dates',maxDays}){
+export default function ReportDateRangePicker({startDate,endDate,onDateRangeChange,idPrefix,ariaLabel='Reporting dates',maxDays,popupClassName}){
  const range=[dayjs(startDate||dayjs().startOf('month')),dayjs(endDate||dayjs().endOf('month'))];
  const value=range.every(d=>d.isValid())?range:null;
  const tooLong=(a,b)=>maxDays!=null&&Math.abs(a.startOf('day').diff(b.startOf('day'),'day'))+1>maxDays;
  return <DatePicker.RangePicker
   id={{start:idPrefix,end:idPrefix+'-end'}} aria-label={ariaLabel}
   className="report-date-range-picker" value={value} allowClear={false}
+  classNames={popupClassName?{popup:{root:popupClassName}}:undefined}
   presets={presets} format="DD MMM YYYY" style={{width:'100%'}}
   disabledDate={(d,info)=>outsideCalendar(d)||Boolean(info?.from?.isValid()&&tooLong(d,info.from))}
   renderExtraFooter={maxDays?()=> 'Select up to '+maxDays+' calendar days.':undefined}

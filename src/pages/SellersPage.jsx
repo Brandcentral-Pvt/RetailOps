@@ -24,6 +24,7 @@ import { sellerFilterParams, sellerListParams, sellerFilterKey, sellerListKey } 
 
 const AddSellerModal = lazy(() => import('../components/sellers/AddSellerModal'));
 const SellerDetailsDrawer = lazy(() => import('../components/sellers/SellerDetailsDrawer'));
+const SellerIntelligenceDrawer = lazy(() => import('../components/sellers/SellerIntelligenceDrawer'));
 const SellerAsinsModal = lazy(() => import('../components/sellers/SellerAsinsModal'));
 const PoolManagementModal = lazy(() => import('../components/sellers/PoolManagementModal'));
 const BulkImportModal = lazy(() => import('../components/asins/BulkImportModal'));
@@ -83,6 +84,8 @@ const ScopedSellersPage = () => {
   // ── Modal / UI state ───────────────────────────────────────────────────
   const [showAddModal, setShowAddModal] = useState(false);
   const [detailSeller, setDetailSeller] = useState(null);
+  const [intelligenceSeller, setIntelligenceSeller] = useState(null);
+  const intelligenceOpener = useRef(null);
   const [detailRefreshKey, setDetailRefreshKey] = useState(0);
   const [showBulkImportModal, setShowBulkImportModal] = useState(false);
   const [showSellerImportModal, setShowSellerImportModal] = useState(false);
@@ -147,6 +150,18 @@ const ScopedSellersPage = () => {
   const optionsRequest = useRef(null);
   const asinRequest = useRef(null);
   const selectedSellerRef = useRef(null);
+  const openIntelligence = useCallback((seller, opener) => {
+    if (accessPending.current) return;
+    intelligenceOpener.current = opener || [...document.querySelectorAll('[data-seller-actions]')].find(node => node.dataset.sellerActions === (seller._id || seller.id)) || null;
+    setDetailSeller(null);
+    setIntelligenceSeller(seller);
+  }, []);
+  const closeIntelligence = useCallback(() => {
+    setIntelligenceSeller(null);
+    const opener = intelligenceOpener.current;
+    intelligenceOpener.current = null;
+    requestAnimationFrame(() => { if (mounted.current && !accessPending.current && opener?.isConnected) opener.focus({ preventScroll: true }); });
+  }, []);
   const lastLoadedListKey = useRef(null);
   const lastLoadedCatalogKey = useRef(null);
   const debouncedCatalogSearch = useDebounce(catalogQuery.search, 350);
@@ -348,6 +363,8 @@ const ScopedSellersPage = () => {
       setError(null); setStatsError(null); setOptionsError(null); setLoading(true); setStatsLoading(true);
       setShowAsinModal(false); setSelectedSeller(null); selectedSellerRef.current = null; setSellerAsins([]); setDetailSeller(null); setAsinError(null); setCatalogDataKey(null); lastLoadedCatalogKey.current = null;
       setShowAddModal(false); setEditingSeller(null); setShowBulkImportModal(false); setShowSellerImportModal(false); setShowPoolModal(false); setSelectedSellerIds([]);
+      setIntelligenceSeller(null);
+      intelligenceOpener.current = null;
       try {
         const response = await fetch(`${import.meta.env.VITE_API_URL || '/api'}/auth/me`, { credentials: 'include', cache: 'no-store', signal });
         if (!response.ok) throw new Error('Authorization refresh failed.');
@@ -470,7 +487,7 @@ const ScopedSellersPage = () => {
   const handleViewAsins = useCallback(seller => {
     if (!canViewCatalog || accessPending.current) return;
     asinRequest.current?.abort(); lastLoadedCatalogKey.current = null;
-    selectedSellerRef.current = seller; setSelectedSeller(seller); setDetailSeller(null);
+    selectedSellerRef.current = seller; setSelectedSeller(seller); setDetailSeller(null); setIntelligenceSeller(null);
     setCatalogQuery({ page: 1, limit: 50, search: '', status: 'all' });
     setSellerAsins([]); setCatalogDataKey(null); setAsinError(null);
     setAsinPagination({ page: 1, limit: 50, total: 0, totalPages: 0 });
@@ -904,7 +921,7 @@ const ScopedSellersPage = () => {
         onSortChange={setSort} onPageChange={setPage} onPageSizeChange={setLimit} selectedIds={selectedSellerIds} onSelectionChange={setSelectedSellerIds}
         canEdit={canManage && isGlobalUser && !accessBlocked} canManage={canManage && !accessBlocked} canViewCatalog={canViewCatalog && !accessBlocked}
         canImport={canImportCatalog && !accessBlocked} canSync={canSync && !accessBlocked} syncingIds={syncingIds} liveSyncingIds={liveSyncingIds} liveSyncStatuses={liveSyncStatuses}
-        onOpen={seller => setDetailSeller(seller)} onEdit={handleEditSeller} onCatalog={handleViewAsins} onImport={handleCatalogSync}
+        onOpen={seller => setDetailSeller(seller)} onIntelligence={openIntelligence} onEdit={handleEditSeller} onCatalog={handleViewAsins} onImport={handleCatalogSync}
         onSync={handleSyncSeller} onLiveSync={handleLiveSync} onPriority={handleTogglePriority} onToggleStatus={handleToggleStatus}
         hasFilters={hasActiveFilters} onReset={resetFilters} onAdd={() => { setEditingSeller(null); setShowAddModal(true); }} />
       <div className={styles.section}><SellerLandscape data={dbStats} loading={statsLoading || (!statsError && !dbStats)} error={statsError} onRetry={() => accessBlocked ? accessRetry.current?.() : refreshStats()} /></div>
@@ -912,7 +929,10 @@ const ScopedSellersPage = () => {
         {detailSeller && !accessBlocked && <SellerDetailsDrawer seller={detailSeller} onClose={() => setDetailSeller(null)} refreshKey={detailRefreshKey}
           canEdit={canManage && isGlobalUser} canViewCatalog={canViewCatalog} canSync={canSync}
           syncing={syncingIds.has(detailSeller._id) || liveSyncingIds.has(detailSeller._id)}
+          onOpenIntelligence={openIntelligence}
           onEdit={seller => { setDetailSeller(null); handleEditSeller(seller); }} onOpenCatalog={handleViewAsins} onSync={handleSyncSeller} />}
+        {intelligenceSeller && !accessBlocked && <SellerIntelligenceDrawer key={intelligenceSeller._id || intelligenceSeller.id} seller={intelligenceSeller}
+          onClose={closeIntelligence} refreshKey={detailRefreshKey} canViewCatalog={canViewCatalog} onOpenCatalog={handleViewAsins} />}
         {showAddModal && !accessBlocked && <AddSellerModal onClose={() => { setShowAddModal(false); setEditingSeller(null); }} onSave={handleAddSeller} isGlobalUser={isGlobalUser} initialData={editingSeller} />}
         {showAsinModal && catalogSeller && !accessBlocked && <SellerAsinsModal seller={catalogSeller} asins={visibleAsins}
           onClose={() => { asinRequest.current?.abort(); selectedSellerRef.current = null; lastLoadedCatalogKey.current = null; setShowAsinModal(false); setSelectedSeller(null); setSellerAsins([]); setCatalogDataKey(null); }}

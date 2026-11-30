@@ -6,6 +6,7 @@ on:
     paths:
       - 'backend/controllers/sellerController.js'
       - 'backend/controllers/sellerImportController.js'
+      - 'backend/controllers/sellerIntelligenceController.js'
       - 'backend/controllers/asinController.js'
       - 'backend/controllers/bulkUploadController.js'
       - 'backend/services/seller*.js'
@@ -13,6 +14,14 @@ on:
       - 'backend/services/catalogFileReader.js'
       - 'backend/services/accessProfileService.js'
       - 'backend/services/adsCanonicalScope.js'
+      - 'backend/services/adsCanonicalMetrics.js'
+      - 'backend/services/adsProductContract.js'
+      - 'backend/services/dashboardFinancialRead.js'
+      - 'backend/services/dashboardFinancialMetrics.js'
+      - 'backend/services/dashboardAdsMetrics.js'
+      - 'backend/services/dashboardTargets.js'
+      - 'backend/services/dashboardOperationalRules.js'
+      - 'backend/services/dashboardReadBudget.js'
       - 'backend/utils/sellerScope.js'
       - 'backend/utils/roleUtils.js'
       - 'backend/routes/sellerRoutes.js'
@@ -27,6 +36,10 @@ on:
       - 'backend/testUtils/sellersPhase*.node.cjs'
       - 'src/pages/SellersPage.jsx'
       - 'src/pages/AsinManagerPage.jsx'
+      - 'src/pages/GmsTrackerPage.jsx'
+      - 'src/pages/ads/CanonicalAdsWorkspace.jsx'
+      - 'src/pages/TargetVsAchievement.tsx'
+      - 'src/modules/tasks/pages/TaskInstancesPage.jsx'
       - 'src/pages/Sellers.module.css'
       - 'src/components/sellers/**'
       - 'src/components/asins/BulkImportModal.jsx'
@@ -38,6 +51,8 @@ on:
       - 'src/styles/**'
       - 'src/components/header/**'
       - 'src/components/common/Sidebar*'
+      - 'src/components/common/SellerSourceRoute.jsx'
+      - 'src/components/common/ReportDateRangePicker.jsx'
       - 'src/components/layout/**'
       - 'src/contexts/SidebarContext.jsx'
       - 'src/contexts/HeaderContext.jsx'
@@ -48,12 +63,14 @@ on:
       - 'src/hooks/useSeller*'
       - 'src/utils/seller*'
       - 'src/services/api.js'
-      - 'src/services/sellerImportApi.js'
+      - 'src/services/seller*.js'
       - 'src/contexts/AuthContext.jsx'
       - 'src/contexts/SocketContext.jsx'
       - 'src/services/__tests__/seller*'
       - 'tests/sellers-phase*.spec.js'
       - 'tests/fixtures/sellers-phase*.*'
+      - 'tests/fixtures/gms-phase1.jsx'
+      - 'tests/fixtures/ads-layout.jsx'
       - 'package.json'
       - 'package-lock.json'
       - 'playwright.config.*'
@@ -92,11 +109,13 @@ jobs:
           node --check backend/services/catalogImportSecurity.js
           node --check backend/services/catalogFileReader.js
           node --check backend/controllers/sellerImportController.js
+          node --check backend/services/sellerIntelligenceService.js
+          node --check backend/controllers/sellerIntelligenceController.js
           node --check backend/migrations/111_seller_read_indexes.js
           node --check backend/migrations/112_seller_import_batches.js
           node --check src/components/sellers/sellerPresentation.mjs
-          node --test backend/testUtils/sellersPhase1.contract.node.cjs backend/testUtils/sellersPhase2.contract.node.cjs backend/testUtils/sellersPhase3.catalog.node.cjs backend/testUtils/sellersPhase4.import.contract.node.cjs backend/testUtils/sellersPhase4.catalog.contract.node.cjs backend/testUtils/sellersPhase4.fileReader.node.cjs
-          node --test src/services/__tests__/sellerPresentation.test.mjs
+          node --test backend/testUtils/sellersPhase1.contract.node.cjs backend/testUtils/sellersPhase2.contract.node.cjs backend/testUtils/sellersPhase3.catalog.node.cjs backend/testUtils/sellersPhase4.import.contract.node.cjs backend/testUtils/sellersPhase4.catalog.contract.node.cjs backend/testUtils/sellersPhase4.fileReader.node.cjs backend/testUtils/sellersPhase5.intelligence.node.cjs
+          node --test src/services/__tests__/sellerPresentation.test.mjs src/services/__tests__/sellerSourceLinks.test.mjs
         env:
           ADS_TEST_XLSX_MODULE: '/tmp/sellers-test-xlsx/node_modules/xlsx'
 
@@ -119,8 +138,8 @@ jobs:
           node-version: '22'
       - name: Install isolated SQL driver
         run: npm install --prefix /tmp/sellers-test-sql --ignore-scripts --no-audit --no-fund mssql@12.8.1
-      - name: Verify seller reads, lifecycle and onboarding against disposable SQL Server
-        run: node --test --test-concurrency=1 backend/testUtils/sellersPhase1.sql.node.cjs backend/testUtils/sellersPhase2.sql.node.cjs backend/testUtils/sellersPhase4.import.sql.node.cjs
+      - name: Verify seller reads, lifecycle, onboarding and intelligence against disposable SQL Server
+        run: node --test --test-concurrency=1 backend/testUtils/sellersPhase1.sql.node.cjs backend/testUtils/sellersPhase2.sql.node.cjs backend/testUtils/sellersPhase4.import.sql.node.cjs backend/testUtils/sellersPhase5.intelligence.sql.node.cjs
         env:
           ADS_SQL_SMOKE: '1'
           ADS_TEST_SQL_PASSWORD: 'SellersDisposable#2026!'
@@ -139,7 +158,7 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - name: Verify seller data engine and responsive workspace
-        run: npx playwright test tests/sellers-phase2.spec.js tests/sellers-phase3.spec.js tests/sellers-phase4.spec.js --max-failures=3
+        run: npx playwright test tests/sellers-phase2.spec.js tests/sellers-phase3.spec.js tests/sellers-phase4.spec.js tests/sellers-phase5.spec.js --max-failures=3
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -9,6 +9,7 @@ import { usePageTitle } from '../../contexts/PageTitleContext';
 import { apiClient } from '../../lib/api-client';
 import AdsImportModal from '../../components/ads/AdsImportModal';
 import ReportDateRangePicker from '../../components/common/ReportDateRangePicker';
+import SellerSourceRoute from '../../components/common/SellerSourceRoute';
 import {AdsComparisonPanel,AdsOpportunityPanel,DeltaText} from './AdsPerformanceReview';
 
 import {adsCount,adsMoney,adsRate} from './adsNumberFormat.mjs';
@@ -110,6 +111,10 @@ const TrendTable=({series})=>series.length===0?<Empty image={Empty.PRESENTED_IMA
         {title:'Total sales',width:125,render:(_,r)=>amount(r.totals.totalSales,r.currency)},{title:'ACoS',width:90,render:(_,r)=>ratioValue(r.ratios.acos)}]}/></div>;
 
 export default function CanonicalAdsWorkspace(){
+    return <SellerSourceRoute financial advertising>{scope=><ScopedAdsWorkspace initialSellerId={scope.sellerId} initialMarketplace={scope.marketplace} initialCurrency={scope.currency}/>}</SellerSourceRoute>;
+}
+
+function ScopedAdsWorkspace({initialSellerId,initialMarketplace,initialCurrency}){
     const {user}=useAuth();
     const queryClient=useQueryClient();
     const [view,setView]=useState('overview');
@@ -129,11 +134,11 @@ export default function CanonicalAdsWorkspace(){
     const {startDate,endDate,updateDateRange}=useDateRange();
     const {setPageTitle}=usePageTitle();
     useEffect(()=>{setPageTitle('Ads Intelligence');},[setPageTitle]);
-    const [seller,setSeller]=useState(undefined);
+    const [seller,setSeller]=useState(initialSellerId||undefined);
     const [brand,setBrand]=useState(undefined);
     const [category,setCategory]=useState(undefined);
-    const [currency,setCurrency]=useState(undefined);
-    const [marketplace,setMarketplace]=useState(undefined);
+    const [currency,setCurrency]=useState(initialCurrency||undefined);
+    const [marketplace,setMarketplace]=useState(initialMarketplace||undefined);
     const [groupBy,setGroupBy]=useState('asin');
     const [granularity,setGranularity]=useState('day');
     const [search,setSearch]=useState('');

@@ -10,6 +10,7 @@ import {GmsFinancialSummary,GmsTrend,GmsComparisonTable} from '../components/gms
 import GmsMatrix from '../components/gms/GmsMatrix';
 import GmsImportDialog from '../components/gms/GmsImportDialog';
 import GmsExportDialog from '../components/gms/GmsExportDialog';
+import SellerSourceRoute from '../components/common/SellerSourceRoute';
 import './gms.css';
 
 const defaultSort={key:'orderedRevenue',direction:'desc'};
@@ -33,13 +34,17 @@ const optionsOf=(rows,label)=>rows.map(r=>({value:idOf(r),label:label(r)})).filt
 const day=(value,fallback)=>dayjs(value||fallback).format('YYYY-MM-DD');
 
 export default function GmsTrackerPage(){
+  return <SellerSourceRoute financial>{scope=><GmsTrackerWorkspace initialSellerId={scope.sellerId}/>}</SellerSourceRoute>;
+}
+
+function GmsTrackerWorkspace({initialSellerId}){
   const {user,loading:authLoading}=useAuth(),{message}=App.useApp();
   const {setPageMeta}=useHeader();
   const {startDate,endDate,updateDateRange}=useDateRange();
   const permissions=user?.permissions||[];
   const can=permission=>permissions.includes('*')||permissions.includes(permission);
   const userKey=String(user?.id??user?.Id??user?._id??'');
-  const [selectedSellers,setSelectedSellers]=useState([]);
+  const [selectedSellers,setSelectedSellers]=useState(()=>initialSellerId?[initialSellerId]:[]);
   const [selectedManagers,setSelectedManagers]=useState([]);
   const [search,setSearch]=useState('');
   const [debouncedSearch,setDebouncedSearch]=useState('');
