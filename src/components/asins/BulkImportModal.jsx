@@ -314,7 +314,7 @@ const BulkImportWorkspace = ({ isOpen, onClose, onComplete, isCurrentScope, init
                             className={`flex-grow-1 py-2 border-0 rounded-2 d-flex align-items-center justify-content-center gap-2 transition-all ${marketplace === 'amazon' ? 'bg-white shadow-sm text-zinc-900 fw-bold' : 'bg-transparent text-zinc-500'}`}
                             style={{ fontSize: 'var(--font-size-sm)' }}
                         >
-                            <img src="https://upload.wikimedia.org/wikipedia/commons/a/a9/Amazon_logo.svg" style={{ height: '12px', width: 'auto', objectFit: 'contain', filter: marketplace === 'amazon' ? 'none' : 'grayscale(100%) brightness(50%)' }} alt="Amazon" />
+                            <span>Amazon.in</span>
                         </button>
                         <button
                             type="button"
@@ -323,7 +323,7 @@ const BulkImportWorkspace = ({ isOpen, onClose, onComplete, isCurrentScope, init
                             className={`flex-grow-1 py-2 border-0 rounded-2 d-flex align-items-center justify-content-center gap-2 transition-all ${marketplace === 'ajio' ? 'bg-white shadow-sm text-zinc-900 fw-bold' : 'bg-transparent text-zinc-500'}`}
                             style={{ fontSize: 'var(--font-size-sm)' }}
                         >
-                            <img src="https://cdn.brandfetch.io/id78Xj7CCR/w/820/h/238/theme/dark/logo.png?c=1bxid64Mup7aczewSAYMX&t=1776791426160" style={{ height: '14px', width: 'auto', objectFit: 'contain', filter: marketplace === 'ajio' ? 'none' : 'grayscale(100%) brightness(50%)' }} alt="Ajio" />
+                            <span>Ajio</span>
                         </button>
                     </div>}
 
