@@ -65,7 +65,6 @@ export function useDashboardOrchestration(cfg: OrchestrationConfig = {}) {
         pollIntervalSeconds: pollInt = 120,
         sseEndpoint,
         sseSilenceThresholdSeconds: sseSilence = 15,
-        defaultRetryAttempts: rawRetries = 3,
         backoffBaseMs: rawBaseMs = 1_000,
         sellerId,
         managerId,
@@ -74,7 +73,6 @@ export function useDashboardOrchestration(cfg: OrchestrationConfig = {}) {
         period,
     } = cfg;
 
-    const retries = Math.max(rawRetries, 1);
     const baseMs = Math.max(rawBaseMs, 100);
 
     const qc = useQueryClient();
@@ -123,7 +121,7 @@ export function useDashboardOrchestration(cfg: OrchestrationConfig = {}) {
             return data;
         },
         staleTime:60_000,gcTime:0,placeholderData:undefined,refetchOnWindowFocus:false,refetchOnReconnect:true,
-        retry:retryTransient,retryDelay:dashboardBackoff,
+        retry:retryTransient,retryDelay:dashboardBackoff,refetchInterval:pollInt>0?pollInt*1000+15000:false,refetchIntervalInBackground:false,
     });
     const targetsQuery=useQuery({
         queryKey:[...QK_TARGETS,'dashboard',principal,sellerId??'all',managerId??'all',scopeKey,startDate,endDate],
@@ -135,7 +133,7 @@ export function useDashboardOrchestration(cfg: OrchestrationConfig = {}) {
         },
         staleTime:60_000,gcTime:0,placeholderData:undefined,refetchOnWindowFocus:false,
         retry:retryTransient,
-        retryDelay:targetsBackoff,
+        retryDelay:targetsBackoff,refetchInterval:pollInt>0?Math.max(180000,pollInt*1000):false,refetchIntervalInBackground:false,
     });
     const alertsQuery=useQuery({
         queryKey:[...QK_ALERTS,'dashboard',principal,sellerId??'all',managerId??'all',scopeKey],
@@ -146,7 +144,7 @@ export function useDashboardOrchestration(cfg: OrchestrationConfig = {}) {
         },
         staleTime:60_000,gcTime:0,placeholderData:undefined,refetchOnWindowFocus:false,
         retry:retryTransient,
-        retryDelay:alertsBackoff,
+        retryDelay:alertsBackoff,refetchInterval:60000,refetchIntervalInBackground:false,
     });
 
     // Realtime invalidation is centralized in useRealTimeDashboard, avoiding
@@ -273,8 +271,8 @@ export function useDashboardOrchestration(cfg: OrchestrationConfig = {}) {
     const productStatus=dashStatus==='error'?'error':scope?.empty?'ready':productsQuery.isError?'error':productsData?'ready':'loading';
     const sectionStatus={
         kpis:dashStatus,revenueSeries:dashStatus,adsPerformance:dashStatus,categories:dashStatus,topProducts:productStatus,
-        alerts:!scope?'loading':scope.empty?'ready':alertsQuery.isError?'error':alertsQuery.isSuccess?'ready':'loading',
-        targets:!canTargets?'forbidden':!scope?'loading':scope.empty?'ready':targetsQuery.isError?'error':targetsQuery.isSuccess?'ready':'loading',
+        alerts:dashStatus==='error'?'error':!scope?'loading':scope.empty?'ready':alertsQuery.isError?'error':alertsQuery.isSuccess?'ready':'loading',
+        targets:!canTargets?'forbidden':dashStatus==='error'?'error':!scope?'loading':scope.empty?'ready':targetsQuery.isError?'error':targetsQuery.isSuccess?'ready':'loading',
     };
     const errors:Record<string,string>={};
     if(rangeError||dashboardQuery.isError)errors.kpis=rangeError||dashboardErrorText(dashboardQuery.error);
