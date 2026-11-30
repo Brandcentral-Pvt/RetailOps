@@ -15,5 +15,5 @@ test('realtime bursts coalesce duplicate queries and preserve a fixed trailing d
 test('financial refresh does not invalidate live tasks, logs, pipeline or options',()=>{
  assert.ok(FINANCIAL_KEYS.every(k=>k.length===2));
  assert.ok(!REALTIME_KEYS.dataUpdate.some(k=>['tasks','alerts','options','pipeline','activity'].some(x=>k.includes(x))));
- assert.deepEqual(REALTIME_KEYS.alerts,[['alerts','dashboard']]);
+ assert.deepEqual(REALTIME_KEYS.alerts,[['alerts','dashboard'],['dashboard','operations']]);
 });

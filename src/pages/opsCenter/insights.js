@@ -15,13 +15,20 @@ const shortTitle = (t, n = 34) => {
     return s.length > n ? `${s.slice(0, n - 1)}…` : s;
 };
 
-export function buildInsights({ dashboardRaw, portfolio,taskSummary, products = [], targets = [], tasks = [], pipeline = [], now = Date.now() }) {
+export function buildInsights({ dashboardRaw, portfolio,taskSummary,operations, products = [], targets = [], tasks = [], pipeline = [], now = Date.now() }) {
     const out = [];
     const raw = dashboardRaw || {};
     const gms = raw.gms;
     const prev = raw.previous;
     const days = raw.period?.days;
     const vs = days ? `vs previous ${days}d` : 'vs previous period';
+
+    // Operational intelligence has an independent live observation window.
+    if(operations?.riskCounts?.critical>0){
+        out.push({id:'ops-critical',tone:'neg',text:operations.riskCounts.critical+' critical operational risks across '+operations.sellerCount+' assessed sellers',target:'ops-risk-queue',priority:0});
+    }else if(operations?.riskCounts?.warning>0){
+        out.push({id:'ops-warning',tone:'warn',text:operations.riskCounts.warning+' operational risks require review',target:'ops-risk-queue',priority:1});
+    }
 
     // ── GMS momentum ─────────────────────────────────────────────────
     if (gms && gms.revenue > 0 && gms.deltaPct !== null && gms.deltaPct !== undefined) {

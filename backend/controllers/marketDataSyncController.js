@@ -1068,7 +1068,7 @@ exports.getGlobalSyncTasks = async (req, res) => {
             const remoteStatus = statusMap.get(seller.OctoparseId);
             
             // Map Octoparse status (1: Running, 0: Stopped/Paused, etc)
-            let status = 'IDLE';
+            let status = 'UNKNOWN';
             if (remoteStatus) {
                 if (remoteStatus.status === 1) status = 'RUNNING';
                 else if (remoteStatus.status === 2) status = 'PAUSED';
@@ -1083,7 +1083,8 @@ exports.getGlobalSyncTasks = async (req, res) => {
                 asinCount: asinStats.count,
                 lastSync: asinStats.lastScraped,
                 status: status,
-                progress: remoteStatus?.progress || 0
+                progress: remoteStatus?.progress??null,
+                statusObserved: status!=='UNKNOWN'
             };
         });
 

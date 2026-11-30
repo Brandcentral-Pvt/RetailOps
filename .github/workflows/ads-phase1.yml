@@ -42,6 +42,9 @@ on:
       - 'backend/services/dashboardFinancialRead.js'
       - 'backend/services/dashboardFinancialCache.js'
       - 'backend/services/dashboardReadBudget.js'
+      - 'backend/services/dashboardOperationalRules.js'
+      - 'backend/services/dashboardOperationalIntelligence.js'
+      - 'backend/testUtils/dashboardPhase6.*'
       - 'backend/testUtils/dashboardPhase5.*'
       - 'src/utils/dashboardInvalidation.mjs'
       - 'src/services/__tests__/dashboardPerformance.test.mjs'
@@ -150,6 +153,8 @@ jobs:
           node --check backend/services/dashboardFinancialRead.js
           node --check backend/services/dashboardFinancialCache.js
           node --check backend/services/dashboardReadBudget.js
+          node --check backend/services/dashboardOperationalRules.js
+          node --check backend/services/dashboardOperationalIntelligence.js
           node --check backend/services/dashboardAdsMetrics.js
           node --check backend/services/dashboardIntelligence.js
           node --check backend/services/dashboardTargets.js
@@ -158,7 +163,7 @@ jobs:
           node --check backend/controllers/alertsController.js
           node --check backend/controllers/marketDataSyncController.js
           node --check backend/services/SystemLogService.js
-          node --test backend/testUtils/dashboardPhase1.contract.node.cjs backend/testUtils/dashboardPhase2.scope.node.cjs backend/testUtils/dashboardPhase3.contract.node.cjs backend/testUtils/dashboardPhase5.contract.node.cjs
+          node --test backend/testUtils/dashboardPhase1.contract.node.cjs backend/testUtils/dashboardPhase2.scope.node.cjs backend/testUtils/dashboardPhase3.contract.node.cjs backend/testUtils/dashboardPhase5.contract.node.cjs backend/testUtils/dashboardPhase6.contract.node.cjs
           node --check backend/controllers/targetController.js
           node --check backend/controllers/adsCanonicalExportController.js
           node --check backend/services/adsExportSnapshot.js

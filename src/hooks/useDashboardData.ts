@@ -195,6 +195,23 @@ export function useDashboardData(filters: DashboardFilters) {
         },
         staleTime:30_000,gcTime:0,placeholderData:undefined,refetchInterval:60_000,refetchIntervalInBackground:false,retry:false,
     });
+    // Independent live snapshot: historical date selections do not change
+    // its reporting horizon. Principal and resolved scope remain in the key.
+    const operationsQuery=useQuery({
+        queryKey:['dashboard','operations',principal,scopeKey,filters.sellerId,filters.managerId],
+        enabled:!!principal&&!!scope&&!scope.empty&&operationsReady,
+        queryFn:async({signal})=>{
+            const r=await apiClient.get('/dashboard/operations',{params:{sellerId:filters.sellerId==='all'?undefined:filters.sellerId,managerId:filters.managerId==='all'?undefined:filters.managerId},signal,timeout:45000});
+            const body=r.data;
+            if(!sameDashboardScope(body?.scope,scope)||!Array.isArray(body?.data?.sellers)||!Array.isArray(body?.data?.risks))throw Error('Operational intelligence scope mismatch');
+            if(body.data.sellers.some(s=>!matchesDashboardScope(scope,s.sellerId))||body.data.risks.some(s=>!matchesDashboardScope(scope,s.sellerId)))throw Error('Operational intelligence seller mismatch');
+            return body.data;
+        },
+        staleTime:60000,gcTime:0,placeholderData:undefined,retry:false,refetchInterval:120000,refetchIntervalInBackground:false,refetchOnWindowFocus:false,
+    });
+    const operations=scope&&!scope.empty&&!operationsQuery.isError?operationsQuery.data??null:null;
+    const operationsStatus=overviewFailed?'error':scope?.empty?'ready':operationsQuery.isError?'error':operationsQuery.isPending?'loading':'ready';
+    const refreshOperations=useCallback(()=>scope&&!scope.empty&&operationsReady?operationsQuery.refetch({cancelRefetch:false}):Promise.resolve(),[scope,operationsReady,operationsQuery.refetch]);
     const activityLogs=canLogs&&!logsQuery.isError?logsQuery.data??[]:[];
     const scrapeTasks=canPipeline&&scope&&!scope.empty&&!pipelineQuery.isError?(pipelineQuery.data??[]).filter(t=>matchesDashboardScope(scope,t.sellerId)):[];
     const loadLogs=useCallback(()=>canLogs&&operationsReady?logsQuery.refetch({cancelRefetch:false}):Promise.resolve(),[canLogs,operationsReady,logsQuery.refetch]);
@@ -348,7 +365,7 @@ export function useDashboardData(filters: DashboardFilters) {
         loading: orch.isLoadingKpis,
         isHydrated: orch.isHydrated,
         tasksLoading,
-        tasksError,taskSummary,
+        tasksError,taskSummary,operations,operationsStatus,refreshOperations,
         canTasks,canPipeline,canLogs,
         optionsError:optionsQuery.isError,
         optionsLoading:optionsQuery.isPending,
@@ -362,7 +379,7 @@ export function useDashboardData(filters: DashboardFilters) {
         
         // Actions
         refresh:async()=>{
-            await Promise.all([orch.forceRefresh?.(),loadLogs(),loadPipeline(),optionsQuery.refetch({cancelRefetch:false}),...(canTasks&&operationsReady&&scope&&!scope.empty?[tasksQuery.refetch({cancelRefetch:false})]:[])]);
+            await Promise.all([orch.forceRefresh?.(),loadLogs(),loadPipeline(),refreshOperations(),optionsQuery.refetch({cancelRefetch:false}),...(canTasks&&operationsReady&&scope&&!scope.empty?[tasksQuery.refetch({cancelRefetch:false})]:[])]);
         },
         loadPipeline,
     };
