@@ -47,20 +47,30 @@ function parseFilters(query={}){
  const limit=Math.min(requestedLimit,1000),page=int(query.page,1,1,1000000,'page');
  return {page,limit,status,marketplace:marketplace?market(marketplace):null,manager,search:str('search',200)};
 }
+// Trusted SQL identifiers only. Reuse the exact same normalization for scope,
+// filtering, sorting and aggregate groups without rewriting stored identities.
+function marketplaceSql(alias='S'){
+ if(!/^[A-Za-z][A-Za-z0-9_]*$/.test(alias))throw new Error('Invalid seller SQL alias.');
+ const value='LOWER(LTRIM(RTRIM('+alias+'.Marketplace)))';
+ return "CASE WHEN "+value+" IN ('amazon','amazon india','amazon_in','amazon-in') THEN 'amazon.in' ELSE "+value+' END';
+}
 function bindScope(req,sql,user,filters={},alias='S'){
  const scope=strictScope(user,undefined);let where=' WHERE 1=1';
+ if(filters.marketplace)assertMarket(user,filters.marketplace);
  if(scope.empty)return ' WHERE 1=0';
  if(!scope.unrestricted){
   req.input('scopeIds',sql.NVarChar(sql.MAX),JSON.stringify([...new Set(scope.sellerIds)]));
   where+=' AND '+alias+'.Id IN (SELECT value FROM OPENJSON(@scopeIds))';
  }
  const markets=marketScope(user);
- const expr="CASE WHEN LOWER(LTRIM(RTRIM("+alias+".Marketplace))) IN ('amazon','amazon india','amazon_in','amazon-in') THEN 'amazon.in' ELSE LOWER(LTRIM(RTRIM("+alias+".Marketplace))) END";
+ const expr=marketplaceSql(alias);
  if(markets){req.input('allowedMarkets',sql.NVarChar(sql.MAX),JSON.stringify(markets));where+=' AND '+expr+' IN (SELECT value FROM OPENJSON(@allowedMarkets))';}
  if(filters.marketplace){assertMarket(user,filters.marketplace);req.input('marketplace',sql.NVarChar,filters.marketplace);where+=' AND '+expr+'=@marketplace';}
  if(filters.status){req.input('active',sql.Bit,filters.status==='Active');where+=' AND ISNULL('+alias+'.IsActive,0)=@active';}
  if(filters.manager){req.input('manager',sql.VarChar,filters.manager);where+=' AND EXISTS(SELECT 1 FROM dbo.UserSellers us WHERE us.SellerId='+alias+'.Id AND us.UserId=@manager)';}
- if(filters.search){req.input('search',sql.NVarChar,'%'+filters.search.replace(/[\[\]%_]/g,c=>'['+c+']')+'%');where+=' AND ('+alias+'.Name LIKE @search OR '+alias+'.SellerId LIKE @search)';}
+ // SQL Server treats ] literally outside a bracket expression. Wrapping it in
+ // []] does not escape it; only the opening bracket, % and _ need protection.
+ if(filters.search){req.input('search',sql.NVarChar,'%'+filters.search.replace(/[\[%_]/g,c=>'['+c+']')+'%');where+=' AND ('+alias+'.Name LIKE @search OR '+alias+'.SellerId LIKE @search)';}
  return where;
 }
 async function checkedSeller({pool,sql,user,id,lock=false,active=false}){
@@ -128,4 +138,4 @@ function sendError(res,e){
  if(status===500)console.error('[seller operation failed]',e.code||e.name||'unknown',e.number||'');
  res.status(status).json({success:false,error:e instanceof AdsScopeError?e.message:status===409?'Seller identity already exists.':'Seller operation unavailable.'});
 }
-module.exports={MARKETPLACES,has,globalUser,marketScope,assertMarket,assertGlobal,assertCredentialWrite,contactAllowed,market,parseFilters,bindScope,checkedSeller,validateWrite,publicSeller,sendError,deny,invalid,conflict};
+module.exports={MARKETPLACES,has,globalUser,marketScope,assertMarket,assertGlobal,assertCredentialWrite,contactAllowed,market,marketplaceSql,parseFilters,bindScope,checkedSeller,validateWrite,publicSeller,sendError,deny,invalid,conflict};

@@ -1,0 +1,105 @@
+name: Sellers Phase 2 Data Engine
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/controllers/sellerController.js'
+      - 'backend/services/seller*.js'
+      - 'backend/services/adsCanonicalScope.js'
+      - 'backend/utils/sellerScope.js'
+      - 'backend/utils/roleUtils.js'
+      - 'backend/routes/sellerRoutes.js'
+      - 'backend/middleware/auth.js'
+      - 'backend/middleware/sellerSyncAccess.js'
+      - 'backend/database/db.js'
+      - 'backend/migrations/110_seller_pause_provenance.js'
+      - 'backend/migrations/111_*.js'
+      - 'backend/testUtils/sellersPhase*.node.cjs'
+      - 'src/pages/SellersPage.jsx'
+      - 'src/components/sellers/**'
+      - 'src/hooks/useSeller*'
+      - 'src/utils/seller*'
+      - 'src/services/api.js'
+      - 'src/contexts/AuthContext.jsx'
+      - 'src/contexts/SocketContext.jsx'
+      - 'src/services/__tests__/seller*'
+      - 'tests/sellers-phase2.spec.js'
+      - 'tests/fixtures/sellers-phase2.*'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'playwright.config.*'
+      - '.github/workflows/sellers-phase2.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sellers-phase2-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check syntax and seller contracts
+        run: |
+          node --check backend/controllers/sellerController.js
+          node --check backend/services/sellerSecurity.js
+          node --check backend/services/sellerReadService.js
+          node --check backend/migrations/111_seller_read_indexes.js
+          node --test backend/testUtils/sellersPhase1.contract.node.cjs backend/testUtils/sellersPhase2.contract.node.cjs
+
+  sql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: 'SellersDisposable#2026!'
+        ports:
+          - 1433:1433
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install isolated SQL driver
+        run: npm install --prefix /tmp/sellers-test-sql --ignore-scripts --no-audit --no-fund mssql@12.7.11
+      - name: Verify both seller phases against disposable SQL Server
+        run: node --test --test-concurrency=1 backend/testUtils/sellersPhase1.sql.node.cjs backend/testUtils/sellersPhase2.sql.node.cjs
+        env:
+          ADS_SQL_SMOKE: '1'
+          ADS_TEST_SQL_PASSWORD: 'SellersDisposable#2026!'
+          ADS_TEST_MSSQL_MODULE: '/tmp/sellers-test-sql/node_modules/mssql'
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: Verify seller workspace requests and rendering
+        run: npx playwright test tests/sellers-phase2.spec.js
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sellers-phase2-playwright-results
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7

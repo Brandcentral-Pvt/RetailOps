@@ -640,7 +640,7 @@ export const roleApi = {
 
 // Seller API
 export const sellerApi = {
-  getOptions: async () => handleResponse(await fetch(`${API_BASE}/sellers/options`,{headers:getAuthHeader(),credentials:'include',cache:'no-store'}),'Failed to load seller options'),
+  getOptions: async (options = {}) => handleResponse(await fetch(`${API_BASE}/sellers/options`,{headers:getAuthHeader(),credentials:'include',cache:'no-store',signal:options.signal}),'Failed to load seller options'),
   getAll: async (params = {}, options = {}) => {
     const {noCache,...rest}=params;
     const query=new URLSearchParams(Object.entries(rest).filter(([,v])=>v!==undefined&&v!==null&&v!=='')).toString();
@@ -658,8 +658,7 @@ export const sellerApi = {
     const res = await fetch(`${API_BASE}/sellers/stats?${query}`, {
       headers: getAuthHeader(),credentials:'include',cache:'no-store',signal:options.signal,
     });
-    if (!res.ok) throw new Error('Failed to fetch seller stats');
-    return res.json();
+    return handleResponse(res, 'Failed to fetch seller stats');
   },
 
   getById: async (id,params={},options={}) => {
@@ -1024,10 +1023,10 @@ export const asinApi = {
     return res.json();
   },
 
-  getBySeller: async (sellerId, params = {}) => {
+  getBySeller: async (sellerId, params = {}, options = {}) => {
     const query = new URLSearchParams(params).toString();
-    const res = await fetch(`${API_BASE}/asins/seller/${sellerId}${query ? `?${query}` : ''}`, {
-      headers: { ...getAuthHeader() }
+    const res = await fetch(`${API_BASE}/asins/seller/${encodeURIComponent(sellerId)}${query ? `?${query}` : ''}`, {
+      headers: { ...getAuthHeader() }, credentials: 'include', cache: 'no-store', signal: options.signal,
     });
     if (!res.ok) throw new Error('Failed to fetch ASINs');
     return res.json();

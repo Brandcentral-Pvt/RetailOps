@@ -14,7 +14,7 @@ const SellerToolbar = ({
   canAccessAmazon, canAccessAjio, canAccessMyntra,
   managersList,
   onRefresh, loading,
-  isGlobalUser, isBrandManager,canCatalogImport,
+  isGlobalUser, canCatalogImport,
   poolStats, onOpenPool,
   onOpenBulkImport,
   onIngestAll,
@@ -22,7 +22,7 @@ const SellerToolbar = ({
   onReset,
   hasActiveFilters,
 }) => {
-  const filterCount = [activeTab !== 'all', marketplaceFilter !== 'all', managerFilter !== 'all', searchQuery].filter(Boolean).length;
+  const filterCount = [activeTab !== 'all' || statusFilter !== 'all', marketplaceFilter !== 'all', managerFilter !== 'all', searchQuery].filter(Boolean).length;
 
   const marketplaceOptions = [
     { label: 'All Markets', value: 'all' },
@@ -31,7 +31,7 @@ const SellerToolbar = ({
     ...(canAccessMyntra ? [{ label: 'Myntra', value: 'myntra' }] : []),
   ];
 
-  const MANAGER_ROLES = ['brand_manager', 'operational_manager', 'admin', 'super_admin', 'developer'];
+  const MANAGER_ROLES = ['brand_manager', 'manager', 'operational_manager', 'admin', 'super_admin', 'developer'];
   const managerOptions = [
     { label: 'All Managers', value: 'all' },
     ...managersList
@@ -44,6 +44,7 @@ const SellerToolbar = ({
       <div style={{ marginBottom: 12 }}>
         <div style={{ fontSize: 'var(--font-size-xs)', fontWeight: 600, color: 'var(--text-muted, #94a3b8)', marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.03em' }}>Status</div>
         <Select
+          aria-label="Additional seller status"
           value={statusFilter}
           onChange={onStatusChange}
           style={{ width: '100%' }}
@@ -95,6 +96,7 @@ const SellerToolbar = ({
           />
 
           <Select
+            aria-label="Seller status"
             value={activeTab}
             onChange={v => { onTabChange(v); onStatusChange('all'); }}
             style={{ width: 130 }}
@@ -109,6 +111,7 @@ const SellerToolbar = ({
           />
 
           <Select
+            aria-label="Seller marketplace"
             value={marketplaceFilter}
             onChange={onMarketplaceChange}
             style={{ width: 140 }}
@@ -119,6 +122,7 @@ const SellerToolbar = ({
           />
 
           <Select
+            aria-label="Seller manager"
             value={managerFilter}
             onChange={onManagerChange}
             style={{ width: 160 }}
@@ -157,6 +161,7 @@ const SellerToolbar = ({
 
           <Tooltip title="Refresh list">
             <Button
+              aria-label="Refresh sellers"
               icon={<ReloadOutlined spin={loading} />}
               onClick={onRefresh}
               size="small"

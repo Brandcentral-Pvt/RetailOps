@@ -55,7 +55,7 @@ const SellerStatsStrip = ({ dbStats, statsLoading, onStatClick }) => {
 
   if (statsLoading && !dbStats) {
     return (
-      <div style={{
+      <div data-testid="seller-stats" aria-busy="true" style={{
         padding: '12px 28px', background: '#ffffff', borderBottom: '1px solid var(--border-light, #d9e6e9)',
         display: 'flex', gap: 10,
       }}>
@@ -69,7 +69,7 @@ const SellerStatsStrip = ({ dbStats, statsLoading, onStatClick }) => {
   }
 
   return (
-    <div style={{
+    <div data-testid="seller-stats" aria-busy={statsLoading} style={{
       padding: '12px 28px', background: '#ffffff', borderBottom: '1px solid var(--border-light, #d9e6e9)',
       display: 'flex', gap: 10, flexWrap: 'wrap',
     }}>

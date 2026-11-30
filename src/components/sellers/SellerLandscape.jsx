@@ -1,6 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { Typography, Skeleton } from 'antd';
-import { sellerApi } from '../../services/api';
+import React from 'react';
+import { Typography, Skeleton, Button } from 'antd';
 
 const { Text } = Typography;
 
@@ -10,89 +9,38 @@ const MP_COLORS = {
   'myntra': '#E65100',
 };
 
-const SellerLandscape = ({ statusFilter, marketplaceFilter, managerFilter, debouncedSearch }) => {
-  const [sellers, setSellers] = useState(null);
-  const [population,setPopulation]=useState(null);
-  const [asOf, setAsOf] = useState(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const params = { limit: 500 };
-        if (marketplaceFilter !== 'all') params.marketplace = marketplaceFilter;
-        if (managerFilter !== 'all') params.manager = managerFilter;
-        if (statusFilter !== 'all') params.status = statusFilter;
-        if (debouncedSearch) params.search = debouncedSearch;
-        const res = await sellerApi.getAll(params);
-        const list = res?.data?.sellers || (Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : []);
-        if (!cancelled) {
-          setSellers(list);
-          setPopulation(res?.data?.pagination?.total??null);
-          setAsOf(Date.now());
-        }
-      } catch {
-        if (!cancelled) {
-          setSellers([]);
-          setPopulation(null);
-          setAsOf(Date.now());
-        }
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [marketplaceFilter, managerFilter, statusFilter, debouncedSearch]);
-
-  const stats = useMemo(() => {
-    if (!sellers || asOf === null) return null;
-    const total = sellers.length;
-    const mp = {};
-    const status = { Active: 0, Paused: 0 };
-    let totalAsins = 0;
-    const fresh = { '24h': 0, '7d': 0, stale: 0 };
-    const now = asOf;
-
-    sellers.forEach(s => {
-      const mkt = (s.marketplace || '').toLowerCase() || 'unknown';
-      if (!mp[mkt]) mp[mkt] = { stores: 0, asins: 0 };
-      mp[mkt].stores += 1;
-      mp[mkt].asins += (s.totalAsins || 0);
-      totalAsins += (s.totalAsins || 0);
-      status[s.status === 'Active' ? 'Active' : 'Paused'] += 1;
-
-      const scraped = s.lastScraped ? new Date(s.lastScraped) : null;
-      if (scraped && !isNaN(scraped)) {
-        const hoursAgo = (now - scraped.getTime()) / 3600000;
-        if (hoursAgo <= 24) fresh['24h'] += 1;
-        else if (hoursAgo <= 168) fresh['7d'] += 1;
-        else fresh.stale += 1;
-      } else {
-        fresh.stale += 1;
-      }
-    });
-
-    const mpList = Object.entries(mp).map(([k, v]) => ({
-      marketplace: k,
-      stores: v.stores,
-      asins: v.asins,
-      share: total ? v.stores / total : 0,
-    })).sort((a, b) => b.stores - a.stores);
-
-    const avgAsins = total ? Math.round(totalAsins / total) : 0;
-
-    return { total, marketplaces: mpList, status, totalAsins, avgAsins, freshness: fresh };
-  }, [sellers, asOf]);
-
-  if (!stats) {
+// The statistics endpoint computes all counts across the authorized population.
+// This component only calculates display proportions; it never fetches a sample.
+const SellerLandscape = ({ data, loading, error, onRetry }) => {
+  if (error) {
     return (
-      <div style={{ background: '#fff', border: '1px solid var(--border-light, #d9e6e9)', borderRadius: 'var(--radius-lg)', padding: 16 }}>
-        <Skeleton active paragraph={{ rows: 1 }} title={{ width: '25%' }} />
+      <div data-testid="seller-landscape" role="alert" style={{ padding: 16, borderRadius: 'var(--radius-lg)', background: '#fff7f5' }}>
+        <Text>Seller statistics could not be loaded.</Text>
+        <Button type="link" onClick={onRetry}>Retry statistics</Button>
       </div>
     );
   }
+  if (!data) {
+    return (
+      <div data-testid="seller-landscape" aria-busy={loading} style={{ background: '#fff', border: '1px solid var(--border-light, #d9e6e9)', borderRadius: 'var(--radius-lg)', padding: 16 }}>
+        {loading ? <Skeleton active paragraph={{ rows: 1 }} title={{ width: '25%' }} /> : <Text type="secondary">Seller statistics are unavailable.</Text>}
+      </div>
+    );
+  }
+  const stats = {
+    total: data.totalStores,
+    totalAsins: data.totalAsins,
+    status: { Active: data.activeStores, Paused: data.pausedStores },
+    marketplaces: data.marketplaceBreakdown.map(mp => ({
+      ...mp, asins: mp.totalAsins, share: data.totalStores ? mp.stores / data.totalStores : 0,
+    })),
+    avgAsins: data.totalStores ? Math.round(data.totalAsins / data.totalStores) : 0,
+    freshness: data.freshness,
+  };
 
   if (stats.total === 0) {
     return (
-      <div style={{ background: '#fff', border: '1px solid var(--border-light, #d9e6e9)', borderRadius: 'var(--radius-lg)', padding: 16, textAlign: 'center' }}>
+      <div data-testid="seller-landscape" aria-busy={loading} style={{ background: '#fff', border: '1px solid var(--border-light, #d9e6e9)', borderRadius: 'var(--radius-lg)', padding: 16, textAlign: 'center' }}>
         <Text style={{ color: 'var(--text-muted, #94a3b8)', fontSize: 'var(--font-size-sm)', fontWeight: 600 }}>
           No storefronts match your current filters.
         </Text>
@@ -100,16 +48,16 @@ const SellerLandscape = ({ statusFilter, marketplaceFilter, managerFilter, debou
     );
   }
 
-  return (<>
-    {population!=null&&population>sellers.length&&<div role="status" style={{padding:8,color:'#92400e'}}>Landscape sample: first {sellers.length} of {population} matching sellers. These figures are not full-population totals.</div>}
-    <div style={{ background: '#fff', border: '1px solid var(--border-light, #d9e6e9)', borderRadius: 'var(--radius-lg)', overflow: 'hidden' }}>
+  return (
+    <div data-testid="seller-landscape" aria-busy={loading} title={data.asOf ? `Counts as of ${data.asOf.replace('T', ' ')} (business time)` : undefined} style={{ background: '#fff', border: '1px solid var(--border-light, #d9e6e9)', borderRadius: 'var(--radius-lg)', overflow: 'hidden' }}>
       <div style={{ padding: '12px 16px 8px', borderBottom: '1px solid var(--border-light, #d9e6e9)' }}>
         <Text style={{ fontSize: 'var(--font-size-xs)', fontWeight: 700, color: 'var(--text-secondary, #64748b)', letterSpacing: '0.08em', textTransform: 'uppercase' }}>
           Seller Landscape
         </Text>
         <Text style={{ fontSize: 'var(--font-size-xs)', color: 'var(--text-muted, #94a3b8)', marginLeft: 8 }}>
-          {stats.total} storefront{stats.total !== 1 ? 's' : ''}
+          {stats.total.toLocaleString('en-IN')} storefront{stats.total !== 1 ? 's' : ''}
         </Text>
+        {loading && <Text role="status" type="secondary" style={{ marginLeft: 8 }}>Updating statistics...</Text>}
       </div>
 
       <div style={{ display: 'flex' }}>
@@ -143,7 +91,7 @@ const SellerLandscape = ({ statusFilter, marketplaceFilter, managerFilter, debou
 
         <div style={{ flex: 1, padding: '14px 16px', borderRight: '1px solid var(--border-light, #d9e6e9)' }}>
           <Text style={{ fontSize: 'var(--font-size-xs)', fontWeight: 700, color: 'var(--text-secondary, #64748b)', letterSpacing: '0.05em', textTransform: 'uppercase', display: 'block', marginBottom: 8 }}>
-            Inventory Health
+            Catalog Size
           </Text>
           <div style={{ marginBottom: 8 }}>
             <div style={{ fontSize: 'var(--font-size-2xl)', fontWeight: 700, color: 'var(--text-primary, #0f172a)', lineHeight: 1 }}>
@@ -172,24 +120,25 @@ const SellerLandscape = ({ statusFilter, marketplaceFilter, managerFilter, debou
           </Text>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {[
-              { label: 'Last 24h', count: stats.freshness['24h'], color: '#2E7D32' },
-              { label: 'Last 7d', count: stats.freshness['7d'], color: '#E65100' },
-              { label: 'Stale', count: stats.freshness.stale, color: '#64748b' },
+              { label: 'Last 24h', count: stats.freshness.within24Hours, color: '#2E7D32' },
+              { label: '24h to 7d', count: stats.freshness.oneToSevenDays, color: '#E65100' },
+              { label: 'Older than 7d', count: stats.freshness.olderThanSevenDays, color: '#64748b' },
+              { label: 'Never synced', count: stats.freshness.neverSynced, color: '#94a3b8' },
+              { label: 'Future dated', count: stats.freshness.futureDated, color: '#B45309' },
             ].map((item) => (
               <div key={item.label} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <span style={{ width: 8, height: 8, borderRadius: '50%', background: item.color, flexShrink: 0 }} />
                 <div style={{ flex: 1, height: 6, borderRadius: 3, background: '#ECEFF1', overflow: 'hidden' }}>
                   <div style={{ width: `${stats.total ? (item.count / stats.total) * 100 : 0}%`, height: '100%', background: item.color, borderRadius: 3 }} />
                 </div>
-                <Text strong style={{ fontSize: 'var(--font-size-xs)', width: 20, textAlign: 'right' }}>{item.count}</Text>
-                <Text style={{ fontSize: 'var(--font-size-xs)', color: 'var(--text-muted, #94a3b8)', width: 44 }}>{item.label}</Text>
+                <Text strong style={{ fontSize: 'var(--font-size-xs)', minWidth: 26, textAlign: 'right' }}>{item.count.toLocaleString('en-IN')}</Text>
+                <Text style={{ fontSize: 'var(--font-size-xs)', color: 'var(--text-muted, #94a3b8)', width: 83 }}>{item.label}</Text>
               </div>
             ))}
           </div>
         </div>
       </div>
     </div>
-  </>
   );
 };
 
