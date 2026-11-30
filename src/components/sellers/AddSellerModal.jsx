@@ -1,243 +1,164 @@
-// components/sellers/AddSellerModal.jsx
-
-import React, {
-  useState, useEffect, useCallback, useMemo, memo
-} from 'react';
-import {
-  Store, LayoutGrid, Globe, Key, Users, ToggleRight
-} from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Button, Form, Input, Modal, Select, Space, Switch } from 'antd';
+import { Store } from 'lucide-react';
 import { sellerApi } from '../../services/api';
-import {
-  Modal, Form, Input, Select, Switch,
-  Space, Typography, Alert, Spin
-} from 'antd';
 import { useAuth } from '../../contexts/AuthContext';
-import { ModalHeader, ModalFooter } from './ModalShell';
-import styles from './SellerModals.module.css';
+import styles from './SellerWorkspaceModals.module.css';
 
-const { Text } = Typography;
+const MARKET_OPTIONS = [
+  { value: 'amazon.in', label: 'Amazon.in', permission: 'marketplace_amazon' },
+  { value: 'ajio', label: 'Ajio', permission: 'marketplace_ajio' },
+  { value: 'myntra', label: 'Myntra', permission: 'marketplace_myntra' },
+];
+const managerId = manager => typeof manager === 'string' ? manager : manager?._id || manager?.id;
+const managerName = manager => [manager.firstName, manager.lastName].filter(Boolean).join(' ') || 'Assigned manager';
+const normaliseMarket = value => ['amazon', 'amazon india', 'amazon_in', 'amazon-in'].includes(String(value).trim().toLowerCase()) ? 'amazon.in' : String(value || '').trim().toLowerCase();
 
-function normaliseManagerIds(managers) {
-  if (!Array.isArray(managers)) return [];
-  return managers.map(m => (typeof m === 'string' ? m : m._id)).filter(Boolean);
-}
-
-function normaliseManagerList(res) {
-  if (Array.isArray(res)) return res;
-  if (Array.isArray(res?.data)) return res.data;
-  if (Array.isArray(res?.managers)) return res.managers;
-  return [];
-}
-
-const AddSellerModal = memo(({
-  onClose, onSave, isAdmin, isGlobalUser, initialData
-}) => {
-  const {user}=useAuth();
-  const grants=user?.permissions||[];
-  const hasMarketGrant=['marketplace_amazon','marketplace_ajio','marketplace_myntra'].some(p=>grants.includes(p));
-  const canMarket=p=>!hasMarketGrant||grants.includes('*')||grants.includes(p);
-
-  const canAccessAmazon = canMarket('marketplace_amazon');
-  const canAccessAjio = canMarket('marketplace_ajio');
-  const canAccessMyntra = canMarket('marketplace_myntra');
-
-  const defaultMarketplace = useMemo(() => {
-    if (canAccessAmazon) return 'amazon.in';
-    if (canAccessAjio) return 'ajio';
-    if (canAccessMyntra) return 'myntra';
-    return 'amazon.in';
-  }, [canAccessAmazon, canAccessAjio, canAccessMyntra]);
-
+function SellerForm({ onClose, onSave, isGlobalUser, initialData }) {
+  const { user } = useAuth();
   const [form] = Form.useForm();
-  const [managers, setManagers] = useState([]);
-  const [loadingManagers, setLoadingManagers] = useState(true);
+  const [confirm, contextHolder] = Modal.useModal();
+  const [options, setOptions] = useState({ loading: true, error: null, managers: [] });
+  const [optionsAttempt, setOptionsAttempt] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState(null);
-
-  const watchedMarketplace = Form.useWatch('marketplace', form);
-  const watchedIsActive = Form.useWatch('isActive', form);
+  const saving = useRef(false);
+  const mounted = useRef(true);
+  const isEdit = Boolean(initialData);
+  const grants = user?.permissions || [];
+  const hasMarketGrant = MARKET_OPTIONS.some(item => grants.includes(item.permission));
+  const marketplaceOptions = MARKET_OPTIONS.filter(item => !hasMarketGrant || grants.includes('*') || grants.includes(item.permission));
+  const initialManagers = initialData?.managers || initialData?.assignedUserIds || [];
+  const initialValues = {
+    name: initialData?.name || '',
+    email: initialData?.email || '',
+    marketplace: normaliseMarket(initialData?.marketplace) || marketplaceOptions[0]?.value,
+    sellerId: initialData?.sellerId || '',
+    isActive: initialData ? initialData.status === 'Active' : true,
+    assignedUserIds: initialManagers.map(managerId).filter(Boolean),
+  };
 
   useEffect(() => {
-    let cancelled = false;
-    setLoadingManagers(true);
-    sellerApi.getOptions()
-      .then(res => { if (!cancelled) setManagers(normaliseManagerList(res)); })
-      .catch(() => { if (!cancelled) setManagers([]); })
-      .finally(() => { if (!cancelled) setLoadingManagers(false); });
-    return () => { cancelled = true; };
+    mounted.current = true;
+    return () => { mounted.current = false; };
   }, []);
 
   useEffect(() => {
-    if (initialData) {
-      form.setFieldsValue({
-        name: initialData.name ?? '',
-        email: initialData.email ?? initialData.Email ?? '',
-        marketplace: initialData.marketplace ?? defaultMarketplace,
-        sellerId: initialData.sellerId ?? '',
-        isActive: initialData.isActive ?? initialData.IsActive ?? initialData.status==='Active',
-        assignedUserIds: normaliseManagerIds(initialData.managers ?? initialData.assignedUserIds),
-      });
-    } else {
-      form.resetFields();
-      form.setFieldsValue({
-        marketplace: defaultMarketplace,
-        isActive: true,
-        assignedUserIds: [],
-      });
+    const controller = new AbortController();
+    sellerApi.getOptions({ signal: controller.signal }).then(result => {
+      if (controller.signal.aborted) return;
+      if (!result?.success || !Array.isArray(result.data)) throw new Error('Manager options could not be loaded.');
+      setOptions({ loading: false, error: null, managers: result.data });
+    }).catch(error => {
+      if (!controller.signal.aborted) setOptions({ loading: false, error: error.message || 'Manager options could not be loaded.', managers: [] });
+    });
+    return () => controller.abort();
+  }, [optionsAttempt]);
+
+  const managerOptions = useMemo(() => {
+    const choices = new Map(options.managers.map(manager => [managerId(manager), { value: managerId(manager), label: managerName(manager) }]));
+    for (const manager of initialData?.managers || []) {
+      const id = managerId(manager);
+      if (id && !choices.has(id)) choices.set(id, { value: id, label: typeof manager === 'object' ? managerName(manager) : 'Assigned manager', disabled: true });
     }
-  }, [initialData, defaultMarketplace, form]);
+    return [...choices.values()].filter(option => option.value);
+  }, [options.managers, initialData]);
 
-  const managerOptions = useMemo(() =>
-    managers.map(m => ({
-      label: `${m.firstName || ''} ${m.lastName || ''} (${m.email || ''})`.trim(),
-      value: m._id
-    })),
-    [managers]
-  );
+  function requestClose() {
+    if (saving.current) return;
+    if (!form.isFieldsTouched()) return onClose();
+    confirm.confirm({
+      title: 'Discard unsaved changes?',
+      content: 'Your changes to this seller have not been saved.',
+      okText: 'Discard changes', cancelText: 'Keep editing',
+      okButtonProps: { danger: true }, onOk: onClose,
+    });
+  }
 
-  const handleSubmit = useCallback(async () => {
+  async function submit() {
+    if (saving.current) return;
+    saving.current = true;
     setSubmitError(null);
     try {
       const values = await form.validateFields();
-      setSubmitting(true);
-      if(initialData){delete values.marketplace;delete values.sellerId;}
-      await onSave({
-        ...values,
-        status: values.isActive ? 'Active' : 'Inactive',
-      });
-    } catch (error) {
-      if (!error?.errorFields) {
-        setSubmitError(error?.message || 'Failed to save. Please try again.');
+      const assignmentsChanged = form.isFieldTouched('assignedUserIds');
+      if (assignmentsChanged && (options.loading || options.error)) throw new Error('Reload account managers before saving assignment changes.');
+      // Build a small explicit payload. Integration credentials and read-only
+      // profile fields can never be copied from the response into this request.
+      const payload = {
+        name: values.name.trim(),
+        email: values.email?.trim() || '',
+        status: values.isActive ? 'Active' : 'Paused',
+      };
+      if (!isEdit) {
+        payload.marketplace = values.marketplace;
+        payload.sellerId = values.sellerId.trim();
       }
+      if (isGlobalUser && (!isEdit || assignmentsChanged) && !options.loading && !options.error) payload.assignedUserIds = values.assignedUserIds || [];
+      setSubmitting(true);
+      await onSave(payload);
+    } catch (error) {
+      if (!mounted.current) return;
+      if (error?.errorFields?.length) form.scrollToField(error.errorFields[0].name, { focus: true });
+      else setSubmitError(error?.message || 'Seller could not be saved. Your changes are still here.');
     } finally {
-      setSubmitting(false);
+      saving.current = false;
+      if (mounted.current) setSubmitting(false);
     }
-  }, [form, onSave,initialData]);
-
-  const isEditMode = !!initialData;
+  }
 
   return (
-    <Modal
-      open={true}
-      onCancel={onClose}
-      destroyOnHidden
-      centered
-      width={560}
-      className={styles.modalContent}
-      closable={false}
-      footer={null}
+    <Modal open centered width={640} destroyOnHidden className={styles.formModal}
+      title={<div className={styles.dialogTitle}><Store size={19} /><span>{isEdit ? `Edit seller: ${initialData.name}` : 'Create seller'}</span></div>}
+      onCancel={requestClose} keyboard={!submitting} mask={{ closable: !submitting }}
+      closable={{ disabled: submitting }}
+      footer={<div className={styles.formFooter}>
+        <span className={styles.muted}>{submitting ? 'Saving seller changes...' : 'Required fields are marked with *.'}</span>
+        <Space><Button onClick={requestClose} disabled={submitting}>Cancel</Button><Button type="primary" onClick={submit} loading={submitting}>{isEdit ? 'Save changes' : 'Create seller'}</Button></Space>
+      </div>}
     >
-      <ModalHeader
-        icon={Store}
-        title={isEditMode ? 'Edit Seller Details' : 'Configure New Store'}
-        subtitle={isEditMode ? `Updating ${initialData?.name || 'seller'}` : 'Fill in the details to register a new storefront'}
-      />
-      {submitError && (
-        <Alert type="error" showIcon message={submitError} closable
-          onClose={() => setSubmitError(null)}
-          style={{ marginBottom: 16, borderRadius: "var(--radius-md)" }} />
-      )}
-
-      <Form form={form} layout="vertical" requiredMark={false} disabled={submitting}>
-        <div style={{ paddingTop: 8 }}>
-          {/* Brand Name */}
-          <Form.Item name="name"
-            label={<FieldLabel icon={<LayoutGrid size={13} color="var(--text-muted, #94a3b8)" />} text="BRAND NAME" required />}
-            rules={[{ required: true, message: 'Brand name is required' }]}
-            style={{ marginBottom: 16 }}>
-            <Input placeholder="e.g. 101-BHARVITA"
-              style={{ height: 38, borderRadius: "var(--radius-md)", fontWeight: 600, fontSize: 'var(--font-size-sm)' }}
-              maxLength={100} />
-          </Form.Item>
-
-          {/* Marketplace + Seller ID */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 16 }}>
-            <Form.Item name="marketplace"
-              label={<FieldLabel icon={<Globe size={13} color="var(--text-muted, #94a3b8)" />} text="MARKETPLACE" required />}
-              rules={[{ required: true }]}
-              style={{ marginBottom: 0 }}>
-              <Select disabled={isEditMode} size="small" style={{ borderRadius: "var(--radius-md)" }}>
-                {canAccessAmazon && <Select.Option value="amazon.in">Amazon.in</Select.Option>}
-                {canAccessAjio && <Select.Option value="ajio">Ajio</Select.Option>}
-                {canAccessMyntra && <Select.Option value="myntra">Myntra</Select.Option>}
-              </Select>
+      {contextHolder}
+      <div data-testid="seller-form" className={styles.formBody}>
+        <p className={styles.intro}>{isEdit ? 'Update the seller profile and account ownership.' : 'Add a storefront and assign the people responsible for it.'}</p>
+        {submitError && <Alert role="alert" type="error" showIcon title="Seller could not be saved" description={submitError} />}
+        <Form form={form} layout="vertical" initialValues={initialValues} disabled={submitting} onFinish={submit} scrollToFirstError>
+          <section className={styles.formSection} aria-labelledby="seller-identity-heading">
+            <h3 id="seller-identity-heading">Storefront identity</h3>
+            <Form.Item name="name" label="Seller name" rules={[{ required: true, whitespace: true, message: 'Enter a seller name.' }, { min: 2, max: 255, transform: value => value?.trim(), message: 'Use between 2 and 255 characters.' }]}>
+              <Input autoFocus maxLength={255} placeholder="Enter the storefront or brand name" autoComplete="organization" />
             </Form.Item>
-            <Form.Item name="sellerId"
-              label={
-                <FieldLabel icon={<Key size={13} color="var(--text-muted, #94a3b8)" />}
-                  text="SELLER ID"
-                  required />
-              }
-              rules={[{
-                required: !isEditMode,
-                message: 'Seller ID is required'
-              }]}
-              style={{ marginBottom: 0 }}>
-              <Input disabled={isEditMode} placeholder="External seller ID"
-                style={{ height: 38, borderRadius: "var(--radius-md)", fontWeight: 600, fontFamily: 'monospace', color: 'var(--color-info-blue, #0288D1)' }}
-                maxLength={100} />
+            <div className={styles.fieldGrid}>
+              <Form.Item name="marketplace" label="Marketplace" rules={[{ required: true, message: 'Select a marketplace.' }]}>
+                <Select aria-label="Marketplace" disabled={isEdit || submitting} options={marketplaceOptions} />
+              </Form.Item>
+              <Form.Item name="sellerId" label="Seller ID" rules={[{ required: !isEdit, whitespace: true, message: 'Enter the external seller ID.' }, { max: 100, message: 'Use at most 100 characters.' }]}>
+                <Input maxLength={100} disabled={isEdit} placeholder="External seller ID" autoComplete="off" />
+              </Form.Item>
+            </div>
+            {isEdit && <p className={styles.fieldHint}>Marketplace and seller ID identify this storefront and cannot be changed here.</p>}
+          </section>
+          <section className={styles.formSection} aria-labelledby="seller-ownership-heading">
+            <h3 id="seller-ownership-heading">Contact and ownership</h3>
+            <Form.Item name="email" label="Contact email" rules={[{ max: 255, message: 'Use at most 255 characters.' }, { validator: (_, value) => !value?.trim() || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim()) ? Promise.resolve() : Promise.reject(new Error('Enter a valid email address.')) }]}>
+              <Input maxLength={255} placeholder="seller@example.com" autoComplete="email" />
             </Form.Item>
-          </div>
-
-          {/* Email */}
-          <Form.Item name="email"
-            label={<FieldLabel icon={<Globe size={13} color="var(--text-muted, #94a3b8)" />} text="EMAIL" />}
-            style={{ marginBottom: 16 }}>
-            <Input placeholder="seller@example.com" type="email"
-              style={{ height: 38, borderRadius: "var(--radius-md)", fontSize: 'var(--font-size-sm)' }} />
-          </Form.Item>
-
-          {/* Active Status */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16 }}>
-            <Form.Item name="isActive" label={
-              <FieldLabel icon={<ToggleRight size={13} color="var(--text-muted, #94a3b8)" />} text="STATUS" />
-            } valuePropName="checked" style={{ marginBottom: 0 }}>
-              <Switch checkedChildren="Active" unCheckedChildren="Inactive" />
-            </Form.Item>
-          </div>
-
-          {/* Brand Managers */}
-          <Form.Item name="assignedUserIds"
-            label={<FieldLabel icon={<Users size={13} color="var(--text-muted, #94a3b8)" />} text="BRAND MANAGER" />}
-            style={{ marginBottom: 0 }}>
-            <Select mode="multiple" size="small"
-              placeholder={loadingManagers ? 'Loading managers…' : '— Unassigned (Public Pool) —'}
-              style={{ borderRadius: "var(--radius-md)" }}
-              options={managerOptions}
-              maxTagCount="responsive"
-              loading={loadingManagers}
-              notFoundContent={
-                loadingManagers ? <Spin size="small" /> :
-                  <Text style={{ fontSize: 'var(--font-size-sm)', color: 'var(--text-muted, #94a3b8)' }}>No managers found</Text>
-              }
-              filterOption={(input, opt) =>
-                (opt?.label || '').toLowerCase().includes(input.toLowerCase())
-              }
-            />
-          </Form.Item>
-        </div>
-      </Form>
-      <ModalFooter
-        onCancel={onClose}
-        onConfirm={handleSubmit}
-        confirmText={isEditMode ? 'Save Changes' : 'Create Seller'}
-        loading={submitting}
-      />
+            {isGlobalUser && <>
+              {options.error && <Alert role="alert" type="warning" showIcon title="Account managers are unavailable" description="Existing assignments will be kept. You can save other profile changes or retry to edit assignments." action={<Button size="small" onClick={() => { setOptions({ loading: true, error: null, managers: [] }); setOptionsAttempt(value => value + 1); }}>Retry managers</Button>} />}
+              <Form.Item name="assignedUserIds" label="Account managers" extra="Choose the managers responsible for this storefront.">
+                <Select aria-label="Account managers" mode="multiple" options={managerOptions} optionFilterProp="label" showSearch maxTagCount="responsive" loading={options.loading} disabled={submitting || options.loading || Boolean(options.error)} placeholder={options.loading ? 'Loading account managers...' : 'No managers assigned'} />
+              </Form.Item>
+            </>}
+          </section>
+          <section className={styles.statusSection}>
+            <div><h3>Seller status</h3><p>Paused sellers retain their catalog and history. Synchronization stays paused until they are resumed.</p></div>
+            <Form.Item name="isActive" valuePropName="checked" noStyle><Switch aria-label="Seller status" checkedChildren="Active" unCheckedChildren="Paused" /></Form.Item>
+          </section>
+        </Form>
+      </div>
     </Modal>
   );
-});
+}
 
-const FieldLabel = memo(({ icon, text, required, optional }) => (
-  <Space size={4} style={{ marginBottom: 4 }}>
-    {icon}
-    <Text strong style={{ fontSize: 'var(--font-size-xs)', color: 'var(--text-secondary, #64748b)', letterSpacing: '0.05em' }}>
-      {text}
-    </Text>
-    {required && <span style={{ color: 'var(--text-danger, #D32F2F)', fontSize: 'var(--font-size-sm)', lineHeight: 1 }}>*</span>}
-    {optional && (
-      <Text style={{ fontSize: 'var(--font-size-xs)', color: 'var(--text-muted, #94a3b8)', fontWeight: 400 }}>(optional)</Text>
-    )}
-  </Space>
-));
-
-export default AddSellerModal;
+export default function AddSellerModal(props) {
+  return <SellerForm key={props.initialData?._id || 'new-seller'} {...props} />;
+}

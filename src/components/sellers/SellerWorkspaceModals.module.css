@@ -1,0 +1,127 @@
+.dialogTitle { display: flex; align-items: center; gap: 10px; min-width: 0; color: #0f172a; }
+.dialogTitle > span { overflow-wrap: anywhere; }
+.formModal, .catalogModal { max-width: calc(100vw - 24px); }
+.formModal :global(.ant-modal-container), .catalogModal :global(.ant-modal-container) { padding: 0; overflow: hidden; border-radius: 16px; }
+.formModal :global(.ant-modal-content), .catalogModal :global(.ant-modal-content) { padding: 0; overflow: hidden; border-radius: 16px; }
+.formModal :global(.ant-modal-header), .catalogModal :global(.ant-modal-header) { margin: 0; padding: 20px 48px 18px 24px; border-bottom: 1px solid #e2e8f0; }
+.formModal :global(.ant-modal-footer), .catalogModal :global(.ant-modal-footer) { margin: 0; padding: 14px 24px; border-top: 1px solid #e2e8f0; background: #fff; }
+.formModal :global(.ant-modal-body) { max-height: min(72dvh, calc(100dvh - 170px), 760px); overflow-y: auto; overscroll-behavior: contain; }
+.formBody { padding: 20px 24px; }
+.formBody > :global(.ant-alert) { margin-bottom: 16px; }
+.formBody :global(.ant-form-item) { margin-bottom: 16px; }
+.formBody :global(.ant-form-item-label) { font-weight: 600; }
+.intro { margin: 0 0 24px; font-size: 13px; color: #64748b; line-height: 1.6; }
+.formSection { padding-bottom: 14px; margin-bottom: 20px; border-bottom: 1px solid #e2e8f0; }
+.formSection > h3, .statusSection h3 { margin: 0 0 16px; font-size: 14px; font-weight: 700; color: #0f172a; }
+.formSection > :global(.ant-alert) { margin: 0 0 16px; }
+.fieldGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.fieldGrid > * { min-width: 0; }
+.fieldHint { margin: -4px 0 4px; font-size: 12px; line-height: 1.6; color: #64748b; }
+.statusSection { display: flex; gap: 20px; align-items: center; justify-content: space-between; }
+.statusSection h3 { margin-bottom: 6px; }
+.statusSection p { margin: 0; max-width: 390px; color: #64748b; font-size: 12px; line-height: 1.6; }
+.statusSection > :global(.ant-switch) { flex-shrink: 0; }
+.formFooter, .drawerFooter { display: flex; align-items: center; justify-content: space-between; gap: 16px; text-align: left; }
+.muted { color: #64748b; font-size: 12px; line-height: 1.6; }
+.detailsDrawer :global(.ant-drawer-header) { padding: 20px 24px; }
+.detailsDrawer :global(.ant-drawer-body) { padding: 24px; overscroll-behavior: contain; }
+.detailsDrawer :global(.ant-drawer-footer) { padding: 16px 24px; }
+.detailsDrawer :global(.ant-drawer-title) { overflow-wrap: anywhere; }
+.detailBody { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+.profileHero { display: flex; gap: 16px; align-items: center; }
+.profileIcon { display: grid; place-items: center; width: 58px; height: 58px; flex-shrink: 0; color: #1976d2; background: #eaf3ff; border: 1px solid #d5e6fa; border-radius: 16px; }
+.profileHeading { min-width: 0; flex: 1; }
+.profileHeading h2 { margin: 3px 0 5px; font-size: 23px; line-height: 1.25; overflow-wrap: anywhere; color: #0f172a; }
+.profileHeading code { font-size: 12px; color: #64748b; overflow-wrap: anywhere; }
+.eyebrow { color: #1976d2; font-size: 11px; letter-spacing: .06em; font-weight: 700; text-transform: uppercase; }
+.detailActions { display: flex; gap: 8px; flex-wrap: wrap; }
+.detailSection { padding: 20px; border: 1px solid #e2e8f0; border-radius: 12px; background: #fff; }
+.detailSection > h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 18px; font-size: 14px; color: #0f172a; }
+.detailsGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 24px; margin: 0; }
+.detailItem { min-width: 0; }
+.detailItem dt { font-size: 11px; color: #64748b; font-weight: 600; margin-bottom: 5px; }
+.detailItem dd { margin: 0; color: #334155; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.detailItem code { font-size: 12px; }
+.countGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.countGrid > div { padding: 14px 16px; background: #f8fafc; border-radius: 10px; }
+.countGrid span { display: block; color: #64748b; font-size: 12px; }
+.countGrid strong { display: block; color: #0f172a; font-size: 27px; line-height: 1.3; margin-top: 5px; font-variant-numeric: tabular-nums; }
+.textAction { border: none; padding: 0; margin: 16px 0 0; background: none; color: #1976d2; font-size: 12px; display: flex; gap: 4px; align-items: center; cursor: pointer; }
+.textAction:focus-visible { outline: 2px solid #1976d2; outline-offset: 4px; border-radius: 3px; }
+.managerList { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 14px; }
+.managerList li { display: flex; gap: 10px; align-items: center; min-width: 0; }
+.managerAvatar { display: grid; place-items: center; width: 34px; height: 34px; flex-shrink: 0; border-radius: 50%; background: #eef2f6; color: #475569; font-size: 11px; font-weight: 700; }
+.managerList li > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.managerList strong { color: #334155; font-size: 13px; }
+.managerList li > div > span { color: #64748b; font-size: 12px; overflow-wrap: anywhere; }
+.detailSection .fieldHint { margin-top: 18px; margin-bottom: 0; }
+.catalogModal :global(.ant-modal-body) { height: min(72dvh, calc(100dvh - 210px), 800px); display: flex; flex-direction: column; min-height: 240px; overflow: hidden; }
+.catalogWorkspace { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+.catalogSummary { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 14px 24px 0; font-size: 12px; color: #64748b; }
+.catalogSummary strong { color: #334155; }
+.catalogToolbar { display: flex; gap: 10px; padding: 16px 24px; flex-wrap: wrap; align-items: center; border-bottom: 1px solid #e2e8f0; }
+.catalogSearch { flex: 1 1 220px; min-width: 0; }
+.catalogStatus { flex: 0 1 150px; min-width: 120px; }
+.catalogTools { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+.catalogBody { flex: 1; min-height: 0; min-width: 0; overflow: auto; overscroll-behavior: contain; padding: 0 24px 18px; }
+.catalogBody > :global(.ant-alert) { margin-top: 16px; }
+.catalogBody :global(.ant-table-wrapper), .catalogBody :global(.ant-spin-nested-loading) { min-width: 0; }
+.catalogBody :global(.ant-table) { font-size: 12px; }
+.catalogBody :global(.ant-table-cell) { vertical-align: middle; }
+.catalogBody :global(.ant-table-thead > tr > th) { font-size: 11px; background: #f8fafc; }
+.catalogProduct { display: flex; gap: 10px; align-items: center; min-width: 0; }
+.catalogProduct > img, .catalogPlaceholder { width: 38px; height: 46px; flex-shrink: 0; border: 1px solid #e2e8f0; border-radius: 6px; object-fit: contain; background: #f8fafc; }
+.catalogPlaceholder { display: grid; place-items: center; color: #94a3b8; }
+.catalogProduct > div { min-width: 0; }
+.catalogCode { display: block; border: 0; padding: 0; background: none; font: inherit; font-family: ui-monospace, monospace; font-weight: 650; color: #1976d2; cursor: pointer; text-align: left; }
+.catalogCode:focus-visible { outline: 2px solid #1976d2; outline-offset: 3px; }
+.catalogProduct small { display: block; color: #64748b; margin-top: 4px; overflow-wrap: anywhere; }
+.productTitle { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; line-height: 1.55; color: #334155; }
+.catalogFooter { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
+.catalogFooter :global(.ant-pagination) { display: flex; flex-wrap: wrap; row-gap: 8px; }
+.catalogSelection { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 24px; background: #eaf3ff; border-bottom: 1px solid #d5e6fa; }
+.catalogSelection > span { font-size: 12px; font-weight: 600; color: #1e40af; }
+.catalogNotice { margin: 10px 24px 0; }
+.subDialogBody { display: flex; flex-direction: column; gap: 16px; padding: 20px 24px; }
+.subDialogBody p { margin: 0; font-size: 13px; color: #64748b; line-height: 1.6; }
+.subDialogBody label { display: block; margin-bottom: 6px; color: #334155; font-size: 12px; font-weight: 600; }
+.subDialogBody :global(.ant-select) { width: 100%; }
+.productGallery { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; }
+.productGallery :global(.ant-image) { border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden; }
+.productSectionTitle { font-size: 13px; color: #334155; margin: 0 0 10px; }
+.productBullets { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; color: #475569; font-size: 12px; line-height: 1.6; }
+@media (max-width: 640px) {
+  .formModal, .catalogModal { max-width: calc(100vw - 16px); margin: 8px auto; }
+  .formModal :global(.ant-modal-header), .catalogModal :global(.ant-modal-header) { padding: 16px 44px 14px 16px; }
+  .formModal :global(.ant-modal-footer), .catalogModal :global(.ant-modal-footer) { padding: 12px 16px; }
+  .formBody { padding: 16px; }
+  .fieldGrid { grid-template-columns: 1fr; gap: 0; }
+  .formFooter, .drawerFooter { align-items: flex-start; flex-wrap: wrap; gap: 10px; }
+  .formFooter > :global(.ant-space) { margin-left: auto; }
+  .formFooter > .muted { max-width: 160px; }
+  .statusSection { gap: 10px; }
+  .detailsDrawer :global(.ant-drawer-body) { padding: 16px; }
+  .detailsDrawer :global(.ant-drawer-header), .detailsDrawer :global(.ant-drawer-footer) { padding: 16px; }
+  .profileHero { gap: 10px; flex-wrap: wrap; }
+  .profileIcon { width: 46px; height: 46px; border-radius: 12px; }
+  .profileHeading h2 { font-size: 20px; }
+  .detailSection { padding: 16px; }
+  .detailsGrid { grid-template-columns: 1fr; gap: 15px; }
+  .countGrid { gap: 8px; }
+  .countGrid > div { padding: 12px; }
+  .countGrid strong { font-size: 23px; }
+  .detailActions > button { flex-grow: 1; }
+  .catalogModal :global(.ant-modal-body) { height: min(72dvh, calc(100dvh - 210px)); }
+  .catalogSummary { padding: 12px 16px 0; }
+  .catalogToolbar { padding: 12px 16px; gap: 8px; }
+  .catalogSearch { flex-basis: 100%; }
+  .catalogStatus { flex: 1 1 120px; }
+  .catalogTools { margin-left: 0; }
+  .catalogBody { padding: 0 12px 12px; }
+  .catalogSelection { padding: 10px 16px; }
+  .catalogNotice { margin: 8px 16px 0; }
+  .catalogFooter { gap: 10px; }
+  .catalogFooter > :global(.ant-pagination) { width: 100%; justify-content: center; }
+  .catalogFooter > button { margin-left: auto; }
+  .subDialogBody { padding: 16px; }
+}

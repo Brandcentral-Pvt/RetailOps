@@ -1,0 +1,118 @@
+import React, { useMemo } from 'react';
+import { Button, Dropdown, Empty, Grid, Pagination, Select, Table, Tag, Tooltip } from 'antd';
+import { ArrowUpRight, Ellipsis, FolderOpen, Pause, Pencil, Play, RefreshCw, Star, Upload, Zap } from 'lucide-react';
+import styles from '../../pages/Sellers.module.css';
+import { recordedSellerTimestampParts } from './sellerPresentation.mjs';
+
+const marketplaceLabel = value => {
+  const market = String(value || '').trim().toLowerCase();
+  if (['amazon', 'amazon.in', 'amazon india', 'amazon_in', 'amazon-in'].includes(market)) return 'Amazon.in';
+  return ({ ajio: 'Ajio', myntra: 'Myntra' })[market] || value || 'Not recorded';
+};
+
+const recordedDate = value => recordedSellerTimestampParts(value) || { date: value ? 'Unknown timestamp' : 'Never synced', time: null };
+
+function SellerActions({ seller, canEdit, canManage, canViewCatalog, canImport, canSync, syncingIds, liveSyncingIds, onOpen, onEdit, onCatalog, onImport, onSync, onLiveSync, onPriority, onToggleStatus }) {
+  const active = seller.status === 'Active';
+  const busy = Boolean(seller._saving || syncingIds.has(seller._id) || liveSyncingIds.has(seller._id));
+  const items = [
+    { key: 'details', label: 'Seller details', icon: <ArrowUpRight size={15} />, onClick: () => onOpen(seller) },
+    ...(canViewCatalog ? [{ key: 'catalog', label: 'Open catalog', icon: <FolderOpen size={15} />, onClick: () => onCatalog(seller) }] : []),
+    ...(canEdit ? [{ key: 'edit', label: 'Edit seller', icon: <Pencil size={15} />, disabled: busy, onClick: () => onEdit(seller) }] : []),
+    ...(canImport ? [{ key: 'import', label: 'Import catalog', icon: <Upload size={15} />, disabled: !active || busy, onClick: () => onImport(seller) }] : []),
+    ...(canSync ? [
+      { type: 'divider' },
+      { key: 'sync', label: syncingIds.has(seller._id) ? 'Sync starting' : 'Sync catalog', icon: <RefreshCw size={15} />, disabled: !active || busy, onClick: () => onSync(seller._id) },
+      ...(marketplaceLabel(seller.marketplace) === 'Amazon.in' ? [{ key: 'live', label: liveSyncingIds.has(seller._id) ? 'Live sync running' : 'Live sync', icon: <Zap size={15} />, disabled: !active || busy, onClick: () => onLiveSync(seller._id) }] : []),
+    ] : []),
+    ...(canEdit ? [{ key: 'priority', label: seller.isPriority ? 'Remove priority' : 'Mark as priority', icon: <Star size={15} />, disabled: busy, onClick: () => onPriority(seller._id) }] : []),
+    ...(canManage ? [
+      { type: 'divider' },
+      { key: 'status', label: active ? 'Pause seller' : 'Resume seller', icon: active ? <Pause size={15} /> : <Play size={15} />, disabled: busy, danger: active, onClick: () => onToggleStatus(seller._id) },
+    ] : []),
+  ];
+  return <Dropdown menu={{ items }} trigger={['click']} placement="bottomRight">
+    <Button type="text" aria-label={`Actions for ${seller.name}`} icon={<Ellipsis size={18} />} className={styles.actionButton} />
+  </Dropdown>;
+}
+
+export default function SellerTable({ sellers, loading, error, total, page, limit, sortBy, sortOrder, onSortChange, onPageChange, onPageSizeChange, selectedIds, onSelectionChange, canEdit, canManage, canViewCatalog, canImport, canSync, syncingIds, liveSyncingIds, liveSyncStatuses, onOpen, onEdit, onCatalog, onImport, onSync, onLiveSync, onPriority, onToggleStatus, hasFilters, onReset, onAdd }) {
+  const screens = Grid.useBreakpoint();
+  const mobile = !screens.md;
+  const sorted = key => ({ sorter: true, sortOrder: sortBy === key ? (sortOrder === 'asc' ? 'ascend' : 'descend') : null });
+  const columns = [
+    {
+      title: 'STORE DETAILS', key: 'name', dataIndex: 'name', fixed: 'left', width: mobile ? 180 : 280, ...sorted('name'),
+      onCell: () => ({ 'data-testid': 'seller-identity' }),
+      render: (_, seller) => <div className={styles.identity}>
+        <span className={styles.sellerAvatar} aria-hidden="true">{seller.name?.slice(0, 2).toUpperCase() || 'SE'}</span>
+        <div className={styles.identityText}>
+          <div className={styles.nameLine}>
+            <Tooltip title={seller.name}><button type="button" className={styles.sellerName} aria-label={`Open ${seller.name}`} onClick={() => onOpen(seller)}>{seller.name}</button></Tooltip>
+            {seller.isPriority && <Star size={13} className={styles.priorityIcon} aria-label="Priority seller" />}
+          </div>
+          <span className={styles.sellerId} title={seller.sellerId || undefined}>{seller.sellerId || 'No external ID recorded'}</span>
+        </div>
+      </div>,
+    },
+    { title: 'MARKETPLACE', key: 'marketplace', dataIndex: 'marketplace', width: 135, ...sorted('marketplace'), render: value => <Tag className={styles.marketTag}>{marketplaceLabel(value)}</Tag> },
+    {
+      title: 'ACCOUNT MANAGER', key: 'managers', dataIndex: 'managers', width: 205,
+      render: managers => !managers?.length ? <span className={styles.muted}>Unassigned</span> : <div className={styles.managers}>
+        <span className={styles.managerAvatar} aria-hidden="true">{managers[0].firstName?.charAt(0)}{managers[0].lastName?.charAt(0)}</span>
+        <span className={styles.managerName} title={`${managers[0].firstName || ''} ${managers[0].lastName || ''}`.trim()}>{`${managers[0].firstName || ''} ${managers[0].lastName || ''}`.trim() || 'Assigned manager'}</span>
+        {managers.length > 1 && <Tooltip title={managers.slice(1).map(manager => `${manager.firstName || ''} ${manager.lastName || ''}`.trim()).join(', ')}><span className={styles.moreManagers}>+{managers.length - 1}</span></Tooltip>}
+      </div>,
+    },
+    {
+      title: 'INVENTORY', key: 'totalAsins', dataIndex: 'totalAsins', width: 145, ...sorted('totalAsins'),
+      render: (value, seller) => {
+        const content = <><strong>{Number(value || 0).toLocaleString('en-IN')} ASINs</strong><span>{Number(seller.activeAsins || 0).toLocaleString('en-IN')} active</span></>;
+        return canViewCatalog ? <button type="button" className={styles.inventoryButton} onClick={() => onCatalog(seller)} aria-label={`Open catalog for ${seller.name}`}>{content}</button> : <div className={styles.inventoryValue}>{content}</div>;
+      },
+    },
+    {
+      title: 'LAST SYNC', key: 'lastScraped', dataIndex: 'lastScraped', width: 165, ...sorted('lastScraped'),
+      render: (value, seller) => {
+        const record = recordedDate(value);
+        const pending = liveSyncingIds.has(seller._id) || syncingIds.has(seller._id);
+        const progress = liveSyncStatuses[seller._id]?.progress;
+        return <div className={styles.syncCell}><span>{record.date}</span><small>{pending ? `Sync running${progress?.total ? ` (${progress.processed || 0}/${progress.total})` : ''}` : record.time ? `${record.time} recorded` : 'No recorded sync'}</small></div>;
+      },
+    },
+    { title: 'STATUS', key: 'status', dataIndex: 'status', width: 105, ...sorted('status'), render: status => <span className={`${styles.status} ${status === 'Active' ? styles.statusActive : styles.statusPaused}`}><span aria-hidden="true" />{status === 'Active' ? 'Active' : 'Paused'}</span> },
+    {
+      title: <span className={styles.srOnly}>Actions</span>, key: 'actions', width: 62, fixed: mobile ? undefined : 'right', align: 'center',
+      render: (_, seller) => <SellerActions {...{ seller, canEdit, canManage, canViewCatalog, canImport, canSync, syncingIds, liveSyncingIds, onOpen, onEdit, onCatalog, onImport, onSync, onLiveSync, onPriority, onToggleStatus }} />,
+    },
+  ];
+  const rowSelection = useMemo(() => canSync ? {
+    selectedRowKeys: selectedIds, onChange: onSelectionChange, fixed: true, columnWidth: 38,
+    getCheckboxProps: seller => ({ name: seller.name, 'aria-label': `Select ${seller.name}`, disabled: seller.status !== 'Active' || Boolean(seller._saving) }),
+  } : undefined, [canSync, selectedIds, onSelectionChange]);
+  const rangeStart = total ? (page - 1) * limit + 1 : 0;
+  return <section className={styles.tablePanel} data-testid="seller-table" aria-labelledby="seller-directory-title">
+    <div className={styles.tableHeading}>
+      <div><h2 id="seller-directory-title">Seller directory</h2><p>{error ? 'Seller count unavailable' : loading ? 'Updating seller records' : `${total.toLocaleString('en-IN')} matching storefronts`}</p></div>
+      <span className={styles.tableHint}>Scroll horizontally for more details</span>
+    </div>
+    <div className={styles.tableViewport}>
+      <Table columns={columns} dataSource={sellers} rowKey="_id" rowSelection={rowSelection} loading={loading} size="middle" className={styles.sellerTable} pagination={false} scroll={{ x: (mobile ? 997 : 1097) + (canSync ? 38 : 0), y: 'min(64vh, 680px)' }}
+        onChange={(_pagination, _filters, sorter, extra) => {
+          if (extra.action !== 'sort') return;
+          const selected = Array.isArray(sorter) ? sorter[0] : sorter;
+          onSortChange({ sortBy: selected?.order ? selected.columnKey : 'name', sortOrder: selected?.order === 'descend' ? 'desc' : 'asc' });
+        }}
+        locale={{ emptyText: error ? <div className={styles.emptyState}>Seller list is unavailable.</div> : loading ? null : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={hasFilters ? 'No sellers match these filters.' : 'No sellers in your current access scope.'}>
+          {hasFilters ? <Button onClick={onReset}>Clear filters</Button> : canEdit && <Button type="primary" onClick={onAdd}>Add seller</Button>}
+        </Empty> }} />
+    </div>
+    <div className={styles.tableFooter}>
+      <span aria-live="polite">{error ? 'Seller count unavailable' : loading ? 'Loading sellers' : `Showing ${rangeStart.toLocaleString('en-IN')} to ${Math.min(page * limit, total).toLocaleString('en-IN')} of ${total.toLocaleString('en-IN')}`}</span>
+      <div className={styles.paginationControls}>
+        <label className={styles.pageSize}>Rows <Select aria-label="Sellers per page" value={limit} onChange={onPageSizeChange} options={[25, 50, 100].map(value => ({ value, label: String(value) }))} popupMatchSelectWidth={false} /></label>
+        <Pagination current={page} pageSize={limit} total={total} onChange={onPageChange} showSizeChanger={false} showLessItems responsive simple={!screens.sm} />
+      </div>
+    </div>
+  </section>;
+}

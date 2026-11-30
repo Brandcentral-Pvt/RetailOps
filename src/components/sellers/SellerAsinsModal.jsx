@@ -1,744 +1,284 @@
-// components/sellers/SellerAsinsModal.jsx
-
-import React, {
-  useState, useMemo, useCallback,
-  useRef, Suspense, lazy, memo
-} from 'react';
-import {
-  Table, Button, Input, Space, Tag, Typography,
-  Tooltip, Modal, Badge, Row, Col, Progress, Popover,
-  Empty, Divider, Popconfirm
-} from 'antd';
-import {
-  Package, RefreshCw, Plus, Database,
-  CheckCircle2, PauseCircle, Eye, Edit3, Trash2,
-  AlertCircle, FileSpreadsheet
-} from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Alert, Button, Dropdown, Empty, Input, Image, Modal, Pagination, Select, Space, Table, Tag } from 'antd';
+import { MoreHorizontal, Package, Plus, RefreshCw, Search, Upload } from 'lucide-react';
 import { asinApi } from '../../services/api';
 import { useToast } from '../../contexts/ToastContext';
-import { ModalHeader, ModalFooter } from './ModalShell';
-import styles from './SellerModals.module.css';
+import styles from './SellerWorkspaceModals.module.css';
+import { formatRecordedSellerTimestamp as dateLabel } from './sellerPresentation.mjs';
 
-// ─── Lazy sub-modals ──────────────────────────────────────────────────────────
-const AddBulkAsinModal = lazy(() => import('./AddBulkAsinModal'));
-const EditAsinModal = lazy(() => import('./EditAsinModal'));
-const AsinDetailsModal = lazy(() => import('./AsinDetailsModal'));
+const rowId = row => row._id || row.Id;
+const codeFor = row => row.asinCode || row.AsinCode || 'Unknown identifier';
+const money = value => value === null || value === undefined || value === '' || !Number.isFinite(Number(value)) ? 'Not recorded' : Number(value).toLocaleString('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 });
+const STATUS_OPTIONS = [
+  { value: 'all', label: 'Current catalog' }, { value: 'Active', label: 'Active' },
+  { value: 'Paused', label: 'Paused' }, { value: 'Scraping', label: 'Scraping' },
+  { value: 'Archived', label: 'Archived' },
+];
 
-const { Text } = Typography;
+function CatalogRecord({ record, onClose }) {
+  const numeric = (value, decimals = 0) => value == null || value === '' || !Number.isFinite(Number(value)) ? 'Not recorded' : Number(value).toLocaleString('en-IN', { maximumFractionDigits: decimals });
+  const images = [...new Set([record.mainImageUrl, record.imageUrl, ...(Array.isArray(record.images) ? record.images : [])].filter(value => typeof value === 'string' && value))];
+  const bullets = (Array.isArray(record.bulletPointsText) ? record.bulletPointsText : Array.isArray(record.bulletPointsList) ? record.bulletPointsList : []).filter(point => typeof point === 'string');
+  const marketplace = String(record.marketplace || '').toLowerCase();
+  let marketplaceUrl;
+  if (record.pageUrl) {
+    try {
+      const candidate = new URL(record.pageUrl);
+      if (['http:', 'https:'].includes(candidate.protocol) && /(^|\.)(amazon\.in|ajio\.com|myntra\.com)$/.test(candidate.hostname)) marketplaceUrl = candidate.href;
+    } catch { /* A malformed saved URL is not exposed as a navigation action. */ }
+  }
+  if (!marketplaceUrl && /^amazon/.test(marketplace)) marketplaceUrl = `https://www.amazon.in/dp/${encodeURIComponent(codeFor(record))}`;
+  if (!marketplaceUrl && marketplace === 'ajio') marketplaceUrl = `https://www.ajio.com/p/${encodeURIComponent(codeFor(record))}`;
+  return <Modal open centered title={`Product details: ${codeFor(record)}`} width={600} className={styles.formModal} onCancel={onClose} footer={<Button onClick={onClose}>Close product details</Button>}>
+    <div className={styles.subDialogBody}>
+      {images.length > 0 && <Image.PreviewGroup><div className={styles.productGallery}>{images.slice(0, 7).map((src, index) => <Image key={src} src={src} alt={`${codeFor(record)} product image ${index + 1}`} width={index ? 64 : 150} height={index ? 80 : 160} styles={{ image: { objectFit: 'contain' } }} />)}</div></Image.PreviewGroup>}
+      <p>{record.title || 'Product title has not been recorded.'}</p>
+      <dl className={styles.detailsGrid}>
+        {[
+          ['Identifier', codeFor(record)], ['SKU', record.sku || 'Not recorded'],
+          ['Status', record.status || 'Not recorded'], ['Recorded price', money(record.currentPrice)],
+          ['Availability', record.availabilityStatus || 'Not recorded'], ['Last recorded sync', dateLabel(record.lastScraped)],
+          ['Brand', record.brand || 'Not recorded'], ['Category', record.category || 'Not recorded'],
+          ['MRP', money(record.mrp)], ['Uploaded price', money(record.uploadedPrice)],
+          ['Best seller rank', numeric(record.bsr)], ['Customer rating', numeric(record.rating, 1)],
+          ['Reviews', numeric(record.reviewCount)], ['Sold by', record.soldBy || 'Not recorded'],
+        ].map(([label, value]) => <div className={styles.detailItem} key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+      </dl>
+      {Array.isArray(record.subBSRs) && record.subBSRs.some(rank => typeof rank === 'string' || typeof rank === 'number') && <section><h3 className={styles.productSectionTitle}>Subcategory ranks</h3><Space wrap>{record.subBSRs.filter(rank => typeof rank === 'string' || typeof rank === 'number').map((rank, index) => <Tag key={index}>{rank}</Tag>)}</Space></section>}
+      <section><h3 className={styles.productSectionTitle}>Product bullet points</h3>{bullets.length ? <ul className={styles.productBullets}>{bullets.map((point, index) => <li key={index}>{point}</li>)}</ul> : <p>No structured bullet points recorded.</p>}</section>
+      {marketplaceUrl && <Button href={marketplaceUrl} target="_blank" rel="noopener noreferrer">Open marketplace listing</Button>}
+      <p className={styles.fieldHint}>Values reflect the latest stored record. They are not a live marketplace check.</p>
+    </div>
+  </Modal>;
+}
 
-// ─── Component ────────────────────────────────────────────────────────────────
+function CatalogEdit({ record, onClose, onSave, busy, error }) {
+  const [sku, setSku] = useState(record.sku || '');
+  const [status, setStatus] = useState(record.status || 'Active');
+  return <Modal open centered title={`Edit product: ${codeFor(record)}`} width={500} className={styles.formModal} onCancel={() => !busy && onClose()} keyboard={!busy} mask={{ closable: !busy }} closable={{ disabled: busy }}
+    footer={<Space><Button disabled={busy} onClick={onClose}>Cancel</Button><Button type="primary" loading={busy} onClick={() => onSave({ sku: sku.trim(), status })}>Save product changes</Button></Space>}>
+    <div className={styles.subDialogBody}>
+      {error && <Alert role="alert" type="error" showIcon title="Product could not be saved" description={error} />}
+      <div><label htmlFor="catalog-edit-code">Identifier</label><Input id="catalog-edit-code" value={codeFor(record)} disabled /></div>
+      <div><label htmlFor="catalog-edit-sku">SKU</label><Input id="catalog-edit-sku" value={sku} onChange={event => setSku(event.target.value)} disabled={busy} /></div>
+      <div><label htmlFor="catalog-edit-status">Product status</label><Select id="catalog-edit-status" aria-label="Product status" value={status} onChange={setStatus} disabled={busy} options={STATUS_OPTIONS.filter(option => ['Active', 'Paused', 'Archived'].includes(option.value))} /></div>
+    </div>
+  </Modal>;
+}
 
-const SellerAsinsModal = memo(({
-  seller,
-  asins,
-  onClose,
-  onDeleteAsin,
-  onToggleStatus,
-  onUpdateAsin,
-  onSyncAsin,
-  isAdmin,
-  onRefresh,
-  pagination = { page: 1, limit: 50, total: 0, totalPages: 0 },
-  onLoadMore,
-  loading = false,
-}) => {
+function CatalogAdd({ seller, onClose, onAdd, busy, error }) {
+  const [text, setText] = useState('');
+  const codes = [...new Set(text.split(/[\s,;]+/).map(value => value.trim().toUpperCase()).filter(Boolean))];
+  const amazon = /^amazon/i.test(seller.marketplace || '');
+  const invalid = codes.filter(code => amazon ? !/^[A-Z0-9]{10}$/.test(code) : code.length > 100);
+  return <Modal open centered title={`Add ASINs: ${seller.name}`} width={580} className={styles.formModal} onCancel={() => !busy && onClose()} keyboard={!busy} mask={{ closable: !busy }} closable={{ disabled: busy }}
+    footer={<Space><Button disabled={busy} onClick={onClose}>Cancel</Button><Button type="primary" loading={busy} disabled={!codes.length || invalid.length > 0 || codes.length > 500} onClick={() => onAdd(codes)}>Add {codes.length || ''} ASINs</Button></Space>}>
+    <div className={styles.subDialogBody}>
+      <p>{amazon ? 'Enter Amazon ASINs with 10 letters or numbers.' : 'Enter the marketplace identifiers for this seller.'} Use one per line or separate them with commas. A single submission supports up to 500 identifiers.</p>
+      {error && <Alert role="alert" type="error" showIcon title="Products could not be added" description={error} />}
+      <div><label htmlFor="catalog-new-codes">Catalog identifiers</label><Input.TextArea id="catalog-new-codes" autoFocus rows={8} value={text} onChange={event => setText(event.target.value)} disabled={busy} placeholder="Enter identifiers" /></div>
+      {invalid.length > 0 && <Alert type="error" showIcon title={`${invalid.length} invalid identifier${invalid.length === 1 ? '' : 's'}`} description={invalid.slice(0, 5).join(', ')} />}
+      {codes.length > 500 && <Alert type="error" title="Reduce this batch to 500 identifiers." />}
+      <p>{codes.length} unique identifier{codes.length === 1 ? '' : 's'} entered.</p>
+    </div>
+  </Modal>;
+}
+
+export default function SellerAsinsModal({
+  seller, asins = [], onClose, onDeleteAsin, onToggleStatus, onUpdateAsin, onSyncAsin,
+  onRefresh, pagination = { page: 1, limit: 50, total: 0, totalPages: 0 },
+  onPageChange, loading = false, error = null, searchQuery = '', onSearchChange,
+  statusFilter = 'all', onStatusChange, canView = false, canManage = false,
+  canImport = false, canSync = false, canDelete = false,
+}) {
   const { addToast } = useToast();
+  const [confirm, contextHolder] = Modal.useModal();
+  const [selection, setSelection] = useState({ key: '', ids: [] });
+  const [busyLabel, setBusyLabel] = useState('');
+  const [actionError, setActionError] = useState(null);
+  const [editing, setEditing] = useState(null);
+  const [inspecting, setInspecting] = useState(null);
+  const [adding, setAdding] = useState(false);
+  const fileInput = useRef(null);
+  const writing = useRef(false);
+  const mounted = useRef(true);
+  const active = seller?.status === 'Active';
+  const editable = canView && canManage && active;
+  const busy = Boolean(busyLabel);
+  const key = JSON.stringify([seller?._id, pagination.page, pagination.limit, searchQuery, statusFilter]);
+  const rows = canView && !error ? asins : [];
+  const selected = selection.key === key ? selection.ids.filter(id => rows.some(row => rowId(row) === id)) : [];
+  const hasFilters = Boolean(searchQuery) || statusFilter !== 'all';
 
-  // ── Submodal state ─────────────────────────────────────────────────────
-  const [showAddAsinModal, setShowAddAsinModal] = useState(false);
-  const [showEditAsinModal, setShowEditAsinModal] = useState(false);
-  const [showDetailsModal, setShowDetailsModal] = useState(false);
-  const [editingAsin, setEditingAsin] = useState(null);
-  const [detailedAsin, setDetailedAsin] = useState(null);
-
-  // ── Progress / submitting ──────────────────────────────────────────────
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [submitProgress, setSubmitProgress] = useState(0);
-  const [isBulkDeleting, setIsBulkDeleting] = useState(false);
-
-  // ── Selection ─────────────────────────────────────────────────────────
-  const [selectedIds, setSelectedIds] = useState(new Set());
-  const [matchText, setMatchText] = useState('');
-
-  // Refs for file inputs — avoids document.getElementById
-  const catalogInputRef = useRef(null);
-
-  const totalAsins = seller?.totalAsins ?? pagination?.total ?? 0;
-
-  // ─── Progress helpers ─────────────────────────────────────────────────
-
-  const progressIntervalRef = useRef(null);
-
-  const startProgress = useCallback((startAt = 10) => {
-    setIsSubmitting(true);
-    setSubmitProgress(startAt);
-    progressIntervalRef.current = setInterval(() => {
-      setSubmitProgress(prev => Math.min(prev + 5, 90));
-    }, 400);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
   }, []);
 
-  const stopProgress = useCallback(() => {
-    if (progressIntervalRef.current) {
-      clearInterval(progressIntervalRef.current);
-      progressIntervalRef.current = null;
-    }
-    setSubmitProgress(100);
-    setTimeout(() => {
-      setIsSubmitting(false);
-      setSubmitProgress(0);
-    }, 400);
-  }, []);
-
-  // ─── Selection handlers ────────────────────────────────────────────────
-
-  const handleMatchPastedAsins = useCallback(async () => {
-    if (!matchText.trim()) return;
-
-    const codes = matchText
-      .split(/[,\s\n\t]+/)
-      .map(a => a.trim().toUpperCase())
-      .filter(Boolean);
-
-    if (codes.length === 0) return;
-
-    setIsSubmitting(true);
+  async function write(label, operation) {
+    if (writing.current || !active) return false;
+    writing.current = true;
+    setBusyLabel(label);
+    setActionError(null);
     try {
-      const result = await asinApi.matchAsins(seller._id, codes);
-      const matchedIds = result.matchedIds || [];
+      await operation();
+      return true;
+    } catch (error) {
+      if (mounted.current) setActionError(error?.message || 'This catalog change could not be completed.');
+      return false;
+    } finally {
+      writing.current = false;
+      if (mounted.current) setBusyLabel('');
+    }
+  }
 
-      if (matchedIds.length > 0) {
-        setSelectedIds(prev => {
-          const next = new Set(prev);
-          matchedIds.forEach(id => next.add(id));
-          return next;
+  function confirmDelete(record) {
+    if (!editable || !canDelete) return;
+    confirm.confirm({
+      title: `Delete ${codeFor(record)}?`,
+      content: 'This permanently removes the catalog record. Archive it instead if its history needs to be retained.',
+      okText: 'Delete product', cancelText: 'Cancel', okButtonProps: { danger: true },
+      onOk: async () => {
+        const saved = await write('Deleting product...', () => onDeleteAsin?.(rowId(record)));
+        if (!saved) throw new Error('Delete failed.');
+      },
+    });
+  }
+
+  async function bulkStatus(status) {
+    if (!editable || !selected.length) return;
+    await write('Updating selected products...', async () => {
+      const failedIds = [];
+      let next = 0;
+      let completed = 0;
+      // Keep the existing per-record API while limiting request pressure. Stop
+      // scheduling additional writes if access revocation closes this view.
+      const worker = async () => {
+        while (mounted.current && next < selected.length) {
+          const id = selected[next++];
+          try { await asinApi.update(id, { status }); completed++; }
+          catch { failedIds.push(id); }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(4, selected.length) }, worker));
+      if (!mounted.current) return;
+      await onRefresh?.();
+      if (!mounted.current) return;
+      setSelection({ key, ids: failedIds });
+      if (failedIds.length) throw new Error(`${completed} products updated; ${failedIds.length} failed. Refresh and retry the remaining records.`);
+      addToast(`${completed} products updated to ${status}.`, 'success');
+    });
+  }
+
+  function confirmBulkDelete() {
+    if (!editable || !canDelete || !selected.length) return;
+    confirm.confirm({
+      title: `Delete ${selected.length} selected products?`,
+      content: 'This permanently removes the selected catalog records. Selection contains only records on the current page.',
+      okText: 'Delete selected', cancelText: 'Cancel', okButtonProps: { danger: true },
+      onOk: async () => {
+        const saved = await write('Deleting selected products...', async () => {
+          await asinApi.bulkDelete(selected);
+          await onRefresh?.();
+          if (mounted.current) setSelection({ key, ids: [] });
         });
-        addToast(`Matched and selected ${matchedIds.length} ASIN(s) from database.`, 'success');
-      } else {
-        addToast('None of the pasted ASINs matched items in the database.', 'warning');
-      }
-      setMatchText('');
-    } catch (error) {
-      addToast(error.message || 'Failed to match ASINs', 'error');
-    } finally {
-      setIsSubmitting(false);
-    }
-  }, [matchText, seller._id, addToast]);
+        if (!saved) throw new Error('Delete failed.');
+      },
+    });
+  }
 
-  const handleSelectAllFromDatabase = useCallback(async () => {
-    startProgress(20);
-    try {
-      const result = await asinApi.getBySeller(seller._id, { page: 1, limit: 5000 });
-      if (result?.asins) {
-        setSelectedIds(new Set(result.asins.map(a => a._id)));
-        addToast(`Selected all ${result.asins.length} ASINs.`, 'success');
-      }
-    } catch (error) {
-      addToast(error.message || 'Failed to fetch all ASINs', 'error');
-    } finally {
-      stopProgress();
-    }
-  }, [seller._id, addToast, startProgress, stopProgress]);
-
-  // ── Bulk status update ─────────────────────────────────────────────────
-
-  const handleBulkStatusUpdate = useCallback(async (newStatus) => {
-    if (selectedIds.size === 0) return;
-    setIsSubmitting(true);
-    setSubmitProgress(10);
-
-    const ids = Array.from(selectedIds);
-    let completed = 0;
-
-    try {
-      await Promise.all(ids.map(async (id) => {
-        await asinApi.update(id, { status: newStatus });
-        completed++;
-        setSubmitProgress(Math.round(10 + (completed / ids.length) * 85));
-      }));
-
-      setSubmitProgress(100);
-      addToast(`Updated ${selectedIds.size} item(s) to ${newStatus}.`, 'success');
-      setSelectedIds(new Set());
-      await onRefresh?.();
-    } catch (error) {
-      addToast(error.message || 'Failed to update status', 'error');
-    } finally {
-      setIsSubmitting(false);
-      setSubmitProgress(0);
-    }
-  }, [selectedIds, onRefresh, addToast]);
-
-  // ── Bulk delete ────────────────────────────────────────────────────────
-
-  const executeBulkDelete = useCallback(async () => {
-    if (selectedIds.size === 0) return;
-    setIsBulkDeleting(true);
-    setIsSubmitting(true);
-    setSubmitProgress(30);
-    try {
-      const result = await asinApi.bulkDelete(Array.from(selectedIds));
-      setSubmitProgress(100);
-      addToast(result?.message || `Deleted ${selectedIds.size} items.`, 'success');
-      setSelectedIds(new Set());
-      await onRefresh?.();
-    } catch (error) {
-      addToast(error.message || 'Bulk delete failed', 'error');
-    } finally {
-      setIsBulkDeleting(false);
-      setIsSubmitting(false);
-      setSubmitProgress(0);
-    }
-  }, [selectedIds, onRefresh, addToast]);
-
-  // ── File upload handlers ───────────────────────────────────────────────
-
-  const handleFileUpload = useCallback(async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const name = file.name.toLowerCase();
-    if (!['.csv', '.xlsx', '.xls'].some(ext => name.endsWith(ext))) {
-      addToast('Please upload a CSV or Excel file.', 'error');
-      e.target.value = '';
+  async function upload(event) {
+    const input = event.target;
+    const file = input.files?.[0];
+    if (!file || !canImport || !canView || !active) return;
+    if (!/\.(csv|xlsx|xls)$/i.test(file.name)) {
+      setActionError('Choose a CSV or Excel catalog file.');
+      input.value = '';
       return;
     }
-
-    startProgress(10);
-    try {
-      const result = await asinApi.importCsv(file, seller._id);
-      addToast(result?.message || 'Catalog processed successfully.', 'success');
+    await write('Importing catalog...', async () => {
+      const response = await asinApi.importCsv(file, seller._id);
       await onRefresh?.();
-    } catch (error) {
-      addToast(error.message || 'Failed to process file', 'error');
-    } finally {
-      stopProgress();
-      e.target.value = '';
-    }
-  }, [seller._id, addToast, onRefresh, startProgress, stopProgress]);
+      if (mounted.current) addToast(response?.message || 'Catalog import completed.', 'success');
+    });
+    input.value = '';
+  }
 
-  // ── ASIN sub-modal handlers ────────────────────────────────────────────
-
-  const handleEditAsin = useCallback((asin) => {
-    setEditingAsin(asin);
-    setShowEditAsinModal(true);
-  }, []);
-
-  const handleViewDetails = useCallback((asin) => {
-    setDetailedAsin(asin);
-    setShowDetailsModal(true);
-  }, []);
-
-  // Receives pre-validated string[] from AddBulkAsinModal
-  const handleBulkAddAsins = useCallback(async (validAsins) => {
-    if (!validAsins.length) return;
-
-    startProgress(20);
-    try {
-      const payload = validAsins.map(code => ({
-        asinCode: code,
-        seller: seller._id,
-        status: 'Active',
-      }));
-
-      const result = await asinApi.createBulk(payload);
-      setSubmitProgress(100);
-      await onRefresh?.();
-
-      if (result?.duplicatesCount > 0) {
-        addToast(
-          `${result.insertedCount} added · ${result.duplicatesCount} skipped (duplicates).`,
-          'warning'
-        );
-      } else {
-        addToast(
-          `Added ${result?.insertedCount ?? validAsins.length} ASIN(s) successfully.`,
-          'success'
-        );
+  const columns = [
+    { title: 'PRODUCT', key: 'product', width: 220, fixed: 'left', render: (_, record) => <div className={styles.catalogProduct}>
+      {record.imageUrl ? <img src={record.imageUrl} alt="" loading="lazy" /> : <span className={styles.catalogPlaceholder}><Package size={17} /></span>}
+      <div><button className={styles.catalogCode} aria-label={`View product ${codeFor(record)}`} onClick={() => setInspecting(record)}>{codeFor(record)}</button><small>{record.sku || 'No SKU recorded'}</small></div>
+    </div> },
+    { title: 'TITLE', key: 'title', width: 260, render: (_, record) => <div className={styles.productTitle} title={record.title}>{record.title || 'Title not recorded'}</div> },
+    { title: 'RECORDED PRICE', key: 'price', width: 145, align: 'right', render: (_, record) => money(record.currentPrice) },
+    { title: 'STATUS', key: 'status', width: 120, render: (_, record) => <Tag color={record.status === 'Active' ? 'success' : record.status === 'Archived' ? 'default' : 'warning'}>{record.status || 'Unknown'}</Tag> },
+    { title: 'LAST SYNC', key: 'sync', width: 180, render: (_, record) => <span className={styles.muted}>{dateLabel(record.lastScraped)}</span> },
+    { title: 'ACTIONS', key: 'actions', width: 82, align: 'center', render: (_, record) => {
+      const items = [{ key: 'details', label: 'View product details', onClick: () => setInspecting(record) }];
+      if (editable) {
+        items.push({ key: 'edit', label: 'Edit product', disabled: busy, onClick: () => { setActionError(null); setEditing(record); } });
+        if (['Active', 'Paused'].includes(record.status)) items.push({ key: 'status', label: record.status === 'Active' ? 'Pause product' : 'Resume product', disabled: busy, onClick: () => write('Updating product...', () => onToggleStatus?.(rowId(record), record.status)) });
+        if (record.status !== 'Archived') items.push({ key: 'archive', label: 'Archive product', disabled: busy, onClick: () => confirm.confirm({ title: `Archive ${codeFor(record)}?`, content: 'The record is retained and removed from the current catalog view.', okText: 'Archive product', onOk: async () => { if (!await write('Archiving product...', () => onUpdateAsin?.(rowId(record), { status: 'Archived' }))) throw new Error('Archive failed.'); } }) });
       }
+      if (canSync && active && record.status !== 'Archived') items.push({ key: 'sync', label: 'Sync product', disabled: busy, onClick: () => write('Starting product sync...', () => onSyncAsin?.(rowId(record))) });
+      if (editable && canDelete) items.push({ type: 'divider' }, { key: 'delete', label: 'Delete product', danger: true, disabled: busy, onClick: () => confirmDelete(record) });
+      return <Dropdown trigger={['click']} menu={{ items }}><Button type="text" aria-label={`Actions for product ${codeFor(record)}`} icon={<MoreHorizontal size={17} />} /></Dropdown>;
+    } },
+  ];
+  const rowSelection = editable ? {
+    selectedRowKeys: selected,
+    onChange: ids => setSelection({ key, ids }),
+    columnWidth: 40,
+    getCheckboxProps: record => ({ disabled: busy || loading, 'aria-label': `Select product ${codeFor(record)}` }),
+  } : undefined;
 
-      setShowAddAsinModal(false);
-    } catch (error) {
-      addToast(error.message || 'Failed to add ASINs', 'error');
-    } finally {
-      stopProgress();
-    }
-  }, [seller._id, onRefresh, addToast, startProgress, stopProgress]);
-
-  // ── Table columns ──────────────────────────────────────────────────────
-
-  const columns = useMemo(() => [
-    {
-      title: '',
-      key: 'image',
-      width: 56,
-      render: (_, record) => (
-        record.imageUrl ? (
-          <Popover
-            content={<img src={record.imageUrl} alt={record.asinCode} style={{ maxWidth: 300, maxHeight: 300, borderRadius: 'var(--radius-md)' }} />}
-            trigger="hover"
-            placement="right"
-          >
-            <img
-              src={record.imageUrl}
-              alt={record.asinCode}
-              style={{ width: 40, height: 40, objectFit: 'cover', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-light, #d9e6e9)', cursor: 'pointer' }}
-            />
-          </Popover>
-        ) : (
-          <div style={{ width: 40, height: 40, borderRadius: 'var(--radius-md)', border: '1px solid var(--border-light, #d9e6e9)', background: 'var(--bg-secondary, #f8fafc)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            <Package size={16} style={{ color: 'var(--text-muted, #94a3b8)' }} />
-          </div>
-        )
-      ),
-    },
-    {
-      title: 'IDENTIFIER',
-      dataIndex: 'asinCode',
-      key: 'asinCode',
-      width: 140,
-      sorter: (a, b) => (a.asinCode || '').localeCompare(b.asinCode || ''),
-      render: (text, record) => (
-        <div>
-          <Text strong code style={{ fontSize: 'var(--font-size-sm)', color: 'var(--text-primary, #0f172a)' }}>{text}</Text>
-          {record.lastScraped && (
-            <div style={{ fontSize: 'var(--font-size-xs)', color: 'var(--text-muted, #94a3b8)', marginTop: 2 }}>
-              Synced {new Date(record.lastScraped).toLocaleDateString()}
-            </div>
-          )}
-        </div>
-      ),
-    },
-    {
-      title: 'IDENTITY & SPECS',
-      key: 'identity',
-      width: 250,
-      render: (_, record) => (
-        <div>
-          <Text strong style={{ fontSize: 'var(--font-size-xs)', color: 'var(--text-primary, #27272a)' }}>
-            {record.sku || 'UNASSIGNED-SKU'}
-          </Text>
-          <div style={{ maxWidth: 280, marginTop: 2 }}>
-            <Text
-              type="secondary"
-              style={{ fontSize: 'var(--font-size-xs)' }}
-              ellipsis={{ tooltip: record.title || 'Loading title...' }}
-            >
-              {record.title || 'Loading title from marketplace...'}
-            </Text>
-          </div>
-        </div>
-      ),
-    },
-    {
-      title: 'COMMERCIALS',
-      key: 'commercials',
-      width: 150,
-      sorter: (a, b) => (a.currentPrice || 0) - (b.currentPrice || 0),
-      render: (_, record) => (
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-            <Text strong style={{ fontSize: 'var(--font-size-sm)', color: 'var(--text-primary, #0f172a)' }}>
-              ₹{record.currentPrice?.toLocaleString() || '0'}
-            </Text>
-            {record.buyBoxWin && (
-              <Tag color="gold" style={{ fontSize: 'var(--font-size-xs)', padding: '0 4px', margin: 0, lineHeight: '16px' }}>
-                WINNER
-              </Tag>
-            )}
-          </div>
-          <Text type="secondary" style={{ fontSize: 'var(--font-size-xs)' }}>
-            Rank: #{record.bsr || 'N/A'}
-          </Text>
-        </div>
-      ),
-    },
-    {
-      title: 'STATUS',
-      dataIndex: 'status',
-      key: 'status',
-      width: 100,
-      align: 'center',
-      render: (status, record) => (
-        <Button
-          type="text"
-          size="small"
-          icon={
-            status === 'Active'
-              ? <CheckCircle2 size={14} color="var(--text-success, #2E7D32)" />
-              : <PauseCircle size={14} color="var(--text-muted, #94a3b8)" />
-          }
-          onClick={() => onToggleStatus(record._id, status)}
-          style={{
-            fontWeight: 600,
-            fontSize: 'var(--font-size-xs)',
-            textTransform: 'uppercase',
-            color: status === 'Active' ? 'var(--text-success, #2E7D32)' : 'var(--text-muted, #94a3b8)',
-          }}
-        >
-          {status}
-        </Button>
-      ),
-    },
-    {
-      title: 'ACTIONS',
-      key: 'actions',
-      width: 130,
-      fixed: 'right',
-      render: (_, record) => (
-        <Space size={4}>
-          <Tooltip title="View Details">
-            <Button
-              type="text" size="small"
-              icon={<Eye size={14} />}
-              onClick={() => handleViewDetails(record)}
-            />
-          </Tooltip>
-          <Tooltip title="Sync Now">
-            <Button
-              type="text" size="small"
-              icon={<RefreshCw size={14} />}
-              onClick={() => onSyncAsin(record._id)}
-            />
-          </Tooltip>
-          <Tooltip title="Edit ASIN">
-            <Button
-              type="text" size="small"
-              icon={<Edit3 size={14} />}
-              onClick={() => handleEditAsin(record)}
-            />
-          </Tooltip>
-          {isAdmin && (
-            <Popconfirm
-              title="Delete this ASIN?"
-              description="This will permanently remove all associated data."
-              onConfirm={() => onDeleteAsin(record._id)}
-              okText="Delete"
-              cancelText="Cancel"
-              okButtonProps={{ danger: true }}
-              placement="left"
-            >
-              <Tooltip title="Delete ASIN">
-                <Button type="text" size="small" danger icon={<Trash2 size={14} />} />
-              </Tooltip>
-            </Popconfirm>
-          )}
-        </Space>
-      ),
-    },
-  ], [onToggleStatus, onSyncAsin, onDeleteAsin, handleViewDetails, handleEditAsin, isAdmin]);
-
-  // ── Row selection ──────────────────────────────────────────────────────
-
-  const rowSelection = useMemo(() => ({
-    selectedRowKeys: Array.from(selectedIds),
-    onChange: (keys) => setSelectedIds(new Set(keys)),
-    selections: [
-      Table.SELECTION_ALL,
-      Table.SELECTION_INVERT,
-      Table.SELECTION_NONE,
-    ],
-  }), [selectedIds]);
-
-  // ─── Render ───────────────────────────────────────────────────────────
-
-  return (
-    <Modal
-      open={true}
-      onCancel={onClose}
-      width={1300}
-      footer={null}
-      closable={false}
-      destroyOnHidden
-      className={styles.modalContent}
-      style={{ top: 20 }}
-      styles={{
-        body: {
-          padding: 0,
-          maxHeight: '85vh',
-          overflow: 'hidden',
-          borderRadius: 'var(--radius-lg)',
-        },
-      }}
+  return <>
+    {contextHolder}
+    <Modal open centered width={1220} destroyOnHidden className={styles.catalogModal}
+      title={<div className={styles.dialogTitle}><Package size={19} /><span>Catalog: {seller?.name || 'Storefront'}</span></div>}
+      onCancel={() => !writing.current && onClose()} keyboard={!busy} mask={{ closable: !busy }} closable={{ disabled: busy }}
+      footer={<div className={styles.catalogFooter}>
+        <span className={styles.muted}>{busyLabel || (loading ? 'Loading catalog...' : error ? 'Catalog unavailable' : `${pagination.total.toLocaleString('en-IN')} matching records`)}</span>
+        {canView && <Pagination size="small" current={pagination.page} pageSize={pagination.limit} total={pagination.total} showSizeChanger pageSizeOptions={[25, 50, 100, 200]} showQuickJumper={false} disabled={loading || busy || Boolean(error)} onChange={(page, limit) => onPageChange?.(page, limit)} />}
+        <Button disabled={busy} onClick={onClose}>Close catalog</Button>
+      </div>}
     >
-      <div style={{ height: '85vh', display: 'flex', flexDirection: 'column' }}>
-
-        {/* ── Header ─────────────────────────────────────────────── */}
-        <ModalHeader
-          icon={Package}
-          title={`Product Catalog — ${seller?.name ?? 'Unknown Store'}`}
-          subtitle={
-            <Space size={8} style={{ marginTop: 2 }}>
-              {seller?.marketplace && (
-                <Tag style={{
-                  background: 'var(--bg-secondary, #f4f4f5)',
-                  border: '1px solid var(--border-light, #d9e6e9)',
-                  borderRadius: 'var(--radius-md, 8px)',
-                  fontWeight: 600,
-                  textTransform: 'uppercase',
-                  fontSize: 'var(--font-size-xs)',
-                }}>
-                  {seller.marketplace}
-                </Tag>
-              )}
-              <Text type="secondary" style={{ fontSize: 'var(--font-size-xs)' }}>
-                <Badge status="processing" />
-                {' '}{totalAsins.toLocaleString()} Products
-              </Text>
-            </Space>
-          }
-          extra={
-            <Tooltip title="Refresh">
-              <Button icon={<RefreshCw size={15} />} onClick={onRefresh} loading={loading} />
-            </Tooltip>
-          }
-        />
-
-        {/* ── Bulk Action Bar ────────────────────────────────────── */}
-        {selectedIds.size > 0 && (
-          <div style={{
-            padding: '10px 24px',
-            background: 'var(--text-primary, #0f172a)',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            position: 'sticky',
-            top: 85,
-            zIndex: 9,
-          }}>
-            <Space>
-              <Tag color="blue" style={{ fontSize: 'var(--font-size-xs)', fontWeight: 600 }}>
-                {selectedIds.size} Selected
-              </Tag>
-              <Text style={{ color: 'var(--text-muted, #94a3b8)', fontSize: 'var(--font-size-sm)' }}>
-                Bulk actions for selected ASINs
-              </Text>
-            </Space>
-            <Space size={8}>
-              <Button
-                size="small"
-                type="primary"
-                icon={<CheckCircle2 size={13} />}
-                onClick={() => handleBulkStatusUpdate('Active')}
-                loading={isSubmitting}
-                style={{ background: 'var(--text-success, #2E7D32)', borderColor: 'var(--text-success, #2E7D32)', fontWeight: 600 }}
-              >
-                Mark Active
-              </Button>
-              <Button
-                size="small"
-                icon={<PauseCircle size={13} />}
-                onClick={() => handleBulkStatusUpdate('Paused')}
-                loading={isSubmitting}
-                style={{ background: 'var(--color-warning, #E65100)', borderColor: 'var(--color-warning, #E65100)', color: '#fff', fontWeight: 600 }}
-              >
-                Mark Paused
-              </Button>
-              <Popconfirm
-                title={`Delete ${selectedIds.size} selected ASIN(s)?`}
-                description="This permanently removes all associated historical data."
-                onConfirm={executeBulkDelete}
-                okText="Delete All"
-                cancelText="Cancel"
-                okButtonProps={{ danger: true }}
-              >
-                <Button
-                  size="small"
-                  danger
-                  icon={<Trash2 size={13} />}
-                  loading={isBulkDeleting}
-                >
-                  Delete Selected
-                </Button>
-              </Popconfirm>
-              <Button
-                size="small"
-                onClick={() => setSelectedIds(new Set())}
-                style={{ color: 'var(--text-muted, #94a3b8)' }}
-              >
-                Clear
-              </Button>
-            </Space>
+      <div data-testid="seller-catalog" className={styles.catalogWorkspace}>
+        <div className={styles.catalogSummary}><span><strong>{seller?.marketplace || 'Marketplace not recorded'}</strong> · {seller?.sellerId || 'Seller ID not recorded'}</span><span>{canManage ? 'Selection applies to the current page only.' : 'Catalog records within your seller access.'}</span></div>
+        {!active && <Alert className={styles.catalogNotice} type="info" showIcon title="Seller paused" description="Catalog changes and synchronization are unavailable until this seller is resumed." />}
+        {!canView ? <div className={styles.catalogBody}><Alert type="warning" showIcon title="Catalog access is unavailable" description="Your current permissions do not allow viewing this catalog." /></div> : <>
+          <div className={styles.catalogToolbar}>
+            <Input className={styles.catalogSearch} aria-label="Search seller catalog" prefix={<Search size={15} />} placeholder="Search identifier, title or SKU" allowClear value={searchQuery} onChange={event => onSearchChange?.(event.target.value)} disabled={busy} />
+            <Select className={styles.catalogStatus} aria-label="Catalog status" options={STATUS_OPTIONS} value={statusFilter} onChange={onStatusChange} disabled={busy} />
+            <div className={styles.catalogTools}>
+              <Button aria-label="Refresh catalog" icon={<RefreshCw size={15} />} onClick={onRefresh} loading={loading} disabled={busy} />
+              {canImport && <><input ref={fileInput} type="file" accept=".csv,.xlsx,.xls" hidden onChange={upload} /><Button icon={<Upload size={15} />} disabled={!active || busy} onClick={() => fileInput.current?.click()}>Import catalog</Button></>}
+              {canManage && <Button type="primary" icon={<Plus size={15} />} disabled={!active || busy} onClick={() => { setActionError(null); setAdding(true); }}>Add ASINs</Button>}
+            </div>
           </div>
-        )}
-
-        {/* ── Progress ───────────────────────────────────────────── */}
-        {isSubmitting && (
-          <div style={{
-            padding: '6px 24px',
-            borderBottom: '1px solid var(--border-light, #f0f0f0)',
-            background: 'var(--bg-secondary, #fafafa)',
-          }}>
-            <Progress percent={submitProgress} size="small" status="active" showInfo={false} />
+          {editable && selected.length > 0 && <div className={styles.catalogSelection}><span>{selected.length} selected on this page</span><Space wrap size={6}>
+            <Button size="small" disabled={busy} onClick={() => bulkStatus('Active')}>Mark active</Button><Button size="small" disabled={busy} onClick={() => bulkStatus('Paused')}>Mark paused</Button>
+            {canDelete && <Button size="small" danger disabled={busy} onClick={confirmBulkDelete}>Delete selected</Button>}
+            <Button size="small" type="text" disabled={busy} onClick={() => setSelection({ key, ids: [] })}>Clear selection</Button>
+          </Space></div>}
+          <div className={styles.catalogBody} aria-busy={loading || busy}>
+            {actionError && !editing && !adding && <Alert role="alert" type="error" showIcon title="Catalog action failed" description={actionError} closable onClose={() => setActionError(null)} />}
+            {error ? <Alert role="alert" type="error" showIcon title="Catalog could not be loaded" description={error} action={<Button onClick={onRefresh}>Retry catalog</Button>} /> : <div data-testid="seller-catalog-table"><Table columns={columns} dataSource={rows} rowKey={rowId} rowSelection={rowSelection} loading={loading} pagination={false} size="small" scroll={{ x: 1010 }} locale={{ emptyText: loading ? 'Loading catalog...' : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={hasFilters ? 'No products match these catalog filters.' : 'No current catalog records for this seller.'} /> }} /></div>}
           </div>
-        )}
-
-        {/* ── Toolbar ────────────────────────────────────────────── */}
-        <div style={{
-          padding: '10px 24px',
-          borderBottom: '1px solid var(--border-light, #f0f0f0)',
-          background: 'var(--bg-primary, #fff)',
-        }}>
-          <Row justify="space-between" align="middle" gutter={[12, 8]}>
-            <Col>
-              <Input.Search
-                size="small"
-                placeholder="Paste ASINs to select matches…"
-                value={matchText}
-                onChange={e => setMatchText(e.target.value)}
-                onSearch={handleMatchPastedAsins}
-                style={{ width: 300 }}
-                enterButton="Select"
-              />
-            </Col>
-            <Col>
-              <Space wrap size={6}>
-                {/* Hidden file inputs using refs */}
-                <input
-                  ref={catalogInputRef}
-                  type="file"
-                  style={{ display: 'none' }}
-                  accept=".csv,.xlsx,.xls"
-                  onChange={handleFileUpload}
-                />
-                <Button
-                  size="small"
-                  icon={<FileSpreadsheet size={13} />}
-                  onClick={() => catalogInputRef.current?.click()}
-                  disabled={isSubmitting}
-                >
-                  Bulk ASIN/SKU Sync
-                </Button>
-
-                <Divider orientation="vertical" />
-
-                <Button
-                  size="small"
-                  icon={<Database size={13} />}
-                  onClick={handleSelectAllFromDatabase}
-                  disabled={isSubmitting}
-                >
-                  Select All ({totalAsins.toLocaleString()})
-                </Button>
-
-                <Button
-                  size="small"
-                  type="primary"
-                  icon={<Plus size={13} />}
-                  onClick={() => setShowAddAsinModal(true)}
-                  style={{ background: 'var(--text-primary, #0f172a)', borderColor: 'var(--text-primary, #0f172a)', fontWeight: 600 }}
-                >
-                  Add ASIN(s)
-                </Button>
-              </Space>
-            </Col>
-          </Row>
-        </div>
-
-        {/* ── Table ─────────────────────────────────────────────── */}
-        <div style={{ flex: 1, overflow: 'auto', padding: '4px 24px' }}>
-          <Table
-            columns={columns}
-            dataSource={asins}
-            rowKey="_id"
-            loading={loading}
-            rowSelection={rowSelection}
-            scroll={{ x: 860 }}
-            size="small"
-            pagination={false}
-            style={{ marginTop: 8 }}
-            locale={{
-              emptyText: (
-                <Empty
-                  image={<Database size={48} style={{ color: 'var(--text-muted, #d4d4d8)' }} />}
-                  description={
-                    <div>
-                      <Text strong style={{ color: 'var(--text-secondary, #71717a)', display: 'block', fontSize: 'var(--font-size-sm)', marginBottom: 6 }}>
-                        No products tracked for this store
-                      </Text>
-                      <Text type="secondary" style={{ fontSize: 'var(--font-size-xs)' }}>
-                        Add your product catalog manually or via CSV.
-                      </Text>
-                    </div>
-                  }
-                />
-              ),
-            }}
-          />
-        </div>
-
-        {/* ── Load More ─────────────────────────────────────────── */}
-        {pagination.page < pagination.totalPages && (
-          <div style={{
-            padding: 16,
-            textAlign: 'center',
-            borderTop: '1px solid var(--border-light, #f0f0f0)',
-            background: 'var(--bg-primary, #fff)',
-          }}>
-            <Button
-              size="large"
-              onClick={onLoadMore}
-              loading={loading}
-              style={{ fontWeight: 600, fontSize: 'var(--font-size-xs)', textTransform: 'uppercase', borderRadius: "var(--radius-md)" }}
-            >
-              {loading
-                ? 'Loading…'
-                : `Load More (${Math.max(0, totalAsins - asins.length).toLocaleString()} remaining)`
-              }
-            </Button>
-          </div>
-        )}
-
-        {/* ── Footer ────────────────────────────────────────────── */}
-        <ModalFooter
-          onCancel={onClose}
-          cancelText="Close Panel"
-          extra={
-            <Text type="secondary" style={{ fontSize: 'var(--font-size-xs)', display: 'flex', alignItems: 'center', gap: 6 }}>
-              <AlertCircle size={13} />
-              Select multiple records to perform batch operations
-            </Text>
-          }
-        />
+        </>}
       </div>
-
-      {/* ── Sub-modals ─────────────────────────────────────────────── */}
-      <Suspense fallback={null}>
-        {showAddAsinModal && (
-          <AddBulkAsinModal
-            seller={seller}
-            onClose={() => setShowAddAsinModal(false)}
-            onAdd={handleBulkAddAsins}
-            isSubmitting={isSubmitting}
-          />
-        )}
-
-        {showEditAsinModal && editingAsin && (
-          <EditAsinModal
-            asin={editingAsin}
-            onClose={() => {
-              setShowEditAsinModal(false);
-              setEditingAsin(null);
-            }}
-            onSave={(data) => {
-              onUpdateAsin(editingAsin._id, data);
-              setShowEditAsinModal(false);
-              setEditingAsin(null);
-            }}
-          />
-        )}
-
-        {showDetailsModal && detailedAsin && (
-          <AsinDetailsModal
-            asin={detailedAsin}
-            onClose={() => {
-              setShowDetailsModal(false);
-              setDetailedAsin(null);
-            }}
-          />
-        )}
-      </Suspense>
     </Modal>
-  );
-});
-
-export default SellerAsinsModal;
+    {canView && inspecting && <CatalogRecord record={inspecting} onClose={() => setInspecting(null)} />}
+    {editable && editing && <CatalogEdit key={rowId(editing)} record={editing} error={actionError} busy={busy} onClose={() => { if (!writing.current) { setEditing(null); setActionError(null); } }} onSave={async values => { if (await write('Saving product changes...', () => onUpdateAsin?.(rowId(editing), values))) { if (mounted.current) setEditing(null); } }} />}
+    {editable && adding && <CatalogAdd seller={seller} error={actionError} busy={busy} onClose={() => { if (!writing.current) { setAdding(false); setActionError(null); } }} onAdd={async codes => {
+      if (await write('Adding products...', async () => {
+        const response = await asinApi.createBulk(codes.map(asinCode => ({ asinCode, seller: seller._id, status: 'Active' })));
+        await onRefresh?.();
+        if (mounted.current) {
+          const created = response.createdCount ?? response.insertedCount;
+          addToast(Number.isSafeInteger(created) ? `${created} products added.${response.skipped ? ` ${response.skipped} skipped.` : ''}` : response.message || 'Catalog update completed.', 'success');
+        }
+      })) { if (mounted.current) setAdding(false); }
+    }} />}
+  </>;
+}
