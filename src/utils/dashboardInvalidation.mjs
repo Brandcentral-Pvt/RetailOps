@@ -18,9 +18,9 @@ export function createDashboardInvalidator({invalidate,delay=3000,schedule=setTi
 export const FINANCIAL_KEYS=[['dashboard','scoped'],['dashboard','products'],['targets','dashboard']];
 export const REALTIME_KEYS={
  dataUpdate:FINANCIAL_KEYS,
- asinUpdated:[['asins'],['asinTable'],...FINANCIAL_KEYS],
- sellerSynced:[['sellers'],['dashboard','options'],['dashboard','pipeline'],...FINANCIAL_KEYS],
+ asinUpdated:[['asins'],['asinTable'],['dashboard','operations'],...FINANCIAL_KEYS],
+ sellerSynced:[['sellers'],['dashboard','options'],['dashboard','pipeline'],['dashboard','operations'],...FINANCIAL_KEYS],
  targetReached:[['goals'],['targets','dashboard']],
- alerts:[['alerts','dashboard']],
- taskUpdated:[['tasks','dashboard'],['task-stats']]
+ alerts:[['alerts','dashboard'],['dashboard','operations']],
+ taskUpdated:[['tasks','dashboard'],['task-stats'],['dashboard','operations']]
 };
