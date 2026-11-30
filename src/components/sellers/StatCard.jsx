@@ -83,7 +83,7 @@ const StatCard = ({ label, value, icon, trend, color = 'var(--text-brand, #1976D
           <span style={{ color: 'var(--text-muted, #94a3b8)', fontSize: 'var(--font-size-lg)', lineHeight: 1 }}>{icon}</span>
         )}
       </div>
-      <Tooltip title={formatted !== String(value) ? value.toLocaleString('en-IN') : undefined}>
+      <Tooltip title={value != null && formatted !== String(value) ? value.toLocaleString('en-IN') : undefined}>
         <div style={{
           fontSize: 'var(--font-size-2xl)', fontWeight: 700, color: 'var(--text-primary)',
           letterSpacing: '-0.02em', lineHeight: 1, marginBottom: trend ? 6 : 0

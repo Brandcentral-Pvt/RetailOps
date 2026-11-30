@@ -1,18 +1,16 @@
 'use strict';
 const {sql,getPool,generateId,withTransaction}=require('../database/db');
 const security=require('../services/sellerSecurity');
+const reads=require('../services/sellerReadService');
 const {AdsScopeError}=require('../services/adsCanonicalScope');
 const {normalizeRoleName}=require('../utils/roleUtils');
-const MANAGER_ROLES=new Set(['brand_manager','manager','operational_manager','admin','super_admin','developer']);
-const SELECT_COLUMNS="S.Id,S.Name,S.Email,S.Marketplace,S.SellerId,S.OctoparseId,S.IsActive,S.IsPriority,S.[Plan],S.ScrapeLimit,S.CreatedAt,S.UpdatedAt,S.LastScrapedAt,S.LiveSyncEnabled,CASE WHEN NULLIF(S.LiveSyncClientId,'') IS NOT NULL AND NULLIF(S.LiveSyncClientSecret,'') IS NOT NULL THEN 1 ELSE 0 END AS LiveSyncConfigured";
+const {SELECT_COLUMNS,managerRole}=reads;
 const noStore=res=>res.set?.('Cache-Control','private, no-store');
 // Compatibility hook for existing ASIN/import callers; no seller payload cache.
 exports.clearSellerCache=()=>{};
 const error=(res,e)=>security.sendError(res,e);
 const reqIds=(request,name,ids)=>request.input(name,sql.NVarChar(sql.MAX),JSON.stringify(ids));
-const scoped=(pool,user,filters)=>{const request=pool.request();return {request,where:security.bindScope(request,sql,user,filters)};};
 const requireManage=user=>{if(!security.has(user,'seller_manage'))throw security.deny();};
-const managerRole=row=>MANAGER_ROLES.has(normalizeRoleName(row.RoleName));
 async function managerRows(pool,ids){
  if(!ids.length)return [];
  return (await reqIds(pool.request(),'ids',ids).query(`
@@ -40,34 +38,23 @@ async function enrich(pool,rows,user){
 }
 exports.getSellers=async(req,res)=>{
  noStore(res);
+ const session=reads.createReadSession(req,res);
  try{
-  const filters=security.parseFilters(req.query),pool=await getPool();
-  const {request,where}=scoped(pool,req.user,filters);
-  const total=Number((await request.query('SELECT COUNT_BIG(*) AS total FROM dbo.Sellers S'+where)).recordset[0].total);
-  const rows=(await request.input('offset',sql.Int,(filters.page-1)*filters.limit).input('limit',sql.Int,filters.limit).query(
-   'SELECT '+SELECT_COLUMNS+' FROM dbo.Sellers S'+where+' ORDER BY S.Name,S.Id OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY')).recordset;
-  const sellers=await enrich(pool,rows,req.user);
-  return res.json({success:true,data:{sellers,pagination:{page:filters.page,limit:filters.limit,total,totalPages:Math.ceil(total/filters.limit)}}});
- }catch(e){return error(res,e);}
+  const filters=reads.parseReadQuery(req.query),pool=await getPool();
+  const data=await reads.getSellers({pool,sql,user:req.user,filters,session});
+  if(!session.aborted)return res.json({success:true,data});
+ }catch(e){if(!session.aborted)return error(res,e);}
+ finally{session.dispose();}
 };
 exports.getSellerStats=async(req,res)=>{
  noStore(res);
+ const session=reads.createReadSession(req,res);
  try{
-  const filters=security.parseFilters(req.query),pool=await getPool();
-  const {request,where}=scoped(pool,req.user,filters);
-  const result=await request.query(`
-  SET NOCOUNT ON;
-  SELECT S.Id,S.IsActive,S.Marketplace,S.LastScrapedAt INTO #SellerStatsScope FROM dbo.Sellers S ${where};
-  SELECT COUNT_BIG(*) AS totalStores,COUNT_BIG(CASE WHEN IsActive=1 THEN 1 END) AS activeStores,
-   COUNT_BIG(CASE WHEN ISNULL(IsActive,0)=0 THEN 1 END) AS pausedStores,COUNT(DISTINCT Marketplace) AS marketplaces,
-   COUNT_BIG(CASE WHEN LastScrapedAt BETWEEN DATEADD(hour,-24,dbo.GetEnvDate()) AND dbo.GetEnvDate() THEN 1 END) AS activeToday
-  FROM #SellerStatsScope;
-  SELECT COUNT_BIG(*) AS totalAsins,COUNT_BIG(CASE WHEN A.Status IN ('Active','Scraping') THEN 1 END) AS activeAsins
-  FROM dbo.Asins A JOIN #SellerStatsScope S ON S.Id=A.SellerId;
-  DROP TABLE #SellerStatsScope;`);
-  const data={...result.recordsets[0][0],...result.recordsets[1][0]};
-  return res.json({success:true,data:Object.fromEntries(Object.entries(data).map(([k,v])=>[k,Number(v??0)]))});
- }catch(e){return error(res,e);}
+  const filters=reads.parseReadQuery(req.query),pool=await getPool();
+  const data=await reads.getStats({pool,sql,user:req.user,filters,session});
+  if(!session.aborted)return res.json({success:true,data});
+ }catch(e){if(!session.aborted)return error(res,e);}
+ finally{session.dispose();}
 };
 exports.getSeller=async(req,res)=>{
  noStore(res);

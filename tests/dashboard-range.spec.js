@@ -160,7 +160,8 @@ test('Phase 4 product inspection, search, pagination and scope reset',async({pag
  const download=await downloadPromise;
  expect(download.suggestedFilename()).toMatch(/dashboard-products-.*-page-2\.csv$/);
  await page.getByRole('combobox',{name:'Filter by seller'}).click();
- await page.getByRole('option',{name:'Seller',exact:true}).click();
+ // Ant's virtual Select has separate hidden ARIA options; click its visible row.
+ await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:/^Seller$/}).click();
  await expect.poll(()=>calls.some(c=>c.sellerId==='s1'&&c.mode==='overview')).toBeTruthy();
  await page.getByRole('button',{name:'Reset scope'}).click();
  await expect(page.getByRole('button',{name:'Reset scope'})).toBeDisabled();
