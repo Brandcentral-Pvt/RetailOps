@@ -110,7 +110,7 @@ function isUnavailableStatus(asin) {
 }
 
 const AsinManagerPage = () => {
-    const { isAdmin, hasPermission } = useAuth();
+    const { user, isAdmin, hasPermission } = useAuth();
     const [showDashboard, setShowDashboard] = useState(true);
     const [newAsin, setNewAsin] = useState('');
     const [syncing, setSyncing] = useState(false);
@@ -2245,7 +2245,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                   </Tooltip>
                 )}
 
-                {hasPermission('asinmanager_import') && (
+                {(user?.permissions?.includes('*') || user?.permissions?.includes('asinmanager_import')) && (
                   <Tooltip title="Import">
                     <Button
                       onClick={() => setShowBulkImportModal(true)}

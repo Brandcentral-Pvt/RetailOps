@@ -1,3 +1,4 @@
+.root { --z-modal-mask: 1090; --z-modal: 1100; }
 .modal {
   max-width: calc(100vw - 24px);
   padding-bottom: 0;
@@ -69,6 +70,15 @@
   justify-content: center;
   text-align: center;
 }
+
+.sellerSelect { width: 100%; }
+.lookupMessage { margin-top: 10px; }
+.lookupMessage :global(.ant-alert-content) { min-width: 0; overflow-wrap: anywhere; }
+.lookupHint { margin: 8px 0 0; color: #64748b; font-size: 11px; line-height: 1.5; }
+.lookupFooter { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; color: #64748b; font-size: 11px; }
+.result { display: flex; flex-direction: column; gap: 10px; margin-bottom: 20px; font-size: 12px; color: #334155; overflow-wrap: anywhere; }
+.result ul { margin: 0; padding-left: 18px; }
+.resultCounts { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 12px; }
 
 .modal .importAction {
   color: #fff;

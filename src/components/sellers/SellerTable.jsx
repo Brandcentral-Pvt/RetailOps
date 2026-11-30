@@ -19,7 +19,7 @@ function SellerActions({ seller, canEdit, canManage, canViewCatalog, canImport, 
     { key: 'details', label: 'Seller details', icon: <ArrowUpRight size={15} />, onClick: () => onOpen(seller) },
     ...(canViewCatalog ? [{ key: 'catalog', label: 'Open catalog', icon: <FolderOpen size={15} />, onClick: () => onCatalog(seller) }] : []),
     ...(canEdit ? [{ key: 'edit', label: 'Edit seller', icon: <Pencil size={15} />, disabled: busy, onClick: () => onEdit(seller) }] : []),
-    ...(canImport ? [{ key: 'import', label: 'Import catalog', icon: <Upload size={15} />, disabled: !active || busy, onClick: () => onImport(seller) }] : []),
+    ...(canImport && ['Amazon.in', 'Ajio'].includes(marketplaceLabel(seller.marketplace)) ? [{ key: 'import', label: 'Import catalog', icon: <Upload size={15} />, disabled: !active || busy, onClick: () => onImport(seller) }] : []),
     ...(canSync ? [
       { type: 'divider' },
       { key: 'sync', label: syncingIds.has(seller._id) ? 'Sync starting' : 'Sync catalog', icon: <RefreshCw size={15} />, disabled: !active || busy, onClick: () => onSync(seller._id) },

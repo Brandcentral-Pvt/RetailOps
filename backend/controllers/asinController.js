@@ -1794,204 +1794,8 @@ exports.getRepairJobStatus = async (req, res) => {
  * Import ASINs from CSV/Excel (SQL Version)
  */
 exports.importFromCsv = async (req, res) => {
-  try {
-    const { sellerId } = req.body;
-    if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
-
-    const sellerSecurity=require('../services/sellerSecurity');
-    try{await sellerSecurity.checkedSeller({pool:await getPool(),sql,user:req.user,id:sellerId,active:true});}
-    catch(e){if(req.file&&fs.existsSync(req.file.path))fs.unlinkSync(req.file.path);return sellerSecurity.sendError(res,e);}
-
-    const workbook = XLSX.readFile(req.file.path);
-    // 1. Initial attempt to read data
-    let data = [];
-    for (const name of workbook.SheetNames) {
-      const sheet = workbook.Sheets[name];
-      let jsonData = XLSX.utils.sheet_to_json(sheet, { defval: "" });
-      
-      if (jsonData && jsonData.length > 0) {
-        // Robust Header Search
-        const keys = Object.keys(jsonData[0]);
-        const normalize = (s) => s.toLowerCase().trim().replace(/[^a-z0-9]/g, '');
-        const expected = ['asin', 'article', 'code', 'jiocode', 'sku', 'productid', 'identifier', 'itemcode', 'style'];
-        
-        if (!keys.some(k => expected.some(t => normalize(k).includes(t)))) {
-          const rawRows = XLSX.utils.sheet_to_json(sheet, { header: 1 });
-          const headerIdx = rawRows.slice(0, 30).findIndex(row => 
-            Array.isArray(row) && row.some(cell => cell && typeof cell === 'string' && expected.some(t => normalize(cell).includes(t)))
-          );
-          if (headerIdx !== -1) {
-            jsonData = XLSX.utils.sheet_to_json(sheet, { range: headerIdx, defval: "", raw: false });
-          }
-        }
-        
-        if (jsonData.length > 0) {
-          data = jsonData;
-          break;
-        }
-      }
-    }
-
-    if (data.length === 0) {
-      if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
-      return res.status(400).json({ error: 'The file appears to be empty or has no valid headers.' });
-    }
-
-    const getValue = (row, possibleKeys) => {
-      const rowKeys = Object.keys(row);
-      const rowKeysClean = rowKeys.map(k => k.toLowerCase().replace(/[^a-z0-9]/g, ''));
-      for (const targetKey of possibleKeys) {
-        const cleanTarget = targetKey.toLowerCase().replace(/[^a-z0-9]/g, '');
-        const index = rowKeysClean.indexOf(cleanTarget);
-        if (index !== -1) {
-            const val = row[rowKeys[index]];
-            if (val !== undefined && val !== null && val.toString().trim() !== '') {
-                return val;
-            }
-        }
-      }
-      return undefined;
-    };
-
-    const idAliases = ['ASIN', 'Jio Code', 'JioCode', 'Jio_Code', 'Article Code Number', 'Article Code', 'ArticleCode', 'Product ID', 'Article_Code_Number', 'Article_Code', 'Product_ID', 'asin', 'Asin', 'Item Code', 'Style Code', 'Model No', 'Ref No', 'Article No', 'Product No', 'Article', 'Model', 'Ref', 'Product Code', 'Part Number', 'ItemCode', 'ProductCode', 'Style', 'Code', 'SKU', 'Seller SKU', 'SKU Number', 'SkuNumber', 'sku'];
-    const skuAliases = ['SKU', 'sku', 'SKU Number', 'SKU_Number', 'Seller SKU', 'SkuNumber'];
-    const priceAliases = ['MRP', 'mrp', 'List Price', 'Price', 'price', 'ASP (GROSS)', 'ASP(GROSS)', 'ASP GROSS', 'ASP_GROSS', 'asp_gross', 'asp (gross)', 'Selling Price'];
-
-    const pool = await getPool();
-
-    // Get seller marketplace for setting default
-    const sellerResult = await pool.request()
-      .input('sellerId', sql.VarChar, sellerId)
-      .query('SELECT Marketplace FROM Sellers WHERE Id = @sellerId');
-    const marketplace = sellerResult.recordset[0]?.Marketplace || 'amazon.in';
-    const isAmazonSeller = /^amazon/i.test(marketplace || '');
-
-    const identifiers = [...new Set(data
-      .map(row => (getValue(row, idAliases) || '').toString().trim().toUpperCase())
-      .filter(id => id.length >= 5)
-    )];
-
-    const existingCodes = new Map();
-
-    if (identifiers.length > 0) {
-      const lookupRequest = pool.request();
-      lookupRequest.input('sellerId', sql.VarChar, sellerId);
-      const idInClause = buildInClause(lookupRequest, 'ident', identifiers);
-      const existingAsinsResult = await lookupRequest.query(`SELECT Id, AsinCode FROM Asins WHERE SellerId = @sellerId AND AsinCode IN (${idInClause})`);
-      
-      existingAsinsResult.recordset.forEach(a => existingCodes.set(a.AsinCode, a.Id));
-    }
-
-    const transaction = new sql.Transaction(pool);
-    await transaction.begin();
-
-    let insertedCount = 0;
-    let updatedCount = 0;
-    const errors = [];
-
-    try {
-      for (let i = 0; i < data.length; i++) {
-        const row = data[i];
-        const identifier = (getValue(row, idAliases) || '').toString().trim().toUpperCase();
-        const sku = (getValue(row, skuAliases) || '').toString().trim();
-        const mrpRaw = getValue(row, priceAliases);
-        const mrp = parseFloat(mrpRaw) || 0;
-
-        if (!identifier || identifier.length < 3) continue;
-
-        // Amazon sellers must have real ASINs. Reject non-ASIN identifiers
-        // (product titles, EANs, scientific notation) so they can never reach
-        // the Creators API live sync. Non-Amazon (e.g. Ajio) codes are allowed.
-        if (isAmazonSeller && !isUsableAsinCode(identifier)) {
-          errors.push({ row: i + 1, asin: identifier, error: 'Invalid ASIN format' });
-          continue;
-        }
-
-        const rawStatus = (getValue(row, ['Status', 'ASIN Status', 'State', 'status']) || '').toString().trim();
-        let status = 'Active';
-        if (rawStatus && (rawStatus.toLowerCase() === 'inactive' || rawStatus.toLowerCase() === 'false' || rawStatus === '0')) {
-          status = 'Inactive';
-        }
-
-        if (existingCodes.has(identifier)) {
-          await transaction.request()
-            .input('id', sql.VarChar, existingCodes.get(identifier))
-            .input('sku', sql.NVarChar, sku)
-            .input('status', sql.VarChar, status)
-            .input('mrp', sql.Decimal(18, 2), mrp)
-            .input('marketplace', sql.VarChar, marketplace)
-            .query('UPDATE Asins SET Sku = @sku, Status = @status, UploadedPrice = @mrp, Mrp = @mrp, Marketplace = @marketplace, UpdatedAt = dbo.GetEnvDate() WHERE Id = @id');
-          
-          // History tracking for manual import
-          const today = new Date().toISOString().split('T')[0];
-          await transaction.request()
-            .input('asinId', sql.VarChar, existingCodes.get(identifier))
-            .input('date', sql.Date, today)
-            .input('price', sql.Decimal(18, 2), mrp)
-            .query(`
-                IF EXISTS (SELECT 1 FROM AsinHistory WHERE AsinId = @asinId AND Date = @date)
-                    UPDATE AsinHistory SET Price = @price WHERE AsinId = @asinId AND Date = @date
-                ELSE
-                    INSERT INTO AsinHistory (AsinId, Date, Price) VALUES (@asinId, @date, @price)
-            `);
-            
-          updatedCount++;
-        } else {
-          const id = generateId();
-          await transaction.request()
-            .input('id', sql.VarChar, id)
-            .input('asin', sql.VarChar, identifier)
-            .input('sellerId', sql.VarChar, sellerId)
-            .input('sku', sql.NVarChar, sku)
-            .input('status', sql.VarChar, status)
-            .input('mrp', sql.Decimal(18, 2), mrp)
-            .input('marketplace', sql.VarChar, marketplace)
-            .query(`
-              INSERT INTO Asins (Id, AsinCode, SellerId, Sku, Status, UploadedPrice, Mrp, ScrapeStatus, Marketplace, CreatedAt, UpdatedAt)
-              VALUES (@id, @asin, @sellerId, @sku, @status, @mrp, @mrp, 'PENDING', @marketplace, dbo.GetEnvDate(), dbo.GetEnvDate())
-            `);
-            
-          // History tracking for manual import
-          const today = new Date().toISOString().split('T')[0];
-          await transaction.request()
-            .input('asinId', sql.VarChar, id)
-            .input('date', sql.Date, today)
-            .input('price', sql.Decimal(18, 2), mrp)
-            .query(`
-                IF EXISTS (SELECT 1 FROM AsinHistory WHERE AsinId = @asinId AND Date = @date)
-                    UPDATE AsinHistory SET Price = @price WHERE AsinId = @asinId AND Date = @date
-                ELSE
-                    INSERT INTO AsinHistory (AsinId, Date, Price) VALUES (@asinId, @date, @price)
-            `);
-
-          insertedCount++;
-          existingCodes.set(identifier, id); // Add to map to prevent duplicate inserts in this batch
-        }
-      }
-      await transaction.commit();
-    } catch (err) {
-      await transaction.rollback();
-      throw err;
-    }
-
-    if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
-    await updateSellerAsinCount(sellerId, req.app.get('io'));
-
-    if (marketDataSyncService.isConfigured() && (insertedCount > 0 || updatedCount > 0)) {
-      marketDataSyncService.syncSellerAsinsToOctoparse(sellerId, { triggerScrape: true }).catch(console.error);
-    }
-
-    res.json({
-      success: true,
-      message: `Successfully processed ${data.length} rows.`,
-      details: { inserted: insertedCount, updated: updatedCount, ignored: errors.length }
-    });
-
-  } catch (error) {
-    console.error('[import] Error:', error);
-    if (req.file && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
-    res.status(500).json({ error: error.message || 'Server error during file processing' });
-  }
+    // Legacy callers use the same scoped catalog writer as the current dialog.
+    return require('./bulkUploadController').catalogSync(req, res);
 };
 
 
@@ -2000,213 +1804,141 @@ exports.importFromCsv = async (req, res) => {
  * Handles ASIN, SKU, Parent ASIN, release date, price
  */
 exports.bulkUploadAllSellers = async (req, res) => {
+    const security = require('../services/sellerSecurity');
+    const access = require('../services/catalogImportSecurity');
+    const { readCatalogRows } = require('../services/catalogFileReader');
+    res.set?.('Cache-Control', 'private, no-store');
     try {
-        if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
-
-        const pool = await getPool();
-        
-        // 1. Fetch all sellers for mapping
-        const sellersResult = await pool.request().query('SELECT Id, Name, Marketplace FROM Sellers');
-        const sellerMap = {}; // Name -> Id
-        const amazonSellerIds = new Set(); // Sellers whose codes must be real ASINs
-        sellersResult.recordset.forEach(s => {
-            if (s.Name) sellerMap[s.Name.toLowerCase().trim()] = s.Id;
-            if (/^amazon/i.test(s.Marketplace || '')) amazonSellerIds.add(s.Id);
-        });
-
-        // 2. Read file
-        const workbook = XLSX.readFile(req.file.path);
-        let data = [];
-        for (const name of workbook.SheetNames) {
-          const sheet = workbook.Sheets[name];
-          const jsonData = XLSX.utils.sheet_to_json(sheet, { defval: "", cellDates: true });
-          if (jsonData && jsonData.length > 0) {
-            data = jsonData;
-            break;
-          }
-        }
-
-        if (data.length === 0) {
-            if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
-            return res.status(400).json({ error: 'File is empty or has no valid headers' });
-        }
-
-        // 3. Process in chunks
-        const batchSize = 1000;
-        let created = 0;
-        let updated = 0;
-        let errors = [];
-        const affectedSellerIds = new Set();
-
-        // Helper to flexibly find values from columns
-        const getValue = (r, keys) => {
-            const rowKeys = Object.keys(r);
-            for (const k of keys) {
-                const cleanK = k.toLowerCase().replace(/[^a-z0-9]/g, '');
-                const match = rowKeys.find(rk => rk.toLowerCase().replace(/[^a-z0-9]/g, '') === cleanK);
-                if (match) {
-                    const val = r[match];
-                    if (val !== undefined && val !== null && val.toString().trim() !== '') {
-                        return val;
-                    }
-                }
+        access.requireImport(req.user, { global: true });
+        if (!req.file) throw security.invalid('No file uploaded.');
+        const data = readCatalogRows(XLSX, req.file.path);
+        access.checkRows(data);
+        const getValue = (row, aliases) => {
+            const normalize = value => value.toLowerCase().replace(/[^a-z0-9]/g, '');
+            const keys = Object.keys(row);
+            for (const alias of aliases) {
+                const column = keys.find(key => normalize(key) === normalize(alias));
+                const value = column === undefined ? undefined : row[column];
+                if (value !== undefined && value !== null && String(value).trim() !== '') return value;
             }
             return null;
         };
-
-        for (let i = 0; i < data.length; i += batchSize) {
-            const batch = data.slice(i, i + batchSize);
-            const transaction = new sql.Transaction(pool);
-            await transaction.begin();
-
+        const text = (row, aliases) => String(getValue(row, aliases) ?? '').trim();
+        const pool = await getPool();
+        const sellerRows = (await pool.request().query('SELECT Id,Name,SellerId,Marketplace,IsActive FROM dbo.Sellers')).recordset;
+        const resolveSeller = access.globalSellerIndex(sellerRows);
+        const errors = [], candidates = [], counts = new Map();
+        for (let index = 0; index < data.length; index++) {
+            const source = data[index], rowNumber = Number.isInteger(source.__rowNum__) ? source.__rowNum__ + 1 : index + 2;
+            const asin = text(source, ['ASIN', 'Asin Code', 'Jio Code', 'Article Code Number', 'Product ID']).toUpperCase();
             try {
-                for (const row of batch) {
-                    const sellerName = getValue(row, ['Seller Name', 'Seller', 'Store Name', 'Brand Name', 'Brand'])?.toString().trim();
-                    const asin = getValue(row, ['ASIN', 'Asin Code', 'jiocode', 'jiocode_code', 'Jio Code'])?.toString().trim().toUpperCase();
-                    const sku = getValue(row, ['SKU', 'sku'])?.toString().trim();
-                    const parentAsin = getValue(row, ['Parent ASIN', 'Parent'])?.toString().trim().toUpperCase();
-                    const releaseDateRaw = getValue(row, ['Release Date', 'Released Date', 'Date', 'First Available']);
-                    const priceRaw = getValue(row, ['Price', 'Uploaded Price', 'Sale Price', 'MRP', 'mrp', 'ASP (Gross)', 'ASP(Gross)', 'ASP GROSS', 'ASP_GROSS']);
-
-                    if (!asin || !sellerName) continue;
-
-                    const sellerId = sellerMap[sellerName.toLowerCase().trim()];
-                    if (!sellerId) {
-                        if (i === 0) console.log(`Seller not found mapping: "${sellerName.toLowerCase().trim()}" against keys:`, Object.keys(sellerMap).slice(0, 5));
-                        errors.push(`Seller not found: "${sellerName}" for ASIN: ${asin}`);
+                const explicitSellerId = text(source, ['Seller ID', 'SellerId', 'Merchant ID']);
+                const sellerIdentity = explicitSellerId || text(source, ['Seller Name', 'Seller', 'Store Name']);
+                const byId = Boolean(explicitSellerId);
+                const requestedMarketplace = text(source, ['Marketplace', 'Market Place', 'Platform']);
+                if (!sellerIdentity) throw security.invalid('Supply a Seller ID or exact Seller Name. Product Brand does not select a seller.');
+                const seller = resolveSeller(sellerIdentity, requestedMarketplace, { byId });
+                access.checkRowTarget(source, seller, getValue, rowNumber);
+                const marketplace = security.market(seller.Marketplace);
+                if (!asin || asin.length > 30 || /[\u0000-\u0020\u007f]/.test(asin)) throw security.invalid('Supply an ASIN or catalog identifier of at most 30 characters without spaces.');
+                if (marketplace === 'amazon.in' && !isUsableAsinCode(asin)) throw security.invalid('Invalid ASIN format for the Amazon seller.');
+                const sku = text(source, ['SKU', 'Seller SKU', 'SKU Number']);
+                const parentAsin = text(source, ['Parent ASIN', 'Parent']).toUpperCase();
+                const brand = text(source, ['Brand', 'Brand Name']) || seller.Name;
+                access.checkFields({ code: asin, sku, parent: parentAsin, brand });
+                const price = access.price(getValue(source, ['Price', 'Uploaded Price', 'Sale Price', 'MRP', 'ASP (Gross)']));
+                const rawDate = getValue(source, ['Release Date', 'Released Date', 'Date', 'First Available']);
+                const releaseDate = access.parseCatalogDate(rawDate);
+                const rawStatus = text(source, ['Status', 'ASIN Status', 'State']).toLowerCase();
+                let status = null;
+                if (['active', 'true', '1'].includes(rawStatus)) status = 'Active';
+                else if (['inactive', 'false', '0'].includes(rawStatus)) status = 'Inactive';
+                else if (rawStatus) throw security.invalid('Use Active or Inactive for status, or leave it empty to preserve existing status.');
+                const key = `${seller.Id}\u0000${asin}`;
+                counts.set(key, (counts.get(key) || 0) + 1);
+                candidates.push({ row: rowNumber, source, asin, seller, sellerIdentity, byId, requestedMarketplace, marketplace, sku, parentAsin, brand, price, releaseDate, status, key });
+            } catch (cause) {
+                if (!cause.status || cause.status >= 500) throw cause;
+                errors.push({ row: rowNumber, asin, reason: cause.message });
+            }
+        }
+        const accepted = candidates.filter(row => {
+            if (counts.get(row.key) === 1) return true;
+            errors.push({ row: row.row, asin: row.asin, reason: 'This seller and catalog identifier appear more than once in the file. Keep one row.' });
+            return false;
+        });
+        let created = 0, updated = 0;
+        const affectedSellerIds = [...new Set(accepted.map(row => row.seller.Id))].sort();
+        if (accepted.length) {
+            const transaction = new sql.Transaction(pool);
+            await transaction.begin(sql.ISOLATION_LEVEL.SERIALIZABLE);
+            try {
+                // Lock target sellers in one order before touching any catalog row.
+                for (const sellerId of affectedSellerIds) await access.selectedSeller({ pool: transaction, sql, user: req.user, sellerId, lock: true });
+                // Keep identity mapping stable through commit, including newly
+                // ambiguous names or marketplace changes since file validation.
+                const current = (await transaction.request().query('SELECT Id,Name,SellerId,Marketplace,IsActive FROM dbo.Sellers WITH(HOLDLOCK)')).recordset;
+                const resolveCurrent = access.globalSellerIndex(current);
+                for (const row of accepted) {
+                    const target = resolveCurrent(row.sellerIdentity, row.requestedMarketplace, { byId: row.byId });
+                    access.checkRowTarget(row.source, target, getValue, row.row);
+                    if (target.Id !== row.seller.Id || security.market(target.Marketplace) !== row.marketplace) throw security.conflict('Seller mapping changed while validating this upload. Review the file and retry.');
+                }
+                for (const row of accepted.sort((a, b) => a.key.localeCompare(b.key))) {
+                    const found = await transaction.request().input('asin', sql.NVarChar(30), row.asin).input('sellerId', sql.VarChar(50), row.seller.Id)
+                        .query('SELECT Id,Status FROM dbo.Asins WITH(UPDLOCK,HOLDLOCK) WHERE AsinCode=@asin AND SellerId=@sellerId');
+                    if (found.recordset.length > 1) {
+                        errors.push({ row: row.row, asin: row.asin, reason: 'The existing catalog has duplicate records for this seller and identifier. Resolve them before importing this row.' });
                         continue;
                     }
-
-                    // Amazon sellers must have real ASINs — reject titles/EANs.
-                    if (amazonSellerIds.has(sellerId) && !isUsableAsinCode(asin)) {
-                        errors.push(`Invalid ASIN format "${asin}" for seller "${sellerName}"`);
-                        continue;
-                    }
-
-                    affectedSellerIds.add(sellerId);
-
-                    const price = parseFloat(priceRaw) || 0;
-                    const releaseDate = (() => {
-                        const d = parseFlexibleDate(releaseDateRaw);
-                        if (d) { const y = d.getFullYear(); if (y < 1 || y > 9999) return null; }
-                        return d;
-                    })();
-
-                    // Check if exists
-                    const checkResult = await transaction.request()
-                        .input('asin', sql.VarChar, asin)
-                        .input('sellerId', sql.VarChar, sellerId)
-                        .query('SELECT Id FROM Asins WHERE AsinCode = @asin AND SellerId = @sellerId');
-
-                    const rawStatus = getValue(row, ['Status', 'ASIN Status', 'State'])?.toString().trim();
-                    let status = 'Active';
-                    if (rawStatus && (rawStatus.toLowerCase() === 'inactive' || rawStatus.toLowerCase() === 'false' || rawStatus === '0')) {
-                        status = 'Inactive';
-                    }
-
-                    if (checkResult.recordset.length > 0) {
-                        // Update
-                        const existingId = checkResult.recordset[0].Id;
-                        await transaction.request()
-                            .input('id', sql.VarChar, existingId)
-                            .input('sku', sql.NVarChar, sku)
-                            .input('parentAsin', sql.NVarChar, parentAsin)
-                            .input('releaseDate', sql.DateTime2, releaseDate)
-                            .input('price', sql.Decimal(18, 2), price)
-                            .input('status', sql.VarChar, status)
-                            .input('brand', sql.NVarChar, sellerName)
-                            .query(`
-                                UPDATE Asins 
-                                SET Sku = @sku, ParentAsin = @parentAsin, ReleaseDate = @releaseDate, UploadedPrice = @price, Mrp = @price, Status = @status, Brand = CASE WHEN Brand IS NULL OR Brand = '' THEN @brand ELSE Brand END, UpdatedAt = dbo.GetEnvDate()
-                                WHERE Id = @id
-                            `);
-                            
-                        const today = new Date().toISOString().split('T')[0];
-                        await transaction.request()
-                            .input('asinId', sql.VarChar, existingId)
-                            .input('date', sql.Date, today)
-                            .input('price', sql.Decimal(18, 2), price)
-                            .query(`
-                                IF EXISTS (SELECT 1 FROM AsinHistory WHERE AsinId = @asinId AND Date = @date)
-                                    UPDATE AsinHistory SET Price = @price WHERE AsinId = @asinId AND Date = @date
-                                ELSE
-                                    INSERT INTO AsinHistory (AsinId, Date, Price) VALUES (@asinId, @date, @price)
-                            `);
-                            
+                    const existing = found.recordset[0], id = existing?.Id || generateId();
+                    const request = transaction.request().input('id', sql.VarChar(50), id)
+                        .input('sku', sql.NVarChar(100), row.sku || null).input('parentAsin', sql.NVarChar(30), row.parentAsin || null)
+                        .input('releaseDate', sql.DateTime2, row.releaseDate).input('price', sql.Decimal(18, 2), row.price)
+                        .input('status', sql.VarChar(30), row.status).input('brand', sql.NVarChar(255), row.brand)
+                        .input('marketplace', sql.NVarChar(50), row.marketplace);
+                    if (existing) {
+                        await request.query(`UPDATE dbo.Asins SET
+                            Sku=COALESCE(@sku,Sku),ParentAsin=COALESCE(@parentAsin,ParentAsin),ReleaseDate=COALESCE(@releaseDate,ReleaseDate),
+                            UploadedPrice=COALESCE(@price,UploadedPrice),Mrp=COALESCE(@price,Mrp),
+                            Status=CASE WHEN Status='Archived' THEN Status ELSE COALESCE(@status,Status) END,
+                            Brand=CASE WHEN NULLIF(Brand,'') IS NULL THEN @brand ELSE Brand END,Marketplace=@marketplace,UpdatedAt=dbo.GetEnvDate()
+                            WHERE Id=@id;`);
                         updated++;
                     } else {
-                        // Insert
-                        const id = generateId();
-                        await transaction.request()
-                            .input('id', sql.VarChar, id)
-                            .input('asin', sql.VarChar, asin)
-                            .input('sellerId', sql.VarChar, sellerId)
-                            .input('sku', sql.NVarChar, sku)
-                            .input('parentAsin', sql.NVarChar, parentAsin)
-                            .input('releaseDate', sql.DateTime2, releaseDate)
-                            .input('price', sql.Decimal(18, 2), price)
-                            .input('status', sql.VarChar, status)
-                            .input('brand', sql.NVarChar, sellerName)
-                            .query(`
-                                INSERT INTO Asins (Id, AsinCode, SellerId, Sku, ParentAsin, ReleaseDate, UploadedPrice, Mrp, Status, ScrapeStatus, Brand, CreatedAt, UpdatedAt)
-                                VALUES (@id, @asin, @sellerId, @sku, @parentAsin, @releaseDate, @price, @price, @status, 'PENDING', @brand, dbo.GetEnvDate(), dbo.GetEnvDate())
-                            `);
-                            
-                        const today = new Date().toISOString().split('T')[0];
-                        await transaction.request()
-                            .input('asinId', sql.VarChar, id)
-                            .input('date', sql.Date, today)
-                            .input('price', sql.Decimal(18, 2), price)
-                            .query(`
-                                IF EXISTS (SELECT 1 FROM AsinHistory WHERE AsinId = @asinId AND Date = @date)
-                                    UPDATE AsinHistory SET Price = @price WHERE AsinId = @asinId AND Date = @date
-                                ELSE
-                                    INSERT INTO AsinHistory (AsinId, Date, Price) VALUES (@asinId, @date, @price)
-                            `);
-                            
+                        await request.input('asin', sql.NVarChar(30), row.asin).input('sellerId', sql.VarChar(50), row.seller.Id)
+                            .query(`INSERT dbo.Asins(Id,AsinCode,SellerId,Sku,ParentAsin,ReleaseDate,UploadedPrice,Mrp,Status,ScrapeStatus,Brand,Marketplace,CreatedAt,UpdatedAt)
+                                VALUES(@id,@asin,@sellerId,@sku,@parentAsin,@releaseDate,@price,@price,COALESCE(@status,'Active'),'PENDING',@brand,@marketplace,dbo.GetEnvDate(),dbo.GetEnvDate());`);
                         created++;
                     }
+                    if (row.price !== null) await transaction.request().input('asinId', sql.VarChar(50), id).input('price', sql.Decimal(18, 2), row.price)
+                        .input('historyId', sql.VarChar(50), generateId()).input('asinCode', sql.NVarChar(30), row.asin).input('sellerId', sql.VarChar(50), row.seller.Id)
+                        .query(`DECLARE @date date=CONVERT(date,dbo.GetEnvDate());
+                            IF EXISTS(SELECT 1 FROM dbo.AsinHistory WITH(UPDLOCK,HOLDLOCK) WHERE AsinId=@asinId AND Date=@date)
+                                UPDATE dbo.AsinHistory SET Price=@price WHERE AsinId=@asinId AND Date=@date;
+                            ELSE INSERT dbo.AsinHistory(Id,AsinId,AsinCode,SellerId,Date,Price) VALUES(@historyId,@asinId,@asinCode,@sellerId,@date,@price);`);
                 }
                 await transaction.commit();
-            } catch (err) {
-                await transaction.rollback();
-                console.error(`Batch error at chunk starting with ${i}:`, err);
-                errors.push(`Chunk starting at row ${i} failed: ${err.message}`);
-            }
+            } catch (cause) { try { await transaction.rollback(); } catch {} throw cause; }
         }
-
-        if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
-
-        // Update counts for all affected sellers
-        const io = req.app.get('io');
-        if (typeof updateSellerAsinCount === 'function') {
-            for (const sellerId of affectedSellerIds) {
-                await updateSellerAsinCount(sellerId, io).catch(console.error);
-            }
+        errors.sort((a, b) => a.row - b.row);
+        const result = { success: true, total: data.length, created, updated, skipped: errors.length, errorCount: errors.length, errors,
+            message: `Processed ${data.length} rows: ${created} created, ${updated} updated, ${errors.length} skipped.` };
+        // All optional effects follow commit. Their failure cannot turn a
+        // committed import into an apparent failure and invite a duplicate retry.
+        try { clearAsinStatsCache(); } catch {}
+        for (const sellerId of affectedSellerIds) {
+            try { await updateSellerAsinCount(sellerId, req.app?.get?.('io')); } catch {}
         }
-
-        // Log activity
-        await SystemLogService.log({
-            type: 'IMPORT',
-            entityType: 'ASIN',
-            user: req.user?._id || req.userId,
-            description: `Global bulk ASIN import processed`,
-            metadata: { created, updated, errorCount: errors.length }
-        });
-
-        res.json({
-            success: true,
-            message: `Processed ${data.length} records.`,
-            created,
-            updated,
-            errorCount: errors.length,
-            errors: errors.slice(0, 20)
-        });
-
-    } catch (error) {
-        console.error('bulkUploadAllSellers Error:', error);
-        if (req.file && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
-        res.status(500).json({ error: error.message });
+        try {
+            await SystemLogService.log({ type: 'IMPORT', entityType: 'ASIN', user: req.user?.Id || req.user?._id || req.userId,
+                description: 'Global catalog file import committed.', metadata: { created, updated, skipped: errors.length, total: data.length } });
+        } catch {}
+        return res.json(result);
+    } catch (cause) {
+        return security.sendError(res, cause);
+    } finally {
+        if (req.file?.path) { try { fs.unlinkSync(req.file.path); } catch {} }
     }
 };
 

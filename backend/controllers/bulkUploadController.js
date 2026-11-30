@@ -5,6 +5,37 @@ const path = require('path');
 const AutoTagService = require('../services/autoTagService');
 const SystemLogService = require('../services/SystemLogService');
 const { normalizeAsin, isUsableAsinCode } = require('../utils/asinUtils');
+const sellerSecurity = require('../services/sellerSecurity');
+const importSecurity = require('../services/catalogImportSecurity');
+const { readCatalogRows, getCatalogDateValue } = require('../services/catalogFileReader');
+const sourceRow = (row, index) => Number.isInteger(row?.__rowNum__) ? row.__rowNum__ + 1 : index + 2;
+
+const removeUpload = req => {
+    if (req.file?.path) { try { fs.unlinkSync(req.file.path); } catch { /* Already removed or rejected. */ } }
+};
+const logImport = async record => {
+    try { await SystemLogService.log(record); }
+    catch (error) { console.warn('[catalog import audit unavailable]', error.code || error.name); }
+};
+
+// Keep price history in the same transaction as the catalog mutation. The
+// schema requires its own identity and both catalog and seller identities.
+const writePriceHistory = async (transaction, asinId, asinCode, sellerId, price) => {
+    await transaction.request()
+        .input('historyId', sql.VarChar(50), generateId())
+        .input('asinId', sql.VarChar(50), asinId)
+        .input('asinCode', sql.NVarChar(30), asinCode)
+        .input('sellerId', sql.VarChar(50), sellerId)
+        .input('price', sql.Decimal(18, 2), price)
+        .query(`
+            DECLARE @date date = CONVERT(date, dbo.GetEnvDate());
+            IF EXISTS (SELECT 1 FROM dbo.AsinHistory WITH (UPDLOCK,HOLDLOCK) WHERE AsinId = @asinId AND Date = @date)
+                UPDATE dbo.AsinHistory SET Price = @price WHERE AsinId = @asinId AND Date = @date
+            ELSE
+                INSERT INTO dbo.AsinHistory (Id, AsinId, AsinCode, SellerId, Date, Price)
+                VALUES (@historyId, @asinId, @asinCode, @sellerId, @date, @price);
+        `);
+};
 
 const clearCaches = () => {
     try {
@@ -42,93 +73,13 @@ const getValue = (row, possibleKeys) => {
     return '';
 };
 
-// Helper to robustly parse multiple date formats, preferring DD/MM/YYYY as requested
-const parseFlexibleDate = (val) => {
-    if (!val) return null;
-    
-    // 1. Handle Excel serial numeric dates
-    if (typeof val === 'number') {
-        const d = new Date(Date.UTC(1899, 11, 30));
-        d.setDate(d.getDate() + Math.floor(val));
-        const fractionalDay = val - Math.floor(val);
-        const millisecondsInDay = 24 * 60 * 60 * 1000;
-        d.setMilliseconds(d.getMilliseconds() + Math.round(fractionalDay * millisecondsInDay));
-        return isNaN(d.getTime()) ? null : d;
-    }
-    
-    if (val instanceof Date) return isNaN(val.getTime()) ? null : val;
-    
-    const str = val.toString().trim();
-    if (!str) return null;
-
-    // 2. Handle DD-MMM-YYYY or MMM-DD-YYYY (e.g. 15-Jan-2025)
-    const monthNames = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
-    const alphaMatch = str.match(/^(\d{1,2})[-/\s]([a-z]{3,10})[-/\s](\d{2,4})$/i);
-    if (alphaMatch) {
-        const d = parseInt(alphaMatch[1]);
-        const mStr = alphaMatch[2].toLowerCase().substring(0, 3);
-        const yStr = alphaMatch[3];
-        const m = monthNames.indexOf(mStr);
-        if (m !== -1) {
-            let y = parseInt(yStr);
-            if (y < 100) y += (y < 50 ? 2000 : 1900);
-            const dateObj = new Date(y, m, d);
-            if (!isNaN(dateObj.getTime())) return dateObj;
-        }
-    }
-
-    // 3. Standard ISO Matches (YYYY-MM-DD)
-    const isoMatch = str.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
-    if (isoMatch) {
-        const year = parseInt(isoMatch[1]);
-        const month = parseInt(isoMatch[2]) - 1;
-        const day = parseInt(isoMatch[3]);
-        const d = new Date(year, month, day);
-        if (!isNaN(d.getTime())) return d;
-    }
-    
-    // 4. Generic Delimited Format: DD/MM/YY, MM/DD/YYYY, etc.
-    const match = str.match(/^(\d{1,4})[-/.](\d{1,2})[-/.](\d{2,4})/);
-    if (match) {
-        let part1 = parseInt(match[1]);
-        let part2 = parseInt(match[2]);
-        let part3 = parseInt(match[3]);
-        
-        let year, month, day;
-        
-        if (part1 > 31) {
-            year = part1; month = part2; day = part3;
-        } 
-        else if (part3 > 31 || match[3].length === 4) {
-            year = part3;
-            if (part1 > 12) {
-                day = part1; month = part2;
-            } else if (part2 > 12) {
-                month = part1; day = part2;
-            } else {
-                day = part1; month = part2;
-            }
-        }
-        else {
-            year = part3 < 50 ? 2000 + part3 : 1900 + part3;
-            if (part1 > 12) { day = part1; month = part2; }
-            else if (part2 > 12) { month = part1; day = part2; }
-            else { day = part1; month = part2; } 
-        }
-        
-        const d = new Date(year, month - 1, day);
-        if (!isNaN(d.getTime())) return d;
-    }
-    
-    const fallback = new Date(str);
-    return isNaN(fallback.getTime()) ? null : fallback;
-};
-
 /**
  * Bulk Catalog Sync with Release Date support
  */
 exports.catalogSync = async (req, res) => {
     try {
+        res.set?.('Cache-Control', 'private, no-store');
+        importSecurity.requireImport(req.user);
         if (!req.file) {
             return res.status(400).json({ success: false, error: 'No file uploaded' });
         }
@@ -140,44 +91,17 @@ exports.catalogSync = async (req, res) => {
         }
 
         const filePath = req.file.path;
-        let workbook = XLSX.readFile(filePath);
-
-        let data = [];
-        for (const sheetName of workbook.SheetNames) {
-            const sheet = workbook.Sheets[sheetName];
-            let jsonData = XLSX.utils.sheet_to_json(sheet, { defval: '', raw: false });
-            
-            if (jsonData.length > 0) {
-                // Robust Header Search
-                const keys = Object.keys(jsonData[0]);
-                const normalize = (s) => s.toLowerCase().trim().replace(/[^a-z0-9]/g, '');
-                const expected = ['asin', 'article', 'code', 'jiocode', 'sku', 'productid', 'identifier', 'itemcode', 'style'];
-                
-                if (!keys.some(k => expected.some(t => normalize(k).includes(t)))) {
-                    const rawRows = XLSX.utils.sheet_to_json(sheet, { header: 1 });
-                    const headerIdx = rawRows.slice(0, 30).findIndex(row => 
-                        Array.isArray(row) && row.some(cell => cell && typeof cell === 'string' && expected.some(t => normalize(cell).includes(t)))
-                    );
-                    if (headerIdx !== -1) {
-                        jsonData = XLSX.utils.sheet_to_json(sheet, { range: headerIdx, defval: '', raw: false });
-                    }
-                }
-                
-                if (jsonData.length > 0) {
-                    data = jsonData;
-                    break;
-                }
-            }
-        }
-        // Free large workbook object immediately to reduce memory retention
-        workbook = null;
+        const pool = await getPool();
+        const selectedSeller = await importSecurity.selectedSeller({ pool, sql, user: req.user, sellerId });
+        const data = readCatalogRows(XLSX, filePath, { discoverHeaders: true });
 
         if (data.length === 0) {
             try { fs.unlinkSync(filePath); } catch (e) { }
             return res.status(400).json({ success: false, error: 'No data found in file' });
         }
 
-        const pool = await getPool();
+        importSecurity.checkRows(data);
+        data.forEach((row, index) => importSecurity.checkRowTarget(row, selectedSeller, getValue, sourceRow(row, index)));
         const results = {
             total: data.length,
             updated: 0,
@@ -189,31 +113,20 @@ exports.catalogSync = async (req, res) => {
 
         console.log(`📦 [BulkUpload] Processing Catalog Sync: ${req.file.originalname} (${data.length} rows)`);
 
-        // Cache for brand-to-seller mapping to avoid redundant queries
-        const sellerMapByBrand = new Map();
-
-        // If a default sellerId was provided, seed the map
-        if (sellerId && sellerId !== 'all') {
-            const defaultSeller = await pool.request()
-                .input('id', sql.VarChar, sellerId)
-                .query('SELECT Id, Name, Marketplace FROM Sellers WHERE Id = @id');
-            if (defaultSeller.recordset.length > 0) {
-                const s = defaultSeller.recordset[0];
-                sellerMapByBrand.set(s.Name.toLowerCase(), { id: s.Id, marketplace: s.Marketplace });
-            }
-        }
-
         const transaction = new sql.Transaction(pool);
         await transaction.begin();
 
         try {
-            for (const row of data) {
+            const lockedSeller = await importSecurity.selectedSeller({ pool: transaction, sql, user: req.user, sellerId, lock: true });
+            data.forEach((row, index) => importSecurity.checkRowTarget(row, lockedSeller, getValue, sourceRow(row, index)));
+            const seen = new Set();
+            for (const [index, row] of data.entries()) {
                 let childAsin = getValue(row, ['ASIN', 'Jio Code', 'JioCode', 'Jio_Code', 'Article Code Number', 'Article Code', 'ArticleCode', 'Product ID', 'Article_Code_Number', 'Article_Code', 'Product_ID', 'asin', 'Asin', 'Item Code', 'Style Code', 'Model No', 'Ref No', 'Article No', 'Product No', 'Article', 'Model', 'Ref', 'Product Code', 'Part Number', 'ItemCode', 'ProductCode', 'Style', 'Code', 'SKU', 'Seller SKU', 'SKU Number', 'SkuNumber', 'sku']).toString().trim().toUpperCase();
                 // Best-effort ASIN tidy-up only. These columns are retailer codes
                 // (Jio/Article/Model), not Amazon ASINs, so a rejected code falls
                 // back to the raw value below rather than being dropped.
                 // Note: this no longer expands Excel scientific notation, by design
-                // — see utils/asinUtils.js. Nothing here writes the Asins table.
+                // See utils/asinUtils.js for identifier normalization rules.
                 childAsin = normalizeAsin(childAsin) || childAsin;
                 const parentAsin = getValue(row, ['Parent ASIN', 'ParentAsin', 'parent_asin', 'Group ID', 'GroupID', 'Parent_Code', 'ParentCode']).toString().trim().toUpperCase();
                 const sku = getValue(row, ['SKU', 'Sku', 'sku', 'SKU Number', 'SKU_Number', 'Seller SKU', 'Seller_SKU', 'SkuNumber', 'Jio Code', 'Article Code Number', 'Article Code', 'Item Code', 'Code']).toString().trim();
@@ -222,93 +135,48 @@ exports.catalogSync = async (req, res) => {
                 childAsin = childAsin || sku;
 
                 const brandName = getValue(row, ['Brand', 'Seller', 'Brand Name', 'brand', 'seller_name', 'brand_name', 'Brand_Name']).toString().trim();
-                const marketplaceVal = getValue(row, ['Marketplace', 'Market Place', 'marketplace', 'market_place', 'Platform', 'platform']).toString().trim().toLowerCase();
                 const rawPrice = getValue(row, ['Price', 'PPrice', 'price', 'ASP (GROSS)', 'ASP(GROSS)', 'ASP GROSS', 'ASP_GROSS', 'asp_gross', 'asp (gross)', 'MRP', 'Selling Price', 'Uploaded Price', 'selling_price']);
-                const rawDate = getValue(row, ['Release Date', 'Release_Date', 'Released Date', 'date', 'updated_at', 'Realeased date', 'Launch Date', 'Launch_Date']);
                 
-                const uploadedPrice = parseFloat(rawPrice) || null;
-
-                // 1. Resolve Seller ID & Marketplace
-                let rowSellerId = null;
-                let rowMarketplace = null;
-
-                if (brandName) {
-                    const brandLower = brandName.toLowerCase();
-                    const cacheKey = marketplaceVal ? `${brandLower}_${marketplaceVal}` : brandLower;
-                    
-                    if (sellerMapByBrand.has(cacheKey)) {
-                        const sInfo = sellerMapByBrand.get(cacheKey);
-                        rowSellerId = sInfo.id;
-                        rowMarketplace = sInfo.marketplace;
-                    } else {
-                        // Look up seller by name or SellerId (code)
-                        let query = 'SELECT Id, Marketplace FROM Sellers WHERE (Name = @name OR SellerId = @name)';
-                        if (marketplaceVal) {
-                            query += ' AND (LOWER(Marketplace) = @marketplace OR LOWER(Marketplace) LIKE @marketplace + \'%\')';
-                        }
-                        const request = pool.request().input('name', sql.NVarChar, brandName);
-                        if (marketplaceVal) {
-                            request.input('marketplace', sql.VarChar, marketplaceVal);
-                        }
-                        const sellerLookup = await request.query(query);
-
-                        if (sellerLookup.recordset.length > 0) {
-                            rowSellerId = sellerLookup.recordset[0].Id;
-                            rowMarketplace = sellerLookup.recordset[0].Marketplace;
-                            sellerMapByBrand.set(cacheKey, { id: rowSellerId, marketplace: rowMarketplace });
-                        } else {
-                            results.skipped++;
-                            results.errors.push({ asin: childAsin, reason: `Seller/Brand "${brandName}"${marketplaceVal ? ' on platform ' + marketplaceVal : ''} not found in database.` });
-                            continue;
-                        }
-                    }
-                } else if (sellerId && sellerId !== 'all') {
-                    // No brand name provided in row, use default selected seller
-                    rowSellerId = sellerId;
-                    for (const val of sellerMapByBrand.values()) {
-                        if (val.id === sellerId) {
-                            rowMarketplace = val.marketplace;
-                            break;
-                        }
-                    }
-                    if (!rowMarketplace) {
-                        const mLookup = await pool.request()
-                            .input('sid', sql.VarChar, rowSellerId)
-                            .query('SELECT Marketplace FROM Sellers WHERE Id = @sid');
-                        if (mLookup.recordset.length > 0) {
-                            rowMarketplace = mLookup.recordset[0].Marketplace;
-                        }
-                    }
+                const rowNumber = sourceRow(row, index);
+                let uploadedPrice;
+                try {
+                    importSecurity.checkFields({ code: childAsin, sku, parent: parentAsin, brand: brandName });
+                    uploadedPrice = importSecurity.price(rawPrice);
                 }
+                catch (error) { results.skipped++; results.errors.push({ row: rowNumber, asin: childAsin, reason: error.message }); continue; }
 
-                if (!childAsin && !sku && !brandName) continue; // Skip completely empty rows silently
+                // A product brand must never override the explicit seller scope.
+                const rowSellerId = lockedSeller.Id;
+                const rowMarketplace = lockedSeller.Marketplace;
 
                 if (!childAsin || !rowSellerId || rowSellerId === 'all') {
                     results.skipped++;
-                    const rowIdx = data.indexOf(row) + 1;
-                    const rowLabel = childAsin || sku || ('Row ' + rowIdx);
+                    const rowLabel = childAsin || sku || ('Row ' + rowNumber);
                     results.errors.push({ 
+                        row: rowNumber,
                         asin: rowLabel, 
                         reason: !childAsin ? 'Missing Identifier (Article Code/ASIN/Item Code).' : 'No target seller found for brand.' 
                     });
                     continue;
                 }
 
-                // Amazon sellers require real ASINs — reject titles/EANs so they
+                // Amazon sellers require real ASINs. Reject titles/EANs so they
                 // never reach the Creators API live sync. Ajio codes are allowed.
                 if (/^amazon/i.test(rowMarketplace || '') && !isUsableAsinCode(childAsin)) {
                     results.skipped++;
-                    results.errors.push({ asin: childAsin, reason: 'Invalid ASIN format for Amazon seller.' });
+                    results.errors.push({ row: rowNumber, asin: childAsin, reason: 'Invalid ASIN format for Amazon seller.' });
                     continue;
                 }
-
-                // 2. Handle Dates (Fully Dynamic Logic)
-                const dateStr = getValue(row, ['Release Date', 'release_date', 'ReleaseDate', 'Released Date', 'Realeased date', 'released_date', 'Launch Date', 'launch_date', 'Created Date', 'created_date']);
-                let releaseDate = parseFlexibleDate(dateStr);
-                if (releaseDate) {
-                    const y = releaseDate.getFullYear();
-                    if (y < 1 || y > 9999) releaseDate = null;
+                if (seen.has(childAsin)) {
+                    results.skipped++;
+                    results.errors.push({ row: rowNumber, asin: childAsin, reason: 'Duplicate identifier in this file. The first valid row is retained.' });
+                    continue;
                 }
+                const dateStr = getCatalogDateValue(row, ['Release Date', 'release_date', 'ReleaseDate', 'Released Date', 'Realeased date', 'released_date', 'Launch Date', 'launch_date', 'Created Date', 'created_date']);
+                let releaseDate;
+                try { releaseDate = importSecurity.parseCatalogDate(dateStr); }
+                catch (error) { results.skipped++; results.errors.push({ row: rowNumber, asin: childAsin, reason: error.message }); continue; }
+                seen.add(childAsin);
 
                 const autoTags = AutoTagService.calculateAgeTags(releaseDate);
 
@@ -316,7 +184,7 @@ exports.catalogSync = async (req, res) => {
                 const existingResult = await transaction.request()
                     .input('asin', sql.VarChar, childAsin)
                     .input('sellerId', sql.VarChar, rowSellerId)
-                    .query('SELECT Id, Tags FROM Asins WHERE AsinCode = @asin AND SellerId = @sellerId');
+                    .query('SELECT Id, Tags FROM Asins WITH (UPDLOCK,HOLDLOCK) WHERE AsinCode = @asin AND SellerId = @sellerId');
 
                 const existing = existingResult.recordset[0];
 
@@ -334,7 +202,7 @@ exports.catalogSync = async (req, res) => {
                         .input('id', sql.VarChar, existing.Id)
                         .input('parentAsin', sql.VarChar, parentAsin)
                         .input('sku', sql.VarChar, sku)
-                        .input('releaseDate', sql.DateTime, releaseDate)
+                        .input('releaseDate', sql.DateTime2, releaseDate)
                         .input('uploadedPrice', sql.Decimal(18, 2), uploadedPrice)
                         .input('tags', sql.NVarChar, JSON.stringify(mergedTags))
                         .input('brand', sql.NVarChar, brandName)
@@ -353,17 +221,7 @@ exports.catalogSync = async (req, res) => {
                         `);
 
                     if (uploadedPrice !== null) {
-                        const today = new Date().toISOString().split('T')[0];
-                        await transaction.request()
-                            .input('asinId', sql.VarChar, existing.Id)
-                            .input('date', sql.Date, today)
-                            .input('price', sql.Decimal(18, 2), uploadedPrice)
-                            .query(`
-                                IF EXISTS (SELECT 1 FROM AsinHistory WHERE AsinId = @asinId AND Date = @date)
-                                    UPDATE AsinHistory SET Price = @price WHERE AsinId = @asinId AND Date = @date
-                                ELSE
-                                    INSERT INTO AsinHistory (AsinId, Date, Price) VALUES (@asinId, @date, @price)
-                            `);
+                        await writePriceHistory(transaction, existing.Id, childAsin, rowSellerId, uploadedPrice);
                     }
 
                     results.updated++;
@@ -387,17 +245,7 @@ exports.catalogSync = async (req, res) => {
                         `);
 
                     if (uploadedPrice !== null) {
-                        const today = new Date().toISOString().split('T')[0];
-                        await transaction.request()
-                            .input('asinId', sql.VarChar, newId)
-                            .input('date', sql.Date, today)
-                            .input('price', sql.Decimal(18, 2), uploadedPrice)
-                            .query(`
-                                IF EXISTS (SELECT 1 FROM AsinHistory WHERE AsinId = @asinId AND Date = @date)
-                                    UPDATE AsinHistory SET Price = @price WHERE AsinId = @asinId AND Date = @date
-                                ELSE
-                                    INSERT INTO AsinHistory (AsinId, Date, Price) VALUES (@asinId, @date, @price)
-                            `);
+                        await writePriceHistory(transaction, newId, childAsin, rowSellerId, uploadedPrice);
                     }
 
                     results.created++;
@@ -415,7 +263,7 @@ exports.catalogSync = async (req, res) => {
         console.log(`✅ [BulkUpload] Catalog Sync Complete: ${results.updated} updated, ${results.created} created, ${results.skipped} skipped.`);
 
         // Log the activity
-        await SystemLogService.log({
+        await logImport({
             type: 'IMPORT',
             entityType: 'ASIN',
             entityId: sellerId === 'all' ? 'GLOBAL' : sellerId,
@@ -442,11 +290,9 @@ exports.catalogSync = async (req, res) => {
         });
 
     } catch (error) {
-        console.error('Catalog Sync Error:', error);
-        if (req.file && fs.existsSync(req.file.path)) {
-            try { fs.unlinkSync(req.file.path); } catch (e) { }
-        }
-        res.status(500).json({ success: false, error: error.message });
+        sellerSecurity.sendError(res, error);
+    } finally {
+        removeUpload(req);
     }
 };
 
@@ -457,6 +303,8 @@ exports.catalogSync = async (req, res) => {
  */
 exports.ajioBulkImport = async (req, res) => {
     try {
+        res.set?.('Cache-Control', 'private, no-store');
+        importSecurity.requireImport(req.user);
         if (!req.file) {
             return res.status(400).json({ success: false, error: 'No file uploaded' });
         }
@@ -468,45 +316,17 @@ exports.ajioBulkImport = async (req, res) => {
         }
 
         const filePath = req.file.path;
-        let workbook = XLSX.readFile(filePath);
-
-        // 1. Initial attempt to read data
-        let data = [];
-        for (const sheetName of workbook.SheetNames) {
-            const sheet = workbook.Sheets[sheetName];
-            let jsonData = XLSX.utils.sheet_to_json(sheet, { defval: '', raw: false });
-            
-            if (jsonData.length > 0) {
-                // Robust Header Search
-                const keys = Object.keys(jsonData[0]);
-                const normalize = (s) => s.toLowerCase().trim().replace(/[^a-z0-9]/g, '');
-                const expected = ['asin', 'article', 'code', 'jiocode', 'sku', 'productid', 'identifier', 'itemcode', 'style'];
-                
-                if (!keys.some(k => expected.some(t => normalize(k).includes(t)))) {
-                    const rawRows = XLSX.utils.sheet_to_json(sheet, { header: 1 });
-                    const headerIdx = rawRows.slice(0, 30).findIndex(row => 
-                        Array.isArray(row) && row.some(cell => cell && typeof cell === 'string' && expected.some(t => normalize(cell).includes(t)))
-                    );
-                    if (headerIdx !== -1) {
-                        jsonData = XLSX.utils.sheet_to_json(sheet, { range: headerIdx, defval: '', raw: false });
-                    }
-                }
-                
-                if (jsonData.length > 0) {
-                    data = jsonData;
-                    break;
-                }
-            }
-        }
-        // Free large workbook object immediately to reduce memory retention
-        workbook = null;
+        const pool = await getPool();
+        const selectedSeller = await importSecurity.selectedSeller({ pool, sql, user: req.user, sellerId, marketplace: 'ajio' });
+        const data = readCatalogRows(XLSX, filePath, { discoverHeaders: true });
 
         if (data.length === 0) {
             try { fs.unlinkSync(filePath); } catch (e) { }
             return res.status(400).json({ success: false, error: 'No data found in file' });
         }
 
-        const pool = await getPool();
+        importSecurity.checkRows(data);
+        data.forEach((row, index) => importSecurity.checkRowTarget(row, selectedSeller, getValue, sourceRow(row, index)));
         const results = {
             total: data.length,
             updated: 0,
@@ -519,7 +339,10 @@ exports.ajioBulkImport = async (req, res) => {
         await transaction.begin();
 
         try {
-            for (const row of data) {
+            const lockedSeller = await importSecurity.selectedSeller({ pool: transaction, sql, user: req.user, sellerId, lock: true, marketplace: 'ajio' });
+            data.forEach((row, index) => importSecurity.checkRowTarget(row, lockedSeller, getValue, sourceRow(row, index)));
+            const seen = new Set();
+            for (const [index, row] of data.entries()) {
                 // Robust extraction using expanded aliases
                 const articleCode = getValue(row, ['ASIN', 'Jio Code', 'JioCode', 'Jio_Code', 'Article Code Number', 'Article Code', 'ArticleCode', 'Product ID', 'Article_Code_Number', 'Article_Code', 'Product_ID', 'asin', 'Asin', 'Item Code', 'Style Code', 'Model No', 'Ref No', 'Article No', 'Product No', 'Article', 'Model', 'Ref', 'Product Code', 'Part Number', 'ItemCode', 'ProductCode', 'Style', 'Code', 'SKU', 'Seller SKU', 'SKU Number', 'SkuNumber', 'sku']).toString().trim().toUpperCase();
                 const skuNumber = getValue(row, ['SKU', 'Sku', 'sku', 'SKU Number', 'SKU_Number', 'Seller SKU', 'Seller_SKU', 'SkuNumber']).toString().trim();
@@ -527,24 +350,34 @@ exports.ajioBulkImport = async (req, res) => {
                 
                 const brandName = getValue(row, ['Brand', 'Seller', 'Brand Name', 'brand', 'seller_name', 'brand_name', 'Brand_Name']).toString().trim();
                 
-                const uploadedPrice = parseFloat(aspGross) || null;
-
-                if (!articleCode && !skuNumber && !brandName) continue; // Skip completely empty rows
+                const rowNumber = sourceRow(row, index);
+                let uploadedPrice;
+                try {
+                    importSecurity.checkFields({ code: articleCode, sku: skuNumber, brand: brandName });
+                    uploadedPrice = importSecurity.price(aspGross);
+                }
+                catch (error) { results.skipped++; results.errors.push({ row: rowNumber, asin: articleCode, reason: error.message }); continue; }
 
                 if (!articleCode) {
                     results.skipped++;
                     results.errors.push({ 
-                        asin: 'Row ' + (results.total - data.length + data.indexOf(row) + 1), 
+                        row: rowNumber, asin: 'Row ' + rowNumber,
                         reason: 'Could not find "Article Code Number" or "Jio Code" column.' 
                     });
                     continue;
                 }
+                if (seen.has(articleCode)) {
+                    results.skipped++;
+                    results.errors.push({ row: rowNumber, asin: articleCode, reason: 'Duplicate identifier in this file. The first valid row is retained.' });
+                    continue;
+                }
+                seen.add(articleCode);
 
                 // Check for existing
                 const existingResult = await transaction.request()
                     .input('asin', sql.VarChar, articleCode)
                     .input('sellerId', sql.VarChar, sellerId)
-                    .query('SELECT Id FROM Asins WHERE AsinCode = @asin AND SellerId = @sellerId');
+                    .query('SELECT Id FROM Asins WITH (UPDLOCK,HOLDLOCK) WHERE AsinCode = @asin AND SellerId = @sellerId');
 
                 const existing = existingResult.recordset[0];
 
@@ -566,17 +399,7 @@ exports.ajioBulkImport = async (req, res) => {
                         `);
                         
                     if (uploadedPrice !== null) {
-                        const today = new Date().toISOString().split('T')[0];
-                        await transaction.request()
-                            .input('asinId', sql.VarChar, existing.Id)
-                            .input('date', sql.Date, today)
-                            .input('price', sql.Decimal(18, 2), uploadedPrice)
-                            .query(`
-                                IF EXISTS (SELECT 1 FROM AsinHistory WHERE AsinId = @asinId AND Date = @date)
-                                    UPDATE AsinHistory SET Price = @price WHERE AsinId = @asinId AND Date = @date
-                                ELSE
-                                    INSERT INTO AsinHistory (AsinId, Date, Price) VALUES (@asinId, @date, @price)
-                            `);
+                        await writePriceHistory(transaction, existing.Id, articleCode, sellerId, uploadedPrice);
                     }
                     
                     results.updated++;
@@ -596,17 +419,7 @@ exports.ajioBulkImport = async (req, res) => {
                         `);
                         
                     if (uploadedPrice !== null) {
-                        const today = new Date().toISOString().split('T')[0];
-                        await transaction.request()
-                            .input('asinId', sql.VarChar, newId)
-                            .input('date', sql.Date, today)
-                            .input('price', sql.Decimal(18, 2), uploadedPrice)
-                            .query(`
-                                IF EXISTS (SELECT 1 FROM AsinHistory WHERE AsinId = @asinId AND Date = @date)
-                                    UPDATE AsinHistory SET Price = @price WHERE AsinId = @asinId AND Date = @date
-                                ELSE
-                                    INSERT INTO AsinHistory (AsinId, Date, Price) VALUES (@asinId, @date, @price)
-                            `);
+                        await writePriceHistory(transaction, newId, articleCode, sellerId, uploadedPrice);
                     }
                         
                     results.created++;
@@ -624,7 +437,7 @@ exports.ajioBulkImport = async (req, res) => {
         }
 
         // Log the activity
-        await SystemLogService.log({
+        await logImport({
             type: 'IMPORT',
             entityType: 'ASIN',
             entityId: sellerId,
@@ -650,11 +463,9 @@ exports.ajioBulkImport = async (req, res) => {
         });
 
     } catch (error) {
-        console.error('Ajio Bulk Import Error:', error);
-        if (req.file && fs.existsSync(req.file.path)) {
-            try { fs.unlinkSync(req.file.path); } catch (e) { }
-        }
-        res.status(500).json({ success: false, error: error.message });
+        sellerSecurity.sendError(res, error);
+    } finally {
+        removeUpload(req);
     }
 };
 
@@ -671,127 +482,60 @@ exports.ajioBulkImport = async (req, res) => {
  */
 exports.tagsImport = async (req, res) => {
     try {
-        if (!req.file) {
-            return res.status(400).json({ success: false, error: 'No file uploaded' });
-        }
-
-        const sellerId = req.body.sellerId || '';
-        const filePath = req.file.path;
-        let workbook = XLSX.readFile(filePath);
-
-        let data = [];
-        for (const sheetName of workbook.SheetNames) {
-            const sheet = workbook.Sheets[sheetName];
-            const jsonData = XLSX.utils.sheet_to_json(sheet, { defval: '' });
-            if (jsonData.length > 0) {
-                data = jsonData;
-                break;
-            }
-        }
-        // Free large workbook object immediately to reduce memory retention
-        workbook = null;
-
-        if (data.length === 0) {
-            try { fs.unlinkSync(filePath); } catch (e) { }
-            return res.status(400).json({ success: false, error: 'No data found in file' });
-        }
-
+        res.set?.('Cache-Control', 'private, no-store');
+        importSecurity.requireImport(req.user);
+        if (!req.file) throw sellerSecurity.invalid('No file uploaded.');
+        const sellerId = req.body.sellerId;
         const pool = await getPool();
-        const results = {
-            total: data.length,
-            updated: 0,
-            skipped: 0,
-            notFound: 0,
-            errors: []
-        };
-
-        console.log(`📦 [BulkUpload] Processing Tags Import: ${req.file.originalname} (${data.length} rows)`);
-
-        // Build a map of all ASIN codes for this seller
-        let asinQuery = 'SELECT Id, AsinCode FROM Asins WHERE 1=1';
-        if (sellerId) {
-            asinQuery += ' AND SellerId = @sellerId';
+        const seller = await importSecurity.selectedSeller({ pool, sql, user: req.user, sellerId });
+        const workbook = XLSX.readFile(req.file.path);
+        let data = [];
+        for (const name of workbook.SheetNames) {
+            const rows = XLSX.utils.sheet_to_json(workbook.Sheets[name], { defval: '', raw: false });
+            if (rows.length) { data = rows; break; }
         }
-
-        const asinRequest = pool.request();
-        if (sellerId) asinRequest.input('sellerId', sql.VarChar, sellerId);
-
-        const asinResult = await asinRequest.query(asinQuery);
-        const asinMap = new Map();
-        asinResult.recordset.forEach(a => {
-            asinMap.set(a.AsinCode.toUpperCase(), a.Id);
-        });
-
-        console.log(`[TagsImport] Found ${asinMap.size} ASINs ${sellerId ? 'for seller ' + sellerId : 'in total'}`);
-
-        // Process each row
-        for (const row of data) {
-            const childAsin = getValue(row, ['Child ASIN', 'ASIN', 'asin', 'asinCode', 'child_asin']).toString().trim().toUpperCase();
-            const tagsStr = getValue(row, ['Tags', 'tags', 'tag']).toString().trim();
-
-            if (!childAsin) {
-                results.skipped++;
-                results.errors.push({ reason: 'Missing ASIN code', row: JSON.stringify(row).substring(0, 50) });
-                continue;
-            }
-
-            const asinId = asinMap.get(childAsin);
-            if (!asinId) {
-                results.notFound++;
-                results.errors.push({ asin: childAsin, reason: 'ASIN not found in database' });
-                continue;
-            }
-
-            // Parse tags - support comma, pipe, semicolon, or newline separated
-            const tags = tagsStr
-                ? tagsStr.split(/[,|;\n]+/)
-                    .map(t => t.trim())
-                    .filter(t => t.length > 0 && t.length < 100)
-                : [];
-
-            try {
-                await pool.request()
-                    .input('id', sql.VarChar, asinId)
-                    .input('tags', sql.NVarChar, JSON.stringify(tags))
-                    .query('UPDATE Asins SET Tags = @tags, UpdatedAt = dbo.GetEnvDate() WHERE Id = @id');
+        importSecurity.checkRows(data);
+        data.forEach((row, index) => importSecurity.checkRowTarget(row, seller, getValue, sourceRow(row, index)));
+        const results = { total: data.length, updated: 0, skipped: 0, notFound: 0, errors: [] };
+        const codes = [...new Set(data.map(row => getValue(row, ['Child ASIN', 'ASIN', 'asinCode']).toUpperCase()).filter(Boolean))];
+        const transaction = new sql.Transaction(pool);
+        await transaction.begin();
+        try {
+            await importSecurity.selectedSeller({ pool: transaction, sql, user: req.user, sellerId, lock: true });
+            const found = await transaction.request().input('sellerId', sql.VarChar, sellerId)
+                .input('codes', sql.NVarChar(sql.MAX), JSON.stringify(codes))
+                .query('SELECT Id, AsinCode FROM Asins WITH (UPDLOCK,HOLDLOCK) WHERE SellerId=@sellerId AND AsinCode IN (SELECT value FROM OPENJSON(@codes))');
+            const byCode = new Map(found.recordset.map(row => [row.AsinCode.toUpperCase(), row.Id]));
+            const seen = new Set();
+            for (let index = 0; index < data.length; index++) {
+                const source = data[index];
+                const code = getValue(source, ['Child ASIN', 'ASIN', 'asinCode']).toUpperCase();
+                const issue = reason => results.errors.push({ row: sourceRow(source, index), asin: code, reason });
+                if (!code) { results.skipped++; issue('Missing ASIN code.'); continue; }
+                if (seen.has(code)) { results.skipped++; issue('Duplicate identifier in this file. The first valid row is retained.'); continue; }
+                const id = byCode.get(code);
+                if (!id) { results.notFound++; results.skipped++; issue('ASIN was not found in the selected seller catalog.'); continue; }
+                const tags = getValue(source, ['Tags', 'Tag']).split(/[,|;\n]+/).map(tag => tag.trim()).filter(Boolean);
+                if (tags.some(tag => tag.length > 100) || tags.length > 100) {
+                    results.skipped++; issue('Use at most 100 tags, with at most 100 characters per tag.'); continue;
+                }
+                seen.add(code);
+                await transaction.request().input('id', sql.VarChar, id).input('sellerId', sql.VarChar, sellerId)
+                    .input('tags', sql.NVarChar(sql.MAX), JSON.stringify([...new Set(tags)]))
+                    .query('UPDATE Asins SET Tags=@tags, UpdatedAt=dbo.GetEnvDate() WHERE Id=@id AND SellerId=@sellerId');
                 results.updated++;
-            } catch (e) {
-                results.errors.push({ asin: childAsin, reason: e.message });
             }
-        }
-
-        console.log(`✅ [BulkUpload] Tags Import Complete: ${results.updated} updated, ${results.notFound} not found, ${results.skipped} skipped.`);
-
-        // Log activity
-        await SystemLogService.log({
-            type: 'IMPORT',
-            entityType: 'ASIN',
-            entityTitle: `Tags Import: ${req.file.originalname}`,
-            user: req.userId || req.user?.Id || req.user?._id,
-            description: `Updated tags for ${results.updated} ASINs.`,
-            metadata: { 
-                filename: req.file.originalname,
-                updated: results.updated,
-                notFound: results.notFound,
-                skipped: results.skipped
-            }
-        });
-
+            await transaction.commit();
+        } catch (error) { await transaction.rollback(); throw error; }
+        await logImport({ type: 'IMPORT', entityType: 'ASIN', entityId: sellerId,
+            entityTitle: 'Tags Import: ' + req.file.originalname, user: req.user?.Id || req.user?._id,
+            description: 'Updated tags for ' + results.updated + ' catalog records.',
+            metadata: { updated: results.updated, skipped: results.skipped, sellerId } });
         clearCaches();
-
-        res.json({
-            success: true,
-            message: `Tags updated for ${results.updated} ASINs. ${results.notFound} ASINs not found. ${results.skipped} skipped.`,
-            ...results
-        });
-
+        return res.json({ success: true, message: 'Updated tags for ' + results.updated + ' catalog records.', ...results });
     } catch (error) {
-        console.error('Tags Import Error:', error);
-        if (req.file && fs.existsSync(req.file.path)) {
-            try { fs.unlinkSync(req.file.path); } catch (e) { }
-        }
-        res.status(500).json({ success: false, error: error.message });
-    }
+        return sellerSecurity.sendError(res, error);
+    } finally { removeUpload(req); }
 };
 
 /**
@@ -800,8 +544,10 @@ exports.tagsImport = async (req, res) => {
  */
 exports.downloadCatalogTemplate = async (req, res) => {
     try {
+        importSecurity.requireImport(req.user);
+        if (req.query.marketplace && !['amazon', 'amazon.in', 'ajio'].includes(req.query.marketplace)) throw sellerSecurity.invalid('Unsupported import template marketplace.');
         let headers = ['PARENT ASIN', 'ASIN', 'SKU', 'Release Date', 'PPrice'];
-        let sampleRow = ['B09XYZ123', 'B0XXX111', 'SKU-001', '2025-01-15', '499.00'];
+        let sampleRow = ['B09XYZ1234', 'B0XXX11111', 'SKU-001', '2025-01-15', '499.00'];
         let sheetName = 'Catalog Template';
         let filename = 'catalog_template.xlsx';
 
@@ -831,7 +577,7 @@ exports.downloadCatalogTemplate = async (req, res) => {
         res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
         res.send(buffer);
     } catch (error) {
-        res.status(500).json({ success: false, error: error.message });
+        sellerSecurity.sendError(res, error);
     }
 };
 
@@ -841,6 +587,8 @@ exports.downloadCatalogTemplate = async (req, res) => {
  */
 exports.octoparseJsonUpload = async (req, res) => {
     try {
+        res.set?.('Cache-Control', 'private, no-store');
+        importSecurity.requireImport(req.user);
         if (!req.file) {
             console.error('❌ [BulkUpload] octoparseJsonUpload failed: No file uploaded');
             return res.status(400).json({ success: false, error: 'No file uploaded' });
@@ -854,6 +602,7 @@ exports.octoparseJsonUpload = async (req, res) => {
         }
 
         const allowCreation = req.body.allowCreation === 'true' || req.body.allowCreation === true;
+        await importSecurity.selectedSeller({ pool: await getPool(), sql, user: req.user, sellerId });
 
         // 1. Read and parse JSON
         const filePath = req.file.path;
@@ -872,6 +621,7 @@ exports.octoparseJsonUpload = async (req, res) => {
             console.error('❌ [BulkUpload] octoparseJsonUpload failed: Not an array of product objects');
             return res.status(400).json({ success: false, error: 'Expected an array of product objects in the JSON file' });
         }
+        importSecurity.checkRows(rawData);
 
         console.log(`🗳️ [BulkUpload] Processing Octoparse JSON: ${req.file.originalname} (${rawData.length} items) for Seller ${sellerId}`);
 
@@ -896,11 +646,9 @@ exports.octoparseJsonUpload = async (req, res) => {
         });
 
     } catch (error) {
-        console.error('Octoparse JSON Upload Error:', error);
-        if (req.file && fs.existsSync(req.file.path)) {
-            try { fs.unlinkSync(req.file.path); } catch (e) { }
-        }
-        res.status(500).json({ success: false, error: error.message });
+        sellerSecurity.sendError(res, error);
+    } finally {
+        removeUpload(req);
     }
 };
 

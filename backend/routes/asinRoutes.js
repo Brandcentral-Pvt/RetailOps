@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const multer = require('multer');
 const path = require('path');
+const { randomUUID } = require('node:crypto');
 const asinController = require('../controllers/asinController');
 const tagController = require('../controllers/tagController');
 const { authenticate: protect, requirePermission, checkSellerAccess } = require('../middleware/auth');
@@ -15,7 +16,7 @@ const storage = multer.diskStorage({
     cb(null, 'uploads/');
   },
   filename: (req, file, cb) => {
-    cb(null, `asin-import-${Date.now()}${path.extname(file.originalname)}`);
+    cb(null, `asin-import-${randomUUID()}${path.extname(file.originalname).toLowerCase()}`);
   }
 });
 
@@ -23,13 +24,17 @@ const upload = multer({
   storage,
   fileFilter: (req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
-    if (ext === '.csv' || ext === '.txt' || ext === '.xlsx') {
+    if (ext === '.csv' || ext === '.txt' || ext === '.xlsx' || ext === '.xls') {
       cb(null, true);
     } else {
-      cb(new Error('Only CSV, TXT, and XLSX files are allowed'));
+      cb(new Error('Only CSV, TXT, XLS, and XLSX files are allowed'));
     }
   },
-  limits: { fileSize: 10 * 1024 * 1024 } // 10MB limit
+  limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 8 }
+});
+const receiveImportFile = (req, res, next) => upload.single('file')(req, res, error => {
+  if (error) return res.status(error.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ success: false, error: error.code === 'LIMIT_FILE_SIZE' ? 'Catalog import files must be 10 MB or smaller.' : 'Invalid catalog import upload.' });
+  next();
 });
 
 // Priority Actions
@@ -73,8 +78,8 @@ router.post('/bulk', protect, requirePermission('asinmanager_manage'), sellerAcc
 router.post('/bulk-delete', protect, requirePermission('asinmanager_manage'), sellerAccess.catalogAsins('ids'), invalidateCache('asin:meta'), asinController.bulkDeleteAsins);
 router.post('/bulk-update', protect, requirePermission('asinmanager_manage'), sellerAccess.catalogAsins('ids'), invalidateCache('asin:meta'), asinController.bulkUpdateAsins);
 router.post('/bulk-week-history', protect, requirePermission('asinmanager_manage'), asinController.bulkUpdateWeekHistory);
-router.post('/import-csv', protect, requirePermission('asinmanager_import'), upload.single('file'), asinController.importFromCsv);
-router.post('/bulk-upload-all-sellers', protect, requirePermission('asinmanager_import'), upload.single('file'), asinController.bulkUploadAllSellers);
+router.post('/import-csv', protect, requirePermission('asinmanager_import'), receiveImportFile, asinController.importFromCsv);
+router.post('/bulk-upload-all-sellers', protect, requirePermission('asinmanager_import'), receiveImportFile, asinController.bulkUploadAllSellers);
 router.post('/recalculate-lqs', protect, requirePermission('asinmanager_manage'), asinController.recalculateLqs);
 
 // Raw data upload endpoints (Octoparse format)
