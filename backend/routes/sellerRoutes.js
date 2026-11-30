@@ -7,6 +7,7 @@ const { authenticate, requirePermission } = require('../middleware/auth');
 // route cache or sanitizing validation middleware for credential writes.
 router.get('/', authenticate, requirePermission('seller_view'), sellerController.getSellers);
 router.get('/stats', authenticate, requirePermission('seller_view'), sellerController.getSellerStats);
+router.get('/options', authenticate, requirePermission('seller_view'), sellerController.getSellerOptions);
 router.get('/:id', authenticate, requirePermission('seller_view'), sellerController.getSeller);
 router.post('/', authenticate, requirePermission('seller_manage'), sellerController.createSeller);
 router.put('/:id', authenticate, requirePermission('seller_manage'), sellerController.updateSeller);
