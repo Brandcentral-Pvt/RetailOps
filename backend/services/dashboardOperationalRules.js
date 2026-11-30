@@ -41,8 +41,8 @@ function shapeSeller(row,inputs){
  const weight=available.reduce((s,v)=>s+v.weight,0);
  const score=weight>=POLICY.minScoreWeight?Math.round(available.reduce((s,v)=>s+v.weight*v.value,0)/weight):null;
  const risks=[];
- const add=(code,severity,message,action,panel)=>risks.push({id:row.SellerId+':'+code,code,sellerId:row.SellerId,sellerName:row.SellerName,severity,message,action,panel});
- if(catalog.oosPct!=null&&catalog.oosPct>=POLICY.oosWarnPct)add('stock',catalog.oosPct>=POLICY.oosCriticalPct?'critical':'warning',oos+' of '+known+' active catalog rows with known availability are out of stock.','Review affected listings and replenish stock.','ops-catalog');
+ const add=(code,severity,message,action,panel)=>risks.push({id:row.SellerId+':'+code,code,sellerId:row.SellerId,sellerName:row.SellerName||row.SellerId,severity,message,action,panel});
+ if(catalog.oosPct!=null&&catalog.oosPct>=POLICY.oosWarnPct)add('stock',catalog.oosPct>=POLICY.oosCriticalPct?'critical':'warning',oos+' of '+known+' active catalog rows with known last-reported availability are out of stock.','Review affected listings and replenish stock.','ops-catalog');
  if(catalog.stale>0)add('catalog_stale','warning',catalog.stale+' active catalog rows have not been refreshed in '+POLICY.staleHours+' hours.','Investigate catalog refresh and sync history.','ops-seller-health');
  if(active>0&&(catalog.unknownScrape>0||known<active))add('catalog_unknown','info',(active-known)+' active rows lack recognized stock status; '+catalog.unknownScrape+' lack a valid refresh timestamp.','Verify source observations before interpreting catalog health.','ops-seller-health');
  for(const [key,f] of Object.entries(sources)){
