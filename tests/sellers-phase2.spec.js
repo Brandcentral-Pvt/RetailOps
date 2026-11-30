@@ -241,6 +241,14 @@ test('search, status, marketplace and manager use identical list and aggregate f
   await expect(statsPanel(page).getByText(String(expected.totalStores), { exact: true }).first()).toBeVisible();
   await expect(landscape(page)).toContainText(`${expected.totalStores} storefronts`);
   await expect(tableRows(page)).toHaveCount(expected.totalStores);
+  await expect(page.getByRole('button', { name: /^Paused sellers:/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('combobox', { name: 'Additional seller status', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Remove status filter', exact: true }).click();
+  await expect.poll(() => state.calls.filter(call => call.kind === 'stats').at(-1)?.params).toEqual({ search: 'Store 00', marketplace: 'ajio', manager: 'm1' });
+  await expect(page.getByRole('button', { name: /^Paused sellers:/ })).toHaveAttribute('aria-pressed', 'false');
+  await page.getByRole('button', { name: 'Clear filters', exact: true }).click();
+  await expect.poll(() => state.calls.filter(call => call.kind === 'stats').at(-1)?.params).toEqual({});
+  await expect(tableRows(page).first()).toContainText('Store 0001');
 });
 
 test('filter changes abort old reads and delayed responses cannot replace the new scope', async ({ page }) => {

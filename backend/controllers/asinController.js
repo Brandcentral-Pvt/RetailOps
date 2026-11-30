@@ -145,9 +145,21 @@ exports.getAsins = async (req, res) => {
     // Support fallback to params in case Express query object is immutable
     const seller = req.params.sellerId || req.query.seller || req.query.sellerId;
 
-    const pageNum = parseInt(page);
-    const limitNum = parseInt(limit);
-    const offset = (pageNum - 1) * limitNum;
+    const sellerRoute = Boolean(req.params.sellerId);
+    // The seller workspace pages a bounded filtered catalog. Preserve the
+    // legacy list contract for callers outside /asins/seller/:sellerId.
+    if (sellerRoute) {
+      const validPositiveInt = (value, max) =>
+        (typeof value === 'string' || typeof value === 'number') &&
+        /^\d+$/.test(String(value)) && Number.isSafeInteger(Number(value)) &&
+        Number(value) >= 1 && Number(value) <= max;
+      if (!validPositiveInt(page, 1000000) || !validPositiveInt(limit, 100000)) {
+        return res.status(400).json({ error: 'Invalid seller catalog pagination.' });
+      }
+    }
+    let pageNum = parseInt(page);
+    const limitNum = sellerRoute ? Math.min(Number(limit), 200) : parseInt(limit);
+    let offset = (pageNum - 1) * limitNum;
 
     const roleName = req.user?.role?.name || req.user?.role;
     const isGlobalUser = ['admin', 'super_admin', 'developer', 'operational_manager'].includes(roleName);
@@ -218,7 +230,7 @@ exports.getAsins = async (req, res) => {
       allowedSellerIds = req.user.assignedSellers.map(s => (s._id || s).toString());
       if (allowedSellerIds.length === 0) {
         if (res.headersSent) return;
-        return res.json({ asins: [], pagination: { page: pageNum, limit: limitNum, total: 0 } });
+        return res.json({ asins: [], ...(sellerRoute ? { catalogTotal: 0 } : {}), pagination: { page: sellerRoute ? 1 : pageNum, limit: limitNum, total: 0, ...(sellerRoute ? { totalPages: 0 } : {}) } });
       }
       
       if (seller) {
@@ -227,7 +239,7 @@ exports.getAsins = async (req, res) => {
           whereClause += ' AND a.SellerId = @seller';
         } else {
           if (res.headersSent) return;
-          return res.json({ asins: [], pagination: { page: pageNum, limit: limitNum, total: 0, totalPages: 0 } });
+          return res.json({ asins: [], ...(sellerRoute ? { catalogTotal: 0 } : {}), pagination: { page: sellerRoute ? 1 : pageNum, limit: limitNum, total: 0, totalPages: 0 } });
         }
       } else {
         const sellerPlaceholders = allowedSellerIds.map((_, i) => `@allowedSeller_${i}`).join(',');
@@ -413,6 +425,10 @@ exports.getAsins = async (req, res) => {
     if (req.query.maxDescriptionScore) countRequest.input('maxDescriptionScore', sql.Float, parseFloat(req.query.maxDescriptionScore));
     const countResult = await countRequest.query(`SELECT COUNT(*) as total FROM Asins a JOIN Sellers s ON a.SellerId = s.Id ${whereClause}`);
     const total = countResult.recordset[0].total;
+    if (sellerRoute) {
+      pageNum = Math.min(pageNum, Math.max(1, Math.ceil(total / limitNum)));
+      offset = (pageNum - 1) * limitNum;
+    }
 
     // [5b] Raw total count (no status filter) — accurate ASIN count matching seller stats
     const rawCountRequest = pool.request();
@@ -427,6 +443,7 @@ exports.getAsins = async (req, res) => {
     if (req.query.marketplace) rawCountRequest.input('rawMp', sql.VarChar, req.query.marketplace);
     const rawCountResult = await rawCountRequest.query(`SELECT COUNT(*) as total FROM Asins a ${rawWhere}`);
     const rawTotal = rawCountResult.recordset[0].total;
+    const paginationTotal = sellerRoute ? total : rawTotal;
 
     // [6] Fetch ASINs
     // Map sortBy from frontend names to SQL ORDER BY clause
@@ -460,7 +477,7 @@ exports.getAsins = async (req, res) => {
                     sortBy === 'dealStartTime' ? 'a.DealStartTime' :
                     sortBy === 'dealEndTime' ? 'a.DealEndTime' :
                     sortBy === 'dealAccessType' ? 'a.DealAccessType' : 'a.CreatedAt';
-        return `${col} ${sortOrder === 'asc' ? 'ASC' : 'DESC'}`;
+        return `${col} ${sortOrder === 'asc' ? 'ASC' : 'DESC'}${sellerRoute ? ', a.Id ASC' : ''}`;
     };
     
     const dataRequest = applyInputs(pool.request());
@@ -492,7 +509,7 @@ exports.getAsins = async (req, res) => {
 
     if (asins.length === 0) {
       if (res.headersSent) return;
-      return res.json({ asins: [], pagination: { page: pageNum, limit: limitNum, total: rawTotal, totalPages: Math.ceil(rawTotal / limitNum) } });
+      return res.json({ asins: [], ...(sellerRoute ? { catalogTotal: rawTotal } : {}), pagination: { page: pageNum, limit: limitNum, total: paginationTotal, totalPages: Math.ceil(paginationTotal / limitNum) } });
     }
 
     // [7] Fetch all history data IN PARALLEL to avoid sequential timeouts
@@ -909,11 +926,12 @@ exports.getAsins = async (req, res) => {
       asins: processedAsins,
       months: availableMonths,
       globalHistoryDates,
+      ...(sellerRoute ? { catalogTotal: rawTotal } : {}),
       pagination: {
         page: pageNum,
         limit: limitNum,
-        total: rawTotal,
-        totalPages: Math.ceil(rawTotal / limitNum),
+        total: paginationTotal,
+        totalPages: Math.ceil(paginationTotal / limitNum),
       },
     });
 

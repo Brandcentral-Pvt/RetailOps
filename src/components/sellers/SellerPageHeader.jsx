@@ -1,79 +1,70 @@
 import React from 'react';
-import { Button, Space, Tooltip } from 'antd';
+import { Button, Dropdown } from 'antd';
 import {
-  PlusOutlined, DownloadOutlined, ThunderboltOutlined, ReloadOutlined
+  PlusOutlined, DownOutlined, ThunderboltOutlined, ReloadOutlined,
+  DatabaseOutlined, CloudDownloadOutlined,
 } from '@ant-design/icons';
+import styles from './SellerWorkspaceChrome.module.css';
 
-const btnStyle = {
-  borderRadius: 'var(--radius-md, 8px)',
-  fontWeight: 600,
-  fontSize: 'var(--font-size-xs)',
-  height: 30,
-  borderColor: 'var(--border-light, #d9e6e9)',
-  color: 'var(--text-primary, #0f172a)',
-  background: '#fff',
-};
+export default function SellerPageHeader({
+  totalItems, loading, error, scopeLabel = 'Your authorized sellers',
+  onOpenAddStore, globalSyncing, handleGlobalLiveSync,
+  onRestartOctoparse, canManage, canGlobalSync,
+  onOpenPool, onIngestAll,
+}) {
+  const operations = [
+    {
+      key: 'sync', label: globalSyncing ? 'Sync in progress' : 'Sync all sellers',
+      icon: <ThunderboltOutlined />, disabled: globalSyncing,
+      onClick: handleGlobalLiveSync,
+    },
+    ...(onIngestAll ? [{
+      key: 'ingest', label: 'Fetch completed sync results',
+      icon: <CloudDownloadOutlined />, onClick: onIngestAll,
+    }] : []),
+    ...(onOpenPool ? [{
+      key: 'pool', label: 'Manage sync task pool',
+      icon: <DatabaseOutlined />, onClick: onOpenPool,
+    }] : []),
+    ...(onRestartOctoparse ? [
+      { type: 'divider' },
+      {
+        key: 'restart', label: 'Restart all provider tasks',
+        icon: <ReloadOutlined />, danger: true, disabled: globalSyncing,
+        onClick: onRestartOctoparse,
+      },
+    ] : []),
+  ];
 
-const SellerPageHeader = ({
-  totalItems,
-  onOpenAddStore,
-  onOpenCsvImport,
-  globalSyncing,
-  handleGlobalLiveSync,
-  onRestartOctoparse,
-  isBrandManager,canManage,canGlobalSync,
-}) => {
   return (
-    <div style={{
-      padding: '16px 28px 14px', background: '#ffffff', borderBottom: '1px solid var(--border-light, #d9e6e9)',
-    }}>
-      <div style={{
-        display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-        flexWrap: 'wrap', gap: 12,
-      }}>
-        <div style={{ minWidth: 0 }}>
-          <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--text-primary, #0f172a)', lineHeight: '20px' }}>
-            Seller Management
-          </div>
-          <div style={{ fontSize: 'var(--font-size-xs)', color: 'var(--text-muted, #94a3b8)', marginTop: 2 }}>
-            {totalItems} storefront{totalItems === 1 ? '' : 's'}
-          </div>
+    <header className={styles.header}>
+      <div className={styles.headingBlock}>
+        <div className={styles.eyebrow}>Seller workspace</div>
+        <h1 className={styles.title}>Seller Management</h1>
+        <p className={styles.subtitle}>Manage storefronts, ownership and catalog activity in one place.</p>
+        <div className={styles.scopeLine}>
+          <span className={styles.scopeDot} aria-hidden="true" />
+          <span>{scopeLabel}</span>
+          <span className={styles.scopeDivider} aria-hidden="true">·</span>
+          <span>{error ? 'Seller count unavailable' : loading ? 'Loading storefronts' : `${Number(totalItems || 0).toLocaleString('en-IN')} matching storefront${totalItems === 1 ? '' : 's'}`}</span>
         </div>
-
-        <Space size={8} wrap>
-          {canManage && (
-            <>
-              <Button disabled title="Bulk seller onboarding is not implemented yet" icon={<DownloadOutlined />} onClick={onOpenCsvImport} size="small" style={btnStyle}>
-                Import CSV
-              </Button>
-              <Button type="primary" icon={<PlusOutlined />} onClick={onOpenAddStore}
-                size="small"
-                style={{
-                  borderRadius: 'var(--radius-md, 8px)', fontWeight: 600, fontSize: 'var(--font-size-xs)', height: 30,
-                  background: '#D32F2F', borderColor: '#D32F2F',
-                }}>
-                Add Store
-              </Button>
-            </>
-          )}
-
-          {canGlobalSync&&<><Button
-            icon={<ThunderboltOutlined />} onClick={handleGlobalLiveSync}
-            size="small" loading={globalSyncing} disabled={globalSyncing}
-            style={btnStyle}
-          >
-            {globalSyncing ? 'Syncing…' : 'Sync All Brands'}
-          </Button>
-
-          <Tooltip title="Stops all Octoparse tasks, clears locks, and restarts fresh scraping for every active seller">
-            <Button icon={<ReloadOutlined />} onClick={onRestartOctoparse} size="small" style={btnStyle}>
-              Restart Octoparse
-            </Button>
-          </Tooltip></>}
-        </Space>
       </div>
-    </div>
+      {(canManage || canGlobalSync) && (
+        <div className={styles.headerActions}>
+          {canGlobalSync && (
+            <Dropdown menu={{ items: operations }} trigger={['click']} placement="bottomRight">
+              <Button icon={<ThunderboltOutlined />} aria-label="Seller operations" className={styles.headerButton}>
+                Operations <DownOutlined />
+              </Button>
+            </Dropdown>
+          )}
+          {canManage && (
+            <Button type="primary" icon={<PlusOutlined />} onClick={onOpenAddStore} className={styles.headerButton}>
+              Add seller
+            </Button>
+          )}
+        </div>
+      )}
+    </header>
   );
-};
-
-export default SellerPageHeader;
+}
