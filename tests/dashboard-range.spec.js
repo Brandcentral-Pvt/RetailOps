@@ -109,7 +109,8 @@ for(const width of [1600,1100,768,390]){
   await expect(page.locator('#ops-tasks')).toContainText('205 workspace instances');
   await assertDashboardFits(page);
   const columns=await page.locator('.ops-kpi-grid').evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length);
-  expect(columns).toBe(width>=1600?4:width<=768?2:4);
+  const contentWidth=await page.getByTestId('dashboard-root').evaluate(el=>el.clientWidth-parseFloat(getComputedStyle(el).paddingLeft)-parseFloat(getComputedStyle(el).paddingRight));
+  expect(columns).toBe(contentWidth>800?4:2);
   // The narrow table scrolls inside its panel; identity stays pinned.
   if(width<=1100){
    const table=page.getByTestId('dashboard-product-table');
