@@ -1,4 +1,6 @@
-import React, { useMemo, useState, useCallback } from 'react';
+import React, { useMemo, useState, useCallback, useEffect } from 'react';
+import {Button, Drawer, Input, Pagination, Select, App} from 'antd';
+import {SearchOutlined, DownloadOutlined, RightOutlined, CopyOutlined} from '@ant-design/icons';
 import { Link } from 'react-router-dom';
 import {
     Panel, MiniState, Delta, Segmented, SortHeader, ShareBar, Tip,
@@ -16,7 +18,7 @@ import { Sparkline, Bars } from './charts';
  */
 
 const COLUMNS = [
-    { key: 'rank', label: '#', numeric: true, width: 36 },
+    { key: 'rank', label: '#', numeric: true, width: 44 },
     { key: 'title', label: 'Product', numeric: false },
     { key: 'gmsRevenue', label: 'GMS', numeric: true, tip: 'Ordered revenue of the ASIN in the selected period (GMS feed)' },
     { key: 'deltaPct', label: 'Δ prev', numeric: true, tip: 'GMS change vs the preceding period of the same length' },
@@ -30,7 +32,7 @@ const COLUMNS = [
 const LIMITS = [
     { value: 10, label: 'Top 10' },
     { value: 25, label: 'Top 25' },
-    { value: 200, label: 'All' },
+    { value: 50, label: '50 per page' },
 ];
 
 const cmp = (a, b, key, dir) => {
@@ -48,7 +50,9 @@ const cmp = (a, b, key, dir) => {
 };
 
 const csvEscape = (v) => {
-    const s = v === null || v === undefined ? '' : String(v);
+    const raw=v==null?'':String(v);
+    // Only textual cells need formula-injection protection. Numeric cells stay numeric.
+    const s=typeof v==='string'&&/^[\s\uFEFF]*[=+\-@\t\r\n]/.test(raw)?"'"+raw:raw;
     return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 
@@ -81,15 +85,11 @@ const Stat = ({ label, value, sub, tone }) => (
 const ProductDetail = ({ row, labels, granularity, links, periodDays }) => {
     const hasTrend = Array.isArray(row.trend) && row.trend.length > 0;
     const isAmazon = String(row.marketplace || '').toLowerCase().includes('amazon');
-    const [copied, setCopied] = useState(false);
-    const copy = useCallback(() => {
-        if (navigator.clipboard?.writeText) {
-            navigator.clipboard.writeText(row.asin).then(() => {
-                setCopied(true);
-                setTimeout(() => setCopied(false), 1200);
-            }).catch(() => {});
-        }
-    }, [row.asin]);
+    const {message}=App.useApp();
+    const copy=useCallback(async()=>{
+        try{await navigator.clipboard.writeText(row.asin);message.success('ASIN copied');}
+        catch{message.error('Clipboard unavailable. Select and copy the ASIN manually.');}
+    },[row.asin,message]);
 
     return (
         <div className="ops-detail">
@@ -127,7 +127,7 @@ const ProductDetail = ({ row, labels, granularity, links, periodDays }) => {
                     {row.sellerName || '—'} · {row.category}{row.brand ? ` · ${row.brand}` : ''}{row.parentAsin ? ` · parent ${row.parentAsin}` : ''} · SKU {row.sku}
                 </span>
                 <span className="ops-detail__actions">
-                    <button type="button" className="ops-retry" onClick={copy}>{copied ? 'Copied' : 'Copy ASIN'}</button>
+                    <Button size="small" icon={<CopyOutlined/>} onClick={copy}>Copy ASIN</Button>
                     {isAmazon && (
                         <a className="ops-retry" href={`https://www.amazon.in/dp/${encodeURIComponent(row.asin)}`} target="_blank" rel="noreferrer">Amazon ↗</a>
                     )}
@@ -140,13 +140,14 @@ const ProductDetail = ({ row, labels, granularity, links, periodDays }) => {
 };
 
 export const TopProductsPanel = ({
-    products = [], status, onRetry, labels = [], granularity = 'day', periodDays = 0, periodTotal = 0, links,
+    products = [], status, onRetry, labels = [], granularity = 'day', periodDays = 0, periodTotal = null, startDate,endDate,links,
 }) => {
     const [sortKey, setSortKey] = useState('gmsRevenue');
     const [sortDir, setSortDir] = useState('desc');
     const [query, setQuery] = useState('');
     const [limit, setLimit] = useState(10);
-    const [expanded, setExpanded] = useState(null);
+    const [selectedKey,setSelectedKey]=useState(null);
+    const [page,setPage]=useState(1);
 
     const onSort = useCallback((key) => {
         if (key === sortKey) {
@@ -180,7 +181,7 @@ export const TopProductsPanel = ({
         acos: p.acos ?? '—',
     })), [products]);
 
-    const rows = useMemo(() => {
+    const filteredRows = useMemo(() => {
         const q = query.trim().toLowerCase();
         let list = normalized;
         if (q) {
@@ -188,8 +189,14 @@ export const TopProductsPanel = ({
                 .some((f) => String(f || '').toLowerCase().includes(q)));
         }
         const sorted = [...list].sort((a, b) => cmp(a, b, sortKey, sortDir) || cmp(a, b, 'rank', 'asc'));
-        return sorted.slice(0, limit);
-    }, [normalized, query, sortKey, sortDir, limit]);
+        return sorted;
+    }, [normalized, query, sortKey, sortDir]);
+    const pageCount=Math.max(1,Math.ceil(filteredRows.length/limit));
+    const currentPage=Math.min(page,pageCount);
+    const rows=useMemo(()=>filteredRows.slice((currentPage-1)*limit,currentPage*limit),[filteredRows,currentPage,limit]);
+    const selectedRow=selectedKey?normalized.find(r=>JSON.stringify([r.sellerId,r.asin])===selectedKey):null;
+    useEffect(()=>{setPage(1);},[query,sortKey,sortDir,limit]);
+    useEffect(()=>{if(selectedKey&&!selectedRow)setSelectedKey(null);},[selectedKey,selectedRow]);
 
     const totals = useMemo(() => {
         const sum=(key,scale=1)=>rows.length&&rows.every(r=>r[key]!=null)?rows.reduce((s,r)=>s+Math.round(r[key]*scale),0)/scale:null;
@@ -212,11 +219,11 @@ export const TopProductsPanel = ({
     const maxShare = useMemo(() => Math.max(...rows.map((r) => Number(r.share) || 0), 1), [rows]);
 
     const exportCsv = useCallback(() => {
-        downloadCsv(rows, `top-products-gms-${new Date().toISOString().slice(0, 10)}.csv`);
-    }, [rows]);
+        downloadCsv(rows, `dashboard-products-${startDate||'period'}_${endDate||'period'}-page-${currentPage}.csv`);
+    }, [rows,startDate,endDate,currentPage]);
 
     const meta = products.length > 0
-        ? `${fmtNum(products.length)} ASINs with GMS · ranked by ordered revenue`
+        ? `${fmtNum(products.length)} returned seller-ASIN rows · up to 200 ranked products`
         : 'ranked by ordered revenue';
 
     return (
@@ -227,30 +234,18 @@ export const TopProductsPanel = ({
             meta={meta}
             linkTo={links?.gmsTracker || links?.skuReport}
             linkLabel={links?.gmsTracker ? 'GMS tracker' : links?.skuReport ? 'SKU report' : undefined}
-            actions={products.length > 0 ? (
-                <span className="ops-panel__actions">
-                    <input
-                        type="search"
-                        className="ops-search"
-                        placeholder="Search ASIN, SKU, title, seller…"
-                        value={query}
-                        onChange={(e) => setQuery(e.target.value)}
-                        aria-label="Search top products"
-                    />
-                    <Segmented options={LIMITS} value={limit} onChange={setLimit} ariaLabel="Rows to show" />
-                    <button type="button" className="ops-retry" onClick={exportCsv} title="Download the visible rows as CSV">CSV ↓</button>
-                </span>
-            ) : null}
+
         >
-            {status==='loading'?<MiniState title="Loading product analytics" note="Key metrics are available independently while product rankings are calculated." />:status === 'error' ? (
+            {status==='ready'&&products.length>0&&<div className="ops-product-toolbar"><Input allowClear prefix={<SearchOutlined/>} aria-label="Search top products" placeholder="Search ASIN, SKU, product or seller" value={query} onChange={e=>setQuery(e.target.value)}/><div className="ops-product-tools"><Select aria-label="Rows per page" value={limit} onChange={setLimit} options={LIMITS.map(o=>({value:o.value,label:o.value+' per page'}))}/><Button icon={<DownloadOutlined/>} onClick={exportCsv} disabled={!rows.length}>Export page CSV</Button></div><small>{filteredRows.length} matching returned rows. Search, sort and export cover this ranked sample only.</small></div>}
+            {status==='loading'?<MiniState tone="loading" title="Loading product analytics" note="Key metrics are available independently while product rankings are calculated." />:status === 'error' ? (
                 <MiniState tone="error" title="Top products unavailable" note="Product GMS could not be loaded." onRetry={onRetry} />
             ) : products.length === 0 ? (
                 <MiniState tone="empty" title="No product GMS" note="No ASIN recorded ordered revenue for this selection and period. Upload GMS data in the GMS tracker to populate this table." />
             ) : rows.length === 0 ? (
                 <MiniState tone="empty" title="No matches" note={`No product matches “${query}”.`} />
             ) : (
-                <div className="ops-table__wrap">
-                    <table className="ops-table ops-table--dense">
+                <><div className="ops-table__wrap" tabIndex={0} role="region" aria-label="Scrollable product performance table" data-testid="dashboard-product-table">
+                    <table className="ops-table ops-table--dense" aria-label="Ranked product performance">
                         <thead>
                             <tr>
                                 {COLUMNS.map((c) => (
@@ -267,6 +262,7 @@ export const TopProductsPanel = ({
                                             numeric={c.numeric}
                                             tip={c.tip}
                                             width={c.width}
+                                            pinned={c.key==='rank'||c.key==='title'}
                                         />
                                     )
                                 ))}
@@ -276,19 +272,17 @@ export const TopProductsPanel = ({
                         <tbody>
                             {rows.map((r) => {
                                 const rowKey=JSON.stringify([r.sellerId,r.asin]);
-                                const open = expanded === rowKey;
                                 return (
-                                    <React.Fragment key={rowKey}>
-                                        <tr
-                                            className={`ops-table__row ${open ? 'ops-table__row--open' : ''}`}
-                                            onClick={() => setExpanded(open ? null : rowKey)}
-                                            aria-expanded={open}
-                                        >
-                                            <td className="ops-table__num ops-num ops-table__rank">{r.rank}</td>
-                                            <td className="ops-table__product">
-                                                <div className="ops-table__code ops-num">{r.asin}{r.sku && r.sku !== r.asin ? <span className="ops-table__sku"> · {r.sku}</span> : null}</div>
-                                                <div className="ops-table__title-cell" title={r.title}>{r.title}</div>
-                                                <div className="ops-table__subline">{r.sellerName || '—'} · {r.category}</div>
+                                        <tr className="ops-table__row" key={rowKey}>
+                                            <td className="ops-table__num ops-num ops-table__rank ops-table__pin">{r.rank}</td>
+                                            <td className="ops-table__product ops-table__pin" data-testid="dashboard-product-pin">
+                                                <button type="button" className="ops-product-open" aria-label={'Inspect '+r.asin+' for '+(r.sellerName||'seller')} onClick={()=>setSelectedKey(rowKey)}>
+                                                    <span className="ops-product-identity">
+                                                        <span className="ops-table__code ops-num">{r.asin}</span>
+                                                        <span className="ops-table__title-cell" title={r.title}>{r.title}</span>
+                                                        <span className="ops-table__subline">{r.sellerName||'N/A'}{r.category?' · '+r.category:''}{r.sku&&r.sku!==r.asin?' · '+r.sku:''}</span>
+                                                    </span>
+                                                </button>
                                             </td>
                                             <td className="ops-table__num ops-num ops-table__gms">
                                                 <b>{fmtINR(r.gmsRevenue)}</b>
@@ -299,13 +293,13 @@ export const TopProductsPanel = ({
                                             </td>
                                             <td className="ops-table__num"><Delta value={r.deltaPct} compact /></td>
                                             <td className="ops-table__num ops-num">{fmtNumFull(r.gmsUnits)}</td>
-                                            <td className="ops-table__num ops-num">{r.asp > 0 ? fmtINRFull(r.asp) : '—'}</td>
+                                            <td className="ops-table__num ops-num">{fmtINRFull(r.asp)}</td>
                                             <td className="ops-table__num ops-num">
                                                 {r.adShare!=null ? fmtPct(r.adShare,0) : <span className="ops-muted">N/A</span>}
                                             </td>
                                             <td className="ops-table__num ops-num">
                                                 {r.tacos!=null
-                                                    ? <span style={{ color: r.tacos > 20 ? OPS_COLOR.neg : r.tacos > 10 ? OPS_COLOR.warn : OPS_COLOR.pos }}>{fmtPct(r.tacos)}</span>
+                                                    ? <span>{fmtPct(r.tacos)}</span>
                                                     : <span className="ops-muted">—</span>}
                                             </td>
                                             <td className="ops-table__spark">
@@ -313,37 +307,32 @@ export const TopProductsPanel = ({
                                                     ? <Sparkline data={r.trend} width={120} height={22} color={OPS_COLOR.accent} />
                                                     : <span className="ops-muted">—</span>}
                                             </td>
-                                            <td className="ops-table__chev" aria-hidden="true">{open ? '▾' : '▸'}</td>
+                                            <td className="ops-table__chev"><button type="button" className="ops-product-chevron" aria-label={'View details for '+r.asin} onClick={()=>setSelectedKey(rowKey)}><RightOutlined/></button></td>
                                         </tr>
-                                        {open && (
-                                            <tr className="ops-table__detailrow">
-                                                <td colSpan={COLUMNS.length + 1}>
-                                                    <ProductDetail row={r} labels={labels} granularity={granularity} links={links} periodDays={periodDays} />
-                                                </td>
-                                            </tr>
-                                        )}
-                                    </React.Fragment>
                                 );
                             })}
                         </tbody>
                         <tfoot>
                             <tr>
-                                <td />
-                                <td className="ops-table__foot-label">
+                                <td className="ops-table__pin"/>
+                                <td className="ops-table__foot-label ops-table__pin">
                                     {rows.length} shown{query ? ' (filtered)' : ''} · <Tip text="Share of the period's total GMS held by the rows shown">{fmtPct(totals.share, 0)} of period GMS</Tip>
                                 </td>
                                 <td className="ops-table__num ops-num"><b>{fmtINR(totals.gms)}</b></td>
                                 <td className="ops-table__num"><Delta value={totals.deltaPct} compact /></td>
                                 <td className="ops-table__num ops-num">{fmtNumFull(totals.units)}</td>
-                                <td className="ops-table__num ops-num">{totals.asp > 0 ? fmtINRFull(totals.asp) : '—'}</td>
+                                <td className="ops-table__num ops-num">{fmtINRFull(totals.asp)}</td>
                                 <td className="ops-table__num ops-num">{totals.adShare!=null ? fmtPct(totals.adShare, 0) : '—'}</td>
                                 <td className="ops-table__num ops-num">{totals.tacos!=null ? fmtPct(totals.tacos) : '—'}</td>
                                 <td colSpan={2} />
                             </tr>
                         </tfoot>
                     </table>
-                </div>
+                </div><div className="ops-product-pagination"><span className="ops-muted">{(currentPage-1)*limit+1}–{Math.min(currentPage*limit,filteredRows.length)} of {filteredRows.length} returned rows</span><Pagination size="small" current={currentPage} pageSize={limit} total={filteredRows.length} showSizeChanger={false} onChange={setPage}/></div></>
             )}
+            <Drawer open={Boolean(selectedRow)&&status==='ready'} onClose={()=>setSelectedKey(null)} title={selectedRow?'Product details · '+selectedRow.asin:'Product details'} width="min(760px, 100vw)" rootClassName="ops-product-drawer" destroyOnHidden>
+                {selectedRow&&<><div className="ops-drawer-heading"><strong>{selectedRow.title}</strong><span>{selectedRow.sellerName||'N/A'} · {startDate||'N/A'} to {endDate||'N/A'}</span></div><ProductDetail row={selectedRow} labels={labels} granularity={granularity} links={links} periodDays={periodDays}/></>}
+            </Drawer>
         </Panel>
     );
 };

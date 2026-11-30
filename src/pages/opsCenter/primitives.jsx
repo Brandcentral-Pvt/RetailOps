@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { Tooltip } from 'antd';
+import { LoadingOutlined, ExclamationCircleOutlined, InboxOutlined, ArrowUpOutlined, ArrowDownOutlined, MinusOutlined } from '@ant-design/icons';
 
 /**
  * OpsCenter primitives — formatting helpers and the small structural
@@ -128,12 +129,15 @@ export const PRIORITY_CHIP = {
 export const Panel = ({ id, span = 6, kicker, meta, actions, linkTo, linkLabel, children, minHeight, className = '' }) => (
     <section
         id={id}
+        data-span={span}
+        tabIndex={id?-1:undefined}
+        aria-label={typeof kicker==='string'?kicker:undefined}
         className={`ops-panel ${className}`}
         style={{ gridColumn: `span ${span}`, minHeight: minHeight || undefined }}
     >
         {(kicker || meta || linkTo || actions) && (
             <div className="ops-panel__head">
-                <span className="ops-panel__kicker">{kicker}</span>
+                <h3 className="ops-panel__kicker">{kicker}</h3>
                 <span className="ops-panel__meta">
                     {meta}
                     {actions}
@@ -150,7 +154,8 @@ export const Panel = ({ id, span = 6, kicker, meta, actions, linkTo, linkLabel, 
 /** Honest mini-state: error (with retry) or genuinely-empty, so a failed
  *  query never masquerades as "no activity". */
 export const MiniState = ({ tone = 'empty', title, note, onRetry }) => (
-    <div className={`ops-mini ops-mini--${tone}`}>
+    <div className={`ops-mini ops-mini--${tone}`} role={tone==='error'?'alert':tone==='loading'?'status':undefined}>
+        <span className="ops-mini__icon" aria-hidden="true">{tone==='loading'?<LoadingOutlined/>:tone==='error'?<ExclamationCircleOutlined/>:<InboxOutlined/>}</span>
         <span className="ops-mini__label">{title}</span>
         {note && <span className="ops-mini__note">{note}</span>}
         {onRetry && (
@@ -174,14 +179,14 @@ export const Tip = ({ text, children }) => (
  */
 export const Delta = ({ value, invert = false, neutral = false, points = false, compact = false, label }) => {
     if (value === null || value === undefined || !Number.isFinite(Number(value))) {
-        return <span className="ops-delta ops-delta--none">{compact ? '—' : 'no prior data'}</span>;
+        return <span className="ops-delta ops-delta--none" title="Comparison unavailable: insufficient or incompatible observations">{compact ? 'N/A' : 'No comparable prior data'}</span>;
     }
     const v = Number(value);
     const up = v > 0.05;
     const down = v < -0.05;
     const good = neutral ? null : (invert ? down : up);
     const tone = (!up && !down) ? 'flat' : neutral ? 'neutral' : good ? 'pos' : 'neg';
-    const arrow = up ? '▲' : down ? '▼' : '■';
+    const arrow=up?<ArrowUpOutlined/>:down?<ArrowDownOutlined/>:<MinusOutlined/>;
     const mag = Math.abs(v);
     const text = points ? `${mag.toFixed(1)} pts` : `${mag >= 100 ? mag.toFixed(0) : mag.toFixed(1)}%`;
     return (
@@ -193,12 +198,14 @@ export const Delta = ({ value, invert = false, neutral = false, points = false, 
 
 /** KPI tile: uppercase label, big tabular value, sub line, delta, sparkline.
  *  Clickable tiles drive the trend chart focus. */
-export const Tile = ({ label, value, unit, sub, spark, span, delta, active, onClick, tip }) => {
+export const Tile = ({ label, value, unit, sub, spark, span, delta, active, onClick, tip, metricKey, Icon }) => {
     const clickable = typeof onClick === 'function';
     return (
         <div
             className={`ops-panel ops-tile ${clickable ? 'ops-tile--clickable' : ''} ${active ? 'ops-tile--active' : ''}`}
             style={span ? { gridColumn: `span ${span}` } : undefined}
+            data-metric={metricKey}
+            aria-label={clickable?`${label}: ${value}${unit||''}. Show trend`:undefined}
             onClick={onClick}
             onKeyDown={clickable ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(); } } : undefined}
             role={clickable ? 'button' : undefined}
@@ -206,7 +213,7 @@ export const Tile = ({ label, value, unit, sub, spark, span, delta, active, onCl
             aria-pressed={clickable ? !!active : undefined}
         >
             <div className="ops-tile__top">
-                <span className="ops-tile__label">{tip ? <Tip text={tip}>{label}</Tip> : label}</span>
+                <span className="ops-tile__label">{Icon&&<span className="ops-tile__icon" aria-hidden="true"><Icon/></span>}{tip ? <Tip text={tip}>{label}</Tip> : label}</span>
                 {delta}
             </div>
             <div className="ops-tile__value ops-num">
@@ -231,13 +238,21 @@ export const Chip = ({ label, palette }) => {
 
 /** Compact segmented control (hand-rolled to keep the flat corporate look). */
 export const Segmented = ({ options, value, onChange, ariaLabel }) => (
-    <div className="ops-seg" role="tablist" aria-label={ariaLabel}>
+    <div className="ops-seg" role="tablist" aria-label={ariaLabel} onKeyDown={e=>{
+        if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key)||!options.length)return;
+        e.preventDefault();
+        const index=Math.max(0,options.findIndex(o=>o.value===value));
+        const next=e.key==='Home'?0:e.key==='End'?options.length-1:(index+(e.key==='ArrowRight'?1:-1)+options.length)%options.length;
+        onChange(options[next].value);
+        e.currentTarget.querySelectorAll('[role=tab]')[next]?.focus();
+    }}>
         {options.map((o) => (
             <button
                 key={o.value}
                 type="button"
                 role="tab"
                 aria-selected={value === o.value}
+                tabIndex={value===o.value?0:-1}
                 className={`ops-seg__btn ${value === o.value ? 'ops-seg__btn--on' : ''}`}
                 onClick={() => onChange(o.value)}
                 title={o.title}
@@ -299,11 +314,11 @@ export const SegmentedBar = ({ segments, total, onSelect, selected }) => {
 };
 
 /** Sortable table header cell. */
-export const SortHeader = ({ label, sortKey, activeKey, dir, onSort, numeric, tip, width }) => {
+export const SortHeader = ({ label, sortKey, activeKey, dir, onSort, numeric, tip, width, pinned }) => {
     const active = activeKey === sortKey;
     return (
         <th
-            className={`${numeric ? 'ops-table__num' : ''} ops-table__sortable ${active ? 'ops-table__sortable--on' : ''}`}
+            className={`${numeric ? 'ops-table__num' : ''} ops-table__sortable ${active ? 'ops-table__sortable--on' : ''} ${pinned?'ops-table__pin':''}`}
             style={width ? { width } : undefined}
             aria-sort={active ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'}
         >

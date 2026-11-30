@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
+import { DollarOutlined, ShoppingOutlined, FundOutlined, WalletOutlined, PercentageOutlined, RiseOutlined, AimOutlined, FunnelPlotOutlined, ArrowRightOutlined } from '@ant-design/icons';
 import {
     Panel, Tile, MiniState, Chip, SegmentedBar, Segmented, Delta, ShareBar, Tip, useNow,
     fmtINR, fmtINRFull, fmtNum, fmtNumFull, fmtPct, pctDelta, pointDelta, timeAgo,
@@ -69,6 +70,7 @@ export const buildSeries = (dashboardRaw) => {
 
 // ── KPI strip ─────────────────────────────────────────────────────────
 
+const KPI_ICONS={gms:DollarOutlined,units:ShoppingOutlined,adSales:FundOutlined,adSpend:WalletOutlined,acos:PercentageOutlined,roas:RiseOutlined,tacos:AimOutlined,cvr:FunnelPlotOutlined};
 export const KpiRow = ({ dashboardRaw, focus, onFocus, span = 2 }) => {
     const adsPerf = dashboardRaw?.adsPerformanceSeries || [];
     const adsBlock = dashboardRaw?.ads;
@@ -146,6 +148,8 @@ export const KpiRow = ({ dashboardRaw, focus, onFocus, span = 2 }) => {
             key={t.key}
             span={span}
             label={t.label}
+            metricKey={t.key}
+            Icon={KPI_ICONS[t.key]}
             tip={t.tip}
             value={t.value}
             unit={t.unit}
@@ -165,6 +169,8 @@ export const TrendPanel = ({ dashboardRaw, status, onRetry, mode, onMode, focusS
     const all = useMemo(() => buildSeries(dashboardRaw), [dashboardRaw]);
     const series = all[mode] || [];
     const [hidden, setHidden] = useState(() => ({ revenue: ['organic'], volume: [], efficiency: [] }));
+    const [showData,setShowData]=useState(false);
+    useEffect(()=>{if(focusSeries)setHidden(h=>({...h,[mode]:(h[mode]||[]).filter(k=>k!==focusSeries)}));},[focusSeries,mode]);
     const granularity = dashboardRaw?.period?.granularity || 'day';
     const days = dashboardRaw?.period?.days;
     const ready = status !== 'error' && labels.length > 0 && series.length > 0;
@@ -172,7 +178,7 @@ export const TrendPanel = ({ dashboardRaw, status, onRetry, mode, onMode, focusS
 
     const toggle = (key) => setHidden((h) => {
         const cur = new Set(h[mode] || []);
-        if (cur.has(key)) cur.delete(key); else cur.add(key);
+        if(cur.has(key))cur.delete(key);else if(series.filter(s=>!cur.has(s.key)).length>1)cur.add(key);
         return { ...h, [mode]: Array.from(cur) };
     });
 
@@ -180,7 +186,7 @@ export const TrendPanel = ({ dashboardRaw, status, onRetry, mode, onMode, focusS
         <Panel
             id="ops-trend"
             span={8}
-            kicker="Trend"
+            kicker="Performance trend"
             meta={`${labels.length} ${granularity === 'week' ? 'weekly' : 'daily'} points${days ? ` · ${days}d` : ''} · hover for values`}
             actions={(
                 <Segmented
@@ -191,14 +197,14 @@ export const TrendPanel = ({ dashboardRaw, status, onRetry, mode, onMode, focusS
                 />
             )}
         >
-            {status==='loading'?<MiniState title="Loading trend" />:status === 'error' ? (
+            {status==='loading'?<MiniState tone="loading" title="Loading trend" />:status === 'error' ? (
                 <MiniState tone="error" title="Trend unavailable" note="Revenue history could not be loaded." onRetry={onRetry} />
             ) : !ready ? (
                 <MiniState tone="empty" title="No trend data" note="No series available for this selection and period." />
             ) : !hasAny ? (
                 <MiniState tone="empty" title={`No ${CHART_MODES[mode].label.toLowerCase()} recorded`} note="No observed values are available for the selected series and period." />
             ) : (
-                <AreaTrendChart
+                <><AreaTrendChart
                     labels={labels}
                     series={series}
                     unit={CHART_MODES[mode].unit}
@@ -207,7 +213,7 @@ export const TrendPanel = ({ dashboardRaw, status, onRetry, mode, onMode, focusS
                     focusKey={focusSeries}
                     onFocus={onFocusSeries}
                     granularity={granularity}
-                />
+                /><div className="ops-trend-tools"><button type="button" className="ops-linkbtn" aria-expanded={showData} onClick={()=>setShowData(v=>!v)}>{showData?'Hide trend data':'View trend data'}</button><span className="ops-muted">Select a legend to show or hide a series.</span></div>{showData&&<div className="ops-trend-data" tabIndex={0} role="region" aria-label="Trend data table"><table className="ops-table"><thead><tr><th>Date</th>{series.map(s=><th key={s.key} className="ops-table__num">{s.name}</th>)}</tr></thead><tbody>{labels.map((label,i)=><tr key={i}><td>{label}</td>{series.map(s=><td key={s.key} className="ops-table__num">{s.data[i]==null?'N/A':mode==='revenue'?fmtINRFull(s.data[i],2):mode==='volume'?fmtNumFull(s.data[i]):mode==='returns'?Number(s.data[i]).toFixed(2)+'×':fmtPct(s.data[i],2)}</td>)}</tr>)}</tbody></table></div>}</>
             )}
         </Panel>
     );
@@ -217,7 +223,7 @@ export const TrendPanel = ({ dashboardRaw, status, onRetry, mode, onMode, focusS
 
 export const BrandLeaderboardPanel = ({ rows = [], status, onRetry, activeSellerId, onSelectSeller, selectable, periodDays }) => {
     const [showAll, setShowAll] = useState(false);
-    const list = showAll ? rows : rows.slice(0, 8);
+    const list = showAll ? rows : rows.slice(0, 6);
     const max = Math.max(...rows.map((r) => Number(r.revenue) || 0), 1);
     const vs = periodDays ? `vs prev ${periodDays}d` : 'vs prev period';
     const canSelect = (r) => r.sellerId!=null && typeof onSelectSeller === 'function' && (!selectable || selectable.has(String(r.sellerId)));
@@ -226,15 +232,15 @@ export const BrandLeaderboardPanel = ({ rows = [], status, onRetry, activeSeller
         <Panel
             id="ops-brands"
             span={4}
-            kicker="Brands by GMS"
+            kicker="Seller leaderboard"
             meta={rows.length > 0 ? `${rows.length} brand${rows.length === 1 ? '' : 's'} · click to filter` : undefined}
-            actions={rows.length > 8 ? (
+            actions={rows.length > 6 ? (
                 <button type="button" className="ops-linkbtn" onClick={() => setShowAll((v) => !v)}>
-                    {showAll ? 'Top 8' : `All ${rows.length}`}
+                    {showAll ? 'Top 6' : `All ${rows.length}`}
                 </button>
             ) : null}
         >
-            {status==='loading'?<MiniState title="Loading report" />:status === 'error' ? (
+            {status==='loading'?<MiniState tone="loading" title="Loading report" />:status === 'error' ? (
                 <MiniState tone="error" title="Brand GMS unavailable" note="Seller-level GMS could not be loaded." onRetry={onRetry} />
             ) : rows.length === 0 ? (
                 <MiniState tone="empty" title="No brand GMS" note="No seller recorded ordered revenue for this selection and period." />
@@ -250,6 +256,7 @@ export const BrandLeaderboardPanel = ({ rows = [], status, onRetry, activeSeller
                                 className={`ops-lb__row ${active ? 'ops-lb__row--on' : ''} ${clickable ? '' : 'ops-lb__row--static'}`}
                                 onClick={clickable ? () => onSelectSeller(active ? 'all' : String(r.sellerId)) : undefined}
                                 disabled={!clickable}
+                                aria-pressed={clickable?Boolean(active):undefined}
                                 title={clickable ? (active ? 'Clear brand filter' : `Filter dashboard to ${r.sellerName}`) : r.sellerName}
                             >
                                 <span className="ops-lb__rank ops-num">{i + 1}</span>
@@ -287,7 +294,7 @@ const MP_LABELS = {
     myntra: 'Myntra',
 };
 
-export const MixPanel = ({ dashboardRaw, status, onRetry }) => {
+export const MixPanel = ({ dashboardRaw, status, onRetry, span=4 }) => {
     const [basis, setBasis] = useState('gms');
     const [showDonut, setShowDonut] = useState(false);
 
@@ -355,7 +362,7 @@ export const MixPanel = ({ dashboardRaw, status, onRetry }) => {
     return (
         <Panel
             id="ops-mix"
-            span={4}
+            span={span}
             kicker="Marketplace mix"
             meta={total > 0 ? (effective === 'gms' ? `${fmtINR(total)} GMS` : `${fmtNum(total)} ASINs`) : undefined}
             actions={(
@@ -380,7 +387,7 @@ export const MixPanel = ({ dashboardRaw, status, onRetry }) => {
                 </span>
             )}
         >
-            {status==='loading'?<MiniState title="Loading report" />:status === 'error' ? (
+            {status==='loading'?<MiniState tone="loading" title="Loading report" />:status === 'error' ? (
                 <MiniState tone="error" title="Mix unavailable" note="Marketplace distribution could not be loaded." onRetry={onRetry} />
             ) : rows.length === 0 ? (
                 <MiniState tone="empty" title={effective === 'gms' ? 'No GMS by marketplace' : 'No ASINs'} note="No data for this selection." />
@@ -430,16 +437,16 @@ export const AchievementPanel=({targets=[],status,onRetry})=>{
     const rows=targets.filter(t=>selected==='all'||t.GoalType===selected);
     const counts=rows.reduce((a,t)=>({...a,[t.status]:(a[t.status]||0)+1}),{});
     return <Panel id="ops-goals" span={8} kicker="Target performance" meta="Separate full-period goals; actuals through today. No overlapping-target sums.">
-        {status==='loading'?<MiniState title="Loading targets"/>:status==='error'?<MiniState tone="error" title="Target analytics unavailable" onRetry={onRetry}/>:targets.length===0?<MiniState tone="empty" title="No targets in view"/>:<>
+        {status==='loading'?<MiniState tone="loading" title="Loading targets"/>:status==='error'?<MiniState tone="error" title="Target analytics unavailable" onRetry={onRetry}/>:targets.length===0?<MiniState tone="empty" title="No targets in view"/>:<>
             <Segmented ariaLabel="Target goal type" value={selected} onChange={setSelected} options={[{value:'all',label:'All'},...Object.keys(GOAL_LABELS).map(k=>({value:k,label:k}))]}/>
             <div style={{display:'flex',flexWrap:'wrap',gap:8,margin:'10px 0'}}>{Object.entries(counts).map(([k,n])=><span key={k} className="ops-chip">{TARGET_STATES[k]||k}: {n}</span>)}</div>
-            <div className="ops-goal__targets" style={{maxHeight:340,overflow:'auto'}}>
+            <div className="ops-goal__targets" tabIndex={0} aria-label="Target records">
             {rows.map(t=>{
                 const fmt=t.GoalType==='ACOS'?fmtPct:fmtINR;
                 const actual=t.overallAchieved;
                 const tone=['below_target','over_limit'].includes(t.status)?OPS_COLOR.neg:['met','within_limit'].includes(t.status)?OPS_COLOR.pos:OPS_COLOR.slate;
-                return <div key={t.Id} style={{padding:'10px 4px',borderBottom:'1px solid #eef1f5'}}>
-                    <div style={{display:'flex',justifyContent:'space-between',gap:10}}><strong>{t.SellerName||t.SellerId} · {GOAL_LABELS[t.GoalType]||t.GoalType}</strong><span style={{color:tone}}>{TARGET_STATES[t.status]||'Unknown'}</span></div>
+                return <div key={t.Id} className="ops-target-record">
+                    <div className="ops-target-heading"><strong>{t.SellerName||t.SellerId} · {GOAL_LABELS[t.GoalType]||t.GoalType}</strong><span className="ops-target-status" style={{color:tone}}>{TARGET_STATES[t.status]||'Unknown'}</span></div>
                     <div className="ops-muted">{t.period?.start} to {t.period?.end} · {t.coverage?.coveredDays??0}/{t.coverage?.expectedDays??0} elapsed days observed</div>
                     <div style={{display:'flex',justifyContent:'space-between',gap:10,marginTop:5}}><span>{fmt(actual)} / {fmt(t.TotalTargetValue)}</span>{t.progress!=null&&<span className="ops-num">{fmtPct(t.progress,1)} {t.GoalType==='ADS'?'used':'achieved'}</span>}</div>
                     {actual==null&&t.observedActual!=null&&<div className="ops-muted">Observed only: {fmt(t.observedActual)}. Incomplete data is not a decision-ready actual.</div>}
@@ -453,9 +460,9 @@ export const AchievementPanel=({targets=[],status,onRetry})=>{
 };
 
 export const PortfolioPanel=({portfolio:p,status,onRetry})=><Panel id="ops-portfolio" span={12} kicker="GMS portfolio concentration" meta="Full scoped population, not only the top 200 rows">
-    {status==='loading'?<MiniState title="Loading portfolio"/>:status==='error'?<MiniState tone="error" title="Portfolio unavailable" onRetry={onRetry}/>:!p||p.positiveProducts===0?<MiniState tone="empty" title="No mapped positive product revenue"/>:<>
-        <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(150px,1fr))',gap:16,padding:'8px 0'}}>
-            <div><div className="ops-muted">Revenue-driving products</div><strong className="ops-num">{fmtNum(p.headProducts)} / {fmtNum(p.positiveProducts)}</strong><div>{fmtPct(p.headProductShare)} of positive sellers' ASINs</div></div>
+    {status==='loading'?<MiniState tone="loading" title="Loading portfolio"/>:status==='error'?<MiniState tone="error" title="Portfolio unavailable" onRetry={onRetry}/>:!p||p.positiveProducts===0?<MiniState tone="empty" title="No mapped positive product revenue"/>:<>
+        <div className="ops-portfolio-grid">
+            <div><div className="ops-muted">Revenue-driving products</div><strong className="ops-num">{fmtNum(p.headProducts)} / {fmtNum(p.positiveProducts)}</strong><div>{fmtPct(p.headProductShare)} of positive seller-ASIN groups</div></div>
             <div><div className="ops-muted">Revenue share</div><strong className="ops-num">{fmtPct(p.headRevenueShare)}</strong><div>{fmtINR(p.headRevenue)} of {fmtINR(p.positiveRevenue)}</div></div>
             <div><div className="ops-muted">Remaining positive products</div><strong className="ops-num">{fmtNum(p.tailProducts)}</strong><div>{fmtINR(p.tailRevenue)}</div></div>
             <div><div className="ops-muted">Top three product share</div><strong className="ops-num">{fmtPct(p.top3RevenueShare)}</strong><div>{fmtINR(p.top3Revenue)}</div></div>
@@ -538,7 +545,7 @@ export const TasksPanel = ({ tasks = [], summary, error, loading, onRetry }) => 
 
     return (
         <Panel id="ops-tasks" span={4} kicker="Task pipeline" meta={summary?`${summary.total} workspace instances · ${overdue} overdue · ${summary.slaBreached} SLA breached`:'Live workspace snapshot'} linkTo="/tasks/operations" linkLabel="Workspace">
-            {loading?<MiniState title="Loading tasks" />:error ? (
+            {loading?<MiniState tone="loading" title="Loading tasks" />:error ? (
                 <MiniState tone="error" title="Tasks unavailable" note={String(error)} onRetry={onRetry} />
              ) : !summary||summary.total===0 ? (
                 <MiniState tone="empty" title="No active tasks" note="Nothing in the task workspace for this selection." />
@@ -593,8 +600,8 @@ export const AlertsPanel = ({ alerts = [], status, onRetry, canOpen=true }) => {
     const top = alerts.filter((a) => !filter || sevBucket(a) === filter).slice(0, 5);
 
     return (
-        <Panel id="ops-alerts" span={4} kicker="Alerts" meta={`${counts.critical} critical · ${counts.warning} warnings`} linkTo={canOpen?'/alerts':null} linkLabel={canOpen?'All alerts':undefined}>
-            {status==='loading'?<MiniState title="Loading alerts" />:status === 'error' ? (
+        <Panel id="ops-alerts" span={4} kicker="Alerts" meta={`${counts.critical} critical · ${counts.warning} warnings`} linkTo={canOpen?'/activity-log':null} linkLabel={canOpen?'Activity log':undefined}>
+            {status==='loading'?<MiniState tone="loading" title="Loading alerts" />:status === 'error' ? (
                 <MiniState tone="error" title="Alerts unavailable" note="The alert feed could not be loaded." onRetry={onRetry} />
             ) : alerts.length === 0 ? (
                 <MiniState tone="empty" title="No active alerts" note="Nothing needs attention for this selection." />
@@ -644,7 +651,7 @@ export const PipelinePanel = ({ tasks = [], onRetry, status }) => {
 
     return (
         <Panel id="ops-pipeline" span={6} kicker="Sync pipeline" meta={`${tasks.length} tracked runs`}>
-            {status==='loading'?<MiniState title="Loading pipeline" />:status === 'error' ? (
+            {status==='loading'?<MiniState tone="loading" title="Loading pipeline" />:status === 'error' ? (
                 <MiniState tone="error" title="Pipeline unavailable" note="Sync status could not be loaded." onRetry={onRetry} />
             ) : tasks.length === 0 ? (
                 <MiniState tone="empty" title="No sync activity" note="No marketplace sync runs recorded yet." />
@@ -679,26 +686,14 @@ export const PipelinePanel = ({ tasks = [], onRetry, status }) => {
 // ── Insights strip ────────────────────────────────────────────────────
 
 export const InsightsPanel = ({ insights = [], onJump }) => {
-    if (insights.length === 0) return null;
-    return (
-        <section className="ops-insights" aria-label="Insights">
-            <span className="ops-insights__kicker">Insights</span>
-            <div className="ops-insights__list">
-                {insights.map((it) => (
-                    <button
-                        key={it.id}
-                        type="button"
-                        className={`ops-insight ops-insight--${it.tone}`}
-                        onClick={() => onJump && onJump(it.target)}
-                        title="Jump to the related panel"
-                    >
-                        <i />
-                        <span className="ops-num">{it.text}</span>
-                    </button>
-                ))}
-            </div>
-        </section>
-    );
+    const [expanded,setExpanded]=useState(false);
+    if(!insights.length)return null;
+    const list=expanded?insights:insights.slice(0,3);
+    return <Panel id="ops-insights" span={12} kicker="Performance signals" meta="Rule-based observations" actions={insights.length>3?<button className="ops-linkbtn" type="button" aria-expanded={expanded} onClick={()=>setExpanded(v=>!v)}>{expanded?'Show less':'View all '+insights.length}</button>:null}>
+        <div className="ops-insight-grid">{list.map(it=><button key={it.id} type="button" className={'ops-signal ops-signal--'+it.tone} onClick={()=>onJump?.(it.target)}>
+            <span className="ops-signal-mark" aria-hidden="true"/><span className="ops-signal-text">{it.text}</span><ArrowRightOutlined aria-hidden="true"/>
+        </button>)}</div>
+    </Panel>;
 };
 
 // ── Activity log ──────────────────────────────────────────────────────

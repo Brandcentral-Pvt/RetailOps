@@ -4,13 +4,13 @@ const scope={sellerIds:['s1'],unrestricted:false,empty:false,managerId:null};
 const pad=n=>String(n).padStart(2,'0');
 const localDay=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
 const dayShift=(d,n)=>new Date(d.getFullYear(),d.getMonth(),d.getDate()+n);
-function response(start,end,revenue,products=false){
+function response(start,end,revenue,products=false,manyProducts=false){
  const days=(Date.parse(end)-Date.parse(start))/86400000+1;
  const period={startDate:start,endDate:end,days,granularity:'day',prevStartDate:start,prevEndDate:start};
- const tableData=products?[{id:'a1',asin:'B000000001',sellerId:'s1',sellerName:'Seller',title:'Product '+start,rank:1,gmsRevenue:revenue,gmsUnits:1,share:100,deltaPct:null}]:[];
+ const tableData=products?Array.from({length:manyProducts?26:1},(_,i)=>({id:'a'+i,asin:'B'+String(i+1).padStart(9,'0'),sellerId:'s1',sellerName:'Seller with a very long business name for responsive testing',title:manyProducts?'Product '+String(i+1).padStart(2,'0')+' '+('Long product name '.repeat(5)):'Product '+start,rank:i+1,gmsRevenue:revenue-i,gmsUnits:1,share:100,deltaPct:null,sku:'SKU-'+i,category:'Long category',tacos:10})):[];
  return products?{scope,period,tableData,gmsRevenue:revenue,portfolio:{positiveProducts:206,headProducts:145,tailProducts:61,headProductShare:70.39,headRevenueShare:80.01,positiveRevenue:305.03,headRevenue:244.03,tailRevenue:61,top3RevenueShare:33.45,top3Revenue:102.03,observedDays:days,expectedDays:days,unknownProducts:0,unmatchedProducts:0,zeroProducts:0,negativeProducts:0,status:'observed_complete'}}:{scope,period,productsIncluded:false,kpi:[],tableData:[],stats:{totalSellers:1,totalAsins:1,activeAsins:1},labels:[],gms:{revenue,units:1,series:[],unitsSeries:[],coverage:{complete:true,observedDays:days,expectedDays:days},dailyAverage:revenue,asinsWithSales:1},ads:{roas:2,tacos:10,cvr:20,adSales:20,adSpend:10},roasSeries:[2],previous:{},gmsBySeller:[],gmsByMarketplace:[],category:[]};
 }
-async function mock(page,{failYesterday=false,withOperations=false}={}){
+async function mock(page,{failYesterday=false,withOperations=false,manyProducts=false}={}){
  const calls=[];let release;
  const firstProducts=new Promise(r=>{release=r;});
  const yesterday=await page.evaluate(()=>{const d=new Date();d.setDate(d.getDate()-1);return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');});
@@ -24,11 +24,11 @@ async function mock(page,{failYesterday=false,withOperations=false}={}){
   if(path.endsWith('/dashboard/targets'))return send({success:true,scope,data:[{Id:'goal1',SellerId:'s1',SellerName:'Seller',GoalType:'GMS',TotalTargetValue:'1000',overallAchieved:null,observedActual:100,period:{start:'2026-11-01',end:'2026-11-30'},coverage:{coveredDays:1,expectedDays:28},status:'unknown'}]});
   if(path.endsWith('/dashboard')){
    const start=u.searchParams.get('startDate'),end=u.searchParams.get('endDate'),mode=u.searchParams.get('mode');
-   calls.push({start,end,mode});
+   calls.push({start,end,mode,sellerId:u.searchParams.get('sellerId'),managerId:u.searchParams.get('managerId')});
    const selected=start===yesterday&&end===yesterday;
    if(selected&&failYesterday)return send({error:'Gateway timeout'},504);
    if(mode==='products'&&!selected)await firstProducts;
-   try{return await send(response(start,end,selected?222:111,mode==='products'));}catch(e){if(!route.request().failure())throw e;}
+   try{return await send(response(start,end,selected?222:111,mode==='products',manyProducts));}catch(e){if(!route.request().failure())throw e;}
   }
   return send({success:true,data:[]});
  });
@@ -80,4 +80,82 @@ test('Phase 3 shows independent ratio KPIs, full portfolio and task counts, and 
   await expect(page.locator('#ops-portfolio')).toContainText('145 / 206');
   await expect(page.locator('#ops-portfolio')).toContainText('Full scoped population');
  }finally{release();}
+});
+
+async function assertDashboardFits(page){
+ const sizes=await page.getByTestId('dashboard-root').evaluate(root=>{
+  const r=root.getBoundingClientRect();
+  const panels=[...root.querySelectorAll('.ops-panel,.ops-command-header,.ops-section-nav,.ops-filterbar')].filter(x=>x.getClientRects().length);
+  return {left:r.left,right:r.right,width:root.clientWidth,scroll:root.scrollWidth,viewport:window.innerWidth,
+    panels:panels.map(x=>({name:x.getAttribute('aria-label')||x.className,left:x.getBoundingClientRect().left,right:x.getBoundingClientRect().right}))};
+ });
+ expect(sizes.scroll).toBeLessThanOrEqual(sizes.width+2);
+ expect(sizes.right).toBeLessThanOrEqual(sizes.viewport+2);
+ for(const p of sizes.panels){
+  expect(p.left,p.name+' left').toBeGreaterThanOrEqual(sizes.left-2);
+  expect(p.right,p.name+' right').toBeLessThanOrEqual(sizes.right+2);
+ }
+}
+for(const width of [1600,1100,768,390]){
+ test('Phase 4 executive layout stays contained at '+width+'px',async({page})=>{
+  await page.setViewportSize({width,height:950});
+  const {release}=await mock(page,{withOperations:true,manyProducts:true});
+  release();
+  await page.goto('/tests/fixtures/dashboard-range.html');
+  await expect(page.getByRole('heading',{name:'Operations Command Center'})).toBeVisible();
+  await expect(gmsTile(page)).toHaveText('₹111');
+  await expect(page.getByTestId('dashboard-product-table')).toBeVisible();
+  await expect(page.locator('.ops-kpi-grid .ops-tile')).toHaveCount(8);
+  await expect(page.locator('#ops-tasks')).toContainText('205 workspace instances');
+  await assertDashboardFits(page);
+  const columns=await page.locator('.ops-kpi-grid').evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length);
+  const contentWidth=await page.getByTestId('dashboard-root').evaluate(el=>el.clientWidth-parseFloat(getComputedStyle(el).paddingLeft)-parseFloat(getComputedStyle(el).paddingRight));
+  expect(columns).toBe(contentWidth>800?4:2);
+  // The narrow table scrolls inside its panel; identity stays pinned.
+  if(width<=1100){
+   const table=page.getByTestId('dashboard-product-table');
+   const pinned=table.getByTestId('dashboard-product-pin').first();
+   const left=await pinned.evaluate(el=>el.getBoundingClientRect().left);
+   const scroll=await table.evaluate(el=>{el.scrollLeft=300;return el.scrollLeft;});
+   expect(scroll).toBeGreaterThan(0);
+   await expect.poll(()=>pinned.evaluate(el=>el.getBoundingClientRect().left)).toBeCloseTo(left,0);
+  }
+ });
+}
+test('Phase 4 product inspection, search, pagination and scope reset',async({page})=>{
+ const {release,calls}=await mock(page,{manyProducts:true});release();
+ await page.goto('/tests/fixtures/dashboard-range.html');
+ await expect(gmsTile(page)).toHaveText('₹111');
+ const table=page.getByTestId('dashboard-product-table');
+ await expect(table.locator('tbody tr')).toHaveCount(10);
+ await page.getByRole('navigation',{name:'Dashboard sections'}).getByRole('button',{name:'Product intelligence'}).click();
+ await expect(page.locator('#ops-products')).toBeFocused();
+ const open=table.getByRole('button',{name:/Inspect B000000001/});
+ await open.focus();await open.press('Enter');
+ const dialog=page.getByRole('dialog');
+ await expect(dialog).toBeVisible();
+ await expect(dialog).toContainText('Product details · B000000001');
+ await expect(dialog).toContainText('Copy ASIN');
+ await page.keyboard.press('Escape');
+ await expect(dialog).not.toBeVisible();
+ await page.getByRole('searchbox',{name:'Search top products'}).count().then(async count=>{
+  const search=count?page.getByRole('searchbox',{name:'Search top products'}):page.getByRole('textbox',{name:'Search top products'});
+  await search.fill('SKU-25');
+  await expect(table.locator('tbody tr')).toHaveCount(1);
+  await expect(table.locator('tbody')).toContainText('B000000026');
+  await search.fill('');
+ });
+ await expect(table.locator('tbody tr')).toHaveCount(10);
+ await page.locator('.ops-product-pagination .ant-pagination-item-2').click();
+ await expect(table.locator('tbody')).toContainText('B000000011');
+ const downloadPromise=page.waitForEvent('download');
+ await page.getByRole('button',{name:'Export page CSV'}).click();
+ const download=await downloadPromise;
+ expect(download.suggestedFilename()).toMatch(/dashboard-products-.*-page-2\.csv$/);
+ await page.getByRole('combobox',{name:'Filter by seller'}).click();
+ await page.getByRole('option',{name:'Seller',exact:true}).click();
+ await expect.poll(()=>calls.some(c=>c.sellerId==='s1'&&c.mode==='overview')).toBeTruthy();
+ await page.getByRole('button',{name:'Reset scope'}).click();
+ await expect(page.getByRole('button',{name:'Reset scope'})).toBeDisabled();
+ await expect(page.getByRole('button',{name:'Sync sources'})).toHaveCount(0);
 });
