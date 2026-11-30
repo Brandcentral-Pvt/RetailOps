@@ -100,8 +100,8 @@ const ScopedOpsCenter = () => {
     const handleRefresh=useCallback(async()=>{
         if(refreshing)return;
         setRefreshing(true);
-        try{await refresh();}finally{setRefreshing(false);}
-    },[refresh,refreshing]);
+        try{await refresh();}catch{message.error('Refresh failed. Retry the affected section.');}finally{setRefreshing(false);}
+    },[refresh,refreshing,message]);
     const handleSync = useCallback(async () => {
         if(!hasPermission('scraping_manage')||!orch.scope?.unrestricted)return;
         if (syncing) return;
@@ -154,7 +154,7 @@ const ScopedOpsCenter = () => {
         const el = document.getElementById(id);
         if (!el) return;
         el.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth', block: 'start' });
-        if(el.tabIndex<0)el.tabIndex=-1;
+        if(!el.hasAttribute('tabindex'))el.tabIndex=-1;
         el.focus({preventScroll:true});
     }, []);
 
@@ -172,10 +172,10 @@ const ScopedOpsCenter = () => {
     const filterKey=JSON.stringify([dashboardDateKey(startDate),dashboardDateKey(endDate),filters.sellerId,filters.managerId]);
     const panel=(label,span,child)=><DashboardPanelBoundary key={label} label={label} span={span} resetKey={filterKey} onRetry={handleRefresh}>{child}</DashboardPanelBoundary>;
 
-    return <main className="ops ops-executive" data-testid="dashboard-root">
+    return <div className="ops ops-executive" data-testid="dashboard-root">
         <DashboardHeader startDate={startDate} endDate={endDate} period={period} scope={orch.scope} stats={stats}
             syncTimestamp={orch.syncTimestamp} connectionStatus={orch.connectionStatus} filters={filters} setFilters={setFilters}
-            sellers={userSellers} managers={managers} optionsError={optionsError} optionsLoading={!orch.scope&&!optionsError}
+            sellers={userSellers} managers={managers} optionsError={optionsError} optionsLoading={false}
             refreshing={refreshing} onRefresh={handleRefresh} canSync={hasPermission('scraping_manage')&&orch.scope?.unrestricted}
             syncing={syncing} onSync={handleSync} onJump={jumpTo}/>
         {orch.scope?.empty&&<div className="ops-banner" role="status">No authorized sellers match the selected filters.</div>}
@@ -204,12 +204,12 @@ const ScopedOpsCenter = () => {
         <DashboardSection id="ops-operations" title="Live operations" description="Current catalog, task, alert and synchronization snapshots, independent of the historical reporting dates.">
             {panel('Catalog health',4,raw?<AsinHealthPanel stats={stats} gms={raw.gms}/>:<Panel span={4} kicker="Catalog health"><MiniState tone={kpisErrored?'error':'loading'} title={kpisErrored?'Catalog unavailable':'Loading catalog'} onRetry={kpisErrored?handleRefresh:undefined}/></Panel>)}
             {canTasks&&panel('Task pipeline',4,<TasksPanel tasks={optimizationTasks} summary={taskSummary} error={tasksError} loading={tasksLoading} onRetry={handleRefresh}/>)}
-            {panel('Alerts',4,<AlertsPanel alerts={orch.alerts||[]} status={sectionStatus?.alerts} onRetry={handleRefresh} canOpen={hasPermission('alerts_view')||hasPermission('dashboard_view')}/>)}
+            {panel('Alerts',4,<AlertsPanel alerts={orch.alerts||[]} status={sectionStatus?.alerts} onRetry={handleRefresh} canOpen={hasPermission('activitylogs_view')||hasPermission('alerts_view')||hasPermission('dashboard_view')}/>)}
             {canPipeline&&panel('Sync pipeline',6,<PipelinePanel tasks={scrapeTasks} status={pipelineStatus} onRetry={handleRefresh}/>)}
             {canLogs&&panel('Activity log',6,activityStatus==='loading'?<Panel span={6} kicker="Recent activity"><MiniState tone="loading" title="Loading activity"/></Panel>:activityStatus==='error'?<Panel span={6} kicker="Activity unavailable"><MiniState tone="error" title="Activity unavailable" onRetry={handleRefresh}/></Panel>:<ActivityPanel logs={activityLogs}/>)}
         </DashboardSection>
         <footer className="ops-report-footer">GMS and advertising metrics use the selected reporting dates. Catalog, task and synchronization status reflect current operational data. N/A indicates unavailable or insufficient observations.</footer>
-    </main>;
+    </div>;
 
 };
 
