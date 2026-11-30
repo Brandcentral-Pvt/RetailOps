@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import { DollarOutlined, ShoppingOutlined, FundOutlined, WalletOutlined, PercentageOutlined, RiseOutlined, AimOutlined, FunnelPlotOutlined, ArrowRightOutlined } from '@ant-design/icons';
 import {
     Panel, Tile, MiniState, Chip, SegmentedBar, Segmented, Delta, ShareBar, Tip, useNow,
@@ -169,6 +169,8 @@ export const TrendPanel = ({ dashboardRaw, status, onRetry, mode, onMode, focusS
     const all = useMemo(() => buildSeries(dashboardRaw), [dashboardRaw]);
     const series = all[mode] || [];
     const [hidden, setHidden] = useState(() => ({ revenue: ['organic'], volume: [], efficiency: [] }));
+    const [showData,setShowData]=useState(false);
+    useEffect(()=>{if(focusSeries)setHidden(h=>({...h,[mode]:(h[mode]||[]).filter(k=>k!==focusSeries)}));},[focusSeries,mode]);
     const granularity = dashboardRaw?.period?.granularity || 'day';
     const days = dashboardRaw?.period?.days;
     const ready = status !== 'error' && labels.length > 0 && series.length > 0;
@@ -176,7 +178,7 @@ export const TrendPanel = ({ dashboardRaw, status, onRetry, mode, onMode, focusS
 
     const toggle = (key) => setHidden((h) => {
         const cur = new Set(h[mode] || []);
-        if (cur.has(key)) cur.delete(key); else cur.add(key);
+        if(cur.has(key))cur.delete(key);else if(series.filter(s=>!cur.has(s.key)).length>1)cur.add(key);
         return { ...h, [mode]: Array.from(cur) };
     });
 
@@ -184,7 +186,7 @@ export const TrendPanel = ({ dashboardRaw, status, onRetry, mode, onMode, focusS
         <Panel
             id="ops-trend"
             span={8}
-            kicker="Trend"
+            kicker="Performance trend"
             meta={`${labels.length} ${granularity === 'week' ? 'weekly' : 'daily'} points${days ? ` · ${days}d` : ''} · hover for values`}
             actions={(
                 <Segmented
@@ -202,7 +204,7 @@ export const TrendPanel = ({ dashboardRaw, status, onRetry, mode, onMode, focusS
             ) : !hasAny ? (
                 <MiniState tone="empty" title={`No ${CHART_MODES[mode].label.toLowerCase()} recorded`} note="No observed values are available for the selected series and period." />
             ) : (
-                <AreaTrendChart
+                <><AreaTrendChart
                     labels={labels}
                     series={series}
                     unit={CHART_MODES[mode].unit}
@@ -211,7 +213,7 @@ export const TrendPanel = ({ dashboardRaw, status, onRetry, mode, onMode, focusS
                     focusKey={focusSeries}
                     onFocus={onFocusSeries}
                     granularity={granularity}
-                />
+                /><div className="ops-trend-tools"><button type="button" className="ops-linkbtn" aria-expanded={showData} onClick={()=>setShowData(v=>!v)}>{showData?'Hide trend data':'View trend data'}</button><span className="ops-muted">Select a legend to show or hide a series.</span></div>{showData&&<div className="ops-trend-data" tabIndex={0} role="region" aria-label="Trend data table"><table className="ops-table"><thead><tr><th>Date</th>{series.map(s=><th key={s.key} className="ops-table__num">{s.name}</th>)}</tr></thead><tbody>{labels.map((label,i)=><tr key={i}><td>{label}</td>{series.map(s=><td key={s.key} className="ops-table__num">{s.data[i]==null?'N/A':mode==='revenue'?fmtINRFull(s.data[i],2):mode==='volume'?fmtNumFull(s.data[i]):mode==='returns'?Number(s.data[i]).toFixed(2)+'×':fmtPct(s.data[i],2)}</td>)}</tr>)}</tbody></table></div>}</>
             )}
         </Panel>
     );
