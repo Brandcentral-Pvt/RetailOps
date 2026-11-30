@@ -81,6 +81,8 @@ The browser fixture now mounts the production App and imports styles in the same
 
 The existing Inventory Bulk Import dialog reached from seller actions also uses a standard dialog shell with a viewport-bounded container and an independently scrolling body. Its tabs and import API behavior are retained. Pending imports prevent duplicate submissions and dismissal, while keyboard focus, Escape handling and focus restoration follow the standard modal behavior. Short desktop and phone checks cover the import dialog alongside the seller workspace.
 
+This correction follows the merged Phase 3 release in PR #330. Deploy its frontend build after merging the correction PR. The correction does not change backend code, migrations, environment variables or dependencies.
+
 ## Release and rollback
 
 Deploy the backend and frontend from the same Phase 3 revision so the catalog pager receives corrected filtered counts. Preserve migrations 110 and 111 from the previous phases. There are no new database migrations or application environment variables.

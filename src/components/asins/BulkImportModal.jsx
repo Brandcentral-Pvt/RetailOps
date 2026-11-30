@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Modal } from 'antd';
 import { X, Upload, FileDown, Store, Check, AlertCircle, FileType } from 'lucide-react';
 import { sellerApi, bulkApi, asinApi } from '../../services/api';
@@ -10,6 +10,7 @@ const BulkImportModal = ({ isOpen, onClose, onComplete, initialSellerId = '', in
     const [selectedSellerId, setSelectedSellerId] = useState(initialSellerId || '');
     const [file, setFile] = useState(null);
     const [uploading, setUploading] = useState(false);
+    const [closing, setClosing] = useState(false);
     const [result, setResult] = useState(null);
     const [error, setError] = useState(null);
     const [marketplace, setMarketplace] = useState('amazon'); // 'amazon' | 'ajio'
@@ -17,18 +18,19 @@ const BulkImportModal = ({ isOpen, onClose, onComplete, initialSellerId = '', in
     const uploadInFlight = useRef(false);
     const fileInput = useRef(null);
 
-    // Some callers unmount this modal on close, before Ant Design's close motion.
-    useLayoutEffect(() => {
-        if (!isOpen) return;
-        const trigger = document.activeElement;
-        return () => {
-            if (trigger?.isConnected) trigger.focus({ preventScroll: true });
-        };
-    }, [isOpen]);
-
     const requestClose = () => {
-        if (!uploadInFlight.current) onClose();
+        if (!uploadInFlight.current) setClosing(true);
     };
+
+    // Let the dialog release its focus trap and restore the opener before a
+    // parent such as SellersPage unmounts the entire import component.
+    const finishClose = () => {
+        if (closing) {
+            setClosing(false);
+            onClose();
+        }
+    };
+    const controlsDisabled = uploading || closing;
 
     useEffect(() => {
         let cancelled = false;
@@ -167,16 +169,16 @@ const BulkImportModal = ({ isOpen, onClose, onComplete, initialSellerId = '', in
     };
 
     return (
-        <Modal open={isOpen} centered width={550} destroyOnHidden className={styles.modal}
+        <Modal open={isOpen && !closing} centered width={550} destroyOnHidden className={styles.modal}
             title={<div className={styles.title}><FileType size={18} aria-hidden="true" /><span>Inventory Bulk Import</span></div>}
             onCancel={requestClose} keyboard={!uploading} mask={{ closable: !uploading }}
-            closable={{ disabled: uploading }} footer={null}
+            closable={{ disabled: uploading }} afterClose={finishClose} footer={null}
         >
-            <fieldset disabled={uploading} className={styles.workspace} data-testid="bulk-import-workspace" aria-busy={uploading}>
+            <div className={styles.workspace} data-testid="bulk-import-workspace" aria-busy={uploading}>
                 {/* Modern Minimal Tabs */}
                 <div className={`${styles.tabs} d-flex border-bottom bg-white p-1`} role="group" aria-label="Import type">
                     <button
-                        type="button" aria-pressed={activeTab === 'catalog'}
+                        type="button" disabled={controlsDisabled} aria-pressed={activeTab === 'catalog'}
                         className={`flex-grow-1 py-2 border-0 rounded-2 fw-bold transition-all ${activeTab === 'catalog' ? 'bg-zinc-100 text-zinc-900' : 'bg-transparent text-zinc-400 hover-bg-zinc-50'}`}
                         onClick={() => { setActiveTab('catalog'); setMarketplace('amazon'); setFile(null); setResult(null); setError(null); }}
                         style={{ fontSize: 'var(--font-size-sm)' }}
@@ -184,7 +186,7 @@ const BulkImportModal = ({ isOpen, onClose, onComplete, initialSellerId = '', in
                         Catalog Sync
                     </button>
                     <button
-                        type="button" aria-pressed={activeTab === 'ajio_catalog'}
+                        type="button" disabled={controlsDisabled} aria-pressed={activeTab === 'ajio_catalog'}
                         className={`flex-grow-1 py-2 border-0 rounded-2 fw-bold transition-all ${activeTab === 'ajio_catalog' ? 'bg-zinc-100 text-zinc-900' : 'bg-transparent text-zinc-400 hover-bg-zinc-50'}`}
                         onClick={() => { setActiveTab('ajio_catalog'); setMarketplace('ajio'); setFile(null); setResult(null); setError(null); }}
                         style={{ fontSize: 'var(--font-size-sm)' }}
@@ -192,7 +194,7 @@ const BulkImportModal = ({ isOpen, onClose, onComplete, initialSellerId = '', in
                         Ajio Catalog
                     </button>
                     <button
-                        type="button" aria-pressed={activeTab === 'tags'}
+                        type="button" disabled={controlsDisabled} aria-pressed={activeTab === 'tags'}
                         className={`flex-grow-1 py-2 border-0 rounded-2 fw-bold transition-all ${activeTab === 'tags' ? 'bg-zinc-100 text-zinc-900' : 'bg-transparent text-zinc-400 hover-bg-zinc-50'}`}
                         onClick={() => { setActiveTab('tags'); setFile(null); setResult(null); setError(null); }}
                         style={{ fontSize: 'var(--font-size-sm)' }}
@@ -200,7 +202,7 @@ const BulkImportModal = ({ isOpen, onClose, onComplete, initialSellerId = '', in
                         Tags Import
                     </button>
                     <button
-                        type="button" aria-pressed={activeTab === 'global'}
+                        type="button" disabled={controlsDisabled} aria-pressed={activeTab === 'global'}
                         className={`flex-grow-1 py-2 border-0 rounded-2 fw-bold transition-all ${activeTab === 'global' ? 'bg-zinc-100 text-zinc-900' : 'bg-transparent text-zinc-400 hover-bg-zinc-50'}`}
                         onClick={() => { setActiveTab('global'); setFile(null); setResult(null); setError(null); }}
                         style={{ fontSize: 'var(--font-size-sm)' }}
@@ -208,7 +210,7 @@ const BulkImportModal = ({ isOpen, onClose, onComplete, initialSellerId = '', in
                         Global Upload
                     </button>
                     <button
-                        type="button" aria-pressed={activeTab === 'octoparse'}
+                        type="button" disabled={controlsDisabled} aria-pressed={activeTab === 'octoparse'}
                         className={`flex-grow-1 py-2 border-0 rounded-2 fw-bold transition-all ${activeTab === 'octoparse' ? 'bg-zinc-100 text-zinc-900' : 'bg-transparent text-zinc-400 hover-bg-zinc-50'}`}
                         onClick={() => { setActiveTab('octoparse'); setFile(null); setResult(null); setError(null); }}
                         style={{ fontSize: 'var(--font-size-sm)' }}
@@ -222,6 +224,7 @@ const BulkImportModal = ({ isOpen, onClose, onComplete, initialSellerId = '', in
                     <div className="mb-3 bg-zinc-100 p-1 rounded-3 d-flex" style={{ gap: '2px' }}>
                         <button
                             type="button"
+                            disabled={controlsDisabled}
                             onClick={() => setMarketplace('amazon')}
                             className={`flex-grow-1 py-2 border-0 rounded-2 d-flex align-items-center justify-content-center gap-2 transition-all ${marketplace === 'amazon' ? 'bg-white shadow-sm text-zinc-900 fw-bold' : 'bg-transparent text-zinc-500'}`}
                             style={{ fontSize: 'var(--font-size-sm)' }}
@@ -230,6 +233,7 @@ const BulkImportModal = ({ isOpen, onClose, onComplete, initialSellerId = '', in
                         </button>
                         <button
                             type="button"
+                            disabled={controlsDisabled}
                             onClick={() => setMarketplace('ajio')}
                             className={`flex-grow-1 py-2 border-0 rounded-2 d-flex align-items-center justify-content-center gap-2 transition-all ${marketplace === 'ajio' ? 'bg-white shadow-sm text-zinc-900 fw-bold' : 'bg-transparent text-zinc-500'}`}
                             style={{ fontSize: 'var(--font-size-sm)' }}
@@ -250,6 +254,7 @@ const BulkImportModal = ({ isOpen, onClose, onComplete, initialSellerId = '', in
                             </label>
                             <select
                                 id="bulk-import-seller"
+                                disabled={controlsDisabled}
                                 className="form-select"
                                 value={selectedSellerId}
                                 onChange={(e) => setSelectedSellerId(e.target.value)}
@@ -291,6 +296,7 @@ const BulkImportModal = ({ isOpen, onClose, onComplete, initialSellerId = '', in
                                 <input 
                                     className="form-check-input cursor-pointer" 
                                     type="checkbox" 
+                                    disabled={controlsDisabled}
                                     aria-label="Auto-discovery"
                                     checked={allowCreation}
                                     onChange={(e) => setAllowCreation(e.target.checked)}
@@ -314,6 +320,7 @@ const BulkImportModal = ({ isOpen, onClose, onComplete, initialSellerId = '', in
                             <input
                                 ref={fileInput}
                                 type="file"
+                                disabled={controlsDisabled}
                                 aria-label="Catalog import file"
                                 accept={activeTab === 'octoparse' ? ".json" : ".csv,.xlsx,.xls"}
                                 onChange={handleFileChange}
@@ -327,12 +334,12 @@ const BulkImportModal = ({ isOpen, onClose, onComplete, initialSellerId = '', in
                                         <div className="fw-bold text-zinc-800" style={{ fontSize: 'var(--font-size-sm)' }}>{file.name}</div>
                                         <div className="text-zinc-400" style={{ fontSize: 'var(--font-size-xs)' }}>{(file.size/1024).toFixed(1)} KB</div>
                                     </div>
-                                    <button type="button" aria-label="Remove selected file" className="btn btn-ghost ms-2 p-1 text-zinc-400" onClick={() => setFile(null)}>
+                                    <button type="button" disabled={controlsDisabled} aria-label="Remove selected file" className="btn btn-ghost ms-2 p-1 text-zinc-400" onClick={() => setFile(null)}>
                                         <X size={14} />
                                     </button>
                                 </div>
                             ) : (
-                                <button type="button" className="w-100 cursor-pointer m-0 py-2 border-0 bg-transparent" onClick={() => fileInput.current?.click()}>
+                                <button type="button" disabled={controlsDisabled} className="w-100 cursor-pointer m-0 py-2 border-0 bg-transparent" onClick={() => fileInput.current?.click()}>
                                     <Upload size={28} className="text-zinc-400 mb-2" />
                                     <p className="text-zinc-600 mb-0 fw-semibold" style={{ fontSize: 'var(--font-size-sm)' }}>Choose {activeTab === 'octoparse' ? 'JSON' : 'Excel/CSV'} file</p>
                                     <p className="text-zinc-400 mb-0" style={{ fontSize: 'var(--font-size-xs)' }}>Click or drag file here</p>
@@ -394,6 +401,7 @@ const BulkImportModal = ({ isOpen, onClose, onComplete, initialSellerId = '', in
                     <div className="d-flex gap-3">
                         <button
                             type="button"
+                            disabled={controlsDisabled}
                             className="btn btn-light border flex-grow-1 d-flex align-items-center justify-content-center gap-2"
                             onClick={handleDownloadTemplate}
                             style={{ borderRadius: 'var(--radius-md)', fontSize: 'var(--font-size-sm)', fontWeight: 500 }}
@@ -405,7 +413,7 @@ const BulkImportModal = ({ isOpen, onClose, onComplete, initialSellerId = '', in
                             type="button"
                             className="btn btn-dark flex-grow-1 d-flex align-items-center justify-content-center gap-2"
                             onClick={handleUpload}
-                            disabled={!file || uploading}
+                            disabled={!file || controlsDisabled}
                             style={{ borderRadius: 'var(--radius-md)', fontSize: 'var(--font-size-sm)', fontWeight: 600, background: '#18181b' }}
                         >
                             {uploading ? (
@@ -416,7 +424,7 @@ const BulkImportModal = ({ isOpen, onClose, onComplete, initialSellerId = '', in
                         </button>
                     </div>
                 </div>
-            </fieldset>
+            </div>
         </Modal>
     );
 };
