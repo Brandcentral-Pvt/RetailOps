@@ -204,7 +204,7 @@ const ScopedOpsCenter = () => {
         <DashboardSection id="ops-operations" title="Live operations" description="Current catalog, task, alert and synchronization snapshots, independent of the historical reporting dates.">
             {panel('Catalog health',4,raw?<AsinHealthPanel stats={stats} gms={raw.gms}/>:<Panel span={4} kicker="Catalog health"><MiniState tone={kpisErrored?'error':'loading'} title={kpisErrored?'Catalog unavailable':'Loading catalog'} onRetry={kpisErrored?handleRefresh:undefined}/></Panel>)}
             {canTasks&&panel('Task pipeline',4,<TasksPanel tasks={optimizationTasks} summary={taskSummary} error={tasksError} loading={tasksLoading} onRetry={handleRefresh}/>)}
-            {panel('Alerts',4,<AlertsPanel alerts={orch.alerts||[]} status={sectionStatus?.alerts} onRetry={handleRefresh} canOpen={hasPermission('activitylogs_view')||hasPermission('alerts_view')||hasPermission('dashboard_view')}/>)}
+            {panel('Alerts',4,<AlertsPanel alerts={orch.alerts||[]} status={sectionStatus?.alerts} onRetry={handleRefresh} canOpen={hasPermission('activitylogs_view')}/>)}
             {canPipeline&&panel('Sync pipeline',6,<PipelinePanel tasks={scrapeTasks} status={pipelineStatus} onRetry={handleRefresh}/>)}
             {canLogs&&panel('Activity log',6,activityStatus==='loading'?<Panel span={6} kicker="Recent activity"><MiniState tone="loading" title="Loading activity"/></Panel>:activityStatus==='error'?<Panel span={6} kicker="Activity unavailable"><MiniState tone="error" title="Activity unavailable" onRetry={handleRefresh}/></Panel>:<ActivityPanel logs={activityLogs}/>)}
         </DashboardSection>
