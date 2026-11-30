@@ -16,17 +16,7 @@ import { EVENT_BUS } from '../store/eventBus';
 import { useDashboardStore } from '../store/dashboardStore';
 import { subscribe } from '../services/realtimeService';
 
-// ─── Query-key maps ────────────────────────────────────────────────────────────
-
-// Maps a socket event name → the RQ keys that are invalidated when it fires.
-const INVALIDATION_MAP: Record<string, QueryKey[]> = {
-    dataUpdate:    [['dashboard'], ['metrics-overview']],
-    asinUpdated:   [['asins'], ['asinTable']],
-    targetReached: [['goals'], ['targets', 'achievements']],
-    alerts:        [['alerts'], ['notifications']],
-    sellerSynced:  [['sellers'], ['asinTable', 'seller-asins']],
-    taskUpdated:   [['tasks'], ['task-stats']],
-};
+import {createDashboardInvalidator,FINANCIAL_KEYS,REALTIME_KEYS} from '../utils/dashboardInvalidation.mjs';
 
 // ─── SSE helpers ───────────────────────────────────────────────────────────────
 
@@ -57,46 +47,34 @@ export function useRealTimeDashboard(options?: RealTimeDashboardOptions) {
     const connection    = useDashboardStore((s) => s.connection);
     const lastBeatRef = useRef<number>(Date.now());
 
-    // ── Event-bus → store connection state ────────────────────────────────────
-    useEffect(() => {
-        const bus = EVENT_BUS;
-
-        const handlers: Array<{ evt: string; fn: (...a: unknown[]) => void }> = [
-            { evt: 'realtime:connected',    fn: () => setConnection({ connected: true,         reconnecting: false, failedSince: null }) },
-            { evt: 'realtime:disconnected', fn: () => setConnection({ connected: false,        reconnecting: true }) },
-            { evt: 'realtime:error',        fn: () => setConnection({ connected: false,        failedSince: Date.now() }) },
-            { evt: 'socket:asinUpdated',    fn: () => queryClient.invalidateQueries({ queryKey: ['asins'] }) },
-            { evt: 'socket:targetReached',  fn: () => { queryClient.invalidateQueries({ queryKey: ['goals'] });
-                                                             queryClient.invalidateQueries({ queryKey: ['metrics-overview'] }); } },
-            { evt: 'socket:alerts',         fn: () => { queryClient.invalidateQueries({ queryKey: ['alerts'] }); } },
-            { evt: 'socket:sellerSynced',   fn: () => queryClient.invalidateQueries({ queryKey: ['sellers'] }) },
-            { evt: 'socket:taskUpdated',    fn: () => queryClient.invalidateQueries({ queryKey: ['tasks'] }) },
-        ];
-
-        const unsub = handlers.map(({ evt, fn }) => {
-            bus.on(evt, fn as EventListener);
-            return () => bus.off(evt, fn as EventListener);
+    useEffect(()=>{
+        const bus=EVENT_BUS;
+        const invalidator=createDashboardInvalidator({
+            invalidate:(key:QueryKey)=>{void queryClient.invalidateQueries({queryKey:key,refetchType:'active'},{cancelRefetch:false});}
         });
-        return () => { unsub.forEach((fn) => fn()); };
-    }, [queryClient, setConnection]);
-
-    // ── Socket-channels via realtimeService ─────────────────────────────────────
-    useEffect(() => {
-        const unsubs: Array<() => void> = [];
-
-        Object.keys(INVALIDATION_MAP).forEach((channel: string) => {
-            const off = subscribe(channel, () => {
-                lastBeatRef.current = Date.now();
-                setConnection({ connected: true, reconnecting: false });
-                INVALIDATION_MAP[channel]?.forEach((key: QueryKey) =>
-                    queryClient.invalidateQueries({ queryKey: key }),
-                );
-            });
-            unsubs.push(off);
+        const onConnected=()=>setConnection({connected:true,reconnecting:false,failedSince:null});
+        const onDisconnected=()=>setConnection({connected:false,reconnecting:true});
+        const onError=()=>setConnection({connected:false,failedSince:Date.now()});
+        const markData=()=>{lastBeatRef.current=Date.now();onConnected();};
+        const scheduleFinancial=()=>FINANCIAL_KEYS.forEach(key=>invalidator.add(key));
+        const handlers=[['realtime:connected',onConnected],['realtime:disconnected',onDisconnected],['realtime:error',onError],
+            ['realtime:dataUpdated',scheduleFinancial],['realtime:invalidateAll',scheduleFinancial]] as const;
+        for(const [name,handler] of handlers)bus.on(name,handler as EventListener);
+        const unsubs=Object.entries(REALTIME_KEYS).map(([channel,keys])=>subscribe(channel,()=>{
+            markData();keys.forEach(key=>invalidator.add(key));
+        }));
+        // Some local actions emit friendly aliases directly, without a socket.
+        const local=Object.entries(REALTIME_KEYS).filter(([channel])=>channel!=='dataUpdate').map(([channel,keys])=>{
+            const handler=()=>keys.forEach(key=>invalidator.add(key));
+            bus.on('socket:'+channel,handler as EventListener);
+            return ()=>bus.off('socket:'+channel,handler as EventListener);
         });
-
-        return () => { unsubs.forEach((fn) => fn()); };
-    }, [queryClient, setConnection]);
+        return ()=>{
+            invalidator.dispose();
+            for(const [name,handler] of handlers)bus.off(name,handler as EventListener);
+            unsubs.forEach(off=>off());local.forEach(off=>off());
+        };
+    },[queryClient,setConnection]);
 
     // ── SSE fallback ──────────────────────────────────────────────────────────
     useEffect(() => {
@@ -126,7 +104,7 @@ export function useRealTimeDashboard(options?: RealTimeDashboardOptions) {
         }
 
         [
-            ['dataUpdate',   () => queryClient.invalidateQueries({ queryKey: ['dashboard'] })],
+            ['dataUpdate',   () => queryClient.invalidateQueries({ queryKey: ['dashboard','scoped'] },{cancelRefetch:false})],
             ['asinUpdated',  () => queryClient.invalidateQueries({ queryKey: ['asins'] })],
             ['targetReached',() => queryClient.invalidateQueries({ queryKey: ['goals'] })],
             ['alertTriggered',()=> queryClient.invalidateQueries({ queryKey: ['alerts'] })],
