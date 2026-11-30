@@ -61,7 +61,7 @@ Local verification during implementation:
 - Recorded timestamp checks run in UTC, India and US process timezones and cover invalid values, leap days and year boundaries. Table, profile and catalog views preserve the same database business-clock fields.
 - The native catalog cases verify invalid-input rejection before pool acquisition, effective limits, filtered versus raw totals, page clamping, offsets, stable sort ties, authoritative seller path identity and unchanged global behavior.
 
-Browser checks run the real page and providers against controlled HTTP/socket inputs. They cover responsive containment and pinned identity at 1600, 1100, 768 and 390 pixels, filter consistency, detail errors and authorization changes, form validation and failed/pending saves, manager assignment protection, paginated catalog search, read-only permissions and paused seller restrictions. Screenshots are retained in the workflow artifact for visual review.
+Browser checks mount the real application, including AppLayout, Sidebar, GlobalHeader, route containers and providers, against controlled HTTP/socket inputs. They cover expanded and collapsed desktop navigation, short desktop and phone viewports, complete statistics and filter panels, reachable pagination and overview, pinned identity, filter consistency, detail errors and authorization changes, form validation and failed/pending saves, manager assignment protection, paginated catalog search, read-only permissions and paused seller restrictions. Screenshots are retained in the workflow artifact for visual review.
 
 ```sh
 node --test backend/testUtils/sellersPhase1.contract.node.cjs backend/testUtils/sellersPhase2.contract.node.cjs backend/testUtils/sellersPhase3.catalog.node.cjs src/services/__tests__/sellerPresentation.test.mjs
@@ -70,6 +70,16 @@ npx playwright test tests/sellers-phase2.spec.js tests/sellers-phase3.spec.js
 ```
 
 Use the PR's current head checks and artifact review for final browser/SQL verification. Local Chromium remains unavailable because the workspace denies its required socket syscall; browser passes must come from the actual CI execution, not test discovery.
+
+## Production layout correction
+
+The first Phase 3 release exposed a vertical layout defect inside the production shell. Its fixed viewport height and nested flex route containers assigned the seller workspace only the available screen height. The workspace used a zero flex basis and allowed its panels to shrink. Because the overview, filter and directory panels hide overflow at their rounded edges, their statistics, controls and pagination could be rendered but clipped. The original test fixture allowed its simplified shell to grow and therefore missed this interaction.
+
+The correction sizes the workspace from its content and prevents its direct sections from shrinking. The existing route container remains responsible for scrolling through the full page; the directory keeps its bounded internal table scroll. No global application sizing rule or backend contract changes are needed.
+
+The browser fixture now mounts the production App and imports styles in the same order as the main entry. It checks vertical content bounds and scroll reachability, rather than treating the presence of DOM text as proof of visibility. The screenshot-sized regression temporarily restores the legacy flex rules, verifies and captures the clipping, removes the override and verifies the corrected layout in the same browser session.
+
+The existing Inventory Bulk Import dialog reached from seller actions also uses a standard dialog shell with a viewport-bounded container and an independently scrolling body. Its tabs and import API behavior are retained. Pending imports prevent duplicate submissions and dismissal, while keyboard focus, Escape handling and focus restoration follow the standard modal behavior. Short desktop and phone checks cover the import dialog alongside the seller workspace.
 
 ## Release and rollback
 

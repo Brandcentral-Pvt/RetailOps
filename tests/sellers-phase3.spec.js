@@ -86,6 +86,7 @@ async function mockWorkspace(page, options = {}) {
   await page.route('**/socket.io/**', route => route.abort());
   await page.routeWebSocket('**/socket.io/**', socket => socket.close());
   await page.addInitScript(() => {
+    localStorage.setItem('retailops_onboarding_complete', 'true');
     window.__sellerWorkspaceAborts = [];
     const original = window.fetch;
     window.fetch = function(input, options = {}) {
@@ -110,6 +111,7 @@ async function mockWorkspace(page, options = {}) {
         ? { ...administrator, role: { name: 'brand_manager' }, permissions: ['seller_view'], assignedSellers: ['seller-1'] }
         : state.principal });
     }
+    if (path === '/api/asins/stats') return send({ total: 8509 });
     if (path === '/api/sellers/options') {
       state.calls.push({ kind: 'options', params: Object.fromEntries(params) });
       return state.failOptions ? send({ success: false, error: 'Manager directory unavailable.' }, 503) : send({ success: true, data: managers });
@@ -232,21 +234,82 @@ async function assertDialogFits(dialog) {
   expect(dimensions.bottom).toBeLessThanOrEqual(dimensions.height + 1);
 }
 
-for (const width of [1600, 1100, 768, 390]) {
-  test(`seller workspace fits ${width}px and preserves pinned identity during table scrolling`, async ({ page }, testInfo) => {
-    await page.setViewportSize({ width, height: 960 });
+async function workspaceClipping(page) {
+  return page.evaluate(() => {
+    const groups = [
+      ['statistics', '[data-testid="seller-stats"] > div > *'],
+      ['filters', 'section[aria-label="Seller filters"] > div'],
+      ['pagination', '[data-testid="seller-table"] > div:last-child'],
+    ];
+    const clipped = [];
+    for (const [group, selector] of groups) {
+      for (const node of document.querySelectorAll(selector)) {
+        const rect = node.getBoundingClientRect();
+        for (let ancestor = node.parentElement; ancestor; ancestor = ancestor.parentElement) {
+          const style = getComputedStyle(ancestor);
+          // Content beyond the page scroll viewport is reachable. Content
+          // outside an intervening overflow:hidden panel is not.
+          if (/^(auto|scroll)$/.test(style.overflowY)) break;
+          const parent = ancestor.getBoundingClientRect();
+          const top = parent.top + ancestor.clientTop;
+          const bottom = top + ancestor.clientHeight;
+          if (/^(hidden|clip)$/.test(style.overflowY) && (rect.top < top - 1 || rect.bottom > bottom + 1)) {
+            clipped.push({ group, text: node.textContent.trim().slice(0, 80), ancestor: ancestor.getAttribute('aria-label') || ancestor.className, top: rect.top - top, bottom: rect.bottom - bottom });
+            break;
+          }
+        }
+      }
+    }
+    return clipped;
+  });
+}
+
+async function revealThroughPageScroll(locator) {
+  await locator.evaluate(node => {
+    const scroller = node.closest('.routes-container');
+    if (!scroller) throw new Error('The production route scroll container is missing.');
+    const target = node.getBoundingClientRect();
+    const viewport = scroller.getBoundingClientRect();
+    scroller.scrollTop += target.top - viewport.top - Math.max(0, (scroller.clientHeight - target.height) / 2);
+  });
+  await expect(locator).toBeInViewport({ ratio: 1 });
+}
+
+const layouts = [
+  ...[1600, 1100, 768, 390].map(width => ({ width, height: width === 390 ? 844 : 960 })),
+  ...[false, true].flatMap(collapsed => [
+    { width: 1920, height: 910, collapsed, navigation: collapsed ? 'collapsed' : 'expanded' },
+    { width: 1366, height: 768, collapsed, navigation: collapsed ? 'collapsed' : 'expanded' },
+  ]),
+];
+
+for (const { width, height, collapsed, navigation } of layouts) {
+  test(`seller workspace fits ${width}px and preserves pinned identity during table scrolling${navigation ? ` with ${navigation} navigation` : ''}`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height });
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await mockWorkspace(page);
     await openWorkspace(page);
+    await expect(page.getByTestId('global-header')).toBeVisible();
+    if (collapsed) {
+      await page.getByTitle('Collapse Sidebar', { exact: true }).click();
+      await page.mouse.move(width - 24, 24);
+    }
+    if (width >= 992) {
+      await expect.poll(() => page.locator('#sidebar').evaluate(node => node.getBoundingClientRect().width)).toBe(collapsed ? 70 : 240);
+    } else {
+      await expect(page.locator('#sidebar')).not.toBeInViewport();
+    }
     await expect(sellerRows(page)).toHaveCount(50);
     await expect(page.getByTestId('seller-stats')).toContainText('67');
+    await expect(page.getByTestId('seller-stats')).toHaveAttribute('aria-busy', 'false');
+    await expect(page.getByTestId('seller-stats').locator(':scope > div > *')).toHaveCount(6);
     const measurementRow = page.getByTestId('seller-table').locator('.ant-table-measure-row');
     await expect(measurementRow).toHaveCount(1);
     expect(await measurementRow.evaluate(node => node.getBoundingClientRect().height)).toBeLessThanOrEqual(1);
     const geometry = await page.getByTestId('sellers-workspace').evaluate(node => {
       const rect = node.getBoundingClientRect();
-      const shell = document.querySelector('[data-testid="seller-shell-content"]').getBoundingClientRect();
+      const shell = document.querySelector('.routes-container').getBoundingClientRect();
       return { left: rect.left, right: rect.right, width: node.clientWidth, scroll: node.scrollWidth, shellLeft: shell.left, shellRight: shell.right, viewport: innerWidth, documentWidth: document.documentElement.scrollWidth };
     });
     expect(geometry.left).toBeGreaterThanOrEqual(geometry.shellLeft - 1);
@@ -266,12 +329,72 @@ for (const width of [1600, 1100, 768, 390]) {
       await expect.poll(() => identity.evaluate(node => node.closest('td').getBoundingClientRect().left)).toBeCloseTo(before, 0);
     }
     await page.getByTestId('seller-table').evaluate(node => node.querySelectorAll('.ant-table-content,.ant-table-body').forEach(element => { element.scrollLeft = 0; }));
-    await capture(page, testInfo, `sellers-${width}`);
+    const captureSize = `${width}${navigation ? `-${navigation}` : ''}`;
+    if (width === 1920 && collapsed) {
+      // Reproduce the deployed defect inside the actual production shell.
+      // This is the original workspace flex rule and default child shrink.
+      const legacyLayout = await page.addStyleTag({ content: '[data-testid="sellers-workspace"] { flex: 1 1 0 !important; } [data-testid="sellers-workspace"] > * { flex-shrink: 1 !important; }' });
+      try {
+        await expect.poll(async () => [...new Set((await workspaceClipping(page)).map(item => item.group))].sort()).toEqual(['filters', 'pagination', 'statistics']);
+        await capture(page, testInfo, 'sellers-1920-collapsed-legacy-clipping');
+      } finally { await legacyLayout.evaluate(node => node.remove()); }
+    }
+    await expect.poll(() => workspaceClipping(page)).toEqual([]);
+    await capture(page, testInfo, `sellers-${captureSize}`);
+    await revealThroughPageScroll(page.getByTestId('seller-stats'));
+    const filters = page.getByRole('region', { name: 'Seller filters', exact: true }).last();
+    await revealThroughPageScroll(filters);
+    await expect(filters.getByRole('combobox')).toHaveCount(3);
+    await expect(filters.getByRole('button', { name: 'Refresh sellers', exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(filters.getByText('Showing 50 of 67 storefronts', { exact: true })).toBeInViewport({ ratio: 1 });
+    await capture(page, testInfo, `sellers-filters-${captureSize}`);
     await page.getByTestId('seller-table').scrollIntoViewIfNeeded();
-    await capture(page, testInfo, `sellers-table-${width}`);
-    await page.getByTestId('seller-landscape').scrollIntoViewIfNeeded();
-    await capture(page, testInfo, `sellers-overview-${width}`);
+    await capture(page, testInfo, `sellers-table-${captureSize}`);
+    const footer = page.getByTestId('seller-table').locator(':scope > div:last-child');
+    await revealThroughPageScroll(footer);
+    await expect(footer.getByText('Showing 1 to 50 of 67', { exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(footer.getByRole('combobox', { name: 'Sellers per page', exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(footer.locator('.ant-pagination-next').getByRole('button')).toBeEnabled();
+    await capture(page, testInfo, `sellers-pagination-${captureSize}`);
+    await revealThroughPageScroll(page.getByTestId('seller-landscape'));
+    await expect(page.getByTestId('seller-landscape').getByText('Future dated', { exact: true })).toBeInViewport({ ratio: 1 });
+    expect(await page.locator('.routes-container').evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+    await capture(page, testInfo, `sellers-overview-${captureSize}`);
     expect(errors).toEqual([]);
+  });
+}
+
+for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 800 }]) {
+  test(`catalog import fits the production shell at ${viewport.width}px and restores keyboard focus`, async ({ page }, testInfo) => {
+    await page.setViewportSize(viewport);
+    const state = await mockWorkspace(page);
+    await openWorkspace(page);
+    const trigger = page.getByRole('region', { name: 'Seller filters', exact: true }).last().getByRole('button', { name: /Import catalog$/ });
+    await revealThroughPageScroll(trigger);
+    await trigger.click();
+    const dialog = page.getByRole('dialog', { name: 'Inventory Bulk Import', exact: true });
+    await expect(dialog).toBeVisible();
+    await assertDialogFits(dialog);
+    const types = dialog.getByRole('group', { name: 'Import type', exact: true });
+    await expect(types.getByRole('button')).toHaveCount(5);
+    await expect(types.getByRole('button', { name: 'Catalog Sync', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    const dimensions = await page.getByTestId('bulk-import-workspace').evaluate(node => ({ width: node.clientWidth, scroll: node.scrollWidth }));
+    expect(dimensions.scroll).toBeLessThanOrEqual(dimensions.width + 1);
+    const body = page.getByTestId('bulk-import-body');
+    const bodyState = await body.evaluate(node => {
+      node.scrollTop = node.scrollHeight;
+      return { overflow: getComputedStyle(node).overflowY, height: node.clientHeight, scrollHeight: node.scrollHeight, scrollTop: node.scrollTop };
+    });
+    expect(bodyState.overflow).toBe('auto');
+    expect(bodyState.height).toBeGreaterThan(100);
+    if (bodyState.scrollHeight > bodyState.height + 1) expect(bodyState.scrollTop).toBeGreaterThan(0);
+    await expect(dialog.getByRole('button', { name: 'Start Import', exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(dialog.getByRole('button', { name: 'Start Import', exact: true })).toBeDisabled();
+    await capture(page, testInfo, `seller-import-${viewport.width}`);
+    await page.keyboard.press('Escape');
+    await expect(dialog).not.toBeVisible();
+    await expect(trigger).toBeFocused();
+    expect(state.writes).toHaveLength(0);
   });
 }
 
