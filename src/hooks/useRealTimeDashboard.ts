@@ -60,7 +60,7 @@ export function useRealTimeDashboard(options?: RealTimeDashboardOptions) {
         const handlers=[['realtime:connected',onConnected],['realtime:disconnected',onDisconnected],['realtime:error',onError],
             ['realtime:dataUpdated',scheduleFinancial],['realtime:invalidateAll',scheduleFinancial]] as const;
         for(const [name,handler] of handlers)bus.on(name,handler as EventListener);
-        const onVisible=()=>{if(document.hidden)return;for(const key of [...FINANCIAL_KEYS,['alerts','dashboard'],['tasks','dashboard'],['dashboard','pipeline'],['dashboard','activity'],['dashboard','options']])void queryClient.refetchQueries({queryKey:key,type:'active',stale:true},{cancelRefetch:false});};
+        const onVisible=()=>{if(document.hidden)return;for(const key of [...FINANCIAL_KEYS,['alerts','dashboard'],['tasks','dashboard'],['dashboard','pipeline'],['dashboard','operations'],['dashboard','activity'],['dashboard','options']])void queryClient.refetchQueries({queryKey:key,type:'active',stale:true},{cancelRefetch:false});};
         document.addEventListener('visibilitychange',onVisible);
         const unsubs=Object.entries(REALTIME_KEYS).map(([channel,keys])=>subscribe(channel,()=>{
             markData();keys.forEach(key=>invalidator.add(key));
