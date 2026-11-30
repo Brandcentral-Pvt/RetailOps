@@ -349,6 +349,7 @@ export function useDashboardData(filters: DashboardFilters) {
         tasksError,taskSummary,
         canTasks,canPipeline,canLogs,
         optionsError:optionsQuery.isError,
+        optionsLoading:optionsQuery.isPending,
         pipelineStatus:scope?.empty?'ready':pipelineQuery.isError?'error':pipelineQuery.isPending?'loading':'ready',
         activityStatus:logsQuery.isError?'error':logsQuery.isPending?'loading':'ready',
         sectionStatus: orch.sectionStatus,
