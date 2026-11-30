@@ -15,6 +15,7 @@ import {
     BrandLeaderboardPanel, InsightsPanel, PortfolioPanel, FOCUS_MAP,
 } from './panels';
 import { TopProductsPanel } from './topProducts';
+import {OperationalRiskPanel,SellerHealthPanel,SourceFreshnessPanel,TaskPerformancePanel,SyncHistoryPanel} from './operationalPanels';
 import { buildInsights } from './insights';
 import './ops.css';
 
@@ -72,7 +73,7 @@ const ScopedOpsCenter = () => {
         optimizationTasks, topProducts, orch,
         refresh, matchesManagerFilter,
         canTasks,canPipeline,canLogs,optionsError,optionsLoading,pipelineStatus,activityStatus,tasksLoading,taskSummary,
-        tasksError, sectionStatus,
+        tasksError, sectionStatus,operations,operationsStatus,refreshOperations,
     } = useDashboardData(dashboardFilters);
 
     // ── KPI tile ⇄ trend chart focus ────────────────────────────────────
@@ -143,12 +144,12 @@ const ScopedOpsCenter = () => {
     const insights = useMemo(() => buildInsights({
         dashboardRaw: orch.dashboardRaw,
         products: topProducts || [],
-        portfolio:orch.portfolio,taskSummary,
+        portfolio:orch.portfolio,taskSummary,operations,
         targets: visibleTargets,
         tasks: optimizationTasks || [],
         pipeline: scrapeTasks || [],
         now,
-    }), [orch.dashboardRaw, orch.portfolio,taskSummary, topProducts, visibleTargets, optimizationTasks, scrapeTasks, now]);
+    }), [orch.dashboardRaw, orch.portfolio,taskSummary,operations, topProducts, visibleTargets, optimizationTasks, scrapeTasks, now]);
 
     const jumpTo = useCallback((id) => {
         const el = document.getElementById(id);
@@ -170,6 +171,7 @@ const ScopedOpsCenter = () => {
     const kpisErrored=sectionStatus?.kpis==='error';
     const kpisLoading=sectionStatus?.kpis==='loading';
     const filterKey=JSON.stringify([dashboardDateKey(startDate),dashboardDateKey(endDate),filters.sellerId,filters.managerId]);
+    const operationalProps={data:operations,status:operationsStatus,onRetry:refreshOperations,onSeller:id=>{if(selectableSellers.has(String(id)))setFilters(f=>({...f,sellerId:String(id)}));else message.warning('Seller is not in the current authorized selection. Refresh the scope.');},onJump:jumpTo};
     const panel=(label,span,child)=><DashboardPanelBoundary key={label} label={label} span={span} resetKey={filterKey} onRetry={handleRefresh}>{child}</DashboardPanelBoundary>;
 
     return <div className="ops ops-executive" data-testid="dashboard-root">
@@ -201,7 +203,12 @@ const ScopedOpsCenter = () => {
             {panel('Top products',12,<TopProductsPanel key={filterKey} products={topProducts||[]} status={sectionStatus?.topProducts} onRetry={handleRefresh} labels={raw?.labels||[]} granularity={period?.granularity||'day'} periodDays={period?.days||0} periodTotal={orch.productsRevenue} startDate={period?.startDate} endDate={period?.endDate} links={links}/>)}
         </DashboardSection>
 
-        <DashboardSection id="ops-operations" title="Live operations" description="Current catalog, task, alert and synchronization snapshots, independent of the historical reporting dates.">
+        <DashboardSection id="ops-operations" title="Operational intelligence" description="Current seller health, reporting freshness, tasks and recorded synchronization outcomes. The historical date filter does not change this live snapshot.">
+            {panel('Operational risk queue',12,<OperationalRiskPanel {...operationalProps}/>)}
+            {panel('Seller health',12,<SellerHealthPanel {...operationalProps}/>)}
+            {panel('Source freshness',12,<SourceFreshnessPanel {...operationalProps}/>)}
+            {canTasks&&panel('Task performance',12,<TaskPerformancePanel {...operationalProps}/>)}
+            {canPipeline&&panel('Recorded synchronization',12,<SyncHistoryPanel {...operationalProps}/>)}
             {panel('Catalog health',4,raw?<AsinHealthPanel stats={stats} gms={raw.gms}/>:<Panel span={4} kicker="Catalog health"><MiniState tone={kpisErrored?'error':'loading'} title={kpisErrored?'Catalog unavailable':'Loading catalog'} onRetry={kpisErrored?handleRefresh:undefined}/></Panel>)}
             {canTasks&&panel('Task pipeline',4,<TasksPanel tasks={optimizationTasks} summary={taskSummary} error={tasksError} loading={tasksLoading} onRetry={handleRefresh}/>)}
             {panel('Alerts',4,<AlertsPanel alerts={orch.alerts||[]} status={sectionStatus?.alerts} onRetry={handleRefresh} canOpen={hasPermission('activitylogs_view')}/>)}
