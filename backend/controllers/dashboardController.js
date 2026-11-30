@@ -594,22 +594,31 @@ exports.getDashboardOptions=async(req,res)=>{
  catch(e){return res.status(e instanceof AdsScopeError?e.status:500).json({success:false,code:e.code||'dashboard_options_unavailable',message:e instanceof AdsScopeError?e.message:'Dashboard options unavailable.'});}
 };
 
-exports.getDashboardTasks=async(req,res)=>{
- res.set('Cache-Control','private, no-store');
- try{
-  const pool=await getPool();
-  const scope=await dashboardScope.resolveDashboardScope({pool,sql,user:req.user,sellerId:req.query.sellerId,managerId:req.query.managerId});
-  const data=await require('../services/dashboardTaskIntelligence').readTaskSnapshot({pool,sql,scope});
-  return res.json({success:true,...data,total:data.summary.total,scope:dashboardScope.publicScope(scope)});
- }catch(e){return res.status(e instanceof AdsScopeError?e.status:500).json({success:false,message:e instanceof AdsScopeError?e.message:'Dashboard tasks unavailable.'});}
-};
-
-exports.getDashboardTargets=async(req,res)=>{
- res.set('Cache-Control','private, no-store');
- try{
-  const pool=await getPool();
-  const scope=await dashboardScope.resolveDashboardScope({pool,sql,user:req.user,sellerId:req.query.sellerId,managerId:req.query.managerId});
-  const data=await require('../services/dashboardTargets').readDashboardTargets({pool,sql,scope,startDate:req.query.startDate,endDate:req.query.endDate});
-  return res.json({success:true,data,scope:dashboardScope.publicScope(scope)});
- }catch(e){return res.status(e instanceof AdsScopeError?e.status:500).json({success:false,message:e instanceof AdsScopeError?e.message:'Dashboard targets unavailable.'});}
-};
+// Independent heavy secondary reads share the same admission budget and
+// stop on disconnect. Scope is always re-resolved before admission.
+function scopedSecondary(read){
+ return async(req,res)=>{
+  res.set?.('Cache-Control','private, no-store');
+  const controller=new AbortController();
+  const onClose=()=>{if(!res.writableEnded)controller.abort();};
+  res.once?.('close',onClose);
+  try{
+   const pool=await getPool();
+   const scope=await dashboardScope.resolveDashboardScope({pool,sql,user:req.user,sellerId:req.query.sellerId,managerId:req.query.managerId});
+   const data=await admission.run(()=>read({pool,sql,scope,signal:controller.signal},req),controller.signal);
+   if(!controller.signal.aborted&&!res.destroyed)res.json({success:true,...data,scope:dashboardScope.publicScope(scope)});
+  }catch(e){
+   if(controller.signal.aborted||res.destroyed||res.headersSent)return;
+   const status=e instanceof AdsScopeError?e.status:e.code==='ETIMEOUT'?504:500;
+   if(status===429)res.set?.('Retry-After','5');
+   res.status(status).json({success:false,message:e instanceof AdsScopeError?e.message:status===504?'Dashboard query timed out.':'Dashboard section unavailable.'});
+  }finally{res.off?.('close',onClose);}
+ };
+}
+exports.getDashboardTasks=scopedSecondary(async args=>{
+ const data=await require('../services/dashboardTaskIntelligence').readTaskSnapshot(args);
+ return {...data,total:data.summary.total};
+});
+exports.getDashboardTargets=scopedSecondary(async(args,req)=>({
+ data:await require('../services/dashboardTargets').readDashboardTargets({...args,startDate:req.query.startDate,endDate:req.query.endDate})
+}));
