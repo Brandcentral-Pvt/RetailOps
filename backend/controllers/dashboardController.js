@@ -115,13 +115,12 @@ exports.getDashboardData = async (req, res) => {
     const readMeta=(request,query)=>queryWithDeadline(request,query,requestController.signal);
     const [
       sellerCountsResult,
-      asinCountsResult,
+      catalogResult,
       alertsResult,
       userActionStatsResult,
       teamActionStatsPromise,
-      asinsGroupedResult,
       sellersMapResult,
-    ] = mode==='products'?[emptyResult,emptyResult,emptyResult,emptyResult,emptyResult,emptyResult,emptyResult]:await Promise.all([
+    ] = mode==='products'?[emptyResult,emptyResult,emptyResult,emptyResult,emptyResult,emptyResult]:await Promise.all([
       readMeta(buildDashReq(),`
         SELECT 
           COUNT(*) as Total,
@@ -130,7 +129,7 @@ exports.getDashboardData = async (req, res) => {
       `),
       readMeta(buildDashReq(),`
         SELECT 
-          COUNT(*) as Total,
+          SellerId,GROUPING(SellerId) AS IsTotal,COUNT(*) as Total,
           SUM(CASE WHEN Status IN ('Active', 'Scraping') THEN 1 ELSE 0 END) as Active,
           SUM(CASE WHEN Status IN ('Active', 'Scraping')
                    AND (AvailabilityStatus LIKE '%unavailable%' OR AvailabilityStatus LIKE '%out of stock%')
@@ -138,6 +137,7 @@ exports.getDashboardData = async (req, res) => {
           SUM(CASE WHEN CreatedAt >= DATEADD(month, DATEDIFF(month, 0, GETDATE()), 0) THEN 1 ELSE 0 END) as NewThisMonth,
           SUM(ISNULL(CurrentPrice, 0)) as PortfolioValue
         FROM Asins ${asinFilter}
+        GROUP BY GROUPING SETS ((SellerId),());
       `),
       readMeta(buildDashReq(),`
         SELECT TOP 5 Id, Severity, Message, CreatedAt 
@@ -156,7 +156,6 @@ exports.getDashboardData = async (req, res) => {
             SELECT Status, COUNT(*) as Count FROM Actions GROUP BY Status
           `)
         : Promise.resolve({ recordset: [] }),
-      readMeta(buildDashReq(),'SELECT SellerId, COUNT(*) as Count FROM Asins '+asinFilter+' GROUP BY SellerId'),
       readMeta(buildDashReq(),'SELECT Id, Marketplace FROM Sellers '+sellerFilter)
     ]);
     const financial=await financialPromise;
@@ -167,7 +166,8 @@ exports.getDashboardData = async (req, res) => {
     console.info('[dashboard financial read]',{mode,days,...performance,gmsDays:gmsDaily.length,products:topRows.length,...admission.stats()});
 
     const sellerCounts = sellerCountsResult;
-    const asinCounts = asinCountsResult;
+    const asinCounts={recordset:catalogResult.recordset.filter(r=>r.IsTotal===1)};
+    const asinsGroupedResult={recordset:catalogResult.recordset.filter(r=>r.IsTotal===0).map(r=>({SellerId:r.SellerId,Count:r.Total}))};
     const { recordset: userActionRows } = userActionStatsResult;
 
     const userStats = { pending: 0, inProgress: 0, review: 0, completed: 0, total: 0 };
