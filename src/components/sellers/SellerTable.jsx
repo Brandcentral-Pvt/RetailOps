@@ -55,7 +55,7 @@ export default function SellerTable({ sellers, loading, error, total, page, limi
         </div>
       </div>,
     },
-    { title: 'MARKETPLACE', key: 'marketplace', dataIndex: 'marketplace', width: 135, ...sorted('marketplace'), render: value => <Tag className={styles.marketTag}>{marketplaceLabel(value)}</Tag> },
+    { title: 'MARKETPLACE', key: 'marketplace', dataIndex: 'marketplace', width: 150, ...sorted('marketplace'), render: value => <Tag className={styles.marketTag}>{marketplaceLabel(value)}</Tag> },
     {
       title: 'ACCOUNT MANAGER', key: 'managers', dataIndex: 'managers', width: 205,
       render: managers => !managers?.length ? <span className={styles.muted}>Unassigned</span> : <div className={styles.managers}>
@@ -97,7 +97,7 @@ export default function SellerTable({ sellers, loading, error, total, page, limi
       <span className={styles.tableHint}>Scroll horizontally for more details</span>
     </div>
     <div className={styles.tableViewport}>
-      <Table columns={columns} dataSource={sellers} rowKey="_id" rowSelection={rowSelection} loading={loading} size="middle" className={styles.sellerTable} pagination={false} scroll={{ x: (mobile ? 997 : 1097) + (canSync ? 38 : 0), y: 'min(64vh, 680px)' }}
+      <Table columns={columns} dataSource={sellers} rowKey="_id" rowSelection={rowSelection} loading={loading} size="middle" className={styles.sellerTable} pagination={false} scroll={{ x: (mobile ? 1012 : 1112) + (canSync ? 38 : 0), y: 'min(64vh, 680px)' }}
         onChange={(_pagination, _filters, sorter, extra) => {
           if (extra.action !== 'sort') return;
           const selected = Array.isArray(sorter) ? sorter[0] : sorter;

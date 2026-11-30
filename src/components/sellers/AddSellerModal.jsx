@@ -68,6 +68,7 @@ function SellerForm({ onClose, onSave, isGlobalUser, initialData }) {
     if (saving.current) return;
     if (!form.isFieldsTouched()) return onClose();
     confirm.confirm({
+      zIndex: 1080, rootClassName: styles.catalogSubdialog,
       title: 'Discard unsaved changes?',
       content: 'Your changes to this seller have not been saved.',
       okText: 'Discard changes', cancelText: 'Keep editing',
@@ -114,7 +115,7 @@ function SellerForm({ onClose, onSave, isGlobalUser, initialData }) {
       closable={{ disabled: submitting }}
       footer={<div className={styles.formFooter}>
         <span className={styles.muted}>{submitting ? 'Saving seller changes...' : 'Required fields are marked with *.'}</span>
-        <Space><Button onClick={requestClose} disabled={submitting}>Cancel</Button><Button type="primary" onClick={submit} loading={submitting}>{isEdit ? 'Save changes' : 'Create seller'}</Button></Space>
+        <Space><Button onClick={requestClose} disabled={submitting}>Cancel</Button><Button type="primary" aria-label={isEdit ? 'Save changes' : 'Create seller'} aria-busy={submitting} disabled={submitting} onClick={submit} loading={submitting}>{isEdit ? 'Save changes' : 'Create seller'}</Button></Space>
       </div>}
     >
       {contextHolder}

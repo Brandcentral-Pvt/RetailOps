@@ -29,8 +29,10 @@
 .tableViewport { width: 100%; max-width: 100%; min-width: 0; }
 .sellerTable :global(.ant-table) { font-size: 12px; }
 .sellerTable :global(.ant-table-container) { border-radius: 0; }
-.sellerTable :global(.ant-table-thead) > tr > th { background: #f8fafc; color: #62738b; font-size: 10px; font-weight: 650; letter-spacing: .055em; padding: 13px 14px; border-color: var(--seller-border); }
+.sellerTable :global(.ant-table-thead) > tr > th { background: #f8fafc; color: #62738b; font-size: 10px; font-weight: 650; letter-spacing: .055em; padding: 13px 14px; border-color: var(--seller-border); white-space: nowrap; word-break: normal; overflow-wrap: normal; }
 .sellerTable :global(.ant-table-tbody) > tr > td { padding: 15px 14px; border-color: #edf1f5; }
+.sellerTable :global(.ant-table-measure-row) { height: 0 !important; }
+.sellerTable :global(.ant-table-measure-row > td) { height: 0 !important; padding: 0 !important; border: 0 !important; }
 .sellerTable :global(.ant-table-tbody) > tr:hover > td { background: #f4f8fd; }
 .sellerTable :global(.ant-table-cell-fix-left), .sellerTable :global(.ant-table-cell-fix-right) { background: #fff; }
 .sellerTable :global(.ant-table-selection-column) { padding-left: 10px; padding-right: 4px; }

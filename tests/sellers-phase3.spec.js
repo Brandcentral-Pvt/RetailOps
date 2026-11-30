@@ -241,6 +241,9 @@ for (const width of [1600, 1100, 768, 390]) {
     await openWorkspace(page);
     await expect(sellerRows(page)).toHaveCount(50);
     await expect(page.getByTestId('seller-stats')).toContainText('67');
+    const measurementRow = page.getByTestId('seller-table').locator('.ant-table-measure-row');
+    await expect(measurementRow).toHaveCount(1);
+    expect(await measurementRow.evaluate(node => node.getBoundingClientRect().height)).toBeLessThanOrEqual(1);
     const geometry = await page.getByTestId('sellers-workspace').evaluate(node => {
       const rect = node.getBoundingClientRect();
       const shell = document.querySelector('[data-testid="seller-shell-content"]').getBoundingClientRect();
@@ -380,6 +383,7 @@ test('create seller validates fields and keeps a pending save open without dupli
     await capture(page, testInfo, 'seller-create-mobile');
     await dialog.getByRole('button', { name: 'Create seller', exact: true }).click();
     await expect.poll(() => state.writes.length).toBe(1);
+    await expect(dialog.getByRole('button', { name: 'Create seller', exact: true })).toHaveAttribute('aria-busy', 'true');
     await page.keyboard.press('Escape');
     await expect(dialog).toBeVisible();
     await expect(form(page).getByLabel('Seller name', { exact: true })).toBeDisabled();
@@ -407,6 +411,8 @@ test('edit preserves immutable identity, reports failed saves and omits credenti
   await dialog.getByRole('button', { name: 'Save changes', exact: true }).click();
   await expect(dialog).toContainText('Seller could not be saved. Please retry.');
   await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Save changes', exact: true })).toHaveAttribute('aria-busy', 'false');
+  await expect(dialog.getByRole('button', { name: 'Save changes', exact: true })).toBeEnabled();
   await expect(form(page).getByLabel('Seller name', { exact: true })).toHaveValue('Updated seller identity');
   expect(state.writes).toHaveLength(1);
   for (const key of ['marketplace', 'sellerId', 'liveSyncClientId', 'liveSyncClientSecret', 'octoparseId']) {

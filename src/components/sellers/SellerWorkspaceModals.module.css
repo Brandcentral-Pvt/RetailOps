@@ -72,6 +72,8 @@
 .catalogBody :global(.ant-table) { font-size: 12px; }
 .catalogBody :global(.ant-table-cell) { vertical-align: middle; }
 .catalogBody :global(.ant-table-thead > tr > th) { font-size: 11px; background: #f8fafc; }
+.catalogBody :global(.ant-table-measure-row) { height: 0 !important; }
+.catalogBody :global(.ant-table-measure-row > td) { height: 0 !important; padding: 0 !important; border: 0 !important; }
 .catalogProduct { display: flex; gap: 10px; align-items: center; min-width: 0; }
 .catalogProduct > img, .catalogPlaceholder { width: 38px; height: 46px; flex-shrink: 0; border: 1px solid #e2e8f0; border-radius: 6px; object-fit: contain; background: #f8fafc; }
 .catalogPlaceholder { display: grid; place-items: center; color: #94a3b8; }
