@@ -1094,7 +1094,7 @@
 .ops-product-tools .ant-select {min-width:118px;}
 .ops-product-toolbar small {flex-basis:100%;color:var(--ops-ink-3);font-size:11px;}
 .ops-executive .ops-table__wrap {width:100%;max-width:100%;min-width:0;overflow:auto;max-height:570px;border:1px solid var(--ops-line);border-radius:8px;overscroll-behavior:contain;isolation:isolate;}
-.ops-executive .ops-table {border-collapse:separate;border-spacing:0;table-layout:auto;min-width:1130px;}
+.ops-executive .ops-table {border-collapse:separate;border-spacing:0;table-layout:fixed;min-width:1130px;}
 .ops-executive .ops-table thead th {position:sticky;top:0;z-index:3;background:#f5f7fa;border-bottom:1px solid var(--ops-line);padding:11px 9px;}
 .ops-executive .ops-table td {background:#fff;padding:10px 9px;}
 .ops-executive .ops-table__row {cursor:default;}
@@ -1103,6 +1103,8 @@
 .ops-executive .ops-table tr>.ops-table__pin:nth-child(2) {position:sticky;left:44px;min-width:248px;width:248px;max-width:248px;z-index:2;box-shadow:2px 0 3px #17243b0a;}
 .ops-executive .ops-table thead .ops-table__pin:first-child,.ops-executive .ops-table thead .ops-table__pin:nth-child(2) {z-index:5;}
 .ops-executive .ops-table tfoot td {background:#f5f7fa;border-top:1px solid var(--ops-line);}
+.ops-executive .ops-table__foot-label {white-space:normal;overflow-wrap:anywhere;}
+.ops-executive .ops-table__sortbtn {white-space:nowrap;max-width:100%;}
 .ops-product-open {width:100%;padding:0;background:none;border:0;color:inherit;font:inherit;cursor:pointer;text-align:left;}
 .ops-product-identity {display:flex;flex-direction:column;min-width:0;gap:3px;}
 .ops-product-identity .ops-table__title-cell,.ops-product-identity .ops-table__subline {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;display:block;}
