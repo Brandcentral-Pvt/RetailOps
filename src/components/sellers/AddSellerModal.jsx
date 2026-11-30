@@ -6,7 +6,7 @@ import React, {
 import {
   Store, LayoutGrid, Globe, Key, Users, ToggleRight
 } from 'lucide-react';
-import { userApi } from '../../services/api';
+import { sellerApi } from '../../services/api';
 import {
   Modal, Form, Input, Select, Switch,
   Space, Typography, Alert, Spin
@@ -57,7 +57,7 @@ const AddSellerModal = memo(({
   useEffect(() => {
     let cancelled = false;
     setLoadingManagers(true);
-    userApi.getManagers()
+    sellerApi.getOptions()
       .then(res => { if (!cancelled) setManagers(normaliseManagerList(res)); })
       .catch(() => { if (!cancelled) setManagers([]); })
       .finally(() => { if (!cancelled) setLoadingManagers(false); });
