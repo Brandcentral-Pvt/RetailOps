@@ -23,7 +23,7 @@ function assertMarket(user,value){
  if(allowed&&!allowed.includes(market(value)))throw deny('Marketplace access denied.');
 }
 function assertGlobal(user){
- if(!globalUser(user)||marketScope(user)!==null&&marketScope(user).length!==Object.keys(MARKETPLACES).length)throw deny('Global seller operations require unrestricted seller and marketplace access.');
+ if(!globalUser(user)||marketScope(user)!==null)throw deny('Global seller operations require unrestricted seller and marketplace access.');
 }
 function assertCredentialWrite(user){
  if(!globalUser(user)||!has(user,'scraping_manage'))throw deny('Integration configuration requires global seller access and scraping_manage.');
