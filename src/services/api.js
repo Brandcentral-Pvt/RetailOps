@@ -1056,10 +1056,12 @@ export const asinApi = {
   },
 
   createBulk: async (asins) => {
+    const ids=[...new Set(asins.map(a=>a.sellerId??a.seller))];
+    if(ids.length!==1||typeof ids[0]!=='string'||!ids[0])throw Error('Select one seller for bulk ASIN creation.');
     const res = await fetch(`${API_BASE}/asins/bulk`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
-      body: JSON.stringify({ asins }),
+      body: JSON.stringify({ asins,sellerId:ids[0] }),
     });
     if (!res.ok) {
       const error = await res.json();
