@@ -1142,7 +1142,7 @@ class LiveDataSyncService extends EventEmitter {
                             LastScrapeStatus = 'COMPLETED',
                             LastScrapedAt = dbo.GetEnvDate(),
                             LastSyncSource = 'SCRAPER',
-                            Status = 'Active',
+                            Status = CASE WHEN SellerPauseOwned=1 THEN Status ELSE 'Active' END,
                             UpdatedAt = dbo.GetEnvDate()
                         WHERE Id = @id
                     `);
@@ -1517,7 +1517,7 @@ class LiveDataSyncService extends EventEmitter {
                         DiscountPercentage = ISNULL(@discount, DiscountPercentage),
                         LastScrapedAt = dbo.GetEnvDate(),
                         LastSyncSource = 'LIVE',
-                        Status = 'Active',
+                        Status = CASE WHEN SellerPauseOwned=1 THEN Status ELSE 'Active' END,
                         UpdatedAt = dbo.GetEnvDate(),
                         AvailabilityStatus = ISNULL(@availability, AvailabilityStatus)
                     WHERE Id = @asinId
