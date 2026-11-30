@@ -21,7 +21,7 @@ const SellerPageHeader = ({
   globalSyncing,
   handleGlobalLiveSync,
   onRestartOctoparse,
-  isBrandManager,
+  isBrandManager,canManage,canGlobalSync,
 }) => {
   return (
     <div style={{
@@ -41,9 +41,9 @@ const SellerPageHeader = ({
         </div>
 
         <Space size={8} wrap>
-          {!isBrandManager && (
+          {canManage && (
             <>
-              <Button icon={<DownloadOutlined />} onClick={onOpenCsvImport} size="small" style={btnStyle}>
+              <Button disabled title="Bulk seller onboarding is not implemented yet" icon={<DownloadOutlined />} onClick={onOpenCsvImport} size="small" style={btnStyle}>
                 Import CSV
               </Button>
               <Button type="primary" icon={<PlusOutlined />} onClick={onOpenAddStore}
@@ -57,7 +57,7 @@ const SellerPageHeader = ({
             </>
           )}
 
-          <Button
+          {canGlobalSync&&<><Button
             icon={<ThunderboltOutlined />} onClick={handleGlobalLiveSync}
             size="small" loading={globalSyncing} disabled={globalSyncing}
             style={btnStyle}
@@ -69,7 +69,7 @@ const SellerPageHeader = ({
             <Button icon={<ReloadOutlined />} onClick={onRestartOctoparse} size="small" style={btnStyle}>
               Restart Octoparse
             </Button>
-          </Tooltip>
+          </Tooltip></>}
         </Space>
       </div>
     </div>
