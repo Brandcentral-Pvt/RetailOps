@@ -49,6 +49,7 @@ on:
       - 'backend/testUtils/sellersPhase*.node.cjs'
       - 'src/pages/SellersPage.jsx'
       - 'src/pages/AsinManagerPage.jsx'
+      - 'src/pages/ScraperDashboardPage.jsx'
       - 'src/pages/GmsTrackerPage.jsx'
       - 'src/pages/ads/CanonicalAdsWorkspace.jsx'
       - 'src/pages/TargetVsAchievement.tsx'
@@ -57,6 +58,7 @@ on:
       - 'src/components/sellers/**'
       - 'src/components/asins/BulkImportModal.jsx'
       - 'src/components/asins/BulkImportModal.module.css'
+      - 'src/components/asins/asinSyncAdmission.mjs'
       - 'src/App.jsx'
       - 'src/App.css'
       - 'src/main.jsx'
@@ -80,8 +82,12 @@ on:
       - 'src/contexts/AuthContext.jsx'
       - 'src/contexts/SocketContext.jsx'
       - 'src/services/__tests__/seller*'
+      - 'src/services/__tests__/asinSyncAdmission.test.mjs'
       - 'tests/sellers-phase*.spec.js'
+      - 'tests/asin-manager-phase6-sync.spec.js'
+      - 'tests/scraper-phase6-status.spec.js'
       - 'tests/fixtures/sellers-phase*.*'
+      - 'tests/fixtures/asin-manager-phase6*.*'
       - 'tests/fixtures/gms-phase1.jsx'
       - 'tests/fixtures/ads-layout.jsx'
       - 'package.json'
@@ -145,7 +151,7 @@ jobs:
           node --check src/components/sellers/sellerSyncPresentation.mjs
           node --check src/components/sellers/sellerPresentation.mjs
           node --test backend/testUtils/sellersPhase1.contract.node.cjs backend/testUtils/sellersPhase2.contract.node.cjs backend/testUtils/sellersPhase3.catalog.node.cjs backend/testUtils/sellersPhase4.import.contract.node.cjs backend/testUtils/sellersPhase4.catalog.contract.node.cjs backend/testUtils/sellersPhase4.fileReader.node.cjs backend/testUtils/sellersPhase5.intelligence.node.cjs backend/testUtils/sellersPhase6.access.node.cjs backend/testUtils/sellersPhase6.scraper.node.cjs backend/testUtils/sellersPhase6.live.node.cjs
-          node --test src/services/__tests__/sellerPresentation.test.mjs src/services/__tests__/sellerSourceLinks.test.mjs src/services/__tests__/sellerSyncPresentation.test.mjs
+          node --test src/services/__tests__/sellerPresentation.test.mjs src/services/__tests__/sellerSourceLinks.test.mjs src/services/__tests__/sellerSyncPresentation.test.mjs src/services/__tests__/asinSyncAdmission.test.mjs
         env:
           ADS_TEST_XLSX_MODULE: '/tmp/sellers-test-xlsx/node_modules/xlsx'
 
@@ -187,8 +193,8 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run build
       - run: npx playwright install --with-deps chromium
-      - name: Verify seller data engine and responsive workspace
-        run: npx playwright test tests/sellers-phase2.spec.js tests/sellers-phase3.spec.js tests/sellers-phase4.spec.js tests/sellers-phase5.spec.js tests/sellers-phase6.spec.js --max-failures=3
+      - name: Verify seller data engine, responsive workspace and shared sync callers
+        run: npx playwright test tests/sellers-phase2.spec.js tests/sellers-phase3.spec.js tests/sellers-phase4.spec.js tests/sellers-phase5.spec.js tests/sellers-phase6.spec.js tests/asin-manager-phase6-sync.spec.js tests/scraper-phase6-status.spec.js --max-failures=3
       - uses: actions/upload-artifact@v4
         if: always()
         with:

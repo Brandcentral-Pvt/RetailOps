@@ -80,7 +80,9 @@ const ScraperDashboardPage = () => {
     setActingOn(prev => ({ ...prev, [jobId]: 'cancel' }));
     try {
       const res = await scraperApi.cancelJob(jobId);
-      alert(res.message || 'Job cancelled');
+      alert(res.status === 'CANCELLING'
+        ? 'Cancellation requested. The job is stopping; check its recorded status below.'
+        : res.status === 'CANCELLED' ? 'Job cancelled.' : 'Cancellation did not stop an active job. Check its recorded status below.');
       loadAll(false);
     } catch (error) {
       alert('Failed: ' + error.message);
@@ -106,7 +108,10 @@ const ScraperDashboardPage = () => {
     const map = {
       'QUEUED': { className: 'badge-idle', icon: Clock, label: 'Queued' },
       'RUNNING': { className: 'badge-running', icon: RefreshCcw, label: 'Running', spin: true },
+      'CANCELLING': { className: 'badge-warning', icon: Clock, label: 'Stopping' },
       'COMPLETED': { className: 'badge-success', icon: CheckCircle, label: 'Completed' },
+      'PARTIAL': { className: 'badge-warning', icon: AlertTriangle, label: 'Partially completed' },
+      'SKIPPED': { className: 'badge-warning', icon: Info, label: 'Skipped' },
       'CANCELLED': { className: 'badge-warning', icon: XCircle, label: 'Cancelled' },
       'FAILED': { className: 'badge-danger', icon: AlertTriangle, label: 'Failed' },
     };
@@ -128,18 +133,18 @@ const ScraperDashboardPage = () => {
 
   const calcProgress = (job) => {
     if (!job || !job.TotalAsins) return 0;
-    const done = (job.CompletedAsins || 0) + (job.FailedAsins || 0);
+    const done = (job.CompletedAsins || 0) + (job.FailedAsins || 0) + (job.SkippedAsins || 0) + (job.CancelledAsins || 0);
     return Math.min(100, Math.round((done / job.TotalAsins) * 100));
   };
 
-  const runningJobs = jobs.filter(j => j.Status === 'RUNNING' || j.Status === 'QUEUED');
+  const runningJobs = jobs.filter(j => ['RUNNING', 'QUEUED', 'CANCELLING'].includes(j.Status));
   const totalProcessed = jobs.reduce((acc, j) => acc + (j.CompletedAsins || 0) + (j.FailedAsins || 0), 0);
 
   const kpis = [
     { title: 'Scraper Ready', value: health?.ready ? (health.headless ? 'Headless' : 'Visible') : 'Offline', icon: 'Server', trend: 0, trendType: health?.ready ? 'up' : 'neutral' },
     { title: 'Total Jobs', value: (stats?.totalJobs ?? 0).toString(), icon: 'Activity', trend: 0, trendType: 'neutral' },
     { title: 'ASINs Scraped', value: (stats?.asinsScraped ?? 0).toLocaleString(), icon: 'Package', trend: 0, trendType: 'neutral' },
-    { title: 'Active Jobs', value: (stats?.running ?? runningJobs.length).toString(), icon: 'Zap', trend: 0, trendType: 'neutral' },
+    { title: 'Active Jobs', value: (stats?.activeJobs ?? runningJobs.length).toString(), icon: 'Zap', trend: 0, trendType: 'neutral' },
   ];
 
   if (loading) return <Spinner />;
@@ -251,7 +256,7 @@ const ScraperDashboardPage = () => {
                 </tr>
               ) : (
                 jobs.map(job => (
-                  <tr key={job.Id}>
+                  <tr key={job.Id} data-job-id={job.Id}>
                     <td>
                       <div className="font-monospace text-primary fw-medium" style={{ fontSize: '0.75rem' }}>{job.Id?.slice(0, 13)}</div>
                       <div className="text-muted x-small" style={{ fontSize: '0.7rem' }}>{job.JobType || 'SCRAPE'}</div>
@@ -262,11 +267,12 @@ const ScraperDashboardPage = () => {
                         <div className="text-muted x-small" style={{ fontSize: '0.7rem' }}>{job.TargetType}</div>
                       </div>
                     </td>
-                    <td>{getStatusBadge(job.Status)}</td>
+                    <td>{getStatusBadge(job.Status)}{job.RecoveryPending && <div className="small text-muted mt-1">Waiting for recovery</div>}</td>
                     <td>
                       <div style={{ width: '120px' }}>
-                        <ProgressBar value={calcProgress(job)} color={job.Status === 'RUNNING' ? 'primary' : 'success'} size="sm" />
-                        <div className="x-small text-muted mt-1 fw-medium">{calcProgress(job)}%</div>
+                        <ProgressBar value={calcProgress(job)} color={job.Status === 'COMPLETED' ? 'success' : ['QUEUED', 'RUNNING'].includes(job.Status) ? 'primary' : job.Status === 'FAILED' ? 'danger' : 'warning'} size="sm" />
+                        <div className="x-small text-muted mt-1 fw-medium">{calcProgress(job)}% processed</div>
+                        {(job.SkippedAsins > 0 || job.CancelledAsins > 0) && <div className="x-small text-muted">{job.SkippedAsins || 0} skipped · {job.CancelledAsins || 0} cancelled</div>}
                       </div>
                     </td>
                     <td>{job.CompletedAsins ?? 0}<span className="text-muted x-small"> / {job.TotalAsins ?? 0}</span></td>
@@ -280,7 +286,7 @@ const ScraperDashboardPage = () => {
                             {actingOn[job.Id] === 'cancel' ? <span className="icon-[svg-spinners--eclipse]" aria-hidden="true"></span> : <XCircle size={16} />}
                           </button>
                         )}
-                        {(job.Status === 'FAILED' || job.Status === 'CANCELLED') && (
+                        {(['FAILED', 'CANCELLED', 'PARTIAL'].includes(job.Status) && (job.TotalAsins || 0) > (job.CompletedAsins || 0) + (job.SkippedAsins || 0)) && (
                           <button className="btn btn-outline-primary" title="Retry failed ASINs" disabled={!!actingOn[job.Id]}
                             onClick={() => handleRetryJob(job.Id)}>
                             {actingOn[job.Id] === 'retry' ? <span className="icon-[svg-spinners--eclipse]" aria-hidden="true"></span> : <RotateCcw size={16} />}

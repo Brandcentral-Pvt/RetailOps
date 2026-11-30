@@ -274,6 +274,9 @@ for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 800 
     const retry = status.getByRole('button', { name: 'Retry live sync', exact: true });
     await expect(retry).toHaveCount(1); await expect(retry).toBeInViewport({ ratio: 1 });
     await retry.click({ trial: true });
+    // Clear the intentional name hover before inspecting the header beneath its tooltip.
+    await page.mouse.move(2, 2);
+    await expect(page.getByRole('tooltip').filter({ hasText: seller.name })).toBeHidden();
     const bounds = await status.evaluate(node => { const rect = node.getBoundingClientRect(); return { width: node.clientWidth, scroll: node.scrollWidth, height: rect.height }; });
     expect(bounds.scroll).toBeLessThanOrEqual(bounds.width + 1); expect(bounds.height).toBeGreaterThan(0);
     // Geometry alone misses a scrolling cell painting over the pinned identity.

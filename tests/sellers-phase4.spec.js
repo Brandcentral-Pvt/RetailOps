@@ -311,7 +311,10 @@ test('Ajio row imports hydrate the exact seller and keep the Ajio catalog contex
   const ajio={...initialSeller,_id:'ajio-seller',name:'Ajio Store',sellerId:'AJIO-MERCHANT',marketplace:'ajio'};
   const state=await mockWorkspace(page,{sellers:[initialSeller,ajio]});await openWorkspace(page);
   await page.getByRole('button',{name:'Actions for Ajio Store',exact:true}).click();
-  await page.getByRole('menuitem',{name:'Import catalog',exact:true}).click();
+  // Activate the exact action without racing the popup's scale/placement animation.
+  const importAction=page.getByRole('menuitem',{name:'Import catalog',exact:true});
+  await expect(importAction).toBeVisible();await importAction.focus();await expect(importAction).toBeFocused();
+  await importAction.press('Enter');
   const bulk=page.getByRole('dialog',{name:'Inventory Bulk Import',exact:true});await expect(bulk).toBeVisible();
   await expect(bulk.getByRole('button',{name:'Ajio Catalog',exact:true})).toHaveAttribute('aria-pressed','true');
   await expect(bulk.getByRole('button',{name:'Amazon marketplace',exact:true})).toBeDisabled();

@@ -10,7 +10,8 @@ import EmptyState from '../components/common/EmptyState';
 import { LoadError } from '../components/LoadError';
 import { AsinManagerSkeleton } from '../components/ui/PageSkeletons';
 import { db } from '../services/db';
-import { asinApi, marketSyncApi, sellerApi, taskApi, rulesetApi } from '../services/api';
+import { asinApi, marketSyncApi, scraperApi, sellerApi, taskApi, rulesetApi } from '../services/api';
+import { admitAsinLiveSync, admitAsinScrape, retainUnconfirmedSelection } from '../components/asins/asinSyncAdmission.mjs';
 import InfiniteScrollSelect from '../components/common/InfiniteScrollSelect';
 import { useSocket } from '../contexts/SocketContext';
 import {
@@ -1013,25 +1014,11 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
       loadData(pagination.page);
     });
 
-    socket.on('liveSync:completed', (data) => {
-      console.log('⚡ Live sync completed:', data);
-      message.success({
-        content: `Live sync completed — ${data.updatedAsins} ASINs updated for seller`,
-        icon: <Zap size={16} style={{ color: 'var(--color-secondary)' }} />,
-        duration: 4
-      });
-      loadData(pagination.page);
-    });
-
-    socket.on('liveSyncAll:completed', (data) => {
-      console.log('⚡ Global live sync completed:', data);
-      message.success({
-        content: `Global live sync completed — ${data.totalAsinsUpdated} ASINs updated across ${data.totalSellers} sellers`,
-        icon: <Zap size={16} style={{ color: 'var(--color-secondary)' }} />,
-        duration: 5
-      });
-      loadData(pagination.page);
-    });
+    // These events carry invalidation hints, not authorized result counts or
+    // proof that every item completed. Read the current scoped catalog again.
+    const refreshLiveData = () => loadData(pagination.page, pagination.limit);
+    socket.on('liveSync:completed', refreshLiveData);
+    socket.on('liveSyncAll:completed', refreshLiveData);
 
     socket.on('SELLERS_UPDATED', (data) => {
       console.log('📡 Sellers updated:', data);
@@ -1045,12 +1032,12 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
       socket.off('repair_job_progress');
       socket.off('repair_job_finished');
       socket.off('ASINS_UPDATED');
-      socket.off('liveSync:completed');
-      socket.off('liveSyncAll:completed');
+      socket.off('liveSync:completed', refreshLiveData);
+      socket.off('liveSyncAll:completed', refreshLiveData);
       socket.off('SELLERS_UPDATED');
       if (pendingRefreshRef.current) clearTimeout(pendingRefreshRef.current);
     };
-  }, [socket, loadData, pagination.page]);
+  }, [socket, loadData, pagination.page, pagination.limit]);
 
   const fetchSellerDropdownData = useCallback(async (page = 1, search = '') => {
     try {
@@ -1405,21 +1392,20 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
 
     try {
       setSyncing(true);
-      // For each selected, trigger individual sync (or if there's a bulk sync by ID, use that)
-      // Since there is no bulk-sync-by-id api, we'll loop or just call syncAll if many?
-      // Better: Use a Promise.all or similar for selection
-
       setScrapingIds(prev => new Set([...prev, ...selectedAsinIds]));
-
-      const syncPromises = selectedAsinIds.map(id => marketSyncApi.syncAsin(id));
-      await Promise.allSettled(syncPromises);
-
-      await loadData(pagination.page);
-      message.success(`✅ Sync initiated for ${selectedAsinIds.length} selected items.`);
-      clearSelection();
+      const result = await admitAsinScrape({
+        ids: selectedAsinIds, rows: asins,
+        startBulkScrape: scraperApi.startBulkScrape, syncAsin: marketSyncApi.syncAsin,
+      });
+      setSelectedIds(previous => retainUnconfirmedSelection(previous, result.acceptedIds));
+      const accepted = result.acceptedIds.length, unconfirmed = result.unconfirmedIds.length;
+      const content = `Sync accepted for ${accepted} of ${selectedAsinIds.length} selected ASINs.`
+        + (unconfirmed ? ` ${unconfirmed} remain selected because acceptance was not confirmed. ${result.errors[0] || ''}` : ' Check recorded progress in the scraper or provider workspace.');
+      message[unconfirmed ? 'warning' : 'info']({ content, duration: 6 });
+      await loadData(pagination.page, pagination.limit);
     } catch (err) {
       console.error('Selected sync failed:', err);
-      message.error('❌ Failed to start sync for some items: ' + err.message);
+      message.error('Sync acceptance could not be confirmed: ' + err.message);
     } finally {
       setSyncing(false);
       setScrapingIds(new Set());
@@ -1431,9 +1417,8 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
    *
    * This is different from the scraper "Sync": it pulls structured catalog data
    * (price, BSR, rating, availability, ...) straight from the Amazon Creators
-   * API, paced account-wide by the shared rate gate. It's fire-and-forget on
-   * the server; results land via the `liveSync:completed` socket event, which
-   * this page already listens to.
+   * API, paced account-wide by the shared rate gate. Admission returns a
+   * durable receipt per seller. Socket events only invalidate catalog reads.
    */
   const runLiveSync = async (asinIds, label) => {
     if (!asinIds.length) {
@@ -1454,19 +1439,15 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
 
     try {
       setLiveSyncing(true);
-      const res = await marketSyncApi.syncAsinsLive(asinIds);
-      const skipped = res?.skipped || {};
-      const skippedTotal = (skipped.unauthorized || 0) + (skipped.notAmazon || 0) + (skipped.missingAsinCode || 0);
-
-      message.success({
-        content: `✅ Live Sync started for ${res?.syncing ?? asinIds.length} ASIN(s) across ${res?.sellers ?? 1} seller(s).` +
-          (skippedTotal ? ` ${skippedTotal} skipped (${skipped.notAmazon || 0} not Amazon, ${skipped.unauthorized || 0} not permitted).` : ''),
-        duration: 5,
-      });
-      if (label === 'selected') clearSelection();
+      const result = await admitAsinLiveSync({ ids: asinIds, rows: asins, syncAsinsLive: marketSyncApi.syncAsinsLive });
+      if (label === 'selected') setSelectedIds(previous => retainUnconfirmedSelection(previous, result.acceptedIds));
+      const accepted = result.acceptedIds.length, unconfirmed = result.unconfirmedIds.length;
+      const content = `Live sync accepted for ${accepted} of ${asinIds.length} ASINs across ${result.receipts.length} sellers.`
+        + (unconfirmed ? ` ${unconfirmed} ${label === 'selected' ? 'remain selected' : 'were not confirmed'}. ${result.errors[0] || ''}` : ' Check recorded live sync status in Sellers.');
+      message[unconfirmed ? 'warning' : 'info']({ content, duration: 6 });
     } catch (err) {
       console.error('Live sync failed:', err);
-      message.error('❌ Live Sync failed: ' + err.message);
+      message.error('Live sync acceptance could not be confirmed: ' + err.message);
     } finally {
       setLiveSyncing(false);
     }

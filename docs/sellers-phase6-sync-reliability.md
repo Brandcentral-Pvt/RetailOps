@@ -63,6 +63,10 @@ Seller rows display recorded status and separate updated, failed, skipped and pe
 
 Global notices also require recorded terminal evidence rather than treating an idle process as proof of completion. Global admission returns the persisted run identity after the existing global lock is acquired. Status reads use the tracker class and correctly mapped persisted counters.
 
+On phone widths, live results appear beneath the pinned seller identity so their counts and retry actions remain readable during horizontal scrolling. Desktop retains them in Last Sync. Column-owned layers keep the pinned identity, selection and headers above scrolling cells without relying on obsolete table-library class names.
+
+Shared callers follow the same admission boundary. ASIN Manager submits verified Amazon selections through one bulk scraper request and retains non-Amazon adapter dispatch. Rejected or unconfirmed selections remain selected; selected live requests reconcile each seller's returned run instead of clearing every selected record on a partial admission. Shared socket events refresh the current scoped catalog without inventing completion counts or success notices. The scraper dashboard distinguishes cancellation acknowledgement from terminal cancellation, exposes partial results and eligible retries, includes skipped/cancelled items in processed progress, and labels queued recovery explicitly.
+
 ## Migrations and release
 
 Two additive, idempotent migrations are required:
@@ -86,7 +90,7 @@ For rollback, stop new admissions and drain or terminate active work first. Keep
 
 The Sellers regression workflow retains the prior native, disposable SQL and browser suites and adds Phase 6. Native tests cover execution access, malformed requests, public projections, scheduler cancellation, the OOS adapter, durable admission, result classification and strict presentation. Disposable SQL runs production migrations, services and queries against isolated databases with deterministic fake provider transports. It covers competing workers, lease takeover, stale writes, cancellation, paused/reassigned/archived records, revoked access, trigger failures, zero-row catalog updates, exact retry scope, history isolation and deferred counts.
 
-Browser tests use the real application shell with controlled API responses. They cover exact run polling, reload recovery, duplicate starts, missing or stale status, terminal counts, retry scope, paused sellers, access revocation, existing seller workflows and responsive status layouts. Production build and screenshots are reviewed on the final PR head. CI uses no real seller provider credentials and does not certify production provider availability or deployed database latency.
+Browser tests use the real application shell with controlled API responses. They cover exact run polling, reload recovery, duplicate starts, missing or stale status, terminal counts, retry scope, paused sellers, access revocation, existing seller workflows, responsive status layouts and the ASIN/scraper callers of the shared synchronization contracts. Responsive assertions check painted hit ownership as well as geometry so an overlapping fixed column cannot pass merely because its text remains in the DOM. Production build and screenshots are reviewed on the final PR head. CI uses no real seller provider credentials and does not certify production provider availability or deployed database latency.
 
 ## Explicit limits
 
