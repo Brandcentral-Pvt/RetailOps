@@ -640,56 +640,33 @@ export const roleApi = {
 
 // Seller API
 export const sellerApi = {
-  getAll: async (params = {}) => {
-    // Filter out null, undefined, or empty strings to keep URL clean
-    const cleanParams = Object.entries(params).reduce((acc, [key, val]) => {
-      if (val !== undefined && val !== null && val !== '') {
-        acc[key] = val;
-      }
-      return acc;
-    }, {});
-
-    const { noCache, ...queryParams } = cleanParams;
-    const query = new URLSearchParams(queryParams).toString();
-    const cacheKey = `sellers:${query}`;
-
-    // Use shorter TTL (30s) for sellers list so LAST ACTIVITY stays fresh
-    // Allow bypassing cache with noCache=true (e.g., from socket events)
-    return cachedFetch(cacheKey, async () => {
-      const res = await fetch(`${API_BASE}/sellers?${query}`, {
-        headers: { ...getAuthHeader() },
-      });
-      if (!res.ok) throw new Error('Failed to fetch sellers');
-      return res.json();
-    }, noCache ? 0 : 30 * 1000); // 30s TTL, 0 = no cache
+  getOptions: async () => handleResponse(await fetch(`${API_BASE}/sellers/options`,{headers:getAuthHeader(),credentials:'include',cache:'no-store'}),'Failed to load seller options'),
+  getAll: async (params = {}, options = {}) => {
+    const {noCache,...rest}=params;
+    const query=new URLSearchParams(Object.entries(rest).filter(([,v])=>v!==undefined&&v!==null&&v!=='')).toString();
+    return handleResponse(await fetch(`${API_BASE}/sellers?${query}`,{
+      headers:getAuthHeader(),credentials:'include',cache:'no-store',signal:options.signal
+    }),'Failed to fetch sellers');
   },
 
-  getStats: async (params = {}) => {
+  getStats: async (params = {}, options = {}) => {
     const cleanParams = Object.entries(params).reduce((acc, [key, val]) => {
       if (val !== undefined && val !== null && val !== '') acc[key] = val;
       return acc;
     }, {});
     const query = new URLSearchParams(cleanParams).toString();
     const res = await fetch(`${API_BASE}/sellers/stats?${query}`, {
-      headers: { ...getAuthHeader() },
+      headers: getAuthHeader(),credentials:'include',cache:'no-store',signal:options.signal,
     });
     if (!res.ok) throw new Error('Failed to fetch seller stats');
     return res.json();
   },
 
-  getById: async (id) => {
-    const cacheKey = `seller:${id}`;
-    return cachedFetch(cacheKey, async () => {
-      const res = await fetch(`${API_BASE}/sellers/${id}`, {
-        headers: { ...getAuthHeader() },
-      });
-      if (!res.ok) {
-        let msg = 'Failed to fetch seller';
-        try { const body = await res.json(); msg = body.error || body.message || msg; } catch {}
-        throw new Error(msg);
-      }
-      return res.json();
-    }, 1 * 60 * 1000); // 1 min TTL
+  getById: async (id,params={},options={}) => {
+    const query=new URLSearchParams(params).toString();
+    return handleResponse(await fetch(`${API_BASE}/sellers/${encodeURIComponent(id)}?${query}`,{
+      headers:getAuthHeader(),credentials:'include',cache:'no-store',signal:options.signal
+    }),'Failed to fetch seller');
   },
 
   create: async (data) => {
@@ -1079,10 +1056,12 @@ export const asinApi = {
   },
 
   createBulk: async (asins) => {
+    const ids=[...new Set(asins.map(a=>a.sellerId??a.seller))];
+    if(ids.length!==1||typeof ids[0]!=='string'||!ids[0])throw Error('Select one seller for bulk ASIN creation.');
     const res = await fetch(`${API_BASE}/asins/bulk`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
-      body: JSON.stringify({ asins }),
+      body: JSON.stringify({ asins,sellerId:ids[0] }),
     });
     if (!res.ok) {
       const error = await res.json();

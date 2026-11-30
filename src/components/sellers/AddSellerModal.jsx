@@ -6,7 +6,7 @@ import React, {
 import {
   Store, LayoutGrid, Globe, Key, Users, ToggleRight
 } from 'lucide-react';
-import { userApi } from '../../services/api';
+import { sellerApi } from '../../services/api';
 import {
   Modal, Form, Input, Select, Switch,
   Space, Typography, Alert, Spin
@@ -32,11 +32,14 @@ function normaliseManagerList(res) {
 const AddSellerModal = memo(({
   onClose, onSave, isAdmin, isGlobalUser, initialData
 }) => {
-  const { hasPermission } = useAuth();
+  const {user}=useAuth();
+  const grants=user?.permissions||[];
+  const hasMarketGrant=['marketplace_amazon','marketplace_ajio','marketplace_myntra'].some(p=>grants.includes(p));
+  const canMarket=p=>!hasMarketGrant||grants.includes('*')||grants.includes(p);
 
-  const canAccessAmazon = isAdmin || hasPermission('marketplace_amazon');
-  const canAccessAjio = isAdmin || hasPermission('marketplace_ajio');
-  const canAccessMyntra = isAdmin || hasPermission('marketplace_myntra');
+  const canAccessAmazon = canMarket('marketplace_amazon');
+  const canAccessAjio = canMarket('marketplace_ajio');
+  const canAccessMyntra = canMarket('marketplace_myntra');
 
   const defaultMarketplace = useMemo(() => {
     if (canAccessAmazon) return 'amazon.in';
@@ -57,7 +60,7 @@ const AddSellerModal = memo(({
   useEffect(() => {
     let cancelled = false;
     setLoadingManagers(true);
-    userApi.getManagers()
+    sellerApi.getOptions()
       .then(res => { if (!cancelled) setManagers(normaliseManagerList(res)); })
       .catch(() => { if (!cancelled) setManagers([]); })
       .finally(() => { if (!cancelled) setLoadingManagers(false); });
@@ -71,7 +74,7 @@ const AddSellerModal = memo(({
         email: initialData.email ?? initialData.Email ?? '',
         marketplace: initialData.marketplace ?? defaultMarketplace,
         sellerId: initialData.sellerId ?? '',
-        isActive: initialData.isActive ?? initialData.IsActive ?? true,
+        isActive: initialData.isActive ?? initialData.IsActive ?? initialData.status==='Active',
         assignedUserIds: normaliseManagerIds(initialData.managers ?? initialData.assignedUserIds),
       });
     } else {
@@ -97,6 +100,7 @@ const AddSellerModal = memo(({
     try {
       const values = await form.validateFields();
       setSubmitting(true);
+      if(initialData){delete values.marketplace;delete values.sellerId;}
       await onSave({
         ...values,
         status: values.isActive ? 'Active' : 'Inactive',
@@ -108,7 +112,7 @@ const AddSellerModal = memo(({
     } finally {
       setSubmitting(false);
     }
-  }, [form, onSave]);
+  }, [form, onSave,initialData]);
 
   const isEditMode = !!initialData;
 
@@ -152,7 +156,7 @@ const AddSellerModal = memo(({
               label={<FieldLabel icon={<Globe size={13} color="var(--text-muted, #94a3b8)" />} text="MARKETPLACE" required />}
               rules={[{ required: true }]}
               style={{ marginBottom: 0 }}>
-              <Select size="small" style={{ borderRadius: "var(--radius-md)" }}>
+              <Select disabled={isEditMode} size="small" style={{ borderRadius: "var(--radius-md)" }}>
                 {canAccessAmazon && <Select.Option value="amazon.in">Amazon.in</Select.Option>}
                 {canAccessAjio && <Select.Option value="ajio">Ajio</Select.Option>}
                 {canAccessMyntra && <Select.Option value="myntra">Myntra</Select.Option>}
@@ -162,17 +166,16 @@ const AddSellerModal = memo(({
               label={
                 <FieldLabel icon={<Key size={13} color="var(--text-muted, #94a3b8)" />}
                   text="SELLER ID"
-                  required={watchedMarketplace === 'amazon.in'}
-                  optional={watchedMarketplace !== 'amazon.in'} />
+                  required />
               }
               rules={[{
-                required: watchedMarketplace === 'amazon.in',
-                message: 'Seller ID is required for Amazon'
+                required: !isEditMode,
+                message: 'Seller ID is required'
               }]}
               style={{ marginBottom: 0 }}>
-              <Input placeholder={watchedMarketplace === 'amazon.in' ? 'Merchant ID' : 'Optional'}
+              <Input disabled={isEditMode} placeholder="External seller ID"
                 style={{ height: 38, borderRadius: "var(--radius-md)", fontWeight: 600, fontFamily: 'monospace', color: 'var(--color-info-blue, #0288D1)' }}
-                maxLength={30} />
+                maxLength={100} />
             </Form.Item>
           </div>
 

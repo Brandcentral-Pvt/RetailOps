@@ -6,6 +6,7 @@ const asinController = require('../controllers/asinController');
 const tagController = require('../controllers/tagController');
 const { authenticate: protect, requirePermission, checkSellerAccess } = require('../middleware/auth');
 const { cacheRoute, invalidateCache } = require('../middleware/cache');
+const sellerAccess=require('../middleware/sellerSyncAccess');
 const { getTagsHistory, getTagsSummary } = require('../controllers/tagsHistoryController');
 
 // Configure multer for CSV uploads
@@ -54,7 +55,7 @@ router.post('/auto-tags/run', protect, requirePermission('asinmanager_manage'), 
 // Main routes
 router.get('/', protect, requirePermission('asinmanager_view'), asinController.getAsins);
 router.get('/all', protect, requirePermission('asinmanager_view'), asinController.getAllAsinsWithHistory);
-router.get('/seller/:sellerId', protect, requirePermission('asinmanager_view'), checkSellerAccess, asinController.getAsinsBySeller);
+router.get('/seller/:sellerId', protect, requirePermission('asinmanager_view'), sellerAccess.singleSeller(false), asinController.getAsinsBySeller);
 router.get('/repair-status/:sellerId', protect, requirePermission('asinmanager_view'), checkSellerAccess, asinController.getRepairJobStatus);
 router.post('/repair/:sellerId', protect, requirePermission('asinmanager_manage'), checkSellerAccess, asinController.repairIncompleteAsins);
 
@@ -65,12 +66,12 @@ router.get('/:id/subbsr-trend', protect, requirePermission('asinmanager_view'), 
 router.put('/:id/week-history', protect, requirePermission('asinmanager_manage'), asinController.updateWeekHistory);
 
 // CRUD operations — writes invalidate the asin:meta cache (/stats, /filters, /brands)
-router.post('/', protect, requirePermission('asinmanager_manage'), checkSellerAccess, invalidateCache('asin:meta'), asinController.createAsin);
-router.post('/match', protect, requirePermission('asinmanager_view'), invalidateCache('asin:meta'), asinController.matchAsins);
+router.post('/', protect, requirePermission('asinmanager_manage'), sellerAccess.catalogSeller('seller'), invalidateCache('asin:meta'), asinController.createAsin);
+router.post('/match', protect, requirePermission('asinmanager_view'), sellerAccess.catalogSeller('sellerId',false), asinController.matchAsins);
 
-router.post('/bulk', protect, requirePermission('asinmanager_manage'), checkSellerAccess, invalidateCache('asin:meta'), asinController.createAsins);
-router.post('/bulk-delete', protect, requirePermission('asinmanager_manage'), invalidateCache('asin:meta'), asinController.bulkDeleteAsins);
-router.post('/bulk-update', protect, requirePermission('asinmanager_manage'), invalidateCache('asin:meta'), asinController.bulkUpdateAsins);
+router.post('/bulk', protect, requirePermission('asinmanager_manage'), sellerAccess.catalogSeller('sellerId'), invalidateCache('asin:meta'), asinController.createAsins);
+router.post('/bulk-delete', protect, requirePermission('asinmanager_manage'), sellerAccess.catalogAsins('ids'), invalidateCache('asin:meta'), asinController.bulkDeleteAsins);
+router.post('/bulk-update', protect, requirePermission('asinmanager_manage'), sellerAccess.catalogAsins('ids'), invalidateCache('asin:meta'), asinController.bulkUpdateAsins);
 router.post('/bulk-week-history', protect, requirePermission('asinmanager_manage'), asinController.bulkUpdateWeekHistory);
 router.post('/import-csv', protect, requirePermission('asinmanager_import'), upload.single('file'), asinController.importFromCsv);
 router.post('/bulk-upload-all-sellers', protect, requirePermission('asinmanager_import'), upload.single('file'), asinController.bulkUploadAllSellers);
@@ -95,7 +96,7 @@ router.put('/predefined-tags/:id', protect, requirePermission('asinmanager_manag
 router.delete('/predefined-tags/:id', protect, requirePermission('asinmanager_manage'), tagController.deletePredefinedTag);
 
 router.get('/:id', protect, requirePermission('asinmanager_view'), asinController.getAsin);
-router.put('/:id', protect, requirePermission('asinmanager_manage'), invalidateCache('asin:meta'), asinController.updateAsin);
-router.delete('/:id', protect, requirePermission('asinmanager_manage'), invalidateCache('asin:meta'), asinController.deleteAsin);
+router.put('/:id', protect, requirePermission('asinmanager_manage'), sellerAccess.catalogAsins('id'), invalidateCache('asin:meta'), asinController.updateAsin);
+router.delete('/:id', protect, requirePermission('asinmanager_manage'), sellerAccess.catalogAsins('id'), invalidateCache('asin:meta'), asinController.deleteAsin);
 
 module.exports = router;

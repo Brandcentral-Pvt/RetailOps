@@ -28,6 +28,7 @@ import SellerToolbar from '../components/sellers/SellerToolbar';
 import SellerLandscape from '../components/sellers/SellerLandscape';
 import styles from './Sellers.module.css';
 import { PERMISSIONS } from '../constants/permissions';
+import {dashboardPrincipal} from '../utils/dashboardScope.mjs';
 
 const AddSellerModal = lazy(() => import('../components/sellers/AddSellerModal'));
 const ImportSellerModal = lazy(() => import('../components/sellers/ImportSellerModal'));
@@ -66,15 +67,21 @@ function formatTimeAgo(dateString) {
 
 // ─── Component ────────────────────────────────────────────────────────────────
 
-const SellersPage = () => {
-  const { user: currentUser, isAdmin, isGlobalUser, hasPermission } = useAuth();
+const ScopedSellersPage = () => {
+  const { user: currentUser, isAdmin, isGlobalUser, hasPermission,refreshUser } = useAuth();
   const { addToast } = useToast();
   const { setPageMeta } = useHeader();
   const socket = useSocket();
 
+  const grants=currentUser?.permissions||[];
+  const permitted=p=>grants.includes('*')||grants.includes(p);
+  const canManage=permitted(PERMISSIONS.SELLER_MANAGE);
+  const canSync=permitted(PERMISSIONS.SCRAPING_MANAGE);
+  const hasMarketGrant=['marketplace_amazon','marketplace_ajio','marketplace_myntra'].some(p=>grants.includes(p));
+  const canGlobalSync=isGlobalUser&&canSync&&(!hasMarketGrant||grants.includes('*'));
   const isBrandManager = useMemo(() => {
     const role = (currentUser?.role?.name || currentUser?.role?.displayName || '').toString().toLowerCase();
-    return role === 'brand manager';
+    return role.replace(/[\s-]+/g,'_') === 'brand_manager';
   }, [currentUser?.role]);
 
   const canViewEmail = useMemo(() => {
@@ -140,30 +147,31 @@ const SellersPage = () => {
   const filterStateRef = useRef({ page, limit, activeTab, marketplaceFilter, managerFilter, statusFilter, search: debouncedSearch });
   useEffect(() => { filterStateRef.current = { page, limit, activeTab, marketplaceFilter, managerFilter, statusFilter, search: debouncedSearch }; });
 
-  const canAccessAmazon = isAdmin || hasPermission(PERMISSIONS.MARKETPLACE_AMAZON);
-  const canAccessAjio = isAdmin || hasPermission(PERMISSIONS.MARKETPLACE_AJIO);
-  const canAccessMyntra = isAdmin || hasPermission(PERMISSIONS.MARKETPLACE_MYNTRA);
+  const canAccessAmazon = !hasMarketGrant||permitted(PERMISSIONS.MARKETPLACE_AMAZON);
+  const canAccessAjio = !hasMarketGrant||permitted(PERMISSIONS.MARKETPLACE_AJIO);
+  const canAccessMyntra = !hasMarketGrant||permitted(PERMISSIONS.MARKETPLACE_MYNTRA);
 
   // Init marketplace filter once
   const marketplaceInitRef = useRef(false);
   useEffect(() => {
     if (marketplaceInitRef.current) return;
     marketplaceInitRef.current = true;
-    if (!canAccessAmazon && canAccessAjio) setMarketplaceFilter('ajio');
-    else if (canAccessAmazon && !canAccessAjio) setMarketplaceFilter('amazon.in');
+    const allowed=[canAccessAmazon?'amazon.in':null,canAccessAjio?'ajio':null,canAccessMyntra?'myntra':null].filter(Boolean);
+    if(allowed.length===1)setMarketplaceFilter(allowed[0]);
   }, []); // eslint-disable-line
 
   // Fetch managers list for filter dropdown
   useEffect(() => {
     (async () => {
       try {
-        const res = await userApi.getManagers();
+        const res = await sellerApi.getOptions();
         if (res.success) setManagersList(res.data || []);
       } catch (err) { console.error('Failed to fetch managers:', err); }
     })();
   }, []);
 
   // ── Core fetch (stable — never changes) ────────────────────────────────
+  const listRequest=useRef(null);
   const loadSellers = useCallback(async (params = {}) => {
     const {
       page: p = 1, limit: l = 50,
@@ -175,6 +183,8 @@ const SellersPage = () => {
       silent = false
     } = params;
 
+    listRequest.current?.abort();
+    const controller=new AbortController();listRequest.current=controller;
     if (!silent) setLoading(true);
     try {
       const response = await sellerApi.getAll({
@@ -183,7 +193,8 @@ const SellersPage = () => {
         marketplace: mf !== 'all' ? mf : undefined,
         manager: mgr !== 'all' ? mgr : undefined,
         search: q || undefined,
-      });
+      },{signal:controller.signal});
+      if(controller.signal.aborted||listRequest.current!==controller)return;
 
       let list = [];
       let total = 0;
@@ -206,32 +217,31 @@ const SellersPage = () => {
       setTotalItems(total);
       setError(null);
     } catch (error) {
+      if(controller.signal.aborted||listRequest.current!==controller)return;
       console.error('Failed to load sellers:', error);
       toastRef.current('Network error: Could not connect to data service', 'error');
       setError('Failed to load sellers');
       setSellers([]);
     } finally {
-      if (!silent) setLoading(false);
+      if(listRequest.current===controller&&!controller.signal.aborted)setLoading(false);
     }
   }, []); // stable forever
+  useEffect(()=>()=>listRequest.current?.abort(),[]);
 
-  // Fetch aggregated stats from backend whenever filters change
-  useEffect(() => {
-    (async () => {
-      setStatsLoading(true);
-      try {
-        const params = {};
-        if (marketplaceFilter !== 'all') params.marketplace = marketplaceFilter;
-        if (managerFilter !== 'all') params.manager = managerFilter;
-        if (activeTab !== 'all') params.status = activeTab;
-        if (statusFilter !== 'all') params.status = statusFilter;
-        if (debouncedSearch) params.search = debouncedSearch;
-        const res = await sellerApi.getStats(params);
-        if (res.success) setDbStats(res.data);
-      } catch (err) { console.error('Failed to fetch seller stats:', err); }
-      finally { setStatsLoading(false); }
-    })();
-  }, [activeTab, marketplaceFilter, managerFilter, statusFilter, debouncedSearch]);
+  const statsRequest=useRef(null);
+  const refreshStats=useCallback(async()=>{
+    statsRequest.current?.abort();
+    const controller=new AbortController();statsRequest.current=controller;
+    const f=filterStateRef.current;
+    setStatsLoading(true);
+    try{
+      const params={marketplace:f.marketplaceFilter==='all'?undefined:f.marketplaceFilter,manager:f.managerFilter==='all'?undefined:f.managerFilter,status:f.statusFilter!=='all'?f.statusFilter:f.activeTab!=='all'?f.activeTab:undefined,search:f.search||undefined};
+      const res=await sellerApi.getStats(params,{signal:controller.signal});
+      if(!controller.signal.aborted&&statsRequest.current===controller)setDbStats(res.success?res.data:null);
+    }catch(e){if(!controller.signal.aborted&&statsRequest.current===controller)setDbStats(null);}
+    finally{if(!controller.signal.aborted&&statsRequest.current===controller)setStatsLoading(false);}
+  },[]);
+  useEffect(()=>{void refreshStats();return ()=>statsRequest.current?.abort();},[activeTab,marketplaceFilter,managerFilter,statusFilter,debouncedSearch,refreshStats]);
 
   // Trigger on filter change
   useEffect(() => {
@@ -294,6 +304,26 @@ const SellersPage = () => {
     };
   }, [socket]);
 
+  useEffect(()=>{
+    if(!socket)return;
+    let active=true;let controller;
+    const handler=async()=>{
+      controller?.abort();controller=new AbortController();const signal=controller.signal;
+      // Remove previously displayed rows until the new profile is resolved.
+      listRequest.current?.abort();statsRequest.current?.abort();setSellers([]);setDbStats(null);setLoading(true);setShowAsinModal(false);setSelectedSeller(null);setShowAddModal(false);setSelectedSellerIds([]);
+      try{
+        const response=await fetch(`${import.meta.env.VITE_API_URL||'/api'}/auth/me`,{credentials:'include',cache:'no-store',signal});
+        if(!response.ok)throw Error('Authorization refresh failed');
+        const body=await response.json(),next=body?.data;
+        if(!active||signal.aborted||!next)return;
+        if(String(next.Id??next._id??next.id)!==String(currentUser?.Id??currentUser?._id??currentUser?.id))return;
+        refreshUser(next);await Promise.all([loadSellersRef.current({...filterStateRef.current}),refreshStats()]);
+      }catch(e){if(active&&!signal.aborted){setError('Access profile changed. Reload to revalidate seller access.');setLoading(false);}}
+    };
+    socket.on('access_profile_changed',handler);
+    return ()=>{active=false;controller?.abort();socket.off('access_profile_changed',handler);};
+  },[socket,dashboardPrincipal(currentUser),refreshUser,refreshStats]);
+
   // Pool stats
   const fetchPoolStats = useCallback(async () => {
     try {
@@ -303,111 +333,44 @@ const SellersPage = () => {
   }, []);
 
   useEffect(() => {
-    if (isGlobalUser) fetchPoolStats();
-  }, [isGlobalUser, fetchPoolStats]);
+    if (canGlobalSync) fetchPoolStats();
+  }, [canGlobalSync, fetchPoolStats]);
 
   useEffect(() => {
     setSelectedSellerIds([]);
-  }, [page, activeTab, marketplaceFilter, managerFilter, debouncedSearch]);
+  }, [page, limit, activeTab, marketplaceFilter, managerFilter,statusFilter,debouncedSearch]);
 
-  // ── OPTIMISTIC: Toggle status (instant — no refetch) ──────────────────
-  const handleToggleStatus = useCallback(async (sellerId) => {
-    let previousStatus;
-    // ① Instant UI — read current state from prev
-    setSellers(prev => {
-      const seller = prev.find(s => s._id === sellerId);
-      if (!seller) return prev;
-      previousStatus = seller.status;
-      const newStatus = seller.status === 'Active' ? 'Paused' : 'Active';
-      // Fire API call outside setState (async)
-      sellerApi.update(sellerId, { status: newStatus })
-        .then(() => {
-          setSellers(p => p.map(s => s._id === sellerId ? { ...s, _saving: false } : s));
-        })
-        .catch((e) => {
-          console.error('Failed to update status:', e);
-          setSellers(p => p.map(s => s._id === sellerId ? { ...s, status: previousStatus, _saving: false } : s));
-          toastRef.current('Failed to update status', 'error');
-        });
-      return prev.map(s => s._id === sellerId ? { ...s, status: newStatus, _saving: true } : s);
-    });
-  }, []);
-
-  // ── OPTIMISTIC: Toggle Priority ─────────────────────────────────────────
-  const handleTogglePriority = useCallback(async (sellerId) => {
-    let previousPriority;
-    setSellers(prev => {
-      const seller = prev.find(s => s._id === sellerId);
-      if (!seller) return prev;
-      previousPriority = seller.isPriority;
-      const newPriority = !seller.isPriority;
-      sellerApi.update(sellerId, { isPriority: newPriority })
-        .then(() => {
-          setSellers(p => p.map(s => s._id === sellerId ? { ...s, _savingPriority: false } : s));
-          toastRef.current(newPriority ? 'Marked as High Priority' : 'Removed from High Priority', 'success');
-        })
-        .catch((e) => {
-          console.error('Failed to update priority:', e);
-          setSellers(p => p.map(s => s._id === sellerId ? { ...s, isPriority: previousPriority, _savingPriority: false } : s));
-          toastRef.current('Failed to update priority', 'error');
-        });
-      return prev.map(s => s._id === sellerId ? { ...s, isPriority: newPriority, _savingPriority: true } : s);
-    });
-  }, []);
-
-  // ── OPTIMISTIC: Delete seller (instant — no refetch) ──────────────────
-  const handleDeleteSeller = useCallback(async (sellerId) => {
-    let snapshot;
-    // ① Remove instantly
-    setSellers(prev => {
-      snapshot = prev.find(s => s._id === sellerId);
-      return prev.filter(s => s._id !== sellerId);
-    });
-    setTotalItems(prev => prev - 1);
-    try {
-      await sellerApi.delete(sellerId);
-      toastRef.current('Seller deleted.', 'success');
-    } catch (error) {
-      console.error('Failed to delete seller:', error);
-      // ② Rollback
-      if (snapshot) setSellers(prev => [snapshot, ...prev]);
-      setTotalItems(prev => prev + 1);
-      toastRef.current('Failed to delete: ' + error.message, 'error');
-    }
-  }, []);
+  // Mutation side effects must not execute inside React state updaters.
+  const pendingWrites=useRef(new Set());
+  const writeSeller=useCallback(async(sellerId,patch)=>{
+    if(pendingWrites.current.has(sellerId))return;
+    pendingWrites.current.add(sellerId);
+    setSellers(prev=>prev.map(s=>s._id===sellerId?{...s,_saving:true,_savingPriority:true}:s));
+    try{
+      await sellerApi.update(sellerId,patch);
+      toastRef.current('Seller updated.','success');
+      await Promise.all([loadSellersRef.current({...filterStateRef.current,silent:true}),refreshStats()]);
+    }catch(e){toastRef.current(e.message||'Seller update failed','error');}
+    finally{pendingWrites.current.delete(sellerId);setSellers(prev=>prev.map(s=>s._id===sellerId?{...s,_saving:false,_savingPriority:false}:s));}
+  },[refreshStats]);
+  const handleToggleStatus=useCallback(sellerId=>{
+    const seller=sellers.find(s=>s._id===sellerId);
+    if(seller&&canManage)return writeSeller(sellerId,{status:seller.status==='Active'?'Paused':'Active'});
+  },[sellers,canManage,writeSeller]);
+  const handleTogglePriority=useCallback(sellerId=>{
+    const seller=sellers.find(s=>s._id===sellerId);
+    if(seller&&canManage&&isGlobalUser)return writeSeller(sellerId,{isPriority:!seller.isPriority});
+  },[sellers,canManage,isGlobalUser,writeSeller]);
 
   // ── OPTIMISTIC: Add / Edit seller ─────────────────────────────────────
-  const handleAddSeller = useCallback(async (sellerData) => {
-    try {
-      if (editingSeller) {
-        // ① Patch locally right away
-        setSellers(prev => prev.map(s =>
-          s._id === editingSeller._id ? { ...s, ...sellerData, _saving: true } : s
-        ));
-        await sellerApi.update(editingSeller._id, sellerData);
-        // ② Confirm
-        setSellers(prev => prev.map(s =>
-          s._id === editingSeller._id ? { ...s, _saving: false } : s
-        ));
-        toastRef.current('Seller updated.', 'success');
-      } else {
-        // For creates: call API, then prepend returned record
-        const res = await sellerApi.create(sellerData);
-        const newSeller = res?.data || res?.seller || { ...sellerData, _id: `tmp_${Date.now()}` };
-        setSellers(prev => [newSeller, ...prev]);
-        setTotalItems(prev => prev + 1);
-        toastRef.current('Seller added.', 'success');
-      }
-      setShowAddModal(false);
-      setEditingSeller(null);
-    } catch (error) {
-      console.error('Failed to save seller:', error);
-      if (editingSeller) {
-        void loadSellers({ page, limit, activeTab, marketplaceFilter, managerFilter, statusFilter, search: debouncedSearch, silent: true });
-      }
-      toastRef.current('Failed to save: ' + error.message, 'error');
-    }
-  }, [editingSeller, page, limit, activeTab, marketplaceFilter, managerFilter, statusFilter, debouncedSearch, loadSellers]);
+  const handleAddSeller=useCallback(async sellerData=>{
+    if(!canManage||!isGlobalUser)throw Error('Seller management permission required.');
+    if(editingSeller)await sellerApi.update(editingSeller._id,sellerData);
+    else await sellerApi.create(sellerData);
+    toastRef.current(editingSeller?'Seller updated.':'Seller added.','success');
+    setShowAddModal(false);setEditingSeller(null);
+    await Promise.all([loadSellers({...filterStateRef.current,silent:true}),refreshStats()]);
+  },[canManage,isGlobalUser,editingSeller,loadSellers,refreshStats]);
 
   const handleEditSeller = useCallback((seller) => {
     setEditingSeller(seller);
@@ -801,6 +764,7 @@ const SellersPage = () => {
   // lives on the server for many minutes, and without this the UI would show
   // "idle" and the user could fire a second, conflicting start.
   useEffect(() => {
+    if(!canGlobalSync)return;
     let cancelled = false;
     (async () => {
       try {
@@ -822,7 +786,7 @@ const SellersPage = () => {
       } catch (e) { /* nothing running / not permitted — stay idle */ }
     })();
     return () => { cancelled = true; };
-  }, [attachGlobalSyncPoll]);
+  }, [attachGlobalSyncPoll,canGlobalSync]);
 
   const handleIngestAll = useCallback(async () => {
     setLoading(true);
@@ -873,20 +837,10 @@ const SellersPage = () => {
     const isActive = seller.status === 'Active';
     const isSyncing = syncingIds.has(seller._id);
 
-    if (isBrandManager) {
-      return (
-        <Space size={4}>
-          <Tooltip title="View ASINs">
-            <Button type="text" size="small" icon={<Package size={14} />}
-              onClick={() => handleViewAsins(seller)} style={{ color: 'var(--text-secondary, #64748b)' }} />
-          </Tooltip>
-        </Space>
-      );
-    }
 
     return (
       <Space size={4}>
-        {isGlobalUser && (
+        {isGlobalUser && canManage && (
           <Tooltip title="Edit Details">
             <Button type="text" size="small" icon={<Edit3 size={14} />}
               onClick={() => handleEditSeller(seller)} style={{ color: 'var(--text-muted, #94a3b8)' }} />
@@ -896,7 +850,7 @@ const SellersPage = () => {
           <Button type="text" size="small" icon={<Package size={14} />}
             onClick={() => handleViewAsins(seller)} style={{ color: 'var(--text-muted, #94a3b8)' }} />
         </Tooltip>
-        <Tooltip title="Catalog Sync">
+        {canSync&&isActive&&<><Tooltip title="Catalog Sync">
           <Button type="text" size="small" icon={<FileUp size={14} />}
             onClick={() => handleCatalogSync(seller)} style={{ color: 'var(--text-muted, #94a3b8)' }} />
         </Tooltip>
@@ -937,7 +891,8 @@ const SellersPage = () => {
             </Tooltip>
           );
         })()}
-        {isGlobalUser && (
+        </>}
+        {isGlobalUser && canManage && (
           <Tooltip title={seller.isPriority ? 'Remove High Priority' : 'Set as High Priority'}>
             <Button
               type="text" size="small"
@@ -947,7 +902,7 @@ const SellersPage = () => {
             />
           </Tooltip>
         )}
-        <Tooltip title={isActive ? 'Pause Store' : 'Resume Store'}>
+        {canManage&&<Tooltip title={isActive ? 'Pause Store' : 'Resume Store'}>
           <Button
             type={isActive ? 'text' : 'primary'} size="small"
             icon={isActive ? <Pause size={14} /> : <Play size={14} />}
@@ -960,27 +915,14 @@ const SellersPage = () => {
                 : { background: 'var(--text-success, #2E7D32)', borderColor: 'var(--text-success, #2E7D32)', color: '#fff' })
             }}
           />
-        </Tooltip>
-        {hasPermission(PERMISSIONS.SELLER_DELETE) && (
-          <Popconfirm
-            title="Delete this seller?"
-            description="All ASINs will also be permanently deleted."
-            onConfirm={() => handleDeleteSeller(seller._id)}
-            okText="Delete" cancelText="Cancel"
-            okButtonProps={{ danger: true }} placement="left"
-          >
-            <Tooltip title="Delete Store">
-              <Button type="text" size="small" danger
-                icon={<Trash2 size={14} />} style={{ color: 'var(--text-danger, #D32F2F)' }} />
-            </Tooltip>
-          </Popconfirm>
-        )}
+        </Tooltip>}
+
       </Space>
     );
   }, [
     isBrandManager, isGlobalUser, syncingIds, liveSyncingIds, liveSyncStatuses,
     handleEditSeller, handleViewAsins, handleCatalogSync,
-    handleSyncSeller, handleLiveSync, handleToggleStatus, handleTogglePriority, handleDeleteSeller, hasPermission
+    handleSyncSeller, handleLiveSync, handleToggleStatus, handleTogglePriority, canManage,canSync
   ]);
 
   // ── Table columns ──────────────────────────────────────────────────────
@@ -1090,7 +1032,7 @@ const SellersPage = () => {
   const rowSelection = useMemo(() => ({
     selectedRowKeys: selectedSellerIds,
     onChange: (keys) => setSelectedSellerIds(keys),
-    getCheckboxProps: (record) => ({ name: record.name }),
+    getCheckboxProps: (record) => ({ name: record.name,disabled:record.status!=='Active' }),
   }), [selectedSellerIds]);
 
   if (loading && sellers.length === 0) {
@@ -1118,6 +1060,7 @@ const SellersPage = () => {
         handleGlobalLiveSync={handleGlobalLiveSync}
         onRestartOctoparse={handleRestartOctoparse}
         isBrandManager={isBrandManager}
+        canManage={canManage&&isGlobalUser} canGlobalSync={canGlobalSync}
       />
 
       {/* ── Row 2: Stats Strip ────────────────────────────────────── */}
@@ -1148,10 +1091,11 @@ const SellersPage = () => {
         canAccessAjio={canAccessAjio}
         canAccessMyntra={canAccessMyntra}
         managersList={managersList}
-        onRefresh={() => loadSellers({ page, limit, activeTab, marketplaceFilter, managerFilter, statusFilter, search: debouncedSearch })}
+        onRefresh={() => Promise.all([loadSellers({page,limit,activeTab,marketplaceFilter,managerFilter,statusFilter,search:debouncedSearch}),refreshStats()])}
         loading={loading}
         isBrandManager={isBrandManager}
-        isGlobalUser={isGlobalUser}
+        canCatalogImport={permitted('asinmanager_import')}
+        isGlobalUser={canGlobalSync}
         poolStats={poolStats}
         onOpenPool={() => setShowPoolModal(true)}
         onOpenBulkImport={() => { setBulkImportConfig({ sellerId: '', tab: 'catalog' }); setShowBulkImportModal(true); }}
@@ -1165,7 +1109,7 @@ const SellersPage = () => {
       {/* ── Seller Landscape Analytics─────────────────────────────── */}
       <div style={{ padding: '12px 24px 16px', background: '#fff' }}>
         <SellerLandscape
-          statusFilter={statusFilter}
+          statusFilter={statusFilter!=='all'?statusFilter:activeTab}
           marketplaceFilter={marketplaceFilter}
           managerFilter={managerFilter}
           debouncedSearch={debouncedSearch}
@@ -1173,7 +1117,7 @@ const SellersPage = () => {
       </div>
 
       {/* ── Global Live Sync Progress ──────────────────────────────── */}
-      {globalSyncing && globalSyncProgress && (
+      {canGlobalSync&&globalSyncing && globalSyncProgress && (
         <div style={{
           padding: '10px 24px',
           background: '#FFEBEE',
@@ -1211,7 +1155,7 @@ const SellersPage = () => {
       )}
 
       {/* ── Bulk action bar ───────────────────────────────────────── */}
-      {selectedSellerIds.length > 0 && (
+      {canSync&&selectedSellerIds.length > 0 && (
         <div className={styles.slideDown} style={{
           padding: '8px 24px', background: 'var(--text-primary, #0f172a)', color: '#fff',
           display: 'flex', justifyContent: 'space-between', alignItems: 'center',
@@ -1249,7 +1193,7 @@ const SellersPage = () => {
             dataSource={sellers}
             rowKey="_id"
             loading={loading}
-            rowSelection={rowSelection}
+            rowSelection={canSync?rowSelection:undefined}
             size="middle"
             className={styles.premiumSellerTable}
             pagination={{
@@ -1324,4 +1268,4 @@ const SellersPage = () => {
   );
 };
 
-export default React.memo(SellersPage);
+export default function SellersPage(){const {user}=useAuth();return <ScopedSellersPage key={dashboardPrincipal(user)}/>;}

@@ -14,7 +14,7 @@ const SellerToolbar = ({
   canAccessAmazon, canAccessAjio, canAccessMyntra,
   managersList,
   onRefresh, loading,
-  isGlobalUser, isBrandManager,
+  isGlobalUser, isBrandManager,canCatalogImport,
   poolStats, onOpenPool,
   onOpenBulkImport,
   onIngestAll,
@@ -145,7 +145,7 @@ const SellerToolbar = ({
             </Button>
           )}
 
-          {!isBrandManager && (
+          {canCatalogImport && (
             <Tooltip title="Bulk Import">
               <Button icon={<UploadOutlined />} onClick={onOpenBulkImport}
                 size="small"

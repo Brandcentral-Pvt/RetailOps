@@ -12,13 +12,14 @@ const MP_COLORS = {
 
 const SellerLandscape = ({ statusFilter, marketplaceFilter, managerFilter, debouncedSearch }) => {
   const [sellers, setSellers] = useState(null);
+  const [population,setPopulation]=useState(null);
   const [asOf, setAsOf] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const params = { limit: 5000 };
+        const params = { limit: 500 };
         if (marketplaceFilter !== 'all') params.marketplace = marketplaceFilter;
         if (managerFilter !== 'all') params.manager = managerFilter;
         if (statusFilter !== 'all') params.status = statusFilter;
@@ -27,11 +28,13 @@ const SellerLandscape = ({ statusFilter, marketplaceFilter, managerFilter, debou
         const list = res?.data?.sellers || (Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : []);
         if (!cancelled) {
           setSellers(list);
+          setPopulation(res?.data?.pagination?.total??null);
           setAsOf(Date.now());
         }
       } catch {
         if (!cancelled) {
           setSellers([]);
+          setPopulation(null);
           setAsOf(Date.now());
         }
       }
@@ -97,7 +100,8 @@ const SellerLandscape = ({ statusFilter, marketplaceFilter, managerFilter, debou
     );
   }
 
-  return (
+  return (<>
+    {population!=null&&population>sellers.length&&<div role="status" style={{padding:8,color:'#92400e'}}>Landscape sample: first {sellers.length} of {population} matching sellers. These figures are not full-population totals.</div>}
     <div style={{ background: '#fff', border: '1px solid var(--border-light, #d9e6e9)', borderRadius: 'var(--radius-lg)', overflow: 'hidden' }}>
       <div style={{ padding: '12px 16px 8px', borderBottom: '1px solid var(--border-light, #d9e6e9)' }}>
         <Text style={{ fontSize: 'var(--font-size-xs)', fontWeight: 700, color: 'var(--text-secondary, #64748b)', letterSpacing: '0.08em', textTransform: 'uppercase' }}>
@@ -185,6 +189,7 @@ const SellerLandscape = ({ statusFilter, marketplaceFilter, managerFilter, debou
         </div>
       </div>
     </div>
+  </>
   );
 };
 

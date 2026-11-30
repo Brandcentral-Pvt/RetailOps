@@ -51,7 +51,7 @@ const StatCard = ({ label, value, icon, trend, color = 'var(--text-brand, #1976D
     );
   }
 
-  const formatted = Intl.NumberFormat('en-IN').format(value);
+  const formatted=value==null?'N/A':Intl.NumberFormat('en-IN').format(value);
 
   return (
     <div

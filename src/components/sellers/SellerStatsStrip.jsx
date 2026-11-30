@@ -12,7 +12,7 @@ const defaultStats = {
 };
 
 const SellerStatsStrip = ({ dbStats, statsLoading, onStatClick }) => {
-  const s = dbStats || defaultStats;
+  const s=dbStats||Object.fromEntries(Object.keys(defaultStats).map(k=>[k,null]));
 
   const stats = [
     {
@@ -46,9 +46,9 @@ const SellerStatsStrip = ({ dbStats, statsLoading, onStatClick }) => {
       onClick: null,
     },
     {
-      label: 'Active Today', value: s.activeToday,
+      label: 'Refreshed in 24h', value: s.activeToday,
       icon: <ThunderboltOutlined />,
-      trend: { value: 'Live', direction: 'live', label: null },
+      trend: null,
       onClick: null,
     },
   ];

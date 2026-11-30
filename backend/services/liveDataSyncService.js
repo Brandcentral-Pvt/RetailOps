@@ -229,6 +229,7 @@ class LiveDataSyncService extends EventEmitter {
                     SELECT a.Id, a.AsinCode, a.UploadedPrice
                     FROM Asins a
                     WHERE a.SellerId = @sellerId
+                    AND EXISTS(SELECT 1 FROM dbo.Sellers s WHERE s.Id=a.SellerId AND s.IsActive=1)
                     AND a.Status IN ('Active', 'Error', 'Scraping')
                     AND a.AsinCode IS NOT NULL
                     AND (a.Marketplace IS NULL OR LOWER(a.Marketplace) LIKE 'amazon%')
@@ -1035,13 +1036,14 @@ class LiveDataSyncService extends EventEmitter {
     // Runs AFTER the API batch write, so scraped values always win without
     // clobbering API-provided fields.
     // ============================================
-    async _applyScrapeEnrichment(results) {
+    async _applyScrapeEnrichment(results,ownerSellerId) {
         if (!(results instanceof Map) || results.size === 0) return;
         for (const [code, d] of results) {
             try {
                 const pool = await getPool();
                 await pool.request()
                     .input('asin', sql.NVarChar, code)
+                    .input('ownerSellerId',sql.VarChar,ownerSellerId)
                     .input('rating', sql.Decimal(3, 2), d.rating)
                     .input('reviewCount', sql.Int, d.reviewCount)
                     .input('hasAplus', sql.Bit, d.hasAplus)
@@ -1053,10 +1055,11 @@ class LiveDataSyncService extends EventEmitter {
                             LastScrapedAt = dbo.GetEnvDate(),
                             LastSyncSource = 'LIVE',
                             UpdatedAt = dbo.GetEnvDate()
-                        WHERE AsinCode = @asin
+                        WHERE AsinCode = @asin AND SellerId=@ownerSellerId AND SellerPauseOwned=0 AND Status NOT IN ('Archived','Inactive')
                     `);
                 await pool.request()
                     .input('asin', sql.NVarChar, code)
+                    .input('ownerSellerId',sql.VarChar,ownerSellerId)
                     .input('rating', sql.Decimal(3, 2), d.rating)
                     .input('reviewCount', sql.Int, d.reviewCount)
                     .query(`
@@ -1065,7 +1068,7 @@ class LiveDataSyncService extends EventEmitter {
                             ReviewCount = ISNULL(@reviewCount, h.ReviewCount)
                         FROM AsinHistory h
                         INNER JOIN Asins a ON a.Id = h.AsinId
-                        WHERE a.AsinCode = @asin
+                        WHERE a.AsinCode = @asin AND a.SellerId=@ownerSellerId AND a.SellerPauseOwned=0
                           AND CAST(h.Date AS DATE) = CAST(dbo.GetEnvDate() AS DATE)
                     `);
             } catch (e) {
@@ -1077,14 +1080,15 @@ class LiveDataSyncService extends EventEmitter {
     // ============================================
     // Internal: Write FULL scraped product data (API-inaccessible ASINs)
     // ============================================
-    async _applyFullScrape(results) {
+    async _applyFullScrape(results,ownerSellerId) {
         if (!(results instanceof Map) || results.size === 0) return;
         for (const [code, d] of results) {
             try {
                 const pool = await getPool();
                 const row = await pool.request()
                     .input('asin', sql.NVarChar, code)
-                    .query('SELECT Id FROM Asins WHERE AsinCode = @asin');
+                    .input('ownerSellerId',sql.VarChar,ownerSellerId)
+                    .query("SELECT TOP(1) Id FROM Asins WHERE AsinCode=@asin AND SellerId=@ownerSellerId AND SellerPauseOwned=0 AND Status NOT IN ('Archived','Inactive') ORDER BY Id");
                 if (!row.recordset[0]) continue;
 
                 const hasDeal = !!(d.dealBadge && d.dealBadge.trim() && !/no deal/i.test(d.dealBadge));
@@ -1141,7 +1145,7 @@ class LiveDataSyncService extends EventEmitter {
                             LastScrapeStatus = 'COMPLETED',
                             LastScrapedAt = dbo.GetEnvDate(),
                             LastSyncSource = 'SCRAPER',
-                            Status = 'Active',
+                            Status = CASE WHEN SellerPauseOwned=1 OR Status IN ('Archived','Inactive') THEN Status ELSE 'Active' END,
                             UpdatedAt = dbo.GetEnvDate()
                         WHERE Id = @id
                     `);
@@ -1300,7 +1304,7 @@ class LiveDataSyncService extends EventEmitter {
                 // API write completes (guaranteed ordering → scraped values win).
                 if (scrapePromise) {
                     const apply = scrapePromise
-                        .then(({ results }) => this._applyScrapeEnrichment(results))
+                        .then(({ results }) => this._applyScrapeEnrichment(results,sellerId))
                         .catch((e) => console.warn(`  ⚠ Scraper enrichment apply failed: ${e.message}`));
                     this._pendingScrapes.add(apply);
                     apply.finally(() => this._pendingScrapes.delete(apply));
@@ -1310,7 +1314,7 @@ class LiveDataSyncService extends EventEmitter {
                 if (fullScrapeCodes.length > 0) {
                     const applyFull = this._scrapeEnrichmentBatch(fullScrapeCodes, { full: true })
                         .then(async ({ results, errors }) => {
-                            await this._applyFullScrape(results);
+                            await this._applyFullScrape(results,sellerId);
                             for (const code of fullScrapeCodes) {
                                 if (results.has(code)) {
                                     stats.successCount++;
@@ -1516,7 +1520,7 @@ class LiveDataSyncService extends EventEmitter {
                         DiscountPercentage = ISNULL(@discount, DiscountPercentage),
                         LastScrapedAt = dbo.GetEnvDate(),
                         LastSyncSource = 'LIVE',
-                        Status = 'Active',
+                        Status = CASE WHEN SellerPauseOwned=1 OR Status IN ('Archived','Inactive') THEN Status ELSE 'Active' END,
                         UpdatedAt = dbo.GetEnvDate(),
                         AvailabilityStatus = ISNULL(@availability, AvailabilityStatus)
                     WHERE Id = @asinId

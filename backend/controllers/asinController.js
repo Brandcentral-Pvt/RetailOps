@@ -143,7 +143,7 @@ exports.getAsins = async (req, res) => {
     } = req.query;
 
     // Support fallback to params in case Express query object is immutable
-    const seller = req.query.seller || req.query.sellerId || req.params.sellerId;
+    const seller = req.params.sellerId || req.query.seller || req.query.sellerId;
 
     const pageNum = parseInt(page);
     const limitNum = parseInt(limit);
@@ -1779,6 +1779,10 @@ exports.importFromCsv = async (req, res) => {
   try {
     const { sellerId } = req.body;
     if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
+
+    const sellerSecurity=require('../services/sellerSecurity');
+    try{await sellerSecurity.checkedSeller({pool:await getPool(),sql,user:req.user,id:sellerId,active:true});}
+    catch(e){if(req.file&&fs.existsSync(req.file.path))fs.unlinkSync(req.file.path);return sellerSecurity.sendError(res,e);}
 
     const workbook = XLSX.readFile(req.file.path);
     // 1. Initial attempt to read data
