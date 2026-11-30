@@ -37,7 +37,7 @@ export function DashboardHeader({startDate,endDate,period,scope,stats,syncTimest
         <div className="ops-context-strip">
             <div className="ops-context-item"><CalendarOutlined/><div><span>Reporting period</span><strong>{rangeLabel(startDate,endDate)}</strong>{period?.prevStartDate&&period?.prevEndDate&&<small>Compare: {rangeLabel(period.prevStartDate,period.prevEndDate)}</small>}</div></div>
             <div className="ops-context-item"><TeamOutlined/><div><span>Authorized portfolio</span><strong>{scope?.empty?'No matching sellers':stats?fmtNum(stats.totalSellers)+' sellers · '+fmtNum(stats.totalAsins)+' catalog rows':'Resolving scope'}</strong><small>Catalog counts are current snapshots</small></div></div>
-            <div className="ops-context-item"><DatabaseOutlined/><div><span>Report freshness</span><strong>{syncTimestamp?'Loaded '+timeAgo(syncTimestamp):'Not loaded yet'}</strong><small><i className={'ops-connection-dot ops-connection-dot--'+connectionStatus}/>{connection} · realtime channel</small></div></div>
+            <div className="ops-context-item"><DatabaseOutlined/><div><span>Report freshness</span><strong>{syncTimestamp?'Financial read '+timeAgo(syncTimestamp):'Not loaded yet'}</strong><small><i className={'ops-connection-dot ops-connection-dot--'+connectionStatus}/>{connection} · realtime channel</small></div></div>
         </div>
         <div className="ops-filterbar" aria-label="Dashboard filters">
             <div className="ops-filterbar-title"><FilterOutlined/> <strong>Scope filters</strong></div>
