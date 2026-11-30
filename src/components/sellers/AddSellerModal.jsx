@@ -71,7 +71,7 @@ const AddSellerModal = memo(({
         email: initialData.email ?? initialData.Email ?? '',
         marketplace: initialData.marketplace ?? defaultMarketplace,
         sellerId: initialData.sellerId ?? '',
-        isActive: initialData.isActive ?? initialData.IsActive ?? true,
+        isActive: initialData.isActive ?? initialData.IsActive ?? initialData.status==='Active',
         assignedUserIds: normaliseManagerIds(initialData.managers ?? initialData.assignedUserIds),
       });
     } else {
@@ -97,6 +97,7 @@ const AddSellerModal = memo(({
     try {
       const values = await form.validateFields();
       setSubmitting(true);
+      if(initialData){delete values.marketplace;delete values.sellerId;}
       await onSave({
         ...values,
         status: values.isActive ? 'Active' : 'Inactive',
@@ -108,7 +109,7 @@ const AddSellerModal = memo(({
     } finally {
       setSubmitting(false);
     }
-  }, [form, onSave]);
+  }, [form, onSave,initialData]);
 
   const isEditMode = !!initialData;
 
@@ -152,7 +153,7 @@ const AddSellerModal = memo(({
               label={<FieldLabel icon={<Globe size={13} color="var(--text-muted, #94a3b8)" />} text="MARKETPLACE" required />}
               rules={[{ required: true }]}
               style={{ marginBottom: 0 }}>
-              <Select size="small" style={{ borderRadius: "var(--radius-md)" }}>
+              <Select disabled={isEditMode} size="small" style={{ borderRadius: "var(--radius-md)" }}>
                 {canAccessAmazon && <Select.Option value="amazon.in">Amazon.in</Select.Option>}
                 {canAccessAjio && <Select.Option value="ajio">Ajio</Select.Option>}
                 {canAccessMyntra && <Select.Option value="myntra">Myntra</Select.Option>}
@@ -162,17 +163,16 @@ const AddSellerModal = memo(({
               label={
                 <FieldLabel icon={<Key size={13} color="var(--text-muted, #94a3b8)" />}
                   text="SELLER ID"
-                  required={watchedMarketplace === 'amazon.in'}
-                  optional={watchedMarketplace !== 'amazon.in'} />
+                  required />
               }
               rules={[{
-                required: watchedMarketplace === 'amazon.in',
-                message: 'Seller ID is required for Amazon'
+                required: true,
+                message: 'Seller ID is required'
               }]}
               style={{ marginBottom: 0 }}>
-              <Input placeholder={watchedMarketplace === 'amazon.in' ? 'Merchant ID' : 'Optional'}
+              <Input disabled={isEditMode} placeholder="External seller ID"
                 style={{ height: 38, borderRadius: "var(--radius-md)", fontWeight: 600, fontFamily: 'monospace', color: 'var(--color-info-blue, #0288D1)' }}
-                maxLength={30} />
+                maxLength={100} />
             </Form.Item>
           </div>
 
