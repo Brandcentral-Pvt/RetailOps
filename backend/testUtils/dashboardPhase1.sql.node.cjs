@@ -80,6 +80,64 @@ test('Dashboard SQL: seller ownership, duplicate catalog protection, exact cents
    assert.equal(partial.find(t=>t.GoalType==='GMS').overallAchieved,100.03);
    assert.equal(partial.find(t=>t.GoalType==='ADS').overallAchieved,null);
    assert.equal(partial.find(t=>t.GoalType==='ADS').observedActual,10);
+   // Phase 6 uses the database business clock, not the historical dashboard filter.
+   await pool.request().query("CREATE FUNCTION dbo.GetEnvDate() RETURNS datetime2 AS BEGIN RETURN CONVERT(datetime2,'2026-04-04T10:00:00'); END;");
+   await pool.request().query(`
+   ALTER TABLE dbo.Asins ADD LastScrapedAt datetime2 NULL;
+   ALTER TABLE dbo.Alerts ADD Acknowledged bit NULL;
+   ALTER TABLE dbo.PemsTaskInstances ADD CompletedAt datetime2 NULL,ReworkCount int NULL;
+   `);
+   await pool.request().query(`
+   UPDATE dbo.Asins SET AvailabilityStatus='In stock',LastScrapedAt='2026-04-03T10:00:00' WHERE Id='a1';
+   UPDATE dbo.Asins SET AvailabilityStatus='Currently unavailable',LastScrapedAt='2026-04-01T10:00:00' WHERE Id='a2';
+   UPDATE dbo.Asins SET AvailabilityStatus='Unknown' WHERE Id='a3';
+   UPDATE dbo.Asins SET AvailabilityStatus='OutOfStock',LastScrapedAt='2026-04-04T09:00:00' WHERE Id='a4';
+   INSERT dbo.Alerts(Id,SellerId,Severity,Message,CreatedAt,Acknowledged) VALUES
+    ('alert-s1','s1','critical','Review','2026-04-03',0),
+    ('alert-s1-ack','s1','critical','Acknowledged','2026-04-03',1),
+    ('alert-s2','s2','critical','Foreign','2026-04-03',0);
+   INSERT dbo.PemsTaskInstances(Id,Title,Status,Priority,SellerId,SellerName,AssignedTo,DueDate,CreatedAt,SLAStatus,CompletedAt,ReworkCount) VALUES
+    ('done-on-time','On time','APPROVED','HIGH','s1','One','u1','2026-04-02T12:00:00','2026-03-30','WITHIN_SLA','2026-04-02T10:00:00',0),
+    ('done-late','Late','APPROVED','HIGH','s1','One','u1','2026-04-01T10:00:00','2026-03-30','BREACHED','2026-04-02T10:00:00',1),
+    ('done-no-due','No deadline','APPROVED','HIGH','s1','One','u1',NULL,'2026-03-30','WITHIN_SLA','2026-04-03T10:00:00',0);
+   CREATE TABLE dbo.LiveSyncSellerDetails(Id varchar(50) PRIMARY KEY,SellerId varchar(50),Status varchar(50),StartTime datetime2,EndTime datetime2,TotalAsins int,UpdatedAsins int,FailedAsins int);
+   CREATE TABLE dbo.ScraperSellerDetails(Id varchar(50) PRIMARY KEY,SellerId varchar(50),Status varchar(50),StartTime datetime2,EndTime datetime2,TotalAsins int,ScrapedAsins int,FailedAsins int);
+   INSERT dbo.LiveSyncSellerDetails VALUES
+    ('old-live','s1','COMPLETED','2026-04-01T10:00:00','2026-04-01T11:00:00',3,3,0),
+    ('latest-live','s1','FAILED','2026-04-03T10:00:00','2026-04-03T11:00:00',3,1,2),
+    ('foreign-live','s2','FAILED','2026-04-04T09:00:00','2026-04-04T09:30:00',1,0,1);
+   INSERT dbo.ScraperSellerDetails VALUES
+    ('latest-scrape','s1','COMPLETED','2026-04-03T14:00:00','2026-04-03T15:00:00',3,2,1);
+   INSERT dbo.Sellers VALUES('inactive','Inactive','amazon.in',0);
+   `);
+   const {getDashboardOperations}=require('../controllers/dashboardController');
+   const opRequest=async(user,query={})=>{
+    let status=200,body;
+    await getDashboardOperations({user,query},{set(){},status(s){status=s;return this;},json(v){body=v;return this;}});
+    return {status,body};
+   };
+   const opUser={...manager,permissions:['dashboard_view','tasks_view','scraping_view']};
+   const op=await opRequest(opUser);
+   assert.equal(op.status,200,JSON.stringify(op.body));
+   assert.deepEqual(op.body.data.sellers.map(s=>s.sellerId),['s1']);
+   const health=op.body.data.sellers[0];
+   assert.equal(health.catalog.active,3);assert.equal(health.catalog.knownStock,2);assert.equal(health.catalog.outOfStock,1);
+   assert.equal(health.catalog.fresh,1);assert.equal(health.catalog.stale,1);assert.equal(health.catalog.unknownScrape,1);
+   assert.equal(health.sources.gms.latestDate,'2026-04-02');assert.equal(health.sources.gms.observedDays,3);
+   assert.equal(health.sources.ads.latestDate,'2026-04-01');assert.equal(health.sources.ads.state,'stale');
+   assert.equal(health.tasks.completed30d,3);assert.equal(health.tasks.completedWithDue30d,2);assert.equal(health.tasks.onTimePct,50);assert.equal(health.tasks.reworked30d,1);
+   assert.equal(health.sync.live.id,'latest-live');assert.equal(health.sync.live.state,'failed');assert.equal(health.sync.scraper.state,'partial');
+   assert.equal(health.alerts.critical,1);assert.equal(health.health.score,null);assert.equal(health.health.severity,'critical');
+   assert.ok(op.body.data.risks.every(r=>r.sellerId==='s1'));
+   assert.ok(op.body.data.risks.some(r=>r.code==='live_run'&&r.severity==='critical'));
+   const limited=await opRequest({...manager,permissions:['dashboard_view']});
+   assert.equal(limited.status,200);assert.equal(limited.body.data.sellers[0].tasks,null);assert.equal(limited.body.data.sellers[0].sync,null);
+   assert.ok(!limited.body.data.risks.some(r=>/^(live_|scraper_|tasks_|sla_)/.test(r.code)));
+   assert.equal((await opRequest(opUser,{sellerId:'s2'})).status,403);
+   assert.equal((await opRequest(opUser,{managerId:'m2'})).body.data.sellerCount,0);
+   const globalOps=await opRequest({...adminUser,permissions:['*']});
+   assert.equal(globalOps.status,200,JSON.stringify(globalOps.body));
+   assert.deepEqual(globalOps.body.data.sellers.map(s=>s.sellerId),['s1','s2']);
    const scoped=await request(manager);
    const overview=await request(manager,{mode:'overview'});
    const products=await request(manager,{mode:'products'});
