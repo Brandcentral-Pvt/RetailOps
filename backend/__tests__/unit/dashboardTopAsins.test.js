@@ -34,7 +34,7 @@ const daysAgo = (n) => {
 };
 
 const buildPool = () => makeDashboardPool([
-    { match: /SUM\(CASE WHEN Status IN/, rows: [{ Total: 10, Active: 8, OutOfStock: 1, NewThisMonth: 2, PortfolioValue: 5000 }] },
+    { match: /SUM\(CASE WHEN Status IN/, rows: [{ IsTotal:1,Total: 10, Active: 8, OutOfStock: 1, NewThisMonth: 2, PortfolioValue: 5000 },{IsTotal:0,SellerId:'s1',Total:10}] },
     { match: /COUNT\(\*\) as Total/, rows: [{ Total: 3, Active: 2 }] },
     { match: /TOP 5/, rows: [] },
     { match: /FROM Actions/, rows: [{ Status: 'Pending', Count: 2 }] },
@@ -56,7 +56,6 @@ const buildPool = () => makeDashboardPool([
         ],
     },
     { section: 'selling', rows: [{ AsinsWithSales: 2 }] },
-    { match: /SELECT SellerId, COUNT\(\*\) as Count/, rows: [{ SellerId: 's1', Count: 4 }] },
     { match: /SELECT Id, Marketplace FROM Sellers/, rows: [{ Id: 's1', Marketplace: 'Amazon' }] },
     {
         // GMS-ranked top products (already ordered by GmsRevenue DESC).
