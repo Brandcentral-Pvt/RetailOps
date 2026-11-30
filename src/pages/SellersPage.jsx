@@ -78,7 +78,7 @@ const ScopedSellersPage = () => {
   const canManage=permitted(PERMISSIONS.SELLER_MANAGE);
   const canSync=permitted(PERMISSIONS.SCRAPING_MANAGE);
   const hasMarketGrant=['marketplace_amazon','marketplace_ajio','marketplace_myntra'].some(p=>grants.includes(p));
-  const canGlobalSync=isGlobalUser&&canSync&&(!hasMarketGrant||grants.includes('*')||['marketplace_amazon','marketplace_ajio','marketplace_myntra'].every(p=>grants.includes(p)));
+  const canGlobalSync=isGlobalUser&&canSync&&(!hasMarketGrant||grants.includes('*'));
   const isBrandManager = useMemo(() => {
     const role = (currentUser?.role?.name || currentUser?.role?.displayName || '').toString().toLowerCase();
     return role.replace(/[\s-]+/g,'_') === 'brand_manager';
@@ -156,8 +156,8 @@ const ScopedSellersPage = () => {
   useEffect(() => {
     if (marketplaceInitRef.current) return;
     marketplaceInitRef.current = true;
-    if (!canAccessAmazon && canAccessAjio) setMarketplaceFilter('ajio');
-    else if (canAccessAmazon && !canAccessAjio) setMarketplaceFilter('amazon.in');
+    const allowed=[canAccessAmazon?'amazon.in':null,canAccessAjio?'ajio':null,canAccessMyntra?'myntra':null].filter(Boolean);
+    if(allowed.length===1)setMarketplaceFilter(allowed[0]);
   }, []); // eslint-disable-line
 
   // Fetch managers list for filter dropdown
@@ -338,7 +338,7 @@ const ScopedSellersPage = () => {
 
   useEffect(() => {
     setSelectedSellerIds([]);
-  }, [page, activeTab, marketplaceFilter, managerFilter, debouncedSearch]);
+  }, [page, limit, activeTab, marketplaceFilter, managerFilter,statusFilter,debouncedSearch]);
 
   // Mutation side effects must not execute inside React state updaters.
   const pendingWrites=useRef(new Set());
@@ -764,6 +764,7 @@ const ScopedSellersPage = () => {
   // lives on the server for many minutes, and without this the UI would show
   // "idle" and the user could fire a second, conflicting start.
   useEffect(() => {
+    if(!canGlobalSync)return;
     let cancelled = false;
     (async () => {
       try {
@@ -785,7 +786,7 @@ const ScopedSellersPage = () => {
       } catch (e) { /* nothing running / not permitted — stay idle */ }
     })();
     return () => { cancelled = true; };
-  }, [attachGlobalSyncPoll]);
+  }, [attachGlobalSyncPoll,canGlobalSync]);
 
   const handleIngestAll = useCallback(async () => {
     setLoading(true);
@@ -1031,7 +1032,7 @@ const ScopedSellersPage = () => {
   const rowSelection = useMemo(() => ({
     selectedRowKeys: selectedSellerIds,
     onChange: (keys) => setSelectedSellerIds(keys),
-    getCheckboxProps: (record) => ({ name: record.name }),
+    getCheckboxProps: (record) => ({ name: record.name,disabled:record.status!=='Active' }),
   }), [selectedSellerIds]);
 
   if (loading && sellers.length === 0) {
@@ -1267,4 +1268,4 @@ const ScopedSellersPage = () => {
   );
 };
 
-export default React.memo(SellersPage);
+export default function SellersPage(){const {user}=useAuth();return <ScopedSellersPage key={dashboardPrincipal(user)}/>;}
