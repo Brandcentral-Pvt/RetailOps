@@ -167,6 +167,7 @@ export function useDashboardData(filters: DashboardFilters) {
         staleTime: 60_000,
         gcTime:0,placeholderData:undefined,
         refetchOnWindowFocus: false,
+        refetchInterval:120000,refetchIntervalInBackground:false,retry:false,
     });
 
     const taskSummary=canTasks&&scope&&!scope.empty&&!tasksQuery.isError?tasksQuery.data?.summary??null:null;
