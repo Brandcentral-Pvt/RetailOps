@@ -129,6 +129,7 @@ export const PRIORITY_CHIP = {
 export const Panel = ({ id, span = 6, kicker, meta, actions, linkTo, linkLabel, children, minHeight, className = '' }) => (
     <section
         id={id}
+        data-span={span}
         tabIndex={id?-1:undefined}
         aria-label={typeof kicker==='string'?kicker:undefined}
         className={`ops-panel ${className}`}
