@@ -1702,7 +1702,8 @@ class MarketDataSyncService {
 
             const sellerResult = await pool.request()
                 .input('id', sql.VarChar, sellerId)
-                .query('SELECT Name FROM Sellers WHERE Id = @id');
+                .query('SELECT Name FROM Sellers WHERE Id = @id AND IsActive=1');
+            if(!sellerResult.recordset.length)return false;
             const sellerName = sellerResult.recordset[0]?.Name || sellerId;
 
             // 1. Ensure Task Exists
