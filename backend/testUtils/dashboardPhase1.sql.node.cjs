@@ -1,6 +1,6 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict');
-test('Dashboard SQL: seller ownership, duplicate catalog protection, exact cents and unknown observations',{skip:process.env.ADS_SQL_SMOKE!=='1',timeout:120000},async()=>{
+test('Dashboard SQL: seller ownership, duplicate catalog protection, exact cents and unknown observations',{skip:process.env.ADS_SQL_SMOKE!=='1',timeout:240000},async()=>{
  const sql=require(process.env.ADS_TEST_MSSQL_MODULE||'mssql');
  const cfg={server:'127.0.0.1',user:'sa',password:process.env.ADS_TEST_SQL_PASSWORD,options:{trustServerCertificate:true,encrypt:false,useUTC:false}};
  let admin,pool;
@@ -170,6 +170,67 @@ test('Dashboard SQL: seller ownership, duplicate catalog protection, exact cents
    assert.equal(fullPortfolio.portfolio.tailProducts,61);
    await pool.request().query("DELETE FROM dbo.UserSellers WHERE UserId='m1'");
    assert.equal((await request(adminUser,{managerId:'m1'})).scope.empty,true);
+   // Install the actual production revision migrations on the disposable DB.
+   await require('../migrations/096_gms_report_revision').up(pool);
+   await require('../migrations/108_ads_report_revision').up(pool);
+   const {readRevision}=require('../services/dashboardFinancialCache');
+   assert.ok(await readRevision(pool));
+   const cachePath=require.resolve('../services/cacheService');
+   const savedCache=require.cache[cachePath];
+   const cacheMap=new Map();
+   // JSON round-trip uses the same serialization contract as Redis.
+   require.cache[cachePath]={id:cachePath,filename:cachePath,loaded:true,exports:{
+    isEnabled:async()=>true,key:(...a)=>a.join(':'),get:async k=>cacheMap.has(k)?JSON.parse(cacheMap.get(k)):null,
+    set:async(k,v)=>cacheMap.set(k,JSON.stringify(v))
+   }};
+   try{
+    const small={mode:'overview',startDate:'2026-04-01',endDate:'2026-04-01'};
+    const cold=await request(manager,small),warm=await request(manager,small);
+    assert.equal(cold.performance.cache,'miss');assert.equal(warm.performance.cache,'hit');
+    assert.deepEqual(warm.gms,cold.gms);assert.equal(warm.performance.financialReadAt,cold.performance.financialReadAt);
+    await pool.request().query("UPDATE dbo.GmsDailyPerformance SET OrderedRevenue=101.01 WHERE Id='f1'");
+    const changed=await request(manager,small);
+    assert.equal(changed.performance.cache,'miss');assert.equal(changed.gms.revenue,cold.gms.revenue+1);
+    await pool.request().query("UPDATE dbo.AdsProductDailyFacts SET AdSpend=11 WHERE SellerId='s1'");
+    assert.equal((await request(manager,small)).ads.adSpend,11);
+    const cachedRevision=await readRevision(pool);
+    await pool.request().query("BEGIN TRANSACTION; UPDATE dbo.GmsDailyPerformance SET OrderedRevenue=999 WHERE Id='f1'; ROLLBACK;");
+    assert.equal(await readRevision(pool),cachedRevision);
+    assert.equal((await request(manager,{...small,refresh:'1'})).performance.cache,'refresh');
+    await pool.request().query("DISABLE TRIGGER dbo.TR_AdsReportRevision_Catalog ON dbo.Asins;");
+    assert.equal((await request(manager,small)).performance.cache,'no-revision');
+    await pool.request().query("ENABLE TRIGGER dbo.TR_AdsReportRevision_Catalog ON dbo.Asins;");
+    const noScope=await request({...manager,assignedSellers:[]},small);
+    assert.equal(noScope.performance.cache,'bypass');assert.equal(noScope.gms.revenue,null);
+
+    // Performance fixture: 5,000 products, 20 then 50 daily observations each
+    // in both facts tables. This is a repeatable disposable SQL workload,
+    // not a promise of identical latency on the production VPS.
+    await pool.request().query(`
+    CREATE INDEX IX_DashTestGmsDate ON dbo.GmsDailyPerformance([Date],Asin) INCLUDE(SellerId,OrderedRevenue,OrderedUnits,ShippedRevenue,CustomerReturns);
+    CREATE INDEX IX_DashTestAdsDate ON dbo.AdsProductDailyFacts([Date],SellerId,Asin) INCLUDE(ReportType,Currency,AdSales,AdSpend,TotalSales,OrganicSales,Orders,Impressions,Clicks,Conversions,TotalUnits);
+    ;WITH n AS(SELECT TOP(5000) ROW_NUMBER() OVER(ORDER BY a.object_id,b.object_id) AS i FROM sys.all_objects a CROSS JOIN sys.all_objects b)
+    INSERT dbo.Asins(Id,AsinCode,SellerId,Title,Status)
+    SELECT 'bench-'+CONVERT(varchar(10),i),'Z'+RIGHT('000000000'+CONVERT(varchar(10),i),9),'s1','Benchmark product','Active' FROM n;
+    `);
+    for(const [from,to,end,expected] of [[0,19,'2026-06-20',100000],[20,49,'2026-07-20',250000]]){
+     await pool.request().input('d0',sql.Int,from).input('d1',sql.Int,to).query(`
+     ;WITH days AS (SELECT TOP(50) ROW_NUMBER() OVER(ORDER BY object_id)-1 AS d FROM sys.all_objects)
+     INSERT dbo.GmsDailyPerformance(Id,Asin,SellerId,[Date],OrderedRevenue,OrderedUnits,ShippedRevenue,CustomerReturns)
+     SELECT A.Id+'-'+CONVERT(varchar(10),d),A.AsinCode,'s1',DATEADD(day,d,CONVERT(date,'2026-06-01')),1.25,1,1,0 FROM dbo.Asins A CROSS JOIN days WHERE A.Id LIKE 'bench-%' AND d BETWEEN @d0 AND @d1;
+     ;WITH days AS (SELECT TOP(50) ROW_NUMBER() OVER(ORDER BY object_id)-1 AS d FROM sys.all_objects)
+     INSERT dbo.AdsProductDailyFacts(Asin,SellerId,[Date],ReportType,Currency,AdSales,AdSpend,TotalSales,OrganicSales,Orders,Impressions,Clicks,Conversions,TotalUnits,Marketplace)
+     SELECT A.AsinCode,'s1',DATEADD(day,d,CONVERT(date,'2026-06-01')),'daily','INR',0.5,0.1,1.25,0.75,1,10,2,1,1,'amazon.in' FROM dbo.Asins A CROSS JOIN days WHERE A.Id LIKE 'bench-%' AND d BETWEEN @d0 AND @d1;
+     `);
+     const range={startDate:'2026-06-01',endDate:end};
+     const begin=Date.now();const report=await request(manager,{...range,mode:'overview',refresh:'1'});const coldMs=Date.now()-begin;
+     const t=Date.now();const hit=await request(manager,{...range,mode:'overview'});const warmMs=Date.now()-t;
+     assert.equal(hit.performance.cache,'hit');assert.equal(report.gms.revenue,expected*1.25);assert.equal(report.gms.units,expected);assert.equal(report.ads.adSpend,expected/10);assert.deepEqual(hit.gms,report.gms);
+     const productStart=Date.now();const ranked=await request(manager,{...range,mode:'products'});const productsMs=Date.now()-productStart;
+     assert.equal(ranked.tableData.length,200);assert.equal(ranked.portfolio.positiveProducts,5000);assert.equal(ranked.portfolio.positiveRevenue,report.gms.revenue);
+     console.info('[dashboard phase5 benchmark]',{rowsPerFactTable:expected,coldOverviewMs:coldMs,cachedOverviewMs:warmMs,productsMs});
+    }
+   }finally{if(savedCache)require.cache[cachePath]=savedCache;else delete require.cache[cachePath];}
   }finally{if(previous)require.cache[dbPath]=previous;else delete require.cache[dbPath];}
  }finally{
   if(pool)await pool.close();
