@@ -18,7 +18,7 @@ import { Sparkline, Bars } from './charts';
  */
 
 const COLUMNS = [
-    { key: 'rank', label: '#', numeric: true, width: 36 },
+    { key: 'rank', label: '#', numeric: true, width: 44 },
     { key: 'title', label: 'Product', numeric: false },
     { key: 'gmsRevenue', label: 'GMS', numeric: true, tip: 'Ordered revenue of the ASIN in the selected period (GMS feed)' },
     { key: 'deltaPct', label: 'Δ prev', numeric: true, tip: 'GMS change vs the preceding period of the same length' },
