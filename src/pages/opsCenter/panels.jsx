@@ -600,7 +600,7 @@ export const AlertsPanel = ({ alerts = [], status, onRetry, canOpen=true }) => {
     const top = alerts.filter((a) => !filter || sevBucket(a) === filter).slice(0, 5);
 
     return (
-        <Panel id="ops-alerts" span={4} kicker="Alerts" meta={`${counts.critical} critical · ${counts.warning} warnings`} linkTo={canOpen?'/alerts':null} linkLabel={canOpen?'All alerts':undefined}>
+        <Panel id="ops-alerts" span={4} kicker="Alerts" meta={`${counts.critical} critical · ${counts.warning} warnings`} linkTo={canOpen?'/activity-log':null} linkLabel={canOpen?'Activity log':undefined}>
             {status==='loading'?<MiniState tone="loading" title="Loading alerts" />:status === 'error' ? (
                 <MiniState tone="error" title="Alerts unavailable" note="The alert feed could not be loaded." onRetry={onRetry} />
             ) : alerts.length === 0 ? (
