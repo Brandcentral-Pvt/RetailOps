@@ -10,7 +10,7 @@ const access=require('../middleware/sellerSyncAccess');
  */
 
 // Basic health check for service
-router.get('/status', authenticate, marketSyncController.getSyncStatus);
+router.get('/status', authenticate, requirePermission('scraping_view'), marketSyncController.getSyncStatus);
 
 // Sync status for specific seller
 router.get('/sync/status/:sellerId', authenticate, requirePermission('scraping_view'), access.singleSeller(false), marketSyncController.getSellerSyncStatus);
