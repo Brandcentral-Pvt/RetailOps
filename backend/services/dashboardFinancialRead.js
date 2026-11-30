@@ -119,15 +119,11 @@ function buildFinancialBatch(scope,mode='full'){
  return base+daily+overview+products+'DROP TABLE #DashGms;';
 }
 async function readFinancialBatch({request,scope,mode,signal}){
- if(signal?.aborted)throw new AdsScopeError('dashboard_cancelled','Dashboard request cancelled.',499);
- const cancel=()=>{try{request.cancel();}catch(_){}};
- signal?.addEventListener('abort',cancel,{once:true});
- try{
-  const result=await request.query(buildFinancialBatch(scope,mode));
+ const {queryWithDeadline}=require('./dashboardReadBudget');
+ const result=await queryWithDeadline(request,buildFinancialBatch(scope,mode),signal);
   const r=result.recordsets;
   const count=mode==='full'?7:mode==='overview'?4:4;
   if(!Array.isArray(r)||r.length!==count)throw Error('Unexpected dashboard result sets');
   return {gmsDaily:r[0],adsDaily:mode==='products'?[]:r[1],sellerRows:mode==='products'?[]:r[2],sellingRows:mode==='products'?[]:r[3],topRows:mode==='overview'?[]:r[mode==='full'?4:1],sparkRows:mode==='overview'?[]:r[mode==='full'?5:2],portfolioRows:mode==='overview'?[]:r[mode==='full'?6:3]};
- }finally{signal?.removeEventListener('abort',cancel);}
 }
 module.exports={buildOwnerBatch,buildFinancialBatch,readFinancialBatch};
