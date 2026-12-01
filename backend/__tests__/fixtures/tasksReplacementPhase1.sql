@@ -40,3 +40,9 @@ CREATE UNIQUE INDEX UX_Test_TemplateCode ON dbo.PemsTaskTemplates(TaskCode) WHER
 -- Canonical typed activity output fields used by the Phase 3 read-only projection.
 ALTER TABLE dbo.PemsActivities ADD OutputJson nvarchar(max) NULL,OutputRevision int NOT NULL DEFAULT 0,IsCompleted bit NOT NULL DEFAULT 0;
 ALTER TABLE dbo.PemsEvidence ADD ActivityId varchar(50) NULL;
+
+-- Columns present in the canonical production schema; fixture additions only.
+ALTER TABLE dbo.PemsTaskInstances ADD AcceptedAt datetime2,StartedAt datetime2,SubmittedAt datetime2,UpdatedAt datetime2,ProgressPct decimal(5,2),WeightedProgressPct decimal(5,2),CompletedSubTasks int;
+ALTER TABLE dbo.PemsSubTasks ADD IsCompleted bit NOT NULL DEFAULT 0,CompletedAt datetime2;
+ALTER TABLE dbo.PemsActivities ADD OutputUpdatedBy varchar(50),OutputUpdatedAt datetime2,CompletedAt datetime2,CompletedBy varchar(50);
+ALTER TABLE dbo.PemsEvidence ADD SubTaskId varchar(50),FileName nvarchar(500),FileUrl nvarchar(1000),FileType varchar(20),FileSize bigint,MimeType nvarchar(100),UploadedBy varchar(50);

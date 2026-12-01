@@ -10,10 +10,23 @@ const run=handler=>async(req,res)=>{
     return res.json({success:true,data});
   }catch(e){
     const trusted=typeof e.code==='string'&&e.code.startsWith('TASK_')&&[400,403,404,409].includes(e.status);
-    return res.status(trusted?e.status:500).json({success:false,error:trusted?e.message:'Employee workspace is unavailable.',...(trusted?{code:e.code}:{})});
+    return res.status(trusted?e.status:500).json({success:false,error:trusted?e.message:'Employee workspace is unavailable.',...(trusted?{code:e.code,...(e.validation?{validation:e.validation}:{})}:{})});
   }
 };
 router.get('/status',run((req,actorId)=>foundation.employeeWorkspaceStatus({actorId})));
 router.get('/tasks',run((req,actorId)=>foundation.listEmployeeWorkspace({actorId,page:req.query.page===undefined?1:Number(req.query.page),limit:req.query.limit===undefined?25:Number(req.query.limit)})));
 router.get('/tasks/:taskId',run((req,actorId)=>foundation.getEmployeeWorkspace({actorId,taskId:req.params.taskId})));
+router.post('/tasks/:taskId/commands',run((req,actorId)=>foundation.employeeCommand({actorId,taskId:req.params.taskId,command:req.body})));
+router.get('/tasks/:taskId/evidence/:evidenceId',async(req,res)=>{
+  try{
+    const file=await foundation.downloadEmployeeEvidence({actorId:req.user?.Id||req.user?.id,taskId:req.params.taskId,evidenceId:req.params.evidenceId});
+    res.set('Content-Type','application/octet-stream');
+    res.set('X-Content-Type-Options','nosniff');
+    res.set('Content-Disposition','attachment; filename="'+String(file.name).replace(/[^A-Za-z0-9_. -]/g,'_')+'"');
+    return res.send(file.bytes);
+  }catch(e){
+    const trusted=typeof e.code==='string'&&e.code.startsWith('TASK_')&&[400,403,404,409].includes(e.status);
+    return res.status(trusted?e.status:500).json({success:false,error:trusted?e.message:'Evidence unavailable.'});
+  }
+});
 module.exports=router;

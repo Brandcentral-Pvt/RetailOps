@@ -20,7 +20,7 @@ const run=handler=>async(req,res)=>{
 router.get('/status',run(async(req,actorId)=>{
   if(!studio.enabled())return {enabled:false};
   await studio.listStudioVersions({actorId,limit:1});
-  return {enabled:true};
+  return {enabled:true,executionEnabled:studio.executionEnabled()};
 }));
 router.get('/versions',run((req,actorId)=>studio.listStudioVersions({actorId,page:req.query.page===undefined?1:Number(req.query.page),limit:req.query.limit===undefined?25:Number(req.query.limit)})));
 router.get('/templates/:templateId/versions/:versionId',run((req,actorId)=>studio.getStudioVersion({actorId,...req.params})));
@@ -28,4 +28,5 @@ router.post('/preview',run((req,actorId)=>studio.previewStudioDefinition({actorI
 router.post('/drafts',run((req,actorId)=>studio.createStudioDraft({actorId,templateId:req.body?.templateId,definition:req.body?.definition})));
 router.put('/templates/:templateId/versions/:versionId',run((req,actorId)=>studio.updateDraft({actorId,...req.params,expectedRevision:req.body?.expectedRevision,definition:req.body?.definition})));
 router.post('/templates/:templateId/versions/:versionId/publish',run((req,actorId)=>studio.publishVersion({actorId,...req.params,expectedRevision:req.body?.expectedRevision})));
+router.post('/templates/:templateId/versions/:versionId/release',run((req,actorId)=>studio.admitOccurrence({actorId,...req.params,assigneeId:req.body?.assigneeId,occurrenceAtUtc:req.body?.occurrenceAtUtc,release:true})));
 module.exports=router;

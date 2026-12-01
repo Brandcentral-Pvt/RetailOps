@@ -43,7 +43,7 @@ function sellerScopeOr403(req, res, sellerId) {
 
 async function ensureTaskAccess(req, res, taskInstanceId) {
   const task = await getTaskInstance(taskInstanceId);
-  if (!task) return res.status(404).json({ success: false, code: 'TASK_NOT_FOUND', error: 'Task instance not found' });
+  if (!task || task.Source==='REPLACEMENT' || task.ReplacementVersionId) return res.status(404).json({ success: false, code: 'TASK_NOT_FOUND', error: 'Task instance not found' });
   const scope = sellerScopeOr403(req, res, task.SellerId);
   if (!scope) return null;
   return task;

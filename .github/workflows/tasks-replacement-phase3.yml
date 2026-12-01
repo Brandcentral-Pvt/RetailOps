@@ -37,8 +37,10 @@ jobs:
           node --check backend/migrations/116_tasks_replacement_studio.js
           node --check backend/routes/pems/replacementStudioRoutes.js
           node --check backend/services/pems/replacementExecutionPlan.js
+          node --check backend/services/pems/replacementExecutionPersistence.js
+          node --check backend/migrations/117_tasks_replacement_execution.js
           node --check backend/routes/pems/replacementEmployeeRoutes.js
-          node --test backend/testUtils/tasksReplacementPhase1.node.cjs backend/testUtils/tasksReplacementPhase2.node.cjs backend/testUtils/tasksReplacementPhase3.node.cjs
+          node --test backend/testUtils/tasksReplacementPhase1.node.cjs backend/testUtils/tasksReplacementPhase2.node.cjs backend/testUtils/tasksReplacementPhase3.node.cjs backend/testUtils/tasksReplacementExecution.node.cjs
   sqlserver:
     runs-on: ubuntu-latest
     timeout-minutes: 20

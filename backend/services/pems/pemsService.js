@@ -273,7 +273,10 @@ async function createInstance(data, context = {}) {
   const viewPin = replacement ? {pinned:true,viewDefinitionId:null,snapshotJson:JSON.stringify(replacement.view)} : await taskInstanceSnapshot.resolveViewPin(pool, data.templateId);
   const pinnedWorkflow = viewPin.pinned && viewPin.snapshotJson ? JSON.parse(viewPin.snapshotJson).workflow : null;
   const isV2Workflow = Boolean(pinnedWorkflow);
-  if (isV2Workflow) taskWorkflowV2Execution.assertExecutableWorkflow(pinnedWorkflow);
+  if (isV2Workflow) {
+    if(replacement && require('./replacementFoundation').executionEnabled())require('./replacementExecutionPlan').snapshotWorkflow(JSON.parse(viewPin.snapshotJson));
+    else taskWorkflowV2Execution.assertExecutableWorkflow(pinnedWorkflow);
+  }
 
   // Resolve sellerName if not provided
   let sellerName = data.sellerName || '';
@@ -332,6 +335,9 @@ async function createInstance(data, context = {}) {
          @priority, @target, @achievement, @slaStatus, @slaHours, @dueDate, @assignedAt,
          @attachments, @tags, @source, @sourceId, @sourceRef, @asins, @category${viewPin.pinned ? ', @viewDefinitionId, @viewDefinitionSnapshot' : ''}${replacement ? ', @replacementVersionId, @replacementOccurrenceUtc, @replacementOriginalAssigneeId' : ''})
     `);
+
+  // Replacement admission owns the transaction and closes the grant after catalog snapshot/release.
+  if(replacement)await require('./replacementExecutionPersistence').grantWrite(tx,sql,id);
 
   // Create subtasks from template definitions
   // Fetch template's SOP if subTaskDefinitions not provided in request
@@ -494,7 +500,7 @@ function healthScoreSql(alias) {
 
 async function getInstances(filters = {}, requester = null) {
   const pool = await getPool();
-  let where = 'WHERE 1=1';
+  let where = "WHERE ISNULL(i.Source,'') <> 'REPLACEMENT'";
   const req = pool.request();
 
   if (filters.status && filters.status.includes(',')) { where += " AND ',' + @status + ',' LIKE '%,' + i.Status + ',%'"; req.input('status', sql.VarChar, filters.status); }
@@ -868,7 +874,7 @@ async function getInstanceById(id, requester = null) {
     WHERE i.Id = @id
   `);
   const instance = result.recordset[0];
-  if (!instance) return null;
+  if (!instance || instance.Source==='REPLACEMENT' || instance.ReplacementVersionId) return null;
 
   // Seller scope: a detail read must not be a way around the list scoping.
   if (!canViewTaskByScope(requester, instance)) return null;
@@ -1143,7 +1149,7 @@ async function bulkTransition(taskIds, toStatus, actorId, actorName, actorRole, 
   for (const id of taskIds) {
     try {
       const inst = await pool.request().input('id', sql.VarChar, id)
-        .query('SELECT Id, Status, AssignedTo, ReviewerId, SellerId FROM PemsTaskInstances WHERE Id = @id');
+        .query('SELECT Id, Status, AssignedTo, ReviewerId, SellerId FROM PemsTaskInstances WHERE Id = @id AND ISNULL(Source,'')<>'REPLACEMENT'');
       const row = inst.recordset[0];
       if (!row) { skipped.push({ id, reason: 'NOT_FOUND' }); continue; }
       if (!canTransitionTask(actor, row, toStatus)) {
@@ -2189,7 +2195,7 @@ async function bulkReview(taskIds, data, actor, user) {
   for (const id of [...new Set(taskIds)]) {
     try {
       const r = await pool.request().input('id', sql.VarChar, id)
-        .query('SELECT Id, AssignedTo, ReviewerId, SellerId FROM PemsTaskInstances WHERE Id = @id');
+        .query('SELECT Id, AssignedTo, ReviewerId, SellerId FROM PemsTaskInstances WHERE Id = @id AND ISNULL(Source,'')<>'REPLACEMENT'');
       const row = r.recordset[0];
       if (!row) { skipped.push({ id, reason: 'Task not found' }); continue; }
       if (!canReviewTask(user, row)) { skipped.push({ id, reason: 'No access to this task' }); continue; }
@@ -2362,21 +2368,21 @@ async function getMyDay(user, targetUserId) {
     LEFT JOIN PemsTaskTemplates t ON i.TemplateId = t.Id
     OUTER APPLY (SELECT COUNT(*) AS Total, COALESCE(SUM(CASE WHEN b.IsCompleted = 1 THEN 1 ELSE 0 END), 0) AS Done
                  FROM PemsTaskBrands b WHERE b.TaskInstanceId = i.Id) bt
-    WHERE i.AssignedTo = @uid AND i.Status IN (${inList(MYDAY_ACTIONABLE)})${scopeSql}
+    WHERE ISNULL(i.Source,'') <> 'REPLACEMENT' AND i.AssignedTo = @uid AND i.Status IN (${inList(MYDAY_ACTIONABLE)})${scopeSql}
     ORDER BY i.DueDate ASC
   `);
 
   const waitingQ = makeQ().query(`
     SELECT TOP 30 i.Id, i.InstanceCode, i.Title, i.Priority, i.Status, i.DueDate, i.SubmittedAt, i.ReviewerName
     FROM PemsTaskInstances i
-    WHERE i.AssignedTo = @uid AND i.Status IN (${inList(MYDAY_IN_REVIEW)})${scopeSql}
+    WHERE ISNULL(i.Source,'') <> 'REPLACEMENT' AND i.AssignedTo = @uid AND i.Status IN (${inList(MYDAY_IN_REVIEW)})${scopeSql}
     ORDER BY i.SubmittedAt ASC
   `);
 
   const reviewsQ = makeQ().query(`
     SELECT TOP 50 i.Id, i.InstanceCode, i.Title, i.Priority, i.Status, i.DueDate, i.SubmittedAt, i.AssigneeName, i.SellerName
     FROM PemsTaskInstances i
-    WHERE i.ReviewerId = @uid AND (i.AssignedTo IS NULL OR i.AssignedTo <> @uid)
+    WHERE ISNULL(i.Source,'') <> 'REPLACEMENT' AND i.ReviewerId = @uid AND (i.AssignedTo IS NULL OR i.AssignedTo <> @uid)
       AND i.Status IN (${inList(MYDAY_IN_REVIEW)})${scopeSql}
     ORDER BY i.SubmittedAt ASC
   `);
@@ -2384,7 +2390,7 @@ async function getMyDay(user, targetUserId) {
   const doneQ = makeQ().query(`
     SELECT TOP 30 i.Id, i.InstanceCode, i.Title, i.Priority, i.Status, i.SubmittedAt, i.CompletedAt
     FROM PemsTaskInstances i
-    WHERE i.AssignedTo = @uid
+    WHERE ISNULL(i.Source,'') <> 'REPLACEMENT' AND i.AssignedTo = @uid
       AND (CAST(i.SubmittedAt AS DATE) = CAST(dbo.GetEnvDate() AS DATE)
         OR CAST(i.CompletedAt AS DATE) = CAST(dbo.GetEnvDate() AS DATE))${scopeSql}
     ORDER BY COALESCE(i.CompletedAt, i.SubmittedAt) DESC
