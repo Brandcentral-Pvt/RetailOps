@@ -1,7 +1,8 @@
 'use strict';
 
 const { createHash, randomUUID } = require('node:crypto');
-const { validateWorkflowDefinition } = require('./templateWorkflow');
+const { validateWorkflowDefinition, buildExecutionPlan } = require('./templateWorkflow');
+const { validateSchedule, STUDIO_VIEWS } = require('./replacementStudioDefinition');
 const error = (code, message, status = 409) => Object.assign(new Error(message), { code, status });
 const fail = (message) => error('TASK_FOUNDATION_INVALID', message, 400);
 const deny = () => error('TASK_FOUNDATION_FORBIDDEN', 'Task operation is not authorized.', 403);
@@ -22,12 +23,13 @@ function canonical(v) {
   return v;
 }
 function definition(value, { publishing = false } = {}) {
-  strictKeys(value, ['name','description','viewKey','marketplace','assigneeIds','reviewerId','slaHours','workflow']);
+  strictKeys(value, ['name','description','viewKey','marketplace','assigneeIds','reviewerId','slaHours','workflow','schedule']);
   if (typeof value.name !== 'string' || !value.name.trim() || value.name.length > 180 ||
       (value.description !== undefined && (typeof value.description !== 'string' || value.description.length > 3000))) throw fail('Invalid template text.');
   // Only an existing trusted renderer is executable in this increment.
   // BBX-001 and other specialized adapters are added and tested later.
-  if (value.viewKey !== 'STANDARD_V1' || value.marketplace !== 'amazon.in') throw fail('Unsupported foundation view or marketplace.');
+  if (!STUDIO_VIEWS.includes(value.viewKey) || value.marketplace !== 'amazon.in') throw fail('Unsupported studio view or marketplace.');
+  if (value.schedule !== undefined) validateSchedule(value.schedule);
   if (!Array.isArray(value.assigneeIds) || value.assigneeIds.length < 1 || value.assigneeIds.length > 100) throw fail('Select 1 to 100 explicit assignees.');
   const assignees = value.assigneeIds.map(id);
   if (new Set(assignees).size !== assignees.length) throw fail('Duplicate assignee.');
@@ -92,7 +94,7 @@ function assertTask(actor, task, sellers, mode, deps) {
 
 // Dependencies are injectable for disposable SQL tests. Production obtains the
 // same effective access profile used by auth middleware, not a caller's role claim.
-function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicitSeller, createInstance, generateId = uuid }) {
+function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicitSeller, createInstance, createTemplate, generateId = uuid }) {
   const deps = {security,explicitSeller};
   async function transaction(work) {
     const pool = await getPool();
@@ -145,19 +147,91 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
       return {id:row.Id,retired:true,alreadyRetired:false,retiredAt:result.recordset[0].RetiredAt};
     });
   }
+  async function insertDraft(tx,t,user,d) {
+    const next=(await tx.request().input('tid',sql.VarChar(50),t.Id)
+      .query('SELECT ISNULL(MAX(VersionNumber),0)+1 AS n FROM dbo.PemsTaskTemplateVersions WITH(UPDLOCK,HOLDLOCK) WHERE TemplateId=@tid;')).recordset[0].n;
+    const versionId=generateId();
+    await tx.request().input('id',sql.VarChar(50),versionId).input('tid',sql.VarChar(50),t.Id)
+      .input('number',sql.Int,next).input('json',sql.NVarChar(sql.MAX),d.json)
+      .input('hash',sql.Char(64),d.hash).input('actor',sql.VarChar(50),user.Id)
+      .query("INSERT dbo.PemsTaskTemplateVersions(Id,TemplateId,VersionNumber,DefinitionJson,DefinitionHash,CreatedBy) VALUES(@id,@tid,@number,@json,@hash,@actor);");
+    return {id:versionId,templateId:t.Id,version:next,revision:0,status:'DRAFT',hash:d.hash};
+  }
   async function createDraft({templateId,actorId,definition:raw}) {
     requireEnabled(); const d=definition(raw);
     return transaction(async tx=>{
-      const t=await lockTemplate(tx,templateId);inactive(t);
       const user=await administrator(tx,actorId);
-      const next=(await tx.request().input('tid',sql.VarChar(50),t.Id)
-        .query('SELECT ISNULL(MAX(VersionNumber),0)+1 AS n FROM dbo.PemsTaskTemplateVersions WITH(UPDLOCK,HOLDLOCK) WHERE TemplateId=@tid;')).recordset[0].n;
-      const versionId=generateId();
-      await tx.request().input('id',sql.VarChar(50),versionId).input('tid',sql.VarChar(50),t.Id)
-        .input('number',sql.Int,next).input('json',sql.NVarChar(sql.MAX),d.json)
-        .input('hash',sql.Char(64),d.hash).input('actor',sql.VarChar(50),user.Id)
-        .query("INSERT dbo.PemsTaskTemplateVersions(Id,TemplateId,VersionNumber,DefinitionJson,DefinitionHash,CreatedBy) VALUES(@id,@tid,@number,@json,@hash,@actor);");
-      return {id:versionId,templateId:t.Id,version:next,revision:0,status:'DRAFT',hash:d.hash};
+      const t=await lockTemplate(tx,templateId);inactive(t);
+      return insertDraft(tx,t,user,d);
+    });
+  }
+  // New Studio identities are created inactive and versioned atomically.
+  // Existing identities may be versioned via Studio only if they already have
+  // replacement versions; arbitrary legacy/OOS conversion is not exposed.
+  async function createStudioDraft({templateId,actorId,definition:raw}) {
+    requireEnabled(); const d=definition(raw);
+    return transaction(async tx=>{
+      const user=await administrator(tx,actorId);
+      let t;
+      if(templateId != null){
+        t=await lockTemplate(tx,templateId);inactive(t);
+        const exists=(await tx.request().input('tid',sql.VarChar(50),t.Id)
+          .query('SELECT TOP(1) Id FROM dbo.PemsTaskTemplateVersions WHERE TemplateId=@tid;')).recordset[0];
+        if(!exists)throw error('TASK_STUDIO_LEGACY','Legacy templates cannot be converted through Studio.');
+      }else{
+        if(typeof createTemplate!=='function')throw error('TASK_STUDIO_UNAVAILABLE','Template creation is unavailable.');
+        const created=await createTemplate({
+          taskCode:'RPL-'+generateId().slice(0,16),name:d.value.name,description:d.value.description,
+          frequency:'ONE_TIME',slaHours:d.value.slaHours,isActive:false,autoAssign:false,
+          createdBy:user.Id,reviewRequired:true
+        },{transaction:tx});
+        t=await lockTemplate(tx,created.id);inactive(t);
+      }
+      return insertDraft(tx,t,user,d);
+    });
+  }
+  async function listStudioVersions({actorId,page=1,limit=25}) {
+    requireEnabled();
+    if(!Number.isSafeInteger(page)||page<1||page>100000||!Number.isSafeInteger(limit)||limit<1||limit>100)throw fail('Invalid pagination.');
+    return transaction(async tx=>{
+      await administrator(tx,actorId);
+      const count=(await tx.request().query('SELECT COUNT_BIG(*) n FROM dbo.PemsTaskTemplateVersions;')).recordset[0].n;
+      const rows=(await tx.request().input('skip',sql.Int,(page-1)*limit).input('take',sql.Int,limit)
+        .query("SELECT v.Id id,v.TemplateId templateId,v.VersionNumber version,v.Revision revision,v.Status status,v.DefinitionHash hash,v.CreatedAtUtc createdAt,v.PublishedAtUtc publishedAt,t.RetiredAt retiredAt,JSON_VALUE(v.DefinitionJson,'$.name') name,JSON_VALUE(v.DefinitionJson,'$.viewKey') viewKey FROM dbo.PemsTaskTemplateVersions v JOIN dbo.PemsTaskTemplates t ON t.Id=v.TemplateId ORDER BY v.CreatedAtUtc DESC,v.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;")).recordset;
+      return {versions:rows,pagination:{page,limit,total:Number(count)}};
+    });
+  }
+  async function getStudioVersion({actorId,templateId,versionId}) {
+    requireEnabled();
+    return transaction(async tx=>{
+      await administrator(tx,actorId);
+      const t=await lockTemplate(tx,templateId);
+      const v=await getVersion(tx,t.Id,versionId);
+      return {id:v.Id,templateId:t.Id,version:v.VersionNumber,revision:v.Revision,status:v.Status,hash:v.DefinitionHash,retiredAt:t.RetiredAt,definition:persisted(v,false)};
+    });
+  }
+  async function validateAssignments(tx,manager,d) {
+    const reviewer=await actor(tx,d.reviewerId);
+    assertCapability(reviewer,'tasks_view');assertCapability(reviewer,'tasks_approve');
+    let portfolioCount=0;
+    for(const a of d.assigneeIds){
+      const executor=await actor(tx,a);
+      assertCapability(executor,'tasks_view');assertCapability(executor,'tasks_execute');
+      const sellers=await portfolio(tx,executor,d.marketplace);
+      for(const u of [manager,reviewer])assertPortfolio(u,sellers,{...deps,active:true});
+      portfolioCount+=sellers.length;
+    }
+    return {assigneeCount:d.assigneeIds.length,portfolioCount};
+  }
+  async function previewStudioDefinition({actorId,definition:raw}) {
+    requireEnabled();
+    return transaction(async tx=>{
+      const manager=await administrator(tx,actorId);
+      const d=definition(raw);
+      const scope=await validateAssignments(tx,manager,d.value);
+      let publicationBlock=null;
+      try{definition(d.value,{publishing:true});}catch(e){publicationBlock={code:e.code,message:e.message};}
+      return {definition:d.value,hash:d.hash,plan:buildExecutionPlan(d.value.workflow),scope,publishable:!publicationBlock,publicationBlock,schedulingActive:false};
     });
   }
   async function getVersion(tx,templateId,versionId) {
@@ -175,8 +249,8 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
   async function updateDraft({templateId,versionId,actorId,expectedRevision,definition:raw}) {
     requireEnabled(); revision(expectedRevision);const d=definition(raw);
     return transaction(async tx=>{
-      const t=await lockTemplate(tx,templateId);inactive(t);
       await administrator(tx,actorId);
+      const t=await lockTemplate(tx,templateId);inactive(t);
       const v=await getVersion(tx,t.Id,versionId);
       if(v.Status!=='DRAFT' || v.Revision!==expectedRevision) throw error('TASK_VERSION_CONFLICT','The draft changed or was published.');
       const res=await tx.request().input('vid',sql.VarChar(50),v.Id).input('rev',sql.Int,expectedRevision)
@@ -189,14 +263,13 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
   async function publishVersion({templateId,versionId,actorId,expectedRevision}) {
     requireEnabled();revision(expectedRevision);
     return transaction(async tx=>{
-      const t=await lockTemplate(tx,templateId);inactive(t);
       const user=await administrator(tx,actorId);
+      const t=await lockTemplate(tx,templateId);inactive(t);
       const v=await getVersion(tx,t.Id,versionId);
       const d=persisted(v);
       if(v.Revision!==expectedRevision)throw error('TASK_VERSION_CONFLICT','The draft changed.');
       if(v.Status==='PUBLISHED')return {id:v.Id,version:v.VersionNumber,status:'PUBLISHED',alreadyPublished:true};
-      for (const a of d.assigneeIds) {const executor=await actor(tx,a);assertCapability(executor,'tasks_view');assertCapability(executor,'tasks_execute');}
-      const reviewer=await actor(tx,d.reviewerId);assertCapability(reviewer,'tasks_view');assertCapability(reviewer,'tasks_approve');
+      await validateAssignments(tx,user,d);
       const res=await tx.request().input('vid',sql.VarChar(50),v.Id).input('rev',sql.Int,expectedRevision).input('actor',sql.VarChar(50),user.Id)
         .query("DECLARE @changed TABLE(Id varchar(50)); UPDATE dbo.PemsTaskTemplateVersions SET Status='PUBLISHED',PublishedBy=@actor,PublishedAtUtc=SYSUTCDATETIME() OUTPUT inserted.Id INTO @changed WHERE Id=@vid AND Status='DRAFT' AND Revision=@rev; SELECT Id FROM @changed;");
       if(res.recordset.length!==1)throw error('TASK_VERSION_CONFLICT','Publication was not committed.');
@@ -275,7 +348,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
       return {task,items,pagination:{page,limit,total:Number(count)}};
     });
   }
-  return {retireTemplate,createDraft,updateDraft,publishVersion,admitOccurrence,getOccurrence};
+  return {retireTemplate,createDraft,updateDraft,publishVersion,admitOccurrence,getOccurrence,createStudioDraft,listStudioVersions,getStudioVersion,previewStudioDefinition};
 }
 let live;
 function service(){
@@ -283,6 +356,7 @@ function service(){
     const db=require('../../database/db');
     live=makeFoundation({...db,resolveAccessProfile:require('../accessProfileService').resolveAccessProfile,
       security:require('../sellerSecurity'),explicitSeller:require('../adsCanonicalScope').explicitSeller,
+      createTemplate:(...args)=>require('./pemsService').createTemplate(...args),
       createInstance:(...args)=>require('./pemsService').createInstance(...args)});
   }
   return live;
@@ -291,4 +365,8 @@ module.exports={definition,utc,enabled,assertCapability,assertPortfolio,assertTa
   retireTemplate:(args)=>service().retireTemplate(args),
   createDraft:(args)=>service().createDraft(args),updateDraft:(args)=>service().updateDraft(args),
   publishVersion:(args)=>service().publishVersion(args),admitOccurrence:(args)=>service().admitOccurrence(args),
-  getOccurrence:(args)=>service().getOccurrence(args)};
+  getOccurrence:(args)=>service().getOccurrence(args),
+  createStudioDraft:(args)=>service().createStudioDraft(args),
+  listStudioVersions:(args)=>service().listStudioVersions(args),
+  getStudioVersion:(args)=>service().getStudioVersion(args),
+  previewStudioDefinition:(args)=>service().previewStudioDefinition(args)};
