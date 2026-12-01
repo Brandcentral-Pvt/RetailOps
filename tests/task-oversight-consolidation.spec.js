@@ -90,7 +90,7 @@ test('review inspection displays sealed outputs and privately downloads sealed e
   const { requests, pageErrors } = await setup(page);
   await page.goto('/tasks/reviews?taskSystem=versioned');
   await page.getByRole('button', { name: 'Buy Box fixture work', exact: true }).click();
-  const drawer = page.locator('.ant-drawer-content');
+  const drawer = page.getByRole('dialog', { name: 'Submission details', exact: true });
   await expect(drawer).toContainText('SEALED ACTION NOTE');
   await expect(drawer).not.toContainText('UNSEALED CURRENT VALUE');
   await expect(drawer).toContainText('B000000001');
@@ -98,7 +98,7 @@ test('review inspection displays sealed outputs and privately downloads sealed e
   await expect(drawer.getByRole('button', { name: /Approve|Reject|Send back/ })).toHaveCount(0);
   await expect(drawer).toContainText('not enabled');
   const downloaded = page.waitForEvent('download');
-  await drawer.getByRole('button', { name: 'sealed-evidence.pdf', exact: true }).click();
+  await drawer.getByRole('button', { name: /sealed-evidence\.pdf$/ }).click();
   const file = await downloaded;
   expect(file.suggestedFilename()).toBe('sealed-evidence.pdf');
   expect(requests.find(request => request.path.endsWith('/evidence/evidence-1'))?.query.mode).toBe('reviews');
@@ -109,15 +109,38 @@ test('review inspection displays sealed outputs and privately downloads sealed e
 test('revoked review access clears previously displayed task and summary data', async ({ page }) => {
   const { state, pageErrors } = await setup(page);
   await page.goto('/tasks/reviews?taskSystem=versioned&task=versioned-task');
-  const drawer = page.locator('.ant-drawer-content');
+  const drawer = page.getByRole('dialog', { name: 'Submission details', exact: true });
   await expect(drawer).toContainText('SEALED ACTION NOTE');
   state.revoked = true;
-  await drawer.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await drawer.getByRole('button', { name: /\bRefresh$/ }).click();
   await expect(drawer).toContainText('Access revoked');
   await expect(page.getByText('SEALED ACTION NOTE', { exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Buy Box fixture work', exact: true })).toHaveCount(0);
   await expect(page.getByText('Not loaded', { exact: true })).toHaveCount(4);
   expect(pageErrors).toEqual([]);
+});
+
+test('submitted item access loss invalidates an earlier pending list response', async ({ page }) => {
+  const { pageErrors } = await setup(page);
+  let releaseList;
+  const listGate = new Promise(resolve => { releaseList = resolve; });
+  await page.route(url => url.pathname === '/api/pems/replacement/oversight/tasks', async route => {
+    await listGate;
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ success: true, data: { tasks: [task], summary, pagination: { page: 1, limit: 25, total: 1 } } }) });
+  });
+  await page.route(url => url.pathname.endsWith('/submission-items'), route => route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ success: false, error: 'Submitted item access revoked' }) }));
+  await page.goto('/tasks/reviews?taskSystem=versioned&task=versioned-task');
+  try {
+    await expect(page.getByRole('dialog', { name: 'Submission details', exact: true })).toContainText('Submitted item access revoked');
+    const delivered = page.waitForResponse(response => new URL(response.url()).pathname === '/api/pems/replacement/oversight/tasks');
+    releaseList();
+    await (await delivered).finished();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(page.getByRole('button', { name: 'Buy Box fixture work', exact: true })).toHaveCount(0);
+    await expect(page.getByText('Not loaded', { exact: true })).toHaveCount(4);
+    await expect(page.getByText('SEALED ACTION NOTE', { exact: true })).toHaveCount(0);
+    expect(pageErrors).toEqual([]);
+  } finally { releaseList(); }
 });
 
 test('seller source filters survive switching and back navigation closes only the task drawer', async ({ page }) => {
@@ -128,9 +151,9 @@ test('seller source filters survive switching and back navigation closes only th
   await expect(page.getByText('Includes seller seller-1', { exact: true })).toBeVisible();
   await expect.poll(() => requests.some(request => request.path === '/api/pems/replacement/oversight/tasks' && request.query.sellerId === 'seller-1')).toBe(true);
   await page.getByRole('button', { name: 'Buy Box fixture work', exact: true }).click();
-  await expect(page.locator('.ant-drawer-content')).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Task details', exact: true })).toBeVisible();
   await page.goBack();
-  await expect(page.locator('.ant-drawer-content')).toHaveCount(0);
+  await expect(page.getByRole('dialog', { name: 'Task details', exact: true })).toHaveCount(0);
   await expect(page).toHaveURL(/sellerId=seller-1.*taskSystem=versioned/);
   expect(pageErrors).toEqual([]);
 });

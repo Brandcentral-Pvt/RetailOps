@@ -100,7 +100,7 @@ test('old workspace bookmark preserves identity and never sends an unavailable v
 test('My Day opens the assigned pinned workflow from its canonical deep link', async ({ page }) => {
   const { calls, errors } = await setup(page, { actor: employee, enabled: true });
   await page.goto('/tasks/my-day?taskSystem=versioned&task=assigned-task');
-  const drawer = page.locator('.ant-drawer-content');
+  const drawer = page.getByRole('dialog', { name: 'Assigned task workspace', exact: true });
   await expect(drawer).toContainText('Assigned template fixture');
   await expect(drawer).toContainText('receipt-1');
   await expect(drawer).toContainText('Template v1');
@@ -115,7 +115,7 @@ test('browser Back keeps local activity edits when discard is declined', async (
   const { calls } = await setup(page, { actor: employee, enabled: true, detail: editable });
   await page.goto('/tasks/my-day?taskSystem=versioned');
   await page.getByRole('button', { name: /Assigned template fixture/ }).click();
-  const input = page.locator('.ant-drawer-content input').first();
+  const input = page.getByRole('dialog', { name: 'Assigned task workspace', exact: true }).getByRole('textbox');
   await expect(input).toHaveValue('Saved value');
   await input.fill('Unsaved findings');
   const detailReads = calls.filter(call => call.path.endsWith('/employee/tasks/assigned-task')).length;
@@ -126,11 +126,53 @@ test('browser Back keeps local activity edits when discard is declined', async (
   expect(calls.filter(call => call.path.endsWith('/employee/tasks/assigned-task')).length).toBe(detailReads);
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: 'Close', exact: true }).click();
-  await expect(page.locator('.ant-drawer-content')).toBeHidden();
+  await expect(page.getByRole('dialog', { name: 'Assigned task workspace', exact: true })).toBeHidden();
   expect(new URL(page.url()).searchParams.has('task')).toBe(false);
 });
 
-test('browser Back cannot replace a task while its command is in flight', async ({ page }) => {
+test('browser Back across workflow generations retains the workspace when discard is declined', async ({ page }) => {
+  const editable = structuredClone(detail);
+  editable.task.status = 'IN_PROGRESS'; editable.submission = null;
+  editable.plan.phases[0].activities[0] = { ...editable.plan.phases[0].activities[0], completed: false, output: { note: 'Saved value' }, fields: [{ key: 'note', type: 'text', label: 'Findings', required: true }] };
+  const { calls } = await setup(page, { actor: employee, enabled: true, detail: editable });
+  await page.goto('/tasks/my-day?taskSystem=existing&from=team');
+  await expect(page.getByRole('button', { name: 'Browse all tasks', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Template workflows', exact: true }).click();
+  await page.getByRole('button', { name: /Assigned template fixture/ }).click();
+  const input = page.getByRole('dialog', { name: 'Assigned task workspace', exact: true }).getByRole('textbox');
+  await expect(input).toHaveValue('Saved value');
+  await input.fill('Unsaved findings');
+  const detailReads = calls.filter(call => call.path.endsWith('/employee/tasks/assigned-task')).length;
+  const existingReads = calls.filter(call => call.path === '/api/pems/my-day').length;
+  let prompts = 0;
+  const dismiss = dialog => { prompts += 1; return dialog.dismiss(); };
+
+  // First return to the workflow list, then cross the parent generation boundary.
+  page.once('dialog', dismiss);
+  await page.goBack();
+  await expect(page).toHaveURL(/task=assigned-task/);
+  await expect.poll(() => prompts).toBe(1);
+  page.once('dialog', dismiss);
+  await page.goBack();
+  await expect.poll(() => prompts).toBe(2);
+  await expect(page).toHaveURL(/taskSystem=versioned/);
+  const restored = new URL(page.url());
+  expect(restored.searchParams.get('task')).toBe('assigned-task');
+  expect(restored.searchParams.get('from')).toBe('team');
+  await expect(input).toHaveValue('Unsaved findings');
+  expect(calls.filter(call => call.path.endsWith('/employee/tasks/assigned-task')).length).toBe(detailReads);
+  expect(calls.filter(call => call.path === '/api/pems/my-day').length).toBe(existingReads);
+
+  page.once('dialog', dialog => { prompts += 1; return dialog.accept(); });
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Assigned task workspace', exact: true })).toBeHidden();
+  expect(prompts).toBe(3);
+  await page.getByRole('button', { name: 'Existing tasks', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Browse all tasks', exact: true })).toBeVisible();
+  expect(new URL(page.url()).searchParams.get('taskSystem')).toBe('existing');
+});
+
+test('browser Back cannot replace a task or workflow generation while its command is in flight', async ({ page }) => {
   const assigned = structuredClone(detail);
   assigned.task.status = 'ASSIGNED'; assigned.submission = null;
   const { state } = await setup(page, { actor: employee, enabled: true, detail: assigned });
@@ -143,14 +185,19 @@ test('browser Back cannot replace a task while its command is in flight', async 
     state.detail = { ...assigned, task: { ...assigned.task, status: 'ACCEPTED', revision: 5 } };
     await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ success: true, data: { reopened: [] } }) });
   });
-  await page.goto('/tasks/my-day?taskSystem=versioned');
+  await page.goto('/tasks/my-day?taskSystem=existing');
+  await expect(page.getByRole('button', { name: 'Browse all tasks', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Template workflows', exact: true }).click();
   await page.getByRole('button', { name: /Assigned template fixture/ }).click();
   await page.getByRole('button', { name: 'Accept task', exact: true }).click();
   await started;
   try {
     await page.goBack();
     await expect(page).toHaveURL(/task=assigned-task/);
-    await expect(page.locator('.ant-drawer-content')).toContainText('Assigned template fixture');
+    await page.goBack();
+    await expect(page).toHaveURL(/taskSystem=versioned/);
+    await expect(page).toHaveURL(/task=assigned-task/);
+    await expect(page.getByRole('dialog', { name: 'Assigned task workspace', exact: true })).toContainText('Assigned template fixture');
   } finally { releaseCommand(); }
   await expect(page.getByRole('button', { name: 'Start work', exact: true })).toBeVisible();
 });
@@ -190,6 +237,7 @@ test('My Day navigation and assigned work fit a mobile viewport in the real shel
   await expect(page.getByRole('button', { name: /Assigned template fixture/ })).toBeVisible();
   const navigation = page.getByRole('navigation', { name: 'Tasks sections' });
   await expect(navigation).toBeVisible();
+  await expect(page.locator('.ant-spin-blur')).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
   await page.screenshot({ path: testInfo.outputPath('tasks-my-day-mobile.png'), fullPage: true });
   expect(errors).toEqual([]);

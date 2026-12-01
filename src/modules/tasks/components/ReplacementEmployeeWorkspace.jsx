@@ -1,4 +1,4 @@
-import React,{useEffect,useState,useRef} from 'react';
+import React,{useCallback,useEffect,useImperativeHandle,useLayoutEffect,useState,useRef} from 'react';
 import {Alert,Button,Card,Checkbox,Col,Collapse,Drawer,Empty,Form,Input,InputNumber,Pagination,Popconfirm,Progress,Row,Select,Space,Spin,Steps,Tag,Typography} from 'antd';
 import {ReloadOutlined,DownloadOutlined,SaveOutlined,CheckOutlined} from '@ant-design/icons';
 import tasksApi from '../services/tasksApi';
@@ -80,13 +80,28 @@ function WorkspaceDetail({detail,busy,drafts,changeDraft,onCommand,onDownload}){
     </Card>}
   </Space>;
 }
-export default function ReplacementEmployeeWorkspace({standalone=false,selectedTaskId,onSelectedTaskChange}){
+export default function ReplacementEmployeeWorkspace({standalone=false,selectedTaskId,onSelectedTaskChange,leaveGuardRef}){
   const [availability,setAvailability]=useState('checking');
   const [statusAttempt,setStatusAttempt]=useState(0);
   const [enabled,setEnabled]=useState(false),[items,setItems]=useState([]),[page,setPage]=useState(1),[total,setTotal]=useState(0),[error,setError]=useState(''),[loading,setLoading]=useState(false);
   const [detail,setDetail]=useState(null),[detailId,setDetailId]=useState(null),[detailLoading,setDetailLoading]=useState(false),[detailError,setDetailError]=useState('');
   const [busy,setBusy]=useState(false),[commandError,setCommandError]=useState(''),[drafts,setDrafts]=useState({}),[pending,setPending]=useState(null);
   const generation=useRef(0),detailGeneration=useRef(0),commandLock=useRef(false);
+  const hasLocalWork=Boolean(Object.keys(drafts).length||pending);
+  const canLeave=useCallback(nextId=>{
+    if(nextId!==undefined&&(nextId||null)===detailId)return true;
+    if(commandLock.current)return false;
+    return !hasLocalWork||window.confirm('Leave this task and discard local edits or an unconfirmed command?');
+  },[detailId,hasLocalWork]);
+  useImperativeHandle(leaveGuardRef,()=>({canLeave}),[canLeave]);
+  useEffect(()=>{
+    const preventUnload=event=>{
+      if(!commandLock.current&&!hasLocalWork)return;
+      event.preventDefault();event.returnValue='';
+    };
+    window.addEventListener('beforeunload',preventUnload);
+    return()=>window.removeEventListener('beforeunload',preventUnload);
+  },[hasLocalWork]);
   async function load(p=1){
     const g=++generation.current;setLoading(true);setError('');
     try{const r=await tasksApi.employeeWorkspaceTasks(p,25);if(g!==generation.current)return;setItems(r.data.tasks);setPage(p);setTotal(r.data.pagination.total);}
@@ -106,7 +121,7 @@ export default function ReplacementEmployeeWorkspace({standalone=false,selectedT
     if(next===detailId)return;
     // URL changes, including Back/Forward, must honor the same edit and
     // in-flight command guards as the drawer's Close action.
-    if(commandLock.current||((Object.keys(drafts).length||pending)&&!window.confirm('Leave this task and discard local edits or an unconfirmed command?'))){
+    if(!canLeave(next)){
       onSelectedTaskChange?.(detailId,{replace:true});
       return;
     }
@@ -114,7 +129,7 @@ export default function ReplacementEmployeeWorkspace({standalone=false,selectedT
     detailGeneration.current++;setDetailId(null);setDetail(null);setDrafts({});setPending(null);setCommandError('');setDetailError('');setDetailLoading(false);
   }
   const selectionRef=useRef(applySelection);
-  selectionRef.current=applySelection;
+  useLayoutEffect(()=>{selectionRef.current=applySelection;});
   useEffect(()=>{
     if(enabled&&selectedTaskId!==undefined)selectionRef.current(selectedTaskId);
   },[enabled,selectedTaskId]);
@@ -152,7 +167,7 @@ export default function ReplacementEmployeeWorkspace({standalone=false,selectedT
     catch(err){setCommandError(err.message);if(err.status===403){setDetail(null);setDrafts({});setPending(null);setDetailError(err.message);load(page);}}
   }
   if(!enabled)return standalone?<Card title="Assigned tasks" size="small">{availability==='checking'?<Spin/>:<Alert showIcon type={availability==='unavailable'?'error':'info'} message={availability==='disabled'?'Template workflows are not available in this environment':availability==='denied'?'Your current authorization does not permit task execution':'Workspace status could not be verified'} description="Use Existing tasks in My Day to continue work already assigned through the earlier workflow." action={<Button onClick={()=>setStatusAttempt(value=>value+1)}>Retry</Button>}/>}</Card>:null;
-  return <Card title="Assigned template workflows" size="small" style={{marginBottom:16}} extra={<Space><Tag>Staging only</Tag><Button size="small" icon={<ReloadOutlined/>} onClick={()=>load(page)} loading={loading}>Refresh</Button></Space>}>
+  return <Card className="tasks-employee-workspace" title="Assigned template workflows" size="small" style={{marginBottom:16}} extra={<Space><Tag>Staging only</Tag><Button size="small" icon={<ReloadOutlined/>} onClick={()=>load(page)} loading={loading}>Refresh</Button></Space>}>
     <Text type="secondary">Only tasks in your currently authorized complete portfolio are shown. Drafts are not released work.</Text>
     {error&&<Alert showIcon type="error" message={error} style={{marginTop:12}}/>}
     <Spin spinning={loading}>

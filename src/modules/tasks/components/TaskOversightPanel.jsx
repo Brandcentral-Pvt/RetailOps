@@ -224,7 +224,7 @@ export default function TaskOversightPanel({ mode }) {
       extra={<Button icon={<ReloadOutlined />} disabled={detailLoading} onClick={() => setDetailRefresh(value => value + 1)}>Refresh</Button>}>
       {downloadError && <Alert showIcon type="error" message={downloadError} style={{ marginBottom: 12 }} />}
       {detailError ? <Alert showIcon type="error" message={detailError} action={<Button onClick={() => setDetailRefresh(value => value + 1)}>Retry</Button>} />
-        : detailLoading ? <div role="status" aria-label="Loading task details"><Spin /></div> : detail ? <TaskDetail detail={detail} mode={mode} download={download} downloading={downloading} onAccessLost={failure => { detailRequest.current++; setDetail(null); setDetailError(failure.message); setData(null); setError('Your access or the task may have changed. Refresh the task list.'); }} /> : <Empty />}
+        : detailLoading ? <div role="status" aria-label="Loading task details"><Spin /></div> : detail ? <TaskDetail detail={detail} mode={mode} download={download} downloading={downloading} onAccessLost={failure => { detailRequest.current++; listRequest.current++; setDetail(null); setDetailError(failure.message); setData(null); setLoading(false); setError('Your access or the task may have changed. Refresh the task list.'); }} /> : <Empty />}
     </Drawer>
   </div></div>;
 }

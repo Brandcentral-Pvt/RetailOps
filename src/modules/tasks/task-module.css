@@ -13,3 +13,4 @@
   .tasks-module__navigation { gap: 2px; padding: 5px; }
   .tasks-module__link { flex: 1 0 auto; min-height: 44px; padding: 8px 10px; font-size: 13px; }
 }
+.tasks-employee-workspace > .ant-card-head .ant-card-head-title { white-space: normal; }

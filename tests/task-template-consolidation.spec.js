@@ -77,15 +77,17 @@ async function setup(page, options = {}) {
   return state;
 }
 
+// Ant Design includes its decorative icon names in these buttons' accessible names.
+// Optional observed prefixes preserve exact action-label matching.
 const studioName = page => page.locator('.ant-form-item').filter({ has: page.getByText('Template name', { exact: true }) }).locator('input');
 
 test('enabled templates page has one primary Studio creation entry and explicit existing compatibility', async ({ page }) => {
   await setup(page);
   await page.goto('/tasks/templates');
   await expect(page.getByRole('tab', { name: 'Versioned templates', exact: true })).toHaveAttribute('aria-selected', 'true');
-  await expect(page.getByRole('button', { name: 'New template', exact: true })).toHaveCount(1);
-  await expect(page.getByRole('button', { name: 'New existing template', exact: true })).toHaveCount(0);
-  await page.getByRole('button', { name: 'New template', exact: true }).click();
+  await expect(page.getByRole('button', { name: /^(?:plus )?New template$/ })).toHaveCount(1);
+  await expect(page.getByRole('button', { name: /^(?:plus )?New existing template$/ })).toHaveCount(0);
+  await page.getByRole('button', { name: /^(?:plus )?New template$/ }).click();
   await expect(page.getByRole('dialog')).toContainText('Task Template Studio');
   await expect(studioName(page)).toBeEditable();
   await expect(page.getByTestId('publish')).toHaveCount(0);
@@ -95,7 +97,7 @@ test('disabled Studio preserves existing templates and does not open a versioned
   await setup(page, { enabled: false });
   await page.goto('/tasks/templates');
   await expect(page.getByRole('tab', { name: 'Existing templates', exact: true })).toHaveAttribute('aria-selected', 'true');
-  await page.getByRole('button', { name: 'New existing template', exact: true }).click();
+  await page.getByRole('button', { name: /^(?:plus )?New existing template$/ }).click();
   await expect(page.getByRole('dialog')).toContainText('New task template');
   await expect(page.getByTestId('publish')).toBeVisible();
   await expect(studioName(page)).toHaveCount(0);
@@ -118,7 +120,7 @@ test('published detail stays pinned and creates a new version from that definiti
   await expect(studioName(page)).toBeDisabled();
   await page.getByRole('button', { name: 'New version', exact: true }).click();
   await expect(studioName(page)).toBeEditable();
-  await page.getByRole('button', { name: 'Save draft', exact: true }).click();
+  await page.getByRole('button', { name: /^(?:save )?Save draft$/ }).click();
   await expect(page).toHaveURL(/\/tasks\/templates\/versioned\?version=v3$/);
   const create = state.writes.find(write => write.path.endsWith('/studio/drafts'));
   expect(create.body.templateId).toBe('versioned');
@@ -132,13 +134,13 @@ test('a replacement edit bookmark dispatches by server identity and saves only t
   await expect(page).toHaveURL(/\/tasks\/templates\/versioned\?version=v2&action=edit$/);
   await expect(studioName(page)).toHaveValue('Editable version');
   await studioName(page).fill('Revised version');
-  await page.getByRole('button', { name: 'Save draft', exact: true }).click();
+  await page.getByRole('button', { name: /^(?:save )?Save draft$/ }).click();
   await expect(page).toHaveURL(/\/tasks\/templates\/versioned\?version=v2$/);
   expect(state.writes.find(write => write.method === 'PUT')?.path).toBe('/api/pems/replacement/studio/templates/versioned/versions/v2');
   expect(state.writes.some(write => /\/pems\/templates(?:\/|$)/.test(write.path))).toBe(false);
-  await expect(page.getByRole('button', { name: 'Publish immutable version', exact: true })).toBeDisabled();
-  await page.getByRole('button', { name: 'Validate & preview', exact: true }).click();
-  await page.getByRole('button', { name: 'Publish immutable version', exact: true }).click();
+  await expect(page.getByRole('button', { name: /^(?:check-circle )?Publish immutable version$/ })).toBeDisabled();
+  await page.getByRole('button', { name: /^(?:eye )?Validate & preview$/ }).click();
+  await page.getByRole('button', { name: /^(?:check-circle )?Publish immutable version$/ }).click();
   await expect(studioName(page)).toBeDisabled();
   const publish = state.writes.find(write => write.path.endsWith('/versions/v2/publish'));
   expect(publish.body.expectedRevision).toBe(2);
@@ -148,7 +150,7 @@ test('replacement clone creates a new identity and legacy clone keeps its compat
   const state = await setup(page);
   await page.goto('/tasks/templates?clone=versioned');
   await expect(studioName(page)).toHaveValue('Editable version (Copy)');
-  await page.getByRole('button', { name: 'Save draft', exact: true }).click();
+  await page.getByRole('button', { name: /^(?:save )?Save draft$/ }).click();
   await expect(page).toHaveURL(/\/tasks\/templates\/cloned\?version=v3$/);
   const create = state.writes.find(write => write.path.endsWith('/studio/drafts'));
   expect(create.body).not.toHaveProperty('templateId');
@@ -162,7 +164,7 @@ test('a forged version query never routes an existing template into Studio', asy
   const state = await setup(page);
   await page.goto('/tasks/templates/legacy?version=v1');
   await expect(page.getByRole('heading', { name: 'Existing daily workflow', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.getByRole('button', { name: /^(?:edit )?Edit$/ }).click();
   await expect(page.getByRole('dialog')).toContainText('Edit template');
   await expect(page.getByLabel('Task name', { exact: true })).toHaveValue('Existing daily workflow');
   expect(state.versionReads).toEqual([]);
@@ -181,7 +183,7 @@ test('template library and version detail remain within a mobile viewport', asyn
   await page.setViewportSize({ width: 390, height: 844 });
   await setup(page);
   await page.goto('/tasks/templates');
-  await expect(page.getByRole('button', { name: 'New template', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^(?:plus )?New template$/ })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
   await page.screenshot({ path: testInfo.outputPath('template-library-mobile.png'), fullPage: true });
   await page.goto('/tasks/templates/versioned?version=v1');
@@ -194,14 +196,14 @@ test('a delayed save cannot navigate back after leaving the template editor', as
   const state = await setup(page, { holdSave: true });
   await page.goto('/tasks/templates/versioned?version=v2');
   await studioName(page).fill('Delayed saved version');
-  await page.getByRole('button', { name: 'Save draft', exact: true }).click();
+  await page.getByRole('button', { name: /^(?:save )?Save draft$/ }).click();
   await expect.poll(() => typeof state.releaseSave).toBe('function');
   await page.getByRole('navigation', { name: 'Tasks sections' }).getByRole('link', { name: 'Task Templates', exact: true }).click();
   await expect(page).toHaveURL(/\/tasks\/templates$/);
   const completed = page.waitForResponse(response => response.request().method() === 'PUT' && response.url().endsWith('/versions/v2'));
   state.releaseSave();
   await completed;
-  await expect(page.getByRole('button', { name: 'New template', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^(?:plus )?New template$/ })).toBeVisible();
   await expect(page).toHaveURL(/\/tasks\/templates$/);
 });
 
@@ -209,7 +211,7 @@ test('confirmed access revocation removes the selected template definition', asy
   await setup(page, { denySave: true });
   await page.goto('/tasks/templates/versioned?version=v2');
   await studioName(page).fill('Private draft change');
-  await page.getByRole('button', { name: 'Save draft', exact: true }).click();
+  await page.getByRole('button', { name: /^(?:save )?Save draft$/ }).click();
   await expect(page.getByText('Your access to this template is no longer available.', { exact: true })).toBeVisible();
   await expect(studioName(page)).toHaveCount(0);
   await expect(page.getByText('Editable version', { exact: true })).toHaveCount(0);
@@ -219,7 +221,7 @@ test('a committed new version keeps its canonical URL when the following library
   await setup(page, { failLibraryAfterDraft: true });
   await page.goto('/tasks/templates/versioned?version=v1');
   await page.getByRole('button', { name: 'New version', exact: true }).click();
-  await page.getByRole('button', { name: 'Save draft', exact: true }).click();
+  await page.getByRole('button', { name: /^(?:save )?Save draft$/ }).click();
   await expect(page).toHaveURL(/\/tasks\/templates\/versioned\?version=v3$/);
   await expect(page.getByText('Synthetic version library outage', { exact: true })).toBeVisible();
 });

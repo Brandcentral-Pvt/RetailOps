@@ -349,14 +349,34 @@ function ExistingMyDay() {
 export default function MyDayPage() {
   const { user, hasPermission } = useAuth();
   const [params, setParams] = useSearchParams();
+  const requestedSearch = params.toString();
+  const [renderedSearch, setRenderedSearch] = useState(requestedSearch);
+  const renderedParams = useMemo(() => new URLSearchParams(renderedSearch), [renderedSearch]);
+  const workspaceLeaveGuard = useRef(null);
   const [availability, setAvailability] = useState({ state: 'loading', enabled: false });
   const [attempt, setAttempt] = useState(0);
-  const teammate = params.get('userId');
+  const teammate = renderedParams.get('userId');
+  const requestedTeammate = params.get('userId');
   const mayExecute = hasPermission('tasks_execute');
   const identity = user?.Id || user?.id || user?._id || '';
   const enabled = availability.state === 'ready' && availability.enabled;
-  const explicit = readTaskSystem(params);
-  const system = initialTaskSystem(params, { enabled });
+  const explicit = readTaskSystem(renderedParams);
+  const system = initialTaskSystem(renderedParams, { enabled });
+  const requestedSystem = initialTaskSystem(params, { enabled });
+
+  useEffect(() => {
+    if (requestedSearch === renderedSearch) return;
+    // Keep the current workspace mounted until it accepts a generation or
+    // employee-context change. Task-only changes use its selection guard.
+    const leavingWorkspace = system === 'versioned'
+      && (requestedSystem !== system || requestedTeammate !== teammate);
+    if (leavingWorkspace && workspaceLeaveGuard.current?.canLeave() === false) {
+      setParams(new URLSearchParams(renderedSearch), { replace: true });
+      return;
+    }
+    // The accepted URL is external navigation state, synchronized after its leave check.
+    setRenderedSearch(requestedSearch);
+  }, [requestedSearch, renderedSearch, system, requestedSystem, requestedTeammate, teammate, setParams]);
 
   useEffect(() => {
     let active = true;
@@ -375,20 +395,23 @@ export default function MyDayPage() {
   }, [mayExecute, identity, teammate, attempt]);
 
   useEffect(() => {
-    if (explicit || availability.state === 'loading') return;
-    const next = new URLSearchParams(params); next.set('taskSystem', system);
+    if (requestedSearch !== renderedSearch || explicit || availability.state === 'loading') return;
+    const next = new URLSearchParams(renderedSearch); next.set('taskSystem', system);
     setParams(next, { replace: true });
-  }, [explicit, availability.state, params, setParams, system]);
+  }, [explicit, availability.state, requestedSearch, renderedSearch, setParams, system]);
 
   if (availability.state === 'loading') return <Card title="My Day"><div role="status" aria-label="Checking assigned task availability"><Spin /></div></Card>;
   const selectTask = (id, { replace = false } = {}) => {
-    const next = new URLSearchParams(params);
+    const next = new URLSearchParams(renderedParams);
     if (id) next.set('task', id); else next.delete('task');
     next.set('taskSystem', 'versioned'); setParams(next, { replace });
   };
-  const selectSystem = value => setParams(changeTaskSystem(params, value, {
-    clearKeys: value === 'versioned' ? ['task', 'template', 'new', 'userId'] : ['task', 'template', 'new'],
-  }));
+  const selectSystem = value => {
+    if (value === system && (value !== 'versioned' || !teammate)) return;
+    setParams(changeTaskSystem(renderedParams, value, {
+      clearKeys: value === 'versioned' ? ['task', 'template', 'new', 'userId'] : ['task', 'template', 'new'],
+    }));
+  };
   return <>
     {(mayExecute || explicit === 'versioned') && <div style={{ marginBottom: 16 }}>
       <TaskExperienceSwitch value={system} onChange={selectSystem} />
@@ -399,7 +422,7 @@ export default function MyDayPage() {
       action={<Button onClick={() => setAttempt(value => value + 1)}>Retry</Button>} />}
     {system === 'versioned' ? enabled ? <>
       <header className="tasks-module__heading"><h1>My Day</h1><p>Your assigned template workflows, activity outputs, evidence, and submission status.</p></header>
-      <ReplacementEmployeeWorkspace key={identity} standalone selectedTaskId={params.get('task')} onSelectedTaskChange={selectTask} />
+      <ReplacementEmployeeWorkspace key={identity} standalone selectedTaskId={renderedParams.get('task')} onSelectedTaskChange={selectTask} leaveGuardRef={workspaceLeaveGuard} />
     </> : <Alert type="info" showIcon message={teammate ? 'Template workflow execution is available from your own My Day' : availability.state === 'denied' ? 'Your current role cannot execute these task workflows' : 'Template workflows are not available in this environment'}
       description="Existing tasks remain available through the workflow selector."
       action={teammate ? <Button onClick={() => selectSystem('versioned')}>Open my workflows</Button> : <Button onClick={() => setAttempt(value => value + 1)}>Retry</Button>} />
