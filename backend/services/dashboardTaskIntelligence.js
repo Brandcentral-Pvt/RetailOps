@@ -12,7 +12,7 @@ async function readTaskSnapshot({pool,sql,scope,signal}){
  SET NOCOUNT ON;
  SELECT Id,Title,Status,Priority,SellerId,SellerName,AssignedTo,DueDate,CreatedAt,SLAStatus,
  ${STATUS_SQL} AS DashboardStatus INTO #DashboardTasks
- FROM dbo.PemsTaskInstances WHERE 1=1 ${scopeSql};
+ FROM dbo.PemsTaskInstances WHERE ISNULL(Source,'')<>'REPLACEMENT' ${scopeSql};
  SELECT DashboardStatus,COUNT_BIG(*) AS Total,
  COUNT_BIG(CASE WHEN DashboardStatus NOT IN ('COMPLETED','CANCELLED') AND DueDate<@asOf THEN 1 END) AS Overdue,
  COUNT_BIG(CASE WHEN SLAStatus='BREACHED' AND DashboardStatus NOT IN ('COMPLETED','CANCELLED') THEN 1 END) AS Breached,

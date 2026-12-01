@@ -2,6 +2,7 @@ import React from 'react';
 import { Typography, Empty } from 'antd';
 import { CoffeeOutlined, AuditOutlined, ThunderboltOutlined, WarningOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
+import { existingTaskLocation } from '../../utils/taskExperience';
 import dayjs from 'dayjs';
 import { formatDuration, FRIENDLY_STATUS } from '../../utils/dayPlanner';
 import { accentFor, REVIEW_ACCENT, BREAK_ACCENT } from './myDayTheme';
@@ -82,10 +83,10 @@ export default function DayTimeline({ plan, now, nextKey, onOpen }) {
             <div
               className="md-slot__card review"
               style={{ '--md-accent': REVIEW_ACCENT }}
-              onClick={() => navigate('/tasks/reviews')}
+              onClick={() => navigate(existingTaskLocation('reviews'))}
               role="button"
               tabIndex={0}
-              onKeyDown={slotKey(() => navigate('/tasks/reviews'))}
+              onKeyDown={slotKey(() => navigate(existingTaskLocation('reviews')))}
             >
               <div className="md-slot__head">
                 <Text strong className="md-slot__review-title"><AuditOutlined /> Review block</Text>

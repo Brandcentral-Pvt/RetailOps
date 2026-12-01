@@ -203,14 +203,16 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
       return insertDraft(tx,t,user,d);
     });
   }
-  async function listStudioVersions({actorId,page=1,limit=25}) {
+  async function listStudioVersions({actorId,page=1,limit=25,templateId}) {
     requireEnabled();
     if(!Number.isSafeInteger(page)||page<1||page>100000||!Number.isSafeInteger(limit)||limit<1||limit>100)throw fail('Invalid pagination.');
     return transaction(async tx=>{
       await administrator(tx,actorId);
-      const count=(await tx.request().query('SELECT COUNT_BIG(*) n FROM dbo.PemsTaskTemplateVersions;')).recordset[0].n;
-      const rows=(await tx.request().input('skip',sql.Int,(page-1)*limit).input('take',sql.Int,limit)
-        .query("SELECT v.Id id,v.TemplateId templateId,v.VersionNumber version,v.Revision revision,v.Status status,v.DefinitionHash hash,v.CreatedAtUtc createdAt,v.PublishedAtUtc publishedAt,t.RetiredAt retiredAt,JSON_VALUE(v.DefinitionJson,'$.name') name,JSON_VALUE(v.DefinitionJson,'$.viewKey') viewKey FROM dbo.PemsTaskTemplateVersions v JOIN dbo.PemsTaskTemplates t ON t.Id=v.TemplateId ORDER BY v.CreatedAtUtc DESC,v.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;")).recordset;
+      const filter=templateId==null?null:id(templateId);
+      const request=()=>tx.request().input('templateId',sql.VarChar(50),filter);
+      const count=(await request().query('SELECT COUNT_BIG(*) n FROM dbo.PemsTaskTemplateVersions WHERE (@templateId IS NULL OR TemplateId=@templateId);')).recordset[0].n;
+      const rows=(await request().input('skip',sql.Int,(page-1)*limit).input('take',sql.Int,limit)
+        .query("SELECT v.Id id,v.TemplateId templateId,v.VersionNumber version,v.Revision revision,v.Status status,v.DefinitionHash hash,v.CreatedAtUtc createdAt,v.PublishedAtUtc publishedAt,t.RetiredAt retiredAt,JSON_VALUE(v.DefinitionJson,'$.name') name,JSON_VALUE(v.DefinitionJson,'$.viewKey') viewKey FROM dbo.PemsTaskTemplateVersions v JOIN dbo.PemsTaskTemplates t ON t.Id=v.TemplateId WHERE (@templateId IS NULL OR v.TemplateId=@templateId) ORDER BY v.CreatedAtUtc DESC,v.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;")).recordset;
       return {versions:rows,pagination:{page,limit,total:Number(count)}};
     });
   }

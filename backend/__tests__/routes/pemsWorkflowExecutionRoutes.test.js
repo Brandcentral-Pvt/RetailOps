@@ -33,6 +33,7 @@ jest.mock('../../database/db', () => ({
 jest.mock('../../middleware/auth', () => ({
   auth: (req, res, next) => { req.user = mockActor; next(); },
   requirePermission: () => (req, res, next) => next(),
+  requireAnyPermission: () => (req, res, next) => next(),
 }));
 jest.mock('../../middleware/cache', () => ({
   cacheRoute: () => (req, res, next) => next(),

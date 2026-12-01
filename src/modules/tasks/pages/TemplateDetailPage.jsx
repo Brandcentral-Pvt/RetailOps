@@ -2,7 +2,7 @@ import { Spinner } from "@/components/Spinner";
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   Card, Row, Col, Descriptions, Tag, Typography, Space, Spin, Button,
-  Statistic, Tabs, Empty, Badge, Divider, Progress, Tooltip, Popconfirm, App
+  Statistic, Tabs, Empty, Badge, Divider, Progress, Tooltip, Popconfirm, App, Alert
 } from 'antd';
 import {
   ArrowLeftOutlined, EditOutlined, CopyOutlined, PlayCircleOutlined,
@@ -13,6 +13,8 @@ import {
 } from '@ant-design/icons';
 import { useNavigate, useParams } from 'react-router-dom';
 import tasksApi from '../services/tasksApi';
+import VersionedTemplateDetail from '../components/VersionedTemplateDetail';
+import { isVersionedTemplate, templateEditLocation, templateRunLocation } from '../utils/templateNavigation';
 import { useAuth } from '../../../contexts/AuthContext';
 import { FREQUENCIES, CATEGORIES, PRIORITIES, DEPARTMENTS } from '../constants';
 // See the note in TaskTemplatesPage.jsx: this page renders .tpl-detail-* and
@@ -43,28 +45,16 @@ export default function TemplateDetailPage() {
   const [instances, setInstances] = useState([]);
   const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState(false);
-
-  const load = async () => {
-    setLoading(true);
-    try {
-      const [detail, recentRes] = await Promise.all([
-        tasksApi.getTemplateDetail(id),
-        tasksApi.getInstances({ templateId: id, limit: 10 }).catch(() => ({ success: false })),
-      ]);
-      if (detail.success) {
-        setTemplate(detail.data);
-        setAnalytics(detail.data.analytics || {});
-        setAssignmentRules(detail.data.assignmentRules);
-      }
-      if (recentRes.success) setInstances(recentRes.instances || []);
-    } catch (err) { console.error(err); }
-    finally { setLoading(false); }
-  };
+  const [loadError, setLoadError] = useState(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
 
   useEffect(() => {
     let mounted = true;
     const doLoad = async () => {
       setLoading(true);
+      setLoadError(null);
+      setTemplate(null);
+      setInstances([]);
       try {
         const [detail, recentRes] = await Promise.all([
           tasksApi.getTemplateDetail(id),
@@ -77,12 +67,12 @@ export default function TemplateDetailPage() {
           setAssignmentRules(detail.data.assignmentRules);
         }
         if (recentRes.success) setInstances(recentRes.instances || []);
-      } catch (err) { console.error(err); }
+      } catch (err) { if (mounted) setLoadError(err.message || 'The template could not be loaded.'); }
       finally { if (mounted) setLoading(false); }
     };
     doLoad();
     return () => { mounted = false; };
-  }, [id]);
+  }, [id, loadAttempt]);
 
   const subTasks = useMemo(() => template?.SubTaskDefinitions || [], [template]);
   const totalActivities = useMemo(() => subTasks.reduce((s, st) => s + (st.activities?.length || 0), 0), [subTasks]);
@@ -98,6 +88,8 @@ export default function TemplateDetailPage() {
   };
 
   if (loading) return <div style={{ textAlign: 'center', padding: 80 }}><Spinner /></div>;
+  if (loadError) return <Card><Alert type="error" showIcon message="Could not load this template" description={loadError} action={<Button onClick={() => setLoadAttempt(value => value + 1)}>Retry</Button>} /></Card>;
+  if (isVersionedTemplate(template)) return <VersionedTemplateDetail key={template.Id} template={template} />;
   if (!template) return <Empty description="Template not found" style={{ padding: 60 }} />;
 
   const tabItems = [
@@ -106,7 +98,7 @@ export default function TemplateDetailPage() {
       label: <Space><OrderedListOutlined /> Playbook</Space>,
       children: subTasks.length === 0 ? (
         <Empty description="No SOP / phases defined for this template yet." image={Empty.PRESENTED_IMAGE_SIMPLE}>
-          <Button type="primary" icon={<EditOutlined />} onClick={() => navigate(`/tasks/templates?edit=${id}`)}>Define playbook</Button>
+          <Button type="primary" icon={<EditOutlined />} onClick={() => navigate(templateEditLocation(template))}>Define playbook</Button>
         </Empty>
       ) : (
         <div>
@@ -204,7 +196,7 @@ export default function TemplateDetailPage() {
                 const wf = { DRAFT:{c:'#64748b',l:'Draft'}, ASSIGNED:{c:'#0288D1',l:'Assigned'}, IN_PROGRESS:{c:'#1976D2',l:'In Progress'}, UNDER_REVIEW:{c:'#9C27B0',l:'Review'}, APPROVED:{c:'#2E7D32',l:'Approved'}, REJECTED:{c:'#D32F2F',l:'Rejected'}, CANCELLED:{c:'#94a3b8',l:'Cancelled'} };
                 const s = wf[i.Status] || { c: '#64748b', l: i.Status };
                 return (
-                  <div key={i.Id} onClick={() => navigate(`/tasks/operations`)} style={{ padding: '10px 14px', borderRadius: 10, border: '1px solid #f1f5f9', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div key={i.Id} onClick={() => navigate(`/tasks/operations?${new URLSearchParams({ taskSystem: 'existing', task: i.Id })}`)} style={{ padding: '10px 14px', borderRadius: 10, border: '1px solid #f1f5f9', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <Space size={10}>
                       <Text code style={{ fontSize: 11 }}>{i.InstanceCode}</Text>
                       <Text style={{ fontSize: 12 }}>{i.Title}</Text>
@@ -234,7 +226,7 @@ export default function TemplateDetailPage() {
         </Descriptions>
       ) : (
         <Empty description="No assignment rules configured." image={Empty.PRESENTED_IMAGE_SIMPLE}>
-          <Button icon={<EditOutlined />} onClick={() => navigate(`/tasks/templates?edit=${id}`)}>Configure</Button>
+          <Button icon={<EditOutlined />} onClick={() => navigate(templateEditLocation(template))}>Configure</Button>
         </Empty>
       ),
     },
@@ -268,9 +260,9 @@ export default function TemplateDetailPage() {
               </div>
             </div>
             <Space wrap>
-              <Button disabled={Boolean(template.RetiredAt)} type="primary" icon={<PlayCircleOutlined />} size="large" onClick={() => navigate(`/tasks/operations?template=${id}&new=1`)} style={{ borderRadius: 12, fontWeight: 700, background: 'linear-gradient(135deg,#10b981,#059669)', border: 'none', boxShadow: '0 8px 20px -8px rgba(16,185,129,0.5)' }}>Run task from template</Button>
-              <Button disabled={Boolean(template.RetiredAt)} icon={<EditOutlined />} size="large" onClick={() => navigate(`/tasks/templates?edit=${id}`)} style={{ borderRadius: 12, fontWeight: 600 }}>Edit</Button>
-              <Button icon={<CopyOutlined />} size="large" onClick={() => navigate(`/tasks/templates?clone=${id}`)} style={{ borderRadius: 12, fontWeight: 600 }}>Clone</Button>
+              <Button disabled={Boolean(template.RetiredAt)} type="primary" icon={<PlayCircleOutlined />} size="large" onClick={() => navigate(templateRunLocation(template))} style={{ borderRadius: 12, fontWeight: 700, background: 'linear-gradient(135deg,#10b981,#059669)', border: 'none', boxShadow: '0 8px 20px -8px rgba(16,185,129,0.5)' }}>Run task from template</Button>
+              <Button disabled={Boolean(template.RetiredAt)} icon={<EditOutlined />} size="large" onClick={() => navigate(templateEditLocation(template))} style={{ borderRadius: 12, fontWeight: 600 }}>Edit</Button>
+              <Button icon={<CopyOutlined />} size="large" onClick={() => navigate(templateEditLocation(template, 'clone'))} style={{ borderRadius: 12, fontWeight: 600 }}>Clone</Button>
               {canRetire && !template.RetiredAt && <Popconfirm title="Retire this template?" description="Stops new tasks and schedules. Existing task history is preserved." onConfirm={handleDelete} okText="Retire" okButtonProps={{ danger: true }}>
                 <Button danger icon={<DeleteOutlined />} size="large" style={{ borderRadius: 12 }} disabled={Boolean(template.RetiredAt)} loading={deleting}>Retire</Button>
               </Popconfirm>}

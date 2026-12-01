@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Checkbox, Col, Drawer, Empty, Form, Input, InputNumber, Pagination, Row, Select, Space, Spin, Switch, Tag, Typography } from 'antd';
 import { PlusOutlined, EyeOutlined, SaveOutlined, CheckCircleOutlined, DeleteOutlined, ReloadOutlined } from '@ant-design/icons';
 import tasksApi from '../services/tasksApi';
@@ -69,7 +69,7 @@ function ActivityEditor({activity,update,remove,disabled,canRemove,previousField
     </Row>
     <Form.Item label="Show activity when" extra="Conditions reference a required field in an earlier required activity. They are evaluated only after that activity is completed.">
       <Select allowClear placeholder="Always visible" value={a.visibleWhen?.field} options={previousFields.map(f=>({value:f.reference,label:f.activityTitle+' / '+f.label}))}
-        onChange={field=>{const {visibleWhen,...rest}=a;const source=previousFields.find(f=>f.reference===field);update(field?{...rest,visibleWhen:{field,operator:'equals',value:source.type==='boolean'?true:source.type==='number'?0:source.type==='select'?source.options[0]:''}}:rest);}}/>
+        onChange={field=>{const {visibleWhen:_visibleWhen,...rest}=a;const source=previousFields.find(f=>f.reference===field);update(field?{...rest,visibleWhen:{field,operator:'equals',value:source.type==='boolean'?true:source.type==='number'?0:source.type==='select'?source.options[0]:''}}:rest);}}/>
     </Form.Item>
     {a.visibleWhen&&<Card size="small" style={{marginBottom:8}}>
       {(()=>{const f=previousFields.find(x=>x.reference===a.visibleWhen.field),c=a.visibleWhen;
@@ -82,61 +82,108 @@ function ActivityEditor({activity,update,remove,disabled,canRemove,previousField
       })()}
     </Card>}
     {a.fields.map((f,i)=><Card key={f.key} size="small" style={{marginBottom:8}} extra={<Button type="text" danger icon={<DeleteOutlined/>} disabled={disabled} onClick={()=>update({...a,fields:a.fields.filter((_,j)=>i!==j)})} aria-label="Remove field"/>}>
-      <Row gutter={8}><Col xs={24} sm={12}><Form.Item label="Input label"><Input value={f.label} maxLength={140} onChange={e=>updateField(i,{label:e.target.value})}/></Form.Item></Col><Col xs={24} sm={12}><Form.Item label="Input type"><Select value={f.type} options={fieldTypes.map(value=>({value,label:value}))} onChange={type=>{const {options,min,max,minLength,maxLength,...rest}=f;update({...a,fields:a.fields.map((item,j)=>j===i?{...rest,type,...(type==='select'?{options:['Option 1','Option 2']}: {})}:item)});}}/></Form.Item></Col></Row>
+      <Row gutter={8}><Col xs={24} sm={12}><Form.Item label="Input label"><Input value={f.label} maxLength={140} onChange={e=>updateField(i,{label:e.target.value})}/></Form.Item></Col><Col xs={24} sm={12}><Form.Item label="Input type"><Select value={f.type} options={fieldTypes.map(value=>({value,label:value}))} onChange={type=>{const {options:_options,min:_min,max:_max,minLength:_minLength,maxLength:_maxLength,...rest}=f;update({...a,fields:a.fields.map((item,j)=>j===i?{...rest,type,...(type==='select'?{options:['Option 1','Option 2']}: {})}:item)});}}/></Form.Item></Col></Row>
       {f.type==='select'&&<Form.Item label="Choices"><Select mode="tags" value={f.options||[]} options={(f.options||[]).map(value=>({value,label:value}))} onChange={options=>updateField(i,{options})}/></Form.Item>}
       <Space><Switch checked={f.required} onChange={required=>updateField(i,{required})}/><Text>Required input</Text></Space>
     </Card>)}
     <Button disabled={disabled||a.fields.length>=20} icon={<PlusOutlined/>} onClick={()=>update({...a,fields:[...a.fields,{key:uid('field'),label:'New input',type:'text',required:true}]})}>Add input</Button>
   </Card>;
 }
-function Studio({open,onClose,onSaved,executionEnabled}){
+export function TemplateStudio({open=true,onClose,onSaved,executionEnabled,embedded=false,hideLibrary=false,initialTemplateId=null,initialVersionId=null,initialMode='view',onSelected,onPermissionDenied}){
   const [definition,setDefinition]=useState(initial);
   const [selected,setSelected]=useState(null),[parentId,setParentId]=useState(null);
   const [versions,setVersions]=useState([]),[page,setPage]=useState(1),[total,setTotal]=useState(0);
   const [employees,setEmployees]=useState([]),[reviewers,setReviewers]=useState([]);
   const [releaseAssignee,setReleaseAssignee]=useState(null),[releaseDate,setReleaseDate]=useState(''),[releaseResult,setReleaseResult]=useState(null);
   const [busy,setBusy]=useState(false),[error,setError]=useState(null),[preview,setPreview]=useState(null),[dirty,setDirty]=useState(false);
+  const [contextReady,setContextReady]=useState(!initialTemplateId),[loadAttempt,setLoadAttempt]=useState(0);
+  const mounted=useRef(true),operation=useRef(0),operationLock=useRef(false);
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
   const frozen=Boolean(selected&&(selected.status==='PUBLISHED'||selected.retiredAt));
   const disabled=busy||frozen;
   function update(patch){setDefinition(old=>({...old,...patch}));setDirty(true);setPreview(null);setError(null);}
   function changeView(viewKey){setDefinition(old=>{const {buyBox,...rest}=old;return {...rest,viewKey,...(viewKey==='BUY_BOX_V1'?{buyBox:buyBox||buyBoxPolicy(),workflow:buyBoxWorkflow()}:{})};});setDirty(true);setPreview(null);setError(null);}
   function patchPhase(index,phase){update({workflow:{...definition.workflow,phases:definition.workflow.phases.map((p,i)=>i===index?phase:p)}});}
   function reset(viewKey='STANDARD_V1'){setDefinition(initial(viewKey));setSelected(null);setParentId(null);setPreview(null);setDirty(false);setError(null);}
-  async function loadVersions(p=page){const res=await tasksApi.studioVersions(p,20);setVersions(res.data.versions);setTotal(res.data.pagination.total);setPage(p);}
-  function report(e){const fields=e.payload?.validation?.errors;setError([e.message,...(Array.isArray(fields)?fields.map(x=>x.field+': '+x.message):[])].join('\n'));}
-  async function perform(fn){setBusy(true);setError(null);try{await fn();}catch(e){report(e);}finally{setBusy(false);}}
-  useEffect(()=>{if(!open)return;let active=true;setBusy(true);setError(null);
-    Promise.all([tasksApi.studioVersions(1,20),tasksApi.getBrandManagers(),tasksApi.getReviewers()]).then(([v,e,r])=>{if(!active)return;setVersions(v.data.versions);setTotal(v.data.pagination.total);setPage(1);setEmployees(e.data||[]);setReviewers(r.data||[]);}).catch(e=>{if(active)report(e);}).finally(()=>{if(active)setBusy(false);});
+  async function loadVersions(p=page,current=()=>mounted.current){const res=await tasksApi.studioVersions(p,20,initialTemplateId||undefined);if(!current())return;setVersions(res.data.versions);setTotal(res.data.pagination.total);setPage(p);}
+  const report=useCallback(e=>{
+    if(e.status===401||e.status===403){
+      setSelected(null);setParentId(null);setDefinition(initial());setVersions([]);setEmployees([]);setReviewers([]);setPreview(null);setReleaseResult(null);setDirty(false);setContextReady(false);
+      onPermissionDenied?.();
+    }
+    const fields=e.payload?.validation?.errors;setError([e.message,...(Array.isArray(fields)?fields.map(x=>x.field+': '+x.message):[])].join('\n'));
+  },[onPermissionDenied]);
+  async function perform(fn){
+    if(operationLock.current)return;
+    const ticket=++operation.current,current=()=>mounted.current&&ticket===operation.current;
+    operationLock.current=true;setBusy(true);setError(null);
+    try{await fn(current);}catch(e){if(current())report(e);}finally{if(current()){operationLock.current=false;setBusy(false);}}
+  }
+  // Opening a version synchronizes this editor with an external server definition.
+  // eslint-disable-next-line react-hooks/set-state-in-effect
+  useEffect(()=>{if(!open)return;let active=true;setBusy(true);setError(null);setContextReady(!initialTemplateId);
+    Promise.all([
+      tasksApi.studioVersions(1,20,initialTemplateId||undefined),tasksApi.getBrandManagers(),tasksApi.getReviewers(),
+      initialTemplateId&&initialVersionId?tasksApi.studioVersion(initialTemplateId,initialVersionId):Promise.resolve(null)
+    ]).then(([v,e,r,detail])=>{
+      if(!active)return;
+      setVersions(v.data.versions);setTotal(v.data.pagination.total);setPage(1);setEmployees(e.data||[]);setReviewers(r.data||[]);
+      if(initialTemplateId&&!detail)throw new Error('No template version was selected. Return to the template library and select a version.');
+      if(detail){
+        const selectedVersion=detail.data;
+        if(initialMode==='clone'){
+          setSelected(null);setParentId(null);setDefinition({...clone(selectedVersion.definition),name:(selectedVersion.definition.name+' (Copy)').slice(0,180)});setDirty(true);
+        }else if(initialMode==='new-version'){
+          if(selectedVersion.retiredAt)throw new Error('Retired templates cannot receive new versions.');
+          setSelected(null);setParentId(selectedVersion.templateId);setDefinition(clone(selectedVersion.definition));setDirty(true);
+        }else{
+          setSelected(selectedVersion);setDefinition(selectedVersion.definition);setParentId(selectedVersion.templateId);setDirty(false);
+        }
+      }
+      setContextReady(true);
+    }).catch(e=>{if(active)report(e);}).finally(()=>{if(active)setBusy(false);});
     return()=>{active=false;};
-  },[open]);
-  function load(row){setReleaseResult(null);setReleaseAssignee(null);setReleaseDate('');perform(async()=>{const r=await tasksApi.studioVersion(row.templateId,row.id);setSelected(r.data);setDefinition(r.data.definition);setParentId(r.data.templateId);setDirty(false);setPreview(null);});}
-  function save(){perform(async()=>{
-    const r=selected?await tasksApi.studioSaveDraft(selected.templateId,selected.id,selected.revision,definition):await tasksApi.studioCreateDraft(definition,parentId);
-    const detail=await tasksApi.studioVersion(selected?.templateId||r.data.templateId,r.data.id);
-    setSelected(detail.data);setDefinition(detail.data.definition);setParentId(detail.data.templateId);setDirty(false);setPreview(null);await loadVersions(1);onSaved?.();
+  },[open,initialTemplateId,initialVersionId,initialMode,loadAttempt,report]);
+  function load(row){setReleaseResult(null);setReleaseAssignee(null);setReleaseDate('');perform(async current=>{
+    const r=await tasksApi.studioVersion(row.templateId,row.id);if(!current())return;
+    setSelected(r.data);setDefinition(r.data.definition);setParentId(r.data.templateId);setDirty(false);setPreview(null);setContextReady(true);onSelected?.(r.data);
   });}
-  function publish(){perform(async()=>{
-    await tasksApi.studioPublish(selected.templateId,selected.id,selected.revision);
-    const detail=await tasksApi.studioVersion(selected.templateId,selected.id);
-    setSelected(detail.data);setDefinition(detail.data.definition);setPreview(null);setDirty(false);await loadVersions(1);onSaved?.();
+  function save(){perform(async current=>{
+    const r=selected?await tasksApi.studioSaveDraft(selected.templateId,selected.id,selected.revision,definition):await tasksApi.studioCreateDraft(definition,parentId);
+    if(!current())return;
+    const receipt={...r.data,templateId:selected?.templateId||r.data.templateId};
+    setDirty(false);setPreview(null);
+    // The committed identity is known before optional detail/library reads.
+    // Navigate to it immediately; a failed refresh must not leave an old URL.
+    if(onSaved){onSaved(receipt);return;}
+    const detail=await tasksApi.studioVersion(receipt.templateId,receipt.id);if(!current())return;
+    setSelected(detail.data);setDefinition(detail.data.definition);setParentId(detail.data.templateId);await loadVersions(1,current);
+  });}
+  function publish(){perform(async current=>{
+    const r=await tasksApi.studioPublish(selected.templateId,selected.id,selected.revision);if(!current())return;
+    setPreview(null);setDirty(false);
+    if(onSaved){onSaved({...r.data,templateId:selected.templateId});return;}
+    const detail=await tasksApi.studioVersion(selected.templateId,selected.id);if(!current())return;
+    setSelected(detail.data);setDefinition(detail.data.definition);await loadVersions(1,current);
   });}
   const schedule=definition.schedule||{frequency:'MANUAL',timeZone:'Asia/Kolkata'};
   function priorFields(pi,ai){return definition.workflow.phases.flatMap((p,pj)=>p.activities.filter((a,aj)=>pj<pi||(pj===pi&&aj<ai))).filter(a=>a.required).flatMap(a=>a.fields.filter(f=>f.required).map(f=>({...f,reference:a.key+'.'+f.key,activityTitle:a.title})));}
-  function release(){perform(async()=>{const when=new Date(releaseDate);if(!Number.isFinite(when.valueOf()))throw new Error('Choose an occurrence date and time.');const r=await tasksApi.studioRelease(selected.templateId,selected.id,{assigneeId:releaseAssignee,occurrenceAtUtc:when.toISOString()});setReleaseResult(r.data);});}
+  function release(){perform(async current=>{const when=new Date(releaseDate);if(!Number.isFinite(when.valueOf()))throw new Error('Choose an occurrence date and time.');const r=await tasksApi.studioRelease(selected.templateId,selected.id,{assigneeId:releaseAssignee,occurrenceAtUtc:when.toISOString()});if(current())setReleaseResult(r.data);});}
   function patchSchedule(patch){update({schedule:{...schedule,...patch}});}
   const canPublish=!busy&&!frozen&&!dirty&&selected?.status==='DRAFT'&&preview?.publishable&&preview.hash===selected.hash;
-  return <Drawer title="Replacement Task Template Studio" open={open} onClose={busy?undefined:onClose} width="min(1180px, 100vw)" extra={<Space wrap><Tag color="gold">Staging only</Tag>{dirty&&<Tag color="orange">Unsaved</Tag>}<Button disabled={busy} onClick={()=>{if(!dirty||window.confirm('Discard unsaved changes?'))reset();}}>New draft</Button></Space>}>
+  const controls=<Space wrap><Tag color="gold">Staging only</Tag>{dirty&&<Tag color="orange">Unsaved changes</Tag>}{!initialTemplateId&&<Button disabled={busy} onClick={()=>{if(!dirty||window.confirm('Discard unsaved changes?'))reset();}}>New draft</Button>}</Space>;
+  const content=<>
     <Alert showIcon type="info" message="Build and publish immutable template versions" description="Publishing does not activate recurrence or employee tasks. Buy Box observation capture requires a separate staging gate; recurring schedules remain disabled. Staging execution requires the separate server gate." style={{marginBottom:16}}/>
     {error&&<Alert showIcon closable onClose={()=>setError(null)} type="error" message={<span style={{whiteSpace:'pre-line'}}>{error}</span>} style={{marginBottom:12}}/>}
-    <Row gutter={[16,16]} align="top">
-      <Col xs={24} lg={7}>
-        <Card size="small" title="Version library" extra={<Button icon={<ReloadOutlined/>} type="text" disabled={busy} onClick={()=>perform(()=>loadVersions())} aria-label="Refresh versions"/>}>
-          {versions.length===0?<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No replacement versions yet"/>:versions.map(row=><Button key={row.id} block type={selected?.id===row.id?'primary':'default'} disabled={busy} onClick={()=>{if(!dirty||window.confirm('Discard unsaved changes?'))load(row);}} style={{height:'auto',marginBottom:8,textAlign:'left',whiteSpace:'normal'}}><div><Text strong>{row.name}</Text><div><Tag>v{row.version}</Tag><Tag color={row.status==='PUBLISHED'?'green':'default'}>{row.retiredAt?'RETIRED':row.status}</Tag></div></div></Button>)}
-          <Pagination size="small" simple current={page} pageSize={20} total={total} onChange={p=>perform(()=>loadVersions(p))} disabled={busy}/>
+    {!contextReady?<Card><Spin spinning={busy}>{!busy&&<Button onClick={()=>setLoadAttempt(value=>value+1)}>Retry loading this version</Button>}</Spin></Card>:<Row gutter={[16,16]} align="top">
+      {!hideLibrary&&<Col xs={24} lg={7}>
+        <Card size="small" title="Version library" extra={<Button icon={<ReloadOutlined/>} type="text" disabled={busy} onClick={()=>perform(current=>loadVersions(page,current))} aria-label="Refresh versions"/>}>
+          {versions.length===0?<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No template versions yet"/>:versions.map(row=><Button key={row.id} block type={selected?.id===row.id?'primary':'default'} disabled={busy} onClick={()=>{if(!dirty||window.confirm('Discard unsaved changes?'))load(row);}} style={{height:'auto',marginBottom:8,textAlign:'left',whiteSpace:'normal'}}><div><Text strong>{row.name}</Text><div><Tag>v{row.version}</Tag><Tag color={row.status==='PUBLISHED'?'green':'default'}>{row.retiredAt?'RETIRED':row.status}</Tag></div></div></Button>)}
+          <Pagination size="small" simple current={page} pageSize={20} total={total} onChange={p=>perform(current=>loadVersions(p,current))} disabled={busy}/>
         </Card>
-        <Card size="small" title="Start from a layout" style={{marginTop:12}}><Space direction="vertical" style={{width:'100%'}}>{views.map(v=><Button block key={v.value} disabled={busy} onClick={()=>{if(!dirty||window.confirm('Discard unsaved changes?'))reset(v.value);}}>{v.label}</Button>)}</Space></Card>
-      </Col>
-      <Col xs={24} lg={17}>
+        {!initialTemplateId&&<Card size="small" title="Start from a layout" style={{marginTop:12}}><Space direction="vertical" style={{width:'100%'}}>{views.map(v=><Button block key={v.value} disabled={busy} onClick={()=>{if(!dirty||window.confirm('Discard unsaved changes?'))reset(v.value);}}>{v.label}</Button>)}</Space></Card>}
+      </Col>}
+      <Col xs={24} lg={hideLibrary?24:17}>
         <Spin spinning={busy}>
         <Card title={selected?'Version '+selected.version+' · '+selected.status:'New template draft'} size="small" extra={selected?.status==='PUBLISHED'&&!selected.retiredAt?<Button disabled={busy} onClick={()=>{setSelected(null);setPreview(null);setDirty(true);}}>New version</Button>:null}>
           <Form layout="vertical" disabled={disabled}>
@@ -172,7 +219,7 @@ function Studio({open,onClose,onSaved,executionEnabled}){
             <Button icon={<PlusOutlined/>} disabled={disabled||definition.workflow.phases.length>=30} onClick={()=>update({workflow:{...definition.workflow,phases:[...definition.workflow.phases,newPhase()]}})}>Add phase</Button>
           </Form>
           <Space wrap style={{marginTop:16}}>
-            <Button icon={<EyeOutlined/>} disabled={busy} onClick={()=>perform(async()=>{const r=await tasksApi.studioPreview(definition);setPreview(r.data);})}>Validate & preview</Button>
+            <Button icon={<EyeOutlined/>} disabled={busy} onClick={()=>perform(async current=>{const r=await tasksApi.studioPreview(definition);if(current())setPreview(r.data);})}>Validate & preview</Button>
             <Button icon={<SaveOutlined/>} disabled={disabled||Boolean(selected&&!dirty)} onClick={save}>Save draft</Button>
             <Button icon={<CheckCircleOutlined/>} type="primary" disabled={!canPublish} onClick={publish}>Publish immutable version</Button>
           </Space>
@@ -187,12 +234,7 @@ function Studio({open,onClose,onSaved,executionEnabled}){
         <Card title="Employee view preview" size="small" style={{marginTop:16}}><DefinitionPreview preview={preview}/></Card>
         </Spin>
       </Col>
-    </Row>
-  </Drawer>;
-}
-export default function ReplacementStudioLauncher({onSaved}){
-  const [enabled,setEnabled]=useState(false),[open,setOpen]=useState(false),[executionEnabled,setExecutionEnabled]=useState(false);
-  useEffect(()=>{let active=true;tasksApi.studioStatus().then(r=>{if(active){setEnabled(r.data?.enabled===true);setExecutionEnabled(r.data?.executionEnabled===true);}}).catch(()=>{});return()=>{active=false;};},[]);
-  if(!enabled)return null;
-  return <><Button type="primary" icon={<PlusOutlined/>} onClick={()=>setOpen(true)}>Template Studio</Button>{open&&<Studio open onClose={()=>setOpen(false)} onSaved={onSaved} executionEnabled={executionEnabled}/>}</>;
+    </Row>}
+  </>;
+  return embedded?<div><div style={{display:'flex',justifyContent:'flex-end',marginBottom:12}}>{controls}</div>{content}</div>:<Drawer title="Task Template Studio" open={open} onClose={busy?undefined:()=>{if(!dirty||window.confirm('Discard unsaved changes?'))onClose?.();}} width="min(1180px, 100vw)" extra={controls}>{content}</Drawer>;
 }

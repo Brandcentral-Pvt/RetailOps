@@ -1,0 +1,117 @@
+name: Tasks Module Consolidation
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [tasks/module-consolidation]
+    paths:
+      - 'backend/**'
+      - 'src/**'
+      - 'tests/task-*-consolidation.spec.js'
+      - 'package.json'
+      - 'playwright.config.js'
+      - '.github/workflows/tasks-module-consolidation.yml'
+permissions:
+  contents: read
+concurrency:
+  group: tasks-module-consolidation-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          node --check backend/migrations/115_tasks_replacement_foundation.js
+          node --check backend/services/pems/replacementFoundation.js
+          node --check backend/services/pems/pemsService.js
+          node --check backend/controllers/pems/pemsController.js
+          node --check backend/migrations/116_tasks_replacement_studio.js
+          node --check backend/routes/pems/replacementStudioRoutes.js
+          node --check backend/services/pems/replacementExecutionPlan.js
+          node --check backend/services/pems/replacementExecutionPersistence.js
+          node --check backend/migrations/117_tasks_replacement_execution.js
+          node --check backend/migrations/118_tasks_buy_box_workspace.js
+          node --check backend/services/pems/replacementBuyBoxContract.js
+          node --check backend/services/pems/replacementBuyBoxService.js
+          node --check backend/services/liveDataSyncService.js
+          node --check backend/routes/pems/replacementEmployeeRoutes.js
+          node --check backend/services/pems/templateExperience.js
+          node --check backend/services/pems/replacementOversightService.js
+          node --check backend/routes/pems/replacementOversightRoutes.js
+          node --test backend/testUtils/tasksReplacementPhase1.node.cjs backend/testUtils/tasksReplacementPhase2.node.cjs backend/testUtils/tasksReplacementPhase3.node.cjs backend/testUtils/tasksReplacementExecution.node.cjs backend/testUtils/tasksReplacementPhase4.node.cjs backend/testUtils/tasksReplacementOversight.node.cjs backend/testUtils/tasksTemplateExperience.node.cjs
+          node --test backend/testUtils/dashboardPhase3.contract.node.cjs backend/testUtils/dashboardPhase6.contract.node.cjs backend/testUtils/sellersPhase5.intelligence.node.cjs
+  sqlserver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: 'TasksReplacementDisposable#2026!'
+        ports:
+          - 1433:1433
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - run: npm install --prefix /tmp/tasks-replacement-sql --ignore-scripts --no-audit --no-fund mssql@12.8.1
+      - name: Real migration, retirement and canonical occurrence SQL
+        working-directory: backend
+        env:
+          PEMS_SQLSERVER_SMOKE: '1'
+          PEMS_TEST_SQLSERVER_PASSWORD: 'TasksReplacementDisposable#2026!'
+          PEMS_TEST_MSSQL_MODULE: '/tmp/tasks-replacement-sql/node_modules/mssql'
+        run: npm test -- --runInBand __tests__/integration/pemsReplacementFoundationSqlServer.test.js
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: npm run test:task-registry
+      - run: npm run test:planner
+      - run: npm run test:tasks-consolidation
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: Consolidated Tasks pages in the real application shell
+        run: npx playwright test tests/task-module-consolidation.spec.js tests/task-template-consolidation.spec.js tests/task-oversight-consolidation.spec.js
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tasks-consolidation-browser-evidence
+          path: test-results
+          retention-days: 7
+
+  backend-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - name: Existing template, task and seller-scope contracts
+        working-directory: backend
+        run: npm test -- --runInBand __tests__/routes/pemsConsolidationRoutes.test.js __tests__/routes/pemsChildAuthorization.test.js __tests__/routes/pemsWorkflowExecutionRoutes.test.js __tests__/routes/pemsSellerScope.test.js __tests__/routes/pemsPagination.test.js __tests__/routes/pemsInstances.test.js __tests__/routes/pemsExecutionRoles.test.js __tests__/routes/pemsWorkflowPreview.test.js __tests__/unit/pemsPhase1Instance.test.js __tests__/unit/pemsPhase2Instance.test.js __tests__/unit/templateConfig.test.js __tests__/unit/taskInstanceSnapshot.test.js

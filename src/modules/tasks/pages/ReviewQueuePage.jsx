@@ -9,10 +9,11 @@ import { useSearchParams } from 'react-router-dom';
 import tasksApi from '../services/tasksApi';
 import { WORKFLOW_STATUSES, PRIORITIES, DEPARTMENTS } from '../constants';
 import { getDueDateLabel } from '../utils/taskHealth';
-import { hasPermission, getUserId } from '../utils/rbac';
+import { getUserId } from '../utils/rbac';
 import { useAuth } from '../../../contexts/AuthContext';
 import { ReviewExecutiveKpis, formatMinutes } from '../components/ReviewExecutiveKpis';
 import ReviewWorkspace from '../components/ReviewWorkspace';
+import TaskOversightPage from '../components/TaskOversightPage';
 import { exportReviewQueueToExcel } from '../utils/exportUtils';
 import '../tasks.css';
 
@@ -63,11 +64,15 @@ function initials(name = '') {
 }
 
 export default function ReviewQueuePage() {
+  return <TaskOversightPage mode="reviews"><ExistingReviewQueue /></TaskOversightPage>;
+}
+
+function ExistingReviewQueue() {
   const { message, modal } = App.useApp();
-  const { user: currentUser } = useAuth();
+  const { user: currentUser, hasPermission: can } = useAuth();
   const meId = getUserId(currentUser);
-  const canApprove = hasPermission(currentUser, 'review.approve');
-  const canReject = hasPermission(currentUser, 'review.reject');
+  const canApprove = can('tasks_approve');
+  const canReject = can('tasks_approve');
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [instances, setInstances] = useState([]);
@@ -85,6 +90,8 @@ export default function ReviewQueuePage() {
   const [statsLoading, setStatsLoading] = useState(true);
 
   const [workspaceTaskId, setWorkspaceTaskId] = useState(searchParams.get('task') || null);
+  const linkedTaskId = searchParams.get('task');
+  useEffect(() => { setWorkspaceTaskId(linkedTaskId); }, [linkedTaskId]);
 
   // bulk dialog: { decision: 'APPROVE' | 'REJECT' } | null
   const [bulk, setBulk] = useState(null);
@@ -117,10 +124,10 @@ export default function ReviewQueuePage() {
       if (search) params.search = search;
       const res = await tasksApi.getInstances(params);
       if (seq !== reqSeq.current) return; // a newer request superseded this one
-      setInstances(res.instances || res.data || []);
+      setInstances((res.instances || res.data || []).filter(task => !task.ReplacementVersionId));
       setPagination(p => ({ ...p, total: res.pagination?.total ?? (res.instances || []).length }));
     } catch (err) {
-      if (seq === reqSeq.current) message.error(err.message || 'Failed to load review queue');
+      if (seq === reqSeq.current) { setInstances([]); setCounts({}); setStats(null); message.error(err.message || 'Failed to load review queue'); }
     } finally {
       if (seq === reqSeq.current) setLoading(false);
     }
@@ -147,7 +154,7 @@ export default function ReviewQueuePage() {
     finally { setStatsLoading(false); }
   }, []);
 
-  useEffect(() => { loadList(); }, [loadList]);
+  useEffect(() => { loadList(); return () => { reqSeq.current++; }; }, [loadList]);
   useEffect(() => { loadCounts(); }, [loadCounts]);
   useEffect(() => { loadStats(); }, [loadStats]);
 

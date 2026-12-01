@@ -80,8 +80,9 @@ function WorkspaceDetail({detail,busy,drafts,changeDraft,onCommand,onDownload}){
     </Card>}
   </Space>;
 }
-export default function ReplacementEmployeeWorkspace({standalone=false}){
+export default function ReplacementEmployeeWorkspace({standalone=false,selectedTaskId,onSelectedTaskChange}){
   const [availability,setAvailability]=useState('checking');
+  const [statusAttempt,setStatusAttempt]=useState(0);
   const [enabled,setEnabled]=useState(false),[items,setItems]=useState([]),[page,setPage]=useState(1),[total,setTotal]=useState(0),[error,setError]=useState(''),[loading,setLoading]=useState(false);
   const [detail,setDetail]=useState(null),[detailId,setDetailId]=useState(null),[detailLoading,setDetailLoading]=useState(false),[detailError,setDetailError]=useState('');
   const [busy,setBusy]=useState(false),[commandError,setCommandError]=useState(''),[drafts,setDrafts]=useState({}),[pending,setPending]=useState(null);
@@ -92,7 +93,7 @@ export default function ReplacementEmployeeWorkspace({standalone=false}){
     catch(e){if(g===generation.current){setItems([]);setTotal(0);setError(e.message);}}
     finally{if(g===generation.current)setLoading(false);}
   }
-  useEffect(()=>{let active=true;tasksApi.employeeWorkspaceStatus().then(r=>{if(!active)return;if(r.data.enabled){setEnabled(true);setAvailability('enabled');load(1);}else setAvailability('disabled');}).catch(e=>{if(active){setAvailability(e.status===403?'denied':'unavailable');}});return()=>{active=false;generation.current++;detailGeneration.current++;};},[]);
+  useEffect(()=>{let active=true;setAvailability('checking');tasksApi.employeeWorkspaceStatus().then(r=>{if(!active)return;if(r.data.enabled){setEnabled(true);setAvailability('enabled');load(1);}else{setEnabled(false);setAvailability('disabled');}}).catch(e=>{if(active){setEnabled(false);setAvailability(e.status===403?'denied':'unavailable');}});return()=>{active=false;generation.current++;detailGeneration.current++;};},[statusAttempt]);
   async function open(id,refresh=false){
     const g=++detailGeneration.current;setDetailId(id);setDetailLoading(true);setDetailError('');
     if(!refresh){setDetail(null);setDrafts({});setPending(null);setCommandError('');}
@@ -100,11 +101,25 @@ export default function ReplacementEmployeeWorkspace({standalone=false}){
     catch(e){if(g===detailGeneration.current){setDetail(null);setDetailError(e.message);if(e.status===403||e.status===404){setDrafts({});setPending(null);load(page);}}}
     finally{if(g===detailGeneration.current)setDetailLoading(false);}
   }
-  function close(){
-    if(commandLock.current)return;
-    if((Object.keys(drafts).length||pending)&&!window.confirm('Close and discard local edits or an unconfirmed command?'))return;
-    detailGeneration.current++;setDetailId(null);setDetail(null);setDetailError('');setDetailLoading(false);setDrafts({});setPending(null);
+  function applySelection(id){
+    const next=id||null;
+    if(next===detailId)return;
+    // URL changes, including Back/Forward, must honor the same edit and
+    // in-flight command guards as the drawer's Close action.
+    if(commandLock.current||((Object.keys(drafts).length||pending)&&!window.confirm('Leave this task and discard local edits or an unconfirmed command?'))){
+      onSelectedTaskChange?.(detailId,{replace:true});
+      return;
+    }
+    if(next){open(next);return;}
+    detailGeneration.current++;setDetailId(null);setDetail(null);setDrafts({});setPending(null);setCommandError('');setDetailError('');setDetailLoading(false);
   }
+  const selectionRef=useRef(applySelection);
+  selectionRef.current=applySelection;
+  useEffect(()=>{
+    if(enabled&&selectedTaskId!==undefined)selectionRef.current(selectedTaskId);
+  },[enabled,selectedTaskId]);
+  function select(id){if(onSelectedTaskChange)onSelectedTaskChange(id);else applySelection(id);}
+  function close(){select(null);}
   function changeDraft(id,value){setDrafts(old=>({...old,[id]:value}));}
   async function send(body){
     if(commandLock.current||!detailId)return false;
@@ -136,12 +151,12 @@ export default function ReplacementEmployeeWorkspace({standalone=false}){
     try{const blob=await tasksApi.employeeWorkspaceEvidence(detailId,e.id);const url=URL.createObjectURL(blob);const anchor=document.createElement('a');anchor.href=url;anchor.download=e.name;anchor.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
     catch(err){setCommandError(err.message);if(err.status===403){setDetail(null);setDrafts({});setPending(null);setDetailError(err.message);load(page);}}
   }
-  if(!enabled)return standalone?<Card title="Assigned tasks" size="small">{availability==='checking'?<Spin/>:<Alert showIcon type={availability==='unavailable'?'error':'info'} message={availability==='disabled'?'Replacement execution is not enabled in this environment':availability==='denied'?'Your current authorization does not permit replacement task execution':'Workspace status could not be verified'} description="Use the existing Tasks module for active operational work until the replacement is released. No live task counts are shown when the server gate is closed."/>}</Card>:null;
-  return <Card title="Assigned replacement tasks" size="small" style={{marginBottom:16}} extra={<Space><Tag>Staging only</Tag><Button size="small" icon={<ReloadOutlined/>} onClick={()=>load(page)} loading={loading}>Refresh</Button></Space>}>
+  if(!enabled)return standalone?<Card title="Assigned tasks" size="small">{availability==='checking'?<Spin/>:<Alert showIcon type={availability==='unavailable'?'error':'info'} message={availability==='disabled'?'Template workflows are not available in this environment':availability==='denied'?'Your current authorization does not permit task execution':'Workspace status could not be verified'} description="Use Existing tasks in My Day to continue work already assigned through the earlier workflow." action={<Button onClick={()=>setStatusAttempt(value=>value+1)}>Retry</Button>}/>}</Card>:null;
+  return <Card title="Assigned template workflows" size="small" style={{marginBottom:16}} extra={<Space><Tag>Staging only</Tag><Button size="small" icon={<ReloadOutlined/>} onClick={()=>load(page)} loading={loading}>Refresh</Button></Space>}>
     <Text type="secondary">Only tasks in your currently authorized complete portfolio are shown. Drafts are not released work.</Text>
     {error&&<Alert showIcon type="error" message={error} style={{marginTop:12}}/>}
     <Spin spinning={loading}>
-      {!items.length?<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No assigned replacement tasks"/>:items.map(t=><Button block key={t.id} onClick={()=>open(t.id)} style={{height:'auto',whiteSpace:'normal',textAlign:'left',marginTop:8}}><Space wrap><Text strong>{t.title}</Text><Tag>{t.status}</Tag><Tag>{t.portfolioCount} portfolios</Tag></Space></Button>)}
+      {!items.length?<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No assigned template workflows"/>:items.map(t=><Button block key={t.id} onClick={()=>select(t.id)} style={{height:'auto',whiteSpace:'normal',textAlign:'left',marginTop:8}}><Space wrap><Text strong>{t.title}</Text><Tag>{t.status}</Tag><Tag>{t.portfolioCount} portfolios</Tag></Space></Button>)}
       {total>25&&<Pagination simple current={page} pageSize={25} total={total} onChange={load} style={{marginTop:12}}/>}
     </Spin>
     <Drawer title="Assigned task workspace" width={detail?.plan?.viewKey==='BUY_BOX_V1'?'min(1440px, 100vw)':'min(960px, 100vw)'} open={Boolean(detailId)} onClose={close} maskClosable={!busy} extra={<Space>

@@ -1,6 +1,6 @@
 import { Spinner } from "@/components/Spinner";
-import React, { useState, useEffect, useMemo } from 'react';
-import { Card, Row, Col, Table, Tag, Progress, Typography, Space, Segmented, Spin, Button, Tabs, Statistic, Empty, Tooltip } from 'antd';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { Alert, Card, Row, Col, Table, Tag, Progress, Typography, Space, Segmented, Spin, Button, Tabs, Statistic, Empty, Tooltip } from 'antd';
 import {
   TrophyOutlined, TeamOutlined, UserOutlined, BarChartOutlined,
   ReloadOutlined, CheckCircleOutlined, ClockCircleOutlined,
@@ -15,6 +15,8 @@ const { Text, Title } = Typography;
 export default function TaskAnalyticsPage() {
   const [period, setPeriod] = useState('all');
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const request = useRef(0);
   const [deptData, setDeptData] = useState([]);
   const [sellerData, setSellerData] = useState([]);
   const [managerData, setManagerData] = useState([]);
@@ -22,7 +24,8 @@ export default function TaskAnalyticsPage() {
   const [activeTab, setActiveTab] = useState('department');
 
   const loadData = async () => {
-    setLoading(true);
+    const sequence = ++request.current;
+    setLoading(true); setError('');
     try {
       const params = {};
       const now = new Date();
@@ -36,15 +39,18 @@ export default function TaskAnalyticsPage() {
         tasksApi.getBrandManagerPerformance(params),
         tasksApi.getReviewerPerformance(params),
       ]);
+      if (sequence !== request.current) return;
+      if (![deptRes, sellerRes, mgrRes, revRes].every(result => result.success && Array.isArray(result.data))) throw new Error('Incomplete report response.');
       if (deptRes.success) setDeptData(deptRes.data);
       if (sellerRes.success) setSellerData(sellerRes.data);
       if (mgrRes.success) setManagerData(mgrRes.data);
       if (revRes.success) setReviewerData(revRes.data);
-    } catch (err) { console.error('Analytics error:', err); }
-    finally { setLoading(false); }
+    } catch (err) {
+      if (sequence === request.current) { setError(err.message || 'Analytics could not be loaded.'); setDeptData([]); setSellerData([]); setManagerData([]); setReviewerData([]); }
+    } finally { if (sequence === request.current) setLoading(false); }
   };
 
-  useEffect(() => { loadData(); }, [period]);
+  useEffect(() => { loadData(); return () => { request.current++; }; }, [period]);
 
   // Summary KPIs
   const summaryKpis = useMemo(() => {
@@ -263,10 +269,12 @@ export default function TaskAnalyticsPage() {
     },
   ];
 
+  if (error) return <Alert type="error" showIcon message="Task analytics could not be loaded" description={error} action={<Button onClick={loadData}>Retry</Button>} />;
+
   return (
     <div style={{ background: '#f8fafc', minHeight: '100%', padding: '0 24px' }}>
       {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px 0', marginBottom: 12 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', justifyContent: 'space-between', padding: '16px 0', marginBottom: 12 }}>
         <Space>
           <Title level={4} style={{ margin: 0 }}>Analytics</Title>
           <Tag color="blue" style={{ borderRadius: "var(--radius-lg)", fontWeight: 600 }}>Performance Reports</Tag>

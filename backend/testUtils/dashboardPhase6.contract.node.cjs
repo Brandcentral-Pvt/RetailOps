@@ -53,6 +53,7 @@ test('scope and module permissions are enforced in SQL, not just hidden in UI',a
  assert.doesNotMatch(q,/PemsTaskInstances|LiveSyncSellerDetails|ScraperSellerDetails/);
  const allowed=buildOperationalBatch(scope,permissionsFor({permissions:['*']}));
  assert.match(allowed,/JOIN #OpSellers s ON s.SellerId=t.SellerId/);
+ assert.match(allowed,/WHERE ISNULL\(t.Source,''\)<>'REPLACEMENT'/);
  assert.match(allowed,/d.SellerId=s.SellerId/);
  assert.doesNotMatch(allowed,/ErrorMessage|DetailsJson|AsinsJson/);
  const empty=await readOperationalIntelligence({pool:{request(){assert.fail('empty scope touched SQL');}},scope:{empty:true},user:{permissions:['*']}});

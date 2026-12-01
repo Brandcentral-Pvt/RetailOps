@@ -9,7 +9,7 @@ import {
 import tasksApi from '../services/tasksApi';
 import { WORKFLOW_STATUSES, FREQUENCIES, PRIORITIES } from '../constants';
 import { calculateHealth, getDueDateLabel } from '../utils/taskHealth';
-import { hasPermission, getUserId } from '../utils/rbac';
+import { getUserId } from '../utils/rbac';
 import { useAuth } from '../../../contexts/AuthContext';
 import { formatMinutes } from './ReviewExecutiveKpis';
 import dayjs from 'dayjs';
@@ -74,7 +74,7 @@ function buildChecks(task, subTasks, fixState) {
 
 export default function ReviewWorkspace({ open, onClose, taskId, onRefresh, queueIds = [], onNavigate }) {
   const { message, modal } = App.useApp();
-  const { user: currentUser } = useAuth();
+  const { user: currentUser, hasPermission: can } = useAuth();
   const meId = getUserId(currentUser);
   const roleName = String(currentUser?.role?.name || currentUser?.role || '').toLowerCase();
 
@@ -95,8 +95,8 @@ export default function ReviewWorkspace({ open, onClose, taskId, onRefresh, queu
   const [myStats, setMyStats] = useState(null);
   const openedAt = useRef(Date.now());
 
-  const canApprove = hasPermission(currentUser, 'review.approve');
-  const canReject = hasPermission(currentUser, 'review.reject');
+  const canApprove = can('tasks_approve');
+  const canReject = can('tasks_approve');
 
   const loadTask = useCallback(async ({ silent = false } = {}) => {
     if (!taskId) return;

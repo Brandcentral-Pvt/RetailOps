@@ -1,21 +1,24 @@
 import { Spinner } from "@/components/Spinner";
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
-  Card, Button, Input, Select, Tag, Space, Form, Typography, Popconfirm,
-  Tooltip, Empty, App, Table, Segmented, Alert,
+  Card, Button, Input, Select, Tag, Space, Typography, Popconfirm,
+  Tooltip, Empty, App, Table, Segmented, Alert, Tabs, Pagination,
 } from 'antd';
 import {
   PlusOutlined, EditOutlined, DeleteOutlined, CopyOutlined, SearchOutlined,
   ReloadOutlined, EyeOutlined, ThunderboltOutlined, CheckSquareOutlined,
   PlayCircleOutlined, ClockCircleOutlined, FileTextOutlined, AppstoreOutlined,
   BarsOutlined, StarFilled, FireOutlined, SafetyCertificateOutlined,
-  TeamOutlined, ToolOutlined, DashboardOutlined, BulbOutlined, UploadOutlined,
+  ToolOutlined, DashboardOutlined, BulbOutlined, UploadOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import tasksApi from '../services/tasksApi';
 import DailyOpsImportModal from '../components/DailyOpsImportModal';
 import TemplateBuilder from '../components/TemplateBuilder';
-import ReplacementStudioLauncher from '../components/ReplacementTemplateStudio';
+import { TemplateStudio } from '../components/ReplacementTemplateStudio';
+import TemplateVersionLibrary from '../components/TemplateVersionLibrary';
+import useTemplateStudioStatus from '../hooks/useTemplateStudioStatus';
+import { isVersionedTemplate, templateDetailLocation, templateEditLocation, templateRunLocation } from '../utils/templateNavigation';
 import { useAuth } from '../../../contexts/AuthContext';
 import { FREQUENCIES, CATEGORIES, PRIORITIES } from '../constants';
 // The .tpl-* / .sop-* classes this page renders live in tasks.css. This page is
@@ -107,7 +110,7 @@ function TemplateCard({ tpl, canManage, canRetire, onView, onEdit, onClone, onDe
 /* ──────────────────────────────────────────────────
    Main Page
    ────────────────────────────────────────────────── */
-export default function TaskTemplatesPage() {
+function ExistingTemplateLibrary({ allowUnqualifiedNew = true }) {
   const { message } = App.useApp();
   const navigate = useNavigate();
   const { hasPermission, isAdmin, isGlobalUser } = useAuth();
@@ -121,7 +124,6 @@ export default function TaskTemplatesPage() {
   const [templates, setTemplates] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
-  const [summary, setSummary] = useState({ total: 0, active: 0, withSop: 0, scheduled: 0, automatic: 0 });
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [catFilter, setCatFilter] = useState('ALL');
@@ -136,6 +138,8 @@ export default function TaskTemplatesPage() {
   const [editingTemplate, setEditingTemplate] = useState(null);
   const [importOpen, setImportOpen] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const loadSequence = useRef(0);
+  useEffect(() => () => { loadSequence.current += 1; }, []);
 
   const generateToday = async () => {
     setGenerating(true);
@@ -150,15 +154,17 @@ export default function TaskTemplatesPage() {
   useEffect(() => { const t = setTimeout(() => { setDebouncedSearch(search); setPage(1); }, 250); return () => clearTimeout(t); }, [search]);
 
   const loadTemplates = useCallback(async (p = 1) => {
+    const sequence = ++loadSequence.current;
     setLoading(true); setLoadError(null);
     try {
-      const params = { page: p, limit: pageSize };
+      const params = { page: p, limit: pageSize, generation: 'legacy' };
       if (debouncedSearch) params.search = debouncedSearch;
       if (catFilter !== 'ALL') params.category = catFilter;
       if (freqFilter) params.frequency = freqFilter;
       if (activeFilter === 'active') params.isActive = true;
       if (activeFilter === 'draft') params.isActive = false;
       const res = await tasksApi.getTemplates(params);
+      if (sequence !== loadSequence.current) return;
       if (res.success) {
         setTemplates(res.templates || []);
         setTotal(res.pagination?.total ?? (res.templates || []).length);
@@ -166,55 +172,67 @@ export default function TaskTemplatesPage() {
         setLoadError(res.error || 'Failed to load templates');
       }
     } catch (e) {
+      if (sequence !== loadSequence.current) return;
+      setTemplates([]); setTotal(0);
       setLoadError(e.message || 'Failed to load templates');
       message.error('Failed to load templates');
-    } finally { setLoading(false); }
+    } finally { if (sequence === loadSequence.current) setLoading(false); }
   }, [debouncedSearch, catFilter, freqFilter, activeFilter]); // eslint-disable-line
 
-  const loadSummary = useCallback(async () => {
-    try {
-      const res = await tasksApi.getTemplateSummary();
-      if (res.success) setSummary(res.data || {});
-    } catch { /* summary is non-critical; the library still renders */ }
-  }, []);
-
   useEffect(() => { loadTemplates(page); }, [loadTemplates, page]);
-  // loadSummary is async — its setState runs after await, not synchronously.
-  // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => { loadSummary(); }, [loadSummary]);
 
   const openCreate = () => { setEditingTemplate(null); setBuilderOpen(true); };
-  const openEdit = (record) => { if (record.RetiredAt) { message.warning('Retired templates cannot be edited. Clone to create a new draft.'); return; } setEditingTemplate(record); setBuilderOpen(true); };
+  const openEdit = (record) => { if (isVersionedTemplate(record)) { navigate(templateEditLocation(record)); return; } if (record.RetiredAt) { message.warning('Retired templates cannot be edited. Clone to create a new draft.'); return; } setEditingTemplate(record); setBuilderOpen(true); };
   const openClone = (r) => {
+    if (isVersionedTemplate(r)) { navigate(templateEditLocation(r, 'clone')); return; }
     // Clone carries the full definition; the server assigns a fresh id/code.
     setEditingTemplate({ ...r, Id: null, TaskCode: null, RetiredAt: null, RetiredBy: null, Name: `${r.Name} (Copy)`, IsActive: false });
     setBuilderOpen(true);
   };
 
-  /* Deep links: ?new=1 | ?edit=<id> | ?clone=<id> (used by template detail page).
-     Opening the builder in response to a URL change is an external-event sync. */
-  /* eslint-disable react-hooks/set-state-in-effect */
+  // Resolve generation from the server before opening any bookmarked editor.
   useEffect(() => {
     const editId = searchParams.get('edit');
     const cloneId = searchParams.get('clone');
-    const isNew = searchParams.get('new');
-    if (!editId && !cloneId && !isNew) return;
-    const clear = () => setSearchParams({}, { replace: true });
-    if (isNew) { openCreate(); clear(); return; }
+    if (!editId && !cloneId) return undefined;
+    let active = true;
+    const clear = () => {
+      const next = new URLSearchParams(searchParams);
+      ['edit', 'clone', 'new'].forEach(key => next.delete(key));
+      next.set('taskSystem', 'existing');
+      setSearchParams(next, { replace: true });
+    };
     const id = editId || cloneId;
-    tasksApi.getTemplateDetail(id).then(r => {
-      if (r.success) { (editId ? openEdit : openClone)(r.data); }
-      else message.error('Template not found');
-    }).catch(() => message.error('Template not found')).finally(clear);
-  }, []); // eslint-disable-line
-  /* eslint-enable react-hooks/set-state-in-effect */
+    tasksApi.getTemplateDetail(id).then(result => {
+      if (!active) return;
+      if (!result.success) throw new Error('Template not found');
+      if (isVersionedTemplate(result.data)) {
+        navigate(templateEditLocation(result.data, editId ? 'edit' : 'clone'), { replace: true });
+        return;
+      }
+      (editId ? openEdit : openClone)(result.data);
+      clear();
+    }).catch(error => { if (active) { message.error(error.message || 'Template not found'); clear(); } });
+    return () => { active = false; };
+  }, [searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const creatingFromUrl = Boolean(searchParams.get('new') && !searchParams.get('edit') && !searchParams.get('clone') && (allowUnqualifiedNew || searchParams.get('taskSystem') === 'existing'));
+  const closeBuilder = () => {
+    setBuilderOpen(false);
+    if (creatingFromUrl) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('new');
+      next.set('taskSystem', 'existing');
+      setSearchParams(next, { replace: true });
+    }
+  };
 
   const handleDelete = async (id) => {
-    try { await tasksApi.deleteTemplate(id); message.success('Template retired'); loadTemplates(page); loadSummary(); }
+    try { await tasksApi.deleteTemplate(id); message.success('Template retired'); loadTemplates(page); }
     catch (err) { message.error(err.message || 'Retirement failed'); }
   };
 
-  const handleRunTemplate = (tpl) => navigate(`/tasks/operations?template=${tpl.Id}&new=1`);
+  const handleRunTemplate = (tpl) => navigate(templateRunLocation(tpl));
 
   const catChips = useMemo(() => ([
     { key: 'ALL', label: 'All', icon: <AppstoreOutlined /> },
@@ -241,9 +259,9 @@ export default function TaskTemplatesPage() {
     {
       title: '', key: 'actions', width: 180, fixed: 'right', align: 'right',
       render: (_, r) => (
-        <Space size={0}>
+        <Space size={0} onClick={event => event.stopPropagation()}>
           {canManage && !r.RetiredAt && <Tooltip title="Run"><Button type="text" size="small" icon={<PlayCircleOutlined />} onClick={() => handleRunTemplate(r)} aria-label="Run" /></Tooltip>}
-          <Tooltip title="View"><Button type="text" size="small" icon={<EyeOutlined />} onClick={() => navigate(`/tasks/templates/${r.Id}`)} aria-label="View" /></Tooltip>
+          <Tooltip title="View"><Button type="text" size="small" icon={<EyeOutlined />} onClick={() => navigate(templateDetailLocation(r))} aria-label="View" /></Tooltip>
           {canManage && !r.RetiredAt && <Tooltip title="Edit"><Button type="text" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)} aria-label="Edit" /></Tooltip>}
           {canManage && <Tooltip title="Clone"><Button type="text" size="small" icon={<CopyOutlined />} onClick={() => openClone(r)} aria-label="Clone" /></Tooltip>}
           {canRetire && !r.RetiredAt && (
@@ -257,27 +275,8 @@ export default function TaskTemplatesPage() {
   const filteredEmpty = !loading && templates.length === 0 && (debouncedSearch || catFilter !== 'ALL' || freqFilter || activeFilter !== 'all');
 
   return (
-    <div className="tpl-page">
-      <div className="tpl-page-inner">
-
-        {/* ═══ HERO ═══ */}
-        <div className="tpl-hero">
-          <span className="tpl-hero__eyebrow"><StarFilled /> Task Operating System</span>
-          <h1 className="tpl-hero__title">Task Templates</h1>
-          <p className="tpl-hero__subtitle">Define, automate and govern repeatable operational workflows.</p>
-          <div className="tpl-hero__stats">
-            <div className="tpl-hero__stat"><div className="tpl-hero__stat-val">{summary.total}</div><div className="tpl-hero__stat-lbl">Templates</div></div>
-            <div className="tpl-hero__stat"><div className="tpl-hero__stat-val">{summary.active}</div><div className="tpl-hero__stat-lbl">Active</div></div>
-            <div className="tpl-hero__stat"><div className="tpl-hero__stat-val">{summary.withSop}</div><div className="tpl-hero__stat-lbl">With SOP</div></div>
-            <div className="tpl-hero__stat"><div className="tpl-hero__stat-val"><ThunderboltOutlined /> {summary.scheduled}</div><div className="tpl-hero__stat-lbl">Scheduled</div></div>
-          </div>
-          <div className="tpl-hero__actions">
-            {canRetire && <ReplacementStudioLauncher onSaved={() => { loadTemplates(page); loadSummary(); }} />}
-            {canManage && <button className="tpl-btn-primary" onClick={openCreate}><PlusOutlined /> New template</button>}
-            <button className="tpl-btn-ghost" onClick={() => navigate('/tasks/operations')}><PlayCircleOutlined /> Run tasks</button>
-            <button className="tpl-btn-ghost" onClick={() => navigate('/rule-sets')}><BulbOutlined /> Rules that auto-create tasks</button>
-          </div>
-        </div>
+    <div>
+      <div>
 
         {/* ═══ CATEGORY CHIPS ═══ */}
         <div className="tpl-cat-chips" role="tablist" aria-label="Filter by category">
@@ -301,8 +300,9 @@ export default function TaskTemplatesPage() {
             <Segmented value={viewMode} onChange={setViewMode} options={[{ label: <span><AppstoreOutlined /> Grid</span>, value: 'grid' }, { label: <span><BarsOutlined /> Table</span>, value: 'table' }]} size="middle" aria-label="View mode" />
             {canManage && <Tooltip title="Upload the Daily Operations Master to create the team's routine tasks"><Button icon={<UploadOutlined />} onClick={() => setImportOpen(true)} size="middle">Import daily ops</Button></Tooltip>}
             {canManage && <Tooltip title="Create today's tasks now for every daily routine that hasn't run yet (safe to repeat)"><Button icon={<ThunderboltOutlined />} loading={generating} onClick={generateToday} size="middle">Generate today</Button></Tooltip>}
-            <Button icon={<ReloadOutlined />} onClick={() => { loadTemplates(page); loadSummary(); }} size="middle">Refresh</Button>
-            {canManage && <Button type="primary" icon={<PlusOutlined />} onClick={openCreate} size="middle">New template</Button>}
+            {hasPermission('rules_view') && <Button icon={<BulbOutlined />} onClick={() => navigate('/rule-sets')} size="middle">Rules</Button>}
+            <Button icon={<ReloadOutlined />} onClick={() => loadTemplates(page)} size="middle">Refresh</Button>
+            {canManage && <Button type="primary" icon={<PlusOutlined />} onClick={openCreate} size="middle">New existing template</Button>}
           </div>
         </div>
 
@@ -319,14 +319,14 @@ export default function TaskTemplatesPage() {
             <Empty description={<Text style={{ fontSize: 14, color: '#64748b' }}>{filteredEmpty ? 'No templates match your filters' : 'No templates yet'}</Text>}>
               <Space>
                 {filteredEmpty && <Button onClick={() => { setCatFilter('ALL'); setFreqFilter(null); setSearch(''); setActiveFilter('all'); }}>Clear filters</Button>}
-                {canManage && <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>Create your first template</Button>}
+                {canManage && <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>Create an existing template</Button>}
               </Space>
             </Empty>
           </Card>
         ) : viewMode === 'grid' ? (
           <div className="tpl-grid">
             {templates.map(tpl => (
-              <TemplateCard key={tpl.Id} tpl={tpl} canManage={canManage} canRetire={canRetire} onView={(t) => navigate(`/tasks/templates/${t.Id}`)} onEdit={openEdit} onClone={openClone} onDelete={handleDelete} onCreate={handleRunTemplate} />
+              <TemplateCard key={tpl.Id} tpl={tpl} canManage={canManage} canRetire={canRetire} onView={(t) => navigate(templateDetailLocation(t))} onEdit={openEdit} onClone={openClone} onDelete={handleDelete} onCreate={handleRunTemplate} />
             ))}
           </div>
         ) : (
@@ -337,28 +337,73 @@ export default function TaskTemplatesPage() {
               dataSource={templates}
               size="middle"
               scroll={{ x: 1080 }}
-              onRow={(r) => ({ onClick: () => navigate(`/tasks/templates/${r.Id}`), style: { cursor: 'pointer' } })}
+              onRow={(r) => ({ onClick: () => navigate(templateDetailLocation(r)), style: { cursor: 'pointer' } })}
               pagination={{ current: page, pageSize, total, onChange: (p) => setPage(p), showSizeChanger: false, showTotal: (t) => `${t} templates` }}
             />
           </Card>
         )}
 
         {viewMode === 'grid' && templates.length > 0 && total > templates.length && (
-          <div style={{ textAlign: 'center', marginTop: 16 }}>
-            <Button onClick={() => setPage(p => p + 1)}>Load more ({templates.length} of {total})</Button>
-          </div>
+          <Pagination style={{ marginTop: 16 }} current={page} pageSize={pageSize} total={total} onChange={setPage} showSizeChanger={false} showTotal={count => `${count} existing templates`} />
         )}
 
         {/* ═══ TEMPLATE BUILDER ═══ */}
         <TemplateBuilder
-          open={builderOpen}
-          editingTemplate={editingTemplate}
-          onClose={() => setBuilderOpen(false)}
-          onSaved={() => { setBuilderOpen(false); loadTemplates(page); loadSummary(); }}
+          open={builderOpen || creatingFromUrl}
+          editingTemplate={creatingFromUrl ? null : editingTemplate}
+          onClose={closeBuilder}
+          onSaved={() => { closeBuilder(); loadTemplates(page); }}
         />
 
-        <DailyOpsImportModal open={importOpen} onClose={() => setImportOpen(false)} onDone={() => { loadTemplates(1); loadSummary(); }} />
+        <DailyOpsImportModal open={importOpen} onClose={() => setImportOpen(false)} onDone={() => { loadTemplates(1); }} />
       </div>
     </div>
   );
+}
+
+
+export default function TaskTemplatesPage() {
+  const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
+  const { hasPermission, isAdmin, isGlobalUser } = useAuth();
+  const canUseStudio = Boolean(isAdmin || isGlobalUser) && hasPermission('tasks_manage');
+  const availability = useTemplateStudioStatus(canUseStudio);
+  const [creating, setCreating] = useState(false);
+  const requestedTab = params.get('taskSystem');
+  const hasExistingAction = Boolean(params.get('edit') || params.get('clone'));
+  const activeTab = hasExistingAction ? 'existing' : ['versioned', 'existing'].includes(requestedTab) ? requestedTab : availability.enabled ? 'versioned' : 'existing';
+  const creatingFromUrl = Boolean(!availability.loading && availability.enabled && params.get('new') && !hasExistingAction && requestedTab !== 'existing');
+  const closeStudio = () => {
+    setCreating(false);
+    if (creatingFromUrl) {
+      const next = new URLSearchParams(params);
+      next.delete('new');
+      next.set('taskSystem', 'versioned');
+      setParams(next, { replace: true });
+    }
+  };
+  const setTab = tab => {
+    const next = new URLSearchParams(params);
+    next.set('taskSystem', tab);
+    ['new', 'edit', 'clone'].forEach(key => next.delete(key));
+    setParams(next);
+  };
+  const versionedContent = availability.loading ? <Card><Spinner /> Checking template availability...</Card> : availability.error ? <Alert showIcon type="error" message="Could not check Template Studio availability" description={availability.error} action={<Button onClick={availability.retry}>Retry</Button>} /> : !canUseStudio ? <Alert showIcon type="warning" message="Template Studio access is not assigned to your role." /> : !availability.enabled ? <Alert showIcon type="info" message="Versioned templates are not enabled in this environment." description="Existing templates and their tasks remain available in the Existing templates tab." /> : <TemplateVersionLibrary onCreate={() => setCreating(true)} />;
+  return <div className="tpl-page"><div className="tpl-page-inner">
+    <div className="tpl-hero">
+      <span className="tpl-hero__eyebrow"><StarFilled /> Tasks</span>
+      <h1 className="tpl-hero__title">Task Templates</h1>
+      <p className="tpl-hero__subtitle">Create task-specific workflows, manage their published versions, and preserve existing operational work.</p>
+      <Space wrap><Button onClick={() => navigate('/tasks/operations')}>Operations Center</Button><Button onClick={() => navigate('/tasks/my-day')}>My Day</Button></Space>
+    </div>
+    {availability.error && activeTab !== 'versioned' && <Alert style={{ marginBottom: 16 }} showIcon type="error" message="Template Studio availability could not be checked" description={availability.error} action={<Button onClick={availability.retry}>Retry</Button>} />}
+    <Tabs activeKey={activeTab} onChange={setTab} destroyOnHidden items={[
+      { key: 'versioned', label: 'Versioned templates', children: versionedContent },
+      { key: 'existing', label: 'Existing templates', children: <><Alert style={{ marginBottom: 16 }} showIcon type="info" message="Existing templates and history" description="Maintain current workflows and OOS tasks here. Versioned templates open in their own saved definition and are managed in the Versioned templates tab." /><ExistingTemplateLibrary allowUnqualifiedNew={!availability.loading && !availability.enabled && !availability.error} /></> },
+    ]} />
+    {(creating || creatingFromUrl) && availability.enabled && <TemplateStudio open hideLibrary executionEnabled={availability.executionEnabled} onClose={closeStudio} onSaved={version => {
+      setCreating(false);
+      navigate(templateDetailLocation({ Id: version.templateId, isReplacement: true }, { versionId: version.id }));
+    }} />}
+  </div></div>;
 }

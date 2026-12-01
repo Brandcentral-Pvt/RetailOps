@@ -212,9 +212,9 @@ async function readTasks({ pool, sql, id, asOf, today }) {
       COUNT_BIG(CASE WHEN UPPER(Status) IN ('APPROVED','COMPLETED') AND CompletedAt>=@lookback AND CompletedAt<=@now AND DueDate IS NOT NULL THEN 1 END) AS CompletedWithDue30d,
       COUNT_BIG(CASE WHEN UPPER(Status) IN ('APPROVED','COMPLETED') AND CompletedAt>=@lookback AND CompletedAt<=@now AND CompletedAt<=DueDate THEN 1 END) AS OnTime30d,
       COUNT_BIG(CASE WHEN UPPER(Status) IN ('APPROVED','COMPLETED') AND CompletedAt>=@lookback AND CompletedAt<=@now AND ReworkCount>0 THEN 1 END) AS Reworked30d
-    FROM dbo.PemsTaskInstances WHERE SellerId=@sellerId;
+    FROM dbo.PemsTaskInstances WHERE SellerId=@sellerId AND ISNULL(Source,'')<>'REPLACEMENT';
     SELECT TOP(5) Id,Title,Status,Priority,CONVERT(varchar(23),DueDate,126) AS DueDate,SLAStatus
-    FROM dbo.PemsTaskInstances WHERE SellerId=@sellerId AND UPPER(Status) NOT IN ('APPROVED','COMPLETED','CANCELLED')
+    FROM dbo.PemsTaskInstances WHERE SellerId=@sellerId AND ISNULL(Source,'')<>'REPLACEMENT' AND UPPER(Status) NOT IN ('APPROVED','COMPLETED','CANCELLED')
     ORDER BY CASE WHEN DueDate IS NULL THEN 1 ELSE 0 END,DueDate,Id;
   `);
   if (result.recordsets?.length !== 2 || !result.recordsets[0][0]) throw new Error('Task snapshot unavailable.');

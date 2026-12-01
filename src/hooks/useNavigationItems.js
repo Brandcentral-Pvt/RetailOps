@@ -1,6 +1,7 @@
 import { useMemo, useState, useEffect } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { PERMISSIONS } from '../constants/permissions';
+import { visibleTaskSections } from '../modules/tasks/utils/taskNavigation';
 import { asinApi } from '../services/api';
 import {
     LayoutDashboard, Users, Package, BarChart3,
@@ -174,76 +175,10 @@ export function useNavigationItems() {
                     section: 'automation',
                 }
             ),
-            guard(
-                isAdmin || isGlobalUser || hasPermission('tasks_view'),
-                {
-                    key: 'my-day',
-                    label: 'My Day',
-                    path: '/tasks/my-day',
-                    icon: Calendar,
-                    section: 'automation',
-                }
-            ),
-            guard(
-                hasPermission('tasks_view'),
-                {
-                    key: 'tasks-workspace',
-                    label: 'Tasks Workspace',
-                    path: '/tasks/workspace',
-                    icon: ListTodo,
-                    section: 'automation',
-                }
-            ),
-            guard(
-                isAdmin || isGlobalUser || hasPermission('tasks_view'),
-                {
-                    key: 'task-performance',
-                    label: 'Task Performance',
-                    path: '/tasks/dashboard',
-                    icon: BarChart2,
-                    section: 'automation',
-                }
-            ),
-            guard(
-                isAdmin || isGlobalUser || hasPermission('tasks_manage'),
-                {
-                    key: 'task-templates',
-                    label: 'Task Templates',
-                    path: '/tasks/templates',
-                    icon: ClipboardList,
-                    section: 'automation',
-                }
-            ),
-            guard(
-                isAdmin || isGlobalUser || hasPermission('tasks_view'),
-                {
-                    key: 'operations',
-                    label: 'Operations Center',
-                    path: '/tasks/operations',
-                    icon: LineChart,
-                    section: 'automation',
-                }
-            ),
-            guard(
-                isAdmin || isGlobalUser || hasPermission('tasks_view'),
-                {
-                    key: 'task-reviews',
-                    label: 'Review Queue',
-                    path: '/tasks/reviews',
-                    icon: UserCheck,
-                    section: 'automation',
-                }
-            ),
-            guard(
-                isAdmin || isGlobalUser || hasPermission('tasks_view'),
-                {
-                    key: 'task-analytics',
-                    label: 'Analytics',
-                    path: '/tasks/analytics',
-                    icon: LineChart,
-                    section: 'automation',
-                }
-            ),
+            ...visibleTaskSections(hasPermission).map(item => ({
+                key: item.key, label: item.label, path: item.path, section: 'automation',
+                icon: { 'my-day': Calendar, 'task-templates': ClipboardList, operations: LineChart, 'task-reviews': UserCheck, 'task-reports': BarChart2 }[item.key],
+            })),
             guard(
                 isAdmin || isGlobalUser || hasPermission('scraping_view'),
                 {

@@ -44,6 +44,7 @@ jest.mock('../../middleware/auth', () => ({
         next();
     },
     requirePermission: () => (req, res, next) => next(),
+    requireAnyPermission: () => (req, res, next) => next(),
 }));
 
 const pemsRoutes = require('../../routes/pems/pemsRoutes');

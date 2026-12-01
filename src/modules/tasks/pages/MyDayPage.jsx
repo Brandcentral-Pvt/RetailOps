@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { Button, Skeleton, App, Typography } from 'antd';
+import { Alert, Button, Card, Skeleton, Spin, App, Typography } from 'antd';
 import { ReloadOutlined, SmileOutlined, ScheduleOutlined, WarningOutlined } from '@ant-design/icons';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import dayjs from 'dayjs';
@@ -7,6 +7,8 @@ import tasksApi from '../services/tasksApi';
 import { useAuth } from '../../../contexts/AuthContext';
 import TaskViewResolver from '../components/TaskViewResolver';
 import ReplacementEmployeeWorkspace from '../components/ReplacementEmployeeWorkspace';
+import TaskExperienceSwitch from '../components/TaskExperienceSwitch';
+import { changeTaskSystem, initialTaskSystem, readTaskSystem } from '../utils/taskExperience';
 import UpNextCard from '../components/myday/UpNextCard';
 import DayTimeline from '../components/myday/DayTimeline';
 import { WorkdaySettings, HowItWorks, ReviewsCard, MiniList, DoneIcon, WaitIcon } from '../components/myday/MyDayBits';
@@ -30,7 +32,7 @@ function useNow(ms = 60000) {
   return [now, setNow];
 }
 
-export default function MyDayPage() {
+function ExistingMyDay() {
   const { message } = App.useApp();
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -162,7 +164,6 @@ export default function MyDayPage() {
 
   return (
     <div className="md-page">
-      {!viewingUserId && <ReplacementEmployeeWorkspace />}
       {viewingUserId && (
         <div className="md-note md-note--info">
           <ScheduleOutlined className="md-note__icon" />
@@ -299,8 +300,8 @@ export default function MyDayPage() {
               : 'New work will appear here the moment it\'s assigned.'}
           </Text>
           <div className="md-clear__actions">
-            <Button onClick={() => navigate('/tasks/operations')}>Browse all tasks</Button>
-            {summary.reviewCount > 0 && <Button type="primary" onClick={() => navigate('/tasks/reviews')}>Open review queue</Button>}
+            <Button onClick={() => navigate('/tasks/operations?taskSystem=existing')}>Browse all tasks</Button>
+            {summary.reviewCount > 0 && <Button type="primary" onClick={() => navigate('/tasks/reviews?taskSystem=existing')}>Open review queue</Button>}
           </div>
         </div>
       )}
@@ -340,4 +341,68 @@ export default function MyDayPage() {
       />
     </div>
   );
+}
+
+
+// The existing employee destination owns both current template execution and
+// compatible historical work. Only the selected workflow mounts its data UI.
+export default function MyDayPage() {
+  const { user, hasPermission } = useAuth();
+  const [params, setParams] = useSearchParams();
+  const [availability, setAvailability] = useState({ state: 'loading', enabled: false });
+  const [attempt, setAttempt] = useState(0);
+  const teammate = params.get('userId');
+  const mayExecute = hasPermission('tasks_execute');
+  const identity = user?.Id || user?.id || user?._id || '';
+  const enabled = availability.state === 'ready' && availability.enabled;
+  const explicit = readTaskSystem(params);
+  const system = initialTaskSystem(params, { enabled });
+
+  useEffect(() => {
+    let active = true;
+    try { sessionStorage.setItem('landing.myday', '1'); } catch { /* Storage is optional. */ }
+    setAvailability({ state: 'loading', enabled: false });
+    if (!mayExecute || teammate) {
+      setAvailability({ state: 'denied', enabled: false });
+      return () => { active = false; };
+    }
+    tasksApi.employeeWorkspaceStatus().then(result => {
+      if (active) setAvailability({ state: 'ready', enabled: result.data.enabled === true });
+    }).catch(error => {
+      if (active) setAvailability({ state: error.status === 403 ? 'denied' : 'error', enabled: false, message: error.message });
+    });
+    return () => { active = false; };
+  }, [mayExecute, identity, teammate, attempt]);
+
+  useEffect(() => {
+    if (explicit || availability.state === 'loading') return;
+    const next = new URLSearchParams(params); next.set('taskSystem', system);
+    setParams(next, { replace: true });
+  }, [explicit, availability.state, params, setParams, system]);
+
+  if (availability.state === 'loading') return <Card title="My Day"><div role="status" aria-label="Checking assigned task availability"><Spin /></div></Card>;
+  const selectTask = (id, { replace = false } = {}) => {
+    const next = new URLSearchParams(params);
+    if (id) next.set('task', id); else next.delete('task');
+    next.set('taskSystem', 'versioned'); setParams(next, { replace });
+  };
+  const selectSystem = value => setParams(changeTaskSystem(params, value, {
+    clearKeys: value === 'versioned' ? ['task', 'template', 'new', 'userId'] : ['task', 'template', 'new'],
+  }));
+  return <>
+    {(mayExecute || explicit === 'versioned') && <div style={{ marginBottom: 16 }}>
+      <TaskExperienceSwitch value={system} onChange={selectSystem} />
+    </div>}
+    {availability.state === 'error' && <Alert type="error" showIcon className="tasks-module__notice"
+      message="Assigned template workflow availability could not be verified"
+      description="Existing task records remain available. Their daily plan does not include template workflow tasks."
+      action={<Button onClick={() => setAttempt(value => value + 1)}>Retry</Button>} />}
+    {system === 'versioned' ? enabled ? <>
+      <header className="tasks-module__heading"><h1>My Day</h1><p>Your assigned template workflows, activity outputs, evidence, and submission status.</p></header>
+      <ReplacementEmployeeWorkspace key={identity} standalone selectedTaskId={params.get('task')} onSelectedTaskChange={selectTask} />
+    </> : <Alert type="info" showIcon message={teammate ? 'Template workflow execution is available from your own My Day' : availability.state === 'denied' ? 'Your current role cannot execute these task workflows' : 'Template workflows are not available in this environment'}
+      description="Existing tasks remain available through the workflow selector."
+      action={teammate ? <Button onClick={() => selectSystem('versioned')}>Open my workflows</Button> : <Button onClick={() => setAttempt(value => value + 1)}>Retry</Button>} />
+      : <ExistingMyDay key={teammate || identity} />}
+  </>;
 }

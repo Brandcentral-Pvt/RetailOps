@@ -37,10 +37,13 @@ test('Dashboard SQL: seller ownership, duplicate catalog protection, exact cents
    ('f6','B000000001','s1','2026-03-31',10.00,1,9,0);
   CREATE TABLE dbo.GmsTargets(Id varchar(50) PRIMARY KEY,SellerId varchar(50),BrandManager nvarchar(50),GoalType nvarchar(20),TargetType nvarchar(20),[Year] int,[Month] int,TotalTargetValue decimal(18,2));
   INSERT dbo.GmsTargets VALUES('g1','s1','First Manager','GMS','MONTHLY',2026,4,200),('a1','s1','First Manager','ADS','MONTHLY',2026,4,5),('c1','s1','First Manager','ACOS','MONTHLY',2026,4,50),('foreign','s2','Second Manager','GMS','MONTHLY',2026,4,900);
-  CREATE TABLE dbo.PemsTaskInstances(Id varchar(50) PRIMARY KEY,Title nvarchar(100),Status nvarchar(30),Priority nvarchar(20),SellerId varchar(50),SellerName nvarchar(100),AssignedTo varchar(50),DueDate datetime2,CreatedAt datetime2,SLAStatus nvarchar(20));
+  CREATE TABLE dbo.PemsTaskInstances(Id varchar(50) PRIMARY KEY,Title nvarchar(100),Status nvarchar(30),Priority nvarchar(20),SellerId varchar(50),SellerName nvarchar(100),AssignedTo varchar(50),DueDate datetime2,CreatedAt datetime2,SLAStatus nvarchar(20),Source nvarchar(50));
   ;WITH n AS (SELECT TOP (205) ROW_NUMBER() OVER(ORDER BY a.object_id,b.object_id) AS i FROM sys.all_objects a CROSS JOIN sys.all_objects b)
-  INSERT dbo.PemsTaskInstances SELECT 'task-'+CONVERT(varchar(10),i),'Task','ASSIGNED','HIGH','s1','One','u1','2020-01-01','2020-01-01','BREACHED' FROM n;
-  INSERT dbo.PemsTaskInstances VALUES('task-foreign','Foreign','ASSIGNED','HIGH','s2','Two','u2','2020-01-01','2020-01-01','BREACHED'),('task-rejected','Rework','REJECTED','HIGH','s1','One','u1','2020-01-01','2020-01-01','AT_RISK');
+  INSERT dbo.PemsTaskInstances(Id,Title,Status,Priority,SellerId,SellerName,AssignedTo,DueDate,CreatedAt,SLAStatus) SELECT 'task-'+CONVERT(varchar(10),i),'Task','ASSIGNED','HIGH','s1','One','u1','2020-01-01','2020-01-01','BREACHED' FROM n;
+  INSERT dbo.PemsTaskInstances(Id,Title,Status,Priority,SellerId,SellerName,AssignedTo,DueDate,CreatedAt,SLAStatus) VALUES('task-foreign','Foreign','ASSIGNED','HIGH','s2','Two','u2','2020-01-01','2020-01-01','BREACHED'),('task-rejected','Rework','REJECTED','HIGH','s1','One','u1','2020-01-01','2020-01-01','AT_RISK');
+  INSERT dbo.PemsTaskInstances(Id,Title,Status,Priority,SellerId,SellerName,AssignedTo,DueDate,CreatedAt,SLAStatus,Source) VALUES
+   ('replacement-single','Versioned single seller','ASSIGNED','HIGH','s1','One','u1','2019-01-01','2019-01-01','BREACHED','REPLACEMENT'),
+   ('replacement-mixed','Versioned mixed portfolio','ASSIGNED','HIGH',NULL,'Mixed','u1','2019-01-01','2019-01-01','BREACHED','REPLACEMENT');
   CREATE TABLE dbo.AdsProductDailyFacts(Asin varchar(10),SellerId varchar(50),[Date] date,ReportType varchar(20),Currency char(3),AdSales decimal(28,10),AdSpend decimal(28,10),TotalSales decimal(28,10),OrganicSales decimal(28,10),Orders bigint,Impressions bigint,Clicks bigint,Conversions bigint,TotalUnits bigint,Marketplace nvarchar(50));
   INSERT dbo.AdsProductDailyFacts VALUES('B000000001','s1','2026-04-01','daily','INR',20,10,100,80,1,100,10,2,3,'amazon.in');
   `);
@@ -69,6 +72,10 @@ test('Dashboard SQL: seller ownership, duplicate catalog protection, exact cents
    assert.equal(taskSnapshot.summary.slaBreached,205);
    assert.equal(taskSnapshot.instances.length,6);
    assert.ok(taskSnapshot.instances.every(t=>t.SellerId==='s1'));
+   assert.ok(taskSnapshot.instances.every(t=>!t.Id.startsWith('replacement-')));
+   const allTasks=await readTaskSnapshot({pool,sql,scope:{unrestricted:true,empty:false,sellerIds:[]}});
+   assert.equal(allTasks.summary.total,207,'versioned tasks never enter legacy dashboard totals or samples');
+   assert.ok(allTasks.instances.every(t=>!t.Id.startsWith('replacement-')));
    const {readDashboardTargets}=require('../services/dashboardTargets');
    const targetOptions={pool,sql,scope:effective,startDate:'2026-04-01',endDate:'2026-04-04'};
    const targets=await readDashboardTargets({...targetOptions,today:'2026-04-01'});
@@ -100,6 +107,8 @@ test('Dashboard SQL: seller ownership, duplicate catalog protection, exact cents
     ('done-on-time','On time','APPROVED','HIGH','s1','One','u1','2026-04-02T12:00:00','2026-03-30','WITHIN_SLA','2026-04-02T10:00:00',0),
     ('done-late','Late','APPROVED','HIGH','s1','One','u1','2026-04-01T10:00:00','2026-03-30','BREACHED','2026-04-02T10:00:00',1),
     ('done-no-due','No deadline','APPROVED','HIGH','s1','One','u1',NULL,'2026-03-30','WITHIN_SLA','2026-04-03T10:00:00',0);
+   INSERT dbo.PemsTaskInstances(Id,Title,Status,Priority,SellerId,SellerName,AssignedTo,DueDate,CreatedAt,SLAStatus,CompletedAt,ReworkCount,Source) VALUES
+    ('replacement-complete','Versioned completed fixture','APPROVED','HIGH','s1','One','u1','2026-04-03T12:00:00','2026-03-30','WITHIN_SLA','2026-04-02T10:00:00',0,'REPLACEMENT');
    CREATE TABLE dbo.LiveSyncSellerDetails(Id varchar(50) PRIMARY KEY,SellerId varchar(50),Status varchar(50),StartTime datetime2,EndTime datetime2,TotalAsins int,UpdatedAsins int,FailedAsins int);
    CREATE TABLE dbo.ScraperSellerDetails(Id varchar(50) PRIMARY KEY,SellerId varchar(50),Status varchar(50),StartTime datetime2,EndTime datetime2,TotalAsins int,ScrapedAsins int,FailedAsins int);
    INSERT dbo.LiveSyncSellerDetails VALUES
@@ -126,6 +135,7 @@ test('Dashboard SQL: seller ownership, duplicate catalog protection, exact cents
    assert.equal(health.sources.gms.latestDate,'2026-04-02');assert.equal(health.sources.gms.observedDays,3);
    assert.equal(health.sources.ads.latestDate,'2026-04-01');assert.equal(health.sources.ads.state,'stale');
    assert.equal(health.tasks.completed30d,3);assert.equal(health.tasks.completedWithDue30d,2);assert.equal(health.tasks.onTimePct,50);assert.equal(health.tasks.reworked30d,1);
+   assert.equal(health.tasks.total,209,'operational dashboard counts only existing task records');
    assert.equal(health.sync.live.id,'latest-live');assert.equal(health.sync.live.state,'failed');assert.equal(health.sync.scraper.state,'partial');
    assert.equal(health.alerts.critical,1);assert.equal(health.health.score,null);assert.equal(health.health.severity,'critical');
    assert.ok(op.body.data.risks.every(r=>r.sellerId==='s1'));

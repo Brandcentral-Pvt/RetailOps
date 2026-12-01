@@ -111,9 +111,9 @@ test('Sellers Phase 5 SQL: seller intelligence reconciles facts, ownership and c
         ('target-other','s2','Private Manager','GMS','MONTHLY',2026,11,999999);
       CREATE TABLE dbo.PemsTaskInstances(
         Id varchar(50) PRIMARY KEY,Title nvarchar(255),Status varchar(50),Priority varchar(20),SellerId varchar(50),SellerName nvarchar(255),
-        AssignedTo varchar(50),ReviewerId varchar(50),DueDate datetime2,CreatedAt datetime2,SLAStatus varchar(30),CompletedAt datetime2,ReworkCount int
+        AssignedTo varchar(50),ReviewerId varchar(50),DueDate datetime2,CreatedAt datetime2,SLAStatus varchar(30),CompletedAt datetime2,ReworkCount int,Source nvarchar(50)
       );
-      INSERT dbo.PemsTaskInstances VALUES
+      INSERT dbo.PemsTaskInstances(Id,Title,Status,Priority,SellerId,SellerName,AssignedTo,ReviewerId,DueDate,CreatedAt,SLAStatus,CompletedAt,ReworkCount) VALUES
         ('task-overdue','Visible overdue task','IN_PROGRESS','HIGH','s1','Selected Seller','manager',NULL,'2026-11-29','2026-11-01','BREACHED',NULL,0),
         ('task-now','Due exactly now','ASSIGNED','NORMAL','s1','Selected Seller','manager',NULL,'2026-11-30T10:00:00','2026-11-01','AT_RISK',NULL,0),
         ('task-no-due','Open without due date','REWORK','NORMAL','s1','Selected Seller','manager',NULL,NULL,'2026-11-01',NULL,NULL,1),
@@ -123,6 +123,8 @@ test('Sellers Phase 5 SQL: seller intelligence reconciles facts, ownership and c
         ('task-cancelled','Cancelled old task','CANCELLED','HIGH','s1','Selected Seller','manager',NULL,'2026-11-01','2026-11-01','BREACHED',NULL,0),
         ('task-private','Other seller private title','IN_PROGRESS','HIGH','s2','Other Seller','manager',NULL,'2026-11-01','2026-11-01','BREACHED',NULL,0),
         ('task-brandless','Own brandless task','IN_PROGRESS','HIGH',NULL,NULL,'manager',NULL,'2026-11-01','2026-11-01','BREACHED',NULL,0);
+      INSERT dbo.PemsTaskInstances(Id,Title,Status,Priority,SellerId,SellerName,AssignedTo,ReviewerId,DueDate,CreatedAt,SLAStatus,CompletedAt,ReworkCount,Source) VALUES
+        ('task-replacement','Versioned seller task','IN_PROGRESS','HIGH','s1','Selected Seller','manager',NULL,'2026-10-01','2026-10-01','BREACHED',NULL,0,'REPLACEMENT');
     `);
     const dbPath = require.resolve('../database/db');
     saved.push([dbPath,require.cache[dbPath]]);
@@ -270,7 +272,7 @@ test('Sellers Phase 5 SQL: seller intelligence reconciles facts, ownership and c
       assert.equal(tasks.onTimePct,50);
       assert.equal(tasks.reworked30d,1);
       assert.ok(tasks.items.length<=5);
-      assert.ok(tasks.items.every(item=>!['task-private','task-brandless'].includes(item.id)));
+      assert.ok(tasks.items.every(item=>!['task-private','task-brandless','task-replacement'].includes(item.id)));
       const old = await read('admin',{startDate:'2026-11-01',endDate:'2026-11-02'});
       assert.deepEqual(old.sections.catalog.data,catalog,'catalog state is current and independent of report range');
       assert.deepEqual(old.sections.tasks.data,tasks,'task evidence retains its explicit current/30-day window');

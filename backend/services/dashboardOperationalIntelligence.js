@@ -69,6 +69,7 @@ function buildOperationalBatch(scope,permissions){
  COUNT_BIG(CASE WHEN t.Status IN ('APPROVED','COMPLETED') AND t.CompletedAt>=@prevStart AND t.CompletedAt<=@now AND t.CompletedAt<=t.DueDate THEN 1 END) AS OnTime30d,
  COUNT_BIG(CASE WHEN t.Status IN ('APPROVED','COMPLETED') AND t.CompletedAt>=@prevStart AND t.CompletedAt<=@now AND t.ReworkCount>0 THEN 1 END) AS Reworked30d
  FROM dbo.PemsTaskInstances t JOIN #OpSellers s ON s.SellerId=t.SellerId
+ WHERE ISNULL(t.Source,'')<>'REPLACEMENT'
  GROUP BY t.SellerId;
  `:'SELECT CAST(NULL AS varchar(50)) AS SellerId WHERE 1=0;';
  const run=(table,processed)=>`
