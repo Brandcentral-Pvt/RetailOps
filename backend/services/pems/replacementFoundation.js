@@ -3,6 +3,7 @@
 const { createHash, randomUUID } = require('node:crypto');
 const { validateWorkflowDefinition, buildExecutionPlan } = require('./templateWorkflow');
 const { validateSchedule, STUDIO_VIEWS } = require('./replacementStudioDefinition');
+const { projectExecution } = require('./replacementExecutionPlan');
 const error = (code, message, status = 409) => Object.assign(new Error(message), { code, status });
 const fail = (message) => error('TASK_FOUNDATION_INVALID', message, 400);
 const deny = () => error('TASK_FOUNDATION_FORBIDDEN', 'Task operation is not authorized.', 403);
@@ -348,7 +349,54 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
       return {task,items,pagination:{page,limit,total:Number(count)}};
     });
   }
-  return {retireTemplate,createDraft,updateDraft,publishVersion,admitOccurrence,getOccurrence,createStudioDraft,listStudioVersions,getStudioVersion,previewStudioDefinition};
+  // Phase 3 read-only increment: never release frozen draft occurrences.
+  async function employeeWorkspaceStatus({actorId}){
+    if(!enabled())return {enabled:false};
+    return transaction(async tx=>{
+      const user=await actor(tx,actorId);
+      assertCapability(user,'tasks_view');assertCapability(user,'tasks_execute');
+      return {enabled:true,executionEnabled:false};
+    });
+  }
+  async function listEmployeeWorkspace({actorId,page=1,limit=25}){
+    requireEnabled();
+    if(!Number.isSafeInteger(page)||page<1||page>100000||!Number.isSafeInteger(limit)||limit<1||limit>100)throw fail('Invalid pagination.');
+    return transaction(async tx=>{
+      const user=await actor(tx,actorId);
+      assertCapability(user,'tasks_view');assertCapability(user,'tasks_execute');
+      let sellers;
+      try{sellers=await portfolio(tx,user,'amazon.in');}catch(e){
+        if(e.code!=='TASK_PORTFOLIO_UNAVAILABLE')throw e;
+        return {tasks:[],pagination:{page,limit,total:0},executionEnabled:false};
+      }
+      const make=()=>tx.request().input('uid',sql.VarChar(50),user.Id).input('allowed',sql.NVarChar(sql.MAX),JSON.stringify(sellers.map(s=>s.Id)));
+      // Full-portfolio predicate: do not return counts or details for a task
+      // with even one revoked or mismatched seller assignment.
+      const where="i.AssignedTo=@uid AND i.ReplacementVersionId IS NOT NULL AND EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b WHERE b.TaskInstanceId=i.Id) AND NOT EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b WHERE b.TaskInstanceId=i.Id AND (b.MarketplaceSnapshot IS NULL OR b.MarketplaceSnapshot<>'amazon.in' OR NOT EXISTS(SELECT 1 FROM OPENJSON(@allowed) j WHERE j.value=b.SellerId)))";
+      const total=(await make().query('SELECT COUNT_BIG(*) n FROM dbo.PemsTaskInstances i WHERE '+where+';')).recordset[0].n;
+      const rows=(await make().input('skip',sql.Int,(page-1)*limit).input('take',sql.Int,limit)
+        .query('SELECT i.Id id,i.Title title,i.Status status,i.DueDate dueDate,i.ReplacementVersionId versionId,i.ReplacementOccurrenceUtc occurrenceAt,(SELECT COUNT(*) FROM dbo.PemsTaskBrands b WHERE b.TaskInstanceId=i.Id) portfolioCount FROM dbo.PemsTaskInstances i WHERE '+where+' ORDER BY i.DueDate,i.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;')).recordset;
+      return {tasks:rows,pagination:{page,limit,total:Number(total)},executionEnabled:false};
+    });
+  }
+  async function getEmployeeWorkspace({actorId,taskId}){
+    requireEnabled();id(taskId);
+    return transaction(async tx=>{
+      const user=await actor(tx,actorId);
+      const task=(await tx.request().input('tid',sql.VarChar(50),taskId).query('SELECT Id,AssignedTo,ReviewerId,Status,Title,Description,DueDate,ReplacementVersionId,ViewDefinitionSnapshot FROM dbo.PemsTaskInstances WHERE Id=@tid AND ReplacementVersionId IS NOT NULL;')).recordset[0];
+      if(!task)throw error('TASK_NOT_FOUND','Task not found.',404);
+      const sellers=await taskPortfolio(tx,taskId);
+      assertTask(user,task,sellers,'execute',{...deps,active:true});
+      // Require explicit assignment even for a global actor acting as employee.
+      const eligible=await portfolio(tx,user,'amazon.in');
+      const allowed=new Set(eligible.map(s=>s.Id));
+      if(sellers.some(s=>!allowed.has(s.Id)))throw deny();
+      const rows=(await tx.request().input('tid',sql.VarChar(50),taskId).query('SELECT a.Id,a.WorkflowActivityKey,a.ActivityType,a.OutputJson,a.OutputRevision,a.IsCompleted,p.WorkflowPhaseKey,(SELECT COUNT(*) FROM dbo.PemsEvidence e WHERE e.TaskInstanceId=@tid AND e.ActivityId=a.Id) EvidenceCount FROM dbo.PemsActivities a JOIN dbo.PemsSubTasks p ON p.Id=a.SubTaskId AND p.TaskInstanceId=a.TaskInstanceId WHERE a.TaskInstanceId=@tid;')).recordset;
+      const plan=projectExecution(task.ViewDefinitionSnapshot,rows);
+      return {task:{id:task.Id,title:task.Title,description:task.Description,status:task.Status,dueDate:task.DueDate,versionId:task.ReplacementVersionId},portfolioCount:sellers.length,plan,executionEnabled:false};
+    });
+  }
+  return {retireTemplate,createDraft,updateDraft,publishVersion,admitOccurrence,getOccurrence,createStudioDraft,listStudioVersions,getStudioVersion,previewStudioDefinition,employeeWorkspaceStatus,listEmployeeWorkspace,getEmployeeWorkspace};
 }
 let live;
 function service(){
@@ -369,4 +417,7 @@ module.exports={definition,utc,enabled,assertCapability,assertPortfolio,assertTa
   createStudioDraft:(args)=>service().createStudioDraft(args),
   listStudioVersions:(args)=>service().listStudioVersions(args),
   getStudioVersion:(args)=>service().getStudioVersion(args),
-  previewStudioDefinition:(args)=>service().previewStudioDefinition(args)};
+  previewStudioDefinition:(args)=>service().previewStudioDefinition(args),
+  employeeWorkspaceStatus:(args)=>service().employeeWorkspaceStatus(args),
+  listEmployeeWorkspace:(args)=>service().listEmployeeWorkspace(args),
+  getEmployeeWorkspace:(args)=>service().getEmployeeWorkspace(args)};

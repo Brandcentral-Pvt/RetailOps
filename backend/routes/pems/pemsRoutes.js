@@ -7,6 +7,7 @@ const { cacheRoute, invalidateCache } = require('../../middleware/cache');
 
 // ── Replacement Template Studio (non-production foundation gate) ──
 router.use('/replacement/studio', require('./replacementStudioRoutes'));
+router.use('/replacement/employee', require('./replacementEmployeeRoutes'));
 
 // ── Templates ──
 router.get('/templates', auth, cacheRoute('pems:templates', 120), ctrl.getTemplates);

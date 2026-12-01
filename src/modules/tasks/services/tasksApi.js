@@ -59,6 +59,9 @@ async function callDownload(path) {
 const studioPath='/pems/replacement/studio';
 const versionPath=(templateId,versionId)=>studioPath+'/templates/'+encodeURIComponent(templateId)+'/versions/'+encodeURIComponent(versionId);
 const tasksApi = {
+  employeeWorkspaceStatus:()=>call('/pems/replacement/employee/status'),
+  employeeWorkspaceTasks:(page=1,limit=25)=>call('/pems/replacement/employee/tasks?'+new URLSearchParams({page,limit})),
+  employeeWorkspaceTask:id=>call('/pems/replacement/employee/tasks/'+encodeURIComponent(id)),
   studioStatus:()=>call(studioPath+'/status'),
   studioVersions:(page=1,limit=20)=>call(studioPath+'/versions?'+new URLSearchParams({page,limit})),
   studioVersion:(templateId,versionId)=>call(versionPath(templateId,versionId)),

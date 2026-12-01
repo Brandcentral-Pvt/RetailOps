@@ -36,3 +36,7 @@ INSERT dbo.Asins VALUES('a1','s1','SAME','Brand','Active',0),('a2','s2','SAME','
 ALTER TABLE dbo.PemsTaskTemplates ADD TaskCode varchar(20) NULL,Description nvarchar(3000),Category varchar(30),Frequency varchar(20),CustomCron nvarchar(100),SLAHours int,TATHours int,Priority varchar(20),TargetType varchar(20),DefaultTarget decimal(18,2),ExpectedOutput nvarchar(500),ReviewerId varchar(50),AssigneeRole varchar(50),Activities nvarchar(max),Tags nvarchar(max),ReviewRequired bit,CriticalityScore int,EstimatedExecutionMinutes int,CreatedBy varchar(50),DueTime varchar(5),RunDays varchar(20),AssigneeUserIds nvarchar(max),BrandMode varchar(20);
 
 CREATE UNIQUE INDEX UX_Test_TemplateCode ON dbo.PemsTaskTemplates(TaskCode) WHERE TaskCode IS NOT NULL;
+
+-- Canonical typed activity output fields used by the Phase 3 read-only projection.
+ALTER TABLE dbo.PemsActivities ADD OutputJson nvarchar(max) NULL,OutputRevision int NOT NULL DEFAULT 0,IsCompleted bit NOT NULL DEFAULT 0;
+ALTER TABLE dbo.PemsEvidence ADD ActivityId varchar(50) NULL;

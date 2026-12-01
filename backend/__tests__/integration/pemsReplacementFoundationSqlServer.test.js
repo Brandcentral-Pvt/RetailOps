@@ -81,6 +81,10 @@ run('actual replacement migration, canonical admission, retirement, scope and ro
     const rows=await foundation.getOccurrence({taskId:id,actorId:'worker'});
     expect(rows.items.map(x=>x.CatalogId).sort()).toEqual(['a1','a2']);
     expect(rows.items.map(x=>x.AsinCode)).toEqual(['SAME','SAME']);
+    await expect(foundation.employeeWorkspaceStatus({actorId:'worker'})).resolves.toMatchObject({enabled:true,executionEnabled:false});
+    await expect(foundation.listEmployeeWorkspace({actorId:'worker'})).resolves.toMatchObject({pagination:{total:1},tasks:[{id,status:'DRAFT',portfolioCount:2}]});
+    await expect(foundation.getEmployeeWorkspace({actorId:'worker',taskId:id})).resolves.toMatchObject({task:{id,status:'DRAFT'},portfolioCount:2,plan:{progress:{required:1,completed:0,readyForSubmission:false}},executionEnabled:false});
+    await expect(foundation.getEmployeeWorkspace({actorId:'reviewer',taskId:id})).rejects.toMatchObject({status:403});
     expect((await q("SELECT Title,ActivityCount,ViewDefinitionSnapshot FROM dbo.PemsTaskInstances WHERE Source='REPLACEMENT'")).recordset[0]).toMatchObject({Title:'Reviewed title',ActivityCount:1});
     await expect(q("UPDATE dbo.PemsTaskInstances SET Status='ASSIGNED' WHERE Source='REPLACEMENT'")).rejects.toThrow();
     const second=await foundation.createDraft({templateId:'new',actorId:'admin',definition:{...draft(),name:'Second title'}});
@@ -88,6 +92,8 @@ run('actual replacement migration, canonical admission, retirement, scope and ro
     await expect(foundation.admitOccurrence({...args,versionId:second.id})).resolves.toMatchObject({id,versionId:d.id,reused:true});
     await q("DELETE dbo.UserSellers WHERE UserId='worker' AND SellerId='s2'");
     await expect(foundation.getOccurrence({taskId:id,actorId:'worker'})).rejects.toMatchObject({status:403});
+    await expect(foundation.listEmployeeWorkspace({actorId:'worker'})).resolves.toMatchObject({tasks:[],pagination:{total:0}});
+    await expect(foundation.getEmployeeWorkspace({actorId:'worker',taskId:id})).rejects.toMatchObject({status:403});
     await expect(foundation.admitOccurrence(args)).rejects.toMatchObject({status:403});
     await q("INSERT dbo.UserSellers VALUES('worker','s2')");
     await q("CREATE TRIGGER dbo.TR_Test_FailItem ON dbo.PemsTaskCatalogItems AFTER INSERT AS BEGIN THROW 51999,'Injected item failure.',1; END");
