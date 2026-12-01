@@ -90,7 +90,7 @@ async function requireTaskAccess(req, res, next, options = {}) {
     }
 
     const r = await pool.request().input('id', sql.VarChar, taskId)
-      .query('SELECT Id, AssignedTo, ReviewerId, SellerId, SellerName, Status FROM PemsTaskInstances WHERE Id = @id AND ISNULL(Source,'')<>'REPLACEMENT'');
+      .query("SELECT Id, AssignedTo, ReviewerId, SellerId, SellerName, Status FROM PemsTaskInstances WHERE Id = @id AND ISNULL(Source,'')<>'REPLACEMENT'");
     const task = r.recordset[0];
     if (!task) return res.status(404).json({ success: false, error: 'Task not found' });
 

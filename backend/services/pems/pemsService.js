@@ -1149,7 +1149,7 @@ async function bulkTransition(taskIds, toStatus, actorId, actorName, actorRole, 
   for (const id of taskIds) {
     try {
       const inst = await pool.request().input('id', sql.VarChar, id)
-        .query('SELECT Id, Status, AssignedTo, ReviewerId, SellerId FROM PemsTaskInstances WHERE Id = @id AND ISNULL(Source,'')<>'REPLACEMENT'');
+        .query("SELECT Id, Status, AssignedTo, ReviewerId, SellerId FROM PemsTaskInstances WHERE Id = @id AND ISNULL(Source,'')<>'REPLACEMENT'");
       const row = inst.recordset[0];
       if (!row) { skipped.push({ id, reason: 'NOT_FOUND' }); continue; }
       if (!canTransitionTask(actor, row, toStatus)) {
@@ -2195,7 +2195,7 @@ async function bulkReview(taskIds, data, actor, user) {
   for (const id of [...new Set(taskIds)]) {
     try {
       const r = await pool.request().input('id', sql.VarChar, id)
-        .query('SELECT Id, AssignedTo, ReviewerId, SellerId FROM PemsTaskInstances WHERE Id = @id AND ISNULL(Source,'')<>'REPLACEMENT'');
+        .query("SELECT Id, AssignedTo, ReviewerId, SellerId FROM PemsTaskInstances WHERE Id = @id AND ISNULL(Source,'')<>'REPLACEMENT'");
       const row = r.recordset[0];
       if (!row) { skipped.push({ id, reason: 'Task not found' }); continue; }
       if (!canReviewTask(user, row)) { skipped.push({ id, reason: 'No access to this task' }); continue; }
