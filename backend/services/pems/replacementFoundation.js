@@ -3,6 +3,8 @@
 const { createHash, randomUUID } = require('node:crypto');
 const { validateWorkflowDefinition, buildExecutionPlan } = require('./templateWorkflow');
 const { validateSchedule, STUDIO_VIEWS } = require('./replacementStudioDefinition');
+const { projectExecution, validateReplacementConditions } = require('./replacementExecutionPlan');
+const execution = require('./replacementExecutionPersistence');
 const error = (code, message, status = 409) => Object.assign(new Error(message), { code, status });
 const fail = (message) => error('TASK_FOUNDATION_INVALID', message, 400);
 const deny = () => error('TASK_FOUNDATION_FORBIDDEN', 'Task operation is not authorized.', 403);
@@ -38,7 +40,8 @@ function definition(value, { publishing = false } = {}) {
   if (!Number.isSafeInteger(value.slaHours) || value.slaHours < 1 || value.slaHours > 720) throw fail('Invalid SLA hours.');
   const validation = validateWorkflowDefinition(value.workflow);
   if (!validation.ok) throw Object.assign(fail('Invalid typed workflow.'), { validation });
-  if (publishing && value.workflow.phases.some(p => p.activities.some(a => a.visibleWhen))) {
+  validateReplacementConditions(value.workflow);
+  if (publishing && !executionEnabled() && value.workflow.phases.some(p => p.activities.some(a => a.visibleWhen))) {
     throw error('TASK_FOUNDATION_CONDITIONS_PENDING', 'Conditional execution is not enabled in this increment.');
   }
   const json = JSON.stringify(canonical({ ...value, description: value.description || '', assigneeIds: assignees.sort() }));
@@ -62,6 +65,12 @@ function enabled() {
     process.env.PEMS_PIN_VIEW_SNAPSHOTS === 'true' &&
     process.env.PEMS_STRICT_ACTIVITY_GATES === 'true' &&
     process.env.PEMS_V2_EXECUTION_ENABLED === 'true';
+}
+function executionEnabled() {
+  return enabled() && process.env.PEMS_REPLACEMENT_EXECUTION_ENABLED === 'true';
+}
+function requireExecution() {
+  if(!executionEnabled())throw error('TASK_EXECUTION_DISABLED','Replacement execution is disabled.');
 }
 function requireEnabled() {
   if (!enabled()) throw error('TASK_FOUNDATION_DISABLED', 'Replacement foundation is disabled; later workflow and rollout gates are required.', 409);
@@ -292,11 +301,11 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
     if(rows.some(s=>!s.MarketplaceSnapshot || security.market(s.Marketplace)!==s.MarketplaceSnapshot))throw deny();
     return rows;
   }
-  async function admitOccurrence({templateId,versionId,actorId,assigneeId,occurrenceAtUtc}) {
-    requireEnabled();id(assigneeId);const when=utc(occurrenceAtUtc);
+  async function admitOccurrence({templateId,versionId,actorId,assigneeId,occurrenceAtUtc,release=false}) {
+    requireEnabled();if(release)requireExecution();id(assigneeId);const when=utc(occurrenceAtUtc);
     return transaction(async tx=>{
-      const t=await lockTemplate(tx,templateId);inactive(t);
       const manager=await administrator(tx,actorId);
+      const t=await lockTemplate(tx,templateId);inactive(t);
       const v=await getVersion(tx,t.Id,versionId);
       if(v.Status!=='PUBLISHED')throw error('TASK_VERSION_UNPUBLISHED','Only a published version may be pinned.');
       const d=persisted(v);
@@ -304,13 +313,17 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
       const executor=await actor(tx,assigneeId);assertCapability(executor,'tasks_view');assertCapability(executor,'tasks_execute');
       const reviewer=await actor(tx,d.reviewerId);assertCapability(reviewer,'tasks_view');assertCapability(reviewer,'tasks_approve');
       const existing=(await tx.request().input('tid',sql.VarChar(50),t.Id).input('when',sql.DateTime2(3),when).input('who',sql.VarChar(50),assigneeId)
-        .query('SELECT Id,ReplacementVersionId,ReviewerId,AssignedTo FROM dbo.PemsTaskInstances WITH(UPDLOCK,HOLDLOCK) WHERE TemplateId=@tid AND ReplacementOccurrenceUtc=@when AND ReplacementOriginalAssigneeId=@who AND ReplacementVersionId IS NOT NULL;')).recordset[0];
+        .query('SELECT Id,ReplacementVersionId,ReviewerId,AssignedTo,Status,ReplacementRevision FROM dbo.PemsTaskInstances WITH(UPDLOCK,HOLDLOCK) WHERE TemplateId=@tid AND ReplacementOccurrenceUtc=@when AND ReplacementOriginalAssigneeId=@who AND ReplacementVersionId IS NOT NULL;')).recordset[0];
       if(existing){
         const pinned=await taskPortfolio(tx,existing.Id);
         if(existing.AssignedTo!==executor.Id)throw deny();
         const pinnedReviewer=await actor(tx,existing.ReviewerId);assertCapability(pinnedReviewer,'tasks_view');assertCapability(pinnedReviewer,'tasks_approve');
-        for(const u of [manager,executor,pinnedReviewer])assertPortfolio(u,pinned,deps);
-        return {id:existing.Id,versionId:existing.ReplacementVersionId,reused:true};
+        for(const u of [manager,executor,pinnedReviewer])assertPortfolio(u,pinned,{...deps,active:release});
+        if(release && existing.Status==='DRAFT'){
+          if(existing.ReplacementVersionId!==v.Id)throw error('TASK_VERSION_CONFLICT','Existing occurrence pins another version.');
+          await execution.grantWrite(tx,sql,existing.Id);await execution.release(tx,sql,generateId,existing,manager.Id);await execution.revokeWrite(tx,sql,existing.Id);
+        }
+        return {id:existing.Id,versionId:existing.ReplacementVersionId,reused:true,status:release&&existing.Status==='DRAFT'?'ASSIGNED':existing.Status};
       }
       const sellers=await portfolio(tx,executor,d.marketplace);
       for(const u of [manager,reviewer])assertPortfolio(u,sellers,{...deps,active:true});
@@ -329,7 +342,9 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
       // changes to ASIN codes, product brands and later catalog deletion.
       const itemResult=await tx.request().input('task',sql.VarChar(50),created.id).input('market',sql.VarChar(50),d.marketplace)
         .query("INSERT dbo.PemsTaskCatalogItems(Id,TaskInstanceId,SellerId,Marketplace,CatalogId,AsinCode,Brand,SignalCode) SELECT CONVERT(varchar(36),NEWID()),@task,a.SellerId,@market,a.Id,a.AsinCode,LEFT(a.Brand,255),'MONITOR' FROM dbo.Asins a JOIN dbo.PemsTaskBrands b ON b.SellerId=a.SellerId AND b.TaskInstanceId=@task WHERE a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0 AND a.AsinCode IS NOT NULL AND LTRIM(RTRIM(a.AsinCode))<>'';");
-      return {id:created.id,versionId:v.Id,reused:false,catalogItems:itemResult.rowsAffected[0]||0};
+      if(release)await execution.release(tx,sql,generateId,{Id:created.id,Status:'DRAFT',ReplacementRevision:0},manager.Id);
+      await execution.revokeWrite(tx,sql,created.id);
+      return {id:created.id,versionId:v.Id,reused:false,catalogItems:itemResult.rowsAffected[0]||0,status:release?'ASSIGNED':'DRAFT'};
     });
   }
   async function getOccurrence({taskId,actorId,page=1,limit=50}) {
@@ -348,7 +363,80 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
       return {task,items,pagination:{page,limit,total:Number(count)}};
     });
   }
-  return {retireTemplate,createDraft,updateDraft,publishVersion,admitOccurrence,getOccurrence,createStudioDraft,listStudioVersions,getStudioVersion,previewStudioDefinition};
+  // Phase 3 read-only increment: never release frozen draft occurrences.
+  async function employeeWorkspaceStatus({actorId}){
+    if(!enabled())return {enabled:false};
+    return transaction(async tx=>{
+      const user=await actor(tx,actorId);
+      assertCapability(user,'tasks_view');assertCapability(user,'tasks_execute');
+      return {enabled:true,executionEnabled:executionEnabled()};
+    });
+  }
+  async function listEmployeeWorkspace({actorId,page=1,limit=25}){
+    requireEnabled();
+    if(!Number.isSafeInteger(page)||page<1||page>100000||!Number.isSafeInteger(limit)||limit<1||limit>100)throw fail('Invalid pagination.');
+    return transaction(async tx=>{
+      const user=await actor(tx,actorId);
+      assertCapability(user,'tasks_view');assertCapability(user,'tasks_execute');
+      let sellers;
+      try{sellers=await portfolio(tx,user,'amazon.in');}catch(e){
+        if(e.code!=='TASK_PORTFOLIO_UNAVAILABLE')throw e;
+        return {tasks:[],pagination:{page,limit,total:0},executionEnabled:executionEnabled()};
+      }
+      const make=()=>tx.request().input('uid',sql.VarChar(50),user.Id).input('allowed',sql.NVarChar(sql.MAX),JSON.stringify(sellers.map(s=>s.Id)));
+      // Full-portfolio predicate: do not return counts or details for a task
+      // with even one revoked or mismatched seller assignment.
+      const where="i.AssignedTo=@uid AND i.ReplacementVersionId IS NOT NULL AND EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b WHERE b.TaskInstanceId=i.Id) AND NOT EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b WHERE b.TaskInstanceId=i.Id AND (b.MarketplaceSnapshot IS NULL OR b.MarketplaceSnapshot<>'amazon.in' OR NOT EXISTS(SELECT 1 FROM OPENJSON(@allowed) j WHERE j.value=b.SellerId)))";
+      const total=(await make().query('SELECT COUNT_BIG(*) n FROM dbo.PemsTaskInstances i WHERE '+where+';')).recordset[0].n;
+      const rows=(await make().input('skip',sql.Int,(page-1)*limit).input('take',sql.Int,limit)
+        .query('SELECT i.Id id,i.Title title,i.Status status,i.DueDate dueDate,i.ReplacementVersionId versionId,i.ReplacementOccurrenceUtc occurrenceAt,(SELECT COUNT(*) FROM dbo.PemsTaskBrands b WHERE b.TaskInstanceId=i.Id) portfolioCount FROM dbo.PemsTaskInstances i WHERE '+where+' ORDER BY i.DueDate,i.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;')).recordset;
+      return {tasks:rows,pagination:{page,limit,total:Number(total)},executionEnabled:executionEnabled()};
+    });
+  }
+  async function lockEmployeeTask(tx,user,taskId){
+    const task=(await tx.request().input('tid',sql.VarChar(50),id(taskId)).query('SELECT Id,AssignedTo,ReviewerId,Status,Title,Description,DueDate,ReplacementVersionId,ReplacementRevision,ViewDefinitionSnapshot FROM dbo.PemsTaskInstances WITH(UPDLOCK,HOLDLOCK) WHERE Id=@tid AND ReplacementVersionId IS NOT NULL;')).recordset[0];
+    if(!task)throw error('TASK_NOT_FOUND','Task not found.',404);
+    const sellers=await taskPortfolio(tx,taskId);
+    assertTask(user,task,sellers,'execute',{...deps,active:true});
+    const eligible=await portfolio(tx,user,'amazon.in'),allowed=new Set(eligible.map(s=>s.Id));
+    if(sellers.some(s=>!allowed.has(s.Id)))throw deny();
+    return {task,sellers};
+  }
+  async function getEmployeeWorkspace({actorId,taskId}){
+    requireEnabled();id(taskId);
+    return transaction(async tx=>{
+      const user=await actor(tx,actorId);
+      const {task,sellers}=await lockEmployeeTask(tx,user,taskId);
+      const plan=projectExecution(task.ViewDefinitionSnapshot,await execution.loadRows(tx,sql,taskId));
+      const evidence=(await tx.request().input('tid',sql.VarChar(50),taskId).query('SELECT e.Id id,e.ActivityId activityId,e.FileName name,e.FileSize size,e.MimeType mime,CASE WHEN e.ReplacementEvidenceEpoch=a.ReplacementEvidenceEpoch THEN 1 ELSE 0 END currentEpoch FROM dbo.PemsEvidence e JOIN dbo.PemsActivities a ON a.Id=e.ActivityId AND a.TaskInstanceId=e.TaskInstanceId JOIN dbo.PemsReplacementEvidenceBlobs b ON b.EvidenceId=e.Id WHERE e.TaskInstanceId=@tid ORDER BY e.Id;')).recordset;
+      const visibleIds=new Set(plan.phases.flatMap(p=>p.activities).filter(a=>a.visibility==='VISIBLE').map(a=>a.activityId));
+      const submission=(await tx.request().input('tid',sql.VarChar(50),taskId).query('SELECT TOP(1) Id id,Revision revision,SubmittedAtUtc submittedAt FROM dbo.PemsReplacementSubmissions WHERE TaskInstanceId=@tid ORDER BY Revision DESC;')).recordset[0]||null;
+      return {task:{id:task.Id,title:task.Title,description:task.Description,status:task.Status,dueDate:task.DueDate,versionId:task.ReplacementVersionId,revision:task.ReplacementRevision},portfolioCount:sellers.length,plan,evidence:evidence.filter(e=>visibleIds.has(e.activityId)),submission,executionEnabled:executionEnabled()};
+    });
+  }
+  async function employeeCommand({actorId,taskId,command}){
+    requireExecution();id(taskId);
+    const input=execution.commandInput(command);
+    return transaction(async tx=>{
+      const user=await actor(tx,actorId);
+      const {task,sellers}=await lockEmployeeTask(tx,user,taskId);
+      if(input.raw.command==='SUBMIT'){
+        const reviewer=await actor(tx,task.ReviewerId);
+        assertTask(reviewer,task,sellers,'review',{...deps,active:true});
+      }
+      return execution.execute(tx,sql,generateId,task,user.Id,input,await execution.loadRows(tx,sql,taskId));
+    });
+  }
+  async function downloadEmployeeEvidence({actorId,taskId,evidenceId}){
+    requireEnabled();id(taskId);id(evidenceId);
+    return transaction(async tx=>{
+      const user=await actor(tx,actorId);await lockEmployeeTask(tx,user,taskId);
+      const row=(await tx.request().input('tid',sql.VarChar(50),taskId).input('eid',sql.VarChar(50),evidenceId).query('SELECT e.FileName name,b.Content bytes FROM dbo.PemsEvidence e JOIN dbo.PemsReplacementEvidenceBlobs b ON b.EvidenceId=e.Id WHERE e.Id=@eid AND e.TaskInstanceId=@tid;')).recordset[0];
+      if(!row)throw error('TASK_EVIDENCE_NOT_FOUND','Evidence not found.',404);
+      return row;
+    });
+  }
+  return {retireTemplate,createDraft,updateDraft,publishVersion,admitOccurrence,getOccurrence,createStudioDraft,listStudioVersions,getStudioVersion,previewStudioDefinition,employeeWorkspaceStatus,listEmployeeWorkspace,getEmployeeWorkspace,employeeCommand,downloadEmployeeEvidence};
 }
 let live;
 function service(){
@@ -361,7 +449,7 @@ function service(){
   }
   return live;
 }
-module.exports={definition,utc,enabled,assertCapability,assertPortfolio,assertTask,makeFoundation,
+module.exports={definition,utc,enabled,executionEnabled,assertCapability,assertPortfolio,assertTask,makeFoundation,
   retireTemplate:(args)=>service().retireTemplate(args),
   createDraft:(args)=>service().createDraft(args),updateDraft:(args)=>service().updateDraft(args),
   publishVersion:(args)=>service().publishVersion(args),admitOccurrence:(args)=>service().admitOccurrence(args),
@@ -369,4 +457,8 @@ module.exports={definition,utc,enabled,assertCapability,assertPortfolio,assertTa
   createStudioDraft:(args)=>service().createStudioDraft(args),
   listStudioVersions:(args)=>service().listStudioVersions(args),
   getStudioVersion:(args)=>service().getStudioVersion(args),
-  previewStudioDefinition:(args)=>service().previewStudioDefinition(args)};
+  previewStudioDefinition:(args)=>service().previewStudioDefinition(args),
+  employeeWorkspaceStatus:(args)=>service().employeeWorkspaceStatus(args),
+  listEmployeeWorkspace:(args)=>service().listEmployeeWorkspace(args),
+  getEmployeeWorkspace:(args)=>service().getEmployeeWorkspace(args),
+  employeeCommand:(args)=>service().employeeCommand(args),downloadEmployeeEvidence:(args)=>service().downloadEmployeeEvidence(args)};

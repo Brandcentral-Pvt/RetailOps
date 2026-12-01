@@ -59,6 +59,11 @@ async function callDownload(path) {
 const studioPath='/pems/replacement/studio';
 const versionPath=(templateId,versionId)=>studioPath+'/templates/'+encodeURIComponent(templateId)+'/versions/'+encodeURIComponent(versionId);
 const tasksApi = {
+  employeeWorkspaceStatus:()=>call('/pems/replacement/employee/status'),
+  employeeWorkspaceTasks:(page=1,limit=25)=>call('/pems/replacement/employee/tasks?'+new URLSearchParams({page,limit})),
+  employeeWorkspaceTask:id=>call('/pems/replacement/employee/tasks/'+encodeURIComponent(id)),
+  employeeWorkspaceCommand:(id,body)=>call('/pems/replacement/employee/tasks/'+encodeURIComponent(id)+'/commands',{method:'POST',body}),
+  employeeWorkspaceEvidence:(id,evidenceId)=>callDownload('/pems/replacement/employee/tasks/'+encodeURIComponent(id)+'/evidence/'+encodeURIComponent(evidenceId)),
   studioStatus:()=>call(studioPath+'/status'),
   studioVersions:(page=1,limit=20)=>call(studioPath+'/versions?'+new URLSearchParams({page,limit})),
   studioVersion:(templateId,versionId)=>call(versionPath(templateId,versionId)),
@@ -66,6 +71,7 @@ const tasksApi = {
   studioCreateDraft:(definition,templateId)=>call(studioPath+'/drafts',{method:'POST',body:{definition,...(templateId?{templateId}:{})}}),
   studioSaveDraft:(templateId,versionId,expectedRevision,definition)=>call(versionPath(templateId,versionId),{method:'PUT',body:{expectedRevision,definition}}),
   studioPublish:(templateId,versionId,expectedRevision)=>call(versionPath(templateId,versionId)+'/publish',{method:'POST',body:{expectedRevision}}),
+  studioRelease:(templateId,versionId,body)=>call(versionPath(templateId,versionId)+'/release',{method:'POST',body}),
 
   // ── Templates ──
   getTemplates: async (params = {}) => {

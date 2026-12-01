@@ -6,6 +6,7 @@ import dayjs from 'dayjs';
 import tasksApi from '../services/tasksApi';
 import { useAuth } from '../../../contexts/AuthContext';
 import TaskViewResolver from '../components/TaskViewResolver';
+import ReplacementEmployeeWorkspace from '../components/ReplacementEmployeeWorkspace';
 import UpNextCard from '../components/myday/UpNextCard';
 import DayTimeline from '../components/myday/DayTimeline';
 import { WorkdaySettings, HowItWorks, ReviewsCard, MiniList, DoneIcon, WaitIcon } from '../components/myday/MyDayBits';
@@ -161,6 +162,7 @@ export default function MyDayPage() {
 
   return (
     <div className="md-page">
+      {!viewingUserId && <ReplacementEmployeeWorkspace />}
       {viewingUserId && (
         <div className="md-note md-note--info">
           <ScheduleOutlined className="md-note__icon" />
