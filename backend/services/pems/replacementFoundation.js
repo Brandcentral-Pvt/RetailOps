@@ -5,6 +5,8 @@ const { validateWorkflowDefinition, buildExecutionPlan } = require('./templateWo
 const { validateSchedule, STUDIO_VIEWS } = require('./replacementStudioDefinition');
 const { projectExecution, validateReplacementConditions } = require('./replacementExecutionPlan');
 const execution = require('./replacementExecutionPersistence');
+const bbx=require('./replacementBuyBoxContract');
+const bbxService=require('./replacementBuyBoxService');
 const error = (code, message, status = 409) => Object.assign(new Error(message), { code, status });
 const fail = (message) => error('TASK_FOUNDATION_INVALID', message, 400);
 const deny = () => error('TASK_FOUNDATION_FORBIDDEN', 'Task operation is not authorized.', 403);
@@ -25,13 +27,15 @@ function canonical(v) {
   return v;
 }
 function definition(value, { publishing = false } = {}) {
-  strictKeys(value, ['name','description','viewKey','marketplace','assigneeIds','reviewerId','slaHours','workflow','schedule']);
+  strictKeys(value, ['name','description','viewKey','marketplace','assigneeIds','reviewerId','slaHours','workflow','schedule','buyBox']);
   if (typeof value.name !== 'string' || !value.name.trim() || value.name.length > 180 ||
       (value.description !== undefined && (typeof value.description !== 'string' || value.description.length > 3000))) throw fail('Invalid template text.');
   // Only an existing trusted renderer is executable in this increment.
   // BBX-001 and other specialized adapters are added and tested later.
   if (!STUDIO_VIEWS.includes(value.viewKey) || value.marketplace !== 'amazon.in') throw fail('Unsupported studio view or marketplace.');
   if (value.schedule !== undefined) validateSchedule(value.schedule);
+  if(value.viewKey==='BUY_BOX_V1')bbx.policy(value.buyBox);
+  else if(value.buyBox!==undefined)throw fail('Buy Box policy requires the dedicated Buy Box view.');
   if (!Array.isArray(value.assigneeIds) || value.assigneeIds.length < 1 || value.assigneeIds.length > 100) throw fail('Select 1 to 100 explicit assignees.');
   const assignees = value.assigneeIds.map(id);
   if (new Set(assignees).size !== assignees.length) throw fail('Duplicate assignee.');
@@ -228,6 +232,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
       assertCapability(executor,'tasks_view');assertCapability(executor,'tasks_execute');
       const sellers=await portfolio(tx,executor,d.marketplace);
       for(const u of [manager,reviewer])assertPortfolio(u,sellers,{...deps,active:true});
+      if(d.viewKey==='BUY_BOX_V1')bbx.assertMappings(d.buyBox,sellers);
       portfolioCount+=sellers.length;
     }
     return {assigneeCount:d.assigneeIds.length,portfolioCount};
@@ -327,7 +332,8 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
       }
       const sellers=await portfolio(tx,executor,d.marketplace);
       for(const u of [manager,reviewer])assertPortfolio(u,sellers,{...deps,active:true});
-      const view={viewKey:d.viewKey,schemaVersion:'2.0',definitionVersion:v.VersionNumber,tabs:[],workflow:d.workflow};
+      if(d.viewKey==='BUY_BOX_V1')bbx.assertMappings(d.buyBox,sellers);
+      const view={viewKey:d.viewKey,schemaVersion:'2.0',definitionVersion:v.VersionNumber,tabs:[],workflow:d.workflow,...(d.viewKey==='BUY_BOX_V1'?{buyBox:d.buyBox}:{})};
       // One canonical task creation routine; no second writable task lifecycle.
       // Keep the occurrence in DRAFT until the replacement execution UI exists.
       const created=await createInstance({
@@ -340,8 +346,8 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
       // Snapshot eligible internal catalog rows in one set-based statement.
       // Catalog records are not mutated. Historical item identities survive
       // changes to ASIN codes, product brands and later catalog deletion.
-      const itemResult=await tx.request().input('task',sql.VarChar(50),created.id).input('market',sql.VarChar(50),d.marketplace)
-        .query("INSERT dbo.PemsTaskCatalogItems(Id,TaskInstanceId,SellerId,Marketplace,CatalogId,AsinCode,Brand,SignalCode) SELECT CONVERT(varchar(36),NEWID()),@task,a.SellerId,@market,a.Id,a.AsinCode,LEFT(a.Brand,255),'MONITOR' FROM dbo.Asins a JOIN dbo.PemsTaskBrands b ON b.SellerId=a.SellerId AND b.TaskInstanceId=@task WHERE a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0 AND a.AsinCode IS NOT NULL AND LTRIM(RTRIM(a.AsinCode))<>'';");
+      const itemResult=await tx.request().input('task',sql.VarChar(50),created.id).input('market',sql.VarChar(50),d.marketplace).input('signal',sql.VarChar(40),d.viewKey==='BUY_BOX_V1'?'BUY_BOX':'MONITOR')
+        .query("INSERT dbo.PemsTaskCatalogItems(Id,TaskInstanceId,SellerId,Marketplace,CatalogId,AsinCode,Brand,SignalCode) SELECT CONVERT(varchar(36),NEWID()),@task,a.SellerId,@market,a.Id,a.AsinCode,LEFT(a.Brand,255),@signal FROM dbo.Asins a JOIN dbo.PemsTaskBrands b ON b.SellerId=a.SellerId AND b.TaskInstanceId=@task WHERE a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0 AND a.AsinCode IS NOT NULL AND LTRIM(RTRIM(a.AsinCode))<>'';");
       if(release)await execution.release(tx,sql,generateId,{Id:created.id,Status:'DRAFT',ReplacementRevision:0},manager.Id);
       await execution.revokeWrite(tx,sql,created.id);
       return {id:created.id,versionId:v.Id,reused:false,catalogItems:itemResult.rowsAffected[0]||0,status:release?'ASSIGNED':'DRAFT'};
@@ -414,6 +420,14 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
       return {task:{id:task.Id,title:task.Title,description:task.Description,status:task.Status,dueDate:task.DueDate,versionId:task.ReplacementVersionId,revision:task.ReplacementRevision},portfolioCount:sellers.length,plan,evidence:evidence.filter(e=>visibleIds.has(e.activityId)),submission,executionEnabled:executionEnabled()};
     });
   }
+  async function getBuyBoxWorkspace({actorId,taskId,query}){
+    requireEnabled();id(taskId);
+    return transaction(async tx=>{
+      const user=await actor(tx,actorId);
+      const {task}=await lockEmployeeTask(tx,user,taskId);
+      return bbxService.workspace(tx,sql,task,query);
+    });
+  }
   async function employeeCommand({actorId,taskId,command}){
     requireExecution();id(taskId);
     const input=execution.commandInput(command);
@@ -436,7 +450,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
       return row;
     });
   }
-  return {retireTemplate,createDraft,updateDraft,publishVersion,admitOccurrence,getOccurrence,createStudioDraft,listStudioVersions,getStudioVersion,previewStudioDefinition,employeeWorkspaceStatus,listEmployeeWorkspace,getEmployeeWorkspace,employeeCommand,downloadEmployeeEvidence};
+  return {retireTemplate,createDraft,updateDraft,publishVersion,admitOccurrence,getOccurrence,createStudioDraft,listStudioVersions,getStudioVersion,previewStudioDefinition,employeeWorkspaceStatus,listEmployeeWorkspace,getEmployeeWorkspace,employeeCommand,downloadEmployeeEvidence,getBuyBoxWorkspace};
 }
 let live;
 function service(){
@@ -461,4 +475,4 @@ module.exports={definition,utc,enabled,executionEnabled,assertCapability,assertP
   employeeWorkspaceStatus:(args)=>service().employeeWorkspaceStatus(args),
   listEmployeeWorkspace:(args)=>service().listEmployeeWorkspace(args),
   getEmployeeWorkspace:(args)=>service().getEmployeeWorkspace(args),
-  employeeCommand:(args)=>service().employeeCommand(args),downloadEmployeeEvidence:(args)=>service().downloadEmployeeEvidence(args)};
+  employeeCommand:(args)=>service().employeeCommand(args),downloadEmployeeEvidence:(args)=>service().downloadEmployeeEvidence(args),getBuyBoxWorkspace:(args)=>service().getBuyBoxWorkspace(args)};
