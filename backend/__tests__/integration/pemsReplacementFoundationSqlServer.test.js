@@ -19,6 +19,7 @@ jest.mock('../../services/pems/eventStore',()=>({append:async()=>{},EVENT_TYPES:
 const sql=require(process.env.PEMS_TEST_MSSQL_MODULE||'mssql');
 const migration=require('../../migrations/115_tasks_replacement_foundation');
 const foundation=require('../../services/pems/replacementFoundation');
+const oversight=require('../../services/pems/replacementOversightService');
 const studioMigration=require('../../migrations/116_tasks_replacement_studio');
 const executionMigration=require('../../migrations/117_tasks_replacement_execution');
 const buyBoxMigration=require('../../migrations/118_tasks_buy_box_workspace');
@@ -60,12 +61,25 @@ run('actual replacement migration, canonical admission, retirement, scope and ro
     expect(preview).toMatchObject({publishable:true,schedulingActive:false,scope:{assigneeCount:1,portfolioCount:2}});
     expect(Number((await q('SELECT COUNT(*) n FROM dbo.PemsTaskTemplateVersions')).recordset[0].n)).toBe(before);
     const created=await foundation.createStudioDraft({actorId:'admin',definition:preview.definition});
+    // The single template library identifies the correct editor from durable
+    // versions and blocks every legacy mutation path for versioned identities.
+    await expect(service.getTemplates({generation:'all',limit:1})).resolves.toMatchObject({pagination:{total:3}});
+    await expect(service.getTemplates({generation:'legacy'})).resolves.toMatchObject({pagination:{total:2}});
+    await expect(service.getTemplates({generation:'replacement'})).resolves.toMatchObject({pagination:{total:1},templates:[{Id:created.templateId,isReplacement:true,latestVersionId:created.id,latestVersionStatus:'DRAFT'}]});
+    await expect(service.getTemplateSummary({generation:'replacement'})).resolves.toMatchObject({total:1,active:0,automatic:0});
+    await expect(service.getTemplateById(created.templateId)).resolves.toMatchObject({isReplacement:true,latestVersionId:created.id});
+    await expect(service.getTemplateById('legacy')).resolves.toMatchObject({isReplacement:false});
+    await expect(service.updateTemplate(created.templateId,{name:'Wrong editor'})).rejects.toMatchObject({code:'TASK_TEMPLATE_STUDIO_REQUIRED'});
+    await expect(service.upsertAssignmentRules(created.templateId,{})).rejects.toMatchObject({code:'TASK_TEMPLATE_STUDIO_REQUIRED'});
+    await expect(service.saveTemplateConfig({id:created.templateId,template:{isActive:false}})).rejects.toMatchObject({code:'TASK_TEMPLATE_STUDIO_REQUIRED'});
+    await expect(service.createInstance({templateId:created.templateId,status:'DRAFT'})).rejects.toMatchObject({code:'TASK_TEMPLATE_STUDIO_REQUIRED'});
     await expect(foundation.getStudioVersion({actorId:'worker',templateId:created.templateId,versionId:created.id})).rejects.toMatchObject({status:403});
     await expect(foundation.getStudioVersion({actorId:'admin',templateId:created.templateId,versionId:created.id})).resolves.toMatchObject({status:'DRAFT',definition:{viewKey:'GUIDED_V1'}});
     await expect(foundation.createStudioDraft({actorId:'admin',templateId:'new',definition:draft()})).rejects.toMatchObject({code:'TASK_STUDIO_LEGACY'});
     await expect(q("UPDATE dbo.PemsTaskTemplates SET IsActive=1 WHERE Id='"+created.templateId+"'")).rejects.toThrow();
     await expect(q("INSERT dbo.PemsTaskInstances(Id,InstanceCode,TemplateId,Status) VALUES('blocked','BLOCKED','"+created.templateId+"','DRAFT')")).rejects.toThrow();
     await expect(foundation.publishVersion({actorId:'admin',templateId:created.templateId,versionId:created.id,expectedRevision:0})).resolves.toMatchObject({status:'PUBLISHED'});
+    await expect(service.createInstance({templateId:created.templateId,status:'DRAFT'})).rejects.toMatchObject({code:'TASK_TEMPLATE_STUDIO_REQUIRED'});
     const d=await foundation.createDraft({templateId:'new',actorId:'admin',definition:draft()});
     const u=await foundation.updateDraft({templateId:'new',versionId:d.id,actorId:'admin',expectedRevision:0,definition:{...draft(),name:'Reviewed title'}});
     expect(u.revision).toBe(1);
@@ -93,6 +107,8 @@ run('actual replacement migration, canonical admission, retirement, scope and ro
     await expect(q("UPDATE dbo.PemsTaskInstances SET Status='ASSIGNED' WHERE Source='REPLACEMENT'")).rejects.toThrow();
     const second=await foundation.createDraft({templateId:'new',actorId:'admin',definition:{...draft(),name:'Second title'}});
     await foundation.publishVersion({templateId:'new',versionId:second.id,actorId:'admin',expectedRevision:0});
+    await expect(foundation.listStudioVersions({actorId:'admin',templateId:created.templateId})).resolves.toMatchObject({pagination:{total:1},versions:[{id:created.id,templateId:created.templateId}]});
+    await expect(foundation.listStudioVersions({actorId:'admin',templateId:'new'})).resolves.toMatchObject({pagination:{total:2}});
     await expect(foundation.admitOccurrence({...args,versionId:second.id})).resolves.toMatchObject({id,versionId:d.id,reused:true});
     await q("DELETE dbo.UserSellers WHERE UserId='worker' AND SellerId='s2'");
     await expect(foundation.getOccurrence({taskId:id,actorId:'worker'})).rejects.toMatchObject({status:403});
@@ -175,6 +191,7 @@ run('actual replacement migration, canonical admission, retirement, scope and ro
     const bv=await foundation.createStudioDraft({actorId:'admin',definition:bd});
     await foundation.publishVersion({actorId:'admin',templateId:bv.templateId,versionId:bv.id,expectedRevision:0});
     const bt=await foundation.admitOccurrence({actorId:'admin',templateId:bv.templateId,versionId:bv.id,assigneeId:'worker',occurrenceAtUtc:'2026-12-03T09:00:00.000Z',release:true});
+    await expect(oversight.submissionItems({actorId:'admin',taskId:bt.id,query:{mode:'operations'}})).resolves.toMatchObject({applicable:true,submissionId:null,items:[],pagination:{total:0}});
     const buyBox=()=>foundation.getBuyBoxWorkspace({actorId:'worker',taskId:bt.id,query:{limit:1}});
     let bx=await buyBox();expect(bx.summary).toMatchObject({eligible:2,unknown:2,pendingActions:2});
     expect(bx.items).toHaveLength(1);
@@ -189,10 +206,16 @@ run('actual replacement migration, canonical admission, retirement, scope and ro
     const check=(await bdeta()).plan.phases[0].activities[0];
     await bcmd('SAVE','bbx_save',{activityId:check.activityId,activityRevision:check.revision,output:{done:true}});
     const saved=(await bdeta()).plan.phases[0].activities[0];
-    await bcmd('COMPLETE','bbx_done',{activityId:saved.activityId,activityRevision:saved.revision});
+    const olderBbxProof=await bcmd('EVIDENCE','bbx_old_proof',{activityId:saved.activityId,activityRevision:saved.revision,file:{...file,name:'earlier-proof.pdf'}});
+    const earlierAttachment=(await bdeta()).plan.phases[0].activities[0];
+    await bcmd('SAVE','bbx_resave',{activityId:earlierAttachment.activityId,activityRevision:earlierAttachment.revision,output:{done:true}});
+    const savedAgain=(await bdeta()).plan.phases[0].activities[0];
+    const bbxProof=await bcmd('EVIDENCE','bbx_proof',{activityId:savedAgain.activityId,activityRevision:savedAgain.revision,file});
+    const withProof=(await bdeta()).plan.phases[0].activities[0];
+    await bcmd('COMPLETE','bbx_done',{activityId:withProof.activityId,activityRevision:withProof.revision});
     await expect(bcmd('SUBMIT','bbx_early')).rejects.toMatchObject({code:'TASK_BBX_ACTIONS_PENDING'});
     await expect(bcmd('BBX_ACTION','bbx_wrong',{buyBoxAction:{itemId:lost.id,observationId:'ob1',reason:'UNKNOWN',disposition:'WAITING_SELLER',note:'Await seller confirmation'}})).rejects.toMatchObject({code:'TASK_BBX_OBSERVATION_CHANGED'});
-    const action=await bcmd('BBX_ACTION','bbx_action',{buyBoxAction:{itemId:lost.id,observationId:'ob2',reason:'INVENTORY',disposition:'WAITING_SELLER',note:'Await seller confirmation'}});expect(action.actionId).toBeTruthy();
+    const action=await bcmd('BBX_ACTION','bbx_action',{buyBoxAction:{itemId:lost.id,observationId:'ob2',reason:'INVENTORY',disposition:'WAITING_SELLER',note:'Await seller confirmation',evidenceId:olderBbxProof.evidenceId}});expect(action.actionId).toBeTruthy();
     const history=await foundation.getBuyBoxItemHistory({actorId:'worker',taskId:bt.id,itemId:lost.id});expect(history.actions).toHaveLength(1);expect(history.observations[0].id).toBe('ob2');
     await expect(foundation.getBuyBoxItemHistory({actorId:'worker',taskId:id,itemId:lost.id})).rejects.toThrow();
     bx=await buyBox();expect(bx.summary).toMatchObject({lost:1,actionsRecorded:1,pendingActions:0});
@@ -200,6 +223,63 @@ run('actual replacement migration, canonical admission, retirement, scope and ro
     expect((await q('SELECT COUNT(*) n FROM dbo.PemsBbxSubmissionItems')).recordset[0].n).toBe(2);
     expect((await q("SELECT COUNT(*) n FROM dbo.PemsTaskIncidents WHERE SignalCode='BUY_BOX' AND ClosedAtUtc IS NULL")).recordset[0].n).toBe(1);
     await expect(q("UPDATE dbo.PemsBbxObservations SET WinnerMerchantId='OUR2' WHERE Id='ob2'")).rejects.toThrow();
+    // Later provider observations must not rewrite the ASIN state submitted for review.
+    await q("INSERT dbo.PemsBbxObservations(Id,RunId,RequestId,SellerId,CatalogId,AsinCode,Marketplace,ContextKey,Provider,Kind,WinnerMerchantId,Diagnostic,ReceivedAtUtc,ObservedAtUtc,PayloadHash) VALUES ('ob3','run3','req3','s2','a2','SAME','amazon.in','CREATORS_DEFAULT_IN','FIXTURE','MARKED_WINNER','OUR2','FIXTURE',SYSUTCDATETIME(),DATEADD(SECOND,-1,SYSUTCDATETIME()),REPLICATE('c',64))");
+    const sealedFirst=await oversight.submissionItems({actorId:'reviewer',taskId:bt.id,query:{mode:'reviews',limit:1}});
+    expect(sealedFirst).toMatchObject({applicable:true,submissionId:bbxSubmission.submissionId,pagination:{total:2,page:1,limit:1}});
+    expect(sealedFirst.items).toHaveLength(1);expect(sealedFirst.items[0]).toMatchObject({sellerId:'s1',asinCode:'SAME',outcome:'WON',observationId:'ob1'});
+    const sealedSecond=await oversight.submissionItems({actorId:'reviewer',taskId:bt.id,query:{mode:'reviews',limit:1,page:2}});
+    expect(sealedSecond.items).toHaveLength(1);expect(sealedSecond.items[0]).toMatchObject({id:lost.id,sellerId:'s2',asinCode:'SAME',outcome:'LOST',observationId:'ob2',winnerMerchantId:'OUR1',actionId:action.actionId,reason:'INVENTORY',disposition:'WAITING_SELLER',note:'Await seller confirmation',evidenceId:olderBbxProof.evidenceId,actionActorId:'worker'});
+    await expect(oversight.submissionItems({actorId:'reviewer',taskId:tid,query:{mode:'reviews'}})).resolves.toMatchObject({applicable:false,items:[],pagination:{total:0}});
+    await expect(oversight.submissionItems({actorId:'reviewer',taskId:id,query:{mode:'reviews'}})).rejects.toMatchObject({status:404});
+    await expect(oversight.submissionItems({actorId:'admin',taskId:bt.id,query:{mode:'reviews'}})).rejects.toMatchObject({status:404});
+    // Consolidated operations/review/report reads use the same canonical tasks.
+    // Two submitted tasks and one unreleased task remain distinct from legacy.
+    const ops=await oversight.list({actorId:'admin',query:{mode:'operations',limit:1}});
+    expect(ops).toMatchObject({pagination:{total:3,limit:1},summary:{total:3,draft:1,submitted:2},decisionsEnabled:false,verificationEnabled:false});
+    expect(ops.tasks).toHaveLength(1);
+    await expect(oversight.list({actorId:'admin',query:{mode:'operations',sellerId:'s1'}})).resolves.toMatchObject({pagination:{total:3}});
+    await expect(oversight.list({actorId:'admin',query:{mode:'operations',sellerId:'ajio'}})).resolves.toMatchObject({pagination:{total:0},summary:{total:0}});
+    expect((await oversight.list({actorId:'admin',query:{mode:'reports'}})).summary).toEqual(ops.summary);
+    await expect(oversight.list({actorId:'worker',query:{mode:'operations'}})).rejects.toMatchObject({status:403});
+    await expect(oversight.list({actorId:'admin',query:{mode:'reviews'}})).resolves.toMatchObject({pagination:{total:0},tasks:[]});
+    await expect(oversight.list({actorId:'reviewer',query:{mode:'reviews'}})).resolves.toMatchObject({pagination:{total:2},summary:{submitted:2}});
+    await expect(oversight.detail({actorId:'reviewer',mode:'reviews',taskId:id})).rejects.toMatchObject({status:404});
+    const reviewed=await oversight.detail({actorId:'reviewer',mode:'reviews',taskId:bt.id});
+    expect(reviewed).toMatchObject({task:{id:bt.id,status:'SUBMITTED',itemCount:2},submission:{id:bbxSubmission.submissionId},decisionsEnabled:false});
+    expect(reviewed.evidence.map(e=>e.id)).toEqual(expect.arrayContaining([bbxProof.evidenceId,olderBbxProof.evidenceId]));
+    expect(reviewed.evidence).toHaveLength(2);
+    expect(reviewed.evidence.find(e=>e.id===olderBbxProof.evidenceId)).toMatchObject({currentEpoch:0});
+    await expect(oversight.downloadEvidence({actorId:'reviewer',mode:'reviews',taskId:bt.id,evidenceId:olderBbxProof.evidenceId})).resolves.toMatchObject({name:'earlier-proof.pdf'});
+    await expect(oversight.downloadEvidence({actorId:'reviewer',mode:'reviews',taskId:bt.id,evidenceId:bbxProof.evidenceId})).resolves.toMatchObject({name:'proof.pdf'});
+    // The earlier PDF was invalidated before submission and must not appear in
+    // review or be downloadable by guessing its ID. Managers retain history.
+    expect((await oversight.detail({actorId:'reviewer',mode:'reviews',taskId:tid})).evidence).toEqual([]);
+    await expect(oversight.downloadEvidence({actorId:'reviewer',mode:'reviews',taskId:tid,evidenceId:proof.evidenceId})).rejects.toMatchObject({status:404});
+    await expect(oversight.downloadEvidence({actorId:'admin',mode:'operations',taskId:tid,evidenceId:proof.evidenceId})).resolves.toMatchObject({name:'proof.pdf'});
+    await expect(oversight.downloadEvidence({actorId:'reviewer',mode:'reviews',taskId:bt.id,evidenceId:proof.evidenceId})).rejects.toMatchObject({status:404});
+    // A scoped manager and reviewer lose every aggregate, detail and download
+    // for a mixed task as soon as one required seller assignment is revoked.
+    await q("INSERT dbo.Roles VALUES('scoped-manager','brand_manager','Scoped manager',1),('scoped-reviewer','brand_manager','Scoped reviewer',1); INSERT dbo.Permissions VALUES('manage','tasks_manage'),('amazon-grant','marketplace_amazon'),('ajio-grant','marketplace_ajio'); INSERT dbo.RolePermissions VALUES('scoped-manager','view'),('scoped-manager','manage'),('scoped-reviewer','view'),('scoped-reviewer','approve'); INSERT dbo.Users(Id,RoleId,IsActive,ForcePasswordReset,IsFirstLogin) VALUES('manager','scoped-manager',1,0,0); UPDATE dbo.Users SET RoleId='scoped-reviewer' WHERE Id='reviewer'; INSERT dbo.UserSellers VALUES('manager','s1'),('manager','s2'),('reviewer','s1'),('reviewer','s2');");
+    await expect(oversight.list({actorId:'manager',query:{mode:'operations'}})).resolves.toMatchObject({pagination:{total:3}});
+    await q("DELETE dbo.UserSellers WHERE SellerId='s2' AND UserId IN ('manager','reviewer')");
+    for(const [actorId,view] of [['manager','operations'],['reviewer','reviews']]){
+      await expect(oversight.list({actorId,query:{mode:view}})).resolves.toMatchObject({tasks:[],pagination:{total:0},summary:{total:0,submitted:0}});
+      await expect(oversight.detail({actorId,mode:view,taskId:bt.id})).rejects.toMatchObject({status:404});
+      await expect(oversight.submissionItems({actorId,taskId:bt.id,query:{mode:view}})).rejects.toMatchObject({status:404});
+      await expect(oversight.downloadEvidence({actorId,mode:view,taskId:bt.id,evidenceId:bbxProof.evidenceId})).rejects.toMatchObject({status:404});
+    }
+    await q("INSERT dbo.UserSellers VALUES('manager','s2'),('reviewer','s2'); INSERT dbo.RolePermissions VALUES('scoped-manager','ajio-grant')");
+    await expect(oversight.list({actorId:'manager',query:{mode:'reports'}})).resolves.toMatchObject({pagination:{total:0}});
+    await q("DELETE dbo.RolePermissions WHERE RoleId='scoped-manager' AND PermissionId='ajio-grant'; UPDATE dbo.Users SET IsActive=0 WHERE Id='manager'");
+    await expect(oversight.status({actorId:'manager',mode:'operations'})).rejects.toMatchObject({status:403});
+    await q("UPDATE dbo.Users SET IsActive=1 WHERE Id='manager'; DELETE dbo.RolePermissions WHERE RoleId='scoped-manager' AND PermissionId='manage'");
+    await expect(oversight.list({actorId:'manager',query:{mode:'operations'}})).rejects.toMatchObject({status:403});
+    await q("UPDATE dbo.Sellers SET Marketplace='ajio' WHERE Id='s2'");
+    await expect(oversight.list({actorId:'reviewer',query:{mode:'reviews'}})).resolves.toMatchObject({pagination:{total:0}});
+    await expect(oversight.detail({actorId:'reviewer',mode:'reviews',taskId:bt.id})).rejects.toMatchObject({status:404});
+    await q("UPDATE dbo.Sellers SET Marketplace=NULL WHERE Id='s2'");
+    await expect(oversight.list({actorId:'admin',query:{mode:'operations'}})).resolves.toMatchObject({pagination:{total:0}});
   } finally{
     if(mockPool)await mockPool.close().catch(()=>{});
     await master.request().query("IF DB_ID('"+db+"') IS NOT NULL BEGIN ALTER DATABASE ["+db+"] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE ["+db+"]; END;").catch(()=>{});

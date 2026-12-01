@@ -3,6 +3,7 @@ const { canTransition, calculateSLAStatus, calculateAchievement, calculateVarian
 const { canActOnTask, canReviewTask, canTransitionTask } = require('./pemsPolicy');
 const taskExecutionGates = require('./taskExecutionGates');
 const taskInstanceSnapshot = require('./taskInstanceSnapshot');
+const templateExperience = require('./templateExperience');
 const taskWorkflowV2Execution = require('./taskWorkflowV2Execution');
 const { materializeWorkflowSop } = require('./templateWorkflow');
 const { isGlobalUserRole } = require('../../utils/roleUtils');
@@ -16,7 +17,9 @@ const { resolveSellerScope, buildScopeClause, canViewTaskByScope, applyScopeInpu
 function scopeWhere(requester, where, alias = '', requestedSellerIds = null, options = {}) {
   const scope = resolveSellerScope(requester, requestedSellerIds);
   const { clause, params } = buildScopeClause(scope, alias, options);
-  return { where: `${where}${clause}`, params };
+  // Replacement portfolios are authorized by the oversight service as a whole.
+  // Never count their rows through the single-seller legacy reporting scope.
+  return { where: `${where} AND ISNULL(${alias ? alias + '.' : ''}Source,'') <> 'REPLACEMENT'${clause}`, params };
 }
 
 const { filterSubTasksForDate, parseRunDays, parseHHmm } = require('./routineSchedule');
@@ -89,91 +92,72 @@ async function createTemplate(data, options = {}) {
 
 async function getTemplates(filters = {}) {
   const pool = await getPool();
-  let where = 'WHERE 1=1';
-  const req = pool.request();
-
-  if (filters.category) { where += ' AND Category = @category'; req.input('category', sql.VarChar, filters.category); }
-  if (filters.frequency) { where += ' AND Frequency = @frequency'; req.input('frequency', sql.VarChar, filters.frequency); }
-  if (filters.search) { where += ' AND (Name LIKE @search OR Description LIKE @search OR TaskCode LIKE @search)'; req.input('search', sql.NVarChar, `%${filters.search}%`); }
-  if (filters.isActive !== undefined) { where += ' AND IsActive = @isActive'; req.input('isActive', sql.Bit, filters.isActive ? 1 : 0); }
-
-  const page = parseInt(filters.page) || 1;
-  const limit = parseInt(filters.limit) || 25;
-  const offset = (page - 1) * limit;
-
-  const countResult = await req.query(`SELECT COUNT(*) as total FROM PemsTaskTemplates ${where}`);
-  const total = countResult.recordset[0].total;
-
-  const dataReq = pool.request();
-  if (filters.category) dataReq.input('category', sql.VarChar, filters.category);
-  if (filters.frequency) dataReq.input('frequency', sql.VarChar, filters.frequency);
-  if (filters.search) dataReq.input('search', sql.NVarChar, `%${filters.search}%`);
-  if (filters.isActive !== undefined) dataReq.input('isActive', sql.Bit, filters.isActive ? 1 : 0);
-  dataReq.input('offset', sql.Int, offset);
-  dataReq.input('limit', sql.Int, limit);
-
-  const result = await dataReq.query(`
-    SELECT * FROM PemsTaskTemplates ${where}
-    ORDER BY CreatedAt DESC
-    OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY
+  const available = await templateExperience.hasVersionTable(pool);
+  const metadata = templateExperience.projection(available);
+  const selected = templateExperience.generation(filters.generation);
+  const active = templateExperience.activeFilter(filters.isActive);
+  let where = 'WHERE 1=1' + templateExperience.generationClause(selected, available);
+  if (filters.category) where += ' AND t.Category = @category';
+  if (filters.frequency) where += ' AND t.Frequency = @frequency';
+  if (filters.search) where += ' AND (t.Name LIKE @search OR t.Description LIKE @search OR t.TaskCode LIKE @search)';
+  if (active !== undefined) where += ' AND t.IsActive = @isActive';
+  const page = Number(filters.page || 1), limit = Number(filters.limit || 25);
+  if (!Number.isSafeInteger(page) || page < 1 || page > 100000 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+    throw Object.assign(new Error('Invalid template pagination.'), { status: 400, code: 'TASK_TEMPLATE_FILTER_INVALID' });
+  }
+  const request = () => {
+    const req = pool.request();
+    if (filters.category) req.input('category', sql.VarChar, filters.category);
+    if (filters.frequency) req.input('frequency', sql.VarChar, filters.frequency);
+    if (filters.search) req.input('search', sql.NVarChar, `%${filters.search}%`);
+    if (active !== undefined) req.input('isActive', sql.Bit, active);
+    return req;
+  };
+  const countResult = await request().query(`SELECT COUNT(*) as total FROM PemsTaskTemplates t ${where}`);
+  const total = Number(countResult.recordset[0].total);
+  const result = await request().input('offset', sql.Int, (page - 1) * limit).input('limit', sql.Int, limit).query(`
+    SELECT t.*, ${metadata.columns} FROM PemsTaskTemplates t ${metadata.join} ${where}
+    ORDER BY t.CreatedAt DESC, t.Id DESC OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY
   `);
-
   const templates = result.recordset.map(t => ({
-    ...t,
-    Activities: safeParse(t.Activities, []),
-    SubTaskDefinitions: safeParse(t.SubTaskDefinitions, []),
-    Tags: safeParse(t.Tags, []),
-    AssigneeUserIds: safeParse(t.AssigneeUserIds, []),
+    ...t, isReplacement: Boolean(t.isReplacement),
+    Activities: safeParse(t.Activities, []), SubTaskDefinitions: safeParse(t.SubTaskDefinitions, []),
+    Tags: safeParse(t.Tags, []), AssigneeUserIds: safeParse(t.AssigneeUserIds, []),
   }));
-
   return { templates, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
 }
 
-/**
- * Company-wide template summary. Computed on the full table, never on a
- * paginated subset — the library page must not present filtered counts as
- * authoritative totals.
- */
-async function getTemplateSummary() {
+// Counts use the same generation predicate as the full library, not its page.
+async function getTemplateSummary(filters = {}) {
   const pool = await getPool();
+  const available = await templateExperience.hasVersionTable(pool);
+  const where = 'WHERE 1=1' + templateExperience.generationClause(filters.generation, available);
   const r = await pool.request().query(`
-    SELECT
-      COUNT(*) AS total,
-      SUM(CASE WHEN IsActive = 1 THEN 1 ELSE 0 END) AS active,
-      SUM(CASE WHEN IsActive = 1 THEN 1 ELSE 0 END) AS scheduled
-    FROM PemsTaskTemplates
-  `);
-  // SOP coverage needs the JSON length, which SQL Server cannot count cheaply —
-  // do it in JS over the compact projection rather than pulling every column.
-  const sop = await pool.request().query(`
-    SELECT
-      SUM(CASE WHEN SubTaskDefinitions IS NOT NULL AND LEN(SubTaskDefinitions) > 4 AND SubTaskDefinitions <> '[]' THEN 1 ELSE 0 END) AS withSop
-    FROM PemsTaskTemplates
-  `);
-  const auto = await pool.request().query(`
-    SELECT SUM(CASE WHEN AutoAssign = 1 THEN 1 ELSE 0 END) AS automatic
-    FROM PemsTaskTemplates
+    SELECT COUNT(*) AS total,
+      SUM(CASE WHEN t.IsActive = 1 THEN 1 ELSE 0 END) AS active,
+      SUM(CASE WHEN t.IsActive = 1 THEN 1 ELSE 0 END) AS scheduled,
+      SUM(CASE WHEN t.SubTaskDefinitions IS NOT NULL AND LEN(t.SubTaskDefinitions) > 4 AND t.SubTaskDefinitions <> '[]' THEN 1 ELSE 0 END) AS withSop,
+      SUM(CASE WHEN t.AutoAssign = 1 THEN 1 ELSE 0 END) AS automatic
+    FROM PemsTaskTemplates t ${where}
   `);
   const row = r.recordset[0] || {};
-  return {
-    total: Number(row.total) || 0,
-    active: Number(row.active) || 0,
-    scheduled: Number(row.scheduled) || 0,
-    withSop: Number(sop.recordset[0]?.withSop) || 0,
-    automatic: Number(auto.recordset[0]?.automatic) || 0,
-  };
+  return Object.fromEntries(['total', 'active', 'scheduled', 'withSop', 'automatic'].map(key => [key, Number(row[key]) || 0]));
 }
 
 async function getTemplateById(id) {
   const pool = await getPool();
-  const result = await pool.request().input('id', sql.VarChar, id).query('SELECT * FROM PemsTaskTemplates WHERE Id = @id');
+  const metadata = templateExperience.projection(await templateExperience.hasVersionTable(pool));
+  const result = await pool.request().input('id', sql.VarChar, id)
+    .query(`SELECT t.*, ${metadata.columns} FROM PemsTaskTemplates t ${metadata.join} WHERE t.Id = @id`);
   const t = result.recordset[0];
   if (!t) return null;
-  return { ...t, Activities: safeParse(t.Activities, []), SubTaskDefinitions: safeParse(t.SubTaskDefinitions, []), Tags: safeParse(t.Tags, []), AssigneeUserIds: safeParse(t.AssigneeUserIds, []) };
+  return { ...t, isReplacement: Boolean(t.isReplacement), Activities: safeParse(t.Activities, []), SubTaskDefinitions: safeParse(t.SubTaskDefinitions, []), Tags: safeParse(t.Tags, []), AssigneeUserIds: safeParse(t.AssigneeUserIds, []) };
 }
 
-async function updateTemplate(id, data) {
-  const pool = await getPool();
+async function updateTemplate(id, data, transaction = null) {
+  if (!transaction) return withTransaction(tx => updateTemplate(id, data, tx));
+  const pool = transaction;
+  await templateExperience.assertLegacy(pool, sql, id);
   const sets = [];
   const req = pool.request().input('id', sql.VarChar, id);
 
@@ -237,6 +221,7 @@ async function createInstance(data, context = {}) {
   }
   const create = async (tx) => {
   const pool = tx;
+  if (!replacement) await templateExperience.assertLegacy(tx, sql, data.templateId);
   const id = genId();
   const countResult = replacement ? null : await pool.request().query('SELECT COUNT(*) as c FROM PemsTaskInstances');
   const instanceCode = replacement ? `TASK-${id}` : genCode('TASK', countResult.recordset[0].c + 1);
@@ -2225,7 +2210,7 @@ async function getReviewStats(user) {
   // sellers they are not assigned to, so their review counters would still leak
   // cross-seller activity. Layer the seller scope on top of every query here.
   const seller = buildScopeClause(resolveSellerScope(user, null), 'i');
-  const sellerSql = seller.clause;
+  const sellerSql = " AND ISNULL(i.Source,'') <> 'REPLACEMENT'" + seller.clause;
   const bindSeller = (r) => applyScopeInputs(r, seller.params, sql);
 
   const windowStats = async (fromDays, toDays) => {
@@ -2752,7 +2737,10 @@ async function getReviewerPerformance(filters = {}, requester = null) {
   // PemsTaskReviews carries no SellerId, so seller scope has to come through a
   // join to the owning task instance.
   const req = pool.request();
-  const scoped = scopeWhere(requester, 'WHERE 1=1', 'i', filters.sellerId);
+  let where = 'WHERE 1=1';
+  if (filters.dateFrom) { where += ' AND r.CreatedAt >= @dateFrom'; req.input('dateFrom', sql.DateTime2, new Date(filters.dateFrom)); }
+  if (filters.dateTo) { where += ' AND r.CreatedAt <= @dateTo'; req.input('dateTo', sql.DateTime2, new Date(filters.dateTo)); }
+  const scoped = scopeWhere(requester, where, 'i', filters.sellerId);
   applyScopeInputs(req, scoped.params, sql);
   const result = await req
     .query(`
@@ -3130,8 +3118,10 @@ async function calculateWeightedProgress(taskInstanceId) {
 async function upsertAssignmentRules(templateId, data) {
   // Delegates to the transaction-aware helper so the typed binding (INT/BIT vs
   // NVarChar) is defined in exactly one place.
-  const pool = await getPool();
-  return upsertAssignmentRulesTx(pool, templateId, data);
+  return withTransaction(async tx => {
+    await templateExperience.assertLegacy(tx, sql, templateId);
+    return upsertAssignmentRulesTx(tx, templateId, data);
+  });
 }
 
 async function getAssignmentRules(templateId) {
@@ -3268,6 +3258,7 @@ async function saveTemplateConfig({ id, template, assignmentRules, createdBy }, 
     let templateId = id;
     let taskCode = tpl.taskCode;
     let created = false;
+    if (templateId) await templateExperience.assertLegacy(tx, sql, templateId);
 
     if (!templateId) {
       // Create inside the transaction.

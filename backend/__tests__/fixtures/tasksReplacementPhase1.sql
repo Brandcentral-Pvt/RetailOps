@@ -46,3 +46,8 @@ ALTER TABLE dbo.PemsTaskInstances ADD AcceptedAt datetime2,StartedAt datetime2,S
 ALTER TABLE dbo.PemsSubTasks ADD IsCompleted bit NOT NULL DEFAULT 0,CompletedAt datetime2;
 ALTER TABLE dbo.PemsActivities ADD OutputUpdatedBy varchar(50),OutputUpdatedAt datetime2,CompletedAt datetime2,CompletedBy varchar(50);
 ALTER TABLE dbo.PemsEvidence ADD SubTaskId varchar(50),FileName nvarchar(500),FileUrl nvarchar(1000),FileType varchar(20),FileSize bigint,MimeType nvarchar(100),UploadedBy varchar(50);
+
+-- Existing production display columns used by consolidated template/oversight reads.
+ALTER TABLE dbo.Users ADD FirstName nvarchar(100),LastName nvarchar(100);
+ALTER TABLE dbo.PemsTaskInstances ADD CreatedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME();
+ALTER TABLE dbo.PemsTaskTemplates ADD CreatedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME();

@@ -19,6 +19,10 @@ jest.mock('../../middleware/auth', () => ({
     }
     next();
   },
+  requireAnyPermission: keys => (req, res, next) => {
+    if (!req.user?.permissions?.some(key => key === '*' || keys.includes(key))) return res.status(403).json({ success: false, error: 'Forbidden' });
+    next();
+  },
 }));
 jest.mock('../../middleware/pemsAccess', () => ({
   requireTaskAccess: (_, __, next) => next(),

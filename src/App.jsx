@@ -1,5 +1,5 @@
 import React, { Suspense, lazy } from 'react';
-import { Routes, Route, Navigate, useParams } from 'react-router-dom';
+import { Routes, Route, Navigate, useParams, useLocation } from 'react-router-dom';
 import { ConfigProvider, App as AntdApp } from 'antd';
 import TooltipUniqueProvider from 'antd/es/tooltip/UniqueProvider';
 import retailOpsTheme from './theme/antdTheme';
@@ -62,13 +62,12 @@ const RevenueCalculatorPage = lazy(() => import('./pages/RevenueCalculatorPage')
 // DISABLED (2026-10-21): legacy Actions module removed — page kept for reference only.
 // const TemplateManagerPage = lazy(() => import('./pages/TemplateManagerPage'));
 
-const TaskPerformanceDashboard = lazy(() => import('./modules/tasks/pages/TaskPerformanceDashboard'));
+const TaskReportsPage = lazy(() => import('./modules/tasks/pages/TaskReportsPage'));
+const TasksModuleLayout = lazy(() => import('./modules/tasks/components/TasksModuleLayout'));
+import { taskLanding, taskRedirect } from './modules/tasks/utils/taskNavigation';
 const TaskTemplatesPage = lazy(() => import('./modules/tasks/pages/TaskTemplatesPage'));
 const MyDayPage = lazy(() => import('./modules/tasks/pages/MyDayPage'));
-const ReplacementTasksPage = lazy(() => import('./modules/tasks/pages/ReplacementTasksPage'));
-const TaskInstancesPage = lazy(() => import('./modules/tasks/pages/TaskInstancesPage'));
 const ReviewQueuePage = lazy(() => import('./modules/tasks/pages/ReviewQueuePage'));
-const TaskAnalyticsPage = lazy(() => import('./modules/tasks/pages/TaskAnalyticsPage'));
 const OperationsCenterPage = lazy(() => import('./modules/tasks/pages/OperationsCenterPage'));
 const TemplateDetailPage = lazy(() => import('./modules/tasks/pages/TemplateDetailPage'));
 const LiveSyncTrackerPage = lazy(() => import('./pages/LiveSyncTrackerPage'));
@@ -111,7 +110,14 @@ import { PageLoading } from './components/Spinner';
 // target has to be interpolated rather than passed through as a literal path.
 function LegacyTemplateRedirect() {
   const { id } = useParams();
-  return <Navigate to={`/tasks/templates/${id}`} replace />;
+  const { search, hash } = useLocation();
+  return <Navigate to={taskRedirect(`/tasks/templates/${encodeURIComponent(id)}`, search, hash)} replace />;
+}
+
+function TaskRedirect({ to, defaults }) {
+  const { search, hash } = useLocation();
+  const { hasPermission } = useAuth();
+  return <Navigate to={taskRedirect(to || taskLanding(hasPermission), search, hash, defaults)} replace />;
 }
 
 // First landing of a session: employees (non-admin, non-global roles that can use
@@ -199,23 +205,25 @@ function AppRoutes() {
                   {/* Disabled: RetailOps AI */}
                   {/* <Route path="/ai-chat" element={<ProtectedRoute permission="dashboard_view"><AIChatPage /></ProtectedRoute>} /> */}
                   <Route path="/revenue-calculator" element={<ProtectedRoute permission="calculator_view"><RevenueCalculatorPage /></ProtectedRoute>} />
-                  <Route path="/tasks" element={<Navigate to="/tasks/operations" replace />} />
-                  <Route path="/tasks/my-day" element={<ProtectedRoute permission="tasks_view"><MyDayPage /></ProtectedRoute>} />
-                  <Route path="/tasks/workspace" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><ReplacementTasksPage /></ErrorBoundary></ProtectedRoute>} />
-                  <Route path="/tasks/dashboard" element={<ProtectedRoute permission="tasks_view"><TaskPerformanceDashboard /></ProtectedRoute>} />
-                  <Route path="/tasks/templates" element={<ProtectedRoute permission="tasks_manage"><TaskTemplatesPage /></ProtectedRoute>} />
-                  <Route path="/tasks/templates/:id" element={<ProtectedRoute permission="tasks_manage"><TemplateDetailPage /></ProtectedRoute>} />
-                  <Route path="/tasks/operations" element={<ProtectedRoute permission="tasks_view"><TaskInstancesPage /></ProtectedRoute>} />
-                  <Route path="/tasks/operations" element={<ProtectedRoute permission="tasks_view"><OperationsCenterPage /></ProtectedRoute>} />
-                  <Route path="/tasks/reviews" element={<ProtectedRoute permission="tasks_view"><ReviewQueuePage /></ProtectedRoute>} />
-                  <Route path="/tasks/analytics" element={<ProtectedRoute permission="tasks_view"><TaskAnalyticsPage /></ProtectedRoute>} />
-                  {/* Legacy PEMS URLs — kept so existing bookmarks keep working. */}
-                  <Route path="/pems/dashboard" element={<Navigate to="/tasks/dashboard" replace />} />
-                  <Route path="/pems/templates" element={<Navigate to="/tasks/templates" replace />} />
+                  <Route element={<ProtectedRoute permission={['tasks_view', 'tasks_manage']}><TasksModuleLayout /></ProtectedRoute>}>
+                    <Route path="/tasks" element={<TaskRedirect />} />
+                    <Route path="/tasks/my-day" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><MyDayPage /></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/templates" element={<ProtectedRoute permission="tasks_manage"><TaskTemplatesPage /></ProtectedRoute>} />
+                    <Route path="/tasks/templates/:id" element={<ProtectedRoute permission="tasks_manage"><TemplateDetailPage /></ProtectedRoute>} />
+                    <Route path="/tasks/operations" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><OperationsCenterPage /></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/reviews" element={<ProtectedRoute permission="tasks_view"><ProtectedRoute permission="tasks_approve"><ReviewQueuePage /></ProtectedRoute></ProtectedRoute>} />
+                    <Route path="/tasks/reports" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><TaskReportsPage /></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/workspace" element={<TaskRedirect to="/tasks/my-day" defaults={{ taskSystem: 'versioned' }} />} />
+                    <Route path="/tasks/dashboard" element={<TaskRedirect to="/tasks/reports" defaults={{ report: 'overview', taskSystem: 'existing' }} />} />
+                    <Route path="/tasks/analytics" element={<TaskRedirect to="/tasks/reports" defaults={{ report: 'analytics', taskSystem: 'existing' }} />} />
+                  </Route>
+                  {/* Preserve record identity, filters, and anchors in historical links. */}
+                  <Route path="/pems/dashboard" element={<TaskRedirect to="/tasks/reports" defaults={{ report: 'overview', taskSystem: 'existing' }} />} />
+                  <Route path="/pems/templates" element={<TaskRedirect to="/tasks/templates" />} />
                   <Route path="/pems/templates/:id" element={<LegacyTemplateRedirect />} />
-                  <Route path="/pems/tasks" element={<Navigate to="/tasks/operations" replace />} />
-                  <Route path="/pems/reviews" element={<Navigate to="/tasks/reviews" replace />} />
-                  <Route path="/pems/analytics" element={<Navigate to="/tasks/analytics" replace />} />
+                  <Route path="/pems/tasks" element={<TaskRedirect to="/tasks/operations" defaults={{ taskSystem: 'existing' }} />} />
+                  <Route path="/pems/reviews" element={<TaskRedirect to="/tasks/reviews" defaults={{ taskSystem: 'existing' }} />} />
+                  <Route path="/pems/analytics" element={<TaskRedirect to="/tasks/reports" defaults={{ report: 'analytics', taskSystem: 'existing' }} />} />
                   <Route path="/webhooks" element={<ProtectedRoute permission="rules_manage"><WebhookSettingsPage /></ProtectedRoute>} />
 
                   <Route path="/profile" element={<ProfilePage />} />

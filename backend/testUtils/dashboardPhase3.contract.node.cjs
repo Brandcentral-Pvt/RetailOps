@@ -50,6 +50,7 @@ test('task summary reads all scoped rows and returns a bounded sample',async()=>
  const r=await readTaskSnapshot({pool,sql:{VarChar:()=>{},DateTime2:()=>{}},scope:{unrestricted:false,empty:false,sellerIds:['s1']}});
  assert.equal(r.summary.total,205);assert.equal(r.summary.overdue,40);assert.equal(r.instances.length,5);
  assert.equal(params.taskSeller_0,'s1');assert.match(query,/SellerId IN \(@taskSeller_0\)/);assert.match(query,/rn<=5/);
+ assert.match(query,/WHERE ISNULL\(Source,''\)<>'REPLACEMENT'/);
  const empty=await readTaskSnapshot({pool:{request(){throw Error('Must not query empty scope');}},sql:{},scope:{empty:true}});
  assert.equal(empty.summary.total,0);
 });

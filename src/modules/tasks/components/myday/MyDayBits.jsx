@@ -5,6 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import dayjs from 'dayjs';
 import { DEFAULT_WORKDAY, formatDuration, FRIENDLY_STATUS } from '../../utils/dayPlanner';
 import { accentFor } from './myDayTheme';
+import { existingTaskLocation } from '../../utils/taskExperience';
 
 const { Text } = Typography;
 
@@ -75,7 +76,9 @@ export function ReviewsCard({ reviews }) {
         <span>{reviews.length}</span>
       </div>
       {reviews.slice(0, 3).map(r => (
-        <div className="md-mini" key={r.Id} onClick={() => navigate(`/tasks/reviews?task=${r.Id}`)}>
+        <div className="md-mini" key={r.Id} role="button" tabIndex={0} aria-label={`Review ${r.Title || 'task'}`}
+          onClick={() => navigate(existingTaskLocation('reviews', r.Id))}
+          onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); navigate(existingTaskLocation('reviews', r.Id)); } }}>
           <span className="md-dot" style={{ '--dot': accentFor(r) }} />
           <div className="md-mini__body">
             <div className="md-mini__title">{r.Title}</div>
@@ -83,7 +86,7 @@ export function ReviewsCard({ reviews }) {
           </div>
         </div>
       ))}
-      <Button type="primary" block className="md-review-cta" onClick={() => navigate('/tasks/reviews')}>
+      <Button type="primary" block className="md-review-cta" onClick={() => navigate(existingTaskLocation('reviews'))}>
         Review {reviews.length} task{reviews.length > 1 ? 's' : ''}{waitH >= 4 ? ` · oldest waiting ${waitH}h` : ''} <RightOutlined />
       </Button>
     </div>

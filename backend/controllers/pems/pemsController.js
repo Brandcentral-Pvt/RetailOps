@@ -28,16 +28,16 @@ exports.getTemplates = async (req, res) => {
     res.json({ success: true, ...result });
   } catch (err) {
     console.error('getTemplates error:', err);
-    res.status(500).json({ success: false, error: err.message });
+    res.status(err.status || 500).json({ success: false, code: err.code, error: err.status ? err.message : 'Task operation failed.' });
   }
 };
 
 exports.getTemplateSummary = async (req, res) => {
   try {
-    const summary = await pemsService.getTemplateSummary();
+    const summary = await pemsService.getTemplateSummary(req.query);
     res.json({ success: true, data: summary });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(err.status || 500).json({ success: false, code: err.code, error: err.status ? err.message : 'Task operation failed.' });
   }
 };
 
@@ -58,7 +58,7 @@ exports.updateTemplate = async (req, res) => {
     res.json({ success: true });
   } catch (err) {
     console.error('updateTemplate error:', err);
-    res.status(500).json({ success: false, error: err.message });
+    res.status(err.status || 500).json({ success: false, code: err.code, error: err.status ? err.message : 'Task operation failed.' });
   }
 };
 
@@ -165,7 +165,7 @@ exports.createInstance = async (req, res) => {
     res.json({ success: true, data: result });
   } catch (err) {
     console.error('createInstance error:', err);
-    res.status(500).json({ success: false, error: err.message });
+    res.status(err.status || 500).json({ success: false, code: err.code, error: err.status ? err.message : 'Task operation failed.' });
   }
 };
 
@@ -631,6 +631,7 @@ exports.getTemplateDetail = async (req, res) => {
   try {
     const template = await pemsService.getTemplateById(req.params.id);
     if (!template) return res.status(404).json({ success: false, error: 'Template not found' });
+    if (template.isReplacement) return res.json({ success: true, data: { ...template, analytics: null, assignmentRules: null } });
     const analytics = await pemsService.getTemplateAnalytics(req.params.id);
     const rules = await pemsService.getAssignmentRules(req.params.id);
     res.json({ success: true, data: { ...template, analytics, assignmentRules: rules } });
@@ -644,7 +645,7 @@ exports.upsertAssignmentRules = async (req, res) => {
     await pemsService.upsertAssignmentRules(req.params.templateId, req.body);
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(err.status || 500).json({ success: false, code: err.code, error: err.status ? err.message : 'Task operation failed.' });
   }
 };
 

@@ -22,7 +22,7 @@ router.get('/status',run(async(req,actorId)=>{
   await studio.listStudioVersions({actorId,limit:1});
   return {enabled:true,executionEnabled:studio.executionEnabled()};
 }));
-router.get('/versions',run((req,actorId)=>studio.listStudioVersions({actorId,page:req.query.page===undefined?1:Number(req.query.page),limit:req.query.limit===undefined?25:Number(req.query.limit)})));
+router.get('/versions',run((req,actorId)=>studio.listStudioVersions({actorId,page:req.query.page===undefined?1:Number(req.query.page),limit:req.query.limit===undefined?25:Number(req.query.limit),templateId:req.query.templateId})));
 router.get('/templates/:templateId/versions/:versionId',run((req,actorId)=>studio.getStudioVersion({actorId,...req.params})));
 router.post('/preview',run((req,actorId)=>studio.previewStudioDefinition({actorId,definition:req.body?.definition})));
 router.post('/drafts',run((req,actorId)=>studio.createStudioDraft({actorId,templateId:req.body?.templateId,definition:req.body?.definition})));

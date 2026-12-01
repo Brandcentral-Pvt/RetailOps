@@ -34,7 +34,11 @@ const routeMeta = {
   '/activity-log': { title: 'Activity Log', breadcrumbs: [{ label: 'Workspace' }, { label: 'Activity Log' }] },
   '/revenue-calculator': { title: 'Revenue Calculator', breadcrumbs: [{ label: 'Workspace' }, { label: 'Revenue Calculator' }] },
 
-  '/tasks/workspace': { title: 'Tasks Workspace', breadcrumbs: [{ label: 'Workspace' }, { label: 'Tasks' }, { label: 'Tasks Workspace' }] },
+  '/tasks/my-day': { title: 'My Day', breadcrumbs: [{ label: 'Tasks' }, { label: 'My Day' }] },
+  '/tasks/templates': { title: 'Task Templates', breadcrumbs: [{ label: 'Tasks' }, { label: 'Task Templates' }] },
+  '/tasks/operations': { title: 'Operations Center', breadcrumbs: [{ label: 'Tasks' }, { label: 'Operations Center' }] },
+  '/tasks/reviews': { title: 'Review Queue', breadcrumbs: [{ label: 'Tasks' }, { label: 'Review Queue' }] },
+  '/tasks/reports': { title: 'Task Reports', breadcrumbs: [{ label: 'Tasks' }, { label: 'Task Reports' }] },
   '/webhooks': { title: 'Webhook & Notifications', breadcrumbs: [{ label: 'Workspace' }, { label: 'Webhooks' }] },
   '/profile': { title: 'Profile', breadcrumbs: [{ label: 'Workspace' }, { label: 'Profile' }] },
   '/target-achievement': { title: 'Revenue Targets', breadcrumbs: [{ label: 'Workspace' }, { label: 'Targets' }] },

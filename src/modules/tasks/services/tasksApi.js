@@ -51,14 +51,24 @@ async function callDownload(path) {
   });
   if (!res.ok) {
     const payload = await res.json().catch(() => ({}));
-    throw new Error(payload?.error || `Download failed (${res.status})`);
+    const error = new Error(payload?.error || `Download failed (${res.status})`);
+    error.status = res.status; error.code = payload?.code; error.payload = payload;
+    throw error;
   }
   return res.blob();
 }
 
+const query = params => new URLSearchParams(Object.entries(params || {}).filter(([, value]) => value !== undefined && value !== null && value !== '')).toString();
+const withQuery = (path, params) => { const q = query(params); return q ? `${path}?${q}` : path; };
+const oversightPath = '/pems/replacement/oversight';
 const studioPath='/pems/replacement/studio';
 const versionPath=(templateId,versionId)=>studioPath+'/templates/'+encodeURIComponent(templateId)+'/versions/'+encodeURIComponent(versionId);
 const tasksApi = {
+  oversightStatus: mode => call(withQuery(oversightPath + '/status', { mode })),
+  oversightTasks: (mode, filters = {}) => call(withQuery(oversightPath + '/tasks', { ...filters, mode })),
+  oversightTask: (mode, id) => call(withQuery(oversightPath + '/tasks/' + encodeURIComponent(id), { mode })),
+  oversightSubmissionItems: (mode, id, filters = {}) => call(withQuery(oversightPath + '/tasks/' + encodeURIComponent(id) + '/submission-items', { ...filters, mode })),
+  oversightEvidence: (mode, id, evidenceId) => callDownload(withQuery(oversightPath + '/tasks/' + encodeURIComponent(id) + '/evidence/' + encodeURIComponent(evidenceId), { mode })),
   employeeWorkspaceStatus:()=>call('/pems/replacement/employee/status'),
   employeeWorkspaceTasks:(page=1,limit=25)=>call('/pems/replacement/employee/tasks?'+new URLSearchParams({page,limit})),
   employeeWorkspaceTask:id=>call('/pems/replacement/employee/tasks/'+encodeURIComponent(id)),
@@ -67,7 +77,7 @@ const tasksApi = {
   employeeWorkspaceCommand:(id,body)=>call('/pems/replacement/employee/tasks/'+encodeURIComponent(id)+'/commands',{method:'POST',body}),
   employeeWorkspaceEvidence:(id,evidenceId)=>callDownload('/pems/replacement/employee/tasks/'+encodeURIComponent(id)+'/evidence/'+encodeURIComponent(evidenceId)),
   studioStatus:()=>call(studioPath+'/status'),
-  studioVersions:(page=1,limit=20)=>call(studioPath+'/versions?'+new URLSearchParams({page,limit})),
+  studioVersions:(page=1,limit=20,templateId)=>call(withQuery(studioPath+'/versions',{page,limit,templateId})),
   studioVersion:(templateId,versionId)=>call(versionPath(templateId,versionId)),
   studioPreview:definition=>call(studioPath+'/preview',{method:'POST',body:{definition}}),
   studioCreateDraft:(definition,templateId)=>call(studioPath+'/drafts',{method:'POST',body:{definition,...(templateId?{templateId}:{})}}),
@@ -85,7 +95,7 @@ const tasksApi = {
 
   getTemplateDetail: async (id) => call(`/pems/templates/${id}/detail`),
 
-  getTemplateSummary: async () => call(`/pems/templates/summary`),
+  getTemplateSummary: async (params = {}) => call(withQuery('/pems/templates/summary', params)),
 
   getFilterOptions: async () => call(`/pems/templates/filters`),
 
@@ -113,9 +123,9 @@ const tasksApi = {
   createInstance: async (data) => call(`/pems/instances`, { method: 'POST', body: data }),
 
   transitionStatus: async (id, toStatus, remarks) =>
-    call(`/pems/instances/${id}/status`, { method: 'POST', body: { toStatus, remarks } }),
+    call(`/pems/instances/${id}/transition`, { method: 'POST', body: { toStatus, details: remarks } }),
 
-  bulkTransition: async (data) => call(`/pems/instances/bulk/transition`, { method: 'POST', body: data }),
+  bulkTransition: async (data, toStatus, remarks) => call('/pems/instances/bulk/transition', { method: 'POST', body: Array.isArray(data) ? { ids: data, toStatus, remarks } : data }),
 
   addComment: async (id, text) =>
     call(`/pems/instances/${id}/comments`, { method: 'POST', body: { text } }),
@@ -243,14 +253,17 @@ const tasksApi = {
 
   getReviewStats: async () => call('/pems/reviews/stats'),
 
-  getReviewers: async () => call('/pems/reviewers'),
-
   // ── My Day & Dashboard ──
-  getMyDay: async () => call('/pems/my-day'),
+  getMyDay: async userId => call(withQuery('/pems/my-day', { userId })),
 
   getDashboardKPIs: async () => call('/pems/dashboard/kpis'),
 
-  getDashboardSummary: async () => call('/pems/dashboard/summary'),
+  getDashboardSummary: async (params = {}) => call(withQuery('/pems/dashboard/summary', params)),
+
+  getDepartmentPerformance: (params = {}) => call(withQuery('/pems/dashboard/department-performance', params)),
+  getSellerPerformance: (params = {}) => call(withQuery('/pems/dashboard/seller-performance', params)),
+  getBrandManagerPerformance: (params = {}) => call(withQuery('/pems/dashboard/brand-manager-performance', params)),
+  getReviewerPerformance: (params = {}) => call(withQuery('/pems/dashboard/reviewer-performance', params)),
 
   getLiveTasks: async (params = {}) => {
     const q = new URLSearchParams(params).toString();
@@ -275,7 +288,7 @@ const tasksApi = {
     return call(`/pems/brand-managers${q ? `?${q}` : ''}`);
   },
 
-  getReviewers: async () => call('/pems/reviewers'),
+  getReviewers: async (params = {}) => call(withQuery('/pems/reviewers', params)),
 
   // ── Daily Routine ──
   importDailyOps: async (data) => call('/pems/routine/import', { method: 'POST', body: data }),

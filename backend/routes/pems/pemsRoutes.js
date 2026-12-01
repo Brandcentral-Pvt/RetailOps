@@ -1,25 +1,27 @@
 const express = require('express');
 const router = express.Router();
-const { auth, requirePermission } = require('../../middleware/auth');
+const { auth, requirePermission, requireAnyPermission } = require('../../middleware/auth');
 const { requireTaskAccess, requireTaskView, requireTaskExecutor, requireTaskReviewer, requireTaskTransition, requireGlobalPemsRole } = require('../../middleware/pemsAccess');
 const ctrl = require('../../controllers/pems/pemsController');
 const { cacheRoute, invalidateCache } = require('../../middleware/cache');
+const privateRead = (req, res, next) => { res.set('Cache-Control', 'private, no-store'); next(); };
 
 // ── Replacement Template Studio (non-production foundation gate) ──
 router.use('/replacement/studio', require('./replacementStudioRoutes'));
 router.use('/replacement/employee', require('./replacementEmployeeRoutes'));
+router.use('/replacement/oversight', require('./replacementOversightRoutes'));
 
 // ── Templates ──
-router.get('/templates', auth, cacheRoute('pems:templates', 120), ctrl.getTemplates);
-router.get('/templates/filters', auth, cacheRoute('pems:meta', 300), ctrl.getFilterOptions);
+router.get('/templates', auth, requireAnyPermission(['tasks_view', 'tasks_manage']), privateRead, ctrl.getTemplates);
+router.get('/templates/filters', auth, requireAnyPermission(['tasks_view', 'tasks_manage']), privateRead, ctrl.getFilterOptions);
 // Static template routes must be declared before `/templates/:id`, otherwise
 // Express treats 'validate'/'config' as a template id.
-router.get('/templates/summary', auth, cacheRoute('pems:templates', 60), ctrl.getTemplateSummary);
+router.get('/templates/summary', auth, requirePermission('tasks_manage'), privateRead, ctrl.getTemplateSummary);
 router.post('/templates/validate', auth, requirePermission('tasks_manage'), ctrl.validateTemplate);
 router.post('/templates/workflow/validate', auth, requirePermission('tasks_manage'), ctrl.validateWorkflowV2);
 router.post('/templates/config', auth, requirePermission('tasks_manage'), invalidateCache('pems:templates'), ctrl.saveTemplateConfiguration);
 router.put('/templates/config/:id', auth, requirePermission('tasks_manage'), invalidateCache('pems:templates'), ctrl.saveTemplateConfiguration);
-router.get('/templates/:id', auth, cacheRoute('pems:templates', 120), ctrl.getTemplateById);
+router.get('/templates/:id', auth, requirePermission('tasks_manage'), privateRead, ctrl.getTemplateById);
 router.post('/templates', auth, requirePermission('tasks_manage'), invalidateCache('pems:templates'), ctrl.createTemplate);
 router.put('/templates/:id', auth, requirePermission('tasks_manage'), invalidateCache('pems:templates'), ctrl.updateTemplate);
 router.delete('/templates/:id', auth, requirePermission('tasks_manage'), invalidateCache('pems:templates'), ctrl.deleteTemplate);
@@ -62,7 +64,7 @@ router.post('/instances/:id/asins/:asinId/resolve', auth, requireTaskExecutor, i
 // ── Reviews ──
 router.post('/reviews', auth, requireTaskReviewer, invalidateCache('pems:instances'), ctrl.submitReview);
 router.post('/reviews/bulk', auth, invalidateCache('pems:instances'), ctrl.bulkReview);
-router.get('/reviews/stats', auth, ctrl.getReviewStats);
+router.get('/reviews/stats', auth, requirePermission('tasks_approve'), ctrl.getReviewStats);
 router.get('/my-day', auth, ctrl.getMyDay);
 
 // ── Dashboard ──
@@ -83,7 +85,7 @@ router.get('/dashboard/live-tasks', auth, cacheRoute('pems:dashboard', 30), dc.g
 router.get('/dashboard/activity-feed', auth, cacheRoute('pems:dashboard', 30), dc.getActivityFeed);
 
 // ── V3: Template Detail + Assignment Rules ──
-router.get('/templates/:id/detail', auth, cacheRoute('pems:templates', 120), ctrl.getTemplateDetail);
+router.get('/templates/:id/detail', auth, requirePermission('tasks_manage'), privateRead, ctrl.getTemplateDetail);
 router.put('/templates/:templateId/assignment-rules', auth, requirePermission('tasks_manage'), invalidateCache('pems:templates'), ctrl.upsertAssignmentRules);
 router.post('/recalculate-progress', auth, requireGlobalPemsRole, ctrl.recalculateProgress);
 

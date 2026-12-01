@@ -544,7 +544,7 @@ export const TasksPanel = ({ tasks = [], summary, error, loading, onRetry }) => 
         .slice(0, 5);
 
     return (
-        <Panel id="ops-tasks" span={4} kicker="Task pipeline" meta={summary?`${summary.total} workspace instances · ${overdue} overdue · ${summary.slaBreached} SLA breached`:'Live workspace snapshot'} linkTo="/tasks/operations" linkLabel="Workspace">
+        <Panel id="ops-tasks" span={4} kicker="Task pipeline" meta={summary?`${summary.total} workspace instances · ${overdue} overdue · ${summary.slaBreached} SLA breached`:'Live workspace snapshot'} linkTo="/tasks/operations?taskSystem=existing" linkLabel="Workspace">
             {loading?<MiniState tone="loading" title="Loading tasks" />:error ? (
                 <MiniState tone="error" title="Tasks unavailable" note={String(error)} onRetry={onRetry} />
              ) : !summary||summary.total===0 ? (

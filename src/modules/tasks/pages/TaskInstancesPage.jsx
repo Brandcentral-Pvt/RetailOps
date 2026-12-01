@@ -363,7 +363,7 @@ function SellerTaskInstances({ initialSellerId }) {
 
   useEffect(() => {
     tasksApi.getSellers().then(r => { if (r.success) setSellers(r.data); }).catch(() => { });
-    tasksApi.getTemplates({ limit: 100, isActive: true }).then(r => { if (r.success) setTemplates(r.templates || []); }).catch(() => { });
+    tasksApi.getTemplates({ limit: 100, isActive: true, generation: 'legacy' }).then(r => { if (r.success) setTemplates(r.templates || []); }).catch(() => { });
     tasksApi.getAutomationStats().then(setAutomationStats).catch(() => { });
   }, []);
 
@@ -526,7 +526,23 @@ function SellerTaskInstances({ initialSellerId }) {
     return () => { cancelled = true; };
   }, [disputesOnly, quickView]);
 
-  const openWorkspace = (task) => { setWorkspaceTask(task); setWorkspaceOpen(true); };
+  const linkedTaskId = searchParams.get('task');
+  useEffect(() => {
+    setWorkspaceTask(linkedTaskId ? { Id: linkedTaskId } : null);
+    setWorkspaceOpen(Boolean(linkedTaskId));
+  }, [linkedTaskId]);
+
+  const openWorkspace = (task) => {
+    const next = new URLSearchParams(searchParams);
+    next.set('taskSystem', 'existing');
+    next.set('task', task.Id);
+    setSearchParams(next);
+  };
+  const closeWorkspace = () => {
+    const next = new URLSearchParams(searchParams);
+    next.delete('task');
+    setSearchParams(next);
+  };
 
   /* ── Create-task wizard ── */
   const openWizard = (arg) => {
@@ -1128,7 +1144,7 @@ function SellerTaskInstances({ initialSellerId }) {
           <div className="tasks-header">
             <div className="tasks-header__identity">
               <div style={{ minWidth: 0 }}>
-                <h1 className="tasks-header__title">Task Execution Center</h1>
+                <h1 className="tasks-header__title">Operations Center</h1>
                 <nav className="tasks-header__nav" aria-label="Task sections">
                   <button type="button" className="tasks-header__nav-item" onClick={() => { setViewMode('list'); setQuickView('ALL'); setPagination(p => ({ ...p, page: 1 })); }}>Execution</button>
                   <span className="tasks-header__nav-sep" aria-hidden="true">/</span>
@@ -1417,7 +1433,7 @@ function SellerTaskInstances({ initialSellerId }) {
       {/* ═══ 11. ENTERPRISE TASK WORKSPACE ═══ */}
       <TaskViewResolver
         open={workspaceOpen}
-        onClose={() => setWorkspaceOpen(false)}
+        onClose={closeWorkspace}
         task={workspaceTask}
         onRefresh={loadInstances}
       />
