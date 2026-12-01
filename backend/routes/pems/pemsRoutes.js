@@ -5,6 +5,9 @@ const { requireTaskAccess, requireTaskView, requireTaskExecutor, requireTaskRevi
 const ctrl = require('../../controllers/pems/pemsController');
 const { cacheRoute, invalidateCache } = require('../../middleware/cache');
 
+// ── Replacement Template Studio (non-production foundation gate) ──
+router.use('/replacement/studio', require('./replacementStudioRoutes'));
+
 // ── Templates ──
 router.get('/templates', auth, cacheRoute('pems:templates', 120), ctrl.getTemplates);
 router.get('/templates/filters', auth, cacheRoute('pems:meta', 300), ctrl.getFilterOptions);

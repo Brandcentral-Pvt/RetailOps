@@ -31,3 +31,8 @@ INSERT dbo.RolePermissions VALUES('admin-role','all'),('worker-role','view'),('w
 INSERT dbo.Sellers VALUES('s1','One','amazon.in',1),('s2','Two','amazon.in',1),('paused','Paused','amazon.in',0),('ajio','Ajio','ajio',1);
 INSERT dbo.UserSellers VALUES('worker','s1'),('worker','s2'),('worker','paused'),('worker','ajio');
 INSERT dbo.Asins VALUES('a1','s1','SAME','Brand','Active',0),('a2','s2','SAME','Brand','Active',0),('a3','s1','ARCHIVED','Brand','Archived',0),('a4','paused','PAUSE','Brand','Active',0),('a5','ajio','OTHER','Brand','Active',0),('a6','s2','PROTECTED','Brand','Active',1);
+
+-- Actual legacy createTemplate columns required by atomic Studio identity creation.
+ALTER TABLE dbo.PemsTaskTemplates ADD TaskCode varchar(20) NULL,Description nvarchar(3000),Category varchar(30),Frequency varchar(20),CustomCron nvarchar(100),SLAHours int,TATHours int,Priority varchar(20),TargetType varchar(20),DefaultTarget decimal(18,2),ExpectedOutput nvarchar(500),ReviewerId varchar(50),AssigneeRole varchar(50),Activities nvarchar(max),Tags nvarchar(max),ReviewRequired bit,CriticalityScore int,EstimatedExecutionMinutes int,CreatedBy varchar(50),DueTime varchar(5),RunDays varchar(20),AssigneeUserIds nvarchar(max),BrandMode varchar(20);
+
+CREATE UNIQUE INDEX UX_Test_TemplateCode ON dbo.PemsTaskTemplates(TaskCode) WHERE TaskCode IS NOT NULL;
