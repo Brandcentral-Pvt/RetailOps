@@ -3,7 +3,7 @@
 const { createHash, randomUUID } = require('node:crypto');
 const { validateWorkflowDefinition, buildExecutionPlan } = require('./templateWorkflow');
 const { validateSchedule, STUDIO_VIEWS } = require('./replacementStudioDefinition');
-const { projectExecution } = require('./replacementExecutionPlan');
+const { projectExecution, validateReplacementConditions } = require('./replacementExecutionPlan');
 const execution = require('./replacementExecutionPersistence');
 const error = (code, message, status = 409) => Object.assign(new Error(message), { code, status });
 const fail = (message) => error('TASK_FOUNDATION_INVALID', message, 400);
@@ -40,6 +40,7 @@ function definition(value, { publishing = false } = {}) {
   if (!Number.isSafeInteger(value.slaHours) || value.slaHours < 1 || value.slaHours > 720) throw fail('Invalid SLA hours.');
   const validation = validateWorkflowDefinition(value.workflow);
   if (!validation.ok) throw Object.assign(fail('Invalid typed workflow.'), { validation });
+  validateReplacementConditions(value.workflow);
   if (publishing && !executionEnabled() && value.workflow.phases.some(p => p.activities.some(a => a.visibleWhen))) {
     throw error('TASK_FOUNDATION_CONDITIONS_PENDING', 'Conditional execution is not enabled in this increment.');
   }

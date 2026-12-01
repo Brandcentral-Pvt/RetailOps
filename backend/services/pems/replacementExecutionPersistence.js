@@ -2,6 +2,7 @@
 const {createHash}=require('node:crypto');
 const {projectExecution,planActivityCommand}=require('./replacementExecutionPlan');
 const hash=v=>createHash('sha256').update(v).digest('hex');
+const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
 const err=(code,message,status=409)=>Object.assign(new Error(message),{code,status});
 const invalid=message=>err('TASK_EXECUTION_INPUT_INVALID',message,400);
 const conflict=message=>err('TASK_EXECUTION_REVISION_CONFLICT',message);
@@ -34,7 +35,7 @@ function commandInput(raw){
   const file=raw.command==='EVIDENCE'?evidenceFile(raw.file):null;
   // File bytes never enter receipts or audit JSON.
   const content={...raw,...(file?{file:{name:file.name,mime:file.mime,hash:file.hash}}:{})};
-  const encoded=JSON.stringify(content);
+  const encoded=JSON.stringify(canonical(content));
   if(encoded.length>20000)throw invalid('Command payload is too large.');
   return {raw,file,commandHash:hash(encoded)};
 }

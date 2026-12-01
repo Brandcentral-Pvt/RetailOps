@@ -19,3 +19,9 @@ test('production hard denial cannot be bypassed by execution flag',()=>{
   try{keys.slice(1).forEach(k=>process.env[k]='true');process.env.NODE_ENV='production';assert.equal(executionEnabled(),false);process.env.NODE_ENV='test';assert.equal(executionEnabled(),true);delete process.env.PEMS_REPLACEMENT_EXECUTION_ENABLED;assert.equal(executionEnabled(),false);}
   finally{for(const k of keys){if(previous[k]===undefined)delete process.env[k];else process.env[k]=previous[k];}}
 });
+
+test('idempotency hash ignores JSON object property ordering',()=>{
+  const a={requestId:'r',expectedRevision:1,command:'SAVE',activityId:'act',activityRevision:0,output:{b:1,a:false}};
+  const b={...a,output:{a:false,b:1}};
+  assert.equal(commandInput(a).commandHash,commandInput(b).commandHash);
+});

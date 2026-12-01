@@ -5,12 +5,25 @@
 const {validateWorkflowDefinition,validateActivityOutput,resolveActivityVisibility}=require('./templateWorkflow');
 const conflict=message=>Object.assign(new Error(message),{code:'TASK_EXECUTION_STATE_INVALID',status:409});
 const invalid=(message,validation)=>Object.assign(new Error(message),{code:'TASK_EXECUTION_INPUT_INVALID',status:400,validation});
+function validateReplacementConditions(workflow){
+  const prior=new Map();
+  const matches=(f,v)=>f.type==='boolean'?typeof v==='boolean':f.type==='number'?typeof v==='number'&&Number.isFinite(v):f.type==='select'?typeof v==='string'&&f.options.includes(v):typeof v==='string';
+  for(const p of workflow.phases)for(const a of p.activities){
+    if(a.visibleWhen){
+      const c=a.visibleWhen,f=prior.get(c.field);
+      if(!f||!f.required||!f.activityRequired)throw invalid('Conditions must reference a required field of an earlier required activity.');
+      if(c.operator!=='truthy'&&!(c.operator==='in'?c.value.every(v=>matches(f,v)):matches(f,c.value)))throw invalid('Condition values must match the referenced field type.');
+    }
+    for(const field of a.fields)prior.set(a.key+'.'+field.key,{...field,activityRequired:a.required});
+  }
+}
 function snapshotWorkflow(snapshot){
   let parsed;
   try{parsed=typeof snapshot==='string'?JSON.parse(snapshot):snapshot;}catch{throw conflict('Pinned task snapshot is malformed.');}
   if(!parsed||!['STANDARD_V1','GUIDED_V1'].includes(parsed.viewKey)||parsed.schemaVersion!=='2.0'||!Number.isInteger(parsed.definitionVersion)||parsed.definitionVersion<1)throw conflict('Pinned task view identity is invalid.');
   const validation=validateWorkflowDefinition(parsed.workflow);
   if(!validation.ok)throw conflict('Pinned workflow definition is invalid.');
+  validateReplacementConditions(parsed.workflow);
   return parsed;
 }
 function parseOutput(value){
@@ -106,4 +119,4 @@ function planActivityCommand(plan,{activityId,expectedRevision,command,output}){
   if(command==='REOPEN')return {activityId,expectedRevision,complete:false,reopenKeys:dependents(plan,a.key)};
   throw invalid('Unsupported activity command.');
 }
-module.exports={snapshotWorkflow,projectExecution,planActivityCommand};
+module.exports={snapshotWorkflow,projectExecution,planActivityCommand,validateReplacementConditions};
