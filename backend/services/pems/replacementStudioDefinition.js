@@ -1,7 +1,7 @@
 'use strict';
 // Data-only Studio policy. Scheduling is configuration only until Phase 6.
 // Existing Phase 1 hashes remain stable because omitted schedules stay omitted.
-const STUDIO_VIEWS=Object.freeze(['STANDARD_V1','GUIDED_V1']);
+const STUDIO_VIEWS=Object.freeze(['STANDARD_V1','GUIDED_V1','BUY_BOX_V1']);
 const invalid=message=>Object.assign(new Error(message),{code:'TASK_FOUNDATION_INVALID',status:400});
 function validateSchedule(s){
   if(!s||typeof s!=='object'||Array.isArray(s)||Object.keys(s).some(k=>!['frequency','timeZone','localTime','daysOfWeek'].includes(k)))throw invalid('Invalid schedule properties.');

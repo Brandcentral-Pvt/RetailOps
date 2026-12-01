@@ -34,6 +34,7 @@ const routeMeta = {
   '/activity-log': { title: 'Activity Log', breadcrumbs: [{ label: 'Workspace' }, { label: 'Activity Log' }] },
   '/revenue-calculator': { title: 'Revenue Calculator', breadcrumbs: [{ label: 'Workspace' }, { label: 'Revenue Calculator' }] },
 
+  '/tasks/workspace': { title: 'Tasks Workspace', breadcrumbs: [{ label: 'Workspace' }, { label: 'Tasks' }, { label: 'Tasks Workspace' }] },
   '/webhooks': { title: 'Webhook & Notifications', breadcrumbs: [{ label: 'Workspace' }, { label: 'Webhooks' }] },
   '/profile': { title: 'Profile', breadcrumbs: [{ label: 'Workspace' }, { label: 'Profile' }] },
   '/target-achievement': { title: 'Revenue Targets', breadcrumbs: [{ label: 'Workspace' }, { label: 'Targets' }] },

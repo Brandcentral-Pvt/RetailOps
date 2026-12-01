@@ -62,6 +62,8 @@ const tasksApi = {
   employeeWorkspaceStatus:()=>call('/pems/replacement/employee/status'),
   employeeWorkspaceTasks:(page=1,limit=25)=>call('/pems/replacement/employee/tasks?'+new URLSearchParams({page,limit})),
   employeeWorkspaceTask:id=>call('/pems/replacement/employee/tasks/'+encodeURIComponent(id)),
+  employeeBuyBox:(id,filters={})=>call('/pems/replacement/employee/tasks/'+encodeURIComponent(id)+'/buy-box?'+new URLSearchParams(filters)),
+  employeeBuyBoxHistory:(id,itemId)=>call('/pems/replacement/employee/tasks/'+encodeURIComponent(id)+'/buy-box/items/'+encodeURIComponent(itemId)+'/history'),
   employeeWorkspaceCommand:(id,body)=>call('/pems/replacement/employee/tasks/'+encodeURIComponent(id)+'/commands',{method:'POST',body}),
   employeeWorkspaceEvidence:(id,evidenceId)=>callDownload('/pems/replacement/employee/tasks/'+encodeURIComponent(id)+'/evidence/'+encodeURIComponent(evidenceId)),
   studioStatus:()=>call(studioPath+'/status'),

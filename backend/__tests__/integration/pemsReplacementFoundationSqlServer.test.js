@@ -21,6 +21,7 @@ const migration=require('../../migrations/115_tasks_replacement_foundation');
 const foundation=require('../../services/pems/replacementFoundation');
 const studioMigration=require('../../migrations/116_tasks_replacement_studio');
 const executionMigration=require('../../migrations/117_tasks_replacement_execution');
+const buyBoxMigration=require('../../migrations/118_tasks_buy_box_workspace');
 const service=require('../../services/pems/pemsService');
 const run=process.env.PEMS_SQLSERVER_SMOKE==='1'?test:test.skip;
 async function connect(database){
@@ -44,6 +45,7 @@ run('actual replacement migration, canonical admission, retirement, scope and ro
     await migration.up(mockPool,sql);await migration.up(mockPool,sql);
     await studioMigration.up(mockPool,sql);await studioMigration.up(mockPool,sql);
     await executionMigration.up(mockPool,sql);await executionMigration.up(mockPool,sql);
+    await buyBoxMigration.up(mockPool,sql);await buyBoxMigration.up(mockPool,sql);
     await expect(foundation.retireTemplate({templateId:'legacy',actorId:'worker'})).rejects.toMatchObject({status:403});
     await expect(service.deleteTemplate('legacy','admin')).resolves.toMatchObject({retired:true,alreadyRetired:false});
     await expect(service.deleteTemplate('legacy','admin')).resolves.toMatchObject({alreadyRetired:true});
@@ -167,6 +169,37 @@ run('actual replacement migration, canonical admission, retirement, scope and ro
     await expect(q("UPDATE dbo.PemsReplacementSubmissions SET Revision=Revision+1")).rejects.toThrow();
     expect((await q('SELECT COUNT(*) n FROM dbo.PemsReplacementWriteGrants')).recordset[0].n).toBe(0);
     await expect(step('verify','REOPEN','after-submit')).rejects.toMatchObject({code:'TASK_EXECUTION_STATE_INVALID'});
+    // Explicit disposable observations exercise the SQL classifier without any provider call.
+    const bd={...draft(),name:'Buy Box',viewKey:'BUY_BOX_V1',buyBox:{context:'CREATORS_DEFAULT_IN',maxObservationAgeMinutes:60,merchantMappings:[{sellerId:'s1',merchantIds:['OUR1']},{sellerId:'s2',merchantIds:['OUR2']}]}};
+    await expect(foundation.previewStudioDefinition({actorId:'admin',definition:{...bd,buyBox:{...bd.buyBox,merchantMappings:bd.buyBox.merchantMappings.slice(0,1)}}})).rejects.toMatchObject({code:'TASK_BBX_MAPPING_REQUIRED'});
+    const bv=await foundation.createStudioDraft({actorId:'admin',definition:bd});
+    await foundation.publishVersion({actorId:'admin',templateId:bv.templateId,versionId:bv.id,expectedRevision:0});
+    const bt=await foundation.admitOccurrence({actorId:'admin',templateId:bv.templateId,versionId:bv.id,assigneeId:'worker',occurrenceAtUtc:'2026-12-03T09:00:00.000Z',release:true});
+    const buyBox=()=>foundation.getBuyBoxWorkspace({actorId:'worker',taskId:bt.id,query:{limit:1}});
+    let bx=await buyBox();expect(bx.summary).toMatchObject({eligible:2,unknown:2,pendingActions:2});
+    expect(bx.items).toHaveLength(1);
+    await q("INSERT dbo.PemsBbxObservations(Id,RunId,RequestId,SellerId,CatalogId,AsinCode,Marketplace,ContextKey,Provider,Kind,WinnerMerchantId,Diagnostic,ReceivedAtUtc,ObservedAtUtc,PayloadHash) VALUES ('ob1','run1','req1','s1','a1','SAME','amazon.in','CREATORS_DEFAULT_IN','FIXTURE','MARKED_WINNER','OUR1','FIXTURE',SYSUTCDATETIME(),DATEADD(SECOND,-1,SYSUTCDATETIME()),REPLICATE('a',64)),('ob2','run2','req2','s2','a2','SAME','amazon.in','CREATORS_DEFAULT_IN','FIXTURE','MARKED_WINNER','OUR1','FIXTURE',SYSUTCDATETIME(),DATEADD(SECOND,-1,SYSUTCDATETIME()),REPLICATE('b',64))");
+    bx=await buyBox();expect(bx.summary).toMatchObject({won:1,lost:1,unknown:0,pendingActions:1});
+    const lost=(await foundation.getBuyBoxWorkspace({actorId:'worker',taskId:bt.id,query:{outcome:'LOST'}})).items[0];
+    expect(lost).toMatchObject({sellerId:'s2',catalogId:'a2',observationId:'ob2'});
+    await expect(foundation.getBuyBoxWorkspace({actorId:'reviewer',taskId:bt.id,query:{}})).rejects.toMatchObject({status:403});
+    const bdeta=()=>foundation.getEmployeeWorkspace({actorId:'worker',taskId:bt.id});
+    const bcmd=async(command,requestId,extra={})=>foundation.employeeCommand({actorId:'worker',taskId:bt.id,command:{command,requestId,expectedRevision:(await bdeta()).task.revision,...extra}});
+    await bcmd('ACCEPT','bbx_accept');await bcmd('START','bbx_start');
+    const check=(await bdeta()).plan.phases[0].activities[0];
+    await bcmd('SAVE','bbx_save',{activityId:check.activityId,activityRevision:check.revision,output:{done:true}});
+    const saved=(await bdeta()).plan.phases[0].activities[0];
+    await bcmd('COMPLETE','bbx_done',{activityId:saved.activityId,activityRevision:saved.revision});
+    await expect(bcmd('SUBMIT','bbx_early')).rejects.toMatchObject({code:'TASK_BBX_ACTIONS_PENDING'});
+    await expect(bcmd('BBX_ACTION','bbx_wrong',{buyBoxAction:{itemId:lost.id,observationId:'ob1',reason:'UNKNOWN',disposition:'WAITING_SELLER',note:'Await seller confirmation'}})).rejects.toMatchObject({code:'TASK_BBX_OBSERVATION_CHANGED'});
+    const action=await bcmd('BBX_ACTION','bbx_action',{buyBoxAction:{itemId:lost.id,observationId:'ob2',reason:'INVENTORY',disposition:'WAITING_SELLER',note:'Await seller confirmation'}});expect(action.actionId).toBeTruthy();
+    const history=await foundation.getBuyBoxItemHistory({actorId:'worker',taskId:bt.id,itemId:lost.id});expect(history.actions).toHaveLength(1);expect(history.observations[0].id).toBe('ob2');
+    await expect(foundation.getBuyBoxItemHistory({actorId:'worker',taskId:id,itemId:lost.id})).rejects.toThrow();
+    bx=await buyBox();expect(bx.summary).toMatchObject({lost:1,actionsRecorded:1,pendingActions:0});
+    const bbxSubmission=await bcmd('SUBMIT','bbx_submit');expect(bbxSubmission.status).toBe('SUBMITTED');
+    expect((await q('SELECT COUNT(*) n FROM dbo.PemsBbxSubmissionItems')).recordset[0].n).toBe(2);
+    expect((await q("SELECT COUNT(*) n FROM dbo.PemsTaskIncidents WHERE SignalCode='BUY_BOX' AND ClosedAtUtc IS NULL")).recordset[0].n).toBe(1);
+    await expect(q("UPDATE dbo.PemsBbxObservations SET WinnerMerchantId='OUR2' WHERE Id='ob2'")).rejects.toThrow();
   } finally{
     if(mockPool)await mockPool.close().catch(()=>{});
     await master.request().query("IF DB_ID('"+db+"') IS NOT NULL BEGIN ALTER DATABASE ["+db+"] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE ["+db+"]; END;").catch(()=>{});

@@ -8,7 +8,7 @@ const uid=prefix=>prefix+'_'+Math.random().toString(36).slice(2,12);
 const types=['CHECKLIST','FORM_INPUT','SELECT_SOURCE','DATA_REVIEW','TABLE_REVIEW','FILE_UPLOAD','COMMUNICATION','EVIDENCE_REVIEW'];
 const fieldTypes=['text','number','boolean','select','date','url'];
 const validators=['FIELDS_VALID','BOOLEAN_CONFIRMED','NONEMPTY_TEXT','SOURCE_SELECTED','EVIDENCE_LINKED'];
-const views=[{label:'Standard overview',value:'STANDARD_V1'},{label:'Guided activity workspace',value:'GUIDED_V1'}];
+const views=[{label:'Standard overview',value:'STANDARD_V1'},{label:'Guided activity workspace',value:'GUIDED_V1'},{label:'Buy Box monitoring',value:'BUY_BOX_V1'}];
 const weekdays=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map((label,i)=>({label,value:i+1}));
 const clone=x=>JSON.parse(JSON.stringify(x));
 function newActivity(type='CHECKLIST'){
@@ -18,10 +18,12 @@ function newActivity(type='CHECKLIST'){
   return {key:uid('activity'),title:confirmed?'Confirm status':'Record findings',instructions:'Review the assigned work and record the result.',type,required:true,evidenceRequired:evidence,validatorKey:confirmed?'BOOLEAN_CONFIRMED':source?'SOURCE_SELECTED':evidence?'EVIDENCE_LINKED':'FIELDS_VALID',fields:[field]};
 }
 function newPhase(type='CHECKLIST'){return {key:uid('phase'),title:'Operational checks',description:'',activities:[newActivity(type)]};}
+function buyBoxPolicy(){return {merchantMappings:[{sellerId:'',merchantIds:[]}],maxObservationAgeMinutes:60,context:'CREATORS_DEFAULT_IN'};}
+function buyBoxWorkflow(){const activity=(key,title,instructions)=>({...newActivity('CHECKLIST'),key,title,instructions});return {schemaVersion:'2.0',phases:[{key:'portfolio',title:'Portfolio and observation checks',activities:[activity('portfolio_check','Confirm assigned portfolio','Review pinned seller and ASIN coverage.'),activity('monitor_offers','Inspect Buy Box observations','Review confirmed, unknown and excluded observations. Do not infer recovery.')]},{key:'remediation',title:'Investigate and record actions',activities:[activity('investigate','Investigate affected ASINs','Use the dedicated ASIN workspace; record suspected causes and blocked dependencies.'),activity('corrective_action','Review recorded actions','Record a current action or blocked dependency for each unresolved item.')]},{key:'handoff',title:'Submit work',activities:[activity('submit','Confirm work ready','Review activity inputs, current evidence and item actions before submission.')]}]};}
 function initial(viewKey='STANDARD_V1'){
   const guided=viewKey==='GUIDED_V1';
-  return {name:'',description:'',viewKey,marketplace:'amazon.in',assigneeIds:[],reviewerId:'',slaHours:24,
-    schedule:{frequency:'MANUAL',timeZone:'Asia/Kolkata'},workflow:{schemaVersion:'2.0',phases:[newPhase(guided?'FORM_INPUT':'CHECKLIST')]}};
+  return {name:viewKey==='BUY_BOX_V1'?'Buy Box Monitoring and Recovery':'',description:'',viewKey,marketplace:'amazon.in',assigneeIds:[],reviewerId:'',slaHours:24,
+    schedule:{frequency:'MANUAL',timeZone:'Asia/Kolkata'},workflow:viewKey==='BUY_BOX_V1'?buyBoxWorkflow():{schemaVersion:'2.0',phases:[newPhase(guided?'FORM_INPUT':'CHECKLIST')]},...(viewKey==='BUY_BOX_V1'?{buyBox:buyBoxPolicy()}:{})};
 }
 function asOptions(items,selected=[]){
   const out=(items||[]).map(x=>({value:x.Id,label:x.FullName||x.Id}));
@@ -35,10 +37,10 @@ function FieldPreview({field}){
 }
 function DefinitionPreview({preview}){
   if(!preview)return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Validate the draft to render a read-only preview." />;
-  const d=preview.definition, phases=preview.plan?.phases||[], guided=d.viewKey==='GUIDED_V1';
+  const d=preview.definition, phases=preview.plan?.phases||[], guided=d.viewKey==='GUIDED_V1',bbx=d.viewKey==='BUY_BOX_V1';
   return <Space direction="vertical" size="middle" style={{width:'100%'}}>
     <Alert showIcon type={preview.publishable?'success':'warning'} message={preview.publishable?'Definition and current assignments validated':'Draft is not publishable'} description={preview.publicationBlock?.message||'Preview only. No task, schedule, provider call or evidence is created.'}/>
-    <Card size="small" title={d.name} extra={<Tag>{guided?'Guided':'Standard'}</Tag>}>
+    <Card size="small" title={d.name} extra={<Tag>{bbx?'Buy Box':guided?'Guided':'Standard'}</Tag>}>
       <Text type="secondary">{d.description||'No description'}</Text>
       <Row gutter={[12,12]} style={{marginTop:12}}>
         <Col span={8}><Text type="secondary">Employees</Text><Title level={4}>{preview.scope.assigneeCount}</Title></Col>
@@ -47,6 +49,7 @@ function DefinitionPreview({preview}){
       </Row>
       <Tag>Schedule disabled</Tag><Tag>{d.schedule?.frequency||'MANUAL'}</Tag>
     </Card>
+    {bbx&&<Card size="small" title="Buy Box workspace preview"><Text type="secondary">The employee view includes portfolio KPIs, paginated ASIN observations, suspected root causes and action history. Preview makes no provider calls and displays no invented live counts.</Text><Row gutter={[8,8]} style={{marginTop:12}}>{['Eligible ASINs','Won','Lost','Unknown','Pending actions'].map(label=><Col xs={12} sm={8} key={label}><Card size="small"><Text>{label}</Text><div><Text type="secondary">Not evaluated</Text></div></Card></Col>)}</Row></Card>}
     {guided?phases.map((phase,i)=><Card size="small" key={phase.key} title={(i+1)+'. '+phase.title}>{phase.activities.map(a=><Card size="small" key={a.key} title={a.title} style={{marginBottom:10}} extra={<Tag>{a.visibility}</Tag>}><p>{a.instructions}</p><Space wrap><Tag>{a.type}</Tag>{a.evidenceRequired&&<Tag color="gold">Evidence required</Tag>}</Space><Form layout="vertical" style={{marginTop:10}}>{a.fields.map(f=><FieldPreview key={f.key} field={f}/>)}</Form></Card>)}</Card>):<Card size="small" title="Task checklist overview">{phases.map(phase=><div key={phase.key} style={{marginBottom:16}}><Text strong>{phase.title}</Text>{phase.activities.map(a=><div key={a.key} style={{marginTop:8}}><Checkbox disabled>{a.title}</Checkbox><Tag>{a.type}</Tag>{a.required&&<Tag>Required</Tag>}{a.evidenceRequired&&<Tag color="gold">Evidence</Tag>}<div><Text type="secondary">{a.instructions}</Text></div></div>)}</div>)}</Card>}
     <Text type="secondary">Studio preview is read-only. Published work can only be released manually in an explicitly enabled staging environment.</Text>
   </Space>;
@@ -96,6 +99,7 @@ function Studio({open,onClose,onSaved,executionEnabled}){
   const frozen=Boolean(selected&&(selected.status==='PUBLISHED'||selected.retiredAt));
   const disabled=busy||frozen;
   function update(patch){setDefinition(old=>({...old,...patch}));setDirty(true);setPreview(null);setError(null);}
+  function changeView(viewKey){setDefinition(old=>{const {buyBox,...rest}=old;return {...rest,viewKey,...(viewKey==='BUY_BOX_V1'?{buyBox:buyBox||buyBoxPolicy(),workflow:buyBoxWorkflow()}:{})};});setDirty(true);setPreview(null);setError(null);}
   function patchPhase(index,phase){update({workflow:{...definition.workflow,phases:definition.workflow.phases.map((p,i)=>i===index?phase:p)}});}
   function reset(viewKey='STANDARD_V1'){setDefinition(initial(viewKey));setSelected(null);setParentId(null);setPreview(null);setDirty(false);setError(null);}
   async function loadVersions(p=page){const res=await tasksApi.studioVersions(p,20);setVersions(res.data.versions);setTotal(res.data.pagination.total);setPage(p);}
@@ -122,7 +126,7 @@ function Studio({open,onClose,onSaved,executionEnabled}){
   function patchSchedule(patch){update({schedule:{...schedule,...patch}});}
   const canPublish=!busy&&!frozen&&!dirty&&selected?.status==='DRAFT'&&preview?.publishable&&preview.hash===selected.hash;
   return <Drawer title="Replacement Task Template Studio" open={open} onClose={busy?undefined:onClose} width="min(1180px, 100vw)" extra={<Space wrap><Tag color="gold">Staging only</Tag>{dirty&&<Tag color="orange">Unsaved</Tag>}<Button disabled={busy} onClick={()=>{if(!dirty||window.confirm('Discard unsaved changes?'))reset();}}>New draft</Button></Space>}>
-    <Alert showIcon type="info" message="Build and publish immutable template versions" description="Publishing does not activate recurrence or employee tasks. Buy Box provider actions and recurring schedules remain disabled. Staging execution requires the separate server gate." style={{marginBottom:16}}/>
+    <Alert showIcon type="info" message="Build and publish immutable template versions" description="Publishing does not activate recurrence or employee tasks. Buy Box observation capture requires a separate staging gate; recurring schedules remain disabled. Staging execution requires the separate server gate." style={{marginBottom:16}}/>
     {error&&<Alert showIcon closable onClose={()=>setError(null)} type="error" message={<span style={{whiteSpace:'pre-line'}}>{error}</span>} style={{marginBottom:12}}/>}
     <Row gutter={[16,16]} align="top">
       <Col xs={24} lg={7}>
@@ -139,7 +143,7 @@ function Studio({open,onClose,onSaved,executionEnabled}){
             <Form.Item label="Template name" required><Input value={definition.name} maxLength={180} onChange={e=>update({name:e.target.value})}/></Form.Item>
             <Form.Item label="Description"><Input.TextArea value={definition.description} maxLength={3000} rows={2} onChange={e=>update({description:e.target.value})}/></Form.Item>
             <Row gutter={12}>
-              <Col xs={24} md={12}><Form.Item label="Trusted view"><Select value={definition.viewKey} options={views} onChange={viewKey=>update({viewKey})}/></Form.Item></Col>
+              <Col xs={24} md={12}><Form.Item label="Trusted view"><Select value={definition.viewKey} options={views} onChange={changeView}/></Form.Item></Col>
               <Col xs={24} md={12}><Form.Item label="SLA hours"><InputNumber style={{width:'100%'}} min={1} max={720} value={definition.slaHours} onChange={slaHours=>update({slaHours})}/></Form.Item></Col>
             </Row>
             <Form.Item label="Assigned employees" required extra="Scope comes from current explicit seller assignments."><Select showSearch mode="multiple" optionFilterProp="label" value={definition.assigneeIds} options={asOptions(employees,definition.assigneeIds)} onChange={assigneeIds=>update({assigneeIds})}/></Form.Item>
@@ -149,6 +153,16 @@ function Studio({open,onClose,onSaved,executionEnabled}){
               {schedule.frequency!=='MANUAL'&&<Form.Item label="Local run time"><Input type="time" value={schedule.localTime} onChange={e=>patchSchedule({localTime:e.target.value})}/></Form.Item>}
               {schedule.frequency==='WEEKLY'&&<Form.Item label="Weekdays"><Checkbox.Group options={weekdays} value={schedule.daysOfWeek} onChange={daysOfWeek=>patchSchedule({daysOfWeek})}/></Form.Item>}
             </Card>
+            {definition.viewKey==='BUY_BOX_V1'&&<Card size="small" title="Buy Box merchant policy" style={{marginBottom:16}}>
+              <Alert showIcon type="info" message="Use exact Amazon merchant IDs" description="Seller names and current catalog winner fields cannot establish ownership. An authorized manager must configure mappings for every eligible assigned seller." style={{marginBottom:12}}/>
+              <Form.Item label="Maximum observation age (minutes)"><InputNumber min={5} max={1440} value={definition.buyBox.maxObservationAgeMinutes} onChange={maxObservationAgeMinutes=>update({buyBox:{...definition.buyBox,maxObservationAgeMinutes}})} style={{width:'100%'}}/></Form.Item>
+              {definition.buyBox.merchantMappings.map((m,i)=><Card key={i} size="small" style={{marginBottom:8}} extra={<Button danger type="text" disabled={disabled||definition.buyBox.merchantMappings.length<=1} onClick={()=>update({buyBox:{...definition.buyBox,merchantMappings:definition.buyBox.merchantMappings.filter((_,j)=>i!==j)}})} icon={<DeleteOutlined/>} aria-label="Remove merchant mapping"/>}>
+                <Form.Item label="Internal seller ID" required><Input maxLength={50} value={m.sellerId} onChange={e=>update({buyBox:{...definition.buyBox,merchantMappings:definition.buyBox.merchantMappings.map((x,j)=>j===i?{...x,sellerId:e.target.value}:x)}})}/></Form.Item>
+                <Form.Item label="Exact authorized merchant IDs" required><Select mode="tags" tokenSeparators={[',',' ']} value={m.merchantIds} onChange={merchantIds=>update({buyBox:{...definition.buyBox,merchantMappings:definition.buyBox.merchantMappings.map((x,j)=>j===i?{...x,merchantIds}:x)}})} placeholder="Enter merchant IDs"/></Form.Item>
+              </Card>)}
+              <Button icon={<PlusOutlined/>} disabled={disabled||definition.buyBox.merchantMappings.length>=1000} onClick={()=>update({buyBox:{...definition.buyBox,merchantMappings:[...definition.buyBox.merchantMappings,{sellerId:'',merchantIds:[]}]}})}>Add seller mapping</Button>
+              <div style={{marginTop:8}}><Text type="secondary">Provider context: Amazon India Creators API. Automatic verification is inactive.</Text></div>
+            </Card>}
             <Title level={5}>Workflow phases and activities</Title>
             {definition.workflow.phases.map((phase,pi)=><Card key={phase.key} size="small" title={'Phase '+(pi+1)} style={{marginBottom:12}} extra={<Button danger type="text" icon={<DeleteOutlined/>} disabled={disabled||definition.workflow.phases.length===1} onClick={()=>update({workflow:{...definition.workflow,phases:definition.workflow.phases.filter((_,j)=>pi!==j)}})} aria-label="Remove phase"/>}>
               <Form.Item label="Phase title"><Input value={phase.title} maxLength={160} onChange={e=>patchPhase(pi,{...phase,title:e.target.value})}/></Form.Item>

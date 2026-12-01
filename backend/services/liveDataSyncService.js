@@ -7,6 +7,8 @@ const listingQualityService = require('./listingQualityService');
 const playwrightScraperService = require('./playwrightScraperService');
 const asinCompletenessService = require('./asinCompletenessService');
 const { isBuyBoxWinner } = require('../utils/buyBoxUtils');
+const {randomUUID}=require('node:crypto');
+const bbxObservation=require('./pems/replacementBuyBoxContract');
 const { asinUsableSqlFor } = require('../utils/asinUtils');
 const EventEmitter = require('events');
 const { LiveSyncTracker, LiveSyncTrackerClass } = require('./syncTracker');
@@ -1212,7 +1214,7 @@ class LiveDataSyncService extends EventEmitter {
         if (!batch.length) return;
         const codes = [...new Set(batch.map(a => a.AsinCode))];
         let lastError;
-        let data;
+        let data,offerCapture=null;
         // A credential rotation shares this bounded retry budget. Recursive
         // retries previously reset the attempt limit after every rotation.
         for (let attempt = 0; attempt <= this._config.maxRetries; attempt++) {
@@ -1238,6 +1240,7 @@ class LiveDataSyncService extends EventEmitter {
                 request.marketplace = credInfo.marketplace;
                 const result = await api.getItemsWithHttpInfo(credInfo.marketplace, request);
                 data = result.data;
+                if(bbxObservation.captureEnabled())offerCapture={runId:run.runId,requestId:randomUUID(),marketplace:credInfo.marketplace,receivedAt:new Date(),rawItems:result.response?.body?.itemsResult?.items};
                 this._updateRateFromHeader(result.response?.headers || {}, credId);
                 break;
             } catch (error) {
@@ -1266,7 +1269,7 @@ class LiveDataSyncService extends EventEmitter {
             const item = items.find(i => i.asin === asin.AsinCode);
             if (!item) { fallback.push(asin); continue; }
             try {
-                if (await this._updateAsinFromLiveSync(asin.Id, sellerId, item, asin, null, sellerName)) updated.push(asin.AsinCode);
+                if (await this._updateAsinFromLiveSync(asin.Id, sellerId, item, asin, null, sellerName,offerCapture)) updated.push(asin.AsinCode);
             } catch (error) {
                 if (this._isRunStop(error)) throw error;
                 await this._sellerRuns.mark(run, asin.Id, 'FAILED', 'seller_sync_write_failed');
@@ -1292,7 +1295,7 @@ class LiveDataSyncService extends EventEmitter {
     // ============================================
     // 🔥 KEY: Update ALL Fields EXCEPT A+ and Rating Breakdown
     // ============================================
-    async _updateAsinFromLiveSync(asinId, sellerId, item, asinRecord = null, scrapeData = null, sellerName = null) {
+    async _updateAsinFromLiveSync(asinId, sellerId, item, asinRecord = null, scrapeData = null, sellerName = null,offerCapture=null) {
         return this._withLiveWrite(asinId, sellerId, async (transaction, _db, current) => {
             asinRecord = current;
 
@@ -1416,6 +1419,10 @@ class LiveDataSyncService extends EventEmitter {
                 `);
 
             if (updated.rowsAffected[0] !== 1) throw syncError('seller_sync_write_conflict', 'The catalog item could not be committed.', 409);
+            if(offerCapture&&Array.isArray(offerCapture.rawItems)){
+                const matches=offerCapture.rawItems.filter(x=>x?.asin===current.AsinCode);
+                if(matches.length===1)await bbxObservation.captureCreatorObservation(transaction,sql,{...offerCapture,sellerId,catalogId:asinId,asinCode:current.AsinCode,rawItem:matches[0]});
+            }
 
             // Upsert today's AsinHistory snapshot (price/mrp/bsr/subBSR/rating/reviews).
             // MERGE keyed on (AsinId, Date) — re-syncs update the same-day row

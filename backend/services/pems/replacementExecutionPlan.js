@@ -20,10 +20,11 @@ function validateReplacementConditions(workflow){
 function snapshotWorkflow(snapshot){
   let parsed;
   try{parsed=typeof snapshot==='string'?JSON.parse(snapshot):snapshot;}catch{throw conflict('Pinned task snapshot is malformed.');}
-  if(!parsed||!['STANDARD_V1','GUIDED_V1'].includes(parsed.viewKey)||parsed.schemaVersion!=='2.0'||!Number.isInteger(parsed.definitionVersion)||parsed.definitionVersion<1)throw conflict('Pinned task view identity is invalid.');
+  if(!parsed||!['STANDARD_V1','GUIDED_V1','BUY_BOX_V1'].includes(parsed.viewKey)||parsed.schemaVersion!=='2.0'||!Number.isInteger(parsed.definitionVersion)||parsed.definitionVersion<1)throw conflict('Pinned task view identity is invalid.');
   const validation=validateWorkflowDefinition(parsed.workflow);
   if(!validation.ok)throw conflict('Pinned workflow definition is invalid.');
   validateReplacementConditions(parsed.workflow);
+  if(parsed.viewKey==='BUY_BOX_V1')require('./replacementBuyBoxContract').policy(parsed.buyBox);
   return parsed;
 }
 function parseOutput(value){
