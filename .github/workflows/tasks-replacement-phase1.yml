@@ -1,0 +1,62 @@
+name: Tasks Replacement Phase 1 Foundation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/services/pems/**'
+      - 'backend/controllers/pems/**'
+      - 'backend/migrations/115_tasks_replacement_foundation.js'
+      - 'backend/testUtils/tasksReplacementPhase1.node.cjs'
+      - 'backend/__tests__/integration/pemsReplacementFoundationSqlServer.test.js'
+      - 'backend/__tests__/fixtures/tasksReplacementPhase1.sql'
+      - 'src/modules/tasks/**'
+      - '.github/workflows/tasks-replacement-phase1.yml'
+permissions:
+  contents: read
+concurrency:
+  group: tasks-replacement-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          node --check backend/migrations/115_tasks_replacement_foundation.js
+          node --check backend/services/pems/replacementFoundation.js
+          node --check backend/services/pems/pemsService.js
+          node --check backend/controllers/pems/pemsController.js
+          node --test backend/testUtils/tasksReplacementPhase1.node.cjs
+  sqlserver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: 'TasksReplacementDisposable#2026!'
+        ports:
+          - 1433:1433
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - run: npm install --prefix /tmp/tasks-replacement-sql --ignore-scripts --no-audit --no-fund mssql@12.8.1
+      - name: Real migration, retirement and canonical occurrence SQL
+        working-directory: backend
+        env:
+          PEMS_SQLSERVER_SMOKE: '1'
+          PEMS_TEST_SQLSERVER_PASSWORD: 'TasksReplacementDisposable#2026!'
+          PEMS_TEST_MSSQL_MODULE: '/tmp/tasks-replacement-sql/node_modules/mssql'
+        run: npm test -- --runInBand __tests__/integration/pemsReplacementFoundationSqlServer.test.js

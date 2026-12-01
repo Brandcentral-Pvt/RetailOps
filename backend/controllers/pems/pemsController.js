@@ -64,11 +64,11 @@ exports.updateTemplate = async (req, res) => {
 
 exports.deleteTemplate = async (req, res) => {
   try {
-    await pemsService.deleteTemplate(req.params.id);
-    res.json({ success: true });
+    const result = await pemsService.deleteTemplate(req.params.id, getUserId(req));
+    res.json({ success: true, data: result });
   } catch (err) {
-    console.error('deleteTemplate error:', err);
-    res.status(500).json({ success: false, error: err.message });
+    console.error('retireTemplate error:', err.code || err.number || err.name);
+    res.status(err.status || 500).json({ success: false, code: err.code || undefined, error: err.status ? err.message : 'Unable to retire template. Verify migration 115.' });
   }
 };
 
