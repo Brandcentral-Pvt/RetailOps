@@ -19,6 +19,7 @@ jest.mock('../../services/pems/eventStore',()=>({append:async()=>{},EVENT_TYPES:
 const sql=require(process.env.PEMS_TEST_MSSQL_MODULE||'mssql');
 const migration=require('../../migrations/115_tasks_replacement_foundation');
 const foundation=require('../../services/pems/replacementFoundation');
+const studioMigration=require('../../migrations/116_tasks_replacement_studio');
 const service=require('../../services/pems/pemsService');
 const run=process.env.PEMS_SQLSERVER_SMOKE==='1'?test:test.skip;
 async function connect(database){
@@ -40,6 +41,7 @@ run('actual replacement migration, canonical admission, retirement, scope and ro
     await q("CREATE FUNCTION dbo.GetEnvDate() RETURNS datetime2 AS BEGIN RETURN GETUTCDATE(); END");
     await q(fs.readFileSync(path.join(__dirname,'../fixtures/tasksReplacementPhase1.sql'),'utf8'));
     await migration.up(mockPool,sql);await migration.up(mockPool,sql);
+    await studioMigration.up(mockPool,sql);await studioMigration.up(mockPool,sql);
     await expect(foundation.retireTemplate({templateId:'legacy',actorId:'worker'})).rejects.toMatchObject({status:403});
     await expect(service.deleteTemplate('legacy','admin')).resolves.toMatchObject({retired:true,alreadyRetired:false});
     await expect(service.deleteTemplate('legacy','admin')).resolves.toMatchObject({alreadyRetired:true});
@@ -48,6 +50,18 @@ run('actual replacement migration, canonical admission, retirement, scope and ro
     await expect(q("UPDATE dbo.PemsTaskTemplates SET IsActive=1 WHERE Id='legacy'")).rejects.toThrow();
     await expect(q("INSERT dbo.PemsTaskInstances(Id,InstanceCode,TemplateId,Status) VALUES('bad','BAD','legacy','DRAFT')")).rejects.toThrow();
     await expect(q("DELETE dbo.PemsTaskTemplates WHERE Id='new'")).rejects.toThrow();
+    const before=Number((await q('SELECT COUNT(*) n FROM dbo.PemsTaskTemplateVersions')).recordset[0].n);
+    await expect(foundation.previewStudioDefinition({actorId:'worker',definition:draft()})).rejects.toMatchObject({status:403});
+    const preview=await foundation.previewStudioDefinition({actorId:'admin',definition:{...draft(),viewKey:'GUIDED_V1',schedule:{frequency:'DAILY',timeZone:'Asia/Kolkata',localTime:'09:00'}}});
+    expect(preview).toMatchObject({publishable:true,schedulingActive:false,scope:{assigneeCount:1,portfolioCount:2}});
+    expect(Number((await q('SELECT COUNT(*) n FROM dbo.PemsTaskTemplateVersions')).recordset[0].n)).toBe(before);
+    const created=await foundation.createStudioDraft({actorId:'admin',definition:preview.definition});
+    await expect(foundation.getStudioVersion({actorId:'worker',templateId:created.templateId,versionId:created.id})).rejects.toMatchObject({status:403});
+    await expect(foundation.getStudioVersion({actorId:'admin',templateId:created.templateId,versionId:created.id})).resolves.toMatchObject({status:'DRAFT',definition:{viewKey:'GUIDED_V1'}});
+    await expect(foundation.createStudioDraft({actorId:'admin',templateId:'new',definition:draft()})).rejects.toMatchObject({code:'TASK_STUDIO_LEGACY'});
+    await expect(q("UPDATE dbo.PemsTaskTemplates SET IsActive=1 WHERE Id='"+created.templateId+"'")).rejects.toThrow();
+    await expect(q("INSERT dbo.PemsTaskInstances(Id,InstanceCode,TemplateId,Status) VALUES('blocked','BLOCKED','"+created.templateId+"','DRAFT')")).rejects.toThrow();
+    await expect(foundation.publishVersion({actorId:'admin',templateId:created.templateId,versionId:created.id,expectedRevision:0})).resolves.toMatchObject({status:'PUBLISHED'});
     const d=await foundation.createDraft({templateId:'new',actorId:'admin',definition:draft()});
     const u=await foundation.updateDraft({templateId:'new',versionId:d.id,actorId:'admin',expectedRevision:0,definition:{...draft(),name:'Reviewed title'}});
     expect(u.revision).toBe(1);

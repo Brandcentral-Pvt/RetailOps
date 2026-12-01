@@ -31,11 +31,10 @@ function genCode(prefix, n) { return `${prefix}-${String(n).padStart(4, '0')}`; 
 // TEMPLATES
 // ═══════════════════════════════════════════════════════
 
-async function createTemplate(data) {
-  const pool = await getPool();
+async function createTemplate(data, options = {}) {
+  const pool = options.transaction || await getPool();
   const id = genId();
-  const countResult = await pool.request().query('SELECT COUNT(*) as c FROM PemsTaskTemplates');
-  const taskCode = data.taskCode ? String(data.taskCode).slice(0, 20) : genCode('TPL', countResult.recordset[0].c + 1);
+  const taskCode = data.taskCode ? String(data.taskCode).slice(0, 20) : genCode('TPL', (await pool.request().query('SELECT COUNT(*) as c FROM PemsTaskTemplates')).recordset[0].c + 1);
   const runDays = data.runDays === undefined || data.runDays === null || data.runDays === '' ? null : parseRunDays(data.runDays).join(',');
   const dueTime = data.dueTime ? parseHHmm(data.dueTime).text : null;
   const assigneeUserIds = Array.isArray(data.assigneeUserIds) && data.assigneeUserIds.length ? JSON.stringify(data.assigneeUserIds) : null;

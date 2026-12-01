@@ -56,7 +56,17 @@ async function callDownload(path) {
   return res.blob();
 }
 
+const studioPath='/pems/replacement/studio';
+const versionPath=(templateId,versionId)=>studioPath+'/templates/'+encodeURIComponent(templateId)+'/versions/'+encodeURIComponent(versionId);
 const tasksApi = {
+  studioStatus:()=>call(studioPath+'/status'),
+  studioVersions:(page=1,limit=20)=>call(studioPath+'/versions?'+new URLSearchParams({page,limit})),
+  studioVersion:(templateId,versionId)=>call(versionPath(templateId,versionId)),
+  studioPreview:definition=>call(studioPath+'/preview',{method:'POST',body:{definition}}),
+  studioCreateDraft:(definition,templateId)=>call(studioPath+'/drafts',{method:'POST',body:{definition,...(templateId?{templateId}:{})}}),
+  studioSaveDraft:(templateId,versionId,expectedRevision,definition)=>call(versionPath(templateId,versionId),{method:'PUT',body:{expectedRevision,definition}}),
+  studioPublish:(templateId,versionId,expectedRevision)=>call(versionPath(templateId,versionId)+'/publish',{method:'POST',body:{expectedRevision}}),
+
   // ── Templates ──
   getTemplates: async (params = {}) => {
     const q = new URLSearchParams(params).toString();
