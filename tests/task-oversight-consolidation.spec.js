@@ -73,6 +73,7 @@ test('disabled workflows keep one existing operations page', async ({ page }) =>
   await expect(page.locator('.tasks-header__title')).toHaveText('Operations Center');
   await expect(page.getByRole('button', { name: /New Task/ }).last()).toBeVisible();
   await expect.poll(() => requests.filter(request => request.path === '/api/pems/instances').length).toBeGreaterThan(0);
+  await expect.poll(() => requests.some(request => request.path === '/api/pems/templates' && request.query.generation === 'legacy')).toBe(true);
   expect(requests.some(request => request.path === '/api/pems/replacement/oversight/tasks')).toBe(false);
   expect(pageErrors).toEqual([]);
 });

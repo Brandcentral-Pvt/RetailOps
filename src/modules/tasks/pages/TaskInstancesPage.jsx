@@ -363,7 +363,7 @@ function SellerTaskInstances({ initialSellerId }) {
 
   useEffect(() => {
     tasksApi.getSellers().then(r => { if (r.success) setSellers(r.data); }).catch(() => { });
-    tasksApi.getTemplates({ limit: 100, isActive: true }).then(r => { if (r.success) setTemplates(r.templates || []); }).catch(() => { });
+    tasksApi.getTemplates({ limit: 100, isActive: true, generation: 'legacy' }).then(r => { if (r.success) setTemplates(r.templates || []); }).catch(() => { });
     tasksApi.getAutomationStats().then(setAutomationStats).catch(() => { });
   }, []);
 

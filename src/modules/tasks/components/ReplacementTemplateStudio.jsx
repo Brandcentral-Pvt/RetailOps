@@ -115,9 +115,13 @@ export function TemplateStudio({open=true,onClose,onSaved,executionEnabled,embed
   },[onPermissionDenied]);
   async function perform(fn){
     if(operationLock.current)return;
-    const ticket=++operation.current,current=()=>mounted.current&&ticket===operation.current;
+    const ticket=++operation.current,route=window.location.pathname+window.location.search;
+    const ownsOperation=()=>mounted.current&&ticket===operation.current;
+    // Lazy navigation can change the address before the old editor unmounts.
+    // A response from that editor must not override the destination the user chose.
+    const current=()=>ownsOperation()&&window.location.pathname+window.location.search===route;
     operationLock.current=true;setBusy(true);setError(null);
-    try{await fn(current);}catch(e){if(current())report(e);}finally{if(current()){operationLock.current=false;setBusy(false);}}
+    try{await fn(current);}catch(e){if(current())report(e);}finally{if(ownsOperation()){operationLock.current=false;setBusy(false);}}
   }
   // Opening a version synchronizes this editor with an external server definition.
   // eslint-disable-next-line react-hooks/set-state-in-effect

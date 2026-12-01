@@ -33,7 +33,7 @@ export default function TemplateVersionLibrary({ onCreate, refreshKey = 0 }) {
     { title: 'Published', dataIndex: 'publishedAt', width: 180, render: value => value ? new Date(value).toLocaleString() : 'Not published' },
     { title: 'Actions', key: 'actions', width: 100, render: (_, row) => <Button onClick={() => open(row)}>{row.status === 'DRAFT' && !row.retiredAt ? 'Edit' : 'View'}</Button> },
   ];
-  return <Card title="Versioned templates" extra={<Space wrap><Button icon={<ReloadOutlined />} onClick={() => setAttempt(value => value + 1)} loading={state.loading}>Refresh</Button><Button type="primary" icon={<PlusOutlined />} onClick={onCreate}>New template</Button></Space>}>
+  return <Card className="tasks-template-library" title="Versioned templates" extra={<Space wrap><Button icon={<ReloadOutlined />} onClick={() => setAttempt(value => value + 1)} loading={state.loading}>Refresh</Button><Button type="primary" icon={<PlusOutlined />} onClick={onCreate}>New template</Button></Space>}>
     <Text type="secondary">Manage drafts, published versions, assignments, and task-specific views. Published versions retain their original definition.</Text>
     {state.error ? <Alert type="error" showIcon message="Could not load template versions" description={state.error} style={{ marginTop: 16 }} action={<Button onClick={() => setAttempt(value => value + 1)}>Retry</Button>} /> : <Table
       style={{ marginTop: 16 }} rowKey="id" columns={columns} dataSource={state.rows} loading={state.loading} scroll={{ x: 820 }}

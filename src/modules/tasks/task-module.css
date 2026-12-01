@@ -14,3 +14,9 @@
   .tasks-module__link { flex: 1 0 auto; min-height: 44px; padding: 8px 10px; font-size: 13px; }
 }
 .tasks-employee-workspace > .ant-card-head .ant-card-head-title { white-space: normal; }
+@media (max-width: 600px) {
+  .tasks-template-library > .ant-card-head { padding-block: 12px; }
+  .tasks-template-library > .ant-card-head .ant-card-head-wrapper { flex-direction: column; align-items: flex-start; gap: 10px; }
+  .tasks-template-library > .ant-card-head .ant-card-head-title { width: 100%; white-space: normal; }
+  .tasks-template-library > .ant-card-head .ant-card-extra { margin-inline-start: 0; }
+}
