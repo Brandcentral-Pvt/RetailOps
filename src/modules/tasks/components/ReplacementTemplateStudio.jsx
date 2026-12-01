@@ -1,0 +1,162 @@
+import React, { useEffect, useState } from 'react';
+import { Alert, Button, Card, Checkbox, Col, Drawer, Empty, Form, Input, InputNumber, Pagination, Row, Select, Space, Spin, Switch, Tag, Typography } from 'antd';
+import { PlusOutlined, EyeOutlined, SaveOutlined, CheckCircleOutlined, DeleteOutlined, ReloadOutlined } from '@ant-design/icons';
+import tasksApi from '../services/tasksApi';
+
+const { Text, Title } = Typography;
+const uid=prefix=>prefix+'_'+Math.random().toString(36).slice(2,12);
+const types=['CHECKLIST','FORM_INPUT','SELECT_SOURCE','DATA_REVIEW','TABLE_REVIEW','FILE_UPLOAD','COMMUNICATION','EVIDENCE_REVIEW'];
+const fieldTypes=['text','number','boolean','select','date','url'];
+const validators=['FIELDS_VALID','BOOLEAN_CONFIRMED','NONEMPTY_TEXT','SOURCE_SELECTED','EVIDENCE_LINKED'];
+const views=[{label:'Standard overview',value:'STANDARD_V1'},{label:'Guided activity workspace',value:'GUIDED_V1'}];
+const weekdays=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map((label,i)=>({label,value:i+1}));
+const clone=x=>JSON.parse(JSON.stringify(x));
+function newActivity(type='CHECKLIST'){
+  const confirmed=type==='CHECKLIST',source=type==='SELECT_SOURCE',evidence=['FILE_UPLOAD','EVIDENCE_REVIEW'].includes(type);
+  const fieldType=confirmed?'boolean':source?'select':'text';
+  const field={key:uid('field'),type:fieldType,label:confirmed?'Confirm the check':source?'Choose source':'Observation',required:true,...(source?{options:['Source 1','Source 2']}: {})};
+  return {key:uid('activity'),title:confirmed?'Confirm status':'Record findings',instructions:'Review the assigned work and record the result.',type,required:true,evidenceRequired:evidence,validatorKey:confirmed?'BOOLEAN_CONFIRMED':source?'SOURCE_SELECTED':evidence?'EVIDENCE_LINKED':'FIELDS_VALID',fields:[field]};
+}
+function newPhase(type='CHECKLIST'){return {key:uid('phase'),title:'Operational checks',description:'',activities:[newActivity(type)]};}
+function initial(viewKey='STANDARD_V1'){
+  const guided=viewKey==='GUIDED_V1';
+  return {name:'',description:'',viewKey,marketplace:'amazon.in',assigneeIds:[],reviewerId:'',slaHours:24,
+    schedule:{frequency:'MANUAL',timeZone:'Asia/Kolkata'},workflow:{schemaVersion:'2.0',phases:[newPhase(guided?'FORM_INPUT':'CHECKLIST')]}};
+}
+function asOptions(items,selected=[]){
+  const out=(items||[]).map(x=>({value:x.Id,label:x.FullName||x.Id}));
+  for(const id of selected.filter(Boolean))if(!out.some(x=>x.value===id))out.push({value:id,label:id+' (not in current picker)'});
+  return out;
+}
+function FieldPreview({field}){
+  return <Form.Item label={field.label} required={field.required} style={{marginBottom:8}}>
+    {field.type==='boolean'?<Checkbox disabled>Confirm</Checkbox>:field.type==='number'?<InputNumber disabled style={{width:'100%'}}/>:field.type==='select'?<Select disabled options={(field.options||[]).map(value=>({value,label:value}))} placeholder="Select an option"/>:<Input disabled type={field.type==='date'?'date':'text'} placeholder={field.type==='url'?'HTTPS link':'Enter response'}/>}
+  </Form.Item>;
+}
+function DefinitionPreview({preview}){
+  if(!preview)return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Validate the draft to render a read-only preview." />;
+  const d=preview.definition, phases=preview.plan?.phases||[], guided=d.viewKey==='GUIDED_V1';
+  return <Space direction="vertical" size="middle" style={{width:'100%'}}>
+    <Alert showIcon type={preview.publishable?'success':'warning'} message={preview.publishable?'Definition and current assignments validated':'Draft is not publishable'} description={preview.publicationBlock?.message||'Preview only. No task, schedule, provider call or evidence is created.'}/>
+    <Card size="small" title={d.name} extra={<Tag>{guided?'Guided':'Standard'}</Tag>}>
+      <Text type="secondary">{d.description||'No description'}</Text>
+      <Row gutter={[12,12]} style={{marginTop:12}}>
+        <Col span={8}><Text type="secondary">Employees</Text><Title level={4}>{preview.scope.assigneeCount}</Title></Col>
+        <Col span={8}><Text type="secondary">Assigned portfolios</Text><Title level={4}>{preview.scope.portfolioCount}</Title></Col>
+        <Col span={8}><Text type="secondary">SLA</Text><Title level={4}>{d.slaHours}h</Title></Col>
+      </Row>
+      <Tag>Schedule disabled</Tag><Tag>{d.schedule?.frequency||'MANUAL'}</Tag>
+    </Card>
+    {guided?phases.map((phase,i)=><Card size="small" key={phase.key} title={(i+1)+'. '+phase.title}>{phase.activities.map(a=><Card size="small" key={a.key} title={a.title} style={{marginBottom:10}} extra={<Tag>{a.visibility}</Tag>}><p>{a.instructions}</p><Space wrap><Tag>{a.type}</Tag>{a.evidenceRequired&&<Tag color="gold">Evidence required</Tag>}</Space><Form layout="vertical" style={{marginTop:10}}>{a.fields.map(f=><FieldPreview key={f.key} field={f}/>)}</Form></Card>)}</Card>):<Card size="small" title="Task checklist overview">{phases.map(phase=><div key={phase.key} style={{marginBottom:16}}><Text strong>{phase.title}</Text>{phase.activities.map(a=><div key={a.key} style={{marginTop:8}}><Checkbox disabled>{a.title}</Checkbox><Tag>{a.type}</Tag>{a.required&&<Tag>Required</Tag>}{a.evidenceRequired&&<Tag color="gold">Evidence</Tag>}<div><Text type="secondary">{a.instructions}</Text></div></div>)}</div>)}</Card>}
+    <Text type="secondary">Studio preview is a read-only representation. Employee execution is not enabled in this phase.</Text>
+  </Space>;
+}
+function ActivityEditor({activity,update,remove,disabled,canRemove}){
+  const a=activity;
+  function updateField(index,patch){update({...a,fields:a.fields.map((f,i)=>i===index?{...f,...patch}:f)});}
+  return <Card size="small" style={{marginBottom:12}} title="Activity" extra={<Button danger type="text" icon={<DeleteOutlined/>} disabled={disabled||!canRemove} onClick={remove} aria-label="Remove activity"/>}>
+    <Row gutter={12}>
+      <Col xs={24} md={12}><Form.Item label="Activity title"><Input value={a.title} maxLength={180} onChange={e=>update({...a,title:e.target.value})}/></Form.Item></Col>
+      <Col xs={24} md={12}><Form.Item label="Action type"><Select value={a.type} options={types.map(value=>({value,label:value.replaceAll('_',' ')}))} onChange={type=>update({...newActivity(type),key:a.key,title:a.title,instructions:a.instructions})}/></Form.Item></Col>
+    </Row>
+    <Form.Item label="Instructions"><Input.TextArea value={a.instructions} rows={2} maxLength={3000} onChange={e=>update({...a,instructions:e.target.value})}/></Form.Item>
+    <Row gutter={12}>
+      <Col xs={24} md={12}><Form.Item label="Completion validator"><Select value={a.validatorKey} options={validators.map(value=>({value,label:value.replaceAll('_',' ')}))} onChange={validatorKey=>update({...a,validatorKey})}/></Form.Item></Col>
+      <Col xs={24} md={12}><Space style={{marginTop:28}}><Switch checked={a.required} onChange={required=>update({...a,required})}/><Text>Required</Text><Switch checked={a.evidenceRequired} onChange={evidenceRequired=>update({...a,evidenceRequired})}/><Text>Evidence</Text></Space></Col>
+    </Row>
+    {a.visibleWhen&&<Alert type="info" message="This activity has a saved condition; conditional publishing remains blocked until the execution phase." style={{marginBottom:8}}/>}
+    {a.fields.map((f,i)=><Card key={f.key} size="small" style={{marginBottom:8}} extra={<Button type="text" danger icon={<DeleteOutlined/>} disabled={disabled} onClick={()=>update({...a,fields:a.fields.filter((_,j)=>i!==j)})} aria-label="Remove field"/>}>
+      <Row gutter={8}><Col xs={24} sm={12}><Form.Item label="Input label"><Input value={f.label} maxLength={140} onChange={e=>updateField(i,{label:e.target.value})}/></Form.Item></Col><Col xs={24} sm={12}><Form.Item label="Input type"><Select value={f.type} options={fieldTypes.map(value=>({value,label:value}))} onChange={type=>{const {options,min,max,minLength,maxLength,...rest}=f;update({...a,fields:a.fields.map((item,j)=>j===i?{...rest,type,...(type==='select'?{options:['Option 1','Option 2']}: {})}:item)});}}/></Form.Item></Col></Row>
+      {f.type==='select'&&<Form.Item label="Choices"><Select mode="tags" value={f.options||[]} options={(f.options||[]).map(value=>({value,label:value}))} onChange={options=>updateField(i,{options})}/></Form.Item>}
+      <Space><Switch checked={f.required} onChange={required=>updateField(i,{required})}/><Text>Required input</Text></Space>
+    </Card>)}
+    <Button disabled={disabled||a.fields.length>=20} icon={<PlusOutlined/>} onClick={()=>update({...a,fields:[...a.fields,{key:uid('field'),label:'New input',type:'text',required:true}]})}>Add input</Button>
+  </Card>;
+}
+function Studio({open,onClose,onSaved}){
+  const [definition,setDefinition]=useState(initial);
+  const [selected,setSelected]=useState(null),[parentId,setParentId]=useState(null);
+  const [versions,setVersions]=useState([]),[page,setPage]=useState(1),[total,setTotal]=useState(0);
+  const [employees,setEmployees]=useState([]),[reviewers,setReviewers]=useState([]);
+  const [busy,setBusy]=useState(false),[error,setError]=useState(null),[preview,setPreview]=useState(null),[dirty,setDirty]=useState(false);
+  const frozen=Boolean(selected&&(selected.status==='PUBLISHED'||selected.retiredAt));
+  const disabled=busy||frozen;
+  function update(patch){setDefinition(old=>({...old,...patch}));setDirty(true);setPreview(null);setError(null);}
+  function patchPhase(index,phase){update({workflow:{...definition.workflow,phases:definition.workflow.phases.map((p,i)=>i===index?phase:p)}});}
+  function reset(viewKey='STANDARD_V1'){setDefinition(initial(viewKey));setSelected(null);setParentId(null);setPreview(null);setDirty(false);setError(null);}
+  async function loadVersions(p=page){const res=await tasksApi.studioVersions(p,20);setVersions(res.data.versions);setTotal(res.data.pagination.total);setPage(p);}
+  function report(e){const fields=e.payload?.validation?.errors;setError([e.message,...(Array.isArray(fields)?fields.map(x=>x.field+': '+x.message):[])].join('\n'));}
+  async function perform(fn){setBusy(true);setError(null);try{await fn();}catch(e){report(e);}finally{setBusy(false);}}
+  useEffect(()=>{if(!open)return;let active=true;setBusy(true);setError(null);
+    Promise.all([tasksApi.studioVersions(1,20),tasksApi.getBrandManagers(),tasksApi.getReviewers()]).then(([v,e,r])=>{if(!active)return;setVersions(v.data.versions);setTotal(v.data.pagination.total);setPage(1);setEmployees(e.data||[]);setReviewers(r.data||[]);}).catch(e=>{if(active)report(e);}).finally(()=>{if(active)setBusy(false);});
+    return()=>{active=false;};
+  },[open]);
+  function load(row){perform(async()=>{const r=await tasksApi.studioVersion(row.templateId,row.id);setSelected(r.data);setDefinition(r.data.definition);setParentId(r.data.templateId);setDirty(false);setPreview(null);});}
+  function save(){perform(async()=>{
+    const r=selected?await tasksApi.studioSaveDraft(selected.templateId,selected.id,selected.revision,definition):await tasksApi.studioCreateDraft(definition,parentId);
+    const detail=await tasksApi.studioVersion(selected?.templateId||r.data.templateId,r.data.id);
+    setSelected(detail.data);setDefinition(detail.data.definition);setParentId(detail.data.templateId);setDirty(false);setPreview(null);await loadVersions(1);onSaved?.();
+  });}
+  function publish(){perform(async()=>{
+    await tasksApi.studioPublish(selected.templateId,selected.id,selected.revision);
+    const detail=await tasksApi.studioVersion(selected.templateId,selected.id);
+    setSelected(detail.data);setDefinition(detail.data.definition);setPreview(null);setDirty(false);await loadVersions(1);onSaved?.();
+  });}
+  const schedule=definition.schedule||{frequency:'MANUAL',timeZone:'Asia/Kolkata'};
+  function patchSchedule(patch){update({schedule:{...schedule,...patch}});}
+  const canPublish=!busy&&!frozen&&!dirty&&selected?.status==='DRAFT'&&preview?.publishable&&preview.hash===selected.hash;
+  return <Drawer title="Replacement Task Template Studio" open={open} onClose={busy?undefined:onClose} width="min(1180px, 100vw)" extra={<Space wrap><Tag color="gold">Staging only</Tag>{dirty&&<Tag color="orange">Unsaved</Tag>}<Button disabled={busy} onClick={()=>{if(!dirty||window.confirm('Discard unsaved changes?'))reset();}}>New draft</Button></Space>}>
+    <Alert showIcon type="info" message="Build and publish immutable template versions" description="Publishing does not activate recurrence or employee tasks. Buy Box provider actions and conditional execution remain disabled." style={{marginBottom:16}}/>
+    {error&&<Alert showIcon closable onClose={()=>setError(null)} type="error" message={<span style={{whiteSpace:'pre-line'}}>{error}</span>} style={{marginBottom:12}}/>}
+    <Row gutter={[16,16]} align="top">
+      <Col xs={24} lg={7}>
+        <Card size="small" title="Version library" extra={<Button icon={<ReloadOutlined/>} type="text" disabled={busy} onClick={()=>perform(()=>loadVersions())} aria-label="Refresh versions"/>}>
+          {versions.length===0?<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No replacement versions yet"/>:versions.map(row=><Button key={row.id} block type={selected?.id===row.id?'primary':'default'} disabled={busy} onClick={()=>{if(!dirty||window.confirm('Discard unsaved changes?'))load(row);}} style={{height:'auto',marginBottom:8,textAlign:'left',whiteSpace:'normal'}}><div><Text strong>{row.name}</Text><div><Tag>v{row.version}</Tag><Tag color={row.status==='PUBLISHED'?'green':'default'}>{row.retiredAt?'RETIRED':row.status}</Tag></div></div></Button>)}
+          <Pagination size="small" simple current={page} pageSize={20} total={total} onChange={p=>perform(()=>loadVersions(p))} disabled={busy}/>
+        </Card>
+        <Card size="small" title="Start from a layout" style={{marginTop:12}}><Space direction="vertical" style={{width:'100%'}}>{views.map(v=><Button block key={v.value} disabled={busy} onClick={()=>{if(!dirty||window.confirm('Discard unsaved changes?'))reset(v.value);}}>{v.label}</Button>)}</Space></Card>
+      </Col>
+      <Col xs={24} lg={17}>
+        <Spin spinning={busy}>
+        <Card title={selected?'Version '+selected.version+' · '+selected.status:'New template draft'} size="small" extra={selected?.status==='PUBLISHED'&&!selected.retiredAt?<Button disabled={busy} onClick={()=>{setSelected(null);setPreview(null);setDirty(true);}}>New version</Button>:null}>
+          <Form layout="vertical" disabled={disabled}>
+            <Form.Item label="Template name" required><Input value={definition.name} maxLength={180} onChange={e=>update({name:e.target.value})}/></Form.Item>
+            <Form.Item label="Description"><Input.TextArea value={definition.description} maxLength={3000} rows={2} onChange={e=>update({description:e.target.value})}/></Form.Item>
+            <Row gutter={12}>
+              <Col xs={24} md={12}><Form.Item label="Trusted view"><Select value={definition.viewKey} options={views} onChange={viewKey=>update({viewKey})}/></Form.Item></Col>
+              <Col xs={24} md={12}><Form.Item label="SLA hours"><InputNumber style={{width:'100%'}} min={1} max={720} value={definition.slaHours} onChange={slaHours=>update({slaHours})}/></Form.Item></Col>
+            </Row>
+            <Form.Item label="Assigned employees" required extra="Scope comes from current explicit seller assignments."><Select showSearch mode="multiple" optionFilterProp="label" value={definition.assigneeIds} options={asOptions(employees,definition.assigneeIds)} onChange={assigneeIds=>update({assigneeIds})}/></Form.Item>
+            <Form.Item label="Independent reviewer" required><Select showSearch optionFilterProp="label" value={definition.reviewerId||undefined} options={asOptions(reviewers,[definition.reviewerId]).filter(o=>!definition.assigneeIds.includes(o.value))} onChange={reviewerId=>update({reviewerId})}/></Form.Item>
+            <Card size="small" title="Schedule configuration" extra={<Tag>Inactive</Tag>} style={{marginBottom:16}}>
+              <Row gutter={12}><Col xs={24} md={12}><Form.Item label="Recurrence"><Select value={schedule.frequency} options={['MANUAL','DAILY','WEEKLY'].map(value=>({value,label:value}))} onChange={frequency=>update({schedule:{frequency,timeZone:schedule.timeZone,...(frequency!=='MANUAL'?{localTime:schedule.localTime||'09:00'}:{}),...(frequency==='WEEKLY'?{daysOfWeek:[1]}:{})}})}/></Form.Item></Col><Col xs={24} md={12}><Form.Item label="IANA time zone"><Input value={schedule.timeZone} onChange={e=>patchSchedule({timeZone:e.target.value})}/></Form.Item></Col></Row>
+              {schedule.frequency!=='MANUAL'&&<Form.Item label="Local run time"><Input type="time" value={schedule.localTime} onChange={e=>patchSchedule({localTime:e.target.value})}/></Form.Item>}
+              {schedule.frequency==='WEEKLY'&&<Form.Item label="Weekdays"><Checkbox.Group options={weekdays} value={schedule.daysOfWeek} onChange={daysOfWeek=>patchSchedule({daysOfWeek})}/></Form.Item>}
+            </Card>
+            <Title level={5}>Workflow phases and activities</Title>
+            {definition.workflow.phases.map((phase,pi)=><Card key={phase.key} size="small" title={'Phase '+(pi+1)} style={{marginBottom:12}} extra={<Button danger type="text" icon={<DeleteOutlined/>} disabled={disabled||definition.workflow.phases.length===1} onClick={()=>update({workflow:{...definition.workflow,phases:definition.workflow.phases.filter((_,j)=>pi!==j)}})} aria-label="Remove phase"/>}>
+              <Form.Item label="Phase title"><Input value={phase.title} maxLength={160} onChange={e=>patchPhase(pi,{...phase,title:e.target.value})}/></Form.Item>
+              {phase.activities.map((a,ai)=><ActivityEditor key={a.key} activity={a} disabled={disabled} canRemove={phase.activities.length>1} update={activity=>patchPhase(pi,{...phase,activities:phase.activities.map((v,j)=>j===ai?activity:v)})} remove={()=>patchPhase(pi,{...phase,activities:phase.activities.filter((_,j)=>ai!==j)})}/>)}
+              <Button icon={<PlusOutlined/>} disabled={disabled||phase.activities.length>=50} onClick={()=>patchPhase(pi,{...phase,activities:[...phase.activities,newActivity()]})}>Add activity</Button>
+            </Card>)}
+            <Button icon={<PlusOutlined/>} disabled={disabled||definition.workflow.phases.length>=30} onClick={()=>update({workflow:{...definition.workflow,phases:[...definition.workflow.phases,newPhase()]}})}>Add phase</Button>
+          </Form>
+          <Space wrap style={{marginTop:16}}>
+            <Button icon={<EyeOutlined/>} disabled={busy} onClick={()=>perform(async()=>{const r=await tasksApi.studioPreview(definition);setPreview(r.data);})}>Validate & preview</Button>
+            <Button icon={<SaveOutlined/>} disabled={disabled||Boolean(selected&&!dirty)} onClick={save}>Save draft</Button>
+            <Button icon={<CheckCircleOutlined/>} type="primary" disabled={!canPublish} onClick={publish}>Publish immutable version</Button>
+          </Space>
+          {!frozen&&!canPublish&&<div style={{marginTop:8}}><Text type="secondary">Save first, then validate the exact saved revision to publish.</Text></div>}
+        </Card>
+        <Card title="Employee view preview" size="small" style={{marginTop:16}}><DefinitionPreview preview={preview}/></Card>
+        </Spin>
+      </Col>
+    </Row>
+  </Drawer>;
+}
+export default function ReplacementStudioLauncher({onSaved}){
+  const [enabled,setEnabled]=useState(false),[open,setOpen]=useState(false);
+  useEffect(()=>{let active=true;tasksApi.studioStatus().then(r=>{if(active)setEnabled(r.data?.enabled===true);}).catch(()=>{});return()=>{active=false;};},[]);
+  if(!enabled)return null;
+  return <><Button type="primary" icon={<PlusOutlined/>} onClick={()=>setOpen(true)}>Template Studio</Button>{open&&<Studio open onClose={()=>setOpen(false)} onSaved={onSaved}/>}</>;
+}

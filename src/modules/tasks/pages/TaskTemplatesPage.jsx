@@ -15,6 +15,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import tasksApi from '../services/tasksApi';
 import DailyOpsImportModal from '../components/DailyOpsImportModal';
 import TemplateBuilder from '../components/TemplateBuilder';
+import ReplacementStudioLauncher from '../components/ReplacementTemplateStudio';
 import { useAuth } from '../../../contexts/AuthContext';
 import { FREQUENCIES, CATEGORIES, PRIORITIES } from '../constants';
 // The .tpl-* / .sop-* classes this page renders live in tasks.css. This page is
@@ -271,6 +272,7 @@ export default function TaskTemplatesPage() {
             <div className="tpl-hero__stat"><div className="tpl-hero__stat-val"><ThunderboltOutlined /> {summary.scheduled}</div><div className="tpl-hero__stat-lbl">Scheduled</div></div>
           </div>
           <div className="tpl-hero__actions">
+            {canRetire && <ReplacementStudioLauncher onSaved={() => { loadTemplates(page); loadSummary(); }} />}
             {canManage && <button className="tpl-btn-primary" onClick={openCreate}><PlusOutlined /> New template</button>}
             <button className="tpl-btn-ghost" onClick={() => navigate('/tasks/operations')}><PlayCircleOutlined /> Run tasks</button>
             <button className="tpl-btn-ghost" onClick={() => navigate('/rule-sets')}><BulbOutlined /> Rules that auto-create tasks</button>
