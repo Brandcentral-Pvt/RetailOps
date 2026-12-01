@@ -65,6 +65,7 @@ const RevenueCalculatorPage = lazy(() => import('./pages/RevenueCalculatorPage')
 const TaskPerformanceDashboard = lazy(() => import('./modules/tasks/pages/TaskPerformanceDashboard'));
 const TaskTemplatesPage = lazy(() => import('./modules/tasks/pages/TaskTemplatesPage'));
 const MyDayPage = lazy(() => import('./modules/tasks/pages/MyDayPage'));
+const ReplacementTasksPage = lazy(() => import('./modules/tasks/pages/ReplacementTasksPage'));
 const TaskInstancesPage = lazy(() => import('./modules/tasks/pages/TaskInstancesPage'));
 const ReviewQueuePage = lazy(() => import('./modules/tasks/pages/ReviewQueuePage'));
 const TaskAnalyticsPage = lazy(() => import('./modules/tasks/pages/TaskAnalyticsPage'));
@@ -200,6 +201,7 @@ function AppRoutes() {
                   <Route path="/revenue-calculator" element={<ProtectedRoute permission="calculator_view"><RevenueCalculatorPage /></ProtectedRoute>} />
                   <Route path="/tasks" element={<Navigate to="/tasks/operations" replace />} />
                   <Route path="/tasks/my-day" element={<ProtectedRoute permission="tasks_view"><MyDayPage /></ProtectedRoute>} />
+                  <Route path="/tasks/workspace" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><ReplacementTasksPage /></ErrorBoundary></ProtectedRoute>} />
                   <Route path="/tasks/dashboard" element={<ProtectedRoute permission="tasks_view"><TaskPerformanceDashboard /></ProtectedRoute>} />
                   <Route path="/tasks/templates" element={<ProtectedRoute permission="tasks_manage"><TaskTemplatesPage /></ProtectedRoute>} />
                   <Route path="/tasks/templates/:id" element={<ProtectedRoute permission="tasks_manage"><TemplateDetailPage /></ProtectedRoute>} />

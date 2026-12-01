@@ -2,6 +2,7 @@ import React,{useEffect,useState,useRef} from 'react';
 import {Alert,Button,Card,Checkbox,Col,Collapse,Drawer,Empty,Form,Input,InputNumber,Pagination,Popconfirm,Progress,Row,Select,Space,Spin,Steps,Tag,Typography} from 'antd';
 import {ReloadOutlined,DownloadOutlined,SaveOutlined,CheckOutlined} from '@ant-design/icons';
 import tasksApi from '../services/tasksApi';
+import ReplacementBuyBoxWorkspace from './ReplacementBuyBoxWorkspace';
 const {Text,Title}=Typography;
 const requestId=()=>Array.from(window.crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
 function errorText(e){return [e.message,...(e.payload?.validation?.errors||[]).map(x=>x.field+': '+x.message)].join('\n');}
@@ -52,6 +53,9 @@ function StepCard({activity,editable,busy,draft,setDraft,onCommand,evidence,onDo
 }
 function WorkspaceDetail({detail,busy,drafts,changeDraft,onCommand,onDownload}){
   const p=detail.plan.progress,status=detail.task.status,active=detail.executionEnabled&&status==='IN_PROGRESS';
+  const isBbx=detail.plan.viewKey==='BUY_BOX_V1';
+  const [bbxReady,setBbxReady]=useState(false);
+  const ready=p.readyForSubmission&&(!isBbx||bbxReady);
   const renderPhase=phase=>phase.activities.map(a=><StepCard key={a.activityId} activity={a} editable={active} busy={busy} draft={drafts[a.activityId]} setDraft={value=>changeDraft(a.activityId,value)}
     evidence={detail.evidence.filter(e=>e.activityId===a.activityId)} onCommand={onCommand} onDownload={onDownload}/>);
   return <Space direction="vertical" size="middle" style={{width:'100%'}}>
@@ -64,18 +68,20 @@ function WorkspaceDetail({detail,busy,drafts,changeDraft,onCommand,onDownload}){
       {detail.executionEnabled&&status==='ACCEPTED'&&<Button type="primary" disabled={busy} onClick={()=>onCommand('START')}>Start work</Button>}
       {detail.submission&&<div><Text strong>Submission receipt: </Text><Text code>{detail.submission.id}</Text></div>}
     </Card>
+    {isBbx&&<ReplacementBuyBoxWorkspace detail={detail} busy={busy} onCommand={onCommand} onReady={setBbxReady}/>}
     {detail.plan.viewKey==='GUIDED_V1'?<>
       <Steps size="small" direction="vertical" items={detail.plan.phases.map(x=>({title:x.title,status:x.ready?'finish':'wait'}))}/>
       {detail.plan.phases.map(phase=><Card size="small" key={phase.key} title={phase.title} extra={<Tag>{phase.ready?'Ready':'Pending'}</Tag>}>{renderPhase(phase)}</Card>)}
     </>:<Collapse defaultActiveKey={detail.plan.phases.slice(0,1).map(p=>p.key)} items={detail.plan.phases.map(phase=>({key:phase.key,label:phase.title,extra:<Tag>{phase.ready?'Ready':'Pending'}</Tag>,children:renderPhase(phase)}))}/>}
     {active&&<Card size="small" title="Submit work">
-      <Text type="secondary">{p.readyForSubmission?'All required activities are ready. Submission will lock the employee work snapshot.':'Finish all required visible activities, resolve waiting steps, and attach required evidence.'}</Text>
+      <Text type="secondary">{ready?'All required activities are ready. Submission will lock the employee work snapshot.':'Finish all required visible activities, resolve waiting steps, attach required evidence, and record any pending Buy Box actions.'}</Text>
       {Object.keys(drafts).length>0&&<div><Text type="warning">Save or discard unsaved inputs before submitting.</Text></div>}
-      <div style={{marginTop:12}}><Popconfirm title="Submit this immutable work snapshot?" onConfirm={()=>onCommand('SUBMIT')} disabled={busy||!p.readyForSubmission||Object.keys(drafts).length>0}><Button type="primary" disabled={busy||!p.readyForSubmission||Object.keys(drafts).length>0}>Submit for review</Button></Popconfirm></div>
+      <div style={{marginTop:12}}><Popconfirm title="Submit this immutable work snapshot?" onConfirm={()=>onCommand('SUBMIT')} disabled={busy||!ready||Object.keys(drafts).length>0}><Button type="primary" disabled={busy||!ready||Object.keys(drafts).length>0}>Submit for review</Button></Popconfirm></div>
     </Card>}
   </Space>;
 }
-export default function ReplacementEmployeeWorkspace(){
+export default function ReplacementEmployeeWorkspace({standalone=false}){
+  const [availability,setAvailability]=useState('checking');
   const [enabled,setEnabled]=useState(false),[items,setItems]=useState([]),[page,setPage]=useState(1),[total,setTotal]=useState(0),[error,setError]=useState(''),[loading,setLoading]=useState(false);
   const [detail,setDetail]=useState(null),[detailId,setDetailId]=useState(null),[detailLoading,setDetailLoading]=useState(false),[detailError,setDetailError]=useState('');
   const [busy,setBusy]=useState(false),[commandError,setCommandError]=useState(''),[drafts,setDrafts]=useState({}),[pending,setPending]=useState(null);
@@ -86,7 +92,7 @@ export default function ReplacementEmployeeWorkspace(){
     catch(e){if(g===generation.current){setItems([]);setTotal(0);setError(e.message);}}
     finally{if(g===generation.current)setLoading(false);}
   }
-  useEffect(()=>{let active=true;tasksApi.employeeWorkspaceStatus().then(r=>{if(active&&r.data.enabled){setEnabled(true);load(1);}}).catch(()=>{});return()=>{active=false;generation.current++;detailGeneration.current++;};},[]);
+  useEffect(()=>{let active=true;tasksApi.employeeWorkspaceStatus().then(r=>{if(!active)return;if(r.data.enabled){setEnabled(true);setAvailability('enabled');load(1);}else setAvailability('disabled');}).catch(e=>{if(active){setAvailability(e.status===403?'denied':'unavailable');}});return()=>{active=false;generation.current++;detailGeneration.current++;};},[]);
   async function open(id,refresh=false){
     const g=++detailGeneration.current;setDetailId(id);setDetailLoading(true);setDetailError('');
     if(!refresh){setDetail(null);setDrafts({});setPending(null);setCommandError('');}
@@ -101,7 +107,7 @@ export default function ReplacementEmployeeWorkspace(){
   }
   function changeDraft(id,value){setDrafts(old=>({...old,[id]:value}));}
   async function send(body){
-    if(commandLock.current||!detailId)return;
+    if(commandLock.current||!detailId)return false;
     commandLock.current=true;setBusy(true);setCommandError('');
     const id=detailId,g=detailGeneration.current;
     try{
@@ -113,12 +119,13 @@ export default function ReplacementEmployeeWorkspace(){
       const affected=new Set((detail?.plan.phases||[]).flatMap(p=>p.activities).filter(a=>reopened.has(a.key)).map(a=>a.activityId));
       if(body.activityId)affected.add(body.activityId);
       setDrafts(old=>Object.fromEntries(Object.entries(old).filter(([key])=>!affected.has(key))));
-      await open(id,true);await load(page);
+      await open(id,true);await load(page);return true;
     }catch(e){
       if(g!==detailGeneration.current)return;
       if(e.status===403||e.status===404){setDetail(null);setDrafts({});setPending(null);setDetailError(e.message);load(page);}
       else if(!e.status||e.status>=500){setPending(body);setCommandError('Command outcome is unconfirmed. Retry the identical request safely before making another edit. '+errorText(e));}
       else{setPending(null);setCommandError(errorText(e));}
+      return false;
     }finally{commandLock.current=false;setBusy(false);}
   }
   function onCommand(command,a,extra={}){
@@ -129,7 +136,7 @@ export default function ReplacementEmployeeWorkspace(){
     try{const blob=await tasksApi.employeeWorkspaceEvidence(detailId,e.id);const url=URL.createObjectURL(blob);const anchor=document.createElement('a');anchor.href=url;anchor.download=e.name;anchor.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
     catch(err){setCommandError(err.message);if(err.status===403){setDetail(null);setDrafts({});setPending(null);setDetailError(err.message);load(page);}}
   }
-  if(!enabled)return null;
+  if(!enabled)return standalone?<Card title="Assigned tasks" size="small">{availability==='checking'?<Spin/>:<Alert showIcon type={availability==='unavailable'?'error':'info'} message={availability==='disabled'?'Replacement execution is not enabled in this environment':availability==='denied'?'Your current authorization does not permit replacement task execution':'Workspace status could not be verified'} description="Use the existing Tasks module for active operational work until the replacement is released. No live task counts are shown when the server gate is closed."/>}</Card>:null;
   return <Card title="Assigned replacement tasks" size="small" style={{marginBottom:16}} extra={<Space><Tag>Staging only</Tag><Button size="small" icon={<ReloadOutlined/>} onClick={()=>load(page)} loading={loading}>Refresh</Button></Space>}>
     <Text type="secondary">Only tasks in your currently authorized complete portfolio are shown. Drafts are not released work.</Text>
     {error&&<Alert showIcon type="error" message={error} style={{marginTop:12}}/>}
@@ -137,12 +144,12 @@ export default function ReplacementEmployeeWorkspace(){
       {!items.length?<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No assigned replacement tasks"/>:items.map(t=><Button block key={t.id} onClick={()=>open(t.id)} style={{height:'auto',whiteSpace:'normal',textAlign:'left',marginTop:8}}><Space wrap><Text strong>{t.title}</Text><Tag>{t.status}</Tag><Tag>{t.portfolioCount} portfolios</Tag></Space></Button>)}
       {total>25&&<Pagination simple current={page} pageSize={25} total={total} onChange={load} style={{marginTop:12}}/>}
     </Spin>
-    <Drawer title="Assigned task workspace" width="min(960px, 100vw)" open={Boolean(detailId)} onClose={close} maskClosable={!busy} extra={<Space>
+    <Drawer title="Assigned task workspace" width={detail?.plan?.viewKey==='BUY_BOX_V1'?'min(1440px, 100vw)':'min(960px, 100vw)'} open={Boolean(detailId)} onClose={close} maskClosable={!busy} extra={<Space>
       {Object.keys(drafts).length>0&&<Button size="small" disabled={busy||Boolean(pending)} onClick={()=>{if(window.confirm('Discard unsaved activity inputs?'))setDrafts({});}}>Discard edits</Button>}
       <Button size="small" icon={<ReloadOutlined/>} disabled={busy||Boolean(pending)} onClick={()=>open(detailId,true)}>Refresh</Button>
     </Space>}>
       {commandError&&<Alert showIcon type="error" message={<span style={{whiteSpace:'pre-line'}}>{commandError}</span>} style={{marginBottom:12}} action={pending?<Button disabled={busy} onClick={()=>send(pending)}>Retry command</Button>:undefined}/>}
-      {detailError?<Alert type="error" showIcon message={detailError} action={<Button onClick={()=>open(detailId,true)}>Retry</Button>}/>:detailLoading?<Spin/>:detail?<WorkspaceDetail detail={detail} busy={busy||Boolean(pending)} drafts={drafts} changeDraft={changeDraft} onCommand={onCommand} onDownload={onDownload}/>:<Empty/>}
+      {detailError?<Alert type="error" showIcon message={detailError} action={<Button onClick={()=>open(detailId,true)}>Retry</Button>}/>:detail?<Spin spinning={detailLoading}><WorkspaceDetail key={detail.task.id} detail={detail} busy={busy||detailLoading||Boolean(pending)} drafts={drafts} changeDraft={changeDraft} onCommand={onCommand} onDownload={onDownload}/></Spin>:detailLoading?<Spin/>:<Empty/>}
     </Drawer>
   </Card>;
 }

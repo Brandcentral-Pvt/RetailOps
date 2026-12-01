@@ -17,6 +17,7 @@ router.get('/status',run((req,actorId)=>foundation.employeeWorkspaceStatus({acto
 router.get('/tasks',run((req,actorId)=>foundation.listEmployeeWorkspace({actorId,page:req.query.page===undefined?1:Number(req.query.page),limit:req.query.limit===undefined?25:Number(req.query.limit)})));
 router.get('/tasks/:taskId',run((req,actorId)=>foundation.getEmployeeWorkspace({actorId,taskId:req.params.taskId})));
 router.get('/tasks/:taskId/buy-box',run((req,actorId)=>foundation.getBuyBoxWorkspace({actorId,taskId:req.params.taskId,query:req.query})));
+router.get('/tasks/:taskId/buy-box/items/:itemId/history',run((req,actorId)=>foundation.getBuyBoxItemHistory({actorId,taskId:req.params.taskId,itemId:req.params.itemId})));
 router.post('/tasks/:taskId/commands',run((req,actorId)=>foundation.employeeCommand({actorId,taskId:req.params.taskId,command:req.body})));
 router.get('/tasks/:taskId/evidence/:evidenceId',async(req,res)=>{
   try{

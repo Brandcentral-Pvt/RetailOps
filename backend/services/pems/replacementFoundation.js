@@ -34,7 +34,7 @@ function definition(value, { publishing = false } = {}) {
   // BBX-001 and other specialized adapters are added and tested later.
   if (!STUDIO_VIEWS.includes(value.viewKey) || value.marketplace !== 'amazon.in') throw fail('Unsupported studio view or marketplace.');
   if (value.schedule !== undefined) validateSchedule(value.schedule);
-  if(value.viewKey==='BUY_BOX_V1')bbx.policy(value.buyBox);
+  if(value.viewKey==='BUY_BOX_V1'){if(value.buyBox===undefined)throw fail('Buy Box policy is required.');bbx.policy(value.buyBox);}
   else if(value.buyBox!==undefined)throw fail('Buy Box policy requires the dedicated Buy Box view.');
   if (!Array.isArray(value.assigneeIds) || value.assigneeIds.length < 1 || value.assigneeIds.length > 100) throw fail('Select 1 to 100 explicit assignees.');
   const assignees = value.assigneeIds.map(id);
@@ -428,6 +428,14 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
       return bbxService.workspace(tx,sql,task,query);
     });
   }
+  async function getBuyBoxItemHistory({actorId,taskId,itemId}){
+    requireEnabled();id(taskId);id(itemId);
+    return transaction(async tx=>{
+      const user=await actor(tx,actorId);
+      const {task}=await lockEmployeeTask(tx,user,taskId);
+      return bbxService.history(tx,sql,task,itemId);
+    });
+  }
   async function employeeCommand({actorId,taskId,command}){
     requireExecution();id(taskId);
     const input=execution.commandInput(command);
@@ -450,7 +458,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
       return row;
     });
   }
-  return {retireTemplate,createDraft,updateDraft,publishVersion,admitOccurrence,getOccurrence,createStudioDraft,listStudioVersions,getStudioVersion,previewStudioDefinition,employeeWorkspaceStatus,listEmployeeWorkspace,getEmployeeWorkspace,employeeCommand,downloadEmployeeEvidence,getBuyBoxWorkspace};
+  return {retireTemplate,createDraft,updateDraft,publishVersion,admitOccurrence,getOccurrence,createStudioDraft,listStudioVersions,getStudioVersion,previewStudioDefinition,employeeWorkspaceStatus,listEmployeeWorkspace,getEmployeeWorkspace,employeeCommand,downloadEmployeeEvidence,getBuyBoxWorkspace,getBuyBoxItemHistory};
 }
 let live;
 function service(){
@@ -475,4 +483,4 @@ module.exports={definition,utc,enabled,executionEnabled,assertCapability,assertP
   employeeWorkspaceStatus:(args)=>service().employeeWorkspaceStatus(args),
   listEmployeeWorkspace:(args)=>service().listEmployeeWorkspace(args),
   getEmployeeWorkspace:(args)=>service().getEmployeeWorkspace(args),
-  employeeCommand:(args)=>service().employeeCommand(args),downloadEmployeeEvidence:(args)=>service().downloadEmployeeEvidence(args),getBuyBoxWorkspace:(args)=>service().getBuyBoxWorkspace(args)};
+  employeeCommand:(args)=>service().employeeCommand(args),downloadEmployeeEvidence:(args)=>service().downloadEmployeeEvidence(args),getBuyBoxWorkspace:(args)=>service().getBuyBoxWorkspace(args),getBuyBoxItemHistory:(args)=>service().getBuyBoxItemHistory(args)};

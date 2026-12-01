@@ -100,4 +100,16 @@ async function sealItems(tx,sql,task,submissionId,prepared){
     .query(projection+`INSERT dbo.PemsBbxSubmissionItems(SubmissionId,TaskInstanceId,ItemId,ObservationId,ActionId,Outcome)
       SELECT @sid,@tid,id,observationId,CASE WHEN actionCurrent=1 THEN actionId ELSE NULL END,outcome FROM classified;`);
 }
-module.exports={pinned,isBuyBox,workspace,itemAction,prepareSubmission,sealItems};
+async function history(tx,sql,task,itemId){
+  const p=pinned(task);
+  const item=(await tx.request().input('tid',sql.VarChar(50),task.Id).input('item',sql.VarChar(50),itemId)
+    .query("SELECT Id FROM dbo.PemsTaskCatalogItems WHERE TaskInstanceId=@tid AND Id=@item AND SignalCode='BUY_BOX';")).recordset[0];
+  if(!item)throw error('TASK_BBX_ITEM_NOT_FOUND','Buy Box item not found on this task.',404);
+  const req=()=>tx.request().input('tid',sql.VarChar(50),task.Id).input('item',sql.VarChar(50),itemId).input('context',sql.VarChar(40),p.context);
+  const observations=(await req().query(`SELECT TOP(50) o.Id id,o.Kind kind,o.WinnerMerchantId winnerMerchantId,o.WinnerName winnerName,o.ObservedAtUtc observedAt,o.ReceivedAtUtc receivedAt,o.Diagnostic diagnostic,o.Price price,o.Currency currency
+    FROM dbo.PemsTaskCatalogItems i JOIN dbo.PemsBbxObservations o ON o.SellerId=i.SellerId AND o.Marketplace=i.Marketplace AND o.CatalogId=i.CatalogId AND o.AsinCode=i.AsinCode
+    WHERE i.TaskInstanceId=@tid AND i.Id=@item AND o.ContextKey=@context ORDER BY o.ReceivedAtUtc DESC,o.Id DESC;`)).recordset;
+  const actions=(await req().query('SELECT TOP(50) Id id,ObservationId observationId,ObservedState observedState,Reason reason,Disposition disposition,Note note,ActorId actorId,CreatedAtUtc createdAt,EvidenceId evidenceId,IncidentId incidentId FROM dbo.PemsBbxItemActions WHERE TaskInstanceId=@tid AND ItemId=@item ORDER BY TaskRevision DESC,Id DESC;')).recordset;
+  return {observations,actions};
+}
+module.exports={pinned,isBuyBox,workspace,itemAction,prepareSubmission,sealItems,history};

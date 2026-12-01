@@ -185,6 +185,16 @@ export function useNavigationItems() {
                 }
             ),
             guard(
+                hasPermission('tasks_view'),
+                {
+                    key: 'tasks-workspace',
+                    label: 'Tasks Workspace',
+                    path: '/tasks/workspace',
+                    icon: ListTodo,
+                    section: 'automation',
+                }
+            ),
+            guard(
                 isAdmin || isGlobalUser || hasPermission('tasks_view'),
                 {
                     key: 'task-performance',

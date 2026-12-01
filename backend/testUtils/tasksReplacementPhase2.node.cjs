@@ -5,7 +5,7 @@ const {validateSchedule,STUDIO_VIEWS}=require('../services/pems/replacementStudi
 const {definition}=require('../services/pems/replacementFoundation');
 const base={name:'Studio',viewKey:'STANDARD_V1',marketplace:'amazon.in',assigneeIds:['worker'],reviewerId:'reviewer',slaHours:8,workflow:{schemaVersion:'2.0',phases:[{key:'check',title:'Check',activities:[{key:'check_one',title:'Check one',instructions:'Inspect evidence',type:'CHECKLIST',required:true,evidenceRequired:false,validatorKey:'BOOLEAN_CONFIRMED',fields:[{key:'done',type:'boolean',label:'Done',required:true}]}]}]}};
 test('registered layouts and data-only schedule configuration',()=>{
-  for(const viewKey of STUDIO_VIEWS)assert.equal(definition({...base,viewKey},{publishing:true}).value.viewKey,viewKey);
+  for(const viewKey of STUDIO_VIEWS){const buyBox=viewKey==='BUY_BOX_V1'?{context:'CREATORS_DEFAULT_IN',maxObservationAgeMinutes:60,merchantMappings:[{sellerId:'s1',merchantIds:['A1']}]}:undefined;assert.equal(definition({...base,viewKey,...(buyBox?{buyBox}:{})},{publishing:true}).value.viewKey,viewKey);}
   assert.throws(()=>definition({...base,viewKey:'BUY_BOX_V1'}),{code:'TASK_FOUNDATION_INVALID'});
   assert.throws(()=>definition({...base,viewKey:'REMOTE_COMPONENT'}));
   for(const schedule of [{frequency:'MANUAL',timeZone:'Asia/Kolkata'},{frequency:'DAILY',timeZone:'Asia/Kolkata',localTime:'09:00'},{frequency:'WEEKLY',timeZone:'Asia/Kolkata',localTime:'09:00',daysOfWeek:[1,3]}])assert.deepEqual(validateSchedule(schedule),schedule);
