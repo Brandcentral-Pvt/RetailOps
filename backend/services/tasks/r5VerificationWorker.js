@@ -118,7 +118,7 @@ function makeVerificationR5({sql,getPool,resolveAccessProfile,security,explicitS
       const currentLatest=ready&&(await tx.request().input('task',sql.VarChar(50),job.TaskInstanceId).query(`
         SELECT TOP(1) Id FROM dbo.PemsR5BuyBoxSubmissions WHERE TaskInstanceId=@task
         ORDER BY TaskRevision DESC;`)).recordset[0]?.Id===sealed.Id;
-      if(!ready||!currentLatest||work.Outcome==='VERIFIED'){
+      if(!ready||!currentLatest||['VERIFIED','EXCLUDED'].includes(work.Outcome)) {
         await tx.request().input('id',sql.VarChar(50),job.Id).query(`
           UPDATE dbo.PemsR5VerificationJobs SET State='CANCELLED',LeaseToken=NULL,LeaseUntilUtc=NULL,
             LastDiagnostic='SUPERSEDED_OR_STALE_SCOPE',UpdatedAtUtc=SYSUTCDATETIME() WHERE Id=@id;`);
@@ -222,7 +222,7 @@ function makeVerificationR5({sql,getPool,resolveAccessProfile,security,explicitS
         await tx.request().input('item',sql.VarChar(50),work.Id)
           .input('proof',sql.VarChar(50),proofId).query(`
           UPDATE dbo.PemsR5BuyBoxItems SET Outcome='VERIFIED',VerifiedProofId=@proof,
-            OutcomeUpdatedAtUtc=SYSUTCDATETIME() WHERE Id=@item AND Outcome='OPEN';`);
+            OutcomeUpdatedAtUtc=SYSUTCDATETIME() WHERE Id=@item AND Outcome IN('OPEN','ESCALATED');`);
         // Only evidence-backed recovery can close the shared open incident.
         await tx.request().input('seller',sql.VarChar(50),work.SellerId)
           .input('market',sql.VarChar(50),work.Marketplace)
@@ -256,7 +256,7 @@ function makeVerificationR5({sql,getPool,resolveAccessProfile,security,explicitS
             VALUES(@id,@task,@item,@submission,@reason,@reviewer,@queue,@details);`);
         await tx.request().input('item',sql.VarChar(50),work.Id).query(`
           UPDATE dbo.PemsR5BuyBoxItems SET Outcome='ESCALATED',
-            OutcomeUpdatedAtUtc=SYSUTCDATETIME() WHERE Id=@item AND Outcome='OPEN';`);
+            OutcomeUpdatedAtUtc=SYSUTCDATETIME() WHERE Id=@item AND Outcome IN('OPEN','ESCALATED');`);
       }
       await tx.request().input('id',sql.VarChar(50),job.Id).input('state',sql.VarChar(14),next)
         .input('diagnostic',sql.VarChar(70),bounded(verdict.reason))
