@@ -69,7 +69,7 @@ async function runMigrations({ quiet = false } = {}) {
     await ensureSchemaMigrationsTable(pool);
     const applied = await getApplied(pool);
     const dir = path.join(__dirname, '..', 'migrations');
-    const files = fs.readdirSync(dir).filter(f => /^\\d{3}_.*\\.js$/.test(f)).sort();
+    const files = fs.readdirSync(dir).filter(f => /^\d{3}_.*\.js$/.test(f)).sort();
     const results = { applied: 0, skipped: 0, failed: 0, errors: [] };
 
     for (const file of files) {
