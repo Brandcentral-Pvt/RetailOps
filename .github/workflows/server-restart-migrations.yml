@@ -1,0 +1,24 @@
+name: Server restart migrations
+on:
+  pull_request:
+    paths:
+      - 'backend/server.js'
+      - 'backend/database/migrate.js'
+      - 'backend/testUtils/migrationRestart.node.cjs'
+      - '.github/workflows/server-restart-migrations.yml'
+  workflow_dispatch:
+jobs:
+  restart-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate startup source
+        run: |
+          node --check backend/server.js
+          node --check backend/database/migrate.js
+          node --check backend/testUtils/migrationRestart.node.cjs
+      - name: Verify migration startup invariants
+        run: node --test backend/testUtils/migrationRestart.node.cjs
