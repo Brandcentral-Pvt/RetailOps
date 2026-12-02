@@ -246,10 +246,10 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
       const catalog=(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(sellerIds))
         .input('market',sql.VarChar(50),config.marketplace).query(
         "SELECT old.Id incidentId,a.Id catalogId,a.SellerId sellerId,"+
-        "a.AsinCode asin,a.Brand brand,a.Marketplace marketplace "+
+        "a.AsinCode asin,a.Brand brand,s.Marketplace marketplace "+
         "FROM dbo.OosIncidents old WITH(HOLDLOCK) "+
+        "JOIN dbo.Sellers s ON s.Id=old.SellerId AND s.Marketplace=old.Channel "+
         "JOIN dbo.Asins a ON a.SellerId=old.SellerId AND a.AsinCode=old.AsinCode "+
-        "AND a.Marketplace=old.Channel "+
         "JOIN OPENJSON(@ids) j ON j.value=a.SellerId "+
         "WHERE old.Status='OPEN' AND old.EpisodeKey='ongoing' AND old.Channel=@market "+
         "AND a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0 "+
