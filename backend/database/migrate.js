@@ -85,8 +85,18 @@ async function runMigrations({ quiet = false } = {}) {
         if (!quiet) logger.info(`Migration applied: ${file}`);
       } catch (err) {
         results.failed = 1;
-        results.errors.push({ file, error: err.message });
-        logger.error(`Migration FAILED: ${file}`, { error: err.message });
+        // mssql often exposes only "Could not create constraint or index"
+        // as the top-level message. Retain SQL Server's preceding diagnostics
+        // so production logs identify the failed constraint or orphan rows.
+        const sqlDetails = [
+          ...(Array.isArray(err.precedingErrors) ? err.precedingErrors : []),
+          err.originalError?.info,
+        ].filter(Boolean).map(item => ({
+          number: item.number ?? item.info?.number ?? null,
+          message: item.message ?? item.info?.message ?? String(item),
+        }));
+        results.errors.push({ file, error: err.message, sqlDetails });
+        logger.error(`Migration FAILED: ${file}`, { error: err.message, sqlDetails });
         break;
       }
     }
