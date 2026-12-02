@@ -1,6 +1,6 @@
 const { sql, getPool } = require('../database/db');
 
-async function addSyncPriority() {
+async function runMigration() {
   const pool = await getPool();
   
   // Add SyncPriority column to Sellers table
@@ -20,4 +20,4 @@ async function addSyncPriority() {
   console.log('Migration complete');
 }
 
-addSyncPriority().then(() => process.exit(0)).catch(e => { console.error(e); process.exit(1); });
+module.exports = { runMigration };
