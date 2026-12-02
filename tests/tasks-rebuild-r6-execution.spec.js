@@ -138,9 +138,9 @@ test('manager can assign a reviewed published OOS profile to explicit seller and
  await page.getByText('Canonical OOS template version').locator('..').locator('.ant-select').click();
  await page.getByText('Reviewed DLY-004 v1 (PUBLISHED)').click();
  await expect(page.getByText('Assign real unresolved OOS incidents')).toBeVisible();
- await page.getByText('Assigned employee').locator('..').locator('.ant-select').click();
+ await page.locator('label.r6-field').filter({hasText:/^Assigned employee/}).locator('.ant-select').click();
  await page.getByText('Assigned BM').last().click();
- await page.getByText('Seller scope').locator('..').locator('.ant-select').click();
+ await page.locator('label.r6-field').filter({hasText:/^Seller scope/}).locator('.ant-select').click();
  await page.getByText('Assigned seller (s1)').last().click();
  await page.locator('input[type="datetime-local"]').fill('2026-12-15T10:00');
  await page.getByRole('button',{name:'Assign exact OOS incident portfolio'}).click();
