@@ -273,8 +273,12 @@ function makeVerificationR5({sql,getPool,resolveAccessProfile,security,explicitS
       // Migration119 only accepts invalidations from a transaction that
       // owns the exact task write grant. A system worker must obey that rule.
       await grantWrite(tx,sql,row.Id);
-      await outbox.append(tx,sql,row,row.ReplacementRevision,
-        won?'BUY_BOX_VERIFIED':terminal?'BUY_BOX_ESCALATED':'BUY_BOX_RECHECK');
+      // R4 outbox uniqueness includes the unchanged parent task revision.
+      // A verification attempt is NOT an employee edit, so preserve the
+      // task revision while making each job/attempt event uniquely identifiable.
+      const eventId=job.Id+'_'+job.AttemptCount;
+      const eventType=(won?'R5_WON_':terminal?'R5_ESC_':'R5_RETRY_')+eventId;
+      await outbox.append(tx,sql,row,row.ReplacementRevision,eventType);
       await revokeWrite(tx,sql,row.Id);
       return {processed:true,state:next,decision:verdict.decision,reason:verdict.reason,proofId};
     });
