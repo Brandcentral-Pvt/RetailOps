@@ -76,6 +76,10 @@ function importForm(file, fields = {}) {
 }
 const versionPath=(templateId,versionId)=>studioPath+'/templates/'+encodeURIComponent(templateId)+'/versions/'+encodeURIComponent(versionId);
 const tasksApi = {
+  // Read-only bridge for existing DLY-004 OOS data; R6 admissions remain gated.
+  r6OosBridgeStatus: (options={}) => call('/pems/r6/oos/status', options),
+  r6OosContinuity: (taskId,filters={},options={}) =>
+    call(withQuery('/pems/r6/oos/tasks/'+encodeURIComponent(taskId)+'/continuity',filters),options),
   r5Status: (options={}) => call('/pems/r5/buy-box/status', options),
   r5Tasks: (mode='employee',page=1,limit=25) => call(withQuery('/pems/r5/buy-box/tasks',{mode,page,limit})),
   r5Task: (taskId,filters={}) => call(withQuery('/pems/r5/buy-box/tasks/'+encodeURIComponent(taskId),filters)),
