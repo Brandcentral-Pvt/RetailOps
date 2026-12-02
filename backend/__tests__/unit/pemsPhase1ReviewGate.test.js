@@ -14,6 +14,7 @@ function mockTransaction() {
           return request;
         },
         async query(text) {
+          if (/FROM dbo.TasksRuntimeControl/.test(text)) return { recordset: [{ Mode: 'OPEN', Epoch: 0 }] };
           mockQueries.push({ text, inputs: { ...inputs } });
           if (/SELECT Status, AssignedTo, ReviewerId, SellerId(?:, ViewDefinitionSnapshot)? FROM PemsTaskInstances WITH/.test(text)) {
             return { recordset: [{ Status: mockTaskStatus, AssignedTo: 'worker', ReviewerId: 'reviewer', SellerId: null }] };
@@ -48,7 +49,7 @@ jest.mock('../../database/db', () => ({
 jest.mock('../../utils/logger', () => ({ info() {}, warn() {}, error() {}, debug() {} }));
 jest.mock('../../services/eventBus', () => ({ emit() {}, on() {}, EVENTS: { TASK_TRANSITIONED: 'TASK_TRANSITIONED' } }));
 jest.mock('../../services/pems/eventStore', () => ({
-  append: async () => {}, EVENTS: { TASK_UPDATED: 'TASK_UPDATED' },
+  append: async () => {}, EVENT_TYPES: { TASK_UPDATED: 'TASK_UPDATED' },
 }));
 jest.mock('../../services/cacheService', () => ({}));
 jest.mock('../../services/rulesetEngineService', () => ({}));

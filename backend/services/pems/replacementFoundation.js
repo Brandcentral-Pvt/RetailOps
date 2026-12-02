@@ -1,4 +1,5 @@
 'use strict';
+const taskRuntimeControl = require('../taskRuntimeControl');
 
 const { createHash, randomUUID } = require('node:crypto');
 const { validateWorkflowDefinition, buildExecutionPlan } = require('./templateWorkflow');
@@ -156,6 +157,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
   }
   async function retireTemplate({templateId,actorId}) {
     return transaction(async tx=>{
+      await taskRuntimeControl.assertAllowed('write', { transaction: tx });
       const user=await administrator(tx,actorId);
       const row=await lockTemplate(tx,templateId);
       if (row.RetiredAt) return {id:row.Id,retired:true,alreadyRetired:true,retiredAt:row.RetiredAt};
@@ -178,6 +180,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
   async function createDraft({templateId,actorId,definition:raw}) {
     requireEnabled(); const d=definition(raw);
     return transaction(async tx=>{
+      await taskRuntimeControl.assertAllowed('write', { transaction: tx });
       const user=await administrator(tx,actorId);
       const t=await lockTemplate(tx,templateId);inactive(t);
       return insertDraft(tx,t,user,d);
@@ -189,6 +192,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
   async function createStudioDraft({templateId,actorId,definition:raw}) {
     requireEnabled(); const d=definition(raw);
     return transaction(async tx=>{
+      await taskRuntimeControl.assertAllowed('write', { transaction: tx });
       const user=await administrator(tx,actorId);
       let t;
       if(templateId != null){
@@ -270,6 +274,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
   async function updateDraft({templateId,versionId,actorId,expectedRevision,definition:raw}) {
     requireEnabled(); revision(expectedRevision);const d=definition(raw);
     return transaction(async tx=>{
+      await taskRuntimeControl.assertAllowed('write', { transaction: tx });
       await administrator(tx,actorId);
       const t=await lockTemplate(tx,templateId);inactive(t);
       const v=await getVersion(tx,t.Id,versionId);
@@ -284,6 +289,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
   async function publishVersion({templateId,versionId,actorId,expectedRevision}) {
     requireEnabled();revision(expectedRevision);
     return transaction(async tx=>{
+      await taskRuntimeControl.assertAllowed('write', { transaction: tx });
       const user=await administrator(tx,actorId);
       const t=await lockTemplate(tx,templateId);inactive(t);
       const v=await getVersion(tx,t.Id,versionId);
@@ -316,6 +322,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
   async function admitOccurrence({templateId,versionId,actorId,assigneeId,occurrenceAtUtc,release=false}) {
     requireEnabled();if(release)requireExecution();id(assigneeId);const when=utc(occurrenceAtUtc);
     return transaction(async tx=>{
+      await taskRuntimeControl.assertAllowed('admit', { transaction: tx });
       const manager=await administrator(tx,actorId);
       const t=await lockTemplate(tx,templateId);inactive(t);
       const v=await getVersion(tx,t.Id,versionId);
@@ -467,6 +474,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
     requireExecution();id(taskId);
     const input=execution.commandInput(command);
     return transaction(async tx=>{
+      await taskRuntimeControl.assertAllowed('write', { transaction: tx });
       const user=await actor(tx,actorId);
       const {task,sellers}=await lockEmployeeTask(tx,user,taskId);
       if(input.raw.command==='SUBMIT'){

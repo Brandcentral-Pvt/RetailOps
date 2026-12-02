@@ -1,4 +1,5 @@
 'use strict';
+const { respondIfBlocked } = require('../../middleware/taskRuntimeControl');
 const router=require('express').Router();
 const {auth,requirePermission}=require('../../middleware/auth');
 const studio=require('../../services/pems/replacementFoundation');
@@ -12,6 +13,7 @@ const run=handler=>async(req,res)=>{
     const data=await handler(req,actorId);
     return res.json({success:true,data});
   }catch(e){
+    if (respondIfBlocked(res, e)) return;
     const trusted=typeof e.code==='string'&&e.code.startsWith('TASK_')&&[400,403,404,409].includes(e.status);
     if(!trusted)return res.status(500).json({success:false,error:'Template Studio operation failed.'});
     return res.status(e.status).json({success:false,error:e.message,code:e.code,...(e.validation?{validation:e.validation}: {})});

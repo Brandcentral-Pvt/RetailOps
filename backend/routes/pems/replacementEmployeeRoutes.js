@@ -1,4 +1,5 @@
 'use strict';
+const { respondIfBlocked } = require('../../middleware/taskRuntimeControl');
 const router=require('express').Router();
 const {auth,requirePermission}=require('../../middleware/auth');
 const foundation=require('../../services/pems/replacementFoundation');
@@ -9,6 +10,7 @@ const run=handler=>async(req,res)=>{
     const data=await handler(req,actorId);
     return res.json({success:true,data});
   }catch(e){
+    if (respondIfBlocked(res, e)) return;
     const trusted=typeof e.code==='string'&&e.code.startsWith('TASK_')&&[400,403,404,409].includes(e.status);
     return res.status(trusted?e.status:500).json({success:false,error:trusted?e.message:'Employee workspace is unavailable.',...(trusted?{code:e.code,...(e.validation?{validation:e.validation}:{})}:{})});
   }
@@ -29,6 +31,7 @@ router.get('/tasks/:taskId/evidence/:evidenceId',async(req,res)=>{
     res.set('Content-Disposition','attachment; filename="'+String(file.name).replace(/[^A-Za-z0-9_. -]/g,'_')+'"');
     return res.send(file.bytes);
   }catch(e){
+    if (respondIfBlocked(res, e)) return;
     const trusted=typeof e.code==='string'&&e.code.startsWith('TASK_')&&[400,403,404,409].includes(e.status);
     return res.status(trusted?e.status:500).json({success:false,error:trusted?e.message:'Evidence unavailable.'});
   }

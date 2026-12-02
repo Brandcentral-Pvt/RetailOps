@@ -1,3 +1,4 @@
+const taskRuntimeControl = require('../taskRuntimeControl');
 /**
  * PEMS V2 Demo Seed Script
  * Creates templates + task instances with SOP for demo
@@ -6,6 +7,7 @@ const { sql, getPool } = require('../../database/db');
 const pemsService = require('../../services/pems/pemsService');
 
 async function seedDemo() {
+  await taskRuntimeControl.assertAllowed('admit');
   console.log('🌱 Seeding PEMS demo data...');
 
   const pool = await getPool();

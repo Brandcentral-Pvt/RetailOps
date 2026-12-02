@@ -1,3 +1,5 @@
+const taskRuntimeControl = require('../services/taskRuntimeControl');
+const { respondIfBlocked } = require('../middleware/taskRuntimeControl');
 const aiTaskService = require('../services/aiTaskService');
 const { sql, getPool, generateId } = require('../database/db');
 const responseHandler = require('../utils/responseHandler');
@@ -13,6 +15,8 @@ class AITaskController {
   async createEnrichedTask(req, res) {
     try {
       const { intent, goalId } = req.body;
+      // Objective-linked work belongs to Objectives, not the Tasks cutover.
+      if (!goalId) await taskRuntimeControl.assertAllowed('admit');
       const managerId = req.user?.Id || req.user?._id || req.user?.id;
 
       let goalContext = {};
@@ -54,6 +58,7 @@ class AITaskController {
 
       return responseHandler.success(res, { Id: id, ...enriched }, 'AI-Enriched task created successfully', 201);
     } catch (error) {
+    if (respondIfBlocked(res, error)) return;
       console.error('[AI Task Controller] Error:', error);
       return responseHandler.error(res, 'Failed to generate AI-enriched task', 500, error);
     }
@@ -112,6 +117,7 @@ class AITaskController {
 
       return responseHandler.success(res, savedTasks, `Generated ${savedTasks.length} recovery tasks`, 201);
     } catch (error) {
+    if (respondIfBlocked(res, error)) return;
       console.error('[AI Task Controller] Recovery Error:', error);
       return responseHandler.error(res, 'Failed to generate recovery tasks', 500, error);
     }

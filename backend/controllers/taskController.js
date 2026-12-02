@@ -1,5 +1,7 @@
+const taskRuntimeControl = require('../services/taskRuntimeControl');
+const { respondIfBlocked } = require('../middleware/taskRuntimeControl');
 const { isGlobalUserRole } = require('../utils/roleUtils');
-const { sql, getPool, generateId } = require('../database/db');
+const { sql, getPool, generateId, withTransaction } = require('../database/db');
 const { buildInClause } = require('../utils/sqlHelpers');
 const TaskAnalyzer = require('../utils/taskAnalyzer');
 
@@ -50,6 +52,7 @@ const respondOnTaskAccessDenial = (res, access) => {
  */
 exports.generateTasks = async (req, res) => {
     try {
+        await taskRuntimeControl.assertAllowed('admit');
         const { asinIds } = req.body;
         
         if (!asinIds || !Array.isArray(asinIds) || asinIds.length === 0) {
@@ -89,8 +92,10 @@ exports.generateTasks = async (req, res) => {
             const assignedUserId = task.sellerId ? sellerUserMap[task.sellerId] : null;
             
             try {
+                await withTransaction(async tx => {
+                    await taskRuntimeControl.assertAllowed('admit', { transaction: tx });
                 // Insert into Tasks table (for backwards-compatibility)
-                await pool.request()
+                await tx.request()
                     .input('id', sql.VarChar, taskId)
                     .input('title', sql.NVarChar, task.title)
                     .input('description', sql.NVarChar, task.description)
@@ -123,7 +128,7 @@ exports.generateTasks = async (req, res) => {
                 const timeTrackingJson = JSON.stringify({ startDate: new Date(), deadline: null, timeLimit: 60 });
                 const actionPriority = (task.priority || 'MEDIUM').toUpperCase();
 
-                await pool.request()
+                await tx.request()
                     .input('actionId', sql.VarChar, taskId)
                     .input('actionTitle', sql.NVarChar, task.title)
                     .input('actionDesc', sql.NVarChar, task.description)
@@ -144,8 +149,11 @@ exports.generateTasks = async (req, res) => {
                         VALUES (@actionId, @actionTitle, @actionDesc, @actionType, @actionPriority, @actionStatus, @actionAsinId, @actionSellerId, @actionCreatedBy, @actionAssignedTo, @actionIsAIGenerated, @actionAiReasoning, @actionAsins, @actionStage, @actionTimeTracking, dbo.GetEnvDate(), dbo.GetEnvDate())
                     `);
 
+                });
+
                 savedCount++;
             } catch (e) {
+                if (taskRuntimeControl.isControlError(e)) throw e;
                 console.error(`Failed to save task/action: ${task.title}`, e.message);
             }
         }
@@ -157,6 +165,7 @@ exports.generateTasks = async (req, res) => {
             summary
         });
     } catch (error) {
+    if (respondIfBlocked(res, error)) return;
         console.error('Generate Tasks Error:', error);
         res.status(500).json({ success: false, error: error.message });
     }
@@ -297,6 +306,7 @@ exports.getTasks = async (req, res) => {
             }
         });
     } catch (error) {
+    if (respondIfBlocked(res, error)) return;
         console.error('Get Tasks Error:', error);
         res.status(500).json({ success: false, error: error.message });
     }
@@ -308,6 +318,7 @@ exports.getTasks = async (req, res) => {
  */
 exports.updateTaskStatus = async (req, res) => {
     try {
+        await taskRuntimeControl.assertAllowed('write');
         const { id } = req.params;
         const { status, completionRemarks } = req.body;
         const userId = (req.user?._id || req.user?.id || '').toString();
@@ -338,6 +349,7 @@ exports.updateTaskStatus = async (req, res) => {
 
         res.json({ success: true, message: `Task marked as ${status}` });
     } catch (error) {
+    if (respondIfBlocked(res, error)) return;
         res.status(500).json({ success: false, error: error.message });
     }
 };
@@ -348,6 +360,7 @@ exports.updateTaskStatus = async (req, res) => {
  */
 exports.assignTask = async (req, res) => {
     try {
+        await taskRuntimeControl.assertAllowed('write');
         const { id } = req.params;
         const { userId } = req.body;
         const pool = await getPool();
@@ -363,6 +376,7 @@ exports.assignTask = async (req, res) => {
 
         res.json({ success: true, message: 'Task assigned' });
     } catch (error) {
+    if (respondIfBlocked(res, error)) return;
         res.status(500).json({ success: false, error: error.message });
     }
 };
@@ -373,6 +387,7 @@ exports.assignTask = async (req, res) => {
  */
 exports.deleteTask = async (req, res) => {
     try {
+        await taskRuntimeControl.assertAllowed('write');
         const { id } = req.params;
         const pool = await getPool();
 
@@ -383,6 +398,7 @@ exports.deleteTask = async (req, res) => {
         await pool.request().input('id', sql.VarChar, id).query('DELETE FROM Tasks WHERE Id = @id');
         res.json({ success: true, message: 'Task deleted' });
     } catch (error) {
+    if (respondIfBlocked(res, error)) return;
         res.status(500).json({ success: false, error: error.message });
     }
 };

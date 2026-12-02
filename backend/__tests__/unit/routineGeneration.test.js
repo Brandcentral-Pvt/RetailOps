@@ -32,6 +32,11 @@ jest.mock('../../database/db', () => {
     generateId: () => `id-${Math.random().toString(36).slice(2, 8)}`,
   };
 });
+jest.mock('../../services/taskRuntimeControl', () => ({
+  assertAllowed: jest.fn(async () => ({ mode: 'OPEN', epoch: 0 })),
+  withControl: jest.fn(async (_operation, work) => work(await require('../../database/db').getPool(), { mode: 'OPEN', epoch: 0 })),
+  isControlError: () => false,
+}));
 jest.mock('../../services/pems/pemsService', () => ({
   createInstance: jest.fn(async (d) => { mockCreated.push(d); return { id: `inst-${mockCreated.length}` }; }),
 }));

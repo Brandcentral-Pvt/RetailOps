@@ -1,4 +1,5 @@
 'use strict';
+const { respondIfBlocked } = require('../../middleware/taskRuntimeControl');
 
 const router = require('express').Router();
 const { auth, requirePermission } = require('../../middleware/auth');
@@ -9,6 +10,7 @@ router.use(auth, requirePermission('tasks_view'), (req, res, next) => {
 });
 const actorId = req => req.user?.Id || req.user?.id;
 const sendError = (res, e) => {
+  if (respondIfBlocked(res, e)) return;
   const trusted = typeof e.code === 'string' && e.code.startsWith('TASK_') && [400, 403, 404, 409].includes(e.status);
   return res.status(trusted ? e.status : 500).json({ success: false,
     error: trusted ? e.message : 'Task oversight is unavailable.', ...(trusted ? { code: e.code } : {}) });

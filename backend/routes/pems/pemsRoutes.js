@@ -122,6 +122,7 @@ router.post('/seed-demo', auth, requireGlobalPemsRole, async (req, res) => {
     const result = await seedDemo();
     res.json({ success: true, data: result });
   } catch (err) {
+    if (require('../../middleware/taskRuntimeControl').respondIfBlocked(res, err)) return;
     console.error('Seed error:', err);
     res.status(500).json({ success: false, error: err.message });
   }

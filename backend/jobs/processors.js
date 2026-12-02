@@ -1,6 +1,26 @@
 const queueService = require('../services/queueService');
 const { QUEUES } = require('./queueDefinitions');
 const logger = require('../utils/logger');
+const taskRuntimeControl = require('../services/taskRuntimeControl');
+
+function controlFailure(job, err) {
+  if (!taskRuntimeControl.isControlError(err)) throw err;
+  const failure = taskRuntimeControl.normalizeError(err);
+  // Missing state is an operational failure and remains eligible for retry.
+  if (/UNAVAILABLE$/.test(failure.code || '')) throw failure;
+  logger.info('Task job blocked by runtime control', { queue: job?.queue?.name, code: failure.code });
+  return { ok: false, blocked: true, code: failure.code };
+}
+
+async function controlledJob(operation, job, work) {
+  try {
+    return await taskRuntimeControl.withControl(operation, work, {
+      force: true, expectedEpoch: job?.data?.taskControlEpoch, requireEpoch: true,
+    });
+  } catch (err) {
+    return controlFailure(job, err);
+  }
+}
 
 function registerProcessors() {
   const mq = queueService.get(QUEUES.MARKET_SYNC);
@@ -59,42 +79,6 @@ function registerProcessors() {
     });
   }
 
-  const sq = queueService.get(QUEUES.SLA_ESCALATION);
-  if (sq) {
-    sq.process(async () => {
-      const pemsService = require('../services/pems/pemsService');
-      return pemsService.checkEscalations();
-    });
-  }
-
-  const nq = queueService.get(QUEUES.PEMS_NOTIFICATION);
-  if (nq) {
-    nq.process(async (job) => {
-      const { type, userId, title, message, actionUrl, taskInstanceId } = job.data;
-      const pemsService = require('../services/pems/pemsService');
-      await pemsService.createNotification({ userId, type, title, message, actionUrl, taskInstanceId });
-
-      // Best-effort email dispatch (gated by PEMS_EMAIL_ENABLED=true)
-      if (process.env.PEMS_EMAIL_ENABLED === 'true' && taskInstanceId) {
-        try {
-          const { sql, getPool } = require('../database/db');
-          const pool = await getPool();
-          const taskRes = await pool.request().input('id', sql.VarChar, taskInstanceId)
-            .query('SELECT * FROM PemsTaskInstances WHERE Id = @id');
-          const task = taskRes.recordset[0];
-          if (task) {
-            const emailNotificationService = require('../services/pems/emailNotificationService');
-            await emailNotificationService.triggerNotification(type, task, userId, { message, actionUrl }, { skipInApp: true });
-          }
-        } catch (err) {
-          logger.warn('PEMS email notification failed', { error: err.message, type });
-        }
-      }
-
-      return { ok: true };
-    });
-  }
-
   const wq = queueService.get(QUEUES.WEBHOOK_DELIVERY);
   if (wq) {
     wq.process(async (job) => {
@@ -104,7 +88,59 @@ function registerProcessors() {
     });
   }
 
-  logger.info('All job processors registered');
+  logger.info('Shared job processors registered');
 }
 
-module.exports = { registerProcessors };
+// Task queues stay unconsumed until the durable control migration is ready.
+function registerTaskProcessors() {
+  const sq = queueService.get(QUEUES.SLA_ESCALATION);
+  if (sq) {
+    sq.process(async (job) => {
+      try {
+        const pemsService = require('../services/pems/pemsService');
+        return await pemsService.checkEscalations({ force: true, expectedEpoch: job?.data?.taskControlEpoch, requireEpoch: true });
+      } catch (err) {
+        return controlFailure(job, err);
+      }
+    });
+  }
+
+  const nq = queueService.get(QUEUES.PEMS_NOTIFICATION);
+  if (nq) {
+    nq.process(async (job) => {
+      const { type, userId, title, message, actionUrl, taskInstanceId } = job.data;
+      const pemsService = require('../services/pems/pemsService');
+      const admission = await controlledJob('deliver', job, async (tx, token) => {
+        await pemsService.createNotification({ userId, type, title, message, actionUrl, taskInstanceId }, tx);
+        return { ok: true, taskControlEpoch: token.epoch };
+      });
+      if (!admission.ok) return admission;
+
+      // Commit the in-app notification before making a provider call. The
+      // email service rechecks this epoch at the provider boundary without
+      // retaining SQL locks across the external request.
+      if (process.env.PEMS_EMAIL_ENABLED === 'true' && taskInstanceId) {
+        try {
+          const { sql, getPool } = require('../database/db');
+          const pool = await getPool();
+          const taskRes = await pool.request().input('id', sql.VarChar, taskInstanceId)
+            .query('SELECT * FROM PemsTaskInstances WHERE Id = @id');
+          const task = taskRes.recordset[0];
+          if (task) {
+            const emailNotificationService = require('../services/pems/emailNotificationService');
+            await emailNotificationService.triggerNotification(type, task, userId, { message, actionUrl }, { skipInApp: true, taskControlEpoch: admission.taskControlEpoch });
+          }
+        } catch (err) {
+          if (taskRuntimeControl.isControlError(err)) return controlFailure(job, err);
+          logger.warn('PEMS email notification failed', { error: err.message, type });
+        }
+      }
+
+      return { ok: true };
+    });
+  }
+
+  logger.info('Task job processors registered');
+}
+
+module.exports = { registerProcessors, registerTaskProcessors };

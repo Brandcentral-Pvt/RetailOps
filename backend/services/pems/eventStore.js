@@ -50,7 +50,7 @@ async function ensureEventStoreTable() {
   logger.info('PemsTaskEvents table verified');
 }
 
-async function append(eventType, taskInstanceId, data = {}, attempt = 0) {
+async function append(eventType, taskInstanceId, data = {}, attempt = 0, transaction = null) {
   const id = generateId();
 
   const payload = {
@@ -61,7 +61,7 @@ async function append(eventType, taskInstanceId, data = {}, attempt = 0) {
   delete payload.taskInstanceId;
 
   try {
-    const result = await withTransaction(async (tx) => {
+    const write = async (tx) => {
       // UPDLOCK + HOLDLOCK serializes concurrent appends per task so
       // (TaskInstanceId, Version) can never collide.
       const versionResult = await tx.request()
@@ -85,7 +85,8 @@ async function append(eventType, taskInstanceId, data = {}, attempt = 0) {
         `);
 
       return { id, version };
-    });
+    };
+    const result = transaction ? await write(transaction) : await withTransaction(write);
 
     // Invalidate task cache
     cacheService.del(cacheService.key('task', taskInstanceId)).catch(() => {});
@@ -94,7 +95,7 @@ async function append(eventType, taskInstanceId, data = {}, attempt = 0) {
   } catch (err) {
     // Duplicate key on (TaskInstanceId, Version) — retry once
     const isDup = err.number === 2601 || err.number === 2627;
-    if (isDup && attempt < 1) {
+    if (isDup && attempt < 1 && !transaction) {
       return append(eventType, taskInstanceId, data, attempt + 1);
     }
     throw err;

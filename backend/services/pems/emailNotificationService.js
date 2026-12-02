@@ -4,6 +4,7 @@
  */
 const { sql, getPool } = require('../../database/db');
 const emailService = require('../emailService');
+const taskRuntimeControl = require('../taskRuntimeControl');
 const {
   taskAssigned,
   taskSubmitted,
@@ -109,43 +110,51 @@ async function getUserEmail(userId) {
 
 async function triggerNotification(eventType, task, recipientId, details = {}, options = {}) {
   try {
-    const pool = await getPool();
+    const controlOptions = { force: true, expectedEpoch: options.taskControlEpoch, requireEpoch: true };
+    // This function owns its short notification transaction. Callers must
+    // commit their own work before invoking it; no provider call is allowed
+    // inside an existing SQL transaction.
+    if (options.transaction) throw new TypeError('Notification delivery must run after the caller transaction commits.');
+    const token = options.skipInApp
+      ? await taskRuntimeControl.assertAllowed('deliver', controlOptions)
+      : await taskRuntimeControl.withControl('deliver', async (tx, admitted) => {
+        await tx.request()
+          .input('id', sql.VarChar, genId())
+          .input('taskInstanceId', sql.VarChar, task.Id || task._id)
+          .input('userId', sql.VarChar, recipientId)
+          .input('type', sql.VarChar, eventType)
+          .input('title', sql.NVarChar, `${eventType.replace(/_/g, ' ').toLowerCase()}: ${task.Title || task.InstanceCode}`)
+          .input('message', sql.NVarChar, details.message || '')
+          .input('actionUrl', sql.NVarChar, details.actionUrl || '/pems/tasks')
+          .query(`INSERT INTO PemsNotifications (Id, TaskInstanceId, UserId, Type, Title, Message, ActionUrl)
+                  VALUES (@id, @taskInstanceId, @userId, @type, @title, @message, @actionUrl)`);
+        return admitted;
+      }, controlOptions);
 
-    // Create in-app notification (skip when the queue processor already inserted it)
-    if (!options.skipInApp) {
-      await pool.request()
-        .input('id', sql.VarChar, genId())
-        .input('taskInstanceId', sql.VarChar, task.Id || task._id)
-        .input('userId', sql.VarChar, recipientId)
-        .input('type', sql.VarChar, eventType)
-        .input('title', sql.NVarChar, `${eventType.replace(/_/g, ' ').toLowerCase()}: ${task.Title || task.InstanceCode}`)
-        .input('message', sql.NVarChar, details.message || '')
-        .input('actionUrl', sql.NVarChar, details.actionUrl || '/pems/tasks')
-        .query(`INSERT INTO PemsNotifications (Id, TaskInstanceId, UserId, Type, Title, Message, ActionUrl) 
-                VALUES (@id, @taskInstanceId, @userId, @type, @title, @message, @actionUrl)`);
-    }
-
-    // Send email notification
+    // The notification is committed before either external side effect. Keep
+    // the original epoch so a delayed delivery cannot acquire a newer one.
+    const deliveryOptions = { force: true, expectedEpoch: token.epoch, requireEpoch: true };
     const user = await getUserEmail(recipientId);
     if (user?.Email) {
       const template = TEMPLATES[eventType]?.(task, user);
       if (template) {
-        emailService.send({ to: user.Email, subject: template.subject, html: template.html })
-          .catch(err => console.warn(`Email notification failed for ${eventType}:`, err.message));
+        await taskRuntimeControl.assertAllowed('deliver', deliveryOptions);
+        // An attempt admitted immediately before retirement may finish after
+        // it. No SQL lock spans this request, and an accepted send cannot be
+        // recalled or treated as exactly once by this best-effort path.
+        await emailService.send({ to: user.Email, subject: template.subject, html: template.html });
       }
     }
 
-    // Emit socket event for real-time update
+    await taskRuntimeControl.assertAllowed('deliver', deliveryOptions);
     try {
-      const { SocketService } = require('../socketService');
-      const io = SocketService?.getIo?.();
-      if (io) {
-        io.emit('pems-notification', { type: eventType, taskId: task.Id, recipientId });
-      }
+      const socketService = require('../socketService');
+      socketService.emitToUser(recipientId, 'pems-notification', { type: eventType, taskId: task.Id, recipientId });
     } catch {}
 
     return { success: true };
   } catch (err) {
+    if (taskRuntimeControl.isControlError(err)) throw err;
     console.warn(`Notification trigger failed for ${eventType}:`, err.message);
     return { success: false, error: err.message };
   }

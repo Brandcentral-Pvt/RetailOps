@@ -24,6 +24,7 @@ const studioMigration=require('../../migrations/116_tasks_replacement_studio');
 const executionMigration=require('../../migrations/117_tasks_replacement_execution');
 const buyBoxMigration=require('../../migrations/118_tasks_buy_box_workspace');
 const reviewMigration=require('../../migrations/119_tasks_replacement_review');
+const runtimeControlMigration=require('../../migrations/120_tasks_runtime_control');
 const service=require('../../services/pems/pemsService');
 const run=process.env.PEMS_SQLSERVER_SMOKE==='1'?test:test.skip;
 async function connect(database){
@@ -57,6 +58,9 @@ run('actual replacement migration, canonical admission, retirement, scope and ro
     await executionMigration.up(mockPool,sql);await executionMigration.up(mockPool,sql);
     await buyBoxMigration.up(mockPool,sql);await buyBoxMigration.up(mockPool,sql);
     await reviewMigration.up(mockPool,sql);await reviewMigration.up(mockPool,sql);
+    await runtimeControlMigration.up(mockPool,sql);await runtimeControlMigration.up(mockPool,sql);
+    expect((await q('SELECT Mode,Epoch FROM dbo.TasksRuntimeControl WHERE ControlId=1')).recordset[0]).toEqual({Mode:'OPEN',Epoch:0});
+    expect((await q("SELECT OBJECT_ID('dbo.TR_TasksControl_PemsTaskEvents','TR') AS Id")).recordset[0].Id).toBeTruthy();
     await expect(foundation.retireTemplate({templateId:'legacy',actorId:'worker'})).rejects.toMatchObject({status:403});
     await expect(service.deleteTemplate('legacy','admin')).resolves.toMatchObject({retired:true,alreadyRetired:false});
     await expect(service.deleteTemplate('legacy','admin')).resolves.toMatchObject({alreadyRetired:true});

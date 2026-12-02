@@ -1,3 +1,4 @@
+const { respondIfBlocked } = require('../../middleware/taskRuntimeControl');
 const pemsService = require('../../services/pems/pemsService');
 const { validateWorkflowDefinition, buildExecutionPlan, materializeWorkflowSop } = require('../../services/pems/templateWorkflow');
 const taskWorkflowV2Execution = require('../../services/pems/taskWorkflowV2Execution');
@@ -17,6 +18,7 @@ exports.createTemplate = async (req, res) => {
     const result = await pemsService.createTemplate({ ...req.body, createdBy: getUserId(req) });
     res.json({ success: true, data: result });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     console.error('createTemplate error:', err);
     res.status(500).json({ success: false, error: err.message });
   }
@@ -27,6 +29,7 @@ exports.getTemplates = async (req, res) => {
     const result = await pemsService.getTemplates(req.query);
     res.json({ success: true, ...result });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     console.error('getTemplates error:', err);
     res.status(err.status || 500).json({ success: false, code: err.code, error: err.status ? err.message : 'Task operation failed.' });
   }
@@ -37,6 +40,7 @@ exports.getTemplateSummary = async (req, res) => {
     const summary = await pemsService.getTemplateSummary(req.query);
     res.json({ success: true, data: summary });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     res.status(err.status || 500).json({ success: false, code: err.code, error: err.status ? err.message : 'Task operation failed.' });
   }
 };
@@ -47,6 +51,7 @@ exports.getTemplateById = async (req, res) => {
     if (!template) return res.status(404).json({ success: false, error: 'Template not found' });
     res.json({ success: true, data: template });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     console.error('getTemplateById error:', err);
     res.status(500).json({ success: false, error: err.message });
   }
@@ -57,6 +62,7 @@ exports.updateTemplate = async (req, res) => {
     await pemsService.updateTemplate(req.params.id, req.body);
     res.json({ success: true });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     console.error('updateTemplate error:', err);
     res.status(err.status || 500).json({ success: false, code: err.code, error: err.status ? err.message : 'Task operation failed.' });
   }
@@ -67,6 +73,7 @@ exports.deleteTemplate = async (req, res) => {
     const result = await pemsService.deleteTemplate(req.params.id, getUserId(req));
     res.json({ success: true, data: result });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     console.error('retireTemplate error:', err.code || err.number || err.name);
     res.status(err.status || 500).json({ success: false, code: err.code || undefined, error: err.status ? err.message : 'Unable to retire template. Verify migration 115.' });
   }
@@ -90,6 +97,7 @@ exports.validateWorkflowV2 = async (req, res) => {
       activityCount: workflow.phases.reduce((count, phase) => count + phase.activities.length, 0),
     } });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     return res.status(err.status || 500).json({ success: false, error: err.message });
   }
 };
@@ -100,6 +108,7 @@ exports.validateTemplate = async (req, res) => {
     const validation = pemsService.validateTemplateForPublish(template || {}, assignmentRules || {});
     res.json({ success: true, data: validation });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     res.status(500).json({ success: false, error: err.message });
   }
 };
@@ -119,6 +128,7 @@ exports.saveTemplateConfiguration = async (req, res) => {
     );
     res.json({ success: true, data: { id: result.id, taskCode: result.taskCode, created: result.created, validation: result.validation } });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     const status = err.status || 500;
     res.status(status).json({ success: false, error: err.message, validation: err.validation || null });
   }
@@ -164,6 +174,7 @@ exports.createInstance = async (req, res) => {
     const result = await pemsService.createInstance(req.body);
     res.json({ success: true, data: result });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     console.error('createInstance error:', err);
     res.status(err.status || 500).json({ success: false, code: err.code, error: err.status ? err.message : 'Task operation failed.' });
   }
@@ -175,6 +186,7 @@ exports.getInstances = async (req, res) => {
     const result = await pemsService.getInstances(req.query, req.user);
     res.json({ success: true, ...result });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     console.error('getInstances error:', err);
     res.status(500).json({ success: false, error: err.message });
   }
@@ -185,6 +197,7 @@ exports.addComment = async (req, res) => {
     const data = await pemsService.addComment(req.params.id, req.body?.text, getUserId(req), getUserName(req) || req.user?.email);
     res.json({ success: true, data });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     res.status(400).json({ success: false, error: err.message });
   }
 };
@@ -194,6 +207,7 @@ exports.verifyFix = async (req, res) => {
     const data = await pemsService.verifyFix(req.params.id, getUserId(req), getUserName(req) || req.user?.email);
     res.json({ success: true, ...data });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     res.status(400).json({ success: false, error: err.message });
   }
 };
@@ -208,6 +222,7 @@ exports.getInstanceById = async (req, res) => {
     if (!instance) return res.status(404).json({ success: false, error: 'Instance not found' });
     res.json({ success: true, data: instance });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     console.error('getInstanceById error:', err);
     res.status(500).json({ success: false, error: err.message });
   }
@@ -223,6 +238,7 @@ exports.transitionStatus = async (req, res) => {
     );
     res.json({ success: true, data: result });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     console.error('transitionStatus error:', err);
     res.status(400).json({ success: false, error: err.message });
   }
@@ -240,6 +256,7 @@ exports.bulkTransition = async (req, res) => {
     );
     res.json({ success: true, data: result });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     console.error('bulkTransition error:', err);
     res.status(400).json({ success: false, error: err.message });
   }
@@ -251,6 +268,7 @@ exports.updateAchievement = async (req, res) => {
     const result = await pemsService.updateAchievement(req.params.id, achievement);
     res.json({ success: true, data: result });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     console.error('updateAchievement error:', err);
     res.status(400).json({ success: false, error: err.message });
   }
@@ -266,6 +284,7 @@ exports.getWorkflowExecution = async (req, res) => {
     const data = await taskWorkflowV2Execution.getWorkflowExecution(req.params.id);
     return res.json({ success: true, data });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     return res.status(err.status || 500).json({ success: false, code: err.code, error: err.message });
   }
 };
@@ -280,6 +299,7 @@ exports.saveWorkflowActivityOutput = async (req, res) => {
     });
     return res.json({ success: true, data });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     return res.status(err.status || 500).json({ success: false, code: err.code, error: err.message,
       validation: err.validation });
   }
@@ -290,6 +310,7 @@ exports.completeSubTask = async (req, res) => {
     await pemsService.completeSubTask(req.params.subTaskId, getUserId(req), getUserName(req) || req.user?.email);
     res.json({ success: true });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     res.status(400).json({ success: false, error: err.message });
   }
 };
@@ -299,6 +320,7 @@ exports.completeActivity = async (req, res) => {
     await pemsService.completeActivity(req.params.activityId, getUserId(req), getUserName(req) || req.user?.email);
     res.json({ success: true });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     res.status(400).json({ success: false, error: err.message });
   }
 };
@@ -316,6 +338,7 @@ exports.uploadEvidence = async (req, res) => {
     });
     res.json({ success: true, data: result });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     res.status(400).json({ success: false, error: err.message });
   }
 };
@@ -329,6 +352,7 @@ exports.getInstanceAsins = async (req, res) => {
     const data = await pemsService.getInstanceAsins(req.params.id, req.user);
     res.json({ success: true, data });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     console.error('getInstanceAsins error:', err);
     res.status(500).json({ success: false, error: err.message });
   }
@@ -347,6 +371,7 @@ exports.updateAsinRemarks = async (req, res) => {
     );
     res.json({ success: true, data });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     console.error('updateAsinRemarks error:', err);
     res.status(400).json({ success: false, error: err.message });
   }
@@ -368,6 +393,7 @@ exports.resolveAsin = async (req, res) => {
     );
     res.json({ success: true, data });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     console.error('resolveAsin error:', err);
     res.status(400).json({ success: false, error: err.message });
   }
@@ -390,6 +416,7 @@ exports.submitReview = async (req, res) => {
     const result = await pemsService.submitReviewAndTransition(req.body, reviewActor(req));
     res.json({ success: true, data: result });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     console.error('submitReview error:', err.message);
     res.status(400).json({ success: false, error: err.message });
   }
@@ -401,6 +428,7 @@ exports.bulkReview = async (req, res) => {
     const result = await pemsService.bulkReview(ids, { decision, feedback, qualityScore }, reviewActor(req), req.user);
     res.json({ success: true, data: result });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     console.error('bulkReview error:', err.message);
     res.status(400).json({ success: false, error: err.message });
   }
@@ -411,6 +439,7 @@ exports.getMyDay = async (req, res) => {
     const data = await pemsService.getMyDay(req.user, req.query.userId);
     res.json({ success: true, data });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     console.error('getMyDay error:', err);
     res.status(500).json({ success: false, error: err.message });
   }
@@ -421,6 +450,7 @@ exports.getReviewStats = async (req, res) => {
     const data = await pemsService.getReviewStats(req.user);
     res.json({ success: true, data });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     console.error('getReviewStats error:', err);
     res.status(500).json({ success: false, error: err.message });
   }
@@ -435,6 +465,7 @@ exports.getDashboardKPIs = async (req, res) => {
     const kpis = await pemsService.getDashboardKPIs(req.query, req.user);
     res.json({ success: true, data: kpis });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     console.error('getDashboardKPIs error:', err);
     res.status(500).json({ success: false, error: err.message });
   }
@@ -445,6 +476,7 @@ exports.getSellerPerformance = async (req, res) => {
     const perf = await pemsService.getSellerPerformance(req.query, req.user);
     res.json({ success: true, data: perf });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     console.error('getSellerPerformance error:', err);
     res.status(500).json({ success: false, error: err.message });
   }
@@ -455,6 +487,7 @@ exports.refreshSLA = async (req, res) => {
     const result = await pemsService.refreshSLAStatuses();
     res.json({ success: true, data: result });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     res.status(500).json({ success: false, error: err.message });
   }
 };
@@ -479,6 +512,7 @@ exports.getNotifications = async (req, res) => {
     const unreadCount = await pemsService.getUnreadCount(userId);
     res.json({ success: true, data: notifications, unreadCount });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     res.status(500).json({ success: false, error: err.message });
   }
 };
@@ -488,6 +522,7 @@ exports.markNotificationRead = async (req, res) => {
     await pemsService.markNotificationRead(req.params.id);
     res.json({ success: true });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     res.status(500).json({ success: false, error: err.message });
   }
 };
@@ -498,6 +533,7 @@ exports.markAllNotificationsRead = async (req, res) => {
     await pemsService.markAllRead(userId);
     res.json({ success: true });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     res.status(500).json({ success: false, error: err.message });
   }
 };
@@ -511,6 +547,7 @@ exports.getDepartmentPerformance = async (req, res) => {
     const perf = await pemsService.getDepartmentPerformance(req.query, req.user);
     res.json({ success: true, data: perf });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     res.status(500).json({ success: false, error: err.message });
   }
 };
@@ -520,6 +557,7 @@ exports.getBrandManagerPerformance = async (req, res) => {
     const perf = await pemsService.getBrandManagerPerformance(req.query, req.user);
     res.json({ success: true, data: perf });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     res.status(500).json({ success: false, error: err.message });
   }
 };
@@ -529,6 +567,7 @@ exports.getReviewerPerformance = async (req, res) => {
     const perf = await pemsService.getReviewerPerformance(req.query, req.user);
     res.json({ success: true, data: perf });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     res.status(500).json({ success: false, error: err.message });
   }
 };
@@ -538,6 +577,7 @@ exports.getRiskPanel = async (req, res) => {
     const risk = await pemsService.getRiskPanel(req.user);
     res.json({ success: true, data: risk });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     res.status(500).json({ success: false, error: err.message });
   }
 };
@@ -547,6 +587,7 @@ exports.getTopPerformers = async (req, res) => {
     const performers = await pemsService.getTopPerformers(req.user);
     res.json({ success: true, data: performers });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     console.error('getTopPerformers error:', err);
     res.status(500).json({ success: false, error: err.message });
   }
@@ -557,6 +598,7 @@ exports.checkEscalations = async (req, res) => {
     const result = await pemsService.checkEscalations();
     res.json({ success: true, data: result });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     res.status(500).json({ success: false, error: err.message });
   }
 };
@@ -572,6 +614,7 @@ exports.getAutomationStats = async (req, res) => {
     const stats = await pemsService.getAutomationStats(req.query, req.user);
     res.json({ success: true, data: stats });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     console.error('getAutomationStats error:', err);
     res.status(500).json({ success: false, error: err.message });
   }
@@ -582,6 +625,7 @@ exports.getSellers = async (req, res) => {
     const sellers = await pemsService.getSellersForPEMS(req.query.marketplace, req.user);
     res.json({ success: true, data: sellers });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     res.status(500).json({ success: false, error: err.message });
   }
 };
@@ -593,6 +637,7 @@ exports.getBrandManagers = async (req, res) => {
     const managers = await pemsService.getBrandManagersForPEMS(req.user, req.query.sellerId);
     res.json({ success: true, data: managers });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     res.status(500).json({ success: false, error: err.message });
   }
 };
@@ -602,6 +647,7 @@ exports.getReviewers = async (req, res) => {
     const reviewers = await pemsService.getReviewersForPEMS(req.user, req.query.sellerId);
     res.json({ success: true, data: reviewers });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     res.status(500).json({ success: false, error: err.message });
   }
 };
@@ -636,6 +682,7 @@ exports.getTemplateDetail = async (req, res) => {
     const rules = await pemsService.getAssignmentRules(req.params.id);
     res.json({ success: true, data: { ...template, analytics, assignmentRules: rules } });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     res.status(500).json({ success: false, error: err.message });
   }
 };
@@ -645,6 +692,7 @@ exports.upsertAssignmentRules = async (req, res) => {
     await pemsService.upsertAssignmentRules(req.params.templateId, req.body);
     res.json({ success: true });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     res.status(err.status || 500).json({ success: false, code: err.code, error: err.status ? err.message : 'Task operation failed.' });
   }
 };
@@ -654,6 +702,7 @@ exports.recalculateProgress = async (req, res) => {
     const result = await pemsService.recalculateAllWeightedProgress();
     res.json({ success: true, data: result });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     res.status(500).json({ success: false, error: err.message });
   }
 };
@@ -674,6 +723,7 @@ exports.importDailyOps = async (req, res) => {
     });
     res.json({ success: true, data });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     console.error('importDailyOps error:', err);
     res.status(400).json({ success: false, message: err.message });
   }
@@ -685,6 +735,7 @@ exports.generateRoutineToday = async (req, res) => {
     const data = await routineService.generateToday({ templateId: req.body?.templateId });
     res.json({ success: true, data });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     console.error('generateRoutineToday error:', err);
     res.status(500).json({ success: false, message: err.message });
   }
@@ -697,6 +748,7 @@ exports.setBrandCheck = async (req, res) => {
     const data = await pemsService.setBrandCheck(req.params.id, req.params.brandId, completed, getUserId(req), note);
     res.json({ success: true, data });
   } catch (err) {
+    if (respondIfBlocked(res, err)) return;
     res.status(err.status || 500).json({ success: false, message: err.message });
   }
 };

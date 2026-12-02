@@ -3,14 +3,29 @@ const queueService = require('../services/queueService');
 const { QUEUES } = require('./queueDefinitions');
 const logger = require('../utils/logger');
 const cacheService = require('../services/cacheService');
+const taskRuntimeControl = require('../services/taskRuntimeControl');
 
-function registerEventHandlers() {
+async function eventControl(data) {
+  try {
+    return await taskRuntimeControl.assertAllowed('deliver', { force: true, expectedEpoch: data.taskControlEpoch, requireEpoch: true });
+  } catch (err) {
+    if (!taskRuntimeControl.isControlError(err)) throw err;
+    const failure = taskRuntimeControl.normalizeError(err);
+    logger.warn('Task event delivery blocked by runtime control', { code: failure.code });
+    return null;
+  }
+}
+
+function registerTaskEventHandlers() {
   eventBus.on(eventBus.EVENTS.TASK_TRANSITIONED, async (data) => {
     const { taskInstanceId, toStatus, fromStatus, userId, actorName } = data;
 
     // Invalidate related caches
     cacheService.invalidateNamespace('pems:instances').catch(() => {});
     cacheService.invalidateNamespace('pems:dashboard').catch(() => {});
+
+    const token = await eventControl(data);
+    if (!token) return;
 
     // Queue notification
     const notificationTypes = {
@@ -25,6 +40,7 @@ function registerEventHandlers() {
     if (notifType) {
       await queueService.add(QUEUES.PEMS_NOTIFICATION, {
         type: notifType,
+        taskControlEpoch: token.epoch,
         taskInstanceId,
         userId,
         title: `Task ${toStatus}`,
@@ -32,6 +48,10 @@ function registerEventHandlers() {
         actionUrl: `/pems/tasks?id=${taskInstanceId}`,
       });
     }
+
+    // Enqueue can wait across a cutover. Check the original epoch again at
+    // the socket boundary, outside any SQL transaction.
+    if (!await eventControl({ taskControlEpoch: token.epoch })) return;
 
     // Emit via Socket.IO
     try {
@@ -58,8 +78,11 @@ function registerEventHandlers() {
 
   eventBus.on(eventBus.EVENTS.SLA_BREACHED, async (data) => {
     const { taskId, assigneeId, reviewerId } = data;
+    const token = await eventControl(data);
+    if (!token) return;
     await queueService.add(QUEUES.PEMS_NOTIFICATION, {
       type: 'SLA_BREACH',
+      taskControlEpoch: token.epoch,
       taskInstanceId: taskId,
       userId: assigneeId,
       title: 'SLA Breached',
@@ -69,6 +92,7 @@ function registerEventHandlers() {
     if (reviewerId) {
       await queueService.add(QUEUES.PEMS_NOTIFICATION, {
         type: 'SLA_BREACH',
+        taskControlEpoch: token.epoch,
         taskInstanceId: taskId,
         userId: reviewerId,
         title: 'SLA Breached',
@@ -78,6 +102,10 @@ function registerEventHandlers() {
     }
   });
 
+  logger.info('Task event handlers registered');
+}
+
+function registerEventHandlers() {
   eventBus.on(eventBus.EVENTS.PIPELINE_COMPLETED, async (data) => {
     cacheService.invalidateNamespace('pems:dashboard').catch(() => {});
     logger.info(`Pipeline completed: ${data.totalSellers} sellers, ${data.successful} successful`);
@@ -91,7 +119,7 @@ function registerEventHandlers() {
     logger.warn(`Permission denied`, { userId: data.userId, permission: data.permission, url: data.url });
   });
 
-  logger.info('All event handlers registered');
+  logger.info('Shared event handlers registered');
 }
 
-module.exports = { registerEventHandlers };
+module.exports = { registerEventHandlers, registerTaskEventHandlers };
