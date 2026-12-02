@@ -875,6 +875,12 @@ async function bootWithMigrations() {
       registerTaskEventHandlers();
       registerTaskProcessors();
       if (isPrimaryWorker) require('./services/schedulerService').enableTaskSchedules();
+      // The verified startup migration gate has already completed here.
+      // Only PM2 primary starts the durable R5 verification loop; SQL leases
+      // still fence retries and recovery after a crash or worker restart.
+      if (isPrimaryWorker && process.env.TASKS_R5_BUY_BOX_ENABLED === 'true') {
+        require('./services/tasks/r5VerificationWorker').startWorker({ logger });
+      }
     },
     logger,
   });

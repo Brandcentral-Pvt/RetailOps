@@ -76,6 +76,15 @@ function importForm(file, fields = {}) {
 }
 const versionPath=(templateId,versionId)=>studioPath+'/templates/'+encodeURIComponent(templateId)+'/versions/'+encodeURIComponent(versionId);
 const tasksApi = {
+  r5Status: (options={}) => call('/pems/r5/buy-box/status', options),
+  r5Tasks: (mode='employee',page=1,limit=25) => call(withQuery('/pems/r5/buy-box/tasks',{mode,page,limit})),
+  r5Task: (taskId,filters={}) => call(withQuery('/pems/r5/buy-box/tasks/'+encodeURIComponent(taskId),filters)),
+  r5ItemHistory: (taskId,itemId) => call('/pems/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/items/'+encodeURIComponent(itemId)),
+  r5Publish: (versionId,body) => call('/pems/r5/buy-box/templates/'+encodeURIComponent(versionId)+'/publish',{method:'POST',body}),
+  r5Assign: body => call('/pems/r5/buy-box/assignments',{method:'POST',body}),
+  r5Action: (taskId,body) => call('/pems/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/actions',{method:'POST',body}),
+  r5Command: (taskId,body) => call('/pems/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/commands',{method:'POST',body}),
+  r5Review: (taskId,body) => call('/pems/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/reviews',{method:'POST',body}),
   r4Status: (options = {}) => call('/pems/r4/status', options),
   r4Tasks: (mode = 'employee', page = 1, limit = 25) => call(withQuery('/pems/r4/tasks', { mode, page, limit })),
   r4Task: taskId => call('/pems/r4/tasks/' + encodeURIComponent(taskId)),

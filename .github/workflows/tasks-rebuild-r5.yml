@@ -1,0 +1,81 @@
+name: Tasks Rebuild R5 Buy Box Recovery
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/migrations/125_tasks_r5_buy_box_recovery.js'
+      - 'backend/services/tasks/r5*'
+      - 'backend/routes/pems/r5BuyBoxRoutes.js'
+      - 'backend/__tests__/integration/tasksRebuildR5SqlServer.test.js'
+      - 'backend/testUtils/r5BuyBoxPolicy.node.cjs'
+      - 'src/modules/tasks/**'
+      - 'src/App.jsx'
+      - 'backend/server.js'
+      - '.github/workflows/tasks-rebuild-r5.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sqlserver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: 'R5_CI_${{ github.run_id }}_!'
+        ports:
+          - 1433:1433
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - name: Unit contracts for exact merchant recovery
+        run: node --test backend/testUtils/r5BuyBoxPolicy.node.cjs
+      - name: Disposable SQL Server migration125 and R5 recovery workflow
+        working-directory: backend
+        env:
+          TASKS_R5_SQL_SMOKE: '1'
+          PEMS_TEST_SQLSERVER_PASSWORD: 'R5_CI_${{ github.run_id }}_!'
+        run: npm test -- --runInBand __tests__/integration/tasksRebuildR5SqlServer.test.js
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check migration and business logic syntax
+        run: |
+          node --check backend/migrations/125_tasks_r5_buy_box_recovery.js
+          node --check backend/services/tasks/r5BuyBoxPolicy.js
+          node --check backend/services/tasks/r5BuyBoxService.js
+          node --check backend/services/tasks/r5VerificationWorker.js
+          node --check backend/routes/pems/r5BuyBoxRoutes.js
+          node --check backend/server.js
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - name: Production Vite build
+        run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: R5 employee, reviewer and manager in the actual application
+        run: npx playwright test tests/tasks-rebuild-r5.spec.js
+      - name: R5 responsive screenshot and trace evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tasks-r5-browser-evidence
+          path: test-results/
+          retention-days: 7
