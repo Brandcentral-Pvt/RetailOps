@@ -1,0 +1,42 @@
+name: AI chat migration recovery
+on:
+  pull_request:
+    paths:
+      - 'backend/migrations/007_ai_chat_tables.js'
+      - 'backend/migrations/031_ai_chat_tables.js'
+      - 'backend/database/migrate.js'
+      - 'backend/testUtils/aiChatMigrationRecovery.node.cjs'
+      - '.github/workflows/ai-chat-migration-recovery.yml'
+jobs:
+  sqlserver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: 'TasksStudioDisposable#2026!'
+        ports:
+          - 1433:1433
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - name: Verify JavaScript syntax
+        run: |
+          node --check backend/migrations/007_ai_chat_tables.js
+          node --check backend/migrations/031_ai_chat_tables.js
+          node --check backend/database/migrate.js
+          node --check backend/testUtils/aiChatMigrationRecovery.node.cjs
+      - name: Verify legacy and existing foreign keys with real SQL Server
+        working-directory: backend
+        env:
+          PEMS_TEST_SQLSERVER_PASSWORD: 'TasksStudioDisposable#2026!'
+        run: node --test testUtils/aiChatMigrationRecovery.node.cjs
