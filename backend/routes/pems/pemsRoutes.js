@@ -12,6 +12,8 @@ router.use('/r4', require('./r4ManagementRoutes'));
 router.use('/r5/buy-box', require('./r5BuyBoxRoutes'));
 // R6 continuity is a read-only compatibility view, not a second OOS writer.
 router.use('/r6/oos', require('./r6OosBridgeRoutes'));
+// R6.2 canonical OOS execution remains independent of read-only legacy audit.
+router.use('/r6/oos-work', require('./r6OosRoutes'));
 
 // ── Replacement Template Studio (non-production foundation gate) ──
 router.use('/replacement/studio', require('./replacementStudioRoutes'));
