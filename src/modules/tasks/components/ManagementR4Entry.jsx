@@ -1,3 +1,4 @@
+import './managementR4Entry.css';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ClipboardCheck, ChevronRight } from 'lucide-react';
