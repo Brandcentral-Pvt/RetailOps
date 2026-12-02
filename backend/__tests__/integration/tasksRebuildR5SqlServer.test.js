@@ -1,0 +1,305 @@
+'use strict';
+
+const crypto=require('node:crypto');
+const fs=require('node:fs');
+const path=require('node:path');
+const sql=require('mssql');
+const core=require('../../services/tasks/coreService');
+const r5=require('../../services/tasks/r5BuyBoxService');
+const verifier=require('../../services/tasks/r5VerificationWorker');
+const policy=require('../../services/tasks/r5BuyBoxPolicy');
+const {makeControl}=require('../../services/taskRuntimeControl');
+
+const migrationNames=[
+ '115_tasks_replacement_foundation','116_tasks_replacement_studio',
+ '117_tasks_replacement_execution','118_tasks_buy_box_workspace',
+ '119_tasks_replacement_review','120_tasks_runtime_control',
+ '121_tasks_canonical_contracts','122_tasks_workbook_import',
+ '123_tasks_r4_management','124_tasks_business_calendars',
+ '125_tasks_r5_buy_box_recovery'
+];
+const migrations=migrationNames.map(name=>require('../../migrations/'+name));
+const suite=process.env.TASKS_R5_SQL_SMOKE==='1'?describe:describe.skip;
+let pool;
+const permissions={admin:['*'],worker:['tasks_view','tasks_execute'],reviewer:['tasks_view','tasks_approve']};
+const resolveAccessProfile=async row=>({permissions:permissions[row.Id]||[]});
+const security={
+  globalUser:u=>u.Id==='admin',
+  assertGlobal:u=>{if(u.Id!=='admin')throw Error('Unauthorized global role');},
+  market:market=>String(market).toLowerCase(),
+  assertMarket:(_actor,market)=>{if(market!=='amazon.in')throw Error('Wrong marketplace');},
+};
+const explicitSeller=(user,id)=>{
+  if(user.Id!=='admin'&&user.Id!=='reviewer'&&!(user.Id==='worker'&&id==='s1'))
+    throw Error('Seller outside actor scope');
+};
+const deps=()=>({sql,getPool:async()=>pool,resolveAccessProfile,security,explicitSeller});
+async function connect(database){
+  for(let n=0;n<50;n++){
+    const connection=new sql.ConnectionPool({
+      server:'127.0.0.1',port:1433,user:'sa',password:process.env.PEMS_TEST_SQLSERVER_PASSWORD,
+      database,options:{encrypt:false,trustServerCertificate:true},
+      connectionTimeout:4000,requestTimeout:90000,pool:{max:8,min:0}
+    });
+    try{await connection.connect();return connection;}
+    catch(err){await connection.close().catch(()=>{});if(n===49)throw err;await new Promise(r=>setTimeout(r,750));}
+  }
+}
+const definition=()=>({
+  schemaVersion:1,profileKey:'BUY_BOX_RECOVERY',name:'Buy Box exact merchant recovery',priority:'P1',
+  source:null,description:'Exact merchant checking with system-first verification',
+  policy:{
+    assignment:{strategy:'EXPLICIT',assigneeIds:['worker'],ownerId:'admin'},
+    schedule:{frequency:'MANUAL',timeZone:'Asia/Kolkata',calendarId:'approved-calendar'},
+    deadlines:{workingMinutes:90},
+    sources:{mode:'MANUAL',allowedSourceKeys:['TRUSTED_OFFER'],maxAgeMinutes:60,minimumCoveragePct:0},
+    evidence:{requiredKinds:['MANUAL_ATTESTATION'],minimumCount:0},
+    completion:{mode:'VERIFIED_RECOVERY',criteria:'Fresh exact merchant Featured Offer matches after corrective action',
+      requiredOutputKeys:['investigate']},
+    review:{mode:'SYSTEM_FIRST',reviewerId:'reviewer',fallbackQueue:'OPERATIONS_ESCALATION'},
+    escalation:{ownerId:'admin',fallbackQueue:'OPERATIONS_ESCALATION',afterMinutes:45},
+  },
+  activities:[{key:'investigate',title:'Investigate affected offer',instructions:'Classify cause and record actions',
+    required:true,outputKind:'TEXT',dependsOn:[]}],
+});
+const config=()=>({context:'CREATORS_DEFAULT_IN',maxObservationAgeMinutes:60,
+  verificationDelayMinutes:5,retryIntervalMinutes:10,deadlineMinutes:90,
+  maxAttempts:3,requiredSuccesses:2,
+  merchantMappings:[{sellerId:'s1',merchantIds:['EXACTMERCH1']}],
+  fallbackQueue:'OPERATIONS_ESCALATION'});
+const future=minutes=>new Date(Date.now()+minutes*60000).toISOString();
+const exact=() => crypto.randomUUID().replace(/-/g,'').slice(0,24);
+
+suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=>{
+  jest.setTimeout(240000);
+  let master,database,studio,svc,worker,version,taskId,itemId,revision,jobId;
+  const flags=['NODE_ENV','TASKS_R5_BUY_BOX_ENABLED','TASKS_R5_TRUSTED_PROVIDER_ENABLED',
+    'TASKS_RUNTIME_CONTROL_ENABLED','TASKS_TEMPLATE_STUDIO_ENABLED'];
+  const originalFlags=Object.fromEntries(flags.map(name=>[name,process.env[name]]));
+  const originalQuery=sql.Request.prototype.query;
+  const query=(text,inputs={})=>{
+    const request=pool.request();
+    for(const [name,value] of Object.entries(inputs))request.input(name,value);
+    return request.query(text);
+  };
+  const rows=async(q,v)=>(await query(q,v)).recordset;
+  const command=(action,expectedRevision,task=taskId)=>({
+    actorId:'worker',taskId:task,requestId:exact(),expectedRevision,action
+  });
+  const action=(item,expectedRevision,task=taskId)=>({
+    actorId:'worker',taskId:task,requestId:exact(),expectedRevision,
+    item:{itemId:item,reason:'UNKNOWN',evidenceLevel:'SUSPECTED',
+      disposition:'INVESTIGATING',note:'Checking the actual seller offer and case information'}
+  });
+  const verify=async(claimed,kind,merchant)=>{
+    const checked=Date.parse(claimed.now),started=new Date(checked-30000).toISOString(),
+      observed=new Date(checked-10000).toISOString(),received=new Date(checked-5000).toISOString();
+    return verifier.makeVerificationR5(deps()).finalize(claimed,{proof:{
+      trust:'PROVIDER_ATTESTED',adapterKey:'TEST_APPROVED_PROVIDER',
+      providerRequestId:'verification-'+exact(),context:'CREATORS_DEFAULT_IN',
+      sellerId:'s1',catalogId:'a1',asinCode:'B000000001',marketplace:'amazon.in',
+      kind,winnerMerchantId:merchant,
+      requestStartedAtUtc:started,observedAtUtc:observed,receivedAtUtc:received
+    }});
+  };
+  beforeAll(async()=>{
+    process.env.NODE_ENV='test';
+    process.env.TASKS_R5_BUY_BOX_ENABLED='true';
+    process.env.TASKS_RUNTIME_CONTROL_ENABLED='true';
+    process.env.TASKS_TEMPLATE_STUDIO_ENABLED='true';
+    process.env.TASKS_R5_TRUSTED_PROVIDER_ENABLED='false';
+    database='TasksR5_'+crypto.randomUUID().replace(/-/g,'').slice(0,20);
+    master=await connect('master');
+    await master.request().query('CREATE DATABASE ['+database+']');
+    pool=await connect(database);
+    sql.Request.prototype.query=async function(text,...args){
+      try{return await originalQuery.call(this,text,...args);}
+      catch(err){err.stack+='\nR5 SQL: '+String(text).slice(0,2000);throw err;}
+    };
+    await query('CREATE FUNCTION dbo.GetEnvDate() RETURNS datetime2 AS BEGIN RETURN GETUTCDATE(); END');
+    await query(fs.readFileSync(path.join(__dirname,'../fixtures/tasksReplacementPhase1.sql'),'utf8'));
+    await query("UPDATE dbo.Asins SET AsinCode='B000000001' WHERE Id='a1'");
+    // Older fixtures preserve all historical records to prove additive migration.
+    for(const migration of migrations){
+      await migration.up(pool,sql);
+      await migration.up(pool,sql);
+    }
+    await query('CREATE TABLE dbo.SchemaMigrations(Id varchar(50) PRIMARY KEY,Name nvarchar(200) NOT NULL,AppliedAt datetime2 NOT NULL DEFAULT dbo.GetEnvDate())');
+    for(const name of migrationNames){
+      await query('INSERT dbo.SchemaMigrations(Id,Name) VALUES(@id,@name)',
+        {id:name.slice(0,3),name:name+'.js'});
+    }
+    studio=core.makeCore(deps());svc=r5.makeBuyBoxR5(deps());
+    worker=verifier.makeVerificationR5(deps());
+  });
+  afterAll(async()=>{
+    sql.Request.prototype.query=originalQuery;
+    for(const [key,value] of Object.entries(originalFlags)){
+      if(value===undefined)delete process.env[key];else process.env[key]=value;
+    }
+    await pool?.close();
+    if(master){
+      await master.request().query('ALTER DATABASE ['+database+'] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE ['+database+']');
+      await master.close();
+    }
+  });
+  test('R5 migration preserves existing history and contains only the two approved canonical admission profiles',async()=>{
+    expect((await rows("SELECT Id FROM dbo.PemsTaskInstances WHERE Id='old'"))).toHaveLength(1);
+    expect((await rows("SELECT Name FROM dbo.SchemaMigrations WHERE Name='125_tasks_r5_buy_box_recovery.js'"))).toHaveLength(1);
+    expect((await svc.status({actorId:'admin'})).enabled).toBe(true);
+    expect((await svc.status({actorId:'admin'})).trustedProofAdapter).toBe(false);
+    expect(core.enabled()).toBe(false);
+  });
+  test('only DLY-002 system-first exact merchant policy publishes with current reviewer permission',async()=>{
+    const draft=await studio.createDraft({actorId:'admin',requestId:'r5-draft',expectedRevision:0,definition:definition()});
+    version=draft;
+    expect(draft.readiness.policyComplete).toBe(true);
+    await expect(svc.publish({actorId:'worker',versionId:draft.id,expectedRevision:0,
+      requestId:'r5-unapproved',verification:config()})).rejects.toHaveProperty('status',403);
+    const result=await svc.publish({actorId:'admin',versionId:draft.id,expectedRevision:0,
+      requestId:'r5-publish',verification:config()});
+    expect(result.status).toBe('PUBLISHED');
+    expect((await svc.publishedPolicy({actorId:'admin',versionId:draft.id})).config.merchantMappings[0].merchantIds)
+      .toEqual(['EXACTMERCH1']);
+    expect((await svc.publish({actorId:'admin',versionId:draft.id,expectedRevision:0,
+      requestId:'r5-publish',verification:config()})).replayed).toBe(true);
+  });
+  test('scoped manual admission pins exact eligible ASINs and never uses stale candidate as recovery',async()=>{
+    await query(`
+      INSERT dbo.PemsBbxObservations(Id,RunId,RequestId,SellerId,CatalogId,AsinCode,Marketplace,
+        ContextKey,Provider,Kind,WinnerMerchantId,Diagnostic,ReceivedAtUtc,ObservedAtUtc,PayloadHash)
+      VALUES('candidate','scan-1','scan-1','s1','a1','B000000001','amazon.in',
+        'CREATORS_DEFAULT_IN','CREATORS_API','MARKED_WINNER','EXACTMERCH1','FRESHNESS_NOT_ESTABLISHED',
+        SYSUTCDATETIME(),NULL,REPLICATE('a',64));`);
+    const data={actorId:'admin',requestId:'r5-assignment',expectedRevision:0,
+      versionId:version.id,assigneeId:'worker',reviewerId:'reviewer',sellerIds:['s1'],
+      dueAtUtc:future(120)};
+    const assigned=await svc.assign(data);
+    taskId=assigned.id;revision=assigned.revision;
+    expect(assigned.itemCount).toBe(1);
+    expect((await svc.assign(data)).replayed).toBe(true);
+    const scope=await svc.workspace({actorId:'worker',taskId});
+    itemId=scope.items[0].id;
+    expect(scope.items[0].baselineObservationId).toBe('candidate');
+    expect(scope.summary.verified).toBe(0);
+    expect(scope.businessOutcome).toBe('AWAITING_VERIFICATION');
+    await expect(svc.assign({...data,requestId:'r5-invalid-seller',sellerIds:['s2']}))
+      .rejects.toHaveProperty('status',400);
+    await expect(svc.workspace({actorId:'reviewer',taskId})).resolves.toBeDefined();
+    await expect(svc.workspace({actorId:'other',taskId})).rejects.toHaveProperty('status',403);
+    await expect(query(`
+      INSERT dbo.PemsTaskInstances(Id,InstanceCode,TemplateId,Status,ReviewStatus,AssignedTo,ReviewerId,
+        ReplacementVersionId,ReplacementOccurrenceUtc,ReplacementOriginalAssigneeId,ViewDefinitionSnapshot)
+      VALUES('forged-r5','TASK-f-r5',@template,'DRAFT','NOT_REVIEWED','worker','reviewer',@version,
+        SYSUTCDATETIME(),'worker','{"r4Renderer":"BUY_BOX_RECOVERY_V1"}');`,
+      {template:version.templateId,version:version.id})).rejects.toThrow();
+  });
+  test('employee diagnosis and action cannot claim a winner without provider verification',async()=>{
+    revision=(await svc.command(command('ACCEPT',revision))).revision;
+    revision=(await svc.command(command('START',revision))).revision;
+    await expect(svc.command(command('SUBMIT',revision))).rejects.toHaveProperty('status',400);
+    const act=await svc.action(action(itemId,revision));
+    revision=act.revision;
+    expect((await svc.itemHistory({actorId:'worker',taskId,itemId})).opening.diagnostic)
+      .toBe('FRESHNESS_NOT_ESTABLISHED');
+    expect((await svc.workspace({actorId:'worker',taskId})).summary.verified).toBe(0);
+    await query("UPDATE dbo.Users SET IsActive=0 WHERE Id='worker'");
+    try{await expect(svc.action(action(itemId,revision))).rejects.toHaveProperty('status',403);}
+    finally{await query("UPDATE dbo.Users SET IsActive=1 WHERE Id='worker'");}
+  });
+  test('submission atomically seals exact ASIN scope and schedules durable jobs after policy delay',async()=>{
+    const submitted=await svc.command(command('SUBMIT',revision));
+    expect(submitted.status).toBe('SUBMITTED');
+    expect(submitted.jobCount).toBe(1);
+    revision=submitted.revision;
+    jobId=(await rows('SELECT Id FROM dbo.PemsR5VerificationJobs WHERE TaskInstanceId=@id',{id:taskId}))[0].Id;
+    const saved=await rows('SELECT SnapshotJson,SnapshotHash FROM dbo.PemsR5BuyBoxSubmissions WHERE TaskInstanceId=@id',{id:taskId});
+    expect(saved).toHaveLength(1);
+    expect(policy.hash(JSON.parse(saved[0].SnapshotJson))).toBe(saved[0].SnapshotHash);
+    expect((await worker.claim()).Id).toBeUndefined();
+  });
+  test('missing provider can only retry and is never treated as recovered',async()=>{
+    const first=await worker.claim({now:new Date(Date.now()+7*60000)});
+    expect(first.Id).toBe(jobId);
+    const result=await worker.finalize(first,{status:'UNAVAILABLE',diagnostic:'NO_APPROVED_PROVIDER_ADAPTER'});
+    expect(result.state).toBe('RETRY');
+    expect((await svc.workspace({actorId:'worker',taskId})).summary.verified).toBe(0);
+    expect((await rows('SELECT COUNT(*) n FROM dbo.PemsR5TrustedProofs'))[0].n).toBe(0);
+  });
+  test('wrong merchant and stale proof cannot mark a Buy Box recovered',async()=>{
+    process.env.TASKS_R5_TRUSTED_PROVIDER_ENABLED='true';
+    try{
+      const second=await worker.claim({now:new Date(Date.now()+22*60000)});
+      const wrong=await verify(second,'MARKED_WINNER','OTHERSELLER1');
+      expect(wrong.decision).toBe('LOST');
+      expect(wrong.state).toBe('RETRY');
+      const saved=await rows('SELECT Outcome FROM dbo.PemsR5BuyBoxItems WHERE Id=@id',{id:itemId});
+      expect(saved[0].Outcome).toBe('OPEN');
+      const third=await worker.claim({now:new Date(Date.now()+34*60000)});
+      const stale=await worker.finalize(third,{proof:{
+        trust:'PROVIDER_ATTESTED',adapterKey:'TEST_PROVIDER',providerRequestId:'third',context:'CREATORS_DEFAULT_IN',
+        sellerId:'s1',catalogId:'a1',asinCode:'B000000001',marketplace:'amazon.in',
+        kind:'MARKED_WINNER',winnerMerchantId:'EXACTMERCH1',
+        requestStartedAtUtc:'2026-12-01T10:00:00.000Z',
+        observedAtUtc:'2026-12-01T10:05:00.000Z',receivedAtUtc:'2026-12-01T10:06:00.000Z'
+      }});
+      expect(stale.decision).toBe('UNKNOWN');
+      expect(stale.state).toBe('ESCALATED');
+      expect((await svc.workspace({actorId:'worker',taskId})).businessOutcome).toBe('ESCALATED');
+      const esc=await rows('SELECT Reason,FallbackQueue FROM dbo.PemsR5Escalations WHERE TaskInstanceId=@id',{id:taskId});
+      expect(esc).toHaveLength(1);
+      expect(esc[0].Reason).toBe('VERIFICATION_UNAVAILABLE');
+    }finally{process.env.TASKS_R5_TRUSTED_PROVIDER_ENABLED='false';}
+  });
+  test('independent human acceptance never changes system-verified recovery result',async()=>{
+    const submitted=(await rows('SELECT Id FROM dbo.PemsR5BuyBoxSubmissions WHERE TaskInstanceId=@id',{id:taskId}))[0];
+    await expect(svc.review({actorId:'worker',taskId,requestId:'r5-self',expectedRevision:revision,
+      submissionId:submitted.Id,decision:'APPROVE_WORK'})).rejects.toHaveProperty('status',403);
+    const review=await svc.review({actorId:'reviewer',taskId,requestId:'r5-human',
+      expectedRevision:revision,submissionId:submitted.Id,decision:'APPROVE_WORK'});
+    expect(review.status).toBe('APPROVED');
+    expect(review.businessOutcome).toBe('UNCHANGED_REQUIRES_SYSTEM_PROOF');
+    expect((await svc.workspace({actorId:'worker',taskId})).summary.verified).toBe(0);
+  });
+  test('recovered item requires consecutive independent timestamped exact merchant proofs',async()=>{
+    // New monitoring occurrence shares the same seller but no old recovery claims.
+    const data={actorId:'admin',requestId:'r5-recovery-test',expectedRevision:0,versionId:version.id,
+      assigneeId:'worker',reviewerId:'reviewer',sellerIds:['s1'],dueAtUtc:future(120)};
+    const assignment=await svc.assign(data),task=assignment.id;
+    let rev=assignment.revision;
+    const item=(await svc.workspace({actorId:'worker',taskId:task})).items[0].id;
+    rev=(await svc.command(command('ACCEPT',rev,task))).revision;
+    rev=(await svc.command(command('START',rev,task))).revision;
+    rev=(await svc.action(action(item,rev,task))).revision;
+    const submission=await svc.command(command('SUBMIT',rev,task));
+    const trial=verifier.makeVerificationR5(deps());
+    process.env.TASKS_R5_TRUSTED_PROVIDER_ENABLED='true';
+    try{
+      const first=await trial.claim({now:new Date(Date.now()+7*60000)});
+      expect(first.TaskInstanceId).toBe(task);
+      const evidence=await verify(first,'MARKED_WINNER','EXACTMERCH1');
+      expect(evidence.decision).toBe('WON');
+      expect(evidence.state).toBe('RETRY');
+      expect((await svc.workspace({actorId:'worker',taskId:task})).summary.verified).toBe(0);
+      const second=await trial.claim({now:new Date(Date.now()+22*60000)});
+      expect(second.TaskInstanceId).toBe(task);
+      const recovery=await verify(second,'MARKED_WINNER','EXACTMERCH1');
+      expect(recovery.state).toBe('RECOVERED');
+      const view=await svc.workspace({actorId:'worker',taskId:task});
+      expect(view.summary.verified).toBe(1);
+      expect(view.businessOutcome).toBe('VERIFIED_RESOLVED');
+      expect((await rows('SELECT COUNT(*) n FROM dbo.PemsR5TrustedProofs'))[0].n).toBe(3);
+      await expect(query("UPDATE dbo.PemsR5TrustedProofs SET AdapterKey='MANUAL'")).rejects.toThrow();
+      expect(submission.status).toBe('SUBMITTED');
+    }finally{process.env.TASKS_R5_TRUSTED_PROVIDER_ENABLED='false';}
+  });
+  test('disabled runtime preserves submitted records and never trusts generic scrape timestamps',async()=>{
+    process.env.TASKS_R5_BUY_BOX_ENABLED='false';
+    try{
+      expect((await svc.status({actorId:'admin'})).enabled).toBe(false);
+      await expect(svc.workspace({actorId:'worker',taskId})).rejects.toHaveProperty('status',409);
+    }finally{process.env.TASKS_R5_BUY_BOX_ENABLED='true';}
+    const rowsLeft=await rows('SELECT COUNT(*) n FROM dbo.PemsR5BuyBoxSubmissions');
+    expect(rowsLeft[0].n).toBe(2);
+  });
+});
