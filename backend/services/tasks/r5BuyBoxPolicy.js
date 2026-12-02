@@ -67,7 +67,8 @@ function action(input){
 }
 function timestamp(v){
   if(typeof v!=='string'||!/^(?!0000)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(v))return NaN;
-  const d=new Date(v);return d.toISOString()===v?d.getTime():NaN;
+  const d=new Date(v);
+  return Number.isFinite(d.getTime())&&d.toISOString()===v?d.getTime():NaN;
 }
 function assess({proof,mapping,asOfUtc,submittedAtUtc,policy:p,expected}){
   // Proof is produced exclusively by an explicit internal approved adapter.
