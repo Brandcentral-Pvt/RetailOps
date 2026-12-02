@@ -166,8 +166,8 @@ function TaskDetail({ detail, role, onRefresh, onDenied, onBack }) {
   </div>;
 }
 
-function ManagerTools({ onAssigned, denied }) {
-  const [versions,setVersions]=useState([]),[users,setUsers]=useState([]),[sellers,setSellers]=useState([]);
+function ManagerTools({ onAssigned, onOpenTask, denied }) {
+  const [versions,setVersions]=useState([]),[users,setUsers]=useState([]),[sellers,setSellers]=useState([]),[managed,setManaged]=useState([]);
   const [form,setForm]=useState(initial),[loading,setLoading]=useState(true);
   const [error,setError]=useState(null),[notice,setNotice]=useState(null),[busy,setBusy]=useState(false);
   const [versionDetail,setVersionDetail]=useState(null),[pending,setPending]=useState(null);
@@ -175,8 +175,9 @@ function ManagerTools({ onAssigned, denied }) {
   const getData=useCallback(async()=>{
     setLoading(true);setError(null);
     try{
-      const [vs,ps,ss]=await Promise.all([tasksApi.canonicalVersions({limit:100}),tasksApi.canonicalOptions({limit:100}),tasksApi.getSellers()]);
+      const [vs,ps,ss,ms]=await Promise.all([tasksApi.canonicalVersions({limit:100}),tasksApi.canonicalOptions({limit:100}),tasksApi.getSellers(),tasksApi.r4Tasks('management')]);
       setVersions((vs.data.versions||[]).filter(v=>v.profileKey==='MANAGEMENT_REQUEST'));
+      setManaged(ms.data.tasks||[]);
       setUsers(normalizeUsers(ps.data.users));
       const raw=ss.data?.sellers||ss.data?.items||ss.data||[];
       setSellers(Array.isArray(raw)?raw.map(s=>({value:s.Id||s.id,label:`${s.Name||s.name} (${s.Marketplace||s.marketplace||''})`})):[]);
@@ -210,7 +211,7 @@ function ManagerTools({ onAssigned, denied }) {
     try{
       const response=type==='publish'?await tasksApi.r4Publish(version.templateId,version.id,b):await tasksApi.r4Assign(b);
       setPending(null);setNotice(type==='publish'?'Published the selected DLY-009 version.':'Assigned management work.');
-      if(type==='assign'){setForm(initial);onAssigned(response.data.id);}
+      if(type==='assign'){setForm(initial);onAssigned?.(response.data.id);}
       await getData();
     }catch(e){
       if(commandFailedAccess(e)){setPending(null);denied();}
@@ -232,6 +233,9 @@ function ManagerTools({ onAssigned, denied }) {
           onClick={()=>operation('publish',v)}>Publish complete DLY-009 version</Button>}</div>)
         :<p>No canonical DLY-009 drafts have been created yet. Import the workbook and review the definition in Template Studio.</p>}
     </section>
+    <section className="r4-section"><h3>Assigned management work</h3>
+      <p className="r4-muted">Read your team's assigned requests and review their status. Only the pinned reviewer can approve or request rework.</p>
+      <TaskList tasks={managed} selected={null} onOpen={onOpenTask} loading={loading}/></section>
     {error&&<Alert type="error" message={error} showIcon style={{marginBottom:14}}
       action={pending&&<Button onClick={()=>operation(pending.type,pending.version)}>Retry command</Button>} />}
     {notice&&<Alert type="success" message={notice} showIcon style={{marginBottom:14}} />}
@@ -334,7 +338,11 @@ export default function ManagementR4Page() {
         className={mode===t.key?'r4-tab r4-tab--active':'r4-tab'} onClick={()=>switchMode(t.key)}>
         <Icon size={16} />{t.label}</button>;})}</nav>
       {failure&&<Alert type="warning" showIcon message={failure} action={<Button size="small" onClick={()=>{setFailure(null);fetchList();}}>Retry</Button>} style={{marginBottom:14}} />}
-      {mode==='manager'?<ManagerTools onAssigned={id=>{switchMode('employee');open(id);}} denied={clearPrivate}/>:
+      {mode==='manager'?<><ManagerTools onAssigned={()=>{}} onOpenTask={open} denied={clearPrivate}/>
+          {selected&&<Card className="r4-panel">{!detail?<div className="r4-centered"><Spin /> Loading request</div>:
+            <TaskDetail key={detail.task.id} detail={detail} role="manager"
+              onRefresh={async()=>{await Promise.all([fetchDetail(),fetchList()]);}} onDenied={clearPrivate}
+              onBack={()=>{setSelected(null);setDetail(null);const next=new URLSearchParams(params);next.delete('task');setParams(next);}}/>}</Card>}</>:
         <div className={selected?'r4-workspace-grid':'r4-workspace-grid r4-workspace-grid--single'}>
           <Card className="r4-panel" title={mode==='review'?'Assigned submissions':'Assigned management work'}
             extra={<Button type="text" icon={<RefreshCw size={14}/>} onClick={fetchList}>Refresh</Button>}>
