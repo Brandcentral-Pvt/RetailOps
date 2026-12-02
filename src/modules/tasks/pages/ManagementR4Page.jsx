@@ -307,8 +307,9 @@ export default function ManagementR4Page() {
       if(active)setCalendarEnabled(result.data.enabled===true);
     }).catch(error=>{
       if(!active)return;
-      if(commandFailedAccess(error))clearPrivate();
-      else setCalendarEnabled(false);
+      // Scoped operations managers can still use existing R4 work even if
+      // they cannot author global calendar policy.
+      setCalendarEnabled(false);
     });
     return()=>{active=false;};
   },[canManage,identity,clearPrivate]);
