@@ -42,6 +42,31 @@ router.get('/tasks',view,run((req,actorId)=>{
   const q=query(req,['mode','page','limit']);
   return management.list({actorId,mode:q.mode||'employee',page:page(q.page,1),limit:page(q.limit,25)});
 }));
+router.get('/handoffs/inbox',view,execute,run((req,actorId)=>{
+  const q=query(req,['limit']);return management.handoffInbox({
+    actorId,limit:q.limit===undefined?50:page(q.limit,50),
+  });
+}));
+router.get('/tasks/:taskId/eligible-people',view,execute,run((req,actorId)=>{
+  const q=query(req,['search','limit']);
+  return management.eligibleHandoffPeople({actorId,taskId:req.params.taskId,
+    search:q.search||'',limit:q.limit===undefined?50:page(q.limit,50)});
+}));
+router.get('/tasks/:taskId/handoffs',view,run((req,actorId)=>{
+  const q=query(req,['page','limit']);
+  return management.listHandoffs({actorId,taskId:req.params.taskId,
+    page:page(q.page,1),limit:page(q.limit,25)});
+}));
+router.post('/tasks/:taskId/handoffs',view,execute,run((req,actorId)=>{
+  query(req,[]);const b=strict(req.body,['requestId','expectedRevision','handoff']);
+  const h=strict(b.handoff,['itemId','requestedAction','recipient','ownerId','dueAtUtc','nextAction','reason']);
+  return management.requestHandoff({actorId,requestId:b.requestId,expectedRevision:b.expectedRevision,
+    handoff:{...h,taskId:req.params.taskId}});
+}));
+router.post('/handoffs/:handoffId/transitions',view,run((req,actorId)=>{
+  query(req,[]);const b=strict(req.body,['requestId','expectedRevision','toState','result','reason','nextAction','dueAtUtc']);
+  return management.transitionHandoff({actorId,handoffId:req.params.handoffId,...b});
+}));
 router.get('/tasks/:taskId',view,run((req,actorId)=>{
   query(req,[]);return management.detail({actorId,taskId:req.params.taskId});
 }));
