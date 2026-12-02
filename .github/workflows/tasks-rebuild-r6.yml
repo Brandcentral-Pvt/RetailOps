@@ -50,7 +50,7 @@ jobs:
         run: npm ci --no-audit --no-fund
         working-directory: backend
       - name: Existing Jest OOS policy regression
-        run: npm test -- --runInBand __tests__/unit/oosPolicy.test.js
+        run: npm test -- --runInBand __tests__/unit/oosPolicy.test.js __tests__/routes/tasksR6BridgeRoutes.test.js
         working-directory: backend
       - name: Existing Node OOS resync regression
         run: node --test __tests__/unit/oosPhase5Resync.test.js
