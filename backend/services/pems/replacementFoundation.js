@@ -1,5 +1,6 @@
 'use strict';
 const taskRuntimeControl = require('../taskRuntimeControl');
+const { assertCapability, assertPortfolio, assertTask, makeAccess } = require('../tasks/currentAccess');
 
 const { createHash, randomUUID } = require('node:crypto');
 const { validateWorkflowDefinition, buildExecutionPlan } = require('./templateWorkflow');
@@ -13,13 +14,14 @@ const outbox=require('./replacementOutbox');
 const error = (code, message, status = 409) => Object.assign(new Error(message), { code, status });
 const fail = (message) => error('TASK_FOUNDATION_INVALID', message, 400);
 const deny = () => error('TASK_FOUNDATION_FORBIDDEN', 'Task operation is not authorized.', 403);
+const canonicalRequired = () => error('TASKS_CANONICAL_API_REQUIRED', 'This template uses canonical task contracts. Use the canonical contract API; workflow publication and execution await their implementation phase.');
+const canonicalEnvelope = value => value && typeof value === 'object' && value.schemaVersion === 1 && typeof value.profileKey === 'string';
 const id = (value) => {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,50}$/.test(value) || /^(all|none)$/i.test(value)) throw fail('A valid internal identifier is required.');
   return value;
 };
 const plain = v => v !== null && typeof v === 'object' && !Array.isArray(v) &&
   (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null);
-const grant = (actor, name) => Array.isArray(actor?.permissions) && (actor.permissions.includes('*') || actor.permissions.includes(name));
 const uuid = () => randomUUID().replace(/-/g, '').slice(0,24);
 function strictKeys(value, keys) {
   if (!plain(value) || Object.keys(value).some(k => !keys.includes(k))) throw fail('Unsupported definition property.');
@@ -30,6 +32,7 @@ function canonical(v) {
   return v;
 }
 function definition(value, { publishing = false } = {}) {
+  if (canonicalEnvelope(value)) throw canonicalRequired();
   strictKeys(value, ['name','description','viewKey','marketplace','assigneeIds','reviewerId','slaHours','workflow','schedule','buyBox']);
   if (typeof value.name !== 'string' || !value.name.trim() || value.name.length > 180 ||
       (value.description !== undefined && (typeof value.description !== 'string' || value.description.length > 3000))) throw fail('Invalid template text.');
@@ -85,32 +88,6 @@ function requireExecution() {
 function requireEnabled() {
   if (!enabled()) throw error('TASK_FOUNDATION_DISABLED', 'Replacement foundation is disabled; later workflow and rollout gates are required.', 409);
 }
-function assertCapability(actor, permission) {
-  if (!actor?.Id || !grant(actor, permission)) throw deny();
-}
-function assertPortfolio(actor, sellers, { security, explicitSeller, active = false }) {
-  if (!actor?.Id || !Array.isArray(sellers) || sellers.length === 0) throw deny();
-  for (const s of sellers) {
-    if (!s?.Id || !s.Marketplace || (active && !s.IsActive)) throw deny();
-    try { explicitSeller(actor,s.Id); security.assertMarket(actor,s.Marketplace); }
-    catch { throw deny(); }
-  }
-}
-function assertTask(actor, task, sellers, mode, deps) {
-  assertCapability(actor,'tasks_view');
-  assertPortfolio(actor,sellers,deps);
-  if (mode === 'review') {
-    assertCapability(actor,'tasks_approve');
-    if (actor.Id === task.AssignedTo || (actor.Id !== task.ReviewerId && !deps.security.globalUser(actor))) throw deny();
-  } else if (mode === 'execute') {
-    assertCapability(actor,'tasks_execute');
-    if (actor.Id !== task.AssignedTo) throw deny();
-  } else if (mode === 'view') {
-    if (actor.Id !== task.AssignedTo && !(actor.Id === task.ReviewerId && grant(actor,'tasks_approve')) &&
-        !(deps.security.globalUser(actor) && grant(actor,'tasks_manage'))) throw deny();
-  } else throw deny();
-}
-
 // Dependencies are injectable for disposable SQL tests. Production obtains the
 // same effective access profile used by auth middleware, not a caller's role claim.
 function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicitSeller, createInstance, createTemplate, generateId = uuid }) {
@@ -127,24 +104,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
       }
     }
   }
-  async function actor(tx, actorId) {
-    const userId=id(actorId);
-    const row=(await tx.request().input('actor',sql.VarChar(50),userId).query(
-      "SELECT U.Id,U.RoleId,U.IsActive,U.ExtraPermissions,U.ExcludedPermissions,U.ForcePasswordReset,U.PasswordExpiresAt,U.IsFirstLogin,U.SetupCompletedAt,R.Name RoleName,R.DisplayName RoleDisplayName,R.IsActive RoleActive FROM dbo.Users U WITH(HOLDLOCK) JOIN dbo.Roles R WITH(HOLDLOCK) ON R.Id=U.RoleId WHERE U.Id=@actor;"
-    )).recordset[0];
-    if (!row?.IsActive || !row.RoleActive || row.ForcePasswordReset ||
-        (row.IsFirstLogin && !row.SetupCompletedAt) ||
-        (row.PasswordExpiresAt && new Date(row.PasswordExpiresAt) <= new Date())) throw deny();
-    return {Id:row.Id,...await resolveAccessProfile(row,tx)};
-  }
-  async function administrator(tx, actorId) {
-    const user=await actor(tx,actorId);
-    assertCapability(user,'tasks_manage');
-    // Template metadata is company-wide. A marketplace-restricted manager must
-    // not retire or publish a template on behalf of every seller.
-    try { security.assertGlobal(user); } catch { throw deny(); }
-    return user;
-  }
+  const { actor, administrator, taskPortfolio } = makeAccess({ sql, resolveAccessProfile, security, explicitSeller, id });
   async function lockTemplate(tx, templateId) {
     const row=(await tx.request().input('id',sql.VarChar(50),id(templateId))
       .query('SELECT Id,Name,IsActive,AutoAssign,RetiredAt,RetiredBy FROM dbo.PemsTaskTemplates WITH(UPDLOCK,HOLDLOCK) WHERE Id=@id;')).recordset[0];
@@ -154,6 +114,17 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
   function inactive(row) {
     if (row.RetiredAt) throw error('TASK_TEMPLATE_RETIRED','Template is retired.');
     if (row.IsActive || row.AutoAssign) throw error('TASK_LEGACY_TEMPLATE_ACTIVE','Disable the legacy template and its schedule before preparing a replacement.');
+  }
+  async function assertUnboundTemplate(tx,templateId) {
+    // Dynamic SQL avoids compiling a reference to the additive R2 table on
+    // installations that have only migrations 115-120. Template locks are held
+    // first by every caller so binding cannot race a legacy write or admission.
+    const result=await tx.request().input('tid',sql.VarChar(50),id(templateId)).query(`
+      IF OBJECT_ID(N'dbo.PemsTaskTemplateProfiles',N'U') IS NOT NULL
+        EXEC sys.sp_executesql N'SELECT ProfileKey FROM dbo.PemsTaskTemplateProfiles WITH(UPDLOCK,HOLDLOCK) WHERE TemplateId=@tid;',N'@tid varchar(50)',@tid=@tid;
+      ELSE SELECT CAST(NULL AS varchar(50)) AS ProfileKey WHERE 1=0;
+    `);
+    if(result.recordset?.length)throw canonicalRequired();
   }
   async function retireTemplate({templateId,actorId}) {
     return transaction(async tx=>{
@@ -168,6 +139,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
     });
   }
   async function insertDraft(tx,t,user,d) {
+    await assertUnboundTemplate(tx,t.Id);
     const next=(await tx.request().input('tid',sql.VarChar(50),t.Id)
       .query('SELECT ISNULL(MAX(VersionNumber),0)+1 AS n FROM dbo.PemsTaskTemplateVersions WITH(UPDLOCK,HOLDLOCK) WHERE TemplateId=@tid;')).recordset[0].n;
     const versionId=generateId();
@@ -219,9 +191,9 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
       await administrator(tx,actorId);
       const filter=templateId==null?null:id(templateId);
       const request=()=>tx.request().input('templateId',sql.VarChar(50),filter);
-      const count=(await request().query('SELECT COUNT_BIG(*) n FROM dbo.PemsTaskTemplateVersions WHERE (@templateId IS NULL OR TemplateId=@templateId);')).recordset[0].n;
+      const count=(await request().query("SELECT COUNT_BIG(*) n FROM dbo.PemsTaskTemplateVersions WHERE (@templateId IS NULL OR TemplateId=@templateId) AND NOT (ISNULL(JSON_VALUE(DefinitionJson,'$.schemaVersion'),'')='1' AND JSON_VALUE(DefinitionJson,'$.profileKey') IS NOT NULL);")).recordset[0].n;
       const rows=(await request().input('skip',sql.Int,(page-1)*limit).input('take',sql.Int,limit)
-        .query("SELECT v.Id id,v.TemplateId templateId,v.VersionNumber version,v.Revision revision,v.Status status,v.DefinitionHash hash,v.CreatedAtUtc createdAt,v.PublishedAtUtc publishedAt,t.RetiredAt retiredAt,JSON_VALUE(v.DefinitionJson,'$.name') name,JSON_VALUE(v.DefinitionJson,'$.viewKey') viewKey FROM dbo.PemsTaskTemplateVersions v JOIN dbo.PemsTaskTemplates t ON t.Id=v.TemplateId WHERE (@templateId IS NULL OR v.TemplateId=@templateId) ORDER BY v.CreatedAtUtc DESC,v.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;")).recordset;
+        .query("SELECT v.Id id,v.TemplateId templateId,v.VersionNumber version,v.Revision revision,v.Status status,v.DefinitionHash hash,v.CreatedAtUtc createdAt,v.PublishedAtUtc publishedAt,t.RetiredAt retiredAt,JSON_VALUE(v.DefinitionJson,'$.name') name,JSON_VALUE(v.DefinitionJson,'$.viewKey') viewKey FROM dbo.PemsTaskTemplateVersions v JOIN dbo.PemsTaskTemplates t ON t.Id=v.TemplateId WHERE (@templateId IS NULL OR v.TemplateId=@templateId) AND NOT (ISNULL(JSON_VALUE(v.DefinitionJson,'$.schemaVersion'),'')='1' AND JSON_VALUE(v.DefinitionJson,'$.profileKey') IS NOT NULL) ORDER BY v.CreatedAtUtc DESC,v.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;")).recordset;
       return {versions:rows,pagination:{page,limit,total:Number(count)}};
     });
   }
@@ -263,10 +235,14 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
     const v=(await tx.request().input('tid',sql.VarChar(50),id(templateId)).input('vid',sql.VarChar(50),id(versionId))
       .query('SELECT * FROM dbo.PemsTaskTemplateVersions WITH(UPDLOCK,HOLDLOCK) WHERE TemplateId=@tid AND Id=@vid;')).recordset[0];
     if (!v) throw error('TASK_VERSION_NOT_FOUND','Template version not found.',404);
+    if(v.ContractSchemaVersion != null || v.ProfileKey != null)throw canonicalRequired();
+    let parsed;try{parsed=JSON.parse(v.DefinitionJson);}catch{throw error('TASK_VERSION_INVALID','Stored version is invalid.');}
+    if(canonicalEnvelope(parsed))throw canonicalRequired();
     return v;
   }
   function persisted(v,publishing=true) {
     let parsed;try {parsed=JSON.parse(v.DefinitionJson);}catch{throw error('TASK_VERSION_INVALID','Stored version is invalid.');}
+    if(v.ContractSchemaVersion != null || v.ProfileKey != null || canonicalEnvelope(parsed))throw canonicalRequired();
     const d=definition(parsed,{publishing});
     if (d.hash!==v.DefinitionHash || d.json!==v.DefinitionJson) throw error('TASK_VERSION_INVALID','Stored version integrity check failed.');
     return d.value;
@@ -277,6 +253,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
       await taskRuntimeControl.assertAllowed('write', { transaction: tx });
       await administrator(tx,actorId);
       const t=await lockTemplate(tx,templateId);inactive(t);
+      await assertUnboundTemplate(tx,t.Id);
       const v=await getVersion(tx,t.Id,versionId);
       if(v.Status!=='DRAFT' || v.Revision!==expectedRevision) throw error('TASK_VERSION_CONFLICT','The draft changed or was published.');
       const res=await tx.request().input('vid',sql.VarChar(50),v.Id).input('rev',sql.Int,expectedRevision)
@@ -292,6 +269,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
       await taskRuntimeControl.assertAllowed('write', { transaction: tx });
       const user=await administrator(tx,actorId);
       const t=await lockTemplate(tx,templateId);inactive(t);
+      await assertUnboundTemplate(tx,t.Id);
       const v=await getVersion(tx,t.Id,versionId);
       const d=persisted(v);
       if(v.Revision!==expectedRevision)throw error('TASK_VERSION_CONFLICT','The draft changed.');
@@ -313,18 +291,13 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
     if(!eligible.length)throw error('TASK_PORTFOLIO_UNAVAILABLE','The assignee has no eligible active seller portfolio.');
     assertPortfolio(user,eligible,{...deps,active:true});return eligible;
   }
-  async function taskPortfolio(tx,taskId) {
-    const rows=(await tx.request().input('tid',sql.VarChar(50),taskId)
-      .query('SELECT b.SellerId AS Id,b.MarketplaceSnapshot,s.Marketplace,s.IsActive FROM dbo.PemsTaskBrands b LEFT JOIN dbo.Sellers s ON s.Id=b.SellerId WHERE b.TaskInstanceId=@tid ORDER BY b.SellerId;')).recordset;
-    if(rows.some(s=>!s.MarketplaceSnapshot || security.market(s.Marketplace)!==s.MarketplaceSnapshot))throw deny();
-    return rows;
-  }
   async function admitOccurrence({templateId,versionId,actorId,assigneeId,occurrenceAtUtc,release=false}) {
     requireEnabled();if(release)requireExecution();id(assigneeId);const when=utc(occurrenceAtUtc);
     return transaction(async tx=>{
       await taskRuntimeControl.assertAllowed('admit', { transaction: tx });
       const manager=await administrator(tx,actorId);
       const t=await lockTemplate(tx,templateId);inactive(t);
+      await assertUnboundTemplate(tx,t.Id);
       const v=await getVersion(tx,t.Id,versionId);
       if(v.Status!=='PUBLISHED')throw error('TASK_VERSION_UNPUBLISHED','Only a published version may be pinned.');
       const d=persisted(v);
