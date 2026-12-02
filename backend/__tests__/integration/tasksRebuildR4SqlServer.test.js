@@ -87,7 +87,6 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
     };
     await query('CREATE FUNCTION dbo.GetEnvDate() RETURNS datetime2 AS BEGIN RETURN GETUTCDATE(); END');
     await query(fs.readFileSync(path.join(__dirname,'../fixtures/tasksReplacementPhase1.sql'),'utf8'));
-    await query("ALTER TABLE dbo.Users ADD FirstName nvarchar(80) NULL, LastName nvarchar(80) NULL;");
     await query("INSERT dbo.Users(Id,RoleId,IsActive,ForcePasswordReset,IsFirstLogin,FirstName,LastName) VALUES('colleague','worker-role',1,0,0,N'Peer',N'Executor');");
     await query("INSERT dbo.UserSellers(UserId,SellerId) VALUES('colleague','s1');");
     for(const migration of migrations){ await migration.up(pool,sql);await migration.up(pool,sql); }
