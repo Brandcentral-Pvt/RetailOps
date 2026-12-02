@@ -404,7 +404,7 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
         .input('state',sql.VarChar(30),next).input('review',sql.VarChar(30),decision==='APPROVE'?'APPROVED':'NEEDS_REWORK')
         .input('feedback',sql.NVarChar(2000),feedback).query(`
         UPDATE dbo.PemsTaskInstances SET Status=@state,ReviewStatus=@review,
-          ReviewRemarks=@feedback,ReviewedAt=dbo.GetEnvDate(),ReplacementRevision=ReplacementRevision+1,
+          ReviewedAt=dbo.GetEnvDate(),ReplacementRevision=ReplacementRevision+1,
           UpdatedAt=dbo.GetEnvDate()
         WHERE Id=@tid AND ReplacementRevision=@rev;`);
       await tx.request().input('id',sql.VarChar(50),generateId()).input('tid',sql.VarChar(50),task.Id)
