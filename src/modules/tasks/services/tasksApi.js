@@ -76,6 +76,15 @@ function importForm(file, fields = {}) {
 }
 const versionPath=(templateId,versionId)=>studioPath+'/templates/'+encodeURIComponent(templateId)+'/versions/'+encodeURIComponent(versionId);
 const tasksApi = {
+  r4Status: (options = {}) => call('/pems/r4/status', options),
+  r4Tasks: (mode = 'employee', page = 1, limit = 25) => call(withQuery('/pems/r4/tasks', { mode, page, limit })),
+  r4Task: taskId => call('/pems/r4/tasks/' + encodeURIComponent(taskId)),
+  r4Publish: (templateId, versionId, body) => call('/pems/r4/templates/' + encodeURIComponent(templateId) + '/versions/' + encodeURIComponent(versionId) + '/publish', { method: 'POST', body }),
+  r4Assign: body => call('/pems/r4/assignments', { method: 'POST', body }),
+  r4Command: (taskId, body) => call('/pems/r4/tasks/' + encodeURIComponent(taskId) + '/commands', { method: 'POST', body }),
+  r4Evidence: (taskId, body) => call('/pems/r4/tasks/' + encodeURIComponent(taskId) + '/evidence', { method: 'POST', body }),
+  r4EvidenceDownload: (taskId, evidenceId) => callDownload('/pems/r4/tasks/' + encodeURIComponent(taskId) + '/evidence/' + encodeURIComponent(evidenceId)),
+  r4Review: (taskId, body) => call('/pems/r4/tasks/' + encodeURIComponent(taskId) + '/reviews', { method: 'POST', body }),
   canonicalStatus: (options = {}) => call(`${corePath}/status`, options),
   canonicalProfiles: (options = {}) => call(`${corePath}/profiles`, options),
   canonicalOptions: (filters = {}, options = {}) => call(withQuery(`${corePath}/options`, filters), options),
