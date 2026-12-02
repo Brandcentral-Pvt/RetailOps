@@ -51,6 +51,7 @@ async function up(pool, sql) {
           Id varchar(50) NOT NULL PRIMARY KEY,
           TaskInstanceId varchar(50) NOT NULL,
           FileName nvarchar(160) NOT NULL,
+          TaskRevision int NOT NULL CHECK(TaskRevision>0),
           MimeType varchar(30) NOT NULL CHECK(MimeType IN('application/pdf','image/png','image/jpeg')),
           Content varbinary(max) NOT NULL CHECK(DATALENGTH(Content) BETWEEN 1 AND 524288),
           ContentHash char(64) NOT NULL,
