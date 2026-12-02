@@ -175,6 +175,8 @@ async function up(pool,sql){
       IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.PemsR5VerificationJobs') AND name='IX_R5Jobs_Due')
         CREATE INDEX IX_R5Jobs_Due ON dbo.PemsR5VerificationJobs(State,NextAttemptAtUtc,LeaseUntilUtc)
           INCLUDE(TaskInstanceId,ItemId,SubmissionId,AttemptCount,MaxAttempts,DeadlineAtUtc);
+      IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.PemsR5TrustedProofs') AND name='UX_R5ProviderRequest')
+        CREATE UNIQUE INDEX UX_R5ProviderRequest ON dbo.PemsR5TrustedProofs(JobId,AdapterKey,ProviderRequestId);
       IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.PemsR5BuyBoxItems') AND name='IX_R5Items_Task')
         CREATE INDEX IX_R5Items_Task ON dbo.PemsR5BuyBoxItems(TaskInstanceId,Outcome,Id);
       IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.PemsR5BuyBoxActions') AND name='IX_R5Actions_Item')
