@@ -20,8 +20,10 @@ module.exports = {
         CONSTRAINT FK_AIConversations_UserId FOREIGN KEY (UserId) REFERENCES Users(Id)
       );
       
-      CREATE INDEX IX_AIConversations_UserId ON AIConversations(UserId);
-      CREATE INDEX IX_AIConversations_UpdatedAt ON AIConversations(UpdatedAt);
+      IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.AIConversations') AND name = N'IX_AIConversations_UserId')
+        CREATE INDEX IX_AIConversations_UserId ON dbo.AIConversations(UserId);
+      IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.AIConversations') AND name = N'IX_AIConversations_UpdatedAt')
+        CREATE INDEX IX_AIConversations_UpdatedAt ON dbo.AIConversations(UpdatedAt);
     `);
 
     // AI Messages table
@@ -40,8 +42,10 @@ module.exports = {
         CONSTRAINT FK_AIChatMessages_ConversationId FOREIGN KEY (ConversationId) REFERENCES AIConversations(Id) ON DELETE CASCADE
       );
       
-      CREATE INDEX IX_AIChatMessages_ConversationId ON AIChatMessages(ConversationId);
-      CREATE INDEX IX_AIChatMessages_CreatedAt ON AIChatMessages(CreatedAt);
+      IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.AIChatMessages') AND name = N'IX_AIChatMessages_ConversationId')
+        CREATE INDEX IX_AIChatMessages_ConversationId ON dbo.AIChatMessages(ConversationId);
+      IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.AIChatMessages') AND name = N'IX_AIChatMessages_CreatedAt')
+        CREATE INDEX IX_AIChatMessages_CreatedAt ON dbo.AIChatMessages(CreatedAt);
     `);
 
     console.log('[Migration 031] ✅ AI Chat tables created');
