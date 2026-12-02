@@ -194,6 +194,12 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     expect(draft.readiness.policyComplete).toBe(true);
     await expect(svc.publish({actorId:'worker',versionId:draft.id,expectedRevision:0,
       requestId:'r5-unapproved',verification:config()})).rejects.toHaveProperty('status',403);
+    await expect(svc.publish({actorId:'admin',versionId:draft.id,expectedRevision:0,
+      requestId:'r5-impossible-policy',
+      verification:{...config(),maxAttempts:1,requiredSuccesses:2}}))
+      .rejects.toHaveProperty('status',400);
+    expect((await rows('SELECT Status FROM dbo.PemsTaskTemplateVersions WHERE Id=@id',
+      {id:draft.id}))[0].Status).toBe('DRAFT');
     const result=await svc.publish({actorId:'admin',versionId:draft.id,expectedRevision:0,
       requestId:'r5-publish',verification:config()});
     expect(result.status).toBe('PUBLISHED');
