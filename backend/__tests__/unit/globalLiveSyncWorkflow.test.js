@@ -57,6 +57,9 @@ jest.mock('../../services/asinCompletenessService', () => ({
 }));
 
 // Heavy collaborators we do not exercise here.
+// The durable status controller does not execute the older market scraper.
+// Isolate that unused dependency instead of loading its DOM/browser runtime.
+jest.mock('../../services/marketDataSyncService', () => ({}));
 jest.mock('../../services/playwrightScraperService', () => ({ scrapeAsin: async () => ({}) }));
 jest.mock('../../services/listingQualityService', () => ({ recalculateForAsins: async () => {} }));
 jest.mock('../../services/rulesetEngineService', () => ({ evaluateForAsins: async () => {} }));
