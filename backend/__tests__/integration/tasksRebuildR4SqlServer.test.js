@@ -135,12 +135,40 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
     await expect(svc.assign({...data,requestId:'r4-wrong-review',reviewerId:'worker'}))
       .rejects.toHaveProperty('status',400);
   });
+  test('database rejects a direct canonical task insert without an authorized R4 transaction grant', async()=>{
+    await expect(query(`
+      INSERT dbo.PemsTaskInstances(Id,InstanceCode,TemplateId,Status,ReviewStatus,AssignedTo,ReviewerId,
+        ReplacementVersionId,ReplacementOccurrenceUtc,ReplacementOriginalAssigneeId,ViewDefinitionSnapshot)
+      VALUES('forged','TASK-forged',@template,'DRAFT','NOT_REVIEWED','worker','reviewer',
+        @version,SYSUTCDATETIME(),'worker','{"r4Renderer":"MANAGEMENT_REQUEST_V1"}');`,
+      {template:version.templateId,version:version.id}))
+      .rejects.toThrow();
+    expect((await rows("SELECT Id FROM dbo.PemsTaskInstances WHERE Id='forged'"))).toHaveLength(0);
+  });
+  test('current access revocation prevents a future command without erasing the assigned task',async()=>{
+    await query("UPDATE dbo.Users SET IsActive=0 WHERE Id='worker'");
+    try{
+      await expect(svc.command(cmd('ACCEPT',revision))).rejects.toHaveProperty('status',403);
+      expect((await rows('SELECT Id FROM dbo.PemsTaskInstances WHERE Id=@id',{id:taskId}))).toHaveLength(1);
+    }finally{await query("UPDATE dbo.Users SET IsActive=1 WHERE Id='worker'");}
+  });
   test('employee accepts, starts and records deliverable and evidence before sealed submission',async()=>{
     let result=await svc.command(cmd('ACCEPT',revision));
     revision=result.revision;expect(result.status).toBe('ACCEPTED');
     result=await svc.command(cmd('START',revision));revision=result.revision;
     const output={value:'Seller inventory status and report recorded for approval.'};
-    result=await svc.command(cmd('SAVE',revision,{output}));revision=result.revision;
+    const competing = await Promise.allSettled([
+      svc.command(cmd('SAVE',revision,{output})),
+      svc.command(cmd('SAVE',revision,{output:{value:'Competing stale result'}})),
+    ]);
+    expect(competing.filter(x=>x.status==='fulfilled')).toHaveLength(1);
+    expect(competing.filter(x=>x.status==='rejected')).toHaveLength(1);
+    revision=competing.find(x=>x.status==='fulfilled').value.revision;
+    // The winning draft is the only eligible sealed output, even if another
+    // writer submitted a different draft against the same earlier revision.
+    const chosen=await svc.detail({actorId:'worker',taskId});
+    expect(chosen.task.output).toBeTruthy();
+
     await expect(svc.command(cmd('SUBMIT',revision))).rejects.toHaveProperty('status',400);
     const pdf=Buffer.from('%PDF-1.7\n1 0 obj\n<</Type/Catalog>>\nendobj\n%%EOF');
     result=await svc.addEvidence({actorId:'worker',taskId,expectedRevision:revision,requestId:'r4-upload',
@@ -155,6 +183,14 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
     expect((await svc.evidence({actorId:'reviewer',taskId,evidenceId:details.evidence[0].id})).bytes).toEqual(pdf);
     await expect(svc.review({actorId:'worker',taskId,expectedRevision:revision,
       requestId:'r4-self-review',submissionId:submission,decision:'APPROVE'})).rejects.toHaveProperty('status',403);
+  });
+  test('independent reviewer authorization is revoked immediately rather than reused from a stale session',async()=>{
+    await query("UPDATE dbo.Users SET IsActive=0 WHERE Id='reviewer'");
+    try{
+      await expect(svc.review({actorId:'reviewer',taskId,requestId:'r4-denied',
+        expectedRevision:revision,submissionId:submission,decision:'APPROVE'}))
+        .rejects.toHaveProperty('status',403);
+    } finally {await query("UPDATE dbo.Users SET IsActive=1 WHERE Id='reviewer'");}
   });
   test('independent reviewer returns work; resubmission preserves earlier sealed history',async()=>{
     let result=await svc.review({actorId:'reviewer',taskId,requestId:'r4-review-rework',
