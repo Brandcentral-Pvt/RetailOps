@@ -130,11 +130,11 @@ test('manager explicitly assigns without manufacturing a recurring schedule',asy
   await page.goto('/tasks/management?mode=manager');
   await expect(page.getByRole('heading',{name:'Assign a management request'})).toBeVisible();
   await page.getByRole('combobox',{name:/Published template version/}).click();
-  await page.getByRole('option',{name:/Management priorities v1/}).click();
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:/Management priorities v1/}).click();
   await page.getByRole('combobox',{name:/Assignee/}).click();
-  await page.getByRole('option',{name:/Assigned Employee/}).click();
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:/Assigned Employee/}).click();
   await page.getByRole('combobox',{name:/Seller scope/}).click();
-  await page.getByRole('option',{name:/Synthetic seller/}).click();
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:/Synthetic seller/}).click();
   await page.getByPlaceholder('Describe the actual management request').fill('Prepare a review of inventory delivery status.');
   await page.getByPlaceholder('Describe what makes the deliverable acceptable').fill('Record the supplier confirmation and delivery date.');
   await page.getByPlaceholder('e.g. LMS course completion record').fill('Delivery status report');
