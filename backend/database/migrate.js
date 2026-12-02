@@ -45,62 +45,71 @@ async function recordApplied(pool, name) {
  */
 async function runMigrations({ quiet = false } = {}) {
   const pool = await getPool();
-  await ensureSchemaMigrationsTable(pool);
-  const applied = await getApplied(pool);
-
-  const dir = path.join(__dirname, '..', 'migrations');
-  const files = fs.readdirSync(dir)
-    .filter(f => /^\d{3}_.*\.js$/.test(f))
-    .sort();
-
-  const results = { applied: 0, skipped: 0, failed: 0, errors: [] };
-
-  for (const file of files) {
-    if (applied.has(file)) { results.skipped += 1; continue; }
-
-    const mod = require(path.join(dir, file));
-    try {
-      if (typeof mod === 'function') {
-        // Legacy shape: module.exports = async function (pool, sql) {...}
-        await mod(pool, sql);
-      } else if (typeof mod.up === 'function') {
-        await mod.up(pool, sql);
-      } else if (typeof mod.runMigration === 'function') {
-        await mod.runMigration(); // legacy self-contained runner
-      } else {
-        throw new Error(`Migration ${file} must export up(), runMigration(), or be a function`);
-      }
-      await recordApplied(pool, file);
-      results.applied += 1;
-      if (!quiet) logger.info(`Migration applied: ${file}`);
-    } catch (err) {
-      results.failed += 1;
-      results.errors.push({ file, error: err.message });
-      logger.error(`Migration FAILED: ${file}`, { error: err.message });
-      break; // stop on first failure
+  // PM2 cluster workers and multiple application hosts must never execute
+  // pending DDL against the same database concurrently. Hold a transaction
+  // application lock across reading receipts, applying DDL and recording each
+  // receipt. The migrations themselves still run using the existing pool.
+  const lock = new sql.Transaction(pool);
+  await lock.begin();
+  try {
+    const acquired = await lock.request().query(`
+      DECLARE @result int;
+      EXEC @result = sys.sp_getapplock
+        @Resource = N'RetailOps.SchemaMigrations',
+        @LockMode = 'Exclusive',
+        @LockOwner = 'Transaction',
+        @LockTimeout = 600000;
+      SELECT @result AS LockResult;
+    `);
+    if (acquired.recordset[0]?.LockResult < 0 ||
+        !Number.isInteger(acquired.recordset[0]?.LockResult)) {
+      throw new Error('Could not acquire the database migration lock');
     }
-  }
 
-  return results;
+    await ensureSchemaMigrationsTable(pool);
+    const applied = await getApplied(pool);
+    const dir = path.join(__dirname, '..', 'migrations');
+    const files = fs.readdirSync(dir).filter(f => /^\\d{3}_.*\\.js$/.test(f)).sort();
+    const results = { applied: 0, skipped: 0, failed: 0, errors: [] };
+
+    for (const file of files) {
+      if (applied.has(file)) { results.skipped += 1; continue; }
+      try {
+        const mod = require(path.join(dir, file));
+        if (typeof mod === 'function') await mod(pool, sql);
+        else if (typeof mod.up === 'function') await mod.up(pool, sql);
+        else if (typeof mod.runMigration === 'function') await mod.runMigration();
+        else throw new Error(`Migration ${file} must export up(), runMigration(), or be a function`);
+        await recordApplied(pool, file);
+        results.applied += 1;
+        if (!quiet) logger.info(`Migration applied: ${file}`);
+      } catch (err) {
+        results.failed = 1;
+        results.errors.push({ file, error: err.message });
+        logger.error(`Migration FAILED: ${file}`, { error: err.message });
+        break;
+      }
+    }
+    await lock.commit();
+    return results;
+  } catch (error) {
+    await lock.rollback().catch(() => {});
+    throw error;
+  }
 }
 
 /**
- * Startup wrapper — non-fatal: DB down or migration failure must never kill the API.
- * Gated by RUN_MIGRATIONS_ON_STARTUP=false (default: run).
+ * Server restart is the migration deployment entry point. Pending migrations
+ * are never silently skipped or treated as a successful boot.
  */
 async function runMigrationsAtStartup() {
-  if (process.env.RUN_MIGRATIONS_ON_STARTUP === 'false') {
-    logger.info('Migrations skipped at startup (RUN_MIGRATIONS_ON_STARTUP=false)');
-    return { skipped: true };
+  const results = await runMigrations();
+  if (results.failed) {
+    const first = results.errors[0];
+    throw new Error(`Migration failed (${first?.file || 'unknown'}): ${first?.error || 'unknown error'}`);
   }
-  try {
-    const results = await runMigrations();
-    logger.info(`Migrations complete: ${results.applied} applied, ${results.skipped} skipped, ${results.failed} failed`);
-    return results;
-  } catch (err) {
-    logger.error('Migrations at startup failed — continuing without them', { error: err.message });
-    return { failed: true, error: err.message };
-  }
+  logger.info(`Startup migrations complete: ${results.applied} applied, ${results.skipped} already applied`);
+  return results;
 }
 
 module.exports = { runMigrations, runMigrationsAtStartup };
