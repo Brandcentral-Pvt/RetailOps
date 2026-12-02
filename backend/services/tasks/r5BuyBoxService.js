@@ -273,30 +273,41 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
           INSERT dbo.PemsTaskBrands(Id,TaskInstanceId,SellerId,SellerName,SortOrder,MarketplaceSnapshot)
           VALUES(@id,@task,@seller,@name,@order,@market);`);
       }
-      for(const item of catalog){
-        const itemId=generateId(),ids=mapping.get(item.sellerId);
-        const baseline=(await tx.request().input('seller',sql.VarChar(50),item.sellerId)
-          .input('catalog',sql.VarChar(50),item.catalogId).input('asin',sql.NVarChar(100),item.asin)
-          .input('context',sql.VarChar(40),config.context).query(`
-          SELECT TOP(1) Id FROM dbo.PemsBbxObservations
-          WHERE SellerId=@seller AND CatalogId=@catalog AND AsinCode=@asin
-            AND Marketplace='amazon.in' AND ContextKey=@context
-          ORDER BY ReceivedAtUtc DESC,Id DESC;`)).recordset[0];
-        await tx.request().input('id',sql.VarChar(50),itemId).input('task',sql.VarChar(50),taskId)
-          .input('seller',sql.VarChar(50),item.sellerId).input('market',sql.VarChar(50),'amazon.in')
-          .input('catalog',sql.VarChar(50),item.catalogId).input('asin',sql.NVarChar(100),item.asin)
-          .input('brand',sql.NVarChar(255),item.brand||null).query(`
-          INSERT dbo.PemsTaskCatalogItems(Id,TaskInstanceId,SellerId,Marketplace,CatalogId,AsinCode,Brand,SignalCode)
-          VALUES(@id,@task,@seller,@market,@catalog,@asin,@brand,'BUY_BOX');`);
-        await tx.request().input('id',sql.VarChar(50),itemId).input('task',sql.VarChar(50),taskId)
-          .input('seller',sql.VarChar(50),item.sellerId).input('market',sql.VarChar(50),'amazon.in')
-          .input('catalog',sql.VarChar(50),item.catalogId).input('asin',sql.NVarChar(100),item.asin)
-          .input('merchant',sql.NVarChar(sql.MAX),JSON.stringify(ids))
-          .input('baseline',sql.VarChar(50),baseline?.Id||null).query(`
-          INSERT dbo.PemsR5BuyBoxItems(Id,TaskInstanceId,SellerId,Marketplace,CatalogId,AsinCode,
-            MerchantIdsJson,BaselineObservationId)
-          VALUES(@id,@task,@seller,@market,@catalog,@asin,@merchant,@baseline);`);
-      }
+      // Pin the already approved catalog and exact seller merchant mapping in
+      // one set-based SQL batch. Thousands of sequential row requests would
+      // hold the SERIALIZABLE assignment transaction open for far too long.
+      const pinned=await tx.request()
+        .input('task',sql.VarChar(50),taskId)
+        .input('catalog',sql.NVarChar(sql.MAX),JSON.stringify(catalog))
+        .input('mappings',sql.NVarChar(sql.MAX),JSON.stringify(config.merchantMappings))
+        .input('context',sql.VarChar(40),config.context).query(`
+        DECLARE @pins TABLE(Id varchar(50),SellerId varchar(50),CatalogId varchar(50),AsinCode nvarchar(100));
+        INSERT dbo.PemsTaskCatalogItems(Id,TaskInstanceId,SellerId,Marketplace,CatalogId,AsinCode,Brand,SignalCode)
+          OUTPUT inserted.Id,inserted.SellerId,inserted.CatalogId,inserted.AsinCode
+          INTO @pins(Id,SellerId,CatalogId,AsinCode)
+        SELECT LEFT(REPLACE(CONVERT(varchar(36),NEWID()),'-',''),24),@task,
+          a.SellerId,'amazon.in',a.CatalogId,a.AsinCode,a.Brand,'BUY_BOX'
+        FROM OPENJSON(@catalog) WITH(
+          CatalogId varchar(50) '$.catalogId',SellerId varchar(50) '$.sellerId',
+          AsinCode nvarchar(100) '$.asin',Brand nvarchar(255) '$.brand'
+        ) a;
+        INSERT dbo.PemsR5BuyBoxItems(Id,TaskInstanceId,SellerId,Marketplace,CatalogId,
+          AsinCode,MerchantIdsJson,BaselineObservationId)
+        SELECT p.Id,@task,p.SellerId,'amazon.in',p.CatalogId,p.AsinCode,m.MerchantIdsJson,obs.Id
+        FROM @pins p
+        JOIN OPENJSON(@mappings) WITH(
+          SellerId varchar(50) '$.sellerId',
+          MerchantIdsJson nvarchar(max) '$.merchantIds' AS JSON
+        ) m ON m.SellerId=p.SellerId
+        OUTER APPLY(
+          SELECT TOP(1) o.Id FROM dbo.PemsBbxObservations o
+          WHERE o.SellerId=p.SellerId AND o.CatalogId=p.CatalogId AND o.AsinCode=p.AsinCode
+            AND o.Marketplace='amazon.in' AND o.ContextKey=@context
+          ORDER BY o.ReceivedAtUtc DESC,o.Id DESC
+        ) obs;
+        SELECT @@ROWCOUNT AS insertedCount;`);
+      if(Number(pinned.recordset[0]?.insertedCount)!==catalog.length)
+        throw conflict('Catalog pinning or merchant mapping changed before commit.');
       const row={Id:taskId,ReplacementRevision:0,Status:'DRAFT',AssignedTo:assigneeId,ReviewerId:reviewerId};
       const next=await revision(tx,row,manager.Id,'DRAFT','ASSIGNED','ASSIGNED',
         {versionId:v.Id,policyHash:configRow.ConfigHash,sellers:sellerIds,itemCount:catalog.length});
@@ -485,20 +496,29 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
           .input('actor',sql.VarChar(50),user.Id).query(`
           INSERT dbo.PemsR5BuyBoxSubmissions(Id,TaskInstanceId,VersionId,TaskRevision,SnapshotJson,SnapshotHash,SubmittedBy)
           VALUES(@id,@task,@version,@rev,@json,@hash,@actor);`);
-        for(const item of items.filter(i=>['OPEN','ESCALATED'].includes(i.Outcome))){
-          await tx.request().input('id',sql.VarChar(50),generateId()).input('task',sql.VarChar(50),taskId)
-            .input('item',sql.VarChar(50),item.Id).input('submission',sql.VarChar(50),submissionId)
-            .input('version',sql.VarChar(50),row.ReplacementVersionId).input('rev',sql.Int,next)
-            .input('epoch',sql.Int,epoch.epoch).input('hash',sql.Char(64),row.ConfigHash)
-            .input('delay',sql.Int,row.config.verificationDelayMinutes).input('deadline',sql.Int,row.config.deadlineMinutes)
-            .input('attempts',sql.Int,row.config.maxAttempts).input('now',sql.DateTime2(3),now).query(`
-            DECLARE @due datetime2(3)=DATEADD(MINUTE,@delay,@now);
-            INSERT dbo.PemsR5VerificationJobs(Id,TaskInstanceId,ItemId,SubmissionId,VersionId,TaskRevision,
-              RuntimeEpoch,PolicyHash,State,DueAtUtc,DeadlineAtUtc,NextAttemptAtUtc,MaxAttempts)
-            VALUES(@id,@task,@item,@submission,@version,@rev,@epoch,@hash,
-              'PENDING',@due,DATEADD(MINUTE,@deadline,@now),@due,@attempts);`);
-          jobCount++;
-        }
+        // Durable per-ASIN jobs admitted by a single statement in the exact
+        // submission transaction. No per-item connection roundtrips or
+        // separately scheduled migration/job command is necessary.
+        const admitted=await tx.request().input('task',sql.VarChar(50),taskId)
+          .input('submission',sql.VarChar(50),submissionId)
+          .input('version',sql.VarChar(50),row.ReplacementVersionId)
+          .input('rev',sql.Int,next).input('epoch',sql.Int,epoch.epoch)
+          .input('hash',sql.Char(64),row.ConfigHash)
+          .input('delay',sql.Int,row.config.verificationDelayMinutes)
+          .input('deadline',sql.Int,row.config.deadlineMinutes)
+          .input('attempts',sql.Int,row.config.maxAttempts)
+          .input('now',sql.DateTime2(3),now).query(`
+          DECLARE @due datetime2(3)=DATEADD(MINUTE,@delay,@now);
+          INSERT dbo.PemsR5VerificationJobs(Id,TaskInstanceId,ItemId,SubmissionId,
+            VersionId,TaskRevision,RuntimeEpoch,PolicyHash,State,DueAtUtc,
+            DeadlineAtUtc,NextAttemptAtUtc,MaxAttempts)
+          SELECT LEFT(REPLACE(CONVERT(varchar(36),NEWID()),'-',''),24),
+            @task,i.Id,@submission,@version,@rev,@epoch,@hash,'PENDING',
+            @due,DATEADD(MINUTE,@deadline,@now),@due,@attempts
+          FROM dbo.PemsR5BuyBoxItems i
+          WHERE i.TaskInstanceId=@task AND i.Outcome IN('OPEN','ESCALATED');
+          SELECT @@ROWCOUNT AS insertedCount;`);
+        jobCount=Number(admitted.recordset[0]?.insertedCount||0);
       }else{
         next=await revision(tx,row,user.Id,row.Status,transitions[action][1],action);
       }
