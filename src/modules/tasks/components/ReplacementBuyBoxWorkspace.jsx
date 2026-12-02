@@ -10,33 +10,43 @@ const opts=values=>values.map(([value,label])=>({value,label}));
 const label=v=>String(v||'').replaceAll('_',' ');
 const fmt=v=>v?new Date(v).toLocaleString():'Not established';
 function Outcome({value}){return <Tag color={value==='WON'?'green':value==='LOST'?'red':value==='NO_FEATURED_OFFER'?'orange':undefined}>{label(value)}</Tag>;}
-export default function ReplacementBuyBoxWorkspace({detail,busy,onCommand,onReady}){
+export default function ReplacementBuyBoxWorkspace({detail,busy,onCommand,onReady,onAccessLost,onDirtyChange,resetToken}){
   const id=detail.task.id,revision=detail.task.revision;
   const [data,setData]=useState(null),[error,setError]=useState(''),[loading,setLoading]=useState(true),[refresh,setRefresh]=useState(0);
   const [query,setQuery]=useState({page:1,limit:25,search:'',sellerId:'',brand:'',outcome:''}),[search,setSearch]=useState(''),[brand,setBrand]=useState('');
   const [selected,setSelected]=useState(null),[action,setAction]=useState({reason:'UNKNOWN',disposition:'INVESTIGATING',note:'',evidenceId:null});
   const [history,setHistory]=useState(null),[historyError,setHistoryError]=useState(''),[historyLoading,setHistoryLoading]=useState(false),[historyItem,setHistoryItem]=useState(null);
-  const gen=useRef(0),hgen=useRef(0),readyRef=useRef(onReady);
+  const gen=useRef(0),hgen=useRef(0),readyRef=useRef(onReady),accessRef=useRef(onAccessLost),dirtyRef=useRef(onDirtyChange);
   readyRef.current=onReady;
+  accessRef.current=onAccessLost;dirtyRef.current=onDirtyChange;
+  function denied(e){
+    if(![401,403,404].includes(e.status))return false;
+    gen.current++;hgen.current++;setData(null);setSelected(null);setHistory(null);setHistoryItem(null);
+    setLoading(false);setHistoryLoading(false);dirtyRef.current?.(false);accessRef.current?.(e);return true;
+  }
+  useEffect(()=>{
+    setSelected(null);hgen.current++;setHistory(null);setHistoryItem(null);setHistoryLoading(false);dirtyRef.current?.(false);
+  },[id,revision,resetToken]);
+  useEffect(()=>()=>{gen.current++;hgen.current++;},[]);
   useEffect(()=>{
     const g=++gen.current;setLoading(true);setError('');readyRef.current?.(false);
     tasksApi.employeeBuyBox(id,query).then(r=>{if(g!==gen.current)return;setData(r.data);readyRef.current?.(Number(r.data.summary.eligible)>0&&Number(r.data.summary.pendingActions)===0);})
-      .catch(e=>{if(g===gen.current){setData(null);setError(e.message);readyRef.current?.(false);}})
+      .catch(e=>{if(g===gen.current){setData(null);setError(e.message);readyRef.current?.(false);denied(e);}})
       .finally(()=>{if(g===gen.current)setLoading(false);});
     return()=>{gen.current++;};
   },[id,revision,query,refresh]);
   const active=detail.executionEnabled&&detail.task.status==='IN_PROGRESS';
   const update=q=>setQuery(old=>({...old,...q,page:1}));
-  function openAction(row){setSelected(row);setAction({reason:row.reason||'UNKNOWN',disposition:row.disposition||'INVESTIGATING',note:row.note||'',evidenceId:null});}
+  function openAction(row){setSelected(row);dirtyRef.current?.(true);setAction({reason:row.reason||'UNKNOWN',disposition:row.disposition||'INVESTIGATING',note:row.note||'',evidenceId:null});}
   async function saveAction(){
     if(!selected||busy)return;
     const ok=await onCommand('BBX_ACTION',null,{buyBoxAction:{itemId:selected.id,observationId:selected.observationId||null,...action}});
-    if(ok){setSelected(null);setRefresh(x=>x+1);}
+    if(ok){setSelected(null);dirtyRef.current?.(false);setRefresh(x=>x+1);}
   }
   async function openHistory(row){
     const g=++hgen.current;setHistoryItem(row);setHistory(null);setHistoryError('');setHistoryLoading(true);
     try{const r=await tasksApi.employeeBuyBoxHistory(id,row.id);if(g===hgen.current)setHistory(r.data);}
-    catch(e){if(g===hgen.current)setHistoryError(e.message);}
+    catch(e){if(g===hgen.current){setHistoryError(e.message);denied(e);}}
     finally{if(g===hgen.current)setHistoryLoading(false);}
   }
   const columns=[
@@ -68,7 +78,7 @@ export default function ReplacementBuyBoxWorkspace({detail,busy,onCommand,onRead
       </>}
       {!data&&!error&&!loading&&<Empty description="No Buy Box data available"/>}
     </Spin>
-    <Modal title={selected?'Record action · '+selected.asin:'Record action'} open={Boolean(selected)} onCancel={()=>{if(!busy)setSelected(null);}} onOk={saveAction} confirmLoading={busy} okText="Save action" okButtonProps={{disabled:action.note.trim().length<5||!active||busy}} destroyOnHidden>
+    <Modal title={selected?'Record action · '+selected.asin:'Record action'} open={Boolean(selected)} onCancel={()=>{if(!busy){setSelected(null);dirtyRef.current?.(false);}}} onOk={saveAction} confirmLoading={busy} okText="Save action" okButtonProps={{disabled:action.note.trim().length<5||!active||busy}} destroyOnHidden>
       {selected&&<Form layout="vertical">
         <Text type="secondary">{selected.sellerName} · {selected.brand||'Unspecified brand'}</Text><div style={{marginBottom:12}}><Outcome value={selected.outcome}/></div>
         <Form.Item label="Suspected reason"><Select value={action.reason} options={opts(reasons)} onChange={reason=>setAction(old=>({...old,reason}))}/></Form.Item>

@@ -5,7 +5,7 @@ const authHeaders = () => {
   return token ? { Authorization: `Bearer ${token}` } : {};
 };
 
-async function call(path, { method = 'GET', body } = {}) {
+async function call(path, { method = 'GET', body, signal } = {}) {
   const res = await fetch(`${API_BASE}${path}`, {
     method,
     headers: {
@@ -13,6 +13,7 @@ async function call(path, { method = 'GET', body } = {}) {
       ...authHeaders(),
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
+    ...(signal ? { signal } : {}),
   });
   let payload;
   try { payload = await res.json(); } catch { payload = null; }
@@ -65,13 +66,18 @@ const studioPath='/pems/replacement/studio';
 const versionPath=(templateId,versionId)=>studioPath+'/templates/'+encodeURIComponent(templateId)+'/versions/'+encodeURIComponent(versionId);
 const tasksApi = {
   oversightStatus: mode => call(withQuery(oversightPath + '/status', { mode })),
+  oversightEvents: (mode, filters = {}, options = {}) => call(withQuery(oversightPath + '/events', { ...filters, mode }), { signal: options.signal }),
   oversightTasks: (mode, filters = {}) => call(withQuery(oversightPath + '/tasks', { ...filters, mode })),
   oversightTask: (mode, id) => call(withQuery(oversightPath + '/tasks/' + encodeURIComponent(id), { mode })),
+  oversightReviewHistory: (mode, id, filters = {}) => call(withQuery(oversightPath + '/tasks/' + encodeURIComponent(id) + '/review-history', { ...filters, mode })),
   oversightSubmissionItems: (mode, id, filters = {}) => call(withQuery(oversightPath + '/tasks/' + encodeURIComponent(id) + '/submission-items', { ...filters, mode })),
   oversightEvidence: (mode, id, evidenceId) => callDownload(withQuery(oversightPath + '/tasks/' + encodeURIComponent(id) + '/evidence/' + encodeURIComponent(evidenceId), { mode })),
+  reviewDecision: (id, body) => call(oversightPath + '/tasks/' + encodeURIComponent(id) + '/decisions', { method: 'POST', body }),
   employeeWorkspaceStatus:()=>call('/pems/replacement/employee/status'),
+  employeeWorkspaceEvents:(filters = {}, options = {})=>call(withQuery('/pems/replacement/employee/events', filters), { signal: options.signal }),
   employeeWorkspaceTasks:(page=1,limit=25)=>call('/pems/replacement/employee/tasks?'+new URLSearchParams({page,limit})),
   employeeWorkspaceTask:id=>call('/pems/replacement/employee/tasks/'+encodeURIComponent(id)),
+  employeeReviewHistory:(id,filters={})=>call(withQuery('/pems/replacement/employee/tasks/'+encodeURIComponent(id)+'/review-history',filters)),
   employeeBuyBox:(id,filters={})=>call('/pems/replacement/employee/tasks/'+encodeURIComponent(id)+'/buy-box?'+new URLSearchParams(filters)),
   employeeBuyBoxHistory:(id,itemId)=>call('/pems/replacement/employee/tasks/'+encodeURIComponent(id)+'/buy-box/items/'+encodeURIComponent(itemId)+'/history'),
   employeeWorkspaceCommand:(id,body)=>call('/pems/replacement/employee/tasks/'+encodeURIComponent(id)+'/commands',{method:'POST',body}),

@@ -23,6 +23,7 @@ const oversight=require('../../services/pems/replacementOversightService');
 const studioMigration=require('../../migrations/116_tasks_replacement_studio');
 const executionMigration=require('../../migrations/117_tasks_replacement_execution');
 const buyBoxMigration=require('../../migrations/118_tasks_buy_box_workspace');
+const reviewMigration=require('../../migrations/119_tasks_replacement_review');
 const service=require('../../services/pems/pemsService');
 const run=process.env.PEMS_SQLSERVER_SMOKE==='1'?test:test.skip;
 async function connect(database){
@@ -35,8 +36,8 @@ const draft=()=>({name:'Foundation workflow',viewKey:'STANDARD_V1',marketplace:'
 run('actual replacement migration, canonical admission, retirement, scope and rollback on SQL Server',async()=>{
   const db='TasksReplacement_'+crypto.randomUUID().replace(/-/g,'').slice(0,20);
   const master=await connect('master');
-  const flags=['PEMS_REPLACEMENT_FOUNDATION_ENABLED','PEMS_PIN_VIEW_SNAPSHOTS','PEMS_STRICT_ACTIVITY_GATES','PEMS_V2_EXECUTION_ENABLED','PEMS_REPLACEMENT_EXECUTION_ENABLED'];
-  const old=Object.fromEntries(flags.map(k=>[k,process.env[k]]));flags.slice(0,-1).forEach(k=>process.env[k]='true');delete process.env.PEMS_REPLACEMENT_EXECUTION_ENABLED;
+  const flags=['PEMS_REPLACEMENT_FOUNDATION_ENABLED','PEMS_PIN_VIEW_SNAPSHOTS','PEMS_STRICT_ACTIVITY_GATES','PEMS_V2_EXECUTION_ENABLED','PEMS_REPLACEMENT_EXECUTION_ENABLED','PEMS_REPLACEMENT_REVIEW_ENABLED'];
+  const old=Object.fromEntries(flags.map(k=>[k,process.env[k]]));flags.slice(0,4).forEach(k=>process.env[k]='true');delete process.env.PEMS_REPLACEMENT_EXECUTION_ENABLED;delete process.env.PEMS_REPLACEMENT_REVIEW_ENABLED;
   const q=statement=>mockPool.request().query(statement);
   try{
     await master.request().query('CREATE DATABASE ['+db+']');
@@ -47,6 +48,7 @@ run('actual replacement migration, canonical admission, retirement, scope and ro
     await studioMigration.up(mockPool,sql);await studioMigration.up(mockPool,sql);
     await executionMigration.up(mockPool,sql);await executionMigration.up(mockPool,sql);
     await buyBoxMigration.up(mockPool,sql);await buyBoxMigration.up(mockPool,sql);
+    await reviewMigration.up(mockPool,sql);await reviewMigration.up(mockPool,sql);
     await expect(foundation.retireTemplate({templateId:'legacy',actorId:'worker'})).rejects.toMatchObject({status:403});
     await expect(service.deleteTemplate('legacy','admin')).resolves.toMatchObject({retired:true,alreadyRetired:false});
     await expect(service.deleteTemplate('legacy','admin')).resolves.toMatchObject({alreadyRetired:true});
@@ -280,6 +282,124 @@ run('actual replacement migration, canonical admission, retirement, scope and ro
     await expect(oversight.detail({actorId:'reviewer',mode:'reviews',taskId:bt.id})).rejects.toMatchObject({status:404});
     await q("UPDATE dbo.Sellers SET Marketplace=NULL WHERE Id='s2'");
     await expect(oversight.list({actorId:'admin',query:{mode:'operations'}})).resolves.toMatchObject({pagination:{total:0}});
+    // Phase 5: all changes below exercise real canonical SQL transactions.
+    await q("UPDATE dbo.Sellers SET Marketplace='amazon.in' WHERE Id='s2'");
+    const reviewDetail=taskId=>oversight.detail({actorId:'reviewer',mode:'reviews',taskId});
+    const decide=async(taskId,decision,requestId,extra={})=>{
+      const current=await reviewDetail(taskId);
+      return oversight.reviewDecision({actorId:'reviewer',taskId,command:{requestId,decision,
+        expectedRevision:current.task.revision,submissionId:current.submission.id,submissionRevision:current.submission.revision,...extra}});
+    };
+    const originalGeneric=await reviewDetail(tid),originalBbx=await reviewDetail(bt.id);
+    const originalGenericHash=originalGeneric.submission.snapshotHash;
+    const disabledDecision={requestId:'review_disabled',expectedRevision:originalGeneric.task.revision,
+      submissionId:originalGeneric.submission.id,submissionRevision:originalGeneric.submission.revision,decision:'BEGIN_REVIEW'};
+    await expect(oversight.reviewDecision({actorId:'reviewer',taskId:tid,command:disabledDecision})).rejects.toMatchObject({code:'TASK_REVIEW_DISABLED'});
+    process.env.PEMS_REPLACEMENT_REVIEW_ENABLED='true';
+    await expect(oversight.status({actorId:'reviewer',mode:'reviews'})).resolves.toMatchObject({decisionsEnabled:true,verificationEnabled:false});
+    await expect(foundation.employeeWorkspaceStatus({actorId:'worker'})).resolves.toMatchObject({reviewEnabled:true});
+    const baseline=await foundation.employeeEvents({actorId:'worker'});
+    expect(baseline).toMatchObject({events:[],hasMore:false,reconcile:true});expect(typeof baseline.cursor).toBe('string');
+    // Even an administrator cannot review their own task or bypass assignment.
+    await q("UPDATE dbo.Users SET RoleId='admin-role' WHERE Id='worker'");
+    await expect(oversight.reviewDecision({actorId:'worker',taskId:tid,command:disabledDecision})).rejects.toMatchObject({status:404});
+    await expect(oversight.reviewDecision({actorId:'admin',taskId:tid,command:disabledDecision})).rejects.toMatchObject({status:404});
+    await q("UPDATE dbo.Users SET RoleId='worker-role' WHERE Id='worker'; DELETE dbo.UserSellers WHERE UserId='reviewer' AND SellerId='s2'");
+    await expect(oversight.reviewDecision({actorId:'reviewer',taskId:tid,command:disabledDecision})).rejects.toMatchObject({status:404});
+    await q("INSERT dbo.UserSellers VALUES('reviewer','s2'); DELETE dbo.RolePermissions WHERE RoleId='scoped-reviewer' AND PermissionId='approve'");
+    await expect(oversight.reviewDecision({actorId:'reviewer',taskId:tid,command:disabledDecision})).rejects.toMatchObject({status:403});
+    await q("INSERT dbo.RolePermissions VALUES('scoped-reviewer','approve')");
+    // A failed invalidation rolls back the review, task projection and receipt.
+    const outboxCount=(await q('SELECT COUNT(*) n FROM dbo.PemsReplacementOutbox')).recordset[0].n;
+    await q("CREATE TRIGGER dbo.TR_Test_ReviewOutboxFailure ON dbo.PemsReplacementOutbox AFTER INSERT AS BEGIN THROW 51999,'Injected review outbox failure.',1; END");
+    await expect(decide(tid,'REWORK','review_rollback',{feedback:'Recheck the evidence.'})).rejects.toThrow();
+    await q('DROP TRIGGER dbo.TR_Test_ReviewOutboxFailure');
+    expect((await detail()).task.revision).toBe(originalGeneric.task.revision);
+    expect((await q('SELECT COUNT(*) n FROM dbo.PemsTaskReviews WHERE ReplacementSubmissionId IS NOT NULL')).recordset[0].n).toBe(0);
+    expect((await q('SELECT COUNT(*) n FROM dbo.PemsReplacementOutbox')).recordset[0].n).toBe(outboxCount);
+    expect((await q("SELECT COUNT(*) n FROM dbo.PemsReplacementCommandReceipts WHERE RequestId='review_rollback'")).recordset[0].n).toBe(0);
+    // Polling concurrently with a decision must not deadlock or advance past it.
+    const [begun,earlyFeed]=await Promise.all([
+      decide(tid,'BEGIN_REVIEW','review_begin'),foundation.employeeEvents({actorId:'worker',cursor:baseline.cursor})]);
+    const afterBegin=await foundation.employeeEvents({actorId:'worker',cursor:earlyFeed.cursor});
+    expect([...earlyFeed.events,...afterBegin.events].some(e=>e.taskId===tid&&e.revision===begun.revision)).toBe(true);
+    const current=await reviewDetail(tid);
+    const returning={requestId:'review_return',decision:'REWORK',feedback:'Correct the submitted control.',
+      expectedRevision:current.task.revision,submissionId:current.submission.id,submissionRevision:current.submission.revision};
+    const competing={...returning,requestId:'review_reject',decision:'REJECT',feedback:'Provide a corrected control.'};
+    const decisions=await Promise.allSettled([
+      oversight.reviewDecision({actorId:'reviewer',taskId:tid,command:returning}),
+      oversight.reviewDecision({actorId:'reviewer',taskId:tid,command:competing})]);
+    expect(decisions.filter(r=>r.status==='fulfilled')).toHaveLength(1);
+    expect(decisions.find(r=>r.status==='rejected').reason).toMatchObject({code:'TASK_REVIEW_REVISION_CONFLICT'});
+    const committed=decisions.find(r=>r.status==='fulfilled').value;
+    const committedCommand=committed.decision==='REWORK'?returning:competing;
+    await expect(oversight.reviewDecision({actorId:'reviewer',taskId:tid,command:committedCommand})).resolves.toMatchObject({reviewId:committed.reviewId,replayed:true,revision:committed.revision});
+    await expect(oversight.reviewDecision({actorId:'reviewer',taskId:tid,command:{...committedCommand,feedback:'Different content'}})).rejects.toMatchObject({code:'TASK_EXECUTION_REVISION_CONFLICT'});
+    const returned=await detail();expect(returned.review).toMatchObject({canStartRework:true,latestDecision:{id:committed.reviewId,feedback:committedCommand.feedback}});
+    expect(returned.task.revision).toBe(committed.revision);
+    // Durable notifications contain only invalidation metadata, and pages do not lose entries.
+    const pageOne=await foundation.employeeEvents({actorId:'worker',cursor:baseline.cursor,limit:1});
+    expect(pageOne.events).toHaveLength(1);expect(pageOne.hasMore).toBe(true);
+    const pageTwo=await foundation.employeeEvents({actorId:'worker',cursor:pageOne.cursor,limit:100});
+    expect(pageTwo.events.some(e=>e.revision===committed.revision&&e.taskId===tid)).toBe(true);
+    for(const event of [...pageOne.events,...pageTwo.events])expect(Object.keys(event).sort()).toEqual(['id','revision','taskId','type']);
+    await q("DELETE dbo.UserSellers WHERE UserId='worker' AND SellerId='s2'");
+    await expect(foundation.employeeEvents({actorId:'worker',cursor:baseline.cursor})).resolves.toMatchObject({events:[]});
+    await expect(detail()).rejects.toMatchObject({status:403});
+    await q("INSERT dbo.UserSellers VALUES('worker','s2'); DELETE dbo.RolePermissions WHERE RoleId='scoped-reviewer' AND PermissionId='approve'");
+    await expect(oversight.reviewDecision({actorId:'reviewer',taskId:tid,command:committedCommand})).rejects.toMatchObject({status:403});
+    await expect(oversight.events({actorId:'reviewer',mode:'reviews',cursor:'0'})).rejects.toMatchObject({status:403});
+    await q("INSERT dbo.RolePermissions VALUES('scoped-reviewer','approve')");
+    const beforeActivity=returned.plan.phases[0].activities[0];
+    await command({requestId:'review_rework_start',expectedRevision:returned.task.revision,command:'START_REWORK'});
+    const reopened=await get('verify');expect(reopened.completed).toBe(false);expect(reopened.output).toEqual(beforeActivity.output);expect(reopened.revision).toBeGreaterThan(beforeActivity.revision);
+    await step('verify','COMPLETE','review_rework_complete');
+    const readyAgain=await detail();
+    const resubmitted=await command({requestId:'review_resubmit',expectedRevision:readyAgain.task.revision,command:'SUBMIT'});
+    expect(resubmitted.submissionId).not.toBe(originalGeneric.submission.id);
+    const oldStored=(await q("SELECT SnapshotHash FROM dbo.PemsReplacementSubmissions WHERE Id='"+originalGeneric.submission.id+"'")).recordset[0];expect(oldStored.SnapshotHash).toBe(originalGenericHash);
+    await expect(oversight.reviewDecision({actorId:'reviewer',taskId:tid,command:{...returning,requestId:'stale_previous_submission',expectedRevision:resubmitted.revision}})).rejects.toMatchObject({code:'TASK_REVIEW_REVISION_CONFLICT'});
+    const approved=await decide(tid,'APPROVE','review_approve_resubmission');
+    expect(approved.status).toBe('APPROVED');expect((await detail()).review.latestDecision.decision).toBe('APPROVE');
+    await expect(oversight.reviewHistory({actorId:'reviewer',taskId:tid,mode:'reviews',query:{limit:1,page:2}})).resolves.toMatchObject({historyPagination:{total:2,page:2,limit:1}});
+    // Submitted Buy Box exceptions are item-qualified, immutable, and never recovered by human acceptance.
+    await expect(decide(bt.id,'APPROVE','bbx_review_early')).rejects.toMatchObject({code:'TASK_REVIEW_ITEMS_PENDING'});
+    await expect(decide(bt.id,'ACCEPT_ITEM','bbx_review_foreign',{itemId:rows.items[0].Id})).rejects.toMatchObject({status:404});
+    const healthy=(await oversight.submissionItems({actorId:'reviewer',taskId:bt.id,query:{mode:'reviews'}})).items.find(i=>i.outcome==='WON');
+    await expect(decide(bt.id,'ACCEPT_ITEM','bbx_review_healthy',{itemId:healthy.id})).rejects.toMatchObject({status:400});
+    await decide(bt.id,'ACCEPT_ITEM','bbx_review_accept',{itemId:lost.id});
+    await expect(reviewDetail(bt.id)).resolves.toMatchObject({review:{canApprove:true,itemSummary:{total:1,accepted:1,returned:0,pending:0}}});
+    await decide(bt.id,'RETURN_ITEM','bbx_review_return_item',{itemId:lost.id,feedback:'Add the seller response to this item.'});
+    await expect(reviewDetail(bt.id)).resolves.toMatchObject({review:{canApprove:false,itemSummary:{accepted:0,returned:1}}});
+    await decide(bt.id,'REWORK','bbx_review_return',{feedback:'Address the returned item.'});
+    const oldEpoch=(await q("SELECT ReplacementEvidenceEpoch epoch FROM dbo.PemsActivities WHERE TaskInstanceId='"+bt.id+"'")).recordset[0].epoch;
+    await bcmd('START_REWORK','bbx_rework_start');
+    expect((await q("SELECT ReplacementEvidenceEpoch epoch FROM dbo.PemsActivities WHERE TaskInstanceId='"+bt.id+"'")).recordset[0].epoch).toBe(oldEpoch+1);
+    expect((await bdeta()).evidence.every(e=>!e.currentEpoch)).toBe(true);
+    // A new competitor observation provides a stable identity for the next two rework rounds.
+    await q("INSERT dbo.PemsBbxObservations(Id,RunId,RequestId,SellerId,CatalogId,AsinCode,Marketplace,ContextKey,Provider,Kind,WinnerMerchantId,Diagnostic,ReceivedAtUtc,ObservedAtUtc,PayloadHash) VALUES ('ob4','run4','req4','s2','a2','SAME','amazon.in','CREATORS_DEFAULT_IN','FIXTURE','MARKED_WINNER','OUR1','FIXTURE',SYSUTCDATETIME(),DATEADD(SECOND,-1,SYSUTCDATETIME()),REPLICATE('d',64))");
+    const completeBbx=async requestId=>{const a=(await bdeta()).plan.phases[0].activities[0];return bcmd('COMPLETE',requestId,{activityId:a.activityId,activityRevision:a.revision});};
+    const refreshedAction={itemId:lost.id,observationId:'ob4',reason:'UNKNOWN',disposition:'WAITING_SELLER',note:'Seller contacted again; response is pending.'};
+    await completeBbx('bbx_rework_complete');await bcmd('BBX_ACTION','bbx_rework_action',{buyBoxAction:refreshedAction});
+    await bcmd('SUBMIT','bbx_resubmit');
+    await decide(bt.id,'REWORK','bbx_second_return',{feedback:'Confirm the seller response before acceptance.'});
+    await bcmd('START_REWORK','bbx_second_start');await completeBbx('bbx_second_complete');
+    await expect(buyBox()).resolves.toMatchObject({summary:{pendingActions:1,actionsRecorded:0}});
+    await expect(bcmd('SUBMIT','bbx_reused_old_action')).rejects.toMatchObject({code:'TASK_BBX_ACTIONS_PENDING'});
+    await bcmd('BBX_ACTION','bbx_second_action',{buyBoxAction:{...refreshedAction,note:'Recorded a new seller response after rework.'}});
+    const finalBbxSubmission=await bcmd('SUBMIT','bbx_second_submit');
+    await expect(oversight.reviewDecision({actorId:'reviewer',taskId:bt.id,command:{requestId:'bbx_stale_review',expectedRevision:finalBbxSubmission.revision,
+      submissionId:originalBbx.submission.id,submissionRevision:originalBbx.submission.revision,decision:'APPROVE'}})).rejects.toMatchObject({code:'TASK_REVIEW_REVISION_CONFLICT'});
+    await decide(bt.id,'ACCEPT_ITEM','bbx_final_accept',{itemId:lost.id});
+    await decide(bt.id,'APPROVE','bbx_final_approve');
+    expect((await bdeta()).task.status).toBe('APPROVED');
+    expect((await q("SELECT CompletedAt FROM dbo.PemsTaskInstances WHERE Id='"+bt.id+"'")).recordset[0].CompletedAt).toBeNull();
+    expect((await q("SELECT COUNT(*) n FROM dbo.PemsTaskIncidents WHERE SignalCode='BUY_BOX' AND ClosedAtUtc IS NULL")).recordset[0].n).toBe(1);
+    expect((await q("SELECT Outcome,ObservationId FROM dbo.PemsBbxSubmissionItems WHERE SubmissionId='"+originalBbx.submission.id+"' AND ItemId='"+lost.id+"'")).recordset[0]).toMatchObject({Outcome:'LOST',ObservationId:'ob2'});
+    await expect(q("UPDATE dbo.PemsTaskReviews SET Feedback='changed' WHERE ReplacementSubmissionId IS NOT NULL")).rejects.toThrow();
+    await expect(q("DELETE dbo.PemsReplacementOutbox")).rejects.toThrow();
+    expect((await q('SELECT COUNT(*) n FROM dbo.PemsReplacementWriteGrants')).recordset[0].n).toBe(0);
   } finally{
     if(mockPool)await mockPool.close().catch(()=>{});
     await master.request().query("IF DB_ID('"+db+"') IS NOT NULL BEGIN ALTER DATABASE ["+db+"] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE ["+db+"]; END;").catch(()=>{});

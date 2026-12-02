@@ -7,6 +7,8 @@ const { projectExecution, validateReplacementConditions } = require('./replaceme
 const execution = require('./replacementExecutionPersistence');
 const bbx=require('./replacementBuyBoxContract');
 const bbxService=require('./replacementBuyBoxService');
+const review=require('./replacementReviewPersistence');
+const outbox=require('./replacementOutbox');
 const error = (code, message, status = 409) => Object.assign(new Error(message), { code, status });
 const fail = (message) => error('TASK_FOUNDATION_INVALID', message, 400);
 const deny = () => error('TASK_FOUNDATION_FORBIDDEN', 'Task operation is not authorized.', 403);
@@ -72,6 +74,9 @@ function enabled() {
 }
 function executionEnabled() {
   return enabled() && process.env.PEMS_REPLACEMENT_EXECUTION_ENABLED === 'true';
+}
+function reviewEnabled() {
+  return executionEnabled() && process.env.PEMS_REPLACEMENT_REVIEW_ENABLED === 'true';
 }
 function requireExecution() {
   if(!executionEnabled())throw error('TASK_EXECUTION_DISABLED','Replacement execution is disabled.');
@@ -377,7 +382,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
     return transaction(async tx=>{
       const user=await actor(tx,actorId);
       assertCapability(user,'tasks_view');assertCapability(user,'tasks_execute');
-      return {enabled:true,executionEnabled:executionEnabled()};
+      return {enabled:true,executionEnabled:executionEnabled(),reviewEnabled:reviewEnabled()};
     });
   }
   async function listEmployeeWorkspace({actorId,page=1,limit=25}){
@@ -389,7 +394,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
       let sellers;
       try{sellers=await portfolio(tx,user,'amazon.in');}catch(e){
         if(e.code!=='TASK_PORTFOLIO_UNAVAILABLE')throw e;
-        return {tasks:[],pagination:{page,limit,total:0},executionEnabled:executionEnabled()};
+        return {tasks:[],pagination:{page,limit,total:0},executionEnabled:executionEnabled(),reviewEnabled:reviewEnabled()};
       }
       const make=()=>tx.request().input('uid',sql.VarChar(50),user.Id).input('allowed',sql.NVarChar(sql.MAX),JSON.stringify(sellers.map(s=>s.Id)));
       // Full-portfolio predicate: do not return counts or details for a task
@@ -397,12 +402,12 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
       const where="i.AssignedTo=@uid AND i.ReplacementVersionId IS NOT NULL AND EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b WHERE b.TaskInstanceId=i.Id) AND NOT EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b WHERE b.TaskInstanceId=i.Id AND (b.MarketplaceSnapshot IS NULL OR b.MarketplaceSnapshot<>'amazon.in' OR NOT EXISTS(SELECT 1 FROM OPENJSON(@allowed) j WHERE j.value=b.SellerId)))";
       const total=(await make().query('SELECT COUNT_BIG(*) n FROM dbo.PemsTaskInstances i WHERE '+where+';')).recordset[0].n;
       const rows=(await make().input('skip',sql.Int,(page-1)*limit).input('take',sql.Int,limit)
-        .query('SELECT i.Id id,i.Title title,i.Status status,i.DueDate dueDate,i.ReplacementVersionId versionId,i.ReplacementOccurrenceUtc occurrenceAt,(SELECT COUNT(*) FROM dbo.PemsTaskBrands b WHERE b.TaskInstanceId=i.Id) portfolioCount FROM dbo.PemsTaskInstances i WHERE '+where+' ORDER BY i.DueDate,i.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;')).recordset;
-      return {tasks:rows,pagination:{page,limit,total:Number(total)},executionEnabled:executionEnabled()};
+        .query('SELECT i.Id id,i.Title title,i.Status status,i.ReviewStatus reviewStatus,i.ReplacementRevision revision,i.DueDate dueDate,i.ReplacementVersionId versionId,i.ReplacementOccurrenceUtc occurrenceAt,(SELECT COUNT(*) FROM dbo.PemsTaskBrands b WHERE b.TaskInstanceId=i.Id) portfolioCount FROM dbo.PemsTaskInstances i WHERE '+where+' ORDER BY i.DueDate,i.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;')).recordset;
+      return {tasks:rows,pagination:{page,limit,total:Number(total)},executionEnabled:executionEnabled(),reviewEnabled:reviewEnabled()};
     });
   }
   async function lockEmployeeTask(tx,user,taskId){
-    const task=(await tx.request().input('tid',sql.VarChar(50),id(taskId)).query('SELECT Id,AssignedTo,ReviewerId,Status,Title,Description,DueDate,ReplacementVersionId,ReplacementRevision,ViewDefinitionSnapshot FROM dbo.PemsTaskInstances WITH(UPDLOCK,HOLDLOCK) WHERE Id=@tid AND ReplacementVersionId IS NOT NULL;')).recordset[0];
+    const task=(await tx.request().input('tid',sql.VarChar(50),id(taskId)).query('SELECT Id,AssignedTo,ReviewerId,Status,ReviewStatus,Title,Description,DueDate,ReplacementVersionId,ReplacementRevision,ReplacementReworkAfterRevision,ViewDefinitionSnapshot FROM dbo.PemsTaskInstances WITH(UPDLOCK,HOLDLOCK) WHERE Id=@tid AND ReplacementVersionId IS NOT NULL;')).recordset[0];
     if(!task)throw error('TASK_NOT_FOUND','Task not found.',404);
     const sellers=await taskPortfolio(tx,taskId);
     assertTask(user,task,sellers,'execute',{...deps,active:true});
@@ -419,7 +424,27 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
       const evidence=(await tx.request().input('tid',sql.VarChar(50),taskId).query('SELECT e.Id id,e.ActivityId activityId,e.FileName name,e.FileSize size,e.MimeType mime,CASE WHEN e.ReplacementEvidenceEpoch=a.ReplacementEvidenceEpoch THEN 1 ELSE 0 END currentEpoch FROM dbo.PemsEvidence e JOIN dbo.PemsActivities a ON a.Id=e.ActivityId AND a.TaskInstanceId=e.TaskInstanceId JOIN dbo.PemsReplacementEvidenceBlobs b ON b.EvidenceId=e.Id WHERE e.TaskInstanceId=@tid ORDER BY e.Id;')).recordset;
       const visibleIds=new Set(plan.phases.flatMap(p=>p.activities).filter(a=>a.visibility==='VISIBLE').map(a=>a.activityId));
       const submission=(await tx.request().input('tid',sql.VarChar(50),taskId).query('SELECT TOP(1) Id id,Revision revision,SubmittedAtUtc submittedAt FROM dbo.PemsReplacementSubmissions WHERE TaskInstanceId=@tid ORDER BY Revision DESC;')).recordset[0]||null;
-      return {task:{id:task.Id,title:task.Title,description:task.Description,status:task.Status,dueDate:task.DueDate,versionId:task.ReplacementVersionId,revision:task.ReplacementRevision},portfolioCount:sellers.length,plan,evidence:evidence.filter(e=>visibleIds.has(e.activityId)),submission,executionEnabled:executionEnabled()};
+      const reviews=await review.projection(tx,sql,task,submission?.id,reviewEnabled(),false);
+      return {task:{id:task.Id,title:task.Title,description:task.Description,status:task.Status,reviewStatus:task.ReviewStatus,dueDate:task.DueDate,versionId:task.ReplacementVersionId,revision:task.ReplacementRevision},portfolioCount:sellers.length,plan,evidence:evidence.filter(e=>visibleIds.has(e.activityId)),submission,
+        review:{...reviews,canStartRework:reviews.canStartRework&&executionEnabled()},executionEnabled:executionEnabled()};
+    });
+  }
+  async function employeeReviewHistory({actorId,taskId,page,limit}){
+    requireEnabled();id(taskId);
+    return transaction(async tx=>{
+      const user=await actor(tx,actorId);await lockEmployeeTask(tx,user,taskId);
+      return review.history(tx,sql,taskId,{page,limit});
+    });
+  }
+  async function employeeEvents({actorId,cursor,limit}){
+    requireEnabled();outbox.input(cursor,limit);
+    return transaction(async tx=>{
+      const user=await actor(tx,actorId);assertCapability(user,'tasks_view');assertCapability(user,'tasks_execute');
+      let sellers=[];
+      try{sellers=await portfolio(tx,user,'amazon.in');}catch(e){if(e.code!=='TASK_PORTFOLIO_UNAVAILABLE')throw e;}
+      const scoped=()=>({request:tx.request().input('uid',sql.VarChar(50),user.Id).input('allowed',sql.NVarChar(sql.MAX),JSON.stringify(sellers.map(s=>s.Id))),
+        where:"i.AssignedTo=@uid AND i.ReplacementVersionId IS NOT NULL AND EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b WHERE b.TaskInstanceId=i.Id) AND NOT EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b WHERE b.TaskInstanceId=i.Id AND (b.MarketplaceSnapshot IS NULL OR b.MarketplaceSnapshot<>'amazon.in' OR NOT EXISTS(SELECT 1 FROM OPENJSON(@allowed) j WHERE j.value=b.SellerId)))"});
+      return outbox.read(tx,sql,user.Id,{cursor,limit},scoped);
     });
   }
   async function getBuyBoxWorkspace({actorId,taskId,query}){
@@ -460,7 +485,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
       return row;
     });
   }
-  return {retireTemplate,createDraft,updateDraft,publishVersion,admitOccurrence,getOccurrence,createStudioDraft,listStudioVersions,getStudioVersion,previewStudioDefinition,employeeWorkspaceStatus,listEmployeeWorkspace,getEmployeeWorkspace,employeeCommand,downloadEmployeeEvidence,getBuyBoxWorkspace,getBuyBoxItemHistory};
+  return {retireTemplate,createDraft,updateDraft,publishVersion,admitOccurrence,getOccurrence,createStudioDraft,listStudioVersions,getStudioVersion,previewStudioDefinition,employeeWorkspaceStatus,listEmployeeWorkspace,getEmployeeWorkspace,employeeCommand,downloadEmployeeEvidence,getBuyBoxWorkspace,getBuyBoxItemHistory,employeeEvents,employeeReviewHistory};
 }
 let live;
 function service(){
@@ -473,7 +498,7 @@ function service(){
   }
   return live;
 }
-module.exports={definition,utc,enabled,executionEnabled,assertCapability,assertPortfolio,assertTask,makeFoundation,
+module.exports={definition,utc,enabled,executionEnabled,reviewEnabled,assertCapability,assertPortfolio,assertTask,makeFoundation,
   retireTemplate:(args)=>service().retireTemplate(args),
   createDraft:(args)=>service().createDraft(args),updateDraft:(args)=>service().updateDraft(args),
   publishVersion:(args)=>service().publishVersion(args),admitOccurrence:(args)=>service().admitOccurrence(args),
@@ -485,4 +510,5 @@ module.exports={definition,utc,enabled,executionEnabled,assertCapability,assertP
   employeeWorkspaceStatus:(args)=>service().employeeWorkspaceStatus(args),
   listEmployeeWorkspace:(args)=>service().listEmployeeWorkspace(args),
   getEmployeeWorkspace:(args)=>service().getEmployeeWorkspace(args),
+  employeeEvents:(args)=>service().employeeEvents(args),employeeReviewHistory:(args)=>service().employeeReviewHistory(args),
   employeeCommand:(args)=>service().employeeCommand(args),downloadEmployeeEvidence:(args)=>service().downloadEmployeeEvidence(args),getBuyBoxWorkspace:(args)=>service().getBuyBoxWorkspace(args),getBuyBoxItemHistory:(args)=>service().getBuyBoxItemHistory(args)};

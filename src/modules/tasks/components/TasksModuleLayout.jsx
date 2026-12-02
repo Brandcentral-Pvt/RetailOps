@@ -1,18 +1,45 @@
 import React from 'react';
+import { ConfigProvider } from 'antd';
+import { AppstoreOutlined, CalendarOutlined, CheckSquareOutlined, FileTextOutlined, TeamOutlined } from '@ant-design/icons';
 import { NavLink, Outlet } from 'react-router-dom';
 import { useAuth } from '../../../contexts/AuthContext';
 import { visibleTaskSections } from '../utils/taskNavigation';
 import '../task-module.css';
 
+const sectionIcons = {
+  'my-day': CalendarOutlined,
+  'task-templates': AppstoreOutlined,
+  operations: TeamOutlined,
+  'task-reviews': CheckSquareOutlined,
+  'task-reports': FileTextOutlined,
+};
+
+// This palette belongs to the task workspace, including its portal dialogs.
+// Semantic status colours remain available for decisions and exceptions.
+const taskTheme = {
+  token: {
+    colorPrimary: '#303236', colorLink: '#303236', colorLinkHover: '#101114',
+    colorText: '#292b30', colorTextSecondary: '#686d75', colorBorder: '#e3e5e8',
+    colorBorderSecondary: '#eceef0', colorBgLayout: '#f7f8f9', colorBgContainer: '#ffffff',
+    borderRadius: 9, borderRadiusLG: 14, controlHeight: 38,
+  },
+  components: {
+    Card: { headerBg: '#ffffff' },
+    Table: { headerBg: '#f8f9fa', headerColor: '#686d75', rowHoverBg: '#fafbfc', cellPaddingBlock: 15 },
+    Tabs: { inkBarColor: '#303236' },
+    Progress: { defaultColor: '#3a7463' },
+  },
+};
+
 export default function TasksModuleLayout() {
   const { hasPermission } = useAuth();
-  return <section className="tasks-module">
+  return <ConfigProvider theme={taskTheme}><section className="tasks-module">
     <nav className="tasks-module__navigation" aria-label="Tasks sections">
-      {visibleTaskSections(hasPermission).map(item => <NavLink
+      {visibleTaskSections(hasPermission).map(item => { const Icon = sectionIcons[item.key]; return <NavLink
         key={item.key} to={item.path}
         className={({ isActive }) => `tasks-module__link${isActive ? ' is-active' : ''}`}
-      >{item.label}</NavLink>)}
+      >{Icon && <Icon aria-hidden="true" />}<span>{item.label}</span></NavLink>; })}
     </nav>
     <div className="tasks-module__content"><Outlet /></div>
-  </section>;
+  </section></ConfigProvider>;
 }

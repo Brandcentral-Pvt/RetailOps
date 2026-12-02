@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Card, Spin, Typography } from 'antd';
 import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../../contexts/AuthContext';
@@ -10,13 +10,27 @@ import TaskOversightPanel from './TaskOversightPanel';
 export default function TaskOversightPage({ mode, children }) {
   const { user, hasPermission } = useAuth();
   const [params, setParams] = useSearchParams();
+  const requestedSearch = params.toString();
+  const [renderedSearch, setRenderedSearch] = useState(requestedSearch);
+  const renderedParams = useMemo(() => new URLSearchParams(renderedSearch), [renderedSearch]);
+  const workspaceLeaveGuard = useRef(null);
   const [availability, setAvailability] = useState({ state: 'loading', enabled: false });
   const [retry, setRetry] = useState(0);
   const mayRead = hasPermission(mode === 'reviews' ? 'tasks_approve' : 'tasks_manage');
   const identity = user?.Id || user?.id || user?._id || '';
   const enabled = availability.state === 'ready' && availability.enabled;
-  const system = initialTaskSystem(params, { enabled });
-  const explicit = readTaskSystem(params);
+  const system = initialTaskSystem(renderedParams, { enabled });
+  const requestedSystem = initialTaskSystem(params, { enabled });
+  const explicit = readTaskSystem(renderedParams);
+
+  useEffect(() => {
+    if (requestedSearch === renderedSearch) return;
+    if (system === 'versioned' && requestedSystem !== system && workspaceLeaveGuard.current?.canLeave() === false) {
+      setParams(new URLSearchParams(renderedSearch), { replace: true });
+      return;
+    }
+    setRenderedSearch(requestedSearch);
+  }, [requestedSearch, renderedSearch, system, requestedSystem, setParams]);
 
   useEffect(() => {
     let active = true;
@@ -36,13 +50,13 @@ export default function TaskOversightPage({ mode, children }) {
   // Pin an existing deep link before its child consumes ?template=...&new=1.
   // Otherwise removing those parameters could switch the screen mid-action.
   useEffect(() => {
-    if (explicit || availability.state === 'loading') return;
-    const next = new URLSearchParams(params);
+    if (requestedSearch !== renderedSearch || explicit || availability.state === 'loading') return;
+    const next = new URLSearchParams(renderedParams);
     next.set('taskSystem', system);
     setParams(next, { replace: true });
-  }, [explicit, availability.state, params, setParams, system]);
+  }, [explicit, availability.state, renderedParams, renderedSearch, requestedSearch, setParams, system]);
 
-  const select = value => setParams(changeTaskSystem(params, value));
+  const select = value => setParams(changeTaskSystem(renderedParams, value));
   const blocked = system === 'versioned' && !enabled;
   const canSwitch = mayRead || explicit === 'versioned';
   const title = mode === 'reviews' ? 'Review Queue' : mode === 'reports' ? 'Task Reports' : 'Operations Center';
@@ -62,6 +76,6 @@ export default function TaskOversightPage({ mode, children }) {
       message={availability.state === 'denied' ? 'You do not have access to this task workflow view' : 'Template workflows are not available in this environment'}
       description="This link has not been sent to the existing task workflow. You can return to existing records or retry availability."
       action={<Button onClick={() => setRetry(value => value + 1)}>Retry</Button>} /></div>
-      : system === 'versioned' ? <TaskOversightPanel key={`${identity}:${mode}`} mode={mode} /> : children}
+      : system === 'versioned' ? <TaskOversightPanel key={`${identity}:${mode}`} mode={mode} searchParams={renderedParams} leaveGuardRef={workspaceLeaveGuard} /> : children}
   </>;
 }

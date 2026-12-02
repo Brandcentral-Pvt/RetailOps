@@ -3,6 +3,7 @@ const {createHash}=require('node:crypto');
 const {projectExecution,planActivityCommand}=require('./replacementExecutionPlan');
 const bbx=require('./replacementBuyBoxContract');
 const bbxService=require('./replacementBuyBoxService');
+const outbox=require('./replacementOutbox');
 const hash=v=>createHash('sha256').update(v).digest('hex');
 const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
 const err=(code,message,status=409)=>Object.assign(new Error(message),{code,status});
@@ -29,7 +30,7 @@ function commandInput(raw){
   strictObject(raw,['requestId','expectedRevision','command','activityId','activityRevision','output','file','buyBoxAction']);
   if(!validId(raw.requestId)||!Number.isSafeInteger(raw.expectedRevision)||raw.expectedRevision<0||raw.expectedRevision>2147483646)throw invalid('A request ID and task revision are required.');
   const activity=['SAVE','COMPLETE','REOPEN','EVIDENCE'].includes(raw.command);
-  if(!activity&&!['ACCEPT','START','SUBMIT','BBX_ACTION'].includes(raw.command))throw invalid('Unsupported task command.');
+  if(!activity&&!['ACCEPT','START','START_REWORK','SUBMIT','BBX_ACTION'].includes(raw.command))throw invalid('Unsupported task command.');
   if(activity&&(!validId(raw.activityId)||!Number.isSafeInteger(raw.activityRevision)||raw.activityRevision<0||raw.activityRevision>2147483646))throw invalid('An activity ID and revision are required.');
   if(!activity&&(raw.activityId!==undefined||raw.activityRevision!==undefined))throw invalid('Task commands cannot specify an activity.');
   if(raw.command!=='SAVE'&&raw.output!==undefined)throw invalid('Only save can include activity output.');
@@ -152,11 +153,20 @@ async function execute(tx,sql,generateId,task,actorId,input,rows){
   const replay=await receipt(tx,sql,task.Id,actorId,input);if(replay)return replay;
   if(task.ReplacementRevision!==input.raw.expectedRevision)throw conflict('Task changed. Refresh before editing.');
   const cmd=input.raw.command;
-  const transitions={ACCEPT:['ASSIGNED','ACCEPTED'],START:['ACCEPTED','IN_PROGRESS'],SUBMIT:['IN_PROGRESS','SUBMITTED']};
+  const transitions={ACCEPT:['ASSIGNED','ACCEPTED'],START:['ACCEPTED','IN_PROGRESS'],START_REWORK:[task.Status,'IN_PROGRESS'],SUBMIT:['IN_PROGRESS','SUBMITTED']};
   const transition=transitions[cmd];
+  if(cmd==='START_REWORK'&&!['REWORK','REJECTED'].includes(task.Status))throw err('TASK_EXECUTION_STATE_INVALID','Only returned work can begin rework.');
   if(transition?task.Status!==transition[0]:task.Status!=='IN_PROGRESS')throw err('TASK_EXECUTION_STATE_INVALID','Task is not in the required execution state.');
   let plan=projectExecution(task.ViewDefinitionSnapshot,rows),extra={};
   await grantWrite(tx,sql,task.Id);
+  if(cmd==='START_REWORK'){
+    // Typed values remain editable drafts, but old completion/evidence cannot
+    // certify a new submission. Sealed revisions keep their original content.
+    await tx.request().input('tid',sql.VarChar(50),task.Id).input('actor',sql.VarChar(50),actorId)
+      .query(`UPDATE dbo.PemsActivities SET IsCompleted=0,CompletedAt=NULL,CompletedBy=NULL,
+        OutputRevision=OutputRevision+1,ReplacementEvidenceEpoch=ReplacementEvidenceEpoch+1,
+        OutputUpdatedBy=@actor,OutputUpdatedAt=dbo.GetEnvDate() WHERE TaskInstanceId=@tid;`);
+  }
   if(cmd==='BBX_ACTION')extra=await bbxService.itemAction(tx,sql,generateId,task,actorId,input.raw.buyBoxAction);
   else if(!transition)extra=await mutateActivity(tx,sql,generateId,task,actorId,input,plan);
   plan=projectExecution(task.ViewDefinitionSnapshot,await loadRows(tx,sql,task.Id));
@@ -166,7 +176,8 @@ async function execute(tx,sql,generateId,task,actorId,input,rows){
   const result={taskId:task.Id,status,revision:task.ReplacementRevision+1,progress:plan.progress,...extra};
   await audit(tx,sql,generateId,task.Id,actorId,'REPLACEMENT_'+cmd,{requestId:input.raw.requestId,activityId:input.raw.activityId,revision:result.revision,...extra},task.Status,status);
   await putReceipt(tx,sql,task.Id,actorId,input,result);
+  if(['SUBMIT','START_REWORK'].includes(cmd))await outbox.append(tx,sql,task,result.revision,cmd==='SUBMIT'?'TASK_SUBMITTED':'TASK_REWORK_STARTED');
   await revokeWrite(tx,sql,task.Id);
   return result;
 }
-module.exports={commandInput,evidenceFile,grantWrite,revokeWrite,release,loadRows,execute};
+module.exports={commandInput,evidenceFile,grantWrite,revokeWrite,release,loadRows,execute,receipt,putReceipt,audit};

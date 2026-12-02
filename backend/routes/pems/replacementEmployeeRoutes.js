@@ -14,8 +14,10 @@ const run=handler=>async(req,res)=>{
   }
 };
 router.get('/status',run((req,actorId)=>foundation.employeeWorkspaceStatus({actorId})));
+router.get('/events',run((req,actorId)=>foundation.employeeEvents({actorId,cursor:req.query.cursor,limit:req.query.limit})));
 router.get('/tasks',run((req,actorId)=>foundation.listEmployeeWorkspace({actorId,page:req.query.page===undefined?1:Number(req.query.page),limit:req.query.limit===undefined?25:Number(req.query.limit)})));
 router.get('/tasks/:taskId',run((req,actorId)=>foundation.getEmployeeWorkspace({actorId,taskId:req.params.taskId})));
+router.get('/tasks/:taskId/review-history',run((req,actorId)=>foundation.employeeReviewHistory({actorId,taskId:req.params.taskId,page:req.query.page,limit:req.query.limit})));
 router.get('/tasks/:taskId/buy-box',run((req,actorId)=>foundation.getBuyBoxWorkspace({actorId,taskId:req.params.taskId,query:req.query})));
 router.get('/tasks/:taskId/buy-box/items/:itemId/history',run((req,actorId)=>foundation.getBuyBoxItemHistory({actorId,taskId:req.params.taskId,itemId:req.params.itemId})));
 router.post('/tasks/:taskId/commands',run((req,actorId)=>foundation.employeeCommand({actorId,taskId:req.params.taskId,command:req.body})));
