@@ -178,7 +178,10 @@ function verifyRecovery({ policy: raw, expected, submittedAtUtc, asOfUtc, proof 
     throw error('An exact submission and verification clock are required.');
   if (!proof || proof.trust !== 'PROVIDER_ATTESTED' ||
       typeof proof.adapterKey !== 'string' || !proof.adapterKey.trim() ||
-      typeof proof.requestId !== 'string' || !proof.requestId.trim())
+      typeof proof.requestId !== 'string' || !proof.requestId.trim() ||
+      !Number.isFinite(instant(proof.requestStartedAtUtc)) ||
+      instant(proof.requestStartedAtUtc) < instant(submittedAtUtc) ||
+      instant(proof.requestStartedAtUtc) > instant(asOfUtc))
     return { recovered: false, state: 'UNVERIFIED', reason: 'NO_TRUSTED_POST_SUBMISSION_PROVIDER_PROOF' };
   let e;
   try { e = observation(proof.observation); } catch {
@@ -188,7 +191,8 @@ function verifyRecovery({ policy: raw, expected, submittedAtUtc, asOfUtc, proof 
       expected.marketplace !== p.marketplace)
     return { recovered: false, state: 'UNVERIFIED', reason: 'SCOPE_OR_SOURCE_MISMATCH' };
   if (e.provenance !== 'PROVIDER' || !isFresh(e, asOfUtc, p) ||
-      instant(e.observedAtUtc) <= instant(submittedAtUtc))
+      instant(e.observedAtUtc) <= instant(submittedAtUtc) ||
+      instant(e.observedAtUtc) < instant(proof.requestStartedAtUtc))
     return { recovered: false, state: 'UNVERIFIED', reason: 'STALE_OR_UNVERIFIED_PROVIDER_TIMESTAMP' };
   const state = evidenceState(e);
   if (state === CONFLICT) return { recovered: false, state, reason: 'QUANTITY_SELLABILITY_CONFLICT' };
