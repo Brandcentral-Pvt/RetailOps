@@ -555,8 +555,23 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
         {taskId,status:next,revision:expectedRevision+1,decision});
     });
   }
+  function requireFutureHandoffDue(value){
+    const instant=contracts.utc(value);
+    if(new Date(instant).getTime()<=Date.now())
+      throw invalid('The handoff due time must be in the future.');
+    return instant;
+  }
+  function requestHandoff(args){
+    requireFutureHandoffDue(args?.handoff?.dueAtUtc);
+    return handoffs.requestHandoff(args);
+  }
+  function transitionHandoff(args){
+    if(['RETURNED','REQUESTED'].includes(args?.toState)) requireFutureHandoffDue(args?.dueAtUtc);
+    return handoffs.transitionHandoff(args);
+  }
   return { status,publish,assign,list,detail,command,addEvidence,evidence,review,
-    ...handoffs,handoffInbox,eligibleHandoffPeople };
+    requestHandoff,transitionHandoff,listHandoffs:handoffs.listHandoffs,
+    handoffInbox,eligibleHandoffPeople };
 }
 
 let instance;
