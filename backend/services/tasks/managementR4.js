@@ -286,7 +286,7 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
       const {task,sellers}=await authorized(tx,actorId,taskId,'view');
       const request=()=>tx.request().input('tid',sql.VarChar(50),taskId);
       const evidence=(await request().query(`
-        SELECT Id id,FileName name,MimeType mime,ContentHash hash,CreatedAtUtc createdAtUtc
+        SELECT Id id,FileName name,MimeType mime,TaskRevision revision,ContentHash hash,CreatedAtUtc createdAtUtc
         FROM dbo.PemsR4ManagementEvidence WHERE TaskInstanceId=@tid ORDER BY CreatedAtUtc,Id;`)).recordset;
       const submissions=(await request().query(`
         SELECT Id id,TaskRevision revision,OutputJson outputJson,OutputHash hash,EvidenceIdsJson evidenceIdsJson,
@@ -331,8 +331,10 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
         if(blocker)throw invalid('Blocked work cannot be submitted.');
         const evidence=(await tx.request().input('tid',sql.VarChar(50),task.Id).query(`
           SELECT Id FROM dbo.PemsR4ManagementEvidence WHERE TaskInstanceId=@tid
-          AND CreatedAtUtc>ISNULL((SELECT MAX(ReviewedAtUtc) FROM dbo.PemsR4ManagementReviews
-            WHERE TaskInstanceId=@tid AND Decision='REWORK'),CONVERT(datetime2,'1900-01-01'))
+          AND TaskRevision>ISNULL((SELECT MAX(s.TaskRevision)
+            FROM dbo.PemsR4ManagementReviews r
+            JOIN dbo.PemsR4ManagementSubmissions s ON s.Id=r.SubmissionId AND s.TaskInstanceId=r.TaskInstanceId
+            WHERE r.TaskInstanceId=@tid AND r.Decision='REWORK'),0)
           ORDER BY Id;`)).recordset.map(e=>e.Id);
         if(evidence.length<task.MinimumEvidence)throw invalid('Required evidence for this submission is missing.');
         revision=await advance(tx,task,'SUBMITTED',user.Id,{action:'SUBMIT',evidenceCount:evidence.length});
@@ -362,10 +364,11 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
       const evidenceId=generateId();
       await tx.request().input('id',sql.VarChar(50),evidenceId).input('tid',sql.VarChar(50),taskId)
         .input('name',sql.NVarChar(160),f.name).input('mime',sql.VarChar(30),f.mime)
+        .input('revision',sql.Int,task.ReplacementRevision+1)
         .input('bytes',sql.VarBinary(sql.MAX),f.bytes).input('hash',sql.Char(64),hash(f.bytes))
         .input('actor',sql.VarChar(50),user.Id).query(`
-        INSERT dbo.PemsR4ManagementEvidence(Id,TaskInstanceId,FileName,MimeType,Content,ContentHash,UploadedBy)
-        VALUES(@id,@tid,@name,@mime,@bytes,@hash,@actor);`);
+        INSERT dbo.PemsR4ManagementEvidence(Id,TaskInstanceId,FileName,TaskRevision,MimeType,Content,ContentHash,UploadedBy)
+        VALUES(@id,@tid,@name,@revision,@mime,@bytes,@hash,@actor);`);
       const revision=await advance(tx,task,'IN_PROGRESS',user.Id,{action:'EVIDENCE_ATTACHED',evidenceId,hash:hash(f.bytes)});
       await revokeWrite(tx,sql,taskId);
       return db.putReceipt(tx,'R4_EVIDENCE',taskId,user.Id,cmd,receipt.payloadHash,
