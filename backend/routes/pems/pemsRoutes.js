@@ -8,6 +8,7 @@ const privateRead = (req, res, next) => { res.set('Cache-Control', 'private, no-
 
 // R2 contracts are additive and explicitly disabled in production.
 router.use('/core', require('./coreRoutes'));
+router.use('/r4', require('./r4ManagementRoutes'));
 
 // ── Replacement Template Studio (non-production foundation gate) ──
 router.use('/replacement/studio', require('./replacementStudioRoutes'));
