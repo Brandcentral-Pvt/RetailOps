@@ -6,16 +6,18 @@ const path = require('node:path');
 const sql = require('mssql');
 const { makeCore } = require('../../services/tasks/coreService');
 const r4 = require('../../services/tasks/managementR4');
+const calendarService = require('../../services/tasks/r4BusinessCalendars');
 
 const names = [
  '115_tasks_replacement_foundation','116_tasks_replacement_studio','117_tasks_replacement_execution',
  '118_tasks_buy_box_workspace','119_tasks_replacement_review','120_tasks_runtime_control',
  '121_tasks_canonical_contracts','122_tasks_workbook_import','123_tasks_r4_management',
+ '124_tasks_business_calendars',
 ];
 const migrations = names.map(name => require('../../migrations/' + name));
 const suite = process.env.TASKS_R4_SQL_SMOKE === '1' ? describe : describe.skip;
 const apiPermissions = {
-  admin:['*'], worker:['tasks_view','tasks_execute'], reviewer:['tasks_view','tasks_approve'],
+  admin:['*'], worker:['tasks_view','tasks_execute'], colleague:['tasks_view','tasks_execute'], reviewer:['tasks_view','tasks_approve'],
 };
 const resolveAccessProfile = async row => ({permissions: apiPermissions[row.Id]||[]});
 const security = {
@@ -25,7 +27,7 @@ const security = {
   assertMarket: (_user,marketplace) => { if (marketplace !== 'amazon.in') throw Error('Marketplace access denied'); },
 };
 const explicitSeller = (user,id) => {
-  if (user.Id !== 'admin' && user.Id !== 'reviewer' && !(user.Id === 'worker' && id === 's1')) {
+  if (user.Id !== 'admin' && user.Id !== 'reviewer' && !(['worker','colleague'].includes(user.Id) && id === 's1')) {
     throw Error('Seller outside current scope');
   }
 };
@@ -56,8 +58,8 @@ async function connect(database){
 
 suite('R4 management requests use the real R1/R2 SQL and current-access boundaries', () => {
   jest.setTimeout(240000);
-  let master,pool,database,svc,studio,version,taskId,submission,revision;
-  const originalFlags = Object.fromEntries(['NODE_ENV','TASKS_R4_MANAGEMENT_ENABLED','TASKS_TEMPLATE_STUDIO_ENABLED',
+  let master,pool,database,svc,studio,calendars,version,taskId,submission,revision;
+  const originalFlags = Object.fromEntries(['NODE_ENV','TASKS_R4_MANAGEMENT_ENABLED','TASKS_R4_CALENDAR_ENABLED','TASKS_TEMPLATE_STUDIO_ENABLED',
     'PEMS_REPLACEMENT_FOUNDATION_ENABLED','PEMS_PIN_VIEW_SNAPSHOTS','PEMS_STRICT_ACTIVITY_GATES','PEMS_V2_EXECUTION_ENABLED',
     'TASKS_RUNTIME_CONTROL_ENABLED'].map(x=>[x,process.env[x]]));
   const originalQuery=sql.Request.prototype.query;
@@ -73,6 +75,7 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
   beforeAll(async()=>{
     process.env.NODE_ENV='production';
     process.env.TASKS_R4_MANAGEMENT_ENABLED='true';
+    process.env.TASKS_R4_CALENDAR_ENABLED='true';
     process.env.TASKS_RUNTIME_CONTROL_ENABLED='true';
     database='TasksR4_'+crypto.randomUUID().replace(/-/g,'').slice(0,20);
     master=await connect('master');
@@ -84,12 +87,15 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
     };
     await query('CREATE FUNCTION dbo.GetEnvDate() RETURNS datetime2 AS BEGIN RETURN GETUTCDATE(); END');
     await query(fs.readFileSync(path.join(__dirname,'../fixtures/tasksReplacementPhase1.sql'),'utf8'));
+    await query("ALTER TABLE dbo.Users ADD FirstName nvarchar(80) NULL, LastName nvarchar(80) NULL;");
+    await query("INSERT dbo.Users(Id,RoleId,IsActive,ForcePasswordReset,IsFirstLogin,FirstName,LastName) VALUES('colleague','worker-role',1,0,0,N'Peer',N'Executor');");
+    await query("INSERT dbo.UserSellers(UserId,SellerId) VALUES('colleague','s1');");
     for(const migration of migrations){ await migration.up(pool,sql);await migration.up(pool,sql); }
     await query('CREATE TABLE dbo.SchemaMigrations(Id varchar(50) PRIMARY KEY,Name nvarchar(200) NOT NULL,AppliedAt datetime2 NOT NULL DEFAULT dbo.GetEnvDate())');
     for(const name of names){await query('INSERT dbo.SchemaMigrations(Id,Name) VALUES(@id,@name)',
       {id:name.slice(0,3),name:name+'.js'});}
     const deps={sql,getPool:async()=>pool,resolveAccessProfile,security,explicitSeller};
-    svc=r4.makeManagementR4(deps);studio=makeCore(deps);
+    svc=r4.makeManagementR4(deps);studio=makeCore(deps);calendars=calendarService.makeBusinessCalendars(deps);
   });
   afterAll(async()=>{
     sql.Request.prototype.query=originalQuery;
@@ -216,6 +222,91 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
     expect((await svc.detail({actorId:'worker',taskId})).task.businessOutcome).toBe('NOT_VERIFIED');
     await expect(svc.review({actorId:'reviewer',taskId,requestId:'r4-stale',
       expectedRevision:revision,submissionId:submission,decision:'APPROVE'})).rejects.toHaveProperty('status',409);
+  });
+
+  test('versioned calendars are idempotent, immutable, reversible only by a new revision and available to approved managers',async()=>{
+    const definition={name:'Approved Operations Calendar',timeZone:'Asia/Kolkata',
+      workingDays:[1,2,3,4,5],startLocal:'09:00',endLocal:'18:00',closedDates:['2026-12-03']};
+    const body={actorId:'admin',requestId:'r4-calendar-create',expectedRevision:0,definition};
+    const created=await calendars.create(body);
+    expect(created.revision).toBe(1);
+    expect((await calendars.create(body)).replayed).toBe(true);
+    expect((await calendars.get({actorId:'admin',calendarId:created.id})).definition).toEqual(definition);
+    const first=await calendars.preview({actorId:'admin',calendarId:created.id,
+      policy:{frequency:'DAILY',timeZone:'Asia/Kolkata',calendarId:created.id,
+        localTime:'10:00',missedRun:'SKIP'},
+      startDate:'2026-12-02',days:5,groupKey:'seller-s1',now:'2026-12-03T07:00:00.000Z'});
+    expect(first.occurrences.map(slot=>slot.disposition)).toEqual(['MISSED','DEFERRED','UPCOMING','DEFERRED','DEFERRED']);
+    expect(first.occurrences[0].occurrenceKey).toBe('schedule:2026-12-02');
+    const updated={...definition,closedDates:['2026-12-04']};
+    const changed=await calendars.revise({actorId:'admin',calendarId:created.id,
+      requestId:'r4-calendar-revise',expectedRevision:1,definition:updated});
+    expect(changed.revision).toBe(2);
+    expect((await calendars.versions({actorId:'admin',calendarId:created.id})).versions).toHaveLength(2);
+    await expect(calendars.revise({actorId:'admin',calendarId:created.id,
+      requestId:'r4-stale-calendar',expectedRevision:1,definition:updated})).rejects.toHaveProperty('status',409);
+    await expect(query('DELETE FROM dbo.PemsTaskCalendarVersions WHERE CalendarId=@id',{id:created.id})).rejects.toThrow();
+    await expect(calendars.list({actorId:'worker'})).rejects.toHaveProperty('status',403);
+  });
+
+  test('accountable handoffs route to scoped colleagues, block premature submission and emit immutable transition events',async()=>{
+    const data={actorId:'admin',requestId:'r4-handoff-task',expectedRevision:0,versionId:version.id,
+      assigneeId:'worker',reviewerId:'reviewer',sellerIds:['s1'],
+      dueAtUtc:new Date(Date.now()+86400000).toISOString(),category:'GENERAL',
+      objective:'Confirm supplier delivery evidence with an eligible teammate',
+      successCriteria:'Document the actual supplier delivery confirmation in writing',
+      deliverableKind:'TEXT',deliverableLabel:'Verified delivery summary',minimumEvidence:0};
+    const assigned=await svc.assign(data),id=assigned.id;
+    let rev=assigned.revision;
+    rev=(await svc.command({actorId:'worker',taskId:id,requestId:'r4-handoff-accept',expectedRevision:rev,action:'ACCEPT'})).revision;
+    rev=(await svc.command({actorId:'worker',taskId:id,requestId:'r4-handoff-start',expectedRevision:rev,action:'START'})).revision;
+    rev=(await svc.command({actorId:'worker',taskId:id,requestId:'r4-handoff-save',expectedRevision:rev,action:'SAVE',
+      output:{value:'Delivery status will be confirmed by the named recipient'}})).revision;
+    const handoff={taskId:id,itemId:null,requestedAction:'Confirm the supplier delivery date',
+      recipient:{kind:'INTERNAL',userId:'colleague'},ownerId:'worker',
+      dueAtUtc:new Date(Date.now()+43200000).toISOString(),
+      nextAction:'Send the confirmed date to the assigned employee',
+      reason:'A separate teammate owns the supplier confirmation'};
+    const req={actorId:'worker',requestId:'r4-handoff-request',expectedRevision:0,handoff};
+    const created=await svc.requestHandoff(req);
+    expect(created.state).toBe('REQUESTED');
+    expect((await svc.requestHandoff(req)).replayed).toBe(true);
+    expect((await svc.listHandoffs({actorId:'colleague',taskId:id})).handoffs).toHaveLength(1);
+    expect((await svc.handoffInbox({actorId:'colleague'})).items.some(row=>row.handoffId===created.id)).toBe(true);
+    expect((await svc.eligibleHandoffPeople({actorId:'worker',taskId:id})).people.some(p=>p.id==='colleague')).toBe(true);
+    await expect(svc.command({actorId:'worker',taskId:id,requestId:'r4-handoff-blocked-submit',
+      expectedRevision:created.taskRevision,action:'SUBMIT'})).rejects.toHaveProperty('status',409);
+    await query("UPDATE dbo.Users SET IsActive=0 WHERE Id='colleague'");
+    try{
+      await expect(svc.transitionHandoff({actorId:'colleague',handoffId:created.id,
+        requestId:'r4-revoked-handoff',expectedRevision:0,toState:'ACCEPTED'})).rejects.toHaveProperty('status',403);
+    }finally{await query("UPDATE dbo.Users SET IsActive=1 WHERE Id='colleague'");}
+    const accepted=await svc.transitionHandoff({actorId:'colleague',handoffId:created.id,
+      requestId:'r4-handoff-accepted',expectedRevision:0,toState:'ACCEPTED'});
+    expect(accepted.taskRevision).toBe(created.taskRevision+1);
+    const completed=await svc.transitionHandoff({actorId:'colleague',handoffId:created.id,
+      requestId:'r4-handoff-completed',expectedRevision:1,toState:'COMPLETED',
+      result:'Confirmed delivery for the selected seller.'});
+    expect(completed.state).toBe('COMPLETED');
+    await expect(svc.transitionHandoff({actorId:'worker',handoffId:created.id,
+      requestId:'r4-bad-owner',expectedRevision:2,toState:'RETURNED',
+      reason:'Changed later',nextAction:'Follow up tomorrow',dueAtUtc:new Date(Date.now()+86400000).toISOString()}))
+      .rejects.toHaveProperty('status',403);
+    const submitted=await svc.command({actorId:'worker',taskId:id,requestId:'r4-handoff-submitted',
+      expectedRevision:completed.taskRevision,action:'SUBMIT'});
+    expect(submitted.status).toBe('SUBMITTED');
+    const history=await rows('SELECT EventType,Revision FROM dbo.PemsTaskHandoffEvents WHERE HandoffId=@id ORDER BY Revision',{id:created.id});
+    expect(history.map(x=>x.EventType)).toEqual(['HANDOFF_REQUESTED','HANDOFF_ACCEPTED','HANDOFF_COMPLETED']);
+    expect((await svc.detail({actorId:'worker',taskId:id})).task.revision).toBe(submitted.revision);
+  });
+
+  test('calendar editing can be paused separately without disabling employee management work',async()=>{
+    process.env.TASKS_R4_CALENDAR_ENABLED='false';
+    try{
+      expect((await calendars.status({actorId:'admin'})).enabled).toBe(false);
+      await expect(calendars.list({actorId:'admin'})).rejects.toHaveProperty('status',409);
+      expect((await svc.status({actorId:'admin'})).enabled).toBe(true);
+    }finally{process.env.TASKS_R4_CALENDAR_ENABLED='true';}
   });
   test('runtime flag pause is effective without erasing history or changing R2 staging gate',async()=>{
     process.env.TASKS_R4_MANAGEMENT_ENABLED='false';
