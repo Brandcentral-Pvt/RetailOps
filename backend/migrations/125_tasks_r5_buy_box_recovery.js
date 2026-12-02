@@ -6,11 +6,11 @@
 const TABLES=Object.freeze([
   'PemsR5BuyBoxPolicies','PemsR5BuyBoxItems','PemsR5BuyBoxActions',
   'PemsR5BuyBoxSubmissions','PemsR5VerificationJobs','PemsR5VerificationAttempts',
-  'PemsR5TrustedProofs','PemsR5Escalations'
+  'PemsR5TrustedProofs','PemsR5Escalations','PemsR5WorkReviews'
 ]);
 const IMMUTABLE=Object.freeze([
   'PemsR5BuyBoxPolicies','PemsR5BuyBoxActions','PemsR5BuyBoxSubmissions',
-  'PemsR5VerificationAttempts','PemsR5TrustedProofs','PemsR5Escalations'
+  'PemsR5VerificationAttempts','PemsR5TrustedProofs','PemsR5Escalations','PemsR5WorkReviews'
 ]);
 async function up(pool,sql){
   const tx=new sql.Transaction(pool);await tx.begin();
@@ -138,6 +138,19 @@ async function up(pool,sql){
           ProofId varchar(50) NULL REFERENCES dbo.PemsR5TrustedProofs(Id),
           CheckedAtUtc datetime2(3) NOT NULL DEFAULT SYSUTCDATETIME(),
           CONSTRAINT UQ_R5Attempt_Ordinal UNIQUE(JobId,AttemptNumber)
+        );
+      IF OBJECT_ID('dbo.PemsR5WorkReviews','U') IS NULL
+        CREATE TABLE dbo.PemsR5WorkReviews(
+          Id varchar(50) NOT NULL PRIMARY KEY,
+          TaskInstanceId varchar(50) NOT NULL,
+          SubmissionId varchar(50) NOT NULL,
+          ReviewerId varchar(50) NOT NULL,
+          Decision varchar(15) NOT NULL CHECK(Decision IN('APPROVE_WORK','RETURN_REWORK')),
+          Feedback nvarchar(2000) NULL,
+          CreatedAtUtc datetime2(3) NOT NULL DEFAULT SYSUTCDATETIME(),
+          CONSTRAINT UQ_R5WorkReview_Submission UNIQUE(SubmissionId),
+          CONSTRAINT FK_R5WorkReview_Submission FOREIGN KEY(TaskInstanceId,SubmissionId)
+            REFERENCES dbo.PemsR5BuyBoxSubmissions(TaskInstanceId,Id)
         );
       IF OBJECT_ID('dbo.PemsR5Escalations','U') IS NULL
         CREATE TABLE dbo.PemsR5Escalations(
