@@ -141,7 +141,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       const state=await runtime.currentState({transaction:tx,force:true});
       return {enabled:true,profileKey:'BUY_BOX_RECOVERY',renderer:'BUY_BOX_RECOVERY_V1',
         admissionReady:state.mode==='OPEN',runtimeMode:state.mode,
-        trustedProofAdapter:process.env.TASKS_R5_TRUSTED_PROVIDER_ENABLED==='true'};
+        trustedProofAdapter:false /* No approved provider adapter is installed */};
     });
   }
   async function publish({actorId,versionId,requestId,expectedRevision,verification}){
@@ -390,7 +390,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         assignedTo:row.AssignedTo,reviewerId:row.ReviewerId,dueAtUtc:row.DueDate,
         revision:row.ReplacementRevision,versionId:row.ReplacementVersionId,
         policyHash:row.ConfigHash,verificationDelayMinutes:row.config.verificationDelayMinutes,
-        trustedProofRequired:true,verificationProviderEnabled:process.env.TASKS_R5_TRUSTED_PROVIDER_ENABLED==='true'},
+        trustedProofRequired:true,verificationProviderEnabled:false /* No approved provider adapter is installed */},
         sellers:sellers.map(s=>({id:s.Id,marketplace:s.MarketplaceSnapshot})),
         summary,items,pagination:{page,limit,total:Number(total)},submitted,reviews,escalations,
         businessOutcome:Number(summary.verified)===Number(summary.total)&&Number(summary.total)>0?'VERIFIED_RESOLVED'
