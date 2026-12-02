@@ -1,0 +1,191 @@
+'use strict';
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const sql = require('mssql');
+const { makeCore } = require('../../services/tasks/coreService');
+const r4 = require('../../services/tasks/managementR4');
+
+const names = [
+ '115_tasks_replacement_foundation','116_tasks_replacement_studio','117_tasks_replacement_execution',
+ '118_tasks_buy_box_workspace','119_tasks_replacement_review','120_tasks_runtime_control',
+ '121_tasks_canonical_contracts','122_tasks_workbook_import','123_tasks_r4_management',
+];
+const migrations = names.map(name => require('../../migrations/' + name));
+const suite = process.env.TASKS_R4_SQL_SMOKE === '1' ? describe : describe.skip;
+const apiPermissions = {
+  admin:['*'], worker:['tasks_view','tasks_execute'], reviewer:['tasks_view','tasks_approve'],
+};
+const resolveAccessProfile = async row => ({permissions: apiPermissions[row.Id]||[]});
+const security = {
+  globalUser: user => user.Id === 'admin',
+  assertGlobal: user => { if(user.Id !== 'admin') throw Error('Global admin required'); },
+  market: marketplace => String(marketplace).toLowerCase(),
+  assertMarket: (_user,marketplace) => { if (marketplace !== 'amazon.in') throw Error('Marketplace access denied'); },
+};
+const explicitSeller = (user,id) => {
+  if (user.Id !== 'admin' && user.Id !== 'reviewer' && !(user.Id === 'worker' && id === 's1')) {
+    throw Error('Seller outside current scope');
+  }
+};
+const definition = () => ({
+  schemaVersion: 1,profileKey:'MANAGEMENT_REQUEST',
+  name:'Management priorities',description:'Explicit management assignments only',priority:'P1',source:null,
+  policy:{
+    assignment:{strategy:'EXPLICIT',assigneeIds:['worker'],ownerId:'admin'},
+    schedule:{frequency:'MANUAL',timeZone:'Asia/Kolkata',calendarId:'calendar'},
+    deadlines:{workingMinutes:60},
+    sources:{mode:'MANUAL',allowedSourceKeys:['MANUAL'],minimumCoveragePct:0},
+    evidence:{requiredKinds:['FILE'],minimumCount:0},
+    completion:{mode:'DELIVERABLES',requiredOutputKeys:['deliverable'],criteria:'Deliverable meets the explicitly supplied management criteria.'},
+    review:{mode:'HUMAN',reviewerId:'reviewer'},
+    escalation:{ownerId:'admin',afterMinutes:120},
+  },
+  activities:[{key:'deliverable',title:'Deliverable',instructions:'Provide exactly the requested result.',required:true,outputKind:'TEXT',dependsOn:[]}],
+});
+const timeout = ms => new Promise(resolve => setTimeout(resolve,ms));
+async function connect(database){
+  for(let i=0;i<60;i++){
+    const pool=new sql.ConnectionPool({server:'127.0.0.1',user:'sa',password:process.env.PEMS_TEST_SQLSERVER_PASSWORD,
+      database,options:{encrypt:false,trustServerCertificate:true},connectionTimeout:3500,requestTimeout:90000,pool:{max:8,min:0}});
+    try { await pool.connect();return pool; }
+    catch(error){ await pool.close().catch(()=>{});if(i===59)throw error;await timeout(700); }
+  }
+}
+
+suite('R4 management requests use the real R1/R2 SQL and current-access boundaries', () => {
+  jest.setTimeout(240000);
+  let master,pool,database,svc,studio,version,taskId,submission,revision;
+  const originalFlags = Object.fromEntries(['NODE_ENV','TASKS_R4_MANAGEMENT_ENABLED','TASKS_TEMPLATE_STUDIO_ENABLED',
+    'PEMS_REPLACEMENT_FOUNDATION_ENABLED','PEMS_PIN_VIEW_SNAPSHOTS','PEMS_STRICT_ACTIVITY_GATES','PEMS_V2_EXECUTION_ENABLED',
+    'TASKS_RUNTIME_CONTROL_ENABLED'].map(x=>[x,process.env[x]]));
+  const originalQuery=sql.Request.prototype.query;
+  const query=(q,params={})=>{
+    const req=pool.request();
+    for (const [name,value] of Object.entries(params)) req.input(name,value);
+    return req.query(q);
+  };
+  const rows=async(q,p)=>(await query(q,p)).recordset;
+  const cmd=(action,expectedRevision,more={})=>({
+    actorId:'worker',taskId,requestId:crypto.randomUUID().slice(0,30),expectedRevision,action,...more,
+  });
+  beforeAll(async()=>{
+    process.env.NODE_ENV='production';
+    process.env.TASKS_R4_MANAGEMENT_ENABLED='true';
+    process.env.TASKS_RUNTIME_CONTROL_ENABLED='true';
+    database='TasksR4_'+crypto.randomUUID().replace(/-/g,'').slice(0,20);
+    master=await connect('master');
+    await master.request().query('CREATE DATABASE ['+database+']');
+    pool=await connect(database);
+    sql.Request.prototype.query=async function(statement,...args){
+      try{return await originalQuery.call(this,statement,...args);}
+      catch(error){ error.stack+='\nSQL R4: '+String(statement).slice(0,1600);throw error; }
+    };
+    await query('CREATE FUNCTION dbo.GetEnvDate() RETURNS datetime2 AS BEGIN RETURN GETUTCDATE(); END');
+    await query(fs.readFileSync(path.join(__dirname,'../fixtures/tasksReplacementPhase1.sql'),'utf8'));
+    for(const migration of migrations){ await migration.up(pool,sql);await migration.up(pool,sql); }
+    await query('CREATE TABLE dbo.SchemaMigrations(Id varchar(50) PRIMARY KEY,Name nvarchar(200) NOT NULL,AppliedAt datetime2 NOT NULL DEFAULT dbo.GetEnvDate())');
+    for(const name of names){await query('INSERT dbo.SchemaMigrations(Id,Name) VALUES(@id,@name)',
+      {id:name.slice(0,3),name:name+'.js'});}
+    const deps={sql,getPool:async()=>pool,resolveAccessProfile,security,explicitSeller};
+    svc=r4.makeManagementR4(deps);studio=makeCore(deps);
+  });
+  afterAll(async()=>{
+    sql.Request.prototype.query=originalQuery;
+    for(const [name,val] of Object.entries(originalFlags)){if(val===undefined)delete process.env[name];else process.env[name]=val;}
+    await pool?.close();
+    if(master){ await master.request().query('ALTER DATABASE ['+database+'] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE ['+database+']'); await master.close(); }
+  });
+  test('production flag exposes R4 without enabling R2 staging runtime',async()=>{
+    expect(r4.enabled()).toBe(true);
+    expect(require('../../services/tasks/coreService').enabled()).toBe(false);
+    expect((await svc.status({actorId:'admin'})).enabled).toBe(true);
+    expect(await rows('SELECT Name FROM dbo.SchemaMigrations WHERE Name=\'123_tasks_r4_management.js\'')).toHaveLength(1);
+  });
+  test('only DLY-009 version with fully explicit policy can publish',async()=>{
+    const draft=await studio.createDraft({actorId:'admin',requestId:'r4-draft',expectedRevision:0,definition:definition()});
+    version=draft;
+    expect(draft.readiness.policyComplete).toBe(true);
+    const no=await studio.createDraft({actorId:'admin',requestId:'r4-incomplete',expectedRevision:0,
+      definition:{schemaVersion:1,profileKey:'TOP_ASIN_MONITORING',name:'No autopublish',priority:'P1',policy:{}}});
+    await expect(svc.publish({actorId:'admin',templateId:no.templateId,versionId:no.id,requestId:'r4-no',expectedRevision:0}))
+      .rejects.toMatchObject({status:404});
+    const published=await svc.publish({actorId:'admin',templateId:draft.templateId,versionId:draft.id,
+      requestId:'r4-publish',expectedRevision:0});
+    expect(published.status).toBe('PUBLISHED');
+    const replay=await svc.publish({actorId:'admin',templateId:draft.templateId,versionId:draft.id,
+      requestId:'r4-publish',expectedRevision:0});
+    expect(replay.replayed).toBe(true);
+  });
+  test('manual assignment pins current seller, version, reviewer and immutable management brief',async()=>{
+    const data={actorId:'admin',requestId:'r4-assignment',expectedRevision:0,versionId:version.id,
+      assigneeId:'worker',reviewerId:'reviewer',sellerIds:['s1'],
+      dueAtUtc:new Date(Date.now()+86400000).toISOString(),category:'GENERAL',
+      objective:'Confirm project inventory status for a specific seller',
+      successCriteria:'Supply the requested status document for the selected seller',
+      deliverableKind:'TEXT',deliverableLabel:'Inventory status summary',minimumEvidence:1};
+    const out=await svc.assign(data);
+    expect(out.status).toBe('ASSIGNED');taskId=out.id;revision=out.revision;
+    expect((await svc.assign(data)).replayed).toBe(true);
+    const one=await svc.detail({actorId:'worker',taskId});
+    expect(one.task.status).toBe('ASSIGNED');
+    expect(one.sellers.map(s=>s.id)).toEqual(['s1']);
+    expect(one.task.businessOutcome).toBe('NOT_VERIFIED');
+    await expect(svc.assign({...data,requestId:'r4-wrong-review',reviewerId:'worker'}))
+      .rejects.toHaveProperty('status',400);
+  });
+  test('employee accepts, starts and records deliverable and evidence before sealed submission',async()=>{
+    let result=await svc.command(cmd('ACCEPT',revision));
+    revision=result.revision;expect(result.status).toBe('ACCEPTED');
+    result=await svc.command(cmd('START',revision));revision=result.revision;
+    const output={value:'Seller inventory status and report recorded for approval.'};
+    result=await svc.command(cmd('SAVE',revision,{output}));revision=result.revision;
+    await expect(svc.command(cmd('SUBMIT',revision))).rejects.toHaveProperty('status',400);
+    const pdf=Buffer.from('%PDF-1.7\n1 0 obj\n<</Type/Catalog>>\nendobj\n%%EOF');
+    result=await svc.addEvidence({actorId:'worker',taskId,expectedRevision:revision,requestId:'r4-upload',
+      file:{name:'evidence.pdf',mime:'application/pdf',base64:pdf.toString('base64')}});
+    revision=result.revision;
+    result=await svc.command(cmd('SUBMIT',revision));
+    revision=result.revision;expect(result.status).toBe('SUBMITTED');
+    const details=await svc.detail({actorId:'reviewer',taskId});
+    submission=details.submissions[0].id;
+    expect(details.submissions).toHaveLength(1);
+    expect(details.evidence).toHaveLength(1);
+    expect((await svc.evidence({actorId:'reviewer',taskId,evidenceId:details.evidence[0].id})).bytes).toEqual(pdf);
+    await expect(svc.review({actorId:'worker',taskId,expectedRevision:revision,
+      requestId:'r4-self-review',submissionId:submission,decision:'APPROVE'})).rejects.toHaveProperty('status',403);
+  });
+  test('independent reviewer returns work; resubmission preserves earlier sealed history',async()=>{
+    let result=await svc.review({actorId:'reviewer',taskId,requestId:'r4-review-rework',
+      expectedRevision:revision,submissionId:submission,decision:'REWORK',feedback:'Include the corrected inventory status report.'});
+    revision=result.revision;expect(result.status).toBe('REWORK');
+    result=await svc.command(cmd('RESTART_REWORK',revision));revision=result.revision;
+    result=await svc.command(cmd('SAVE',revision,{output:{value:'Corrected inventory status and evidence for independent review'}}));revision=result.revision;
+    // Evidence must be newer than rework; the previous sealed attachment alone is not sufficient.
+    await expect(svc.command(cmd('SUBMIT',revision))).rejects.toHaveProperty('status',400);
+    const pdf=Buffer.from('%PDF-1.7\n1 0 obj\n<</Type/Catalog>>\nendobj\n%%EOF');
+    result=await svc.addEvidence({actorId:'worker',taskId,expectedRevision:revision,requestId:'r4-rework-upload',
+      file:{name:'correction.pdf',mime:'application/pdf',base64:pdf.toString('base64')}});
+    revision=result.revision;
+    result=await svc.command(cmd('SUBMIT',revision));revision=result.revision;
+    const details=await svc.detail({actorId:'reviewer',taskId});
+    expect(details.submissions).toHaveLength(2);
+    expect(details.reviews).toHaveLength(1);
+    expect(details.submissions[1].id).toBe(submission);
+    submission=details.submissions[0].id;
+    result=await svc.review({actorId:'reviewer',taskId,requestId:'r4-review-approve',
+      expectedRevision:revision,submissionId:submission,decision:'APPROVE'});
+    expect(result.status).toBe('APPROVED');
+    expect((await svc.detail({actorId:'worker',taskId})).task.businessOutcome).toBe('NOT_VERIFIED');
+    await expect(svc.review({actorId:'reviewer',taskId,requestId:'r4-stale',
+      expectedRevision:revision,submissionId:submission,decision:'APPROVE'})).rejects.toHaveProperty('status',409);
+  });
+  test('runtime flag pause is effective without erasing history or changing R2 staging gate',async()=>{
+    process.env.TASKS_R4_MANAGEMENT_ENABLED='false';
+    try {
+      expect((await svc.status({actorId:'admin'})).enabled).toBe(false);
+      await expect(svc.detail({actorId:'admin',taskId})).rejects.toHaveProperty('status',409);
+    } finally {process.env.TASKS_R4_MANAGEMENT_ENABLED='true';}
+  });
+});
