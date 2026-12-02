@@ -9,6 +9,7 @@ const { makePersistence, invalid, conflict, missing, forbidden, pagination, boun
 const { makeAccess, assertTask, assertCapability, grant } = require('./currentAccess');
 const { makeControl } = require('../taskRuntimeControl');
 const { grantWrite, revokeWrite, evidenceFile } = require('../pems/replacementExecutionPersistence');
+const { TABLES, IMMUTABLE } = require('../../migrations/123_tasks_r4_management');
 
 const enabled = () => process.env.TASKS_R4_MANAGEMENT_ENABLED === 'true';
 const CATEGORIES = Object.freeze([
@@ -46,14 +47,32 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
   const gate = () => { if (!enabled()) throw Object.assign(new Error('R4 management work is not enabled.'), { code: 'TASKS_CORE_DISABLED', status: 409 }); };
   async function schema(tx) {
     await db.schemaReady(tx);
-    const exists = (await tx.request().query(`
-      SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.SchemaMigrations WHERE Name='123_tasks_r4_management.js')
-        AND OBJECT_ID('dbo.PemsR4ManagementRequests','U') IS NOT NULL
-        AND OBJECT_ID('dbo.PemsR4ManagementSubmissions','U') IS NOT NULL
-        AND OBJECT_ID('dbo.PemsR4ManagementReviews','U') IS NOT NULL
-        AND OBJECT_ID('dbo.TR_TaskCanonicalVersion','TR') IS NOT NULL
-        THEN 1 ELSE 0 END ready;`)).recordset?.[0]?.ready;
-    if (exists !== 1) throw Object.assign(new Error('R4 migration or database guards are unavailable.'), { code: 'TASKS_CORE_SCHEMA_UNAVAILABLE', status: 503 });
+    const guards = [
+      ...TABLES.map(table => ({ table, trigger: 'TR_TasksControl_' + table })),
+      ...IMMUTABLE.map(table => ({ table, trigger: 'TR_R4Immutable_' + table })),
+      { table: 'PemsR4ManagementDrafts', trigger: 'TR_R4DraftIdentity' },
+      { table: 'PemsTaskTemplateVersions', trigger: 'TR_TaskCanonicalVersion' },
+      { table: 'PemsTaskInstances', trigger: 'TR_TaskCanonicalInstance_NoAdmission' },
+    ];
+    try {
+      const check = (await tx.request()
+        .input('migration', sql.NVarChar(200), '123_tasks_r4_management.js')
+        .input('tables', sql.NVarChar(sql.MAX), JSON.stringify(TABLES))
+        .input('guards', sql.NVarChar(sql.MAX), JSON.stringify(guards)).query(`
+        IF OBJECT_ID('dbo.SchemaMigrations','U') IS NULL SELECT 0 AS ready;
+        ELSE SELECT CASE
+          WHEN NOT EXISTS(SELECT 1 FROM dbo.SchemaMigrations WHERE Name=@migration)
+            OR EXISTS(SELECT 1 FROM OPENJSON(@tables) j WHERE OBJECT_ID(N'dbo.'+j.value,'U') IS NULL)
+            OR EXISTS(SELECT 1 FROM OPENJSON(@guards) WITH([table] sysname,[trigger] sysname) g
+              LEFT JOIN sys.triggers tr ON tr.name=g.[trigger]
+                AND tr.parent_id=OBJECT_ID(N'dbo.'+g.[table],'U')
+              WHERE tr.object_id IS NULL OR tr.is_disabled=1)
+            THEN 0 ELSE 1 END AS ready;`)).recordset?.[0]?.ready;
+      if(check !== 1) throw new Error('Missing R4 migration receipt or SQL guard.');
+    } catch(cause){
+      throw Object.assign(new Error('R4 schema or integrity guards are unavailable.'),
+        { code: 'TASKS_CORE_SCHEMA_UNAVAILABLE', status: 503, cause });
+    }
   }
   async function transaction(write, fn) {
     gate();
@@ -131,7 +150,9 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
       await current(tx, actorId);
       if (!enabled()) return { enabled: false, profileKey: 'MANAGEMENT_REQUEST', renderer: 'MANAGEMENT_REQUEST_V1' };
       await schema(tx);
-      return { enabled: true, profileKey: 'MANAGEMENT_REQUEST', renderer: 'MANAGEMENT_REQUEST_V1' };
+      const state = await runtime.currentState({ transaction: tx, force: true });
+      return { enabled: true, profileKey: 'MANAGEMENT_REQUEST', renderer: 'MANAGEMENT_REQUEST_V1',
+        admissionReady: state.mode === 'OPEN', runtimeMode: state.mode };
     });
   }
   async function publish({ actorId, templateId, versionId, requestId, expectedRevision }) {
