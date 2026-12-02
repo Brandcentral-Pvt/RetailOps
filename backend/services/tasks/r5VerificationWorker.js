@@ -39,6 +39,7 @@ function makeVerificationR5({sql,getPool,resolveAccessProfile,security,explicitS
           WHERE ((j.State IN('PENDING','RETRY') AND
                     (j.NextAttemptAtUtc<=@now OR j.DeadlineAtUtc<=@now))
                  OR (j.State='LEASED' AND j.LeaseUntilUtc<=@now))
+            AND j.DueAtUtc<=@now
             AND t.Status IN('SUBMITTED','APPROVED')
           ORDER BY j.NextAttemptAtUtc,j.Id
         )
@@ -86,6 +87,10 @@ function makeVerificationR5({sql,getPool,resolveAccessProfile,security,explicitS
         SELECT * FROM dbo.PemsR5VerificationJobs WITH(UPDLOCK,HOLDLOCK)
         WHERE Id=@id AND State='LEASED' AND LeaseToken=@token;`)).recordset[0];
       if(!job)return {processed:false,stale:true};
+      const now=new Date(claimed.now||Date.now());
+      if(now.getTime()<new Date(job.DueAtUtc).getTime() ||
+        now.getTime()>=new Date(job.LeaseUntilUtc).getTime())
+        return {processed:false,stale:true,reason:'NOT_DUE_OR_LEASE_EXPIRED'};
       const state=await runtime.currentState({transaction:tx,force:true});
       if(state.mode==='RETIRED')return {processed:false,retired:true};
       // SQL Server transactions own one connection. Query in order, never
@@ -100,7 +105,7 @@ function makeVerificationR5({sql,getPool,resolveAccessProfile,security,explicitS
       const configRow=await tx.request().input('id',sql.VarChar(50),job.VersionId).query(`
           SELECT ConfigJson,ConfigHash FROM dbo.PemsR5BuyBoxPolicies WHERE VersionId=@id;`);
       const row=task.recordset[0],work=item.recordset[0],sealed=submission.recordset[0],pinned=configRow.recordset[0];
-      const now=new Date(),receivedAt=now.toISOString();
+      const receivedAt=now.toISOString();
       const ready=row&&work&&sealed&&pinned&&state.epoch===job.RuntimeEpoch&&
         ['SUBMITTED','APPROVED'].includes(row.Status)&&
         row.ReplacementVersionId===job.VersionId&&job.PolicyHash===pinned.ConfigHash&&
