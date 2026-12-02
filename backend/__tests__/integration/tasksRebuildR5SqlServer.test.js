@@ -293,6 +293,49 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
       expect(submission.status).toBe('SUBMITTED');
     }finally{process.env.TASKS_R5_TRUSTED_PROVIDER_ENABLED='false';}
   });
+  test('review rework cancels old leases, preserves sealed history and requires new corrective actions',async()=>{
+    const assignment=await svc.assign({actorId:'admin',requestId:'r5-rework-assignment',expectedRevision:0,
+      versionId:version.id,assigneeId:'worker',reviewerId:'reviewer',sellerIds:['s1'],dueAtUtc:future(130)});
+    const task=assignment.id;
+    let rev=assignment.revision;
+    const item=(await svc.workspace({actorId:'worker',taskId:task})).items[0].id;
+    rev=(await svc.command(command('ACCEPT',rev,task))).revision;
+    rev=(await svc.command(command('START',rev,task))).revision;
+    rev=(await svc.action(action(item,rev,task))).revision;
+    const original=await svc.command(command('SUBMIT',rev,task));
+    expect(original.jobCount).toBe(1);
+    const returned=await svc.review({actorId:'reviewer',taskId:task,requestId:'r5-return-work',
+      expectedRevision:original.revision,submissionId:original.submissionId,
+      decision:'RETURN_REWORK',feedback:'Recheck merchant context and document a corrected response'});
+    expect(returned.status).toBe('REWORK');
+    const oldJob=(await rows('SELECT State FROM dbo.PemsR5VerificationJobs WHERE SubmissionId=@id',
+      {id:original.submissionId}))[0];
+    expect(oldJob.State).toBe('CANCELLED');
+    rev=(await svc.command(command('RESTART_REWORK',returned.revision,task))).revision;
+    await expect(svc.command(command('SUBMIT',rev,task))).rejects.toHaveProperty('status',400);
+    const fresh=await svc.action({...action(item,rev,task),
+      item:{...action(item,rev,task).item,note:'Corrected investigation after independent review'}});
+    rev=fresh.revision;
+    const resubmitted=await svc.command(command('SUBMIT',rev,task));
+    expect(resubmitted.status).toBe('SUBMITTED');
+    expect(resubmitted.submissionId).not.toBe(original.submissionId);
+    expect((await rows('SELECT Id FROM dbo.PemsR5BuyBoxSubmissions WHERE TaskInstanceId=@id',{id:task}))).toHaveLength(2);
+    expect((await rows('SELECT State FROM dbo.PemsR5VerificationJobs WHERE SubmissionId=@id',
+      {id:original.submissionId}))[0].State).toBe('CANCELLED');
+    // A stale or expired lease cannot change the current submitted work.
+    const claimed=await worker.claim({now:new Date(Date.now()+7*60000)});
+    expect(claimed.TaskInstanceId).toBe(task);
+    const expired=await worker.finalize({...claimed,now:new Date(Date.parse(claimed.now)+6*60000).toISOString()},
+      {status:'UNAVAILABLE'});
+    expect(expired).toMatchObject({processed:false,stale:true});
+    const refreshed=await worker.claim({now:new Date(Date.now()+16*60000)});
+    expect(refreshed.Id).toBe(claimed.Id);
+    expect(refreshed.leaseToken).not.toBe(claimed.leaseToken);
+    const stale=await worker.finalize(claimed,{status:'UNAVAILABLE'});
+    expect(stale).toMatchObject({processed:false,stale:true});
+    const valid=await worker.finalize(refreshed,{status:'UNAVAILABLE'});
+    expect(valid.processed).toBe(true);
+  });
   test('disabled runtime preserves submitted records and never trusts generic scrape timestamps',async()=>{
     process.env.TASKS_R5_BUY_BOX_ENABLED='false';
     try{
@@ -300,6 +343,6 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
       await expect(svc.workspace({actorId:'worker',taskId})).rejects.toHaveProperty('status',409);
     }finally{process.env.TASKS_R5_BUY_BOX_ENABLED='true';}
     const rowsLeft=await rows('SELECT COUNT(*) n FROM dbo.PemsR5BuyBoxSubmissions');
-    expect(rowsLeft[0].n).toBe(2);
+    expect(rowsLeft[0].n).toBe(4);
   });
 });
