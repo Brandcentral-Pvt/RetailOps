@@ -36,7 +36,7 @@ function makeVerificationR5({sql,getPool,resolveAccessProfile,security,explicitS
         .input('token',sql.VarChar(50),token).input('lease',sql.Int,leaseMinutes).query(`
         ;WITH candidate AS (
           SELECT TOP(1) j.*
-          FROM dbo.PemsR5VerificationJobs j WITH(UPDLOCK,READPAST,ROWLOCK)
+          FROM dbo.PemsR5VerificationJobs j WITH(UPDLOCK,ROWLOCK)
           JOIN dbo.PemsTaskInstances t ON t.Id=j.TaskInstanceId
           WHERE ((j.State IN('PENDING','RETRY') AND
                     (j.NextAttemptAtUtc<=@now OR j.DeadlineAtUtc<=@now))
