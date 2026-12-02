@@ -374,6 +374,50 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     const valid=await worker.finalize(refreshed,{status:'UNAVAILABLE'});
     expect(valid.processed).toBe(true);
   });
+  test('bulk multi-ASIN assignment and verification queue preserve all pinned identities',async()=>{
+    await query(`
+      WITH source AS (
+        SELECT TOP(119) ROW_NUMBER() OVER(ORDER BY object_id) AS n
+        FROM sys.all_objects
+      )
+      INSERT dbo.Asins(Id,SellerId,AsinCode,Brand,Status,SellerPauseOwned)
+      SELECT CONCAT('bulk-',n),'s1',
+        CONCAT('B',RIGHT(CONCAT('000000000',CONVERT(varchar(10),n+100)),9)),
+        N'Additional catalog brand','Active',0 FROM source;`);
+    const request={actorId:'admin',requestId:'r5-bulk-assignment',
+      expectedRevision:0,versionId:version.id,assigneeId:'worker',
+      reviewerId:'reviewer',sellerIds:['s1'],dueAtUtc:future(180)};
+    const assigned=await svc.assign(request);
+    expect(assigned.itemCount).toBe(120);
+    expect((await svc.assign(request)).replayed).toBe(true);
+    const count=(await rows('SELECT COUNT_BIG(*) n FROM dbo.PemsR5BuyBoxItems WHERE TaskInstanceId=@id',
+      {id:assigned.id}))[0].n;
+    expect(Number(count)).toBe(120);
+    const distinct=(await rows('SELECT COUNT(DISTINCT Id) n FROM dbo.PemsTaskCatalogItems WHERE TaskInstanceId=@id',
+      {id:assigned.id}))[0].n;
+    expect(Number(distinct)).toBe(120);
+    let rev=assigned.revision;
+    rev=(await svc.command(command('ACCEPT',rev,assigned.id))).revision;
+    rev=(await svc.command(command('START',rev,assigned.id))).revision;
+    // Direct SQL test-fixture action rows isolate the production bulk job
+    // admission under all 120 real source identities. Employee authorization,
+    // receipt replay and action validation have separate integration cases.
+    await query(`
+      INSERT dbo.PemsR5BuyBoxActions(Id,TaskInstanceId,ItemId,SuspectedCause,
+        EvidenceLevel,Disposition,Note,ActorId,TaskRevision)
+      SELECT LEFT(REPLACE(CONVERT(varchar(36),NEWID()),'-',''),24),
+        i.TaskInstanceId,i.Id,'UNKNOWN','SUSPECTED','INVESTIGATING',
+        N'Staged item review for bounded bulk admission','worker',@revision
+      FROM dbo.PemsR5BuyBoxItems i WHERE i.TaskInstanceId=@task;`,
+      {task:assigned.id,revision:rev+1});
+    const admitted=await svc.command(command('SUBMIT',rev,assigned.id));
+    expect(admitted.status).toBe('SUBMITTED');
+    expect(admitted.jobCount).toBe(120);
+    const jobCount=(await rows('SELECT COUNT_BIG(*) n FROM dbo.PemsR5VerificationJobs WHERE TaskInstanceId=@id',
+      {id:assigned.id}))[0].n;
+    expect(Number(jobCount)).toBe(120);
+    expect((await svc.workspace({actorId:'worker',taskId:assigned.id,limit:50})).items).toHaveLength(50);
+  });
   test('disabled runtime preserves submitted records and never trusts generic scrape timestamps',async()=>{
     process.env.TASKS_R5_BUY_BOX_ENABLED='false';
     try{
@@ -381,6 +425,6 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
       await expect(svc.workspace({actorId:'worker',taskId})).rejects.toHaveProperty('status',409);
     }finally{process.env.TASKS_R5_BUY_BOX_ENABLED='true';}
     const rowsLeft=await rows('SELECT COUNT(*) n FROM dbo.PemsR5BuyBoxSubmissions');
-    expect(rowsLeft[0].n).toBe(4);
+    expect(rowsLeft[0].n).toBe(5);
   });
 });
