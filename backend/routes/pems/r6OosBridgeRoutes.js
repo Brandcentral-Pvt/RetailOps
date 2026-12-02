@@ -24,7 +24,10 @@ const run=fn=>async(req,res)=>{
       error:status===500?'The continuity view is currently unavailable.':e.message});
   }
 };
-router.get('/status',view,run((_req,actorId)=>bridge.status({actorId})));
+router.get('/status',view,run((req,actorId)=>{
+  if(Object.keys(req.query||{}).length)throw invalid('Unsupported OOS continuity status query.');
+  return bridge.status({actorId});
+}));
 router.get('/tasks/:taskId/continuity',view,run((req,actorId)=>{
   if(Object.keys(req.query||{}).some(k=>!['page','limit'].includes(k)))
     throw invalid('Unsupported OOS continuity query.');
