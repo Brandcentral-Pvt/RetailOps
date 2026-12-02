@@ -276,6 +276,12 @@ test('unsaved changes protect shell navigation and browser back', async ({ page 
   expect(backDialog.type()).toBe('confirm'); await backDialog.dismiss();
   await expect(page).toHaveURL(/\/tasks\/templates\/canonical\?version=v1$/);
   await expect(page.getByLabel('Template name', { exact: true })).toHaveValue('Unsaved protected draft');
+  const leavePrompt = page.waitForEvent('dialog');
+  await page.evaluate(() => window.history.back());
+  const leaveDialog = await leavePrompt;
+  expect(leaveDialog.type()).toBe('confirm'); await leaveDialog.accept();
+  await expect(page).toHaveURL(/\/tasks\/templates$/);
+  await expect(page.getByTestId('canonical-library')).toBeVisible();
 });
 
 test('workbook review separates source values, instructions, suggestions and unresolved policy', async ({ page }) => {

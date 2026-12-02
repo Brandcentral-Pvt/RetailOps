@@ -13,10 +13,11 @@ export default function SourceReview({ profile, file, compact = false }) {
   const rules = profile.proseRules || [];
   const fields = profile.importedFields || [];
   const changes = profile.diff?.changes || [];
+  const totalChanges = profile.diff?.totalChanges ?? changes.length;
   return <div className="cts-source-review">
     {file && <div className="cts-file-meta"><FileSpreadsheet size={22} /><div><strong>{file.fileName}</strong><span className="cts-help">{file.sheet} · {rowsLabel(profile.sourceRows)}</span></div></div>}
     <div className="cts-source-tabs" aria-label="Source review sections">
-      {[['gaps', 'Unresolved fields', gaps.length], ['facts', 'Workbook values', fields.length], ['rules', 'Source instructions', rules.length], ['suggestions', 'Suggestions', (profile.suggestions || []).length], ...(!compact ? [['diff', 'Import changes', changes.length]] : [])].map(([key, label, count]) => <button key={key} type="button" aria-pressed={tab === key} onClick={() => setTab(key)}>{label} <span aria-hidden="true">({count})</span></button>)}
+      {[['gaps', 'Unresolved fields', gaps.length], ['facts', 'Workbook values', fields.length], ['rules', 'Source instructions', rules.length], ['suggestions', 'Suggestions', (profile.suggestions || []).length], ...(!compact ? [['diff', 'Import changes', totalChanges]] : [])].map(([key, label, count]) => <button key={key} type="button" aria-pressed={tab === key} onClick={() => setTab(key)}>{label} <span aria-hidden="true">({count})</span></button>)}
     </div>
     {tab === 'gaps' && <>
       <Notice title="Source gaps stay unresolved" tone="warning">An empty workbook field remains empty. The draft editor records reviewed policy separately from these source values.</Notice>
@@ -41,6 +42,8 @@ export default function SourceReview({ profile, file, compact = false }) {
       {!profile.suggestions?.length && <p className="cts-help">No suggestions were generated.</p>}
     </>}
     {tab === 'diff' && <>
+      {totalChanges > changes.length && <Notice title={`Showing ${changes.length} of ${totalChanges} source changes`} tone="warning">The comparison is limited to its first changes. Review the full uploaded fields in Workbook values and the earlier version's source history before importing.</Notice>}
+      {changes.some(change => change.truncated) && <p className="cts-help">Long fields show an excerpt around the change. The full values remain in Workbook values and the earlier version's source history.</p>}
       {changes.length ? <div className="cts-table-wrap"><table className="cts-table"><thead><tr><th>Field</th><th>Previous source</th><th>Uploaded source</th></tr></thead><tbody>{changes.map((change, index) => <tr key={index}><td>{humanize(change.field || change.path)}{change.sourceRows && <div className="cts-inline-label">{rowsLabel(change.sourceRows)}</div>}</td><td>{displayValue(change.before)}</td><td>{displayValue(change.after)}</td></tr>)}</tbody></table></div>
         : <Notice title={profile.diff?.status === 'UNCHANGED' ? 'This source is unchanged' : 'No earlier imported source to compare'} tone={profile.diff?.status === 'UNCHANGED' ? 'success' : 'info'}>{profile.diff?.status === 'UNCHANGED' ? 'The existing source binding will be reused. Reviewed edits in the draft remain intact.' : 'Import will create a draft with a traceable source record.'}</Notice>}
     </>}

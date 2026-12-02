@@ -63,6 +63,8 @@ The two `DLY-0012` reports resolve through the exact reviewed code/title crosswa
 
 Preview parses the uploaded file without persisting it. It returns the file hash, normalized source facts, current target identities and revisions, per-profile source changes and a preview hash. The browser retains the selected file and reuploads those exact bytes for commit. A raw ZIP or XML file is never stored in the database.
 
+The source comparison shows at most eighty changes per profile, with excerpts around changes in long fields. Studio displays the full change count and explicitly discloses these limits. The complete uploaded values and earlier immutable source history remain available for review.
+
 A commit requires an authenticated administrator, `requestId`, `expectedRevision=0`, the reviewed `previewHash`, the same file and the same explicit mappings. It recomputes the source and current target plan inside a serializable transaction. A stale target revision, changed source file or changed mapping requires a fresh preview. An application lock serializes competing whole-workbook imports.
 
 Each profile has a semantic source-content hash. The hash includes exact cell content and merged continuation meaning while excluding the global workbook hash and physical row positions. Reordering profile groups or changing another profile does not manufacture changes in every definition.
@@ -120,6 +122,8 @@ Browser cases cover all fourteen library profiles, named policy controls, typed 
 Local parser checks, route checks and the production build passed. The original source file also passed the reader directly. A local SQL skip is not database evidence. The local Chromium launcher lacks its executable and the network download was unavailable; the PR's browser job and its artifacts are the browser evidence.
 
 Repository-wide lint and TypeScript checking have existing failures outside this change, including dashboard chart types, orchestration hooks and older scraper/UI files. R3 uses targeted checks for changed frontend files plus the build and behavioral suites. These pre-existing failures are reported rather than hidden by changing their rules or broadening this phase into unrelated cleanup.
+
+The separate legacy `.github/workflows/ci.yml` also fails before creating jobs on both the merged R2 base and R3. The file is unchanged in this PR; its unquoted expression inside an inline YAML mapping fails parsing. This existing workflow failure is distinct from the twelve PR regression workflows, including the dedicated R3 checks.
 
 The PR's final workflow results are the merge evidence. After merge, deployment should run the additive migrations, verify the enabled and correctly attached guards, and open `/tasks/templates` as an authorized administrator. Preview the source, review its unresolved policy and import it only when requested. No workbook import happens during migration or startup. A rollback keeps the new source/history tables intact and can pause Studio authoring with its independent flag.
 

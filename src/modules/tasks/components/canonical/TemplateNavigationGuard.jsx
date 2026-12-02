@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useContext, useLayoutEffect, useMemo, useRef } from 'react';
 import { UNSAFE_NavigationContext } from 'react-router-dom';
 import { TemplateNavigationGuardContext } from '../../hooks/templateNavigationGuard';
 
@@ -25,7 +25,10 @@ export default function TemplateNavigationGuard({ children }) {
   }), [navigation.navigator, allow]);
   const context = useMemo(() => ({ ...navigation, navigator }), [navigation, navigator]);
   const registration = useMemo(() => ({ register, allowNavigation }), [register, allowNavigation]);
-  useEffect(() => {
+  // The child's layout effect runs before BrowserRouter installs its history
+  // listener in the parent layout effect. A passive effect is too late: the
+  // router can handle a POP and unmount the dirty form before this guard runs.
+  useLayoutEffect(() => {
     let restoring = false;
     const onPop = event => {
       if (restoring) { restoring = false; event.stopImmediatePropagation(); return; }
