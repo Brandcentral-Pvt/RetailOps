@@ -136,7 +136,7 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
   }
   async function publish({ actorId, templateId, versionId, requestId, expectedRevision }) {
     const command = contracts.command({ requestId, expectedRevision });
-    return transaction('write', async tx => {
+    return transaction('admit', async tx => {
       const manager = await access.administrator(tx, actorId);
       const row = (await tx.request().input('tid',sql.VarChar(50),contracts.id(templateId))
         .input('vid',sql.VarChar(50),contracts.id(versionId)).query(`
@@ -147,8 +147,8 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
         WHERE v.Id=@vid AND v.TemplateId=@tid AND p.ProfileKey='MANAGEMENT_REQUEST';`)).recordset[0];
       if (!row) throw missing('DLY-009 version not found.');
       const receipt = await db.receipt(tx, 'R4_PUBLISH', row.Id, manager.Id, command, { templateId, versionId });
-      if (receipt.replay) return receipt.replay;
-      if (row.Status !== 'DRAFT' || row.Revision !== expectedRevision || row.RetiredAt || row.IsActive || row.AutoAssign) throw conflict('Only the current inactive DLY-009 draft can publish.');
+
+
       const definition = contracts.definition(JSON.parse(row.DefinitionJson)).value;
       const r = contracts.readiness(definition);
       if (!r.policyComplete) throw invalid('Resolve required policies before publication: ' + r.missingPolicy.join(', '));
@@ -164,6 +164,8 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
         const person = await current(tx,who);
         assertCapability(person,'tasks_execute');
       }
+      if (receipt.replay) return receipt.replay;
+      if (row.Status !== 'DRAFT' || row.Revision !== expectedRevision || row.RetiredAt || row.IsActive || row.AutoAssign) throw conflict('Only the current inactive DLY-009 draft can publish.');
       await tx.request().input('vid',sql.VarChar(50),row.Id).input('rev',sql.Int,expectedRevision)
         .input('actor',sql.VarChar(50),manager.Id).query(`
         UPDATE dbo.PemsTaskTemplateVersions
@@ -203,7 +205,7 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
         || !d.policy.assignment?.assigneeIds?.includes(assigneeId)) throw conflict('Assignee, reviewer or cadence differs from pinned policy.');
       const receipt=await db.receipt(tx,'R4_ASSIGN',ver.TemplateId,manager.Id,command,
         {versionId,assigneeId,reviewerId,sellerIds,dueAtUtc,category,objective,successCriteria,deliverableKind,deliverableLabel,minimumEvidence});
-      if (receipt.replay) return receipt.replay;
+
       const who=await current(tx,assigneeId), reviewer=await current(tx,reviewerId);
       assertCapability(who,'tasks_execute'); assertCapability(reviewer,'tasks_approve');
       const sellers=(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(sellerIds)).query(`
@@ -211,7 +213,15 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
         JOIN OPENJSON(@ids) j ON j.value=s.Id ORDER BY s.Id;`)).recordset;
       if (sellers.length!==sellerIds.length || sellers.some(s=>!s.IsActive)) throw forbidden();
       for(const u of [manager,who,reviewer]) access.assertPortfolio(u,sellers,{active:true});
+      if (receipt.replay) return receipt.replay;
       const when=new Date(),taskId=generateId(),view=JSON.stringify({r4Renderer:'MANAGEMENT_REQUEST_V1',schemaVersion:1,versionId,profileKey:'MANAGEMENT_REQUEST'});
+      // Permit only this checked, serializable transaction to admit a
+      // profile-bound task. Other application SQL paths remain fenced.
+      await tx.request().input('tid',sql.VarChar(50),ver.TemplateId)
+        .input('version',sql.VarChar(50),versionId)
+        .input('actor',sql.VarChar(50),manager.Id).query(`
+        INSERT dbo.PemsR4AdmissionGrants(TransactionId,TemplateId,VersionId,GrantedBy)
+        VALUES(CURRENT_TRANSACTION_ID(),@tid,@version,@actor);`);
       await tx.request().input('id',sql.VarChar(50),taskId).input('code',sql.VarChar(30),'TASK-'+taskId)
         .input('tid',sql.VarChar(50),ver.TemplateId).input('seller',sql.VarChar(50),sellers.length===1?sellers[0].Id:null)
         .input('sellerName',sql.NVarChar(200),sellers.length===1?sellers[0].Name:sellers.length+' sellers')
@@ -257,6 +267,7 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
       await db.audit(tx,{kind:'TASK',resourceId:taskId,taskId,actorId:manager.Id,action:'R4_ASSIGNMENT_CREATED',
         details:{versionId,sellerIds,assigneeId,reviewerId,dueAtUtc}});
       await revokeWrite(tx,sql,taskId);
+      await tx.request().query('DELETE dbo.PemsR4AdmissionGrants WHERE TransactionId=CURRENT_TRANSACTION_ID();');
       return db.putReceipt(tx,'R4_ASSIGN',ver.TemplateId,manager.Id,command,receipt.payloadHash,
         {id:taskId,revision:1,status:'ASSIGNED',versionId});
     });
