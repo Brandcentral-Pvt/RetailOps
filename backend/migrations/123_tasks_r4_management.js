@@ -7,8 +7,10 @@
 const TABLES = Object.freeze([
   'PemsR4ManagementRequests', 'PemsR4ManagementDrafts', 'PemsR4ManagementEvidence',
   'PemsR4ManagementSubmissions', 'PemsR4ManagementReviews', 'PemsR4ManagementEvents',
+  'PemsR4AdmissionGrants',
 ]);
-const IMMUTABLE = Object.freeze(TABLES.filter(name => name !== 'PemsR4ManagementDrafts'));
+const IMMUTABLE = Object.freeze(TABLES.filter(name => !['PemsR4ManagementDrafts','PemsR4AdmissionGrants'].includes(name)));
+
 
 async function up(pool, sql) {
   const tx = new sql.Transaction(pool);
@@ -23,6 +25,16 @@ async function up(pool, sql) {
         THROW 52301,'R4 requires completed task rebuild migrations 115 through 122.',1;
       IF NOT EXISTS(SELECT 1 FROM dbo.PemsTaskProfiles WHERE ProfileKey='MANAGEMENT_REQUEST')
         THROW 52302,'R4 DLY-009 profile identity is missing.',1;
+      IF OBJECT_ID('dbo.PemsR4AdmissionGrants','U') IS NULL
+        CREATE TABLE dbo.PemsR4AdmissionGrants(
+          TransactionId bigint NOT NULL PRIMARY KEY,
+          TemplateId varchar(50) NOT NULL,
+          VersionId varchar(50) NOT NULL,
+          GrantedBy varchar(50) NOT NULL,
+          CONSTRAINT FK_R4Grant_Template FOREIGN KEY(TemplateId) REFERENCES dbo.PemsTaskTemplates(Id),
+          CONSTRAINT FK_R4Grant_Version FOREIGN KEY(TemplateId,VersionId)
+            REFERENCES dbo.PemsTaskTemplateVersions(TemplateId,Id)
+        );
       IF OBJECT_ID('dbo.PemsR4ManagementRequests','U') IS NULL
         CREATE TABLE dbo.PemsR4ManagementRequests(
           TaskInstanceId varchar(50) NOT NULL PRIMARY KEY,
@@ -126,6 +138,13 @@ async function up(pool, sql) {
               AND JSON_VALUE(i.PolicyJson,'$.assignment.strategy')='EXPLICIT'
               AND JSON_VALUE(i.PolicyJson,'$.completion.criteria') IS NOT NULL))
           THROW 52103,'Only approved R4 management profiles may publish.',1;
+        IF EXISTS(SELECT 1 FROM inserted i
+          LEFT JOIN deleted d ON d.Id=i.Id
+          WHERE i.ContractSchemaVersion=1 AND i.Status='PUBLISHED'
+            AND (d.Id IS NULL OR d.Status<>'PUBLISHED')
+            AND NOT EXISTS(SELECT 1 FROM dbo.TasksRuntimeControl
+              WHERE ControlId=1 AND Mode='OPEN'))
+          THROW 52001,'Canonical publishing is paused by task runtime controls.',1;
         IF EXISTS(SELECT 1 FROM inserted i JOIN deleted d ON d.Id=i.Id
           WHERE (i.ContractSchemaVersion IS NOT NULL OR d.ContractSchemaVersion IS NOT NULL)
             AND (i.ContractSchemaVersion IS NULL OR i.Revision<>d.Revision+1
@@ -144,7 +163,10 @@ async function up(pool, sql) {
           WHERE p.ProfileKey<>'MANAGEMENT_REQUEST'
              OR v.Id IS NULL OR v.Status<>'PUBLISHED' OR v.ContractSchemaVersion<>1
              OR v.ProfileKey<>p.ProfileKey OR i.Status<>'DRAFT'
-             OR JSON_VALUE(i.ViewDefinitionSnapshot,'$.r4Renderer')<>'MANAGEMENT_REQUEST_V1')
+             OR JSON_VALUE(i.ViewDefinitionSnapshot,'$.r4Renderer')<>'MANAGEMENT_REQUEST_V1'
+             OR NOT EXISTS(SELECT 1 FROM dbo.PemsR4AdmissionGrants g
+               WHERE g.TransactionId=CURRENT_TRANSACTION_ID()
+                 AND g.TemplateId=i.TemplateId AND g.VersionId=i.ReplacementVersionId))
           THROW 52111,'Canonical task admission requires the approved R4 renderer and pinned version.',1;
       END;`);
     for (const table of TABLES) {
@@ -156,6 +178,9 @@ async function up(pool, sql) {
           SELECT @mode=Mode FROM dbo.TasksRuntimeControl WITH(HOLDLOCK) WHERE ControlId=1;
           IF @mode IS NULL OR @mode='RETIRED' OR @mode NOT IN('OPEN','DRAINING')
             THROW 52002,'R4 task writes are not permitted by current runtime controls.',1;
+          IF '${table}'='PemsR4AdmissionGrants' AND @mode<>'OPEN'
+            AND EXISTS(SELECT 1 FROM inserted)
+            THROW 52001,'New management admissions are paused.',1;
         END;`);
     }
     for (const table of IMMUTABLE) {
