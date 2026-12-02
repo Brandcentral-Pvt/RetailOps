@@ -390,7 +390,7 @@ export default function OosR6Page(){
         {error&&<Alert type="error" showIcon message={error}/>}
         {loading?<Spin/>:tasks.length?tasks.map(t=><Card key={t.id} size="small" hoverable
           onClick={()=>open(t.id)} style={{marginBottom:10}}>
-          <div className="r6-heading"><span><PackageSearch size={15}/> {t.title}
+          <div className="r6-heading"><span><PackageSearch size={15}/> <strong>{t.title}</strong>
             <div className="r6-muted">{t.id} | Due {instant(t.dueAtUtc)}</div></span>
             <Status value={t.status}/></div>
         </Card>):<Empty description="No OOS tasks in this assigned queue"/>}
