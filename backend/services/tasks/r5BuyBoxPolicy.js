@@ -27,6 +27,7 @@ function policy(input){
   const deadlineMinutes=integer(input.deadlineMinutes,'verification deadline',15,43200);
   const maxAttempts=integer(input.maxAttempts,'verification attempts',1,50);
   const requiredSuccesses=integer(input.requiredSuccesses,'consecutive qualified observations',1,5);
+  if(requiredSuccesses>maxAttempts)throw invalid('Verification attempts must permit the required number of consecutive wins.');
   if(maxAttempts<requiredSuccesses)
     throw invalid('Verification attempts must allow the required consecutive qualified observations.');
   if(deadlineMinutes<=verificationDelayMinutes || (requiredSuccesses>1&&
