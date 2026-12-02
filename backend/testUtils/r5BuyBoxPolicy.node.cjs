@@ -61,8 +61,8 @@ test('employee cause is a hypothesis unless a direct external reference is suppl
     disposition:'INVESTIGATING',note:'Investigate offer status'};
   assert.equal(contracts.action(basic).evidenceLevel,'SUSPECTED');
   assert.throws(()=>contracts.action({...basic,evidenceLevel:'EXTERNALLY_CONFIRMED'}));
-  assert.equal(contracts.action({...basic,evidenceLevel:'EXTERNALLY_CONFIRMED',
-    caseReference:'EXACT_CASE_45'}).caseReference,'EXACT_CASE_45');
+  assert.throws(()=>contracts.action({...basic,evidenceLevel:'EXTERNALLY_CONFIRMED',
+    caseReference:'EXACT_CASE_45'}),/verified case-source receipt/);
 });
 test('timestamp parsing fails safely on invalid values',()=>{
   assert.ok(Number.isNaN(contracts.timestamp('2026-02-30T00:00:00.000Z')));
