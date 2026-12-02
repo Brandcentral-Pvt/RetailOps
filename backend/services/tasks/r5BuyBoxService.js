@@ -411,16 +411,19 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         SELECT Outcome FROM dbo.PemsR5BuyBoxItems WITH(UPDLOCK,HOLDLOCK)
         WHERE TaskInstanceId=@task AND Id=@item;`)).recordset[0];
       if(!work)throw missing('Affected item not in your pinned portfolio.');
-      if(work.Outcome!=='OPEN')throw conflict('Verified or escalated items cannot be silently rewritten.');
+      if(work.Outcome==='VERIFIED'||work.Outcome==='EXCLUDED')
+        throw conflict('Verified or excluded items cannot be silently rewritten.');
       await grantWrite(tx,sql,taskId);
       const actionId=generateId();
       await tx.request().input('id',sql.VarChar(50),actionId).input('task',sql.VarChar(50),taskId)
         .input('item',sql.VarChar(50),a.itemId).input('cause',sql.VarChar(16),a.reason)
         .input('level',sql.VarChar(22),a.evidenceLevel).input('disposition',sql.VarChar(18),a.disposition)
         .input('note',sql.NVarChar(2000),a.note).input('case',sql.NVarChar(180),a.caseReference)
-        .input('actor',sql.VarChar(50),user.Id).query(`
-        INSERT dbo.PemsR5BuyBoxActions(Id,TaskInstanceId,ItemId,SuspectedCause,EvidenceLevel,Disposition,Note,CaseReference,ActorId)
-        VALUES(@id,@task,@item,@cause,@level,@disposition,@note,@case,@actor);`);
+        .input('actor',sql.VarChar(50),user.Id)
+        .input('revision',sql.Int,row.ReplacementRevision+1).query(`
+        INSERT dbo.PemsR5BuyBoxActions(Id,TaskInstanceId,ItemId,SuspectedCause,EvidenceLevel,
+          Disposition,Note,CaseReference,ActorId,TaskRevision)
+        VALUES(@id,@task,@item,@cause,@level,@disposition,@note,@case,@actor,@revision);`);
       const next=await revision(tx,row,user.Id,row.Status,row.Status,'ACTION_RECORDED',
         {itemId:a.itemId,actionId,reason:a.reason,level:a.evidenceLevel,disposition:a.disposition});
       await revokeWrite(tx,sql,taskId);
@@ -445,9 +448,12 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       if(action==='SUBMIT'){
         const pending=(await tx.request().input('task',sql.VarChar(50),taskId).query(`
           SELECT COUNT_BIG(*) n FROM dbo.PemsR5BuyBoxItems i
-          WHERE i.TaskInstanceId=@task AND i.Outcome='OPEN'
+          WHERE i.TaskInstanceId=@task AND i.Outcome IN('OPEN','ESCALATED')
             AND NOT EXISTS(SELECT 1 FROM dbo.PemsR5BuyBoxActions a
-              WHERE a.TaskInstanceId=i.TaskInstanceId AND a.ItemId=i.Id);`)).recordset[0].n;
+              WHERE a.TaskInstanceId=i.TaskInstanceId AND a.ItemId=i.Id
+                AND a.TaskRevision>ISNULL((SELECT MAX(r.TaskRevision)
+                  FROM dbo.PemsR5WorkReviews r WHERE r.TaskInstanceId=@task
+                    AND r.Decision='RETURN_REWORK'),0));`)).recordset[0].n;
         if(Number(pending)>0)throw invalid('Every unknown or affected ASIN needs a diagnosis or documented waiting action.');
         const handoffs=(await tx.request().input('task',sql.VarChar(50),taskId).query(`
           SELECT COUNT_BIG(*) n FROM dbo.PemsTaskHandoffs
@@ -459,7 +465,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
             a.Id ActionId,a.SuspectedCause,a.EvidenceLevel,a.Disposition,a.Note,a.CaseReference
           FROM dbo.PemsR5BuyBoxItems i
           OUTER APPLY(SELECT TOP(1) * FROM dbo.PemsR5BuyBoxActions
-            WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id ORDER BY CreatedAtUtc DESC,Id DESC) a
+            WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id ORDER BY TaskRevision DESC,Id DESC) a
           WHERE i.TaskInstanceId=@task ORDER BY i.SellerId,i.AsinCode,i.Id;`)).recordset;
         if(!items.length)throw invalid('Monitoring must have a nonempty eligible pinned catalog.');
         const snapshot=items.map(i=>({itemId:i.Id,sellerId:i.SellerId,marketplace:i.Marketplace,
@@ -479,7 +485,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
           .input('actor',sql.VarChar(50),user.Id).query(`
           INSERT dbo.PemsR5BuyBoxSubmissions(Id,TaskInstanceId,VersionId,TaskRevision,SnapshotJson,SnapshotHash,SubmittedBy)
           VALUES(@id,@task,@version,@rev,@json,@hash,@actor);`);
-        for(const item of items.filter(i=>i.Outcome==='OPEN')){
+        for(const item of items.filter(i=>['OPEN','ESCALATED'].includes(i.Outcome))){
           await tx.request().input('id',sql.VarChar(50),generateId()).input('task',sql.VarChar(50),taskId)
             .input('item',sql.VarChar(50),item.Id).input('submission',sql.VarChar(50),submissionId)
             .input('version',sql.VarChar(50),row.ReplacementVersionId).input('rev',sql.Int,next)
@@ -527,9 +533,10 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       await tx.request().input('id',sql.VarChar(50),generateId())
         .input('task',sql.VarChar(50),taskId).input('submission',sql.VarChar(50),submissionId)
         .input('reviewer',sql.VarChar(50),user.Id).input('decision',sql.VarChar(15),decision)
-        .input('feedback',sql.NVarChar(2000),feedback?.trim()||null).query(`
-        INSERT dbo.PemsR5WorkReviews(Id,TaskInstanceId,SubmissionId,ReviewerId,Decision,Feedback)
-        VALUES(@id,@task,@submission,@reviewer,@decision,@feedback);`);
+        .input('feedback',sql.NVarChar(2000),feedback?.trim()||null)
+        .input('revision',sql.Int,rev).query(`
+        INSERT dbo.PemsR5WorkReviews(Id,TaskInstanceId,SubmissionId,ReviewerId,Decision,Feedback,TaskRevision)
+        VALUES(@id,@task,@submission,@reviewer,@decision,@feedback,@revision);`);
       if(decision==='RETURN_REWORK')await tx.request().input('submission',sql.VarChar(50),submissionId).query(`
         UPDATE dbo.PemsR5VerificationJobs SET State='CANCELLED',LeaseToken=NULL,LeaseUntilUtc=NULL,
           LastDiagnostic='REWORK_SUPERSEDED',UpdatedAtUtc=SYSUTCDATETIME()
