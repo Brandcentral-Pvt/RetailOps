@@ -67,6 +67,7 @@ const TasksModuleLayout = lazy(() => import('./modules/tasks/components/TasksMod
 import { taskLanding, taskRedirect } from './modules/tasks/utils/taskNavigation';
 const TaskTemplatesPage = lazy(() => import('./modules/tasks/pages/TaskTemplatesPage'));
 const MyDayPage = lazy(() => import('./modules/tasks/pages/MyDayPage'));
+const ManagementR4Page = lazy(() => import('./modules/tasks/pages/ManagementR4Page'));
 const ReviewQueuePage = lazy(() => import('./modules/tasks/pages/ReviewQueuePage'));
 const OperationsCenterPage = lazy(() => import('./modules/tasks/pages/OperationsCenterPage'));
 const TemplateDetailPage = lazy(() => import('./modules/tasks/pages/TemplateDetailPage'));
@@ -208,6 +209,7 @@ function AppRoutes() {
                   <Route element={<ProtectedRoute permission={['tasks_view', 'tasks_manage']}><TasksModuleLayout /></ProtectedRoute>}>
                     <Route path="/tasks" element={<TaskRedirect />} />
                     <Route path="/tasks/my-day" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><MyDayPage /></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/management" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><ManagementR4Page /></ErrorBoundary></ProtectedRoute>} />
                     <Route path="/tasks/templates" element={<ProtectedRoute permission="tasks_manage"><TaskTemplatesPage /></ProtectedRoute>} />
                     <Route path="/tasks/templates/:id" element={<ProtectedRoute permission="tasks_manage"><TemplateDetailPage /></ProtectedRoute>} />
                     <Route path="/tasks/operations" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><OperationsCenterPage /></ErrorBoundary></ProtectedRoute>} />

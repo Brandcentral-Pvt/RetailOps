@@ -1,0 +1,68 @@
+name: Tasks R4 Integration
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: R4 workflow in the application shell
+        run: npx playwright test tests/tasks-rebuild-r4.spec.js
+      - name: Capture browser screenshots and failure traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tasks-r4-browser-evidence
+          path: test-results/
+          retention-days: 7
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install backend dependencies
+        run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - name: Syntax of migration, service and routes
+        run: |
+          node --check backend/migrations/123_tasks_r4_management.js
+          node --check backend/services/tasks/managementR4.js
+          node --check backend/routes/pems/r4ManagementRoutes.js
+
+  sqlserver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: 'R4_Ci_${{ github.run_id }}_!'
+        ports:
+          - 1433:1433
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - name: Disposable SQL Server R4 lifecycle integration
+        working-directory: backend
+        env:
+          TASKS_R4_SQL_SMOKE: '1'
+          PEMS_TEST_SQLSERVER_PASSWORD: 'R4_Ci_${{ github.run_id }}_!'
+        run: npm test -- --runInBand __tests__/integration/tasksRebuildR4SqlServer.test.js
