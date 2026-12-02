@@ -47,6 +47,9 @@ test('no trust, no timestamp, no context or stale observation never means recove
 test('policy cannot invent provider timing, defaults or escalation recipients',()=>{
   assert.throws(()=>contracts.policy({...config(),merchantMappings:[]}));
   assert.throws(()=>contracts.policy({...config(),verificationDelayMinutes:0}));
+  assert.throws(()=>contracts.policy({...config(),maxAttempts:1,requiredSuccesses:2}),
+    /Verification attempts must allow/);
+  assert.doesNotThrow(()=>contracts.policy({...config(),maxAttempts:2,requiredSuccesses:2}));
   assert.throws(()=>contracts.policy({...config(),maxObservationAgeMinutes:null}));
   assert.throws(()=>contracts.policy({...config(),deadlineMinutes:1}));
   assert.throws(()=>contracts.policy({...config(),requiredSuccesses:5,deadlineMinutes:10}));
