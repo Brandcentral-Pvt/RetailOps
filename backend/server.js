@@ -124,20 +124,6 @@ app.use(requestGuard);
 app.use('/uploads', require('./middleware/privateExportFiles'), express.static(path.join(__dirname, 'uploads')));
 app.use('/tools', express.static(path.join(__dirname, 'public')));
 
-// SQL Server connection verification
-async function verifySqlConnection() {
-  try {
-    const pool = await getPool();
-    await pool.request().query('SELECT 1 as test');
-    logger.info('SQL Server connected successfully');
-  } catch (err) {
-    logger.error('SQL Server connection error', { error: err.message });
-    logger.warn('Server will continue, but SQL-dependent features will not work');
-  }
-}
-
-verifySqlConnection();
-
 async function loadAutomationSetting() {
   const isEnabled = process.env.AUTOMATION_ENABLED !== 'false';
   process.env.AUTOMATION_ENABLED = isEnabled ? 'true' : 'false';
@@ -833,7 +819,18 @@ socket.on('disconnect', async () => {
   });
 });
 
-server.listen(PORT, '0.0.0.0', () => {
+// One restart performs all pending numbered migrations before accepting HTTP,
+// WebSocket traffic or starting scheduled consumers. Every PM2 cluster worker
+// takes the same SQL application lock in the migration runner. An error stops
+// this worker; it must not advertise readiness on an outdated schema.
+async function bootWithMigrations() {
+  if (process.env.RUN_MIGRATIONS_ON_STARTUP === 'false') {
+    logger.warn('Ignoring RUN_MIGRATIONS_ON_STARTUP=false: migrations are mandatory on server restart');
+  }
+  process.env.RUN_MIGRATIONS_ON_STARTUP = 'true';
+  const { runMigrationsAtStartup } = require('./database/migrate');
+  await runMigrationsAtStartup();
+  server.listen(PORT, '0.0.0.0', () => {
   logger.info(`Backend running on port ${PORT}`);
 
   const isPrimaryWorker = process.env.NODE_APP_INSTANCE === undefined || process.env.NODE_APP_INSTANCE === '0';
@@ -870,10 +867,10 @@ server.listen(PORT, '0.0.0.0', () => {
   // Task consumers stay unregistered until the migration and live guards are
   // verified, preserving queued work during a slow or failed schema upgrade.
   const eventStore = require('./services/pems/eventStore');
-  const { runMigrationsAtStartup } = require('./database/migrate');
   const { migrationStartup } = require('./services/taskRuntimeStartup').initialize({
     ensureEventStore: () => eventStore.ensureEventStoreTable(),
-    runMigrations: runMigrationsAtStartup,
+    // All numbered migrations are complete before server.listen.
+    runMigrations: async () => ({ applied: 0, skipped: 0, failed: 0 }),
     onReady: () => {
       registerTaskEventHandlers();
       registerTaskProcessors();
@@ -922,6 +919,11 @@ server.listen(PORT, '0.0.0.0', () => {
       else {require('./services/adsImportJobs').startExpirySweep(getPool);require('./services/adsImportWorker').startWorker({getPool:require('./database/db').getAdsWorkerPool,sql,resolveProfile:require('./services/accessProfileService').resolveAccessProfile});logger.info('Ads import job schema verified; background worker started');}
     }
   }).catch(err=>logger.error('Ads schema startup failed',{error:err.message}));
+  });
+}
+bootWithMigrations().catch(error => {
+  logger.error('Fatal startup migration failure; refusing to listen', { error: error.message });
+  process.exit(1);
 });
 
 // Make getPool available globally for socket handlers
