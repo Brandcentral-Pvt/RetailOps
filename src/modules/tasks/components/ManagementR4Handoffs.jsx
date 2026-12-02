@@ -38,8 +38,9 @@ function Actions({handoff,onUpdated,onDenied}){
   const {user}=useAuth(),me=user?.Id||user?.id||user?._id;
   const [details,setDetails]=useState({result:'',reason:'',nextAction:'',dueAtLocal:''});
   const command=useHandoffCommands({onUpdated,onDenied});
-  const isRecipient=handoff.recipient?.kind==='INTERNAL'
-    ? handoff.recipient.userId===me:handoff.ownerId===me;
+  const kind=handoff.recipient?.kind||handoff.recipientKind;
+  const isRecipient=kind==='INTERNAL'
+    ? (handoff.recipient?.userId||handoff.recipientUserId)===me:handoff.ownerId===me;
   const isRequester=handoff.requestedBy===me||handoff.ownerId===me;
   const options=handoff.state==='REQUESTED'&&isRecipient?['ACCEPTED','RETURNED']:
     handoff.state==='ACCEPTED'&&isRecipient?['COMPLETED','RETURNED']:
@@ -83,7 +84,7 @@ function Actions({handoff,onUpdated,onDenied}){
 }
 
 function HandoffCard({handoff,onUpdated,onDenied,inbox=false}){
-  const recipient=handoff.recipient?.kind==='INTERNAL'?handoff.recipient.userId:
+  const recipient=(handoff.recipient?.kind||handoff.recipientKind)==='INTERNAL'?(handoff.recipient?.userId||handoff.recipientUserId):
     handoff.recipient?.externalName||handoff.recipientUserId||'External recipient';
   return <div className="r4-history-row r4-handoff-card">
     <div className="r4-row r4-row--top"><strong>{handoff.requestedAction}</strong>
@@ -97,13 +98,13 @@ function HandoffCard({handoff,onUpdated,onDenied,inbox=false}){
   </div>;
 }
 
-export default function ManagementHandoffs({taskId,status,onDenied,onUpdated}){
+export default function ManagementHandoffs({taskId,status,onDenied,onUpdated,canCreate=false}){
   const [rows,setRows]=useState([]),[people,setPeople]=useState([]),[loading,setLoading]=useState(true);
   const [error,setError]=useState(''),[editing,setEditing]=useState(false),[form,setForm]=useState(initial);
   const {user}=useAuth(),me=user?.Id||user?.id||user?._id;
   const command=useHandoffCommands({onUpdated:async()=>{await refresh();await onUpdated?.();setEditing(false);setForm(initial);},onDenied});
   const current=['ASSIGNED','ACCEPTED','IN_PROGRESS'].includes(status);
-  const eligible=status==='ASSIGNED'||status==='ACCEPTED'||status==='IN_PROGRESS';
+  const eligible=canCreate&&['ASSIGNED','ACCEPTED','IN_PROGRESS'].includes(status);
   const refresh=useCallback(async()=>{
     setLoading(true);
     try{
