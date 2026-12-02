@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Alert, Button, Card, Empty, Input, Select, Spin, Typography, Upload } from 'antd';
-import { CheckCircle2, ChevronLeft, ChevronRight, ClipboardList, FilePlus2, History, LockKeyhole, RefreshCw, Send, ShieldCheck, Users } from 'lucide-react';
+import { Alert, Button, Card, Empty, Input, Select, Spin, Upload } from 'antd';
+import { ChevronLeft, ChevronRight, ClipboardList, FilePlus2, LockKeyhole, RefreshCw, Send, ShieldCheck, Users } from 'lucide-react';
 import { useAuth } from '../../../contexts/AuthContext';
 import tasksApi from '../services/tasksApi';
 import './managementR4.css';
