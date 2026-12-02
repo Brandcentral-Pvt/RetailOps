@@ -49,8 +49,11 @@ jobs:
       - name: Install backend
         run: npm ci --no-audit --no-fund
         working-directory: backend
-      - name: Preserve legacy OOS policy, reconciliation and resync behavior
-        run: npm test -- --runInBand __tests__/unit/oosPolicy.test.js __tests__/unit/oosPhase5Resync.test.js
+      - name: Existing Jest OOS policy regression
+        run: npm test -- --runInBand __tests__/unit/oosPolicy.test.js
+        working-directory: backend
+      - name: Existing Node OOS resync regression
+        run: node --test __tests__/unit/oosPhase5Resync.test.js
         working-directory: backend
   frontend:
     name: Existing Tasks and new continuity view production build
