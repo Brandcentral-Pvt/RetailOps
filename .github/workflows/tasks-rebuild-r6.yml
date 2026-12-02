@@ -66,3 +66,13 @@ jobs:
           node-version: '22'
       - run: npm ci --no-audit --no-fund
       - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: R6 continuity browser and responsive contract
+        run: npx playwright test tests/tasks-rebuild-r6-continuity.spec.js
+      - name: Keep screenshots and traces for reviewer
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tasks-r6-continuity-browser
+          path: test-results/
+          retention-days: 7
