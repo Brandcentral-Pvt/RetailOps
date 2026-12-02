@@ -1,0 +1,48 @@
+name: Tasks Rebuild R6 OOS
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/services/tasks/r6*'
+      - 'backend/testUtils/r6*'
+      - 'docs/engineering/TASKS_REBUILD_R6.md'
+      - '.github/workflows/tasks-rebuild-r6.yml'
+      - 'backend/migrations/126_tasks_r6_oos_replenishment.js'
+      - 'backend/routes/pems/r6*'
+      - 'backend/server.js'
+      - 'src/modules/tasks/**'
+      - 'tests/tasks-rebuild-r6.spec.js'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  policy:
+    name: R6 strict source and recovery predicates
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check syntax
+        run: |
+          node --check backend/services/tasks/r6OosPolicy.js
+          node --check backend/testUtils/r6OosPolicy.node.cjs
+      - name: Run R6 source alternatives, fallback and trusted recovery tests
+        run: node --test backend/testUtils/r6OosPolicy.node.cjs
+  legacy-oos:
+    name: Existing OOS decision and resync regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install backend
+        run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - name: Preserve legacy OOS policy, reconciliation and resync behavior
+        run: npm test -- --runInBand __tests__/unit/oosPolicy.test.js __tests__/unit/oosPhase5Resync.test.js
+        working-directory: backend
