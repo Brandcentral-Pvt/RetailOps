@@ -390,8 +390,7 @@ server.timeout = 600000; // 10 minutes
 server.keepAliveTimeout = 610000;
 server.headersTimeout = 620000;
 
-// Scheduled jobs
-require('./jobs/otpCleanup');
+// Scheduled jobs are registered only after the migration gate succeeds.
 
 // --- Socket.io Integration ---
 const { Server } = require('socket.io');
@@ -832,6 +831,7 @@ async function bootWithMigrations() {
   await runMigrationsAtStartup();
   server.listen(PORT, '0.0.0.0', () => {
   logger.info(`Backend running on port ${PORT}`);
+  require('./jobs/otpCleanup');
 
   const isPrimaryWorker = process.env.NODE_APP_INSTANCE === undefined || process.env.NODE_APP_INSTANCE === '0';
 
