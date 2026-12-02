@@ -195,7 +195,7 @@ suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
   expect(work.items[0].incidentId).toBe('oos-old-1');
   expect(work.businessOutcome).toBe('NOT_CERTIFIED');
   await expect(service.assign({...args,requestId:'missing',sellerIds:['s2']}))
-    .rejects.toHaveProperty('status',400);
+    .rejects.toHaveProperty('status',403);
   await expect(service.assign({...args,requestId:'r6-duplicate-active-incident'}))
     .rejects.toHaveProperty('status',400);
   expect((await rows("SELECT COUNT(*) n FROM dbo.OosIncidents"))[0].n).toBe(1);
