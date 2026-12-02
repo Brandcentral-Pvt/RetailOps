@@ -88,17 +88,17 @@ function makeVerificationR5({sql,getPool,resolveAccessProfile,security,explicitS
       if(!job)return {processed:false,stale:true};
       const state=await runtime.currentState({transaction:tx,force:true});
       if(state.mode==='RETIRED')return {processed:false,retired:true};
-      const [task,item,submission,configRow]=await Promise.all([
-        tx.request().input('id',sql.VarChar(50),job.TaskInstanceId).query(`
+      // SQL Server transactions own one connection. Query in order, never
+      // Promise.all competing requests on the same transaction.
+      const task=await tx.request().input('id',sql.VarChar(50),job.TaskInstanceId).query(`
           SELECT Id,Status,AssignedTo,ReviewerId,ReplacementRevision,ReplacementVersionId,DueDate
-          FROM dbo.PemsTaskInstances WITH(UPDLOCK,HOLDLOCK) WHERE Id=@id;`),
-        tx.request().input('id',sql.VarChar(50),job.ItemId).query(`
-          SELECT * FROM dbo.PemsR5BuyBoxItems WITH(UPDLOCK,HOLDLOCK) WHERE Id=@id;`),
-        tx.request().input('id',sql.VarChar(50),job.SubmissionId).query(`
-          SELECT * FROM dbo.PemsR5BuyBoxSubmissions WHERE Id=@id;`),
-        tx.request().input('id',sql.VarChar(50),job.VersionId).query(`
-          SELECT ConfigJson,ConfigHash FROM dbo.PemsR5BuyBoxPolicies WHERE VersionId=@id;`),
-      ]);
+          FROM dbo.PemsTaskInstances WITH(UPDLOCK,HOLDLOCK) WHERE Id=@id;`);
+      const item=await tx.request().input('id',sql.VarChar(50),job.ItemId).query(`
+          SELECT * FROM dbo.PemsR5BuyBoxItems WITH(UPDLOCK,HOLDLOCK) WHERE Id=@id;`);
+      const submission=await tx.request().input('id',sql.VarChar(50),job.SubmissionId).query(`
+          SELECT * FROM dbo.PemsR5BuyBoxSubmissions WHERE Id=@id;`);
+      const configRow=await tx.request().input('id',sql.VarChar(50),job.VersionId).query(`
+          SELECT ConfigJson,ConfigHash FROM dbo.PemsR5BuyBoxPolicies WHERE VersionId=@id;`);
       const row=task.recordset[0],work=item.recordset[0],sealed=submission.recordset[0],pinned=configRow.recordset[0];
       const now=new Date(),receivedAt=now.toISOString();
       const ready=row&&work&&sealed&&pinned&&state.epoch===job.RuntimeEpoch&&
