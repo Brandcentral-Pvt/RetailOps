@@ -1,6 +1,7 @@
 'use strict';
 
 const express = require('express');
+const multer = require('multer');
 const { normalizeError, invalid } = require('../../services/tasks/corePersistence');
 
 function makeRouter({ core = require('../../services/tasks/coreService'),
@@ -10,6 +11,9 @@ function makeRouter({ core = require('../../services/tasks/coreService'),
   const manage = requirePermission('tasks_manage');
   const view = requirePermission('tasks_view');
   const execute = requirePermission('tasks_execute');
+  const receiveWorkbook = multer({ storage: multer.memoryStorage(), limits: {
+    fileSize: 2 * 1024 * 1024, files: 1, fields: 5, parts: 6, fieldSize: 32 * 1024,
+  } }).single('file');
   function strict(value, keys, label) {
     if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !keys.includes(key))) {
       throw invalid(`Unsupported ${label} properties.`);
@@ -31,7 +35,7 @@ function makeRouter({ core = require('../../services/tasks/coreService'),
     try {
       const actorId = req.user?.Id || req.user?.id;
       if (!actorId) return res.status(401).json({ success: false, error: 'Authentication is required.' });
-      const data = await handler(req, actorId);
+      const data = await handler(req, actorId, res);
       return res.json({ success: true, data });
     } catch (error) {
       const err = normalizeError(error);
@@ -41,17 +45,65 @@ function makeRouter({ core = require('../../services/tasks/coreService'),
       return res.status(err.status).json({ success: false, code: err.code, error: err.message });
     }
   };
+  async function workbook(req, res, commit = false) {
+    await new Promise((resolve, reject) => receiveWorkbook(req, res, err => {
+      if (err) reject(invalid('Upload one XLSX file of at most 2 MiB with the supported import fields.'));
+      else resolve();
+    }));
+    query(req);
+    const b = body(req, commit ? ['profileMappings', 'requestId', 'expectedRevision', 'previewHash'] : ['profileMappings']);
+    if (!req.file?.buffer?.length) throw invalid('An XLSX workbook file is required.');
+    let profileMappings;
+    if (b.profileMappings !== undefined) {
+      if (typeof b.profileMappings !== 'string') throw invalid('Profile mappings must be a JSON array.');
+      try { profileMappings = JSON.parse(b.profileMappings); } catch { throw invalid('Profile mappings must be a JSON array.'); }
+      if (!Array.isArray(profileMappings)) throw invalid('Profile mappings must be a JSON array.');
+    }
+    if (commit && b.expectedRevision !== '0') throw invalid('New workbook imports require expectedRevision 0.');
+    if (commit && (typeof b.requestId !== 'string' || !/^[A-Za-z0-9_-]{1,50}$/.test(b.requestId)
+      || typeof b.previewHash !== 'string' || !/^[a-f0-9]{64}$/.test(b.previewHash))) {
+      throw invalid('A request identity and the exact reviewed preview hash are required.');
+    }
+    return { fileName: req.file.originalname, buffer: req.file.buffer,
+      ...(profileMappings === undefined ? {} : { profileMappings }),
+      ...(commit ? { requestId: b.requestId, expectedRevision: 0, previewHash: b.previewHash } : {}) };
+  }
   router.get('/status', manage, run((req, actorId) => { query(req); return core.status({ actorId }); }));
   router.get('/profiles', manage, run((req, actorId) => { query(req); return core.listProfiles({ actorId }); }));
+  router.get('/options', manage, run((req, actorId) => {
+    const q = query(req, ['search', 'page', 'limit']);
+    return core.getStudioOptions({ actorId, ...(q.search === undefined ? {} : { search: q.search }),
+      page: page(q.page, 1), limit: page(q.limit, 100) });
+  }));
   router.post('/validate', manage, run((req, actorId) => {
     query(req); const value = body(req, ['definition']); return core.validateDefinition({ actorId, definition: value.definition });
   }));
   router.get('/versions', manage, run((req, actorId) => {
-    const q = query(req, ['page', 'limit', 'templateId']);
-    return core.listVersions({ actorId, page: page(q.page, 1), limit: page(q.limit, 25), ...(q.templateId === undefined ? {} : { templateId: q.templateId }) });
+    const q = query(req, ['page', 'limit', 'templateId', 'latestOnly']);
+    if (q.latestOnly !== undefined && !['true', 'false'].includes(q.latestOnly)) throw invalid('Invalid latest version filter.');
+    return core.listVersions({ actorId, page: page(q.page, 1), limit: page(q.limit, 25),
+      ...(q.latestOnly === undefined ? {} : { latestOnly: q.latestOnly === 'true' }),
+      ...(q.templateId === undefined ? {} : { templateId: q.templateId }) });
+  }));
+  router.get('/templates/:templateId', manage, run((req, actorId) => {
+    const q = query(req, ['versionId']);
+    return core.getTemplateIdentity({ actorId, templateId: req.params.templateId,
+      ...(q.versionId === undefined ? {} : { versionId: q.versionId }) });
   }));
   router.get('/templates/:templateId/versions/:versionId', manage, run((req, actorId) => {
     query(req); return core.getVersion({ actorId, templateId: req.params.templateId, versionId: req.params.versionId });
+  }));
+  router.get('/templates/:templateId/versions/:versionId/source', manage, run((req, actorId) => {
+    query(req); return core.getVersionSource({ actorId, templateId: req.params.templateId, versionId: req.params.versionId });
+  }));
+  router.post('/imports/preview', manage, run(async (req, actorId, res) => {
+    return core.previewWorkbook({ actorId, ...await workbook(req, res) });
+  }));
+  router.post('/imports/commit', manage, run(async (req, actorId, res) => {
+    return core.importWorkbook({ actorId, ...await workbook(req, res, true) });
+  }));
+  router.get('/imports/:importId', manage, run((req, actorId) => {
+    query(req); return core.getImport({ actorId, importId: req.params.importId });
   }));
   router.post('/drafts', manage, run((req, actorId) => {
     query(req); const b = body(req, ['templateId', 'requestId', 'expectedRevision', 'definition']);

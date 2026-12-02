@@ -18,6 +18,8 @@ import TemplateBuilder from '../components/TemplateBuilder';
 import { TemplateStudio } from '../components/ReplacementTemplateStudio';
 import TemplateVersionLibrary from '../components/TemplateVersionLibrary';
 import useTemplateStudioStatus from '../hooks/useTemplateStudioStatus';
+import CanonicalTemplateLibrary from '../components/canonical/CanonicalTemplateLibrary';
+import CanonicalTemplateEditor from '../components/canonical/CanonicalTemplateEditor';
 import { isVersionedTemplate, templateDetailLocation, templateEditLocation, templateRunLocation } from '../utils/templateNavigation';
 import { useAuth } from '../../../contexts/AuthContext';
 import { FREQUENCIES, CATEGORIES, PRIORITIES } from '../constants';
@@ -362,7 +364,7 @@ function ExistingTemplateLibrary({ allowUnqualifiedNew = true }) {
 }
 
 
-export default function TaskTemplatesPage() {
+function HistoricalTaskTemplatesPage() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const { hasPermission, isAdmin, isGlobalUser } = useAuth();
@@ -394,7 +396,7 @@ export default function TaskTemplatesPage() {
       <span className="tpl-hero__eyebrow"><StarFilled /> Tasks</span>
       <h1 className="tpl-hero__title">Task Templates</h1>
       <p className="tpl-hero__subtitle">Create task-specific workflows, manage their published versions, and preserve existing operational work.</p>
-      <Space wrap><Button onClick={() => navigate('/tasks/operations')}>Operations Center</Button><Button onClick={() => navigate('/tasks/my-day')}>My Day</Button></Space>
+      <Space wrap><Button onClick={() => navigate('/tasks/templates')}>Template Studio</Button><Button onClick={() => navigate('/tasks/operations')}>Operations Center</Button><Button onClick={() => navigate('/tasks/my-day')}>My Day</Button></Space>
     </div>
     {availability.error && activeTab !== 'versioned' && <Alert style={{ marginBottom: 16 }} showIcon type="error" message="Template Studio availability could not be checked" description={availability.error} action={<Button onClick={availability.retry}>Retry</Button>} />}
     <Tabs activeKey={activeTab} onChange={setTab} destroyOnHidden items={[
@@ -406,4 +408,13 @@ export default function TaskTemplatesPage() {
       navigate(templateDetailLocation({ Id: version.templateId, isReplacement: true }, { versionId: version.id }));
     }} />}
   </div></div>;
+}
+
+export default function TaskTemplatesPage() {
+  const [params] = useSearchParams();
+  // Explicit historical URLs preserve their existing handler. New canonical
+  // definitions use this same application entry and their own durable API.
+  if (['existing', 'versioned'].includes(params.get('taskSystem')) || params.get('edit') || params.get('clone')) return <HistoricalTaskTemplatesPage />;
+  if (params.get('new') === '1' && params.get('profile')) return <CanonicalTemplateEditor key={params.get('profile')} initialProfileKey={params.get('profile')} />;
+  return <CanonicalTemplateLibrary />;
 }

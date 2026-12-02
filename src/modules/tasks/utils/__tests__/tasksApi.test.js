@@ -69,3 +69,60 @@ test('review history pagination remains task and view scoped', async () => {
   assert.equal(calls[0].url, '/api/pems/replacement/employee/tasks/task/review-history?page=2&limit=25');
   assert.equal(calls[1].url, '/api/pems/replacement/oversight/tasks/task/review-history?page=3&limit=25&mode=reviews');
 });
+
+test('canonical identity asks the server for the selected version format and preserves cancellation', async () => {
+  const calls = capture(), controller = new AbortController();
+  await tasksApi.canonicalTemplate('template/one', { versionId: 'old?version', signal: controller.signal });
+  await tasksApi.canonicalVersions({ latestOnly: true, page: 2, limit: 10 }, { signal: controller.signal });
+  await tasksApi.canonicalSource('template/one', 'version/two', { signal: controller.signal });
+  assert.equal(calls[0].url, '/api/pems/core/templates/template%2Fone?versionId=old%3Fversion');
+  assert.equal(calls[1].url, '/api/pems/core/versions?latestOnly=true&page=2&limit=10');
+  assert.equal(calls[2].url, '/api/pems/core/templates/template%2Fone/versions/version%2Ftwo/source');
+  for (const call of calls) assert.equal(call.options.signal, controller.signal);
+});
+
+test('canonical save retries preserve the entire definition and exact request identity', async () => {
+  const calls = capture();
+  const command = { requestId: 'draft_same_command', expectedRevision: 8,
+    definition: { schemaVersion: 1, profileKey: 'MANAGEMENT_REQUEST', source: null, policy: { assignment: null } } };
+  await tasksApi.canonicalUpdateDraft('t1', 'v1', command);
+  await tasksApi.canonicalUpdateDraft('t1', 'v1', command);
+  assert.equal(calls[0].url, '/api/pems/core/templates/t1/versions/v1');
+  assert.equal(calls[0].options.method, 'PUT');
+  assert.deepEqual(JSON.parse(calls[0].options.body), command);
+  assert.deepEqual(calls[0], calls[1]);
+});
+
+test('workbook preview and commit retain the file and explicit report mappings without setting a multipart boundary', async () => {
+  const calls = capture(), controller = new AbortController();
+  const file = new File(['synthetic bytes'], 'daily.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  const mappings = [{ groupKey: 'report_group', profileKey: 'ADS_WALLET_REPORT' }];
+  const command = { requestId: 'import_same_command', expectedRevision: 0, previewHash: 'a'.repeat(64), profileMappings: mappings };
+  await tasksApi.canonicalImportPreview(file, mappings, { signal: controller.signal });
+  await tasksApi.canonicalImportCommit(file, command);
+  await tasksApi.canonicalImportCommit(file, command);
+  assert.equal(calls[0].url, '/api/pems/core/imports/preview');
+  assert.equal(calls[0].options.signal, controller.signal);
+  assert.equal(calls[1].url, '/api/pems/core/imports/commit');
+  for (const call of calls) {
+    assert.equal(call.options.method, 'POST');
+    assert.equal(call.options.headers['Content-Type'], undefined);
+    assert.equal(call.options.body.get('file'), file);
+    assert.deepEqual(JSON.parse(call.options.body.get('profileMappings')), mappings);
+  }
+  for (const call of calls.slice(1)) {
+    assert.equal(call.options.body.get('requestId'), command.requestId);
+    assert.equal(call.options.body.get('expectedRevision'), '0');
+    assert.equal(call.options.body.get('previewHash'), command.previewHash);
+  }
+});
+
+test('workbook access loss and stale preview errors retain status and source diagnostics', async () => {
+  capture();
+  const payload = { success: false, code: 'TASKS_WORKBOOK_PREVIEW_STALE', error: 'The target draft changed.', details: { profileKey: 'GMS_DAILY_REPORT' } };
+  globalThis.fetch = async () => ({ ok: false, status: 409, json: async () => payload });
+  await assert.rejects(tasksApi.canonicalImportCommit(new File(['x'], 'daily.xlsx'), { requestId: 'same', expectedRevision: 0 }),
+    error => error.status === 409 && error.code === payload.code && error.payload === payload);
+  globalThis.fetch = async () => ({ ok: false, status: 403, json: async () => ({ success: false, error: 'Access revoked', code: 'TASKS_CORE_FORBIDDEN' }) });
+  await assert.rejects(tasksApi.canonicalImportPreview(new File(['x'], 'daily.xlsx')), { status: 403, code: 'TASKS_CORE_FORBIDDEN' });
+});

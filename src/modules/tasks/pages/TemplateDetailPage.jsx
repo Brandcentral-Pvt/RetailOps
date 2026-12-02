@@ -11,9 +11,13 @@ import {
   RocketOutlined, ThunderboltOutlined, SafetyCertificateOutlined,
   FileTextOutlined, DeleteOutlined
 } from '@ant-design/icons';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import tasksApi from '../services/tasksApi';
 import VersionedTemplateDetail from '../components/VersionedTemplateDetail';
+import CanonicalTemplateEditor from '../components/canonical/CanonicalTemplateEditor';
+import { Button as CanonicalButton } from '@/components/ui/button';
+import { Loading as CanonicalLoading, Notice as CanonicalNotice } from '../components/canonical/StudioUi';
+import { isAccessLoss } from '../utils/canonicalStudio';
 import { isVersionedTemplate, templateEditLocation, templateRunLocation } from '../utils/templateNavigation';
 import { useAuth } from '../../../contexts/AuthContext';
 import { FREQUENCIES, CATEGORIES, PRIORITIES, DEPARTMENTS } from '../constants';
@@ -34,6 +38,40 @@ const CATEGORY_META = {
 };
 
 export default function TemplateDetailPage() {
+  const { id } = useParams();
+  const [params] = useSearchParams();
+  const requestedVersionId = params.get('version');
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [identity, setIdentity] = useState(null);
+  const [loadingIdentity, setLoadingIdentity] = useState(true);
+  const [identityError, setIdentityError] = useState(null);
+  const [attempt, setAttempt] = useState(0);
+  const [resolvedIdentity, setResolvedIdentity] = useState(null);
+  const identityKey = `${id}:${requestedVersionId || ''}`;
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+    const load = async () => {
+      setLoadingIdentity(true); setIdentity(null); setIdentityError(null);
+      try {
+        const response = await tasksApi.canonicalTemplate(id, { versionId: requestedVersionId, signal: controller.signal });
+        if (typeof response.data?.isCanonical !== 'boolean') throw new Error('The server did not confirm this template format.');
+        if (active) { setIdentity(response.data); setResolvedIdentity(identityKey); }
+      } catch (failure) {
+        if (active && failure.name !== 'AbortError') { setIdentityError({ message: failure.message, denied: isAccessLoss(failure) }); setResolvedIdentity(identityKey); }
+      } finally { if (active) setLoadingIdentity(false); }
+    };
+    load();
+    return () => { active = false; controller.abort(); };
+  }, [id, requestedVersionId, identityKey, attempt]);
+  if (loadingIdentity || resolvedIdentity !== identityKey) return <div className="cts"><CanonicalLoading>Resolving this template identity</CanonicalLoading></div>;
+  if (identityError || !identity) return <div className="cts"><div className="cts-shell"><CanonicalNotice title={identityError?.denied ? 'Template access is no longer available' : 'This template could not be opened'} tone="error" action={!identityError?.denied && <CanonicalButton variant="outline" onClick={() => setAttempt(value => value + 1)}>Retry</CanonicalButton>}>{identityError?.message || 'The server did not return a template identity.'}</CanonicalNotice><CanonicalButton variant="outline" onClick={() => navigate('/tasks/templates')}>Template library</CanonicalButton></div></div>;
+  if (identity.isCanonical) return <CanonicalTemplateEditor key={`${id}:${requestedVersionId || identity.latestCanonicalVersionId || 'new'}:${location.key}`} templateId={id} versionId={requestedVersionId || identity.latestCanonicalVersionId || null} initialProfileKey={identity.canonicalProfileKey} retiredAt={identity.retiredAt} />;
+  return <HistoricalTemplateDetailPage key={id} />;
+}
+
+function HistoricalTemplateDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { message } = App.useApp();
@@ -82,7 +120,7 @@ export default function TemplateDetailPage() {
 
   const handleDelete = async () => {
     setDeleting(true);
-    try { await tasksApi.deleteTemplate(id); message.success('Template retired'); navigate('/tasks/templates'); }
+    try { await tasksApi.deleteTemplate(id); message.success('Template retired'); navigate('/tasks/templates?taskSystem=existing'); }
     catch (err) { message.error(err.message || 'Retirement failed'); }
     finally { setDeleting(false); }
   };
@@ -238,7 +276,7 @@ export default function TemplateDetailPage() {
 
         {/* Breadcrumb / back */}
         <Space style={{ marginBottom: 14 }}>
-          <Button className="tpl-detail-back" icon={<ArrowLeftOutlined />} size="small" onClick={() => navigate('/tasks/templates')}>Templates</Button>
+          <Button className="tpl-detail-back" icon={<ArrowLeftOutlined />} size="small" onClick={() => navigate('/tasks/templates?taskSystem=existing')}>Templates</Button>
           <Text style={{ fontSize: 12, color: '#94a3b8' }}>/ {template.TaskCode}</Text>
         </Space>
 

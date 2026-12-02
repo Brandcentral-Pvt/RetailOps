@@ -1,0 +1,80 @@
+name: Tasks Rebuild R3
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: tasks-rebuild-r3-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - name: Workbook parsing, source fidelity and draft governance
+        run: node --test backend/testUtils/tasksRebuildR3*.node.cjs
+      - name: Studio authorization, upload boundaries and exact preview commands
+        working-directory: backend
+        run: npm test -- --runInBand __tests__/routes/tasksRebuildR3Routes.test.js
+  sqlserver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: 'TasksStudioDisposable#2026!'
+        ports:
+          - 1433:1433
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - run: npm install --prefix /tmp/tasks-studio-sql --ignore-scripts --no-audit --no-fund mssql@12.8.1
+      - name: Draft import transactions, current access, concurrency and migration replay
+        working-directory: backend
+        env:
+          TASKS_STUDIO_SQL_SMOKE: '1'
+          PEMS_TEST_SQLSERVER_PASSWORD: 'TasksStudioDisposable#2026!'
+          PEMS_TEST_MSSQL_MODULE: '/tmp/tasks-studio-sql/node_modules/mssql'
+        run: npm test -- --runInBand __tests__/integration/tasksRebuildR3SqlServer.test.js
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Studio state and existing task navigation
+        run: node --test src/modules/tasks/utils/__tests__/canonicalStudio.test.js src/modules/tasks/utils/__tests__/templateNavigation.test.js src/modules/tasks/utils/__tests__/tasksApi.test.js
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: Canonical Studio in the application shell
+        run: npx playwright test tests/tasks-canonical-studio.spec.js
+      - name: Browser screenshots and failure traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tasks-r3-browser-evidence
+          path: test-results/
+          retention-days: 7

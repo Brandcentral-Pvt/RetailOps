@@ -3,6 +3,7 @@
 const contracts = require('./canonicalContracts');
 const runtime = require('../taskRuntimeControl');
 const { TABLES, INTEGRITY_TRIGGERS } = require('../../migrations/121_tasks_canonical_contracts');
+const { TABLES: STUDIO_TABLES, INTEGRITY_TRIGGERS: STUDIO_INTEGRITY_TRIGGERS } = require('../../migrations/122_tasks_workbook_import');
 
 const error = (code, message, status = 409) => Object.assign(new Error(message), { code, status });
 const conflict = message => error('TASKS_CORE_CONFLICT', message);
@@ -55,9 +56,14 @@ function makePersistence({ sql, getPool, generateId }) {
         { table: 'PemsTaskTemplateVersions', trigger: 'TR_PemsVersion_Immutable' },
         ...INTEGRITY_TRIGGERS.map(([table, trigger]) => ({ table, trigger })),
       ];
+      const studioGuards = [...STUDIO_TABLES.map(table => ({ table, trigger: 'TR_TasksControl_' + table })),
+        ...STUDIO_INTEGRITY_TRIGGERS.map(([table, trigger]) => ({ table, trigger }))];
       const exists = (await tx.request().input('migration', sql.NVarChar(255), MIGRATION)
         .input('tables', sql.NVarChar(sql.MAX), JSON.stringify(TABLES))
-        .input('guards', sql.NVarChar(sql.MAX), JSON.stringify(guards)).query(`
+        .input('guards', sql.NVarChar(sql.MAX), JSON.stringify(guards))
+        .input('studioMigration', sql.NVarChar(255), '122_tasks_workbook_import.js')
+        .input('studioTables', sql.NVarChar(sql.MAX), JSON.stringify(STUDIO_TABLES))
+        .input('studioGuards', sql.NVarChar(sql.MAX), JSON.stringify(studioGuards)).query(`
         IF OBJECT_ID('dbo.SchemaMigrations','U') IS NULL SELECT 0 ready;
         ELSE SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.SchemaMigrations WHERE Name=@migration)
           AND NOT EXISTS(SELECT 1 FROM OPENJSON(@tables) j WHERE OBJECT_ID('dbo.'+j.value,'U') IS NULL)
@@ -65,6 +71,13 @@ function makePersistence({ sql, getPool, generateId }) {
             LEFT JOIN sys.triggers tr ON tr.name=g.[trigger] AND tr.parent_id=OBJECT_ID('dbo.'+g.[table],'U')
             WHERE tr.object_id IS NULL OR tr.is_disabled=1)
           AND COL_LENGTH('dbo.PemsTaskTemplateVersions','ContractSchemaVersion') IS NOT NULL
+          AND ((NOT EXISTS(SELECT 1 FROM OPENJSON(@studioTables) j WHERE OBJECT_ID('dbo.'+j.value,'U') IS NOT NULL)
+              AND NOT EXISTS(SELECT 1 FROM dbo.SchemaMigrations WHERE Name=@studioMigration))
+            OR (EXISTS(SELECT 1 FROM dbo.SchemaMigrations WHERE Name=@studioMigration)
+              AND NOT EXISTS(SELECT 1 FROM OPENJSON(@studioTables) j WHERE OBJECT_ID('dbo.'+j.value,'U') IS NULL)
+              AND NOT EXISTS(SELECT 1 FROM OPENJSON(@studioGuards) WITH([table] sysname,[trigger] sysname) g
+                LEFT JOIN sys.triggers tr ON tr.name=g.[trigger] AND tr.parent_id=OBJECT_ID('dbo.'+g.[table],'U')
+                WHERE tr.object_id IS NULL OR tr.is_disabled=1)))
           THEN 1 ELSE 0 END ready;`)).recordset?.[0]?.ready;
       if (exists !== 1) throw new Error('Missing migration receipt.');
     } catch (cause) {

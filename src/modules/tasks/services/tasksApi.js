@@ -27,13 +27,14 @@ async function call(path, { method = 'GET', body, signal } = {}) {
   return payload;
 }
 
-async function callForm(path, formData) {
+async function callForm(path, formData, { signal } = {}) {
   const res = await fetch(`${API_BASE}${path}`, {
     method: 'POST',
     headers: authHeaders(),
     body: formData,
+    ...(signal ? { signal } : {}),
   });
-  let payload = null;
+  let payload;
   try { payload = await res.json(); } catch { payload = null; }
   if (!res.ok || payload?.success === false) {
     const err = new Error(payload?.error || `Request failed (${res.status})`);
@@ -63,8 +64,31 @@ const query = params => new URLSearchParams(Object.entries(params || {}).filter(
 const withQuery = (path, params) => { const q = query(params); return q ? `${path}?${q}` : path; };
 const oversightPath = '/pems/replacement/oversight';
 const studioPath='/pems/replacement/studio';
+const corePath = '/pems/core';
+const canonicalVersionPath = (templateId, versionId) => `${corePath}/templates/${encodeURIComponent(templateId)}/versions/${encodeURIComponent(versionId)}`;
+function importForm(file, fields = {}) {
+  const form = new FormData();
+  form.append('file', file);
+  for (const [key, value] of Object.entries(fields)) if (value !== undefined && value !== null) {
+    form.append(key, typeof value === 'object' ? JSON.stringify(value) : String(value));
+  }
+  return form;
+}
 const versionPath=(templateId,versionId)=>studioPath+'/templates/'+encodeURIComponent(templateId)+'/versions/'+encodeURIComponent(versionId);
 const tasksApi = {
+  canonicalStatus: (options = {}) => call(`${corePath}/status`, options),
+  canonicalProfiles: (options = {}) => call(`${corePath}/profiles`, options),
+  canonicalOptions: (filters = {}, options = {}) => call(withQuery(`${corePath}/options`, filters), options),
+  canonicalTemplate: (templateId, { versionId, ...options } = {}) => call(withQuery(`${corePath}/templates/${encodeURIComponent(templateId)}`, { versionId }), options),
+  canonicalVersions: (filters = {}, options = {}) => call(withQuery(`${corePath}/versions`, filters), options),
+  canonicalVersion: (templateId, versionId, options = {}) => call(canonicalVersionPath(templateId, versionId), options),
+  canonicalSource: (templateId, versionId, options = {}) => call(`${canonicalVersionPath(templateId, versionId)}/source`, options),
+  canonicalValidate: (definition, options = {}) => call(`${corePath}/validate`, { ...options, method: 'POST', body: { definition } }),
+  canonicalCreateDraft: body => call(`${corePath}/drafts`, { method: 'POST', body }),
+  canonicalUpdateDraft: (templateId, versionId, body) => call(canonicalVersionPath(templateId, versionId), { method: 'PUT', body }),
+  canonicalImportPreview: (file, profileMappings, options = {}) => callForm(`${corePath}/imports/preview`, importForm(file, { profileMappings }), options),
+  canonicalImportCommit: (file, fields) => callForm(`${corePath}/imports/commit`, importForm(file, fields)),
+  canonicalImport: (importId, options = {}) => call(`${corePath}/imports/${encodeURIComponent(importId)}`, options),
   oversightStatus: mode => call(withQuery(oversightPath + '/status', { mode })),
   oversightEvents: (mode, filters = {}, options = {}) => call(withQuery(oversightPath + '/events', { ...filters, mode }), { signal: options.signal }),
   oversightTasks: (mode, filters = {}) => call(withQuery(oversightPath + '/tasks', { ...filters, mode })),
@@ -241,7 +265,7 @@ const tasksApi = {
   downloadExport: async (taskInstanceId, exportId) =>
     callDownload(`/pems/instances/${taskInstanceId}/oos/exports/${exportId}/download`),
 
-  listExports: async (taskInstanceId, runId) =>
+  listExports: async (taskInstanceId) =>
     call(`/pems/instances/${taskInstanceId}/oos/exports`),
 
   submitOos: async (taskInstanceId, body) =>

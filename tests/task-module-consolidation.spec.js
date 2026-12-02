@@ -27,6 +27,10 @@ async function setup(page, options = {}) {
     calls.push({ path, query: Object.fromEntries(url.searchParams), method: route.request().method() });
     const send = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     if (path === '/api/auth/me') return send({ success: true, data: actor });
+    if (path === '/api/pems/core/templates/legacy') return send({ success: true, data: {
+      id: 'legacy', isCanonical: false, canonicalProfileKey: null, latestCanonicalVersionId: null,
+      isReplacement: false, latestVersionId: null, selectedVersionId: null,
+    } });
     if (/\/replacement\/(employee|oversight|studio)\/status$/.test(path)) return send({ success: true, data: { enabled: state.enabled, executionEnabled: state.enabled } });
     if (path === '/api/pems/replacement/employee/tasks') return send({ success: true, data: { tasks: [{ ...task, portfolioCount: 1 }], pagination: { page: 1, limit: 25, total: 1 } } });
     if (path === '/api/pems/replacement/employee/tasks/assigned-task') return send({ success: true, data: state.detail });
@@ -223,11 +227,12 @@ test('analytics failure shows an error and retry instead of fabricated empty res
 });
 
 test('historical template detail redirect retains the original record, query, and anchor', async ({ page }) => {
-  await setup(page);
+  const { calls } = await setup(page);
   await page.goto('/pems/templates/legacy?from=seller#history');
   await expect(page.getByText('Existing template fixture', { exact: true }).first()).toBeVisible();
   const url = new URL(page.url()); expect(url.pathname).toBe('/tasks/templates/legacy');
   expect(url.searchParams.get('from')).toBe('seller'); expect(url.hash).toBe('#history');
+  expect(calls.some(call => call.path === '/api/pems/core/templates/legacy')).toBe(true);
 });
 
 test('My Day navigation and assigned work fit a mobile viewport in the real shell', async ({ page }, testInfo) => {
