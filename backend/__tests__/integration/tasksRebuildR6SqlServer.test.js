@@ -1,0 +1,272 @@
+'use strict';
+
+const crypto=require('node:crypto'),fs=require('node:fs'),path=require('node:path');
+const sql=require('mssql');
+const core=require('../../services/tasks/coreService');
+const r6=require('../../services/tasks/r6OosService');
+const r4=require('../../services/tasks/managementR4');
+const r5=require('../../services/tasks/r5BuyBoxService');
+const policy=require('../../services/tasks/r6OosPolicy');
+const names=[
+ '115_tasks_replacement_foundation','116_tasks_replacement_studio',
+ '117_tasks_replacement_execution','118_tasks_buy_box_workspace',
+ '119_tasks_replacement_review','120_tasks_runtime_control',
+ '121_tasks_canonical_contracts','122_tasks_workbook_import',
+ '123_tasks_r4_management','124_tasks_business_calendars',
+ '125_tasks_r5_buy_box_recovery','126_tasks_r6_oos_replenishment'
+];
+const migrations=names.map(n=>require('../../migrations/'+n));
+const suite=process.env.TASKS_R6_SQL_SMOKE==='1'?describe:describe.skip;
+const id=()=>crypto.randomUUID().replace(/-/g,'').slice(0,24);
+const future=min=>new Date(Date.now()+60000*min).toISOString();
+const perms={admin:['*'],worker:['tasks_view','tasks_execute'],reviewer:['tasks_view','tasks_approve']};
+const security={
+ globalUser:u=>u.Id==='admin',
+ assertGlobal:u=>{if(u.Id!=='admin')throw Error('Access forbidden');},
+ market:m=>String(m).toLowerCase(),
+ assertMarket:(_actor,market)=>{if(market!=='amazon.in')throw Error('Marketplace denied');}
+};
+const explicitSeller=(actor,seller)=>{
+ if(actor.Id!=='admin'&&actor.Id!=='reviewer'&&!(actor.Id==='worker'&&seller==='s1'))
+   throw Error('Seller denied');
+};
+const policyInput=()=>({
+ marketplace:'amazon.in',sourcePriority:['RETAILOPS','BRAND_CENTRAL','VENDOR_CENTRAL'],
+ maxAgeMinutesBySource:{RETAILOPS:30,BRAND_CENTRAL:60,VENDOR_CENTRAL:90},
+ recoveryBasis:'BOTH',minimumQuantity:1,followUpMinutes:60,escalationAfterMinutes:180
+});
+const definition=()=>({
+ schemaVersion:1,profileKey:'OOS_REPLENISHMENT',
+ name:'Reviewed OOS investigation',priority:'P1',source:null,description:'Existing OOS incidents',
+ policy:{
+  assignment:{strategy:'EXPLICIT',assigneeIds:['worker'],ownerId:'admin'},
+  schedule:{frequency:'MANUAL',timeZone:'Asia/Kolkata',calendarId:'approved-calendar'},
+  deadlines:{workingMinutes:90},
+  sources:{mode:'IMPORTED',allowedSourceKeys:['RETAILOPS','BRAND_CENTRAL','VENDOR_CENTRAL'],
+    maxAgeMinutes:90,minimumCoveragePct:0},
+  evidence:{requiredKinds:['MANUAL_ATTESTATION'],minimumCount:0},
+  completion:{mode:'MONITORING_DISPOSITION',
+    criteria:'Document every affected OOS incident and subsequent follow-up',
+    requiredOutputKeys:['investigate']},
+  review:{mode:'HUMAN',reviewerId:'reviewer',fallbackQueue:'OPERATIONS_ESCALATION'},
+  escalation:{ownerId:'admin',fallbackQueue:'OPERATIONS_ESCALATION',afterMinutes:180}
+ },
+ activities:[{key:'investigate',title:'Investigate incident',
+   instructions:'Record seller communication and follow-up',required:true,
+   outputKind:'TEXT',dependsOn:[]}]
+});
+const action=itemId=>({itemId,disposition:'WAITING_FOR_STOCK',
+ sourceKey:'MANUAL',note:'Seller is investigating and we need a follow-up next week',
+ etaDate:'2026-12-15',followUpDate:'2026-12-08'});
+async function connect(database){
+ for(let i=0;i<45;i++){
+  const pool=new sql.ConnectionPool({server:'127.0.0.1',port:1433,
+    user:'sa',password:process.env.PEMS_TEST_SQLSERVER_PASSWORD,database,
+    options:{encrypt:false,trustServerCertificate:true},
+    connectionTimeout:4000,requestTimeout:90000,pool:{max:8,min:0}});
+  try{await pool.connect();return pool;}catch(e){
+   await pool.close().catch(()=>{});if(i===44)throw e;
+   await new Promise(ok=>setTimeout(ok,700));
+  }
+ }
+}
+suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
+ jest.setTimeout(240000);
+ let master,pool,dbName,studio,service,version,taskId,itemId,revision;
+ const flags=['NODE_ENV','TASKS_R6_OOS_ENABLED','TASKS_TEMPLATE_STUDIO_ENABLED',
+  'TASKS_RUNTIME_CONTROL_ENABLED','TASKS_R4_MANAGEMENT_ENABLED','TASKS_R5_BUY_BOX_ENABLED'];
+ const oldFlags=Object.fromEntries(flags.map(k=>[k,process.env[k]]));
+ const query=(q,inputs={})=>{
+  const request=pool.request();
+  for(const [key,value] of Object.entries(inputs))request.input(key,value);
+  return request.query(q);
+ };
+ const rows=async(q,x)=>(await query(q,x)).recordset;
+ const deps=()=>({sql,getPool:async()=>pool,resolveAccessProfile:async row=>({
+    permissions:perms[row.Id]||[]
+  }),security,explicitSeller});
+ const command=(name,rev,task=taskId)=>({actorId:'worker',taskId:task,
+   requestId:id(),expectedRevision:rev,action:name});
+ beforeAll(async()=>{
+  process.env.NODE_ENV='test';
+  process.env.TASKS_R6_OOS_ENABLED='true';
+  process.env.TASKS_R4_MANAGEMENT_ENABLED='true';
+  process.env.TASKS_R5_BUY_BOX_ENABLED='true';
+  process.env.TASKS_TEMPLATE_STUDIO_ENABLED='true';
+  process.env.TASKS_RUNTIME_CONTROL_ENABLED='true';
+  dbName='TasksR6_'+id();master=await connect('master');
+  await master.request().query('CREATE DATABASE ['+dbName+']');
+  pool=await connect(dbName);
+  await query('CREATE FUNCTION dbo.GetEnvDate() RETURNS datetime2 AS BEGIN RETURN GETUTCDATE(); END');
+  await query(fs.readFileSync(path.join(__dirname,'../fixtures/tasksReplacementPhase1.sql'),'utf8'));
+  await query("CREATE TABLE dbo.OosIncidents("+
+    "Id varchar(50) NOT NULL PRIMARY KEY,SellerId varchar(50) NOT NULL,"+
+    "Channel varchar(30) NOT NULL,AsinCode varchar(50) NOT NULL,"+
+    "EpisodeKey varchar(100) NOT NULL,Status varchar(20) NOT NULL,"+
+    "CommunicationStatus varchar(30),EtaDate date,FollowUpDate date,OwnerId varchar(50))");
+  await query("UPDATE dbo.Asins SET AsinCode='B000000001' WHERE Id='a1'");
+  await query("INSERT dbo.OosIncidents(Id,SellerId,Channel,AsinCode,EpisodeKey,Status,CommunicationStatus) "+
+    "VALUES('oos-old-1','s1','amazon.in','B000000001','ongoing','OPEN','PENDING')");
+  for(const migration of migrations){
+    await migration.up(pool,sql);
+    await migration.up(pool,sql);
+  }
+  await query("CREATE TABLE dbo.SchemaMigrations("+
+    "Id varchar(50) PRIMARY KEY,Name nvarchar(200) NOT NULL)");
+  for(const name of names)await query(
+    "INSERT dbo.SchemaMigrations(Id,Name) VALUES(@id,@name)",
+    {id:name.slice(0,3),name:name+'.js'});
+  studio=core.makeCore(deps());service=r6.makeOosR6(deps());
+ });
+ afterAll(async()=>{
+  for(const [key,value] of Object.entries(oldFlags)){
+   if(value===undefined)delete process.env[key];else process.env[key]=value;
+  }
+  await pool?.close();
+  if(master){
+   await master.request().query("ALTER DATABASE ["+dbName+
+     "] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;DROP DATABASE ["+dbName+"]");
+   await master.close();
+  }
+ });
+ test('migration is additive and preserves original incident and task',async()=>{
+  expect((await rows("SELECT Id FROM dbo.PemsTaskInstances WHERE Id='old'"))).toHaveLength(1);
+  expect((await rows("SELECT Id FROM dbo.OosIncidents WHERE Id='oos-old-1'"))).toHaveLength(1);
+  expect((await service.status({actorId:'admin'})).enabled).toBe(true);
+  expect((await service.status({actorId:'admin'})).automaticRecoveryAvailable).toBe(false);
+  expect(core.enabled()).toBe(false);
+ });
+ test('R4 and R5 SQL publication remains supported after migration126',async()=>{
+  const d4={...definition(),profileKey:'MANAGEMENT_REQUEST',
+    policy:{...definition().policy,
+      sources:{mode:'MANUAL',allowedSourceKeys:['MANUAL'],minimumCoveragePct:0},
+      completion:{mode:'DELIVERABLES',criteria:'A reviewed deliverable is produced',
+        requiredOutputKeys:['investigate']}}
+  };
+  const v4=await studio.createDraft({actorId:'admin',requestId:'r6-r4-draft',
+    expectedRevision:0,definition:d4});
+  const management=r4.makeManagementR4(deps());
+  expect((await management.publish({actorId:'admin',templateId:v4.templateId,
+    versionId:v4.id,requestId:'r6-r4-publish',expectedRevision:0})).status).toBe('PUBLISHED');
+  const d5={...definition(),profileKey:'BUY_BOX_RECOVERY',
+    policy:{...definition().policy,
+      sources:{mode:'MANUAL',allowedSourceKeys:['TRUSTED_OFFER'],maxAgeMinutes:60,minimumCoveragePct:0},
+      completion:{mode:'VERIFIED_RECOVERY',criteria:'Exactly matching Featured Offer merchant',
+        requiredOutputKeys:['investigate']},
+      review:{mode:'SYSTEM_FIRST',reviewerId:'reviewer',fallbackQueue:'OPERATIONS_ESCALATION'}}
+  };
+  const v5=await studio.createDraft({actorId:'admin',requestId:'r6-r5-draft',
+    expectedRevision:0,definition:d5});
+  const bbx=r5.makeBuyBoxR5(deps());
+  expect((await bbx.publish({actorId:'admin',versionId:v5.id,expectedRevision:0,
+    requestId:'r6-r5-publish',verification:{
+      context:'CREATORS_DEFAULT_IN',maxObservationAgeMinutes:60,
+      verificationDelayMinutes:5,retryIntervalMinutes:10,deadlineMinutes:90,
+      maxAttempts:2,requiredSuccesses:2,
+      merchantMappings:[{sellerId:'s1',merchantIds:['EXACTMERCH1']}],
+      fallbackQueue:'OPERATIONS_ESCALATION'
+    }})).status).toBe('PUBLISHED');
+ });
+ test('reviewed source contract publishes once and immutable policy cannot be rewritten',async()=>{
+  version=await studio.createDraft({actorId:'admin',requestId:'r6-studio-draft',
+    expectedRevision:0,definition:definition()});
+  expect(version.readiness.policyComplete).toBe(true);
+  await expect(service.publish({actorId:'worker',versionId:version.id,expectedRevision:0,
+    requestId:id(),verification:policyInput()})).rejects.toHaveProperty('status',403);
+  const request={actorId:'admin',versionId:version.id,expectedRevision:0,
+    requestId:'r6-publish',verification:policyInput()};
+  expect((await service.publish(request)).status).toBe('PUBLISHED');
+  expect((await service.publish(request)).replayed).toBe(true);
+  expect((await service.publishedPolicy({actorId:'admin',versionId:version.id})).hash)
+    .toBe(policy.hash(policy.policy(policyInput())));
+  await expect(query("UPDATE dbo.PemsR6OosPolicies SET ConfigHash=REPLICATE('f',64)"))
+    .rejects.toThrow();
+ });
+ test('seller-scoped manual assignment pins exactly an existing current open OOS incident',async()=>{
+  const args={actorId:'admin',requestId:'r6-assign',expectedRevision:0,
+    versionId:version.id,assigneeId:'worker',reviewerId:'reviewer',
+    sellerIds:['s1'],dueAtUtc:future(180)};
+  const assigned=await service.assign(args);
+  taskId=assigned.id;revision=assigned.revision;
+  expect(assigned.itemCount).toBe(1);
+  expect((await service.assign(args)).replayed).toBe(true);
+  const work=await service.detail({actorId:'worker',taskId});
+  itemId=work.items[0].id;
+  expect(work.items[0].incidentId).toBe('oos-old-1');
+  expect(work.businessOutcome).toBe('NOT_CERTIFIED');
+  await expect(service.assign({...args,requestId:'missing',sellerIds:['s2']}))
+    .rejects.toHaveProperty('status',400);
+  expect((await rows("SELECT COUNT(*) n FROM dbo.OosIncidents"))[0].n).toBe(1);
+ });
+ test('actions are typed, revision fenced and unavailable after employee revocation',async()=>{
+  revision=(await service.command(command('ACCEPT',revision))).revision;
+  revision=(await service.command(command('START',revision))).revision;
+  await expect(service.command(command('SUBMIT',revision)))
+    .rejects.toHaveProperty('status',400);
+  await expect(service.recordAction({actorId:'worker',taskId,requestId:id(),
+    expectedRevision:revision,item:{...action(itemId),
+      disposition:'REPLENISHMENT_CONFIRMED',etaDate:null}}))
+    .rejects.toHaveProperty('status',400);
+  const arg={actorId:'worker',taskId,requestId:'r6-action',expectedRevision:revision,item:action(itemId)};
+  const recorded=await service.recordAction(arg);
+  revision=recorded.revision;
+  expect((await service.recordAction(arg)).replayed).toBe(true);
+  await query("UPDATE dbo.Users SET IsActive=0 WHERE Id='worker'");
+  try{
+   await expect(service.recordAction({...arg,requestId:id(),expectedRevision:revision}))
+     .rejects.toHaveProperty('status',403);
+  }finally{await query("UPDATE dbo.Users SET IsActive=1 WHERE Id='worker'");}
+  await expect(query("UPDATE dbo.PemsR6OosActions SET Disposition='SELLER_CONTACTED'"))
+    .rejects.toThrow();
+ });
+ test('sealed employee report and manager acceptance do not change OOS business recovery',async()=>{
+  const submitted=await service.command(command('SUBMIT',revision));
+  revision=submitted.revision;
+  const snapshots=await rows("SELECT SnapshotJson,SnapshotHash FROM dbo.PemsR6OosSubmissions WHERE TaskInstanceId=@task",
+    {task:taskId});
+  expect(snapshots).toHaveLength(1);
+  expect(policy.hash(JSON.parse(snapshots[0].SnapshotJson))).toBe(snapshots[0].SnapshotHash);
+  await expect(service.review({actorId:'worker',taskId,requestId:id(),expectedRevision:revision,
+    submissionId:submitted.submissionId,decision:'APPROVE_WORK'}))
+    .rejects.toHaveProperty('status',403);
+  const reviewed=await service.review({actorId:'reviewer',taskId,requestId:'r6-reviewed',
+    expectedRevision:revision,submissionId:submitted.submissionId,decision:'APPROVE_WORK'});
+  expect(reviewed.status).toBe('APPROVED');
+  expect(reviewed.businessOutcome).toBe('NOT_CERTIFIED');
+  const legacy=(await rows("SELECT Status,CommunicationStatus FROM dbo.OosIncidents WHERE Id='oos-old-1'"))[0];
+  expect(legacy).toMatchObject({Status:'OPEN',CommunicationStatus:'PENDING'});
+ });
+ test('rework rejects stale investigations and requires fresh actions',async()=>{
+  const second=await service.assign({actorId:'admin',requestId:'r6-rework-assign',expectedRevision:0,
+    versionId:version.id,assigneeId:'worker',reviewerId:'reviewer',
+    sellerIds:['s1'],dueAtUtc:future(180)});
+  let rev=second.revision;
+  const item=(await service.detail({actorId:'worker',taskId:second.id})).items[0].id;
+  rev=(await service.command(command('ACCEPT',rev,second.id))).revision;
+  rev=(await service.command(command('START',rev,second.id))).revision;
+  rev=(await service.recordAction({actorId:'worker',taskId:second.id,expectedRevision:rev,
+    requestId:id(),item:action(item)})).revision;
+  const submitted=await service.command(command('SUBMIT',rev,second.id));
+  const returned=await service.review({actorId:'reviewer',taskId:second.id,
+    expectedRevision:submitted.revision,requestId:id(),
+    submissionId:submitted.submissionId,decision:'RETURN_REWORK',
+    feedback:'Document a newer follow-up and its verified seller response'});
+  rev=(await service.command(command('RESTART_REWORK',returned.revision,second.id))).revision;
+  await expect(service.command(command('SUBMIT',rev,second.id)))
+    .rejects.toHaveProperty('status',400);
+  rev=(await service.recordAction({actorId:'worker',taskId:second.id,expectedRevision:rev,
+    requestId:id(),item:{...action(item),note:'New current investigation after reviewer correction'}})).revision;
+  const next=await service.command(command('SUBMIT',rev,second.id));
+  expect(next.submissionId).not.toBe(submitted.submissionId);
+  expect((await rows('SELECT Id FROM dbo.PemsR6OosSubmissions WHERE TaskInstanceId=@id',
+    {id:second.id}))).toHaveLength(2);
+ });
+ test('feature disabled keeps legacy OOS incidents and prior review history intact',async()=>{
+  process.env.TASKS_R6_OOS_ENABLED='false';
+  try{
+    expect((await service.status({actorId:'admin'})).enabled).toBe(false);
+    await expect(service.detail({actorId:'worker',taskId})).rejects.toHaveProperty('status',409);
+  }finally{process.env.TASKS_R6_OOS_ENABLED='true';}
+  expect((await rows("SELECT Id FROM dbo.OosIncidents WHERE Id='oos-old-1'"))).toHaveLength(1);
+ });
+});
