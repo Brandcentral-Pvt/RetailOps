@@ -69,3 +69,13 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - name: Production Vite build
         run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: R5 employee, reviewer and manager in the actual application
+        run: npx playwright test tests/tasks-rebuild-r5.spec.js
+      - name: R5 responsive screenshot and trace evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tasks-r5-browser-evidence
+          path: test-results/
+          retention-days: 7
