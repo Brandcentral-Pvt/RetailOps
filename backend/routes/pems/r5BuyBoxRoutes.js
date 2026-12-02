@@ -32,6 +32,9 @@ const run=callback=>async(req,res)=>{
 router.get('/status',view,run((req,actorId)=>{
   query(req,[]);return service.status({actorId});
 }));
+router.get('/templates/:versionId/policy',manage,run((req,actorId)=>{
+  query(req,[]);return service.publishedPolicy({actorId,versionId:req.params.versionId});
+}));
 router.post('/templates/:versionId/publish',manage,run((req,actorId)=>{
   query(req,[]);const b=strict(req.body,['requestId','expectedRevision','verification']);
   return service.publish({actorId,versionId:req.params.versionId,...b});
