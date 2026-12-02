@@ -9,7 +9,7 @@ import './r5BuyBox.css';
 const {TextArea}=Input;
 const CONTEXT='CREATORS_DEFAULT_IN';
 const CAUSES=['UNKNOWN','INVENTORY','PRICE','LISTING','ELIGIBILITY','FULFILLMENT','OTHER'];
-const LEVELS=['SUSPECTED','OBSERVED_CONDITION','EXTERNALLY_CONFIRMED'];
+const LEVELS=['SUSPECTED','OBSERVED_CONDITION'];
 const ACTIONS=['INVESTIGATING','ACTION_TAKEN','WAITING_SELLER','WAITING_MANAGER'];
 const exactId=()=>crypto?.randomUUID?.().replace(/-/g,'').slice(0,24)
   || 'request_'+Date.now()+'_'+Math.random().toString(36).slice(2);
@@ -77,7 +77,7 @@ function ItemPanel({record,detail,onClose,onChange,onDenied,canExecute}){
       <div className="r5-detail-pair"><span>Verification job</span><StatePill state={record.verificationState||'NOT_SUBMITTED'}/></div>
       <div className="r5-detail-pair"><span>Opening observation</span><strong>{record.baselineObservationId?'Candidate recorded':'No confirmed baseline'}</strong></div>
       <Alert type="warning" showIcon message="An observation receipt does not prove a recovered Featured Offer"
-        description="Only exact, fresh, timestamped provider proof matching this seller and merchant mapping can verify recovery."
+        description="Only exact, fresh, timestamped provider proof matching this seller and merchant mapping can verify recovery. Support-case IDs are recorded as references, not proof that the platform confirmed a root cause."
         style={{margin:'16px 0'}}/>
       {error&&<Alert type="error" message={error}/>}
       {enabled&&<section className="r5-section"><h3>Record a diagnosis and action</h3>
