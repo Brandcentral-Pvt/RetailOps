@@ -131,7 +131,7 @@ test('employee cannot submit without a diagnosis and can submit without claiming
   await page.locator('.r5-task-entry').click();
   await expect(page.getByTestId('r5-task-frame')).toBeVisible();
   await expect(page.getByText('Automatic recovery proof is unavailable')).toBeVisible();
-  await expect(page.getByText('Verified recovery')).toBeVisible();
+  await expect(page.getByText('Verified recovery',{exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Accept monitoring'}).click();
   await page.getByRole('button',{name:'Start monitoring'}).click();
   await page.getByRole('button',{name:'Submit and schedule verification'}).click();
@@ -170,7 +170,7 @@ test('manager can publish pinned exact merchant IDs with a complete reviewed ver
   await expect(fields).toHaveCount(6);
   for(let n=0;n<6;n++)await fields.nth(n).fill(values[n]);
   await page.getByPlaceholder('e.g. OPERATIONS_ESCALATION').fill('OPERATIONS_ESCALATION');
-  await page.getByRole('combobox',{name:/Choose sellers with verified mappings/}).click();
+  await page.locator('.r5-mappings .ant-select-selector').click();
   await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:'Synthetic seller'}).click();
   await page.getByPlaceholder('Exact merchant IDs').fill('EXACTMERCH1');
   await page.getByRole('button',{name:'Publish system-first Buy Box version'}).click();
