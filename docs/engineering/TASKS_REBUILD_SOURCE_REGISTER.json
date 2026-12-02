@@ -1,0 +1,527 @@
+{
+  "schema_version": 1,
+  "status": "planning_source_register_not_executable_template_seed",
+  "source": {
+    "filename": "BC_Daily_Ops_14_Master(Trainer).xlsx",
+    "sha256": "fbf1dd7f5e74fc07c158912da1dfde91325eaf0ce7e4031d675bcd2ff441a444",
+    "sheet": "Daily Operations Master",
+    "visible_sheet_count": 1,
+    "used_range_metadata": "A1:Z94",
+    "populated_data_rows": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57,
+      58,
+      59,
+      60,
+      61,
+      62,
+      63,
+      64,
+      65,
+      66,
+      67,
+      68,
+      69,
+      70,
+      71,
+      72,
+      73,
+      74,
+      75,
+      76,
+      77,
+      78,
+      79,
+      80,
+      81,
+      82,
+      83,
+      84,
+      85,
+      86,
+      87,
+      88,
+      89,
+      90,
+      91,
+      92,
+      93
+    ],
+    "populated_data_row_count": 92,
+    "distinct_source_task_id_count": 13,
+    "workflow_profile_count": 14,
+    "formula_count": 0,
+    "merged_ranges": [
+      "F42:F43"
+    ]
+  },
+  "repository_baseline": {
+    "commit": "f25503d2494d45921540d722ea9c3293a74a05f7",
+    "tree": "cad89291640d4ac3b1404f8d693e9da01d83e4d0"
+  },
+  "column_population": [
+    {
+      "column": "A",
+      "label": "Seq",
+      "populated_data_rows": 92
+    },
+    {
+      "column": "B",
+      "label": "Task ID",
+      "populated_data_rows": 92
+    },
+    {
+      "column": "C",
+      "label": "Priority",
+      "populated_data_rows": 92
+    },
+    {
+      "column": "D",
+      "label": "Main Task",
+      "populated_data_rows": 92
+    },
+    {
+      "column": "E",
+      "label": "Sub-Task No",
+      "populated_data_rows": 1
+    },
+    {
+      "column": "F",
+      "label": "Sub Task",
+      "populated_data_rows": 91
+    },
+    {
+      "column": "G",
+      "label": "How to Perform - Execute (SOP Steps)",
+      "populated_data_rows": 84
+    },
+    {
+      "column": "H",
+      "label": "Function",
+      "populated_data_rows": 0
+    },
+    {
+      "column": "I",
+      "label": "Team",
+      "populated_data_rows": 0
+    },
+    {
+      "column": "J",
+      "label": "Owner",
+      "populated_data_rows": 57
+    },
+    {
+      "column": "K",
+      "label": "Expected Output",
+      "populated_data_rows": 0
+    },
+    {
+      "column": "L",
+      "label": "Support Person",
+      "populated_data_rows": 0
+    },
+    {
+      "column": "M",
+      "label": "Support Document",
+      "populated_data_rows": 0
+    },
+    {
+      "column": "N",
+      "label": "Frequency",
+      "populated_data_rows": 0
+    },
+    {
+      "column": "O",
+      "label": "Trigger",
+      "populated_data_rows": 0
+    },
+    {
+      "column": "P",
+      "label": "Target",
+      "populated_data_rows": 0
+    },
+    {
+      "column": "Q",
+      "label": "TAT",
+      "populated_data_rows": 0
+    },
+    {
+      "column": "R",
+      "label": "SLA",
+      "populated_data_rows": 0
+    },
+    {
+      "column": "S",
+      "label": "Completion Evidence",
+      "populated_data_rows": 0
+    },
+    {
+      "column": "T",
+      "label": "Reporting Method",
+      "populated_data_rows": 0
+    },
+    {
+      "column": "U",
+      "label": "Reviewer",
+      "populated_data_rows": 0
+    },
+    {
+      "column": "V",
+      "label": "Review Status",
+      "populated_data_rows": 0
+    },
+    {
+      "column": "W",
+      "label": "Achievement",
+      "populated_data_rows": 0
+    },
+    {
+      "column": "X",
+      "label": "Variance",
+      "populated_data_rows": 0
+    },
+    {
+      "column": "Y",
+      "label": "KRI",
+      "populated_data_rows": 0
+    },
+    {
+      "column": "Z",
+      "label": "KPI",
+      "populated_data_rows": 0
+    }
+  ],
+  "profiles": [
+    {
+      "source_task_id": "DLY-001",
+      "source_main_task": "Top ASIN Performance Monitoring",
+      "source_priority": "P1",
+      "source_rows": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20
+      ],
+      "source_range": "'Daily Operations Master'!A2:Z20",
+      "source_owner_hints": [],
+      "proposed_profile_key": "TOP_ASIN_MONITORING",
+      "proposed_delivery_phase": "R12"
+    },
+    {
+      "source_task_id": "DLY-002",
+      "source_main_task": "Buy Box Monitoring & Suppression Check",
+      "source_priority": "P1",
+      "source_rows": [
+        21,
+        22,
+        23,
+        24,
+        25,
+        26
+      ],
+      "source_range": "'Daily Operations Master'!A21:Z26",
+      "source_owner_hints": [
+        "BM"
+      ],
+      "proposed_profile_key": "BUY_BOX_RECOVERY",
+      "proposed_delivery_phase": "R5"
+    },
+    {
+      "source_task_id": "DLY-003",
+      "source_main_task": "ASP Monitoring & Mismatch Check",
+      "source_priority": "P2",
+      "source_rows": [
+        27,
+        28,
+        29,
+        30,
+        31,
+        32
+      ],
+      "source_range": "'Daily Operations Master'!A27:Z32",
+      "source_owner_hints": [
+        "BM"
+      ],
+      "proposed_profile_key": "ASP_RECONCILIATION",
+      "proposed_delivery_phase": "R7"
+    },
+    {
+      "source_task_id": "DLY-004",
+      "source_main_task": "OOS Data Monitoring",
+      "source_priority": "P1",
+      "source_rows": [
+        33,
+        34,
+        35,
+        36,
+        37
+      ],
+      "source_range": "'Daily Operations Master'!A33:Z37",
+      "source_owner_hints": [
+        "BM"
+      ],
+      "proposed_profile_key": "OOS_REPLENISHMENT",
+      "proposed_delivery_phase": "R6"
+    },
+    {
+      "source_task_id": "DLY-005",
+      "source_main_task": "Order Management (DF)",
+      "source_priority": "P1",
+      "source_rows": [
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44
+      ],
+      "source_range": "'Daily Operations Master'!A38:Z44",
+      "source_owner_hints": [
+        "BM"
+      ],
+      "proposed_profile_key": "DF_ORDER_OPERATIONS",
+      "proposed_delivery_phase": "R9"
+    },
+    {
+      "source_task_id": "DLY-006",
+      "source_main_task": "PO Related Activities",
+      "source_priority": "P3",
+      "source_rows": [
+        45,
+        46,
+        47,
+        48
+      ],
+      "source_range": "'Daily Operations Master'!A45:Z48",
+      "source_owner_hints": [
+        "BM"
+      ],
+      "proposed_profile_key": "PO_LIFECYCLE",
+      "proposed_delivery_phase": "R10"
+    },
+    {
+      "source_task_id": "DLY-007",
+      "source_main_task": "Ticket Raise & Follow-up",
+      "source_priority": "P1",
+      "source_rows": [
+        49,
+        50,
+        51,
+        52,
+        53,
+        54
+      ],
+      "source_range": "'Daily Operations Master'!A49:Z54",
+      "source_owner_hints": [
+        "BM"
+      ],
+      "proposed_profile_key": "SUPPORT_CASES",
+      "proposed_delivery_phase": "R8"
+    },
+    {
+      "source_task_id": "DLY-008",
+      "source_main_task": "Seller Communication & Query Resolution",
+      "source_priority": "P2",
+      "source_rows": [
+        55,
+        56,
+        57,
+        58
+      ],
+      "source_range": "'Daily Operations Master'!A55:Z58",
+      "source_owner_hints": [
+        "BM"
+      ],
+      "proposed_profile_key": "SELLER_COMMUNICATION",
+      "proposed_delivery_phase": "R8"
+    },
+    {
+      "source_task_id": "DLY-009",
+      "source_main_task": "Priority Based Tasks",
+      "source_priority": "P1",
+      "source_rows": [
+        59,
+        60,
+        61,
+        62,
+        63,
+        64,
+        65,
+        66
+      ],
+      "source_range": "'Daily Operations Master'!A59:Z66",
+      "source_owner_hints": [
+        "BM"
+      ],
+      "proposed_profile_key": "MANAGEMENT_REQUEST",
+      "proposed_delivery_phase": "R4"
+    },
+    {
+      "source_task_id": "DLY-0010A",
+      "source_main_task": "Catalogue & Listing Optimization (Manual Process)",
+      "source_priority": "P4",
+      "source_rows": [
+        67,
+        68,
+        69,
+        70,
+        71
+      ],
+      "source_range": "'Daily Operations Master'!A67:Z71",
+      "source_owner_hints": [
+        "BM"
+      ],
+      "proposed_profile_key": "LISTING_MANUAL",
+      "proposed_delivery_phase": "R11"
+    },
+    {
+      "source_task_id": "DLY-0011",
+      "source_main_task": "GMS Analyis",
+      "source_priority": "P3",
+      "source_rows": [
+        72,
+        73,
+        74
+      ],
+      "source_range": "'Daily Operations Master'!A72:Z74",
+      "source_owner_hints": [
+        "BM"
+      ],
+      "proposed_profile_key": "GMS_ANALYSIS",
+      "proposed_delivery_phase": "R12"
+    },
+    {
+      "source_task_id": "DLY-0012",
+      "source_main_task": "Daily Business Report (1)\nTL-SWAGAT",
+      "source_priority": "P2",
+      "source_rows": [
+        75,
+        76,
+        77,
+        78,
+        79,
+        80
+      ],
+      "source_range": "'Daily Operations Master'!A75:Z80",
+      "source_owner_hints": [
+        "BM"
+      ],
+      "proposed_profile_key": "ADS_WALLET_REPORT",
+      "proposed_delivery_phase": "R13"
+    },
+    {
+      "source_task_id": "DLY-0012",
+      "source_main_task": "Daily Business Report (2)\nTL-Chintan, Jay, Anjali",
+      "source_priority": "P2",
+      "source_rows": [
+        81,
+        82,
+        83,
+        84,
+        85,
+        86,
+        87
+      ],
+      "source_range": "'Daily Operations Master'!A81:Z87",
+      "source_owner_hints": [],
+      "proposed_profile_key": "GMS_DAILY_REPORT",
+      "proposed_delivery_phase": "R13"
+    },
+    {
+      "source_task_id": "DLY-0010B",
+      "source_main_task": "Catalogue & Listing Optimization (Bulk Process)",
+      "source_priority": "P2",
+      "source_rows": [
+        88,
+        89,
+        90,
+        91,
+        92,
+        93
+      ],
+      "source_range": "'Daily Operations Master'!A88:Z93",
+      "source_owner_hints": [],
+      "proposed_profile_key": "LISTING_BULK",
+      "proposed_delivery_phase": "R11"
+    }
+  ],
+  "interpretation_notes": [
+    "DLY-0012 has two report variants; source code is not sufficient as persistent identity.",
+    "F42:F43 is merged; row43 continues the fallback order instructions.",
+    "E59 is an instruction, not a subtask number.",
+    "All eight DLY-009 SOP cells are blank.",
+    "Source examples in G19 and G82 are not operational data.",
+    "Priorities P1 through P4 remain distinct.",
+    "Cadence and evidence policies require reviewed normalization; this register activates nothing."
+  ]
+}
