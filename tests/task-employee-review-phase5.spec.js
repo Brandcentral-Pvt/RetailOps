@@ -224,6 +224,8 @@ test('review feedback and rework actions fit the mobile employee workspace', asy
   const drawer = await open(page);
   const action = drawer.getByRole('button', { name: 'Start rework', exact: true });
   await expect(action).toBeVisible();
+  await expect(drawer.getByText('Previous submitted activity progress', { exact: true })).toBeVisible();
+  await expect(drawer.getByText('STANDARD_V1', { exact: true })).toHaveCount(0);
   await expect(page.locator('.ant-spin-blur')).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
   const box = await action.boundingBox(); expect(box.x).toBeGreaterThanOrEqual(0); expect(box.x + box.width).toBeLessThanOrEqual(391);

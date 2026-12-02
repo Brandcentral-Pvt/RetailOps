@@ -256,6 +256,30 @@ test('transactional review denial removes displayed submission and disables furt
   expect(state.errors).toEqual([]);
 });
 
+test('submitted item authentication loss clears the task, queue and unsaved feedback', async ({ page }) => {
+  const state = await setup(page, { accepted: true });
+  await open(page);
+  await expect(page.getByRole('button', { name: taskSeed.title, exact: true })).toBeVisible();
+  await expect(drawer(page)).toContainText('SEALED ASIN ACTION');
+  await drawer(page).getByRole('textbox', { name: 'Review feedback', exact: true }).fill('Private feedback that must clear when authentication is lost.');
+  await page.route(url => url.pathname.endsWith('/submission-items'), route => route.fulfill({
+    status: 401, contentType: 'application/json',
+    body: JSON.stringify({ success: false, error: 'Authentication expired while loading submitted items' }),
+  }));
+  // A fresh task revision reloads its sealed item projection. The event feed
+  // remains successful so this verifies the child request's own auth handling.
+  state.task.revision = 8;
+  await drawer(page).getByRole('button', { name: /\bRefresh$/ }).click();
+  await expect(drawer(page)).toContainText('Authentication expired while loading submitted items');
+  await expect(page.getByText('SEALED ACTIVITY NOTE', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('SEALED ASIN ACTION', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('textbox', { name: 'Review feedback', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: taskSeed.title, exact: true })).toHaveCount(0);
+  await expect(page.getByText('Not loaded', { exact: true })).toHaveCount(4);
+  expect(state.commands).toEqual([]);
+  expect(state.errors).toEqual([]);
+});
+
 test('local feedback survives rejected Back and workflow-switch navigation', async ({ page }) => {
   const state = await setup(page, { accepted: true });
   await page.goto('/tasks/reviews?taskSystem=versioned');

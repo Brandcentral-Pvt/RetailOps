@@ -19,7 +19,8 @@ const sectionIcons = {
 const taskTheme = {
   token: {
     colorPrimary: '#303236', colorLink: '#303236', colorLinkHover: '#101114',
-    colorText: '#292b30', colorTextSecondary: '#686d75', colorBorder: '#e3e5e8',
+    colorText: '#292b30', colorTextSecondary: '#686d75', colorTextTertiary: '#686d75',
+    colorTextDescription: '#686d75', colorTextLabel: '#555b63', colorBorder: '#e3e5e8',
     colorBorderSecondary: '#eceef0', colorBgLayout: '#f7f8f9', colorBgContainer: '#ffffff',
     borderRadius: 9, borderRadiusLG: 14, controlHeight: 38,
   },

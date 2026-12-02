@@ -40,7 +40,7 @@ export default function TaskSubmissionItems({ mode, taskId, submissionId, revisi
     }).catch(failure => {
       if (!active) return;
       setError(failure.message || 'Submitted ASIN records could not be loaded.');
-      if (failure.status === 403 || failure.status === 404) accessLost.current?.(failure);
+      if ([401, 403, 404].includes(failure.status)) accessLost.current?.(failure);
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [mode, taskId, submissionId, revision, page, retry]);

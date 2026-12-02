@@ -56,11 +56,12 @@ function TaskDetail({ detail, mode, download, downloading, onAccessLost, busy, s
   const submission = detail.submission;
   const progress = review ? submission?.snapshot?.progress : detail.plan?.progress;
   const buyBox = submission?.snapshot?.buyBox;
+  const isBuyBox = detail.plan?.viewKey === 'BUY_BOX_V1';
   const summary = buyBox?.summary;
   return <Space direction="vertical" size="large" className="tasks-review-detail">
     {detail.decisionsEnabled !== true && detail.review?.enabled !== true ? <Alert showIcon type="info" message={review ? 'Submission inspection' : 'Task monitoring'}
-      description="Review decisions and automated recovery verification are not enabled for these template workflows. Submitting work does not mark marketplace issues as resolved." />
-      : <div className="tasks-review-note"><InfoCircleOutlined /><p>Employee work and marketplace outcomes are tracked separately. Review decisions do not verify Buy Box recovery.</p></div>}
+      description={isBuyBox ? 'Review decisions and automated recovery verification are not enabled for these template workflows. Submitting work does not mark marketplace issues as resolved.' : 'Review decisions are not enabled for this workflow. Submitted work and evidence are available for inspection.'} />
+      : <div className="tasks-review-note"><InfoCircleOutlined /><p>{isBuyBox ? 'Employee work and marketplace outcomes are tracked separately. Review decisions do not verify Buy Box recovery.' : 'Decisions apply to the submitted employee work. Feedback and recorded decisions remain available in the task history.'}</p></div>}
     <Card size="small" title={<span style={{ overflowWrap: 'anywhere' }}>{task.title}</span>} extra={<StatusTag status={task.status} />}>
       {task.description && <p style={{ whiteSpace: 'pre-wrap' }}>{task.description}</p>}
       <Descriptions size="small" column={{ xs: 1, sm: 2 }} items={[
@@ -108,7 +109,7 @@ const requestId = () => Array.from(window.crypto.getRandomValues(new Uint8Array(
 const routeIdentity = () => window.location.pathname + window.location.search;
 const privateAccessLost = failure => [401, 403, 404].includes(failure.status);
 const decisionMessages = {
-  BEGIN_REVIEW: 'Review started.', APPROVE: 'Work approved. Marketplace recovery remains unverified.',
+  BEGIN_REVIEW: 'Review started.', APPROVE: 'Work approved.',
   REWORK: 'Submission returned for rework. The employee can now see your feedback.',
   REJECT: 'Submission rejected. The employee can correct the work and submit a new revision.',
   ACCEPT_ITEM: 'Item work accepted. The marketplace outcome is unchanged.',
@@ -255,7 +256,9 @@ export default function TaskOversightPanel({ mode, leaveGuardRef, searchParams }
       const response = await tasksApi.reviewDecision(id, command);
       if (generation !== taskGeneration.current || route !== routeIdentity()) return false;
       if (!response?.data?.taskId || response.data.taskId !== id) throw new Error('The review receipt could not be verified. Retry the same decision.');
-      setPending(null); setSuccess(decisionMessages[command.decision] || 'Decision recorded.'); setStale(false);
+      const message = command.decision === 'APPROVE' && currentDetail.current?.plan?.viewKey === 'BUY_BOX_V1'
+        ? 'Work approved. Marketplace recovery remains unverified.' : decisionMessages[command.decision] || 'Decision recorded.';
+      setPending(null); setSuccess(message); setStale(false);
       await Promise.allSettled([load({ quiet: true }), loadDetail()]);
       return true;
     } catch (failure) {
@@ -318,8 +321,8 @@ export default function TaskOversightPanel({ mode, leaveGuardRef, searchParams }
       <div><span className="tasks-page-heading__eyebrow">{review ? 'Review workspace' : reports ? 'Task activity' : 'Operations workspace'}</span><Title level={3}>{title}</Title><Text type="secondary">{review ? 'Review submitted work, give clear feedback, and follow each decision.' : reports ? 'Execution totals for template workflows in your authorized seller portfolios.' : 'Monitor assignments across your authorized seller portfolios.'}</Text></div>
       <div className="tasks-page-heading__actions">{sync.lastSyncedAt && <span className="tasks-sync-status">Updates checked {sync.lastSyncedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>}<Button icon={<ReloadOutlined />} onClick={() => { load(); sync.syncNow(); }} loading={loading}>Refresh</Button></div>
     </div>
-    {data && data.decisionsEnabled !== true && <Alert showIcon type="info" message={review ? 'Submission inspection is available' : reports ? 'Business outcome verification is unavailable' : 'Template workflow monitoring'}
-      description="Review decisions and automated recovery verification are not enabled for these tasks. Employee submission and marketplace recovery are tracked separately." style={{ marginBottom: 20 }} />}
+    {data && data.decisionsEnabled !== true && <Alert showIcon type="info" message={review ? 'Submission inspection is available' : reports ? 'Execution reporting' : 'Template workflow monitoring'}
+      description="Review decisions are not enabled for these tasks. Submitted work and its evidence remain available for inspection." style={{ marginBottom: 20 }} />}
     {sync.error && <Alert type="warning" showIcon message={sync.error} action={<Button onClick={sync.syncNow}>Retry updates</Button>} style={{ marginBottom: 16 }} />}
     {(search || status || sellerId) && <p><Text type="secondary">Totals reflect the current task filters.</Text></p>}
     <div className={`tasks-summary-grid${reports ? ' tasks-summary-grid--reports' : !review ? ' tasks-summary-grid--operations' : ''}`}>

@@ -31,7 +31,7 @@ async function read(tx, sql, actorId, args, scopedRequest) {
   await streamLock(tx, 'Shared');
   // Release this short read lock before consulting task rows. Writers already
   // hold task locks, so retaining the stream lock would invert their order.
-  const watermark = (await tx.request().query("SELECT CONVERT(varchar(20),ISNULL(MAX(Id),0)) cursor FROM dbo.PemsReplacementOutbox WITH(READCOMMITTEDLOCK);")).recordset[0].cursor;
+  const watermark = (await tx.request().query("SELECT CONVERT(varchar(20),ISNULL(MAX(Id),0)) AS [cursor] FROM dbo.PemsReplacementOutbox WITH(READCOMMITTEDLOCK);")).recordset[0].cursor;
   await tx.request().query("EXEC sys.sp_releaseapplock @Resource='PemsReplacementOutboxSequence',@LockOwner='Transaction';");
   if (f.cursor === undefined || BigInt(f.cursor) > BigInt(watermark)) {
     return { events: [], cursor: watermark, hasMore: false, reconcile: true };

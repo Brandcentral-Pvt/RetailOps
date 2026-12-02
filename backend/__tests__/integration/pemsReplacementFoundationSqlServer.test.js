@@ -38,6 +38,14 @@ run('actual replacement migration, canonical admission, retirement, scope and ro
   const master=await connect('master');
   const flags=['PEMS_REPLACEMENT_FOUNDATION_ENABLED','PEMS_PIN_VIEW_SNAPSHOTS','PEMS_STRICT_ACTIVITY_GATES','PEMS_V2_EXECUTION_ENABLED','PEMS_REPLACEMENT_EXECUTION_ENABLED','PEMS_REPLACEMENT_REVIEW_ENABLED'];
   const old=Object.fromEntries(flags.map(k=>[k,process.env[k]]));flags.slice(0,4).forEach(k=>process.env[k]='true');delete process.env.PEMS_REPLACEMENT_EXECUTION_ENABLED;delete process.env.PEMS_REPLACEMENT_REVIEW_ENABLED;
+  // Driver stacks otherwise omit the application query that failed. These are
+  // disposable fixture statements only; bound values and credentials stay out.
+  const originalQuery=sql.Request.prototype.query;
+  sql.Request.prototype.query=async function(statement,...args){
+    const caller=new Error('SQL fixture call site').stack;
+    try{return await originalQuery.call(this,statement,...args);}
+    catch(e){e.stack+='\nSQL fixture statement: '+String(statement).slice(0,1800)+'\n'+caller;throw e;}
+  };
   const q=statement=>mockPool.request().query(statement);
   try{
     await master.request().query('CREATE DATABASE ['+db+']');
@@ -401,6 +409,7 @@ run('actual replacement migration, canonical admission, retirement, scope and ro
     await expect(q("DELETE dbo.PemsReplacementOutbox")).rejects.toThrow();
     expect((await q('SELECT COUNT(*) n FROM dbo.PemsReplacementWriteGrants')).recordset[0].n).toBe(0);
   } finally{
+    sql.Request.prototype.query=originalQuery;
     if(mockPool)await mockPool.close().catch(()=>{});
     await master.request().query("IF DB_ID('"+db+"') IS NOT NULL BEGIN ALTER DATABASE ["+db+"] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE ["+db+"]; END;").catch(()=>{});
     await master.close();

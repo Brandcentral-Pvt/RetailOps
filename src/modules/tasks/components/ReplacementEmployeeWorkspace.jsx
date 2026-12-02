@@ -74,7 +74,8 @@ function WorkspaceDetail({detail,busy,drafts,changeDraft,onCommand,onDownload,on
       {active&&['REWORK','REJECT'].includes(decision.decision)&&<p><Text type="secondary">Rework is in progress. Recheck each required activity and record updated actions before resubmitting.</Text></p>}
     </Card>}
     <Card className="tasks-employee-summary" size="small" title={detail.task.title} extra={<Tag>{status}</Tag>}>
-      <Text>{detail.task.description}</Text><div style={{marginTop:12}}><Tag>Template v{detail.plan.definitionVersion}</Tag><Tag>{detail.portfolioCount} portfolios</Tag><Tag>{detail.plan.viewKey}</Tag><Tag>Revision {detail.task.revision}</Tag></div>
+      <Text>{detail.task.description}</Text><div style={{marginTop:12}}><Tag>Template v{detail.plan.definitionVersion}</Tag><Tag>{detail.portfolioCount} portfolios</Tag><Tag>Revision {detail.task.revision}</Tag></div>
+      {returned&&<Text type="secondary">Previous submitted activity progress</Text>}
       <Progress percent={p.percent}/><Row gutter={[8,8]}>{[['Required',p.required],['Completed',p.completed],['Skipped',p.skipped],['Waiting',p.waiting]].map(([label,value])=><Col key={label} span={12} sm={6}><Text type="secondary">{label}</Text><Title level={4}>{value}</Title></Col>)}</Row>
       {detail.executionEnabled&&status==='ASSIGNED'&&<Button type="primary" disabled={busy} onClick={()=>onCommand('ACCEPT')}>Accept task</Button>}
       {detail.executionEnabled&&status==='ACCEPTED'&&<Button type="primary" disabled={busy} onClick={()=>onCommand('START')}>Start work</Button>}

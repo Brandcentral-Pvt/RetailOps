@@ -36,7 +36,7 @@ export default function TaskReviewDecisionPanel({ detail, busy, stale, onDecisio
   return <Card className="tasks-review-command" title="Your decision"
     extra={detail.task.status === 'SUBMITTED' && <Button disabled={blocked} onClick={() => onDecision('BEGIN_REVIEW')}>Begin review</Button>}>
     <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-      <Text type="secondary">Review submission revision {detail.submission.revision}. Approval accepts the employee's work. It does not verify Buy Box recovery.</Text>
+      <Text type="secondary">Review submission revision {detail.submission.revision}. Approval accepts the employee's work.{detail.plan?.viewKey === 'BUY_BOX_V1' && ' It does not verify Buy Box recovery.'}</Text>
       {review.blockingItemCount > 0 && <Alert showIcon type="info" message={`${review.blockingItemCount} item${review.blockingItemCount === 1 ? '' : 's'} need explicit acceptance before approval`}
         description="Review the submitted ASIN records below. You can return the task for rework at any time with clear feedback." />}
       <Form layout="vertical" onFinish={submit} style={{ width: '100%' }}>
