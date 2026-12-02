@@ -170,7 +170,7 @@ test('manager can publish pinned exact merchant IDs with a complete reviewed ver
   await expect(fields).toHaveCount(6);
   for(let n=0;n<6;n++)await fields.nth(n).fill(values[n]);
   await page.getByPlaceholder('e.g. OPERATIONS_ESCALATION').fill('OPERATIONS_ESCALATION');
-  await page.locator('.r5-mappings .ant-select-selector').click();
+  await page.locator('.r5-mappings [role="combobox"]').click();
   await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:'Synthetic seller'}).click();
   await page.getByPlaceholder('Exact merchant IDs').fill('EXACTMERCH1');
   await page.getByRole('button',{name:'Publish system-first Buy Box version'}).click();
