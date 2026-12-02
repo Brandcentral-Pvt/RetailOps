@@ -253,6 +253,10 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
         "JOIN OPENJSON(@ids) j ON j.value=a.SellerId "+
         "WHERE old.Status='OPEN' AND old.EpisodeKey='ongoing' AND old.Channel=@market "+
         "AND a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0 "+
+        "AND NOT EXISTS(SELECT 1 FROM dbo.PemsR6OosItems existing "+
+        "JOIN dbo.PemsTaskInstances active ON active.Id=existing.TaskInstanceId "+
+        "WHERE existing.LegacyIncidentId=old.Id "+
+        "AND active.Status IN('ASSIGNED','ACCEPTED','IN_PROGRESS','SUBMITTED','UNDER_REVIEW','REWORK')) "+
         "AND LEN(a.AsinCode)=10 AND a.AsinCode NOT LIKE '%[^A-Z0-9]%' "+
         "ORDER BY a.SellerId,a.Id,old.Id"
       )).recordset;
