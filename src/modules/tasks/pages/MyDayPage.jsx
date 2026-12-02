@@ -1,4 +1,5 @@
 import BuyBoxR5Entry from '../components/BuyBoxR5Entry';
+import OosR6Entry from '../components/OosR6Entry';
 import ManagementR4Entry from '../components/ManagementR4Entry';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Alert, Button, Card, Skeleton, Spin, App, Typography } from 'antd';
@@ -417,6 +418,7 @@ export default function MyDayPage() {
   return <>
     <ManagementR4Entry mode="employee" />
     <BuyBoxR5Entry mode="employee" />
+    <OosR6Entry mode="employee" />
     {(mayExecute || explicit === 'versioned') && <div style={{ marginBottom: 16 }}>
       <TaskExperienceSwitch value={system} onChange={selectSystem} />
     </div>}
