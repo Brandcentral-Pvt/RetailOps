@@ -87,11 +87,13 @@ const rows = async (statement, values) => (await query(statement, values)).recor
 async function rejectsSql(promise, allowedNumbers) {
   let failure;
   try { await promise; } catch (error) { failure = error; }
-  expect(failure).toBeDefined();
+  if (!failure) throw new Error('Expected SQL error [' + allowedNumbers.join(', ') + '], but the statement succeeded.');
   const numbers = [failure, ...(failure.precedingErrors || []), failure.originalError?.info]
     .map(error => error?.number).filter(number => number !== undefined);
-  expect({ correctRule: numbers.some(number => allowedNumbers.includes(number)), numbers, message: failure.message })
-    .toMatchObject({ correctRule: true });
+  if (!numbers.some(number => allowedNumbers.includes(number))) {
+    throw new Error('Expected SQL error [' + allowedNumbers.join(', ') + '], received [' + numbers.join(', ') + ']: ' + failure.message,
+      { cause: failure });
+  }
 }
 
 // Grant exactly the existing canonical task in this transaction. Rolling back
@@ -512,7 +514,9 @@ suite('R2 canonical primitives on disposable SQL Server', () => {
     const otherSeller = (await rows("SELECT Id FROM dbo.PemsTaskBusinessItems WHERE TaskInstanceId=@task AND SellerId='s2' AND Kind='CATALOG_ITEM'",
       { task: taskId }))[0].Id;
     const otherTask = await core.putItem({ actorId: 'worker', taskId: otherTaskId, requestId: 'case-other-task-fixture',
-      expectedRevision: 0, item: item() });
+      // A distinct source account keeps the later reparent check focused on
+      // immutable ownership/FKs instead of a duplicate business identity.
+      expectedRevision: 0, item: { ...item(), sourceAccountId: 'case-reference-fixture' } });
     const caseItem = linkedItemIds => ({ kind: 'CASE', sellerId: 's1', marketplace: 'amazon.in',
       sourceAccountId: 'fixture-account', identity: { provider: 'AMAZON', caseId: 'CASE-REFERENCE-1' },
       attributes: { category: 'CATALOG', externalStatus: 'OPEN', linkedItemIds } });
