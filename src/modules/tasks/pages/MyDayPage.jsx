@@ -1,3 +1,4 @@
+import ManagementR4Entry from '../components/ManagementR4Entry';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Alert, Button, Card, Skeleton, Spin, App, Typography } from 'antd';
 import { ReloadOutlined, SmileOutlined, ScheduleOutlined, WarningOutlined } from '@ant-design/icons';
@@ -413,6 +414,7 @@ export default function MyDayPage() {
     }));
   };
   return <>
+    <ManagementR4Entry mode="employee" />
     {(mayExecute || explicit === 'versioned') && <div style={{ marginBottom: 16 }}>
       <TaskExperienceSwitch value={system} onChange={selectSystem} />
     </div>}
