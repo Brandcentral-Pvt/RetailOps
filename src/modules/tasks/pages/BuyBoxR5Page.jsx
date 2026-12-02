@@ -1,4 +1,4 @@
-import React, {useCallback,useEffect,useMemo,useState} from 'react';
+import React, {useCallback,useEffect,useState} from 'react';
 import {Alert,Button,Card,Drawer,Empty,Input,Select,Spin,Table,Tag,Typography} from 'antd';
 import {useAuth} from '../../../contexts/AuthContext';
 import {useNavigate,useSearchParams} from 'react-router-dom';
@@ -50,9 +50,9 @@ function StatePill({state}){
   return <Tag color={color}>{String(state||'UNKNOWN').replaceAll('_',' ')}</Tag>;
 }
 function ItemPanel({record,detail,onClose,onChange,onDenied,canExecute}){
-  const [history,setHistory]=useState(null),[working,setWorking]=useState(false),[error,setError]=useState(null);
+  const [history,setHistory]=useState(null),[error,setError]=useState(null);
   const [form,setForm]=useState(emptyAction);
-  const commands=useCommands({onDenied,onDone:async()=>{setForm(emptyAction);await onChange?.();}});
+  const commands=useCommands({onDenied,onDone:async()=>{setForm(emptyAction);await onChange?.();onClose?.();}});
   useEffect(()=>{
     if(!record||!detail)return undefined;
     let current=true;setHistory(null);setError(null);
