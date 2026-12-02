@@ -134,6 +134,18 @@ test('trusted verification is fenced to exact current identities and post-submis
   assert.equal(verify(proof({observedAtUtc:'2026-12-02T10:30:00.000Z',
     receivedAtUtc:'2026-12-02T10:32:00.000Z'})).state,'UNVERIFIED');
 });
+test('a cached observation predating its own verified fetch cannot certify recovery',()=>{
+  const invalidRequest=r6.verifyRecovery({
+    policy:policy(),expected:identity,submittedAtUtc,asOfUtc:now,
+    proof:{...proof(),requestStartedAtUtc:'2026-12-02T10:45:00.000Z'}
+  });
+  assert.equal(invalidRequest.recovered,false);
+  const observationBeforeRequest=r6.verifyRecovery({
+    policy:policy(),expected:identity,submittedAtUtc,asOfUtc:now,
+    proof:{...proof(),requestStartedAtUtc:'2026-12-02T11:52:00.000Z'}
+  });
+  assert.equal(observationBeforeRequest.recovered,false);
+});
 test('invalid or rolled-over UTC timestamps fail closed',()=>{
   assert.ok(Number.isNaN(r6.instant('2026-02-30T11:00:00.000Z')));
   assert.ok(Number.isNaN(r6.instant('2026-12-02')));
