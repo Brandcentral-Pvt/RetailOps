@@ -171,6 +171,7 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
 
 
       const definition = contracts.definition(JSON.parse(row.DefinitionJson)).value;
+      if (contracts.hash(definition)!==row.DefinitionHash) throw conflict('Published candidate definition hash does not match stored bytes.');
       const r = contracts.readiness(definition);
       if (!r.policyComplete) throw invalid('Resolve required policies before publication: ' + r.missingPolicy.join(', '));
       if (definition.profileKey !== 'MANAGEMENT_REQUEST' || definition.policy.schedule?.frequency !== 'MANUAL'
@@ -222,6 +223,7 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
         WHERE v.Id=@vid AND v.Status='PUBLISHED' AND p.ProfileKey='MANAGEMENT_REQUEST';`)).recordset[0];
       if (!ver || ver.RetiredAt || ver.IsActive || ver.AutoAssign) throw conflict('Select a published, inactive DLY-009 version.');
       const d=contracts.definition(JSON.parse(ver.DefinitionJson)).value;
+      if (contracts.hash(d)!==ver.DefinitionHash) throw conflict('Pinned template definition has changed unexpectedly.');
       if (d.policy.schedule?.frequency!=='MANUAL' || d.policy.review?.reviewerId!==reviewerId
         || !d.policy.assignment?.assigneeIds?.includes(assigneeId)) throw conflict('Assignee, reviewer or cadence differs from pinned policy.');
       const receipt=await db.receipt(tx,'R4_ASSIGN',ver.TemplateId,manager.Id,command,
@@ -323,7 +325,13 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
       const submissions=(await request().query(`
         SELECT Id id,TaskRevision revision,OutputJson outputJson,OutputHash hash,EvidenceIdsJson evidenceIdsJson,
           SubmittedBy submittedBy,SubmittedAtUtc submittedAtUtc FROM dbo.PemsR4ManagementSubmissions
-        WHERE TaskInstanceId=@tid ORDER BY TaskRevision DESC;`)).recordset.map(r=>({...r,output:JSON.parse(r.outputJson),evidenceIds:JSON.parse(r.evidenceIdsJson),outputJson:undefined,evidenceIdsJson:undefined}));
+        WHERE TaskInstanceId=@tid ORDER BY TaskRevision DESC;`)).recordset.map(r=>{
+        if(hash(r.outputJson)!==r.hash)throw conflict('Sealed management output failed its SHA-256 integrity check.');
+        const evidenceIds=JSON.parse(r.evidenceIdsJson);
+        if(!Array.isArray(evidenceIds)||evidenceIds.some(id=>!evidence.find(e=>e.id===id)))
+          throw conflict('Sealed evidence references do not belong to the management request.');
+        return {...r,output:JSON.parse(r.outputJson),evidenceIds,outputJson:undefined,evidenceIdsJson:undefined};
+      });
       const reviews=(await request().query(`
         SELECT Id id,SubmissionId submissionId,ReviewerId reviewerId,Decision decision,Feedback feedback,
           ReviewedAtUtc reviewedAtUtc FROM dbo.PemsR4ManagementReviews WHERE TaskInstanceId=@tid ORDER BY ReviewedAtUtc DESC,Id DESC;`)).recordset;
@@ -430,9 +438,10 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
       if(receipt.replay)return receipt.replay;
       if(task.ReplacementRevision!==expectedRevision||task.Status!=='SUBMITTED')throw conflict('The submitted revision is no longer pending review.');
       const latest=(await tx.request().input('tid',sql.VarChar(50),taskId).query(`
-        SELECT TOP(1) Id,TaskRevision FROM dbo.PemsR4ManagementSubmissions
+        SELECT TOP(1) Id,TaskRevision,OutputJson,OutputHash FROM dbo.PemsR4ManagementSubmissions
         WHERE TaskInstanceId=@tid ORDER BY TaskRevision DESC;`)).recordset[0];
       if(!latest||latest.Id!==contracts.id(submissionId))throw conflict('Select the exact latest sealed submission.');
+      if(hash(latest.OutputJson)!==latest.OutputHash)throw conflict('Sealed submission integrity failed before review.');
       await grantWrite(tx,sql,task.Id);
       const next=decision==='APPROVE'?'APPROVED':'REWORK';
       await tx.request().input('tid',sql.VarChar(50),task.Id).input('rev',sql.Int,expectedRevision)
