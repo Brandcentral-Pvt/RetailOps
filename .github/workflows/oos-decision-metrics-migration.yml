@@ -1,0 +1,36 @@
+name: OOS decision metrics migration recovery
+on:
+  pull_request:
+    paths:
+      - 'backend/migrations/036_oos_decision_metrics.js'
+      - 'backend/testUtils/oosDecisionMetricsMigration.node.cjs'
+      - '.github/workflows/oos-decision-metrics-migration.yml'
+jobs:
+  sqlserver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: 'TasksStudioDisposable#2026!'
+        ports:
+          - 1433:1433
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - name: Verify migration syntax
+        run: node --check backend/migrations/036_oos_decision_metrics.js
+      - name: Migration 036 real SQL Server execution and rerun
+        working-directory: backend
+        env:
+          PEMS_TEST_SQLSERVER_PASSWORD: 'TasksStudioDisposable#2026!'
+        run: node --test testUtils/oosDecisionMetricsMigration.node.cjs

@@ -39,9 +39,7 @@ module.exports = {
 
     // ── View: vw_OosAffectedAsins ──────────────────────────────────────
     await q(`
-      IF OBJECT_ID(N'dbo.vw_OosAffectedAsins', N'V') IS NOT NULL
-        DROP VIEW dbo.vw_OosAffectedAsins;
-      CREATE VIEW dbo.vw_OosAffectedAsins AS
+      CREATE OR ALTER VIEW dbo.vw_OosAffectedAsins AS
       SELECT
         d.Id AS DecisionId,
         d.RunId,
