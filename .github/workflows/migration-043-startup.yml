@@ -1,0 +1,40 @@
+name: Migration 043 startup compatibility
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/migrations/043_live_sync_priority.js'
+      - 'backend/testUtils/migration043Startup.node.cjs'
+      - '.github/workflows/migration-043-startup.yml'
+  workflow_dispatch:
+jobs:
+  sqlserver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: 'TasksStudioDisposable#2026!'
+        ports:
+          - 1433:1433
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - name: Syntax check
+        run: |
+          node --check backend/migrations/043_live_sync_priority.js
+          node --check backend/testUtils/migration043Startup.node.cjs
+      - name: Real SQL Server migration and pending-file contract audit
+        working-directory: backend
+        env:
+          PEMS_TEST_SQLSERVER_PASSWORD: 'TasksStudioDisposable#2026!'
+        run: node --test testUtils/migration043Startup.node.cjs
