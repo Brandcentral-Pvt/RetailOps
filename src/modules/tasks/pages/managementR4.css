@@ -2,3 +2,28 @@
 @media(max-width:1190px){.r4-page{padding:20px}.r4-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.r4-workspace-grid{grid-template-columns:minmax(240px,310px) minmax(0,1fr)}}
 @media(max-width:810px){.r4-workspace-grid{grid-template-columns:minmax(0,1fr)}.r4-header{flex-direction:column;gap:12px}.r4-detail-head{flex-wrap:wrap}.r4-panel>.ant-card-body{padding:15px}}
 @media(max-width:530px){.r4-page{padding:14px 11px 28px}.r4-header h1{font-size:21px}.r4-tab{padding:10px 8px;font-size:11px}.r4-section{padding:15px}.r4-form-grid{grid-template-columns:1fr}.r4-field--wide{grid-column:auto}.r4-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.r4-task-row{flex-wrap:wrap}.r4-history-row{align-items:flex-start}.r4-row>.ant-btn{white-space:normal;height:auto;min-height:34px;padding-top:7px;padding-bottom:7px}}
+
+/* R4.1 accountable dependencies and versioned calendar planning. */
+.r4-handoff-new{border-top:1px solid #e5e7eb;margin-top:17px;padding-top:16px}
+.r4-handoff-new h4{margin:0 0 12px;color:#344054;font-size:13px}
+.r4-handoff-card{display:block;border:1px solid #e6e9ef;border-radius:9px;padding:15px;margin:9px 0}
+.r4-handoff-card>.r4-row--top{margin:0 0 8px}
+.r4-handoff-card p{font-size:12px;line-height:1.5;margin:5px 0!important;white-space:pre-wrap;overflow-wrap:anywhere}
+.r4-handoff-card small{font-size:11px;color:#6c737f}
+.r4-handoff-actions{margin-top:12px;border-top:1px solid #edf0f4;padding-top:13px}
+.r4-handoff-actions .r4-field{margin:0 0 10px}
+.r4-handoff-actions>.r4-row{margin-top:10px}
+.r4-handoff-actions .ant-btn{white-space:normal;min-height:30px;height:auto}
+.r4-calendar{max-width:1100px}
+.r4-calendar .r4-section{margin-bottom:18px}
+.r4-calendar .r4-field{min-width:0}
+.r4-calendar .r4-history{border-top:1px solid #eceef2;padding-top:12px;margin-top:16px}
+.r4-calendar .r4-history summary{display:flex;align-items:center;gap:7px;font-size:12px;font-weight:600;cursor:pointer;color:#4859a4}
+.r4-calendar-results{margin-top:22px}
+.r4-calendar-results h4{font-size:14px;font-weight:650;margin:0 0 11px}
+.r4-calendar-table-wrap{width:100%;overflow-x:auto;border:1px solid #e6e9ee;border-radius:8px}
+.r4-calendar-table{width:100%;border-collapse:collapse;font-size:12px;min-width:530px}
+.r4-calendar-table th{text-align:left;background:#f8f9fa;font-weight:650;color:#485467;padding:10px;border-bottom:1px solid #e6e9ee}
+.r4-calendar-table td{padding:11px 10px;vertical-align:top;border-bottom:1px solid #edf0f4;color:#475467;overflow-wrap:anywhere}
+.r4-calendar-table tr:last-child td{border-bottom:0}
+@media(max-width:530px){.r4-handoff-card{padding:12px}.r4-calendar .r4-form-grid{grid-template-columns:1fr}.r4-calendar-table-wrap{max-width:100%}}
