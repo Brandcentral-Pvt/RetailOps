@@ -22,7 +22,9 @@ function makeVerificationR5({sql,getPool,resolveAccessProfile,security,explicitS
   const access=makeAccess({sql,resolveAccessProfile,security,explicitSeller,id:contracts.id});
   const runtime=control||makeControl({sql,getPool,isEnabled:()=>true});
   async function transact(fn){return db.transaction(fn);}
-  async function claim({now=new Date(),leaseMinutes=5}={}){
+  async function claim(options={}){
+    const testClock=Object.hasOwn(options,'now');
+    const {now=new Date(),leaseMinutes=5}=options;
     if(!enabled())return null;
     const at=new Date(now);
     if(!Number.isFinite(at.getTime()))throw new TypeError('Invalid verification run instant.');
@@ -49,7 +51,7 @@ function makeVerificationR5({sql,getPool,resolveAccessProfile,security,explicitS
         ;
         SELECT TOP(1) * FROM dbo.PemsR5VerificationJobs WHERE LeaseToken=@token AND State='LEASED';`)).recordset[0];
       if(!picked)return null;
-      return {...picked,leaseToken:token,now:at.toISOString(),runtimeEpoch:mode.epoch};
+      return {...picked,leaseToken:token,now:at.toISOString(),testClock,runtimeEpoch:mode.epoch};
     });
   }
   async function scope(claimed){
@@ -88,7 +90,9 @@ function makeVerificationR5({sql,getPool,resolveAccessProfile,security,explicitS
         SELECT * FROM dbo.PemsR5VerificationJobs WITH(UPDLOCK,HOLDLOCK)
         WHERE Id=@id AND State='LEASED' AND LeaseToken=@token;`)).recordset[0];
       if(!job)return {processed:false,stale:true};
-      const now=new Date(claimed.now||Date.now());
+      // Real provider requests finish after the lease was claimed. Use actual
+      // completion time in production. Controlled CI may pin a synthetic clock.
+      const now=claimed.testClock?new Date(claimed.now):new Date();
       if(now.getTime()<new Date(job.DueAtUtc).getTime() ||
         now.getTime()>=new Date(job.LeaseUntilUtc).getTime())
         return {processed:false,stale:true,reason:'NOT_DUE_OR_LEASE_EXPIRED'};
@@ -141,6 +145,14 @@ function makeVerificationR5({sql,getPool,resolveAccessProfile,security,explicitS
       // Untrusted imported observations and manual attestations never enter
       // the trusted-proof ledger nor enable RECOVERED.
       let proofId=null;
+      if(providerProof && ['WON','LOST','NO_FEATURED_OFFER'].includes(verdict.decision)){
+        const reused=(await tx.request().input('job',sql.VarChar(50),job.Id)
+          .input('adapter',sql.VarChar(50),providerProof.adapterKey)
+          .input('request',sql.VarChar(100),providerProof.providerRequestId).query(`
+          SELECT TOP(1) Id FROM dbo.PemsR5TrustedProofs
+          WHERE JobId=@job AND AdapterKey=@adapter AND ProviderRequestId=@request;`)).recordset[0];
+        if(reused)verdict={decision:'UNKNOWN',reason:'DUPLICATE_PROVIDER_REQUEST'};
+      }
       if(providerProof && ['WON','LOST','NO_FEATURED_OFFER'].includes(verdict.decision)){
         const observationId=generateId(),requestId=String(providerProof.providerRequestId).slice(0,50);
         await tx.request().input('id',sql.VarChar(50),observationId)
@@ -262,9 +274,9 @@ function makeVerificationR5({sql,getPool,resolveAccessProfile,security,explicitS
       return {processed:true,state:next,decision:verdict.decision,reason:verdict.reason,proofId};
     });
   }
-  async function runOnce({now=new Date()}={}){
+  async function runOnce(options={}){
     if(!enabled())return {processed:false,disabled:true};
-    const job=await claim({now});
+    const job=await claim(options);
     if(!job)return {processed:false};
     let context,verification={status:'UNAVAILABLE',diagnostic:'NO_APPROVED_PROVIDER_ADAPTER'};
     try{
