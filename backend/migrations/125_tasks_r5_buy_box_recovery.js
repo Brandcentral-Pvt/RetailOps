@@ -64,6 +64,7 @@ async function up(pool,sql){
           Note nvarchar(2000) NOT NULL CHECK(LEN(LTRIM(RTRIM(Note)))>=5),
           CaseReference nvarchar(180) NULL,
           ActorId varchar(50) NOT NULL,
+          TaskRevision int NOT NULL CHECK(TaskRevision>0),
           CreatedAtUtc datetime2(3) NOT NULL DEFAULT SYSUTCDATETIME(),
           CONSTRAINT FK_R5Action_Item FOREIGN KEY(TaskInstanceId,ItemId)
             REFERENCES dbo.PemsR5BuyBoxItems(TaskInstanceId,Id)
@@ -145,6 +146,7 @@ async function up(pool,sql){
           TaskInstanceId varchar(50) NOT NULL,
           SubmissionId varchar(50) NOT NULL,
           ReviewerId varchar(50) NOT NULL,
+          TaskRevision int NOT NULL CHECK(TaskRevision>0),
           Decision varchar(15) NOT NULL CHECK(Decision IN('APPROVE_WORK','RETURN_REWORK')),
           Feedback nvarchar(2000) NULL,
           CreatedAtUtc datetime2(3) NOT NULL DEFAULT SYSUTCDATETIME(),
