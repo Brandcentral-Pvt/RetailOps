@@ -3,8 +3,8 @@
 /**
  * Migration 043: Seller live-sync priority.
  *
- * Legacy versions executed on require() and called process.exit(), which
- * terminated PM2 API workers during startup migration discovery.
+ * Legacy versions executed on import and forcibly terminated the Node
+ * process, preventing PM2 API workers from completing startup.
  * Only the central runner may invoke migrations and record receipts.
  */
 module.exports = {
