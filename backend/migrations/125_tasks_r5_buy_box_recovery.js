@@ -264,7 +264,7 @@ async function up(pool,sql){
           WHERE i.Id IS NULL OR i.TaskInstanceId<>d.TaskInstanceId OR i.SellerId<>d.SellerId
             OR i.Marketplace<>d.Marketplace OR i.CatalogId<>d.CatalogId
             OR i.AsinCode<>d.AsinCode OR i.MerchantIdsJson<>d.MerchantIdsJson
-            OR ISNULL(i.IncidentId,'')<>ISNULL(d.IncidentId,'')
+            OR (d.IncidentId IS NOT NULL AND ISNULL(i.IncidentId,'')<>d.IncidentId)
             OR ISNULL(i.BaselineObservationId,'')<>ISNULL(d.BaselineObservationId,''))
           THROW 52511,'Buy Box item identity and opening evidence are immutable.',1;
         IF EXISTS(SELECT 1 FROM inserted i LEFT JOIN dbo.PemsTaskCatalogItems c ON c.Id=i.Id
