@@ -9,6 +9,7 @@ import OosSourceUploader from './components/OosSourceUploader';
 import OosFollowupsTab from './components/OosFollowupsTab';
 import OosReviewTab from './components/OosReviewTab';
 import OosOverviewTab from './components/OosOverviewTab';
+import R6OosContinuity from './components/R6OosContinuity';
 
 const { Text } = Typography;
 
@@ -25,8 +26,18 @@ function OosTaskView({ task }) {
   const [loading, setLoading] = useState(false);
   const [activeTab, setActiveTab] = useState('overview');
   const [error, setError] = useState(null);
+  const [r6ContinuityEnabled,setR6ContinuityEnabled] = useState(false);
 
-  const taskInstanceId = task?.Id;
+  const taskInstanceId = task?.Id || task?.id;
+  useEffect(()=>{
+    if(!taskInstanceId){setR6ContinuityEnabled(false);return undefined;}
+    let active=true;
+    const controller=new AbortController();
+    tasksApi.r6OosBridgeStatus({signal:controller.signal}).then(response=>{
+      if(active)setR6ContinuityEnabled(response.data?.enabled===true);
+    }).catch(()=>{if(active)setR6ContinuityEnabled(false);});
+    return()=>{active=false;controller.abort();};
+  },[taskInstanceId]);
 
   const loadSellers = useCallback(async () => {
     try {
@@ -91,6 +102,7 @@ function OosTaskView({ task }) {
     { key: 'asins', label: 'Affected ASINs', children: <OosAffectedAsinsTab task={task} activeRun={activeRun} runs={runs} canResync={canResync} /> },
     { key: 'followups', label: 'Follow-ups & Export', children: <OosFollowupsTab task={task} activeRun={activeRun} runs={runs} canManage={canManage} /> },
     { key: 'review', label: 'Review', children: <OosReviewTab task={task} activeRun={activeRun} runs={runs} canManage={canManage} /> },
+    ...(r6ContinuityEnabled?[{key:'continuity',label:'Continuity audit',children:<R6OosContinuity taskId={taskInstanceId}/>}]:[]),
   ];
 
   return (
