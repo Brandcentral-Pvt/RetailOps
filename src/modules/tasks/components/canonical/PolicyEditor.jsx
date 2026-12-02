@@ -1,0 +1,106 @@
+import { useEffect, useState } from 'react';
+import { Search } from 'lucide-react';
+import { Input } from '@/components/ui/input';
+import tasksApi from '../../services/tasksApi';
+import { changeFrequency, EVIDENCE_KINDS, isAccessLoss, userOptions, WEEKDAYS } from '../../utils/canonicalStudio';
+import { CheckGroup, Notice, NumberField, SelectField, TextAreaField, TextField, TokenField } from './StudioUi';
+
+function PersonField({ label, value, onChange, users, capability = 'canExecute', multiple, disabled, exclude = [], onDenied }) {
+  const [search, setSearch] = useState('');
+  const [matches, setMatches] = useState(null);
+  const [error, setError] = useState(null);
+  useEffect(() => {
+    if (!search.trim()) return undefined;
+    let active = true;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => {
+      tasksApi.canonicalOptions({ search: search.trim(), page: 1, limit: 100 }, { signal: controller.signal })
+        .then(response => { if (active) { setMatches(response.data.users); setError(null); } })
+        .catch(failure => { if (active && failure.name !== 'AbortError') { if (isAccessLoss(failure)) onDenied(failure); else setError('The current directory could not be searched. Try again.'); } });
+    }, 250);
+    return () => { active = false; clearTimeout(timeout); controller.abort(); };
+  }, [search, onDenied]);
+  const candidates = (search.trim() ? matches || [] : users).filter(user => capability === 'canOwn' ? user.canExecute || user.canManage : user[capability] === true);
+  const selected = multiple ? value || [] : [value];
+  const options = userOptions(candidates, selected).map(option => ({ ...option, disabled: exclude.includes(option.value) }));
+  return <div><div className="cts-search" style={{ width: '100%', minWidth: 0, marginBottom: 7 }}><Search size={14} /><Input className="cts-input" value={search} onChange={event => { setSearch(event.target.value); setMatches(null); }} disabled={disabled} placeholder="Find a colleague by name" aria-label={`Search ${label.toLowerCase()}`} /></div>
+    <SelectField label={label} value={value} onChange={onChange} options={options} disabled={disabled} multiple={multiple} help={multiple ? 'Hold Ctrl or Command to select several people. Portfolio access is checked when work is assigned.' : 'Current active people with task permissions. Portfolio access is checked when work is assigned.'} />
+    {error && <p className="cts-help" role="alert">{error}</p>}
+  </div>;
+}
+
+export default function PolicyEditor({ section, definition, setDefinition, setPolicy, users, disabled, onDenied }) {
+  const policy = definition.policy;
+  if (section === 'sources') {
+    const source = policy.sources || {};
+    return <>
+      <div className="cts-field-grid"><SelectField label="Operating mode" value={source.mode} onChange={mode => setPolicy('sources', { mode })} options={[
+        { value: 'INTEGRATED', label: 'Connected source' }, { value: 'IMPORTED', label: 'Validated file import' }, { value: 'MANUAL', label: 'Recorded manual source' },
+      ]} disabled={disabled} help="Choosing a mode records the intended policy. It does not establish a live connection." />
+      <NumberField label="Minimum coverage (%)" min={0} max={100} value={source.minimumCoveragePct} onChange={minimumCoveragePct => setPolicy('sources', { minimumCoveragePct })} disabled={disabled} help="Leave unresolved until the required population and threshold are approved." /></div>
+      <hr className="cts-divider" /><TokenField label="Approved source keys" values={source.allowedSourceKeys} onChange={allowedSourceKeys => setPolicy('sources', { allowedSourceKeys })} disabled={disabled} help="Use reviewed source references. A portal address or an arbitrary fetch URL cannot act as a source contract." />
+      <NumberField label="Maximum source age (minutes)" min={1} value={source.maxAgeMinutes} onChange={maxAgeMinutes => setPolicy('sources', { maxAgeMinutes })} disabled={disabled} help="A missing freshness rule remains unresolved." />
+    </>;
+  }
+  if (section === 'assignment') {
+    const assignment = policy.assignment || {};
+    return <>
+      <SelectField label="Assignment strategy" value={assignment.strategy} onChange={strategy => setPolicy('assignment', { strategy })} options={[
+        { value: 'EXPLICIT', label: 'Explicit employee selection' }, { value: 'SELLER_OWNER', label: 'Current seller owner' }, { value: 'MANAGER_ASSIGNMENT', label: 'Manager assigns the work' },
+      ]} disabled={disabled} />
+      <div className="cts-field-grid"><PersonField label="Accountable owner" value={assignment.ownerId} onChange={ownerId => setPolicy('assignment', { ownerId })} users={users} capability="canOwn" disabled={disabled} onDenied={onDenied} />
+      <PersonField label="Assigned employees" value={assignment.assigneeIds} onChange={assigneeIds => setPolicy('assignment', { assigneeIds })} users={users} disabled={disabled} multiple onDenied={onDenied} /></div>
+      <Notice title="Handoff recipients are checked when work is assigned" tone="locked">Workbook team names and support-person notes are source hints. They do not grant access or assign a person. Every later handoff must name an eligible recipient, internal owner, due time and next action.</Notice>
+    </>;
+  }
+  if (section === 'schedule') {
+    const schedule = policy.schedule || {}, deadlines = policy.deadlines || {};
+    const recurring = ['DAILY', 'WEEKLY', 'TWICE_WEEKLY', 'MONTHLY'].includes(schedule.frequency);
+    return <>
+      <div className="cts-field-grid"><SelectField label="Cadence" value={schedule.frequency} onChange={frequency => setDefinition(changeFrequency(definition, frequency))} options={['MANUAL', 'DAILY', 'WEEKLY', 'TWICE_WEEKLY', 'MONTHLY', 'EVENT']} disabled={disabled} />
+      <TextField label="Time zone" value={schedule.timeZone} onChange={timeZone => setPolicy('schedule', { timeZone })} placeholder="For example, Asia/Kolkata" maxLength={80} disabled={disabled} /></div>
+      <div className="cts-field-grid" style={{ marginTop: 18 }}><TextField label="Business calendar reference" value={schedule.calendarId} onChange={calendarId => setPolicy('schedule', { calendarId })} maxLength={50} placeholder="Unresolved" disabled={disabled} help="Use an approved calendar reference. No working week is inferred from the source." />
+      {recurring && <TextField label="Local run time" type="time" value={schedule.localTime} onChange={localTime => setPolicy('schedule', { localTime })} disabled={disabled} />}
+      {schedule.frequency === 'EVENT' && <TextField label="Triggering event reference" value={schedule.eventKey} onChange={eventKey => setPolicy('schedule', { eventKey })} maxLength={80} disabled={disabled} />}</div>
+      {['WEEKLY', 'TWICE_WEEKLY'].includes(schedule.frequency) && <CheckGroup label="Weekdays" values={schedule.weekdays} options={WEEKDAYS.map((label, index) => ({ label, value: index + 1 }))} onChange={weekdays => setPolicy('schedule', { weekdays })} disabled={disabled} help={schedule.frequency === 'TWICE_WEEKLY' ? 'Choose exactly two weekdays.' : undefined} />}
+      {schedule.frequency === 'MONTHLY' && <NumberField label="Day of month" min={1} max={31} value={schedule.monthDay} onChange={monthDay => setPolicy('schedule', { monthDay })} disabled={disabled} />}
+      {recurring && <SelectField label="Missed-run handling" value={schedule.missedRun} onChange={missedRun => setPolicy('schedule', { missedRun })} options={[
+        { value: 'SKIP', label: 'Record and skip the missed occurrence' }, { value: 'DEFER', label: 'Record a deferred occurrence' }, { value: 'MANUAL_REPLAY', label: 'Require an authorized replay' },
+      ]} disabled={disabled} />}
+      <hr className="cts-divider" /><h3 className="cts-subheading">Separate working time from response and outcome deadlines</h3>
+      <div className="cts-field-grid cts-field-grid--three">{[
+        ['workingMinutes', 'Expected working time (minutes)'], ['responseMinutes', 'Response deadline (minutes)'], ['outcomeMinutes', 'Outcome deadline (minutes)'],
+      ].map(([key, label]) => <NumberField key={key} label={label} min={1} value={deadlines[key]} onChange={value => setPolicy('deadlines', { [key]: value })} disabled={disabled} />)}</div>
+      <p className="cts-help" style={{ marginTop: 16 }}>Saving these rules does not start a scheduler or create tasks.</p>
+    </>;
+  }
+  if (section === 'evidence') {
+    const evidence = policy.evidence || {}, completion = policy.completion || {};
+    return <>
+      <CheckGroup label="Required evidence types" options={EVIDENCE_KINDS} values={evidence.requiredKinds} onChange={requiredKinds => setPolicy('evidence', { requiredKinds })} disabled={disabled} />
+      <div className="cts-field-grid"><NumberField label="Minimum evidence count" min={0} max={100} value={evidence.minimumCount} onChange={minimumCount => setPolicy('evidence', { minimumCount })} disabled={disabled} />
+      <NumberField label="Maximum evidence age (minutes)" min={1} value={evidence.maxAgeMinutes} onChange={maxAgeMinutes => setPolicy('evidence', { maxAgeMinutes })} disabled={disabled} /></div>
+      <hr className="cts-divider" /><SelectField label="Completion rule" value={completion.mode} onChange={mode => setPolicy('completion', { mode })} options={[
+        { value: 'DELIVERABLES', label: 'Required deliverables are accepted' }, { value: 'MONITORING_DISPOSITION', label: 'Monitoring outcome is recorded' }, { value: 'VERIFIED_RECOVERY', label: 'Business recovery is verified' },
+      ]} disabled={disabled} />
+      <TextAreaField label="Acceptance criteria" value={completion.criteria} onChange={criteria => setPolicy('completion', { criteria: criteria || null })} maxLength={3000} disabled={disabled} placeholder="Describe what must be true and what evidence proves it." />
+      <CheckGroup label="Required activity outputs" values={completion.requiredOutputKeys} options={definition.activities.map(activity => ({ value: activity.key, label: activity.title || 'Untitled activity' }))} onChange={requiredOutputKeys => setPolicy('completion', { requiredOutputKeys })} disabled={disabled} help={definition.activities.length ? 'Choose the exact outputs the completion rule depends on.' : 'Add typed activities in Activities and branches before choosing required outputs.'} />
+    </>;
+  }
+  if (section === 'review') {
+    const review = policy.review || {}, escalation = policy.escalation || {};
+    return <>
+      <SelectField label="Review policy" value={review.mode} onChange={mode => setPolicy('review', { mode, ...(mode === 'NONE' ? { reviewerId: null, fallbackQueue: null } : {}) })} options={[
+        { value: 'HUMAN', label: 'Independent human review' }, { value: 'SYSTEM_FIRST', label: 'System verification with a human fallback' }, { value: 'NONE', label: 'No review required by the approved policy' },
+      ]} disabled={disabled} />
+      {review.mode !== 'NONE' && <div className="cts-field-grid"><PersonField label="Independent reviewer" value={review.reviewerId} onChange={reviewerId => setPolicy('review', { reviewerId })} users={users} capability="canReview" exclude={policy.assignment?.assigneeIds || []} disabled={disabled} onDenied={onDenied} />
+      <TextField label="Review fallback queue" value={review.fallbackQueue} onChange={fallbackQueue => setPolicy('review', { fallbackQueue })} disabled={disabled} maxLength={80} help="Use the approved routing reference when a specific reviewer is unavailable." /></div>}
+      <hr className="cts-divider" /><h3 className="cts-subheading">Escalation routing</h3>
+      <div className="cts-field-grid"><PersonField label="Escalation owner" value={escalation.ownerId} onChange={ownerId => setPolicy('escalation', { ownerId })} users={users} capability="canOwn" disabled={disabled} onDenied={onDenied} />
+      <TextField label="Escalation fallback queue" value={escalation.fallbackQueue} onChange={fallbackQueue => setPolicy('escalation', { fallbackQueue })} disabled={disabled} maxLength={80} /></div>
+      <NumberField label="Escalate after (minutes)" min={1} value={escalation.afterMinutes} onChange={afterMinutes => setPolicy('escalation', { afterMinutes })} disabled={disabled} />
+      <Notice title="Verification capability stays explicit" tone="locked">Selecting system verification records a requirement. Publication remains blocked until the matching workflow and verification source are implemented.</Notice>
+    </>;
+  }
+  return null;
+}

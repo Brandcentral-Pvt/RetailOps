@@ -7,7 +7,7 @@ const definition = name => ({ name, description: 'Synthetic template for browser
 const legacy = { Id: 'legacy', Name: 'Existing daily workflow', TaskCode: 'DLY-TEST', Description: 'Existing workflow fixture', Category: 'GENERAL', Department: 'Operations', Priority: 'MEDIUM', Frequency: 'DAILY', IsActive: true, AutoAssign: false, SLAHours: 24, TATHours: 12, DefaultTarget: 1, TargetType: 'COUNT', ReviewRequired: true, isReplacement: false, Activities: [], Tags: [], SubTaskDefinitions: [], analytics: {}, assignmentRules: null };
 
 async function setup(page, options = {}) {
-  const state = { enabled: options.enabled ?? true, statusError: options.statusError ?? false, writes: [], versionReads: [], legacyReads: [], ...options };
+  const state = { enabled: options.enabled ?? true, statusError: options.statusError ?? false, writes: [], versionReads: [], legacyReads: [], identityReads: [], ...options };
   const versions = [
     { id: 'v2', templateId: 'versioned', version: 2, revision: 1, status: 'DRAFT', hash: 'saved-hash', retiredAt: null, name: 'Editable version', viewKey: 'STANDARD_V1', definition: definition('Editable version') },
     { id: 'v1', templateId: 'versioned', version: 1, revision: 1, status: 'PUBLISHED', hash: 'saved-hash', retiredAt: null, name: 'Published original', viewKey: 'STANDARD_V1', publishedAt: '2026-12-01T06:00:00Z', definition: definition('Published original') },
@@ -23,6 +23,18 @@ async function setup(page, options = {}) {
     const send = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     if (method !== 'GET') state.writes.push({ path, method, body: route.request().postDataJSON() });
     if (path === '/api/auth/me') return send({ success: true, data: actor });
+    if (path === '/api/pems/core/status') return send({ success: true, data: { enabled: true, importReady: true, runtimeEnabled: false, publicationReady: false, executionReady: false } });
+    if (path === '/api/pems/core/profiles') return send({ success: true, data: { profiles: [] } });
+    if (path === '/api/pems/core/versions') return send({ success: true, data: { versions: [], pagination: { page: 1, limit: 25, total: 0 } } });
+    const canonicalIdentity = path.match(/^\/api\/pems\/core\/templates\/([^/]+)$/);
+    if (canonicalIdentity) {
+      const row = versions.find(item => item.templateId === canonicalIdentity[1]);
+      state.identityReads.push({ templateId: canonicalIdentity[1], versionId: url.searchParams.get('versionId') });
+      return send({ success: true, data: { id: canonicalIdentity[1], isCanonical: false,
+        canonicalProfileKey: state.canonicalBoundHistorical && row ? 'MANAGEMENT_REQUEST' : null,
+        latestCanonicalVersionId: state.canonicalBoundHistorical && row ? 'canonical-v3' : null,
+        isReplacement: Boolean(row), latestVersionId: row?.id || null } });
+    }
     if (path === '/api/pems/replacement/studio/status') return state.statusError ? send({ success: false, error: 'Synthetic availability outage' }, 503) : send({ success: true, data: { enabled: state.enabled, executionEnabled: state.enabled } });
     if (path === '/api/pems/replacement/studio/versions') {
       if (state.failVersions) return send({ success: false, error: 'Synthetic version library outage' }, 503);
@@ -81,9 +93,9 @@ async function setup(page, options = {}) {
 // Optional observed prefixes preserve exact action-label matching.
 const studioName = page => page.locator('.ant-form-item').filter({ has: page.getByText('Template name', { exact: true }) }).locator('input');
 
-test('enabled templates page has one primary Studio creation entry and explicit existing compatibility', async ({ page }) => {
+test('explicit historical versioned destination retains one Studio creation entry and existing compatibility', async ({ page }) => {
   await setup(page);
-  await page.goto('/tasks/templates');
+  await page.goto('/tasks/templates?taskSystem=versioned');
   await expect(page.getByRole('tab', { name: 'Versioned templates', exact: true })).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByRole('button', { name: /^(?:plus )?New template$/ })).toHaveCount(1);
   await expect(page.getByRole('button', { name: /^(?:plus )?New existing template$/ })).toHaveCount(0);
@@ -95,7 +107,7 @@ test('enabled templates page has one primary Studio creation entry and explicit 
 
 test('disabled Studio preserves existing templates and does not open a versioned editor', async ({ page }) => {
   await setup(page, { enabled: false });
-  await page.goto('/tasks/templates');
+  await page.goto('/tasks/templates?taskSystem=existing');
   await expect(page.getByRole('tab', { name: 'Existing templates', exact: true })).toHaveAttribute('aria-selected', 'true');
   await page.getByRole('button', { name: /^(?:plus )?New existing template$/ }).click();
   await expect(page.getByRole('dialog')).toContainText('New task template');
@@ -126,6 +138,17 @@ test('published detail stays pinned and creates a new version from that definiti
   expect(create.body.templateId).toBe('versioned');
   expect(create.body.definition.name).toBe('Published original');
   expect(state.writes.some(write => /\/pems\/templates(?:\/|$)/.test(write.path))).toBe(false);
+});
+
+test('a pinned historical version inside a canonically bound template retains its historical reader', async ({ page }) => {
+  const state = await setup(page, { canonicalBoundHistorical: true });
+  await page.goto('/tasks/templates/versioned?version=v1');
+  await expect(studioName(page)).toHaveValue('Published original');
+  await expect(studioName(page)).toBeDisabled();
+  await expect(page.getByTestId('canonical-editor')).toHaveCount(0);
+  expect(state.identityReads).toContainEqual({ templateId: 'versioned', versionId: 'v1' });
+  expect(state.versionReads).toContainEqual({ templateId: 'versioned', versionId: 'v1' });
+  expect(state.writes).toEqual([]);
 });
 
 test('a replacement edit bookmark dispatches by server identity and saves only through Studio', async ({ page }) => {
@@ -182,7 +205,7 @@ test('unavailable version detail fails visibly without opening a blank replaceme
 test('template library and version detail remain within a mobile viewport', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await setup(page);
-  await page.goto('/tasks/templates');
+  await page.goto('/tasks/templates?taskSystem=versioned');
   await expect(page.getByRole('button', { name: /^(?:plus )?New template$/ })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
   await page.screenshot({ path: testInfo.outputPath('template-library-mobile.png'), fullPage: true });
@@ -203,7 +226,7 @@ test('a delayed save cannot navigate back after leaving the template editor', as
   const completed = page.waitForResponse(response => response.request().method() === 'PUT' && response.url().endsWith('/versions/v2'));
   state.releaseSave();
   await completed;
-  await expect(page.getByRole('button', { name: /^(?:plus )?New template$/ })).toBeVisible();
+  await expect(page.getByTestId('canonical-library')).toBeVisible();
   await expect(page).toHaveURL(/\/tasks\/templates$/);
 });
 

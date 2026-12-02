@@ -43,7 +43,7 @@ const migrationNames = [
 ];
 const migrations = migrationNames.map(name => require('../../migrations/' + name));
 const suite = process.env.TASKS_CORE_SQL_SMOKE === '1' ? describe : describe.skip;
-const flags = ['TASKS_CANONICAL_CORE_ENABLED', 'TASKS_RUNTIME_CONTROL_ENABLED',
+const flags = ['TASKS_CANONICAL_CORE_ENABLED', 'TASKS_TEMPLATE_STUDIO_ENABLED', 'TASKS_RUNTIME_CONTROL_ENABLED',
   'PEMS_REPLACEMENT_FOUNDATION_ENABLED', 'PEMS_PIN_VIEW_SNAPSHOTS',
   'PEMS_STRICT_ACTIVITY_GATES', 'PEMS_V2_EXECUTION_ENABLED'];
 const oldFlags = Object.fromEntries(flags.map(name => [name, process.env[name]]));
@@ -199,6 +199,7 @@ suite('R2 canonical primitives on disposable SQL Server', () => {
 
   test('migration replay preserves existing history and keeps every R2 profile inactive', async () => {
     expect(await controls.currentState()).toEqual({ mode: 'OPEN', epoch: 0 });
+    await expect(core.status({ actorId: 'admin' })).resolves.toMatchObject({ enabled: true, importReady: false });
     for (const [table, id] of [['PemsTaskInstances', 'old'], ['PemsEvidence', 'old-evidence'],
       ['PemsTaskReviews', 'old-review'], ['PemsTaskAuditLogs', 'old-audit']]) {
       expect((await rows('SELECT COUNT(*) AS n FROM dbo.' + table + ' WHERE Id=@id', { id }))[0].n).toBe(1);
@@ -667,9 +668,9 @@ suite('R2 canonical primitives on disposable SQL Server', () => {
       try { await expect(core.listProfiles({ actorId: 'admin' })).rejects.toMatchObject({ code: 'TASKS_CORE_SCHEMA_UNAVAILABLE', status: 503 }); }
       finally { await query('ENABLE TRIGGER dbo.' + trigger + ' ON dbo.' + table); }
     }
-    delete process.env.TASKS_CANONICAL_CORE_ENABLED;
+    process.env.TASKS_TEMPLATE_STUDIO_ENABLED = 'false';
     try { await expect(core.listProfiles({ actorId: 'admin' })).rejects.toMatchObject({ code: 'TASKS_CORE_DISABLED', status: 409 }); }
-    finally { process.env.TASKS_CANONICAL_CORE_ENABLED = 'true'; }
+    finally { process.env.TASKS_TEMPLATE_STUDIO_ENABLED = 'true'; }
     const integrity = await core.createDraft({ actorId: 'admin', requestId: 'draft-integrity', expectedRevision: 0, definition: definition() });
     await query("UPDATE dbo.PemsTaskTemplateVersions SET PolicyJson=N'{}',Revision=Revision+1 WHERE Id=@id", { id: integrity.id });
     await expect(core.getVersion({ actorId: 'admin', templateId: integrity.templateId, versionId: integrity.id })).rejects.toThrow();

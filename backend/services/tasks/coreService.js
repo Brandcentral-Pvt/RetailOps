@@ -7,11 +7,15 @@ const { makePersistence, error, conflict, invalid, missing, forbidden, boundedTe
 const { makeTemplates } = require('./coreTemplates');
 const { makeItems } = require('./coreItems');
 const { makeHandoffs } = require('./coreHandoffs');
+const { makeWorkbookImport } = require('./workbookImport');
 const runtime = require('../taskRuntimeControl');
 const writes = require('../pems/replacementExecutionPersistence');
 const outbox = require('../pems/replacementOutbox');
 
 const enabled = () => process.env.NODE_ENV !== 'production' && process.env.TASKS_CANONICAL_CORE_ENABLED === 'true';
+// R3 enables authoring and source governance independently of execution. This
+// never changes the R1 control state or the SQL publication/admission guards.
+const studioEnabled = () => process.env.TASKS_TEMPLATE_STUDIO_ENABLED !== 'false';
 const uuid = () => randomUUID().replace(/-/g, '').slice(0, 24);
 
 function makeCore({ sql, getPool, resolveAccessProfile, security, explicitSeller, generateId = uuid, controls }) {
@@ -22,12 +26,10 @@ function makeCore({ sql, getPool, resolveAccessProfile, security, explicitSeller
   function requireEnabled() {
     if (!enabled()) throw error('TASKS_CORE_DISABLED', 'Canonical task core is disabled.');
   }
-  function read(work) {
-    requireEnabled();
+  function transactionRead(work) {
     return db.transaction(async tx => { await db.schemaReady(tx); return work(tx); });
   }
-  function mutate(operation, work) {
-    requireEnabled();
+  function transactionMutation(operation, work) {
     return db.transaction(async tx => {
       await db.schemaReady(tx);
       // Always check the durable R1 fence, including receipt retries, even if a
@@ -36,6 +38,13 @@ function makeCore({ sql, getPool, resolveAccessProfile, security, explicitSeller
       return work(tx);
     });
   }
+  function read(work) { requireEnabled(); return transactionRead(work); }
+  function mutate(operation, work) { requireEnabled(); return transactionMutation(operation, work); }
+  function requireStudio() {
+    if (!studioEnabled()) throw error('TASKS_CORE_DISABLED', 'Template Studio is disabled.');
+  }
+  function readStudio(work) { requireStudio(); return transactionRead(work); }
+  function mutateStudio(operation, work) { requireStudio(); return transactionMutation(operation, work); }
   async function task(tx, taskId) {
     const row = (await tx.request().input('tid', sql.VarChar(50), contracts.id(taskId)).query(`
       SELECT i.Id,i.TemplateId,i.ReplacementVersionId,i.ReplacementRevision,i.ReplacementOccurrenceUtc,
@@ -85,7 +94,21 @@ function makeCore({ sql, getPool, resolveAccessProfile, security, explicitSeller
   }
   const context = { sql, generateId, access, db, enabled, read, mutate, task, authorizeTask,
     working, participant, globalManager, childWrite, security };
-  const templates = makeTemplates(context);
+  const studioContext = { ...context, enabled: studioEnabled, runtimeEnabled: enabled,
+    read: readStudio, mutate: mutateStudio, resolveAccessProfile,
+    // Historical route dispatch remains readable when authoring is paused.
+    // The resolver authenticates again and returns metadata only.
+    identify: work => db.transaction(work) };
+  const templates = makeTemplates(studioContext);
+  const imports = makeWorkbookImport({ ...studioContext, templates });
+  async function status(args) {
+    const result = await templates.status(args);
+    if (!result.enabled) return { ...result, importReady: false };
+    return readStudio(async tx => {
+      await access.administrator(tx, args.actorId);
+      return { ...result, ...await imports.importStatus(tx) };
+    });
+  }
 
   async function recordOccurrence({ actorId, requestId, expectedRevision, occurrence, versionId = null, taskId = null, disposition, reason = null }) {
     const command = contracts.command({ requestId, expectedRevision }), o = contracts.occurrence(occurrence);
@@ -136,8 +159,10 @@ function makeCore({ sql, getPool, resolveAccessProfile, security, explicitSeller
     });
   }
 
-  const { template: internalTemplate, version: internalVersion, ...publicTemplates } = templates;
-  return { ...publicTemplates, ...makeItems(context), ...makeHandoffs(context), recordOccurrence };
+  const { template: internalTemplate, version: internalVersion, createDraftInTransaction, bindAliasInTransaction,
+    ...publicTemplates } = templates;
+  const { importStatus, ...publicImports } = imports;
+  return { ...publicTemplates, ...publicImports, status, ...makeItems(context), ...makeHandoffs(context), recordOccurrence };
 }
 
 let live;
@@ -150,5 +175,6 @@ function service() {
   return live;
 }
 const methods = ['status', 'listProfiles', 'validateDefinition', 'createDraft', 'updateDraft', 'getVersion', 'listVersions',
+  'getTemplateIdentity', 'getStudioOptions', 'previewWorkbook', 'importWorkbook', 'getImport', 'getVersionSource',
   'bindAlias', 'resolveAlias', 'recordOccurrence', 'putItem', 'listItems', 'requestHandoff', 'transitionHandoff', 'listHandoffs'];
-module.exports = { enabled, makeCore, ...Object.fromEntries(methods.map(method => [method, args => service()[method](args)])) };
+module.exports = { enabled, studioEnabled, makeCore, ...Object.fromEntries(methods.map(method => [method, args => service()[method](args)])) };

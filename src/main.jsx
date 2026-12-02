@@ -12,6 +12,7 @@ import './modules/tasks/views/guided';
 import './modules/tasks/views/generic';
 import UnderMaintenance from './pages/UnderMaintenance';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import TemplateNavigationGuard from './modules/tasks/components/canonical/TemplateNavigationGuard';
 
 /**
  * Exponential-backoff retry delay function.
@@ -97,11 +98,13 @@ if (MAINTENANCE_MODE) {
 } else {
     createRoot(document.getElementById('root')).render(
         <BrowserRouter>
+            <TemplateNavigationGuard>
             <QueryClientProvider client={queryClient}>
                 <TooltipProvider>
                     <App />
                 </TooltipProvider>
             </QueryClientProvider>
+            </TemplateNavigationGuard>
         </BrowserRouter>,
     );
 }

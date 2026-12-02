@@ -2,6 +2,7 @@
 
 const { WRITE_TABLES } = require('../migrations/120_tasks_runtime_control');
 const { WRITE_TABLES: CANONICAL_WRITE_TABLES } = require('../migrations/121_tasks_canonical_contracts');
+const { WRITE_TABLES: STUDIO_WRITE_TABLES } = require('../migrations/122_tasks_workbook_import');
 
 const CONTROL_MIGRATION = '120_tasks_runtime_control.js';
 const REQUIRED_TABLES = Object.freeze([
@@ -9,7 +10,7 @@ const REQUIRED_TABLES = Object.freeze([
   'TasksRuntimeControl', 'TasksRuntimeControlAudit',
 ]);
 const GUARDED_TABLES = Object.freeze([...new Set([
-  ...WRITE_TABLES, ...CANONICAL_WRITE_TABLES, 'PemsTaskInstances', 'PemsTaskTemplates',
+  ...WRITE_TABLES, ...CANONICAL_WRITE_TABLES, ...STUDIO_WRITE_TABLES, 'PemsTaskInstances', 'PemsTaskTemplates',
   'PemsRecurrenceLog', 'PemsNotifications', 'Tasks', 'Actions',
 ])]);
 
