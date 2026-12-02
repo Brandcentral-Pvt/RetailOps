@@ -180,6 +180,14 @@ async function up(pool,sql){
       IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.PemsR5BuyBoxActions') AND name='IX_R5Actions_Item')
         CREATE INDEX IX_R5Actions_Item ON dbo.PemsR5BuyBoxActions(TaskInstanceId,ItemId,CreatedAtUtc DESC);
     `);
+    await q(`
+      IF NOT EXISTS(SELECT 1 FROM sys.foreign_keys WHERE name='FK_R5Item_VerifiedProof')
+        ALTER TABLE dbo.PemsR5BuyBoxItems ADD CONSTRAINT FK_R5Item_VerifiedProof
+        FOREIGN KEY(VerifiedProofId) REFERENCES dbo.PemsR5TrustedProofs(Id);
+      IF NOT EXISTS(SELECT 1 FROM sys.foreign_keys WHERE name='FK_R5Job_VerifiedProof')
+        ALTER TABLE dbo.PemsR5VerificationJobs ADD CONSTRAINT FK_R5Job_VerifiedProof
+        FOREIGN KEY(VerifiedProofId) REFERENCES dbo.PemsR5TrustedProofs(Id);
+    `);
     // Keep R4's narrow manager publication and admission exceptions intact.
     // R5 adds only a pinned system-first DLY-002 renderer; R6+ stay denied.
     await q(`CREATE OR ALTER TRIGGER dbo.TR_TaskCanonicalVersion
@@ -267,11 +275,42 @@ async function up(pool,sql){
             OR (d.IncidentId IS NOT NULL AND ISNULL(i.IncidentId,'')<>d.IncidentId)
             OR ISNULL(i.BaselineObservationId,'')<>ISNULL(d.BaselineObservationId,''))
           THROW 52511,'Buy Box item identity and opening evidence are immutable.',1;
+        IF EXISTS(SELECT 1 FROM inserted i
+          LEFT JOIN dbo.PemsR5TrustedProofs p ON p.Id=i.VerifiedProofId
+          LEFT JOIN dbo.PemsR5VerificationJobs j ON j.Id=p.JobId AND j.ItemId=i.Id
+             AND j.TaskInstanceId=i.TaskInstanceId
+          LEFT JOIN dbo.PemsBbxObservations o ON o.Id=p.ObservationId
+          WHERE i.Outcome='VERIFIED' AND
+            (p.Id IS NULL OR j.Id IS NULL OR o.Id IS NULL
+              OR o.Kind<>'MARKED_WINNER' OR o.ObservedAtUtc IS NULL
+              OR o.ContextKey<>p.ContextKey OR o.Marketplace<>i.Marketplace
+              OR o.SellerId<>i.SellerId OR o.CatalogId<>i.CatalogId
+              OR o.AsinCode<>i.AsinCode
+              OR NOT EXISTS(SELECT 1 FROM OPENJSON(i.MerchantIdsJson) m
+                WHERE m.value COLLATE Latin1_General_100_BIN2
+                  =o.WinnerMerchantId COLLATE Latin1_General_100_BIN2)))
+          THROW 52514,'Verified Buy Box recovery requires a matching immutable trusted merchant proof.',1;
         IF EXISTS(SELECT 1 FROM inserted i LEFT JOIN dbo.PemsTaskCatalogItems c ON c.Id=i.Id
           WHERE c.Id IS NULL OR c.TaskInstanceId<>i.TaskInstanceId OR c.SellerId<>i.SellerId
             OR c.CatalogId<>i.CatalogId OR c.Marketplace<>i.Marketplace OR c.AsinCode<>i.AsinCode
             OR c.SignalCode<>'BUY_BOX')
           THROW 52512,'Buy Box work must use the exact pinned catalog item identity.',1;
+      END;`);
+    await q(`CREATE OR ALTER TRIGGER dbo.TR_R5ProofIntegrity
+      ON dbo.PemsR5TrustedProofs AFTER INSERT AS
+      BEGIN SET NOCOUNT ON;
+        IF EXISTS(SELECT 1 FROM inserted p
+          JOIN dbo.PemsR5VerificationJobs j ON j.Id=p.JobId
+          JOIN dbo.PemsR5BuyBoxItems i ON i.Id=j.ItemId AND i.TaskInstanceId=j.TaskInstanceId
+          LEFT JOIN dbo.PemsBbxObservations o ON o.Id=p.ObservationId
+          WHERE o.Id IS NULL OR o.Provider<>'R5_TRUSTED_ADAPTER'
+             OR o.Kind NOT IN('MARKED_WINNER','NO_FEATURED_OFFER')
+             OR o.ObservedAtUtc IS NULL OR o.ObservedAtUtc<>p.ObservedAtUtc
+             OR o.SellerId<>i.SellerId OR o.CatalogId<>i.CatalogId
+             OR o.AsinCode<>i.AsinCode OR o.Marketplace<>i.Marketplace
+             OR o.ContextKey<>p.ContextKey OR p.PinnedPolicyHash<>j.PolicyHash
+             OR j.State<>'LEASED' OR j.LeaseToken IS NULL)
+          THROW 52515,'Trusted proof must match the exact leased job and provider observation.',1;
       END;`);
     await q(`CREATE OR ALTER TRIGGER dbo.TR_R5JobIdentity
       ON dbo.PemsR5VerificationJobs AFTER UPDATE,DELETE AS
@@ -284,6 +323,8 @@ async function up(pool,sql){
             OR i.DeadlineAtUtc<>d.DeadlineAtUtc OR i.MaxAttempts<>d.MaxAttempts
             OR i.AttemptCount<d.AttemptCount)
           THROW 52513,'Verification job identity and policy cannot be changed.',1;
+        IF EXISTS(SELECT 1 FROM inserted i WHERE i.State='RECOVERED' AND i.VerifiedProofId IS NULL)
+          THROW 52516,'Recovered jobs require immutable proof receipts.',1;
       END;`);
     await tx.commit();
   }catch(error){await tx.rollback().catch(()=>{});throw error;}
