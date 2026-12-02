@@ -1,3 +1,4 @@
+const { respondIfBlocked } = require('../../middleware/taskRuntimeControl');
 const { getPool, sql, generateId } = require('../../database/db');
 const dayjs = require('dayjs');
 const { getActivePolicy } = require('../../services/oos/oosPolicyService');
@@ -13,6 +14,7 @@ const { resolveSellerScope } = require('../../utils/sellerScope');
 const { getViewDefinitionForTaskInstance } = require('../../services/pems/taskViewDefinitionService');
 
 function fail(res, err) {
+  if (respondIfBlocked(res, err)) return;
   const status = err.status || 500;
   return res.status(status).json({ success: false, code: err.code || 'OOS_ERROR', error: err.message });
 }

@@ -1,3 +1,4 @@
+const taskRuntimeControl = require('../taskRuntimeControl');
 /**
  * Daily-routine administration: import the Daily Operations Master as templates, and run today's generation.
  * Parsing lives in dailyOpsImporter (pure); this file is the database side.
@@ -92,6 +93,7 @@ async function importDailyOps({ rows, overrides = {}, dryRun = true, generateNow
     subTaskCount: t.subTaskCount, activityCount: t.activityCount, scheduledSubTasks: t.scheduledSubTasks,
   }));
   if (dryRun) return { dryRun: true, templates: summary, warnings };
+  await taskRuntimeControl.assertAllowed(generateNow ? 'admit' : 'write');
 
   let created = 0; let updated = 0; const generated = { created: 0 };
   for (const t of prepared) {
@@ -107,7 +109,7 @@ async function importDailyOps({ rows, overrides = {}, dryRun = true, generateNow
     else { const r = await pemsService.createTemplate({ ...payload, taskCode: t.code, reviewRequired: true, createdBy: userId }); id = r.id; created++; }
     if (generateNow && t.autoAssign) {
       try { generated.created += (await generateRoutineOccurrences(new Date(), { templateId: id })).created; }
-      catch (err) { logger.error(`Routine import: generation failed for ${t.code}`, { error: err.message }); }
+      catch (err) { if (taskRuntimeControl.isControlError(err)) throw err; logger.error(`Routine import: generation failed for ${t.code}`, { error: err.message }); }
     }
   }
   return { dryRun: false, created, updated, generatedToday: generated.created, templates: summary, warnings };

@@ -1,4 +1,5 @@
 const { sql, getPool, generateId } = require('../database/db');
+const taskRuntimeControl = require('./taskRuntimeControl');
 
 const DATE_RANGE_MAP = {
   'Last 7 days': 7,
@@ -248,6 +249,7 @@ async function applyAction(entity, action, type, sellerId, userId, matchedRule =
     case 'create_task':
     case 'create_task_high': {
       try {
+        await taskRuntimeControl.assertAllowed('admit');
         const ruleName = matchedRule?.name || 'Ruleset Rule';
         const asinCode = entity.asinCode || entity.entityId || '';
         const title = `[Ruleset] ${ruleName}${asinCode ? ` — ${asinCode}` : ''}`;
@@ -319,9 +321,11 @@ async function applyAction(entity, action, type, sellerId, userId, matchedRule =
           });
           taskId = r.id;
         } catch (pemsErr) {
-          // Fallback: write into legacy Actions table
+          // Retirement is authoritative across engines, not a PEMS failure
+          // that may be bypassed through the old Actions writer.
+          if (taskRuntimeControl.isControlError(pemsErr)) throw pemsErr;
           taskId = generateId();
-          await pool.request()
+          await taskRuntimeControl.withControl('admit', async (tx) => tx.request()
             .input('Id', sql.VarChar, taskId)
             .input('Title', sql.NVarChar, title)
             .input('Description', sql.NVarChar, description)
@@ -335,12 +339,14 @@ async function applyAction(entity, action, type, sellerId, userId, matchedRule =
             .input('AssignedTo', sql.VarChar, assignedTo)
             .input('DueDate', sql.DateTime2, dueDate)
             .query(`INSERT INTO Actions (Id, Title, Description, Priority, Status, Type, Category, Asins, SellerId, CreatedBy, AssignedTo, DueDate, CreatedAt, UpdatedAt)
-                    VALUES (@Id, @Title, @Description, @Priority, @Status, @Type, @Category, @Asins, @SellerId, @CreatedBy, @AssignedTo, @DueDate, dbo.GetEnvDate(), dbo.GetEnvDate())`);
+                    VALUES (@Id, @Title, @Description, @Priority, @Status, @Type, @Category, @Asins, @SellerId, @CreatedBy, @AssignedTo, @DueDate, dbo.GetEnvDate(), dbo.GetEnvDate())`));
         }
 
         results.push({ action: 'task_created', status: 'success', taskId, title, priority, dueDate: dueDate.toISOString(), source: 'RULESET' });
       } catch (err) {
-        results.push({ action: 'task_failed', status: 'failed', error: err.message });
+        const blocked = taskRuntimeControl.isControlError(err);
+        const failure = blocked ? taskRuntimeControl.normalizeError(err) : err;
+        results.push({ action: blocked ? 'task_blocked' : 'task_failed', status: blocked ? 'blocked' : 'failed', code: failure.code, error: failure.message });
       }
       break;
     }
@@ -657,61 +663,70 @@ async function createGroupTasks(matchedEntities, ruleset, pool, options = {}) {
     const dueDate = new Date();
     dueDate.setDate(dueDate.getDate() + dueDateMs);
 
+    let taskId = null;
     if (!dryRun) {
-      let taskId;
       try {
-        const pemsService = require('./pems/pemsService');
-        const r = await pemsService.createInstance({
-          title: mainTitle,
-          description,
-          priority: ({ Critical:'CRITICAL', High:'HIGH', Medium:'MEDIUM', Low:'LOW' })[priority] || 'MEDIUM',
-          status: 'ASSIGNED',
-          frequency: 'ONE_TIME',
-          department: group.entities[0]?.category || 'Operations',
-          category: group.entities[0]?.category || 'GENERAL',
-          sellerId: groupByField === 'seller' ? groupKey : null,
-          assignedTo,
-          assigneeName,
-          createdBy: ruleset.CreatedBy || '',
-          dueDate,
-          slaHours: dueDateMs * 24,
-          tags: ['automation','ruleset',ruleset.Name||''].filter(Boolean),
-          source: 'RULESET',
-          sourceId: ruleset.Id,
-          sourceRef: rule.name,
-          asins: subTasks.map(st => st.asinCode),
-          subTaskDefinitions: subTasks.map((st, i) => ({
-            title: st.title || `Resolve ${st.asinCode}`,
-            description: st.description || '',
-            expectedOutput: 'Issue resolved per rule.',
-            activities: st.sop?.map(s => ({ title: s.title, instructions: s.description, expectedOutput: 'Done', isMandatory: true })) || [],
-          })),
-        });
-        taskId = r.id;
-      } catch (pemsErr) {
-        console.warn('[rulesetEngine] PEMS create failed, falling back to legacy Actions:', pemsErr.message);
-        taskId = generateId();
-      await pool.request()
-        .input('Id', sql.VarChar, taskId)
-        .input('Title', sql.NVarChar, mainTitle)
-        .input('Description', sql.NVarChar, description)
-        .input('Priority', sql.NVarChar, priority)
-        .input('Status', sql.NVarChar, 'PENDING')
-        .input('Type', sql.NVarChar, 'automated')
-        .input('Category', sql.NVarChar, group.entities[0]?.category || 'General')
-        .input('Asins', sql.NVarChar, JSON.stringify(subTasks.map(st => st.asinCode)))
-        .input('SubTasks', sql.NVarChar, JSON.stringify(subTasks))
-        .input('SubTaskProgress', sql.NVarChar, `0/${entityCount}`)
-        .input('SellerId', sql.VarChar, groupKey)
-        .input('CreatedBy', sql.VarChar, ruleset.CreatedBy || '')
-        .input('AssignedTo', sql.VarChar, assignedTo)
-        .input('DueDate', sql.DateTime2, dueDate)
-        .input('TimeLimit', sql.Int, dueDateMs)
-        .query(`
-          INSERT INTO Actions (Id, Title, Description, Priority, Status, Type, Category, Asins, SubTasks, SubTaskProgress, SellerId, CreatedBy, AssignedTo, DueDate, TimeLimit, CreatedAt, UpdatedAt)
-          VALUES (@Id, @Title, @Description, @Priority, @Status, @Type, @Category, @Asins, @SubTasks, @SubTaskProgress, @SellerId, @CreatedBy, @AssignedTo, @DueDate, @TimeLimit, dbo.GetEnvDate(), dbo.GetEnvDate())
-        `);
-      } // end catch (legacy fallback)
+        await taskRuntimeControl.assertAllowed('admit');
+        try {
+          const pemsService = require('./pems/pemsService');
+          const r = await pemsService.createInstance({
+            title: mainTitle,
+            description,
+            priority: ({ Critical:'CRITICAL', High:'HIGH', Medium:'MEDIUM', Low:'LOW' })[priority] || 'MEDIUM',
+            status: 'ASSIGNED',
+            frequency: 'ONE_TIME',
+            department: group.entities[0]?.category || 'Operations',
+            category: group.entities[0]?.category || 'GENERAL',
+            sellerId: groupByField === 'seller' ? groupKey : null,
+            assignedTo,
+            assigneeName,
+            createdBy: ruleset.CreatedBy || '',
+            dueDate,
+            slaHours: dueDateMs * 24,
+            tags: ['automation','ruleset',ruleset.Name||''].filter(Boolean),
+            source: 'RULESET',
+            sourceId: ruleset.Id,
+            sourceRef: ruleName,
+            asins: subTasks.map(st => st.asinCode),
+            subTaskDefinitions: subTasks.map((st, i) => ({
+              title: st.title || `Resolve ${st.asinCode}`,
+              description: st.description || '',
+              expectedOutput: 'Issue resolved per rule.',
+              activities: st.sop?.map(s => ({ title: s.title, instructions: s.description, expectedOutput: 'Done', isMandatory: true })) || [],
+            })),
+          });
+          taskId = r.id;
+        } catch (pemsErr) {
+          if (taskRuntimeControl.isControlError(pemsErr)) throw pemsErr;
+          console.warn('[rulesetEngine] PEMS create failed, falling back to legacy Actions:', pemsErr.message);
+          taskId = generateId();
+          await taskRuntimeControl.withControl('admit', async (tx) => tx.request()
+            .input('Id', sql.VarChar, taskId)
+            .input('Title', sql.NVarChar, mainTitle)
+            .input('Description', sql.NVarChar, description)
+            .input('Priority', sql.NVarChar, priority)
+            .input('Status', sql.NVarChar, 'PENDING')
+            .input('Type', sql.NVarChar, 'automated')
+            .input('Category', sql.NVarChar, group.entities[0]?.category || 'General')
+            .input('Asins', sql.NVarChar, JSON.stringify(subTasks.map(st => st.asinCode)))
+            .input('SubTasks', sql.NVarChar, JSON.stringify(subTasks))
+            .input('SubTaskProgress', sql.NVarChar, `0/${entityCount}`)
+            .input('SellerId', sql.VarChar, groupKey)
+            .input('CreatedBy', sql.VarChar, ruleset.CreatedBy || '')
+            .input('AssignedTo', sql.VarChar, assignedTo)
+            .input('DueDate', sql.DateTime2, dueDate)
+            .input('TimeLimit', sql.Int, dueDateMs)
+            .query(`
+              INSERT INTO Actions (Id, Title, Description, Priority, Status, Type, Category, Asins, SubTasks, SubTaskProgress, SellerId, CreatedBy, AssignedTo, DueDate, TimeLimit, CreatedAt, UpdatedAt)
+              VALUES (@Id, @Title, @Description, @Priority, @Status, @Type, @Category, @Asins, @SubTasks, @SubTaskProgress, @SellerId, @CreatedBy, @AssignedTo, @DueDate, @TimeLimit, dbo.GetEnvDate(), dbo.GetEnvDate())
+            `));
+        }
+      } catch (err) {
+        if (!taskRuntimeControl.isControlError(err)) throw err;
+        const failure = taskRuntimeControl.normalizeError(err);
+        results.push({ action: 'group_task_blocked', status: 'blocked', code: failure.code, error: failure.message, title: mainTitle, groupKey, displayName, groupByField, entityCount });
+        continue;
+      }
     }
 
     results.push({
@@ -728,7 +743,7 @@ async function createGroupTasks(matchedEntities, ruleset, pool, options = {}) {
       dueDate: dueDate.toISOString(),
     });
 
-    console.log(`📋 [GroupTask] Created: ${mainTitle} (${entityCount} sub-tasks)`);
+    if (!dryRun) console.log(`📋 [GroupTask] Created: ${mainTitle} (${entityCount} sub-tasks)`);
   }
 
   return results;
@@ -998,7 +1013,7 @@ async function evaluateRuleset(rulesetId, options = {}) {
           matchedRule,
           { id: ruleset.Id, name: ruleset.Name, createdBy: ruleset.CreatedBy }
         );
-        summary.totalActioned++;
+        if (actionResults.some(r => r.status === 'success')) summary.totalActioned++;
       }
 
       entries.push({
@@ -1013,7 +1028,8 @@ async function evaluateRuleset(rulesetId, options = {}) {
           value: c.value
         })),
         actionApplied: matchedRule.action,
-        status: dryRun ? 'dry_run' : (actionResults.some(r => r.status === 'success') ? 'applied' : 'failed')
+        status: dryRun ? 'dry_run' : (actionResults.some(r => r.status === 'success') ? 'applied' : actionResults.some(r => r.status === 'blocked') ? 'blocked' : 'failed'),
+        ...(actionResults.some(r => r.status === 'blocked') ? { controlCode: actionResults.find(r => r.status === 'blocked').code } : {})
       });
     }));
   }
@@ -1029,7 +1045,7 @@ async function evaluateRuleset(rulesetId, options = {}) {
         titleTemplate: actionConfig.titleTemplate || null,
         dryRun,
       });
-      summary.totalActioned += groupResults.length;
+      if (!dryRun) summary.totalActioned += groupResults.filter(r => r.status === 'success').length;
 
       for (const gr of groupResults) {
         entries.push({
@@ -1040,12 +1056,14 @@ async function evaluateRuleset(rulesetId, options = {}) {
           ruleOrder: 0,
           conditionsMet: [],
           actionApplied: { actionType: 'create_group_task', ...actionConfig },
-          status: dryRun ? 'dry_run' : gr.status
+          status: dryRun ? 'dry_run' : gr.status,
+          ...(gr.code ? { controlCode: gr.code } : {})
         });
       }
     }
   }
 
+  summary.totalBlocked = entries.filter(entry => entry.status === 'blocked').length;
   summary.executionTimeMs = Date.now() - startTime;
 
   if (!dryRun) {

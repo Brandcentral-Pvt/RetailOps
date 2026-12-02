@@ -3,7 +3,7 @@
  * Enforces that OOS objects are accessed only via authorized task bindings.
  */
 const { sql, getPool } = require('../database/db');
-const { canActOnTask, canViewTask } = require('../services/pems/pemsPolicy');
+const { canActOnTask, canViewTask } = require('../services/taskAccess/policy');
 const { isGlobalUserRole } = require('../utils/roleUtils');
 const { resolveSellerScope } = require('../utils/sellerScope');
 

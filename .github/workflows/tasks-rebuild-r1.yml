@@ -1,0 +1,87 @@
+name: Tasks Rebuild R1
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: tasks-rebuild-r1-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - name: Task controls, writer boundaries and shared dependency behavior
+        run: |
+          node --check backend/migrations/120_tasks_runtime_control.js
+          node --check backend/services/taskRuntimeControl.js
+          node --check backend/scripts/tasksRuntimeControl.js
+          node --test backend/testUtils/tasksRuntimeControl.node.cjs backend/testUtils/tasksRuntimeStartup.node.cjs backend/testUtils/tasksRebuild*.node.cjs
+          node --test backend/testUtils/tasksReplacement*.node.cjs backend/testUtils/tasksTemplateExperience.node.cjs
+          node --test backend/__tests__/unit/oosRunUpload.test.js backend/__tests__/unit/oosPhase9Security.test.js
+      - name: Existing task authorization and recurrence behavior
+        working-directory: backend
+        run: >-
+          npm test -- --runInBand
+          __tests__/unit/tasksRebuildR1Producers.test.js
+          __tests__/routes/tasksRoute.test.js
+          __tests__/routes/pemsInstances.test.js
+          __tests__/routes/pemsSellerScope.test.js
+          __tests__/routes/pemsConsolidationRoutes.test.js
+          __tests__/routes/pemsReplacementReviewRoutes.test.js
+          __tests__/routes/pemsChildAuthorization.test.js
+          __tests__/routes/pemsWorkflowExecutionRoutes.test.js
+          __tests__/unit/pemsPolicy.test.js
+          __tests__/unit/recurrenceService.test.js
+          __tests__/unit/routineGeneration.test.js
+          __tests__/unit/templateConfig.test.js
+          __tests__/unit/globalLiveSyncWorkflow.test.js
+          __tests__/unit/pemsPhase1Instance.test.js
+          __tests__/unit/pemsPhase2Instance.test.js
+          __tests__/unit/reviewFlow.test.js
+          __tests__/unit/pemsPhase1ReviewGate.test.js
+          __tests__/unit/eventStore.test.js
+  sqlserver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: 'TasksRebuildDisposable#2026!'
+        ports:
+          - 1433:1433
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - run: npm install --prefix /tmp/tasks-rebuild-sql --ignore-scripts --no-audit --no-fund mssql@12.8.1
+      - name: Durable controls, direct writers and concurrent cutover on SQL Server
+        env:
+          TASKS_CONTROL_SQL_SMOKE: '1'
+          TASKS_CONTROL_SQL_PASSWORD: 'TasksRebuildDisposable#2026!'
+          TASKS_CONTROL_MSSQL_MODULE: '/tmp/tasks-rebuild-sql/node_modules/mssql'
+        run: node --test backend/testUtils/tasksRuntimeControl.sql.node.cjs
+      - name: Existing task execution and review under migration 120
+        working-directory: backend
+        env:
+          PEMS_SQLSERVER_SMOKE: '1'
+          PEMS_TEST_SQLSERVER_PASSWORD: 'TasksRebuildDisposable#2026!'
+          PEMS_TEST_MSSQL_MODULE: '/tmp/tasks-rebuild-sql/node_modules/mssql'
+        run: npm test -- --runInBand __tests__/integration/pemsReplacementFoundationSqlServer.test.js

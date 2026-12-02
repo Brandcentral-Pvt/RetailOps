@@ -1,4 +1,5 @@
-const { sql, getPool, generateId, withTransaction } = require('../../database/db');
+const taskRuntimeControl = require('../taskRuntimeControl');
+const { sql, getPool, generateId, withTransaction: databaseTransaction } = require('../../database/db');
 const { canTransition, calculateSLAStatus, calculateAchievement, calculateVariance, getNextDueDate, getTransitionTimestamps, resolveReviewTransition, WORKFLOW_STATUSES, VISIBILITY_STATES, evaluateCondition, evaluateVisibility, extractConditionFields, isSubTaskComplete, isTaskComplete } = require('./workflowEngine');
 const { canActOnTask, canReviewTask, canTransitionTask } = require('./pemsPolicy');
 const taskExecutionGates = require('./taskExecutionGates');
@@ -27,6 +28,26 @@ const eventBus = require('../eventBus');
 const eventStore = require('./eventStore');
 const logger = require('../../utils/logger');
 
+// The event store commits with the task. External queue/socket effects are
+// released only after the transaction owner confirms commit.
+const committedEffects = new WeakMap();
+async function withTransaction(work) {
+  let owner;
+  try {
+    const result = await databaseTransaction(async transaction => {
+      owner = transaction;
+      committedEffects.set(transaction, []);
+      return work(transaction);
+    });
+    for (const effect of committedEffects.get(owner) || []) {
+      try { effect(); } catch (error) { logger.warn('Committed task event delivery failed', { code: error.code }); }
+    }
+    return result;
+  } finally {
+    if (owner) committedEffects.delete(owner);
+  }
+}
+
 function genId() { return generateId ? generateId() : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`; }
 function genCode(prefix, n) { return `${prefix}-${String(n).padStart(4, '0')}`; }
 
@@ -35,6 +56,7 @@ function genCode(prefix, n) { return `${prefix}-${String(n).padStart(4, '0')}`; 
 // ═══════════════════════════════════════════════════════
 
 async function createTemplate(data, options = {}) {
+  await taskRuntimeControl.assertAllowed('write');
   const pool = options.transaction || await getPool();
   const id = genId();
   const taskCode = data.taskCode ? String(data.taskCode).slice(0, 20) : genCode('TPL', (await pool.request().query('SELECT COUNT(*) as c FROM PemsTaskTemplates')).recordset[0].c + 1);
@@ -155,6 +177,7 @@ async function getTemplateById(id) {
 }
 
 async function updateTemplate(id, data, transaction = null) {
+  await taskRuntimeControl.assertAllowed('write');
   if (!transaction) return withTransaction(tx => updateTemplate(id, data, tx));
   const pool = transaction;
   await templateExperience.assertLegacy(pool, sql, id);
@@ -207,6 +230,7 @@ async function updateTemplate(id, data, transaction = null) {
 }
 
 async function deleteTemplate(id, actorId) {
+  await taskRuntimeControl.assertAllowed('write');
   return require('./replacementFoundation').retireTemplate({templateId:id,actorId});
 }
 
@@ -220,6 +244,7 @@ async function createInstance(data, context = {}) {
     throw Object.assign(new Error('Replacement admission is disabled.'), {status:409,code:'TASK_FOUNDATION_DISABLED'});
   }
   const create = async (tx) => {
+  await taskRuntimeControl.assertAllowed('admit', { transaction: tx });
   const pool = tx;
   if (!replacement) await templateExperience.assertLegacy(tx, sql, data.templateId);
   const id = genId();
@@ -984,10 +1009,11 @@ async function transitionStatus(taskInstanceId, toStatus, actorId, actorName, ac
     error.status = 403;
     throw error;
   }
-  if (!tx && taskExecutionGates.strictGatesEnabled()) {
+  if (!tx) {
     return withTransaction(transaction =>
       transitionStatus(taskInstanceId, toStatus, actorId, actorName, actorRole, details, transaction));
   }
+  const taskControl = await taskRuntimeControl.assertAllowed('write', { transaction: tx, force: true });
   const pool = tx || (await getPool());
   const instanceResult = await pool.request()
     .input('id', sql.VarChar, taskInstanceId)
@@ -1070,8 +1096,9 @@ async function transitionStatus(taskInstanceId, toStatus, actorId, actorName, ac
 
   await writeAuditLog(taskInstanceId, 'STATUS_CHANGED', instance.Status, toStatus, actorId, actorName, typeof details === 'string' ? details : JSON.stringify(details), tx);
 
-  // ── Event Store (append-only) ──
-  try {
+  // The task and durable event must commit together. An append failure rolls
+  // back the transition, and its postcommit notification is never released.
+  {
     const eventTypeMap = {
       'ASSIGNED': eventStore.EVENT_TYPES.TASK_ASSIGNED,
       'ACCEPTED': eventStore.EVENT_TYPES.TASK_ACCEPTED,
@@ -1093,12 +1120,13 @@ async function transitionStatus(taskInstanceId, toStatus, actorId, actorName, ac
       details,
       assigneeId: instance.AssignedTo,
       reviewerId: instance.ReviewerId,
-    });
-  } catch (err) { logger.warn('Event store append error:', err.message); }
+      taskControlEpoch: taskControl.epoch,
+    }, 0, tx);
+  }
 
   // ── Event Bus Notification ──
   try {
-    eventBus.emit(eventBus.EVENTS.TASK_TRANSITIONED, {
+    const emit = () => eventBus.emit(eventBus.EVENTS.TASK_TRANSITIONED, {
       taskInstanceId,
       fromStatus: instance.Status,
       toStatus,
@@ -1106,7 +1134,12 @@ async function transitionStatus(taskInstanceId, toStatus, actorId, actorName, ac
       actorName,
       assigneeId: instance.AssignedTo,
       reviewerId: instance.ReviewerId,
+      taskControlEpoch: taskControl.epoch,
     });
+    const effects = committedEffects.get(tx);
+    if (effects) effects.push(emit);
+    // Foreign transaction owners must dispatch their own committed effects.
+    // The durable event remains recorded; never emit an uncommitted transition.
   } catch (err) { logger.warn('Event bus error:', err.message); }
 
   return { success: true, from: instance.Status, to: toStatus };
@@ -1118,6 +1151,7 @@ async function transitionStatus(taskInstanceId, toStatus, actorId, actorName, ac
  * skipped, not failed. Returns per-id results for the UI.
  */
 async function bulkTransition(taskIds, toStatus, actorId, actorName, actorRole, details, requester = null) {
+  await taskRuntimeControl.assertAllowed('write');
   if (!Array.isArray(taskIds) || taskIds.length === 0) throw new Error('No task ids provided');
   if (!WORKFLOW_STATUSES[toStatus]) throw new Error(`Unknown status: ${toStatus}`);
   if (taskIds.length > 200) throw new Error('Too many tasks (max 200 per bulk operation)');
@@ -1189,6 +1223,7 @@ async function getTaskOutputs(pool, taskInstanceId) {
  * Returns array of changed activities for audit trail.
  */
 async function evaluateTaskVisibility(pool, taskInstanceId, actorId, tx) {
+  await taskRuntimeControl.assertAllowed('write');
   const outputs = await getTaskOutputs(pool, taskInstanceId);
   
   // Get all activities with their VisibleWhen conditions
@@ -1264,6 +1299,7 @@ async function evaluateTaskVisibility(pool, taskInstanceId, actorId, tx) {
  * This runs within the parent transaction.
  */
 async function reopenInvalidatedDownstream(pool, taskInstanceId, changedOutputs, actorId, tx) {
+  await taskRuntimeControl.assertAllowed('write');
   // Get all activities that have VisibleWhen conditions referencing the changed outputs
   const affectedFields = Object.keys(changedOutputs);
   if (affectedFields.length === 0) return [];
@@ -1373,6 +1409,7 @@ async function reopenInvalidatedDownstream(pool, taskInstanceId, changedOutputs,
  * Updates ProgressPct, WeightedProgressPct, and CompletedSubTasks.
  */
 async function recalculateTaskProgress(pool, taskInstanceId, tx) {
+  await taskRuntimeControl.assertAllowed('write');
   // Get all subtasks with their activities
   const stResult = await pool.request()
     .input('taskInstanceId', sql.VarChar, taskInstanceId)
@@ -1483,6 +1520,7 @@ async function canExecuteActivity(pool, activityId) {
 // ═══════════════════════════════════════════════════════
 
 async function completeSubTask(subTaskId, actorId, actorName) {
+  await taskRuntimeControl.assertAllowed('write');
   if (!taskExecutionGates.strictGatesEnabled()) {
     const guardPool = await getPool();
     const guard = await guardPool.request().input('id', sql.VarChar, subTaskId)
@@ -1529,6 +1567,7 @@ async function completeSubTask(subTaskId, actorId, actorName) {
  * Only while the work is open — same window in which steps can be ticked.
  */
 async function setBrandCheck(taskId, brandRowId, completed, actorId, note, tx = null) {
+  await taskRuntimeControl.assertAllowed('write');
   if (!tx && taskExecutionGates.strictGatesEnabled()) {
     return withTransaction(transaction => setBrandCheck(taskId, brandRowId, completed, actorId, note, transaction));
   }
@@ -1568,6 +1607,7 @@ async function setBrandCheck(taskId, brandRowId, completed, actorId, note, tx = 
 }
 
 async function completeActivity(activityId, actorId, actorName) {
+  await taskRuntimeControl.assertAllowed('write');
   // V2 task writes cannot silently fall back to legacy unvalidated completion.
   if (!taskExecutionGates.strictGatesEnabled()) {
     const guardPool = await getPool();
@@ -1642,6 +1682,7 @@ async function completeActivity(activityId, actorId, actorName) {
  * This is called when a user fills in a form field, uploads evidence, or completes a step.
  */
 async function updateActivityOutput(activityId, outputValue, actorId, actorName, tx) {
+  await taskRuntimeControl.assertAllowed('write');
   const pool = tx || (await getPool());
   
   const actResult = await pool.request()
@@ -1861,6 +1902,7 @@ async function getOosAffectedAsins(taskInstanceId, pool) {
 }
 
 async function updateAsinRemarks(taskInstanceId, asinCode, sellerId, signalCode, remarks, resolution, waiveReason, actorId, actorName) {
+  await taskRuntimeControl.assertAllowed('write');
   const pool = await getPool();
 
   // Verify access (same as other write ops)
@@ -1905,6 +1947,7 @@ async function updateAsinRemarks(taskInstanceId, asinCode, sellerId, signalCode,
 }
 
 async function resolveAsin(taskInstanceId, asinId, action, waiveReason, actorId, actorName) {
+  await taskRuntimeControl.assertAllowed('write');
   const pool = await getPool();
 
   const task = await pool.request().input('id', sql.VarChar, taskInstanceId)
@@ -1952,6 +1995,7 @@ async function resolveAsin(taskInstanceId, asinId, action, waiveReason, actorId,
 // ═══════════════════════════════════════════════════════
 
 async function uploadEvidence(data) {
+  await taskRuntimeControl.assertAllowed('write');
   const taskId = String(data?.taskInstanceId || '').trim();
   const fileName = String(data?.fileName || '').trim();
   const fileUrl = String(data?.fileUrl || '').trim();
@@ -2049,6 +2093,7 @@ async function uploadEvidence(data) {
 // ═══════════════════════════════════════════════════════
 
 async function submitReview(data, tx) {
+  await taskRuntimeControl.assertAllowed('write');
   const pool = tx || (await getPool());
   const id = genId();
   await pool.request()
@@ -2114,6 +2159,7 @@ function normaliseReviewInput(data) {
  * Any failure rolls everything back — no orphan review rows.
  */
 async function submitReviewAndTransition(rawData, actor) {
+  await taskRuntimeControl.assertAllowed('write');
   const data = normaliseReviewInput(rawData);
   if (!data.taskInstanceId) throw new Error('taskInstanceId is required');
   if (!actor?.id) throw new Error('Reviewer identity is required');
@@ -2170,6 +2216,7 @@ async function submitReviewAndTransition(rawData, actor) {
  * and is access-checked individually; failures are reported, never fatal.
  */
 async function bulkReview(taskIds, data, actor, user) {
+  await taskRuntimeControl.assertAllowed('write');
   if (!Array.isArray(taskIds) || taskIds.length === 0) throw new Error('No task ids provided');
   if (taskIds.length > 100) throw new Error('Too many tasks (max 100 per bulk review)');
   normaliseReviewInput({ ...data, taskInstanceId: 'x' }); // validate decision/feedback once
@@ -2397,6 +2444,7 @@ async function getMyDay(user, targetUserId) {
 // ═══════════════════════════════════════════════════════
 
 async function updateAchievement(taskInstanceId, achievement) {
+  await taskRuntimeControl.assertAllowed('write');
   const pool = await getPool();
   const instance = await pool.request().input('id', sql.VarChar, taskInstanceId).query('SELECT Target FROM PemsTaskInstances WHERE Id = @id');
   if (!instance.recordset[0]) throw new Error('Instance not found');
@@ -2413,6 +2461,7 @@ async function updateAchievement(taskInstanceId, achievement) {
 }
 
 async function refreshSLAStatuses() {
+  await taskRuntimeControl.assertAllowed('write');
   const pool = await getPool();
   const result = await pool.request().query(`
     SELECT Id, DueDate, SLAHours, Status FROM PemsTaskInstances
@@ -2528,6 +2577,7 @@ async function getSellerPerformance(filters = {}, requester = null) {
 // ═══════════════════════════════════════════════════════
 
 async function addComment(taskInstanceId, text, actorId, actorName) {
+  await taskRuntimeControl.assertAllowed('write');
   const body = String(text || '').trim();
   if (!body) throw new Error('Comment cannot be empty');
   if (body.length > 2000) throw new Error('Comment is too long (max 2000 characters)');
@@ -2543,6 +2593,7 @@ async function addComment(taskInstanceId, text, actorId, actorName) {
  * Never mutates task data apart from an audit entry.
  */
 async function verifyFix(taskInstanceId, actorId, actorName) {
+  await taskRuntimeControl.assertAllowed('write');
   const pool = await getPool();
   const r = await pool.request().input('id', sql.VarChar, taskInstanceId)
     .query('SELECT Id, Source, SourceId, Asins FROM PemsTaskInstances WHERE Id = @id');
@@ -2621,8 +2672,9 @@ function applyFilterInputs(req, filters) {
 // V2: NOTIFICATIONS
 // ═══════════════════════════════════════════════════════
 
-async function createNotification(data) {
-  const pool = await getPool();
+async function createNotification(data, transaction = null) {
+  await taskRuntimeControl.assertAllowed('deliver', { transaction });
+  const pool = transaction || await getPool();
   const id = genId();
   await pool.request()
     .input('id', sql.VarChar, id)
@@ -2766,7 +2818,9 @@ async function getReviewerPerformance(filters = {}, requester = null) {
 // V2: ESCALATION CHECK
 // ═══════════════════════════════════════════════════════
 
-async function checkEscalations() {
+async function checkEscalations(options = {}) {
+  const taskControl = await taskRuntimeControl.assertAllowed('write', { ...options, force: true });
+  const guardOptions = { ...options, force: true, requireEpoch: true, expectedEpoch: options.expectedEpoch ?? taskControl.epoch };
   const pool = await getPool();
   const BATCH_SIZE = 500;
   // Offset paging while rows are written back into the scanned table can, under
@@ -2798,6 +2852,7 @@ async function checkEscalations() {
       const level = getEscalationLevel(task.DueDate, task.SLAHours);
       if (!level) continue;
 
+      const applyEscalation = async (pool, transaction = null) => {
       const newSlaStatus = calculateSLAStatus(task.DueDate, task.SLAHours);
       if (newSlaStatus !== task.SLAStatus) {
         await pool.request().input('id', sql.VarChar, task.Id).input('sla', sql.VarChar, newSlaStatus)
@@ -2806,7 +2861,7 @@ async function checkEscalations() {
           slaStatus: newSlaStatus,
           previousSlaStatus: task.SLAStatus,
           dueDate: task.DueDate,
-        }).catch(() => {});
+        }, 0, transaction);
       }
 
       // Notification dedup: warn at most once per 12h, breach at most once per 24h
@@ -2820,21 +2875,23 @@ async function checkEscalations() {
 
       if (warnDue && (level === 'assignee' || level === 'reviewer')) {
         if (level === 'assignee' && task.AssignedTo) {
-          await createNotification({ taskInstanceId: task.Id, userId: task.AssignedTo, type: 'SLA_WARNING', title: `SLA Warning: ${task.Title}`, message: `Task due in less than 24 hours`, actionUrl: `/pems/tasks?id=${task.Id}` });
+          await createNotification({ taskInstanceId: task.Id, userId: task.AssignedTo, type: 'SLA_WARNING', title: `SLA Warning: ${task.Title}`, message: `Task due in less than 24 hours`, actionUrl: `/pems/tasks?id=${task.Id}` }, transaction);
           await pool.request().input('id', sql.VarChar, task.Id).input('t', sql.DateTime2, now2)
             .query('UPDATE PemsTaskInstances SET LastSlaWarningAt = @t WHERE Id = @id');
         }
         if (level === 'reviewer' && task.ReviewerId) {
-          await createNotification({ taskInstanceId: task.Id, userId: task.ReviewerId, type: 'SLA_WARNING', title: `SLA Urgent: ${task.Title}`, message: `Task due in less than 12 hours, review needed`, actionUrl: `/pems/tasks?id=${task.Id}` });
+          await createNotification({ taskInstanceId: task.Id, userId: task.ReviewerId, type: 'SLA_WARNING', title: `SLA Urgent: ${task.Title}`, message: `Task due in less than 12 hours, review needed`, actionUrl: `/pems/tasks?id=${task.Id}` }, transaction);
           await pool.request().input('id', sql.VarChar, task.Id).input('t', sql.DateTime2, now2)
             .query('UPDATE PemsTaskInstances SET LastSlaWarningAt = @t WHERE Id = @id');
         }
       }
       if (breachDue && (level === 'manager' || level === 'admin') && task.AssignedTo) {
-        await createNotification({ taskInstanceId: task.Id, userId: task.AssignedTo, type: 'SLA_BREACH', title: `SLA BREACHED: ${task.Title}`, message: `Task has breached its SLA deadline`, actionUrl: `/pems/tasks?id=${task.Id}` });
+        await createNotification({ taskInstanceId: task.Id, userId: task.AssignedTo, type: 'SLA_BREACH', title: `SLA BREACHED: ${task.Title}`, message: `Task has breached its SLA deadline`, actionUrl: `/pems/tasks?id=${task.Id}` }, transaction);
         await pool.request().input('id', sql.VarChar, task.Id).input('t', sql.DateTime2, now2)
           .query('UPDATE PemsTaskInstances SET LastSlaBreachAt = @t WHERE Id = @id');
       }
+      };
+      await taskRuntimeControl.withControl('write', tx => applyEscalation(tx, tx), guardOptions);
       escalated++;
     }
 
@@ -3116,6 +3173,7 @@ async function calculateWeightedProgress(taskInstanceId) {
 // ═══════════════════════════════════════════════════════
 
 async function upsertAssignmentRules(templateId, data) {
+  await taskRuntimeControl.assertAllowed('write');
   // Delegates to the transaction-aware helper so the typed binding (INT/BIT vs
   // NVarChar) is defined in exactly one place.
   return withTransaction(async tx => {
@@ -3242,6 +3300,7 @@ function validateTemplateForPublish(template, rules) {
  * `id` null/undefined creates; otherwise updates. Returns { id, taskCode, created }.
  */
 async function saveTemplateConfig({ id, template, assignmentRules, createdBy }, requester = null) {
+  await taskRuntimeControl.assertAllowed('write');
   const tpl = template || {};
   const rules = assignmentRules || {};
 
@@ -3452,6 +3511,7 @@ async function getTemplateAnalytics(templateId) {
 // ═══════════════════════════════════════════════════════
 
 async function recalculateAllWeightedProgress() {
+  await taskRuntimeControl.assertAllowed('write');
   const pool = await getPool();
   const instances = await pool.request()
     .query("SELECT Id FROM PemsTaskInstances WHERE Status NOT IN ('APPROVED','CANCELLED')");

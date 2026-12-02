@@ -1,4 +1,5 @@
 'use strict';
+const taskRuntimeControl = require('../taskRuntimeControl');
 
 const { createHash, randomUUID } = require('node:crypto');
 const foundation = require('./replacementFoundation');
@@ -314,6 +315,7 @@ function makeOversight({ sql, getPool, resolveAccessProfile, security, strictSco
     if (!isReviewEnabled()) throw error('TASK_REVIEW_DISABLED', 'Review decisions are not enabled.');
     const input = review.commandInput(command);
     return transaction(async tx => {
+      await taskRuntimeControl.assertAllowed('write', { transaction: tx });
       const user = await actor(tx, actorId, 'reviews'), task = await checkedTask(tx, user, 'reviews', taskId, true);
       const sealed = await latestSubmission(tx, task);
       return review.execute(tx, sql, generateId, reviewTask(task), user.Id, input, sealed);

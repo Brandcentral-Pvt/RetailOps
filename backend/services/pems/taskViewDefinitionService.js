@@ -1,3 +1,4 @@
+const taskRuntimeControl = require('../taskRuntimeControl');
 const { getPool, sql, generateId } = require('../../database/db');
 const { validateWorkflowDefinition } = require('./templateWorkflow');
 const { assertExecutableWorkflow } = require('./taskWorkflowV2Execution');
@@ -172,6 +173,7 @@ async function createViewDefinition({
     throw httpError(409, 'View definition with this template/key/version already exists', 'VERSION_EXISTS');
   }
 
+  await taskRuntimeControl.assertAllowed('write');
   const id = generateId();
   await pool
     .request()
@@ -224,6 +226,7 @@ async function publishViewDefinition(id, createdBy) {
   // between validating the persisted JSON and updating the publication state.
   const { withTransaction } = require('../../database/db');
   return withTransaction(async (tx) => {
+    await taskRuntimeControl.assertAllowed('write', { transaction: tx });
     const existing = await tx
       .request()
       .input('id', sql.VarChar, id)

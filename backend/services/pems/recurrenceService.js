@@ -5,6 +5,7 @@
  */
 const { sql, getPool, generateId } = require('../../database/db');
 const pemsService = require('./pemsService');
+const taskRuntimeControl = require('../taskRuntimeControl');
 const { getNextDueDate } = require('./workflowEngine');
 const logger = require('../../utils/logger');
 const { runsOn, dueAtFor, startOfDay, nextMidnight } = require('./routineSchedule');
@@ -73,6 +74,7 @@ async function loadBrands(pool, userId) {
  * Only the sub-tasks scheduled for today (e.g. Monday-only steps) are included.
  */
 async function generateRoutineOccurrences(now = new Date(), opts = {}) {
+  await taskRuntimeControl.assertAllowed('admit', { force: true });
   const pool = await getPool();
   const today = startOfDay(now);
   const req = pool.request().input('now', sql.DateTime2, now);
@@ -87,51 +89,53 @@ async function generateRoutineOccurrences(now = new Date(), opts = {}) {
 
   const out = { created: 0, skipped: 0, templates: tpls.length, noAssignees: [] };
   for (const tpl of tpls) {
-    const setNext = () => pool.request().input('id', sql.VarChar, tpl.Id).input('next', sql.DateTime2, nextMidnight(today))
-      .input('gen', sql.DateTime2, now)
-      .query('UPDATE PemsTaskTemplates SET NextScheduledDate = @next, LastGeneratedAt = @gen WHERE Id = @id');
+    try {
+      // The occurrence, receipt and schedule cursor commit together. The same
+      // durable control lock protects the complete template transaction.
+      const result = await taskRuntimeControl.withControl('admit', async (tx) => {
+        const result = { created: 0, skipped: 0, noAssignees: [] };
+        const setNext = () => tx.request().input('id', sql.VarChar, tpl.Id).input('next', sql.DateTime2, nextMidnight(today))
+          .input('gen', sql.DateTime2, now)
+          .query('UPDATE PemsTaskTemplates SET NextScheduledDate = @next, LastGeneratedAt = @gen WHERE Id = @id');
+        if (!runsOn(tpl.RunDays, today)) { await setNext(); return result; }
+        const dueAt = dueAtFor(today, tpl.DueTime, now);
+        if (!dueAt) { await setNext(); return result; }
+        const assignees = await resolveAssignees(tx, tpl);
+        if (!assignees.length) { result.noAssignees.push(tpl.TaskCode); await setNext(); return result; }
 
-    if (!runsOn(tpl.RunDays, today)) { await setNext(); continue; }
-    const dueAt = dueAtFor(today, tpl.DueTime, now);
-    if (!dueAt) { await setNext(); continue; }
-
-    let assignees = [];
-    try { assignees = await resolveAssignees(pool, tpl); }
-    catch (err) { logger.error(`Routine: cannot resolve assignees for ${tpl.TaskCode}`, { error: err.message }); continue; }
-    if (!assignees.length) { out.noAssignees.push(tpl.TaskCode); await setNext(); continue; }
-
-    for (const a of assignees) {
-      const dup = await pool.request()
-        .input('t', sql.VarChar, tpl.Id).input('occ', sql.DateTime2, today).input('a', sql.VarChar, a.id)
-        .query('SELECT COUNT(*) AS c FROM PemsRecurrenceLog WHERE TemplateId = @t AND OccurrenceFor = @occ AND AssigneeId = @a');
-      if (dup.recordset[0].c > 0) { out.skipped++; continue; }
-      let brands = [];
-      if (tpl.BrandMode === 'CHECKLIST') {
-        try { brands = await loadBrands(pool, a.id); }
-        catch (err) { logger.warn(`Routine: could not load brands for ${a.id}`, { error: err.message }); }
-      }
-      try {
-        const inst = await pemsService.createInstance({
-          templateId: tpl.Id, title: tpl.Name, department: tpl.Department, category: tpl.Category,
-          priority: tpl.Priority, slaHours: tpl.SLAHours, target: tpl.DefaultTarget,
-          reviewerId: tpl.ReviewerId, frequency: tpl.Frequency,
-          status: 'ASSIGNED', assignedTo: a.id, assigneeName: a.name,
-          dueDate: dueAt, occurrenceDate: today,
-          brands, sellerName: brands.length === 1 ? brands[0].name : brands.length > 1 ? `${brands.length} brands` : '',
-          source: 'ROUTINE', sourceId: tpl.Id, sourceRef: tpl.TaskCode, tags: [tpl.TaskCode].filter(Boolean),
-          description: `Daily routine · ${today.toISOString().slice(0, 10)}`,
-        });
-        await pool.request()
-          .input('id', sql.VarChar, generateId ? generateId() : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
-          .input('t', sql.VarChar, tpl.Id).input('i', sql.VarChar, inst.id)
-          .input('occ', sql.DateTime2, today).input('a', sql.VarChar, a.id)
-          .query('INSERT INTO PemsRecurrenceLog (Id, TemplateId, InstanceId, OccurrenceFor, AssigneeId) VALUES (@id, @t, @i, @occ, @a)');
-        out.created++;
-      } catch (err) {
-        logger.error(`Routine generation failed for ${tpl.TaskCode} → ${a.id}`, { error: err.message });
-      }
+        for (const a of assignees) {
+          const dup = await tx.request()
+            .input('t', sql.VarChar, tpl.Id).input('occ', sql.DateTime2, today).input('a', sql.VarChar, a.id)
+            .query('SELECT COUNT(*) AS c FROM PemsRecurrenceLog WITH (UPDLOCK, HOLDLOCK) WHERE TemplateId = @t AND OccurrenceFor = @occ AND AssigneeId = @a');
+          if (dup.recordset[0].c > 0) { result.skipped++; continue; }
+          const brands = tpl.BrandMode === 'CHECKLIST' ? await loadBrands(tx, a.id) : [];
+          const inst = await pemsService.createInstance({
+            templateId: tpl.Id, title: tpl.Name, department: tpl.Department, category: tpl.Category,
+            priority: tpl.Priority, slaHours: tpl.SLAHours, target: tpl.DefaultTarget,
+            reviewerId: tpl.ReviewerId, frequency: tpl.Frequency,
+            status: 'ASSIGNED', assignedTo: a.id, assigneeName: a.name,
+            dueDate: dueAt, occurrenceDate: today,
+            brands, sellerName: brands.length === 1 ? brands[0].name : brands.length > 1 ? `${brands.length} brands` : '',
+            source: 'ROUTINE', sourceId: tpl.Id, sourceRef: tpl.TaskCode, tags: [tpl.TaskCode].filter(Boolean),
+            description: `Daily routine · ${today.toISOString().slice(0, 10)}`,
+          }, { transaction: tx });
+          await tx.request()
+            .input('id', sql.VarChar, generateId ? generateId() : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
+            .input('t', sql.VarChar, tpl.Id).input('i', sql.VarChar, inst.id)
+            .input('occ', sql.DateTime2, today).input('a', sql.VarChar, a.id)
+            .query('INSERT INTO PemsRecurrenceLog (Id, TemplateId, InstanceId, OccurrenceFor, AssigneeId) VALUES (@id, @t, @i, @occ, @a)');
+          result.created++;
+        }
+        await setNext();
+        return result;
+      }, { force: true });
+      out.created += result.created;
+      out.skipped += result.skipped;
+      out.noAssignees.push(...result.noAssignees);
+    } catch (err) {
+      if (taskRuntimeControl.isControlError(err)) throw err;
+      logger.error(`Routine generation failed for ${tpl.TaskCode}`, { error: err.message });
     }
-    await setNext();
   }
   if (out.created) logger.info(`Routine: created ${out.created} task(s) across ${out.templates} template(s)`);
   return out;
@@ -146,9 +150,13 @@ async function generateDueOccurrences(now = new Date()) {
     return { disabled: true, created: 0, scanned: 0 };
   }
 
+  await taskRuntimeControl.assertAllowed('admit', { force: true });
   let routineCreated = 0;
   try { routineCreated = (await generateRoutineOccurrences(now)).created; }
-  catch (err) { logger.error('Routine generation failed', { error: err.message }); }
+  catch (err) {
+    if (taskRuntimeControl.isControlError(err)) throw err;
+    logger.error('Routine generation failed', { error: err.message });
+  }
 
   const pool = await getPool();
 
@@ -178,52 +186,39 @@ async function generateDueOccurrences(now = new Date()) {
 
     const nextOccurrence = computeNextOccurrence(tpl.Frequency, tpl.CustomCron, occurrenceFor);
 
-    // Idempotency guard — never create the same occurrence twice
-    const dup = await pool.request()
-      .input('templateId', sql.VarChar, tpl.Id)
-      .input('occ', sql.DateTime2, occurrenceFor)
-      .query('SELECT COUNT(*) as c FROM PemsRecurrenceLog WHERE TemplateId = @templateId AND OccurrenceFor = @occ');
-    if (dup.recordset[0].c > 0) {
-      await pool.request()
-        .input('id', sql.VarChar, tpl.Id)
-        .input('next', sql.DateTime2, nextOccurrence)
-        .query('UPDATE PemsTaskTemplates SET NextScheduledDate = @next WHERE Id = @id');
-      continue;
-    }
-
     try {
-      const result = await pemsService.createInstance({
-        templateId: tpl.Id,
-        title: tpl.Name,
-        department: tpl.Department,
-        priority: tpl.Priority,
-        slaHours: tpl.SLAHours,
-        target: tpl.DefaultTarget,
-        reviewerId: tpl.ReviewerId,
-        frequency: tpl.Frequency,
-        status: 'DRAFT',
-        dueDate: occurrenceFor,
-        description: `Auto-generated recurring occurrence for ${tpl.Name}`,
-        tags: [],
-      });
-
-      const logId = generateId ? generateId() : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      await pool.request()
-        .input('id', sql.VarChar, logId)
-        .input('templateId', sql.VarChar, tpl.Id)
-        .input('instanceId', sql.VarChar, result.id)
-        .input('occ', sql.DateTime2, occurrenceFor)
-        .query('INSERT INTO PemsRecurrenceLog (Id, TemplateId, InstanceId, OccurrenceFor) VALUES (@id, @templateId, @instanceId, @occ)');
-
-      await pool.request()
-        .input('id', sql.VarChar, tpl.Id)
-        .input('next', sql.DateTime2, nextOccurrence)
-        .input('lastGen', sql.DateTime2, now)
-        .query('UPDATE PemsTaskTemplates SET NextScheduledDate = @next, LastGeneratedAt = @lastGen WHERE Id = @id');
-
-      created++;
-      logger.info(`Recurrence: created instance ${result.instanceCode} for template ${tpl.Name} (${tpl.Id})`);
+      const admitted = await taskRuntimeControl.withControl('admit', async (tx) => {
+        const dup = await tx.request()
+          .input('templateId', sql.VarChar, tpl.Id)
+          .input('occ', sql.DateTime2, occurrenceFor)
+          .query('SELECT COUNT(*) as c FROM PemsRecurrenceLog WITH (UPDLOCK, HOLDLOCK) WHERE TemplateId = @templateId AND OccurrenceFor = @occ');
+        if (dup.recordset[0].c > 0) {
+          await tx.request().input('id', sql.VarChar, tpl.Id).input('next', sql.DateTime2, nextOccurrence)
+            .query('UPDATE PemsTaskTemplates SET NextScheduledDate = @next WHERE Id = @id');
+          return false;
+        }
+        const result = await pemsService.createInstance({
+          templateId: tpl.Id, title: tpl.Name, department: tpl.Department,
+          priority: tpl.Priority, slaHours: tpl.SLAHours, target: tpl.DefaultTarget,
+          reviewerId: tpl.ReviewerId, frequency: tpl.Frequency, status: 'DRAFT',
+          dueDate: occurrenceFor,
+          description: `Auto-generated recurring occurrence for ${tpl.Name}`, tags: [],
+        }, { transaction: tx });
+        const logId = generateId ? generateId() : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        await tx.request().input('id', sql.VarChar, logId).input('templateId', sql.VarChar, tpl.Id)
+          .input('instanceId', sql.VarChar, result.id).input('occ', sql.DateTime2, occurrenceFor)
+          .query('INSERT INTO PemsRecurrenceLog (Id, TemplateId, InstanceId, OccurrenceFor) VALUES (@id, @templateId, @instanceId, @occ)');
+        await tx.request().input('id', sql.VarChar, tpl.Id).input('next', sql.DateTime2, nextOccurrence)
+          .input('lastGen', sql.DateTime2, now)
+          .query('UPDATE PemsTaskTemplates SET NextScheduledDate = @next, LastGeneratedAt = @lastGen WHERE Id = @id');
+        return result;
+      }, { force: true });
+      if (admitted) {
+        created++;
+        logger.info(`Recurrence: created instance ${admitted.instanceCode} for template ${tpl.Name} (${tpl.Id})`);
+      }
     } catch (err) {
+      if (taskRuntimeControl.isControlError(err)) throw err;
       logger.error(`Recurrence generation failed for template ${tpl.Id}`, { error: err.message });
     }
   }

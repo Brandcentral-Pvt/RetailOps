@@ -213,8 +213,8 @@ const oosUploadRoutes = require('./routes/oosUploadRoutes');
 const oosInventoryUploadRoutes = require('./routes/oosInventoryUploadRoutes');
 const pemsRoutes = require('./routes/pems/pemsRoutes');
 const pemsDashboardRoutes = require('./routes/pems/dashboardRoutes');
-const pemsLiveSyncRoutes = require('./routes/pems/liveSyncTrackerRoutes');
-const liveDataRoutes = require('./routes/pems/liveDataRoutes');
+const liveSyncTrackerRoutes = require('./routes/catalog/liveSyncTrackerRoutes');
+const liveDataRoutes = require('./routes/catalog/liveDataRoutes');
 const keywordRoutes = require('./routes/keywordRoutes');
 const keywordAnalysisRoutes = require('./routes/keywordAnalysisRoutes');
 const scraperRoutes = require('./routes/scraperRoutes');
@@ -279,7 +279,7 @@ app.use('/api/scheduled-runs', scheduledRunRoutes);
 app.use('/api/targets', targetRoutes);
 app.use('/api/webhooks', webhookRoutes);
 app.use('/api/pems', pemsRoutes);
-app.use('/api/live-sync-tracker', pemsLiveSyncRoutes);
+app.use('/api/live-sync-tracker', liveSyncTrackerRoutes);
 app.use('/api/keywords', keywordRoutes);
 app.use('/api/keyword-analysis', keywordAnalysisRoutes);
 
@@ -859,20 +859,28 @@ server.listen(PORT, '0.0.0.0', () => {
   // Initialize job queues
   const { initializeQueues } = require('./jobs/queueDefinitions');
   initializeQueues();
-  const { registerProcessors } = require('./jobs/processors');
+  const { registerProcessors, registerTaskProcessors } = require('./jobs/processors');
   registerProcessors();
 
-  // Register event handlers
-  const { registerEventHandlers } = require('./jobs/eventHandlers');
+  // Shared handlers and queues remain available if Tasks needs schema repair.
+  const { registerEventHandlers, registerTaskEventHandlers } = require('./jobs/eventHandlers');
   registerEventHandlers();
 
-  // Ensure PEMS event store table
+  // Create the runtime-owned event table before migration120 inspects tables.
+  // Task consumers stay unregistered until the migration and live guards are
+  // verified, preserving queued work during a slow or failed schema upgrade.
   const eventStore = require('./services/pems/eventStore');
-  eventStore.ensureEventStoreTable();
-
-  // Run DB migrations (idempotent; gated by RUN_MIGRATIONS_ON_STARTUP=false)
   const { runMigrationsAtStartup } = require('./database/migrate');
-  const migrationStartup=runMigrationsAtStartup();
+  const { migrationStartup } = require('./services/taskRuntimeStartup').initialize({
+    ensureEventStore: () => eventStore.ensureEventStoreTable(),
+    runMigrations: runMigrationsAtStartup,
+    onReady: () => {
+      registerTaskEventHandlers();
+      registerTaskProcessors();
+      if (isPrimaryWorker) require('./services/schedulerService').enableTaskSchedules();
+    },
+    logger,
+  });
   migrationStartup.then(async () => {
     if (!isPrimaryWorker) return;
     const { ensureGmsSchema } = require('./database/gmsSchema');

@@ -1,4 +1,5 @@
 const { sql, getPool } = require('../database/db');
+const taskRuntimeControl = require('./taskRuntimeControl');
 const aggregationEngine = require('./dataAggregationEngine');
 
 /**
@@ -100,6 +101,7 @@ class GrowthService {
       
       return { Id: taskId, GoalId: goalId };
     } catch (err) {
+      if (taskRuntimeControl.isControlError(err)) throw taskRuntimeControl.normalizeError(err);
       console.error('[GrowthService] linkTaskToGoal error:', err);
       return null;
     }

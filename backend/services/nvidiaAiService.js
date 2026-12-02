@@ -1,3 +1,4 @@
+const taskRuntimeControl = require('./taskRuntimeControl');
 const { sql, getPool, generateId } = require('../database/db');
 
 const NVIDIA_INVOKE_URL = `${process.env.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1'}/chat/completions`;
@@ -332,7 +333,12 @@ Reviews: ${asinData.reviewCount || 0}`;
 
             // Create tasks for violations
             if (analysis.violations && analysis.violations.length > 0) {
-                await this._createImageAuditTask(asin, analysis);
+                try {
+                    await this._createImageAuditTask(asin, analysis);
+                } catch (error) {
+                    if (!taskRuntimeControl.isControlError(error)) throw error;
+                    console.info('[AI-AUDIT] Task creation paused; catalog audit result retained.');
+                }
             }
 
             return analysis;
@@ -343,6 +349,7 @@ Reviews: ${asinData.reviewCount || 0}`;
     }
 
     async _createImageAuditTask(asin, analysis) {
+        await taskRuntimeControl.assertAllowed('admit');
         const pool = await getPool();
         const title = `Optimize Image: ${asin.AsinCode}`;
         const description = `AI Vision Audit Results:\n` +

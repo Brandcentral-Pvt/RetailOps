@@ -1,4 +1,5 @@
 'use strict';
+const taskRuntimeControl = require('../taskRuntimeControl');
 
 /**
  * Phase 2.2 persistence adapter over existing PemsTaskInstances, PemsSubTasks
@@ -90,6 +91,7 @@ async function lockTask(tx, taskId) {
 }
 
 async function saveActivityOutput({ taskId, activityId, output, expectedRevision, actorId, actorName }) {
+  await taskRuntimeControl.assertAllowed('write');
   if (!taskId || !activityId) throw error('INVALID_RESOURCE_ID', 'Task and activity IDs are required', 400);
   if (!actorId) throw error('ACTOR_REQUIRED', 'Authenticated executor required', 403);
   if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {

@@ -1,3 +1,6 @@
+const { withTransaction } = require('../database/db');
+const taskRuntimeControl = require('../services/taskRuntimeControl');
+const { respondIfBlocked } = require('../middleware/taskRuntimeControl');
 const { isGlobalUserRole } = require('../utils/roleUtils');
 const { sql, getPool, generateId } = require('../database/db');
 const { getSellerAsins, getTokenStatus, getDomainId, isValidSellerId } = require('../services/keepaService');
@@ -76,6 +79,7 @@ exports.getTrackerList = async (req, res) => {
         const tokenStatus = await getTokenStatus();
         res.json({ success: true, data: sellers, tokenStatus });
     } catch (error) {
+    if (respondIfBlocked(res, error)) return;
         console.error('[SellerTracker] getTrackerList error:', error.message);
         res.status(500).json({ success: false, message: error.message });
     }
@@ -122,6 +126,7 @@ exports.getSellerAsins = async (req, res) => {
         const asins = asinsResult.recordset;
         res.json({ success: true, data: asins, count: asins.length });
     } catch (error) {
+    if (respondIfBlocked(res, error)) return;
         res.status(500).json({ success: false, message: error.message });
     }
 };
@@ -254,6 +259,7 @@ exports.syncSeller = async (req, res) => {
         const result = await syncSellerFromKeepa(seller);
         res.json({ success: true, seller: seller.name, ...result });
     } catch (error) {
+    if (respondIfBlocked(res, error)) return;
         console.error('[SellerTracker] syncSeller error:', error.message);
         await SystemLogService.log({
             type: 'SYNC_FAILED',
@@ -301,6 +307,7 @@ exports.syncAll = async (req, res) => {
         const totalAdded = results.reduce((sum, r) => sum + (r.value?.added || 0), 0);
         res.json({ success: true, results, totalAdded });
     } catch (error) {
+    if (respondIfBlocked(res, error)) return;
         res.status(500).json({ success: false, message: error.message });
     }
 };
@@ -390,6 +397,7 @@ exports.getSellerActivities = async (req, res) => {
 
         res.json({ success: true, data: activities });
     } catch (err) {
+    if (respondIfBlocked(res, err)) return;
         res.status(500).json({ success: false, message: err.message });
     }
 };
@@ -414,6 +422,7 @@ exports.getSellerTasks = async (req, res) => {
             `);
         res.json({ success: true, data: result.recordset });
     } catch (err) {
+    if (respondIfBlocked(res, err)) return;
         res.status(500).json({ success: false, message: err.message });
     }
 };
@@ -424,6 +433,7 @@ exports.getSellerTasks = async (req, res) => {
  */
 exports.createSellerTask = async (req, res) => {
     try {
+        await taskRuntimeControl.assertAllowed('admit');
         const { sellerId } = req.params;
         const { title, description, category, priority, assignee, dueDate } = req.body;
         const creatorId = (req.user?._id || req.user?.id || '').toString();
@@ -441,8 +451,10 @@ exports.createSellerTask = async (req, res) => {
 
         const taskId = generateId();
 
+        await withTransaction(async tx => {
+            await taskRuntimeControl.assertAllowed('admit', { transaction: tx });
         // 1. Insert into Tasks
-        await pool.request()
+        await tx.request()
             .input('id', sql.VarChar, taskId)
             .input('title', sql.NVarChar, title)
             .input('description', sql.NVarChar, description || '')
@@ -468,7 +480,7 @@ exports.createSellerTask = async (req, res) => {
         const timeTrackingJson = JSON.stringify({ startDate: new Date(), deadline: dueDate ? new Date(dueDate) : null, timeLimit: 60 });
         const actionPriority = (priority || 'MEDIUM').toUpperCase();
 
-        await pool.request()
+        await tx.request()
             .input('actionId', sql.VarChar, taskId)
             .input('actionTitle', sql.NVarChar, title)
             .input('actionDesc', sql.NVarChar, description || '')
@@ -487,6 +499,8 @@ exports.createSellerTask = async (req, res) => {
                 VALUES (@actionId, @actionTitle, @actionDesc, @actionType, @actionPriority, @actionStatus, @actionSellerId, @actionCreatedBy, @actionAssignedTo, @actionAsins, @actionStage, @actionTimeTracking, @dueDate, dbo.GetEnvDate(), dbo.GetEnvDate())
             `);
 
+        });
+
         // Log task creation
         await SystemLogService.log({
             type: 'TASK_CREATED',
@@ -499,6 +513,7 @@ exports.createSellerTask = async (req, res) => {
 
         res.json({ success: true, taskId, message: 'Task created successfully' });
     } catch (err) {
+    if (respondIfBlocked(res, err)) return;
         console.error('Failed to create task:', err);
         res.status(500).json({ success: false, message: err.message });
     }

@@ -1,3 +1,4 @@
+const taskRuntimeControl = require('../taskRuntimeControl');
 const { getPool, sql, generateId } = require('../../database/db');
 const { getActivePolicy } = require('../oos/oosPolicyService');
 const { getOosAffectedAsins } = require('./pemsService');
@@ -121,6 +122,7 @@ async function getSellersWithUnavailableASINs(marketplace) {
 }
 
 async function createOOSTaskWithAssignment(data) {
+  await taskRuntimeControl.assertAllowed('admit');
   data = data || {};
   var pool = await getPool();
   var marketplace = data.marketplace || 'amazon.in';
