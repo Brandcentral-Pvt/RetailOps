@@ -46,7 +46,8 @@ function makeVerificationR5({sql,getPool,resolveAccessProfile,security,explicitS
         UPDATE candidate SET State='LEASED',LeaseToken=@token,
           LeaseUntilUtc=DATEADD(MINUTE,@lease,@now),
           AttemptCount=AttemptCount+1,UpdatedAtUtc=@now
-        OUTPUT inserted.*;`)).recordset[0];
+        ;
+        SELECT TOP(1) * FROM dbo.PemsR5VerificationJobs WHERE LeaseToken=@token AND State='LEASED';`)).recordset[0];
       if(!picked)return null;
       return {...picked,leaseToken:token,now:at.toISOString(),runtimeEpoch:mode.epoch};
     });
