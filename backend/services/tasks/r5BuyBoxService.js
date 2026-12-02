@@ -108,7 +108,10 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         AcceptedAt=CASE WHEN Status='ASSIGNED' AND @state='ACCEPTED' THEN dbo.GetEnvDate() ELSE AcceptedAt END,
         StartedAt=CASE WHEN Status IN('ACCEPTED','REWORK') AND @state='IN_PROGRESS' THEN dbo.GetEnvDate() ELSE StartedAt END,
         SubmittedAt=CASE WHEN @state='SUBMITTED' THEN dbo.GetEnvDate() ELSE SubmittedAt END,
-        ReviewedAt=CASE WHEN @state IN('APPROVED','REWORK') THEN dbo.GetEnvDate() ELSE ReviewedAt END
+        ReviewedAt=CASE WHEN @state IN('APPROVED','REWORK') THEN dbo.GetEnvDate() ELSE ReviewedAt END,
+        ReviewStatus=CASE WHEN @state='SUBMITTED' THEN 'PENDING_REVIEW'
+          WHEN @state='APPROVED' THEN 'APPROVED'
+          WHEN @state='REWORK' THEN 'NEEDS_REWORK' ELSE ReviewStatus END
       WHERE Id=@id AND ReplacementRevision=@rev;
       SELECT @@ROWCOUNT n;`);
     if(result.recordset[0]?.n!==1)throw conflict('Task revision changed before commit.');
