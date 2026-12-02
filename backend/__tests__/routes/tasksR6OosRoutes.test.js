@@ -1,11 +1,11 @@
 'use strict';
 const express=require('express');
 const supertest=require('supertest');
-const actor={value:{Id:'worker',permissions:['tasks_view','tasks_execute']}};
+const mockActor={value:{Id:'worker',permissions:['tasks_view','tasks_execute']}};
 jest.mock('../../middleware/auth',()=>({
  auth:(req,res,next)=>{
-  if(!actor.value)return res.status(401).json({success:false});
-  req.user=actor.value;next();
+  if(!mockActor.value)return res.status(401).json({success:false});
+  req.user=mockActor.value;next();
  },
  requirePermission:cap=>(req,res,next)=>{
   if(!req.user.permissions.includes(cap)&&!req.user.permissions.includes('*'))
@@ -24,7 +24,7 @@ app.use(express.json());
 app.use('/api/pems/r6/oos-work',router);
 const prefix='/api/pems/r6/oos-work';
 beforeEach(()=>{
- actor.value={Id:'worker',permissions:['tasks_view','tasks_execute']};
+ mockActor.value={Id:'worker',permissions:['tasks_view','tasks_execute']};
  for(const f of Object.values(svc))f.mockReset().mockResolvedValue({status:'ACCEPTED'});
 });
 test('authenticated current actor controls employee endpoints and private cache',async()=>{
@@ -45,7 +45,7 @@ test('manager publication and review demand independent relevant capabilities',a
  expect(svc.review).not.toHaveBeenCalled();
 });
 test('no auth must short-circuit all service actions',async()=>{
- actor.value=null;
+ mockActor.value=null;
  for(const action of [
   ['get',prefix+'/status'],['get',prefix+'/tasks'],['get',prefix+'/tasks/task1'],
   ['post',prefix+'/tasks/task1/actions'],['post',prefix+'/tasks/task1/commands']
@@ -67,7 +67,7 @@ test('spoofed seller, actor, item, system proof and unknown fields are rejected'
  expect(svc.command).not.toHaveBeenCalled();
 });
 test('reviewer observes only authorized server-side request identity',async()=>{
- actor.value={Id:'reviewer',permissions:['tasks_view','tasks_approve']};
+ mockActor.value={Id:'reviewer',permissions:['tasks_view','tasks_approve']};
  const form={requestId:'re1',expectedRevision:5,submissionId:'submitted',
   decision:'APPROVE_WORK',feedback:null};
  expect((await supertest(app).post(prefix+'/tasks/task1/reviews').send(form)).status).toBe(200);
