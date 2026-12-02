@@ -60,8 +60,10 @@ function action(input){
     (typeof input.caseReference!=='string'||input.caseReference.length>180||
       /[\u0000-\u001f]/.test(input.caseReference)))
     throw invalid('Invalid linked support-case reference.');
-  if(input.evidenceLevel==='EXTERNALLY_CONFIRMED'&&!input.caseReference)
-    throw invalid('Externally confirmed cause must cite an exact external case reference.');
+  // A manually entered case ID is not evidence that an external platform
+  // confirmed causality. R8 must supply an approved source-bound case receipt.
+  if(input.evidenceLevel==='EXTERNALLY_CONFIRMED')
+    throw invalid('Externally confirmed causes require a verified case-source receipt. Until the approved adapter exists, record suspected or directly observed conditions.');
   return {itemId:input.itemId,reason:input.reason,evidenceLevel:input.evidenceLevel,
     disposition:input.disposition,note:input.note.trim(),caseReference:input.caseReference||null};
 }
