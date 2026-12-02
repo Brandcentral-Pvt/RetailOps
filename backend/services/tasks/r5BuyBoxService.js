@@ -190,6 +190,18 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
           policyHash:policy.hash(config),trustedProofAvailable:false});
     });
   }
+  async function publishedPolicy({actorId,versionId}){
+    return transaction(null,async tx=>{
+      await access.administrator(tx,actorId);
+      const {v}=await versionRow(tx,versionId);
+      const row=(await tx.request().input('id',sql.VarChar(50),v.Id).query(`
+        SELECT ConfigJson,ConfigHash FROM dbo.PemsR5BuyBoxPolicies WHERE VersionId=@id;`)).recordset[0];
+      if(!row)throw missing('No published Buy Box policy on this version.');
+      const config=policy.policy(JSON.parse(row.ConfigJson));
+      if(policy.hash(config)!==row.ConfigHash)throw error('TASKS_R5_INTEGRITY','Pinned policy does not match its hash.',503);
+      return {versionId:v.Id,templateId:v.TemplateId,config,hash:row.ConfigHash,status:v.Status};
+    });
+  }
   async function assign({actorId,requestId,expectedRevision,versionId,assigneeId,reviewerId,sellerIds,dueAtUtc}){
     const cmd=contracts.command({requestId,expectedRevision});
     if(expectedRevision!==0)throw conflict('New assignments require revision zero.');
@@ -554,7 +566,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       return {itemId,opening:opening?.id?opening:null,actions,attempts};
     });
   }
-  return {status,publish,assign,list,workspace,action,command,review,itemHistory};
+  return {status,publish,publishedPolicy,assign,list,workspace,action,command,review,itemHistory};
 }
 let live;
 function service(){
@@ -565,5 +577,5 @@ function service(){
   }
   return live;
 }
-const METHODS=['status','publish','assign','list','workspace','action','command','review','itemHistory'];
+const METHODS=['status','publish','publishedPolicy','assign','list','workspace','action','command','review','itemHistory'];
 module.exports={enabled,makeBuyBoxR5,...Object.fromEntries(METHODS.map(method=>[method,args=>service()[method](args)]))};
