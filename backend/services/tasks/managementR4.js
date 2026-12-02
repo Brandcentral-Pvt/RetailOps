@@ -166,7 +166,7 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
         SELECT TOP(@take) h.Id handoffId,h.TaskInstanceId taskId,h.State state,
           h.Revision revision,h.RequestedAction requestedAction,h.RecipientKind recipientKind,
           h.RecipientUserId recipientUserId,h.OwnerId ownerId,h.DueAtUtc dueAtUtc,
-          h.NextAction nextAction,h.Reason reason,t.Title title
+          h.NextAction nextAction,h.Reason reason,h.RequestedBy requestedBy,t.Title title
         FROM dbo.PemsTaskHandoffs h
         JOIN dbo.PemsR4ManagementRequests r ON r.TaskInstanceId=h.TaskInstanceId
         JOIN dbo.PemsTaskInstances t ON t.Id=h.TaskInstanceId
