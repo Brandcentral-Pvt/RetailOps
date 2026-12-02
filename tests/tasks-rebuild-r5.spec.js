@@ -1,0 +1,191 @@
+import {test,expect} from '@playwright/test';
+
+const actors={
+  employee:{Id:'worker',_id:'worker',firstName:'Assigned',lastName:'BM',
+    role:{name:'employee'},permissions:['tasks_view','tasks_execute']},
+  reviewer:{Id:'reviewer',_id:'reviewer',firstName:'Independent',lastName:'Reviewer',
+    role:{name:'operations_manager'},permissions:['tasks_view','tasks_approve']},
+  manager:{Id:'admin',_id:'admin',firstName:'Operations',lastName:'Admin',
+    role:{name:'super_admin'},permissions:['tasks_view','tasks_manage','tasks_execute','tasks_approve']},
+};
+const item=()=>({id:'item-a',sellerId:'s1',marketplace:'amazon.in',catalogId:'catalog-a',
+  asin:'B000000001',brand:'Brand A',outcome:'OPEN',baselineObservationId:'candidate-a',
+  verifiedProofId:null,incidentId:null,disposition:null,suspectedCause:null,
+  verificationState:null,attemptCount:0,verificationDeadline:null});
+const task=()=>({id:'task-r5',title:'Buy Box Monitoring & Recovery',status:'ASSIGNED',
+  reviewStatus:'NOT_REVIEWED',assignedTo:'worker',reviewerId:'reviewer',revision:1,
+  dueAtUtc:'2026-12-05T09:00:00.000Z',versionId:'r5-version',policyHash:'a'.repeat(64),
+  verificationDelayMinutes:10,trustedProofRequired:true,verificationProviderEnabled:false});
+const versions=[{id:'r5-version',templateId:'tpl-r5',name:'Buy Box Recovery Policy',
+  version:1,status:'DRAFT',revision:0,profileKey:'BUY_BOX_RECOVERY',
+  readiness:{policyComplete:true,missingPolicy:[]}}];
+async function setup(page,role='employee',overrides={}){
+  const actor=actors[role],state={actor,task:task(),item:item(),actions:[],reads:[],writes:[],
+    submitted:null,reviews:[],escalations:[],versions:structuredClone(versions),...overrides};
+  await page.addInitScript(user=>{
+    localStorage.setItem('authToken','synthetic-r5-token');
+    localStorage.setItem('user',JSON.stringify(user));
+    localStorage.setItem('retailops_onboarding_complete','true');
+    sessionStorage.setItem('landing.myday','1');
+  },actor);
+  await page.route('**/socket.io/**',r=>r.abort());
+  await page.route('**/api/**',async route=>{
+    const request=route.request(),url=new URL(request.url()),path=url.pathname,method=request.method();
+    const payload=method==='GET'?null:request.postDataJSON();
+    if(method==='GET')state.reads.push(path);else state.writes.push({path,method,payload});
+    const send=(data,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
+    const ok=data=>send({success:true,data});
+    const rejected=(status,code,error)=>send({success:false,code,error},status);
+    if(path==='/api/auth/me')return ok(actor);
+    if(path==='/api/pems/r5/buy-box/status')return ok({enabled:true,
+      profileKey:'BUY_BOX_RECOVERY',trustedProofAdapter:false,admissionReady:true});
+    if(path==='/api/pems/r5/buy-box/tasks'&&method==='GET'){
+      return ok({tasks:role==='manager'||role==='employee'||(role==='reviewer'&&state.task.status==='SUBMITTED')
+        ?[{id:state.task.id,status:state.task.status,revision:state.task.revision,
+          title:state.task.title,reviewerId:state.task.reviewerId,
+          dueAtUtc:state.task.dueAtUtc}]:[],pagination:{page:1,limit:25,total:1}});
+    }
+    if(path==='/api/pems/r5/buy-box/tasks/task-r5'&&method==='GET'){
+      return ok({task:state.task,sellers:[{id:'s1',marketplace:'amazon.in'}],
+        summary:{total:1,openItems:state.item.outcome==='OPEN'?1:0,
+          verified:state.item.outcome==='VERIFIED'?1:0,
+          escalated:state.item.outcome==='ESCALATED'?1:0,excluded:0},
+        items:[state.item],pagination:{page:1,limit:50,total:1},
+        submitted:state.submitted,reviews:state.reviews,
+        escalations:state.escalations,businessOutcome:state.item.outcome==='VERIFIED'?'VERIFIED_RESOLVED':'AWAITING_VERIFICATION'});
+    }
+    if(path==='/api/pems/r5/buy-box/tasks/task-r5/items/item-a'&&method==='GET')
+      return ok({itemId:'item-a',opening:{id:'candidate-a',diagnostic:'FRESHNESS_NOT_ESTABLISHED',
+        observedAtUtc:null},actions:state.actions,attempts:[]});
+    if(path==='/api/pems/r5/buy-box/tasks/task-r5/actions'&&method==='POST'){
+      if(!state.task.status||state.task.status!=='IN_PROGRESS')return rejected(409,'TASKS_CORE_CONFLICT','Task not active');
+      state.actions.push({...payload.item,id:'action-1',createdAtUtc:new Date().toISOString()});
+      state.item={...state.item,disposition:payload.item.disposition,
+        suspectedCause:payload.item.reason};
+      state.task={...state.task,revision:state.task.revision+1};
+      return ok({actionId:'action-1',revision:state.task.revision,status:'IN_PROGRESS'});
+    }
+    if(path==='/api/pems/r5/buy-box/tasks/task-r5/commands'&&method==='POST'){
+      const next={ACCEPT:'ACCEPTED',START:'IN_PROGRESS',SUBMIT:'SUBMITTED',
+        RESTART_REWORK:'IN_PROGRESS'}[payload.action];
+      if(!next)return rejected(400,'TASKS_CONTRACT_INVALID','Unknown transition');
+      if(payload.action==='SUBMIT'&&!state.actions.length)
+        return rejected(400,'TASKS_CONTRACT_INVALID','Diagnose affected ASIN');
+      state.task={...state.task,status:next,revision:state.task.revision+1};
+      if(payload.action==='SUBMIT'){
+        state.submitted={id:'submitted-1',revision:state.task.revision};
+        state.item={...state.item,verificationState:'PENDING'};
+      }
+      return ok({taskId:state.task.id,status:next,revision:state.task.revision,jobCount:payload.action==='SUBMIT'?1:0});
+    }
+    if(path==='/api/pems/r5/buy-box/tasks/task-r5/reviews'&&method==='POST'){
+      state.reviews.unshift({id:'review-r5',decision:payload.decision,feedback:payload.feedback,
+        createdAtUtc:new Date().toISOString()});
+      state.task={...state.task,status:payload.decision==='APPROVE_WORK'?'APPROVED':'REWORK',
+        revision:state.task.revision+1};
+      return ok({status:state.task.status,revision:state.task.revision,
+        businessOutcome:'UNCHANGED_REQUIRES_SYSTEM_PROOF'});
+    }
+    if(path==='/api/pems/core/versions')return ok({versions:state.versions,pagination:{page:1,limit:25,total:1}});
+    if(path==='/api/pems/core/templates/tpl-r5/versions/r5-version'){
+      return ok({definition:{policy:{
+        assignment:{assigneeIds:['worker']},review:{reviewerId:'reviewer'}}},...state.versions[0]});
+    }
+    if(path==='/api/pems/core/options')return ok({users:[
+      {id:'worker',name:'Assigned BM',canExecute:true,canReview:false},
+      {id:'reviewer',name:'Independent Reviewer',canExecute:false,canReview:true},
+    ],pagination:{page:1,limit:100,total:2}});
+    if(path==='/api/pems/sellers')return ok({sellers:[{
+      Id:'s1',Name:'Synthetic seller',Marketplace:'amazon.in'},
+      {Id:'s2',Name:'Other seller',Marketplace:'amazon.in'}]});
+    if(path==='/api/pems/r5/buy-box/templates/r5-version/publish'&&method==='POST'){
+      state.versions[0]={...state.versions[0],status:'PUBLISHED',revision:1};
+      return ok({status:'PUBLISHED',revision:1});
+    }
+    if(path==='/api/pems/r5/buy-box/templates/r5-version/policy'&&method==='GET')return ok({
+      versionId:'r5-version',status:'PUBLISHED',config:{
+        merchantMappings:[{sellerId:'s1',merchantIds:['EXACTMERCH1']}]},hash:'a'.repeat(64)});
+    if(path==='/api/pems/r5/buy-box/assignments'&&method==='POST')return ok({id:'new-task',revision:1,status:'ASSIGNED'});
+    if(path==='/api/pems/replacement/employee/status')return ok({enabled:false});
+    if(path==='/api/pems/replacement/oversight/status')return ok({enabled:false});
+    if(path==='/api/pems/r4/status')return ok({enabled:false});
+    if(path==='/api/pems/my-day')return ok({actionable:[],waiting:[],doneToday:[],reviews:[]});
+    if(path==='/api/pems/templates')return ok({templates:[],pagination:{total:0}});
+    if(path==='/api/pems/instances')return ok({instances:[],pagination:{total:0}});
+    return ok([]);
+  });
+  return state;
+}
+test('R5 is discoverable inside My Day without a sixth top-level Tasks section',async({page})=>{
+  await setup(page,'employee');
+  await page.goto('/tasks/my-day');
+  await expect(page.getByText('Buy Box recovery',{exact:true})).toBeVisible();
+  const nav=page.getByRole('navigation',{name:'Tasks sections'});
+  await expect(nav.getByRole('link')).toHaveCount(3);
+  await page.locator('.r5-entry a').click();
+  await expect(page.getByRole('heading',{name:'Buy Box monitoring and recovery'})).toBeVisible();
+});
+test('employee cannot submit without a diagnosis and can submit without claiming recovery',async({page})=>{
+  const state=await setup(page,'employee');
+  await page.goto('/tasks/buy-box?mode=employee');
+  await page.locator('.r5-task-entry').click();
+  await expect(page.getByTestId('r5-task-frame')).toBeVisible();
+  await expect(page.getByText('Automatic recovery proof is unavailable')).toBeVisible();
+  await expect(page.getByText('Verified recovery')).toBeVisible();
+  await page.getByRole('button',{name:'Accept monitoring'}).click();
+  await page.getByRole('button',{name:'Start monitoring'}).click();
+  await page.getByRole('button',{name:'Submit and schedule verification'}).click();
+  await expect(page.getByText('Diagnose affected ASIN')).toBeVisible();
+  await page.getByRole('button',{name:'B000000001'}).click();
+  await expect(page.getByText('FRESHNESS_NOT_ESTABLISHED')).toBeVisible();
+  await page.getByPlaceholder('State what was observed, what you did and the next follow-up')
+    .fill('The merchant is not verified and needs investigation.');
+  await page.getByRole('button',{name:'Save item action'}).click();
+  await page.getByRole('button',{name:'Submit and schedule verification'}).click();
+  await expect(page.getByText('SUBMITTED',{exact:false}).first()).toBeVisible();
+  expect(state.item.outcome).toBe('OPEN');
+  expect(state.item.verificationState).toBe('PENDING');
+  expect(state.writes.filter(x=>x.path.endsWith('/commands')).map(x=>x.payload.action))
+    .toEqual(['ACCEPT','START','SUBMIT','SUBMIT']);
+});
+test('human approval leaves business outcome unchanged',async({page})=>{
+  const state=await setup(page,'reviewer',{
+    task:{...task(),status:'SUBMITTED',revision:4},submitted:{id:'submitted-1',revision:4}});
+  await page.goto('/tasks/buy-box?mode=review');
+  await page.locator('.r5-task-entry').click();
+  await expect(page.getByText('Approval accepts the employee')).toBeVisible();
+  await page.getByRole('button',{name:'Accept submitted work'}).click();
+  expect(state.task.status).toBe('APPROVED');
+  expect(state.item.outcome).toBe('OPEN');
+  expect(state.writes.some(x=>x.path.endsWith('/reviews')&&x.payload.decision==='APPROVE_WORK')).toBe(true);
+});
+test('manager can publish pinned exact merchant IDs with a complete reviewed version',async({page})=>{
+  const state=await setup(page,'manager');
+  await page.goto('/tasks/buy-box?mode=manager');
+  await expect(page.getByRole('heading',{name:'Publish an approved DLY-002 template'})).toBeVisible();
+  await page.getByRole('combobox',{name:/Canonical DLY-002/}).click();
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:'Buy Box Recovery Policy'}).click();
+  const values=['60','5','10','90','3','2'];
+  const fields=page.locator('.r5-manager input[type=number]');
+  await expect(fields).toHaveCount(6);
+  for(let n=0;n<6;n++)await fields.nth(n).fill(values[n]);
+  await page.getByPlaceholder('e.g. OPERATIONS_ESCALATION').fill('OPERATIONS_ESCALATION');
+  await page.getByRole('combobox',{name:/Choose sellers with verified mappings/}).click();
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:'Synthetic seller'}).click();
+  await page.getByPlaceholder('Exact merchant IDs').fill('EXACTMERCH1');
+  await page.getByRole('button',{name:'Publish system-first Buy Box version'}).click();
+  const sent=state.writes.find(x=>x.path.endsWith('/publish'));
+  expect(sent?.payload.verification.merchantMappings).toEqual([{sellerId:'s1',merchantIds:['EXACTMERCH1']}]);
+  expect(sent?.payload.verification.requiredSuccesses).toBe(2);
+});
+for(const width of [390,768,1024,1366,1920]){
+  test(`Buy Box ASIN monitoring is usable in the Tasks shell at ${width}px`,async({page},testInfo)=>{
+    await page.setViewportSize({width,height:width===390?844:1000});
+    await setup(page,'employee');
+    await page.goto('/tasks/buy-box?mode=employee');
+    await page.locator('.r5-task-entry').click();
+    await expect(page.getByTestId('r5-task-frame')).toBeVisible();
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width+1);
+    await page.screenshot({path:testInfo.outputPath(`r5-buybox-${width}.png`),fullPage:true});
+  });
+}
