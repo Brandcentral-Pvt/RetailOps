@@ -139,7 +139,7 @@ test('manager explicitly assigns without manufacturing a recurring schedule',asy
   await page.getByPlaceholder('Describe what makes the deliverable acceptable').fill('Record the supplier confirmation and delivery date.');
   await page.getByPlaceholder('e.g. LMS course completion record').fill('Delivery status report');
   await page.locator('input[type=datetime-local]').fill('2026-12-05T15:00');
-  await page.getByRole('button',{name:'Assign work'}).click();
+  await page.getByRole('button',{name:'Assign work',exact:true}).last().click();
   const created=state.requests.find(x=>x.path==='/api/pems/r4/assignments');
   expect(created).toBeDefined();
   expect(created.post.sellerIds).toEqual(['seller-1']);
