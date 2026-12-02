@@ -561,11 +561,11 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
       throw invalid('The handoff due time must be in the future.');
     return instant;
   }
-  function requestHandoff(args){
+  async function requestHandoff(args){
     requireFutureHandoffDue(args?.handoff?.dueAtUtc);
     return handoffs.requestHandoff(args);
   }
-  function transitionHandoff(args){
+  async function transitionHandoff(args){
     if(['RETURNED','REQUESTED'].includes(args?.toState)) requireFutureHandoffDue(args?.dueAtUtc);
     return handoffs.transitionHandoff(args);
   }
