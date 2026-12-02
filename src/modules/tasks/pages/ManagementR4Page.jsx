@@ -4,6 +4,8 @@ import { Alert, Button, Card, Empty, Input, Select, Spin, Upload } from 'antd';
 import { ChevronLeft, ChevronRight, ClipboardList, FilePlus2, LockKeyhole, RefreshCw, Send, ShieldCheck, Users } from 'lucide-react';
 import { useAuth } from '../../../contexts/AuthContext';
 import tasksApi from '../services/tasksApi';
+import ManagementHandoffs, { ManagementHandoffInbox } from '../components/ManagementR4Handoffs';
+import BusinessR4Calendars from '../components/BusinessR4Calendars';
 import './managementR4.css';
 
 const { TextArea } = Input;
@@ -145,6 +147,8 @@ function TaskDetail({ detail, role, onRefresh, onDenied, onBack }) {
       <div className="r4-row" style={{marginTop:12}}><Button type="primary" loading={busy} disabled={!!pending} onClick={()=>decide('APPROVE')} icon={<ShieldCheck size={14} />}>Approve submitted work</Button>
         <Button loading={busy} disabled={!!pending||note.trim().length<5} onClick={()=>decide('REWORK')}>Return for rework</Button></div>
       <p className="r4-muted">Human approval accepts the submitted work. It does not verify a linked marketplace or business outcome.</p></section>}
+    <ManagementHandoffs taskId={task.id} status={task.status} canCreate={role==='employee'}
+      onDenied={onDenied} onUpdated={onRefresh} />
     {!!detail.submissions?.length && <section className="r4-section"><h3>Sealed submissions</h3>
       {detail.submissions.map(s=><div className="r4-history-row" key={s.id}>
         <strong>Revision {s.revision}</strong><span>{dateValue(s.submittedAtUtc)}</span>
@@ -287,6 +291,7 @@ export default function ManagementR4Page() {
   const [loading,setLoading]=useState(false),[attempt,setAttempt]=useState(0),[denied,setDenied]=useState(false);
   const identity=user?.Id||user?.id||user?._id||'';
   const canReview=hasPermission('tasks_approve'),canManage=hasPermission('tasks_manage');
+  const [calendarEnabled,setCalendarEnabled]=useState(false);
   const nav=useNavigate();
   const clearPrivate=useCallback(()=>{setDenied(true);setState('denied');setTasks([]);setDetail(null);setSelected(null);},[]);
   useEffect(()=>{
@@ -295,8 +300,22 @@ export default function ManagementR4Page() {
       .catch(e=>{if(!active)return;if(commandFailedAccess(e))clearPrivate();else{setState('error');setFailure(e.message);}});
     return()=>{active=false;};
   },[identity,attempt,clearPrivate]);
+  useEffect(()=>{
+    if(!canManage)return undefined;
+    let active=true;
+    tasksApi.r4CalendarStatus().then(result=>{
+      if(active)setCalendarEnabled(result.data.enabled===true);
+    }).catch(error=>{
+      if(!active)return;
+      // Scoped operations managers can still use existing R4 work even if
+      // they cannot author global calendar policy.
+      setCalendarEnabled(false);
+    });
+    return()=>{active=false;};
+  },[canManage,identity,clearPrivate]);
+
   const fetchList=useCallback(async()=>{
-    if(state!=='ready'||mode==='manager')return;
+    if(state!=='ready'||['manager','handoffs','calendar'].includes(mode))return;
     setLoading(true);
     try{const result=await tasksApi.r4Tasks(mode==='review'?'review':'employee');setTasks(result.data.tasks||[]);}
     catch(e){if(commandFailedAccess(e))clearPrivate();else setFailure(e.message);}
@@ -323,7 +342,10 @@ export default function ManagementR4Page() {
   }
   const tabs=[{key:'employee',label:'My assignments',show:hasPermission('tasks_execute'),icon:ClipboardList},
     {key:'review',label:'Independent reviews',show:canReview,icon:ShieldCheck},
-    {key:'manager',label:'Assign work',show:canManage,icon:Users}].filter(t=>t.show);
+    {key:'manager',label:'Assign work',show:canManage,icon:Users},
+    {key:'handoffs',label:'My handoffs',show:hasPermission('tasks_execute'),icon:Users},
+    {key:'calendar',label:'Business calendar',show:canManage&&calendarEnabled,icon:RefreshCw}
+  ].filter(t=>t.show);
   return <div className="r4-page" data-testid="r4-management-workspace">
     <header className="r4-header"><div><p className="r4-eyebrow">RetailOps / Tasks / DLY-009</p>
       <h1>Management requests</h1><p>Explicit assignments, real deliverables, sealed evidence and accountable review.</p></div>
@@ -338,7 +360,9 @@ export default function ManagementR4Page() {
         className={mode===t.key?'r4-tab r4-tab--active':'r4-tab'} onClick={()=>switchMode(t.key)}>
         <Icon size={16} />{t.label}</button>;})}</nav>
       {failure&&<Alert type="warning" showIcon message={failure} action={<Button size="small" onClick={()=>{setFailure(null);fetchList();}}>Retry</Button>} style={{marginBottom:14}} />}
-      {mode==='manager'?<><ManagerTools onAssigned={()=>{}} onOpenTask={open} denied={clearPrivate}/>
+      {mode==='handoffs'?<ManagementHandoffInbox onDenied={clearPrivate}/>:
+      mode==='calendar'?<BusinessR4Calendars onDenied={clearPrivate}/>:
+      mode==='manager'?<><ManagerTools onAssigned={()=>{}} onOpenTask={open} denied={clearPrivate}/>
           {selected&&<Card className="r4-panel">{!detail?<div className="r4-centered"><Spin /> Loading request</div>:
             <TaskDetail key={detail.task.id} detail={detail} role="manager"
               onRefresh={async()=>{await Promise.all([fetchDetail(),fetchList()]);}} onDenied={clearPrivate}

@@ -10,6 +10,8 @@ const { makeAccess, assertTask, assertCapability, grant } = require('./currentAc
 const { makeControl } = require('../taskRuntimeControl');
 const { grantWrite, revokeWrite, evidenceFile } = require('../pems/replacementExecutionPersistence');
 const { TABLES, IMMUTABLE } = require('../../migrations/123_tasks_r4_management');
+const { makeHandoffs } = require('./coreHandoffs');
+const outbox = require('../pems/replacementOutbox');
 
 const enabled = () => process.env.TASKS_R4_MANAGEMENT_ENABLED === 'true';
 const CATEGORIES = Object.freeze([
@@ -115,6 +117,93 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
       assertTask(user, task, sellers, 'view', dependencies);
     }
     return { task, user, sellers };
+  }
+  // R2's reviewed, revisioned handoff implementation is the single handoff
+  // writer. R4 supplies its current seller/task access and parent invalidation,
+  // rather than creating a second handoff table or side-channel workflow.
+  async function participant(tx, userId, sellers) {
+    const user = await current(tx, userId);
+    assertCapability(user, 'tasks_execute');
+    access.assertPortfolio(user, sellers, { active: true });
+    return user;
+  }
+  async function childWrite(tx, task, operation, work, actorId) {
+    if (!['ASSIGNED','ACCEPTED','IN_PROGRESS'].includes(task.Status))
+      throw conflict('Handoffs can change only while employee work is active.');
+    await grantWrite(tx, sql, task.Id);
+    const result = await work();
+    const nextRevision = task.ReplacementRevision + 1;
+    const updated = await tx.request().input('tid',sql.VarChar(50),task.Id)
+      .input('revision',sql.Int,task.ReplacementRevision).query(`
+      UPDATE dbo.PemsTaskInstances SET ReplacementRevision=ReplacementRevision+1, UpdatedAt=dbo.GetEnvDate()
+      WHERE Id=@tid AND ReplacementRevision=@revision;
+      SELECT @@ROWCOUNT AS N;`);
+    if (updated.recordset[0]?.N !== 1) throw conflict('The parent task changed while creating a handoff.');
+    await event(tx,task.Id,actorId,nextRevision,'HANDOFF_CHANGED',
+      {handoffId:result.id,state:result.state,operation});
+    await outbox.append(tx,sql,task,nextRevision,'CORE_HANDOFF_CHANGED');
+    await revokeWrite(tx,sql,task.Id);
+    return {...result,taskRevision:nextRevision};
+  }
+  const handoffs = makeHandoffs({
+    sql, generateId, access, db,
+    read: work => transaction(null,work),
+    mutate: (operation,work) => transaction(operation,work),
+    task: async(tx,taskId) => ({
+      task:await requestRow(tx,taskId),
+      sellers:await access.taskPortfolio(tx,taskId),
+    }),
+    authorizeTask:(user,state,mode)=>assertTask(user,state.task,state.sellers,mode,dependencies),
+    participant,globalManager:isManager,childWrite,
+  });
+  async function handoffInbox({actorId,limit=50}) {
+    const p = pagination(1,limit);
+    return transaction(null,async tx=>{
+      const user=await current(tx,actorId);
+      assertCapability(user,'tasks_execute');
+      const rows=(await tx.request().input('actor',sql.VarChar(50),user.Id)
+        .input('take',sql.Int,p.limit+1).query(`
+        SELECT TOP(@take) h.Id handoffId,h.TaskInstanceId taskId,h.State state,
+          h.Revision revision,h.RequestedAction requestedAction,h.RecipientKind recipientKind,
+          h.RecipientUserId recipientUserId,h.OwnerId ownerId,h.DueAtUtc dueAtUtc,
+          h.NextAction nextAction,h.Reason reason,h.RequestedBy requestedBy,t.Title title
+        FROM dbo.PemsTaskHandoffs h
+        JOIN dbo.PemsR4ManagementRequests r ON r.TaskInstanceId=h.TaskInstanceId
+        JOIN dbo.PemsTaskInstances t ON t.Id=h.TaskInstanceId
+        WHERE (h.RecipientUserId=@actor OR h.OwnerId=@actor)
+          AND h.State NOT IN('COMPLETED','CANCELLED')
+        ORDER BY h.DueAtUtc,h.Id;`)).recordset;
+      const items=[];
+      for(const row of rows.slice(0,p.limit)){
+        const sellers=await access.taskPortfolio(tx,row.taskId);
+        try{ access.assertPortfolio(user,sellers,{active:true});items.push(row); }
+        catch(e){if(![403].includes(e.status))throw e;}
+      }
+      return {items,hasMore:rows.length>p.limit};
+    });
+  }
+  async function eligibleHandoffPeople({actorId,taskId,search='',limit=50}) {
+    const p=pagination(1,limit);
+    if (typeof search!=='string'||search.length>80||/[\\u0000-\\u001f]/.test(search)) throw invalid('Invalid people search.');
+    return transaction(null,async tx=>{
+      const {user,sellers}=await authorized(tx,actorId,taskId,'execute');
+      const rows=(await tx.request().input('search',sql.NVarChar(80),search.trim())
+        .input('take',sql.Int,p.limit+1).query(`
+        SELECT TOP(@take) U.Id,U.FirstName,U.LastName,R.DisplayName RoleName
+        FROM dbo.Users U JOIN dbo.Roles R ON R.Id=U.RoleId
+        WHERE U.IsActive=1 AND R.IsActive=1 AND
+          (@search='' OR CHARINDEX(@search,CONCAT(U.FirstName,' ',U.LastName))>0 OR U.Id=@search)
+        ORDER BY U.FirstName,U.LastName,U.Id;`)).recordset;
+      const people=[];
+      for(const row of rows.slice(0,p.limit)){
+        try{
+          const candidate=await participant(tx,row.Id,sellers);
+          if(candidate.Id)people.push({id:row.Id,name:`${row.FirstName||''} ${row.LastName||''}`.trim()||row.Id,
+            role:row.RoleName||'',isSelf:row.Id===user.Id});
+        }catch(e){if(e.status!==403)throw e;}
+      }
+      return {people,hasMore:rows.length>p.limit};
+    });
   }
   async function event(tx, taskId, actorId, revision, action, details) {
     await tx.request().input('id',sql.VarChar(50),generateId()).input('task',sql.VarChar(50),taskId)
@@ -366,6 +455,10 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
           WHERE TaskInstanceId=@tid AND Revision=@rev;`);
         revision=await advance(tx,task,'IN_PROGRESS',user.Id,{action:'SAVE',blocker});
       } else if(action==='SUBMIT') {
+        const unresolved=(await tx.request().input('tid',sql.VarChar(50),task.Id).query(`
+          SELECT COUNT_BIG(*) n FROM dbo.PemsTaskHandoffs WITH(HOLDLOCK)
+          WHERE TaskInstanceId=@tid AND State NOT IN('COMPLETED','CANCELLED');`)).recordset[0].n;
+        if(Number(unresolved)>0)throw conflict('Resolve or explicitly cancel open handoffs before submission.');
         const value=output(requestedOutput===null?(task.OutputJson?JSON.parse(task.OutputJson):null):requestedOutput,task.DeliverableKind,true);
         if(task.Blocker&&!blocker)throw conflict('Resolve the recorded blocker before submission.');
         if(blocker)throw invalid('Blocked work cannot be submitted.');
@@ -462,7 +555,23 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
         {taskId,status:next,revision:expectedRevision+1,decision});
     });
   }
-  return { status,publish,assign,list,detail,command,addEvidence,evidence,review };
+  function requireFutureHandoffDue(value){
+    const instant=contracts.utc(value);
+    if(new Date(instant).getTime()<=Date.now())
+      throw invalid('The handoff due time must be in the future.');
+    return instant;
+  }
+  async function requestHandoff(args){
+    requireFutureHandoffDue(args?.handoff?.dueAtUtc);
+    return handoffs.requestHandoff(args);
+  }
+  async function transitionHandoff(args){
+    if(['RETURNED','REQUESTED'].includes(args?.toState)) requireFutureHandoffDue(args?.dueAtUtc);
+    return handoffs.transitionHandoff(args);
+  }
+  return { status,publish,assign,list,detail,command,addEvidence,evidence,review,
+    requestHandoff,transitionHandoff,listHandoffs:handoffs.listHandoffs,
+    handoffInbox,eligibleHandoffPeople };
 }
 
 let instance;
@@ -471,5 +580,6 @@ function service(){ if(!instance) {
   instance=makeManagementR4({...db,resolveAccessProfile:require('../accessProfileService').resolveAccessProfile,
     security:require('../sellerSecurity'),explicitSeller:require('../adsCanonicalScope').explicitSeller});
 }return instance;}
-const METHODS=['status','publish','assign','list','detail','command','addEvidence','evidence','review'];
+const METHODS=['status','publish','assign','list','detail','command','addEvidence','evidence','review',
+  'requestHandoff','transitionHandoff','listHandoffs','handoffInbox','eligibleHandoffPeople'];
 module.exports={enabled,CATEGORIES,KINDS,makeManagementR4,...Object.fromEntries(METHODS.map(k=>[k,args=>service()[k](args)]))};

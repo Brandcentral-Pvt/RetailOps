@@ -55,7 +55,7 @@ function makeHandoffs({ sql, generateId, access, db, read, mutate, task, authori
         await db.audit(tx, { kind: 'HANDOFF', resourceId: id, taskId: h.taskId, actorId: user.Id,
           action: 'HANDOFF_REQUESTED', details: { revision: 0, contentHash: d.hash, recipientKind: h.recipient.kind, ownerId: h.ownerId } });
         return { id, taskId: h.taskId, state: 'REQUESTED', revision: 0 };
-      });
+      }, user.Id);
       return db.putReceipt(tx, 'HANDOFF_CREATE', h.taskId, user.Id, command, receipt.payloadHash, result);
     });
   }
@@ -124,7 +124,7 @@ function makeHandoffs({ sql, generateId, access, db, read, mutate, task, authori
         await db.audit(tx, { kind: 'HANDOFF', resourceId: row.Id, taskId: row.TaskInstanceId, actorId: user.Id,
           action: 'HANDOFF_' + toState, details: { revision: row.Revision + 1, fromState: row.State, toState, ownerId, resultHash: input.result ? contracts.hash(input.result) : null } });
         return { id: row.Id, taskId: row.TaskInstanceId, state: toState, revision: row.Revision + 1 };
-      });
+      }, user.Id);
       return db.putReceipt(tx, 'HANDOFF_TRANSITION', row.Id, user.Id, command, receipt.payloadHash, value);
     });
   }

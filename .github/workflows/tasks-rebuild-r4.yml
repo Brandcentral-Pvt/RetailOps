@@ -17,7 +17,7 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - name: R4 workflow in the application shell
-        run: npx playwright test tests/tasks-rebuild-r4.spec.js
+        run: npx playwright test tests/tasks-rebuild-r4.spec.js tests/tasks-r4-coordination.spec.js
       - name: Capture browser screenshots and failure traces
         if: always()
         uses: actions/upload-artifact@v4
@@ -40,6 +40,13 @@ jobs:
           node --check backend/migrations/123_tasks_r4_management.js
           node --check backend/services/tasks/managementR4.js
           node --check backend/routes/pems/r4ManagementRoutes.js
+          node --check backend/migrations/124_tasks_business_calendars.js
+          node --check backend/services/tasks/coreHandoffs.js
+          node --check backend/services/tasks/r4BusinessCalendars.js
+          node --check backend/services/tasks/r4CalendarPlanner.js
+          node --check backend/testUtils/r4CalendarPlanner.node.cjs
+      - name: Calendar timezone and policy unit checks
+        run: node --test backend/testUtils/r4CalendarPlanner.node.cjs
 
   sqlserver:
     runs-on: ubuntu-latest

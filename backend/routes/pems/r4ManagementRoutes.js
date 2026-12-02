@@ -2,6 +2,7 @@
 const router = require('express').Router();
 const { auth, requirePermission } = require('../../middleware/auth');
 const management = require('../../services/tasks/managementR4');
+const calendars = require('../../services/tasks/r4BusinessCalendars');
 const { invalid, normalizeError } = require('../../services/tasks/corePersistence');
 
 router.use((req,res,next) => { res.set('Cache-Control','private, no-store'); next(); },auth);
@@ -29,6 +30,32 @@ const strict=(value,keys)=> {
 const query=(req,keys)=>strict(req.query||{},keys);
 const page=(value,fallback)=>value===undefined?fallback:typeof value==='string'&&/^[1-9]\d{0,4}$/.test(value)?Number(value):(()=>{throw invalid('Invalid page size.');})();
 router.get('/status',view,run((req,actorId)=>{query(req,[]);return management.status({actorId});}));
+router.get('/calendars/status',manage,run((req,actorId)=>{query(req,[]);return calendars.status({actorId});}));
+router.get('/calendars',manage,run((req,actorId)=>{
+  const q=query(req,['page','limit']);
+  return calendars.list({actorId,page:page(q.page,1),limit:page(q.limit,25)});
+}));
+router.post('/calendars/preview',manage,run((req,actorId)=>{
+  query(req,[]);const b=strict(req.body,['calendarId','policy','startDate','days','groupKey']);
+  return calendars.preview({actorId,...b});
+}));
+router.post('/calendars',manage,run((req,actorId)=>{
+  query(req,[]);const b=strict(req.body,['requestId','expectedRevision','definition']);
+  return calendars.create({actorId,...b});
+}));
+router.get('/calendars/:calendarId',manage,run((req,actorId)=>{
+  query(req,[]);return calendars.get({actorId,calendarId:req.params.calendarId});
+}));
+router.get('/calendars/:calendarId/versions',manage,run((req,actorId)=>{
+  const q=query(req,['page','limit']);
+  return calendars.versions({actorId,calendarId:req.params.calendarId,
+    page:page(q.page,1),limit:page(q.limit,25)});
+}));
+router.put('/calendars/:calendarId',manage,run((req,actorId)=>{
+  query(req,[]);const b=strict(req.body,['requestId','expectedRevision','definition']);
+  return calendars.revise({actorId,calendarId:req.params.calendarId,...b});
+}));
+
 router.post('/templates/:templateId/versions/:versionId/publish',manage,run((req,actorId)=>{
   query(req,[]);const b=strict(req.body,['requestId','expectedRevision']);
   return management.publish({actorId,templateId:req.params.templateId,versionId:req.params.versionId,...b});
@@ -41,6 +68,31 @@ router.post('/assignments',manage,run((req,actorId)=>{
 router.get('/tasks',view,run((req,actorId)=>{
   const q=query(req,['mode','page','limit']);
   return management.list({actorId,mode:q.mode||'employee',page:page(q.page,1),limit:page(q.limit,25)});
+}));
+router.get('/handoffs/inbox',view,execute,run((req,actorId)=>{
+  const q=query(req,['limit']);return management.handoffInbox({
+    actorId,limit:q.limit===undefined?50:page(q.limit,50),
+  });
+}));
+router.get('/tasks/:taskId/eligible-people',view,execute,run((req,actorId)=>{
+  const q=query(req,['search','limit']);
+  return management.eligibleHandoffPeople({actorId,taskId:req.params.taskId,
+    search:q.search||'',limit:q.limit===undefined?50:page(q.limit,50)});
+}));
+router.get('/tasks/:taskId/handoffs',view,run((req,actorId)=>{
+  const q=query(req,['page','limit']);
+  return management.listHandoffs({actorId,taskId:req.params.taskId,
+    page:page(q.page,1),limit:page(q.limit,25)});
+}));
+router.post('/tasks/:taskId/handoffs',view,execute,run((req,actorId)=>{
+  query(req,[]);const b=strict(req.body,['requestId','expectedRevision','handoff']);
+  const h=strict(b.handoff,['itemId','requestedAction','recipient','ownerId','dueAtUtc','nextAction','reason']);
+  return management.requestHandoff({actorId,requestId:b.requestId,expectedRevision:b.expectedRevision,
+    handoff:{...h,taskId:req.params.taskId}});
+}));
+router.post('/handoffs/:handoffId/transitions',view,run((req,actorId)=>{
+  query(req,[]);const b=strict(req.body,['requestId','expectedRevision','toState','result','reason','nextAction','dueAtUtc']);
+  return management.transitionHandoff({actorId,handoffId:req.params.handoffId,...b});
 }));
 router.get('/tasks/:taskId',view,run((req,actorId)=>{
   query(req,[]);return management.detail({actorId,taskId:req.params.taskId});
