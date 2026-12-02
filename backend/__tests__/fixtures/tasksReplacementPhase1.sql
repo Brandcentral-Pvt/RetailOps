@@ -51,3 +51,7 @@ ALTER TABLE dbo.PemsEvidence ADD SubTaskId varchar(50),FileName nvarchar(500),Fi
 ALTER TABLE dbo.Users ADD FirstName nvarchar(100),LastName nvarchar(100);
 ALTER TABLE dbo.PemsTaskInstances ADD CreatedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME();
 ALTER TABLE dbo.PemsTaskTemplates ADD CreatedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME();
+
+-- Existing review columns, matched to migration 001; no production schema change.
+ALTER TABLE dbo.PemsTaskReviews ADD ReviewerId varchar(50),Decision nvarchar(20),Feedback nvarchar(max),CreatedAt datetime2 DEFAULT dbo.GetEnvDate();
+ALTER TABLE dbo.PemsTaskInstances ADD ReviewedAt datetime2,CompletedAt datetime2,ReworkCount int DEFAULT 0;

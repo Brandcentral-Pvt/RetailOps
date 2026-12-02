@@ -42,3 +42,30 @@ test('evidence download authorization failures retain status for clearing privat
   capture(); globalThis.fetch = async () => ({ ok: false, status: 403, json: async () => ({ error: 'Access revoked', code: 'TASK_FORBIDDEN' }) });
   await assert.rejects(tasksApi.oversightEvidence('reviews', 't1', 'e1'), { status: 403, code: 'TASK_FORBIDDEN' });
 });
+test('review retry command reaches the exact task without changing revision or request identity', async () => {
+  const calls = capture();
+  const command = { requestId: 'same-retry-id', expectedRevision: 7, submissionId: 'sealed', submissionRevision: 6, decision: 'RETURN_ITEM', itemId: 'item', feedback: 'Provide current evidence.' };
+  await tasksApi.reviewDecision('task/one', command);
+  await tasksApi.reviewDecision('task/one', command);
+  assert.equal(calls[0].url, '/api/pems/replacement/oversight/tasks/task%2Fone/decisions');
+  assert.equal(calls[0].options.method, 'POST');
+  assert.deepEqual(JSON.parse(calls[0].options.body), command);
+  assert.deepEqual(calls[0], calls[1]);
+});
+test('notification cursors preserve bigint precision and abort signals', async () => {
+  const calls = capture(), controller = new AbortController();
+  await tasksApi.employeeWorkspaceEvents({ cursor: '9007199254740993', limit: 50 }, { signal: controller.signal });
+  await tasksApi.oversightEvents('reviews', { cursor: '9007199254740993', limit: 50 }, { signal: controller.signal });
+  for (const call of calls) {
+    assert.equal(new URL(call.url, 'https://example.invalid').searchParams.get('cursor'), '9007199254740993');
+    assert.equal(call.options.signal, controller.signal);
+  }
+  assert.equal(new URL(calls[1].url, 'https://example.invalid').searchParams.get('mode'), 'reviews');
+});
+test('review history pagination remains task and view scoped', async () => {
+  const calls = capture();
+  await tasksApi.employeeReviewHistory('task', { page: 2, limit: 25 });
+  await tasksApi.oversightReviewHistory('reviews', 'task', { page: 3, limit: 25 });
+  assert.equal(calls[0].url, '/api/pems/replacement/employee/tasks/task/review-history?page=2&limit=25');
+  assert.equal(calls[1].url, '/api/pems/replacement/oversight/tasks/task/review-history?page=3&limit=25&mode=reviews');
+});

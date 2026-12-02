@@ -17,7 +17,7 @@ WITH projected AS (
  SELECT i.Id id,i.SellerId sellerId,i.CatalogId catalogId,i.AsinCode asin,i.Brand brand,i.Marketplace marketplace,
   b.SellerName sellerName,o.Id observationId,o.WinnerMerchantId winnerMerchantId,o.WinnerName winnerName,o.Kind candidateKind,
   o.ObservedAtUtc observedAt,o.ReceivedAtUtc receivedAt,o.Price price,o.Currency currency,o.Diagnostic diagnostic,
-  a.Id actionId,a.ObservationId actionObservationId,a.ObservedState actionState,a.Reason reason,a.Disposition disposition,a.Note note,a.ActorId actionActor,a.CreatedAtUtc actionAt,
+  a.Id actionId,a.ObservationId actionObservationId,a.ObservedState actionState,a.Reason reason,a.Disposition disposition,a.Note note,a.ActorId actionActor,a.CreatedAtUtc actionAt,a.TaskRevision actionRevision,
   CASE WHEN c.Id IS NULL OR ISNULL(c.Status,'')<>'Active' OR ISNULL(c.SellerPauseOwned,0)=1 THEN 'EXCLUDED'
        WHEN NOT EXISTS(SELECT 1 FROM OPENJSON(@mappings) WITH(sellerId varchar(50)) m WHERE m.sellerId=i.SellerId) THEN 'UNKNOWN'
        WHEN o.ObservedAtUtc IS NULL OR o.ObservedAtUtc<DATEADD(MINUTE,-@maxAge,@asOf) OR o.ObservedAtUtc>@asOf THEN 'UNKNOWN'
@@ -33,11 +33,12 @@ WITH projected AS (
  OUTER APPLY(SELECT TOP(1) * FROM dbo.PemsBbxItemActions a WHERE a.TaskInstanceId=i.TaskInstanceId AND a.ItemId=i.Id ORDER BY a.TaskRevision DESC,a.Id DESC) a
  WHERE i.TaskInstanceId=@tid AND i.SignalCode='BUY_BOX'
 ), classified AS (
- SELECT *,CASE WHEN actionId IS NOT NULL AND ISNULL(actionObservationId,'')=ISNULL(observationId,'') AND actionState=outcome AND disposition IN('ACTION_TAKEN','WAITING_SELLER','WAITING_MANAGER') THEN 1 ELSE 0 END actionCurrent FROM projected
+ SELECT *,CASE WHEN actionId IS NOT NULL AND actionRevision>@reworkAfter AND ISNULL(actionObservationId,'')=ISNULL(observationId,'') AND actionState=outcome AND disposition IN('ACTION_TAKEN','WAITING_SELLER','WAITING_MANAGER') THEN 1 ELSE 0 END actionCurrent FROM projected
 )`;
 function request(tx,sql,task,p,asOf){
   return tx.request().input('tid',sql.VarChar(50),task.Id).input('mappings',sql.NVarChar(sql.MAX),JSON.stringify(p.merchantMappings))
-    .input('maxAge',sql.Int,p.maxObservationAgeMinutes).input('context',sql.VarChar(40),p.context).input('asOf',sql.DateTime2(3),asOf);
+    .input('maxAge',sql.Int,p.maxObservationAgeMinutes).input('context',sql.VarChar(40),p.context).input('asOf',sql.DateTime2(3),asOf)
+    .input('reworkAfter',sql.Int,task.ReplacementReworkAfterRevision||0);
 }
 function filters(q={}){
   const page=Number(q.page??1),limit=Number(q.limit??50);

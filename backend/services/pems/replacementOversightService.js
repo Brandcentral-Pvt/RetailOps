@@ -1,15 +1,17 @@
 'use strict';
 
-const { createHash } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const foundation = require('./replacementFoundation');
 const { projectExecution } = require('./replacementExecutionPlan');
 const execution = require('./replacementExecutionPersistence');
+const review = require('./replacementReviewPersistence');
+const outbox = require('./replacementOutbox');
 
 const MODES = Object.freeze(['operations', 'reviews', 'reports']);
 const STATES = Object.freeze(['DRAFT', 'ASSIGNED', 'ACCEPTED', 'IN_PROGRESS', 'SUBMITTED', 'UNDER_REVIEW', 'APPROVED', 'REWORK', 'REJECTED', 'CANCELLED']);
 const REVIEW_STATES = Object.freeze(['SUBMITTED', 'UNDER_REVIEW', 'APPROVED', 'REWORK', 'REJECTED']);
-const CAPABILITIES = Object.freeze({ write: false, reviewDecisions: false, verification: false });
-const availability = () => ({ decisionsEnabled: false, verificationEnabled: false, capabilities: { ...CAPABILITIES } });
+const availability = (enabled = false) => ({ decisionsEnabled: enabled, verificationEnabled: false,
+  capabilities: { write: enabled, reviewDecisions: enabled, verification: false } });
 const error = (code, message, status = 409) => Object.assign(new Error(message), { code, status });
 const invalid = message => error('TASK_OVERSIGHT_INVALID', message, 400);
 const forbidden = () => error('TASK_OVERSIGHT_FORBIDDEN', 'Task oversight is not authorized.', 403);
@@ -55,7 +57,7 @@ function itemFilters(query = {}) {
 
 // A scope predicate is shared by summaries, paginated rows, task detail and
 // downloads. A mixed-portfolio task is either wholly visible or wholly hidden.
-function scopePredicate(request, sql, user, view, security, strictScope) {
+function scopePredicate(request, sql, user, view, security, strictScope, { events = false } = {}) {
   assertMode(user, view);
   let scope;
   try { scope = strictScope(user); } catch { throw forbidden(); }
@@ -67,7 +69,7 @@ function scopePredicate(request, sql, user, view, security, strictScope) {
     .input('allowedSellers', sql.NVarChar(sql.MAX), JSON.stringify(sellerIds))
     .input('allowedMarkets', sql.NVarChar(sql.MAX), markets === null ? null : JSON.stringify(markets));
   const review = view === 'reviews' ? ` AND i.ReviewerId=@actor AND i.AssignedTo IS NOT NULL AND i.AssignedTo<>@actor
-    AND i.Status IN ('SUBMITTED','UNDER_REVIEW','APPROVED','REWORK','REJECTED')
+    ${events ? '' : "AND i.Status IN ('SUBMITTED','UNDER_REVIEW','APPROVED','REWORK','REJECTED')"}
     AND EXISTS(SELECT 1 FROM dbo.PemsReplacementSubmissions rs WHERE rs.TaskInstanceId=i.Id)` : '';
   return `i.ReplacementVersionId IS NOT NULL
     AND EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b WHERE b.TaskInstanceId=i.Id)
@@ -130,7 +132,8 @@ const TASK_JOINS = `LEFT JOIN dbo.Users au ON au.Id=i.AssignedTo LEFT JOIN dbo.U
   OUTER APPLY(SELECT TOP(1) rs.Id,rs.Revision,rs.SubmittedAtUtc FROM dbo.PemsReplacementSubmissions rs
     WHERE rs.TaskInstanceId=i.Id ORDER BY rs.Revision DESC,rs.Id DESC) latest`;
 
-function makeOversight({ sql, getPool, resolveAccessProfile, security, strictScope, isEnabled = foundation.enabled }) {
+function makeOversight({ sql, getPool, resolveAccessProfile, security, strictScope, isEnabled = foundation.enabled,
+  isReviewEnabled = foundation.reviewEnabled, generateId = () => randomUUID().replace(/-/g, '').slice(0, 24) }) {
   const requireEnabled = () => {
     if (!isEnabled()) throw error('TASK_FOUNDATION_DISABLED', 'Versioned task oversight is not enabled.');
   };
@@ -154,15 +157,15 @@ function makeOversight({ sql, getPool, resolveAccessProfile, security, strictSco
     assertMode(user, view);
     return user;
   }
-  const scopedRequest = (tx, user, view) => {
+  const scopedRequest = (tx, user, view, options) => {
     const request = tx.request();
-    const where = scopePredicate(request, sql, user, view, security, strictScope);
+    const where = scopePredicate(request, sql, user, view, security, strictScope, options);
     return { request, where };
   };
   async function status({ actorId, mode: rawMode }) {
     const view = mode(rawMode);
     if (!isEnabled()) return { enabled: false, ...availability() };
-    return transaction(async tx => { await actor(tx, actorId, view); return { enabled: true, ...availability() }; });
+    return transaction(async tx => { await actor(tx, actorId, view); return { enabled: true, ...availability(isReviewEnabled()) }; });
   }
   async function list({ actorId, query = {} }) {
     requireEnabled();
@@ -190,17 +193,24 @@ function makeOversight({ sql, getPool, resolveAccessProfile, security, strictSco
       const tasks = (await pageRequest.request.input('skip', sql.Int, (f.page - 1) * f.limit).input('take', sql.Int, f.limit)
         .query(`SELECT ${TASK_COLUMNS} FROM dbo.PemsTaskInstances i ${TASK_JOINS} WHERE ${pageRequest.where}
           ORDER BY CASE WHEN i.DueDate IS NULL THEN 1 ELSE 0 END,i.DueDate,i.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`)).recordset;
-      return { tasks, pagination: { page: f.page, limit: f.limit, total: summary.total }, summary, asOf, ...availability() };
+      return { tasks: tasks.map(row => ({ ...row, reviewReadiness: readiness(row) })), pagination: { page: f.page, limit: f.limit, total: summary.total }, summary, asOf, ...availability(isReviewEnabled()) };
     });
   }
-  async function checkedTask(tx, user, view, taskId) {
+  function readiness(task) {
+    if (!task.submissionId) return 'NOT_SUBMITTED';
+    if (!isReviewEnabled()) return 'DECISIONS_DISABLED';
+    return ['SUBMITTED', 'UNDER_REVIEW'].includes(task.status) ? 'READY_FOR_REVIEW' : 'DECIDED';
+  }
+  const reviewTask = row => ({ Id: row.id, Status: row.status, AssignedTo: row.assignedTo, ReviewerId: row.reviewerId,
+    ReplacementRevision: row.revision, ReplacementVersionId: row.versionId, ViewDefinitionSnapshot: row.snapshot });
+  async function checkedTask(tx, user, view, taskId, forWrite = false) {
     const { request, where } = scopedRequest(tx, user, view);
     const row = (await request.input('taskId', sql.VarChar(50), taskId)
-      .query(`SELECT ${TASK_COLUMNS},i.ViewDefinitionSnapshot snapshot FROM dbo.PemsTaskInstances i ${TASK_JOINS}
-        WHERE i.Id=@taskId AND ${where};`)).recordset[0];
+      .query(`SELECT ${TASK_COLUMNS},i.ViewDefinitionSnapshot snapshot FROM dbo.PemsTaskInstances i ${forWrite ? 'WITH(UPDLOCK,HOLDLOCK)' : ''} ${TASK_JOINS}
+        WHERE i.Id=@taskId AND ${where}${forWrite ? ' AND NOT EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b JOIN dbo.Sellers s ON s.Id=b.SellerId WHERE b.TaskInstanceId=i.Id AND ISNULL(s.IsActive,0)=0)' : ''};`)).recordset[0];
     // The same response covers missing IDs and foreign portfolios.
     if (!row) throw error('TASK_NOT_FOUND', 'Task not found or no longer accessible.', 404);
-    return row;
+    return { ...row, reviewReadiness: readiness(row) };
   }
   async function latestSubmission(tx, task) {
     const row = (await tx.request().input('taskId', sql.VarChar(50), task.id).query(`SELECT TOP(1) Id id,VersionId versionId,
@@ -249,7 +259,8 @@ function makeOversight({ sql, getPool, resolveAccessProfile, security, strictSco
         FROM dbo.PemsEvidence e JOIN dbo.PemsReplacementEvidenceBlobs b ON b.EvidenceId=e.Id
         JOIN dbo.PemsActivities a ON a.Id=e.ActivityId AND a.TaskInstanceId=e.TaskInstanceId WHERE ${evidenceWhere} ORDER BY e.Id;`)).recordset;
       const { snapshot, ...task } = row;
-      return { task, plan, portfolios, submission: sealed, evidence, ...availability() };
+      return { task, plan, portfolios, submission: sealed, evidence,
+        review: await review.projection(tx, sql, reviewTask(row), sealed?.id, isReviewEnabled(), view === 'reviews'), ...availability(isReviewEnabled()) };
     });
   }
   async function downloadEvidence({ actorId, taskId, evidenceId, mode: rawMode }) {
@@ -272,7 +283,8 @@ function makeOversight({ sql, getPool, resolveAccessProfile, security, strictSco
       const user = await actor(tx, actorId, f.mode), task = await checkedTask(tx, user, f.mode, taskId);
       const sealed = await latestSubmission(tx, task);
       const applicable = task.viewKey === 'BUY_BOX_V1';
-      const base = { applicable, submissionId: sealed?.id || null, asOf: sealed?.snapshot.buyBox?.asOf || null, ...availability() };
+      const base = { applicable, submissionId: sealed?.id || null, asOf: sealed?.snapshot.buyBox?.asOf || null,
+        reviewSummary: await review.itemSummary(tx, sql, taskId, sealed?.id), ...availability(isReviewEnabled()) };
       if (!applicable || !sealed) return { ...base, items: [], pagination: { page: f.page, limit: f.limit, total: 0 } };
       if (!sealed.snapshot.buyBox) throw invalidState();
       const make = () => tx.request().input('taskId', sql.VarChar(50), taskId).input('submissionId', sql.VarChar(50), sealed.id);
@@ -282,18 +294,46 @@ function makeOversight({ sql, getPool, resolveAccessProfile, security, strictSco
         SELECT c.Id id,c.SellerId sellerId,p.SellerName sellerName,c.CatalogId catalogId,c.AsinCode asinCode,c.Brand brand,c.Marketplace marketplace,
           si.Outcome outcome,si.ActionId actionId,si.ObservationId observationId,o.ObservedAtUtc observedAt,o.ReceivedAtUtc receivedAt,
           o.WinnerMerchantId winnerMerchantId,o.WinnerName winnerName,a.Reason reason,a.Disposition disposition,a.Note note,
-          a.EvidenceId evidenceId,a.ActorId actionActorId,a.CreatedAtUtc actionAt
+          a.EvidenceId evidenceId,a.ActorId actionActorId,a.CreatedAtUtc actionAt,
+          rd.Id reviewId,rd.Decision reviewDecision,rd.Feedback reviewFeedback,rd.ReplacementTaskRevision reviewRevision
         FROM dbo.PemsBbxSubmissionItems si
         JOIN dbo.PemsTaskCatalogItems c ON c.Id=si.ItemId AND c.TaskInstanceId=si.TaskInstanceId
         JOIN dbo.PemsTaskBrands p ON p.TaskInstanceId=si.TaskInstanceId AND p.SellerId=c.SellerId AND p.MarketplaceSnapshot=c.Marketplace
         LEFT JOIN dbo.PemsBbxItemActions a ON a.Id=si.ActionId AND a.TaskInstanceId=si.TaskInstanceId AND a.ItemId=si.ItemId
         LEFT JOIN dbo.PemsBbxObservations o ON o.Id=si.ObservationId AND o.SellerId=c.SellerId AND o.CatalogId=c.CatalogId AND o.Marketplace=c.Marketplace AND o.AsinCode=c.AsinCode
+        OUTER APPLY(SELECT TOP(1) r.Id,r.Decision,r.Feedback,r.ReplacementTaskRevision FROM dbo.PemsTaskReviews r
+          WHERE r.TaskInstanceId=si.TaskInstanceId AND r.ReplacementSubmissionId=si.SubmissionId AND r.ReplacementItemId=si.ItemId
+          ORDER BY r.ReplacementTaskRevision DESC,r.Id DESC) rd
         WHERE si.SubmissionId=@submissionId AND si.TaskInstanceId=@taskId
         ORDER BY c.SellerId,c.AsinCode,c.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`)).recordset;
       return { ...base, items, pagination: { page: f.page, limit: f.limit, total } };
     });
   }
-  return { status, list, detail, downloadEvidence, submissionItems };
+  async function reviewDecision({ actorId, taskId, command }) {
+    requireEnabled();identifier(taskId);
+    if (!isReviewEnabled()) throw error('TASK_REVIEW_DISABLED', 'Review decisions are not enabled.');
+    const input = review.commandInput(command);
+    return transaction(async tx => {
+      const user = await actor(tx, actorId, 'reviews'), task = await checkedTask(tx, user, 'reviews', taskId, true);
+      const sealed = await latestSubmission(tx, task);
+      return review.execute(tx, sql, generateId, reviewTask(task), user.Id, input, sealed);
+    });
+  }
+  async function reviewHistory({ actorId, taskId, mode: rawMode, query = {} }) {
+    requireEnabled();identifier(taskId);const view = mode(rawMode);review.historyFilters(query);
+    return transaction(async tx => {
+      const user = await actor(tx, actorId, view);await checkedTask(tx, user, view, taskId);
+      return review.history(tx, sql, taskId, query);
+    });
+  }
+  async function events({ actorId, mode: rawMode, cursor, limit }) {
+    requireEnabled();const view = mode(rawMode);outbox.input(cursor, limit);
+    return transaction(async tx => {
+      const user = await actor(tx, actorId, view);
+      return outbox.read(tx, sql, user.Id, { cursor, limit }, () => scopedRequest(tx, user, view, { events: true }));
+    });
+  }
+  return { status, list, detail, downloadEvidence, submissionItems, reviewDecision, reviewHistory, events };
 }
 
 let live;
@@ -305,4 +345,5 @@ function service() {
 }
 module.exports = { filters, itemFilters, assertMode, scopePredicate, submission, sealedEvidence, submittedPlan, makeOversight,
   status: args => service().status(args), list: args => service().list(args), detail: args => service().detail(args),
-  downloadEvidence: args => service().downloadEvidence(args), submissionItems: args => service().submissionItems(args) };
+  downloadEvidence: args => service().downloadEvidence(args), submissionItems: args => service().submissionItems(args),
+  reviewDecision: args => service().reviewDecision(args), reviewHistory: args => service().reviewHistory(args), events: args => service().events(args) };

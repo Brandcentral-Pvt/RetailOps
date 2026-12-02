@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Card, Space, Table, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Form, Input, Space, Table, Tag, Typography } from 'antd';
 import { DownloadOutlined } from '@ant-design/icons';
 import tasksApi from '../services/tasksApi';
 
@@ -8,14 +8,24 @@ const dateTime = value => value && Number.isFinite(new Date(value).getTime()) ? 
 const label = value => value ? String(value).replaceAll('_', ' ').toLowerCase().replace(/^./, letter => letter.toUpperCase()) : 'Not recorded';
 const colors = { WON: 'green', LOST: 'red', NO_FEATURED_OFFER: 'orange', UNKNOWN: 'default', EXCLUDED: 'default' };
 
-export default function TaskSubmissionItems({ mode, taskId, submissionId, evidence, download, downloading, onAccessLost }) {
+export default function TaskSubmissionItems({ mode, taskId, submissionId, revision, evidence, download, downloading, onAccessLost, review, busy, stale, onDecision, onDirtyChange }) {
   const [page, setPage] = useState(1);
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
+  const [selectedItem, setSelectedItem] = useState(null);
+  const [drafts, setDrafts] = useState({});
+  const [validation, setValidation] = useState('');
   const accessLost = useRef(onAccessLost);
   accessLost.current = onAccessLost;
+  const dirtyChanged = useRef(onDirtyChange);
+  dirtyChanged.current = onDirtyChange;
+  const editable = mode === 'reviews' && review?.canDecide === true;
+  const blocked = Boolean(busy || stale || !editable);
+
+  useEffect(() => { dirtyChanged.current?.(Object.values(drafts).some(value => value.trim())); }, [drafts]);
+  useEffect(() => () => dirtyChanged.current?.(false), []);
 
   useEffect(() => {
     let active = true;
@@ -30,14 +40,26 @@ export default function TaskSubmissionItems({ mode, taskId, submissionId, eviden
     }).catch(failure => {
       if (!active) return;
       setError(failure.message || 'Submitted ASIN records could not be loaded.');
-      if (failure.status === 403 || failure.status === 404) accessLost.current?.(failure);
+      if ([401, 403, 404].includes(failure.status)) accessLost.current?.(failure);
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [mode, taskId, submissionId, page, retry]);
+  }, [mode, taskId, submissionId, revision, page, retry]);
+
+  async function decideItem(decision) {
+    if (!selectedItem || blocked) return;
+    const feedback = (drafts[selectedItem.id] || '').trim();
+    if (decision === 'RETURN_ITEM' && !feedback) { setValidation('Explain the correction needed for this ASIN.'); return; }
+    setValidation('');
+    const saved = await onDecision(decision, { itemId: selectedItem.id, ...(feedback ? { feedback } : {}) });
+    if (saved) {
+      setDrafts(current => { const next = { ...current }; delete next[selectedItem.id]; return next; });
+      setSelectedItem(null);
+    }
+  }
 
   const files = new Map((evidence || []).map(file => [file.id, file]));
   const columns = [
-    { title: 'ASIN and seller', key: 'identity', width: 235, fixed: 'left', render: (_, item) => <div><Text strong>{item.asinCode}</Text><div>{item.brand || 'Brand not recorded'}</div><Text type="secondary">{item.sellerName || item.sellerId}</Text></div> },
+    { title: 'ASIN and seller', key: 'identity', width: 215, fixed: 'left', render: (_, item) => <div><Text strong>{item.asinCode}</Text><div>{item.brand || 'Brand not recorded'}</div><Text type="secondary">{item.sellerName || item.sellerId}</Text>{editable && !['WON', 'EXCLUDED'].includes(item.outcome) && <div style={{ marginTop: 8 }}><Button size="small" disabled={blocked} onClick={() => { setSelectedItem(item); setValidation(''); }} aria-label={`Review item ${item.asinCode} for ${item.sellerName || item.sellerId}`}>Review item</Button></div>}</div> },
     { title: 'Observed outcome', key: 'outcome', width: 160, render: (_, item) => <Tag color={colors[item.outcome]}>{label(item.outcome)}</Tag> },
     { title: 'Observation', key: 'observed', width: 245, render: (_, item) => <div><Text>{dateTime(item.observedAt)}</Text><div><Text type="secondary">Received: {item.receivedAt ? dateTime(item.receivedAt) : 'Not recorded'}</Text></div>{item.winnerMerchantId && <Text code>{item.winnerMerchantId}</Text>}</div> },
     { title: 'Suspected reason', key: 'reason', width: 150, render: (_, item) => label(item.reason) },
@@ -48,13 +70,30 @@ export default function TaskSubmissionItems({ mode, taskId, submissionId, eviden
         : <Text type="secondary">{item.evidenceId ? 'Unavailable' : 'None linked'}</Text>;
     } },
   ];
+  if (review?.enabled) columns.splice(2, 0, {
+    title: 'Work review', key: 'review', width: 200, render: (_, item) => <div>
+      <Tag color={item.reviewDecision === 'ACCEPT_ITEM' ? 'green' : item.reviewDecision === 'RETURN_ITEM' ? 'orange' : 'default'}>
+        {item.reviewDecision === 'ACCEPT_ITEM' ? 'Work accepted' : item.reviewDecision === 'RETURN_ITEM' ? 'Correction requested' : ['WON', 'EXCLUDED'].includes(item.outcome) ? 'No exception review needed' : 'Needs acceptance'}
+      </Tag>
+      {item.reviewFeedback && <Text className="tasks-review-item-feedback" type="secondary">{item.reviewFeedback}</Text>}
+    </div>,
+  });
   return <Card size="small" title="ASIN records at submission">
     <Space direction="vertical" style={{ width: '100%' }} size="middle">
       <Text type="secondary">These observations and actions were sealed with this submission. A won observation here is not a later recovery verification.</Text>
       {error && <Alert type="error" showIcon message={error} action={<Button onClick={() => setRetry(value => value + 1)}>Retry</Button>} />}
-      <Table size="small" rowKey="id" dataSource={result?.items || []} columns={columns} loading={loading} scroll={{ x: 1320 }}
+      {selectedItem && editable && <Card size="small" title={`Review ${selectedItem.asinCode}`} extra={<Text type="secondary">{selectedItem.sellerName || selectedItem.sellerId}</Text>}>
+        <p><Text type="secondary">Accept the recorded work or explain the correction needed. This does not resolve the marketplace issue. Return the whole submission for rework when the review is complete.</Text></p>
+        <Form layout="vertical" className="tasks-review-item-form">
+          <Form.Item label="Item feedback" validateStatus={validation ? 'error' : undefined} help={validation || 'Required when requesting a correction.'}>
+            <Input.TextArea aria-label={`Feedback for ${selectedItem.asinCode}`} value={drafts[selectedItem.id] || ''} disabled={blocked} maxLength={2000} showCount autoSize={{ minRows: 2, maxRows: 6 }} onChange={event => { setDrafts(current => ({ ...current, [selectedItem.id]: event.target.value })); setValidation(''); }} />
+          </Form.Item>
+          <div className="tasks-review-item-form__actions"><Button type="primary" disabled={blocked} onClick={() => decideItem('ACCEPT_ITEM')}>Accept item work</Button><Button disabled={blocked} onClick={() => decideItem('RETURN_ITEM')}>Request item correction</Button></div>
+        </Form>
+      </Card>}
+      <Table size="small" rowKey="id" dataSource={result?.items || []} columns={columns} loading={loading} scroll={{ x: review?.enabled ? 1500 : 1320 }}
         locale={{ emptyText: error ? 'Submitted ASIN records are unavailable' : 'No ASIN records in this submission' }}
-        pagination={{ current: page, pageSize: 25, total: result?.pagination?.total || 0, showSizeChanger: false, showTotal: total => `${total} submitted ASINs`, onChange: setPage }} />
+        pagination={{ current: page, pageSize: 25, total: result?.pagination?.total || 0, showSizeChanger: false, disabled: Boolean(busy), showTotal: total => `${total} submitted ASINs`, onChange: setPage }} />
     </Space>
   </Card>;
 }
