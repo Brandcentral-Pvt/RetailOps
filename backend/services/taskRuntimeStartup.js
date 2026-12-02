@@ -1,6 +1,7 @@
 'use strict';
 
 const { WRITE_TABLES } = require('../migrations/120_tasks_runtime_control');
+const { WRITE_TABLES: CANONICAL_WRITE_TABLES } = require('../migrations/121_tasks_canonical_contracts');
 
 const CONTROL_MIGRATION = '120_tasks_runtime_control.js';
 const REQUIRED_TABLES = Object.freeze([
@@ -8,13 +9,16 @@ const REQUIRED_TABLES = Object.freeze([
   'TasksRuntimeControl', 'TasksRuntimeControlAudit',
 ]);
 const GUARDED_TABLES = Object.freeze([...new Set([
-  ...WRITE_TABLES, 'PemsTaskInstances', 'PemsTaskTemplates',
+  ...WRITE_TABLES, ...CANONICAL_WRITE_TABLES, 'PemsTaskInstances', 'PemsTaskTemplates',
   'PemsRecurrenceLog', 'PemsNotifications', 'Tasks', 'Actions',
 ])]);
 
 // The migration receipt alone cannot prove that a runtime-created table has
 // its guard. Inspect the live parent/trigger relationship before consuming any
-// queued task work. Shared queues and schedules do not depend on this check.
+// queued task work. Optional canonical tables must be guarded when present;
+// their absence does not disable the already deployed task runtime. New core
+// APIs separately require their complete schema and migration receipt.
+// Shared queues and schedules do not depend on this check.
 async function inspectReadiness(dependencies = {}) {
   try {
     const database = dependencies.database || require('../database/db');

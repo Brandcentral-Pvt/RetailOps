@@ -6,6 +6,9 @@ const ctrl = require('../../controllers/pems/pemsController');
 const { cacheRoute, invalidateCache } = require('../../middleware/cache');
 const privateRead = (req, res, next) => { res.set('Cache-Control', 'private, no-store'); next(); };
 
+// R2 contracts are additive and explicitly disabled in production.
+router.use('/core', require('./coreRoutes'));
+
 // ── Replacement Template Studio (non-production foundation gate) ──
 router.use('/replacement/studio', require('./replacementStudioRoutes'));
 router.use('/replacement/employee', require('./replacementEmployeeRoutes'));

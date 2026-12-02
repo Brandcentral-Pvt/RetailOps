@@ -1,0 +1,58 @@
+name: Tasks Rebuild R2
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: tasks-rebuild-r2-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - name: Canonical profiles, source identity and typed contracts
+        run: |
+          node --check backend/services/tasks/coreService.js
+          node --test backend/testUtils/tasksRebuildR2Contracts.node.cjs backend/testUtils/tasksRebuildR2Compatibility.node.cjs
+      - name: Authenticated core routes and safe error responses
+        working-directory: backend
+        run: npm test -- --runInBand __tests__/routes/tasksRebuildR2Routes.test.js
+  sqlserver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: 'TasksCoreDisposable#2026!'
+        ports:
+          - 1433:1433
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - run: npm install --prefix /tmp/tasks-core-sql --ignore-scripts --no-audit --no-fund mssql@12.8.1
+      - name: Additive migration, current scope, concurrent commands and task controls
+        working-directory: backend
+        env:
+          TASKS_CORE_SQL_SMOKE: '1'
+          PEMS_TEST_SQLSERVER_PASSWORD: 'TasksCoreDisposable#2026!'
+          PEMS_TEST_MSSQL_MODULE: '/tmp/tasks-core-sql/node_modules/mssql'
+        run: npm test -- --runInBand __tests__/integration/tasksRebuildR2SqlServer.test.js

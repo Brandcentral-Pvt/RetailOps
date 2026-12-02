@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
 const startup = require('../services/taskRuntimeStartup');
+const { TABLES: canonicalTables } = require('../migrations/121_tasks_canonical_contracts');
 
 function deferred() {
   let resolve, reject;
@@ -98,6 +99,24 @@ test('readiness verifies the receipt, live guards and forced control state even 
   fixture.state = { mode: 'RETIRED', epoch: 4 };
   assert.deepEqual(await startup.inspectReadiness(fixture), { ready: true, mode: 'RETIRED', epoch: 4 });
   assert.equal(fixture.stateReads, 2);
+});
+
+test('the deployed task runtime remains ready when additive canonical tables are absent', async () => {
+  const fixture = readinessFixture();
+  fixture.rows = fixture.rows.filter(row => !canonicalTables.includes(row.Name) && !canonicalTables.includes(row.ParentName));
+  assert.deepEqual(await startup.inspectReadiness(fixture), { ready: true, mode: 'OPEN', epoch: 3 });
+  assert.equal(fixture.stateReads, 1);
+});
+
+test('every present canonical table requires its enabled runtime guard', async () => {
+  for (const table of canonicalTables) {
+    const fixture = readinessFixture();
+    fixture.rows.find(row => row.Name === `TR_TasksControl_${table}`).Disabled = true;
+    assert.deepEqual(await startup.inspectReadiness(fixture), {
+      ready: false, code: 'TASKS_CONTROL_UNAVAILABLE', missing: [`TR_TasksControl_${table}`],
+    });
+    assert.equal(fixture.stateReads, 0);
+  }
 });
 
 test('missing event table, disabled/misattached guards and absent receipt keep task workers unready', async () => {
