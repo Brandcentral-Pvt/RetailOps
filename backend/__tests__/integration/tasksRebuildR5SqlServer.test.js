@@ -216,7 +216,7 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     const saved=await rows('SELECT SnapshotJson,SnapshotHash FROM dbo.PemsR5BuyBoxSubmissions WHERE TaskInstanceId=@id',{id:taskId});
     expect(saved).toHaveLength(1);
     expect(policy.hash(JSON.parse(saved[0].SnapshotJson))).toBe(saved[0].SnapshotHash);
-    expect((await worker.claim()).Id).toBeUndefined();
+    expect(await worker.claim()).toBeNull();
   });
   test('missing provider can only retry and is never treated as recovered',async()=>{
     const first=await worker.claim({now:new Date(Date.now()+7*60000)});
