@@ -1,0 +1,32 @@
+name: Tasks R4 Integration
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install backend dependencies
+        run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - name: Syntax of migration, service and routes
+        run: |
+          node --check backend/migrations/123_tasks_r4_management.js
+          node --check backend/services/tasks/managementR4.js
+          node --check backend/routes/pems/r4ManagementRoutes.js
