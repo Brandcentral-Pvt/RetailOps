@@ -10,6 +10,8 @@ const privateRead = (req, res, next) => { res.set('Cache-Control', 'private, no-
 router.use('/core', require('./coreRoutes'));
 router.use('/r4', require('./r4ManagementRoutes'));
 router.use('/r5/buy-box', require('./r5BuyBoxRoutes'));
+// R6 continuity is a read-only compatibility view, not a second OOS writer.
+router.use('/r6/oos', require('./r6OosBridgeRoutes'));
 
 // ── Replacement Template Studio (non-production foundation gate) ──
 router.use('/replacement/studio', require('./replacementStudioRoutes'));
