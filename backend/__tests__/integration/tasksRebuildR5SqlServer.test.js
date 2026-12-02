@@ -6,6 +6,7 @@ const path=require('node:path');
 const sql=require('mssql');
 const core=require('../../services/tasks/coreService');
 const r5=require('../../services/tasks/r5BuyBoxService');
+const r4=require('../../services/tasks/managementR4');
 const verifier=require('../../services/tasks/r5VerificationWorker');
 const policy=require('../../services/tasks/r5BuyBoxPolicy');
 const {makeControl}=require('../../services/taskRuntimeControl');
@@ -73,7 +74,7 @@ const exact=() => crypto.randomUUID().replace(/-/g,'').slice(0,24);
 suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=>{
   jest.setTimeout(240000);
   let master,database,studio,svc,worker,version,taskId,itemId,revision,jobId;
-  const flags=['NODE_ENV','TASKS_R5_BUY_BOX_ENABLED','TASKS_R5_TRUSTED_PROVIDER_ENABLED',
+  const flags=['NODE_ENV','TASKS_R4_MANAGEMENT_ENABLED','TASKS_R5_BUY_BOX_ENABLED','TASKS_R5_TRUSTED_PROVIDER_ENABLED',
     'TASKS_RUNTIME_CONTROL_ENABLED','TASKS_TEMPLATE_STUDIO_ENABLED'];
   const originalFlags=Object.fromEntries(flags.map(name=>[name,process.env[name]]));
   const originalQuery=sql.Request.prototype.query;
@@ -104,6 +105,7 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
   };
   beforeAll(async()=>{
     process.env.NODE_ENV='test';
+    process.env.TASKS_R4_MANAGEMENT_ENABLED='true';
     process.env.TASKS_R5_BUY_BOX_ENABLED='true';
     process.env.TASKS_RUNTIME_CONTROL_ENABLED='true';
     process.env.TASKS_TEMPLATE_STUDIO_ENABLED='true';
@@ -149,6 +151,42 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     expect((await svc.status({actorId:'admin'})).enabled).toBe(true);
     expect((await svc.status({actorId:'admin'})).trustedProofAdapter).toBe(false);
     expect(core.enabled()).toBe(false);
+  });
+  test('existing R4 management assignment remains executable after migration125 replaces shared guards',async()=>{
+    const definition={
+      schemaVersion:1,profileKey:'MANAGEMENT_REQUEST',
+      name:'R4 compatibility request',description:'Preserve earlier task renderer',priority:'P1',source:null,
+      policy:{
+        assignment:{strategy:'EXPLICIT',assigneeIds:['worker'],ownerId:'admin'},
+        schedule:{frequency:'MANUAL',timeZone:'Asia/Kolkata',calendarId:'approved-calendar'},
+        deadlines:{workingMinutes:90},
+        sources:{mode:'MANUAL',allowedSourceKeys:['MANUAL'],minimumCoveragePct:0},
+        evidence:{requiredKinds:['FILE'],minimumCount:0},
+        completion:{mode:'DELIVERABLES',requiredOutputKeys:['deliverable'],
+          criteria:'Provide the explicit management report requested by the reviewer'},
+        review:{mode:'HUMAN',reviewerId:'reviewer'},
+        escalation:{ownerId:'admin',afterMinutes:120},
+      },
+      activities:[{key:'deliverable',title:'Provide report',instructions:'Complete assigned report',
+        required:true,outputKind:'TEXT',dependsOn:[]}],
+    };
+    const draft=await studio.createDraft({actorId:'admin',requestId:'r4-compat-draft-r5',
+      expectedRevision:0,definition});
+    const management=r4.makeManagementR4(deps());
+    const published=await management.publish({actorId:'admin',templateId:draft.templateId,
+      versionId:draft.id,requestId:'r4-compat-publish-r5',expectedRevision:0});
+    expect(published.status).toBe('PUBLISHED');
+    const created=await management.assign({actorId:'admin',requestId:'r4-compat-assign-r5',
+      expectedRevision:0,versionId:draft.id,assigneeId:'worker',reviewerId:'reviewer',
+      sellerIds:['s1'],dueAtUtc:future(180),category:'GENERAL',
+      objective:'Check a current operational request without changing an earlier contract',
+      successCriteria:'A documented result is delivered for independent human review',
+      deliverableKind:'TEXT',deliverableLabel:'Operational review report',minimumEvidence:0});
+    expect(created.status).toBe('ASSIGNED');
+    const accepted=await management.command({actorId:'worker',taskId:created.id,
+      requestId:'r4-compat-accept-r5',expectedRevision:1,action:'ACCEPT'});
+    expect(accepted.status).toBe('ACCEPTED');
+    expect((await management.detail({actorId:'worker',taskId:created.id})).task.status).toBe('ACCEPTED');
   });
   test('only DLY-002 system-first exact merchant policy publishes with current reviewer permission',async()=>{
     const draft=await studio.createDraft({actorId:'admin',requestId:'r5-draft',expectedRevision:0,definition:definition()});
