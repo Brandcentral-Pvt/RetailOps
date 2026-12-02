@@ -266,6 +266,9 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
       dueAtUtc:new Date(Date.now()+43200000).toISOString(),
       nextAction:'Send the confirmed date to the assigned employee',
       reason:'A separate teammate owns the supplier confirmation'};
+    await expect(svc.requestHandoff({actorId:'worker',requestId:'r4-handoff-past',expectedRevision:0,
+      handoff:{...handoff,dueAtUtc:'2020-01-01T09:00:00.000Z'}}))
+      .rejects.toHaveProperty('status',400);
     const req={actorId:'worker',requestId:'r4-handoff-request',expectedRevision:0,handoff};
     const created=await svc.requestHandoff(req);
     expect(created.state).toBe('REQUESTED');
