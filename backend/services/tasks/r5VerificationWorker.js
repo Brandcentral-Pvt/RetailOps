@@ -11,6 +11,7 @@ const { makePersistence,error,forbidden }=require('./corePersistence');
 const { makeAccess,assertCapability }=require('./currentAccess');
 const { makeControl }=require('../taskRuntimeControl');
 const outbox=require('../pems/replacementOutbox');
+const {grantWrite,revokeWrite}=require('../pems/replacementExecutionPersistence');
 const id=()=>randomUUID().replace(/-/g,'').slice(0,24);
 const enabled=()=>process.env.TASKS_R5_BUY_BOX_ENABLED==='true';
 const providerEnabled=()=>process.env.TASKS_R5_TRUSTED_PROVIDER_ENABLED==='true';
@@ -269,8 +270,12 @@ function makeVerificationR5({sql,getPool,resolveAccessProfile,security,explicitS
         actorId:'SYSTEM_R5',action:won?'R5_VERIFIED_RECOVERY':terminal?'R5_VERIFICATION_ESCALATED':'R5_VERIFICATION_RETRY',
         details:{jobId:job.Id,itemId:job.ItemId,decision:verdict.decision,reason:verdict.reason,
           attempt:job.AttemptCount,proofId,source:'TRUSTED_PROVIDER_GATE'}});
+      // Migration119 only accepts invalidations from a transaction that
+      // owns the exact task write grant. A system worker must obey that rule.
+      await grantWrite(tx,sql,row.Id);
       await outbox.append(tx,sql,row,row.ReplacementRevision,
         won?'BUY_BOX_VERIFIED':terminal?'BUY_BOX_ESCALATED':'BUY_BOX_RECHECK');
+      await revokeWrite(tx,sql,row.Id);
       return {processed:true,state:next,decision:verdict.decision,reason:verdict.reason,proofId};
     });
   }
