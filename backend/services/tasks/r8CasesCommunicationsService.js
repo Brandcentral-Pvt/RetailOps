@@ -249,7 +249,10 @@ function makeR8({sql,getPool,resolveAccessProfile,security,explicitSeller,
      for(const actor of [manager,worker,reviewer])
        access.assertPortfolio(actor,sellers,{active:true});
      if(receipt.replay)return receipt.replay;
-     const taskId=generateId(),at=clock();
+     // Manual occurrence identity uses actual admission wall time rather than
+     // a frozen verification/test clock. SQL requires a unique occurrence
+     // per template, millisecond and assignee, even for repeated manual work.
+     const taskId=generateId(),at=new Date();
      const view=JSON.stringify({r4Renderer:d.profileKey+'_V1',schemaVersion:1,
        versionId:v.Id,profileKey:d.profileKey,policyHash:configHash});
      await tx.request().input('template',sql.VarChar(50),v.TemplateId)
