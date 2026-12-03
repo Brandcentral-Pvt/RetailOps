@@ -150,15 +150,14 @@ async function createOOSTaskWithAssignment(data) {
   }
   var pool = await getPool();
   var templateResult = await pool.request()
-    .query("SELECT Id FROM PemsTaskTemplates WHERE TaskCode = 'OOS-RECON-001'");
+    .query("SELECT Id, IsActive FROM PemsTaskTemplates WHERE TaskCode = 'OOS-RECON-001'");
   if (!templateResult.recordset.length) {
     throw new Error('OOS-RECON-001 template not found');
   }
+  if (!templateResult.recordset[0].IsActive) {
+    throw new Error('OOS-RECON-001 template is retired. Use canonical OOS_REPLENISHMENT template with published version instead.');
+  }
   var templateId = templateResult.recordset[0].Id;
-  var templateResult2 = await pool.request()
-    .input('tid', sql.VarChar, templateResult.recordset[0].Id)
-    .query('SELECT * FROM PemsTaskTemplates WHERE Id = @tid');
-  var template = templateResult2.recordset[0];
   var createdTasks = [];
   var assigneeGroupsKeys = Object.keys(assigneeGroups);
   for (var i = 0; i < assigneeGroupsKeys.length; i++) {
@@ -178,7 +177,7 @@ async function createOOSTaskWithAssignment(data) {
     await pool.request()
       .input('id', sql.VarChar, taskId)
       .input('instanceCode', sql.VarChar, instanceCode)
-      .input('templateId', sql.VarChar, 'cf7dc8fb89884a2383cdde38')
+      .input('templateId', sql.VarChar, templateId)
       .input('sellerId', sql.VarChar, null)
       .input('sellerName', sql.NVarChar, '')
       .input('assignedTo', sql.VarChar, group.managerId)
