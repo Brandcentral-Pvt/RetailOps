@@ -254,7 +254,8 @@ function makeLegacyReconciliation({sql,getPool,resolveAccessProfile,security,
       const signatures=[];
       for(const record of records){
         const result=evaluated(record,config,row.ConfigHash,now);
-        signatures.push({itemId:record.itemId,snapshotHash:result.snapshotHash});
+        signatures.push({itemId:record.itemId,snapshotHash:result.snapshotHash,
+          status:result.status,blockers:result.blockers});
         if(result.evidenceMatched)evidenceMatched++;else held++;
         if(record.legacyStatus==='OPEN')legacyOpen++;
         else if(record.legacyId)legacyClosed++;
