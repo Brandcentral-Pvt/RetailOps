@@ -79,6 +79,8 @@ const tasksApi = {
   // Read-only bridge for existing DLY-004 OOS data; R6 admissions remain gated.
   // Canonical R6.2 is independent of the read-only legacy continuity.
   r6Status: (options={}) => call('/pems/r6/oos-work/status',options),
+  r6Escalations: (mode='review',page=1,limit=25) =>
+    call(withQuery('/pems/r6/oos-work/escalations',{mode,page,limit})),
   r6Tasks: (mode='employee',page=1,limit=25) =>
     call(withQuery('/pems/r6/oos-work/tasks',{mode,page,limit})),
   r6Task: (id,filters={}) =>
