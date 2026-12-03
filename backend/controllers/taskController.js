@@ -1,4 +1,5 @@
 const taskRuntimeControl = require('../services/taskRuntimeControl');
+const legacyCutover=require('../services/tasks/r15CutoverService');
 const { respondIfBlocked } = require('../middleware/taskRuntimeControl');
 const { isGlobalUserRole } = require('../utils/roleUtils');
 const { sql, getPool, generateId, withTransaction } = require('../database/db');
@@ -52,6 +53,7 @@ const respondOnTaskAccessDenial = (res, access) => {
  */
 exports.generateTasks = async (req, res) => {
     try {
+        await legacyCutover.assertLegacy('admit');
         await taskRuntimeControl.assertAllowed('admit');
         const { asinIds } = req.body;
         
@@ -93,6 +95,7 @@ exports.generateTasks = async (req, res) => {
             
             try {
                 await withTransaction(async tx => {
+                    await legacyCutover.assertLegacy('admit',{transaction:tx});
                     await taskRuntimeControl.assertAllowed('admit', { transaction: tx });
                 // Insert into Tasks table (for backwards-compatibility)
                 await tx.request()
@@ -318,6 +321,7 @@ exports.getTasks = async (req, res) => {
  */
 exports.updateTaskStatus = async (req, res) => {
     try {
+        await legacyCutover.assertLegacy('write');
         await taskRuntimeControl.assertAllowed('write');
         const { id } = req.params;
         const { status, completionRemarks } = req.body;
@@ -360,6 +364,7 @@ exports.updateTaskStatus = async (req, res) => {
  */
 exports.assignTask = async (req, res) => {
     try {
+        await legacyCutover.assertLegacy('write');
         await taskRuntimeControl.assertAllowed('write');
         const { id } = req.params;
         const { userId } = req.body;
@@ -387,6 +392,7 @@ exports.assignTask = async (req, res) => {
  */
 exports.deleteTask = async (req, res) => {
     try {
+        await legacyCutover.assertLegacy('write');
         await taskRuntimeControl.assertAllowed('write');
         const { id } = req.params;
         const pool = await getPool();
