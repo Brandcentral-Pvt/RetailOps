@@ -595,7 +595,8 @@ function makeR8({sql,getPool,resolveAccessProfile,security,explicitSeller,
    const cmd=contracts.command({requestId,expectedRevision});
    caseId=contracts.id(caseId);
    const input=policy.event(event,'CASE');
-   if(['REOPEN_REQUESTED','PROVIDER_CLOSED_REPORTED'].includes(input.eventType)&&
+   if((input.sourceKey==='EXTERNAL_RECEIPT'||
+     ['REOPEN_REQUESTED','PROVIDER_CLOSED_REPORTED'].includes(input.eventType))&&
      !input.externalReceipt)
      throw invalid('Provider closure or recorded reopening request requires an attributable portal receipt.');
    if(input.eventType==='PROVIDER_CLOSED_REPORTED'&&input.sourceKey!=='EXTERNAL_RECEIPT')
