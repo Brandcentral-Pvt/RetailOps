@@ -468,3 +468,245 @@ function TaskFrame({taskId,profile,mode,onBack,denied}){
    </>}
  </section>;
 }
+
+function ManagerSetup({profile,onOpen,denied}){
+ const [versions,setVersions]=useState([]),[chosen,setChosen]=useState(''),
+   [people,setPeople]=useState([]),[sellers,setSellers]=useState([]),
+   [tasks,setTasks]=useState([]),[definition,setDefinition]=useState(null),
+   [pinned,setPinned]=useState(null),[error,setError]=useState(''),[loading,setLoading]=useState(true);
+ const [config,setConfig]=useState({
+   sources:[],fallbackQueue:'',whatsapp:'',phone:'',email:''
+ });
+ const [assignment,setAssignment]=useState({
+   assigneeId:'',reviewerId:'',sellerIds:[],dueAt:''
+ });
+ const refresh=useCallback(async()=>{
+   setLoading(true);
+   try{
+     const [vs,users,ss,work]=await Promise.all([
+       tasksApi.canonicalVersions({limit:100}),tasksApi.canonicalOptions({limit:100}),
+       tasksApi.getSellers(),tasksApi.r8Tasks(profile,'management')
+     ]);
+     setVersions((vs.data?.versions||[]).filter(x=>x.profileKey===profile));
+     setPeople(users.data?.users||[]);
+     const raw=ss.data?.sellers||ss.data?.items||ss.data||[];
+     setSellers(Array.isArray(raw)?raw.map(x=>({
+       id:x.Id||x.id,name:x.Name||x.name,
+       marketplace:x.Marketplace||x.marketplace
+     })):[]);
+     setTasks(work.data?.tasks||[]);setError('');
+   }catch(e){if([401,403].includes(e?.status))denied();
+     else setError(e?.message||'R8 management data unavailable.');}
+   finally{setLoading(false);}
+ },[profile,denied]);
+ useEffect(()=>{void refresh();},[refresh]);
+ const selected=versions.find(x=>x.id===chosen);
+ useEffect(()=>{
+   if(!selected){setDefinition(null);setPinned(null);return undefined;}
+   let alive=true;
+   Promise.all([tasksApi.canonicalVersion(selected.templateId,selected.id),
+     selected.status==='PUBLISHED'?tasksApi.r8Policy(selected.id):Promise.resolve(null)])
+     .then(([d,p])=>{
+       if(!alive)return;
+       const def=d.data?.definition||null;
+       setDefinition(def);setPinned(p?.data?.config||null);
+       setAssignment(x=>({...x,reviewerId:def?.policy?.review?.reviewerId||'',
+         assigneeId:'',sellerIds:[]}));
+     }).catch(e=>{if(alive){if([401,403].includes(e?.status))denied();
+       else setError(e?.message||'Approved template unavailable.');}});
+   return()=>{alive=false;};
+ },[selected?.id,selected?.status,denied]);
+ const cmd=useAction(async result=>{
+   if(result?.id)onOpen(result.id);
+   await refresh();
+ },denied);
+ const set=(key,value)=>setConfig(x=>({...x,[key]:value}));
+ const setAssign=(key,value)=>setAssignment(x=>({...x,[key]:value}));
+ const publish=()=>cmd.execute('publish',{
+   expectedRevision:selected.revision,
+   configuration:{
+     clockMode:'ELAPSED_UTC',
+     responseTargetsMinutes:profile==='SUPPORT_CASES'?null:{
+       WHATSAPP:Number(config.whatsapp),PHONE:Number(config.phone),EMAIL:Number(config.email)
+     },
+     meetingMode:'EXPLICIT_MEETING_TIME',
+     approvedSourceKeys:config.sources,requiresNextAction:true,
+     fallbackQueue:config.fallbackQueue
+   }
+ },body=>tasksApi.r8Publish(chosen,body));
+ const assign=()=>cmd.execute('assign',{
+   expectedRevision:0,versionId:chosen,assigneeId:assignment.assigneeId,
+   reviewerId:assignment.reviewerId,sellerIds:assignment.sellerIds,
+   dueAtUtc:toUTC(assignment.dueAt)
+ },tasksApi.r8Assign);
+ return <div className="r8-stack" data-testid="r8-manager">
+   <Card size="small" title={'Reviewed '+PROFILE[profile].short+' policy and assignments'}
+     extra={<Button size="small" onClick={refresh} loading={loading}>Refresh</Button>}>
+     <div className="r8-stack">
+       <Alert showIcon type="warning"
+         message="Channel response clocks and authorized recipients require reviewed values"
+         description={profile==='SELLER_COMMUNICATION'?
+           'The workbook describes WhatsApp within 1 to 2 hours, phone immediate or same day, meetings as scheduled and email within 24 hours. Confirm explicit numeric elapsed-time targets rather than assuming business hours.':
+           'The workbook has no universal support-case response SLA. Each case needs its own next follow-up time, action and accountable owner.'}/>
+       <label className="r8-field">Canonical profile template version
+         <Select showSearch optionFilterProp="label" value={chosen||undefined}
+           placeholder={'Select '+PROFILE[profile].short+' version'} onChange={setChosen}
+           options={versions.map(v=>({value:v.id,
+             label:v.name+' v'+v.version+' ('+v.status+')'}))}/></label>
+       {selected&&<div className="r8-muted">
+         {pretty(selected.status)} | Version {selected.id} | No automatic messaging
+       </div>}
+       {selected?.status==='DRAFT'&&<>
+         <label className="r8-field">Approved external evidence types
+           <Select mode="multiple" value={config.sources} options={opts(SOURCES)}
+             onChange={v=>set('sources',v)}/></label>
+         <Field label="Escalation fallback queue" value={config.fallbackQueue}
+           onChange={v=>set('fallbackQueue',v)}/>
+         {profile==='SELLER_COMMUNICATION'&&<div className="r8-two">
+           <Field label="WhatsApp target (elapsed minutes)" type="number"
+             value={config.whatsapp} onChange={v=>set('whatsapp',v)}/>
+           <Field label="Phone target (elapsed minutes)" type="number"
+             value={config.phone} onChange={v=>set('phone',v)}/>
+           <Field label="Email target (elapsed minutes)" type="number"
+             value={config.email} onChange={v=>set('email',v)}/>
+         </div>}
+         <Button type="primary" onClick={publish} loading={cmd.busy}
+           disabled={!selected.readiness?.policyComplete||!config.sources.length||
+             !config.fallbackQueue||
+             (profile==='SUPPORT_CASES'&&!config.sources.includes('MANUAL_PORTAL'))||
+             (profile==='SELLER_COMMUNICATION'&&
+               (!config.whatsapp||!config.phone||!config.email))}>
+           Publish reviewed response and evidence policy</Button>
+       </>}
+       {selected?.status==='PUBLISHED'&&pinned&&<>
+         {pinned.responseTargetsMinutes&&<Alert showIcon type="info"
+           message="Published channel response targets"
+           description={Object.entries(pinned.responseTargetsMinutes)
+             .map(([key,value])=>pretty(key)+': '+value+' minutes').join(' | ')}/>}
+         <Typography.Title level={5}>Assign current seller portfolio</Typography.Title>
+         <div className="r8-two">
+           <label className="r8-field">Assigned employee
+             <Select showSearch optionFilterProp="label"
+               value={assignment.assigneeId||undefined}
+               options={people.filter(u=>u.canExecute&&
+                 definition?.policy?.assignment?.assigneeIds?.includes(u.id))
+                 .map(u=>({value:u.id,label:u.name}))}
+               onChange={v=>setAssign('assigneeId',v)}/></label>
+           <label className="r8-field">Independent reviewer
+             <Select disabled value={assignment.reviewerId||undefined}
+               options={people.filter(u=>u.canReview).map(u=>({value:u.id,label:u.name}))}/></label>
+           <label className="r8-field">Authorized seller assignments
+             <Select mode="multiple" value={assignment.sellerIds}
+               options={sellers.map(s=>({value:s.id,
+                 label:s.name+' ('+s.marketplace+')'}))}
+               onChange={v=>setAssign('sellerIds',v)}/></label>
+           <Field label="Task review due date and time" type="datetime-local"
+             value={assignment.dueAt} onChange={v=>setAssign('dueAt',v)}/>
+         </div>
+         <Button type="primary" onClick={assign} loading={cmd.busy}
+           disabled={!assignment.assigneeId||!assignment.reviewerId||
+             !assignment.sellerIds.length||!assignment.dueAt}>
+           Assign source-linked seller coordination</Button>
+       </>}
+     </div>
+   </Card>
+   {cmd.error&&<Alert type="error" showIcon message={cmd.error}/>}
+   {error&&<Alert type="error" showIcon message={error}/>}
+   <Card size="small" title="Existing authorized tasks">
+     {tasks.length?tasks.map(t=><Button key={t.id} block
+       onClick={()=>onOpen(t.id)}>{t.title} | {pretty(t.status)} | {t.id.slice(0,8)}</Button>):
+       <Empty description="No authorized case or seller coordination assignments"/>}
+   </Card>
+ </div>;
+}
+export default function CoordinationR8Page({profileKey='SUPPORT_CASES'}){
+ const profile=PROFILE[profileKey]?profileKey:'SUPPORT_CASES';
+ const {user,hasPermission}=useAuth();
+ const [params,setParams]=useSearchParams(),navigate=useNavigate();
+ const [mode,setMode]=useState(twoModes.includes(params.get('mode'))?
+   params.get('mode'):'employee');
+ const [selected,setSelected]=useState(params.get('task')||'');
+ const [state,setState]=useState('loading'),[error,setError]=useState(''),
+   [tasks,setTasks]=useState([]),[loading,setLoading]=useState(false);
+ const actorId=user?.Id||user?.id||user?._id;
+ const denied=useCallback(()=>{setState('denied');setTasks([]);setSelected('');},[]);
+ useEffect(()=>{
+   if(!actorId)return undefined;
+   let live=true;
+   tasksApi.r8Status().then(r=>{if(live)setState(r.data?.enabled?'ready':'disabled');})
+     .catch(e=>{if(live){setState([401,403].includes(e?.status)?'denied':'error');
+       setError(e?.message||'Shared case and seller inbox status unavailable.');}});
+   return()=>{live=false;};
+ },[actorId]);
+ const load=useCallback(async()=>{
+   if(state!=='ready')return;
+   setLoading(true);
+   try{const r=await tasksApi.r8Tasks(profile,mode);
+     setTasks(r.data?.tasks||[]);setError('');
+   }catch(e){if([401,403].includes(e?.status))denied();
+     else setError(e?.message||'Authorized coordination assignments unavailable.');}
+   finally{setLoading(false);}
+ },[state,profile,mode,denied]);
+ useEffect(()=>{if(mode!=='management')void load();},[load,mode]);
+ const open=id=>{
+   setSelected(id);
+   const next=new URLSearchParams(params);next.set('task',id);setParams(next);
+ };
+ const back=()=>{
+   setSelected('');
+   const next=new URLSearchParams(params);next.delete('task');setParams(next);
+   void load();
+ };
+ const switchMode=value=>{
+   setMode(value);setSelected('');
+   const next=new URLSearchParams(params);
+   next.set('mode',value);next.delete('task');setParams(next);
+ };
+ if(state==='loading')return <div className="r8-panel"><Spin/></div>;
+ if(state==='disabled')return <Alert type="info" showIcon
+   message="Canonical support and seller communication workspaces are disabled"
+   description="Migration130 and reviewed response clocks must be accepted before enabling R8."/>;
+ if(state==='denied')return <Alert type="error" showIcon
+   message="Current case or seller task authorization has been revoked"/>;
+ if(state==='error')return <Alert type="error" showIcon message={error}/>;
+ return <main className="r8-workspace">
+   <div className="r8-heading">
+     <div><div className="r8-muted">TASKS / {PROFILE[profile].short}</div>
+       <Typography.Title level={3}>{PROFILE[profile].name}</Typography.Title>
+       <p className="r8-muted">External provider accounts, current seller permissions,
+         explicit follow-ups and independent work review</p></div>
+     <Button onClick={()=>navigate('/tasks/my-day')}>Back to Tasks</Button>
+   </div>
+   <div className="r8-actions r8-modes">
+     {twoModes.filter(x=>x==='employee'||(x==='review'&&
+       hasPermission('tasks_approve'))||(x==='management'&&
+       hasPermission('tasks_manage'))).map(x=><Button key={x}
+       type={mode===x?'primary':'default'} onClick={()=>switchMode(x)}>
+       {x==='employee'?'My work':x==='review'?'Review work':'Operations'}
+     </Button>)}
+   </div>
+   {selected?<TaskFrame taskId={selected} profile={profile} mode={mode}
+     onBack={back} denied={denied}/>:
+     mode==='management'?<ManagerSetup profile={profile} onOpen={open} denied={denied}/>:
+     <section className="r8-panel" data-testid="r8-task-list">
+       <div className="r8-heading">
+         <Typography.Title level={5}>
+           {mode==='review'?'Sealed daily source reports':'My assigned case and seller workflows'}
+         </Typography.Title>
+         <Button onClick={load} icon={<RefreshCw size={15}/>}
+           loading={loading}>Refresh</Button>
+       </div>
+       {error&&<Alert type="error" showIcon message={error}/>}
+       {loading?<Spin/>:tasks.length?tasks.map(t=><Card size="small" key={t.id}
+         hoverable onClick={()=>open(t.id)}>
+         <div className="r8-heading"><div><strong>{t.title}</strong>
+           <div className="r8-muted">{t.id} | Due {stamp(t.dueAtUtc)}</div>
+         </div>{status(t.status)}</div>
+       </Card>):<Empty description="No authorized case or communication tasks"/>}
+     </section>}
+   <div className="r8-muted">
+     {profile==='SUPPORT_CASES'?<ClipboardList size={15}/>:<MessagesSquare size={15}/>}
+     {' '} Daily work acceptance never automatically closes a support case or confirms seller message delivery.
+   </div>
+ </main>;
+}
