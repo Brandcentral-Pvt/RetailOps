@@ -41,8 +41,9 @@ function useCommand(onSuccess,onDenied){
   return {busy,pending,error,execute};
 }
 const Status=({value})=><Tag color={
-  value==='APPROVED'?'green':value==='SUBMITTED'?'blue':
-  value==='REWORK'?'orange':value==='OPEN'?'red':'default'}>{pretty(value)}</Tag>;
+  ['APPROVED','VERIFIED','RECOVERED'].includes(value)?'green':
+  ['SUBMITTED','PENDING','RETRY','LEASED'].includes(value)?'blue':
+  ['REWORK','ESCALATED'].includes(value)?'orange':value==='OPEN'?'red':'default'}>{pretty(value)}</Tag>;
 function ActionDrawer({item,task,onClose,onSaved,onDenied}){
   const [form,setForm]=useState({disposition:'INVESTIGATING',sourceKey:'MANUAL',
     note:'',externalReceipt:'',etaDate:'',followUpDate:''});
@@ -129,6 +130,14 @@ function TaskFrame({taskId,mode,onBack,onDenied}){
       render:(v,row)=>instant(v||row.legacyEtaDate)},
     {title:'Next follow-up',dataIndex:'followUpDate',width:165,
       render:(v,row)=>instant(v||row.legacyFollowUpDate)},
+    {title:'System verification',dataIndex:'verificationState',width:160,
+      render:v=><Status value={v||'NOT_SCHEDULED'}/>},
+    {title:'Outcome',dataIndex:'outcome',width:140,
+      render:v=><Status value={v||'OPEN'}/>},
+    {title:'Checks',dataIndex:'verificationAttempts',width:90,render:v=>v??0},
+    {title:'Next verification',dataIndex:'nextVerificationAtUtc',width:180,render:instant},
+    {title:'Verification diagnostic',dataIndex:'verificationDiagnostic',width:205,
+      render:v=><span className="r6-muted">{pretty(v)}</span>},
     {title:'Incident ID',dataIndex:'incidentId',width:160},
   ];
   return <div className="r6-panel" data-testid="r6-task-frame">
@@ -144,7 +153,17 @@ function TaskFrame({taskId,mode,onBack,onDenied}){
         <div className="r6-muted">Due {instant(task.dueAtUtc)} | Revision {task.revision}</div>
       </div><Status value={task.status}/></div>
       <Alert type="warning" showIcon message="Business recovery is not certified"
-        description="This workflow records investigations, seller commitments and human review. A separately certified source is required before any incident can be called recovered."/>
+        description="Human work acceptance, ETA and imported receipts cannot certify stock. The live trusted provider adapter is not installed, and legacy incidents remain authoritative until reconciliation."/>
+      {detail.verification?.enabled&&<section className="r6-verification" data-testid="r6-verification-summary">
+        <div><strong>{detail.verification.summary?.verified??0}</strong><span>Proof verified</span></div>
+        <div><strong>{detail.verification.summary?.pending??0}</strong><span>Awaiting checks</span></div>
+        <div><strong>{detail.verification.summary?.escalated??0}</strong><span>Escalated</span></div>
+        <div><strong>{pretty(detail.businessOutcome)}</strong><span>Business outcome</span></div>
+      </section>}
+      {detail.verification?.enabled&&!detail.verification.liveProviderCertified&&
+        <Alert type="info" showIcon
+          message="Durable verification is enabled, but no certified live stock adapter is installed"
+          description="The worker retries within the approved follow-up policy and escalates unverifiable items instead of inventing recovered stock."/>}
       <div className="r6-heading">
         <div className="r6-muted">{detail.pagination?.total||0} pinned open incident(s) | Independent reviewer {task.reviewerId}</div>
         <div className="r6-actions">
@@ -175,6 +194,15 @@ function TaskFrame({taskId,mode,onBack,onDenied}){
       <Table size="small" rowKey="id" columns={columns} dataSource={detail.items}
         scroll={{x:1440}} pagination={{pageSize:50,current:page,total:detail.pagination?.total||0,
           showSizeChanger:false,onChange:setPage}}/>
+      {detail.escalations?.length>0&&
+        <Card size="small" title="Unresolved stock verification escalations"
+          data-testid="r6-escalations">
+          {detail.escalations.map(e=><div className="r6-escalation" key={e.id}>
+            <div><Status value="ESCALATED"/> <strong>{pretty(e.reason)}</strong></div>
+            <div className="r6-muted">Item {e.itemId} | Reviewer {e.reviewerId||'Not currently authorized'}</div>
+            <div className="r6-muted">Fallback queue {e.fallbackQueue} | {instant(e.createdAtUtc)}</div>
+          </div>)}
+        </Card>}
       {detail.reviews?.length>0&&<Card size="small" title="Review history">
         {detail.reviews.map(r=><p key={r.id}><Status value={r.decision}/> {instant(r.createdAtUtc)} | {r.feedback||'No feedback'}</p>)}
       </Card>}
