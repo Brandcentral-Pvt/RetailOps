@@ -108,8 +108,7 @@ function makeArchive({sql,getPool,resolveAccessProfile,security,explicitSeller})
  }
  async function release({actorId}){
    // This is read-only; no web route can change the cutover mode.
-   await db.transaction(async tx=>{const u=await current(tx,actorId);await access.administrator(tx,u.Id);});
-   return cutover.makeCutover({sql,getPool}).preflight();
+   return db.transaction(async tx=>{const u=await current(tx,actorId);await access.administrator(tx,u.Id);const state=await cutover.currentState(tx,{force:true}),inventory=await cutover.inventory(tx,sql);const prior=(await tx.request().query("SELECT TOP(1) Epoch epoch,InventoryJson inventory FROM dbo.TasksR15CutoverAudit WHERE Mode='CANONICAL_ONLY' ORDER BY Epoch DESC")).recordset[0];return {state,inventory,reconciliation:prior?{baselineEpoch:prior.epoch,match:JSON.parse(prior.inventory).identityHash===inventory.identityHash}:null,independentCertification:false};});
  }
  return {status,list,detail,download,release};
 }
