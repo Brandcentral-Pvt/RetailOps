@@ -79,8 +79,8 @@ function line(raw,approvedPolicy) {
     'sourceBatchHash'], 'PO line');
   const p=policy(approvedPolicy);
   const normalized={
-    sellerId:text(raw.sellerId,'seller',80),
-    marketplace:text(raw.marketplace,'marketplace',80),
+    sellerId:text(raw.sellerId,'seller',50),
+    marketplace:text(raw.marketplace,'marketplace',50),
     sourceAccountId:text(raw.sourceAccountId,'provider account',100),
     externalPoId:text(raw.externalPoId,'external PO',120),
     externalLineId:text(raw.externalLineId,'external line',120),
@@ -107,7 +107,7 @@ function line(raw,approvedPolicy) {
 }
 function identity(l) {
   return digest([l.sellerId,l.marketplace,l.sourceAccountId,
-    l.externalPoId,l.externalLineId,l.asin,l.fcCode]);
+    l.externalPoId,l.externalLineId]);
 }
 function prepareImport(rawLines,p,existing=[]) {
   if(!Array.isArray(rawLines)||rawLines.length===0||rawLines.length>2000||
@@ -121,7 +121,7 @@ function prepareImport(rawLines,p,existing=[]) {
     const old=prior.get(key);
     if(old) {
       // Never reset accepted quantity on retry or changed source records.
-      const changed=['orderedQuantity','approvedUnitMinor','approvedPriceRef','poCloseAtUtc']
+      const changed=['asin','fcCode','currency','orderedQuantity','approvedUnitMinor','approvedPriceRef','poCloseAtUtc']
         .some(k=>l[k]!==old[k]);
       return {identity:key,result:changed?'CONFLICT_REQUIRES_REVIEW':'EXISTING_UNCHANGED',
         acceptedQuantity:integer(old.acceptedQuantity,'prior accepted quantity'),
@@ -148,50 +148,62 @@ function checkpoint(utcInstant,p) {
     confirm:classify(v.confirmWeekday,v.confirmCutoffLocal),
     workday:v.workdays.includes(day)};
 }
-function state(events,orderedQuantity) {
+function state(events,orderedQuantity,approvedUnitMinor) {
   integer(orderedQuantity,'ordered quantity',false);
   if(!Array.isArray(events))throw invalid('PO timeline is required.');
+  if(approvedUnitMinor!==undefined)money(approvedUnitMinor,'approved price');
+  const seenReceipts=new Set();let lastTime=-Infinity;
   const s={acceptedQuantity:0,invoicedQuantity:0,priceDisputeOpen:false,
     importAccepted:false,externalClosed:false,handoffRequested:false,
-    handoffAccepted:false,exceptionOpen:false};
+    handoffAccepted:false,exceptionOpen:false,prepared:false,closeRequested:false,reopenRequested:false,extensionRequested:false,extensionConfirmed:false,approvedUnitMinor:approvedUnitMinor??null,nextFollowUpAtUtc:null,exceptionOwnerId:null};
   for(const e of events) {
     exact(e,['kind','quantity','unitMinor','externalReceipt','occurredAtUtc',
       'actorId','ownerId','dueAtUtc'], 'PO event');
     if(!eventKinds.includes(e.kind))throw invalid('Unknown PO event.');
-    utc(e.occurredAtUtc);
+    const at=Date.parse(utc(e.occurredAtUtc));
+    if(at<lastTime)throw invalid('PO event timestamps cannot move backward.');lastTime=at;
     text(e.actorId,'actor');
     if(!e.externalReceipt||typeof e.externalReceipt!=='string')
       throw invalid('A source receipt is required for every PO milestone.');
     text(e.externalReceipt,'source receipt',250);
+    const receiptKey=JSON.stringify([e.kind,e.externalReceipt]);
+    if(seenReceipts.has(receiptKey))throw invalid('Duplicate PO milestone receipt.');seenReceipts.add(receiptKey);
     if(e.quantity!==undefined)integer(e.quantity,'event quantity');
     if(e.unitMinor!==undefined)money(e.unitMinor,'event unit price');
     switch(e.kind) {
-      case 'IMPORT_ACCEPTED':s.importAccepted=true;break;
+      case 'IMPORT_PREPARED':s.prepared=true;break;
+      case 'IMPORT_ACCEPTED':if(!s.prepared)throw invalid('Prepare an import before confirming it.');s.importAccepted=true;break;
+      case 'IMPORT_REJECTED':if(!s.prepared||s.importAccepted)throw invalid('Invalid import rejection.');s.prepared=false;break;
       case 'SELLER_ACCEPTED':
-        if(!s.importAccepted)throw invalid('Seller acceptance requires imported PO.');
+        if(!s.importAccepted||s.externalClosed)throw invalid('Seller acceptance requires open imported PO.');
         if(e.quantity===undefined||e.quantity<s.acceptedQuantity||
           e.quantity>orderedQuantity)throw invalid('Seller quantity must be cumulative and bounded.');
-        s.acceptedQuantity=e.quantity;break;
-      case 'PRICE_DISPUTED':s.priceDisputeOpen=true;break;
-      case 'PRICE_CORRECTED':s.priceDisputeOpen=false;break;
+        s.acceptedQuantity=e.quantity;s.handoffRequested=false;s.handoffAccepted=false;break;
+      case 'PRICE_DISPUTED':if(s.externalClosed||!s.importAccepted)throw invalid('Dispute requires open imported PO.');s.priceDisputeOpen=true;s.handoffRequested=false;s.handoffAccepted=false;break;
+      case 'PRICE_CORRECTED':if(!s.priceDisputeOpen||e.unitMinor===undefined||e.unitMinor!==approvedUnitMinor)throw invalid('Correction needs the pinned approved unit price.');s.priceDisputeOpen=false;break;
+      case 'QUANTITY_REINSTATED':if(s.externalClosed||!s.importAccepted||e.quantity===undefined||e.quantity!==orderedQuantity)throw invalid('Reinstatement requires confirmed original order quantity; new quantities require a reviewed source amendment.');break;
+      case 'EXTENSION_REQUESTED':if(s.externalClosed||!e.dueAtUtc)throw invalid('Extension request needs an open PO and proposed due date.');s.extensionRequested=true;utc(e.dueAtUtc);break;
+      case 'EXTENSION_CONFIRMED':if(!s.extensionRequested||!e.dueAtUtc)throw invalid('Extension requires requested and externally confirmed due date.');s.extensionConfirmed=true;s.extensionRequested=false;s.extendedDueAtUtc=utc(e.dueAtUtc);break;
       case 'ACCOUNTS_HANDOFF_REQUESTED':
-        if(!s.importAccepted||s.priceDisputeOpen||s.acceptedQuantity===0)
+        if(!s.importAccepted||s.externalClosed||s.priceDisputeOpen||s.acceptedQuantity<=s.invoicedQuantity||(!s.handoffAccepted&&s.handoffRequested))
           throw invalid('Cannot hand off unaccepted or disputed PO.');
         s.handoffRequested=true;break;
       case 'ACCOUNTS_HANDOFF_ACCEPTED':
-        if(!s.handoffRequested)throw invalid('Accounts must receive an explicit handoff first.');
+        if(!s.handoffRequested||s.handoffAccepted||s.externalClosed||s.priceDisputeOpen)throw invalid('Accounts must receive an explicit valid handoff first.');
         s.handoffAccepted=true;break;
       case 'INVOICE_RECORDED':
-        if(!s.handoffAccepted||s.priceDisputeOpen||e.quantity===undefined||
+        if(!s.handoffAccepted||s.externalClosed||s.priceDisputeOpen||e.unitMinor===undefined||e.unitMinor!==approvedUnitMinor||e.quantity===undefined||
           e.quantity<=0||s.invoicedQuantity+e.quantity>s.acceptedQuantity)
           throw invalid('Invoice exceeds accepted quantity or lacks approved handoff.');
         s.invoicedQuantity+=e.quantity;break;
-      case 'CLOSE_CONFIRMED':s.externalClosed=true;break;
-      case 'REOPEN_CONFIRMED':s.externalClosed=false;break;
+      case 'CLOSE_REQUESTED':if(s.externalClosed)throw invalid('PO is already closed.');s.closeRequested=true;break;
+      case 'CLOSE_CONFIRMED':if(!s.closeRequested||s.externalClosed)throw invalid('External close requires a prior request.');s.externalClosed=true;s.closeRequested=false;s.handoffAccepted=false;s.handoffRequested=false;break;
+      case 'REOPEN_REQUESTED':if(!s.externalClosed)throw invalid('Reopen requires closed PO.');s.reopenRequested=true;break;
+      case 'REOPEN_CONFIRMED':if(!s.reopenRequested||!s.externalClosed)throw invalid('Reopen confirmation requires a prior request.');s.externalClosed=false;s.reopenRequested=false;break;
       case 'EXCEPTION_RAISED':
         if(!e.ownerId||!e.dueAtUtc)throw invalid('Exception owner and next due time required.');
-        text(e.ownerId,'exception owner');utc(e.dueAtUtc);s.exceptionOpen=true;break;
-      case 'EXCEPTION_RESOLVED':s.exceptionOpen=false;break;
+        text(e.ownerId,'exception owner');s.nextFollowUpAtUtc=utc(e.dueAtUtc);if(Date.parse(s.nextFollowUpAtUtc)<=at)throw invalid('Follow-up must follow observation.');s.exceptionOwnerId=e.ownerId;s.exceptionOpen=true;break;
+      case 'EXCEPTION_RESOLVED':if(!s.exceptionOpen)throw invalid('No open exception to resolve.');s.exceptionOpen=false;s.nextFollowUpAtUtc=null;s.exceptionOwnerId=null;break;
       default:break;
     }
   }
@@ -199,4 +211,4 @@ function state(events,orderedQuantity) {
     s.acceptedQuantity>s.invoicedQuantity&&!s.externalClosed,
     fullyInvoiced:s.acceptedQuantity>0&&s.invoicedQuantity===s.acceptedQuantity});
 }
-module.exports={policy,line,identity,prepareImport,checkpoint,state,eventKinds};
+module.exports={policy,line,identity,prepareImport,checkpoint,state,eventKinds,hash:digest};
