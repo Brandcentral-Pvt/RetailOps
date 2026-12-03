@@ -166,13 +166,20 @@ function makeLegacyReconciliation({sql,getPool,resolveAccessProfile,security,
       "ORDER BY i.SellerId,i.AsinCode,i.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY";
     return (await req.query(query)).recordset;
   }
-  async function latestReviews(tx,taskId){
-    return (await tx.request().input('task',sql.VarChar(50),taskId).query(
-      "SELECT Id id,ItemId itemId,IncidentId incidentId,ProofId proofId,"+
-      "Decision decision,Reason reason,SnapshotHash snapshotHash,"+
-      "ReviewedBy reviewerId,ReviewedAtUtc reviewedAtUtc "+
-      "FROM dbo.PemsR6LegacyReconciliationReviews WHERE TaskInstanceId=@task "+
-      "ORDER BY ReviewedAtUtc DESC,Id DESC"
+  async function latestReviews(tx,taskId,itemIds){
+    if(!itemIds.length)return [];
+    return (await tx.request().input('task',sql.VarChar(50),taskId)
+      .input('items',sql.NVarChar(sql.MAX),JSON.stringify(itemIds)).query(
+      "WITH ranked AS(SELECT r.Id id,r.ItemId itemId,r.IncidentId incidentId,"+
+      "r.ProofId proofId,r.Decision decision,r.Reason reason,"+
+      "r.SnapshotHash snapshotHash,r.ReviewedBy reviewerId,"+
+      "r.ReviewedAtUtc reviewedAtUtc,"+
+      "ROW_NUMBER() OVER(PARTITION BY r.ItemId ORDER BY r.ReviewedAtUtc DESC,r.Id DESC) rn "+
+      "FROM dbo.PemsR6LegacyReconciliationReviews r "+
+      "JOIN OPENJSON(@items) x ON x.value=r.ItemId "+
+      "WHERE r.TaskInstanceId=@task) "+
+      "SELECT id,itemId,incidentId,proofId,decision,reason,snapshotHash,"+
+      "reviewerId,reviewedAtUtc FROM ranked WHERE rn=1"
     )).recordset;
   }
   function evaluated(row,config,hash,now){
@@ -203,7 +210,7 @@ function makeLegacyReconciliation({sql,getPool,resolveAccessProfile,security,
         "SELECT COUNT_BIG(*) n FROM dbo.PemsR6OosItems WHERE TaskInstanceId=@task"
       )).recordset[0].n);
       const now=clock().toISOString();
-      const reviews=await latestReviews(tx,row.Id);
+      const reviews=await latestReviews(tx,row.Id,records.map(r=>r.itemId));
       const last=new Map();
       for(const r of reviews)if(!last.has(r.itemId))last.set(r.itemId,r);
       const items=records.map(rec=>{
