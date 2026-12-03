@@ -1,0 +1,84 @@
+name: Tasks R6.3 Durable OOS Verification
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/migrations/127_tasks_r6_oos_verification.js'
+      - 'backend/services/tasks/r6*'
+      - 'backend/__tests__/integration/tasksRebuildR6SqlServer.test.js'
+      - 'backend/testUtils/r6*'
+      - 'backend/server.js'
+      - 'backend/.env.example'
+      - 'src/modules/tasks/pages/OosR6Page.jsx'
+      - 'src/modules/tasks/pages/oosR6.css'
+      - 'tests/tasks-rebuild-r6-execution.spec.js'
+      - '.github/workflows/tasks-rebuild-r6-verification.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sqlserver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: 'R63_CI_${{ github.run_id }}_!'
+        ports:
+          - 1433:1433
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - name: R6.3 migration replay and real SQL verification, R4/R5 compatibility
+        working-directory: backend
+        env:
+          TASKS_R6_SQL_SMOKE: '1'
+          PEMS_TEST_SQLSERVER_PASSWORD: 'R63_CI_${{ github.run_id }}_!'
+        run: npm test -- --runInBand __tests__/integration/tasksRebuildR6SqlServer.test.js
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Syntax and source/employee policy checks
+        run: |
+          node --check backend/migrations/127_tasks_r6_oos_verification.js
+          node --check backend/services/tasks/r6VerificationWorker.js
+          node --check backend/services/tasks/r6OosService.js
+          node --check backend/server.js
+          node --test backend/testUtils/r6OosPolicy.node.cjs backend/testUtils/r6OosActions.node.cjs
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - name: Current actor, scoped request and false proof route regression
+        working-directory: backend
+        run: npm test -- --runInBand __tests__/routes/tasksR6OosRoutes.test.js
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: R6 monitoring, escalation, disabled-state and responsive browser checks
+        run: npx playwright test tests/tasks-rebuild-r6-execution.spec.js
+      - name: Retain R6 verification browser traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tasks-r6-3-browser
+          path: test-results/
+          retention-days: 7
