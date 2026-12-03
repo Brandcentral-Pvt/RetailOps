@@ -67,7 +67,7 @@ suite('R11 manual and bulk listing evidence on disposable SQL Server',()=>{
  const query=(statement,params={})=>{const r=pool.request();for(const [k,v] of Object.entries(params))r.input(k,v);return r.query(statement);};
  const rows=async(s,p)=>(await query(s,p)).recordset;
  const deps=()=>({sql,getPool:async()=>pool,resolveAccessProfile:async row=>({permissions:perms[row.Id]||[]}),security,explicitSeller,clock:()=>new Date(tick)});
- const row=(over={})=>({sellerId:'s1',marketplace:'amazon.in',sourceAccountId:'acct1',catalogId:'a1',asin:'B000000001',sku:'SKU1',parentage:'STANDALONE',parentAsin:null,parentSku:null,relationshipType:'',updateDelete:'PartialUpdate',before:{title:'Old title'},changes:{title:{operation:'SET',value:'New title'}},sourceReceipt:'listing-source',observedAtUtc:date(-30),rationale:'Approved optimization rationale',...over});
+ const row=(over={})=>({sellerId:'s1',marketplace:'amazon.in',sourceAccountId:'acct1',catalogId:'a1',asin:'B000000001',sku:'SKU1',parentage:'STANDALONE',parentAsin:null,parentSku:null,relationshipType:'',updateDelete:'PartialUpdate',before:{title:'Old title'},changes:{title:{operation:'SET',value:'New title'}},sourceReceipt:'listing-source',observedAtUtc:new Date(Date.now()-30*60000).toISOString(),rationale:'Approved optimization rationale',...over});
  const cmd=(task,action)=>({actorId:'worker',taskId:task.id,requestId:uid(),expectedRevision:task.revision,action});
  const run=async(task,action)=>{task.revision=(await svc.command(cmd(task,action))).revision;};
  const add=async(task,input)=>{const r=await svc.createBatch({actorId:'worker',taskId:task.id,requestId:uid(),expectedRevision:task.revision,input});task.revision=r.revision;return r;};
