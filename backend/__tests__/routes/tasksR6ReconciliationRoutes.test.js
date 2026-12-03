@@ -14,7 +14,7 @@ jest.mock('../../middleware/auth',()=>({
   }
 }));
 jest.mock('../../services/tasks/r6LegacyReconciliationService',()=>({
-  status:jest.fn(),preview:jest.fn(),review:jest.fn()
+  status:jest.fn(),preview:jest.fn(),preflight:jest.fn(),review:jest.fn()
 }));
 const service=require('../../services/tasks/r6LegacyReconciliationService');
 const router=require('../../routes/pems/r6ReconciliationRoutes');
@@ -26,6 +26,7 @@ beforeEach(()=>{
  jest.resetAllMocks();
  service.status.mockResolvedValue({enabled:true,automatedLegacyClosure:false});
  service.preview.mockResolvedValue({taskId:'task1',items:[],automatedLegacyClosure:false});
+ service.preflight.mockResolvedValue({taskId:'task1',cutoverReady:false});
  service.review.mockResolvedValue({legacyClosed:false});
 });
 test('all routes require a current authenticated actor and prevent cross-role writes',async()=>{
@@ -86,4 +87,18 @@ test('database errors stay private and disabled or revoked mode returns explicit
  mockActor.value={Id:'reviewer',permissions:['tasks_view']};
  response=await request(app).post(base+'/tasks/task1/reviews').send({});
  expect(response.status).toBe(403);
+});
+
+test('cutover dry-run report remains task-scoped and does not expose closure controls',async()=>{
+  const r=await request(app).get(base+'/tasks/task1/preflight');
+  expect(r.status).toBe(200);
+  expect(r.headers['cache-control']).toBe('private, no-store');
+  expect(service.preflight).toHaveBeenCalledWith({
+    actorId:'reviewer',taskId:'task1'
+  });
+  expect(r.body.data.cutoverReady).toBe(false);
+  expect((await request(app).get(base+'/tasks/task1/preflight?sellerId=other')).status)
+    .toBe(400);
+  expect((await request(app).post(base+'/tasks/task1/preflight').send({close:true})).status)
+    .toBe(404);
 });
