@@ -177,7 +177,8 @@ function labelBatch(raw,maximum){
    !raw.items.length||raw.items.length>maximum)throw bad('DF label batch exceeds approved size.');
  const ids=new Set();
  const items=raw.items.map(x=>{
-   exact(x,['orderId','outcome','occurredAtUtc','receipt','failureCode','note'],'label item result');
+   exact(x,['orderId','outcome','occurredAtUtc','receipt','failureCode','note',
+     'nextAction','nextFollowUpAtUtc'],'label item result');
    const orderId=id(x.orderId);
    if(ids.has(orderId))throw bad('Label batch repeats a shipment item.');
    ids.add(orderId);
@@ -190,10 +191,15 @@ function labelBatch(raw,maximum){
      throw bad('Successful label download cannot contain a failure reason.');
    if(x.outcome==='FAILED'&&x.receipt)
      throw bad('Failed label download cannot claim a successful receipt.');
+   if(x.outcome==='FAILED'&&(!x.nextAction||!x.nextFollowUpAtUtc))
+     throw bad('Failed label item needs a responsible follow-up and due time.');
    return {orderId,outcome:x.outcome,occurredAtUtc:iso(x.occurredAtUtc),
      receipt:x.receipt?txt(x.receipt,'label download receipt',4,200):null,
      failureCode:x.failureCode?txt(x.failureCode,'label failure code',3,80):null,
-     note:txt(x.note,'per-order label result',8,1200)};
+     note:txt(x.note,'per-order label result',8,1200),
+     nextAction:x.outcome==='FAILED'?
+       txt(x.nextAction,'failed label next action',8,1200):null,
+     nextFollowUpAtUtc:x.outcome==='FAILED'?iso(x.nextFollowUpAtUtc):null};
  });
  return {batchReference:txt(raw.batchReference,'provider batch reference',4,120),
    sourcePath:raw.sourcePath,recordedAtUtc:iso(raw.recordedAtUtc),items};
