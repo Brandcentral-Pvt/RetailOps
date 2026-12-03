@@ -80,6 +80,8 @@ const tasksApi = {
   // Canonical R6.2 is independent of the read-only legacy continuity.
   // R7: documented Accounting Central ASP, dispute sheet and vendor rechecks.
   // R8: provider-account qualified support cases and documented seller replies.
+  r15Status: (options={}) => call('/pems/r15/cutover/status',options),
+  r15Archive: (filters={},options={}) => call(withQuery('/pems/r15/cutover/archive',filters),options),
   // R14 canonical workload, action queue and release readiness.
   r14Status: (options={}) => call('/pems/r14/operations/status',options),
   r14Overview: (filters={},options={}) => call(withQuery('/pems/r14/operations/overview',filters),options),
