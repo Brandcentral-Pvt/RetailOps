@@ -1,5 +1,5 @@
 'use strict';
-// DLY-0010A/B source-backed purchase order operations.
+// DLY-0010A/B source-backed listing optimization.
 const {randomUUID}=require('node:crypto');
 const contracts=require('./canonicalContracts');
 const listing=require('./r11ListingPolicy');
@@ -49,7 +49,7 @@ function makeListingR11({sql,getPool,resolveAccessProfile,security,explicitSelle
      )).recordset[0]?.ready;
      if(result!==1)throw new Error('R11 migration or SQL integrity guard missing.');
    }catch(cause){throw Object.assign(error('TASKS_R11_SCHEMA_UNAVAILABLE',
-     'Listing line ledger and source policy are not installed.',503),{cause});}
+     'Listing diff ledger and source policy are not installed.',503),{cause});}
  }
  async function transaction(mode,fn){
    required();
@@ -319,6 +319,24 @@ function makeListingR11({sql,getPool,resolveAccessProfile,security,explicitSelle
 
 
 
+
+ async function catalog({actorId,taskId,sellerId,search='',page=1,limit=25}){
+   const p=pagination(page,limit);if(p.limit>50||typeof search!=='string'||search.length>100)throw invalid('Bounded catalog search required.');
+   return transaction(null,async tx=>{
+     const state=await authorized(tx,actorId,taskId,'view');
+     const seller=state.portfolio.find(x=>x.Id===contracts.id(sellerId));if(!seller)throw forbidden();
+     sellerScope(state,seller.Id,seller.Marketplace);
+     const rows=(await tx.request().input('seller',sql.VarChar(50),seller.Id).input('query',sql.NVarChar(100),search.trim())
+       .input('skip',sql.Int,p.skip).input('take',sql.Int,p.limit).query(
+       "SELECT a.Id catalogId,a.AsinCode asin,a.Sku sku,a.ParentAsin parentAsin,"+
+       "CASE WHEN a.ParentAsin IS NOT NULL AND a.ParentAsin<>'' AND a.ParentAsin<>a.AsinCode THEN 'CHILD' "+
+       "WHEN EXISTS(SELECT 1 FROM dbo.Asins c WHERE c.SellerId=a.SellerId AND c.ParentAsin=a.AsinCode AND c.AsinCode<>a.AsinCode AND c.Status='Active' AND ISNULL(c.SellerPauseOwned,0)=0) THEN 'PARENT' ELSE 'STANDALONE' END parentage,"+
+       "(SELECT CASE WHEN COUNT(*)=1 THEN MAX(p.Sku) END FROM dbo.Asins p WHERE p.SellerId=a.SellerId AND p.AsinCode=a.ParentAsin AND p.Status='Active' AND ISNULL(p.SellerPauseOwned,0)=0) parentSku "+
+       "FROM dbo.Asins a WHERE a.SellerId=@seller AND a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0 AND NULLIF(a.Sku,'') IS NOT NULL "+
+       "AND (@query='' OR CHARINDEX(@query,a.AsinCode)>0 OR CHARINDEX(@query,a.Sku)>0) ORDER BY a.AsinCode,a.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY")).recordset;
+     return {items:rows.map(r=>({...r,sellerId:seller.Id,marketplace:security.market(seller.Marketplace),parentAsin:r.parentage==='CHILD'?r.parentAsin:null,parentSku:r.parentage==='CHILD'?r.parentSku:null,relationshipType:r.parentage==='CHILD'?'variation':''})),pagination:{page:p.page,limit:p.limit,hasMore:rows.length===p.limit}};
+   });
+ }
  async function catalogCheck(tx,state,r){
    sellerScope(state,r.sellerId,r.marketplace);
    if(r.marketplace!==security.market(r.marketplace))throw invalid('Use canonical marketplace identifier.');
@@ -551,9 +569,9 @@ function makeListingR11({sql,getPool,resolveAccessProfile,security,explicitSelle
    });
  }
 
- return {status,publish,publishedPolicy,assign,list,workspace,sourceFile,createBatch,recordEvent,sealedSubmission,command,review};
+ return {status,publish,publishedPolicy,assign,list,workspace,catalog,sourceFile,createBatch,recordEvent,sealedSubmission,command,review};
 }
 let live;
 function service(){if(!live){const db=require('../../database/db');live=makeListingR11({...db,resolveAccessProfile:require('../accessProfileService').resolveAccessProfile,security:require('../sellerSecurity'),explicitSeller:require('../adsCanonicalScope').explicitSeller});}return live;}
-const METHODS=['status','publish','publishedPolicy','assign','list','workspace','sourceFile','createBatch','recordEvent','sealedSubmission','command','review'];
+const METHODS=['status','publish','publishedPolicy','assign','list','workspace','catalog','sourceFile','createBatch','recordEvent','sealedSubmission','command','review'];
 module.exports={enabled,makeListingR11,...Object.fromEntries(METHODS.map(k=>[k,args=>service()[k](args)]))};
