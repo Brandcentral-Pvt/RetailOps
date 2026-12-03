@@ -59,12 +59,12 @@ function makeOperationsR14({sql,getPool,resolveAccessProfile,security,explicitSe
    const role=filters.mode==='employee'?'t.AssignedTo=@actor':filters.mode==='review'?"t.ReviewerId=@actor AND t.AssignedTo<>@actor AND t.Status IN('SUBMITTED','APPROVED','REWORK')":'1=1';
    const base="SELECT s.Id,s.Marketplace,"+security.marketplaceSql('s')+" MarketNormalized INTO #R14Allowed FROM dbo.Sellers s"+sellerWhere+" AND s.IsActive=1;CREATE UNIQUE CLUSTERED INDEX IX_R14Allowed ON #R14Allowed(Id);"+
      "SELECT t.Id,v.ProfileKey,t.Title,t.Priority,t.Status,t.AssignedTo,t.ReviewerId,t.DueDate,t.ReplacementRevision,portfolio.SellerCount,CAST(CASE WHEN t.DueDate<@now AND t.Status NOT IN"+terminal+" THEN 1 ELSE 0 END AS bit) Overdue "+
-     "INTO #R14Scope FROM dbo.PemsTaskInstances t JOIN dbo.PemsTaskTemplateVersions v ON v.Id=t.ReplacementVersionId AND v.Status='PUBLISHED' AND v.ContractSchemaVersion=1 "+
+     "INTO #R14Scope FROM dbo.PemsTaskInstances t JOIN dbo.PemsTaskTemplateVersions v ON v.Id=t.ReplacementVersionId AND v.TemplateId=t.TemplateId AND v.Status='PUBLISHED' AND v.ContractSchemaVersion=1 "+
      "JOIN dbo.PemsTaskTemplateProfiles tp ON tp.TemplateId=t.TemplateId AND tp.ProfileKey=v.ProfileKey "+
      "JOIN OPENJSON(@profiles) WITH(profileKey varchar(50),renderer varchar(80)) p ON p.profileKey=v.ProfileKey "+
      "LEFT JOIN dbo.PemsR12PerformancePolicies rp ON rp.VersionId=v.Id LEFT JOIN dbo.PemsR13ReportPolicies bp ON bp.VersionId=v.Id "+
      "CROSS APPLY(SELECT COUNT_BIG(*) SellerCount FROM dbo.PemsTaskBrands b WHERE b.TaskInstanceId=t.Id) portfolio "+
-     "WHERE "+role+" AND portfolio.SellerCount>0 AND ISJSON(t.ViewDefinitionSnapshot)=1 AND JSON_VALUE(t.ViewDefinitionSnapshot,'$.r4Renderer')=p.renderer "+
+     "WHERE "+role+" AND portfolio.SellerCount>0 AND JSON_VALUE(CASE WHEN ISJSON(t.ViewDefinitionSnapshot)=1 THEN t.ViewDefinitionSnapshot ELSE '{}' END,'$.r4Renderer')=p.renderer "+
      "AND NOT EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b LEFT JOIN #R14Allowed a ON a.Id=b.SellerId WHERE b.TaskInstanceId=t.Id AND (a.Id IS NULL OR b.MarketplaceSnapshot IS NULL OR a.MarketNormalized<>b.MarketplaceSnapshot)) "+
      "AND (v.ProfileKey NOT IN('TOP_ASIN_MONITORING','GMS_ANALYSIS') OR (rp.VersionId IS NOT NULL AND (JSON_VALUE(rp.ConfigJson,'$.includeAds')='false' OR @ads=1) AND (JSON_VALUE(rp.ConfigJson,'$.includeTargets')='false' OR @targets=1))) "+
      "AND (v.ProfileKey NOT IN('ADS_WALLET_REPORT','GMS_DAILY_REPORT') OR bp.VersionId IS NOT NULL) "+
@@ -80,21 +80,21 @@ function makeOperationsR14({sql,getPool,resolveAccessProfile,security,explicitSe
  CREATE TABLE #R14Actions(ActionKey nvarchar(160) COLLATE DATABASE_DEFAULT NOT NULL,Kind varchar(30) COLLATE DATABASE_DEFAULT NOT NULL,TaskId varchar(50) COLLATE DATABASE_DEFAULT NOT NULL,SellerId varchar(50) COLLATE DATABASE_DEFAULT NULL,OwnerId varchar(50) COLLATE DATABASE_DEFAULT NULL,DueAt datetime2(3) NULL,State varchar(60) COLLATE DATABASE_DEFAULT NOT NULL,SourceLabel nvarchar(150) COLLATE DATABASE_DEFAULT NOT NULL);
  INSERT #R14Actions
  SELECT 'HANDOFF:'+h.Id,'HANDOFF',t.Id,NULL,h.OwnerId,h.DueAtUtc,h.State,'Recorded task handoff'
- FROM #R14Selected t JOIN dbo.PemsTaskHandoffs h ON h.TaskInstanceId=t.Id WHERE h.State IN('REQUESTED','ACCEPTED','RETURNED');
+ FROM #R14Selected t JOIN dbo.PemsTaskHandoffs h ON h.TaskInstanceId=t.Id WHERE t.Status NOT IN('CANCELLED','RETIRED') AND h.State IN('REQUESTED','ACCEPTED','RETURNED');
  INSERT #R14Actions
  SELECT 'CASE:'+c.Id,'CASE',t.Id,c.SellerId,c.OwnerId,c.NextFollowUpAtUtc,c.Status,'Provider case follow-up'
  FROM #R14Selected t JOIN dbo.PemsR8TaskBindings b ON b.TaskInstanceId=t.Id JOIN dbo.PemsR8Cases c ON c.Id=b.CaseId AND c.SellerId=b.SellerId AND c.Marketplace=b.Marketplace
- WHERE t.ProfileKey='SUPPORT_CASES' AND c.Status<>'FINAL_DISPOSITION_RECORDED';
+ WHERE t.ProfileKey='SUPPORT_CASES' AND t.Status NOT IN('CANCELLED','RETIRED') AND c.Status<>'FINAL_DISPOSITION_RECORDED';
  INSERT #R14Actions
  SELECT 'COMMUNICATION:'+c.Id,'COMMUNICATION',t.Id,c.SellerId,c.OwnerId,c.NextFollowUpAtUtc,c.Status,'Seller communication follow-up'
  FROM #R14Selected t JOIN dbo.PemsR8TaskBindings b ON b.TaskInstanceId=t.Id JOIN dbo.PemsR8Conversations c ON c.Id=b.ConversationId AND c.SellerId=b.SellerId AND c.Marketplace=b.Marketplace
- WHERE t.ProfileKey='SELLER_COMMUNICATION' AND c.Status<>'CLOSED_WITH_REASON';
+ WHERE t.ProfileKey='SELLER_COMMUNICATION' AND t.Status NOT IN('CANCELLED','RETIRED') AND c.Status<>'CLOSED_WITH_REASON';
  INSERT #R14Actions
  SELECT 'PO_REQUEST:'+f.Id,'PO_REQUEST',t.Id,f.SellerId,COALESCE(JSON_VALUE(lastEvent.EventJson,'$.ownerId'),JSON_VALUE(f.RequestJson,'$.ownerId')),
  TRY_CONVERT(datetime2(3),LEFT(COALESCE(JSON_VALUE(lastEvent.EventJson,'$.dueAtUtc'),JSON_VALUE(f.RequestJson,'$.dueAtUtc')),23),126),'OPEN','PO request follow-up'
  FROM #R14Selected t JOIN dbo.PemsR10FollowupBindings b ON b.TaskInstanceId=t.Id JOIN dbo.PemsR10Followups f ON f.Id=b.FollowupId
  OUTER APPLY(SELECT TOP(1) EventJson FROM dbo.PemsR10FollowupEvents e WHERE e.FollowupId=f.Id ORDER BY e.SequenceNo DESC) lastEvent
- WHERE t.ProfileKey='PO_LIFECYCLE' AND ISNULL(JSON_VALUE(lastEvent.EventJson,'$.kind'),'') NOT IN('CONFIRMED_LINE','WITHDRAWN_CONFIRMED');
+ WHERE t.ProfileKey='PO_LIFECYCLE' AND t.Status NOT IN('CANCELLED','RETIRED') AND ISNULL(JSON_VALUE(lastEvent.EventJson,'$.kind'),'') NOT IN('CONFIRMED_LINE','WITHDRAWN_CONFIRMED');
  INSERT #R14Actions
  SELECT 'PERFORMANCE:'+r.Id,'PERFORMANCE_FINDING',t.Id,r.SellerId,d.OwnerId,d.DueAtUtc,d.DecisionKind,'Recorded monitoring disposition'
  FROM #R14Selected t CROSS APPLY(SELECT TOP(1) Id FROM dbo.PemsR12Snapshots s WHERE s.TaskInstanceId=t.Id ORDER BY s.TaskRevision DESC) snap
