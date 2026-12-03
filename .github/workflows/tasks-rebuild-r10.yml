@@ -1,0 +1,94 @@
+name: Tasks R10 Purchase Order Lifecycle
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/migrations/132_tasks_r10_po_lifecycle.js'
+      - 'backend/services/tasks/r10*'
+      - 'backend/routes/pems/r10*'
+      - 'backend/routes/pems/pemsRoutes.js'
+      - 'backend/testUtils/r10PoPolicy.node.cjs'
+      - 'backend/__tests__/routes/tasksR10PoPolicy.test.js'
+      - 'backend/__tests__/integration/tasksRebuildR10SqlServer.test.js'
+      - 'src/modules/tasks/**'
+      - 'src/App.jsx'
+      - 'tests/tasks-rebuild-r10-po.spec.js'
+      - '.github/workflows/tasks-rebuild-r10.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: PO migration, API and domain syntax and contracts
+        run: |
+          node --check backend/migrations/132_tasks_r10_po_lifecycle.js
+          node --check backend/services/tasks/r10PoPolicy.js
+          node --check backend/services/tasks/r10PoService.js
+          node --check backend/routes/pems/r10PoRoutes.js
+          node --test backend/testUtils/r10PoPolicy.node.cjs
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - run: npm test -- --runInBand __tests__/routes/tasksR10PoPolicy.test.js
+        working-directory: backend
+  sqlserver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: 'R10_CI_${{ github.run_id }}_!'
+        ports:
+          - 1433:1433
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - name: PO migration 115 through 132 double replay and full workflow
+        working-directory: backend
+        env:
+          TASKS_R10_SQL_SMOKE: '1'
+          PEMS_TEST_SQLSERVER_PASSWORD: 'R10_CI_${{ github.run_id }}_!'
+        run: npm test -- --runInBand __tests__/integration/tasksRebuildR10SqlServer.test.js
+      - name: R9 DF regression
+        working-directory: backend
+        env:
+          TASKS_R9_SQL_SMOKE: '1'
+          PEMS_TEST_SQLSERVER_PASSWORD: 'R10_CI_${{ github.run_id }}_!'
+        run: npm test -- --runInBand __tests__/integration/tasksRebuildR9SqlServer.test.js
+      - name: R8 case and seller communication regression
+        working-directory: backend
+        env:
+          TASKS_R8_SQL_SMOKE: '1'
+          PEMS_TEST_SQLSERVER_PASSWORD: 'R10_CI_${{ github.run_id }}_!'
+        run: npm test -- --runInBand __tests__/integration/tasksRebuildR8SqlServer.test.js
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test tests/tasks-rebuild-r10-po.spec.js
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tasks-r10-browser
+          path: test-results/
+          retention-days: 7
