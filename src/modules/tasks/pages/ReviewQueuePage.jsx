@@ -1,3 +1,4 @@
+import OperationalR14Console from '../components/OperationalR14Console';
 import BuyBoxR5Entry from '../components/BuyBoxR5Entry';
 import OosR6Entry from '../components/OosR6Entry';
 import AspR7Entry from '../components/AspR7Entry';
@@ -74,7 +75,7 @@ function initials(name = '') {
 }
 
 export default function ReviewQueuePage() {
-  return <><ManagementR4Entry mode="review" /><BuyBoxR5Entry mode="review" /><OosR6Entry mode="review" /><AspR7Entry mode="review" /><R8CoordinationEntry mode="review" /><DfR9Entry mode="review" /><PoR10Entry mode="review" /><ListingR11Entry mode="review" /><PerformanceR12Entry mode="review" /><ReportsR13Entry mode="review" /><TaskOversightPage mode="reviews"><ExistingReviewQueue /></TaskOversightPage></>
+  return <><OperationalR14Console mode="review" fallback={<><ManagementR4Entry mode="review" /><BuyBoxR5Entry mode="review" /><OosR6Entry mode="review" /><AspR7Entry mode="review" /><R8CoordinationEntry mode="review" /><DfR9Entry mode="review" /><PoR10Entry mode="review" /><ListingR11Entry mode="review" /><PerformanceR12Entry mode="review" /><ReportsR13Entry mode="review" /></>} /><TaskOversightPage mode="reviews"><ExistingReviewQueue /></TaskOversightPage></>
 }
 
 function ExistingReviewQueue() {
