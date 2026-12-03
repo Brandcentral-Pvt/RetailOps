@@ -538,15 +538,208 @@ function makeReportR13({sql,getPool,resolveAccessProfile,security,explicitSeller
      const tasks=[];
      for(const ref of ids){
        try{
-         const {row,portfolio}=await authorized(tx,user.Id,ref.Id,
+         const {row,portfolio,reportDate}=await authorized(tx,user.Id,ref.Id,
            mode==='review'?'review':'view');
          tasks.push({id:row.Id,title:row.Title,status:row.Status,profileKey:row.ProfileKey,
            revision:row.ReplacementRevision,assignedTo:row.AssignedTo,
-           reviewerId:row.ReviewerId,dueAtUtc:row.DueDate,sellers:portfolio.length});
+           reviewerId:row.ReviewerId,dueAtUtc:row.DueDate,sellers:portfolio.length,reportDate});
        }catch(e){if(![403,404].includes(e.status))throw e;}
      }
      return {tasks,pagination:{page:p.page,limit:p.limit,hasMore:ids.length===p.limit}};
    });
  }
 
-// R13_REMAINDER
+
+ async function draftBrands(tx,state,capture){
+   const result=[],at=now();
+   for(const b of state.brands){
+     const source=capture?.rows.find(x=>x.brandId===b.id)||null;
+     const walletEvents=await walletHistory(tx,state,b),wallet=walletOf(state,b,walletEvents,at),narrative=await latestNarrative(tx,b);
+     const current=!!source&&!!narrative&&narrative.captureId===capture.id&&narrative.walletHash===report.hash(wallet);
+     const readiness=source?report.readiness(source.data,wallet,current?narrative.data:null,state.config,at):{exceptions:['SOURCE_NOT_CAPTURED'],incomplete:['SOURCE_NOT_CAPTURED'],accounted:false,ready:false,status:'BLOCKED'};
+     result.push({brand:b,source,wallet,walletEvents,narrative,narrativeCurrent:current,readiness});
+   }
+   return result;
+ }
+ async function submissionHeader(tx,state){
+   const x=(await tx.request().input('task',sql.VarChar(50),state.row.Id).query(
+     "SELECT TOP(1) Id,VersionId,TaskRevision,SnapshotJson,SnapshotHash,SubmittedBy,SubmittedAtUtc FROM dbo.PemsR13Submissions WHERE TaskInstanceId=@task ORDER BY TaskRevision DESC")).recordset[0];
+   if(!x)return null;const manifest=JSON.parse(x.SnapshotJson);
+   if(x.VersionId!==state.row.ReplacementVersionId||report.hash(manifest)!==x.SnapshotHash||manifest.profileKey!==state.row.ProfileKey||manifest.reportDate!==state.reportDate||!Array.isArray(manifest.brands)||manifest.brands.length!==state.brands.length)throw conflict('Immutable report submission identity changed.');
+   return {id:x.Id,revision:x.TaskRevision,hash:x.SnapshotHash,submittedBy:x.SubmittedBy,submittedAtUtc:x.SubmittedAtUtc,manifest};
+ }
+ async function deliveryHistory(tx,artifactId){
+   const records=(await tx.request().input('id',sql.VarChar(50),artifactId).query(
+     "SELECT TOP(101) Id,SequenceNumber,Kind,EventJson,EventHash,ActorId,CreatedAtUtc FROM dbo.PemsR13DeliveryEvents WHERE ArtifactId=@id ORDER BY SequenceNumber")).recordset;
+   if(records.length>100)throw conflict('Delivery history exceeds reviewed bound.');
+   return records.map((r,i)=>{const data=JSON.parse(r.EventJson);if(r.SequenceNumber!==i+1||data.kind!==r.Kind||report.hash(data)!==r.EventHash)throw conflict('Immutable delivery evidence changed.');return {id:r.Id,sequence:r.SequenceNumber,data,actorId:r.ActorId,recordedAtUtc:r.CreatedAtUtc};});
+ }
+ async function sealedBrands(tx,state,submission){
+   const m=submission.manifest,capture=await captureHeader(tx,state,m.captureId);
+   if(capture.hash!==m.captureHash)throw conflict('Sealed report source capture hash changed.');
+   const records=(await tx.request().input('id',sql.VarChar(50),submission.id).query(
+     "SELECT Id,BrandId,ArtifactHash,FileName,Html FROM dbo.PemsR13Artifacts WHERE SubmissionId=@id")).recordset;
+   if(records.length!==state.brands.length)throw conflict('Sealed report artifacts do not cover every assigned brand.');
+   const result=[];
+   for(const b of state.brands){
+     const item=m.brands.find(x=>x.brandId===b.id),source=capture.rows.find(x=>x.brandId===b.id);
+     if(!item||item.sourceHash!==source.hash||item.destinationHash!==b.destinationHash)throw conflict('Sealed report brand scope changed.');
+     const walletEvents=await walletHistory(tx,state,b,m.evidenceRevision);
+     if(report.hash(walletEvents.map(x=>({id:x.id,hash:x.hash})))!==report.hash(item.walletEvents))throw conflict('Sealed wallet observations changed.');
+     const wallet=walletOf(state,b,walletEvents,m.sealedAtUtc);
+     if(report.hash(wallet)!==item.walletHash)throw conflict('Sealed wallet state changed.');
+     const narrative=await latestNarrative(tx,b,item.narrativeId);
+     if(!narrative||narrative.captureId!==capture.id||narrative.hash!==item.narrativeHash||narrative.walletHash!==item.walletHash)throw conflict('Sealed report narrative changed.');
+     const a=records.find(x=>x.BrandId===b.id);
+     if(!a||a.Id!==item.artifactId||a.ArtifactHash!==item.artifactHash||report.bytesHash(a.Html)!==a.ArtifactHash)throw conflict('Sealed printable artifact changed.');
+     const delivery=await deliveryHistory(tx,a.Id);
+     result.push({brand:b,source,wallet,walletEvents,narrative,narrativeCurrent:true,readiness:item.readiness,artifact:{id:a.Id,hash:a.ArtifactHash,fileName:a.FileName},delivery,deliveryState:!b.destinationId?'NO_DESTINATION':delivery.at(-1)?.data.kind||'NOT_ATTEMPTED'});
+   }
+   return {capture,brands:result};
+ }
+ async function approvalRecord(tx,state,submissionId){
+   return (await tx.request().input('task',sql.VarChar(50),state.row.Id).input('id',sql.VarChar(50),submissionId).query(
+     "SELECT Id,Decision,ReviewerId,ReviewedAtUtc,Feedback FROM dbo.PemsR13Reviews WHERE TaskInstanceId=@task AND SubmissionId=@id")).recordset[0]||null;
+ }
+ async function superseded(tx,taskId){
+   return !!(await tx.request().input('task',sql.VarChar(50),taskId).query("SELECT TOP(1) a.TaskInstanceId FROM dbo.PemsR13Assignments a JOIN dbo.PemsTaskInstances t ON t.Id=a.TaskInstanceId WHERE a.CorrectionOfTaskId=@task AND t.Status='APPROVED'")).recordset[0];
+ }
+ function ensureStarted(row,rev){if(row.ReplacementRevision!==rev||row.Status!=='IN_PROGRESS')throw conflict('Current started report revision required.');}
+ async function workspace({actorId,taskId,captureId=null}){
+   return transaction(null,async tx=>{
+     const state=await authorized(tx,actorId,taskId,'view'),{row,config}=state;
+     const submission=await submissionHeader(tx,state);
+     const sealed=['SUBMITTED','APPROVED'].includes(row.Status);
+     if(sealed&&(!submission||captureId&&captureId!==submission.manifest.captureId))throw conflict('Review and approved work must use exact sealed report source.');
+     const data=sealed?await sealedBrands(tx,state,submission):null;
+     const capture=data?.capture||await captureHeader(tx,state,captureId),brands=data?.brands||await draftBrands(tx,state,capture);
+     const histories=(await tx.request().input('task',sql.VarChar(50),row.Id).query("SELECT TOP(20) Id id,SourceHash hash,TaskRevision revision,CapturedAtUtc capturedAtUtc FROM dbo.PemsR13Captures WHERE TaskInstanceId=@task ORDER BY TaskRevision DESC")).recordset;
+     const submissionHistory=(await tx.request().input('task',sql.VarChar(50),row.Id).query("SELECT TOP(20) s.Id id,s.SnapshotHash hash,s.TaskRevision revision,s.SubmittedAtUtc submittedAtUtc,r.Decision reviewDecision,r.Feedback feedback FROM dbo.PemsR13Submissions s LEFT JOIN dbo.PemsR13Reviews r ON r.SubmissionId=s.Id WHERE s.TaskInstanceId=@task ORDER BY s.TaskRevision DESC")).recordset;
+     const replaced=await superseded(tx,row.Id);
+     const review=submission?await approvalRecord(tx,state,submission.id):null;
+     const isApproved=sealed&&row.Status==='APPROVED'&&review?.Decision==='APPROVE_WORK';
+     const routes=brands.filter(b=>b.brand.destinationId);
+     return {task:{id:row.Id,title:row.Title,status:row.Status,profileKey:row.ProfileKey,revision:row.ReplacementRevision,assignedTo:row.AssignedTo,reviewerId:row.ReviewerId,dueAtUtc:row.DueDate},config,reportDate:state.reportDate,correctionOfTaskId:state.correctionOfTaskId,
+       capture:capture?{id:capture.id,hash:capture.hash,meta:capture.meta,revision:capture.revision,latest:histories[0]?.id===capture.id}:null,history:histories,submissionHistory,brands,
+       readiness:{total:brands.length,ready:brands.filter(b=>b.readiness.ready).length,complete:brands.length>0&&brands.every(b=>b.readiness.ready)},
+       submission:sealed?{id:submission.id,revision:submission.revision,hash:submission.hash,submittedAtUtc:submission.submittedAtUtc,reviewDecision:review?.Decision??null,reviewFeedback:review?.Feedback??null}:null,
+       distribution:{required:config.distributionRequired,approved:isApproved,artifactCount:brands.filter(x=>x.artifact).length,confirmed:routes.filter(x=>x.deliveryState==='CONFIRMED_MANUAL').length,total:routes.length,
+         status:replaced?'SUPERSEDED':!isApproved?'NOT_APPROVED':!routes.length?'NO_DESTINATIONS':routes.every(x=>x.deliveryState==='CONFIRMED_MANUAL')?'MANUAL_DELIVERY_CONFIRMED':'PENDING_DELIVERY',automatedDelivery:false},externalVerification:false};
+   });
+ }
+ async function command({actorId,taskId,requestId,expectedRevision,action}){
+   const cmd=contracts.command({requestId,expectedRevision}),moves={ACCEPT:['ASSIGNED','ACCEPTED'],START:['ACCEPTED','IN_PROGRESS'],RESTART_REWORK:['REWORK','IN_PROGRESS'],SUBMIT:['IN_PROGRESS','SUBMITTED']};
+   if(!Object.hasOwn(moves,action))throw invalid('Unsupported daily report command.');
+   return transaction(action==='SUBMIT'?'admit':'write',async tx=>{
+     const state=await authorized(tx,actorId,taskId,'execute'),{row,user,config}=state;
+     const receipt=await db.receipt(tx,'R13_COMMAND',row.Id,user.Id,cmd,{action});if(receipt.replay)return receipt.replay;
+     if(row.ReplacementRevision!==expectedRevision||row.Status!==moves[action][0])throw conflict('Report revision or state changed.');
+     let manifest=null,files=[],submissionId=null;
+     if(action==='SUBMIT'){
+       const capture=await captureHeader(tx,state);if(!capture)throw invalid('Capture the approved source period for every brand first.');
+       const sealedAtUtc=now(),draft=await draftBrands(tx,state,capture);
+       if(draft.some(b=>!b.narrativeCurrent||!b.readiness.ready))throw invalid('Every brand requires current source, wallet where applicable, reviewed narrative and accounted exceptions under the published policy.');
+       const last=(await tx.request().input('task',sql.VarChar(50),row.Id).query("SELECT TOP(1) TaskRevision FROM dbo.PemsR13Reviews WHERE TaskInstanceId=@task AND Decision='RETURN_REWORK' ORDER BY TaskRevision DESC")).recordset[0];
+       if(last&&capture.revision<=last.TaskRevision&&!draft.some(x=>x.narrative.revision>last.TaskRevision||x.walletEvents.some(e=>e.revision>last.TaskRevision)))throw conflict('Returned work requires new attributable evidence.');
+       for(const x of draft){
+         if(config.distributionRequired&&!x.brand.destinationId)throw invalid('Missing required approved brand destination.');
+         if(x.brand.destinationId)await currentDestination(tx,x.brand);
+         await validateOwners(tx,state,x.brand,x.narrative.data);
+         // Recompute the wallet/exception state at the exact seal instant.
+         const wallet=walletOf(state,x.brand,x.walletEvents,sealedAtUtc),readiness=report.readiness(x.source.data,wallet,x.narrative.data,config,sealedAtUtc);
+         if(!readiness.ready||report.hash(wallet)!==x.narrative.walletHash)throw conflict('Wallet observation or follow-up state changed before sealing; reconfirm report narrative.');
+         const file=artifact.build({source:x.source.data,wallet,narrative:x.narrative.data,readiness,profileKey:row.ProfileKey,reportDate:state.reportDate,captureHash:capture.hash,revision:row.ReplacementRevision+1});
+         if(Buffer.byteLength(file.html,'utf16le')>2000000)throw invalid('Printable report exceeds reviewed artifact capacity.');
+         files.push({id:generateId(),brand:x.brand,...file,sourceHash:x.source.hash,narrativeId:x.narrative.id,narrativeHash:x.narrative.hash,walletHash:report.hash(wallet),walletEvents:x.walletEvents.map(e=>({id:e.id,hash:e.hash})),readiness});
+       }
+       manifest={profileKey:row.ProfileKey,reportDate:state.reportDate,captureId:capture.id,captureHash:capture.hash,evidenceRevision:row.ReplacementRevision,sealedAtUtc,
+         brands:files.map(x=>({brandId:x.brand.id,sellerId:x.brand.sellerId,sourceHash:x.sourceHash,narrativeId:x.narrativeId,narrativeHash:x.narrativeHash,walletHash:x.walletHash,walletEvents:x.walletEvents,destinationHash:x.brand.destinationHash,artifactId:x.id,artifactHash:x.hash,readiness:x.readiness}))};
+       submissionId=generateId();
+     }
+     await grantWrite(tx,sql,row.Id);
+     const revision=await advance(tx,row,user.Id,moves[action][1],action);
+     if(manifest){
+       await tx.request().input('id',sql.VarChar(50),submissionId).input('task',sql.VarChar(50),row.Id).input('version',sql.VarChar(50),row.ReplacementVersionId).input('rev',sql.Int,revision)
+         .input('json',sql.NVarChar(sql.MAX),JSON.stringify(manifest)).input('hash',sql.Char(64),report.hash(manifest)).input('actor',sql.VarChar(50),user.Id)
+         .query("INSERT dbo.PemsR13Submissions(Id,TaskInstanceId,VersionId,TaskRevision,SnapshotJson,SnapshotHash,SubmittedBy) VALUES(@id,@task,@version,@rev,@json,@hash,@actor)");
+       for(const x of files)await tx.request().input('id',sql.VarChar(50),x.id).input('task',sql.VarChar(50),row.Id).input('submission',sql.VarChar(50),submissionId).input('brand',sql.VarChar(50),x.brand.id)
+         .input('hash',sql.Char(64),x.hash).input('html',sql.NVarChar(sql.MAX),x.html).input('name',sql.NVarChar(200),x.fileName).input('actor',sql.VarChar(50),user.Id)
+         .query("INSERT dbo.PemsR13Artifacts(Id,TaskInstanceId,SubmissionId,BrandId,ArtifactHash,Html,FileName,CreatedBy) VALUES(@id,@task,@submission,@brand,@hash,@html,@name,@actor)");
+     }
+     await revokeWrite(tx,sql,row.Id);
+     return db.putReceipt(tx,'R13_COMMAND',row.Id,user.Id,cmd,receipt.payloadHash,{taskId:row.Id,status:moves[action][1],revision,submissionId,artifactCount:files.length,deliveryConfirmed:false});
+   });
+ }
+ async function review({actorId,taskId,requestId,expectedRevision,submissionId,decision,feedback=null}){
+   const cmd=contracts.command({requestId,expectedRevision});submissionId=contracts.id(submissionId);
+   if(!['APPROVE_WORK','RETURN_REWORK'].includes(decision)||feedback!=null&&(typeof feedback!=='string'||feedback.length>1500)||decision==='RETURN_REWORK'&&(typeof feedback!=='string'||feedback.trim().length<8))throw invalid('Independent report review needs approval or reasoned rework.');
+   return transaction('write',async tx=>{
+     const state=await authorized(tx,actorId,taskId,'review'),{row,user}=state;
+     const receipt=await db.receipt(tx,'R13_REVIEW',row.Id,user.Id,cmd,{submissionId,decision,feedback});if(receipt.replay)return receipt.replay;
+     if(row.Status!=='SUBMITTED'||row.ReplacementRevision!==expectedRevision)throw conflict('Current sealed report revision required.');
+     const submission=await submissionHeader(tx,state);
+     if(!submission||submission.id!==submissionId)throw conflict('Review exact latest immutable report submission.');
+     await sealedBrands(tx,state,submission);
+     await grantWrite(tx,sql,row.Id);
+     const next=decision==='APPROVE_WORK'?'APPROVED':'REWORK',revision=await advance(tx,row,user.Id,next,decision,{submissionId,reportApproved:next==='APPROVED',deliveryConfirmed:false});
+     const id=generateId();
+     await tx.request().input('id',sql.VarChar(50),id).input('task',sql.VarChar(50),row.Id).input('submission',sql.VarChar(50),submissionId).input('revision',sql.Int,revision)
+       .input('reviewer',sql.VarChar(50),user.Id).input('decision',sql.VarChar(20),decision).input('feedback',sql.NVarChar(1500),feedback?.trim()||null)
+       .query("INSERT dbo.PemsR13Reviews(Id,TaskInstanceId,SubmissionId,TaskRevision,ReviewerId,Decision,Feedback) VALUES(@id,@task,@submission,@revision,@reviewer,@decision,@feedback)");
+     await revokeWrite(tx,sql,row.Id);
+     return db.putReceipt(tx,'R13_REVIEW',row.Id,user.Id,cmd,receipt.payloadHash,{taskId:row.Id,status:next,revision,reviewId:id,reportApproved:next==='APPROVED',deliveryConfirmed:false});
+   });
+ }
+ function exportPermissions(user,config){assertCapability(user,'gms_tracker_export');if(config.profileKey==='ADS_WALLET_REPORT')assertCapability(user,'adsreport_export');}
+ async function approvedArtifact(tx,state,artifactId){
+   if(state.row.Status!=='APPROVED')throw conflict('Only independently approved report artifacts may be shared.');
+   const submission=await submissionHeader(tx,state);
+   if(!submission)throw conflict('No sealed report artifact.');
+   const approval=await approvalRecord(tx,state,submission.id);
+   if(approval?.Decision!=='APPROVE_WORK')throw conflict('Report artifact lacks independent approval.');
+   const m=submission.manifest.brands.find(x=>x.artifactId===contracts.id(artifactId));
+   if(!m)throw missing('Artifact is not in exact approved report manifest.');
+   const brand=state.brands.find(b=>b.id===m.brandId);
+   if(!brand||brand.destinationHash!==m.destinationHash)throw conflict('Approved artifact destination scope changed.');
+   const a=(await tx.request().input('id',sql.VarChar(50),artifactId).input('task',sql.VarChar(50),state.row.Id).input('submission',sql.VarChar(50),submission.id).query("SELECT Id,BrandId,ArtifactHash,Html,FileName FROM dbo.PemsR13Artifacts WHERE Id=@id AND TaskInstanceId=@task AND SubmissionId=@submission")).recordset[0];
+   if(!a||a.BrandId!==brand.id||a.ArtifactHash!==m.artifactHash||report.bytesHash(a.Html)!==a.ArtifactHash)throw conflict('Approved artifact identity or exact bytes changed.');
+   if(await superseded(tx,state.row.Id))throw conflict('This report has an approved correction; share only the latest approved report.');
+   if(brand.destinationId)await currentDestination(tx,brand);
+   return {a,brand,approval,submission};
+ }
+ async function exportArtifact({actorId,taskId,artifactId}){
+   return transaction(null,async tx=>{
+     const state=await authorized(tx,actorId,taskId,'view');exportPermissions(state.user,state.config);
+     const {a}=await approvedArtifact(tx,state,artifactId);
+     return {fileName:a.FileName,mediaType:'text/html;charset=utf-8',html:a.Html,artifactHash:a.ArtifactHash,deliveryConfirmed:false};
+   });
+ }
+ async function recordDelivery({actorId,taskId,artifactId,requestId,expectedRevision,evidence}){
+   // expectedRevision is the per-artifact sequence, NOT the terminal task revision.
+   const cmd=contracts.command({requestId,expectedRevision});
+   return transaction('write',async tx=>{
+     const state=await authorized(tx,actorId,taskId,'execute'),{row,user}=state;exportPermissions(user,state.config);
+     const receipt=await db.receipt(tx,'R13_DELIVERY',contracts.id(artifactId),user.Id,cmd,{taskId:row.Id,evidence});if(receipt.replay){await approvedArtifact(tx,state,artifactId);return receipt.replay;}
+     const {a,brand,approval}=await approvedArtifact(tx,state,artifactId);
+     await currentDestination(tx,brand);
+     const history=await deliveryHistory(tx,a.Id),prior=history.at(-1);
+     if((prior?.sequence??0)!==expectedRevision||history.length>=100)throw conflict('Refresh current artifact delivery history.');
+     const data=report.deliveryInput(evidence,prior?.data??null,new Date(approval.ReviewedAtUtc).toISOString(),now());
+     if(data.artifactHash!==a.ArtifactHash||data.destinationId!==brand.destinationId||history.some(e=>e.data.receipt===data.receipt))throw invalid('Exact artifact, reviewed destination and unique delivery receipt required.');
+     const id=generateId(),sequence=expectedRevision+1;
+     await grantWrite(tx,sql,row.Id);
+     await tx.request().input('id',sql.VarChar(50),id).input('task',sql.VarChar(50),row.Id).input('artifact',sql.VarChar(50),a.Id).input('destination',sql.VarChar(50),brand.destinationId)
+       .input('sequence',sql.Int,sequence).input('kind',sql.VarChar(20),data.kind).input('json',sql.NVarChar(sql.MAX),JSON.stringify(data)).input('hash',sql.Char(64),report.hash(data)).input('receipt',sql.Char(64),report.hash(data.receipt)).input('actor',sql.VarChar(50),user.Id)
+       .query("INSERT dbo.PemsR13DeliveryEvents(Id,TaskInstanceId,ArtifactId,DestinationId,SequenceNumber,Kind,EventJson,EventHash,ReceiptHash,ActorId) VALUES(@id,@task,@artifact,@destination,@sequence,@kind,@json,@hash,@receipt,@actor)");
+     await db.audit(tx,{kind:'TASK',resourceId:row.Id,taskId:row.Id,actorId:user.Id,action:'R13_DELIVERY_'+data.kind,details:{artifactId:a.Id,sequence,eventId:id,manualEvidence:true}});
+     await revokeWrite(tx,sql,row.Id);
+     return db.putReceipt(tx,'R13_DELIVERY',a.Id,user.Id,cmd,receipt.payloadHash,{taskId:row.Id,artifactId:a.Id,sequence,eventId:id,status:data.kind,manualDeliveryConfirmed:data.kind==='CONFIRMED_MANUAL',independentlyVerified:false});
+   });
+ }
+ return {status,publish,publishedPolicy,assign,destinations,list,workspace,capture,recordWallet,saveNarrative,command,review,exportArtifact,recordDelivery};
+}
+let live;
+function service(){if(!live){const db=require('../../database/db');live=makeReportR13({...db,resolveAccessProfile:require('../accessProfileService').resolveAccessProfile,security:require('../sellerSecurity'),explicitSeller:require('../adsCanonicalScope').explicitSeller});}return live;}
+const METHODS=['status','publish','publishedPolicy','assign','destinations','list','workspace','capture','recordWallet','saveNarrative','command','review','exportArtifact','recordDelivery'];
+module.exports={enabled,makeReportR13,...Object.fromEntries(METHODS.map(k=>[k,args=>service()[k](args)]))};
+
