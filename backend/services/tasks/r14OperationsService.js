@@ -26,10 +26,11 @@ function makeOperationsR14({sql,getPool,resolveAccessProfile,security,explicitSe
  async function status({actorId}){
    return db.transaction(async tx=>{
      const user=await current(tx,actorId);
-     if(!isEnabled())return {enabled:false};
+     const cutover=await require('./r15CutoverService').currentState(tx);
+     if(!isEnabled())return {enabled:false,cutoverMode:cutover.mode,cutoverEpoch:cutover.epoch};
      await schema(tx);
      const state=await runtime.currentState({transaction:tx,force:true});
-     return {enabled:true,runtimeMode:state.mode,canManage:grant(user,'tasks_manage')&&security.globalUser(user),canReview:grant(user,'tasks_approve')};
+     return {enabled:true,cutoverMode:cutover.mode,cutoverEpoch:cutover.epoch,runtimeMode:state.mode,canManage:grant(user,'tasks_manage')&&security.globalUser(user),canReview:grant(user,'tasks_approve')};
    });
  }
  async function profileHealth(tx,user,state){
