@@ -11,6 +11,10 @@ const SQL_ERRORS = Object.freeze({
   52002: ['TASKS_RETIRED', 'Task writes are retired. Historical records remain available.', 410],
   52003: ['TASKS_CONTROL_UNAVAILABLE', 'Task runtime controls are unavailable.', 503],
   52004: ['TASKS_JOB_STALE', 'Task control revision changed. Refresh before retrying.', 409],
+  53701: ['TASKS_LEGACY_DRAINING','Legacy admission and automatic delivery are paused.',409],
+  53702: ['TASKS_LEGACY_RETIRED','Legacy task writes are retired.',410],
+  53703: ['TASKS_CONTROL_UNAVAILABLE','Legacy cutover control is unavailable.',503],
+  53704: ['TASKS_JOB_STALE','Legacy cutover transition requires a new reviewed epoch.',409],
 });
 
 function normalizeError(err) {
@@ -25,7 +29,7 @@ function normalizeError(err) {
 
 function isControlError(err) {
   return ['TASKS_ADMISSION_PAUSED', 'TASKS_RETIRED', 'TASKS_JOB_STALE',
-    'TASKS_CONTROL_UNAVAILABLE'].includes(normalizeError(err)?.code);
+    'TASKS_CONTROL_UNAVAILABLE','TASKS_LEGACY_DRAINING','TASKS_LEGACY_RETIRED'].includes(normalizeError(err)?.code);
 }
 
 function validateEpoch(epoch, code = 'TASKS_JOB_STALE') {
