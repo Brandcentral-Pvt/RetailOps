@@ -19,7 +19,7 @@ function policy(x){exact(x,['allowedFields','clearableFields','recheckMinutes','
  const recheckMinutes=count(x.recheckMinutes,15,30,'first recheck minutes'),deadlineMinutes=count(x.deadlineMinutes,recheckMinutes,10080,'verification deadline minutes');
  return {allowedFields:[...x.allowedFields].sort(),clearableFields:[...x.clearableFields].sort(),recheckMinutes,deadlineMinutes,maxRows:count(x.maxRows,1,50,'row limit'),maxSourceAgeMinutes:count(x.maxSourceAgeMinutes,5,10080,'source freshness minutes'),fallbackQueue:text(x.fallbackQueue,'reviewed escalation queue'),schemaVersion:schema};
 }
-function value(v,field){if(v===null)return null;return text(v,field,field==='description'?5000:field==='imageReferences'?4000:field==='productDetails'?3000:1000);}
+function value(v,field){if(v===null)return null;text(v,field,field==='description'?5000:field==='imageReferences'?4000:field==='productDetails'?3000:1000);return v;}
 function asin(v){v=text(v,'ASIN',10);if(!/^[A-Z0-9]{10}$/.test(v))throw invalid('Exact ASIN required.');return v;}
 function row(x,p){
  exact(x,['sellerId','marketplace','sourceAccountId','catalogId','asin','sku','parentAsin','parentSku','parentage','relationshipType','updateDelete','before','changes','sourceReceipt','observedAtUtc','rationale'],'listing row');
@@ -43,11 +43,11 @@ function row(x,p){
  return {...out,before,changes,sourceReceipt:text(x.sourceReceipt,'source snapshot receipt',250),observedAtUtc:utc(x.observedAtUtc),rationale:text(x.rationale,'change rationale',1200,5)};
 }
 // RFC 4180-style bounded UTF-8 normalized CSV; no spreadsheet formula evaluation.
-function parseCsv(raw){
+function csvRecords(raw,expected,maxRows=50){
  if(typeof raw!=='string'||!raw.length||Buffer.byteLength(raw,'utf8')>400000)throw invalid('Provide a UTF-8 normalized CSV up to 400 KB.');
  const input=raw.replace(/^\uFEFF/,'');let cells=[],records=[],cell='',quoted=false,closed=false;
  function endCell(){cells.push(cell);cell='';closed=false;}
- function endRow(){endCell();if(cells.some(v=>v!==''))records.push(cells);cells=[];if(records.length>51)throw invalid('CSV exceeds 50 rows.');}
+ function endRow(){endCell();if(cells.some(v=>v!==''))records.push(cells);cells=[];if(records.length>maxRows+1)throw invalid('CSV exceeds 50 rows.');}
  for(let i=0;i<input.length;i++){const c=input[i];
    if(quoted){if(c==='"'){if(input[i+1]==='"'){cell+='"';i++;}else{quoted=false;closed=true;}}else cell+=c;continue;}
    if(c==='"'){if(cell||closed)throw invalid('Malformed CSV quoting.');quoted=true;continue;}
@@ -57,8 +57,10 @@ function parseCsv(raw){
    cell+=c;
  }
  if(quoted)throw invalid('Unclosed CSV quote.');if(cell||cells.length||closed)endRow();
- const head=records.shift();if(!head||JSON.stringify(head)!==JSON.stringify(headers))throw invalid('CSV headers must match the approved normalized schema exactly.');
- return records.map((r,i)=>{if(r.length!==headers.length)throw invalid('Invalid column count on row '+(i+2));const x=Object.fromEntries(headers.map((k,j)=>[k,r[j]]));
+ const head=records.shift();if(!head||JSON.stringify(head)!==JSON.stringify(expected))throw invalid('CSV headers must match the approved normalized schema exactly.');
+ return records.map((r,i)=>{if(r.length!==expected.length)throw invalid('Invalid column count on row '+(i+2));return Object.fromEntries(expected.map((k,j)=>[k,r[j]]));});
+}
+function parseCsv(raw){return csvRecords(raw,headers).map((x,i)=>{
    let before,changes;try{before=JSON.parse(x.beforeJson);changes=JSON.parse(x.changesJson);}catch{throw invalid('Invalid before/changes JSON on row '+(i+2));}
    delete x.beforeJson;delete x.changesJson;return {...x,parentAsin:x.parentAsin||null,parentSku:x.parentSku||null,before,changes};});
 }
@@ -99,7 +101,7 @@ function event(raw){exact(raw,['kind','snapshotHash','feedback','externalReceipt
    }
  }else if(raw.kind==='OBSERVE'){
    if(!plain(raw.observed))throw invalid('Provide exact observed field values.');e.observed=raw.observed;
-   if(raw.parentCheck!==undefined){exact(raw.parentCheck,['asin','sku','receipt','observedAtUtc','present'],'parent observation');if(raw.parentCheck.present!==true)throw invalid('Parent must be explicitly observed present.');e.parentCheck={asin:asin(raw.parentCheck.asin),sku:text(raw.parentCheck.sku,'parent SKU',150),receipt:text(raw.parentCheck.receipt,'parent observation receipt',250),observedAtUtc:utc(raw.parentCheck.observedAtUtc),present:true};}
+   if(raw.parentCheck!==undefined){exact(raw.parentCheck,['asin','sku','receipt','observedAtUtc','present'],'parent observation');if(typeof raw.parentCheck.present!=='boolean')throw invalid('Explicit parent presence observation required.');e.parentCheck={asin:asin(raw.parentCheck.asin),sku:text(raw.parentCheck.sku,'parent SKU',150),receipt:text(raw.parentCheck.receipt,'parent observation receipt',250),observedAtUtc:utc(raw.parentCheck.observedAtUtc),present:raw.parentCheck.present};}
  }else if(raw.kind==='FOLLOW_UP'){
    e.ownerId=text(raw.ownerId,'owner',50);e.dueAtUtc=utc(raw.dueAtUtc);e.nextAction=text(raw.nextAction,'next action',1200,5);
    if(Date.parse(e.dueAtUtc)<=Date.parse(e.occurredAtUtc))throw invalid('Follow-up due must be after observation.');
@@ -130,10 +132,11 @@ function progress(b,events,p){
      if(b.profile==='LISTING_BULK'&&out.processing!=='ACCEPTED')throw invalid('Bulk verification needs accepted processing result.');
      if(at<Date.parse(s.submittedAtUtc)+p.recheckMinutes*60000)throw invalid('Recheck is earlier than approved interval.');
      if(Object.keys(e.observed).some(k=>!Object.hasOwn(r.changes,k)))throw invalid('Observation contains unselected fields.');
-     if(r.parentage==='CHILD'&&(!e.parentCheck||e.parentCheck.asin!==r.parentAsin||e.parentCheck.sku!==r.parentSku||Date.parse(e.parentCheck.observedAtUtc)<Date.parse(s.submittedAtUtc)||Date.parse(e.parentCheck.observedAtUtc)>at))throw invalid('Applicable parent requires exact later observation.');
+     if(e.parentCheck&&(r.parentage!=='CHILD'||e.parentCheck.asin!==r.parentAsin||e.parentCheck.sku!==r.parentSku||Date.parse(e.parentCheck.observedAtUtc)<Date.parse(s.submittedAtUtc)||Date.parse(e.parentCheck.observedAtUtc)>at))throw invalid('Parent evidence must match the exact applicable family and later source time.');
+     const parentPending=r.parentage==='CHILD'&&(!e.parentCheck||!e.parentCheck.present);
      const mismatches=Object.keys(r.changes).filter(k=>!Object.hasOwn(e.observed,k)||value(e.observed[k],k)!==r.changes[k].value);
-     out.mismatches=mismatches;out.verification=mismatches.length?'PARTIAL_OR_UNKNOWN':'MANUALLY_OBSERVED_MATCH';out.observedAtUtc=e.occurredAtUtc;
-     if(!mismatches.length)out.followup=null;
+     out.mismatches=mismatches;out.parentPending=parentPending;out.verification=mismatches.length||parentPending?'PARTIAL_OR_UNKNOWN':'MANUALLY_OBSERVED_MATCH';out.observedAtUtc=e.occurredAtUtc;out.observedAfterDeadline=at>Date.parse(s.submittedAtUtc)+p.deadlineMinutes*60000;
+     if(!mismatches.length&&!parentPending)out.followup=null;
    }else if(kind==='FOLLOW_UP'){
      if(out.verification==='MANUALLY_OBSERVED_MATCH')throw invalid('Verified row has no unresolved follow-up.');
      out.followup={ownerId:e.ownerId,dueAtUtc:e.dueAtUtc,nextAction:e.nextAction,receipt:e.externalReceipt};
@@ -145,8 +148,29 @@ function disposition(batches,nowUtc){
  const superseded=new Set();
  for(const b of batches)if(b.batch.correctionOf)for(const r of b.batch.correctionRows)superseded.add(b.batch.correctionOf+':'+r);
  const active=[];
- for(const b of batches)for(const r of b.progress.rows)if(!superseded.has(b.id+':'+r.rowNo))active.push({batchId:b.id,...r});
+ for(const b of batches)for(const r of b.progress.rows)if(!superseded.has(b.id+':'+r.rowNo))active.push({batchId:b.id,...r,deadlineAtUtc:b.progress.deadlineAtUtc,deadlineExceeded:!!b.progress.deadlineAtUtc&&r.verification!=='MANUALLY_OBSERVED_MATCH'&&Date.parse(b.progress.deadlineAtUtc)<Date.parse(nowUtc)});
  const now=Date.parse(nowUtc);
  return {active,complete:active.length>0&&active.every(r=>r.verification==='MANUALLY_OBSERVED_MATCH'||(r.followup&&Date.parse(r.followup.dueAtUtc)>now))};
 }
-module.exports={profiles,fields,schema,headers,policy,row,batch,event,progress,disposition,hash,fileHash,parseCsv,utc};
+
+const reportHeaders=Object.freeze(['rowNo','sku','outcome','fieldErrorsJson','rowReceipt']);
+function processingReport(raw,b,progress,nowUtc){
+ exact(raw,['sourceText','reportReceipt','submissionReceipt','occurredAtUtc'],'processing report');
+ if(b.profile!=='LISTING_BULK'||!progress.submittedAtUtc)throw invalid('Processing report needs submitted bulk batch.');
+ const occurredAtUtc=utc(raw.occurredAtUtc);
+ if(Date.parse(occurredAtUtc)>Date.parse(nowUtc)||Date.parse(occurredAtUtc)<Date.parse(progress.submittedAtUtc))throw invalid('Processing report time must follow submission and not be future.');
+ const reportReceipt=text(raw.reportReceipt,'external report receipt',250),submissionReceipt=text(raw.submissionReceipt,'exact external upload receipt',250);
+ const records=csvRecords(raw.sourceText,reportHeaders);
+ if(!records.length||records.length>b.rows.length)throw invalid('Processing report row coverage is invalid.');
+ const seen=new Set();
+ const results=records.map(r=>{
+   if(!/^[1-9][0-9]?$/.test(r.rowNo))throw invalid('Exact positive source row required.');
+   const n=Number(r.rowNo),old=b.rows[n-1];
+   if(!old||old.sku!==r.sku||seen.has(n))throw invalid('Foreign, duplicate or mismatched processing report row.');
+   seen.add(n);let fieldErrors;
+   try{fieldErrors=JSON.parse(r.fieldErrorsJson||'[]');}catch{throw invalid('Invalid fieldErrorsJson.');}
+   return event({kind:'PROCESSING_RESULT',rowNo:n,outcome:r.outcome,fieldErrors,externalReceipt:r.rowReceipt,occurredAtUtc});
+ });
+ return {sourceHash:fileHash(raw.sourceText),reportReceipt,submissionReceipt,occurredAtUtc,results};
+}
+module.exports={profiles,fields,schema,headers,reportHeaders,processingReport,policy,row,batch,event,progress,disposition,hash,fileHash,parseCsv,utc};
