@@ -88,6 +88,7 @@ function makeTemplates({ sql, generateId, access, db, enabled, runtimeEnabled = 
       if (t && t.ProfileKey !== d.value.profileKey) throw conflict('A canonical version must retain its template profile.');
       if (!t) {
         const tid = generateId();
+        await tx.request().input('tid',sql.VarChar(50),tid).query("IF OBJECT_ID('dbo.TasksR15TemplateGrants','U') IS NOT NULL INSERT dbo.TasksR15TemplateGrants(TransactionId,TemplateId) VALUES(CURRENT_TRANSACTION_ID(),@tid);");
         await tx.request().input('id', sql.VarChar(50), tid).input('code', sql.VarChar(20), 'CORE-' + generateId().slice(0, 15))
           .input('name', sql.NVarChar(200), d.value.name).input('description', sql.NVarChar(sql.MAX), d.value.description)
           .input('priority', sql.NVarChar(20), d.value.priority).input('actor', sql.VarChar(50), user.Id).query(`
@@ -95,6 +96,7 @@ function makeTemplates({ sql, generateId, access, db, enabled, runtimeEnabled = 
             IsActive,AutoAssign,AssigneeRole,DefaultTarget,CreatedBy,CreatedAt,UpdatedAt)
           VALUES(@id,@code,@name,@description,'ONE_TIME',NULL,NULL,@priority,0,0,NULL,NULL,@actor,dbo.GetEnvDate(),dbo.GetEnvDate());`);
         await bindProfile(tx, user, tid, d.value.profileKey, 'Canonical draft profile selected explicitly.');
+        await tx.request().input('tid',sql.VarChar(50),tid).query("IF OBJECT_ID('dbo.TasksR15TemplateGrants','U') IS NOT NULL DELETE dbo.TasksR15TemplateGrants WHERE TransactionId=CURRENT_TRANSACTION_ID() AND TemplateId=@tid;");
         t = { Id: tid, ProfileKey: d.value.profileKey };
       }
       const next = (await tx.request().input('tid', sql.VarChar(50), t.Id).query(`
