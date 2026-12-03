@@ -121,7 +121,30 @@ function makeVerificationR6({sql,getPool,resolveAccessProfile,security,explicitS
         WHERE TaskInstanceId=@task ORDER BY TaskRevision DESC;`)).recordset[0]?.Id;
       const outcome=(await tx.request().input('item',sql.VarChar(50),job.ItemId).query(`
         SELECT State FROM dbo.PemsR6ItemOutcomes WHERE ItemId=@item;`)).recordset[0];
-      const ready=row&&item&&sealed&&policyRow&&state.epoch===job.RuntimeEpoch&&
+      // Validate current catalog eligibility and exact still-open legacy case
+      // before any recovered-stock decision. Old pinned identities alone do
+      // not authorize verification of an archived or reassigned ASIN.
+      const activeCatalog=(await tx.request()
+        .input('catalog',sql.VarChar(50),item?.CatalogId||'')
+        .input('seller',sql.VarChar(50),item?.SellerId||'')
+        .input('asin',sql.NVarChar(100),item?.AsinCode||'')
+        .input('market',sql.VarChar(50),item?.Marketplace||'').query(`
+        SELECT TOP(1) a.Id FROM dbo.Asins a
+        JOIN dbo.Sellers s ON s.Id=a.SellerId
+        WHERE a.Id=@catalog AND a.SellerId=@seller AND a.AsinCode=@asin
+          AND a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0
+          AND s.Marketplace=@market AND s.IsActive=1;`)).recordset[0];
+      const legacyCase=(await tx.request()
+        .input('id',sql.VarChar(50),item?.LegacyIncidentId||'')
+        .input('seller',sql.VarChar(50),item?.SellerId||'')
+        .input('asin',sql.VarChar(50),item?.AsinCode||'')
+        .input('market',sql.VarChar(30),item?.Marketplace||'').query(`
+        SELECT TOP(1) Id FROM dbo.OosIncidents
+        WHERE Id=@id AND SellerId=@seller AND AsinCode=@asin AND Channel=@market
+          AND Status='OPEN';`)).recordset[0];
+
+      const ready=row&&item&&sealed&&policyRow&&activeCatalog&&legacyCase&&
+        state.epoch===job.RuntimeEpoch&&
         row.ReplacementVersionId===job.VersionId&&job.PolicyHash===policyRow.ConfigHash&&
         sealed.TaskInstanceId===job.TaskInstanceId&&sealed.VersionId===job.VersionId&&
         latest===sealed.Id&&['SUBMITTED','APPROVED'].includes(row.Status)&&
