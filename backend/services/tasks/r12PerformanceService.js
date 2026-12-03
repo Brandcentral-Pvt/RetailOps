@@ -379,6 +379,8 @@ function makePerformanceR12({sql,getPool,resolveAccessProfile,security,explicitS
      const captured=await sourceReader({tx,sql,portfolio,window,p:config,profile:row.ProfileKey,nowUtc:now()});
      const data=captured.rows.slice().sort((a,b)=>a.subjectKey<b.subjectKey?-1:a.subjectKey>b.subjectKey?1:0);
      const snapshotId=generateId(),meta=captured.meta;
+     const count=(await tx.request().input('task',sql.VarChar(50),row.Id).query('SELECT COUNT_BIG(*) n FROM dbo.PemsR12Snapshots WHERE TaskInstanceId=@task')).recordset[0]?.n;
+     if(Number(count)>=20)throw invalid('Maximum 20 captures per occurrence; create a reviewed new occurrence for further monitoring.');
      if(!data.length||data.length>config.maxCatalogItems+portfolio.length||new Set(data.map(r=>r.subjectKey)).size!==data.length)throw invalid('Invalid or oversized exact capture population.');
      if(meta.profile!==row.ProfileKey||JSON.stringify(meta.window)!==JSON.stringify(window))throw conflict('Source capture period or profile changed.');
      if(portfolio.some(s=>!data.some(x=>x.kind==='SELLER'&&x.sellerId===s.Id)))throw conflict('Every assigned seller requires a monitoring summary.');
@@ -393,6 +395,7 @@ function makePerformanceR12({sql,getPool,resolveAccessProfile,security,explicitS
        return {id:generateId(),businessId:generateId(),subjectKey:r.subjectKey,subjectKind:r.kind,sellerId:r.sellerId,marketplace:r.marketplace,catalogId:r.catalogId,kind,sourceAccountId,identityJson:JSON.stringify(identity),identityHash,attributesJson:JSON.stringify(attrs),rowJson:JSON.stringify(r),rowHash:performance.hash(r),rank:r.cohort?.rank??null,flagCount:r.flags.length,priority:r.cohort?.state==='PRIORITY'};
      });
      const snapshotHash=performance.hash({meta,rows:records.map(x=>({subjectKey:x.subjectKey,rowHash:x.rowHash}))});
+     if(records.some(x=>Buffer.byteLength(x.rowJson,'utf16le')>262144))throw invalid('One source row exceeds safe evidence storage. Reconcile source history.');
      const json=JSON.stringify(records);
      if(Buffer.byteLength(json,'utf16le')>30000000)throw invalid('Snapshot exceeds safe storage bound. Narrow the seller assignment.');
      await grantWrite(tx,sql,row.Id);
@@ -424,7 +427,7 @@ function makePerformanceR12({sql,getPool,resolveAccessProfile,security,explicitS
      for(const input of decisions){
        const r=found.find(x=>x.SubjectKey===input.subjectKey),item=rowObject(r,state);
        const d=performance.reviewInput(input,item.data,config,now());
-       if(d.ownerId){let owner=owners.get(d.ownerId);if(!owner){owner=await actor(tx,d.ownerId);owners.set(d.ownerId,owner);}access.assertPortfolio(owner,state.portfolio.filter(s=>s.Id===item.data.sellerId),{active:true});}
+       if(d.ownerId){let owner=owners.get(d.ownerId);if(!owner){owner=await actor(tx,d.ownerId);owners.set(d.ownerId,owner);}access.assertPortfolio(owner,state.portfolio.filter(s=>s.Id===item.data.sellerId),{active:true});if(d.disposition==='ESCALATE'&&(owner.Id===user.Id||!(grant(owner,'tasks_manage')||grant(owner,'tasks_approve'))))throw invalid('Escalation requires a different current authorized manager or reviewer.');}
        validated.push({id:generateId(),rowId:r.Id,kind:d.disposition,json:JSON.stringify(d),hash:performance.hash(d),owner:d.ownerId,due:d.dueAtUtc});
      }
      await grantWrite(tx,sql,row.Id);
@@ -450,21 +453,44 @@ function makePerformanceR12({sql,getPool,resolveAccessProfile,security,explicitS
      if(!snapshot)return {task,config,portfolio,history,snapshot:null,rows:[],disposition:null,pagination:{page,limit,total:0},submission:null};
      if(submission&&snapshot.hash!==submission.sourceHash)throw conflict('Sealed monitoring source hash changed.');
      const rev=submission?submission.decisionRevision:null;
-     const all=await fullRows(tx,state,snapshot,rev);
+     // Aggregate counts against the full immutable population, then fetch only
+     // the requested bounded page. Rankings were pinned at capture time.
+     const bind=()=>tx.request().input('snapshot',sql.VarChar(50),snapshot.id).input('rev',sql.Int,rev).input('now',sql.DateTime2(3),new Date(now()))
+       .input('targetRequired',sql.Bit,!config.allowMissingTarget&&config.includeTargets).input('filter',sql.VarChar(20),filter)
+       .input('seller',sql.VarChar(50),sellerId).input('search',sql.NVarChar(100),search.trim()).input('skip',sql.Int,p.skip).input('limit',sql.Int,p.limit);
+     const latestDecision=" OUTER APPLY(SELECT TOP(1) d.Id,d.DecisionKind,d.DueAtUtc,d.DecisionJson,d.DecisionHash,d.ActorId,d.CreatedAtUtc,d.TaskRevision FROM dbo.PemsR12Decisions d WHERE d.SnapshotRowId=r.Id AND (@rev IS NULL OR d.TaskRevision<=@rev) ORDER BY d.TaskRevision DESC) d ";
+     const filterSql=" WHERE r.SnapshotId=@snapshot AND (@seller='' OR r.SellerId=@seller) AND (@search='' OR CHARINDEX(@search,r.SellerId)>0 OR CHARINDEX(@search,COALESCE(JSON_VALUE(r.RowJson,'$.catalog.asin'),''))>0 OR CHARINDEX(@search,COALESCE(JSON_VALUE(r.RowJson,'$.catalog.sku'),''))>0 OR CHARINDEX(@search,COALESCE(JSON_VALUE(r.RowJson,'$.catalog.title'),''))>0 OR CHARINDEX(@search,COALESCE(JSON_VALUE(r.RowJson,'$.catalog.brand'),''))>0) AND (@filter='ALL' OR (@filter='PRIORITY' AND r.PriorityItem=1) OR (@filter='FLAGGED' AND r.FlagCount>0) OR (@filter='UNREVIEWED' AND d.Id IS NULL) OR (@filter='FOLLOW_UP' AND d.DecisionKind<>'NO_ACTION') OR (@filter='SELLER' AND r.SubjectKind='SELLER'))";
+     const result=await bind().query(
+       "SELECT COUNT_BIG(*) total,COUNT_BIG(d.Id) reviewed,COUNT_BIG(CASE WHEN d.DecisionKind='NO_ACTION' OR (d.DecisionKind<>'NO_ACTION' AND d.DueAtUtc>@now) THEN 1 END) ready,COUNT_BIG(CASE WHEN d.DecisionKind<>'NO_ACTION' THEN 1 END) followups,COUNT_BIG(CASE WHEN d.DecisionKind<>'NO_ACTION' AND d.DueAtUtc<=@now THEN 1 END) expired,COUNT_BIG(CASE WHEN @targetRequired=1 AND r.SubjectKind='SELLER' AND ISNULL(JSON_VALUE(r.RowJson,'$.target.status'),'')<>'COMPARABLE' THEN 1 END) targetBlocked FROM dbo.PemsR12Rows r"+latestDecision+" WHERE r.SnapshotId=@snapshot;"+
+       "SELECT COUNT_BIG(*) total FROM dbo.PemsR12Rows r"+latestDecision+filterSql+";"+
+       "SELECT r.Id,r.SubjectKey,r.SellerId,r.Marketplace,r.RowJson,r.RowHash,"+refProjection+" FROM dbo.PemsR12Rows r"+latestDecision+filterSql+" ORDER BY CASE WHEN r.SubjectKind='SELLER' THEN 0 ELSE 1 END,r.PriorityItem DESC,r.SellerId,ISNULL(r.RankNumber,2147483647),r.SubjectKey OFFSET @skip ROWS FETCH NEXT @limit ROWS ONLY;");
+     if(result.recordsets?.length!==3)throw conflict('Incomplete monitoring page.');
+     const counts=result.recordsets[0][0],computed=Object.fromEntries(['total','reviewed','ready','followups','expired','targetBlocked'].map(k=>[k,Number(counts[k])]));
+     if(computed.total!==snapshot.count)throw conflict('Immutable monitoring population count changed.');
+     const disposition=submission?submission.disposition:{...computed,complete:computed.total>0&&computed.ready===computed.total&&computed.targetBlocked===0,verifiedRecovery:false};
+     const rows=result.recordsets[2].map(x=>({...rowObject(x,state),decision:decisionObject(x)}));
      if(submission){
-       const actual=all.map(x=>({rowId:x.id,rowHash:x.rowHash,decisionId:x.decision?.id??null,decisionHash:x.decision?.hash??null}));
-       if(performance.hash(actual)!==performance.hash(submission.decisions))throw conflict('Sealed monitoring decisions no longer match exact submission.');
+       const manifest=new Map(submission.decisions.map(x=>[x.rowId,x]));
+       if(manifest.size!==snapshot.count||rows.some(x=>{const y=manifest.get(x.id);return !y||y.rowHash!==x.rowHash||y.decisionId!==(x.decision?.id??null)||y.decisionHash!==(x.decision?.hash??null);}))throw conflict('Page does not match the exact sealed decision manifest.');
      }
-     const disposition=submission?submission.disposition:performance.disposition(all.map(x=>x.data),all.filter(x=>x.decision).map(x=>x.decision.data),config,now());
-     // Stable full population first; pagination and filters never change rank.
-     const query=search.trim().toLowerCase(),filtered=all.filter(x=>{
-       const r=x.data,d=x.decision?.data;
-       if(sellerId&&r.sellerId!==sellerId)return false;
-       if(query&&![r.sellerId,r.catalog?.asin,r.catalog?.sku,r.catalog?.title,r.catalog?.brand].some(v=>String(v||'').toLowerCase().includes(query)))return false;
-       return filter==='ALL'||(filter==='PRIORITY'&&r.cohort?.state==='PRIORITY')||(filter==='FLAGGED'&&r.flags.length>0)||(filter==='UNREVIEWED'&&!d)||(filter==='FOLLOW_UP'&&d&&d.disposition!=='NO_ACTION')||(filter==='SELLER'&&r.kind==='SELLER');
-     }).sort((a,b)=>(a.data.kind==='SELLER'?-1:0)-(b.data.kind==='SELLER'?-1:0)||Number(b.data.cohort?.state==='PRIORITY')-Number(a.data.cohort?.state==='PRIORITY')||a.data.sellerId.localeCompare(b.data.sellerId)||(a.data.cohort?.rank??999999)-(b.data.cohort?.rank??999999)||a.data.subjectKey.localeCompare(b.data.subjectKey));
      const latest=history[0]?.id===snapshot.id;
-     return {task,config,portfolio,history,snapshot:{...snapshot,latest},rows:filtered.slice(p.skip,p.skip+p.limit),disposition,pagination:{page,limit,total:filtered.length},submission:submission?{id:submission.id,revision:submission.revision,hash:submission.hash,submittedAtUtc:submission.submittedAtUtc}:null,externalVerification:false};
+     return {task,config,portfolio,history,snapshot:{...snapshot,latest},rows,disposition,pagination:{page,limit,total:Number(result.recordsets[1][0].total)},submission:submission?{id:submission.id,revision:submission.revision,hash:submission.hash,submittedAtUtc:submission.submittedAtUtc}:null,externalVerification:false};
+   });
+ }
+
+ async function exportSnapshot({actorId,taskId,snapshotId=null,sealed=false}){
+   return transaction(null,async tx=>{
+     const state=await authorized(tx,actorId,taskId,'view');
+     assertCapability(state.user,'gms_tracker_export');
+     if(state.config.includeAds)assertCapability(state.user,'adsreport_export');
+     const submission=sealed?await latestSubmission(tx,state):null;
+     if(sealed&&!submission)throw missing('Exact sealed monitoring submission is unavailable.');
+     if(submission&&snapshotId&&snapshotId!==submission.snapshotId)throw invalid('Export must match the sealed snapshot.');
+     const snapshot=await snapshotHeader(tx,state,submission?submission.snapshotId:snapshotId);
+     if(!snapshot)throw missing('Capture monitoring sources before export.');
+     const rows=await fullRows(tx,state,snapshot,submission?submission.decisionRevision:null);
+     if(submission&&(snapshot.hash!==submission.sourceHash||performance.hash(rows.map(x=>({rowId:x.id,rowHash:x.rowHash,decisionId:x.decision?.id??null,decisionHash:x.decision?.hash??null})))!==performance.hash(submission.decisions)))throw conflict('Export does not match exact sealed monitoring work.');
+     return {format:'RETAILOPS_R12_EVIDENCE_JSON_V1',taskId:state.row.Id,snapshot,rows,submission,externalVerification:false};
    });
  }
  async function command({actorId,taskId,requestId,expectedRevision,action}){
@@ -553,11 +579,13 @@ function makePerformanceR12({sql,getPool,resolveAccessProfile,security,explicitS
        sealed.VersionId!==row.ReplacementVersionId||
        performance.hash(JSON.parse(sealed.SnapshotJson))!==sealed.SnapshotHash)
        throw conflict('Reviewer must use the exact latest immutable performance submission.');
+     const manifest=JSON.parse(sealed.SnapshotJson),snapshot=await snapshotHeader(tx,state,manifest.snapshotId),rows=await fullRows(tx,state,snapshot,manifest.decisionRevision);
+     if(snapshot.hash!==manifest.sourceHash||performance.hash(rows.map(x=>({rowId:x.id,rowHash:x.rowHash,decisionId:x.decision?.id??null,decisionHash:x.decision?.hash??null})))!==performance.hash(manifest.decisions))throw conflict('Review source and decisions do not match immutable submitted work.');
      await grantWrite(tx,sql,row.Id);
      const next=decision==='APPROVE_WORK'?'APPROVED':'REWORK';
      const revision=await advance(tx,row,user.Id,next,decision,{
        submissionId,workApproved:next==='APPROVED',
-       externalPerformanceChangedByReview:false,independentlyVerified:false});
+       businessRecoveryCertified:false,independentlyVerified:false});
      const reviewId=generateId();
      await tx.request().input('id',sql.VarChar(50),reviewId)
        .input('task',sql.VarChar(50),row.Id)
@@ -577,9 +605,9 @@ function makePerformanceR12({sql,getPool,resolveAccessProfile,security,explicitS
      });
    });
  }
- return {status,publish,publishedPolicy,assign,list,workspace,capture,decide,command,review};
+ return {status,publish,publishedPolicy,assign,list,workspace,exportSnapshot,capture,decide,command,review};
 }
 let live;
 function service(){if(!live){const db=require('../../database/db');live=makePerformanceR12({...db,resolveAccessProfile:require('../accessProfileService').resolveAccessProfile,security:require('../sellerSecurity'),explicitSeller:require('../adsCanonicalScope').explicitSeller});}return live;}
-const METHODS=['status','publish','publishedPolicy','assign','list','workspace','capture','decide','command','review'];
+const METHODS=['status','publish','publishedPolicy','assign','list','workspace','exportSnapshot','capture','decide','command','review'];
 module.exports={enabled,makePerformanceR12,...Object.fromEntries(METHODS.map(k=>[k,args=>service()[k](args)]))};
