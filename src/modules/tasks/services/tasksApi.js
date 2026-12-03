@@ -80,6 +80,17 @@ const tasksApi = {
   // Canonical R6.2 is independent of the read-only legacy continuity.
   // R7: documented Accounting Central ASP, dispute sheet and vendor rechecks.
   // R8: provider-account qualified support cases and documented seller replies.
+  // R12 DLY-001/DLY-0011: canonical monitoring and performance findings.
+  r12Status: (options={}) => call('/pems/r12/performance/status',options),
+  r12Policy: versionId => call('/pems/r12/performance/templates/'+encodeURIComponent(versionId)+'/policy'),
+  r12Publish: (versionId,body) => call('/pems/r12/performance/templates/'+encodeURIComponent(versionId)+'/publish',{method:'POST',body}),
+  r12Assign: body => call('/pems/r12/performance/assignments',{method:'POST',body}),
+  r12Tasks: (mode='employee',page=1,limit=25) => call(withQuery('/pems/r12/performance/tasks',{mode,page,limit})),
+  r12Task: (taskId,filters={}) => call(withQuery('/pems/r12/performance/tasks/'+encodeURIComponent(taskId),filters)),
+  r12Command: (taskId,body) => call('/pems/r12/performance/tasks/'+encodeURIComponent(taskId)+'/commands',{method:'POST',body}),
+  r12Review: (taskId,body) => call('/pems/r12/performance/tasks/'+encodeURIComponent(taskId)+'/reviews',{method:'POST',body}),
+  r12Capture: (taskId,body) => call('/pems/r12/performance/tasks/'+encodeURIComponent(taskId)+'/capture',{method:'POST',body}),
+  r12Decide: (taskId,body) => call('/pems/r12/performance/tasks/'+encodeURIComponent(taskId)+'/decisions',{method:'POST',body}),
   // R11 DLY-0010A/B: manual and bulk listing optimization.
   r11Status: (options={}) => call('/pems/r11/listing/status',options),
   r11Policy: versionId => call('/pems/r11/listing/templates/'+encodeURIComponent(versionId)+'/policy'),
