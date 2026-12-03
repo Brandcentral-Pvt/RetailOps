@@ -1,0 +1,92 @@
+name: Tasks R7 ASP Reconciliation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/migrations/129_tasks_r7_asp_reconciliation.js'
+      - 'backend/services/tasks/r7*'
+      - 'backend/routes/pems/r7*'
+      - 'backend/routes/pems/pemsRoutes.js'
+      - 'backend/__tests__/integration/tasksRebuildR7SqlServer.test.js'
+      - 'backend/__tests__/integration/tasksRebuildR6SqlServer.test.js'
+      - 'backend/__tests__/routes/tasksR7AspRoutes.test.js'
+      - 'backend/testUtils/r7AspPolicy.node.cjs'
+      - 'src/modules/tasks/**'
+      - 'src/App.jsx'
+      - 'tests/tasks-rebuild-r7-asp.spec.js'
+      - '.github/workflows/tasks-rebuild-r7.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: ASP strict-money, source date and SQL syntax
+        run: |
+          node --check backend/migrations/129_tasks_r7_asp_reconciliation.js
+          node --check backend/services/tasks/r7AspService.js
+          node --check backend/services/tasks/r7AspPolicy.js
+          node --check backend/routes/pems/r7AspRoutes.js
+          node --test backend/testUtils/r7AspPolicy.node.cjs
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - name: Route role separation and spoofed-proof rejection
+        run: npm test -- --runInBand __tests__/routes/tasksR7AspRoutes.test.js
+        working-directory: backend
+  sqlserver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: 'R7_CI_${{ github.run_id }}_!'
+        ports:
+          - 1433:1433
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - name: Disposable SQL Server ASP source, approved dispute and vendor recheck
+        working-directory: backend
+        env:
+          TASKS_R7_SQL_SMOKE: '1'
+          PEMS_TEST_SQLSERVER_PASSWORD: 'R7_CI_${{ github.run_id }}_!'
+        run: npm test -- --runInBand __tests__/integration/tasksRebuildR7SqlServer.test.js
+      - name: R4 R5 R6 migration129 admission regression
+        working-directory: backend
+        env:
+          TASKS_R6_SQL_SMOKE: '1'
+          PEMS_TEST_SQLSERVER_PASSWORD: 'R7_CI_${{ github.run_id }}_!'
+        run: npm test -- --runInBand __tests__/integration/tasksRebuildR6SqlServer.test.js
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: Role-based real-app ASP pages and mobile observations
+        run: npx playwright test tests/tasks-rebuild-r7-asp.spec.js
+      - name: Preserve R7 browser traces for review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tasks-r7-browser
+          path: test-results/
+          retention-days: 7
