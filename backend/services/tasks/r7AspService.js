@@ -520,9 +520,11 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
      )).recordset;
      const rechecks=(await req().query(
        "SELECT r.Id id,r.ItemId itemId,r.HandoffId handoffId,"+
-       "r.PricePaise pricePaise,r.SourceKey source,r.SourceProvenance provenance,"+
+       "r.PricePaise pricePaise,r.Currency currency,r.TaxBasis taxBasis,"+
+       "r.UnitBasis unitBasis,r.SourceKey source,r.SourceProvenance provenance,"+
        "r.SourceReceipt receipt,r.ObservedAtUtc observedAtUtc,r.Status status,"+
-       "r.DeltaPaise deltaPaise,r.CreatedAtUtc createdAtUtc "+
+       "r.ComparisonReason comparisonReason,r.DeltaPaise deltaPaise,"+
+       "r.AbsoluteVariancePaise absoluteVariancePaise,r.CreatedAtUtc createdAtUtc "+
        "FROM dbo.PemsR7Rechecks r WHERE r.TaskInstanceId=@task "+
        "ORDER BY r.CreatedAtUtc DESC"
      )).recordset;
@@ -1011,17 +1013,22 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
        .input('task',sql.VarChar(50),row.Id)
        .input('item',sql.VarChar(50),reading.itemId)
        .input('price',sql.BigInt,reading.pricePaise)
+       .input('tax',sql.VarChar(12),reading.taxBasis)
+       .input('unit',sql.VarChar(8),reading.unitBasis)
        .input('source',sql.VarChar(30),reading.source)
        .input('prov',sql.VarChar(12),reading.provenance)
        .input('receipt',sql.NVarChar(200),reading.receiptId)
        .input('observed',sql.DateTime2(3),new Date(reading.observedAtUtc))
        .input('status',sql.VarChar(45),result.correctionStatus)
+       .input('reason',sql.VarChar(70),result.reason)
        .input('delta',sql.BigInt,result.deltaPaise)
+       .input('abs',sql.BigInt,result.absoluteVariancePaise)
        .input('actor',sql.VarChar(50),user.Id).query(
        "INSERT dbo.PemsR7Rechecks(Id,HandoffId,TaskInstanceId,ItemId,PricePaise,"+
-       "SourceKey,SourceProvenance,SourceReceipt,ObservedAtUtc,Status,DeltaPaise,ActorId) "+
-       "VALUES(@id,@handoff,@task,@item,@price,@source,@prov,@receipt,@observed,"+
-       "@status,@delta,@actor)"
+       "Currency,TaxBasis,UnitBasis,SourceKey,SourceProvenance,SourceReceipt,"+
+       "ObservedAtUtc,Status,ComparisonReason,DeltaPaise,AbsoluteVariancePaise,ActorId) "+
+       "VALUES(@id,@handoff,@task,@item,@price,'INR',@tax,@unit,@source,@prov,"+
+       "@receipt,@observed,@status,@reason,@delta,@abs,@actor)"
      );
      const revision=await advance(tx,row,user.Id,row.Status,'ASP_RECHECK_RECORDED',
        {handoffId,recheckId:id,comparison:result.status,
