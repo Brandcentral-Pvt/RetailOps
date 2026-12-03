@@ -20,11 +20,12 @@ function useCommand(refresh,denied){
    if(busy)return;
    const payload=retry?.key===key?retry.payload:{requestId:uid(),...body};
    setBusy(true);setError('');
-   try{const res=await call(payload);setRetry(null);await refresh?.(res.data);}
+   try{const res=await call(payload);setRetry(null);await refresh?.(res.data);return true;}
    catch(e){setError(e?.message||'The ASP operation failed.');
      if([401,403].includes(e?.status)){setRetry(null);denied?.();}
      else if(!e?.status||e.status>=500)setRetry({key,payload});
      else setRetry(null);
+     return false;
    }finally{setBusy(false);}
  };
  return {busy,error,retry,run};
@@ -36,12 +37,12 @@ const TextField=({name,value,onChange,rows=0,type='text',placeholder=''})=>
    <Input type={type} value={value} placeholder={placeholder}
      onChange={e=>onChange(e.target.value)}/>}
  </label>;
-function SourceForm({item,task,handoff,onClose,onDone,denied}){
- const [f,setF]=useState({price:'',source:'BRAND_CENTRAL',provenance:'REPORT',
+function SourceForm({item,task,handoff,sources=[],onClose,onDone,denied}){
+ const [f,setF]=useState({price:'',source:'',provenance:'REPORT',
    observedAt:'',receiptId:'',note:''});
  const cmd=useCommand(async()=>{await onDone();onClose();},denied);
  const set=(k,v)=>setF(old=>({...old,[k]:v}));
- useEffect(()=>setF({price:'',source:'BRAND_CENTRAL',provenance:'REPORT',
+ useEffect(()=>setF({price:'',source:'',provenance:'REPORT',
    observedAt:'',receiptId:'',note:''}),[item?.id,handoff?.id]);
  const submit=()=>cmd.run(handoff?'recheck':'observe',{
    expectedRevision:task.revision,
@@ -61,7 +62,7 @@ function SourceForm({item,task,handoff,onClose,onDone,denied}){
        onChange={v=>set('price',v)}/>
      <label className="r7-field">Price source
        <Select value={f.source} onChange={v=>set('source',v)}
-         options={['BRAND_CENTRAL','RETAILOPS','VENDOR_CENTRAL'].map(v=>({value:v,label:label(v)}))}/>
+         options={sources.map(v=>({value:v,label:label(v)}))}/>
      </label>
      <label className="r7-field">Evidence provenance
        <Select value={f.provenance} onChange={v=>set('provenance',v)}
@@ -76,7 +77,7 @@ function SourceForm({item,task,handoff,onClose,onDone,denied}){
      <Alert type="warning" showIcon message="A manual or imported observation does not certify a corrected marketplace price"/>
      {cmd.error&&<Alert type="error" showIcon message={cmd.error}/>}
      <Button type="primary" block loading={cmd.busy} onClick={submit}
-       disabled={!f.price||!f.observedAt||!f.receiptId||f.note.trim().length<5}>
+       disabled={!f.price||!f.source||!f.observedAt||!f.receiptId||f.note.trim().length<5}>
        {cmd.retry?'Retry same request':handoff?'Record unverified recheck':'Record ASP observation'}
      </Button>
    </div>}
@@ -86,7 +87,9 @@ function Workbench({taskId,mode,onBack,denied}){
  const [data,setData]=useState(null),[error,setError]=useState(''),[loading,setLoading]=useState(true),
    [page,setPage]=useState(1),[seller,setSeller]=useState(''),
    [selected,setSelected]=useState(null),[recheck,setRecheck]=useState(null),
-   [decisions,setDecisions]=useState({}),[vendor,setVendor]=useState(null),
+   [decisions,setDecisions]=useState({}),[reviewRows,setReviewRows]=useState([]),
+   [reviewLoaded,setReviewLoaded]=useState(false),[reviewError,setReviewError]=useState(''),
+   [vendor,setVendor]=useState(null),
    [vendorForm,setVendorForm]=useState({recipientName:'',externalReference:'',
      proposedCorrection:'',dueAt:'',reason:''}),[vendorReceipts,setVendorReceipts]=useState({});
  const reload=useCallback(async()=>{
@@ -99,12 +102,37 @@ function Workbench({taskId,mode,onBack,denied}){
  },[taskId,page,seller,denied]);
  useEffect(()=>{void reload();},[reload]);
  const cmd=useCommand(reload,denied),task=data?.task;
+ useEffect(()=>{
+   if(mode!=='review'||data?.task?.status!=='SUBMITTED'){
+     setReviewRows([]);setReviewLoaded(false);return undefined;
+   }
+   let live=true;setReviewLoaded(false);
+   const fetchFull=async()=>{
+     try{
+       const first=(await tasksApi.r7Task(taskId,{page:1,limit:100,sellerId:''})).data;
+       let items=[...(first?.items||[])];
+       if((first?.pagination?.total||0)>100){
+         const second=(await tasksApi.r7Task(taskId,{page:2,limit:100,sellerId:''})).data;
+         items=[...items,...(second?.items||[])];
+       }
+       if(items.length!==(first?.pagination?.total||0))
+         throw new Error('The complete dispute sheet could not be loaded for review.');
+       if(live){setReviewRows(items);setReviewLoaded(true);setReviewError('');}
+     }catch(e){
+       if(!live)return;
+       setReviewLoaded(false);setReviewError(e?.message||'Could not load all dispute rows.');
+       if([401,403].includes(e?.status))denied();
+     }
+   };
+   void fetchFull();
+   return()=>{live=false;};
+ },[mode,taskId,data?.task?.status,data?.task?.revision,denied]);
  const canEdit=mode==='employee'&&['ASSIGNED','ACCEPTED','IN_PROGRESS','REWORK'].includes(task?.status);
  const command=action=>cmd.run('command:'+action,{expectedRevision:task.revision,action},
    b=>tasksApi.r7Command(taskId,b));
  const reviewed=()=>cmd.run('review',{
    expectedRevision:task.revision,submissionId:data.submitted.id,
-   decisions:data.items.filter(x=>['EXCEPTION','UNAVAILABLE'].includes(x.status))
+   decisions:reviewRows.filter(x=>['EXCEPTION','UNAVAILABLE'].includes(x.status))
      .map(x=>({itemId:x.id,decision:decisions[x.id]?.decision,
        feedback:decisions[x.id]?.feedback||null}))
  },b=>tasksApi.r7Review(taskId,b));
@@ -114,14 +142,14 @@ function Workbench({taskId,mode,onBack,denied}){
    externalReference:vendorForm.externalReference,
    proposedCorrection:vendorForm.proposedCorrection,
    dueAtUtc:iso(vendorForm.dueAt),reason:vendorForm.reason
- },b=>tasksApi.r7Handoff(taskId,b)).then(()=>setVendor(null));
+ },b=>tasksApi.r7Handoff(taskId,b)).then(ok=>{if(ok)setVendor(null);});
  const vendorReply=h=>cmd.run('vendorReply:'+h.id,{
    expectedRevision:task.revision,
    receiptId:vendorReceipts[h.id]?.receiptId,
    note:vendorReceipts[h.id]?.note
  },b=>tasksApi.r7VendorReport(taskId,h.id,b));
- const reviewRows=data?.items.filter(x=>['EXCEPTION','UNAVAILABLE'].includes(x.status))||[];
- const ready=reviewRows.every(x=>decisions[x.id]?.decision&&
+ const actionable=reviewRows.filter(x=>['EXCEPTION','UNAVAILABLE'].includes(x.status));
+ const ready=reviewLoaded&&actionable.every(x=>decisions[x.id]?.decision&&
    (decisions[x.id]?.decision!=='RETURN_REWORK'||
      (decisions[x.id]?.feedback||'').trim().length>=5));
  const columns=[
@@ -142,6 +170,8 @@ function Workbench({taskId,mode,onBack,denied}){
      {canEdit&&task.status==='IN_PROGRESS'&&
        <Button size="small" onClick={()=>setSelected(r)}>Observe</Button>}
      {mode==='management'&&task.status==='APPROVED'&&r.caseId&&
+       data.reviews?.some(rv=>rv.itemId===r.id&&rv.decision==='APPROVE_DISPUTE'&&
+         rv.submissionId===data.submitted?.id)&&
        !data.handoffs?.some(h=>h.itemId===r.id)&&
        <Button size="small" onClick={()=>setVendor(r)}>Vendor</Button>}
    </div>}
@@ -173,7 +203,8 @@ function Workbench({taskId,mode,onBack,denied}){
        title="Line manager: independent row review" data-testid="r7-review">
        <Alert type="warning" showIcon message="Approval accepts the dispute, not the price correction"
          description="Every unavailable row must be returned for new evidence."/>
-       {reviewRows.map(r=><div key={r.id} className="r7-review-row">
+       {reviewError&&<Alert showIcon type="error" message={reviewError}/>}
+       {!reviewLoaded?<Spin/>:actionable.map(r=><div key={r.id} className="r7-review-row">
          <strong>{r.asin}</strong>{status(r.status)}
          <Select placeholder="Select decision" style={{minWidth:175}}
            value={decisions[r.id]?.decision} options={[
@@ -211,7 +242,12 @@ function Workbench({taskId,mode,onBack,denied}){
              onClick={()=>vendorReply(h)}>Record reported correction</Button>
          </div>}
          {mode==='employee'&&h.state==='CORRECTION_REPORTED'&&
-           <Button onClick={()=>setRecheck({handoff:h,row:data.items.find(x=>x.id===h.itemId)})}>
+           <Button onClick={()=>setRecheck({handoff:h,row:data.items.find(x=>x.id===h.itemId)||{
+               id:h.itemId,asin:h.asin,sellerId:h.sellerId,
+               approvedPrice:(Number(h.approvedPaise)/100).toFixed(2),
+               taxBasis:h.taxBasis,unitBasis:h.unitBasis,
+               approvedVersion:h.approvedVersion,effectiveAtUtc:h.effectiveAtUtc
+             }})}>
              Recheck observed ASP</Button>}
        </div>)}
      </Card>}
@@ -220,9 +256,11 @@ function Workbench({taskId,mode,onBack,denied}){
          {local(r.observedAtUtc)} {status(r.status)} | {r.receipt}</div>)}
        <Alert type="warning" showIcon message="Reported recheck evidence is not certified marketplace correction"/>
      </Card>}
-     <SourceForm item={selected} task={task} onClose={()=>setSelected(null)}
+     <SourceForm item={selected} task={task} sources={data.policy.observationSources||[]}
+       onClose={()=>setSelected(null)}
        onDone={reload} denied={denied}/>
      <SourceForm item={recheck?.row} task={task} handoff={recheck?.handoff}
+       sources={data.policy.observationSources||[]}
        onClose={()=>setRecheck(null)} onDone={reload} denied={denied}/>
      <Drawer open={!!vendor} onClose={()=>setVendor(null)} destroyOnHidden
        width="min(96vw,520px)" title="Approved dispute vendor handoff">
