@@ -320,6 +320,7 @@ exports.getTasks = async (req, res) => {
  */
 exports.updateTaskStatus = async (req, res) => {
     try {
+        await require('../services/legacyTaskAdmission').assertWrite();
         await taskRuntimeControl.assertAllowed('write');
         const { id } = req.params;
         const { status, completionRemarks } = req.body;
@@ -362,6 +363,7 @@ exports.updateTaskStatus = async (req, res) => {
  */
 exports.assignTask = async (req, res) => {
     try {
+        await require('../services/legacyTaskAdmission').assertWrite();
         await taskRuntimeControl.assertAllowed('write');
         const { id } = req.params;
         const { userId } = req.body;
@@ -389,6 +391,7 @@ exports.assignTask = async (req, res) => {
  */
 exports.deleteTask = async (req, res) => {
     try {
+        await require('../services/legacyTaskAdmission').assertWrite();
         await taskRuntimeControl.assertAllowed('write');
         const { id } = req.params;
         const pool = await getPool();
