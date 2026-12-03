@@ -65,6 +65,9 @@ router.get('/tasks/:taskId',view,run((req,actorId)=>{
   return service.workspace({actorId,taskId:req.params.taskId,
     page:positive(q.page,1),limit:positive(q.limit,50),sellerId:q.sellerId||''});
 }));
+router.get('/tasks/:taskId/sealed-sheet',view,run((req,actorId)=>{
+  params(req,[]);return service.sealedSheet({actorId,taskId:req.params.taskId});
+}));
 router.post('/tasks/:taskId/observations',view,execute,run((req,actorId)=>{
   const d=only(req.body,['requestId','expectedRevision','observation']);
   return service.observe({actorId,taskId:req.params.taskId,...d});
