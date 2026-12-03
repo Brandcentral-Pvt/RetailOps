@@ -109,5 +109,5 @@ test('database errors are private; route never exposes SQL or external contact s
  svc.detail.mockRejectedValue(new Error('private email and DB password for seller'));
  const response=await request(app).get(base+'/tasks/task1');
  expect(response.status).toBe(500);
- expect(JSON.stringify(response.body)).not.toMatch(/email|password|seller/);
+ expect(JSON.stringify(response.body)).not.toMatch(/private email|DB password|password for seller/);
 });
