@@ -133,3 +133,169 @@ function Timeline({task,item,onClose,denied}){
    </section>
  </Drawer>;
 }
+
+function StageDrawer({task,item,config,manifests,onClose,onDone,denied}){
+ const [form,setForm]=useState({eventType:'',occurredAt:'',sourceProvenance:'',
+   externalReceipt:'',staffKind:'EMPLOYEE',performedBy:'',manifestId:'',
+   note:'',nextAction:'',nextFollowUp:''});
+ const command=useCommand(async()=>{await onDone();onClose();},denied);
+ const set=(key,value)=>setForm(x=>({...x,[key]:value}));
+ const eligible=stageDefinitions.filter(([key,,done,dependency])=>{
+   if(key==='EXCEPTION_RECORDED')return true;
+   if(key==='EXCEPTION_CLEARED')return item.exceptionOpen===true;
+   return !item.stages?.[done]&&(!dependency||item.stages?.[dependency]);
+ });
+ const chosenManifest=(manifests||[]).filter(m=>
+   m.sellerId===item.sellerId&&m.warehouseId===item.warehouseId&&
+   m.carrier===item.carrier&&m.state!=='CLOSED');
+ const physical=['PRINT_CONFIRMED','PACKED_CONFIRMED',
+   'PICKUP_READY_RECORDED','DISPATCH_RECORDED'].includes(form.eventType);
+ const exception=form.eventType==='EXCEPTION_RECORDED';
+ const receiptNeeded=physical||['INVOICE_RECORDED','RTD_RECORDED',
+   'MANIFEST_ASSOCIATED','EXCEPTION_CLEARED'].includes(form.eventType);
+ const send=()=>command.run('stage',versioned(task,{
+   evidence:{
+     orderId:item.id,eventType:form.eventType,
+     occurredAtUtc:iso(form.occurredAt),
+     sourceProvenance:form.sourceProvenance,
+     ...(form.externalReceipt?{externalReceipt:form.externalReceipt}:{}),
+     staffKind:form.staffKind,performedBy:form.performedBy,
+     ...(form.manifestId?{manifestId:form.manifestId}:{}),
+     note:form.note,
+     ...(exception?{nextAction:form.nextAction,
+       nextFollowUpAtUtc:iso(form.nextFollowUp)}:{})
+   }
+ }),body=>tasksApi.r9Stage(task.id,body));
+ return <Drawer open destroyOnHidden width="min(96vw,570px)"
+   title="Attribute one actual shipment milestone" onClose={onClose}>
+   <div className="r9-stack" data-testid="r9-stage-form">
+     <strong>{item.externalOrderId} / {item.shipmentId}</strong>
+     <Alert showIcon type="warning"
+       message="Never advance a physical stage from a downloaded document alone"
+       description="Invoice and label receipts, printing acknowledgments, warehouse packing, RTD, manifest association, pickup readiness and carrier dispatch are separate source events."/>
+     <label className="r9-field">Actual recorded milestone
+       <Select placeholder="Select a stage supported by earlier evidence"
+         value={form.eventType||undefined} options={eligible.map(([value,label])=>({value,label}))}
+         onChange={v=>set('eventType',v)}/></label>
+     <label className="r9-field">Evidence provenance
+       <Select value={form.sourceProvenance||undefined}
+         options={options(config.sourceProvenances||sourceProvenances)}
+         onChange={v=>set('sourceProvenance',v)}/></label>
+     <div className="r9-two">
+       <label className="r9-field">Action performed by role
+         <Select value={form.staffKind} onChange={v=>set('staffKind',v)}
+           options={options(['EMPLOYEE','WAREHOUSE','SELLER','CARRIER'])}/></label>
+       <Field label="Person / warehouse / carrier reference" value={form.performedBy}
+         onChange={v=>set('performedBy',v)}/>
+     </div>
+     <Field label="External event timestamp" type="datetime-local"
+       value={form.occurredAt} onChange={v=>set('occurredAt',v)}/>
+     <Field label="External source confirmation or receipt" value={form.externalReceipt}
+       onChange={v=>set('externalReceipt',v)}/>
+     {form.eventType==='MANIFEST_ASSOCIATED'&&
+       <label className="r9-field">Existing exact manifest identity
+         <Select placeholder="Choose an externally recorded manifest"
+           value={form.manifestId||undefined}
+           options={chosenManifest.map(m=>({value:m.id,
+             label:m.externalManifestId+' / '+m.warehouseId}))}
+           onChange={v=>set('manifestId',v)}/>
+       </label>}
+     <Field label="What happened and which evidence confirms it?"
+       rows={3} value={form.note} onChange={v=>set('note',v)}/>
+     {exception&&<>
+       <Field label="Accountable unresolved next action" rows={2} value={form.nextAction}
+         onChange={v=>set('nextAction',v)}/>
+       <Field label="Future exception follow-up" type="datetime-local"
+         value={form.nextFollowUp} onChange={v=>set('nextFollowUp',v)}/>
+     </>}
+     {command.error&&<Alert type="error" showIcon message={command.error}/>}
+     <Button block type="primary" loading={command.busy}
+       disabled={!form.eventType||!form.sourceProvenance||!form.performedBy||
+         !form.occurredAt||form.note.trim().length<8||
+         (receiptNeeded&&!form.externalReceipt)||
+         (form.eventType==='MANIFEST_ASSOCIATED'&&!form.manifestId)||
+         (exception&&(!form.nextAction||!form.nextFollowUp))}
+       onClick={send}>
+       {command.retry?'Retry identical source event':'Record externally evidenced milestone'}
+     </Button>
+   </div>
+ </Drawer>;
+}
+function ManifestDrawer({task,items,onClose,onDone,denied}){
+ const [f,setF]=useState({sellerId:'',sourceAccountId:'',warehouseId:'',
+   carrier:'',externalManifestId:'',method:'MANUAL_SCAN',
+   externalReceipt:'',recordedAt:''});
+ const set=(key,value)=>setF(x=>({...x,[key]:value}));
+ const cmd=useCommand(async()=>{await onDone();onClose();},denied);
+ const matches=items.filter(x=>x.sellerId===f.sellerId);
+ const first=matches[0];
+ const send=()=>cmd.run('manifest',versioned(task,{manifest:{
+   sellerId:f.sellerId,marketplace:first?.marketplace,
+   sourceAccountId:f.sourceAccountId,warehouseId:f.warehouseId,
+   carrier:f.carrier,externalManifestId:f.externalManifestId,
+   method:f.method,externalReceipt:f.externalReceipt,
+   recordedAtUtc:iso(f.recordedAt)
+ }}),body=>tasksApi.r9Manifest(task.id,body));
+ return <Drawer open width="min(96vw,560px)" onClose={onClose}
+   destroyOnHidden title="Record one externally created DF manifest">
+   <div className="r9-stack" data-testid="r9-manifest-form">
+     <Alert showIcon type="warning" message="Manual scan and bulk selection are alternatives"
+       description="This records a real manifest receipt from the portal. It does not create a manifest on Brand Central or Vendor Central. Closure will be blocked until every associated order has a separate dispatch receipt."/>
+     <label className="r9-field">Current assigned seller
+       <Select value={f.sellerId||undefined}
+         options={[...new Map(items.map(x=>[x.sellerId,x])).values()]
+           .map(x=>({value:x.sellerId,label:x.sellerId+' / '+x.marketplace}))}
+         onChange={v=>set('sellerId',v)}/></label>
+     <div className="r9-muted">
+       Source account, warehouse and carrier must exactly match a current shipment.
+     </div>
+     <Field label="Source account" value={f.sourceAccountId}
+       onChange={v=>set('sourceAccountId',v)}/>
+     <Field label="Warehouse reference" value={f.warehouseId}
+       onChange={v=>set('warehouseId',v)}/>
+     <Field label="Carrier reference" value={f.carrier}
+       onChange={v=>set('carrier',v)}/>
+     <Field label="External manifest ID" value={f.externalManifestId}
+       onChange={v=>set('externalManifestId',v)}/>
+     <label className="r9-field">Approved manifest creation method
+       <Select value={f.method} options={[
+         {value:'MANUAL_SCAN',label:'Manual shipment scan'},
+         {value:'BULK_SELECTION',label:'Bulk portal selection'}]}
+         onChange={v=>set('method',v)}/></label>
+     <Field label="External manifest receipt" value={f.externalReceipt}
+       onChange={v=>set('externalReceipt',v)}/>
+     <Field label="Manifest created at" type="datetime-local"
+       value={f.recordedAt} onChange={v=>set('recordedAt',v)}/>
+     {cmd.error&&<Alert type="error" showIcon message={cmd.error}/>}
+     <Button type="primary" block loading={cmd.busy}
+       disabled={!first||!f.sourceAccountId||!f.warehouseId||!f.carrier||
+         !f.externalManifestId||!f.externalReceipt||!f.recordedAt}
+       onClick={send}>Record existing external manifest</Button>
+   </div>
+ </Drawer>;
+}
+function ManifestClosure({task,manifest,onClose,onDone,denied}){
+ const [f,setF]=useState({externalReceipt:'',occurredAt:'',note:''});
+ const cmd=useCommand(async()=>{await onDone();onClose();},denied);
+ const send=()=>cmd.run('manifestClose',versioned(task,{
+   externalReceipt:f.externalReceipt,occurredAtUtc:iso(f.occurredAt),note:f.note
+ }),body=>tasksApi.r9CloseManifest(task.id,manifest.id,body));
+ return <Drawer open width="min(96vw,510px)" destroyOnHidden onClose={onClose}
+   title="External manifest closure after dispatch">
+   <div className="r9-stack" data-testid="r9-manifest-closure">
+     <strong>{manifest.externalManifestId}</strong>
+     <Alert showIcon type="warning" message="Manifest closure cannot establish delivery"
+       description="All shipments associated with this manifest must first have independently recorded carrier dispatch evidence. No manifest is closed through the marketplace API by this request."/>
+     <Field label="External closure confirmation receipt" value={f.externalReceipt}
+       onChange={v=>setF(x=>({...x,externalReceipt:v}))}/>
+     <Field label="Manifest closed in external portal at" type="datetime-local"
+       value={f.occurredAt} onChange={v=>setF(x=>({...x,occurredAt:v}))}/>
+     <Field label="Closure note and carrier evidence" rows={3} value={f.note}
+       onChange={v=>setF(x=>({...x,note:v}))}/>
+     {cmd.error&&<Alert type="error" showIcon message={cmd.error}/>}
+     <Button type="primary" block loading={cmd.busy}
+       disabled={!f.externalReceipt||!f.occurredAt||f.note.trim().length<12}
+       onClick={send}>Record manifested closure, never delivery</Button>
+   </div>
+ </Drawer>;
+}
