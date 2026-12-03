@@ -719,8 +719,272 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
    });
  }
 
+ async function review({actorId,taskId,requestId,expectedRevision,submissionId,decisions}){
+   const cmd=contracts.command({requestId,expectedRevision});
+   submissionId=contracts.id(submissionId);
+   if(!Array.isArray(decisions)||decisions.length>200)
+     throw invalid('Submit bounded independent row decisions.');
+   const choices=decisions.map(d=>{
+     if(!d||typeof d!=='object'||Array.isArray(d)||
+       Object.keys(d).some(k=>!['itemId','decision','feedback'].includes(k))||
+       !['APPROVE_DISPUTE','RETURN_REWORK'].includes(d.decision))
+       throw invalid('Unsupported ASP row review.');
+     const feedback=d.feedback==null?null:note(d.feedback,'row feedback',5,1200);
+     if(d.decision==='RETURN_REWORK'&&!feedback)
+       throw invalid('Describe the required correction for each returned price row.');
+     return {itemId:contracts.id(d.itemId),decision:d.decision,feedback};
+   }).sort((a,b)=>a.itemId.localeCompare(b.itemId));
+   if(new Set(choices.map(d=>d.itemId)).size!==choices.length)
+     throw invalid('One independent decision per submitted price row.');
+   return transaction('write',async tx=>{
+     const {user,row}=await authorized(tx,actorId,taskId,'review');
+     const receipt=await db.receipt(tx,'R7_REVIEW',row.Id,user.Id,cmd,
+       {submissionId,decisions:choices});
+     if(receipt.replay)return receipt.replay;
+     if(row.Status!=='SUBMITTED'||row.ReplacementRevision!==expectedRevision)
+       throw conflict('ASP row review requires a current sealed submission.');
+     const sealed=(await tx.request().input('id',sql.VarChar(50),submissionId)
+       .input('task',sql.VarChar(50),row.Id).query(
+       "SELECT Id,SnapshotJson,SnapshotHash FROM dbo.PemsR7Submissions "+
+       "WHERE Id=@id AND TaskInstanceId=@task"
+     )).recordset[0];
+     const latest=(await tx.request().input('task',sql.VarChar(50),row.Id).query(
+       "SELECT TOP(1) Id FROM dbo.PemsR7Submissions "+
+       "WHERE TaskInstanceId=@task ORDER BY TaskRevision DESC"
+     )).recordset[0]?.Id;
+     if(!sealed||latest!==submissionId)throw conflict('Line manager may review only the latest dispute sheet.');
+     const snapshot=JSON.parse(sealed.SnapshotJson);
+     if(asp.hex(snapshot)!==sealed.SnapshotHash)throw conflict('Sealed ASP dispute sheet hash mismatch.');
+     const actionable=snapshot.filter(x=>['EXCEPTION','UNAVAILABLE'].includes(x.status));
+     if(choices.length!==actionable.length||
+       actionable.some(x=>!choices.some(d=>d.itemId===x.itemId))||
+       choices.some(d=>{
+         const item=actionable.find(x=>x.itemId===d.itemId);
+         return !item||(item.status==='UNAVAILABLE'&&d.decision!=='RETURN_REWORK');
+       }))throw invalid('Review every exception; unavailable source rows require documented rework.');
+     const returned=choices.some(d=>d.decision==='RETURN_REWORK');
+     const nextStatus=returned?'REWORK':'APPROVED';
+     await grantWrite(tx,sql,row.Id);
+     const revision=await advance(tx,row,user.Id,nextStatus,
+       returned?'DISPUTE_REWORK':'DISPUTE_APPROVED',{
+         submissionId,rowDecisions:choices.length,approvedExceptions:
+           choices.filter(d=>d.decision==='APPROVE_DISPUTE').length,
+         hasReturns:returned,marketplaceCorrectionVerified:false});
+     for(const d of choices){
+       await tx.request().input('id',sql.VarChar(50),generateId())
+         .input('task',sql.VarChar(50),row.Id)
+         .input('submission',sql.VarChar(50),submissionId)
+         .input('item',sql.VarChar(50),d.itemId)
+         .input('decision',sql.VarChar(25),d.decision)
+         .input('feedback',sql.NVarChar(1200),d.feedback)
+         .input('reviewer',sql.VarChar(50),user.Id)
+         .input('revision',sql.Int,revision).query(
+         "INSERT dbo.PemsR7ReviewRows(Id,TaskInstanceId,SubmissionId,ItemId,"+
+         "Decision,Feedback,ReviewerId,ReviewRevision) "+
+         "VALUES(@id,@task,@submission,@item,@decision,@feedback,@reviewer,@revision)"
+       );
+     }
+     await revokeWrite(tx,sql,row.Id);
+     return db.putReceipt(tx,'R7_REVIEW',row.Id,user.Id,cmd,receipt.payloadHash,{
+       taskId:row.Id,status:nextStatus,revision,
+       approvedDisputes:choices.filter(d=>d.decision==='APPROVE_DISPUTE').length,
+       returnedRows:choices.filter(d=>d.decision==='RETURN_REWORK').length,
+       businessCorrectionsVerified:0
+     });
+   });
+ }
+ async function createHandoff({actorId,taskId,requestId,expectedRevision,
+   itemId,ownerId,recipientName,externalReference,proposedCorrection,
+   dueAtUtc,reason}){
+   const cmd=contracts.command({requestId,expectedRevision});
+   itemId=contracts.id(itemId);ownerId=contracts.id(ownerId);
+   recipientName=note(recipientName,'vendor manager name',3,200);
+   externalReference=note(externalReference,'vendor external reference',4,200);
+   reason=note(reason,'approved price dispute handoff',12,1200);
+   const correction=asp.money(proposedCorrection),due=contracts.utc(dueAtUtc);
+   if(new Date(due)<=clock())throw invalid('Vendor correction due must be in the future.');
+   return transaction('write',async tx=>{
+     const manager=await access.administrator(tx,actorId);
+     const row=await task(tx,taskId);
+     const sellers=await access.taskPortfolio(tx,row.Id);
+     access.assertPortfolio(manager,sellers,{active:true});
+     const receipt=await db.receipt(tx,'R7_HANDOFF',row.Id,manager.Id,cmd,
+       {itemId,ownerId,recipientName,externalReference,correction,due,reason});
+     const who=await current(tx,ownerId);
+     assertCapability(who,'tasks_execute');
+     access.assertPortfolio(who,sellers,{active:true});
+     if(receipt.replay)return receipt.replay;
+     if(row.ReplacementRevision!==expectedRevision||row.Status!=='APPROVED')
+       throw conflict('Vendor handoff requires a reviewed and accepted ASP sheet.');
+     const approved=(await tx.request().input('task',sql.VarChar(50),row.Id)
+       .input('item',sql.VarChar(50),itemId).query(
+       "SELECT TOP(1) r.Id reviewId,r.SubmissionId submissionId,"+
+       "i.SellerId sellerId,i.Marketplace marketplace,i.CatalogId catalogId,"+
+       "i.AsinCode asin,c.Id caseId FROM dbo.PemsR7ReviewRows r "+
+       "JOIN dbo.PemsR7AspItems i ON i.Id=r.ItemId AND i.TaskInstanceId=r.TaskInstanceId "+
+       "LEFT JOIN dbo.PemsR7PriceCases c ON c.SellerId=i.SellerId "+
+       "AND c.Marketplace=i.Marketplace AND c.CatalogId=i.CatalogId "+
+       "WHERE r.TaskInstanceId=@task AND r.ItemId=@item "+
+       "AND r.Decision='APPROVE_DISPUTE' "+
+       "ORDER BY r.CreatedAtUtc DESC,r.Id DESC"
+     )).recordset[0];
+     const latest=(await tx.request().input('task',sql.VarChar(50),row.Id).query(
+       "SELECT TOP(1) Id FROM dbo.PemsR7Submissions WHERE TaskInstanceId=@task "+
+       "ORDER BY TaskRevision DESC"
+     )).recordset[0]?.Id;
+     if(!approved||!approved.caseId||approved.submissionId!==latest)
+       throw conflict('The selected ASIN is not approved for a current vendor price correction.');
+     await grantWrite(tx,sql,row.Id);
+     const handoffId=generateId();
+     await tx.request().input('id',sql.VarChar(50),handoffId)
+       .input('task',sql.VarChar(50),row.Id)
+       .input('item',sql.VarChar(50),itemId)
+       .input('review',sql.VarChar(50),approved.reviewId)
+       .input('case',sql.VarChar(50),approved.caseId)
+       .input('owner',sql.VarChar(50),ownerId)
+       .input('recipient',sql.NVarChar(200),recipientName)
+       .input('reference',sql.NVarChar(200),externalReference)
+       .input('price',sql.BigInt,correction)
+       .input('due',sql.DateTime2(3),new Date(due))
+       .input('actor',sql.VarChar(50),manager.Id).query(
+       "INSERT dbo.PemsR7VendorHandoffs(Id,TaskInstanceId,ItemId,ReviewId,PriceCaseId,"+
+       "OwnerId,RecipientName,ExternalReference,RequestedCorrectionPaise,DeadlineAtUtc,"+
+       "State,CreatedBy) VALUES(@id,@task,@item,@review,@case,@owner,@recipient,"+
+       "@reference,@price,@due,'REQUESTED',@actor)"
+     );
+     await tx.request().input('id',sql.VarChar(50),generateId())
+       .input('handoff',sql.VarChar(50),handoffId)
+       .input('actor',sql.VarChar(50),manager.Id)
+       .input('ref',sql.NVarChar(200),externalReference)
+       .input('note',sql.NVarChar(1200),reason).query(
+       "INSERT dbo.PemsR7VendorEvents(Id,HandoffId,ActorId,EventType,"+
+       "ExternalReceipt,Note) VALUES(@id,@handoff,@actor,'HANDOFF_REQUESTED',@ref,@note)"
+     );
+     const revision=await advance(tx,row,manager.Id,row.Status,'VENDOR_HANDOFF_RECORDED',
+       {handoffId,itemId,caseId:approved.caseId,ownerId,
+         externalDispatchVerified:false});
+     await revokeWrite(tx,sql,row.Id);
+     return db.putReceipt(tx,'R7_HANDOFF',row.Id,manager.Id,cmd,receipt.payloadHash,{
+       id:handoffId,taskId:row.Id,itemId,state:'REQUESTED',revision,
+       externalMessageSent:false,marketplacePriceUpdated:false
+     });
+   });
+ }
+ async function vendorReport({actorId,taskId,requestId,expectedRevision,
+   handoffId,receiptId,note:reportNote}){
+   const cmd=contracts.command({requestId,expectedRevision});
+   handoffId=contracts.id(handoffId);
+   receiptId=note(receiptId,'external correction receipt',4,200);
+   reportNote=note(reportNote,'reported vendor correction',12,1200);
+   return transaction('write',async tx=>{
+     const user=await current(tx,actorId);
+     assertCapability(user,'tasks_execute');
+     const row=await task(tx,taskId);
+     const sellers=await access.taskPortfolio(tx,row.Id);
+     access.assertPortfolio(user,sellers,{active:true});
+     const receipt=await db.receipt(tx,'R7_VENDOR_REPORT',row.Id,user.Id,cmd,
+       {handoffId,receiptId,reportNote});
+     if(receipt.replay)return receipt.replay;
+     if(row.ReplacementRevision!==expectedRevision||row.Status!=='APPROVED')
+       throw conflict('Vendor correction report requires approved ASP task revision.');
+     const h=(await tx.request().input('id',sql.VarChar(50),handoffId)
+       .input('task',sql.VarChar(50),row.Id).query(
+       "SELECT * FROM dbo.PemsR7VendorHandoffs WITH(UPDLOCK,HOLDLOCK) "+
+       "WHERE Id=@id AND TaskInstanceId=@task"
+     )).recordset[0];
+     if(!h||h.OwnerId!==user.Id)throw forbidden();
+     if(h.State!=='REQUESTED')throw conflict('Vendor correction already reported.');
+     await grantWrite(tx,sql,row.Id);
+     await tx.request().input('id',sql.VarChar(50),handoffId)
+       .input('receipt',sql.NVarChar(200),receiptId)
+       .input('now',sql.DateTime2(3),clock()).query(
+       "UPDATE dbo.PemsR7VendorHandoffs SET State='CORRECTION_REPORTED',"+
+       "LatestReceipt=@receipt,LatestReportedAtUtc=@now,UpdatedAtUtc=SYSUTCDATETIME() "+
+       "WHERE Id=@id AND State='REQUESTED'"
+     );
+     await tx.request().input('id',sql.VarChar(50),generateId())
+       .input('handoff',sql.VarChar(50),handoffId)
+       .input('actor',sql.VarChar(50),user.Id)
+       .input('receipt',sql.NVarChar(200),receiptId)
+       .input('note',sql.NVarChar(1200),reportNote).query(
+       "INSERT dbo.PemsR7VendorEvents(Id,HandoffId,ActorId,EventType,"+
+       "ExternalReceipt,Note) VALUES(@id,@handoff,@actor,'CORRECTION_REPORTED',@receipt,@note)"
+     );
+     const revision=await advance(tx,row,user.Id,row.Status,'VENDOR_CORRECTION_REPORTED',
+       {handoffId,receiptId,priceCorrectionVerified:false});
+     await revokeWrite(tx,sql,row.Id);
+     return db.putReceipt(tx,'R7_VENDOR_REPORT',row.Id,user.Id,cmd,receipt.payloadHash,{
+       handoffId,state:'CORRECTION_REPORTED',revision,
+       sellerPriceReported:true,independentlyVerified:false
+     });
+   });
+ }
+ async function recheck({actorId,taskId,requestId,expectedRevision,
+   handoffId,observation}){
+   const cmd=contracts.command({requestId,expectedRevision}),reading=asp.observed(observation);
+   handoffId=contracts.id(handoffId);
+   return transaction('write',async tx=>{
+     const {user,row,config}=await authorized(tx,actorId,taskId,'execute');
+     const receipt=await db.receipt(tx,'R7_RECHECK',row.Id,user.Id,cmd,
+       {handoffId,reading});
+     if(receipt.replay)return receipt.replay;
+     if(row.ReplacementRevision!==expectedRevision||row.Status!=='APPROVED')
+       throw conflict('Only accepted ASP work with a vendor report may be rechecked.');
+     const h=(await tx.request().input('id',sql.VarChar(50),handoffId)
+       .input('task',sql.VarChar(50),row.Id).query(
+       "SELECT * FROM dbo.PemsR7VendorHandoffs WHERE Id=@id AND TaskInstanceId=@task"
+     )).recordset[0];
+     if(!h||h.ItemId!==reading.itemId||h.State!=='CORRECTION_REPORTED'||
+       !h.LatestReportedAtUtc)throw conflict('No exact vendor correction report for this ASIN.');
+     const b=(await tx.request().input('item',sql.VarChar(50),reading.itemId)
+       .input('task',sql.VarChar(50),row.Id).query(
+       "SELECT i.SellerId sellerId,i.Marketplace marketplace,i.CatalogId catalogId,"+
+       "i.AsinCode asin,b.ApprovedPaise approvedPaise,b.Currency currency,"+
+       "b.TaxBasis taxBasis,b.UnitBasis unitBasis,b.EffectiveAtUtc effectiveAtUtc "+
+       "FROM dbo.PemsR7AspItems i JOIN dbo.PemsR7ApprovedBaselines b "+
+       "ON b.Id=i.BaselineId WHERE i.Id=@item AND i.TaskInstanceId=@task"
+     )).recordset[0];
+     if(!b)throw missing('Approved ASP baseline is unavailable for this handoff.');
+     const base={...b,approvedPaise:Number(b.approvedPaise),
+       effectiveAtUtc:new Date(b.effectiveAtUtc).toISOString()};
+     const result=asp.recheck({config,base,reading,
+       recordedAtUtc:new Date(h.LatestReportedAtUtc).toISOString(),nowUtc:now()});
+     if(result.correctionStatus==='INVALID_PRE_CORRECTION_OBSERVATION')
+       throw invalid('A price recheck must observe the market after the reported vendor correction.');
+     await grantWrite(tx,sql,row.Id);
+     const id=generateId();
+     await tx.request().input('id',sql.VarChar(50),id)
+       .input('handoff',sql.VarChar(50),handoffId)
+       .input('task',sql.VarChar(50),row.Id)
+       .input('item',sql.VarChar(50),reading.itemId)
+       .input('price',sql.BigInt,reading.pricePaise)
+       .input('source',sql.VarChar(30),reading.source)
+       .input('prov',sql.VarChar(12),reading.provenance)
+       .input('receipt',sql.NVarChar(200),reading.receiptId)
+       .input('observed',sql.DateTime2(3),new Date(reading.observedAtUtc))
+       .input('status',sql.VarChar(45),result.correctionStatus)
+       .input('delta',sql.BigInt,result.deltaPaise)
+       .input('actor',sql.VarChar(50),user.Id).query(
+       "INSERT dbo.PemsR7Rechecks(Id,HandoffId,TaskInstanceId,ItemId,PricePaise,"+
+       "SourceKey,SourceProvenance,SourceReceipt,ObservedAtUtc,Status,DeltaPaise,ActorId) "+
+       "VALUES(@id,@handoff,@task,@item,@price,@source,@prov,@receipt,@observed,"+
+       "@status,@delta,@actor)"
+     );
+     const revision=await advance(tx,row,user.Id,row.Status,'ASP_RECHECK_RECORDED',
+       {handoffId,recheckId:id,comparison:result.status,
+         correctionStatus:result.correctionStatus,liveVerification:false});
+     await revokeWrite(tx,sql,row.Id);
+     return db.putReceipt(tx,'R7_RECHECK',row.Id,user.Id,cmd,receipt.payloadHash,{
+       recheckId:id,handoffId,taskId:row.Id,revision,
+       comparison:result.status,status:result.correctionStatus,
+       independentlyVerified:false,priceCaseClosed:false,
+       delta:result.deltaPaise==null?null:asp.display(result.deltaPaise)
+     });
+   });
+ }
+
  // R7_MORE_METHODS
- return {status,publish,publishedPolicy,importBaseline,assign,list,workspace,observe,command};
+ return {status,publish,publishedPolicy,importBaseline,assign,list,workspace,observe,command,review,createHandoff,vendorReport,recheck};
 }
 let live;
 function service(){
@@ -733,5 +997,5 @@ function service(){
  }
  return live;
 }
-const METHODS=['status','publish','publishedPolicy','importBaseline','assign','list','workspace','observe','command'];
+const METHODS=['status','publish','publishedPolicy','importBaseline','assign','list','workspace','observe','command','review','createHandoff','vendorReport','recheck'];
 module.exports={enabled,makeAspR7,...Object.fromEntries(METHODS.map(m=>[m,args=>service()[m](args)]))};
