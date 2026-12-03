@@ -325,7 +325,7 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
    if(rows.length>2000)throw conflict('PO timeline exceeds safe evaluation limit.');
    return rows.map(x=>({...JSON.parse(x.EventJson),taskId:x.TaskInstanceId,revision:x.TaskRevision}));
  }
- function evaluate(l,events,config){return po.state(events.map(({taskId,revision,...e})=>e),l.orderedQuantity,l.approvedUnitMinor,{...config,requireAttribution:true,priceTaxBasis:l.priceTaxBasis,priceUnitBasis:l.priceUnitBasis});}
+ function evaluate(l,events,config){return po.state(events.map(({taskId,revision,...e})=>e),l.orderedQuantity,l.approvedUnitMinor,{requireAttribution:true,priceTaxBasis:l.priceTaxBasis,priceUnitBasis:l.priceUnitBasis});}
  async function bound(tx,state,lineId){
    const l=(await tx.request().input('task',sql.VarChar(50),state.row.Id)
      .input('id',sql.VarChar(50),contracts.id(lineId)).query(
@@ -349,7 +349,7 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
        sellerScope(state,raw.sellerId,raw.marketplace);
        let l;
        try{l=po.line({...raw,marketplace:security.market(raw.marketplace)},config);}
-       catch(e){if(!config.allowPartialLines)throw e;results.push({index:i,result:'REJECTED',error:e.message});continue;}
+       catch(e){if(!config.allowPartialLines)throw e;results.push({index:i,sellerId:raw.sellerId,marketplace:security.market(raw.marketplace),result:'REJECTED',error:e.message});continue;}
        if(Date.parse(l.sourceObservedAtUtc)>Date.parse(now()))throw invalid('Source observation cannot be future.');
        const key=po.identity(l);
        if(seen.has(key))throw invalid('Repeated PO line identity in one source batch.');
@@ -363,7 +363,7 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
         )).recordset;
        if(catalog.length!==1){
          if(!config.allowPartialLines)throw invalid('No unique current seller catalog mapping.');
-         results.push({index,result:'REJECTED',error:'No unique current seller catalog mapping.'});continue;
+         results.push({index,sellerId:l.sellerId,marketplace:l.marketplace,result:'REJECTED',error:'No unique current seller catalog mapping.'});continue;
        }
        const prior=(await tx.request().input('hash',sql.Char(64),key).query(
          "SELECT * FROM dbo.PemsR10Lines WITH(UPDLOCK,HOLDLOCK) WHERE IdentityHash=@hash"
@@ -373,7 +373,7 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
          const original=JSON.parse(prior.LineJson);
          if(prior.CatalogId!==catalog[0].Id||['asin','fcCode','currency','priceTaxBasis','priceUnitBasis','orderedQuantity','approvedUnitMinor','approvedPriceRef','poCloseAtUtc'].some(k=>original[k]!==l[k])){
            if(!config.allowPartialLines)throw conflict('Existing PO line source fields changed; reviewed amendment required.');
-           results.push({index,result:'CONFLICT_REQUIRES_REVIEW',lineId:prior.Id});continue;
+           results.push({index,sellerId:l.sellerId,marketplace:l.marketplace,result:'CONFLICT_REQUIRES_REVIEW',lineId:prior.Id});continue;
          }
          progress=evaluate(original,await history(tx,prior.Id),config);
        }
@@ -404,7 +404,7 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
           .input('market',sql.VarChar(50),l.marketplace).input('actor',sql.VarChar(50),user.Id).query(
            "INSERT dbo.PemsR10TaskBindings(Id,TaskInstanceId,LineId,SellerId,Marketplace,CreatedBy) VALUES(@id,@task,@line,@seller,@market,@actor)");
        }
-       results.push({index,lineId,result:prior?'EXISTING_UNCHANGED':'NEW_PREPARED',acceptedQuantity:progress?.acceptedQuantity??0});
+       results.push({index,sellerId:l.sellerId,marketplace:l.marketplace,lineId,result:prior?'EXISTING_UNCHANGED':'NEW_PREPARED',acceptedQuantity:progress?.acceptedQuantity??0});
      }
      results.sort((a,b)=>a.index-b.index);
      const batchId=generateId();
@@ -429,6 +429,7 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
      const e={...evidence,actorId:user.Id};
      if(Date.parse(e.occurredAtUtc)>Date.parse(now())||Date.parse(e.occurredAtUtc)<Date.parse(l.sourceObservedAtUtc))throw invalid('PO event time must follow source and not be future.');
      const progress=evaluate(l,[...events,e],state.config);
+     if(e.kind==='INVOICE_RECORDED'&&!state.config.allowPartialInvoices&&progress.invoicedQuantity!==progress.acceptedQuantity)throw invalid('Partial invoicing is not approved.');
      if(e.kind==='EXCEPTION_RAISED'){
        const owner=await actor(tx,e.ownerId);access.assertPortfolio(owner,state.portfolio,{active:true});
      }
@@ -467,13 +468,102 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
      const {lines,total}=await records(tx,state,page,limit,sellerId);
      const batches=(await tx.request().input('task',sql.VarChar(50),row.Id).query(
        "SELECT TOP(20) Id,TaskRevision,ResultJson,CreatedAtUtc FROM dbo.PemsR10ImportBatches WHERE TaskInstanceId=@task ORDER BY TaskRevision DESC")).recordset.map(b=>({id:b.Id,revision:b.TaskRevision,results:JSON.parse(b.ResultJson),createdAtUtc:b.CreatedAtUtc}));
-     return {task:{id:row.Id,title:row.Title,status:row.Status,revision:row.ReplacementRevision,assignedTo:row.AssignedTo,reviewerId:row.ReviewerId,dueAtUtc:row.DueDate},portfolio,config,lines,batches,pagination:{page,limit,total},accountingIntegration:false};
+     return {task:{id:row.Id,title:row.Title,status:row.Status,revision:row.ReplacementRevision,assignedTo:row.AssignedTo,reviewerId:row.ReviewerId,dueAtUtc:row.DueDate},portfolio,config,lines,batches,followups:await followupsFor(tx,state,true),pagination:{page,limit,total},accountingIntegration:false};
    });
  }
  async function timeline({actorId,taskId,lineId}){
    return transaction(null,async tx=>{
      const state=await authorized(tx,actorId,taskId,'view'),record=await bound(tx,state,lineId),line=JSON.parse(record.LineJson),events=await history(tx,lineId);
-     return {line:{id:record.Id,...line},events,progress:evaluate(line,events)};
+     return {line:{id:record.Id,...line},events,progress:evaluate(line,events,state.config)};
+   });
+ }
+
+ async function followupsFor(tx,state,all=false){
+   const found=(await tx.request().input('task',sql.VarChar(50),state.row.Id).input('all',sql.Bit,all).query(
+     "SELECT TOP(201) f.*,CASE WHEN b.TaskInstanceId IS NULL THEN 0 ELSE 1 END IsBound FROM dbo.PemsR10Followups f JOIN dbo.PemsTaskBrands scope ON scope.TaskInstanceId=@task AND scope.SellerId=f.SellerId AND scope.MarketplaceSnapshot=f.Marketplace LEFT JOIN dbo.PemsR10FollowupBindings b ON b.FollowupId=f.Id AND b.TaskInstanceId=@task WHERE @all=1 OR b.TaskInstanceId IS NOT NULL ORDER BY f.CreatedAtUtc DESC,f.Id"
+   )).recordset;
+   if(found.length>200)throw conflict('PO followup scope exceeds 200; narrow the assignment.');
+   const result=[];
+   for(const f of found){
+     sellerScope(state,f.SellerId,f.Marketplace);
+     const events=(await tx.request().input('id',sql.VarChar(50),f.Id).query(
+       "SELECT TOP(1001) EventJson FROM dbo.PemsR10FollowupEvents WHERE FollowupId=@id ORDER BY SequenceNo")).recordset.map(e=>JSON.parse(e.EventJson));
+     if(events.length>1000)throw conflict('PO request history exceeds safe limit.');
+     const request=JSON.parse(f.RequestJson),last=events.at(-1);
+     result.push({id:f.Id,bound:!!f.IsBound,request,events,
+       status:last&&['CONFIRMED_LINE','WITHDRAWN_CONFIRMED'].includes(last.kind)?last.kind:'OPEN',
+       ownerId:last?.ownerId||request.ownerId,dueAtUtc:last?.dueAtUtc||request.dueAtUtc,nextAction:last?.nextAction||request.nextAction});
+   }
+   return result;
+ }
+ async function followupCommand({actorId,taskId,requestId,expectedRevision,action,input}){
+   const cmd=contracts.command({requestId,expectedRevision});
+   if(!['CREATE','ATTACH','EVENT'].includes(action))throw invalid('Unsupported PO followup action.');
+   return transaction('write',async tx=>{
+     const state=await authorized(tx,actorId,taskId,'execute'),{row,user,config}=state;
+     const receipt=await db.receipt(tx,'R10_FOLLOWUP',row.Id,user.Id,cmd,{action,input});
+     if(receipt.replay)return receipt.replay;
+     if(row.Status!=='IN_PROGRESS'||row.ReplacementRevision!==expectedRevision)throw conflict('Current started task revision required.');
+     if(!input||typeof input!=='object'||Array.isArray(input))throw invalid('Followup input required.');
+     let id;
+     await grantWrite(tx,sql,row.Id);
+     if(action==='CREATE'){
+       const f=po.followup({...input,marketplace:security.market(input.marketplace)});
+       sellerScope(state,f.sellerId,f.marketplace);
+       if(Date.parse(f.occurredAtUtc)>Date.parse(now())||Date.parse(f.dueAtUtc)<=Date.parse(now()))throw invalid('Source occurrence and next future deadline required.');
+       const owner=await actor(tx,f.ownerId);access.assertPortfolio(owner,state.portfolio,{active:true});
+       let key;
+       if(f.kind==='MANUAL_PO'){
+         if(!config.eligibleFcCodes.includes(f.fcCode))throw invalid('Unapproved FC.');
+         const catalog=(await tx.request().input('seller',sql.VarChar(50),f.sellerId).input('asin',sql.NVarChar(100),f.asin).query(
+           "SELECT TOP(2) Id FROM dbo.Asins WHERE SellerId=@seller AND AsinCode=@asin AND Status='Active' AND ISNULL(SellerPauseOwned,0)=0")).recordset;
+         if(catalog.length!==1)throw invalid('Manual request needs exact active ASIN.');
+         key=po.hash([f.kind,f.sellerId,f.marketplace,f.sourceAccountId,f.requestReference]);
+       }else{
+         const b=(await tx.request().input('id',sql.VarChar(50),f.batchId).input('task',sql.VarChar(50),row.Id).query(
+           "SELECT ResultJson FROM dbo.PemsR10ImportBatches WHERE Id=@id AND TaskInstanceId=@task")).recordset[0];
+         const failed=b&&JSON.parse(b.ResultJson).find(x=>x.index===f.rowIndex&&['REJECTED','CONFLICT_REQUIRES_REVIEW'].includes(x.result));
+         if(!failed||failed.sellerId!==f.sellerId||failed.marketplace!==f.marketplace)throw invalid('Followup must target an actual failed row in this task.');
+         key=po.hash([f.kind,f.batchId,f.rowIndex]);
+       }
+       const existing=(await tx.request().input('hash',sql.Char(64),key).query(
+         "SELECT Id,RequestJson FROM dbo.PemsR10Followups WITH(UPDLOCK,HOLDLOCK) WHERE IdentityHash=@hash")).recordset[0];
+       id=existing?.Id||generateId();
+       if(existing&&po.hash(JSON.parse(existing.RequestJson))!==po.hash(f))throw conflict('Existing request cannot be overwritten; attach or record new evidence.');
+       if(!existing)await tx.request().input('id',sql.VarChar(50),id).input('seller',sql.VarChar(50),f.sellerId)
+         .input('market',sql.VarChar(50),f.marketplace).input('kind',sql.VarChar(20),f.kind).input('hash',sql.Char(64),key)
+         .input('json',sql.NVarChar(sql.MAX),JSON.stringify(f)).input('actor',sql.VarChar(50),user.Id).query(
+          "INSERT dbo.PemsR10Followups(Id,SellerId,Marketplace,RequestKind,IdentityHash,RequestJson,CreatedBy) VALUES(@id,@seller,@market,@kind,@hash,@json,@actor)");
+     }else{
+       if(Object.keys(input).some(k=>!['followupId','evidence'].includes(k)))throw invalid('Unexpected followup properties.');
+       id=contracts.id(input.followupId);
+       const f=(await followupsFor(tx,state,true)).find(x=>x.id===id);
+       if(!f)throw missing('Current seller PO request not found.');
+       if(action==='EVENT'){
+         if(!f.bound||f.status!=='OPEN')throw conflict('Attach an open request before recording evidence.');
+         const e=po.followupEvent(input.evidence);
+         if(Date.parse(e.occurredAtUtc)>Date.parse(now())||Date.parse(e.occurredAtUtc)<Date.parse(f.events.at(-1)?.occurredAtUtc||f.request.occurredAtUtc))throw invalid('Followup evidence timestamp invalid.');
+         if(e.kind==='FOLLOW_UP'){
+           if(Date.parse(e.dueAtUtc)<=Date.parse(now()))throw invalid('Followup must have future deadline.');
+           const owner=await actor(tx,e.ownerId);access.assertPortfolio(owner,state.portfolio,{active:true});
+         }
+         if(e.kind==='CONFIRMED_LINE'){
+           const l=await bound(tx,state,e.lineId);
+           if(l.SellerId!==f.request.sellerId||l.Marketplace!==f.request.marketplace||
+             (f.request.kind==='MANUAL_PO'&&(l.SourceAccountId!==f.request.sourceAccountId||l.AsinCode!==f.request.asin||l.FCCode!==f.request.fcCode)))throw invalid('Confirmed PO line does not match the exact request.');
+           if(f.request.kind==='IMPORT_ROW')throw invalid('Failed import rows require explicit withdrawal or follow-up; a different line cannot silently clear a failed row.');
+         }
+         await tx.request().input('id',sql.VarChar(50),generateId()).input('follow',sql.VarChar(50),id)
+           .input('task',sql.VarChar(50),row.Id).input('json',sql.NVarChar(sql.MAX),JSON.stringify(e)).input('actor',sql.VarChar(50),user.Id)
+           .input('rev',sql.Int,row.ReplacementRevision+1).input('hash',sql.Char(64),po.hash([e.kind,e.externalReceipt])).query(
+           "INSERT dbo.PemsR10FollowupEvents(Id,FollowupId,TaskInstanceId,EventJson,ActorId,TaskRevision,ReceiptHash) VALUES(@id,@follow,@task,@json,@actor,@rev,@hash)");
+       }
+     }
+     if(action!=='EVENT')await tx.request().input('task',sql.VarChar(50),row.Id).input('id',sql.VarChar(50),id).input('actor',sql.VarChar(50),user.Id).query(
+       "IF NOT EXISTS(SELECT 1 FROM dbo.PemsR10FollowupBindings WITH(UPDLOCK,HOLDLOCK) WHERE TaskInstanceId=@task AND FollowupId=@id) INSERT dbo.PemsR10FollowupBindings(TaskInstanceId,FollowupId,CreatedBy) VALUES(@task,@id,@actor)");
+     const revision=await advance(tx,row,user.Id,row.Status,'PO_FOLLOWUP_'+action,{followupId:id});
+     await revokeWrite(tx,sql,row.Id);
+     return db.putReceipt(tx,'R10_FOLLOWUP',row.Id,user.Id,cmd,receipt.payloadHash,{taskId:row.Id,revision,followupId:id,externalActionPerformed:false});
    });
  }
  async function command({actorId,taskId,requestId,expectedRevision,action}){
@@ -486,9 +576,10 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
      let snapshot=null,submissionId=null;
      if(action==='SUBMIT'){
        const {lines,total}=await records(tx,state,1,200);
-       if(!total||total>200||lines.length!==total)throw invalid('Submit 1 to 200 complete PO line dispositions.');
+       const followups=await followupsFor(tx,state,false);
+       if((!total&&!followups.length)||total>200||lines.length!==total)throw invalid('Submit complete PO lines or accountable request followups, up to 200 lines.');
        const nowMs=Date.parse(now());
-       if(lines.some(l=>!((l.progress.fullyInvoiced&&!l.progress.priceDisputeOpen&&!l.progress.exceptionOpen)||(l.progress.externalClosed&&!l.progress.priceDisputeOpen&&!l.progress.exceptionOpen)||(l.progress.exceptionOpen&&l.progress.exceptionOwnerId&&Date.parse(l.progress.nextFollowUpAtUtc)>nowMs))))
+       if(lines.some(l=>!((l.progress.fullyInvoiced&&l.progress.acceptedQuantity===l.orderedQuantity&&!l.progress.priceDisputeOpen&&!l.progress.exceptionOpen)||(l.progress.externalClosed&&!l.progress.priceDisputeOpen&&!l.progress.exceptionOpen)||(l.progress.exceptionOpen&&l.progress.exceptionOwnerId&&Date.parse(l.progress.nextFollowUpAtUtc)>nowMs))))
          throw invalid('Every PO line requires reconciled invoices, external closure or a current owned follow-up.');
        const last=(await tx.request().input('task',sql.VarChar(50),row.Id).query(
          "SELECT TOP(1) TaskRevision FROM dbo.PemsR10Reviews WHERE TaskInstanceId=@task AND Decision='RETURN_REWORK' ORDER BY TaskRevision DESC")).recordset[0];
@@ -497,7 +588,10 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
            "SELECT TOP(1) Id FROM dbo.PemsR10Events WHERE TaskInstanceId=@task AND TaskRevision>@rev")).recordset[0];
          if(!newer)throw conflict('Rework requires new PO evidence.');
        }
-       snapshot=lines;
+       const allBatches=(await tx.request().input('task',sql.VarChar(50),row.Id).query('SELECT Id,ResultJson FROM dbo.PemsR10ImportBatches WHERE TaskInstanceId=@task')).recordset;
+       if(allBatches.some(b=>JSON.parse(b.ResultJson).some(r=>['REJECTED','CONFLICT_REQUIRES_REVIEW'].includes(r.result)&&!followups.some(f=>f.request.kind==='IMPORT_ROW'&&f.request.batchId===b.Id&&f.request.rowIndex===r.index))))throw invalid('Every failed import row needs an accountable followup.');
+       if(followups.some(f=>f.status==='OPEN'&&Date.parse(f.dueAtUtc)<=nowMs))throw invalid('Every open request requires a current future followup.');
+       snapshot={lines,followups};
      }
      await grantWrite(tx,sql,row.Id);
      const revision=await advance(tx,row,user.Id,moves[action][1],action);
@@ -553,11 +647,11 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
      )).recordset[0];
      if(!snapshot)return {taskId:row.Id,complete:false,submission:null,rows:[]};
      const rows=JSON.parse(snapshot.SnapshotJson);
-     if(!Array.isArray(rows)||rows.length<1||rows.length>200||
+     if(!rows||!Array.isArray(rows.lines)||!Array.isArray(rows.followups)||rows.lines.length>200||(!rows.lines.length&&!rows.followups.length)||
        snapshot.VersionId!==row.ReplacementVersionId||
        po.hash(rows)!==snapshot.SnapshotHash)
        throw conflict('Sealed PO line review snapshot is corrupted or superseded.');
-     return {taskId:row.Id,complete:true,rows,
+     return {taskId:row.Id,complete:true,rows:rows.lines,followups:rows.followups,
        submission:{id:snapshot.Id,revision:snapshot.TaskRevision,
          snapshotHash:snapshot.SnapshotHash,submittedBy:snapshot.SubmittedBy,
          submittedAtUtc:snapshot.SubmittedAtUtc},
@@ -622,7 +716,7 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
  }
 
 
- return {status,publish,publishedPolicy,assign,importLines,event,list,workspace,timeline,sealedSubmission,command,review};
+ return {status,publish,publishedPolicy,assign,importLines,event,followupCommand,list,workspace,timeline,sealedSubmission,command,review};
 }
 let live;
 function service(){
@@ -633,5 +727,5 @@ function service(){
  }
  return live;
 }
-const METHODS=['status','publish','publishedPolicy','assign','importLines','event','list','workspace','timeline','sealedSubmission','command','review'];
+const METHODS=['status','publish','publishedPolicy','assign','importLines','event','followupCommand','list','workspace','timeline','sealedSubmission','command','review'];
 module.exports={enabled,makePoR10,...Object.fromEntries(METHODS.map(k=>[k,args=>service()[k](args)]))};
