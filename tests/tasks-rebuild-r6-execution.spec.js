@@ -45,6 +45,15 @@ async function setup(page,role='employee',{enabled=true,reconciliationEnabled=fa
         conflictingHistory:state.reconciliationItems.filter(x=>x.status==='HOLD').length,
         missingR6Proof:0,held:state.reconciliationItems.filter(x=>!x.evidenceMatched).length},
       liveProviderCertified:false,automatedLegacyClosure:false});
+  if(p==='/api/pems/r6/reconciliation/tasks/r6-task/preflight'&&method==='GET')
+    return send({taskId:'r6-task',currentRevision:state.task.revision,
+      reportHash:'c'.repeat(64),cutoverReady:false,liveProviderCertified:false,
+      summary:{evidenceMatched:state.reconciliationItems.filter(i=>i.evidenceMatched).length,
+        held:state.reconciliationItems.filter(i=>!i.evidenceMatched).length,
+        acknowledged:state.reconciliationReviews.length,legacyOpen:1,legacyClosed:0},
+      blockerCounts:{LIVE_PROVIDER_CERTIFICATION_REQUIRED:1},
+      sellerSummary:[{sellerId:'s1',total:1,matched:1,held:0}],
+      advice:'Dry-run report. No approved live provider or automatic legacy closure.'});
   if(p==='/api/pems/r6/reconciliation/tasks/r6-task/reviews'&&method==='POST'){
     state.reconciliationReviews.push(payload);
     state.reconciliationItems=state.reconciliationItems.map(x=>({
@@ -289,6 +298,30 @@ test('R6.4 newer contradictory stock source is held and cannot be acknowledged',
   await expect(drawer).toBeVisible();
   await expect(drawer.getByText('Current source evidence has unresolved blockers')).toBeVisible();
   expect(state.reconciliationReviews).toHaveLength(0);
+});
+test('reviewer can inspect task-wide cutover dry run without issuing legacy case closure',async({page})=>{
+  const state=await setup(page,'reviewer',{reconciliationEnabled:true});
+  state.task.status='SUBMITTED';state.submitted={id:'sub1'};
+  state.reconciliationItems=[{
+    itemId:'item1',sellerId:'s1',marketplace:'amazon.in',
+    incidentId:'old-incident',asin:'B000000001',status:'EVIDENCE_MATCHED',
+    evidenceMatched:true,allowLegacyClosure:false,snapshotHash:'a'.repeat(64),
+    blockers:['LIVE_PROVIDER_CERTIFICATION_REQUIRED'],
+    legacySignal:{category:'OUT_OF_STOCK',source:'BRAND_CENTRAL'},
+    proofObservedAtUtc:'2026-12-03T08:01:00.000Z'
+  }];
+  await page.goto('/tasks/oos-replenishment?mode=review');
+  await page.getByText('OOS Monitoring & Replenishment',{exact:true}).click();
+  const panel=page.getByTestId('r6-reconciliation');
+  await panel.getByRole('button',{name:'Cutover dry run'}).click();
+  const report=page.getByTestId('r6-cutover-report');
+  await expect(report).toBeVisible();
+  await expect(report.getByText('Not authorized for live cutover')).toBeVisible();
+  await expect(report.getByText('LIVE PROVIDER CERTIFICATION REQUIRED')).toBeVisible();
+  await expect(report.getByText('s1',{exact:true})).toBeVisible();
+  expect(state.calls.some(c=>c.path==='/api/pems/r6/reconciliation/tasks/r6-task/preflight'
+    &&c.method==='GET')).toBe(true);
+  expect(state.calls.some(c=>c.path.includes('/incidents/')&&c.method!=='GET')).toBe(false);
 });
 test('R6.4 review UI is not advertised when the reconciliation feature is off',async({page})=>{
   const state=await setup(page,'reviewer',{reconciliationEnabled:false});
