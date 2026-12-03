@@ -107,11 +107,20 @@ function flags(source,wallet,p){
  if(p.profileKey==='ADS_WALLET_REPORT'){
   if(source.ads?.status!=='OBSERVED_DAYS_COMPLETE')result.push('ADS_SOURCE_INCOMPLETE');
   if(source.sales?.status!=='OBSERVED_DAYS_COMPLETE')result.push('GMS_SOURCE_INCOMPLETE');
-  if(wallet?.status!=='OBSERVED_BALANCE')result.push(wallet?.status||'MISSING_BALANCE');
+  if(wallet?.balanceMinor==null)result.push('MISSING_BALANCE');
+  if(wallet?.freshness==='STALE')result.push('STALE_BALANCE');
+  if(wallet?.recharge?.state==='CLAIMED_AWAITING_LATER_BALANCE')result.push('RECHARGE_UNVERIFIED');
+  if(wallet?.low===true)result.push('LOW_BALANCE');
+  if(wallet?.thresholdMinor==null)result.push('THRESHOLD_NOT_CONFIGURED');
  }else{
-  for(const k of ['yesterday','previousDay','last7','previous7','mtd','mtdPriorYear'])if(source.periods[k]?.status!=='OBSERVED_DAYS_COMPLETE')result.push(k==='mtdPriorYear'?'MTD_YOY_UNAVAILABLE':k.toUpperCase()+'_INCOMPLETE');
-  if(source.target?.status!=='COMPARABLE')result.push('TARGET_UNAVAILABLE');
-  if(Object.values(source.comparisons).some(x=>x.status!=='COMPARABLE_OBSERVED_DAYS'))result.push('COMPARISON_UNAVAILABLE');
+  for(const k of ['yesterday','previousDay','last7','previous7','mtd','mtdPriorYear']){
+   const status=source.periods[k]?.status;
+   if(status==='NOT_APPLICABLE'&&['mtd','mtdPriorYear'].includes(k))result.push(k==='mtd'?'MTD_NOT_STARTED':'MTD_YOY_NOT_COMPARABLE');
+   else if(status!=='OBSERVED_DAYS_COMPLETE')result.push(k==='mtdPriorYear'?'MTD_YOY_UNAVAILABLE':k.toUpperCase()+'_INCOMPLETE');
+  }
+  if(source.target?.status!=='COMPARABLE')result.push(source.periods.mtd?.status==='NOT_APPLICABLE'?'MTD_NOT_STARTED':'TARGET_UNAVAILABLE');
+  if(Object.entries(source.comparisons).some(([k,x])=>x.status==='NOT_COMPARABLE_COVERAGE_OR_PERIOD'&&!(k==='mtdYear'&&(source.periods.mtd?.status==='NOT_APPLICABLE'||source.periods.mtdPriorYear?.status==='NOT_APPLICABLE'))))result.push('COMPARISON_UNAVAILABLE');
+  if(Object.values(source.comparisons).some(x=>x.status==='NON_POSITIVE_BASELINE'))result.push('NON_POSITIVE_BASELINE');
   if(Object.values(source.comparisons).some(x=>x.growthPct!==null&&Math.abs(x.growthPct)>=p.materialChangePct))result.push('MATERIAL_CHANGE');
   if(source.asins?.unknownItems>0)result.push('ASIN_COVERAGE_INCOMPLETE');
  }
@@ -141,7 +150,7 @@ function narrative(raw,source,wallet,p,now){
 }
 function readiness(source,wallet,draft,p,now){
  const exceptions=flags(source,wallet,p);
- const incomplete=exceptions.filter(k=>!['MATERIAL_CHANGE','EXISTING_ISSUES','LOW_BALANCE','THRESHOLD_NOT_CONFIGURED'].includes(k));
+ const incomplete=exceptions.filter(k=>!['MATERIAL_CHANGE','EXISTING_ISSUES','LOW_BALANCE','THRESHOLD_NOT_CONFIGURED','MTD_NOT_STARTED','MTD_YOY_NOT_COMPARABLE','NON_POSITIVE_BASELINE'].includes(k));
  const accounted=!!draft&&exceptions.every(k=>draft.actions.some(a=>a.flag===k&&Date.parse(a.dueAtUtc)>Date.parse(now)))&&draft.actions.every(a=>Date.parse(a.dueAtUtc)>Date.parse(now));
  return {exceptions,incomplete,accounted,ready:accounted&&(p.allowIncomplete||!incomplete.length),status:!accounted?'BLOCKED':incomplete.length?(p.allowIncomplete?'READY_WITH_EXCEPTIONS':'BLOCKED_INCOMPLETE'):'READY'};
 }
