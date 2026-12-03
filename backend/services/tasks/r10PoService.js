@@ -480,7 +480,7 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
 
  async function followupsFor(tx,state,all=false){
    const found=(await tx.request().input('task',sql.VarChar(50),state.row.Id).input('all',sql.Bit,all).query(
-     "SELECT TOP(201) f.*,CASE WHEN b.TaskInstanceId IS NULL THEN 0 ELSE 1 END IsBound FROM dbo.PemsR10Followups f JOIN dbo.PemsTaskBrands scope ON scope.TaskInstanceId=@task AND scope.SellerId=f.SellerId AND scope.MarketplaceSnapshot=f.Marketplace LEFT JOIN dbo.PemsR10FollowupBindings b ON b.FollowupId=f.Id AND b.TaskInstanceId=@task WHERE @all=1 OR b.TaskInstanceId IS NOT NULL ORDER BY f.CreatedAtUtc DESC,f.Id"
+     "SELECT TOP(201) f.*,CASE WHEN b.TaskInstanceId IS NULL THEN 0 ELSE 1 END IsBound FROM dbo.PemsR10Followups f JOIN dbo.PemsTaskBrands scope ON scope.TaskInstanceId=@task AND scope.SellerId=f.SellerId AND scope.MarketplaceSnapshot=f.Marketplace LEFT JOIN dbo.PemsR10FollowupBindings b ON b.FollowupId=f.Id AND b.TaskInstanceId=@task OUTER APPLY(SELECT TOP(1) JSON_VALUE(e.EventJson,'$.kind') LastKind FROM dbo.PemsR10FollowupEvents e WHERE e.FollowupId=f.Id ORDER BY SequenceNo DESC) lastEvent WHERE b.TaskInstanceId IS NOT NULL OR (@all=1 AND ISNULL(lastEvent.LastKind,'') NOT IN('CONFIRMED_LINE','WITHDRAWN_CONFIRMED')) ORDER BY f.CreatedAtUtc DESC,f.Id"
    )).recordset;
    if(found.length>200)throw conflict('PO followup scope exceeds 200; narrow the assignment.');
    const result=[];
@@ -550,7 +550,7 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
          if(e.kind==='CONFIRMED_LINE'){
            const l=await bound(tx,state,e.lineId);
            if(l.SellerId!==f.request.sellerId||l.Marketplace!==f.request.marketplace||
-             (f.request.kind==='MANUAL_PO'&&(l.SourceAccountId!==f.request.sourceAccountId||l.AsinCode!==f.request.asin||l.FCCode!==f.request.fcCode)))throw invalid('Confirmed PO line does not match the exact request.');
+             (f.request.kind==='MANUAL_PO'&&(l.SourceAccountId!==f.request.sourceAccountId||l.AsinCode!==f.request.asin||l.FCCode!==f.request.fcCode||JSON.parse(l.LineJson).orderedQuantity!==f.request.quantity)))throw invalid('Confirmed PO line does not match the exact request.');
            if(f.request.kind==='IMPORT_ROW')throw invalid('Failed import rows require explicit withdrawal or follow-up; a different line cannot silently clear a failed row.');
          }
          await tx.request().input('id',sql.VarChar(50),generateId()).input('follow',sql.VarChar(50),id)
@@ -585,7 +585,7 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
          "SELECT TOP(1) TaskRevision FROM dbo.PemsR10Reviews WHERE TaskInstanceId=@task AND Decision='RETURN_REWORK' ORDER BY TaskRevision DESC")).recordset[0];
        if(last){
          const newer=(await tx.request().input('task',sql.VarChar(50),row.Id).input('rev',sql.Int,last.TaskRevision).query(
-           "SELECT TOP(1) Id FROM dbo.PemsR10Events WHERE TaskInstanceId=@task AND TaskRevision>@rev")).recordset[0];
+           "SELECT TOP(1) Id FROM (SELECT Id FROM dbo.PemsR10Events WHERE TaskInstanceId=@task AND TaskRevision>@rev UNION ALL SELECT Id FROM dbo.PemsR10FollowupEvents WHERE TaskInstanceId=@task AND TaskRevision>@rev) changes")).recordset[0];
          if(!newer)throw conflict('Rework requires new PO evidence.');
        }
        const allBatches=(await tx.request().input('task',sql.VarChar(50),row.Id).query('SELECT Id,ResultJson FROM dbo.PemsR10ImportBatches WHERE TaskInstanceId=@task')).recordset;
