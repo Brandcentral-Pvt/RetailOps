@@ -349,6 +349,7 @@ Reviews: ${asinData.reviewCount || 0}`;
     }
 
     async _createImageAuditTask(asin, analysis) {
+        await require('./legacyTaskAdmission').assertAllowed();
         await taskRuntimeControl.assertAllowed('admit');
         const pool = await getPool();
         const title = `Optimize Image: ${asin.AsinCode}`;
