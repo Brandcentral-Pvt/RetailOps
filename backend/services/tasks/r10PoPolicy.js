@@ -44,7 +44,7 @@ const eventKinds=['IMPORT_PREPARED','IMPORT_ACCEPTED','IMPORT_REJECTED',
 function policy(raw) {
   exact(raw,['timeZone','workdays','receiveWeekday','confirmWeekday',
     'receiveCutoffLocal','confirmCutoffLocal','eligibleFcCodes',
-    'currency','accountsQueue','disputeQueue','allowPartialLines'], 'PO policy');
+    'currency','accountsQueue','disputeQueue','allowPartialLines','allowPartialInvoices','priceTaxBasis','priceUnitBasis'], 'PO policy');
   const timeZone=text(raw.timeZone,'IANA time zone',80);
   try { new Intl.DateTimeFormat('en-US',{timeZone}); }
   catch { throw invalid('An approved IANA timezone is required.'); }
@@ -54,9 +54,9 @@ function policy(raw) {
     throw invalid('Explicit distinct workdays required.');
   const receiveWeekday=integer(raw.receiveWeekday,'receive weekday');
   const confirmWeekday=integer(raw.confirmWeekday,'confirm weekday');
-  if(receiveWeekday>6||confirmWeekday>6||
+  if(receiveWeekday!==1||confirmWeekday!==4||
     !raw.workdays.includes(receiveWeekday)||!raw.workdays.includes(confirmWeekday))
-    throw invalid('PO checkpoints must be approved working weekdays.');
+    throw invalid('Monday receipt and Thursday confirmation must be approved working weekdays.');
   const clock=x=>typeof x==='string'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(x);
   if(!clock(raw.receiveCutoffLocal)||!clock(raw.confirmCutoffLocal))
     throw invalid('Cutoff hours require reviewed HH:MM values.');
@@ -65,17 +65,17 @@ function policy(raw) {
     raw.eligibleFcCodes.some(x=>typeof x!=='string'||!/^[A-Z0-9_-]{2,24}$/.test(x))||
     new Set(raw.eligibleFcCodes).size!==raw.eligibleFcCodes.length)
     throw invalid('FC eligibility must be explicitly reviewed.');
-  if(!currencies.includes(raw.currency)||typeof raw.allowPartialLines!=='boolean')
+  if(!currencies.includes(raw.currency)||(typeof raw.allowPartialLines!=='boolean'||typeof raw.allowPartialInvoices!=='boolean'))
     throw invalid('Approved currency and partial processing policy required.');
   return Object.freeze({...raw,timeZone,workdays:[...raw.workdays].sort(),
     eligibleFcCodes:[...raw.eligibleFcCodes].sort(),
     accountsQueue:text(raw.accountsQueue,'Accounts handoff queue'),
-    disputeQueue:text(raw.disputeQueue,'dispute escalation queue')});
+    disputeQueue:text(raw.disputeQueue,'dispute escalation queue'),priceTaxBasis:text(raw.priceTaxBasis,'reviewed tax basis',80),priceUnitBasis:text(raw.priceUnitBasis,'reviewed unit basis',80)});
 }
 function line(raw,approvedPolicy) {
   exact(raw,['sellerId','marketplace','sourceAccountId','externalPoId','externalLineId',
-    'asin','fcCode','currency','orderedQuantity','approvedUnitMinor',
-    'approvedPriceRef','sourceObservedAtUtc','poCloseAtUtc','sourceReceipt',
+    'asin','fcCode','currency','priceTaxBasis','priceUnitBasis','orderedQuantity','approvedUnitMinor',
+    'approvedPriceRef','priceTaxBasis','priceUnitBasis','sourceObservedAtUtc','poCloseAtUtc','sourceReceipt',
     'sourceBatchHash'], 'PO line');
   const p=policy(approvedPolicy);
   const normalized={
@@ -90,6 +90,7 @@ function line(raw,approvedPolicy) {
     orderedQuantity:integer(raw.orderedQuantity,'ordered quantity',false),
     approvedUnitMinor:money(raw.approvedUnitMinor,'approved price in minor currency units'),
     approvedPriceRef:text(raw.approvedPriceRef,'approved-price source',200),
+    priceTaxBasis:text(raw.priceTaxBasis,'price tax basis',80),priceUnitBasis:text(raw.priceUnitBasis,'price unit basis',80),
     sourceObservedAtUtc:utc(raw.sourceObservedAtUtc),
     poCloseAtUtc:utc(raw.poCloseAtUtc),
     sourceReceipt:text(raw.sourceReceipt,'external source receipt',200),
@@ -99,6 +100,7 @@ function line(raw,approvedPolicy) {
     throw invalid('A hashed immutable source batch is required.');
   if(!p.eligibleFcCodes.includes(normalized.fcCode))
     throw invalid('PO FC is not on the approved eligible list.');
+  if(normalized.priceTaxBasis!==p.priceTaxBasis||normalized.priceUnitBasis!==p.priceUnitBasis)throw invalid('PO price tax/unit basis does not match reviewed policy.');
   if(normalized.currency!==p.currency)
     throw invalid('PO currency and approved policy mismatch.');
   if(Date.parse(normalized.poCloseAtUtc)<Date.parse(normalized.sourceObservedAtUtc))
@@ -148,21 +150,22 @@ function checkpoint(utcInstant,p) {
     confirm:classify(v.confirmWeekday,v.confirmCutoffLocal),
     workday:v.workdays.includes(day)};
 }
-function state(events,orderedQuantity,approvedUnitMinor) {
+function state(events,orderedQuantity,approvedUnitMinor,options={}) {
   integer(orderedQuantity,'ordered quantity',false);
   if(!Array.isArray(events))throw invalid('PO timeline is required.');
   if(approvedUnitMinor!==undefined)money(approvedUnitMinor,'approved price');
   const seenReceipts=new Set();let lastTime=-Infinity;
   const s={acceptedQuantity:0,invoicedQuantity:0,priceDisputeOpen:false,
     importAccepted:false,externalClosed:false,handoffRequested:false,
-    handoffAccepted:false,exceptionOpen:false,prepared:false,closeRequested:false,reopenRequested:false,extensionRequested:false,extensionConfirmed:false,approvedUnitMinor:approvedUnitMinor??null,nextFollowUpAtUtc:null,exceptionOwnerId:null};
+    handoffAccepted:false,exceptionOpen:false,prepared:false,closeRequested:false,reopenRequested:false,extensionRequested:false,extensionConfirmed:false,approvedUnitMinor:approvedUnitMinor??null,nextFollowUpAtUtc:null,exceptionOwnerId:null,nextAction:null};
   for(const e of events) {
     exact(e,['kind','quantity','unitMinor','externalReceipt','occurredAtUtc',
-      'actorId','ownerId','dueAtUtc'], 'PO event');
+      'actorId','ownerId','dueAtUtc','nextAction','performedBy','priceTaxBasis','priceUnitBasis'], 'PO event');
     if(!eventKinds.includes(e.kind))throw invalid('Unknown PO event.');
     const at=Date.parse(utc(e.occurredAtUtc));
     if(at<lastTime)throw invalid('PO event timestamps cannot move backward.');lastTime=at;
     text(e.actorId,'actor');
+    if(options.requireAttribution)text(e.performedBy,'external actor or responsible party',160);
     if(!e.externalReceipt||typeof e.externalReceipt!=='string')
       throw invalid('A source receipt is required for every PO milestone.');
     text(e.externalReceipt,'source receipt',250);
@@ -170,9 +173,10 @@ function state(events,orderedQuantity,approvedUnitMinor) {
     if(seenReceipts.has(receiptKey))throw invalid('Duplicate PO milestone receipt.');seenReceipts.add(receiptKey);
     if(e.quantity!==undefined)integer(e.quantity,'event quantity');
     if(e.unitMinor!==undefined)money(e.unitMinor,'event unit price');
+    if(['PRICE_CORRECTED','INVOICE_RECORDED'].includes(e.kind)&&options.requireAttribution&&(e.priceTaxBasis!==options.priceTaxBasis||e.priceUnitBasis!==options.priceUnitBasis))throw invalid('Invoice/correction evidence must use the pinned price basis.');
     switch(e.kind) {
-      case 'IMPORT_PREPARED':s.prepared=true;break;
-      case 'IMPORT_ACCEPTED':if(!s.prepared)throw invalid('Prepare an import before confirming it.');s.importAccepted=true;break;
+      case 'IMPORT_PREPARED':if(s.importAccepted||s.externalClosed)throw invalid('Cannot reprepare an accepted or closed PO.');s.prepared=true;break;
+      case 'IMPORT_ACCEPTED':if(!s.prepared||s.importAccepted||s.externalClosed)throw invalid('Prepare an unconfirmed import before confirming it.');s.importAccepted=true;break;
       case 'IMPORT_REJECTED':if(!s.prepared||s.importAccepted)throw invalid('Invalid import rejection.');s.prepared=false;break;
       case 'SELLER_ACCEPTED':
         if(!s.importAccepted||s.externalClosed)throw invalid('Seller acceptance requires open imported PO.');
@@ -180,7 +184,7 @@ function state(events,orderedQuantity,approvedUnitMinor) {
           e.quantity>orderedQuantity)throw invalid('Seller quantity must be cumulative and bounded.');
         s.acceptedQuantity=e.quantity;s.handoffRequested=false;s.handoffAccepted=false;break;
       case 'PRICE_DISPUTED':if(s.externalClosed||!s.importAccepted)throw invalid('Dispute requires open imported PO.');s.priceDisputeOpen=true;s.handoffRequested=false;s.handoffAccepted=false;break;
-      case 'PRICE_CORRECTED':if(!s.priceDisputeOpen||e.unitMinor===undefined||e.unitMinor!==approvedUnitMinor)throw invalid('Correction needs the pinned approved unit price.');s.priceDisputeOpen=false;break;
+      case 'PRICE_CORRECTED':if(s.externalClosed||!s.priceDisputeOpen||e.unitMinor===undefined||e.unitMinor!==approvedUnitMinor)throw invalid('Correction needs the pinned approved unit price.');s.priceDisputeOpen=false;break;
       case 'QUANTITY_REINSTATED':if(s.externalClosed||!s.importAccepted||e.quantity===undefined||e.quantity!==orderedQuantity)throw invalid('Reinstatement requires confirmed original order quantity; new quantities require a reviewed source amendment.');break;
       case 'EXTENSION_REQUESTED':if(s.externalClosed||!e.dueAtUtc)throw invalid('Extension request needs an open PO and proposed due date.');s.extensionRequested=true;utc(e.dueAtUtc);break;
       case 'EXTENSION_CONFIRMED':if(!s.extensionRequested||!e.dueAtUtc)throw invalid('Extension requires requested and externally confirmed due date.');s.extensionConfirmed=true;s.extensionRequested=false;s.extendedDueAtUtc=utc(e.dueAtUtc);break;
@@ -195,15 +199,16 @@ function state(events,orderedQuantity,approvedUnitMinor) {
         if(!s.handoffAccepted||s.externalClosed||s.priceDisputeOpen||e.unitMinor===undefined||e.unitMinor!==approvedUnitMinor||e.quantity===undefined||
           e.quantity<=0||s.invoicedQuantity+e.quantity>s.acceptedQuantity)
           throw invalid('Invoice exceeds accepted quantity or lacks approved handoff.');
+        if(options.allowPartialInvoices===false&&e.quantity!==s.acceptedQuantity-s.invoicedQuantity)throw invalid('Partial invoicing is not approved.');
         s.invoicedQuantity+=e.quantity;break;
       case 'CLOSE_REQUESTED':if(s.externalClosed)throw invalid('PO is already closed.');s.closeRequested=true;break;
       case 'CLOSE_CONFIRMED':if(!s.closeRequested||s.externalClosed)throw invalid('External close requires a prior request.');s.externalClosed=true;s.closeRequested=false;s.handoffAccepted=false;s.handoffRequested=false;break;
       case 'REOPEN_REQUESTED':if(!s.externalClosed)throw invalid('Reopen requires closed PO.');s.reopenRequested=true;break;
       case 'REOPEN_CONFIRMED':if(!s.reopenRequested||!s.externalClosed)throw invalid('Reopen confirmation requires a prior request.');s.externalClosed=false;s.reopenRequested=false;break;
       case 'EXCEPTION_RAISED':
-        if(!e.ownerId||!e.dueAtUtc)throw invalid('Exception owner and next due time required.');
-        text(e.ownerId,'exception owner');s.nextFollowUpAtUtc=utc(e.dueAtUtc);if(Date.parse(s.nextFollowUpAtUtc)<=at)throw invalid('Follow-up must follow observation.');s.exceptionOwnerId=e.ownerId;s.exceptionOpen=true;break;
-      case 'EXCEPTION_RESOLVED':if(!s.exceptionOpen)throw invalid('No open exception to resolve.');s.exceptionOpen=false;s.nextFollowUpAtUtc=null;s.exceptionOwnerId=null;break;
+        if(!e.ownerId||!e.dueAtUtc||!e.nextAction)throw invalid('Exception owner and next due time required.');
+        text(e.ownerId,'exception owner');s.nextFollowUpAtUtc=utc(e.dueAtUtc);if(Date.parse(s.nextFollowUpAtUtc)<=at)throw invalid('Follow-up must follow observation.');s.exceptionOwnerId=e.ownerId;s.nextAction=text(e.nextAction,'next action',1200);s.exceptionOpen=true;break;
+      case 'EXCEPTION_RESOLVED':if(!s.exceptionOpen)throw invalid('No open exception to resolve.');s.exceptionOpen=false;s.nextFollowUpAtUtc=null;s.exceptionOwnerId=null;s.nextAction=null;break;
       default:break;
     }
   }
