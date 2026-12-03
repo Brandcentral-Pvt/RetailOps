@@ -47,7 +47,6 @@ function config(input){
  exact(input,['timeZone','workdays','downloadCutoffLocal','maxLabelsPerBatch',
    'primarySource','fallbackSource','terminalCondition','manifestCloseRule',
    'sourceProvenances','fallbackQueue','printerPrerequisite'],'DF review policy');
- const allowed=['timeZone','downloadCutoffLocal'];
  const timeZone=txt(input.timeZone,'approved operational IANA timezone',1,80);
  try{new Intl.DateTimeFormat('en-US',{timeZone});}
  catch{throw bad('Approved operational timezone must be a valid IANA location.');}
@@ -131,6 +130,16 @@ function action(raw){
    throw bad('Pickup readiness must be confirmed by warehouse or seller staff.');
  if(type==='MANIFEST_ASSOCIATED'&&!raw.manifestId)
    throw bad('Manifest association requires an exact existing manifest.');
+ if(!STAFF_KINDS.includes(raw.staffKind||'EMPLOYEE'))
+   throw bad('Responsible person kind must be explicit employee, warehouse, seller or carrier.');
+ if(['INVOICE_RECORDED','RTD_RECORDED','MANIFEST_ASSOCIATED'].includes(type)
+     &&!raw.externalReceipt)
+   throw bad('The recorded invoice, RTD or manifest step needs an actual external reference.');
+ if(['PRINT_CONFIRMED','PACKED_CONFIRMED','PICKUP_READY_RECORDED'].includes(type)
+     &&raw.sourceProvenance!=='WAREHOUSE_ATTESTATION')
+   throw bad('Physical print, pack and pickup need a documented warehouse/seller attestation.');
+ if(type==='DISPATCH_RECORDED'&&raw.sourceProvenance!=='CARRIER_RECEIPT')
+   throw bad('Dispatched shipment requires explicit carrier receipt provenance.');
  const isException=['EXCEPTION_RECORDED','EXCEPTION_CLEARED'].includes(type);
  if(type==='EXCEPTION_RECORDED'&&(!raw.nextAction||!raw.nextFollowUpAtUtc))
    throw bad('Every unresolved DF order requires an owner, next action and follow-up.');
@@ -177,6 +186,10 @@ function labelBatch(raw,maximum){
      throw bad('Label success requires an attributable external download receipt.');
    if(x.outcome==='FAILED'&&!x.failureCode)
      throw bad('Label failure requires a real failure reason.');
+   if(x.outcome==='SUCCEEDED'&&x.failureCode)
+     throw bad('Successful label download cannot contain a failure reason.');
+   if(x.outcome==='FAILED'&&x.receipt)
+     throw bad('Failed label download cannot claim a successful receipt.');
    return {orderId,outcome:x.outcome,occurredAtUtc:iso(x.occurredAtUtc),
      receipt:x.receipt?txt(x.receipt,'label download receipt',4,200):null,
      failureCode:x.failureCode?txt(x.failureCode,'label failure code',3,80):null,
@@ -196,7 +209,7 @@ function localCutoff({atUtc,settings}){
  const mins=Number(parts.hour)*60+Number(parts.minute);
  const cutoffM=Number(p.downloadCutoffLocal.slice(0,2))*60+
    Number(p.downloadCutoffLocal.slice(3));
- return mins<=cutoffM?'BEFORE_OR_AT_CUTOFF':'AFTER_CUTOFF';
+ return mins<cutoffM?'BEFORE_CUTOFF':'AT_OR_AFTER_CUTOFF';
 }
 function progress(events,configInput){
  const p=config(configInput),list=Array.isArray(events)?events:[];
