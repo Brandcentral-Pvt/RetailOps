@@ -3,7 +3,8 @@
 // All reads execute in the task's serializable capture transaction.
 const {queryFacts}=require('../gmsAnalyticsService');
 const {readAds,readCatalog,readIssues,assertIndia,adsValue}=require('./r12PerformanceSources');
-const {monthBounds,toFixedUnits}=(()=>({...require('../adsCanonicalTargets'),...require('../adsCanonicalMetrics')}))();
+const {monthBounds}=require('../adsCanonicalTargets');
+const {toFixedUnits}=require('../adsCanonicalMetrics');
 const report=require('./r13ReportPolicy');
 const {invalid,conflict}=require('./corePersistence');
 const order=(a,b)=>a<b?-1:a>b?1:0;
@@ -12,7 +13,7 @@ async function facts(tx,portfolio,from,to){
  const ids=portfolio.map(x=>x.Id);
  // Deliberately never use a global identity for financial fact resolution.
  // Preserve the canonical restricted-reader ownership/ambiguity rules.
- const rows=await queryFacts(tx,{role:{name:'brand_manager'},assignedSellers:ids},{from,to},{sellerIds:ids},{maxRows:100000});
+ let rows;try{rows=await queryFacts(tx,{role:{name:'brand_manager'},assignedSellers:ids},{from,to},{sellerIds:ids},{maxRows:100000});}catch(e){if(e?.code==='export_too_large')throw invalid('Canonical GMS source exceeds 100000 facts; split seller assignment.');throw e;}
  if(rows.some(r=>!ids.includes(r.sellerId)||r.date<from||r.date>to))throw conflict('Canonical GMS source escaped the exact approved reporting scope.');
  return rows;
 }
