@@ -90,6 +90,8 @@ const tasksApi = {
     call(withQuery('/pems/r7/asp/tasks',{mode,page,limit})),
   r7Task: (taskId,filters={}) =>
     call(withQuery('/pems/r7/asp/tasks/'+encodeURIComponent(taskId),filters)),
+  r7SealedSheet: (taskId,options={}) =>
+    call('/pems/r7/asp/tasks/'+encodeURIComponent(taskId)+'/sealed-sheet',options),
   r7Observe: (taskId,body) =>
     call('/pems/r7/asp/tasks/'+encodeURIComponent(taskId)+'/observations',{method:'POST',body}),
   r7Command: (taskId,body) =>
