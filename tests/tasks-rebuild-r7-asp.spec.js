@@ -144,7 +144,7 @@ test('employee records ASP evidence and submits an exception without automatic p
  await form.locator('label.r7-field').filter({hasText:'Source evidence notes'})
    .locator('textarea').fill('Source report confirms the displayed marketplace ASP');
  await form.getByRole('button',{name:'Record ASP observation'}).click();
- await expect(page.getByText('₹5.01')).toBeVisible();
+ await expect(page.getByText('₹5.01',{exact:true})).toBeVisible();
  await page.getByRole('button',{name:'Submit sealed dispute sheet'}).click();
  await expect(page.getByText('SUBMITTED',{exact:true})).toBeVisible();
  expect(data.task.status).toBe('SUBMITTED');
@@ -170,7 +170,7 @@ test('line manager reviews a mismatched row without claiming price correction',a
 test('manager imports attributable approved prices without a guessed source',async({page})=>{
  const data=await fixture(page,'manager');
  await page.goto('/tasks/asp?mode=management');
- await page.getByText('DLY-003 canonical template version').locator('..')
+ await page.locator('label.r7-field').filter({hasText:/^DLY-003 canonical template version/})
    .locator('.ant-select').click();
  await page.getByText('Reviewed ASP version v1 (PUBLISHED)').click();
  const input=page.locator('label.r7-field')
