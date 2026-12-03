@@ -17,7 +17,8 @@ const baseItem=()=>({id:'item1',sellerId:'s1',marketplace:'amazon.in',
  legacyEtaDate:null,legacyFollowUpDate:null,brand:'Brand A'});
 async function setup(page,role='employee',{enabled=true}={}){
  const actor=actors[role],state={
-  task:baseTask(),item:baseItem(),submitted:null,reviews:[],calls:[]
+  task:baseTask(),item:baseItem(),submitted:null,reviews:[],calls:[],
+  verification:null,escalations:[]
  };
  await page.addInitScript(user=>{
   localStorage.setItem('authToken','synthetic-r6');
@@ -45,6 +46,7 @@ async function setup(page,role='employee',{enabled=true}={}){
     task:state.task,sellers:[{id:'s1',marketplace:'amazon.in'}],
     items:[state.item],pagination:{page:1,limit:50,total:1},
     submitted:state.submitted,reviews:state.reviews,businessOutcome:'NOT_CERTIFIED',
+    verification:state.verification,escalations:state.escalations,
     automatedStockRecoveryAvailable:false
   });
   if(p==='/api/pems/r6/oos-work/tasks/r6-task/actions'&&method==='POST'){
@@ -163,4 +165,32 @@ test('OOS work remains readable on 390px portrait with a horizontally scrollable
  await expect(page.getByRole('button',{name:'B000000001'})).toBeVisible();
  const wrap=page.locator('.ant-table-content').first();
  await expect(wrap).toBeVisible();
+});
+
+test('system verification diagnostics and escalations are visible while the linked legacy OOS incident remains open',async({page})=>{
+ const state=await setup(page,'employee');
+ state.verification={enabled:true,liveProviderCertified:false,summary:{
+   total:1,verified:0,pending:0,escalated:1
+ }};
+ state.item={...state.item,verificationState:'ESCALATED',outcome:'ESCALATED',
+   verificationAttempts:3,verificationDiagnostic:'NO_APPROVED_STOCK_PROVIDER',
+   nextVerificationAtUtc:null};
+ state.escalations=[{
+   id:'escalation-1',itemId:'item1',submissionId:'submission1',
+   reason:'VERIFICATION_UNAVAILABLE',reviewerId:'reviewer',
+   fallbackQueue:'OPERATIONS_ESCALATION',createdAtUtc:'2026-12-03T09:00:00.000Z'
+ }];
+ await page.goto('/tasks/oos-replenishment?mode=employee');
+ await page.getByText('OOS Monitoring & Replenishment',{exact:true}).click();
+ const panel=page.getByTestId('r6-task-frame');
+ await expect(panel.getByTestId('r6-verification-summary')).toBeVisible();
+ await expect(panel.getByText('Durable verification is enabled, but no certified live stock adapter is installed')).toBeVisible();
+ await expect(panel.getByText('NO APPROVED STOCK PROVIDER')).toBeVisible();
+ const escalations=panel.getByTestId('r6-escalations');
+ await expect(escalations.getByText('VERIFICATION UNAVAILABLE')).toBeVisible();
+ await expect(escalations.getByText(/OPERATIONS_ESCALATION/)).toBeVisible();
+ await expect(panel.getByText('OPEN',{exact:true})).toBeVisible();
+ expect(state.calls.filter(c=>c.method==='POST'&&c.path.includes('verification'))).toHaveLength(0);
+ await page.setViewportSize({width:390,height:844});
+ await expect(escalations).toBeVisible();
 });
