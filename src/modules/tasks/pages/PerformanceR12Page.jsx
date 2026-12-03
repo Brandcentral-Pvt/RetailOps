@@ -1,5 +1,5 @@
 import React,{useCallback,useEffect,useRef,useState} from 'react';
-import {Alert,Button,Card,Checkbox,Drawer,Empty,Input,Select,Spin,Table,Tag,Typography} from 'antd';
+import {Alert,Button,Card,Drawer,Empty,Input,Select,Spin,Table,Tag,Typography} from 'antd';
 import {useSearchParams,useNavigate} from 'react-router-dom';
 import {useAuth} from '../../../contexts/AuthContext';
 import dayjs from 'dayjs';
@@ -133,7 +133,7 @@ function DecisionDrawer({task,snapshot,config,item,readonly,onClose,onDone,denie
  {findings.map((x,i)=><Card size="small" key={i}><div className="r9-two"><label className="r9-field">Category<Select value={x.category} options={options(CATEGORIES)} onChange={v=>updateFinding(i,'category',v)}/></label><label className="r9-field">Evidence level<Select value={x.certainty} options={options(['HYPOTHESIS','OBSERVED_CONDITION'])} onChange={v=>updateFinding(i,'certainty',v)}/></label></div><Field label="Finding or hypothesis" rows={3} value={x.note} onChange={v=>updateFinding(i,'note',v)}/>{x.certainty==='OBSERVED_CONDITION'&&<div className="r9-two"><Field label="Source receipt" value={x.sourceReceipt} onChange={v=>updateFinding(i,'sourceReceipt',v)}/><Field label="Observed at" type="datetime-local" value={x.observedAt} onChange={v=>updateFinding(i,'observedAt',v)}/></div>}<Button onClick={()=>setFindings(old=>old.filter((_,j)=>j!==i))}>Remove finding</Button></Card>)}</Card>
  <label className="r9-field">Disposition<Select value={kind} options={options(['NO_ACTION','FOLLOW_UP',...(r.issueRefs.length?['LINK_EXISTING']:[]),'ESCALATE'])} onChange={setKind}/></label>
  <Field label="Reasoned assessment" value={note} onChange={setNote} rows={3}/>
- {kind!=='NO_ACTION'&&<><div className="r9-two"><Field label="Authorized follow-up owner ID" value={owner} onChange={setOwner}/><Field label="Future follow-up deadline" type="datetime-local" value={due} onChange={setDue}/></div><Field label="Next action" value={next} onChange={setNext} rows={3}/>{kind==='LINK_EXISTING'&&<label className="r9-field">Exact existing business issue<Select value={link||undefined} options={r.issueRefs.map(x=>({value:x.kind+':'+x.id,label:x.kind+' / '+x.id+' / '+x.state}))} onChange={setLink}/></label>}{kind==='ESCALATE'&&<Alert type="warning" showIcon message={'Record management escalation to '+config.fallbackQueue} description="The authorized owner and due time are retained in this review. No duplicate corrective task or external message is created."/>}</>}
+ {kind!=='NO_ACTION'&&<><div className="r9-two"><Field label="Authorized follow-up owner ID" value={owner} onChange={setOwner}/><Field label="Future follow-up deadline" type="datetime-local" value={due} onChange={setDue}/></div><Field label="Next action" value={next} onChange={setNext} rows={3}/>{kind==='LINK_EXISTING'&&<label className="r9-field">Exact existing business issue<Select value={link||undefined} options={r.issueRefs.map(x=>({value:x.kind+':'+x.id,label:x.kind+' / '+x.id+' / '+x.state}))} onChange={setLink}/></label>}{kind==='ESCALATE'&&<Alert type="warning" showIcon message={'Record management escalation to '+config.fallbackQueue} description="A different authorized manager or reviewer must own this follow-up. The decision is visible in monitoring work; no duplicate corrective task or external message is created."/>}</>}
  {cmd.error&&<Alert type="error" message={cmd.error}/>}<Button type="primary" loading={cmd.busy} disabled={note.trim().length<5||(kind!=='NO_ACTION'&&(!owner||!due||next.trim().length<5))||(kind==='LINK_EXISTING'&&!link)} onClick={save}>{cmd.retry?'Retry exact disposition':'Record attributable disposition'}</Button></>}
  </div></Drawer>;
 }
@@ -142,7 +142,7 @@ function TaskBoard({id,mode,denied,onBack}){
  const {hasPermission}=useAuth();
  const [period,setPeriod]=useState({startDate:dateValue(globalRange.startDate),endDate:dateValue(globalRange.endDate)});
  const [data,setData]=useState(null),[err,setErr]=useState(''),[loading,setLoading]=useState(false),[page,setPage]=useState(1),[limit,setLimit]=useState(25),[filter,setFilter]=useState('ALL'),[seller,setSeller]=useState(''),[searchDraft,setSearchDraft]=useState(''),[search,setSearch]=useState(''),[history,setHistory]=useState(''),[detail,setDetail]=useState(null),[selected,setSelected]=useState([]),[bulkNote,setBulkNote]=useState(''),[feedback,setFeedback]=useState('');
- const seq=useRef(0),latestData=useRef(null);
+ const seq=useRef(0);
  const refresh=useCallback(async()=>{
    const n=++seq.current;setLoading(true);
    try{
@@ -150,8 +150,8 @@ function TaskBoard({id,mode,denied,onBack}){
      let result=await tasksApi.r12Task(id,params);
      if(mode==='review'&&['SUBMITTED','APPROVED'].includes(result.data.task.status))result=await tasksApi.r12Task(id,{page,limit,filter,sellerId:seller,search,sealed:true});
      if(seq.current!==n)return;
-     latestData.current=result.data;setData(result.data);setErr('');setSelected([]);
-   }catch(e){if(seq.current!==n)return;if([401,403].includes(e?.status)){latestData.current=null;setData(null);setDetail(null);denied();}else setErr(e.message);}
+     setData(result.data);setErr('');setSelected([]);
+   }catch(e){if(seq.current!==n)return;if([401,403].includes(e?.status)){setData(null);setDetail(null);denied();}else setErr(e.message);}
    finally{if(seq.current===n)setLoading(false);}
  },[id,mode,page,limit,filter,seller,search,history,denied]);
  useEffect(()=>{void refresh();return()=>{seq.current++;};},[refresh]);
@@ -161,7 +161,7 @@ function TaskBoard({id,mode,denied,onBack}){
  const {task,config,portfolio,snapshot,disposition,rows,pagination,submission}=data;
  const action={ASSIGNED:'ACCEPT',ACCEPTED:'START',REWORK:'RESTART_REWORK',IN_PROGRESS:'SUBMIT'}[task.status];
  const writable=mode==='employee'&&task.status==='IN_PROGRESS'&&snapshot?.latest===true;
- const healthy=x=>x.data.flags.length===0&&(x.data.kind==='SELLER'||config.manualChecks.length===0);
+ const healthy=x=>!x.decision&&x.data.flags.length===0&&(x.data.kind==='SELLER'||config.manualChecks.length===0);
  const bulkSave=()=>cmd.run('bulk-disposition',versioned(task,{snapshotId:snapshot.id,decisions:rows.filter(x=>selected.includes(x.id)&&healthy(x)).map(x=>({subjectKey:x.data.subjectKey,disposition:'NO_ACTION',note:bulkNote,manualChecks:[],findings:[]}))}),b=>tasksApi.r12Decide(id,b));
  const review=decision=>cmd.run('review:'+decision,versioned(task,{decision,submissionId:submission.id,feedback:feedback||null}),b=>tasksApi.r12Review(id,b));
  const exportable=hasPermission('gms_tracker_export')&&(!config.includeAds||hasPermission('adsreport_export'));
