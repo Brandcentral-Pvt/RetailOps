@@ -1081,8 +1081,181 @@ function makeDfR9({sql,getPool,resolveAccessProfile,security,explicitSeller,
    });
  }
 
+ async function sealedSubmission({actorId,taskId}){
+   return transaction(null,async tx=>{
+     const {row}=await authorized(tx,actorId,taskId,'view');
+     const snapshot=(await tx.request().input('task',sql.VarChar(50),row.Id).query(
+       "SELECT TOP(1) Id,VersionId,TaskRevision,SnapshotJson,SnapshotHash,"+
+       "SubmittedBy,SubmittedAtUtc FROM dbo.PemsR9Submissions "+
+       "WHERE TaskInstanceId=@task ORDER BY TaskRevision DESC"
+     )).recordset[0];
+     if(!snapshot)return {taskId:row.Id,complete:false,submission:null,rows:[]};
+     const rows=JSON.parse(snapshot.SnapshotJson);
+     if(!Array.isArray(rows)||rows.length<1||rows.length>200||
+       snapshot.VersionId!==row.ReplacementVersionId||
+       df.hash(rows)!==snapshot.SnapshotHash)
+       throw conflict('Sealed DF order review snapshot is corrupted or superseded.');
+     return {taskId:row.Id,complete:true,rows,
+       submission:{id:snapshot.Id,revision:snapshot.TaskRevision,
+         snapshotHash:snapshot.SnapshotHash,submittedBy:snapshot.SubmittedBy,
+         submittedAtUtc:snapshot.SubmittedAtUtc},
+       businessDelivered:false,externalCarrierIntegration:false};
+   });
+ }
+ async function command({actorId,taskId,requestId,expectedRevision,action}){
+   const cmd=contracts.command({requestId,expectedRevision});
+   const moves={ACCEPT:['ASSIGNED','ACCEPTED'],START:['ACCEPTED','IN_PROGRESS'],
+     RESTART_REWORK:['REWORK','IN_PROGRESS']};
+   if(action!=='SUBMIT'&&!Object.hasOwn(moves,action))
+     throw invalid('Unsupported DF task lifecycle command.');
+   return transaction(action==='SUBMIT'?'admit':'write',async tx=>{
+     const state=await authorized(tx,actorId,taskId,'execute');
+     const {user,row,config}=state;
+     const receipt=await db.receipt(tx,'R9_COMMAND',row.Id,user.Id,cmd,{action});
+     if(receipt.replay)return receipt.replay;
+     if(row.ReplacementRevision!==expectedRevision)
+       throw conflict('DF work changed. Reload the current task revision.');
+     if(action==='SUBMIT'&&row.Status!=='IN_PROGRESS')
+       throw conflict('DF work must be started before it is submitted for review.');
+     if(action!=='SUBMIT'&&row.Status!==moves[action][0])
+       throw conflict('DF lifecycle command does not match the current task state.');
+     await grantWrite(tx,sql,row.Id);
+     let revision,submissionId=null,itemCount=0,terminal=0,exceptions=0;
+     if(action==='SUBMIT'){
+       const records=(await tx.request().input('task',sql.VarChar(50),row.Id).query(
+         "SELECT o.Id orderId,o.SellerId sellerId,o.Marketplace marketplace,"+
+         "o.SourceAccountId sourceAccountId,o.ExternalOrderId externalOrderId,"+
+         "o.ShipmentId shipmentId,o.WarehouseId warehouseId,o.Carrier carrier,"+
+         "o.SourcePath sourcePath,o.ObservedAtUtc observedAtUtc,"+
+         "o.ProcessingDueAtUtc processingDueAtUtc,o.SourceReceipt sourceReceipt "+
+         "FROM dbo.PemsR9TaskBindings b "+
+         "JOIN dbo.PemsR9Orders o ON o.Id=b.OrderId WHERE b.TaskInstanceId=@task "+
+         "ORDER BY o.SellerId,o.ExternalOrderId,o.ShipmentId,o.Id"
+       )).recordset;
+       if(!records.length||records.length>200)
+         throw invalid('DF submission must cover 1 to 200 actually recorded shipments.');
+       const info=await evaluated(tx,records.map(r=>r.orderId),config);
+       const prior=(await tx.request().input('task',sql.VarChar(50),row.Id).query(
+         "SELECT MAX(ReviewedAtUtc) returned FROM dbo.PemsR9Reviews "+
+         "WHERE TaskInstanceId=@task AND Decision='RETURN_REWORK'"
+       )).recordset[0]?.returned;
+       const snapshot=[];
+       let recent=false;
+       for(const o of records){
+         const p=info.get(o.orderId);
+         if(!p?.terminal&&!p?.exceptionOpen)
+           throw invalid('Each DF shipment must be evidenced terminal or have a recorded exception.');
+         if(p.exceptionOpen&&(!p.nextAction||!p.nextFollowUpAtUtc||
+           Date.parse(p.nextFollowUpAtUtc)<=Date.parse(now())||
+           !p.exceptionOwnerId))
+           throw invalid('Unresolved shipment needs a current owner, action and future follow-up.');
+         if(prior&&p.events.some(e=>Date.parse(e.recordedAtUtc)>new Date(prior).getTime()))
+           recent=true;
+         if(p.terminal)terminal++;
+         if(p.exceptionOpen)exceptions++;
+         snapshot.push({
+           orderId:o.orderId,sellerId:o.sellerId,marketplace:o.marketplace,
+           sourceAccountId:o.sourceAccountId,externalOrderId:o.externalOrderId,
+           shipmentId:o.shipmentId,warehouseId:o.warehouseId,carrier:o.carrier,
+           sourcePath:o.sourcePath,observedAtUtc:new Date(o.observedAtUtc).toISOString(),
+           processingDueAtUtc:new Date(o.processingDueAtUtc).toISOString(),
+           sourceReceipt:o.sourceReceipt,
+           stages:p.stages,labelCutoff:p.labelCutoff,manifestId:p.manifestId,
+           state:p.state,terminal:p.terminal,exceptionOpen:p.exceptionOpen,
+           nextAction:p.nextAction,nextFollowUpAtUtc:p.nextFollowUpAtUtc,
+           exceptionOwnerId:p.exceptionOwnerId,eventCount:p.eventCount,
+           shippingIntegrated:false,carrierDeliveryCertified:false
+         });
+       }
+       if(prior&&!recent)
+         throw invalid('A returned DF task needs a new source event after independent rework.');
+       const encoded=JSON.stringify(snapshot);
+       if(Buffer.byteLength(encoded,'utf8')>524288)
+         throw invalid('DF source snapshot exceeds the reviewed size limit.');
+       revision=await advance(tx,row,user.Id,'SUBMITTED','DF_WORK_SUBMITTED',{
+         itemCount:records.length,terminal,exceptions,
+         carrierDeliveryCertified:false});
+       submissionId=generateId();
+       await tx.request().input('id',sql.VarChar(50),submissionId)
+         .input('task',sql.VarChar(50),row.Id)
+         .input('version',sql.VarChar(50),row.ReplacementVersionId)
+         .input('revision',sql.Int,revision)
+         .input('json',sql.NVarChar(sql.MAX),encoded)
+         .input('hash',sql.Char(64),df.hash(snapshot))
+         .input('actor',sql.VarChar(50),user.Id).query(
+         "INSERT dbo.PemsR9Submissions(Id,TaskInstanceId,VersionId,TaskRevision,"+
+         "SnapshotJson,SnapshotHash,SubmittedBy) "+
+         "VALUES(@id,@task,@version,@revision,@json,@hash,@actor)"
+       );
+       itemCount=records.length;
+     }else revision=await advance(tx,row,user.Id,moves[action][1],action);
+     await revokeWrite(tx,sql,row.Id);
+     return db.putReceipt(tx,'R9_COMMAND',row.Id,user.Id,cmd,receipt.payloadHash,{
+       taskId:row.Id,status:action==='SUBMIT'?'SUBMITTED':moves[action][1],
+       revision,submissionId,itemCount,terminal,exceptions,
+       physicallyDelivered:false,carrierDeliveryCertified:false
+     });
+   });
+ }
+ async function review({actorId,taskId,requestId,expectedRevision,submissionId,
+   decision,feedback=null}){
+   const cmd=contracts.command({requestId,expectedRevision});
+   submissionId=contracts.id(submissionId);
+   if(!['APPROVE_WORK','RETURN_REWORK'].includes(decision))
+     throw invalid('Only approved DF work or returned rework is permitted.');
+   if(decision==='RETURN_REWORK'&&
+      (typeof feedback!=='string'||feedback.trim().length<8))
+     throw invalid('Line manager must explain the DF source follow-up rework.');
+   if(feedback!=null&&(typeof feedback!=='string'||feedback.length>1500))
+     throw invalid('DF reviewer feedback exceeds supported length.');
+   return transaction('write',async tx=>{
+     const state=await authorized(tx,actorId,taskId,'review');
+     const {user,row}=state;
+     const receipt=await db.receipt(tx,'R9_REVIEW',row.Id,user.Id,cmd,
+       {submissionId,decision,feedback});
+     if(receipt.replay)return receipt.replay;
+     if(row.Status!=='SUBMITTED'||row.ReplacementRevision!==expectedRevision)
+       throw conflict('The current DF shipment source sheet is not ready for review.');
+     const sealed=(await tx.request().input('id',sql.VarChar(50),submissionId)
+       .input('task',sql.VarChar(50),row.Id).query(
+       "SELECT Id,VersionId,SnapshotJson,SnapshotHash FROM dbo.PemsR9Submissions "+
+       "WHERE Id=@id AND TaskInstanceId=@task"
+     )).recordset[0];
+     const latest=(await tx.request().input('task',sql.VarChar(50),row.Id).query(
+       "SELECT TOP(1) Id FROM dbo.PemsR9Submissions WHERE TaskInstanceId=@task "+
+       "ORDER BY TaskRevision DESC"
+     )).recordset[0]?.Id;
+     if(!sealed||latest!==sealed.Id||
+       sealed.VersionId!==row.ReplacementVersionId||
+       df.hash(JSON.parse(sealed.SnapshotJson))!==sealed.SnapshotHash)
+       throw conflict('Reviewer must use the exact latest immutable DF submission.');
+     await grantWrite(tx,sql,row.Id);
+     const next=decision==='APPROVE_WORK'?'APPROVED':'REWORK';
+     const revision=await advance(tx,row,user.Id,next,decision,{
+       submissionId,workApproved:next==='APPROVED',
+       manifestClosedByReview:false,carrierHandoverCertified:false});
+     const reviewId=generateId();
+     await tx.request().input('id',sql.VarChar(50),reviewId)
+       .input('task',sql.VarChar(50),row.Id)
+       .input('submission',sql.VarChar(50),submissionId)
+       .input('revision',sql.Int,revision)
+       .input('reviewer',sql.VarChar(50),user.Id)
+       .input('decision',sql.VarChar(20),decision)
+       .input('feedback',sql.NVarChar(1500),feedback?.trim()||null).query(
+       "INSERT dbo.PemsR9Reviews(Id,TaskInstanceId,SubmissionId,TaskRevision,"+
+       "ReviewerId,Decision,Feedback) "+
+       "VALUES(@id,@task,@submission,@revision,@reviewer,@decision,@feedback)"
+     );
+     await revokeWrite(tx,sql,row.Id);
+     return db.putReceipt(tx,'R9_REVIEW',row.Id,user.Id,cmd,receipt.payloadHash,{
+       reviewId,taskId:row.Id,status:next,revision,
+       workApproved:next==='APPROVED',shipmentsDeliveredByReview:false
+     });
+   });
+ }
+
  // R9_MORE
- return {status,publish,publishedPolicy,assign,importOrders,findExisting,list,workspace,orderTimeline,stage,registerManifest,closeManifest,recordLabelBatch,labelBatchDetails};
+ return {status,publish,publishedPolicy,assign,importOrders,findExisting,list,workspace,orderTimeline,stage,registerManifest,closeManifest,recordLabelBatch,labelBatchDetails,sealedSubmission,command,review};
 }
 let live;
 function service(){
@@ -1095,5 +1268,5 @@ function service(){
  }
  return live;
 }
-const METHODS=['status','publish','publishedPolicy','assign','importOrders','findExisting','list','workspace','orderTimeline','stage','registerManifest','closeManifest','recordLabelBatch','labelBatchDetails'];
+const METHODS=['status','publish','publishedPolicy','assign','importOrders','findExisting','list','workspace','orderTimeline','stage','registerManifest','closeManifest','recordLabelBatch','labelBatchDetails','sealedSubmission','command','review'];
 module.exports={enabled,makeDfR9,...Object.fromEntries(METHODS.map(k=>[k,args=>service()[k](args)]))};
