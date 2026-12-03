@@ -1,7 +1,7 @@
 'use strict';
 const TABLES=Object.freeze(['PemsR10PoPolicies','PemsR10Lines','PemsR10TaskBindings','PemsR10Events','PemsR10ImportBatches','PemsR10Followups','PemsR10FollowupBindings','PemsR10FollowupEvents','PemsR10Submissions','PemsR10Reviews']);
 const IMMUTABLE=TABLES;
-const GUARDS=[['PemsR10TaskBindings','TR_R10Binding'],['PemsR10Events','TR_R10Event'],['PemsR10Submissions','TR_R10Submission'],['PemsR10Reviews','TR_R10Review'],['PemsR10Lines','TR_R10LineIdentity'],['PemsR10ImportBatches','TR_R10ImportBatch'],['PemsR10FollowupBindings','TR_R10FollowupBinding'],['PemsR10FollowupEvents','TR_R10FollowupEvent']];
+const GUARDS=[['PemsR10TaskBindings','TR_R10Binding'],['PemsR10Events','TR_R10Event'],['PemsR10Submissions','TR_R10Submission'],['PemsR10Reviews','TR_R10Review'],['PemsR10Lines','TR_R10LineIdentity'],['PemsR10ImportBatches','TR_R10ImportBatch'],['PemsR10FollowupBindings','TR_R10FollowupBinding'],['PemsR10FollowupEvents','TR_R10FollowupEvent'],['PemsR10Followups','TR_R10FollowupIdentity']];
 async function up(pool,sql){
  const tx=new sql.Transaction(pool);await tx.begin();
  try{
@@ -142,6 +142,7 @@ async function up(pool,sql){
                 AND JSON_VALUE(i.PolicyJson,'$.completion.mode')='MONITORING_DISPOSITION'
                 AND JSON_VALUE(i.PolicyJson,'$.review.reviewerId') IS NOT NULL)))
           THROW 52103,'Only reviewed R4-R10 profiles may publish.',1;
+        IF EXISTS(SELECT 1 FROM inserted i WHERE i.ProfileKey='PO_LIFECYCLE' AND i.Status='PUBLISHED' AND NOT EXISTS(SELECT 1 FROM dbo.PemsR10PoPolicies p WHERE p.VersionId=i.Id)) THROW 53208,'PO publication requires reviewed immutable policy.',1;
         IF EXISTS(SELECT 1 FROM inserted i LEFT JOIN deleted d ON d.Id=i.Id
           WHERE i.ContractSchemaVersion=1 AND i.Status='PUBLISHED'
             AND (d.Id IS NULL OR d.Status<>'PUBLISHED')
@@ -179,7 +180,7 @@ async function up(pool,sql){
               ISNULL(JSON_VALUE(i.ViewDefinitionSnapshot,'$.r4Renderer'),'')<>'SELLER_COMMUNICATION_V1')
             OR (p.ProfileKey='DF_ORDER_OPERATIONS' AND
               ISNULL(JSON_VALUE(i.ViewDefinitionSnapshot,'$.r4Renderer'),'')<>'DF_ORDER_OPERATIONS_V1')
-            OR (p.ProfileKey='PO_LIFECYCLE' AND ISNULL(JSON_VALUE(i.ViewDefinitionSnapshot,'$.r4Renderer'),'')<>'PO_LIFECYCLE_V1')
+            OR (p.ProfileKey='PO_LIFECYCLE' AND (ISNULL(JSON_VALUE(i.ViewDefinitionSnapshot,'$.r4Renderer'),'')<>'PO_LIFECYCLE_V1' OR NOT EXISTS(SELECT 1 FROM dbo.PemsR10PoPolicies po WHERE po.VersionId=v.Id)))
             OR NOT EXISTS(SELECT 1 FROM dbo.PemsR4AdmissionGrants g
               WHERE g.TransactionId=CURRENT_TRANSACTION_ID()
                 AND g.TemplateId=i.TemplateId AND g.VersionId=i.ReplacementVersionId))
@@ -198,7 +199,8 @@ async function up(pool,sql){
  LEFT JOIN dbo.Asins a ON a.Id=l.CatalogId AND a.SellerId=l.SellerId AND a.AsinCode=l.AsinCode
  WHERE s.Id IS NULL OR s.IsActive=0 OR s.Marketplace<>l.Marketplace OR a.Id IS NULL OR a.Status<>'Active'
  OR JSON_VALUE(l.LineJson,'$.sellerId')<>l.SellerId OR JSON_VALUE(l.LineJson,'$.externalPoId')<>l.ExternalPoId
- OR JSON_VALUE(l.LineJson,'$.externalLineId')<>l.ExternalLineId)
+ OR JSON_VALUE(l.LineJson,'$.externalLineId')<>l.ExternalLineId
+ OR NOT EXISTS(SELECT 1 FROM dbo.PemsReplacementWriteGrants g JOIN dbo.PemsTaskInstances t ON t.Id=g.TaskInstanceId JOIN dbo.PemsR10PoPolicies p ON p.VersionId=t.ReplacementVersionId JOIN dbo.PemsTaskBrands b ON b.TaskInstanceId=t.Id AND b.SellerId=l.SellerId AND b.MarketplaceSnapshot=l.Marketplace WHERE g.TransactionId=CURRENT_TRANSACTION_ID() AND t.AssignedTo=l.CreatedBy AND t.Status='IN_PROGRESS'))
  THROW 53204,'PO lines require exact active seller catalog identity.',1; END;`);
  await q(`CREATE OR ALTER TRIGGER dbo.TR_R10ImportBatch ON dbo.PemsR10ImportBatches AFTER INSERT AS
  BEGIN SET NOCOUNT ON;
@@ -206,6 +208,12 @@ async function up(pool,sql){
  WHERE t.AssignedTo<>b.ActorId OR t.Status<>'IN_PROGRESS' OR t.ReplacementRevision+1<>b.TaskRevision
  OR NOT EXISTS(SELECT 1 FROM dbo.PemsReplacementWriteGrants g WHERE g.TaskInstanceId=t.Id AND g.TransactionId=CURRENT_TRANSACTION_ID()))
  THROW 53205,'PO import results require current assigned worker and transaction grant.',1; END;`);
+ await q(`CREATE OR ALTER TRIGGER dbo.TR_R10FollowupIdentity ON dbo.PemsR10Followups AFTER INSERT AS
+ BEGIN SET NOCOUNT ON;
+ IF EXISTS(SELECT 1 FROM inserted f LEFT JOIN dbo.Sellers s ON s.Id=f.SellerId
+ WHERE s.Id IS NULL OR s.IsActive=0 OR s.Marketplace<>f.Marketplace
+ OR NOT EXISTS(SELECT 1 FROM dbo.PemsReplacementWriteGrants g JOIN dbo.PemsTaskInstances t ON t.Id=g.TaskInstanceId JOIN dbo.PemsR10PoPolicies p ON p.VersionId=t.ReplacementVersionId JOIN dbo.PemsTaskBrands b ON b.TaskInstanceId=t.Id AND b.SellerId=f.SellerId AND b.MarketplaceSnapshot=f.Marketplace WHERE g.TransactionId=CURRENT_TRANSACTION_ID() AND t.AssignedTo=f.CreatedBy AND t.Status='IN_PROGRESS'))
+ THROW 53209,'PO request requires active assigned seller and canonical grant.',1; END;`);
  await q(`CREATE OR ALTER TRIGGER dbo.TR_R10FollowupBinding ON dbo.PemsR10FollowupBindings AFTER INSERT AS
  BEGIN SET NOCOUNT ON;
  IF EXISTS(SELECT 1 FROM inserted b JOIN dbo.PemsR10Followups f ON f.Id=b.FollowupId
