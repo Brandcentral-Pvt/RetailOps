@@ -20,7 +20,7 @@ function scopeWhere(requester, where, alias = '', requestedSellerIds = null, opt
   const { clause, params } = buildScopeClause(scope, alias, options);
   // Replacement portfolios are authorized by the oversight service as a whole.
   // Never count their rows through the single-seller legacy reporting scope.
-  return { where: `${where} AND ISNULL(${alias ? alias + '.' : ''}Source,'') <> 'REPLACEMENT'${clause}`, params };
+  return { where: `${where} AND ISNULL(${alias ? alias + '.' : ''}Source,'') <> 'REPLACEMENT' AND ${alias ? alias + '.' : ''}ReplacementVersionId IS NULL${clause}`, params };
 }
 
 const { filterSubTasksForDate, parseRunDays, parseHHmm } = require('./routineSchedule');
@@ -510,7 +510,7 @@ function healthScoreSql(alias) {
 
 async function getInstances(filters = {}, requester = null) {
   const pool = await getPool();
-  let where = "WHERE ISNULL(i.Source,'') <> 'REPLACEMENT'";
+  let where = "WHERE ISNULL(i.Source,'') <> 'REPLACEMENT' AND i.ReplacementVersionId IS NULL";
   const req = pool.request();
 
   if (filters.status && filters.status.includes(',')) { where += " AND ',' + @status + ',' LIKE '%,' + i.Status + ',%'"; req.input('status', sql.VarChar, filters.status); }
@@ -1168,7 +1168,7 @@ async function bulkTransition(taskIds, toStatus, actorId, actorName, actorRole, 
   for (const id of taskIds) {
     try {
       const inst = await pool.request().input('id', sql.VarChar, id)
-        .query("SELECT Id, Status, AssignedTo, ReviewerId, SellerId FROM PemsTaskInstances WHERE Id = @id AND ISNULL(Source,'')<>'REPLACEMENT'");
+        .query("SELECT Id, Status, AssignedTo, ReviewerId, SellerId FROM PemsTaskInstances WHERE Id = @id AND ISNULL(Source,'')<>'REPLACEMENT' AND ReplacementVersionId IS NULL");
       const row = inst.recordset[0];
       if (!row) { skipped.push({ id, reason: 'NOT_FOUND' }); continue; }
       if (!canTransitionTask(actor, row, toStatus)) {
@@ -2227,7 +2227,7 @@ async function bulkReview(taskIds, data, actor, user) {
   for (const id of [...new Set(taskIds)]) {
     try {
       const r = await pool.request().input('id', sql.VarChar, id)
-        .query("SELECT Id, AssignedTo, ReviewerId, SellerId FROM PemsTaskInstances WHERE Id = @id AND ISNULL(Source,'')<>'REPLACEMENT'");
+        .query("SELECT Id, AssignedTo, ReviewerId, SellerId FROM PemsTaskInstances WHERE Id = @id AND ISNULL(Source,'')<>'REPLACEMENT' AND ReplacementVersionId IS NULL");
       const row = r.recordset[0];
       if (!row) { skipped.push({ id, reason: 'Task not found' }); continue; }
       if (!canReviewTask(user, row)) { skipped.push({ id, reason: 'No access to this task' }); continue; }
@@ -2257,7 +2257,7 @@ async function getReviewStats(user) {
   // sellers they are not assigned to, so their review counters would still leak
   // cross-seller activity. Layer the seller scope on top of every query here.
   const seller = buildScopeClause(resolveSellerScope(user, null), 'i');
-  const sellerSql = " AND ISNULL(i.Source,'') <> 'REPLACEMENT'" + seller.clause;
+  const sellerSql = " AND ISNULL(i.Source,'') <> 'REPLACEMENT' AND i.ReplacementVersionId IS NULL" + seller.clause;
   const bindSeller = (r) => applyScopeInputs(r, seller.params, sql);
 
   const windowStats = async (fromDays, toDays) => {
@@ -2400,21 +2400,21 @@ async function getMyDay(user, targetUserId) {
     LEFT JOIN PemsTaskTemplates t ON i.TemplateId = t.Id
     OUTER APPLY (SELECT COUNT(*) AS Total, COALESCE(SUM(CASE WHEN b.IsCompleted = 1 THEN 1 ELSE 0 END), 0) AS Done
                  FROM PemsTaskBrands b WHERE b.TaskInstanceId = i.Id) bt
-    WHERE ISNULL(i.Source,'') <> 'REPLACEMENT' AND i.AssignedTo = @uid AND i.Status IN (${inList(MYDAY_ACTIONABLE)})${scopeSql}
+    WHERE ISNULL(i.Source,'') <> 'REPLACEMENT' AND i.ReplacementVersionId IS NULL AND i.AssignedTo = @uid AND i.Status IN (${inList(MYDAY_ACTIONABLE)})${scopeSql}
     ORDER BY i.DueDate ASC
   `);
 
   const waitingQ = makeQ().query(`
     SELECT TOP 30 i.Id, i.InstanceCode, i.Title, i.Priority, i.Status, i.DueDate, i.SubmittedAt, i.ReviewerName
     FROM PemsTaskInstances i
-    WHERE ISNULL(i.Source,'') <> 'REPLACEMENT' AND i.AssignedTo = @uid AND i.Status IN (${inList(MYDAY_IN_REVIEW)})${scopeSql}
+    WHERE ISNULL(i.Source,'') <> 'REPLACEMENT' AND i.ReplacementVersionId IS NULL AND i.AssignedTo = @uid AND i.Status IN (${inList(MYDAY_IN_REVIEW)})${scopeSql}
     ORDER BY i.SubmittedAt ASC
   `);
 
   const reviewsQ = makeQ().query(`
     SELECT TOP 50 i.Id, i.InstanceCode, i.Title, i.Priority, i.Status, i.DueDate, i.SubmittedAt, i.AssigneeName, i.SellerName
     FROM PemsTaskInstances i
-    WHERE ISNULL(i.Source,'') <> 'REPLACEMENT' AND i.ReviewerId = @uid AND (i.AssignedTo IS NULL OR i.AssignedTo <> @uid)
+    WHERE ISNULL(i.Source,'') <> 'REPLACEMENT' AND i.ReplacementVersionId IS NULL AND i.ReviewerId = @uid AND (i.AssignedTo IS NULL OR i.AssignedTo <> @uid)
       AND i.Status IN (${inList(MYDAY_IN_REVIEW)})${scopeSql}
     ORDER BY i.SubmittedAt ASC
   `);
@@ -2422,7 +2422,7 @@ async function getMyDay(user, targetUserId) {
   const doneQ = makeQ().query(`
     SELECT TOP 30 i.Id, i.InstanceCode, i.Title, i.Priority, i.Status, i.SubmittedAt, i.CompletedAt
     FROM PemsTaskInstances i
-    WHERE ISNULL(i.Source,'') <> 'REPLACEMENT' AND i.AssignedTo = @uid
+    WHERE ISNULL(i.Source,'') <> 'REPLACEMENT' AND i.ReplacementVersionId IS NULL AND i.AssignedTo = @uid
       AND (CAST(i.SubmittedAt AS DATE) = CAST(dbo.GetEnvDate() AS DATE)
         OR CAST(i.CompletedAt AS DATE) = CAST(dbo.GetEnvDate() AS DATE))${scopeSql}
     ORDER BY COALESCE(i.CompletedAt, i.SubmittedAt) DESC
@@ -2464,8 +2464,8 @@ async function refreshSLAStatuses() {
   await taskRuntimeControl.assertAllowed('write');
   const pool = await getPool();
   const result = await pool.request().query(`
-    SELECT Id, DueDate, SLAHours, Status FROM PemsTaskInstances
-    WHERE Status NOT IN ('APPROVED', 'CANCELLED')
+    SELECT Id, DueDate, SLAHours, Status, SLAStatus FROM PemsTaskInstances
+    WHERE ReplacementVersionId IS NULL AND ISNULL(Source,'') <> 'REPLACEMENT' AND Status NOT IN ('APPROVED', 'CANCELLED')
   `);
   let updated = 0;
   for (const inst of result.recordset) {
@@ -2839,7 +2839,7 @@ async function checkEscalations(options = {}) {
         SELECT Id, AssignedTo, AssigneeName, ReviewerId, ReviewerName, DueDate, SLAHours,
                Status, SLAStatus, Title, LastSlaWarningAt, LastSlaBreachAt
         FROM PemsTaskInstances
-        WHERE Status NOT IN ('APPROVED', 'CANCELLED')
+        WHERE ReplacementVersionId IS NULL AND ISNULL(Source,'') <> 'REPLACEMENT' AND Status NOT IN ('APPROVED', 'CANCELLED')
         AND DueDate IS NOT NULL
         ORDER BY Id
         OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY
@@ -3514,7 +3514,7 @@ async function recalculateAllWeightedProgress() {
   await taskRuntimeControl.assertAllowed('write');
   const pool = await getPool();
   const instances = await pool.request()
-    .query("SELECT Id FROM PemsTaskInstances WHERE Status NOT IN ('APPROVED','CANCELLED')");
+    .query("SELECT Id FROM PemsTaskInstances WHERE ReplacementVersionId IS NULL AND ISNULL(Source,'') <> 'REPLACEMENT' AND Status NOT IN ('APPROVED','CANCELLED')");
   
   let updated = 0;
   for (const inst of instances.recordset) {
