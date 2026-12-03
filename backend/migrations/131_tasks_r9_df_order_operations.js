@@ -366,7 +366,9 @@ async function up(pool,sql){
         LEFT JOIN dbo.PemsR9Manifests m ON m.Id=e.ManifestId
         LEFT JOIN dbo.PemsR9LabelBatches batch ON batch.Id=e.BatchRunId
         WHERE t.Id IS NULL OR b.Id IS NULL OR o.Id IS NULL
-          OR t.Status<>'IN_PROGRESS' OR t.AssignedTo<>e.ActorId
+          OR NOT(t.Status='IN_PROGRESS' OR
+            (t.Status='APPROVED' AND e.EventType='DISPATCH_RECORDED'))
+          OR t.AssignedTo<>e.ActorId
           OR e.TaskRevision<>t.ReplacementRevision+1
           OR (e.EventType='MANIFEST_ASSOCIATED' AND (
             m.Id IS NULL OR m.SellerId<>o.SellerId
@@ -386,7 +388,9 @@ async function up(pool,sql){
       IF EXISTS(SELECT 1 FROM inserted e
         LEFT JOIN dbo.PemsTaskInstances t ON t.Id=e.TaskInstanceId
         LEFT JOIN dbo.PemsR9Manifests m ON m.Id=e.ManifestId
-        WHERE t.Id IS NULL OR m.Id IS NULL OR t.Status<>'IN_PROGRESS'
+        WHERE t.Id IS NULL OR m.Id IS NULL
+          OR NOT(t.Status='IN_PROGRESS' OR
+            (t.Status='APPROVED' AND e.EventType='MANIFEST_CLOSED'))
           OR t.AssignedTo<>e.ActorId
           OR NOT EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b
             WHERE b.TaskInstanceId=t.Id AND b.SellerId=m.SellerId
