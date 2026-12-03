@@ -43,6 +43,10 @@ router.get('/tasks/:taskId/preview',view,run((req,actorId)=>{
   return service.preview({actorId,taskId:req.params.taskId,
     page:positive(q.page,1),limit:positive(q.limit,25)});
 }));
+router.get('/tasks/:taskId/preflight',view,run((req,actorId)=>{
+  strictly(req.query||{},[]);
+  return service.preflight({actorId,taskId:req.params.taskId});
+}));
 router.post('/tasks/:taskId/reviews',view,approve,run((req,actorId)=>{
   const body=strictly(req.body,['requestId','expectedRevision','review']);
   return service.review({actorId,taskId:req.params.taskId,...body});
