@@ -6,6 +6,7 @@ import DfR9Entry from '../components/DfR9Entry';
 import PoR10Entry from '../components/PoR10Entry';
 import ListingR11Entry from '../components/ListingR11Entry';
 import PerformanceR12Entry from '../components/PerformanceR12Entry';
+import ReportsR13Entry from '../components/ReportsR13Entry';
 import ManagementR4Entry from '../components/ManagementR4Entry';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Alert, Button, Card, Skeleton, Spin, App, Typography } from 'antd';
@@ -427,7 +428,7 @@ export default function MyDayPage() {
     <OosR6Entry mode="employee" />
     <AspR7Entry mode="employee" />
     <R8CoordinationEntry mode="employee" />
-    <DfR9Entry mode="employee" /><PoR10Entry mode="employee" /><ListingR11Entry mode="employee" /><PerformanceR12Entry mode="employee" />
+    <DfR9Entry mode="employee" /><PoR10Entry mode="employee" /><ListingR11Entry mode="employee" /><PerformanceR12Entry mode="employee" /><ReportsR13Entry mode="employee" />
     {(mayExecute || explicit === 'versioned') && <div style={{ marginBottom: 16 }}>
       <TaskExperienceSwitch value={system} onChange={selectSystem} />
     </div>}

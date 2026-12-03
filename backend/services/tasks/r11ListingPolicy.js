@@ -47,7 +47,7 @@ function csvRecords(raw,expected,maxRows=50){
  if(typeof raw!=='string'||!raw.length||Buffer.byteLength(raw,'utf8')>400000)throw invalid('Provide a UTF-8 normalized CSV up to 400 KB.');
  const input=raw.replace(/^\uFEFF/,'');let cells=[],records=[],cell='',quoted=false,closed=false;
  function endCell(){cells.push(cell);cell='';closed=false;}
- function endRow(){endCell();if(cells.some(v=>v!==''))records.push(cells);cells=[];if(records.length>maxRows+1)throw invalid('CSV exceeds 50 rows.');}
+ function endRow(){endCell();if(cells.some(v=>v!==''))records.push(cells);cells=[];if(records.length>maxRows+1)throw invalid('CSV exceeds '+maxRows+' rows.');}
  for(let i=0;i<input.length;i++){const c=input[i];
    if(quoted){if(c==='"'){if(input[i+1]==='"'){cell+='"';i++;}else{quoted=false;closed=true;}}else cell+=c;continue;}
    if(c==='"'){if(cell||closed)throw invalid('Malformed CSV quoting.');quoted=true;continue;}
@@ -173,4 +173,4 @@ function processingReport(raw,b,progress,nowUtc){
  });
  return {sourceHash:fileHash(raw.sourceText),reportReceipt,submissionReceipt,occurredAtUtc,results};
 }
-module.exports={profiles,fields,schema,headers,reportHeaders,processingReport,policy,row,batch,event,progress,disposition,hash,fileHash,parseCsv,utc};
+module.exports={profiles,fields,schema,headers,reportHeaders,processingReport,policy,row,batch,event,progress,disposition,hash,fileHash,parseCsv,csvRecords,utc};
