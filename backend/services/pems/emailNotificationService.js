@@ -5,6 +5,7 @@
 const { sql, getPool } = require('../../database/db');
 const emailService = require('../emailService');
 const taskRuntimeControl = require('../taskRuntimeControl');
+const legacyCutover=require('../tasks/r15CutoverService');
 const {
   taskAssigned,
   taskSubmitted,
@@ -110,6 +111,7 @@ async function getUserEmail(userId) {
 
 async function triggerNotification(eventType, task, recipientId, details = {}, options = {}) {
   try {
+    const legacyToken=await legacyCutover.assertLegacy('deliver',{expectedEpoch:options.legacyControlEpoch,requireEpoch:true});
     const controlOptions = { force: true, expectedEpoch: options.taskControlEpoch, requireEpoch: true };
     // This function owns its short notification transaction. Callers must
     // commit their own work before invoking it; no provider call is allowed
@@ -138,6 +140,7 @@ async function triggerNotification(eventType, task, recipientId, details = {}, o
     if (user?.Email) {
       const template = TEMPLATES[eventType]?.(task, user);
       if (template) {
+        await legacyCutover.assertLegacy('deliver',{expectedEpoch:legacyToken.epoch,requireEpoch:true});
         await taskRuntimeControl.assertAllowed('deliver', deliveryOptions);
         // An attempt admitted immediately before retirement may finish after
         // it. No SQL lock spans this request, and an accepted send cannot be
