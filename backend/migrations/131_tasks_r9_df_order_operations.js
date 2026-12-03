@@ -108,7 +108,7 @@ async function up(pool,sql){
         BatchReference nvarchar(120) NOT NULL,
         SourcePath varchar(25) NOT NULL,
         SellerId varchar(50) NOT NULL,
-        SourceAccountId nvarchar(100) NOT NULL,
+        SourceAccountId nvarchar(100) COLLATE Latin1_General_100_BIN2 NOT NULL,
         WarehouseId nvarchar(100) NOT NULL,
         Attempted int NOT NULL CHECK(Attempted BETWEEN 1 AND 50),
         Succeeded int NOT NULL CHECK(Succeeded BETWEEN 0 AND 50),
