@@ -8,6 +8,10 @@ const enabled = () => process.env.TASKS_RUNTIME_CONTROL_ENABLED === 'true';
 const error = (code, message, status) => Object.assign(new Error(message), { code, status });
 const SQL_ERRORS = Object.freeze({
   53701: ['TASKS_LEGACY_ADMISSION_PAUSED','Legacy task admission is paused.',409],
+  53702: ['TASKS_LEGACY_TRANSITION_CONFLICT','Legacy cutover transition conflicts with recorded evidence.',409],
+  53703: ['TASKS_LEGACY_CONTROL_UNAVAILABLE','Legacy cutover control unavailable.',503],
+  53704: ['TASKS_LEGACY_OPEN_WORK','Unresolved legacy work blocks archival.',409],
+  53705: ['TASKS_LEGACY_ARCHIVED','Legacy task history is read-only.',410],
   52001: ['TASKS_ADMISSION_PAUSED', 'New task admission is paused.', 409],
   52002: ['TASKS_RETIRED', 'Task writes are retired. Historical records remain available.', 410],
   52003: ['TASKS_CONTROL_UNAVAILABLE', 'Task runtime controls are unavailable.', 503],
@@ -26,7 +30,7 @@ function normalizeError(err) {
 
 function isControlError(err) {
   return ['TASKS_ADMISSION_PAUSED', 'TASKS_RETIRED', 'TASKS_JOB_STALE',
-    'TASKS_CONTROL_UNAVAILABLE','TASKS_LEGACY_ADMISSION_PAUSED'].includes(normalizeError(err)?.code);
+    'TASKS_CONTROL_UNAVAILABLE','TASKS_LEGACY_ADMISSION_PAUSED','TASKS_LEGACY_TRANSITION_CONFLICT','TASKS_LEGACY_CONTROL_UNAVAILABLE','TASKS_LEGACY_OPEN_WORK','TASKS_LEGACY_ARCHIVED'].includes(normalizeError(err)?.code);
 }
 
 function validateEpoch(epoch, code = 'TASKS_JOB_STALE') {
