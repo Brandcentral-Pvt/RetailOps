@@ -43,9 +43,9 @@ function useCommand(refresh,denied){
 }
 const Field=({label,value,onChange,rows=0,type='text',placeholder='',
   maxLength=1600})=><label className="r9-field">{label}
-  {rows?<TextArea rows={rows} value={value} maxLength={maxLength}
+  {rows?<TextArea aria-label={label} rows={rows} value={value} maxLength={maxLength}
     placeholder={placeholder} onChange={e=>onChange(e.target.value)}/>:
-    <Input type={type} value={value} maxLength={maxLength}
+    <Input aria-label={label} type={type} value={value} maxLength={maxLength}
       placeholder={placeholder} onChange={e=>onChange(e.target.value)}/>}
 </label>;
 const versioned=(task,payload)=>({expectedRevision:task.revision,...payload});
