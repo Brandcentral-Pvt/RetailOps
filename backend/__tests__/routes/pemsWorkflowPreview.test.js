@@ -1,4 +1,12 @@
 'use strict';
+// Earlier-phase tests exercise their own authorization/transaction contract.
+// R15 mode and epoch behavior is exercised separately against its real service.
+jest.mock('../../services/legacyTaskAdmission', () => {
+  const state={mode:'COMPATIBLE',epoch:0,installed:false};
+  return {...jest.requireActual('../../services/legacyTaskAdmission'),
+    current:jest.fn(async()=>state),assertAllowed:jest.fn(async()=>state),
+    assertWrite:jest.fn(async()=>state),assertDelivery:jest.fn(async()=>state)};
+});
 const express = require('express');
 const request = require('supertest');
 
