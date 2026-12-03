@@ -216,8 +216,119 @@ function makeDfR9({sql,getPool,resolveAccessProfile,security,explicitSeller,
        ...await pinnedPolicy(tx,v.Id)};
    });
  }
+ async function assign({actorId,versionId,requestId,expectedRevision,
+   assigneeId,reviewerId,sellerIds:chosen,dueAtUtc}){
+   const cmd=contracts.command({requestId,expectedRevision});
+   if(expectedRevision!==0)throw invalid('New case or seller inbox assignments start at revision zero.');
+   versionId=contracts.id(versionId);
+   assigneeId=contracts.id(assigneeId);
+   reviewerId=contracts.id(reviewerId);
+   chosen=sellers(chosen);
+   const due=contracts.utc(dueAtUtc);
+   if(Date.parse(due)<=Date.parse(now()))throw invalid('DF order assignment due time must be in the future.');
+   if(assigneeId===reviewerId)throw invalid('The independent reviewer must differ from the employee.');
+   return transaction('admit',async tx=>{
+     const manager=await access.administrator(tx,actorId);
+     const {v,definition:d}=await version(tx,versionId,true);
+     if(v.Status!=='PUBLISHED'||v.IsActive||v.AutoAssign||v.RetiredAt)
+       throw conflict('Only an inactive published reviewed DF order template can be assigned.');
+     if(d.policy.assignment.assigneeIds?.includes(assigneeId)!==true||
+       d.policy.review.reviewerId!==reviewerId||
+       d.policy.schedule.frequency!=='MANUAL')
+       throw conflict('Employee, reviewer and cadence differ from published DF order version.');
+     const {policyHash}=await pinnedPolicy(tx,v.Id);
+     const receipt=await db.receipt(tx,'R9_ASSIGN',v.TemplateId,manager.Id,cmd,{
+       versionId,assigneeId,reviewerId,sellerIds:chosen,dueAtUtc:due});
+     const worker=await actor(tx,assigneeId),reviewer=await actor(tx,reviewerId);
+     assertCapability(worker,'tasks_execute');assertCapability(reviewer,'tasks_approve');
+     const sellers=(await tx.request().input('ids',sql.NVarChar(sql.MAX),
+       JSON.stringify(chosen)).query(
+       "SELECT s.Id,s.Name,s.Marketplace,s.IsActive FROM dbo.Sellers s "+
+       "JOIN OPENJSON(@ids) x ON x.value=s.Id ORDER BY s.Id"
+     )).recordset;
+     if(sellers.length!==chosen.length||sellers.some(s=>!s.IsActive))
+       throw forbidden();
+     for(const actor of [manager,worker,reviewer])
+       access.assertPortfolio(actor,sellers,{active:true});
+     if(receipt.replay)return receipt.replay;
+     // Manual occurrence identity uses actual admission wall time rather than
+     // a frozen verification/test clock. SQL requires a unique occurrence
+     // per template, millisecond and assignee, even for repeated manual work.
+     const taskId=generateId(),at=new Date();
+     const view=JSON.stringify({r4Renderer:d.profileKey+'_V1',schemaVersion:1,
+       versionId:v.Id,profileKey:d.profileKey,policyHash:policyHash});
+     await tx.request().input('template',sql.VarChar(50),v.TemplateId)
+       .input('version',sql.VarChar(50),v.Id)
+       .input('actor',sql.VarChar(50),manager.Id).query(
+       "INSERT dbo.PemsR4AdmissionGrants(TransactionId,TemplateId,VersionId,GrantedBy) "+
+       "VALUES(CURRENT_TRANSACTION_ID(),@template,@version,@actor)"
+     );
+     await tx.request().input('id',sql.VarChar(50),taskId)
+       .input('code',sql.VarChar(30),'TASK-'+taskId)
+       .input('template',sql.VarChar(50),v.TemplateId)
+       .input('seller',sql.VarChar(50),sellers.length===1?sellers[0].Id:null)
+       .input('name',sql.NVarChar(200),sellers.length===1?sellers[0].Name:sellers.length+' sellers')
+       .input('assignee',sql.VarChar(50),assigneeId)
+       .input('reviewer',sql.VarChar(50),reviewerId)
+       .input('title',sql.NVarChar(500),d.name)
+       .input('description',sql.NVarChar(sql.MAX),
+         'Documented direct fulfilment order, label, packing and manifest evidence')
+       .input('priority',sql.VarChar(20),d.priority)
+       .input('due',sql.DateTime2(3),new Date(due))
+       .input('at',sql.DateTime2(3),at)
+       .input('view',sql.NVarChar(sql.MAX),view)
+       .input('version',sql.VarChar(50),v.Id).query(
+       "INSERT dbo.PemsTaskInstances(Id,InstanceCode,TemplateId,SellerId,SellerName,"+
+       "AssignedTo,ReviewerId,Status,ReviewStatus,Frequency,Title,Description,Priority,"+
+       "DueDate,ViewDefinitionSnapshot,ReplacementVersionId,ReplacementOccurrenceUtc,"+
+       "ReplacementOriginalAssigneeId) "+
+       "VALUES(@id,@code,@template,@seller,@name,@assignee,@reviewer,'DRAFT',"+
+       "'NOT_REVIEWED','ONE_TIME',@title,@description,@priority,@due,@view,@version,@at,@assignee)"
+     );
+     await grantWrite(tx,sql,taskId);
+     for(let i=0;i<sellers.length;i++){
+       const seller=sellers[i];
+       await tx.request().input('id',sql.VarChar(50),generateId())
+         .input('task',sql.VarChar(50),taskId)
+         .input('seller',sql.VarChar(50),seller.Id)
+         .input('name',sql.NVarChar(200),seller.Name)
+         .input('pos',sql.Int,i)
+         .input('market',sql.VarChar(50),security.market(seller.Marketplace)).query(
+         "INSERT dbo.PemsTaskBrands(Id,TaskInstanceId,SellerId,SellerName,SortOrder,MarketplaceSnapshot) "+
+         "VALUES(@id,@task,@seller,@name,@pos,@market)"
+       );
+     }
+     const revision=await advance(tx,{
+       Id:taskId,Status:'DRAFT',ReplacementRevision:0,
+       AssignedTo:assigneeId,ReviewerId:reviewerId
+     },manager.Id,'ASSIGNED','ASSIGNED',{profileKey:d.profileKey,
+       versionId:v.Id,policyHash:policyHash,sellers:chosen});
+     await tx.request().input('id',sql.VarChar(50),generateId())
+       .input('template',sql.VarChar(50),v.TemplateId)
+       .input('profile',sql.VarChar(50),d.profileKey)
+       .input('occ',sql.NVarChar(200),'manual:'+requestId)
+       .input('group',sql.NVarChar(200),assigneeId)
+       .input('at',sql.DateTime2(3),at)
+       .input('version',sql.VarChar(50),v.Id)
+       .input('task',sql.VarChar(50),taskId)
+       .input('actor',sql.VarChar(50),manager.Id).query(
+       "INSERT dbo.PemsTaskOccurrenceIdentities(Id,TemplateId,ProfileKey,OccurrenceKey,"+
+       "GroupKey,ScheduledAtUtc,VersionId,TaskInstanceId,Disposition,CreatedBy) "+
+       "VALUES(@id,@template,@profile,@occ,@group,@at,@version,@task,'LINKED',@actor)"
+     );
+     await revokeWrite(tx,sql,taskId);
+     await tx.request().query(
+       "DELETE dbo.PemsR4AdmissionGrants WHERE TransactionId=CURRENT_TRANSACTION_ID()"
+     );
+     return db.putReceipt(tx,'R9_ASSIGN',v.TemplateId,manager.Id,cmd,receipt.payloadHash,{
+       id:taskId,status:'ASSIGNED',profileKey:d.profileKey,versionId:v.Id,revision,
+       sellers:chosen.length
+     });
+   });
+ }
+
  // R9_MORE
- return {status,publish,publishedPolicy};
+ return {status,publish,publishedPolicy,assign};
 }
 let live;
 function service(){
@@ -230,5 +341,5 @@ function service(){
  }
  return live;
 }
-const METHODS=['status','publish','publishedPolicy'];
+const METHODS=['status','publish','publishedPolicy','assign'];
 module.exports={enabled,makeDfR9,...Object.fromEntries(METHODS.map(k=>[k,args=>service()[k](args)]))};
