@@ -62,7 +62,7 @@ async function setup(page,role='employee',{enabled=true,reconciliationEnabled=fa
   });
   if(p==='/api/pems/r6/oos-work/tasks'&&method==='GET')return send({
     tasks:role==='employee'||role==='manager'||
-      (role==='reviewer'&&state.task.status==='SUBMITTED')?[state.task]:[],
+      (role==='reviewer'&&['SUBMITTED','APPROVED'].includes(state.task.status))?[state.task]:[],
     pagination:{page:1,limit:25,hasMore:false}
   });
   if(p==='/api/pems/r6/oos-work/tasks/r6-task'&&method==='GET')return send({
