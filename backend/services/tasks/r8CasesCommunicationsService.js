@@ -978,8 +978,170 @@ function makeR8({sql,getPool,resolveAccessProfile,security,explicitSeller,
    });
  }
 
+ async function sealedSubmission({actorId,taskId}){
+   return transaction(null,async tx=>{
+     const {row,profileKey}=await authorized(tx,actorId,taskId,'view');
+     const sealed=(await tx.request().input('task',sql.VarChar(50),row.Id).query(
+       "SELECT TOP(1) Id,VersionId,TaskRevision,SnapshotJson,SnapshotHash,"+
+       "SubmittedBy,SubmittedAtUtc FROM dbo.PemsR8Submissions "+
+       "WHERE TaskInstanceId=@task ORDER BY TaskRevision DESC"
+     )).recordset[0];
+     if(!sealed)return {taskId:row.Id,profileKey,complete:false,rows:[],submission:null};
+     const snapshot=JSON.parse(sealed.SnapshotJson);
+     if(!Array.isArray(snapshot)||!snapshot.length||snapshot.length>200||
+       policy.hash(snapshot)!==sealed.SnapshotHash||
+       sealed.VersionId!==row.ReplacementVersionId)
+       throw conflict('The submitted case and communication snapshot has changed.');
+     return {taskId:row.Id,profileKey,complete:true,rows:snapshot,
+       submission:{id:sealed.Id,revision:sealed.TaskRevision,
+         snapshotHash:sealed.SnapshotHash,submittedBy:sealed.SubmittedBy,
+         submittedAtUtc:sealed.SubmittedAtUtc},
+       businessResolved:false,deliveryConfirmed:false};
+   });
+ }
+ async function command({actorId,taskId,requestId,expectedRevision,action}){
+   const cmd=contracts.command({requestId,expectedRevision});
+   const moves={ACCEPT:['ASSIGNED','ACCEPTED'],START:['ACCEPTED','IN_PROGRESS'],
+     RESTART_REWORK:['REWORK','IN_PROGRESS']};
+   if(action!=='SUBMIT'&&!Object.hasOwn(moves,action))
+     throw invalid('Unsupported case or communication task command.');
+   return transaction(action==='SUBMIT'?'admit':'write',async tx=>{
+     const {user,row,profileKey}=await authorized(tx,actorId,taskId,'execute');
+     const receipt=await db.receipt(tx,'R8_COMMAND',row.Id,user.Id,cmd,{action});
+     if(receipt.replay)return receipt.replay;
+     if(row.ReplacementRevision!==expectedRevision)
+       throw conflict('Case or seller communication work changed; reload revision.');
+     if(action==='SUBMIT'&&row.Status!=='IN_PROGRESS')
+       throw conflict('Start monitoring before submitting a case or communication report.');
+     if(action!=='SUBMIT'&&row.Status!==moves[action][0])
+       throw conflict('The task command is not allowed in its current state.');
+     await grantWrite(tx,sql,row.Id);
+     let revision,submissionId=null,itemCount=0;
+     if(action==='SUBMIT'){
+       const lastReturned=(await tx.request().input('task',sql.VarChar(50),row.Id).query(
+         "SELECT MAX(CreatedAtUtc) lastReturnedAt FROM dbo.PemsR8Reviews "+
+         "WHERE TaskInstanceId=@task AND Decision='RETURN_REWORK'"
+       )).recordset[0]?.lastReturnedAt;
+       const records=(await tx.request().input('task',sql.VarChar(50),row.Id).query(
+         "SELECT b.Id bindingId,b.Kind kind,b.SellerId sellerId,b.Marketplace marketplace,"+
+         "c.Id caseId,c.Provider provider,c.ProviderAccountId providerAccountId,"+
+         "c.ExternalCaseId externalCaseId,c.Status caseStatus,"+
+         "c.Subject caseSubject,c.NextAction caseNextAction,"+
+         "c.NextFollowUpAtUtc caseNextFollowUpAtUtc,"+
+         "v.Id conversationId,v.SourceAccountId sourceAccountId,"+
+         "v.ExternalThreadId externalThreadId,v.Channel channel,"+
+         "v.Status threadStatus,v.ReceivedAtUtc receivedAtUtc,"+
+         "v.ResponseDueAtUtc responseDueAtUtc,"+
+         "v.FirstResponseAtUtc firstResponseAtUtc,v.NextAction threadNextAction,"+
+         "v.NextFollowUpAtUtc threadNextFollowUpAtUtc,"+
+         "ce.RecordedAtUtc caseEventRecordedAtUtc,"+
+         "ve.RecordedAtUtc threadEventRecordedAtUtc "+
+         "FROM dbo.PemsR8TaskBindings b "+
+         "LEFT JOIN dbo.PemsR8Cases c ON c.Id=b.CaseId "+
+         "LEFT JOIN dbo.PemsR8Conversations v ON v.Id=b.ConversationId "+
+         "OUTER APPLY(SELECT TOP(1) e.RecordedAtUtc FROM dbo.PemsR8CaseEvents e "+
+         "WHERE e.CaseId=b.CaseId AND e.TaskInstanceId=b.TaskInstanceId "+
+         "ORDER BY e.CaseRevision DESC) ce "+
+         "OUTER APPLY(SELECT TOP(1) e.RecordedAtUtc FROM dbo.PemsR8ConversationEvents e "+
+         "WHERE e.ConversationId=b.ConversationId AND e.TaskInstanceId=b.TaskInstanceId "+
+         "ORDER BY e.ConversationRevision DESC) ve "+
+         "WHERE b.TaskInstanceId=@task ORDER BY b.SellerId,b.Id"
+       )).recordset;
+       if(!records.length||records.length>200)
+         throw invalid('A reviewed case or communication report must cover 1 to 200 registered items.');
+       const observed=Date.parse(now()),before=lastReturned?new Date(lastReturned).getTime():0;
+       for(const r of records){
+         const next=r.kind==='CASE'?r.caseNextFollowUpAtUtc:r.threadNextFollowUpAtUtc;
+         const action=r.kind==='CASE'?r.caseNextAction:r.threadNextAction;
+         const last=r.kind==='CASE'?r.caseEventRecordedAtUtc:r.threadEventRecordedAtUtc;
+         if(!action||!next||new Date(next).getTime()<=observed||
+           !last||(before&&new Date(last).getTime()<=before))
+           throw invalid('Each current unresolved item needs fresh action evidence and a future follow-up.');
+       }
+       const encoded=JSON.stringify(records);
+       if(Buffer.byteLength(encoded,'utf8')>524288)
+         throw invalid('Case and seller communication report exceeds permitted snapshot size.');
+       itemCount=records.length;
+       revision=await advance(tx,row,user.Id,'SUBMITTED','FOLLOWUPS_SUBMITTED',{
+         profileKey,itemCount,sourceDelivered:false,businessResolved:false});
+       submissionId=generateId();
+       await tx.request().input('id',sql.VarChar(50),submissionId)
+         .input('task',sql.VarChar(50),row.Id)
+         .input('version',sql.VarChar(50),row.ReplacementVersionId)
+         .input('revision',sql.Int,revision)
+         .input('json',sql.NVarChar(sql.MAX),encoded)
+         .input('hash',sql.Char(64),policy.hash(records))
+         .input('actor',sql.VarChar(50),user.Id).query(
+         "INSERT dbo.PemsR8Submissions(Id,TaskInstanceId,VersionId,TaskRevision,"+
+         "SnapshotJson,SnapshotHash,SubmittedBy) "+
+         "VALUES(@id,@task,@version,@revision,@json,@hash,@actor)"
+       );
+     }else revision=await advance(tx,row,user.Id,moves[action][1],action);
+     await revokeWrite(tx,sql,row.Id);
+     return db.putReceipt(tx,'R8_COMMAND',row.Id,user.Id,cmd,receipt.payloadHash,{
+       taskId:row.Id,status:action==='SUBMIT'?'SUBMITTED':moves[action][1],
+       revision,submissionId,itemCount,
+       businessResolved:false,externalDeliveryConfirmed:false
+     });
+   });
+ }
+ async function review({actorId,taskId,requestId,expectedRevision,
+   submissionId,decision,feedback=null}){
+   const cmd=contracts.command({requestId,expectedRevision});
+   submissionId=contracts.id(submissionId);
+   if(!['APPROVE_WORK','RETURN_REWORK'].includes(decision))
+     throw invalid('Only the authorized independent reviewer may accept or return work.');
+   if(decision==='RETURN_REWORK'&&(
+     typeof feedback!=='string'||feedback.trim().length<8))
+     throw invalid('Document the required case or seller follow-up rework.');
+   if(feedback!=null&&(typeof feedback!=='string'||feedback.length>1500))
+     throw invalid('Review feedback exceeds its allowed bounds.');
+   return transaction('write',async tx=>{
+     const {user,row,profileKey}=await authorized(tx,actorId,taskId,'review');
+     const receipt=await db.receipt(tx,'R8_REVIEW',row.Id,user.Id,cmd,
+       {submissionId,decision,feedback});
+     if(receipt.replay)return receipt.replay;
+     if(row.Status!=='SUBMITTED'||row.ReplacementRevision!==expectedRevision)
+       throw conflict('Only the current sealed report may be independently reviewed.');
+     const sealed=(await tx.request().input('id',sql.VarChar(50),submissionId)
+       .input('task',sql.VarChar(50),row.Id).query(
+       "SELECT Id,SnapshotJson,SnapshotHash FROM dbo.PemsR8Submissions "+
+       "WHERE Id=@id AND TaskInstanceId=@task"
+     )).recordset[0];
+     const latest=(await tx.request().input('task',sql.VarChar(50),row.Id).query(
+       "SELECT TOP(1) Id FROM dbo.PemsR8Submissions "+
+       "WHERE TaskInstanceId=@task ORDER BY TaskRevision DESC"
+     )).recordset[0]?.Id;
+     if(!sealed||latest!==sealed.Id||
+       policy.hash(JSON.parse(sealed.SnapshotJson))!==sealed.SnapshotHash)
+       throw conflict('The original reviewed case/communication report is missing or changed.');
+     await grantWrite(tx,sql,row.Id);
+     const next=decision==='APPROVE_WORK'?'APPROVED':'REWORK';
+     const revision=await advance(tx,row,user.Id,next,decision,{
+       submissionId,profileKey,workApproved:next==='APPROVED',
+       caseBusinessIssueResolved:false,sellerDeliveryConfirmed:false});
+     const reviewId=generateId();
+     await tx.request().input('id',sql.VarChar(50),reviewId)
+       .input('task',sql.VarChar(50),row.Id)
+       .input('submission',sql.VarChar(50),submissionId)
+       .input('revision',sql.Int,revision)
+       .input('reviewer',sql.VarChar(50),user.Id)
+       .input('decision',sql.VarChar(20),decision)
+       .input('feedback',sql.NVarChar(1500),feedback?.trim()||null).query(
+       "INSERT dbo.PemsR8Reviews(Id,TaskInstanceId,SubmissionId,TaskRevision,"+
+       "ReviewerId,Decision,Feedback) "+
+       "VALUES(@id,@task,@submission,@revision,@reviewer,@decision,@feedback)"
+     );
+     await revokeWrite(tx,sql,row.Id);
+     return db.putReceipt(tx,'R8_REVIEW',row.Id,user.Id,cmd,receipt.payloadHash,{
+       reviewId,taskId:row.Id,status:next,revision,
+       workApproved:next==='APPROVED',businessResolved:false,deliveryConfirmed:false
+     });
+   });
+ }
+
  // R8_METHODS
- return {status,publish,publishedPolicy,assign,list,detail,createCase,caseEvent,caseTimeline,createConversation,conversationEvent,conversationTimeline};
+ return {status,publish,publishedPolicy,assign,list,detail,createCase,caseEvent,caseTimeline,createConversation,conversationEvent,conversationTimeline,sealedSubmission,command,review};
 }
 let live;
 function service(){
@@ -990,5 +1152,5 @@ function service(){
  }
  return live;
 }
-const METHODS=['status','publish','publishedPolicy','assign','list','detail','createCase','caseEvent','caseTimeline','createConversation','conversationEvent','conversationTimeline'];
+const METHODS=['status','publish','publishedPolicy','assign','list','detail','createCase','caseEvent','caseTimeline','createConversation','conversationEvent','conversationTimeline','sealedSubmission','command','review'];
 module.exports={enabled,makeR8,...Object.fromEntries(METHODS.map(name=>[name,args=>service()[name](args)]))};
