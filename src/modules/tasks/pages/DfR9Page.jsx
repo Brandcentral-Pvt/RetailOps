@@ -299,3 +299,144 @@ function ManifestClosure({task,manifest,onClose,onDone,denied}){
    </div>
  </Drawer>;
 }
+
+function LabelBatchDrawer({task,items,config,onClose,onDone,denied}){
+ const [batchRef,setBatchRef]=useState(''),[recordedAt,setRecordedAt]=useState(''),
+   [selected,setSelected]=useState([]),[values,setValues]=useState({});
+ const cmd=useCommand(async()=>{await onDone();onClose();},denied);
+ const eligible=items.filter(o=>o.stages?.invoice&&!o.stages?.label);
+ const chosen=eligible.filter(o=>selected.includes(o.id));
+ const max=Math.min(50,config.maxLabelsPerBatch||50);
+ const same=chosen.length<=1||chosen.every(o=>o.sellerId===chosen[0].sellerId&&
+   o.sourceAccountId===chosen[0].sourceAccountId&&
+   o.warehouseId===chosen[0].warehouseId&&
+   o.sourcePath===chosen[0].sourcePath);
+ const set=(orderId,key,value)=>setValues(m=>({
+   ...m,[orderId]:{...m[orderId],[key]:value}
+ }));
+ const valid=chosen.length>0&&chosen.length<=max&&same&&
+   chosen.every(o=>{
+     const v=values[o.id]||{};
+     return !!v.outcome&&!!v.occurredAt&&(v.note||'').trim().length>=8&&
+       (v.outcome==='SUCCEEDED'?(v.receipt||'').trim().length>=4:
+         !!v.failureCode&&(v.nextAction||'').trim().length>=8&&!!v.nextFollowUp);
+   });
+ const submit=()=>cmd.run('labelBatch',versioned(task,{batch:{
+   batchReference:batchRef,sourcePath:chosen[0].sourcePath,
+   recordedAtUtc:iso(recordedAt),
+   items:chosen.map(o=>{
+     const v=values[o.id];
+     return {orderId:o.id,outcome:v.outcome,
+       occurredAtUtc:iso(v.occurredAt),
+       note:v.note,
+       ...(v.outcome==='SUCCEEDED'?{receipt:v.receipt}:{
+         failureCode:v.failureCode,nextAction:v.nextAction,
+         nextFollowUpAtUtc:iso(v.nextFollowUp)
+       })}
+   })
+ }}),body=>tasksApi.r9LabelBatch(task.id,body));
+ return <Drawer open onClose={onClose} width="min(96vw,780px)"
+   title="Record actual label download results (maximum 50)" destroyOnHidden>
+   <div className="r9-stack" data-testid="r9-label-batch">
+     <Alert type="warning" showIcon
+       message="A successful download is not a print, packing or dispatch confirmation"
+       description={'Approved maximum '+max+
+         ' orders per batch. A batch may contain successful and failed download results; every failed order needs a documented owner next action and follow-up. The download cutoff is '+
+         config.downloadCutoffLocal+' '+config.timeZone+' on reviewed workdays.'}/>
+     <div className="r9-two">
+       <Field label="External label batch reference" value={batchRef}
+         onChange={setBatchRef}/>
+       <Field label="Batch recorded at" type="datetime-local"
+         value={recordedAt} onChange={setRecordedAt}/>
+     </div>
+     <Typography.Text type="secondary">
+       Choose actual invoice-backed shipments. This form does not generate,
+       download, print, upload or convert shipping labels.
+     </Typography.Text>
+     <div className="r9-stack">
+       {eligible.length?eligible.map(o=><Checkbox key={o.id}
+         checked={selected.includes(o.id)}
+         disabled={!selected.includes(o.id)&&selected.length>=max}
+         onChange={e=>setSelected(prev=>e.target.checked?
+           [...prev,o.id]:prev.filter(x=>x!==o.id))}>
+         {o.externalOrderId} / {o.shipmentId} | {o.sellerId} | {display(o.sourcePath)}
+       </Checkbox>):<Empty description="No invoice-backed orders eligible for label recording"/>}
+     </div>
+     {selected.length>0&&!same&&<Alert type="error" showIcon
+       message="Do not combine different sellers, source accounts, warehouses or source paths in one label batch"/>}
+     {chosen.map(o=>{
+       const v=values[o.id]||{};
+       return <Card size="small" key={o.id}
+         title={o.externalOrderId+' / '+o.shipmentId} data-testid={'r9-label-'+o.id}>
+         <div className="r9-stack">
+           <label className="r9-field">Actual external download outcome
+             <Select value={v.outcome||undefined}
+               options={[{value:'SUCCEEDED',label:'Downloaded with external receipt'},
+                 {value:'FAILED',label:'External download failed'}]}
+               onChange={x=>set(o.id,'outcome',x)}/></label>
+           <Field label="Source outcome timestamp" type="datetime-local"
+             value={v.occurredAt||''} onChange={x=>set(o.id,'occurredAt',x)}/>
+           <Field label="Per-order source outcome notes" value={v.note||''}
+             onChange={x=>set(o.id,'note',x)}/>
+           {v.outcome==='SUCCEEDED'&&<Field label="Actual label-download receipt"
+             value={v.receipt||''} onChange={x=>set(o.id,'receipt',x)}/>}
+           {v.outcome==='FAILED'&&<>
+             <Field label="Failure reason/code" value={v.failureCode||''}
+               onChange={x=>set(o.id,'failureCode',x)}/>
+             <Field label="Employee next action" value={v.nextAction||''}
+               onChange={x=>set(o.id,'nextAction',x)}/>
+             <Field label="Future follow-up for failed order" type="datetime-local"
+               value={v.nextFollowUp||''}
+               onChange={x=>set(o.id,'nextFollowUp',x)}/>
+           </>}
+         </div>
+       </Card>;
+     })}
+     {cmd.error&&<Alert type="error" showIcon message={cmd.error}/>}
+     <Button type="primary" block onClick={submit} loading={cmd.busy}
+       disabled={!batchRef||!recordedAt||!valid}>
+       {cmd.retry?'Retry same source batch record':
+         'Record '+chosen.length+' per-order label outcomes'}
+     </Button>
+   </div>
+ </Drawer>;
+}
+function BatchDetailsDrawer({task,batch,onClose,denied}){
+ const [details,setDetails]=useState(null),[loading,setLoading]=useState(true),
+   [error,setError]=useState('');
+ useEffect(()=>{
+   let alive=true;
+   tasksApi.r9BatchDetails(task.id,batch.id).then(r=>{
+     if(alive)setDetails(r.data);
+   }).catch(e=>{if(alive){setError(e?.message||'Label result details unavailable.');
+     if([401,403].includes(e?.status))denied();}})
+     .finally(()=>{if(alive)setLoading(false);});
+   return()=>{alive=false;};
+ },[task.id,batch.id,denied]);
+ return <Drawer open destroyOnHidden width="min(96vw,650px)"
+   title="Per-shipment external label batch outcomes" onClose={onClose}>
+   <div className="r9-stack">
+     {error&&<Alert type="error" showIcon message={error}/>}
+     {loading?<Spin/>:details&&<>
+       <strong>{details.batch.batchReference}</strong>
+       <div className="r9-metrics">
+         {[
+           ['Attempted',details.batch.attempted],
+           ['Succeeded',details.batch.succeeded],
+           ['Failed',details.batch.failed],
+           ['Source integrated?',details.sourceIntegrated?'Yes':'No']
+         ].map(([label,value])=><div key={label}>
+           <strong>{value}</strong><span>{label}</span></div>)}
+       </div>
+       {details.results.map(x=><div className="r9-event" key={x.id}>
+         <div className="r9-heading"><strong>{x.externalOrderId} / {x.shipmentId}</strong>
+           {badge(x.outcome)}</div>
+         <div className="r9-muted">{x.note}</div>
+         <div className="r9-muted">{x.outcome==='FAILED'?
+           'Failed: '+x.failureCode:'Downloaded: '+x.receipt}</div>
+         {x.cutoff&&badge(x.cutoff)}
+       </div>)}
+     </>}
+   </div>
+ </Drawer>;
+}
