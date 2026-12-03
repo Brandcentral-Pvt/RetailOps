@@ -16,7 +16,8 @@ const names=[
  '121_tasks_canonical_contracts','122_tasks_workbook_import',
  '123_tasks_r4_management','124_tasks_business_calendars',
  '125_tasks_r5_buy_box_recovery','126_tasks_r6_oos_replenishment',
- '127_tasks_r6_oos_verification','128_tasks_r6_legacy_reconciliation'
+ '127_tasks_r6_oos_verification','128_tasks_r6_legacy_reconciliation',
+ '129_tasks_r7_asp_reconciliation'
 ];
 const migrations=names.map(n=>require('../../migrations/'+n));
 const suite=process.env.TASKS_R6_SQL_SMOKE==='1'?describe:describe.skip;

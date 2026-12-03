@@ -78,6 +78,32 @@ const versionPath=(templateId,versionId)=>studioPath+'/templates/'+encodeURIComp
 const tasksApi = {
   // Read-only bridge for existing DLY-004 OOS data; R6 admissions remain gated.
   // Canonical R6.2 is independent of the read-only legacy continuity.
+  // R7: documented Accounting Central ASP, dispute sheet and vendor rechecks.
+  r7Status: (options={}) => call('/pems/r7/asp/status',options),
+  r7Policy: versionId => call('/pems/r7/asp/templates/'+encodeURIComponent(versionId)+'/policy'),
+  r7Publish: (versionId,body) =>
+    call('/pems/r7/asp/templates/'+encodeURIComponent(versionId)+'/publish',{method:'POST',body}),
+  r7Baseline: (versionId,body) =>
+    call('/pems/r7/asp/templates/'+encodeURIComponent(versionId)+'/baselines',{method:'POST',body}),
+  r7Assign: body => call('/pems/r7/asp/assignments',{method:'POST',body}),
+  r7Tasks: (mode='employee',page=1,limit=25) =>
+    call(withQuery('/pems/r7/asp/tasks',{mode,page,limit})),
+  r7Task: (taskId,filters={}) =>
+    call(withQuery('/pems/r7/asp/tasks/'+encodeURIComponent(taskId),filters)),
+  r7SealedSheet: (taskId,options={}) =>
+    call('/pems/r7/asp/tasks/'+encodeURIComponent(taskId)+'/sealed-sheet',options),
+  r7Observe: (taskId,body) =>
+    call('/pems/r7/asp/tasks/'+encodeURIComponent(taskId)+'/observations',{method:'POST',body}),
+  r7Command: (taskId,body) =>
+    call('/pems/r7/asp/tasks/'+encodeURIComponent(taskId)+'/commands',{method:'POST',body}),
+  r7Review: (taskId,body) =>
+    call('/pems/r7/asp/tasks/'+encodeURIComponent(taskId)+'/reviews',{method:'POST',body}),
+  r7Handoff: (taskId,body) =>
+    call('/pems/r7/asp/tasks/'+encodeURIComponent(taskId)+'/handoffs',{method:'POST',body}),
+  r7VendorReport: (taskId,handoffId,body) =>
+    call('/pems/r7/asp/tasks/'+encodeURIComponent(taskId)+'/handoffs/'+encodeURIComponent(handoffId)+'/report',{method:'POST',body}),
+  r7Recheck: (taskId,handoffId,body) =>
+    call('/pems/r7/asp/tasks/'+encodeURIComponent(taskId)+'/handoffs/'+encodeURIComponent(handoffId)+'/recheck',{method:'POST',body}),
   r6Status: (options={}) => call('/pems/r6/oos-work/status',options),
   // R6.4 evidence reconciliation is not an inventory source or incident writer.
   r6ReconciliationStatus: (options={}) =>

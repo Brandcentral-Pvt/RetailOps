@@ -1,0 +1,33 @@
+.r7-workspace{max-width:1750px;margin:0 auto;padding:clamp(14px,2.5vw,30px);display:grid;gap:18px;min-width:0;color:var(--bc-text,#17233b)}
+.r7-panel{border:1px solid var(--bc-border,#e4e9f2);border-radius:16px;padding:clamp(14px,2vw,24px);background:var(--bc-surface,#fff);display:grid;gap:16px;min-width:0;box-shadow:0 2px 12px rgba(27,41,66,.04)}
+.r7-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;min-width:0}
+.r7-heading .ant-typography{margin:0}
+.r7-muted{font-size:12px;color:var(--bc-text-muted,#64748b);line-height:1.55;overflow-wrap:anywhere}
+.r7-buttons{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.r7-buttons .ant-btn{max-width:100%}
+.r7-modes{border-bottom:1px solid var(--bc-border,#e4e9f2);padding:0 0 14px}
+.r7-stack{display:grid;gap:16px;min-width:0}
+.r7-field{display:grid;gap:7px;font-size:12px;font-weight:600;min-width:0}
+.r7-field .ant-input,.r7-field .ant-select{width:100%;min-width:0;font-weight:400}
+.r7-two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}
+.r7-review-row{display:flex;align-items:center;gap:11px;padding:11px 0;flex-wrap:wrap;border-bottom:1px solid var(--bc-border,#e4e9f2)}
+.r7-review-row:last-child{border-bottom:0}
+.r7-review-row>strong{min-width:110px}
+.r7-review-row .ant-input{max-width:420px;flex:1}
+.r7-handoff{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;align-items:center;padding:13px 0;border-bottom:1px solid var(--bc-border,#e4e9f2)}
+.r7-handoff:last-child{border-bottom:0}
+.r7-report{display:flex;gap:8px;flex-wrap:wrap;align-items:center;max-width:660px}
+.r7-report .ant-input{flex:1;min-width:130px}
+.r7-workspace .ant-table-wrapper{max-width:100%;min-width:0}
+.r7-workspace .ant-table-container{border-radius:9px}
+.r7-workspace .ant-card,.r7-workspace .ant-card-body{min-width:0}
+@media(max-width:780px){
+ .r7-workspace{gap:13px;padding:12px}
+ .r7-panel{border-radius:11px;padding:13px}
+ .r7-two{grid-template-columns:minmax(0,1fr)}
+ .r7-heading{align-items:flex-start}
+ .r7-modes .ant-btn{font-size:12px}
+ .r7-review-row{display:grid;grid-template-columns:minmax(0,1fr)}
+ .r7-review-row .ant-input{max-width:100%}
+ .r7-report{display:grid;grid-template-columns:minmax(0,1fr);width:100%}
+}

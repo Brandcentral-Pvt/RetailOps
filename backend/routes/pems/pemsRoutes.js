@@ -17,6 +17,8 @@ router.use('/r6/oos-work', require('./r6OosRoutes'));
 // R6.4 audit and reconciliation of canonical evidence with legacy incidents.
 // Neither preview nor review endpoints may close a legacy OOS incident.
 router.use('/r6/reconciliation', require('./r6ReconciliationRoutes'));
+// R7 canonical ASP price reconciliation remains gated and does not change marketplace prices.
+router.use('/r7/asp', require('./r7AspRoutes'));
 
 // ── Replacement Template Studio (non-production foundation gate) ──
 router.use('/replacement/studio', require('./replacementStudioRoutes'));
