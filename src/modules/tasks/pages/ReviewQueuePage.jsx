@@ -75,7 +75,7 @@ function initials(name = '') {
 }
 
 export default function ReviewQueuePage() {
-  return <><OperationalR14Console mode="review" fallback={<><ManagementR4Entry mode="review" /><BuyBoxR5Entry mode="review" /><OosR6Entry mode="review" /><AspR7Entry mode="review" /><R8CoordinationEntry mode="review" /><DfR9Entry mode="review" /><PoR10Entry mode="review" /><ListingR11Entry mode="review" /><PerformanceR12Entry mode="review" /><ReportsR13Entry mode="review" /></>} /><TaskOversightPage mode="reviews"><ExistingReviewQueue /></TaskOversightPage></>
+  return <OperationalR14Console mode="review" fallback={<><ManagementR4Entry mode="review" /><BuyBoxR5Entry mode="review" /><OosR6Entry mode="review" /><AspR7Entry mode="review" /><R8CoordinationEntry mode="review" /><DfR9Entry mode="review" /><PoR10Entry mode="review" /><ListingR11Entry mode="review" /><PerformanceR12Entry mode="review" /><ReportsR13Entry mode="review" /></>} retained={<TaskOversightPage mode="reviews"><ExistingReviewQueue /></TaskOversightPage>} />
 }
 
 function ExistingReviewQueue() {
