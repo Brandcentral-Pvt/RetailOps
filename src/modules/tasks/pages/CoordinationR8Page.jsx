@@ -214,3 +214,95 @@ function NewRecordDrawer({task,profile,sellers,onDone,onClose,denied}){
    </div>
  </Drawer>;
 }
+
+function EventDrawer({item,task,profile,approvedSources,canWrite,onClose,onDone,denied}){
+ const isCase=profile==='SUPPORT_CASES',sourceId=isCase?item.caseId:item.conversationId;
+ const [timeline,setTimeline]=useState(null),[loading,setLoading]=useState(true),
+   [error,setError]=useState(''),[f,setF]=useState({
+     eventType:isCase?'FOLLOWUP_UPDATED':'FOLLOWUP_UPDATED',eventAt:'',
+     note:'',sourceKey:approvedSources[0]||'',externalReceipt:'',
+     nextAction:item.caseNextAction||item.threadNextAction||'',nextFollowup:''
+   });
+ const command=useAction(async()=>{await onDone();await loadTimeline();},denied);
+ const change=(key,value)=>setF(prev=>({...prev,[key]:value}));
+ const loadTimeline=useCallback(async()=>{
+   setLoading(true);
+   try{
+     const result=isCase?await tasksApi.r8CaseTimeline(task.id,sourceId):
+       await tasksApi.r8ConversationTimeline(task.id,sourceId);
+     setTimeline(result.data);setError('');
+   }catch(e){if([401,403].includes(e?.status))denied();
+     else setError(e?.message||'Could not load source event history.');}
+   finally{setLoading(false);}
+ },[isCase,sourceId,task.id,denied]);
+ useEffect(()=>{void loadTimeline();},[loadTimeline]);
+ const record=()=>command.execute('event',{
+   expectedRevision:task.revision,
+   event:{eventType:f.eventType,eventAtUtc:toUTC(f.eventAt),
+     note:f.note,sourceKey:f.sourceKey,
+     ...(f.externalReceipt?{externalReceipt:f.externalReceipt}:{}),
+     nextAction:f.nextAction,nextFollowUpAtUtc:toUTC(f.nextFollowup),
+     businessVerified:false}
+ },payload=>isCase?tasksApi.r8CaseEvent(task.id,sourceId,payload):
+   tasksApi.r8ConversationEvent(task.id,sourceId,payload));
+ const events=timeline?.events||[];
+ const scope=isCase?timeline?.case:timeline?.conversation;
+ return <Drawer open width="min(96vw,600px)" destroyOnHidden onClose={onClose}
+   title={(isCase?'Provider case':'Seller conversation')+' event timeline'}>
+   <div className="r8-stack" data-testid="r8-event-timeline">
+     {error&&<Alert type="error" showIcon message={error}/>}
+     {loading&&!timeline?<Spin/>:timeline&&<>
+       <div><strong>{scope?.subject}</strong>
+         <div className="r8-muted">Current state {pretty(scope?.status)}</div></div>
+       {!isCase&&<Alert showIcon type={
+         scope?.response?.state==='OVERDUE_UNANSWERED'?'warning':'info'}
+         message={'Response clock: '+pretty(scope?.response?.state)}
+         description={'Response due '+stamp(scope?.responseDueAtUtc)+
+           '. A response recorded manually does not confirm delivery or resolve the linked issue.'}/>}
+       {isCase&&<Alert showIcon type="warning"
+         message="A provider closed case is not a verified business recovery"
+         description="Keep the next verification, reopening or escalation action visible until the related issue has independent evidence."/>}
+       {canWrite&&<Card size="small" title="Document an externally performed action">
+         <div className="r8-stack">
+           <label className="r8-field">Action
+             <Select value={f.eventType} onChange={v=>change('eventType',v)}
+               options={opts(isCase?CASE_EVENTS:THREAD_EVENTS)}/></label>
+           <label className="r8-field">Evidence source
+             <Select value={f.sourceKey} onChange={v=>change('sourceKey',v)}
+               options={opts(approvedSources)}/></label>
+           <Field label="External event occurred at" type="datetime-local"
+             value={f.eventAt} onChange={v=>change('eventAt',v)}/>
+           <Field label="Event summary and evidence" value={f.note} rows={3}
+             onChange={v=>change('note',v)}/>
+           <Field label="External portal or message receipt, if available" value={f.externalReceipt}
+             onChange={v=>change('externalReceipt',v)}/>
+           <Field label="Accountable next action" value={f.nextAction} rows={2}
+             onChange={v=>change('nextAction',v)}/>
+           <Field label="Next follow-up date and time" type="datetime-local"
+             value={f.nextFollowup} onChange={v=>change('nextFollowup',v)}/>
+           {command.error&&<Alert type="error" showIcon message={command.error}/>}
+           <Button block type="primary" loading={command.busy} onClick={record}
+             disabled={!f.sourceKey||!f.eventAt||f.note.trim().length<8||
+               f.nextAction.trim().length<5||!f.nextFollowup}>
+             {command.pending?'Retry identical event record':'Record action without sending a message'}
+           </Button>
+         </div>
+       </Card>}
+       <Typography.Title level={5}>Attributed event history</Typography.Title>
+       {events.length?events.map(e=><div key={e.id} className="r8-event">
+         <div className="r8-heading"><strong>{pretty(e.type)}</strong>
+           {status(e.sourceKey)}</div>
+         <p>{e.note}</p>
+         <div className="r8-muted">Occurred {stamp(e.eventAtUtc)}</div>
+         <div className="r8-muted">Recorded {stamp(e.recordedAtUtc)} by {e.actorId}</div>
+         <div className="r8-muted">External receipt: {e.externalReceipt||'Not provided'}</div>
+       </div>):<Empty description="No source timeline events"/>}
+       {isCase&&!!timeline.linkedIssues?.length&&<Card size="small"
+         title="Linked business issues">
+         {timeline.linkedIssues.map(x=><p key={x.taskId+x.itemId}>
+           {pretty(x.profileKey)} | Task {x.taskId} | Item {x.itemId}</p>)}
+       </Card>}
+     </>}
+   </div>
+ </Drawer>;
+}
