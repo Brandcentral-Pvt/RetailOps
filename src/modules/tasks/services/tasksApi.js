@@ -90,6 +90,7 @@ const tasksApi = {
   r11Submission: taskId => call('/pems/r11/listing/tasks/'+encodeURIComponent(taskId)+'/submission'),
   r11Command: (taskId,body) => call('/pems/r11/listing/tasks/'+encodeURIComponent(taskId)+'/commands',{method:'POST',body}),
   r11Review: (taskId,body) => call('/pems/r11/listing/tasks/'+encodeURIComponent(taskId)+'/reviews',{method:'POST',body}),
+  r11Catalog: (taskId,filters={}) => call(withQuery('/pems/r11/listing/tasks/'+encodeURIComponent(taskId)+'/catalog',filters)),
   r11Batch: (taskId,body) => call('/pems/r11/listing/tasks/'+encodeURIComponent(taskId)+'/batches',{method:'POST',body}),
   r11Event: (taskId,batchId,body) => call('/pems/r11/listing/tasks/'+encodeURIComponent(taskId)+'/batches/'+encodeURIComponent(batchId)+'/events',{method:'POST',body}),
   r11Approval: (taskId,batchId,body) => call('/pems/r11/listing/tasks/'+encodeURIComponent(taskId)+'/batches/'+encodeURIComponent(batchId)+'/approval',{method:'POST',body}),
