@@ -7,6 +7,7 @@ const { sql, getPool } = require('../../database/db');
 const pemsService = require('../../services/pems/pemsService');
 
 async function seedDemo() {
+  await require('../legacyTaskAdmission').assertAllowed();
   await taskRuntimeControl.assertAllowed('admit');
   console.log('🌱 Seeding PEMS demo data...');
 
