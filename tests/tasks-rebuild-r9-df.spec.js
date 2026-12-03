@@ -259,6 +259,8 @@ test('operations chooses explicitly reviewed 13:30, workdays, batch cap and term
  await manager.locator('label.r9-field').filter({hasText:'Approved source evidence types'})
    .locator('.ant-select').click();
  await page.getByText('MANUAL PORTAL',{exact:true}).last().click();
+ await page.getByText('WAREHOUSE ATTESTATION',{exact:true}).last().click();
+ await page.getByText('CARRIER RECEIPT',{exact:true}).last().click();
  await fillField(manager,'Escalation fallback queue','DF_OPERATIONS_ESCALATION');
  await manager.getByRole('button',{name:'Publish approved DF processing policy'}).click();
  const request=state.calls.find(x=>x.method==='POST'&&
