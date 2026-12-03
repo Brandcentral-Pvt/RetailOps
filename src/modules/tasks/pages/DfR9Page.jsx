@@ -662,3 +662,273 @@ function TaskFrame({taskId,mode,onBack,denied}){
    </>}
  </section>;
 }
+
+function ManagerSetup({onOpen,denied}){
+ const [versions,setVersions]=useState([]),[chosen,setChosen]=useState(''),
+   [definition,setDefinition]=useState(null),[pinned,setPinned]=useState(null),
+   [people,setPeople]=useState([]),[sellers,setSellers]=useState([]),
+   [tasks,setTasks]=useState([]),[loading,setLoading]=useState(true),[error,setError]=useState('');
+ const [policy,setPolicy]=useState({timeZone:'',workdays:[],
+   downloadCutoffLocal:'',maxLabelsPerBatch:'',terminalCondition:'',
+   sourceProvenances:[],fallbackQueue:''});
+ const [assignment,setAssignment]=useState({assigneeId:'',
+   reviewerId:'',sellerIds:[],dueAt:''});
+ const refresh=useCallback(async()=>{
+   setLoading(true);
+   try{
+     const [vs,optionsResponse,sellerResponse,assigned]=await Promise.all([
+       tasksApi.canonicalVersions({limit:100}),
+       tasksApi.canonicalOptions({limit:100}),
+       tasksApi.getSellers(),tasksApi.r9Tasks('management')
+     ]);
+     setVersions((vs.data?.versions||[]).filter(x=>x.profileKey==='DF_ORDER_OPERATIONS'));
+     setPeople(optionsResponse.data?.users||[]);
+     const raw=sellerResponse.data?.sellers||sellerResponse.data?.items||
+       sellerResponse.data||[];
+     setSellers(Array.isArray(raw)?raw.map(x=>({
+       id:x.Id||x.id,name:x.Name||x.name,
+       marketplace:x.Marketplace||x.marketplace})):[]);
+     setTasks(assigned.data?.tasks||[]);setError('');
+   }catch(e){
+     if([401,403].includes(e?.status))denied();
+     else setError(e?.message||'DF management source unavailable.');
+   }finally{setLoading(false);}
+ },[denied]);
+ useEffect(()=>{void refresh();},[refresh]);
+ const v=versions.find(x=>x.id===chosen);
+ useEffect(()=>{
+   if(!v){setDefinition(null);setPinned(null);return undefined;}
+   let alive=true;
+   Promise.all([tasksApi.canonicalVersion(v.templateId,v.id),
+     v.status==='PUBLISHED'?tasksApi.r9Policy(v.id):Promise.resolve(null)])
+     .then(([def,p])=>{
+       if(!alive)return;
+       const definition=def.data?.definition||null;
+       setDefinition(definition);setPinned(p?.data?.config||null);
+       setAssignment(old=>({...old,
+         assigneeId:'',sellerIds:[],
+         reviewerId:definition?.policy?.review?.reviewerId||''}));
+     }).catch(e=>{
+       if(alive){if([401,403].includes(e?.status))denied();
+         else setError(e?.message||'DF reviewed source template unavailable.');}
+     });
+   return()=>{alive=false;};
+ },[v?.id,v?.status,denied]);
+ const cmd=useCommand(async response=>{
+   if(response?.id)onOpen(response.id);
+   await refresh();
+ },denied);
+ const set=(key,value)=>setPolicy(old=>({...old,[key]:value}));
+ const update=(key,value)=>setAssignment(old=>({...old,[key]:value}));
+ const publish=()=>cmd.run('publish',{
+   expectedRevision:v.revision,processing:{
+     timeZone:policy.timeZone,
+     workdays:policy.workdays,
+     downloadCutoffLocal:policy.downloadCutoffLocal,
+     maxLabelsPerBatch:Number(policy.maxLabelsPerBatch),
+     primarySource:'BRAND_CENTRAL',fallbackSource:'VENDOR_CENTRAL',
+     terminalCondition:policy.terminalCondition,
+     manifestCloseRule:'AFTER_DISPATCH',
+     sourceProvenances:policy.sourceProvenances,
+     fallbackQueue:policy.fallbackQueue,
+     printerPrerequisite:'EXPLICIT_CONFIRMATION'
+   }
+ },b=>tasksApi.r9Publish(chosen,b));
+ const assign=()=>cmd.run('assign',{
+   expectedRevision:0,versionId:chosen,
+   assigneeId:assignment.assigneeId,reviewerId:assignment.reviewerId,
+   sellerIds:assignment.sellerIds,dueAtUtc:iso(assignment.dueAt)
+ },tasksApi.r9Assign);
+ return <div className="r9-stack" data-testid="r9-manager">
+   <Card size="small" title="Reviewed Direct Fulfilment source and cutoff policy"
+     extra={<Button onClick={refresh} loading={loading}>Refresh</Button>}>
+     <div className="r9-stack">
+       <Alert type="warning" showIcon
+         message="Confirm source, cutoff, workdays, terminal and manifest policy before publishing"
+         description="The SOP calls for downloads before 13:30 and a maximum 50 labels per batch. Its terminal condition, work calendar, fallback printer setup and actual dispatch authority require explicit operational approval. No live marketplace source or label generator is installed."/>
+       <label className="r9-field">Reviewed canonical DLY-005 template version
+         <Select showSearch optionFilterProp="label"
+           placeholder="Select DF order template version"
+           value={chosen||undefined} onChange={setChosen}
+           options={versions.map(x=>({value:x.id,
+             label:x.name+' v'+x.version+' ('+x.status+')'}))}/>
+       </label>
+       {v&&<div className="r9-muted">
+         {display(v.status)} | Version {v.id} | External actions remain manual
+       </div>}
+       {v?.status==='DRAFT'&&<>
+         <div className="r9-two">
+           <Field label="Reviewed operational IANA timezone" value={policy.timeZone}
+             placeholder="e.g. Asia/Kolkata, confirm with operations"
+             onChange={x=>set('timeZone',x)}/>
+           <Field label="Reviewed local download cutoff HH:MM"
+             value={policy.downloadCutoffLocal} placeholder="SOP says 13:30"
+             onChange={x=>set('downloadCutoffLocal',x)}/>
+           <Field label="Maximum portal labels per batch (1 to 50)"
+             value={policy.maxLabelsPerBatch} type="number"
+             onChange={x=>set('maxLabelsPerBatch',x)}/>
+           <label className="r9-field">Explicit operational workdays
+             <Select mode="multiple" value={policy.workdays}
+               options={['Sun','Mon','Tue','Wed','Thu','Fri','Sat']
+                 .map((day,value)=>({label:day,value}))}
+               onChange={x=>set('workdays',x)}/></label>
+           <label className="r9-field">Approved accepted terminal condition
+             <Select value={policy.terminalCondition||undefined}
+               options={options(['READY_FOR_PICKUP','DISPATCH_RECORDED'])}
+               onChange={x=>set('terminalCondition',x)}/></label>
+           <label className="r9-field">Approved source evidence types
+             <Select mode="multiple" value={policy.sourceProvenances}
+               options={options(sourceProvenances)}
+               onChange={x=>set('sourceProvenances',x)}/></label>
+           <Field label="Escalation fallback queue" value={policy.fallbackQueue}
+             onChange={x=>set('fallbackQueue',x)}/>
+         </div>
+         <Alert showIcon type="info"
+           message="Brand Central primary, Vendor Central conditional fallback"
+           description="Vendor Central requires a recorded fallback cause plus actual printer and QZ Tray readiness. Manual scanning and bulk selection are alternative manifest creation methods. Manifest closure is after dispatch only."/>
+         <Button type="primary" loading={cmd.busy} onClick={publish}
+           disabled={!v.readiness?.policyComplete||!policy.timeZone||
+             !policy.workdays.length||!policy.downloadCutoffLocal||
+             !policy.maxLabelsPerBatch||!policy.terminalCondition||
+             !policy.sourceProvenances.includes('MANUAL_PORTAL')||
+             !policy.fallbackQueue}>
+           Publish approved DF processing policy</Button>
+       </>}
+       {v?.status==='PUBLISHED'&&pinned&&<>
+         <Alert type="info" showIcon message="Pinned DF operational policy"
+           description={'Timezone '+pinned.timeZone+
+             ', download cutoff '+pinned.downloadCutoffLocal+
+             ', maximum '+pinned.maxLabelsPerBatch+' per batch, accepted '+display(pinned.terminalCondition)+
+             '. Manifest closure requires separately evidenced dispatch.'}/>
+         <Typography.Title level={5}>Assign current seller and DF order scope</Typography.Title>
+         <div className="r9-two">
+           <label className="r9-field">Assigned brand manager
+             <Select showSearch optionFilterProp="label"
+               value={assignment.assigneeId||undefined}
+               options={people.filter(x=>x.canExecute&&
+                 definition?.policy?.assignment?.assigneeIds?.includes(x.id))
+                 .map(x=>({value:x.id,label:x.name}))}
+               onChange={x=>update('assigneeId',x)}/></label>
+           <label className="r9-field">Independent reviewer
+             <Select disabled value={assignment.reviewerId||undefined}
+               options={people.filter(x=>x.canReview)
+                 .map(x=>({value:x.id,label:x.name}))}/></label>
+           <label className="r9-field">Assigned seller portfolios
+             <Select mode="multiple" value={assignment.sellerIds}
+               options={sellers.map(x=>({value:x.id,
+                 label:x.name+' ('+x.marketplace+')'}))}
+               onChange={x=>update('sellerIds',x)}/></label>
+           <Field label="Assignment review due date and time" type="datetime-local"
+             value={assignment.dueAt} onChange={x=>update('dueAt',x)}/>
+         </div>
+         <Button type="primary" loading={cmd.busy}
+           disabled={!assignment.assigneeId||!assignment.reviewerId||
+             !assignment.sellerIds.length||!assignment.dueAt}
+           onClick={assign}>Assign documented DF source work</Button>
+       </>}
+     </div>
+   </Card>
+   {error&&<Alert type="error" showIcon message={error}/>}
+   {cmd.error&&<Alert type="error" showIcon message={cmd.error}/>}
+   <Card size="small" title="Existing DF processing assignments">
+     {tasks.length?tasks.map(t=><Button key={t.id} block
+       onClick={()=>onOpen(t.id)}>
+       {t.title} | {display(t.status)} | {t.id.slice(0,8)}
+     </Button>):<Empty description="No DF assignments in this authorized scope"/>}
+   </Card>
+ </div>;
+}
+export default function DfR9Page(){
+ const {user,hasPermission}=useAuth(),[params,setParams]=useSearchParams(),
+   navigate=useNavigate();
+ const [mode,setMode]=useState(modes.includes(params.get('mode'))?
+   params.get('mode'):'employee');
+ const [selected,setSelected]=useState(params.get('task')||'');
+ const [state,setState]=useState('loading'),[error,setError]=useState(''),
+   [tasks,setTasks]=useState([]),[loading,setLoading]=useState(false);
+ const actorId=user?.Id||user?.id||user?._id;
+ const denied=useCallback(()=>{setState('denied');setTasks([]);setSelected('');},[]);
+ useEffect(()=>{
+   if(!actorId)return undefined;
+   let alive=true;
+   tasksApi.r9Status().then(r=>{
+     if(alive)setState(r.data?.enabled?'ready':'disabled');
+   }).catch(e=>{
+     if(!alive)return;
+     setState([401,403].includes(e?.status)?'denied':'error');
+     setError(e?.message||'DF source status unavailable.');
+   });
+   return()=>{alive=false;};
+ },[actorId]);
+ const load=useCallback(async()=>{
+   if(state!=='ready')return;
+   setLoading(true);
+   try{const r=await tasksApi.r9Tasks(mode);
+     setTasks(r.data?.tasks||[]);setError('');
+   }catch(e){
+     if([401,403].includes(e?.status))denied();
+     else setError(e?.message||'DF assignments unavailable.');
+   }finally{setLoading(false);}
+ },[state,mode,denied]);
+ useEffect(()=>{if(mode!=='management')void load();},[load,mode]);
+ const open=id=>{
+   setSelected(id);const next=new URLSearchParams(params);
+   next.set('task',id);setParams(next);
+ };
+ const back=()=>{
+   setSelected('');const next=new URLSearchParams(params);
+   next.delete('task');setParams(next);void load();
+ };
+ const chooseMode=value=>{
+   setMode(value);setSelected('');
+   const next=new URLSearchParams(params);
+   next.set('mode',value);next.delete('task');setParams(next);
+ };
+ if(state==='loading')return <div className="r9-panel"><Spin/></div>;
+ if(state==='disabled')return <Alert type="info" showIcon
+   message="Canonical Direct Fulfilment order processing is disabled"
+   description="Migration131, source samples, printer and carrier evidence review and an approved terminal policy are required before enabling R9."/>;
+ if(state==='denied')return <Alert type="error" showIcon
+   message="Current DF task and seller authorization has been revoked"/>;
+ if(state==='error')return <Alert type="error" showIcon message={error}/>;
+ return <main className="r9-workspace">
+   <div className="r9-heading">
+     <div><div className="r9-muted">TASKS / DLY-005</div>
+       <Typography.Title level={3}>Direct Fulfilment order management</Typography.Title>
+       <p className="r9-muted">Source shipment due board, accountable printing and packing,
+         label batch outcomes, manifests and pickup/dispatch evidence</p></div>
+     <Button onClick={()=>navigate('/tasks/my-day')}>Back to Tasks</Button>
+   </div>
+   <div className="r9-buttons r9-modes">
+     {modes.filter(x=>x==='employee'||(x==='review'&&
+       hasPermission('tasks_approve'))||(x==='management'&&
+       hasPermission('tasks_manage'))).map(x=>
+       <Button key={x} type={mode===x?'primary':'default'}
+         onClick={()=>chooseMode(x)}>
+         {x==='employee'?'My DF orders':x==='review'?'Review shipments':'Operations'}
+       </Button>)}
+   </div>
+   {selected?<TaskFrame taskId={selected} mode={mode}
+     onBack={back} denied={denied}/>:
+     mode==='management'?<ManagerSetup onOpen={open} denied={denied}/>:
+     <section className="r9-panel" data-testid="r9-task-list">
+       <div className="r9-heading">
+         <Typography.Title level={5}>
+           {mode==='review'?'Submitted DF shipment sheets':'Assigned DF order due boards'}
+         </Typography.Title>
+         <Button onClick={load} loading={loading} icon={<RefreshCw size={14}/>}>
+           Refresh</Button>
+       </div>
+       {error&&<Alert showIcon type="error" message={error}/>}
+       {loading?<Spin/>:tasks.length?tasks.map(t=><Card hoverable size="small"
+         key={t.id} onClick={()=>open(t.id)}>
+         <div className="r9-heading"><div><strong>{t.title}</strong>
+           <div className="r9-muted">{t.id} | Due {stamp(t.dueAtUtc)}</div>
+         </div>{badge(t.status)}</div>
+       </Card>):<Empty description="No authorized DF processing assignments"/>}
+     </section>}
+   <div className="r9-muted"><Truck size={15}/>
+     {' '} No customer label files or marketplace dispatch API actions are processed by this module.
+   </div>
+ </main>;
+}
