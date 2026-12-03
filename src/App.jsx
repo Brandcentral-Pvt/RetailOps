@@ -63,6 +63,8 @@ const RevenueCalculatorPage = lazy(() => import('./pages/RevenueCalculatorPage')
 // const TemplateManagerPage = lazy(() => import('./pages/TemplateManagerPage'));
 
 const TaskReportsPage = lazy(() => import('./modules/tasks/pages/TaskReportsPage'));
+const TaskCutoverBoundary = lazy(() => import('./modules/tasks/components/TaskCutoverBoundary'));
+const TasksArchivePage = lazy(() => import('./modules/tasks/pages/TasksArchivePage'));
 const TasksModuleLayout = lazy(() => import('./modules/tasks/components/TasksModuleLayout'));
 import { taskLanding, taskRedirect } from './modules/tasks/utils/taskNavigation';
 const TaskTemplatesPage = lazy(() => import('./modules/tasks/pages/TaskTemplatesPage'));
@@ -218,7 +220,7 @@ function AppRoutes() {
                   <Route path="/revenue-calculator" element={<ProtectedRoute permission="calculator_view"><RevenueCalculatorPage /></ProtectedRoute>} />
                   <Route element={<ProtectedRoute permission={['tasks_view', 'tasks_manage']}><TasksModuleLayout /></ProtectedRoute>}>
                     <Route path="/tasks" element={<TaskRedirect />} />
-                    <Route path="/tasks/my-day" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><MyDayPage /></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/my-day" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><TaskCutoverBoundary section="my-day"><MyDayPage /></TaskCutoverBoundary></ErrorBoundary></ProtectedRoute>} />
                     <Route path="/tasks/management" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><ManagementR4Page /></ErrorBoundary></ProtectedRoute>} />
                     <Route path="/tasks/buy-box" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><BuyBoxR5Page /></ErrorBoundary></ProtectedRoute>} />
                     <Route path="/tasks/oos-replenishment" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><OosR6Page /></ErrorBoundary></ProtectedRoute>} />
@@ -230,11 +232,12 @@ function AppRoutes() {
                     <Route path="/tasks/listing-optimization" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><ListingR11Page /></ErrorBoundary></ProtectedRoute>} />
                     <Route path="/tasks/performance-monitoring" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><PerformanceR12Page /></ErrorBoundary></ProtectedRoute>} />
                     <Route path="/tasks/daily-business-reports" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><ReportsR13Page /></ErrorBoundary></ProtectedRoute>} />
-                    <Route path="/tasks/templates" element={<ProtectedRoute permission="tasks_manage"><TaskTemplatesPage /></ProtectedRoute>} />
-                    <Route path="/tasks/templates/:id" element={<ProtectedRoute permission="tasks_manage"><TemplateDetailPage /></ProtectedRoute>} />
-                    <Route path="/tasks/operations" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><OperationsCenterPage /></ErrorBoundary></ProtectedRoute>} />
-                    <Route path="/tasks/reviews" element={<ProtectedRoute permission="tasks_view"><ProtectedRoute permission="tasks_approve"><ReviewQueuePage /></ProtectedRoute></ProtectedRoute>} />
-                    <Route path="/tasks/reports" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><TaskReportsPage /></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/templates" element={<ProtectedRoute permission="tasks_manage"><TaskCutoverBoundary section="templates"><TaskTemplatesPage /></TaskCutoverBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/templates/:id" element={<ProtectedRoute permission="tasks_manage"><TaskCutoverBoundary section="template-detail"><TemplateDetailPage /></TaskCutoverBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/operations" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><TaskCutoverBoundary section="operations"><OperationsCenterPage /></TaskCutoverBoundary></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/reviews" element={<ProtectedRoute permission="tasks_view"><ProtectedRoute permission="tasks_approve"><TaskCutoverBoundary section="reviews"><ReviewQueuePage /></TaskCutoverBoundary></ProtectedRoute></ProtectedRoute>} />
+                    <Route path="/tasks/reports" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><TaskCutoverBoundary section="reports"><TaskReportsPage /></TaskCutoverBoundary></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/archive" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><TasksArchivePage /></ErrorBoundary></ProtectedRoute>} />
                     <Route path="/tasks/workspace" element={<TaskRedirect to="/tasks/my-day" defaults={{ taskSystem: 'versioned' }} />} />
                     <Route path="/tasks/dashboard" element={<TaskRedirect to="/tasks/reports" defaults={{ report: 'overview', taskSystem: 'existing' }} />} />
                     <Route path="/tasks/analytics" element={<TaskRedirect to="/tasks/reports" defaults={{ report: 'analytics', taskSystem: 'existing' }} />} />
