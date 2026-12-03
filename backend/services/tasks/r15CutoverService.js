@@ -44,7 +44,7 @@ async function population(tx,table,where,columns){
  // No row text, customer records or evidence contents leave the database.
  const select=columns.map(k=>'a.'+fixedName(k)+' AS '+fixedName(k)).join(',');
  const sql="SELECT COUNT_BIG(*) total,"+(columns.includes('Status')?"COUNT_BIG(CASE WHEN a.Status IS NULL OR UPPER(a.Status) NOT IN"+terminal+" THEN 1 END) unresolved,":"CAST(0 AS bigint) unresolved,")+"CONVERT(varchar(64),HASHBYTES('SHA2_256',CONVERT(nvarchar(max),(SELECT "+select+" FROM dbo."+fixedName(table)+" a WHERE "+where+" ORDER BY CONVERT(nvarchar(200),a.Id) COLLATE Latin1_General_100_BIN2 FOR JSON PATH,INCLUDE_NULL_VALUES))),2) digest FROM dbo."+fixedName(table)+" a WHERE "+where;
- const r=(await tx.request().query(sql)).recordset[0];return {total:Number(r.total),unresolved:Number(r.unresolved),digest:String(r.digest).toLowerCase()};
+ const r=(await tx.request().query(sql)).recordset[0];const digest=String(r.digest).toLowerCase();if(!/^[a-f0-9]{64}$/.test(digest))throw conflict('Identity digest unavailable for '+table);return {total:Number(r.total),unresolved:Number(r.unresolved),digest};
 }
 function makeCutover({sql,getPool,resolveAccessProfile,security,explicitSeller,env=process.env}){
  const db=makePersistence({sql,getPool,generateId:()=>randomUUID().replace(/-/g,'').slice(0,24)});
@@ -59,7 +59,7 @@ function makeCutover({sql,getPool,resolveAccessProfile,security,explicitSeller,e
   for(const table of [...new Set(['PemsTaskTemplates','PemsTaskTemplateVersions',...CHILDREN,'PemsReplacementEvidenceBlobs','PemsTaskCoreAudit','PemsTaskHandoffEvents',...Array.from(tables.keys()).filter(k=>/^PemsR(?:[4-9]|1[0-3])[A-Za-z]+$/.test(k)).sort()])]){
    if(tables.get(table)?.has('Id')&&!Object.hasOwn(groups,table))groups[table]=await population(tx,table,'1=1',['Id',...(tables.get(table).has('TaskInstanceId')?['TaskInstanceId']:[])]);
   }
-  const guards=['TR_R15LegacyControl','TR_R15LegacyPemsAdmission',...(tables.has('Tasks')?['TR_R15LegacyTasksAdmission']:[]),...(tables.has('Actions')?['TR_R15LegacyActionsAdmission']:[])];
+  const guards=['TR_R15LegacyControl','TR_R15LegacyPemsAdmission','TR_R15ArchivedLegacyTemplates','TR_R15ArchivedLegacyVersions','TR_R15Immutable_TasksLegacyAdmissionAudit','TR_R15Immutable_TasksR15ReleaseEvidence',...CHILDREN.filter(t=>tables.get(t)?.has('TaskInstanceId')).map(t=>'TR_R15Archived_'+t),...(tables.has('PemsRecurrenceLog')?['TR_R15LegacyRecurrence']:[]),...(tables.has('Tasks')?['TR_R15LegacyTasksAdmission']:[]),...(tables.has('Actions')?['TR_R15LegacyActionsAdmission']:[])];
   const g=(await tx.request().input('names',sql.NVarChar(sql.MAX),JSON.stringify(guards)).query("SELECT COUNT(*) n FROM sys.triggers WHERE is_disabled=0 AND name IN(SELECT value FROM OPENJSON(@names))")).recordset[0];
   const stored=(await tx.request().query("SELECT ProfileKey FROM dbo.PemsTaskProfiles ORDER BY ProfileKey")).recordset.map(r=>r.ProfileKey);
   return {control,runtime:shared,groups,openLegacy:groups.legacyPems.unresolved+(groups.Tasks?.unresolved||0)+(groups.Actions?.unresolved||0),guardsReady:Number(g.n)===guards.length,allProfilesPresent:stored.length===14&&profiles.every(p=>stored.includes(p.profileKey))};
