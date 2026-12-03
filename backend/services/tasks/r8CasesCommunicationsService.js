@@ -1140,8 +1140,54 @@ function makeR8({sql,getPool,resolveAccessProfile,security,explicitSeller,
    });
  }
 
+ async function findExisting({actorId,taskId,kind,sellerId,marketplace,
+   provider,providerAccountId,externalCaseId,sourceAccountId,externalThreadId}){
+   if(!['CASE','CONVERSATION'].includes(kind))
+     throw invalid('Select case or conversation identity for duplicate lookup.');
+   sellerId=contracts.id(sellerId);
+   marketplace=policy.text(marketplace,'marketplace',{max:50});
+   return transaction(null,async tx=>{
+     const state=await authorized(tx,actorId,taskId,'view');
+     assertBoundSeller(state,sellerId,marketplace);
+     if((kind==='CASE'&&state.profileKey!=='SUPPORT_CASES')||
+       (kind==='CONVERSATION'&&state.profileKey!=='SELLER_COMMUNICATION'))
+       throw conflict('Provider identity lookup does not belong to this task profile.');
+     const req=tx.request().input('seller',sql.VarChar(50),sellerId)
+       .input('market',sql.VarChar(50),security.market(marketplace));
+     let result;
+     if(kind==='CASE'){
+       if(!['AMAZON','FLIPKART','MYNTRA','AJIO','OTHER'].includes(provider))
+         throw invalid('Provide a verified provider identifier.');
+       result=(await req.input('provider',sql.VarChar(30),provider)
+         .input('account',sql.NVarChar(100),
+           policy.text(providerAccountId,'provider account',{max:100}))
+         .input('external',sql.NVarChar(120),
+           policy.text(externalCaseId,'external case number',{max:120})).query(
+         "SELECT TOP(1) c.Id id,c.ExternalCaseId externalId,c.Subject subject,"+
+         "c.Category category,c.Status status,c.OwnerId ownerId,"+
+         "c.NextAction nextAction,c.NextFollowUpAtUtc nextFollowUpAtUtc "+
+         "FROM dbo.PemsR8Cases c WHERE SellerId=@seller AND Marketplace=@market "+
+         "AND Provider=@provider AND ProviderAccountId=@account AND ExternalCaseId=@external"
+       )).recordset[0]||null;
+     }else{
+       result=(await req.input('account',sql.NVarChar(100),
+         policy.text(sourceAccountId,'communication source account',{max:100}))
+         .input('external',sql.NVarChar(120),
+           policy.text(externalThreadId,'external query reference',{max:120})).query(
+         "SELECT TOP(1) c.Id id,c.ExternalThreadId externalId,"+
+         "c.Subject subject,c.Channel channel,c.Status status,c.OwnerId ownerId,"+
+         "c.NextAction nextAction,c.NextFollowUpAtUtc nextFollowUpAtUtc "+
+         "FROM dbo.PemsR8Conversations c WHERE SellerId=@seller AND Marketplace=@market "+
+         "AND SourceAccountId=@account AND ExternalThreadId=@external"
+       )).recordset[0]||null;
+     }
+     return {kind,found:Boolean(result),record:result||null,
+       reuseRequiresCurrentOwner:true,verifiedExternalDelivery:false};
+   });
+ }
+
  // R8_METHODS
- return {status,publish,publishedPolicy,assign,list,detail,createCase,caseEvent,caseTimeline,createConversation,conversationEvent,conversationTimeline,sealedSubmission,command,review};
+ return {status,publish,publishedPolicy,assign,list,detail,createCase,caseEvent,caseTimeline,createConversation,conversationEvent,conversationTimeline,sealedSubmission,command,review,findExisting};
 }
 let live;
 function service(){
@@ -1152,5 +1198,5 @@ function service(){
  }
  return live;
 }
-const METHODS=['status','publish','publishedPolicy','assign','list','detail','createCase','caseEvent','caseTimeline','createConversation','conversationEvent','conversationTimeline','sealedSubmission','command','review'];
+const METHODS=['status','publish','publishedPolicy','assign','list','detail','createCase','caseEvent','caseTimeline','createConversation','conversationEvent','conversationTimeline','sealedSubmission','command','review','findExisting'];
 module.exports={enabled,makeR8,...Object.fromEntries(METHODS.map(name=>[name,args=>service()[name](args)]))};
