@@ -346,7 +346,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
     return transaction(async tx=>{
       const user=await actor(tx,actorId);
       const task=(await tx.request().input('tid',sql.VarChar(50),taskId)
-        .query('SELECT Id,TemplateId,AssignedTo,ReviewerId,Status,ReplacementVersionId,ReplacementOccurrenceUtc FROM dbo.PemsTaskInstances WHERE Id=@tid AND ReplacementVersionId IS NOT NULL;')).recordset[0];
+        .query('SELECT Id,TemplateId,AssignedTo,ReviewerId,Status,ReplacementVersionId,ReplacementOccurrenceUtc FROM dbo.PemsTaskInstances WHERE Id=@tid AND ReplacementVersionId IS NOT NULL AND Source=\'REPLACEMENT\';')).recordset[0];
       if(!task)throw error('TASK_NOT_FOUND','Task not found.',404);
       const sellers=await taskPortfolio(tx,taskId);
       assertTask(user,task,sellers,'view',deps);
@@ -379,7 +379,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
       const make=()=>tx.request().input('uid',sql.VarChar(50),user.Id).input('allowed',sql.NVarChar(sql.MAX),JSON.stringify(sellers.map(s=>s.Id)));
       // Full-portfolio predicate: do not return counts or details for a task
       // with even one revoked or mismatched seller assignment.
-      const where="i.AssignedTo=@uid AND i.ReplacementVersionId IS NOT NULL AND EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b WHERE b.TaskInstanceId=i.Id) AND NOT EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b WHERE b.TaskInstanceId=i.Id AND (b.MarketplaceSnapshot IS NULL OR b.MarketplaceSnapshot<>'amazon.in' OR NOT EXISTS(SELECT 1 FROM OPENJSON(@allowed) j WHERE j.value=b.SellerId)))";
+      const where="i.AssignedTo=@uid AND i.ReplacementVersionId IS NOT NULL AND i.Source='REPLACEMENT' AND EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b WHERE b.TaskInstanceId=i.Id) AND NOT EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b WHERE b.TaskInstanceId=i.Id AND (b.MarketplaceSnapshot IS NULL OR b.MarketplaceSnapshot<>'amazon.in' OR NOT EXISTS(SELECT 1 FROM OPENJSON(@allowed) j WHERE j.value=b.SellerId)))";
       const total=(await make().query('SELECT COUNT_BIG(*) n FROM dbo.PemsTaskInstances i WHERE '+where+';')).recordset[0].n;
       const rows=(await make().input('skip',sql.Int,(page-1)*limit).input('take',sql.Int,limit)
         .query('SELECT i.Id id,i.Title title,i.Status status,i.ReviewStatus reviewStatus,i.ReplacementRevision revision,i.DueDate dueDate,i.ReplacementVersionId versionId,i.ReplacementOccurrenceUtc occurrenceAt,(SELECT COUNT(*) FROM dbo.PemsTaskBrands b WHERE b.TaskInstanceId=i.Id) portfolioCount FROM dbo.PemsTaskInstances i WHERE '+where+' ORDER BY i.DueDate,i.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;')).recordset;
@@ -387,7 +387,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
     });
   }
   async function lockEmployeeTask(tx,user,taskId){
-    const task=(await tx.request().input('tid',sql.VarChar(50),id(taskId)).query('SELECT Id,AssignedTo,ReviewerId,Status,ReviewStatus,Title,Description,DueDate,ReplacementVersionId,ReplacementRevision,ReplacementReworkAfterRevision,ViewDefinitionSnapshot FROM dbo.PemsTaskInstances WITH(UPDLOCK,HOLDLOCK) WHERE Id=@tid AND ReplacementVersionId IS NOT NULL;')).recordset[0];
+    const task=(await tx.request().input('tid',sql.VarChar(50),id(taskId)).query('SELECT Id,AssignedTo,ReviewerId,Status,ReviewStatus,Title,Description,DueDate,ReplacementVersionId,ReplacementRevision,ReplacementReworkAfterRevision,ViewDefinitionSnapshot FROM dbo.PemsTaskInstances WITH(UPDLOCK,HOLDLOCK) WHERE Id=@tid AND ReplacementVersionId IS NOT NULL AND Source=\'REPLACEMENT\';')).recordset[0];
     if(!task)throw error('TASK_NOT_FOUND','Task not found.',404);
     const sellers=await taskPortfolio(tx,taskId);
     assertTask(user,task,sellers,'execute',{...deps,active:true});
@@ -423,7 +423,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
       let sellers=[];
       try{sellers=await portfolio(tx,user,'amazon.in');}catch(e){if(e.code!=='TASK_PORTFOLIO_UNAVAILABLE')throw e;}
       const scoped=()=>({request:tx.request().input('uid',sql.VarChar(50),user.Id).input('allowed',sql.NVarChar(sql.MAX),JSON.stringify(sellers.map(s=>s.Id))),
-        where:"i.AssignedTo=@uid AND i.ReplacementVersionId IS NOT NULL AND EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b WHERE b.TaskInstanceId=i.Id) AND NOT EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b WHERE b.TaskInstanceId=i.Id AND (b.MarketplaceSnapshot IS NULL OR b.MarketplaceSnapshot<>'amazon.in' OR NOT EXISTS(SELECT 1 FROM OPENJSON(@allowed) j WHERE j.value=b.SellerId)))"});
+        where:"i.AssignedTo=@uid AND i.ReplacementVersionId IS NOT NULL AND i.Source='REPLACEMENT' AND EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b WHERE b.TaskInstanceId=i.Id) AND NOT EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b WHERE b.TaskInstanceId=i.Id AND (b.MarketplaceSnapshot IS NULL OR b.MarketplaceSnapshot<>'amazon.in' OR NOT EXISTS(SELECT 1 FROM OPENJSON(@allowed) j WHERE j.value=b.SellerId)))"});
       return outbox.read(tx,sql,user.Id,{cursor,limit},scoped);
     });
   }

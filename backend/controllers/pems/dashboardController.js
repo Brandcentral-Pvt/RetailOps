@@ -19,7 +19,7 @@ const { resolveSellerScope, buildScopeClause, applyScopeInputs } = require('../.
 function scopeFor(req, alias = '') {
   const scope = resolveSellerScope(req.user, req.query?.sellerId);
   const { clause, params } = buildScopeClause(scope, alias);
-  return { scope, clause: ` AND ISNULL(${alias ? alias + '.' : ''}Source,'') <> 'REPLACEMENT'${clause}`, params, bind: (r) => applyScopeInputs(r, params, sql) };
+  return { scope, clause: ` AND ISNULL(${alias ? alias + '.' : ''}Source,'') <> 'REPLACEMENT' AND ${alias ? alias + '.' : ''}ReplacementVersionId IS NULL${clause}`, params, bind: (r) => applyScopeInputs(r, params, sql) };
 }
 
 // ═══════════════════════════════════════════════════════

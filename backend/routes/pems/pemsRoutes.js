@@ -3,7 +3,7 @@ const router = express.Router();
 const { auth, requirePermission, requireAnyPermission } = require('../../middleware/auth');
 const { requireTaskAccess, requireTaskView, requireTaskExecutor, requireTaskReviewer, requireTaskTransition, requireGlobalPemsRole } = require('../../middleware/pemsAccess');
 const ctrl = require('../../controllers/pems/pemsController');
-const { cacheRoute, invalidateCache } = require('../../middleware/cache');
+const { invalidateCache } = require('../../middleware/cache');
 const privateRead = (req, res, next) => { res.set('Cache-Control', 'private, no-store'); next(); };
 
 // R2 contracts are additive and explicitly disabled in production.
@@ -27,6 +27,7 @@ router.use('/r10/po', require('./r10PoRoutes'));
 router.use('/r11/listing', require('./r11ListingRoutes'));
 router.use('/r12/performance', require('./r12PerformanceRoutes'));
 router.use('/r13/reports', require('./r13ReportRoutes'));
+router.use('/r14/operations', require('./r14OperationsRoutes'));
 
 // ── Replacement Template Studio (non-production foundation gate) ──
 router.use('/replacement/studio', require('./replacementStudioRoutes'));
@@ -60,8 +61,8 @@ router.post('/routine/generate', auth, requirePermission('tasks_manage'), ctrl.g
 // getInstanceById uses the *view* level check: you may read a task in your
 // sellers even if it is assigned to someone else. Every write below uses the
 // stricter 'act' check (seller scope AND assigned to / reviewing you).
-router.get('/instances', auth, cacheRoute('pems:instances', 30), ctrl.getInstances);
-router.get('/instances/:id', auth, requireTaskView, cacheRoute('pems:instances', 60), ctrl.getInstanceById);
+router.get('/instances', auth, privateRead, ctrl.getInstances);
+router.get('/instances/:id', auth, requireTaskView, privateRead, ctrl.getInstanceById);
 router.post('/instances', auth, requirePermission('tasks_manage'), invalidateCache('pems:instances'), ctrl.createInstance);
 router.post('/instances/bulk/transition', auth, invalidateCache('pems:instances'), ctrl.bulkTransition);
 router.post('/instances/:id/transition', auth, requireTaskTransition, invalidateCache('pems:instances'), ctrl.transitionStatus);
@@ -90,21 +91,21 @@ router.get('/reviews/stats', auth, requirePermission('tasks_approve'), ctrl.getR
 router.get('/my-day', auth, ctrl.getMyDay);
 
 // ── Dashboard ──
-router.get('/dashboard/kpis', auth, cacheRoute('pems:dashboard', 120), ctrl.getDashboardKPIs);
-router.get('/dashboard/seller-performance', auth, cacheRoute('pems:dashboard', 120), ctrl.getSellerPerformance);
-router.get('/dashboard/department-performance', auth, cacheRoute('pems:dashboard', 120), ctrl.getDepartmentPerformance);
-router.get('/dashboard/brand-manager-performance', auth, cacheRoute('pems:dashboard', 120), ctrl.getBrandManagerPerformance);
-router.get('/dashboard/reviewer-performance', auth, cacheRoute('pems:dashboard', 120), ctrl.getReviewerPerformance);
-router.get('/dashboard/risk-panel', auth, cacheRoute('pems:dashboard', 120), ctrl.getRiskPanel);
-router.get('/dashboard/top-performers', auth, cacheRoute('pems:dashboard', 120), ctrl.getTopPerformers);
+router.get('/dashboard/kpis', auth, privateRead, ctrl.getDashboardKPIs);
+router.get('/dashboard/seller-performance', auth, privateRead, ctrl.getSellerPerformance);
+router.get('/dashboard/department-performance', auth, privateRead, ctrl.getDepartmentPerformance);
+router.get('/dashboard/brand-manager-performance', auth, privateRead, ctrl.getBrandManagerPerformance);
+router.get('/dashboard/reviewer-performance', auth, privateRead, ctrl.getReviewerPerformance);
+router.get('/dashboard/risk-panel', auth, privateRead, ctrl.getRiskPanel);
+router.get('/dashboard/top-performers', auth, privateRead, ctrl.getTopPerformers);
 router.post('/dashboard/refresh-sla', auth, requireGlobalPemsRole, ctrl.refreshSLA);
 router.post('/dashboard/check-escalations', auth, requireGlobalPemsRole, ctrl.checkEscalations);
 
 // ── Enterprise Dashboard (3 consolidated endpoints) ──
 const dc = require('../../controllers/pems/dashboardController');
-router.get('/dashboard/summary', auth, cacheRoute('pems:dashboard', 60), dc.getSummary);
-router.get('/dashboard/live-tasks', auth, cacheRoute('pems:dashboard', 30), dc.getLiveTasks);
-router.get('/dashboard/activity-feed', auth, cacheRoute('pems:dashboard', 30), dc.getActivityFeed);
+router.get('/dashboard/summary', auth, privateRead, dc.getSummary);
+router.get('/dashboard/live-tasks', auth, privateRead, dc.getLiveTasks);
+router.get('/dashboard/activity-feed', auth, privateRead, dc.getActivityFeed);
 
 // ── V3: Template Detail + Assignment Rules ──
 router.get('/templates/:id/detail', auth, requirePermission('tasks_manage'), privateRead, ctrl.getTemplateDetail);
@@ -112,13 +113,13 @@ router.put('/templates/:templateId/assignment-rules', auth, requirePermission('t
 router.post('/recalculate-progress', auth, requireGlobalPemsRole, ctrl.recalculateProgress);
 
 // ── Notifications ──
-router.get('/notifications', auth, cacheRoute('pems:notifications', 15), ctrl.getNotifications);
+router.get('/notifications', auth, privateRead, ctrl.getNotifications);
 router.post('/notifications/:id/read', auth, ctrl.markNotificationRead);
 router.post('/notifications/read-all', auth, ctrl.markAllNotificationsRead);
 
 // ── Merged Notifications ──
 const { getMergedNotifications } = require('../../services/pems/notificationMergeService');
-router.get('/notifications/merged', auth, cacheRoute('pems:notifications', 15), async (req, res) => {
+router.get('/notifications/merged', auth, privateRead, async (req, res) => {
   try {
     const userId = req.user?.Id || req.user?.id;
     if (!userId) return res.json({ success: true, data: [], unreadCount: 0 });
@@ -130,12 +131,12 @@ router.get('/notifications/merged', auth, cacheRoute('pems:notifications', 15), 
 });
 
 // ── Automation (ruleset) stats ──
-router.get('/automation-stats', auth, cacheRoute('pems:instances', 30), ctrl.getAutomationStats);
+router.get('/automation-stats', auth, privateRead, ctrl.getAutomationStats);
 
 // ── Dynamic Data Sources ──
-router.get('/sellers', auth, cacheRoute('pems:meta', 300), ctrl.getSellers);
-router.get('/brand-managers', auth, cacheRoute('pems:meta', 300), ctrl.getBrandManagers);
-router.get('/reviewers', auth, cacheRoute('pems:meta', 300), ctrl.getReviewers);
+router.get('/sellers', auth, privateRead, ctrl.getSellers);
+router.get('/brand-managers', auth, privateRead, ctrl.getBrandManagers);
+router.get('/reviewers', auth, privateRead, ctrl.getReviewers);
 
 // ── Demo Seed ──
 router.post('/seed-demo', auth, requireGlobalPemsRole, async (req, res) => {
