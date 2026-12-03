@@ -88,6 +88,9 @@ function assess({item,legacy,observation,config,policyHash,atUtc}){
   const blockers=[];
   if(item.outcome!=='VERIFIED'||item.verificationState!=='RECOVERED'||!item.proofId)
     blockers.push('NO_SEALED_R6_RECOVERY');
+  if(!item.submissionId||item.proofJobSubmissionId!==item.submissionId||
+    !['SUBMITTED','APPROVED'].includes(item.taskStatus))
+    blockers.push('SUPERSEDED_SUBMISSION_OR_TASK_STATE');
   if(!exact)blockers.push('PROOF_SCOPE_OR_POLICY_MISMATCH');
   if(!sameIncident)blockers.push('LEGACY_INCIDENT_IDENTITY_MISMATCH');
   else if(legacy.Status!=='OPEN')blockers.push('LEGACY_INCIDENT_NOT_OPEN');
@@ -136,9 +139,11 @@ function assess({item,legacy,observation,config,policyHash,atUtc}){
       proofObservedAtUtc:Number.isFinite(proofAt)?new Date(proofAt).toISOString():null,
       proofReceivedAtUtc:Number.isFinite(proofReceiptAt)?new Date(proofReceiptAt).toISOString():null,
       proofRequestStartedAtUtc:Number.isFinite(proofStartAt)?new Date(proofStartAt).toISOString():null,
+      proofAdapterKey:item.proofAdapterKey||null,
       proofScope:[item.proofSellerId,item.proofMarketplace,item.proofCatalogId,
         item.proofAsin,item.proofPolicyHash],
-      submission:item.submissionId||null,submittedAtUtc:item.submittedAtUtc||null,
+      submission:item.submissionId||null,proofJobSubmission:item.proofJobSubmissionId||null,
+      taskStatus:item.taskStatus||null,submittedAtUtc:item.submittedAtUtc||null,
       catalog:[item.catalogStatus,item.catalogSellerId,item.catalogAsin,
         item.sellerActive,item.sellerMarketplace],
       incident:[legacy?.Id||null,legacy?.SellerId||null,legacy?.Channel||null,
