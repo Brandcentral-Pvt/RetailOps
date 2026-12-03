@@ -44,6 +44,34 @@ const Status=({value})=><Tag color={
   ['APPROVED','VERIFIED','RECOVERED'].includes(value)?'green':
   ['SUBMITTED','PENDING','RETRY','LEASED'].includes(value)?'blue':
   ['REWORK','ESCALATED'].includes(value)?'orange':value==='OPEN'?'red':'default'}>{pretty(value)}</Tag>;
+function EscalationInbox({mode,onOpen,onDenied}){
+  const [items,setItems]=useState([]),[loading,setLoading]=useState(true),[error,setError]=useState('');
+  const refresh=useCallback(async()=>{
+    setLoading(true);
+    try{
+      const response=await tasksApi.r6Escalations(mode);
+      setItems(response.data?.escalations||[]);setError('');
+    }catch(e){
+      if(isDenied(e)){setItems([]);onDenied?.();}
+      else setError(e?.message||'Unable to read OOS escalations.');
+    }finally{setLoading(false);}
+  },[mode,onDenied]);
+  useEffect(()=>{void refresh();},[refresh]);
+  return <Card size="small" title="Stock verification escalations"
+    data-testid="r6-escalation-inbox" extra={<Button size="small"
+      onClick={refresh} loading={loading}>Refresh</Button>}>
+    {error&&<Alert type="error" showIcon message={error}/>}
+    {loading&&!items.length?<Spin/>:items.length?items.map(item=>
+      <div className="r6-escalation r6-heading" key={item.id}>
+        <div><strong>{item.asin}</strong> | {pretty(item.reason)}
+          <div className="r6-muted">Seller {item.sellerId} | Incident {item.incidentId}</div>
+          <div className="r6-muted">Current reviewer {item.reviewerId||'Unassigned'} | Fallback {item.fallbackQueue}</div>
+        </div>
+        <Button size="small" onClick={()=>onOpen(item.taskId)}>Open task</Button>
+      </div>):<Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
+      description="No currently accessible verification escalations"/>}
+  </Card>;
+}
 function ActionDrawer({item,task,onClose,onSaved,onDenied}){
   const [form,setForm]=useState({disposition:'INVESTIGATING',sourceKey:'MANUAL',
     note:'',externalReceipt:'',etaDate:'',followUpDate:''});
@@ -348,6 +376,7 @@ function ManagerSetup({onOpen,onDenied}){
     {commands.pending&&<Button onClick={()=>commands.pending.name==='publish'?publish():doAssign()}>
       Retry same request</Button>}
     {error&&<Alert type="error" showIcon message={error}/>}
+    <EscalationInbox mode="management" onOpen={onOpen} onDenied={onDenied}/>
     <Typography.Title level={5}>Current OOS assignments</Typography.Title>
     {work.length?work.map(t=><Button block key={t.id} onClick={()=>onOpen(t.id)}>
       {t.title} | {t.id.slice(0,8)} | {pretty(t.status)}</Button>):
@@ -412,6 +441,7 @@ export default function OosR6Page(){
     {selected?<TaskFrame taskId={selected} mode={mode} onBack={back} onDenied={denied}/>:
       mode==='management'?<ManagerSetup onOpen={open} onDenied={denied}/>:
       <section className="r6-panel" data-testid="r6-task-list">
+        {mode==='review'&&<EscalationInbox mode="review" onOpen={open} onDenied={denied}/>}
         <div className="r6-heading"><Typography.Title level={5}>
           {mode==='review'?'Assigned independent reviews':'Assigned monitoring'}
         </Typography.Title><Button onClick={load} loading={loading} icon={<RefreshCw size={14}/>}>Refresh</Button></div>
