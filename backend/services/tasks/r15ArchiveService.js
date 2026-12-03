@@ -28,16 +28,16 @@ function makeArchive({sql,getPool,resolveAccessProfile,security,explicitSeller})
    return {table,columns,scope,who,reviewer,projection:["t.Id id",col(kind==='TEMPLATES'?'Name':'Title')+' title',col('Status',kind==='TEMPLATES'?"CASE WHEN t.IsActive=1 THEN 'ACTIVE' ELSE 'INACTIVE' END":"NULL")+' status',col('SellerId')+' sellerId',who+' assignedTo',reviewer+' reviewerId',col('Priority')+' priority',col('CreatedAt')+' createdAt',col('DueDate')+' dueAt',col('Description')+' description'].join(',')};
  }
  function requestScope(tx,user,spec,kind){
-   const req=tx.request().input('actor',sql.VarChar(50),user.Id).input('manager',sql.Bit,manager(user)).input('unrestrictedMarket',sql.Bit,security.marketScope(user)===null);
+   const req=tx.request().input('actor',sql.VarChar(50),user.Id).input('manager',sql.Bit,manager(user)).input('reviewAllowed',sql.Bit,grant(user,'tasks_approve')).input('unrestrictedMarket',sql.Bit,security.marketScope(user)===null);
    if(kind==='TEMPLATES')return {req,where:spec.scope};
    const sellers=security.bindScope(req,sql,user,{},'s');
    const allowSeller="SELECT s.Id,"+security.marketplaceSql('s')+" market FROM dbo.Sellers s"+sellers+" AND NULLIF(LTRIM(RTRIM(s.Marketplace)),'') IS NOT NULL";
    const single=spec.columns.has('SellerId')?"(t.SellerId IS NULL OR EXISTS(SELECT 1 FROM ("+allowSeller+") a WHERE a.Id=t.SellerId))":'1=1';
    const portfolio=kind==='PEMS'?" AND NOT EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b LEFT JOIN ("+allowSeller+") a ON a.Id=b.SellerId WHERE b.TaskInstanceId=t.Id AND (a.Id IS NULL OR (b.MarketplaceSnapshot IS NOT NULL AND b.MarketplaceSnapshot<>a.market)))":"";
-   const party="(@manager=1 OR "+spec.who+"=@actor OR "+spec.reviewer+"=@actor)";
+   const party="(@manager=1 OR "+spec.who+"=@actor OR "+"(@reviewAllowed=1 AND "+spec.reviewer+"=@actor))";
    const hasSeller=spec.columns.has('SellerId')?'t.SellerId IS NOT NULL':'1=0';
    const nonempty=kind==='PEMS'?"("+hasSeller+" OR EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b WHERE b.TaskInstanceId=t.Id))":hasSeller;
-   return {req,where:spec.scope+" AND "+single+portfolio+" AND "+party+" AND ("+nonempty+" OR (@unrestrictedMarket=1 AND (@manager=1 OR "+spec.who+"=@actor OR "+spec.reviewer+"=@actor)))"};
+   return {req,where:spec.scope+" AND "+single+portfolio+" AND "+party+" AND ("+nonempty+" OR (@unrestrictedMarket=1 AND (@manager=1 OR "+spec.who+"=@actor OR (@reviewAllowed=1 AND "+spec.reviewer+"=@actor))))"};
  }
  async function scopedRow(tx,user,kind,id,schema){
    const spec=kindSpec(schema,kind,user);if(!spec)throw missing('Retained record not found.');
