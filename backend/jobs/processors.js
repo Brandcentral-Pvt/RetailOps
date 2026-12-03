@@ -97,6 +97,7 @@ function registerTaskProcessors() {
   if (sq) {
     sq.process(async (job) => {
       try {
+        await require('../services/legacyTaskAdmission').assertDelivery(null,{expectedEpoch:job?.data?.legacyControlEpoch,requireEpoch:true});
         const pemsService = require('../services/pems/pemsService');
         return await pemsService.checkEscalations({ force: true, expectedEpoch: job?.data?.taskControlEpoch, requireEpoch: true });
       } catch (err) {
@@ -111,7 +112,7 @@ function registerTaskProcessors() {
       const { type, userId, title, message, actionUrl, taskInstanceId } = job.data;
       const pemsService = require('../services/pems/pemsService');
       const admission = await controlledJob('deliver', job, async (tx, token) => {
-        await require('../services/legacyTaskAdmission').assertDelivery(tx);
+        await require('../services/legacyTaskAdmission').assertDelivery(tx,{expectedEpoch:job?.data?.legacyControlEpoch,requireEpoch:true});
         await pemsService.createNotification({ userId, type, title, message, actionUrl, taskInstanceId }, tx);
         return { ok: true, taskControlEpoch: token.epoch };
       });
