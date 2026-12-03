@@ -240,6 +240,13 @@ suite('R7 approved-price source and immutable dispute lifecycle on real SQL Serv
      .rejects.toThrow();
  });
  test('vendor handoff, attributed response and later recheck remain unverified',async()=>{
+   await expect(service.createHandoff({
+     actorId:'admin',taskId,requestId:'unreviewed-target',expectedRevision:revision,
+     itemId,ownerId:'worker',recipientName:'Vendor pricing manager',
+     externalReference:'approved-dispute-reference-01',
+     proposedCorrection:'99.00',dueAtUtc:future(300),
+     reason:'Attempted change to a target that was never approved in the baseline'
+   })).rejects.toHaveProperty('status',400);
    const created=await service.createHandoff({
      actorId:'admin',taskId,requestId:'r7-handoff',
      expectedRevision:revision,itemId,ownerId:'worker',
