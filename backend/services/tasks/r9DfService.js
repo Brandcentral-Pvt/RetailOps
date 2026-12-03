@@ -916,8 +916,173 @@ function makeDfR9({sql,getPool,resolveAccessProfile,security,explicitSeller,
    });
  }
 
+ async function recordLabelBatch({actorId,taskId,requestId,expectedRevision,batch}){
+   const command=contracts.command({requestId,expectedRevision});
+   // Validate count against the pinned policy inside the authorized transaction.
+   if(!batch||typeof batch!=='object'||!Array.isArray(batch.items))
+     throw invalid('Supply source-based per-shipment batch outcomes.');
+   return transaction('write',async tx=>{
+     const state=await authorized(tx,actorId,taskId,'execute');
+     const {user,row,config}=state;
+     const input=df.labelBatch(batch,config.maxLabelsPerBatch);
+     if(row.Status!=='IN_PROGRESS'||row.ReplacementRevision!==expectedRevision)
+       throw conflict('Label batch logging requires the exact in-progress DF task revision.');
+     if(!config.sourceProvenances.includes('MANUAL_PORTAL'))
+       throw invalid('Manual portal label download evidence is not approved for this DF profile.');
+     if(Date.parse(input.recordedAtUtc)>Date.parse(now()))
+       throw invalid('Label batch record time cannot be in the future.');
+     const receipt=await db.receipt(tx,'R9_LABEL_BATCH',row.Id,user.Id,command,input);
+     if(receipt.replay)return receipt.replay;
+     const orders=[],ids=[];
+     for(const item of input.items){
+       const o=await orderInTask(tx,state,item.orderId);
+       if(o.SourcePath!==input.sourcePath)
+         throw invalid('DF batch cannot combine primary and fallback portal paths.');
+       if(Date.parse(item.occurredAtUtc)>Date.parse(now())||
+         Date.parse(item.occurredAtUtc)<new Date(o.ObservedAtUtc).getTime())
+         throw invalid('Label outcome time is outside its verified source order window.');
+       orders.push(o);ids.push(o.Id);
+     }
+     const parent=orders[0];
+     if(orders.some(o=>o.SellerId!==parent.SellerId||
+       o.SourceAccountId!==parent.SourceAccountId||
+       o.WarehouseId!==parent.WarehouseId||
+       o.SourcePath!==parent.SourcePath))
+       throw invalid('Each label batch must use one exact seller account, warehouse and source path.');
+     const progress=await evaluated(tx,ids,config);
+     for(const item of input.items){
+       const o=orders.find(x=>x.Id===item.orderId),p=progress.get(o.Id);
+       const invoice=p.events.findLast(e=>e.eventType==='INVOICE_RECORDED');
+       if(item.outcome==='SUCCEEDED'){
+         if(!invoice||p.stages.label)
+           throw conflict('Only invoice-backed shipments without downloaded labels may be successful.');
+         if(Date.parse(item.occurredAtUtc)<Date.parse(invoice.occurredAtUtc))
+           throw invalid('A label download cannot predate its accepted invoice evidence.');
+       }else if(!item.nextFollowUpAtUtc||
+         !df.iso(item.nextFollowUpAtUtc)||
+         Date.parse(item.nextFollowUpAtUtc)<=Date.parse(now()))
+         throw invalid('Each failed DF label needs a future owner follow-up.');
+       if(p.events.length&&Date.parse(item.occurredAtUtc)<
+         Date.parse(p.events.at(-1).occurredAtUtc))
+         throw invalid('Label outcome cannot backdate accepted shipment events.');
+     }
+     await grantWrite(tx,sql,row.Id);
+     const batchId=generateId(),ok=input.items.filter(i=>i.outcome==='SUCCEEDED').length;
+     await tx.request().input('id',sql.VarChar(50),batchId)
+       .input('task',sql.VarChar(50),row.Id)
+       .input('version',sql.VarChar(50),row.ReplacementVersionId)
+       .input('ref',sql.NVarChar(120),input.batchReference)
+       .input('source',sql.VarChar(25),input.sourcePath)
+       .input('seller',sql.VarChar(50),parent.SellerId)
+       .input('account',sql.NVarChar(100),parent.SourceAccountId)
+       .input('warehouse',sql.NVarChar(100),parent.WarehouseId)
+       .input('attempted',sql.Int,input.items.length)
+       .input('succeeded',sql.Int,ok)
+       .input('failed',sql.Int,input.items.length-ok)
+       .input('at',sql.DateTime2(3),new Date(input.recordedAtUtc))
+       .input('actor',sql.VarChar(50),user.Id).query(
+       "INSERT dbo.PemsR9LabelBatches(Id,TaskInstanceId,VersionId,BatchReference,"+
+       "SourcePath,SellerId,SourceAccountId,WarehouseId,Attempted,Succeeded,Failed,"+
+       "RecordedAtUtc,ActorId) "+
+       "VALUES(@id,@task,@version,@ref,@source,@seller,@account,@warehouse,"+
+       "@attempted,@succeeded,@failed,@at,@actor)"
+     );
+     const results=[];
+     for(const item of input.items){
+       const o=orders.find(x=>x.Id===item.orderId);
+       const successful=item.outcome==='SUCCEEDED';
+       const eventId=generateId();
+       const eventType=successful?'LABEL_DOWNLOADED':'EXCEPTION_RECORDED';
+       const cutoff=successful?df.localCutoff({
+         atUtc:item.occurredAtUtc,settings:config}):null;
+       const evidenceNote=successful?item.note:
+         'External label download failed ('+item.failureCode+'). '+item.note;
+       await tx.request().input('id',sql.VarChar(50),eventId)
+         .input('order',sql.VarChar(50),o.Id)
+         .input('task',sql.VarChar(50),row.Id)
+         .input('type',sql.VarChar(35),eventType)
+         .input('receipt',sql.NVarChar(200),successful?item.receipt:null)
+         .input('actor',sql.VarChar(50),user.Id)
+         .input('batch',sql.VarChar(50),successful?batchId:null)
+         .input('at',sql.DateTime2(3),new Date(item.occurredAtUtc))
+         .input('note',sql.NVarChar(1200),evidenceNote)
+         .input('next',sql.NVarChar(1200),item.nextAction)
+         .input('follow',sql.DateTime2(3),
+           item.nextFollowUpAtUtc?new Date(item.nextFollowUpAtUtc):null)
+         .input('cutoff',sql.VarChar(30),cutoff)
+         .input('revision',sql.Int,row.ReplacementRevision+1).query(
+         "INSERT dbo.PemsR9OrderEvents(Id,OrderId,TaskInstanceId,EventType,"+
+         "SourceProvenance,ExternalReceipt,StaffKind,PerformedBy,BatchRunId,"+
+         "OccurredAtUtc,Note,NextAction,NextFollowUpAtUtc,CutoffClassification,"+
+         "ActorId,TaskRevision) "+
+         "VALUES(@id,@order,@task,@type,'MANUAL_PORTAL',@receipt,'EMPLOYEE',"+
+         "@actor,@batch,@at,@note,@next,@follow,@cutoff,@actor,@revision)"
+       );
+       await tx.request().input('id',sql.VarChar(50),generateId())
+         .input('batch',sql.VarChar(50),batchId)
+         .input('order',sql.VarChar(50),o.Id)
+         .input('outcome',sql.VarChar(12),item.outcome)
+         .input('receipt',sql.NVarChar(200),item.receipt)
+         .input('failure',sql.NVarChar(80),item.failureCode)
+         .input('occurred',sql.DateTime2(3),new Date(item.occurredAtUtc))
+         .input('note',sql.NVarChar(1200),item.note)
+         .input('event',sql.VarChar(50),successful?eventId:null).query(
+         "INSERT dbo.PemsR9LabelBatchResults(Id,BatchRunId,OrderId,Outcome,"+
+         "ExternalReceipt,FailureCode,OccurredAtUtc,Note,OrderEventId) "+
+         "VALUES(@id,@batch,@order,@outcome,@receipt,@failure,@occurred,@note,@event)"
+       );
+       results.push({orderId:o.Id,outcome:item.outcome,
+         receipt:successful?item.receipt:null,failureCode:item.failureCode,
+         labelCutoff:cutoff,exceptionRecorded:!successful});
+     }
+     const revision=await advance(tx,row,user.Id,row.Status,'DF_LABEL_BATCH_RECORDED',{
+       batchId,attempted:results.length,succeeded:ok,failed:results.length-ok,
+       afterCutoff:results.filter(r=>r.labelCutoff==='AT_OR_AFTER_CUTOFF').length,
+       maxBatchSize:config.maxLabelsPerBatch,noAutomaticPrint:true});
+     await revokeWrite(tx,sql,row.Id);
+     return db.putReceipt(tx,'R9_LABEL_BATCH',row.Id,user.Id,command,receipt.payloadHash,{
+       batchId,taskId:row.Id,revision,attempted:results.length,
+       succeeded:ok,failed:results.length-ok,results,
+       labelsGeneratedByRetailOps:false,
+       printed:0,packed:0,dispatched:0
+     });
+   });
+ }
+ async function labelBatchDetails({actorId,taskId,batchId,page=1,limit=50}){
+   const p=pagination(page,limit);
+   batchId=contracts.id(batchId);
+   return transaction(null,async tx=>{
+     const state=await authorized(tx,actorId,taskId,'view');
+     const b=(await tx.request().input('id',sql.VarChar(50),batchId)
+       .input('task',sql.VarChar(50),state.row.Id).query(
+       "SELECT Id,BatchReference,SourcePath,SellerId,SourceAccountId,WarehouseId,"+
+       "Attempted,Succeeded,Failed,RecordedAtUtc FROM dbo.PemsR9LabelBatches "+
+       "WHERE Id=@id AND TaskInstanceId=@task"
+     )).recordset[0];
+     if(!b)throw missing('This DF label batch is not part of the assigned task.');
+     sellerScope(state,b.SellerId,
+       state.portfolio.find(s=>s.Id===b.SellerId)?.Marketplace);
+     const results=(await tx.request().input('batch',sql.VarChar(50),batchId)
+       .input('skip',sql.Int,p.skip).input('take',sql.Int,p.limit).query(
+       "SELECT r.Id id,r.OrderId orderId,o.ExternalOrderId externalOrderId,"+
+       "o.ShipmentId shipmentId,r.Outcome outcome,r.ExternalReceipt receipt,"+
+       "r.FailureCode failureCode,r.OccurredAtUtc occurredAtUtc,r.Note note,"+
+       "e.CutoffClassification cutoff FROM dbo.PemsR9LabelBatchResults r "+
+       "JOIN dbo.PemsR9Orders o ON o.Id=r.OrderId "+
+       "LEFT JOIN dbo.PemsR9OrderEvents e ON e.Id=r.OrderEventId "+
+       "WHERE r.BatchRunId=@batch ORDER BY o.ExternalOrderId,o.ShipmentId "+
+       "OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY"
+     )).recordset;
+     return {batch:{id:b.Id,batchReference:b.BatchReference,
+       attempted:b.Attempted,succeeded:b.Succeeded,failed:b.Failed,
+       sourcePath:b.SourcePath,warehouseId:b.WarehouseId},
+       results,pagination:{page:p.page,limit:p.limit,total:b.Attempted},
+       sourceIntegrated:false};
+   });
+ }
+
  // R9_MORE
- return {status,publish,publishedPolicy,assign,importOrders,findExisting,list,workspace,orderTimeline,stage,registerManifest,closeManifest};
+ return {status,publish,publishedPolicy,assign,importOrders,findExisting,list,workspace,orderTimeline,stage,registerManifest,closeManifest,recordLabelBatch,labelBatchDetails};
 }
 let live;
 function service(){
@@ -930,5 +1095,5 @@ function service(){
  }
  return live;
 }
-const METHODS=['status','publish','publishedPolicy','assign','importOrders','findExisting','list','workspace','orderTimeline','stage','registerManifest','closeManifest'];
+const METHODS=['status','publish','publishedPolicy','assign','importOrders','findExisting','list','workspace','orderTimeline','stage','registerManifest','closeManifest','recordLabelBatch','labelBatchDetails'];
 module.exports={enabled,makeDfR9,...Object.fromEntries(METHODS.map(k=>[k,args=>service()[k](args)]))};
