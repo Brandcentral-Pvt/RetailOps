@@ -93,4 +93,10 @@ router.post('/tasks/:taskId/batches/:batchId/approval',view,approve,run((req,act
 router.get('/tasks/:taskId/batches/:batchId/source',view,run((req,actorId)=>{
  query(req,[]);return svc.sourceFile({actorId,taskId:req.params.taskId,batchId:req.params.batchId});
 }));
+router.post('/tasks/:taskId/batches/:batchId/reports',view,execute,run((req,actorId)=>{
+ const d=strict(req.body,['requestId','expectedRevision','input']);return svc.recordReport({actorId,taskId:req.params.taskId,batchId:req.params.batchId,...d});
+}));
+router.get('/tasks/:taskId/batches/:batchId/reports/:reportId/source',view,run((req,actorId)=>{
+ query(req,[]);return svc.reportFile({actorId,taskId:req.params.taskId,batchId:req.params.batchId,reportId:req.params.reportId});
+}));
 module.exports=router;
