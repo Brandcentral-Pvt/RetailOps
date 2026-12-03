@@ -259,6 +259,13 @@ suite('R8 source-qualified support cases and seller response clocks on real SQL 
    expect(history.events.some(x=>x.type==='PROVIDER_CLOSED_REPORTED')).toBe(true);
    await expect(query("UPDATE dbo.PemsR8CaseEvents SET EventType='ESCALATED'"))
      .rejects.toThrow();
+   await expect(query("UPDATE dbo.PemsR8Cases SET NextAction='unattributed change',"+
+     "Revision=Revision+1 WHERE Id=@id",{id:caseId})).rejects.toThrow();
+   await expect(query("INSERT dbo.PemsR8IssueLinks(Id,ParentKind,CaseId,SellerId,"+
+     "Marketplace,LinkedTaskId,LinkedProfile,LinkedItemId,ActorId) VALUES "+
+     "('invalid-linked-case','CASE',@case,'s1','amazon.in',@task,"+
+     "'SUPPORT_CASES','wrong-item','worker')",{case:caseId,task:caseTask}))
+     .rejects.toThrow();
    await expect(svc.caseTimeline({actorId:'worker',taskId:commTask,caseId}))
      .rejects.toHaveProperty('status',409);
  });
@@ -293,6 +300,9 @@ suite('R8 source-qualified support cases and seller response clocks on real SQL 
      {id:threadId}))[0];
    expect(Boolean(raw.DeliveryConfirmed)).toBe(false);
    expect(Boolean(raw.BusinessResolved)).toBe(false);
+   await expect(query("UPDATE dbo.PemsR8Conversations SET "+
+     "ResponseDueAtUtc=DATEADD(HOUR,2,ResponseDueAtUtc),"+
+     "Revision=Revision+1 WHERE Id=@id",{id:threadId})).rejects.toThrow();
  });
  test('case and seller work reports seal different ledgers; independent review never resolves business cases',async()=>{
    const caseSubmitted=await svc.command(asActor(caseTask,'SUBMIT',caseRevision));
