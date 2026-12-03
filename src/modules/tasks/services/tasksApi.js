@@ -99,6 +99,7 @@ const tasksApi = {
     call('/pems/r10/po/tasks/'+encodeURIComponent(taskId)+'/reviews',{method:'POST',body}),
   r10Import: (taskId,body) =>
     call('/pems/r10/po/tasks/'+encodeURIComponent(taskId)+'/lines',{method:'POST',body}),
+  r10Followup: (taskId,body) => call('/pems/r10/po/tasks/'+encodeURIComponent(taskId)+'/followups',{method:'POST',body}),
   r10Timeline: (taskId,lineId) => call('/pems/r10/po/tasks/'+encodeURIComponent(taskId)+'/lines/'+encodeURIComponent(lineId)+'/timeline'),
   r10Event: (taskId,lineId,body) => call('/pems/r10/po/tasks/'+encodeURIComponent(taskId)+'/lines/'+encodeURIComponent(lineId)+'/events',{method:'POST',body}),
   // R9 DLY-005: evidence-backed DF order and shipment processing.
