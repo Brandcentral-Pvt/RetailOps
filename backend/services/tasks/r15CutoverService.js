@@ -43,7 +43,7 @@ async function population(tx,table,where,columns){
  // The digest covers exact ordered identities and selected state columns.
  // No row text, customer records or evidence contents leave the database.
  const select=columns.map(k=>'a.'+fixedName(k)+' AS '+fixedName(k)).join(',');
- const sql="SELECT COUNT_BIG(*) total,"+(columns.includes('Status')?"COUNT_BIG(CASE WHEN a.Status IS NULL OR UPPER(a.Status) NOT IN"+terminal+" THEN 1 END) unresolved,":"CAST(0 AS bigint) unresolved,")+"CONVERT(varchar(64),HASHBYTES('SHA2_256',CONVERT(nvarchar(max),(SELECT "+select+" FROM dbo."+fixedName(table)+" a WHERE "+where+" ORDER BY a.Id COLLATE Latin1_General_100_BIN2 FOR JSON PATH,INCLUDE_NULL_VALUES))),2) digest FROM dbo."+fixedName(table)+" a WHERE "+where;
+ const sql="SELECT COUNT_BIG(*) total,"+(columns.includes('Status')?"COUNT_BIG(CASE WHEN a.Status IS NULL OR UPPER(a.Status) NOT IN"+terminal+" THEN 1 END) unresolved,":"CAST(0 AS bigint) unresolved,")+"CONVERT(varchar(64),HASHBYTES('SHA2_256',CONVERT(nvarchar(max),(SELECT "+select+" FROM dbo."+fixedName(table)+" a WHERE "+where+" ORDER BY CONVERT(nvarchar(200),a.Id) COLLATE Latin1_General_100_BIN2 FOR JSON PATH,INCLUDE_NULL_VALUES))),2) digest FROM dbo."+fixedName(table)+" a WHERE "+where;
  const r=(await tx.request().query(sql)).recordset[0];return {total:Number(r.total),unresolved:Number(r.unresolved),digest:String(r.digest).toLowerCase()};
 }
 function makeCutover({sql,getPool,resolveAccessProfile,security,explicitSeller,env=process.env}){
@@ -56,7 +56,7 @@ function makeCutover({sql,getPool,resolveAccessProfile,security,explicitSeller,e
   const groups={legacyPems:await population(tx,'PemsTaskInstances','NOT '+canonical('a'),['Id','Status','ReplacementVersionId']),canonicalPems:await population(tx,'PemsTaskInstances',canonical('a'),['Id','Status','ReplacementVersionId'])};
   for(const table of ['Tasks','Actions'])if(tables.has(table))groups[table]=await population(tx,table,table==='Actions'?standalone('a',links):'1=1',['Id','Status']);
   if(tables.has('Actions'))groups.objectiveActions=await population(tx,'Actions','NOT ('+standalone('a',links)+')',['Id','Status']);
-  for(const table of ['PemsTaskTemplates','PemsTaskTemplateVersions',...CHILDREN,'PemsReplacementEvidenceBlobs','PemsTaskCoreAudit','PemsTaskHandoffEvents']){
+  for(const table of [...new Set(['PemsTaskTemplates','PemsTaskTemplateVersions',...CHILDREN,'PemsReplacementEvidenceBlobs','PemsTaskCoreAudit','PemsTaskHandoffEvents',...Array.from(tables.keys()).filter(k=>/^PemsR(?:[4-9]|1[0-3])[A-Za-z]+$/.test(k)).sort()])]){
    if(tables.get(table)?.has('Id')&&!Object.hasOwn(groups,table))groups[table]=await population(tx,table,'1=1',['Id',...(tables.get(table).has('TaskInstanceId')?['TaskInstanceId']:[])]);
   }
   const guards=['TR_R15LegacyControl','TR_R15LegacyPemsAdmission',...(tables.has('Tasks')?['TR_R15LegacyTasksAdmission']:[]),...(tables.has('Actions')?['TR_R15LegacyActionsAdmission']:[])];
@@ -82,7 +82,7 @@ function makeCutover({sql,getPool,resolveAccessProfile,security,explicitSeller,e
  }
  async function archive({actorId,page=1,limit=25,search='',taskId=null}){
   if(!Number.isInteger(page)||page<1||page>100000||!Number.isInteger(limit)||limit<1||limit>100||typeof search!=='string'||search.length>120)throw invalid('Invalid archive filters.');
-  if(taskId!==null)contracts.id(taskId);
+  if(taskId!==null){contracts.id(taskId);if(page!==1||search)throw invalid('Use an exact task ID without list filters.');}
   return db.transaction(async tx=>{
    const user=await access.actor(tx,actorId);assertCapability(user,'tasks_view');
    const state=await legacy.current(tx,{required:true});
@@ -96,9 +96,10 @@ function makeCutover({sql,getPool,resolveAccessProfile,security,explicitSeller,e
     "AND (@exact IS NULL OR t.Id=@exact) AND (@search='' OR CHARINDEX(@search,COALESCE(t.Title,''))>0 OR CHARINDEX(@search,t.Id)>0);";
    const result=await req.query(scope+
     "SELECT COUNT_BIG(*) total FROM #R15History;SELECT h.Id id,h.Title title,h.Status status,h.AssignedTo assignedTo,h.ReviewerId reviewerId,h.DueDate dueAtUtc,CASE WHEN h.ReplacementVersionId IS NULL THEN 'EXISTING' ELSE 'FOUNDATION' END generation,(SELECT COUNT_BIG(*) FROM dbo.PemsEvidence e WHERE e.TaskInstanceId=h.Id) evidenceCount,(SELECT COUNT_BIG(*) FROM dbo.PemsTaskReviews r WHERE r.TaskInstanceId=h.Id) reviewCount FROM #R15History h ORDER BY h.DueDate DESC,h.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;"+
-    "SELECT e.Id id,e.FileName fileName,e.MimeType mimeType,e.FileSize fileSize FROM dbo.PemsEvidence e JOIN #R15History h ON h.Id=e.TaskInstanceId WHERE @exact IS NOT NULL ORDER BY e.Id;"+
-    "SELECT r.Id id,r.ReviewerId reviewerId,r.Decision decision,r.CreatedAt createdAt FROM dbo.PemsTaskReviews r JOIN #R15History h ON h.Id=r.TaskInstanceId WHERE @exact IS NOT NULL ORDER BY r.CreatedAt,r.Id;DROP TABLE #R15History;DROP TABLE #R15Allowed;");
+    "SELECT TOP(501) e.Id id,e.FileName fileName,e.MimeType mimeType,e.FileSize fileSize FROM dbo.PemsEvidence e JOIN #R15History h ON h.Id=e.TaskInstanceId WHERE @exact IS NOT NULL ORDER BY e.Id;"+
+    "SELECT TOP(501) r.Id id,r.ReviewerId reviewerId,r.Decision decision,r.CreatedAt createdAt FROM dbo.PemsTaskReviews r JOIN #R15History h ON h.Id=r.TaskInstanceId WHERE @exact IS NOT NULL ORDER BY r.CreatedAt,r.Id;DROP TABLE #R15History;DROP TABLE #R15Allowed;");
    if(taskId&&Number(result.recordsets[0][0].total)!==1)throw forbidden();
+   if(result.recordsets[2].length>500||result.recordsets[3].length>500)throw conflict('Historical record exceeds the bounded detail view; use an authorized historical export procedure.');
    return {state,rows:result.recordsets[1],pagination:{page,limit,total:Number(result.recordsets[0][0].total)},evidence:result.recordsets[2],reviews:result.recordsets[3],readOnly:true};
   });
  }
