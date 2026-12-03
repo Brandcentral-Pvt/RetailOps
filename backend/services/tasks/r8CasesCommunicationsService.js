@@ -422,8 +422,177 @@ function makeR8({sql,getPool,resolveAccessProfile,security,explicitSeller,
    });
  }
 
+ async function linkedIssue(tx,user,sellerId,marketplace,parentKind,parentId,input){
+   if(!input.linkedProfile&&!input.linkedTaskId&&!input.linkedItemId)return null;
+   if(!['BUY_BOX_RECOVERY','OOS_REPLENISHMENT','ASP_RECONCILIATION'].includes(input.linkedProfile)||
+     !input.linkedTaskId||!input.linkedItemId)
+     throw invalid('Only existing, exact Buy Box, OOS or ASP task items may be linked.');
+   const target=(await tx.request()
+     .input('task',sql.VarChar(50),contracts.id(input.linkedTaskId))
+     .input('seller',sql.VarChar(50),sellerId)
+     .input('market',sql.VarChar(50),security.market(marketplace)).query(
+     "SELECT TOP(1) t.Id,t.AssignedTo,t.ReviewerId,t.Status,"+
+     "v.ProfileKey FROM dbo.PemsTaskInstances t "+
+     "JOIN dbo.PemsTaskTemplateVersions v ON v.Id=t.ReplacementVersionId "+
+     "JOIN dbo.PemsTaskBrands b ON b.TaskInstanceId=t.Id "+
+     "WHERE t.Id=@task AND b.SellerId=@seller AND b.MarketplaceSnapshot=@market"
+   )).recordset[0];
+   if(!target||target.ProfileKey!==input.linkedProfile)throw forbidden();
+   const portfolio=await access.taskPortfolio(tx,target.Id);
+   assertTask(user,target,portfolio,'view',deps);
+   const identity=(await tx.request()
+     .input('task',sql.VarChar(50),target.Id)
+     .input('item',sql.VarChar(50),contracts.id(input.linkedItemId))
+     .input('seller',sql.VarChar(50),sellerId).query(
+     "SELECT Id FROM dbo.PemsTaskCatalogItems WHERE TaskInstanceId=@task "+
+     "AND Id=@item AND SellerId=@seller"
+   )).recordset[0];
+   if(!identity)throw missing('Linked business item is not in the current authorized seller task.');
+   const linked=(await tx.request().input('parent',sql.VarChar(50),parentId)
+     .input('task',sql.VarChar(50),target.Id)
+     .input('item',sql.VarChar(50),identity.Id).query(
+     "SELECT TOP(1) Id FROM dbo.PemsR8IssueLinks WITH(UPDLOCK,HOLDLOCK) "+
+     "WHERE "+(parentKind==='CASE'?"CaseId=@parent":"ConversationId=@parent")+
+     " AND LinkedTaskId=@task AND LinkedItemId=@item"
+   )).recordset[0];
+   if(linked)return linked.Id;
+   const linkId=generateId();
+   await tx.request().input('id',sql.VarChar(50),linkId)
+     .input('kind',sql.VarChar(12),parentKind)
+     .input('case',sql.VarChar(50),parentKind==='CASE'?parentId:null)
+     .input('conversation',sql.VarChar(50),
+       parentKind==='CONVERSATION'?parentId:null)
+     .input('seller',sql.VarChar(50),sellerId)
+     .input('market',sql.VarChar(50),security.market(marketplace))
+     .input('task',sql.VarChar(50),target.Id)
+     .input('profile',sql.VarChar(50),target.ProfileKey)
+     .input('item',sql.VarChar(50),identity.Id)
+     .input('actor',sql.VarChar(50),user.Id).query(
+     "INSERT dbo.PemsR8IssueLinks(Id,ParentKind,CaseId,ConversationId,"+
+     "SellerId,Marketplace,LinkedTaskId,LinkedProfile,LinkedItemId,ActorId) "+
+     "VALUES(@id,@kind,@case,@conversation,@seller,@market,@task,@profile,@item,@actor)"
+   );
+   return linkId;
+ }
+ async function bind(tx,taskId,kind,sourceId,sellerId,marketplace,userId){
+   const column=kind==='CASE'?'CaseId':'ConversationId';
+   const prior=(await tx.request().input('task',sql.VarChar(50),taskId)
+     .input('source',sql.VarChar(50),sourceId).query(
+     "SELECT TOP(1) Id FROM dbo.PemsR8TaskBindings WITH(UPDLOCK,HOLDLOCK) "+
+     "WHERE TaskInstanceId=@task AND "+column+"=@source"
+   )).recordset[0];
+   if(prior)return {bindingId:prior.Id,created:false};
+   const bindingId=generateId();
+   await tx.request().input('id',sql.VarChar(50),bindingId)
+     .input('task',sql.VarChar(50),taskId)
+     .input('kind',sql.VarChar(12),kind)
+     .input('case',sql.VarChar(50),kind==='CASE'?sourceId:null)
+     .input('conversation',sql.VarChar(50),kind==='CONVERSATION'?sourceId:null)
+     .input('seller',sql.VarChar(50),sellerId)
+     .input('market',sql.VarChar(50),security.market(marketplace))
+     .input('actor',sql.VarChar(50),userId).query(
+     "INSERT dbo.PemsR8TaskBindings(Id,TaskInstanceId,Kind,CaseId,ConversationId,"+
+     "SellerId,Marketplace,CreatedBy) "+
+     "VALUES(@id,@task,@kind,@case,@conversation,@seller,@market,@actor)"
+   );
+   return {bindingId,created:true};
+ }
+ async function createCase({actorId,taskId,requestId,expectedRevision,caseData}){
+   const cmd=contracts.command({requestId,expectedRevision}),data=policy.caseInput(caseData);
+   return transaction('write',async tx=>{
+     const state=await authorized(tx,actorId,taskId,'execute');
+     const {user,row,profileKey,config}=state;
+     if(profileKey!=='SUPPORT_CASES')throw conflict('Only DLY-007 case tasks can register cases.');
+     assertBoundSeller(state,data.sellerId,data.marketplace);
+     if(data.ownerId!==user.Id)throw forbidden();
+     if(!activeNext(data.nextFollowUpAtUtc,now())||
+       Date.parse(data.reportedAtUtc)>Date.parse(now()))
+       throw invalid('Case event time must be observed, with a future follow-up.');
+     const receipt=await db.receipt(tx,'R8_CASE_CREATE',row.Id,user.Id,cmd,data);
+     if(receipt.replay)return receipt.replay;
+     if(row.Status!=='IN_PROGRESS'||row.ReplacementRevision!==expectedRevision)
+       throw conflict('Case creation requires the current in-progress task revision.');
+     const prior=(await tx.request()
+       .input('seller',sql.VarChar(50),data.sellerId)
+       .input('market',sql.VarChar(50),security.market(data.marketplace))
+       .input('provider',sql.VarChar(30),data.provider)
+       .input('account',sql.NVarChar(100),data.providerAccountId)
+       .input('external',sql.NVarChar(120),data.externalCaseId).query(
+       "SELECT TOP(1) * FROM dbo.PemsR8Cases WITH(UPDLOCK,HOLDLOCK) "+
+       "WHERE SellerId=@seller AND Marketplace=@market AND Provider=@provider "+
+       "AND ProviderAccountId=@account AND ExternalCaseId=@external"
+     )).recordset[0];
+     if(prior&&prior.OwnerId!==user.Id)
+       throw conflict('Existing case has another accountable owner. Use an approved ownership handoff.');
+     await grantWrite(tx,sql,row.Id);
+     const caseId=prior?.Id||generateId();
+     if(!prior){
+       await tx.request().input('id',sql.VarChar(50),caseId)
+         .input('seller',sql.VarChar(50),data.sellerId)
+         .input('market',sql.VarChar(50),security.market(data.marketplace))
+         .input('provider',sql.VarChar(30),data.provider)
+         .input('account',sql.NVarChar(100),data.providerAccountId)
+         .input('external',sql.NVarChar(120),data.externalCaseId)
+         .input('category',sql.VarChar(35),data.category)
+         .input('subject',sql.NVarChar(250),data.subject)
+         .input('description',sql.NVarChar(2400),data.description)
+         .input('owner',sql.VarChar(50),user.Id)
+         .input('receipt',sql.NVarChar(200),data.externalReceipt)
+         .input('reported',sql.DateTime2(3),new Date(data.reportedAtUtc))
+         .input('next',sql.NVarChar(1200),data.nextAction)
+         .input('followup',sql.DateTime2(3),new Date(data.nextFollowUpAtUtc))
+         .input('actor',sql.VarChar(50),user.Id).query(
+         "INSERT dbo.PemsR8Cases(Id,SellerId,Marketplace,Provider,ProviderAccountId,"+
+         "ExternalCaseId,Category,Subject,IssueDescription,OwnerId,Status,ExternalReceipt,"+
+         "ReportedAtUtc,NextAction,NextFollowUpAtUtc,CreatedBy) "+
+         "VALUES(@id,@seller,@market,@provider,@account,@external,@category,@subject,"+
+         "@description,@owner,'OPEN',@receipt,@reported,@next,@followup,@actor)"
+       );
+     }
+     const binding=await bind(tx,row.Id,'CASE',caseId,data.sellerId,
+       data.marketplace,user.Id);
+     const linked=await linkedIssue(tx,user,data.sellerId,data.marketplace,
+       'CASE',caseId,data);
+     if(!prior||binding.created){
+       const eventRevision=prior?prior.Revision+1:0;
+       if(prior){
+         await tx.request().input('id',sql.VarChar(50),caseId)
+           .input('revision',sql.Int,prior.Revision).query(
+           "UPDATE dbo.PemsR8Cases SET Revision=Revision+1,UpdatedAtUtc=SYSUTCDATETIME() "+
+           "WHERE Id=@id AND Revision=@revision"
+         );
+       }
+       await tx.request().input('id',sql.VarChar(50),generateId())
+         .input('case',sql.VarChar(50),caseId)
+         .input('task',sql.VarChar(50),row.Id)
+         .input('kind',sql.VarChar(38),prior?'LINKED_EXISTING':'CREATED')
+         .input('source',sql.VarChar(30),'MANUAL_PORTAL')
+         .input('at',sql.DateTime2(3),prior?clock():new Date(data.reportedAtUtc))
+         .input('note',sql.NVarChar(2000),prior?
+           'Existing exact provider account case linked to new authorized work.':data.description)
+         .input('receipt',sql.NVarChar(200),data.externalReceipt)
+         .input('next',sql.NVarChar(1200),data.nextAction)
+         .input('follow',sql.DateTime2(3),new Date(data.nextFollowUpAtUtc))
+         .input('actor',sql.VarChar(50),user.Id)
+         .input('revision',sql.Int,eventRevision).query(
+         "INSERT dbo.PemsR8CaseEvents(Id,CaseId,TaskInstanceId,EventType,SourceKey,"+
+         "EventAtUtc,Note,ExternalReceipt,NextAction,NextFollowUpAtUtc,ActorId,CaseRevision) "+
+         "VALUES(@id,@case,@task,@kind,@source,@at,@note,@receipt,@next,@follow,@actor,@revision)"
+       );
+     }
+     const revision=await advance(tx,row,user.Id,row.Status,'CASE_REGISTERED',
+       {caseId,bindingId:binding.bindingId,existing:!!prior,linkedIssueId:linked,
+         externalCaseCreated:false,linkedIssueResolved:false});
+     await revokeWrite(tx,sql,row.Id);
+     return db.putReceipt(tx,'R8_CASE_CREATE',row.Id,user.Id,cmd,receipt.payloadHash,{
+       caseId,bindingId:binding.bindingId,existing:!!prior,
+       revision,externalCaseCreated:false,linkedIssueResolved:false
+     });
+   });
+ }
+
  // R8_METHODS
- return {status,publish,publishedPolicy,assign,list,detail};
+ return {status,publish,publishedPolicy,assign,list,detail,createCase};
 }
 let live;
 function service(){
@@ -434,5 +603,5 @@ function service(){
  }
  return live;
 }
-const METHODS=['status','publish','publishedPolicy','assign','list','detail'];
+const METHODS=['status','publish','publishedPolicy','assign','list','detail','createCase'];
 module.exports={enabled,makeR8,...Object.fromEntries(METHODS.map(name=>[name,args=>service()[name](args)]))};
