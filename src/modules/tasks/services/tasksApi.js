@@ -89,6 +89,7 @@ const tasksApi = {
   r12Task: (taskId,filters={}) => call(withQuery('/pems/r12/performance/tasks/'+encodeURIComponent(taskId),filters)),
   r12Command: (taskId,body) => call('/pems/r12/performance/tasks/'+encodeURIComponent(taskId)+'/commands',{method:'POST',body}),
   r12Review: (taskId,body) => call('/pems/r12/performance/tasks/'+encodeURIComponent(taskId)+'/reviews',{method:'POST',body}),
+  r12Export: (taskId,filters={}) => call(withQuery('/pems/r12/performance/tasks/'+encodeURIComponent(taskId)+'/export',filters)),
   r12Capture: (taskId,body) => call('/pems/r12/performance/tasks/'+encodeURIComponent(taskId)+'/capture',{method:'POST',body}),
   r12Decide: (taskId,body) => call('/pems/r12/performance/tasks/'+encodeURIComponent(taskId)+'/decisions',{method:'POST',body}),
   // R11 DLY-0010A/B: manual and bulk listing optimization.
