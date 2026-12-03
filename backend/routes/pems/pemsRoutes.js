@@ -23,6 +23,7 @@ router.use('/r7/asp', require('./r7AspRoutes'));
 router.use('/r8/coordination', require('./r8CasesCommunicationsRoutes'));
 // R9: manual, source-receipted DF orders and shipping stages. No external writes.
 router.use('/r9/df', require('./r9DfRoutes'));
+router.use('/r10/po', require('./r10PoRoutes'));
 
 // ── Replacement Template Studio (non-production foundation gate) ──
 router.use('/replacement/studio', require('./replacementStudioRoutes'));
