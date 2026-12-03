@@ -20,7 +20,8 @@ export default function R6LegacyReconciliation({taskId,taskRevision,canReview=fa
     [result,setResult]=useState(null),[page,setPage]=useState(1),
     [item,setItem]=useState(null),[decision,setDecision]=useState('HOLD'),
     [reason,setReason]=useState(''),[saving,setSaving]=useState(false),
-    [pending,setPending]=useState(null);
+    [pending,setPending]=useState(null),[report,setReport]=useState(null),
+    [reportBusy,setReportBusy]=useState(false),[showReport,setShowReport]=useState(false);
   useEffect(()=>{
     let alive=true;const controller=new AbortController();
     tasksApi.r6ReconciliationStatus({signal:controller.signal}).then(r=>{
@@ -49,6 +50,16 @@ export default function R6LegacyReconciliation({taskId,taskRevision,canReview=fa
     void reload(controller.signal);
     return()=>controller.abort();
   },[reload]);
+  const loadReport=async()=>{
+    setReportBusy(true);setError('');
+    try{
+      const response=await tasksApi.r6ReconciliationPreflight(taskId);
+      setReport(response.data);setShowReport(true);
+    }catch(e){
+      if([401,403].includes(e?.status))onDenied?.();
+      else setError(e?.message||'Cutover dry run was not available.');
+    }finally{setReportBusy(false);}
+  };
   const openReview=row=>{
     setItem(row);setDecision(row.evidenceMatched?'ACKNOWLEDGED':'HOLD');
     setReason('');setPending(null);
@@ -100,8 +111,11 @@ export default function R6LegacyReconciliation({taskId,taskRevision,canReview=fa
     <span style={{display:'flex',gap:8,alignItems:'center'}}>
       <ClipboardCheck size={17}/> Legacy OOS source reconciliation
     </span>}
-    extra={<Button icon={<RefreshCw size={14}/>} onClick={()=>reload()}
-      loading={loading}>Refresh</Button>}>
+    extra={<div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+      <Button onClick={loadReport} loading={reportBusy}>Cutover dry run</Button>
+      <Button icon={<RefreshCw size={14}/>} onClick={()=>reload()}
+        loading={loading}>Refresh</Button>
+    </div>}>
     <div className="r6-recon-layout">
       <Alert type="warning" showIcon
         message="This is an evidence review, not live stock certification or legacy incident closure"
@@ -123,6 +137,39 @@ export default function R6LegacyReconciliation({taskId,taskRevision,canReview=fa
           pagination={{pageSize:20,current:page,total:result.pagination?.total||0,
             showSizeChanger:false,onChange:setPage}}/>
       </>}
+      <Drawer open={showReport} onClose={()=>setShowReport(false)}
+        title="OOS cutover preflight, no legacy closure" width="min(96vw,620px)"
+        destroyOnHidden>
+        {report&&<div className="r6-recon-layout" data-testid="r6-cutover-report">
+          <Alert showIcon type="warning" message="Not authorized for live cutover"
+            description={report.advice||'A certified stock provider and legacy closure authority are not installed.'}/>
+          <div className="r6-verification">
+            {[
+              ['Matched evidence',report.summary?.evidenceMatched],
+              ['Held incidents',report.summary?.held],
+              ['Reviewed current evidence',report.summary?.acknowledged],
+              ['Original open cases',report.summary?.legacyOpen]
+            ].map(([label,value])=><div key={label}><strong>{value??0}</strong>
+              <span>{label}</span></div>)}
+          </div>
+          <Typography.Text type="secondary">Report signature: {report.reportHash}</Typography.Text>
+          <Typography.Title level={5}>Evidence and source blockers</Typography.Title>
+          <Table size="small" rowKey="reason" pagination={false}
+            dataSource={Object.entries(report.blockerCounts||{}).map(([reason,count])=>({reason,count}))}
+            columns={[
+              {title:'Reason',dataIndex:'reason',render:formatted},
+              {title:'Items',dataIndex:'count',width:88}
+            ]}/>
+          <Typography.Title level={5}>Authorized seller coverage</Typography.Title>
+          <Table size="small" rowKey="sellerId" pagination={false}
+            dataSource={report.sellerSummary||[]} scroll={{x:450}} columns={[
+              {title:'Seller',dataIndex:'sellerId'},
+              {title:'Total',dataIndex:'total',width:75},
+              {title:'Matched',dataIndex:'matched',width:90},
+              {title:'Held',dataIndex:'held',width:75}
+            ]}/>
+        </div>}
+      </Drawer>
       <Drawer open={!!item} onClose={()=>{setItem(null);setPending(null);}}
         title="Independent reconciliation review" width="min(96vw,510px)"
         destroyOnHidden>
