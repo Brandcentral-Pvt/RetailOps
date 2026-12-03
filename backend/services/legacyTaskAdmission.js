@@ -21,5 +21,5 @@ async function current(tx,{required=false}={}){
 }
 async function assertAllowed(tx){const state=await current(tx);if(state.mode==='ARCHIVED')throw archived();if(state.mode!=='COMPATIBLE')throw blocked();return state;}
 async function assertWrite(tx){const state=await current(tx);if(state.mode==='ARCHIVED')throw archived();return state;}
-async function assertDelivery(tx,{expectedEpoch}={}){const state=await assertWrite(tx);if(expectedEpoch!==undefined&&state.epoch!==expectedEpoch)throw error('TASKS_JOB_STALE','Legacy delivery belongs to an obsolete cutover revision.',409);return state;}
+async function assertDelivery(tx,{expectedEpoch,requireEpoch=false}={}){const state=await assertWrite(tx);if((expectedEpoch!==undefined&&state.epoch!==expectedEpoch)||(requireEpoch&&expectedEpoch===undefined&&state.epoch!==0))throw error('TASKS_JOB_STALE','Legacy delivery belongs to an obsolete cutover revision.',409);return state;}
 module.exports={current,assertAllowed,assertWrite,assertDelivery,blocked,archived,unavailable,MODES};
