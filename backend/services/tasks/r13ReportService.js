@@ -446,7 +446,8 @@ function makeReportR13({sql,getPool,resolveAccessProfile,security,explicitSeller
    const cmd=contracts.command({requestId,expectedRevision});
    return transaction('write',async tx=>{
      const state=await authorized(tx,actorId,taskId,'execute'),{row,user,config,portfolio,brands}=state;
-     const receipt=await db.receipt(tx,'R13_CAPTURE',row.Id,user.Id,cmd,{rawAds});
+     if(rawAds!==null&&(typeof rawAds!=='string'||Buffer.byteLength(rawAds,'utf8')>300000))throw invalid('Normalized Ads source must be UTF-8 text up to 300 KB.');
+     const receipt=await db.receipt(tx,'R13_CAPTURE',row.Id,user.Id,cmd,{rawAdsHash:rawAds===null?null:report.bytesHash(rawAds)});
      if(receipt.replay)return receipt.replay;
      if(row.Status!=='IN_PROGRESS'||row.ReplacementRevision!==expectedRevision)throw conflict('Start current report occurrence and refresh revision.');
      const periods=report.reportPeriods(state.reportDate,config,now());
@@ -482,7 +483,7 @@ function makeReportR13({sql,getPool,resolveAccessProfile,security,explicitSeller
    const cmd=contracts.command({requestId,expectedRevision});
    return transaction('write',async tx=>{
      const state=await authorized(tx,actorId,taskId,'execute'),{row,user}=state;
-     const b=getBrand(state,sellerId),e=report.walletInput(evidence,b,state.reportDate,now());
+     const b=getBrand(state,sellerId);if(state.row.ProfileKey!=='ADS_WALLET_REPORT')throw invalid('Wallet evidence belongs only to the advertising report variant.');const e=report.walletInput(evidence,b,state.reportDate,now());
      const receipt=await db.receipt(tx,'R13_WALLET',row.Id,user.Id,cmd,{sellerId,e});
      if(receipt.replay)return receipt.replay;
      if(row.ProfileKey!=='ADS_WALLET_REPORT'||row.Status!=='IN_PROGRESS'||row.ReplacementRevision!==expectedRevision)throw conflict('Current started wallet report revision required.');
