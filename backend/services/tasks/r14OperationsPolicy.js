@@ -24,7 +24,7 @@ const profiles=Object.freeze(PROFILE_LIST.map(p=>Object.freeze({profileKey:p.pro
 if(profiles.length!==14||profiles.some(x=>!x.flag||!paths[x.profileKey]))throw Error('R14 operational registry must cover all 14 canonical profiles.');
 const modes=['employee','review','management'];
 const buckets=['ALL','OPEN','REVIEW','APPROVED','OVERDUE','REWORK','CANCELLED'];
-const queues=['ALL','HANDOFF','CASE','COMMUNICATION','PO_REQUEST','PERFORMANCE_FINDING','REPORT_ACTION','REPORT_DELIVERY','VERIFICATION'];
+const queues=['ALL','HANDOFF','CASE','COMMUNICATION','ASP_HANDOFF','DF_EXCEPTION','PO_REQUEST','PERFORMANCE_FINDING','REPORT_ACTION','REPORT_DELIVERY','VERIFICATION'];
 function viewMode(user,mode,security){
  if(!modes.includes(mode))throw invalid('Invalid operational view mode.');
  if(!grant(user,'tasks_view'))throw forbidden();
@@ -35,8 +35,9 @@ function viewMode(user,mode,security){
 function admittedProfiles(user){return profiles.filter(p=>p.permissions.every(k=>grant(user,k)));}
 function route(p,mode,id=null){
  if(!modes.includes(mode)||!profiles.some(x=>x.profileKey===p.profileKey))throw invalid('Unknown specialist route.');
- const m=mode==='management'&&['R4','R5'].includes(p.phase)?'manager':mode;
- return p.path+'?mode='+m+(id?'&task='+encodeURIComponent(id):'');
+ const exact=profiles.find(x=>x.profileKey===p.profileKey);
+ const m=mode==='management'&&['R4','R5'].includes(exact.phase)?'manager':mode;
+ return exact.path+'?mode='+m+(id?'&task='+encodeURIComponent(id):'');
 }
 function viewInput(x){
  const fields=['mode','profile','bucket','queue','search','page','limit','actionPage','actionLimit'];
