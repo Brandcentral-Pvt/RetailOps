@@ -63,6 +63,7 @@ const RevenueCalculatorPage = lazy(() => import('./pages/RevenueCalculatorPage')
 // const TemplateManagerPage = lazy(() => import('./pages/TemplateManagerPage'));
 
 const TaskReportsPage = lazy(() => import('./modules/tasks/pages/TaskReportsPage'));
+const LegacyArchivePage = lazy(() => import('./modules/tasks/pages/LegacyArchivePage'));
 const TasksModuleLayout = lazy(() => import('./modules/tasks/components/TasksModuleLayout'));
 import { taskLanding, taskRedirect } from './modules/tasks/utils/taskNavigation';
 const TaskTemplatesPage = lazy(() => import('./modules/tasks/pages/TaskTemplatesPage'));
@@ -234,6 +235,7 @@ function AppRoutes() {
                     <Route path="/tasks/templates/:id" element={<ProtectedRoute permission="tasks_manage"><TemplateDetailPage /></ProtectedRoute>} />
                     <Route path="/tasks/operations" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><OperationsCenterPage /></ErrorBoundary></ProtectedRoute>} />
                     <Route path="/tasks/reviews" element={<ProtectedRoute permission="tasks_view"><ProtectedRoute permission="tasks_approve"><ReviewQueuePage /></ProtectedRoute></ProtectedRoute>} />
+                    <Route path="/tasks/archive" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><LegacyArchivePage /></ErrorBoundary></ProtectedRoute>} />
                     <Route path="/tasks/reports" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><TaskReportsPage /></ErrorBoundary></ProtectedRoute>} />
                     <Route path="/tasks/workspace" element={<TaskRedirect to="/tasks/my-day" defaults={{ taskSystem: 'versioned' }} />} />
                     <Route path="/tasks/dashboard" element={<TaskRedirect to="/tasks/reports" defaults={{ report: 'overview', taskSystem: 'existing' }} />} />

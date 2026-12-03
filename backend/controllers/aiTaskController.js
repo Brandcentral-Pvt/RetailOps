@@ -16,7 +16,7 @@ class AITaskController {
     try {
       const { intent, goalId } = req.body;
       // Objective-linked work belongs to Objectives, not the Tasks cutover.
-      if (!goalId) await taskRuntimeControl.assertAllowed('admit');
+      if (!goalId) { await require('../services/legacyTaskAdmission').assertAllowed(); await taskRuntimeControl.assertAllowed('admit'); }
       const managerId = req.user?.Id || req.user?._id || req.user?.id;
 
       let goalContext = {};

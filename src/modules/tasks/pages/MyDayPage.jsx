@@ -1,3 +1,4 @@
+import {useLegacyCutover} from './LegacyArchivePage';
 import OperationalR14Console from '../components/OperationalR14Console';
 import BuyBoxR5Entry from '../components/BuyBoxR5Entry';
 import OosR6Entry from '../components/OosR6Entry';
@@ -357,7 +358,7 @@ function ExistingMyDay() {
 
 // The existing employee destination owns both current template execution and
 // compatible historical work. Only the selected workflow mounts its data UI.
-export default function MyDayPage() {
+function CompatibleMyDayPage() {
   const { user, hasPermission } = useAuth();
   const [params, setParams] = useSearchParams();
   const requestedSearch = params.toString();
@@ -448,3 +449,5 @@ export default function MyDayPage() {
       : <ExistingMyDay key={teammate || identity} />}
   </>;
 }
+
+export default function MyDayPage(){const cutover=useLegacyCutover();if(cutover.loading)return <Card><Spin/></Card>;if(cutover.error)return <Alert type="error" showIcon message="Cutover state unavailable" description={cutover.error} action={<Button onClick={cutover.retry}>Retry</Button>}/>;if(cutover.mode==='ARCHIVED')return <OperationalR14Console mode="employee" compact/>;return <CompatibleMyDayPage/>;}

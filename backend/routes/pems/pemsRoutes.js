@@ -28,6 +28,9 @@ router.use('/r11/listing', require('./r11ListingRoutes'));
 router.use('/r12/performance', require('./r12PerformanceRoutes'));
 router.use('/r13/reports', require('./r13ReportRoutes'));
 router.use('/r14/operations', require('./r14OperationsRoutes'));
+router.use('/r15/cutover', require('./r15CutoverRoutes'));
+// Canonical routers above retain their independent runtime. Only retained paths are fenced here.
+router.use(require('../../middleware/legacyTaskCutover').legacyMutation);
 
 // ── Replacement Template Studio (non-production foundation gate) ──
 router.use('/replacement/studio', require('./replacementStudioRoutes'));

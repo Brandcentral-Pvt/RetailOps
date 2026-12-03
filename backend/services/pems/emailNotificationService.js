@@ -110,6 +110,8 @@ async function getUserEmail(userId) {
 
 async function triggerNotification(eventType, task, recipientId, details = {}, options = {}) {
   try {
+    const legacy=require('../legacyTaskAdmission');
+    const legacyToken=await legacy.assertDelivery();
     const controlOptions = { force: true, expectedEpoch: options.taskControlEpoch, requireEpoch: true };
     // This function owns its short notification transaction. Callers must
     // commit their own work before invoking it; no provider call is allowed
@@ -118,6 +120,7 @@ async function triggerNotification(eventType, task, recipientId, details = {}, o
     const token = options.skipInApp
       ? await taskRuntimeControl.assertAllowed('deliver', controlOptions)
       : await taskRuntimeControl.withControl('deliver', async (tx, admitted) => {
+        await legacy.assertDelivery(tx,{expectedEpoch:legacyToken.epoch});
         await tx.request()
           .input('id', sql.VarChar, genId())
           .input('taskInstanceId', sql.VarChar, task.Id || task._id)
@@ -138,7 +141,8 @@ async function triggerNotification(eventType, task, recipientId, details = {}, o
     if (user?.Email) {
       const template = TEMPLATES[eventType]?.(task, user);
       if (template) {
-        await taskRuntimeControl.assertAllowed('deliver', deliveryOptions);
+        await legacy.assertDelivery(null,{expectedEpoch:legacyToken.epoch});
+    await taskRuntimeControl.assertAllowed('deliver', deliveryOptions);
         // An attempt admitted immediately before retirement may finish after
         // it. No SQL lock spans this request, and an accepted send cannot be
         // recalled or treated as exactly once by this best-effort path.
@@ -146,6 +150,7 @@ async function triggerNotification(eventType, task, recipientId, details = {}, o
       }
     }
 
+    await legacy.assertDelivery(null,{expectedEpoch:legacyToken.epoch});
     await taskRuntimeControl.assertAllowed('deliver', deliveryOptions);
     try {
       const socketService = require('../socketService');

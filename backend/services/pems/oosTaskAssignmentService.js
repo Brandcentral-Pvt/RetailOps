@@ -122,6 +122,7 @@ async function getSellersWithUnavailableASINs(marketplace) {
 }
 
 async function createOOSTaskWithAssignment(data) {
+  await require('../legacyTaskAdmission').assertAllowed();
   await taskRuntimeControl.assertAllowed('admit');
   data = data || {};
   var pool = await getPool();

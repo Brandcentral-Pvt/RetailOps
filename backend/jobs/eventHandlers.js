@@ -7,7 +7,9 @@ const taskRuntimeControl = require('../services/taskRuntimeControl');
 
 async function eventControl(data) {
   try {
-    return await taskRuntimeControl.assertAllowed('deliver', { force: true, expectedEpoch: data.taskControlEpoch, requireEpoch: true });
+    const legacy=await require('../services/legacyTaskAdmission').assertDelivery(null,{expectedEpoch:data.legacyControlEpoch,requireEpoch:true});
+    const token=await taskRuntimeControl.assertAllowed('deliver', { force: true, expectedEpoch: data.taskControlEpoch, requireEpoch: true });
+    return {...token,legacyEpoch:legacy.epoch};
   } catch (err) {
     if (!taskRuntimeControl.isControlError(err)) throw err;
     const failure = taskRuntimeControl.normalizeError(err);
@@ -41,6 +43,7 @@ function registerTaskEventHandlers() {
       await queueService.add(QUEUES.PEMS_NOTIFICATION, {
         type: notifType,
         taskControlEpoch: token.epoch,
+        legacyControlEpoch: token.legacyEpoch,
         taskInstanceId,
         userId,
         title: `Task ${toStatus}`,
@@ -51,7 +54,7 @@ function registerTaskEventHandlers() {
 
     // Enqueue can wait across a cutover. Check the original epoch again at
     // the socket boundary, outside any SQL transaction.
-    if (!await eventControl({ taskControlEpoch: token.epoch })) return;
+    if (!await eventControl({ taskControlEpoch: token.epoch,legacyControlEpoch:token.legacyEpoch })) return;
 
     // Emit via Socket.IO
     try {
@@ -83,6 +86,7 @@ function registerTaskEventHandlers() {
     await queueService.add(QUEUES.PEMS_NOTIFICATION, {
       type: 'SLA_BREACH',
       taskControlEpoch: token.epoch,
+        legacyControlEpoch: token.legacyEpoch,
       taskInstanceId: taskId,
       userId: assigneeId,
       title: 'SLA Breached',
@@ -93,6 +97,7 @@ function registerTaskEventHandlers() {
       await queueService.add(QUEUES.PEMS_NOTIFICATION, {
         type: 'SLA_BREACH',
         taskControlEpoch: token.epoch,
+        legacyControlEpoch: token.legacyEpoch,
         taskInstanceId: taskId,
         userId: reviewerId,
         title: 'SLA Breached',

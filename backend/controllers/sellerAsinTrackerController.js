@@ -433,6 +433,7 @@ exports.getSellerTasks = async (req, res) => {
  */
 exports.createSellerTask = async (req, res) => {
     try {
+        await require('../services/legacyTaskAdmission').assertAllowed();
         await taskRuntimeControl.assertAllowed('admit');
         const { sellerId } = req.params;
         const { title, description, category, priority, assignee, dueDate } = req.body;
@@ -452,6 +453,7 @@ exports.createSellerTask = async (req, res) => {
         const taskId = generateId();
 
         await withTransaction(async tx => {
+            await require('../services/legacyTaskAdmission').assertAllowed(tx);
             await taskRuntimeControl.assertAllowed('admit', { transaction: tx });
         // 1. Insert into Tasks
         await tx.request()

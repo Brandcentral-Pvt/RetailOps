@@ -1,3 +1,4 @@
+import {RetainedTemplateBoundary} from './LegacyArchivePage';
 import { Spinner } from "@/components/Spinner";
 import React, { useState, useEffect, useMemo } from 'react';
 import {
@@ -68,7 +69,7 @@ export default function TemplateDetailPage() {
   if (loadingIdentity || resolvedIdentity !== identityKey) return <div className="cts"><CanonicalLoading>Resolving this template identity</CanonicalLoading></div>;
   if (identityError || !identity) return <div className="cts"><div className="cts-shell"><CanonicalNotice title={identityError?.denied ? 'Template access is no longer available' : 'This template could not be opened'} tone="error" action={!identityError?.denied && <CanonicalButton variant="outline" onClick={() => setAttempt(value => value + 1)}>Retry</CanonicalButton>}>{identityError?.message || 'The server did not return a template identity.'}</CanonicalNotice><CanonicalButton variant="outline" onClick={() => navigate('/tasks/templates')}>Template library</CanonicalButton></div></div>;
   if (identity.isCanonical) return <CanonicalTemplateEditor key={`${id}:${requestedVersionId || identity.latestCanonicalVersionId || 'new'}:${location.key}`} templateId={id} versionId={requestedVersionId || identity.latestCanonicalVersionId || null} initialProfileKey={identity.canonicalProfileKey} retiredAt={identity.retiredAt} />;
-  return <HistoricalTemplateDetailPage key={id} />;
+  return <RetainedTemplateBoundary><HistoricalTemplateDetailPage key={id} /></RetainedTemplateBoundary>;
 }
 
 function HistoricalTemplateDetailPage() {

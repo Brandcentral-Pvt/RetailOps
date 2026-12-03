@@ -97,8 +97,9 @@ function registerTaskProcessors() {
   if (sq) {
     sq.process(async (job) => {
       try {
+        await require('../services/legacyTaskAdmission').assertDelivery(null,{expectedEpoch:job?.data?.legacyControlEpoch,requireEpoch:true});
         const pemsService = require('../services/pems/pemsService');
-        return await pemsService.checkEscalations({ force: true, expectedEpoch: job?.data?.taskControlEpoch, requireEpoch: true });
+        return await pemsService.checkEscalations({ force: true, expectedEpoch: job?.data?.taskControlEpoch, requireEpoch: true, legacyControlEpoch:job?.data?.legacyControlEpoch });
       } catch (err) {
         return controlFailure(job, err);
       }
@@ -111,8 +112,9 @@ function registerTaskProcessors() {
       const { type, userId, title, message, actionUrl, taskInstanceId } = job.data;
       const pemsService = require('../services/pems/pemsService');
       const admission = await controlledJob('deliver', job, async (tx, token) => {
+        const legacyToken=await require('../services/legacyTaskAdmission').assertDelivery(tx,{expectedEpoch:job?.data?.legacyControlEpoch,requireEpoch:true});
         await pemsService.createNotification({ userId, type, title, message, actionUrl, taskInstanceId }, tx);
-        return { ok: true, taskControlEpoch: token.epoch };
+        return { ok: true, taskControlEpoch: token.epoch,legacyControlEpoch:legacyToken.epoch };
       });
       if (!admission.ok) return admission;
 
@@ -127,6 +129,7 @@ function registerTaskProcessors() {
             .query('SELECT * FROM PemsTaskInstances WHERE Id = @id');
           const task = taskRes.recordset[0];
           if (task) {
+            await require('../services/legacyTaskAdmission').assertDelivery(null,{expectedEpoch:admission.legacyControlEpoch});
             const emailNotificationService = require('../services/pems/emailNotificationService');
             await emailNotificationService.triggerNotification(type, task, userId, { message, actionUrl }, { skipInApp: true, taskControlEpoch: admission.taskControlEpoch });
           }

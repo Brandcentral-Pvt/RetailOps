@@ -82,7 +82,7 @@ class RecurringTaskScheduler {
                     if (!action) return false;
                     const recurring = JSON.parse(action.Recurring || '{}');
                     if (!recurring.enabled || !recurring.nextOccurrence || !Number.isFinite(new Date(recurring.nextOccurrence).valueOf()) || new Date(recurring.nextOccurrence) > now) return false;
-                    if (!isObjectiveAction(action)) await taskRuntimeControl.assertAllowed('admit', { transaction: tx, force: true });
+                    if (!isObjectiveAction(action)) { await require('./legacyTaskAdmission').assertAllowed(tx); await taskRuntimeControl.assertAllowed('admit', { transaction: tx, force: true }); }
                     const newId = generateId();
                     const nextOccurrence = this.calculateNextOccurrence(recurring);
                     const timeTracking = JSON.parse(action.TimeTracking || '{}');
@@ -177,10 +177,11 @@ class RecurringTaskScheduler {
         // One scan keeps one task-delivery epoch. A cutover cannot revive the
         // remaining reminders in this scan, while Objective reminders remain
         // independent of Tasks control readiness.
-        let taskToken;
+        let taskToken,legacyToken;
         let taskControlError;
         if (result.recordset.some(action => action.Email && !isObjectiveAction(action))) {
             try {
+                legacyToken = await require('./legacyTaskAdmission').assertDelivery();
                 taskToken = await taskRuntimeControl.assertAllowed('deliver', { force: true });
             } catch (err) {
                 if (!taskRuntimeControl.isControlError(err)) throw err;
@@ -192,6 +193,7 @@ class RecurringTaskScheduler {
             try {
                 if (!isObjectiveAction(action)) {
                     if (taskControlError) throw taskControlError;
+                    await require('./legacyTaskAdmission').assertDelivery(null,{expectedEpoch:legacyToken.epoch});
                     await taskRuntimeControl.assertAllowed('deliver', { force: true, expectedEpoch: taskToken.epoch, requireEpoch: true });
                 }
                 // No database transaction spans the provider request. An

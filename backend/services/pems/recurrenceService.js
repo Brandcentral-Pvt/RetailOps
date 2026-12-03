@@ -74,6 +74,7 @@ async function loadBrands(pool, userId) {
  * Only the sub-tasks scheduled for today (e.g. Monday-only steps) are included.
  */
 async function generateRoutineOccurrences(now = new Date(), opts = {}) {
+  await require('../legacyTaskAdmission').assertAllowed();
   await taskRuntimeControl.assertAllowed('admit', { force: true });
   const pool = await getPool();
   const today = startOfDay(now);
@@ -93,6 +94,7 @@ async function generateRoutineOccurrences(now = new Date(), opts = {}) {
       // The occurrence, receipt and schedule cursor commit together. The same
       // durable control lock protects the complete template transaction.
       const result = await taskRuntimeControl.withControl('admit', async (tx) => {
+        await require('../legacyTaskAdmission').assertAllowed(tx);
         const result = { created: 0, skipped: 0, noAssignees: [] };
         const setNext = () => tx.request().input('id', sql.VarChar, tpl.Id).input('next', sql.DateTime2, nextMidnight(today))
           .input('gen', sql.DateTime2, now)
@@ -150,6 +152,7 @@ async function generateDueOccurrences(now = new Date()) {
     return { disabled: true, created: 0, scanned: 0 };
   }
 
+  await require('../legacyTaskAdmission').assertAllowed();
   await taskRuntimeControl.assertAllowed('admit', { force: true });
   let routineCreated = 0;
   try { routineCreated = (await generateRoutineOccurrences(now)).created; }
@@ -188,6 +191,7 @@ async function generateDueOccurrences(now = new Date()) {
 
     try {
       const admitted = await taskRuntimeControl.withControl('admit', async (tx) => {
+        await require('../legacyTaskAdmission').assertAllowed(tx);
         const dup = await tx.request()
           .input('templateId', sql.VarChar, tpl.Id)
           .input('occ', sql.DateTime2, occurrenceFor)

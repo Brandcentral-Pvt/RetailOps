@@ -249,6 +249,7 @@ async function applyAction(entity, action, type, sellerId, userId, matchedRule =
     case 'create_task':
     case 'create_task_high': {
       try {
+        await require('./legacyTaskAdmission').assertAllowed();
         await taskRuntimeControl.assertAllowed('admit');
         const ruleName = matchedRule?.name || 'Ruleset Rule';
         const asinCode = entity.asinCode || entity.entityId || '';
@@ -325,7 +326,7 @@ async function applyAction(entity, action, type, sellerId, userId, matchedRule =
           // that may be bypassed through the old Actions writer.
           if (taskRuntimeControl.isControlError(pemsErr)) throw pemsErr;
           taskId = generateId();
-          await taskRuntimeControl.withControl('admit', async (tx) => tx.request()
+          await taskRuntimeControl.withControl('admit', async (tx) => { await require('./legacyTaskAdmission').assertAllowed(tx); return tx.request()
             .input('Id', sql.VarChar, taskId)
             .input('Title', sql.NVarChar, title)
             .input('Description', sql.NVarChar, description)
@@ -339,7 +340,7 @@ async function applyAction(entity, action, type, sellerId, userId, matchedRule =
             .input('AssignedTo', sql.VarChar, assignedTo)
             .input('DueDate', sql.DateTime2, dueDate)
             .query(`INSERT INTO Actions (Id, Title, Description, Priority, Status, Type, Category, Asins, SellerId, CreatedBy, AssignedTo, DueDate, CreatedAt, UpdatedAt)
-                    VALUES (@Id, @Title, @Description, @Priority, @Status, @Type, @Category, @Asins, @SellerId, @CreatedBy, @AssignedTo, @DueDate, dbo.GetEnvDate(), dbo.GetEnvDate())`));
+                    VALUES (@Id, @Title, @Description, @Priority, @Status, @Type, @Category, @Asins, @SellerId, @CreatedBy, @AssignedTo, @DueDate, dbo.GetEnvDate(), dbo.GetEnvDate())`); });
         }
 
         results.push({ action: 'task_created', status: 'success', taskId, title, priority, dueDate: dueDate.toISOString(), source: 'RULESET' });
@@ -666,6 +667,7 @@ async function createGroupTasks(matchedEntities, ruleset, pool, options = {}) {
     let taskId = null;
     if (!dryRun) {
       try {
+        await require('./legacyTaskAdmission').assertAllowed();
         await taskRuntimeControl.assertAllowed('admit');
         try {
           const pemsService = require('./pems/pemsService');
@@ -700,7 +702,7 @@ async function createGroupTasks(matchedEntities, ruleset, pool, options = {}) {
           if (taskRuntimeControl.isControlError(pemsErr)) throw pemsErr;
           console.warn('[rulesetEngine] PEMS create failed, falling back to legacy Actions:', pemsErr.message);
           taskId = generateId();
-          await taskRuntimeControl.withControl('admit', async (tx) => tx.request()
+          await taskRuntimeControl.withControl('admit', async (tx) => { await require('./legacyTaskAdmission').assertAllowed(tx); return tx.request()
             .input('Id', sql.VarChar, taskId)
             .input('Title', sql.NVarChar, mainTitle)
             .input('Description', sql.NVarChar, description)
@@ -719,7 +721,7 @@ async function createGroupTasks(matchedEntities, ruleset, pool, options = {}) {
             .query(`
               INSERT INTO Actions (Id, Title, Description, Priority, Status, Type, Category, Asins, SubTasks, SubTaskProgress, SellerId, CreatedBy, AssignedTo, DueDate, TimeLimit, CreatedAt, UpdatedAt)
               VALUES (@Id, @Title, @Description, @Priority, @Status, @Type, @Category, @Asins, @SubTasks, @SubTaskProgress, @SellerId, @CreatedBy, @AssignedTo, @DueDate, @TimeLimit, dbo.GetEnvDate(), dbo.GetEnvDate())
-            `));
+            `); });
         }
       } catch (err) {
         if (!taskRuntimeControl.isControlError(err)) throw err;
