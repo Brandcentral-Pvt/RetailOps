@@ -285,7 +285,15 @@ suite('R7 approved-price source and immutable dispute lifecycle on real SQL Serv
    expect(recheck.independentlyVerified).toBe(false);
    expect(recheck.priceCaseClosed).toBe(false);
    expect((await rows("SELECT Status FROM dbo.PemsR7PriceCases"))[0].Status).toBe('OPEN');
-   expect((await rows("SELECT COUNT(*) n FROM dbo.PemsR7Rechecks"))[0].n).toBe(1);
+   const checks=await rows("SELECT Currency,TaxBasis,UnitBasis,ComparisonReason,"+
+     "Status,DeltaPaise FROM dbo.PemsR7Rechecks");
+   expect(checks).toHaveLength(1);
+   expect(checks[0]).toMatchObject({
+     Currency:'INR',TaxBasis:'INCLUSIVE',UnitBasis:'EACH',
+     ComparisonReason:'WITHIN_INCLUSIVE_INR_FIVE',
+     Status:'RECHECK_REPORTED_WITHIN_TOLERANCE'
+   });
+   expect(Number(checks[0].DeltaPaise)).toBe(500);
  });
  test('feature switch blocks execution but preserves all approved sources and dispute history',async()=>{
    process.env.TASKS_R7_ASP_ENABLED='false';
