@@ -402,6 +402,20 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
     return transaction(null,async tx=>{
       const {row,sellers}=await authorized(tx,actorId,taskId,'view');
       if(sellerId&&!sellers.some(s=>s.Id===sellerId))throw forbidden();
+      if(verificationEnabled())await verificationSchema(tx);
+      const verificationColumns=verificationEnabled()
+        ?"o.State outcome,o.VerifiedProofId verifiedProofId,"+
+         "j.State verificationState,j.AttemptCount verificationAttempts,"+
+         "j.DeadlineAtUtc verificationDeadline,j.NextAttemptAtUtc nextVerificationAtUtc,"+
+         "j.LastDiagnostic verificationDiagnostic,"
+        :"";
+      const verificationJoins=verificationEnabled()
+        ?"LEFT JOIN dbo.PemsR6ItemOutcomes o ON o.ItemId=i.Id "+
+         "OUTER APPLY(SELECT TOP(1) State,AttemptCount,DeadlineAtUtc,"+
+         "NextAttemptAtUtc,LastDiagnostic FROM dbo.PemsR6VerificationJobs "+
+         "WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id "+
+         "ORDER BY UpdatedAtUtc DESC,Id DESC) j "
+        :"";
       const req=()=>tx.request().input('task',sql.VarChar(50),row.Id)
         .input('seller',sql.VarChar(50),sellerId);
       const count=(await req().query(
@@ -411,6 +425,7 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
       const items=(await req().input('skip',sql.Int,p.skip).input('take',sql.Int,p.limit).query(
         "SELECT i.Id id,i.SellerId sellerId,i.Marketplace marketplace,i.AsinCode asin,"+
         "i.LegacyIncidentId incidentId,c.Brand brand,c.CatalogId catalogId,"+
+        verificationColumns+
         "old.Status legacyStatus,old.CommunicationStatus legacyCommunicationStatus,"+
         "old.EtaDate legacyEtaDate,old.FollowUpDate legacyFollowUpDate,"+
         "a.Id actionId,a.Disposition disposition,a.SourceKey sourceKey,"+
@@ -420,6 +435,7 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
         "LEFT JOIN dbo.OosIncidents old ON old.Id=i.LegacyIncidentId "+
         "OUTER APPLY(SELECT TOP(1) * FROM dbo.PemsR6OosActions "+
         "WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id ORDER BY TaskRevision DESC) a "+
+        verificationJoins+
         "WHERE i.TaskInstanceId=@task AND (@seller='' OR i.SellerId=@seller) "+
         "ORDER BY i.SellerId,i.AsinCode,i.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY"
       )).recordset;
@@ -432,12 +448,35 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
         "ReviewerId reviewerId,CreatedAtUtc createdAtUtc FROM dbo.PemsR6OosReviews "+
         "WHERE TaskInstanceId=@task ORDER BY CreatedAtUtc DESC"
       )).recordset;
+      const verificationSummary=verificationEnabled()?
+        (await req().query(
+          "SELECT COUNT_BIG(*) total,"+
+          "SUM(CASE WHEN o.State='VERIFIED' THEN CONVERT(bigint,1) ELSE CONVERT(bigint,0) END) verified,"+
+          "SUM(CASE WHEN o.State='ESCALATED' THEN CONVERT(bigint,1) ELSE CONVERT(bigint,0) END) escalated,"+
+          "SUM(CASE WHEN o.State='OPEN' THEN CONVERT(bigint,1) ELSE CONVERT(bigint,0) END) pending "+
+          "FROM dbo.PemsR6OosItems i LEFT JOIN dbo.PemsR6ItemOutcomes o ON o.ItemId=i.Id "+
+          "WHERE i.TaskInstanceId=@task"
+        )).recordset[0]:null;
+      const escalations=verificationEnabled()?
+        (await req().query(
+          "SELECT Id id,ItemId itemId,SubmissionId submissionId,Reason reason,"+
+          "ReviewerId reviewerId,FallbackQueue fallbackQueue,CreatedAtUtc createdAtUtc "+
+          "FROM dbo.PemsR6VerificationEscalations WHERE TaskInstanceId=@task "+
+          "ORDER BY CreatedAtUtc DESC"
+        )).recordset:[];
+      const verified=Number(verificationSummary?.verified||0);
+      const all=Number(verificationSummary?.total||0);
+      const businessOutcome=verified===0?'NOT_CERTIFIED':
+        verified<all?'PARTIAL_PROVIDER_VERIFIED':
+        'PROVIDER_VERIFIED_LEGACY_RECONCILIATION_REQUIRED';
       return {task:{id:row.Id,title:row.Title,status:row.Status,reviewStatus:row.ReviewStatus,
           revision:row.ReplacementRevision,assignedTo:row.AssignedTo,reviewerId:row.ReviewerId,
           dueAtUtc:row.DueDate,versionId:row.ReplacementVersionId},
         sellers:sellers.map(s=>({id:s.Id,marketplace:s.Marketplace})),items,
-        pagination:{page,limit,total:Number(count)},submitted,reviews,
-        businessOutcome:'NOT_CERTIFIED',automatedStockRecoveryAvailable:false};
+        pagination:{page,limit,total:Number(count)},submitted,reviews,escalations,
+        verification:{enabled:verificationEnabled(),liveProviderCertified:false,
+          summary:verificationSummary},
+        businessOutcome,automatedStockRecoveryAvailable:liveVerifiedAdapterInstalled()};
     });
   }
   async function recordAction({actorId,taskId,requestId,expectedRevision,item}){
