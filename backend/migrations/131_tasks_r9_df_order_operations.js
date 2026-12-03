@@ -143,7 +143,7 @@ async function up(pool,sql){
         ActorId varchar(50) NOT NULL,
         TaskRevision int NOT NULL CHECK(TaskRevision>0),
         RecordedAtUtc datetime2(3) NOT NULL DEFAULT SYSUTCDATETIME(),
-        CONSTRAINT UQ_R9OrderEvent_TaskRevision UNIQUE(TaskInstanceId,TaskRevision),
+        CONSTRAINT UQ_R9OrderEvent_TaskRevision UNIQUE(TaskInstanceId,OrderId,TaskRevision),
         CONSTRAINT CK_R9OrderEvent_Manifest CHECK(
           (EventType='MANIFEST_ASSOCIATED' AND ManifestId IS NOT NULL)
           OR (EventType<>'MANIFEST_ASSOCIATED' AND ManifestId IS NULL)),
