@@ -193,15 +193,15 @@ async function up(pool,sql){
  await q('CREATE OR ALTER TRIGGER dbo.TR_R10Immutable_'+table+' ON dbo.'+table+
  ' AFTER UPDATE,DELETE AS BEGIN SET NOCOUNT ON; IF EXISTS(SELECT 1 FROM deleted) THROW 53201,\'R10 evidence is append-only.\',1; END;');
  }
- await q(`CREATE OR ALTER TRIGGER dbo.TR_R10LineIdentity ON dbo.PemsR10Lines AFTER INSERT AS
- BEGIN SET NOCOUNT ON;
- IF EXISTS(SELECT 1 FROM inserted l LEFT JOIN dbo.Sellers s ON s.Id=l.SellerId
- LEFT JOIN dbo.Asins a ON a.Id=l.CatalogId AND a.SellerId=l.SellerId AND a.AsinCode=l.AsinCode
- WHERE s.Id IS NULL OR s.IsActive=0 OR s.Marketplace<>l.Marketplace OR a.Id IS NULL OR a.Status<>'Active'
- OR JSON_VALUE(l.LineJson,'$.sellerId')<>l.SellerId OR JSON_VALUE(l.LineJson,'$.externalPoId')<>l.ExternalPoId
- OR JSON_VALUE(l.LineJson,'$.externalLineId')<>l.ExternalLineId
- OR NOT EXISTS(SELECT 1 FROM dbo.PemsReplacementWriteGrants g JOIN dbo.PemsTaskInstances t ON t.Id=g.TaskInstanceId JOIN dbo.PemsR10PoPolicies p ON p.VersionId=t.ReplacementVersionId JOIN dbo.PemsTaskBrands b ON b.TaskInstanceId=t.Id AND b.SellerId=l.SellerId AND b.MarketplaceSnapshot=l.Marketplace WHERE g.TransactionId=CURRENT_TRANSACTION_ID() AND t.AssignedTo=l.CreatedBy AND t.Status='IN_PROGRESS'))
- THROW 53204,'PO lines require exact active seller catalog identity.',1; END;`);
+await q(`CREATE OR ALTER TRIGGER dbo.TR_R10LineIdentity ON dbo.PemsR10Lines AFTER INSERT AS
+BEGIN SET NOCOUNT ON;
+IF EXISTS(SELECT 1 FROM inserted l LEFT JOIN dbo.Sellers s ON s.Id=l.SellerId
+LEFT JOIN dbo.Asins a ON a.Id=l.CatalogId AND a.SellerId=l.SellerId AND a.AsinCode COLLATE Latin1_General_100_BIN2 = l.AsinCode
+WHERE s.Id IS NULL OR s.IsActive=0 OR s.Marketplace<>l.Marketplace OR a.Id IS NULL OR a.Status<>'Active'
+OR JSON_VALUE(l.LineJson,'$.sellerId')<>l.SellerId OR JSON_VALUE(l.LineJson,'$.externalPoId') COLLATE Latin1_General_100_BIN2 <> l.ExternalPoId
+OR JSON_VALUE(l.LineJson,'$.externalLineId') COLLATE Latin1_General_100_BIN2 <> l.ExternalLineId
+OR NOT EXISTS(SELECT 1 FROM dbo.PemsReplacementWriteGrants g JOIN dbo.PemsTaskInstances t ON t.Id=g.TaskInstanceId JOIN dbo.PemsR10PoPolicies p ON p.VersionId=t.ReplacementVersionId JOIN dbo.PemsTaskBrands b ON b.TaskInstanceId=t.Id AND b.SellerId=l.SellerId AND b.MarketplaceSnapshot=l.Marketplace WHERE g.TransactionId=CURRENT_TRANSACTION_ID() AND t.AssignedTo=l.CreatedBy AND t.Status='IN_PROGRESS'))
+THROW 53204,'PO lines require exact active seller catalog identity.',1; END;`);
  await q(`CREATE OR ALTER TRIGGER dbo.TR_R10ImportBatch ON dbo.PemsR10ImportBatches AFTER INSERT AS
  BEGIN SET NOCOUNT ON;
  IF EXISTS(SELECT 1 FROM inserted b JOIN dbo.PemsTaskInstances t ON t.Id=b.TaskInstanceId
@@ -230,18 +230,18 @@ async function up(pool,sql){
  OR NOT EXISTS(SELECT 1 FROM dbo.PemsR10FollowupBindings b WHERE b.TaskInstanceId=t.Id AND b.FollowupId=e.FollowupId)
  OR NOT EXISTS(SELECT 1 FROM dbo.PemsReplacementWriteGrants g WHERE g.TaskInstanceId=t.Id AND g.TransactionId=CURRENT_TRANSACTION_ID()))
  THROW 53207,'PO followup event requires current bound task and worker grant.',1; END;`);
- await q(`CREATE OR ALTER TRIGGER dbo.TR_R10Binding ON dbo.PemsR10TaskBindings AFTER INSERT AS
- BEGIN SET NOCOUNT ON;
- IF EXISTS(SELECT 1 FROM inserted b
- LEFT JOIN dbo.PemsTaskBusinessItems x ON x.Id=b.Id AND x.TaskInstanceId=b.TaskInstanceId AND x.Kind='PO_LINE' AND x.SellerId=b.SellerId AND x.Marketplace=b.Marketplace
- LEFT JOIN dbo.PemsR10Lines l ON l.Id=b.LineId AND l.SellerId=b.SellerId AND l.Marketplace=b.Marketplace
- LEFT JOIN dbo.PemsTaskInstances t ON t.Id=b.TaskInstanceId
- LEFT JOIN dbo.PemsTaskTemplateVersions v ON v.Id=t.ReplacementVersionId
- WHERE x.Id IS NULL OR l.Id IS NULL OR t.Id IS NULL OR x.SourceAccountId<>l.SourceAccountId OR JSON_VALUE(x.IdentityJson,'$.poId')<>l.ExternalPoId OR JSON_VALUE(x.IdentityJson,'$.lineId')<>l.ExternalLineId
- OR v.ProfileKey<>'PO_LIFECYCLE' OR t.AssignedTo<>b.CreatedBy
- OR NOT EXISTS(SELECT 1 FROM dbo.PemsReplacementWriteGrants g WHERE g.TaskInstanceId=b.TaskInstanceId AND g.TransactionId=CURRENT_TRANSACTION_ID()))
- THROW 53202,'PO binding requires exact scoped canonical item.',1;
- END;`);
+await q(`CREATE OR ALTER TRIGGER dbo.TR_R10Binding ON dbo.PemsR10TaskBindings AFTER INSERT AS
+BEGIN SET NOCOUNT ON;
+IF EXISTS(SELECT 1 FROM inserted b
+LEFT JOIN dbo.PemsTaskBusinessItems x ON x.Id=b.Id AND x.TaskInstanceId=b.TaskInstanceId AND x.Kind='PO_LINE' AND x.SellerId=b.SellerId AND x.Marketplace=b.Marketplace
+LEFT JOIN dbo.PemsR10Lines l ON l.Id=b.LineId AND l.SellerId=b.SellerId AND l.Marketplace=b.Marketplace
+LEFT JOIN dbo.PemsTaskInstances t ON t.Id=b.TaskInstanceId
+LEFT JOIN dbo.PemsTaskTemplateVersions v ON v.Id=t.ReplacementVersionId
+WHERE x.Id IS NULL OR l.Id IS NULL OR t.Id IS NULL OR x.SourceAccountId COLLATE Latin1_General_100_BIN2 <> l.SourceAccountId OR JSON_VALUE(x.IdentityJson,'$.poId') COLLATE Latin1_General_100_BIN2 <> l.ExternalPoId OR JSON_VALUE(x.IdentityJson,'$.lineId') COLLATE Latin1_General_100_BIN2 <> l.ExternalLineId
+OR v.ProfileKey<>'PO_LIFECYCLE' OR t.AssignedTo<>b.CreatedBy
+OR NOT EXISTS(SELECT 1 FROM dbo.PemsReplacementWriteGrants g WHERE g.TaskInstanceId=b.TaskInstanceId AND g.TransactionId=CURRENT_TRANSACTION_ID()))
+THROW 53202,'PO binding requires exact scoped canonical item.',1;
+END;`);
  await q(`CREATE OR ALTER TRIGGER dbo.TR_R10Event ON dbo.PemsR10Events AFTER INSERT AS
  BEGIN SET NOCOUNT ON;
  IF EXISTS(SELECT 1 FROM inserted e
