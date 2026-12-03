@@ -1,8 +1,7 @@
 import React,{useCallback,useEffect,useState} from 'react';
-import {Alert,Button,Card,Checkbox,Drawer,Empty,Input,Select,Spin,Table,Tag,Typography} from 'antd';
+import {Alert,Button,Card,Drawer,Empty,Input,Select,Spin,Table,Tag,Typography} from 'antd';
 import {useSearchParams,useNavigate} from 'react-router-dom';
 import {useAuth} from '../../../contexts/AuthContext';
-import {ArrowLeft,RefreshCw,Truck,ClipboardCheck,PackageCheck} from 'lucide-react';
 import tasksApi from '../services/tasksApi';
 import './dfR9.css';
 const {TextArea}=Input;
@@ -221,6 +220,65 @@ function LineEvidence({task,line,onClose,onDone,denied}){
  </>}
  </div></Drawer>;
 }
+
+function FollowupBoard({task,followups,mode,batches,portfolio,lines,onDone,denied,readOnly=false}){
+ const [form,setForm]=useState(null);
+ const [error,setError]=useState('');
+ const cmd=useCommand(async()=>{await onDone?.();setForm(null);},denied);
+ const set=(key,value)=>setForm(old=>({...old,[key]:value}));
+ const writable=!readOnly&&mode==='employee'&&task.status==='IN_PROGRESS';
+ const begin=(kind,source={})=>setForm({action:'CREATE',kind,sellerId:'',marketplace:'',sourceAccountId:'',requestReference:'',asin:'',fcCode:'',quantity:'',ownerId:'',due:'',nextAction:'',externalReceipt:'',occurred:'',...source});
+ const openEvent=f=>setForm({action:'EVENT',followupId:f.id,kind:'FOLLOW_UP',ownerId:f.ownerId||'',due:'',nextAction:'',externalReceipt:'',occurred:'',performedBy:'',lineId:''});
+ const send=()=>{
+   const f=form;
+   let input;
+   if(f.action==='CREATE'){
+     input={kind:f.kind,sellerId:f.sellerId,marketplace:f.marketplace,ownerId:f.ownerId,dueAtUtc:iso(f.due),nextAction:f.nextAction,externalReceipt:f.externalReceipt,occurredAtUtc:iso(f.occurred),
+       ...(f.kind==='MANUAL_PO'?{sourceAccountId:f.sourceAccountId,requestReference:f.requestReference,asin:f.asin,fcCode:f.fcCode,quantity:Number(f.quantity)}:{batchId:f.batchId,rowIndex:f.rowIndex})};
+   }else{
+     input={followupId:f.followupId,evidence:{kind:f.kind,externalReceipt:f.externalReceipt,occurredAtUtc:iso(f.occurred),performedBy:f.performedBy,
+       ...(f.kind==='FOLLOW_UP'?{ownerId:f.ownerId,dueAtUtc:iso(f.due),nextAction:f.nextAction}:f.kind==='CONFIRMED_LINE'?{lineId:f.lineId}:{})}};
+   }
+   if(!f.externalReceipt||!f.occurred){setError('External receipt and event time required.');return;}
+   setError('');return cmd.run('followup:'+f.action,versioned(task,{action:f.action,input}),b=>tasksApi.r10Followup(task.id,b));
+ };
+ const attach=f=>cmd.run('attach:'+f.id,versioned(task,{action:'ATTACH',input:{followupId:f.id}}),b=>tasksApi.r10Followup(task.id,b));
+ return <Card title={readOnly?'Submitted request dispositions':'PO requests and unresolved import rows'} extra={writable?<Button onClick={()=>begin('MANUAL_PO')}>Record manual PO request</Button>:null}>
+ <Alert showIcon type="info" message="A manual PO request is not a created PO. A failed row is not a successful upload."/>
+ <Table size="small" rowKey="id" dataSource={followups||[]} scroll={{x:950}} pagination={{pageSize:10}} columns={[
+ {title:'Request',render:(_,r)=><>{display(r.request.kind)}<div>{r.request.requestReference||r.request.batchId+' / row '+(r.request.rowIndex+1)}</div></>},
+ {title:'Seller / ASIN',render:(_,r)=><>{r.request.sellerId}<div>{r.request.asin||'Failed import row'}</div></>},
+ {title:'State',render:(_,r)=>badge(r.status)},
+ {title:'Owner / due',render:(_,r)=><>{r.ownerId}<div>{stamp(r.dueAtUtc)}</div></>},
+ {title:'Next action',dataIndex:'nextAction'},
+ {title:'Evidence',render:(_,r)=><details><summary>{r.events?.length||0} follow-up events</summary>{(r.events||[]).map((e,i)=><p key={i}>{display(e.kind)} | {stamp(e.occurredAtUtc)} | {e.externalReceipt} | {e.performedBy}</p>)}</details>},
+ ...(writable?[{title:'Action',render:(_,r)=>r.bound?(r.status==='OPEN'?<Button size="small" onClick={()=>openEvent(r)}>Record follow-up</Button>:null):<Button size="small" onClick={()=>attach(r)}>Attach to current task</Button>}]:[])
+ ]}/>
+ {writable&&batches?.map(b=>b.results.filter(x=>['REJECTED','CONFLICT_REQUIRES_REVIEW'].includes(x.result)).map(x=><div key={b.id+':'+x.index} className="r9-heading"><span>Batch {b.id.slice(0,8)} row {x.index+1}: {display(x.result)}</span><Button size="small" disabled={followups?.some(f=>f.request.batchId===b.id&&f.request.rowIndex===x.index&&f.bound)} onClick={()=>begin('IMPORT_ROW',{batchId:b.id,rowIndex:x.index,sellerId:x.sellerId,marketplace:x.marketplace})}>Assign follow-up</Button></div>))}
+ {error&&<Alert type="error" message={error}/>}
+ {cmd.error&&<Alert type="error" message={cmd.error}/>}
+ {form&&<Drawer open width="min(96vw,620px)" title="Record attributable PO request evidence" onClose={()=>setForm(null)}><div className="r9-stack">
+ {form.action==='CREATE'&&form.kind==='MANUAL_PO'&&<>
+ <label className="r9-field">Seller<Select value={form.sellerId||undefined} options={portfolio.map(p=>({label:p.Id,value:p.Id}))} onChange={id=>setForm(x=>({...x,sellerId:id,marketplace:portfolio.find(p=>p.Id===id)?.Marketplace||''}))}/></label>
+ <Field label="Provider source account" value={form.sourceAccountId} onChange={x=>set('sourceAccountId',x)}/>
+ <Field label="External or internal manual request reference" value={form.requestReference} onChange={x=>set('requestReference',x)}/>
+ <Field label="Requested ASIN" value={form.asin} onChange={x=>set('asin',x)}/>
+ <Field label="Approved FC code" value={form.fcCode} onChange={x=>set('fcCode',x)}/>
+ <Field label="Explicit requested quantity (no automatic DRR calculation)" type="number" value={form.quantity} onChange={x=>set('quantity',x)}/>
+ </>}
+ {form.action==='EVENT'&&<>
+ <label className="r9-field">Actual evidence type<Select value={form.kind} options={options(['FOLLOW_UP','CONFIRMED_LINE','WITHDRAWN_CONFIRMED'])} onChange={x=>set('kind',x)}/></label>
+ <Field label="Responsible external party" value={form.performedBy} onChange={x=>set('performedBy',x)}/>
+ {form.kind==='CONFIRMED_LINE'&&<label className="r9-field">Actual bound source line<Select value={form.lineId||undefined} options={lines.map(l=>({value:l.id,label:l.externalPoId+' / '+l.externalLineId}))} onChange={x=>set('lineId',x)}/></label>}
+ </>}
+ <Field label="Actual receipt or attributable reference" value={form.externalReceipt} onChange={x=>set('externalReceipt',x)}/>
+ <Field label="Event time" type="datetime-local" value={form.occurred} onChange={x=>set('occurred',x)}/>
+ {(form.action==='CREATE'||form.kind==='FOLLOW_UP')&&<><Field label="Authorized owner ID" value={form.ownerId} onChange={x=>set('ownerId',x)}/><Field label="Future follow-up" type="datetime-local" value={form.due} onChange={x=>set('due',x)}/><Field label="Next action" value={form.nextAction} onChange={x=>set('nextAction',x)}/></>}
+ {cmd.error&&<Alert type="error" message={cmd.error}/>}
+ <Button type="primary" loading={cmd.busy} onClick={send}>{cmd.retry?'Retry original command':'Record request evidence'}</Button>
+ </div></Drawer>}
+ </Card>;
+}
 function TaskBoard({id,mode,denied,onBack}){
  const [data,setData]=useState(null),[err,setErr]=useState(''),[page,setPage]=useState(1),[seller,setSeller]=useState(''),[line,setLine]=useState(null),[raw,setRaw]=useState(''),[importOpen,setImportOpen]=useState(false),[sealed,setSealed]=useState(null),[feedback,setFeedback]=useState('');
  const refresh=useCallback(async()=>{
@@ -231,7 +289,7 @@ function TaskBoard({id,mode,denied,onBack}){
  useEffect(()=>{setData(null);setSealed(null);void refresh();},[refresh]);
  const cmd=useCommand(async()=>{await refresh();},denied);
  if(!data)return err?<Alert type="error" message={err}/>:<Spin/>;
- const {task,lines,portfolio,pagination,batches}=data;
+ const {task,lines,portfolio,pagination,batches,followups}=data;
  const action={ASSIGNED:'ACCEPT',ACCEPTED:'START',REWORK:'RESTART_REWORK',IN_PROGRESS:'SUBMIT'}[task.status];
  const send=()=>cmd.run('lifecycle',versioned(task,{action}),b=>tasksApi.r10Command(id,b));
  const doImport=async()=>{let entries;try{entries=JSON.parse(raw);if(!Array.isArray(entries))throw Error();}catch{setErr('Provide a JSON array of actual source PO lines.');return;}
@@ -247,11 +305,13 @@ function TaskBoard({id,mode,denied,onBack}){
  {mode==='employee'&&action&&<div className="r9-buttons"><Button type="primary" loading={cmd.busy} onClick={send}>{display(action)}</Button>{task.status==='IN_PROGRESS'&&<Button onClick={()=>setImportOpen(true)}>Import source lines</Button>}</div>}
  {mode==='review'&&sealed?.complete&&<Card title="Exact immutable submitted snapshot">
  <Table size="small" rowKey="id" columns={cols.filter(c=>c.title!=='Evidence')} dataSource={sealed.rows} scroll={{x:1250}} pagination={{pageSize:25}}/>
+ <FollowupBoard task={task} followups={sealed.followups} readOnly mode={mode} denied={denied}/>
  {task.status==='SUBMITTED'&&<><Field label="Review feedback (required for rework)" rows={3} value={feedback} onChange={setFeedback}/><div className="r9-buttons"><Button type="primary" loading={cmd.busy} onClick={()=>review('APPROVE_WORK')}>Approve work</Button><Button disabled={feedback.trim().length<8} loading={cmd.busy} onClick={()=>review('RETURN_REWORK')}>Return for rework</Button></div></>}
  </Card>}
  <Card title={'Current PO lines ('+pagination.total+')'} extra={<Select allowClear placeholder="Filter seller" style={{minWidth:130}} value={seller||undefined} onChange={v=>{setSeller(v||'');setPage(1);}} options={portfolio.map(s=>({label:s.Id,value:s.Id}))}/>}>
  <Table size="small" rowKey="id" dataSource={lines} columns={cols} scroll={{x:1450}} pagination={{current:page,pageSize:50,total:pagination.total,showSizeChanger:false,onChange:setPage}}/>
  </Card>
+ <FollowupBoard task={task} followups={followups} mode={mode} batches={batches} portfolio={portfolio} lines={lines} onDone={refresh} denied={denied}/>
  <Card title="Import results"><Table size="small" rowKey="id" dataSource={batches} columns={[{title:'Batch',dataIndex:'id'},{title:'Recorded',render:(_,r)=>stamp(r.createdAtUtc)},{title:'Results',render:(_,r)=><div>{r.results.map(x=><div key={x.index}>Row {x.index+1}: {display(x.result)} {x.error||''}</div>)}</div>}]} pagination={{pageSize:5}}/></Card>
  {line&&<LineEvidence task={{...task,status:mode==='employee'?task.status:'READ_ONLY'}} line={line} onDone={refresh} onClose={()=>setLine(null)} denied={denied}/>}
  {importOpen&&<Drawer open title="Prepare PO source line import" onClose={()=>setImportOpen(false)} width="min(96vw,650px)"><div className="r9-stack"><Alert type="warning" showIcon message="Only redacted real source metadata" description="Provide sellerId, marketplace, sourceAccountId, externalPoId, externalLineId, asin, fcCode, currency, orderedQuantity, approvedUnitMinor, approvedPriceRef, priceTaxBasis, priceUnitBasis, sourceObservedAtUtc, poCloseAtUtc, sourceReceipt and sourceBatchHash (SHA-256). Existing accepted quantities are never reset."/><Field label="Source records JSON" rows={14} maxLength={280000} value={raw} onChange={setRaw}/>{cmd.error&&<Alert type="error" message={cmd.error}/>}<Button type="primary" onClick={doImport} loading={cmd.busy}>Validate and register lines</Button></div></Drawer>}
