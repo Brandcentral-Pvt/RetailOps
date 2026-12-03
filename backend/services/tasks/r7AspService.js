@@ -508,8 +508,14 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
        "h.PriceCaseId caseId,h.OwnerId ownerId,h.RecipientName recipientName,"+
        "h.ExternalReference externalReference,h.RequestedCorrectionPaise expectedPaise,"+
        "h.DeadlineAtUtc deadlineAtUtc,h.State state,h.LatestReceipt latestReceipt,"+
-       "h.LatestReportedAtUtc lastReportedAtUtc "+
-       "FROM dbo.PemsR7VendorHandoffs h WHERE h.TaskInstanceId=@task "+
+       "h.LatestReportedAtUtc lastReportedAtUtc,"+
+       "i.AsinCode asin,i.SellerId sellerId,b.ApprovedPaise approvedPaise,"+
+       "b.TaxBasis taxBasis,b.UnitBasis unitBasis,b.ApprovedVersion approvedVersion,"+
+       "b.EffectiveAtUtc effectiveAtUtc "+
+       "FROM dbo.PemsR7VendorHandoffs h "+
+       "JOIN dbo.PemsR7AspItems i ON i.Id=h.ItemId AND i.TaskInstanceId=h.TaskInstanceId "+
+       "JOIN dbo.PemsR7ApprovedBaselines b ON b.Id=i.BaselineId "+
+       "WHERE h.TaskInstanceId=@task "+
        "ORDER BY h.CreatedAtUtc DESC"
      )).recordset;
      const rechecks=(await req().query(
@@ -528,7 +534,8 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
          assignedTo:row.AssignedTo,reviewerId:row.ReviewerId,dueAtUtc:row.DueDate},
        sellers:sellers.map(s=>({id:s.Id,marketplace:s.Marketplace})),
        policy:{currency:config.currency,tolerancePaise:500,taxBasis:config.taxBasis,
-         unitBasis:config.unitBasis,maxObservationAgeMinutes:config.maxObservationAgeMinutes},
+         unitBasis:config.unitBasis,maxObservationAgeMinutes:config.maxObservationAgeMinutes,
+         observationSources:config.observationSources},
        items,pagination:{page:p.page,limit:p.limit,total},
        pageSummary:countBy,submitted,reviews,handoffs,rechecks,
        liveAccountingConnected:false,autoPriceWrite:false,certifiedCorrection:false
