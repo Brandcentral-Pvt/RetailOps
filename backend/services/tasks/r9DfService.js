@@ -687,7 +687,7 @@ function makeDfR9({sql,getPool,resolveAccessProfile,security,explicitSeller,
      if(Date.parse(x.occurredAtUtc)>Date.parse(now())||
        Date.parse(x.occurredAtUtc)<new Date(order.ObservedAtUtc).getTime())
        throw invalid('DF stage occurrence must follow its source order and not be future dated.');
-     if(x.nextFollowUpAtUtc&&!Date.parse(x.nextFollowUpAtUtc)>Date.parse(now()))
+     if(x.nextFollowUpAtUtc&&Date.parse(x.nextFollowUpAtUtc)<=Date.parse(now()))
        throw invalid('A failed order needs a future follow-up.');
      const receipt=await db.receipt(tx,'R9_STAGE',row.Id,user.Id,command,x);
      if(receipt.replay)return receipt.replay;
