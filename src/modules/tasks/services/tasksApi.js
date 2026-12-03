@@ -79,6 +79,37 @@ const tasksApi = {
   // Read-only bridge for existing DLY-004 OOS data; R6 admissions remain gated.
   // Canonical R6.2 is independent of the read-only legacy continuity.
   // R7: documented Accounting Central ASP, dispute sheet and vendor rechecks.
+  // R8: provider-account qualified support cases and documented seller replies.
+  r8Status: (options={}) => call('/pems/r8/coordination/status',options),
+  r8Policy: versionId =>
+    call('/pems/r8/coordination/templates/'+encodeURIComponent(versionId)+'/policy'),
+  r8Publish: (versionId,body) =>
+    call('/pems/r8/coordination/templates/'+encodeURIComponent(versionId)+'/publish',{method:'POST',body}),
+  r8Assign: body => call('/pems/r8/coordination/assignments',{method:'POST',body}),
+  r8Tasks: (profileKey,mode='employee',page=1,limit=25) =>
+    call(withQuery('/pems/r8/coordination/tasks',{profileKey,mode,page,limit})),
+  r8Task: (taskId,filters={}) =>
+    call(withQuery('/pems/r8/coordination/tasks/'+encodeURIComponent(taskId),filters)),
+  r8Submission: taskId =>
+    call('/pems/r8/coordination/tasks/'+encodeURIComponent(taskId)+'/submission'),
+  r8Command: (taskId,body) =>
+    call('/pems/r8/coordination/tasks/'+encodeURIComponent(taskId)+'/commands',{method:'POST',body}),
+  r8Review: (taskId,body) =>
+    call('/pems/r8/coordination/tasks/'+encodeURIComponent(taskId)+'/reviews',{method:'POST',body}),
+  r8FindExisting: (taskId,filters) =>
+    call(withQuery('/pems/r8/coordination/tasks/'+encodeURIComponent(taskId)+'/find-existing',filters)),
+  r8CreateCase: (taskId,body) =>
+    call('/pems/r8/coordination/tasks/'+encodeURIComponent(taskId)+'/cases',{method:'POST',body}),
+  r8CaseEvent: (taskId,caseId,body) =>
+    call('/pems/r8/coordination/tasks/'+encodeURIComponent(taskId)+'/cases/'+encodeURIComponent(caseId)+'/events',{method:'POST',body}),
+  r8CaseTimeline: (taskId,caseId,filters={}) =>
+    call(withQuery('/pems/r8/coordination/tasks/'+encodeURIComponent(taskId)+'/cases/'+encodeURIComponent(caseId)+'/timeline',filters)),
+  r8CreateConversation: (taskId,body) =>
+    call('/pems/r8/coordination/tasks/'+encodeURIComponent(taskId)+'/conversations',{method:'POST',body}),
+  r8ConversationEvent: (taskId,conversationId,body) =>
+    call('/pems/r8/coordination/tasks/'+encodeURIComponent(taskId)+'/conversations/'+encodeURIComponent(conversationId)+'/events',{method:'POST',body}),
+  r8ConversationTimeline: (taskId,conversationId,filters={}) =>
+    call(withQuery('/pems/r8/coordination/tasks/'+encodeURIComponent(taskId)+'/conversations/'+encodeURIComponent(conversationId)+'/timeline',filters)),
   r7Status: (options={}) => call('/pems/r7/asp/status',options),
   r7Policy: versionId => call('/pems/r7/asp/templates/'+encodeURIComponent(versionId)+'/policy'),
   r7Publish: (versionId,body) =>
