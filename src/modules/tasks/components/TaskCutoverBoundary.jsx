@@ -33,7 +33,7 @@ export default function TaskCutoverBoundary({section,children}){
   return <>{React.cloneElement(children,{canonicalOnly:true})}<Space><Link to="/tasks/archive?kind=TEMPLATES">Historical templates (read-only)</Link><Link to="/tasks/archive?release=1">Release readiness</Link></Space></>;
  }
  const q=new URLSearchParams(location.search),id=q.get('task')||q.get('id')||q.get('instanceId')||q.get('taskId'),template=q.get('template');
- if(id)return <Navigate replace to={'/tasks/archive?kind=PEMS&id='+encodeURIComponent(id)}/>;
+ if(id)return <Navigate replace to={'/tasks/archive?kind='+(id.startsWith('rule_')?'ACTIONS':'PEMS')+'&id='+encodeURIComponent(id.startsWith('rule_')?id.slice(5):id)}/>;
  if(template)return <Navigate replace to={'/tasks/archive?kind=TEMPLATES&id='+encodeURIComponent(template)}/>;
  if(!current.enabled)return <Alert showIcon type="error" message="Canonical console unavailable" description="Legacy writers remain retired. Restore the compatible canonical release; do not reopen the old UI." action={<Link to="/tasks/archive">Read-only archive</Link>}/>;
  return <><Alert type="info" showIcon message="Canonical Tasks is the active system" description="Retained task records are available in the read-only archive. No legacy workflow switch is available." action={<Link to="/tasks/archive">Open archive</Link>}/>
