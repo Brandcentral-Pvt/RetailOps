@@ -330,7 +330,7 @@ async function up(pool,sql){
         LEFT JOIN dbo.PemsR8Cases c ON c.Id=e.CaseId
         LEFT JOIN dbo.PemsTaskInstances t ON t.Id=e.TaskInstanceId
         WHERE c.Id IS NULL OR t.Id IS NULL OR c.Revision<>e.CaseRevision
-          OR t.AssignedTo<>e.ActorId OR t.Status<>'IN_PROGRESS'
+          OR t.AssignedTo<>e.ActorId OR c.OwnerId<>e.ActorId OR t.Status<>'IN_PROGRESS'
           OR NOT EXISTS(SELECT 1 FROM dbo.PemsR8TaskBindings b
             WHERE b.TaskInstanceId=t.Id AND b.CaseId=e.CaseId)
           OR NOT EXISTS(SELECT 1 FROM dbo.PemsReplacementWriteGrants g
@@ -344,12 +344,61 @@ async function up(pool,sql){
         LEFT JOIN dbo.PemsR8Conversations c ON c.Id=e.ConversationId
         LEFT JOIN dbo.PemsTaskInstances t ON t.Id=e.TaskInstanceId
         WHERE c.Id IS NULL OR t.Id IS NULL OR c.Revision<>e.ConversationRevision
-          OR t.AssignedTo<>e.ActorId OR t.Status<>'IN_PROGRESS'
+          OR t.AssignedTo<>e.ActorId OR c.OwnerId<>e.ActorId OR t.Status<>'IN_PROGRESS'
           OR NOT EXISTS(SELECT 1 FROM dbo.PemsR8TaskBindings b
             WHERE b.TaskInstanceId=t.Id AND b.ConversationId=e.ConversationId)
           OR NOT EXISTS(SELECT 1 FROM dbo.PemsReplacementWriteGrants g
             WHERE g.TaskInstanceId=t.Id AND g.TransactionId=CURRENT_TRANSACTION_ID()))
         THROW 53013,'Communication events require active assigned task and exact thread.',1;
+    END;`);
+  // Shared record edits are permitted only by the currently assigned task
+  // holding the transaction grant. Identity and response clock stay immutable.
+  await q(`CREATE OR ALTER TRIGGER dbo.TR_R8CaseMutationGuard
+    ON dbo.PemsR8Cases AFTER UPDATE,DELETE AS
+    BEGIN SET NOCOUNT ON;
+      IF EXISTS(SELECT 1 FROM deleted d LEFT JOIN inserted i ON i.Id=d.Id
+        WHERE i.Id IS NULL OR i.SellerId<>d.SellerId
+          OR i.Marketplace<>d.Marketplace OR i.Provider<>d.Provider
+          OR i.ProviderAccountId<>d.ProviderAccountId
+          OR i.ExternalCaseId<>d.ExternalCaseId OR i.Category<>d.Category
+          OR i.Subject<>d.Subject OR i.IssueDescription<>d.IssueDescription
+          OR i.OwnerId<>d.OwnerId OR i.ExternalReceipt<>d.ExternalReceipt
+          OR i.ReportedAtUtc<>d.ReportedAtUtc OR i.CreatedBy<>d.CreatedBy
+          OR i.CreatedAtUtc<>d.CreatedAtUtc OR i.Revision<>d.Revision+1)
+        THROW 53017,'R8 case identity and attribution cannot be rewritten.',1;
+      IF EXISTS(SELECT 1 FROM inserted i
+        WHERE NOT EXISTS(SELECT 1 FROM dbo.PemsR8TaskBindings b
+          JOIN dbo.PemsTaskInstances t ON t.Id=b.TaskInstanceId
+          JOIN dbo.PemsReplacementWriteGrants g ON g.TaskInstanceId=t.Id
+          WHERE b.CaseId=i.Id AND t.AssignedTo=i.OwnerId
+            AND t.Status='IN_PROGRESS' AND g.TransactionId=CURRENT_TRANSACTION_ID()))
+        THROW 53018,'R8 case updates require a current task write grant.',1;
+    END;`);
+  await q(`CREATE OR ALTER TRIGGER dbo.TR_R8ConversationMutationGuard
+    ON dbo.PemsR8Conversations AFTER UPDATE,DELETE AS
+    BEGIN SET NOCOUNT ON;
+      IF EXISTS(SELECT 1 FROM deleted d LEFT JOIN inserted i ON i.Id=d.Id
+        WHERE i.Id IS NULL OR i.SellerId<>d.SellerId
+          OR i.Marketplace<>d.Marketplace OR i.SourceAccountId<>d.SourceAccountId
+          OR i.ExternalThreadId<>d.ExternalThreadId OR i.ContactLabel<>d.ContactLabel
+          OR i.Channel<>d.Channel OR i.Category<>d.Category
+          OR i.Subject<>d.Subject OR i.OwnerId<>d.OwnerId
+          OR i.ReceivedAtUtc<>d.ReceivedAtUtc
+          OR i.ResponseDueAtUtc<>d.ResponseDueAtUtc
+          OR ISNULL(i.MeetingAtUtc,'1900-01-01')<>ISNULL(d.MeetingAtUtc,'1900-01-01')
+          OR (d.FirstResponseAtUtc IS NOT NULL AND
+             (i.FirstResponseAtUtc IS NULL OR i.FirstResponseAtUtc<>d.FirstResponseAtUtc))
+          OR i.SourceReceipt<>d.SourceReceipt OR i.SourceKey<>d.SourceKey
+          OR i.CreatedBy<>d.CreatedBy OR i.CreatedAtUtc<>d.CreatedAtUtc
+          OR i.Revision<>d.Revision+1)
+        THROW 53019,'Seller contact and initial response clock cannot be rewritten.',1;
+      IF EXISTS(SELECT 1 FROM inserted i
+        WHERE NOT EXISTS(SELECT 1 FROM dbo.PemsR8TaskBindings b
+          JOIN dbo.PemsTaskInstances t ON t.Id=b.TaskInstanceId
+          JOIN dbo.PemsReplacementWriteGrants g ON g.TaskInstanceId=t.Id
+          WHERE b.ConversationId=i.Id AND t.AssignedTo=i.OwnerId
+            AND t.Status='IN_PROGRESS' AND g.TransactionId=CURRENT_TRANSACTION_ID()))
+        THROW 53020,'Seller conversation updates require current task grant.',1;
     END;`);
   await q(`CREATE OR ALTER TRIGGER dbo.TR_R8IssueLinkIntegrity
     ON dbo.PemsR8IssueLinks AFTER INSERT AS
@@ -361,7 +410,11 @@ async function up(pool,sql){
         LEFT JOIN dbo.PemsTaskTemplateVersions v ON v.Id=t.ReplacementVersionId
         LEFT JOIN dbo.PemsTaskBrands b ON b.TaskInstanceId=t.Id
           AND b.SellerId=i.SellerId AND b.MarketplaceSnapshot=i.Marketplace
+        LEFT JOIN dbo.PemsTaskCatalogItems ci ON ci.Id=i.LinkedItemId
+          AND ci.TaskInstanceId=t.Id AND ci.SellerId=i.SellerId
+          AND ci.Marketplace=i.Marketplace
         WHERE t.Id IS NULL OR v.Id IS NULL OR b.Id IS NULL
+          OR i.LinkedItemId IS NULL OR ci.Id IS NULL
           OR v.ProfileKey<>i.LinkedProfile
           OR (i.ParentKind='CASE' AND (c.Id IS NULL OR c.SellerId<>i.SellerId
              OR c.Marketplace<>i.Marketplace))
