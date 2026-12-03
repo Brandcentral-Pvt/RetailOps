@@ -75,7 +75,7 @@ function policy(raw) {
 function line(raw,approvedPolicy) {
   exact(raw,['sellerId','marketplace','sourceAccountId','externalPoId','externalLineId',
     'asin','fcCode','currency','priceTaxBasis','priceUnitBasis','orderedQuantity','approvedUnitMinor',
-    'approvedPriceRef','priceTaxBasis','priceUnitBasis','sourceObservedAtUtc','poCloseAtUtc','sourceReceipt',
+    'approvedPriceRef','sourceObservedAtUtc','poCloseAtUtc','sourceReceipt',
     'sourceBatchHash'], 'PO line');
   const p=policy(approvedPolicy);
   const normalized={
@@ -84,7 +84,7 @@ function line(raw,approvedPolicy) {
     sourceAccountId:text(raw.sourceAccountId,'provider account',100),
     externalPoId:text(raw.externalPoId,'external PO',120),
     externalLineId:text(raw.externalLineId,'external line',120),
-    asin:text(raw.asin,'ASIN',30),
+    asin:text(raw.asin,'ASIN',10),
     fcCode:text(raw.fcCode,'fulfilment centre',24),
     currency:text(raw.currency,'currency',3),
     orderedQuantity:integer(raw.orderedQuantity,'ordered quantity',false),
@@ -96,6 +96,7 @@ function line(raw,approvedPolicy) {
     sourceReceipt:text(raw.sourceReceipt,'external source receipt',200),
     sourceBatchHash:text(raw.sourceBatchHash,'source batch SHA256',64)
   };
+  if(!/^[A-Z0-9]{10}$/.test(normalized.asin))throw invalid('Exact 10-character ASIN required.');
   if(!/^[a-f0-9]{64}$/i.test(normalized.sourceBatchHash))
     throw invalid('A hashed immutable source batch is required.');
   if(!p.eligibleFcCodes.includes(normalized.fcCode))
@@ -123,7 +124,7 @@ function prepareImport(rawLines,p,existing=[]) {
     const old=prior.get(key);
     if(old) {
       // Never reset accepted quantity on retry or changed source records.
-      const changed=['asin','fcCode','currency','orderedQuantity','approvedUnitMinor','approvedPriceRef','poCloseAtUtc']
+      const changed=['asin','fcCode','currency','priceTaxBasis','priceUnitBasis','orderedQuantity','approvedUnitMinor','approvedPriceRef','poCloseAtUtc']
         .some(k=>l[k]!==old[k]);
       return {identity:key,result:changed?'CONFLICT_REQUIRES_REVIEW':'EXISTING_UNCHANGED',
         acceptedQuantity:integer(old.acceptedQuantity,'prior accepted quantity'),
@@ -216,4 +217,29 @@ function state(events,orderedQuantity,approvedUnitMinor,options={}) {
     s.acceptedQuantity>s.invoicedQuantity&&!s.externalClosed,
     fullyInvoiced:s.acceptedQuantity>0&&s.invoicedQuantity===s.acceptedQuantity});
 }
-module.exports={policy,line,identity,prepareImport,checkpoint,state,eventKinds,hash:digest};
+function followup(raw) {
+  exact(raw,['kind','sellerId','marketplace','sourceAccountId','requestReference','asin','fcCode','quantity','batchId','rowIndex','ownerId','dueAtUtc','nextAction','externalReceipt','occurredAtUtc'],'PO followup');
+  if(!['MANUAL_PO','IMPORT_ROW'].includes(raw.kind))throw invalid('Select a manual PO or failed import row followup.');
+  const out={kind:raw.kind,sellerId:text(raw.sellerId,'seller',50),marketplace:text(raw.marketplace,'marketplace',50),
+    ownerId:text(raw.ownerId,'owner',50),dueAtUtc:utc(raw.dueAtUtc),nextAction:text(raw.nextAction,'next action',1200),
+    externalReceipt:text(raw.externalReceipt,'attributable receipt or internal request reference',250),occurredAtUtc:utc(raw.occurredAtUtc)};
+  if(Date.parse(out.dueAtUtc)<=Date.parse(out.occurredAtUtc))throw invalid('Follow-up date must be after request date.');
+  if(raw.kind==='MANUAL_PO'){
+    Object.assign(out,{sourceAccountId:text(raw.sourceAccountId,'provider account',100),requestReference:text(raw.requestReference,'manual PO request',120),
+      asin:text(raw.asin,'ASIN',10),fcCode:text(raw.fcCode,'FC',24),quantity:integer(raw.quantity,'requested quantity',false)});
+    if(!/^[A-Z0-9]{10}$/.test(out.asin))throw invalid('Exact requested ASIN required.');
+  }else Object.assign(out,{batchId:text(raw.batchId,'batch',50),rowIndex:integer(raw.rowIndex,'source row index')});
+  return out;
+}
+function followupEvent(raw) {
+  exact(raw,['kind','externalReceipt','occurredAtUtc','ownerId','dueAtUtc','nextAction','lineId','performedBy'],'PO followup event');
+  if(!['FOLLOW_UP','CONFIRMED_LINE','WITHDRAWN_CONFIRMED'].includes(raw.kind))throw invalid('Unsupported PO request event.');
+  const out={kind:raw.kind,externalReceipt:text(raw.externalReceipt,'source receipt',250),occurredAtUtc:utc(raw.occurredAtUtc),
+    performedBy:text(raw.performedBy,'responsible party',160)};
+  if(raw.kind==='FOLLOW_UP'){
+    Object.assign(out,{ownerId:text(raw.ownerId,'followup owner',50),dueAtUtc:utc(raw.dueAtUtc),nextAction:text(raw.nextAction,'next action',1200)});
+    if(Date.parse(out.dueAtUtc)<=Date.parse(out.occurredAtUtc))throw invalid('Followup due must follow source event.');
+  }else if(raw.kind==='CONFIRMED_LINE')out.lineId=text(raw.lineId,'actual source PO line',50);
+  return out;
+}
+module.exports={policy,line,identity,prepareImport,checkpoint,state,eventKinds,followup,followupEvent,hash:digest};
