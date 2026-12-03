@@ -2,6 +2,7 @@ const queueService = require('../services/queueService');
 const { QUEUES } = require('./queueDefinitions');
 const logger = require('../utils/logger');
 const taskRuntimeControl = require('../services/taskRuntimeControl');
+const legacyCutover=require('../services/tasks/r15CutoverService');
 
 function controlFailure(job, err) {
   if (!taskRuntimeControl.isControlError(err)) throw err;
@@ -14,7 +15,7 @@ function controlFailure(job, err) {
 
 async function controlledJob(operation, job, work) {
   try {
-    return await taskRuntimeControl.withControl(operation, work, {
+    return await taskRuntimeControl.withControl(operation,async(tx,token)=>{const legacyToken=await legacyCutover.assertLegacy('deliver',{transaction:tx,expectedEpoch:job?.data?.legacyControlEpoch,requireEpoch:true});return work(tx,{...token,legacyEpoch:legacyToken.epoch});}, {
       force: true, expectedEpoch: job?.data?.taskControlEpoch, requireEpoch: true,
     });
   } catch (err) {
@@ -98,7 +99,7 @@ function registerTaskProcessors() {
     sq.process(async (job) => {
       try {
         const pemsService = require('../services/pems/pemsService');
-        return await pemsService.checkEscalations({ force: true, expectedEpoch: job?.data?.taskControlEpoch, requireEpoch: true });
+        return await pemsService.checkEscalations({ force: true, expectedEpoch: job?.data?.taskControlEpoch, requireEpoch: true,legacyControlEpoch:job?.data?.legacyControlEpoch });
       } catch (err) {
         return controlFailure(job, err);
       }
@@ -112,7 +113,7 @@ function registerTaskProcessors() {
       const pemsService = require('../services/pems/pemsService');
       const admission = await controlledJob('deliver', job, async (tx, token) => {
         await pemsService.createNotification({ userId, type, title, message, actionUrl, taskInstanceId }, tx);
-        return { ok: true, taskControlEpoch: token.epoch };
+        return { ok: true, taskControlEpoch: token.epoch,legacyControlEpoch:token.legacyEpoch };
       });
       if (!admission.ok) return admission;
 
@@ -128,7 +129,7 @@ function registerTaskProcessors() {
           const task = taskRes.recordset[0];
           if (task) {
             const emailNotificationService = require('../services/pems/emailNotificationService');
-            await emailNotificationService.triggerNotification(type, task, userId, { message, actionUrl }, { skipInApp: true, taskControlEpoch: admission.taskControlEpoch });
+            await emailNotificationService.triggerNotification(type, task, userId, { message, actionUrl }, { skipInApp: true, taskControlEpoch: admission.taskControlEpoch,legacyControlEpoch:admission.legacyControlEpoch });
           }
         } catch (err) {
           if (taskRuntimeControl.isControlError(err)) return controlFailure(job, err);
