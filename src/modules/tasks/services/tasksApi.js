@@ -80,6 +80,20 @@ const tasksApi = {
   // Canonical R6.2 is independent of the read-only legacy continuity.
   // R7: documented Accounting Central ASP, dispute sheet and vendor rechecks.
   // R8: provider-account qualified support cases and documented seller replies.
+  // R11 DLY-0010A/B: manual and bulk listing optimization.
+  r11Status: (options={}) => call('/pems/r11/listing/status',options),
+  r11Policy: versionId => call('/pems/r11/listing/templates/'+encodeURIComponent(versionId)+'/policy'),
+  r11Publish: (versionId,body) => call('/pems/r11/listing/templates/'+encodeURIComponent(versionId)+'/publish',{method:'POST',body}),
+  r11Assign: body => call('/pems/r11/listing/assignments',{method:'POST',body}),
+  r11Tasks: (mode='employee',page=1,limit=25) => call(withQuery('/pems/r11/listing/tasks',{mode,page,limit})),
+  r11Task: taskId => call('/pems/r11/listing/tasks/'+encodeURIComponent(taskId)),
+  r11Submission: taskId => call('/pems/r11/listing/tasks/'+encodeURIComponent(taskId)+'/submission'),
+  r11Command: (taskId,body) => call('/pems/r11/listing/tasks/'+encodeURIComponent(taskId)+'/commands',{method:'POST',body}),
+  r11Review: (taskId,body) => call('/pems/r11/listing/tasks/'+encodeURIComponent(taskId)+'/reviews',{method:'POST',body}),
+  r11Batch: (taskId,body) => call('/pems/r11/listing/tasks/'+encodeURIComponent(taskId)+'/batches',{method:'POST',body}),
+  r11Event: (taskId,batchId,body) => call('/pems/r11/listing/tasks/'+encodeURIComponent(taskId)+'/batches/'+encodeURIComponent(batchId)+'/events',{method:'POST',body}),
+  r11Approval: (taskId,batchId,body) => call('/pems/r11/listing/tasks/'+encodeURIComponent(taskId)+'/batches/'+encodeURIComponent(batchId)+'/approval',{method:'POST',body}),
+  r11Source: (taskId,batchId) => call('/pems/r11/listing/tasks/'+encodeURIComponent(taskId)+'/batches/'+encodeURIComponent(batchId)+'/source'),
   // R10 DLY-006: purchase order line lifecycle.
   r10Status: (options={}) => call('/pems/r10/po/status',options),
   r10Policy: versionId =>
