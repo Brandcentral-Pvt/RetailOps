@@ -71,6 +71,7 @@ const ManagementR4Page = lazy(() => import('./modules/tasks/pages/ManagementR4Pa
 const BuyBoxR5Page = lazy(() => import('./modules/tasks/pages/BuyBoxR5Page'));
 const OosR6Page = lazy(() => import('./modules/tasks/pages/OosR6Page'));
 const AspR7Page = lazy(() => import('./modules/tasks/pages/AspR7Page'));
+const CoordinationR8Page = lazy(() => import('./modules/tasks/pages/CoordinationR8Page'));
 
 const ReviewQueuePage = lazy(() => import('./modules/tasks/pages/ReviewQueuePage'));
 const OperationsCenterPage = lazy(() => import('./modules/tasks/pages/OperationsCenterPage'));
@@ -217,6 +218,8 @@ function AppRoutes() {
                     <Route path="/tasks/buy-box" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><BuyBoxR5Page /></ErrorBoundary></ProtectedRoute>} />
                     <Route path="/tasks/oos-replenishment" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><OosR6Page /></ErrorBoundary></ProtectedRoute>} />
                     <Route path="/tasks/asp" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><AspR7Page /></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/support-cases" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><CoordinationR8Page profileKey="SUPPORT_CASES" /></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/seller-communications" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><CoordinationR8Page profileKey="SELLER_COMMUNICATION" /></ErrorBoundary></ProtectedRoute>} />
                     <Route path="/tasks/templates" element={<ProtectedRoute permission="tasks_manage"><TaskTemplatesPage /></ProtectedRoute>} />
                     <Route path="/tasks/templates/:id" element={<ProtectedRoute permission="tasks_manage"><TemplateDetailPage /></ProtectedRoute>} />
                     <Route path="/tasks/operations" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><OperationsCenterPage /></ErrorBoundary></ProtectedRoute>} />
