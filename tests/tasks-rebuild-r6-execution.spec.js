@@ -37,6 +37,10 @@ async function setup(page,role='employee',{enabled=true}={}){
   if(p==='/api/pems/r6/oos-work/status')return send({
     enabled,profileKey:'OOS_REPLENISHMENT',automaticRecoveryAvailable:false,
     admissionReady:enabled});
+  if(p==='/api/pems/r6/oos-work/escalations'&&method==='GET')return send({
+    enabled:true,escalations:state.escalations,
+    pagination:{page:1,limit:25,hasMore:false}
+  });
   if(p==='/api/pems/r6/oos-work/tasks'&&method==='GET')return send({
     tasks:role==='employee'||role==='manager'||
       (role==='reviewer'&&state.task.status==='SUBMITTED')?[state.task]:[],
@@ -193,4 +197,22 @@ test('system verification diagnostics and escalations are visible while the link
  expect(state.calls.filter(c=>c.method==='POST'&&c.path.includes('verification'))).toHaveLength(0);
  await page.setViewportSize({width:390,height:844});
  await expect(escalations).toBeVisible();
+});
+
+test('independent reviewer sees the routed stock verification escalation without a global task scan',async({page})=>{
+ const state=await setup(page,'reviewer');
+ state.task.status='SUBMITTED';state.submitted={id:'submission1'};
+ state.escalations=[{
+   id:'escalation-1',taskId:'r6-task',itemId:'item1',
+   sellerId:'s1',asin:'B000000001',incidentId:'old-incident',
+   reason:'VERIFICATION_UNAVAILABLE',reviewerId:'reviewer',
+   fallbackQueue:'OPERATIONS_ESCALATION'
+ }];
+ await page.goto('/tasks/oos-replenishment?mode=review');
+ const inbox=page.getByTestId('r6-escalation-inbox');
+ await expect(inbox).toBeVisible();
+ await expect(inbox.getByText('B000000001')).toBeVisible();
+ await inbox.getByRole('button',{name:'Open task'}).click();
+ await expect(page.getByTestId('r6-task-frame')).toBeVisible();
+ expect(state.calls.some(c=>c.path==='/api/pems/r6/oos-work/escalations'&&c.method==='GET')).toBe(true);
 });
