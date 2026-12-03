@@ -80,6 +80,27 @@ const tasksApi = {
   // Canonical R6.2 is independent of the read-only legacy continuity.
   // R7: documented Accounting Central ASP, dispute sheet and vendor rechecks.
   // R8: provider-account qualified support cases and documented seller replies.
+  // R10 DLY-006: purchase order line lifecycle.
+  r10Status: (options={}) => call('/pems/r10/po/status',options),
+  r10Policy: versionId =>
+    call('/pems/r10/po/templates/'+encodeURIComponent(versionId)+'/policy'),
+  r10Publish: (versionId,body) =>
+    call('/pems/r10/po/templates/'+encodeURIComponent(versionId)+'/publish',{method:'POST',body}),
+  r10Assign: body => call('/pems/r10/po/assignments',{method:'POST',body}),
+  r10Tasks: (mode='employee',page=1,limit=25) =>
+    call(withQuery('/pems/r10/po/tasks',{mode,page,limit})),
+  r10Task: (taskId,filters={}) =>
+    call(withQuery('/pems/r10/po/tasks/'+encodeURIComponent(taskId),filters)),
+  r10Submission: taskId =>
+    call('/pems/r10/po/tasks/'+encodeURIComponent(taskId)+'/submission'),
+  r10Command: (taskId,body) =>
+    call('/pems/r10/po/tasks/'+encodeURIComponent(taskId)+'/commands',{method:'POST',body}),
+  r10Review: (taskId,body) =>
+    call('/pems/r10/po/tasks/'+encodeURIComponent(taskId)+'/reviews',{method:'POST',body}),
+  r10Import: (taskId,body) =>
+    call('/pems/r10/po/tasks/'+encodeURIComponent(taskId)+'/lines',{method:'POST',body}),
+  r10Timeline: (taskId,lineId) => call('/pems/r10/po/tasks/'+encodeURIComponent(taskId)+'/lines/'+encodeURIComponent(lineId)+'/timeline'),
+  r10Event: (taskId,lineId,body) => call('/pems/r10/po/tasks/'+encodeURIComponent(taskId)+'/lines/'+encodeURIComponent(lineId)+'/events',{method:'POST',body}),
   // R9 DLY-005: evidence-backed DF order and shipment processing.
   r9Status: (options={}) => call('/pems/r9/df/status',options),
   r9Policy: versionId =>
