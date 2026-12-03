@@ -52,6 +52,7 @@ const respondOnTaskAccessDenial = (res, access) => {
  */
 exports.generateTasks = async (req, res) => {
     try {
+        await require('../services/legacyTaskAdmission').assertAllowed();
         await taskRuntimeControl.assertAllowed('admit');
         const { asinIds } = req.body;
         
@@ -93,6 +94,7 @@ exports.generateTasks = async (req, res) => {
             
             try {
                 await withTransaction(async tx => {
+                    await require('../services/legacyTaskAdmission').assertAllowed(tx);
                     await taskRuntimeControl.assertAllowed('admit', { transaction: tx });
                 // Insert into Tasks table (for backwards-compatibility)
                 await tx.request()
