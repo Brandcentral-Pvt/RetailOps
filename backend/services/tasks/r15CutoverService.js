@@ -1,7 +1,7 @@
 'use strict';
 const crypto=require('node:crypto');
 const policy=require('./r15CutoverPolicy');
-const {readSchema,plans,guardName,LEGACY_TASK_TABLES,PEMS_CHILDREN,OOS_CHILDREN}=require('../../migrations/137_tasks_r15_legacy_cutover');
+const {readSchema,plans,guardName,LEGACY_TASK_TABLES,LEGACY_CONFIG,LEGACY_CHILDREN,PEMS_CHILDREN,OOS_CHILDREN}=require('../../migrations/137_tasks_r15_legacy_cutover');
 const {profiles}=require('./r14OperationsPolicy');
 const {makePersistence}=require('./corePersistence');
 const hash=v=>crypto.createHash('sha256').update(JSON.stringify(v)).digest('hex');
@@ -35,7 +35,7 @@ async function inspectGuards(tx,schema){
 async function identityInventory(tx,sql,table,where,statusColumn=null){
  const source='dbo.'+ident(table)+' x';
  const fields=statusColumn?"CONVERT(nvarchar(100),x."+ident(statusColumn)+")":"CAST(NULL AS nvarchar(100))";
- const h=crypto.createHash('sha256');let after=null,total=0,open=0;const states={};
+ const h=crypto.createHash('sha256');let after=null,total=0,open=0;const states=Object.create(null);
  while(true){
    const rows=(await tx.request().input('after',sql.NVarChar(200),after).query(
      "SELECT TOP(2000) CONVERT(nvarchar(200),x.Id) COLLATE Latin1_General_100_BIN2 id,"+fields+" status FROM "+source+
@@ -71,6 +71,7 @@ async function inventory(tx,sql,{env=process.env,withRelease=true}={}){
  }
  await record('PemsTaskTemplates',"NOT EXISTS(SELECT 1 FROM dbo.PemsTaskTemplateProfiles p WHERE p.TemplateId=x.Id)");
  await record('PemsTaskTemplateVersions',"ISNULL(x.ContractSchemaVersion,0)<>1");
+ for(const t of [...LEGACY_CONFIG,...LEGACY_CHILDREN])if(has(t,'Id'))await record(t);
  for(const t of PEMS_CHILDREN)if(has(t,'TaskInstanceId'))await record(t,oldParent);
  // Retain the entire source run, not the independently mutable shared
  // incident record. Any task-bound resync that is not terminal blocks.
@@ -85,8 +86,10 @@ async function inventory(tx,sql,{env=process.env,withRelease=true}={}){
    }
  }
  await record('OosTaskBindings','1=1','State',false);
+ if(has('OosTaskBindings','State')){const r=(await tx.request().query("SELECT COUNT_BIG(*) n FROM dbo.OosTaskBindings WHERE UPPER(ISNULL(State,'')) NOT IN('CLOSED','CANCELLED','RETIRED')")).recordset[0];if(Number(r.n))blockers.push('UNRESOLVED:OosTaskBindings:'+r.n);}
  const missingTables=['PemsTaskInstances','PemsTaskTemplates','PemsTaskTemplateVersions','PemsEvidence','PemsTaskReviews','TasksLegacyCutover','TasksR15CutoverAudit'].filter(t=>!schema.has(t));
  if(missingTables.length)blockers.push('REQUIRED_TABLES_MISSING');
+ const receipts=(await tx.request().query("SELECT Name FROM dbo.SchemaMigrations WHERE TRY_CONVERT(int,LEFT(Name,3)) BETWEEN 115 AND 137")).recordset;const seen=new Set(receipts.map(x=>Number(x.Name.slice(0,3))));for(let n=115;n<=137;n++)if(!seen.has(n))blockers.push('MIGRATION_RECEIPT_MISSING:'+n);
  const readiness=[];
  if(withRelease){
    const runtime=(await tx.request().query("SELECT Mode mode,Epoch epoch FROM dbo.TasksRuntimeControl WHERE ControlId=1")).recordset[0];
