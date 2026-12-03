@@ -166,8 +166,10 @@ suite('R7 approved-price source and immutable dispute lifecycle on real SQL Serv
      requestId:'r7-baseline',expectedRevision:0,rows:[baseline()]};
    expect((await service.importBaseline(args)).imported).toBe(1);
    expect((await service.importBaseline(args)).replayed).toBe(true);
-   expect((await rows("SELECT ApprovedPaise,AccountingReceipt FROM dbo.PemsR7ApprovedBaselines")))
-     .toMatchObject([{ApprovedPaise:'10000',AccountingReceipt:'accounting-approval-01'}]);
+   const imported=await rows("SELECT ApprovedPaise,AccountingReceipt FROM dbo.PemsR7ApprovedBaselines");
+   expect(imported).toHaveLength(1);
+   expect(Number(imported[0].ApprovedPaise)).toBe(10000);
+   expect(imported[0].AccountingReceipt).toBe('accounting-approval-01');
    await expect(query("UPDATE dbo.PemsR7ApprovedBaselines SET ApprovedPaise=500"))
      .rejects.toThrow();
    await expect(service.importBaseline({...args,requestId:id(),
