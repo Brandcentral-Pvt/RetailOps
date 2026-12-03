@@ -132,3 +132,107 @@ function BatchEditor({task,config,portfolio,correction,onClose,onDone,denied}){
  {cmd.error&&<Alert type="error" message={cmd.error}/>}
  <Button type="primary" loading={cmd.busy} onClick={save}>{cmd.retry?'Retry exact command':'Validate and save diff for approval'}</Button></div></Drawer>;
 }
+
+function EvidenceDrawer({task,attempt:a,row,onClose,onDone,denied}){
+ const p=row?a.progress.rows[row.rowNo-1]:null;
+ const [f,setF]=useState({kind:row?'':'SUBMITTED_EXTERNAL',receipt:'',time:'',outcome:'',owner:'',due:'',next:'',parentReceipt:'',parentTime:'',parentPresent:false});
+ const [errors,setErrors]=useState([{field:'',reason:'',correction:''}]),[observed,setObserved]=useState({});
+ const set=(k,v)=>setF(x=>({...x,[k]:v}));
+ const cmd=useCommand(async()=>{await onDone();onClose();},denied);
+ const actions=row?[...(bulk(task)&&p.processing==='PENDING'?['PROCESSING_RESULT']:[]),...(!bulk(task)||p.processing==='ACCEPTED'?['OBSERVE']:[]),...(p.verification!=='MANUALLY_OBSERVED_MATCH'?['FOLLOW_UP']:[])]:['SUBMITTED_EXTERNAL'];
+ const save=()=>{
+   const evidence={kind:f.kind,externalReceipt:f.receipt,occurredAtUtc:iso(f.time)};
+   if(!row)evidence.snapshotHash=a.progress.diffHash;
+   else{
+     evidence.rowNo=row.rowNo;
+     if(f.kind==='PROCESSING_RESULT'){evidence.outcome=f.outcome;if(f.outcome==='REJECTED')evidence.fieldErrors=errors;}
+     if(f.kind==='OBSERVE'){evidence.observed=Object.fromEntries(Object.entries(observed).filter(([,v])=>v.mode!=='UNKNOWN').map(([k,v])=>[k,v.mode==='ABSENT'?null:v.value]));if(row.parentage==='CHILD')evidence.parentCheck={asin:row.parentAsin,sku:row.parentSku,receipt:f.parentReceipt,observedAtUtc:iso(f.parentTime),present:f.parentPresent};}
+     if(f.kind==='FOLLOW_UP')Object.assign(evidence,{ownerId:f.owner,dueAtUtc:iso(f.due),nextAction:f.next});
+   }
+   return cmd.run('evidence',versioned(task,{evidence}),b=>tasksApi.r11Event(task.id,a.id,b));
+ };
+ return <Drawer open width="min(96vw,720px)" title={row?'Listing row '+row.rowNo+' / '+row.sku:'Record external update receipt'} onClose={onClose}><div className="r9-stack">
+ <Alert type="info" showIcon message="External submission is not listing verification" description="Only a later matching human observation supports a manual match. RetailOps does not perform the external update."/>
+ <label className="r9-field">Milestone<Select value={f.kind||undefined} options={options(actions)} onChange={x=>set('kind',x)}/></label>
+ <Field label="Actual external receipt" value={f.receipt} onChange={x=>set('receipt',x)}/><Field label="Actual event time" type="datetime-local" value={f.time} onChange={x=>set('time',x)}/>
+ {f.kind==='PROCESSING_RESULT'&&<><label className="r9-field">Processing outcome<Select value={f.outcome||undefined} options={options(['ACCEPTED','REJECTED','PENDING'])} onChange={x=>set('outcome',x)}/></label>
+ {f.outcome==='REJECTED'&&<>{errors.map((e,i)=><Card key={i} size="small">{[['field','Field'],['reason','Processing error'],['correction','Corrective action']].map(([k,label])=><Field key={k} label={label} value={e[k]} onChange={v=>setErrors(old=>old.map((x,j)=>j===i?{...x,[k]:v}:x))}/>)}<Button disabled={errors.length===1} onClick={()=>setErrors(old=>old.filter((_,j)=>j!==i))}>Remove</Button></Card>)}<Button disabled={errors.length>=30} onClick={()=>setErrors(old=>[...old,{field:'',reason:'',correction:''}])}>Add field error</Button></>}</>}
+ {f.kind==='OBSERVE'&&row&&<>{Object.entries(row.changes).map(([k,v])=>{const o=observed[k]||{mode:'UNKNOWN',value:''};return <Card key={k} size="small" title={k}><div>Intended: {cell(v.value)}</div><label className="r9-field">Actual observation<Select value={o.mode} options={options(['UNKNOWN','VALUE','ABSENT'])} onChange={mode=>setObserved(old=>({...old,[k]:{...o,mode}}))}/></label>{o.mode==='VALUE'&&<Field label="Observed value" rows={3} maxLength={5000} value={o.value} onChange={value=>setObserved(old=>({...old,[k]:{...o,value}}))}/>}</Card>;})}
+ {row.parentage==='CHILD'&&<Card title={'Parent '+row.parentAsin+' / '+row.parentSku}><Checkbox checked={f.parentPresent} onChange={e=>set('parentPresent',e.target.checked)}>Exact parent observed present</Checkbox><Field label="Parent source receipt" value={f.parentReceipt} onChange={x=>set('parentReceipt',x)}/><Field label="Parent observation time" type="datetime-local" value={f.parentTime} onChange={x=>set('parentTime',x)}/></Card>}</>}
+ {f.kind==='FOLLOW_UP'&&<><Field label="Authorized owner ID" value={f.owner} onChange={x=>set('owner',x)}/><Field label="Future follow-up" type="datetime-local" value={f.due} onChange={x=>set('due',x)}/><Field label="Next corrective action" rows={3} value={f.next} onChange={x=>set('next',x)}/></>}
+ {cmd.error&&<Alert type="error" message={cmd.error}/>}
+ <Button type="primary" loading={cmd.busy} disabled={!f.kind||!f.receipt||!f.time||(f.kind==='PROCESSING_RESULT'&&!f.outcome)} onClick={save}>{cmd.retry?'Retry exact command':'Record evidence'}</Button></div></Drawer>;
+}
+function BatchCard({task,attempt:a,mode,readonly=false,superseded,onCorrect,onDone,denied}){
+ const [evidence,setEvidence]=useState(null),[diff,setDiff]=useState(null),[feedback,setFeedback]=useState(''),[onlyFailed,setOnlyFailed]=useState(false),[error,setError]=useState('');
+ const cmd=useCommand(async()=>{await onDone?.();},denied);
+ const writable=!readonly&&mode==='employee'&&task.status==='IN_PROGRESS',reviewer=!readonly&&mode==='review'&&task.status==='IN_PROGRESS';
+ const allSup=a.batch.rows.every(r=>superseded.has(a.id+':'+r.rowNo));
+ const approve=kind=>cmd.run('approval:'+kind,versioned(task,{evidence:{kind,snapshotHash:a.progress.diffHash,...(kind==='RETURN_DIFF'?{feedback}:{})}}),b=>tasksApi.r11Approval(task.id,a.id,b));
+ const source=async()=>{try{const r=await tasksApi.r11Source(task.id,a.id);if(r.data.sourceText!==null)download('normalized-listing-source-'+a.id.slice(0,8)+'.csv',r.data.sourceText);}catch(e){if([401,403].includes(e?.status))denied();else setError(e.message);}};
+ const eligible=r=>{const p=a.progress.rows[r.rowNo-1];return !superseded.has(a.id+':'+r.rowNo)&&(a.progress.approval==='RETURNED'||(!!a.progress.submittedAtUtc&&(p.processing==='REJECTED'||p.verification==='PARTIAL_OR_UNKNOWN')));};
+ return <Card size="small" title={<>{display(a.batch.profile)} | {a.id.slice(0,8)} {badge(a.progress.approval)}{allSup&&<Tag>Superseded</Tag>}</>} extra={<div className="r9-buttons">{bulk(task)&&!readonly&&<Button size="small" onClick={source}>Source CSV</Button>}<Button size="small" onClick={()=>exportErrors(a)}>Correction report</Button></div>}>
+ <div className="r9-stack"><div className="r9-muted" style={{overflowWrap:'anywhere'}}>Source hash: {a.batch.sourceHash} | Diff hash: {a.progress.diffHash}{a.batch.correctionOf?' | Correction of '+a.batch.correctionOf:''}</div>
+ {a.progress.submittedAtUtc&&<div>Submitted {stamp(a.progress.submittedAtUtc)} | Recheck {stamp(a.progress.recheckAtUtc)} | Deadline {stamp(a.progress.deadlineAtUtc)}</div>}
+ {error&&<Alert type="error" message={error}/>}
+ {cmd.error&&<Alert type="error" message={cmd.error}/>}
+ {reviewer&&!allSup&&a.progress.approval==='DRAFT'&&<><Field label="Pre-publication feedback" rows={2} value={feedback} onChange={setFeedback}/><div className="r9-buttons"><Button type="primary" loading={cmd.busy} onClick={()=>approve('APPROVE_DIFF')}>Approve exact diff</Button><Button loading={cmd.busy} disabled={feedback.trim().length<8} onClick={()=>approve('RETURN_DIFF')}>Return diff</Button></div></>}
+ {writable&&!allSup&&a.progress.approval==='APPROVED'&&!a.progress.submittedAtUtc&&<Button onClick={()=>setEvidence({row:null})}>Record external submission</Button>}
+ {writable&&bulk(task)&&a.batch.rows.some(eligible)&&<Button onClick={()=>onCorrect({original:a})}>Prepare corrected CSV</Button>}
+ <Checkbox checked={onlyFailed} onChange={e=>setOnlyFailed(e.target.checked)}>Only correction-eligible rows</Checkbox>
+ <Table rowKey="rowNo" size="small" dataSource={a.batch.rows.filter(r=>!onlyFailed||eligible(r))} scroll={{x:1100}} pagination={{pageSize:10}} columns={[
+ {title:'Row / SKU',fixed:'left',width:155,render:(_,r)=><><strong>{r.rowNo} / {r.sku}</strong><div>{r.asin}</div></>},
+ {title:'Seller / variation',width:165,render:(_,r)=><>{r.sellerId}<div>{r.parentage} {r.parentSku||''}</div></>},
+ {title:'Selected fields',width:175,render:(_,r)=><Button type="link" onClick={()=>setDiff(r)}>{Object.keys(r.changes).join(', ')}</Button>},
+ {title:'Processing',width:120,render:(_,r)=>badge(bulk(task)?a.progress.rows[r.rowNo-1].processing:'MANUAL')},
+ {title:'Observation',width:180,render:(_,r)=>badge(superseded.has(a.id+':'+r.rowNo)?'SUPERSEDED':a.progress.rows[r.rowNo-1].verification)},
+ {title:'Follow-up / errors',width:240,render:(_,r)=>{const p=a.progress.rows[r.rowNo-1];return <>{p.mismatches.join(', ')}{p.followup&&<div>{p.followup.ownerId} | {stamp(p.followup.dueAtUtc)} | {p.followup.nextAction}</div>}{p.fieldErrors.map((e,i)=><div key={i}>{e.field}: {e.reason}</div>)}</>;}},
+ {title:'Action',width:165,fixed:'right',render:(_,r)=><div className="r9-buttons">{writable&&!superseded.has(a.id+':'+r.rowNo)&&a.progress.submittedAtUtc&&<Button size="small" onClick={()=>setEvidence({row:r})}>Evidence</Button>}{writable&&!bulk(task)&&eligible(r)&&<Button size="small" onClick={()=>onCorrect({original:a,row:r})}>Correct</Button>}</div>}
+ ]}/>
+ <details><summary>Immutable evidence history ({a.events.length})</summary>{a.events.map((e,i)=><Card size="small" key={i}><strong>{display(e.evidence.kind)}</strong><div>{e.actorId} | {stamp(e.recordedAtUtc)}</div><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{JSON.stringify(e.evidence,null,2)}</pre></Card>)}</details>
+ {diff&&<Drawer open width="min(96vw,800px)" title={'Exact before / intended diff '+diff.sku} onClose={()=>setDiff(null)}><p>{diff.rationale} | {diff.sourceReceipt} | {stamp(diff.observedAtUtc)}</p>{Object.entries(diff.changes).map(([k,v])=><Card key={k} size="small" title={k+' / '+v.operation}><div className="r9-two"><div><Typography.Text type="secondary">Actual before</Typography.Text><p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{cell(diff.before[k])}</p></div><div><Typography.Text type="secondary">Intended</Typography.Text><p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{cell(v.value)}</p></div></div></Card>)}</Drawer>}
+ {evidence&&<EvidenceDrawer task={task} attempt={a} row={evidence.row} onClose={()=>setEvidence(null)} onDone={onDone} denied={denied}/>}
+ </div></Card>;
+}
+function TaskBoard({id,mode,denied,onBack}){
+ const [data,setData]=useState(null),[err,setErr]=useState(''),[editor,setEditor]=useState(null),[sealed,setSealed]=useState(null),[feedback,setFeedback]=useState('');
+ const refresh=useCallback(async()=>{try{const r=await tasksApi.r11Task(id);setData(r.data);setErr('');if(mode==='review'&&['SUBMITTED','APPROVED'].includes(r.data.task.status)){const s=await tasksApi.r11Submission(id);setSealed(s.data);}else setSealed(null);}catch(e){if([401,403].includes(e?.status)){setData(null);setSealed(null);denied();}else setErr(e.message);}},[id,mode,denied]);
+ useEffect(()=>{setData(null);setSealed(null);void refresh();},[refresh]);
+ const cmd=useCommand(async()=>{await refresh();},denied);
+ if(!data)return err?<Alert type="error" message={err}/>:<Spin/>;
+ const {task,config,portfolio,batches,disposition}=data;
+ const action={ASSIGNED:'ACCEPT',ACCEPTED:'START',REWORK:'RESTART_REWORK',IN_PROGRESS:'SUBMIT'}[task.status];
+ const sup=all=>new Set(all.flatMap(b=>b.batch.correctionOf?b.batch.correctionRows.map(n=>b.batch.correctionOf+':'+n):[]));
+ const review=decision=>cmd.run('review:'+decision,versioned(task,{decision,submissionId:sealed.submission.id,feedback:feedback||null}),b=>tasksApi.r11Review(id,b));
+ return <div className="r9-stack"><div className="r9-heading"><div><Button onClick={onBack}>Back</Button><Typography.Title level={4}>{task.title}</Typography.Title>{badge(task.status)} <Typography.Text type="secondary">Revision {task.revision} | {display(task.profileKey)}</Typography.Text></div><Button onClick={refresh}>Refresh</Button></div>
+ <Alert showIcon type="info" message="Listing evidence, not an automated marketplace writer" description="Approved changes, submission, processing and subsequent observations are distinct milestones."/>
+ {err&&<Alert type="error" message={err}/>}
+ {cmd.error&&<Alert type="error" message={cmd.error}/>}
+ {mode==='employee'&&action&&<div className="r9-buttons"><Button type="primary" loading={cmd.busy} disabled={action==='SUBMIT'&&!disposition.complete} onClick={()=>cmd.run('lifecycle',versioned(task,{action}),b=>tasksApi.r11Command(id,b))}>{display(action)}</Button>{task.status==='IN_PROGRESS'&&<Button onClick={()=>setEditor({})}>{bulk(task)?'Import normalized CSV':'Create manual field diff'}</Button>}</div>}
+ <Card size="small"><div className="r9-buttons"><Tag>Active rows {disposition.active.length}</Tag><Tag color="green">Manual matches {disposition.active.filter(x=>x.verification==='MANUALLY_OBSERVED_MATCH').length}</Tag><Tag color="orange">Unresolved {disposition.active.filter(x=>x.verification!=='MANUALLY_OBSERVED_MATCH').length}</Tag></div></Card>
+ {mode==='review'&&sealed?.complete&&<Card title="Exact sealed final work submission"><Typography.Text type="secondary">{sealed.submission.snapshotHash}</Typography.Text>{sealed.batches.map(b=><BatchCard key={b.id} task={task} attempt={b} mode={mode} readonly superseded={sup(sealed.batches)} denied={denied}/>)}{task.status==='SUBMITTED'&&<><Field label="Final review feedback" rows={3} value={feedback} onChange={setFeedback}/><div className="r9-buttons"><Button type="primary" loading={cmd.busy} onClick={()=>review('APPROVE_WORK')}>Approve work</Button><Button disabled={feedback.trim().length<8} loading={cmd.busy} onClick={()=>review('RETURN_REWORK')}>Return for rework</Button></div></>}</Card>}
+ {!(mode==='review'&&sealed?.complete)&&(!batches.length?<Empty description="No listing diffs yet"/>:batches.map(b=><BatchCard key={b.id} task={task} attempt={b} mode={mode} superseded={sup(batches)} onCorrect={setEditor} onDone={refresh} denied={denied}/>))}
+ {editor&&<BatchEditor task={task} config={config} portfolio={portfolio} correction={editor} onDone={refresh} onClose={()=>setEditor(null)} denied={denied}/>}
+ </div>;
+}
+export default function ListingR11Page(){
+ const {user,hasPermission}=useAuth(),[params,setParams]=useSearchParams(),navigate=useNavigate();
+ const mode=modes.includes(params.get('mode'))?params.get('mode'):'employee';
+ const selected=params.get('task')||'';
+ const [state,setState]=useState('loading'),[tasks,setTasks]=useState([]),[err,setErr]=useState(''),[page,setPage]=useState(1),[more,setMore]=useState(false);
+ const actorId=user?.Id||user?.id||user?._id;
+ const denied=useCallback(()=>{setState('denied');setTasks([]);},[]);
+ useEffect(()=>{let alive=true;if(actorId)tasksApi.r11Status().then(r=>{if(alive)setState(r.data?.enabled?'ready':'disabled');}).catch(e=>{if(alive){setState([401,403].includes(e?.status)?'denied':'error');setErr(e?.message);}});return()=>{alive=false;};},[actorId]);
+ const allowed=mode==='employee'||(mode==='review'&&hasPermission('tasks_approve'))||(mode==='management'&&hasPermission('tasks_manage'));
+ const refresh=useCallback(async()=>{if(state!=='ready'||mode==='management'||!allowed)return;try{const r=await tasksApi.r11Tasks(mode,page,25);setTasks(r.data?.tasks||[]);setMore(!!r.data?.pagination?.hasMore);setErr('');}catch(e){if([401,403].includes(e?.status))denied();else setErr(e?.message);}},[state,mode,allowed,page,denied]);
+ useEffect(()=>{void refresh();},[refresh]);
+ const open=id=>setParams({mode,task:id});
+ if(state==='loading')return <Spin/>;
+ if(state==='disabled')return <Alert showIcon type="info" message="Listing optimization is not enabled" description="Migration 133 and reviewed listing field and source policies are required."/>;
+ if(state==='denied'||!allowed)return <Alert showIcon type="error" message="Listing access unavailable or revoked"/>;
+ if(state==='error')return <Alert type="error" message={err}/>;
+ return <main className="r9-workspace"><div className="r9-heading"><div><Typography.Text type="secondary">TASKS / DLY-0010A & DLY-0010B</Typography.Text><Typography.Title level={3}>Catalogue & listing optimization</Typography.Title></div><Button onClick={()=>navigate('/tasks/my-day')}>Back to Tasks</Button></div>
+ <div className="r9-buttons">{modes.filter(x=>x==='employee'||(x==='review'&&hasPermission('tasks_approve'))||(x==='management'&&hasPermission('tasks_manage'))).map(x=><Button key={x} type={x===mode?'primary':'default'} onClick={()=>{setPage(1);setParams({mode:x});}}>{display(x)}</Button>)}</div>
+ {selected?<TaskBoard key={selected+mode} id={selected} mode={mode} denied={denied} onBack={()=>{setParams({mode});void refresh();}}/>:mode==='management'?<ManagerSetup onOpen={open} denied={denied}/>:<Card title="Assigned manual and bulk listing work" extra={<Button onClick={refresh}>Refresh</Button>}>{err&&<Alert type="error" message={err}/>}<Table rowKey="id" size="small" dataSource={tasks} pagination={false} columns={[{title:'Assignment',dataIndex:'title'},{title:'Workflow',render:(_,r)=>display(r.profileKey)},{title:'Status',render:(_,r)=>badge(r.status)},{title:'Due',render:(_,r)=>stamp(r.dueAtUtc)},{title:'Open',render:(_,r)=><Button onClick={()=>open(r.id)}>Open</Button>}]}/><div className="r9-buttons"><Button disabled={page===1} onClick={()=>setPage(p=>p-1)}>Previous</Button><span>Page {page}</span><Button disabled={!more} onClick={()=>setPage(p=>p+1)}>Next</Button></div></Card>}
+ </main>;
+}
