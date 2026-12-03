@@ -19,7 +19,7 @@ async function mock(page,{mode='employee',enabled=true,captured=false}={}){
   if(p===root+'/tasks'&&method==='GET')return send({tasks:[s.task],pagination:{hasMore:false}});
   if(p===root+'/tasks/perf-task'&&method==='GET')return send({task:s.task,config,portfolio:[{Id:'s1',Marketplace:'amazon.in'}],snapshot:s.captured?snapshot:null,history:[],rows:s.captured?[row]:[],pagination:{total:s.captured?1:0},disposition:{reviewed:mode==='review'?1:0,total:1,ready:mode==='review'?1:0,followups:1,expired:0,targetBlocked:0,complete:mode==='review'},submission:mode==='review'&&url.searchParams.get('sealed')==='true'?{id:'submission1',hash}:null});
   if(p===root+'/tasks/perf-task/capture'&&method==='POST'){s.captured=true;s.task.revision++;return send({snapshotId:'snap1',revision:s.task.revision});}
-  if(p===root+'/tasks/perf-task/review'&&method==='POST'){s.task.status='APPROVED';s.task.revision++;return send({revision:s.task.revision});}
+  if(p===root+'/tasks/perf-task/reviews'&&method==='POST'){s.task.status='APPROVED';s.task.revision++;return send({revision:s.task.revision});}
   if(p.endsWith('/status'))return send({enabled:false});return send([]);
  });
  return s;
@@ -46,5 +46,5 @@ test('reviewer receives sealed snapshot and cannot capture or change row disposi
  await expect(page.getByRole('button',{name:'Capture canonical source snapshot'})).toHaveCount(0);
  await expect(page.getByRole('button',{name:'Review row'})).toHaveCount(0);
  await page.getByRole('button',{name:'Approve work',exact:true}).click();
- await expect.poll(()=>s.calls.find(x=>x.method==='POST'&&x.p.endsWith('/review'))?.body.submissionId).toBe('submission1');
+ await expect.poll(()=>s.calls.find(x=>x.method==='POST'&&x.p.endsWith('/reviews'))?.body.submissionId).toBe('submission1');
 });
