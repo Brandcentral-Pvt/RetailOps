@@ -656,6 +656,7 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
          "b.UnitBasis unitBasis,b.EffectiveAtUtc effectiveAtUtc,"+
          "b.ApprovedVersion approvedVersion,b.AccountingReceipt accountingReceipt,"+
          "b.DocumentHash documentHash,o.Id observationId,o.PricePaise observedPaise,"+
+         "o.Currency observedCurrency,o.TaxBasis observedTaxBasis,o.UnitBasis observedUnitBasis,"+
          "o.SourceKey source,o.SourceReceipt observedReceipt,"+
          "o.SourceProvenance provenance,o.ObservedAtUtc observedAtUtc,"+
          "o.ComparisonStatus status,o.ComparisonReason reason,"+
@@ -678,8 +679,8 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
            asin:x.asin,approvedPaise:Number(x.approvedPaise),currency:x.currency,
            taxBasis:x.taxBasis,unitBasis:x.unitBasis,
            effectiveAtUtc:new Date(x.effectiveAtUtc).toISOString()};
-         const reading={pricePaise:Number(x.observedPaise),currency:x.currency,
-           taxBasis:x.taxBasis,unitBasis:x.unitBasis,source:x.source,
+         const reading={pricePaise:Number(x.observedPaise),currency:x.observedCurrency,
+           taxBasis:x.observedTaxBasis,unitBasis:x.observedUnitBasis,source:x.source,
            observedAtUtc:new Date(x.observedAtUtc).toISOString()};
          // Existing row's basis is checked against the approved snapshot.
          const evaluated=asp.compare({config:rowConfig,
