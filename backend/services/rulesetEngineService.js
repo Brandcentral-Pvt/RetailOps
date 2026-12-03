@@ -249,6 +249,7 @@ async function applyAction(entity, action, type, sellerId, userId, matchedRule =
     case 'create_task':
     case 'create_task_high': {
       try {
+        await require('./legacyTaskAdmission').assertAllowed();
         await taskRuntimeControl.assertAllowed('admit');
         const ruleName = matchedRule?.name || 'Ruleset Rule';
         const asinCode = entity.asinCode || entity.entityId || '';
@@ -666,6 +667,7 @@ async function createGroupTasks(matchedEntities, ruleset, pool, options = {}) {
     let taskId = null;
     if (!dryRun) {
       try {
+        await require('./legacyTaskAdmission').assertAllowed();
         await taskRuntimeControl.assertAllowed('admit');
         try {
           const pemsService = require('./pems/pemsService');
