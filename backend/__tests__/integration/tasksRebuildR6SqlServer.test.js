@@ -5,6 +5,7 @@ const sql=require('mssql');
 const core=require('../../services/tasks/coreService');
 const r6=require('../../services/tasks/r6OosService');
 const verifier=require('../../services/tasks/r6VerificationWorker');
+const reconciliation=require('../../services/tasks/r6LegacyReconciliationService');
 const r4=require('../../services/tasks/managementR4');
 const r5=require('../../services/tasks/r5BuyBoxService');
 const policy=require('../../services/tasks/r6OosPolicy');
@@ -15,7 +16,7 @@ const names=[
  '121_tasks_canonical_contracts','122_tasks_workbook_import',
  '123_tasks_r4_management','124_tasks_business_calendars',
  '125_tasks_r5_buy_box_recovery','126_tasks_r6_oos_replenishment',
- '127_tasks_r6_oos_verification'
+ '127_tasks_r6_oos_verification','128_tasks_r6_legacy_reconciliation'
 ];
 const migrations=names.map(n=>require('../../migrations/'+n));
 const suite=process.env.TASKS_R6_SQL_SMOKE==='1'?describe:describe.skip;
@@ -77,7 +78,8 @@ suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
  let master,pool,dbName,studio,service,version,taskId,itemId,revision;
  const flags=['NODE_ENV','TASKS_R6_OOS_ENABLED','TASKS_TEMPLATE_STUDIO_ENABLED',
   'TASKS_RUNTIME_CONTROL_ENABLED','TASKS_R4_MANAGEMENT_ENABLED','TASKS_R5_BUY_BOX_ENABLED',
-  'TASKS_R6_VERIFICATION_ENABLED','TASKS_R6_TRUSTED_STOCK_ENABLED'];
+  'TASKS_R6_VERIFICATION_ENABLED','TASKS_R6_TRUSTED_STOCK_ENABLED',
+  'TASKS_R6_RECONCILIATION_ENABLED'];
  const oldFlags=Object.fromEntries(flags.map(k=>[k,process.env[k]]));
  const query=(q,inputs={})=>{
   const request=pool.request();
@@ -95,6 +97,7 @@ suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
   process.env.TASKS_R6_OOS_ENABLED='true';
   process.env.TASKS_R6_VERIFICATION_ENABLED='true';
   process.env.TASKS_R6_TRUSTED_STOCK_ENABLED='false';
+  process.env.TASKS_R6_RECONCILIATION_ENABLED='true';
   process.env.TASKS_R4_MANAGEMENT_ENABLED='true';
   process.env.TASKS_R5_BUY_BOX_ENABLED='true';
   process.env.TASKS_TEMPLATE_STUDIO_ENABLED='true';
@@ -108,7 +111,17 @@ suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
     "Id varchar(50) NOT NULL PRIMARY KEY,SellerId varchar(50) NOT NULL,"+
     "Channel varchar(30) NOT NULL,AsinCode varchar(50) NOT NULL,"+
     "EpisodeKey varchar(100) NOT NULL,Status varchar(20) NOT NULL,"+
-    "CommunicationStatus varchar(30),EtaDate date,FollowUpDate date,OwnerId varchar(50))");
+    "CommunicationStatus varchar(30),EtaDate date,FollowUpDate date,OwnerId varchar(50),"+
+    "UpdatedAt datetime2(3) NOT NULL DEFAULT SYSUTCDATETIME())");
+  await query("CREATE TABLE dbo.OosRuns("+
+    "Id varchar(50) NOT NULL PRIMARY KEY,SellerId varchar(50) NOT NULL,Channel varchar(30) NOT NULL)");
+  await query("CREATE TABLE dbo.OosObservations("+
+    "Id varchar(50) NOT NULL PRIMARY KEY,RunId varchar(50) NOT NULL,"+
+    "SellerId varchar(50) NOT NULL,Channel varchar(30) NOT NULL,AsinCode varchar(50) NOT NULL,"+
+    "Source varchar(30) NOT NULL,SourceTimestamp datetime2(3) NULL,"+
+    "RawQuantity decimal(18,4) NULL,RawAvailability nvarchar(500) NULL,"+
+    "RawStatus nvarchar(100) NULL,IsValid bit NOT NULL DEFAULT 1,"+
+    "CreatedAt datetime2(3) NOT NULL DEFAULT SYSUTCDATETIME())");
   await query("UPDATE dbo.Asins SET AsinCode='B000000001' WHERE Id='a1'");
   await query("INSERT dbo.OosIncidents(Id,SellerId,Channel,AsinCode,EpisodeKey,Status,CommunicationStatus) "+
     "VALUES('oos-old-1','s1','amazon.in','B000000001','ongoing','OPEN','PENDING')");
