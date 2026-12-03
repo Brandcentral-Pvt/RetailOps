@@ -48,6 +48,8 @@ async function seed(page) {
     const json = (body) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
     // Permissions are read from /auth/me, not from the cached localStorage user.
     if (pathname.endsWith('/auth/me')) return json({ success: true, data: user });
+    if (pathname === '/api/pems/r15/cutover/status') return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,data:{mode:'COMPATIBLE',epoch:0,installed:true}})});
+    if (pathname === '/api/pems/r14/operations/status') return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,data:{enabled:false,legacyMode:'COMPATIBLE'}})});
     if (pathname.endsWith('/notifications')) return json({ success: true, data: [] });
     if (pathname.includes('/pems/templates/filters')) {
       return json({ success: true, data: { categories: ['PRICING', 'LISTING'], departments: ['Operations'] } });

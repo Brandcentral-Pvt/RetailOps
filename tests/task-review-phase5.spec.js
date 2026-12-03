@@ -68,6 +68,8 @@ async function setup(page, options = {}) {
     state.requests.push({ path, query: Object.fromEntries(url.searchParams), method: request.method() });
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     if (path === '/api/auth/me') return json({ success: true, data: reviewer });
+    if (path === '/api/pems/r15/cutover/status') return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,data:{mode:'COMPATIBLE',epoch:0,installed:true}})});
+    if (path === '/api/pems/r14/operations/status') return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,data:{enabled:false,legacyMode:'COMPATIBLE'}})});
     if (path === '/api/pems/replacement/oversight/status') return json({ success: true, data: { enabled: true, decisionsEnabled: true, verificationEnabled: false } });
     if (path.startsWith('/api/pems/replacement/oversight/')) {
       if (state.revoked) return json({ success: false, error: 'Current review access was revoked', code: 'TASK_REVIEW_FORBIDDEN' }, 403);

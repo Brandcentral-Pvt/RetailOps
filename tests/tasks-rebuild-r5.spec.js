@@ -37,6 +37,8 @@ async function setup(page,role='employee',overrides={}){
     const ok=data=>send({success:true,data});
     const rejected=(status,code,error)=>send({success:false,code,error},status);
     if(path==='/api/auth/me')return ok(actor);
+    if (path === '/api/pems/r15/cutover/status') return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,data:{mode:'COMPATIBLE',epoch:0,installed:true}})});
+    if (path === '/api/pems/r14/operations/status') return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,data:{enabled:false,legacyMode:'COMPATIBLE'}})});
     if(path==='/api/pems/r5/buy-box/status')return ok({enabled:true,
       profileKey:'BUY_BOX_RECOVERY',trustedProofAdapter:false,admissionReady:true});
     if(path==='/api/pems/r5/buy-box/tasks'&&method==='GET'){

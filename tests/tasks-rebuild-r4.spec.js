@@ -36,6 +36,8 @@ async function setup(page, role='worker', overrides={}) {
     const send=(data,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
     const ok=data=>send({success:true,data});
     if(path==='/api/auth/me')return ok(actor);
+    if (path === '/api/pems/r15/cutover/status') return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,data:{mode:'COMPATIBLE',epoch:0,installed:true}})});
+    if (path === '/api/pems/r14/operations/status') return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,data:{enabled:false,legacyMode:'COMPATIBLE'}})});
     if(path==='/api/pems/r4/status')return ok({enabled:true,profileKey:'MANAGEMENT_REQUEST',renderer:'MANAGEMENT_REQUEST_V1'});
     if(path==='/api/pems/r4/tasks')return ok({tasks:role==='manager'?
       [state.task]:role==='reviewer'&&state.task.status==='SUBMITTED'?[state.task]:

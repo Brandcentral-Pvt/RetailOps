@@ -42,6 +42,8 @@ async function setup(page, options = {}) {
     requests.push({ path, query: Object.fromEntries(url.searchParams), method: route.request().method() });
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     if (path === '/api/auth/me') return json({ success: true, data: user });
+    if (path === '/api/pems/r15/cutover/status') return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,data:{mode:'COMPATIBLE',epoch:0,installed:true}})});
+    if (path === '/api/pems/r14/operations/status') return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,data:{enabled:false,legacyMode:'COMPATIBLE'}})});
     if (path === '/api/pems/replacement/oversight/status') return state.statusError
       ? json({ success: false, error: 'Status temporarily unavailable' }, 503)
       : json({ success: true, data: { enabled: state.enabled, decisionsEnabled: false, verificationEnabled: false } });

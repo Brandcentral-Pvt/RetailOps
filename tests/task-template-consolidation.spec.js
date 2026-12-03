@@ -23,6 +23,8 @@ async function setup(page, options = {}) {
     const send = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     if (method !== 'GET') state.writes.push({ path, method, body: route.request().postDataJSON() });
     if (path === '/api/auth/me') return send({ success: true, data: actor });
+    if (path === '/api/pems/r15/cutover/status') return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,data:{mode:'COMPATIBLE',epoch:0,installed:true}})});
+    if (path === '/api/pems/r14/operations/status') return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,data:{enabled:false,legacyMode:'COMPATIBLE'}})});
     if (path === '/api/pems/core/status') return send({ success: true, data: { enabled: true, importReady: true, runtimeEnabled: false, publicationReady: false, executionReady: false } });
     if (path === '/api/pems/core/profiles') return send({ success: true, data: { profiles: [] } });
     if (path === '/api/pems/core/versions') return send({ success: true, data: { versions: [], pagination: { page: 1, limit: 25, total: 0 } } });

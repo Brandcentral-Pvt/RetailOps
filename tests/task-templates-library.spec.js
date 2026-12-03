@@ -42,6 +42,8 @@ async function seed(page, { user = adminUser, templateList = templates, summaryB
     const method = route.request().method();
 
     if (pathname.endsWith('/auth/me')) return json(route, { success: true, data: user });
+    if (pathname === '/api/pems/r15/cutover/status') return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,data:{mode:'COMPATIBLE',epoch:0,installed:true}})});
+    if (pathname === '/api/pems/r14/operations/status') return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,data:{enabled:false,legacyMode:'COMPATIBLE'}})});
     if (pathname.endsWith('/notifications')) return json(route, { success: true, data: [] });
     if (pathname.endsWith('/pems/templates/summary')) return json(route, { success: true, data: summaryBody });
     if (pathname.endsWith('/pems/templates/validate')) return json(route, { success: true, data: { ok: false, errors: [{ field: 'sop', message: 'At least one SOP phase is required before publishing.' }], warnings: [] } });

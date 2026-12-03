@@ -39,6 +39,8 @@ async function setup(page, options = {}) {
     const request = route.request(), url = new URL(request.url()), path = url.pathname;
     const send = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(status === 200 ? { success: true, data } : { success: false, error: data }) });
     if (path === '/api/auth/me') return send(employee);
+    if (path === '/api/pems/r15/cutover/status') return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,data:{mode:'COMPATIBLE',epoch:0,installed:true}})});
+    if (path === '/api/pems/r14/operations/status') return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,data:{enabled:false,legacyMode:'COMPATIBLE'}})});
     if (path === `${endpoint}/status`) return send({ enabled: true, executionEnabled: true, reviewEnabled: true });
     if (path === `${endpoint}/events`) {
       state.feedReads += 1;

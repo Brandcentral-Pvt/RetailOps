@@ -26,6 +26,8 @@ test('task details drawer renders without errors', async ({ page }) => {
     const p = new URL(route.request().url()).pathname;
     const json = b => route.fulfill({ status:200, contentType:'application/json', body:JSON.stringify(b) });
     if (p.endsWith('/auth/me')) return json({ success:true, data:user });
+    if (p === '/api/pems/r15/cutover/status') return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,data:{mode:'COMPATIBLE',epoch:0,installed:true}})});
+    if (p === '/api/pems/r14/operations/status') return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,data:{enabled:false,legacyMode:'COMPATIBLE'}})});
     if (p.endsWith('/auth/permissions')) return json({ success:true, data:user.permissions });
     if (p.endsWith('/notifications')) return json({ success:true, data:[] });
     if (/\/pems\/instances\/[^/]+$/.test(p)) return json({ success:true, data:{ ...task, subTasks:[], activities:[], auditLogs:[] } });
