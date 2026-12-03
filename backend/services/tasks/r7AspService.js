@@ -829,8 +829,9 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
        .input('item',sql.VarChar(50),itemId).query(
        "SELECT TOP(1) r.Id reviewId,r.SubmissionId submissionId,"+
        "i.SellerId sellerId,i.Marketplace marketplace,i.CatalogId catalogId,"+
-       "i.AsinCode asin,c.Id caseId FROM dbo.PemsR7ReviewRows r "+
+       "i.AsinCode asin,b.ApprovedPaise approvedPaise,c.Id caseId FROM dbo.PemsR7ReviewRows r "+
        "JOIN dbo.PemsR7AspItems i ON i.Id=r.ItemId AND i.TaskInstanceId=r.TaskInstanceId "+
+       "JOIN dbo.PemsR7ApprovedBaselines b ON b.Id=i.BaselineId "+
        "LEFT JOIN dbo.PemsR7PriceCases c ON c.SellerId=i.SellerId "+
        "AND c.Marketplace=i.Marketplace AND c.CatalogId=i.CatalogId "+
        "WHERE r.TaskInstanceId=@task AND r.ItemId=@item "+
@@ -843,6 +844,11 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
      )).recordset[0]?.Id;
      if(!approved||!approved.caseId||approved.submissionId!==latest)
        throw conflict('The selected ASIN is not approved for a current vendor price correction.');
+     // The reviewed policy contains no alternate correction target contract.
+     // A manager must not substitute an arbitrary unapproved price as a
+     // vendor correction. New target policies need their own version/review.
+     if(correction!==Number(approved.approvedPaise))
+       throw invalid('Proposed vendor correction must equal the pinned approved ASP.');
      await grantWrite(tx,sql,row.Id);
      const handoffId=generateId();
      await tx.request().input('id',sql.VarChar(50),handoffId)
