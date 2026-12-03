@@ -214,8 +214,216 @@ function makeR8({sql,getPool,resolveAccessProfile,security,explicitSeller,
      return {versionId:v.Id,status:v.Status,...await pinnedPolicy(tx,v.Id)};
    });
  }
+ async function assign({actorId,versionId,requestId,expectedRevision,
+   assigneeId,reviewerId,sellerIds:chosen,dueAtUtc}){
+   const cmd=contracts.command({requestId,expectedRevision});
+   if(expectedRevision!==0)throw invalid('New case or seller inbox assignments start at revision zero.');
+   versionId=contracts.id(versionId);
+   assigneeId=contracts.id(assigneeId);
+   reviewerId=contracts.id(reviewerId);
+   chosen=sellerIds(chosen);
+   const due=contracts.utc(dueAtUtc);
+   if(Date.parse(due)<=Date.parse(now()))throw invalid('R8 assignment due time must be in the future.');
+   if(assigneeId===reviewerId)throw invalid('The independent reviewer must differ from the employee.');
+   return transaction('admit',async tx=>{
+     const manager=await access.administrator(tx,actorId);
+     const {v,d}=await version(tx,versionId,true);
+     if(v.Status!=='PUBLISHED'||v.IsActive||v.AutoAssign||v.RetiredAt)
+       throw conflict('Only an inactive published reviewed R8 template can be assigned.');
+     if(d.policy.assignment.assigneeIds?.includes(assigneeId)!==true||
+       d.policy.review.reviewerId!==reviewerId||
+       d.policy.schedule.frequency!=='MANUAL')
+       throw conflict('Employee, reviewer and cadence differ from published R8 version.');
+     const {configHash}=await pinnedPolicy(tx,v.Id);
+     const receipt=await db.receipt(tx,'R8_ASSIGN',v.TemplateId,manager.Id,cmd,{
+       versionId,assigneeId,reviewerId,sellerIds:chosen,dueAtUtc:due});
+     const worker=await current(tx,assigneeId),reviewer=await current(tx,reviewerId);
+     assertCapability(worker,'tasks_execute');assertCapability(reviewer,'tasks_approve');
+     const sellers=(await tx.request().input('ids',sql.NVarChar(sql.MAX),
+       JSON.stringify(chosen)).query(
+       "SELECT s.Id,s.Name,s.Marketplace,s.IsActive FROM dbo.Sellers s "+
+       "JOIN OPENJSON(@ids) x ON x.value=s.Id ORDER BY s.Id"
+     )).recordset;
+     if(sellers.length!==chosen.length||sellers.some(s=>!s.IsActive))
+       throw forbidden();
+     for(const actor of [manager,worker,reviewer])
+       access.assertPortfolio(actor,sellers,{active:true});
+     if(receipt.replay)return receipt.replay;
+     const taskId=generateId(),at=clock();
+     const view=JSON.stringify({r4Renderer:d.profileKey+'_V1',schemaVersion:1,
+       versionId:v.Id,profileKey:d.profileKey,policyHash:configHash});
+     await tx.request().input('template',sql.VarChar(50),v.TemplateId)
+       .input('version',sql.VarChar(50),v.Id)
+       .input('actor',sql.VarChar(50),manager.Id).query(
+       "INSERT dbo.PemsR4AdmissionGrants(TransactionId,TemplateId,VersionId,GrantedBy) "+
+       "VALUES(CURRENT_TRANSACTION_ID(),@template,@version,@actor)"
+     );
+     await tx.request().input('id',sql.VarChar(50),taskId)
+       .input('code',sql.VarChar(30),'TASK-'+taskId)
+       .input('template',sql.VarChar(50),v.TemplateId)
+       .input('seller',sql.VarChar(50),sellers.length===1?sellers[0].Id:null)
+       .input('name',sql.NVarChar(200),sellers.length===1?sellers[0].Name:sellers.length+' sellers')
+       .input('assignee',sql.VarChar(50),assigneeId)
+       .input('reviewer',sql.VarChar(50),reviewerId)
+       .input('title',sql.NVarChar(500),d.name)
+       .input('description',sql.NVarChar(sql.MAX),
+         'External support and seller queries need documented next actions')
+       .input('priority',sql.VarChar(20),d.priority)
+       .input('due',sql.DateTime2(3),new Date(due))
+       .input('at',sql.DateTime2(3),at)
+       .input('view',sql.NVarChar(sql.MAX),view)
+       .input('version',sql.VarChar(50),v.Id).query(
+       "INSERT dbo.PemsTaskInstances(Id,InstanceCode,TemplateId,SellerId,SellerName,"+
+       "AssignedTo,ReviewerId,Status,ReviewStatus,Frequency,Title,Description,Priority,"+
+       "DueDate,ViewDefinitionSnapshot,ReplacementVersionId,ReplacementOccurrenceUtc,"+
+       "ReplacementOriginalAssigneeId) "+
+       "VALUES(@id,@code,@template,@seller,@name,@assignee,@reviewer,'DRAFT',"+
+       "'NOT_REVIEWED','ONE_TIME',@title,@description,@priority,@due,@view,@version,@at,@assignee)"
+     );
+     await grantWrite(tx,sql,taskId);
+     for(let i=0;i<sellers.length;i++){
+       const seller=sellers[i];
+       await tx.request().input('id',sql.VarChar(50),generateId())
+         .input('task',sql.VarChar(50),taskId)
+         .input('seller',sql.VarChar(50),seller.Id)
+         .input('name',sql.NVarChar(200),seller.Name)
+         .input('pos',sql.Int,i)
+         .input('market',sql.VarChar(50),security.market(seller.Marketplace)).query(
+         "INSERT dbo.PemsTaskBrands(Id,TaskInstanceId,SellerId,SellerName,SortOrder,MarketplaceSnapshot) "+
+         "VALUES(@id,@task,@seller,@name,@pos,@market)"
+       );
+     }
+     const revision=await advance(tx,{
+       Id:taskId,Status:'DRAFT',ReplacementRevision:0,
+       AssignedTo:assigneeId,ReviewerId:reviewerId
+     },manager.Id,'ASSIGNED','ASSIGNED',{profileKey:d.profileKey,
+       versionId:v.Id,policyHash:configHash,sellers:chosen});
+     await tx.request().input('id',sql.VarChar(50),generateId())
+       .input('template',sql.VarChar(50),v.TemplateId)
+       .input('profile',sql.VarChar(50),d.profileKey)
+       .input('occ',sql.NVarChar(200),'manual:'+requestId)
+       .input('group',sql.NVarChar(200),assigneeId)
+       .input('at',sql.DateTime2(3),at)
+       .input('version',sql.VarChar(50),v.Id)
+       .input('task',sql.VarChar(50),taskId)
+       .input('actor',sql.VarChar(50),manager.Id).query(
+       "INSERT dbo.PemsTaskOccurrenceIdentities(Id,TemplateId,ProfileKey,OccurrenceKey,"+
+       "GroupKey,ScheduledAtUtc,VersionId,TaskInstanceId,Disposition,CreatedBy) "+
+       "VALUES(@id,@template,@profile,@occ,@group,@at,@version,@task,'LINKED',@actor)"
+     );
+     await revokeWrite(tx,sql,taskId);
+     await tx.request().query(
+       "DELETE dbo.PemsR4AdmissionGrants WHERE TransactionId=CURRENT_TRANSACTION_ID()"
+     );
+     return db.putReceipt(tx,'R8_ASSIGN',v.TemplateId,manager.Id,cmd,receipt.payloadHash,{
+       id:taskId,status:'ASSIGNED',profileKey:d.profileKey,versionId:v.Id,revision,
+       sellers:chosen.length
+     });
+   });
+ }
+ async function list({actorId,profileKey,mode='employee',page=1,limit=25}){
+   const p=pagination(page,limit);
+   if(!policy.PROFILE_KEYS.includes(profileKey)||!['employee','review','management'].includes(mode)||
+     p.limit>50)throw invalid('Invalid R8 task profile, mode or page size.');
+   return transaction(null,async tx=>{
+     const actor=await current(tx,actorId);
+     if(mode==='review')assertCapability(actor,'tasks_approve');
+     if(mode==='management'&&!(security.globalUser(actor)&&grant(actor,'tasks_manage')))
+       throw forbidden();
+     const where=mode==='employee'?'t.AssignedTo=@actor':
+       mode==='review'?"t.ReviewerId=@actor AND t.Status IN('SUBMITTED','APPROVED')":'1=1';
+     const ids=(await tx.request().input('actor',sql.VarChar(50),actor.Id)
+       .input('profile',sql.VarChar(50),profileKey)
+       .input('skip',sql.Int,p.skip).input('take',sql.Int,p.limit).query(
+       "SELECT t.Id FROM dbo.PemsTaskInstances t "+
+       "JOIN dbo.PemsR8Policies r ON r.VersionId=t.ReplacementVersionId "+
+       "WHERE r.ProfileKey=@profile AND "+where+
+       " ORDER BY t.DueDate,t.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY"
+     )).recordset;
+     const tasks=[];
+     for(const item of ids){
+       try{
+         const {row,sellers}=await authorized(tx,actor.Id,item.Id,
+           mode==='review'?'review':'view');
+         tasks.push({id:row.Id,title:row.Title,status:row.Status,
+           revision:row.ReplacementRevision,assignedTo:row.AssignedTo,
+           reviewerId:row.ReviewerId,dueAtUtc:row.DueDate,
+           sellerCount:sellers.length});
+       }catch(e){if(![403,404].includes(e.status))throw e;}
+     }
+     return {profileKey,tasks,pagination:{page:p.page,limit:p.limit,hasMore:ids.length===p.limit}};
+   });
+ }
+ async function detail({actorId,taskId,page=1,limit=50,sellerId='' }){
+   const p=pagination(page,limit);
+   if(p.limit>100||typeof sellerId!=='string'||sellerId.length>50)
+     throw invalid('Invalid R8 item page or seller filter.');
+   return transaction(null,async tx=>{
+     const state=await authorized(tx,actorId,taskId,'view');
+     const {row,sellers,config,profileKey}=state;
+     if(sellerId&&!sellers.some(s=>s.Id===sellerId))throw forbidden();
+     const req=()=>tx.request().input('task',sql.VarChar(50),row.Id)
+       .input('seller',sql.VarChar(50),sellerId);
+     const total=Number((await req().query(
+       "SELECT COUNT_BIG(*) n FROM dbo.PemsR8TaskBindings b "+
+       "WHERE b.TaskInstanceId=@task AND (@seller='' OR b.SellerId=@seller)"
+     )).recordset[0].n);
+     const items=(await req().input('skip',sql.Int,p.skip)
+       .input('take',sql.Int,p.limit).query(
+       "SELECT b.Id bindingId,b.Kind kind,b.SellerId sellerId,b.Marketplace marketplace,"+
+       "b.CaseId caseId,b.ConversationId conversationId,"+
+       "c.Provider provider,c.ProviderAccountId providerAccountId,"+
+       "c.ExternalCaseId externalCaseId,c.Category caseCategory,"+
+       "c.Subject caseSubject,c.Status caseStatus,c.OwnerId caseOwnerId,"+
+       "c.Revision caseRevision,c.NextAction caseNextAction,"+
+       "c.NextFollowUpAtUtc caseNextFollowUpAtUtc,"+
+       "c.LastProviderReplyAtUtc lastProviderReplyAtUtc,c.ReportedAtUtc caseReportedAtUtc,"+
+       "v.SourceAccountId sourceAccountId,v.ExternalThreadId externalThreadId,"+
+       "v.Channel channel,v.ContactLabel contactLabel,v.Category threadCategory,"+
+       "v.Subject threadSubject,v.OwnerId threadOwnerId,v.Status threadStatus,"+
+       "v.Revision threadRevision,v.NextAction threadNextAction,"+
+       "v.NextFollowUpAtUtc threadNextFollowUpAtUtc,v.ReceivedAtUtc receivedAtUtc,"+
+       "v.ResponseDueAtUtc responseDueAtUtc,v.FirstResponseAtUtc firstResponseAtUtc,"+
+       "v.MeetingAtUtc meetingAtUtc "+
+       "FROM dbo.PemsR8TaskBindings b "+
+       "LEFT JOIN dbo.PemsR8Cases c ON c.Id=b.CaseId "+
+       "LEFT JOIN dbo.PemsR8Conversations v ON v.Id=b.ConversationId "+
+       "WHERE b.TaskInstanceId=@task AND (@seller='' OR b.SellerId=@seller) "+
+       "ORDER BY b.SellerId,b.CreatedAtUtc,b.Id "+
+       "OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY"
+     )).recordset.map(x=>({...x,
+       response:x.kind==='CONVERSATION'?
+         policy.responseState({receivedAtUtc:new Date(x.receivedAtUtc).toISOString(),
+           dueAtUtc:new Date(x.responseDueAtUtc).toISOString(),
+           firstResponseAtUtc:x.firstResponseAtUtc?
+             new Date(x.firstResponseAtUtc).toISOString():null,nowUtc:now()}):null
+     }));
+     const snapshot=(await req().query(
+       "SELECT TOP(1) Id id,TaskRevision revision,SnapshotHash hash,"+
+       "SubmittedAtUtc submittedAtUtc FROM dbo.PemsR8Submissions "+
+       "WHERE TaskInstanceId=@task ORDER BY TaskRevision DESC"
+     )).recordset[0]||null;
+     const reviews=(await req().query(
+       "SELECT Id id,SubmissionId submissionId,Decision decision,Feedback feedback,"+
+       "ReviewerId reviewerId,CreatedAtUtc createdAtUtc "+
+       "FROM dbo.PemsR8Reviews WHERE TaskInstanceId=@task "+
+       "ORDER BY CreatedAtUtc DESC"
+     )).recordset;
+     return {task:{id:row.Id,title:row.Title,status:row.Status,
+       reviewStatus:row.ReviewStatus,revision:row.ReplacementRevision,
+       versionId:row.ReplacementVersionId,assignedTo:row.AssignedTo,
+       reviewerId:row.ReviewerId,dueAtUtc:row.DueDate},
+       profileKey,policy:{responseTargetsMinutes:config.responseTargetsMinutes,
+         clockMode:config.clockMode,meetingMode:config.meetingMode,
+         approvedSourceKeys:config.approvedSourceKeys},
+       sellers:sellers.map(s=>({id:s.Id,marketplace:s.Marketplace})),
+       items,pagination:{page:p.page,limit:p.limit,total},
+       submission:snapshot,reviews,integratedDelivery:false,businessResolved:false};
+   });
+ }
+
  // R8_METHODS
- return {status,publish,publishedPolicy};
+ return {status,publish,publishedPolicy,assign,list,detail};
 }
 let live;
 function service(){
@@ -226,5 +434,5 @@ function service(){
  }
  return live;
 }
-const METHODS=['status','publish','publishedPolicy'];
+const METHODS=['status','publish','publishedPolicy','assign','list','detail'];
 module.exports={enabled,makeR8,...Object.fromEntries(METHODS.map(name=>[name,args=>service()[name](args)]))};
