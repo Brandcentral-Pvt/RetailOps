@@ -52,8 +52,8 @@ function cohort(rows,p){
  for(const row of rows){if(row.kind!=='CATALOG')continue;const a=groups.get(row.sellerId)||[];a.push(row);groups.set(row.sellerId,a);}
  const summaries=[];
  for(const [sellerId,items] of groups){
-   const positives=[];let unknown=0,nonPositive=0,partial=0;
-   for(const r of items){const v=p.rankMetric==='orderedRevenue'?r.gms.currentRevenue:r.gms.currentUnits;const n=v===null?null:toFixedUnits(v);
+   const positives=[];let unknown=0,nonPositive=0,partial=0,incomplete=0;
+   for(const r of items){if(r.gms.currentCoverage!=='OBSERVED_DAYS_COMPLETE')incomplete++;const v=p.rankMetric==='orderedRevenue'?r.gms.currentRevenue:r.gms.currentUnits;const n=v===null?null:toFixedUnits(v);
      if(n===null||r.mappingStatus!=='UNIQUE'){unknown++;ranked.set(r.subjectKey,{state:'UNKNOWN',rank:null,contributionPct:null});}
      else if(n<=0n){nonPositive++;ranked.set(r.subjectKey,{state:'NON_POSITIVE',rank:null,contributionPct:null});}
      else{positives.push({r,n});if(r.gms.currentCoverage!=='OBSERVED_DAYS_COMPLETE')partial++;}
@@ -61,7 +61,7 @@ function cohort(rows,p){
    positives.sort((a,b)=>a.n===b.n?a.r.subjectKey.localeCompare(b.r.subjectKey):a.n>b.n?-1:1);
    const total=positives.reduce((a,b)=>a+b.n,0n);let sum=0n,head=0,headValue=0n;
    for(let i=0;i<positives.length;i++){const {r,n}=positives[i],isHead=sum*100n<total*BigInt(p.cohortPercent);sum+=n;if(isHead){head++;headValue+=n;}ranked.set(r.subjectKey,{state:isHead?'PRIORITY':'OTHER',rank:i+1,contributionPct:ratio(fromFixedUnits(n),fromFixedUnits(total),100)});}
-   summaries.push({sellerId,eligibleItems:items.length,positiveItems:positives.length,priorityItems:head,unknownItems:unknown,nonPositiveItems:nonPositive,partialPositiveItems:partial,observedPositiveTotal:total===0n?null:fromFixedUnits(total),priorityContributionPct:total===0n?null:ratio(fromFixedUnits(headValue),fromFixedUnits(total),100),basis:'POSITIVE_OBSERVED_ELIGIBLE_ITEMS',fullCoverage:unknown===0&&partial===0});
+   summaries.push({sellerId,eligibleItems:items.length,positiveItems:positives.length,priorityItems:head,unknownItems:unknown,nonPositiveItems:nonPositive,partialPositiveItems:partial,incompleteItems:incomplete,observedPositiveTotal:total===0n?null:fromFixedUnits(total),priorityContributionPct:total===0n?null:ratio(fromFixedUnits(headValue),fromFixedUnits(total),100),basis:'POSITIVE_OBSERVED_ELIGIBLE_ITEMS',fullCoverage:unknown===0&&incomplete===0});
  }
  return {rows:rows.map(r=>({...r,cohort:ranked.get(r.subjectKey)||null})),summaries};
 }
@@ -75,9 +75,9 @@ function flags(row,p,profile){
    if(row.catalog.freshness!=='CURRENT')result.push('CATALOG_FRESHNESS');
    if(row.catalog.rating===null)result.push('RATING_UNKNOWN');
    else if(row.catalog.rating<p.ratingThreshold)result.push('RATING_BELOW_4');
-   if(row.issueRefs.some(x=>['BUY_BOX','OOS','ASP','SUPPORT'].includes(x.kind)))result.push('EXISTING_ISSUE');
    if(p.includeAds&&row.ads?.status!=='OBSERVED_DAYS_COMPLETE')result.push('ADS_COVERAGE');
  }
+ if(row.kind==='CATALOG'&&row.issueRefs.some(x=>['BUY_BOX','OOS','ASP','SUPPORT'].includes(x.kind)))result.push('EXISTING_ISSUE');
  if(row.kind==='SELLER'&&p.includeTargets&&row.target?.status!=='COMPARABLE')result.push('TARGET_UNAVAILABLE_OR_INCOMPATIBLE');
  if(row.kind==='SELLER'&&row.target?.status==='COMPARABLE'&&row.target.attainmentPct!==null&&row.target.attainmentPct<100)result.push('TARGET_GAP');
  return [...new Set(result)].sort();
