@@ -1,0 +1,26 @@
+name: Tasks R10 PO Policy Contracts
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/services/tasks/r10PoPolicy.js'
+      - 'backend/__tests__/routes/tasksR10PoPolicy.test.js'
+      - '.github/workflows/tasks-rebuild-r10.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Syntax
+        run: |
+          node --check backend/services/tasks/r10PoPolicy.js
+          node --check backend/__tests__/routes/tasksR10PoPolicy.test.js
+      - name: PO contracts
+        run: node --test backend/__tests__/routes/tasksR10PoPolicy.test.js
