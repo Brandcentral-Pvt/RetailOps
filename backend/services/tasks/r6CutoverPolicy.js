@@ -109,6 +109,7 @@ function assess({item,legacy,observation,config,policyHash,atUtc}){
     blockers.push('VERIFIED_PROOF_EXPIRED');
   if(legacy?.Id&&Number.isFinite(proofAt)&&Number.isFinite(legacyAt)&&legacyAt>now+60000)
     blockers.push('LEGACY_MODIFIED_IN_FUTURE');
+  if(!observation)blockers.push('LEGACY_SOURCE_HISTORY_MISSING');
   if(observation&&reading.category==='UNKNOWN_SOURCE')
     blockers.push('UNMAPPED_LEGACY_SOURCE');
   if(observation&&reading.category==='UNDATED')
