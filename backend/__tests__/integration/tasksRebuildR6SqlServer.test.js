@@ -344,6 +344,15 @@ suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
   expect(viewed.liveProviderCertified).toBe(false);
   expect(viewed.automatedLegacyClosure).toBe(false);
   expect(viewed.pageSummary.evidenceMatched).toBe(1);
+  const initialReport=await recon.preflight({actorId:'worker',taskId});
+  expect(initialReport.cutoverReady).toBe(false);
+  expect(initialReport.liveProviderCertified).toBe(false);
+  expect(initialReport.summary).toMatchObject({
+    evidenceMatched:1,held:0,acknowledged:0,legacyOpen:1,legacyClosed:0
+  });
+  expect(initialReport.sellerSummary).toMatchObject([{
+    sellerId:'s1',total:1,matched:1,held:0
+  }]);
   const item=viewed.items[0];
   expect(item.status).toBe('EVIDENCE_MATCHED');
   expect(item.allowLegacyClosure).toBe(false);
@@ -359,6 +368,9 @@ suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
   expect(acknowledged).toMatchObject({decision:'ACKNOWLEDGED',
     legacyClosed:false,providerCertified:false});
   expect((await recon.review(command)).replayed).toBe(true);
+  const afterReview=await recon.preflight({actorId:'reviewer',taskId});
+  expect(afterReview.summary.acknowledged).toBe(1);
+  expect(afterReview.reportHash).toBe(initialReport.reportHash);
   expect((await rows("SELECT Status FROM dbo.OosIncidents WHERE Id='oos-old-1'"))[0].Status)
     .toBe('OPEN');
   expect((await rows(
@@ -377,6 +389,10 @@ suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
   expect(refreshed.items[0].status).toBe('HOLD');
   expect(refreshed.items[0].blockers).toContain('NEWER_LEGACY_OUT_OF_STOCK');
   expect(refreshed.items[0].snapshotHash).not.toBe(item.snapshotHash);
+  const afterConflict=await recon.preflight({actorId:'reviewer',taskId});
+  expect(afterConflict.summary).toMatchObject({evidenceMatched:0,held:1,acknowledged:0});
+  expect(afterConflict.reportHash).not.toBe(initialReport.reportHash);
+  expect(afterConflict.blockerCounts.NEWER_LEGACY_OUT_OF_STOCK).toBe(1);
   await expect(recon.review({...command,requestId:'r64-old-hash'}))
     .rejects.toHaveProperty('status',409);
   await expect(recon.review({...command,requestId:'r64-false-ack',
