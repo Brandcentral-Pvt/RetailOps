@@ -607,15 +607,19 @@ function makeDfR9({sql,getPool,resolveAccessProfile,security,explicitSeller,
      )).recordset;
      const manifests=(await req().query(
        "SELECT DISTINCT m.Id id,m.SellerId sellerId,m.Marketplace marketplace,"+
-       "m.ExternalManifestId externalManifestId,m.WarehouseId warehouseId,"+
-       "m.Carrier carrier,m.Method method,m.ExternalReceipt sourceReceipt,"+
-       "m.RecordedAtUtc recordedAtUtc,"+
+       "m.SourceAccountId sourceAccountId,m.ExternalManifestId externalManifestId,"+
+       "m.WarehouseId warehouseId,m.Carrier carrier,m.Method method,"+
+       "m.ExternalReceipt sourceReceipt,m.RecordedAtUtc recordedAtUtc,"+
        "CASE WHEN EXISTS(SELECT 1 FROM dbo.PemsR9ManifestEvents closed "+
        "WHERE closed.ManifestId=m.Id AND closed.EventType='MANIFEST_CLOSED') "+
        "THEN 'CLOSED' ELSE 'OPEN' END state "+
        "FROM dbo.PemsR9Manifests m "+
-       "JOIN dbo.PemsR9ManifestEvents e ON e.ManifestId=m.Id "+
-       "AND e.TaskInstanceId=@task ORDER BY m.RecordedAtUtc DESC"
+       "WHERE EXISTS(SELECT 1 FROM dbo.PemsR9Orders o "+
+       "JOIN dbo.PemsR9TaskBindings b ON b.OrderId=o.Id "+
+       "WHERE b.TaskInstanceId=@task AND o.SellerId=m.SellerId "+
+       "AND o.Marketplace=m.Marketplace AND o.SourceAccountId=m.SourceAccountId "+
+       "AND o.WarehouseId=m.WarehouseId AND o.Carrier=m.Carrier) "+
+       "ORDER BY m.RecordedAtUtc DESC"
      )).recordset;
      const submitted=(await req().query(
        "SELECT TOP(1) Id id,TaskRevision revision,SnapshotHash hash,"+
@@ -680,8 +684,10 @@ function makeDfR9({sql,getPool,resolveAccessProfile,security,explicitSeller,
      const state=await authorized(tx,actorId,taskId,'execute');
      const {user,row,config}=state;
      const order=await orderInTask(tx,state,x.orderId);
-     if(row.Status!=='IN_PROGRESS'||row.ReplacementRevision!==expectedRevision)
-       throw conflict('DF order evidence requires current in-progress work.');
+     if(row.ReplacementRevision!==expectedRevision||
+       !(row.Status==='IN_PROGRESS'||(row.Status==='APPROVED'&&
+         x.eventType==='DISPATCH_RECORDED')))
+       throw conflict('The stage must match active work, or post-approval carrier dispatch.');
      if(!config.sourceProvenances.includes(x.sourceProvenance))
        throw invalid('Recorded stage source is not permitted by the reviewed DF policy.');
      if(Date.parse(x.occurredAtUtc)>Date.parse(now())||
@@ -860,8 +866,9 @@ function makeDfR9({sql,getPool,resolveAccessProfile,security,explicitSeller,
      const receipt=await db.receipt(tx,'R9_MAN_CLOSE',row.Id,user.Id,command,
        {manifestId,externalReceipt,occurredAtUtc,note});
      if(receipt.replay)return receipt.replay;
-     if(row.Status!=='IN_PROGRESS'||row.ReplacementRevision!==expectedRevision)
-       throw conflict('Manifest closure requires current in-progress DF work.');
+     if(!['IN_PROGRESS','APPROVED'].includes(row.Status)||
+       row.ReplacementRevision!==expectedRevision)
+       throw conflict('Manifest close requires current accepted or active DF work.');
      const m=(await tx.request().input('manifest',sql.VarChar(50),manifestId).query(
        "SELECT * FROM dbo.PemsR9Manifests WHERE Id=@manifest"
      )).recordset[0];
