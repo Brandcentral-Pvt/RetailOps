@@ -121,15 +121,11 @@ function Workbench({taskId,mode,onBack,denied}){
    let live=true;setReviewLoaded(false);
    const fetchFull=async()=>{
      try{
-       const first=(await tasksApi.r7Task(taskId,{page:1,limit:100,sellerId:''})).data;
-       let items=[...(first?.items||[])];
-       if((first?.pagination?.total||0)>100){
-         const second=(await tasksApi.r7Task(taskId,{page:2,limit:100,sellerId:''})).data;
-         items=[...items,...(second?.items||[])];
-       }
-       if(items.length!==(first?.pagination?.total||0))
-         throw new Error('The complete dispute sheet could not be loaded for review.');
-       if(live){setReviewRows(items);setReviewLoaded(true);setReviewError('');}
+       const result=(await tasksApi.r7SealedSheet(taskId)).data;
+       if(!result?.complete||!result?.submission?.id||
+         result.submission.id!==data?.submitted?.id)
+         throw new Error('The exact sealed dispute sheet is unavailable or superseded.');
+       if(live){setReviewRows(result.rows||[]);setReviewLoaded(true);setReviewError('');}
      }catch(e){
        if(!live)return;
        setReviewLoaded(false);setReviewError(e?.message||'Could not load all dispute rows.');
@@ -214,7 +210,7 @@ function Workbench({taskId,mode,onBack,denied}){
      {mode==='review'&&task.status==='SUBMITTED'&&data.submitted&&<Card size="small"
        title="Line manager: independent row review" data-testid="r7-review">
        <Alert type="warning" showIcon message="Approval accepts the dispute, not the price correction"
-         description="Every unavailable row must be returned for new evidence."/>
+         description="Every unavailable row must be returned for new evidence. Decisions are compared with the exact immutable submitted price sheet, not a newer price observation."/>
        {reviewError&&<Alert showIcon type="error" message={reviewError}/>}
        {!reviewLoaded?<Spin/>:actionable.map(r=><div key={r.id} className="r7-review-row">
          <strong>{r.asin}</strong>{status(r.status)}
