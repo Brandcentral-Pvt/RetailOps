@@ -51,6 +51,11 @@ router.post('/assignments',view,manage,run((req,actorId)=>{
     ...strict(req.body,['requestId','expectedRevision','versionId','assigneeId',
       'reviewerId','sellerIds','dueAtUtc'])});
 }));
+router.get('/escalations',view,run((req,actorId)=>{
+  const query=q(req,['mode','page','limit']);
+  return service.escalationQueue({actorId,mode:query.mode||'review',
+    page:n(query.page,1),limit:n(query.limit,25)});
+}));
 router.get('/tasks',view,run((req,actorId)=>{
   const query=q(req,['mode','page','limit']);
   return service.list({actorId,mode:query.mode||'employee',page:n(query.page,1),limit:n(query.limit,25)});
