@@ -1,0 +1,111 @@
+name: Tasks R13 Daily Business Reports
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/migrations/135_tasks_r13_daily_business_reports.js'
+      - 'backend/services/tasks/r13*'
+      - 'backend/services/tasks/r12PerformanceSources.js'
+      - 'backend/services/tasks/r11ListingPolicy.js'
+      - 'backend/routes/pems/r13*'
+      - 'backend/routes/pems/pemsRoutes.js'
+      - 'backend/testUtils/r13ReportPolicy.node.cjs'
+      - 'backend/__tests__/routes/tasksR13ReportRoutes.test.js'
+      - 'backend/__tests__/integration/tasksRebuildR13SqlServer.test.js'
+      - 'src/modules/tasks/**'
+      - 'src/App.jsx'
+      - 'tests/tasks-rebuild-r13-reports.spec.js'
+      - '.github/workflows/tasks-rebuild-r13.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - name: Syntax and exact report policy and artifact contracts
+        run: |
+          node --check backend/migrations/135_tasks_r13_daily_business_reports.js
+          node --check backend/services/tasks/r13ReportPolicy.js
+          node --check backend/services/tasks/r13ReportService.js
+          node --check backend/services/tasks/r13ReportSources.js
+          node --check backend/services/tasks/r13ReportArtifact.js
+          node --check backend/routes/pems/r13ReportRoutes.js
+          node --test backend/testUtils/r13ReportPolicy.node.cjs
+      - name: R13 HTTP scope and mutation roles
+        working-directory: backend
+        run: npm test -- --runInBand __tests__/routes/tasksR13ReportRoutes.test.js
+  sqlserver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: 'R13_CI_${{ github.run_id }}_!'
+        ports:
+          - 1433:1433
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - name: Migration 115 to 135 double replay and reports end-to-end SQL test
+        working-directory: backend
+        env:
+          TASKS_R13_SQL_SMOKE: '1'
+          PEMS_TEST_SQLSERVER_PASSWORD: 'R13_CI_${{ github.run_id }}_!'
+        run: npm test -- --runInBand __tests__/integration/tasksRebuildR13SqlServer.test.js
+      - name: R12 performance monitoring regression
+        working-directory: backend
+        env:
+          TASKS_R12_SQL_SMOKE: '1'
+          PEMS_TEST_SQLSERVER_PASSWORD: 'R13_CI_${{ github.run_id }}_!'
+        run: npm test -- --runInBand __tests__/integration/tasksRebuildR12SqlServer.test.js
+      - name: R11 listing optimization regression
+        working-directory: backend
+        env:
+          TASKS_R11_SQL_SMOKE: '1'
+          PEMS_TEST_SQLSERVER_PASSWORD: 'R13_CI_${{ github.run_id }}_!'
+        run: npm test -- --runInBand __tests__/integration/tasksRebuildR11SqlServer.test.js
+      - name: R10 purchase order regression
+        working-directory: backend
+        env:
+          TASKS_R10_SQL_SMOKE: '1'
+          PEMS_TEST_SQLSERVER_PASSWORD: 'R13_CI_${{ github.run_id }}_!'
+        run: npm test -- --runInBand __tests__/integration/tasksRebuildR10SqlServer.test.js
+      - name: R9 Direct Fulfilment regression
+        working-directory: backend
+        env:
+          TASKS_R9_SQL_SMOKE: '1'
+          PEMS_TEST_SQLSERVER_PASSWORD: 'R13_CI_${{ github.run_id }}_!'
+        run: npm test -- --runInBand __tests__/integration/tasksRebuildR9SqlServer.test.js
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test tests/tasks-rebuild-r13-reports.spec.js
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tasks-r13-browser
+          path: test-results/
+          retention-days: 7
