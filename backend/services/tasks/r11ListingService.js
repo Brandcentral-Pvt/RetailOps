@@ -367,7 +367,8 @@ function makeListingR11({sql,getPool,resolveAccessProfile,security,explicitSelle
      const records=(await tx.request().input('id',sql.VarChar(50),r.Id).query("SELECT TOP(2001) EventJson,ActorId,CreatedAtUtc,TaskRevision FROM dbo.PemsR11Events WHERE BatchId=@id ORDER BY SequenceNo")).recordset;
      if(records.length>2000)throw conflict('Listing history exceeds safe bound.');
      const events=records.map(x=>({evidence:JSON.parse(x.EventJson),actorId:x.ActorId,recordedAtUtc:x.CreatedAtUtc,revision:x.TaskRevision}));
-     result.push({id:r.Id,batch,progress:listing.progress(batch,events.map(x=>x.evidence),state.config),events,createdAtUtc:r.CreatedAtUtc,createdBy:r.CreatedBy,revision:r.TaskRevision});
+     const reports=(await tx.request().input('id',sql.VarChar(50),r.Id).query("SELECT Id id,SourceHash sourceHash,ReportReceipt reportReceipt,SubmissionReceipt submissionReceipt,OccurredAtUtc occurredAtUtc,RowCount rowCount,ActorId actorId FROM dbo.PemsR11Reports WHERE BatchId=@id ORDER BY TaskRevision")).recordset;
+     result.push({id:r.Id,batch,progress:listing.progress(batch,events.map(x=>x.evidence),state.config),events,reports,createdAtUtc:r.CreatedAtUtc,createdBy:r.CreatedBy,revision:r.TaskRevision});
    }return result;
  }
  function superseded(all){const result=new Set();for(const b of all)if(b.batch.correctionOf)for(const n of b.batch.correctionRows)result.add(b.batch.correctionOf+':'+n);return result;}
@@ -386,7 +387,7 @@ function makeListingR11({sql,getPool,resolveAccessProfile,security,explicitSelle
        for(let i=0;i<b.rows.length;i++){
          const r=b.rows[i],n=b.correctionRows[i],old=orig.batch.rows[n-1],pr=orig.progress.rows[n-1];
          if(!old||!pr||sup.has(orig.id+':'+n)||['sellerId','marketplace','sourceAccountId','catalogId','asin','sku','parentage','parentAsin','parentSku','relationshipType'].some(k=>r[k]!==old[k]))throw invalid('Correction must retain exact original row and variation identity.');
-         if(orig.progress.approval!=='RETURNED'&&!(orig.progress.submittedAtUtc&&(pr.processing==='REJECTED'||pr.verification==='PARTIAL_OR_UNKNOWN')))throw invalid('Only returned, rejected or mismatching rows can be corrected.');
+         if(orig.progress.approval!=='RETURNED'&&!(orig.progress.submittedAtUtc&&(pr.processing==='REJECTED'||(pr.verification==='PARTIAL_OR_UNKNOWN'&&pr.mismatches.length>0))))throw invalid('Only returned, rejected or mismatching rows can be corrected.');
          if(orig.progress.approval!=='RETURNED'){
            if(Date.parse(r.observedAtUtc)<Date.parse(orig.progress.submittedAtUtc))throw invalid('Correction needs post-submission before snapshot.');
            const allowed=pr.verification==='PARTIAL_OR_UNKNOWN'?pr.mismatches:Object.keys(old.changes);
@@ -426,6 +427,9 @@ function makeListingR11({sql,getPool,resolveAccessProfile,security,explicitSelle
      if(!a)throw missing('Exact assigned listing batch not found.');
      if(e.rowNo?sup.has(a.id+':'+e.rowNo):a.batch.rows.some(r=>sup.has(a.id+':'+r.rowNo)))throw conflict('Superseded row/batch cannot be executed.');
      if(e.occurredAtUtc&&Date.parse(e.occurredAtUtc)>Date.parse(now()))throw invalid('Evidence cannot be future.');
+     if(approval||e.kind==='SUBMITTED_EXTERNAL'){
+       if(a.batch.rows.some(r=>Date.parse(now())-Date.parse(r.observedAtUtc)>config.maxSourceAgeMinutes*60000))throw invalid('Before snapshot is stale; return and prepare a fresh diff.');
+     }
      if(e.kind==='SUBMITTED_EXTERNAL'){
        const approved=a.events.find(x=>x.evidence.kind==='APPROVE_DIFF');
        if(!approved||Date.parse(e.occurredAtUtc)<Date.parse(approved.recordedAtUtc))throw invalid('External submission must follow independent approval.');
@@ -439,6 +443,44 @@ function makeListingR11({sql,getPool,resolveAccessProfile,security,explicitSelle
       .query("INSERT dbo.PemsR11Events(Id,BatchId,TaskInstanceId,EventKind,RowNo,EventJson,ReceiptHash,ActorId,TaskRevision) VALUES(@id,@batch,@task,@kind,@number,@json,@receipt,@actor,@rev)");
      const revision=await advance(tx,row,user.Id,row.Status,'LISTING_'+e.kind,{batchId:a.id,rowNo:e.rowNo??null});
      await revokeWrite(tx,sql,row.Id);return db.putReceipt(tx,'R11_EVENT',row.Id,user.Id,cmd,receipt.payloadHash,{taskId:row.Id,revision,batchId:a.id,progress,externalWritePerformed:false,independentlyVerified:false});
+   });
+ }
+
+ async function recordReport({actorId,taskId,batchId,requestId,expectedRevision,input}){
+   const cmd=contracts.command({requestId,expectedRevision});
+   return transaction('write',async tx=>{
+     const state=await authorized(tx,actorId,taskId,'execute'),{row,user,config}=state;
+     const receipt=await db.receipt(tx,'R11_REPORT',row.Id,user.Id,cmd,{batchId,input});if(receipt.replay)return receipt.replay;
+     if(row.Status!=='IN_PROGRESS'||row.ReplacementRevision!==expectedRevision)throw conflict('Current started listing task revision required.');
+     const all=await batches(tx,state),a=all.find(x=>x.id===contracts.id(batchId)),sup=superseded(all);
+     if(!a)throw missing('Exact listing batch not found.');
+     const report=listing.processingReport(input,a.batch,a.progress,now());
+     const submitted=a.events.find(e=>e.evidence.kind==='SUBMITTED_EXTERNAL');
+     if(submitted?.evidence.externalReceipt!==report.submissionReceipt)throw invalid('Report upload receipt does not match exact external submission.');
+     for(const e of report.results){if(sup.has(a.id+':'+e.rowNo))throw conflict('Superseded source row cannot receive processing result.');await catalogCheck(tx,state,a.batch.rows[e.rowNo-1]);}
+     const progress=listing.progress(a.batch,[...a.events.map(x=>x.evidence),...report.results],config),id=generateId();
+     await grantWrite(tx,sql,row.Id);
+     await tx.request().input('id',sql.VarChar(50),id).input('batch',sql.VarChar(50),a.id).input('task',sql.VarChar(50),row.Id).input('hash',sql.Char(64),report.sourceHash)
+       .input('receipt',sql.NVarChar(250),report.reportReceipt).input('submission',sql.NVarChar(250),report.submissionReceipt).input('raw',sql.NVarChar(sql.MAX),input.sourceText)
+       .input('occurred',sql.DateTime2(3),new Date(report.occurredAtUtc)).input('count',sql.Int,report.results.length).input('actor',sql.VarChar(50),user.Id).input('rev',sql.Int,row.ReplacementRevision+1)
+       .query("INSERT dbo.PemsR11Reports(Id,BatchId,TaskInstanceId,SourceHash,ReportReceipt,SubmissionReceipt,SourceText,OccurredAtUtc,RowCount,ActorId,TaskRevision) VALUES(@id,@batch,@task,@hash,@receipt,@submission,@raw,@occurred,@count,@actor,@rev)");
+     for(const e of report.results)await tx.request().input('id',sql.VarChar(50),generateId()).input('batch',sql.VarChar(50),a.id).input('task',sql.VarChar(50),row.Id)
+       .input('number',sql.Int,e.rowNo).input('report',sql.VarChar(50),id).input('json',sql.NVarChar(sql.MAX),JSON.stringify(e))
+       .input('hash',sql.Char(64),listing.hash([e.kind,e.rowNo,e.externalReceipt])).input('actor',sql.VarChar(50),user.Id).input('rev',sql.Int,row.ReplacementRevision+1)
+       .query("INSERT dbo.PemsR11Events(Id,BatchId,TaskInstanceId,EventKind,RowNo,ReportId,EventJson,ReceiptHash,ActorId,TaskRevision) VALUES(@id,@batch,@task,'PROCESSING_RESULT',@number,@report,@json,@hash,@actor,@rev)");
+     const revision=await advance(tx,row,user.Id,row.Status,'LISTING_PROCESSING_REPORT',{batchId:a.id,reportId:id,rows:report.results.length});
+     await revokeWrite(tx,sql,row.Id);
+     return db.putReceipt(tx,'R11_REPORT',row.Id,user.Id,cmd,receipt.payloadHash,{taskId:row.Id,batchId:a.id,reportId:id,revision,progress,independentlyVerified:false});
+   });
+ }
+ async function reportFile({actorId,taskId,batchId,reportId}){
+   return transaction(null,async tx=>{
+     const state=await authorized(tx,actorId,taskId,'view');
+     const r=(await tx.request().input('task',sql.VarChar(50),state.row.Id).input('batch',sql.VarChar(50),contracts.id(batchId)).input('report',sql.VarChar(50),contracts.id(reportId))
+       .query("SELECT b.SellerId,b.Marketplace,r.SourceHash,r.SourceText FROM dbo.PemsR11Reports r JOIN dbo.PemsR11Batches b ON b.Id=r.BatchId WHERE r.TaskInstanceId=@task AND b.Id=@batch AND r.Id=@report")).recordset[0];
+     if(!r)throw missing('Exact processing report not found.');sellerScope(state,r.SellerId,r.Marketplace);
+     if(listing.fileHash(r.SourceText)!==r.SourceHash)throw conflict('Report source hash mismatch.');
+     return {sourceHash:r.SourceHash,sourceText:r.SourceText};
    });
  }
  async function workspace({actorId,taskId}){
@@ -569,9 +611,9 @@ function makeListingR11({sql,getPool,resolveAccessProfile,security,explicitSelle
    });
  }
 
- return {status,publish,publishedPolicy,assign,list,workspace,catalog,sourceFile,createBatch,recordEvent,sealedSubmission,command,review};
+ return {status,publish,publishedPolicy,assign,list,workspace,catalog,sourceFile,reportFile,createBatch,recordEvent,recordReport,sealedSubmission,command,review};
 }
 let live;
 function service(){if(!live){const db=require('../../database/db');live=makeListingR11({...db,resolveAccessProfile:require('../accessProfileService').resolveAccessProfile,security:require('../sellerSecurity'),explicitSeller:require('../adsCanonicalScope').explicitSeller});}return live;}
-const METHODS=['status','publish','publishedPolicy','assign','list','workspace','catalog','sourceFile','createBatch','recordEvent','sealedSubmission','command','review'];
+const METHODS=['status','publish','publishedPolicy','assign','list','workspace','catalog','sourceFile','reportFile','createBatch','recordEvent','recordReport','sealedSubmission','command','review'];
 module.exports={enabled,makeListingR11,...Object.fromEntries(METHODS.map(k=>[k,args=>service()[k](args)]))};
