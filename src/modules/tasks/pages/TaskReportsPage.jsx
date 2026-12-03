@@ -24,5 +24,5 @@ function ExistingTaskReports() {
 }
 
 export default function TaskReportsPage() {
-  return <><OperationalR14Console mode="management" /><TaskOversightPage mode="reports"><ExistingTaskReports /></TaskOversightPage></>;
+  return <OperationalR14Console mode="management" retained={<TaskOversightPage mode="reports"><ExistingTaskReports /></TaskOversightPage>} />;
 }
