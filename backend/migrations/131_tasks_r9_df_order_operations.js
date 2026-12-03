@@ -349,6 +349,7 @@ async function up(pool,sql){
         LEFT JOIN dbo.PemsTaskInstances t ON t.Id=b.TaskInstanceId
         LEFT JOIN dbo.PemsTaskTemplateVersions v ON v.Id=t.ReplacementVersionId
         WHERE x.Id IS NULL OR o.Id IS NULL OR t.Id IS NULL
+          OR x.SourceAccountId<>o.SourceAccountId
           OR v.ProfileKey<>'DF_ORDER_OPERATIONS' OR t.AssignedTo<>b.CreatedBy
           OR NOT EXISTS(SELECT 1 FROM dbo.PemsReplacementWriteGrants g
             WHERE g.TaskInstanceId=b.TaskInstanceId
@@ -370,6 +371,14 @@ async function up(pool,sql){
             (t.Status='APPROVED' AND e.EventType='DISPATCH_RECORDED'))
           OR t.AssignedTo<>e.ActorId
           OR e.TaskRevision<>t.ReplacementRevision+1
+          OR (e.EventType IN('INVOICE_RECORDED','RTD_RECORDED',
+            'MANIFEST_ASSOCIATED','PRINT_CONFIRMED','PACKED_CONFIRMED',
+            'PICKUP_READY_RECORDED','DISPATCH_RECORDED') AND
+            (e.ExternalReceipt IS NULL OR LEN(LTRIM(RTRIM(e.ExternalReceipt)))<4))
+          OR (e.EventType IN('PRINT_CONFIRMED','PACKED_CONFIRMED',
+            'PICKUP_READY_RECORDED') AND e.SourceProvenance<>'WAREHOUSE_ATTESTATION')
+          OR (e.EventType='DISPATCH_RECORDED' AND
+            (e.SourceProvenance<>'CARRIER_RECEIPT' OR e.StaffKind<>'CARRIER'))
           OR (e.EventType='MANIFEST_ASSOCIATED' AND (
             m.Id IS NULL OR m.SellerId<>o.SellerId
             OR m.Marketplace<>o.Marketplace OR m.SourceAccountId<>o.SourceAccountId
@@ -418,6 +427,10 @@ async function up(pool,sql){
         WHERE b.Id IS NULL OR o.Id IS NULL OR o.SellerId<>b.SellerId
           OR o.SourceAccountId<>b.SourceAccountId OR o.WarehouseId<>b.WarehouseId
           OR o.SourcePath<>b.SourcePath
+          OR NOT EXISTS(SELECT 1 FROM dbo.PemsR9TaskBindings bound
+            WHERE bound.TaskInstanceId=b.TaskInstanceId
+              AND bound.OrderId=r.OrderId
+              AND bound.SellerId=b.SellerId)
           OR (r.Outcome='SUCCEEDED' AND (e.Id IS NULL
             OR e.OrderId<>r.OrderId OR e.TaskInstanceId<>b.TaskInstanceId
             OR e.BatchRunId<>b.Id OR e.EventType<>'LABEL_DOWNLOADED'))
