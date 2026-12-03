@@ -881,6 +881,12 @@ async function bootWithMigrations() {
       if (isPrimaryWorker && process.env.TASKS_R5_BUY_BOX_ENABLED === 'true') {
         require('./services/tasks/r5VerificationWorker').startWorker({ logger });
       }
+      // R6 verifier is a separate, opt-in job loop. Only the PM2 primary
+      // starts it after all numbered migrations and runtime checks are ready.
+      if (isPrimaryWorker && process.env.TASKS_R6_OOS_ENABLED === 'true' &&
+          process.env.TASKS_R6_VERIFICATION_ENABLED === 'true') {
+        require('./services/tasks/r6VerificationWorker').startWorker({ logger });
+      }
     },
     logger,
   });
