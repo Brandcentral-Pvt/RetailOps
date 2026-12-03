@@ -208,3 +208,160 @@ async function setup(page,{profile=cases,mode='employee',enabled=true,
  });
  return state;
 }
+
+async function formField(page,name,value){
+ const field=page.locator('label.r8-field').filter({hasText:name}).last();
+ const control=await field.locator('textarea').count()?field.locator('textarea'):field.locator('input');
+ await control.fill(value);
+}
+async function selectSeller(page){
+ const select=page.locator('label.r8-field').filter({hasText:'Authorized seller'})
+   .locator('.ant-select');
+ await select.click();
+ await page.getByText('s1 | amazon.in',{exact:true}).last().click();
+}
+test('DLY-007 employee links exact external case and never marks provider closure as recovered inventory',async({page})=>{
+ test.setTimeout(90000);
+ const state=await setup(page,{profile:cases});
+ await page.goto('/tasks/support-cases?mode=employee');
+ await expect(page.getByRole('heading',{name:'Support cases and follow-ups'})).toBeVisible();
+ await page.getByText('DLY-007 Support Case Follow-ups',{exact:true}).click();
+ await page.getByRole('button',{name:'Accept work'}).click();
+ await page.getByRole('button',{name:'Start monitoring'}).click();
+ await page.getByRole('button',{name:'Register / link provider case'}).click();
+ await selectSeller(page);
+ await formField(page,'Provider account','seller-provider-account-01');
+ await formField(page,'External case ID','PROVIDER-CASE-007');
+ await formField(page,'External portal receipt','external-ticket-receipt-007');
+ await formField(page,'Case reported at',dateLocal(-45));
+ await formField(page,'Case subject','Availability exception in seller account');
+ await formField(page,'Provider case description',
+   'Exact seller and provider case opened externally to investigate availability.');
+ await formField(page,'Current responsible next action',
+   'Follow up with marketplace support regarding the unresolved issue');
+ await formField(page,'Next scheduled follow-up',dateLocal(180));
+ await page.getByRole('button',{name:'Check exact existing provider case'}).click();
+ await expect(page.getByText('No exact record in authorized scope')).toBeVisible();
+ await page.getByRole('button',{name:'Register or link provider case'}).click();
+ await expect(page.getByText('PROVIDER-CASE-007',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'View / record'}).click();
+ const timeline=page.getByTestId('r8-event-timeline');
+ await expect(timeline).toBeVisible();
+ await timeline.locator('label.r8-field').filter({hasText:'Action'})
+   .locator('.ant-select').click();
+ await page.getByText('PROVIDER CLOSED REPORTED',{exact:true}).last().click();
+ await timeline.locator('label.r8-field').filter({hasText:'Evidence source'})
+   .locator('.ant-select').click();
+ await page.getByText('EXTERNAL RECEIPT',{exact:true}).last().click();
+ await formField(page,'External event occurred at',dateLocal(-5));
+ await formField(page,'Event summary and evidence',
+   'Support portal marked the external case closed while stock is still unresolved.');
+ await formField(page,'External portal or message receipt, if available','closure-receipt-007');
+ await formField(page,'Next follow-up date and time',dateLocal(240));
+ await timeline.getByRole('button',{name:'Record action without sending a message'}).click();
+ await expect(timeline.getByText('PROVIDER CLOSED REPORTED',{exact:true}).first()).toBeVisible();
+ expect(state.items[0].caseStatus).toBe('PROVIDER_CLOSED_UNVERIFIED');
+ expect(state.calls.filter(c=>c.method==='POST').every(c=>
+   !c.body?.businessResolved&&!c.body?.externalMessageSent)).toBe(true);
+});
+test('DLY-008 incoming WhatsApp and manual response retain separate delivery and resolution status',async({page})=>{
+ test.setTimeout(90000);
+ const state=await setup(page,{profile:seller});
+ await page.goto('/tasks/seller-communications?mode=employee');
+ await page.getByText('DLY-008 Seller Query Response',{exact:true}).click();
+ await page.getByRole('button',{name:'Accept work'}).click();
+ await page.getByRole('button',{name:'Start monitoring'}).click();
+ await page.getByRole('button',{name:'Record incoming seller query'}).click();
+ await selectSeller(page);
+ await formField(page,'Seller contact label','Authorized seller contact');
+ await formField(page,'Communication account','seller-comms-account-01');
+ await formField(page,'External conversation reference','whatsapp-conversation-2001');
+ await formField(page,'Incoming source receipt','inbound-message-2001');
+ await formField(page,'Incoming request time',dateLocal(-30));
+ await formField(page,'Seller query subject','Stock replenishment ETA requested');
+ await formField(page,'Current responsible next action',
+   'Provide a documented stock follow-up to the seller');
+ await formField(page,'Next scheduled follow-up',dateLocal(180));
+ await page.getByRole('button',{name:'Register incoming seller request'}).click();
+ await expect(page.getByText('whatsapp-conversation-2001')).toBeVisible();
+ await expect(page.getByText('WAITING RESPONSE')).toBeVisible();
+ await page.getByRole('button',{name:'View / record'}).click();
+ const timeline=page.getByTestId('r8-event-timeline');
+ await expect(timeline.getByText('Response clock: WAITING RESPONSE')).toBeVisible();
+ await timeline.locator('label.r8-field').filter({hasText:'Action'})
+   .locator('.ant-select').click();
+ await page.getByText('RESPONSE RECORDED',{exact:true}).last().click();
+ await formField(page,'External event occurred at',dateLocal(-5));
+ await formField(page,'Event summary and evidence',
+   'Brand manager manually recorded a reply to the seller query in the portal.');
+ await formField(page,'Next follow-up date and time',dateLocal(240));
+ await timeline.getByRole('button',{name:'Record action without sending a message'}).click();
+ await expect(timeline.getByText('RESPONSE RECORDED',{exact:true}).first()).toBeVisible();
+ expect(state.items[0].response).toMatchObject({
+   state:'RESPONDED_ON_TIME',deliveryConfirmed:false,resolutionConfirmed:false
+ });
+ expect(state.calls.every(c=>!c.body?.deliveryConfirmed)).toBe(true);
+});
+test('independent case reviewer accepts sealed employee work without closing the support issue',async({page})=>{
+ const state=await setup(page,{profile:cases,mode:'review'});
+ state.task.status='SUBMITTED';
+ state.submission={id:'submitted1',revision:5,snapshotHash:'a'.repeat(64)};
+ state.items=[{bindingId:'binding1',kind:'CASE',sellerId:'s1',
+   caseId:'case-r8',externalCaseId:'EXTERNAL-CASE-100',
+   caseSubject:'Stock not restored',caseStatus:'PROVIDER_CLOSED_UNVERIFIED',
+   caseNextAction:'Verify existing OOS source separately',
+   caseNextFollowUpAtUtc:new Date(Date.now()+3600000).toISOString()}];
+ await page.goto('/tasks/support-cases?mode=review');
+ await page.getByText('DLY-007 Support Case Follow-ups',{exact:true}).click();
+ const panel=page.getByTestId('r8-independent-review');
+ await expect(panel).toBeVisible();
+ await expect(panel.getByText('EXTERNAL-CASE-100')).toBeVisible();
+ await panel.getByRole('button',{name:'Accept documented work'}).click();
+ await expect(page.getByText('APPROVED',{exact:true})).toBeVisible();
+ expect(state.task.status).toBe('APPROVED');
+ expect(state.items[0].caseStatus).toBe('PROVIDER_CLOSED_UNVERIFIED');
+ expect(state.reviews[0].decision).toBe('APPROVE_WORK');
+});
+test('operations manager publishes explicit reviewed channel clocks, never inferred response SLAs',async({page})=>{
+ test.setTimeout(60000);
+ const state=await setup(page,{profile:seller,mode:'management',templateStatus:'DRAFT'});
+ await page.goto('/tasks/seller-communications?mode=management');
+ await expect(page.getByTestId('r8-manager')).toBeVisible();
+ await page.locator('label.r8-field').filter({hasText:'Canonical profile template version'})
+   .locator('.ant-select').click();
+ await page.getByText('DLY-008 reviewed channels v1 (DRAFT)').click();
+ await page.locator('label.r8-field').filter({hasText:'Approved external evidence types'})
+   .locator('.ant-select').click();
+ await page.getByText('MANUAL CONTACT',{exact:true}).last().click();
+ await formField(page,'Escalation fallback queue','OPERATIONS_ESCALATION');
+ await formField(page,'WhatsApp target (elapsed minutes)','120');
+ await formField(page,'Phone target (elapsed minutes)','15');
+ await formField(page,'Email target (elapsed minutes)','1440');
+ await page.getByRole('button',{name:'Publish reviewed response and evidence policy'}).click();
+ const request=state.calls.find(c=>c.method==='POST'&&
+   c.path.endsWith('/templates/v8seller/publish'));
+ expect(request?.body.configuration).toMatchObject({
+   responseTargetsMinutes:{WHATSAPP:120,PHONE:15,EMAIL:1440},
+   clockMode:'ELAPSED_UTC',requiresNextAction:true
+ });
+});
+test('feature disabled hides R8 workflows instead of showing unverified queue state',async({page})=>{
+ await setup(page,{profile:cases,enabled:false});
+ await page.goto('/tasks/support-cases?mode=employee');
+ await expect(page.getByText('Canonical support and seller communication workspaces are disabled')).toBeVisible();
+ await expect(page.getByTestId('r8-task-list')).toHaveCount(0);
+});
+test('390px viewport retains seller case identity and horizontally scrollable task timeline actions',async({page})=>{
+ const state=await setup(page,{profile:cases});
+ state.items=[{bindingId:'binding1',kind:'CASE',sellerId:'s1',
+   marketplace:'amazon.in',caseId:'case-r8',externalCaseId:'EXTERNAL-CASE-300',
+   provider:'AMAZON',caseSubject:'Current support case',caseStatus:'OPEN',
+   caseNextAction:'Continue required follow-up',
+   caseNextFollowUpAtUtc:new Date(Date.now()+3600000).toISOString()}];
+ await page.setViewportSize({width:390,height:844});
+ await page.goto('/tasks/support-cases?mode=employee');
+ await page.getByText('DLY-007 Support Case Follow-ups',{exact:true}).click();
+ await expect(page.getByTestId('r8-task-frame')).toBeVisible();
+ await expect(page.getByText('EXTERNAL-CASE-300')).toBeVisible();
+ await expect(page.locator('.ant-table-content').first()).toBeVisible();
+});
