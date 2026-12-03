@@ -205,8 +205,223 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
      return {versionId:v.Id,status:v.Status,...await pinnedPolicy(tx,v.Id)};
    });
  }
+ async function importBaseline({actorId,versionId,requestId,expectedRevision,rows}){
+   const cmd=contracts.command({requestId,expectedRevision});
+   if(expectedRevision!==0)throw invalid('Baseline import starts at command revision zero.');
+   if(!Array.isArray(rows)||rows.length<1||rows.length>200)
+     throw invalid('Supply 1 to 200 exact Accounting Central baseline rows.');
+   const entries=rows.map(asp.baseline);
+   if(new Set(entries.map(r=>r.sellerId+':'+r.catalogId+':'+r.effectiveAtUtc)).size!==entries.length)
+     throw invalid('Duplicate price baseline identity and effective date.');
+   return transaction('write',async tx=>{
+     const manager=await access.administrator(tx,actorId);
+     const {v}=await version(tx,versionId,true);
+     if(v.Status!=='PUBLISHED'||v.IsActive||v.AutoAssign||v.RetiredAt)
+       throw conflict('Only approved inactive ASP policy accepts baseline data.');
+     const {config}=await pinnedPolicy(tx,v.Id);
+     if(entries.some(e=>e.currency!==config.currency||e.taxBasis!==config.taxBasis||
+       e.unitBasis!==config.unitBasis))
+       throw invalid('Accounting Central rows do not match the published tax/unit basis.');
+     const receipt=await db.receipt(tx,'R7_BASELINE',v.Id,manager.Id,cmd,{entries});
+     const ids=[...new Set(entries.map(e=>e.sellerId))].sort();
+     const sellers=(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(ids)).query(
+       "SELECT s.Id,s.Marketplace,s.IsActive FROM dbo.Sellers s "+
+       "JOIN OPENJSON(@ids) j ON j.value=s.Id"
+     )).recordset;
+     if(sellers.length!==ids.length||sellers.some(s=>!s.IsActive))
+       throw forbidden();
+     access.assertPortfolio(manager,sellers,{active:true});
+     if(entries.some(e=>!sellers.some(s=>s.Id===e.sellerId&&
+       security.market(s.Marketplace)===security.market(e.marketplace))))
+       throw forbidden();
+     if(receipt.replay)return receipt.replay;
+     const matches=(await tx.request().input('rows',sql.NVarChar(sql.MAX),
+       JSON.stringify(entries)).query(
+       "SELECT DISTINCT a.Id FROM dbo.Asins a WITH(HOLDLOCK) "+
+       "JOIN OPENJSON(@rows) WITH(CatalogId varchar(50) '$.catalogId',"+
+       "SellerId varchar(50) '$.sellerId',AsinCode nvarchar(100) '$.asin') x "+
+       "ON a.Id=x.CatalogId AND a.SellerId=x.SellerId AND a.AsinCode=x.AsinCode "+
+       "WHERE a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0"
+     )).recordset;
+     if(matches.length!==new Set(entries.map(x=>x.catalogId)).size)
+       throw invalid('Approved baseline references an inactive or mismatched ASIN.');
+     for(const e of entries){
+       await tx.request().input('id',sql.VarChar(50),generateId())
+         .input('version',sql.VarChar(50),v.Id)
+         .input('seller',sql.VarChar(50),e.sellerId)
+         .input('market',sql.VarChar(50),security.market(e.marketplace))
+         .input('catalog',sql.VarChar(50),e.catalogId)
+         .input('asin',sql.NVarChar(100),e.asin)
+         .input('paise',sql.BigInt,e.pricePaise)
+         .input('tax',sql.VarChar(12),e.taxBasis)
+         .input('unit',sql.VarChar(8),e.unitBasis)
+         .input('effective',sql.DateTime2(3),new Date(e.effectiveAtUtc))
+         .input('priceList',sql.NVarChar(100),e.approvedVersion)
+         .input('receipt',sql.NVarChar(200),e.accountingReceipt)
+         .input('doc',sql.Char(64),e.documentHash)
+         .input('actor',sql.VarChar(50),manager.Id).query(
+         "INSERT dbo.PemsR7ApprovedBaselines(Id,VersionId,SellerId,Marketplace,"+
+         "CatalogId,AsinCode,ApprovedPaise,Currency,TaxBasis,UnitBasis,EffectiveAtUtc,"+
+         "ApprovedVersion,AccountingReceipt,DocumentHash,ApprovedBy) "+
+         "VALUES(@id,@version,@seller,@market,@catalog,@asin,@paise,'INR',@tax,@unit,"+
+         "@effective,@priceList,@receipt,@doc,@actor)"
+       );
+     }
+     await db.audit(tx,{kind:'VERSION',resourceId:v.Id,actorId:manager.Id,
+       action:'R7_ACCOUNTING_BASELINE_IMPORTED',details:{count:entries.length,
+         requestId,documentHashes:[...new Set(entries.map(e=>e.documentHash))],
+         independentlyCertified:false}});
+     return db.putReceipt(tx,'R7_BASELINE',v.Id,manager.Id,cmd,receipt.payloadHash,{
+       versionId:v.Id,imported:entries.length,immutable:true,
+       source:'ACCOUNTING_CENTRAL',sourceAuthenticated:false
+     });
+   });
+ }
+ async function assign({actorId,versionId,requestId,expectedRevision,
+   assigneeId,reviewerId,sellerIds:chosen,dueAtUtc}){
+   const cmd=contracts.command({requestId,expectedRevision});
+   if(expectedRevision!==0)throw invalid('New R7 assignment starts at revision zero.');
+   versionId=contracts.id(versionId);assigneeId=contracts.id(assigneeId);
+   reviewerId=contracts.id(reviewerId);chosen=sellerIds(chosen);
+   const due=contracts.utc(dueAtUtc);
+   if(new Date(due)<=clock())throw invalid('ASP task due time must be in the future.');
+   if(assigneeId===reviewerId)throw invalid('Employee and line manager reviewer must differ.');
+   return transaction('admit',async tx=>{
+     const manager=await access.administrator(tx,actorId);
+     const {v,definition:d}=await version(tx,versionId,true);
+     if(v.Status!=='PUBLISHED'||v.IsActive||v.AutoAssign||v.RetiredAt)
+       throw conflict('Only a published inactive ASP template version may assign.');
+     if(!d.policy.assignment.assigneeIds.includes(assigneeId)||
+       d.policy.review.reviewerId!==reviewerId)
+       throw conflict('Executor and reviewer differ from approved ASP template.');
+     const {config,policyHash}=await pinnedPolicy(tx,v.Id);
+     const receipt=await db.receipt(tx,'R7_ASSIGN',v.TemplateId,manager.Id,cmd,{
+       versionId,assigneeId,reviewerId,sellerIds:chosen,dueAtUtc:due});
+     const worker=await current(tx,assigneeId),reviewer=await current(tx,reviewerId);
+     assertCapability(worker,'tasks_execute');assertCapability(reviewer,'tasks_approve');
+     const sellers=(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(chosen))
+       .query("SELECT s.Id,s.Name,s.Marketplace,s.IsActive FROM dbo.Sellers s "+
+       "JOIN OPENJSON(@ids) x ON x.value=s.Id ORDER BY s.Id")).recordset;
+     if(sellers.length!==chosen.length||sellers.some(s=>!s.IsActive))throw forbidden();
+     for(const actor of [manager,worker,reviewer])access.assertPortfolio(actor,sellers,{active:true});
+     if(receipt.replay)return receipt.replay;
+     // Pick exactly one latest effective approved snapshot per seller/catalog,
+     // never silently substitute a future price list or a different seller.
+     const candidates=(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(chosen))
+       .input('version',sql.VarChar(50),v.Id)
+       .input('now',sql.DateTime2(3),clock()).query(
+       "WITH latest AS(SELECT b.*,ROW_NUMBER() OVER("+
+       "PARTITION BY b.SellerId,b.CatalogId ORDER BY b.EffectiveAtUtc DESC,b.Id DESC) rn "+
+       "FROM dbo.PemsR7ApprovedBaselines b WITH(HOLDLOCK) "+
+       "JOIN OPENJSON(@ids) x ON x.value=b.SellerId "+
+       "WHERE b.VersionId=@version AND b.EffectiveAtUtc<=@now) "+
+       "SELECT b.Id baselineId,b.SellerId sellerId,b.Marketplace marketplace,"+
+       "b.CatalogId catalogId,b.AsinCode asin,a.Brand brand,b.ApprovedPaise approvedPaise "+
+       "FROM latest b JOIN dbo.Asins a ON a.Id=b.CatalogId AND a.SellerId=b.SellerId "+
+       "AND a.AsinCode=b.AsinCode WHERE b.rn=1 AND a.Status='Active' "+
+       "AND ISNULL(a.SellerPauseOwned,0)=0 ORDER BY b.SellerId,b.CatalogId"
+     )).recordset;
+     if(!candidates.length)throw invalid('No currently effective approved prices for these sellers.');
+     if(candidates.length>200)throw invalid('More than 200 active approved ASINs. Split the assignment.');
+     if(chosen.some(id=>!candidates.some(c=>c.sellerId===id)))
+       throw invalid('Every seller needs a valid effective Accounting Central baseline.');
+     if(candidates.some(c=>!sellers.some(s=>s.Id===c.sellerId&&
+       security.market(s.Marketplace)===security.market(c.marketplace))))
+       throw forbidden();
+     if(candidates.some(c=>!Number.isSafeInteger(Number(c.approvedPaise))))
+       throw conflict('Approved paise cannot be represented safely.');
+     const taskId=generateId(),at=clock();
+     const view=JSON.stringify({r4Renderer:'ASP_RECONCILIATION_V1',schemaVersion:1,
+       versionId:v.Id,profileKey:'ASP_RECONCILIATION',policyHash});
+     await tx.request().input('template',sql.VarChar(50),v.TemplateId)
+       .input('version',sql.VarChar(50),v.Id).input('actor',sql.VarChar(50),manager.Id).query(
+       "INSERT dbo.PemsR4AdmissionGrants(TransactionId,TemplateId,VersionId,GrantedBy) "+
+       "VALUES(CURRENT_TRANSACTION_ID(),@template,@version,@actor)"
+     );
+     await tx.request().input('id',sql.VarChar(50),taskId)
+       .input('code',sql.VarChar(30),'TASK-'+taskId)
+       .input('template',sql.VarChar(50),v.TemplateId)
+       .input('seller',sql.VarChar(50),sellers.length===1?sellers[0].Id:null)
+       .input('sellerName',sql.NVarChar(200),
+         sellers.length===1?sellers[0].Name:sellers.length+' sellers')
+       .input('worker',sql.VarChar(50),assigneeId)
+       .input('reviewer',sql.VarChar(50),reviewerId)
+       .input('title',sql.NVarChar(500),d.name)
+       .input('description',sql.NVarChar(sql.MAX),'Approved ASP comparison and vendor correction follow-up')
+       .input('priority',sql.VarChar(20),d.priority)
+       .input('due',sql.DateTime2(3),new Date(due))
+       .input('now',sql.DateTime2(3),at)
+       .input('view',sql.NVarChar(sql.MAX),view)
+       .input('version',sql.VarChar(50),v.Id).query(
+       "INSERT dbo.PemsTaskInstances(Id,InstanceCode,TemplateId,SellerId,SellerName,"+
+       "AssignedTo,ReviewerId,Status,ReviewStatus,Frequency,Title,Description,Priority,DueDate,"+
+       "ViewDefinitionSnapshot,ReplacementVersionId,ReplacementOccurrenceUtc,"+
+       "ReplacementOriginalAssigneeId) VALUES(@id,@code,@template,@seller,@sellerName,"+
+       "@worker,@reviewer,'DRAFT','NOT_REVIEWED','ONE_TIME',@title,@description,"+
+       "@priority,@due,@view,@version,@now,@worker)"
+     );
+     await grantWrite(tx,sql,taskId);
+     for(let idx=0;idx<sellers.length;idx++){
+       const seller=sellers[idx];
+       await tx.request().input('id',sql.VarChar(50),generateId())
+         .input('task',sql.VarChar(50),taskId)
+         .input('seller',sql.VarChar(50),seller.Id)
+         .input('name',sql.NVarChar(200),seller.Name)
+         .input('pos',sql.Int,idx)
+         .input('market',sql.VarChar(50),security.market(seller.Marketplace)).query(
+         "INSERT dbo.PemsTaskBrands(Id,TaskInstanceId,SellerId,SellerName,SortOrder,MarketplaceSnapshot) "+
+         "VALUES(@id,@task,@seller,@name,@pos,@market)"
+       );
+     }
+     const r=(await tx.request().input('task',sql.VarChar(50),taskId)
+       .input('pins',sql.NVarChar(sql.MAX),JSON.stringify(candidates)).query(
+       "DECLARE @pins TABLE(Id varchar(50),SellerId varchar(50),CatalogId varchar(50),AsinCode nvarchar(100));"+
+       "INSERT dbo.PemsTaskCatalogItems(Id,TaskInstanceId,SellerId,Marketplace,CatalogId,AsinCode,Brand,SignalCode) "+
+       "OUTPUT inserted.Id,inserted.SellerId,inserted.CatalogId,inserted.AsinCode "+
+       "INTO @pins(Id,SellerId,CatalogId,AsinCode) "+
+       "SELECT LEFT(REPLACE(CONVERT(varchar(36),NEWID()),'-',''),24),@task,x.SellerId,"+
+       "x.Marketplace,x.CatalogId,x.AsinCode,x.Brand,'ASP' FROM OPENJSON(@pins) WITH("+
+       "SellerId varchar(50) '$.sellerId',Marketplace varchar(50) '$.marketplace',"+
+       "CatalogId varchar(50) '$.catalogId',AsinCode nvarchar(100) '$.asin',"+
+       "Brand nvarchar(255) '$.brand') x; "+
+       "INSERT dbo.PemsR7AspItems(Id,TaskInstanceId,SellerId,Marketplace,CatalogId,AsinCode,BaselineId) "+
+       "SELECT p.Id,@task,p.SellerId,x.Marketplace,p.CatalogId,p.AsinCode,x.BaselineId "+
+       "FROM @pins p JOIN OPENJSON(@pins) WITH("+
+       "SellerId varchar(50) '$.sellerId',Marketplace varchar(50) '$.marketplace',"+
+       "CatalogId varchar(50) '$.catalogId',AsinCode nvarchar(100) '$.asin',"+
+       "BaselineId varchar(50) '$.baselineId') x "+
+       "ON x.SellerId=p.SellerId AND x.CatalogId=p.CatalogId AND x.AsinCode=p.AsinCode; "+
+       "SELECT @@ROWCOUNT n"
+     )).recordset[0];
+     if(Number(r?.n)!==candidates.length)throw conflict('Approved ASP catalog pinning changed.');
+     const revision=await advance(tx,{Id:taskId,ReplacementRevision:0,
+       Status:'DRAFT',AssignedTo:assigneeId,ReviewerId:reviewerId},
+       manager.Id,'ASSIGNED','ASSIGNED',{items:candidates.length,sellers:chosen,
+         approvedPolicyHash:policyHash});
+     await tx.request().input('id',sql.VarChar(50),generateId())
+       .input('template',sql.VarChar(50),v.TemplateId)
+       .input('profile',sql.VarChar(50),'ASP_RECONCILIATION')
+       .input('key',sql.NVarChar(200),'manual:'+requestId)
+       .input('group',sql.NVarChar(200),assigneeId)
+       .input('when',sql.DateTime2(3),at)
+       .input('version',sql.VarChar(50),v.Id)
+       .input('task',sql.VarChar(50),taskId)
+       .input('actor',sql.VarChar(50),manager.Id).query(
+       "INSERT dbo.PemsTaskOccurrenceIdentities(Id,TemplateId,ProfileKey,OccurrenceKey,"+
+       "GroupKey,ScheduledAtUtc,VersionId,TaskInstanceId,Disposition,CreatedBy) "+
+       "VALUES(@id,@template,@profile,@key,@group,@when,@version,@task,'LINKED',@actor)"
+     );
+     await revokeWrite(tx,sql,taskId);
+     await tx.request().query("DELETE dbo.PemsR4AdmissionGrants "+
+       "WHERE TransactionId=CURRENT_TRANSACTION_ID()");
+     return db.putReceipt(tx,'R7_ASSIGN',v.TemplateId,manager.Id,cmd,receipt.payloadHash,{
+       id:taskId,versionId:v.Id,status:'ASSIGNED',revision,
+       itemCount:candidates.length});
+   });
+ }
+
  // R7_MORE_METHODS
- return {status,publish,publishedPolicy};
+ return {status,publish,publishedPolicy,importBaseline,assign};
 }
 let live;
 function service(){
@@ -219,5 +434,5 @@ function service(){
  }
  return live;
 }
-const METHODS=['status','publish','publishedPolicy'];
+const METHODS=['status','publish','publishedPolicy','importBaseline','assign'];
 module.exports={enabled,makeAspR7,...Object.fromEntries(METHODS.map(m=>[m,args=>service()[m](args)]))};
