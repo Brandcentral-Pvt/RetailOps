@@ -673,8 +673,251 @@ function makeDfR9({sql,getPool,resolveAccessProfile,security,explicitSeller,
    });
  }
 
+ async function stage({actorId,taskId,requestId,expectedRevision,evidence}){
+   const command=contracts.command({requestId,expectedRevision});
+   const x=df.action(evidence);
+   return transaction('write',async tx=>{
+     const state=await authorized(tx,actorId,taskId,'execute');
+     const {user,row,config}=state;
+     const order=await orderInTask(tx,state,x.orderId);
+     if(row.Status!=='IN_PROGRESS'||row.ReplacementRevision!==expectedRevision)
+       throw conflict('DF order evidence requires current in-progress work.');
+     if(!config.sourceProvenances.includes(x.sourceProvenance))
+       throw invalid('Recorded stage source is not permitted by the reviewed DF policy.');
+     if(Date.parse(x.occurredAtUtc)>Date.parse(now())||
+       Date.parse(x.occurredAtUtc)<new Date(order.ObservedAtUtc).getTime())
+       throw invalid('DF stage occurrence must follow its source order and not be future dated.');
+     if(x.nextFollowUpAtUtc&&!Date.parse(x.nextFollowUpAtUtc)>Date.parse(now()))
+       throw invalid('A failed order needs a future follow-up.');
+     const receipt=await db.receipt(tx,'R9_STAGE',row.Id,user.Id,command,x);
+     if(receipt.replay)return receipt.replay;
+     const history=(await orderHistory(tx,[order.Id])).get(order.Id)||[];
+     const progress=df.progress(history,config);
+     if(!df.prerequisite(x.eventType,progress))
+       throw conflict('Required earlier DF order stage or unresolved exception is missing.');
+     const prior=Object.entries({
+       INVOICE_RECORDED:'invoice',PRINT_CONFIRMED:'print',
+       PACKED_CONFIRMED:'pack',RTD_RECORDED:'rtd',
+       MANIFEST_ASSOCIATED:'manifest',PICKUP_READY_RECORDED:'pickup',
+       DISPATCH_RECORDED:'dispatch'
+     }).find(([type])=>type===x.eventType)?.[1];
+     if(prior&&progress.stages[prior])
+       throw conflict('A completed DF order stage cannot be silently overwritten.');
+     if(x.eventType==='EXCEPTION_CLEARED'&&!x.externalReceipt)
+       throw invalid('Clearing a DF exception needs documented resolution evidence.');
+     if(history.length&&Date.parse(x.occurredAtUtc)<Date.parse(history.at(-1).occurredAtUtc))
+       throw invalid('A new stage cannot backdate the last accepted order evidence.');
+     if(x.eventType==='MANIFEST_ASSOCIATED'){
+       const manifest=(await tx.request().input('id',sql.VarChar(50),x.manifestId)
+         .query("SELECT * FROM dbo.PemsR9Manifests WHERE Id=@id")).recordset[0];
+       if(!manifest||manifest.SellerId!==order.SellerId||
+         manifest.Marketplace!==order.Marketplace||
+         manifest.SourceAccountId!==order.SourceAccountId||
+         manifest.WarehouseId!==order.WarehouseId||
+         manifest.Carrier!==order.Carrier)
+         throw conflict('Manifest account, seller, warehouse and carrier must match the shipment.');
+       const closed=(await tx.request().input('id',sql.VarChar(50),manifest.Id).query(
+         "SELECT TOP(1) Id FROM dbo.PemsR9ManifestEvents "+
+         "WHERE ManifestId=@id AND EventType='MANIFEST_CLOSED'"
+       )).recordset[0];
+       if(closed)throw conflict('A closed manifest cannot take new shipments.');
+     }
+     await grantWrite(tx,sql,row.Id);
+     const eventId=generateId();
+     await tx.request().input('id',sql.VarChar(50),eventId)
+       .input('order',sql.VarChar(50),order.Id)
+       .input('task',sql.VarChar(50),row.Id)
+       .input('type',sql.VarChar(35),x.eventType)
+       .input('source',sql.VarChar(35),x.sourceProvenance)
+       .input('receipt',sql.NVarChar(200),x.externalReceipt)
+       .input('staff',sql.VarChar(15),x.staffKind)
+       .input('performed',sql.NVarChar(200),x.performedBy)
+       .input('manifest',sql.VarChar(50),x.manifestId)
+       .input('at',sql.DateTime2(3),new Date(x.occurredAtUtc))
+       .input('note',sql.NVarChar(1200),x.note)
+       .input('next',sql.NVarChar(1200),x.nextAction)
+       .input('follow',sql.DateTime2(3),
+         x.nextFollowUpAtUtc?new Date(x.nextFollowUpAtUtc):null)
+       .input('actor',sql.VarChar(50),user.Id)
+       .input('revision',sql.Int,row.ReplacementRevision+1).query(
+       "INSERT dbo.PemsR9OrderEvents(Id,OrderId,TaskInstanceId,EventType,"+
+       "SourceProvenance,ExternalReceipt,StaffKind,PerformedBy,ManifestId,"+
+       "OccurredAtUtc,Note,NextAction,NextFollowUpAtUtc,ActorId,TaskRevision) "+
+       "VALUES(@id,@order,@task,@type,@source,@receipt,@staff,@performed,"+
+       "@manifest,@at,@note,@next,@follow,@actor,@revision)"
+     );
+     const revision=await advance(tx,row,user.Id,row.Status,'DF_'+x.eventType,{
+       orderId:order.Id,eventId,sourceProvenance:x.sourceProvenance,
+       performedBy:x.performedBy,businessDelivered:false,
+       carrierHandoverIndependentlyVerified:false});
+     await revokeWrite(tx,sql,row.Id);
+     const stateAfter=df.progress([...history,{...x}],config);
+     return db.putReceipt(tx,'R9_STAGE',row.Id,user.Id,command,receipt.payloadHash,{
+       taskId:row.Id,orderId:order.Id,eventId,revision,
+       progress:stateAfter.state,terminal:stateAfter.terminal,
+       carrierHandoverIndependentlyVerified:false,businessDelivered:false
+     });
+   });
+ }
+ async function registerManifest({actorId,taskId,requestId,expectedRevision,manifest}){
+   const command=contracts.command({requestId,expectedRevision});
+   const x=df.manifest(manifest);
+   return transaction('write',async tx=>{
+     const state=await authorized(tx,actorId,taskId,'execute');
+     const {user,row,config}=state;
+     sellerScope(state,x.sellerId,x.marketplace);
+     if(!config.sourceProvenances.includes('MANUAL_PORTAL'))
+       throw invalid('A documented manifest portal receipt must be an approved source.');
+     if(Date.parse(x.recordedAtUtc)>Date.parse(now()))
+       throw invalid('An external manifest cannot be recorded before it exists.');
+     const receipt=await db.receipt(tx,'R9_MANIFEST',row.Id,user.Id,command,x);
+     if(receipt.replay)return receipt.replay;
+     if(row.Status!=='IN_PROGRESS'||row.ReplacementRevision!==expectedRevision)
+       throw conflict('Manifest registration requires active DF processing.');
+     const candidate=(await tx.request().input('task',sql.VarChar(50),row.Id)
+       .input('seller',sql.VarChar(50),x.sellerId)
+       .input('market',sql.VarChar(50),security.market(x.marketplace))
+       .input('account',sql.NVarChar(100),x.sourceAccountId)
+       .input('warehouse',sql.NVarChar(100),x.warehouseId)
+       .input('carrier',sql.NVarChar(100),x.carrier).query(
+       "SELECT TOP(1) o.Id FROM dbo.PemsR9Orders o "+
+       "JOIN dbo.PemsR9TaskBindings b ON b.OrderId=o.Id "+
+       "WHERE b.TaskInstanceId=@task AND o.SellerId=@seller "+
+       "AND o.Marketplace=@market AND o.SourceAccountId=@account "+
+       "AND o.WarehouseId=@warehouse AND o.Carrier=@carrier"
+     )).recordset[0];
+     if(!candidate)throw missing('No exact current DF order matches this manifest source.');
+     const prior=(await tx.request()
+       .input('seller',sql.VarChar(50),x.sellerId)
+       .input('market',sql.VarChar(50),security.market(x.marketplace))
+       .input('account',sql.NVarChar(100),x.sourceAccountId)
+       .input('warehouse',sql.NVarChar(100),x.warehouseId)
+       .input('carrier',sql.NVarChar(100),x.carrier)
+       .input('external',sql.NVarChar(120),x.externalManifestId).query(
+       "SELECT TOP(1) * FROM dbo.PemsR9Manifests WITH(UPDLOCK,HOLDLOCK) "+
+       "WHERE SellerId=@seller AND Marketplace=@market AND SourceAccountId=@account "+
+       "AND WarehouseId=@warehouse AND Carrier=@carrier AND ExternalManifestId=@external"
+     )).recordset[0];
+     if(prior&&prior.Method!==x.method)
+       throw conflict('An existing exact manifest has a different manual/bulk creation method.');
+     await grantWrite(tx,sql,row.Id);
+     const manifestId=prior?.Id||generateId();
+     if(!prior){
+       await tx.request().input('id',sql.VarChar(50),manifestId)
+         .input('seller',sql.VarChar(50),x.sellerId)
+         .input('market',sql.VarChar(50),security.market(x.marketplace))
+         .input('account',sql.NVarChar(100),x.sourceAccountId)
+         .input('warehouse',sql.NVarChar(100),x.warehouseId)
+         .input('carrier',sql.NVarChar(100),x.carrier)
+         .input('external',sql.NVarChar(120),x.externalManifestId)
+         .input('method',sql.VarChar(20),x.method)
+         .input('receipt',sql.NVarChar(200),x.externalReceipt)
+         .input('recorded',sql.DateTime2(3),new Date(x.recordedAtUtc))
+         .input('actor',sql.VarChar(50),user.Id).query(
+         "INSERT dbo.PemsR9Manifests(Id,SellerId,Marketplace,SourceAccountId,"+
+         "WarehouseId,Carrier,ExternalManifestId,Method,ExternalReceipt,"+
+         "RecordedAtUtc,CreatedBy) VALUES(@id,@seller,@market,@account,"+
+         "@warehouse,@carrier,@external,@method,@receipt,@recorded,@actor)"
+       );
+       await tx.request().input('id',sql.VarChar(50),generateId())
+         .input('manifest',sql.VarChar(50),manifestId)
+         .input('task',sql.VarChar(50),row.Id)
+         .input('at',sql.DateTime2(3),new Date(x.recordedAtUtc))
+         .input('receipt',sql.NVarChar(200),x.externalReceipt)
+         .input('note',sql.NVarChar(1200),
+           'Externally documented DF manifest using '+x.method)
+         .input('actor',sql.VarChar(50),user.Id).query(
+         "INSERT dbo.PemsR9ManifestEvents(Id,ManifestId,TaskInstanceId,EventType,"+
+         "SourceProvenance,ExternalReceipt,OccurredAtUtc,Note,ActorId) "+
+         "VALUES(@id,@manifest,@task,'MANIFEST_RECORDED','MANUAL_PORTAL',"+
+         "@receipt,@at,@note,@actor)"
+       );
+     }
+     const revision=await advance(tx,row,user.Id,row.Status,'DF_MANIFEST_REGISTERED',{
+       manifestId,method:x.method,reused:Boolean(prior),
+       sourceRecordedOnly:true,closed:false});
+     await revokeWrite(tx,sql,row.Id);
+     return db.putReceipt(tx,'R9_MANIFEST',row.Id,user.Id,command,receipt.payloadHash,{
+       manifestId,taskId:row.Id,revision,existing:Boolean(prior),
+       manifestClosed:false,externalManifestCreatedByRetailOps:false
+     });
+   });
+ }
+ async function closeManifest({actorId,taskId,requestId,expectedRevision,
+   manifestId,externalReceipt,occurredAtUtc,note}){
+   const command=contracts.command({requestId,expectedRevision});
+   manifestId=contracts.id(manifestId);
+   externalReceipt=df.txt(externalReceipt,'external manifest closure receipt',4,200);
+   occurredAtUtc=df.iso(occurredAtUtc);
+   note=df.txt(note,'manifest close evidence',12,1200);
+   return transaction('write',async tx=>{
+     const state=await authorized(tx,actorId,taskId,'execute');
+     const {user,row,config}=state;
+     if(!config.sourceProvenances.includes('MANUAL_PORTAL'))
+       throw invalid('Manifest close requires approved portal evidence.');
+     if(Date.parse(occurredAtUtc)>Date.parse(now()))
+       throw invalid('Manifest close receipt cannot be dated in the future.');
+     const receipt=await db.receipt(tx,'R9_MAN_CLOSE',row.Id,user.Id,command,
+       {manifestId,externalReceipt,occurredAtUtc,note});
+     if(receipt.replay)return receipt.replay;
+     if(row.Status!=='IN_PROGRESS'||row.ReplacementRevision!==expectedRevision)
+       throw conflict('Manifest closure requires current in-progress DF work.');
+     const m=(await tx.request().input('manifest',sql.VarChar(50),manifestId).query(
+       "SELECT * FROM dbo.PemsR9Manifests WHERE Id=@manifest"
+     )).recordset[0];
+     if(!m)throw missing('Original external manifest identity unavailable.');
+     sellerScope(state,m.SellerId,m.Marketplace);
+     const associated=(await tx.request().input('manifest',sql.VarChar(50),manifestId).query(
+       "SELECT a.OrderId,MAX(a.OccurredAtUtc) associatedAt, "+
+       "MAX(d.OccurredAtUtc) dispatchedAt "+
+       "FROM dbo.PemsR9OrderEvents a "+
+       "LEFT JOIN dbo.PemsR9OrderEvents d ON d.OrderId=a.OrderId "+
+       "AND d.EventType='DISPATCH_RECORDED' AND d.OccurredAtUtc>=a.OccurredAtUtc "+
+       "WHERE a.ManifestId=@manifest AND a.EventType='MANIFEST_ASSOCIATED' "+
+       "GROUP BY a.OrderId"
+     )).recordset;
+     if(!associated.length||associated.some(x=>!x.dispatchedAt||
+       new Date(x.dispatchedAt)>new Date(occurredAtUtc)))
+       throw conflict('All associated shipments require earlier evidenced dispatch before closing a manifest.');
+     const old=(await tx.request().input('manifest',sql.VarChar(50),manifestId).query(
+       "SELECT TOP(1) Id FROM dbo.PemsR9ManifestEvents "+
+       "WHERE ManifestId=@manifest AND EventType='MANIFEST_CLOSED'"
+     )).recordset[0];
+     if(old)throw conflict('This exact manifest was already closed externally.');
+     const candidate=(await tx.request().input('manifest',sql.VarChar(50),manifestId)
+       .input('task',sql.VarChar(50),row.Id).query(
+       "SELECT TOP(1) e.Id FROM dbo.PemsR9OrderEvents e "+
+       "WHERE e.ManifestId=@manifest AND e.TaskInstanceId=@task "+
+       "AND e.EventType='MANIFEST_ASSOCIATED'"
+     )).recordset[0];
+     if(!candidate)throw forbidden();
+     await grantWrite(tx,sql,row.Id);
+     const id=generateId();
+     await tx.request().input('id',sql.VarChar(50),id)
+       .input('manifest',sql.VarChar(50),manifestId)
+       .input('task',sql.VarChar(50),row.Id)
+       .input('receipt',sql.NVarChar(200),externalReceipt)
+       .input('at',sql.DateTime2(3),new Date(occurredAtUtc))
+       .input('note',sql.NVarChar(1200),note)
+       .input('actor',sql.VarChar(50),user.Id).query(
+       "INSERT dbo.PemsR9ManifestEvents(Id,ManifestId,TaskInstanceId,EventType,"+
+       "SourceProvenance,ExternalReceipt,OccurredAtUtc,Note,ActorId) "+
+       "VALUES(@id,@manifest,@task,'MANIFEST_CLOSED','MANUAL_PORTAL',"+
+       "@receipt,@at,@note,@actor)"
+     );
+     const revision=await advance(tx,row,user.Id,row.Status,'DF_MANIFEST_CLOSED',{
+       manifestId,manifestEventId:id,shipments:associated.length,
+       carrierDeliveryConfirmed:false});
+     await revokeWrite(tx,sql,row.Id);
+     return db.putReceipt(tx,'R9_MAN_CLOSE',row.Id,user.Id,command,receipt.payloadHash,{
+       id,manifestId,revision,manifestClosedReported:true,
+       carrierDeliveryConfirmed:false,businessDelivered:false
+     });
+   });
+ }
+
  // R9_MORE
- return {status,publish,publishedPolicy,assign,importOrders,findExisting,list,workspace,orderTimeline};
+ return {status,publish,publishedPolicy,assign,importOrders,findExisting,list,workspace,orderTimeline,stage,registerManifest,closeManifest};
 }
 let live;
 function service(){
@@ -687,5 +930,5 @@ function service(){
  }
  return live;
 }
-const METHODS=['status','publish','publishedPolicy','assign','importOrders','findExisting','list','workspace','orderTimeline'];
+const METHODS=['status','publish','publishedPolicy','assign','importOrders','findExisting','list','workspace','orderTimeline','stage','registerManifest','closeManifest'];
 module.exports={enabled,makeDfR9,...Object.fromEntries(METHODS.map(k=>[k,args=>service()[k](args)]))};
