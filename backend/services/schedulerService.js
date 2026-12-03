@@ -507,6 +507,7 @@ class SchedulerService {
             if (process.env.PEMS_RECURRENCE_ENABLED === 'false') return;
             logger.info('Cron triggering PEMS recurrence check');
             try {
+                await require('./legacyTaskAdmission').assertAllowed();
                 await taskRuntimeControl.assertAllowed('admit', { force: true });
                 const { generateDueOccurrences } = require('./pems/recurrenceService');
                 const result = await generateDueOccurrences();
