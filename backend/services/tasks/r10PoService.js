@@ -468,7 +468,7 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
      const {lines,total}=await records(tx,state,page,limit,sellerId);
      const batches=(await tx.request().input('task',sql.VarChar(50),row.Id).query(
        "SELECT TOP(20) Id,TaskRevision,ResultJson,CreatedAtUtc FROM dbo.PemsR10ImportBatches WHERE TaskInstanceId=@task ORDER BY TaskRevision DESC")).recordset.map(b=>({id:b.Id,revision:b.TaskRevision,results:JSON.parse(b.ResultJson),createdAtUtc:b.CreatedAtUtc}));
-     return {task:{id:row.Id,title:row.Title,status:row.Status,revision:row.ReplacementRevision,assignedTo:row.AssignedTo,reviewerId:row.ReviewerId,dueAtUtc:row.DueDate},portfolio,config,lines,batches,followups:await followupsFor(tx,state,true),pagination:{page,limit,total},accountingIntegration:false};
+     return {task:{id:row.Id,title:row.Title,status:row.Status,revision:row.ReplacementRevision,assignedTo:row.AssignedTo,reviewerId:row.ReviewerId,dueAtUtc:row.DueDate},portfolio,config,lines,batches,followups:await followupsFor(tx,state,state.user.Id===row.AssignedTo),pagination:{page,limit,total},accountingIntegration:false};
    });
  }
  async function timeline({actorId,taskId,lineId}){
@@ -478,11 +478,12 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
    });
  }
 
- async function followupsFor(tx,state,all=false){
-   const found=(await tx.request().input('task',sql.VarChar(50),state.row.Id).input('all',sql.Bit,all).query(
-     "SELECT TOP(201) f.*,CASE WHEN b.TaskInstanceId IS NULL THEN 0 ELSE 1 END IsBound FROM dbo.PemsR10Followups f JOIN dbo.PemsTaskBrands scope ON scope.TaskInstanceId=@task AND scope.SellerId=f.SellerId AND scope.MarketplaceSnapshot=f.Marketplace LEFT JOIN dbo.PemsR10FollowupBindings b ON b.FollowupId=f.Id AND b.TaskInstanceId=@task OUTER APPLY(SELECT TOP(1) JSON_VALUE(e.EventJson,'$.kind') LastKind FROM dbo.PemsR10FollowupEvents e WHERE e.FollowupId=f.Id ORDER BY SequenceNo DESC) lastEvent WHERE b.TaskInstanceId IS NOT NULL OR (@all=1 AND ISNULL(lastEvent.LastKind,'') NOT IN('CONFIRMED_LINE','WITHDRAWN_CONFIRMED')) ORDER BY f.CreatedAtUtc DESC,f.Id"
+ async function followupsFor(tx,state,all=false,exactId=null){
+   const found=(await tx.request().input('task',sql.VarChar(50),state.row.Id).input('all',sql.Bit,all).input('exact',sql.VarChar(50),exactId).query(
+     "SELECT TOP(201) f.*,CASE WHEN b.TaskInstanceId IS NULL THEN 0 ELSE 1 END IsBound FROM dbo.PemsR10Followups f JOIN dbo.PemsTaskBrands scope ON scope.TaskInstanceId=@task AND scope.SellerId=f.SellerId AND scope.MarketplaceSnapshot=f.Marketplace LEFT JOIN dbo.PemsR10FollowupBindings b ON b.FollowupId=f.Id AND b.TaskInstanceId=@task OUTER APPLY(SELECT TOP(1) JSON_VALUE(e.EventJson,'$.kind') LastKind FROM dbo.PemsR10FollowupEvents e WHERE e.FollowupId=f.Id ORDER BY SequenceNo DESC) lastEvent WHERE (@exact IS NULL OR f.Id=@exact) AND (b.TaskInstanceId IS NOT NULL OR (@all=1 AND ISNULL(lastEvent.LastKind,'') NOT IN('CONFIRMED_LINE','WITHDRAWN_CONFIRMED'))) ORDER BY CASE WHEN b.TaskInstanceId IS NULL THEN 1 ELSE 0 END,f.CreatedAtUtc DESC,f.Id"
    )).recordset;
-   if(found.length>200)throw conflict('PO followup scope exceeds 200; narrow the assignment.');
+   if(found.length>200&&!all)throw conflict('Bound followup scope exceeds 200; split the assignment.');
+   if(found.length>200)found.length=200;
    const result=[];
    for(const f of found){
      sellerScope(state,f.SellerId,f.Marketplace);
@@ -537,7 +538,8 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
      }else{
        if(Object.keys(input).some(k=>!['followupId','evidence'].includes(k)))throw invalid('Unexpected followup properties.');
        id=contracts.id(input.followupId);
-       const f=(await followupsFor(tx,state,true)).find(x=>x.id===id);
+       await tx.request().input('id',sql.VarChar(50),id).query('SELECT Id FROM dbo.PemsR10Followups WITH(UPDLOCK,HOLDLOCK) WHERE Id=@id');
+       const f=(await followupsFor(tx,state,true,id)).find(x=>x.id===id);
        if(!f)throw missing('Current seller PO request not found.');
        if(action==='EVENT'){
          if(!f.bound||f.status!=='OPEN')throw conflict('Attach an open request before recording evidence.');
