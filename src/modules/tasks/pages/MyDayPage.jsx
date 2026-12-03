@@ -2,6 +2,7 @@ import BuyBoxR5Entry from '../components/BuyBoxR5Entry';
 import OosR6Entry from '../components/OosR6Entry';
 import AspR7Entry from '../components/AspR7Entry';
 import R8CoordinationEntry from '../components/R8CoordinationEntry';
+import DfR9Entry from '../components/DfR9Entry';
 import ManagementR4Entry from '../components/ManagementR4Entry';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Alert, Button, Card, Skeleton, Spin, App, Typography } from 'antd';
@@ -423,6 +424,7 @@ export default function MyDayPage() {
     <OosR6Entry mode="employee" />
     <AspR7Entry mode="employee" />
     <R8CoordinationEntry mode="employee" />
+    <DfR9Entry mode="employee" />
     {(mayExecute || explicit === 'versioned') && <div style={{ marginBottom: 16 }}>
       <TaskExperienceSwitch value={system} onChange={selectSystem} />
     </div>}
