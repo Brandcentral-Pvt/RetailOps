@@ -1,6 +1,6 @@
 import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {Alert,Button,Card,Input,Select,Spin,Table,Tag,Typography,Tabs} from 'antd';
-import {Link} from 'react-router-dom';
+import {Link,useLocation} from 'react-router-dom';
 import {useAuth} from '../../../contexts/AuthContext';
 import tasksApi from '../services/tasksApi';
 import './operationalR14.css';
@@ -74,19 +74,22 @@ function Console({mode,compact,onDenied}){
 // One status request replaces the ten individual feature probes when R14
 // is active. Explicitly disabled environments retain their original entry
 // components. An unavailable/denied source never silently falls back.
-export default function OperationalR14Console({mode='employee',compact=false,fallback=null}){
+export default function OperationalR14Console({mode='employee',compact=false,fallback=null,retained=null}){
  const {user,hasPermission}=useAuth(),identity=user?.Id||user?.id||user?._id||'';
+ const {search}=useLocation();const params=new URLSearchParams(search);
+ const explicitRetained=['taskSystem','task','template','new','report','instanceId','taskId'].some(k=>params.has(k));
+ const [showRetained,setShowRetained]=useState(false);
  const [state,setState]=useState({kind:'loading',identity:''}),[retry,setRetry]=useState(0);
  const current=state.identity===identity?state:{kind:'loading'};
  const deny=useCallback(()=>setState({kind:'denied',identity}),[identity]);
  useEffect(()=>{let live=true;const c=new AbortController();setState({kind:'loading',identity});if(!identity||!hasPermission('tasks_view')){setState({kind:'denied',identity});return()=>c.abort();}
  tasksApi.r14Status({signal:c.signal}).then(r=>{if(live)setState({kind:r.data?.enabled?'ready':'disabled',identity,status:r.data});}).catch(e=>{if(live&&!c.signal.aborted)setState({kind:[401,403].includes(e?.status)?'denied':'error',identity,error:e.message});});
  return()=>{live=false;c.abort();};},[identity,hasPermission,retry]);
- if(current.kind==='disabled')return fallback;
+ if(current.kind==='disabled')return <>{fallback}{retained}</>;
  if(current.kind==='loading')return <Card><div role="status" aria-label="Checking operational console"><Spin/></div></Card>;
  if(current.kind==='denied')return <Alert showIcon type="error" message="Current operational access unavailable or revoked" action={<Button onClick={()=>setRetry(x=>x+1)}>Retry</Button>}/>;
  if(current.kind==='error')return <Alert showIcon type="error" message="Operational console unavailable" description={current.error} action={<Button onClick={()=>setRetry(x=>x+1)}>Retry</Button>}/>;
  const actual=mode==='management'&&!current.status.canManage?'employee':mode;
  if(actual==='review'&&!current.status.canReview)return <Alert showIcon type="error" message="Current review permission required"/>;
- return <Console key={identity+':'+actual} mode={actual} compact={compact} onDenied={deny}/>;
+ return <><Console key={identity+':'+actual} mode={actual} compact={compact} onDenied={deny}/>{retained&&<Card className="r14-legacy" size="small" title="Retained workflows and historical records" extra={<Button onClick={()=>setShowRetained(x=>!x)} disabled={explicitRetained}>{showRetained||explicitRetained?'Hide retained view':'Open retained view'}</Button>}><Typography.Paragraph type="secondary">The existing workflow and template overview remain available during the R15 transition. Their counts use separate populations and must not be added to canonical totals.</Typography.Paragraph>{(showRetained||explicitRetained)&&<div className="r14-legacy-body">{retained}</div>}</Card>}</>;
 }
