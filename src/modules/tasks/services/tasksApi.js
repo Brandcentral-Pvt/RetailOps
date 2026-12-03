@@ -77,6 +77,23 @@ function importForm(file, fields = {}) {
 const versionPath=(templateId,versionId)=>studioPath+'/templates/'+encodeURIComponent(templateId)+'/versions/'+encodeURIComponent(versionId);
 const tasksApi = {
   // Read-only bridge for existing DLY-004 OOS data; R6 admissions remain gated.
+  // Canonical R6.2 is independent of the read-only legacy continuity.
+  r6Status: (options={}) => call('/pems/r6/oos-work/status',options),
+  r6Tasks: (mode='employee',page=1,limit=25) =>
+    call(withQuery('/pems/r6/oos-work/tasks',{mode,page,limit})),
+  r6Task: (id,filters={}) =>
+    call(withQuery('/pems/r6/oos-work/tasks/'+encodeURIComponent(id),filters)),
+  r6Policy: (versionId) =>
+    call('/pems/r6/oos-work/templates/'+encodeURIComponent(versionId)+'/policy'),
+  r6Publish: (versionId,body) =>
+    call('/pems/r6/oos-work/templates/'+encodeURIComponent(versionId)+'/publish',{method:'POST',body}),
+  r6Assign: body => call('/pems/r6/oos-work/assignments',{method:'POST',body}),
+  r6Action: (id,body) =>
+    call('/pems/r6/oos-work/tasks/'+encodeURIComponent(id)+'/actions',{method:'POST',body}),
+  r6Command: (id,body) =>
+    call('/pems/r6/oos-work/tasks/'+encodeURIComponent(id)+'/commands',{method:'POST',body}),
+  r6Review: (id,body) =>
+    call('/pems/r6/oos-work/tasks/'+encodeURIComponent(id)+'/reviews',{method:'POST',body}),
   r6OosBridgeStatus: (options={}) => call('/pems/r6/oos/status', options),
   r6OosContinuity: (taskId,filters={},options={}) =>
     call(withQuery('/pems/r6/oos/tasks/'+encodeURIComponent(taskId)+'/continuity',filters),options),

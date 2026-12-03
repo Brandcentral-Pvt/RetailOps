@@ -1,0 +1,101 @@
+name: Tasks R6.2 OOS Execution
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/migrations/126_tasks_r6_oos_replenishment.js'
+      - 'backend/services/tasks/r6*'
+      - 'backend/routes/pems/r6*'
+      - 'backend/routes/pems/pemsRoutes.js'
+      - 'backend/__tests__/integration/tasksRebuildR6SqlServer.test.js'
+      - 'backend/__tests__/routes/tasksR6OosRoutes.test.js'
+      - 'backend/testUtils/r6OosActions.node.cjs'
+      - 'src/modules/tasks/**'
+      - 'src/App.jsx'
+      - 'tests/tasks-rebuild-r6-execution.spec.js'
+      - '.github/workflows/tasks-rebuild-r6-execution.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sqlserver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: 'R6_CI_${{ github.run_id }}_!'
+        ports:
+          - 1433:1433
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - name: Disposable SQL Server migration126 and R6 lifecycle
+        working-directory: backend
+        env:
+          TASKS_R6_SQL_SMOKE: '1'
+          PEMS_TEST_SQLSERVER_PASSWORD: 'R6_CI_${{ github.run_id }}_!'
+        run: npm test -- --runInBand __tests__/integration/tasksRebuildR6SqlServer.test.js
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - name: JS syntax
+        run: |
+          node --check backend/migrations/126_tasks_r6_oos_replenishment.js
+          node --check backend/services/tasks/r6OosService.js
+          node --check backend/services/tasks/r6OosActions.js
+          node --check backend/routes/pems/r6OosRoutes.js
+      - name: Typed action and source recovery contracts
+        run: node --test backend/testUtils/r6OosPolicy.node.cjs backend/testUtils/r6OosActions.node.cjs
+      - name: Role and payload isolation
+        working-directory: backend
+        run: npm test -- --runInBand __tests__/routes/tasksR6OosRoutes.test.js
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test tests/tasks-rebuild-r6-execution.spec.js
+      - name: Retain Playwright traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tasks-r6-2-browser
+          path: test-results/
+          retention-days: 7
+  legacy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - name: Existing OOS policy regression
+        run: npm test -- --runInBand __tests__/unit/oosPolicy.test.js
+        working-directory: backend
+      - name: Existing OOS resync regression
+        run: node --test __tests__/unit/oosPhase5Resync.test.js
+        working-directory: backend

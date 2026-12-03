@@ -1,4 +1,5 @@
 import BuyBoxR5Entry from '../components/BuyBoxR5Entry';
+import OosR6Entry from '../components/OosR6Entry';
 import ManagementR4Entry from '../components/ManagementR4Entry';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Card, Table, Button, Input, Tag, Space, Typography, Progress, Empty, App, Select, Modal, Tooltip, Avatar } from 'antd';
@@ -66,7 +67,7 @@ function initials(name = '') {
 }
 
 export default function ReviewQueuePage() {
-  return <><ManagementR4Entry mode="review" /><BuyBoxR5Entry mode="review" /><TaskOversightPage mode="reviews"><ExistingReviewQueue /></TaskOversightPage></>
+  return <><ManagementR4Entry mode="review" /><BuyBoxR5Entry mode="review" /><OosR6Entry mode="review" /><TaskOversightPage mode="reviews"><ExistingReviewQueue /></TaskOversightPage></>
 }
 
 function ExistingReviewQueue() {
