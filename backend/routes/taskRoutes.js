@@ -9,6 +9,7 @@ const {
     deleteTask
 } = require('../controllers/taskController');
 
+router.use(require('../middleware/legacyTaskCutover').legacyMutation);
 router.post('/generate', auth, generateTasks);
 router.get('/', auth, getTasks);
 router.put('/:id/status', auth, updateTaskStatus);
