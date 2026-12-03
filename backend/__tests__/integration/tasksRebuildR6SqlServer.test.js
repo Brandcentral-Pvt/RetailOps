@@ -338,6 +338,13 @@ suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
   expect(escalations).toMatchObject([{
     Reason:'VERIFICATION_UNAVAILABLE',FallbackQueue:'OPERATIONS_ESCALATION'
   }]);
+  const reviewerQueue=await service.escalationQueue({actorId:'reviewer',mode:'review'});
+  expect(reviewerQueue.escalations).toHaveLength(1);
+  expect(reviewerQueue.escalations[0].reason).toBe('VERIFICATION_UNAVAILABLE');
+  const managerQueue=await service.escalationQueue({actorId:'admin',mode:'management'});
+  expect(managerQueue.escalations).toHaveLength(1);
+  await expect(service.escalationQueue({actorId:'worker',mode:'review'}))
+    .rejects.toHaveProperty('status',403);
   const attempts=await rows('SELECT AttemptNumber,Decision FROM dbo.PemsR6VerificationAttempts WHERE JobId=@id ORDER BY AttemptNumber',
     {id:first.Id});
   expect(attempts).toMatchObject([
