@@ -76,6 +76,7 @@ const DfR9Page = lazy(() => import('./modules/tasks/pages/DfR9Page'));
 const PoR10Page = lazy(() => import('./modules/tasks/pages/PoR10Page'));
 const ListingR11Page = lazy(() => import('./modules/tasks/pages/ListingR11Page'));
 const PerformanceR12Page = lazy(() => import('./modules/tasks/pages/PerformanceR12Page'));
+const ReportsR13Page = lazy(() => import('./modules/tasks/pages/ReportsR13Page'));
 
 const ReviewQueuePage = lazy(() => import('./modules/tasks/pages/ReviewQueuePage'));
 const OperationsCenterPage = lazy(() => import('./modules/tasks/pages/OperationsCenterPage'));
@@ -228,6 +229,7 @@ function AppRoutes() {
                     <Route path="/tasks/purchase-orders" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><PoR10Page /></ErrorBoundary></ProtectedRoute>} />
                     <Route path="/tasks/listing-optimization" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><ListingR11Page /></ErrorBoundary></ProtectedRoute>} />
                     <Route path="/tasks/performance-monitoring" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><PerformanceR12Page /></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/daily-business-reports" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><ReportsR13Page /></ErrorBoundary></ProtectedRoute>} />
                     <Route path="/tasks/templates" element={<ProtectedRoute permission="tasks_manage"><TaskTemplatesPage /></ProtectedRoute>} />
                     <Route path="/tasks/templates/:id" element={<ProtectedRoute permission="tasks_manage"><TemplateDetailPage /></ProtectedRoute>} />
                     <Route path="/tasks/operations" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><OperationsCenterPage /></ErrorBoundary></ProtectedRoute>} />
