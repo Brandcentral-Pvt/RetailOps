@@ -169,6 +169,20 @@ suite('R14 consolidated operational scope on real SQL Server',()=>{
  });
  const scale=process.env.TASKS_R14_SCALE_SMOKE==='1'?test:test.skip;
  scale('representative 100k and 250k catalog rows with concurrent scoped overview and export reads',async()=>{
+
+   const p=policy.profiles.find(x=>x.phase==='R4'),v=versions.get(p.profileKey);
+   const tx=new sql.Transaction(pool);await tx.begin();
+   try{
+     await tx.request().input('version',sql.VarChar(50),v.id).input('template',sql.VarChar(50),v.templateId).input('view',sql.NVarChar(sql.MAX),JSON.stringify({r4Renderer:p.renderer,profileKey:p.profileKey,versionId:v.id,schemaVersion:1})).query(
+       "INSERT dbo.PemsR4AdmissionGrants(TransactionId,TemplateId,VersionId,GrantedBy) VALUES(CURRENT_TRANSACTION_ID(),@template,@version,'admin');"+
+       "WITH n AS(SELECT TOP(2000) ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) n FROM sys.all_objects a CROSS JOIN sys.all_objects b) SELECT CONVERT(varchar(50),CONCAT('r14-scale-task-',n)) Id,n INTO #ScaleTasks FROM n;"+
+       "INSERT dbo.PemsTaskInstances(Id,InstanceCode,TemplateId,AssignedTo,ReviewerId,Status,ReviewStatus,Frequency,Title,Priority,DueDate,ViewDefinitionSnapshot,ReplacementVersionId,ReplacementOccurrenceUtc,ReplacementOriginalAssigneeId) SELECT Id,Id,@template,'worker','reviewer','DRAFT','NOT_REVIEWED','ONE_TIME','Synthetic scale workload','P2','2026-12-05T12:00:00',@view,@version,DATEADD(millisecond,CONVERT(int,n),CONVERT(datetime2(3),'2024-01-01T00:00:00')),'worker' FROM #ScaleTasks;"+
+       "INSERT dbo.PemsReplacementWriteGrants(TransactionId,TaskInstanceId) SELECT CURRENT_TRANSACTION_ID(),Id FROM #ScaleTasks;"+
+       "INSERT dbo.PemsTaskBrands(Id,TaskInstanceId,SellerId,SellerName,SortOrder,MarketplaceSnapshot) SELECT CONCAT('brand-',Id),Id,'s1','One',0,'amazon.in' FROM #ScaleTasks;"+
+       "UPDATE t SET Status='ASSIGNED',ReplacementRevision=ReplacementRevision+1 FROM dbo.PemsTaskInstances t JOIN #ScaleTasks s ON s.Id=t.Id;"+
+       "DELETE dbo.PemsReplacementWriteGrants WHERE TransactionId=CURRENT_TRANSACTION_ID();DELETE dbo.PemsR4AdmissionGrants WHERE TransactionId=CURRENT_TRANSACTION_ID();DROP TABLE #ScaleTasks;");
+     await tx.commit();
+   }catch(e){await tx.rollback().catch(()=>{});throw e;}
    let inserted=0;
    for(const target of [100000,250000]){
      await query("WITH n AS(SELECT TOP(@count) ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) n FROM sys.all_objects a CROSS JOIN sys.all_objects b) INSERT dbo.Asins(Id,SellerId,AsinCode,Brand,Status,SellerPauseOwned) SELECT CONCAT('r14-scale-',n+@offset),'s1',CONCAT('B',RIGHT(CONCAT('000000000',n+@offset),9)),'Scale fixture','Active',0 FROM n",{count:target-inserted,offset:inserted});
@@ -179,8 +193,8 @@ suite('R14 consolidated operational scope on real SQL Server',()=>{
        await Promise.all(requests.map(async run=>{const start=process.hrtime.bigint();const result=await run();samples.push(Number(process.hrtime.bigint()-start)/1e6);expect(result).toBeDefined();}));
      }
      samples.sort((a,b)=>a-b);
-     console.log(JSON.stringify({benchmark:'R14_SCOPED_CONSOLE',syntheticCatalogRows:target,requestCount:samples.length,p50Ms:samples[Math.ceil(samples.length*.5)-1],p95Ms:samples[Math.ceil(samples.length*.95)-1],maxMs:samples.at(-1),note:'Fixture observation only; no production p95 target has been approved.'}));
-     expect((await svc.overview({actorId:'worker',mode:'employee'})).counts.total).toBe(15);
+     console.log(JSON.stringify({benchmark:'R14_SCOPED_CONSOLE',syntheticCatalogRows:target,syntheticAdditionalTasks:2000,requestCount:samples.length,p50Ms:samples[Math.ceil(samples.length*.5)-1],p95Ms:samples[Math.ceil(samples.length*.95)-1],maxMs:samples.at(-1),note:'Fixture observation only; no production p95 target has been approved.'}));
+     expect((await svc.overview({actorId:'worker',mode:'employee'})).counts.total).toBe(2015);
    }
  });
 });
