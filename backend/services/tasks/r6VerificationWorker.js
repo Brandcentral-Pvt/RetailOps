@@ -35,7 +35,7 @@ function makeVerificationR6({sql,getPool,resolveAccessProfile,security,explicitS
       if(state.mode==='RETIRED')return null;
       const token=generateId();
       const picked=(await tx.request().input('now',sql.DateTime2(3),now)
-        .input('token',sql.VarChar(50),token).input('lease',sql.Int,leaseMinutes).query(\`
+        .input('token',sql.VarChar(50),token).input('lease',sql.Int,leaseMinutes).query(`
         ;WITH candidate AS(
           SELECT TOP(1) j.*
           FROM dbo.PemsR6VerificationJobs j WITH(UPDLOCK,ROWLOCK)
@@ -52,7 +52,7 @@ function makeVerificationR6({sql,getPool,resolveAccessProfile,security,explicitS
           AttemptCount=CASE WHEN AttemptCount<MaxAttempts THEN AttemptCount+1
             ELSE AttemptCount END,UpdatedAtUtc=@now;
         SELECT TOP(1) * FROM dbo.PemsR6VerificationJobs
-        WHERE LeaseToken=@token AND State='LEASED';\`)).recordset[0];
+        WHERE LeaseToken=@token AND State='LEASED';`)).recordset[0];
       if(!picked)return null;
       return {...picked,leaseToken:token,now:now.toISOString(),
         testClock:options.now!==undefined,runtimeEpoch:state.epoch};
@@ -60,7 +60,7 @@ function makeVerificationR6({sql,getPool,resolveAccessProfile,security,explicitS
   }
   async function scope(claimed){
     return db.transaction(async tx=>{
-      const context=(await tx.request().input('job',sql.VarChar(50),claimed.Id).query(\`
+      const context=(await tx.request().input('job',sql.VarChar(50),claimed.Id).query(`
         SELECT j.Id jobId,j.TaskInstanceId taskId,j.ItemId itemId,
           j.SubmissionId submissionId,j.RuntimeEpoch epoch,j.VersionId versionId,
           j.PolicyHash policyHash,i.LegacyIncidentId incidentId,
@@ -75,7 +75,7 @@ function makeVerificationR6({sql,getPool,resolveAccessProfile,security,explicitS
         JOIN dbo.PemsR6OosSubmissions s ON s.Id=j.SubmissionId
           AND s.TaskInstanceId=j.TaskInstanceId
         JOIN dbo.PemsR6OosPolicies p ON p.VersionId=j.VersionId
-        WHERE j.Id=@job;\`)).recordset[0];
+        WHERE j.Id=@job;`)).recordset[0];
       if(!context)throw error('TASKS_R6_JOB_MISSING','OOS verification job unavailable.',404);
       const config=stock.policy(JSON.parse(context.policyJson));
       if(stock.hash(config)!==context.policyHash||context.policyHash!==context.configHash)
@@ -94,44 +94,44 @@ function makeVerificationR6({sql,getPool,resolveAccessProfile,security,explicitS
     if(!claimed)return {processed:false};
     return db.transaction(async tx=>{
       const job=(await tx.request().input('id',sql.VarChar(50),claimed.Id)
-        .input('token',sql.VarChar(50),claimed.leaseToken).query(\`
+        .input('token',sql.VarChar(50),claimed.leaseToken).query(`
         SELECT * FROM dbo.PemsR6VerificationJobs WITH(UPDLOCK,HOLDLOCK)
-        WHERE Id=@id AND State='LEASED' AND LeaseToken=@token;\`)).recordset[0];
+        WHERE Id=@id AND State='LEASED' AND LeaseToken=@token;`)).recordset[0];
       if(!job)return {processed:false,stale:true};
       const now=claimed.testClock?new Date(claimed.now):new Date();
       if(now<new Date(job.DueAtUtc)||now>=new Date(job.LeaseUntilUtc))
         return {processed:false,stale:true,reason:'LEASE_EXPIRED_OR_NOT_DUE'};
       const state=await runtime.currentState({transaction:tx,force:true});
       if(state.mode==='RETIRED')return {processed:false,retired:true};
-      const row=(await tx.request().input('id',sql.VarChar(50),job.TaskInstanceId).query(\`
+      const row=(await tx.request().input('id',sql.VarChar(50),job.TaskInstanceId).query(`
         SELECT Id,Status,AssignedTo,ReviewerId,ReplacementRevision,ReplacementVersionId
-        FROM dbo.PemsTaskInstances WITH(UPDLOCK,HOLDLOCK) WHERE Id=@id;\`)).recordset[0];
-      const item=(await tx.request().input('id',sql.VarChar(50),job.ItemId).query(\`
-        SELECT * FROM dbo.PemsR6OosItems WITH(UPDLOCK,HOLDLOCK) WHERE Id=@id;\`)).recordset[0];
-      const sealed=(await tx.request().input('id',sql.VarChar(50),job.SubmissionId).query(\`
-        SELECT * FROM dbo.PemsR6OosSubmissions WHERE Id=@id;\`)).recordset[0];
-      const policyRow=(await tx.request().input('id',sql.VarChar(50),job.VersionId).query(\`
+        FROM dbo.PemsTaskInstances WITH(UPDLOCK,HOLDLOCK) WHERE Id=@id;`)).recordset[0];
+      const item=(await tx.request().input('id',sql.VarChar(50),job.ItemId).query(`
+        SELECT * FROM dbo.PemsR6OosItems WITH(UPDLOCK,HOLDLOCK) WHERE Id=@id;`)).recordset[0];
+      const sealed=(await tx.request().input('id',sql.VarChar(50),job.SubmissionId).query(`
+        SELECT * FROM dbo.PemsR6OosSubmissions WHERE Id=@id;`)).recordset[0];
+      const policyRow=(await tx.request().input('id',sql.VarChar(50),job.VersionId).query(`
         SELECT p.ConfigJson,p.ConfigHash,v.PolicyJson
         FROM dbo.PemsR6OosPolicies p
         JOIN dbo.PemsTaskTemplateVersions v ON v.Id=p.VersionId
-        WHERE p.VersionId=@id;\`)).recordset[0];
+        WHERE p.VersionId=@id;`)).recordset[0];
       const latest=sealed&&(await tx.request().input('task',sql.VarChar(50),
-        job.TaskInstanceId).query(\`
+        job.TaskInstanceId).query(`
         SELECT TOP(1) Id FROM dbo.PemsR6OosSubmissions
-        WHERE TaskInstanceId=@task ORDER BY TaskRevision DESC;\`)).recordset[0]?.Id;
-      const outcome=(await tx.request().input('item',sql.VarChar(50),job.ItemId).query(\`
-        SELECT State FROM dbo.PemsR6ItemOutcomes WHERE ItemId=@item;\`)).recordset[0];
+        WHERE TaskInstanceId=@task ORDER BY TaskRevision DESC;`)).recordset[0]?.Id;
+      const outcome=(await tx.request().input('item',sql.VarChar(50),job.ItemId).query(`
+        SELECT State FROM dbo.PemsR6ItemOutcomes WHERE ItemId=@item;`)).recordset[0];
       const ready=row&&item&&sealed&&policyRow&&state.epoch===job.RuntimeEpoch&&
         row.ReplacementVersionId===job.VersionId&&job.PolicyHash===policyRow.ConfigHash&&
         sealed.TaskInstanceId===job.TaskInstanceId&&sealed.VersionId===job.VersionId&&
         latest===sealed.Id&&['SUBMITTED','APPROVED'].includes(row.Status)&&
         outcome?.State!=='VERIFIED';
       if(!ready){
-        await tx.request().input('id',sql.VarChar(50),job.Id).query(\`
+        await tx.request().input('id',sql.VarChar(50),job.Id).query(`
           UPDATE dbo.PemsR6VerificationJobs SET State='CANCELLED',
             LeaseToken=NULL,LeaseUntilUtc=NULL,
             LastDiagnostic='SUPERSEDED_OR_STALE_SCOPE',UpdatedAtUtc=SYSUTCDATETIME()
-          WHERE Id=@id;\`);
+          WHERE Id=@id;`);
         return {processed:true,state:'CANCELLED',reason:'SUPERSEDED_OR_STALE_SCOPE'};
       }
       const config=stock.policy(JSON.parse(policyRow.ConfigJson));
@@ -173,9 +173,9 @@ function makeVerificationR6({sql,getPool,resolveAccessProfile,security,explicitS
       if(admissible){
         const prior=(await tx.request().input('job',sql.VarChar(50),job.Id)
           .input('adapter',sql.VarChar(50),provided.adapterKey)
-          .input('request',sql.VarChar(100),provided.requestId).query(\`
+          .input('request',sql.VarChar(100),provided.requestId).query(`
           SELECT TOP(1) Id FROM dbo.PemsR6TrustedStockProofs
-          WHERE JobId=@job AND AdapterKey=@adapter AND ProviderRequestId=@request;\`)).recordset[0];
+          WHERE JobId=@job AND AdapterKey=@adapter AND ProviderRequestId=@request;`)).recordset[0];
         if(prior)verdict={recovered:false,state:'UNVERIFIED',reason:'REUSED_PROVIDER_REQUEST'};
         else {
           const obs=stock.observation(provided.observation);
@@ -195,32 +195,32 @@ function makeVerificationR6({sql,getPool,resolveAccessProfile,security,explicitS
             .input('observed',sql.DateTime2(3),new Date(obs.observedAtUtc))
             .input('received',sql.DateTime2(3),new Date(obs.receivedAtUtc))
             .input('policy',sql.Char(64),job.PolicyHash)
-            .input('payload',sql.Char(64),stock.hash(provided)).query(\`
+            .input('payload',sql.Char(64),stock.hash(provided)).query(`
             INSERT dbo.PemsR6TrustedStockProofs(Id,JobId,AdapterKey,ProviderRequestId,SourceKey,
               SellerId,Marketplace,CatalogId,AsinCode,Quantity,Availability,
               RequestStartedAtUtc,ObservedAtUtc,ReceivedAtUtc,PolicyHash,PayloadHash)
             VALUES(@id,@job,@adapter,@request,@source,@seller,@market,@catalog,@asin,
-              @quantity,@availability,@started,@observed,@received,@policy,@payload);\`);
+              @quantity,@availability,@started,@observed,@received,@policy,@payload);`);
         }
       }
       await tx.request().input('id',sql.VarChar(50),generateId())
         .input('job',sql.VarChar(50),job.Id).input('attempt',sql.Int,job.AttemptCount)
         .input('decision',sql.VarChar(25),verdict.state)
         .input('diagnostic',sql.VarChar(100),diagnostic(verdict.reason))
-        .input('proof',sql.VarChar(50),proofId).query(\`
+        .input('proof',sql.VarChar(50),proofId).query(`
         INSERT dbo.PemsR6VerificationAttempts(Id,JobId,AttemptNumber,Decision,Diagnostic,ProofId)
-        VALUES(@id,@job,@attempt,@decision,@diagnostic,@proof);\`);
+        VALUES(@id,@job,@attempt,@decision,@diagnostic,@proof);`);
       const won=verdict.recovered===true&&proofId!==null;
       const terminal=job.AttemptCount>=job.MaxAttempts||expired||
         now.getTime()+config.followUpMinutes*60000>new Date(job.DeadlineAtUtc).getTime();
       const next=won?'RECOVERED':terminal?'ESCALATED':'RETRY';
       if(won){
         await tx.request().input('item',sql.VarChar(50),item.Id)
-          .input('proof',sql.VarChar(50),proofId).query(\`
+          .input('proof',sql.VarChar(50),proofId).query(`
           UPDATE dbo.PemsR6ItemOutcomes SET State='VERIFIED',VerifiedProofId=@proof,
             LastDiagnostic='FRESH_PROVIDER_VERIFIED',
             UpdatedAtUtc=SYSUTCDATETIME()
-          WHERE ItemId=@item AND State IN('OPEN','ESCALATED');\`);
+          WHERE ItemId=@item AND State IN('OPEN','ESCALATED');`);
         // The original OosIncidents row remains authoritative until a
         // separately approved cross-system closure/reconciliation contract.
       }else if(terminal){
@@ -253,27 +253,27 @@ function makeVerificationR6({sql,getPool,resolveAccessProfile,security,explicitS
             diagnostic:diagnostic(verdict.reason),attempts:job.AttemptCount,
             policyHash:job.PolicyHash,legacyIncidentId:item.LegacyIncidentId,
             recipientAuthorized:Boolean(reviewerId),verified:false
-          })).query(\`
+          })).query(`
           IF NOT EXISTS(SELECT 1 FROM dbo.PemsR6VerificationEscalations WITH(UPDLOCK,HOLDLOCK)
             WHERE SubmissionId=@submission AND ItemId=@item)
             INSERT dbo.PemsR6VerificationEscalations(Id,TaskInstanceId,ItemId,SubmissionId,
               Reason,ReviewerId,FallbackQueue,DetailsJson)
-            VALUES(@id,@task,@item,@submission,@reason,@reviewer,@queue,@details);\`);
+            VALUES(@id,@task,@item,@submission,@reason,@reviewer,@queue,@details);`);
         await tx.request().input('item',sql.VarChar(50),item.Id)
-          .input('reason',sql.VarChar(100),diagnostic(verdict.reason)).query(\`
+          .input('reason',sql.VarChar(100),diagnostic(verdict.reason)).query(`
           UPDATE dbo.PemsR6ItemOutcomes SET State='ESCALATED',LastDiagnostic=@reason,
-            UpdatedAtUtc=SYSUTCDATETIME() WHERE ItemId=@item AND State IN('OPEN','ESCALATED');\`);
+            UpdatedAtUtc=SYSUTCDATETIME() WHERE ItemId=@item AND State IN('OPEN','ESCALATED');`);
       }
       await tx.request().input('id',sql.VarChar(50),job.Id)
         .input('next',sql.VarChar(15),next)
         .input('diagnostic',sql.VarChar(100),diagnostic(verdict.reason))
         .input('proof',sql.VarChar(50),won?proofId:null)
         .input('retry',sql.DateTime2(3),new Date(now.getTime()+config.followUpMinutes*60000))
-        .query(\`
+        .query(`
         UPDATE dbo.PemsR6VerificationJobs SET State=@next,
           LastDiagnostic=@diagnostic,VerifiedProofId=@proof,
           NextAttemptAtUtc=@retry,LeaseToken=NULL,LeaseUntilUtc=NULL,
-          UpdatedAtUtc=SYSUTCDATETIME() WHERE Id=@id;\`);
+          UpdatedAtUtc=SYSUTCDATETIME() WHERE Id=@id;`);
       await db.audit(tx,{kind:'TASK',resourceId:row.Id,taskId:row.Id,
         actorId:'SYSTEM_R6',action:won?'R6_STOCK_VERIFIED':
           terminal?'R6_STOCK_ESCALATED':'R6_STOCK_RETRY',
