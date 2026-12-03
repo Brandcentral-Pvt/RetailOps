@@ -591,8 +591,147 @@ function makeR8({sql,getPool,resolveAccessProfile,security,explicitSeller,
    });
  }
 
+ async function caseEvent({actorId,taskId,caseId,requestId,expectedRevision,event}){
+   const cmd=contracts.command({requestId,expectedRevision});
+   caseId=contracts.id(caseId);
+   const input=policy.event(event,'CASE');
+   if(['REOPEN_REQUESTED','PROVIDER_CLOSED_REPORTED'].includes(input.eventType)&&
+     !input.externalReceipt)
+     throw invalid('Provider closure or recorded reopening request requires an attributable portal receipt.');
+   if(input.eventType==='PROVIDER_CLOSED_REPORTED'&&input.sourceKey!=='EXTERNAL_RECEIPT')
+     throw invalid('A provider-closed claim needs an actual external provider reference.');
+   if(!input.nextAction||!input.nextFollowUpAtUtc||!activeNext(input.nextFollowUpAtUtc,now()))
+     throw invalid('Every unresolved case event needs a future next action and accountable follow-up.');
+   if(Date.parse(input.eventAtUtc)>Date.parse(now()))
+     throw invalid('Recorded case event cannot occur in the future.');
+   return transaction('write',async tx=>{
+     const state=await authorized(tx,actorId,taskId,'execute');
+     const {user,row,profileKey,config}=state;
+     if(profileKey!=='SUPPORT_CASES')throw conflict('This task is not a support case workflow.');
+     if(!config.approvedSourceKeys.includes(input.sourceKey))
+       throw invalid('Case event source is not approved by the published template.');
+     const record=(await tx.request().input('case',sql.VarChar(50),caseId)
+       .input('task',sql.VarChar(50),row.Id).query(
+       "SELECT c.* FROM dbo.PemsR8Cases c WITH(UPDLOCK,HOLDLOCK) "+
+       "JOIN dbo.PemsR8TaskBindings b ON b.CaseId=c.Id "+
+       "WHERE c.Id=@case AND b.TaskInstanceId=@task AND b.Kind='CASE'"
+     )).recordset[0];
+     if(!record||record.OwnerId!==user.Id)throw forbidden();
+     assertBoundSeller(state,record.SellerId,record.Marketplace);
+     if(Date.parse(input.eventAtUtc)<new Date(record.ReportedAtUtc).getTime())
+       throw invalid('Provider case event cannot predate the external case report.');
+     const receipt=await db.receipt(tx,'R8_CASE_EVENT',caseId,user.Id,cmd,input);
+     if(receipt.replay)return receipt.replay;
+     if(row.Status!=='IN_PROGRESS'||row.ReplacementRevision!==expectedRevision)
+       throw conflict('Case actions require current in-progress work.');
+     const to={
+       ESCALATED:'ESCALATED',REOPEN_REQUESTED:'REOPEN_REQUESTED',
+       PROVIDER_CLOSED_REPORTED:'PROVIDER_CLOSED_UNVERIFIED',
+       FINAL_DISPOSITION:'FINAL_DISPOSITION_RECORDED'
+     }[input.eventType]||record.Status;
+     const nextRevision=record.Revision+1;
+     await grantWrite(tx,sql,row.Id);
+     const changed=(await tx.request().input('case',sql.VarChar(50),caseId)
+       .input('revision',sql.Int,record.Revision)
+       .input('state',sql.VarChar(35),to)
+       .input('next',sql.NVarChar(1200),input.nextAction)
+       .input('follow',sql.DateTime2(3),new Date(input.nextFollowUpAtUtc))
+       .input('lastReply',sql.DateTime2(3),
+         input.eventType==='REPLY_LOGGED'?new Date(input.eventAtUtc):record.LastProviderReplyAtUtc).query(
+       "UPDATE dbo.PemsR8Cases SET Status=@state,Revision=Revision+1,"+
+       "NextAction=@next,NextFollowUpAtUtc=@follow,LastProviderReplyAtUtc=@lastReply,"+
+       "UpdatedAtUtc=SYSUTCDATETIME() WHERE Id=@case AND Revision=@revision;SELECT @@ROWCOUNT n"
+     )).recordset[0]?.n;
+     if(changed!==1)throw conflict('Shared provider case changed during update.');
+     const eventId=generateId();
+     await tx.request().input('id',sql.VarChar(50),eventId)
+       .input('case',sql.VarChar(50),caseId)
+       .input('task',sql.VarChar(50),row.Id)
+       .input('type',sql.VarChar(38),input.eventType)
+       .input('source',sql.VarChar(30),input.sourceKey)
+       .input('at',sql.DateTime2(3),new Date(input.eventAtUtc))
+       .input('note',sql.NVarChar(2000),input.note)
+       .input('receipt',sql.NVarChar(200),input.externalReceipt)
+       .input('next',sql.NVarChar(1200),input.nextAction)
+       .input('follow',sql.DateTime2(3),new Date(input.nextFollowUpAtUtc))
+       .input('actor',sql.VarChar(50),user.Id)
+       .input('revision',sql.Int,nextRevision).query(
+       "INSERT dbo.PemsR8CaseEvents(Id,CaseId,TaskInstanceId,EventType,SourceKey,"+
+       "EventAtUtc,Note,ExternalReceipt,NextAction,NextFollowUpAtUtc,ActorId,CaseRevision) "+
+       "VALUES(@id,@case,@task,@type,@source,@at,@note,@receipt,@next,@follow,@actor,@revision)"
+     );
+     const taskRevision=await advance(tx,row,user.Id,row.Status,'CASE_'+input.eventType,
+       {caseId,eventId,caseState:to,businessIssueVerified:false,
+         externalActionDispatched:false});
+     await revokeWrite(tx,sql,row.Id);
+     return db.putReceipt(tx,'R8_CASE_EVENT',caseId,user.Id,cmd,receipt.payloadHash,{
+       caseId,eventId,caseRevision:nextRevision,
+       taskRevision,state:to,businessIssueVerified:false,
+       externalActionDispatched:false
+     });
+   });
+ }
+ async function caseTimeline({actorId,taskId,caseId,page=1,limit=50}){
+   const p=pagination(page,limit);
+   if(p.limit>100)throw invalid('Maximum case timeline page size is 100.');
+   caseId=contracts.id(caseId);
+   return transaction(null,async tx=>{
+     const state=await authorized(tx,actorId,taskId,'view');
+     if(state.profileKey!=='SUPPORT_CASES')throw conflict('Not a case workspace.');
+     const caseRow=(await tx.request().input('case',sql.VarChar(50),caseId)
+       .input('task',sql.VarChar(50),state.row.Id).query(
+       "SELECT c.* FROM dbo.PemsR8Cases c "+
+       "JOIN dbo.PemsR8TaskBindings b ON b.CaseId=c.Id "+
+       "WHERE c.Id=@case AND b.TaskInstanceId=@task"
+     )).recordset[0];
+     if(!caseRow)throw missing('Provider case is not linked to this authorized task.');
+     assertBoundSeller(state,caseRow.SellerId,caseRow.Marketplace);
+     const total=Number((await tx.request().input('id',sql.VarChar(50),caseId).query(
+       "SELECT COUNT_BIG(*) n FROM dbo.PemsR8CaseEvents WHERE CaseId=@id"
+     )).recordset[0].n);
+     const events=(await tx.request().input('id',sql.VarChar(50),caseId)
+       .input('skip',sql.Int,p.skip).input('take',sql.Int,p.limit).query(
+       "SELECT Id id,EventType type,SourceKey sourceKey,EventAtUtc eventAtUtc,"+
+       "RecordedAtUtc recordedAtUtc,Note note,ExternalReceipt externalReceipt,"+
+       "NextAction nextAction,NextFollowUpAtUtc nextFollowUpAtUtc,"+
+       "ActorId actorId,CaseRevision caseRevision "+
+       "FROM dbo.PemsR8CaseEvents WHERE CaseId=@id "+
+       "ORDER BY EventAtUtc DESC,CaseRevision DESC "+
+       "OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY"
+     )).recordset;
+     // Linked source issue identities are only returned when the current
+     // user retains explicit access to the entire target task portfolio.
+     const links=(await tx.request().input('case',sql.VarChar(50),caseId).query(
+       "SELECT LinkedTaskId taskId,LinkedProfile profileKey,LinkedItemId itemId,"+
+       "SellerId sellerId,Marketplace marketplace "+
+       "FROM dbo.PemsR8IssueLinks WHERE CaseId=@case"
+     )).recordset;
+     const visible=[];
+     for(const link of links){
+       try{
+         const target=(await tx.request().input('id',sql.VarChar(50),link.taskId).query(
+           "SELECT Id,AssignedTo,ReviewerId,Status FROM dbo.PemsTaskInstances WHERE Id=@id"
+         )).recordset[0];
+         if(!target)continue;
+         assertTask(state.user,target,
+           await access.taskPortfolio(tx,target.Id),'view',deps);
+         visible.push(link);
+       }catch(e){if(![403,404].includes(e.status))throw e;}
+     }
+     return {case:{id:caseRow.Id,provider:caseRow.Provider,
+       providerAccountId:caseRow.ProviderAccountId,externalCaseId:caseRow.ExternalCaseId,
+       subject:caseRow.Subject,description:caseRow.IssueDescription,
+       ownerId:caseRow.OwnerId,status:caseRow.Status,
+       nextAction:caseRow.NextAction,nextFollowUpAtUtc:caseRow.NextFollowUpAtUtc,
+       lastProviderReplyAtUtc:caseRow.LastProviderReplyAtUtc,
+       underlyingIssueResolved:false},
+       events,linkedIssues:visible,pagination:{page:p.page,limit:p.limit,total},
+       externalDeliveryConfirmed:false};
+   });
+ }
+
  // R8_METHODS
- return {status,publish,publishedPolicy,assign,list,detail,createCase};
+ return {status,publish,publishedPolicy,assign,list,detail,createCase,caseEvent,caseTimeline};
 }
 let live;
 function service(){
@@ -603,5 +742,5 @@ function service(){
  }
  return live;
 }
-const METHODS=['status','publish','publishedPolicy','assign','list','detail','createCase'];
+const METHODS=['status','publish','publishedPolicy','assign','list','detail','createCase','caseEvent','caseTimeline'];
 module.exports={enabled,makeR8,...Object.fromEntries(METHODS.map(name=>[name,args=>service()[name](args)]))};
