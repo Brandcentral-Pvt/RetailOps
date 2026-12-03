@@ -202,4 +202,4 @@ async function readCapture({tx,sql,portfolio,window,p,profile,nowUtc}){
      targets:p.includeTargets?'EXACT_PERIOD_OR_STORED_DAILY_GMS_TARGET_DEFINITIONS':'NOT_CONFIGURED',catalog:'RETAILOPS_CATALOG_DATABASE_CLOCK',issues:'EXISTING_SCOPED_BUSINESS_REFERENCES',externalLiveSources:'NOT_CONNECTED'},
    coverageNotes:['GMS and Ads coverage counts observed dates and populated facts, not independently certified complete imports.','Positive contribution cohort uses the full eligible observed catalog, not a page. Unknown and non-positive items remain visible.','Seller GMS totals include mapped historical catalog facts; active catalog brand breakdown and ASIN cohort are different populations. Brand totals are unknown if any eligible item lacks full observed-day coverage.','Manual check observations are not independently verified. No business incident is created or closed.']}};
 }
-module.exports={readCapture,assertIndia,readGms,readAds,readTargets,adsValue};
+module.exports={readCapture,assertIndia,readGms,readAds,readTargets,adsValue,readCatalog,readIssues};
