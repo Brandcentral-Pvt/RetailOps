@@ -816,6 +816,8 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
      if(receipt.replay)return receipt.replay;
      if(row.ReplacementRevision!==expectedRevision||row.Status!=='APPROVED')
        throw conflict('Vendor handoff requires a reviewed and accepted ASP sheet.');
+     if(ownerId!==row.AssignedTo)
+       throw invalid('The assigned BM must remain the accountable owner of an external vendor handoff.');
      const approved=(await tx.request().input('task',sql.VarChar(50),row.Id)
        .input('item',sql.VarChar(50),itemId).query(
        "SELECT TOP(1) r.Id reviewId,r.SubmissionId submissionId,"+
