@@ -5,8 +5,8 @@ const archived=()=>error('TASKS_LEGACY_ARCHIVED','Legacy task history is read-on
 const unavailable=()=>error('TASKS_LEGACY_CONTROL_UNAVAILABLE','Legacy cutover control unavailable.',503);
 const MODES=['COMPATIBLE','PAUSED','ARCHIVED'];
 async function current(tx,{required=false}={}){
- const connection=tx||await require('../database/db').getPool();
  try{
+  const connection=tx||await require('../database/db').getPool();
   const r=(await connection.request().query(`
    IF OBJECT_ID('dbo.TasksLegacyAdmission','U') IS NOT NULL
      EXEC(N'SELECT Mode mode,Epoch epoch FROM dbo.TasksLegacyAdmission WITH(HOLDLOCK) WHERE Id=1');
