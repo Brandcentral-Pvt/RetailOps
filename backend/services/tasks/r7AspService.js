@@ -620,8 +620,106 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
    });
  }
 
+ async function command({actorId,taskId,requestId,expectedRevision,action}){
+   const cmd=contracts.command({requestId,expectedRevision});
+   const moves={ACCEPT:['ASSIGNED','ACCEPTED'],START:['ACCEPTED','IN_PROGRESS'],
+     RESTART_REWORK:['REWORK','IN_PROGRESS']};
+   if(!Object.hasOwn(moves,action)&&action!=='SUBMIT')
+     throw invalid('Unsupported ASP task state command.');
+   return transaction(action==='SUBMIT'?'admit':'write',async tx=>{
+     const {user,row,config:rowConfig}=await authorized(tx,actorId,taskId,'execute');
+     const receipt=await db.receipt(tx,'R7_COMMAND',row.Id,user.Id,cmd,{action});
+     if(receipt.replay)return receipt.replay;
+     if(row.ReplacementRevision!==expectedRevision)
+       throw conflict('R7 work changed; reload the current task revision.');
+     if(action!=='SUBMIT'&&row.Status!==moves[action][0])
+       throw conflict('R7 work action is not allowed in the current state.');
+     if(action==='SUBMIT'&&row.Status!=='IN_PROGRESS')
+       throw conflict('Start price reconciliation before submitting the dispute sheet.');
+     await grantWrite(tx,sql,row.Id);
+     let revision,submissionId=null,exceptions=0,unavailable=0;
+     if(action==='SUBMIT'){
+       const missing=(await tx.request().input('task',sql.VarChar(50),row.Id).query(
+         "SELECT COUNT_BIG(*) n FROM dbo.PemsR7AspItems i WHERE i.TaskInstanceId=@task "+
+         "AND NOT EXISTS(SELECT 1 FROM dbo.PemsR7Observations o "+
+         "WHERE o.TaskInstanceId=i.TaskInstanceId AND o.ItemId=i.Id "+
+         "AND o.TaskRevision>ISNULL((SELECT MAX(r.ReviewRevision) "+
+         "FROM dbo.PemsR7ReviewRows r WHERE r.TaskInstanceId=@task "+
+         "AND r.Decision='RETURN_REWORK'),0))"
+       )).recordset[0]?.n;
+       if(Number(missing)>0)
+         throw invalid('Every approved ASIN needs a current observation after the last rework.');
+       const rows=(await tx.request().input('task',sql.VarChar(50),row.Id).query(
+         "SELECT i.Id itemId,i.SellerId sellerId,i.Marketplace marketplace,"+
+         "i.CatalogId catalogId,i.AsinCode asin,i.BaselineId baselineId,"+
+         "b.ApprovedPaise approvedPaise,b.Currency currency,b.TaxBasis taxBasis,"+
+         "b.UnitBasis unitBasis,b.EffectiveAtUtc effectiveAtUtc,"+
+         "b.ApprovedVersion approvedVersion,b.AccountingReceipt accountingReceipt,"+
+         "b.DocumentHash documentHash,o.Id observationId,o.PricePaise observedPaise,"+
+         "o.SourceKey source,o.SourceReceipt observedReceipt,"+
+         "o.SourceProvenance provenance,o.ObservedAtUtc observedAtUtc,"+
+         "o.ComparisonStatus status,o.ComparisonReason reason,"+
+         "o.DeltaPaise deltaPaise,o.AbsoluteVariancePaise absoluteVariancePaise,"+
+         "c.Id caseId FROM dbo.PemsR7AspItems i "+
+         "JOIN dbo.PemsR7ApprovedBaselines b ON b.Id=i.BaselineId "+
+         "OUTER APPLY(SELECT TOP(1) * FROM dbo.PemsR7Observations "+
+         "WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id "+
+         "ORDER BY TaskRevision DESC,Id DESC) o "+
+         "LEFT JOIN dbo.PemsR7PriceCases c ON c.SellerId=i.SellerId "+
+         "AND c.Marketplace=i.Marketplace AND c.CatalogId=i.CatalogId "+
+         "WHERE i.TaskInstanceId=@task ORDER BY i.SellerId,i.AsinCode,i.Id"
+       )).recordset;
+       if(!rows.length||rows.some(x=>!x.observationId))
+         throw invalid('The dispute sheet has missing ASIN observations.');
+       // Recheck the effective-date, current observation freshness and basis
+       // on submission; never rely on a stale classification stored days ago.
+       const snapshot=rows.map(x=>{
+         const base={sellerId:x.sellerId,marketplace:x.marketplace,catalogId:x.catalogId,
+           asin:x.asin,approvedPaise:Number(x.approvedPaise),currency:x.currency,
+           taxBasis:x.taxBasis,unitBasis:x.unitBasis,
+           effectiveAtUtc:new Date(x.effectiveAtUtc).toISOString()};
+         const reading={pricePaise:Number(x.observedPaise),currency:x.currency,
+           taxBasis:x.taxBasis,unitBasis:x.unitBasis,source:x.source,
+           observedAtUtc:new Date(x.observedAtUtc).toISOString()};
+         // Existing row's basis is checked against the approved snapshot.
+         const evaluated=asp.compare({config:rowConfig,
+           base,reading,nowUtc:now()});
+         return {...x,approvedPaise:Number(x.approvedPaise),
+           observedPaise:Number(x.observedPaise),
+           deltaPaise:evaluated.deltaPaise,absoluteVariancePaise:evaluated.absoluteVariancePaise,
+           status:evaluated.status,reason:evaluated.reason,
+           effectiveAtUtc:base.effectiveAtUtc,observedAtUtc:reading.observedAtUtc};
+       });
+       const data=JSON.stringify(snapshot);
+       if(Buffer.byteLength(data,'utf8')>524288)
+         throw invalid('Sealed ASP sheet exceeds the supported size.');
+       exceptions=snapshot.filter(x=>x.status==='EXCEPTION').length;
+       unavailable=snapshot.filter(x=>x.status==='UNAVAILABLE').length;
+       revision=await advance(tx,row,user.Id,'SUBMITTED','DISPUTE_SUBMITTED',
+         {items:snapshot.length,exceptions,unavailable,marketplaceCorrectionVerified:false});
+       submissionId=generateId();
+       await tx.request().input('id',sql.VarChar(50),submissionId)
+         .input('task',sql.VarChar(50),row.Id)
+         .input('version',sql.VarChar(50),row.ReplacementVersionId)
+         .input('revision',sql.Int,revision)
+         .input('json',sql.NVarChar(sql.MAX),data)
+         .input('hash',sql.Char(64),asp.hex(snapshot))
+         .input('actor',sql.VarChar(50),user.Id).query(
+         "INSERT dbo.PemsR7Submissions(Id,TaskInstanceId,VersionId,TaskRevision,"+
+         "SnapshotJson,SnapshotHash,SubmittedBy) VALUES(@id,@task,@version,"+
+         "@revision,@json,@hash,@actor)"
+       );
+     }else revision=await advance(tx,row,user.Id,moves[action][1],action);
+     await revokeWrite(tx,sql,row.Id);
+     return db.putReceipt(tx,'R7_COMMAND',row.Id,user.Id,cmd,receipt.payloadHash,{
+       taskId:row.Id,status:action==='SUBMIT'?'SUBMITTED':moves[action][1],
+       revision,submissionId,exceptions,unavailable,priceCorrectionVerified:false
+     });
+   });
+ }
+
  // R7_MORE_METHODS
- return {status,publish,publishedPolicy,importBaseline,assign,list,workspace,observe};
+ return {status,publish,publishedPolicy,importBaseline,assign,list,workspace,observe,command};
 }
 let live;
 function service(){
@@ -634,5 +732,5 @@ function service(){
  }
  return live;
 }
-const METHODS=['status','publish','publishedPolicy','importBaseline','assign','list','workspace','observe'];
+const METHODS=['status','publish','publishedPolicy','importBaseline','assign','list','workspace','observe','command'];
 module.exports={enabled,makeAspR7,...Object.fromEntries(METHODS.map(m=>[m,args=>service()[m](args)]))};
