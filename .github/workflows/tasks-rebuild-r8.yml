@@ -1,0 +1,100 @@
+name: Tasks R8 Support Cases and Seller Communications
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/migrations/130_tasks_r8_cases_communications.js'
+      - 'backend/services/tasks/r8*'
+      - 'backend/routes/pems/r8*'
+      - 'backend/routes/pems/pemsRoutes.js'
+      - 'backend/__tests__/integration/tasksRebuildR8SqlServer.test.js'
+      - 'backend/__tests__/integration/tasksRebuildR7SqlServer.test.js'
+      - 'backend/__tests__/integration/tasksRebuildR6SqlServer.test.js'
+      - 'backend/__tests__/routes/tasksR8CoordinationRoutes.test.js'
+      - 'backend/testUtils/r8CaseCommunicationPolicy.node.cjs'
+      - 'src/modules/tasks/**'
+      - 'src/App.jsx'
+      - 'tests/tasks-rebuild-r8-coordination.spec.js'
+      - '.github/workflows/tasks-rebuild-r8.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: R8 syntax, reviewed channel clock and source contract tests
+        run: |
+          node --check backend/migrations/130_tasks_r8_cases_communications.js
+          node --check backend/services/tasks/r8CaseCommunicationPolicy.js
+          node --check backend/services/tasks/r8CasesCommunicationsService.js
+          node --check backend/routes/pems/r8CasesCommunicationsRoutes.js
+          node --test backend/testUtils/r8CaseCommunicationPolicy.node.cjs
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - name: Current actor, seller and provider account scope isolation
+        working-directory: backend
+        run: npm test -- --runInBand __tests__/routes/tasksR8CoordinationRoutes.test.js
+  sqlserver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: 'R8_CI_${{ github.run_id }}_!'
+        ports:
+          - 1433:1433
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - name: R8 disposable SQL Server migration replay, case dedup, seller replies, review and rework
+        working-directory: backend
+        env:
+          TASKS_R8_SQL_SMOKE: '1'
+          PEMS_TEST_SQLSERVER_PASSWORD: 'R8_CI_${{ github.run_id }}_!'
+        run: npm test -- --runInBand __tests__/integration/tasksRebuildR8SqlServer.test.js
+      - name: R7 ASP compatibility after migration130
+        working-directory: backend
+        env:
+          TASKS_R7_SQL_SMOKE: '1'
+          PEMS_TEST_SQLSERVER_PASSWORD: 'R8_CI_${{ github.run_id }}_!'
+        run: npm test -- --runInBand __tests__/integration/tasksRebuildR7SqlServer.test.js
+      - name: R4 to R6 compatibility after migration130
+        working-directory: backend
+        env:
+          TASKS_R6_SQL_SMOKE: '1'
+          PEMS_TEST_SQLSERVER_PASSWORD: 'R8_CI_${{ github.run_id }}_!'
+        run: npm test -- --runInBand __tests__/integration/tasksRebuildR6SqlServer.test.js
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - name: Production React build
+        run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: Case timeline, seller response, reviewed channels, mobile and disabled app
+        run: npx playwright test tests/tasks-rebuild-r8-coordination.spec.js
+      - name: Retain failed browser traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tasks-r8-browser
+          path: test-results/
+          retention-days: 7
