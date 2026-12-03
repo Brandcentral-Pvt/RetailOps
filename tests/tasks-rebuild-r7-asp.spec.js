@@ -43,7 +43,8 @@ async function fixture(page,mode='employee',{enabled=true}={}){
       pagination:{page:1,limit:25,hasMore:false}});
     if(p==='/api/pems/r7/asp/tasks/asp-task'&&method==='GET')return send({
       task:data.task,sellers:[{id:'s1',marketplace:'amazon.in'}],
-      policy:{currency:'INR',tolerancePaise:500,taxBasis:'INCLUSIVE',unitBasis:'EACH'},
+      policy:{currency:'INR',tolerancePaise:500,taxBasis:'INCLUSIVE',unitBasis:'EACH',
+        observationSources:['BRAND_CENTRAL','RETAILOPS']},
       items:[data.item],pagination:{page:1,limit:50,total:1},
       pageSummary:{EXCEPTION:data.item.status==='EXCEPTION'?1:0},
       submitted:data.submitted,reviews:data.reviews,handoffs:data.handoffs,
@@ -138,6 +139,9 @@ test('employee records ASP evidence and submits an exception without automatic p
  await page.getByRole('button',{name:'Observe'}).click();
  const form=page.getByTestId('r7-source-form');
  await form.getByPlaceholder('0.00').fill('105.01');
+ await form.locator('label.r7-field').filter({hasText:'Price source'})
+   .locator('.ant-select').click();
+ await page.getByText('BRAND CENTRAL',{exact:true}).last().click();
  await form.locator('input[type="datetime-local"]').fill('2026-12-03T10:00');
  await form.locator('label.r7-field').filter({hasText:'Portal or report receipt'})
    .locator('input').fill('brand-report-101');
