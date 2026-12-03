@@ -72,6 +72,10 @@ router.post('/tasks/:taskId/reviews',view,approve,run((req,actorId)=>{
    'decision','feedback']);
  return svc.review({actorId,taskId:req.params.taskId,...d});
 }));
+router.get('/tasks/:taskId/export',view,run((req,actorId)=>{
+ const q=query(req,['snapshotId','sealed']);if(q.sealed!==undefined&&!['true','false'].includes(q.sealed))throw invalid('Invalid sealed export flag.');
+ return svc.exportSnapshot({actorId,taskId:req.params.taskId,snapshotId:q.snapshotId||null,sealed:q.sealed==='true'});
+}));
 router.post('/tasks/:taskId/capture',view,execute,run((req,actorId)=>{
  const d=strict(req.body,['requestId','expectedRevision','period']);
  return svc.capture({actorId,taskId:req.params.taskId,...d});
