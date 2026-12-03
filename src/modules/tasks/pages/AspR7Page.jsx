@@ -39,15 +39,16 @@ const TextField=({name,value,onChange,rows=0,type='text',placeholder='',maxLengt
  </label>;
 function SourceForm({item,task,handoff,sources=[],onClose,onDone,denied}){
  const [f,setF]=useState({price:'',source:'',provenance:'REPORT',
-   observedAt:'',receiptId:'',note:''});
+   taxBasis:'',unitBasis:'',observedAt:'',receiptId:'',note:''});
  const cmd=useCommand(async()=>{await onDone();onClose();},denied);
  const set=(k,v)=>setF(old=>({...old,[k]:v}));
  useEffect(()=>setF({price:'',source:'',provenance:'REPORT',
+   taxBasis:item?.taxBasis||'',unitBasis:item?.unitBasis||'',
    observedAt:'',receiptId:'',note:''}),[item?.id,handoff?.id]);
  const submit=()=>cmd.run(handoff?'recheck':'observe',{
    expectedRevision:task.revision,
    observation:{itemId:item.id,price:f.price,currency:'INR',
-     taxBasis:item.taxBasis,unitBasis:item.unitBasis,source:f.source,
+     taxBasis:f.taxBasis,unitBasis:f.unitBasis,source:f.source,
      provenance:f.provenance,observedAtUtc:iso(f.observedAt),
      receiptId:f.receiptId,note:f.note}
  },b=>handoff?tasksApi.r7Recheck(task.id,handoff.id,b):tasksApi.r7Observe(task.id,b));
@@ -60,6 +61,16 @@ function SourceForm({item,task,handoff,sources=[],onClose,onDone,denied}){
      <strong>{item.asin} | Seller {item.sellerId}</strong>
      <TextField name="Observed ASP (INR)" value={f.price} placeholder="0.00"
        onChange={v=>set('price',v)}/>
+     <div className="r7-two">
+       <label className="r7-field">Observed tax basis
+         <Select value={f.taxBasis||undefined}
+           options={['INCLUSIVE','EXCLUSIVE'].map(v=>({value:v,label:v}))}
+           onChange={v=>set('taxBasis',v)}/></label>
+       <label className="r7-field">Observed unit basis
+         <Select value={f.unitBasis||undefined}
+           options={['EACH','PACK'].map(v=>({value:v,label:v}))}
+           onChange={v=>set('unitBasis',v)}/></label>
+     </div>
      <label className="r7-field">Price source
        <Select value={f.source} onChange={v=>set('source',v)}
          options={sources.map(v=>({value:v,label:label(v)}))}/>
@@ -77,7 +88,8 @@ function SourceForm({item,task,handoff,sources=[],onClose,onDone,denied}){
      <Alert type="warning" showIcon message="A manual or imported observation does not certify a corrected marketplace price"/>
      {cmd.error&&<Alert type="error" showIcon message={cmd.error}/>}
      <Button type="primary" block loading={cmd.busy} onClick={submit}
-       disabled={!f.price||!f.source||!f.observedAt||!f.receiptId||f.note.trim().length<5}>
+       disabled={!f.price||!f.source||!f.taxBasis||!f.unitBasis||
+         !f.observedAt||!f.receiptId||f.note.trim().length<5}>
        {cmd.retry?'Retry same request':handoff?'Record unverified recheck':'Record ASP observation'}
      </Button>
    </div>}
