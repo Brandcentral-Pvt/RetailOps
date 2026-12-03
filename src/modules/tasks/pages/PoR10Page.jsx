@@ -54,7 +54,7 @@ function ManagerSetup({onOpen,denied}){
    [definition,setDefinition]=useState(null),[pinned,setPinned]=useState(null),
    [people,setPeople]=useState([]),[sellers,setSellers]=useState([]),
    [tasks,setTasks]=useState([]),[loading,setLoading]=useState(true),[error,setError]=useState('');
- const [policy,setPolicy]=useState({timeZone:'',workdays:[],receiveWeekday:1,confirmWeekday:4,receiveCutoffLocal:'',confirmCutoffLocal:'',eligibleFcCodes:[],currency:'',accountsQueue:'',disputeQueue:'',allowPartialLines:null});
+ const [policy,setPolicy]=useState({timeZone:'',workdays:[],receiveWeekday:1,confirmWeekday:4,receiveCutoffLocal:'',confirmCutoffLocal:'',eligibleFcCodes:[],currency:'',accountsQueue:'',disputeQueue:'',allowPartialLines:null,allowPartialInvoices:null,priceTaxBasis:'',priceUnitBasis:''});
  const [assignment,setAssignment]=useState({assigneeId:'',
    reviewerId:'',sellerIds:[],dueAt:''});
  const refresh=useCallback(async()=>{
@@ -135,11 +135,14 @@ function ManagerSetup({onOpen,denied}){
            <label className="r9-field">Operational workdays<Select mode="multiple" value={policy.workdays} options={['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map((label,value)=>({label,value}))} onChange={x=>set('workdays',x)}/></label>
            <label className="r9-field">Approved FC codes (e.g. ISK3)<Select mode="tags" value={policy.eligibleFcCodes} onChange={x=>set('eligibleFcCodes',x)}/></label>
            <label className="r9-field">Currency<Select value={policy.currency||undefined} options={options(['INR','USD','EUR','GBP'])} onChange={x=>set('currency',x)}/></label>
+           <Field label="Approved price tax basis" value={policy.priceTaxBasis} onChange={x=>set('priceTaxBasis',x)}/>
+           <Field label="Approved price unit basis" value={policy.priceUnitBasis} onChange={x=>set('priceUnitBasis',x)}/>
+           <label className="r9-field">Partial invoicing<Select value={policy.allowPartialInvoices??undefined} options={[{value:true,label:'Allow partial invoices'},{value:false,label:'Require full remaining accepted quantity'}]} onChange={x=>set('allowPartialInvoices',x)}/></label>
            <Field label="Accounts routing queue" value={policy.accountsQueue} onChange={x=>set('accountsQueue',x)}/>
            <Field label="Dispute fallback queue (match canonical version)" value={policy.disputeQueue} onChange={x=>set('disputeQueue',x)}/>
            <label className="r9-field">Partial processing<Select value={policy.allowPartialLines??undefined} options={[{value:true,label:'Accept valid lines, report failures'},{value:false,label:'Reject invalid batch'}]} onChange={x=>set('allowPartialLines',x)}/></label>
          </div>
-         <Button type="primary" loading={cmd.busy} onClick={publish} disabled={!v.readiness?.policyComplete||!policy.timeZone||!policy.workdays.includes(1)||!policy.workdays.includes(4)||!policy.receiveCutoffLocal||!policy.confirmCutoffLocal||!policy.eligibleFcCodes.length||!policy.currency||!policy.accountsQueue||!policy.disputeQueue||policy.allowPartialLines===null}>Publish reviewed PO policy</Button>
+         <Button type="primary" loading={cmd.busy} onClick={publish} disabled={!v.readiness?.policyComplete||!policy.timeZone||!policy.workdays.includes(1)||!policy.workdays.includes(4)||!policy.receiveCutoffLocal||!policy.confirmCutoffLocal||!policy.eligibleFcCodes.length||!policy.currency||!policy.accountsQueue||!policy.disputeQueue||policy.allowPartialLines===null||policy.allowPartialInvoices===null||!policy.priceTaxBasis||!policy.priceUnitBasis}>Publish reviewed PO policy</Button>
        </>}
        {v?.status==='PUBLISHED'&&pinned&&<>
          <Alert type="info" showIcon message="Pinned PO operational policy" description={pinned.timeZone+' | FCs: '+pinned.eligibleFcCodes.join(', ')+' | Receipt '+pinned.receiveCutoffLocal+' | Confirm '+pinned.confirmCutoffLocal}/>
@@ -185,7 +188,7 @@ function ManagerSetup({onOpen,denied}){
 const milestones=['IMPORT_PREPARED','IMPORT_ACCEPTED','IMPORT_REJECTED','SELLER_ACCEPTED','PRICE_DISPUTED','PRICE_CORRECTED','QUANTITY_REINSTATED','EXTENSION_REQUESTED','EXTENSION_CONFIRMED','REOPEN_REQUESTED','REOPEN_CONFIRMED','CLOSE_REQUESTED','CLOSE_CONFIRMED','ACCOUNTS_HANDOFF_REQUESTED','ACCOUNTS_HANDOFF_ACCEPTED','INVOICE_RECORDED','EXCEPTION_RAISED','EXCEPTION_RESOLVED'];
 const money=(minor,currency)=>new Intl.NumberFormat(undefined,{style:'currency',currency}).format(minor/100);
 function LineEvidence({task,line,onClose,onDone,denied}){
- const [f,setF]=useState({kind:'',receipt:'',occurred:'',quantity:'',price:'',owner:'',due:''});
+ const [f,setF]=useState({kind:'',receipt:'',occurred:'',quantity:'',price:'',owner:'',due:'',nextAction:'',performedBy:''});
  const set=(k,v)=>setF(x=>({...x,[k]:v}));
  const cmd=useCommand(async()=>{await onDone();onClose();},denied);
  const [history,setHistory]=useState(null),[error,setError]=useState('');
@@ -194,9 +197,9 @@ function LineEvidence({task,line,onClose,onDone,denied}){
  const price=['PRICE_CORRECTED','INVOICE_RECORDED'].includes(f.kind);
  const due=['EXTENSION_REQUESTED','EXTENSION_CONFIRMED','EXCEPTION_RAISED'].includes(f.kind);
  const send=()=>cmd.run('event',versioned(task,{evidence:{
-   kind:f.kind,externalReceipt:f.receipt,occurredAtUtc:iso(f.occurred),
-   ...(qty?{quantity:Number(f.quantity)}:{}),...(price?{unitMinor:Number(f.price)}:{}),
-   ...(f.kind==='EXCEPTION_RAISED'?{ownerId:f.owner}:{}),...(due?{dueAtUtc:iso(f.due)}:{})
+   kind:f.kind,externalReceipt:f.receipt,occurredAtUtc:iso(f.occurred),performedBy:f.performedBy,
+   ...(qty?{quantity:Number(f.quantity)}:{}),...(price?{unitMinor:Number(f.price),priceTaxBasis:line.priceTaxBasis,priceUnitBasis:line.priceUnitBasis}:{}),
+   ...(f.kind==='EXCEPTION_RAISED'?{ownerId:f.owner,nextAction:f.nextAction}:{}),...(due?{dueAtUtc:iso(f.due)}:{})
  }}),body=>tasksApi.r10Event(task.id,line.id,body));
  return <Drawer open width="min(96vw,640px)" title={'PO '+line.externalPoId+' / '+line.externalLineId} onClose={onClose}>
  <div className="r9-stack">
@@ -206,14 +209,15 @@ function LineEvidence({task,line,onClose,onDone,denied}){
  {!history&&!error?<Spin/>:history?.events?.length?history.events.map((e,i)=><Card size="small" key={i}><strong>{display(e.kind)}</strong><div>{stamp(e.occurredAtUtc)} | Receipt: {e.externalReceipt}</div><div>Recorded by {e.actorId}{e.quantity!==undefined?' | Quantity '+e.quantity:''}{e.unitMinor!==undefined?' | Unit price '+money(e.unitMinor,line.currency):''}</div></Card>):<Empty description="No recorded milestones"/>}
  {task.status==='IN_PROGRESS'&&<>
  <label className="r9-field">Actual milestone<Select options={options(milestones)} value={f.kind||undefined} onChange={x=>set('kind',x)}/></label>
+ <Field label="Responsible external person or party reference" value={f.performedBy} onChange={x=>set('performedBy',x)}/>
  <Field label="External receipt or attributable confirmation" value={f.receipt} onChange={x=>set('receipt',x)}/>
  <Field label="Actual event date and time" type="datetime-local" value={f.occurred} onChange={x=>set('occurred',x)}/>
  {qty&&<Field label={f.kind==='INVOICE_RECORDED'?'Quantity on this invoice':'Cumulative accepted / reinstated quantity'} type="number" value={f.quantity} onChange={x=>set('quantity',x)}/>}
  {price&&<Field label="Exact approved unit price in minor units (paise for INR)" type="number" value={f.price} onChange={x=>set('price',x)}/>}
  {due&&<Field label="Follow-up or requested close date and time" type="datetime-local" value={f.due} onChange={x=>set('due',x)}/>}
- {f.kind==='EXCEPTION_RAISED'&&<Field label="Authorized follow-up owner ID" value={f.owner} onChange={x=>set('owner',x)}/>}
+ {f.kind==='EXCEPTION_RAISED'&&<><Field label="Authorized follow-up owner ID" value={f.owner} onChange={x=>set('owner',x)}/><Field label="Next action" value={f.nextAction} onChange={x=>set('nextAction',x)}/></>}
  {cmd.error&&<Alert type="error" showIcon message={cmd.error}/>}
- <Button type="primary" loading={cmd.busy} disabled={!f.kind||!f.receipt||!f.occurred||(qty&&!f.quantity)||(price&&!f.price)||(due&&!f.due)||(f.kind==='EXCEPTION_RAISED'&&!f.owner)} onClick={send}>{cmd.retry?'Retry exact command':'Record evidence'}</Button>
+ <Button type="primary" loading={cmd.busy} disabled={!f.kind||!f.receipt||!f.occurred||!f.performedBy||(qty&&!f.quantity)||(price&&!f.price)||(due&&!f.due)||(f.kind==='EXCEPTION_RAISED'&&(!f.owner||!f.nextAction))} onClick={send}>{cmd.retry?'Retry exact command':'Record evidence'}</Button>
  </>}
  </div></Drawer>;
 }
@@ -234,7 +238,7 @@ function TaskBoard({id,mode,denied,onBack}){
    if(await cmd.run('import',versioned(task,{lines:entries}),b=>tasksApi.r10Import(id,b))){setImportOpen(false);setRaw('');}
  };
  const review=decision=>cmd.run('review:'+decision,versioned(task,{decision,submissionId:sealed.submission.id,feedback:feedback||null}),b=>tasksApi.r10Review(id,b));
- const cols=[{title:'PO / line',fixed:'left',width:170,render:(_,r)=><><strong>{r.externalPoId}</strong><div>{r.externalLineId}</div></>},{title:'Seller / ASIN / FC',width:180,render:(_,r)=><>{r.sellerId}<div>{r.asin} / {r.fcCode}</div></>},{title:'Ordered',dataIndex:'orderedQuantity',width:95},{title:'Accepted',width:95,render:(_,r)=>r.progress.acceptedQuantity},{title:'Invoiced',width:95,render:(_,r)=>r.progress.invoicedQuantity},{title:'Approved unit',width:130,render:(_,r)=>money(r.approvedUnitMinor,r.currency)},{title:'Receipt checkpoint',width:160,render:(_,r)=>badge(r.checkpoint.receive)},{title:'Close date',width:160,render:(_,r)=>stamp(r.poCloseAtUtc)},{title:'Disposition',width:180,render:(_,r)=><>{badge(r.progress.priceDisputeOpen?'PRICE_DISPUTED':r.progress.externalClosed?'CLOSED':r.progress.fullyInvoiced?'INVOICED':r.progress.exceptionOpen?'EXCEPTION':r.progress.invoiceReady?'INVOICE_READY':'OPEN')}{r.progress.exceptionOpen&&<div>{r.progress.exceptionOwnerId} | {stamp(r.progress.nextFollowUpAtUtc)}</div>}</>},{title:'Evidence',fixed:'right',width:105,render:(_,r)=><Button size="small" onClick={()=>setLine(r)}>Timeline</Button>}];
+ const cols=[{title:'PO / line',fixed:'left',width:170,render:(_,r)=><><strong>{r.externalPoId}</strong><div>{r.externalLineId}</div></>},{title:'Seller / ASIN / FC',width:180,render:(_,r)=><>{r.sellerId}<div>{r.asin} / {r.fcCode}</div></>},{title:'Ordered',dataIndex:'orderedQuantity',width:95},{title:'Accepted',width:95,render:(_,r)=>r.progress.acceptedQuantity},{title:'Invoiced',width:95,render:(_,r)=>r.progress.invoicedQuantity},{title:'Approved unit',width:130,render:(_,r)=>money(r.approvedUnitMinor,r.currency)},{title:'Receipt checkpoint',width:160,render:(_,r)=>badge(r.checkpoint.receive)},{title:'Thursday confirmation',width:160,render:(_,r)=>badge(r.confirmationCheckpoint||'NOT_RECORDED')},{title:'Close date',width:160,render:(_,r)=>stamp(r.poCloseAtUtc)},{title:'Disposition',width:180,render:(_,r)=><>{badge(r.progress.priceDisputeOpen?'PRICE_DISPUTED':r.progress.externalClosed?'CLOSED':r.progress.fullyInvoiced?'INVOICED':r.progress.exceptionOpen?'EXCEPTION':r.progress.invoiceReady?'INVOICE_READY':'OPEN')}{r.progress.exceptionOpen&&<div>{r.progress.exceptionOwnerId} | {stamp(r.progress.nextFollowUpAtUtc)}</div>}</>},{title:'Evidence',fixed:'right',width:105,render:(_,r)=><Button size="small" onClick={()=>setLine(r)}>Timeline</Button>}];
  return <div className="r9-stack">
  <div className="r9-heading"><div><Button onClick={onBack}>Back</Button><Typography.Title level={4}>{task.title}</Typography.Title>{badge(task.status)} <Typography.Text type="secondary">Revision {task.revision}</Typography.Text></div><Button onClick={refresh}>Refresh</Button></div>
  <Alert showIcon type="info" message="Source-backed PO records" description="Accounting Central submission, seller acceptance, price correction and invoice handoff are recorded independently. Imported data and external confirmations are not independently certified."/>
@@ -250,7 +254,7 @@ function TaskBoard({id,mode,denied,onBack}){
  </Card>
  <Card title="Import results"><Table size="small" rowKey="id" dataSource={batches} columns={[{title:'Batch',dataIndex:'id'},{title:'Recorded',render:(_,r)=>stamp(r.createdAtUtc)},{title:'Results',render:(_,r)=><div>{r.results.map(x=><div key={x.index}>Row {x.index+1}: {display(x.result)} {x.error||''}</div>)}</div>}]} pagination={{pageSize:5}}/></Card>
  {line&&<LineEvidence task={{...task,status:mode==='employee'?task.status:'READ_ONLY'}} line={line} onDone={refresh} onClose={()=>setLine(null)} denied={denied}/>}
- {importOpen&&<Drawer open title="Prepare PO source line import" onClose={()=>setImportOpen(false)} width="min(96vw,650px)"><div className="r9-stack"><Alert type="warning" showIcon message="Only redacted real source metadata" description="Provide sellerId, marketplace, sourceAccountId, externalPoId, externalLineId, asin, fcCode, currency, orderedQuantity, approvedUnitMinor, approvedPriceRef, sourceObservedAtUtc, poCloseAtUtc, sourceReceipt and sourceBatchHash (SHA-256). Existing accepted quantities are never reset."/><Field label="Source records JSON" rows={14} maxLength={280000} value={raw} onChange={setRaw}/>{cmd.error&&<Alert type="error" message={cmd.error}/>}<Button type="primary" onClick={doImport} loading={cmd.busy}>Validate and register lines</Button></div></Drawer>}
+ {importOpen&&<Drawer open title="Prepare PO source line import" onClose={()=>setImportOpen(false)} width="min(96vw,650px)"><div className="r9-stack"><Alert type="warning" showIcon message="Only redacted real source metadata" description="Provide sellerId, marketplace, sourceAccountId, externalPoId, externalLineId, asin, fcCode, currency, orderedQuantity, approvedUnitMinor, approvedPriceRef, priceTaxBasis, priceUnitBasis, sourceObservedAtUtc, poCloseAtUtc, sourceReceipt and sourceBatchHash (SHA-256). Existing accepted quantities are never reset."/><Field label="Source records JSON" rows={14} maxLength={280000} value={raw} onChange={setRaw}/>{cmd.error&&<Alert type="error" message={cmd.error}/>}<Button type="primary" onClick={doImport} loading={cmd.busy}>Validate and register lines</Button></div></Drawer>}
  </div>;
 }
 export default function PoR10Page(){
