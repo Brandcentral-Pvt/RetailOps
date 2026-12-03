@@ -75,6 +75,9 @@ router.post('/tasks/:taskId/reviews',view,approve,run((req,actorId)=>{
    'decision','feedback']);
  return svc.review({actorId,taskId:req.params.taskId,...d});
 }));
+router.get('/tasks/:taskId/catalog',view,run((req,actorId)=>{
+ const q=query(req,['sellerId','search','page','limit']);return svc.catalog({actorId,taskId:req.params.taskId,sellerId:q.sellerId,search:q.search||'',page:positive(q.page,1),limit:positive(q.limit,25)});
+}));
 router.post('/tasks/:taskId/batches',view,execute,run((req,actorId)=>{
  const d=strict(req.body,['requestId','expectedRevision','input']);
  return svc.createBatch({actorId,taskId:req.params.taskId,...d});
