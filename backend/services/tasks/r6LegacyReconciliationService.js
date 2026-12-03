@@ -233,6 +233,58 @@ function makeLegacyReconciliation({sql,getPool,resolveAccessProfile,security,
         guidance:'Historical evidence review only. No live certified provider or authorized automatic closure path is installed.'};
     });
   }
+  async function preflight({actorId,taskId}){
+    return transaction(false,async tx=>{
+      const {row,config,sellers}=await authorization(tx,actorId,taskId,'view');
+      const count=Number((await tx.request()
+        .input('task',sql.VarChar(50),row.Id).query(
+        "SELECT COUNT_BIG(*) n FROM dbo.PemsR6OosItems WHERE TaskInstanceId=@task"
+      )).recordset[0]?.n||0);
+      // R6.2 limits a task to 200 pinned incidents. Refuse an unexpectedly
+      // large task instead of making a damaging unbounded OOS history scan.
+      if(count>200)throw error('TASKS_R6_RECONCILIATION_SCOPE_TOO_LARGE',
+        'Split or reconcile the unusually large task scope before a cutover dry run.',409);
+      const records=await loadRecords(tx,row.Id,null,1,Math.max(count,1));
+      if(records.length!==count)throw conflict('Incident source scope changed during cutover preflight.');
+      const now=clock().toISOString();
+      const reviewed=await latestReviews(tx,row.Id,records.map(r=>r.itemId));
+      const latest=new Map(reviewed.map(r=>[r.itemId,r]));
+      const blockers={},bySeller={};
+      let evidenceMatched=0,held=0,acknowledged=0,legacyOpen=0,legacyClosed=0;
+      const signatures=[];
+      for(const record of records){
+        const result=evaluated(record,config,row.ConfigHash,now);
+        signatures.push({itemId:record.itemId,snapshotHash:result.snapshotHash});
+        if(result.evidenceMatched)evidenceMatched++;else held++;
+        if(record.legacyStatus==='OPEN')legacyOpen++;
+        else if(record.legacyId)legacyClosed++;
+        const current=latest.get(record.itemId);
+        if(current?.decision==='ACKNOWLEDGED'&&
+          current.snapshotHash===result.snapshotHash)acknowledged++;
+        const seller=record.sellerId;
+        if(!bySeller[seller])bySeller[seller]={total:0,matched:0,held:0};
+        bySeller[seller].total++;
+        if(result.evidenceMatched)bySeller[seller].matched++;
+        else bySeller[seller].held++;
+        for(const reason of result.blockers){
+          // Source certification is an explicitly separate release gate.
+          blockers[reason]=(blockers[reason]||0)+1;
+        }
+      }
+      signatures.sort((a,b)=>a.itemId.localeCompare(b.itemId));
+      return {taskId:row.Id,versionId:row.ReplacementVersionId,
+        currentRevision:row.ReplacementRevision,evaluatedAtUtc:now,
+        total:count,authorizedSellers:sellers.length,
+        summary:{evidenceMatched,held,acknowledged,legacyOpen,legacyClosed},
+        blockerCounts:blockers,
+        sellerSummary:Object.entries(bySeller).map(([sellerId,result])=>({sellerId,...result}))
+          .sort((a,b)=>a.sellerId.localeCompare(b.sellerId)),
+        reportHash:source.hash({taskId:row.Id,versionId:row.ReplacementVersionId,
+          policyHash:row.ConfigHash,signatures}),
+        liveProviderCertified:false,cutoverReady:false,automatedLegacyClosure:false,
+        advice:'This is a dry run. Certified independent provider and authorized legacy closure are unavailable.'};
+    });
+  }
   async function review({actorId,taskId,requestId,expectedRevision,review}){
     const command=contracts.command({requestId,expectedRevision});
     const input=policy.decision(review);
@@ -292,7 +344,7 @@ function makeLegacyReconciliation({sql,getPool,resolveAccessProfile,security,
           legacyClosed:false,providerCertified:false});
     });
   }
-  return {status,preview,review};
+  return {status,preview,preflight,review};
 }
 let live;
 function service(){
@@ -308,4 +360,5 @@ function service(){
 module.exports={enabled,makeLegacyReconciliation,
   status:args=>service().status(args),
   preview:args=>service().preview(args),
+  preflight:args=>service().preflight(args),
   review:args=>service().review(args)};
