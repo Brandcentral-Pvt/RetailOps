@@ -154,6 +154,18 @@ async function readIssues(tx,sql,portfolio){
  }
  return byItem;
 }
+
+function brandSummaries(items){
+ const groups=new Map();
+ for(const r of items){const brand=r.catalog.brand||null,key=JSON.stringify([r.sellerId,brand]);if(!groups.has(key))groups.set(key,{sellerId:r.sellerId,brand,rows:[]});groups.get(key).rows.push(r);}
+ return [...groups.entries()].map(([key,{sellerId,brand,rows}])=>{
+   const current=rows.filter(r=>r.gms.currentCoverage==='OBSERVED_DAYS_COMPLETE'),previous=rows.filter(r=>r.gms.previousCoverage==='OBSERVED_DAYS_COMPLETE');
+   const project=(rs,k,scale)=>rs.length===rows.length?exactSum(rs.map(r=>r.gms),k,scale):null;
+   return {key,sellerId,brand,eligibleItems:rows.length,currentCompleteItems:current.length,previousCompleteItems:previous.length,
+     currentRevenue:project(current,'currentRevenue',2),previousRevenue:project(previous,'previousRevenue',2),currentUnits:project(current,'currentUnits',0),previousUnits:project(previous,'previousUnits',0),
+     basis:'ACTIVE_CATALOG_BRAND_COMPLETE_OBSERVED_ITEMS'};
+ }).sort((a,b)=>a.key.localeCompare(b.key));
+}
 async function readCapture({tx,sql,portfolio,window,p,profile,nowUtc}){
  assertIndia(portfolio);
  const catalog=await readCatalog(tx,sql,portfolio,p);
@@ -186,8 +198,8 @@ async function readCapture({tx,sql,portfolio,window,p,profile,nowUtc}){
  const ranked=performance.cohort([...items,...sellerRows],p);
  const rows=ranked.rows.sort((a,b)=>a.subjectKey.localeCompare(b.subjectKey));
  return {rows,meta:{profile,window,capturedAtUtc:nowUtc,currency:'INR',calendarBasis:'GMS_SOURCE_CALENDAR_DATES',catalogCount:catalog.length,eligibleCatalogCount:items.length,excludedInvalidAsins:catalog.length-items.length,
-   sellerCount:portfolio.length,cohorts:ranked.summaries,sources:{gms:'DASHBOARD_CANONICAL_OWNER_MAPPING_AND_GMS_PROJECTIONS',ads:p.includeAds?'CANONICAL_DAILY_ADS_METRICS':'NOT_CONFIGURED',
+   sellerCount:portfolio.length,cohorts:ranked.summaries,brandSummaries:brandSummaries(items),sources:{gms:'DASHBOARD_CANONICAL_OWNER_MAPPING_AND_GMS_PROJECTIONS',ads:p.includeAds?'CANONICAL_DAILY_ADS_METRICS':'NOT_CONFIGURED',
      targets:p.includeTargets?'EXACT_PERIOD_OR_STORED_DAILY_GMS_TARGET_DEFINITIONS':'NOT_CONFIGURED',catalog:'RETAILOPS_CATALOG_DATABASE_CLOCK',issues:'EXISTING_SCOPED_BUSINESS_REFERENCES',externalLiveSources:'NOT_CONNECTED'},
-   coverageNotes:['GMS and Ads coverage counts observed dates and populated facts, not independently certified complete imports.','Positive contribution cohort uses the full eligible observed catalog, not a page. Unknown and non-positive items remain visible.','Seller GMS totals include mapped historical catalog facts; eligible active ASIN cohort is a different population.','Manual check observations are not independently verified. No business incident is created or closed.']}};
+   coverageNotes:['GMS and Ads coverage counts observed dates and populated facts, not independently certified complete imports.','Positive contribution cohort uses the full eligible observed catalog, not a page. Unknown and non-positive items remain visible.','Seller GMS totals include mapped historical catalog facts; active catalog brand breakdown and ASIN cohort are different populations. Brand totals are unknown if any eligible item lacks full observed-day coverage.','Manual check observations are not independently verified. No business incident is created or closed.']}};
 }
 module.exports={readCapture,assertIndia,readGms,readAds,readTargets,adsValue};
