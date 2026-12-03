@@ -82,7 +82,7 @@ class RecurringTaskScheduler {
                     if (!action) return false;
                     const recurring = JSON.parse(action.Recurring || '{}');
                     if (!recurring.enabled || !recurring.nextOccurrence || !Number.isFinite(new Date(recurring.nextOccurrence).valueOf()) || new Date(recurring.nextOccurrence) > now) return false;
-                    if (!isObjectiveAction(action)) await taskRuntimeControl.assertAllowed('admit', { transaction: tx, force: true });
+                    if (!isObjectiveAction(action)) { await require('./legacyTaskAdmission').assertAllowed(tx); await taskRuntimeControl.assertAllowed('admit', { transaction: tx, force: true }); }
                     const newId = generateId();
                     const nextOccurrence = this.calculateNextOccurrence(recurring);
                     const timeTracking = JSON.parse(action.TimeTracking || '{}');
