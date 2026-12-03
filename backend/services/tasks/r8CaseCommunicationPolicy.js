@@ -54,6 +54,8 @@ function config(input,profileKey){
    new Set(input.approvedSourceKeys).size!==input.approvedSourceKeys.length)
    throw err('R8 documented sources must be explicitly approved.');
  const sourceKeys=[...input.approvedSourceKeys].sort();
+ if(profileKey==='SUPPORT_CASES'&&!sourceKeys.includes('MANUAL_PORTAL'))
+   throw err('Registering a documented external case requires reviewed MANUAL_PORTAL source.');
  const fallbackQueue=id(input.fallbackQueue,'fallback escalation queue');
  if(profileKey==='SELLER_COMMUNICATION'){
    exact(input.responseTargetsMinutes,['WHATSAPP','PHONE','EMAIL'],'approved channel clock');
