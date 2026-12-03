@@ -410,11 +410,11 @@ function HistoricalTaskTemplatesPage() {
   </div></div>;
 }
 
-export default function TaskTemplatesPage() {
+export default function TaskTemplatesPage({canonicalOnly=false}={}) {
   const [params] = useSearchParams();
   // Explicit historical URLs preserve their existing handler. New canonical
   // definitions use this same application entry and their own durable API.
-  if (['existing', 'versioned'].includes(params.get('taskSystem')) || params.get('edit') || params.get('clone')) return <HistoricalTaskTemplatesPage />;
+  if (!canonicalOnly && (['existing', 'versioned'].includes(params.get('taskSystem')) || params.get('edit') || params.get('clone'))) return <HistoricalTaskTemplatesPage />;
   if (params.get('new') === '1' && params.get('profile')) return <CanonicalTemplateEditor key={params.get('profile')} initialProfileKey={params.get('profile')} />;
   return <CanonicalTemplateLibrary />;
 }
