@@ -35,12 +35,12 @@ function money(x,label) {
 }
 const digest=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const currencies=['INR','USD','EUR','GBP'];
-const eventKinds=['IMPORT_PREPARED','IMPORT_ACCEPTED','IMPORT_REJECTED',
+const eventKinds=Object.freeze(['IMPORT_PREPARED','IMPORT_ACCEPTED','IMPORT_REJECTED',
  'SELLER_ACCEPTED','PRICE_DISPUTED','PRICE_CORRECTED','QUANTITY_REINSTATED',
  'EXTENSION_REQUESTED','EXTENSION_CONFIRMED','REOPEN_REQUESTED',
  'REOPEN_CONFIRMED','CLOSE_REQUESTED','CLOSE_CONFIRMED',
  'ACCOUNTS_HANDOFF_REQUESTED','ACCOUNTS_HANDOFF_ACCEPTED',
- 'INVOICE_RECORDED','EXCEPTION_RAISED','EXCEPTION_RESOLVED'];
+ 'INVOICE_RECORDED','EXCEPTION_RAISED','EXCEPTION_RESOLVED']);
 function policy(raw) {
   exact(raw,['timeZone','workdays','receiveWeekday','confirmWeekday',
     'receiveCutoffLocal','confirmCutoffLocal','eligibleFcCodes',
