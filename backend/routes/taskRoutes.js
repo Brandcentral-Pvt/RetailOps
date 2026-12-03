@@ -9,6 +9,7 @@ const {
     deleteTask
 } = require('../controllers/taskController');
 
+router.use(auth,require('../middleware/r15LegacyBoundary').boundary({admission:req=>req.method==='POST'&&req.path==='/generate'}));
 router.post('/generate', auth, generateTasks);
 router.get('/', auth, getTasks);
 router.put('/:id/status', auth, updateTaskStatus);
