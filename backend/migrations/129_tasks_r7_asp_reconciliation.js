@@ -6,7 +6,7 @@ const TABLES=Object.freeze([
  'PemsR7AspPolicies','PemsR7ApprovedBaselines','PemsR7AspItems',
  'PemsR7Observations','PemsR7PriceCases','PemsR7Submissions',
  'PemsR7ReviewRows','PemsR7VendorHandoffs','PemsR7VendorEvents',
- 'PemsR7Rechecks','PemsR7RecheckReviews'
+ 'PemsR7Rechecks'
 ]);
 const IMMUTABLE=Object.freeze(TABLES.filter(x=>x!=='PemsR7VendorHandoffs'));
 async function up(pool,sql){
