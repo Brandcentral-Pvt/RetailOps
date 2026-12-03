@@ -2,7 +2,7 @@
 // Read-only adapter over the same owner mapping, exact GMS projections, Ads
 // aggregation and target-period logic used by the existing financial surfaces.
 const {buildOwnerBatch}=require('../dashboardFinancialRead');
-const {metricProjection,exactSum}=require('../dashboardFinancialMetrics');
+const {metricProjection,exactSum,percentage}=require('../dashboardFinancialMetrics');
 const {aggregateProjection,shapeSummary}=require('../adsCanonicalMetrics');
 const {targetPeriod,shapeTarget}=require('../dashboardTargets');
 const {resolveContext}=require('../adsCanonicalScope');
@@ -13,7 +13,7 @@ const number=v=>v==null||!Number.isFinite(Number(v))?null:Number(v);
 const idKey=(seller,asin)=>JSON.stringify([seller,asin]);
 const sourceScope=(portfolio)=>({unrestricted:false,empty:false,isGlobal:false,sellerIds:portfolio.map(s=>s.Id).sort()});
 function assertIndia(portfolio){
- if(!portfolio.length||portfolio.some(s=>!s.IsActive||resolveContext(s)?.marketplace!=='amazon.in'||resolveContext(s)?.currency!=='INR'))
+ if(!portfolio.length||portfolio.some(s=>!s.IsActive||s.Marketplace!=='amazon.in'||resolveContext(s)?.marketplace!=='amazon.in'||resolveContext(s)?.currency!=='INR'))
    throw invalid('R12 requires active Amazon India sellers with the reviewed INR financial source basis.');
 }
 function periodProjection(){
@@ -27,11 +27,12 @@ async function readGms(tx,sql,portfolio,w){
  const scope=sourceScope(portfolio),q=tx.request().input('prevStart',sql.VarChar(10),w.previous.from).input('endDate',sql.VarChar(10),w.current.to).input('startDate',sql.VarChar(10),w.current.from);
  scope.sellerIds.forEach((id,i)=>q.input('dashSeller_'+i,sql.VarChar(50),id));
  const result=await q.query(buildOwnerBatch(scope)+
-   "SELECT g.SellerId sellerId,g.CatalogId catalogId,"+periodProjection()+" FROM #DashGms g GROUP BY g.SellerId,g.CatalogId;"+
+   "SELECT TOP(50001) g.SellerId sellerId,g.CatalogId catalogId,"+periodProjection()+" FROM #DashGms g GROUP BY g.SellerId,g.CatalogId;"+
    "SELECT g.SellerId sellerId,"+periodProjection()+" FROM #DashGms g GROUP BY g.SellerId;"+
    "SELECT g.SellerId,CONVERT(char(10),g.Date,23) AS [Date],"+metricProjection('g.OrderedRevenue','Revenue')+" FROM #DashGms g WHERE g.Date>=@startDate GROUP BY g.SellerId,g.Date;"+
    "DROP TABLE #DashGms;");
  if(result.recordsets?.length!==3)throw conflict('Canonical GMS source returned incomplete recordsets.');
+ if(result.recordsets[0].length>50000)throw invalid('GMS source exceeds bounded capture size. Narrow the assignment.');
  return {items:result.recordsets[0],sellers:result.recordsets[1],daily:result.recordsets[2]};
 }
 function adsValue(row,days){
@@ -68,18 +69,50 @@ async function readTargets(tx,sql,portfolio,w,gmsDaily){
    "(UPPER(t.TargetType)='MONTHLY' AND t.[Month] BETWEEN 1 AND 12 AND t.[Year]*100+t.[Month] BETWEEN YEAR(CONVERT(date,@from,23))*100+MONTH(CONVERT(date,@from,23)) AND YEAR(CONVERT(date,@to,23))*100+MONTH(CONVERT(date,@to,23)))) "+
    "ORDER BY t.SellerId,t.[Year],t.[Month],t.Id;");
  if(result.recordset.length>1000)throw invalid('Target source exceeds bounded capture size.');
+ const ids=result.recordset.map(t=>t.Id);
+ const dailyDefinitions=ids.length?(await tx.request().input('targets',sql.NVarChar(sql.MAX),JSON.stringify(ids)).input('from',sql.VarChar(10),w.current.from).input('to',sql.VarChar(10),w.current.to).query(
+   "SELECT TOP(50001) b.Id,b.TargetId,CONVERT(char(10),b.SpecificDate,23) [Date],CONVERT(varchar(50),b.TargetValue) TargetValue FROM dbo.GmsTargetBreakdowns b JOIN OPENJSON(@targets) WITH(id varchar(50) '$') x ON x.id=b.TargetId WHERE UPPER(b.PeriodType)='DAY' AND b.SpecificDate>=CONVERT(date,@from,23) AND b.SpecificDate<=CONVERT(date,@to,23) ORDER BY b.TargetId,b.SpecificDate,b.Id")).recordset:[];
+ if(dailyDefinitions.length>50000)throw invalid('Daily target breakdowns exceed bounded capture size.');
  const targetMap=new Map();
+ const days=Array.from({length:w.current.days},(_,i)=>new Date(Date.parse(w.current.from+'T00:00:00Z')+i*86400000).toISOString().slice(0,10));
  for(const seller of portfolio){
    const definitions=result.recordset.filter(t=>t.SellerId===seller.Id).map(t=>({...t,period:targetPeriod(t)})).filter(t=>t.period);
+   const targetIds=new Set(definitions.map(t=>t.Id));
+   const breakdowns=dailyDefinitions.filter(d=>targetIds.has(d.TargetId));
    const matching=definitions.filter(t=>t.period.start===w.current.from&&t.period.end===w.current.to);
-   const base={definitions,definitionHash:performance.hash(definitions),attainmentPct:null,actual:null,target:null,status:!definitions.length?'MISSING_TARGET':!matching.length?'INCOMPATIBLE_PERIOD':matching.length!==1?'CONFLICTING_TARGET':'UNKNOWN',currency:'INR'};
+   const base={definitions,breakdowns,definitionHash:performance.hash({definitions,breakdowns}),attainmentPct:null,actual:null,target:null,status:!definitions.length?'MISSING_TARGET':'INCOMPATIBLE_PERIOD',currency:'INR',basis:null};
+   if(matching.length>1){base.status='CONFLICTING_TARGET';targetMap.set(seller.Id,base);continue;}
    if(matching.length===1){
-     const t=matching[0],target=Number(t.TotalTargetValue);
-     const shaped=shapeTarget(t,{today:w.current.to,gmsRows:gmsDaily,adsRows:[]});
-     base.target=t.TotalTargetValue;base.targetId=t.Id;base.coverage=shaped.coverage;
+     const t=matching[0],target=Number(t.TotalTargetValue),shaped=shapeTarget(t,{today:w.current.to,gmsRows:gmsDaily,adsRows:[]});
+     base.target=t.TotalTargetValue;base.targetId=t.Id;base.coverage=shaped.coverage;base.basis='EXACT_FULL_TARGET_PERIOD';
      if(!Number.isFinite(target)||target<=0)base.status='ZERO_OR_INVALID_TARGET';
      else if(!shaped.coverage.complete||shaped.overallAchieved===null||shaped.progress===null)base.status='INSUFFICIENT_OBSERVED_COVERAGE';
      else{base.status='COMPARABLE';base.actual=shaped.overallAchieved;base.attainmentPct=shaped.progress;}
+   }else if(definitions.length){
+     const selected=[];let conflictFound=false;
+     for(const day of days){
+       const covering=definitions.filter(t=>t.period.start<=day&&t.period.end>=day);
+       // Match canonical target preference: a stored monthly definition
+       // takes precedence over a yearly plan. Never invent a daily amount.
+       const monthly=covering.filter(t=>t.TargetType==='MONTHLY'),candidates=monthly.length?monthly:covering.filter(t=>t.TargetType==='YEARLY');
+       if(candidates.length>1){conflictFound=true;break;}
+       if(candidates.length!==1)continue;
+       const matches=breakdowns.filter(d=>d.TargetId===candidates[0].Id&&d.Date===day);
+       if(matches.length>1){conflictFound=true;break;}
+       if(matches.length===1&&matches[0].TargetValue!=null)selected.push(matches[0]);
+     }
+     base.basis='EXPLICIT_DAILY_TARGET_BREAKDOWNS';base.selectedBreakdownIds=selected.map(x=>x.Id);base.targetCoveredDays=selected.length;
+     if(conflictFound)base.status='CONFLICTING_TARGET';
+     else if(selected.length!==days.length)base.status='MISSING_DAILY_TARGET_COVERAGE';
+     else{
+       const target=exactSum(selected,'TargetValue');
+       const actualRows=gmsDaily.filter(x=>x.SellerId===seller.Id),coveredDays=new Set(actualRows.map(x=>x.Date)).size;
+       const actual=exactSum(actualRows,'Revenue');
+       base.target=target===null?null:String(target);base.coverage={coveredDays,expectedDays:days.length,complete:coveredDays===days.length&&actual!==null};
+       if(target===null||target<=0||selected.some(x=>Number(x.TargetValue)<0))base.status='ZERO_OR_INVALID_TARGET';
+       else if(!base.coverage.complete)base.status='INSUFFICIENT_OBSERVED_COVERAGE';
+       else{base.status='COMPARABLE';base.actual=actual;base.attainmentPct=percentage(actual,target);}
+     }
    }
    targetMap.set(seller.Id,base);
  }
@@ -154,7 +187,7 @@ async function readCapture({tx,sql,portfolio,window,p,profile,nowUtc}){
  const rows=ranked.rows.sort((a,b)=>a.subjectKey.localeCompare(b.subjectKey));
  return {rows,meta:{profile,window,capturedAtUtc:nowUtc,currency:'INR',calendarBasis:'GMS_SOURCE_CALENDAR_DATES',catalogCount:catalog.length,eligibleCatalogCount:items.length,excludedInvalidAsins:catalog.length-items.length,
    sellerCount:portfolio.length,cohorts:ranked.summaries,sources:{gms:'DASHBOARD_CANONICAL_OWNER_MAPPING_AND_GMS_PROJECTIONS',ads:p.includeAds?'CANONICAL_DAILY_ADS_METRICS':'NOT_CONFIGURED',
-     targets:p.includeTargets?'EXACT_WINDOW_GMS_TARGET_DEFINITIONS':'NOT_CONFIGURED',catalog:'RETAILOPS_CATALOG_DATABASE_CLOCK',issues:'EXISTING_SCOPED_BUSINESS_REFERENCES',externalLiveSources:'NOT_CONNECTED'},
+     targets:p.includeTargets?'EXACT_PERIOD_OR_STORED_DAILY_GMS_TARGET_DEFINITIONS':'NOT_CONFIGURED',catalog:'RETAILOPS_CATALOG_DATABASE_CLOCK',issues:'EXISTING_SCOPED_BUSINESS_REFERENCES',externalLiveSources:'NOT_CONNECTED'},
    coverageNotes:['GMS and Ads coverage counts observed dates and populated facts, not independently certified complete imports.','Positive contribution cohort uses the full eligible observed catalog, not a page. Unknown and non-positive items remain visible.','Seller GMS totals include mapped historical catalog facts; eligible active ASIN cohort is a different population.','Manual check observations are not independently verified. No business incident is created or closed.']}};
 }
 module.exports={readCapture,assertIndia,readGms,readAds,readTargets,adsValue};
