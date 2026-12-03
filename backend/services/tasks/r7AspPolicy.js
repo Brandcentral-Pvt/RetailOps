@@ -93,8 +93,9 @@ function baseline(input){
 function observed(input){
   strict(input,['itemId','price','currency','taxBasis','unitBasis','source',
     'observedAtUtc','receiptId','provenance','note'],'observed ASP');
-  if(!SOURCES.includes(input.source)||!['REPORT','MANUAL'].includes(input.provenance))
-    throw invalid('Observed source/provenance must be explicit. Provider proof is not accepted from an employee.');
+  if(!SOURCES.includes(input.source)||!['REPORT','MANUAL'].includes(input.provenance)||
+    input.currency!=='INR'||!TAX.includes(input.taxBasis)||!UNIT.includes(input.unitBasis))
+    throw invalid('Observed ASP requires INR, explicit tax/unit basis and an approved manual or report source.');
   return {
     itemId:id(input.itemId),pricePaise:money(input.price),
     currency:input.currency,
