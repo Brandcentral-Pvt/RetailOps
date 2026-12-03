@@ -1,3 +1,4 @@
+import OperationalR14Console from '../components/OperationalR14Console';
 import React, { lazy, Suspense } from 'react';
 import { Alert, Spin, Tabs } from 'antd';
 import { useSearchParams } from 'react-router-dom';
@@ -23,5 +24,5 @@ function ExistingTaskReports() {
 }
 
 export default function TaskReportsPage() {
-  return <TaskOversightPage mode="reports"><ExistingTaskReports /></TaskOversightPage>;
+  return <><OperationalR14Console mode="management" /><TaskOversightPage mode="reports"><ExistingTaskReports /></TaskOversightPage></>;
 }
