@@ -326,6 +326,80 @@ suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
     process.env.TASKS_R6_TRUSTED_STOCK_ENABLED='false';
   }
  });
+ test('R6.4 exact legacy preview, independent review and newer contradictory report cannot close the original OOS case',async()=>{
+  const reconTime={at:Date.now()+66*60000};
+  const recon=reconciliation.makeLegacyReconciliation({...deps(),
+    clock:()=>new Date(reconTime.at)});
+  await query("INSERT dbo.OosRuns(Id,SellerId,Channel) "+
+    "VALUES('historical-run','s1','amazon.in')");
+  await query("INSERT dbo.OosObservations(Id,RunId,SellerId,Channel,AsinCode,"+
+    "Source,SourceTimestamp,RawQuantity,RawAvailability,RawStatus) "+
+    "VALUES('legacy-obs','historical-run','s1','amazon.in','B000000001',"+
+    "'BRANDCENTRAL',@observed,0,'Currently unavailable.','OUT_OF_STOCK')",{
+    observed:new Date(Date.now()+40*60000)
+  });
+  expect((await recon.status({actorId:'worker'})).enabled).toBe(true);
+  const viewed=await recon.preview({actorId:'worker',taskId,page:1,limit:25});
+  expect(viewed.pagination.total).toBe(1);
+  expect(viewed.liveProviderCertified).toBe(false);
+  expect(viewed.automatedLegacyClosure).toBe(false);
+  expect(viewed.pageSummary.evidenceMatched).toBe(1);
+  const item=viewed.items[0];
+  expect(item.status).toBe('EVIDENCE_MATCHED');
+  expect(item.allowLegacyClosure).toBe(false);
+  expect(item.legacySignal.source).toBe('BRAND_CENTRAL');
+  const command={actorId:'reviewer',taskId,requestId:'r64-first-source-review',
+    expectedRevision:viewed.taskRevision,review:{
+      itemId,snapshotHash:item.snapshotHash,decision:'ACKNOWLEDGED',
+      reason:'Independently reviewed the exact seller, incident and source receipt'
+    }};
+  await expect(recon.review({...command,actorId:'worker',requestId:id()}))
+    .rejects.toHaveProperty('status',403);
+  const acknowledged=await recon.review(command);
+  expect(acknowledged).toMatchObject({decision:'ACKNOWLEDGED',
+    legacyClosed:false,providerCertified:false});
+  expect((await recon.review(command)).replayed).toBe(true);
+  expect((await rows("SELECT Status FROM dbo.OosIncidents WHERE Id='oos-old-1'"))[0].Status)
+    .toBe('OPEN');
+  expect((await rows(
+    "SELECT COUNT(*) n FROM dbo.PemsR6LegacyReconciliationReviews"))[0].n).toBe(1);
+  await expect(query("UPDATE dbo.PemsR6LegacyReconciliationReviews SET Decision='HOLD'"))
+    .rejects.toThrow();
+
+  // A newer legacy report contradicts the old receipt. The saved review
+  // remains immutable but cannot be silently reused for a new decision.
+  reconTime.at=Date.now()+70*60000;
+  await query("UPDATE dbo.OosObservations SET SourceTimestamp=@observed,"+
+    "RawAvailability='OUT OF STOCK',RawQuantity=0 WHERE Id='legacy-obs'",{
+    observed:new Date(Date.now()+67*60000)
+  });
+  const refreshed=await recon.preview({actorId:'reviewer',taskId});
+  expect(refreshed.items[0].status).toBe('HOLD');
+  expect(refreshed.items[0].blockers).toContain('NEWER_LEGACY_OUT_OF_STOCK');
+  expect(refreshed.items[0].snapshotHash).not.toBe(item.snapshotHash);
+  await expect(recon.review({...command,requestId:'r64-old-hash'}))
+    .rejects.toHaveProperty('status',409);
+  await expect(recon.review({...command,requestId:'r64-false-ack',
+    review:{...command.review,snapshotHash:refreshed.items[0].snapshotHash}}))
+    .rejects.toHaveProperty('status',409);
+  const hold=await recon.review({...command,requestId:'r64-current-hold',
+    review:{...command.review,snapshotHash:refreshed.items[0].snapshotHash,
+      decision:'REQUEST_REFRESH',
+      reason:'A newer out of stock legacy observation requires a fresh source check'}});
+  expect(hold).toMatchObject({decision:'REQUEST_REFRESH',legacyClosed:false});
+  expect((await rows("SELECT Status FROM dbo.OosIncidents WHERE Id='oos-old-1'"))[0].Status)
+    .toBe('OPEN');
+  await query("UPDATE dbo.Users SET IsActive=0 WHERE Id='reviewer'");
+  try{
+    await expect(recon.review({...command,requestId:'r64-revoked-reviewer'}))
+      .rejects.toHaveProperty('status',403);
+  }finally{await query("UPDATE dbo.Users SET IsActive=1 WHERE Id='reviewer'");}
+  process.env.TASKS_R6_RECONCILIATION_ENABLED='false';
+  try{
+    await expect(recon.preview({actorId:'reviewer',taskId}))
+      .rejects.toHaveProperty('status',409);
+  }finally{process.env.TASKS_R6_RECONCILIATION_ENABLED='true';}
+ });
  test('crashed lease is reclaimed once and unavailable verification escalates without recovery',async()=>{
   const worker=verifier.makeVerificationR6(deps());
   const t=Date.now();
