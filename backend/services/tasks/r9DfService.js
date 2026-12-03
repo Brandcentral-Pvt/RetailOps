@@ -327,8 +327,162 @@ function makeDfR9({sql,getPool,resolveAccessProfile,security,explicitSeller,
    });
  }
 
+ async function importOrders({actorId,taskId,requestId,expectedRevision,orders}){
+   const command=contracts.command({requestId,expectedRevision});
+   if(!Array.isArray(orders)||!orders.length||orders.length>200)
+     throw invalid('Record 1 to 200 external DF shipment identities.');
+   const entries=orders.map(df.order);
+   const identities=new Set(entries.map(x=>[
+     x.sellerId,x.marketplace,x.sourceAccountId,
+     x.externalOrderId,x.shipmentId].join('\x1f')));
+   if(identities.size!==entries.length)
+     throw invalid('An imported batch repeats the same seller/order/shipment identity.');
+   return transaction('write',async tx=>{
+     const state=await authorized(tx,actorId,taskId,'execute');
+     const {user,row,config}=state;
+     if(row.Status!=='IN_PROGRESS'||row.ReplacementRevision!==expectedRevision)
+       throw conflict('Start DF operations before admitting orders into this task.');
+     const receipt=await db.receipt(tx,'R9_IMPORT',row.Id,user.Id,command,{entries});
+     if(receipt.replay)return receipt.replay;
+     if(entries.some(x=>!config.sourceProvenances.includes(x.sourceProvenance)))
+       throw invalid('Source evidence provenance not approved by the DF template.');
+     for(const x of entries){
+       sellerScope(state,x.sellerId,x.marketplace);
+       if(Date.parse(x.observedAtUtc)>Date.parse(now()))
+         throw invalid('DF order source observation cannot occur in the future.');
+     }
+     const base=(await tx.request().input('rows',sql.NVarChar(sql.MAX),
+       JSON.stringify(entries)).query(
+       "SELECT o.* FROM dbo.PemsR9Orders o WITH(UPDLOCK,HOLDLOCK) "+
+       "JOIN OPENJSON(@rows) WITH("+
+       "SellerId varchar(50) '$.sellerId',Marketplace varchar(50) '$.marketplace',"+
+       "SourceAccountId nvarchar(100) '$.sourceAccountId',"+
+       "ExternalOrderId nvarchar(120) '$.externalOrderId',"+
+       "ShipmentId nvarchar(120) '$.shipmentId') x "+
+       "ON o.SellerId=x.SellerId AND o.Marketplace=x.Marketplace "+
+       "AND o.SourceAccountId=x.SourceAccountId "+
+       "AND o.ExternalOrderId=x.ExternalOrderId AND o.ShipmentId=x.ShipmentId"
+     )).recordset;
+     const results=[];
+     await grantWrite(tx,sql,row.Id);
+     for(const x of entries){
+       const prior=base.find(o=>o.SellerId===x.sellerId&&
+         o.Marketplace===security.market(x.marketplace)&&
+         o.SourceAccountId===x.sourceAccountId&&
+         o.ExternalOrderId===x.externalOrderId&&o.ShipmentId===x.shipmentId);
+       if(prior&&(
+         prior.WarehouseId!==x.warehouseId||prior.Carrier!==x.carrier||
+         prior.SourcePath!==x.sourcePath))
+         throw conflict('An existing exact shipment has a different warehouse, carrier or source path.');
+       const orderId=prior?.Id||generateId();
+       if(!prior){
+         await tx.request().input('id',sql.VarChar(50),orderId)
+           .input('seller',sql.VarChar(50),x.sellerId)
+           .input('market',sql.VarChar(50),security.market(x.marketplace))
+           .input('account',sql.NVarChar(100),x.sourceAccountId)
+           .input('order',sql.NVarChar(120),x.externalOrderId)
+           .input('shipment',sql.NVarChar(120),x.shipmentId)
+           .input('warehouse',sql.NVarChar(100),x.warehouseId)
+           .input('carrier',sql.NVarChar(100),x.carrier)
+           .input('source',sql.VarChar(25),x.sourcePath)
+           .input('reason',sql.NVarChar(1200),x.fallbackReason)
+           .input('printer',sql.Bit,x.printerReady)
+           .input('qz',sql.Bit,x.qzTrayReady)
+           .input('observed',sql.DateTime2(3),new Date(x.observedAtUtc))
+           .input('due',sql.DateTime2(3),new Date(x.processingDueAtUtc))
+           .input('receipt',sql.NVarChar(200),x.sourceReceipt)
+           .input('provenance',sql.VarChar(35),x.sourceProvenance)
+           .input('actor',sql.VarChar(50),user.Id).query(
+           "INSERT dbo.PemsR9Orders(Id,SellerId,Marketplace,SourceAccountId,"+
+           "ExternalOrderId,ShipmentId,WarehouseId,Carrier,SourcePath,FallbackReason,"+
+           "PrinterReady,QzTrayReady,ObservedAtUtc,ProcessingDueAtUtc,"+
+           "SourceReceipt,SourceProvenance,CreatedBy) "+
+           "VALUES(@id,@seller,@market,@account,@order,@shipment,@warehouse,"+
+           "@carrier,@source,@reason,@printer,@qz,@observed,@due,@receipt,"+
+           "@provenance,@actor)"
+         );
+       }
+       const existing=(await tx.request().input('task',sql.VarChar(50),row.Id)
+         .input('order',sql.VarChar(50),orderId).query(
+         "SELECT TOP(1) Id FROM dbo.PemsR9TaskBindings WITH(UPDLOCK,HOLDLOCK) "+
+         "WHERE TaskInstanceId=@task AND OrderId=@order"
+       )).recordset[0];
+       let bindingId=existing?.Id;
+       if(!bindingId){
+         bindingId=generateId();
+         const identity={sellerId:x.sellerId,
+           marketplace:security.market(x.marketplace),account:x.sourceAccountId,
+           order:x.externalOrderId,shipment:x.shipmentId};
+         const attrs={warehouseId:x.warehouseId,carrier:x.carrier,
+           sourcePath:x.sourcePath,sourceReceipt:x.sourceReceipt,
+           observedAtUtc:x.observedAtUtc,processingDueAtUtc:x.processingDueAtUtc,
+           fallbackReason:x.fallbackReason,printerReady:x.printerReady,
+           qzTrayReady:x.qzTrayReady,orderId};
+         await tx.request().input('id',sql.VarChar(50),bindingId)
+           .input('task',sql.VarChar(50),row.Id)
+           .input('seller',sql.VarChar(50),x.sellerId)
+           .input('market',sql.VarChar(50),security.market(x.marketplace))
+           .input('account',sql.NVarChar(100),x.sourceAccountId)
+           .input('identity',sql.NVarChar(sql.MAX),JSON.stringify(identity))
+           .input('hash',sql.Char(64),df.hash(identity))
+           .input('attrs',sql.NVarChar(sql.MAX),JSON.stringify(attrs))
+           .input('actor',sql.VarChar(50),user.Id).query(
+           "INSERT dbo.PemsTaskBusinessItems(Id,TaskInstanceId,SellerId,Marketplace,"+
+           "Kind,SourceAccountId,IdentityJson,IdentityHash,AttributesJson,CreatedBy,UpdatedBy) "+
+           "VALUES(@id,@task,@seller,@market,'ORDER_SHIPMENT',@account,"+
+           "@identity,@hash,@attrs,@actor,@actor)"
+         );
+         await tx.request().input('id',sql.VarChar(50),bindingId)
+           .input('task',sql.VarChar(50),row.Id)
+           .input('order',sql.VarChar(50),orderId)
+           .input('seller',sql.VarChar(50),x.sellerId)
+           .input('market',sql.VarChar(50),security.market(x.marketplace))
+           .input('actor',sql.VarChar(50),user.Id).query(
+           "INSERT dbo.PemsR9TaskBindings(Id,TaskInstanceId,OrderId,SellerId,"+
+           "Marketplace,CreatedBy) VALUES(@id,@task,@order,@seller,@market,@actor)"
+         );
+       }
+       results.push({orderId,bindingId,reused:Boolean(prior),
+         alreadyInTask:Boolean(existing),sourcePath:x.sourcePath});
+     }
+     const revision=await advance(tx,row,user.Id,row.Status,'DF_ORDERS_REGISTERED',{
+       count:results.length,reused:results.filter(x=>x.reused).length,
+       sourcePaths:[...new Set(entries.map(x=>x.sourcePath))],
+       sourceFeedAuthenticated:false});
+     await revokeWrite(tx,sql,row.Id);
+     return db.putReceipt(tx,'R9_IMPORT',row.Id,user.Id,command,receipt.payloadHash,{
+       taskId:row.Id,revision,records:results,registered:results.length,
+       sourceFeedAuthenticated:false,labelsDownloaded:0
+     });
+   });
+ }
+ async function findExisting({actorId,taskId,sellerId,marketplace,sourceAccountId,
+   externalOrderId,shipmentId}){
+   sellerId=contracts.id(sellerId);
+   marketplace=df.txt(marketplace,'marketplace',1,50);
+   sourceAccountId=df.txt(sourceAccountId,'source account',1,100);
+   externalOrderId=df.txt(externalOrderId,'external order',1,120);
+   shipmentId=df.txt(shipmentId,'shipment',1,120);
+   return transaction(null,async tx=>{
+     const state=await authorized(tx,actorId,taskId,'view');
+     sellerScope(state,sellerId,marketplace);
+     const found=(await tx.request().input('seller',sql.VarChar(50),sellerId)
+       .input('market',sql.VarChar(50),security.market(marketplace))
+       .input('account',sql.NVarChar(100),sourceAccountId)
+       .input('order',sql.NVarChar(120),externalOrderId)
+       .input('shipment',sql.NVarChar(120),shipmentId).query(
+       "SELECT TOP(1) Id id,WarehouseId warehouseId,Carrier carrier,"+
+       "SourcePath sourcePath,ProcessingDueAtUtc processingDueAtUtc "+
+       "FROM dbo.PemsR9Orders WHERE SellerId=@seller AND Marketplace=@market "+
+       "AND SourceAccountId=@account AND ExternalOrderId=@order AND ShipmentId=@shipment"
+     )).recordset[0]||null;
+     return {found:Boolean(found),order:found,
+       exactSellerScope:true,shippingLabelAvailable:false};
+   });
+ }
+
  // R9_MORE
- return {status,publish,publishedPolicy,assign};
+ return {status,publish,publishedPolicy,assign,importOrders,findExisting};
 }
 let live;
 function service(){
@@ -341,5 +495,5 @@ function service(){
  }
  return live;
 }
-const METHODS=['status','publish','publishedPolicy','assign'];
+const METHODS=['status','publish','publishedPolicy','assign','importOrders','findExisting'];
 module.exports={enabled,makeDfR9,...Object.fromEntries(METHODS.map(k=>[k,args=>service()[k](args)]))};
