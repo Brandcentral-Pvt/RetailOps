@@ -1,6 +1,7 @@
 const cron = require('node-cron');
 const { sql, getPool, generateId, withTransaction } = require('../database/db');
 const taskRuntimeControl = require('./taskRuntimeControl');
+const legacyCutover=require('./tasks/r15CutoverService');
 const OBJECTIVE_LINKS = ['GoalId', 'ObjectiveId', 'KeyResultId'];
 const isObjectiveAction = action => OBJECTIVE_LINKS.some(key => action[key] != null);
 const passwordExpiryNotificationService = require('./passwordExpiryNotificationService');
@@ -82,7 +83,7 @@ class RecurringTaskScheduler {
                     if (!action) return false;
                     const recurring = JSON.parse(action.Recurring || '{}');
                     if (!recurring.enabled || !recurring.nextOccurrence || !Number.isFinite(new Date(recurring.nextOccurrence).valueOf()) || new Date(recurring.nextOccurrence) > now) return false;
-                    if (!isObjectiveAction(action)) await taskRuntimeControl.assertAllowed('admit', { transaction: tx, force: true });
+                    if (!isObjectiveAction(action)){await legacyCutover.assertLegacy('admit',{transaction:tx});await taskRuntimeControl.assertAllowed('admit', { transaction: tx, force: true });}
                     const newId = generateId();
                     const nextOccurrence = this.calculateNextOccurrence(recurring);
                     const timeTracking = JSON.parse(action.TimeTracking || '{}');
@@ -177,10 +178,11 @@ class RecurringTaskScheduler {
         // One scan keeps one task-delivery epoch. A cutover cannot revive the
         // remaining reminders in this scan, while Objective reminders remain
         // independent of Tasks control readiness.
-        let taskToken;
+        let taskToken,legacyToken;
         let taskControlError;
         if (result.recordset.some(action => action.Email && !isObjectiveAction(action))) {
             try {
+                legacyToken=await legacyCutover.assertLegacy('deliver');
                 taskToken = await taskRuntimeControl.assertAllowed('deliver', { force: true });
             } catch (err) {
                 if (!taskRuntimeControl.isControlError(err)) throw err;
@@ -192,6 +194,7 @@ class RecurringTaskScheduler {
             try {
                 if (!isObjectiveAction(action)) {
                     if (taskControlError) throw taskControlError;
+                    await legacyCutover.assertLegacy('deliver',{expectedEpoch:legacyToken.epoch,requireEpoch:true});
                     await taskRuntimeControl.assertAllowed('deliver', { force: true, expectedEpoch: taskToken.epoch, requireEpoch: true });
                 }
                 // No database transaction spans the provider request. An
