@@ -12,7 +12,7 @@ test('all release references are explicit, exact SHA and digest are required',()
  assert.equal(transitionInput(req()).mode,'ARCHIVED');
  assert.throws(()=>transitionInput(req(manifest,'ARCHIVED',{evidence:{...refs,buyBoxLiveProof:''}})),/Missing reviewed reference/);
  assert.throws(()=>transitionInput(req(manifest,'ARCHIVED',{manifestHash:'fake'})),/Exact inspected/);
- assert.throws(()=>transitionInput(req(manifest,'ARCHIVED',{evidence:{...refs,revision:'main'}})),/Exact deployed/);
+ assert.throws(()=>transitionInput(req(manifest,'ARCHIVED',{evidence:{...refs,revision:'main-branch'}})),/Exact deployed/);
 });
 test('archive requires pause, current revision, zero unresolved work and enabled profiles',()=>{
  assert.equal(assess(state,manifest,req(),env),true);
