@@ -440,3 +440,225 @@ function BatchDetailsDrawer({task,batch,onClose,denied}){
    </div>
  </Drawer>;
 }
+
+function TaskFrame({taskId,mode,onBack,denied}){
+ const [data,setData]=useState(null),[loading,setLoading]=useState(true),
+   [error,setError]=useState(''),[page,setPage]=useState(1),[seller,setSeller]=useState(''),
+   [importing,setImporting]=useState(false),[stageItem,setStageItem]=useState(null),
+   [timeline,setTimeline]=useState(null),[batch,setBatch]=useState(false),
+   [batchHistory,setBatchHistory]=useState(null),[manifest,setManifest]=useState(false),
+   [closeManifest,setCloseManifest]=useState(null),[sealed,setSealed]=useState(null),
+   [sealedError,setSealedError]=useState(''),[reviewNote,setReviewNote]=useState('');
+ const reload=useCallback(async()=>{
+   setLoading(true);
+   try{
+     const r=await tasksApi.r9Task(taskId,{page,limit:50,sellerId:seller});
+     setData(r.data);setError('');
+   }catch(e){
+     if([401,403].includes(e?.status))denied();
+     else setError(e?.message||'DF order processing is not available.');
+   }finally{setLoading(false);}
+ },[taskId,page,seller,denied]);
+ useEffect(()=>{void reload();},[reload]);
+ const task=data?.task;
+ const active=mode==='employee'&&task?.status==='IN_PROGRESS';
+ const approved=mode==='employee'&&task?.status==='APPROVED';
+ const canReview=mode==='review'&&task?.status==='SUBMITTED'&&data?.submitted;
+ useEffect(()=>{
+   if(!canReview){setSealed(null);return undefined;}
+   let alive=true;setSealedError('');
+   tasksApi.r9Submission(taskId).then(r=>{
+     if(!alive)return;
+     if(!r.data?.complete||r.data?.submission?.id!==data?.submitted?.id)
+       throw new Error('The exact DF submission is missing or has changed.');
+     setSealed(r.data);
+   }).catch(e=>{
+     if(!alive)return;
+     setSealed(null);setSealedError(e?.message||'Sealed DF review unavailable.');
+     if([401,403].includes(e?.status))denied();
+   });
+   return()=>{alive=false;};
+ },[canReview,taskId,data?.submitted?.id,denied]);
+ const cmd=useCommand(reload,denied);
+ const changeStatus=action=>cmd.run('task:'+action,versioned(task,{action}),
+   payload=>tasksApi.r9Command(taskId,payload));
+ const review=decision=>cmd.run('review:'+decision,versioned(task,{
+   submissionId:sealed.submission.id,decision,feedback:reviewNote.trim()||null
+ }),payload=>tasksApi.r9Review(taskId,payload));
+ const grid=[
+   {title:'Order / shipment',key:'identity',width:220,fixed:'left',
+     render:(_,o)=><div><strong>{o.externalOrderId}</strong>
+       <div className="r9-muted">Shipment {o.shipmentId}</div>
+       <div className="r9-muted">Seller {o.sellerId}</div></div>},
+   {title:'Source',dataIndex:'sourcePath',width:150,render:badge},
+   {title:'Warehouse / carrier',key:'provider',width:190,
+     render:(_,o)=><div>{o.warehouseId}<div className="r9-muted">{o.carrier}</div></div>},
+   {title:'Processing due',dataIndex:'processingDueAtUtc',width:190,render:stamp},
+   {title:'Progress',key:'progress',width:335,render:(_,o)=><div className="r9-stage-flags">
+     {[
+       ['Invoice','invoice'],['Label downloaded','label'],['Printed','print'],
+       ['Packed','pack'],['RTD','rtd'],['Manifest','manifest'],
+       ['Pickup ready','pickup'],['Dispatched','dispatch']
+     ].map(([name,key])=><Tag key={key} color={o.stages?.[key]?'green':'default'}>
+       {name}{o.stages?.[key]?' ✓':''}
+     </Tag>)}
+   </div>},
+   {title:'Cutoff',dataIndex:'labelCutoff',width:165,render:v=>v?badge(v):
+     <span className="r9-muted">Awaiting download</span>},
+   {title:'Outcome',dataIndex:'state',width:165,render:badge},
+   {title:'Exception / follow-up',key:'next',width:250,render:(_,o)=>
+     o.exceptionOpen?<div>
+       <strong>{o.nextAction||'Action unavailable'}</strong>
+       <div className="r9-muted">Owner {o.exceptionOwnerId}</div>
+       <div className="r9-muted">Due {stamp(o.nextFollowUpAtUtc)}</div>
+     </div>:<span className="r9-muted">No open exception</span>},
+   {title:'Actions',key:'actions',fixed:'right',width:130,render:(_,o)=>
+     <div className="r9-buttons">
+       <Button size="small" onClick={()=>setTimeline(o)}>Evidence</Button>
+       {(active||(approved&&o.stages?.manifest&&!o.stages?.dispatch))&&
+         <Button size="small" onClick={()=>setStageItem(o)}>Stage</Button>}
+     </div>}
+ ];
+ const rows=data?.items||[],summary=data?.pageSummary;
+ return <section className="r9-panel" data-testid="r9-df-task">
+   <div className="r9-heading">
+     <Button onClick={onBack} icon={<ArrowLeft size={15}/>}>Assignments</Button>
+     <Button onClick={reload} icon={<RefreshCw size={15}/>}
+       loading={loading}>Refresh</Button>
+   </div>
+   {error&&<Alert showIcon type="error" message={error}/>}
+   {loading&&!data?<Spin/>:data&&<>
+     <div className="r9-heading">
+       <div><div className="r9-muted">TASKS / DLY-005 | Version {task.versionId}</div>
+         <Typography.Title level={4}>{task.title}</Typography.Title>
+         <div className="r9-muted">Due {stamp(task.dueAtUtc)} | Revision {task.revision}</div>
+       </div>{badge(task.status)}
+     </div>
+     <Alert showIcon type="info" message={'Download cutoff '+data.config.downloadCutoffLocal+
+       ' ('+data.config.timeZone+')'}
+       description={'The cutoff applies to actual source label downloads, not dispatch. '+
+         'Batches cannot exceed '+data.config.maxLabelsPerBatch+
+         ' labels. Approved terminal condition: '+display(data.config.terminalCondition)+
+         '. Manifest closure is after dispatch only. Manual evidence is never carrier delivery certification.'}/>
+     <div className="r9-metrics">
+       {[
+         ['Orders (current page)',rows.length],
+         ['Evidenced terminal',summary?.terminal??0],
+         ['Open exceptions',summary?.exceptions??0],
+         ['Downloaded late',summary?.lateLabels??0]
+       ].map(([label,value])=><div key={label}>
+         <strong>{value}</strong><span>{label}</span>
+       </div>)}
+     </div>
+     <div className="r9-heading">
+       <Typography.Text type="secondary">
+         {data.pagination?.total??0} source orders in assigned portfolio
+       </Typography.Text>
+       <div className="r9-buttons">
+         {mode==='employee'&&task.status==='ASSIGNED'&&
+           <Button type="primary" onClick={()=>changeStatus('ACCEPT')}>Accept DF work</Button>}
+         {mode==='employee'&&task.status==='ACCEPTED'&&
+           <Button type="primary" onClick={()=>changeStatus('START')}>Start DF processing</Button>}
+         {mode==='employee'&&task.status==='REWORK'&&
+           <Button onClick={()=>changeStatus('RESTART_REWORK')}>Start rework</Button>}
+         {active&&<>
+           <Button onClick={()=>setImporting(true)}>Register source orders</Button>
+           <Button onClick={()=>setBatch(true)}>Label download batch</Button>
+           <Button onClick={()=>setManifest(true)}>Record external manifest</Button>
+           <Button type="primary" onClick={()=>changeStatus('SUBMIT')}>
+             Submit reviewed DF work</Button>
+         </>}
+       </div>
+     </div>
+     {cmd.error&&<Alert type="error" showIcon message={cmd.error}/>}
+     {canReview&&<Card size="small" title="Independent source and shipment review"
+       data-testid="r9-independent-review">
+       <Alert type="warning" showIcon
+         message="Approve recorded work, not carrier delivery or automatic dispatch"
+         description="Inspect the immutable source snapshot. Every shipment must have the configured evidenced terminal stage or a documented exception with an owner and next action."/>
+       {sealedError&&<Alert type="error" showIcon message={sealedError}/>}
+       {!sealed?<Spin/>:<div className="r9-stack">
+         <div className="r9-muted">
+           {sealed.rows.length} exact submitted shipments,
+           hash {sealed.submission.snapshotHash}
+         </div>
+         <div className="r9-submission">
+           {sealed.rows.map(o=><div key={o.orderId}>
+             <strong>{o.externalOrderId} / {o.shipmentId}</strong>
+             <span>{badge(o.state)}</span>
+             {o.exceptionOpen&&<span className="r9-muted">
+               Exception: {o.nextAction}, due {stamp(o.nextFollowUpAtUtc)}
+             </span>}
+             <span className="r9-muted">{display(o.sourcePath)} |
+               {o.labelCutoff?display(o.labelCutoff):'label not downloaded'} |
+               Delivery not certified</span>
+           </div>)}
+         </div>
+         <Field label="Independent review feedback (required for rework)"
+           value={reviewNote} rows={2} onChange={setReviewNote}/>
+         <div className="r9-buttons">
+           <Button type="primary" onClick={()=>review('APPROVE_WORK')}>
+             Accept evidenced work</Button>
+           <Button disabled={reviewNote.trim().length<8}
+             onClick={()=>review('RETURN_REWORK')}>Return for source rework</Button>
+         </div>
+       </div>}
+     </Card>}
+     <div className="r9-heading">
+       <Typography.Title level={5}>Exact seller, order and shipment due board</Typography.Title>
+       <Select style={{minWidth:165}} value={seller}
+         onChange={value=>{setSeller(value);setPage(1);}}
+         options={[{value:'',label:'All assigned sellers'},
+           ...data.sellers.map(s=>({value:s.id,label:s.id}))]}/>
+     </div>
+     <Table size="small" rowKey="id" dataSource={rows} columns={grid}
+       scroll={{x:1800}} pagination={{current:page,pageSize:50,
+         total:data.pagination?.total??0,showSizeChanger:false,onChange:setPage}}/>
+     {!!data.batches?.length&&<Card size="small" title="Label download batch attempts and partial failures">
+       <Table size="small" rowKey="id" dataSource={data.batches}
+         scroll={{x:800}} pagination={false} columns={[
+           {title:'External batch',dataIndex:'batchReference'},
+           {title:'Source',dataIndex:'sourcePath',render:display},
+           {title:'Succeeded',dataIndex:'succeeded'},
+           {title:'Failed',dataIndex:'failed'},
+           {title:'Recorded',dataIndex:'recordedAtUtc',render:stamp},
+           {title:'Per-order results',render:(_,b)=>
+             <Button size="small" onClick={()=>setBatchHistory(b)}>Inspect</Button>}
+         ]}/>
+     </Card>}
+     {!!data.manifests?.length&&<Card size="small" title="Source manifest register and closeout">
+       {data.manifests.map(m=><div key={m.id} className="r9-event">
+         <div className="r9-heading"><strong>{m.externalManifestId}</strong>
+           {badge(m.state)}</div>
+         <div className="r9-muted">{m.sellerId} | {m.warehouseId} |
+           {m.carrier} | {display(m.method)}</div>
+         <div className="r9-muted">Receipt: {m.sourceReceipt}</div>
+         {mode==='employee'&&['IN_PROGRESS','APPROVED'].includes(task.status)&&
+           m.state==='OPEN'&&<Button onClick={()=>setCloseManifest(m)}
+             size="small">Record closure after dispatch</Button>}
+       </div>)}
+     </Card>}
+     {!!data.reviews?.length&&<Card size="small" title="Independent review history">
+       {data.reviews.map(r=><div className="r9-event" key={r.id}>
+         <div>{badge(r.decision)} {stamp(r.reviewedAtUtc)}</div>
+         <div className="r9-muted">{r.feedback||'Accepted source monitoring work'}</div>
+       </div>)}
+     </Card>}
+     {importing&&<SourceImport task={task} denied={denied}
+       onClose={()=>setImporting(false)} onDone={reload}/>}
+     {stageItem&&<StageDrawer task={task} item={stageItem}
+       config={data.config} manifests={data.manifests}
+       onClose={()=>setStageItem(null)} onDone={reload} denied={denied}/>}
+     {timeline&&<Timeline task={task} item={timeline}
+       onClose={()=>setTimeline(null)} denied={denied}/>}
+     {batch&&<LabelBatchDrawer task={task} items={rows}
+       config={data.config} onClose={()=>setBatch(false)} onDone={reload} denied={denied}/>}
+     {batchHistory&&<BatchDetailsDrawer task={task} batch={batchHistory}
+       onClose={()=>setBatchHistory(null)} denied={denied}/>}
+     {manifest&&<ManifestDrawer task={task} items={rows}
+       onClose={()=>setManifest(false)} onDone={reload} denied={denied}/>}
+     {closeManifest&&<ManifestClosure task={task} manifest={closeManifest}
+       onClose={()=>setCloseManifest(null)} onDone={reload} denied={denied}/>}
+   </>}
+ </section>;
+}
