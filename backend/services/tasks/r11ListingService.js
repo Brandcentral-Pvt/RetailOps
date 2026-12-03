@@ -384,11 +384,13 @@ function makeListingR11({sql,getPool,resolveAccessProfile,security,explicitSelle
      const first=b.rows[0];for(const r of b.rows)await catalogCheck(tx,state,r);
      if(b.correctionOf){
        const orig=all.find(x=>x.id===b.correctionOf);if(!orig)throw missing('Original batch is not assigned to this task.');
+       const beforeSubmission=!orig.progress.submittedAtUtc;
+       if(beforeSubmission&&b.correctionRows.length!==orig.batch.rows.length)throw invalid('Replace the complete unsubmitted diff; all rows need new independent approval.');
        for(let i=0;i<b.rows.length;i++){
          const r=b.rows[i],n=b.correctionRows[i],old=orig.batch.rows[n-1],pr=orig.progress.rows[n-1];
          if(!old||!pr||sup.has(orig.id+':'+n)||['sellerId','marketplace','sourceAccountId','catalogId','asin','sku','parentage','parentAsin','parentSku','relationshipType'].some(k=>r[k]!==old[k]))throw invalid('Correction must retain exact original row and variation identity.');
-         if(orig.progress.approval!=='RETURNED'&&!(orig.progress.submittedAtUtc&&(pr.processing==='REJECTED'||(pr.verification==='PARTIAL_OR_UNKNOWN'&&pr.mismatches.length>0))))throw invalid('Only returned, rejected or mismatching rows can be corrected.');
-         if(orig.progress.approval!=='RETURNED'){
+         if(!beforeSubmission&&!(pr.processing==='REJECTED'||(pr.verification==='PARTIAL_OR_UNKNOWN'&&pr.mismatches.length>0)))throw invalid('Only unsubmitted, rejected or mismatching rows can be revised.');
+         if(!beforeSubmission){
            if(Date.parse(r.observedAtUtc)<Date.parse(orig.progress.submittedAtUtc))throw invalid('Correction needs post-submission before snapshot.');
            const allowed=pr.verification==='PARTIAL_OR_UNKNOWN'?pr.mismatches:Object.keys(old.changes);
            if(Object.keys(r.changes).some(k=>!allowed.includes(k))||allowed.some(k=>!Object.hasOwn(r.changes,k)))throw invalid('Correction must address exactly the unresolved fields.');
@@ -427,7 +429,7 @@ function makeListingR11({sql,getPool,resolveAccessProfile,security,explicitSelle
      if(!a)throw missing('Exact assigned listing batch not found.');
      if(e.rowNo?sup.has(a.id+':'+e.rowNo):a.batch.rows.some(r=>sup.has(a.id+':'+r.rowNo)))throw conflict('Superseded row/batch cannot be executed.');
      if(e.occurredAtUtc&&Date.parse(e.occurredAtUtc)>Date.parse(now()))throw invalid('Evidence cannot be future.');
-     if(approval||e.kind==='SUBMITTED_EXTERNAL'){
+     if(e.kind==='APPROVE_DIFF'||e.kind==='SUBMITTED_EXTERNAL'){
        if(a.batch.rows.some(r=>Date.parse(now())-Date.parse(r.observedAtUtc)>config.maxSourceAgeMinutes*60000))throw invalid('Before snapshot is stale; return and prepare a fresh diff.');
      }
      if(e.kind==='SUBMITTED_EXTERNAL'){
