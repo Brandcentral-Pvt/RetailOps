@@ -80,6 +80,39 @@ const tasksApi = {
   // Canonical R6.2 is independent of the read-only legacy continuity.
   // R7: documented Accounting Central ASP, dispute sheet and vendor rechecks.
   // R8: provider-account qualified support cases and documented seller replies.
+  // R9 DLY-005: evidence-backed DF order and shipment processing.
+  r9Status: (options={}) => call('/pems/r9/df/status',options),
+  r9Policy: versionId =>
+    call('/pems/r9/df/templates/'+encodeURIComponent(versionId)+'/policy'),
+  r9Publish: (versionId,body) =>
+    call('/pems/r9/df/templates/'+encodeURIComponent(versionId)+'/publish',{method:'POST',body}),
+  r9Assign: body => call('/pems/r9/df/assignments',{method:'POST',body}),
+  r9Tasks: (mode='employee',page=1,limit=25) =>
+    call(withQuery('/pems/r9/df/tasks',{mode,page,limit})),
+  r9Task: (taskId,filters={}) =>
+    call(withQuery('/pems/r9/df/tasks/'+encodeURIComponent(taskId),filters)),
+  r9Submission: taskId =>
+    call('/pems/r9/df/tasks/'+encodeURIComponent(taskId)+'/submission'),
+  r9Command: (taskId,body) =>
+    call('/pems/r9/df/tasks/'+encodeURIComponent(taskId)+'/commands',{method:'POST',body}),
+  r9Review: (taskId,body) =>
+    call('/pems/r9/df/tasks/'+encodeURIComponent(taskId)+'/reviews',{method:'POST',body}),
+  r9Import: (taskId,body) =>
+    call('/pems/r9/df/tasks/'+encodeURIComponent(taskId)+'/orders',{method:'POST',body}),
+  r9FindExisting: (taskId,params) =>
+    call(withQuery('/pems/r9/df/tasks/'+encodeURIComponent(taskId)+'/find-existing',params)),
+  r9Timeline: (taskId,orderId,params={}) =>
+    call(withQuery('/pems/r9/df/tasks/'+encodeURIComponent(taskId)+'/orders/'+encodeURIComponent(orderId)+'/timeline',params)),
+  r9Stage: (taskId,body) =>
+    call('/pems/r9/df/tasks/'+encodeURIComponent(taskId)+'/stages',{method:'POST',body}),
+  r9LabelBatch: (taskId,body) =>
+    call('/pems/r9/df/tasks/'+encodeURIComponent(taskId)+'/label-batches',{method:'POST',body}),
+  r9BatchDetails: (taskId,batchId,params={}) =>
+    call(withQuery('/pems/r9/df/tasks/'+encodeURIComponent(taskId)+'/label-batches/'+encodeURIComponent(batchId),params)),
+  r9Manifest: (taskId,body) =>
+    call('/pems/r9/df/tasks/'+encodeURIComponent(taskId)+'/manifests',{method:'POST',body}),
+  r9CloseManifest: (taskId,manifestId,body) =>
+    call('/pems/r9/df/tasks/'+encodeURIComponent(taskId)+'/manifests/'+encodeURIComponent(manifestId)+'/close',{method:'POST',body}),
   r8Status: (options={}) => call('/pems/r8/coordination/status',options),
   r8Policy: versionId =>
     call('/pems/r8/coordination/templates/'+encodeURIComponent(versionId)+'/policy'),

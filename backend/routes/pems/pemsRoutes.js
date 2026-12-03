@@ -21,6 +21,8 @@ router.use('/r6/reconciliation', require('./r6ReconciliationRoutes'));
 router.use('/r7/asp', require('./r7AspRoutes'));
 // R8 shared support and seller coordination, independent of marketplace messaging.
 router.use('/r8/coordination', require('./r8CasesCommunicationsRoutes'));
+// R9: manual, source-receipted DF orders and shipping stages. No external writes.
+router.use('/r9/df', require('./r9DfRoutes'));
 
 // ── Replacement Template Studio (non-production foundation gate) ──
 router.use('/replacement/studio', require('./replacementStudioRoutes'));
