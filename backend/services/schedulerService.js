@@ -9,6 +9,7 @@ const queueService = require('./queueService');
 const creatorsApiRateGate = require('./creatorsApiRateGate');
 const { QUEUES } = require('../jobs/queueDefinitions');
 const taskRuntimeControl = require('./taskRuntimeControl');
+const legacyCutover=require('./tasks/r15CutoverService');
 const { ScraperTracker } = require('./syncTracker');
 
 /**
@@ -507,6 +508,7 @@ class SchedulerService {
             if (process.env.PEMS_RECURRENCE_ENABLED === 'false') return;
             logger.info('Cron triggering PEMS recurrence check');
             try {
+                await legacyCutover.assertLegacy('admit');
                 await taskRuntimeControl.assertAllowed('admit', { force: true });
                 const { generateDueOccurrences } = require('./pems/recurrenceService');
                 const result = await generateDueOccurrences();
@@ -526,8 +528,9 @@ class SchedulerService {
             if (process.env.PEMS_SLA_ESCALATION_ENABLED === 'false') return;
             logger.info('Cron triggering PEMS SLA escalation check');
             try {
+                const legacyToken=await legacyCutover.assertLegacy('deliver');
                 const token = await taskRuntimeControl.assertAllowed('write', { force: true });
-                await queueService.add(QUEUES.SLA_ESCALATION, { taskControlEpoch: token.epoch });
+                await queueService.add(QUEUES.SLA_ESCALATION, { taskControlEpoch: token.epoch,legacyControlEpoch:legacyToken.epoch });
             } catch (err) {
                 if (taskRuntimeControl.isControlError(err)) {
                     logger.info('PEMS SLA escalation blocked by runtime control', { code: taskRuntimeControl.normalizeError(err).code });
