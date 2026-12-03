@@ -100,7 +100,7 @@ suite('R11 manual and bulk listing evidence on disposable SQL Server',()=>{
    await query(fs.readFileSync(path.join(__dirname,'../fixtures/tasksReplacementPhase1.sql'),'utf8'));
    await query("CREATE TABLE dbo.OosIncidents(Id varchar(50) PRIMARY KEY,SellerId varchar(50),Channel varchar(30),AsinCode varchar(50),EpisodeKey varchar(100),Status varchar(20))");
    await query("ALTER TABLE dbo.Asins ADD Sku nvarchar(150) NULL,ParentAsin nvarchar(100) NULL");
-   await query("UPDATE dbo.Asins SET AsinCode='B000000001',Sku='SKU1' WHERE Id='a1';UPDATE dbo.Asins SET AsinCode='B000000002',Sku='FOREIGN' WHERE Id='a2';INSERT dbo.Asins(Id,SellerId,AsinCode,Brand,Status,SellerPauseOwned,Sku,ParentAsin) VALUES('a4','s1','B000000004','Brand','Active',0,'SKU4',NULL)");
+   await query("UPDATE dbo.Asins SET AsinCode='B000000001',Sku='SKU1' WHERE Id='a1';UPDATE dbo.Asins SET AsinCode='B000000002',Sku='FOREIGN' WHERE Id='a2';INSERT dbo.Asins(Id,SellerId,AsinCode,Brand,Status,SellerPauseOwned,Sku,ParentAsin) VALUES('a11','s1','B000000004','Brand','Active',0,'SKU4',NULL)");
    for(const m of migrations){await m.up(pool,sql);await m.up(pool,sql);}
    await query("CREATE TABLE dbo.SchemaMigrations(Id varchar(50) PRIMARY KEY,Name nvarchar(200) NOT NULL)");
    for(const n of names)await query('INSERT dbo.SchemaMigrations(Id,Name) VALUES(@id,@name)',{id:n.slice(0,3),name:n+'.js'});
@@ -140,7 +140,7 @@ suite('R11 manual and bulk listing evidence on disposable SQL Server',()=>{
  });
  test('bulk: exact CSV hash, mixed report, correction lineage and unresolved rows remain visible',async()=>{
    const task=await assignment('LISTING_BULK');
-   const raw=csv([row(),row({catalogId:'a4',asin:'B000000004',sku:'SKU4'})]);
+   const raw=csv([row(),row({catalogId:'a11',asin:'B000000004',sku:'SKU4'})]);
    const b=await add(task,{schemaVersion:policy.schema,sourceText:raw});
    expect((await svc.sourceFile({actorId:'worker',taskId:task.id,batchId:b.batchId})).sourceText).toBe(raw);
    const submitted=await submitExternal(task,b);
