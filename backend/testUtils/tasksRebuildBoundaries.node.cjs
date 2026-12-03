@@ -11,7 +11,11 @@ function load(relative, stubs = {}) {
   const filename = path.resolve(__dirname, relative);
   const entry = new Module(filename);
   const realRequire = Module.createRequire(filename);
-  entry.require = name => Object.hasOwn(stubs, name) ? stubs[name] : realRequire(name);
+  // These pre-R15 contract tests isolate the shared runtime gate; the real
+  // independent legacy gate is exercised by the R15 SQL and policy suites.
+  const compatibility={mode:'COMPATIBLE',epoch:0,installed:false};
+  const legacy={assertAllowed:async()=>compatibility,assertWrite:async()=>compatibility,assertDelivery:async()=>compatibility,current:async()=>compatibility};
+  entry.require = name => Object.hasOwn(stubs, name) ? stubs[name] : /(?:^|\/)legacyTaskAdmission$/.test(name) ? legacy : realRequire(name);
   entry._compile(fs.readFileSync(filename, 'utf8'), filename);
   return entry.exports;
 }
