@@ -72,7 +72,7 @@ function scopePredicate(request, sql, user, view, security, strictScope, { event
   const review = view === 'reviews' ? ` AND i.ReviewerId=@actor AND i.AssignedTo IS NOT NULL AND i.AssignedTo<>@actor
     ${events ? '' : "AND i.Status IN ('SUBMITTED','UNDER_REVIEW','APPROVED','REWORK','REJECTED')"}
     AND EXISTS(SELECT 1 FROM dbo.PemsReplacementSubmissions rs WHERE rs.TaskInstanceId=i.Id)` : '';
-  return `i.ReplacementVersionId IS NOT NULL
+  return `i.ReplacementVersionId IS NOT NULL AND i.Source='REPLACEMENT'
     AND EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b WHERE b.TaskInstanceId=i.Id)
     AND NOT EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b LEFT JOIN dbo.Sellers s ON s.Id=b.SellerId
       WHERE b.TaskInstanceId=i.Id AND (s.Id IS NULL OR s.Marketplace IS NULL OR b.MarketplaceSnapshot IS NULL OR b.MarketplaceSnapshot<>'amazon.in'
