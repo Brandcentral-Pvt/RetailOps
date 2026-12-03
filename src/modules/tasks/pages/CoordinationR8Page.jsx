@@ -306,3 +306,165 @@ function EventDrawer({item,task,profile,approvedSources,canWrite,onClose,onDone,
    </div>
  </Drawer>;
 }
+
+function TaskFrame({taskId,profile,mode,onBack,denied}){
+ const [data,setData]=useState(null),[error,setError]=useState(''),[loading,setLoading]=useState(true),
+   [page,setPage]=useState(1),[seller,setSeller]=useState(''),
+   [adding,setAdding]=useState(false),[eventItem,setEventItem]=useState(null),
+   [reviewNote,setReviewNote]=useState(''),[sealed,setSealed]=useState(null),
+   [sealedError,setSealedError]=useState('');
+ const reload=useCallback(async()=>{
+   setLoading(true);
+   try{
+     const response=await tasksApi.r8Task(taskId,{page,limit:50,sellerId:seller});
+     setData(response.data);setError('');
+   }catch(e){if([401,403].includes(e?.status))denied();
+     else setError(e?.message||'Coordination task unavailable.');}
+   finally{setLoading(false);}
+ },[taskId,page,seller,denied]);
+ useEffect(()=>{void reload();},[reload]);
+ const task=data?.task,canWrite=mode==='employee'&&task?.status==='IN_PROGRESS';
+ const isReview=mode==='review'&&task?.status==='SUBMITTED';
+ useEffect(()=>{
+   if(!isReview){setSealed(null);return undefined;}
+   let live=true;setSealedError('');
+   tasksApi.r8Submission(taskId).then(r=>{
+     if(!live)return;
+     if(!r.data?.complete||r.data?.submission?.id!==data.submission?.id)
+       throw new Error('The latest immutable report differs from the review queue.');
+     setSealed(r.data);
+   }).catch(e=>{
+     if(!live)return;
+     setSealed(null);setSealedError(e?.message||'Immutable case report unavailable.');
+     if([401,403].includes(e?.status))denied();
+   });
+   return()=>{live=false;};
+ },[taskId,isReview,data?.submission?.id,denied]);
+ const command=useAction(reload,denied);
+ const transition=action=>command.execute('command:'+action,
+   {expectedRevision:task.revision,action},
+   body=>tasksApi.r8Command(taskId,body));
+ const acceptReview=decision=>command.execute('review:'+decision,
+   {expectedRevision:task.revision,submissionId:sealed.submission.id,
+     decision,feedback:reviewNote.trim()||null},
+   body=>tasksApi.r8Review(taskId,body));
+ const columns=[
+   {title:'Seller',dataIndex:'sellerId',width:150,fixed:'left'},
+   {title:profile==='SUPPORT_CASES'?'Provider case ID':'Seller thread ID',
+     key:'external',width:180,render:(_,r)=><strong>{
+       profile==='SUPPORT_CASES'?r.externalCaseId:r.externalThreadId}</strong>},
+   {title:'Source or channel',width:165,key:'source',
+     render:(_,r)=>profile==='SUPPORT_CASES'?r.provider:pretty(r.channel)},
+   {title:'Case or query subject',width:235,key:'subject',
+     render:(_,r)=>r.caseSubject||r.threadSubject},
+   {title:'Category',width:130,key:'category',
+     render:(_,r)=>pretty(r.caseCategory||r.threadCategory)},
+   {title:'Current status',width:190,key:'status',
+     render:(_,r)=>status(r.caseStatus||r.threadStatus)},
+   ...(profile==='SELLER_COMMUNICATION'?[
+     {title:'Response due',dataIndex:'responseDueAtUtc',width:195,
+       render:stamp},
+     {title:'Response clock',key:'response',width:195,
+       render:(_,r)=>status(r.response?.state)}
+   ]:[{title:'Last provider reply',dataIndex:'lastProviderReplyAtUtc',
+     width:185,render:stamp}]),
+   {title:'Next follow-up',width:190,key:'followup',
+     render:(_,r)=>stamp(r.caseNextFollowUpAtUtc||r.threadNextFollowUpAtUtc)},
+   {title:'Next accountable action',width:280,key:'next',
+     render:(_,r)=>r.caseNextAction||r.threadNextAction},
+   {title:'Timeline',key:'timeline',width:145,fixed:'right',
+     render:(_,r)=><Button size="small" onClick={()=>setEventItem(r)}>
+       {canWrite?'View / record':'View history'}</Button>}
+ ];
+ return <section className="r8-panel" data-testid="r8-task-frame">
+   <div className="r8-heading">
+     <Button onClick={onBack} icon={<ArrowLeft size={15}/>}>Assignments</Button>
+     <Button onClick={reload} loading={loading} icon={<RefreshCw size={15}/>}>Refresh</Button>
+   </div>
+   {error&&<Alert showIcon type="error" message={error}/>}
+   {loading&&!data?<Spin/>:data&&<>
+     <div className="r8-heading">
+       <div><div className="r8-muted">{PROFILE[profile].short} | Version {task.versionId}</div>
+         <Typography.Title level={4}>{task.title}</Typography.Title>
+         <span className="r8-muted">Due {stamp(task.dueAtUtc)} | Revision {task.revision}</span>
+       </div>{status(task.status)}
+     </div>
+     <Alert showIcon type="warning"
+       message={profile==='SUPPORT_CASES'?
+         'Daily case review is not the same as fixing the linked issue':
+         'A timely recorded response is not delivery confirmation or query resolution'}
+       description={profile==='SUPPORT_CASES'?
+         'Provider account and case ID are verified by exact recorded identity. A provider closed status is tracked as unverified until its underlying business issue is independently checked.':
+         'Response deadlines follow approved numeric channel targets. All phone, email and WhatsApp delivery remains unverified without an integrated delivery provider.'}/>
+     <div className="r8-heading">
+       <Typography.Text type="secondary">
+         {data.pagination?.total||0} registered items in this task
+       </Typography.Text>
+       <div className="r8-actions">
+         {mode==='employee'&&task.status==='ASSIGNED'&&
+           <Button type="primary" onClick={()=>transition('ACCEPT')}>Accept work</Button>}
+         {mode==='employee'&&task.status==='ACCEPTED'&&
+           <Button type="primary" onClick={()=>transition('START')}>Start monitoring</Button>}
+         {mode==='employee'&&task.status==='REWORK'&&
+           <Button onClick={()=>transition('RESTART_REWORK')}>Start rework</Button>}
+         {canWrite&&<Button onClick={()=>setAdding(true)}>
+           {profile==='SUPPORT_CASES'?'Register / link provider case':'Record incoming seller query'}
+         </Button>}
+         {canWrite&&<Button type="primary" onClick={()=>transition('SUBMIT')}>
+           Submit daily reviewed work</Button>}
+       </div>
+     </div>
+     {command.error&&<Alert showIcon type="error" message={command.error}/>}
+     {isReview&&<Card size="small" title="Independent daily follow-up review"
+       data-testid="r8-independent-review">
+       <Alert showIcon type="info" message="Accept work, not external case resolution or message delivery"
+         description="Review the exact sealed case or seller thread snapshot. Return incomplete follow-ups for current employee action."/>
+       {sealedError&&<Alert showIcon type="error" message={sealedError}/>}
+       {!sealed?<Spin/>:<>
+         <Typography.Text type="secondary">
+           {sealed.rows.length} original submitted records, hash {sealed.submission.snapshotHash}
+         </Typography.Text>
+         <div className="r8-sealed">
+           {sealed.rows.map((r,i)=><div key={r.bindingId||i}>
+             <strong>{r.externalCaseId||r.externalThreadId}</strong> | {r.sellerId}
+             <span className="r8-muted"> {pretty(r.caseStatus||r.threadStatus)} </span>
+             <span className="r8-muted">Next: {r.caseNextAction||r.threadNextAction}</span>
+           </div>)}
+         </div>
+         <Field label="Reviewer feedback (required for rework)" rows={2}
+           value={reviewNote} onChange={setReviewNote}/>
+         <div className="r8-actions">
+           <Button type="primary" onClick={()=>acceptReview('APPROVE_WORK')}>
+             Accept documented work</Button>
+           <Button onClick={()=>acceptReview('RETURN_REWORK')}
+             disabled={reviewNote.trim().length<8}>Return for rework</Button>
+         </div>
+       </>}
+     </Card>}
+     <div className="r8-heading">
+       <Typography.Title level={5}>
+         {profile==='SUPPORT_CASES'?'Account-qualified support case queue':
+           'Seller conversations, response clocks and follow-ups'}
+       </Typography.Title>
+       <Select style={{minWidth:175}} value={seller} onChange={v=>{
+         setSeller(v);setPage(1);
+       }} options={[{value:'',label:'All assigned sellers'},
+         ...data.sellers.map(s=>({value:s.id,label:s.id}))]}/>
+     </div>
+     <Table size="small" dataSource={data.items} rowKey="bindingId" columns={columns}
+       scroll={{x:profile==='SUPPORT_CASES'?1600:1800}}
+       pagination={{current:page,pageSize:50,total:data.pagination?.total||0,
+         showSizeChanger:false,onChange:setPage}}/>
+     {data.reviews?.length>0&&<Card size="small" title="Independent review history">
+       {data.reviews.map(x=><p key={x.id}>{status(x.decision)}
+         {' '} {stamp(x.createdAtUtc)} | {x.feedback||'No feedback'}</p>)}
+     </Card>}
+     {adding&&<NewRecordDrawer task={task} profile={profile}
+       sellers={data.sellers} onDone={reload} onClose={()=>setAdding(false)} denied={denied}/>}
+     {eventItem&&<EventDrawer item={eventItem} task={task} profile={profile}
+       approvedSources={data.policy?.approvedSourceKeys||[]}
+       canWrite={canWrite} onClose={()=>setEventItem(null)}
+       onDone={reload} denied={denied}/>}
+   </>}
+ </section>;
+}
