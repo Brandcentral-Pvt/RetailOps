@@ -94,6 +94,8 @@ const tasksApi = {
   r11Batch: (taskId,body) => call('/pems/r11/listing/tasks/'+encodeURIComponent(taskId)+'/batches',{method:'POST',body}),
   r11Event: (taskId,batchId,body) => call('/pems/r11/listing/tasks/'+encodeURIComponent(taskId)+'/batches/'+encodeURIComponent(batchId)+'/events',{method:'POST',body}),
   r11Approval: (taskId,batchId,body) => call('/pems/r11/listing/tasks/'+encodeURIComponent(taskId)+'/batches/'+encodeURIComponent(batchId)+'/approval',{method:'POST',body}),
+  r11Report: (taskId,batchId,body) => call('/pems/r11/listing/tasks/'+encodeURIComponent(taskId)+'/batches/'+encodeURIComponent(batchId)+'/reports',{method:'POST',body}),
+  r11ReportFile: (taskId,batchId,reportId) => call('/pems/r11/listing/tasks/'+encodeURIComponent(taskId)+'/batches/'+encodeURIComponent(batchId)+'/reports/'+encodeURIComponent(reportId)+'/source'),
   r11Source: (taskId,batchId) => call('/pems/r11/listing/tasks/'+encodeURIComponent(taskId)+'/batches/'+encodeURIComponent(batchId)+'/source'),
   // R10 DLY-006: purchase order line lifecycle.
   r10Status: (options={}) => call('/pems/r10/po/status',options),
