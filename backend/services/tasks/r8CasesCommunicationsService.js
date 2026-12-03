@@ -730,8 +730,256 @@ function makeR8({sql,getPool,resolveAccessProfile,security,explicitSeller,
    });
  }
 
+ async function createConversation({actorId,taskId,requestId,expectedRevision,conversation}){
+   const cmd=contracts.command({requestId,expectedRevision});
+   const input=policy.threadInput(conversation);
+   return transaction('write',async tx=>{
+     const state=await authorized(tx,actorId,taskId,'execute');
+     const {user,row,profileKey,config}=state;
+     if(profileKey!=='SELLER_COMMUNICATION')
+       throw conflict('Only the DLY-008 channel task may register seller queries.');
+     assertBoundSeller(state,input.sellerId,input.marketplace);
+     if(input.ownerId!==user.Id)throw forbidden();
+     if(!config.approvedSourceKeys.includes(input.sourceKey))
+       throw invalid('Incoming source is not approved for this reviewed seller channel.');
+     if(!activeNext(input.nextFollowUpAtUtc,now())||
+       Date.parse(input.receivedAtUtc)>Date.parse(now()))
+       throw invalid('Incoming seller time must be observed and follow-up scheduled.');
+     const dueAt=policy.due({profile:profileKey,channel:input.channel,
+       receivedAtUtc:input.receivedAtUtc,meetingAtUtc:input.meetingAtUtc,config});
+     const receipt=await db.receipt(tx,'R8_CONVO_CREATE',row.Id,user.Id,cmd,
+       {input,responseDueAtUtc:dueAt});
+     if(receipt.replay)return receipt.replay;
+     if(row.Status!=='IN_PROGRESS'||row.ReplacementRevision!==expectedRevision)
+       throw conflict('New query registration requires current active employee work.');
+     const prior=(await tx.request()
+       .input('seller',sql.VarChar(50),input.sellerId)
+       .input('market',sql.VarChar(50),security.market(input.marketplace))
+       .input('account',sql.NVarChar(100),input.sourceAccountId)
+       .input('thread',sql.NVarChar(120),input.externalThreadId).query(
+       "SELECT TOP(1) * FROM dbo.PemsR8Conversations WITH(UPDLOCK,HOLDLOCK) "+
+       "WHERE SellerId=@seller AND Marketplace=@market AND SourceAccountId=@account "+
+       "AND ExternalThreadId=@thread"
+     )).recordset[0];
+     if(prior&&(
+       prior.OwnerId!==user.Id||
+       prior.Channel!==input.channel||
+       prior.Category!==input.category))
+       throw conflict('Existing seller conversation has another owner or incompatible channel identity.');
+     await grantWrite(tx,sql,row.Id);
+     const conversationId=prior?.Id||generateId();
+     if(!prior){
+       await tx.request().input('id',sql.VarChar(50),conversationId)
+         .input('seller',sql.VarChar(50),input.sellerId)
+         .input('market',sql.VarChar(50),security.market(input.marketplace))
+         .input('account',sql.NVarChar(100),input.sourceAccountId)
+         .input('external',sql.NVarChar(120),input.externalThreadId)
+         .input('contact',sql.NVarChar(200),input.contactLabel)
+         .input('channel',sql.VarChar(15),input.channel)
+         .input('category',sql.VarChar(35),input.category)
+         .input('subject',sql.NVarChar(250),input.subject)
+         .input('owner',sql.VarChar(50),user.Id)
+         .input('received',sql.DateTime2(3),new Date(input.receivedAtUtc))
+         .input('due',sql.DateTime2(3),new Date(dueAt))
+         .input('meeting',sql.DateTime2(3),
+           input.meetingAtUtc?new Date(input.meetingAtUtc):null)
+         .input('next',sql.NVarChar(1200),input.nextAction)
+         .input('follow',sql.DateTime2(3),new Date(input.nextFollowUpAtUtc))
+         .input('receipt',sql.NVarChar(200),input.sourceReceipt)
+         .input('source',sql.VarChar(30),input.sourceKey)
+         .input('actor',sql.VarChar(50),user.Id).query(
+         "INSERT dbo.PemsR8Conversations(Id,SellerId,Marketplace,SourceAccountId,"+
+         "ExternalThreadId,ContactLabel,Channel,Category,Subject,OwnerId,"+
+         "ReceivedAtUtc,ResponseDueAtUtc,MeetingAtUtc,Status,NextAction,"+
+         "NextFollowUpAtUtc,SourceReceipt,SourceKey,CreatedBy) "+
+         "VALUES(@id,@seller,@market,@account,@external,@contact,@channel,"+
+         "@category,@subject,@owner,@received,@due,@meeting,'OPEN',@next,"+
+         "@follow,@receipt,@source,@actor)"
+       );
+     }
+     const binding=await bind(tx,row.Id,'CONVERSATION',conversationId,
+       input.sellerId,input.marketplace,user.Id);
+     const linkId=await linkedIssue(tx,user,input.sellerId,input.marketplace,
+       'CONVERSATION',conversationId,input);
+     if(!prior||binding.created){
+       const rev=prior?prior.Revision+1:0;
+       if(prior){
+         await tx.request().input('id',sql.VarChar(50),conversationId)
+           .input('revision',sql.Int,prior.Revision).query(
+           "UPDATE dbo.PemsR8Conversations SET Revision=Revision+1,"+
+           "UpdatedAtUtc=SYSUTCDATETIME() WHERE Id=@id AND Revision=@revision"
+         );
+       }
+       await tx.request().input('id',sql.VarChar(50),generateId())
+         .input('conversation',sql.VarChar(50),conversationId)
+         .input('task',sql.VarChar(50),row.Id)
+         .input('type',sql.VarChar(35),prior?'LINKED_EXISTING':'RECEIVED')
+         .input('source',sql.VarChar(30),input.sourceKey)
+         .input('at',sql.DateTime2(3),prior?clock():new Date(input.receivedAtUtc))
+         .input('note',sql.NVarChar(2000),prior?
+           'Existing exact seller conversation linked to assigned monitoring.':input.subject)
+         .input('receipt',sql.NVarChar(200),input.sourceReceipt)
+         .input('next',sql.NVarChar(1200),input.nextAction)
+         .input('follow',sql.DateTime2(3),new Date(input.nextFollowUpAtUtc))
+         .input('actor',sql.VarChar(50),user.Id)
+         .input('revision',sql.Int,rev).query(
+         "INSERT dbo.PemsR8ConversationEvents(Id,ConversationId,TaskInstanceId,"+
+         "EventType,SourceKey,EventAtUtc,Note,ExternalReceipt,NextAction,"+
+         "NextFollowUpAtUtc,ActorId,ConversationRevision) "+
+         "VALUES(@id,@conversation,@task,@type,@source,@at,@note,@receipt,"+
+         "@next,@follow,@actor,@revision)"
+       );
+     }
+     const revision=await advance(tx,row,user.Id,row.Status,'QUERY_REGISTERED',{
+       conversationId,bindingId:binding.bindingId,existing:!!prior,issueLinkId:linkId,
+       responseDueAtUtc:prior?.ResponseDueAtUtc||dueAt,
+       messageDelivered:false,underlyingIssueResolved:false
+     });
+     await revokeWrite(tx,sql,row.Id);
+     return db.putReceipt(tx,'R8_CONVO_CREATE',row.Id,user.Id,cmd,receipt.payloadHash,{
+       conversationId,bindingId:binding.bindingId,existing:!!prior,
+       revision,responseDueAtUtc:prior?.ResponseDueAtUtc||dueAt,
+       responseRecorded:false,delivered:false,businessResolved:false
+     });
+   });
+ }
+ async function conversationEvent({actorId,taskId,conversationId,
+   requestId,expectedRevision,event}){
+   const cmd=contracts.command({requestId,expectedRevision});
+   conversationId=contracts.id(conversationId);
+   const input=policy.event(event,'CONVERSATION');
+   if(input.sourceKey==='EXTERNAL_RECEIPT'&&!input.externalReceipt)
+     throw invalid('External source evidence needs an attributable receipt.');
+   if(!input.nextAction||!input.nextFollowUpAtUtc||
+     !activeNext(input.nextFollowUpAtUtc,now()))
+     throw invalid('Seller coordination still needs a next owner action and follow-up time.');
+   if(Date.parse(input.eventAtUtc)>Date.parse(now()))
+     throw invalid('Seller event time cannot be in the future.');
+   return transaction('write',async tx=>{
+     const state=await authorized(tx,actorId,taskId,'execute');
+     const {user,row,profileKey,config}=state;
+     if(profileKey!=='SELLER_COMMUNICATION')
+       throw conflict('This task does not monitor seller communication.');
+     if(!config.approvedSourceKeys.includes(input.sourceKey))
+       throw invalid('Seller evidence source is not approved by this template.');
+     const conversation=(await tx.request().input('id',sql.VarChar(50),conversationId)
+       .input('task',sql.VarChar(50),row.Id).query(
+       "SELECT c.* FROM dbo.PemsR8Conversations c WITH(UPDLOCK,HOLDLOCK) "+
+       "JOIN dbo.PemsR8TaskBindings b ON b.ConversationId=c.Id "+
+       "WHERE c.Id=@id AND b.TaskInstanceId=@task AND b.Kind='CONVERSATION'"
+     )).recordset[0];
+     if(!conversation||conversation.OwnerId!==user.Id)throw forbidden();
+     assertBoundSeller(state,conversation.SellerId,conversation.Marketplace);
+     if(Date.parse(input.eventAtUtc)<new Date(conversation.ReceivedAtUtc).getTime())
+       throw invalid('A seller reply cannot predate the incoming request.');
+     if(conversation.Status==='CLOSED_WITH_REASON')
+       throw conflict('Closed seller query requires an explicit new occurrence and reopen decision.');
+     if(input.eventType==='CLOSED_WITH_REASON'&&!conversation.FirstResponseAtUtc)
+       throw conflict('Seller query cannot be closed before a recorded response.');
+     const receipt=await db.receipt(tx,'R8_CONVO_EVENT',conversationId,user.Id,cmd,input);
+     if(receipt.replay)return receipt.replay;
+     if(row.Status!=='IN_PROGRESS'||row.ReplacementRevision!==expectedRevision)
+       throw conflict('Seller reply must be recorded in current in-progress work.');
+     const next={
+       RESPONSE_RECORDED:'RESPONDED',ESCALATED:'ESCALATED',
+       CLOSED_WITH_REASON:'CLOSED_WITH_REASON'
+     }[input.eventType]||conversation.Status;
+     const responseAt=conversation.FirstResponseAtUtc||
+       (input.eventType==='RESPONSE_RECORDED'?new Date(input.eventAtUtc):null);
+     const revision=conversation.Revision+1;
+     await grantWrite(tx,sql,row.Id);
+     const n=(await tx.request().input('id',sql.VarChar(50),conversation.Id)
+       .input('before',sql.Int,conversation.Revision)
+       .input('status',sql.VarChar(22),next)
+       .input('response',sql.DateTime2(3),responseAt)
+       .input('next',sql.NVarChar(1200),input.nextAction)
+       .input('follow',sql.DateTime2(3),new Date(input.nextFollowUpAtUtc)).query(
+       "UPDATE dbo.PemsR8Conversations SET Status=@status,Revision=Revision+1,"+
+       "FirstResponseAtUtc=@response,NextAction=@next,NextFollowUpAtUtc=@follow,"+
+       "UpdatedAtUtc=SYSUTCDATETIME() WHERE Id=@id AND Revision=@before;"+
+       "SELECT @@ROWCOUNT n"
+     )).recordset[0]?.n;
+     if(n!==1)throw conflict('Seller conversation changed while recording response.');
+     const eventId=generateId();
+     await tx.request().input('id',sql.VarChar(50),eventId)
+       .input('conversation',sql.VarChar(50),conversationId)
+       .input('task',sql.VarChar(50),row.Id)
+       .input('type',sql.VarChar(35),input.eventType)
+       .input('source',sql.VarChar(30),input.sourceKey)
+       .input('at',sql.DateTime2(3),new Date(input.eventAtUtc))
+       .input('note',sql.NVarChar(2000),input.note)
+       .input('receipt',sql.NVarChar(200),input.externalReceipt)
+       .input('next',sql.NVarChar(1200),input.nextAction)
+       .input('follow',sql.DateTime2(3),new Date(input.nextFollowUpAtUtc))
+       .input('actor',sql.VarChar(50),user.Id)
+       .input('revision',sql.Int,revision).query(
+       "INSERT dbo.PemsR8ConversationEvents(Id,ConversationId,TaskInstanceId,"+
+       "EventType,SourceKey,EventAtUtc,Note,ExternalReceipt,NextAction,NextFollowUpAtUtc,"+
+       "ActorId,ConversationRevision) "+
+       "VALUES(@id,@conversation,@task,@type,@source,@at,@note,@receipt,@next,"+
+       "@follow,@actor,@revision)"
+     );
+     const result=policy.responseState({
+       receivedAtUtc:new Date(conversation.ReceivedAtUtc).toISOString(),
+       dueAtUtc:new Date(conversation.ResponseDueAtUtc).toISOString(),
+       firstResponseAtUtc:responseAt?new Date(responseAt).toISOString():null,nowUtc:now()
+     });
+     const taskRevision=await advance(tx,row,user.Id,row.Status,
+       'SELLER_'+input.eventType,{conversationId,eventId,responseState:result.state,
+         communicationResolved:next==='CLOSED_WITH_REASON',
+         underlyingBusinessResolved:false,deliveryConfirmed:false});
+     await revokeWrite(tx,sql,row.Id);
+     return db.putReceipt(tx,'R8_CONVO_EVENT',conversationId,user.Id,cmd,
+       receipt.payloadHash,{conversationId,eventId,revision,taskRevision,
+         status:next,response:result,deliveryConfirmed:false,
+         underlyingBusinessResolved:false});
+   });
+ }
+ async function conversationTimeline({actorId,taskId,conversationId,page=1,limit=50}){
+   const p=pagination(page,limit);conversationId=contracts.id(conversationId);
+   if(p.limit>100)throw invalid('Seller conversation event page limit exceeds 100.');
+   return transaction(null,async tx=>{
+     const state=await authorized(tx,actorId,taskId,'view');
+     if(state.profileKey!=='SELLER_COMMUNICATION')
+       throw conflict('Not a seller communications task.');
+     const c=(await tx.request().input('id',sql.VarChar(50),conversationId)
+       .input('task',sql.VarChar(50),state.row.Id).query(
+       "SELECT c.* FROM dbo.PemsR8Conversations c "+
+       "JOIN dbo.PemsR8TaskBindings b ON b.ConversationId=c.Id "+
+       "WHERE c.Id=@id AND b.TaskInstanceId=@task"
+     )).recordset[0];
+     if(!c)throw missing('Seller query is not bound to the current task.');
+     assertBoundSeller(state,c.SellerId,c.Marketplace);
+     const total=Number((await tx.request().input('id',sql.VarChar(50),conversationId).query(
+       "SELECT COUNT_BIG(*) n FROM dbo.PemsR8ConversationEvents WHERE ConversationId=@id"
+     )).recordset[0].n);
+     const rows=(await tx.request().input('id',sql.VarChar(50),conversationId)
+       .input('skip',sql.Int,p.skip).input('take',sql.Int,p.limit).query(
+       "SELECT Id id,EventType type,SourceKey sourceKey,EventAtUtc eventAtUtc,"+
+       "RecordedAtUtc recordedAtUtc,Note note,ExternalReceipt externalReceipt,"+
+       "NextAction nextAction,NextFollowUpAtUtc nextFollowUpAtUtc,ActorId actorId,"+
+       "ConversationRevision revision FROM dbo.PemsR8ConversationEvents "+
+       "WHERE ConversationId=@id ORDER BY EventAtUtc DESC,ConversationRevision DESC "+
+       "OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY"
+     )).recordset;
+     return {conversation:{id:c.Id,sellerId:c.SellerId,
+       account:c.SourceAccountId,thread:c.ExternalThreadId,channel:c.Channel,
+       subject:c.Subject,contactLabel:c.ContactLabel,status:c.Status,
+       receivedAtUtc:c.ReceivedAtUtc,responseDueAtUtc:c.ResponseDueAtUtc,
+       firstResponseAtUtc:c.FirstResponseAtUtc,
+       nextAction:c.NextAction,nextFollowUpAtUtc:c.NextFollowUpAtUtc,
+       response:policy.responseState({
+         receivedAtUtc:new Date(c.ReceivedAtUtc).toISOString(),
+         dueAtUtc:new Date(c.ResponseDueAtUtc).toISOString(),
+         firstResponseAtUtc:c.FirstResponseAtUtc?
+           new Date(c.FirstResponseAtUtc).toISOString():null,nowUtc:now()
+       }),deliveryConfirmed:false,underlyingIssueResolved:false},
+       events:rows,pagination:{page:p.page,limit:p.limit,total}};
+   });
+ }
+
  // R8_METHODS
- return {status,publish,publishedPolicy,assign,list,detail,createCase,caseEvent,caseTimeline};
+ return {status,publish,publishedPolicy,assign,list,detail,createCase,caseEvent,caseTimeline,createConversation,conversationEvent,conversationTimeline};
 }
 let live;
 function service(){
@@ -742,5 +990,5 @@ function service(){
  }
  return live;
 }
-const METHODS=['status','publish','publishedPolicy','assign','list','detail','createCase','caseEvent','caseTimeline'];
+const METHODS=['status','publish','publishedPolicy','assign','list','detail','createCase','caseEvent','caseTimeline','createConversation','conversationEvent','conversationTimeline'];
 module.exports={enabled,makeR8,...Object.fromEntries(METHODS.map(name=>[name,args=>service()[name](args)]))};
