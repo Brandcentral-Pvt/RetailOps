@@ -88,7 +88,7 @@ function caseInput(raw){
    providerAccountId:text(raw.providerAccountId,'case provider account',{max:100}),
    externalCaseId:text(raw.externalCaseId,'external case ID',{max:120}),
    category:raw.category,subject:text(raw.subject,'support case subject',{min:5,max:250}),
-   description:text(raw.description,'case issue summary',{min:12,max:2400}),
+   description:text(raw.description,'case issue summary',{min:12,max:2000}),
    ownerId:id(raw.ownerId),externalReceipt:text(raw.externalReceipt,
      'external provider receipt',{min:4,max:200}),
    reportedAtUtc:iso(raw.reportedAtUtc),nextAction:text(raw.nextAction,
