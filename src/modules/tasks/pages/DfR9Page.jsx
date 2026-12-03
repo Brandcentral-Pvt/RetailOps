@@ -790,7 +790,8 @@ function ManagerSetup({onOpen,denied}){
            disabled={!v.readiness?.policyComplete||!policy.timeZone||
              !policy.workdays.length||!policy.downloadCutoffLocal||
              !policy.maxLabelsPerBatch||!policy.terminalCondition||
-             !policy.sourceProvenances.includes('MANUAL_PORTAL')||
+             !['MANUAL_PORTAL','WAREHOUSE_ATTESTATION','CARRIER_RECEIPT']
+               .every(x=>policy.sourceProvenances.includes(x))||
              !policy.fallbackQueue}>
            Publish approved DF processing policy</Button>
        </>}
