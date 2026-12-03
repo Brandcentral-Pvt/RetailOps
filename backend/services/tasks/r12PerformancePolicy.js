@@ -91,7 +91,7 @@ function reviewInput(raw,row,p,nowUtc){
  if(!Array.isArray(raw.manualChecks)||raw.manualChecks.length!==expected.length||new Set(raw.manualChecks.map(x=>x?.category)).size!==expected.length)throw invalid('Account for every reviewed manual check, including unknown sources.');
  for(const x of raw.manualChecks){exact(x,['category','state','sourceReceipt','observedAtUtc','note'],'manual check');if(!expected.includes(x.category)||!['OBSERVED_NORMAL','OBSERVED_EXCEPTION','UNKNOWN'].includes(x.state))throw invalid('Invalid manual check category or state.');
    const check={category:x.category,state:x.state,note:text(x.note,'check notes',700,3),sourceReceipt:null,observedAtUtc:null};
-   if(x.state!=='UNKNOWN'){check.sourceReceipt=text(x.sourceReceipt,'manual source receipt',250);check.observedAtUtc=utc(x.observedAtUtc);if(Date.parse(check.observedAtUtc)>Date.parse(nowUtc))throw invalid('Manual observation cannot be future.');}
+   if(x.state!=='UNKNOWN'){check.sourceReceipt=text(x.sourceReceipt,'manual source receipt',250);check.observedAtUtc=utc(x.observedAtUtc);if(Date.parse(check.observedAtUtc)>Date.parse(nowUtc)||Date.parse(nowUtc)-Date.parse(check.observedAtUtc)>p.maxCatalogAgeMinutes*60000)throw invalid('Manual check evidence must be within reviewed freshness window and not future.');}
    else if(x.sourceReceipt!=null||x.observedAtUtc!=null)throw invalid('Unknown check cannot claim source evidence.');
    out.manualChecks.push(check);
  }
