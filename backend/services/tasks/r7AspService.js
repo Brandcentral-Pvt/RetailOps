@@ -374,19 +374,19 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
        );
      }
      const r=(await tx.request().input('task',sql.VarChar(50),taskId)
-       .input('pins',sql.NVarChar(sql.MAX),JSON.stringify(candidates)).query(
+       .input('candidateJson',sql.NVarChar(sql.MAX),JSON.stringify(candidates)).query(
        "DECLARE @pins TABLE(Id varchar(50),SellerId varchar(50),CatalogId varchar(50),AsinCode nvarchar(100));"+
        "INSERT dbo.PemsTaskCatalogItems(Id,TaskInstanceId,SellerId,Marketplace,CatalogId,AsinCode,Brand,SignalCode) "+
        "OUTPUT inserted.Id,inserted.SellerId,inserted.CatalogId,inserted.AsinCode "+
        "INTO @pins(Id,SellerId,CatalogId,AsinCode) "+
        "SELECT LEFT(REPLACE(CONVERT(varchar(36),NEWID()),'-',''),24),@task,x.SellerId,"+
-       "x.Marketplace,x.CatalogId,x.AsinCode,x.Brand,'ASP' FROM OPENJSON(@pins) WITH("+
+       "x.Marketplace,x.CatalogId,x.AsinCode,x.Brand,'ASP' FROM OPENJSON(@candidateJson) WITH("+
        "SellerId varchar(50) '$.sellerId',Marketplace varchar(50) '$.marketplace',"+
        "CatalogId varchar(50) '$.catalogId',AsinCode nvarchar(100) '$.asin',"+
        "Brand nvarchar(255) '$.brand') x; "+
        "INSERT dbo.PemsR7AspItems(Id,TaskInstanceId,SellerId,Marketplace,CatalogId,AsinCode,BaselineId) "+
        "SELECT p.Id,@task,p.SellerId,x.Marketplace,p.CatalogId,p.AsinCode,x.BaselineId "+
-       "FROM @pins p JOIN OPENJSON(@pins) WITH("+
+       "FROM @pins p JOIN OPENJSON(@candidateJson) WITH("+
        "SellerId varchar(50) '$.sellerId',Marketplace varchar(50) '$.marketplace',"+
        "CatalogId varchar(50) '$.catalogId',AsinCode nvarchar(100) '$.asin',"+
        "BaselineId varchar(50) '$.baselineId') x "+
