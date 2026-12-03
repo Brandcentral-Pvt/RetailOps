@@ -224,6 +224,13 @@ suite('R7 approved-price source and immutable dispute lifecycle on real SQL Serv
      'SELECT SnapshotJson,SnapshotHash FROM dbo.PemsR7Submissions WHERE TaskInstanceId=@task',
      {task:taskId}))[0];
    expect(policy.hex(JSON.parse(sealed.SnapshotJson))).toBe(sealed.SnapshotHash);
+   const sheet=await service.sealedSheet({actorId:'reviewer',taskId});
+   expect(sheet.complete).toBe(true);
+   expect(sheet.submission.snapshotHash).toBe(sealed.SnapshotHash);
+   expect(sheet.rows).toMatchObject([{
+     id:itemId,approvedPrice:'100.00',observedPrice:'105.01',
+     delta:'5.01',status:'EXCEPTION'
+   }]);
    await expect(service.review({actorId:'worker',taskId,requestId:id(),
      expectedRevision:revision,submissionId:submitted.submissionId,
      decisions:[{itemId,decision:'APPROVE_DISPUTE'}]}))
