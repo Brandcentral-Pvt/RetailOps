@@ -26,6 +26,7 @@ const upload = multer({ storage, fileFilter, limits: { fileSize: 50 * 1024 * 102
 const dualUpload = multer({ storage, fileFilter, limits: { fileSize: 50 * 1024 * 1024 } });
 
 router.use(authenticate);
+router.use('/instances/:id',require('../../middleware/r15LegacyBoundary').boundary());
 
 router.get('/instances/:id/view', canView, controller.getTaskView);
 router.get('/instances/:id/oos/context', canView, requireOosRunAccess({ mode: 'view' }), controller.getOosContext);
