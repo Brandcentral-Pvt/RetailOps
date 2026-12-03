@@ -2845,7 +2845,7 @@ async function getReviewerPerformance(filters = {}, requester = null) {
 // ═══════════════════════════════════════════════════════
 
 async function checkEscalations(options = {}) {
-  await require('../legacyTaskAdmission').assertWrite();
+  await require('../legacyTaskAdmission').assertDelivery(null,{expectedEpoch:options.legacyControlEpoch,requireEpoch:options.legacyControlEpoch!==undefined});
   const taskControl = await taskRuntimeControl.assertAllowed('write', { ...options, force: true });
   const guardOptions = { ...options, force: true, requireEpoch: true, expectedEpoch: options.expectedEpoch ?? taskControl.epoch };
   const pool = await getPool();
