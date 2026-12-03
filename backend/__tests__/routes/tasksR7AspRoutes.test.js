@@ -15,6 +15,7 @@ jest.mock('../../middleware/auth',()=>({
 jest.mock('../../services/tasks/r7AspService',()=>({
  status:jest.fn(),publish:jest.fn(),publishedPolicy:jest.fn(),
  importBaseline:jest.fn(),assign:jest.fn(),list:jest.fn(),workspace:jest.fn(),
+ sealedSheet:jest.fn(),
  observe:jest.fn(),command:jest.fn(),review:jest.fn(),createHandoff:jest.fn(),
  vendorReport:jest.fn(),recheck:jest.fn()
 }));
@@ -103,4 +104,16 @@ test('revoked identity and database error are not leaked in ASP responses',async
  const r=await request(app).get(root+'/tasks/task1');
  expect(r.status).toBe(500);
  expect(JSON.stringify(r.body)).not.toMatch(/credentials|SELECT|production/);
+});
+
+test('sealed ASP review can read only current, server authorized original price facts',async()=>{
+ mockActor.value={Id:'reviewer',permissions:['tasks_view','tasks_approve']};
+ const response=await request(app).get(root+'/tasks/task1/sealed-sheet');
+ expect(response.status).toBe(200);
+ expect(response.headers['cache-control']).toBe('private, no-store');
+ expect(svc.sealedSheet).toHaveBeenCalledWith({actorId:'reviewer',taskId:'task1'});
+ expect((await request(app).get(root+'/tasks/task1/sealed-sheet?sellerId=other')).status)
+   .toBe(400);
+ expect((await request(app).post(root+'/tasks/task1/sealed-sheet').send({close:true})).status)
+   .toBe(404);
 });
