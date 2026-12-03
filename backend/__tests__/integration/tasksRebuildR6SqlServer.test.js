@@ -338,6 +338,18 @@ suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
     "'BRANDCENTRAL',@observed,0,'Currently unavailable.','OUT_OF_STOCK')",{
     observed:new Date(Date.now()+40*60000)
   });
+  // Newer observations from another seller or another marketplace must not
+  // affect the original s1 / amazon.in case, even when the ASIN code matches.
+  await query("INSERT dbo.OosRuns(Id,SellerId,Channel) VALUES"+
+    "('other-seller-run','s2','amazon.in'),('other-channel-run','s1','ajio')");
+  await query("INSERT dbo.OosObservations(Id,RunId,SellerId,Channel,AsinCode,"+
+    "Source,SourceTimestamp,RawQuantity,RawAvailability,RawStatus) VALUES"+
+    "('cross-seller','other-seller-run','s2','amazon.in','B000000001',"+
+    "'BRANDCENTRAL',@seen,0,'OUT OF STOCK','OUT_OF_STOCK'),"+
+    "('cross-channel','other-channel-run','s1','ajio','B000000001',"+
+    "'BRANDCENTRAL',@seen,0,'OUT OF STOCK','OUT_OF_STOCK')",{
+    seen:new Date(Date.now()+69*60000)
+  });
   expect((await recon.status({actorId:'worker'})).enabled).toBe(true);
   const viewed=await recon.preview({actorId:'worker',taskId,page:1,limit:25});
   expect(viewed.pagination.total).toBe(1);
