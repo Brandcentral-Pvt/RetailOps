@@ -37,7 +37,7 @@ const CATEGORY_META = {
   GENERAL:    { icon: <CheckCircleOutlined />,   color: '#64748b', bg: 'linear-gradient(135deg,#f1f5f9,#e2e8f0)', label: 'General' },
 };
 
-export default function TemplateDetailPage() {
+export default function TemplateDetailPage({canonicalOnly=false}={}) {
   const { id } = useParams();
   const [params] = useSearchParams();
   const requestedVersionId = params.get('version');
@@ -68,6 +68,7 @@ export default function TemplateDetailPage() {
   if (loadingIdentity || resolvedIdentity !== identityKey) return <div className="cts"><CanonicalLoading>Resolving this template identity</CanonicalLoading></div>;
   if (identityError || !identity) return <div className="cts"><div className="cts-shell"><CanonicalNotice title={identityError?.denied ? 'Template access is no longer available' : 'This template could not be opened'} tone="error" action={!identityError?.denied && <CanonicalButton variant="outline" onClick={() => setAttempt(value => value + 1)}>Retry</CanonicalButton>}>{identityError?.message || 'The server did not return a template identity.'}</CanonicalNotice><CanonicalButton variant="outline" onClick={() => navigate('/tasks/templates')}>Template library</CanonicalButton></div></div>;
   if (identity.isCanonical) return <CanonicalTemplateEditor key={`${id}:${requestedVersionId || identity.latestCanonicalVersionId || 'new'}:${location.key}`} templateId={id} versionId={requestedVersionId || identity.latestCanonicalVersionId || null} initialProfileKey={identity.canonicalProfileKey} retiredAt={identity.retiredAt} />;
+  if(canonicalOnly)return <Alert type="info" showIcon message="Retained template is read-only" action={<Button onClick={()=>navigate('/tasks/archive?kind=TEMPLATES&id='+encodeURIComponent(id))}>Open template archive</Button>}/>;
   return <HistoricalTemplateDetailPage key={id} />;
 }
 
