@@ -1,3 +1,4 @@
+import OperationalR14Console from '../components/OperationalR14Console';
 import BuyBoxR5Entry from '../components/BuyBoxR5Entry';
 import OosR6Entry from '../components/OosR6Entry';
 import AspR7Entry from '../components/AspR7Entry';
@@ -423,12 +424,14 @@ export default function MyDayPage() {
     }));
   };
   return <>
+    <OperationalR14Console mode="employee" compact fallback={<>
     <ManagementR4Entry mode="employee" />
     <BuyBoxR5Entry mode="employee" />
     <OosR6Entry mode="employee" />
     <AspR7Entry mode="employee" />
     <R8CoordinationEntry mode="employee" />
     <DfR9Entry mode="employee" /><PoR10Entry mode="employee" /><ListingR11Entry mode="employee" /><PerformanceR12Entry mode="employee" /><ReportsR13Entry mode="employee" />
+    </>} />
     {(mayExecute || explicit === 'versioned') && <div style={{ marginBottom: 16 }}>
       <TaskExperienceSwitch value={system} onChange={selectSystem} />
     </div>}
