@@ -19,6 +19,8 @@ router.use('/r6/oos-work', require('./r6OosRoutes'));
 router.use('/r6/reconciliation', require('./r6ReconciliationRoutes'));
 // R7 canonical ASP price reconciliation remains gated and does not change marketplace prices.
 router.use('/r7/asp', require('./r7AspRoutes'));
+// R8 shared support and seller coordination, independent of marketplace messaging.
+router.use('/r8/coordination', require('./r8CasesCommunicationsRoutes'));
 
 // ── Replacement Template Studio (non-production foundation gate) ──
 router.use('/replacement/studio', require('./replacementStudioRoutes'));
