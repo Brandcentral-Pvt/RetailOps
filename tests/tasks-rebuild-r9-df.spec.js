@@ -162,7 +162,7 @@ async function mock(page,{mode='employee',enabled=true,versionStatus='PUBLISHED'
          note:'Label downloaded outside the RetailOps app'}],
        pagination:{page:1,limit:50,total:2}});
    if(p.startsWith('/api/pems/r9/df/tasks/df-task/orders/')&&p.endsWith('/timeline')){
-     const id=p.split('/')[7];
+     const id=p.split('/')[8];
      const x=state.items.find(x=>x.id===id);
      return send({order:x||state.items[0],
        progress:{state:x?.state||'IN_PROGRESS',stages:x?.stages||{}},
@@ -225,3 +225,149 @@ async function mock(page,{mode='employee',enabled=true,versionStatus='PUBLISHED'
  });
  return state;
 }
+
+async function fillField(scope,name,value){
+ const label=scope.locator('label.r9-field').filter({hasText:name}).last();
+ const control=await label.locator('textarea').count()?
+   label.locator('textarea'):label.locator('input');
+ await control.fill(value);
+}
+test('R9 is default-off and does not expose fabricated order or carrier activity',async({page})=>{
+ await mock(page,{enabled:false});
+ await page.goto('/tasks/df-orders?mode=employee');
+ await expect(page.getByText('Canonical Direct Fulfilment order processing is disabled')).toBeVisible();
+ await expect(page.getByTestId('r9-task-list')).toHaveCount(0);
+});
+test('operations chooses explicitly reviewed 13:30, workdays, batch cap and terminal policy',async({page})=>{
+ const state=await mock(page,{mode:'management',versionStatus:'DRAFT'});
+ await page.goto('/tasks/df-orders?mode=management');
+ const manager=page.getByTestId('r9-manager');
+ await expect(manager).toBeVisible();
+ await manager.locator('label.r9-field')
+   .filter({hasText:'Reviewed canonical DLY-005 template version'})
+   .locator('.ant-select').click();
+ await page.getByText('Reviewed DF Work v1 (DRAFT)',{exact:true}).click();
+ await fillField(manager,'Reviewed operational IANA timezone','Asia/Kolkata');
+ await fillField(manager,'Reviewed local download cutoff HH:MM','13:30');
+ await fillField(manager,'Maximum portal labels per batch (1 to 50)','50');
+ await manager.locator('label.r9-field').filter({hasText:'Explicit operational workdays'})
+   .locator('.ant-select').click();
+ await page.getByText('Mon',{exact:true}).last().click();
+ await manager.locator('label.r9-field').filter({hasText:'Approved accepted terminal condition'})
+   .locator('.ant-select').click();
+ await page.getByText('READY FOR PICKUP',{exact:true}).last().click();
+ await manager.locator('label.r9-field').filter({hasText:'Approved source evidence types'})
+   .locator('.ant-select').click();
+ await page.getByText('MANUAL PORTAL',{exact:true}).last().click();
+ await fillField(manager,'Escalation fallback queue','DF_OPERATIONS_ESCALATION');
+ await manager.getByRole('button',{name:'Publish approved DF processing policy'}).click();
+ const request=state.calls.find(x=>x.method==='POST'&&
+   x.path==='/api/pems/r9/df/templates/v9/publish');
+ expect(request?.body.processing).toMatchObject({
+   timeZone:'Asia/Kolkata',downloadCutoffLocal:'13:30',maxLabelsPerBatch:50,
+   terminalCondition:'READY_FOR_PICKUP',manifestCloseRule:'AFTER_DISPATCH',
+   printerPrerequisite:'EXPLICIT_CONFIRMATION'
+ });
+});
+test('employee registers real redacted order and records invoice without marking print or dispatch',async({page})=>{
+ const state=await mock(page);
+ await page.goto('/tasks/df-orders?mode=employee');
+ await page.getByText('DLY-005 Direct Fulfilment Source Orders',{exact:true}).click();
+ await page.getByRole('button',{name:'Accept DF work'}).click();
+ await page.getByRole('button',{name:'Start DF processing'}).click();
+ await page.getByRole('button',{name:'Register source orders'}).click();
+ const form=page.getByTestId('r9-source-import');
+ await form.locator('textarea').fill(JSON.stringify([order('A')]));
+ await form.getByRole('button',{name:'Admit and pin exact source shipments'}).click();
+ await expect(page.getByText('DF-ORDER-A',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Stage'}).click();
+ const stage=page.getByTestId('r9-stage-form');
+ await stage.locator('label.r9-field').filter({hasText:'Actual recorded milestone'})
+   .locator('.ant-select').click();
+ await page.getByText('Invoice recorded',{exact:true}).last().click();
+ await stage.locator('label.r9-field').filter({hasText:'Evidence provenance'})
+   .locator('.ant-select').click();
+ await page.getByText('MANUAL PORTAL',{exact:true}).last().click();
+ await fillField(stage,'Person / warehouse / carrier reference','Brand manager');
+ await fillField(stage,'External event timestamp',local(-20));
+ await fillField(stage,'External source confirmation or receipt','real-portal-invoice-A');
+ await fillField(stage,'What happened and which evidence confirms it?',
+   'Invoice was recorded in the actual source portal and the receipt was saved');
+ await stage.getByRole('button',{name:'Record externally evidenced milestone'}).click();
+ expect(state.items[0].stages.invoice).toBe(true);
+ expect(state.items[0].stages.print).toBe(false);
+ expect(state.items[0].stages.pack).toBe(false);
+ expect(state.items[0].stages.dispatch).toBe(false);
+ expect(state.calls.some(x=>x.method==='POST'&&
+   x.body?.customerAddress!==undefined)).toBe(false);
+});
+test('source label batch retains one successful receipt and an accountable failed-order follow-up',async({page})=>{
+ const state=await mock(page);
+ state.task.status='IN_PROGRESS';
+ state.items=[row('A'),row('B')].map(x=>({
+   ...x,stages:{...x.stages,invoice:true}
+ }));
+ await page.goto('/tasks/df-orders?mode=employee');
+ await page.getByText('DLY-005 Direct Fulfilment Source Orders',{exact:true}).click();
+ await page.getByRole('button',{name:'Label download batch'}).click();
+ const dialog=page.getByTestId('r9-label-batch');
+ await fillField(dialog,'External label batch reference','real-label-batch-001');
+ await fillField(dialog,'Batch recorded at',local(-5));
+ await dialog.getByText(/DF-ORDER-A/).click();
+ await dialog.getByText(/DF-ORDER-B/).click();
+ const first=page.getByTestId('r9-label-order-A');
+ await first.locator('label.r9-field').filter({hasText:'Actual external download outcome'})
+   .locator('.ant-select').click();
+ await page.getByText('Downloaded with external receipt',{exact:true}).last().click();
+ await fillField(first,'Source outcome timestamp',local(-15));
+ await fillField(first,'Per-order source outcome notes',
+   'Source receipt confirms label A was downloaded externally');
+ await fillField(first,'Actual label-download receipt','source-label-a-100');
+ const second=page.getByTestId('r9-label-order-B');
+ await second.locator('label.r9-field').filter({hasText:'Actual external download outcome'})
+   .locator('.ant-select').click();
+ await page.getByText('External download failed',{exact:true}).last().click();
+ await fillField(second,'Source outcome timestamp',local(-12));
+ await fillField(second,'Per-order source outcome notes',
+   'External portal failed the second shipment label download');
+ await fillField(second,'Failure reason/code','PORTAL_DOWNLOAD_FAILURE');
+ await fillField(second,'Employee next action',
+   'Retry source portal label after resolving the reported issue');
+ await fillField(second,'Future follow-up for failed order',local(180));
+ await dialog.getByRole('button',{name:'Record 2 per-order label outcomes'}).click();
+ expect(state.batches).toMatchObject([{attempted:2,succeeded:1,failed:1}]);
+ expect(state.items.find(x=>x.id==='order-A').stages.label).toBe(true);
+ expect(state.items.find(x=>x.id==='order-A').stages.print).toBe(false);
+ expect(state.items.find(x=>x.id==='order-B').exceptionOpen).toBe(true);
+ const posted=state.calls.find(x=>x.path.endsWith('/label-batches')&&x.method==='POST');
+ expect(posted.body.batch.items.map(x=>x.outcome)).toEqual(['SUCCEEDED','FAILED']);
+ expect(posted.body.batch.items[1].nextAction).toBeTruthy();
+});
+test('reviewer accepts exact sealed DF order work without inferring delivery',async({page})=>{
+ const state=await mock(page,{mode:'review'});
+ state.task.status='SUBMITTED';
+ state.submitted={id:'submission1',revision:8,snapshotHash:'a'.repeat(64)};
+ state.items=[{...row('A'),state:'EVIDENCED_TERMINAL',terminal:true,
+   stages:{invoice:true,label:true,print:true,pack:true,rtd:true,
+     manifest:true,pickup:true,dispatch:false}}];
+ await page.goto('/tasks/df-orders?mode=review');
+ await page.getByText('DLY-005 Direct Fulfilment Source Orders',{exact:true}).click();
+ const panel=page.getByTestId('r9-independent-review');
+ await expect(panel).toBeVisible();
+ await expect(panel.getByText('DF-ORDER-A')).toBeVisible();
+ await panel.getByRole('button',{name:'Accept evidenced work'}).click();
+ await expect(page.getByText('APPROVED',{exact:true})).toBeVisible();
+ expect(state.reviews[0].decision).toBe('APPROVE_WORK');
+ expect(state.calls.filter(c=>c.path.endsWith('/reviews')&&c.method==='POST')
+   .every(c=>c.body?.businessDelivered!==true)).toBe(true);
+});
+test('390px DF order board keeps shipment identity and horizontal stage evidence scroll',async({page})=>{
+ const state=await mock(page);
+ state.items=[row('A')];
+ await page.setViewportSize({width:390,height:844});
+ await page.goto('/tasks/df-orders?mode=employee');
+ await page.getByText('DLY-005 Direct Fulfilment Source Orders',{exact:true}).click();
+ await expect(page.getByTestId('r9-df-task')).toBeVisible();
+ await expect(page.getByText('DF-ORDER-A')).toBeVisible();
+ await expect(page.locator('.ant-table-content').first()).toBeVisible();
+});
