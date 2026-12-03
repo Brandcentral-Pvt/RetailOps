@@ -80,6 +80,21 @@ const tasksApi = {
   // Canonical R6.2 is independent of the read-only legacy continuity.
   // R7: documented Accounting Central ASP, dispute sheet and vendor rechecks.
   // R8: provider-account qualified support cases and documented seller replies.
+  // R13 DLY-0012 report variants, wallet evidence and approved share packages.
+  r13Status: (options={}) => call('/pems/r13/reports/status',options),
+  r13Policy: versionId => call('/pems/r13/reports/templates/'+encodeURIComponent(versionId)+'/policy'),
+  r13Publish: (versionId,body) => call('/pems/r13/reports/templates/'+encodeURIComponent(versionId)+'/publish',{method:'POST',body}),
+  r13Assign: body => call('/pems/r13/reports/assignments',{method:'POST',body}),
+  r13Destinations: sellerId => call('/pems/r13/reports/destinations/'+encodeURIComponent(sellerId)),
+  r13Tasks: (mode='employee',page=1,limit=25) => call(withQuery('/pems/r13/reports/tasks',{mode,page,limit})),
+  r13Task: (taskId,filters={}) => call(withQuery('/pems/r13/reports/tasks/'+encodeURIComponent(taskId),filters)),
+  r13Capture: (taskId,body) => call('/pems/r13/reports/tasks/'+encodeURIComponent(taskId)+'/capture',{method:'POST',body}),
+  r13Wallet: (taskId,sellerId,body) => call('/pems/r13/reports/tasks/'+encodeURIComponent(taskId)+'/brands/'+encodeURIComponent(sellerId)+'/wallet',{method:'POST',body}),
+  r13Narrative: (taskId,sellerId,body) => call('/pems/r13/reports/tasks/'+encodeURIComponent(taskId)+'/brands/'+encodeURIComponent(sellerId)+'/narrative',{method:'POST',body}),
+  r13Command: (taskId,body) => call('/pems/r13/reports/tasks/'+encodeURIComponent(taskId)+'/commands',{method:'POST',body}),
+  r13Review: (taskId,body) => call('/pems/r13/reports/tasks/'+encodeURIComponent(taskId)+'/reviews',{method:'POST',body}),
+  r13Artifact: (taskId,artifactId) => call('/pems/r13/reports/tasks/'+encodeURIComponent(taskId)+'/artifacts/'+encodeURIComponent(artifactId)),
+  r13Delivery: (taskId,artifactId,body) => call('/pems/r13/reports/tasks/'+encodeURIComponent(taskId)+'/artifacts/'+encodeURIComponent(artifactId)+'/delivery',{method:'POST',body}),
   // R12 DLY-001/DLY-0011: canonical monitoring and performance findings.
   r12Status: (options={}) => call('/pems/r12/performance/status',options),
   r12Policy: versionId => call('/pems/r12/performance/templates/'+encodeURIComponent(versionId)+'/policy'),
