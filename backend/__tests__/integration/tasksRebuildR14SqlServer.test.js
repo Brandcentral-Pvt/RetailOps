@@ -1,0 +1,186 @@
+'use strict';
+const crypto=require('node:crypto'),fs=require('node:fs'),path=require('node:path');
+const sql=require('mssql');
+const core=require('../../services/tasks/coreService');
+const ops=require('../../services/tasks/r14OperationsService');
+const policy=require('../../services/tasks/r14OperationsPolicy');
+const contracts=require('../../services/tasks/canonicalContracts');
+const security=require('../../services/sellerSecurity');
+const {explicitSeller}=require('../../services/adsCanonicalScope');
+const {grantWrite,revokeWrite}=require('../../services/pems/replacementExecutionPersistence');
+const names=[
+ '115_tasks_replacement_foundation','116_tasks_replacement_studio',
+ '117_tasks_replacement_execution','118_tasks_buy_box_workspace',
+ '119_tasks_replacement_review','120_tasks_runtime_control',
+ '121_tasks_canonical_contracts','122_tasks_workbook_import',
+ '123_tasks_r4_management','124_tasks_business_calendars',
+ '125_tasks_r5_buy_box_recovery','126_tasks_r6_oos_replenishment',
+ '127_tasks_r6_oos_verification','128_tasks_r6_legacy_reconciliation',
+ '129_tasks_r7_asp_reconciliation','130_tasks_r8_cases_communications',
+ '131_tasks_r9_df_order_operations','132_tasks_r10_po_lifecycle','133_tasks_r11_listing_optimization','134_tasks_r12_performance_monitoring','135_tasks_r13_daily_business_reports','136_tasks_r14_operations_indexes'
+];
+const migrations=names.map(name=>require('../../migrations/'+name));
+
+const suite=process.env.TASKS_R14_SQL_SMOKE==='1'?describe:describe.skip;
+const uid=()=>crypto.randomUUID().replace(/-/g,'').slice(0,24);
+const financial=['gms_tracker_view','asinmanager_view','adsreport_view','targets_view'];
+const env=Object.fromEntries(policy.profiles.map(p=>[p.flag,'true']));
+const perms={admin:['*'],worker:['tasks_view','tasks_execute',...financial,'marketplace_amazon'],reviewer:['tasks_view','tasks_approve',...financial,'marketplace_amazon']};
+const portfolios={admin:[],worker:['s1'],reviewer:['s1','s2']};
+const role={admin:'admin',worker:'brand_manager',reviewer:'brand_manager'};
+const sourcePolicy={currency:'INR',rankMetric:'orderedRevenue',cohortPercent:80,declinePercent:10,ratingThreshold:4,maxCatalogAgeMinutes:60,maxRangeDays:31,maxCatalogItems:5000,includeAds:true,includeTargets:true,allowMissingTarget:true,manualChecks:[],fallbackQueue:'OPS'};
+const definition=p=>({schemaVersion:1,profileKey:p.profileKey,name:'R14 fixture '+p.profileKey,priority:p.priority,source:null,description:'Synthetic scoped operational read fixture',policy:{
+ assignment:{strategy:'EXPLICIT',assigneeIds:['worker'],ownerId:'admin'},
+ schedule:{frequency:'MANUAL',timeZone:'Asia/Kolkata',calendarId:'fixture-calendar'},
+ deadlines:{workingMinutes:60},sources:{mode:'MANUAL',allowedSourceKeys:['FIXTURE'],maxAgeMinutes:60,minimumCoveragePct:0},
+ evidence:{requiredKinds:['MANUAL_ATTESTATION'],minimumCount:0},
+ completion:{mode:p.phase==='R4'?'DELIVERABLES':p.phase==='R5'?'VERIFIED_RECOVERY':'MONITORING_DISPOSITION',criteria:'Review exact scoped evidence in source workflow',requiredOutputKeys:['output']},
+ review:{mode:p.phase==='R5'?'SYSTEM_FIRST':'HUMAN',reviewerId:'reviewer',fallbackQueue:'OPS'},
+ escalation:{ownerId:'admin',fallbackQueue:'OPS',afterMinutes:90}
+ },activities:[{key:'output',title:'Review source evidence',instructions:'Review source and do not infer recovery',required:true,outputKind:'TEXT',dependsOn:[]}]});
+async function connection(database){
+ for(let i=0;i<50;i++){
+   const pool=new sql.ConnectionPool({server:'127.0.0.1',port:1433,
+     user:'sa',password:process.env.PEMS_TEST_SQLSERVER_PASSWORD,database,
+     options:{encrypt:false,trustServerCertificate:true},
+     connectionTimeout:4000,requestTimeout:90000,pool:{max:8,min:0}});
+   try{await pool.connect();return pool;}catch(e){
+     await pool.close().catch(()=>{});
+     if(i===49)throw e;
+     await new Promise(resolve=>setTimeout(resolve,650));
+   }
+ }
+}
+
+
+
+suite('R14 consolidated operational scope on real SQL Server',()=>{
+ jest.setTimeout(360000);
+ let pool,master,dbName,studio,svc,versions=new Map(),ids=new Map();
+ const flags=['NODE_ENV','TASKS_TEMPLATE_STUDIO_ENABLED','TASKS_RUNTIME_CONTROL_ENABLED','TASKS_R14_OPERATIONS_ENABLED'];
+ const previous=Object.fromEntries(flags.map(k=>[k,process.env[k]]));
+ const clock=()=>new Date('2026-12-03T12:00:00.000Z');
+ const query=(statement,params={})=>{const r=pool.request();for(const [k,v] of Object.entries(params))r.input(k,v);return r.query(statement);};
+ const read=async(s,p)=>(await query(s,p)).recordset;
+ const deps=()=>({sql,getPool:async()=>pool,resolveAccessProfile:async row=>({role:{name:role[row.Id]},permissions:perms[row.Id]||[],assignedSellers:portfolios[row.Id]||[]}),security,explicitSeller,clock,env,isEnabled:()=>true});
+ // This fixture exercises the actual R4-R13 SQL admission and scope guards.
+ // It does NOT simulate the specialist business workflows; those are covered
+ // by the independent existing phase integration suites in the CI matrix.
+ async function versionFor(p){
+   if(versions.has(p.profileKey))return versions.get(p.profileKey);
+   const v=await studio.createDraft({actorId:'admin',requestId:uid(),expectedRevision:0,definition:definition(p)});
+   const configTables={R10:'PemsR10PoPolicies',R11:'PemsR11ListingPolicies',R12:'PemsR12PerformancePolicies',R13:'PemsR13ReportPolicies'};
+   if(configTables[p.phase]){
+     const cfg=p.phase==='R12'?sourcePolicy:p.phase==='R13'?{profileKey:p.profileKey}:{fixture:true};
+     await query('INSERT dbo.'+configTables[p.phase]+'(VersionId,ConfigJson,ConfigHash,PublishedBy) VALUES(@id,@json,@hash,\'admin\')',{id:v.id,json:JSON.stringify(cfg),hash:contracts.hash(cfg)});
+   }
+   await query("UPDATE dbo.PemsTaskTemplateVersions SET Status='PUBLISHED',Revision=Revision+1,PublishedBy='admin',PublishedAtUtc=SYSUTCDATETIME() WHERE Id=@id",{id:v.id});
+   versions.set(p.profileKey,v);return v;
+ }
+ async function seed(p,{sellerIds=['s1'],status='ASSIGNED',title='Fixture '+p.profileKey,assignee='worker',reviewer='reviewer'}={}){
+   const v=await versionFor(p),id=uid(),tx=new sql.Transaction(pool);await tx.begin();
+   try{
+     const req=()=>tx.request().input('task',sql.VarChar(50),id).input('version',sql.VarChar(50),v.id).input('template',sql.VarChar(50),v.templateId);
+     await req().query("INSERT dbo.PemsR4AdmissionGrants(TransactionId,TemplateId,VersionId,GrantedBy) VALUES(CURRENT_TRANSACTION_ID(),@template,@version,'admin')");
+     await req().input('assigned',sql.VarChar(50),assignee).input('reviewer',sql.VarChar(50),reviewer).input('title',sql.NVarChar(500),title).input('priority',sql.VarChar(20),p.priority)
+      .input('view',sql.NVarChar(sql.MAX),JSON.stringify({r4Renderer:p.renderer,profileKey:p.profileKey,versionId:v.id,schemaVersion:1}))
+      .query("INSERT dbo.PemsTaskInstances(Id,InstanceCode,TemplateId,AssignedTo,ReviewerId,Status,ReviewStatus,Frequency,Title,Priority,DueDate,ViewDefinitionSnapshot,ReplacementVersionId,ReplacementOccurrenceUtc,ReplacementOriginalAssigneeId) VALUES(@task,'TASK-'+@task,@template,@assigned,@reviewer,'DRAFT','NOT_REVIEWED','ONE_TIME',@title,@priority,'2026-12-02T12:00:00',@view,@version,SYSUTCDATETIME(),@assigned)");
+     await grantWrite(tx,sql,id);
+     for(const seller of sellerIds)await req().input('brand',sql.VarChar(50),uid()).input('seller',sql.VarChar(50),seller)
+       .query("INSERT dbo.PemsTaskBrands(Id,TaskInstanceId,SellerId,SellerName,SortOrder,MarketplaceSnapshot) SELECT @brand,@task,s.Id,s.Name,0,s.Marketplace FROM dbo.Sellers s WHERE s.Id=@seller");
+     const steps=['ASSIGNED','ACCEPTED','IN_PROGRESS','SUBMITTED','APPROVED'];
+     for(const step of steps.slice(0,steps.indexOf(status)+1))await req().input('status',sql.VarChar(30),step).query("UPDATE dbo.PemsTaskInstances SET Status=@status,ReplacementRevision=ReplacementRevision+1,ReviewStatus=CASE WHEN @status='SUBMITTED' THEN 'PENDING_REVIEW' WHEN @status='APPROVED' THEN 'APPROVED' ELSE ReviewStatus END WHERE Id=@task");
+     await revokeWrite(tx,sql,id);
+     await tx.request().query("DELETE dbo.PemsR4AdmissionGrants WHERE TransactionId=CURRENT_TRANSACTION_ID()");
+     await tx.commit();return id;
+   }catch(e){await tx.rollback().catch(()=>{});throw e;}
+ }
+ beforeAll(async()=>{
+   process.env.NODE_ENV='test';process.env.TASKS_TEMPLATE_STUDIO_ENABLED='true';process.env.TASKS_RUNTIME_CONTROL_ENABLED='true';process.env.TASKS_R14_OPERATIONS_ENABLED='true';
+   dbName='TasksR14_'+uid();master=await connection('master');await master.request().query('CREATE DATABASE ['+dbName+']');pool=await connection(dbName);
+   await query('CREATE FUNCTION dbo.GetEnvDate() RETURNS datetime2 AS BEGIN RETURN GETUTCDATE(); END');
+   await query(fs.readFileSync(path.join(__dirname,'../fixtures/tasksReplacementPhase1.sql'),'utf8'));
+   await query("CREATE TABLE dbo.OosIncidents(Id varchar(50) PRIMARY KEY,SellerId varchar(50),Channel varchar(30),AsinCode varchar(50),EpisodeKey varchar(100),Status varchar(20))");
+   await query("ALTER TABLE dbo.Asins ADD Sku nvarchar(150) NULL,ParentAsin nvarchar(100) NULL,Title nvarchar(500) NULL,Rating decimal(4,2) NULL,Availability nvarchar(200) NULL,AvailabilityStatus nvarchar(200) NULL,StockLevel nvarchar(200) NULL,CurrentPrice decimal(18,2) NULL,BuyBoxWin bit NULL,PriceDispute bit NULL,LastScrapedAt datetime2(3) NULL");
+   for(const m of migrations){await m.up(pool,sql);await m.up(pool,sql);}
+   await query("CREATE TABLE dbo.SchemaMigrations(Id varchar(50) PRIMARY KEY,Name nvarchar(200) NOT NULL)");
+   for(const n of names)await query('INSERT dbo.SchemaMigrations(Id,Name) VALUES(@id,@name)',{id:n.slice(0,3),name:n+'.js'});
+   studio=core.makeCore(deps());svc=ops.makeOperationsR14(deps());
+   for(const p of policy.profiles)ids.set(p.profileKey,await seed(p,{status:'SUBMITTED'}));
+   const management=policy.profiles.find(p=>p.phase==='R4');
+   ids.set('mixed',await seed(management,{sellerIds:['s1','s2'],status:'ASSIGNED',title:'Mixed portfolio confidential'}));
+   ids.set('market',await seed(management,{sellerIds:['ajio'],status:'ASSIGNED',title:'Foreign marketplace confidential'}));
+   ids.set('foreign',await seed(management,{sellerIds:['s2'],status:'ASSIGNED',title:'Foreign seller confidential'}));
+   ids.set('workerOnly',await seed(management,{status:'IN_PROGRESS',title:'=FORMULA_TEST'}));
+   const tx=new sql.Transaction(pool);await tx.begin();try{
+     const id=ids.get('workerOnly');await grantWrite(tx,sql,id);
+     await tx.request().input('id',sql.VarChar(50),uid()).input('task',sql.VarChar(50),id)
+       .query("INSERT dbo.PemsTaskHandoffs(Id,TaskInstanceId,RequestedAction,RecipientKind,RecipientUserId,OwnerId,RequestedBy,DueAtUtc,NextAction,Reason) VALUES(@id,@task,'Review request','INTERNAL','reviewer','worker','worker','2026-12-02T12:00:00','Check source','Fixture handoff')");
+     await revokeWrite(tx,sql,id);await tx.commit();
+   }catch(e){await tx.rollback().catch(()=>{});throw e;}
+ });
+ afterAll(async()=>{
+   for(const [k,v] of Object.entries(previous)){if(v===undefined)delete process.env[k];else process.env[k]=v;}
+   await pool?.close();if(master){await master.request().query('ALTER DATABASE ['+dbName+'] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;DROP DATABASE ['+dbName+']');await master.close();}
+ });
+ test('migration replay preserves old history and registers all 14 profiles without claiming source certification',async()=>{
+   expect((await read("SELECT Id FROM dbo.PemsTaskInstances WHERE Id='old'"))).toHaveLength(1);
+   expect((await svc.status({actorId:'admin'})).canManage).toBe(true);
+   const view=await svc.overview({actorId:'admin',mode:'management',limit:100});
+   expect(view.profiles).toHaveLength(14);expect(view.profiles.every(p=>!p.liveCertified)).toBe(true);
+   expect(view.counts.total).toBe(18);expect(view.rows).toHaveLength(18);expect(view.rows.some(r=>r.id==='old')).toBe(false);
+   expect(view.verification).toEqual([]);
+ });
+ test('employee entire mixed portfolio disappears from counts, page, actions and export on partial revocation',async()=>{
+   let view=await svc.overview({actorId:'worker',mode:'employee',limit:5});
+   expect(view.counts.total).toBe(15);expect(view.pagination.total).toBe(15);expect(view.rows).toHaveLength(5);
+   expect(view.actionCounts.total).toBe(1);expect(view.actions[0].kind).toBe('HANDOFF');expect(view.actions[0].overdue).toBe(true);
+   expect(view.rows.some(r=>r.id===ids.get('mixed'))).toBe(false);
+   portfolios.worker=['s1','s2','ajio'];try{
+     view=await svc.overview({actorId:'worker',mode:'employee',limit:100});expect(view.counts.total).toBe(17);expect(view.rows.some(r=>r.id===ids.get('market'))).toBe(false);
+     expect(view.rows.some(r=>r.id===ids.get('mixed'))).toBe(true);
+   }finally{portfolios.worker=['s1'];}
+   view=await svc.overview({actorId:'worker',mode:'employee',limit:100});
+   expect(view.counts.total).toBe(15);expect(view.rows.some(r=>r.id===ids.get('mixed'))).toBe(false);
+   await expect(svc.exportWorkload({actorId:'worker',mode:'employee'})).rejects.toHaveProperty('status',403);
+   await expect(svc.overview({actorId:'worker',mode:'management'})).rejects.toHaveProperty('status',403);
+ });
+ test('review and ordinary source permissions narrow profile results before counts and pagination',async()=>{
+   const view=await svc.overview({actorId:'reviewer',mode:'review',limit:100});
+   expect(view.counts.total).toBe(14);expect(view.rows.every(r=>r.status==='SUBMITTED')).toBe(true);
+   await expect(svc.overview({actorId:'admin',mode:'review'})).resolves.toMatchObject({counts:{total:0}});
+   const saved=perms.worker;perms.worker=saved.filter(x=>x!=='adsreport_view');try{
+     const narrowed=await svc.overview({actorId:'worker',mode:'employee',limit:100});
+     expect(narrowed.rows.some(r=>['ADS_WALLET_REPORT','TOP_ASIN_MONITORING','GMS_ANALYSIS'].includes(r.profileKey))).toBe(false);
+     expect(narrowed.counts.total).toBe(12);
+   }finally{perms.worker=saved;}
+   const page=await svc.overview({actorId:'worker',mode:'employee',profile:'MANAGEMENT_REQUEST',limit:1,actionLimit:1});
+   expect(page.counts.total).toBe(15);expect(page.pagination.total).toBe(2);expect(page.rows).toHaveLength(1);
+   expect(page.actionPagination.total).toBe(1);
+ });
+ test('manager export matches same scoped filters, protects formula cells and never leaks private notes',async()=>{
+   const result=await svc.exportWorkload({actorId:'admin',mode:'management',search:'FORMULA_TEST'});
+   expect(result.count).toBe(1);expect(result.csv).toContain("'=FORMULA_TEST");expect(result.csv).not.toContain('Fixture handoff');
+   expect(result.csv).not.toContain('Mixed portfolio confidential');
+   const saved=perms.admin;perms.admin=['tasks_view','tasks_manage','marketplace_amazon',...financial];try{
+     const scoped=await svc.exportWorkload({actorId:'admin',mode:'management'});
+     expect(scoped.csv).not.toContain('Foreign marketplace confidential');
+   }finally{perms.admin=saved;}
+ });
+ const scale=process.env.TASKS_R14_SCALE_SMOKE==='1'?test:test.skip;
+ scale('representative 100k and 250k catalog rows with concurrent scoped overview and export reads',async()=>{
+   let inserted=0;
+   for(const target of [100000,250000]){
+     await query("WITH n AS(SELECT TOP(@count) ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) n FROM sys.all_objects a CROSS JOIN sys.all_objects b) INSERT dbo.Asins(Id,SellerId,AsinCode,Brand,Status,SellerPauseOwned) SELECT CONCAT('r14-scale-',n+@offset),'s1',CONCAT('B',RIGHT(CONCAT('000000000',n+@offset),9)),'Scale fixture','Active',0 FROM n",{count:target-inserted,offset:inserted});
+     inserted=target;
+     const samples=[];
+     for(let round=0;round<3;round++){
+       const requests=[...Array.from({length:6},(_,i)=>()=>svc.overview({actorId:'worker',mode:'employee',page:i%2+1,limit:5})),()=>svc.exportWorkload({actorId:'admin',mode:'management',bucket:'OVERDUE'})];
+       await Promise.all(requests.map(async run=>{const start=process.hrtime.bigint();const result=await run();samples.push(Number(process.hrtime.bigint()-start)/1e6);expect(result).toBeDefined();}));
+     }
+     samples.sort((a,b)=>a-b);
+     console.log(JSON.stringify({benchmark:'R14_SCOPED_CONSOLE',syntheticCatalogRows:target,requestCount:samples.length,p50Ms:samples[Math.ceil(samples.length*.5)-1],p95Ms:samples[Math.ceil(samples.length*.95)-1],maxMs:samples.at(-1),note:'Fixture observation only; no production p95 target has been approved.'}));
+     expect((await svc.overview({actorId:'worker',mode:'employee'})).counts.total).toBe(15);
+   }
+ });
+});
