@@ -1,7 +1,7 @@
 'use strict';
-const TABLES=Object.freeze(['PemsR10PoPolicies','PemsR10Lines','PemsR10TaskBindings','PemsR10Events','PemsR10ImportBatches','PemsR10Submissions','PemsR10Reviews']);
+const TABLES=Object.freeze(['PemsR10PoPolicies','PemsR10Lines','PemsR10TaskBindings','PemsR10Events','PemsR10ImportBatches','PemsR10Followups','PemsR10FollowupBindings','PemsR10FollowupEvents','PemsR10Submissions','PemsR10Reviews']);
 const IMMUTABLE=TABLES;
-const GUARDS=[['PemsR10TaskBindings','TR_R10Binding'],['PemsR10Events','TR_R10Event'],['PemsR10Submissions','TR_R10Submission'],['PemsR10Reviews','TR_R10Review']];
+const GUARDS=[['PemsR10TaskBindings','TR_R10Binding'],['PemsR10Events','TR_R10Event'],['PemsR10Submissions','TR_R10Submission'],['PemsR10Reviews','TR_R10Review'],['PemsR10Lines','TR_R10LineIdentity'],['PemsR10ImportBatches','TR_R10ImportBatch'],['PemsR10FollowupBindings','TR_R10FollowupBinding'],['PemsR10FollowupEvents','TR_R10FollowupEvent']];
 async function up(pool,sql){
  const tx=new sql.Transaction(pool);await tx.begin();
  try{
@@ -50,6 +50,24 @@ async function up(pool,sql){
  ResultJson nvarchar(max) NOT NULL CHECK(ISJSON(ResultJson)=1),
  CreatedAtUtc datetime2(3) NOT NULL DEFAULT SYSUTCDATETIME(),
  CONSTRAINT UQ_R10ImportBatch UNIQUE(TaskInstanceId,TaskRevision));
+ IF OBJECT_ID('dbo.PemsR10Followups','U') IS NULL
+ CREATE TABLE dbo.PemsR10Followups(
+ Id varchar(50) PRIMARY KEY,SellerId varchar(50) NOT NULL,Marketplace varchar(50) NOT NULL,
+ RequestKind varchar(20) NOT NULL CHECK(RequestKind IN('MANUAL_PO','IMPORT_ROW')),
+ IdentityHash char(64) NOT NULL UNIQUE,RequestJson nvarchar(max) NOT NULL CHECK(ISJSON(RequestJson)=1),
+ CreatedBy varchar(50) NOT NULL,CreatedAtUtc datetime2(3) NOT NULL DEFAULT SYSUTCDATETIME());
+ IF OBJECT_ID('dbo.PemsR10FollowupBindings','U') IS NULL
+ CREATE TABLE dbo.PemsR10FollowupBindings(
+ TaskInstanceId varchar(50) NOT NULL REFERENCES dbo.PemsTaskInstances(Id),
+ FollowupId varchar(50) NOT NULL REFERENCES dbo.PemsR10Followups(Id),CreatedBy varchar(50) NOT NULL,
+ CONSTRAINT PK_R10FollowupBinding PRIMARY KEY(TaskInstanceId,FollowupId));
+ IF OBJECT_ID('dbo.PemsR10FollowupEvents','U') IS NULL
+ CREATE TABLE dbo.PemsR10FollowupEvents(
+ Id varchar(50) PRIMARY KEY,FollowupId varchar(50) NOT NULL REFERENCES dbo.PemsR10Followups(Id),
+ TaskInstanceId varchar(50) NOT NULL REFERENCES dbo.PemsTaskInstances(Id),
+ EventJson nvarchar(max) NOT NULL CHECK(ISJSON(EventJson)=1),ActorId varchar(50) NOT NULL,
+ TaskRevision int NOT NULL,SequenceNo bigint IDENTITY(1,1) NOT NULL UNIQUE,
+ ReceiptHash char(64) NOT NULL,CONSTRAINT UQ_R10FollowupReceipt UNIQUE(FollowupId,ReceiptHash));
     IF OBJECT_ID('dbo.PemsR10Submissions','U') IS NULL
       CREATE TABLE dbo.PemsR10Submissions(
         Id varchar(50) NOT NULL PRIMARY KEY,
@@ -174,6 +192,36 @@ async function up(pool,sql){
  await q('CREATE OR ALTER TRIGGER dbo.TR_R10Immutable_'+table+' ON dbo.'+table+
  ' AFTER UPDATE,DELETE AS BEGIN SET NOCOUNT ON; IF EXISTS(SELECT 1 FROM deleted) THROW 53201,\'R10 evidence is append-only.\',1; END;');
  }
+ await q(`CREATE OR ALTER TRIGGER dbo.TR_R10LineIdentity ON dbo.PemsR10Lines AFTER INSERT AS
+ BEGIN SET NOCOUNT ON;
+ IF EXISTS(SELECT 1 FROM inserted l LEFT JOIN dbo.Sellers s ON s.Id=l.SellerId
+ LEFT JOIN dbo.Asins a ON a.Id=l.CatalogId AND a.SellerId=l.SellerId AND a.AsinCode=l.AsinCode
+ WHERE s.Id IS NULL OR s.IsActive=0 OR s.Marketplace<>l.Marketplace OR a.Id IS NULL OR a.Status<>'Active'
+ OR JSON_VALUE(l.LineJson,'$.sellerId')<>l.SellerId OR JSON_VALUE(l.LineJson,'$.externalPoId')<>l.ExternalPoId
+ OR JSON_VALUE(l.LineJson,'$.externalLineId')<>l.ExternalLineId)
+ THROW 53204,'PO lines require exact active seller catalog identity.',1; END;`);
+ await q(`CREATE OR ALTER TRIGGER dbo.TR_R10ImportBatch ON dbo.PemsR10ImportBatches AFTER INSERT AS
+ BEGIN SET NOCOUNT ON;
+ IF EXISTS(SELECT 1 FROM inserted b JOIN dbo.PemsTaskInstances t ON t.Id=b.TaskInstanceId
+ WHERE t.AssignedTo<>b.ActorId OR t.Status<>'IN_PROGRESS' OR t.ReplacementRevision+1<>b.TaskRevision
+ OR NOT EXISTS(SELECT 1 FROM dbo.PemsReplacementWriteGrants g WHERE g.TaskInstanceId=t.Id AND g.TransactionId=CURRENT_TRANSACTION_ID()))
+ THROW 53205,'PO import results require current assigned worker and transaction grant.',1; END;`);
+ await q(`CREATE OR ALTER TRIGGER dbo.TR_R10FollowupBinding ON dbo.PemsR10FollowupBindings AFTER INSERT AS
+ BEGIN SET NOCOUNT ON;
+ IF EXISTS(SELECT 1 FROM inserted b JOIN dbo.PemsR10Followups f ON f.Id=b.FollowupId
+ JOIN dbo.PemsTaskInstances t ON t.Id=b.TaskInstanceId
+ LEFT JOIN dbo.PemsR10PoPolicies p ON p.VersionId=t.ReplacementVersionId
+ WHERE p.VersionId IS NULL OR t.AssignedTo<>b.CreatedBy OR t.Status<>'IN_PROGRESS'
+ OR NOT EXISTS(SELECT 1 FROM dbo.PemsTaskBrands s WHERE s.TaskInstanceId=t.Id AND s.SellerId=f.SellerId AND s.MarketplaceSnapshot=f.Marketplace)
+ OR NOT EXISTS(SELECT 1 FROM dbo.PemsReplacementWriteGrants g WHERE g.TaskInstanceId=t.Id AND g.TransactionId=CURRENT_TRANSACTION_ID()))
+ THROW 53206,'PO followup requires exact assigned seller and grant.',1; END;`);
+ await q(`CREATE OR ALTER TRIGGER dbo.TR_R10FollowupEvent ON dbo.PemsR10FollowupEvents AFTER INSERT AS
+ BEGIN SET NOCOUNT ON;
+ IF EXISTS(SELECT 1 FROM inserted e JOIN dbo.PemsTaskInstances t ON t.Id=e.TaskInstanceId
+ WHERE t.AssignedTo<>e.ActorId OR t.Status<>'IN_PROGRESS' OR t.ReplacementRevision+1<>e.TaskRevision
+ OR NOT EXISTS(SELECT 1 FROM dbo.PemsR10FollowupBindings b WHERE b.TaskInstanceId=t.Id AND b.FollowupId=e.FollowupId)
+ OR NOT EXISTS(SELECT 1 FROM dbo.PemsReplacementWriteGrants g WHERE g.TaskInstanceId=t.Id AND g.TransactionId=CURRENT_TRANSACTION_ID()))
+ THROW 53207,'PO followup event requires current bound task and worker grant.',1; END;`);
  await q(`CREATE OR ALTER TRIGGER dbo.TR_R10Binding ON dbo.PemsR10TaskBindings AFTER INSERT AS
  BEGIN SET NOCOUNT ON;
  IF EXISTS(SELECT 1 FROM inserted b
@@ -181,7 +229,7 @@ async function up(pool,sql){
  LEFT JOIN dbo.PemsR10Lines l ON l.Id=b.LineId AND l.SellerId=b.SellerId AND l.Marketplace=b.Marketplace
  LEFT JOIN dbo.PemsTaskInstances t ON t.Id=b.TaskInstanceId
  LEFT JOIN dbo.PemsTaskTemplateVersions v ON v.Id=t.ReplacementVersionId
- WHERE x.Id IS NULL OR l.Id IS NULL OR t.Id IS NULL OR x.SourceAccountId<>l.SourceAccountId
+ WHERE x.Id IS NULL OR l.Id IS NULL OR t.Id IS NULL OR x.SourceAccountId<>l.SourceAccountId OR JSON_VALUE(x.IdentityJson,'$.poId')<>l.ExternalPoId OR JSON_VALUE(x.IdentityJson,'$.lineId')<>l.ExternalLineId
  OR v.ProfileKey<>'PO_LIFECYCLE' OR t.AssignedTo<>b.CreatedBy
  OR NOT EXISTS(SELECT 1 FROM dbo.PemsReplacementWriteGrants g WHERE g.TaskInstanceId=b.TaskInstanceId AND g.TransactionId=CURRENT_TRANSACTION_ID()))
  THROW 53202,'PO binding requires exact scoped canonical item.',1;
