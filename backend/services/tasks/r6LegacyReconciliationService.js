@@ -8,7 +8,7 @@ const contracts=require('./canonicalContracts');
 const source=require('./r6OosPolicy');
 const policy=require('./r6CutoverPolicy');
 const {makeAccess,assertTask,assertCapability}=require('./currentAccess');
-const {makePersistence,error,missing,forbidden,conflict,pagination}=require('./corePersistence');
+const {makePersistence,error,missing,forbidden,conflict,invalid,pagination}=require('./corePersistence');
 const {makeControl}=require('../taskRuntimeControl');
 const {grantWrite,revokeWrite}=require('../pems/replacementExecutionPersistence');
 const outbox=require('../pems/replacementOutbox');
@@ -53,7 +53,7 @@ const mapRecord=row=>{
 };
 
 function makeLegacyReconciliation({sql,getPool,resolveAccessProfile,security,
-  explicitSeller,generateId=newId,control}={}){
+  explicitSeller,generateId=newId,control,clock=()=>new Date()}={}){
   const db=makePersistence({sql,getPool,generateId});
   const access=makeAccess({sql,resolveAccessProfile,security,explicitSeller,id:contracts.id});
   const runtime=control||makeControl({sql,getPool,isEnabled:()=>true});
@@ -195,14 +195,14 @@ function makeLegacyReconciliation({sql,getPool,resolveAccessProfile,security,
   }
   async function preview({actorId,taskId,page=1,limit=25}){
     const p=pagination(page,limit);
-    if(p.limit>50)throw policy.decision({}); // invalid with controlled 400
+    if(p.limit>50)throw invalid('Reconciliation page size cannot exceed 50.');
     return transaction(false,async tx=>{
       const {row,config}=await authorization(tx,actorId,taskId,'view');
       const records=await loadRecords(tx,row.Id,null,p.page,p.limit);
       const total=Number((await tx.request().input('task',sql.VarChar(50),row.Id).query(
         "SELECT COUNT_BIG(*) n FROM dbo.PemsR6OosItems WHERE TaskInstanceId=@task"
       )).recordset[0].n);
-      const now=new Date().toISOString();
+      const now=clock().toISOString();
       const reviews=await latestReviews(tx,row.Id);
       const last=new Map();
       for(const r of reviews)if(!last.has(r.itemId))last.set(r.itemId,r);
@@ -238,7 +238,7 @@ function makeLegacyReconciliation({sql,getPool,resolveAccessProfile,security,
         throw conflict('OOS reconciliation requires a current sealed submission and reviewer state.');
       const records=await loadRecords(tx,row.Id,input.itemId,1,2);
       if(records.length!==1)throw missing('Exact OOS incident no longer belongs to this task.');
-      const candidate=evaluated(records[0],config,row.ConfigHash,new Date().toISOString());
+      const candidate=evaluated(records[0],config,row.ConfigHash,clock().toISOString());
       if(candidate.snapshotHash!==input.snapshotHash)
         throw conflict('OOS source or incident changed. Refresh the current evidence before reviewing.');
       if(input.decision==='ACKNOWLEDGED'&&!candidate.evidenceMatched)
