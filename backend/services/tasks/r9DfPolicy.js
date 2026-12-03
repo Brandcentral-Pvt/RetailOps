@@ -69,8 +69,9 @@ function config(input){
    input.sourceProvenances.length>PROVENANCES.length||
    input.sourceProvenances.some(x=>!PROVENANCES.includes(x))||
    new Set(input.sourceProvenances).size!==input.sourceProvenances.length||
-   !input.sourceProvenances.includes('MANUAL_PORTAL'))
-   throw bad('An attributable documented portal source must be approved.');
+   !['MANUAL_PORTAL','WAREHOUSE_ATTESTATION','CARRIER_RECEIPT']
+     .every(source=>input.sourceProvenances.includes(source)))
+   throw bad('DF needs portal receipts, warehouse/packing attestations and carrier handover evidence.');
  return {timeZone,workdays:[...workdays].sort(),downloadCutoffLocal:cutoff,
    maxLabelsPerBatch:batch,primarySource:'BRAND_CENTRAL',
    fallbackSource:'VENDOR_CENTRAL',terminalCondition:input.terminalCondition,
