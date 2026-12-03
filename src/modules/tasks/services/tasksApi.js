@@ -84,6 +84,8 @@ const tasksApi = {
     call('/pems/r6/reconciliation/status',options),
   r6ReconciliationPreview: (taskId,filters={},options={}) =>
     call(withQuery('/pems/r6/reconciliation/tasks/'+encodeURIComponent(taskId)+'/preview',filters),options),
+  r6ReconciliationPreflight: (taskId,options={}) =>
+    call('/pems/r6/reconciliation/tasks/'+encodeURIComponent(taskId)+'/preflight',options),
   r6ReconciliationReview: (taskId,body) =>
     call('/pems/r6/reconciliation/tasks/'+encodeURIComponent(taskId)+'/reviews',{method:'POST',body}),
   r6Escalations: (mode='review',page=1,limit=25) =>
