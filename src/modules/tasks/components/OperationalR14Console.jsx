@@ -1,5 +1,5 @@
 import React,{useCallback,useEffect,useRef,useState} from 'react';
-import {Alert,Button,Card,Collapse,Empty,Input,Select,Spin,Table,Tag,Typography,Tabs} from 'antd';
+import {Alert,Button,Card,Input,Select,Spin,Table,Tag,Typography,Tabs} from 'antd';
 import {Link} from 'react-router-dom';
 import {useAuth} from '../../../contexts/AuthContext';
 import tasksApi from '../services/tasksApi';
@@ -12,8 +12,8 @@ const opts=xs=>xs.map(value=>({value,label:display(value)}));
 const initial=()=>({profile:'ALL',bucket:'ALL',queue:'ALL',search:'',page:1,limit:25,actionPage:1,actionLimit:25});
 function exportFile(data){const url=URL.createObjectURL(new Blob(['\uFEFF',data.csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=data.fileName;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 function Metric({label,value}){return <div className="r14-metric"><span>{label}</span><strong>{num(value)}</strong></div>;}
-function Console({mode,status,compact,onDenied}){
- const [f,setF]=useState(initial),[draft,setDraft]=useState(''),[data,setData]=useState(null),[error,setError]=useState(''),[loading,setLoading]=useState(true),[tab,setTab]=useState(compact?'workload':'workload'),[exporting,setExporting]=useState(false);
+function Console({mode,compact,onDenied}){
+ const [f,setF]=useState(initial),[draft,setDraft]=useState(''),[data,setData]=useState(null),[error,setError]=useState(''),[loading,setLoading]=useState(true),[tab,setTab]=useState('workload'),[exporting,setExporting]=useState(false);
  const seq=useRef(0),controller=useRef(null),exportController=useRef(null);
  const refresh=useCallback(async({clear=false}={})=>{
    const n=++seq.current;controller.current?.abort();const c=new AbortController();controller.current=c;
@@ -22,12 +22,11 @@ function Console({mode,status,compact,onDenied}){
    catch(e){if(n!==seq.current||c.signal.aborted)return;setData(null);setError(e?.message||'Current operational sources are unavailable.');if([401,403].includes(e?.status))onDenied();}
    finally{if(n===seq.current&&!c.signal.aborted)setLoading(false);}
  },[mode,f,onDenied]);
- useEffect(()=>{void refresh({clear:true});const visible=()=>{if(document.visibilityState==='visible')void refresh();};document.addEventListener('visibilitychange',visible);const timer=setInterval(()=>{if(document.visibilityState==='visible')void refresh();},60000);return()=>{seq.current++;controller.current?.abort();exportController.current?.abort();document.removeEventListener('visibilitychange',visible);clearInterval(timer);};},[refresh]);
+ useEffect(()=>{setExporting(false);void refresh({clear:true});const visible=()=>{if(document.visibilityState==='visible')void refresh();};document.addEventListener('visibilitychange',visible);const timer=setInterval(()=>{if(document.visibilityState==='visible')void refresh();},60000);return()=>{seq.current++;controller.current?.abort();exportController.current?.abort();document.removeEventListener('visibilitychange',visible);clearInterval(timer);};},[refresh]);
  const change=(key,value)=>setF(old=>({...old,[key]:value,page:1,actionPage:1}));
  const exportWorkload=async()=>{if(exporting)return;setExporting(true);const c=new AbortController();exportController.current=c;try{const r=await tasksApi.r14Export({mode,...f},{signal:c.signal});if(!c.signal.aborted)exportFile(r.data);}catch(e){if(!c.signal.aborted){setError(e.message);if([401,403].includes(e?.status)){setData(null);onDenied();}}}finally{if(!c.signal.aborted)setExporting(false);}};
  if(!data)return <Card title="Canonical operations console">{error?<Alert type="error" showIcon message="Current task data unavailable" description={error} action={<Button onClick={()=>refresh({clear:true})}>Retry</Button>}/>:<div role="status" aria-label="Loading operational console"><Spin/></div>}</Card>;
  const counts=data.counts||{},profiles=data.profiles||[],rows=data.rows||[],actions=data.actions||[],verification=data.verification||[];
- const profileName=k=>profiles.find(p=>p.profileKey===k)?.label||display(k);
  const filters=<div className="r14-filters">
  <label>Task profile<Select value={f.profile} onChange={x=>change('profile',x)} options={[{value:'ALL',label:'All permitted profiles'},...profiles.map(p=>({value:p.profileKey,label:p.sourceTaskId+' / '+display(p.profileKey)}))]}/></label>
  <label>Work status<Select value={f.bucket} options={opts(['ALL','OPEN','REVIEW','APPROVED','OVERDUE','REWORK','CANCELLED'])} onChange={x=>change('bucket',x)}/></label>
@@ -89,5 +88,5 @@ export default function OperationalR14Console({mode='employee',compact=false,fal
  if(current.kind==='error')return <Alert showIcon type="error" message="Operational console unavailable" description={current.error} action={<Button onClick={()=>setRetry(x=>x+1)}>Retry</Button>}/>;
  const actual=mode==='management'&&!current.status.canManage?'employee':mode;
  if(actual==='review'&&!current.status.canReview)return <Alert showIcon type="error" message="Current review permission required"/>;
- return <Console key={identity+':'+actual} mode={actual} status={current.status} compact={compact} onDenied={deny}/>;
+ return <Console key={identity+':'+actual} mode={actual} compact={compact} onDenied={deny}/>;
 }
