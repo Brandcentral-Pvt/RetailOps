@@ -1,5 +1,6 @@
 const { sql, getPool, generateId } = require('../database/db');
 const taskRuntimeControl = require('./taskRuntimeControl');
+const legacyCutover=require('./tasks/r15CutoverService');
 
 const DATE_RANGE_MAP = {
   'Last 7 days': 7,
@@ -249,6 +250,7 @@ async function applyAction(entity, action, type, sellerId, userId, matchedRule =
     case 'create_task':
     case 'create_task_high': {
       try {
+        await legacyCutover.assertLegacy('admit');
         await taskRuntimeControl.assertAllowed('admit');
         const ruleName = matchedRule?.name || 'Ruleset Rule';
         const asinCode = entity.asinCode || entity.entityId || '';
@@ -666,6 +668,7 @@ async function createGroupTasks(matchedEntities, ruleset, pool, options = {}) {
     let taskId = null;
     if (!dryRun) {
       try {
+        await legacyCutover.assertLegacy('admit');
         await taskRuntimeControl.assertAllowed('admit');
         try {
           const pemsService = require('./pems/pemsService');
