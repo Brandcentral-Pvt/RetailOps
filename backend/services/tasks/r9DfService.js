@@ -340,10 +340,13 @@ function makeDfR9({sql,getPool,resolveAccessProfile,security,explicitSeller,
    return transaction('write',async tx=>{
      const state=await authorized(tx,actorId,taskId,'execute');
      const {user,row,config}=state;
-     if(row.Status!=='IN_PROGRESS'||row.ReplacementRevision!==expectedRevision)
-       throw conflict('Start DF operations before admitting orders into this task.');
+     // A valid same-request replay returns its original result even though a
+     // successful import already advanced the task revision. Authorization
+     // and payload hash are still checked before replaying.
      const receipt=await db.receipt(tx,'R9_IMPORT',row.Id,user.Id,command,{entries});
      if(receipt.replay)return receipt.replay;
+     if(row.Status!=='IN_PROGRESS'||row.ReplacementRevision!==expectedRevision)
+       throw conflict('Start DF operations before admitting orders into this task.');
      if(entries.some(x=>!config.sourceProvenances.includes(x.sourceProvenance)))
        throw invalid('Source evidence provenance not approved by the DF template.');
      for(const x of entries){
@@ -685,6 +688,8 @@ function makeDfR9({sql,getPool,resolveAccessProfile,security,explicitSeller,
      const state=await authorized(tx,actorId,taskId,'execute');
      const {user,row,config}=state;
      const order=await orderInTask(tx,state,x.orderId);
+     const receipt=await db.receipt(tx,'R9_STAGE',row.Id,user.Id,command,x);
+     if(receipt.replay)return receipt.replay;
      if(row.ReplacementRevision!==expectedRevision||
        !(row.Status==='IN_PROGRESS'||(row.Status==='APPROVED'&&
          x.eventType==='DISPATCH_RECORDED')))
@@ -696,8 +701,6 @@ function makeDfR9({sql,getPool,resolveAccessProfile,security,explicitSeller,
        throw invalid('DF stage occurrence must follow its source order and not be future dated.');
      if(x.nextFollowUpAtUtc&&Date.parse(x.nextFollowUpAtUtc)<=Date.parse(now()))
        throw invalid('A failed order needs a future follow-up.');
-     const receipt=await db.receipt(tx,'R9_STAGE',row.Id,user.Id,command,x);
-     if(receipt.replay)return receipt.replay;
      const history=(await orderHistory(tx,[order.Id])).get(order.Id)||[];
      const progress=df.progress(history,config);
      if(!df.prerequisite(x.eventType,progress))
@@ -933,14 +936,14 @@ function makeDfR9({sql,getPool,resolveAccessProfile,security,explicitSeller,
      const state=await authorized(tx,actorId,taskId,'execute');
      const {user,row,config}=state;
      const input=df.labelBatch(batch,config.maxLabelsPerBatch);
+     const receipt=await db.receipt(tx,'R9_LABEL_BATCH',row.Id,user.Id,command,input);
+     if(receipt.replay)return receipt.replay;
      if(row.Status!=='IN_PROGRESS'||row.ReplacementRevision!==expectedRevision)
        throw conflict('Label batch logging requires the exact in-progress DF task revision.');
      if(!config.sourceProvenances.includes('MANUAL_PORTAL'))
        throw invalid('Manual portal label download evidence is not approved for this DF profile.');
      if(Date.parse(input.recordedAtUtc)>Date.parse(now()))
        throw invalid('Label batch record time cannot be in the future.');
-     const receipt=await db.receipt(tx,'R9_LABEL_BATCH',row.Id,user.Id,command,input);
-     if(receipt.replay)return receipt.replay;
      const orders=[],ids=[];
      for(const item of input.items){
        const o=await orderInTask(tx,state,item.orderId);
