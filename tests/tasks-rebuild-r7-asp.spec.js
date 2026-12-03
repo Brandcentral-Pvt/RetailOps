@@ -41,6 +41,10 @@ async function fixture(page,mode='employee',{enabled=true}={}){
       tasks:mode!=='review'||['SUBMITTED','APPROVED'].includes(data.task.status)
         ?[data.task]:[],
       pagination:{page:1,limit:25,hasMore:false}});
+    if(p==='/api/pems/r7/asp/tasks/asp-task/sealed-sheet'&&method==='GET')
+      return send({taskId:'asp-task',submission:data.submitted,complete:!!data.submitted,
+        rows:[data.item],reviewable:data.task.status==='SUBMITTED',
+        businessCorrectionVerified:false});
     if(p==='/api/pems/r7/asp/tasks/asp-task'&&method==='GET')return send({
       task:data.task,sellers:[{id:'s1',marketplace:'amazon.in'}],
       policy:{currency:'INR',tolerancePaise:500,taxBasis:'INCLUSIVE',unitBasis:'EACH',
