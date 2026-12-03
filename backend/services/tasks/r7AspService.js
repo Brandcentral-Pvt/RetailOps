@@ -542,6 +542,44 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
      };
    });
  }
+ async function sealedSheet({actorId,taskId}){
+   return transaction(null,async tx=>{
+     const {row}=await authorized(tx,actorId,taskId,'view');
+     const sealed=(await tx.request().input('task',sql.VarChar(50),row.Id).query(
+       "SELECT TOP(1) Id,VersionId,TaskRevision,SnapshotJson,SnapshotHash,"+
+       "SubmittedBy,SubmittedAtUtc FROM dbo.PemsR7Submissions "+
+       "WHERE TaskInstanceId=@task ORDER BY TaskRevision DESC"
+     )).recordset[0];
+     if(!sealed)return {taskId:row.Id,submission:null,rows:[],complete:false};
+     const snapshot=JSON.parse(sealed.SnapshotJson);
+     if(!Array.isArray(snapshot)||!snapshot.length||snapshot.length>200||
+       asp.hex(snapshot)!==sealed.SnapshotHash||
+       sealed.VersionId!==row.ReplacementVersionId)
+       throw conflict('The source dispute snapshot is missing or its integrity has changed.');
+     const rows=snapshot.map(r=>({
+       id:r.itemId,itemId:r.itemId,asin:r.asin,sellerId:r.sellerId,
+       marketplace:r.marketplace,catalogId:r.catalogId,baselineId:r.baselineId,
+       approvedPrice:asp.display(Number(r.approvedPaise)),
+       observedPrice:r.observedPaise==null?null:asp.display(Number(r.observedPaise)),
+       delta:r.deltaPaise==null?null:asp.display(Number(r.deltaPaise)),
+       absoluteVariance:r.absoluteVariancePaise==null?null:
+         asp.display(Number(r.absoluteVariancePaise)),
+       status:r.status,reason:r.reason,
+       approvedVersion:r.approvedVersion,accountingReceipt:r.accountingReceipt,
+       documentHash:r.documentHash,taxBasis:r.taxBasis,unitBasis:r.unitBasis,
+       effectiveAtUtc:r.effectiveAtUtc,source:r.source,
+       observedAtUtc:r.observedAtUtc,observedReceipt:r.observedReceipt,
+       observationId:r.observationId,caseId:r.caseId
+     }));
+     return {taskId:row.Id,submission:{
+       id:sealed.Id,versionId:sealed.VersionId,revision:sealed.TaskRevision,
+       snapshotHash:sealed.SnapshotHash,submittedBy:sealed.SubmittedBy,
+       submittedAtUtc:sealed.SubmittedAtUtc},
+       rows,complete:true,
+       reviewable:['SUBMITTED','APPROVED'].includes(row.Status),
+       businessCorrectionVerified:false};
+   });
+ }
  async function observe({actorId,taskId,requestId,expectedRevision,observation}){
    const cmd=contracts.command({requestId,expectedRevision}),input=asp.observed(observation);
    return transaction('write',async tx=>{
@@ -999,7 +1037,7 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
  }
 
  // R7_MORE_METHODS
- return {status,publish,publishedPolicy,importBaseline,assign,list,workspace,observe,command,review,createHandoff,vendorReport,recheck};
+ return {status,publish,publishedPolicy,importBaseline,assign,list,workspace,sealedSheet,observe,command,review,createHandoff,vendorReport,recheck};
 }
 let live;
 function service(){
@@ -1012,5 +1050,5 @@ function service(){
  }
  return live;
 }
-const METHODS=['status','publish','publishedPolicy','importBaseline','assign','list','workspace','observe','command','review','createHandoff','vendorReport','recheck'];
+const METHODS=['status','publish','publishedPolicy','importBaseline','assign','list','workspace','sealedSheet','observe','command','review','createHandoff','vendorReport','recheck'];
 module.exports={enabled,makeAspR7,...Object.fromEntries(METHODS.map(m=>[m,args=>service()[m](args)]))};
