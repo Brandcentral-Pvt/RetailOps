@@ -246,6 +246,7 @@ async function createInstance(data, context = {}) {
   const create = async (tx) => {
   await taskRuntimeControl.assertAllowed('admit', { transaction: tx });
   const pool = tx;
+  await require('../legacyTaskAdmission').assertAllowed(tx);
   if (!replacement) await templateExperience.assertLegacy(tx, sql, data.templateId);
   const id = genId();
   const countResult = replacement ? null : await pool.request().query('SELECT COUNT(*) as c FROM PemsTaskInstances');
