@@ -156,8 +156,20 @@ function makeVerificationR6({sql,getPool,resolveAccessProfile,security,explicitS
       if(!provided && currentScope && !expired)
         verdict={recovered:false,state:'UNVERIFIED',
           reason:diagnostic(result?.diagnostic||'NO_APPROVED_STOCK_PROVIDER')};
+      // Conflicting quantity/sellability is a verification failure, never a
+      // valid outcome or an unhandled SQL CHECK error.
+      if(!['VERIFIED_RECOVERED','NOT_RECOVERED','UNVERIFIED'].includes(verdict.state))
+        verdict={recovered:false,state:'UNVERIFIED',
+          reason:diagnostic(verdict.reason||'CONFLICTING_PROVIDER_EVIDENCE')};
+      const adapterIdentityValid=provided&&typeof provided.adapterKey==='string'&&
+        /^[A-Z][A-Z0-9_]{2,49}$/.test(provided.adapterKey)&&
+        typeof provided.requestId==='string'&&
+        /^[A-Za-z0-9_.:-]{1,100}$/.test(provided.requestId);
+      if(provided&&!adapterIdentityValid)
+        verdict={recovered:false,state:'UNVERIFIED',reason:'INVALID_PROVIDER_RECEIPT_IDENTITY'};
       let proofId=null;
-      const admissible=provided&&['VERIFIED_RECOVERED','NOT_RECOVERED'].includes(verdict.state);
+      const admissible=adapterIdentityValid&&
+        ['VERIFIED_RECOVERED','NOT_RECOVERED'].includes(verdict.state);
       if(admissible){
         const prior=(await tx.request().input('job',sql.VarChar(50),job.Id)
           .input('adapter',sql.VarChar(50),provided.adapterKey)
