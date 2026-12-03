@@ -111,6 +111,7 @@ function registerTaskProcessors() {
       const { type, userId, title, message, actionUrl, taskInstanceId } = job.data;
       const pemsService = require('../services/pems/pemsService');
       const admission = await controlledJob('deliver', job, async (tx, token) => {
+        await require('../services/legacyTaskAdmission').assertDelivery(tx);
         await pemsService.createNotification({ userId, type, title, message, actionUrl, taskInstanceId }, tx);
         return { ok: true, taskControlEpoch: token.epoch };
       });
