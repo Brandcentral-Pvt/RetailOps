@@ -421,12 +421,13 @@ export default function BuyBoxR5Page(){
       state==='disabled'?<Alert type="info" showIcon message="R5 Buy Box recovery is not enabled"
         description="Existing Tasks and historical records remain available. This R5 vertical requires an authorized release."/>:
       state==='error'?<Alert type="error" message={error} action={<Button onClick={()=>setRetry(n=>n+1)}>Retry</Button>}/>:
+      !tabs.some(tab=>tab.mode===mode)?<Alert type="error" showIcon message="Current Buy Box view permission required"/>:
       <><div className="r5-tabs" role="tablist" aria-label="Buy Box workspace">
         {tabs.map(tab=>{const Icon=tab.icon;return <button role="tab" type="button"
           aria-selected={mode===tab.mode} key={tab.mode} className={mode===tab.mode?'r5-tab r5-tab--active':'r5-tab'}
           onClick={()=>selectMode(tab.mode)}><Icon size={16}/>{tab.label}</button>;})}</div>
         {error&&<Alert type="error" showIcon message={error} style={{marginBottom:14}}/>}
-        {mode==='manager'?<ManagerSetup onDenied={denied} onOpen={open}/>:
+        {mode==='manager'&&!selected?<ManagerSetup onDenied={denied} onOpen={open}/>:
         !selected?<Card title={mode==='review'?'Submitted monitoring to review':'Assigned monitoring work'}
           extra={<Button icon={<RefreshCw size={14}/>} size="small" onClick={refresh}>Refresh</Button>}>
           {loading?<Spin/>:tasks.length?<div className="r5-task-list">{tasks.map(t=>
