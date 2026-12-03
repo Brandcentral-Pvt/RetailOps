@@ -260,7 +260,7 @@ function makeLegacyReconciliation({sql,getPool,resolveAccessProfile,security,
         if(record.legacyStatus==='OPEN')legacyOpen++;
         else if(record.legacyId)legacyClosed++;
         const current=latest.get(record.itemId);
-        if(current?.decision==='ACKNOWLEDGED'&&
+        if(current?.decision==='ACKNOWLEDGED'&&result.evidenceMatched&&
           current.snapshotHash===result.snapshotHash)acknowledged++;
         const seller=record.sellerId;
         if(!bySeller[seller])bySeller[seller]={total:0,matched:0,held:0};
