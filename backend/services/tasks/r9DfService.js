@@ -360,8 +360,9 @@ function makeDfR9({sql,getPool,resolveAccessProfile,security,explicitSeller,
        "ExternalOrderId nvarchar(120) '$.externalOrderId',"+
        "ShipmentId nvarchar(120) '$.shipmentId') x "+
        "ON o.SellerId=x.SellerId AND o.Marketplace=x.Marketplace "+
-       "AND o.SourceAccountId=x.SourceAccountId "+
-       "AND o.ExternalOrderId=x.ExternalOrderId AND o.ShipmentId=x.ShipmentId"
+       "AND o.SourceAccountId=x.SourceAccountId COLLATE Latin1_General_100_BIN2 "+
+       "AND o.ExternalOrderId=x.ExternalOrderId COLLATE Latin1_General_100_BIN2 "+
+       "AND o.ShipmentId=x.ShipmentId COLLATE Latin1_General_100_BIN2"
      )).recordset;
      const results=[];
      await grantWrite(tx,sql,row.Id);
