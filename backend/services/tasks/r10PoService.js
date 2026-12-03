@@ -191,8 +191,7 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
      if(changed!==1)throw conflict('PO publication revision conflict.');
      await db.audit(tx,{kind:'VERSION',resourceId:v.Id,actorId:manager.Id,
        action:'R10_PO_POLICY_PUBLISHED',details:{policyHash:po.hash(config),
-         maxLabelBatch:config.maxLabelsPerBatch,
-         downloadCutoffLocal:config.downloadCutoffLocal,carrierIntegration:false}});
+         eligibleFcCodes:config.eligibleFcCodes,accountsIntegration:false}});
      return db.putReceipt(tx,'R10_PUBLISH',v.Id,manager.Id,command,receipt.payloadHash,{
        versionId:v.Id,templateId:v.TemplateId,status:'PUBLISHED',
        revision:v.Revision+1,policyHash:po.hash(config),
@@ -326,7 +325,7 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
    if(rows.length>2000)throw conflict('PO timeline exceeds safe evaluation limit.');
    return rows.map(x=>({...JSON.parse(x.EventJson),taskId:x.TaskInstanceId,revision:x.TaskRevision}));
  }
- function evaluate(l,events){return po.state(events.map(({taskId,revision,...e})=>e),l.orderedQuantity,l.approvedUnitMinor);}
+ function evaluate(l,events,config){return po.state(events.map(({taskId,revision,...e})=>e),l.orderedQuantity,l.approvedUnitMinor,{...config,requireAttribution:true,priceTaxBasis:l.priceTaxBasis,priceUnitBasis:l.priceUnitBasis});}
  async function bound(tx,state,lineId){
    const l=(await tx.request().input('task',sql.VarChar(50),state.row.Id)
      .input('id',sql.VarChar(50),contracts.id(lineId)).query(
@@ -372,11 +371,11 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
        let progress=null;
        if(prior){
          const original=JSON.parse(prior.LineJson);
-         if(prior.CatalogId!==catalog[0].Id||['asin','fcCode','currency','orderedQuantity','approvedUnitMinor','approvedPriceRef','poCloseAtUtc'].some(k=>original[k]!==l[k])){
+         if(prior.CatalogId!==catalog[0].Id||['asin','fcCode','currency','priceTaxBasis','priceUnitBasis','orderedQuantity','approvedUnitMinor','approvedPriceRef','poCloseAtUtc'].some(k=>original[k]!==l[k])){
            if(!config.allowPartialLines)throw conflict('Existing PO line source fields changed; reviewed amendment required.');
            results.push({index,result:'CONFLICT_REQUIRES_REVIEW',lineId:prior.Id});continue;
          }
-         progress=evaluate(original,await history(tx,prior.Id));
+         progress=evaluate(original,await history(tx,prior.Id),config);
        }
        const lineId=prior?.Id||generateId();
        if(!prior)await tx.request().input('id',sql.VarChar(50),lineId)
@@ -429,7 +428,7 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
      const dbLine=await bound(tx,state,lineId),l=JSON.parse(dbLine.LineJson),events=await history(tx,lineId);
      const e={...evidence,actorId:user.Id};
      if(Date.parse(e.occurredAtUtc)>Date.parse(now())||Date.parse(e.occurredAtUtc)<Date.parse(l.sourceObservedAtUtc))throw invalid('PO event time must follow source and not be future.');
-     const progress=evaluate(l,[...events,e]);
+     const progress=evaluate(l,[...events,e],state.config);
      if(e.kind==='EXCEPTION_RAISED'){
        const owner=await actor(tx,e.ownerId);access.assertPortfolio(owner,state.portfolio,{active:true});
      }
@@ -458,7 +457,7 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
    for(const r of found){
      sellerScope(state,r.SellerId,r.Marketplace);
      const line=JSON.parse(r.LineJson),events=await history(tx,r.Id);
-     lines.push({id:r.Id,...line,progress:evaluate(line,events),checkpoint:po.checkpoint(line.sourceObservedAtUtc,state.config),eventCount:events.length});
+     lines.push({id:r.Id,...line,progress:evaluate(line,events,state.config),checkpoint:po.checkpoint(line.sourceObservedAtUtc,state.config),confirmationCheckpoint:events.findLast(e=>e.kind==='SELLER_ACCEPTED')?po.checkpoint(events.findLast(e=>e.kind==='SELLER_ACCEPTED').occurredAtUtc,state.config).confirm:null,eventCount:events.length});
    }
    return {lines,total};
  }
@@ -489,7 +488,7 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
        const {lines,total}=await records(tx,state,1,200);
        if(!total||total>200||lines.length!==total)throw invalid('Submit 1 to 200 complete PO line dispositions.');
        const nowMs=Date.parse(now());
-       if(lines.some(l=>!((l.progress.fullyInvoiced&&!l.progress.priceDisputeOpen&&!l.progress.exceptionOpen)||l.progress.externalClosed||(l.progress.exceptionOpen&&l.progress.exceptionOwnerId&&Date.parse(l.progress.nextFollowUpAtUtc)>nowMs))))
+       if(lines.some(l=>!((l.progress.fullyInvoiced&&!l.progress.priceDisputeOpen&&!l.progress.exceptionOpen)||(l.progress.externalClosed&&!l.progress.priceDisputeOpen&&!l.progress.exceptionOpen)||(l.progress.exceptionOpen&&l.progress.exceptionOwnerId&&Date.parse(l.progress.nextFollowUpAtUtc)>nowMs))))
          throw invalid('Every PO line requires reconciled invoices, external closure or a current owned follow-up.');
        const last=(await tx.request().input('task',sql.VarChar(50),row.Id).query(
          "SELECT TOP(1) TaskRevision FROM dbo.PemsR10Reviews WHERE TaskInstanceId=@task AND Decision='RETURN_REWORK' ORDER BY TaskRevision DESC")).recordset[0];
