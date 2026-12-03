@@ -1,5 +1,6 @@
 'use strict';
 const taskRuntimeControl = require('../taskRuntimeControl');
+const legacyCutover=require('../tasks/r15CutoverService');
 const { assertCapability, assertPortfolio, assertTask, makeAccess } = require('../tasks/currentAccess');
 
 const { createHash, randomUUID } = require('node:crypto');
@@ -128,6 +129,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
   }
   async function retireTemplate({templateId,actorId}) {
     return transaction(async tx=>{
+      await legacyCutover.assertLegacy('write',{transaction:tx});
       await taskRuntimeControl.assertAllowed('write', { transaction: tx });
       const user=await administrator(tx,actorId);
       const row=await lockTemplate(tx,templateId);
@@ -152,6 +154,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
   async function createDraft({templateId,actorId,definition:raw}) {
     requireEnabled(); const d=definition(raw);
     return transaction(async tx=>{
+      await legacyCutover.assertLegacy('write',{transaction:tx});
       await taskRuntimeControl.assertAllowed('write', { transaction: tx });
       const user=await administrator(tx,actorId);
       const t=await lockTemplate(tx,templateId);inactive(t);
@@ -164,6 +167,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
   async function createStudioDraft({templateId,actorId,definition:raw}) {
     requireEnabled(); const d=definition(raw);
     return transaction(async tx=>{
+      await legacyCutover.assertLegacy('write',{transaction:tx});
       await taskRuntimeControl.assertAllowed('write', { transaction: tx });
       const user=await administrator(tx,actorId);
       let t;
@@ -250,6 +254,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
   async function updateDraft({templateId,versionId,actorId,expectedRevision,definition:raw}) {
     requireEnabled(); revision(expectedRevision);const d=definition(raw);
     return transaction(async tx=>{
+      await legacyCutover.assertLegacy('write',{transaction:tx});
       await taskRuntimeControl.assertAllowed('write', { transaction: tx });
       await administrator(tx,actorId);
       const t=await lockTemplate(tx,templateId);inactive(t);
@@ -266,6 +271,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
   async function publishVersion({templateId,versionId,actorId,expectedRevision}) {
     requireEnabled();revision(expectedRevision);
     return transaction(async tx=>{
+      await legacyCutover.assertLegacy('write',{transaction:tx});
       await taskRuntimeControl.assertAllowed('write', { transaction: tx });
       const user=await administrator(tx,actorId);
       const t=await lockTemplate(tx,templateId);inactive(t);
@@ -294,6 +300,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
   async function admitOccurrence({templateId,versionId,actorId,assigneeId,occurrenceAtUtc,release=false}) {
     requireEnabled();if(release)requireExecution();id(assigneeId);const when=utc(occurrenceAtUtc);
     return transaction(async tx=>{
+      await legacyCutover.assertLegacy('admit',{transaction:tx});
       await taskRuntimeControl.assertAllowed('admit', { transaction: tx });
       const manager=await administrator(tx,actorId);
       const t=await lockTemplate(tx,templateId);inactive(t);
@@ -447,6 +454,7 @@ function makeFoundation({ sql, getPool, resolveAccessProfile, security, explicit
     requireExecution();id(taskId);
     const input=execution.commandInput(command);
     return transaction(async tx=>{
+      await legacyCutover.assertLegacy('write',{transaction:tx});
       await taskRuntimeControl.assertAllowed('write', { transaction: tx });
       const user=await actor(tx,actorId);
       const {task,sellers}=await lockEmployeeTask(tx,user,taskId);
