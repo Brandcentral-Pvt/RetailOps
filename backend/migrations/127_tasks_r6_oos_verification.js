@@ -14,7 +14,7 @@ async function up(pool,sql){
   await tx.begin();
   try{
     const q=statement=>tx.request().query(statement);
-    await q(\`
+    await q(`
       IF OBJECT_ID('dbo.PemsR6OosSubmissions','U') IS NULL
          OR OBJECT_ID('dbo.PemsR6OosItems','U') IS NULL
          OR OBJECT_ID('dbo.TasksRuntimeControl','U') IS NULL
@@ -132,7 +132,7 @@ async function up(pool,sql){
       IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.PemsR6VerificationEscalations')
         AND name='IX_R6Escalations_Task')
         CREATE INDEX IX_R6Escalations_Task ON dbo.PemsR6VerificationEscalations(TaskInstanceId,CreatedAtUtc DESC);
-    \`);
+    `);
     for(const table of TABLES){
       await q('CREATE OR ALTER TRIGGER dbo.TR_TasksControl_'+table+
         ' ON dbo.'+table+' AFTER INSERT,UPDATE,DELETE AS BEGIN SET NOCOUNT ON; '+
@@ -146,7 +146,7 @@ async function up(pool,sql){
         ' ON dbo.'+table+' AFTER UPDATE,DELETE AS BEGIN SET NOCOUNT ON; '+
         "IF EXISTS(SELECT 1 FROM deleted) THROW 52710,'R6 verification evidence is immutable.',1; END;");
     }
-    await q(\`CREATE OR ALTER TRIGGER dbo.TR_R6VerificationJobGuard
+    await q(`CREATE OR ALTER TRIGGER dbo.TR_R6VerificationJobGuard
       ON dbo.PemsR6VerificationJobs AFTER INSERT,UPDATE,DELETE AS
       BEGIN SET NOCOUNT ON;
         IF EXISTS(SELECT 1 FROM deleted d LEFT JOIN inserted i ON i.Id=d.Id
@@ -168,8 +168,8 @@ async function up(pool,sql){
           LEFT JOIN dbo.PemsR6TrustedStockProofs p ON p.Id=j.VerifiedProofId
           WHERE j.State='RECOVERED' AND (p.Id IS NULL OR p.JobId<>j.Id))
           THROW 52713,'R6 recovery requires matching immutable provider evidence.',1;
-      END;\`);
-    await q(\`CREATE OR ALTER TRIGGER dbo.TR_R6TrustedStockProofGuard
+      END;`);
+    await q(`CREATE OR ALTER TRIGGER dbo.TR_R6TrustedStockProofGuard
       ON dbo.PemsR6TrustedStockProofs AFTER INSERT AS
       BEGIN SET NOCOUNT ON;
         IF EXISTS(SELECT 1 FROM inserted p
@@ -184,8 +184,8 @@ async function up(pool,sql){
             p.RequestStartedAtUtc<s.SubmittedAtUtc OR
             p.ObservedAtUtc<=s.SubmittedAtUtc)
           THROW 52714,'R6 trusted stock proof must match the currently leased item, submission and source.',1;
-      END;\`);
-    await q(\`CREATE OR ALTER TRIGGER dbo.TR_R6OutcomeProofGuard
+      END;`);
+    await q(`CREATE OR ALTER TRIGGER dbo.TR_R6OutcomeProofGuard
       ON dbo.PemsR6ItemOutcomes AFTER INSERT,UPDATE AS
       BEGIN SET NOCOUNT ON;
         IF EXISTS(SELECT 1 FROM inserted i LEFT JOIN deleted d ON d.ItemId=i.ItemId
@@ -200,8 +200,8 @@ async function up(pool,sql){
             OR p.SellerId<> (SELECT SellerId FROM dbo.PemsR6OosItems WHERE Id=i.ItemId)
             OR p.PolicyHash<>j.PolicyHash))
           THROW 52716,'Verified inventory must have an exact immutable source proof.',1;
-      END;\`);
-    await q(\`CREATE OR ALTER TRIGGER dbo.TR_R6AttemptGuard
+      END;`);
+    await q(`CREATE OR ALTER TRIGGER dbo.TR_R6AttemptGuard
       ON dbo.PemsR6VerificationAttempts AFTER INSERT AS
       BEGIN SET NOCOUNT ON;
         IF EXISTS(SELECT 1 FROM inserted a
@@ -210,7 +210,7 @@ async function up(pool,sql){
           WHERE j.Id IS NULL OR j.State<>'LEASED' OR a.AttemptNumber<>j.AttemptCount
             OR (a.ProofId IS NOT NULL AND (p.Id IS NULL OR p.JobId<>j.Id)))
           THROW 52717,'R6 attempt requires the current leased job and its matching proof.',1;
-      END;\`);
+      END;`);
     await tx.commit();
   }catch(error){await tx.rollback().catch(()=>{});throw error;}
 }
