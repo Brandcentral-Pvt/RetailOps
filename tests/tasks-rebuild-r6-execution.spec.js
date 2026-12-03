@@ -261,7 +261,7 @@ test('R6.4 independent reviewer acknowledges matching source evidence without cl
   const panel=page.getByTestId('r6-reconciliation');
   await expect(panel).toBeVisible();
   await expect(panel.getByText('This is an evidence review, not live stock certification or legacy incident closure')).toBeVisible();
-  await expect(panel.getByText('EVIDENCE MATCHED')).toBeVisible();
+  await expect(panel.getByText('EVIDENCE MATCHED').first()).toBeVisible();
   await panel.getByRole('button',{name:'Review',exact:true}).click();
   await expect(page.getByText('Legacy case remains unchanged after every review decision.')).toBeVisible();
   await page.getByPlaceholder('Record exactly why this evidence is acceptable or requires rechecking')
