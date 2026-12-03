@@ -246,3 +246,246 @@ function Workbench({taskId,mode,onBack,denied}){
    </>}
  </section>;
 }
+
+function ManagerSetup({onOpen,denied}){
+ const [versions,setVersions]=useState([]),[chosen,setChosen]=useState(''),
+   [people,setPeople]=useState([]),[sellers,setSellers]=useState([]),
+   [tasks,setTasks]=useState([]),[published,setPublished]=useState(null),
+   [definition,setDefinition]=useState(null),[loading,setLoading]=useState(true),[error,setError]=useState('');
+ const [config,setConfig]=useState({taxBasis:'',unitBasis:'',sources:[],
+   maxAge:'',fallbackQueue:''});
+ const [importText,setImportText]=useState('');
+ const [assignment,setAssignment]=useState({
+   assigneeId:'',reviewerId:'',sellerIds:[],dueAt:''});
+ const refresh=useCallback(async()=>{
+   setLoading(true);
+   try{
+     const [vs,opts,sales,existing]=await Promise.all([
+       tasksApi.canonicalVersions({limit:100}),
+       tasksApi.canonicalOptions({limit:100}),
+       tasksApi.getSellers(),tasksApi.r7Tasks('management')
+     ]);
+     setVersions((vs.data?.versions||[]).filter(v=>v.profileKey==='ASP_RECONCILIATION'));
+     setPeople(opts.data?.users||[]);
+     const raw=sales.data?.sellers||sales.data?.items||sales.data||[];
+     setSellers(Array.isArray(raw)?raw.map(x=>({
+       id:x.Id||x.id,name:x.Name||x.name,
+       marketplace:x.Marketplace||x.marketplace
+     })):[]);
+     setTasks(existing.data?.tasks||[]);setError('');
+   }catch(e){if([401,403].includes(e?.status))denied();
+     else setError(e?.message||'R7 management data unavailable.');}
+   finally{setLoading(false);}
+ },[denied]);
+ useEffect(()=>{void refresh();},[refresh]);
+ const v=versions.find(x=>x.id===chosen);
+ useEffect(()=>{
+   if(!v){setPublished(null);setDefinition(null);return undefined;}
+   let active=true;
+   Promise.all([tasksApi.canonicalVersion(v.templateId,v.id),
+     v.status==='PUBLISHED'?tasksApi.r7Policy(v.id):Promise.resolve(null)])
+     .then(([d,p])=>{
+       if(!active)return;
+       const source=d.data?.definition||null;
+       setDefinition(source);setPublished(p?.data?.config||null);
+       setAssignment(s=>({...s,assigneeId:'',
+         reviewerId:source?.policy?.review?.reviewerId||'',sellerIds:[]}));
+     }).catch(e=>{if(active){if([401,403].includes(e?.status))denied();
+       else setError(e?.message||'Approved template unavailable.');}});
+   return()=>{active=false;};
+ },[v?.id,v?.status,denied]);
+ const cmd=useCommand(async result=>{
+   if(result?.id)onOpen(result.id);
+   await refresh();
+ },denied);
+ const configField=(key,value)=>setConfig(s=>({...s,[key]:value}));
+ const assignField=(key,value)=>setAssignment(s=>({...s,[key]:value}));
+ const publish=()=>cmd.run('publish',{expectedRevision:v.revision,
+   pricing:{
+     currency:'INR',taxBasis:config.taxBasis,unitBasis:config.unitBasis,
+     tolerancePaise:500,baselineSource:'ACCOUNTING_CENTRAL',
+     observationSources:config.sources,
+     maxObservationAgeMinutes:Number(config.maxAge),
+     recheckCriterion:'WITHIN_APPROVED_TOLERANCE',
+     handoffMode:'DOCUMENTED_EXTERNAL',fallbackQueue:config.fallbackQueue
+   }
+ },b=>tasksApi.r7Publish(chosen,b));
+ const upload=()=>{
+   let parsed;
+   try{parsed=JSON.parse(importText);}
+   catch{setError('Paste a valid JSON array of genuine Accounting Central approved-price records.');return;}
+   if(!Array.isArray(parsed)||!parsed.length){
+     setError('The approved-price import must contain at least one real row.');return;
+   }
+   return cmd.run('baseline',{expectedRevision:0,rows:parsed},
+     b=>tasksApi.r7Baseline(chosen,b));
+ };
+ const assign=()=>cmd.run('assign',{
+   expectedRevision:0,versionId:chosen,
+   assigneeId:assignment.assigneeId,reviewerId:assignment.reviewerId,
+   sellerIds:assignment.sellerIds,dueAtUtc:iso(assignment.dueAt)
+ },tasksApi.r7Assign);
+ return <div className="r7-stack" data-testid="r7-manager">
+   <Card size="small" title="Accounting Central approved ASP policy"
+     extra={<Button size="small" onClick={refresh} loading={loading}>Refresh</Button>}>
+     <div className="r7-stack">
+       <Alert type="warning" showIcon message="An approved source sample is required"
+         description="The repository has no authenticated Accounting Central connector. Import only externally approved prices with their exact effective dates, INR tax and unit basis, Accounting receipt and document hash."/>
+       <label className="r7-field">DLY-003 canonical template version
+         <Select showSearch optionFilterProp="label" value={chosen||undefined}
+           placeholder="Select reviewed ASP version" onChange={setChosen}
+           options={versions.map(x=>({
+             value:x.id,label:x.name+' v'+x.version+' ('+x.status+')'
+           }))}/>
+       </label>
+       {v&&<div className="r7-muted">{v.status} | {v.templateId}</div>}
+       {v?.status==='DRAFT'&&<>
+         <div className="r7-two">
+           <label className="r7-field">Tax treatment
+             <Select value={config.taxBasis||undefined}
+               options={['INCLUSIVE','EXCLUSIVE'].map(x=>({value:x,label:x}))}
+               onChange={v=>configField('taxBasis',v)}/></label>
+           <label className="r7-field">Approved unit basis
+             <Select value={config.unitBasis||undefined}
+               options={['EACH','PACK'].map(x=>({value:x,label:x}))}
+               onChange={v=>configField('unitBasis',v)}/></label>
+           <label className="r7-field">Observed ASP sources
+             <Select mode="multiple" value={config.sources}
+               options={['BRAND_CENTRAL','RETAILOPS','VENDOR_CENTRAL']
+                 .map(x=>({value:x,label:label(x)}))}
+               onChange={v=>configField('sources',v)}/></label>
+           <TextField name="Maximum source age in minutes" value={config.maxAge}
+             type="number" onChange={v=>configField('maxAge',v)}/>
+           <TextField name="Escalation fallback queue" value={config.fallbackQueue}
+             onChange={v=>configField('fallbackQueue',v)}/>
+         </div>
+         <Button type="primary" onClick={publish} loading={cmd.busy}
+           disabled={!v.readiness?.policyComplete||!config.taxBasis||!config.unitBasis||
+             !config.sources.length||!config.maxAge||!config.fallbackQueue}>
+           Publish reviewed ASP policy</Button>
+       </>}
+       {v?.status==='PUBLISHED'&&published&&<>
+         <Alert type="info" showIcon message="INR five-rupee tolerance is inclusive"
+           description={'Tax '+published.taxBasis+' | '+published.unitBasis+
+             '. An imported price is an attributed approved snapshot, not a live API fact.'}/>
+         <Typography.Title level={5}>Import approved price snapshots</Typography.Title>
+         <TextField name="Accounting Central approved-price JSON rows" rows={7}
+           value={importText} onChange={setImportText}
+           placeholder='Paste genuine [{"sellerId":"...","marketplace":"...","catalogId":"...","asin":"...","price":"100.00","currency":"INR","taxBasis":"INCLUSIVE","unitBasis":"EACH","effectiveAtUtc":"...Z","approvedVersion":"...","accountingReceipt":"...","documentHash":"64-char SHA256"}] records'/>
+         <Button onClick={upload} loading={cmd.busy} disabled={!importText.trim()}>
+           Import immutable approved baseline rows</Button>
+         <Typography.Title level={5}>Assign current, effective approved ASINs</Typography.Title>
+         <div className="r7-two">
+           <label className="r7-field">Assigned brand manager
+             <Select showSearch optionFilterProp="label"
+               value={assignment.assigneeId||undefined}
+               options={people.filter(u=>u.canExecute&&
+                 definition?.policy?.assignment?.assigneeIds?.includes(u.id))
+                 .map(u=>({value:u.id,label:u.name}))}
+               onChange={v=>assignField('assigneeId',v)}/></label>
+           <label className="r7-field">Independent line manager
+             <Select disabled value={assignment.reviewerId||undefined}
+               options={people.filter(u=>u.canReview).map(u=>({value:u.id,label:u.name}))}/></label>
+           <label className="r7-field">Seller scope
+             <Select mode="multiple" value={assignment.sellerIds}
+               options={sellers.map(s=>({value:s.id,label:s.name+' ('+s.marketplace+')'}))}
+               onChange={v=>assignField('sellerIds',v)}/></label>
+           <TextField name="Assignment due date and time" type="datetime-local"
+             value={assignment.dueAt} onChange={v=>assignField('dueAt',v)}/>
+         </div>
+         <Button type="primary" loading={cmd.busy}
+           disabled={!assignment.assigneeId||!assignment.reviewerId||
+             !assignment.sellerIds.length||!assignment.dueAt}
+           onClick={assign}>Assign approved ASP portfolio</Button>
+       </>}
+     </div>
+   </Card>
+   {error&&<Alert type="error" message={error} showIcon/>}
+   {cmd.error&&<Alert type="error" message={cmd.error} showIcon/>}
+   <Card size="small" title="Existing ASP tasks">
+     {tasks.length?tasks.map(t=><Button block key={t.id} onClick={()=>onOpen(t.id)}>
+       {t.title} | {label(t.status)} | {t.id.slice(0,8)}</Button>):
+       <Empty description="No assigned ASP reconciliations"/>}
+   </Card>
+ </div>;
+}
+export default function AspR7Page(){
+ const {user,hasPermission}=useAuth();
+ const [params,setParams]=useSearchParams(),navigate=useNavigate();
+ const [mode,setMode]=useState(scopes.includes(params.get('mode'))?params.get('mode'):'employee');
+ const [selected,setSelected]=useState(params.get('task')||'');
+ const [state,setState]=useState('loading'),[error,setError]=useState(''),
+   [tasks,setTasks]=useState([]),[loading,setLoading]=useState(false);
+ const actorId=user?.Id||user?.id||user?._id;
+ const denied=useCallback(()=>{setState('denied');setTasks([]);setSelected('');},[]);
+ useEffect(()=>{
+   if(!actorId)return undefined;
+   let active=true;
+   tasksApi.r7Status().then(r=>{if(active)setState(r.data?.enabled?'ready':'disabled');})
+     .catch(e=>{if(active){setState([401,403].includes(e?.status)?'denied':'error');
+       setError(e?.message||'Pricing status unavailable.');}});
+   return()=>{active=false;};
+ },[actorId]);
+ const load=useCallback(async()=>{
+   if(state!=='ready')return;
+   setLoading(true);
+   try{const res=await tasksApi.r7Tasks(mode);setTasks(res.data?.tasks||[]);setError('');}
+   catch(e){if([401,403].includes(e?.status))denied();
+     else setError(e?.message||'Unable to load ASP tasks.');}
+   finally{setLoading(false);}
+ },[state,mode,denied]);
+ useEffect(()=>{if(mode!=='management')void load();},[load,mode]);
+ const open=id=>{
+   setSelected(id);const next=new URLSearchParams(params);
+   next.set('task',id);setParams(next);
+ };
+ const back=()=>{
+   setSelected('');const next=new URLSearchParams(params);
+   next.delete('task');setParams(next);void load();
+ };
+ const switchMode=value=>{
+   setMode(value);setSelected('');
+   const next=new URLSearchParams(params);
+   next.set('mode',value);next.delete('task');setParams(next);
+ };
+ if(state==='loading')return <div className="r7-panel"><Spin/></div>;
+ if(state==='disabled')return <Alert type="info" showIcon
+   message="Canonical ASP reconciliation is disabled"
+   description="A reviewed Accounting Central price source and migration129 staging acceptance are required."/>;
+ if(state==='denied')return <Alert type="error" showIcon message="Current pricing task access has been revoked"/>;
+ if(state==='error')return <Alert type="error" showIcon message={error}/>;
+ return <main className="r7-workspace">
+   <div className="r7-heading">
+     <div><span className="r7-muted">TASKS / DLY-003</span>
+       <Typography.Title level={3}>ASP monitoring and price reconciliation</Typography.Title>
+       <p className="r7-muted">Approved Accounting Central prices, dispute review and vendor correction rechecks</p>
+     </div>
+     <Button onClick={()=>navigate('/tasks/my-day')}>Back to Tasks</Button>
+   </div>
+   <div className="r7-buttons r7-modes">
+     {scopes.filter(x=>x==='employee'||
+       (x==='review'&&hasPermission('tasks_approve'))||
+       (x==='management'&&hasPermission('tasks_manage'))).map(x=>
+       <Button key={x} type={mode===x?'primary':'default'}
+         onClick={()=>switchMode(x)}>
+         {x==='employee'?'My ASP tasks':x==='review'?'Line-manager review':'Manage approved prices'}
+       </Button>)}
+   </div>
+   {selected?<Workbench taskId={selected} mode={mode} onBack={back} denied={denied}/>:
+     mode==='management'?<ManagerSetup onOpen={open} denied={denied}/>:
+     <div className="r7-panel" data-testid="r7-task-list">
+       <div className="r7-heading">
+         <Typography.Title level={5}>{mode==='review'?'Submitted dispute sheets':'Assigned ASP comparisons'}</Typography.Title>
+         <Button icon={<RefreshCw size={14}/>} onClick={load} loading={loading}>Refresh</Button>
+       </div>
+       {error&&<Alert type="error" showIcon message={error}/>}
+       {loading?<Spin/>:tasks.length?tasks.map(t=><Card size="small" key={t.id}
+         hoverable onClick={()=>open(t.id)}>
+         <div className="r7-heading"><div><strong>{t.title}</strong>
+           <div className="r7-muted">{t.id} | Due {local(t.dueAtUtc)}</div>
+         </div>{status(t.status)}</div>
+       </Card>):<Empty description="No ASP tasks in the authorized queue"/>}
+     </div>}
+   <div className="r7-muted"><Scale size={14}/> This workflow never updates a marketplace price automatically.</div>
+ </main>;
+}
