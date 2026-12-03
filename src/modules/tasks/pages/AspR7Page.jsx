@@ -30,9 +30,9 @@ function useCommand(refresh,denied){
  };
  return {busy,error,retry,run};
 }
-const TextField=({name,value,onChange,rows=0,type='text',placeholder=''})=>
+const TextField=({name,value,onChange,rows=0,type='text',placeholder='',maxLength=2000})=>
  <label className="r7-field">{name}
-  {rows?<TextArea value={value} rows={rows} maxLength={2000} placeholder={placeholder}
+  {rows?<TextArea value={value} rows={rows} maxLength={maxLength} placeholder={placeholder}
      onChange={e=>onChange(e.target.value)}/>:
    <Input type={type} value={value} placeholder={placeholder}
      onChange={e=>onChange(e.target.value)}/>}
@@ -407,7 +407,7 @@ function ManagerSetup({onOpen,denied}){
            description={'Tax '+published.taxBasis+' | '+published.unitBasis+
              '. An imported price is an attributed approved snapshot, not a live API fact.'}/>
          <Typography.Title level={5}>Import approved price snapshots</Typography.Title>
-         <TextField name="Accounting Central approved-price JSON rows" rows={7}
+         <TextField name="Accounting Central approved-price JSON rows" rows={7} maxLength={128000}
            value={importText} onChange={setImportText}
            placeholder='Paste genuine [{"sellerId":"...","marketplace":"...","catalogId":"...","asin":"...","price":"100.00","currency":"INR","taxBasis":"INCLUSIVE","unitBasis":"EACH","effectiveAtUtc":"...Z","approvedVersion":"...","accountingReceipt":"...","documentHash":"64-char SHA256"}] records'/>
          <Button onClick={upload} loading={cmd.busy} disabled={!importText.trim()}>
