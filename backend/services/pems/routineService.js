@@ -93,6 +93,7 @@ async function importDailyOps({ rows, overrides = {}, dryRun = true, generateNow
     subTaskCount: t.subTaskCount, activityCount: t.activityCount, scheduledSubTasks: t.scheduledSubTasks,
   }));
   if (dryRun) return { dryRun: true, templates: summary, warnings };
+  await require('../legacyTaskAdmission').assertAllowed();
   await taskRuntimeControl.assertAllowed(generateNow ? 'admit' : 'write');
 
   let created = 0; let updated = 0; const generated = { created: 0 };
