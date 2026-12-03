@@ -420,8 +420,208 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
    });
  }
 
+ async function list({actorId,mode='employee',page=1,limit=25}){
+   const p=pagination(page,limit);
+   if(!['employee','review','management'].includes(mode))throw invalid('Invalid R7 task view mode.');
+   return transaction(null,async tx=>{
+     const user=await current(tx,actorId);
+     if(mode==='review')assertCapability(user,'tasks_approve');
+     if(mode==='management'&&!(security.globalUser(user)&&grant(user,'tasks_manage')))
+       throw forbidden();
+     const scope=mode==='employee'?'t.AssignedTo=@actor':mode==='review'?
+       "t.ReviewerId=@actor AND t.Status IN('SUBMITTED','APPROVED')":'1=1';
+     const rows=(await tx.request().input('actor',sql.VarChar(50),user.Id)
+       .input('skip',sql.Int,p.skip).input('take',sql.Int,p.limit).query(
+       "SELECT t.Id FROM dbo.PemsTaskInstances t "+
+       "JOIN dbo.PemsR7AspPolicies pol ON pol.VersionId=t.ReplacementVersionId "+
+       "WHERE "+scope+" ORDER BY t.DueDate,t.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY"
+     )).recordset;
+     const tasks=[];
+     for(const t of rows){
+       try{
+         const {row,sellers}=await authorized(tx,user.Id,t.Id,
+           mode==='review'?'review':'view');
+         tasks.push({id:row.Id,title:row.Title,status:row.Status,
+           revision:row.ReplacementRevision,dueAtUtc:row.DueDate,
+           assignedTo:row.AssignedTo,reviewerId:row.ReviewerId,sellers:sellers.length});
+       }catch(e){if(e.status!==403&&e.status!==404)throw e;}
+     }
+     return {tasks,pagination:{page:p.page,limit:p.limit,hasMore:rows.length===p.limit}};
+   });
+ }
+ async function workspace({actorId,taskId,page=1,limit=50,sellerId='' }){
+   const p=pagination(page,limit);
+   if(p.limit>100||typeof sellerId!=='string'||sellerId.length>50)
+     throw invalid('Invalid ASP workspace seller or page limit.');
+   return transaction(null,async tx=>{
+     const {row,sellers,config}=await authorized(tx,actorId,taskId,'view');
+     if(sellerId&&!sellers.some(s=>s.Id===sellerId))throw forbidden();
+     const req=()=>tx.request().input('task',sql.VarChar(50),row.Id)
+       .input('seller',sql.VarChar(50),sellerId);
+     const total=Number((await req().query(
+       "SELECT COUNT_BIG(*) n FROM dbo.PemsR7AspItems "+
+       "WHERE TaskInstanceId=@task AND (@seller='' OR SellerId=@seller)"
+     )).recordset[0].n);
+     const items=(await req().input('skip',sql.Int,p.skip).input('take',sql.Int,p.limit).query(
+       "SELECT i.Id id,i.SellerId sellerId,i.Marketplace marketplace,"+
+       "i.CatalogId catalogId,i.AsinCode asin,b.Id baselineId,"+
+       "b.ApprovedPaise approvedPaise,b.Currency currency,b.TaxBasis taxBasis,"+
+       "b.UnitBasis unitBasis,b.EffectiveAtUtc effectiveAtUtc,"+
+       "b.ApprovedVersion approvedVersion,b.AccountingReceipt accountingReceipt,"+
+       "b.DocumentHash documentHash,c.Brand brand,"+
+       "o.Id observationId,o.PricePaise observedPaise,o.SourceKey observedSource,"+
+       "o.SourceProvenance provenance,o.SourceReceipt observedReceipt,"+
+       "o.ObservedAtUtc observedAtUtc,o.ComparisonStatus status,"+
+       "o.ComparisonReason comparisonReason,o.DeltaPaise deltaPaise,"+
+       "o.AbsoluteVariancePaise absoluteVariancePaise,o.Note observationNote,"+
+       "pc.Id caseId,pc.Status caseStatus "+
+       "FROM dbo.PemsR7AspItems i JOIN dbo.PemsR7ApprovedBaselines b "+
+       "ON b.Id=i.BaselineId JOIN dbo.PemsTaskCatalogItems c ON c.Id=i.Id "+
+       "OUTER APPLY(SELECT TOP(1) * FROM dbo.PemsR7Observations x "+
+       "WHERE x.ItemId=i.Id AND x.TaskInstanceId=i.TaskInstanceId "+
+       "ORDER BY x.TaskRevision DESC,x.Id DESC) o "+
+       "LEFT JOIN dbo.PemsR7PriceCases pc ON pc.SellerId=i.SellerId "+
+       "AND pc.Marketplace=i.Marketplace AND pc.CatalogId=i.CatalogId "+
+       "WHERE i.TaskInstanceId=@task AND (@seller='' OR i.SellerId=@seller) "+
+       "ORDER BY i.SellerId,i.AsinCode,i.Id "+
+       "OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY"
+     )).recordset.map(x=>({...x,
+       approvedPrice:asp.display(Number(x.approvedPaise)),
+       observedPrice:x.observedPaise==null?null:asp.display(Number(x.observedPaise)),
+       delta:x.deltaPaise==null?null:asp.display(Number(x.deltaPaise)),
+       absVariance:x.absoluteVariancePaise==null?null:asp.display(Number(x.absoluteVariancePaise))
+     }));
+     const submitted=(await req().query(
+       "SELECT TOP(1) Id id,TaskRevision revision,SnapshotHash snapshotHash,"+
+       "SubmittedAtUtc submittedAtUtc FROM dbo.PemsR7Submissions "+
+       "WHERE TaskInstanceId=@task ORDER BY TaskRevision DESC"
+     )).recordset[0]||null;
+     const reviews=(await req().query(
+       "SELECT r.Id id,r.SubmissionId submissionId,r.ItemId itemId,"+
+       "r.Decision decision,r.Feedback feedback,r.ReviewerId reviewerId,"+
+       "r.ReviewRevision revision,r.CreatedAtUtc createdAtUtc "+
+       "FROM dbo.PemsR7ReviewRows r WHERE r.TaskInstanceId=@task "+
+       "ORDER BY r.CreatedAtUtc DESC"
+     )).recordset;
+     const handoffs=(await req().query(
+       "SELECT h.Id id,h.ItemId itemId,h.ReviewId reviewId,"+
+       "h.PriceCaseId caseId,h.OwnerId ownerId,h.RecipientName recipientName,"+
+       "h.ExternalReference externalReference,h.RequestedCorrectionPaise expectedPaise,"+
+       "h.DeadlineAtUtc deadlineAtUtc,h.State state,h.LatestReceipt latestReceipt,"+
+       "h.LatestReportedAtUtc lastReportedAtUtc "+
+       "FROM dbo.PemsR7VendorHandoffs h WHERE h.TaskInstanceId=@task "+
+       "ORDER BY h.CreatedAtUtc DESC"
+     )).recordset;
+     const rechecks=(await req().query(
+       "SELECT r.Id id,r.ItemId itemId,r.HandoffId handoffId,"+
+       "r.PricePaise pricePaise,r.SourceKey source,r.SourceProvenance provenance,"+
+       "r.SourceReceipt receipt,r.ObservedAtUtc observedAtUtc,r.Status status,"+
+       "r.DeltaPaise deltaPaise,r.CreatedAtUtc createdAtUtc "+
+       "FROM dbo.PemsR7Rechecks r WHERE r.TaskInstanceId=@task "+
+       "ORDER BY r.CreatedAtUtc DESC"
+     )).recordset;
+     const countBy=Object.fromEntries(['EXCEPTION','IN_TOLERANCE','UNAVAILABLE']
+       .map(k=>[k,items.filter(x=>x.status===k).length]));
+     return {
+       task:{id:row.Id,title:row.Title,status:row.Status,reviewStatus:row.ReviewStatus,
+         revision:row.ReplacementRevision,versionId:row.ReplacementVersionId,
+         assignedTo:row.AssignedTo,reviewerId:row.ReviewerId,dueAtUtc:row.DueDate},
+       sellers:sellers.map(s=>({id:s.Id,marketplace:s.Marketplace})),
+       policy:{currency:config.currency,tolerancePaise:500,taxBasis:config.taxBasis,
+         unitBasis:config.unitBasis,maxObservationAgeMinutes:config.maxObservationAgeMinutes},
+       items,pagination:{page:p.page,limit:p.limit,total},
+       pageSummary:countBy,submitted,reviews,handoffs,rechecks,
+       liveAccountingConnected:false,autoPriceWrite:false,certifiedCorrection:false
+     };
+   });
+ }
+ async function observe({actorId,taskId,requestId,expectedRevision,observation}){
+   const cmd=contracts.command({requestId,expectedRevision}),input=asp.observed(observation);
+   return transaction('write',async tx=>{
+     const {user,row,config}=await authorized(tx,actorId,taskId,'execute');
+     const receipt=await db.receipt(tx,'R7_OBSERVE',row.Id,user.Id,cmd,input);
+     if(receipt.replay)return receipt.replay;
+     if(row.Status!=='IN_PROGRESS'||row.ReplacementRevision!==expectedRevision)
+       throw conflict('ASP work must be in progress at the current revision.');
+     const found=(await tx.request().input('task',sql.VarChar(50),row.Id)
+       .input('item',sql.VarChar(50),input.itemId).query(
+       "SELECT i.Id,i.SellerId,i.Marketplace,i.CatalogId,i.AsinCode,"+
+       "b.ApprovedPaise approvedPaise,b.Currency currency,b.TaxBasis taxBasis,"+
+       "b.UnitBasis unitBasis,b.EffectiveAtUtc effectiveAtUtc "+
+       "FROM dbo.PemsR7AspItems i JOIN dbo.PemsR7ApprovedBaselines b "+
+       "ON b.Id=i.BaselineId WHERE i.TaskInstanceId=@task AND i.Id=@item"
+     )).recordset[0];
+     if(!found)throw missing('Observed ASP item not assigned to this exact task.');
+     const base={sellerId:found.SellerId,marketplace:found.Marketplace,
+       catalogId:found.CatalogId,asin:found.AsinCode,
+       approvedPaise:Number(found.approvedPaise),currency:found.currency,
+       taxBasis:found.taxBasis,unitBasis:found.unitBasis,
+       effectiveAtUtc:new Date(found.effectiveAtUtc).toISOString()};
+     const result=asp.compare({config,base,reading:input,nowUtc:now()});
+     await grantWrite(tx,sql,row.Id);
+     const observationId=generateId();
+     await tx.request().input('id',sql.VarChar(50),observationId)
+       .input('task',sql.VarChar(50),row.Id).input('item',sql.VarChar(50),input.itemId)
+       .input('paise',sql.BigInt,input.pricePaise)
+       .input('tax',sql.VarChar(12),input.taxBasis)
+       .input('unit',sql.VarChar(8),input.unitBasis)
+       .input('source',sql.VarChar(30),input.source)
+       .input('provenance',sql.VarChar(12),input.provenance)
+       .input('reference',sql.NVarChar(200),input.receiptId)
+       .input('observed',sql.DateTime2(3),new Date(input.observedAtUtc))
+       .input('note',sql.NVarChar(1200),input.note)
+       .input('state',sql.VarChar(20),result.status)
+       .input('reason',sql.VarChar(70),result.reason)
+       .input('delta',sql.BigInt,result.deltaPaise)
+       .input('abs',sql.BigInt,result.absoluteVariancePaise)
+       .input('actor',sql.VarChar(50),user.Id)
+       .input('revision',sql.Int,row.ReplacementRevision+1).query(
+       "INSERT dbo.PemsR7Observations(Id,TaskInstanceId,ItemId,PricePaise,"+
+       "Currency,TaxBasis,UnitBasis,SourceKey,SourceProvenance,SourceReceipt,"+
+       "ObservedAtUtc,Note,ComparisonStatus,ComparisonReason,DeltaPaise,"+
+       "AbsoluteVariancePaise,ActorId,TaskRevision) "+
+       "VALUES(@id,@task,@item,@paise,'INR',@tax,@unit,@source,@provenance,"+
+       "@reference,@observed,@note,@state,@reason,@delta,@abs,@actor,@revision)"
+     );
+     let caseId=null;
+     if(result.status==='EXCEPTION'){
+       const record=(await tx.request().input('seller',sql.VarChar(50),base.sellerId)
+         .input('market',sql.VarChar(50),base.marketplace)
+         .input('catalog',sql.VarChar(50),base.catalogId).query(
+         "SELECT TOP(1) Id FROM dbo.PemsR7PriceCases WITH(UPDLOCK,HOLDLOCK) "+
+         "WHERE SellerId=@seller AND Marketplace=@market AND CatalogId=@catalog"
+       )).recordset[0];
+       caseId=record?.Id||generateId();
+       if(!record){
+         await tx.request().input('id',sql.VarChar(50),caseId)
+           .input('seller',sql.VarChar(50),base.sellerId)
+           .input('market',sql.VarChar(50),base.marketplace)
+           .input('catalog',sql.VarChar(50),base.catalogId)
+           .input('asin',sql.NVarChar(100),base.asin)
+           .input('task',sql.VarChar(50),row.Id)
+           .input('item',sql.VarChar(50),input.itemId).query(
+           "INSERT dbo.PemsR7PriceCases(Id,SellerId,Marketplace,CatalogId,AsinCode,"+
+           "FirstTaskInstanceId,FirstItemId,Status) "+
+           "VALUES(@id,@seller,@market,@catalog,@asin,@task,@item,'OPEN')"
+         );
+       }
+     }
+     const revision=await advance(tx,row,user.Id,row.Status,'ASP_OBSERVED',
+       {itemId:input.itemId,observationId,classification:result.status,caseId,
+         thresholdPaise:500,priceCorrectionVerified:false});
+     await revokeWrite(tx,sql,row.Id);
+     return db.putReceipt(tx,'R7_OBSERVE',row.Id,user.Id,cmd,receipt.payloadHash,{
+       taskId:row.Id,itemId:input.itemId,observationId,caseId,
+       classification:result.status,reason:result.reason,revision,
+       delta:result.deltaPaise==null?null:asp.display(result.deltaPaise),
+       absoluteVariance:result.absoluteVariancePaise==null?null:
+         asp.display(result.absoluteVariancePaise)
+     });
+   });
+ }
+
  // R7_MORE_METHODS
- return {status,publish,publishedPolicy,importBaseline,assign};
+ return {status,publish,publishedPolicy,importBaseline,assign,list,workspace,observe};
 }
 let live;
 function service(){
@@ -434,5 +634,5 @@ function service(){
  }
  return live;
 }
-const METHODS=['status','publish','publishedPolicy','importBaseline','assign'];
+const METHODS=['status','publish','publishedPolicy','importBaseline','assign','list','workspace','observe'];
 module.exports={enabled,makeAspR7,...Object.fromEntries(METHODS.map(m=>[m,args=>service()[m](args)]))};
