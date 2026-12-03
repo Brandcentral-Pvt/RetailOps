@@ -56,6 +56,7 @@ function genCode(prefix, n) { return `${prefix}-${String(n).padStart(4, '0')}`; 
 // ═══════════════════════════════════════════════════════
 
 async function createTemplate(data, options = {}) {
+  await require('../legacyTaskAdmission').assertWrite();
   await taskRuntimeControl.assertAllowed('write');
   const pool = options.transaction || await getPool();
   const id = genId();
@@ -177,6 +178,7 @@ async function getTemplateById(id) {
 }
 
 async function updateTemplate(id, data, transaction = null) {
+  await require('../legacyTaskAdmission').assertWrite();
   await taskRuntimeControl.assertAllowed('write');
   if (!transaction) return withTransaction(tx => updateTemplate(id, data, tx));
   const pool = transaction;
@@ -230,6 +232,7 @@ async function updateTemplate(id, data, transaction = null) {
 }
 
 async function deleteTemplate(id, actorId) {
+  await require('../legacyTaskAdmission').assertWrite();
   await taskRuntimeControl.assertAllowed('write');
   return require('./replacementFoundation').retireTemplate({templateId:id,actorId});
 }
@@ -1014,6 +1017,7 @@ async function transitionStatus(taskInstanceId, toStatus, actorId, actorName, ac
     return withTransaction(transaction =>
       transitionStatus(taskInstanceId, toStatus, actorId, actorName, actorRole, details, transaction));
   }
+  await require('../legacyTaskAdmission').assertWrite(tx);
   const taskControl = await taskRuntimeControl.assertAllowed('write', { transaction: tx, force: true });
   const pool = tx || (await getPool());
   const instanceResult = await pool.request()
@@ -1152,6 +1156,7 @@ async function transitionStatus(taskInstanceId, toStatus, actorId, actorName, ac
  * skipped, not failed. Returns per-id results for the UI.
  */
 async function bulkTransition(taskIds, toStatus, actorId, actorName, actorRole, details, requester = null) {
+  await require('../legacyTaskAdmission').assertWrite();
   await taskRuntimeControl.assertAllowed('write');
   if (!Array.isArray(taskIds) || taskIds.length === 0) throw new Error('No task ids provided');
   if (!WORKFLOW_STATUSES[toStatus]) throw new Error(`Unknown status: ${toStatus}`);
@@ -1224,6 +1229,7 @@ async function getTaskOutputs(pool, taskInstanceId) {
  * Returns array of changed activities for audit trail.
  */
 async function evaluateTaskVisibility(pool, taskInstanceId, actorId, tx) {
+  await require('../legacyTaskAdmission').assertWrite();
   await taskRuntimeControl.assertAllowed('write');
   const outputs = await getTaskOutputs(pool, taskInstanceId);
   
@@ -1300,6 +1306,7 @@ async function evaluateTaskVisibility(pool, taskInstanceId, actorId, tx) {
  * This runs within the parent transaction.
  */
 async function reopenInvalidatedDownstream(pool, taskInstanceId, changedOutputs, actorId, tx) {
+  await require('../legacyTaskAdmission').assertWrite();
   await taskRuntimeControl.assertAllowed('write');
   // Get all activities that have VisibleWhen conditions referencing the changed outputs
   const affectedFields = Object.keys(changedOutputs);
@@ -1410,6 +1417,7 @@ async function reopenInvalidatedDownstream(pool, taskInstanceId, changedOutputs,
  * Updates ProgressPct, WeightedProgressPct, and CompletedSubTasks.
  */
 async function recalculateTaskProgress(pool, taskInstanceId, tx) {
+  await require('../legacyTaskAdmission').assertWrite();
   await taskRuntimeControl.assertAllowed('write');
   // Get all subtasks with their activities
   const stResult = await pool.request()
@@ -1521,6 +1529,7 @@ async function canExecuteActivity(pool, activityId) {
 // ═══════════════════════════════════════════════════════
 
 async function completeSubTask(subTaskId, actorId, actorName) {
+  await require('../legacyTaskAdmission').assertWrite();
   await taskRuntimeControl.assertAllowed('write');
   if (!taskExecutionGates.strictGatesEnabled()) {
     const guardPool = await getPool();
@@ -1568,6 +1577,7 @@ async function completeSubTask(subTaskId, actorId, actorName) {
  * Only while the work is open — same window in which steps can be ticked.
  */
 async function setBrandCheck(taskId, brandRowId, completed, actorId, note, tx = null) {
+  await require('../legacyTaskAdmission').assertWrite();
   await taskRuntimeControl.assertAllowed('write');
   if (!tx && taskExecutionGates.strictGatesEnabled()) {
     return withTransaction(transaction => setBrandCheck(taskId, brandRowId, completed, actorId, note, transaction));
@@ -1608,6 +1618,7 @@ async function setBrandCheck(taskId, brandRowId, completed, actorId, note, tx = 
 }
 
 async function completeActivity(activityId, actorId, actorName) {
+  await require('../legacyTaskAdmission').assertWrite();
   await taskRuntimeControl.assertAllowed('write');
   // V2 task writes cannot silently fall back to legacy unvalidated completion.
   if (!taskExecutionGates.strictGatesEnabled()) {
@@ -1683,6 +1694,7 @@ async function completeActivity(activityId, actorId, actorName) {
  * This is called when a user fills in a form field, uploads evidence, or completes a step.
  */
 async function updateActivityOutput(activityId, outputValue, actorId, actorName, tx) {
+  await require('../legacyTaskAdmission').assertWrite();
   await taskRuntimeControl.assertAllowed('write');
   const pool = tx || (await getPool());
   
@@ -1903,6 +1915,7 @@ async function getOosAffectedAsins(taskInstanceId, pool) {
 }
 
 async function updateAsinRemarks(taskInstanceId, asinCode, sellerId, signalCode, remarks, resolution, waiveReason, actorId, actorName) {
+  await require('../legacyTaskAdmission').assertWrite();
   await taskRuntimeControl.assertAllowed('write');
   const pool = await getPool();
 
@@ -1948,6 +1961,7 @@ async function updateAsinRemarks(taskInstanceId, asinCode, sellerId, signalCode,
 }
 
 async function resolveAsin(taskInstanceId, asinId, action, waiveReason, actorId, actorName) {
+  await require('../legacyTaskAdmission').assertWrite();
   await taskRuntimeControl.assertAllowed('write');
   const pool = await getPool();
 
@@ -1996,6 +2010,7 @@ async function resolveAsin(taskInstanceId, asinId, action, waiveReason, actorId,
 // ═══════════════════════════════════════════════════════
 
 async function uploadEvidence(data) {
+  await require('../legacyTaskAdmission').assertWrite();
   await taskRuntimeControl.assertAllowed('write');
   const taskId = String(data?.taskInstanceId || '').trim();
   const fileName = String(data?.fileName || '').trim();
@@ -2094,6 +2109,7 @@ async function uploadEvidence(data) {
 // ═══════════════════════════════════════════════════════
 
 async function submitReview(data, tx) {
+  await require('../legacyTaskAdmission').assertWrite();
   await taskRuntimeControl.assertAllowed('write');
   const pool = tx || (await getPool());
   const id = genId();
@@ -2160,6 +2176,7 @@ function normaliseReviewInput(data) {
  * Any failure rolls everything back — no orphan review rows.
  */
 async function submitReviewAndTransition(rawData, actor) {
+  await require('../legacyTaskAdmission').assertWrite();
   await taskRuntimeControl.assertAllowed('write');
   const data = normaliseReviewInput(rawData);
   if (!data.taskInstanceId) throw new Error('taskInstanceId is required');
@@ -2217,6 +2234,7 @@ async function submitReviewAndTransition(rawData, actor) {
  * and is access-checked individually; failures are reported, never fatal.
  */
 async function bulkReview(taskIds, data, actor, user) {
+  await require('../legacyTaskAdmission').assertWrite();
   await taskRuntimeControl.assertAllowed('write');
   if (!Array.isArray(taskIds) || taskIds.length === 0) throw new Error('No task ids provided');
   if (taskIds.length > 100) throw new Error('Too many tasks (max 100 per bulk review)');
@@ -2445,6 +2463,7 @@ async function getMyDay(user, targetUserId) {
 // ═══════════════════════════════════════════════════════
 
 async function updateAchievement(taskInstanceId, achievement) {
+  await require('../legacyTaskAdmission').assertWrite();
   await taskRuntimeControl.assertAllowed('write');
   const pool = await getPool();
   const instance = await pool.request().input('id', sql.VarChar, taskInstanceId).query('SELECT Target FROM PemsTaskInstances WHERE Id = @id');
@@ -2462,6 +2481,7 @@ async function updateAchievement(taskInstanceId, achievement) {
 }
 
 async function refreshSLAStatuses() {
+  await require('../legacyTaskAdmission').assertWrite();
   await taskRuntimeControl.assertAllowed('write');
   const pool = await getPool();
   const result = await pool.request().query(`
@@ -2578,6 +2598,7 @@ async function getSellerPerformance(filters = {}, requester = null) {
 // ═══════════════════════════════════════════════════════
 
 async function addComment(taskInstanceId, text, actorId, actorName) {
+  await require('../legacyTaskAdmission').assertWrite();
   await taskRuntimeControl.assertAllowed('write');
   const body = String(text || '').trim();
   if (!body) throw new Error('Comment cannot be empty');
@@ -2594,6 +2615,7 @@ async function addComment(taskInstanceId, text, actorId, actorName) {
  * Never mutates task data apart from an audit entry.
  */
 async function verifyFix(taskInstanceId, actorId, actorName) {
+  await require('../legacyTaskAdmission').assertWrite();
   await taskRuntimeControl.assertAllowed('write');
   const pool = await getPool();
   const r = await pool.request().input('id', sql.VarChar, taskInstanceId)
@@ -2674,6 +2696,7 @@ function applyFilterInputs(req, filters) {
 // ═══════════════════════════════════════════════════════
 
 async function createNotification(data, transaction = null) {
+  await require('../legacyTaskAdmission').assertDelivery(transaction);
   await taskRuntimeControl.assertAllowed('deliver', { transaction });
   const pool = transaction || await getPool();
   const id = genId();
@@ -2820,6 +2843,7 @@ async function getReviewerPerformance(filters = {}, requester = null) {
 // ═══════════════════════════════════════════════════════
 
 async function checkEscalations(options = {}) {
+  await require('../legacyTaskAdmission').assertWrite();
   const taskControl = await taskRuntimeControl.assertAllowed('write', { ...options, force: true });
   const guardOptions = { ...options, force: true, requireEpoch: true, expectedEpoch: options.expectedEpoch ?? taskControl.epoch };
   const pool = await getPool();
@@ -3174,6 +3198,7 @@ async function calculateWeightedProgress(taskInstanceId) {
 // ═══════════════════════════════════════════════════════
 
 async function upsertAssignmentRules(templateId, data) {
+  await require('../legacyTaskAdmission').assertWrite();
   await taskRuntimeControl.assertAllowed('write');
   // Delegates to the transaction-aware helper so the typed binding (INT/BIT vs
   // NVarChar) is defined in exactly one place.
@@ -3301,6 +3326,7 @@ function validateTemplateForPublish(template, rules) {
  * `id` null/undefined creates; otherwise updates. Returns { id, taskCode, created }.
  */
 async function saveTemplateConfig({ id, template, assignmentRules, createdBy }, requester = null) {
+  await require('../legacyTaskAdmission').assertWrite();
   await taskRuntimeControl.assertAllowed('write');
   const tpl = template || {};
   const rules = assignmentRules || {};
@@ -3512,6 +3538,7 @@ async function getTemplateAnalytics(templateId) {
 // ═══════════════════════════════════════════════════════
 
 async function recalculateAllWeightedProgress() {
+  await require('../legacyTaskAdmission').assertWrite();
   await taskRuntimeControl.assertAllowed('write');
   const pool = await getPool();
   const instances = await pool.request()
