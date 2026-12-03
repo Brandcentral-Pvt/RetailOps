@@ -87,4 +87,8 @@ router.post('/tasks/:taskId/lines/:lineId/events',view,execute,run((req,actorId)
  const d=strict(req.body,['requestId','expectedRevision','evidence']);
  return svc.event({actorId,taskId:req.params.taskId,lineId:req.params.lineId,...d});
 }));
+router.post('/tasks/:taskId/followups',view,execute,run((req,actorId)=>{
+ const d=strict(req.body,['requestId','expectedRevision','action','input']);
+ return svc.followupCommand({actorId,taskId:req.params.taskId,...d});
+}));
 module.exports=router;
