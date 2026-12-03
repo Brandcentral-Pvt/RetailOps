@@ -28,6 +28,10 @@ router.use('/r11/listing', require('./r11ListingRoutes'));
 router.use('/r12/performance', require('./r12PerformanceRoutes'));
 router.use('/r13/reports', require('./r13ReportRoutes'));
 router.use('/r14/operations', require('./r14OperationsRoutes'));
+router.use('/r15', require('./r15ArchiveRoutes'));
+const {boundary,legacyAdmission,sharedPems}=require('../../middleware/r15LegacyBoundary');
+// Only the retained route family is fenced. Specialist and canonical routers above retain their own authorization.
+router.use(auth,boundary({admission:legacyAdmission,shared:sharedPems}));
 
 // ── Replacement Template Studio (non-production foundation gate) ──
 router.use('/replacement/studio', require('./replacementStudioRoutes'));
