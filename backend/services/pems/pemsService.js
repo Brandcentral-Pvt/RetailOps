@@ -1,4 +1,5 @@
 const taskRuntimeControl = require('../taskRuntimeControl');
+const legacyCutover=require('../tasks/r15CutoverService');
 const { sql, getPool, generateId, withTransaction: databaseTransaction } = require('../../database/db');
 const { canTransition, calculateSLAStatus, calculateAchievement, calculateVariance, getNextDueDate, getTransitionTimestamps, resolveReviewTransition, WORKFLOW_STATUSES, VISIBILITY_STATES, evaluateCondition, evaluateVisibility, extractConditionFields, isSubTaskComplete, isTaskComplete } = require('./workflowEngine');
 const { canActOnTask, canReviewTask, canTransitionTask } = require('./pemsPolicy');
@@ -245,6 +246,7 @@ async function createInstance(data, context = {}) {
   }
   const create = async (tx) => {
   await taskRuntimeControl.assertAllowed('admit', { transaction: tx });
+  await legacyCutover.assertLegacy('admit',{transaction:tx});
   const pool = tx;
   if (!replacement) await templateExperience.assertLegacy(tx, sql, data.templateId);
   const id = genId();
@@ -1014,6 +1016,7 @@ async function transitionStatus(taskInstanceId, toStatus, actorId, actorName, ac
       transitionStatus(taskInstanceId, toStatus, actorId, actorName, actorRole, details, transaction));
   }
   const taskControl = await taskRuntimeControl.assertAllowed('write', { transaction: tx, force: true });
+  const legacyToken=await legacyCutover.assertLegacy('write',{transaction:tx});
   const pool = tx || (await getPool());
   const instanceResult = await pool.request()
     .input('id', sql.VarChar, taskInstanceId)
@@ -1121,6 +1124,7 @@ async function transitionStatus(taskInstanceId, toStatus, actorId, actorName, ac
       assigneeId: instance.AssignedTo,
       reviewerId: instance.ReviewerId,
       taskControlEpoch: taskControl.epoch,
+      legacyControlEpoch: legacyToken.epoch,
     }, 0, tx);
   }
 
@@ -1135,6 +1139,7 @@ async function transitionStatus(taskInstanceId, toStatus, actorId, actorName, ac
       assigneeId: instance.AssignedTo,
       reviewerId: instance.ReviewerId,
       taskControlEpoch: taskControl.epoch,
+      legacyControlEpoch: legacyToken.epoch,
     });
     const effects = committedEffects.get(tx);
     if (effects) effects.push(emit);
@@ -2461,6 +2466,7 @@ async function updateAchievement(taskInstanceId, achievement) {
 }
 
 async function refreshSLAStatuses() {
+  await legacyCutover.assertLegacy('deliver');
   await taskRuntimeControl.assertAllowed('write');
   const pool = await getPool();
   const result = await pool.request().query(`
@@ -2674,6 +2680,7 @@ function applyFilterInputs(req, filters) {
 
 async function createNotification(data, transaction = null) {
   await taskRuntimeControl.assertAllowed('deliver', { transaction });
+  await legacyCutover.assertLegacy('deliver',{transaction});
   const pool = transaction || await getPool();
   const id = genId();
   await pool.request()
@@ -2819,6 +2826,7 @@ async function getReviewerPerformance(filters = {}, requester = null) {
 // ═══════════════════════════════════════════════════════
 
 async function checkEscalations(options = {}) {
+  const legacyToken=await legacyCutover.assertLegacy('deliver',{expectedEpoch:options.legacyControlEpoch,requireEpoch:options.requireEpoch===true});
   const taskControl = await taskRuntimeControl.assertAllowed('write', { ...options, force: true });
   const guardOptions = { ...options, force: true, requireEpoch: true, expectedEpoch: options.expectedEpoch ?? taskControl.epoch };
   const pool = await getPool();
@@ -2891,7 +2899,7 @@ async function checkEscalations(options = {}) {
           .query('UPDATE PemsTaskInstances SET LastSlaBreachAt = @t WHERE Id = @id');
       }
       };
-      await taskRuntimeControl.withControl('write', tx => applyEscalation(tx, tx), guardOptions);
+      await taskRuntimeControl.withControl('write',async tx=>{await legacyCutover.assertLegacy('deliver',{transaction:tx,expectedEpoch:legacyToken.epoch,requireEpoch:true});return applyEscalation(tx,tx);},guardOptions);
       escalated++;
     }
 
@@ -3511,6 +3519,7 @@ async function getTemplateAnalytics(templateId) {
 // ═══════════════════════════════════════════════════════
 
 async function recalculateAllWeightedProgress() {
+  await legacyCutover.assertLegacy('deliver');
   await taskRuntimeControl.assertAllowed('write');
   const pool = await getPool();
   const instances = await pool.request()
