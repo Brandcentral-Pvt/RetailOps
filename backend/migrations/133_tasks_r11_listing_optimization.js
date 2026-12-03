@@ -1,7 +1,7 @@
 'use strict';
-const TABLES=Object.freeze(['PemsR11ListingPolicies','PemsR11Batches','PemsR11Rows','PemsR11Events','PemsR11Submissions','PemsR11Reviews']);
+const TABLES=Object.freeze(['PemsR11ListingPolicies','PemsR11Batches','PemsR11Rows','PemsR11Reports','PemsR11Events','PemsR11Submissions','PemsR11Reviews']);
 const IMMUTABLE=TABLES;
-const GUARDS=[['PemsR11Batches','TR_R11Batch'],['PemsR11Rows','TR_R11Row'],['PemsR11Events','TR_R11Event'],['PemsR11Submissions','TR_R11Submission'],['PemsR11Reviews','TR_R11Review']];
+const GUARDS=[['PemsR11Batches','TR_R11Batch'],['PemsR11Rows','TR_R11Row'],['PemsR11Events','TR_R11Event'],['PemsR11Reports','TR_R11Report'],['PemsR11Submissions','TR_R11Submission'],['PemsR11Reviews','TR_R11Review']];
 async function up(pool,sql){
  const tx=new sql.Transaction(pool);await tx.begin();
  try{
@@ -21,12 +21,17 @@ async function up(pool,sql){
  Id varchar(50) PRIMARY KEY REFERENCES dbo.PemsTaskBusinessItems(Id),BatchId varchar(50) NOT NULL REFERENCES dbo.PemsR11Batches(Id),TaskInstanceId varchar(50) NOT NULL REFERENCES dbo.PemsTaskInstances(Id),
  SellerId varchar(50) NOT NULL,Marketplace varchar(50) NOT NULL,CatalogId varchar(50) NOT NULL,AsinCode nvarchar(10) NOT NULL,SKU nvarchar(150) COLLATE Latin1_General_100_BIN2 NOT NULL,RowNo int NOT NULL CHECK(RowNo BETWEEN 1 AND 50),CreatedBy varchar(50) NOT NULL,
  CONSTRAINT UQ_R11Row UNIQUE(BatchId,RowNo),CONSTRAINT UQ_R11Catalog UNIQUE(BatchId,CatalogId));
+ IF OBJECT_ID('dbo.PemsR11Reports','U') IS NULL CREATE TABLE dbo.PemsR11Reports(
+ Id varchar(50) PRIMARY KEY,BatchId varchar(50) NOT NULL REFERENCES dbo.PemsR11Batches(Id),TaskInstanceId varchar(50) NOT NULL REFERENCES dbo.PemsTaskInstances(Id),
+ SourceHash char(64) NOT NULL,ReportReceipt nvarchar(250) COLLATE Latin1_General_100_BIN2 NOT NULL,SubmissionReceipt nvarchar(250) COLLATE Latin1_General_100_BIN2 NOT NULL,
+ SourceText nvarchar(max) NOT NULL,OccurredAtUtc datetime2(3) NOT NULL,RowCount int NOT NULL CHECK(RowCount BETWEEN 1 AND 50),ActorId varchar(50) NOT NULL,TaskRevision int NOT NULL,
+ CreatedAtUtc datetime2(3) NOT NULL DEFAULT SYSUTCDATETIME(),CONSTRAINT UQ_R11ReportReceipt UNIQUE(BatchId,ReportReceipt),CONSTRAINT UQ_R11ReportHash UNIQUE(BatchId,SourceHash));
  IF OBJECT_ID('dbo.PemsR11Events','U') IS NULL CREATE TABLE dbo.PemsR11Events(
  Id varchar(50) PRIMARY KEY,BatchId varchar(50) NOT NULL REFERENCES dbo.PemsR11Batches(Id),TaskInstanceId varchar(50) NOT NULL REFERENCES dbo.PemsTaskInstances(Id),
- EventKind varchar(30) NOT NULL,RowNo int NULL,EventJson nvarchar(max) NOT NULL CHECK(ISJSON(EventJson)=1),
+ EventKind varchar(30) NOT NULL,RowNo int NULL,ReportId varchar(50) NULL REFERENCES dbo.PemsR11Reports(Id),EventJson nvarchar(max) NOT NULL CHECK(ISJSON(EventJson)=1),
  ReceiptHash char(64) NOT NULL,ActorId varchar(50) NOT NULL,TaskRevision int NOT NULL,
  SequenceNo bigint IDENTITY(1,1) UNIQUE,CreatedAtUtc datetime2(3) NOT NULL DEFAULT SYSUTCDATETIME(),
- CONSTRAINT UQ_R11EventReceipt UNIQUE(BatchId,ReceiptHash),CONSTRAINT UQ_R11TaskEventRevision UNIQUE(TaskInstanceId,TaskRevision));
+ CONSTRAINT UQ_R11EventReceipt UNIQUE(BatchId,ReceiptHash));
  IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.PemsR11Events') AND name='IX_R11EventBatch') CREATE INDEX IX_R11EventBatch ON dbo.PemsR11Events(BatchId,SequenceNo);
  IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.PemsR11Batches') AND name='IX_R11TaskBatch') CREATE INDEX IX_R11TaskBatch ON dbo.PemsR11Batches(TaskInstanceId,TaskRevision);
     IF OBJECT_ID('dbo.PemsR11Submissions','U') IS NULL
@@ -175,6 +180,13 @@ async function up(pool,sql){
  OR t.AssignedTo<>r.CreatedBy OR t.Status<>'IN_PROGRESS'
  OR NOT EXISTS(SELECT 1 FROM dbo.PemsReplacementWriteGrants g WHERE g.TaskInstanceId=t.Id AND g.TransactionId=CURRENT_TRANSACTION_ID()))
  THROW 53304,'Listing row requires exact active seller catalog, SKU and scoped item.',1; END;`);
+ await q(`CREATE OR ALTER TRIGGER dbo.TR_R11Report ON dbo.PemsR11Reports AFTER INSERT AS
+ BEGIN SET NOCOUNT ON;
+ IF EXISTS(SELECT 1 FROM inserted r JOIN dbo.PemsR11Batches b ON b.Id=r.BatchId JOIN dbo.PemsTaskInstances t ON t.Id=r.TaskInstanceId
+ WHERE b.TaskInstanceId<>t.Id OR b.ProfileKey<>'LISTING_BULK' OR t.Status<>'IN_PROGRESS' OR t.AssignedTo<>r.ActorId OR t.ReplacementRevision+1<>r.TaskRevision
+ OR NOT EXISTS(SELECT 1 FROM dbo.PemsR11Events e WHERE e.BatchId=b.Id AND e.EventKind='SUBMITTED_EXTERNAL' AND JSON_VALUE(e.EventJson,'$.externalReceipt') COLLATE Latin1_General_100_BIN2=r.SubmissionReceipt)
+ OR NOT EXISTS(SELECT 1 FROM dbo.PemsReplacementWriteGrants g WHERE g.TaskInstanceId=t.Id AND g.TransactionId=CURRENT_TRANSACTION_ID()))
+ THROW 53306,'Processing report must match the exact submitted bulk batch and assigned worker.',1; END;`);
  await q(`CREATE OR ALTER TRIGGER dbo.TR_R11Event ON dbo.PemsR11Events AFTER INSERT AS
  BEGIN SET NOCOUNT ON;
  IF EXISTS(SELECT 1 FROM inserted e JOIN dbo.PemsR11Batches b ON b.Id=e.BatchId JOIN dbo.PemsTaskInstances t ON t.Id=e.TaskInstanceId
@@ -182,6 +194,7 @@ async function up(pool,sql){
  OR e.EventKind NOT IN('APPROVE_DIFF','RETURN_DIFF','SUBMITTED_EXTERNAL','PROCESSING_RESULT','OBSERVE','FOLLOW_UP')
  OR (e.EventKind IN('APPROVE_DIFF','RETURN_DIFF') AND (e.ActorId<>t.ReviewerId OR e.ActorId=t.AssignedTo OR JSON_VALUE(e.EventJson,'$.snapshotHash')<>b.DiffHash))
  OR (e.EventKind NOT IN('APPROVE_DIFF','RETURN_DIFF') AND (e.ActorId<>t.AssignedTo OR NULLIF(JSON_VALUE(e.EventJson,'$.externalReceipt'),'') IS NULL))
+ OR (e.ReportId IS NOT NULL AND (e.EventKind<>'PROCESSING_RESULT' OR NOT EXISTS(SELECT 1 FROM dbo.PemsR11Reports r WHERE r.Id=e.ReportId AND r.BatchId=e.BatchId AND r.TaskInstanceId=e.TaskInstanceId AND r.TaskRevision=e.TaskRevision)))
  OR (e.EventKind IN('PROCESSING_RESULT','OBSERVE','FOLLOW_UP') AND NOT EXISTS(SELECT 1 FROM dbo.PemsR11Rows r WHERE r.BatchId=b.Id AND r.RowNo=e.RowNo))
  OR NOT EXISTS(SELECT 1 FROM dbo.PemsReplacementWriteGrants g WHERE g.TaskInstanceId=t.Id AND g.TransactionId=CURRENT_TRANSACTION_ID()))
  THROW 53305,'Listing event needs correct independent reviewer or worker and exact row grant.',1; END;`);
