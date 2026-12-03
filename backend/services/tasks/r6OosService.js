@@ -663,7 +663,44 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
         {taskId:row.Id,revision,status:nextStatus,businessOutcome:'NOT_CERTIFIED'});
     });
   }
-  return {status,publish,publishedPolicy,assign,list,detail,recordAction,command,review};
+  async function escalationQueue({actorId,mode='review',page=1,limit=25}){
+    const p=pagination(page,limit);
+    if(!['review','management'].includes(mode)||p.limit>50)
+      throw invalid('Invalid OOS escalation queue scope or page size.');
+    return transaction(null,async tx=>{
+      const user=await current(tx,actorId);
+      if(mode==='management'){
+        if(!(security.globalUser(user)&&grant(user,'tasks_manage')))throw forbidden();
+      }else assertCapability(user,'tasks_approve');
+      if(!verificationEnabled())return {enabled:false,escalations:[],pagination:{
+        page,limit,hasMore:false}};
+      await verificationSchema(tx);
+      const where=mode==='review'?'t.ReviewerId=@actor':'1=1';
+      const rows=(await tx.request().input('actor',sql.VarChar(50),user.Id)
+        .input('skip',sql.Int,p.skip).input('take',sql.Int,p.limit).query(
+        "SELECT e.Id id,e.TaskInstanceId taskId,e.ItemId itemId,"+
+        "e.SubmissionId submissionId,e.Reason reason,e.ReviewerId reviewerId,"+
+        "e.FallbackQueue fallbackQueue,e.CreatedAtUtc createdAtUtc,"+
+        "i.SellerId sellerId,i.AsinCode asin,i.LegacyIncidentId incidentId "+
+        "FROM dbo.PemsR6VerificationEscalations e "+
+        "JOIN dbo.PemsR6OosItems i ON i.Id=e.ItemId "+
+        "JOIN dbo.PemsTaskInstances t ON t.Id=e.TaskInstanceId "+
+        "WHERE "+where+" ORDER BY e.CreatedAtUtc DESC,e.Id DESC "+
+        "OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY"
+      )).recordset;
+      const escalations=[];
+      for(const candidate of rows){
+        try{
+          await authorized(tx,user.Id,candidate.taskId,mode==='review'?'review':'view');
+          escalations.push(candidate);
+        }catch(e){
+          if(e.status!==403&&e.status!==404)throw e;
+        }
+      }
+      return {enabled:true,escalations,pagination:{page,limit,hasMore:rows.length===limit}};
+    });
+  }
+  return {status,publish,publishedPolicy,assign,list,detail,recordAction,command,review,escalationQueue};
 }
 let live;
 function service(){
@@ -674,5 +711,5 @@ function service(){
  }
  return live;
 }
-const METHODS=['status','publish','publishedPolicy','assign','list','detail','recordAction','command','review'];
+const METHODS=['status','publish','publishedPolicy','assign','list','detail','recordAction','command','review','escalationQueue'];
 module.exports={enabled,makeOosR6,...Object.fromEntries(METHODS.map(x=>[x,args=>service()[x](args)]))};
