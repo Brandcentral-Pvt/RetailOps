@@ -367,7 +367,7 @@ function makeListingR11({sql,getPool,resolveAccessProfile,security,explicitSelle
      const records=(await tx.request().input('id',sql.VarChar(50),r.Id).query("SELECT TOP(2001) EventJson,ActorId,CreatedAtUtc,TaskRevision FROM dbo.PemsR11Events WHERE BatchId=@id ORDER BY SequenceNo")).recordset;
      if(records.length>2000)throw conflict('Listing history exceeds safe bound.');
      const events=records.map(x=>({evidence:JSON.parse(x.EventJson),actorId:x.ActorId,recordedAtUtc:x.CreatedAtUtc,revision:x.TaskRevision}));
-     const reports=(await tx.request().input('id',sql.VarChar(50),r.Id).query("SELECT Id id,SourceHash sourceHash,ReportReceipt reportReceipt,SubmissionReceipt submissionReceipt,OccurredAtUtc occurredAtUtc,RowCount rowCount,ActorId actorId FROM dbo.PemsR11Reports WHERE BatchId=@id ORDER BY TaskRevision")).recordset;
+     const reports=(await tx.request().input('id',sql.VarChar(50),r.Id).query("SELECT Id id,SourceHash sourceHash,ReportReceipt reportReceipt,SubmissionReceipt submissionReceipt,OccurredAtUtc occurredAtUtc,[RowCount] [rowCount],ActorId actorId FROM dbo.PemsR11Reports WHERE BatchId=@id ORDER BY TaskRevision")).recordset;
      result.push({id:r.Id,batch,progress:listing.progress(batch,events.map(x=>x.evidence),state.config),events,reports,createdAtUtc:r.CreatedAtUtc,createdBy:r.CreatedBy,revision:r.TaskRevision});
    }return result;
  }
@@ -465,7 +465,7 @@ function makeListingR11({sql,getPool,resolveAccessProfile,security,explicitSelle
      await tx.request().input('id',sql.VarChar(50),id).input('batch',sql.VarChar(50),a.id).input('task',sql.VarChar(50),row.Id).input('hash',sql.Char(64),report.sourceHash)
        .input('receipt',sql.NVarChar(250),report.reportReceipt).input('submission',sql.NVarChar(250),report.submissionReceipt).input('raw',sql.NVarChar(sql.MAX),input.sourceText)
        .input('occurred',sql.DateTime2(3),new Date(report.occurredAtUtc)).input('count',sql.Int,report.results.length).input('actor',sql.VarChar(50),user.Id).input('rev',sql.Int,row.ReplacementRevision+1)
-       .query("INSERT dbo.PemsR11Reports(Id,BatchId,TaskInstanceId,SourceHash,ReportReceipt,SubmissionReceipt,SourceText,OccurredAtUtc,RowCount,ActorId,TaskRevision) VALUES(@id,@batch,@task,@hash,@receipt,@submission,@raw,@occurred,@count,@actor,@rev)");
+       .query("INSERT dbo.PemsR11Reports(Id,BatchId,TaskInstanceId,SourceHash,ReportReceipt,SubmissionReceipt,SourceText,OccurredAtUtc,[RowCount],ActorId,TaskRevision) VALUES(@id,@batch,@task,@hash,@receipt,@submission,@raw,@occurred,@count,@actor,@rev)");
      for(const e of report.results)await tx.request().input('id',sql.VarChar(50),generateId()).input('batch',sql.VarChar(50),a.id).input('task',sql.VarChar(50),row.Id)
        .input('number',sql.Int,e.rowNo).input('report',sql.VarChar(50),id).input('json',sql.NVarChar(sql.MAX),JSON.stringify(e))
        .input('hash',sql.Char(64),listing.hash([e.kind,e.rowNo,e.externalReceipt])).input('actor',sql.VarChar(50),user.Id).input('rev',sql.Int,row.ReplacementRevision+1)
