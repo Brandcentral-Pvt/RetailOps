@@ -1,0 +1,141 @@
+name: Tasks R14 Operational Hardening
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/migrations/136*'
+      - 'backend/services/tasks/**'
+      - 'backend/services/pems/**'
+      - 'backend/controllers/pems/**'
+      - 'backend/middleware/pemsAccess.js'
+      - 'backend/routes/pems/**'
+      - 'backend/testUtils/**'
+      - 'backend/__tests__/**'
+      - 'src/modules/tasks/**'
+      - 'src/App.jsx'
+      - 'tests/tasks-*.spec.js'
+      - '.github/workflows/tasks-rebuild-r14.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - name: Check R14 JavaScript and specialist policies
+        run: |
+          node --check backend/migrations/136_tasks_r14_operations_indexes.js
+          node --check backend/services/tasks/r14OperationsPolicy.js
+          node --check backend/services/tasks/r14OperationsService.js
+          node --check backend/routes/pems/r14OperationsRoutes.js
+          node --test backend/testUtils/r[0-9]*.node.cjs
+      - name: R14 HTTP and scope regressions
+        working-directory: backend
+        run: npm test -- --runInBand __tests__/routes/tasksR14OperationsRoutes.test.js
+  sqlserver:
+    name: SQL ${{ matrix.phase }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - phase: R2
+            flag: TASKS_CORE_SQL_SMOKE
+            file: tasksRebuildR2SqlServer.test.js
+          - phase: R3
+            flag: TASKS_STUDIO_SQL_SMOKE
+            file: tasksRebuildR3SqlServer.test.js
+          - phase: R4
+            flag: TASKS_R4_SQL_SMOKE
+            file: tasksRebuildR4SqlServer.test.js
+          - phase: R5
+            flag: TASKS_R5_SQL_SMOKE
+            file: tasksRebuildR5SqlServer.test.js
+          - phase: R6
+            flag: TASKS_R6_SQL_SMOKE
+            file: tasksRebuildR6SqlServer.test.js
+          - phase: R7
+            flag: TASKS_R7_SQL_SMOKE
+            file: tasksRebuildR7SqlServer.test.js
+          - phase: R8
+            flag: TASKS_R8_SQL_SMOKE
+            file: tasksRebuildR8SqlServer.test.js
+          - phase: R9
+            flag: TASKS_R9_SQL_SMOKE
+            file: tasksRebuildR9SqlServer.test.js
+          - phase: R10
+            flag: TASKS_R10_SQL_SMOKE
+            file: tasksRebuildR10SqlServer.test.js
+          - phase: R11
+            flag: TASKS_R11_SQL_SMOKE
+            file: tasksRebuildR11SqlServer.test.js
+          - phase: R12
+            flag: TASKS_R12_SQL_SMOKE
+            file: tasksRebuildR12SqlServer.test.js
+          - phase: R13
+            flag: TASKS_R13_SQL_SMOKE
+            file: tasksRebuildR13SqlServer.test.js
+          - phase: R14
+            flag: TASKS_R14_SQL_SMOKE
+            file: tasksRebuildR14SqlServer.test.js
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: 'R14_CI_${{ github.run_id }}_!'
+        ports:
+          - 1433:1433
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - name: Run phase integration and R14 scale fixture
+        working-directory: backend
+        env:
+          PEMS_TEST_SQLSERVER_PASSWORD: 'R14_CI_${{ github.run_id }}_!'
+          TASKS_R14_SCALE_SMOKE: '1'
+        run: |
+          set -o pipefail
+          env "${{ matrix.flag }}=1" npm test -- --runInBand "__tests__/integration/${{ matrix.file }}" 2>&1 | tee "r14-${{ matrix.phase }}.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r14-sql-${{ matrix.phase }}
+          path: backend/r14-${{ matrix.phase }}.log
+          retention-days: 14
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm run test:tasks-consolidation
+      - run: npm run test:task-registry
+      - run: npm run test:oos-imports
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: Specialist workflow and R14 device/navigation regressions
+        run: npx playwright test tests/tasks-rebuild-*.spec.js tests/tasks-canonical-studio.spec.js tests/tasks-r4-coordination.spec.js
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r14-browser
+          path: test-results/
+          retention-days: 14
