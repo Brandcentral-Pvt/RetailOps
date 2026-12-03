@@ -21,11 +21,11 @@ async function up(pool,sql){
  Id varchar(50) PRIMARY KEY REFERENCES dbo.PemsTaskBusinessItems(Id),BatchId varchar(50) NOT NULL REFERENCES dbo.PemsR11Batches(Id),TaskInstanceId varchar(50) NOT NULL REFERENCES dbo.PemsTaskInstances(Id),
  SellerId varchar(50) NOT NULL,Marketplace varchar(50) NOT NULL,CatalogId varchar(50) NOT NULL,AsinCode nvarchar(10) NOT NULL,SKU nvarchar(150) COLLATE Latin1_General_100_BIN2 NOT NULL,RowNo int NOT NULL CHECK(RowNo BETWEEN 1 AND 50),CreatedBy varchar(50) NOT NULL,
  CONSTRAINT UQ_R11Row UNIQUE(BatchId,RowNo),CONSTRAINT UQ_R11Catalog UNIQUE(BatchId,CatalogId));
- IF OBJECT_ID('dbo.PemsR11Reports','U') IS NULL CREATE TABLE dbo.PemsR11Reports(
- Id varchar(50) PRIMARY KEY,BatchId varchar(50) NOT NULL REFERENCES dbo.PemsR11Batches(Id),TaskInstanceId varchar(50) NOT NULL REFERENCES dbo.PemsTaskInstances(Id),
- SourceHash char(64) NOT NULL,ReportReceipt nvarchar(250) COLLATE Latin1_General_100_BIN2 NOT NULL,SubmissionReceipt nvarchar(250) COLLATE Latin1_General_100_BIN2 NOT NULL,
- SourceText nvarchar(max) NOT NULL,OccurredAtUtc datetime2(3) NOT NULL,RowCount int NOT NULL CHECK(RowCount BETWEEN 1 AND 50),ActorId varchar(50) NOT NULL,TaskRevision int NOT NULL,
- CreatedAtUtc datetime2(3) NOT NULL DEFAULT SYSUTCDATETIME(),CONSTRAINT UQ_R11ReportReceipt UNIQUE(BatchId,ReportReceipt),CONSTRAINT UQ_R11ReportHash UNIQUE(BatchId,SourceHash));
+IF OBJECT_ID('dbo.PemsR11Reports','U') IS NULL CREATE TABLE dbo.PemsR11Reports(
+  Id varchar(50) PRIMARY KEY,BatchId varchar(50) NOT NULL REFERENCES dbo.PemsR11Batches(Id),TaskInstanceId varchar(50) NOT NULL REFERENCES dbo.PemsTaskInstances(Id),
+  SourceHash char(64) NOT NULL,ReportReceipt nvarchar(250) COLLATE Latin1_General_100_BIN2 NOT NULL,SubmissionReceipt nvarchar(250) COLLATE Latin1_General_100_BIN2 NOT NULL,
+  SourceText nvarchar(max) NOT NULL,OccurredAtUtc datetime2(3) NOT NULL,[RowCount] int NOT NULL CHECK([RowCount] BETWEEN 1 AND 50),ActorId varchar(50) NOT NULL,TaskRevision int NOT NULL,
+  CreatedAtUtc datetime2(3) NOT NULL DEFAULT SYSUTCDATETIME(),CONSTRAINT UQ_R11ReportReceipt UNIQUE(BatchId,ReportReceipt),CONSTRAINT UQ_R11ReportHash UNIQUE(BatchId,SourceHash));
  IF OBJECT_ID('dbo.PemsR11Events','U') IS NULL CREATE TABLE dbo.PemsR11Events(
  Id varchar(50) PRIMARY KEY,BatchId varchar(50) NOT NULL REFERENCES dbo.PemsR11Batches(Id),TaskInstanceId varchar(50) NOT NULL REFERENCES dbo.PemsTaskInstances(Id),
  EventKind varchar(30) NOT NULL,RowNo int NULL,ReportId varchar(50) NULL REFERENCES dbo.PemsR11Reports(Id),EventJson nvarchar(max) NOT NULL CHECK(ISJSON(EventJson)=1),
