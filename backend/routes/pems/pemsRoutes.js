@@ -27,6 +27,7 @@ router.use('/r10/po', require('./r10PoRoutes'));
 router.use('/r11/listing', require('./r11ListingRoutes'));
 router.use('/r12/performance', require('./r12PerformanceRoutes'));
 router.use('/r13/reports', require('./r13ReportRoutes'));
+router.use('/r14/operations', require('./r14OperationsRoutes'));
 
 // ── Replacement Template Studio (non-production foundation gate) ──
 router.use('/replacement/studio', require('./replacementStudioRoutes'));
