@@ -79,6 +79,15 @@ const tasksApi = {
   // Read-only bridge for existing DLY-004 OOS data; R6 admissions remain gated.
   // Canonical R6.2 is independent of the read-only legacy continuity.
   r6Status: (options={}) => call('/pems/r6/oos-work/status',options),
+  // R6.4 evidence reconciliation is not an inventory source or incident writer.
+  r6ReconciliationStatus: (options={}) =>
+    call('/pems/r6/reconciliation/status',options),
+  r6ReconciliationPreview: (taskId,filters={},options={}) =>
+    call(withQuery('/pems/r6/reconciliation/tasks/'+encodeURIComponent(taskId)+'/preview',filters),options),
+  r6ReconciliationPreflight: (taskId,options={}) =>
+    call('/pems/r6/reconciliation/tasks/'+encodeURIComponent(taskId)+'/preflight',options),
+  r6ReconciliationReview: (taskId,body) =>
+    call('/pems/r6/reconciliation/tasks/'+encodeURIComponent(taskId)+'/reviews',{method:'POST',body}),
   r6Escalations: (mode='review',page=1,limit=25) =>
     call(withQuery('/pems/r6/oos-work/escalations',{mode,page,limit})),
   r6Tasks: (mode='employee',page=1,limit=25) =>

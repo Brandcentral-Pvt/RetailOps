@@ -14,6 +14,9 @@ router.use('/r5/buy-box', require('./r5BuyBoxRoutes'));
 router.use('/r6/oos', require('./r6OosBridgeRoutes'));
 // R6.2 canonical OOS execution remains independent of read-only legacy audit.
 router.use('/r6/oos-work', require('./r6OosRoutes'));
+// R6.4 audit and reconciliation of canonical evidence with legacy incidents.
+// Neither preview nor review endpoints may close a legacy OOS incident.
+router.use('/r6/reconciliation', require('./r6ReconciliationRoutes'));
 
 // ── Replacement Template Studio (non-production foundation gate) ──
 router.use('/replacement/studio', require('./replacementStudioRoutes'));

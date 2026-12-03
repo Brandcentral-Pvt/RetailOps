@@ -15,10 +15,10 @@ const baseTask=()=>({id:'r6-task',title:'OOS Monitoring & Replenishment',
 const baseItem=()=>({id:'item1',sellerId:'s1',marketplace:'amazon.in',
  asin:'B000000001',incidentId:'old-incident',legacyStatus:'OPEN',
  legacyEtaDate:null,legacyFollowUpDate:null,brand:'Brand A'});
-async function setup(page,role='employee',{enabled=true}={}){
+async function setup(page,role='employee',{enabled=true,reconciliationEnabled=false}={}){
  const actor=actors[role],state={
   task:baseTask(),item:baseItem(),submitted:null,reviews:[],calls:[],
-  verification:null,escalations:[]
+  verification:null,escalations:[],reconciliationItems:[],reconciliationReviews:[]
  };
  await page.addInitScript(user=>{
   localStorage.setItem('authToken','synthetic-r6');
@@ -34,6 +34,34 @@ async function setup(page,role='employee',{enabled=true}={}){
   const send=(data,status=200)=>route.fulfill({status,contentType:'application/json',
     body:JSON.stringify({success:status<400,data})});
   if(p==='/api/auth/me')return send(actor);
+  if(p==='/api/pems/r6/reconciliation/status')return send({
+    enabled:reconciliationEnabled,liveProviderCertified:false,automatedLegacyClosure:false
+  });
+  if(p==='/api/pems/r6/reconciliation/tasks/r6-task/preview'&&method==='GET')
+    return send({taskId:'r6-task',taskRevision:state.task.revision,
+      items:state.reconciliationItems,pagination:{page:1,limit:20,
+        total:state.reconciliationItems.length},
+      pageSummary:{evidenceMatched:state.reconciliationItems.filter(x=>x.evidenceMatched).length,
+        conflictingHistory:state.reconciliationItems.filter(x=>x.status==='HOLD').length,
+        missingR6Proof:0,held:state.reconciliationItems.filter(x=>!x.evidenceMatched).length},
+      liveProviderCertified:false,automatedLegacyClosure:false});
+  if(p==='/api/pems/r6/reconciliation/tasks/r6-task/preflight'&&method==='GET')
+    return send({taskId:'r6-task',currentRevision:state.task.revision,
+      reportHash:'c'.repeat(64),cutoverReady:false,liveProviderCertified:false,
+      summary:{evidenceMatched:state.reconciliationItems.filter(i=>i.evidenceMatched).length,
+        held:state.reconciliationItems.filter(i=>!i.evidenceMatched).length,
+        acknowledged:state.reconciliationReviews.length,legacyOpen:1,legacyClosed:0},
+      blockerCounts:{LIVE_PROVIDER_CERTIFICATION_REQUIRED:1},
+      sellerSummary:[{sellerId:'s1',total:1,matched:1,held:0}],
+      advice:'Dry-run report. No approved live provider or automatic legacy closure.'});
+  if(p==='/api/pems/r6/reconciliation/tasks/r6-task/reviews'&&method==='POST'){
+    state.reconciliationReviews.push(payload);
+    state.reconciliationItems=state.reconciliationItems.map(x=>({
+      ...x,latestReview:{decision:payload.review.decision}
+    }));
+    return send({id:'review-record',itemId:payload.review.itemId,
+      decision:payload.review.decision,legacyClosed:false,providerCertified:false});
+  }
   if(p==='/api/pems/r6/oos-work/status')return send({
     enabled,profileKey:'OOS_REPLENISHMENT',automaticRecoveryAvailable:false,
     admissionReady:enabled});
@@ -43,7 +71,7 @@ async function setup(page,role='employee',{enabled=true}={}){
   });
   if(p==='/api/pems/r6/oos-work/tasks'&&method==='GET')return send({
     tasks:role==='employee'||role==='manager'||
-      (role==='reviewer'&&state.task.status==='SUBMITTED')?[state.task]:[],
+      (role==='reviewer'&&['SUBMITTED','APPROVED'].includes(state.task.status))?[state.task]:[],
     pagination:{page:1,limit:25,hasMore:false}
   });
   if(p==='/api/pems/r6/oos-work/tasks/r6-task'&&method==='GET')return send({
@@ -215,4 +243,92 @@ test('independent reviewer sees the routed stock verification escalation without
  await inbox.getByRole('button',{name:'Open task'}).click();
  await expect(page.getByTestId('r6-task-frame')).toBeVisible();
  expect(state.calls.some(c=>c.path==='/api/pems/r6/oos-work/escalations'&&c.method==='GET')).toBe(true);
+});
+
+test('R6.4 independent reviewer acknowledges matching source evidence without closing the OOS incident',async({page})=>{
+  const state=await setup(page,'reviewer',{reconciliationEnabled:true});
+  state.task.status='SUBMITTED';state.submitted={id:'sub1'};
+  state.reconciliationItems=[{
+    itemId:'item1',sellerId:'s1',marketplace:'amazon.in',incidentId:'old-incident',
+    asin:'B000000001',status:'EVIDENCE_MATCHED',evidenceMatched:true,
+    allowLegacyClosure:false,snapshotHash:'a'.repeat(64),
+    blockers:['LIVE_PROVIDER_CERTIFICATION_REQUIRED'],
+    legacySignal:{category:'OUT_OF_STOCK',source:'BRAND_CENTRAL'},
+    proofObservedAtUtc:'2026-12-03T08:01:00.000Z',latestReview:null
+  }];
+  await page.goto('/tasks/oos-replenishment?mode=review');
+  await page.getByText('OOS Monitoring & Replenishment',{exact:true}).click();
+  const panel=page.getByTestId('r6-reconciliation');
+  await expect(panel).toBeVisible();
+  await expect(panel.getByText('This is an evidence review, not live stock certification or legacy incident closure')).toBeVisible();
+  await expect(panel.getByText('EVIDENCE MATCHED').first()).toBeVisible();
+  await panel.getByRole('button',{name:'Review',exact:true}).click();
+  await expect(page.getByText('Legacy case remains unchanged after every review decision.')).toBeVisible();
+  await page.getByPlaceholder('Record exactly why this evidence is acceptable or requires rechecking')
+    .fill('I checked the exact seller, ASIN and old incident against the pinned provider record.');
+  await page.getByRole('button',{name:'Record review without closing incident'}).click();
+  const write=state.calls.find(c=>c.path==='/api/pems/r6/reconciliation/tasks/r6-task/reviews'&&c.method==='POST');
+  expect(write?.payload).toMatchObject({
+    expectedRevision:1,review:{itemId:'item1',snapshotHash:'a'.repeat(64),
+      decision:'ACKNOWLEDGED'}
+  });
+  expect(write.payload).not.toHaveProperty('closeIncident');
+  expect(write.payload).not.toHaveProperty('proof');
+  expect(state.item.legacyStatus).toBe('OPEN');
+  await page.setViewportSize({width:390,height:844});
+  await expect(panel).toBeVisible();
+});
+test('R6.4 newer contradictory stock source is held and cannot be acknowledged',async({page})=>{
+  const state=await setup(page,'reviewer',{reconciliationEnabled:true});
+  state.task.status='APPROVED';
+  state.reconciliationItems=[{
+    itemId:'item1',sellerId:'s1',marketplace:'amazon.in',incidentId:'old-incident',
+    asin:'B000000001',status:'HOLD',evidenceMatched:false,
+    allowLegacyClosure:false,snapshotHash:'b'.repeat(64),
+    blockers:['NEWER_LEGACY_OUT_OF_STOCK','LIVE_PROVIDER_CERTIFICATION_REQUIRED'],
+    legacySignal:{category:'OUT_OF_STOCK',source:'BRAND_CENTRAL'},
+    proofObservedAtUtc:'2026-12-03T08:01:00.000Z',latestReview:null
+  }];
+  await page.goto('/tasks/oos-replenishment?mode=review');
+  await page.getByText('OOS Monitoring & Replenishment',{exact:true}).click();
+  const panel=page.getByTestId('r6-reconciliation');
+  await expect(panel.getByText('NEWER LEGACY OUT OF STOCK')).toBeVisible();
+  await panel.getByRole('button',{name:'Review',exact:true}).click();
+  const drawer=page.getByRole('dialog',{name:'Independent reconciliation review'});
+  await expect(drawer).toBeVisible();
+  await expect(drawer.getByText('Current source evidence has unresolved blockers')).toBeVisible();
+  expect(state.reconciliationReviews).toHaveLength(0);
+});
+test('reviewer can inspect task-wide cutover dry run without issuing legacy case closure',async({page})=>{
+  const state=await setup(page,'reviewer',{reconciliationEnabled:true});
+  state.task.status='SUBMITTED';state.submitted={id:'sub1'};
+  state.reconciliationItems=[{
+    itemId:'item1',sellerId:'s1',marketplace:'amazon.in',
+    incidentId:'old-incident',asin:'B000000001',status:'EVIDENCE_MATCHED',
+    evidenceMatched:true,allowLegacyClosure:false,snapshotHash:'a'.repeat(64),
+    blockers:['LIVE_PROVIDER_CERTIFICATION_REQUIRED'],
+    legacySignal:{category:'OUT_OF_STOCK',source:'BRAND_CENTRAL'},
+    proofObservedAtUtc:'2026-12-03T08:01:00.000Z'
+  }];
+  await page.goto('/tasks/oos-replenishment?mode=review');
+  await page.getByText('OOS Monitoring & Replenishment',{exact:true}).click();
+  const panel=page.getByTestId('r6-reconciliation');
+  await panel.getByRole('button',{name:'Cutover dry run'}).click();
+  const report=page.getByTestId('r6-cutover-report');
+  await expect(report).toBeVisible();
+  await expect(report.getByText('Not authorized for live cutover')).toBeVisible();
+  await expect(report.getByText('LIVE PROVIDER CERTIFICATION REQUIRED')).toBeVisible();
+  await expect(report.getByText('s1',{exact:true})).toBeVisible();
+  expect(state.calls.some(c=>c.path==='/api/pems/r6/reconciliation/tasks/r6-task/preflight'
+    &&c.method==='GET')).toBe(true);
+  expect(state.calls.some(c=>c.path.includes('/incidents/')&&c.method!=='GET')).toBe(false);
+});
+test('R6.4 review UI is not advertised when the reconciliation feature is off',async({page})=>{
+  const state=await setup(page,'reviewer',{reconciliationEnabled:false});
+  state.task.status='SUBMITTED';state.submitted={id:'sub1'};
+  await page.goto('/tasks/oos-replenishment?mode=review');
+  await page.getByText('OOS Monitoring & Replenishment',{exact:true}).click();
+  await expect(page.getByTestId('r6-reconciliation')).toHaveCount(0);
+  expect(state.calls.filter(c=>c.path.startsWith('/api/pems/r6/reconciliation/')&&c.method==='POST'))
+    .toHaveLength(0);
 });

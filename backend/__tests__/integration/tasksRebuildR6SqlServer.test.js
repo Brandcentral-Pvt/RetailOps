@@ -5,6 +5,7 @@ const sql=require('mssql');
 const core=require('../../services/tasks/coreService');
 const r6=require('../../services/tasks/r6OosService');
 const verifier=require('../../services/tasks/r6VerificationWorker');
+const reconciliation=require('../../services/tasks/r6LegacyReconciliationService');
 const r4=require('../../services/tasks/managementR4');
 const r5=require('../../services/tasks/r5BuyBoxService');
 const policy=require('../../services/tasks/r6OosPolicy');
@@ -15,7 +16,7 @@ const names=[
  '121_tasks_canonical_contracts','122_tasks_workbook_import',
  '123_tasks_r4_management','124_tasks_business_calendars',
  '125_tasks_r5_buy_box_recovery','126_tasks_r6_oos_replenishment',
- '127_tasks_r6_oos_verification'
+ '127_tasks_r6_oos_verification','128_tasks_r6_legacy_reconciliation'
 ];
 const migrations=names.map(n=>require('../../migrations/'+n));
 const suite=process.env.TASKS_R6_SQL_SMOKE==='1'?describe:describe.skip;
@@ -77,7 +78,8 @@ suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
  let master,pool,dbName,studio,service,version,taskId,itemId,revision;
  const flags=['NODE_ENV','TASKS_R6_OOS_ENABLED','TASKS_TEMPLATE_STUDIO_ENABLED',
   'TASKS_RUNTIME_CONTROL_ENABLED','TASKS_R4_MANAGEMENT_ENABLED','TASKS_R5_BUY_BOX_ENABLED',
-  'TASKS_R6_VERIFICATION_ENABLED','TASKS_R6_TRUSTED_STOCK_ENABLED'];
+  'TASKS_R6_VERIFICATION_ENABLED','TASKS_R6_TRUSTED_STOCK_ENABLED',
+  'TASKS_R6_RECONCILIATION_ENABLED'];
  const oldFlags=Object.fromEntries(flags.map(k=>[k,process.env[k]]));
  const query=(q,inputs={})=>{
   const request=pool.request();
@@ -95,6 +97,7 @@ suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
   process.env.TASKS_R6_OOS_ENABLED='true';
   process.env.TASKS_R6_VERIFICATION_ENABLED='true';
   process.env.TASKS_R6_TRUSTED_STOCK_ENABLED='false';
+  process.env.TASKS_R6_RECONCILIATION_ENABLED='true';
   process.env.TASKS_R4_MANAGEMENT_ENABLED='true';
   process.env.TASKS_R5_BUY_BOX_ENABLED='true';
   process.env.TASKS_TEMPLATE_STUDIO_ENABLED='true';
@@ -108,7 +111,17 @@ suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
     "Id varchar(50) NOT NULL PRIMARY KEY,SellerId varchar(50) NOT NULL,"+
     "Channel varchar(30) NOT NULL,AsinCode varchar(50) NOT NULL,"+
     "EpisodeKey varchar(100) NOT NULL,Status varchar(20) NOT NULL,"+
-    "CommunicationStatus varchar(30),EtaDate date,FollowUpDate date,OwnerId varchar(50))");
+    "CommunicationStatus varchar(30),EtaDate date,FollowUpDate date,OwnerId varchar(50),"+
+    "UpdatedAt datetime2(3) NOT NULL DEFAULT SYSUTCDATETIME())");
+  await query("CREATE TABLE dbo.OosRuns("+
+    "Id varchar(50) NOT NULL PRIMARY KEY,SellerId varchar(50) NOT NULL,Channel varchar(30) NOT NULL)");
+  await query("CREATE TABLE dbo.OosObservations("+
+    "Id varchar(50) NOT NULL PRIMARY KEY,RunId varchar(50) NOT NULL,"+
+    "SellerId varchar(50) NOT NULL,Channel varchar(30) NOT NULL,AsinCode varchar(50) NOT NULL,"+
+    "Source varchar(30) NOT NULL,SourceTimestamp datetime2(3) NULL,"+
+    "RawQuantity decimal(18,4) NULL,RawAvailability nvarchar(500) NULL,"+
+    "RawStatus nvarchar(100) NULL,IsValid bit NOT NULL DEFAULT 1,"+
+    "CreatedAt datetime2(3) NOT NULL DEFAULT SYSUTCDATETIME())");
   await query("UPDATE dbo.Asins SET AsinCode='B000000001' WHERE Id='a1'");
   await query("INSERT dbo.OosIncidents(Id,SellerId,Channel,AsinCode,EpisodeKey,Status,CommunicationStatus) "+
     "VALUES('oos-old-1','s1','amazon.in','B000000001','ongoing','OPEN','PENDING')");
@@ -312,6 +325,108 @@ suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
   }finally{
     process.env.TASKS_R6_TRUSTED_STOCK_ENABLED='false';
   }
+ });
+ test('R6.4 exact legacy preview, independent review and newer contradictory report cannot close the original OOS case',async()=>{
+  const reconTime={at:Date.now()+66*60000};
+  const recon=reconciliation.makeLegacyReconciliation({...deps(),
+    clock:()=>new Date(reconTime.at)});
+  await query("INSERT dbo.OosRuns(Id,SellerId,Channel) "+
+    "VALUES('historical-run','s1','amazon.in')");
+  await query("INSERT dbo.OosObservations(Id,RunId,SellerId,Channel,AsinCode,"+
+    "Source,SourceTimestamp,RawQuantity,RawAvailability,RawStatus) "+
+    "VALUES('legacy-obs','historical-run','s1','amazon.in','B000000001',"+
+    "'BRANDCENTRAL',@observed,0,'Currently unavailable.','OUT_OF_STOCK')",{
+    observed:new Date(Date.now()+40*60000)
+  });
+  // Newer observations from another seller or another marketplace must not
+  // affect the original s1 / amazon.in case, even when the ASIN code matches.
+  await query("INSERT dbo.OosRuns(Id,SellerId,Channel) VALUES"+
+    "('other-seller-run','s2','amazon.in'),('other-channel-run','s1','ajio')");
+  await query("INSERT dbo.OosObservations(Id,RunId,SellerId,Channel,AsinCode,"+
+    "Source,SourceTimestamp,RawQuantity,RawAvailability,RawStatus) VALUES"+
+    "('cross-seller','other-seller-run','s2','amazon.in','B000000001',"+
+    "'BRANDCENTRAL',@seen,0,'OUT OF STOCK','OUT_OF_STOCK'),"+
+    "('cross-channel','other-channel-run','s1','ajio','B000000001',"+
+    "'BRANDCENTRAL',@seen,0,'OUT OF STOCK','OUT_OF_STOCK')",{
+    seen:new Date(Date.now()+69*60000)
+  });
+  expect((await recon.status({actorId:'worker'})).enabled).toBe(true);
+  const viewed=await recon.preview({actorId:'worker',taskId,page:1,limit:25});
+  expect(viewed.pagination.total).toBe(1);
+  expect(viewed.liveProviderCertified).toBe(false);
+  expect(viewed.automatedLegacyClosure).toBe(false);
+  expect(viewed.pageSummary.evidenceMatched).toBe(1);
+  const initialReport=await recon.preflight({actorId:'worker',taskId});
+  expect(initialReport.cutoverReady).toBe(false);
+  expect(initialReport.liveProviderCertified).toBe(false);
+  expect(initialReport.summary).toMatchObject({
+    evidenceMatched:1,held:0,acknowledged:0,legacyOpen:1,legacyClosed:0
+  });
+  expect(initialReport.sellerSummary).toMatchObject([{
+    sellerId:'s1',total:1,matched:1,held:0
+  }]);
+  const item=viewed.items[0];
+  expect(item.status).toBe('EVIDENCE_MATCHED');
+  expect(item.allowLegacyClosure).toBe(false);
+  expect(item.legacySignal.source).toBe('BRAND_CENTRAL');
+  const command={actorId:'reviewer',taskId,requestId:'r64-first-source-review',
+    expectedRevision:viewed.taskRevision,review:{
+      itemId,snapshotHash:item.snapshotHash,decision:'ACKNOWLEDGED',
+      reason:'Independently reviewed the exact seller, incident and source receipt'
+    }};
+  await expect(recon.review({...command,actorId:'worker',requestId:id()}))
+    .rejects.toHaveProperty('status',403);
+  const acknowledged=await recon.review(command);
+  expect(acknowledged).toMatchObject({decision:'ACKNOWLEDGED',
+    legacyClosed:false,providerCertified:false});
+  expect((await recon.review(command)).replayed).toBe(true);
+  const afterReview=await recon.preflight({actorId:'reviewer',taskId});
+  expect(afterReview.summary.acknowledged).toBe(1);
+  expect(afterReview.reportHash).toBe(initialReport.reportHash);
+  expect((await rows("SELECT Status FROM dbo.OosIncidents WHERE Id='oos-old-1'"))[0].Status)
+    .toBe('OPEN');
+  expect((await rows(
+    "SELECT COUNT(*) n FROM dbo.PemsR6LegacyReconciliationReviews"))[0].n).toBe(1);
+  await expect(query("UPDATE dbo.PemsR6LegacyReconciliationReviews SET Decision='HOLD'"))
+    .rejects.toThrow();
+
+  // A newer legacy report contradicts the old receipt. The saved review
+  // remains immutable but cannot be silently reused for a new decision.
+  reconTime.at=Date.now()+70*60000;
+  await query("UPDATE dbo.OosObservations SET SourceTimestamp=@observed,"+
+    "RawAvailability='OUT OF STOCK',RawQuantity=0 WHERE Id='legacy-obs'",{
+    observed:new Date(Date.now()+67*60000)
+  });
+  const refreshed=await recon.preview({actorId:'reviewer',taskId});
+  expect(refreshed.items[0].status).toBe('HOLD');
+  expect(refreshed.items[0].blockers).toContain('NEWER_LEGACY_OUT_OF_STOCK');
+  expect(refreshed.items[0].snapshotHash).not.toBe(item.snapshotHash);
+  const afterConflict=await recon.preflight({actorId:'reviewer',taskId});
+  expect(afterConflict.summary).toMatchObject({evidenceMatched:0,held:1,acknowledged:0});
+  expect(afterConflict.reportHash).not.toBe(initialReport.reportHash);
+  expect(afterConflict.blockerCounts.NEWER_LEGACY_OUT_OF_STOCK).toBe(1);
+  await expect(recon.review({...command,requestId:'r64-old-hash'}))
+    .rejects.toHaveProperty('status',409);
+  await expect(recon.review({...command,requestId:'r64-false-ack',
+    review:{...command.review,snapshotHash:refreshed.items[0].snapshotHash}}))
+    .rejects.toHaveProperty('status',409);
+  const hold=await recon.review({...command,requestId:'r64-current-hold',
+    review:{...command.review,snapshotHash:refreshed.items[0].snapshotHash,
+      decision:'REQUEST_REFRESH',
+      reason:'A newer out of stock legacy observation requires a fresh source check'}});
+  expect(hold).toMatchObject({decision:'REQUEST_REFRESH',legacyClosed:false});
+  expect((await rows("SELECT Status FROM dbo.OosIncidents WHERE Id='oos-old-1'"))[0].Status)
+    .toBe('OPEN');
+  await query("UPDATE dbo.Users SET IsActive=0 WHERE Id='reviewer'");
+  try{
+    await expect(recon.review({...command,requestId:'r64-revoked-reviewer'}))
+      .rejects.toHaveProperty('status',403);
+  }finally{await query("UPDATE dbo.Users SET IsActive=1 WHERE Id='reviewer'");}
+  process.env.TASKS_R6_RECONCILIATION_ENABLED='false';
+  try{
+    await expect(recon.preview({actorId:'reviewer',taskId}))
+      .rejects.toHaveProperty('status',409);
+  }finally{process.env.TASKS_R6_RECONCILIATION_ENABLED='true';}
  });
  test('crashed lease is reclaimed once and unavailable verification escalates without recovery',async()=>{
   const worker=verifier.makeVerificationR6(deps());
