@@ -15,6 +15,9 @@ const outbox=require('../pems/replacementOutbox');
 const {TABLES,IMMUTABLE}=require('../../migrations/126_tasks_r6_oos_replenishment');
 const newId=()=>randomUUID().replace(/-/g,'').slice(0,24);
 const enabled=()=>process.env.TASKS_R6_OOS_ENABLED==='true';
+const verificationEnabled=()=>enabled()&&process.env.TASKS_R6_VERIFICATION_ENABLED==='true';
+// An enabled worker is NOT evidence of a certified live inventory adapter.
+const liveVerifiedAdapterInstalled=()=>false;
 const validSellers=input=>{
   if(!Array.isArray(input)||!input.length||input.length>20||
     input.some(v=>typeof v!=='string')||new Set(input).size!==input.length)
@@ -58,6 +61,24 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
       if(result!==1)throw new Error('Missing R6 schema or guards.');
     }catch(cause){
       throw Object.assign(error('TASKS_R6_SCHEMA_UNAVAILABLE','R6 OOS execution schema is unavailable.',503),{cause});
+    }
+  }
+  async function verificationSchema(tx){
+    if(!verificationEnabled())return;
+    try{
+      const ready=(await tx.request().query(
+        "SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.SchemaMigrations "+
+        "WHERE Name='127_tasks_r6_oos_verification.js') "+
+        "AND OBJECT_ID('dbo.PemsR6VerificationJobs','U') IS NOT NULL "+
+        "AND OBJECT_ID('dbo.PemsR6VerificationEscalations','U') IS NOT NULL "+
+        "AND OBJECT_ID('dbo.TR_R6TrustedStockProofGuard','TR') IS NOT NULL "+
+        "AND OBJECT_ID('dbo.TR_R6OutcomeProofGuard','TR') IS NOT NULL "+
+        "THEN 1 ELSE 0 END ready"
+      )).recordset[0]?.ready;
+      if(ready!==1)throw new Error('R6 verification schema not installed.');
+    }catch(cause){
+      throw Object.assign(error('TASKS_R6_VERIFICATION_SCHEMA_UNAVAILABLE',
+        'R6 verification schema and integrity guards are unavailable.',503),{cause});
     }
   }
   async function transaction(mode,fn){
@@ -138,7 +159,9 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
       const mode=await runtime.currentState({transaction:tx,force:true});
       return {enabled:true,profileKey:'OOS_REPLENISHMENT',
         admissionReady:mode.mode==='OPEN',runtimeMode:mode.mode,
-        automaticRecoveryAvailable:false,recurrenceDispatcherAvailable:false};
+        automaticRecoveryAvailable:liveVerifiedAdapterInstalled(),
+        verificationWorkerEnabled:verificationEnabled(),
+        recurrenceDispatcherAvailable:false};
     });
   }
   async function publish({actorId,versionId,requestId,expectedRevision,verification}){
@@ -468,7 +491,7 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
       if(action==='SUBMIT'&&row.Status!=='IN_PROGRESS')
         throw conflict('Start monitoring before submission.');
       await grantWrite(tx,sql,row.Id);
-      let submissionId=null,next;
+      let submissionId=null,next,jobCount=0;
       if(action==='SUBMIT'){
         const pending=(await tx.request().input('task',sql.VarChar(50),row.Id).query(
           "SELECT COUNT_BIG(*) n FROM dbo.PemsR6OosItems i WHERE i.TaskInstanceId=@task "+
@@ -508,11 +531,45 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
           "SnapshotJson,SnapshotHash,SubmittedBy) "+
           "VALUES(@id,@task,@version,@rev,@snapshot,@hash,@actor)"
         );
+        if(verificationEnabled()){
+          await verificationSchema(tx);
+          const mode=await runtime.currentState({transaction:tx,force:true});
+          const interval=row.config.followUpMinutes,deadline=row.config.escalationAfterMinutes;
+          // This is a technical upper bound, not an invented workbook SLA.
+          // Both the first due time and terminal deadline originate from the
+          // approved immutable policy pinned to this exact task version.
+          const attempts=Math.min(50,1+Math.floor((deadline-interval)/interval));
+          const startedAt=new Date(),dueAt=new Date(startedAt.getTime()+interval*60000);
+          const deadlineAt=new Date(startedAt.getTime()+deadline*60000);
+          const result=(await tx.request()
+            .input('task',sql.VarChar(50),row.Id)
+            .input('submission',sql.VarChar(50),submissionId)
+            .input('version',sql.VarChar(50),row.ReplacementVersionId)
+            .input('epoch',sql.Int,mode.epoch)
+            .input('policy',sql.Char(64),row.ConfigHash)
+            .input('due',sql.DateTime2(3),dueAt)
+            .input('deadline',sql.DateTime2(3),deadlineAt)
+            .input('max',sql.Int,attempts).query(
+            "INSERT dbo.PemsR6ItemOutcomes(ItemId,TaskInstanceId) "+
+            "SELECT i.Id,i.TaskInstanceId FROM dbo.PemsR6OosItems i "+
+            "WHERE i.TaskInstanceId=@task AND NOT EXISTS(SELECT 1 FROM dbo.PemsR6ItemOutcomes o "+
+            "WITH(UPDLOCK,HOLDLOCK) WHERE o.ItemId=i.Id); "+
+            "INSERT dbo.PemsR6VerificationJobs(Id,TaskInstanceId,ItemId,SubmissionId,VersionId,"+
+            "RuntimeEpoch,PolicyHash,State,DueAtUtc,DeadlineAtUtc,NextAttemptAtUtc,MaxAttempts) "+
+            "SELECT LEFT(REPLACE(CONVERT(varchar(36),NEWID()),'-',''),24),@task,i.Id,"+
+            "@submission,@version,@epoch,@policy,'PENDING',@due,@deadline,@due,@max "+
+            "FROM dbo.PemsR6OosItems i JOIN dbo.PemsR6ItemOutcomes o ON o.ItemId=i.Id "+
+            "WHERE i.TaskInstanceId=@task AND o.State<>'VERIFIED'; "+
+            "SELECT @@ROWCOUNT n"
+          )).recordset[0];
+          jobCount=Number(result?.n)||0;
+        }
       }else next=await advance(tx,row,user.Id,moves[action][1],action);
       await revokeWrite(tx,sql,row.Id);
       return db.putReceipt(tx,'R6_COMMAND',row.Id,user.Id,cmd,receipt.payloadHash,{
         taskId:row.Id,status:action==='SUBMIT'?'SUBMITTED':moves[action][1],revision:next,
-        submissionId,businessOutcome:'NOT_CERTIFIED'
+        submissionId,jobCount,verificationScheduled:verificationEnabled(),
+        businessOutcome:'NOT_CERTIFIED'
       });
     });
   }
@@ -539,6 +596,17 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
         throw conflict('Review must reference the exact latest sealed submission.');
       await grantWrite(tx,sql,row.Id);
       const nextStatus=decision==='APPROVE_WORK'?'APPROVED':'REWORK';
+      // Cancel previous submission's unsettled verifier leases atomically with
+      // the review. A late provider response cannot certify superseded work.
+      if(nextStatus==='REWORK'&&verificationEnabled()){
+        await verificationSchema(tx);
+        await tx.request().input('submission',sql.VarChar(50),submissionId).query(
+          "UPDATE dbo.PemsR6VerificationJobs SET State='CANCELLED',"+
+          "LeaseToken=NULL,LeaseUntilUtc=NULL,LastDiagnostic='REWORK_SUPERSEDED',"+
+          "UpdatedAtUtc=SYSUTCDATETIME() WHERE SubmissionId=@submission "+
+          "AND State IN('PENDING','RETRY','LEASED')"
+        );
+      }
       const revision=await advance(tx,row,user.Id,nextStatus,decision,
         {submissionId,workAccepted:nextStatus==='APPROVED',stockRecovered:false});
       await tx.request().input('id',sql.VarChar(50),generateId())
