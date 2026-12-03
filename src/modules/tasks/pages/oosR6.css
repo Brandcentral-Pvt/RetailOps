@@ -23,3 +23,13 @@
  .r6-mode-switch .ant-btn{font-size:12px}
  .r6-actions{align-items:stretch}
 }
+
+
+.r6-verification{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.r6-verification>div{border:1px solid var(--bc-border,#e4e9f2);border-radius:10px;padding:12px;min-width:0}
+.r6-verification strong{display:block;font-size:clamp(15px,1.6vw,21px);overflow-wrap:anywhere}
+.r6-verification span{display:block;color:var(--bc-text-muted,#64748b);font-size:12px;margin-top:4px}
+.r6-escalation{padding:12px 0;border-bottom:1px solid var(--bc-border,#e4e9f2);display:grid;gap:7px}
+.r6-escalation:last-child{border-bottom:0}
+@media(max-width:900px){.r6-verification{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:440px){.r6-verification{gap:7px}.r6-verification>div{padding:8px}}

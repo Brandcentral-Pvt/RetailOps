@@ -125,6 +125,19 @@ test('the configured recovery basis is independent and never defaults from quant
   assert.equal(verify(policy({recoveryBasis:'SELLABILITY'}),proof({quantity:5,availability:'UNAVAILABLE'})).state,'CONFLICT');
   assert.equal(verify(policy({minimumQuantity:20}),x).recovered,false);
 });
+test('missing required stock fields stay unverified instead of falsely reporting an OOS loss',()=>{
+  const check=(p,observation)=>r6.verifyRecovery({
+    policy:p,expected:identity,submittedAtUtc,asOfUtc:now,proof:proof(observation)
+  });
+  assert.equal(check(policy(),{quantity:null,availability:'AVAILABLE'}).state,'UNVERIFIED');
+  assert.equal(check(policy(),{quantity:10,availability:'UNKNOWN'}).state,'UNVERIFIED');
+  assert.equal(check(policy({recoveryBasis:'SELLABILITY'}),
+    {quantity:10,availability:'UNKNOWN'}).state,'UNVERIFIED');
+  assert.equal(check(policy({recoveryBasis:'QUANTITY'}),
+    {quantity:null,availability:'AVAILABLE'}).state,'UNVERIFIED');
+  assert.equal(check(policy({recoveryBasis:'QUANTITY'}),
+    {quantity:0,availability:'UNKNOWN'}).state,'NOT_RECOVERED');
+});
 test('trusted verification is fenced to exact current identities and post-submission evidence',()=>{
   const verify=(p)=>r6.verifyRecovery({policy:policy(),expected:identity,submittedAtUtc,asOfUtc:now,proof:p});
   assert.equal(verify(proof({sellerId:'sellerB'})).state,'UNVERIFIED');

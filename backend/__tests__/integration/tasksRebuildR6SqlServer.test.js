@@ -4,6 +4,7 @@ const crypto=require('node:crypto'),fs=require('node:fs'),path=require('node:pat
 const sql=require('mssql');
 const core=require('../../services/tasks/coreService');
 const r6=require('../../services/tasks/r6OosService');
+const verifier=require('../../services/tasks/r6VerificationWorker');
 const r4=require('../../services/tasks/managementR4');
 const r5=require('../../services/tasks/r5BuyBoxService');
 const policy=require('../../services/tasks/r6OosPolicy');
@@ -13,7 +14,8 @@ const names=[
  '119_tasks_replacement_review','120_tasks_runtime_control',
  '121_tasks_canonical_contracts','122_tasks_workbook_import',
  '123_tasks_r4_management','124_tasks_business_calendars',
- '125_tasks_r5_buy_box_recovery','126_tasks_r6_oos_replenishment'
+ '125_tasks_r5_buy_box_recovery','126_tasks_r6_oos_replenishment',
+ '127_tasks_r6_oos_verification'
 ];
 const migrations=names.map(n=>require('../../migrations/'+n));
 const suite=process.env.TASKS_R6_SQL_SMOKE==='1'?describe:describe.skip;
@@ -74,7 +76,8 @@ suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
  jest.setTimeout(240000);
  let master,pool,dbName,studio,service,version,taskId,itemId,revision;
  const flags=['NODE_ENV','TASKS_R6_OOS_ENABLED','TASKS_TEMPLATE_STUDIO_ENABLED',
-  'TASKS_RUNTIME_CONTROL_ENABLED','TASKS_R4_MANAGEMENT_ENABLED','TASKS_R5_BUY_BOX_ENABLED'];
+  'TASKS_RUNTIME_CONTROL_ENABLED','TASKS_R4_MANAGEMENT_ENABLED','TASKS_R5_BUY_BOX_ENABLED',
+  'TASKS_R6_VERIFICATION_ENABLED','TASKS_R6_TRUSTED_STOCK_ENABLED'];
  const oldFlags=Object.fromEntries(flags.map(k=>[k,process.env[k]]));
  const query=(q,inputs={})=>{
   const request=pool.request();
@@ -90,6 +93,8 @@ suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
  beforeAll(async()=>{
   process.env.NODE_ENV='test';
   process.env.TASKS_R6_OOS_ENABLED='true';
+  process.env.TASKS_R6_VERIFICATION_ENABLED='true';
+  process.env.TASKS_R6_TRUSTED_STOCK_ENABLED='false';
   process.env.TASKS_R4_MANAGEMENT_ENABLED='true';
   process.env.TASKS_R5_BUY_BOX_ENABLED='true';
   process.env.TASKS_TEMPLATE_STUDIO_ENABLED='true';
@@ -228,6 +233,10 @@ suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
     {task:taskId});
   expect(snapshots).toHaveLength(1);
   expect(policy.hash(JSON.parse(snapshots[0].SnapshotJson))).toBe(snapshots[0].SnapshotHash);
+  expect(submitted.jobCount).toBe(1);
+  const jobs=await rows('SELECT State,AttemptCount,MaxAttempts FROM dbo.PemsR6VerificationJobs WHERE TaskInstanceId=@task',
+    {task:taskId});
+  expect(jobs).toMatchObject([{State:'PENDING',AttemptCount:0,MaxAttempts:3}]);
   await expect(service.review({actorId:'worker',taskId,requestId:id(),expectedRevision:revision,
     submissionId:submitted.submissionId,decision:'APPROVE_WORK'}))
     .rejects.toHaveProperty('status',403);
@@ -253,6 +262,9 @@ suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
     expectedRevision:submitted.revision,requestId:id(),
     submissionId:submitted.submissionId,decision:'RETURN_REWORK',
     feedback:'Document a newer follow-up and its verified seller response'});
+  const prior=await rows('SELECT State FROM dbo.PemsR6VerificationJobs WHERE SubmissionId=@id',
+    {id:submitted.submissionId});
+  expect(prior).toMatchObject([{State:'CANCELLED'}]);
   rev=(await service.command(command('RESTART_REWORK',returned.revision,second.id))).revision;
   await expect(service.command(command('SUBMIT',rev,second.id)))
     .rejects.toHaveProperty('status',400);
@@ -262,6 +274,88 @@ suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
   expect(next.submissionId).not.toBe(submitted.submissionId);
   expect((await rows('SELECT Id FROM dbo.PemsR6OosSubmissions WHERE TaskInstanceId=@id',
     {id:second.id}))).toHaveLength(2);
+ });
+ test('a fresh exact provider proof may verify the item but must not rewrite the legacy OOS incident',async()=>{
+  process.env.TASKS_R6_TRUSTED_STOCK_ENABLED='true';
+  try{
+    const worker=verifier.makeVerificationR6(deps());
+    const clock=new Date(Date.now()+65*60000);
+    const lease=await worker.claim({now:clock});
+    expect(lease).toBeTruthy();
+    const t=clock.getTime();
+    const proof={
+      trust:'PROVIDER_ATTESTED',adapterKey:'APPROVED_TEST_STOCK',
+      requestId:'stock-request-01',
+      requestStartedAtUtc:new Date(t-30000).toISOString(),
+      observation:{
+        source:'BRAND_CENTRAL',sellerId:'s1',marketplace:'amazon.in',
+        catalogId:'a1',asin:'B000000001',sku:null,
+        quantity:10,availability:'AVAILABLE',
+        observedAtUtc:new Date(t-10000).toISOString(),
+        receivedAtUtc:clock.toISOString(),
+        referenceId:'stock-receipt-01',provenance:'PROVIDER'
+      }
+    };
+    const verified=await worker.finalize(lease,{proof});
+    expect(verified.state).toBe('RECOVERED');
+    expect(verified.proofId).toBeTruthy();
+    const outcome=(await rows(
+      'SELECT State,VerifiedProofId FROM dbo.PemsR6ItemOutcomes WHERE TaskInstanceId=@task',
+      {task:taskId}))[0];
+    expect(outcome).toMatchObject({State:'VERIFIED',VerifiedProofId:verified.proofId});
+    const result=await service.detail({actorId:'worker',taskId});
+    expect(result.businessOutcome).toBe('PROVIDER_VERIFIED_LEGACY_RECONCILIATION_REQUIRED');
+    expect(result.items[0].verificationState).toBe('RECOVERED');
+    expect((await rows("SELECT Status FROM dbo.OosIncidents WHERE Id='oos-old-1'"))[0].Status).toBe('OPEN');
+    await expect(query("UPDATE dbo.PemsR6TrustedStockProofs SET SourceKey='RETAILOPS'"))
+      .rejects.toThrow();
+  }finally{
+    process.env.TASKS_R6_TRUSTED_STOCK_ENABLED='false';
+  }
+ });
+ test('crashed lease is reclaimed once and unavailable verification escalates without recovery',async()=>{
+  const worker=verifier.makeVerificationR6(deps());
+  const t=Date.now();
+  const first=await worker.claim({now:new Date(t+65*60000)});
+  expect(first).toBeTruthy();
+  const reclaimed=await worker.claim({now:new Date(t+72*60000)});
+  expect(reclaimed.Id).toBe(first.Id);
+  expect(reclaimed.leaseToken).not.toBe(first.leaseToken);
+  expect((await worker.finalize(first,{status:'UNAVAILABLE'})).stale).toBe(true);
+  const retry=await worker.finalize(reclaimed,{
+    status:'UNAVAILABLE',diagnostic:'NO_APPROVED_STOCK_PROVIDER'
+  });
+  expect(retry.state).toBe('RETRY');
+  const third=await worker.claim({now:new Date(t+133*60000)});
+  expect(third.Id).toBe(first.Id);
+  const terminal=await worker.finalize(third,{
+    status:'UNAVAILABLE',diagnostic:'NO_APPROVED_STOCK_PROVIDER'
+  });
+  expect(terminal.state).toBe('ESCALATED');
+  const escalations=await rows(
+    'SELECT Reason,FallbackQueue FROM dbo.PemsR6VerificationEscalations WHERE SubmissionId=@id',
+    {id:third.SubmissionId});
+  expect(escalations).toMatchObject([{
+    Reason:'VERIFICATION_UNAVAILABLE',FallbackQueue:'OPERATIONS_ESCALATION'
+  }]);
+  const reviewerQueue=await service.escalationQueue({actorId:'reviewer',mode:'review'});
+  expect(reviewerQueue.escalations).toHaveLength(1);
+  expect(reviewerQueue.escalations[0].reason).toBe('VERIFICATION_UNAVAILABLE');
+  const managerQueue=await service.escalationQueue({actorId:'admin',mode:'management'});
+  expect(managerQueue.escalations).toHaveLength(1);
+  await expect(service.escalationQueue({actorId:'worker',mode:'review'}))
+    .rejects.toHaveProperty('status',403);
+  const attempts=await rows('SELECT AttemptNumber,Decision FROM dbo.PemsR6VerificationAttempts WHERE JobId=@id ORDER BY AttemptNumber',
+    {id:first.Id});
+  expect(attempts).toMatchObject([
+    {AttemptNumber:2,Decision:'UNVERIFIED'},
+    {AttemptNumber:3,Decision:'UNVERIFIED'}
+  ]);
+  expect((await rows("SELECT Status FROM dbo.OosIncidents WHERE Id='oos-old-1'"))[0].Status).toBe('OPEN');
+  await expect(query("UPDATE dbo.PemsR6ItemOutcomes SET State='VERIFIED',VerifiedProofId=NULL"))
+    .rejects.toThrow();
+  const again=await worker.finalize(third,{status:'UNAVAILABLE'});
+  expect(again.stale).toBe(true);
  });
  test('feature disabled keeps legacy OOS incidents and prior review history intact',async()=>{
   process.env.TASKS_R6_OOS_ENABLED='false';

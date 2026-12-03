@@ -15,7 +15,8 @@ jest.mock('../../middleware/auth',()=>({
 }));
 jest.mock('../../services/tasks/r6OosService',()=>({
  status:jest.fn(),publish:jest.fn(),publishedPolicy:jest.fn(),assign:jest.fn(),
- list:jest.fn(),detail:jest.fn(),recordAction:jest.fn(),command:jest.fn(),review:jest.fn()
+ list:jest.fn(),detail:jest.fn(),recordAction:jest.fn(),command:jest.fn(),review:jest.fn(),
+ escalationQueue:jest.fn()
 }));
 const svc=require('../../services/tasks/r6OosService');
 const router=require('../../routes/pems/r6OosRoutes');
@@ -79,4 +80,18 @@ test('unknown server errors are not reflected in private HTTP responses',async()
  const r=await supertest(app).get(prefix+'/tasks/task1');
  expect(r.status).toBe(500);
  expect(JSON.stringify(r.body)).not.toMatch(/password|connection/);
+});
+
+test('OOS escalation queue receives only server authenticated reviewer or manager context',async()=>{
+ mockActor.value={Id:'reviewer',permissions:['tasks_view','tasks_approve']};
+ const response=await supertest(app).get(prefix+'/escalations?mode=review&page=2&limit=10');
+ expect(response.status).toBe(200);
+ expect(response.headers['cache-control']).toBe('private, no-store');
+ expect(svc.escalationQueue).toHaveBeenCalledWith({
+   actorId:'reviewer',mode:'review',page:2,limit:10
+ });
+ expect((await supertest(app).get(prefix+'/escalations?actorId=admin')).status).toBe(400);
+ expect((await supertest(app).get(prefix+'/escalations?scope=all')).status).toBe(400);
+ mockActor.value=null;
+ expect((await supertest(app).get(prefix+'/escalations')).status).toBe(401);
 });

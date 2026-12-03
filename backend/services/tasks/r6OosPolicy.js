@@ -196,8 +196,16 @@ function verifyRecovery({ policy: raw, expected, submittedAtUtc, asOfUtc, proof 
     return { recovered: false, state: 'UNVERIFIED', reason: 'STALE_OR_UNVERIFIED_PROVIDER_TIMESTAMP' };
   const state = evidenceState(e);
   if (state === CONFLICT) return { recovered: false, state, reason: 'QUANTITY_SELLABILITY_CONFLICT' };
+  // A missing source field must stay UNKNOWN. In particular, a verified
+  // provider request is not proof of physical zero stock or storefront loss.
+  const quantityKnown=e.quantity!==null;
+  const sellabilityKnown=e.availability!=='UNKNOWN';
+  if((p.recoveryBasis==='QUANTITY'&&!quantityKnown)||
+    (p.recoveryBasis==='SELLABILITY'&&!sellabilityKnown)||
+    (p.recoveryBasis==='BOTH'&&(!quantityKnown||!sellabilityKnown)))
+    return {recovered:false,state:'UNVERIFIED',reason:'REQUIRED_PROVIDER_FIELD_UNKNOWN'};
   const availabilityGood = e.availability === 'AVAILABLE';
-  const quantityGood = e.quantity !== null && e.quantity >= p.minimumQuantity;
+  const quantityGood = quantityKnown && e.quantity >= p.minimumQuantity;
   const recovered = (p.recoveryBasis === 'SELLABILITY' && availabilityGood) ||
     (p.recoveryBasis === 'QUANTITY' && quantityGood) ||
     (p.recoveryBasis === 'BOTH' && availabilityGood && quantityGood);
