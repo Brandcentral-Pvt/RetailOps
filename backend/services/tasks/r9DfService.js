@@ -481,8 +481,200 @@ function makeDfR9({sql,getPool,resolveAccessProfile,security,explicitSeller,
    });
  }
 
+ async function orderInTask(tx,state,orderId){
+   const o=(await tx.request().input('task',sql.VarChar(50),state.row.Id)
+     .input('order',sql.VarChar(50),contracts.id(orderId)).query(
+     "SELECT o.*,b.Id bindingId FROM dbo.PemsR9Orders o "+
+     "JOIN dbo.PemsR9TaskBindings b ON b.OrderId=o.Id "+
+     "WHERE o.Id=@order AND b.TaskInstanceId=@task"
+   )).recordset[0];
+   if(!o)throw missing('Exact DF shipment is not assigned to this task.');
+   sellerScope(state,o.SellerId,o.Marketplace);
+   return o;
+ }
+ async function orderHistory(tx,orderIds){
+   if(!orderIds.length)return new Map();
+   const list=(await tx.request().input('ids',sql.NVarChar(sql.MAX),
+     JSON.stringify(orderIds)).query(
+     "SELECT e.Id id,e.OrderId orderId,e.TaskInstanceId taskId,"+
+     "e.EventType eventType,e.SourceProvenance sourceProvenance,"+
+     "e.ExternalReceipt externalReceipt,e.StaffKind staffKind,"+
+     "e.PerformedBy performedBy,e.BatchRunId batchRunId,e.ManifestId manifestId,"+
+     "e.OccurredAtUtc occurredAtUtc,e.Note note,e.NextAction nextAction,"+
+     "e.NextFollowUpAtUtc nextFollowUpAtUtc,"+
+     "e.CutoffClassification cutoffClassification,e.ActorId actorId,"+
+     "e.RecordedAtUtc recordedAtUtc FROM dbo.PemsR9OrderEvents e "+
+     "JOIN OPENJSON(@ids) ids ON ids.value=e.OrderId "+
+     "ORDER BY e.OrderId,e.OccurredAtUtc,e.RecordedAtUtc,e.Id"
+   )).recordset;
+   const grouped=new Map(orderIds.map(id=>[id,[]]));
+   for(const e of list){
+     if(!grouped.has(e.orderId))continue;
+     const entries=grouped.get(e.orderId);
+     if(entries.length>=2000)
+       throw conflict('DF order history exceeds safe automatic evaluation bounds.');
+     entries.push({...e,occurredAtUtc:new Date(e.occurredAtUtc).toISOString(),
+       recordedAtUtc:new Date(e.recordedAtUtc).toISOString(),
+       nextFollowUpAtUtc:e.nextFollowUpAtUtc?
+         new Date(e.nextFollowUpAtUtc).toISOString():null});
+   }
+   return grouped;
+ }
+ async function evaluated(tx,orderIds,config){
+   const history=await orderHistory(tx,orderIds),out=new Map();
+   for(const id of orderIds){
+     const events=history.get(id)||[],p=df.progress(events,config);
+     const label=events.findLast(x=>x.eventType==='LABEL_DOWNLOADED');
+     const manifestEvent=events.findLast(x=>x.eventType==='MANIFEST_ASSOCIATED');
+     const exception=[...events].reverse().find(x=>
+       ['EXCEPTION_RECORDED','EXCEPTION_CLEARED'].includes(x.eventType));
+     out.set(id,{...p,labelCutoff:label?.cutoffClassification||null,
+       manifestId:manifestEvent?.manifestId||null,
+       nextAction:p.exceptionOpen?exception?.nextAction||null:null,
+       nextFollowUpAtUtc:p.exceptionOpen?exception?.nextFollowUpAtUtc||null:null,
+       exceptionOwnerId:p.exceptionOpen?exception?.actorId||null:null,
+       eventCount:events.length,events});
+   }
+   return out;
+ }
+ async function list({actorId,mode='employee',page=1,limit=25}){
+   const p=pagination(page,limit);
+   if(!['employee','review','management'].includes(mode)||p.limit>50)
+     throw invalid('Invalid DF task list mode or page size.');
+   return transaction(null,async tx=>{
+     const user=await actor(tx,actorId);
+     if(mode==='review')assertCapability(user,'tasks_approve');
+     if(mode==='management'&&!(security.globalUser(user)&&grant(user,'tasks_manage')))
+       throw forbidden();
+     const scope=mode==='employee'?'t.AssignedTo=@actor':mode==='review'?
+       "t.ReviewerId=@actor AND t.Status IN('SUBMITTED','APPROVED')":'1=1';
+     const ids=(await tx.request().input('actor',sql.VarChar(50),user.Id)
+       .input('skip',sql.Int,p.skip).input('take',sql.Int,p.limit).query(
+       "SELECT t.Id FROM dbo.PemsTaskInstances t "+
+       "JOIN dbo.PemsR9DfPolicies pol ON pol.VersionId=t.ReplacementVersionId "+
+       "WHERE "+scope+" ORDER BY t.DueDate,t.Id "+
+       "OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY"
+     )).recordset;
+     const tasks=[];
+     for(const ref of ids){
+       try{
+         const {row,portfolio}=await authorized(tx,user.Id,ref.Id,
+           mode==='review'?'review':'view');
+         tasks.push({id:row.Id,title:row.Title,status:row.Status,
+           revision:row.ReplacementRevision,assignedTo:row.AssignedTo,
+           reviewerId:row.ReviewerId,dueAtUtc:row.DueDate,sellers:portfolio.length});
+       }catch(e){if(![403,404].includes(e.status))throw e;}
+     }
+     return {tasks,pagination:{page:p.page,limit:p.limit,hasMore:ids.length===p.limit}};
+   });
+ }
+ async function workspace({actorId,taskId,page=1,limit=50,sellerId=''}){
+   const p=pagination(page,limit);
+   if(p.limit>100||typeof sellerId!=='string'||sellerId.length>50)
+     throw invalid('Invalid DF workspace filter.');
+   return transaction(null,async tx=>{
+     const state=await authorized(tx,actorId,taskId,'view');
+     const {row,portfolio,config}=state;
+     if(sellerId&&!portfolio.some(s=>s.Id===sellerId))throw forbidden();
+     const req=()=>tx.request().input('task',sql.VarChar(50),row.Id)
+       .input('seller',sql.VarChar(50),sellerId);
+     const total=Number((await req().query(
+       "SELECT COUNT_BIG(*) n FROM dbo.PemsR9TaskBindings b "+
+       "WHERE b.TaskInstanceId=@task AND (@seller='' OR b.SellerId=@seller)"
+     )).recordset[0].n);
+     const orders=(await req().input('skip',sql.Int,p.skip)
+       .input('take',sql.Int,p.limit).query(
+       "SELECT b.Id bindingId,o.Id id,o.SellerId sellerId,"+
+       "o.Marketplace marketplace,o.SourceAccountId sourceAccountId,"+
+       "o.ExternalOrderId externalOrderId,o.ShipmentId shipmentId,"+
+       "o.WarehouseId warehouseId,o.Carrier carrier,"+
+       "o.SourcePath sourcePath,o.FallbackReason fallbackReason,"+
+       "o.PrinterReady printerReady,o.QzTrayReady qzTrayReady,"+
+       "o.SourceReceipt sourceReceipt,o.SourceProvenance sourceProvenance,"+
+       "o.ObservedAtUtc observedAtUtc,o.ProcessingDueAtUtc processingDueAtUtc "+
+       "FROM dbo.PemsR9TaskBindings b JOIN dbo.PemsR9Orders o ON o.Id=b.OrderId "+
+       "WHERE b.TaskInstanceId=@task AND (@seller='' OR b.SellerId=@seller) "+
+       "ORDER BY b.SellerId,o.ProcessingDueAtUtc,o.Id "+
+       "OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY"
+     )).recordset;
+     const states=await evaluated(tx,orders.map(o=>o.id),config);
+     const batchSummary=(await req().query(
+       "SELECT TOP(25) Id id,BatchReference batchReference,SourcePath sourcePath,"+
+       "SellerId sellerId,WarehouseId warehouseId,Attempted attempted,"+
+       "Succeeded succeeded,Failed failed,RecordedAtUtc recordedAtUtc "+
+       "FROM dbo.PemsR9LabelBatches WHERE TaskInstanceId=@task "+
+       "ORDER BY CreatedAtUtc DESC,Id DESC"
+     )).recordset;
+     const manifests=(await req().query(
+       "SELECT DISTINCT m.Id id,m.SellerId sellerId,m.Marketplace marketplace,"+
+       "m.ExternalManifestId externalManifestId,m.WarehouseId warehouseId,"+
+       "m.Carrier carrier,m.Method method,m.ExternalReceipt sourceReceipt,"+
+       "m.RecordedAtUtc recordedAtUtc,"+
+       "CASE WHEN EXISTS(SELECT 1 FROM dbo.PemsR9ManifestEvents closed "+
+       "WHERE closed.ManifestId=m.Id AND closed.EventType='MANIFEST_CLOSED') "+
+       "THEN 'CLOSED' ELSE 'OPEN' END state "+
+       "FROM dbo.PemsR9Manifests m "+
+       "JOIN dbo.PemsR9ManifestEvents e ON e.ManifestId=m.Id "+
+       "AND e.TaskInstanceId=@task ORDER BY m.RecordedAtUtc DESC"
+     )).recordset;
+     const submitted=(await req().query(
+       "SELECT TOP(1) Id id,TaskRevision revision,SnapshotHash hash,"+
+       "SubmittedAtUtc submittedAtUtc FROM dbo.PemsR9Submissions "+
+       "WHERE TaskInstanceId=@task ORDER BY TaskRevision DESC"
+     )).recordset[0]||null;
+     const reviews=(await req().query(
+       "SELECT Id id,SubmissionId submissionId,Decision decision,"+
+       "Feedback feedback,ReviewerId reviewerId,ReviewedAtUtc reviewedAtUtc "+
+       "FROM dbo.PemsR9Reviews WHERE TaskInstanceId=@task ORDER BY ReviewedAtUtc DESC"
+     )).recordset;
+     const items=orders.map(o=>{
+       const s=states.get(o.id);
+       return {...o,...s,events:undefined,
+         observedAtUtc:new Date(o.observedAtUtc).toISOString(),
+         processingDueAtUtc:new Date(o.processingDueAtUtc).toISOString()};
+     });
+     return {task:{id:row.Id,title:row.Title,status:row.Status,
+       reviewStatus:row.ReviewStatus,revision:row.ReplacementRevision,
+       versionId:row.ReplacementVersionId,assignedTo:row.AssignedTo,
+       reviewerId:row.ReviewerId,dueAtUtc:row.DueDate},
+       config:{timeZone:config.timeZone,downloadCutoffLocal:config.downloadCutoffLocal,
+         maxLabelsPerBatch:config.maxLabelsPerBatch,workdays:config.workdays,
+         terminalCondition:config.terminalCondition,primarySource:config.primarySource,
+         fallbackSource:config.fallbackSource,sourceProvenances:config.sourceProvenances,
+         manifestCloseRule:config.manifestCloseRule},
+       sellers:portfolio.map(s=>({id:s.Id,marketplace:s.Marketplace})),
+       items,pagination:{page:p.page,limit:p.limit,total},
+       batches:batchSummary,manifests,submitted,reviews,
+       pageSummary:{terminal:items.filter(i=>i.terminal).length,
+         exceptions:items.filter(i=>i.exceptionOpen).length,
+         incomplete:items.filter(i=>!i.terminal&&!i.exceptionOpen).length,
+         lateLabels:items.filter(i=>i.labelCutoff==='AT_OR_AFTER_CUTOFF').length},
+       invoiceGeneratedByRetailOps:false,labelGeneratedByRetailOps:false,
+       physicalDispatchVerified:false};
+   });
+ }
+ async function orderTimeline({actorId,taskId,orderId,page=1,limit=50}){
+   const p=pagination(page,limit);
+   if(p.limit>100)throw invalid('DF timeline page size cannot exceed 100.');
+   return transaction(null,async tx=>{
+     const state=await authorized(tx,actorId,taskId,'view');
+     const o=await orderInTask(tx,state,orderId);
+     const all=(await orderHistory(tx,[o.Id])).get(o.Id)||[];
+     const snapshot=df.progress(all,state.config);
+     const events=[...all].sort((a,b)=>Date.parse(b.occurredAtUtc)-
+       Date.parse(a.occurredAtUtc)||b.id.localeCompare(a.id));
+     return {order:{id:o.Id,sellerId:o.SellerId,externalOrderId:o.ExternalOrderId,
+       shipmentId:o.ShipmentId,sourceAccountId:o.SourceAccountId,
+       warehouseId:o.WarehouseId,carrier:o.Carrier,sourcePath:o.SourcePath,
+       processingDueAtUtc:o.ProcessingDueAtUtc,sourceReceipt:o.SourceReceipt},
+       progress:snapshot,events:events.slice(p.skip,p.skip+p.limit),
+       pagination:{page:p.page,limit:p.limit,total:events.length},
+       externalActionPerformedByRetailOps:false,customerLabelContentAvailable:false};
+   });
+ }
+
  // R9_MORE
- return {status,publish,publishedPolicy,assign,importOrders,findExisting};
+ return {status,publish,publishedPolicy,assign,importOrders,findExisting,list,workspace,orderTimeline};
 }
 let live;
 function service(){
@@ -495,5 +687,5 @@ function service(){
  }
  return live;
 }
-const METHODS=['status','publish','publishedPolicy','assign','importOrders','findExisting'];
+const METHODS=['status','publish','publishedPolicy','assign','importOrders','findExisting','list','workspace','orderTimeline'];
 module.exports={enabled,makeDfR9,...Object.fromEntries(METHODS.map(k=>[k,args=>service()[k](args)]))};
