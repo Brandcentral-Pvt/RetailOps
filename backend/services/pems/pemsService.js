@@ -1017,7 +1017,7 @@ async function transitionStatus(taskInstanceId, toStatus, actorId, actorName, ac
     return withTransaction(transaction =>
       transitionStatus(taskInstanceId, toStatus, actorId, actorName, actorRole, details, transaction));
   }
-  await require('../legacyTaskAdmission').assertWrite(tx);
+  const legacyToken=await require('../legacyTaskAdmission').assertWrite(tx);
   const taskControl = await taskRuntimeControl.assertAllowed('write', { transaction: tx, force: true });
   const pool = tx || (await getPool());
   const instanceResult = await pool.request()
@@ -1126,6 +1126,7 @@ async function transitionStatus(taskInstanceId, toStatus, actorId, actorName, ac
       assigneeId: instance.AssignedTo,
       reviewerId: instance.ReviewerId,
       taskControlEpoch: taskControl.epoch,
+      legacyControlEpoch: legacyToken.epoch,
     }, 0, tx);
   }
 
@@ -1140,6 +1141,7 @@ async function transitionStatus(taskInstanceId, toStatus, actorId, actorName, ac
       assigneeId: instance.AssignedTo,
       reviewerId: instance.ReviewerId,
       taskControlEpoch: taskControl.epoch,
+      legacyControlEpoch: legacyToken.epoch,
     });
     const effects = committedEffects.get(tx);
     if (effects) effects.push(emit);
