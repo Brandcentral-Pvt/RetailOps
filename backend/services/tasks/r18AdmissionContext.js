@@ -1,0 +1,23 @@
+'use strict';
+const {invalid}=require('./corePersistence');
+const {createHash}=require('node:crypto');
+const issued=new WeakSet();
+const PREFIX='r18_';
+function requestIdentity({templateId,assigneeId,localDate}){
+ return PREFIX+createHash('sha256').update(JSON.stringify([templateId,assigneeId,localDate])).digest('hex').slice(0,40);
+}
+// Never deserialized from HTTP. The dispatcher owns the SQL transaction,
+// exact occurrence time and receipt identity; specialist authorization remains mandatory.
+function issue(tx,slot){
+ if(!tx||typeof tx.request!=='function')throw invalid('Internal recurrence transaction required.');
+ const context=Object.freeze({tx,atUtc:slot.atUtc,occurrenceKey:'schedule:'+slot.localDate,requestId:requestIdentity(slot)});
+ issued.add(context);return context;
+}
+function assertAdmissionContext(context,requestId){
+ if(context===null||context===undefined){
+  if(typeof requestId==='string'&&requestId.startsWith(PREFIX))throw invalid('This request identity is reserved for recurring dispatch.');
+  return;
+ }
+ if(!issued.has(context)||context.requestId!==requestId)throw invalid('Invalid internal recurrence admission.');
+}
+module.exports={issue,assertAdmissionContext,requestIdentity};

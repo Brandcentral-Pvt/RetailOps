@@ -1,4 +1,5 @@
 'use strict';
+const {assertAdmissionContext}=require('./r18AdmissionContext');
 // R7 DLY-003: canonical INR price dispute workflow. No invented prices,
 // external Accounting Central connector, seller message or marketplace write.
 const {randomUUID}=require('node:crypto');
@@ -62,13 +63,14 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
      throw Object.assign(error('TASKS_R7_SCHEMA_UNAVAILABLE','R7 pricing schema unavailable.',503),{cause});
    }
  }
- const transaction=(mode,fn)=>{
+ const transaction=(mode,fn, existingTx=null)=>{
    gate();
-   return db.transaction(async tx=>{
+   const run=async tx=>{
      await schema(tx);
      if(mode)await runtime.assertAllowed(mode,{transaction:tx,force:true});
      return fn(tx);
-   });
+   };
+   return existingTx?run(existingTx):db.transaction(run);
  };
  async function current(tx,id){
    const user=await access.actor(tx,id);
@@ -278,7 +280,8 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
    });
  }
  async function assign({actorId,versionId,requestId,expectedRevision,
-   assigneeId,reviewerId,sellerIds:chosen,dueAtUtc}){
+   assigneeId,reviewerId,sellerIds:chosen,dueAtUtc}, scheduled=null){
+    assertAdmissionContext(scheduled,requestId);
    const cmd=contracts.command({requestId,expectedRevision});
    if(expectedRevision!==0)throw invalid('New R7 assignment starts at revision zero.');
    versionId=contracts.id(versionId);assigneeId=contracts.id(assigneeId);
@@ -330,7 +333,7 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
        throw forbidden();
      if(candidates.some(c=>!Number.isSafeInteger(Number(c.approvedPaise))))
        throw conflict('Approved paise cannot be represented safely.');
-     const taskId=generateId(),at=clock();
+     const taskId=generateId(),at=scheduled?new Date(scheduled.atUtc):clock();
      const view=JSON.stringify({r4Renderer:'ASP_RECONCILIATION_V1',schemaVersion:1,
        versionId:v.Id,profileKey:'ASP_RECONCILIATION',policyHash});
      await tx.request().input('template',sql.VarChar(50),v.TemplateId)
@@ -401,7 +404,7 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
      await tx.request().input('id',sql.VarChar(50),generateId())
        .input('template',sql.VarChar(50),v.TemplateId)
        .input('profile',sql.VarChar(50),'ASP_RECONCILIATION')
-       .input('key',sql.NVarChar(200),'manual:'+requestId)
+       .input('key',sql.NVarChar(200),scheduled?scheduled.occurrenceKey:'manual:'+requestId)
        .input('group',sql.NVarChar(200),assigneeId)
        .input('when',sql.DateTime2(3),at)
        .input('version',sql.VarChar(50),v.Id)
@@ -417,7 +420,7 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
      return db.putReceipt(tx,'R7_ASSIGN',v.TemplateId,manager.Id,cmd,receipt.payloadHash,{
        id:taskId,versionId:v.Id,status:'ASSIGNED',revision,
        itemCount:candidates.length});
-   });
+   }, scheduled?.tx);
  }
 
  async function list({actorId,mode='employee',page=1,limit=25}){

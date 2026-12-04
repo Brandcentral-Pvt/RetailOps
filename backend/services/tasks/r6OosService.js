@@ -1,4 +1,5 @@
 'use strict';
+const {assertAdmissionContext}=require('./r18AdmissionContext');
 
 // R6.2 DLY-004: canonical manual admission, employee investigation and review.
 // Existing OosIncidents remain the business objects. No code here sets them
@@ -81,13 +82,14 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
         'R6 verification schema and integrity guards are unavailable.',503),{cause});
     }
   }
-  async function transaction(mode,fn){
+  async function transaction(mode,fn, existingTx=null){
     assertEnabled();
-    return db.transaction(async tx=>{
+    const run=async tx=>{
       await schema(tx);
       if(mode)await runtime.assertAllowed(mode,{transaction:tx,force:true});
       return fn(tx);
-    });
+    };
+    return existingTx?run(existingTx):db.transaction(run);
   }
   async function current(tx,actorId){
     const user=await access.actor(tx,actorId);
@@ -229,7 +231,8 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
       return {versionId:v.Id,templateId:v.TemplateId,status:v.Status,config,hash:record.ConfigHash};
     });
   }
-  async function assign({actorId,requestId,expectedRevision,versionId,assigneeId,reviewerId,sellerIds,dueAtUtc}){
+  async function assign({actorId,requestId,expectedRevision,versionId,assigneeId,reviewerId,sellerIds,dueAtUtc}, scheduled=null){
+    assertAdmissionContext(scheduled,requestId);
     const cmd=contracts.command({requestId,expectedRevision});
     if(expectedRevision!==0)throw conflict('New OOS assignments begin at revision zero.');
     versionId=contracts.id(versionId);assigneeId=contracts.id(assigneeId);
@@ -289,7 +292,7 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
         throw conflict('Ambiguous catalog mapping for an open OOS incident. Reconcile catalog first.');
       if(sellerIds.some(id=>!catalog.some(item=>item.sellerId===id)))
         throw invalid('Every selected seller needs an existing open OOS incident.');
-      const taskId=generateId(),now=new Date();
+      const taskId=generateId(),now=scheduled?new Date(scheduled.atUtc):new Date();
       const view=JSON.stringify({r4Renderer:'OOS_REPLENISHMENT_V1',schemaVersion:1,
         versionId:v.Id,profileKey:'OOS_REPLENISHMENT',sourcePolicyHash:pinnedPolicy.ConfigHash});
       await tx.request().input('tid',sql.VarChar(50),v.TemplateId)
@@ -353,7 +356,7 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
       await tx.request().input('id',sql.VarChar(50),generateId())
         .input('tid',sql.VarChar(50),v.TemplateId)
         .input('profile',sql.VarChar(50),'OOS_REPLENISHMENT')
-        .input('key',sql.NVarChar(200),'manual:'+requestId)
+        .input('key',sql.NVarChar(200),scheduled?scheduled.occurrenceKey:'manual:'+requestId)
         .input('group',sql.NVarChar(200),assigneeId)
         .input('when',sql.DateTime2(3),now)
         .input('version',sql.VarChar(50),v.Id)
@@ -368,7 +371,7 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
       );
       return db.putReceipt(tx,'R6_ASSIGN',v.TemplateId,manager.Id,cmd,receipt.payloadHash,
         {id:taskId,status:'ASSIGNED',versionId:v.Id,revision,itemCount:catalog.length});
-    });
+    }, scheduled?.tx);
   }
   async function list({actorId,mode='employee',page=1,limit=25}){
     const p=pagination(page,limit);

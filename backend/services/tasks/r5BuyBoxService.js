@@ -1,4 +1,5 @@
 'use strict';
+const {assertAdmissionContext}=require('./r18AdmissionContext');
 
 const { randomUUID } = require('node:crypto');
 const policy=require('./r5BuyBoxPolicy');
@@ -56,13 +57,14 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       if(check!==1)throw new Error('Missing migration receipt or task SQL guards.');
     }catch(cause){throw Object.assign(error('TASKS_R5_SCHEMA_UNAVAILABLE','R5 Buy Box schema is unavailable.',503),{cause});}
   }
-  async function transaction(mode,work){
+  async function transaction(mode,work, existingTx=null){
     gate();
-    return db.transaction(async tx=>{
+    const run=async tx=>{
       await schema(tx);
       if(mode)await runtime.assertAllowed(mode,{transaction:tx,force:true});
       return work(tx);
-    });
+    };
+    return existingTx?run(existingTx):db.transaction(run);
   }
   const isManager=u=>security.globalUser(u)&&grant(u,'tasks_manage');
   async function current(tx,actorId){
@@ -203,7 +205,8 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       return {versionId:v.Id,templateId:v.TemplateId,config,hash:row.ConfigHash,status:v.Status};
     });
   }
-  async function assign({actorId,requestId,expectedRevision,versionId,assigneeId,reviewerId,sellerIds,dueAtUtc}){
+  async function assign({actorId,requestId,expectedRevision,versionId,assigneeId,reviewerId,sellerIds,dueAtUtc}, scheduled=null){
+    assertAdmissionContext(scheduled,requestId);
     const cmd=contracts.command({requestId,expectedRevision});
     if(expectedRevision!==0)throw conflict('New assignments require revision zero.');
     versionId=contracts.id(versionId);assigneeId=contracts.id(assigneeId);
@@ -244,7 +247,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         ORDER BY a.SellerId,a.Id;`)).recordset;
       if(!catalog.length)throw invalid('No eligible active mapped ASINs. Do not create an empty monitoring task.');
       if(catalog.length>2500)throw invalid('Monitoring exceeds 2500 eligible ASINs. Split the approved seller scope.');
-      const taskId=generateId(),now=new Date(),view=JSON.stringify({
+      const taskId=generateId(),now=scheduled?new Date(scheduled.atUtc):new Date(),view=JSON.stringify({
         r4Renderer:'BUY_BOX_RECOVERY_V1',schemaVersion:1,versionId:v.Id,profileKey:'BUY_BOX_RECOVERY',
         merchantPolicyHash:configRow.ConfigHash,offerContext:config.context
       });
@@ -312,7 +315,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       const next=await revision(tx,row,manager.Id,'DRAFT','ASSIGNED','ASSIGNED',
         {versionId:v.Id,policyHash:configRow.ConfigHash,sellers:sellerIds,itemCount:catalog.length});
       await tx.request().input('id',sql.VarChar(50),generateId()).input('tid',sql.VarChar(50),v.TemplateId)
-        .input('profile',sql.VarChar(50),'BUY_BOX_RECOVERY').input('key',sql.NVarChar(200),'manual:'+requestId)
+        .input('profile',sql.VarChar(50),'BUY_BOX_RECOVERY').input('key',sql.NVarChar(200),scheduled?scheduled.occurrenceKey:'manual:'+requestId)
         .input('group',sql.NVarChar(200),assigneeId).input('when',sql.DateTime2(3),now)
         .input('version',sql.VarChar(50),v.Id).input('task',sql.VarChar(50),taskId)
         .input('actor',sql.VarChar(50),manager.Id).query(`
@@ -323,7 +326,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       await tx.request().query('DELETE dbo.PemsR4AdmissionGrants WHERE TransactionId=CURRENT_TRANSACTION_ID();');
       return db.putReceipt(tx,'R5_ASSIGN',v.TemplateId,manager.Id,cmd,receipt.payloadHash,
         {id:taskId,versionId:v.Id,status:'ASSIGNED',revision:next,itemCount:catalog.length});
-    });
+    }, scheduled?.tx);
   }
   async function list({actorId,mode='employee',page=1,limit=25}){
     const p=pagination(page,limit);
