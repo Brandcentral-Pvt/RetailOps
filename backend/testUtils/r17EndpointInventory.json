@@ -1,0 +1,1830 @@
+[
+  {
+    "method": "get",
+    "path": "/core/status",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "coreService",
+    "operation": "status",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/core/profiles",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "coreService",
+    "operation": "listProfiles",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/core/options",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "coreService",
+    "operation": "getStudioOptions",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/core/validate",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "coreService",
+    "operation": "validateDefinition",
+    "kind": "preview"
+  },
+  {
+    "method": "get",
+    "path": "/core/versions",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "coreService",
+    "operation": "listVersions",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/core/templates/:templateId",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "coreService",
+    "operation": "getTemplateIdentity",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/core/templates/:templateId/versions/:versionId",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "coreService",
+    "operation": "getVersion",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/core/templates/:templateId/versions/:versionId/source",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "coreService",
+    "operation": "getVersionSource",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/core/imports/preview",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "coreService",
+    "operation": "previewWorkbook",
+    "kind": "multipart"
+  },
+  {
+    "method": "post",
+    "path": "/core/imports/commit",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "coreService",
+    "operation": "importWorkbook",
+    "kind": "multipart"
+  },
+  {
+    "method": "get",
+    "path": "/core/imports/:importId",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "coreService",
+    "operation": "getImport",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/core/drafts",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "coreService",
+    "operation": "createDraft",
+    "kind": "command"
+  },
+  {
+    "method": "put",
+    "path": "/core/templates/:templateId/versions/:versionId",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "coreService",
+    "operation": "updateDraft",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/core/templates/:templateId/aliases",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "coreService",
+    "operation": "bindAlias",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/core/aliases/resolve",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "coreService",
+    "operation": "resolveAlias",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/core/occurrences",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "coreService",
+    "operation": "recordOccurrence",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/core/tasks/:taskId/items",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "coreService",
+    "operation": "listItems",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/core/tasks/:taskId/items",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "coreService",
+    "operation": "putItem",
+    "kind": "command"
+  },
+  {
+    "method": "put",
+    "path": "/core/tasks/:taskId/items/:itemId",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "coreService",
+    "operation": "putItem",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/core/tasks/:taskId/handoffs",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "coreService",
+    "operation": "listHandoffs",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/core/tasks/:taskId/handoffs",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "coreService",
+    "operation": "requestHandoff",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/core/handoffs/:handoffId/transitions",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "coreService",
+    "operation": "transitionHandoff",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r4/status",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "managementR4",
+    "operation": "status",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r4/calendars/status",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "r4BusinessCalendars",
+    "operation": "status",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r4/calendars",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "r4BusinessCalendars",
+    "operation": "list",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r4/calendars/preview",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "r4BusinessCalendars",
+    "operation": "preview",
+    "kind": "preview"
+  },
+  {
+    "method": "post",
+    "path": "/r4/calendars",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "r4BusinessCalendars",
+    "operation": "create",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r4/calendars/:calendarId",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "r4BusinessCalendars",
+    "operation": "get",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r4/calendars/:calendarId/versions",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "r4BusinessCalendars",
+    "operation": "versions",
+    "kind": "read"
+  },
+  {
+    "method": "put",
+    "path": "/r4/calendars/:calendarId",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "r4BusinessCalendars",
+    "operation": "revise",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r4/templates/:templateId/versions/:versionId/publish",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "managementR4",
+    "operation": "publish",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r4/assignments",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "managementR4",
+    "operation": "assign",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r4/tasks",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "managementR4",
+    "operation": "list",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r4/handoffs/inbox",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "managementR4",
+    "operation": "handoffInbox",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r4/tasks/:taskId/eligible-people",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "managementR4",
+    "operation": "eligibleHandoffPeople",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r4/tasks/:taskId/handoffs",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "managementR4",
+    "operation": "listHandoffs",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r4/tasks/:taskId/handoffs",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "managementR4",
+    "operation": "requestHandoff",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r4/handoffs/:handoffId/transitions",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "managementR4",
+    "operation": "transitionHandoff",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r4/tasks/:taskId",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "managementR4",
+    "operation": "detail",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r4/tasks/:taskId/commands",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "managementR4",
+    "operation": "command",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r4/tasks/:taskId/evidence",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "managementR4",
+    "operation": "addEvidence",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r4/tasks/:taskId/reviews",
+    "permission": [
+      "tasks_view",
+      "tasks_approve"
+    ],
+    "service": "managementR4",
+    "operation": "review",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r4/tasks/:taskId/evidence/:evidenceId",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "managementR4",
+    "operation": "evidence",
+    "kind": "binary"
+  },
+  {
+    "method": "get",
+    "path": "/r5/buy-box/status",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r5BuyBoxService",
+    "operation": "status",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r5/buy-box/templates/:versionId/policy",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "r5BuyBoxService",
+    "operation": "publishedPolicy",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r5/buy-box/templates/:versionId/publish",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "r5BuyBoxService",
+    "operation": "publish",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r5/buy-box/assignments",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "r5BuyBoxService",
+    "operation": "assign",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r5/buy-box/tasks",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r5BuyBoxService",
+    "operation": "list",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r5/buy-box/tasks/:taskId",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r5BuyBoxService",
+    "operation": "workspace",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r5/buy-box/tasks/:taskId/items/:itemId",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r5BuyBoxService",
+    "operation": "itemHistory",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r5/buy-box/tasks/:taskId/actions",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r5BuyBoxService",
+    "operation": "action",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r5/buy-box/tasks/:taskId/commands",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r5BuyBoxService",
+    "operation": "command",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r5/buy-box/tasks/:taskId/reviews",
+    "permission": [
+      "tasks_view",
+      "tasks_approve"
+    ],
+    "service": "r5BuyBoxService",
+    "operation": "review",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r6/oos-work/status",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r6OosService",
+    "operation": "status",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r6/oos-work/templates/:versionId/policy",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r6OosService",
+    "operation": "publishedPolicy",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r6/oos-work/templates/:versionId/publish",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r6OosService",
+    "operation": "publish",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r6/oos-work/assignments",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r6OosService",
+    "operation": "assign",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r6/oos-work/escalations",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r6OosService",
+    "operation": "escalationQueue",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r6/oos-work/tasks",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r6OosService",
+    "operation": "list",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r6/oos-work/tasks/:taskId",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r6OosService",
+    "operation": "detail",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r6/oos-work/tasks/:taskId/actions",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r6OosService",
+    "operation": "recordAction",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r6/oos-work/tasks/:taskId/commands",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r6OosService",
+    "operation": "command",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r6/oos-work/tasks/:taskId/reviews",
+    "permission": [
+      "tasks_view",
+      "tasks_approve"
+    ],
+    "service": "r6OosService",
+    "operation": "review",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r7/asp/status",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r7AspService",
+    "operation": "status",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r7/asp/templates/:versionId/policy",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r7AspService",
+    "operation": "publishedPolicy",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r7/asp/templates/:versionId/publish",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r7AspService",
+    "operation": "publish",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r7/asp/templates/:versionId/baselines",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r7AspService",
+    "operation": "importBaseline",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r7/asp/assignments",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r7AspService",
+    "operation": "assign",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r7/asp/tasks",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r7AspService",
+    "operation": "list",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r7/asp/tasks/:taskId",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r7AspService",
+    "operation": "workspace",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r7/asp/tasks/:taskId/sealed-sheet",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r7AspService",
+    "operation": "sealedSheet",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r7/asp/tasks/:taskId/observations",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r7AspService",
+    "operation": "observe",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r7/asp/tasks/:taskId/commands",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r7AspService",
+    "operation": "command",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r7/asp/tasks/:taskId/reviews",
+    "permission": [
+      "tasks_view",
+      "tasks_approve"
+    ],
+    "service": "r7AspService",
+    "operation": "review",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r7/asp/tasks/:taskId/handoffs",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r7AspService",
+    "operation": "createHandoff",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r7/asp/tasks/:taskId/handoffs/:handoffId/report",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r7AspService",
+    "operation": "vendorReport",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r7/asp/tasks/:taskId/handoffs/:handoffId/recheck",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r7AspService",
+    "operation": "recheck",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r8/coordination/status",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r8CasesCommunicationsService",
+    "operation": "status",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r8/coordination/templates/:versionId/policy",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r8CasesCommunicationsService",
+    "operation": "publishedPolicy",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r8/coordination/templates/:versionId/publish",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r8CasesCommunicationsService",
+    "operation": "publish",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r8/coordination/assignments",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r8CasesCommunicationsService",
+    "operation": "assign",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r8/coordination/tasks",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r8CasesCommunicationsService",
+    "operation": "list",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r8/coordination/tasks/:taskId",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r8CasesCommunicationsService",
+    "operation": "detail",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r8/coordination/tasks/:taskId/submission",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r8CasesCommunicationsService",
+    "operation": "sealedSubmission",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r8/coordination/tasks/:taskId/commands",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r8CasesCommunicationsService",
+    "operation": "command",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r8/coordination/tasks/:taskId/reviews",
+    "permission": [
+      "tasks_view",
+      "tasks_approve"
+    ],
+    "service": "r8CasesCommunicationsService",
+    "operation": "review",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r8/coordination/tasks/:taskId/find-existing",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r8CasesCommunicationsService",
+    "operation": "findExisting",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r8/coordination/tasks/:taskId/cases",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r8CasesCommunicationsService",
+    "operation": "createCase",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r8/coordination/tasks/:taskId/cases/:caseId/timeline",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r8CasesCommunicationsService",
+    "operation": "caseTimeline",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r8/coordination/tasks/:taskId/cases/:caseId/events",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r8CasesCommunicationsService",
+    "operation": "caseEvent",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r8/coordination/tasks/:taskId/conversations",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r8CasesCommunicationsService",
+    "operation": "createConversation",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r8/coordination/tasks/:taskId/conversations/:conversationId/timeline",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r8CasesCommunicationsService",
+    "operation": "conversationTimeline",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r8/coordination/tasks/:taskId/conversations/:conversationId/events",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r8CasesCommunicationsService",
+    "operation": "conversationEvent",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r9/df/status",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r9DfService",
+    "operation": "status",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r9/df/templates/:versionId/policy",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r9DfService",
+    "operation": "publishedPolicy",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r9/df/templates/:versionId/publish",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r9DfService",
+    "operation": "publish",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r9/df/assignments",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r9DfService",
+    "operation": "assign",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r9/df/tasks",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r9DfService",
+    "operation": "list",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r9/df/tasks/:taskId",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r9DfService",
+    "operation": "workspace",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r9/df/tasks/:taskId/submission",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r9DfService",
+    "operation": "sealedSubmission",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r9/df/tasks/:taskId/commands",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r9DfService",
+    "operation": "command",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r9/df/tasks/:taskId/reviews",
+    "permission": [
+      "tasks_view",
+      "tasks_approve"
+    ],
+    "service": "r9DfService",
+    "operation": "review",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r9/df/tasks/:taskId/orders",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r9DfService",
+    "operation": "importOrders",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r9/df/tasks/:taskId/find-existing",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r9DfService",
+    "operation": "findExisting",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r9/df/tasks/:taskId/orders/:orderId/timeline",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r9DfService",
+    "operation": "orderTimeline",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r9/df/tasks/:taskId/stages",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r9DfService",
+    "operation": "stage",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r9/df/tasks/:taskId/label-batches",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r9DfService",
+    "operation": "recordLabelBatch",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r9/df/tasks/:taskId/label-batches/:batchId",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r9DfService",
+    "operation": "labelBatchDetails",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r9/df/tasks/:taskId/manifests",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r9DfService",
+    "operation": "registerManifest",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r9/df/tasks/:taskId/manifests/:manifestId/close",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r9DfService",
+    "operation": "closeManifest",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r10/po/status",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r10PoService",
+    "operation": "status",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r10/po/templates/:versionId/policy",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r10PoService",
+    "operation": "publishedPolicy",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r10/po/templates/:versionId/publish",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r10PoService",
+    "operation": "publish",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r10/po/assignments",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r10PoService",
+    "operation": "assign",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r10/po/tasks",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r10PoService",
+    "operation": "list",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r10/po/tasks/:taskId",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r10PoService",
+    "operation": "workspace",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r10/po/tasks/:taskId/submission",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r10PoService",
+    "operation": "sealedSubmission",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r10/po/tasks/:taskId/commands",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r10PoService",
+    "operation": "command",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r10/po/tasks/:taskId/reviews",
+    "permission": [
+      "tasks_view",
+      "tasks_approve"
+    ],
+    "service": "r10PoService",
+    "operation": "review",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r10/po/tasks/:taskId/lines",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r10PoService",
+    "operation": "importLines",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r10/po/tasks/:taskId/lines/:lineId/timeline",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r10PoService",
+    "operation": "timeline",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r10/po/tasks/:taskId/lines/:lineId/events",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r10PoService",
+    "operation": "event",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r10/po/tasks/:taskId/followups",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r10PoService",
+    "operation": "followupCommand",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r11/listing/status",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r11ListingService",
+    "operation": "status",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r11/listing/templates/:versionId/policy",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r11ListingService",
+    "operation": "publishedPolicy",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r11/listing/templates/:versionId/publish",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r11ListingService",
+    "operation": "publish",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r11/listing/assignments",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r11ListingService",
+    "operation": "assign",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r11/listing/tasks",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r11ListingService",
+    "operation": "list",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r11/listing/tasks/:taskId",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r11ListingService",
+    "operation": "workspace",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r11/listing/tasks/:taskId/submission",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r11ListingService",
+    "operation": "sealedSubmission",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r11/listing/tasks/:taskId/commands",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r11ListingService",
+    "operation": "command",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r11/listing/tasks/:taskId/reviews",
+    "permission": [
+      "tasks_view",
+      "tasks_approve"
+    ],
+    "service": "r11ListingService",
+    "operation": "review",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r11/listing/tasks/:taskId/catalog",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r11ListingService",
+    "operation": "catalog",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r11/listing/tasks/:taskId/batches",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r11ListingService",
+    "operation": "createBatch",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r11/listing/tasks/:taskId/batches/:batchId/events",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r11ListingService",
+    "operation": "recordEvent",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r11/listing/tasks/:taskId/batches/:batchId/approval",
+    "permission": [
+      "tasks_view",
+      "tasks_approve"
+    ],
+    "service": "r11ListingService",
+    "operation": "recordEvent",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r11/listing/tasks/:taskId/batches/:batchId/source",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r11ListingService",
+    "operation": "sourceFile",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r11/listing/tasks/:taskId/batches/:batchId/reports",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r11ListingService",
+    "operation": "recordReport",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r11/listing/tasks/:taskId/batches/:batchId/reports/:reportId/source",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r11ListingService",
+    "operation": "reportFile",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r12/performance/status",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r12PerformanceService",
+    "operation": "status",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r12/performance/templates/:versionId/policy",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r12PerformanceService",
+    "operation": "publishedPolicy",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r12/performance/templates/:versionId/publish",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r12PerformanceService",
+    "operation": "publish",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r12/performance/assignments",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r12PerformanceService",
+    "operation": "assign",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r12/performance/tasks",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r12PerformanceService",
+    "operation": "list",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r12/performance/tasks/:taskId",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r12PerformanceService",
+    "operation": "workspace",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r12/performance/tasks/:taskId/commands",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r12PerformanceService",
+    "operation": "command",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r12/performance/tasks/:taskId/reviews",
+    "permission": [
+      "tasks_view",
+      "tasks_approve"
+    ],
+    "service": "r12PerformanceService",
+    "operation": "review",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r12/performance/tasks/:taskId/export",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r12PerformanceService",
+    "operation": "exportSnapshot",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r12/performance/tasks/:taskId/capture",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r12PerformanceService",
+    "operation": "capture",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r12/performance/tasks/:taskId/decisions",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r12PerformanceService",
+    "operation": "decide",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r13/reports/status",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r13ReportService",
+    "operation": "status",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r13/reports/templates/:versionId/policy",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r13ReportService",
+    "operation": "publishedPolicy",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r13/reports/templates/:versionId/publish",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r13ReportService",
+    "operation": "publish",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r13/reports/assignments",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r13ReportService",
+    "operation": "assign",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r13/reports/tasks",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r13ReportService",
+    "operation": "list",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r13/reports/destinations/:sellerId",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r13ReportService",
+    "operation": "destinations",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r13/reports/tasks/:taskId",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r13ReportService",
+    "operation": "workspace",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r13/reports/tasks/:taskId/capture",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r13ReportService",
+    "operation": "capture",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r13/reports/tasks/:taskId/brands/:sellerId/wallet",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r13ReportService",
+    "operation": "recordWallet",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r13/reports/tasks/:taskId/brands/:sellerId/narrative",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r13ReportService",
+    "operation": "saveNarrative",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r13/reports/tasks/:taskId/commands",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r13ReportService",
+    "operation": "command",
+    "kind": "command"
+  },
+  {
+    "method": "post",
+    "path": "/r13/reports/tasks/:taskId/reviews",
+    "permission": [
+      "tasks_view",
+      "tasks_approve"
+    ],
+    "service": "r13ReportService",
+    "operation": "review",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r13/reports/tasks/:taskId/artifacts/:artifactId",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r13ReportService",
+    "operation": "exportArtifact",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r13/reports/tasks/:taskId/artifacts/:artifactId/delivery",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r13ReportService",
+    "operation": "recordDelivery",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r14/operations/status",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r14OperationsService",
+    "operation": "status",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r14/operations/overview",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r14OperationsService",
+    "operation": "overview",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r14/operations/export",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r14OperationsService",
+    "operation": "exportWorkload",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/sellers",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "workspaceDirectory",
+    "operation": "directory",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r18/schedules/status",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r18ScheduleService",
+    "operation": "status",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r18/schedules/plans/preview",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r18ScheduleService",
+    "operation": "preview",
+    "kind": "preview"
+  },
+  {
+    "method": "get",
+    "path": "/r18/schedules/plans",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r18ScheduleService",
+    "operation": "list",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r18/schedules/plans",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r18ScheduleService",
+    "operation": "create",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r18/schedules/plans/:planId",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r18ScheduleService",
+    "operation": "detail",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r18/schedules/plans/:planId/stop",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r18ScheduleService",
+    "operation": "stop",
+    "kind": "command"
+  }
+]

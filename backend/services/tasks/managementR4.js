@@ -1,4 +1,5 @@
 'use strict';
+const {assertAdmissionContext}=require('./r18AdmissionContext');
 
 // DLY-009 Management Requests. The PEMS instance remains the only lifecycle
 // state. R4 records are scoped, version-pinned and immutable where appropriate.
@@ -76,13 +77,14 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
         { code: 'TASKS_CORE_SCHEMA_UNAVAILABLE', status: 503, cause });
     }
   }
-  async function transaction(write, fn) {
+  async function transaction(write, fn, existingTx=null) {
     gate();
-    return db.transaction(async tx => {
+    const run=async tx=>{
       await schema(tx);
       if (write) await runtime.assertAllowed(write === 'admit' ? 'admit' : 'write', { transaction: tx, force: true });
       return fn(tx);
-    });
+    };
+    return existingTx?run(existingTx):db.transaction(run);
   }
   const isManager = user => security.globalUser(user) && grant(user,'tasks_manage');
   async function current(tx, actorId) {
@@ -288,7 +290,8 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
       return db.putReceipt(tx,'R4_PUBLISH',row.Id,manager.Id,command,receipt.payloadHash,result);
     });
   }
-  async function assign({ actorId, requestId, expectedRevision, versionId, assigneeId, reviewerId, sellerIds, dueAtUtc, category, objective, successCriteria, deliverableKind, deliverableLabel, minimumEvidence = 0 }) {
+  async function assign({ actorId, requestId, expectedRevision, versionId, assigneeId, reviewerId, sellerIds, dueAtUtc, category, objective, successCriteria, deliverableKind, deliverableLabel, minimumEvidence = 0 }, scheduled=null) {
+    assertAdmissionContext(scheduled,requestId);
     const command = contracts.command({requestId,expectedRevision});
     if (expectedRevision !== 0) throw conflict('New assignments start at revision zero.');
     if (!Array.isArray(sellerIds) || sellerIds.length<1 || sellerIds.length>20 || new Set(sellerIds).size!==sellerIds.length) throw invalid('Choose 1 to 20 unique authorized sellers.');
@@ -326,7 +329,7 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
       if (sellers.length!==sellerIds.length || sellers.some(s=>!s.IsActive)) throw forbidden();
       for(const u of [manager,who,reviewer]) access.assertPortfolio(u,sellers,{active:true});
       if (receipt.replay) return receipt.replay;
-      const when=new Date(),taskId=generateId(),view=JSON.stringify({r4Renderer:'MANAGEMENT_REQUEST_V1',schemaVersion:1,versionId,profileKey:'MANAGEMENT_REQUEST'});
+      const when=scheduled?new Date(scheduled.atUtc):new Date(),taskId=generateId(),view=JSON.stringify({r4Renderer:'MANAGEMENT_REQUEST_V1',schemaVersion:1,versionId,profileKey:'MANAGEMENT_REQUEST'});
       // Permit only this checked, serializable transaction to admit a
       // profile-bound task. Other application SQL paths remain fenced.
       await tx.request().input('tid',sql.VarChar(50),ver.TemplateId)
@@ -370,7 +373,7 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
       if(result.recordset[0]?.N!==1)throw conflict('New management assignment could not be released.');
       await event(tx,taskId,manager.Id,1,'ASSIGNED',{category,assigneeId,reviewerId,sellerIds,dueAtUtc});
       await tx.request().input('id',sql.VarChar(50),generateId()).input('tid',sql.VarChar(50),ver.TemplateId)
-        .input('profile',sql.VarChar(50),'MANAGEMENT_REQUEST').input('key',sql.NVarChar(200),'manual:'+requestId)
+        .input('profile',sql.VarChar(50),'MANAGEMENT_REQUEST').input('key',sql.NVarChar(200),scheduled?scheduled.occurrenceKey:'manual:'+requestId)
         .input('group',sql.NVarChar(200),assigneeId).input('when',sql.DateTime2(3),when)
         .input('version',sql.VarChar(50),versionId).input('task',sql.VarChar(50),taskId)
         .input('actor',sql.VarChar(50),manager.Id).query(`
@@ -382,7 +385,7 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
       await tx.request().query('DELETE dbo.PemsR4AdmissionGrants WHERE TransactionId=CURRENT_TRANSACTION_ID();');
       return db.putReceipt(tx,'R4_ASSIGN',ver.TemplateId,manager.Id,command,receipt.payloadHash,
         {id:taskId,revision:1,status:'ASSIGNED',versionId});
-    });
+    }, scheduled?.tx);
   }
   async function list({actorId,mode='employee',page=1,limit=25}){
     const p=pagination(page,limit);

@@ -31,6 +31,9 @@ jest.mock('../../services/pems/eventStore', () => ({ append: async () => {}, EVE
 const sql = require(process.env.PEMS_TEST_MSSQL_MODULE || 'mssql');
 const foundation = require('../../services/pems/replacementFoundation');
 const core = require('../../services/tasks/coreService');
+const {makeSqlHttp}=require('../../testUtils/tasksSqlHttpFixture');
+jest.mock('../../middleware/auth',()=>({auth:(req,res,next)=>next(),requirePermission:()=> (req,res,next)=>next()}));
+const {makeRouter:makeCoreRouter}=require('../../routes/pems/coreRoutes');
 const { makeControl, normalizeError } = require('../../services/taskRuntimeControl');
 const migrationNames = [
   '115_tasks_replacement_foundation',
@@ -633,6 +636,25 @@ suite('R2 canonical primitives on disposable SQL Server', () => {
     await rejectsSql(query("DELETE dbo.PemsTaskCoreCommandReceipts WHERE RequestId='handoff-accept'"), [52110]);
     await rejectsSql(query("UPDATE dbo.PemsTaskCoreAudit SET DetailsJson=N'{}' WHERE TaskInstanceId=@id", { id: taskId }), [52110]);
     await rejectsSql(query('DELETE dbo.PemsTaskCoreAudit WHERE TaskInstanceId=@id', { id: taskId }), [52110]);
+  });
+
+  test('R17 HTTP draft commands commit once, return a conflict and recheck database identity on replay',async()=>{
+    const http=makeSqlHttp({prefix:'core',makeRouter:makeCoreRouter,service:core,permissions:actor=>actor==='admin'?['*']:['tasks_view','tasks_execute']});
+    const command={requestId:'r17-http-draft',expectedRevision:0,definition:{...definition(),name:'R17 HTTP acceptance draft'}};
+    const pair=await Promise.all([http('admin','post','/drafts',command),http('admin','post','/drafts',command)]);
+    expect(pair.map(r=>r.status)).toEqual([200,200]);
+    const values=pair.map(r=>r.body.data);expect(values[0].id).toBe(values[1].id);expect(values.filter(v=>v.replayed)).toHaveLength(1);
+    const version=values[0],url='/templates/'+version.templateId+'/versions/'+version.id;
+    expect((await http('admin','get',url)).body.data.id).toBe(version.id);
+    const conflict=await http('admin','post','/drafts',{...command,definition:{...command.definition,priority:'P2'}});
+    expect(conflict.status).toBe(409);expect(conflict.body.success).toBe(false);
+    expect((await http('worker','get',url)).status).toBe(403);
+    await query("UPDATE dbo.Users SET IsActive=0 WHERE Id='admin'");
+    try{expect((await http('admin','post','/drafts',command)).status).toBe(403);}
+    finally{await query("UPDATE dbo.Users SET IsActive=1 WHERE Id='admin'");}
+    expect((await http('admin','post','/drafts',command)).body.data.replayed).toBe(true);
+    expect((await rows('SELECT COUNT(*) n FROM dbo.PemsTaskTemplateVersions WHERE TemplateId=@id',{id:version.templateId}))[0].n).toBe(1);
+    expect(pair[0].headers['cache-control']).toBe('private, no-store');
   });
 
   test('a downstream persistence failure rolls back the item, parent revision, audit, invalidation and receipt', async () => {

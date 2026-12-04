@@ -1,3 +1,5 @@
+import {cleanTasksWorkspace} from '../utils/cleanWorkspace.js';
+import {workspacePath,responsePayload} from './workspaceTransport.mjs';
 const API_BASE = import.meta.env?.VITE_API_URL || '/api';
 
 const authHeaders = () => {
@@ -6,8 +8,9 @@ const authHeaders = () => {
 };
 
 async function call(path, { method = 'GET', body, signal } = {}) {
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await fetch(`${API_BASE}${workspacePath(path,cleanTasksWorkspace)}`, {
     method,
+    cache: 'no-store',
     headers: {
       ...(body ? { 'Content-Type': 'application/json' } : {}),
       ...authHeaders(),
@@ -17,38 +20,26 @@ async function call(path, { method = 'GET', body, signal } = {}) {
   });
   let payload;
   try { payload = await res.json(); } catch { payload = null; }
-  if (!res.ok || payload?.success === false) {
-    const err = new Error(payload?.error || `Request failed (${res.status})`);
-    err.status = res.status;
-    err.code = payload?.code;
-    err.payload = payload;
-    throw err;
-  }
-  return payload;
+  return responsePayload(path,res,payload);
 }
 
 async function callForm(path, formData, { signal } = {}) {
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await fetch(`${API_BASE}${workspacePath(path,cleanTasksWorkspace)}`, {
     method: 'POST',
+    cache: 'no-store',
     headers: authHeaders(),
     body: formData,
     ...(signal ? { signal } : {}),
   });
   let payload;
   try { payload = await res.json(); } catch { payload = null; }
-  if (!res.ok || payload?.success === false) {
-    const err = new Error(payload?.error || `Request failed (${res.status})`);
-    err.status = res.status;
-    err.code = payload?.code;
-    err.payload = payload;
-    throw err;
-  }
-  return payload;
+  return responsePayload(path,res,payload);
 }
 
 async function callDownload(path) {
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await fetch(`${API_BASE}${workspacePath(path,cleanTasksWorkspace)}`, {
     method: 'GET',
+    cache: 'no-store',
     headers: authHeaders(),
   });
   if (!res.ok) {
@@ -57,6 +48,7 @@ async function callDownload(path) {
     error.status = res.status; error.code = payload?.code; error.payload = payload;
     throw error;
   }
+  if ((res.headers?.get('content-type') || '').includes('text/html')) {const error=new Error('Unexpected HTML download response.');error.status=502;error.code='TASKS_INVALID_RESPONSE';throw error;}
   return res.blob();
 }
 
@@ -76,6 +68,12 @@ function importForm(file, fields = {}) {
 }
 const versionPath=(templateId,versionId)=>studioPath+'/templates/'+encodeURIComponent(templateId)+'/versions/'+encodeURIComponent(versionId);
 const tasksApi = {
+  r18Status: (options={}) => call('/tasks-workspace/r18/schedules/status',options),
+  r18Plans: (filters={},options={}) => call(withQuery('/tasks-workspace/r18/schedules/plans',filters),options),
+  r18Detail: (id,options={}) => call('/tasks-workspace/r18/schedules/plans/'+encodeURIComponent(id),options),
+  r18Preview: (input,options={}) => call('/tasks-workspace/r18/schedules/plans/preview',{...options,method:'POST',body:{input}}),
+  r18Create: body => call('/tasks-workspace/r18/schedules/plans',{method:'POST',body}),
+  r18Stop: (id,body) => call('/tasks-workspace/r18/schedules/plans/'+encodeURIComponent(id)+'/stop',{method:'POST',body}),
   // Read-only bridge for existing DLY-004 OOS data; R6 admissions remain gated.
   // Canonical R6.2 is independent of the read-only legacy continuity.
   // R7: documented Accounting Central ASP, dispute sheet and vendor rechecks.

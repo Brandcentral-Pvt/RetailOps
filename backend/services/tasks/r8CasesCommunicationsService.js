@@ -1,4 +1,5 @@
 'use strict';
+const {assertAdmissionContext}=require('./r18AdmissionContext');
 // R8 DLY-007 and DLY-008: a single shared seller-scoped case and
 // conversation ledger, with canonical task review and no automatic delivery,
 // provider mutation or incident closure.
@@ -60,13 +61,14 @@ function makeR8({sql,getPool,resolveAccessProfile,security,explicitSeller,
    }catch(cause){throw Object.assign(error('TASKS_R8_SCHEMA_UNAVAILABLE',
      'Support case and seller communication database unavailable.',503),{cause});}
  }
- async function transaction(mode,fn){
+ async function transaction(mode,fn, existingTx=null){
    gate();
-   return db.transaction(async tx=>{
+   const run=async tx=>{
      await schema(tx);
      if(mode)await runtime.assertAllowed(mode,{transaction:tx,force:true});
      return fn(tx);
-   });
+   };
+   return existingTx?run(existingTx):db.transaction(run);
  }
  async function current(tx,actorId){
    const user=await access.actor(tx,actorId);
@@ -217,7 +219,8 @@ function makeR8({sql,getPool,resolveAccessProfile,security,explicitSeller,
    });
  }
  async function assign({actorId,versionId,requestId,expectedRevision,
-   assigneeId,reviewerId,sellerIds:chosen,dueAtUtc}){
+   assigneeId,reviewerId,sellerIds:chosen,dueAtUtc}, scheduled=null){
+    assertAdmissionContext(scheduled,requestId);
    const cmd=contracts.command({requestId,expectedRevision});
    if(expectedRevision!==0)throw invalid('New case or seller inbox assignments start at revision zero.');
    versionId=contracts.id(versionId);
@@ -254,7 +257,7 @@ function makeR8({sql,getPool,resolveAccessProfile,security,explicitSeller,
      // Manual occurrence identity uses actual admission wall time rather than
      // a frozen verification/test clock. SQL requires a unique occurrence
      // per template, millisecond and assignee, even for repeated manual work.
-     const taskId=generateId(),at=new Date();
+     const taskId=generateId(),at=scheduled?new Date(scheduled.atUtc):new Date();
      const view=JSON.stringify({r4Renderer:d.profileKey+'_V1',schemaVersion:1,
        versionId:v.Id,profileKey:d.profileKey,policyHash:configHash});
      await tx.request().input('template',sql.VarChar(50),v.TemplateId)
@@ -306,7 +309,7 @@ function makeR8({sql,getPool,resolveAccessProfile,security,explicitSeller,
      await tx.request().input('id',sql.VarChar(50),generateId())
        .input('template',sql.VarChar(50),v.TemplateId)
        .input('profile',sql.VarChar(50),d.profileKey)
-       .input('occ',sql.NVarChar(200),'manual:'+requestId)
+       .input('occ',sql.NVarChar(200),scheduled?scheduled.occurrenceKey:'manual:'+requestId)
        .input('group',sql.NVarChar(200),assigneeId)
        .input('at',sql.DateTime2(3),at)
        .input('version',sql.VarChar(50),v.Id)
@@ -323,7 +326,7 @@ function makeR8({sql,getPool,resolveAccessProfile,security,explicitSeller,
      return db.putReceipt(tx,'R8_ASSIGN',v.TemplateId,manager.Id,cmd,receipt.payloadHash,{
        id:taskId,status:'ASSIGNED',profileKey:d.profileKey,versionId:v.Id,revision,
        sellers:chosen.length
-     });
+     }, scheduled?.tx);
    });
  }
  async function list({actorId,profileKey,mode='employee',page=1,limit=25}){

@@ -1,4 +1,5 @@
 'use strict';
+const {assertAdmissionContext}=require('./r18AdmissionContext');
 // DLY-006 source-backed purchase order operations.
 const {randomUUID}=require('node:crypto');
 const contracts=require('./canonicalContracts');
@@ -51,13 +52,14 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
    }catch(cause){throw Object.assign(error('TASKS_R10_SCHEMA_UNAVAILABLE',
      'PO line ledger and source policy are not installed.',503),{cause});}
  }
- async function transaction(mode,fn){
+ async function transaction(mode,fn, existingTx=null){
    required();
-   return db.transaction(async tx=>{
+   const run=async tx=>{
      await schema(tx);
      if(mode)await runtime.assertAllowed(mode,{transaction:tx,force:true});
      return fn(tx);
-   });
+   };
+   return existingTx?run(existingTx):db.transaction(run);
  }
  async function actor(tx,actorId){
    const u=await access.actor(tx,actorId);
@@ -207,7 +209,8 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
    });
  }
  async function assign({actorId,versionId,requestId,expectedRevision,
-   assigneeId,reviewerId,sellerIds:chosen,dueAtUtc}){
+   assigneeId,reviewerId,sellerIds:chosen,dueAtUtc}, scheduled=null){
+    assertAdmissionContext(scheduled,requestId);
    const cmd=contracts.command({requestId,expectedRevision});
    if(expectedRevision!==0)throw invalid('New PO assignments start at revision zero.');
    versionId=contracts.id(versionId);
@@ -244,7 +247,7 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
      // Manual occurrence identity uses actual admission wall time rather than
      // a frozen verification/test clock. SQL requires a unique occurrence
      // per template, millisecond and assignee, even for repeated manual work.
-     const taskId=generateId(),at=new Date();
+     const taskId=generateId(),at=scheduled?new Date(scheduled.atUtc):new Date();
      const view=JSON.stringify({r4Renderer:d.profileKey+'_V1',schemaVersion:1,
        versionId:v.Id,profileKey:d.profileKey,policyHash:policyHash});
      await tx.request().input('template',sql.VarChar(50),v.TemplateId)
@@ -296,7 +299,7 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
      await tx.request().input('id',sql.VarChar(50),generateId())
        .input('template',sql.VarChar(50),v.TemplateId)
        .input('profile',sql.VarChar(50),d.profileKey)
-       .input('occ',sql.NVarChar(200),'manual:'+requestId)
+       .input('occ',sql.NVarChar(200),scheduled?scheduled.occurrenceKey:'manual:'+requestId)
        .input('group',sql.NVarChar(200),assigneeId)
        .input('at',sql.DateTime2(3),at)
        .input('version',sql.VarChar(50),v.Id)
@@ -313,7 +316,7 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
      return db.putReceipt(tx,'R10_ASSIGN',v.TemplateId,manager.Id,cmd,receipt.payloadHash,{
        id:taskId,status:'ASSIGNED',profileKey:d.profileKey,versionId:v.Id,revision,
        sellers:chosen.length
-     });
+     }, scheduled?.tx);
    });
  }
 

@@ -1,4 +1,5 @@
 'use strict';
+const {validateRequest}=require('../../services/tasks/httpContract');
 const router=require('express').Router();
 const {auth,requirePermission}=require('../../middleware/auth');
 const svc=require('../../services/tasks/r8CasesCommunicationsService');
@@ -16,7 +17,7 @@ function fields(data,keys){
 const query=(req,allowed)=>fields(req.query||{},allowed);
 const page=(v,defaultValue)=>{
  if(v===undefined)return defaultValue;
- if(typeof v!=='string'||!/^[1-9]\d{0,4}$/.test(v))
+ if(typeof v!=='string'||!/^[1-9]\d{0,5}$/.test(v))
    throw invalid('Use valid positive paging values.');
  return Number(v);
 };
@@ -24,12 +25,13 @@ const handler=fn=>async(req,res)=>{
  try{
    const actorId=req.user?.Id||req.user?.id;
    if(!actorId)return res.status(401).json({success:false,error:'Authentication required.'});
+    validateRequest(req);
    const data=await fn(req,actorId);
    return res.json({success:true,data});
  }catch(e){
    const err=normalizeError(e);
    const known=String(err.code||'').startsWith('TASK');
-   const status=known&&[400,401,403,404,409,410,503].includes(err.status)?
+   const status=known&&[400,401,403,404,409,410,413,415,503].includes(err.status)?
      err.status:500;
    return res.status(status).json({success:false,
      code:known?err.code:'TASKS_R8_UNAVAILABLE',

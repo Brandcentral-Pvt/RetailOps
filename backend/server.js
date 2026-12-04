@@ -113,6 +113,8 @@ const strictLimiter = createLimiter('STRICT');
 const bulkLimiter = createLimiter('BULK');
 
 // 1000 users support: Shrink payload limit to save Memory
+const {prepareResponse:prepareTaskWorkspaceResponse,workspaceError:taskWorkspaceError}=require('./services/tasks/httpContract');
+app.use('/api/tasks-workspace',prepareTaskWorkspaceResponse);
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ limit: '10mb', extended: true }));
 // Populates req.cookies for the httpOnly accessToken/refreshToken cookies.
@@ -209,6 +211,7 @@ const adsRoutes = require('./routes/adsRoutes');
 // Maintenance mode — returns 503 for /api/* when MAINTENANCE_MODE=true
 app.use(require('./middleware/maintenanceMode'));
 
+app.use('/api/tasks-workspace', require('./routes/tasksWorkspaceRoutes'));
 app.use('/api', dataRoutes);
 app.use('/api/ads', adsRoutes);
 // ✅ Route precedence fix: taskRoutes is the SINGLE owner of /api/tasks.
@@ -357,6 +360,8 @@ app.get('/api/health/readiness', async (req, res) => {
 });
 
 // Error handling
+// Workspace parser/URI errors must not expose rejected input or private SQL details.
+app.use(taskWorkspaceError);
 app.use(async (err, req, res, next) => {
   // Parse failures occur before controllers. Avoid logging raw rejected input.
   if(err.type==='entity.parse.failed'&&(err.status===400||err.statusCode===400))return errorHandler(err,req,res,next);
@@ -887,6 +892,7 @@ async function bootWithMigrations() {
           process.env.TASKS_R6_VERIFICATION_ENABLED === 'true') {
         require('./services/tasks/r6VerificationWorker').startWorker({ logger });
       }
+      if(isPrimaryWorker&&process.env.TASKS_R18_RECURRENCE_ENABLED==='true')require('./services/tasks/r18ScheduleService').startWorker({logger});
     },
     logger,
   });

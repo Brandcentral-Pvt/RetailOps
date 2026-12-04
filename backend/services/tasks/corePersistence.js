@@ -25,25 +25,37 @@ function boundedText(value, label, { min = 5, max = 1000, optional = false } = {
   }
   return value.trim();
 }
+function sqlErrorNumbers(err){return [err,...(Array.isArray(err?.precedingErrors)?err.precedingErrors:[]),err?.originalError?.info].map(x=>x?.number);}
 function normalizeError(err) {
   const controlled = runtime.normalizeError(err);
   if (controlled !== err || String(err?.code || '').startsWith('TASK')) return controlled;
-  const numbers = [err, ...(err?.precedingErrors || []), err?.originalError?.info].map(x => x?.number);
+  const numbers = sqlErrorNumbers(err);
   if (numbers.some(n => [2601, 2627, 1205].includes(n))) return Object.assign(conflict('The resource changed or its business identity already exists. Refresh before retrying.'),{cause:err,number:numbers.find(n=>[2601,2627,1205].includes(n))});
-  if (numbers.some(n => (n >= 52100 && n <= 52199) || (n >= 52300 && n <= 53599))) return Object.assign(conflict('The requested change violates a canonical task integrity rule.'),{cause:err,number:numbers.find(n=>(n>=52100&&n<=52199)||(n>=52300&&n<=53599))});
+  if (numbers.some(n => (n >= 52100 && n <= 52199) || (n >= 52300 && n <= 53599) || n === 53901)) return Object.assign(conflict('The requested change violates a canonical task integrity rule.'),{cause:err,number:numbers.find(n=>(n>=52100&&n<=52199)||(n>=52300&&n<=53599)||n===53901)});
+  if (['ETIMEOUT','ESOCKET','ECONNCLOSED','ENOTOPEN','ECONNRESET','ECONNREFUSED','ELOGIN','EINSTLOOKUP'].includes(err?.code)) return Object.assign(error('TASKS_DATABASE_UNAVAILABLE','Task database is temporarily unavailable.',503),{cause:err});
   return err;
 }
 
 function makePersistence({ sql, getPool, generateId }) {
   async function transaction(work) {
-    const pool = await getPool();
+    let pool;
+    try { pool=await getPool(); } catch(err) { throw normalizeError(err); }
     for (let attempt = 0; attempt < 3; attempt++) {
       const tx = new sql.Transaction(pool);
-      await tx.begin(sql.ISOLATION_LEVEL.SERIALIZABLE);
-      try { const result = await work(tx); await tx.commit(); return result; }
-      catch (err) {
-        await tx.rollback().catch(() => {});
-        if (err.number === 1205 && attempt < 2) continue;
+      let stage='begin';
+      try {
+        await tx.begin(sql.ISOLATION_LEVEL.SERIALIZABLE);
+        stage='work';
+        const result=await work(tx);
+        stage='commit';
+        await tx.commit();
+        return result;
+      } catch (err) {
+        if(stage!=='begin')await tx.rollback().catch(() => {});
+        // Retry only confirmed pre-commit deadlocks. An ambiguous commit
+        // acknowledgement must be reconciled with the exact command receipt.
+        if(stage==='work'&&sqlErrorNumbers(err).includes(1205)&&attempt<2)continue;
+        if(stage==='commit')throw Object.assign(error('TASKS_COMMIT_OUTCOME_UNKNOWN','Commit outcome is not confirmed. Retry with the original request identity.',503),{cause:err});
         throw normalizeError(err);
       }
     }

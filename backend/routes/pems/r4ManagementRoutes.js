@@ -1,4 +1,5 @@
 'use strict';
+const {validateRequest}=require('../../services/tasks/httpContract');
 const router = require('express').Router();
 const { auth, requirePermission } = require('../../middleware/auth');
 const management = require('../../services/tasks/managementR4');
@@ -12,12 +13,13 @@ const run=handler=>async(req,res)=>{
   try{
     const actorId=req.user?.Id||req.user?.id;
     if(!actorId)return res.status(401).json({success:false,error:'Authentication required.'});
+    validateRequest(req);
     return res.json({success:true,data:await handler(req,actorId)});
   }catch(error){
     const e=normalizeError(error);
     const known=typeof e.code==='string' &&
       (e.code.startsWith('TASKS_')||e.code.startsWith('TASK_FOUNDATION_'));
-    const status=known&&[400,401,403,404,409,410,503].includes(e.status)?e.status:500;
+    const status=known&&[400,401,403,404,409,410,413,415,503].includes(e.status)?e.status:500;
     return res.status(status).json({success:false,code:status===500?'TASKS_R4_UNAVAILABLE':e.code,
       error:status===500?'Management work is unavailable.':e.message});
   }
@@ -28,7 +30,7 @@ const strict=(value,keys)=> {
   return value;
 };
 const query=(req,keys)=>strict(req.query||{},keys);
-const page=(value,fallback)=>value===undefined?fallback:typeof value==='string'&&/^[1-9]\d{0,4}$/.test(value)?Number(value):(()=>{throw invalid('Invalid page size.');})();
+const page=(value,fallback)=>value===undefined?fallback:typeof value==='string'&&/^[1-9]\d{0,5}$/.test(value)?Number(value):(()=>{throw invalid('Invalid page size.');})();
 router.get('/status',view,run((req,actorId)=>{query(req,[]);return management.status({actorId});}));
 router.get('/calendars/status',manage,run((req,actorId)=>{query(req,[]);return calendars.status({actorId});}));
 router.get('/calendars',manage,run((req,actorId)=>{
@@ -111,17 +113,18 @@ router.post('/tasks/:taskId/reviews',view,review,run((req,actorId)=>{
 }));
 router.get('/tasks/:taskId/evidence/:evidenceId',view,async(req,res)=>{
   try{
-    query(req,[]);
     const actorId=req.user?.Id||req.user?.id;
+    if(!actorId)return res.status(401).json({success:false,error:'Authentication required.'});
+    validateRequest(req);query(req,[]);
     const f=await management.evidence({actorId,taskId:req.params.taskId,evidenceId:req.params.evidenceId});
     res.set('X-Content-Type-Options','nosniff');
     res.set('Content-Type',f.mime);
     res.set('Content-Disposition','attachment; filename="'+String(f.name).replace(/[^A-Za-z0-9_. -]/g,'_')+'"');
     return res.send(f.bytes);
   }catch(e){
-    const known=String(e.code||'').startsWith('TASK');
-    return res.status(known&&[400,403,404,409].includes(e.status)?e.status:500)
-      .json({success:false,error:known?e.message:'Evidence unavailable.'});
+    const err=normalizeError(e),known=String(err.code||'').startsWith('TASK');
+    const status=known&&[400,401,403,404,409,410,413,415,503].includes(err.status)?err.status:500;
+    return res.status(status).json({success:false,code:known?err.code:'TASKS_EVIDENCE_UNAVAILABLE',error:status===500?'Evidence unavailable.':err.message});
   }
 });
 module.exports=router;

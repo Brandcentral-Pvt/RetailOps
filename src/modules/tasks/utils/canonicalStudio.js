@@ -33,9 +33,9 @@ export function profileName(profile) {
 }
 export function newDefinition(profile) {
   if (!profile?.profileKey) throw new Error('Select a workflow profile.');
-  return { schemaVersion: 1, profileKey: profile.profileKey, name: profileName(profile), description: '',
+  return { schemaVersion: 1, profileKey: profile.profileKey, name: profileName(profile), description: profile.processGuide ? profile.processGuide.title+'\n'+profile.processGuide.boundary : '',
     priority: profile.sourcePriority || '', source: null,
-    policy: Object.fromEntries(POLICY_KEYS.map(key => [key, null])), activities: [] };
+    policy: Object.fromEntries(POLICY_KEYS.map(key => [key, null])), activities: (profile.processGuide?.activities || []).map(activity=>({...activity,dependsOn:[...activity.dependsOn]})) };
 }
 export function stableJson(value) {
   const visit = item => Array.isArray(item) ? item.map(visit) : item && typeof item === 'object'
