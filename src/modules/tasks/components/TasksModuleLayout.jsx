@@ -46,6 +46,7 @@ export default function TasksModuleLayout() {
         className={({ isActive }) => `tasks-module__link${isActive ? ' is-active' : ''}`}
       >{Icon && <Icon aria-hidden="true" />}<span>{cleanTasksWorkspace&&item.key==='my-day'?'My Tasks':item.label}</span></NavLink>; })}
       {cleanTasksWorkspace&&hasPermission('tasks_view')&&hasPermission('tasks_manage')&&<NavLink to="/tasks/schedules" className={({isActive})=>`tasks-module__link${isActive?' is-active':''}`}><CalendarOutlined aria-hidden="true"/><span>Schedules</span></NavLink>}
+      {cleanTasksWorkspace&&hasPermission('tasks_view')&&<NavLink to="/tasks/archive" className={({isActive})=>`tasks-module__link${isActive?' is-active':''}`}><FileTextOutlined aria-hidden="true"/><span>History</span></NavLink>}
     </nav>
     <div className="tasks-module__content" key={principal}><Outlet /></div>
   </section></ConfigProvider>;

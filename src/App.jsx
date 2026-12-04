@@ -63,13 +63,13 @@ const RevenueCalculatorPage = lazy(() => import('./pages/RevenueCalculatorPage')
 // DISABLED (2026-10-21): legacy Actions module removed — page kept for reference only.
 // const TemplateManagerPage = lazy(() => import('./pages/TemplateManagerPage'));
 
-const TaskReportsPage = lazy(() => cleanTasksWorkspace ? import('./modules/tasks/pages/CleanTasksWorkspace').then(module=>({default:module.CleanReports})) : import('./modules/tasks/pages/TaskReportsPage'));
+const TaskReportsPage = lazy(() => import.meta.env.VITE_TASKS_CLEAN_WORKSPACE === 'true' ? import('./modules/tasks/pages/CleanTasksWorkspace').then(module=>({default:module.CleanReports})) : import('./modules/tasks/pages/TaskReportsPage'));
 const LegacyArchivePage = lazy(() => import('./modules/tasks/pages/LegacyArchivePage'));
 const TasksModuleLayout = lazy(() => import('./modules/tasks/components/TasksModuleLayout'));
 import { taskLanding, taskRedirect } from './modules/tasks/utils/taskNavigation';
-const TaskTemplatesPage = lazy(() => cleanTasksWorkspace ? import('./modules/tasks/pages/CleanTasksWorkspace').then(module=>({default:module.CleanTemplates})) : import('./modules/tasks/pages/TaskTemplatesPage'));
+const TaskTemplatesPage = lazy(() => import.meta.env.VITE_TASKS_CLEAN_WORKSPACE === 'true' ? import('./modules/tasks/pages/CleanTasksWorkspace').then(module=>({default:module.CleanTemplates})) : import('./modules/tasks/pages/TaskTemplatesPage'));
 const RecurringTasksPage = lazy(() => import('./modules/tasks/pages/RecurringTasksPage'));
-const MyDayPage = lazy(() => cleanTasksWorkspace ? import('./modules/tasks/pages/CleanTasksWorkspace').then(module=>({default:module.CleanMyDay})) : import('./modules/tasks/pages/MyDayPage'));
+const MyDayPage = lazy(() => import.meta.env.VITE_TASKS_CLEAN_WORKSPACE === 'true' ? import('./modules/tasks/pages/CleanTasksWorkspace').then(module=>({default:module.CleanMyDay})) : import('./modules/tasks/pages/MyDayPage'));
 const ManagementR4Page = lazy(() => import('./modules/tasks/pages/ManagementR4Page'));
 const BuyBoxR5Page = lazy(() => import('./modules/tasks/pages/BuyBoxR5Page'));
 const OosR6Page = lazy(() => import('./modules/tasks/pages/OosR6Page'));
@@ -81,9 +81,9 @@ const ListingR11Page = lazy(() => import('./modules/tasks/pages/ListingR11Page')
 const PerformanceR12Page = lazy(() => import('./modules/tasks/pages/PerformanceR12Page'));
 const ReportsR13Page = lazy(() => import('./modules/tasks/pages/ReportsR13Page'));
 
-const ReviewQueuePage = lazy(() => cleanTasksWorkspace ? import('./modules/tasks/pages/CleanTasksWorkspace').then(module=>({default:module.CleanReviews})) : import('./modules/tasks/pages/ReviewQueuePage'));
-const OperationsCenterPage = lazy(() => cleanTasksWorkspace ? import('./modules/tasks/pages/CleanTasksWorkspace').then(module=>({default:module.CleanOperations})) : import('./modules/tasks/pages/OperationsCenterPage'));
-const TemplateDetailPage = lazy(() => import('./modules/tasks/pages/TemplateDetailPage'));
+const ReviewQueuePage = lazy(() => import.meta.env.VITE_TASKS_CLEAN_WORKSPACE === 'true' ? import('./modules/tasks/pages/CleanTasksWorkspace').then(module=>({default:module.CleanReviews})) : import('./modules/tasks/pages/ReviewQueuePage'));
+const OperationsCenterPage = lazy(() => import.meta.env.VITE_TASKS_CLEAN_WORKSPACE === 'true' ? import('./modules/tasks/pages/CleanTasksWorkspace').then(module=>({default:module.CleanOperations})) : import('./modules/tasks/pages/OperationsCenterPage'));
+const TemplateDetailPage = lazy(() => import.meta.env.VITE_TASKS_CLEAN_WORKSPACE === 'true' ? import('./modules/tasks/pages/CanonicalTemplateIdentityPage') : import('./modules/tasks/pages/TemplateDetailPage'));
 const LiveSyncTrackerPage = lazy(() => import('./pages/LiveSyncTrackerPage'));
 const LiveDataInspectorPage = lazy(() => import('./pages/LiveDataInspectorPage'));
 const LiveSyncPage = lazy(() => import('./pages/LiveSyncPage'));

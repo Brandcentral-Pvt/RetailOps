@@ -3,6 +3,8 @@ import {Alert,Button,Card,Input,Spin,Table,Tag,Typography} from 'antd';
 import {Link,useSearchParams} from 'react-router-dom';
 import {useAuth} from '../../../contexts/AuthContext';
 import tasksApi from '../services/tasksApi';
+import {TaskTable} from '../components/TaskWorkspaceUi';
+import {cleanTasksWorkspace} from '../utils/cleanWorkspace';
 export function useLegacyCutover(){
  const {user}=useAuth(),id=user?.Id||user?.id||user?._id||'';
  const [result,setResult]=useState({id:'',loading:true}),[retry,setRetry]=useState(0);
@@ -31,14 +33,14 @@ export default function LegacyArchivePage(){
  return()=>{active=false;c.abort();};
  },[identity,taskId,page,limit,search,attempt]);
  const show=id=>{setPage(1);setParams(id?{task:id}:{});};
- return <Card title="Historical task archive" extra={<Link to="/tasks/my-day">Back to Tasks</Link>} style={{margin:16}}>
+ return <Card title="Historical task archive" extra={<Link to="/tasks/my-day">Back to Tasks</Link>} style={{margin:cleanTasksWorkspace?10:16}} data-testid="historical-task-archive">
  <Alert type="info" showIcon message="Read-only PEMS history" description="The archive retains original task identifiers, recorded states, evidence metadata and review decisions. Canonical active work stays in its specialist workspace. Historical attachment contents remain subject to their existing authorized retrieval procedures."/>
  <div style={{margin:'14px 0',display:'flex',gap:10,flexWrap:'wrap'}}>{taskId?<Button onClick={()=>show(null)}>All historical records</Button>:<Input.Search style={{maxWidth:340}} value={draft} onChange={e=>setDraft(e.target.value)} onSearch={v=>{setSearch(v);setPage(1);}} placeholder="Search title or exact ID" allowClear/>}<Button onClick={()=>setAttempt(x=>x+1)}>Refresh</Button></div>
  {error?<Alert type="error" showIcon message="Historical data unavailable" description={error}/>:!data?<Spin/>:<>
- <Table rowKey="id" size="small" dataSource={data.rows} scroll={{x:850}} pagination={taskId?false:{current:page,pageSize:limit,total:data.pagination.total,showSizeChanger:true,onChange:(p,l)=>{setPage(l===limit?p:1);setLimit(l);}}} columns={[
+ <TaskTable rowKey="id" size="small" dataSource={data.rows} scroll={{x:850}} pagination={taskId?false:{current:page,pageSize:limit,total:data.pagination.total,showSizeChanger:true,onChange:(p,l)=>{setPage(l===limit?p:1);setLimit(l);}}} columns={[
  {title:'Task',render:(_,r)=><><strong>{r.title||r.id}</strong><div>{r.id}</div></>},{title:'Generation',dataIndex:'generation'},{title:'Recorded status',render:(_,r)=><Tag>{r.status}</Tag>},{title:'Evidence / reviews',render:(_,r)=>r.evidenceCount+' / '+r.reviewCount},{title:'Action',render:(_,r)=><Button size="small" onClick={()=>show(r.id)}>Inspect</Button>}
  ]}/>
- {taskId&&<><Typography.Title level={5}>Evidence metadata</Typography.Title><Table rowKey="id" size="small" dataSource={data.evidence} scroll={{x:650}} pagination={{pageSize:10}} columns={[{title:'Evidence ID',dataIndex:'id'},{title:'Filename',dataIndex:'fileName'},{title:'MIME type',dataIndex:'mimeType'},{title:'Bytes',dataIndex:'fileSize'}]}/><Typography.Title level={5}>Review history</Typography.Title><Table rowKey="id" size="small" dataSource={data.reviews} pagination={{pageSize:10}} columns={[{title:'Review ID',dataIndex:'id'},{title:'Reviewer',dataIndex:'reviewerId'},{title:'Decision',dataIndex:'decision'},{title:'Recorded at',dataIndex:'createdAt'}]}/></>}
+ {taskId&&<><Typography.Title level={5}>Evidence metadata</Typography.Title><TaskTable rowKey="id" size="small" dataSource={data.evidence} scroll={{x:650}} pagination={{pageSize:10}} columns={[{title:'Evidence ID',dataIndex:'id'},{title:'Filename',dataIndex:'fileName'},{title:'MIME type',dataIndex:'mimeType'},{title:'Bytes',dataIndex:'fileSize'}]}/><Typography.Title level={5}>Review history</Typography.Title><TaskTable rowKey="id" size="small" dataSource={data.reviews} pagination={{pageSize:10}} columns={[{title:'Review ID',dataIndex:'id'},{title:'Reviewer',dataIndex:'reviewerId'},{title:'Decision',dataIndex:'decision'},{title:'Recorded at',dataIndex:'createdAt'}]}/></>}
  </>}
  </Card>;
 }
