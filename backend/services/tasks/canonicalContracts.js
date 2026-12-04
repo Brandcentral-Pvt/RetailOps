@@ -4,6 +4,7 @@ const { createHash } = require('node:crypto');
 const registry = require('./profileRegistry');
 const guidedActivity = require('./guidedActivityPolicy');
 
+const routingPolicy=require('./r25RoutingPolicy');
 const POLICY_SECTIONS = Object.freeze(['assignment', 'schedule', 'deadlines', 'sources', 'evidence', 'completion', 'review', 'escalation']);
 const ITEM_KINDS = Object.freeze(['CATALOG_ITEM', 'PRICE_ROW', 'ORDER_SHIPMENT', 'PO_LINE', 'CASE', 'COMMUNICATION', 'CONTENT_CHANGE', 'REPORT_SECTION', 'ATTACHMENT']);
 const OUTPUT_KINDS = Object.freeze(['TEXT', 'DECIMAL', 'BOOLEAN', 'DATE', 'EVIDENCE', 'LINK', ...ITEM_KINDS]);
@@ -215,9 +216,10 @@ function policy(input) {
   }
   if (present(input.review)) {
     const v = input.review;
-    keys(v, ['mode', 'reviewerId', 'fallbackQueue'], 'review policy');
+    keys(v, ['mode', 'reviewerId', 'fallbackQueue', 'routing'], 'review policy');
     out.review = { mode: optional(v.mode, x => choice(x, ['HUMAN', 'SYSTEM_FIRST', 'NONE'], 'review mode')),
       reviewerId: optional(v.reviewerId, id), fallbackQueue: optional(v.fallbackQueue, x => key(x, 'review fallback queue')) };
+    if(present(v.routing))out.review.routing=choice(v.routing,['SUPERVISOR'],'review routing');
     if (out.review.mode === 'NONE' && (out.review.reviewerId || out.review.fallbackQueue)) throw invalid('A disabled review policy cannot assign a reviewer or queue.');
   }
   if (present(input.escalation)) {
@@ -274,6 +276,10 @@ function definition(input) {
     if(input.oneOff!==true||value.profileKey!=='MANAGEMENT_REQUEST'||value.activityExecution!==guidedActivity.MODE)throw invalid('Only guided custom daily work can be one-time.');
     value.oneOff=true;
   }
+  if(routingPolicy.dynamic(value.policy)){
+    if(!routingPolicy.valid(value.policy))throw invalid('Supervisor routing requires current seller owner or team assignment without fixed people.');
+    if(routingPolicy.internal(value.policy)&&value.profileKey!=='MANAGEMENT_REQUEST')throw invalid('Only general management tasks may use an internal team scope.');
+  }
   const activityKeys = new Set(value.activities.map(activity => activity.key));
   if (value.policy.completion?.requiredOutputKeys?.some(outputKey => !activityKeys.has(outputKey))) throw invalid('Completion policy references an unknown activity output.');
   return seal(value);
@@ -303,7 +309,8 @@ function readiness(input) {
   need('completion.mode', p.completion?.mode); need('completion.criteria', p.completion?.criteria);
   need('completion.requiredOutputKeys', p.completion?.requiredOutputKeys?.length);
   need('review.mode', p.review?.mode);
-  if (p.review?.mode && p.review.mode !== 'NONE') need('review.routing', p.review.reviewerId || p.review.fallbackQueue);
+  if (p.review?.mode && p.review.mode !== 'NONE') need('review.routing', p.review.reviewerId || p.review.fallbackQueue || routingPolicy.dynamic(p));
+  if(p.assignment?.strategy&&p.assignment.strategy!=='EXPLICIT')need('assignment.supervisorRouting',routingPolicy.dynamic(p));
   need('escalation.routing', p.escalation?.ownerId || p.escalation?.fallbackQueue);
   need('escalation.afterMinutes', present(p.escalation?.afterMinutes));
   if (value.profileKey === 'BUY_BOX_RECOVERY') {
