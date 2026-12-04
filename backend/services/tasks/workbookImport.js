@@ -47,13 +47,23 @@ function makeWorkbookImport({ sql, generateId, access, db, read, mutate, templat
     if (row) row.source = sourceSnapshot(row);
     return row;
   }
-  async function plan(tx, normalized) {
+  async function plan(tx, normalized, master=false) {
+    let priorMaster=null;
+    if(master){
+      const row=(await tx.request().input('file',sql.NVarChar(255),normalized.file.fileName).input('hash',sql.Char(64),normalized.file.sha256).query('SELECT TOP(1) SourceJson,SourceJsonHash,ManifestJson FROM dbo.PemsTaskWorkbookImports WITH(HOLDLOCK) WHERE FileName=@file AND FileHash=@hash ORDER BY CreatedAtUtc DESC,Id DESC')).recordset[0];
+      if(row){if(reader.hash(row.SourceJson)!==row.SourceJsonHash)throw error('TASKS_WORKBOOK_INTEGRITY','Saved master sheet failed its integrity check.');priorMaster=JSON.parse(row.ManifestJson);}
+    }
     const profiles = [];
     for (const source of normalized.profiles) {
-      const alias = (await tx.request().input('code', sql.VarChar(80), source.sourceTaskId).input('variant', sql.VarChar(50), source.variantKey).query(`
+      let alias = (await tx.request().input('code', sql.VarChar(80), source.sourceTaskId).input('variant', sql.VarChar(50), source.variantKey).query(`
         SELECT TemplateId,ProfileKey,SourceTaskId,VariantKey FROM dbo.PemsTaskSourceAliases WITH(HOLDLOCK)
         WHERE Namespace='WORKBOOK' AND SourceTaskId=@code AND VariantKey=@variant;`)).recordset[0];
-      let target = null, diff = reader.diffSource(null, source), matching = null;
+      if(master&&!alias){
+        const existing=(await tx.request().input('profile',sql.VarChar(50),source.profileKey).query('SELECT TOP(2) p.TemplateId,p.ProfileKey FROM dbo.PemsTaskTemplateProfiles p WITH(HOLDLOCK) JOIN dbo.PemsTaskTemplates t ON t.Id=p.TemplateId WHERE p.ProfileKey=@profile AND t.RetiredAt IS NULL ORDER BY p.TemplateId')).recordset;
+        if(existing.length>1)throw conflict('More than one saved template exists for '+source.name+'. Review those templates before preparing the master sheet.');
+        if(existing.length===1)alias={...existing[0],SourceTaskId:source.sourceTaskId,VariantKey:source.variantKey};
+      }
+      let target = null, diff = reader.diffSource(null, source), matching = null, definition=source.definition, reuseSourceSnapshot=false;
       if (alias) {
         if (alias.ProfileKey !== source.profileKey || alias.SourceTaskId !== source.sourceTaskId || alias.VariantKey !== source.variantKey) throw conflict('The workbook alias conflicts with its explicit profile identity.');
         const identity = await templates.template(tx, alias.TemplateId, { writable: true });
@@ -63,6 +73,21 @@ function makeWorkbookImport({ sql, generateId, access, db, read, mutate, templat
           WHERE TemplateId=@template ORDER BY VersionNumber DESC;`)).recordset[0];
         const previous = await sourceRows(tx, alias.TemplateId);
         matching = await sourceRows(tx, alias.TemplateId, source.sourceContentHash);
+        const saved=master&&priorMaster?.profiles?.find(p=>p.profileKey===source.profileKey&&p.templateId===alias.TemplateId);
+        let prepared=null;
+        if(saved){
+          const row=await templates.version(tx,alias.TemplateId,saved.versionId);
+          const d=contracts.definition(JSON.parse(row.DefinitionJson));
+          if(d.hash!==row.DefinitionHash||d.value.profileKey!==source.profileKey)throw error('TASKS_WORKBOOK_INTEGRITY','Saved master template failed its integrity check.');
+          prepared={...row,VersionId:row.Id,ImportedDefinitionHash:saved.preparedHash||row.DefinitionHash,SourceContentHash:source.sourceContentHash};
+        }
+        if(master&&matching&&!prepared&&!matching.source.definition.activities.length){
+          // The unique source snapshot is already in SQL. Add a new editable
+          // version referencing it; never replace its original source or draft.
+          definition=contracts.definition({...definition,source:matching.source.definition.source}).value;
+          reuseSourceSnapshot=true;
+        }
+        if(prepared)matching=prepared;
         const selected = matching || latest;
         target = { templateId: alias.TemplateId, versionId: matching?.VersionId || selected?.Id || null,
           revision: selected?.Revision ?? null, status: selected?.Status || null,
@@ -71,11 +96,11 @@ function makeWorkbookImport({ sql, generateId, access, db, read, mutate, templat
           editedSinceImport: Boolean(matching && matching.DefinitionHash !== matching.ImportedDefinitionHash) };
         diff = reader.diffSource(matching?.source || previous?.source, source);
       }
-      profiles.push({ ...source, target, diff, action: matching ? 'UNCHANGED' : target ? 'NEW_DRAFT' : 'CREATE' });
+      profiles.push({ ...source, definition, target, diff, ...(master?{reuseSourceSnapshot}:{}), action: matching&&!reuseSourceSnapshot ? 'UNCHANGED' : target ? 'NEW_DRAFT' : 'CREATE' });
     }
     const previewHash = reader.hash({ file: normalized.file, profileMappings: normalized.profileMappings,
       profiles: profiles.map(profile => ({ profileKey: profile.profileKey, sourceContentHash: profile.sourceContentHash,
-        target: profile.target, action: profile.action })), groups: normalized.groups });
+        target: profile.target, action: profile.action, ...(master?{definitionHash:contracts.hash(profile.definition)}:{}) })), groups: normalized.groups, ...(master?{master:true}:{}) });
     const { profileMappings, ...publicSource } = normalized;
     return { ...publicSource, profiles, previewHash };
   }
@@ -85,13 +110,22 @@ function makeWorkbookImport({ sql, generateId, access, db, read, mutate, templat
       return plan(tx, reader.normalizeWorkbook({ fileName, buffer, profileMappings }));
     });
   }
-  async function importWorkbook({ actorId, fileName, buffer, profileMappings, requestId, expectedRevision, previewHash }) {
+  async function previewMaster({actorId}){
+    return read(async tx=>{await access.administrator(tx,actorId);await requireImport(tx);return plan(tx,require('./masterTemplateSource').loadMaster(),true);});
+  }
+  async function prepareMaster({actorId,requestId,expectedRevision,previewHash}){
+    return commitNormalized({actorId,requestId,expectedRevision,previewHash,load:()=>require('./masterTemplateSource').loadMaster(),master:true});
+  }
+  async function importWorkbook({actorId,fileName,buffer,profileMappings,requestId,expectedRevision,previewHash}){
+    return commitNormalized({actorId,requestId,expectedRevision,previewHash,load:()=>reader.normalizeWorkbook({fileName,buffer,profileMappings})});
+  }
+  async function commitNormalized({ actorId, requestId, expectedRevision, previewHash, load, master=false }) {
     const command = contracts.command({ requestId, expectedRevision });
     if (expectedRevision !== 0) throw conflict('An import command starts at revision zero.');
     if (typeof previewHash !== 'string' || !/^[a-f0-9]{64}$/.test(previewHash)) throw invalid('Review an exact workbook preview before importing.');
     return mutate('write', async tx => {
       const user = await access.administrator(tx, actorId); await requireImport(tx);
-      const normalized = reader.normalizeWorkbook({ fileName, buffer, profileMappings });
+      const normalized = load();
       if (!normalized.canCommit) throw invalid('Resolve every source profile mapping before importing all 14 drafts.');
       await tx.request().query(`
         DECLARE @lock int;
@@ -99,10 +133,11 @@ function makeWorkbookImport({ sql, generateId, access, db, read, mutate, templat
           @LockMode='Exclusive',@LockOwner='Transaction',@LockTimeout=15000;
         IF @lock<0 THROW 52124,'Another workbook import is in progress. Retry the same request.',1;`);
       const mappingHash = reader.hash(normalized.profileMappings);
-      const receipt = await db.receipt(tx, 'WORKBOOK_IMPORT', 'global', user.Id, command,
+      const receiptKind=master?'MASTER_PREPARE':'WORKBOOK_IMPORT';
+      const receipt = await db.receipt(tx, receiptKind, 'global', user.Id, command,
         { fileName: normalized.file.fileName, fileSha: normalized.file.sha256, previewHash, mappingHash });
       if (receipt.replay) return receipt.replay;
-      const preview = await plan(tx, normalized);
+      const preview = await plan(tx, normalized,master);
       if (preview.previewHash !== previewHash) throw error('TASKS_WORKBOOK_PREVIEW_STALE', 'The workbook or its target drafts changed. Review a fresh import preview.');
       const importId = generateId(), profiles = [], snapshots = [];
       for (const profile of preview.profiles) {
@@ -112,12 +147,19 @@ function makeWorkbookImport({ sql, generateId, access, db, read, mutate, templat
         } else {
           version = await templates.createDraftInTransaction(tx, user,
             { templateId: profile.target?.templateId || null, definition: profile.definition });
-          snapshots.push({ source: normalized.profiles.find(item => item.profileKey === profile.profileKey), version });
+          if(!profile.reuseSourceSnapshot)snapshots.push({ source: normalized.profiles.find(item => item.profileKey === profile.profileKey), version });
         }
         await templates.bindAliasInTransaction(tx, user, { templateId: version.templateId, reuse: true,
           alias: { namespace: 'WORKBOOK', sourceTaskId: profile.sourceTaskId, variantKey: profile.variantKey,
             profileKey: profile.profileKey, reason: 'Reviewed workbook import preserves this exact source identity.' } });
-        profiles.push({ profileKey: profile.profileKey, templateId: version.templateId, versionId: version.id,
+        let preparedInfo={};
+        if(master){
+          const saved=await templates.version(tx,version.templateId,version.id);
+          const d=contracts.definition(JSON.parse(saved.DefinitionJson));
+          if(d.hash!==saved.DefinitionHash)throw error('TASKS_WORKBOOK_INTEGRITY','Saved template failed its integrity check.');
+          preparedInfo={activityCount:d.value.activities.length,sourceRowCount:profile.sourceRows.length,preparedHash:profile.action==='UNCHANGED'&&profile.target?.editedSinceImport?profile.target.latestDefinitionHash||d.hash:d.hash};
+        }
+        profiles.push({ ...preparedInfo,profileKey: profile.profileKey, templateId: version.templateId, versionId: version.id,
           revision: version.revision, outcome: profile.action === 'UNCHANGED' ? 'UNCHANGED' : 'CREATED',
           editedSinceImport: Boolean(profile.target?.editedSinceImport && profile.action === 'UNCHANGED') });
       }
@@ -142,10 +184,10 @@ function makeWorkbookImport({ sql, generateId, access, db, read, mutate, templat
           INSERT dbo.PemsTaskVersionSourceSnapshots(VersionId,TemplateId,ProfileKey,ImportId,SourceContentHash,SourceJson,SourceJsonHash,ImportedDefinitionHash,CreatedBy)
           VALUES(@version,@template,@profile,@import,@content,@source,@sourceHash,@definition,@actor);`);
       }
-      await db.audit(tx, { kind: 'WORKBOOK_IMPORT', resourceId: importId, actorId: user.Id, action: 'WORKBOOK_DRAFTS_IMPORTED',
+      await db.audit(tx, { kind: 'WORKBOOK_IMPORT', resourceId: importId, actorId: user.Id, action: master?'MASTER_TEMPLATES_PREPARED':'WORKBOOK_DRAFTS_IMPORTED',
         details: { fileHash: normalized.file.sha256, previewHash, mappingHash, createdCount: result.createdCount,
           unchangedCount: result.unchangedCount, profiles: profiles.map(profile => ({ profileKey: profile.profileKey, versionId: profile.versionId })) } });
-      return db.putReceipt(tx, 'WORKBOOK_IMPORT', 'global', user.Id, command, receipt.payloadHash, result);
+      return db.putReceipt(tx, receiptKind, 'global', user.Id, command, receipt.payloadHash, result);
     });
   }
   async function getImport({ actorId, importId }) {
@@ -189,6 +231,6 @@ function makeWorkbookImport({ sql, generateId, access, db, read, mutate, templat
         editedSinceImport: version.DefinitionHash !== row.ImportedDefinitionHash };
     });
   }
-  return { previewWorkbook, importWorkbook, getImport, getVersionSource, importStatus };
+  return { previewWorkbook, importWorkbook, previewMaster,prepareMaster,getImport, getVersionSource, importStatus };
 }
 module.exports = { MIGRATION, makeWorkbookImport };

@@ -98,6 +98,8 @@ function makeRouter({ core = require('../../services/tasks/coreService'),
   router.get('/templates/:templateId/versions/:versionId/source', manage, run((req, actorId) => {
     query(req); return core.getVersionSource({ actorId, templateId: req.params.templateId, versionId: req.params.versionId });
   }));
+  router.get('/master/preview',manage,run((req,actorId)=>{query(req);return core.previewMaster({actorId});}));
+  router.post('/master/prepare',manage,run((req,actorId)=>{query(req);return core.prepareMaster({actorId,...body(req,['requestId','expectedRevision','previewHash'])});}));
   router.post('/imports/preview', manage, run(async (req, actorId, res) => {
     return core.previewWorkbook({ actorId, ...await workbook(req, res) });
   }));

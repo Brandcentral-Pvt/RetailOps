@@ -175,6 +175,6 @@ function service() {
   return live;
 }
 const methods = ['status', 'listProfiles', 'validateDefinition', 'createDraft', 'updateDraft', 'getVersion', 'listVersions',
-  'getTemplateIdentity', 'getStudioOptions', 'previewWorkbook', 'importWorkbook', 'getImport', 'getVersionSource',
+  'getTemplateIdentity', 'getStudioOptions', 'previewWorkbook', 'importWorkbook', 'previewMaster','prepareMaster','getImport', 'getVersionSource',
   'bindAlias', 'resolveAlias', 'recordOccurrence', 'putItem', 'listItems', 'requestHandoff', 'transitionHandoff', 'listHandoffs'];
 module.exports = { enabled, studioEnabled, makeCore, ...Object.fromEntries(methods.map(method => [method, args => service()[method](args)])) };
