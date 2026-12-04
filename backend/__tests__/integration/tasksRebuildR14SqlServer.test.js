@@ -3,6 +3,8 @@ const crypto=require('node:crypto'),fs=require('node:fs'),path=require('node:pat
 const sql=require('mssql');
 const core=require('../../services/tasks/coreService');
 const ops=require('../../services/tasks/r14OperationsService');
+const {makeTaskDetails}=require('../../services/tasks/taskDetailService');
+const performance=require('../../services/tasks/r12PerformancePolicy');
 const {makeSqlHttp}=require('../../testUtils/tasksSqlHttpFixture');
 const {makeDirectory}=require('../../services/tasks/workspaceDirectory');
 jest.mock('../../middleware/auth',()=>({auth:(req,res,next)=>next(),requirePermission:()=> (req,res,next)=>next()}));
@@ -21,7 +23,7 @@ const names=[
  '125_tasks_r5_buy_box_recovery','126_tasks_r6_oos_replenishment',
  '127_tasks_r6_oos_verification','128_tasks_r6_legacy_reconciliation',
  '129_tasks_r7_asp_reconciliation','130_tasks_r8_cases_communications',
- '131_tasks_r9_df_order_operations','132_tasks_r10_po_lifecycle','133_tasks_r11_listing_optimization','134_tasks_r12_performance_monitoring','135_tasks_r13_daily_business_reports','136_tasks_r14_operations_indexes'
+ '131_tasks_r9_df_order_operations','132_tasks_r10_po_lifecycle','133_tasks_r11_listing_optimization','134_tasks_r12_performance_monitoring','135_tasks_r13_daily_business_reports','136_tasks_r14_operations_indexes','141_tasks_activity_updates'
 ];
 const migrations=names.map(name=>require('../../migrations/'+name));
 
@@ -75,8 +77,8 @@ suite('R14 consolidated operational scope on real SQL Server',()=>{
    const v=await studio.createDraft({actorId:'admin',requestId:uid(),expectedRevision:0,definition:definition(p)});
    const configTables={R10:'PemsR10PoPolicies',R11:'PemsR11ListingPolicies',R12:'PemsR12PerformancePolicies',R13:'PemsR13ReportPolicies'};
    if(configTables[p.phase]){
-     const cfg=p.phase==='R12'?sourcePolicy:p.phase==='R13'?{profileKey:p.profileKey}:{fixture:true};
-     await query('INSERT dbo.'+configTables[p.phase]+'(VersionId,ConfigJson,ConfigHash,PublishedBy) VALUES(@id,@json,@hash,\'admin\')',{id:v.id,json:JSON.stringify(cfg),hash:contracts.hash(cfg)});
+     const cfg=p.phase==='R12'?performance.policy(sourcePolicy):p.phase==='R13'?{profileKey:p.profileKey}:{fixture:true};
+     await query('INSERT dbo.'+configTables[p.phase]+'(VersionId,ConfigJson,ConfigHash,PublishedBy) VALUES(@id,@json,@hash,\'admin\')',{id:v.id,json:JSON.stringify(cfg),hash:p.phase==='R12'?performance.hash(cfg):contracts.hash(cfg)});
    }
    await query("UPDATE dbo.PemsTaskTemplateVersions SET Status='PUBLISHED',Revision=Revision+1,PublishedBy='admin',PublishedAtUtc=SYSUTCDATETIME() WHERE Id=@id",{id:v.id});
    versions.set(p.profileKey,v);return v;
@@ -194,6 +196,45 @@ suite('R14 consolidated operational scope on real SQL Server',()=>{
    expect([...first.sellers,...second.sellers].every(row=>row.Marketplace==='amazon.in')).toBe(true);
    const empty=await directory('admin',{page:3,limit:1,search:''});expect(empty.sellers).toEqual([]);expect(empty.pagination.total).toBe(2);
    await expect(directory('worker',{page:1,limit:10,search:''})).rejects.toHaveProperty('status',403);
+ });
+
+ test('detail reads every pinned profile and persists activity status without completing the task',async()=>{
+   const details=makeTaskDetails(deps());
+   for(const p of policy.profiles){
+     const taskId=ids.get(p.profileKey);
+     const employee=await details.detail({actorId:'worker',taskId,mode:'employee'});
+     const reviewer=await details.detail({actorId:'reviewer',taskId,mode:'review'});
+     expect(employee.template.versionId).toBe(versions.get(p.profileKey).id);
+     expect(employee.activities[0]).toMatchObject({key:'output',title:'Review source evidence',update:null});
+     expect(reviewer.activities).toEqual(employee.activities);
+     expect(reviewer.canUpdate).toBe(false);
+     expect(employee.canUpdate).toBe(false);
+   }
+   const taskId=ids.get('workerOnly'),before=await details.detail({actorId:'worker',taskId});
+   expect(before.canUpdate).toBe(true);
+   const command={actorId:'worker',taskId,requestId:uid(),expectedRevision:0,taskRevision:before.task.revision,activityKey:'output',status:'DONE',note:'Reviewed the assigned source evidence.'};
+   await expect(details.detail({actorId:'worker',taskId:ids.get('mixed')})).rejects.toMatchObject({status:403});
+   await expect(details.saveActivity({...command,actorId:'reviewer'})).rejects.toMatchObject({status:403});
+   await expect(details.saveActivity({...command,activityKey:'not-in-template'})).rejects.toMatchObject({status:400});
+   await expect(details.saveActivity({...command,status:'SKIPPED'})).rejects.toMatchObject({status:400});
+   await expect(details.saveActivity({...command,taskRevision:before.task.revision-1})).rejects.toMatchObject({status:409});
+   const result=await details.saveActivity(command);
+   expect((await details.saveActivity(command)).id).toBe(result.id);
+   await expect(details.saveActivity({...command,requestId:uid()})).rejects.toMatchObject({status:409});
+   const manager=await details.detail({actorId:'admin',taskId,mode:'management'});
+   expect(manager.canUpdate).toBe(false);
+   expect(manager.task.revision).toBe(before.task.revision);
+   expect(manager.task.status).toBe('IN_PROGRESS');
+   expect(manager.activities[0].update).toMatchObject({status:'DONE',note:command.note,revision:1});
+   expect(manager.progressMeaning).toBe('EMPLOYEE_REPORTED_ONLY');
+   const second=await details.saveActivity({...command,requestId:uid(),expectedRevision:1,status:'BLOCKED',note:'Waiting for source verification.'});
+   expect(second.revision).toBe(2);
+   expect((await read('SELECT Id FROM dbo.PemsTaskActivityUpdates WHERE TaskInstanceId=@task',{task:taskId})).length).toBe(2);
+   await expect(query('DELETE dbo.PemsTaskActivityUpdates WHERE Id=@id',{id:result.id})).rejects.toThrow();
+   await expect(query("UPDATE dbo.PemsTaskActivityUpdates SET Note='changed' WHERE Id=@id",{id:result.id})).rejects.toThrow();
+   portfolios.worker=[];
+   try{await expect(details.detail({actorId:'worker',taskId})).rejects.toMatchObject({status:403});await expect(details.saveActivity(command)).rejects.toMatchObject({status:403});}
+   finally{portfolios.worker=['s1'];}
  });
  const scale=process.env.TASKS_R14_SCALE_SMOKE==='1'?test:test.skip;
  scale('representative 100k and 250k catalog rows with concurrent scoped overview and export reads',async()=>{

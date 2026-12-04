@@ -181,3 +181,40 @@ test('master templates preview and save without another workbook upload',async({
  await editor.getByRole('button',{name:'Extra activity settings',exact:true}).click();
  await expect(editor.getByLabel('Activity 1 output type')).toBeVisible();
 });
+
+test('template-driven modal preserves worklist context and retries the exact activity update',async({page})=>{
+ await mock(page,{mode:'employee'});
+ const calls=[];let update=null,revoked=false;
+ const task={id:'task-1',profileKey:'BUY_BOX_RECOVERY',title:'Private scoped task 1',priority:'P2',status:'IN_PROGRESS',revision:3,dueAtUtc:'2026-12-04T12:00:00Z',assignedTo:'worker',reviewerId:'reviewer',versionId:'r5-v',verificationProviderEnabled:false};
+ const activities=[{key:'ROW_21',title:'Buy Box analysis',instructions:'Check the exact intended seller offer.',required:true},{key:'ROW_23',title:'Support ticket',instructions:'Use the specialist case controls.',required:false}];
+ const reply=(route,data,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify({success:status===200,data,error:status===503?'Unknown save result':'Access denied'})});
+ await page.route('**/api/tasks-workspace/detail/tasks/task-1/activities',route=>{
+   const body=route.request().postDataJSON();calls.push(body);
+   if(calls.length===1)return reply(route,null,503);
+   update={id:'update-1',activityKey:body.activityKey,versionId:'r5-v',revision:1,taskRevision:body.taskRevision,status:body.status,note:body.note,actorId:'worker',createdAtUtc:'2026-12-04T08:00:00Z'};
+   return reply(route,update);
+ });
+ await page.route('**/api/tasks-workspace/detail/tasks/task-1?*',route=>revoked?reply(route,null,403):reply(route,{task,mode:'employee',template:{id:'r5',versionId:'r5-v',version:1,sourceTaskId:'DLY-002',name:'Buy Box recovery'},sellers:[{id:'s1',name:'Seller 1'}],activities:activities.map(a=>({...a,update:a.key===update?.activityKey?update:null})),canUpdate:true,workflowAvailable:true}));
+ await page.route('**/api/tasks-workspace/r5/buy-box/tasks/task-1?*',route=>reply(route,{task,sellers:[{id:'s1',name:'Seller 1'}],summary:{total:0,openItems:0,verified:0,escalated:0,excluded:0},items:[],pagination:{total:0,page:1,limit:50},businessOutcome:'AWAITING_VERIFICATION',submitted:null,reviews:[],escalations:[]}));
+ await page.goto('/tasks/my-day');
+ const row=page.getByRole('row').filter({has:page.getByText('Private scoped task 1',{exact:true})});
+ await row.getByRole('link',{name:'Open',exact:true}).click();
+ const dialog=page.getByRole('dialog');
+ await expect(dialog.getByText('Check the exact intended seller offer.',{exact:true})).toBeVisible();
+ await expect(page.getByTestId('r5-task-frame')).toBeAttached();
+ await expect(dialog.getByText('Automatic recovery proof is unavailable')).toBeVisible();
+ await expect(page).toHaveURL(/\/tasks\/my-day/);
+ await dialog.getByRole('textbox',{name:'Activity work note'}).fill('Checked the seller offer; investigation is ongoing.');
+ await dialog.getByRole('button',{name:'Save activity update',exact:true}).click();
+ await expect(dialog.getByText('Save not confirmed. Retry the same update.')).toBeVisible();
+ await dialog.getByRole('button',{name:'Retry same save',exact:true}).click();
+ await expect.poll(()=>calls.length).toBe(2);
+ expect(calls[1]).toEqual(calls[0]);
+ await expect(dialog.getByRole('button',{name:'Save activity update',exact:true})).toBeDisabled();
+ await dialog.getByRole('button',{name:'Next',exact:true}).click();
+ await expect(dialog.getByText('Use the specialist case controls.',{exact:true})).toBeVisible();
+ revoked=true;
+ await dialog.getByRole('button',{name:'Refresh task'}).click();
+ await expect(dialog.getByText('You no longer have access to this task.')).toBeVisible();
+ await expect(dialog.getByText('Use the specialist case controls.',{exact:true})).toHaveCount(0);
+});
