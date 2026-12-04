@@ -1,6 +1,6 @@
 import React,{useEffect,useId,useMemo,useRef,useState} from 'react';
 import {Alert,Button,Card as AntCard,Drawer as AntDrawer,Empty,Grid,Select as AntSelect,Space,Table as AntTable,Typography} from 'antd';
-import {ChevronLeft,ChevronRight,RefreshCw} from 'lucide-react';
+import {ChevronLeft,ChevronRight} from 'lucide-react';
 import {cleanTasksWorkspace} from '../utils/cleanWorkspace';
 import tasksApi from '../services/tasksApi';
 import './taskWorkspaceUi.css';
@@ -25,7 +25,7 @@ export function TaskTable({columns=[],scroll,className,locale,pagination,...prop
  const prepared=columns.map((col,i)=>{
   // Preserve business-specific render, sort and selection callbacks. Do not
   // pin a guessed checkbox/action column or squeeze the entire phone viewport.
-  const first=i===0&&wide&&!col.children&&!col.fixed&&typeof col.title==='string'&&col.title!=='Action'&&col.title!=='Actions';
+  const first=i===0&&wide&&!col.children&&col.fixed===undefined&&typeof col.title==='string'&&col.title!=='Action'&&col.title!=='Actions';
   const fixed=mobile&&['right','end'].includes(col.fixed)?undefined:col.fixed||(first?'left':undefined);
   const width=fixed?(mobile?Math.min(widthOf(col),160):col.width||200):col.width;
   return {...col,...(width?{width}:{}),fixed,className:append(col.className,fixed?'r19-pinned-cell':'')};
@@ -38,11 +38,12 @@ export function TaskTable({columns=[],scroll,className,locale,pagination,...prop
  </div>;
 }
 
-export function TaskDrawer({rootClassName,styles,maskClosable,keyboard,children,width,...props}){
- if(!cleanTasksWorkspace)return <AntDrawer {...props} width={width} rootClassName={rootClassName} styles={styles} maskClosable={maskClosable} keyboard={keyboard}>{children}</AntDrawer>;
+export function TaskDrawer({rootClassName,styles,maskClosable,keyboard,children,width,locked=false,closable,onClose,...props}){
+ if(!cleanTasksWorkspace)return <AntDrawer {...props} width={width} rootClassName={rootClassName} styles={styles} maskClosable={maskClosable} keyboard={keyboard} closable={closable} onClose={onClose}>{children}</AntDrawer>;
  return <AntDrawer {...props} width={width||'min(720px, 100vw)'} rootClassName={append(rootClassName,'r19-drawer')}
-  maskClosable={false} keyboard={keyboard!==false}
+  maskClosable={false} keyboard={!locked&&keyboard!==false} closable={locked?false:closable} onClose={locked?undefined:onClose}
   styles={{...styles,body:{...styles?.body,minWidth:0,overflowY:'auto',overscrollBehavior:'contain'}}}>
+  {locked&&<Alert className="r19-drawer-lock" type="warning" showIcon message="Command confirmation required" description="Resolve or retry the original command before closing this action."/>}
   {children}
  </AntDrawer>;
 }
@@ -54,6 +55,9 @@ export function TaskCard({onClick,hoverable,className,children,...props}){
  const activate=e=>{if(e.currentTarget!==e.target)return;if(e.key==='Enter'||e.key===' '){e.preventDefault();onClick(e);}};
  return <AntCard {...props} className={append(className,'r19-clickable-card')} hoverable role="button" tabIndex={0} onClick={onClick} onKeyDown={activate}>{children}</AntCard>;
 }
+
+TaskCard.Meta=AntCard.Meta;
+TaskCard.Grid=AntCard.Grid;
 
 export function mergeTaskSellers(previous,rows,mapper){
  const next=new Map(previous.map(s=>[s.id??s.value,s]));
@@ -90,7 +94,7 @@ function RemoteSellerSelect({options=[],value,onChange,onRecords,onDenied,allowI
   },search?250:0);
   return()=>{latest.current++;clearTimeout(timer);c.abort();};
  },[open,disabled,marketplace,search,page,attempt,queryKey,onDenied]);
- const visible=(current?.rows||[]).filter(row=>String(row.Marketplace??row.marketplace).toLowerCase()===marketplace&&(!permitted||permitted.has(row.Id??row.id)));
+ const visible=(loading?[]:current?.rows||[]).filter(row=>String(row.Marketplace??row.marketplace).toLowerCase()===marketplace&&(!permitted||permitted.has(row.Id??row.id)));
  // Selected labels survive page changes, but only fresh directory rows are
  // offered for new choices. Server-side assignment still rechecks all scope.
  const optionMap=new Map();
@@ -113,7 +117,7 @@ function RemoteSellerSelect({options=[],value,onChange,onRecords,onDenied,allowI
   {permitted&&current&&!visible.length&&<Typography.Text type="secondary">No permitted mapped sellers on this page. Search or continue to the next page.</Typography.Text>}
  </div>;
  return <AntSelect {...props} id={props.id||id} mode={mode} maxCount={maxCount??20} maxTagCount="responsive"
-  disabled={disabled||marketplace!=='amazon.in'} open={open} onOpenChange={setOpen}
+  disabled={disabled||marketplace!=='amazon.in'} open={open} onOpenChange={next=>{if(next&&!open){setResult(null);setAttempt(v=>v+1);}setOpen(next);}}
   value={value} options={[...optionMap.values()]} showSearch filterOption={false} searchValue={search}
   onSearch={v=>{setPage(1);setSearch(v.slice(0,100));}} onChange={change} loading={open&&(loading||!current&&!error)}
   popupRender={menu=><>{menu}{footer}</>} notFoundContent={error?'Directory unavailable':loading?'Searching sellers':'No eligible sellers on this page'}/>;
