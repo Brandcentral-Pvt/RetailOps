@@ -6,6 +6,7 @@
  */
 let mockDB;
 let mockReviews;
+let mockLegacyMode;
 
 function mockFakePool() {
   return {
@@ -14,6 +15,7 @@ function mockFakePool() {
       const r = {
         input(n, t, v) { inp[n] = v === undefined ? t : v; return r; },
         async query(q) {
+          if (/OBJECT_ID\('dbo\.TasksLegacyAdmission'/.test(q)) return { recordset: [{ mode: mockLegacyMode, epoch: 0 }] };
           if (/FROM dbo.TasksRuntimeControl/.test(q)) return { recordset: [{ Mode: 'OPEN', Epoch: 0 }] };
           const t = mockDB[inp.id];
           if (/^\s*SELECT/.test(q) && /FROM PemsTaskInstances/.test(q) && /WHERE Id = @id/.test(q)) return { recordset: t ? [{ ...t }] : [] };
@@ -52,6 +54,7 @@ const svc = require('../../services/pems/pemsService');
 const reviewer = { id: 'rev1', name: 'Rita', role: 'reviewer' };
 
 beforeEach(() => {
+  mockLegacyMode = 'COMPATIBLE';
   mockReviews = [];
   mockDB = {
     a: { Status: 'SUBMITTED', AssignedTo: 'emp1', ReviewerId: 'rev1' },
@@ -139,4 +142,11 @@ describe('bulkReview', () => {
     await expect(svc.bulkReview(Array.from({ length: 101 }, (_, i) => `x${i}`), { decision: 'APPROVE' }, reviewer, user)).rejects.toThrow(/max 100/);
     await expect(svc.bulkReview([], { decision: 'APPROVE' }, reviewer, user)).rejects.toThrow(/No task ids/);
   });
+});
+
+test.each([['ARCHIVED', 410], ['MISSING', 503]])('review is rejected when legacy control is %s', async (mode, status) => {
+  mockLegacyMode = mode;
+  await expect(svc.submitReviewAndTransition({ taskInstanceId: 'a', decision: 'APPROVE' }, reviewer)).rejects.toMatchObject({ status });
+  expect(mockDB.a.Status).toBe('SUBMITTED');
+  expect(mockReviews).toHaveLength(0);
 });
