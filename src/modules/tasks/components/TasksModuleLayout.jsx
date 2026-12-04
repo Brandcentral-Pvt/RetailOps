@@ -5,6 +5,9 @@ import { AppstoreOutlined, CalendarOutlined, CheckSquareOutlined, FileTextOutlin
 import { NavLink, Outlet } from 'react-router-dom';
 import { useAuth } from '../../../contexts/AuthContext';
 import { visibleTaskSections } from '../utils/taskNavigation';
+import {dashboardPrincipal} from '../../../utils/dashboardScope.mjs';
+import './taskWorkspaceUi.css';
+import '../taskWorkspaceR19.css';
 import '../task-module.css';
 
 const sectionIcons = {
@@ -34,15 +37,16 @@ const taskTheme = {
 };
 
 export default function TasksModuleLayout() {
-  const { hasPermission } = useAuth();
+  const { hasPermission, user } = useAuth();
+  const principal=cleanTasksWorkspace?dashboardPrincipal(user):'legacy';
   return <ConfigProvider theme={cleanTasksWorkspace?undefined:taskTheme}><section className={cleanTasksWorkspace?'tasks-module tasks-module--clean':'tasks-module'}>
     <nav className="tasks-module__navigation" aria-label="Tasks sections">
       {visibleTaskSections(hasPermission).map(item => { const Icon = sectionIcons[item.key]; return <NavLink
         key={item.key} to={item.path}
         className={({ isActive }) => `tasks-module__link${isActive ? ' is-active' : ''}`}
-      >{Icon && <Icon aria-hidden="true" />}<span>{item.label}</span></NavLink>; })}
+      >{Icon && <Icon aria-hidden="true" />}<span>{cleanTasksWorkspace&&item.key==='my-day'?'My Tasks':item.label}</span></NavLink>; })}
       {cleanTasksWorkspace&&hasPermission('tasks_view')&&hasPermission('tasks_manage')&&<NavLink to="/tasks/schedules" className={({isActive})=>`tasks-module__link${isActive?' is-active':''}`}><CalendarOutlined aria-hidden="true"/><span>Schedules</span></NavLink>}
     </nav>
-    <div className="tasks-module__content"><Outlet /></div>
+    <div className="tasks-module__content" key={principal}><Outlet /></div>
   </section></ConfigProvider>;
 }
