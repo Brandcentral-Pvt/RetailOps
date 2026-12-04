@@ -1,6 +1,6 @@
 'use strict';
 const MIGRATION='144_tasks_scope_routing.js';
-const GUARDS=Object.freeze([['PemsTaskInternalScopes','TR_TaskInternalScope_Identity'],['PemsTaskInstances','TR_TaskR25ScopeRelease'],['PemsTaskRoutingEvents','TR_TaskRoutingEvent_Immutable'],['PemsTaskAssignmentPauses','TR_TaskAssignmentPause_Integrity'],['PemsTaskInstances','TR_PemsInstance_ReplacementGuard'],['PemsTaskTemplateVersions','TR_TaskCanonicalVersion']]);
+const GUARDS=Object.freeze([['PemsTaskInternalScopes','TR_TaskInternalScope_Identity'],['PemsTaskInstances','TR_TaskR25ScopeRelease'],['PemsTaskRoutingEvents','TR_TaskRoutingEvent_Immutable'],['PemsTaskAssignmentPauses','TR_TaskAssignmentPause_Integrity'],['PemsTaskInstances','TR_PemsInstance_ReplacementGuard'],['PemsTaskTemplateVersions','TR_TaskCanonicalVersion'],['PemsTaskInstances','TR_TaskEvidenceSealOnSubmit']]);
 async function up(pool,sql){
  const tx=new sql.Transaction(pool);await tx.begin();
  try{
@@ -120,6 +120,31 @@ async function up(pool,sql){
     IF EXISTS(SELECT 1 FROM deleted d LEFT JOIN inserted i ON i.UserId=d.UserId WHERE i.UserId IS NULL OR i.Revision<>d.Revision+1)
      OR EXISTS(SELECT 1 FROM inserted i LEFT JOIN deleted d ON d.UserId=i.UserId WHERE d.UserId IS NULL AND i.Revision<>1)
      THROW 53901,'Assignment availability requires a monotonic revision.',1;
+   END;`);
+  // R24 may already be installed in production. Repair its submission trigger
+  // in this forward migration instead of rewriting historical migration 143.
+  // SQL Server returns NULL for an empty nested FOR JSON PATH result.
+  await q(`CREATE OR ALTER TRIGGER dbo.TR_TaskEvidenceSealOnSubmit ON dbo.PemsTaskInstances AFTER UPDATE AS
+   BEGIN SET NOCOUNT ON;
+    IF NOT UPDATE(Status) RETURN;
+    IF EXISTS(SELECT 1 FROM inserted i JOIN deleted d ON d.Id=i.Id
+     JOIN dbo.PemsTaskTemplateVersions v ON v.Id=i.ReplacementVersionId AND v.ContractSchemaVersion=1
+     WHERE i.Status='SUBMITTED' AND d.Status='IN_PROGRESS'
+     AND COALESCE(TRY_CONVERT(int,JSON_VALUE(v.PolicyJson,'$.evidence.sharedFileMinimum')),0)>
+      (SELECT COUNT(DISTINCT f.ContentHash) FROM dbo.PemsTaskEvidenceFiles f
+       WHERE f.TaskInstanceId=i.Id AND f.VersionId=i.ReplacementVersionId AND f.UploadedBy=i.AssignedTo
+       AND f.TaskRevision>=ISNULL((SELECT MAX(s.TaskRevision) FROM dbo.PemsTaskEvidenceSeals s WHERE s.TaskInstanceId=i.Id),0)
+       AND NOT EXISTS(SELECT 1 FROM dbo.PemsTaskEvidenceWithdrawals w WHERE w.EvidenceId=f.Id)))
+     THROW 53901,'Required shared evidence files are missing.',1;
+    INSERT dbo.PemsTaskEvidenceSeals(TaskInstanceId,TaskRevision,VersionId,FileIdsJson)
+    SELECT i.Id,i.ReplacementRevision,i.ReplacementVersionId,
+      COALESCE((SELECT f.Id id FROM dbo.PemsTaskEvidenceFiles f
+       WHERE f.TaskInstanceId=i.Id AND f.VersionId=i.ReplacementVersionId AND f.UploadedBy=i.AssignedTo
+       AND f.TaskRevision>=ISNULL((SELECT MAX(s.TaskRevision) FROM dbo.PemsTaskEvidenceSeals s WHERE s.TaskInstanceId=i.Id),0)
+       AND NOT EXISTS(SELECT 1 FROM dbo.PemsTaskEvidenceWithdrawals w WHERE w.EvidenceId=f.Id)
+       ORDER BY f.Id FOR JSON PATH),N'[]')
+    FROM inserted i JOIN deleted d ON d.Id=i.Id JOIN dbo.PemsTaskTemplateVersions v ON v.Id=i.ReplacementVersionId AND v.ContractSchemaVersion=1
+    WHERE i.Status='SUBMITTED' AND d.Status='IN_PROGRESS';
    END;`);
   await tx.commit();
  }catch(e){await tx.rollback().catch(()=>{});throw e;}

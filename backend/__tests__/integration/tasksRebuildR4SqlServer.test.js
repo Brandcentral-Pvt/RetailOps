@@ -32,7 +32,7 @@ const security = {
   assertMarket: (_user,marketplace) => { if (marketplace !== 'amazon.in') throw Error('Marketplace access denied'); },
 };
 const explicitSeller = (user,id) => {
-  if (user.Id !== 'admin' && user.Id !== 'reviewer' && !(['worker','colleague'].includes(user.Id) && id === 's1')) {
+  if (user.Id !== 'admin' && user.Id !== 'reviewer' && !(user.Id === 'worker' && ['s1','s2'].includes(id)) && !(user.Id === 'colleague' && id === 's1')) {
     throw Error('Seller outside current scope');
   }
 };
@@ -188,6 +188,9 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
     revision=result.revision;expect(result.status).toBe('SUBMITTED');
     const details=await svc.detail({actorId:'reviewer',taskId});
     submission=details.submissions[0].id;
+    // Legacy-only evidence still seals an empty shared-file snapshot.
+    const seals=await rows('SELECT FileIdsJson FROM dbo.PemsTaskEvidenceSeals WHERE TaskInstanceId=@id AND TaskRevision=@rev',{id:taskId,rev:revision});
+    expect(seals).toEqual([{FileIdsJson:'[]'}]);
     expect(details.submissions).toHaveLength(1);
     expect(details.evidence).toHaveLength(1);
     expect((await svc.evidence({actorId:'reviewer',taskId,evidenceId:details.evidence[0].id})).bytes).toEqual(pdf);
@@ -308,6 +311,10 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
     const calendar=await calendars.create({actorId:'admin',requestId:'r23-calendar',expectedRevision:0,definition:{name:'Custom work calendar',timeZone:'Asia/Kolkata',workingDays:[1,2,3,4,5],startLocal:'09:00',endLocal:'18:00',closedDates:[]}});
     const routes=await creation.routing({actorId:'admin',sellerIds:['s1','s2']});
     expect(routes.routes.map(r=>[r.assigneeId,r.reviewerId])).toEqual([['worker','reviewer']]);
+    // Directory ownership cannot be inferred from a broader fixture role grant.
+    await query("DELETE dbo.UserSellers WHERE UserId='worker' AND SellerId='s2'");
+    try{expect((await creation.routing({actorId:'admin',sellerIds:['s1','s2']})).routes).toEqual([]);}
+    finally{await query("INSERT dbo.UserSellers(UserId,SellerId) VALUES('worker','s2')");}
     await expect(creation.routing({actorId:'worker',sellerIds:['s1']})).rejects.toHaveProperty('status',403);
     await expect(creation.routing({actorId:'admin',sellerIds:['paused']})).rejects.toHaveProperty('status',403);
     const custom={name:'Custom seller daily check',description:'Perform the required seller checks.',priority:'P2',criteria:'Record all required checks and supporting proof.',calendarId:calendar.id,workingMinutes:60,minimumEvidence:0,deliverableKind:'TEXT',deliverableLabel:'Work summary',activities:[{title:'Inventory result',instructions:'Record the result of the inventory check.',outputKind:'BOOLEAN',required:true}]};
