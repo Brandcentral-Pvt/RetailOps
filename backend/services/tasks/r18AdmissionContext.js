@@ -13,6 +13,12 @@ function issue(tx,slot){
  const context=Object.freeze({tx,atUtc:slot.atUtc,occurrenceKey:'schedule:'+slot.localDate,requestId:requestIdentity(slot)});
  issued.add(context);return context;
 }
+function issueManual(tx,requestId,kind='MANUAL'){
+ if(!tx||typeof tx.request!=='function'||!['MANUAL','CUSTOM'].includes(kind))throw invalid('Internal manual admission transaction required.');
+ if(typeof requestId!=='string'||requestId.startsWith(PREFIX))throw invalid('Invalid manual request identity.');
+ const context=Object.freeze({tx,kind,requestId,atUtc:new Date().toISOString(),occurrenceKey:'manual:'+requestId});
+ issued.add(context);return context;
+}
 function assertAdmissionContext(context,requestId){
  if(context===null||context===undefined){
   if(typeof requestId==='string'&&requestId.startsWith(PREFIX))throw invalid('This request identity is reserved for recurring dispatch.');
@@ -20,4 +26,4 @@ function assertAdmissionContext(context,requestId){
  }
  if(!issued.has(context)||context.requestId!==requestId)throw invalid('Invalid internal recurrence admission.');
 }
-module.exports={issue,assertAdmissionContext,requestIdentity};
+module.exports={issue,issueManual,assertAdmissionContext,requestIdentity};

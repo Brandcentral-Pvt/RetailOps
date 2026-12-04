@@ -1,4 +1,5 @@
 'use strict';
+const {assertAssignmentRouting}=require('./assignmentRouting');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
 // R8 DLY-007 and DLY-008: a single shared seller-scoped case and
 // conversation ledger, with canonical task review and no automatic delivery,
@@ -253,7 +254,8 @@ function makeR8({sql,getPool,resolveAccessProfile,security,explicitSeller,
        throw forbidden();
      for(const actor of [manager,worker,reviewer])
        access.assertPortfolio(actor,sellers,{active:true});
-     if(receipt.replay)return receipt.replay;
+     await assertAssignmentRouting(tx,sql,assigneeId,reviewerId,chosen);
+      if(receipt.replay)return receipt.replay;
      // Manual occurrence identity uses actual admission wall time rather than
      // a frozen verification/test clock. SQL requires a unique occurrence
      // per template, millisecond and assignee, even for repeated manual work.

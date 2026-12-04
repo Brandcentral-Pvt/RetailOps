@@ -257,7 +257,7 @@ function activities(input) {
 }
 
 function definition(input) {
-  keys(input, ['schemaVersion', 'profileKey', 'name', 'description', 'priority', 'source', 'policy', 'activities', 'activityExecution'], 'definition');
+  keys(input, ['schemaVersion', 'profileKey', 'name', 'description', 'priority', 'source', 'policy', 'activities', 'activityExecution', 'oneOff'], 'definition');
   if (input.schemaVersion !== 1) throw invalid('Unsupported canonical contract schema version.');
   const profile = registry.profile(input.profileKey);
   const value = { schemaVersion: 1, profileKey: profile.profileKey, name: text(input.name, 'template name', 180),
@@ -269,6 +269,10 @@ function definition(input) {
     value.activityExecution = input.activityExecution;
     guidedActivity.validateDefinition(value);
   } else if (value.activities.some(a => a.outputKind === 'LINK')) throw invalid('Link results require guided daily work.');
+  if(input.oneOff!==undefined){
+    if(input.oneOff!==true||value.profileKey!=='MANAGEMENT_REQUEST'||value.activityExecution!==guidedActivity.MODE)throw invalid('Only guided custom daily work can be one-time.');
+    value.oneOff=true;
+  }
   const activityKeys = new Set(value.activities.map(activity => activity.key));
   if (value.policy.completion?.requiredOutputKeys?.some(outputKey => !activityKeys.has(outputKey))) throw invalid('Completion policy references an unknown activity output.');
   return seal(value);

@@ -17,6 +17,7 @@ CREATE TABLE dbo.Users(Id varchar(50) PRIMARY KEY,RoleId varchar(50),IsActive bi
 CREATE TABLE dbo.Permissions(Id varchar(50) PRIMARY KEY,Name varchar(100));
 CREATE TABLE dbo.RolePermissions(RoleId varchar(50),PermissionId varchar(50));
 CREATE TABLE dbo.UserSellers(UserId varchar(50),SellerId varchar(50),PRIMARY KEY(UserId,SellerId));
+CREATE TABLE dbo.UserSupervisors(UserId varchar(50),SupervisorId varchar(50),PRIMARY KEY(UserId,SupervisorId));
 CREATE TABLE dbo.UserBrandManagers(UserId varchar(50),BrandManagerId varchar(50));
 CREATE TABLE dbo.Sellers(Id varchar(50) PRIMARY KEY,Name nvarchar(200),Marketplace varchar(50),IsActive bit);
 CREATE TABLE dbo.Asins(Id varchar(50) PRIMARY KEY,SellerId varchar(50),AsinCode nvarchar(100),Brand nvarchar(255),Status varchar(30),SellerPauseOwned bit);
@@ -30,6 +31,7 @@ INSERT dbo.Permissions VALUES('all','*'),('view','tasks_view'),('execute','tasks
 INSERT dbo.RolePermissions VALUES('admin-role','all'),('worker-role','view'),('worker-role','execute'),('review-role','view'),('review-role','approve');
 INSERT dbo.Sellers VALUES('s1','One','amazon.in',1),('s2','Two','amazon.in',1),('paused','Paused','amazon.in',0),('ajio','Ajio','ajio',1);
 INSERT dbo.UserSellers VALUES('worker','s1'),('worker','s2'),('worker','paused'),('worker','ajio');
+INSERT dbo.UserSupervisors VALUES('worker','reviewer');
 INSERT dbo.Asins VALUES('a1','s1','SAME','Brand','Active',0),('a2','s2','SAME','Brand','Active',0),('a3','s1','ARCHIVED','Brand','Archived',0),('a4','paused','PAUSE','Brand','Active',0),('a5','ajio','OTHER','Brand','Active',0),('a6','s2','PROTECTED','Brand','Active',1);
 
 -- Actual legacy createTemplate columns required by atomic Studio identity creation.
