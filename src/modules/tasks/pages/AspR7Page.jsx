@@ -53,7 +53,7 @@ function SourceForm({item,task,handoff,sources=[],onClose,onDone,denied}){
      provenance:f.provenance,observedAtUtc:iso(f.observedAt),
      receiptId:f.receiptId,note:f.note}
  },b=>handoff?tasksApi.r7Recheck(task.id,handoff.id,b):tasksApi.r7Observe(task.id,b));
- return <Drawer open={!!item} onClose={onClose} width="min(96vw,530px)"
+ return <Drawer locked={Boolean(cmd.busy||cmd.retry)} open={!!item} onClose={onClose} width="min(96vw,530px)"
    title={handoff?'Post-correction recheck':'Observed ASP evidence'} destroyOnHidden>
    {item&&<div className="r7-stack" data-testid="r7-source-form">
      <Alert showIcon type="info" message={'Approved ASP: ₹'+item.approvedPrice}
@@ -271,7 +271,7 @@ function Workbench({taskId,mode,onBack,denied}){
      <SourceForm item={recheck?.row} task={task} handoff={recheck?.handoff}
        sources={data.policy.observationSources||[]}
        onClose={()=>setRecheck(null)} onDone={reload} denied={denied}/>
-     <Drawer open={!!vendor} onClose={()=>setVendor(null)} destroyOnHidden
+     <Drawer locked={Boolean(cmd.busy||cmd.retry)} open={!!vendor} onClose={()=>setVendor(null)} destroyOnHidden
        width="min(96vw,520px)" title="Approved dispute vendor handoff">
        {vendor&&<div className="r7-stack">
          <Alert type="warning" showIcon message="Manual external handoff only"

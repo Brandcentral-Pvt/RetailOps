@@ -77,7 +77,7 @@ function SourceImport({task,onClose,onDone,denied}){
    return command.run('import',versioned(task,{orders:rows}),
      payload=>tasksApi.r9Import(task.id,payload));
  };
- return <Drawer open onClose={onClose} width="min(96vw,640px)"
+ return <Drawer locked={Boolean(command.busy||command.retry)} open onClose={onClose} width="min(96vw,640px)"
    title="Import external DF order and shipment source records" destroyOnHidden>
    <div className="r9-stack" data-testid="r9-source-import">
      <Alert showIcon type="warning" message="Source records only, never shipping label files"
@@ -167,7 +167,7 @@ function StageDrawer({task,item,config,manifests,onClose,onDone,denied}){
        nextFollowUpAtUtc:iso(form.nextFollowUp)}:{})
    }
  }),body=>tasksApi.r9Stage(task.id,body));
- return <Drawer open destroyOnHidden width="min(96vw,570px)"
+ return <Drawer locked={Boolean(command.busy||command.retry)} open destroyOnHidden width="min(96vw,570px)"
    title="Attribute one actual shipment milestone" onClose={onClose}>
    <div className="r9-stack" data-testid="r9-stage-form">
      <strong>{item.externalOrderId} / {item.shipmentId}</strong>
@@ -237,7 +237,7 @@ function ManifestDrawer({task,items,onClose,onDone,denied}){
    method:f.method,externalReceipt:f.externalReceipt,
    recordedAtUtc:iso(f.recordedAt)
  }}),body=>tasksApi.r9Manifest(task.id,body));
- return <Drawer open width="min(96vw,560px)" onClose={onClose}
+ return <Drawer locked={Boolean(cmd.busy||cmd.retry)} open width="min(96vw,560px)" onClose={onClose}
    destroyOnHidden title="Record one externally created DF manifest">
    <div className="r9-stack" data-testid="r9-manifest-form">
      <Alert showIcon type="warning" message="Manual scan and bulk selection are alternatives"
@@ -281,7 +281,7 @@ function ManifestClosure({task,manifest,onClose,onDone,denied}){
  const send=()=>cmd.run('manifestClose',versioned(task,{
    externalReceipt:f.externalReceipt,occurredAtUtc:iso(f.occurredAt),note:f.note
  }),body=>tasksApi.r9CloseManifest(task.id,manifest.id,body));
- return <Drawer open width="min(96vw,510px)" destroyOnHidden onClose={onClose}
+ return <Drawer locked={Boolean(cmd.busy||cmd.retry)} open width="min(96vw,510px)" destroyOnHidden onClose={onClose}
    title="External manifest closure after dispatch">
    <div className="r9-stack" data-testid="r9-manifest-closure">
      <strong>{manifest.externalManifestId}</strong>
@@ -336,7 +336,7 @@ function LabelBatchDrawer({task,items,config,onClose,onDone,denied}){
        })}
    })
  }}),body=>tasksApi.r9LabelBatch(task.id,body));
- return <Drawer open onClose={onClose} width="min(96vw,780px)"
+ return <Drawer locked={Boolean(cmd.busy||cmd.retry)} open onClose={onClose} width="min(96vw,780px)"
    title="Record actual label download results (maximum 50)" destroyOnHidden>
    <div className="r9-stack" data-testid="r9-label-batch">
      <Alert type="warning" showIcon

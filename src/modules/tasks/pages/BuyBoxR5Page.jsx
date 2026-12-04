@@ -70,7 +70,7 @@ function ItemPanel({record,detail,onClose,onChange,onDenied,canExecute}){
         disposition:form.disposition,note:form.note,caseReference:form.caseReference||null}},
     body=>tasksApi.r5Action(detail.task.id,body));
   const enabled=canExecute&&detail.task.status==='IN_PROGRESS'&&record.outcome==='OPEN';
-  return <Drawer title={<span>ASIN {record.asin}</span>} open={Boolean(record)}
+  return <Drawer locked={Boolean(commands.busy||commands.pending)} title={<span>ASIN {record.asin}</span>} open={Boolean(record)}
     width={Math.min(650,typeof window!=='undefined'?window.innerWidth-16:650)}
     onClose={onClose} destroyOnHidden>
     <div className="r5-detail">

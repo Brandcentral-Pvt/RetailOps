@@ -92,7 +92,7 @@ function ActionDrawer({item,task,onClose,onSaved,onDenied}){
     ...(form.etaDate?{etaDate:form.etaDate}:{}),
     ...(form.followUpDate?{followUpDate:form.followUpDate}:{})
   }},body=>tasksApi.r6Action(task.id,body));
-  return <Drawer open={!!item} onClose={onClose} title={item?item.asin:'OOS action'}
+  return <Drawer locked={Boolean(commands.busy||commands.pending)} open={!!item} onClose={onClose} title={item?item.asin:'OOS action'}
     width="min(96vw,520px)" destroyOnHidden>
     {item&&<div className="r6-form">
       <Alert type="warning" showIcon message="Document the action, not a recovered-stock claim"

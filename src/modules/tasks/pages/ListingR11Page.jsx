@@ -115,7 +115,7 @@ function BatchEditor({task,config,portfolio,correction,onClose,onDone,denied}){
    if(original){input.correctionOf=original.id;input.correctionRows=bulk(task)?f.rowNumbers.split(',').map(x=>Number(x.trim())):[old.rowNo];}
    setError('');void cmd.run('create',versioned(task,{input}),b=>tasksApi.r11Batch(task.id,b));
  }catch(e){setError(e.message);}};
- return <Drawer open width="min(96vw,960px)" title={original?'Prepare corrected listing attempt':bulk(task)?'Bulk listing normalized CSV':'Manual before / intended field comparison'} onClose={onClose}><div className="r9-stack">
+ return <Drawer locked={Boolean(cmd.busy||cmd.retry)} open width="min(96vw,960px)" title={original?'Prepare corrected listing attempt':bulk(task)?'Bulk listing normalized CSV':'Manual before / intended field comparison'} onClose={onClose}><div className="r9-stack">
  <Alert showIcon type="info" message="Unselected fields and variation structure remain untouched. All diffs require independent preapproval."/>
  {bulk(task)?<><Alert showIcon type="warning" message="Only normalized RetailOps CSV is supported" description="Not an Amazon category upload template. beforeJson and changesJson are JSON objects; use explicit SET or authorized CLEAR; updateDelete is PartialUpdate."/>
  <Button onClick={()=>download('retailops-listing-diff-v1.csv',HEADERS.join(',')+'\r\n')}>Download normalized CSV header</Button>
@@ -152,7 +152,7 @@ function EvidenceDrawer({task,attempt:a,row,onClose,onDone,denied}){
    }
    return cmd.run('evidence',versioned(task,{evidence}),b=>tasksApi.r11Event(task.id,a.id,b));
  };
- return <Drawer open width="min(96vw,720px)" title={row?'Listing row '+row.rowNo+' / '+row.sku:'Record external update receipt'} onClose={onClose}><div className="r9-stack">
+ return <Drawer locked={Boolean(cmd.busy||cmd.retry)} open width="min(96vw,720px)" title={row?'Listing row '+row.rowNo+' / '+row.sku:'Record external update receipt'} onClose={onClose}><div className="r9-stack">
  <Alert type="info" showIcon message="External submission is not listing verification" description="Only a later matching human observation supports a manual match. RetailOps does not perform the external update."/>
  <label className="r9-field">Milestone<Select value={f.kind||undefined} options={options(actions)} onChange={x=>set('kind',x)}/></label>
  <Field label="Actual external receipt" value={f.receipt} onChange={x=>set('receipt',x)}/><Field label="Actual event time" type="datetime-local" value={f.time} onChange={x=>set('time',x)}/>
@@ -170,7 +170,7 @@ function ReportDrawer({task,attempt,onClose,onDone,denied}){
  const set=(k,v)=>setF(x=>({...x,[k]:v}));
  const cmd=useCommand(async()=>{await onDone();onClose();},denied);
  const file=async e=>{const v=e.target.files?.[0];if(!v)return;try{if(!v.name.toLowerCase().endsWith('.csv')||v.size>400000)throw Error('Use a normalized UTF-8 CSV up to 400 KB.');set('sourceText',new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await v.arrayBuffer()));setError('');}catch(e){setError(e.message);}};
- return <Drawer open width="min(96vw,680px)" title="Attach normalized processing report" onClose={onClose}><div className="r9-stack">
+ return <Drawer locked={Boolean(cmd.busy||cmd.retry)} open width="min(96vw,680px)" title="Attach normalized processing report" onClose={onClose}><div className="r9-stack">
  <Alert showIcon type="info" message="Report rows must match this exact external upload and SKU" description="Accepted processing is not verified listing content. The original UTF-8 report text and hash are stored."/>
  <Button onClick={()=>download('retailops-processing-report-v1.csv','rowNo,sku,outcome,fieldErrorsJson,rowReceipt\r\n')}>Download processing report header</Button>
  <label className="r9-field">Normalized processing report CSV<input type="file" accept=".csv,text/csv" onChange={file}/></label>

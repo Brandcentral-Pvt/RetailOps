@@ -126,7 +126,7 @@ function WalletDrawer({task,item,onClose,onDone,denied}){
  const set=(k,v)=>setForm(old=>({...old,[k]:v}));
  const cmd=useCommand(async()=>{await onDone();onClose();},denied);
  const save=()=>{try{const e={kind:form.kind,accountRef:b.walletAccountRef,observedAtUtc:iso(form.at),receipt:form.receipt,note:form.note,...(form.kind==='BALANCE_OBSERVED'?{balanceMinor:minor(form.amount)}:{rechargeMinor:minor(form.amount),conversationId:form.conversationId})};setError('');void cmd.run('wallet',versioned(task,{evidence:e}),x=>tasksApi.r13Wallet(task.id,b.sellerId,x));}catch(e){setError(e.message);}};
- return <Drawer open width="min(96vw,640px)" title={'Wallet evidence / '+b.sellerName} onClose={onClose}><div className="r9-stack">
+ return <Drawer locked={Boolean(cmd.busy||cmd.retry)} open width="min(96vw,640px)" title={'Wallet evidence / '+b.sellerName} onClose={onClose}><div className="r9-stack">
  <Alert type="warning" showIcon message="Record actual wallet observations, not a payment" description="A recharge claim is not a balance observation. Capture a subsequent actual balance to document the outcome. Observation time must belong to the assigned report date."/>
  <div>Reviewed account: {b.walletAccountRef}</div><label className="r9-field">Evidence kind<Select value={form.kind} options={options(['BALANCE_OBSERVED','RECHARGE_CLAIMED'])} onChange={x=>set('kind',x)}/></label>
  <Field label={form.kind==='BALANCE_OBSERVED'?'Observed balance (INR)':'Claimed recharge (INR)'} value={form.amount} onChange={x=>set('amount',x)}/>
@@ -146,7 +146,7 @@ function NarrativeDrawer({task,capture,item,onClose,onDone,denied}){
  const cmd=useCommand(async()=>{await onDone();onClose();},denied);
  const update=(setter,i,k,v)=>setter(old=>old.map((x,j)=>j===i?{...x,[k]:v}:x));
  const send=()=>{const input={shareSummary:share,internalNote:note,findings:findings.map(x=>({category:x.category,certainty:x.certainty,note:x.note,receipt:x.certainty==='HYPOTHESIS'?null:x.receipt,observedAtUtc:x.certainty==='HYPOTHESIS'?null:iso(x.observed)})),actions:actions.map(a=>{const ref=refs.find(x=>x.kind+':'+x.id===a.linked);return {flag:a.flag,ownerId:a.ownerId,dueAtUtc:iso(a.due),nextAction:a.nextAction,linkedIssue:ref?{kind:ref.kind,id:ref.id}:null,conversationId:a.conversationId||null};})};return cmd.run('narrative',versioned(task,{captureId:capture.id,input}),x=>tasksApi.r13Narrative(task.id,item.brand.sellerId,x));};
- return <Drawer open width="min(96vw,840px)" title={'Compose and validate / '+item.brand.sellerName} onClose={onClose}><div className="r9-stack">
+ return <Drawer locked={Boolean(cmd.busy||cmd.retry)} open width="min(96vw,840px)" title={'Compose and validate / '+item.brand.sellerName} onClose={onClose}><div className="r9-stack">
  <Alert type="info" showIcon message="Review every exception and separate internal evidence from seller-facing text" description="The share summary will appear in this seller's printable package. Internal observations, action ownership and receipts remain sealed inside RetailOps. Earlier actions are retained for explicit reconfirmation on a new capture."/>
  <Field label="Seller-facing summary and action update" rows={5} maxLength={2400} value={share} onChange={setShare}/><Field label="Internal validation note" rows={3} maxLength={2000} value={note} onChange={setNote}/>
  <Card size="small" title="Attributed findings" extra={<Button disabled={findings.length>=20} onClick={()=>setFindings(x=>[...x,{category:'OTHER',certainty:'HYPOTHESIS',note:'',receipt:'',observed:''}])}>Add finding</Button>}>
@@ -165,7 +165,7 @@ function DeliveryDrawer({task,item,onClose,onDone,denied}){
  const [f,setF]=useState({kind:available[0]||'',at:'',receipt:'',note:''});
  const set=(k,v)=>setF(x=>({...x,[k]:v}));const cmd=useCommand(async()=>{await onDone();onClose();},denied);
  const save=()=>cmd.run('delivery',{expectedRevision:last?.sequence||0,evidence:{kind:f.kind,occurredAtUtc:iso(f.at),receipt:f.receipt,note:f.note,artifactHash:item.artifact.hash,destinationId:item.brand.destinationId}},b=>tasksApi.r13Delivery(task.id,item.artifact.id,b));
- return <Drawer open width="min(96vw,660px)" title={'Record actual delivery / '+item.brand.sellerName} onClose={onClose}><div className="r9-stack">
+ return <Drawer locked={Boolean(cmd.busy||cmd.retry)} open width="min(96vw,660px)" title={'Record actual delivery / '+item.brand.sellerName} onClose={onClose}><div className="r9-stack">
  <Alert type="warning" showIcon message="Manual delivery evidence only" description="RetailOps does not send a message. Record the exact real send attempt, then its failure or successful delivery evidence. A download is not a confirmed delivery."/>
  <p>Reviewed destination: {item.brand.destinationLabel} / {item.brand.destinationChannel}</p><Typography.Paragraph copyable style={{overflowWrap:'anywhere'}}>Artifact hash: {item.artifact.hash}</Typography.Paragraph>
  <label className="r9-field">Delivery milestone<Select value={f.kind||undefined} options={options(available)} onChange={x=>set('kind',x)}/></label><Field label="Actual event date and time" type="datetime-local" value={f.at} onChange={x=>set('at',x)}/><Field label="Actual delivery receipt or message reference" value={f.receipt} onChange={x=>set('receipt',x)}/><Field label="Evidence and result" rows={3} value={f.note} onChange={x=>set('note',x)}/>
