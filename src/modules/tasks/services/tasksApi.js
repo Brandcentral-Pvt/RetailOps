@@ -1,3 +1,5 @@
+import {cleanTasksWorkspace} from '../utils/cleanWorkspace.js';
+import {workspacePath,responsePayload} from './workspaceTransport.mjs';
 const API_BASE = import.meta.env?.VITE_API_URL || '/api';
 
 const authHeaders = () => {
@@ -6,8 +8,9 @@ const authHeaders = () => {
 };
 
 async function call(path, { method = 'GET', body, signal } = {}) {
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await fetch(`${API_BASE}${workspacePath(path,cleanTasksWorkspace)}`, {
     method,
+    cache: 'no-store',
     headers: {
       ...(body ? { 'Content-Type': 'application/json' } : {}),
       ...authHeaders(),
@@ -17,38 +20,26 @@ async function call(path, { method = 'GET', body, signal } = {}) {
   });
   let payload;
   try { payload = await res.json(); } catch { payload = null; }
-  if (!res.ok || payload?.success === false) {
-    const err = new Error(payload?.error || `Request failed (${res.status})`);
-    err.status = res.status;
-    err.code = payload?.code;
-    err.payload = payload;
-    throw err;
-  }
-  return payload;
+  return responsePayload(path,res,payload);
 }
 
 async function callForm(path, formData, { signal } = {}) {
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await fetch(`${API_BASE}${workspacePath(path,cleanTasksWorkspace)}`, {
     method: 'POST',
+    cache: 'no-store',
     headers: authHeaders(),
     body: formData,
     ...(signal ? { signal } : {}),
   });
   let payload;
   try { payload = await res.json(); } catch { payload = null; }
-  if (!res.ok || payload?.success === false) {
-    const err = new Error(payload?.error || `Request failed (${res.status})`);
-    err.status = res.status;
-    err.code = payload?.code;
-    err.payload = payload;
-    throw err;
-  }
-  return payload;
+  return responsePayload(path,res,payload);
 }
 
 async function callDownload(path) {
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await fetch(`${API_BASE}${workspacePath(path,cleanTasksWorkspace)}`, {
     method: 'GET',
+    cache: 'no-store',
     headers: authHeaders(),
   });
   if (!res.ok) {
@@ -57,6 +48,7 @@ async function callDownload(path) {
     error.status = res.status; error.code = payload?.code; error.payload = payload;
     throw error;
   }
+  if ((res.headers?.get('content-type') || '').includes('text/html')) {const error=new Error('Unexpected HTML download response.');error.status=502;error.code='TASKS_INVALID_RESPONSE';throw error;}
   return res.blob();
 }
 

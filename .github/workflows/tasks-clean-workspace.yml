@@ -1,0 +1,36 @@
+name: Tasks clean workspace
+on:
+  pull_request:
+    branches: [main, tasks/final-acceptance-repair]
+    paths:
+      - 'backend/services/tasks/**'
+      - 'backend/routes/tasksWorkspaceRoutes.js'
+      - 'backend/testUtils/r16*'
+      - 'backend/server.js'
+      - 'src/modules/tasks/**'
+      - 'src/App.jsx'
+      - '.github/workflows/tasks-clean-workspace.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test backend/testUtils/r16AmazonProcess.node.cjs src/modules/tasks/services/workspaceTransport.test.mjs
+      - run: node --check backend/routes/tasksWorkspaceRoutes.js
+  clean-build:
+    runs-on: ubuntu-latest
+    env:
+      VITE_TASKS_CLEAN_WORKSPACE: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npm run build

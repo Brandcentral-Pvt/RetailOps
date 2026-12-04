@@ -1,3 +1,4 @@
+import {cleanTasksWorkspace} from '../utils/cleanWorkspace';
 import React,{useCallback,useEffect,useState} from 'react';
 import {Alert,Button,Card,Drawer,Empty,Input,Select,Spin,Table,Tag,Typography} from 'antd';
 import {useAuth} from '../../../contexts/AuthContext';
@@ -235,7 +236,7 @@ function TaskFrame({taskId,mode,onBack,onDenied}){
       {detail.reviews?.length>0&&<Card size="small" title="Review history">
         {detail.reviews.map(r=><p key={r.id}><Status value={r.decision}/> {instant(r.createdAtUtc)} | {r.feedback||'No feedback'}</p>)}
       </Card>}
-      {(mode==='review'||mode==='management')&&
+      {!cleanTasksWorkspace&&(mode==='review'||mode==='management')&&
         <R6LegacyReconciliation taskId={taskId} taskRevision={task.revision}
           canReview={mode==='review'&&['SUBMITTED','APPROVED'].includes(task.status)}
           onDenied={onDenied}/>}

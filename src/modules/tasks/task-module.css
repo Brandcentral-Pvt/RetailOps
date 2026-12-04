@@ -124,3 +124,10 @@
   .tasks-template-library > .ant-card-head .ant-card-head-title { width: 100%; white-space: normal; }
   .tasks-template-library > .ant-card-head .ant-card-extra { margin-inline-start: 0; }
 }
+
+/* The clean workspace follows the shared RetailOps application theme. */
+.tasks-module--clean { background: var(--ant-color-bg-layout, #f6f8fb); }
+.tasks-module--clean .cts { padding: 12px 16px 24px; --cts-bg: var(--ant-color-bg-container, #fff); --cts-border: var(--ant-color-border-secondary, #e5e7eb); }
+.tasks-module--clean .cts-shell { max-width: none; }
+.tasks-module--clean .tasks-module__navigation { border-radius: 8px; }
+.tasks-module--clean .tasks-module__link.is-active { color: var(--ant-color-primary, #1677ff); }
