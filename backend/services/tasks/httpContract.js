@@ -61,6 +61,10 @@ function validateRequest(req){
  if(Object.keys(req.query||{}).length||String(req.originalUrl||'').split('?').slice(1).join('?').length)
   throw failure(400,'Task commands do not accept query parameters.');
  const path=req.route?.path;
+ if(path==='/tasks/:taskId/evidence'&&String(req.baseUrl).endsWith('/detail')){
+  if(!req.is('multipart/form-data'))throw failure(415,'Evidence upload requires multipart form data.');
+  return;
+ }
  if(path==='/imports/preview'||path==='/imports/commit'){
   if(!req.is('multipart/form-data'))throw failure(415,'Workbook import requires multipart form data.');
   return;

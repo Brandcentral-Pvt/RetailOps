@@ -1,4 +1,5 @@
 'use strict';
+const {requireSharedMinimum}=require('./evidenceStorage');
 const {assertAssignmentRouting}=require('./assignmentRouting');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
 
@@ -462,6 +463,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       await grantWrite(tx,sql,taskId);
       let next,submissionId=null,jobCount=0;
       if(action==='SUBMIT'){
+        await requireSharedMinimum(tx,sql,row);
         const pending=(await tx.request().input('task',sql.VarChar(50),taskId).query(`
           SELECT COUNT_BIG(*) n FROM dbo.PemsR5BuyBoxItems i
           WHERE i.TaskInstanceId=@task AND i.Outcome IN('OPEN','ESCALATED')

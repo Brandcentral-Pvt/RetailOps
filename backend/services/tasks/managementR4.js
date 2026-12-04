@@ -1,5 +1,7 @@
 'use strict';
 const {assertAssignmentRouting}=require('./assignmentRouting');
+const sharedEvidence=require('./evidenceStorage');
+const {scanEvidence:defaultScanEvidence}=require('./evidenceScanner');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
 
 // DLY-009 Management Requests. The PEMS instance remains the only lifecycle
@@ -45,7 +47,7 @@ function output(input, kind, required) {
   return { value: input.value };
 }
 
-function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explicitSeller, generateId = id, control } = {}) {
+function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explicitSeller, generateId = id, control, scanEvidence=defaultScanEvidence } = {}) {
   const db = makePersistence({ sql, getPool, generateId });
   const access = makeAccess({ sql, resolveAccessProfile, security, explicitSeller, id: contracts.id });
   const runtime = control || makeControl({ sql, getPool, isEnabled: () => true });
@@ -424,11 +426,11 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
   }
   async function detail({actorId,taskId}) {
     return transaction(null,async tx=>{
-      const {task,sellers}=await authorized(tx,actorId,taskId,'view');
-      const request=()=>tx.request().input('tid',sql.VarChar(50),taskId);
+      const {task,sellers,user}=await authorized(tx,actorId,taskId,'view');
+      const request=()=>tx.request().input('tid',sql.VarChar(50),taskId).input('employee',sql.Bit,user.Id===task.AssignedTo);
       const evidence=(await request().query(`
         SELECT Id id,FileName name,MimeType mime,TaskRevision revision,ContentHash hash,CreatedAtUtc createdAtUtc
-        FROM dbo.PemsR4ManagementEvidence WHERE TaskInstanceId=@tid ORDER BY CreatedAtUtc,Id;`)).recordset;
+        FROM dbo.PemsR4ManagementEvidence e WHERE TaskInstanceId=@tid AND (@employee=1 OR EXISTS(SELECT 1 FROM dbo.PemsR4ManagementSubmissions s CROSS APPLY OPENJSON(s.EvidenceIdsJson) j WHERE s.TaskInstanceId=@tid AND j.value COLLATE DATABASE_DEFAULT=e.Id)) ORDER BY CreatedAtUtc,Id;`)).recordset;
       const submissions=(await request().query(`
         SELECT Id id,TaskRevision revision,OutputJson outputJson,OutputHash hash,EvidenceIdsJson evidenceIdsJson,
           SubmittedBy submittedBy,SubmittedAtUtc submittedAtUtc FROM dbo.PemsR4ManagementSubmissions
@@ -474,6 +476,7 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
         revision=await advance(tx,task,'IN_PROGRESS',user.Id,{action:'SAVE',blocker});
       } else if(action==='SUBMIT') {
         const definition=await guidedStorage.pinned(tx,sql,task);
+        await sharedEvidence.requireSharedMinimum(tx,sql,task);
         if(guidedPolicy.guided(definition))guidedPolicy.assertReady((await guidedStorage.read(tx,sql,task,definition)).progress);
         const unresolved=(await tx.request().input('tid',sql.VarChar(50),task.Id).query(`
           SELECT COUNT_BIG(*) n FROM dbo.PemsTaskHandoffs WITH(HOLDLOCK)
@@ -483,18 +486,20 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
         if(task.Blocker&&!blocker)throw conflict('Resolve the recorded blocker before submission.');
         if(blocker)throw invalid('Blocked work cannot be submitted.');
         const evidence=(await tx.request().input('tid',sql.VarChar(50),task.Id).query(`
-          SELECT Id FROM dbo.PemsR4ManagementEvidence WHERE TaskInstanceId=@tid
+          SELECT Id,ContentHash hash FROM dbo.PemsR4ManagementEvidence WHERE TaskInstanceId=@tid
           AND TaskRevision>ISNULL((SELECT MAX(s.TaskRevision)
             FROM dbo.PemsR4ManagementReviews r
             JOIN dbo.PemsR4ManagementSubmissions s ON s.Id=r.SubmissionId AND s.TaskInstanceId=r.TaskInstanceId
             WHERE r.TaskInstanceId=@tid AND r.Decision='REWORK'),0)
-          ORDER BY Id;`)).recordset.map(e=>e.Id);
-        if(evidence.length<task.MinimumEvidence)throw invalid('Required evidence for this submission is missing.');
-        revision=await advance(tx,task,'SUBMITTED',user.Id,{action:'SUBMIT',evidenceCount:evidence.length});
+          ORDER BY Id;`)).recordset;
+        const proofCount=await sharedEvidence.r4Count(tx,sql,task,evidence);
+        if(proofCount<task.MinimumEvidence)throw invalid('Required evidence for this submission is missing.');
+        const legacyEvidenceIds=evidence.map(e=>e.Id);
+        revision=await advance(tx,task,'SUBMITTED',user.Id,{action:'SUBMIT',evidenceCount:proofCount});
         const bytes=JSON.stringify(value);
         await tx.request().input('id',sql.VarChar(50),generateId()).input('tid',sql.VarChar(50),task.Id)
           .input('rev',sql.Int,revision).input('output',sql.NVarChar(sql.MAX),bytes).input('hash',sql.Char(64),hash(bytes))
-          .input('evidence',sql.NVarChar(sql.MAX),JSON.stringify(evidence)).input('actor',sql.VarChar(50),user.Id).query(`
+          .input('evidence',sql.NVarChar(sql.MAX),JSON.stringify(legacyEvidenceIds)).input('actor',sql.VarChar(50),user.Id).query(`
           INSERT dbo.PemsR4ManagementSubmissions(Id,TaskInstanceId,TaskRevision,OutputJson,OutputHash,EvidenceIdsJson,SubmittedBy)
           VALUES(@id,@tid,@rev,@output,@hash,@evidence,@actor);`);
       } else {
@@ -508,6 +513,16 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
   async function addEvidence({actorId,taskId,requestId,expectedRevision,file}) {
     const cmd=contracts.command({requestId,expectedRevision});
     const f=evidenceFile(file);
+    // Retained compatibility uploader also requires security screening.
+    const prior=await transaction('write',async tx=>{
+      const {task,user}=await authorized(tx,actorId,taskId,'execute');
+      const receipt=await db.receipt(tx,'R4_EVIDENCE',task.Id,user.Id,cmd,{name:f.name,mime:f.mime,hash:hash(f.bytes)});
+      if(receipt.replay)return receipt.replay;
+      if(task.ReplacementRevision!==expectedRevision||task.Status!=='IN_PROGRESS')throw conflict('Evidence can be added only to current in-progress work.');
+      return null;
+    });
+    if(prior)return prior;
+    if(await scanEvidence(f.bytes)!==true)throw Object.assign(Error('File security screening could not be confirmed.'),{code:'TASKS_EVIDENCE_SCAN_UNAVAILABLE',status:503});
     return transaction('write',async tx=>{
       const {task,user}=await authorized(tx,actorId,taskId,'execute');
       const receipt=await db.receipt(tx,'R4_EVIDENCE',taskId,user.Id,cmd,{name:f.name,mime:f.mime,hash:hash(f.bytes)});
@@ -530,11 +545,11 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
   }
   async function evidence({actorId,taskId,evidenceId}){
     return transaction(null,async tx=>{
-      await authorized(tx,actorId,taskId,'view');
-      const row=(await tx.request().input('tid',sql.VarChar(50),contracts.id(taskId))
+      const {task,user}=await authorized(tx,actorId,taskId,'view');
+      const row=(await tx.request().input('tid',sql.VarChar(50),contracts.id(taskId)).input('employee',sql.Bit,user.Id===task.AssignedTo)
         .input('id',sql.VarChar(50),contracts.id(evidenceId)).query(`
-        SELECT FileName,MimeType,Content,ContentHash FROM dbo.PemsR4ManagementEvidence
-        WHERE TaskInstanceId=@tid AND Id=@id;`)).recordset[0];
+        SELECT FileName,MimeType,Content,ContentHash FROM dbo.PemsR4ManagementEvidence e
+        WHERE TaskInstanceId=@tid AND Id=@id AND (@employee=1 OR EXISTS(SELECT 1 FROM dbo.PemsR4ManagementSubmissions s CROSS APPLY OPENJSON(s.EvidenceIdsJson) j WHERE s.TaskInstanceId=@tid AND j.value COLLATE DATABASE_DEFAULT=e.Id));`)).recordset[0];
       if(!row)throw missing('Evidence not found.');
       if(hash(row.Content)!==row.ContentHash)throw conflict('Evidence integrity check failed.');
       return {name:row.FileName,mime:row.MimeType,bytes:row.Content};

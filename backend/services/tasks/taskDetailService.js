@@ -9,6 +9,7 @@ const {makeControl}=require('../taskRuntimeControl');
 const {grantWrite,revokeWrite}=require('../pems/replacementExecutionPersistence');
 const {MIGRATION}=require('../../migrations/141_tasks_activity_updates');
 const guidedPolicy=require('./guidedActivityPolicy');
+const {makeEvidence}=require('./taskEvidenceService');
 const guidedStorage=require('./guidedActivityStorage');
 const STATES=Object.freeze(['NOT_STARTED','WORKING','DONE','BLOCKED','SKIPPED']);
 const uuid=()=>randomUUID().replace(/-/g,'').slice(0,24);
@@ -27,7 +28,7 @@ function project(row,definition,updates=[]){
  if(byKey.size!==updates.length||updates.some(u=>!definition.activities.some(a=>a.key===u.activityKey)||u.versionId!==row.ReplacementVersionId))throw conflict('Saved activity history does not match the task template.');
  return definition.activities.map(a=>({...a,update:byKey.get(a.key)||null}));
 }
-function makeTaskDetails({sql,getPool,resolveAccessProfile,security,explicitSeller,generateId=uuid,control,env=process.env}={}){
+function makeTaskDetails({sql,getPool,resolveAccessProfile,security,explicitSeller,generateId=uuid,control,env=process.env,scanEvidence,scannerConfigured}={}){
  const db=makePersistence({sql,getPool,generateId}),access=makeAccess({sql,resolveAccessProfile,security,explicitSeller,id:contracts.id});
  const runtime=control||makeControl({sql,getPool,isEnabled:()=>true});
  const deps={security,explicitSeller};
@@ -123,8 +124,9 @@ function makeTaskDetails({sql,getPool,resolveAccessProfile,security,explicitSell
    return db.putReceipt(tx,'ACTIVITY_UPDATE',taskId,user.Id,cmd,receipt.payloadHash,result);
   });
  }
- return {detail,saveActivity};
+ const evidence=makeEvidence({sql,db,context,runtime,generateId,env,scanEvidence,scannerConfigured});
+ return {detail,saveActivity,...evidence};
 }
 let live;
 function service(){if(!live){const db=require('../../database/db');live=makeTaskDetails({...db,resolveAccessProfile:require('../accessProfileService').resolveAccessProfile,security:require('../sellerSecurity'),explicitSeller:require('../adsCanonicalScope').explicitSeller});}return live;}
-module.exports={STATES,activityUpdate,project,makeTaskDetails,detail:args=>service().detail(args),saveActivity:args=>service().saveActivity(args)};
+module.exports={STATES,activityUpdate,project,makeTaskDetails,detail:args=>service().detail(args),saveActivity:args=>service().saveActivity(args),listEvidence:args=>service().listEvidence(args),uploadEvidence:args=>service().uploadEvidence(args),withdrawEvidence:args=>service().withdrawEvidence(args),downloadEvidence:args=>service().downloadEvidence(args)};

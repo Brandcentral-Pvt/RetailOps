@@ -14,7 +14,7 @@ async function schema(tx,sql,{legacyAllowed=false}={}){
 }
 function req(tx,sql,task){return tx.request().input('task',sql.VarChar(50),task.Id).input('version',sql.VarChar(50),task.ReplacementVersionId).input('worker',sql.VarChar(50),task.AssignedTo);}
 async function current(tx,sql,task){
- return (await req(tx,sql,task).query("SELECT f.Id id,f.ContentHash hash,f.ByteSize size FROM dbo.PemsTaskEvidenceFiles f WHERE "+currentPredicate+" ORDER BY f.Id;")).recordset;
+ return (await req(tx,sql,task).query("SELECT f.Id id,f.ContentHash hash,f.ByteSize size,f.ActivityKey activityKey FROM dbo.PemsTaskEvidenceFiles f WHERE "+currentPredicate+" ORDER BY f.Id;")).recordset;
 }
 async function r4Count(tx,sql,task,legacy){
  if(!await schema(tx,sql,{legacyAllowed:true}))return legacy.length;

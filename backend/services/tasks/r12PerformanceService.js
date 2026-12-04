@@ -1,4 +1,5 @@
 'use strict';
+const {requireSharedMinimum}=require('./evidenceStorage');
 const {assertAssignmentRouting}=require('./assignmentRouting');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
 // DLY-001/DLY-0011 source-backed performance optimization.
@@ -507,6 +508,7 @@ function makePerformanceR12({sql,getPool,resolveAccessProfile,security,explicitS
      if(row.ReplacementRevision!==expectedRevision||row.Status!==moves[action][0])throw conflict('Monitoring revision or state changed.');
      let seal=null,submissionId=null;
      if(action==='SUBMIT'){
+        await requireSharedMinimum(tx,sql,row);
        const snapshot=await snapshotHeader(tx,state);if(!snapshot)throw invalid('Capture a current scoped monitoring snapshot first.');
        const rows=await fullRows(tx,state,snapshot),disposition=performance.disposition(rows.map(x=>x.data),rows.filter(x=>x.decision).map(x=>x.decision.data),config,now());
        if(!disposition.complete)throw invalid('Every snapshot subject needs a valid disposition, future owner follow-up where required, and the reviewed target coverage rule.');

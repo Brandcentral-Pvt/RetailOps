@@ -1,4 +1,5 @@
 'use strict';
+const {requireSharedMinimum}=require('./evidenceStorage');
 const {assertAssignmentRouting}=require('./assignmentRouting');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
 
@@ -537,6 +538,7 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
       await grantWrite(tx,sql,row.Id);
       let submissionId=null,next,jobCount=0;
       if(action==='SUBMIT'){
+        await requireSharedMinimum(tx,sql,row);
         const pending=(await tx.request().input('task',sql.VarChar(50),row.Id).query(
           "SELECT COUNT_BIG(*) n FROM dbo.PemsR6OosItems i WHERE i.TaskInstanceId=@task "+
           "AND NOT EXISTS(SELECT 1 FROM dbo.PemsR6OosActions a "+
