@@ -1,0 +1,99 @@
+name: Tasks R21 production acceptance
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/**'
+      - 'src/modules/tasks/**'
+      - 'src/App.jsx'
+      - 'scripts/task-release-manifest*'
+      - 'scripts/verify-clean-task-bundle.mjs'
+      - '.github/workflows/tasks-r21-production.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --prefix backend --no-audit --no-fund
+      - name: Production gate and startup regressions
+        run: node --test backend/testUtils/migrationRestart.node.cjs backend/testUtils/r20Retirement.node.cjs backend/testUtils/r21Certification.node.cjs scripts/task-release-manifest.test.mjs
+      - name: Canonical and retired boundary regression
+        run: npm test --prefix backend -- --runInBand __tests__/routes/tasksR17EndpointMatrix.test.js __tests__/routes/tasksR20RetiredRoutes.test.js
+  sql-performance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: 'R21_CI_${{ github.run_id }}_!'
+        ports: ['1433:1433']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --prefix backend --no-audit --no-fund
+      - name: SQL scope, load, archive and recurrence regression
+        working-directory: backend
+        env:
+          TASKS_R14_SQL_SMOKE: '1'
+          TASKS_R14_SCALE_SMOKE: '1'
+          TASKS_R15_SQL_SMOKE: '1'
+          TASKS_R4_SQL_SMOKE: '1'
+          PEMS_TEST_SQLSERVER_PASSWORD: 'R21_CI_${{ github.run_id }}_!'
+        run: |
+          set -o pipefail
+          npm test -- --runInBand __tests__/integration/tasksRebuildR4SqlServer.test.js __tests__/integration/tasksRebuildR14SqlServer.test.js __tests__/integration/tasksRebuildR15SqlServer.test.js 2>&1 | tee r21-sql-acceptance.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r21-sql-acceptance
+          path: backend/r21-sql-acceptance.log
+          retention-days: 30
+  clean-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      VITE_TASKS_CLEAN_WORKSPACE: 'true'
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build -- --manifest
+      - run: node scripts/verify-clean-task-bundle.mjs
+      - run: node scripts/task-release-manifest.mjs create dist
+      - run: node scripts/task-release-manifest.mjs verify dist
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test tests/tasks-r19-clean-workspace.spec.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: r21-clean-artifact-${{ github.event.pull_request.head.sha || github.sha }}
+          path: dist/
+          include-hidden-files: true
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: r21-browser-failure
+          path: test-results/
+          if-no-files-found: ignore
