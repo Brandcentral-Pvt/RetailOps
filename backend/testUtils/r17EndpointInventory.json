@@ -1760,5 +1760,71 @@
     "service": "workspaceDirectory",
     "operation": "directory",
     "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r18/schedules/status",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r18ScheduleService",
+    "operation": "status",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r18/schedules/plans/preview",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r18ScheduleService",
+    "operation": "preview",
+    "kind": "preview"
+  },
+  {
+    "method": "get",
+    "path": "/r18/schedules/plans",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r18ScheduleService",
+    "operation": "list",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r18/schedules/plans",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r18ScheduleService",
+    "operation": "create",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r18/schedules/plans/:planId",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r18ScheduleService",
+    "operation": "detail",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r18/schedules/plans/:planId/stop",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r18ScheduleService",
+    "operation": "stop",
+    "kind": "command"
   }
 ]
