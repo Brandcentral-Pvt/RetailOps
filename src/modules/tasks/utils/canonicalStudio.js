@@ -10,7 +10,7 @@ export const STUDIO_SECTIONS = [
 ];
 
 export const POLICY_KEYS = ['assignment', 'schedule', 'deadlines', 'sources', 'evidence', 'completion', 'review', 'escalation'];
-export const OUTPUT_KINDS = ['TEXT', 'DECIMAL', 'BOOLEAN', 'DATE', 'EVIDENCE', 'CATALOG_ITEM', 'PRICE_ROW', 'ORDER_SHIPMENT', 'PO_LINE', 'CASE', 'COMMUNICATION', 'CONTENT_CHANGE', 'REPORT_SECTION', 'ATTACHMENT'];
+export const OUTPUT_KINDS = ['TEXT', 'DECIMAL', 'BOOLEAN', 'DATE', 'EVIDENCE', 'LINK', 'CATALOG_ITEM', 'PRICE_ROW', 'ORDER_SHIPMENT', 'PO_LINE', 'CASE', 'COMMUNICATION', 'CONTENT_CHANGE', 'REPORT_SECTION', 'ATTACHMENT'];
 export const EVIDENCE_KINDS = ['FILE', 'SOURCE_SNAPSHOT', 'EXTERNAL_RECEIPT', 'MANUAL_ATTESTATION'];
 export const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 

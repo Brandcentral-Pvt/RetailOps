@@ -7,6 +7,7 @@ const sql = require('mssql');
 const { makeCore } = require('../../services/tasks/coreService');
 const r4 = require('../../services/tasks/managementR4');
 const calendarService = require('../../services/tasks/r4BusinessCalendars');
+const {makeTaskDetails}=require('../../services/tasks/taskDetailService');
 const {makeSchedules}=require('../../services/tasks/r18ScheduleService');
 const {localDate}=require('../../services/tasks/r18SchedulePolicy');
 const {resolveLocal}=require('../../services/tasks/r4CalendarPlanner');
@@ -15,7 +16,7 @@ const names = [
  '115_tasks_replacement_foundation','116_tasks_replacement_studio','117_tasks_replacement_execution',
  '118_tasks_buy_box_workspace','119_tasks_replacement_review','120_tasks_runtime_control',
  '121_tasks_canonical_contracts','122_tasks_workbook_import','123_tasks_r4_management',
- '124_tasks_business_calendars','139_tasks_r18_recurring_dispatch','140_tasks_r18_schedule_collation_repair',
+ '124_tasks_business_calendars','139_tasks_r18_recurring_dispatch','140_tasks_r18_schedule_collation_repair','141_tasks_activity_updates','142_tasks_guided_results',
 ];
 const migrations = names.map(name => require('../../migrations/' + name));
 const suite = process.env.TASKS_R4_SQL_SMOKE === '1' ? describe : describe.skip;
@@ -61,7 +62,7 @@ async function connect(database){
 
 suite('R4 management requests use the real R1/R2 SQL and current-access boundaries', () => {
   jest.setTimeout(240000);
-  let master,pool,database,svc,studio,calendars,version,taskId,submission,revision;
+  let master,pool,database,svc,studio,calendars,taskDetails,version,taskId,submission,revision;
   const originalFlags = Object.fromEntries(['NODE_ENV','TASKS_R4_MANAGEMENT_ENABLED','TASKS_R4_CALENDAR_ENABLED','TASKS_TEMPLATE_STUDIO_ENABLED',
     'PEMS_REPLACEMENT_FOUNDATION_ENABLED','PEMS_PIN_VIEW_SNAPSHOTS','PEMS_STRICT_ACTIVITY_GATES','PEMS_V2_EXECUTION_ENABLED',
     'TASKS_RUNTIME_CONTROL_ENABLED'].map(x=>[x,process.env[x]]));
@@ -97,7 +98,7 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
     for(const name of names){await query('INSERT dbo.SchemaMigrations(Id,Name) VALUES(@id,@name)',
       {id:name.slice(0,3),name:name+'.js'});}
     const deps={sql,getPool:async()=>pool,resolveAccessProfile,security,explicitSeller};
-    svc=r4.makeManagementR4(deps);studio=makeCore(deps);calendars=calendarService.makeBusinessCalendars(deps);
+    taskDetails=makeTaskDetails(deps);svc=r4.makeManagementR4(deps);studio=makeCore(deps);calendars=calendarService.makeBusinessCalendars(deps);
   });
   afterAll(async()=>{
     sql.Request.prototype.query=originalQuery;
@@ -226,6 +227,57 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
       expectedRevision:revision,submissionId:submission,decision:'APPROVE'})).rejects.toHaveProperty('status',409);
   });
 
+  test('R22 guided work enforces current RBAC, typed results, dependency gates, rework and independent review in SQL',async()=>{
+    const d=definition();d.name='Guided daily checks';d.activityExecution='GUIDED_V1';
+    d.activities=[{key:'first',title:'Check result',instructions:'Record the observed result.',required:true,outputKind:'BOOLEAN',dependsOn:[]},
+      {key:'deliverable',title:'Record quantity',instructions:'Record observed quantity.',required:true,outputKind:'DECIMAL',dependsOn:['first']}];
+    const v=await studio.createDraft({actorId:'admin',requestId:'r22-draft',expectedRevision:0,definition:d});
+    await svc.publish({actorId:'admin',templateId:v.templateId,versionId:v.id,requestId:'r22-publish',expectedRevision:0});
+    const assigned=await svc.assign({actorId:'admin',requestId:'r22-assign',expectedRevision:0,versionId:v.id,
+      assigneeId:'worker',reviewerId:'reviewer',sellerIds:['s1'],dueAtUtc:new Date(Date.now()+86400000).toISOString(),
+      category:'GENERAL',objective:'Complete daily operations checks',successCriteria:'Record actual check results and submit for review',
+      deliverableKind:'TEXT',deliverableLabel:'Summary of checks',minimumEvidence:0});
+    const id=assigned.id;let rev=assigned.revision;
+    const command=(action,extra={})=>svc.command({actorId:'worker',taskId:id,requestId:crypto.randomUUID().slice(0,30),expectedRevision:rev,action,...extra});
+    const save=(activityKey,result,expectedRevision=0,extra={})=>taskDetails.saveActivity({actorId:'worker',taskId:id,requestId:crypto.randomUUID().slice(0,30),expectedRevision,taskRevision:rev,activityKey,status:'DONE',note:'Recorded actual check result.',result,...extra});
+    rev=(await command('ACCEPT')).revision;rev=(await command('START')).revision;
+    for(const actorId of ['colleague','reviewer']){
+      await expect(taskDetails.detail({actorId,taskId:id})).rejects.toHaveProperty('status',403);
+      await expect(svc.detail({actorId,taskId:id})).rejects.toHaveProperty('status',403);
+      await expect(svc.evidence({actorId,taskId:id,evidenceId:'unknown'})).rejects.toHaveProperty('status',403);
+      await expect(save('first',false,0,{actorId})).rejects.toHaveProperty('status',403);
+    }
+    await expect(taskDetails.detail({actorId:'reviewer',taskId:id,mode:'review'})).rejects.toHaveProperty('status',403);
+    await expect(taskDetails.detail({actorId:'colleague',taskId:id,mode:'management'})).rejects.toHaveProperty('status',403);
+    await expect(command('SUBMIT',{output:{value:'Daily summary'}})).rejects.toHaveProperty('status',409);
+    await expect(save('deliverable',0)).rejects.toHaveProperty('status',409);
+    await expect(save('first','false')).rejects.toHaveProperty('status',400);
+    const first=await save('first',false);expect(first.result).toBe(false);
+    await expect(save('first',true,0)).rejects.toHaveProperty('status',409);
+    const old=apiPermissions.worker;apiPermissions.worker=['tasks_view'];
+    try{await expect(save('deliverable',0)).rejects.toHaveProperty('status',403);}
+    finally{apiPermissions.worker=old;}
+    const second=await save('deliverable',0);expect(second.result).toBe(0);
+    const detail=await taskDetails.detail({actorId:'worker',taskId:id});
+    expect(detail.activityProgress.ready).toBe(true);
+    expect(detail.activities.map(a=>a.update.result)).toEqual([false,0]);
+    await expect(query("UPDATE dbo.PemsTaskActivityUpdates SET Note='forged' WHERE TaskInstanceId=@id",{id})).rejects.toThrow();
+    rev=(await command('SUBMIT',{output:{value:'Daily summary'}})).revision;
+    expect((await taskDetails.detail({actorId:'reviewer',taskId:id,mode:'review'})).activityProgress.ready).toBe(true);
+    let submitted=(await svc.detail({actorId:'reviewer',taskId:id})).submissions[0];
+    await expect(svc.review({actorId:'worker',taskId:id,requestId:'r22-self-review',expectedRevision:rev,submissionId:submitted.id,decision:'APPROVE'})).rejects.toHaveProperty('status',403);
+    rev=(await svc.review({actorId:'reviewer',taskId:id,requestId:'r22-rework',expectedRevision:rev,submissionId:submitted.id,decision:'REWORK',feedback:'Repeat the actual checks.'})).revision;
+    rev=(await command('RESTART_REWORK')).revision;
+    expect((await taskDetails.detail({actorId:'worker',taskId:id})).activityProgress.ready).toBe(false);
+    await expect(svc.detail({actorId:'reviewer',taskId:id})).rejects.toHaveProperty('status',403);
+    await expect(command('SUBMIT',{output:{value:'Daily summary'}})).rejects.toHaveProperty('status',409);
+    await save('first',true,1);await save('deliverable',1,1);
+    rev=(await command('SUBMIT',{output:{value:'Corrected daily summary'}})).revision;
+    submitted=(await svc.detail({actorId:'reviewer',taskId:id})).submissions[0];
+    const approved=await svc.review({actorId:'reviewer',taskId:id,requestId:'r22-approve',expectedRevision:rev,submissionId:submitted.id,decision:'APPROVE'});
+    expect(approved.status).toBe('APPROVED');
+    expect((await svc.detail({actorId:'worker',taskId:id})).task.businessOutcome).toBe('NOT_VERIFIED');
+  });
   test('versioned calendars are idempotent, immutable, reversible only by a new revision and available to approved managers',async()=>{
     const definition={name:'Approved Operations Calendar',timeZone:'Asia/Kolkata',
       workingDays:[1,2,3,4,5],startLocal:'09:00',endLocal:'18:00',closedDates:['2026-12-03']};

@@ -2,10 +2,11 @@
 
 const { createHash } = require('node:crypto');
 const registry = require('./profileRegistry');
+const guidedActivity = require('./guidedActivityPolicy');
 
 const POLICY_SECTIONS = Object.freeze(['assignment', 'schedule', 'deadlines', 'sources', 'evidence', 'completion', 'review', 'escalation']);
 const ITEM_KINDS = Object.freeze(['CATALOG_ITEM', 'PRICE_ROW', 'ORDER_SHIPMENT', 'PO_LINE', 'CASE', 'COMMUNICATION', 'CONTENT_CHANGE', 'REPORT_SECTION', 'ATTACHMENT']);
-const OUTPUT_KINDS = Object.freeze(['TEXT', 'DECIMAL', 'BOOLEAN', 'DATE', 'EVIDENCE', ...ITEM_KINDS]);
+const OUTPUT_KINDS = Object.freeze(['TEXT', 'DECIMAL', 'BOOLEAN', 'DATE', 'EVIDENCE', 'LINK', ...ITEM_KINDS]);
 const EVIDENCE_KINDS = Object.freeze(['FILE', 'SOURCE_SNAPSHOT', 'EXTERNAL_RECEIPT', 'MANUAL_ATTESTATION']);
 const invalid = message => Object.assign(new Error(message), { code: 'TASKS_CONTRACT_INVALID', status: 400 });
 const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value) &&
@@ -256,13 +257,18 @@ function activities(input) {
 }
 
 function definition(input) {
-  keys(input, ['schemaVersion', 'profileKey', 'name', 'description', 'priority', 'source', 'policy', 'activities'], 'definition');
+  keys(input, ['schemaVersion', 'profileKey', 'name', 'description', 'priority', 'source', 'policy', 'activities', 'activityExecution'], 'definition');
   if (input.schemaVersion !== 1) throw invalid('Unsupported canonical contract schema version.');
   const profile = registry.profile(input.profileKey);
   const value = { schemaVersion: 1, profileKey: profile.profileKey, name: text(input.name, 'template name', 180),
     description: input.description === undefined ? '' : text(input.description, 'description', 3000, 0),
     priority: choice(input.priority, ['P1', 'P2', 'P3', 'P4'], 'priority'),
     source: optional(input.source, provenance), policy: policy(input.policy), activities: activities(input.activities === undefined ? [] : input.activities) };
+  if (input.activityExecution !== undefined) {
+    if (input.activityExecution !== guidedActivity.MODE) throw invalid('Unsupported activity execution mode.');
+    value.activityExecution = input.activityExecution;
+    guidedActivity.validateDefinition(value);
+  } else if (value.activities.some(a => a.outputKind === 'LINK')) throw invalid('Link results require guided daily work.');
   const activityKeys = new Set(value.activities.map(activity => activity.key));
   if (value.policy.completion?.requiredOutputKeys?.some(outputKey => !activityKeys.has(outputKey))) throw invalid('Completion policy references an unknown activity output.');
   return seal(value);

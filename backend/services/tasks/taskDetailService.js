@@ -8,6 +8,8 @@ const {makePersistence,invalid,missing,forbidden,conflict,error,boundedText}=req
 const {makeControl}=require('../taskRuntimeControl');
 const {grantWrite,revokeWrite}=require('../pems/replacementExecutionPersistence');
 const {MIGRATION}=require('../../migrations/141_tasks_activity_updates');
+const guidedPolicy=require('./guidedActivityPolicy');
+const guidedStorage=require('./guidedActivityStorage');
 const STATES=Object.freeze(['NOT_STARTED','WORKING','DONE','BLOCKED','SKIPPED']);
 const uuid=()=>randomUUID().replace(/-/g,'').slice(0,24);
 function activityUpdate(raw,definition){
@@ -15,7 +17,10 @@ function activityUpdate(raw,definition){
  const activity=definition.activities.find(a=>a.key===raw.activityKey);
  if(!STATES.includes(raw.status)||raw.status==='SKIPPED'&&activity.required)throw invalid('Choose a valid activity status. A required activity cannot be skipped.');
  const note=boundedText(raw.note,'activity note',{min:['DONE','BLOCKED','SKIPPED'].includes(raw.status)?5:0,max:2000});
- return {activityKey:activity.key,status:raw.status,note,taskRevision:contracts.revision(raw.taskRevision)};
+ const value={activityKey:activity.key,status:raw.status,note,taskRevision:contracts.revision(raw.taskRevision)};
+ if(guidedPolicy.guided(definition))value.result=guidedPolicy.resultValue(activity.outputKind,raw.result,raw.status==='DONE');
+ else if(raw.result!==undefined)throw invalid('This activity uses specialist work records.');
+ return value;
 }
 function project(row,definition,updates=[]){
  const byKey=new Map(updates.map(u=>[u.activityKey,u]));
@@ -79,9 +84,12 @@ function makeTaskDetails({sql,getPool,resolveAccessProfile,security,explicitSell
    const {row,profile,definition,user}=c,workflowAvailable=env[profile.flag]==='true';
    const state=await runtime.currentState({transaction:tx,force:true});
    const sellers=(await tx.request().input('id',sql.VarChar(50),taskId).query("SELECT b.SellerId id,s.Name name,b.MarketplaceSnapshot marketplace FROM dbo.PemsTaskBrands b JOIN dbo.Sellers s ON s.Id=b.SellerId WHERE b.TaskInstanceId=@id ORDER BY s.Name,b.SellerId")).recordset;
+   const guided=guidedPolicy.guided(definition)?await guidedStorage.read(tx,sql,row,definition):null;
+   const activities=guided?definition.activities.map((a,i)=>({...a,...guided.progress.activities[i]})):project(row,definition,await latest(tx,taskId));
    return {task:{id:row.Id,title:row.Title,status:row.Status,priority:row.Priority,dueAtUtc:row.DueDate,assignedTo:row.AssignedTo,assignedToName:[row.AssignedFirstName,row.AssignedLastName].filter(Boolean).join(' ')||null,reviewerId:row.ReviewerId,reviewerName:[row.ReviewerFirstName,row.ReviewerLastName].filter(Boolean).join(' ')||null,revision:row.ReplacementRevision,profileKey:row.ProfileKey},mode,
     template:{id:row.TemplateId,versionId:row.ReplacementVersionId,version:row.VersionNumber,name:definition.name,description:definition.description,sourceTaskId:profile.sourceTaskId,completion:definition.policy.completion?.criteria||null},
-    sellers,activities:project(row,definition,await latest(tx,taskId)),workflowAvailable,
+    sellers,activities,workflowAvailable,
+    ...(guided?{activityExecution:guidedPolicy.MODE,activityProgress:{ready:guided.progress.ready,missing:guided.progress.missing,done:guided.progress.done}}:{}),
     canUpdate:workflowAvailable&&state.mode!=='RETIRED'&&mode==='employee'&&row.Status==='IN_PROGRESS'&&grant(user,'tasks_execute'),
     link:policy.route(profile,mode,row.Id),progressMeaning:'EMPLOYEE_REPORTED_ONLY'};
   });
@@ -96,15 +104,19 @@ function makeTaskDetails({sql,getPool,resolveAccessProfile,security,explicitSell
    if(receipt.replay)return receipt.replay;
    if(env[profile.flag]!=='true')throw conflict('This task workflow is disabled.');
    if(row.Status!=='IN_PROGRESS'||row.ReplacementRevision!==input.taskRevision)throw conflict('Task changed. Refresh before updating an activity.');
-   const prior=(await latest(tx,taskId)).find(x=>x.activityKey===input.activityKey);
+   const guided=guidedPolicy.guided(definition)?await guidedStorage.read(tx,sql,row,definition):null;
+   const prior=(guided?guided.updates:await latest(tx,taskId)).find(x=>x.activityKey===input.activityKey);
+   if(guided&&input.status==='DONE'&&guided.progress.activities.find(a=>a.key===input.activityKey).waitingFor.length)throw conflict('Complete the prerequisite activities first.');
    if((prior?.revision||0)!==expectedRevision||expectedRevision>=100000)throw conflict('Activity changed. Refresh before saving.');
-   if(prior&&prior.status===input.status&&prior.note===input.note&&prior.taskRevision===input.taskRevision)throw conflict('No activity changes to save.');
-   const result={id:generateId(),versionId:row.ReplacementVersionId,activityKey:input.activityKey,revision:expectedRevision+1,taskRevision:input.taskRevision,status:input.status,note:input.note,actorId:user.Id};
+   if(prior&&prior.status===input.status&&prior.note===input.note&&prior.taskRevision===input.taskRevision&&(!guided||prior.result===input.result))throw conflict('No activity changes to save.');
+   const result={id:generateId(),versionId:row.ReplacementVersionId,activityKey:input.activityKey,revision:expectedRevision+1,taskRevision:input.taskRevision,status:input.status,note:input.note,actorId:user.Id,...(guided?{result:input.result}:{})};
    await grantWrite(tx,sql,taskId);
-   const inserted=await tx.request().input('id',sql.VarChar(50),result.id).input('task',sql.VarChar(50),taskId)
+   const insert=tx.request().input('id',sql.VarChar(50),result.id).input('task',sql.VarChar(50),taskId)
     .input('version',sql.VarChar(50),result.versionId).input('key',sql.NVarChar(64),result.activityKey).input('rev',sql.Int,result.revision)
     .input('taskRev',sql.Int,result.taskRevision).input('status',sql.VarChar(16),result.status).input('note',sql.NVarChar(2000),result.note).input('actor',sql.VarChar(50),result.actorId)
-    .query("DECLARE @out TABLE(createdAtUtc datetime2(3));INSERT dbo.PemsTaskActivityUpdates(Id,TaskInstanceId,VersionId,ActivityKey,ActivityRevision,TaskRevision,WorkStatus,Note,ActorId) OUTPUT inserted.CreatedAtUtc INTO @out VALUES(@id,@task,@version,@key,@rev,@taskRev,@status,@note,@actor);SELECT createdAtUtc FROM @out;");
+   ;
+   if(guided)insert.input('result',sql.NVarChar(4000),input.result===null?null:JSON.stringify({value:input.result}));
+   const inserted=await insert.query("DECLARE @out TABLE(createdAtUtc datetime2(3));INSERT dbo.PemsTaskActivityUpdates(Id,TaskInstanceId,VersionId,ActivityKey,ActivityRevision,TaskRevision,WorkStatus,Note,ActorId"+(guided?',ResultJson':'')+") OUTPUT inserted.CreatedAtUtc INTO @out VALUES(@id,@task,@version,@key,@rev,@taskRev,@status,@note,@actor"+(guided?',@result':'')+");SELECT createdAtUtc FROM @out;");
    result.createdAtUtc=new Date(inserted.recordset[0].createdAtUtc).toISOString();
    await revokeWrite(tx,sql,taskId);
    await db.audit(tx,{kind:'ACTIVITY_UPDATE',resourceId:taskId,taskId,actorId:user.Id,action:'ACTIVITY_UPDATE_SAVED',details:{activityKey:result.activityKey,activityRevision:result.revision,taskRevision:result.taskRevision,status:result.status,updateId:result.id}});
