@@ -218,3 +218,29 @@ test('template-driven modal preserves worklist context and retries the exact act
  await expect(dialog.getByText('You no longer have access to this task.')).toBeVisible();
  await expect(dialog.getByText('Use the specialist case controls.',{exact:true})).toHaveCount(0);
 });
+
+test('R23 creation modal resolves seller owner and supervisor and retries the exact command',async({page})=>{
+ await mock(page);
+ const template={id:'r4-v',templateId:'r4-template',name:'Daily check template',version:1,profileKey:'MANAGEMENT_REQUEST',priority:'P2',description:'Inspect the seller inventory status.',criteria:'Record the current inventory result.',minimumEvidence:0,activities:2};
+ await page.route('**/api/tasks-workspace/r23/templates?*',route=>reply(route,{templates:[template],pagination:{page:1,limit:25,total:1}}));
+ await page.route('**/api/tasks-workspace/r23/routing?*',route=>reply(route,{sellers:[{id:'s1',name:'First page seller'}],routes:[{assigneeId:'worker',assigneeName:'Assigned employee',reviewerId:'reviewer',reviewerName:'Direct supervisor'}]}));
+ const commands=[];
+ await page.route('**/api/tasks-workspace/r23/create',route=>{
+  commands.push(route.request().postDataJSON());
+  return commands.length===1?reply(route,null,503):reply(route,{id:'created-task',versionId:template.id,assigneeId:'worker',reviewerId:'reviewer',status:'ASSIGNED'});
+ });
+ await page.goto('/tasks/operations');
+ await page.getByRole('button',{name:'Create task',exact:true}).click();
+ const modal=page.getByRole('dialog',{name:'Create task'});
+ await modal.getByRole('combobox').nth(0).click();await page.getByText('Daily check template (v1)',{exact:true}).click();
+ await modal.getByRole('combobox').nth(1).click();await page.getByText('First page seller (s1)',{exact:true}).click();
+ await modal.getByRole('combobox').nth(1).press('Escape');
+ await expect(modal.getByText('Direct supervisor',{exact:true})).toBeVisible();
+ await modal.locator('input[type="datetime-local"]').fill(new Date(Date.now()+86400000).toISOString().slice(0,16));
+ await modal.getByRole('button',{name:'Create task',exact:true}).click();
+ await expect(modal.getByRole('button',{name:'Retry same request',exact:true})).toBeVisible();
+ await modal.getByRole('button',{name:'Retry same request',exact:true}).click();
+ await expect(modal).toHaveCount(0);
+ expect(commands).toHaveLength(2);expect(commands[1]).toEqual(commands[0]);expect(commands[0]).toMatchObject({mode:'TEMPLATE',versionId:'r4-v',sellerIds:['s1'],assigneeId:'worker',reviewerId:'reviewer'});
+ await expect(page.getByText('Task created',{exact:true})).toBeVisible();
+});

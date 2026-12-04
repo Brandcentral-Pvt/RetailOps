@@ -1,4 +1,5 @@
 'use strict';
+const {assertAssignmentRouting}=require('./assignmentRouting');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
 
 const { randomUUID } = require('node:crypto');
@@ -236,6 +237,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       if(sellers.length!==sellerIds.length || sellers.some(s=>!s.IsActive||security.market(s.Marketplace)!=='amazon.in'))
         throw forbidden();
       for(const who of [manager,assignee,reviewer])access.assertPortfolio(who,sellers,{active:true});
+      await assertAssignmentRouting(tx,sql,assigneeId,reviewerId,sellerIds);
       if(receipt.replay)return receipt.replay;
       const catalog=(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(sellerIds)).query(`
         SELECT a.Id catalogId,a.SellerId sellerId,a.AsinCode asin,

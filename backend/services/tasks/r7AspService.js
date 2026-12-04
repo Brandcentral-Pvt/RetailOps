@@ -1,4 +1,5 @@
 'use strict';
+const {assertAssignmentRouting}=require('./assignmentRouting');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
 // R7 DLY-003: canonical INR price dispute workflow. No invented prices,
 // external Accounting Central connector, seller message or marketplace write.
@@ -307,7 +308,8 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
        "JOIN OPENJSON(@ids) x ON x.value=s.Id ORDER BY s.Id")).recordset;
      if(sellers.length!==chosen.length||sellers.some(s=>!s.IsActive))throw forbidden();
      for(const actor of [manager,worker,reviewer])access.assertPortfolio(actor,sellers,{active:true});
-     if(receipt.replay)return receipt.replay;
+     await assertAssignmentRouting(tx,sql,assigneeId,reviewerId,chosen);
+      if(receipt.replay)return receipt.replay;
      // Pick exactly one latest effective approved snapshot per seller/catalog,
      // never silently substitute a future price list or a different seller.
      const candidates=(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(chosen))

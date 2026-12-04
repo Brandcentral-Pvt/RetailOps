@@ -4,6 +4,7 @@ const contracts=require('./canonicalContracts');
 const planner=require('./r4CalendarPlanner');
 const rules=require('./r18SchedulePolicy');
 const {issue,requestIdentity}=require('./r18AdmissionContext');
+const {assertAssignmentRouting}=require('./assignmentRouting');
 const {profiles}=require('./r14OperationsPolicy');
 const {makePersistence,invalid,conflict,forbidden,missing,error,pagination,boundedText,normalizeError}=require('./corePersistence');
 const {makeAccess,assertCapability,grant}=require('./currentAccess');
@@ -68,6 +69,7 @@ function makeSchedules(deps){
   let definition;
   try{definition=contracts.definition(JSON.parse(v.DefinitionJson));}catch{throw conflict('Stored execution definition is malformed.');}
   if(definition.hash!==v.DefinitionHash||definition.value.profileKey!==v.ProfileKey||!contracts.readiness(definition.value).policyComplete)throw conflict('Published execution definition or policy is incomplete.');
+  if(definition.value.oneOff===true)throw conflict('Custom one-time work cannot be scheduled.');
   return {row:v,definition:definition.value,profile:profileFor(v.ProfileKey)};
  }
  async function readCalendar(tx,calendarId,revision){
@@ -85,6 +87,7 @@ function makeSchedules(deps){
   const rows=(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(p.sellerIds)).query(
    "SELECT s.Id,s.Name,s.Marketplace,s.IsActive FROM dbo.Sellers s WITH(HOLDLOCK) JOIN OPENJSON(@ids) j ON j.value=s.Id ORDER BY s.Id")).recordset;
   if(rows.length!==p.sellerIds.length||rows.some(s=>!s.IsActive||security.market(s.Marketplace)!=='amazon.in'))throw forbidden();
+  await assertAssignmentRouting(tx,sql,p.assigneeId,p.reviewerId,p.sellerIds);
   for(const user of [manager,worker,reviewer]){
    access.assertPortfolio(user,rows,{active:true});
    if(!profile.permissions.every(k=>grant(user,k)))throw forbidden();

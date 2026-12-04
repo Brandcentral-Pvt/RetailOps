@@ -1,4 +1,5 @@
 'use strict';
+const {assertAssignmentRouting}=require('./assignmentRouting');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
 
 // R6.2 DLY-004: canonical manual admission, employee investigation and review.
@@ -266,6 +267,7 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
         sellers.some(s=>!s.IsActive||security.market(s.Marketplace)!==config.marketplace))
         throw forbidden();
       for(const who of [manager,assignee,reviewer])access.assertPortfolio(who,sellers,{active:true});
+      await assertAssignmentRouting(tx,sql,assigneeId,reviewerId,sellerIds);
       if(receipt.replay)return receipt.replay;
       // Only actual existing open OOS incidents may create an affected-item task.
       // Never fabricate OOS from UNKNOWN or invent a duplicate incident.

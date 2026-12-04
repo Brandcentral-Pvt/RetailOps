@@ -1,4 +1,5 @@
 'use strict';
+const {assertAssignmentRouting}=require('./assignmentRouting');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
 // DLY-0012 source-backed report optimization.
 const {randomUUID}=require('node:crypto');
@@ -255,7 +256,8 @@ function makeReportR13({sql,getPool,resolveAccessProfile,security,explicitSeller
        throw forbidden();
      for(const actor of [manager,worker,reviewer])
        access.assertPortfolio(actor,sellers,{active:true});assertIndia(sellers);
-     if(receipt.replay)return receipt.replay;
+     await assertAssignmentRouting(tx,sql,assigneeId,reviewerId,chosen);
+      if(receipt.replay)return receipt.replay;
      const prepared=await prepareBrands(tx,sellers,brandInput,config,reportDate,correctionOfTaskId);
      // Manual occurrence identity uses actual admission wall time rather than
      // a frozen verification/test clock. SQL requires a unique occurrence

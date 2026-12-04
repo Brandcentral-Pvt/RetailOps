@@ -1,4 +1,5 @@
 'use strict';
+const {assertAssignmentRouting}=require('./assignmentRouting');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
 
 // DLY-009 Management Requests. The PEMS instance remains the only lifecycle
@@ -252,7 +253,8 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
         admissionReady: state.mode === 'OPEN', runtimeMode: state.mode };
     });
   }
-  async function publish({ actorId, templateId, versionId, requestId, expectedRevision }) {
+  async function publish({ actorId, templateId, versionId, requestId, expectedRevision }, internal=null) {
+    assertAdmissionContext(internal,requestId);
     const command = contracts.command({ requestId, expectedRevision });
     return transaction('admit', async tx => {
       const manager = await access.administrator(tx, actorId);
@@ -295,7 +297,7 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
         action:'R4_MANAGEMENT_PUBLISHED', details:{templateId, versionId, profileKey:definition.profileKey} });
       const result = {templateId,versionId,status:'PUBLISHED',revision:expectedRevision+1};
       return db.putReceipt(tx,'R4_PUBLISH',row.Id,manager.Id,command,receipt.payloadHash,result);
-    });
+    },internal?.tx);
   }
   async function assign({ actorId, requestId, expectedRevision, versionId, assigneeId, reviewerId, sellerIds, dueAtUtc, category, objective, successCriteria, deliverableKind, deliverableLabel, minimumEvidence = 0 }, scheduled=null) {
     assertAdmissionContext(scheduled,requestId);
@@ -323,6 +325,7 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
       if (!ver || ver.RetiredAt || ver.IsActive || ver.AutoAssign) throw conflict('Select a published, inactive DLY-009 version.');
       const d=contracts.definition(JSON.parse(ver.DefinitionJson)).value;
       if (contracts.hash(d)!==ver.DefinitionHash) throw conflict('Pinned template definition has changed unexpectedly.');
+      if(d.oneOff===true&&scheduled?.kind!=='CUSTOM')throw conflict('A custom task version cannot be reused or scheduled.');
       if (d.policy.schedule?.frequency!=='MANUAL' || d.policy.review?.reviewerId!==reviewerId
         || !d.policy.assignment?.assigneeIds?.includes(assigneeId)) throw conflict('Assignee, reviewer or cadence differs from pinned policy.');
       if(guidedPolicy.guided(d)){
@@ -339,6 +342,7 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
         JOIN OPENJSON(@ids) j ON j.value=s.Id ORDER BY s.Id;`)).recordset;
       if (sellers.length!==sellerIds.length || sellers.some(s=>!s.IsActive)) throw forbidden();
       for(const u of [manager,who,reviewer]) access.assertPortfolio(u,sellers,{active:true});
+      await assertAssignmentRouting(tx,sql,assigneeId,reviewerId,sellerIds);
       if (receipt.replay) return receipt.replay;
       const when=scheduled?new Date(scheduled.atUtc):new Date(),taskId=generateId(),view=JSON.stringify({r4Renderer:'MANAGEMENT_REQUEST_V1',schemaVersion:1,versionId,profileKey:'MANAGEMENT_REQUEST'});
       // Permit only this checked, serializable transaction to admit a

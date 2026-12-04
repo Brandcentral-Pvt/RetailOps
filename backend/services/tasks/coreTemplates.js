@@ -165,6 +165,7 @@ function makeTemplates({ sql, generateId, access, db, enabled, runtimeEnabled = 
       await access.administrator(tx, actorId);
       const request = () => tx.request().input('tid', sql.VarChar(50), templateId).input('latest', sql.Bit, latestOnly);
       const condition = `v.ContractSchemaVersion=1 AND (@tid IS NULL OR v.TemplateId=@tid)
+        AND (@tid IS NOT NULL OR ISNULL(JSON_VALUE(v.DefinitionJson,'$.oneOff'),'false')<>'true')
         AND (@latest=0 OR NOT EXISTS(SELECT 1 FROM dbo.PemsTaskTemplateVersions newer
           WHERE newer.TemplateId=v.TemplateId AND newer.ContractSchemaVersion=1 AND newer.VersionNumber>v.VersionNumber))`;
       const total = (await request().query(`SELECT COUNT_BIG(*) total FROM dbo.PemsTaskTemplateVersions v WHERE ${condition};`)).recordset[0].total;

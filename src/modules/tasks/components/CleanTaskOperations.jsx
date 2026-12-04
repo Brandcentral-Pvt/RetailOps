@@ -7,6 +7,7 @@ import tasksApi from '../services/tasksApi';
 import {TaskTable,taskCount,taskLabel,taskStamp} from './TaskWorkspaceUi';
 import './cleanTaskOperations.css';
 import TaskDetailModal from './TaskDetailModal';
+import CreateTaskModal from './CreateTaskModal';
 
 const bucketOptions=[['ALL','All statuses'],['OPEN','Open work'],['REVIEW','Awaiting review'],['APPROVED','Approved'],['OVERDUE','Overdue'],['REWORK','Returned for rework'],['CANCELLED','Cancelled']].map(([value,label])=>({value,label}));
 const actionOptions=['ALL','HANDOFF','CASE','COMMUNICATION','ASP_HANDOFF','DF_EXCEPTION','PO_REQUEST','PERFORMANCE_FINDING','REPORT_ACTION','REPORT_DELIVERY','VERIFICATION'].map(value=>({value,label:value==='ALL'?'All action types':taskLabel(value)}));
@@ -29,7 +30,7 @@ function Metric({label,value,icon:Icon,selected,onClick,tone}){
 function EmptyRows({text}){return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={text}/>;}
 function Dashboard({view,mode,onDenied}){
  const [filters,setFilters]=useState(()=>initial(view)),[search,setSearch]=useState(''),[tab,setTab]=useState(view==='reports'?'summary':'workload');
- const [openedTask,setOpenedTask]=useState(null);
+ const [openedTask,setOpenedTask]=useState(null),[createOpen,setCreateOpen]=useState(false),[createdTask,setCreatedTask]=useState(null);
  const openTask=(event,id)=>{if(event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;event.preventDefault();setOpenedTask(id);};
  const [stored,setStored]=useState(null),[error,setError]=useState(null),[loading,setLoading]=useState(true),[exporting,setExporting]=useState(false),[exportError,setExportError]=useState('');
  const sequence=useRef(0),controller=useRef(null),exportController=useRef(null);
@@ -117,6 +118,7 @@ function Dashboard({view,mode,onDenied}){
   <Card size="small" className="r19-toolbar"><div className="r19-stack">
    <div className="r19-toolbar-top"><div className="r19-title"><h1>{titleFor[view]}</h1><p>{subtitleFor[view]}</p></div><Space wrap size={8}>
     <Badge status={requestError?'error':showBusy?'processing':current?'success':'default'} text={requestError?'Refresh failed':showBusy?'Loading':current?'Current snapshot':'Not loaded'}/>
+    {mode==='management'&&view==='management'&&<Button type="primary" disabled={current?.runtime?.mode!=='OPEN'} onClick={()=>{setCreatedTask(null);setCreateOpen(true);}}>Create task</Button>}
     <Button icon={<RefreshCw size={15}/>} loading={loading} onClick={refresh}>Refresh</Button>
     {mode==='management'&&<Button icon={<Download size={15}/>} loading={exporting} disabled={!displayData||showBusy} onClick={exportWorkload}>Export workload CSV</Button>}
    </Space></div>
@@ -139,6 +141,8 @@ function Dashboard({view,mode,onDenied}){
    <Metric label="Routing required" value={counts.routingRequired} icon={AlertTriangle}/>
   </div></Card>:showBusy?<Card size="small"><Skeleton active paragraph={{rows:2}} title/></Card>:null}
   <Card size="small" className="r19-content"><Tabs activeKey={tab} onChange={setTab} items={tabs} destroyOnHidden/></Card>
+  {createdTask&&<Alert type="success" showIcon closable onClose={()=>setCreatedTask(null)} message="Task created" action={<Button size="small" onClick={()=>setOpenedTask(createdTask.id)}>Open task</Button>}/>}
+  {createOpen&&<CreateTaskModal onClose={()=>setCreateOpen(false)} onDenied={onDenied} onCreated={task=>{setCreateOpen(false);setCreatedTask(task);void refresh();}}/>}
   {openedTask&&<TaskDetailModal taskId={openedTask} mode={mode} onClose={()=>{setOpenedTask(null);void refresh();}} onChanged={refresh}/>}
  </main>;
 }
