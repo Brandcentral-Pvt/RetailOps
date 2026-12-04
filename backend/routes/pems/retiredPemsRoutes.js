@@ -1,16 +1,12 @@
 'use strict';
 const express=require('express');
-const {retired}=require('../../services/tasks/r20Retirement');
+const {gone}=require('./retiredResponse');
 // Only these exact legacy history/download shapes remain reachable. They
 // dispatch through their ORIGINAL authenticated resource-scope checks.
 const historicalOosReads=[
  '/instances/:id/oos/imports/:importId/download',
  '/instances/:id/oos/exports/:exportId/download'
 ];
-function gone(req,res){
- const e=retired();
- return res.status(e.status).set('Cache-Control','private, no-store').json({success:false,code:e.code,error:e.message});
-}
 function readOnly(router){
  return (req,res,next)=>['GET','HEAD'].includes(req.method)?router(req,res,next):gone(req,res);
 }

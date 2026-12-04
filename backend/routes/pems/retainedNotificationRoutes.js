@@ -1,7 +1,7 @@
 'use strict';
 const express=require('express');
 const {auth}=require('../../middleware/auth');
-const {gone}=require('./retiredPemsRoutes');
+const {gone}=require('./retiredResponse');
 // Acknowledgement is not a task business write. Keep account-local historical
 // notifications without loading the full legacy PEMS controller. No userId override.
 function makeRouter({authenticate=auth,database=()=>require('../../database/db'),merged=()=>require('../../services/pems/notificationMergeService').getMergedNotifications}={}){
