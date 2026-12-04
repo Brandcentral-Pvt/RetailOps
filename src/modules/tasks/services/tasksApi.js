@@ -68,6 +68,12 @@ function importForm(file, fields = {}) {
 }
 const versionPath=(templateId,versionId)=>studioPath+'/templates/'+encodeURIComponent(templateId)+'/versions/'+encodeURIComponent(versionId);
 const tasksApi = {
+  r18Status: (options={}) => call('/tasks-workspace/r18/schedules/status',options),
+  r18Plans: (filters={},options={}) => call(withQuery('/tasks-workspace/r18/schedules/plans',filters),options),
+  r18Detail: (id,options={}) => call('/tasks-workspace/r18/schedules/plans/'+encodeURIComponent(id),options),
+  r18Preview: (input,options={}) => call('/tasks-workspace/r18/schedules/plans/preview',{...options,method:'POST',body:{input}}),
+  r18Create: body => call('/tasks-workspace/r18/schedules/plans',{method:'POST',body}),
+  r18Stop: (id,body) => call('/tasks-workspace/r18/schedules/plans/'+encodeURIComponent(id)+'/stop',{method:'POST',body}),
   // Read-only bridge for existing DLY-004 OOS data; R6 admissions remain gated.
   // Canonical R6.2 is independent of the read-only legacy continuity.
   // R7: documented Accounting Central ASP, dispute sheet and vendor rechecks.

@@ -68,6 +68,7 @@ const LegacyArchivePage = lazy(() => import('./modules/tasks/pages/LegacyArchive
 const TasksModuleLayout = lazy(() => import('./modules/tasks/components/TasksModuleLayout'));
 import { taskLanding, taskRedirect } from './modules/tasks/utils/taskNavigation';
 const TaskTemplatesPage = lazy(() => cleanTasksWorkspace ? import('./modules/tasks/pages/CleanTasksWorkspace').then(module=>({default:module.CleanTemplates})) : import('./modules/tasks/pages/TaskTemplatesPage'));
+const RecurringTasksPage = lazy(() => import('./modules/tasks/pages/RecurringTasksPage'));
 const MyDayPage = lazy(() => cleanTasksWorkspace ? import('./modules/tasks/pages/CleanTasksWorkspace').then(module=>({default:module.CleanMyDay})) : import('./modules/tasks/pages/MyDayPage'));
 const ManagementR4Page = lazy(() => import('./modules/tasks/pages/ManagementR4Page'));
 const BuyBoxR5Page = lazy(() => import('./modules/tasks/pages/BuyBoxR5Page'));
@@ -233,6 +234,7 @@ function AppRoutes() {
                     <Route path="/tasks/performance-monitoring" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><PerformanceR12Page /></ErrorBoundary></ProtectedRoute>} />
                     <Route path="/tasks/daily-business-reports" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><ReportsR13Page /></ErrorBoundary></ProtectedRoute>} />
                     <Route path="/tasks/templates" element={<ProtectedRoute permission="tasks_manage"><TaskTemplatesPage /></ProtectedRoute>} />
+                    {cleanTasksWorkspace && <Route path="/tasks/schedules" element={<ProtectedRoute permission="tasks_view"><ProtectedRoute permission="tasks_manage"><ErrorBoundary><RecurringTasksPage /></ErrorBoundary></ProtectedRoute></ProtectedRoute>} />}
                     <Route path="/tasks/templates/:id" element={<ProtectedRoute permission="tasks_manage"><TemplateDetailPage clean={cleanTasksWorkspace} /></ProtectedRoute>} />
                     <Route path="/tasks/operations" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><OperationsCenterPage /></ErrorBoundary></ProtectedRoute>} />
                     <Route path="/tasks/reviews" element={<ProtectedRoute permission="tasks_view"><ProtectedRoute permission="tasks_approve"><ReviewQueuePage /></ProtectedRoute></ProtectedRoute>} />

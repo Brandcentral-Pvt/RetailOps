@@ -41,6 +41,7 @@ export default function TasksModuleLayout() {
         key={item.key} to={item.path}
         className={({ isActive }) => `tasks-module__link${isActive ? ' is-active' : ''}`}
       >{Icon && <Icon aria-hidden="true" />}<span>{item.label}</span></NavLink>; })}
+      {cleanTasksWorkspace&&hasPermission('tasks_view')&&hasPermission('tasks_manage')&&<NavLink to="/tasks/schedules" className={({isActive})=>`tasks-module__link${isActive?' is-active':''}`}><CalendarOutlined aria-hidden="true"/><span>Schedules</span></NavLink>}
     </nav>
     <div className="tasks-module__content"><Outlet /></div>
   </section></ConfigProvider>;

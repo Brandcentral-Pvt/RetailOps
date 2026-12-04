@@ -1,0 +1,194 @@
+import React,{useCallback,useEffect,useMemo,useRef,useState} from 'react';
+import {Alert,Button,Card,Drawer,Empty,Input,InputNumber,Pagination,Select,Space,Spin,Table,Tag,Typography} from 'antd';
+import {CalendarClock,Plus,RefreshCw} from 'lucide-react';
+import {useAuth} from '../../../contexts/AuthContext';
+import {useHeader} from '../../../contexts/HeaderContext';
+import tasksApi from '../services/tasksApi';
+import {requestId} from '../utils/canonicalStudio';
+import './recurringTasks.css';
+
+const human=value=>String(value||'').replaceAll('_',' ');
+const dateTime=value=>value?new Date(value).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'}):'Not scheduled';
+const isoTime=value=>value?new Date(value).toISOString().replace('T',' ').replace('.000Z',' UTC'):'Not scheduled';
+const pageSize=25;
+const choices=values=>values.map(value=>({value,label:human(value)}));
+const uncertain=e=>!e?.status||e.status===408||e.status>=500;
+const revoked=e=>[401,403].includes(e?.status);
+const colors={ACTIVE:'blue',PENDING:'blue',LINKED:'green',STOPPED:'default',MISSED:'orange',BLOCKED:'red',DEFERRED:'default'};
+function State({value}){return <Tag color={colors[value]||'default'}>{human(value)}</Tag>;}
+function Field({label,children}){return <label className="r18-field"><span>{label}</span>{children}</label>;}
+const slotColumns=[
+ {title:'Local date',dataIndex:'localDate',width:125},
+ {title:'Scheduled (UTC)',dataIndex:'atUtc',render:isoTime,width:200},
+ {title:'Deadline (UTC)',dataIndex:'dueAtUtc',render:isoTime,width:200},
+ {title:'State',dataIndex:'state',render:value=><State value={value}/>,width:115},
+ {title:'Diagnostic',render:(_,row)=>human(row.diagnostic||row.reason)||'None',width:230},
+ {title:'Task ID',dataIndex:'taskId',render:value=>value||'Not admitted',width:210}
+];
+const baseDraft=()=>({assigneeId:'',sellerIds:[],frequency:'',localTime:'',weekdays:[],monthDay:null,missedRun:'',startDate:'',endDate:'',graceMinutes:null,reason:'',extras:{category:'',objective:'',successCriteria:'',deliverableKind:'',deliverableLabel:'',minimumEvidence:null}});
+function ReportBrand({sellerId,name,ads,config,onChange,onRevoked}){
+ const [destinations,setDestinations]=useState([]),[error,setError]=useState(''),[loading,setLoading]=useState(true);
+ useEffect(()=>{let active=true;setLoading(true);setDestinations([]);setError('');
+  tasksApi.r13Destinations(sellerId).then(r=>{if(active)setDestinations(r.data?.destinations||[]);}).catch(e=>{if(active){setError(e.message);if(revoked(e))onRevoked();}}).finally(()=>{if(active)setLoading(false);});
+  return()=>{active=false;};
+ },[sellerId,onRevoked]);
+ return <Card size="small" title={name||sellerId}>
+  <div className="r18-grid">{ads&&<>
+   <Field label="Reviewed advertising account reference"><Input value={config.walletAccountRef||''} maxLength={100} onChange={e=>onChange('walletAccountRef',e.target.value)}/></Field>
+   <Field label="Wallet threshold (paise, optional)"><InputNumber value={config.walletThresholdMinor??null} min={0} max={1000000000000} precision={0} onChange={v=>onChange('walletThresholdMinor',v)}/></Field>
+  </>}
+  <Field label="Approved report delivery destination"><Select allowClear loading={loading} value={config.destinationId||undefined} options={destinations.map(d=>({value:d.id,label:d.label+' / '+d.channel}))} onChange={v=>onChange('destinationId',v||null)}/></Field></div>
+  {error&&<Alert type="error" showIcon message={error}/>}
+ </Card>;
+}
+function ScheduleEditor({onDone,onClose,onRevoked}){
+ const [page,setPage]=useState(1),[versions,setVersions]=useState([]),[total,setTotal]=useState(0),[version,setVersion]=useState(null);
+ const [definition,setDefinition]=useState(null),[calendar,setCalendar]=useState(null),[draft,setDraft]=useState(baseDraft),[brand,setBrand]=useState({});
+ const [sellerPage,setSellerPage]=useState(1),[sellerSearch,setSellerSearch]=useState(''),[sellers,setSellers]=useState([]),[sellerTotal,setSellerTotal]=useState(0),[known,setKnown]=useState({});
+ const [preview,setPreview]=useState(null),[pending,setPending]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[loading,setLoading]=useState(false),[retry,setRetry]=useState(0);
+ const lock=useRef(false);
+ const fail=useCallback(e=>{setError(e.message||'Schedule request failed.');if(revoked(e))onRevoked();},[onRevoked]);
+ useEffect(()=>{let live=true;const c=new AbortController();setVersions([]);
+  tasksApi.canonicalVersions({page,limit:pageSize},{signal:c.signal}).then(r=>{if(live){setVersions((r.data?.versions||[]).filter(v=>v.status==='PUBLISHED'&&!v.retiredAt));setTotal(r.data?.pagination?.total||0);}}).catch(e=>{if(live&&!c.signal.aborted)fail(e);});
+  return()=>{live=false;c.abort();};
+ },[page,fail,retry]);
+ useEffect(()=>{let live=true;setSellers([]);
+  tasksApi.getSellers({page:sellerPage,limit:pageSize,search:sellerSearch}).then(r=>{if(live){const rows=r.data?.sellers||[];setSellers(rows);setKnown(old=>({...old,...Object.fromEntries(rows.map(s=>[s.Id||s.id,s.Name||s.name||s.Id||s.id]))}));setSellerTotal(r.data?.pagination?.total||0);}}).catch(e=>{if(live)fail(e);});
+  return()=>{live=false;};
+ },[sellerPage,sellerSearch,fail,retry]);
+ useEffect(()=>{let live=true;const c=new AbortController();setDefinition(null);setCalendar(null);setPreview(null);setDraft(baseDraft());setBrand({});
+  if(!version)return()=>c.abort();setLoading(true);
+  (async()=>{try{
+   const r=await tasksApi.canonicalVersion(version.templateId,version.id,{signal:c.signal});if(!live)return;
+   const d=r.data?.definition;if(!d?.policy?.schedule?.calendarId)throw Error('Published execution policy has no business calendar.');
+   const cal=await tasksApi.r4Calendar(d.policy.schedule.calendarId);
+   if(live){setDefinition(d);setCalendar(cal.data);}
+  }catch(e){if(live&&!c.signal.aborted)fail(e);}finally{if(live)setLoading(false);}})();
+  return()=>{live=false;c.abort();};
+ },[version,fail,retry]);
+ const disabled=busy||Boolean(pending),profile=definition?.profileKey,management=profile==='MANAGEMENT_REQUEST',ads=profile==='ADS_WALLET_REPORT',report=ads||profile==='GMS_DAILY_REPORT';
+ const change=(key,value)=>{setDraft(old=>({...old,[key]:value}));setPreview(null);setError('');};
+ const extra=(key,value)=>{setDraft(old=>({...old,extras:{...old.extras,[key]:value}}));setPreview(null);};
+ const changeBrand=(id,key,value)=>{setBrand(old=>({...old,[id]:{...old[id],[key]:value}}));setPreview(null);};
+ const sellerOptions=useMemo(()=>Object.entries({...Object.fromEntries(draft.sellerIds.map(id=>[id,known[id]||id])),...Object.fromEntries(sellers.map(s=>[s.Id||s.id,s.Name||s.name||s.Id||s.id]))}).map(([value,label])=>({value,label})),[sellers,draft.sellerIds,known]);
+ const canPreview=Boolean(definition&&calendar&&draft.assigneeId&&draft.sellerIds.length&&draft.frequency&&draft.localTime&&draft.missedRun&&draft.startDate&&draft.endDate&&draft.graceMinutes&&draft.reason.trim().length>=5);
+ function input(){
+  const extras=management?draft.extras:report?{brandConfigs:draft.sellerIds.map(sellerId=>({sellerId,walletAccountRef:ads?brand[sellerId]?.walletAccountRef||null:null,walletThresholdMinor:ads?brand[sellerId]?.walletThresholdMinor??null:null,destinationId:brand[sellerId]?.destinationId||null}))}:{};
+  return {versionId:version.id,assigneeId:draft.assigneeId,reviewerId:definition.policy.review.reviewerId,sellerIds:draft.sellerIds,calendarId:calendar.id,calendarRevision:calendar.revision,frequency:draft.frequency,localTime:draft.localTime,weekdays:['WEEKLY','TWICE_WEEKLY'].includes(draft.frequency)?draft.weekdays:null,monthDay:draft.frequency==='MONTHLY'?draft.monthDay:null,missedRun:draft.missedRun,startDate:draft.startDate,endDate:draft.endDate,graceMinutes:draft.graceMinutes,reason:draft.reason,extras};
+ }
+ async function review(){if(lock.current||!canPreview)return;lock.current=true;setBusy(true);setError('');setPreview(null);try{const r=await tasksApi.r18Preview(input());setPreview(r.data);}catch(e){fail(e);}finally{lock.current=false;setBusy(false);}}
+ async function activate(){
+  if(lock.current||(!preview&&!pending))return;const command=pending||{requestId:requestId('schedule'),expectedRevision:0,input:preview.config,previewHash:preview.previewHash};
+  lock.current=true;setBusy(true);setPending(command);setError('');
+  try{await tasksApi.r18Create(command);setPending(null);onDone();}
+  catch(e){if(!uncertain(e)){setPending(null);setPreview(null);}fail(e);}
+  finally{lock.current=false;setBusy(false);}
+ }
+ return <div className="r18-stack">
+  <Alert type="info" showIcon message="Recurring admission is separate from the published execution definition." description="Choose the exact published workflow and its current calendar. Each approved local day creates at most one specialist task per template and employee. Enrollment covers at most 90 days; missed or closed dates are not automatically replayed."/>
+  {error&&<Alert type="error" showIcon message={error} action={!pending&&<Button size="small" onClick={()=>setRetry(v=>v+1)}>Reload choices</Button>}/>}
+  <fieldset disabled={disabled} className="r18-fieldset">
+   <Field label="Published execution version"><Select disabled={disabled} value={version?.id} placeholder="Choose a published specialist template" options={[...(version&&!versions.some(v=>v.id===version.id)?[version]:[]),...versions].map(v=>({value:v.id,label:v.name+' / '+human(v.profileKey)+' / v'+v.version}))} onChange={id=>setVersion(versions.find(v=>v.id===id)||version)}/></Field>
+   <Pagination size="small" current={page} pageSize={pageSize} total={total} showSizeChanger={false} disabled={disabled} onChange={setPage}/>
+   {loading&&<Spin/>}
+   {definition&&calendar&&<>
+    <div className="r18-grid">
+     <Field label="Employee (published policy)"><Select disabled={disabled} value={draft.assigneeId||undefined} options={(definition.policy.assignment?.assigneeIds||[]).map(id=>({value:id,label:id}))} onChange={v=>change('assigneeId',v)}/></Field>
+     <Field label="Independent reviewer (published policy)"><Input readOnly value={definition.policy.review?.reviewerId||'Not configured'}/></Field>
+     <Field label="Approved calendar"><Input readOnly value={(calendar.name||calendar.id)+' / revision '+calendar.revision+' / '+calendar.timeZone}/></Field>
+     <Field label="Published working-minute deadline"><Input readOnly value={definition.policy.deadlines?.workingMinutes??'Not configured'}/></Field>
+    </div>
+    <Field label="Seller portfolio (search and select up to 20)"><Input.Search disabled={disabled} placeholder="Search Amazon India sellers" onSearch={value=>{setSellerSearch(value);setSellerPage(1);}}/><Select disabled={disabled} mode="multiple" maxCount={20} value={draft.sellerIds} options={sellerOptions} onChange={v=>change('sellerIds',v)}/></Field>
+    <Pagination size="small" current={sellerPage} pageSize={pageSize} total={sellerTotal} showSizeChanger={false} disabled={disabled} onChange={setSellerPage}/>
+    <div className="r18-grid">
+     <Field label="Cadence"><Select disabled={disabled} value={draft.frequency||undefined} options={choices(['DAILY','WEEKLY','TWICE_WEEKLY','MONTHLY'])} onChange={v=>change('frequency',v)}/></Field>
+     <Field label="Local run time"><Input disabled={disabled} type="time" value={draft.localTime} onChange={e=>change('localTime',e.target.value)}/></Field>
+     {['WEEKLY','TWICE_WEEKLY'].includes(draft.frequency)&&<Field label="ISO working weekdays"><Select disabled={disabled} mode="multiple" maxCount={draft.frequency==='WEEKLY'?1:2} value={draft.weekdays} options={['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'].map((label,i)=>({label,value:i+1}))} onChange={v=>change('weekdays',v)}/></Field>}
+     {draft.frequency==='MONTHLY'&&<Field label="Day of month"><InputNumber disabled={disabled} min={1} max={31} precision={0} value={draft.monthDay} onChange={v=>change('monthDay',v)}/></Field>}
+     <Field label="Start date"><Input disabled={disabled} type="date" value={draft.startDate} onChange={e=>change('startDate',e.target.value)}/></Field>
+     <Field label="End date"><Input disabled={disabled} type="date" value={draft.endDate} onChange={e=>change('endDate',e.target.value)}/></Field>
+     <Field label="Missed-run policy"><Select disabled={disabled} value={draft.missedRun||undefined} options={choices(['SKIP','DEFER','MANUAL_REPLAY'])} onChange={v=>change('missedRun',v)}/></Field>
+     <Field label="Allowed admission delay (minutes)"><InputNumber disabled={disabled} min={1} max={1440} precision={0} value={draft.graceMinutes} onChange={v=>change('graceMinutes',v)}/></Field>
+    </div>
+    {management&&<Card size="small" title="Management deliverable">
+     <div className="r18-grid">
+      <Field label="Category"><Select disabled={disabled} value={draft.extras.category||undefined} options={choices(['GENERAL','RC_NEW_BRAND','RC_INVENTORY','VENDOR_COST_CHECK','DEAL_SUBMISSION','PICKUP_ADDRESS','LMS_TRAINING','STATUS_SHARING','OTHER'])} onChange={v=>extra('category',v)}/></Field>
+      <Field label="Deliverable type"><Select disabled={disabled} value={draft.extras.deliverableKind||undefined} options={choices(['TEXT','DATE','BOOLEAN','DECIMAL'])} onChange={v=>extra('deliverableKind',v)}/></Field>
+      <Field label="Deliverable label"><Input disabled={disabled} maxLength={180} value={draft.extras.deliverableLabel} onChange={e=>extra('deliverableLabel',e.target.value)}/></Field>
+      <Field label="Minimum evidence count"><InputNumber disabled={disabled} min={0} max={5} precision={0} value={draft.extras.minimumEvidence} onChange={v=>extra('minimumEvidence',v)}/></Field>
+     </div>
+     <Field label="Objective"><Input.TextArea disabled={disabled} maxLength={1500} value={draft.extras.objective} onChange={e=>extra('objective',e.target.value)}/></Field>
+     <Field label="Success criteria"><Input.TextArea disabled={disabled} maxLength={3000} value={draft.extras.successCriteria} onChange={e=>extra('successCriteria',e.target.value)}/></Field>
+    </Card>}
+    {report&&draft.sellerIds.map(id=><ReportBrand key={id} sellerId={id} name={known[id]} ads={ads} config={brand[id]||{}} onRevoked={onRevoked} onChange={(k,v)=>{if(!disabled)changeBrand(id,k,v);}}/>)}
+    <Field label="Reason for approval"><Input.TextArea disabled={disabled} maxLength={1000} value={draft.reason} onChange={e=>change('reason',e.target.value)}/></Field>
+    <Button type="primary" disabled={disabled||!canPreview} loading={busy&&!pending} onClick={review}>Review planned occurrences</Button>
+   </>}
+  </fieldset>
+  {preview&&<Card size="small" title={'Reviewed occurrences ('+preview.slots.length+')'}>
+   <Table size="small" rowKey="localDate" dataSource={preview.slots} columns={slotColumns.slice(0,5)} scroll={{x:900}} pagination={false}/>
+   <Typography.Paragraph type="secondary">Only pending slots are eligible for future specialist admission. Preview does not create tasks.</Typography.Paragraph>
+   <Button type="primary" loading={busy&&Boolean(pending)} disabled={!pending&&!preview.slots.some(s=>s.state==='PENDING')} onClick={activate}>{pending?'Retry same approval':'Approve schedule'}</Button>
+   {pending&&<Alert type="warning" showIcon message="Approval outcome unconfirmed. Retry the exact same command rather than creating another plan."/>}
+  </Card>}
+  <Button disabled={disabled} onClick={onClose}>Close</Button>
+ </div>;
+}
+
+function Schedules(){
+ const {setPageMeta}=useHeader(),[status,setStatus]=useState(null),[plans,setPlans]=useState([]),[page,setPage]=useState(1),[total,setTotal]=useState(0),[attempt,setAttempt]=useState(0),[loading,setLoading]=useState(true),[error,setError]=useState(''),[denied,setDenied]=useState(false),[creating,setCreating]=useState(false),[selected,setSelected]=useState(null),[detail,setDetail]=useState(null),[stopReason,setStopReason]=useState(''),[pendingStop,setPendingStop]=useState(null),[busy,setBusy]=useState(false);
+ const stopLock=useRef(false);
+ const deny=useCallback(()=>{setDenied(true);setPlans([]);setStatus(null);setDetail(null);setSelected(null);setCreating(false);setPendingStop(null);setError('Your current task management access is unavailable.');},[]);
+ const fail=useCallback(e=>{if(revoked(e))deny();else setError(e.message||'Schedule operation failed.');},[deny]);
+ useEffect(()=>{setPageMeta({title:'Recurring schedules',subtitle:'Approved calendar-based specialist assignments',breadcrumbs:[{label:'Workspace'},{label:'Tasks'},{label:'Schedules'}]});},[setPageMeta]);
+ useEffect(()=>{if(denied)return;let live=true;const c=new AbortController();setLoading(true);setError('');
+  (async()=>{try{const s=await tasksApi.r18Status({signal:c.signal});if(!live)return;setStatus(s.data);
+   if(s.data?.enabled){const r=await tasksApi.r18Plans({page,limit:pageSize},{signal:c.signal});if(live){setPlans(r.data?.plans||[]);setTotal(r.data?.pagination?.total||0);}}
+   else {setPlans([]);setTotal(0);}
+  }catch(e){if(live&&!c.signal.aborted){setPlans([]);fail(e);}}finally{if(live)setLoading(false);}})();return()=>{live=false;c.abort();};
+ },[page,attempt,denied,fail]);
+ useEffect(()=>{if(!selected||denied)return;let live=true;const c=new AbortController();setDetail(null);
+  tasksApi.r18Detail(selected,{signal:c.signal}).then(r=>{if(live)setDetail(r.data);}).catch(e=>{if(live&&!c.signal.aborted)fail(e);});return()=>{live=false;c.abort();};
+ },[selected,attempt,denied,fail]);
+ async function stop(){
+  if(stopLock.current||!detail||(!pendingStop&&stopReason.trim().length<5))return;
+  const command=pendingStop||{requestId:requestId('schedule_stop'),expectedRevision:detail.revision,reason:stopReason};
+  stopLock.current=true;setPendingStop(command);setBusy(true);setError('');
+  try{await tasksApi.r18Stop(detail.id,command);setPendingStop(null);setStopReason('');setAttempt(v=>v+1);}
+  catch(e){if(!uncertain(e))setPendingStop(null);fail(e);}finally{stopLock.current=false;setBusy(false);}
+ }
+ if(denied)return <Alert type="error" showIcon message={error} action={<Button onClick={()=>{setDenied(false);setAttempt(v=>v+1);}}>Recheck access</Button>}/>;
+ return <div className="r18-page">
+  <Card className="r18-card" title={<Space><CalendarClock size={18}/>Recurring schedules</Space>} extra={<Space><Button icon={<RefreshCw size={15}/>} loading={loading} onClick={()=>setAttempt(v=>v+1)}>Refresh</Button><Button type="primary" icon={<Plus size={15}/>} disabled={!status?.enabled||!status?.automaticAdmission||loading} onClick={()=>setCreating(true)}>New schedule</Button></Space>}>
+   <div className="r18-stack">
+    {error&&<Alert type="error" showIcon message={error}/>}
+    {status&&!status.enabled&&<Alert type="warning" showIcon message="Recurring admission is disabled" description="No automated task generation is active. A deployment owner must enable the reviewed scheduler after acceptance."/>}
+    {status?.enabled&&!status.automaticAdmission&&<Alert type="warning" showIcon message={'Runtime '+human(status.runtimeMode)} description="New admissions are paused. Existing records are retained."/>}
+    <Typography.Text type="secondary">A linked occurrence means an assignment was created, not that work was approved or independently verified. Blocked and missed slots require manager review.</Typography.Text>
+    <Table rowKey="id" loading={loading} size="middle" dataSource={plans} scroll={{x:1150}} pagination={false} locale={{emptyText:<Empty description="No approved schedules"/>}} columns={[
+     {title:'Workflow',dataIndex:'profileKey',render:human,width:200},{title:'Employee',dataIndex:'assigneeId',width:130},{title:'State',dataIndex:'state',render:v=><State value={v}/>,width:105},
+     {title:'Pending',dataIndex:'pending',width:85},{title:'Assigned',dataIndex:'linked',width:90},{title:'Blocked',dataIndex:'blocked',width:85},{title:'Missed / deferred',render:(_,r)=>(r.missed||0)+' / '+(r.deferred||0),width:130},
+     {title:'Next run (IST)',dataIndex:'nextAtUtc',render:dateTime,width:185},{title:'Details',render:(_,r)=><Button size="small" onClick={()=>{setSelected(r.id);setStopReason('');setPendingStop(null);}}>Open</Button>,width:90}
+    ]}/>
+    <Pagination current={page} pageSize={pageSize} total={total} showSizeChanger={false} onChange={setPage}/>
+   </div>
+  </Card>
+  <Drawer title="Approve recurring workflow" open={creating} onClose={()=>setCreating(false)} width="min(900px, 100vw)" destroyOnHidden={false} closable={false} maskClosable={false} keyboard={false}>{creating&&<ScheduleEditor onRevoked={deny} onClose={()=>setCreating(false)} onDone={()=>{setCreating(false);setAttempt(v=>v+1);}}/>}</Drawer>
+  <Drawer title="Schedule history" open={Boolean(selected)} width="min(1050px, 100vw)" onClose={()=>{if(!pendingStop&&!busy){setSelected(null);setDetail(null);}}} maskClosable={!pendingStop&&!busy} closable={!pendingStop&&!busy} keyboard={!pendingStop&&!busy}>
+   {detail?<div className="r18-stack">
+    <Space wrap><State value={detail.state}/><Typography.Text strong>{human(detail.profileKey)}</Typography.Text><Typography.Text>{human(detail.config.frequency)} / {detail.config.localTime}</Typography.Text></Space>
+    <Typography.Text>Approved calendar revision {detail.config.calendarRevision}; employee {detail.config.assigneeId}; reviewer {detail.config.reviewerId}</Typography.Text>
+    <Typography.Text>{detail.config.startDate} to {detail.config.endDate}. Approval reason: {detail.config.reason}</Typography.Text>
+    <Table rowKey="id" size="small" dataSource={detail.slots} columns={slotColumns} scroll={{x:1070}} pagination={{pageSize:10}}/>
+    {detail.state==='ACTIVE'&&<><Alert type="warning" showIcon message="Stopping a plan defers its pending occurrences. Assigned tasks and audit history remain intact."/><Field label="Stop reason"><Input.TextArea disabled={Boolean(pendingStop)||busy} value={stopReason} maxLength={1000} onChange={e=>setStopReason(e.target.value)}/></Field><Button danger loading={busy} disabled={!pendingStop&&stopReason.trim().length<5} onClick={stop}>{pendingStop?'Retry same stop command':'Stop future assignments'}</Button></>}
+    {detail.stopReason&&<Typography.Text>Stopped: {detail.stopReason}</Typography.Text>}
+    {pendingStop&&<Alert type="warning" showIcon message="Stop outcome not confirmed. Retry the same command."/>}
+   </div>:<Spin/>}
+  </Drawer>
+ </div>;
+}
+export default function RecurringTasksPage(){
+ const {user,hasPermission}=useAuth();const identity=user?.id||user?.Id||user?._id||'unknown';
+ if(!hasPermission('tasks_view')||!hasPermission('tasks_manage'))return <Alert type="error" showIcon message="Current task management permission required."/>;
+ return <Schedules key={String(identity)}/>;
+}

@@ -24,3 +24,7 @@ All require current tasks_view plus global tasks_manage. R17 inventory now cover
 ## Release blockers
 
 Live trusted Buy Box/stock providers remain unavailable until authorized source and intended-account observation provenance are validated. Existing R5/R6 workers do not claim recovery without approved provider proof. Actual Vendor Central/DF/PO/listing account acceptance, live report reconciliation, R6 shared legacy OOS incident reconciliation, and production rollback remain unverified. No automated price/listing/marketplace changes, messages or payment actions are introduced. Failed slot diagnostics require accountable manager follow-up; no automatic external escalation is claimed. Leave feature switch off until full latest-head CI and production acceptance.
+
+## Manager workspace
+
+In clean Tasks mode, Schedules appears only for users with task view and management grants. A manager selects a published workflow, current pinned calendar, employee, reviewer, explicit sellers, schedule and profile-specific fields. Preview is read-only. Approval requires the exact server preview, and uncertain approval/stop outcomes retain the original request command for retry. The schedule history displays pending, linked, missed, deferred and blocked states. Source/provider certification is separate.
