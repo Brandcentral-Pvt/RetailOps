@@ -25,7 +25,7 @@ jobs:
           node-version: '22'
       - run: npm ci --prefix backend --no-audit --no-fund
       - name: Production gate and startup regressions
-        run: node --test backend/testUtils/migrationRestart.node.cjs backend/testUtils/r20Retirement.node.cjs backend/testUtils/r21Certification.node.cjs backend/testUtils/guidedActivityPolicy.node.cjs backend/testUtils/taskDetailPolicy.node.cjs src/modules/tasks/utils/__tests__/taskActivityAreas.test.mjs scripts/task-release-manifest.test.mjs
+        run: node --test backend/testUtils/migrationRestart.node.cjs backend/testUtils/r20Retirement.node.cjs backend/testUtils/r21Certification.node.cjs backend/testUtils/guidedActivityPolicy.node.cjs backend/testUtils/assignmentRouting.node.cjs backend/testUtils/taskDetailPolicy.node.cjs src/modules/tasks/utils/__tests__/taskActivityAreas.test.mjs scripts/task-release-manifest.test.mjs
       - name: Canonical and retired boundary regression
         run: npm test --prefix backend -- --runInBand __tests__/routes/tasksR17EndpointMatrix.test.js __tests__/routes/tasksR20RetiredRoutes.test.js
   sql-performance:

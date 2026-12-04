@@ -85,7 +85,7 @@ function makeCreation(deps){
    const request=()=>tx.request().input('profiles',sql.NVarChar(sql.MAX),JSON.stringify(keys)).input('search',sql.NVarChar(100),search.trim());
    const from=" FROM dbo.PemsTaskTemplateVersions v JOIN dbo.PemsTaskTemplates t ON t.Id=v.TemplateId JOIN dbo.PemsTaskTemplateProfiles p ON p.TemplateId=t.Id AND p.ProfileKey=v.ProfileKey "+
     "WHERE v.Status='PUBLISHED' AND v.ContractSchemaVersion=1 AND t.IsActive=0 AND t.AutoAssign=0 AND t.RetiredAt IS NULL AND ISNULL(JSON_VALUE(v.DefinitionJson,'$.oneOff'),'false')<>'true' "+
-    "AND v.ProfileKey IN(SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@profiles)) AND (@search='' OR CHARINDEX(@search,t.Name)>0 OR CHARINDEX(@search,JSON_VALUE(v.DefinitionJson,'$.name'))>0)";
+    "AND JSON_VALUE(v.DefinitionJson,'$.policy.schedule.frequency')='MANUAL' AND JSON_VALUE(v.DefinitionJson,'$.policy.assignment.strategy')='EXPLICIT' AND JSON_VALUE(v.DefinitionJson,'$.policy.review.reviewerId') IS NOT NULL AND v.ProfileKey IN(SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@profiles)) AND (@search='' OR CHARINDEX(@search,t.Name)>0 OR CHARINDEX(@search,JSON_VALUE(v.DefinitionJson,'$.name'))>0)";
    const total=(await request().query("SELECT COUNT_BIG(*) total"+from)).recordset[0].total;
    const rows=(await request().input('skip',sql.Int,p.skip).input('take',sql.Int,p.limit).query("SELECT v.Id,v.TemplateId,v.ProfileKey,v.DefinitionJson,v.DefinitionHash,v.VersionNumber"+from+" ORDER BY t.Name,v.VersionNumber DESC,v.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;")).recordset;
    return {templates:rows.map(r=>{const d=checked(r);return {id:r.Id,templateId:r.TemplateId,profileKey:r.ProfileKey,version:r.VersionNumber,name:d.name,priority:d.priority,description:d.description,criteria:d.policy.completion?.criteria,minimumEvidence:d.policy.evidence?.minimumCount||0,activities:d.activities.length};}),pagination:{page,limit,total:Number(total)}};
@@ -124,6 +124,7 @@ function makeCreation(deps){
    const context=issueManual(tx,requestId,mode==='CUSTOM'?'CUSTOM':'MANUAL');
    if(mode==='CUSTOM'){
     if(env.TASKS_TEMPLATE_STUDIO_ENABLED==='false')throw conflict('Task authoring is disabled.');
+    if(env.TASKS_R4_CALENDAR_ENABLED!=='true')throw conflict('Business calendar access is disabled.');
     const calendar=await getCalendar(tx,custom.calendarId);
     const prepared=customDefinition(custom,{managerId:u.Id,assigneeId,reviewerId,calendar});
     const draft=await templates.createDraftInTransaction(tx,u,{definition:prepared.definition});

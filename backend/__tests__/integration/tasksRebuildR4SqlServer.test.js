@@ -9,6 +9,7 @@ const r4 = require('../../services/tasks/managementR4');
 const calendarService = require('../../services/tasks/r4BusinessCalendars');
 const {makeTaskDetails}=require('../../services/tasks/taskDetailService');
 const {makeSchedules}=require('../../services/tasks/r18ScheduleService');
+const {makeCreation}=require('../../services/tasks/r23CreationService');
 const {localDate}=require('../../services/tasks/r18SchedulePolicy');
 const {resolveLocal}=require('../../services/tasks/r4CalendarPlanner');
 
@@ -62,7 +63,7 @@ async function connect(database){
 
 suite('R4 management requests use the real R1/R2 SQL and current-access boundaries', () => {
   jest.setTimeout(240000);
-  let master,pool,database,svc,studio,calendars,taskDetails,version,taskId,submission,revision;
+  let master,pool,database,svc,studio,calendars,taskDetails,creation,version,taskId,submission,revision;
   const originalFlags = Object.fromEntries(['NODE_ENV','TASKS_R4_MANAGEMENT_ENABLED','TASKS_R4_CALENDAR_ENABLED','TASKS_TEMPLATE_STUDIO_ENABLED',
     'PEMS_REPLACEMENT_FOUNDATION_ENABLED','PEMS_PIN_VIEW_SNAPSHOTS','PEMS_STRICT_ACTIVITY_GATES','PEMS_V2_EXECUTION_ENABLED',
     'TASKS_RUNTIME_CONTROL_ENABLED'].map(x=>[x,process.env[x]]));
@@ -98,7 +99,7 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
     for(const name of names){await query('INSERT dbo.SchemaMigrations(Id,Name) VALUES(@id,@name)',
       {id:name.slice(0,3),name:name+'.js'});}
     const deps={sql,getPool:async()=>pool,resolveAccessProfile,security,explicitSeller};
-    taskDetails=makeTaskDetails(deps);svc=r4.makeManagementR4(deps);studio=makeCore(deps);calendars=calendarService.makeBusinessCalendars(deps);
+    creation=makeCreation(deps);taskDetails=makeTaskDetails(deps);svc=r4.makeManagementR4(deps);studio=makeCore(deps);calendars=calendarService.makeBusinessCalendars(deps);
   });
   afterAll(async()=>{
     sql.Request.prototype.query=originalQuery;
@@ -303,6 +304,37 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
     await expect(calendars.list({actorId:'worker'})).rejects.toHaveProperty('status',403);
   });
 
+  test('R23 central admission resolves exact seller owners and supervisors, saves custom work atomically and prevents reuse',async()=>{
+    const calendar=await calendars.create({actorId:'admin',requestId:'r23-calendar',expectedRevision:0,definition:{name:'Custom work calendar',timeZone:'Asia/Kolkata',workingDays:[1,2,3,4,5],startLocal:'09:00',endLocal:'18:00',closedDates:[]}});
+    const routes=await creation.routing({actorId:'admin',sellerIds:['s1','s2']});
+    expect(routes.routes.map(r=>[r.assigneeId,r.reviewerId])).toEqual([['worker','reviewer']]);
+    await expect(creation.routing({actorId:'worker',sellerIds:['s1']})).rejects.toHaveProperty('status',403);
+    await expect(creation.routing({actorId:'admin',sellerIds:['paused']})).rejects.toHaveProperty('status',403);
+    const custom={name:'Custom seller daily check',description:'Perform the required seller checks.',priority:'P2',criteria:'Record all required checks and supporting proof.',calendarId:calendar.id,workingMinutes:60,minimumEvidence:0,deliverableKind:'TEXT',deliverableLabel:'Work summary',activities:[{title:'Inventory result',instructions:'Record the result of the inventory check.',outputKind:'BOOLEAN',required:true}]};
+    const body={actorId:'admin',requestId:'r23-custom',expectedRevision:0,mode:'CUSTOM',sellerIds:['s1'],assigneeId:'worker',reviewerId:'reviewer',dueAtUtc:new Date(Date.now()+86400000).toISOString(),custom};
+    await expect(creation.create({...body,actorId:'worker'})).rejects.toHaveProperty('status',403);
+    await expect(creation.create({...body,assigneeId:'colleague'})).rejects.toHaveProperty('status',403);
+    await expect(creation.create({...body,reviewerId:'admin'})).rejects.toHaveProperty('status',403);
+    await query("DELETE dbo.UserSupervisors WHERE UserId='worker' AND SupervisorId='reviewer'");
+    try{
+      expect((await creation.routing({actorId:'admin',sellerIds:['s1']})).routes).toEqual([]);
+      await expect(creation.create(body)).rejects.toHaveProperty('status',403);
+      await expect(svc.assign({actorId:'admin',requestId:'r23-direct-bypass',expectedRevision:0,versionId:version.id,assigneeId:'worker',reviewerId:'reviewer',sellerIds:['s1'],dueAtUtc:body.dueAtUtc,category:'GENERAL',objective:'Verify seller inventory status',successCriteria:'Record the actual observed result',deliverableKind:'TEXT',deliverableLabel:'Work summary'})).rejects.toHaveProperty('status',409);
+    }finally{await query("INSERT dbo.UserSupervisors VALUES('worker','reviewer')");}
+    const created=await creation.create(body);
+    expect(created).toMatchObject({status:'ASSIGNED',assigneeId:'worker',reviewerId:'reviewer'});
+    expect((await creation.create(body)).id).toBe(created.id);
+    const detail=await taskDetails.detail({actorId:'worker',taskId:created.id});
+    expect(detail.task.title).toBe(custom.name);expect(detail.activityExecution).toBe('GUIDED_V1');expect(detail.activities[0].outputKind).toBe('BOOLEAN');
+    await expect(taskDetails.detail({actorId:'colleague',taskId:created.id})).rejects.toHaveProperty('status',403);
+    expect((await creation.list({actorId:'admin'})).templates.some(v=>v.id===created.versionId)).toBe(false);
+    await expect(svc.assign({actorId:'admin',requestId:'r23-reuse',expectedRevision:0,versionId:created.versionId,assigneeId:'worker',reviewerId:'reviewer',sellerIds:['s1'],dueAtUtc:body.dueAtUtc,category:'GENERAL',objective:'Verify seller inventory status',successCriteria:'Record the actual observed result',deliverableKind:'TEXT',deliverableLabel:'Work summary'})).rejects.toHaveProperty('status',409);
+    const templateInput={actorId:'admin',requestId:'r23-template',expectedRevision:0,mode:'TEMPLATE',versionId:version.id,sellerIds:['s1'],assigneeId:'worker',reviewerId:'reviewer',dueAtUtc:body.dueAtUtc,extras:{category:'GENERAL',objective:'Verify seller inventory status',successCriteria:'Record the actual observed result',deliverableKind:'TEXT',deliverableLabel:'Work summary',minimumEvidence:0}};
+    const fromTemplate=await creation.create(templateInput);expect(fromTemplate.versionId).toBe(version.id);
+    expect((await creation.create(templateInput)).id).toBe(fromTemplate.id);
+    expect((await svc.detail({actorId:'worker',taskId:fromTemplate.id})).task.reviewerId).toBe('reviewer');
+    await expect(creation.create({...templateInput,requestId:'r23-forged',extras:{...templateInput.extras,actorId:'admin'}})).rejects.toHaveProperty('status',400);
+  });
   test('accountable handoffs route to scoped colleagues, block premature submission and emit immutable transition events',async()=>{
     const data={actorId:'admin',requestId:'r4-handoff-task',expectedRevision:0,versionId:version.id,
       assigneeId:'worker',reviewerId:'reviewer',sellerIds:['s1'],
@@ -384,7 +416,7 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
     const linked=(await schedule.detail({actorId:'admin',planId:p.id})).slots[0];
     expect(linked.state).toBe('LINKED');
     const task=await svc.detail({actorId:'worker',taskId:linked.taskId});
-    expect(task).toBeDefined();
+    expect(task.task.reviewerId).toBe('reviewer');
     const evidence=await rows("SELECT o.OccurrenceKey,o.GroupKey,o.VersionId,o.TaskInstanceId,o.ScheduledAtUtc FROM dbo.PemsTaskOccurrenceIdentities o WHERE o.TemplateId=@tid AND o.OccurrenceKey=@key",{tid:v.templateId,key:'schedule:'+startDate});
     expect(evidence).toHaveLength(1);expect(evidence[0].TaskInstanceId).toBe(linked.taskId);
     expect(evidence[0].GroupKey).toBe('worker');expect(evidence[0].VersionId).toBe(v.id);
@@ -394,9 +426,9 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
     clock=new Date(Date.parse(preview.slots[1].atUtc)+31*60000);
     expect((await schedule.runOnce()).state).toBe('MISSED');
     clock=new Date(preview.slots[2].atUtc);
-    await query("UPDATE dbo.Users SET IsActive=0 WHERE Id='worker'");
+    await query("DELETE dbo.UserSupervisors WHERE UserId='worker' AND SupervisorId='reviewer'");
     try{expect((await schedule.runOnce()).state).toBe('BLOCKED');}
-    finally{await query("UPDATE dbo.Users SET IsActive=1 WHERE Id='worker'");}
+    finally{await query("INSERT dbo.UserSupervisors VALUES('worker','reviewer')");}
     const stop={actorId:'admin',planId:p.id,requestId:'r18-stop',expectedRevision:0,reason:'Stop future work without changing history'};
     expect((await schedule.stop(stop)).state).toBe('STOPPED');
     expect((await schedule.stop(stop)).replayed).toBe(true);
