@@ -1,5 +1,6 @@
 import React,{useCallback,useEffect,useState} from 'react';
-import {Alert,Button,Card,Drawer,Empty,Input,Select,Spin,Table,Tag,Typography} from 'antd';
+import {Alert,Button,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
+import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelect} from '../components/TaskWorkspaceUi';
 import {useSearchParams,useNavigate} from 'react-router-dom';
 import {useAuth} from '../../../contexts/AuthContext';
 import {ArrowLeft,RefreshCw,MessagesSquare,ClipboardList} from 'lucide-react';
@@ -128,7 +129,7 @@ function NewRecordDrawer({task,profile,sellers,onDone,onClose,denied}){
      form.sourceReceipt&&form.sourceKey&&form.receivedAt&&
      (form.channel!=='MEETING'||form.meetingAt))&&
    (!form.linkedProfile||(form.linkedTaskId&&form.linkedItemId));
- return <Drawer open onClose={onClose} title={'Document '+(isCase?'external provider case':'incoming seller query')}
+ return <Drawer locked={Boolean(command.busy||command.pending)} open onClose={onClose} title={'Document '+(isCase?'external provider case':'incoming seller query')}
    width="min(96vw,560px)" destroyOnHidden>
    <div className="r8-stack" data-testid="r8-new-record">
      <Alert type="warning" showIcon message="External activity is recorded, not performed"
@@ -247,7 +248,7 @@ function EventDrawer({item,task,profile,approvedSources,canWrite,onClose,onDone,
    tasksApi.r8ConversationEvent(task.id,sourceId,payload));
  const events=timeline?.events||[];
  const scope=isCase?timeline?.case:timeline?.conversation;
- return <Drawer open width="min(96vw,600px)" destroyOnHidden onClose={onClose}
+ return <Drawer locked={Boolean(command.busy||command.pending)} open width="min(96vw,600px)" destroyOnHidden onClose={onClose}
    title={(isCase?'Provider case':'Seller conversation')+' event timeline'}>
    <div className="r8-stack" data-testid="r8-event-timeline">
      {error&&<Alert type="error" showIcon message={error}/>}
@@ -485,7 +486,7 @@ function ManagerSetup({profile,onOpen,denied}){
    try{
      const [vs,users,ss,work]=await Promise.all([
        tasksApi.canonicalVersions({limit:100}),tasksApi.canonicalOptions({limit:100}),
-       tasksApi.getSellers(),tasksApi.r8Tasks(profile,'management')
+       tasksApi.taskSellerSeed(),tasksApi.r8Tasks(profile,'management')
      ]);
      setVersions((vs.data?.versions||[]).filter(x=>x.profileKey===profile));
      setPeople(users.data?.users||[]);
@@ -596,7 +597,7 @@ function ManagerSetup({profile,onOpen,denied}){
              <Select disabled value={assignment.reviewerId||undefined}
                options={people.filter(u=>u.canReview).map(u=>({value:u.id,label:u.name}))}/></label>
            <label className="r8-field">Authorized seller assignments
-             <Select mode="multiple" value={assignment.sellerIds}
+             <TaskSellerSelect onDenied={denied} aria-label="Assigned seller scope" mode="multiple" value={assignment.sellerIds}
                options={sellers.map(s=>({value:s.id,
                  label:s.name+' ('+s.marketplace+')'}))}
                onChange={v=>setAssign('sellerIds',v)}/></label>

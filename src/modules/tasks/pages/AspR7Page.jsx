@@ -1,5 +1,6 @@
 import React,{useCallback,useEffect,useState} from 'react';
-import {Alert,Button,Card,Drawer,Empty,Input,Select,Spin,Table,Tag,Typography} from 'antd';
+import {Alert,Button,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
+import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelect} from '../components/TaskWorkspaceUi';
 import {useSearchParams,useNavigate} from 'react-router-dom';
 import {useAuth} from '../../../contexts/AuthContext';
 import {ArrowLeft,RefreshCw,Scale} from 'lucide-react';
@@ -52,7 +53,7 @@ function SourceForm({item,task,handoff,sources=[],onClose,onDone,denied}){
      provenance:f.provenance,observedAtUtc:iso(f.observedAt),
      receiptId:f.receiptId,note:f.note}
  },b=>handoff?tasksApi.r7Recheck(task.id,handoff.id,b):tasksApi.r7Observe(task.id,b));
- return <Drawer open={!!item} onClose={onClose} width="min(96vw,530px)"
+ return <Drawer locked={Boolean(cmd.busy||cmd.retry)} open={!!item} onClose={onClose} width="min(96vw,530px)"
    title={handoff?'Post-correction recheck':'Observed ASP evidence'} destroyOnHidden>
    {item&&<div className="r7-stack" data-testid="r7-source-form">
      <Alert showIcon type="info" message={'Approved ASP: ₹'+item.approvedPrice}
@@ -270,7 +271,7 @@ function Workbench({taskId,mode,onBack,denied}){
      <SourceForm item={recheck?.row} task={task} handoff={recheck?.handoff}
        sources={data.policy.observationSources||[]}
        onClose={()=>setRecheck(null)} onDone={reload} denied={denied}/>
-     <Drawer open={!!vendor} onClose={()=>setVendor(null)} destroyOnHidden
+     <Drawer locked={Boolean(cmd.busy||cmd.retry)} open={!!vendor} onClose={()=>setVendor(null)} destroyOnHidden
        width="min(96vw,520px)" title="Approved dispute vendor handoff">
        {vendor&&<div className="r7-stack">
          <Alert type="warning" showIcon message="Manual external handoff only"
@@ -309,7 +310,7 @@ function ManagerSetup({onOpen,denied}){
      const [vs,opts,sales,existing]=await Promise.all([
        tasksApi.canonicalVersions({limit:100}),
        tasksApi.canonicalOptions({limit:100}),
-       tasksApi.getSellers(),tasksApi.r7Tasks('management')
+       tasksApi.taskSellerSeed(),tasksApi.r7Tasks('management')
      ]);
      setVersions((vs.data?.versions||[]).filter(v=>v.profileKey==='ASP_RECONCILIATION'));
      setPeople(opts.data?.users||[]);
@@ -433,7 +434,7 @@ function ManagerSetup({onOpen,denied}){
              <Select disabled value={assignment.reviewerId||undefined}
                options={people.filter(u=>u.canReview).map(u=>({value:u.id,label:u.name}))}/></label>
            <label className="r7-field">Seller scope
-             <Select mode="multiple" value={assignment.sellerIds}
+             <TaskSellerSelect onDenied={denied} aria-label="Assigned seller scope" mode="multiple" value={assignment.sellerIds}
                options={sellers.map(s=>({value:s.id,label:s.name+' ('+s.marketplace+')'}))}
                onChange={v=>assignField('sellerIds',v)}/></label>
            <TextField name="Assignment due date and time" type="datetime-local"

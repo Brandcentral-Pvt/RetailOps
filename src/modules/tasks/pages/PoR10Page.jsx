@@ -1,5 +1,6 @@
 import React,{useCallback,useEffect,useState} from 'react';
-import {Alert,Button,Card,Drawer,Empty,Input,Select,Spin,Table,Tag,Typography} from 'antd';
+import {Alert,Button,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
+import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelect} from '../components/TaskWorkspaceUi';
 import {useSearchParams,useNavigate} from 'react-router-dom';
 import {useAuth} from '../../../contexts/AuthContext';
 import tasksApi from '../services/tasksApi';
@@ -62,7 +63,7 @@ function ManagerSetup({onOpen,denied}){
      const [vs,optionsResponse,sellerResponse,assigned]=await Promise.all([
        tasksApi.canonicalVersions({limit:100}),
        tasksApi.canonicalOptions({limit:100}),
-       tasksApi.getSellers(),tasksApi.r10Tasks('management')
+       tasksApi.taskSellerSeed(),tasksApi.r10Tasks('management')
      ]);
      setVersions((vs.data?.versions||[]).filter(x=>x.profileKey==='PO_LIFECYCLE'));
      setPeople(optionsResponse.data?.users||[]);
@@ -159,7 +160,7 @@ function ManagerSetup({onOpen,denied}){
                options={people.filter(x=>x.canReview)
                  .map(x=>({value:x.id,label:x.name}))}/></label>
            <label className="r9-field">Assigned seller portfolios
-             <Select mode="multiple" value={assignment.sellerIds}
+             <TaskSellerSelect onDenied={denied} aria-label="Assigned seller scope" mode="multiple" value={assignment.sellerIds}
                options={sellers.map(x=>({value:x.id,
                  label:x.name+' ('+x.marketplace+')'}))}
                onChange={x=>update('sellerIds',x)}/></label>
@@ -200,7 +201,7 @@ function LineEvidence({task,line,onClose,onDone,denied}){
    ...(qty?{quantity:Number(f.quantity)}:{}),...(price?{unitMinor:Number(f.price),priceTaxBasis:line.priceTaxBasis,priceUnitBasis:line.priceUnitBasis}:{}),
    ...(f.kind==='EXCEPTION_RAISED'?{ownerId:f.owner,nextAction:f.nextAction}:{}),...(due?{dueAtUtc:iso(f.due)}:{})
  }}),body=>tasksApi.r10Event(task.id,line.id,body));
- return <Drawer open width="min(96vw,640px)" title={'PO '+line.externalPoId+' / '+line.externalLineId} onClose={onClose}>
+ return <Drawer locked={Boolean(cmd.busy||cmd.retry)} open width="min(96vw,640px)" title={'PO '+line.externalPoId+' / '+line.externalLineId} onClose={onClose}>
  <div className="r9-stack">
  <Alert type="info" showIcon message="Record actual external evidence" description="Recording a request is not external acceptance or confirmation. No invoice, upload, seller notification or vendor action is executed by RetailOps."/>
  <Typography.Text strong>Source timeline</Typography.Text>
@@ -257,7 +258,7 @@ function FollowupBoard({task,followups,mode,batches,portfolio,lines,onDone,denie
  {writable&&batches?.map(b=>b.results.filter(x=>['REJECTED','CONFLICT_REQUIRES_REVIEW'].includes(x.result)).map(x=><div key={b.id+':'+x.index} className="r9-heading"><span>Batch {b.id.slice(0,8)} row {x.index+1}: {display(x.result)}</span><Button size="small" disabled={followups?.some(f=>f.request.batchId===b.id&&f.request.rowIndex===x.index&&f.bound)} onClick={()=>begin('IMPORT_ROW',{batchId:b.id,rowIndex:x.index,sellerId:x.sellerId,marketplace:x.marketplace})}>Assign follow-up</Button></div>))}
  {error&&<Alert type="error" message={error}/>}
  {cmd.error&&<Alert type="error" message={cmd.error}/>}
- {form&&<Drawer open width="min(96vw,620px)" title="Record attributable PO request evidence" onClose={()=>setForm(null)}><div className="r9-stack">
+ {form&&<Drawer locked={Boolean(cmd.busy||cmd.retry)} open width="min(96vw,620px)" title="Record attributable PO request evidence" onClose={()=>setForm(null)}><div className="r9-stack">
  {form.action==='CREATE'&&form.kind==='MANUAL_PO'&&<>
  <label className="r9-field">Seller<Select value={form.sellerId||undefined} options={portfolio.map(p=>({label:p.Id,value:p.Id}))} onChange={id=>setForm(x=>({...x,sellerId:id,marketplace:portfolio.find(p=>p.Id===id)?.Marketplace||''}))}/></label>
  <Field label="Provider source account" value={form.sourceAccountId} onChange={x=>set('sourceAccountId',x)}/>
@@ -314,7 +315,7 @@ function TaskBoard({id,mode,denied,onBack}){
  <FollowupBoard task={task} followups={followups} mode={mode} batches={batches} portfolio={portfolio} lines={lines} onDone={refresh} denied={denied}/>
  <Card title="Import results"><Table size="small" rowKey="id" dataSource={batches} columns={[{title:'Batch',dataIndex:'id'},{title:'Recorded',render:(_,r)=>stamp(r.createdAtUtc)},{title:'Results',render:(_,r)=><div>{r.results.map(x=><div key={x.index}>Row {x.index+1}: {display(x.result)} {x.error||''}</div>)}</div>}]} pagination={{pageSize:5}}/></Card>
  {line&&<LineEvidence task={{...task,status:mode==='employee'?task.status:'READ_ONLY'}} line={line} onDone={refresh} onClose={()=>setLine(null)} denied={denied}/>}
- {importOpen&&<Drawer open title="Prepare PO source line import" onClose={()=>setImportOpen(false)} width="min(96vw,650px)"><div className="r9-stack"><Alert type="warning" showIcon message="Only redacted real source metadata" description="Provide sellerId, marketplace, sourceAccountId, externalPoId, externalLineId, asin, fcCode, currency, orderedQuantity, approvedUnitMinor, approvedPriceRef, priceTaxBasis, priceUnitBasis, sourceObservedAtUtc, poCloseAtUtc, sourceReceipt and sourceBatchHash (SHA-256). Existing accepted quantities are never reset."/><Field label="Source records JSON" rows={14} maxLength={280000} value={raw} onChange={setRaw}/>{cmd.error&&<Alert type="error" message={cmd.error}/>}<Button type="primary" onClick={doImport} loading={cmd.busy}>Validate and register lines</Button></div></Drawer>}
+ {importOpen&&<Drawer locked={Boolean(cmd.busy||cmd.retry)} open title="Prepare PO source line import" onClose={()=>setImportOpen(false)} width="min(96vw,650px)"><div className="r9-stack"><Alert type="warning" showIcon message="Only redacted real source metadata" description="Provide sellerId, marketplace, sourceAccountId, externalPoId, externalLineId, asin, fcCode, currency, orderedQuantity, approvedUnitMinor, approvedPriceRef, priceTaxBasis, priceUnitBasis, sourceObservedAtUtc, poCloseAtUtc, sourceReceipt and sourceBatchHash (SHA-256). Existing accepted quantities are never reset."/><Field label="Source records JSON" rows={14} maxLength={280000} value={raw} onChange={setRaw}/>{cmd.error&&<Alert type="error" message={cmd.error}/>}<Button type="primary" onClick={doImport} loading={cmd.busy}>Validate and register lines</Button></div></Drawer>}
  </div>;
 }
 export default function PoR10Page(){

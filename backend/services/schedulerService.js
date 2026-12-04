@@ -492,6 +492,7 @@ class SchedulerService {
     // A settings reschedule cannot accidentally activate an unavailable Tasks
     // runtime, and repeated enables replace the two timers instead of cloning.
     enableTaskSchedules() {
+        if(require('./tasks/r20Retirement').enabled())return;
         this.taskSchedulesReady = true;
         this.scheduleTaskJobs();
     }
@@ -502,6 +503,7 @@ class SchedulerService {
             if (this.jobs[name]) this.jobs[name].stop();
             delete this.jobs[name];
         }
+        if(require('./tasks/r20Retirement').enabled())return;
         // ── PEMS: recurring task template materialization (hourly) ──
         this.jobs.pemsRecurrence = cron.schedule('0 * * * *', async () => {
             if (process.env.PEMS_RECURRENCE_ENABLED === 'false') return;

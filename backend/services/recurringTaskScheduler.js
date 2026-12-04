@@ -8,9 +8,11 @@ const passwordExpiryNotificationService = require('./passwordExpiryNotificationS
 class RecurringTaskScheduler {
     constructor() {
         this.job = null;
+        this.objectiveOnly = false;
     }
 
-    start() {
+    start({objectiveOnly=false}={}) {
+        this.objectiveOnly=objectiveOnly;
         // Run every hour to check for recurring tasks
         this.job = cron.schedule('0 * * * *', async () => {
             try {
@@ -71,7 +73,10 @@ class RecurringTaskScheduler {
         const now = new Date();
         const pool = await getPool();
         const result = await pool.request().query(`SELECT * FROM Actions WHERE Status = 'COMPLETED'`);
+        // Shared Objective recurrence remains active. Never clone standalone
+        // Actions after retirement, including a candidate reclassified in SQL.
         for (const candidate of result.recordset) {
+            if(this.objectiveOnly&&!isObjectiveAction(candidate)){summary.skipped++;continue;}
             try {
                 const hint = JSON.parse(candidate.Recurring || '{}');
                 if (!hint.enabled || !hint.nextOccurrence || new Date(hint.nextOccurrence) > now) continue;
@@ -79,7 +84,7 @@ class RecurringTaskScheduler {
                     const rows = await tx.request().input('id', sql.VarChar, candidate.Id)
                         .query("SELECT * FROM Actions WITH (UPDLOCK, HOLDLOCK) WHERE Id = @id AND Status = 'COMPLETED'");
                     const action = rows.recordset[0];
-                    if (!action) return false;
+                    if (!action||this.objectiveOnly&&!isObjectiveAction(action)) return false;
                     const recurring = JSON.parse(action.Recurring || '{}');
                     if (!recurring.enabled || !recurring.nextOccurrence || !Number.isFinite(new Date(recurring.nextOccurrence).valueOf()) || new Date(recurring.nextOccurrence) > now) return false;
                     if (!isObjectiveAction(action)) { await require('./legacyTaskAdmission').assertAllowed(tx); await taskRuntimeControl.assertAllowed('admit', { transaction: tx, force: true }); }
@@ -174,12 +179,13 @@ class RecurringTaskScheduler {
             WHERE a.Status != 'COMPLETED' AND a.DueDate <= dbo.GetEnvDate()
         `);
         const summary = { sent: 0, blocked: 0, failed: 0 };
+        const candidates=this.objectiveOnly?result.recordset.filter(isObjectiveAction):result.recordset;
         // One scan keeps one task-delivery epoch. A cutover cannot revive the
         // remaining reminders in this scan, while Objective reminders remain
         // independent of Tasks control readiness.
         let taskToken,legacyToken;
         let taskControlError;
-        if (result.recordset.some(action => action.Email && !isObjectiveAction(action))) {
+        if (candidates.some(action => action.Email && !isObjectiveAction(action))) {
             try {
                 legacyToken = await require('./legacyTaskAdmission').assertDelivery();
                 taskToken = await taskRuntimeControl.assertAllowed('deliver', { force: true });
@@ -188,7 +194,7 @@ class RecurringTaskScheduler {
                 taskControlError = err;
             }
         }
-        for (const action of result.recordset) {
+        for (const action of candidates) {
             if (!action.Email) continue;
             try {
                 if (!isObjectiveAction(action)) {

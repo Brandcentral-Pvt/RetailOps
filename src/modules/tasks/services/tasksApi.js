@@ -530,10 +530,8 @@ const tasksApi = {
   },
 
   // ── Sellers & Users ──
-  getSellers: async (params = {}) => {
-    const q = new URLSearchParams(params).toString();
-    return call(`/pems/sellers${q ? `?${q}` : ''}`);
-  },
+  getSellers: (params = {}, options = {}) => call(withQuery('/pems/sellers',params),options),
+  taskSellerSeed: () => call(withQuery('/pems/sellers',cleanTasksWorkspace?{page:1,limit:50}:{})),
 
   getBrandManagers: async (params = {}) => {
     const q = new URLSearchParams(params).toString();

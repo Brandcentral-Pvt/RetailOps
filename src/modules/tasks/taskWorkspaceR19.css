@@ -1,0 +1,51 @@
+
+/* The clean Tasks workspace inherits the application theme. Keep overrides
+   scoped: legacy archive and other RetailOps modules retain their own layouts. */
+.tasks-module--clean{--tasks-surface:var(--ant-color-bg-container,#fff);--tasks-canvas:var(--ant-color-bg-layout,#f8fafc);--tasks-border:var(--ant-color-border-secondary,#e2e8f0);--tasks-text:var(--ant-color-text,#111827);--tasks-muted:var(--ant-color-text-secondary,#64748b);display:flex;flex-direction:column;min-width:0;max-width:100%;background:var(--tasks-canvas)}
+.tasks-module--clean .tasks-module__navigation{margin:0 10px 4px;padding:5px;gap:4px;flex-wrap:wrap;background:var(--tasks-surface);border:1px solid var(--tasks-border);border-radius:8px}
+.tasks-module--clean .tasks-module__link{font-size:12px;min-height:34px;padding:6px 11px;gap:7px;border-radius:6px;white-space:nowrap;font-weight:600}
+.tasks-module--clean .tasks-module__link .anticon{font-size:15px}
+.tasks-module--clean .tasks-module__link.is-active{color:var(--ant-color-primary,#1976d2);background:var(--ant-color-primary-bg,#e3f2fd);border-color:transparent;box-shadow:none}
+.tasks-module--clean .tasks-module__link:focus-visible{outline-color:var(--ant-color-primary,#1976d2)}
+.tasks-module--clean .tasks-module__content{width:100%;min-width:0;max-width:100%;flex:1 0 auto}
+.tasks-module--clean .ant-card{border-color:var(--tasks-border);box-shadow:none;min-width:0;max-width:100%}
+.tasks-module--clean .ant-card-body,.tasks-module--clean .ant-card-head-wrapper,.tasks-module--clean .ant-tabs-content,.tasks-module--clean .ant-tabs-tabpane{min-width:0;max-width:100%}
+.tasks-module--clean .ant-card-head-wrapper{flex-wrap:wrap;gap:8px}
+.tasks-module--clean .ant-card-extra{margin-inline-start:0}
+.tasks-module--clean :is(.r4-page,.r5-page,.r6-workspace,.r7-workspace,.r8-workspace,.r9-workspace,.r18-page){width:100%;max-width:none;min-width:0;padding:8px 10px 16px;margin:0;color:var(--tasks-text);background:transparent;gap:12px}
+.tasks-module--clean :is(.r4-header,.r5-header,.r6-heading,.r7-heading,.r8-heading,.r9-heading){min-width:0;flex-wrap:wrap;gap:10px}
+.tasks-module--clean :is(.r4-header h1,.r5-header h1,.r6-workspace h3,.r7-workspace h3,.r8-workspace h3,.r9-workspace h3){font-size:21px;line-height:1.35;letter-spacing:0}
+.tasks-module--clean :is(.r4-panel,.r4-section,.r5-panel,.r6-panel,.r7-panel,.r8-panel,.r9-panel){min-width:0;max-width:100%;border:1px solid var(--tasks-border);border-radius:10px;box-shadow:none;background:var(--tasks-surface)}
+.tasks-module--clean :is(.r4-section,.r5-panel,.r6-panel,.r7-panel,.r8-panel,.r9-panel){padding:14px}
+.tasks-module--clean :is(.r4-tabs,.r5-tabs,.r6-modes,.r7-modes,.r8-modes,.r9-modes){background:var(--tasks-surface);border:1px solid var(--tasks-border);border-radius:8px;padding:7px;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.tasks-module--clean :is(.r4-tab,.r5-tab){padding:8px 12px;border:0;border-radius:6px;min-height:34px;font-weight:600}
+.tasks-module--clean :is(.r4-tab--active,.r5-tab--active){background:var(--ant-color-primary-bg,#e3f2fd);color:var(--ant-color-primary,#1976d2)}
+.tasks-module--clean :is(.r4-eyebrow,.r5-eyebrow){color:var(--tasks-muted)}
+.tasks-module--clean :is(.r4-metrics>span,.r5-metrics>div,.r6-metrics>div,.r7-metrics>div,.r8-metrics>div,.r9-metrics>div){background:var(--ant-color-fill-quaternary,#f8fafc);border-color:var(--tasks-border);box-shadow:none}
+.tasks-module--clean :is(.r4-task-row,.r5-task-entry){border-radius:8px;border-color:var(--tasks-border)}
+.tasks-module--clean :is(.r4-task-row:hover,.r4-task-row--active,.r5-task-entry:hover){border-color:var(--ant-color-primary-border,#90caf9);background:var(--ant-color-primary-bg,#e3f2fd)}
+.tasks-module--clean .cts{--cts-bg:var(--tasks-canvas);--cts-border:var(--tasks-border);--cts-muted:var(--tasks-muted);--cts-ink:var(--tasks-text);--cts-accent:var(--ant-color-primary,#1976d2);padding:8px 10px 20px;min-height:0}
+.tasks-module--clean .cts-shell{max-width:none;min-width:0}
+.tasks-module--clean .cts-hero{background:var(--tasks-surface);padding:16px;border:1px solid var(--tasks-border);border-radius:10px;margin-bottom:12px;gap:12px;flex-wrap:wrap}
+.tasks-module--clean .cts h1{font-size:22px;letter-spacing:0}
+.tasks-module--clean .cts h2{font-size:16px;letter-spacing:0}
+.tasks-module--clean .cts-summary{padding:12px 14px;margin-bottom:12px;gap:14px;flex-wrap:wrap}
+.tasks-module--clean .cts [data-slot=button][data-variant=default]{background:var(--ant-color-primary,#1976d2);border-color:var(--ant-color-primary,#1976d2)}
+.tasks-module--clean .cts [data-slot=button][data-variant=default]:hover{background:var(--ant-color-primary-hover,#1e88e5)}
+.tasks-module--clean .cts [data-slot=button]{height:32px;font-size:12px}
+.tasks-module--clean .cts-profile-icon{background:var(--ant-color-primary-bg,#e3f2fd);color:var(--ant-color-primary,#1976d2)}
+.tasks-module--clean .cts-profile-card{padding:14px;gap:10px;border-radius:10px}
+.tasks-module--clean .cts-profile-card p{font-size:12px}
+.tasks-module--clean .cts-profile-grid{gap:10px;margin-bottom:16px}
+.tasks-module--clean .cts-text-link{color:var(--ant-color-primary,#1976d2)!important;font-size:12px!important}
+.tasks-module--clean .cts-section-heading{margin-bottom:12px}
+.tasks-module--clean .cts-table-wrap{max-width:100%;min-width:0;overscroll-behavior-inline:contain}
+.tasks-module--clean .cts-table th{background:#f8fafc;color:#475569}.tasks-module--clean .cts-table td{padding:11px 13px}
+.tasks-module--clean .cts :focus-visible{outline-color:var(--ant-color-primary,#1976d2)}
+.tasks-module--clean .cts-notice:not(.cts-notice--error):not(.cts-notice--success):not(.cts-notice--warning){background:#f8fafc;border-color:var(--tasks-border)}
+.tasks-module--clean .cts-editor-grid{min-width:0;gap:12px}
+.tasks-module--clean .cts-editor-card{min-width:0;border-radius:10px}
+@media(max-width:768px){.tasks-module--clean .cts-editor-grid{grid-template-columns:minmax(0,1fr)}.tasks-module--clean .cts-section-nav{position:static!important;max-width:100%;display:flex!important;flex-wrap:wrap;gap:5px}.tasks-module--clean .cts-section-nav button{min-width:0;flex:1 1 130px}.tasks-module--clean .cts-summary-note{margin-left:0}.tasks-module--clean .cts-profile-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:600px){.tasks-module--clean .tasks-module__navigation{margin-inline:4px}.tasks-module--clean .tasks-module__link{font-size:11px;padding:6px 8px}.tasks-module--clean :is(.r4-page,.r5-page,.r6-workspace,.r7-workspace,.r8-workspace,.r9-workspace,.r18-page,.cts){padding:6px 4px 14px}.tasks-module--clean .cts-profile-grid{grid-template-columns:minmax(0,1fr)}.tasks-module--clean .cts-hero{padding:12px}.tasks-module--clean .cts-editor-card{padding:12px}.tasks-module--clean .r4-workspace-grid{grid-template-columns:minmax(0,1fr)}}
+
+.tasks-module--clean .cts-r19-tabs{background:var(--tasks-surface);border:1px solid var(--tasks-border);border-radius:10px;padding:12px 14px;min-width:0}.tasks-module--clean .cts-r19-tabs .ant-tabs-nav{margin-bottom:14px}.tasks-module--clean .cts-r19-tabs .ant-tabs-tab{font-weight:600}.tasks-module--clean .cts-r19-tabs .cts-profile-card{box-shadow:none}.tasks-module--clean .cts-r19-tabs .cts-table-wrap{border-radius:8px}.tasks-module--clean .cts-r19-tabs .cts-table th:first-child,.tasks-module--clean .cts-r19-tabs .cts-table td:first-child{position:sticky;left:0;min-width:160px;background:#fff;z-index:1}.tasks-module--clean .cts-r19-tabs .cts-table th:first-child{background:#f8fafc;z-index:2}.r19-drawer-lock{margin-bottom:12px}

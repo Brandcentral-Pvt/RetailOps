@@ -1,5 +1,6 @@
 import React,{useCallback,useEffect,useMemo,useRef,useState} from 'react';
-import {Alert,Button,Card,Drawer,Empty,Input,InputNumber,Pagination,Select,Space,Spin,Table,Tag,Typography} from 'antd';
+import {Alert,Button,Empty,Input,InputNumber,Pagination,Select,Space,Spin,Tag,Typography} from 'antd';
+import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card} from '../components/TaskWorkspaceUi';
 import {CalendarClock,Plus,RefreshCw} from 'lucide-react';
 import {useAuth} from '../../../contexts/AuthContext';
 import {useHeader} from '../../../contexts/HeaderContext';
@@ -26,7 +27,7 @@ const slotColumns=[
  {title:'Task ID',dataIndex:'taskId',render:value=>value||'Not admitted',width:210}
 ];
 const baseDraft=()=>({assigneeId:'',sellerIds:[],frequency:'',localTime:'',weekdays:[],monthDay:null,missedRun:'',startDate:'',endDate:'',graceMinutes:null,reason:'',extras:{category:'',objective:'',successCriteria:'',deliverableKind:'',deliverableLabel:'',minimumEvidence:null}});
-function ReportBrand({sellerId,name,ads,config,onChange,onRevoked}){
+function ReportBrand({sellerId,name,ads,config,onChange,onRevoked,disabled}){
  const [destinations,setDestinations]=useState([]),[error,setError]=useState(''),[loading,setLoading]=useState(true);
  useEffect(()=>{let active=true;setLoading(true);setDestinations([]);setError('');
   tasksApi.r13Destinations(sellerId).then(r=>{if(active)setDestinations(r.data?.destinations||[]);}).catch(e=>{if(active){setError(e.message);if(revoked(e))onRevoked();}}).finally(()=>{if(active)setLoading(false);});
@@ -34,10 +35,10 @@ function ReportBrand({sellerId,name,ads,config,onChange,onRevoked}){
  },[sellerId,onRevoked]);
  return <Card size="small" title={name||sellerId}>
   <div className="r18-grid">{ads&&<>
-   <Field label="Reviewed advertising account reference"><Input value={config.walletAccountRef||''} maxLength={100} onChange={e=>onChange('walletAccountRef',e.target.value)}/></Field>
-   <Field label="Wallet threshold (paise, optional)"><InputNumber value={config.walletThresholdMinor??null} min={0} max={1000000000000} precision={0} onChange={v=>onChange('walletThresholdMinor',v)}/></Field>
+   <Field label="Reviewed advertising account reference"><Input disabled={disabled} value={config.walletAccountRef||''} maxLength={100} onChange={e=>onChange('walletAccountRef',e.target.value)}/></Field>
+   <Field label="Wallet threshold (paise, optional)"><InputNumber disabled={disabled} value={config.walletThresholdMinor??null} min={0} max={1000000000000} precision={0} onChange={v=>onChange('walletThresholdMinor',v)}/></Field>
   </>}
-  <Field label="Approved report delivery destination"><Select allowClear loading={loading} value={config.destinationId||undefined} options={destinations.map(d=>({value:d.id,label:d.label+' / '+d.channel}))} onChange={v=>onChange('destinationId',v||null)}/></Field></div>
+  <Field label="Approved report delivery destination"><Select disabled={disabled} allowClear loading={loading} value={config.destinationId||undefined} options={destinations.map(d=>({value:d.id,label:d.label+' / '+d.channel}))} onChange={v=>onChange('destinationId',v||null)}/></Field></div>
   {error&&<Alert type="error" showIcon message={error}/>}
  </Card>;
 }
@@ -120,7 +121,7 @@ function ScheduleEditor({onDone,onClose,onRevoked}){
      <Field label="Objective"><Input.TextArea disabled={disabled} maxLength={1500} value={draft.extras.objective} onChange={e=>extra('objective',e.target.value)}/></Field>
      <Field label="Success criteria"><Input.TextArea disabled={disabled} maxLength={3000} value={draft.extras.successCriteria} onChange={e=>extra('successCriteria',e.target.value)}/></Field>
     </Card>}
-    {report&&draft.sellerIds.map(id=><ReportBrand key={id} sellerId={id} name={known[id]} ads={ads} config={brand[id]||{}} onRevoked={onRevoked} onChange={(k,v)=>{if(!disabled)changeBrand(id,k,v);}}/>)}
+    {report&&draft.sellerIds.map(id=><ReportBrand key={id} sellerId={id} name={known[id]} ads={ads} config={brand[id]||{}} disabled={disabled} onRevoked={onRevoked} onChange={(k,v)=>{if(!disabled)changeBrand(id,k,v);}}/>)}
     <Field label="Reason for approval"><Input.TextArea disabled={disabled} maxLength={1000} value={draft.reason} onChange={e=>change('reason',e.target.value)}/></Field>
     <Button type="primary" disabled={disabled||!canPreview} loading={busy&&!pending} onClick={review}>Review planned occurrences</Button>
    </>}
@@ -180,7 +181,7 @@ function Schedules(){
     <Typography.Text>Approved calendar revision {detail.config.calendarRevision}; employee {detail.config.assigneeId}; reviewer {detail.config.reviewerId}</Typography.Text>
     <Typography.Text>{detail.config.startDate} to {detail.config.endDate}. Approval reason: {detail.config.reason}</Typography.Text>
     <Table rowKey="id" size="small" dataSource={detail.slots} columns={slotColumns} scroll={{x:1070}} pagination={{pageSize:10}}/>
-    {detail.state==='ACTIVE'&&<><Alert type="warning" showIcon message="Stopping a plan defers its pending occurrences. Assigned tasks and audit history remain intact."/><Field label="Stop reason"><Input.TextArea disabled={Boolean(pendingStop)||busy} value={stopReason} maxLength={1000} onChange={e=>setStopReason(e.target.value)}/></Field><Button danger loading={busy} disabled={!pendingStop&&stopReason.trim().length<5} onClick={stop}>{pendingStop?'Retry same stop command':'Stop future assignments'}</Button></>}
+    {(detail.state==='ACTIVE'||pendingStop)&&<><Alert type="warning" showIcon message="Stopping a plan defers its pending occurrences. Assigned tasks and audit history remain intact."/><Field label="Stop reason"><Input.TextArea disabled={Boolean(pendingStop)||busy} value={stopReason} maxLength={1000} onChange={e=>setStopReason(e.target.value)}/></Field><Button danger loading={busy} disabled={!pendingStop&&(detail.state!=='ACTIVE'||stopReason.trim().length<5)} onClick={stop}>{pendingStop?'Retry same stop command':'Stop future assignments'}</Button></>}
     {detail.stopReason&&<Typography.Text>Stopped: {detail.stopReason}</Typography.Text>}
     {pendingStop&&<Alert type="warning" showIcon message="Stop outcome not confirmed. Retry the same command."/>}
    </div>:<Spin/>}

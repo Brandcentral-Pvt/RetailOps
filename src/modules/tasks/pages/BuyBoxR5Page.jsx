@@ -1,5 +1,7 @@
+import {cleanTasksWorkspace} from '../utils/cleanWorkspace';
 import React, {useCallback,useEffect,useState} from 'react';
-import {Alert,Button,Card,Drawer,Empty,Input,Select,Spin,Table,Tag,Typography} from 'antd';
+import {Alert,Button,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
+import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelect,mergeTaskSellers} from '../components/TaskWorkspaceUi';
 import {useAuth} from '../../../contexts/AuthContext';
 import {useNavigate,useSearchParams} from 'react-router-dom';
 import {ArrowLeft,CheckCircle2,ClipboardList,RefreshCw,ShieldCheck,AlertTriangle,Search,Settings2} from 'lucide-react';
@@ -68,7 +70,7 @@ function ItemPanel({record,detail,onClose,onChange,onDenied,canExecute}){
         disposition:form.disposition,note:form.note,caseReference:form.caseReference||null}},
     body=>tasksApi.r5Action(detail.task.id,body));
   const enabled=canExecute&&detail.task.status==='IN_PROGRESS'&&record.outcome==='OPEN';
-  return <Drawer title={<span>ASIN {record.asin}</span>} open={Boolean(record)}
+  return <Drawer locked={Boolean(commands.busy||commands.pending)} title={<span>ASIN {record.asin}</span>} open={Boolean(record)}
     width={Math.min(650,typeof window!=='undefined'?window.innerWidth-16:650)}
     onClose={onClose} destroyOnHidden>
     <div className="r5-detail">
@@ -235,7 +237,7 @@ function ManagerSetup({onDenied,onOpen}){
     try{
       const [vs,ps,ss,ts]=await Promise.all([
         tasksApi.canonicalVersions({limit:100}),tasksApi.canonicalOptions({limit:100}),
-        tasksApi.getSellers(),tasksApi.r5Tasks('management')]);
+        tasksApi.taskSellerSeed(),tasksApi.r5Tasks('management')]);
       setVersions((vs.data.versions||[]).filter(v=>v.profileKey==='BUY_BOX_RECOVERY'));
       setUsers(ps.data.users||[]);
       const raw=ss.data?.sellers||ss.data?.items||ss.data||[];
@@ -274,7 +276,7 @@ function ManagerSetup({onDenied,onOpen}){
   }});
   const selectedVersion=versions.find(v=>v.id===selected);
   const setConfigValue=(k,v)=>setConfig(c=>({...c,[k]:v}));
-  const mappingRows=sellers.filter(s=>mappings[s.id]!==undefined);
+  const mappingRows=cleanTasksWorkspace?Object.keys(mappings).map(id=>sellers.find(s=>s.id===id)||{id,name:id}):sellers.filter(s=>mappings[s.id]!==undefined);
   function verification(){
     return {context:CONTEXT,
       ...Object.fromEntries(['maxObservationAgeMinutes','verificationDelayMinutes','retryIntervalMinutes',
@@ -325,7 +327,7 @@ function ManagerSetup({onDenied,onOpen}){
           </div>
           <div className="r5-mappings"><h4>Exact merchant mappings</h4>
             <p className="r5-muted">Select each seller with a verified uppercase merchant ID. Seller display names are not recovery proof.</p>
-            <Select mode="multiple" showSearch optionFilterProp="label" value={Object.keys(mappings)}
+            <TaskSellerSelect onDenied={onDenied} aria-label="Verified merchant mapping sellers" maxCount={250} onRecords={rows=>setSellers(old=>mergeTaskSellers(old,rows,s=>({id:s.Id||s.id,name:s.Name||s.name,marketplace:s.Marketplace||s.marketplace})))} mode="multiple" showSearch optionFilterProp="label" value={Object.keys(mappings)}
               placeholder="Choose sellers with verified mappings" className="r5-wide"
               options={sellers.map(s=>({value:s.id,label:`${s.name} (${s.id})`}))}
               onChange={ids=>setMappings(old=>Object.fromEntries(ids.map(id=>[id,old[id]||''])))}/>
@@ -352,7 +354,7 @@ function ManagerSetup({onDenied,onOpen}){
         <label className="r5-field"><span>Due date and time</span><input type="datetime-local" className="r5-input"
           value={form.dueAt} onChange={e=>setForm(f=>({...f,dueAt:e.target.value}))}/></label>
         <label className="r5-field"><span>Merchant-mapped seller scope</span>
-          <Select mode="multiple" showSearch optionFilterProp="label" value={form.sellerIds}
+          <TaskSellerSelect onDenied={onDenied} aria-label="Assigned seller scope" allowIds={allowedSellerIds} mode="multiple" showSearch optionFilterProp="label" value={form.sellerIds}
             placeholder="Select only pinned mapped sellers"
             options={sellers.filter(s=>allowedSellerIds.has(s.id))
               .map(s=>({value:s.id,label:`${s.name} (${s.id})`}))}

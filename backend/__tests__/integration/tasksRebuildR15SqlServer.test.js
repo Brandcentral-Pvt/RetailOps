@@ -4,6 +4,7 @@ const migration=require('../../migrations/137_tasks_r15_legacy_admission');
 const retention=require('../../migrations/138_tasks_r15_retain_legacy_records');
 const svc=require('../../services/tasks/r15CutoverService');
 const legacy=require('../../services/legacyTaskAdmission');
+const retirement=require('../../services/tasks/r20Retirement');
 const {profiles}=require('../../services/tasks/r14OperationsPolicy');
 const suite=process.env.TASKS_R15_SQL_SMOKE==='1'?describe:describe.skip;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -80,6 +81,14 @@ suite('R15 SQL cutover and rollback (disposable database)',()=>{
   expect((await query("SELECT COUNT(*) n FROM dbo.PemsEvidence")).recordset[0].n).toBe(3);
   await expect(query("UPDATE dbo.TasksLegacyAdmission SET Mode='COMPATIBLE',Epoch=Epoch+1,Actor='bad',Reason='Unreviewed override'")).rejects.toThrow();
   await expect(query("DELETE dbo.TasksR15ReleaseEvidence")).rejects.toThrow();
+ });
+ test('R20 requires exact archived release receipt and refuses an archive without R18 repair prerequisites',async()=>{
+  const {manifest}=await cutover.inspect();
+  const receipt=(await query("SELECT * FROM dbo.TasksR15ReleaseEvidence WHERE Epoch=(SELECT Epoch FROM dbo.TasksLegacyAdmission WHERE Id=1)")).recordset[0];
+  const env={TASKS_R14_OPERATIONS_ENABLED:'true',TASKS_R18_RECURRENCE_ENABLED:'true',...Object.fromEntries(profiles.map(p=>[p.flag,'true']))};
+  expect(retirement.assess({manifest,receipt,guardedScheduleRepair:true,env}).ready).toBe(true);
+  expect(retirement.assess({manifest,receipt,guardedScheduleRepair:false,env}).blockers).toContain('RECURRING_SCHEMA_REPAIR_REQUIRED');
+  expect(retirement.assess({manifest,receipt:{...receipt,Epoch:receipt.Epoch-1},guardedScheduleRepair:true,env}).ready).toBe(false);
  });
  test('rollback is explicitly staged, stale jobs cannot resume and audit history survives',async()=>{
   await expect(move('COMPATIBLE')).rejects.toHaveProperty('status',409);

@@ -1,0 +1,64 @@
+name: Tasks R20 legacy retirement
+on:
+  pull_request:
+    branches: [main, tasks/r19-workspace-ux]
+    paths:
+      - 'backend/**'
+      - 'src/modules/tasks/**'
+      - 'src/App.jsx'
+      - 'scripts/verify-clean-task-bundle.mjs'
+      - '.github/workflows/tasks-r20-retirement.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  boundaries:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --prefix backend --no-audit --no-fund
+      - run: node --test backend/testUtils/r20Retirement.node.cjs src/modules/tasks/utils/__tests__/retiredNavigation.test.mjs
+      - run: npm test --prefix backend -- --runInBand __tests__/routes/tasksR20RetiredRoutes.test.js
+  clean-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      VITE_TASKS_CLEAN_WORKSPACE: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build -- --manifest
+      - run: node scripts/verify-clean-task-bundle.mjs
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test tests/tasks-r19-clean-workspace.spec.js
+  sql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: 'R20_CI_${{ github.run_id }}_!'
+        ports: ['1433:1433']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --prefix backend --no-audit --no-fund
+      - name: R15 archive evidence and R20 readiness regression
+        working-directory: backend
+        env:
+          TASKS_R15_SQL_SMOKE: '1'
+          PEMS_TEST_SQLSERVER_PASSWORD: 'R20_CI_${{ github.run_id }}_!'
+        run: npm test -- --runInBand __tests__/integration/tasksRebuildR15SqlServer.test.js

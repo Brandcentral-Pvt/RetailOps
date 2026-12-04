@@ -1,0 +1,149 @@
+import {test,expect} from '@playwright/test';
+const source=[
+ ['TOP_ASIN_MONITORING','DLY-001','R12','performance-monitoring'],['BUY_BOX_RECOVERY','DLY-002','R5','buy-box'],['ASP_RECONCILIATION','DLY-003','R7','asp'],['OOS_REPLENISHMENT','DLY-004','R6','oos-replenishment'],['DF_ORDER_OPERATIONS','DLY-005','R9','df-orders'],['PO_LIFECYCLE','DLY-006','R10','purchase-orders'],['SUPPORT_CASES','DLY-007','R8','support-cases'],['SELLER_COMMUNICATION','DLY-008','R8','seller-communications'],['MANAGEMENT_REQUEST','DLY-009','R4','management'],['LISTING_MANUAL','DLY-0010A','R11','listing-optimization'],['GMS_ANALYSIS','DLY-0011','R12','performance-monitoring'],['ADS_WALLET_REPORT','DLY-0012','R13','daily-business-reports'],['GMS_DAILY_REPORT','DLY-0012','R13','daily-business-reports'],['LISTING_BULK','DLY-0010B','R11','listing-optimization']
+];
+const finance=['gms_tracker_view','asinmanager_view','adsreport_view','targets_view','gms_tracker_export','adsreport_export'];
+const users={
+ employee:{Id:'worker',_id:'worker',firstName:'Brand',lastName:'Manager',role:{name:'brand_manager'},permissions:['tasks_view','tasks_execute',...finance]},
+ review:{Id:'reviewer',_id:'reviewer',firstName:'Review',lastName:'Manager',role:{name:'operational_manager'},permissions:['tasks_view','tasks_approve',...finance]},
+ management:{Id:'admin',_id:'admin',firstName:'Ops',lastName:'Admin',role:{name:'admin'},permissions:['tasks_view','tasks_manage','tasks_execute','tasks_approve',...finance]}
+};
+const link=(p,mode,id=null)=>'/tasks/'+p[3]+'?mode='+(mode==='management'&&['R4','R5'].includes(p[2])?'manager':mode)+(id?'&task='+id:'');
+function model(mode){
+ const profiles=source.map(p=>({profileKey:p[0],sourceTaskId:p[1],phase:p[2],label:p[0],enabled:true,schemaReady:true,state:'CONFIGURED',source:'MANUAL_SOURCE_EVIDENCE',releaseBlocker:'Live source acceptance required',liveCertified:false,counts:{total:1,openCount:1,awaitingReview:0,approved:0,overdue:0},link:link(p,mode)}));
+ return {mode,asOfUtc:'2026-12-03T12:00:00Z',runtime:{mode:'OPEN',epoch:1},profiles,counts:{total:14,openCount:14,awaitingReview:2,approved:0,overdue:3,routingRequired:0},rows:source.map((p,i)=>({id:'task-'+i,profileKey:p[0],title:'Private scoped task '+i,priority:'P2',status:mode==='review'?'SUBMITTED':'ASSIGNED',sellerCount:1,assignedTo:'worker',reviewerId:'reviewer',dueAtUtc:'2026-12-04T12:00:00Z',overdue:false,link:link(p,mode,'task-'+i)})),pagination:{page:1,limit:25,total:14},
+ actions:[{id:'action1',kind:'REPORT_DELIVERY',taskId:'task-12',profileKey:'GMS_DAILY_REPORT',sellerId:'s1',ownerId:'worker',dueAtUtc:null,state:'NOT_ATTEMPTED',label:'Approved artifact delivery',overdue:false,link:link(source[12],mode,'task-12')}],actionCounts:{total:1,overdue:0,unowned:0},actionGroups:[{kind:'REPORT_DELIVERY',total:1,overdue:0}],actionPagination:{page:1,limit:25,total:1},verification:[{phase:'R5',state:'RETRY',total:1,dueJobs:1,expiredLeases:0,staleEpoch:0}],semantics:{actionQueue:'Recorded evidence only; not independent recovery.'}};
+}
+
+import {createRequire} from 'node:module';
+const require=createRequire(import.meta.url);
+const {PROFILE_LIST}=require('../backend/services/tasks/profileRegistry.js');
+test.skip(process.env.VITE_TASKS_CLEAN_WORKSPACE!=='true','R19 clean workspace acceptance uses the opt-in build');
+
+async function mock(page,{mode='management',enabled=true}={}){
+ const s={calls:[],revoked:false,stops:[],stopped:false};
+ const version={id:'r4-v',templateId:'r4-template',name:'Reviewed management SOP',version:1,status:'PUBLISHED',profileKey:'MANAGEMENT_REQUEST',priority:'P2',revision:1,readiness:{policyComplete:true,missingPolicy:[]}};
+ const plan={id:'plan-1',profileKey:'MANAGEMENT_REQUEST',assigneeId:'worker',state:'ACTIVE',revision:1,pending:1,linked:0,blocked:0,missed:0,deferred:0,nextAtUtc:'2026-12-04T06:00:00Z'};
+ await page.addInitScript(actor=>{localStorage.setItem('authToken','r19-browser-contract');localStorage.setItem('user',JSON.stringify(actor));localStorage.setItem('retailops_onboarding_complete','true');sessionStorage.setItem('landing.myday','1');},users[mode]);
+ await page.route('**/socket.io/**',r=>r.abort());
+ await page.route('**/api/**',route=>{
+  const req=route.request(),url=new URL(req.url()),p=url.pathname,q=Object.fromEntries(url.searchParams);
+  s.calls.push({p,method:req.method(),query:q});
+  const send=(data,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify({success:status<400,data,error:status===403?'Current seller permission revoked':status===503?'Command outcome unconfirmed':undefined})});
+  if(p==='/api/auth/me')return send(users[mode]);
+  if(p==='/api/tasks-workspace/r14/operations/status')return send({enabled,canManage:mode==='management',canReview:mode!=='employee'});
+  if(p==='/api/tasks-workspace/r14/operations/overview'){
+   if(s.revoked)return send(null,403);
+   const data=model(q.mode);
+   data.rows=data.rows.filter(r=>(!q.search||r.title.toLowerCase().includes(q.search.toLowerCase()))&&(!q.profile||q.profile==='ALL'||r.profileKey===q.profile));
+   data.pagination.total=data.rows.length;
+   return send(data);
+  }
+  if(p==='/api/tasks-workspace/r14/operations/export')return send({fileName:'r19.csv',csv:'Task ID,Status\ntask-1,ASSIGNED',count:1});
+  if(p==='/api/tasks-workspace/core/status')return send({enabled:true,importReady:true});
+  if(p==='/api/tasks-workspace/core/profiles')return send({profiles:PROFILE_LIST});
+  if(p==='/api/tasks-workspace/core/versions')return send({versions:[version],pagination:{total:1,page:1,limit:10}});
+  if(p==='/api/tasks-workspace/core/options')return send({users:[{id:'worker',name:'Worker',canExecute:true},{id:'reviewer',name:'Reviewer',canReview:true}],pagination:{total:2,page:1,limit:100}});
+  if(p==='/api/tasks-workspace/r4/status'||p==='/api/tasks-workspace/r4/calendars/status')return send({enabled:true});
+  if(p==='/api/tasks-workspace/r4/tasks')return send({tasks:[],pagination:{total:0,page:1,limit:25}});
+  if(p==='/api/tasks-workspace/sellers'){
+   const second=q.page==='2';
+   return send({sellers:[{Id:second?'s51':'s1',Name:second?'Second page seller':'First page seller',Marketplace:'amazon.in'}],pagination:{total:51,page:second?2:1,limit:50,hasMore:!second}});
+  }
+  if(p==='/api/tasks-workspace/r18/schedules/status')return send({enabled:true,automaticAdmission:true,runtimeMode:'OPEN'});
+  if(p==='/api/tasks-workspace/r18/schedules/plans')return send({plans:[{...plan,state:s.stopped?'STOPPED':'ACTIVE'}],pagination:{total:1,page:1,limit:25}});
+  if(p==='/api/tasks-workspace/r18/schedules/plans/plan-1')return send({...plan,state:s.stopped?'STOPPED':'ACTIVE',config:{frequency:'DAILY',localTime:'10:00',calendarRevision:1,assigneeId:'worker',reviewerId:'reviewer',startDate:'2026-12-04',endDate:'2026-12-05',reason:'Reviewed assignment'},slots:[],stopReason:s.stopped?'Stop future work':null});
+  if(p==='/api/tasks-workspace/r18/schedules/plans/plan-1/stop'){
+   s.stops.push(req.postDataJSON());s.stopped=true;
+   return s.stops.length===1?send(null,503):send({id:'plan-1',state:'STOPPED',revision:2});
+  }
+  if(p.endsWith('/status'))return send({enabled:false});
+  return send([]);
+ });
+ return s;
+}
+const overview='/api/tasks-workspace/r14/operations/overview';
+for(const [device,viewport] of [['desktop',{width:1440,height:960}],['mobile',{width:390,height:844}]]){
+ test(device+' employee task list first, scoped filtering and fourteen workflow links',async({page})=>{
+  await page.setViewportSize(viewport);
+  const s=await mock(page,{mode:'employee'});await page.goto('/tasks/my-day');
+  const root=page.getByTestId('clean-task-employee');
+  await expect(root.getByRole('heading',{name:'My Tasks',exact:true})).toBeVisible();
+  await expect(root.getByText('Private scoped task 0',{exact:true})).toBeVisible();
+  await expect(root.getByRole('button',{name:'Export workload CSV'})).toHaveCount(0);
+  await expect(root.getByTestId('task-table-viewport')).toBeVisible();
+  await root.getByLabel('Search tasks',{exact:true}).fill('Private scoped task 13');
+  await expect(root.getByText('Private scoped task 13',{exact:true})).toBeVisible();
+  await expect(root.getByText('Private scoped task 0',{exact:true})).toHaveCount(0);
+  await expect.poll(()=>s.calls.filter(c=>c.p===overview).at(-1)?.query.search).toBe('Private scoped task 13');
+  await root.getByRole('button',{name:'Reset filters'}).click();
+  await expect(root.getByText('Private scoped task 0',{exact:true})).toBeVisible();
+  await root.getByRole('tab',{name:'Workflows',exact:true}).click();
+  await expect(root.getByRole('link',{name:'Open workspace',exact:true})).toHaveCount(14);
+  expect(s.calls.filter(c=>c.p===overview).every(c=>c.query.mode==='employee')).toBeTruthy();
+  expect(s.calls.some(c=>c.p.startsWith('/api/pems/r14/'))).toBeFalsy();
+ });
+}
+test('management reports export the current scope and clear data when access is revoked',async({page})=>{
+ const s=await mock(page);await page.goto('/tasks/reports');
+ const root=page.getByTestId('clean-task-reports');
+ await expect(root.getByRole('heading',{name:'Current portfolio by workflow'})).toBeVisible();
+ await expect(root.getByRole('link',{name:'Open workflow',exact:true})).toHaveCount(14);
+ const [download]=await Promise.all([page.waitForEvent('download'),root.getByRole('button',{name:'Export workload CSV'}).click()]);
+ expect(download.suggestedFilename()).toBe('r19.csv');
+ await root.getByRole('tab',{name:'Worklist',exact:true}).click();
+ await expect(root.getByText('Private scoped task 0',{exact:true})).toBeVisible();
+ s.revoked=true;await root.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(page.getByText('Current operational access unavailable or revoked')).toBeVisible();
+ await expect(page.getByText('Private scoped task 0',{exact:true})).toHaveCount(0);
+});
+test('review queue starts with server review bucket and never offers a management export',async({page})=>{
+ const s=await mock(page,{mode:'review'});await page.goto('/tasks/reviews');
+ const root=page.getByTestId('clean-task-review');
+ await expect(root.getByRole('heading',{name:'Work requiring review'})).toBeVisible();
+ await expect(root.getByText('Private scoped task 0',{exact:true})).toBeVisible();
+ await expect(root.getByRole('link',{name:'Review',exact:true})).toHaveCount(14);
+ expect(s.calls.find(c=>c.p===overview)?.query).toMatchObject({mode:'review',bucket:'REVIEW'});
+ await expect(root.getByRole('button',{name:'Export workload CSV'})).toHaveCount(0);
+});
+test('disabled canonical workspace does not silently load retained task screens',async({page})=>{
+ await mock(page,{mode:'employee',enabled:false});await page.goto('/tasks/my-day');
+ await expect(page.getByText('Task workspace is unavailable',{exact:true})).toBeVisible();
+ await expect(page.getByTestId('clean-task-employee')).toHaveCount(0);
+});
+test('template studio separates saved templates and searchable workflow catalogue',async({page})=>{
+ await mock(page);await page.goto('/tasks/templates');
+ const root=page.getByTestId('canonical-library');
+ await expect(root.getByText('Reviewed management SOP',{exact:true})).toBeVisible();
+ await expect(root.getByRole('button',{name:'Open version'})).toBeVisible();
+ await expect(root.getByRole('button',{name:'Existing templates'})).toHaveCount(0);
+ await root.getByRole('tab',{name:'Workflow catalogue'}).click();
+ await expect(root.locator('[data-testid^="profile-"]')).toHaveCount(14);
+ await root.getByLabel('Search workflow profiles').fill('BUY_BOX_RECOVERY');
+ await expect(root.locator('[data-testid^="profile-"]')).toHaveCount(1);
+ await expect(root.getByTestId('profile-BUY_BOX_RECOVERY')).toBeVisible();
+});
+test('specialist assignment can select sellers beyond the first page',async({page})=>{
+ const s=await mock(page);await page.goto('/tasks/management?mode=manager');
+ const root=page.getByTestId('r4-management-workspace');
+ await expect(root.getByText('Published management workflows')).toBeVisible();
+ await root.getByRole('combobox',{name:'Assigned seller scope'}).click();
+ await expect(page.getByRole('button',{name:'Next seller page'})).toBeEnabled();
+ await page.getByRole('button',{name:'Next seller page'}).click();
+ await expect(page.locator('.ant-select-dropdown:visible').getByText('Second page seller (s51)',{exact:true})).toBeVisible();
+ await page.locator('.ant-select-dropdown:visible').getByText('Second page seller (s51)',{exact:true}).click();
+ expect(s.calls.some(c=>c.p==='/api/tasks-workspace/sellers'&&c.query.page==='2')).toBeTruthy();
+ expect(s.calls.filter(c=>c.p==='/api/tasks-workspace/sellers').every(c=>c.query.page&&c.query.limit)).toBeTruthy();
+});
+test('schedule stop retries the original command instead of generating a duplicate request',async({page})=>{
+ const s=await mock(page);await page.goto('/tasks/schedules');
+ await page.locator('.r18-page').getByRole('button',{name:'Open',exact:true}).click();
+ await page.getByLabel('Stop reason').fill('Stop future work');
+ await page.getByRole('button',{name:'Stop future assignments'}).click();
+ await expect(page.getByText('Stop outcome not confirmed. Retry the same command.')).toBeVisible();
+ await page.keyboard.press('Escape');
+ await expect(page.getByRole('button',{name:'Retry same stop command'})).toBeVisible();
+ await page.getByRole('button',{name:'Retry same stop command'}).click();
+ await expect(page.getByText('Stopped: Stop future work')).toBeVisible();
+ expect(s.stops).toHaveLength(2);expect(s.stops[1]).toEqual(s.stops[0]);
+});

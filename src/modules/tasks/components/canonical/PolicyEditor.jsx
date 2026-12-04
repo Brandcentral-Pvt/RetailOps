@@ -1,32 +1,50 @@
 import { useEffect, useState } from 'react';
+import { Button as AntButton, Select as AntSelect, Space, Typography } from 'antd';
+import { Link } from 'react-router-dom';
+import {cleanTasksWorkspace} from '../../utils/cleanWorkspace';
 import { Search } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import tasksApi from '../../services/tasksApi';
 import { changeFrequency, EVIDENCE_KINDS, isAccessLoss, userOptions, WEEKDAYS } from '../../utils/canonicalStudio';
-import { CheckGroup, Notice, NumberField, SelectField, TextAreaField, TextField, TokenField } from './StudioUi';
+import { CheckGroup, Field, Notice, NumberField, SelectField, TextAreaField, TextField, TokenField } from './StudioUi';
 
 function PersonField({ label, value, onChange, users, capability = 'canExecute', multiple, disabled, exclude = [], onDenied }) {
   const [search, setSearch] = useState('');
   const [matches, setMatches] = useState(null);
+  const [page,setPage]=useState(1),[more,setMore]=useState(false),[loading,setLoading]=useState(false),[attempt,setAttempt]=useState(0);
   const [error, setError] = useState(null);
   useEffect(() => {
-    if (!search.trim()) return undefined;
+    if (!cleanTasksWorkspace&&!search.trim()) return undefined;
+    if(cleanTasksWorkspace){setLoading(true);setMatches(null);setError(null);}
     let active = true;
     const controller = new AbortController();
     const timeout = setTimeout(() => {
-      tasksApi.canonicalOptions({ search: search.trim(), page: 1, limit: 100 }, { signal: controller.signal })
-        .then(response => { if (active) { setMatches(response.data.users); setError(null); } })
-        .catch(failure => { if (active && failure.name !== 'AbortError') { if (isAccessLoss(failure)) onDenied(failure); else setError('The current directory could not be searched. Try again.'); } });
+      tasksApi.canonicalOptions({ search: search.trim(), page:cleanTasksWorkspace?page:1, limit:cleanTasksWorkspace?50:100 }, { signal: controller.signal })
+        .then(response => { if (active) { setMatches(response.data.users||[]); setMore(Boolean(response.data.pagination?.hasMore));setError(null); } })
+        .catch(failure => { if (active && failure.name !== 'AbortError') { if (isAccessLoss(failure)) onDenied(failure); else setError('The current directory could not be searched. Try again.'); } }).finally(()=>{if(active)setLoading(false);});
     }, 250);
     return () => { active = false; clearTimeout(timeout); controller.abort(); };
-  }, [search, onDenied]);
-  const candidates = (search.trim() ? matches || [] : users).filter(user => capability === 'canOwn' ? user.canExecute || user.canManage : user[capability] === true);
+  }, [search, onDenied, page, attempt]);
+  const candidates = (cleanTasksWorkspace?matches||[]:search.trim() ? matches || [] : users).filter(user => capability === 'canOwn' ? user.canExecute || user.canManage : user[capability] === true);
   const selected = multiple ? value || [] : [value];
   const options = userOptions(candidates, selected).map(option => ({ ...option, disabled: exclude.includes(option.value) }));
+  if(cleanTasksWorkspace)return <div className="r19-stack"><Field label={label} help="Current directory results only. Portfolio access is rechecked on assignment.">{id=><AntSelect id={id} mode={multiple?'multiple':undefined} disabled={disabled} value={multiple?value||[]:value||undefined} options={options} loading={loading} showSearch filterOption={false} searchValue={search} onSearch={v=>{setSearch(v.slice(0,100));setPage(1);setMatches(null);}} onChange={v=>onChange(multiple?v:v||null)} allowClear maxTagCount="responsive" placeholder="Search active colleagues" style={{width:'100%'}}/>}</Field><Space wrap size={6}><AntButton size="small" disabled={disabled||loading||page===1} onClick={()=>setPage(p=>p-1)}>Previous people</AntButton><Typography.Text type="secondary">Page {page}</Typography.Text><AntButton size="small" disabled={disabled||loading||!more} onClick={()=>setPage(p=>p+1)}>Next people</AntButton>{error&&<AntButton size="small" onClick={()=>setAttempt(v=>v+1)}>Retry directory</AntButton>}</Space>{error&&<p role="alert" className="cts-help">{error}</p>}</div>;
   return <div><div className="cts-search" style={{ width: '100%', minWidth: 0, marginBottom: 7 }}><Search size={14} /><Input className="cts-input" value={search} onChange={event => { setSearch(event.target.value); setMatches(null); }} disabled={disabled} placeholder="Find a colleague by name" aria-label={`Search ${label.toLowerCase()}`} /></div>
     <SelectField label={label} value={value} onChange={onChange} options={options} disabled={disabled} multiple={multiple} help={multiple ? 'Hold Ctrl or Command to select several people. Portfolio access is checked when work is assigned.' : 'Current active people with task permissions. Portfolio access is checked when work is assigned.'} />
     {error && <p className="cts-help" role="alert">{error}</p>}
   </div>;
+}
+
+
+function CalendarField({schedule,disabled,onSelect,onDenied}){
+ const [page,setPage]=useState(1),[rows,setRows]=useState([]),[total,setTotal]=useState(0),[loading,setLoading]=useState(true),[error,setError]=useState(''),[attempt,setAttempt]=useState(0);
+ useEffect(()=>{let active=true;setLoading(true);setRows([]);setError('');
+  tasksApi.r4Calendars(page,25).then(r=>{if(active){setRows(r.data.calendars||[]);setTotal(r.data.pagination?.total||0);}}).catch(e=>{if(active){setError(e.message||'Calendar directory unavailable.');if(isAccessLoss(e))onDenied(e);}}).finally(()=>{if(active)setLoading(false);});
+  return()=>{active=false;};
+ },[page,attempt,onDenied]);
+ const options=rows.map(row=>({value:row.id,label:row.name+' / '+row.timeZone+' / revision '+row.revision}));
+ if(schedule.calendarId&&!options.some(o=>o.value===schedule.calendarId))options.unshift({value:schedule.calendarId,label:schedule.calendarId+' (saved reference)',disabled:true});
+ return <div className="r19-stack"><Field label="Approved business calendar" help="The selected calendar supplies the time zone. No business hours or holidays are inferred.">{id=><AntSelect id={id} disabled={disabled||loading||Boolean(error)} value={schedule.calendarId||undefined} options={options} loading={loading} onChange={id=>{const calendar=rows.find(row=>row.id===id);if(calendar)onSelect(calendar);}} showSearch optionFilterProp="label" placeholder="Choose an approved calendar" style={{width:'100%'}}/>}</Field><Space wrap size={6}><AntButton size="small" disabled={disabled||loading||page===1} onClick={()=>setPage(p=>p-1)}>Previous calendars</AntButton><Typography.Text type="secondary">Page {page}</Typography.Text><AntButton size="small" disabled={disabled||loading||page*25>=total} onClick={()=>setPage(p=>p+1)}>Next calendars</AntButton><Link to="/tasks/management?mode=calendar">Manage calendars</Link></Space>{error&&<Notice title="Calendar directory unavailable" tone="warning" action={<AntButton size="small" onClick={()=>setAttempt(v=>v+1)}>Retry</AntButton>}>{error}</Notice>}</div>;
 }
 
 export default function PolicyEditor({ section, definition, setDefinition, setPolicy, users, disabled, onDenied }) {
@@ -46,8 +64,9 @@ export default function PolicyEditor({ section, definition, setDefinition, setPo
     const assignment = policy.assignment || {};
     return <>
       <SelectField label="Assignment strategy" value={assignment.strategy} onChange={strategy => setPolicy('assignment', { strategy })} options={[
-        { value: 'EXPLICIT', label: 'Explicit employee selection' }, { value: 'SELLER_OWNER', label: 'Current seller owner' }, { value: 'MANAGER_ASSIGNMENT', label: 'Manager assigns the work' },
+        { value: 'EXPLICIT', label: 'Explicit employee selection' }, { value: 'SELLER_OWNER', label: 'Current seller owner',disabled:cleanTasksWorkspace }, { value: 'MANAGER_ASSIGNMENT', label: 'Manager assigns the work',disabled:cleanTasksWorkspace },
       ]} disabled={disabled} />
+      {cleanTasksWorkspace&&<Notice title="Explicit execution assignment required" tone="locked">The current specialist engines admit explicitly assigned employees and an independent reviewer. Seller-owner strategies are not automatically activated.</Notice>}
       <div className="cts-field-grid"><PersonField label="Accountable owner" value={assignment.ownerId} onChange={ownerId => setPolicy('assignment', { ownerId })} users={users} capability="canOwn" disabled={disabled} onDenied={onDenied} />
       <PersonField label="Assigned employees" value={assignment.assigneeIds} onChange={assigneeIds => setPolicy('assignment', { assigneeIds })} users={users} disabled={disabled} multiple onDenied={onDenied} /></div>
       <Notice title="Handoff recipients are checked when work is assigned" tone="locked">Workbook team names and support-person notes are source hints. They do not grant access or assign a person. Every later handoff must name an eligible recipient, internal owner, due time and next action.</Notice>
@@ -57,9 +76,10 @@ export default function PolicyEditor({ section, definition, setDefinition, setPo
     const schedule = policy.schedule || {}, deadlines = policy.deadlines || {};
     const recurring = ['DAILY', 'WEEKLY', 'TWICE_WEEKLY', 'MONTHLY'].includes(schedule.frequency);
     return <>
-      <div className="cts-field-grid"><SelectField label="Cadence" value={schedule.frequency} onChange={frequency => setDefinition(changeFrequency(definition, frequency))} options={['MANUAL', 'DAILY', 'WEEKLY', 'TWICE_WEEKLY', 'MONTHLY', 'EVENT']} disabled={disabled} />
-      <TextField label="Time zone" value={schedule.timeZone} onChange={timeZone => setPolicy('schedule', { timeZone })} placeholder="For example, Asia/Kolkata" maxLength={80} disabled={disabled} /></div>
-      <div className="cts-field-grid" style={{ marginTop: 18 }}><TextField label="Business calendar reference" value={schedule.calendarId} onChange={calendarId => setPolicy('schedule', { calendarId })} maxLength={50} placeholder="Unresolved" disabled={disabled} help="Use an approved calendar reference. No working week is inferred from the source." />
+      <div className="cts-field-grid"><SelectField label="Cadence" value={schedule.frequency} onChange={frequency => setDefinition(changeFrequency(definition, frequency))} options={cleanTasksWorkspace?[{value:'MANUAL',label:'Manual execution contract'},...['DAILY','WEEKLY','TWICE_WEEKLY','MONTHLY','EVENT'].filter(v=>v===schedule.frequency).map(value=>({value,label:value+' (not an executable recurring contract)',disabled:true}))]:['MANUAL', 'DAILY', 'WEEKLY', 'TWICE_WEEKLY', 'MONTHLY', 'EVENT']} disabled={disabled} />
+      <TextField label="Time zone" value={schedule.timeZone} onChange={timeZone => setPolicy('schedule', { timeZone })} placeholder="For example, Asia/Kolkata" maxLength={80} disabled={disabled||cleanTasksWorkspace} /></div>
+      {cleanTasksWorkspace&&<Notice title="Recurrence is approved after publication" tone="locked">Save a MANUAL execution contract with a working-minute deadline. Use Schedules to approve daily, weekly or monthly recurring assignments against the current calendar revision.</Notice>}
+      <div className="cts-field-grid" style={{ marginTop: 18 }}>{cleanTasksWorkspace?<CalendarField schedule={schedule} disabled={disabled} onDenied={onDenied} onSelect={calendar=>setPolicy('schedule',{calendarId:calendar.id,timeZone:calendar.timeZone})}/>:<TextField label="Business calendar reference" value={schedule.calendarId} onChange={calendarId => setPolicy('schedule', { calendarId })} maxLength={50} placeholder="Unresolved" disabled={disabled} help="Use an approved calendar reference. No working week is inferred from the source." />}
       {recurring && <TextField label="Local run time" type="time" value={schedule.localTime} onChange={localTime => setPolicy('schedule', { localTime })} disabled={disabled} />}
       {schedule.frequency === 'EVENT' && <TextField label="Triggering event reference" value={schedule.eventKey} onChange={eventKey => setPolicy('schedule', { eventKey })} maxLength={80} disabled={disabled} />}</div>
       {['WEEKLY', 'TWICE_WEEKLY'].includes(schedule.frequency) && <CheckGroup label="Weekdays" values={schedule.weekdays} options={WEEKDAYS.map((label, index) => ({ label, value: index + 1 }))} onChange={weekdays => setPolicy('schedule', { weekdays })} disabled={disabled} help={schedule.frequency === 'TWICE_WEEKLY' ? 'Choose exactly two weekdays.' : undefined} />}

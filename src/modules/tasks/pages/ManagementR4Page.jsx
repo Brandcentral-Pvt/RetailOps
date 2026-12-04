@@ -1,6 +1,8 @@
+import {cleanTasksWorkspace} from '../utils/cleanWorkspace';
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Alert, Button, Card, Empty, Input, Select, Spin, Upload } from 'antd';
+import {Alert,Button,Empty,Input,Select,Spin,Upload} from 'antd';
+import {TaskCard as Card,TaskSellerSelect} from '../components/TaskWorkspaceUi';
 import { ChevronLeft, ChevronRight, ClipboardList, FilePlus2, LockKeyhole, RefreshCw, Send, ShieldCheck, Users } from 'lucide-react';
 import { useAuth } from '../../../contexts/AuthContext';
 import tasksApi from '../services/tasksApi';
@@ -179,7 +181,7 @@ function ManagerTools({ onAssigned, onOpenTask, denied }) {
   const getData=useCallback(async()=>{
     setLoading(true);setError(null);
     try{
-      const [vs,ps,ss,ms]=await Promise.all([tasksApi.canonicalVersions({limit:100}),tasksApi.canonicalOptions({limit:100}),tasksApi.getSellers(),tasksApi.r4Tasks('management')]);
+      const [vs,ps,ss,ms]=await Promise.all([tasksApi.canonicalVersions({limit:100}),tasksApi.canonicalOptions({limit:100}),tasksApi.taskSellerSeed(),tasksApi.r4Tasks('management')]);
       setVersions((vs.data.versions||[]).filter(v=>v.profileKey==='MANAGEMENT_REQUEST'));
       setManaged(ms.data.tasks||[]);
       setUsers(normalizeUsers(ps.data.users));
@@ -257,7 +259,7 @@ function ManagerTools({ onAssigned, onOpenTask, denied }) {
           onChange={v=>fields('assigneeId',v)} /></label>
         <label className="r4-field"><span>Reviewer</span><Select value={form.reviewerId||undefined} disabled
           options={users.filter(u=>u.canReview)} placeholder="Pinned in published template" /></label>
-        <label className="r4-field r4-field--wide"><span>Seller scope</span><Select mode="multiple"
+        <label className="r4-field r4-field--wide"><span>Seller scope</span><TaskSellerSelect onDenied={denied} aria-label={cleanTasksWorkspace?"Assigned seller scope":"Seller scope"} mode="multiple"
           value={form.sellerIds} showSearch optionFilterProp="label"
           placeholder="Choose currently assigned sellers" options={sellers}
           onChange={v=>fields('sellerIds',v)} maxTagCount="responsive" /></label>

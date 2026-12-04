@@ -1,0 +1,1412 @@
+[
+  {
+    "method": "get",
+    "path": "/api/pems/templates",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/templates/filters",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/templates/summary",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/templates/validate",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/templates/workflow/validate",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/templates/config",
+    "retained": false
+  },
+  {
+    "method": "put",
+    "path": "/api/pems/templates/config/:id",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/templates/:id",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/templates",
+    "retained": false
+  },
+  {
+    "method": "put",
+    "path": "/api/pems/templates/:id",
+    "retained": false
+  },
+  {
+    "method": "delete",
+    "path": "/api/pems/templates/:id",
+    "retained": false
+  },
+  {
+    "method": "put",
+    "path": "/api/pems/instances/:id/brands",
+    "retained": false
+  },
+  {
+    "method": "put",
+    "path": "/api/pems/instances/:id/brands/:brandId",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/routine/import",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/routine/generate",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/instances",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/instances/:id",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/instances",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/instances/bulk/transition",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/instances/:id/transition",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/instances/:id/workflow",
+    "retained": false
+  },
+  {
+    "method": "put",
+    "path": "/api/pems/instances/:id/activities/:activityId/output",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/instances/:id/comments",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/instances/:id/verify-fix",
+    "retained": false
+  },
+  {
+    "method": "put",
+    "path": "/api/pems/instances/:id/achievement",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/subtasks/:subTaskId/complete",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/activities/:activityId/complete",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/evidence",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/instances/:id/asins",
+    "retained": false
+  },
+  {
+    "method": "put",
+    "path": "/api/pems/instances/:id/asins/remarks",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/instances/:id/asins/:asinId/resolve",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/reviews",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/reviews/bulk",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/reviews/stats",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/my-day",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/dashboard/kpis",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/dashboard/seller-performance",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/dashboard/department-performance",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/dashboard/brand-manager-performance",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/dashboard/reviewer-performance",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/dashboard/risk-panel",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/dashboard/top-performers",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/dashboard/refresh-sla",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/dashboard/check-escalations",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/dashboard/summary",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/dashboard/live-tasks",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/dashboard/activity-feed",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/templates/:id/detail",
+    "retained": false
+  },
+  {
+    "method": "put",
+    "path": "/api/pems/templates/:templateId/assignment-rules",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/recalculate-progress",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/notifications",
+    "retained": true
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/notifications/:id/read",
+    "retained": true
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/notifications/read-all",
+    "retained": true
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/notifications/merged",
+    "retained": true
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/automation-stats",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/sellers",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/brand-managers",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/reviewers",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/seed-demo",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/instances/:id/view",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/instances/:id/oos/context",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/instances/:id/oos/sellers/:sellerId/runs",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/instances/:id/oos/sellers/:sellerId/runs",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/instances/:id/oos/runs/:runId/files",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/instances/:id/oos/runs/:runId/files",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/instances/:id/oos/runs/:runId/inventory-upload",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/instances/:id/oos/imports/:importId/download",
+    "retained": true
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/instances/:id/oos/runs/:runId/reconcile",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/instances/:id/oos/affected-asins",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/instances/:id/oos/affected-asins/summary",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/instances/:id/oos/affected-asins/:caseId",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/instances/:id/oos/runs/:runId/resync/:caseId",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/instances/:id/oos/runs/:runId/resync/:caseId",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/instances/:id/oos/runs/:runId/resync/:caseId/verify",
+    "retained": false
+  },
+  {
+    "method": "patch",
+    "path": "/api/pems/instances/:id/oos/incidents/:caseId",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/instances/:id/oos/incidents/:caseId/resolve",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/instances/:id/oos/exports",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/instances/:id/oos/exports",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/instances/:id/oos/exports/:exportId/download",
+    "retained": true
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/instances/:id/oos/submit",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/instances/:id/oos/review",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/tasks/generate",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/tasks",
+    "retained": true
+  },
+  {
+    "method": "put",
+    "path": "/api/tasks/:id/status",
+    "retained": false
+  },
+  {
+    "method": "put",
+    "path": "/api/tasks/:id/assign",
+    "retained": false
+  },
+  {
+    "method": "delete",
+    "path": "/api/tasks/:id",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/replacement/studio/status",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/replacement/studio/versions",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/replacement/studio/templates/:templateId/versions/:versionId",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/replacement/studio/preview",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/replacement/studio/drafts",
+    "retained": false
+  },
+  {
+    "method": "put",
+    "path": "/api/pems/replacement/studio/templates/:templateId/versions/:versionId",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/replacement/studio/templates/:templateId/versions/:versionId/publish",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/replacement/studio/templates/:templateId/versions/:versionId/release",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/replacement/employee/status",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/replacement/employee/events",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/replacement/employee/tasks",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/replacement/employee/tasks/:taskId",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/replacement/employee/tasks/:taskId/review-history",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/replacement/employee/tasks/:taskId/buy-box",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/replacement/employee/tasks/:taskId/buy-box/items/:itemId/history",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/replacement/employee/tasks/:taskId/commands",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/replacement/employee/tasks/:taskId/evidence/:evidenceId",
+    "retained": true
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/replacement/oversight/status",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/replacement/oversight/events",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/replacement/oversight/tasks",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/replacement/oversight/tasks/:taskId/decisions",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/replacement/oversight/tasks/:taskId",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/replacement/oversight/tasks/:taskId/review-history",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/replacement/oversight/tasks/:taskId/submission-items",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/replacement/oversight/tasks/:taskId/evidence/:evidenceId",
+    "retained": true
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r6/reconciliation/status",
+    "retained": true
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r6/reconciliation/tasks/:taskId/preview",
+    "retained": true
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r6/reconciliation/tasks/:taskId/preflight",
+    "retained": true
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r6/reconciliation/tasks/:taskId/reviews",
+    "retained": true
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/core/status",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/core/profiles",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/core/options",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/core/validate",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/core/versions",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/core/templates/:templateId",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/core/templates/:templateId/versions/:versionId",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/core/templates/:templateId/versions/:versionId/source",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/core/imports/preview",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/core/imports/commit",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/core/imports/:importId",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/core/drafts",
+    "retained": false
+  },
+  {
+    "method": "put",
+    "path": "/api/pems/core/templates/:templateId/versions/:versionId",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/core/templates/:templateId/aliases",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/core/aliases/resolve",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/core/occurrences",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/core/tasks/:taskId/items",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/core/tasks/:taskId/items",
+    "retained": false
+  },
+  {
+    "method": "put",
+    "path": "/api/pems/core/tasks/:taskId/items/:itemId",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/core/tasks/:taskId/handoffs",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/core/tasks/:taskId/handoffs",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/core/handoffs/:handoffId/transitions",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r4/status",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r4/calendars/status",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r4/calendars",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r4/calendars/preview",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r4/calendars",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r4/calendars/:calendarId",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r4/calendars/:calendarId/versions",
+    "retained": false
+  },
+  {
+    "method": "put",
+    "path": "/api/pems/r4/calendars/:calendarId",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r4/templates/:templateId/versions/:versionId/publish",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r4/assignments",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r4/tasks",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r4/handoffs/inbox",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r4/tasks/:taskId/eligible-people",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r4/tasks/:taskId/handoffs",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r4/tasks/:taskId/handoffs",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r4/handoffs/:handoffId/transitions",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r4/tasks/:taskId",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r4/tasks/:taskId/commands",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r4/tasks/:taskId/evidence",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r4/tasks/:taskId/reviews",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r4/tasks/:taskId/evidence/:evidenceId",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r5/buy-box/status",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r5/buy-box/templates/:versionId/policy",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r5/buy-box/templates/:versionId/publish",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r5/buy-box/assignments",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r5/buy-box/tasks",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r5/buy-box/tasks/:taskId",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r5/buy-box/tasks/:taskId/items/:itemId",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r5/buy-box/tasks/:taskId/actions",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r5/buy-box/tasks/:taskId/commands",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r5/buy-box/tasks/:taskId/reviews",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r6/oos-work/status",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r6/oos-work/templates/:versionId/policy",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r6/oos-work/templates/:versionId/publish",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r6/oos-work/assignments",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r6/oos-work/escalations",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r6/oos-work/tasks",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r6/oos-work/tasks/:taskId",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r6/oos-work/tasks/:taskId/actions",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r6/oos-work/tasks/:taskId/commands",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r6/oos-work/tasks/:taskId/reviews",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r7/asp/status",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r7/asp/templates/:versionId/policy",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r7/asp/templates/:versionId/publish",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r7/asp/templates/:versionId/baselines",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r7/asp/assignments",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r7/asp/tasks",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r7/asp/tasks/:taskId",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r7/asp/tasks/:taskId/sealed-sheet",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r7/asp/tasks/:taskId/observations",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r7/asp/tasks/:taskId/commands",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r7/asp/tasks/:taskId/reviews",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r7/asp/tasks/:taskId/handoffs",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r7/asp/tasks/:taskId/handoffs/:handoffId/report",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r7/asp/tasks/:taskId/handoffs/:handoffId/recheck",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r8/coordination/status",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r8/coordination/templates/:versionId/policy",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r8/coordination/templates/:versionId/publish",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r8/coordination/assignments",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r8/coordination/tasks",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r8/coordination/tasks/:taskId",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r8/coordination/tasks/:taskId/submission",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r8/coordination/tasks/:taskId/commands",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r8/coordination/tasks/:taskId/reviews",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r8/coordination/tasks/:taskId/find-existing",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r8/coordination/tasks/:taskId/cases",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r8/coordination/tasks/:taskId/cases/:caseId/timeline",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r8/coordination/tasks/:taskId/cases/:caseId/events",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r8/coordination/tasks/:taskId/conversations",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r8/coordination/tasks/:taskId/conversations/:conversationId/timeline",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r8/coordination/tasks/:taskId/conversations/:conversationId/events",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r9/df/status",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r9/df/templates/:versionId/policy",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r9/df/templates/:versionId/publish",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r9/df/assignments",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r9/df/tasks",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r9/df/tasks/:taskId",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r9/df/tasks/:taskId/submission",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r9/df/tasks/:taskId/commands",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r9/df/tasks/:taskId/reviews",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r9/df/tasks/:taskId/orders",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r9/df/tasks/:taskId/find-existing",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r9/df/tasks/:taskId/orders/:orderId/timeline",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r9/df/tasks/:taskId/stages",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r9/df/tasks/:taskId/label-batches",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r9/df/tasks/:taskId/label-batches/:batchId",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r9/df/tasks/:taskId/manifests",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r9/df/tasks/:taskId/manifests/:manifestId/close",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r10/po/status",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r10/po/templates/:versionId/policy",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r10/po/templates/:versionId/publish",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r10/po/assignments",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r10/po/tasks",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r10/po/tasks/:taskId",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r10/po/tasks/:taskId/submission",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r10/po/tasks/:taskId/commands",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r10/po/tasks/:taskId/reviews",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r10/po/tasks/:taskId/lines",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r10/po/tasks/:taskId/lines/:lineId/timeline",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r10/po/tasks/:taskId/lines/:lineId/events",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r10/po/tasks/:taskId/followups",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r11/listing/status",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r11/listing/templates/:versionId/policy",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r11/listing/templates/:versionId/publish",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r11/listing/assignments",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r11/listing/tasks",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r11/listing/tasks/:taskId",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r11/listing/tasks/:taskId/submission",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r11/listing/tasks/:taskId/commands",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r11/listing/tasks/:taskId/reviews",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r11/listing/tasks/:taskId/catalog",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r11/listing/tasks/:taskId/batches",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r11/listing/tasks/:taskId/batches/:batchId/events",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r11/listing/tasks/:taskId/batches/:batchId/approval",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r11/listing/tasks/:taskId/batches/:batchId/source",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r11/listing/tasks/:taskId/batches/:batchId/reports",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r11/listing/tasks/:taskId/batches/:batchId/reports/:reportId/source",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r12/performance/status",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r12/performance/templates/:versionId/policy",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r12/performance/templates/:versionId/publish",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r12/performance/assignments",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r12/performance/tasks",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r12/performance/tasks/:taskId",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r12/performance/tasks/:taskId/commands",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r12/performance/tasks/:taskId/reviews",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r12/performance/tasks/:taskId/export",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r12/performance/tasks/:taskId/capture",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r12/performance/tasks/:taskId/decisions",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r13/reports/status",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r13/reports/templates/:versionId/policy",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r13/reports/templates/:versionId/publish",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r13/reports/assignments",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r13/reports/tasks",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r13/reports/destinations/:sellerId",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r13/reports/tasks/:taskId",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r13/reports/tasks/:taskId/capture",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r13/reports/tasks/:taskId/brands/:sellerId/wallet",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r13/reports/tasks/:taskId/brands/:sellerId/narrative",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r13/reports/tasks/:taskId/commands",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r13/reports/tasks/:taskId/reviews",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r13/reports/tasks/:taskId/artifacts/:artifactId",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/r13/reports/tasks/:taskId/artifacts/:artifactId/delivery",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r14/operations/status",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r14/operations/overview",
+    "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/r14/operations/export",
+    "retained": false
+  }
+]

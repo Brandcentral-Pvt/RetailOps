@@ -1,11 +1,12 @@
 import {cleanTasksWorkspace} from '../utils/cleanWorkspace';
 import React,{useCallback,useEffect,useState} from 'react';
-import {Alert,Button,Card,Drawer,Empty,Input,Select,Spin,Table,Tag,Typography} from 'antd';
+import {Alert,Button,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
+import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelect} from '../components/TaskWorkspaceUi';
 import {useAuth} from '../../../contexts/AuthContext';
 import {useSearchParams,useNavigate} from 'react-router-dom';
 import {ArrowLeft,RefreshCw,PackageSearch,ShieldCheck} from 'lucide-react';
 import tasksApi from '../services/tasksApi';
-import R6LegacyReconciliation from '../components/R6LegacyReconciliation';
+const R6LegacyReconciliation=React.lazy(()=>import('../components/R6LegacyReconciliation'));
 import './oosR6.css';
 
 const {TextArea}=Input;
@@ -91,7 +92,7 @@ function ActionDrawer({item,task,onClose,onSaved,onDenied}){
     ...(form.etaDate?{etaDate:form.etaDate}:{}),
     ...(form.followUpDate?{followUpDate:form.followUpDate}:{})
   }},body=>tasksApi.r6Action(task.id,body));
-  return <Drawer open={!!item} onClose={onClose} title={item?item.asin:'OOS action'}
+  return <Drawer locked={Boolean(commands.busy||commands.pending)} open={!!item} onClose={onClose} title={item?item.asin:'OOS action'}
     width="min(96vw,520px)" destroyOnHidden>
     {item&&<div className="r6-form">
       <Alert type="warning" showIcon message="Document the action, not a recovered-stock claim"
@@ -236,10 +237,10 @@ function TaskFrame({taskId,mode,onBack,onDenied}){
       {detail.reviews?.length>0&&<Card size="small" title="Review history">
         {detail.reviews.map(r=><p key={r.id}><Status value={r.decision}/> {instant(r.createdAtUtc)} | {r.feedback||'No feedback'}</p>)}
       </Card>}
-      {!cleanTasksWorkspace&&(mode==='review'||mode==='management')&&
-        <R6LegacyReconciliation taskId={taskId} taskRevision={task.revision}
+      {(mode==='review'||mode==='management')&&
+        <React.Suspense fallback={<Spin/>}><R6LegacyReconciliation taskId={taskId} taskRevision={task.revision}
           canReview={mode==='review'&&['SUBMITTED','APPROVED'].includes(task.status)}
-          onDenied={onDenied}/>}
+          onDenied={onDenied}/></React.Suspense>}
       <ActionDrawer item={selected} task={task} onClose={()=>setSelected(null)}
         onSaved={load} onDenied={onDenied}/>
     </>}
@@ -259,7 +260,7 @@ function ManagerSetup({onOpen,onDenied}){
     try{
       const [vs,options,ss,ts]=await Promise.all([
         tasksApi.canonicalVersions({limit:100}),tasksApi.canonicalOptions({limit:100}),
-        tasksApi.getSellers(),tasksApi.r6Tasks('management')]);
+        tasksApi.taskSellerSeed(),tasksApi.r6Tasks('management')]);
       setVersions((vs.data?.versions||[]).filter(v=>v.profileKey==='OOS_REPLENISHMENT'));
       setUsers(options.data?.users||[]);
       const raw=ss.data?.sellers||ss.data?.items||ss.data||[];
@@ -369,7 +370,7 @@ function ManagerSetup({onOpen,onDenied}){
         <label className="r6-field">Due date and time
           <Input type="datetime-local" value={assign.dueAt} onChange={e=>update('dueAt',e.target.value)}/></label>
         <label className="r6-field">Seller scope
-          <Select mode="multiple" showSearch optionFilterProp="label" value={assign.sellerIds}
+          <TaskSellerSelect onDenied={onDenied} aria-label="Assigned seller scope" marketplace={published?.marketplace} mode="multiple" showSearch optionFilterProp="label" value={assign.sellerIds}
             options={scopedSellers.map(s=>({value:s.id,label:s.name+' ('+s.id+')'}))}
             onChange={v=>update('sellerIds',v)}/></label>
       </div>

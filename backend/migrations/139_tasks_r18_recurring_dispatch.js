@@ -66,8 +66,8 @@ async function up(pool,sql){
  THROW 53901,'Schedule slot history is immutable.',1;
  IF EXISTS(SELECT 1 FROM inserted i JOIN dbo.PemsR18SchedulePlans p ON p.Id=i.PlanId WHERE i.State='LINKED' AND
  (@mode<>'OPEN' OR p.State<>'ACTIVE' OR p.RuntimeEpoch<>@epoch OR NOT EXISTS(SELECT 1 FROM dbo.PemsTaskOccurrenceIdentities o
- WHERE o.TemplateId=p.TemplateId AND o.ProfileKey=p.ProfileKey AND o.VersionId=p.VersionId AND o.GroupKey=p.AssigneeId
- AND o.OccurrenceKey=CONCAT('schedule:',CONVERT(char(10),i.LocalDate,23)) AND o.ScheduledAtUtc=i.ScheduledAtUtc AND o.TaskInstanceId=i.TaskInstanceId AND o.Disposition='LINKED')))
+ WHERE o.TemplateId=p.TemplateId AND o.ProfileKey=p.ProfileKey AND o.VersionId=p.VersionId AND o.GroupKey=p.AssigneeId COLLATE Latin1_General_100_BIN2
+ AND o.OccurrenceKey=CONCAT('schedule:',CONVERT(char(10),i.LocalDate,23)) COLLATE Latin1_General_100_BIN2 AND o.ScheduledAtUtc=i.ScheduledAtUtc AND o.TaskInstanceId=i.TaskInstanceId AND o.Disposition='LINKED')))
  THROW 53901,'Schedule link must match the exact canonical occurrence.',1;
  END;`);
  await tx.commit();
