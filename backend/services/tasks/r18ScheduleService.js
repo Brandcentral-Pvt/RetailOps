@@ -5,6 +5,7 @@ const planner=require('./r4CalendarPlanner');
 const rules=require('./r18SchedulePolicy');
 const {issue,requestIdentity}=require('./r18AdmissionContext');
 const {assertAssignmentRouting}=require('./assignmentRouting');
+const r25Scope=require('./r25Scope');
 const {profiles}=require('./r14OperationsPolicy');
 const {makePersistence,invalid,conflict,forbidden,missing,error,pagination,boundedText,normalizeError}=require('./corePersistence');
 const {makeAccess,assertCapability,grant}=require('./currentAccess');
@@ -84,6 +85,7 @@ function makeSchedules(deps){
  async function peopleAndSellers(tx,manager,p,profile){
   const worker=await access.actor(tx,p.assigneeId),reviewer=await access.actor(tx,p.reviewerId);
   assertCapability(worker,'tasks_view');assertCapability(worker,'tasks_execute');assertCapability(reviewer,'tasks_view');assertCapability(reviewer,'tasks_approve');
+  if(p.teamId){if(profile.phase!=='R4')throw invalid('Only general tasks support team schedules.');await r25Scope.assertTeamRouting(tx,sql,p.teamId,p.assigneeId,p.reviewerId);return;}
   const rows=(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(p.sellerIds)).query(
    "SELECT s.Id,s.Name,s.Marketplace,s.IsActive FROM dbo.Sellers s WITH(HOLDLOCK) JOIN OPENJSON(@ids) j ON j.value=s.Id ORDER BY s.Id")).recordset;
   if(rows.length!==p.sellerIds.length||rows.some(s=>!s.IsActive||security.market(s.Marketplace)!=='amazon.in'))throw forbidden();
@@ -245,7 +247,7 @@ function makeSchedules(deps){
       "SELECT Id FROM dbo.PemsTaskOccurrenceIdentities WITH(UPDLOCK,HOLDLOCK) WHERE TemplateId=@template AND ProfileKey=@profile AND OccurrenceKey=@key AND GroupKey=@group")).recordset[0];
     if(occupied)return settle(tx,slot,'BLOCKED','EXISTING_OCCURRENCE_IDENTITY');
     const extra=v.profile.phase==='R13'?{...p.extras,reportDate:localDate}:p.extras;
-    const result=await adapter(v.profile).assign({actorId:manager.Id,versionId:plan.VersionId,requestId:slot.RequestId,expectedRevision:0,assigneeId:p.assigneeId,reviewerId:p.reviewerId,sellerIds:p.sellerIds,dueAtUtc,...extra},issue(tx,identity));
+    const result=await adapter(v.profile).assign({actorId:manager.Id,versionId:plan.VersionId,requestId:slot.RequestId,expectedRevision:0,assigneeId:p.assigneeId,reviewerId:p.reviewerId,sellerIds:p.sellerIds,...(p.teamId?{teamId:p.teamId}:{}),dueAtUtc,...extra},issue(tx,identity));
     // The migration trigger independently checks exact task and occurrence identity.
     if(!result?.id||result.status!=='ASSIGNED'||result.replayed)throw conflict('Specialist admission did not create the expected occurrence.');
     return settle(tx,slot,'LINKED','SPECIALIST_ASSIGNMENT_CREATED',result.id);

@@ -40,11 +40,13 @@ function workingDeadline(atUtc,calendar,minutes){
  throw invalid('Published working deadline exceeds the supported calendar horizon.');
 }
 function normalizedInput(raw,profileKey){
- own(raw,['versionId','assigneeId','reviewerId','sellerIds','calendarId','calendarRevision','frequency','localTime','weekdays','monthDay','missedRun','startDate','endDate','graceMinutes','extras','reason'],'schedule');
+ own(raw,['versionId','assigneeId','reviewerId','sellerIds','teamId','calendarId','calendarRevision','frequency','localTime','weekdays','monthDay','missedRun','startDate','endDate','graceMinutes','extras','reason'],'schedule');
  if(!profiles.some(p=>p.profileKey===profileKey))throw invalid('Select a supported published specialist profile.');
  const assigneeId=contracts.id(raw.assigneeId),reviewerId=contracts.id(raw.reviewerId);
  if(assigneeId===reviewerId)throw invalid('An independent reviewer is required.');
- if(!Array.isArray(raw.sellerIds)||raw.sellerIds.length<1||raw.sellerIds.length>20||new Set(raw.sellerIds).size!==raw.sellerIds.length)throw invalid('Choose 1 to 20 unique sellers.');
+ const teamId=raw.teamId==null?null:contracts.id(raw.teamId);
+ if(teamId){if(profileKey!=='MANAGEMENT_REQUEST'||!Array.isArray(raw.sellerIds)||raw.sellerIds.length)throw invalid('Internal schedules require a team and no sellers.');}
+ else if(!Array.isArray(raw.sellerIds)||raw.sellerIds.length<1||raw.sellerIds.length>20||new Set(raw.sellerIds).size!==raw.sellerIds.length)throw invalid('Choose 1 to 20 unique sellers.');
  const sellerIds=raw.sellerIds.map(contracts.id).sort();
  const startDate=day(raw.startDate),endDate=day(raw.endDate),days=(Date.parse(endDate)-Date.parse(startDate))/DAY+1;
  integer(days,'schedule horizon (1 to 90 local days)',1,90);
@@ -68,11 +70,11 @@ function normalizedInput(raw,profileKey){
   }).sort((a,b)=>a.sellerId.localeCompare(b.sellerId))};
   if(new Set(extras.brandConfigs.map(x=>x.sellerId)).size!==sellerIds.length)throw invalid('Duplicate report seller.');
  }else own(extra,[],'specialist schedule');
- return {versionId:contracts.id(raw.versionId),assigneeId,reviewerId,sellerIds,calendarId:contracts.id(raw.calendarId),calendarRevision:integer(raw.calendarRevision,'calendar revision',1,2147483646),frequency:raw.frequency,localTime:raw.localTime??null,weekdays:raw.weekdays??null,monthDay:raw.monthDay??null,missedRun:raw.missedRun,startDate,endDate,graceMinutes:integer(raw.graceMinutes,'admission grace minutes',1,1440),extras,reason:boundedText(raw.reason,'schedule approval reason',{min:5,max:1000})};
+ return {versionId:contracts.id(raw.versionId),assigneeId,reviewerId,sellerIds,...(teamId?{teamId}:{}),calendarId:contracts.id(raw.calendarId),calendarRevision:integer(raw.calendarRevision,'calendar revision',1,2147483646),frequency:raw.frequency,localTime:raw.localTime??null,weekdays:raw.weekdays??null,monthDay:raw.monthDay??null,missedRun:raw.missedRun,startDate,endDate,graceMinutes:integer(raw.graceMinutes,'admission grace minutes',1,1440),extras,reason:boundedText(raw.reason,'schedule approval reason',{min:5,max:1000})};
 }
 function buildPlan({input,definition,templateId,calendar,now}){
  const p=normalizedInput(input,definition.profileKey),policy=definition.policy;
- if(policy.schedule?.frequency!=='MANUAL'||!routingPolicy.matches(policy,p.assigneeId,p.reviewerId))throw conflict('A published explicit manual execution contract with the selected independent people is required.');
+ if(policy.schedule?.frequency!=='MANUAL'||!routingPolicy.matches(policy,p.assigneeId,p.reviewerId,p.teamId||null))throw conflict('A published explicit manual execution contract with the selected independent people is required.');
  if(p.calendarId!==policy.schedule.calendarId||calendar.id!==p.calendarId||calendar.revision!==p.calendarRevision||calendar.definition.timeZone!==policy.schedule.timeZone)throw conflict('Schedule must pin the published calendar identity, current revision and time zone.');
  if(['ADS_WALLET_REPORT','GMS_DAILY_REPORT'].includes(definition.profileKey)&&calendar.definition.timeZone!=='Asia/Kolkata')throw invalid('India report schedules require Asia/Kolkata.');
  if(!Number.isFinite(now.getTime()))throw invalid('Invalid current clock.');

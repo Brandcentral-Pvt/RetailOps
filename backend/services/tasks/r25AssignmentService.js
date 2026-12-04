@@ -41,7 +41,7 @@ function makeAssignmentManagement({sql,db,access,context,runtime,env=process.env
   for(const pair of result.routes){
    if(pair.assigneeId===row.AssignedTo&&pair.reviewerId===row.ReviewerId)continue;
    if(cfg){
-    const [w,r]=await Promise.all([access.actor(tx,pair.assigneeId),access.actor(tx,pair.reviewerId)]);
+    const w=await access.actor(tx,pair.assigneeId),r=await access.actor(tx,pair.reviewerId);
     if([w,r].some(u=>cfg.includeAds&&!grant(u,'adsreport_view')||cfg.includeTargets&&!grant(u,'targets_view')))continue;
    }
    routes.push(pair);
@@ -102,7 +102,7 @@ function makeAssignmentManagement({sql,db,access,context,runtime,env=process.env
      "INSERT dbo.PemsTaskRoutingGrants(TransactionId,TaskId,OldRevision,Action,NewAssigneeId,NewReviewerId) VALUES(CURRENT_TRANSACTION_ID(),@id,@rev,@action,@worker,@reviewer);");
    const changed=(await tx.request().input('id',sql.VarChar(50),row.Id).input('rev',sql.Int,expectedRevision).input('status',sql.VarChar(30),status)
     .input('worker',sql.VarChar(50),assigneeId||row.AssignedTo).input('reviewer',sql.VarChar(50),reviewerId||row.ReviewerId).query(
-     "UPDATE dbo.PemsTaskInstances SET AssignedTo=@worker,ReviewerId=@reviewer,Status=@status,AcceptedAt=NULL,AssignedAt=dbo.GetEnvDate(),UpdatedAt=dbo.GetEnvDate(),ReplacementRevision=ReplacementRevision+1 "+
+     "UPDATE dbo.PemsTaskInstances SET AssignedTo=@worker,ReviewerId=@reviewer,Status=@status,AcceptedAt=CASE WHEN @status='ASSIGNED' THEN NULL ELSE AcceptedAt END,AssignedAt=CASE WHEN @status='ASSIGNED' THEN dbo.GetEnvDate() ELSE AssignedAt END,AssigneeName=CASE WHEN @status='ASSIGNED' THEN NULL ELSE AssigneeName END,ReviewerName=CASE WHEN @status='ASSIGNED' THEN NULL ELSE ReviewerName END,UpdatedAt=dbo.GetEnvDate(),ReplacementRevision=ReplacementRevision+1 "+
      "WHERE Id=@id AND ReplacementRevision=@rev AND Status IN('ASSIGNED','ACCEPTED');SELECT @@ROWCOUNT n;")).recordset[0]?.n;
    if(changed!==1)throw conflict('Task changed before routing committed.');
    await tx.request().input('task',sql.VarChar(50),row.Id).input('revision',sql.Int,next).input('action',sql.VarChar(10),action)
