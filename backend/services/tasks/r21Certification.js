@@ -21,7 +21,7 @@ const INDEXES=Object.freeze([
 const GUARDS=Object.freeze([...new Map([...profiles.map(p=>[p.table,p.guard]),['PemsR18SchedulePlans','TR_R18SchedulePlan'],['PemsR18ScheduleSlots','TR_R18ScheduleSlot'],['PemsTaskActivityUpdates','TR_TaskActivityUpdate_Integrity'],['PemsTaskActivityUpdates','TR_TaskActivityUpdate_GuidedResult'],...require('../../migrations/143_tasks_private_evidence').GUARDS].map(x=>[x.join(':'),x])).values()].map(Object.freeze));
 const FLAGS=Object.freeze([...new Set([...profiles.map(p=>p.flag),'TASKS_R14_OPERATIONS_ENABLED','TASKS_R18_RECURRENCE_ENABLED','TASKS_R6_VERIFICATION_ENABLED','TASKS_R5_TRUSTED_PROVIDER_ENABLED','TASKS_R6_TRUSTED_STOCK_ENABLED','TASKS_R20_LEGACY_RETIRED'])]);
 const QUEUES=Object.freeze(['sla-escalation','pems-notification']);
-const CHECKS=Object.freeze(['exactRevision','cleanBuild','runtime','schema','featureConfiguration','archive','queueDrain','buyBoxProvider','stockProvider']);
+const CHECKS=Object.freeze(['exactRevision','cleanBuild','runtime','schema','featureConfiguration','archive','queueDrain','buyBoxProvider','stockProvider','evidenceScanner']);
 const count=v=>(typeof v==='number'||typeof v==='bigint'||typeof v==='string'&&/^\d+$/.test(v))&&Number.isSafeInteger(Number(v))&&Number(v)>=0?Number(v):null;
 function schemaAssessment({migrations=[],tables=[],guards=[],indexes=[],profileKeys=[],coreReady=false}={}){
  const migrationSet=new Set(migrations),tableSet=new Set(tables);
@@ -110,7 +110,7 @@ function summarize(checks){
  const blockers=CHECKS.filter(key=>checks[key]?.ready!==true);
  return {machineReady:blockers.length===0,certified:false,blockers,
   certification:'LIVE_OPERATOR_ACCEPTANCE_REQUIRED',
-  operatorAcceptanceRequired:['exact deployed frontend and backend','CI on deployed revision','backup restoration and rollback rehearsal','all 14 seller-scoped workflow UAT','intended merchant and stock live proof','R6 incident reconciliation','scheduled dispatch and escalation','production latency and load','dependency and historical attachment acceptance'],
+  operatorAcceptanceRequired:['exact deployed frontend and backend','CI on deployed revision','backup restoration and rollback rehearsal','all 14 seller-scoped workflow UAT','intended merchant and stock live proof','R6 incident reconciliation','scheduled dispatch and escalation','production latency and load','dependency and historical attachment acceptance','malware screening, archive limits and private reviewer downloads'],
   checks};
 }
 async function inspect({env=process.env,revision,cleanBuild,dependencies={}}={}){
@@ -128,6 +128,7 @@ async function inspect({env=process.env,revision,cleanBuild,dependencies={}}={})
  const r6=dependencies.stockProvider||require('./r6VerificationWorker').providerConfiguration;
  checks.buyBoxProvider=providerAssessment(r5(),env.TASKS_R5_TRUSTED_PROVIDER_ENABLED==='true');
  checks.stockProvider=providerAssessment(r6(),env.TASKS_R6_TRUSTED_STOCK_ENABLED==='true');
+ checks.evidenceScanner=await safe(async()=>({ready:await (dependencies.evidenceScan||require('./evidenceScanner').scanEvidence)(Buffer.from('RetailOps evidence screening health probe\n'),env)===true,reason:'LIVE_MALWARE_AND_ARCHIVE_ACCEPTANCE_REQUIRED'}));
  return {checkedAtUtc:new Date().toISOString(),...summarize(checks)};
 }
 module.exports={MIGRATIONS,INDEXES,GUARDS,FLAGS,QUEUES,CHECKS,schemaAssessment,inspectSchema,queueAssessment,inspectQueues,featureAssessment,revisionAssessment,providerAssessment,summarize,inspect};
