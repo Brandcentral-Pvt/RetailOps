@@ -222,6 +222,11 @@ suite('R14 consolidated operational scope on real SQL Server',()=>{
      }
      samples.sort((a,b)=>a-b);
      console.log(JSON.stringify({benchmark:'R14_SCOPED_CONSOLE',syntheticCatalogRows:target,syntheticAdditionalTasks:2000,requestCount:samples.length,p50Ms:samples[Math.ceil(samples.length*.5)-1],p95Ms:samples[Math.ceil(samples.length*.95)-1],maxMs:samples.at(-1),note:'Fixture observation only; no production p95 target has been approved.'}));
+     // A generous, explicitly synthetic regression budget, not a production SLA.
+     const p95=samples[Math.ceil(samples.length*.95)-1];
+     expect(samples).toHaveLength(21);
+     expect(p95).toBeLessThan(10000);
+     expect(samples.at(-1)).toBeLessThan(20000);
      expect((await svc.overview({actorId:'worker',mode:'employee'})).counts.total).toBe(2015);
    }
  });

@@ -49,6 +49,7 @@ function makeSchedules(deps){
   await db.schemaReady(tx);
   const row=(await tx.request().input('migration',sql.NVarChar(200),MIGRATION).query(
    "SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.SchemaMigrations WHERE Name=@migration) "+
+   "AND EXISTS(SELECT 1 FROM dbo.SchemaMigrations WHERE Name='140_tasks_r18_schedule_collation_repair.js') "+
    "AND OBJECT_ID('dbo.PemsR18SchedulePlans','U') IS NOT NULL AND OBJECT_ID('dbo.PemsR18ScheduleSlots','U') IS NOT NULL "+
    "AND EXISTS(SELECT 1 FROM sys.triggers WHERE name='TR_R18SchedulePlan' AND parent_id=OBJECT_ID('dbo.PemsR18SchedulePlans') AND is_disabled=0) "+
    "AND EXISTS(SELECT 1 FROM sys.triggers WHERE name='TR_R18ScheduleSlot' AND parent_id=OBJECT_ID('dbo.PemsR18ScheduleSlots') AND is_disabled=0) "+

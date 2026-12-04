@@ -58,7 +58,10 @@ function harness({ fail = false } = {}) {
 }
 
 test('server runs migrations before accepting connections and refuses failed bootstrap', () => {
-  assert.match(serverSource, /await runMigrationsAtStartup\(\);\s*server\.listen\(/);
+  // Migration completion and R20's fail-closed retirement preflight must
+  // both precede the only server.listen invocation.
+  assert.match(serverSource, /await runMigrationsAtStartup\(\);[\s\S]*?await retirement\.assertStartup\(\);\s*server\.listen\(/);
+  assert.equal((serverSource.match(/\bserver\.listen\(/g)||[]).length,1);
   assert.match(serverSource, /bootWithMigrations\(\)\.catch\(/);
   assert.match(serverSource, /process\.exit\(1\)/);
   assert.doesNotMatch(serverSource, /runMigrations: runMigrationsAtStartup/);

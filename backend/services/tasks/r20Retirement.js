@@ -7,6 +7,16 @@ const enabled=(env=process.env)=>env[FLAG]==='true';
 const retired=()=>error('TASKS_LEGACY_ARCHIVED','Legacy task execution is retired. Use the canonical Tasks workspace or historical archive.',410);
 const unavailable=()=>error('TASKS_R20_NOT_READY','Legacy runtime retirement requires verified archive state and release evidence.',503);
 const evidenceRequired=['revision','ciRun','backupRestore','rollbackRehearsal','operationsApproval','scopeReconciliation','sourceAcceptance','buyBoxLiveProof','schedulerDrain','historyAcceptance'];
+function sameLegacyPopulation(before,after){
+ // Existing minimal policy fixtures omit groups; live inspection always
+ // includes legacyPems. A partially supplied manifest must fail closed.
+ if(before===undefined&&after===undefined)return true;
+ if(!before?.legacyPems||!after?.legacyPems)return false;
+ return ['legacyPems','Tasks','Actions'].every(key=>{
+  const a=before[key],b=after[key];
+  return !a&&!b||Boolean(a&&b&&Number.isSafeInteger(a.total)&&a.total===b.total&&a.unresolved===0&&b.unresolved===0&&/^[a-f0-9]{64}$/.test(a.digest||'')&&a.digest===b.digest);
+ });
+}
 function assess({manifest,receipt,guardedScheduleRepair,env=process.env}){
  const blockers=[];
  if(manifest?.control?.mode!=='ARCHIVED'||manifest.control.installed!==true)blockers.push('R15_ARCHIVE_REQUIRED');
@@ -22,6 +32,9 @@ function assess({manifest,receipt,guardedScheduleRepair,env=process.env}){
   if(stored.control?.mode!=='PAUSED'||stored.control.epoch!==receipt.Epoch-1||stored.openLegacy!==0||stored.guardsReady!==true||stored.allProfilesPresent!==true)throw Error('Prearchive state mismatch.');
   const hash=require('./r15CutoverService').hash(stored);
   if(hash!==receipt.ManifestHash)throw Error('Manifest mismatch.');
+  // Canonical and objective populations may change after archival. The
+  // retired identities and final states must still equal the archived ledger.
+  if(!sameLegacyPopulation(stored.groups,manifest.groups))throw Error('Archived population changed.');
   evidence=JSON.parse(receipt.EvidenceJson);
   transitionInput({mode:'ARCHIVED',epoch:receipt.Epoch-1,manifestHash:receipt.ManifestHash,actor:receipt.Actor,reason:'Recorded archive evidence',evidence});
   if(evidenceRequired.some(k=>!evidence[k]))throw Error('Release evidence incomplete.');
@@ -52,4 +65,4 @@ async function assertStartup({env=process.env,probe=inspect}={}){
  if(!result.ready)throw Object.assign(unavailable(),{blockers:result.blockers});
  return {enabled:true,...result};
 }
-module.exports={FLAG,enabled,retired,assess,inspect,assertStartup};
+module.exports={FLAG,enabled,retired,assess,inspect,assertStartup,sameLegacyPopulation};
