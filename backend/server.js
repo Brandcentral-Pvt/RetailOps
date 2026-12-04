@@ -191,16 +191,17 @@ const goalRoutes = require('./routes/goalRoutes');
 const asinTableRoutes = require('./routes/asinTableRoutes');
 const listingQualityRoutes = require('./routes/listingQualityRoutes');
 const bulkRoutes = require('./routes/bulkRoutes');
-const taskRoutes = require('./routes/taskRoutes');
-const taskViewRoutes = require('./routes/pems/taskViewRoutes');
+const retirement=require('./services/tasks/r20Retirement');
+const retiredTasksRuntime=retirement.enabled();
+const taskRoutes=retiredTasksRuntime?require('./routes/retiredStandaloneTasksRoutes').makeRouter():require('./routes/taskRoutes');
+const taskViewRoutes=retiredTasksRuntime?null:require('./routes/pems/taskViewRoutes');
 const scheduledRunRoutes = require('./routes/scheduledRunRoutes');
 const targetRoutes = require('./routes/targetRoutes');
 const webhookRoutes = require('./routes/webhookRoutes');
 const oosRoutes = require('./routes/oosRoutes');
 const oosUploadRoutes = require('./routes/oosUploadRoutes');
 const oosInventoryUploadRoutes = require('./routes/oosInventoryUploadRoutes');
-const pemsRoutes = require('./routes/pems/pemsRoutes');
-const pemsDashboardRoutes = require('./routes/pems/dashboardRoutes');
+const pemsRoutes=retiredTasksRuntime?require('./routes/pems/retiredPemsRoutes').makeRouter():require('./routes/pems/pemsRoutes');
 const liveSyncTrackerRoutes = require('./routes/catalog/liveSyncTrackerRoutes');
 const liveDataRoutes = require('./routes/catalog/liveDataRoutes');
 const keywordRoutes = require('./routes/keywordRoutes');
@@ -218,7 +219,9 @@ app.use('/api/ads', adsRoutes);
 // It must be mounted before the wildcard /api routers below; the duplicate
 // GET /tasks route was removed from growthExecutionRoutes entirely.
 app.use('/api/tasks', taskRoutes);
-app.use('/api/pems', taskViewRoutes);
+if(taskViewRoutes)app.use('/api/pems',taskViewRoutes);
+// In retirement terminate this namespace before general /api routers can match it.
+if(retiredTasksRuntime)app.use('/api/pems',pemsRoutes);
 app.use('/api/oos', oosRoutes);
 app.use('/api/oos', oosUploadRoutes);
 app.use('/api/oos', oosInventoryUploadRoutes);
@@ -267,7 +270,7 @@ app.use('/api/bulk', bulkLimiter, bulkRoutes);
 app.use('/api/scheduled-runs', scheduledRunRoutes);
 app.use('/api/targets', targetRoutes);
 app.use('/api/webhooks', webhookRoutes);
-app.use('/api/pems', pemsRoutes);
+if(!retiredTasksRuntime)app.use('/api/pems',pemsRoutes);
 app.use('/api/live-sync-tracker', liveSyncTrackerRoutes);
 app.use('/api/keywords', keywordRoutes);
 app.use('/api/keyword-analysis', keywordAnalysisRoutes);
@@ -834,6 +837,9 @@ async function bootWithMigrations() {
   process.env.RUN_MIGRATIONS_ON_STARTUP = 'true';
   const { runMigrationsAtStartup } = require('./database/migrate');
   await runMigrationsAtStartup();
+  // Explicit opt-in cannot start a retired runtime before the reviewed archive
+  // exists. Never take a compatibility environment offline automatically.
+  await retirement.assertStartup();
   server.listen(PORT, '0.0.0.0', () => {
   logger.info(`Backend running on port ${PORT}`);
   require('./jobs/otpCleanup');
@@ -842,7 +848,7 @@ async function bootWithMigrations() {
 
   if (isPrimaryWorker) {
     const recurringTaskScheduler = require('./services/recurringTaskScheduler');
-    recurringTaskScheduler.start();
+    recurringTaskScheduler.start({objectiveOnly:retiredTasksRuntime});
 
     const schedulerService = require('./services/schedulerService');
     schedulerService.init();
@@ -877,9 +883,11 @@ async function bootWithMigrations() {
     // All numbered migrations are complete before server.listen.
     runMigrations: async () => ({ applied: 0, skipped: 0, failed: 0 }),
     onReady: () => {
-      registerTaskEventHandlers();
-      registerTaskProcessors();
-      if (isPrimaryWorker) require('./services/schedulerService').enableTaskSchedules();
+      if(!retiredTasksRuntime){
+        registerTaskEventHandlers();
+        registerTaskProcessors();
+        if(isPrimaryWorker)require('./services/schedulerService').enableTaskSchedules();
+      }else logger.info('R20 retired legacy recurrence, SLA producers and task event/job handlers; historical queue entries retained.');
       // The verified startup migration gate has already completed here.
       // Only PM2 primary starts the durable R5 verification loop; SQL leases
       // still fence retries and recovery after a crash or worker restart.
