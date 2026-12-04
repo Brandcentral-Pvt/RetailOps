@@ -1,0 +1,65 @@
+name: Tasks master templates acceptance
+on:
+  pull_request:
+    branches: [main, tasks/r21-production-certification]
+    paths:
+      - 'backend/services/tasks/**'
+      - 'backend/routes/pems/**'
+      - 'backend/testUtils/**'
+      - 'backend/__tests__/**'
+      - 'src/modules/tasks/**'
+      - 'tests/tasks-r19-clean-workspace.spec.js'
+      - '.github/workflows/tasks-master-templates.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source-and-api:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --prefix backend --no-audit --no-fund
+      - run: node --test backend/testUtils/masterTemplateSource.node.cjs backend/testUtils/tasksRebuildR3Workbook.node.cjs
+      - run: npm test --prefix backend -- --runInBand __tests__/routes/tasksR17EndpointMatrix.test.js __tests__/routes/tasksCleanWorkspaceRoutes.test.js __tests__/routes/tasksR20RetiredRoutes.test.js
+  sql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: 'Master_CI_${{ github.run_id }}_!'
+        ports: ['1433:1433']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --prefix backend --no-audit --no-fund
+      - name: Real SQL template persistence and source reconciliation
+        working-directory: backend
+        env:
+          TASKS_STUDIO_SQL_SMOKE: '1'
+          PEMS_TEST_SQLSERVER_PASSWORD: 'Master_CI_${{ github.run_id }}_!'
+        run: npm test -- --runInBand __tests__/integration/tasksRebuildR3SqlServer.test.js
+  clean-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      VITE_TASKS_CLEAN_WORKSPACE: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test tests/tasks-r19-clean-workspace.spec.js

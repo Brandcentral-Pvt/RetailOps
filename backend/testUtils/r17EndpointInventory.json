@@ -1826,5 +1826,25 @@
     "service": "r18ScheduleService",
     "operation": "stop",
     "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/core/master/preview",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "coreService",
+    "operation": "previewMaster",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/core/master/prepare",
+    "permission": [
+      "tasks_manage"
+    ],
+    "service": "coreService",
+    "operation": "prepareMaster",
+    "kind": "command"
   }
 ]

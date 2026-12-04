@@ -49,11 +49,11 @@ beforeEach(()=>{
  mocks.managementR4.evidence.mockResolvedValue({name:'fixture.txt',mime:'text/plain',bytes:Buffer.from('fixture evidence')});
 });
 jest.setTimeout(180000);
-test('174 reviewed method/path identities exactly match the mounted Express route inventory',()=>{
+test('176 reviewed method/path identities exactly match the mounted Express route inventory',()=>{
  const actual=MOUNTS.flatMap(([prefix,name])=>require('../../routes/pems/'+name).stack.filter(layer=>layer.route).flatMap(layer=>Object.keys(layer.route.methods).filter(method=>layer.route.methods[method]).map(method=>method+' /'+prefix+layer.route.path)));
  actual.push('get /sellers');
  expect(actual.sort()).toEqual(inventory.map(row=>row.method+' '+row.path).sort());
- expect(new Set(actual).size).toBe(174);
+ expect(new Set(actual).size).toBe(176);
 });
 test('every endpoint denies unauthenticated and missing-capability callers without reaching any service',async()=>{
  for(const row of inventory){

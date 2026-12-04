@@ -308,6 +308,8 @@ const tasksApi = {
   canonicalValidate: (definition, options = {}) => call(`${corePath}/validate`, { ...options, method: 'POST', body: { definition } }),
   canonicalCreateDraft: body => call(`${corePath}/drafts`, { method: 'POST', body }),
   canonicalUpdateDraft: (templateId, versionId, body) => call(canonicalVersionPath(templateId, versionId), { method: 'PUT', body }),
+  masterTemplatePreview: (options={}) => call(`${corePath}/master/preview`,options),
+  prepareMasterTemplates: body=>call(`${corePath}/master/prepare`,{method:'POST',body}),
   canonicalImportPreview: (file, profileMappings, options = {}) => callForm(`${corePath}/imports/preview`, importForm(file, { profileMappings }), options),
   canonicalImportCommit: (file, fields) => callForm(`${corePath}/imports/commit`, importForm(file, fields)),
   canonicalImport: (importId, options = {}) => call(`${corePath}/imports/${encodeURIComponent(importId)}`, options),

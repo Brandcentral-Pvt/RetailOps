@@ -147,3 +147,37 @@ test('schedule stop retries the original command instead of generating a duplica
  await expect(page.getByText('Stopped: Stop future work')).toBeVisible();
  expect(s.stops).toHaveLength(2);expect(s.stops[1]).toEqual(s.stops[0]);
 });
+
+
+test('master templates preview and save without another workbook upload',async({page})=>{
+ await mock(page);
+ const policy=Object.fromEntries(['assignment','schedule','deadlines','sources','evidence','completion','review','escalation'].map(k=>[k,null]));
+ const profiles=PROFILE_LIST.map(p=>({...p,action:'CREATE',definition:{schemaVersion:1,profileKey:p.profileKey,name:p.name,description:'',priority:p.sourcePriority,source:null,policy,activities:p.sourceRows.filter(n=>n!==43).map(n=>({key:'ROW_'+n,title:'Reviewed activity '+n,instructions:'SOP instructions for '+n,required:false,outputKind:'TEXT',dependsOn:[],alternativeGroup:null}))}}));
+ const selected=profiles.find(p=>p.profileKey==='BUY_BOX_RECOVERY');
+ const result={createdCount:14,unchangedCount:0,profiles:profiles.map(p=>({profileKey:p.profileKey,templateId:'template-'+p.profileKey,versionId:'version-'+p.profileKey,activityCount:p.definition.activities.length,sourceRowCount:p.sourceRows.length}))};
+ const sends=[],reply=(route,data)=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,data})});
+ await page.route('**/api/tasks-workspace/core/master/preview',route=>reply(route,{summary:{profileCount:14,activityCount:91,rowCount:92},profiles,canCommit:true,previewHash:'a'.repeat(64)}));
+ await page.route('**/api/tasks-workspace/core/master/prepare',route=>{sends.push(route.request().postDataJSON());return reply(route,result);});
+ await page.route('**/api/tasks-workspace/core/templates/template-BUY_BOX_RECOVERY?*',route=>reply(route,{isCanonical:true,canonicalProfileKey:'BUY_BOX_RECOVERY',latestCanonicalVersionId:'version-BUY_BOX_RECOVERY'}));
+ await page.route('**/api/tasks-workspace/core/templates/template-BUY_BOX_RECOVERY/versions/version-BUY_BOX_RECOVERY/source',route=>reply(route,{source:null}));
+ await page.route('**/api/tasks-workspace/core/templates/template-BUY_BOX_RECOVERY/versions/version-BUY_BOX_RECOVERY',route=>reply(route,{id:'version-BUY_BOX_RECOVERY',templateId:'template-BUY_BOX_RECOVERY',status:'DRAFT',version:1,revision:0,definition:selected.definition,readiness:{policyComplete:false,missingPolicy:[]}}));
+ await page.goto('/tasks/templates');
+ await page.getByRole('button',{name:'Prepare all 14 templates',exact:true}).click();
+ const master=page.getByTestId('master-template-setup');
+ await expect(master.getByRole('heading',{name:'Prepare all 14 templates'})).toBeVisible();
+ await expect(master.locator('.cts-master-profile')).toHaveCount(14);
+ await expect(master.locator('input[type=file]')).toHaveCount(0);
+ await master.getByRole('button',{name:'Save all 14 templates',exact:true}).click();
+ await expect(master.getByRole('heading',{name:'Templates saved',exact:true})).toBeVisible();
+ await expect(master.getByRole('button',{name:'Open template',exact:true})).toHaveCount(14);
+ expect(sends).toHaveLength(1);expect(sends[0].previewHash).toBe('a'.repeat(64));
+ await master.locator('.cts-import-result').filter({hasText:'Buy Box recovery'}).getByRole('button',{name:'Open template'}).click();
+ const editor=page.getByTestId('canonical-editor');
+ await expect(editor.getByLabel('Template name')).toHaveValue(selected.definition.name);
+ await expect(editor.getByRole('button',{name:'Save template',exact:true})).toBeVisible();
+ await editor.getByRole('button',{name:/^2 Activities$/}).click();
+ await expect(editor.getByLabel('Activity 1 title')).toHaveValue(selected.definition.activities[0].title);
+ await expect(editor.getByLabel('Activity 1 output type')).toHaveCount(0);
+ await editor.getByRole('button',{name:'Extra activity settings',exact:true}).click();
+ await expect(editor.getByLabel('Activity 1 output type')).toBeVisible();
+});

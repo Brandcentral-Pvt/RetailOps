@@ -490,6 +490,38 @@ suite('R3 draft Studio and workbook imports on disposable SQL Server', () => {
     }
   });
 
+  test('master sheet creates 14 populated SQL templates with 91 activities and preserves previously imported versions',async()=>{
+    const before=await rows("SELECT Id,TemplateId,DefinitionHash,Status,Revision FROM dbo.PemsTaskTemplateVersions WHERE ContractSchemaVersion=1 ORDER BY Id");
+    const preview=await core.previewMaster({actorId:'admin'});
+    expect(preview.summary).toMatchObject({profileCount:14,sourceTaskIdCount:13,rowCount:92,activityCount:91});
+    expect(preview.profiles.reduce((n,p)=>n+p.definition.activities.length,0)).toBe(91);
+    expect(preview.profiles.every(p=>p.target?.templateId&&p.action==='NEW_DRAFT')).toBe(true);
+    const cmd={actorId:'admin',requestId:'master-sheet-save',expectedRevision:0,previewHash:preview.previewHash};
+    await expect(core.prepareMaster({...cmd,previewHash:'0'.repeat(64)})).rejects.toHaveProperty('status',409);
+    const pair=await Promise.all([core.prepareMaster(cmd),core.prepareMaster(cmd)]);
+    expect(pair[0].id).toBe(pair[1].id);expect(pair.filter(p=>p.replayed)).toHaveLength(1);
+    const saved=pair[0];expect(saved.createdCount).toBe(14);expect(saved.profiles.reduce((n,p)=>n+p.activityCount,0)).toBe(91);
+    const originalIds=new Set(initialImport.profiles.map(p=>p.templateId));
+    expect(saved.profiles.every(p=>originalIds.has(p.templateId))).toBe(true);
+    for(const row of saved.profiles){
+      const version=await core.getVersion({actorId:'admin',templateId:row.templateId,versionId:row.versionId});
+      const planned=preview.profiles.find(p=>p.profileKey===row.profileKey);
+      expect(version.definition.activities).toEqual(planned.definition.activities);
+      expect(version.status).toBe('DRAFT');
+      const source=await core.getVersionSource({actorId:'admin',templateId:row.templateId,versionId:row.versionId});
+      expect(source.source.sourceRowsDetail).toHaveLength(row.sourceRowCount);
+    }
+    const current=await rows("SELECT Id,TemplateId,DefinitionHash,Status,Revision FROM dbo.PemsTaskTemplateVersions WHERE ContractSchemaVersion=1 ORDER BY Id");
+    expect(current.filter(row=>before.some(old=>old.Id===row.Id))).toEqual(before);
+    expect(current.length).toBe(before.length+14);
+    const again=await core.previewMaster({actorId:'admin'});
+    expect(again.profiles.every(p=>p.action==='UNCHANGED')).toBe(true);
+    const repeated=await core.prepareMaster({...cmd,requestId:'master-sheet-again',previewHash:again.previewHash});
+    expect(repeated.createdCount).toBe(0);expect(repeated.unchangedCount).toBe(14);
+    expect(repeated.profiles.map(p=>p.versionId)).toEqual(saved.profiles.map(p=>p.versionId));
+    expect(await runtimeCounts()).toEqual({tasks:1,occurrences:0,outbox:0});
+  });
+
   test('draining allows source governance without admitting work and retirement preserves readable immutable history', async () => {
     await controls.transition({ mode: 'DRAINING', expectedEpoch: 0, actor: 'fixture-operator', reason: 'Review workbook source while task admissions are paused' });
     const preview = await core.previewWorkbook(upload());

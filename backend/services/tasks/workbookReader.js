@@ -375,4 +375,4 @@ function diffSource(before, after) {
   return { status: 'CHANGED', changes, totalChanges };
 }
 
-module.exports = { LIMITS, COLUMNS, SHEET, hash, mappingList, semantic, readXlsx, normalizeWorkbook, diffSource };
+module.exports = { LIMITS, COLUMNS, SHEET, hash, mappingList, semantic, classify, readXlsx, normalizeWorkbook, diffSource };
