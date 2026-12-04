@@ -15,7 +15,7 @@ const names = [
  '115_tasks_replacement_foundation','116_tasks_replacement_studio','117_tasks_replacement_execution',
  '118_tasks_buy_box_workspace','119_tasks_replacement_review','120_tasks_runtime_control',
  '121_tasks_canonical_contracts','122_tasks_workbook_import','123_tasks_r4_management',
- '124_tasks_business_calendars','139_tasks_r18_recurring_dispatch',
+ '124_tasks_business_calendars','139_tasks_r18_recurring_dispatch','140_tasks_r18_schedule_collation_repair',
 ];
 const migrations = names.map(name => require('../../migrations/' + name));
 const suite = process.env.TASKS_R4_SQL_SMOKE === '1' ? describe : describe.skip;

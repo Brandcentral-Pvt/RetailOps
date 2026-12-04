@@ -1,3 +1,4 @@
+import {cleanTasksWorkspace} from '../utils/cleanWorkspace';
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {Alert,Button,Empty,Input,Select,Spin,Upload} from 'antd';
@@ -258,7 +259,7 @@ function ManagerTools({ onAssigned, onOpenTask, denied }) {
           onChange={v=>fields('assigneeId',v)} /></label>
         <label className="r4-field"><span>Reviewer</span><Select value={form.reviewerId||undefined} disabled
           options={users.filter(u=>u.canReview)} placeholder="Pinned in published template" /></label>
-        <label className="r4-field r4-field--wide"><span>Seller scope</span><TaskSellerSelect onDenied={denied} aria-label="Assigned seller scope" mode="multiple"
+        <label className="r4-field r4-field--wide"><span>Seller scope</span><TaskSellerSelect onDenied={denied} aria-label={cleanTasksWorkspace?"Assigned seller scope":"Seller scope"} mode="multiple"
           value={form.sellerIds} showSearch optionFilterProp="label"
           placeholder="Choose currently assigned sellers" options={sellers}
           onChange={v=>fields('sellerIds',v)} maxTagCount="responsive" /></label>
