@@ -101,7 +101,9 @@ export default function PolicyEditor({ section, definition, setDefinition, setPo
     return <>
       <CheckGroup label={label('Required evidence types','Proof needed')} options={EVIDENCE_KINDS} values={evidence.requiredKinds} onChange={requiredKinds => setPolicy('evidence', { requiredKinds })} disabled={disabled} />
       <div className="cts-field-grid"><NumberField label={label('Minimum evidence count','Minimum proof files or records')} min={0} max={100} value={evidence.minimumCount} onChange={minimumCount => setPolicy('evidence', { minimumCount })} disabled={disabled} />
+      <NumberField label="Required shared attachment files" min={0} max={20} value={evidence.sharedFileMinimum??0} onChange={sharedFileMinimum=>setPolicy('evidence',{sharedFileMinimum})} disabled={disabled}/>
       {extras&&<NumberField label={label('Maximum evidence age (minutes)','Proof age limit (minutes)')} min={1} value={evidence.maxAgeMinutes} onChange={maxAgeMinutes => setPolicy('evidence', { maxAgeMinutes })} disabled={disabled} />}</div>
+      <p className="cts-help">Shared attachments are additional proof. Existing specialist evidence and verification rules still apply.</p>
       <hr className="cts-divider" /><SelectField label={label('Completion rule','How work is completed')} value={completion.mode} onChange={mode => setPolicy('completion', { mode })} options={[
         { value: 'DELIVERABLES', label: 'Required work is accepted' }, { value: 'MONITORING_DISPOSITION', label: 'Result is recorded' }, { value: 'VERIFIED_RECOVERY', label: 'Problem is confirmed fixed' },
       ]} disabled={disabled} />
