@@ -1,8 +1,8 @@
 'use strict';
-const router=require('express').Router();
-const {auth,requirePermission}=require('../../middleware/auth');
-const svc=require('../../services/tasks/r10PoService');
+const {validateRequest}=require('../../services/tasks/httpContract');
 const {invalid,normalizeError}=require('../../services/tasks/corePersistence');
+function makeRouter({svc=require('../../services/tasks/r10PoService'),auth=require('../../middleware/auth').auth,requirePermission=require('../../middleware/auth').requirePermission}={}){
+const router=require('express').Router();
 const view=requirePermission('tasks_view');
 const execute=requirePermission('tasks_execute');
 const approve=requirePermission('tasks_approve');
@@ -20,7 +20,7 @@ const strict=(data,keys)=>{
 const query=(req,keys)=>strict(req.query||{},keys);
 const positive=(value,def)=>{
  if(value===undefined)return def;
- if(typeof value!=='string'||!/^[1-9]\d{0,4}$/.test(value))
+ if(typeof value!=='string'||!/^[1-9]\d{0,5}$/.test(value))
    throw invalid('Use bounded PO page and limit.');
  return Number(value);
 };
@@ -28,11 +28,12 @@ const run=fn=>async(req,res)=>{
  try{
    const actorId=req.user?.Id||req.user?.id;
    if(!actorId)return res.status(401).json({success:false,error:'Authentication required.'});
+    validateRequest(req);
    return res.json({success:true,data:await fn(req,actorId)});
  }catch(e){
    const err=normalizeError(e);
    const known=String(err.code||'').startsWith('TASK');
-   const status=known&&[400,401,403,404,409,410,503].includes(err.status)?err.status:500;
+   const status=known&&[400,401,403,404,409,410,413,415,503].includes(err.status)?err.status:500;
    return res.status(status).json({success:false,
      code:known?err.code:'TASKS_R10_UNAVAILABLE',
      error:status===500?'PO order processing is temporarily unavailable.':err.message});
@@ -91,4 +92,7 @@ router.post('/tasks/:taskId/followups',view,execute,run((req,actorId)=>{
  const d=strict(req.body,['requestId','expectedRevision','action','input']);
  return svc.followupCommand({actorId,taskId:req.params.taskId,...d});
 }));
-module.exports=router;
+return router;
+}
+module.exports=makeRouter();
+module.exports.makeRouter=makeRouter;
