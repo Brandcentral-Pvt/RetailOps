@@ -36,12 +36,12 @@ function customDefinition(raw,{managerId,assigneeId,reviewerId,calendar,teamId=n
  });
  const d=contracts.definition({schemaVersion:1,profileKey:'MANAGEMENT_REQUEST',oneOff:true,activityExecution:guided.MODE,
   name:raw.name,description:objective,priority:raw.priority,source:null,activities,policy:{
-   assignment:teamId?{strategy:'MANAGER_ASSIGNMENT',assigneeIds:null,ownerId:managerId}:{strategy:'EXPLICIT',assigneeIds:[assigneeId],ownerId:managerId},
+   assignment:{strategy:teamId?'MANAGER_ASSIGNMENT':'SELLER_OWNER',assigneeIds:null,ownerId:managerId},
    schedule:{frequency:'MANUAL',timeZone:calendar.timeZone,calendarId:calendar.id},
    deadlines:{workingMinutes:minutes},sources:{mode:'MANUAL',allowedSourceKeys:['MANUAL'],minimumCoveragePct:0},
    evidence:{requiredKinds:minimum?['FILE']:[],minimumCount:minimum},
    completion:{mode:'DELIVERABLES',requiredOutputKeys:activities.filter(a=>a.required).map(a=>a.key),criteria},
-   review:teamId?{mode:'HUMAN',routing:'SUPERVISOR'}:{mode:'HUMAN',reviewerId},escalation:{ownerId:reviewerId,afterMinutes:minutes}
+   review:{mode:'HUMAN',routing:'SUPERVISOR'},escalation:{ownerId:managerId,afterMinutes:minutes}
   }}).value;
  return {definition:d,extras:{category:'GENERAL',objective,successCriteria:criteria,deliverableKind:raw.deliverableKind,deliverableLabel:label,minimumEvidence:minimum}};
 }

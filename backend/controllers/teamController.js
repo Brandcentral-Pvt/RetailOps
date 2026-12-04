@@ -317,6 +317,10 @@ exports.deleteTeam = async (req, res) => {
         const { id } = req.params;
         const pool = await getPool();
 
+        // Preserve team identity for existing internal task history. Owners
+        // may revoke membership, but cannot erase a task's bound team.
+        const bound=await pool.request().input('team',sql.VarChar,id).query("IF OBJECT_ID('dbo.PemsTaskInternalScopes','U') IS NULL SELECT 0 AS bound ELSE SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.PemsTaskInternalScopes WHERE TeamId=@team) THEN 1 ELSE 0 END AS bound;");
+        if(bound.recordset[0]?.bound===1)return res.status(409).json({success:false,message:'This team has retained task history and cannot be deleted.'});
         // Remove members first
         await pool.request()
             .input('id', sql.VarChar, id)

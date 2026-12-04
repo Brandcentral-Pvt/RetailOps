@@ -51,7 +51,8 @@ const MOUNTS=Object.freeze([
   ],
   ["r18/schedules","r18ScheduleRoutes"],
   ["detail","taskDetailRoutes"],
-  ["r23","r23CreationRoutes"]
+  ["r23","r23CreationRoutes"],
+  ["r25","r25AssignmentRoutes"]
 ].map(Object.freeze));
 const {directory,parseDirectoryQuery}=require('../services/tasks/workspaceDirectory');
 const {validateRequest,prepareResponse,workspaceError}=require('../services/tasks/httpContract');

@@ -20,7 +20,7 @@ async function up(pool,sql){
     PreviousAssigneeId varchar(50) NOT NULL,PreviousReviewerId varchar(50) NOT NULL,NewAssigneeId varchar(50) NULL,NewReviewerId varchar(50) NULL,
     ActorId varchar(50) NOT NULL,Reason nvarchar(1000) NOT NULL,CreatedAtUtc datetime2(3) NOT NULL DEFAULT SYSUTCDATETIME(),PRIMARY KEY(TaskId,TaskRevision));
    IF OBJECT_ID('dbo.PemsTaskAssignmentPauses','U') IS NULL CREATE TABLE dbo.PemsTaskAssignmentPauses(
-    UserId varchar(50) NOT NULL PRIMARY KEY,UntilUtc datetime2(3) NOT NULL,UpdatedBy varchar(50) NOT NULL,UpdatedAtUtc datetime2(3) NOT NULL DEFAULT SYSUTCDATETIME());
+    UserId varchar(50) NOT NULL PRIMARY KEY,UntilUtc datetime2(3) NOT NULL,Revision int NOT NULL CHECK(Revision>=1),UpdatedBy varchar(50) NOT NULL,UpdatedAtUtc datetime2(3) NOT NULL DEFAULT SYSUTCDATETIME());
   `);
   // Upgrade only the narrow existing publication envelope, preserving every
   // profile-specific condition and supporting installations at the R4 fixture

@@ -10,6 +10,7 @@ const {grantWrite,revokeWrite}=require('../pems/replacementExecutionPersistence'
 const {MIGRATION}=require('../../migrations/141_tasks_activity_updates');
 const guidedPolicy=require('./guidedActivityPolicy');
 const {makeEvidence}=require('./taskEvidenceService');
+const {makeAssignmentManagement}=require('./r25AssignmentService');
 const r25Scope=require('./r25Scope');
 const guidedStorage=require('./guidedActivityStorage');
 const STATES=Object.freeze(['NOT_STARTED','WORKING','DONE','BLOCKED','SKIPPED']);
@@ -127,8 +128,9 @@ function makeTaskDetails({sql,getPool,resolveAccessProfile,security,explicitSell
   });
  }
  const evidence=makeEvidence({sql,db,context,runtime,generateId,env,scanEvidence,scannerConfigured});
- return {detail,saveActivity,...evidence};
+ const assignments=makeAssignmentManagement({sql,db,access,context,runtime,env});
+ return {detail,saveActivity,...evidence,...assignments};
 }
 let live;
 function service(){if(!live){const db=require('../../database/db');live=makeTaskDetails({...db,resolveAccessProfile:require('../accessProfileService').resolveAccessProfile,security:require('../sellerSecurity'),explicitSeller:require('../adsCanonicalScope').explicitSeller});}return live;}
-module.exports={STATES,activityUpdate,project,makeTaskDetails,detail:args=>service().detail(args),saveActivity:args=>service().saveActivity(args),listEvidence:args=>service().listEvidence(args),uploadEvidence:args=>service().uploadEvidence(args),withdrawEvidence:args=>service().withdrawEvidence(args),downloadEvidence:args=>service().downloadEvidence(args)};
+module.exports={STATES,activityUpdate,project,makeTaskDetails,detail:args=>service().detail(args),saveActivity:args=>service().saveActivity(args),listEvidence:args=>service().listEvidence(args),uploadEvidence:args=>service().uploadEvidence(args),withdrawEvidence:args=>service().withdrawEvidence(args),downloadEvidence:args=>service().downloadEvidence(args),...Object.fromEntries(['teams','options','history','change','availability','setAvailability'].map(k=>[k,args=>service()[k](args)]))};
