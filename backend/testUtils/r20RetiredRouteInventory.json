@@ -1408,5 +1408,15 @@
     "method": "get",
     "path": "/api/pems/r14/operations/export",
     "retained": false
+  },
+  {
+    "method": "get",
+    "path": "/api/pems/core/master/preview",
+    "retained": false
+  },
+  {
+    "method": "post",
+    "path": "/api/pems/core/master/prepare",
+    "retained": false
   }
 ]

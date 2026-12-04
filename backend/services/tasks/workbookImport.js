@@ -88,6 +88,12 @@ function makeWorkbookImport({ sql, generateId, access, db, read, mutate, templat
           reuseSourceSnapshot=true;
         }
         if(prepared)matching=prepared;
+        if(master&&matching&&!reuseSourceSnapshot){
+          const savedVersion=await templates.version(tx,alias.TemplateId,matching.VersionId);
+          const current=contracts.definition(JSON.parse(savedVersion.DefinitionJson));
+          if(current.hash!==savedVersion.DefinitionHash||current.value.profileKey!==source.profileKey)throw error('TASKS_WORKBOOK_INTEGRITY','Saved template failed its integrity check.');
+          definition=current.value;
+        }
         const selected = matching || latest;
         target = { templateId: alias.TemplateId, versionId: matching?.VersionId || selected?.Id || null,
           revision: selected?.Revision ?? null, status: selected?.Status || null,
