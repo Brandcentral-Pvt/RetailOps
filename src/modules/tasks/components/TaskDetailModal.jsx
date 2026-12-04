@@ -87,7 +87,6 @@ function ActivityEditor({activity,model,onSave,onDenied,onRefresh,focusWork,stal
  </Card>;
 }
 function Content({taskId,mode,onClose,onChanged}){
- const [sharedEvidenceReady,setSharedEvidenceReady]=useState(false);
  const [data,setData]=useState(null),[loading,setLoading]=useState(true),[error,setError]=useState(''),[accessLost,setAccessLost]=useState(false),[selected,setSelected]=useState(null),[search,setSearch]=useState(''),[locks,setLocks]=useState([]);
  const ref=useRef(new Map()),sequence=useRef(0),controller=useRef(null),work=useRef(null),alive=useRef(true),accessRevoked=useRef(false);
  const registerLock=useCallback((token,kind)=>{if(kind)ref.current.set(token,kind);else ref.current.delete(token);setLocks([...ref.current.values()]);},[]);
@@ -107,12 +106,12 @@ function Content({taskId,mode,onClose,onChanged}){
  const changed=useCallback(()=>{if(alive.current)void load();onChanged?.();},[load,onChanged]);
  const close=useCallback(()=>{
   const kinds=[...ref.current.values()];
-  if(kinds.includes('command')||kinds.includes('drawer')||kinds.includes('activity-command'))return;
+  if(kinds.includes('command')||kinds.includes('drawer')||kinds.includes('activity-command')||kinds.includes('evidence-command'))return;
   if(kinds.includes('draft')&&!window.confirm('Close without saving the current changes?'))return;
   onClose();
  },[onClose]);
- const context=useMemo(()=>({registerLock,changed,close,sharedEvidenceReady,guidedReady:data?.activityExecution==='GUIDED_V1'?(data.activityProgress?.ready===true&&!loading&&!error):undefined}),[registerLock,changed,close,data,loading,error,sharedEvidenceReady]);
- const blocking=locks.includes('command')||locks.includes('drawer')||locks.includes('activity-command');
+ const context=useMemo(()=>({registerLock,changed,close,sharedEvidencePanel:true,guidedReady:data?.activityExecution==='GUIDED_V1'?(data.activityProgress?.ready===true&&!loading&&!error):undefined}),[registerLock,changed,close,data,loading,error]);
+ const blocking=locks.includes('command')||locks.includes('drawer')||locks.includes('activity-command')||locks.includes('evidence-command');
  const choose=key=>{if(blocking)return;if(locks.includes('draft')&&!window.confirm('Switch activity without saving current changes?'))return;setSelected(key);};
  const focusWork=section=>{
   if(!work.current)return;
@@ -143,10 +142,10 @@ function Content({taskId,mode,onClose,onChanged}){
     </aside>
     <div className="td-main">
      {selectedActivity?<><div className="td-row"><Button size="small" icon={<ArrowLeft size={14}/>} disabled={blocking||index<=0} onClick={()=>choose(data.activities[index-1].key)}>Previous</Button><Typography.Text type="secondary">{index+1} of {data.activities.length}</Typography.Text><Button size="small" icon={<ArrowRight size={14}/>} disabled={blocking||index===data.activities.length-1} onClick={()=>choose(data.activities[index+1].key)}>Next</Button></div>
-      <ActivityEditor key={selectedActivity.key} activity={selectedActivity} model={data} onSave={saveLocal} onDenied={clearPrivate} onRefresh={changed} focusWork={focusWork} stale={Boolean(error)||loading} locked={locks.includes('drawer')||locks.includes('command')}/></>:<Alert showIcon type="info" message="No activities were saved in this version" description="Use the specialist controls. A manager can prepare a new version for future assignments."/>}
+      <ActivityEditor key={selectedActivity.key} activity={selectedActivity} model={data} onSave={saveLocal} onDenied={clearPrivate} onRefresh={changed} focusWork={focusWork} stale={Boolean(error)||loading} locked={locks.includes('drawer')||locks.includes('command')||locks.includes('evidence-command')}/></>:<Alert showIcon type="info" message="No activities were saved in this version" description="Use the specialist controls. A manager can prepare a new version for future assignments."/>}
      {data.template.completion&&<details className="td-completion"><summary>What counts as complete</summary><p>{data.template.completion}</p></details>}
-     <TaskEvidencePanel key={taskId+':'+mode} model={data} selectedActivityKey={selected} stale={Boolean(error)||loading} locked={locks.includes('drawer')||locks.includes('command')} onDenied={clearPrivate} onChanged={changed} onAvailability={setSharedEvidenceReady}/>
-     <section className="td-work" ref={work} data-task-section="work" inert={locks.includes('activity-command')||Boolean(error)?true:undefined}><div className="td-work-heading"><ClipboardList size={19}/><div><h3>{mode==='review'?'Review task work':'Task work area'}</h3><p>Save task records, submit work and record reviews here.</p></div></div>
+     <TaskEvidencePanel key={taskId+':'+mode} model={data} selectedActivityKey={selected} stale={Boolean(error)||loading} locked={locks.includes('drawer')||locks.includes('command')||locks.includes('activity-command')} onDenied={clearPrivate} onChanged={changed}/>
+     <section className="td-work" ref={work} data-task-section="work" inert={locks.includes('activity-command')||locks.includes('evidence-command')||Boolean(error)?true:undefined}><div className="td-work-heading"><ClipboardList size={19}/><div><h3>{mode==='review'?'Review task work':'Task work area'}</h3><p>Save task records, submit work and record reviews here.</p></div></div>
       {!data.workflowAvailable?<Alert showIcon type="warning" message="This workflow is disabled. Saved activities are read only."/>:<Suspense fallback={<Spin/>}><Work taskId={taskId} profileKey={data.task.profileKey} mode={mode} onBack={close} onDenied={clearPrivate}/></Suspense>}
      </section>
     </div>

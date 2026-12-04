@@ -75,7 +75,7 @@ function makeEvidence({sql,db,context,runtime,generateId,env=process.env,scanEvi
   // Bound and authorize task access before parsing Office/container content.
   if(!Buffer.isBuffer(file?.bytes)||!file.bytes.length||file.bytes.length>filePolicy.MAX_FILE_BYTES)throw invalid('Choose a nonempty file of at most 20 MiB.');
   await db.transaction(async tx=>{await authorize(tx,actorId,taskId,'employee',true);});
-  const f=filePolicy.validateFile(file);
+  const f=filePolicy.validateFile(file,{deferLegacy:true});
   const payload={name:f.name,mime:f.mime,hash:f.hash,size:f.size,activityKey:activityKey||null};
   async function preflight(tx){
    const c=await authorize(tx,actorId,taskId,'employee',true);
@@ -93,6 +93,7 @@ function makeEvidence({sql,db,context,runtime,generateId,env=process.env,scanEvi
   if(first.receipt.replay)return first.receipt.replay;
   // No SQL locks are held while the scanner inspects content.
   if(await scanEvidence(f.bytes)!==true)throw error('TASKS_EVIDENCE_SCAN_UNAVAILABLE','File security screening could not be confirmed.',503);
+  filePolicy.validateAfterScan(f);
   return db.transaction(async tx=>{
    const {c,receipt}=await preflight(tx);
    if(receipt.replay)return receipt.replay;

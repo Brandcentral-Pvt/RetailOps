@@ -28,6 +28,7 @@ function send(row,{query='',body,actor=mockActor.value}={}){
  mockActor.value=actor;
  let call=request(app)[row.method](routePath(row)+query);
  if(row.kind==='multipart'){
+  if(row.operation==='uploadEvidence')return call.field('requestId',command.requestId).field('expectedRevision','0').attach('file',Buffer.from('fixture evidence'),'fixture.txt');
   call=call.field('profileMappings','[]');
   if(row.operation==='importWorkbook')call=call.field('requestId',command.requestId).field('expectedRevision','0').field('previewHash','a'.repeat(64));
   return call.attach('file',Buffer.from('fixture'),'fixture.xlsx');
@@ -47,13 +48,14 @@ beforeEach(()=>{
  mockActor.value={Id:'matrix-actor',permissions:[...permissions]};
  for(const methods of Object.values(mocks))for(const fn of Object.values(methods))fn.mockReset().mockResolvedValue(marker);
  mocks.managementR4.evidence.mockResolvedValue({name:'fixture.txt',mime:'text/plain',bytes:Buffer.from('fixture evidence')});
+ mocks.taskDetailService.downloadEvidence.mockResolvedValue({name:'fixture.txt',mime:'text/plain',bytes:Buffer.from('fixture evidence')});
 });
 jest.setTimeout(180000);
-test('181 reviewed method/path identities exactly match the mounted Express route inventory',()=>{
+test('185 reviewed method/path identities exactly match the mounted Express route inventory',()=>{
  const actual=MOUNTS.flatMap(([prefix,name])=>require('../../routes/pems/'+name).stack.filter(layer=>layer.route).flatMap(layer=>Object.keys(layer.route.methods).filter(method=>layer.route.methods[method]).map(method=>method+' /'+prefix+layer.route.path)));
  actual.push('get /sellers');
  expect(actual.sort()).toEqual(inventory.map(row=>row.method+' '+row.path).sort());
- expect(new Set(actual).size).toBe(181);
+ expect(new Set(actual).size).toBe(185);
 });
 test('every endpoint denies unauthenticated and missing-capability callers without reaching any service',async()=>{
  for(const row of inventory){

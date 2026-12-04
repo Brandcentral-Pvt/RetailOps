@@ -11,16 +11,16 @@ const uncertain=e=>isUncertain(e)||e?.status===408;
 const sizeLabel=n=>n>=1048576?(n/1048576).toFixed(1)+' MB':n>=1024?(n/1024).toFixed(0)+' KB':n+' B';
 const isImage=m=>['image/jpeg','image/png','image/webp'].includes(m);
 const stage={queued:'Ready to upload',uploading:'Uploading',scanning:'Checking file security and saving',done:'Uploaded',error:'Upload failed',uncertain:'Not confirmed'};
-const actionKey=(taskId,mode)=>taskId+':'+mode;
 export default function TaskEvidencePanel({model,selectedActivityKey,stale,locked,onDenied,onChanged,onAvailability}){
  const {task,mode,activities}=model;
  const [data,setData]=useState(null),[loading,setLoading]=useState(true),[error,setError]=useState(''),[scope,setScope]=useState(null),[queue,setQueue]=useState([]);
  const [pending,setPending]=useState(null),[busy,setBusy]=useState(false),[download,setDownload]=useState(null),[preview,setPreview]=useState(null);
  const alive=useRef(true),generation=useRef(0),request=useRef(null),transfer=useRef(null),downloadRequest=useRef(null),lock=useRef(false);
  const current=data?.taskId===task.id&&data.mode===mode&&data.taskRevision===task.revision?data:null;
- const canUpload=Boolean(current?.canUpload&&!stale&&!locked&&!loading&&!error);
+ const canMutate=Boolean(current&&!stale&&!locked&&!loading);
+ const canUpload=Boolean(current?.canUpload&&canMutate);
  const waiting=busy||!!pending;
- useTaskDetailLock(waiting,'activity-command');
+ useTaskDetailLock(waiting,'evidence-command');
  useTaskDetailLock(queue.some(q=>q.state==='queued'||q.state==='error'),'draft');
  const clearPreview=useCallback(()=>setPreview(null),[]);
  useEffect(()=>()=>{if(preview?.url)URL.revokeObjectURL(preview.url);},[preview]);
@@ -34,12 +34,17 @@ export default function TaskEvidencePanel({model,selectedActivityKey,stale,locke
    const r=(await tasksApi.taskEvidence(task.id,mode,{signal:c.signal})).data;
    if(n!==generation.current||c.signal.aborted)return;
    if(r?.taskId!==task.id||r.mode!==mode||!Array.isArray(r.files)||!Array.isArray(r.formats)||!Number.isInteger(r.taskRevision))throw Error('Invalid evidence response.');
-   setData(r);onAvailability?.(true);
+   setData(r);setPreview(old=>old&&r.files.some(f=>f.id===old.id)?old:null);onAvailability?.(true);
   }catch(e){if(n!==generation.current||c.signal.aborted)return;
    if(denied(e)){deny();return;}setData(null);setError(e.message||'Evidence is unavailable.');onAvailability?.(false);
   }finally{if(n===generation.current&&!c.signal.aborted)setLoading(false);}
  },[task.id,mode,deny,onAvailability]);
- useEffect(()=>{alive.current=true;void refresh();return()=>{alive.current=false;generation.current++;request.current?.abort();transfer.current?.abort();downloadRequest.current?.abort();};},[refresh,task.revision]);
+ useEffect(()=>{alive.current=true;return()=>{alive.current=false;generation.current++;request.current?.abort();transfer.current?.abort();downloadRequest.current?.abort();};},[task.id,mode]);
+ useEffect(()=>{
+  void refresh();const visible=()=>{if(document.visibilityState==='visible'&&!lock.current)void refresh();};
+  const timer=setInterval(visible,45000);document.addEventListener('visibilitychange',visible);
+  return()=>{generation.current++;request.current?.abort();clearInterval(timer);document.removeEventListener('visibilitychange',visible);};
+ },[refresh,task.revision]);
  useEffect(()=>{if(scope!==null&&!activities.some(a=>a.key===scope))setScope(null);},[activities,scope]);
  const changeItem=(id,patch)=>setQueue(old=>old.map(q=>q.id===id?{...q,...patch}:q));
  const accept=(current?.formats||[]).map(f=>'.'+f).join(',');
@@ -89,7 +94,7 @@ export default function TaskEvidencePanel({model,selectedActivityKey,stale,locke
   }finally{lock.current=false;if(alive.current)setBusy(false);}
  }
  async function withdraw(file,body=null){
-  if(lock.current||(!body&&(!file.canWithdraw||!canUpload)))return;
+  if(lock.current||(!body&&(!file.canWithdraw||!canMutate)))return;
   const command=body||{requestId:requestId('withdraw'),expectedRevision:task.revision};
   if(!body&&!window.confirm('Withdraw this unsubmitted file? The audit record will be retained.'))return;
   lock.current=true;setBusy(true);setPending({kind:'withdraw',file,body:command});setError('');
@@ -124,8 +129,8 @@ export default function TaskEvidencePanel({model,selectedActivityKey,stale,locke
     description={[req.requiredFiles?'General proof: '+req.combinedCount+' / '+req.requiredFiles:null,req.sharedMinimum?'Shared attachments: '+req.sharedCount+' / '+req.sharedMinimum:null].filter(Boolean).join(' · ')}/>}
    {mode==='employee'&&task.status==='IN_PROGRESS'&&!current.scannerConfigured&&<Alert type="warning" showIcon message="File security screening is not configured" description="Ask an administrator to configure the malware scanner. Uploads cannot bypass screening."/>}
    {mode==='employee'&&task.status==='IN_PROGRESS'&&<>
-    <div className="te-upload-options"><label>Attach to<Select aria-label="Evidence attachment scope" value={scope??'TASK'} disabled={!canUpload||waiting}
-      options={[{value:'TASK',label:'Entire task'},...eligible]} onChange={v=>setScope(v==='TASK'?null:v)}/></label>
+    <div className="te-upload-options"><label>Attach to<Select aria-label="Evidence attachment scope" value={scope??''} disabled={!canUpload||waiting}
+      options={[{value:'',label:'Entire task'},...eligible]} onChange={v=>setScope(v===''?null:v)}/></label>
      {selectedActivityKey&&scope!==selectedActivityKey&&<Button size="small" disabled={!canUpload||waiting} onClick={()=>setScope(selectedActivityKey)}>Use selected activity</Button>}</div>
     <Upload.Dragger multiple accept={accept} disabled={!canUpload||waiting||availableSlots<=0} beforeUpload={chooseFile} showUploadList={false}>
      <div className="te-drop"><UploadCloud size={26}/><strong>Drag and drop files or browse</strong><span>Up to {sizeLabel(current.maxFileBytes)} per file · {availableSlots} slots available</span><span>{current.formats.map(f=>f.toUpperCase()).join(', ')}</span></div>
@@ -148,7 +153,7 @@ export default function TaskEvidencePanel({model,selectedActivityKey,stale,locke
       <div><Tag color={f.sealedRevision!=null?'green':'default'}>{f.sealedRevision!=null?'Submitted · rev '+f.sealedRevision:'Not submitted'}</Tag></div></div>
      <Space size={4} wrap>{isImage(f.mime)&&<Button size="small" icon={<Eye size={14}/>} disabled={waiting||!!download||stale||loading} onClick={()=>getFile(f,true)}>Preview</Button>}
       <Button size="small" icon={<Download size={14}/>} loading={download===f.id} disabled={waiting||!!download||stale||loading} onClick={()=>getFile(f)}>Download</Button>
-      {f.canWithdraw&&<Button size="small" danger icon={<Trash2 size={14}/>} disabled={waiting||!canUpload} onClick={()=>withdraw(f)}>Remove</Button>}</Space>
+      {f.canWithdraw&&<Button size="small" danger icon={<Trash2 size={14}/>} disabled={waiting||!canMutate} onClick={()=>withdraw(f)}>Remove</Button>}</Space>
     </div>)}</div>:<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={mode==='employee'?'No attached evidence files':'No submitted shared evidence files'}/>}
    {preview&&<div className="te-preview"><div className="te-header"><strong>{preview.name}</strong><Button size="small" onClick={clearPreview}>Close preview</Button></div><img src={preview.url} alt={preview.name}/></div>}
    <Typography.Text type="secondary">Documents, spreadsheets, videos and archives download as attachments. Review them in your trusted local viewer. Attached files do not establish marketplace recovery.</Typography.Text>

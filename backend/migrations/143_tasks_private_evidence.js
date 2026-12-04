@@ -45,7 +45,7 @@ async function up(pool,sql){
     IF NOT EXISTS(SELECT 1 FROM dbo.TasksRuntimeControl WITH(HOLDLOCK) WHERE ControlId=1 AND Mode<>'RETIRED') THROW 53901,'Task writes unavailable.',1;
     IF EXISTS(SELECT 1 FROM inserted i
      JOIN dbo.PemsTaskInstances t WITH(UPDLOCK,HOLDLOCK) ON t.Id=i.TaskInstanceId
-     JOIN dbo.PemsTaskTemplateVersions v ON v.Id=i.VersionId
+     JOIN dbo.PemsTaskTemplateVersions v ON v.Id=i.VersionId AND v.TemplateId=t.TemplateId
      WHERE t.Status<>'IN_PROGRESS' OR t.AssignedTo IS NULL OR t.AssignedTo<>i.UploadedBy OR t.ReplacementVersionId IS NULL
        OR t.ReplacementVersionId<>i.VersionId OR t.ReplacementRevision<>i.TaskRevision OR v.Status<>'PUBLISHED' OR v.ContractSchemaVersion<>1
        OR LOWER(CONVERT(varchar(64),HASHBYTES('SHA2_256',i.Content),2))<>i.ContentHash

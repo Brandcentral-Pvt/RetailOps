@@ -63,15 +63,19 @@ function zipNames(b,ext){
  if(off!==end)throw bad();
  return names;
 }
+function legacyHeader(b){
+ if(b.length<512||!prefix(b,'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1')||b.readUInt16LE(28)!==0xfffe||
+  ![9,12].includes(b.readUInt16LE(30))||b.readUInt16LE(32)!==6||b.length%(1<<b.readUInt16LE(30)))throw bad();
+}
 function officeLegacy(b,ext){
- if(!prefix(b,'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1'))throw bad();
+ legacyHeader(b);
  let cfb;try{cfb=require('xlsx').CFB.read(b,{type:'buffer'});}catch{throw bad();}
  const paths=(cfb.FullPaths||[]).map(v=>String(v).toLowerCase());
  if(paths.length>1000||paths.some(v=>/(^|\/)(_vba_project|vba|macros|encryptedpackage|encryptioninfo|objectpool)(\/|$)/.test(v)))throw bad();
  const expected=ext==='xls'?/(^|\/)(workbook|book)$/:ext==='doc'?/(^|\/)worddocument$/:/(^|\/)powerpoint document$/;
  if(!paths.some(v=>expected.test(v)))throw bad();
 }
-function validateFile(raw){
+function validateFile(raw,{deferLegacy=false}={}){
  const name=safeName(raw?.name),ext=name.split('.').pop().toLowerCase(),bytes=raw?.bytes;
  if(!Object.hasOwn(TYPES,ext)||!mimeMatches(ext,raw.mime))throw invalid('Choose a supported file type. Executables, scripts and macro-enabled documents are not accepted.');
  if(!Buffer.isBuffer(bytes)||!bytes.length)throw invalid('The file is empty.');
@@ -86,8 +90,8 @@ function validateFile(raw){
    const n=bytes.readUInt32BE(0);ok=n>=16&&n<=bytes.length&&(ext==='mov'?prefix(bytes,'qt  ',8):!prefix(bytes,'qt  ',8));
   }
  }else if(ext==='csv'||ext==='txt'){
-  try{const value=new TextDecoder('utf-8',{fatal:true}).decode(bytes);ok=!!value.trim()&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value);}catch{}
- }else if(['xls','doc','ppt'].includes(ext)){officeLegacy(bytes,ext);ok=true;}
+  try{const encoding=prefix(bytes,'\xff\xfe')?'utf-16le':prefix(bytes,'\xfe\xff')?'utf-16be':'utf-8';const value=new TextDecoder(encoding,{fatal:true}).decode(bytes);ok=!!value.trim()&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value);}catch{}
+ }else if(['xls','doc','ppt'].includes(ext)){legacyHeader(bytes);if(!deferLegacy)officeLegacy(bytes,ext);ok=true;}
  else{
   const names=zipNames(bytes,ext);
   ok=ext==='zip'||names.has('[content_types].xml')&&names.has('_rels/.rels')&&names.has({xlsx:'xl/workbook.xml',docx:'word/document.xml',pptx:'ppt/presentation.xml'}[ext]);
@@ -95,4 +99,5 @@ function validateFile(raw){
  if(!ok)throw bad();
  return {name,mime:TYPES[ext],bytes,size:bytes.length,hash:hash(bytes),ext};
 }
-module.exports={validateFile,safeName,hash,TYPES,FORMATS,MAX_FILE_BYTES,MAX_TASK_BYTES,MAX_FILES,MAX_ROUND_FILES};
+function validateAfterScan(file){if(['xls','doc','ppt'].includes(file.ext))officeLegacy(file.bytes,file.ext);}
+module.exports={validateFile,validateAfterScan,safeName,hash,TYPES,FORMATS,MAX_FILE_BYTES,MAX_TASK_BYTES,MAX_FILES,MAX_ROUND_FILES};

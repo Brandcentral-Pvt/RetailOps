@@ -424,9 +424,16 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
       return {tasks:items,pagination:{page,limit,hasMore:rows.length===p.limit},mode};
     });
   }
+  async function requireEvidenceReviewer(tx,task,user){
+    if(user.Id===task.AssignedTo||isManager(user))return;
+    const r=(await tx.request().input('worker',sql.VarChar(50),task.AssignedTo).input('reviewer',sql.VarChar(50),user.Id).query(
+      "SELECT UserId,SupervisorId FROM dbo.UserSupervisors WITH(HOLDLOCK) WHERE UserId=@worker AND SupervisorId=@reviewer;")).recordset;
+    if(user.Id!==task.ReviewerId||!r.some(x=>x.UserId===task.AssignedTo&&x.SupervisorId===user.Id))throw forbidden();
+  }
   async function detail({actorId,taskId}) {
     return transaction(null,async tx=>{
       const {task,sellers,user}=await authorized(tx,actorId,taskId,'view');
+      await requireEvidenceReviewer(tx,task,user);
       const request=()=>tx.request().input('tid',sql.VarChar(50),taskId).input('employee',sql.Bit,user.Id===task.AssignedTo);
       const evidence=(await request().query(`
         SELECT Id id,FileName name,MimeType mime,TaskRevision revision,ContentHash hash,CreatedAtUtc createdAtUtc
@@ -546,6 +553,7 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
   async function evidence({actorId,taskId,evidenceId}){
     return transaction(null,async tx=>{
       const {task,user}=await authorized(tx,actorId,taskId,'view');
+      await requireEvidenceReviewer(tx,task,user);
       const row=(await tx.request().input('tid',sql.VarChar(50),contracts.id(taskId)).input('employee',sql.Bit,user.Id===task.AssignedTo)
         .input('id',sql.VarChar(50),contracts.id(evidenceId)).query(`
         SELECT FileName,MimeType,Content,ContentHash FROM dbo.PemsR4ManagementEvidence e
