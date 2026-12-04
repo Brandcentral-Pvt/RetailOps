@@ -22,7 +22,7 @@ const GUARDS=Object.freeze([...new Map([...profiles.map(p=>[p.table,p.guard]),['
 const FLAGS=Object.freeze([...new Set([...profiles.map(p=>p.flag),'TASKS_R14_OPERATIONS_ENABLED','TASKS_R18_RECURRENCE_ENABLED','TASKS_R6_VERIFICATION_ENABLED','TASKS_R5_TRUSTED_PROVIDER_ENABLED','TASKS_R6_TRUSTED_STOCK_ENABLED','TASKS_R20_LEGACY_RETIRED'])]);
 const QUEUES=Object.freeze(['sla-escalation','pems-notification']);
 const CHECKS=Object.freeze(['exactRevision','cleanBuild','runtime','schema','featureConfiguration','archive','queueDrain','buyBoxProvider','stockProvider']);
-const count=v=>Number.isSafeInteger(Number(v))&&v!==null&&v!==undefined&&Number(v)>=0?Number(v):null;
+const count=v=>(typeof v==='number'||typeof v==='bigint'||typeof v==='string'&&/^\d+$/.test(v))&&Number.isSafeInteger(Number(v))&&Number(v)>=0?Number(v):null;
 function schemaAssessment({migrations=[],tables=[],guards=[],indexes=[],profileKeys=[],coreReady=false}={}){
  const migrationSet=new Set(migrations),tableSet=new Set(tables);
  const guardSet=new Set(guards.filter(g=>!g.disabled).map(g=>g.table+':'+g.name));
