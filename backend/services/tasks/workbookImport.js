@@ -93,7 +93,7 @@ function makeWorkbookImport({ sql, generateId, access, db, read, mutate, templat
           revision: selected?.Revision ?? null, status: selected?.Status || null,
           sourceContentHash: matching?.SourceContentHash || previous?.SourceContentHash || null,
           latestVersionId: latest?.Id || null, latestRevision: latest?.Revision ?? null, latestDefinitionHash: latest?.DefinitionHash || null,
-          editedSinceImport: Boolean(matching && matching.DefinitionHash !== matching.ImportedDefinitionHash) };
+          editedSinceImport: Boolean(matching && matching.DefinitionHash !== matching.ImportedDefinitionHash),...(master?{preparedHash:matching?.ImportedDefinitionHash||null}:{}) };
         diff = reader.diffSource(matching?.source || previous?.source, source);
       }
       profiles.push({ ...source, definition, target, diff, ...(master?{reuseSourceSnapshot}:{}), action: matching&&!reuseSourceSnapshot ? 'UNCHANGED' : target ? 'NEW_DRAFT' : 'CREATE' });
@@ -157,7 +157,7 @@ function makeWorkbookImport({ sql, generateId, access, db, read, mutate, templat
           const saved=await templates.version(tx,version.templateId,version.id);
           const d=contracts.definition(JSON.parse(saved.DefinitionJson));
           if(d.hash!==saved.DefinitionHash)throw error('TASKS_WORKBOOK_INTEGRITY','Saved template failed its integrity check.');
-          preparedInfo={activityCount:d.value.activities.length,sourceRowCount:profile.sourceRows.length,preparedHash:profile.action==='UNCHANGED'&&profile.target?.editedSinceImport?profile.target.latestDefinitionHash||d.hash:d.hash};
+          preparedInfo={activityCount:d.value.activities.length,sourceRowCount:profile.sourceRows.length,preparedHash:profile.action==='UNCHANGED'?profile.target?.preparedHash||d.hash:d.hash};
         }
         profiles.push({ ...preparedInfo,profileKey: profile.profileKey, templateId: version.templateId, versionId: version.id,
           revision: version.revision, outcome: profile.action === 'UNCHANGED' ? 'UNCHANGED' : 'CREATED',

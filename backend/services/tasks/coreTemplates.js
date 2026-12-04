@@ -43,7 +43,7 @@ function makeTemplates({ sql, generateId, access, db, enabled, runtimeEnabled = 
   function result(row, definition) {
     return { id: row.Id, templateId: row.TemplateId, version: row.VersionNumber, revision: row.Revision,
       status: row.Status, hash: row.DefinitionHash, profileKey: row.ProfileKey, name: definition.name,
-      description: definition.description, priority: definition.priority, source: definition.source,
+      description: definition.description, priority: definition.priority, source: definition.source,activityCount:definition.activities.length,
       createdAt: row.CreatedAtUtc || null, updatedAt: row.LastModifiedAtUtc || row.CreatedAtUtc || null,
       retiredAt: row.RetiredAt || null, publishedAt: row.PublishedAtUtc || null, readiness: contracts.readiness(definition) };
   }

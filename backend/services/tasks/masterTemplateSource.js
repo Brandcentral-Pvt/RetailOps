@@ -29,7 +29,7 @@ function activityRows(rows){
 }
 function loadMaster(){
  const bytes=fs.readFileSync(SOURCE_PATH);
- const book=XLSX.read(bytes.toString('utf8'),{type:'string',raw:true});
+ const book=XLSX.read(bytes.toString('utf8'),{type:'string'});
  const rows=XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]],{header:1,defval:'',raw:false});
  if(rows.length!==93||rows.some(row=>row.length!==26)||reader.COLUMNS.some(([,label],i)=>rows[0][i]!==label))throw invalid('The stored master sheet has an unexpected layout.');
  // R3 source reconciliation established this exact terminal space in G45
