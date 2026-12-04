@@ -1,4 +1,5 @@
 'use strict';
+const {validateRequest}=require('../../services/tasks/httpContract');
 
 const router=require('express').Router();
 const {auth,requirePermission}=require('../../middleware/auth');
@@ -17,7 +18,7 @@ const strict=(data,keys)=>{
 const q=(req,keys)=>strict(req.query||{},keys);
 const n=(v,fallback)=>{
   if(v===undefined)return fallback;
-  if(typeof v!=='string'||!/^[1-9]\d{0,4}$/.test(v))
+  if(typeof v!=='string'||!/^[1-9]\d{0,5}$/.test(v))
     throw invalid('Invalid paging parameter.');
   return Number(v);
 };
@@ -25,10 +26,11 @@ const run=callback=>async(req,res)=>{
   try{
     const actorId=req.user?.Id||req.user?.id;
     if(!actorId)return res.status(401).json({success:false,error:'Login is required.'});
+    validateRequest(req);
     return res.json({success:true,data:await callback(req,actorId)});
   }catch(err){
     const e=normalizeError(err),known=String(e.code||'').startsWith('TASK');
-    const status=known&&[400,401,403,404,409,410,503].includes(e.status)?e.status:500;
+    const status=known&&[400,401,403,404,409,410,413,415,503].includes(e.status)?e.status:500;
     return res.status(status).json({success:false,
       code:known?e.code:'TASKS_R6_UNAVAILABLE',
       error:status===500?'OOS execution is temporarily unavailable.':e.message});

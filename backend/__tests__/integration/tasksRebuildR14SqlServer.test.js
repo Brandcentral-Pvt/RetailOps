@@ -3,6 +3,10 @@ const crypto=require('node:crypto'),fs=require('node:fs'),path=require('node:pat
 const sql=require('mssql');
 const core=require('../../services/tasks/coreService');
 const ops=require('../../services/tasks/r14OperationsService');
+const {makeSqlHttp}=require('../../testUtils/tasksSqlHttpFixture');
+const {makeDirectory}=require('../../services/tasks/workspaceDirectory');
+jest.mock('../../middleware/auth',()=>({auth:(req,res,next)=>next(),requirePermission:()=> (req,res,next)=>next()}));
+const {makeRouter:makeOpsRouter}=require('../../routes/pems/r14OperationsRoutes');
 const policy=require('../../services/tasks/r14OperationsPolicy');
 const contracts=require('../../services/tasks/canonicalContracts');
 const security=require('../../services/sellerSecurity');
@@ -166,6 +170,30 @@ suite('R14 consolidated operational scope on real SQL Server',()=>{
      const scoped=await svc.exportWorkload({actorId:'admin',mode:'management'});
      expect(scoped.csv).not.toContain('Foreign marketplace confidential');
    }finally{perms.admin=saved;}
+ });
+ test('R17 HTTP operations pagination, export and current seller revocation preserve the SQL scope',async()=>{
+   const http=makeSqlHttp({prefix:'r14/operations',makeRouter:makeOpsRouter,service:svc,permissions:id=>perms[id]||[]});
+   const result=await http('worker','get','/overview?mode=employee&limit=5');
+   expect(result.status).toBe(200);expect(result.body.data.rows).toHaveLength(5);expect(result.body.data.pagination.total).toBe(15);
+   expect(result.body.data.rows.some(row=>row.id===ids.get('mixed'))).toBe(false);
+   expect(result.headers['cache-control']).toBe('private, no-store');
+   expect((await http('worker','get','/overview?mode=management')).status).toBe(403);
+   expect((await http('worker','get','/export?mode=employee')).status).toBe(403);
+   const out=await http('admin','get','/export?mode=management&search=FORMULA_TEST');
+   expect(out.status).toBe(200);expect(out.body.data.csv).toContain("'=FORMULA_TEST");
+   const saved=portfolios.worker;portfolios.worker=[];
+   try{const revoked=await http('worker','get','/overview?mode=employee&limit=5');expect(revoked.status).toBe(200);expect(revoked.body.data.rows).toEqual([]);expect(revoked.body.data.pagination.total).toBe(0);}
+   finally{portfolios.worker=saved;}
+ });
+ test('R17 paginated seller directory uses current task capability and excludes non-Amazon accounts',async()=>{
+   const directory=makeDirectory(deps());
+   const first=await directory('admin',{page:1,limit:1,search:''});
+   expect(first.pagination.total).toBe(2);expect(first.sellers).toHaveLength(1);expect(first.pagination.hasMore).toBe(true);
+   const second=await directory('admin',{page:2,limit:1,search:''});
+   expect(second.sellers).toHaveLength(1);expect(second.sellers[0].Id).not.toBe(first.sellers[0].Id);expect(second.pagination.hasMore).toBe(false);
+   expect([...first.sellers,...second.sellers].every(row=>row.Marketplace==='amazon.in')).toBe(true);
+   const empty=await directory('admin',{page:3,limit:1,search:''});expect(empty.sellers).toEqual([]);expect(empty.pagination.total).toBe(2);
+   await expect(directory('worker',{page:1,limit:10,search:''})).rejects.toHaveProperty('status',403);
  });
  const scale=process.env.TASKS_R14_SCALE_SMOKE==='1'?test:test.skip;
  scale('representative 100k and 250k catalog rows with concurrent scoped overview and export reads',async()=>{

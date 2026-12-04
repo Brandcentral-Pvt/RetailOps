@@ -1,3 +1,4 @@
+import {cleanTasksWorkspace} from '../utils/cleanWorkspace';
 import React from 'react';
 import { ConfigProvider } from 'antd';
 import { AppstoreOutlined, CalendarOutlined, CheckSquareOutlined, FileTextOutlined, TeamOutlined } from '@ant-design/icons';
@@ -34,7 +35,7 @@ const taskTheme = {
 
 export default function TasksModuleLayout() {
   const { hasPermission } = useAuth();
-  return <ConfigProvider theme={taskTheme}><section className="tasks-module">
+  return <ConfigProvider theme={cleanTasksWorkspace?undefined:taskTheme}><section className={cleanTasksWorkspace?'tasks-module tasks-module--clean':'tasks-module'}>
     <nav className="tasks-module__navigation" aria-label="Tasks sections">
       {visibleTaskSections(hasPermission).map(item => { const Icon = sectionIcons[item.key]; return <NavLink
         key={item.key} to={item.path}
