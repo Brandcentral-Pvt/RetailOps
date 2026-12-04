@@ -8,7 +8,7 @@ const {profiles}=require('./r14OperationsPolicy');
 const {makePersistence,invalid,conflict,forbidden,missing,error,pagination,boundedText,normalizeError}=require('./corePersistence');
 const {makeAccess,assertCapability,grant}=require('./currentAccess');
 const {makeControl}=require('../taskRuntimeControl');
-const {MIGRATION,GUARDS}=require('../../migrations/139_tasks_r18_recurring_dispatch');
+const {MIGRATION}=require('../../migrations/139_tasks_r18_recurring_dispatch');
 const id=()=>randomUUID().replace(/-/g,'').slice(0,24);
 const enabled=()=>process.env.TASKS_R18_RECURRENCE_ENABLED==='true';
 const engines={
@@ -47,7 +47,7 @@ function makeSchedules(deps){
  function gate(){if(!isEnabled())throw error('TASKS_R18_DISABLED','Recurring dispatch is disabled.',409);}
  async function schema(tx){
   await db.schemaReady(tx);
-  const row=(await tx.request().input('migration',sql.NVarChar(200),MIGRATION).input('guards',sql.NVarChar(sql.MAX),JSON.stringify(GUARDS)).query(
+  const row=(await tx.request().input('migration',sql.NVarChar(200),MIGRATION).query(
    "SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.SchemaMigrations WHERE Name=@migration) "+
    "AND OBJECT_ID('dbo.PemsR18SchedulePlans','U') IS NOT NULL AND OBJECT_ID('dbo.PemsR18ScheduleSlots','U') IS NOT NULL "+
    "AND EXISTS(SELECT 1 FROM sys.triggers WHERE name='TR_R18SchedulePlan' AND parent_id=OBJECT_ID('dbo.PemsR18SchedulePlans') AND is_disabled=0) "+
@@ -196,9 +196,9 @@ function makeSchedules(deps){
    return db.putReceipt(tx,'R18_PLAN_STOP',planId,manager.Id,cmd,receipt.payloadHash,{id:planId,state:'STOPPED',revision:1});
   });
  }
- async function settle(tx,row,state,reason,taskId=null){
-  await tx.request().input('id',sql.VarChar(50),row.Id).input('state',sql.VarChar(12),state).input('reason',sql.VarChar(100),reason).input('task',sql.VarChar(50),taskId).query(
-   "UPDATE dbo.PemsR18ScheduleSlots SET State=@state,Diagnostic=@reason,TaskInstanceId=@task,UpdatedAtUtc=SYSUTCDATETIME() WHERE Id=@id AND State='PENDING';IF @@ROWCOUNT<>1 THROW 53901,'Schedule occurrence changed.',1;");
+ async function settle(tx,row,state,reason,taskId=null,failed=false){
+  await tx.request().input('id',sql.VarChar(50),row.Id).input('state',sql.VarChar(12),state).input('reason',sql.VarChar(100),reason) .input('task',sql.VarChar(50),taskId).input('inc',sql.Int,failed?1:0).query(
+   "UPDATE dbo.PemsR18ScheduleSlots SET State=@state,Diagnostic=@reason,TaskInstanceId=@task,AttemptCount=AttemptCount+@inc,UpdatedAtUtc=SYSUTCDATETIME() WHERE Id=@id AND State='PENDING';IF @@ROWCOUNT<>1 THROW 53901,'Schedule occurrence changed.',1;");
   await db.audit(tx,{kind:'R18_SLOT',resourceId:row.Id,taskId,actorId:'SYSTEM_R18',action:'R18_SLOT_'+state,details:{planId:row.PlanId,reason}});
   return {processed:true,slotId:row.Id,state,taskId,reason};
  }
@@ -255,7 +255,7 @@ function makeSchedules(deps){
     const row=(await tx.request().input('id',sql.VarChar(50),attempted.id).query("SELECT * FROM dbo.PemsR18ScheduleSlots WITH(UPDLOCK,HOLDLOCK) WHERE Id=@id")).recordset[0];
     if(!row||row.State!=='PENDING'||row.AttemptCount!==attempted.attempts)return {processed:true,concurrent:true};
     const code=diagnostic(cause),e=normalizeError(cause);
-    if([400,403,404,409,410].includes(e.status)||row.AttemptCount>=2)return settle(tx,row,'BLOCKED',code);
+    if([400,403,404,409,410].includes(e.status)||row.AttemptCount>=2)return settle(tx,row,'BLOCKED',code,null,true);
     await tx.request().input('id',sql.VarChar(50),row.Id).input('next',sql.DateTime2(3),new Date(clock().getTime()+5*60000)).input('code',sql.VarChar(100),code).query(
      "UPDATE dbo.PemsR18ScheduleSlots SET AttemptCount=AttemptCount+1,NextAttemptAtUtc=@next,Diagnostic=@code,UpdatedAtUtc=SYSUTCDATETIME() WHERE Id=@id AND State='PENDING';");
     return {processed:true,slotId:row.Id,state:'PENDING',reason:code,retry:true};

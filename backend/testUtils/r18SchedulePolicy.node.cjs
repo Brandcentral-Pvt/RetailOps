@@ -1,0 +1,51 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+const rules=require('../services/tasks/r18SchedulePolicy');
+const planner=require('../services/tasks/r4CalendarPlanner');
+const {profiles}=require('../services/tasks/r14OperationsPolicy');
+const {requestIdentity,issue,assertAdmissionContext}=require('../services/tasks/r18AdmissionContext');
+const calendar={id:'calendar',revision:1,definition:{name:'Reviewed work calendar',timeZone:'Asia/Kolkata',workingDays:[1,2,3,4,5],startLocal:'09:00',endLocal:'18:00',closedDates:['2026-12-07']}};
+function definition(profileKey){return {profileKey,policy:{schedule:{frequency:'MANUAL',calendarId:'calendar',timeZone:'Asia/Kolkata'},assignment:{strategy:'EXPLICIT',assigneeIds:['worker']},review:{reviewerId:'reviewer'},deadlines:{workingMinutes:120}}};}
+function input(profileKey){let extras={};if(profileKey==='MANAGEMENT_REQUEST')extras={category:'GENERAL',objective:'Review current seller stock',successCriteria:'Evidence recorded for review',deliverableKind:'TEXT',deliverableLabel:'Seller stock evidence',minimumEvidence:0};if(profileKey==='ADS_WALLET_REPORT')extras={brandConfigs:[{sellerId:'s1',walletAccountRef:'approved-account',walletThresholdMinor:100}]};if(profileKey==='GMS_DAILY_REPORT')extras={brandConfigs:[{sellerId:'s1'}]};
+ return {versionId:'v1',assigneeId:'worker',reviewerId:'reviewer',sellerIds:['s1'],calendarId:'calendar',calendarRevision:1,frequency:'DAILY',localTime:'17:00',weekdays:null,monthDay:null,missedRun:'SKIP',startDate:'2026-12-04',endDate:'2026-12-08',graceMinutes:30,reason:'Reviewed recurring workload',extras};}
+const build=(profile,override={})=>rules.buildPlan({input:{...input(profile),...override},definition:definition(profile),templateId:'template',calendar,now:new Date('2026-12-04T00:00:00Z')});
+test('all 14 profiles require explicit policy and create stable date-specific schedule identities',()=>{
+ assert.equal(profiles.length,14);
+ for(const p of profiles){
+  const result=build(p.profileKey);
+  assert.deepEqual(result.slots.map(s=>s.state),['PENDING','DEFERRED','DEFERRED','DEFERRED','PENDING']);
+  assert.equal(result.slots[0].atUtc,'2026-12-04T11:30:00.000Z');
+  assert.equal(result.slots[0].dueAtUtc,'2026-12-08T04:30:00.000Z');
+  assert.equal(new Set(result.slots.map(s=>s.requestId)).size,5);
+  assert.equal(build(p.profileKey,{versionId:'v2'}).slots[0].requestId,result.slots[0].requestId);
+ }
+});
+test('manual and event schedules are not silently converted, and invalid approvals are rejected',()=>{
+ for(const patch of [{frequency:'MANUAL'},{frequency:'EVENT'},{calendarRevision:2},{assigneeId:'reviewer'},{sellerIds:['s1','s1']},{localTime:'18:00'},{endDate:'2027-12-04'},{graceMinutes:0},{extras:{actorId:'admin'}}]){
+  assert.throws(()=>build('BUY_BOX_RECOVERY',patch));
+ }
+ assert.throws(()=>build('ADS_WALLET_REPORT',{extras:{brandConfigs:[{sellerId:'s1'}]}}));
+ assert.throws(()=>build('GMS_DAILY_REPORT',{extras:{brandConfigs:[{sellerId:'s1',walletThresholdMinor:1}]}}));
+});
+test('missed runs never create catch-up tasks after the reviewed grace or deadline',()=>{
+ const slot=build('BUY_BOX_RECOVERY').slots[0];
+ const t=Date.parse(slot.atUtc);
+ assert.equal(rules.decision(slot,new Date(t-1),30),'WAIT');
+ assert.equal(rules.decision(slot,new Date(t),30),'ADMIT');
+ assert.equal(rules.decision(slot,new Date(t+31*60000),30),'MISSED');
+ assert.equal(rules.decision({...slot,dueAtUtc:slot.atUtc},new Date(t),30),'MISSED');
+});
+test('calendar closure, weekly and monthly policies are explicit',()=>{
+ const w=build('BUY_BOX_RECOVERY',{frequency:'WEEKLY',weekdays:[2]});assert.deepEqual(w.slots.map(s=>s.localDate),['2026-12-08']);
+ assert.throws(()=>build('BUY_BOX_RECOVERY',{frequency:'TWICE_WEEKLY',weekdays:[2]}));
+ assert.throws(()=>build('BUY_BOX_RECOVERY',{frequency:'MONTHLY',monthDay:31,startDate:'2026-02-01',endDate:'2026-02-28'}));
+});
+test('internal scheduled context is not available to public command payloads',()=>{
+ const slot={templateId:'template',assigneeId:'worker',localDate:'2026-12-04',atUtc:'2026-12-04T11:30:00.000Z'};
+ const req=requestIdentity(slot);
+ assert.throws(()=>assertAdmissionContext(null,req));
+ assert.throws(()=>assertAdmissionContext({requestId:req},req));
+ const context=issue({request(){}},slot);
+ assert.doesNotThrow(()=>assertAdmissionContext(context,req));
+ assert.throws(()=>assertAdmissionContext(context,'different'));
+});

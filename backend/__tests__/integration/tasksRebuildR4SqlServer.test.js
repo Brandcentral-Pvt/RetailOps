@@ -7,12 +7,15 @@ const sql = require('mssql');
 const { makeCore } = require('../../services/tasks/coreService');
 const r4 = require('../../services/tasks/managementR4');
 const calendarService = require('../../services/tasks/r4BusinessCalendars');
+const {makeSchedules}=require('../../services/tasks/r18ScheduleService');
+const {localDate}=require('../../services/tasks/r18SchedulePolicy');
+const {resolveLocal}=require('../../services/tasks/r4CalendarPlanner');
 
 const names = [
  '115_tasks_replacement_foundation','116_tasks_replacement_studio','117_tasks_replacement_execution',
  '118_tasks_buy_box_workspace','119_tasks_replacement_review','120_tasks_runtime_control',
  '121_tasks_canonical_contracts','122_tasks_workbook_import','123_tasks_r4_management',
- '124_tasks_business_calendars',
+ '124_tasks_business_calendars','139_tasks_r18_recurring_dispatch',
 ];
 const migrations = names.map(name => require('../../migrations/' + name));
 const suite = process.env.TASKS_R4_SQL_SMOKE === '1' ? describe : describe.skip;
@@ -302,6 +305,55 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
     expect((await svc.detail({actorId:'worker',taskId:id})).task.revision).toBe(submitted.revision);
   });
 
+  test('R18 approved recurring schedule admits a real specialist task exactly once, with current authorization and immutable history',async()=>{
+    const calendar=await calendars.create({actorId:'admin',requestId:'r18-calendar',expectedRevision:0,definition:{name:'Recurring operations fixture',timeZone:'Asia/Kolkata',workingDays:[1,2,3,4,5,6,7],startLocal:'09:00',endLocal:'18:00',closedDates:[]}});
+    const draft=definition();draft.name='Scheduled management deliverable';draft.policy.schedule.calendarId=calendar.id;
+    const v=await studio.createDraft({actorId:'admin',requestId:'r18-draft',expectedRevision:0,definition:draft});
+    await svc.publish({actorId:'admin',templateId:v.templateId,versionId:v.id,requestId:'r18-publish',expectedRevision:0});
+    const tomorrow=new Date(Date.now()+86400000),startDate=localDate(tomorrow,'Asia/Kolkata');
+    const endDate=new Date(Date.parse(startDate+'T00:00:00Z')+3*86400000).toISOString().slice(0,10);
+    let clock=new Date();
+    const schedule=makeSchedules({sql,getPool:async()=>pool,resolveAccessProfile,security,explicitSeller,clock:()=>clock,isEnabled:()=>true});
+    const input={versionId:v.id,assigneeId:'worker',reviewerId:'reviewer',sellerIds:['s1'],calendarId:calendar.id,calendarRevision:1,frequency:'DAILY',localTime:'10:00',weekdays:null,monthDay:null,missedRun:'SKIP',startDate,endDate,graceMinutes:30,reason:'Approved recurring management work',extras:{category:'GENERAL',objective:'Inspect the seller inventory and record evidence',successCriteria:'Produce an accountable status note for the selected seller',deliverableKind:'TEXT',deliverableLabel:'Inventory status note',minimumEvidence:0}};
+    await expect(schedule.preview({actorId:'worker',input})).rejects.toHaveProperty('status',403);
+    const preview=await schedule.preview({actorId:'admin',input});
+    expect(preview.slots).toHaveLength(4);
+    expect(preview.slots.every(s=>s.state==='PENDING')).toBe(true);
+    expect(preview.slots[0].dueAtUtc).toBe(resolveLocal(startDate,'11:00','Asia/Kolkata'));
+    const create={actorId:'admin',requestId:'r18-plan',expectedRevision:0,input,previewHash:preview.previewHash};
+    await expect(schedule.create({...create,previewHash:'0'.repeat(64)})).rejects.toHaveProperty('status',409);
+    const p=await schedule.create(create);
+    expect((await schedule.create(create)).replayed).toBe(true);
+    await expect(schedule.create({...create,requestId:'r18-overlap'})).rejects.toHaveProperty('status',409);
+    expect((await schedule.runOnce()).processed).toBe(false);
+    clock=new Date(preview.slots[0].atUtc);
+    const pair=await Promise.all([schedule.runOnce(),schedule.runOnce()]);
+    expect(pair.filter(r=>r.state==='LINKED')).toHaveLength(1);
+    const linked=(await schedule.detail({actorId:'admin',planId:p.id})).slots[0];
+    expect(linked.state).toBe('LINKED');
+    const task=await svc.detail({actorId:'worker',taskId:linked.taskId});
+    expect(task).toBeDefined();
+    const evidence=await rows("SELECT o.OccurrenceKey,o.GroupKey,o.VersionId,o.TaskInstanceId,o.ScheduledAtUtc FROM dbo.PemsTaskOccurrenceIdentities o WHERE o.TemplateId=@tid AND o.OccurrenceKey=@key",{tid:v.templateId,key:'schedule:'+startDate});
+    expect(evidence).toHaveLength(1);expect(evidence[0].TaskInstanceId).toBe(linked.taskId);
+    expect(evidence[0].GroupKey).toBe('worker');expect(evidence[0].VersionId).toBe(v.id);
+    expect(new Date(evidence[0].ScheduledAtUtc).toISOString()).toBe(preview.slots[0].atUtc);
+    // External callers cannot reuse the reserved scheduler command identity.
+    await expect(svc.assign({actorId:'admin',versionId:v.id,requestId:preview.slots[0].requestId,expectedRevision:0,assigneeId:'worker',reviewerId:'reviewer',sellerIds:['s1'],dueAtUtc:preview.slots[0].dueAtUtc,...input.extras})).rejects.toHaveProperty('status',400);
+    clock=new Date(Date.parse(preview.slots[1].atUtc)+31*60000);
+    expect((await schedule.runOnce()).state).toBe('MISSED');
+    clock=new Date(preview.slots[2].atUtc);
+    await query("UPDATE dbo.Users SET IsActive=0 WHERE Id='worker'");
+    try{expect((await schedule.runOnce()).state).toBe('BLOCKED');}
+    finally{await query("UPDATE dbo.Users SET IsActive=1 WHERE Id='worker'");}
+    const stop={actorId:'admin',planId:p.id,requestId:'r18-stop',expectedRevision:0,reason:'Stop future work without changing history'};
+    expect((await schedule.stop(stop)).state).toBe('STOPPED');
+    expect((await schedule.stop(stop)).replayed).toBe(true);
+    const history=await schedule.detail({actorId:'admin',planId:p.id});
+    expect(history.slots.map(s=>s.state)).toEqual(['LINKED','MISSED','BLOCKED','DEFERRED']);
+    expect(history.slots[0].taskId).toBe(linked.taskId);
+    await expect(query("DELETE dbo.PemsR18ScheduleSlots WHERE PlanId=@id",{id:p.id})).rejects.toThrow();
+    await expect(query("UPDATE dbo.PemsR18SchedulePlans SET ConfigHash=REPLICATE('0',64) WHERE Id=@id",{id:p.id})).rejects.toThrow();
+  });
   test('calendar editing can be paused separately without disabling employee management work',async()=>{
     process.env.TASKS_R4_CALENDAR_ENABLED='false';
     try{
