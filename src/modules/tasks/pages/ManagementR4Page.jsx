@@ -126,7 +126,7 @@ function RawTaskDetail({ detail, role, onRefresh, onDenied, onBack }) {
       <span><small>Business outcome</small><strong>Not verified separately</strong></span></div>
     <section className="r4-section"><h3>Assignment brief</h3><p>{task.objective}</p>
       <h4>Required acceptance criteria</h4><p>{task.acceptanceCriteria}</p>
-      <p className="r4-muted">Seller scope: {detail.sellers.map(s=>s.id).join(', ')}</p></section>
+      <p className="r4-muted">{task.scope?'Internal team: '+task.scope.name:'Seller scope: '+detail.sellers.map(s=>s.id).join(', ')}</p></section>
     {error && <Alert type="error" message={error} showIcon style={{marginBottom:14}} action={pending && <Button size="small" onClick={()=>apply(pending.type,pending.body)}>Retry command</Button>} />}
     {pending && <Alert type="warning" style={{marginBottom:14}} message="A command is awaiting confirmation. Do not start another command until its result is known." showIcon />}
     {canWork && <section data-task-section="items" className="r4-section"><h3>Work and deliverable</h3>
@@ -152,8 +152,7 @@ function RawTaskDetail({ detail, role, onRefresh, onDenied, onBack }) {
       <div className="r4-row" style={{marginTop:12}}><Button type="primary" loading={busy} disabled={!!pending} onClick={()=>decide('APPROVE')} icon={<ShieldCheck size={14} />}>Approve submitted work</Button>
         <Button loading={busy} disabled={!!pending||note.trim().length<5} onClick={()=>decide('REWORK')}>Return for rework</Button></div>
       <p className="r4-muted">Human approval accepts the submitted work. It does not verify a linked marketplace or business outcome.</p></section>}
-    <ManagementHandoffs taskId={task.id} status={task.status} canCreate={role==='employee'}
-      onDenied={onDenied} onUpdated={onRefresh} />
+    {!task.scope&&<ManagementHandoffs taskId={task.id} status={task.status} canCreate={role==='employee'} onDenied={onDenied} onUpdated={onRefresh} />}
     {!!detail.submissions?.length && <section className="r4-section"><h3>Sealed submissions</h3>
       {detail.submissions.map(s=><div className="r4-history-row" key={s.id}>
         <strong>Revision {s.revision}</strong><span>{dateValue(s.submittedAtUtc)}</span>

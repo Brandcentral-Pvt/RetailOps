@@ -1,4 +1,6 @@
 'use strict';
+const routingPolicy=require('./r25RoutingPolicy');
+const r25Scope=require('./r25Scope');
 const {requireSharedMinimum}=require('./evidenceStorage');
 const {assertAssignmentRouting}=require('./assignmentRouting');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
@@ -115,6 +117,7 @@ function makeR8({sql,getPool,resolveAccessProfile,security,explicitSeller,
  async function authorized(tx,actorId,taskId,mode='view'){
    const user=await current(tx,actorId),row=await task(tx,taskId);
    const sellers=await access.taskPortfolio(tx,row.Id);
+   if(user.Id===row.ReviewerId&&user.Id!==row.AssignedTo&&(mode==='review'||!(security.globalUser(user)&&require('./currentAccess').grant(user,'tasks_manage'))))await r25Scope.assertSupervisor(tx,sql,row.AssignedTo,user.Id);
    if(mode==='review'&&(user.Id!==row.ReviewerId||user.Id===row.AssignedTo))throw forbidden();
    assertTask(user,row,sellers,mode,deps);
    if(mode!=='view')access.assertPortfolio(user,sellers,{active:true});
@@ -174,21 +177,23 @@ function makeR8({sql,getPool,resolveAccessProfile,security,explicitSeller,
      const ready=contracts.readiness(d);
      if(!ready.policyComplete)throw invalid('Complete R8 template policy: '+ready.missingPolicy.join(', '));
      if(!policy.PROFILE_KEYS.includes(d.profileKey)||d.policy.schedule?.frequency!=='MANUAL'||
-       d.policy.review?.mode!=='HUMAN'||d.policy.assignment?.strategy!=='EXPLICIT'||
-       d.policy.completion?.mode!=='MONITORING_DISPOSITION'||!d.policy.review?.reviewerId)
+       d.policy.review?.mode!=='HUMAN'||!routingPolicy.valid(d.policy)||
+       d.policy.completion?.mode!=='MONITORING_DISPOSITION'||(!routingPolicy.dynamic(d.policy)&&!d.policy.review?.reviewerId))
        throw invalid('Support and seller communication need explicit manual assignment and human review.');
      if(JSON.stringify([...(d.policy.sources?.allowedSourceKeys||[])].sort())!==
        JSON.stringify(config.approvedSourceKeys))
        throw invalid('Reviewed source list differs from the published R8 template.');
      if(d.policy.escalation?.fallbackQueue!==config.fallbackQueue)
        throw invalid('Channel escalation queue must match the reviewed template.');
-     const reviewer=await current(tx,d.policy.review.reviewerId);
+     if(routingPolicy.dynamic(d.policy)){await r25Scope.schema(tx,sql);}else{
+      const reviewer=await current(tx,d.policy.review.reviewerId);
      assertCapability(reviewer,'tasks_approve');
      if(d.policy.assignment.assigneeIds?.includes(reviewer.Id))
        throw invalid('Independent case reviewer cannot be assigned to the same task.');
      for(const id of d.policy.assignment.assigneeIds||[]){
        const worker=await current(tx,id);assertCapability(worker,'tasks_execute');
      }
+      }
      await tx.request().input('version',sql.VarChar(50),v.Id)
        .input('profile',sql.VarChar(50),d.profileKey)
        .input('json',sql.NVarChar(sql.MAX),JSON.stringify(config))
@@ -237,8 +242,7 @@ function makeR8({sql,getPool,resolveAccessProfile,security,explicitSeller,
      const {v,d}=await version(tx,versionId,true);
      if(v.Status!=='PUBLISHED'||v.IsActive||v.AutoAssign||v.RetiredAt)
        throw conflict('Only an inactive published reviewed R8 template can be assigned.');
-     if(d.policy.assignment.assigneeIds?.includes(assigneeId)!==true||
-       d.policy.review.reviewerId!==reviewerId||
+     if(!routingPolicy.matches(d.policy,assigneeId,reviewerId)||
        d.policy.schedule.frequency!=='MANUAL')
        throw conflict('Employee, reviewer and cadence differ from published R8 version.');
      const {configHash}=await pinnedPolicy(tx,v.Id);

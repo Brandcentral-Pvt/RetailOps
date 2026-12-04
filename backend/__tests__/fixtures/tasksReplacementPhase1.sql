@@ -18,6 +18,8 @@ CREATE TABLE dbo.Permissions(Id varchar(50) PRIMARY KEY,Name varchar(100));
 CREATE TABLE dbo.RolePermissions(RoleId varchar(50),PermissionId varchar(50));
 CREATE TABLE dbo.UserSellers(UserId varchar(50),SellerId varchar(50),PRIMARY KEY(UserId,SellerId));
 CREATE TABLE dbo.UserSupervisors(UserId varchar(50),SupervisorId varchar(50),PRIMARY KEY(UserId,SupervisorId));
+CREATE TABLE dbo.Teams(Id varchar(50) PRIMARY KEY,Name nvarchar(200) NOT NULL,ManagerId varchar(50) NOT NULL);
+CREATE TABLE dbo.TeamMembers(TeamId varchar(50),UserId varchar(50),Role nvarchar(30),PRIMARY KEY(TeamId,UserId));
 CREATE TABLE dbo.UserBrandManagers(UserId varchar(50),BrandManagerId varchar(50));
 CREATE TABLE dbo.Sellers(Id varchar(50) PRIMARY KEY,Name nvarchar(200),Marketplace varchar(50),IsActive bit);
 CREATE TABLE dbo.Asins(Id varchar(50) PRIMARY KEY,SellerId varchar(50),AsinCode nvarchar(100),Brand nvarchar(255),Status varchar(30),SellerPauseOwned bit);

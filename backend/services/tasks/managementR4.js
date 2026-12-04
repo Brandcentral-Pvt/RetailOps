@@ -1,4 +1,6 @@
 'use strict';
+const routingPolicy=require('./r25RoutingPolicy');
+const r25Scope=require('./r25Scope');
 const {assertAssignmentRouting}=require('./assignmentRouting');
 const sharedEvidence=require('./evidenceStorage');
 const {scanEvidence:defaultScanEvidence}=require('./evidenceScanner');
@@ -113,6 +115,9 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
   async function authorized(tx, actorId, taskId, mode) {
     const user = await current(tx, actorId), task = await requestRow(tx, taskId);
     const sellers = await access.taskPortfolio(tx, taskId);
+    const scope=await r25Scope.internalTask(tx,sql,task,sellers);
+    if(scope){await r25Scope.assertInternalAccess(tx,sql,user,task,scope,mode,security);task.internalScope=scope;return {task,user,sellers};}
+    if(user.Id===task.ReviewerId&&user.Id!==task.AssignedTo&&(mode==='review'||!isManager(user)))await r25Scope.assertSupervisor(tx,sql,task.AssignedTo,user.Id);
     // An assigned reviewer is not replaceable by an arbitrary global admin.
     if (mode === 'review') {
       if (user.Id !== task.ReviewerId || user.Id === task.AssignedTo) throw forbidden();
@@ -237,7 +242,7 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
   }
   function visible(task) {
     return { id: task.Id, templateId: task.TemplateId, versionId: task.ReplacementVersionId,
-      status: task.Status, reviewStatus: task.ReviewStatus, revision: task.ReplacementRevision,
+      status: task.Status, reviewStatus: task.ReviewStatus, revision: task.ReplacementRevision,scope:task.internalScope||null,
       assignedTo: task.AssignedTo, reviewerId: task.ReviewerId, title: task.Title, priority: task.Priority,
       dueAtUtc: task.DueDate, category: task.Category, objective: task.Objective,
       acceptanceCriteria: task.SuccessCriteria, deliverableKind: task.DeliverableKind,
@@ -277,16 +282,18 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
       const r = contracts.readiness(definition);
       if (!r.policyComplete) throw invalid('Resolve required policies before publication: ' + r.missingPolicy.join(', '));
       if (definition.profileKey !== 'MANAGEMENT_REQUEST' || definition.policy.schedule?.frequency !== 'MANUAL'
-        || definition.policy.review?.mode !== 'HUMAN' || !definition.policy.review?.reviewerId
+        || definition.policy.review?.mode !== 'HUMAN' || (!routingPolicy.dynamic(definition.policy)&&!definition.policy.review?.reviewerId)
         || definition.policy.completion?.mode !== 'DELIVERABLES'
-        || definition.policy.assignment?.strategy !== 'EXPLICIT') throw invalid('DLY-009 requires explicit manual assignment and independent human review.');
+        || !routingPolicy.valid(definition.policy)) throw invalid('DLY-009 requires explicit manual assignment and independent human review.');
       const assignees = definition.policy.assignment.assigneeIds || [];
+      if(routingPolicy.dynamic(definition.policy)){await r25Scope.schema(tx,sql);}else{
       const reviewer = await current(tx,definition.policy.review.reviewerId);
       assertCapability(reviewer,'tasks_approve');
       if (assignees.includes(reviewer.Id)) throw invalid('A reviewer cannot also be an assignee.');
       for (const who of assignees) {
         const person = await current(tx,who);
         assertCapability(person,'tasks_execute');
+      }
       }
       if (receipt.replay) return receipt.replay;
       if (row.Status !== 'DRAFT' || row.Revision !== expectedRevision || row.RetiredAt || row.IsActive || row.AutoAssign) throw conflict('Only the current inactive DLY-009 draft can publish.');
@@ -301,11 +308,12 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
       return db.putReceipt(tx,'R4_PUBLISH',row.Id,manager.Id,command,receipt.payloadHash,result);
     },internal?.tx);
   }
-  async function assign({ actorId, requestId, expectedRevision, versionId, assigneeId, reviewerId, sellerIds, dueAtUtc, category, objective, successCriteria, deliverableKind, deliverableLabel, minimumEvidence = 0 }, scheduled=null) {
+  async function assign({ actorId, requestId, expectedRevision, versionId, assigneeId, reviewerId, sellerIds, teamId=null, dueAtUtc, category, objective, successCriteria, deliverableKind, deliverableLabel, minimumEvidence = 0 }, scheduled=null) {
     assertAdmissionContext(scheduled,requestId);
     const command = contracts.command({requestId,expectedRevision});
     if (expectedRevision !== 0) throw conflict('New assignments start at revision zero.');
-    if (!Array.isArray(sellerIds) || sellerIds.length<1 || sellerIds.length>20 || new Set(sellerIds).size!==sellerIds.length) throw invalid('Choose 1 to 20 unique authorized sellers.');
+    if(teamId!==null){contracts.id(teamId);if(!scheduled?.tx||!Array.isArray(sellerIds)||sellerIds.length)throw invalid('Internal work requires an explicit team and no sellers.');}
+    else if (!Array.isArray(sellerIds) || sellerIds.length<1 || sellerIds.length>20 || new Set(sellerIds).size!==sellerIds.length) throw invalid('Choose 1 to 20 unique authorized sellers.');
     sellerIds = sellerIds.map(contracts.id).sort();
     assigneeId = contracts.id(assigneeId); reviewerId = contracts.id(reviewerId);
     versionId = contracts.id(versionId);
@@ -328,14 +336,13 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
       const d=contracts.definition(JSON.parse(ver.DefinitionJson)).value;
       if (contracts.hash(d)!==ver.DefinitionHash) throw conflict('Pinned template definition has changed unexpectedly.');
       if(d.oneOff===true&&scheduled?.kind!=='CUSTOM')throw conflict('A custom task version cannot be reused or scheduled.');
-      if (d.policy.schedule?.frequency!=='MANUAL' || d.policy.review?.reviewerId!==reviewerId
-        || !d.policy.assignment?.assigneeIds?.includes(assigneeId)) throw conflict('Assignee, reviewer or cadence differs from pinned policy.');
+      if (d.policy.schedule?.frequency!=='MANUAL' || !routingPolicy.matches(d.policy,assigneeId,reviewerId,teamId)) throw conflict('Assignee, reviewer or cadence differs from pinned policy.');
       if(guidedPolicy.guided(d)){
         await guidedStorage.schema(tx,sql);
         if(minimumEvidence<(d.policy.evidence?.minimumCount||0))throw invalid('This assignment requires the template minimum number of proof files.');
       }
       const receipt=await db.receipt(tx,'R4_ASSIGN',ver.TemplateId,manager.Id,command,
-        {versionId,assigneeId,reviewerId,sellerIds,dueAtUtc,category,objective,successCriteria,deliverableKind,deliverableLabel,minimumEvidence});
+        {versionId,assigneeId,reviewerId,sellerIds,...(teamId?{teamId}:{}),dueAtUtc,category,objective,successCriteria,deliverableKind,deliverableLabel,minimumEvidence});
 
       const who=await current(tx,assigneeId), reviewer=await current(tx,reviewerId);
       assertCapability(who,'tasks_execute'); assertCapability(reviewer,'tasks_approve');
@@ -343,10 +350,11 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
         SELECT s.Id,s.Name,s.Marketplace,s.IsActive FROM dbo.Sellers s
         JOIN OPENJSON(@ids) j ON j.value=s.Id ORDER BY s.Id;`)).recordset;
       if (sellers.length!==sellerIds.length || sellers.some(s=>!s.IsActive)) throw forbidden();
-      for(const u of [manager,who,reviewer]) access.assertPortfolio(u,sellers,{active:true});
-      await assertAssignmentRouting(tx,sql,assigneeId,reviewerId,sellerIds);
+      let scope=null;
+      if(teamId){scope=await r25Scope.assertTeamRouting(tx,sql,teamId,assigneeId,reviewerId);}
+      else{for(const u of [manager,who,reviewer])access.assertPortfolio(u,sellers,{active:true});await assertAssignmentRouting(tx,sql,assigneeId,reviewerId,sellerIds);}
       if (receipt.replay) return receipt.replay;
-      const when=scheduled?new Date(scheduled.atUtc):new Date(),taskId=generateId(),view=JSON.stringify({r4Renderer:'MANAGEMENT_REQUEST_V1',schemaVersion:1,versionId,profileKey:'MANAGEMENT_REQUEST'});
+      const when=scheduled?new Date(scheduled.atUtc):new Date(),taskId=generateId(),view=JSON.stringify({r4Renderer:'MANAGEMENT_REQUEST_V1',schemaVersion:1,versionId,profileKey:'MANAGEMENT_REQUEST',...(scope?{teamId:scope.id}:{})});
       // Permit only this checked, serializable transaction to admit a
       // profile-bound task. Other application SQL paths remain fenced.
       await tx.request().input('tid',sql.VarChar(50),ver.TemplateId)
@@ -356,7 +364,7 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
         VALUES(CURRENT_TRANSACTION_ID(),@tid,@version,@actor);`);
       await tx.request().input('id',sql.VarChar(50),taskId).input('code',sql.VarChar(30),'TASK-'+taskId)
         .input('tid',sql.VarChar(50),ver.TemplateId).input('seller',sql.VarChar(50),sellers.length===1?sellers[0].Id:null)
-        .input('sellerName',sql.NVarChar(200),sellers.length===1?sellers[0].Name:sellers.length+' sellers')
+        .input('sellerName',sql.NVarChar(200),scope?scope.name:sellers.length===1?sellers[0].Name:sellers.length+' sellers')
         .input('assignee',sql.VarChar(50),assigneeId).input('reviewer',sql.VarChar(50),reviewerId)
         .input('title',sql.NVarChar(500),d.name).input('description',sql.NVarChar(sql.MAX),objective)
         .input('priority',sql.VarChar(20),d.priority).input('due',sql.DateTime2,new Date(dueAtUtc))
@@ -368,6 +376,7 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
         VALUES(@id,@code,@tid,@seller,@sellerName,@assignee,@reviewer,'DRAFT','NOT_REVIEWED','ONE_TIME',
           @title,@description,@priority,@due,@view,@version,@now,@assignee);`);
       await grantWrite(tx,sql,taskId);
+      if(scope)await tx.request().input('task',sql.VarChar(50),taskId).input('team',sql.VarChar(50),scope.id).input('name',sql.NVarChar(200),scope.name).input('actor',sql.VarChar(50),manager.Id).query('INSERT dbo.PemsTaskInternalScopes(TaskId,TeamId,TeamName,CreatedBy) VALUES(@task,@team,@name,@actor);');
       for(let n=0;n<sellers.length;n++){
         let seller=sellers[n];
         await tx.request().input('id',sql.VarChar(50),generateId()).input('task',sql.VarChar(50),taskId)
@@ -388,7 +397,7 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
           AssignedAt=dbo.GetEnvDate(),UpdatedAt=dbo.GetEnvDate() WHERE Id=@tid AND Status='DRAFT';
         SELECT @@ROWCOUNT AS N;`);
       if(result.recordset[0]?.N!==1)throw conflict('New management assignment could not be released.');
-      await event(tx,taskId,manager.Id,1,'ASSIGNED',{category,assigneeId,reviewerId,sellerIds,dueAtUtc});
+      await event(tx,taskId,manager.Id,1,'ASSIGNED',{category,assigneeId,reviewerId,sellerIds,...(scope?{teamId:scope.id}:{}),dueAtUtc});
       await tx.request().input('id',sql.VarChar(50),generateId()).input('tid',sql.VarChar(50),ver.TemplateId)
         .input('profile',sql.VarChar(50),'MANAGEMENT_REQUEST').input('key',sql.NVarChar(200),scheduled?scheduled.occurrenceKey:'manual:'+requestId)
         .input('group',sql.NVarChar(200),assigneeId).input('when',sql.DateTime2(3),when)
@@ -397,7 +406,7 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
         INSERT dbo.PemsTaskOccurrenceIdentities(Id,TemplateId,ProfileKey,OccurrenceKey,GroupKey,ScheduledAtUtc,VersionId,TaskInstanceId,Disposition,CreatedBy)
         VALUES(@id,@tid,@profile,@key,@group,@when,@version,@task,'LINKED',@actor);`);
       await db.audit(tx,{kind:'TASK',resourceId:taskId,taskId,actorId:manager.Id,action:'R4_ASSIGNMENT_CREATED',
-        details:{versionId,sellerIds,assigneeId,reviewerId,dueAtUtc}});
+        details:{versionId,sellerIds,...(scope?{teamId:scope.id}:{}),assigneeId,reviewerId,dueAtUtc}});
       await revokeWrite(tx,sql,taskId);
       await tx.request().query('DELETE dbo.PemsR4AdmissionGrants WHERE TransactionId=CURRENT_TRANSACTION_ID();');
       return db.putReceipt(tx,'R4_ASSIGN',ver.TemplateId,manager.Id,command,receipt.payloadHash,

@@ -1,5 +1,6 @@
 'use strict';
 const contracts=require('./canonicalContracts');
+const r25Scope=require('./r25Scope');
 const policy=require('./r14OperationsPolicy');
 const {makeAccess,grant,assertCapability}=require('./currentAccess');
 const {makePersistence,invalid,forbidden,error}=require('./corePersistence');
@@ -44,7 +45,7 @@ function makeOperationsR14({sql,getPool,resolveAccessProfile,security,explicitSe
    )).recordset;
    return allowed.map(p=>policy.health(p,rows.find(r=>r.profileKey===p.profileKey),state,env));
  }
- function scopeRequest(tx,user,filters,now,epoch,exporting=false){
+ function scopeRequest(tx,user,filters,now,epoch,exporting=false,internalReady=false){
    const p=tx.request().input('actor',sql.VarChar(50),user.Id)
      .input('now',sql.DateTime2(3),now).input('epoch',sql.Int,epoch)
      .input('profile',sql.VarChar(50),filters.profile).input('bucket',sql.VarChar(20),filters.bucket)
@@ -58,6 +59,7 @@ function makeOperationsR14({sql,getPool,resolveAccessProfile,security,explicitSe
    // A multi-seller task is not partially visible: one missing or changed
    // seller invalidates the complete aggregate, counts and action queue.
    const role=filters.mode==='employee'?'t.AssignedTo=@actor':filters.mode==='review'?"t.ReviewerId=@actor AND t.AssignedTo<>@actor AND t.Status IN('SUBMITTED','APPROVED','REWORK')":'1=1';
+   const internalClause=internalReady?" OR (portfolio.SellerCount=0 AND v.ProfileKey='MANAGEMENT_REQUEST' AND t.SellerId IS NULL AND JSON_VALUE(v.PolicyJson,'$.assignment.strategy')='MANAGER_ASSIGNMENT' AND JSON_VALUE(v.PolicyJson,'$.review.routing')='SUPERVISOR' AND EXISTS(SELECT 1 FROM dbo.PemsTaskInternalScopes its JOIN dbo.Teams tt ON tt.Id=its.TeamId WHERE its.TaskId=t.Id AND JSON_VALUE(t.ViewDefinitionSnapshot,'$.teamId')=its.TeamId "+(filters.mode==='management'?'':" AND EXISTS(SELECT 1 FROM dbo.TeamMembers tm WHERE tm.TeamId=its.TeamId AND tm.UserId=@actor)")+") )":"";
    const base="SELECT s.Id,s.Marketplace,"+security.marketplaceSql('s')+" MarketNormalized INTO #R14Allowed FROM dbo.Sellers s"+sellerWhere+" AND s.IsActive=1 AND NULLIF(LTRIM(RTRIM(s.Marketplace)),'') IS NOT NULL;CREATE UNIQUE CLUSTERED INDEX IX_R14Allowed ON #R14Allowed(Id);"+
      "SELECT t.Id,v.ProfileKey,t.Title,t.Priority,t.Status,t.AssignedTo,t.ReviewerId,t.DueDate,t.ReplacementRevision,portfolio.SellerCount,CAST(CASE WHEN t.DueDate<@now AND t.Status NOT IN"+terminal+" THEN 1 ELSE 0 END AS bit) Overdue "+
      "INTO #R14Scope FROM dbo.PemsTaskInstances t JOIN dbo.PemsTaskTemplateVersions v ON v.Id=t.ReplacementVersionId AND v.TemplateId=t.TemplateId AND v.Status='PUBLISHED' AND v.ContractSchemaVersion=1 "+
@@ -65,7 +67,7 @@ function makeOperationsR14({sql,getPool,resolveAccessProfile,security,explicitSe
      "JOIN OPENJSON(@profiles) WITH(profileKey varchar(50),renderer varchar(80)) p ON p.profileKey=v.ProfileKey "+
      "LEFT JOIN dbo.PemsR12PerformancePolicies rp ON rp.VersionId=v.Id LEFT JOIN dbo.PemsR13ReportPolicies bp ON bp.VersionId=v.Id "+
      "CROSS APPLY(SELECT COUNT_BIG(*) SellerCount FROM dbo.PemsTaskBrands b WHERE b.TaskInstanceId=t.Id) portfolio "+
-     "WHERE "+role+" AND portfolio.SellerCount>0 AND JSON_VALUE(CASE WHEN ISJSON(t.ViewDefinitionSnapshot)=1 THEN t.ViewDefinitionSnapshot ELSE '{}' END,'$.r4Renderer')=p.renderer "+
+     "WHERE "+role+(filters.mode==='review'?" AND EXISTS(SELECT 1 FROM dbo.UserSupervisors sup WHERE sup.UserId=t.AssignedTo AND sup.SupervisorId=@actor)":"")+" AND (portfolio.SellerCount>0"+internalClause+") AND JSON_VALUE(CASE WHEN ISJSON(t.ViewDefinitionSnapshot)=1 THEN t.ViewDefinitionSnapshot ELSE '{}' END,'$.r4Renderer')=p.renderer "+
      "AND NOT EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b LEFT JOIN #R14Allowed a ON a.Id=b.SellerId WHERE b.TaskInstanceId=t.Id AND (a.Id IS NULL OR a.MarketNormalized IS NULL OR b.MarketplaceSnapshot IS NULL OR b.MarketplaceSnapshot='' OR a.MarketNormalized<>b.MarketplaceSnapshot)) "+
      "AND (v.ProfileKey NOT IN('TOP_ASIN_MONITORING','GMS_ANALYSIS') OR (rp.VersionId IS NOT NULL AND (JSON_VALUE(rp.ConfigJson,'$.includeAds')='false' OR @ads=1) AND (JSON_VALUE(rp.ConfigJson,'$.includeTargets')='false' OR @targets=1))) "+
      "AND (v.ProfileKey NOT IN('ADS_WALLET_REPORT','GMS_DAILY_REPORT') OR bp.VersionId IS NOT NULL) "+
@@ -155,7 +157,8 @@ function makeOperationsR14({sql,getPool,resolveAccessProfile,security,explicitSe
      await schema(tx);
      const state=await runtime.currentState({transaction:tx,force:true}),now=clock();
      const health=await profileHealth(tx,user,state);
-     const {p,base}=scopeRequest(tx,user,f,now,state.epoch,exporting);
+     const internalReady=await r25Scope.schema(tx,sql,{optional:true});
+     const {p,base}=scopeRequest(tx,user,f,now,state.epoch,exporting,internalReady);
      const counts="SELECT COUNT_BIG(*) total,COUNT_BIG(CASE WHEN Status NOT IN"+terminal+" THEN 1 END) openCount,COUNT_BIG(CASE WHEN Status='SUBMITTED' THEN 1 END) awaitingReview,COUNT_BIG(CASE WHEN Status='APPROVED' THEN 1 END) approved,COUNT_BIG(CASE WHEN Overdue=1 THEN 1 END) overdue,COUNT_BIG(CASE WHEN Status='REWORK' THEN 1 END) rework,COUNT_BIG(CASE WHEN Status NOT IN"+terminal+" AND (ReviewerId IS NULL OR ReviewerId=AssignedTo) THEN 1 END) routingRequired FROM #R14Scope;";
      const result=await p.query(base+counts+"SELECT ProfileKey profileKey,COUNT_BIG(*) total,COUNT_BIG(CASE WHEN Status NOT IN"+terminal+" THEN 1 END) openCount,COUNT_BIG(CASE WHEN Status='SUBMITTED' THEN 1 END) awaitingReview,COUNT_BIG(CASE WHEN Status='APPROVED' THEN 1 END) approved,COUNT_BIG(CASE WHEN Overdue=1 THEN 1 END) overdue FROM #R14Scope GROUP BY ProfileKey;"+
        "SELECT COUNT_BIG(*) total FROM #R14Selected;SELECT "+taskProjection+" FROM #R14Selected"+taskOrder+" OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;"+

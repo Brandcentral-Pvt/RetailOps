@@ -1,4 +1,6 @@
 'use strict';
+const routingPolicy=require('./r25RoutingPolicy');
+const r25Scope=require('./r25Scope');
 const {requireSharedMinimum}=require('./evidenceStorage');
 const {assertAssignmentRouting}=require('./assignmentRouting');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
@@ -94,6 +96,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
   async function authorized(tx,actorId,taskId,mode='view'){
     const user=await current(tx,actorId),row=await task(tx,taskId);
     const sellers=await access.taskPortfolio(tx,row.Id);
+   if(user.Id===row.ReviewerId&&user.Id!==row.AssignedTo&&(mode==='review'||!(security.globalUser(user)&&require('./currentAccess').grant(user,'tasks_manage'))))await r25Scope.assertSupervisor(tx,sql,row.AssignedTo,user.Id);
     if(mode==='review'){
       if(user.Id!==row.ReviewerId || user.Id===row.AssignedTo)throw forbidden();
       assertTask(user,row,sellers,'review',dependencies);
@@ -165,10 +168,11 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       if(!readiness.policyComplete)throw invalid('Complete Buy Box policy fields: '+readiness.missingPolicy.join(', '));
       if(d.profileKey!=='BUY_BOX_RECOVERY'||d.policy.review?.mode!=='SYSTEM_FIRST'
         ||d.policy.completion?.mode!=='VERIFIED_RECOVERY'
-        ||d.policy.assignment?.strategy!=='EXPLICIT'
+        ||!routingPolicy.valid(d.policy)
         ||d.policy.sources?.maxAgeMinutes!==config.maxObservationAgeMinutes
         ||!d.policy.escalation?.fallbackQueue
-        ||!d.policy.review?.reviewerId)throw invalid('DLY-002 needs exact mapping, system-first review, verified recovery, escalation and source freshness.');
+        ||(!routingPolicy.dynamic(d.policy)&&!d.policy.review?.reviewerId))throw invalid('DLY-002 needs exact mapping, system-first review, verified recovery, escalation and source freshness.');
+      if(routingPolicy.dynamic(d.policy)){await r25Scope.schema(tx,sql);}else{
       const reviewer=await current(tx,d.policy.review.reviewerId);
       assertCapability(reviewer,'tasks_approve');
       if(d.policy.assignment.assigneeIds.includes(reviewer.Id))
@@ -176,6 +180,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       for(const id of d.policy.assignment.assigneeIds){
         const worker=await current(tx,id);
         assertCapability(worker,'tasks_execute');
+      }
       }
       await tx.request().input('version',sql.VarChar(50),v.Id)
         .input('json',sql.NVarChar(sql.MAX),JSON.stringify(config))
@@ -219,8 +224,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       const manager=await access.administrator(tx,actorId);
       const {v,definition:d}=await versionRow(tx,versionId,true);
       if(v.Status!=='PUBLISHED'||v.IsActive||v.AutoAssign||v.RetiredAt)throw conflict('Select a published inactive DLY-002 policy.');
-      if(!d.policy.assignment?.assigneeIds?.includes(assigneeId)
-        ||d.policy.review?.reviewerId!==reviewerId)throw conflict('Assigned executor or reviewer differs from the published version.');
+      if(!routingPolicy.matches(d.policy,assigneeId,reviewerId))throw conflict('Assigned executor or reviewer differs from the published version.');
       const configRow=(await tx.request().input('id',sql.VarChar(50),v.Id).query(`
         SELECT ConfigJson,ConfigHash FROM dbo.PemsR5BuyBoxPolicies WHERE VersionId=@id;`)).recordset[0];
       if(!configRow)throw conflict('Published version has no verified merchant policy.');

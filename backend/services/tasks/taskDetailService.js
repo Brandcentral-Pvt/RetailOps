@@ -10,6 +10,8 @@ const {grantWrite,revokeWrite}=require('../pems/replacementExecutionPersistence'
 const {MIGRATION}=require('../../migrations/141_tasks_activity_updates');
 const guidedPolicy=require('./guidedActivityPolicy');
 const {makeEvidence}=require('./taskEvidenceService');
+const {makeAssignmentManagement}=require('./r25AssignmentService');
+const r25Scope=require('./r25Scope');
 const guidedStorage=require('./guidedActivityStorage');
 const STATES=Object.freeze(['NOT_STARTED','WORKING','DONE','BLOCKED','SKIPPED']);
 const uuid=()=>randomUUID().replace(/-/g,'').slice(0,24);
@@ -54,8 +56,9 @@ function makeTaskDetails({sql,getPool,resolveAccessProfile,security,explicitSell
   if(!profile||!profile.permissions.every(k=>grant(user,k)))throw forbidden();
   if(mode==='employee'&&row.AssignedTo!==user.Id||mode==='review'&&(row.ReviewerId!==user.Id||row.AssignedTo===user.Id||!['SUBMITTED','APPROVED','REWORK'].includes(row.Status)))throw forbidden();
   const portfolio=await access.taskPortfolio(tx,row.Id);
-  assertTask(user,row,portfolio,write?'execute':'view',deps);
-  access.assertPortfolio(user,portfolio,{active:true});
+  const scope=await r25Scope.internalTask(tx,sql,row,portfolio);
+  if(scope)await r25Scope.assertInternalAccess(tx,sql,user,row,scope,write?'execute':mode==='review'?'review':'view',security);
+  else{assertTask(user,row,portfolio,write?'execute':'view',deps);access.assertPortfolio(user,portfolio,{active:true});if(mode==='review')await r25Scope.assertSupervisor(tx,sql,row.AssignedTo,user.Id);}
   let d,snapshot;
   try{d=contracts.definition(JSON.parse(row.DefinitionJson));snapshot=JSON.parse(row.ViewDefinitionSnapshot);}catch{throw conflict('Saved task template could not be read.');}
   if(d.hash!==row.DefinitionHash||d.value.profileKey!==profile.profileKey||snapshot?.r4Renderer!==profile.renderer||snapshot.versionId!==row.ReplacementVersionId||snapshot.profileKey!==profile.profileKey)throw conflict('Task does not match its saved template.');
@@ -72,7 +75,7 @@ function makeTaskDetails({sql,getPool,resolveAccessProfile,security,explicitSell
    if(!found)throw conflict('Saved reporting settings unavailable.');
   }
   if(['R12','R13'].includes(profile.phase)&&portfolio.some(s=>s.MarketplaceSnapshot!=='amazon.in'))throw forbidden();
-  return {user,row,profile,definition:d.value,portfolio};
+  return {user,row,profile,definition:d.value,portfolio,scope};
  }
  async function latest(tx,taskId){
   return (await tx.request().input('task',sql.VarChar(50),taskId).query(
@@ -82,14 +85,14 @@ function makeTaskDetails({sql,getPool,resolveAccessProfile,security,explicitSell
  async function detail({actorId,taskId,mode='employee'}){
   return db.transaction(async tx=>{
    const c=await context(tx,actorId,taskId,mode);
-   const {row,profile,definition,user}=c,workflowAvailable=env[profile.flag]==='true';
+   const {row,profile,definition,user,scope}=c,workflowAvailable=env[profile.flag]==='true';
    const state=await runtime.currentState({transaction:tx,force:true});
    const sellers=(await tx.request().input('id',sql.VarChar(50),taskId).query("SELECT b.SellerId id,s.Name name,b.MarketplaceSnapshot marketplace FROM dbo.PemsTaskBrands b JOIN dbo.Sellers s ON s.Id=b.SellerId WHERE b.TaskInstanceId=@id ORDER BY s.Name,b.SellerId")).recordset;
    const guided=guidedPolicy.guided(definition)?await guidedStorage.read(tx,sql,row,definition):null;
    const activities=guided?definition.activities.map((a,i)=>({...a,...guided.progress.activities[i]})):project(row,definition,await latest(tx,taskId));
    return {task:{id:row.Id,title:row.Title,status:row.Status,priority:row.Priority,dueAtUtc:row.DueDate,assignedTo:row.AssignedTo,assignedToName:[row.AssignedFirstName,row.AssignedLastName].filter(Boolean).join(' ')||null,reviewerId:row.ReviewerId,reviewerName:[row.ReviewerFirstName,row.ReviewerLastName].filter(Boolean).join(' ')||null,revision:row.ReplacementRevision,profileKey:row.ProfileKey},mode,
     template:{id:row.TemplateId,versionId:row.ReplacementVersionId,version:row.VersionNumber,name:definition.name,description:definition.description,sourceTaskId:profile.sourceTaskId,completion:definition.policy.completion?.criteria||null},
-    sellers,activities,workflowAvailable,
+    sellers,scope,activities,workflowAvailable,
     ...(guided?{activityExecution:guidedPolicy.MODE,activityProgress:{ready:guided.progress.ready,missing:guided.progress.missing,done:guided.progress.done}}:{}),
     canUpdate:workflowAvailable&&state.mode!=='RETIRED'&&mode==='employee'&&row.Status==='IN_PROGRESS'&&grant(user,'tasks_execute'),
     link:policy.route(profile,mode,row.Id),progressMeaning:'EMPLOYEE_REPORTED_ONLY'};
@@ -125,8 +128,9 @@ function makeTaskDetails({sql,getPool,resolveAccessProfile,security,explicitSell
   });
  }
  const evidence=makeEvidence({sql,db,context,runtime,generateId,env,scanEvidence,scannerConfigured});
- return {detail,saveActivity,...evidence};
+ const assignments=makeAssignmentManagement({sql,db,access,context,runtime,env});
+ return {detail,saveActivity,...evidence,...assignments};
 }
 let live;
 function service(){if(!live){const db=require('../../database/db');live=makeTaskDetails({...db,resolveAccessProfile:require('../accessProfileService').resolveAccessProfile,security:require('../sellerSecurity'),explicitSeller:require('../adsCanonicalScope').explicitSeller});}return live;}
-module.exports={STATES,activityUpdate,project,makeTaskDetails,detail:args=>service().detail(args),saveActivity:args=>service().saveActivity(args),listEvidence:args=>service().listEvidence(args),uploadEvidence:args=>service().uploadEvidence(args),withdrawEvidence:args=>service().withdrawEvidence(args),downloadEvidence:args=>service().downloadEvidence(args)};
+module.exports={STATES,activityUpdate,project,makeTaskDetails,detail:args=>service().detail(args),saveActivity:args=>service().saveActivity(args),listEvidence:args=>service().listEvidence(args),uploadEvidence:args=>service().uploadEvidence(args),withdrawEvidence:args=>service().withdrawEvidence(args),downloadEvidence:args=>service().downloadEvidence(args),...Object.fromEntries(['teams','options','history','change','availability','setAvailability'].map(k=>[k,args=>service()[k](args)]))};

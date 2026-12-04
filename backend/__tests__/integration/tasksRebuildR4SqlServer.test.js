@@ -17,7 +17,7 @@ const names = [
  '115_tasks_replacement_foundation','116_tasks_replacement_studio','117_tasks_replacement_execution',
  '118_tasks_buy_box_workspace','119_tasks_replacement_review','120_tasks_runtime_control',
  '121_tasks_canonical_contracts','122_tasks_workbook_import','123_tasks_r4_management',
- '124_tasks_business_calendars','139_tasks_r18_recurring_dispatch','140_tasks_r18_schedule_collation_repair','141_tasks_activity_updates','142_tasks_guided_results','143_tasks_private_evidence',
+ '124_tasks_business_calendars','139_tasks_r18_recurring_dispatch','140_tasks_r18_schedule_collation_repair','141_tasks_activity_updates','142_tasks_guided_results','143_tasks_private_evidence','144_tasks_scope_routing',
 ];
 const migrations = names.map(name => require('../../migrations/' + name));
 const suite = process.env.TASKS_R4_SQL_SMOKE === '1' ? describe : describe.skip;
@@ -32,7 +32,7 @@ const security = {
   assertMarket: (_user,marketplace) => { if (marketplace !== 'amazon.in') throw Error('Marketplace access denied'); },
 };
 const explicitSeller = (user,id) => {
-  if (user.Id !== 'admin' && user.Id !== 'reviewer' && !(['worker','colleague'].includes(user.Id) && id === 's1')) {
+  if (user.Id !== 'admin' && user.Id !== 'reviewer' && !(user.Id === 'worker' && ['s1','s2'].includes(id)) && !(user.Id === 'colleague' && id === 's1')) {
     throw Error('Seller outside current scope');
   }
 };
@@ -188,6 +188,9 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
     revision=result.revision;expect(result.status).toBe('SUBMITTED');
     const details=await svc.detail({actorId:'reviewer',taskId});
     submission=details.submissions[0].id;
+    // Legacy-only evidence still seals an empty shared-file snapshot.
+    const seals=await rows('SELECT FileIdsJson FROM dbo.PemsTaskEvidenceSeals WHERE TaskInstanceId=@id AND TaskRevision=@rev',{id:taskId,rev:revision});
+    expect(seals).toEqual([{FileIdsJson:'[]'}]);
     expect(details.submissions).toHaveLength(1);
     expect(details.evidence).toHaveLength(1);
     expect((await svc.evidence({actorId:'reviewer',taskId,evidenceId:details.evidence[0].id})).bytes).toEqual(pdf);
@@ -308,6 +311,10 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
     const calendar=await calendars.create({actorId:'admin',requestId:'r23-calendar',expectedRevision:0,definition:{name:'Custom work calendar',timeZone:'Asia/Kolkata',workingDays:[1,2,3,4,5],startLocal:'09:00',endLocal:'18:00',closedDates:[]}});
     const routes=await creation.routing({actorId:'admin',sellerIds:['s1','s2']});
     expect(routes.routes.map(r=>[r.assigneeId,r.reviewerId])).toEqual([['worker','reviewer']]);
+    // Directory ownership cannot be inferred from a broader fixture role grant.
+    await query("DELETE dbo.UserSellers WHERE UserId='worker' AND SellerId='s2'");
+    try{expect((await creation.routing({actorId:'admin',sellerIds:['s1','s2']})).routes).toEqual([]);}
+    finally{await query("INSERT dbo.UserSellers(UserId,SellerId) VALUES('worker','s2')");}
     await expect(creation.routing({actorId:'worker',sellerIds:['s1']})).rejects.toHaveProperty('status',403);
     await expect(creation.routing({actorId:'admin',sellerIds:['paused']})).rejects.toHaveProperty('status',403);
     const custom={name:'Custom seller daily check',description:'Perform the required seller checks.',priority:'P2',criteria:'Record all required checks and supporting proof.',calendarId:calendar.id,workingMinutes:60,minimumEvidence:0,deliverableKind:'TEXT',deliverableLabel:'Work summary',activities:[{title:'Inventory result',instructions:'Record the result of the inventory check.',outputKind:'BOOLEAN',required:true}]};
@@ -500,6 +507,73 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
     expect(all.map(f=>f.id).sort()).toEqual([second.id,third.id].sort());
     expect(all.find(f=>f.id===third.id).sealedRevision).toBe(rev);
     await expect(query("DELETE dbo.PemsTaskEvidenceSeals WHERE TaskInstanceId=@id",{id})).rejects.toThrow();
+  });
+  test('R25 internal reusable templates, current team isolation, availability and pending transfers preserve immutable identity',async()=>{
+    await query("INSERT dbo.Teams(Id,Name,ManagerId) VALUES('team1',N'Operations team','admin'),('team2',N'Other team','admin');INSERT dbo.TeamMembers(TeamId,UserId,Role) VALUES('team1','worker','member'),('team1','reviewer','lead'),('team2','colleague','member');INSERT dbo.UserSupervisors VALUES('colleague','reviewer');");
+    const calendar=await calendars.create({actorId:'admin',requestId:'r25-calendar',expectedRevision:0,definition:{name:'Internal team calendar',timeZone:'Asia/Kolkata',workingDays:[1,2,3,4,5,6,7],startLocal:'09:00',endLocal:'18:00',closedDates:[]}});
+    const d=definition();d.name='Reusable internal check';d.activityExecution='GUIDED_V1';
+    d.policy.assignment={strategy:'MANAGER_ASSIGNMENT',ownerId:'admin'};d.policy.review={mode:'HUMAN',routing:'SUPERVISOR'};d.policy.schedule.calendarId=calendar.id;
+    const v=await studio.createDraft({actorId:'admin',requestId:'r25-template',expectedRevision:0,definition:d});
+    await svc.publish({actorId:'admin',templateId:v.templateId,versionId:v.id,requestId:'r25-publish',expectedRevision:0});
+    const published=(await creation.list({actorId:'admin'})).templates.find(x=>x.id===v.id);
+    expect(published).toMatchObject({scope:'TEAM',dynamicRouting:true});
+    await expect(taskDetails.teams({actorId:'worker'})).rejects.toHaveProperty('status',403);
+    expect((await creation.routing({actorId:'admin',teamId:'team1',versionId:v.id})).routes.map(x=>x.assigneeId)).toEqual(['worker']);
+    await expect(creation.routing({actorId:'admin',sellerIds:['s1'],versionId:v.id})).rejects.toHaveProperty('status',400);
+    const input={actorId:'admin',requestId:'r25-internal',expectedRevision:0,mode:'TEMPLATE',versionId:v.id,teamId:'team1',sellerIds:[],assigneeId:'worker',reviewerId:'reviewer',dueAtUtc:new Date(Date.now()+86400000).toISOString(),extras:{category:'GENERAL',objective:'Complete the internal operations review',successCriteria:'Record the actual internal work result',deliverableKind:'TEXT',deliverableLabel:'Internal work summary',minimumEvidence:0}};
+    await expect(creation.create({...input,assigneeId:'colleague'})).rejects.toHaveProperty('status',403);
+    const created=await creation.create(input);const id=created.id;let rev=created.revision;
+    expect((await creation.create(input)).id).toBe(id);
+    expect((await taskDetails.detail({actorId:'worker',taskId:id})).scope).toEqual({id:'team1',name:'Operations team'});
+    expect((await rows('SELECT SellerId FROM dbo.PemsTaskBrands WHERE TaskInstanceId=@id',{id}))).toHaveLength(0);
+    await expect(taskDetails.detail({actorId:'colleague',taskId:id})).rejects.toHaveProperty('status',403);
+    await expect(taskDetails.detail({actorId:'reviewer',taskId:id,mode:'review'})).rejects.toHaveProperty('status',403);
+    await expect(taskDetails.change({actorId:'worker',taskId:id,requestId:'r25-forged',expectedRevision:rev,action:'CANCEL',reason:'Not authorized'})).rejects.toHaveProperty('status',403);
+    await query("INSERT dbo.TeamMembers VALUES('team1','colleague','member');");
+    await expect(taskDetails.detail({actorId:'colleague',taskId:id})).rejects.toHaveProperty('status',403);
+    const pause=await taskDetails.setAvailability({actorId:'admin',userId:'colleague',requestId:'r25-pause',expectedRevision:0,untilUtc:new Date(Date.now()+3600000).toISOString(),reason:'Planned leave'});
+    expect(pause.revision).toBe(1);
+    expect((await taskDetails.options({actorId:'admin',taskId:id})).routes).toHaveLength(0);
+    await expect(taskDetails.change({actorId:'admin',taskId:id,requestId:'r25-paused-transfer',expectedRevision:rev,action:'TRANSFER',assigneeId:'colleague',reviewerId:'reviewer',reason:'Delegate pending task'})).rejects.toHaveProperty('status',403);
+    await taskDetails.setAvailability({actorId:'admin',userId:'colleague',requestId:'r25-resume',expectedRevision:1,untilUtc:null,reason:'Returned to work'});
+    rev=(await svc.command({actorId:'worker',taskId:id,requestId:'r25-accept',expectedRevision:rev,action:'ACCEPT'})).revision;
+    await expect(query("UPDATE dbo.PemsTaskInstances SET AssignedTo='colleague' WHERE Id=@id",{id})).rejects.toThrow();
+    const transfer={actorId:'admin',taskId:id,requestId:'r25-transfer',expectedRevision:rev,action:'TRANSFER',assigneeId:'colleague',reviewerId:'reviewer',reason:'Delegate pending task'};
+    const moved=await taskDetails.change(transfer);rev=moved.revision;expect(moved.status).toBe('ASSIGNED');
+    expect((await taskDetails.change(transfer)).replayed).toBe(true);
+    const identity=(await rows('SELECT AssignedTo,ReviewerId,ReplacementOriginalAssigneeId,ReplacementVersionId FROM dbo.PemsTaskInstances WHERE Id=@id',{id}))[0];
+    expect(identity).toMatchObject({AssignedTo:'colleague',ReviewerId:'reviewer',ReplacementOriginalAssigneeId:'worker',ReplacementVersionId:v.id});
+    await expect(taskDetails.detail({actorId:'worker',taskId:id})).rejects.toHaveProperty('status',403);
+    expect((await taskDetails.detail({actorId:'colleague',taskId:id})).task.assignedTo).toBe('colleague');
+    expect((await taskDetails.history({actorId:'admin',taskId:id,mode:'management'})).events).toHaveLength(1);
+    await expect(query("DELETE dbo.PemsTaskRoutingEvents WHERE TaskId=@id",{id})).rejects.toThrow();
+    await query("DELETE dbo.TeamMembers WHERE TeamId='team1' AND UserId='colleague'");
+    try{await expect(taskDetails.detail({actorId:'colleague',taskId:id})).rejects.toHaveProperty('status',403);}
+    finally{await query("INSERT dbo.TeamMembers VALUES('team1','colleague','member')");}
+    const cmd=(action,extra={})=>svc.command({actorId:'colleague',taskId:id,requestId:crypto.randomUUID().slice(0,30),expectedRevision:rev,action,...extra});
+    rev=(await cmd('ACCEPT')).revision;rev=(await cmd('START')).revision;
+    await expect(taskDetails.change({...transfer,requestId:'r25-started-transfer',expectedRevision:rev,assigneeId:'worker'})).rejects.toHaveProperty('status',409);
+    await taskDetails.saveActivity({actorId:'colleague',taskId:id,requestId:'r25-result',expectedRevision:0,taskRevision:rev,activityKey:'deliverable',status:'DONE',note:'Completed the internal check.',result:'Complete'});
+    const file=await taskDetails.uploadEvidence({actorId:'colleague',taskId:id,requestId:'r25-evidence',expectedRevision:rev,activityKey:'deliverable',file:{name:'internal.txt',mime:'text/plain',bytes:Buffer.from('Internal result')}});
+    rev=(await cmd('SUBMIT',{output:{value:'Internal work completed'}})).revision;
+    expect((await taskDetails.downloadEvidence({actorId:'reviewer',taskId:id,evidenceId:file.id,mode:'review'})).bytes.toString()).toBe('Internal result');
+    const submission=(await svc.detail({actorId:'reviewer',taskId:id})).submissions[0];
+    expect((await svc.review({actorId:'reviewer',taskId:id,requestId:'r25-review',expectedRevision:rev,submissionId:submission.id,decision:'APPROVE'})).status).toBe('APPROVED');
+    const another=await creation.create({...input,requestId:'r25-cancel-assignment',assigneeId:'colleague'});
+    const cancelled=await taskDetails.change({actorId:'admin',taskId:another.id,requestId:'r25-cancel',expectedRevision:another.revision,action:'CANCEL',reason:'No longer needed'});
+    expect(cancelled.status).toBe('CANCELLED');
+    // Same published version can be scheduled for a different team member.
+    let clock=new Date();
+    const schedule=makeSchedules({sql,getPool:async()=>pool,resolveAccessProfile,security,explicitSeller,clock:()=>clock,isEnabled:()=>true});
+    const day=localDate(new Date(Date.now()+86400000),'Asia/Kolkata');
+    const scheduleInput={versionId:v.id,assigneeId:'worker',reviewerId:'reviewer',teamId:'team1',sellerIds:[],calendarId:calendar.id,calendarRevision:1,frequency:'DAILY',localTime:'10:00',weekdays:null,monthDay:null,missedRun:'SKIP',startDate:day,endDate:day,graceMinutes:30,reason:'Approved internal recurrence',extras:input.extras};
+    const preview=await schedule.preview({actorId:'admin',input:scheduleInput});
+    const plan=await schedule.create({actorId:'admin',requestId:'r25-team-plan',expectedRevision:0,input:preview.config,previewHash:preview.previewHash});
+    clock=new Date(preview.slots[0].atUtc);
+    expect((await schedule.runOnce()).state).toBe('LINKED');
+    const slot=(await schedule.detail({actorId:'admin',planId:plan.id})).slots[0];
+    expect((await taskDetails.detail({actorId:'worker',taskId:slot.taskId})).scope.id).toBe('team1');
+    await query("DELETE dbo.UserSupervisors WHERE UserId='colleague' AND SupervisorId='reviewer'");
   });
   test('calendar editing can be paused separately without disabling employee management work',async()=>{
     process.env.TASKS_R4_CALENDAR_ENABLED='false';

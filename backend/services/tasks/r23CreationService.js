@@ -10,6 +10,8 @@ const {sellerIds,candidateRoutes}=require('./assignmentRouting');
 const {issueManual,assertAdmissionContext}=require('./r18AdmissionContext');
 const {calendarDefinition,calendarHash}=require('./r4CalendarPlanner');
 const guided=require('./guidedActivityPolicy');
+const routingPolicy=require('./r25RoutingPolicy');
+const r25Scope=require('./r25Scope');
 const engines={R4:['managementR4','makeManagementR4'],R5:['r5BuyBoxService','makeBuyBoxR5'],R6:['r6OosService','makeOosR6'],R7:['r7AspService','makeAspR7'],R8:['r8CasesCommunicationsService','makeR8'],R9:['r9DfService','makeDfR9'],R10:['r10PoService','makePoR10'],R11:['r11ListingService','makeListingR11'],R12:['r12PerformanceService','makePerformanceR12'],R13:['r13ReportService','makeReportR13']};
 const uid=()=>randomUUID().replace(/-/g,'').slice(0,24);
 const own=(v,keys,label)=>{if(!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).some(k=>!keys.includes(k)))throw invalid('Invalid '+label+' fields.');return v;};
@@ -18,7 +20,7 @@ function extrasFor(profile,raw={}){
  own(raw,keys,'workflow details');
  return raw;
 }
-function customDefinition(raw,{managerId,assigneeId,reviewerId,calendar}){
+function customDefinition(raw,{managerId,assigneeId,reviewerId,calendar,teamId=null}){
  own(raw,['name','description','priority','criteria','activities','calendarId','workingMinutes','minimumEvidence','deliverableKind','deliverableLabel'],'custom task');
  const minutes=raw.workingMinutes,minimum=raw.minimumEvidence;
  if(!Number.isInteger(minutes)||minutes<1||minutes>525600||!Number.isInteger(minimum)||minimum<0||minimum>5)throw invalid('Enter a valid time limit and number of proof files (0 to 5).');
@@ -34,12 +36,12 @@ function customDefinition(raw,{managerId,assigneeId,reviewerId,calendar}){
  });
  const d=contracts.definition({schemaVersion:1,profileKey:'MANAGEMENT_REQUEST',oneOff:true,activityExecution:guided.MODE,
   name:raw.name,description:objective,priority:raw.priority,source:null,activities,policy:{
-   assignment:{strategy:'EXPLICIT',assigneeIds:[assigneeId],ownerId:managerId},
+   assignment:{strategy:teamId?'MANAGER_ASSIGNMENT':'SELLER_OWNER',assigneeIds:null,ownerId:managerId},
    schedule:{frequency:'MANUAL',timeZone:calendar.timeZone,calendarId:calendar.id},
    deadlines:{workingMinutes:minutes},sources:{mode:'MANUAL',allowedSourceKeys:['MANUAL'],minimumCoveragePct:0},
    evidence:{requiredKinds:minimum?['FILE']:[],minimumCount:minimum},
    completion:{mode:'DELIVERABLES',requiredOutputKeys:activities.filter(a=>a.required).map(a=>a.key),criteria},
-   review:{mode:'HUMAN',reviewerId},escalation:{ownerId:reviewerId,afterMinutes:minutes}
+   review:{mode:'HUMAN',routing:'SUPERVISOR'},escalation:{ownerId:managerId,afterMinutes:minutes}
   }}).value;
  return {definition:d,extras:{category:'GENERAL',objective,successCriteria:criteria,deliverableKind:raw.deliverableKind,deliverableLabel:label,minimumEvidence:minimum}};
 }
@@ -66,7 +68,7 @@ function makeCreation(deps){
   let d;try{d=contracts.definition(JSON.parse(row.DefinitionJson));}catch{throw conflict('The saved template is unavailable.');}
   if(d.hash!==row.DefinitionHash||d.value.profileKey!==row.ProfileKey||d.value.oneOff===true||
      !contracts.readiness(d.value).policyComplete||d.value.policy.schedule?.frequency!=='MANUAL'||
-     d.value.policy.assignment?.strategy!=='EXPLICIT'||!d.value.policy.review?.reviewerId)throw conflict('Choose a published reusable execution version.');
+     !routingPolicy.valid(d.value.policy))throw conflict('Choose a published reusable execution version.');
   return d.value;
  }
  async function version(tx,versionId){
@@ -85,16 +87,17 @@ function makeCreation(deps){
    const request=()=>tx.request().input('profiles',sql.NVarChar(sql.MAX),JSON.stringify(keys)).input('search',sql.NVarChar(100),search.trim());
    const from=" FROM dbo.PemsTaskTemplateVersions v JOIN dbo.PemsTaskTemplates t ON t.Id=v.TemplateId JOIN dbo.PemsTaskTemplateProfiles p ON p.TemplateId=t.Id AND p.ProfileKey=v.ProfileKey "+
     "WHERE v.Status='PUBLISHED' AND v.ContractSchemaVersion=1 AND t.IsActive=0 AND t.AutoAssign=0 AND t.RetiredAt IS NULL AND ISNULL(JSON_VALUE(v.DefinitionJson,'$.oneOff'),'false')<>'true' "+
-    "AND JSON_VALUE(v.DefinitionJson,'$.policy.schedule.frequency')='MANUAL' AND JSON_VALUE(v.DefinitionJson,'$.policy.assignment.strategy')='EXPLICIT' AND JSON_VALUE(v.DefinitionJson,'$.policy.review.reviewerId') IS NOT NULL AND v.ProfileKey IN(SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@profiles)) AND (@search='' OR CHARINDEX(@search,t.Name)>0 OR CHARINDEX(@search,JSON_VALUE(v.DefinitionJson,'$.name'))>0)";
+    "AND JSON_VALUE(v.DefinitionJson,'$.policy.schedule.frequency')='MANUAL' AND (JSON_VALUE(v.DefinitionJson,'$.policy.assignment.strategy')='EXPLICIT' AND JSON_VALUE(v.DefinitionJson,'$.policy.review.reviewerId') IS NOT NULL OR JSON_VALUE(v.DefinitionJson,'$.policy.review.routing')='SUPERVISOR') AND v.ProfileKey IN(SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@profiles)) AND (@search='' OR CHARINDEX(@search,t.Name)>0 OR CHARINDEX(@search,JSON_VALUE(v.DefinitionJson,'$.name'))>0)";
    const total=(await request().query("SELECT COUNT_BIG(*) total"+from)).recordset[0].total;
    const rows=(await request().input('skip',sql.Int,p.skip).input('take',sql.Int,p.limit).query("SELECT v.Id,v.TemplateId,v.ProfileKey,v.DefinitionJson,v.DefinitionHash,v.VersionNumber"+from+" ORDER BY t.Name,v.VersionNumber DESC,v.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;")).recordset;
-   return {templates:rows.map(r=>{const d=checked(r);return {id:r.Id,templateId:r.TemplateId,profileKey:r.ProfileKey,version:r.VersionNumber,name:d.name,priority:d.priority,description:d.description,criteria:d.policy.completion?.criteria,minimumEvidence:d.policy.evidence?.minimumCount||0,activities:d.activities.length};}),pagination:{page,limit,total:Number(total)}};
+   return {templates:rows.map(r=>{const d=checked(r);return {id:r.Id,templateId:r.TemplateId,profileKey:r.ProfileKey,version:r.VersionNumber,name:d.name,priority:d.priority,description:d.description,criteria:d.policy.completion?.criteria,minimumEvidence:d.policy.evidence?.minimumCount||0,activities:d.activities.length,scope:routingPolicy.internal(d.policy)?'TEAM':'SELLER',dynamicRouting:routingPolicy.dynamic(d.policy)};}),pagination:{page,limit,total:Number(total)}};
   });
  }
- async function routing({actorId,sellerIds:ids,versionId=null}){
-  ids=sellerIds(typeof ids==='string'?ids.split(','):ids);
+ async function routing({actorId,sellerIds:ids,versionId=null,teamId=null}){
+  if(teamId){contracts.id(teamId);if(ids&&ids.length)throw invalid('Choose a team or sellers, not both.');ids=[];}else ids=sellerIds(typeof ids==='string'?ids.split(','):ids);
   return db.transaction(async tx=>{
    const u=await manager(tx,actorId),v=versionId?await version(tx,versionId):null,p=v?.profile||profileFor('MANAGEMENT_REQUEST');
+   if(teamId){if(p.phase!=='R4')throw invalid('Only general tasks use an internal team.');return r25Scope.teamCandidates(tx,sql,access,u,teamId,v?.definition);}
    return candidateRoutes(tx,sql,access,u,ids,p,v?.definition);
   });
  }
@@ -106,18 +109,19 @@ function makeCreation(deps){
   if(calendarHash(d)!==r.DefinitionHash)throw conflict('Business calendar integrity check failed.');
   return {id:r.Id,timeZone:d.timeZone};
  }
- async function create({actorId,requestId,expectedRevision,mode,versionId=null,sellerIds:ids,assigneeId,reviewerId,dueAtUtc,custom=null,extras={}}){
+ async function create({actorId,requestId,expectedRevision,mode,versionId=null,sellerIds:ids,teamId=null,assigneeId,reviewerId,dueAtUtc,custom=null,extras={}}){
   assertAdmissionContext(null,requestId);
   const command=contracts.command({requestId,expectedRevision});if(expectedRevision!==0)throw invalid('New tasks start at revision zero.');
   if(!['TEMPLATE','CUSTOM'].includes(mode)||mode==='TEMPLATE'&&(!versionId||custom!==null)||mode==='CUSTOM'&&(versionId!==null||!custom))throw invalid('Choose template or custom task creation.');
-  ids=sellerIds(ids);assigneeId=contracts.id(assigneeId);reviewerId=contracts.id(reviewerId);dueAtUtc=contracts.utc(dueAtUtc);
+  if(teamId){contracts.id(teamId);if(!Array.isArray(ids)||ids.length)throw invalid('Internal tasks require a team without sellers.');}else ids=sellerIds(ids);assigneeId=contracts.id(assigneeId);reviewerId=contracts.id(reviewerId);dueAtUtc=contracts.utc(dueAtUtc);
   return db.transaction(async tx=>{
    const u=await manager(tx,actorId);await runtime.assertAllowed('admit',{transaction:tx,force:true});
    const v=mode==='TEMPLATE'?await version(tx,versionId):null,p=v?.profile||profileFor('MANAGEMENT_REQUEST');
-   const routes=await candidateRoutes(tx,sql,access,u,ids,p,v?.definition);
+   if(teamId&&p.phase!=='R4')throw invalid('Only general tasks use an internal team.');
+   const routes=teamId?await r25Scope.teamCandidates(tx,sql,access,u,teamId,v?.definition):await candidateRoutes(tx,sql,access,u,ids,p,v?.definition);
    if(!routes.routes.some(r=>r.assigneeId===assigneeId&&r.reviewerId===reviewerId))throw forbidden();
    if(mode==='CUSTOM')own(extras,[],'custom workflow details');else extrasFor(p,extras);
-   const payload={mode,versionId,sellerIds:ids,assigneeId,reviewerId,dueAtUtc,custom,extras};
+   const payload={mode,versionId,sellerIds:ids,...(teamId?{teamId}:{}),assigneeId,reviewerId,dueAtUtc,custom,extras};
    const receipt=await db.receipt(tx,'R23_CREATE',u.Id,u.Id,command,payload);
    if(receipt.replay)return receipt.replay;
    if(Date.parse(dueAtUtc)<=Date.now())throw invalid('Choose a future due date and time.');
@@ -126,15 +130,15 @@ function makeCreation(deps){
     if(env.TASKS_TEMPLATE_STUDIO_ENABLED==='false')throw conflict('Task authoring is disabled.');
     if(env.TASKS_R4_CALENDAR_ENABLED!=='true')throw conflict('Business calendar access is disabled.');
     const calendar=await getCalendar(tx,custom.calendarId);
-    const prepared=customDefinition(custom,{managerId:u.Id,assigneeId,reviewerId,calendar});
+    const prepared=customDefinition(custom,{managerId:u.Id,assigneeId,reviewerId,calendar,teamId});
     const draft=await templates.createDraftInTransaction(tx,u,{definition:prepared.definition});
     await engine(p).publish({actorId:u.Id,templateId:draft.templateId,versionId:draft.id,requestId,expectedRevision:0},context);
     versionId=draft.id;extras=prepared.extras;
    }
-   const created=await engine(p).assign({actorId:u.Id,versionId,requestId,expectedRevision:0,assigneeId,reviewerId,sellerIds:ids,dueAtUtc,...extras},context);
+   const created=await engine(p).assign({actorId:u.Id,versionId,requestId,expectedRevision:0,assigneeId,reviewerId,sellerIds:ids,...(teamId?{teamId}:{}),dueAtUtc,...extras},context);
    if(!created?.id||created.status!=='ASSIGNED')throw conflict('Assignment did not create an executable task.');
    const result={id:created.id,versionId,profileKey:p.profileKey,assigneeId,reviewerId,status:created.status,revision:created.revision};
-   await db.audit(tx,{kind:'R23_CREATE',resourceId:created.id,taskId:created.id,actorId:u.Id,action:'MANUAL_TASK_CREATED',details:{mode,versionId,assigneeId,reviewerId,sellerIds:ids}});
+   await db.audit(tx,{kind:'R23_CREATE',resourceId:created.id,taskId:created.id,actorId:u.Id,action:'MANUAL_TASK_CREATED',details:{mode,versionId,assigneeId,reviewerId,sellerIds:ids,...(teamId?{teamId}:{})}});
    return db.putReceipt(tx,'R23_CREATE',u.Id,u.Id,command,receipt.payloadHash,result);
   });
  }

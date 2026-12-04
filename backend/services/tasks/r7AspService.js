@@ -1,4 +1,6 @@
 'use strict';
+const routingPolicy=require('./r25RoutingPolicy');
+const r25Scope=require('./r25Scope');
 const {requireSharedMinimum}=require('./evidenceStorage');
 const {assertAssignmentRouting}=require('./assignmentRouting');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
@@ -114,6 +116,7 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
  async function authorized(tx,actorId,taskId,mode='view'){
    const user=await current(tx,actorId),row=await task(tx,taskId);
    const sellers=await access.taskPortfolio(tx,row.Id);
+   if(user.Id===row.ReviewerId&&user.Id!==row.AssignedTo&&(mode==='review'||!(security.globalUser(user)&&require('./currentAccess').grant(user,'tasks_manage'))))await r25Scope.assertSupervisor(tx,sql,row.AssignedTo,user.Id);
    if(mode==='review'&&(user.Id!==row.ReviewerId||user.Id===row.AssignedTo))throw forbidden();
    assertTask(user,row,sellers,mode,deps);
    if(mode!=='view')access.assertPortfolio(user,sellers,{active:true});
@@ -165,20 +168,22 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
      const ready=contracts.readiness(d);
      if(!ready.policyComplete)throw invalid('Complete ASP policy: '+ready.missingPolicy.join(', '));
      if(d.profileKey!=='ASP_RECONCILIATION'||d.policy.schedule?.frequency!=='MANUAL'||
-       d.policy.review?.mode!=='HUMAN'||!d.policy.review?.reviewerId||
+       d.policy.review?.mode!=='HUMAN'||(!routingPolicy.dynamic(d.policy)&&!d.policy.review?.reviewerId)||
        d.policy.completion?.mode!=='MONITORING_DISPOSITION'||
-       d.policy.assignment?.strategy!=='EXPLICIT')
+       !routingPolicy.valid(d.policy))
        throw invalid('R7 requires explicit manual assignment, independent review and monitoring disposition.');
      if(JSON.stringify([config.baselineSource,...config.observationSources].sort())!==
        JSON.stringify([...(d.policy.sources?.allowedSourceKeys||[])].sort()))
        throw invalid('Template approved source keys differ from the pinned ASP policy.');
-     const reviewer=await current(tx,d.policy.review.reviewerId);
+     if(routingPolicy.dynamic(d.policy)){await r25Scope.schema(tx,sql);}else{
+      const reviewer=await current(tx,d.policy.review.reviewerId);
      assertCapability(reviewer,'tasks_approve');
      if(d.policy.assignment.assigneeIds?.includes(reviewer.Id))
        throw invalid('Line manager reviewer must be independent from employees.');
      for(const userId of d.policy.assignment.assigneeIds||[]){
        const u=await current(tx,userId);assertCapability(u,'tasks_execute');
      }
+      }
      await tx.request().input('version',sql.VarChar(50),v.Id)
        .input('json',sql.NVarChar(sql.MAX),JSON.stringify(config))
        .input('hash',sql.Char(64),asp.hex(config))
@@ -296,8 +301,7 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
      const {v,definition:d}=await version(tx,versionId,true);
      if(v.Status!=='PUBLISHED'||v.IsActive||v.AutoAssign||v.RetiredAt)
        throw conflict('Only a published inactive ASP template version may assign.');
-     if(!d.policy.assignment.assigneeIds.includes(assigneeId)||
-       d.policy.review.reviewerId!==reviewerId)
+     if(!routingPolicy.matches(d.policy,assigneeId,reviewerId))
        throw conflict('Executor and reviewer differ from approved ASP template.');
      const {config,policyHash}=await pinnedPolicy(tx,v.Id);
      const receipt=await db.receipt(tx,'R7_ASSIGN',v.TemplateId,manager.Id,cmd,{

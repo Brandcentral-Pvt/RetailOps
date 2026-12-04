@@ -5,6 +5,7 @@ import {CalendarClock,Plus,RefreshCw} from 'lucide-react';
 import {useAuth} from '../../../contexts/AuthContext';
 import {useHeader} from '../../../contexts/HeaderContext';
 import tasksApi from '../services/tasksApi';
+import TaskTeamSelect from '../components/TaskTeamSelect';
 import {requestId} from '../utils/canonicalStudio';
 import './recurringTasks.css';
 
@@ -26,7 +27,7 @@ const slotColumns=[
  {title:'Diagnostic',render:(_,row)=>human(row.diagnostic||row.reason)||'None',width:230},
  {title:'Task ID',dataIndex:'taskId',render:value=>value||'Not admitted',width:210}
 ];
-const baseDraft=()=>({assigneeId:'',sellerIds:[],frequency:'',localTime:'',weekdays:[],monthDay:null,missedRun:'',startDate:'',endDate:'',graceMinutes:null,reason:'',extras:{category:'',objective:'',successCriteria:'',deliverableKind:'',deliverableLabel:'',minimumEvidence:null}});
+const baseDraft=()=>({assigneeId:'',reviewerId:'',teamId:'',sellerIds:[],frequency:'',localTime:'',weekdays:[],monthDay:null,missedRun:'',startDate:'',endDate:'',graceMinutes:null,reason:'',extras:{category:'',objective:'',successCriteria:'',deliverableKind:'',deliverableLabel:'',minimumEvidence:null}});
 function ReportBrand({sellerId,name,ads,config,onChange,onRevoked,disabled}){
  const [destinations,setDestinations]=useState([]),[error,setError]=useState(''),[loading,setLoading]=useState(true);
  useEffect(()=>{let active=true;setLoading(true);setDestinations([]);setError('');
@@ -73,21 +74,23 @@ function ScheduleEditor({onDone,onClose,onRevoked}){
  const extra=(key,value)=>{setDraft(old=>({...old,extras:{...old.extras,[key]:value}}));setPreview(null);};
  const changeBrand=(id,key,value)=>{setBrand(old=>({...old,[id]:{...old[id],[key]:value}}));setPreview(null);};
  const sellerOptions=useMemo(()=>Object.entries({...Object.fromEntries(draft.sellerIds.map(id=>[id,known[id]||id])),...Object.fromEntries(sellers.map(s=>[s.Id||s.id,s.Name||s.name||s.Id||s.id]))}).map(([value,label])=>({value,label})),[sellers,draft.sellerIds,known]);
- const routingKey=JSON.stringify([version?.id,[...draft.sellerIds].sort()]);
- useEffect(()=>{let live=true;const c=new AbortController();setRoutes(null);setRoutingBusy(false);setPreview(null);setDraft(old=>({...old,assigneeId:''}));
-  if(!version||!draft.sellerIds.length)return()=>c.abort();
+ const internal=definition?.policy?.review?.routing==='SUPERVISOR'&&definition?.policy?.assignment?.strategy==='MANAGER_ASSIGNMENT';
+ const routingKey=JSON.stringify([version?.id,internal,draft.teamId,[...draft.sellerIds].sort()]);
+ useEffect(()=>{let live=true;const c=new AbortController();setRoutes(null);setRoutingBusy(false);setPreview(null);setDraft(old=>({...old,assigneeId:'',reviewerId:''}));
+  if(!version||!definition||(internal?!draft.teamId:!draft.sellerIds.length))return()=>c.abort();
   setRoutingBusy(true);
-  tasksApi.r23Routing(draft.sellerIds,version.id,{signal:c.signal}).then(r=>{
+  tasksApi.r23Routing(internal?[]:draft.sellerIds,version.id,{signal:c.signal,...(internal?{teamId:draft.teamId}:{})}).then(r=>{
    if(!live||c.signal.aborted)return;const rows=r.data.routes||[];setRoutes({key:routingKey,rows});
-   const people=[...new Set(rows.map(x=>x.assigneeId))];if(people.length===1)setDraft(old=>({...old,assigneeId:people[0]}));
+   const people=[...new Set(rows.map(x=>x.assigneeId))];if(people.length===1){const rs=rows.filter(r=>r.assigneeId===people[0]);setDraft(old=>({...old,assigneeId:people[0],reviewerId:rs.length===1?rs[0].reviewerId:''}));}
   }).catch(e=>{if(live&&!c.signal.aborted)fail(e);}).finally(()=>{if(live)setRoutingBusy(false);});
   return()=>{live=false;c.abort();};
- },[routingKey,fail,retry]);
- const eligibleRoutes=routes?.key===routingKey?routes.rows:[],selectedRoute=eligibleRoutes.find(r=>r.assigneeId===draft.assigneeId);
- const canPreview=Boolean(definition&&calendar&&selectedRoute&&!routingBusy&&draft.assigneeId&&draft.sellerIds.length&&draft.frequency&&draft.localTime&&draft.missedRun&&draft.startDate&&draft.endDate&&draft.graceMinutes&&draft.reason.trim().length>=5);
+ },[routingKey,definition,fail,retry]);
+ const eligibleRoutes=routes?.key===routingKey?routes.rows:[],selectedRoute=eligibleRoutes.find(r=>r.assigneeId===draft.assigneeId&&r.reviewerId===draft.reviewerId);
+ const workers=[...new Map(eligibleRoutes.map(r=>[r.assigneeId,{value:r.assigneeId,label:r.assigneeName}])).values()],supervisors=eligibleRoutes.filter(r=>r.assigneeId===draft.assigneeId).map(r=>({value:r.reviewerId,label:r.reviewerName}));
+ const canPreview=Boolean(definition&&calendar&&selectedRoute&&!routingBusy&&draft.assigneeId&&(internal?draft.teamId:draft.sellerIds.length)&&draft.frequency&&draft.localTime&&draft.missedRun&&draft.startDate&&draft.endDate&&draft.graceMinutes&&draft.reason.trim().length>=5);
  function input(){
   const extras=management?draft.extras:report?{brandConfigs:draft.sellerIds.map(sellerId=>({sellerId,walletAccountRef:ads?brand[sellerId]?.walletAccountRef||null:null,walletThresholdMinor:ads?brand[sellerId]?.walletThresholdMinor??null:null,destinationId:brand[sellerId]?.destinationId||null}))}:{};
-  return {versionId:version.id,assigneeId:draft.assigneeId,reviewerId:selectedRoute.reviewerId,sellerIds:draft.sellerIds,calendarId:calendar.id,calendarRevision:calendar.revision,frequency:draft.frequency,localTime:draft.localTime,weekdays:['WEEKLY','TWICE_WEEKLY'].includes(draft.frequency)?draft.weekdays:null,monthDay:draft.frequency==='MONTHLY'?draft.monthDay:null,missedRun:draft.missedRun,startDate:draft.startDate,endDate:draft.endDate,graceMinutes:draft.graceMinutes,reason:draft.reason,extras};
+  return {versionId:version.id,assigneeId:draft.assigneeId,reviewerId:selectedRoute.reviewerId,sellerIds:internal?[]:draft.sellerIds,...(internal?{teamId:draft.teamId}:{}),calendarId:calendar.id,calendarRevision:calendar.revision,frequency:draft.frequency,localTime:draft.localTime,weekdays:['WEEKLY','TWICE_WEEKLY'].includes(draft.frequency)?draft.weekdays:null,monthDay:draft.frequency==='MONTHLY'?draft.monthDay:null,missedRun:draft.missedRun,startDate:draft.startDate,endDate:draft.endDate,graceMinutes:draft.graceMinutes,reason:draft.reason,extras};
  }
  async function review(){if(lock.current||!canPreview)return;lock.current=true;setBusy(true);setError('');setPreview(null);try{const r=await tasksApi.r18Preview(input());setPreview(r.data);}catch(e){fail(e);}finally{lock.current=false;setBusy(false);}}
  async function activate(){
@@ -106,14 +109,14 @@ function ScheduleEditor({onDone,onClose,onRevoked}){
    {loading&&<Spin/>}
    {definition&&calendar&&<>
     <div className="r18-grid">
-     <Field label="Assigned employee"><Select disabled={disabled||routingBusy||!eligibleRoutes.length} loading={routingBusy} value={draft.assigneeId||undefined} placeholder="Select sellers first" options={eligibleRoutes.map(r=>({value:r.assigneeId,label:r.assigneeName}))} onChange={v=>change('assigneeId',v)}/></Field>
-     <Field label="Supervisor (reviewer)"><Input readOnly value={selectedRoute?.reviewerName||'Resolved from employee'}/></Field>
+     <Field label="Assigned employee"><Select disabled={disabled||routingBusy||!eligibleRoutes.length} loading={routingBusy} value={draft.assigneeId||undefined} placeholder="Select sellers first" options={workers} onChange={v=>{const rs=eligibleRoutes.filter(r=>r.assigneeId===v);setDraft(old=>({...old,assigneeId:v,reviewerId:rs.length===1?rs[0].reviewerId:''}));setPreview(null);}}/></Field>
+     <Field label="Supervisor (reviewer)"><Select disabled={disabled||supervisors.length<=1} value={draft.reviewerId||undefined} options={supervisors} placeholder="Resolved from employee" onChange={v=>change('reviewerId',v)}/></Field>
      <Field label="Approved calendar"><Input readOnly value={(calendar.name||calendar.id)+' / revision '+calendar.revision+' / '+calendar.timeZone}/></Field>
      <Field label="Published working-minute deadline"><Input readOnly value={definition.policy.deadlines?.workingMinutes??'Not configured'}/></Field>
     </div>
-    <Field label="Seller portfolio (search and select up to 20)"><Input.Search disabled={disabled} placeholder="Search Amazon India sellers" onSearch={value=>{setSellerSearch(value);setSellerPage(1);}}/><Select disabled={disabled} mode="multiple" maxCount={20} value={draft.sellerIds} options={sellerOptions} onChange={v=>change('sellerIds',v)}/></Field>
-    {routes?.key===routingKey&&!eligibleRoutes.length&&<Alert type="warning" showIcon message="No eligible seller owner and supervisor match this published version."/>}
-    <Pagination size="small" current={sellerPage} pageSize={pageSize} total={sellerTotal} showSizeChanger={false} disabled={disabled} onChange={setSellerPage}/>
+    {internal?<Field label="Internal team / department"><TaskTeamSelect value={draft.teamId} disabled={disabled} onChange={v=>change('teamId',v)} onDenied={onRevoked}/></Field>:<><Field label="Seller portfolio (search and select up to 20)"><Input.Search disabled={disabled} placeholder="Search Amazon India sellers" onSearch={value=>{setSellerSearch(value);setSellerPage(1);}}/><Select disabled={disabled} mode="multiple" maxCount={20} value={draft.sellerIds} options={sellerOptions} onChange={v=>change('sellerIds',v)}/></Field>
+    {routes?.key===routingKey&&!eligibleRoutes.length&&<Alert type="warning" showIcon message="No eligible employee and supervisor match this scope and published version."/>}
+    <Pagination size="small" current={sellerPage} pageSize={pageSize} total={sellerTotal} showSizeChanger={false} disabled={disabled} onChange={setSellerPage}/></>}
     <div className="r18-grid">
      <Field label="Cadence"><Select disabled={disabled} value={draft.frequency||undefined} options={choices(['DAILY','WEEKLY','TWICE_WEEKLY','MONTHLY'])} onChange={v=>change('frequency',v)}/></Field>
      <Field label="Local run time"><Input disabled={disabled} type="time" value={draft.localTime} onChange={e=>change('localTime',e.target.value)}/></Field>

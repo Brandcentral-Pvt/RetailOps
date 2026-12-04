@@ -3,6 +3,7 @@ import {Alert,Button,Checkbox,Input,InputNumber,Modal,Pagination,Radio,Select,Sp
 import {Plus,Trash2} from 'lucide-react';
 import tasksApi from '../services/tasksApi';
 import {TaskSellerSelect} from './TaskWorkspaceUi';
+import TaskTeamSelect from './TaskTeamSelect';
 import {requestId} from '../utils/canonicalStudio';
 import './createTaskModal.css';
 const kinds=[{value:'TEXT',label:'Text answer'},{value:'DECIMAL',label:'Number'},{value:'BOOLEAN',label:'Yes or no'},{value:'DATE',label:'Date'}];
@@ -33,6 +34,7 @@ function ReportFields({seller,name,value,onChange,ads,disabled,onDenied}){
 }
 export default function CreateTaskModal({onClose,onCreated,onDenied}){
  const [mode,setMode]=useState('TEMPLATE'),[versions,setVersions]=useState([]),[version,setVersion]=useState(null),[page,setPage]=useState(1),[search,setSearch]=useState(''),[total,setTotal]=useState(0),[versionBusy,setVersionBusy]=useState(false);
+ const [scope,setScope]=useState('SELLER'),[teamId,setTeamId]=useState('');
  const [sellerIds,setSellerIds]=useState([]),[routing,setRouting]=useState(null),[routeBusy,setRouteBusy]=useState(false),[worker,setWorker]=useState(''),[reviewer,setReviewer]=useState('');
  const [custom,setCustom]=useState(initialCustom),[extras,setExtras]=useState(initialExtra),[reportDate,setReportDate]=useState(''),[brands,setBrands]=useState({}),[due,setDue]=useState('');
  const [calendars,setCalendars]=useState([]),[calendarPage,setCalendarPage]=useState(1),[calendarTotal,setCalendarTotal]=useState(0),[calendarBusy,setCalendarBusy]=useState(false),[knownCalendar,setKnownCalendar]=useState(null);
@@ -48,11 +50,11 @@ export default function CreateTaskModal({onClose,onCreated,onDenied}){
   tasksApi.r4Calendars(calendarPage,25).then(r=>{if(live){setCalendars(r.data.calendars||[]);setCalendarTotal(r.data.pagination?.total||0);}}).catch(e=>{if(live)fail(e);}).finally(()=>{if(live)setCalendarBusy(false);});
   return()=>{live=false;};
  },[mode,calendarPage,attempt,fail]);
- const routeKey=JSON.stringify([mode,version?.id||null,[...sellerIds].sort()]);
+ const routeKey=JSON.stringify([mode,version?.id||null,scope,teamId,[...sellerIds].sort()]);
  useEffect(()=>{let live=true;const c=new AbortController();setRouting(null);setWorker('');setReviewer('');setRouteBusy(false);
-  if(!sellerIds.length||(mode==='TEMPLATE'&&!version))return()=>c.abort();
+  if((scope==='TEAM'?!teamId:!sellerIds.length)||(mode==='TEMPLATE'&&!version))return()=>c.abort();
   setRouteBusy(true);setError('');
-  tasksApi.r23Routing(sellerIds,mode==='TEMPLATE'?version.id:null,{signal:c.signal}).then(r=>{
+  tasksApi.r23Routing(scope==='TEAM'?[]:sellerIds,mode==='TEMPLATE'?version.id:null,{signal:c.signal,...(scope==='TEAM'?{teamId}:{})}).then(r=>{
    if(!live||c.signal.aborted)return;
    const routes=r.data.routes;if(!Array.isArray(routes))throw Error('Invalid assignment options.');
    setRouting({...r.data,key:routeKey});
@@ -68,8 +70,8 @@ export default function CreateTaskModal({onClose,onCreated,onDenied}){
  const selectWorker=id=>{setWorker(id);const eligible=routes.filter(r=>r.assigneeId===id);setReviewer(eligible.length===1?eligible[0].reviewerId:'');};
  const updateCustom=(k,v)=>setCustom(old=>({...old,[k]:v}));
  const updateExtra=(k,v)=>setExtras(old=>({...old,[k]:v}));
- const chooseVersion=id=>{const v=versions.find(x=>x.id===id)||null;setVersion(v);setBrands({});setReportDate('');setExtras({...initialExtra(),objective:v?.description||'',successCriteria:v?.criteria||'',minimumEvidence:v?.minimumEvidence||0});};
- const chooseMode=v=>{setMode(v);setVersion(null);setRouting(null);setWorker('');setReviewer('');setError('');setCustom(initialCustom());setExtras(initialExtra());setBrands({});setReportDate('');};
+ const chooseVersion=id=>{const v=versions.find(x=>x.id===id)||null;setVersion(v);setScope(v?.scope||'SELLER');setSellerIds([]);setTeamId('');setBrands({});setReportDate('');setExtras({...initialExtra(),objective:v?.description||'',successCriteria:v?.criteria||'',minimumEvidence:v?.minimumEvidence||0});};
+ const chooseMode=v=>{setMode(v);setVersion(null);setScope('SELLER');setTeamId('');setSellerIds([]);setRouting(null);setWorker('');setReviewer('');setError('');setCustom(initialCustom());setExtras(initialExtra());setBrands({});setReportDate('');};
  const isManagement=mode==='TEMPLATE'&&version?.profileKey==='MANAGEMENT_REQUEST',ads=version?.profileKey==='ADS_WALLET_REPORT',report=mode==='TEMPLATE'&&(ads||version?.profileKey==='GMS_DAILY_REPORT');
  const completeCustom=custom.name.trim()&&custom.description.trim().length>=8&&custom.criteria.trim().length>=8&&custom.calendarId&&Number.isInteger(custom.workingMinutes)&&custom.workingMinutes>0&&Number.isInteger(custom.minimumEvidence)&&custom.deliverableLabel.trim().length>=5&&custom.activities.some(a=>a.required)&&custom.activities.every(a=>a.title.trim()&&a.instructions.trim());
  const completeExtras=!isManagement||(extras.objective.trim().length>=8&&extras.successCriteria.trim().length>=8&&extras.deliverableLabel.trim().length>=5&&Number.isInteger(extras.minimumEvidence)&&extras.minimumEvidence>=(version.minimumEvidence||0));
@@ -77,7 +79,7 @@ export default function CreateTaskModal({onClose,onCreated,onDenied}){
  function payload(){
   const d=new Date(due);if(!Number.isFinite(d.getTime())||d.getTime()<=Date.now())throw Error('Choose a future due date and time.');
   const workflowExtras=isManagement?extras:report?{reportDate,brandConfigs:sellerIds.map(sellerId=>({sellerId,walletAccountRef:ads?brands[sellerId]?.walletAccountRef?.trim()||null:null,walletThresholdMinor:ads?brands[sellerId]?.walletThresholdMinor??null:null,destinationId:brands[sellerId]?.destinationId||null}))}:{};
-  return {requestId:requestId('create'),expectedRevision:0,mode,versionId:mode==='TEMPLATE'?version.id:null,sellerIds,assigneeId:worker,reviewerId:reviewer,dueAtUtc:d.toISOString(),custom:mode==='CUSTOM'?{...custom,activities:custom.activities.map(({key,...a})=>a)}:null,extras:workflowExtras};
+  return {requestId:requestId('create'),expectedRevision:0,mode,versionId:mode==='TEMPLATE'?version.id:null,sellerIds:scope==='TEAM'?[]:sellerIds,...(scope==='TEAM'?{teamId}:{}),assigneeId:worker,reviewerId:reviewer,dueAtUtc:d.toISOString(),custom:mode==='CUSTOM'?{...custom,activities:custom.activities.map(({key,...a})=>a)}:null,extras:workflowExtras};
  }
  async function submit(){
   if(lock.current||(!ready&&!pending))return;
@@ -118,11 +120,12 @@ export default function CreateTaskModal({onClose,onCreated,onDenied}){
     <ResultFields value={custom} onChange={updateCustom} disabled={locked}/>
    </section>}
    <section className="r23-section"><h3>Assignment</h3>
-    <Field label="Seller(s)" required><TaskSellerSelect disabled={locked} value={sellerIds} mode="multiple" maxCount={20} onDenied={onDenied} onChange={setSellerIds} placeholder="Choose authorized sellers"/></Field>
-    {routeBusy?<Spin size="small"/>:current&&!routes.length?<Alert showIcon type="warning" message="No eligible employee and supervisor" description="Check seller assignments, supervisor permissions and any restrictions in the published template. All selected sellers must share an eligible employee."/>:null}
+    {mode==='CUSTOM'?<Field label="Task scope" required><Radio.Group value={scope} disabled={locked} onChange={e=>{setScope(e.target.value);setSellerIds([]);setTeamId('');}} options={[{value:'SELLER',label:'Seller work'},{value:'TEAM',label:'Internal team work'}]}/></Field>:<Typography.Text type="secondary">{scope==='TEAM'?'Internal team template':'Seller-based template'}</Typography.Text>}
+    {scope==='TEAM'?<Field label="Responsible team / department" required><TaskTeamSelect value={teamId} onChange={setTeamId} disabled={locked} onDenied={onDenied}/></Field>:<Field label="Seller(s)" required><TaskSellerSelect disabled={locked} value={sellerIds} mode="multiple" maxCount={20} onDenied={onDenied} onChange={setSellerIds} placeholder="Choose authorized sellers"/></Field>}
+    {routeBusy?<Spin size="small"/>:current&&!routes.length?<Alert showIcon type="warning" message="No eligible employee and supervisor" description="Check current team or seller membership, supervisor permissions and assignment availability. The selected scope must have an eligible employee and supervisor."/>:null}
     <div className="r23-grid"><Field label="Assigned employee" required><Select disabled={locked||routeBusy||!workers.length} value={worker||undefined} options={workers} placeholder="Select seller first" onChange={selectWorker}/></Field>
      <Field label="Supervisor (reviewer)" required><Select disabled={locked||routeBusy||supervisors.length<=1} value={reviewer||undefined} options={supervisors} placeholder="Resolved from employee" onChange={setReviewer}/></Field></div>
-    <Typography.Text type="secondary">The server checks direct seller ownership and supervisor assignment again before creation.</Typography.Text>
+    <Typography.Text type="secondary">The server rechecks the selected team or seller scope and current supervisor before creation.</Typography.Text>
     <Field label="Due date and time (local time)" required><Input type="datetime-local" disabled={locked} value={due} onChange={e=>setDue(e.target.value)}/></Field>
    </section>
    {isManagement&&<section className="r23-section"><h3>Work details</h3>

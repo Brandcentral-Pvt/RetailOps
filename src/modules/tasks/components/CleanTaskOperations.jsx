@@ -8,6 +8,7 @@ import {TaskTable,taskCount,taskLabel,taskStamp} from './TaskWorkspaceUi';
 import './cleanTaskOperations.css';
 import TaskDetailModal from './TaskDetailModal';
 import CreateTaskModal from './CreateTaskModal';
+import AssignmentAvailabilityModal from './AssignmentAvailabilityModal';
 
 const bucketOptions=[['ALL','All statuses'],['OPEN','Open work'],['REVIEW','Awaiting review'],['APPROVED','Approved'],['OVERDUE','Overdue'],['REWORK','Returned for rework'],['CANCELLED','Cancelled']].map(([value,label])=>({value,label}));
 const actionOptions=['ALL','HANDOFF','CASE','COMMUNICATION','ASP_HANDOFF','DF_EXCEPTION','PO_REQUEST','PERFORMANCE_FINDING','REPORT_ACTION','REPORT_DELIVERY','VERIFICATION'].map(value=>({value,label:value==='ALL'?'All action types':taskLabel(value)}));
@@ -30,7 +31,7 @@ function Metric({label,value,icon:Icon,selected,onClick,tone}){
 function EmptyRows({text}){return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={text}/>;}
 function Dashboard({view,mode,onDenied}){
  const [filters,setFilters]=useState(()=>initial(view)),[search,setSearch]=useState(''),[tab,setTab]=useState(view==='reports'?'summary':'workload');
- const [openedTask,setOpenedTask]=useState(null),[createOpen,setCreateOpen]=useState(false),[createdTask,setCreatedTask]=useState(null);
+ const [openedTask,setOpenedTask]=useState(null),[createOpen,setCreateOpen]=useState(false),[createdTask,setCreatedTask]=useState(null),[availabilityOpen,setAvailabilityOpen]=useState(false);
  const openTask=(event,id)=>{if(event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;event.preventDefault();setOpenedTask(id);};
  const [stored,setStored]=useState(null),[error,setError]=useState(null),[loading,setLoading]=useState(true),[exporting,setExporting]=useState(false),[exportError,setExportError]=useState('');
  const sequence=useRef(0),controller=useRef(null),exportController=useRef(null);
@@ -84,7 +85,7 @@ function Dashboard({view,mode,onDenied}){
   {title:'Task / workflow',width:250,fixed:'left',render:(_,r)=><div className="r19-identity"><strong>{r.title||'Untitled task'}</strong><span>{taskLabel(r.profileKey)}</span><small>{r.id}</small></div>},
   {title:'Priority',width:90,render:(_,r)=>stateTag(r.priority)},
   {title:'Status',width:145,render:(_,r)=><Space wrap size={4}>{stateTag(r.status)}{r.overdue&&<Tag color="red">Overdue</Tag>}</Space>},
-  {title:'Sellers',width:95,render:(_,r)=>taskCount(r.sellerCount)},
+  {title:'Sellers',width:95,render:(_,r)=>Number(r.sellerCount)===0?'Internal':taskCount(r.sellerCount)},
   {title:'Employee / reviewer',width:180,render:(_,r)=><div className="r19-identity"><strong>{r.assignedTo||'Not assigned'}</strong><span>{r.reviewerId||'Routing required'}</span></div>},
   {title:'Deadline',width:190,render:(_,r)=>taskStamp(r.dueAtUtc)},
   {title:'Action',width:105,fixed:'right',render:(_,r)=>r.link?<Link to={r.link} className="r19-link" onClick={e=>openTask(e,r.id)}>{view==='review'?'Review':'Open'}</Link>:<Typography.Text type="secondary">Unavailable</Typography.Text>}
@@ -118,6 +119,7 @@ function Dashboard({view,mode,onDenied}){
   <Card size="small" className="r19-toolbar"><div className="r19-stack">
    <div className="r19-toolbar-top"><div className="r19-title"><h1>{titleFor[view]}</h1><p>{subtitleFor[view]}</p></div><Space wrap size={8}>
     <Badge status={requestError?'error':showBusy?'processing':current?'success':'default'} text={requestError?'Refresh failed':showBusy?'Loading':current?'Current snapshot':'Not loaded'}/>
+    {mode==='management'&&view==='management'&&<Button onClick={()=>setAvailabilityOpen(true)}>Assignment availability</Button>}
     {mode==='management'&&view==='management'&&<Button type="primary" disabled={current?.runtime?.mode!=='OPEN'} onClick={()=>{setCreatedTask(null);setCreateOpen(true);}}>Create task</Button>}
     <Button icon={<RefreshCw size={15}/>} loading={loading} onClick={refresh}>Refresh</Button>
     {mode==='management'&&<Button icon={<Download size={15}/>} loading={exporting} disabled={!displayData||showBusy} onClick={exportWorkload}>Export workload CSV</Button>}
@@ -143,6 +145,7 @@ function Dashboard({view,mode,onDenied}){
   <Card size="small" className="r19-content"><Tabs activeKey={tab} onChange={setTab} items={tabs} destroyOnHidden/></Card>
   {createdTask&&<Alert type="success" showIcon closable onClose={()=>setCreatedTask(null)} message="Task created" action={<Button size="small" onClick={()=>setOpenedTask(createdTask.id)}>Open task</Button>}/>}
   {createOpen&&<CreateTaskModal onClose={()=>setCreateOpen(false)} onDenied={onDenied} onCreated={task=>{setCreateOpen(false);setCreatedTask(task);void refresh();}}/>}
+  {availabilityOpen&&<AssignmentAvailabilityModal onClose={()=>setAvailabilityOpen(false)} onDenied={onDenied}/>}
   {openedTask&&<TaskDetailModal taskId={openedTask} mode={mode} onClose={()=>{setOpenedTask(null);void refresh();}} onChanged={refresh}/>}
  </main>;
 }

@@ -64,13 +64,15 @@ export default function PolicyEditor({ section, definition, setDefinition, setPo
   }
   if (section === 'assignment') {
     const assignment = policy.assignment || {};
+    const isDynamic=policy.review?.routing==='SUPERVISOR';
+    const changeStrategy=strategy=>{const review={...(policy.review||{}),reviewerId:null};if(strategy==='EXPLICIT'){delete review.routing;}else{review.routing='SUPERVISOR';if(!review.mode||review.mode==='NONE')review.mode=definition.profileKey==='BUY_BOX_RECOVERY'?'SYSTEM_FIRST':'HUMAN';}setDefinition({...definition,policy:{...policy,assignment:{...assignment,strategy,assigneeIds:strategy==='EXPLICIT'?[]:null},review}});};
     return <>
-      <SelectField label={label('Assignment strategy','How work is assigned')} value={assignment.strategy} onChange={strategy => setPolicy('assignment', { strategy })} options={[
-        { value: 'EXPLICIT', label: 'Choose employees' }, { value: 'SELLER_OWNER', label: 'Current seller owner',disabled:cleanTasksWorkspace }, { value: 'MANAGER_ASSIGNMENT', label: 'Manager assigns the work',disabled:cleanTasksWorkspace },
+      <SelectField label={label('Assignment strategy','How work is assigned')} value={assignment.strategy} onChange={changeStrategy} options={[
+        { value: 'EXPLICIT', label: 'Choose employees' }, { value: 'SELLER_OWNER', label: 'Current seller owner and supervisor' }, { value: 'MANAGER_ASSIGNMENT', label: 'Internal team and supervisor',disabled:definition.profileKey!=='MANAGEMENT_REQUEST' },
       ]} disabled={disabled} />
-      {cleanTasksWorkspace&&<Notice title="Explicit execution assignment required" tone="locked">The current specialist engines admit explicitly assigned employees and an independent reviewer. Seller-owner strategies are not automatically activated.</Notice>}
-      <div className="cts-field-grid"><PersonField label={label('Accountable owner','Person in charge')} value={assignment.ownerId} onChange={ownerId => setPolicy('assignment', { ownerId,...(cleanTasksWorkspace?{strategy:'EXPLICIT'}:{}) })} users={users} capability="canOwn" disabled={disabled} onDenied={onDenied} />
-      <PersonField label={label('Assigned employees','Employees')} value={assignment.assigneeIds} onChange={assigneeIds => setPolicy('assignment', { assigneeIds,...(cleanTasksWorkspace?{strategy:'EXPLICIT'}:{}) })} users={users} disabled={disabled} multiple onDenied={onDenied} /></div>
+      {isDynamic&&<Notice title="Reusable assignment" tone="locked">The employee and direct supervisor are selected from the current authorized scope when the task is assigned. No fixed employee or reviewer is saved in this version.</Notice>}
+      <div className="cts-field-grid"><PersonField label={label('Accountable owner','Person in charge')} value={assignment.ownerId} onChange={ownerId => setPolicy('assignment', { ownerId })} users={users} capability="canOwn" disabled={disabled} onDenied={onDenied} />
+      {!isDynamic&&<PersonField label={label('Assigned employees','Employees')} value={assignment.assigneeIds} onChange={assigneeIds => setPolicy('assignment', { assigneeIds,...(cleanTasksWorkspace?{strategy:'EXPLICIT'}:{}) })} users={users} disabled={disabled} multiple onDenied={onDenied} />}</div>
       <Notice title="Handoff recipients are checked when work is assigned" tone="locked">Workbook team names and support-person notes are source hints. They do not grant access or assign a person. Every later handoff must name an eligible recipient, internal owner, due time and next action.</Notice>
     </>;
   }
@@ -115,9 +117,9 @@ export default function PolicyEditor({ section, definition, setDefinition, setPo
     const review = policy.review || {}, escalation = policy.escalation || {};
     return <>
       <SelectField label={label('Review policy','How work is checked')} value={review.mode} onChange={mode => setPolicy('review', { mode, ...(mode === 'NONE' ? { reviewerId: null, fallbackQueue: null } : {}) })} options={[
-        { value: 'HUMAN', label: 'Manager reviews the work' }, { value: 'SYSTEM_FIRST', label: 'System checks first, manager checks exceptions' }, { value: 'NONE', label: 'No review required' },
+        { value: 'HUMAN', label: 'Manager reviews the work' }, { value: 'SYSTEM_FIRST', label: 'System checks first, manager checks exceptions' }, { value: 'NONE', label: 'No review required',disabled:review.routing==='SUPERVISOR' },
       ]} disabled={disabled} />
-      {review.mode !== 'NONE' && <div className="cts-field-grid"><PersonField label={label('Independent reviewer','Reviewer')} value={review.reviewerId} onChange={reviewerId => setPolicy('review', { reviewerId })} users={users} capability="canReview" exclude={policy.assignment?.assigneeIds || []} disabled={disabled} onDenied={onDenied} />
+      {review.mode !== 'NONE' && <div className="cts-field-grid">{review.routing==='SUPERVISOR'?<Notice title="Supervisor review" tone="locked">Reviewer is resolved from the employee's current supervisor mapping.</Notice>:<PersonField label={label('Independent reviewer','Reviewer')} value={review.reviewerId} onChange={reviewerId => setPolicy('review', { reviewerId })} users={users} capability="canReview" exclude={policy.assignment?.assigneeIds || []} disabled={disabled} onDenied={onDenied} />}
       {extras&&<TextField label={label('Review fallback queue','Backup review group')} value={review.fallbackQueue} onChange={fallbackQueue => setPolicy('review', { fallbackQueue })} disabled={disabled} maxLength={80} help="Use the approved routing reference when a specific reviewer is unavailable." />}</div>}
       <hr className="cts-divider" /><h3 className="cts-subheading">Escalation routing</h3>
       <div className="cts-field-grid"><PersonField label={label('Escalation owner','Who handles delays')} value={escalation.ownerId} onChange={ownerId => setPolicy('escalation', { ownerId })} users={users} capability="canOwn" disabled={disabled} onDenied={onDenied} />

@@ -222,7 +222,7 @@ test('template-driven modal preserves worklist context and retries the exact act
 test('R23 creation modal resolves seller owner and supervisor and retries the exact command',async({page})=>{
  const reply=(route,data,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify({success:status===200,data,error:status===503?'Command outcome unconfirmed':undefined})});
  await mock(page);
- const template={id:'r4-v',templateId:'r4-template',name:'Daily check template',version:1,profileKey:'MANAGEMENT_REQUEST',priority:'P2',description:'Inspect the seller inventory status.',criteria:'Record the current inventory result.',minimumEvidence:0,activities:2};
+ const template={id:'r4-v',templateId:'r4-template',name:'Daily check template',version:1,profileKey:'MANAGEMENT_REQUEST',scope:'SELLER',dynamicRouting:false,priority:'P2',description:'Inspect the seller inventory status.',criteria:'Record the current inventory result.',minimumEvidence:0,activities:2};
  await page.route('**/api/tasks-workspace/r23/templates?*',route=>reply(route,{templates:[template],pagination:{page:1,limit:25,total:1}}));
  await page.route('**/api/tasks-workspace/r23/routing?*',route=>reply(route,{sellers:[{id:'s1',name:'First page seller'}],routes:[{assigneeId:'worker',assigneeName:'Assigned employee',reviewerId:'reviewer',reviewerName:'Direct supervisor'}]}));
  const commands=[];
@@ -238,7 +238,11 @@ test('R23 creation modal resolves seller owner and supervisor and retries the ex
  await modal.getByRole('combobox').nth(1).press('Escape');
  await expect(modal.getByText('Direct supervisor',{exact:true})).toBeVisible();
  await modal.locator('input[type="datetime-local"]').fill(new Date(Date.now()+86400000).toISOString().slice(0,16));
+ const firstResponse=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/tasks-workspace/r23/create'&&r.request().method()==='POST');
  await modal.getByRole('button',{name:'Create task',exact:true}).click();
+ expect((await firstResponse).status()).toBe(503);
+ await expect.poll(()=>commands.length).toBe(1);
+ await expect(modal.getByText('Creation result not confirmed',{exact:true})).toBeVisible();
  await expect(modal.getByRole('button',{name:'Retry same request',exact:true})).toBeVisible();
  await modal.getByRole('button',{name:'Retry same request',exact:true}).click();
  await expect(modal).toHaveCount(0);
@@ -297,4 +301,24 @@ test('R24 reviewer downloads sealed evidence and loses access after revocation',
  revoked=true;await panel.getByRole('button',{name:'Download',exact:true}).click();
  await expect(page.getByText('You no longer have access to this task.')).toBeVisible();
  await expect(page.getByText(file.name,{exact:true})).toHaveCount(0);
+});
+
+test('R25 internal template selects team and resolves current supervisor without a seller',async({page})=>{
+ await mock(page);
+ const template={id:'team-v',templateId:'team-template',name:'Internal operations',version:1,profileKey:'MANAGEMENT_REQUEST',scope:'TEAM',dynamicRouting:true,priority:'P2',description:'Inspect internal operations records.',criteria:'Record the verified work result.',minimumEvidence:0,activities:1};
+ await page.route('**/api/tasks-workspace/r23/templates?*',route=>r24Reply(route,{templates:[template],pagination:{page:1,limit:25,total:1}}));
+ await page.route('**/api/tasks-workspace/r25/teams?*',route=>r24Reply(route,{teams:[{id:'team1',name:'Operations team'}],pagination:{page:1,limit:25,total:1}}));
+ let command;
+ await page.route('**/api/tasks-workspace/r23/routing?*',route=>{const q=new URL(route.request().url()).searchParams;expect(q.get('teamId')).toBe('team1');expect(q.has('sellerIds')).toBe(false);return r24Reply(route,{team:{id:'team1',name:'Operations team'},sellers:[],routes:[{assigneeId:'worker',assigneeName:'Team employee',reviewerId:'reviewer',reviewerName:'Team supervisor'}]});});
+ await page.route('**/api/tasks-workspace/r23/create',route=>{command=route.request().postDataJSON();return r24Reply(route,{id:'team-task',status:'ASSIGNED'});});
+ await page.goto('/tasks/operations');
+ await page.getByRole('button',{name:'Create task',exact:true}).click();
+ const modal=page.getByRole('dialog',{name:'Create task'});
+ await modal.getByRole('combobox').nth(0).click();await page.getByText('Internal operations (v1)',{exact:true}).click();
+ await modal.getByRole('combobox',{name:'Internal team'}).click();await page.getByText('Operations team',{exact:true}).click();
+ await expect(modal.getByText('Team supervisor',{exact:true})).toBeVisible();
+ await modal.locator('input[type="datetime-local"]').fill(new Date(Date.now()+86400000).toISOString().slice(0,16));
+ await modal.getByRole('button',{name:'Create task',exact:true}).click();
+ await expect(modal).toHaveCount(0);
+ expect(command).toMatchObject({mode:'TEMPLATE',teamId:'team1',sellerIds:[],assigneeId:'worker',reviewerId:'reviewer'});
 });

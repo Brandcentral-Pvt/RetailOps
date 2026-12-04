@@ -1942,5 +1942,71 @@
     "service": "taskDetailService",
     "operation": "downloadEvidence",
     "kind": "binary"
+  },
+  {
+    "method": "get",
+    "path": "/r25/teams",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "taskDetailService",
+    "operation": "teams",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r25/tasks/:taskId/options",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "taskDetailService",
+    "operation": "options",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r25/tasks/:taskId/history",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "taskDetailService",
+    "operation": "history",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r25/tasks/:taskId/change",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "taskDetailService",
+    "operation": "change",
+    "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r25/availability/:userId",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "taskDetailService",
+    "operation": "availability",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r25/availability/:userId",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "taskDetailService",
+    "operation": "setAvailability",
+    "kind": "command"
   }
 ]
