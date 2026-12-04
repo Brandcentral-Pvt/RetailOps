@@ -84,6 +84,8 @@ async function mockApi(page, overrides = {}) {
       route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 
     if (path === '/auth/me') return json(session);
+    if (path === '/api/pems/r15/cutover/status') return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,data:{mode:'COMPATIBLE',epoch:0,installed:true}})});
+    if (path === '/api/pems/r14/operations/status') return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,data:{enabled:false,legacyMode:'COMPATIBLE'}})});
     if (path === '/pems/dashboard/summary') return json(overrides.summary ?? summary);
     if (path === '/pems/dashboard/live-tasks') return json(overrides.liveTasks ?? liveTasks);
     if (path === '/pems/dashboard/activity-feed') return json(overrides.activityFeed ?? activityFeed);

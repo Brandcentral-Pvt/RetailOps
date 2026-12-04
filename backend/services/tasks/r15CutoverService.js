@@ -26,6 +26,7 @@ function transitionInput(x){
 function assess(current,manifest,request,env=process.env){
  if(!moves[current.mode]?.includes(request.mode)||request.epoch!==current.epoch)throw conflict('Invalid transition or stale control epoch.');
  if(request.manifestHash!==hash(manifest))throw conflict('Reconciliation changed; inspect the current manifest again.');
+ if(current.mode==='COMPATIBLE'&&request.mode==='PAUSED'&&!manifest.guardsReady)throw conflict('All legacy retention guards must be installed before pausing admission.');
  if(request.mode==='ARCHIVED'){
   if(manifest.openLegacy!==0)throw conflict('Unresolved legacy work blocks archive. Resolve or explicitly reconcile each record first.');
   if(manifest.runtime.mode!=='OPEN')throw conflict('Canonical runtime must remain OPEN.');
@@ -59,7 +60,7 @@ function makeCutover({sql,getPool,resolveAccessProfile,security,explicitSeller,e
   for(const table of [...new Set(['PemsTaskTemplates','PemsTaskTemplateVersions',...CHILDREN,'PemsReplacementEvidenceBlobs','PemsTaskCoreAudit','PemsTaskHandoffEvents',...Array.from(tables.keys()).filter(k=>/^PemsR(?:[4-9]|1[0-3])[A-Za-z]+$/.test(k)).sort()])]){
    if(tables.get(table)?.has('Id')&&!Object.hasOwn(groups,table))groups[table]=await population(tx,table,'1=1',['Id',...(tables.get(table).has('TaskInstanceId')?['TaskInstanceId']:[])]);
   }
-  const guards=['TR_R15LegacyControl','TR_R15LegacyPemsAdmission','TR_R15ArchivedLegacyTemplates','TR_R15ArchivedLegacyVersions','TR_R15Immutable_TasksLegacyAdmissionAudit','TR_R15Immutable_TasksR15ReleaseEvidence',...CHILDREN.filter(t=>tables.get(t)?.has('TaskInstanceId')).map(t=>'TR_R15Archived_'+t),...(tables.has('PemsRecurrenceLog')?['TR_R15LegacyRecurrence']:[]),...(tables.has('Tasks')?['TR_R15LegacyTasksAdmission']:[]),...(tables.has('Actions')?['TR_R15LegacyActionsAdmission']:[])];
+  const guards=['TR_R15LegacyControl','TR_R15LegacyPemsAdmission','TR_R15ArchivedLegacyTemplates','TR_R15ArchivedLegacyVersions','TR_R15Immutable_TasksLegacyAdmissionAudit','TR_R15Immutable_TasksR15ReleaseEvidence',...CHILDREN.filter(t=>tables.get(t)?.has('TaskInstanceId')).map(t=>'TR_R15Archived_'+t),...(tables.has('PemsRecurrenceLog')?['TR_R15LegacyRecurrence']:[]),...(tables.has('Tasks')?['TR_R15LegacyTasksAdmission','TR_R15RetainLegacyTasks']:[]),...(tables.has('Actions')?['TR_R15LegacyActionsAdmission','TR_R15RetainLegacyActions']:[])];
   const g=(await tx.request().input('names',sql.NVarChar(sql.MAX),JSON.stringify(guards)).query("SELECT COUNT(*) n FROM sys.triggers WHERE is_disabled=0 AND name IN(SELECT value FROM OPENJSON(@names))")).recordset[0];
   const stored=(await tx.request().query("SELECT ProfileKey FROM dbo.PemsTaskProfiles ORDER BY ProfileKey")).recordset.map(r=>r.ProfileKey);
   return {control,runtime:shared,groups,openLegacy:groups.legacyPems.unresolved+(groups.Tasks?.unresolved||0)+(groups.Actions?.unresolved||0),guardsReady:Number(g.n)===guards.length,allProfilesPresent:stored.length===14&&profiles.every(p=>stored.includes(p.profileKey))};

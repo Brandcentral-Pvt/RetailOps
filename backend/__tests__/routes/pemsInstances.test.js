@@ -182,7 +182,7 @@ describe('GET /api/pems/instances — seller-level access', () => {
     });
 });
 
-describe('GET /api/pems/instances — cache isolation (cross-user leak regression)', () => {
+describe('GET /api/pems/instances — uncached private scope (cross-user and revocation regression)', () => {
     test('two users hitting the same path never share a cached response', async () => {
         const app = buildApp();
 
@@ -196,13 +196,11 @@ describe('GET /api/pems/instances — cache isolation (cross-user leak regressio
         // Pre-fix, user B received user A's cached body.
         expect(resB.body.instances.map(i => i.SellerId)).toEqual(['s2']);
 
-        // Distinct users → distinct cache keys.
-        expect(mockCacheSetKeys.length).toBe(2);
-        expect(mockCacheSetKeys[0]).not.toBe(mockCacheSetKeys[1]);
-        expect(mockCacheSetKeys[1]).toContain('u:u-cache-b');
+        expect(mockCacheSetKeys).toHaveLength(0);
+        expect(resB.headers['cache-control']).toBe('private, no-store');
     });
 
-    test('same user, different query params → different cache keys', async () => {
+    test('same user, different query params never populate the private response cache', async () => {
         const app = buildApp();
         mockState.user = mkUser('u-cache-c', ['s1']);
 
@@ -211,20 +209,19 @@ describe('GET /api/pems/instances — cache isolation (cross-user leak regressio
         await request(app).get('/api/pems/instances?status=ASSIGNED');
 
         const uniqueKeys = new Set(mockCacheSetKeys);
-        expect(uniqueKeys.size).toBe(3);
+        expect(uniqueKeys.size).toBe(0);
     });
 
-    test('second identical request within TTL is served from cache', async () => {
+    test('same user immediately observes revoked seller access instead of a cached response', async () => {
         const app = buildApp();
         mockState.user = mkUser('u-cache-d', ['s1']);
 
         const res1 = await request(app).get('/api/pems/instances');
-        const readsBefore = mockCacheStore.size;
+        expect(res1.body.instances.map(i=>i.SellerId)).toEqual(['s1']);
+        mockState.user = mkUser('u-cache-d', ['s2']);
         const res2 = await request(app).get('/api/pems/instances');
-
-        expect(res2.body).toEqual(res1.body);
-        expect(mockCacheStore.size).toBe(readsBefore); // no new set → cache hit
-        // Only one scope query executed against the pool for the data read.
-        expect(mockState.pool.callsWhere(/FROM PemsTaskInstances i\s+LEFT JOIN/)).toHaveLength(1);
+        expect(res2.body.instances.map(i=>i.SellerId)).toEqual(['s2']);
+        expect(mockCacheStore.size).toBe(0);
+        expect(mockState.pool.callsWhere(/FROM PemsTaskInstances i\s+LEFT JOIN/)).toHaveLength(2);
     });
 });

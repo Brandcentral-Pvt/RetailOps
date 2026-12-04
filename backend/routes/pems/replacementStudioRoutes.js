@@ -2,6 +2,7 @@
 const { respondIfBlocked } = require('../../middleware/taskRuntimeControl');
 const router=require('express').Router();
 const {auth,requirePermission}=require('../../middleware/auth');
+const {legacyMutation}=require('../../middleware/legacyTaskCutover');
 const studio=require('../../services/pems/replacementFoundation');
 router.use(auth,requirePermission('tasks_manage'),(req,res,next)=>{
   res.set('Cache-Control','private, no-store');
@@ -27,8 +28,8 @@ router.get('/status',run(async(req,actorId)=>{
 router.get('/versions',run((req,actorId)=>studio.listStudioVersions({actorId,page:req.query.page===undefined?1:Number(req.query.page),limit:req.query.limit===undefined?25:Number(req.query.limit),templateId:req.query.templateId})));
 router.get('/templates/:templateId/versions/:versionId',run((req,actorId)=>studio.getStudioVersion({actorId,...req.params})));
 router.post('/preview',run((req,actorId)=>studio.previewStudioDefinition({actorId,definition:req.body?.definition})));
-router.post('/drafts',run((req,actorId)=>studio.createStudioDraft({actorId,templateId:req.body?.templateId,definition:req.body?.definition})));
-router.put('/templates/:templateId/versions/:versionId',run((req,actorId)=>studio.updateDraft({actorId,...req.params,expectedRevision:req.body?.expectedRevision,definition:req.body?.definition})));
-router.post('/templates/:templateId/versions/:versionId/publish',run((req,actorId)=>studio.publishVersion({actorId,...req.params,expectedRevision:req.body?.expectedRevision})));
-router.post('/templates/:templateId/versions/:versionId/release',run((req,actorId)=>studio.admitOccurrence({actorId,...req.params,assigneeId:req.body?.assigneeId,occurrenceAtUtc:req.body?.occurrenceAtUtc,release:true})));
+router.post('/drafts',legacyMutation,run((req,actorId)=>studio.createStudioDraft({actorId,templateId:req.body?.templateId,definition:req.body?.definition})));
+router.put('/templates/:templateId/versions/:versionId',legacyMutation,run((req,actorId)=>studio.updateDraft({actorId,...req.params,expectedRevision:req.body?.expectedRevision,definition:req.body?.definition})));
+router.post('/templates/:templateId/versions/:versionId/publish',legacyMutation,run((req,actorId)=>studio.publishVersion({actorId,...req.params,expectedRevision:req.body?.expectedRevision})));
+router.post('/templates/:templateId/versions/:versionId/release',legacyMutation,run((req,actorId)=>studio.admitOccurrence({actorId,...req.params,assigneeId:req.body?.assigneeId,occurrenceAtUtc:req.body?.occurrenceAtUtc,release:true})));
 module.exports=router;

@@ -3,6 +3,14 @@
 const express = require('express');
 const request = require('supertest');
 let mockActor;
+let mockLegacyRows;
+// Exercise real cutover middleware with deterministic SQL responses.
+jest.mock('../../database/db', () => ({
+  getPool: async () => ({ request: () => ({ query: async sql => {
+    if (/OBJECT_ID\('dbo\.TasksLegacyAdmission'/.test(sql)) return { recordset: mockLegacyRows };
+    throw new Error('Unexpected database query in review route fixture');
+  } }) }),
+}));
 const mockOversight = {
   reviewDecision: jest.fn(), events: jest.fn(), reviewHistory: jest.fn(),
 };
@@ -31,6 +39,7 @@ const command = { requestId: 'receipt_1', expectedRevision: 8, submissionId: 'se
 
 beforeEach(() => {
   jest.resetAllMocks();
+  mockLegacyRows = [{ mode: 'COMPATIBLE', epoch: 0 }];
   mockActor = { Id: 'reviewer', permissions: ['tasks_view', 'tasks_approve'] };
   mockOversight.reviewDecision.mockResolvedValue({ taskId: 'task_1', status: 'REWORK', revision: 9 });
   mockOversight.events.mockResolvedValue({ events: [], cursor: '9007199254740993', hasMore: false });
@@ -108,4 +117,18 @@ test('review history uses current task scope and bounded service pagination in e
   expect(response.status).toBe(200);
   expect(response.headers['cache-control']).toBe('private, no-store');
   expect(mockFoundation.employeeReviewHistory).toHaveBeenCalledWith({ actorId: 'worker', taskId: 'task_1', page: '2', limit: '25' });
+});
+
+test.each([['ARCHIVED', 410, 'TASKS_LEGACY_ARCHIVED'], ['MISSING', 503, 'TASKS_LEGACY_CONTROL_UNAVAILABLE']])('review route fails closed for %s', async (mode, status, code) => {
+  mockLegacyRows = [{ mode, epoch: 2 }];
+  const response = await request(app).post(reviewUrl).send(command);
+  expect(response.status).toBe(status);
+  expect(response.body.code).toBe(code);
+  expect(response.headers['cache-control']).toBe('private, no-store');
+  expect(mockOversight.reviewDecision).not.toHaveBeenCalled();
+});
+test('paused admission still permits reviewing existing work', async () => {
+  mockLegacyRows = [{ mode: 'PAUSED', epoch: 1 }];
+  expect((await request(app).post(reviewUrl).send(command)).status).toBe(200);
+  expect(mockOversight.reviewDecision).toHaveBeenCalledTimes(1);
 });

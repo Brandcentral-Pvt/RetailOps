@@ -29,8 +29,8 @@ function normalizeError(err) {
   const controlled = runtime.normalizeError(err);
   if (controlled !== err || String(err?.code || '').startsWith('TASK')) return controlled;
   const numbers = [err, ...(err?.precedingErrors || []), err?.originalError?.info].map(x => x?.number);
-  if (numbers.some(n => [2601, 2627, 1205].includes(n))) return conflict('The resource changed or its business identity already exists. Refresh before retrying.');
-  if (numbers.some(n => (n >= 52100 && n <= 52199) || (n >= 52300 && n <= 53599))) return conflict('The requested change violates a canonical task integrity rule.');
+  if (numbers.some(n => [2601, 2627, 1205].includes(n))) return Object.assign(conflict('The resource changed or its business identity already exists. Refresh before retrying.'),{cause:err,number:numbers.find(n=>[2601,2627,1205].includes(n))});
+  if (numbers.some(n => (n >= 52100 && n <= 52199) || (n >= 52300 && n <= 53599))) return Object.assign(conflict('The requested change violates a canonical task integrity rule.'),{cause:err,number:numbers.find(n=>(n>=52100&&n<=52199)||(n>=52300&&n<=53599))});
   return err;
 }
 

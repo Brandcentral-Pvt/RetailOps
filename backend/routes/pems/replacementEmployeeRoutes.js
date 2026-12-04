@@ -2,6 +2,7 @@
 const { respondIfBlocked } = require('../../middleware/taskRuntimeControl');
 const router=require('express').Router();
 const {auth,requirePermission}=require('../../middleware/auth');
+const {legacyMutation}=require('../../middleware/legacyTaskCutover');
 const foundation=require('../../services/pems/replacementFoundation');
 router.use(auth,requirePermission('tasks_view'),requirePermission('tasks_execute'),(req,res,next)=>{res.set('Cache-Control','private, no-store');next();});
 const run=handler=>async(req,res)=>{
@@ -22,7 +23,7 @@ router.get('/tasks/:taskId',run((req,actorId)=>foundation.getEmployeeWorkspace({
 router.get('/tasks/:taskId/review-history',run((req,actorId)=>foundation.employeeReviewHistory({actorId,taskId:req.params.taskId,page:req.query.page,limit:req.query.limit})));
 router.get('/tasks/:taskId/buy-box',run((req,actorId)=>foundation.getBuyBoxWorkspace({actorId,taskId:req.params.taskId,query:req.query})));
 router.get('/tasks/:taskId/buy-box/items/:itemId/history',run((req,actorId)=>foundation.getBuyBoxItemHistory({actorId,taskId:req.params.taskId,itemId:req.params.itemId})));
-router.post('/tasks/:taskId/commands',run((req,actorId)=>foundation.employeeCommand({actorId,taskId:req.params.taskId,command:req.body})));
+router.post('/tasks/:taskId/commands',legacyMutation,run((req,actorId)=>foundation.employeeCommand({actorId,taskId:req.params.taskId,command:req.body})));
 router.get('/tasks/:taskId/evidence/:evidenceId',async(req,res)=>{
   try{
     const file=await foundation.downloadEmployeeEvidence({actorId:req.user?.Id||req.user?.id,taskId:req.params.taskId,evidenceId:req.params.evidenceId});

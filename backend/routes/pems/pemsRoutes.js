@@ -30,7 +30,7 @@ router.use('/r13/reports', require('./r13ReportRoutes'));
 router.use('/r14/operations', require('./r14OperationsRoutes'));
 router.use('/r15/cutover', require('./r15CutoverRoutes'));
 // Canonical routers above retain their independent runtime. Only retained paths are fenced here.
-router.use(require('../../middleware/legacyTaskCutover').legacyMutation);
+const {legacyMutation}=require('../../middleware/legacyTaskCutover');
 
 // ── Replacement Template Studio (non-production foundation gate) ──
 router.use('/replacement/studio', require('./replacementStudioRoutes'));
@@ -45,20 +45,20 @@ router.get('/templates/filters', auth, requireAnyPermission(['tasks_view', 'task
 router.get('/templates/summary', auth, requirePermission('tasks_manage'), privateRead, ctrl.getTemplateSummary);
 router.post('/templates/validate', auth, requirePermission('tasks_manage'), ctrl.validateTemplate);
 router.post('/templates/workflow/validate', auth, requirePermission('tasks_manage'), ctrl.validateWorkflowV2);
-router.post('/templates/config', auth, requirePermission('tasks_manage'), invalidateCache('pems:templates'), ctrl.saveTemplateConfiguration);
-router.put('/templates/config/:id', auth, requirePermission('tasks_manage'), invalidateCache('pems:templates'), ctrl.saveTemplateConfiguration);
+router.post('/templates/config', auth, requirePermission('tasks_manage'), invalidateCache('pems:templates'), legacyMutation, ctrl.saveTemplateConfiguration);
+router.put('/templates/config/:id', auth, requirePermission('tasks_manage'), invalidateCache('pems:templates'), legacyMutation, ctrl.saveTemplateConfiguration);
 router.get('/templates/:id', auth, requirePermission('tasks_manage'), privateRead, ctrl.getTemplateById);
-router.post('/templates', auth, requirePermission('tasks_manage'), invalidateCache('pems:templates'), ctrl.createTemplate);
-router.put('/templates/:id', auth, requirePermission('tasks_manage'), invalidateCache('pems:templates'), ctrl.updateTemplate);
-router.delete('/templates/:id', auth, requirePermission('tasks_manage'), invalidateCache('pems:templates'), ctrl.deleteTemplate);
+router.post('/templates', auth, requirePermission('tasks_manage'), invalidateCache('pems:templates'), legacyMutation, ctrl.createTemplate);
+router.put('/templates/:id', auth, requirePermission('tasks_manage'), invalidateCache('pems:templates'), legacyMutation, ctrl.updateTemplate);
+router.delete('/templates/:id', auth, requirePermission('tasks_manage'), invalidateCache('pems:templates'), legacyMutation, ctrl.deleteTemplate);
 
 // ── Brand checklist on multi-brand routines (brandId omitted = all brands) ──
-router.put('/instances/:id/brands', auth, requireTaskExecutor, ctrl.setBrandCheck);
-router.put('/instances/:id/brands/:brandId', auth, requireTaskExecutor, ctrl.setBrandCheck);
+router.put('/instances/:id/brands', auth, requireTaskExecutor, legacyMutation, ctrl.setBrandCheck);
+router.put('/instances/:id/brands/:brandId', auth, requireTaskExecutor, legacyMutation, ctrl.setBrandCheck);
 
 // ── Daily routine ──
-router.post('/routine/import', auth, requirePermission('tasks_manage'), invalidateCache('pems:templates'), ctrl.importDailyOps);
-router.post('/routine/generate', auth, requirePermission('tasks_manage'), ctrl.generateRoutineToday);
+router.post('/routine/import', auth, requirePermission('tasks_manage'), invalidateCache('pems:templates'), legacyMutation, ctrl.importDailyOps);
+router.post('/routine/generate', auth, requirePermission('tasks_manage'), legacyMutation, ctrl.generateRoutineToday);
 
 // ── Task Instances ──
 // getInstanceById uses the *view* level check: you may read a task in your
@@ -66,30 +66,30 @@ router.post('/routine/generate', auth, requirePermission('tasks_manage'), ctrl.g
 // stricter 'act' check (seller scope AND assigned to / reviewing you).
 router.get('/instances', auth, privateRead, ctrl.getInstances);
 router.get('/instances/:id', auth, requireTaskView, privateRead, ctrl.getInstanceById);
-router.post('/instances', auth, requirePermission('tasks_manage'), invalidateCache('pems:instances'), ctrl.createInstance);
-router.post('/instances/bulk/transition', auth, invalidateCache('pems:instances'), ctrl.bulkTransition);
-router.post('/instances/:id/transition', auth, requireTaskTransition, invalidateCache('pems:instances'), ctrl.transitionStatus);
+router.post('/instances', auth, requirePermission('tasks_manage'), invalidateCache('pems:instances'), legacyMutation, ctrl.createInstance);
+router.post('/instances/bulk/transition', auth, invalidateCache('pems:instances'), legacyMutation, ctrl.bulkTransition);
+router.post('/instances/:id/transition', auth, requireTaskTransition, invalidateCache('pems:instances'), legacyMutation, ctrl.transitionStatus);
 router.get('/instances/:id/workflow', auth, requireTaskView, ctrl.getWorkflowExecution);
-router.put('/instances/:id/activities/:activityId/output', auth, requireTaskExecutor, invalidateCache('pems:instances'), ctrl.saveWorkflowActivityOutput);
-router.post('/instances/:id/comments', auth, requireTaskAccess, invalidateCache('pems:instances'), ctrl.addComment);
-router.post('/instances/:id/verify-fix', auth, requireTaskExecutor, ctrl.verifyFix);
-router.put('/instances/:id/achievement', auth, requireTaskExecutor, invalidateCache('pems:instances'), ctrl.updateAchievement);
+router.put('/instances/:id/activities/:activityId/output', auth, requireTaskExecutor, invalidateCache('pems:instances'), legacyMutation, ctrl.saveWorkflowActivityOutput);
+router.post('/instances/:id/comments', auth, requireTaskAccess, invalidateCache('pems:instances'), legacyMutation, ctrl.addComment);
+router.post('/instances/:id/verify-fix', auth, requireTaskExecutor, legacyMutation, ctrl.verifyFix);
+router.put('/instances/:id/achievement', auth, requireTaskExecutor, invalidateCache('pems:instances'), legacyMutation, ctrl.updateAchievement);
 
 // ── Sub Tasks & Activities ──
-router.post('/subtasks/:subTaskId/complete', auth, requireTaskExecutor, invalidateCache('pems:instances'), ctrl.completeSubTask);
-router.post('/activities/:activityId/complete', auth, requireTaskExecutor, invalidateCache('pems:instances'), ctrl.completeActivity);
+router.post('/subtasks/:subTaskId/complete', auth, requireTaskExecutor, invalidateCache('pems:instances'), legacyMutation, ctrl.completeSubTask);
+router.post('/activities/:activityId/complete', auth, requireTaskExecutor, invalidateCache('pems:instances'), legacyMutation, ctrl.completeActivity);
 
 // ── Evidence ──
-router.post('/evidence', auth, requireTaskExecutor, ctrl.uploadEvidence);
+router.post('/evidence', auth, requireTaskExecutor, legacyMutation, ctrl.uploadEvidence);
 
 // ── Affected ASINs (per task instance) ──
 router.get('/instances/:id/asins', auth, requireTaskView, ctrl.getInstanceAsins);
-router.put('/instances/:id/asins/remarks', auth, requireTaskExecutor, invalidateCache('pems:instances'), ctrl.updateAsinRemarks);
-router.post('/instances/:id/asins/:asinId/resolve', auth, requireTaskExecutor, invalidateCache('pems:instances'), ctrl.resolveAsin);
+router.put('/instances/:id/asins/remarks', auth, requireTaskExecutor, invalidateCache('pems:instances'), legacyMutation, ctrl.updateAsinRemarks);
+router.post('/instances/:id/asins/:asinId/resolve', auth, requireTaskExecutor, invalidateCache('pems:instances'), legacyMutation, ctrl.resolveAsin);
 
 // ── Reviews ──
-router.post('/reviews', auth, requireTaskReviewer, invalidateCache('pems:instances'), ctrl.submitReview);
-router.post('/reviews/bulk', auth, invalidateCache('pems:instances'), ctrl.bulkReview);
+router.post('/reviews', auth, requireTaskReviewer, invalidateCache('pems:instances'), legacyMutation, ctrl.submitReview);
+router.post('/reviews/bulk', auth, invalidateCache('pems:instances'), legacyMutation, ctrl.bulkReview);
 router.get('/reviews/stats', auth, requirePermission('tasks_approve'), ctrl.getReviewStats);
 router.get('/my-day', auth, ctrl.getMyDay);
 
@@ -101,8 +101,8 @@ router.get('/dashboard/brand-manager-performance', auth, privateRead, ctrl.getBr
 router.get('/dashboard/reviewer-performance', auth, privateRead, ctrl.getReviewerPerformance);
 router.get('/dashboard/risk-panel', auth, privateRead, ctrl.getRiskPanel);
 router.get('/dashboard/top-performers', auth, privateRead, ctrl.getTopPerformers);
-router.post('/dashboard/refresh-sla', auth, requireGlobalPemsRole, ctrl.refreshSLA);
-router.post('/dashboard/check-escalations', auth, requireGlobalPemsRole, ctrl.checkEscalations);
+router.post('/dashboard/refresh-sla', auth, requireGlobalPemsRole, legacyMutation, ctrl.refreshSLA);
+router.post('/dashboard/check-escalations', auth, requireGlobalPemsRole, legacyMutation, ctrl.checkEscalations);
 
 // ── Enterprise Dashboard (3 consolidated endpoints) ──
 const dc = require('../../controllers/pems/dashboardController');
@@ -112,8 +112,8 @@ router.get('/dashboard/activity-feed', auth, privateRead, dc.getActivityFeed);
 
 // ── V3: Template Detail + Assignment Rules ──
 router.get('/templates/:id/detail', auth, requirePermission('tasks_manage'), privateRead, ctrl.getTemplateDetail);
-router.put('/templates/:templateId/assignment-rules', auth, requirePermission('tasks_manage'), invalidateCache('pems:templates'), ctrl.upsertAssignmentRules);
-router.post('/recalculate-progress', auth, requireGlobalPemsRole, ctrl.recalculateProgress);
+router.put('/templates/:templateId/assignment-rules', auth, requirePermission('tasks_manage'), invalidateCache('pems:templates'), legacyMutation, ctrl.upsertAssignmentRules);
+router.post('/recalculate-progress', auth, requireGlobalPemsRole, legacyMutation, ctrl.recalculateProgress);
 
 // ── Notifications ──
 router.get('/notifications', auth, privateRead, ctrl.getNotifications);
@@ -142,7 +142,7 @@ router.get('/brand-managers', auth, privateRead, ctrl.getBrandManagers);
 router.get('/reviewers', auth, privateRead, ctrl.getReviewers);
 
 // ── Demo Seed ──
-router.post('/seed-demo', auth, requireGlobalPemsRole, async (req, res) => {
+router.post('/seed-demo', auth, requireGlobalPemsRole, legacyMutation, async (req, res) => {
   try {
     const { seedDemo } = require('../../services/pems/seedDemo');
     const result = await seedDemo();

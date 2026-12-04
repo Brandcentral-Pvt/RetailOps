@@ -14,6 +14,7 @@
 const mockQueries = [];
 let existingTemplate = null;
 let hasRules = false;
+let legacyMode = 'COMPATIBLE';
 
 function mockPool() {
   return {
@@ -23,6 +24,7 @@ function mockPool() {
         input(n, t, v) { inp[n] = v === undefined ? t : v; return r; },
         async query(q) {
           mockQueries.push({ q, inp: { ...inp } });
+          if (/OBJECT_ID\('dbo\.TasksLegacyAdmission'/.test(q)) return { recordset: [{ mode: legacyMode, epoch: 0 }] };
           if (/COUNT\(\*\) as c FROM PemsTaskTemplates/.test(q)) return { recordset: [{ c: 0 }] };
           if (/SELECT Id, TaskCode FROM PemsTaskTemplates/.test(q)) {
             return { recordset: existingTemplate ? [existingTemplate] : [] };
@@ -60,7 +62,7 @@ const validTemplate = {
   ],
 };
 
-beforeEach(() => { mockQueries.length = 0; existingTemplate = null; hasRules = false; });
+beforeEach(() => { mockQueries.length = 0; existingTemplate = null; hasRules = false; legacyMode = 'COMPATIBLE'; });
 
 describe('validateTemplateForPublish', () => {
   it('passes a complete, internally consistent template', () => {
@@ -158,4 +160,10 @@ describe('saveTemplateConfig', () => {
       id: 'missing', template: validTemplate, assignmentRules: {},
     })).rejects.toMatchObject({ status: 404 });
   });
+});
+
+test.each([['ARCHIVED', 410], ['MISSING', 503]])('template config performs no writes when legacy control is %s', async (mode, status) => {
+  legacyMode = mode;
+  await expect(svc.saveTemplateConfig({ template: validTemplate, assignmentRules: {} })).rejects.toMatchObject({ status });
+  expect(mockQueries.some(x => /(?:INSERT INTO|UPDATE|DELETE FROM) Pems(?:TaskTemplates|AssignmentRules)/.test(x.q))).toBe(false);
 });

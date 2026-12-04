@@ -27,6 +27,8 @@ async function setup(page, options = {}) {
     calls.push({ path, query: Object.fromEntries(url.searchParams), method: route.request().method() });
     const send = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     if (path === '/api/auth/me') return send({ success: true, data: actor });
+    if (path === '/api/pems/r15/cutover/status') return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,data:{mode:'COMPATIBLE',epoch:0,installed:true}})});
+    if (path === '/api/pems/r14/operations/status') return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,data:{enabled:false,legacyMode:'COMPATIBLE'}})});
     if (path === '/api/pems/core/templates/legacy') return send({ success: true, data: {
       id: 'legacy', isCanonical: false, canonicalProfileKey: null, latestCanonicalVersionId: null,
       isReplacement: false, latestVersionId: null, selectedVersionId: null,

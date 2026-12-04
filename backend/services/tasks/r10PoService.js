@@ -577,7 +577,12 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
      if(row.ReplacementRevision!==expectedRevision||row.Status!==moves[action][0])throw conflict('PO task revision or state changed.');
      let snapshot=null,submissionId=null;
      if(action==='SUBMIT'){
-       const {lines,total}=await records(tx,state,1,200);
+       const firstPage=await records(tx,state,1,100);
+       const total=firstPage.total;
+       if(total>200)throw invalid('Submit complete PO lines or accountable request followups, up to 200 lines.');
+       const secondPage=total>100?await records(tx,state,2,100):{lines:[],total};
+       if(secondPage.total!==total)throw conflict('PO line population changed during submission.');
+       const lines=[...firstPage.lines,...secondPage.lines];
        const followups=await followupsFor(tx,state,false);
        if((!total&&!followups.length)||total>200||lines.length!==total)throw invalid('Submit complete PO lines or accountable request followups, up to 200 lines.');
        const nowMs=Date.parse(now());
