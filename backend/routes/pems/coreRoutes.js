@@ -1,4 +1,5 @@
 'use strict';
+const {validateRequest}=require('../../services/tasks/httpContract');
 
 const express = require('express');
 const multer = require('multer');
@@ -35,12 +36,13 @@ function makeRouter({ core = require('../../services/tasks/coreService'),
     try {
       const actorId = req.user?.Id || req.user?.id;
       if (!actorId) return res.status(401).json({ success: false, error: 'Authentication is required.' });
+    validateRequest(req);
       const data = await handler(req, actorId, res);
       return res.json({ success: true, data });
     } catch (error) {
       const err = normalizeError(error);
       const trusted = typeof err.code === 'string' && (err.code.startsWith('TASKS_') || err.code === 'TASK_FOUNDATION_FORBIDDEN')
-        && [400, 403, 404, 409, 410, 503].includes(err.status);
+        && [400, 401, 403, 404, 409, 410, 413, 415, 503].includes(err.status);
       if (!trusted) return res.status(500).json({ success: false, error: 'Canonical task operation failed.' });
       return res.status(err.status).json({ success: false, code: err.code, error: err.message });
     }

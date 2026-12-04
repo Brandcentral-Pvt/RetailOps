@@ -1,4 +1,5 @@
 'use strict';
+const {validateRequest}=require('../../services/tasks/httpContract');
 const router=require('express').Router();
 const {auth,requirePermission}=require('../../middleware/auth');
 const service=require('../../services/tasks/r7AspService');
@@ -18,7 +19,7 @@ const only=(data,allowed)=>{
 const params=(req,keys)=>only(req.query||{},keys);
 const positive=(value,fallback)=>{
   if(value===undefined)return fallback;
-  if(typeof value!=='string'||!/^[1-9]\d{0,4}$/.test(value))
+  if(typeof value!=='string'||!/^[1-9]\d{0,5}$/.test(value))
     throw invalid('Use positive ASP page and limit.');
   return Number(value);
 };
@@ -26,11 +27,12 @@ const run=fn=>async(req,res)=>{
   try{
     const actorId=req.user?.Id||req.user?.id;
     if(!actorId)return res.status(401).json({success:false,error:'Authentication required.'});
+    validateRequest(req);
     return res.json({success:true,data:await fn(req,actorId)});
   }catch(err){
     const e=normalizeError(err);
     const known=String(e.code||'').startsWith('TASK');
-    const status=known&&[400,401,403,404,409,410,503].includes(e.status)?e.status:500;
+    const status=known&&[400,401,403,404,409,410,413,415,503].includes(e.status)?e.status:500;
     return res.status(status).json({success:false,
       code:known?e.code:'TASKS_R7_UNAVAILABLE',
       error:status===500?'ASP reconciliation is temporarily unavailable.':e.message});

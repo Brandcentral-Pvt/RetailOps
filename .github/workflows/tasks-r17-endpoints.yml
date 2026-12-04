@@ -1,0 +1,129 @@
+name: Tasks R17 endpoint acceptance
+on:
+  pull_request:
+    branches: [main, tasks/amazon-ready-workspace]
+    paths:
+      - 'backend/routes/**'
+      - 'backend/services/tasks/**'
+      - 'backend/services/taskRuntimeControl.js'
+      - 'backend/services/legacyTaskAdmission.js'
+      - 'backend/migrations/**'
+      - 'backend/testUtils/**'
+      - 'backend/__tests__/**'
+      - 'backend/server.js'
+      - 'src/modules/tasks/**'
+      - '.github/workflows/tasks-r17-endpoints.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  endpoint-contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --prefix backend --no-audit --no-fund
+      - run: node --test backend/testUtils/r17Persistence.node.cjs backend/testUtils/r16AmazonProcess.node.cjs src/modules/tasks/services/workspaceTransport.test.mjs
+      - run: npm test --prefix backend -- --runInBand __tests__/routes/tasksR17EndpointMatrix.test.js __tests__/routes/tasksCleanWorkspaceRoutes.test.js __tests__/routes/tasksRebuildR2Routes.test.js __tests__/routes/tasksRebuildR3Routes.test.js __tests__/routes/tasksR14OperationsRoutes.test.js --json --outputFile=r17-http-results.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r17-http-results
+          path: backend/r17-http-results.json
+          retention-days: 14
+  sql:
+    name: SQL ${{ matrix.phase }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - phase: R2
+            flag: TASKS_CORE_SQL_SMOKE
+            file: tasksRebuildR2SqlServer.test.js
+          - phase: R3
+            flag: TASKS_STUDIO_SQL_SMOKE
+            file: tasksRebuildR3SqlServer.test.js
+          - phase: R4
+            flag: TASKS_R4_SQL_SMOKE
+            file: tasksRebuildR4SqlServer.test.js
+          - phase: R5
+            flag: TASKS_R5_SQL_SMOKE
+            file: tasksRebuildR5SqlServer.test.js
+          - phase: R6
+            flag: TASKS_R6_SQL_SMOKE
+            file: tasksRebuildR6SqlServer.test.js
+          - phase: R7
+            flag: TASKS_R7_SQL_SMOKE
+            file: tasksRebuildR7SqlServer.test.js
+          - phase: R8
+            flag: TASKS_R8_SQL_SMOKE
+            file: tasksRebuildR8SqlServer.test.js
+          - phase: R9
+            flag: TASKS_R9_SQL_SMOKE
+            file: tasksRebuildR9SqlServer.test.js
+          - phase: R10
+            flag: TASKS_R10_SQL_SMOKE
+            file: tasksRebuildR10SqlServer.test.js
+          - phase: R11
+            flag: TASKS_R11_SQL_SMOKE
+            file: tasksRebuildR11SqlServer.test.js
+          - phase: R12
+            flag: TASKS_R12_SQL_SMOKE
+            file: tasksRebuildR12SqlServer.test.js
+          - phase: R13
+            flag: TASKS_R13_SQL_SMOKE
+            file: tasksRebuildR13SqlServer.test.js
+          - phase: R14
+            flag: TASKS_R14_SQL_SMOKE
+            file: tasksRebuildR14SqlServer.test.js
+          - phase: R15
+            flag: TASKS_R15_SQL_SMOKE
+            file: tasksRebuildR15SqlServer.test.js
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: 'R17_CI_${{ github.run_id }}_!'
+        ports:
+          - 1433:1433
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --prefix backend --no-audit --no-fund
+      - name: Run real SQL integration and HTTP lifecycle acceptance
+        working-directory: backend
+        env:
+          PEMS_TEST_SQLSERVER_PASSWORD: 'R17_CI_${{ github.run_id }}_!'
+        run: |
+          set -o pipefail
+          env "${{ matrix.flag }}=1" npm test -- --runInBand "__tests__/integration/${{ matrix.file }}" 2>&1 | tee "r17-${{ matrix.phase }}.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r17-sql-${{ matrix.phase }}
+          path: backend/r17-${{ matrix.phase }}.log
+          retention-days: 14
+  client-contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VITE_TASKS_CLEAN_WORKSPACE: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test src/modules/tasks/services/workspaceTransport.test.mjs
+      - run: npm run test:tasks-consolidation
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build

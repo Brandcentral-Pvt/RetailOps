@@ -3,6 +3,9 @@ const crypto=require('node:crypto'),fs=require('node:fs'),path=require('node:pat
 const sql=require('mssql');
 const core=require('../../services/tasks/coreService');
 const po=require('../../services/tasks/r10PoService');
+const {makeSqlHttp}=require('../../testUtils/tasksSqlHttpFixture');
+jest.mock('../../middleware/auth',()=>({auth:(req,res,next)=>next(),requirePermission:()=> (req,res,next)=>next()}));
+const {makeRouter:makePoRouter}=require('../../routes/pems/r10PoRoutes');
 
 const names=[
  '115_tasks_replacement_foundation','116_tasks_replacement_studio',
@@ -110,7 +113,14 @@ suite('R10 PO lifecycle on disposable SQL Server',()=>{
  });
  test('mixed source import, immutable identities and rejection receipt',async()=>{
    const args={actorId:'worker',taskId,requestId:uid(),expectedRevision:revision,lines:[source(1),source(2,{fcCode:'WRONG'})]};
-   const result=await svc.importLines(args);revision=result.revision;lineId=result.results[0].lineId;failedBatch=result.batchId;
+   const http=makeSqlHttp({prefix:'r10/po',makeRouter:makePoRouter,service:svc,permissions:id=>perms[id]||[]});
+   const {actorId,taskId:resourceId,...body}=args;
+   const first=await http(actorId,'post','/tasks/'+resourceId+'/lines',body);
+   expect(first.status).toBe(200);expect(first.headers['cache-control']).toBe('private, no-store');
+   const result=first.body.data;revision=result.revision;lineId=result.results[0].lineId;failedBatch=result.batchId;
+   const replay=await http(actorId,'post','/tasks/'+resourceId+'/lines',body);expect(replay.status).toBe(200);expect(replay.body.data.replayed).toBe(true);
+   const stale=await http(actorId,'post','/tasks/'+resourceId+'/lines',{...body,requestId:uid()});expect(stale.status).toBe(409);
+   const denied=await http('reviewer','post','/tasks/'+resourceId+'/lines',body);expect(denied.status).toBe(403);
    expect(result.results.map(x=>x.result)).toEqual(['NEW_PREPARED','REJECTED']);
    expect((await svc.importLines(args)).replayed).toBe(true);
    expect((await svc.workspace({actorId:'worker',taskId})).lines[0].progress.acceptedQuantity).toBe(0);
@@ -148,7 +158,12 @@ suite('R10 PO lifecycle on disposable SQL Server',()=>{
    expect(sealed.rows).toHaveLength(1);expect(sealed.followups).toHaveLength(2);
    const args={taskId,requestId:uid(),expectedRevision:revision,submissionId,decision:'APPROVE_WORK',feedback:null};
    await expect(svc.review({...args,actorId:'worker'})).rejects.toHaveProperty('status',403);
-   const approved=await svc.review({...args,actorId:'reviewer'});
+   const http=makeSqlHttp({prefix:'r10/po',makeRouter:makePoRouter,service:svc,permissions:id=>perms[id]||[]});
+   const {taskId:resourceId,...body}=args;
+   const res=await http('reviewer','post','/tasks/'+resourceId+'/reviews',body);expect(res.status).toBe(200);
+   const approved=res.body.data;
+   expect((await http('reviewer','post','/tasks/'+resourceId+'/reviews',body)).body.data.replayed).toBe(true);
+   const sealedHttp=await http('reviewer','get','/tasks/'+resourceId+'/submission');expect(sealedHttp.status).toBe(200);expect(sealedHttp.body.data.rows).toHaveLength(1);
    expect(approved.status).toBe('APPROVED');expect(approved.invoiceVerified).toBe(false);
    await expect(query("UPDATE dbo.PemsR10Submissions SET SnapshotHash=REPLICATE('0',64)")).rejects.toThrow();
  });
