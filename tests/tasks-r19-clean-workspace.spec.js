@@ -298,3 +298,23 @@ test('R24 reviewer downloads sealed evidence and loses access after revocation',
  await expect(page.getByText('You no longer have access to this task.')).toBeVisible();
  await expect(page.getByText(file.name,{exact:true})).toHaveCount(0);
 });
+
+test('R25 internal template selects team and resolves current supervisor without a seller',async({page})=>{
+ await mock(page);
+ const template={id:'team-v',templateId:'team-template',name:'Internal operations',version:1,profileKey:'MANAGEMENT_REQUEST',scope:'TEAM',dynamicRouting:true,priority:'P2',description:'Inspect internal operations records.',criteria:'Record the verified work result.',minimumEvidence:0,activities:1};
+ await page.route('**/api/tasks-workspace/r23/templates?*',route=>r24Reply(route,{templates:[template],pagination:{page:1,limit:25,total:1}}));
+ await page.route('**/api/tasks-workspace/r25/teams?*',route=>r24Reply(route,{teams:[{id:'team1',name:'Operations team'}],pagination:{page:1,limit:25,total:1}}));
+ let command;
+ await page.route('**/api/tasks-workspace/r23/routing?*',route=>{const q=new URL(route.request().url()).searchParams;expect(q.get('teamId')).toBe('team1');expect(q.has('sellerIds')).toBe(false);return r24Reply(route,{team:{id:'team1',name:'Operations team'},sellers:[],routes:[{assigneeId:'worker',assigneeName:'Team employee',reviewerId:'reviewer',reviewerName:'Team supervisor'}]});});
+ await page.route('**/api/tasks-workspace/r23/create',route=>{command=route.request().postDataJSON();return r24Reply(route,{id:'team-task',status:'ASSIGNED'});});
+ await page.goto('/tasks/operations');
+ await page.getByRole('button',{name:'Create task',exact:true}).click();
+ const modal=page.getByRole('dialog',{name:'Create task'});
+ await modal.getByRole('combobox').nth(0).click();await page.getByText('Internal operations (v1)',{exact:true}).click();
+ await modal.getByRole('combobox',{name:'Internal team'}).click();await page.getByText('Operations team',{exact:true}).click();
+ await expect(modal.getByText('Team supervisor',{exact:true})).toBeVisible();
+ await modal.locator('input[type="datetime-local"]').fill(new Date(Date.now()+86400000).toISOString().slice(0,16));
+ await modal.getByRole('button',{name:'Create task',exact:true}).click();
+ await expect(modal).toHaveCount(0);
+ expect(command).toMatchObject({mode:'TEMPLATE',teamId:'team1',sellerIds:[],assigneeId:'worker',reviewerId:'reviewer'});
+});

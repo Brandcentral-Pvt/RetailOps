@@ -4,7 +4,7 @@ const {assertAssignmentRouting,sellerIds}=require('../services/tasks/assignmentR
 const {issueManual,assertAdmissionContext}=require('../services/tasks/r18AdmissionContext');
 const sql={VarChar:n=>n,NVarChar:n=>n,MAX:-1};
 function fixture(supervisors,owned){
- const request={input:()=>request,query:async()=>({recordsets:[supervisors,owned]})};
+ const request={input:()=>request,query:async statement=>statement.includes('SchemaMigrations')?{recordset:[{installed:0,present:0,guarded:0}]}:{recordsets:[supervisors,owned]}};
  return {request:()=>request};
 }
 test('admission requires exact current employee, direct seller ownership and direct supervisor mapping',async()=>{

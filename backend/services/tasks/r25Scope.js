@@ -8,7 +8,7 @@ async function schema(tx,sql,{optional=false}={}){
  const r=(await tx.request().input('migration',sql.NVarChar(200),MIGRATION).input('guards',sql.NVarChar(sql.MAX),JSON.stringify(GUARDS.map(([table,name])=>({table,name})))).query(
   "SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.SchemaMigrations WHERE Name=@migration) THEN 1 ELSE 0 END installed,"+
   "CASE WHEN OBJECT_ID('dbo.PemsTaskInternalScopes','U') IS NOT NULL OR OBJECT_ID('dbo.PemsTaskRoutingGrants','U') IS NOT NULL OR OBJECT_ID('dbo.PemsTaskAssignmentPauses','U') IS NOT NULL OR OBJECT_ID('dbo.PemsTaskRoutingEvents','U') IS NOT NULL THEN 1 ELSE 0 END present,"+
-  "CASE WHEN OBJECT_ID('dbo.PemsTaskAssignmentPauses','U') IS NOT NULL AND OBJECT_ID('dbo.PemsTaskRoutingGrants','U') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM OPENJSON(@guards) WITH([table] sysname,name sysname) g LEFT JOIN sys.triggers t ON t.name=g.name AND t.parent_id=OBJECT_ID('dbo.'+g.[table],'U') WHERE t.object_id IS NULL OR t.is_disabled=1) THEN 1 ELSE 0 END guarded;")).recordset[0];
+  "CASE WHEN OBJECT_ID('dbo.PemsTaskAssignmentPauses','U') IS NOT NULL AND OBJECT_ID('dbo.PemsTaskRoutingGrants','U') IS NOT NULL AND CHARINDEX('R25_SUPERVISOR_POLICY',COALESCE(OBJECT_DEFINITION(OBJECT_ID('dbo.TR_TaskCanonicalVersion')),''))>0 AND NOT EXISTS(SELECT 1 FROM OPENJSON(@guards) WITH([table] sysname,name sysname) g LEFT JOIN sys.triggers t ON t.name=g.name AND t.parent_id=OBJECT_ID('dbo.'+g.[table],'U') WHERE t.object_id IS NULL OR t.is_disabled=1) THEN 1 ELSE 0 END guarded;")).recordset[0];
  if(r?.installed===1&&r.guarded===1)return true;
  if(optional&&r?.installed===0&&r.present===0)return false;
  throw error('TASKS_SCOPE_SCHEMA_UNAVAILABLE','Task scope storage is unavailable.',503);

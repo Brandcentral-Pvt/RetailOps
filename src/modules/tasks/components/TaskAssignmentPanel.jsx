@@ -36,7 +36,7 @@ export default function TaskAssignmentPanel({task,locked,onChanged,onDenied}){
   if(!pending&&!window.confirm(action==='CANCEL'?'Cancel this unstarted task? Business issues are not marked resolved.':'Transfer this task to the selected employee and supervisor?'))return;
   const body=pending||{requestId:requestId('routing'),expectedRevision:task.revision,action,assigneeId:action==='TRANSFER'?worker:null,reviewerId:action==='TRANSFER'?reviewer:null,reason:reason.trim()};
   lock.current=true;setBusy(true);setPending(body);setError('');setNotice('');
-  try{await tasksApi.r25Change(task.id,body);if(alive.current){setPending(null);setReason('');setNotice(action==='TRANSFER'?'Task reassigned.':'Task cancelled.');setOptions(null);onChanged();}}
+  try{await tasksApi.r25Change(task.id,body);if(alive.current){setPending(null);setReason('');setNotice(body.action==='TRANSFER'?'Task reassigned.':'Task cancelled.');setOptions(null);onChanged();}}
   catch(e){if(alive.current){if(denied(e)){onDenied();return;}if(!uncertain(e))setPending(null);setError(uncertain(e)?'Result not confirmed. Retry the same command.':e.message);if(e.status===409)onChanged();}}
   finally{lock.current=false;if(alive.current)setBusy(false);}
  }
@@ -53,6 +53,7 @@ export default function TaskAssignmentPanel({task,locked,onChanged,onDenied}){
    <label>Reason<Input.TextArea aria-label="Assignment change reason" rows={2} maxLength={1000} value={reason} disabled={disabled} onChange={e=>setReason(e.target.value)} placeholder="Record the operational reason, not private employee information"/></label>
    <Space><Button danger={action==='CANCEL'} type="primary" disabled={!pending&&!ready} loading={busy} onClick={apply}>{pending?'Retry same command':action==='TRANSFER'?'Confirm reassignment':'Confirm cancellation'}</Button></Space>
   </div>:current?.reason&&<Alert type="info" showIcon message={current.reason}/>}
+  {pending&&!current?.canCancel&&<Button type="primary" loading={busy} onClick={apply}>Retry same command</Button>}
   {events.length>0&&<div className="r25-stack"><strong>Assignment history</strong>{events.map(e=><div key={e.revision} className="r25-event"><Space wrap><Tag>{e.action}</Tag><small>{taskStamp(e.createdAtUtc)}</small></Space><Typography.Text>{e.previousAssigneeId} → {e.assigneeId||'Cancelled'}{e.reviewerId?' / '+e.reviewerId:''}</Typography.Text><Typography.Text type="secondary">{e.reason}</Typography.Text></div>)}</div>}
  </Card>;
 }

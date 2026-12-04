@@ -1,6 +1,6 @@
 'use strict';
 const MIGRATION='144_tasks_scope_routing.js';
-const GUARDS=Object.freeze([['PemsTaskInternalScopes','TR_TaskInternalScope_Identity'],['PemsTaskInstances','TR_TaskR25ScopeRelease'],['PemsTaskRoutingEvents','TR_TaskRoutingEvent_Immutable']]);
+const GUARDS=Object.freeze([['PemsTaskInternalScopes','TR_TaskInternalScope_Identity'],['PemsTaskInstances','TR_TaskR25ScopeRelease'],['PemsTaskRoutingEvents','TR_TaskRoutingEvent_Immutable'],['PemsTaskAssignmentPauses','TR_TaskAssignmentPause_Integrity'],['PemsTaskInstances','TR_PemsInstance_ReplacementGuard'],['PemsTaskTemplateVersions','TR_TaskCanonicalVersion']]);
 async function up(pool,sql){
  const tx=new sql.Transaction(pool);await tx.begin();
  try{
@@ -113,6 +113,13 @@ async function up(pool,sql){
     IF EXISTS(SELECT 1 FROM inserted i JOIN dbo.PemsTaskInstances t ON t.Id=i.TaskId
      WHERE i.TaskRevision<>t.ReplacementRevision OR NOT EXISTS(SELECT 1 FROM dbo.PemsTaskRoutingGrants g WHERE g.TaskId=i.TaskId AND g.TransactionId=CURRENT_TRANSACTION_ID() AND g.OldRevision+1=i.TaskRevision AND g.Action=i.Action))
      THROW 53901,'Task routing event must match authorized transition.',1;
+   END;`);
+  await q(`CREATE OR ALTER TRIGGER dbo.TR_TaskAssignmentPause_Integrity ON dbo.PemsTaskAssignmentPauses AFTER INSERT,UPDATE,DELETE AS
+   BEGIN SET NOCOUNT ON;
+    IF NOT EXISTS(SELECT 1 FROM dbo.TasksRuntimeControl WITH(HOLDLOCK) WHERE ControlId=1 AND Mode<>'RETIRED') THROW 53901,'Assignment availability writes unavailable.',1;
+    IF EXISTS(SELECT 1 FROM deleted d LEFT JOIN inserted i ON i.UserId=d.UserId WHERE i.UserId IS NULL OR i.Revision<>d.Revision+1)
+     OR EXISTS(SELECT 1 FROM inserted i LEFT JOIN deleted d ON d.UserId=i.UserId WHERE d.UserId IS NULL AND i.Revision<>1)
+     THROW 53901,'Assignment availability requires a monotonic revision.',1;
    END;`);
   await tx.commit();
  }catch(e){await tx.rollback().catch(()=>{});throw e;}
