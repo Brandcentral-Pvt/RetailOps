@@ -1,0 +1,38 @@
+name: Tasks R19 clean UI acceptance
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/modules/tasks/**'
+      - 'src/components/layout/RoutePageMeta.jsx'
+      - 'src/App.jsx'
+      - 'tests/tasks-r19-clean-workspace.spec.js'
+      - 'backend/services/tasks/r14OperationsPolicy.js'
+      - '.github/workflows/tasks-r19-ui.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  clean-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      VITE_TASKS_CLEAN_WORKSPACE: 'true'
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: node --test src/modules/tasks/utils/__tests__/workflowWorkspace.test.mjs
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test tests/tasks-r19-clean-workspace.spec.js
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tasks-r19-browser-results
+          path: test-results/
+          if-no-files-found: ignore
