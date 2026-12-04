@@ -1,6 +1,7 @@
 import {cleanTasksWorkspace} from '../utils/cleanWorkspace';
 import React,{useCallback,useEffect,useState} from 'react';
-import {Alert,Button,Card,Drawer,Empty,Input,Select,Spin,Table,Tag,Typography} from 'antd';
+import {Alert,Button,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
+import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelect} from '../components/TaskWorkspaceUi';
 import {useAuth} from '../../../contexts/AuthContext';
 import {useSearchParams,useNavigate} from 'react-router-dom';
 import {ArrowLeft,RefreshCw,PackageSearch,ShieldCheck} from 'lucide-react';
@@ -259,7 +260,7 @@ function ManagerSetup({onOpen,onDenied}){
     try{
       const [vs,options,ss,ts]=await Promise.all([
         tasksApi.canonicalVersions({limit:100}),tasksApi.canonicalOptions({limit:100}),
-        tasksApi.getSellers(),tasksApi.r6Tasks('management')]);
+        tasksApi.taskSellerSeed(),tasksApi.r6Tasks('management')]);
       setVersions((vs.data?.versions||[]).filter(v=>v.profileKey==='OOS_REPLENISHMENT'));
       setUsers(options.data?.users||[]);
       const raw=ss.data?.sellers||ss.data?.items||ss.data||[];
@@ -369,7 +370,7 @@ function ManagerSetup({onOpen,onDenied}){
         <label className="r6-field">Due date and time
           <Input type="datetime-local" value={assign.dueAt} onChange={e=>update('dueAt',e.target.value)}/></label>
         <label className="r6-field">Seller scope
-          <Select mode="multiple" showSearch optionFilterProp="label" value={assign.sellerIds}
+          <TaskSellerSelect onDenied={onDenied} aria-label="Assigned seller scope" marketplace={published?.marketplace} mode="multiple" showSearch optionFilterProp="label" value={assign.sellerIds}
             options={scopedSellers.map(s=>({value:s.id,label:s.name+' ('+s.id+')'}))}
             onChange={v=>update('sellerIds',v)}/></label>
       </div>

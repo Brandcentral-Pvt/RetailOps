@@ -1,5 +1,6 @@
 import React,{useCallback,useEffect,useState} from 'react';
-import {Alert,Button,Card,Checkbox,Drawer,Empty,Input,Select,Spin,Table,Tag,Typography} from 'antd';
+import {Alert,Button,Checkbox,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
+import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelect} from '../components/TaskWorkspaceUi';
 import {useSearchParams,useNavigate} from 'react-router-dom';
 import {useAuth} from '../../../contexts/AuthContext';
 import tasksApi from '../services/tasksApi';
@@ -68,7 +69,7 @@ function ManagerSetup({onOpen,denied}){
  const [policy,setPolicy]=useState({allowedFields:[],clearableFields:[],recheckMinutes:'',deadlineMinutes:'',maxRows:'',maxSourceAgeMinutes:'',fallbackQueue:''});
  const [assignment,setAssignment]=useState({assigneeId:'',sellerIds:[],dueAt:''});
  const set=(k,v)=>setPolicy(x=>({...x,[k]:v})),assignField=(k,v)=>setAssignment(x=>({...x,[k]:v}));
- const refresh=useCallback(async()=>{try{const [vs,ps,ss,ts]=await Promise.all([tasksApi.canonicalVersions({limit:100}),tasksApi.canonicalOptions({limit:100}),tasksApi.getSellers(),tasksApi.r11Tasks('management')]);setVersions((vs.data?.versions||[]).filter(x=>['LISTING_MANUAL','LISTING_BULK'].includes(x.profileKey)));setPeople(ps.data?.users||[]);const list=ss.data?.sellers||ss.data?.items||ss.data||[];setSellers(Array.isArray(list)?list.map(s=>({id:s.Id||s.id,name:s.Name||s.name})):[]);setTasks(ts.data?.tasks||[]);setError('');}catch(e){if([401,403].includes(e?.status))denied();else setError(e.message);}},[denied]);
+ const refresh=useCallback(async()=>{try{const [vs,ps,ss,ts]=await Promise.all([tasksApi.canonicalVersions({limit:100}),tasksApi.canonicalOptions({limit:100}),tasksApi.taskSellerSeed(),tasksApi.r11Tasks('management')]);setVersions((vs.data?.versions||[]).filter(x=>['LISTING_MANUAL','LISTING_BULK'].includes(x.profileKey)));setPeople(ps.data?.users||[]);const list=ss.data?.sellers||ss.data?.items||ss.data||[];setSellers(Array.isArray(list)?list.map(s=>({id:s.Id||s.id,name:s.Name||s.name})):[]);setTasks(ts.data?.tasks||[]);setError('');}catch(e){if([401,403].includes(e?.status))denied();else setError(e.message);}},[denied]);
  useEffect(()=>{void refresh();},[refresh]);
  const v=versions.find(x=>x.id===chosen);
  useEffect(()=>{let alive=true;setDefinition(null);setPinned(null);if(v)Promise.all([tasksApi.canonicalVersion(v.templateId,v.id),v.status==='PUBLISHED'?tasksApi.r11Policy(v.id):Promise.resolve(null)]).then(([d,p])=>{if(alive){setDefinition(d.data?.definition);setPinned(p?.data?.config||null);setAssignment({assigneeId:'',sellerIds:[],dueAt:''});}}).catch(e=>{if(alive){if([401,403].includes(e?.status))denied();else setError(e.message);}});return()=>{alive=false;};},[v?.id,v?.status,denied]);
@@ -86,7 +87,7 @@ function ManagerSetup({onOpen,denied}){
  {v?.status==='PUBLISHED'&&pinned&&definition&&<div className="r9-stack"><Alert showIcon type="info" message={'Pinned fields: '+pinned.allowedFields.join(', ')} description={'First recheck: '+pinned.recheckMinutes+' minutes'}/>
  <label className="r9-field">Assigned brand manager<Select value={assignment.assigneeId||undefined} options={people.filter(x=>x.canExecute&&definition.policy.assignment.assigneeIds.includes(x.id)).map(x=>({value:x.id,label:x.name}))} onChange={x=>assignField('assigneeId',x)}/></label>
  <div>Independent reviewer: {people.find(x=>x.id===definition.policy.review.reviewerId)?.name||definition.policy.review.reviewerId}</div>
- <label className="r9-field">Assigned sellers<Select mode="multiple" value={assignment.sellerIds} options={sellers.map(x=>({value:x.id,label:x.name}))} onChange={x=>assignField('sellerIds',x)}/></label>
+ <label className="r9-field">Assigned sellers<TaskSellerSelect onDenied={denied} aria-label="Assigned seller scope" mode="multiple" value={assignment.sellerIds} options={sellers.map(x=>({value:x.id,label:x.name}))} onChange={x=>assignField('sellerIds',x)}/></label>
  <Field label="Assignment due" type="datetime-local" value={assignment.dueAt} onChange={x=>assignField('dueAt',x)}/>
  <Button type="primary" loading={cmd.busy} disabled={!assignment.assigneeId||!assignment.sellerIds.length||!assignment.dueAt} onClick={assign}>Assign listing work</Button></div>}
  {error&&<Alert type="error" message={error}/>}

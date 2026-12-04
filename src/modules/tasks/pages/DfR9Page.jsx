@@ -1,5 +1,6 @@
 import React,{useCallback,useEffect,useState} from 'react';
-import {Alert,Button,Card,Checkbox,Drawer,Empty,Input,Select,Spin,Table,Tag,Typography} from 'antd';
+import {Alert,Button,Checkbox,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
+import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelect} from '../components/TaskWorkspaceUi';
 import {useSearchParams,useNavigate} from 'react-router-dom';
 import {useAuth} from '../../../contexts/AuthContext';
 import {ArrowLeft,RefreshCw,Truck,ClipboardCheck,PackageCheck} from 'lucide-react';
@@ -679,7 +680,7 @@ function ManagerSetup({onOpen,denied}){
      const [vs,optionsResponse,sellerResponse,assigned]=await Promise.all([
        tasksApi.canonicalVersions({limit:100}),
        tasksApi.canonicalOptions({limit:100}),
-       tasksApi.getSellers(),tasksApi.r9Tasks('management')
+       tasksApi.taskSellerSeed(),tasksApi.r9Tasks('management')
      ]);
      setVersions((vs.data?.versions||[]).filter(x=>x.profileKey==='DF_ORDER_OPERATIONS'));
      setPeople(optionsResponse.data?.users||[]);
@@ -815,7 +816,7 @@ function ManagerSetup({onOpen,denied}){
                options={people.filter(x=>x.canReview)
                  .map(x=>({value:x.id,label:x.name}))}/></label>
            <label className="r9-field">Assigned seller portfolios
-             <Select mode="multiple" value={assignment.sellerIds}
+             <TaskSellerSelect onDenied={denied} aria-label="Assigned seller scope" mode="multiple" value={assignment.sellerIds}
                options={sellers.map(x=>({value:x.id,
                  label:x.name+' ('+x.marketplace+')'}))}
                onChange={x=>update('sellerIds',x)}/></label>
