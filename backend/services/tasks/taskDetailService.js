@@ -115,7 +115,7 @@ function makeTaskDetails({sql,getPool,resolveAccessProfile,security,explicitSell
     .input('version',sql.VarChar(50),result.versionId).input('key',sql.NVarChar(64),result.activityKey).input('rev',sql.Int,result.revision)
     .input('taskRev',sql.Int,result.taskRevision).input('status',sql.VarChar(16),result.status).input('note',sql.NVarChar(2000),result.note).input('actor',sql.VarChar(50),result.actorId)
    ;
-   if(guided)insert.input('result',sql.NVarChar(3000),input.result===null?null:JSON.stringify({value:input.result}));
+   if(guided)insert.input('result',sql.NVarChar(4000),input.result===null?null:JSON.stringify({value:input.result}));
    const inserted=await insert.query("DECLARE @out TABLE(createdAtUtc datetime2(3));INSERT dbo.PemsTaskActivityUpdates(Id,TaskInstanceId,VersionId,ActivityKey,ActivityRevision,TaskRevision,WorkStatus,Note,ActorId"+(guided?',ResultJson':'')+") OUTPUT inserted.CreatedAtUtc INTO @out VALUES(@id,@task,@version,@key,@rev,@taskRev,@status,@note,@actor"+(guided?',@result':'')+");SELECT createdAtUtc FROM @out;");
    result.createdAtUtc=new Date(inserted.recordset[0].createdAtUtc).toISOString();
    await revokeWrite(tx,sql,taskId);

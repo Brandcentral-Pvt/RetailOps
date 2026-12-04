@@ -4,7 +4,7 @@ async function up(pool,sql){
  const tx=new sql.Transaction(pool);await tx.begin();
  try{
   await tx.request().query(`IF OBJECT_ID('dbo.PemsTaskActivityUpdates','U') IS NULL THROW 53901,'Task activity storage required.',1;
-   IF COL_LENGTH('dbo.PemsTaskActivityUpdates','ResultJson') IS NULL ALTER TABLE dbo.PemsTaskActivityUpdates ADD ResultJson nvarchar(3000) NULL;`);
+   IF COL_LENGTH('dbo.PemsTaskActivityUpdates','ResultJson') IS NULL ALTER TABLE dbo.PemsTaskActivityUpdates ADD ResultJson nvarchar(4000) NULL;`);
   await tx.request().query(`IF NOT EXISTS(SELECT 1 FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID('dbo.PemsTaskActivityUpdates') AND name='CK_TaskActivityResultJson')
    ALTER TABLE dbo.PemsTaskActivityUpdates WITH CHECK ADD CONSTRAINT CK_TaskActivityResultJson CHECK(ResultJson IS NULL OR ISJSON(ResultJson)=1);`);
   await tx.request().query(`CREATE OR ALTER TRIGGER dbo.TR_TaskActivityUpdate_GuidedResult ON dbo.PemsTaskActivityUpdates AFTER INSERT AS
