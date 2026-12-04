@@ -48,6 +48,7 @@ function ScheduleEditor({onDone,onClose,onRevoked}){
  const [sellerPage,setSellerPage]=useState(1),[sellerSearch,setSellerSearch]=useState(''),[sellers,setSellers]=useState([]),[sellerTotal,setSellerTotal]=useState(0),[known,setKnown]=useState({});
  const [preview,setPreview]=useState(null),[pending,setPending]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[loading,setLoading]=useState(false),[retry,setRetry]=useState(0);
  const lock=useRef(false);
+ const [routes,setRoutes]=useState(null),[routingBusy,setRoutingBusy]=useState(false);
  const fail=useCallback(e=>{setError(e.message||'Schedule request failed.');if(revoked(e))onRevoked();},[onRevoked]);
  useEffect(()=>{let live=true;const c=new AbortController();setVersions([]);
   tasksApi.canonicalVersions({page,limit:pageSize},{signal:c.signal}).then(r=>{if(live){setVersions((r.data?.versions||[]).filter(v=>v.status==='PUBLISHED'&&!v.retiredAt));setTotal(r.data?.pagination?.total||0);}}).catch(e=>{if(live&&!c.signal.aborted)fail(e);});
@@ -72,10 +73,21 @@ function ScheduleEditor({onDone,onClose,onRevoked}){
  const extra=(key,value)=>{setDraft(old=>({...old,extras:{...old.extras,[key]:value}}));setPreview(null);};
  const changeBrand=(id,key,value)=>{setBrand(old=>({...old,[id]:{...old[id],[key]:value}}));setPreview(null);};
  const sellerOptions=useMemo(()=>Object.entries({...Object.fromEntries(draft.sellerIds.map(id=>[id,known[id]||id])),...Object.fromEntries(sellers.map(s=>[s.Id||s.id,s.Name||s.name||s.Id||s.id]))}).map(([value,label])=>({value,label})),[sellers,draft.sellerIds,known]);
- const canPreview=Boolean(definition&&calendar&&draft.assigneeId&&draft.sellerIds.length&&draft.frequency&&draft.localTime&&draft.missedRun&&draft.startDate&&draft.endDate&&draft.graceMinutes&&draft.reason.trim().length>=5);
+ const routingKey=JSON.stringify([version?.id,[...draft.sellerIds].sort()]);
+ useEffect(()=>{let live=true;const c=new AbortController();setRoutes(null);setRoutingBusy(false);setPreview(null);setDraft(old=>({...old,assigneeId:''}));
+  if(!version||!draft.sellerIds.length)return()=>c.abort();
+  setRoutingBusy(true);
+  tasksApi.r23Routing(draft.sellerIds,version.id,{signal:c.signal}).then(r=>{
+   if(!live||c.signal.aborted)return;const rows=r.data.routes||[];setRoutes({key:routingKey,rows});
+   const people=[...new Set(rows.map(x=>x.assigneeId))];if(people.length===1)setDraft(old=>({...old,assigneeId:people[0]}));
+  }).catch(e=>{if(live&&!c.signal.aborted)fail(e);}).finally(()=>{if(live)setRoutingBusy(false);});
+  return()=>{live=false;c.abort();};
+ },[routingKey,fail,retry]);
+ const eligibleRoutes=routes?.key===routingKey?routes.rows:[],selectedRoute=eligibleRoutes.find(r=>r.assigneeId===draft.assigneeId);
+ const canPreview=Boolean(definition&&calendar&&selectedRoute&&!routingBusy&&draft.assigneeId&&draft.sellerIds.length&&draft.frequency&&draft.localTime&&draft.missedRun&&draft.startDate&&draft.endDate&&draft.graceMinutes&&draft.reason.trim().length>=5);
  function input(){
   const extras=management?draft.extras:report?{brandConfigs:draft.sellerIds.map(sellerId=>({sellerId,walletAccountRef:ads?brand[sellerId]?.walletAccountRef||null:null,walletThresholdMinor:ads?brand[sellerId]?.walletThresholdMinor??null:null,destinationId:brand[sellerId]?.destinationId||null}))}:{};
-  return {versionId:version.id,assigneeId:draft.assigneeId,reviewerId:definition.policy.review.reviewerId,sellerIds:draft.sellerIds,calendarId:calendar.id,calendarRevision:calendar.revision,frequency:draft.frequency,localTime:draft.localTime,weekdays:['WEEKLY','TWICE_WEEKLY'].includes(draft.frequency)?draft.weekdays:null,monthDay:draft.frequency==='MONTHLY'?draft.monthDay:null,missedRun:draft.missedRun,startDate:draft.startDate,endDate:draft.endDate,graceMinutes:draft.graceMinutes,reason:draft.reason,extras};
+  return {versionId:version.id,assigneeId:draft.assigneeId,reviewerId:selectedRoute.reviewerId,sellerIds:draft.sellerIds,calendarId:calendar.id,calendarRevision:calendar.revision,frequency:draft.frequency,localTime:draft.localTime,weekdays:['WEEKLY','TWICE_WEEKLY'].includes(draft.frequency)?draft.weekdays:null,monthDay:draft.frequency==='MONTHLY'?draft.monthDay:null,missedRun:draft.missedRun,startDate:draft.startDate,endDate:draft.endDate,graceMinutes:draft.graceMinutes,reason:draft.reason,extras};
  }
  async function review(){if(lock.current||!canPreview)return;lock.current=true;setBusy(true);setError('');setPreview(null);try{const r=await tasksApi.r18Preview(input());setPreview(r.data);}catch(e){fail(e);}finally{lock.current=false;setBusy(false);}}
  async function activate(){
@@ -94,12 +106,13 @@ function ScheduleEditor({onDone,onClose,onRevoked}){
    {loading&&<Spin/>}
    {definition&&calendar&&<>
     <div className="r18-grid">
-     <Field label="Employee (published policy)"><Select disabled={disabled} value={draft.assigneeId||undefined} options={(definition.policy.assignment?.assigneeIds||[]).map(id=>({value:id,label:id}))} onChange={v=>change('assigneeId',v)}/></Field>
-     <Field label="Independent reviewer (published policy)"><Input readOnly value={definition.policy.review?.reviewerId||'Not configured'}/></Field>
+     <Field label="Assigned employee"><Select disabled={disabled||routingBusy||!eligibleRoutes.length} loading={routingBusy} value={draft.assigneeId||undefined} placeholder="Select sellers first" options={eligibleRoutes.map(r=>({value:r.assigneeId,label:r.assigneeName}))} onChange={v=>change('assigneeId',v)}/></Field>
+     <Field label="Supervisor (reviewer)"><Input readOnly value={selectedRoute?.reviewerName||'Resolved from employee'}/></Field>
      <Field label="Approved calendar"><Input readOnly value={(calendar.name||calendar.id)+' / revision '+calendar.revision+' / '+calendar.timeZone}/></Field>
      <Field label="Published working-minute deadline"><Input readOnly value={definition.policy.deadlines?.workingMinutes??'Not configured'}/></Field>
     </div>
     <Field label="Seller portfolio (search and select up to 20)"><Input.Search disabled={disabled} placeholder="Search Amazon India sellers" onSearch={value=>{setSellerSearch(value);setSellerPage(1);}}/><Select disabled={disabled} mode="multiple" maxCount={20} value={draft.sellerIds} options={sellerOptions} onChange={v=>change('sellerIds',v)}/></Field>
+    {routes?.key===routingKey&&!eligibleRoutes.length&&<Alert type="warning" showIcon message="No eligible seller owner and supervisor match this published version."/>}
     <Pagination size="small" current={sellerPage} pageSize={pageSize} total={sellerTotal} showSizeChanger={false} disabled={disabled} onChange={setSellerPage}/>
     <div className="r18-grid">
      <Field label="Cadence"><Select disabled={disabled} value={draft.frequency||undefined} options={choices(['DAILY','WEEKLY','TWICE_WEEKLY','MONTHLY'])} onChange={v=>change('frequency',v)}/></Field>
