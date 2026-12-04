@@ -186,6 +186,7 @@ test('shared queues and event handlers register without consuming task work', ()
 
 test('shared schedules start before readiness; task timers require explicit enable and reschedule without duplication', async () => {
   const timers = [];
+  let retired = false;
   const pool = { request: () => ({ query: async () => ({ recordset: [] }) }) };
   const scheduler = load('../services/schedulerService.js', {
     'node-cron': { schedule(expression, callback, options) { const timer = { expression, callback, options, stopped: false, stop() { this.stopped = true; } }; timers.push(timer); return timer; } },
@@ -193,6 +194,7 @@ test('shared schedules start before readiness; task timers require explicit enab
     './marketDataSyncService': {}, '../controllers/sellerAsinTrackerController': {}, './autoTagService': {},
     '../utils/logger': logger(), './WebhookService': {}, './queueService': {}, './creatorsApiRateGate': {},
     '../jobs/queueDefinitions': { QUEUES: {} }, './taskRuntimeControl': {}, './syncTracker': {},
+    './tasks/r20Retirement': { enabled: () => retired },
   });
   await scheduler.scheduleJobs();
   assert.ok(scheduler.jobs.ageTagRefresh);
@@ -209,4 +211,15 @@ test('shared schedules start before readiness; task timers require explicit enab
   assert.notEqual(scheduler.jobs.pemsRecurrence, original[0]);
   assert.notEqual(scheduler.jobs.pemsSlaEscalation, original[1]);
   assert.equal(timers.filter(timer => !timer.stopped && ['0 * * * *', '*/30 * * * *'].includes(timer.expression)).length, 2);
+  const retiring = [scheduler.jobs.pemsRecurrence, scheduler.jobs.pemsSlaEscalation];
+  retired = true;
+  await scheduler.reschedule();
+  assert.ok(retiring.every(timer => timer.stopped));
+  assert.equal(scheduler.jobs.pemsRecurrence, undefined);
+  assert.equal(scheduler.jobs.pemsSlaEscalation, undefined);
+  assert.ok(scheduler.jobs.ageTagRefresh);
+  assert.ok(scheduler.jobs.playwrightScraperSync);
+  scheduler.enableTaskSchedules();
+  assert.equal(scheduler.jobs.pemsRecurrence, undefined);
+  assert.equal(scheduler.jobs.pemsSlaEscalation, undefined);
 });
