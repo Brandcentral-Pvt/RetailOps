@@ -43,3 +43,10 @@ test('pause blocks admission but preserves drain writes; archive blocks writes a
  await assert.rejects(legacy.assertDelivery(db('COMPATIBLE',3),{requireEpoch:true}),e=>e.code==='TASKS_JOB_STALE');
  assert.equal((await legacy.assertDelivery(db('COMPATIBLE',0),{requireEpoch:true})).epoch,0);
 });
+
+test('pause requires retention guards before legacy reconciliation begins',()=>{
+ const compatible={...manifest,control:{mode:'COMPATIBLE',epoch:0,installed:true},guardsReady:false};
+ assert.throws(()=>assess(compatible.control,compatible,req(compatible,'PAUSED'),env),/retention guards/);
+ const ready={...compatible,guardsReady:true};
+ assert.equal(assess(ready.control,ready,req(ready,'PAUSED'),env),true);
+});

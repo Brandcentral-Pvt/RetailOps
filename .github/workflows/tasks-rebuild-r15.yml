@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'backend/migrations/137*'
+      - 'backend/migrations/138*'
       - 'backend/services/legacyTaskAdmission.js'
       - 'backend/services/taskRuntimeControl.js'
       - 'backend/services/recurringTaskScheduler.js'
@@ -42,6 +43,7 @@ jobs:
       - name: Check R15 JavaScript and specialist policies
         run: |
           node --check backend/migrations/137_tasks_r15_legacy_admission.js
+          node --check backend/migrations/138_tasks_r15_retain_legacy_records.js
           node --check backend/services/legacyTaskAdmission.js
           node --check backend/services/tasks/r15CutoverService.js
           node --check backend/scripts/tasksR15Cutover.js
