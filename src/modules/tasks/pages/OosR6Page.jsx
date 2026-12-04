@@ -6,7 +6,7 @@ import {useAuth} from '../../../contexts/AuthContext';
 import {useSearchParams,useNavigate} from 'react-router-dom';
 import {ArrowLeft,RefreshCw,PackageSearch,ShieldCheck} from 'lucide-react';
 import tasksApi from '../services/tasksApi';
-const R6LegacyReconciliation=import.meta.env.VITE_TASKS_CLEAN_WORKSPACE==='true'?null:React.lazy(()=>import('../components/R6LegacyReconciliation'));
+const R6LegacyReconciliation=React.lazy(()=>import('../components/R6LegacyReconciliation'));
 import './oosR6.css';
 
 const {TextArea}=Input;
@@ -237,7 +237,7 @@ function TaskFrame({taskId,mode,onBack,onDenied}){
       {detail.reviews?.length>0&&<Card size="small" title="Review history">
         {detail.reviews.map(r=><p key={r.id}><Status value={r.decision}/> {instant(r.createdAtUtc)} | {r.feedback||'No feedback'}</p>)}
       </Card>}
-      {R6LegacyReconciliation&&(mode==='review'||mode==='management')&&
+      {(mode==='review'||mode==='management')&&
         <React.Suspense fallback={<Spin/>}><R6LegacyReconciliation taskId={taskId} taskRevision={task.revision}
           canReview={mode==='review'&&['SUBMITTED','APPROVED'].includes(task.status)}
           onDenied={onDenied}/></React.Suspense>}

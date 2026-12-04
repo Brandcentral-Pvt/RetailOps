@@ -20,17 +20,29 @@ function makeRouter({
  oosBridge=require('./r6OosBridgeRoutes'),
  reconciliation=require('./r6ReconciliationRoutes'),
  loadDownloads=()=>require('./taskViewRoutes'),
+ loadFoundationEvidence=kind=>require(kind==='employee'?'./replacementEmployeeRoutes':'./replacementOversightRoutes'),
  notifications=require('./retainedNotificationRoutes')
 }={}){
  const router=express.Router();
  router.use((req,res,next)=>{res.set('Cache-Control','private, no-store');next();});
  router.use('/r15/cutover',auth,readOnly(archive));
  router.use('/r6/oos',auth,readOnly(oosBridge));
- router.use('/r6/reconciliation',auth,readOnly(reconciliation));
+ // This is the R6 canonical evidence-reconciliation audit, not a legacy
+ // task writer. Its reviewed POST must remain available until R6 is independent.
+ router.use('/r6/reconciliation',auth,reconciliation);
  router.use('/notifications',notifications);
  // No whole legacy instance or OOS writer router is mounted in retirement.
  // Original download middleware is called only for these authenticated reads.
  for(const path of historicalOosReads)router.get(path,auth,(req,res,next)=>loadDownloads()(req,res,next));
+ // Preserve exact existing binary evidence retrieval and its original
+ // resource/role/visibility checks; never mount the foundation write router.
+ for(const kind of ['employee','oversight']){
+  const prefix='/replacement/'+kind;
+  router.use(prefix,(req,res,next)=>{
+   if(!['GET','HEAD'].includes(req.method)||!/^\/tasks\/[A-Za-z0-9_-]{1,50}\/evidence\/[A-Za-z0-9_-]{1,50}\/?$/.test(req.path))return next();
+   return auth(req,res,()=>loadFoundationEvidence(kind)(req,res,next));
+  });
+ }
  router.use(auth,gone);
  return router;
 }
