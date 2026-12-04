@@ -739,7 +739,8 @@ const declared=[
       ]
     ]
   },
-  {"name":"r18ScheduleRoutes","declared":[["get","/status"],["post","/plans/preview"],["get","/plans"],["post","/plans"],["get","/plans/:planId"],["post","/plans/:planId/stop"]]}
+  {"name":"r18ScheduleRoutes","declared":[["get","/status"],["post","/plans/preview"],["get","/plans"],["post","/plans"],["get","/plans/:planId"],["post","/plans/:planId/stop"]]},
+  {"name":"taskDetailRoutes","declared":[["get","/tasks/:taskId"],["post","/tasks/:taskId/activities"]]}
 ];
 beforeEach(()=>{mockActor.value=null;listSellers.mockReset().mockResolvedValue([{Id:'s1',Name:'Seller',Marketplace:'amazon.in'}]);Object.values(svc).forEach(fn=>fn.mockReset().mockResolvedValue({enabled:true}));});
 test('every registered canonical HTTP method and path refuses an unauthenticated request',async()=>{

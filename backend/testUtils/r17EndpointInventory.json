@@ -1846,5 +1846,26 @@
     "service": "coreService",
     "operation": "prepareMaster",
     "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/detail/tasks/:taskId",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "taskDetailService",
+    "operation": "detail",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/detail/tasks/:taskId/activities",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "taskDetailService",
+    "operation": "saveActivity",
+    "kind": "command"
   }
 ]

@@ -6,6 +6,7 @@ import {useAuth} from '../../../contexts/AuthContext';
 import tasksApi from '../services/tasksApi';
 import {TaskTable,taskCount,taskLabel,taskStamp} from './TaskWorkspaceUi';
 import './cleanTaskOperations.css';
+import TaskDetailModal from './TaskDetailModal';
 
 const bucketOptions=[['ALL','All statuses'],['OPEN','Open work'],['REVIEW','Awaiting review'],['APPROVED','Approved'],['OVERDUE','Overdue'],['REWORK','Returned for rework'],['CANCELLED','Cancelled']].map(([value,label])=>({value,label}));
 const actionOptions=['ALL','HANDOFF','CASE','COMMUNICATION','ASP_HANDOFF','DF_EXCEPTION','PO_REQUEST','PERFORMANCE_FINDING','REPORT_ACTION','REPORT_DELIVERY','VERIFICATION'].map(value=>({value,label:value==='ALL'?'All action types':taskLabel(value)}));
@@ -28,6 +29,8 @@ function Metric({label,value,icon:Icon,selected,onClick,tone}){
 function EmptyRows({text}){return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={text}/>;}
 function Dashboard({view,mode,onDenied}){
  const [filters,setFilters]=useState(()=>initial(view)),[search,setSearch]=useState(''),[tab,setTab]=useState(view==='reports'?'summary':'workload');
+ const [openedTask,setOpenedTask]=useState(null);
+ const openTask=(event,id)=>{if(event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;event.preventDefault();setOpenedTask(id);};
  const [stored,setStored]=useState(null),[error,setError]=useState(null),[loading,setLoading]=useState(true),[exporting,setExporting]=useState(false),[exportError,setExportError]=useState('');
  const sequence=useRef(0),controller=useRef(null),exportController=useRef(null);
  const key=JSON.stringify([mode,filters]);
@@ -83,7 +86,7 @@ function Dashboard({view,mode,onDenied}){
   {title:'Sellers',width:95,render:(_,r)=>taskCount(r.sellerCount)},
   {title:'Employee / reviewer',width:180,render:(_,r)=><div className="r19-identity"><strong>{r.assignedTo||'Not assigned'}</strong><span>{r.reviewerId||'Routing required'}</span></div>},
   {title:'Deadline',width:190,render:(_,r)=>taskStamp(r.dueAtUtc)},
-  {title:'Action',width:105,fixed:'right',render:(_,r)=>r.link?<Link to={r.link} className="r19-link">{view==='review'?'Review':'Open'}</Link>:<Typography.Text type="secondary">Unavailable</Typography.Text>}
+  {title:'Action',width:105,fixed:'right',render:(_,r)=>r.link?<Link to={r.link} className="r19-link" onClick={e=>openTask(e,r.id)}>{view==='review'?'Review':'Open'}</Link>:<Typography.Text type="secondary">Unavailable</Typography.Text>}
  ];
  const actionColumns=[
   {title:'Follow-up / workflow',width:240,fixed:'left',render:(_,r)=><div className="r19-identity"><strong>{r.label||taskLabel(r.kind)}</strong><span>{taskLabel(r.profileKey)}</span></div>},
@@ -91,7 +94,7 @@ function Dashboard({view,mode,onDenied}){
   {title:'Seller',width:145,render:(_,r)=>r.sellerId||'Task portfolio'},
   {title:'Owner',width:155,render:(_,r)=>r.ownerId||'Routing required'},
   {title:'Recorded deadline',width:185,render:(_,r)=>taskStamp(r.dueAtUtc)},
-  {title:'Action',fixed:'right',width:100,render:(_,r)=>r.link?<Link className="r19-link" to={r.link}>Inspect</Link>:<Typography.Text type="secondary">Unavailable</Typography.Text>}
+  {title:'Action',fixed:'right',width:100,render:(_,r)=>r.link?<Link className="r19-link" to={r.link} onClick={e=>{if(r.taskId)openTask(e,r.taskId);}}>Inspect</Link>:<Typography.Text type="secondary">Unavailable</Typography.Text>}
  ];
  const profileColumns=[
   {title:'Workflow',width:255,fixed:'left',render:(_,p)=><div className="r19-identity"><strong>{reportProfile(p)}</strong><span>{p.sourceTaskId}</span></div>},
@@ -136,6 +139,7 @@ function Dashboard({view,mode,onDenied}){
    <Metric label="Routing required" value={counts.routingRequired} icon={AlertTriangle}/>
   </div></Card>:showBusy?<Card size="small"><Skeleton active paragraph={{rows:2}} title/></Card>:null}
   <Card size="small" className="r19-content"><Tabs activeKey={tab} onChange={setTab} items={tabs} destroyOnHidden/></Card>
+  {openedTask&&<TaskDetailModal taskId={openedTask} mode={mode} onClose={()=>{setOpenedTask(null);void refresh();}} onChanged={refresh}/>}
  </main>;
 }
 

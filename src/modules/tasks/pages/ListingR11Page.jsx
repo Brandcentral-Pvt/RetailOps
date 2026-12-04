@@ -1,3 +1,5 @@
+import {TaskDetailEntry} from '../components/TaskDetailModal';
+import {useTaskDetail,useTaskDetailLock} from '../components/taskDetailContext';
 import React,{useCallback,useEffect,useState} from 'react';
 import {Alert,Button,Checkbox,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
 import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelect} from '../components/TaskWorkspaceUi';
@@ -23,13 +25,14 @@ const badge=v=><Tag color={
 }>{display(v)}</Tag>;
 function useCommand(refresh,denied){
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[retry,setRetry]=useState(null);
+ const taskDetail=useTaskDetail();useTaskDetailLock(busy||Boolean(retry));
  const run=async(key,body,fn)=>{
    if(busy)return false;
    const payload=retry?.key===key?retry.payload:{requestId:newId(),...body};
    setBusy(true);setError('');
    try{
      const response=await fn(payload);
-     setRetry(null);await refresh?.(response.data);
+     setRetry(null);await refresh?.(response.data);taskDetail?.changed();
      return true;
    }catch(e){
      setError(e?.message||'Listing operation failed. Check the source and revision.');
@@ -217,7 +220,7 @@ function BatchCard({task,attempt:a,mode,readonly=false,superseded,onCorrect,onDo
  {evidence&&<EvidenceDrawer task={task} attempt={a} row={evidence.row} onClose={()=>setEvidence(null)} onDone={onDone} denied={denied}/>}
  </div></Card>;
 }
-function TaskBoard({id,mode,denied,onBack}){
+function RawTaskBoard({id,mode,denied,onBack}){
  const [data,setData]=useState(null),[err,setErr]=useState(''),[editor,setEditor]=useState(null),[sealed,setSealed]=useState(null),[feedback,setFeedback]=useState('');
  const refresh=useCallback(async()=>{try{const r=await tasksApi.r11Task(id);setData(r.data);setErr('');if(mode==='review'&&['SUBMITTED','APPROVED'].includes(r.data.task.status)){const s=await tasksApi.r11Submission(id);setSealed(s.data);}else setSealed(null);}catch(e){if([401,403].includes(e?.status)){setData(null);setSealed(null);denied();}else setErr(e.message);}},[id,mode,denied]);
  useEffect(()=>{setData(null);setSealed(null);void refresh();},[refresh]);
@@ -231,13 +234,20 @@ function TaskBoard({id,mode,denied,onBack}){
  <Alert showIcon type="info" message="Listing evidence, not an automated marketplace writer" description="Approved changes, submission, processing and subsequent observations are distinct milestones."/>
  {err&&<Alert type="error" message={err}/>}
  {cmd.error&&<Alert type="error" message={cmd.error}/>}
- {mode==='employee'&&action&&<div className="r9-buttons"><Button type="primary" loading={cmd.busy} disabled={action==='SUBMIT'&&!disposition.complete} onClick={()=>cmd.run('lifecycle',versioned(task,{action}),b=>tasksApi.r11Command(id,b))}>{display(action)}</Button>{task.status==='IN_PROGRESS'&&<Button onClick={()=>setEditor({})}>{bulk(task)?'Import normalized CSV':'Create manual field diff'}</Button>}</div>}
- <Card size="small"><div className="r9-buttons"><Tag>Active rows {disposition.active.length}</Tag><Tag color="green">Manual matches {disposition.active.filter(x=>x.verification==='MANUALLY_OBSERVED_MATCH').length}</Tag><Tag color="orange">Overdue observations {disposition.active.filter(x=>x.deadlineExceeded).length}</Tag><Tag color="orange">Unresolved {disposition.active.filter(x=>x.verification!=='MANUALLY_OBSERVED_MATCH').length}</Tag></div></Card>
+ {mode==='employee'&&action&&<div className="r9-buttons"><Button type="primary" loading={cmd.busy} disabled={action==='SUBMIT'&&!disposition.complete} onClick={()=>cmd.run('lifecycle',versioned(task,{action}),b=>tasksApi.r11Command(id,b))}>{display(action)}</Button>{task.status==='IN_PROGRESS'&&<Button data-task-section="actions" onClick={()=>setEditor({})}>{bulk(task)?'Import normalized CSV':'Create manual field diff'}</Button>}</div>}
+ <Card data-task-section="items" size="small"><div className="r9-buttons"><Tag>Active rows {disposition.active.length}</Tag><Tag color="green">Manual matches {disposition.active.filter(x=>x.verification==='MANUALLY_OBSERVED_MATCH').length}</Tag><Tag color="orange">Overdue observations {disposition.active.filter(x=>x.deadlineExceeded).length}</Tag><Tag color="orange">Unresolved {disposition.active.filter(x=>x.verification!=='MANUALLY_OBSERVED_MATCH').length}</Tag></div></Card>
  {mode==='review'&&sealed?.complete&&<Card title="Exact sealed final work submission"><Typography.Text type="secondary">{sealed.submission.snapshotHash}</Typography.Text>{sealed.batches.map(b=><BatchCard key={b.id} task={task} attempt={b} mode={mode} readonly superseded={sup(sealed.batches)} denied={denied}/>)}{task.status==='SUBMITTED'&&<><Field label="Final review feedback" rows={3} value={feedback} onChange={setFeedback}/><div className="r9-buttons"><Button type="primary" loading={cmd.busy} onClick={()=>review('APPROVE_WORK')}>Approve work</Button><Button disabled={feedback.trim().length<8} loading={cmd.busy} onClick={()=>review('RETURN_REWORK')}>Return for rework</Button></div></>}</Card>}
  {!(mode==='review'&&sealed?.complete)&&(!batches.length?<Empty description="No listing diffs yet"/>:batches.map(b=><BatchCard key={b.id} task={task} attempt={b} mode={mode} superseded={sup(batches)} onCorrect={setEditor} onDone={refresh} denied={denied}/>))}
  {editor&&<BatchEditor task={task} config={config} portfolio={portfolio} correction={editor} onDone={refresh} onClose={()=>setEditor(null)} denied={denied}/>}
  </div>;
 }
+function TaskBoard(props){
+ return <TaskDetailEntry taskId={props.id} mode={props.mode} onBack={props.onBack} onDenied={props.denied} render={(onBack,onDenied)=><RawTaskBoard {...props} onBack={onBack} denied={onDenied}/>}/>;
+}
+export function TaskDetailWork({taskId,mode,onBack,onDenied,profileKey}){
+ return <RawTaskBoard id={taskId} mode={mode} onBack={onBack} denied={onDenied}/>;
+}
+
 export default function ListingR11Page(){
  const {user,hasPermission}=useAuth(),[params,setParams]=useSearchParams(),navigate=useNavigate();
  const mode=modes.includes(params.get('mode'))?params.get('mode'):'employee';

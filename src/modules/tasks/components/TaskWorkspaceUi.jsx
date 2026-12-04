@@ -4,6 +4,7 @@ import {ChevronLeft,ChevronRight} from 'lucide-react';
 import {cleanTasksWorkspace} from '../utils/cleanWorkspace';
 import tasksApi from '../services/tasksApi';
 import './taskWorkspaceUi.css';
+import {useTaskDetailLock} from './taskDetailContext';
 
 export const taskLabel=value=>value==null||value===''?'Not recorded':String(value).replaceAll('_',' ');
 export const taskCount=value=>value==null||!Number.isFinite(Number(value))?'Not recorded':Number(value).toLocaleString('en-IN');
@@ -39,6 +40,7 @@ export function TaskTable({columns=[],scroll,className,locale,pagination,...prop
 }
 
 export function TaskDrawer({rootClassName,styles,maskClosable,keyboard,children,width,locked=false,closable,onClose,...props}){
+ useTaskDetailLock(props.open===true,'drawer');
  if(!cleanTasksWorkspace)return <AntDrawer {...props} width={width} rootClassName={rootClassName} styles={styles} maskClosable={maskClosable} keyboard={keyboard} closable={closable} onClose={onClose}>{children}</AntDrawer>;
  return <AntDrawer {...props} width={width||'min(720px, 100vw)'} rootClassName={append(rootClassName,'r19-drawer')}
   maskClosable={false} keyboard={!locked&&keyboard!==false} closable={locked?false:closable} onClose={locked?undefined:onClose}

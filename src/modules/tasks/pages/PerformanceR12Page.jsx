@@ -1,3 +1,5 @@
+import {TaskDetailEntry} from '../components/TaskDetailModal';
+import {useTaskDetail,useTaskDetailLock} from '../components/taskDetailContext';
 import {cleanTasksWorkspace} from '../utils/cleanWorkspace';
 import ReportDateRangePicker from '../../../components/common/ReportDateRangePicker';
 import React,{useCallback,useEffect,useRef,useState} from 'react';
@@ -27,13 +29,14 @@ const badge=v=><Tag color={
 }>{display(v)}</Tag>;
 function useCommand(refresh,denied){
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[retry,setRetry]=useState(null);
+ const taskDetail=useTaskDetail();useTaskDetailLock(busy||Boolean(retry));
  const run=async(key,body,fn)=>{
    if(busy)return false;
    const payload=retry?.key===key?retry.payload:{requestId:newId(),...body};
    setBusy(true);setError('');
    try{
      const response=await fn(payload);
-     setRetry(null);await refresh?.(response.data);
+     setRetry(null);await refresh?.(response.data);taskDetail?.changed();
      return true;
    }catch(e){
      setError(e?.message||'Performance operation failed. Check the source and revision.');
@@ -140,7 +143,7 @@ function DecisionDrawer({task,snapshot,config,item,readonly,onClose,onDone,denie
  {cmd.error&&<Alert type="error" message={cmd.error}/>}<Button type="primary" loading={cmd.busy} disabled={note.trim().length<5||(kind!=='NO_ACTION'&&(!owner||!due||next.trim().length<5))||(kind==='LINK_EXISTING'&&!link)} onClick={save}>{cmd.retry?'Retry exact disposition':'Record attributable disposition'}</Button></>}
  </div></Drawer>;
 }
-function TaskBoard({id,mode,denied,onBack}){
+function RawTaskBoard({id,mode,denied,onBack}){
  const globalRange=useDateRange();
  const {hasPermission}=useAuth();
  const [period,setPeriod]=useState({startDate:dateValue(globalRange.startDate),endDate:dateValue(globalRange.endDate)});
@@ -175,9 +178,9 @@ function TaskBoard({id,mode,denied,onBack}){
  {err&&<Alert type="error" showIcon message={err}/>}
  {cmd.error&&<Alert type="error" showIcon message={cmd.error}/>}
  {mode==='employee'&&action&&<div className="r9-buttons"><Button type="primary" loading={cmd.busy} disabled={action==='SUBMIT'&&(!disposition?.complete||!snapshot?.latest)} onClick={()=>cmd.run('lifecycle',versioned(task,{action}),b=>tasksApi.r12Command(id,b))}>{display(action)}</Button></div>}
- {mode==='employee'&&task.status==='IN_PROGRESS'&&<Card title="Capture reviewed reporting period"><div className="r9-stack">{cleanTasksWorkspace?<div className="r9-field"><label htmlFor="r12-report-period">Reporting dates</label><ReportDateRangePicker idPrefix="r12-report-period" ariaLabel="Task reporting dates" startDate={period.startDate} endDate={period.endDate} maxDays={config.maxRangeDays} onDateRangeChange={({startDate,endDate})=>setPeriod({startDate:dateValue(startDate),endDate:dateValue(endDate)})}/></div>:<div className="r9-two"><Field label="Start date" type="date" value={period.startDate} onChange={x=>setPeriod(old=>({...old,startDate:x}))}/><Field label="End date" type="date" value={period.endDate} onChange={x=>setPeriod(old=>({...old,endDate:x}))}/></div>}<div className="r9-buttons"><Button onClick={()=>setPeriod({startDate:dateValue(globalRange.startDate),endDate:dateValue(globalRange.endDate)})}>Use shared GMS date range</Button><Button type="primary" loading={cmd.busy} disabled={!period.startDate||!period.endDate||period.startDate>period.endDate} onClick={()=>cmd.run('capture',versioned(task,{period}),b=>tasksApi.r12Capture(id,b))}>{cmd.retry?'Retry exact capture':'Capture canonical source snapshot'}</Button></div><Typography.Text type="secondary">Maximum {config.maxRangeDays} days. A new capture preserves earlier observations and requires new dispositions. Comparison is the immediately preceding equal-length period.</Typography.Text></div></Card>}
+ {mode==='employee'&&task.status==='IN_PROGRESS'&&<Card data-task-section="capture" title="Capture reviewed reporting period"><div className="r9-stack">{cleanTasksWorkspace?<div className="r9-field"><label htmlFor="r12-report-period">Reporting dates</label><ReportDateRangePicker idPrefix="r12-report-period" ariaLabel="Task reporting dates" startDate={period.startDate} endDate={period.endDate} maxDays={config.maxRangeDays} onDateRangeChange={({startDate,endDate})=>setPeriod({startDate:dateValue(startDate),endDate:dateValue(endDate)})}/></div>:<div className="r9-two"><Field label="Start date" type="date" value={period.startDate} onChange={x=>setPeriod(old=>({...old,startDate:x}))}/><Field label="End date" type="date" value={period.endDate} onChange={x=>setPeriod(old=>({...old,endDate:x}))}/></div>}<div className="r9-buttons"><Button onClick={()=>setPeriod({startDate:dateValue(globalRange.startDate),endDate:dateValue(globalRange.endDate)})}>Use shared GMS date range</Button><Button type="primary" loading={cmd.busy} disabled={!period.startDate||!period.endDate||period.startDate>period.endDate} onClick={()=>cmd.run('capture',versioned(task,{period}),b=>tasksApi.r12Capture(id,b))}>{cmd.retry?'Retry exact capture':'Capture canonical source snapshot'}</Button></div><Typography.Text type="secondary">Maximum {config.maxRangeDays} days. A new capture preserves earlier observations and requires new dispositions. Comparison is the immediately preceding equal-length period.</Typography.Text></div></Card>}
  {!snapshot?<Empty description="No source snapshot has been captured"/>:<>
- <Card size="small" title={submission?'Exact sealed work submission':'Pinned reporting snapshot'} extra={<div className="r9-buttons">{exportable&&<Button size="small" onClick={downloadSnapshot}>Export evidence JSON</Button>}{!submission&&<Select style={{minWidth:150}} value={history||'LATEST'} options={[{value:'LATEST',label:'Latest snapshot'},...data.history.map(h=>({value:h.id,label:'Revision '+h.revision+' / '+stamp(h.capturedAtUtc)}))]} onChange={resetPage(x=>setHistory(x==='LATEST'?'':x))}/>}</div>}>
+ <Card data-task-section="snapshot" size="small" title={submission?'Exact sealed work submission':'Pinned reporting snapshot'} extra={<div className="r9-buttons">{exportable&&<Button size="small" onClick={downloadSnapshot}>Export evidence JSON</Button>}{!submission&&<Select style={{minWidth:150}} value={history||'LATEST'} options={[{value:'LATEST',label:'Latest snapshot'},...data.history.map(h=>({value:h.id,label:'Revision '+h.revision+' / '+stamp(h.capturedAtUtc)}))]} onChange={resetPage(x=>setHistory(x==='LATEST'?'':x))}/>}</div>}>
  <p>Current: {snapshot.meta.window.current.from} to {snapshot.meta.window.current.to} | Previous: {snapshot.meta.window.previous.from} to {snapshot.meta.window.previous.to}</p><p>Captured {stamp(snapshot.meta.capturedAtUtc)} | INR | {snapshot.count} subjects</p><Typography.Paragraph copyable style={{overflowWrap:'anywhere'}}>Source hash: {snapshot.hash}</Typography.Paragraph>{submission&&<Typography.Paragraph copyable style={{overflowWrap:'anywhere'}}>Submission hash: {submission.hash}</Typography.Paragraph>}
  {!snapshot.latest&&!submission&&<Alert type="warning" message="Historical snapshot is read-only"/>}
  <div className="r9-buttons"><Tag>Reviewed {disposition.reviewed}/{disposition.total}</Tag><Tag color={disposition.complete?'green':'orange'}>Ready {disposition.ready}/{disposition.total}</Tag><Tag>Follow-ups {disposition.followups}</Tag><Tag color="orange">Expired {disposition.expired}</Tag><Tag>Blocked target comparisons {disposition.targetBlocked}</Tag></div>
@@ -185,7 +188,7 @@ function TaskBoard({id,mode,denied,onBack}){
  </Card>
  <Card title={'Contribution cohort: '+config.cohortPercent+'% of positive observed '+display(config.rankMetric)} size="small"><Table size="small" rowKey="sellerId" dataSource={snapshot.meta.cohorts||[]} pagination={false} scroll={{x:740}} columns={[{title:'Seller',dataIndex:'sellerId'},{title:'Eligible',dataIndex:'eligibleItems'},{title:'Priority',dataIndex:'priorityItems'},{title:'Unknown',dataIndex:'unknownItems'},{title:'Nonpositive',dataIndex:'nonPositiveItems'},{title:'Incomplete',dataIndex:'incompleteItems'},{title:'Contribution',render:(_,r)=>pct(r.priorityContributionPct)},{title:'Coverage',render:(_,r)=>badge(r.fullCoverage?'OBSERVED_DAYS_COMPLETE':'PARTIAL_DAYS')}]}/></Card>
  <Card title="Active catalog brand breakdown" size="small"><Typography.Text type="secondary">This breakdown follows captured catalog brand assignments. Totals remain unknown if any eligible item lacks complete observed-day coverage.</Typography.Text><Table size="small" rowKey="key" dataSource={snapshot.meta.brandSummaries||[]} pagination={{pageSize:10}} scroll={{x:900}} columns={[{title:'Seller',dataIndex:'sellerId'},{title:'Catalog brand',render:(_,r)=>value(r.brand)},{title:'Eligible',dataIndex:'eligibleItems'},{title:'Current GMS',render:(_,r)=>money(r.currentRevenue)},{title:'Prior GMS',render:(_,r)=>money(r.previousRevenue)},{title:'Units current / prior',render:(_,r)=>number(r.currentUnits)+' / '+number(r.previousUnits)},{title:'Complete current / prior',render:(_,r)=>r.currentCompleteItems+' / '+r.previousCompleteItems+' of '+r.eligibleItems}]}/></Card>
- <Card size="small" title="Full monitoring population">
+ <Card data-task-section="items" size="small" title="Full monitoring population">
  <div className="r9-stack">
  <div className="r9-two"><label className="r9-field">Disposition / cohort filter<Select value={filter} options={options(FILTERS)} onChange={resetPage(setFilter)}/></label><label className="r9-field">Seller portfolio<Select value={seller||'ALL'} options={[{value:'ALL',label:'All assigned sellers'},...portfolio.map(s=>({value:s.Id,label:s.Id}))]} onChange={resetPage(v=>setSeller(v==='ALL'?'':v))}/></label></div>
  <div className="r9-buttons"><Input.Search value={searchDraft} placeholder="Search ASIN, SKU, brand or seller" onChange={e=>setSearchDraft(e.target.value)} onSearch={v=>{setSearch(v);setPage(1);}} allowClear/></div>
@@ -207,6 +210,13 @@ function TaskBoard({id,mode,denied,onBack}){
  {detail&&snapshot&&<DecisionDrawer key={snapshot.id+':'+detail.id} task={task} snapshot={snapshot} config={config} item={detail} readonly={!writable} onClose={()=>setDetail(null)} onDone={refresh} denied={denied}/>}
  </div>;
 }
+function TaskBoard(props){
+ return <TaskDetailEntry taskId={props.id} mode={props.mode} onBack={props.onBack} onDenied={props.denied} render={(onBack,onDenied)=><RawTaskBoard {...props} onBack={onBack} denied={onDenied}/>}/>;
+}
+export function TaskDetailWork({taskId,mode,onBack,onDenied,profileKey}){
+ return <RawTaskBoard id={taskId} mode={mode} onBack={onBack} denied={onDenied}/>;
+}
+
 export default function PerformanceR12Page(){
  const {user,hasPermission}=useAuth(),[params,setParams]=useSearchParams(),navigate=useNavigate();
  const mode=modes.includes(params.get('mode'))?params.get('mode'):'employee';

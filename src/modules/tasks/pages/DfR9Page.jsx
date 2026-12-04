@@ -1,3 +1,5 @@
+import {TaskDetailEntry} from '../components/TaskDetailModal';
+import {useTaskDetail,useTaskDetailLock} from '../components/taskDetailContext';
 import React,{useCallback,useEffect,useState} from 'react';
 import {Alert,Button,Checkbox,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
 import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelect} from '../components/TaskWorkspaceUi';
@@ -38,13 +40,14 @@ const badge=v=><Tag color={
 }>{display(v)}</Tag>;
 function useCommand(refresh,denied){
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[retry,setRetry]=useState(null);
+ const taskDetail=useTaskDetail();useTaskDetailLock(busy||Boolean(retry));
  const run=async(key,body,fn)=>{
    if(busy)return false;
    const payload=retry?.key===key?retry.payload:{requestId:newId(),...body};
    setBusy(true);setError('');
    try{
      const response=await fn(payload);
-     setRetry(null);await refresh?.(response.data);
+     setRetry(null);await refresh?.(response.data);taskDetail?.changed();
      return true;
    }catch(e){
      setError(e?.message||'DF operation failed. Check the source and revision.');
@@ -442,7 +445,7 @@ function BatchDetailsDrawer({task,batch,onClose,denied}){
  </Drawer>;
 }
 
-function TaskFrame({taskId,mode,onBack,denied}){
+function RawTaskFrame({taskId,mode,onBack,denied}){
  const [data,setData]=useState(null),[loading,setLoading]=useState(true),
    [error,setError]=useState(''),[page,setPage]=useState(1),[seller,setSeller]=useState(''),
    [importing,setImporting]=useState(false),[stageItem,setStageItem]=useState(null),
@@ -563,16 +566,16 @@ function TaskFrame({taskId,mode,onBack,denied}){
          {mode==='employee'&&task.status==='REWORK'&&
            <Button onClick={()=>changeStatus('RESTART_REWORK')}>Start rework</Button>}
          {active&&<>
-           <Button onClick={()=>setImporting(true)}>Register source orders</Button>
-           <Button onClick={()=>setBatch(true)}>Label download batch</Button>
-           <Button onClick={()=>setManifest(true)}>Record external manifest</Button>
+           <Button data-task-section="actions" onClick={()=>setImporting(true)}>Register source orders</Button>
+           <Button data-task-section="labels" onClick={()=>setBatch(true)}>Label download batch</Button>
+           <Button data-task-section="manifests" onClick={()=>setManifest(true)}>Record external manifest</Button>
            <Button type="primary" onClick={()=>changeStatus('SUBMIT')}>
              Submit reviewed DF work</Button>
          </>}
        </div>
      </div>
      {cmd.error&&<Alert type="error" showIcon message={cmd.error}/>}
-     {canReview&&<Card size="small" title="Independent source and shipment review"
+     {canReview&&<Card data-task-section="review" size="small" title="Independent source and shipment review"
        data-testid="r9-independent-review">
        <Alert type="warning" showIcon
          message="Approve recorded work, not carrier delivery or automatic dispatch"
@@ -606,7 +609,7 @@ function TaskFrame({taskId,mode,onBack,denied}){
        </div>}
      </Card>}
      <div className="r9-heading">
-       <Typography.Title level={5}>Exact seller, order and shipment due board</Typography.Title>
+       <Typography.Title data-task-section="items" level={5}>Exact seller, order and shipment due board</Typography.Title>
        <Select style={{minWidth:165}} value={seller}
          onChange={value=>{setSeller(value);setPage(1);}}
          options={[{value:'',label:'All assigned sellers'},
@@ -840,6 +843,13 @@ function ManagerSetup({onOpen,denied}){
    </Card>
  </div>;
 }
+function TaskFrame(props){
+ return <TaskDetailEntry taskId={props.taskId} mode={props.mode} onBack={props.onBack} onDenied={props.denied} render={(onBack,onDenied)=><RawTaskFrame {...props} onBack={onBack} denied={onDenied}/>}/>;
+}
+export function TaskDetailWork({taskId,mode,onBack,onDenied,profileKey}){
+ return <RawTaskFrame taskId={taskId} mode={mode} onBack={onBack} denied={onDenied}/>;
+}
+
 export default function DfR9Page(){
  const {user,hasPermission}=useAuth(),[params,setParams]=useSearchParams(),
    navigate=useNavigate();
