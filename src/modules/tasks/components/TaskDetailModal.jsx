@@ -30,7 +30,7 @@ function ActivityEditor({activity,model,onSave,onDenied,onRefresh,focusWork,stal
  const [form,setForm]=useState(()=>newForm(activity)),[pending,setPending]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
  const lock=useRef(false),alive=useRef(true),baseline=useRef(newForm(activity)),revision=useRef(activity.update?.revision||0);
  const dirty=form.status!==baseline.current.status||form.note!==baseline.current.note;
- useTaskDetailLock(Boolean(pending)||busy,'command');useTaskDetailLock(dirty&&!pending,'draft');
+ useTaskDetailLock(Boolean(pending)||busy,'activity-command');useTaskDetailLock(dirty&&!pending,'draft');
  useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
  useEffect(()=>{
   const rev=activity.update?.revision||0;
@@ -76,29 +76,30 @@ function ActivityEditor({activity,model,onSave,onDenied,onRefresh,focusWork,stal
 }
 function Content({taskId,mode,onClose,onChanged}){
  const [data,setData]=useState(null),[loading,setLoading]=useState(true),[error,setError]=useState(''),[accessLost,setAccessLost]=useState(false),[selected,setSelected]=useState(null),[search,setSearch]=useState(''),[locks,setLocks]=useState([]);
- const ref=useRef(new Map()),sequence=useRef(0),controller=useRef(null),work=useRef(null),alive=useRef(true);
+ const ref=useRef(new Map()),sequence=useRef(0),controller=useRef(null),work=useRef(null),alive=useRef(true),accessRevoked=useRef(false);
  const registerLock=useCallback((token,kind)=>{if(kind)ref.current.set(token,kind);else ref.current.delete(token);setLocks([...ref.current.values()]);},[]);
- const clearPrivate=useCallback(()=>{sequence.current++;controller.current?.abort();setData(null);setError('You no longer have access to this task.');setAccessLost(true);setLoading(false);},[]);
+ const clearPrivate=useCallback(()=>{accessRevoked.current=true;sequence.current++;controller.current?.abort();setData(null);setError('You no longer have access to this task.');setAccessLost(true);setLoading(false);},[]);
  const load=useCallback(async()=>{
+  if(accessRevoked.current)return;
   const n=++sequence.current;controller.current?.abort();const c=new AbortController();controller.current=c;setLoading(true);setError('');
   try{
    const r=(await tasksApi.taskDetail(taskId,mode,{signal:c.signal})).data;
    if(n!==sequence.current||c.signal.aborted)return;
    if(r?.task?.id!==taskId||r.mode!==mode||!Array.isArray(r.activities)||!Array.isArray(r.sellers)||!r.template?.versionId||!Object.hasOwn(WORK,r.task.profileKey))throw Error('The saved template is unavailable.');
    setData(r);setSelected(old=>r.activities.some(a=>a.key===old)?old:r.activities.find(a=>!['DONE','SKIPPED'].includes(a.update?.status))?.key||r.activities[0]?.key||null);
-  }catch(e){if(n!==sequence.current||c.signal.aborted)return;if(denied(e)){clearPrivate();return;}setError(e.message||'Task details unavailable.');}
+  }catch(e){if(n!==sequence.current||c.signal.aborted)return;if(denied(e)){clearPrivate();return;}if([404,410].includes(e?.status))setData(null);setError(e.message||'Task details unavailable.');}
   finally{if(n===sequence.current&&!c.signal.aborted)setLoading(false);}
  },[taskId,mode,clearPrivate]);
  useEffect(()=>{alive.current=true;void load();const timer=setInterval(()=>{if(document.visibilityState==='visible')void load();},45000);return()=>{alive.current=false;sequence.current++;controller.current?.abort();clearInterval(timer);};},[load]);
  const changed=useCallback(()=>{if(alive.current)void load();onChanged?.();},[load,onChanged]);
  const close=useCallback(()=>{
   const kinds=[...ref.current.values()];
-  if(kinds.includes('command')||kinds.includes('drawer'))return;
+  if(kinds.includes('command')||kinds.includes('drawer')||kinds.includes('activity-command'))return;
   if(kinds.includes('draft')&&!window.confirm('Close without saving the current changes?'))return;
   onClose();
  },[onClose]);
  const context=useMemo(()=>({registerLock,changed,close}),[registerLock,changed,close]);
- const blocking=locks.includes('command')||locks.includes('drawer');
+ const blocking=locks.includes('command')||locks.includes('drawer')||locks.includes('activity-command');
  const choose=key=>{if(blocking)return;if(locks.includes('draft')&&!window.confirm('Switch activity without saving current changes?'))return;setSelected(key);};
  const focusWork=section=>{
   if(!work.current)return;
@@ -117,7 +118,7 @@ function Content({taskId,mode,onClose,onChanged}){
   {error&&<div className="td-padding"><Alert type="error" showIcon message={error} action={!accessLost&&<Button size="small" loading={loading} onClick={load}>Retry</Button>}/></div>}
   {!data?(loading?<div className="td-padding"><Skeleton active paragraph={{rows:6}}/></div>:<div className="td-padding"><Button onClick={close}>Close</Button></div>):<>
    <header className="td-header"><div className="td-task-title"><Typography.Text type="secondary">{data.template.sourceTaskId} · Template version {data.template.version}</Typography.Text><h2>{data.task.title}</h2><Typography.Text>{data.template.name}</Typography.Text></div><Button icon={<RefreshCw size={15}/>} loading={loading} onClick={load}>Refresh task</Button>
-    <div className="td-meta"><div><small>Priority</small><strong>{data.task.priority||'Not set'}</strong></div><div><small>Due</small><strong>{taskStamp(data.task.dueAtUtc)}</strong></div><div><small>Employee</small><strong>{data.task.assignedTo||'Not assigned'}</strong></div><div><small>Reviewer</small><strong>{data.task.reviewerId||'Not assigned'}</strong></div></div>
+    <div className="td-meta"><div><small>Priority</small><strong>{data.task.priority||'Not set'}</strong></div><div><small>Due</small><strong>{taskStamp(data.task.dueAtUtc)}</strong></div><div><small>Employee</small><strong>{data.task.assignedToName||data.task.assignedTo||'Not assigned'}</strong></div><div><small>Reviewer</small><strong>{data.task.reviewerName||data.task.reviewerId||'Not assigned'}</strong></div></div>
     <div className="td-sellers"><strong>Sellers</strong><Space wrap size={[4,4]}>{data.sellers.map(s=><Tag key={s.id}>{s.name||s.id}</Tag>)}</Space></div>
    </header>
    <div className="td-layout">
@@ -129,9 +130,9 @@ function Content({taskId,mode,onClose,onChanged}){
     </aside>
     <div className="td-main">
      {selectedActivity?<><div className="td-row"><Button size="small" icon={<ArrowLeft size={14}/>} disabled={blocking||index<=0} onClick={()=>choose(data.activities[index-1].key)}>Previous</Button><Typography.Text type="secondary">{index+1} of {data.activities.length}</Typography.Text><Button size="small" icon={<ArrowRight size={14}/>} disabled={blocking||index===data.activities.length-1} onClick={()=>choose(data.activities[index+1].key)}>Next</Button></div>
-      <ActivityEditor key={selectedActivity.key} activity={selectedActivity} model={data} onSave={saveLocal} onDenied={clearPrivate} onRefresh={changed} focusWork={focusWork} stale={Boolean(error)} locked={locks.includes('drawer')}/></>:<Alert showIcon type="info" message="No activities were saved in this version" description="Use the specialist controls. A manager can prepare a new version for future assignments."/>}
+      <ActivityEditor key={selectedActivity.key} activity={selectedActivity} model={data} onSave={saveLocal} onDenied={clearPrivate} onRefresh={changed} focusWork={focusWork} stale={Boolean(error)} locked={locks.includes('drawer')||locks.includes('command')}/></>:<Alert showIcon type="info" message="No activities were saved in this version" description="Use the specialist controls. A manager can prepare a new version for future assignments."/>}
      {data.template.completion&&<details className="td-completion"><summary>What counts as complete</summary><p>{data.template.completion}</p></details>}
-     <section className="td-work" ref={work} data-task-section="work"><div className="td-work-heading"><ClipboardList size={19}/><div><h3>{mode==='review'?'Review task work':'Task work area'}</h3><p>Save task records, submit work and record reviews here.</p></div></div>
+     <section className="td-work" ref={work} data-task-section="work" inert={locks.includes('activity-command')||Boolean(error)?true:undefined}><div className="td-work-heading"><ClipboardList size={19}/><div><h3>{mode==='review'?'Review task work':'Task work area'}</h3><p>Save task records, submit work and record reviews here.</p></div></div>
       {!data.workflowAvailable?<Alert showIcon type="warning" message="This workflow is disabled. Saved activities are read only."/>:<Suspense fallback={<Spin/>}><Work taskId={taskId} profileKey={data.task.profileKey} mode={mode} onBack={close} onDenied={clearPrivate}/></Suspense>}
      </section>
     </div>

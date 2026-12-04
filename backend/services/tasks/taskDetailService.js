@@ -40,9 +40,9 @@ function makeTaskDetails({sql,getPool,resolveAccessProfile,security,explicitSell
   policy.viewMode(user,mode,security);
   const row=(await tx.request().input('id',sql.VarChar(50),contracts.id(taskId)).query(
    "SELECT t.Id,t.Title,t.Priority,t.Status,t.DueDate,t.AssignedTo,t.ReviewerId,t.TemplateId,t.ReplacementVersionId,t.ReplacementRevision,t.ViewDefinitionSnapshot,"+
-   "v.ProfileKey,v.VersionNumber,v.DefinitionJson,v.DefinitionHash FROM dbo.PemsTaskInstances t WITH(UPDLOCK,HOLDLOCK) "+
+   "v.ProfileKey,v.VersionNumber,v.DefinitionJson,v.DefinitionHash,au.FirstName AssignedFirstName,au.LastName AssignedLastName,ru.FirstName ReviewerFirstName,ru.LastName ReviewerLastName FROM dbo.PemsTaskInstances t WITH(UPDLOCK,HOLDLOCK) "+
    "JOIN dbo.PemsTaskTemplateVersions v ON v.Id=t.ReplacementVersionId AND v.TemplateId=t.TemplateId AND v.Status='PUBLISHED' AND v.ContractSchemaVersion=1 "+
-   "JOIN dbo.PemsTaskTemplateProfiles p ON p.TemplateId=t.TemplateId AND p.ProfileKey=v.ProfileKey WHERE t.Id=@id")).recordset[0];
+   "JOIN dbo.PemsTaskTemplateProfiles p ON p.TemplateId=t.TemplateId AND p.ProfileKey=v.ProfileKey LEFT JOIN dbo.Users au ON au.Id=t.AssignedTo LEFT JOIN dbo.Users ru ON ru.Id=t.ReviewerId WHERE t.Id=@id")).recordset[0];
   if(!row||row.Id!==taskId)throw missing('Task with a saved template not found.');
   const profile=policy.profiles.find(p=>p.profileKey===row.ProfileKey);
   if(!profile||!profile.permissions.every(k=>grant(user,k)))throw forbidden();
@@ -79,7 +79,7 @@ function makeTaskDetails({sql,getPool,resolveAccessProfile,security,explicitSell
    const {row,profile,definition,user}=c,workflowAvailable=env[profile.flag]==='true';
    const state=await runtime.currentState({transaction:tx,force:true});
    const sellers=(await tx.request().input('id',sql.VarChar(50),taskId).query("SELECT b.SellerId id,s.Name name,b.MarketplaceSnapshot marketplace FROM dbo.PemsTaskBrands b JOIN dbo.Sellers s ON s.Id=b.SellerId WHERE b.TaskInstanceId=@id ORDER BY s.Name,b.SellerId")).recordset;
-   return {task:{id:row.Id,title:row.Title,status:row.Status,priority:row.Priority,dueAtUtc:row.DueDate,assignedTo:row.AssignedTo,reviewerId:row.ReviewerId,revision:row.ReplacementRevision,profileKey:row.ProfileKey},mode,
+   return {task:{id:row.Id,title:row.Title,status:row.Status,priority:row.Priority,dueAtUtc:row.DueDate,assignedTo:row.AssignedTo,assignedToName:[row.AssignedFirstName,row.AssignedLastName].filter(Boolean).join(' ')||null,reviewerId:row.ReviewerId,reviewerName:[row.ReviewerFirstName,row.ReviewerLastName].filter(Boolean).join(' ')||null,revision:row.ReplacementRevision,profileKey:row.ProfileKey},mode,
     template:{id:row.TemplateId,versionId:row.ReplacementVersionId,version:row.VersionNumber,name:definition.name,description:definition.description,sourceTaskId:profile.sourceTaskId,completion:definition.policy.completion?.criteria||null},
     sellers,activities:project(row,definition,await latest(tx,taskId)),workflowAvailable,
     canUpdate:workflowAvailable&&state.mode!=='RETIRED'&&mode==='employee'&&row.Status==='IN_PROGRESS'&&grant(user,'tasks_execute'),
