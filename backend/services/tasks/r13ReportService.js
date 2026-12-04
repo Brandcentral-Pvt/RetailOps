@@ -1,4 +1,6 @@
 'use strict';
+const routingPolicy=require('./r25RoutingPolicy');
+const r25Scope=require('./r25Scope');
 const {requireSharedMinimum}=require('./evidenceStorage');
 const {assertAssignmentRouting}=require('./assignmentRouting');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
@@ -109,6 +111,7 @@ function makeReportR13({sql,getPool,resolveAccessProfile,security,explicitSeller
  async function authorized(tx,actorId,taskId,mode='view'){
    const user=await actor(tx,actorId),row=await task(tx,taskId);
    const portfolio=await access.taskPortfolio(tx,row.Id);
+   if(user.Id===row.ReviewerId&&user.Id!==row.AssignedTo&&(mode==='review'||!(security.globalUser(user)&&require('./currentAccess').grant(user,'tasks_manage'))))await r25Scope.assertSupervisor(tx,sql,row.AssignedTo,user.Id);
    if(mode==='review'&&(user.Id!==row.ReviewerId||user.Id===row.AssignedTo))
      throw forbidden();
    assertTask(user,row,portfolio,mode,deps);
@@ -175,18 +178,20 @@ function makeReportR13({sql,getPool,resolveAccessProfile,security,explicitSeller
        'Complete Report template policy: '+ready.missingPolicy.join(', '));
      const p=definition.policy;
      if(!report.profiles.includes(definition.profileKey)||p.schedule?.frequency!=='MANUAL'||
-        p.assignment?.strategy!=='EXPLICIT'||p.review?.mode!=='HUMAN'||
-        !p.review?.reviewerId||p.completion?.mode!=='MONITORING_DISPOSITION')
+        !routingPolicy.valid(p)||p.review?.mode!=='HUMAN'||
+        (!routingPolicy.dynamic(p)&&!p.review?.reviewerId)||p.completion?.mode!=='MONITORING_DISPOSITION')
        throw invalid('Report task must use explicit manual admission and independent human review.');
      if(!p.sources?.allowedSourceKeys?.length)throw invalid('Review source keys in canonical Report template.');
      if(p.escalation?.fallbackQueue!==config.fallbackQueue)throw invalid('Report escalation queue must match reviewed canonical fallback queue.');
-     const reviewer=await actor(tx,p.review.reviewerId);
+     if(routingPolicy.dynamic(p)){await r25Scope.schema(tx,sql);}else{
+      const reviewer=await actor(tx,p.review.reviewerId);
      assertCapability(reviewer,'tasks_approve');sourcePermissions(reviewer,config);
      if(p.assignment.assigneeIds?.includes(reviewer.Id))
        throw invalid('Independent Report reviewer cannot also be the worker.');
      for(const id of p.assignment.assigneeIds||[]){
        const employee=await actor(tx,id);assertCapability(employee,'tasks_execute');sourcePermissions(employee,config);
      }
+      }
      await tx.request().input('version',sql.VarChar(50),v.Id)
        .input('json',sql.NVarChar(sql.MAX),JSON.stringify(config))
        .input('hash',sql.Char(64),report.hash(config))
@@ -239,8 +244,7 @@ function makeReportR13({sql,getPool,resolveAccessProfile,security,explicitSeller
      const {v,definition:d}=await version(tx,versionId,true);
      if(v.Status!=='PUBLISHED'||v.IsActive||v.AutoAssign||v.RetiredAt)
        throw conflict('Only an inactive published reviewed Report template can be assigned.');
-     if(d.policy.assignment.assigneeIds?.includes(assigneeId)!==true||
-       d.policy.review.reviewerId!==reviewerId||
+     if(!routingPolicy.matches(d.policy,assigneeId,reviewerId)||
        d.policy.schedule.frequency!=='MANUAL')
        throw conflict('Employee, reviewer and cadence differ from published Report order version.');
      const {policyHash,config}=await pinnedPolicy(tx,v.Id);

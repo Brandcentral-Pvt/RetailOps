@@ -2,6 +2,8 @@
 const {invalid,conflict,forbidden}=require('./corePersistence');
 const {grant}=require('./currentAccess');
 const {id}=require('./canonicalContracts');
+const scope=require('./r25Scope');
+const routing=require('./r25RoutingPolicy');
 const DENIED=new Set(['TASK_FOUNDATION_FORBIDDEN','TASKS_CORE_FORBIDDEN']);
 function sellerIds(input){
  if(!Array.isArray(input)||input.length<1||input.length>20||new Set(input).size!==input.length)throw invalid('Choose one to twenty distinct sellers.');
@@ -20,6 +22,7 @@ async function assertAssignmentRouting(tx,sql,assigneeId,reviewerId,sellers){
  const [supervisors,owned]=q.recordsets;
  if(!supervisors.some(r=>r.UserId===assigneeId&&r.SupervisorId===reviewerId)||
     selected.some(s=>!owned.some(r=>r.UserId===assigneeId&&r.SellerId===s)))throw routeError();
+ await scope.assertAvailable(tx,sql,[assigneeId,reviewerId]);
 }
 function eligible(user,permission,profile){
  return grant(user,'tasks_view')&&grant(user,permission)&&profile.permissions.every(k=>grant(user,k));
@@ -31,7 +34,8 @@ async function candidateRoutes(tx,sql,access,manager,sellers,profile,definition=
  if(rows.length!==selected.length||selected.some(s=>!rows.some(r=>r.Id===s)))throw forbidden();
  access.assertPortfolio(manager,rows,{active:true});
  if(!profile.permissions.every(k=>grant(manager,k)))throw forbidden();
- const pinned=definition?{workers:definition.policy.assignment?.assigneeIds||[],reviewer:definition.policy.review?.reviewerId}:null;
+ if(definition&&routing.internal(definition.policy))throw invalid('Choose an internal team instead of a seller.');
+ const pinned=definition&&!routing.dynamic(definition.policy)?{workers:definition.policy.assignment?.assigneeIds||[],reviewer:definition.policy.review?.reviewerId}:null;
  const candidates=(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(selected)).input('count',sql.Int,selected.length)
   .input('pinned',sql.Bit,!!pinned).input('workers',sql.NVarChar(sql.MAX),JSON.stringify(pinned?.workers||[]))
   .input('reviewer',sql.VarChar(50),pinned?.reviewer||null).query(
@@ -55,8 +59,8 @@ async function candidateRoutes(tx,sql,access,manager,sellers,profile,definition=
   const worker=await current(c.assigneeId),reviewer=await current(c.reviewerId);
   if(!worker||!reviewer||worker.Id!==c.assigneeId||reviewer.Id!==c.reviewerId||
     !eligible(worker,'tasks_execute',profile)||!eligible(reviewer,'tasks_approve',profile))continue;
-  try{access.assertPortfolio(worker,rows,{active:true});access.assertPortfolio(reviewer,rows,{active:true});}
-  catch(e){if(!DENIED.has(e.code))throw e;continue;}
+  try{access.assertPortfolio(worker,rows,{active:true});access.assertPortfolio(reviewer,rows,{active:true});await scope.assertAvailable(tx,sql,[worker.Id,reviewer.Id]);}
+  catch(e){if(!DENIED.has(e.code)&&e.status!==409)throw e;continue;}
   routes.push({assigneeId:c.assigneeId,assigneeName:[c.firstName,c.lastName].filter(Boolean).join(' ')||c.assigneeId,
    reviewerId:c.reviewerId,reviewerName:[c.reviewerFirst,c.reviewerLast].filter(Boolean).join(' ')||c.reviewerId});
  }

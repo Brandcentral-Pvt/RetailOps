@@ -1,4 +1,6 @@
 'use strict';
+const routingPolicy=require('./r25RoutingPolicy');
+const r25Scope=require('./r25Scope');
 const {requireSharedMinimum}=require('./evidenceStorage');
 const {assertAssignmentRouting}=require('./assignmentRouting');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
@@ -127,6 +129,7 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
   async function authorized(tx,actorId,taskId,mode='view'){
     const user=await current(tx,actorId),row=await pinned(tx,taskId);
     const sellers=await access.taskPortfolio(tx,row.Id);
+   if(user.Id===row.ReviewerId&&user.Id!==row.AssignedTo&&(mode==='review'||!(security.globalUser(user)&&require('./currentAccess').grant(user,'tasks_manage'))))await r25Scope.assertSupervisor(tx,sql,row.AssignedTo,user.Id);
     if(mode==='review'&&(user.Id!==row.ReviewerId||user.Id===row.AssignedTo))throw forbidden();
     assertTask(user,row,sellers,mode,dependencies);
     if(mode==='execute')access.assertPortfolio(user,sellers,{active:true});
@@ -184,13 +187,14 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
       if(!ready.policyComplete)throw invalid('Complete OOS template policy: '+ready.missingPolicy.join(', '));
       if(d.profileKey!=='OOS_REPLENISHMENT'||d.policy.review?.mode!=='HUMAN'||
         d.policy.completion?.mode!=='MONITORING_DISPOSITION'||
-        d.policy.assignment?.strategy!=='EXPLICIT'||d.policy.schedule?.frequency!=='MANUAL'||
-        d.policy.sources?.mode===null||!d.policy.review?.reviewerId)
+        !routingPolicy.valid(d.policy)||d.policy.schedule?.frequency!=='MANUAL'||
+        d.policy.sources?.mode===null||(!routingPolicy.dynamic(d.policy)&&!d.policy.review?.reviewerId))
         throw invalid('OOS needs explicit human review, manual assignment and monitoring disposition.');
       const configured=[...(d.policy.sources?.allowedSourceKeys||[])].sort();
       if(JSON.stringify(configured)!==JSON.stringify([...config.sourcePriority].sort())||
         d.policy.escalation?.afterMinutes!==config.escalationAfterMinutes)
         throw invalid('Approved source keys and escalation delay must match the sealed R6 verification policy.');
+      if(routingPolicy.dynamic(d.policy)){await r25Scope.schema(tx,sql);}else{
       const reviewer=await current(tx,d.policy.review.reviewerId);
       assertCapability(reviewer,'tasks_approve');
       if(d.policy.assignment.assigneeIds.includes(reviewer.Id))
@@ -198,6 +202,7 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
       for(const id of d.policy.assignment.assigneeIds){
         const worker=await current(tx,id);
         assertCapability(worker,'tasks_execute');
+      }
       }
       await tx.request().input('version',sql.VarChar(50),v.Id)
         .input('json',sql.NVarChar(sql.MAX),JSON.stringify(config))
@@ -247,8 +252,7 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
       const {v,definition:d}=await version(tx,versionId,true);
       if(v.Status!=='PUBLISHED'||v.IsActive||v.AutoAssign||v.RetiredAt)
         throw conflict('Only published inactive R6 OOS policies can assign work.');
-      if(!d.policy.assignment.assigneeIds.includes(assigneeId)||
-        d.policy.review.reviewerId!==reviewerId)
+      if(!routingPolicy.matches(d.policy,assigneeId,reviewerId))
         throw conflict('Executor/reviewer differs from published OOS policy.');
       const pinnedPolicy=(await tx.request().input('id',sql.VarChar(50),v.Id).query(
         "SELECT ConfigJson,ConfigHash FROM dbo.PemsR6OosPolicies WHERE VersionId=@id"

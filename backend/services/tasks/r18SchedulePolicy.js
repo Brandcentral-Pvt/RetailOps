@@ -1,5 +1,6 @@
 'use strict';
 const contracts=require('./canonicalContracts');
+const routingPolicy=require('./r25RoutingPolicy');
 const planner=require('./r4CalendarPlanner');
 const {invalid,conflict,boundedText}=require('./corePersistence');
 const {profiles}=require('./r14OperationsPolicy');
@@ -71,7 +72,7 @@ function normalizedInput(raw,profileKey){
 }
 function buildPlan({input,definition,templateId,calendar,now}){
  const p=normalizedInput(input,definition.profileKey),policy=definition.policy;
- if(policy.schedule?.frequency!=='MANUAL'||policy.assignment?.strategy!=='EXPLICIT'||!policy.assignment.assigneeIds?.includes(p.assigneeId)||policy.review?.reviewerId!==p.reviewerId)throw conflict('A published explicit manual execution contract with the selected independent people is required.');
+ if(policy.schedule?.frequency!=='MANUAL'||!routingPolicy.matches(policy,p.assigneeId,p.reviewerId))throw conflict('A published explicit manual execution contract with the selected independent people is required.');
  if(p.calendarId!==policy.schedule.calendarId||calendar.id!==p.calendarId||calendar.revision!==p.calendarRevision||calendar.definition.timeZone!==policy.schedule.timeZone)throw conflict('Schedule must pin the published calendar identity, current revision and time zone.');
  if(['ADS_WALLET_REPORT','GMS_DAILY_REPORT'].includes(definition.profileKey)&&calendar.definition.timeZone!=='Asia/Kolkata')throw invalid('India report schedules require Asia/Kolkata.');
  if(!Number.isFinite(now.getTime()))throw invalid('Invalid current clock.');
