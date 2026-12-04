@@ -1,6 +1,7 @@
 'use strict';
 
 const contracts = require('./canonicalContracts');
+const {processGuide}=require('./amazonProcessGuide');
 const { conflict, invalid, missing, error, pagination } = require('./corePersistence');
 const { grant } = require('./currentAccess');
 
@@ -70,7 +71,7 @@ function makeTemplates({ sql, generateId, access, db, enabled, runtimeEnabled = 
     });
   }
   async function listProfiles({ actorId }) {
-    return read(async tx => { await access.administrator(tx, actorId); return { profiles: contracts.profiles() }; });
+    return read(async tx => { await access.administrator(tx, actorId); return { profiles: contracts.profiles().map(profile=>({...profile,processGuide:processGuide(profile.profileKey)})) }; });
   }
   async function validateDefinition({ actorId, definition }) {
     const d = contracts.definition(definition);

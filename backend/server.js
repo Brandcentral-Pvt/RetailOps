@@ -209,6 +209,7 @@ const adsRoutes = require('./routes/adsRoutes');
 // Maintenance mode — returns 503 for /api/* when MAINTENANCE_MODE=true
 app.use(require('./middleware/maintenanceMode'));
 
+app.use('/api/tasks-workspace', require('./routes/tasksWorkspaceRoutes'));
 app.use('/api', dataRoutes);
 app.use('/api/ads', adsRoutes);
 // ✅ Route precedence fix: taskRoutes is the SINGLE owner of /api/tasks.
