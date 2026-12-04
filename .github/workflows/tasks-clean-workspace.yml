@@ -6,6 +6,7 @@ on:
       - 'backend/services/tasks/**'
       - 'backend/routes/tasksWorkspaceRoutes.js'
       - 'backend/testUtils/r16*'
+      - 'backend/__tests__/routes/tasksCleanWorkspaceRoutes.test.js'
       - 'backend/server.js'
       - 'src/modules/tasks/**'
       - 'src/App.jsx'
@@ -23,6 +24,9 @@ jobs:
           node-version: '22'
       - run: node --test backend/testUtils/r16AmazonProcess.node.cjs src/modules/tasks/services/workspaceTransport.test.mjs
       - run: node --check backend/routes/tasksWorkspaceRoutes.js
+      - run: npm run test:tasks-consolidation
+      - run: npm ci --prefix backend
+      - run: npm test --prefix backend -- --runInBand __tests__/routes/tasksCleanWorkspaceRoutes.test.js
   clean-build:
     runs-on: ubuntu-latest
     env:

@@ -8,7 +8,7 @@ afterEach(() => { globalThis.fetch = originalFetch; globalThis.localStorage = or
 function capture() {
   const requests = [];
   globalThis.localStorage = { getItem: () => null };
-  globalThis.fetch = async (url, options) => { requests.push({ url, options }); return { ok: true, json: async () => ({ success: true }) }; };
+  globalThis.fetch = async (url, options) => { requests.push({ url, options }); return { ok: true, json: async () => ({ success: true, data: {} }) }; };
   return requests;
 }
 test('report methods exist and preserve date and seller filters', async () => {

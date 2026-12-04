@@ -14,6 +14,10 @@ Build with VITE_TASKS_CLEAN_WORKSPACE=true only in acceptance environments until
 
 The process guide supplies typed draft activities for each of the fourteen registered profiles and public reference URLs. Company priority, SLA, calendars, tolerances, thresholds, review ownership, account roles, completion evidence and source authorization remain explicit publication requirements. Vendor contractual workflows and actual Seller Central/Vendor Central account permissions require account-specific validation. Draft changes must not rewrite published versions.
 
+## Automated coverage added
+
+The new route matrix enumerates mounted router stacks and checks authentication denial for every declared HTTP method/path, verifies JSON 404 isolation, and checks operations and directory permission/error envelopes. It uses mocked identity and service results, not live SQL. Existing client contract fixtures retain explicit success/data envelopes. CI runs the prior client consolidation suite, the new route suite and a clean-mode build.
+
 ## Acceptance still required
 
 - Enumerate HTTP methods and paths, verify role and seller scope, wrong IDs, malformed payloads, missing sources, idempotency, concurrent commands, pagination, downloads and expected 4xx/5xx handling on real router/service/SQL integration fixtures. Run the prior R1-R15 checks without suppressing failures.

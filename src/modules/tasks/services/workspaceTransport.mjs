@@ -6,7 +6,7 @@ export function isCanonicalPath(path){
 export function workspacePath(path,clean){return clean&&path.startsWith('/pems/')&&isCanonicalPath(path)?path.replace('/pems/','/tasks-workspace/'):path;}
 export function responsePayload(path,response,payload){
   const canonical=isCanonicalPath(path);
-  if(!response.ok||payload?.success===false){const error=new Error(typeof payload?.error==='string'?payload.error:'Request failed ('+response.status+')');error.status=response.status;error.code=payload?.code;error.payload=payload;throw error;}
+  if(!response.ok||payload?.success===false){const error=new Error(typeof payload?.error==='string'?payload.error:typeof payload?.message==='string'?payload.message:'Request failed ('+response.status+')');error.status=response.status;error.code=payload?.code;error.payload=payload;throw error;}
   if(canonical&&(!payload||payload.success!==true||!Object.hasOwn(payload,'data'))){const error=new Error('Invalid task API response.');error.status=502;error.code='TASKS_INVALID_RESPONSE';throw error;}
   return payload;
 }
