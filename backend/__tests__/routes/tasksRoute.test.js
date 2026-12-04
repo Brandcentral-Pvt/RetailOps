@@ -72,7 +72,13 @@ const TASK_ROW = {
     AssignedToLastName: 'Lovelace',
 };
 
-const tasksPool = () => makeFakePool([
+// Explicit installed R15 state; unmatched control queries still fail closed.
+const compatiblePool = routes => makeFakePool([
+    { match: /OBJECT_ID\('dbo\.TasksLegacyAdmission'/, rows: [{ mode: 'COMPATIBLE', epoch: 0 }] },
+    ...routes,
+]);
+
+const tasksPool = () => compatiblePool([
     { match: /COUNT\(\*\) as total FROM Tasks/, rows: [{ total: 1 }] },
     { match: /FROM Tasks t/, rows: [TASK_ROW] },
     { match: /COUNT\(\*\) as count FROM Tasks/, rows: [{ Status: 'To-Do', count: 1 }] },
@@ -200,7 +206,7 @@ describe('task mutations — seller-level access enforcement', () => {
     });
 
     test('restricted user CAN update a task inside their seller scope', async () => {
-        mockState.pool = makeFakePool([
+        mockState.pool = compatiblePool([
             { match: /SELECT TOP 1 SellerId FROM Tasks/, rows: [{ SellerId: 's1' }] },
             { match: /UPDATE Tasks/, rows: [] },
         ]);
@@ -215,7 +221,7 @@ describe('task mutations — seller-level access enforcement', () => {
     });
 
     test('updating a non-existent task returns 404', async () => {
-        mockState.pool = makeFakePool([
+        mockState.pool = compatiblePool([
             { match: /SELECT TOP 1 SellerId FROM Tasks/, rows: [] },
         ]);
         mockState.user = mkUser({ assignedSellers: ['s1'] });
@@ -227,7 +233,7 @@ describe('task mutations — seller-level access enforcement', () => {
     });
 
     test('global roles bypass the seller-scope check', async () => {
-        mockState.pool = makeFakePool([
+        mockState.pool = compatiblePool([
             { match: /UPDATE Tasks/, rows: [] },
         ]);
         mockState.user = mkUser({ role: { name: 'admin' }, assignedSellers: [] });
@@ -255,6 +261,24 @@ describe('task mutations — seller-level access enforcement', () => {
         const res = await request(buildApp()).delete('/api/tasks/t-1');
 
         expect(res.status).toBe(403);
+        expect(mockState.pool.callWhere(/DELETE FROM Tasks/)).toBeNull();
+    });
+});
+
+describe('legacy cutover on task mutations', () => {
+    test.each([['ARCHIVED', 410, 'TASKS_LEGACY_ARCHIVED'], ['MISSING', 503, 'TASKS_LEGACY_CONTROL_UNAVAILABLE']])('rejects %s without writing tasks', async (mode, status, code) => {
+        mockState.user = mkUser({ role: { name: 'admin' } });
+        mockState.pool = makeFakePool([{ match: /OBJECT_ID\('dbo\.TasksLegacyAdmission'/, rows: [{ mode, epoch: 2 }] }]);
+        const res = await request(buildApp()).put('/api/tasks/t-1/status').send({ status: 'Completed' });
+        expect(res.status).toBe(status);
+        expect(res.body.code).toBe(code);
+        expect(mockState.pool.callWhere(/UPDATE Tasks/)).toBeNull();
+    });
+    test('does not invent COMPATIBLE on an empty control response', async () => {
+        mockState.user = mkUser({ role: { name: 'admin' } });
+        mockState.pool = makeFakePool([]);
+        const res = await request(buildApp()).delete('/api/tasks/t-1');
+        expect(res.status).toBe(503);
         expect(mockState.pool.callWhere(/DELETE FROM Tasks/)).toBeNull();
     });
 });
