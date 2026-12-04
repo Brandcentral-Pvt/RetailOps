@@ -1,4 +1,5 @@
 'use strict';
+const {requireSharedMinimum}=require('./evidenceStorage');
 const {assertAssignmentRouting}=require('./assignmentRouting');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
 // DLY-005: real DF source receipts, attributed physical stages and per-order
@@ -1138,6 +1139,7 @@ function makeDfR9({sql,getPool,resolveAccessProfile,security,explicitSeller,
      await grantWrite(tx,sql,row.Id);
      let revision,submissionId=null,itemCount=0,terminal=0,exceptions=0;
      if(action==='SUBMIT'){
+        await requireSharedMinimum(tx,sql,row);
        const records=(await tx.request().input('task',sql.VarChar(50),row.Id).query(
          "SELECT o.Id orderId,o.SellerId sellerId,o.Marketplace marketplace,"+
          "o.SourceAccountId sourceAccountId,o.ExternalOrderId externalOrderId,"+

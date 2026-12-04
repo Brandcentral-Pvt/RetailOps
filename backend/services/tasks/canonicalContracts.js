@@ -200,10 +200,11 @@ function policy(input) {
   }
   if (present(input.evidence)) {
     const v = input.evidence;
-    keys(v, ['requiredKinds', 'minimumCount', 'maxAgeMinutes'], 'evidence policy');
+    keys(v, ['requiredKinds', 'minimumCount', 'maxAgeMinutes', 'sharedFileMinimum'], 'evidence policy');
     out.evidence = { requiredKinds: optional(v.requiredKinds, x => list(x, y => choice(y, EVIDENCE_KINDS, 'evidence kind'), 'evidence kinds', 4).sort()),
       minimumCount: optional(v.minimumCount, x => integer(x, 'required evidence count', 0, 100)),
       maxAgeMinutes: optional(v.maxAgeMinutes, x => integer(x, 'evidence age', 1, 525600)) };
+    if(present(v.sharedFileMinimum))out.evidence.sharedFileMinimum=integer(v.sharedFileMinimum,'required shared files',0,20);
   }
   if (present(input.completion)) {
     const v = input.completion;

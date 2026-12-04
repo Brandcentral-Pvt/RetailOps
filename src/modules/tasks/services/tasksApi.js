@@ -36,11 +36,12 @@ async function callForm(path, formData, { signal } = {}) {
   return responsePayload(path,res,payload);
 }
 
-async function callDownload(path) {
+async function callDownload(path, {signal} = {}) {
   const res = await fetch(`${API_BASE}${workspacePath(path,cleanTasksWorkspace)}`, {
     method: 'GET',
     cache: 'no-store',
     headers: authHeaders(),
+    ...(signal ? {signal} : {}),
   });
   if (!res.ok) {
     const payload = await res.json().catch(() => ({}));
@@ -52,6 +53,30 @@ async function callDownload(path) {
   return res.blob();
 }
 
+// XHR is used only for file transfer progress. The existing authenticated
+// canonical response contract is retained and no credentials appear in URLs.
+function uploadWithProgress(path,form,{signal,onProgress}={}){
+ return new Promise((resolve,reject)=>{
+  const xhr=new XMLHttpRequest();
+  xhr.open('POST',API_BASE+workspacePath(path,cleanTasksWorkspace));
+  for(const [key,value] of Object.entries(authHeaders()))xhr.setRequestHeader(key,value);
+  xhr.timeout=180000;
+  const abort=()=>xhr.abort();
+  const done=()=>signal?.removeEventListener('abort',abort);
+  const fail=(message,status)=>{done();const e=Error(message);if(status)e.status=status;reject(e);};
+  if(signal?.aborted){fail('Upload cancelled.');return;}
+  signal?.addEventListener('abort',abort,{once:true});
+  xhr.upload.onprogress=e=>{if(e.lengthComputable)onProgress?.(Math.min(100,Math.floor(e.loaded*100/e.total)));};
+  xhr.onload=()=>{
+   done();let payload;try{payload=JSON.parse(xhr.responseText);}catch{payload=null;}
+   try{resolve(responsePayload(path,{ok:xhr.status>=200&&xhr.status<300,status:xhr.status},payload));}catch(e){reject(e);}
+  };
+  xhr.onerror=()=>fail('Upload result not confirmed. Retry the same file.');
+  xhr.ontimeout=()=>fail('Upload result not confirmed. Retry the same file.',408);
+  xhr.onabort=()=>fail('Upload cancelled.');
+  try{xhr.send(form);}catch(e){done();reject(e);}
+ });
+}
 const query = params => new URLSearchParams(Object.entries(params || {}).filter(([, value]) => value !== undefined && value !== null && value !== '')).toString();
 const withQuery = (path, params) => { const q = query(params); return q ? `${path}?${q}` : path; };
 const oversightPath = '/pems/replacement/oversight';
@@ -69,6 +94,10 @@ function importForm(file, fields = {}) {
 const versionPath=(templateId,versionId)=>studioPath+'/templates/'+encodeURIComponent(templateId)+'/versions/'+encodeURIComponent(versionId);
 const tasksApi = {
   taskDetail: (id,mode='employee',options={}) => call(withQuery('/tasks-workspace/detail/tasks/'+encodeURIComponent(id),{mode}),options),
+  taskEvidence: (id,mode='employee',options={}) => call(withQuery('/tasks-workspace/detail/tasks/'+encodeURIComponent(id)+'/evidence',{mode}),options),
+  uploadTaskEvidence: (id,file,fields,options={}) => uploadWithProgress('/tasks-workspace/detail/tasks/'+encodeURIComponent(id)+'/evidence',importForm(file,fields),options),
+  withdrawTaskEvidence: (id,evidenceId,body) => call('/tasks-workspace/detail/tasks/'+encodeURIComponent(id)+'/evidence/'+encodeURIComponent(evidenceId)+'/withdraw',{method:'POST',body}),
+  downloadTaskEvidence: (id,evidenceId,mode='employee',options={}) => callDownload(withQuery('/tasks-workspace/detail/tasks/'+encodeURIComponent(id)+'/evidence/'+encodeURIComponent(evidenceId),{mode}),options),
   saveTaskActivity: (id,body) => call('/tasks-workspace/detail/tasks/'+encodeURIComponent(id)+'/activities',{method:'POST',body}),
   r23Templates: (filters={},options={}) => call(withQuery('/tasks-workspace/r23/templates',filters),options),
   r23Routing: (sellerIds,versionId=null,options={}) => call(withQuery('/tasks-workspace/r23/routing',{sellerIds:sellerIds.join(','),...(versionId?{versionId}:{})}),options),

@@ -1,4 +1,5 @@
 'use strict';
+const {requireSharedMinimum}=require('./evidenceStorage');
 const {assertAssignmentRouting}=require('./assignmentRouting');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
 // DLY-0010A/B source-backed listing optimization.
@@ -511,6 +512,7 @@ function makeListingR11({sql,getPool,resolveAccessProfile,security,explicitSelle
      if(row.ReplacementRevision!==expectedRevision||row.Status!==moves[action][0])throw conflict('Listing revision or state changed.');
      let snapshot=null,submissionId=null;
      if(action==='SUBMIT'){
+        await requireSharedMinimum(tx,sql,row);
        const all=await batches(tx,state),disposition=listing.disposition(all,now());if(!disposition.complete)throw invalid('Every active row needs matching later observation or accountable future followup.');
        const last=(await tx.request().input('task',sql.VarChar(50),row.Id).query("SELECT TOP(1) TaskRevision FROM dbo.PemsR11Reviews WHERE TaskInstanceId=@task AND Decision='RETURN_REWORK' ORDER BY TaskRevision DESC")).recordset[0];
        if(last&&!all.some(b=>b.revision>last.TaskRevision||b.events.some(e=>e.revision>last.TaskRevision)))throw conflict('Rework requires new attributable evidence.');

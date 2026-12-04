@@ -740,7 +740,7 @@ const declared=[
     ]
   },
   {"name":"r18ScheduleRoutes","declared":[["get","/status"],["post","/plans/preview"],["get","/plans"],["post","/plans"],["get","/plans/:planId"],["post","/plans/:planId/stop"]]},
-  {"name":"taskDetailRoutes","declared":[["get","/tasks/:taskId"],["post","/tasks/:taskId/activities"]]},
+  {"name":"taskDetailRoutes","declared":[["get","/tasks/:taskId"],["post","/tasks/:taskId/activities"],["get","/tasks/:taskId/evidence"],["post","/tasks/:taskId/evidence"],["post","/tasks/:taskId/evidence/:evidenceId/withdraw"],["get","/tasks/:taskId/evidence/:evidenceId"]]},
   {"name":"r23CreationRoutes","declared":[["get","/templates"],["get","/routing"],["post","/create"]]}
 ];
 beforeEach(()=>{mockActor.value=null;listSellers.mockReset().mockResolvedValue([{Id:'s1',Name:'Seller',Marketplace:'amazon.in'}]);Object.values(svc).forEach(fn=>fn.mockReset().mockResolvedValue({enabled:true}));});

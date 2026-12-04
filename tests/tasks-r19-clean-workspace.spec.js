@@ -220,6 +220,7 @@ test('template-driven modal preserves worklist context and retries the exact act
 });
 
 test('R23 creation modal resolves seller owner and supervisor and retries the exact command',async({page})=>{
+ const reply=(route,data,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify({success:status===200,data,error:status===503?'Command outcome unconfirmed':undefined})});
  await mock(page);
  const template={id:'r4-v',templateId:'r4-template',name:'Daily check template',version:1,profileKey:'MANAGEMENT_REQUEST',priority:'P2',description:'Inspect the seller inventory status.',criteria:'Record the current inventory result.',minimumEvidence:0,activities:2};
  await page.route('**/api/tasks-workspace/r23/templates?*',route=>reply(route,{templates:[template],pagination:{page:1,limit:25,total:1}}));
@@ -243,4 +244,57 @@ test('R23 creation modal resolves seller owner and supervisor and retries the ex
  await expect(modal).toHaveCount(0);
  expect(commands).toHaveLength(2);expect(commands[1]).toEqual(commands[0]);expect(commands[0]).toMatchObject({mode:'TEMPLATE',versionId:'r4-v',sellerIds:['s1'],assigneeId:'worker',reviewerId:'reviewer'});
  await expect(page.getByText('Task created',{exact:true})).toBeVisible();
+});
+
+const r24Reply=(route,data,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify({success:status===200,data,error:status===503?'Upload outcome unconfirmed':status===403?'Access revoked':undefined})});
+function r24Task(mode){
+ const task={id:'task-1',profileKey:'BUY_BOX_RECOVERY',title:'Private scoped task 1',priority:'P2',status:mode==='review'?'SUBMITTED':'IN_PROGRESS',revision:3,dueAtUtc:'2026-12-04T12:00:00Z',assignedTo:'worker',reviewerId:'reviewer',versionId:'r5-v'};
+ return {task,mode,template:{id:'r5',versionId:'r5-v',version:1,sourceTaskId:'DLY-002',name:'Buy Box recovery'},sellers:[{id:'s1',name:'Seller 1'}],activities:[{key:'ROW_21',title:'Buy Box analysis',instructions:'Attach the source report.',required:true,update:null}],canUpdate:mode==='employee',workflowAvailable:false};
+}
+function r24Files(mode,files=[]){
+ return {taskId:'task-1',mode,taskRevision:3,files,canUpload:mode==='employee',scannerConfigured:true,formats:['pdf','png','csv','xlsx','docx'],maxFileBytes:20*1048576,maxTaskBytes:100*1048576,maxFiles:50,maxRoundFiles:20,totalFiles:files.length,totalBytes:files.reduce((n,f)=>n+f.size,0),roundFiles:files.length,requirements:{sharedMinimum:1,sharedCount:files.length,requiredFiles:0,combinedCount:files.length}};
+}
+test('R24 employee uploads evidence with exact retry and activity linkage',async({page})=>{
+ await mock(page,{mode:'employee'});
+ const bytes=Buffer.from('asin,orders\nTEST,42\n'),commands=[];let saved=false;
+ const file={id:'file-1',name:'seller-report.csv',mime:'text/csv',size:bytes.length,activityKey:'ROW_21',createdAtUtc:'2026-12-04T08:00:00Z',sealedRevision:null,canWithdraw:true};
+ await page.route('**/api/tasks-workspace/detail/tasks/task-1?*',route=>r24Reply(route,r24Task('employee')));
+ await page.route('**/api/tasks-workspace/detail/tasks/task-1/evidence?*',route=>r24Reply(route,r24Files('employee',saved?[file]:[])));
+ await page.route('**/api/tasks-workspace/detail/tasks/task-1/evidence',route=>{
+  const body=route.request().postDataBuffer().toString('utf8');commands.push(body);
+  if(commands.length===1)return r24Reply(route,null,503);
+  saved=true;return r24Reply(route,file);
+ });
+ await page.goto('/tasks/my-day');
+ await page.getByRole('row').filter({has:page.getByText('Private scoped task 1',{exact:true})}).getByRole('link',{name:'Open',exact:true}).click();
+ const panel=page.getByTestId('task-evidence-panel');
+ await expect(panel.getByText('Proof files still required')).toBeVisible();
+ await panel.getByRole('button',{name:'Use selected activity'}).click();
+ await panel.locator('input[type=file]').setInputFiles({name:file.name,mimeType:file.mime,buffer:bytes});
+ await panel.getByRole('button',{name:'Upload files',exact:true}).click();
+ await expect(panel.getByRole('button',{name:'Retry same upload'})).toBeVisible();
+ await panel.getByRole('button',{name:'Retry same upload'}).click();
+ await expect(panel.locator('.te-files').getByText(file.name,{exact:true})).toBeVisible();
+ await expect(panel.getByText('Required proof files attached')).toBeVisible();
+ expect(commands).toHaveLength(2);
+ const requestId=body=>/name="requestId"\r\n\r\n([^\r\n]+)/.exec(body)?.[1];
+ expect(requestId(commands[0])).toBeTruthy();expect(requestId(commands[1])).toBe(requestId(commands[0]));
+ expect(commands[0]).toContain('ROW_21');expect(commands[1]).toContain('ROW_21');expect(commands[0]).toContain('filename="seller-report.csv"');
+});
+test('R24 reviewer downloads sealed evidence and loses access after revocation',async({page})=>{
+ await mock(page,{mode:'review'});
+ const bytes=Buffer.from('asin,orders\nTEST,42\n');let revoked=false;
+ const file={id:'file-1',name:'seller-report.csv',mime:'text/csv',size:bytes.length,activityKey:'ROW_21',createdAtUtc:'2026-12-04T08:00:00Z',sealedRevision:3,canWithdraw:false};
+ await page.route('**/api/tasks-workspace/detail/tasks/task-1?*',route=>r24Reply(route,r24Task('review')));
+ await page.route('**/api/tasks-workspace/detail/tasks/task-1/evidence?*',route=>r24Reply(route,r24Files('review',[file])));
+ await page.route('**/api/tasks-workspace/detail/tasks/task-1/evidence/file-1?*',route=>revoked?r24Reply(route,null,403):route.fulfill({status:200,contentType:'application/octet-stream',headers:{'Content-Disposition':'attachment; filename="seller-report.csv"'},body:bytes}));
+ await page.goto('/tasks/reviews');
+ await page.getByRole('row').filter({has:page.getByText('Private scoped task 1',{exact:true})}).getByRole('link',{name:'Review',exact:true}).click();
+ const panel=page.getByTestId('task-evidence-panel');await expect(panel.getByText(file.name,{exact:true})).toBeVisible();
+ await expect(panel.locator('input[type=file]')).toHaveCount(0);await expect(panel.getByRole('button',{name:'Remove',exact:true})).toHaveCount(0);
+ const [download]=await Promise.all([page.waitForEvent('download'),panel.getByRole('button',{name:'Download',exact:true}).click()]);
+ expect(download.suggestedFilename()).toBe(file.name);
+ revoked=true;await panel.getByRole('button',{name:'Download',exact:true}).click();
+ await expect(page.getByText('You no longer have access to this task.')).toBeVisible();
+ await expect(page.getByText(file.name,{exact:true})).toHaveCount(0);
 });

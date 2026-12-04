@@ -1,4 +1,5 @@
 'use strict';
+const {requireSharedMinimum}=require('./evidenceStorage');
 const {assertAssignmentRouting}=require('./assignmentRouting');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
 // DLY-0012 source-backed report optimization.
@@ -642,6 +643,7 @@ function makeReportR13({sql,getPool,resolveAccessProfile,security,explicitSeller
      if(row.ReplacementRevision!==expectedRevision||row.Status!==moves[action][0])throw conflict('Report revision or state changed.');
      let manifest=null,files=[],submissionId=null;
      if(action==='SUBMIT'){
+        await requireSharedMinimum(tx,sql,row);
        const capture=await captureHeader(tx,state);if(!capture)throw invalid('Capture the approved source period for every brand first.');
        const sealedAtUtc=now(),draft=await draftBrands(tx,state,capture);
        if(draft.some(b=>!b.narrativeCurrent||!b.readiness.ready))throw invalid('Every brand requires current source, wallet where applicable, reviewed narrative and accounted exceptions under the published policy.');

@@ -17,7 +17,7 @@ const names = [
  '115_tasks_replacement_foundation','116_tasks_replacement_studio','117_tasks_replacement_execution',
  '118_tasks_buy_box_workspace','119_tasks_replacement_review','120_tasks_runtime_control',
  '121_tasks_canonical_contracts','122_tasks_workbook_import','123_tasks_r4_management',
- '124_tasks_business_calendars','139_tasks_r18_recurring_dispatch','140_tasks_r18_schedule_collation_repair','141_tasks_activity_updates','142_tasks_guided_results',
+ '124_tasks_business_calendars','139_tasks_r18_recurring_dispatch','140_tasks_r18_schedule_collation_repair','141_tasks_activity_updates','142_tasks_guided_results','143_tasks_private_evidence',
 ];
 const migrations = names.map(name => require('../../migrations/' + name));
 const suite = process.env.TASKS_R4_SQL_SMOKE === '1' ? describe : describe.skip;
@@ -63,7 +63,7 @@ async function connect(database){
 
 suite('R4 management requests use the real R1/R2 SQL and current-access boundaries', () => {
   jest.setTimeout(240000);
-  let master,pool,database,svc,studio,calendars,taskDetails,creation,version,taskId,submission,revision;
+  let master,pool,database,svc,studio,calendars,taskDetails,creation,version,taskId,submission,revision,scanAllowed=true;
   const originalFlags = Object.fromEntries(['NODE_ENV','TASKS_R4_MANAGEMENT_ENABLED','TASKS_R4_CALENDAR_ENABLED','TASKS_TEMPLATE_STUDIO_ENABLED',
     'PEMS_REPLACEMENT_FOUNDATION_ENABLED','PEMS_PIN_VIEW_SNAPSHOTS','PEMS_STRICT_ACTIVITY_GATES','PEMS_V2_EXECUTION_ENABLED',
     'TASKS_RUNTIME_CONTROL_ENABLED'].map(x=>[x,process.env[x]]));
@@ -98,7 +98,7 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
     await query('CREATE TABLE dbo.SchemaMigrations(Id varchar(50) PRIMARY KEY,Name nvarchar(200) NOT NULL,AppliedAt datetime2 NOT NULL DEFAULT dbo.GetEnvDate())');
     for(const name of names){await query('INSERT dbo.SchemaMigrations(Id,Name) VALUES(@id,@name)',
       {id:name.slice(0,3),name:name+'.js'});}
-    const deps={sql,getPool:async()=>pool,resolveAccessProfile,security,explicitSeller};
+    const deps={sql,getPool:async()=>pool,resolveAccessProfile,security,explicitSeller,scanEvidence:async()=>scanAllowed,scannerConfigured:()=>true};
     creation=makeCreation(deps);taskDetails=makeTaskDetails(deps);svc=r4.makeManagementR4(deps);studio=makeCore(deps);calendars=calendarService.makeBusinessCalendars(deps);
   });
   afterAll(async()=>{
@@ -437,6 +437,69 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
     expect(history.slots[0].taskId).toBe(linked.taskId);
     await expect(query("DELETE dbo.PemsR18ScheduleSlots WHERE PlanId=@id",{id:p.id})).rejects.toThrow();
     await expect(query("UPDATE dbo.PemsR18SchedulePlans SET ConfigHash=REPLICATE('0',64) WHERE Id=@id",{id:p.id})).rejects.toThrow();
+  });
+  test('R24 uploads, sealed proof, supervisor-only downloads and rework are transaction scoped',async()=>{
+    const d=definition();d.name='R24 private evidence fixture';d.activityExecution='GUIDED_V1';
+    d.policy.evidence={requiredKinds:['FILE'],minimumCount:1,sharedFileMinimum:1};
+    const v=await studio.createDraft({actorId:'admin',requestId:'r24-draft',expectedRevision:0,definition:d});
+    await svc.publish({actorId:'admin',templateId:v.templateId,versionId:v.id,requestId:'r24-publish',expectedRevision:0});
+    const assigned=await svc.assign({actorId:'admin',requestId:'r24-assign',expectedRevision:0,versionId:v.id,
+      assigneeId:'worker',reviewerId:'reviewer',sellerIds:['s1'],dueAtUtc:new Date(Date.now()+86400000).toISOString(),
+      category:'GENERAL',objective:'Review seller report and attach evidence',successCriteria:'Attach scanned evidence and record the actual result',
+      deliverableKind:'TEXT',deliverableLabel:'Work summary',minimumEvidence:1});
+    const id=assigned.id;let rev=assigned.revision;
+    const command=(action,extra={})=>svc.command({actorId:'worker',taskId:id,requestId:crypto.randomUUID().slice(0,30),expectedRevision:rev,action,...extra});
+    const activity=expectedRevision=>taskDetails.saveActivity({actorId:'worker',taskId:id,requestId:crypto.randomUUID().slice(0,30),expectedRevision,taskRevision:rev,activityKey:'deliverable',status:'DONE',note:'Checked the actual file.',result:'Report checked'});
+    const upload=(requestId,file,extra={})=>taskDetails.uploadEvidence({actorId:'worker',taskId:id,requestId,expectedRevision:rev,activityKey:'deliverable',file,...extra});
+    const file={name:'seller-report.csv',mime:'text/csv',bytes:Buffer.from('asin,orders\nTEST,42\n')};
+    rev=(await command('ACCEPT')).revision;rev=(await command('START')).revision;
+    await activity(0);
+    await expect(command('SUBMIT',{output:{value:'Work summary'}})).rejects.toHaveProperty('status',400);
+    await expect(taskDetails.listEvidence({actorId:'colleague',taskId:id})).rejects.toHaveProperty('status',403);
+    await expect(taskDetails.listEvidence({actorId:'reviewer',taskId:id,mode:'review'})).rejects.toHaveProperty('status',403);
+    await expect(upload('r24-foreign',file,{actorId:'colleague'})).rejects.toHaveProperty('status',403);
+    await expect(upload('r24-bad-activity',file,{activityKey:'foreign'})).rejects.toHaveProperty('status',400);
+    await expect(upload('r24-forged-type',{name:'report.pdf',mime:'application/pdf',bytes:file.bytes})).rejects.toHaveProperty('status',400);
+    scanAllowed=false;
+    try{await expect(upload('r24-unscanned',file)).rejects.toHaveProperty('status',503);}
+    finally{scanAllowed=true;}
+    expect((await taskDetails.listEvidence({actorId:'worker',taskId:id})).files).toHaveLength(0);
+    const first=await upload('r24-first',file);
+    expect((await upload('r24-first',file)).id).toBe(first.id);
+    await expect(upload('r24-duplicate',file)).rejects.toHaveProperty('status',409);
+    await expect(taskDetails.downloadEvidence({actorId:'reviewer',taskId:id,evidenceId:first.id,mode:'review'})).rejects.toHaveProperty('status',403);
+    await expect(taskDetails.downloadEvidence({actorId:'worker',taskId:taskId,evidenceId:first.id})).rejects.toHaveProperty('status',404);
+    const removed=await taskDetails.withdrawEvidence({actorId:'worker',taskId:id,evidenceId:first.id,requestId:'r24-withdraw',expectedRevision:rev});
+    expect(removed.withdrawn).toBe(true);
+    await expect(taskDetails.downloadEvidence({actorId:'worker',taskId:id,evidenceId:first.id})).rejects.toHaveProperty('status',404);
+    await expect(command('SUBMIT',{output:{value:'Work summary'}})).rejects.toHaveProperty('status',400);
+    const second=await upload('r24-second',file);
+    expect((await taskDetails.listEvidence({actorId:'worker',taskId:id})).requirements).toMatchObject({sharedMinimum:1,sharedCount:1,requiredFiles:1,combinedCount:1});
+    await expect(query("UPDATE dbo.PemsTaskEvidenceFiles SET FileName=N'forged.csv' WHERE Id=@id",{id:second.id})).rejects.toThrow();
+    rev=(await command('SUBMIT',{output:{value:'Work summary'}})).revision;
+    const reviewed=await taskDetails.listEvidence({actorId:'reviewer',taskId:id,mode:'review'});
+    expect(reviewed.files.map(f=>f.id)).toEqual([second.id]);expect(reviewed.files[0].sealedRevision).toBe(rev);expect(reviewed.canUpload).toBe(false);
+    expect((await taskDetails.downloadEvidence({actorId:'reviewer',taskId:id,evidenceId:second.id,mode:'review'})).bytes).toEqual(file.bytes);
+    await expect(taskDetails.withdrawEvidence({actorId:'worker',taskId:id,evidenceId:second.id,requestId:'r24-sealed-withdraw',expectedRevision:rev})).rejects.toHaveProperty('status',409);
+    await expect(upload('r24-after-submit',file)).rejects.toHaveProperty('status',409);
+    const old=apiPermissions.reviewer;apiPermissions.reviewer=['tasks_view'];
+    try{await expect(taskDetails.downloadEvidence({actorId:'reviewer',taskId:id,evidenceId:second.id,mode:'review'})).rejects.toHaveProperty('status',403);}
+    finally{apiPermissions.reviewer=old;}
+    await query("DELETE dbo.UserSupervisors WHERE UserId='worker' AND SupervisorId='reviewer'");
+    try{await expect(taskDetails.listEvidence({actorId:'reviewer',taskId:id,mode:'review'})).rejects.toHaveProperty('status',403);}
+    finally{await query("INSERT dbo.UserSupervisors VALUES('worker','reviewer')");}
+    const submission=(await svc.detail({actorId:'reviewer',taskId:id})).submissions[0];
+    rev=(await svc.review({actorId:'reviewer',taskId:id,requestId:'r24-rework',expectedRevision:rev,submissionId:submission.id,decision:'REWORK',feedback:'Repeat the report and attach a new file.'})).revision;
+    rev=(await command('RESTART_REWORK')).revision;await activity(1);
+    const reopened=await taskDetails.listEvidence({actorId:'worker',taskId:id});
+    expect(reopened.files[0].sealedRevision).not.toBeNull();expect(reopened.requirements.sharedCount).toBe(0);
+    await expect(command('SUBMIT',{output:{value:'Revised work summary'}})).rejects.toHaveProperty('status',400);
+    const third=await upload('r24-third',{...file,bytes:Buffer.from('asin,orders\nTEST,43\n')});
+    rev=(await command('SUBMIT',{output:{value:'Revised work summary'}})).revision;
+    const all=(await taskDetails.listEvidence({actorId:'reviewer',taskId:id,mode:'review'})).files;
+    expect(all.map(f=>f.id).sort()).toEqual([second.id,third.id].sort());
+    expect(all.find(f=>f.id===third.id).sealedRevision).toBe(rev);
+    await expect(query("DELETE dbo.PemsTaskEvidenceSeals WHERE TaskInstanceId=@id",{id})).rejects.toThrow();
   });
   test('calendar editing can be paused separately without disabling employee management work',async()=>{
     process.env.TASKS_R4_CALENDAR_ENABLED='false';

@@ -19,7 +19,7 @@ const run=handler=>async(req,res)=>{
     const e=normalizeError(error);
     const known=typeof e.code==='string' &&
       (e.code.startsWith('TASKS_')||e.code.startsWith('TASK_FOUNDATION_'));
-    const status=known&&[400,401,403,404,409,410,413,415,503].includes(e.status)?e.status:500;
+    const status=known&&[400,401,403,404,409,410,413,415,422,503].includes(e.status)?e.status:500;
     return res.status(status).json({success:false,code:status===500?'TASKS_R4_UNAVAILABLE':e.code,
       error:status===500?'Management work is unavailable.':e.message});
   }

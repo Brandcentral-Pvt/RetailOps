@@ -1,4 +1,5 @@
 'use strict';
+const {requireSharedMinimum}=require('./evidenceStorage');
 const {assertAssignmentRouting}=require('./assignmentRouting');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
 // R7 DLY-003: canonical INR price dispute workflow. No invented prices,
@@ -691,6 +692,7 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
      await grantWrite(tx,sql,row.Id);
      let revision,submissionId=null,exceptions=0,unavailable=0;
      if(action==='SUBMIT'){
+        await requireSharedMinimum(tx,sql,row);
        const missing=(await tx.request().input('task',sql.VarChar(50),row.Id).query(
          "SELECT COUNT_BIG(*) n FROM dbo.PemsR7AspItems i WHERE i.TaskInstanceId=@task "+
          "AND NOT EXISTS(SELECT 1 FROM dbo.PemsR7Observations o "+

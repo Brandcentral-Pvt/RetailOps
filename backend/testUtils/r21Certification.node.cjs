@@ -6,7 +6,7 @@ const {sameLegacyPopulation}=require('../services/tasks/r20Retirement');
 const sha='a'.repeat(40);
 const fixture=()=>({migrations:[...cert.MIGRATIONS],tables:[...new Set([...cert.GUARDS,...cert.INDEXES].map(x=>x[0]))],guards:cert.GUARDS.map(([table,name])=>({table,name,disabled:false})),indexes:cert.INDEXES.map(([table,name])=>({table,name,disabled:false,hypothetical:false})),profileKeys:profiles.map(p=>p.profileKey),coreReady:true});
 test('required migration receipts, profiles, guard parents and indexes are checked',()=>{
- assert.equal(cert.MIGRATIONS.length,23);assert.equal(cert.schemaAssessment(fixture()).ready,true);
+ assert.equal(cert.MIGRATIONS.length,24);assert.equal(cert.schemaAssessment(fixture()).ready,true);
  for(const patch of [f=>f.migrations.pop(),f=>f.tables.pop(),f=>f.guards[0].disabled=true,f=>f.guards[0].table='Unrelated',f=>f.indexes[0].hypothetical=true,f=>f.indexes.pop(),f=>f.profileKeys.pop(),f=>f.profileKeys.push('FOREIGN_PROFILE'),f=>f.coreReady=false]){
   const f=fixture();patch(f);assert.equal(cert.schemaAssessment(f).ready,false);
  }
@@ -47,7 +47,7 @@ test('archive identity drift blocks retirement; canonical changes do not',()=>{
 test('even a successful machine inspection does not establish operator certification',async()=>{
  const env=Object.fromEntries(cert.FLAGS.map(k=>[k,'true']));
  const good=async()=>({ready:true});
- const dependencies={database:{},runtime:async()=>({ready:true,mode:'OPEN',epoch:1}),schema:good,archive:good,queues:good,buyBoxProvider:()=>({installed:true,adapterKey:'fixture-r5'}),stockProvider:()=>({installed:true,adapterKey:'fixture-r6'})};
+ const dependencies={database:{},runtime:async()=>({ready:true,mode:'OPEN',epoch:1}),schema:good,archive:good,queues:good,buyBoxProvider:()=>({installed:true,adapterKey:'fixture-r5'}),stockProvider:()=>({installed:true,adapterKey:'fixture-r6'}),evidenceScan:async()=>true};
  const input={env,revision:{expected:sha,actual:sha,clean:true},cleanBuild:{ready:true},dependencies};
  const report=await cert.inspect(input);assert.equal(report.machineReady,true);assert.equal(report.certified,false);
  const blocked=await cert.inspect({...input,dependencies:{...dependencies,buyBoxProvider:()=>({installed:false}),schema:async()=>{throw Error('fixture failure');}}});

@@ -140,11 +140,11 @@ function RawTaskDetail({ detail, role, onRefresh, onDenied, onBack }) {
             placeholder="Leave empty when the blocker is resolved" /></label>
           <div className="r4-row"><Button onClick={()=>execute('SAVE')} loading={busy} disabled={!!pending}>Save draft</Button>
             <Button type="primary" onClick={()=>execute('SUBMIT')} loading={busy} disabled={!!pending||Boolean(blocker.trim())||taskDetail?.guidedReady===false}>Submit for independent review</Button></div>
-          <div className="r4-evidence"><strong>Supporting evidence</strong>
+          {!taskDetail?.sharedEvidencePanel&&<div className="r4-evidence"><strong>Supporting evidence (compatibility uploader)</strong>
             <p>{task.minimumEvidence} new file(s) required for submission. PDF, JPEG or PNG, maximum 512 KiB each.</p>
             <Upload beforeUpload={f=>{setFile(f);return false;}} maxCount={1} showUploadList={false}
               accept=".pdf,.jpg,.jpeg,.png"><Button disabled={!!pending||busy} icon={<FilePlus2 size={14} />}>Choose file</Button></Upload>
-            {file && <span>{file.name} <Button size="small" loading={busy} disabled={!!pending} onClick={attach}>Attach evidence</Button></span>}</div></>}
+            {file && <span>{file.name} <Button size="small" loading={busy} disabled={!!pending} onClick={attach}>Attach evidence</Button></span>}</div>}</>}
     </section>}
     {canReview && <section data-task-section="review" className="r4-section"><h3>Independent review</h3><p>Inspect the sealed employee submission and attachments before deciding.</p>
       <TextArea rows={3} value={note} onChange={e=>setNote(e.target.value)} disabled={busy||!!pending}
@@ -159,13 +159,13 @@ function RawTaskDetail({ detail, role, onRefresh, onDenied, onBack }) {
         <strong>Revision {s.revision}</strong><span>{dateValue(s.submittedAtUtc)}</span>
         <p>{typeof s.output?.value==='boolean'?String(s.output.value):String(s.output?.value??'')}</p>
         <small>Output SHA-256: {s.hash?.slice(0,18)}…</small></div>)}</section>}
-    {!!detail.evidence?.length && <section className="r4-section"><h3>Evidence files</h3>
+    {!!detail.evidence?.length && <section className="r4-section"><h3>Earlier evidence files</h3>
       {detail.evidence.map(e=><div className="r4-history-row" key={e.id}><strong>{e.name}</strong>
         <small>{dateValue(e.createdAtUtc)}</small>
         <Button size="small" onClick={async()=>{try{
           const blob=await tasksApi.r4EvidenceDownload(task.id,e.id);
           const u=URL.createObjectURL(blob);const a=document.createElement('a');a.href=u;a.download=e.name;a.click();setTimeout(()=>URL.revokeObjectURL(u),1200);
-        }catch(failure){setError(failure.message);}}}>Download securely</Button></div>)}</section>}
+        }catch(failure){if(commandFailedAccess(failure))onDenied();else setError(failure.message);}}}>Download securely</Button></div>)}</section>}
     {!!detail.reviews?.length && <section className="r4-section"><h3>Review history</h3>
       {detail.reviews.map(r=><p className="r4-history-row" key={r.id}><b>{r.decision}</b> {r.feedback||'No additional feedback'} <small>{dateValue(r.reviewedAtUtc)}</small></p>)}</section>}
     {!!detail.events?.length && <section className="r4-section"><h3>Activity timeline</h3>

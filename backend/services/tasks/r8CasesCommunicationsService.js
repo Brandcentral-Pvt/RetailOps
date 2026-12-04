@@ -1,4 +1,5 @@
 'use strict';
+const {requireSharedMinimum}=require('./evidenceStorage');
 const {assertAssignmentRouting}=require('./assignmentRouting');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
 // R8 DLY-007 and DLY-008: a single shared seller-scoped case and
@@ -1029,6 +1030,7 @@ function makeR8({sql,getPool,resolveAccessProfile,security,explicitSeller,
      await grantWrite(tx,sql,row.Id);
      let revision,submissionId=null,itemCount=0;
      if(action==='SUBMIT'){
+        await requireSharedMinimum(tx,sql,row);
        const lastReturned=(await tx.request().input('task',sql.VarChar(50),row.Id).query(
          "SELECT MAX(CreatedAtUtc) lastReturnedAt FROM dbo.PemsR8Reviews "+
          "WHERE TaskInstanceId=@task AND Decision='RETURN_REWORK'"

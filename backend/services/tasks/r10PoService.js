@@ -1,4 +1,5 @@
 'use strict';
+const {requireSharedMinimum}=require('./evidenceStorage');
 const {assertAssignmentRouting}=require('./assignmentRouting');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
 // DLY-006 source-backed purchase order operations.
@@ -582,6 +583,7 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
      if(row.ReplacementRevision!==expectedRevision||row.Status!==moves[action][0])throw conflict('PO task revision or state changed.');
      let snapshot=null,submissionId=null;
      if(action==='SUBMIT'){
+        await requireSharedMinimum(tx,sql,row);
        const firstPage=await records(tx,state,1,100);
        const total=firstPage.total;
        if(total>200)throw invalid('Submit complete PO lines or accountable request followups, up to 200 lines.');
