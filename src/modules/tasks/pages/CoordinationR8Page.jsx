@@ -1,3 +1,5 @@
+import {TaskDetailEntry} from '../components/TaskDetailModal';
+import {useTaskDetail,useTaskDetailLock} from '../components/taskDetailContext';
 import React,{useCallback,useEffect,useState} from 'react';
 import {Alert,Button,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
 import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelect} from '../components/TaskWorkspaceUi';
@@ -36,13 +38,14 @@ const status=x=><Tag color={
 const twoModes=['employee','review','management'];
 function useAction(done,denied){
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[pending,setPending]=useState(null);
+ const taskDetail=useTaskDetail();useTaskDetailLock(busy||Boolean(pending));
  const execute=async(name,body,fn)=>{
    if(busy)return false;
    const input=pending?.name===name?pending.body:{requestId:reqId(),...body};
    setBusy(true);setError('');
    try{
      const response=await fn(input);
-     setPending(null);await done?.(response.data);
+     setPending(null);await done?.(response.data);taskDetail?.changed();
      return true;
    }catch(e){
      setError(e?.message||'Task coordination operation failed.');
@@ -308,7 +311,7 @@ function EventDrawer({item,task,profile,approvedSources,canWrite,onClose,onDone,
  </Drawer>;
 }
 
-function TaskFrame({taskId,profile,mode,onBack,denied}){
+function RawTaskFrame({taskId,profile,mode,onBack,denied}){
  const [data,setData]=useState(null),[error,setError]=useState(''),[loading,setLoading]=useState(true),
    [page,setPage]=useState(1),[seller,setSeller]=useState(''),
    [adding,setAdding]=useState(false),[eventItem,setEventItem]=useState(null),
@@ -401,7 +404,7 @@ function TaskFrame({taskId,profile,mode,onBack,denied}){
        <Typography.Text type="secondary">
          {data.pagination?.total||0} registered items in this task
        </Typography.Text>
-       <div className="r8-actions">
+       <div data-task-section="actions" className="r8-actions">
          {mode==='employee'&&task.status==='ASSIGNED'&&
            <Button type="primary" onClick={()=>transition('ACCEPT')}>Accept work</Button>}
          {mode==='employee'&&task.status==='ACCEPTED'&&
@@ -443,7 +446,7 @@ function TaskFrame({taskId,profile,mode,onBack,denied}){
        </>}
      </Card>}
      <div className="r8-heading">
-       <Typography.Title level={5}>
+       <Typography.Title data-task-section="items" level={5}>
          {profile==='SUPPORT_CASES'?'Account-qualified support case queue':
            'Seller conversations, response clocks and follow-ups'}
        </Typography.Title>
@@ -620,6 +623,13 @@ function ManagerSetup({profile,onOpen,denied}){
    </Card>
  </div>;
 }
+function TaskFrame(props){
+ return <TaskDetailEntry taskId={props.taskId} mode={props.mode} onBack={props.onBack} onDenied={props.denied} render={(onBack,onDenied)=><RawTaskFrame {...props} onBack={onBack} denied={onDenied}/>}/>;
+}
+export function TaskDetailWork({taskId,mode,onBack,onDenied,profileKey}){
+ return <RawTaskFrame taskId={taskId} mode={mode} onBack={onBack} denied={onDenied} profile={profileKey}/>;
+}
+
 export default function CoordinationR8Page({profileKey='SUPPORT_CASES'}){
  const profile=PROFILE[profileKey]?profileKey:'SUPPORT_CASES';
  const {user,hasPermission}=useAuth();

@@ -1,3 +1,5 @@
+import {TaskDetailEntry} from '../components/TaskDetailModal';
+import {useTaskDetail,useTaskDetailLock} from '../components/taskDetailContext';
 import {cleanTasksWorkspace} from '../utils/cleanWorkspace';
 import React,{useCallback,useEffect,useState} from 'react';
 import {Alert,Button,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
@@ -26,6 +28,7 @@ const timeToUtc=v=>{
 const isDenied=err=>[401,403].includes(err?.status);
 function useCommand(onSuccess,onDenied){
   const [busy,setBusy]=useState(false),[pending,setPending]=useState(null),[error,setError]=useState('');
+ const taskDetail=useTaskDetail();useTaskDetailLock(busy||Boolean(pending));
   const execute=async(name,input,handler)=>{
     if(busy)return;
     const body=pending?.name===name?pending.body:{requestId:uuid(),...input};
@@ -33,7 +36,7 @@ function useCommand(onSuccess,onDenied){
     try{
       const result=await handler(body);
       setPending(null);
-      await onSuccess?.(result.data);
+      await onSuccess?.(result.data);taskDetail?.changed();
     }catch(e){
       setError(e?.message||'OOS operation failed.');
       if(isDenied(e)){setPending(null);onDenied?.();}
@@ -120,7 +123,7 @@ function ActionDrawer({item,task,onClose,onSaved,onDenied}){
     </div>}
   </Drawer>;
 }
-function TaskFrame({taskId,mode,onBack,onDenied}){
+function RawTaskFrame({taskId,mode,onBack,onDenied}){
   const [detail,setDetail]=useState(null),[loading,setLoading]=useState(false),
     [error,setError]=useState(''),[selected,setSelected]=useState(null),
     [page,setPage]=useState(1),[seller,setSeller]=useState(''),[feedback,setFeedback]=useState('');
@@ -197,7 +200,7 @@ function TaskFrame({taskId,mode,onBack,onDenied}){
           description="The worker retries within the approved follow-up policy and escalates unverifiable items instead of inventing recovered stock."/>}
       <div className="r6-heading">
         <div className="r6-muted">{detail.pagination?.total||0} pinned open incident(s) | Independent reviewer {task.reviewerId}</div>
-        <div className="r6-actions">
+        <div data-task-section="actions" className="r6-actions">
           {canWork&&task.status==='ASSIGNED'&&<Button type="primary" onClick={()=>cmd('ACCEPT')}>Accept work</Button>}
           {canWork&&task.status==='ACCEPTED'&&<Button type="primary" onClick={()=>cmd('START')}>Start investigations</Button>}
           {canWork&&task.status==='REWORK'&&<Button onClick={()=>cmd('RESTART_REWORK')}>Start rework</Button>}
@@ -218,7 +221,7 @@ function TaskFrame({taskId,mode,onBack,onDenied}){
       {commands.pending&&<Button onClick={()=>commands.pending.name.startsWith('review:')
         ?review(commands.pending.name.slice(7)):cmd(commands.pending.name.slice(8))}
         loading={commands.busy}>Retry same request safely</Button>}
-      <div className="r6-heading"><Typography.Title level={5}>Affected seller ASINs</Typography.Title>
+      <div data-task-section="items" className="r6-heading"><Typography.Title level={5}>Affected seller ASINs</Typography.Title>
         <Select style={{minWidth:190}} value={seller} onChange={v=>{setSeller(v);setPage(1);}}
           options={[{value:'',label:'All assigned sellers'},
             ...detail.sellers.map(s=>({value:s.id,label:s.id}))]}/></div>
@@ -390,6 +393,13 @@ function ManagerSetup({onOpen,onDenied}){
       <Empty description="No scoped canonical OOS tasks"/>}
   </section>;
 }
+function TaskFrame(props){
+ return <TaskDetailEntry taskId={props.taskId} mode={props.mode} onBack={props.onBack} onDenied={props.onDenied} render={(onBack,onDenied)=><RawTaskFrame {...props} onBack={onBack} onDenied={onDenied}/>}/>;
+}
+export function TaskDetailWork({taskId,mode,onBack,onDenied,profileKey}){
+ return <RawTaskFrame taskId={taskId} mode={mode} onBack={onBack} onDenied={onDenied}/>;
+}
+
 export default function OosR6Page(){
   const {user,hasPermission}=useAuth();
   const [params,setParams]=useSearchParams(),navigate=useNavigate();

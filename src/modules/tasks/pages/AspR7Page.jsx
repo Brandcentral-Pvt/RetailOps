@@ -1,3 +1,5 @@
+import {TaskDetailEntry} from '../components/TaskDetailModal';
+import {useTaskDetail,useTaskDetailLock} from '../components/taskDetailContext';
 import React,{useCallback,useEffect,useState} from 'react';
 import {Alert,Button,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
 import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelect} from '../components/TaskWorkspaceUi';
@@ -17,11 +19,12 @@ const status=x=><Tag color={x==='APPROVED'||x==='IN_TOLERANCE'?'green':
 const scopes=['employee','review','management'];
 function useCommand(refresh,denied){
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[retry,setRetry]=useState(null);
+ const taskDetail=useTaskDetail();useTaskDetailLock(busy||Boolean(retry));
  const run=async(key,body,call)=>{
    if(busy)return;
    const payload=retry?.key===key?retry.payload:{requestId:uid(),...body};
    setBusy(true);setError('');
-   try{const res=await call(payload);setRetry(null);await refresh?.(res.data);return true;}
+   try{const res=await call(payload);setRetry(null);await refresh?.(res.data);taskDetail?.changed();return true;}
    catch(e){setError(e?.message||'The ASP operation failed.');
      if([401,403].includes(e?.status)){setRetry(null);denied?.();}
      else if(!e?.status||e.status>=500)setRetry({key,payload});
@@ -96,7 +99,7 @@ function SourceForm({item,task,handoff,sources=[],onClose,onDone,denied}){
    </div>}
  </Drawer>;
 }
-function Workbench({taskId,mode,onBack,denied}){
+function RawWorkbench({taskId,mode,onBack,denied}){
  const [data,setData]=useState(null),[error,setError]=useState(''),[loading,setLoading]=useState(true),
    [page,setPage]=useState(1),[seller,setSeller]=useState(''),
    [selected,setSelected]=useState(null),[recheck,setRecheck]=useState(null),
@@ -205,7 +208,7 @@ function Workbench({taskId,mode,onBack,denied}){
          {canEdit&&task.status==='ASSIGNED'&&<Button onClick={()=>command('ACCEPT')}>Accept work</Button>}
          {canEdit&&task.status==='ACCEPTED'&&<Button type="primary" onClick={()=>command('START')}>Start comparison</Button>}
          {canEdit&&task.status==='REWORK'&&<Button onClick={()=>command('RESTART_REWORK')}>Start rework</Button>}
-         {canEdit&&task.status==='IN_PROGRESS'&&<Button type="primary" onClick={()=>command('SUBMIT')}>Submit sealed dispute sheet</Button>}
+         {canEdit&&task.status==='IN_PROGRESS'&&<Button data-task-section="actions" type="primary" onClick={()=>command('SUBMIT')}>Submit sealed dispute sheet</Button>}
        </div>
      </div>
      {mode==='review'&&task.status==='SUBMITTED'&&data.submitted&&<Card size="small"
@@ -228,14 +231,14 @@ function Workbench({taskId,mode,onBack,denied}){
          Record reviewed dispute rows</Button>
      </Card>}
      {cmd.error&&<Alert type="error" showIcon message={cmd.error}/>}
-     <div className="r7-heading"><Typography.Title level={5}>Approved vs observed prices</Typography.Title>
+     <div data-task-section="items" className="r7-heading"><Typography.Title level={5}>Approved vs observed prices</Typography.Title>
        <Select value={seller} style={{minWidth:170}} onChange={v=>{setSeller(v);setPage(1);}}
          options={[{value:'',label:'All assigned sellers'},
            ...data.sellers.map(s=>({value:s.id,label:s.id}))]}/></div>
      <Table dataSource={data.items} rowKey="id" columns={columns} size="small"
        scroll={{x:1700}} pagination={{current:page,pageSize:50,total:data.pagination.total,
          showSizeChanger:false,onChange:setPage}}/>
-     {!!data.handoffs?.length&&<Card size="small" title="Approved vendor-manager handoffs">
+     {!!data.handoffs?.length&&<Card data-task-section="handoffs" size="small" title="Approved vendor-manager handoffs">
        {data.handoffs.map(h=><div className="r7-handoff" key={h.id}>
          <div><strong>{h.recipientName}</strong> {status(h.state)}
            <div className="r7-muted">Case {h.caseId} | Vendor ref {h.externalReference}</div>
@@ -260,7 +263,7 @@ function Workbench({taskId,mode,onBack,denied}){
              Recheck observed ASP</Button>}
        </div>)}
      </Card>}
-     {!!data.rechecks?.length&&<Card size="small" title="Post-correction evidence">
+     {!!data.rechecks?.length&&<Card data-task-section="rechecks" size="small" title="Post-correction evidence">
        {data.rechecks.map(r=><div className="r7-handoff" key={r.id}>
          {local(r.observedAtUtc)} {status(r.status)} | {r.receipt}</div>)}
        <Alert type="warning" showIcon message="Reported recheck evidence is not certified marketplace correction"/>
@@ -456,6 +459,13 @@ function ManagerSetup({onOpen,denied}){
    </Card>
  </div>;
 }
+function Workbench(props){
+ return <TaskDetailEntry taskId={props.taskId} mode={props.mode} onBack={props.onBack} onDenied={props.denied} render={(onBack,onDenied)=><RawWorkbench {...props} onBack={onBack} denied={onDenied}/>}/>;
+}
+export function TaskDetailWork({taskId,mode,onBack,onDenied,profileKey}){
+ return <RawWorkbench taskId={taskId} mode={mode} onBack={onBack} denied={onDenied}/>;
+}
+
 export default function AspR7Page(){
  const {user,hasPermission}=useAuth();
  const [params,setParams]=useSearchParams(),navigate=useNavigate();

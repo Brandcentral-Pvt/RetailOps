@@ -1,3 +1,5 @@
+import {TaskDetailEntry} from '../components/TaskDetailModal';
+import {useTaskDetail,useTaskDetailLock} from '../components/taskDetailContext';
 import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {Alert,Button,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
 import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelect,mergeTaskSellers} from '../components/TaskWorkspaceUi';
@@ -24,13 +26,14 @@ const badge=v=><Tag color={
 }>{display(v)}</Tag>;
 function useCommand(refresh,denied){
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[retry,setRetry]=useState(null);
+ const taskDetail=useTaskDetail();useTaskDetailLock(busy||Boolean(retry));
  const run=async(key,body,fn)=>{
    if(busy)return false;
    const payload=retry?.key===key?retry.payload:{requestId:newId(),...body};
    setBusy(true);setError('');
    try{
      const response=await fn(payload);
-     setRetry(null);await refresh?.(response.data);
+     setRetry(null);await refresh?.(response.data);taskDetail?.changed();
      return true;
    }catch(e){
      setError(e?.message||'Report operation failed. Check the source and revision.');
@@ -173,7 +176,7 @@ function DeliveryDrawer({task,item,onClose,onDone,denied}){
  <Button type="primary" loading={cmd.busy} disabled={!f.kind||!f.at||!f.receipt||f.note.trim().length<3} onClick={save}>{cmd.retry?'Retry exact event':'Record delivery evidence'}</Button>
  </div></Drawer>;
 }
-function TaskBoard({id,mode,denied,onBack}){
+function RawTaskBoard({id,mode,denied,onBack}){
  const {hasPermission}=useAuth();
  const [data,setData]=useState(null),[error,setError]=useState(''),[loading,setLoading]=useState(false),[history,setHistory]=useState(''),[file,setFile]=useState(null),[editor,setEditor]=useState(null),[feedback,setFeedback]=useState(''),[filter,setFilter]=useState('ALL');
  const seq=useRef(0);
@@ -197,11 +200,11 @@ function TaskBoard({id,mode,denied,onBack}){
  {cmd.error&&<Alert type="error" showIcon message={cmd.error}/>}
  {data.correctionOfTaskId&&<Alert type="info" message={'Correction of approved task '+data.correctionOfTaskId}/>}
  {mode==='employee'&&action&&<Button type="primary" loading={cmd.busy} disabled={action==='SUBMIT'&&(!capture?.latest||!readiness.complete)} onClick={()=>cmd.run('lifecycle',versioned(task,{action}),b=>tasksApi.r13Command(id,b))}>{display(action)}</Button>}
- {writable&&<Card title="Capture exact report financial sources"><div className="r9-stack"><p>Reviewed report date {reportDate} | Lag {config.lagDays} day(s) | Cutoff {config.cutoffLocal} IST</p>
+ {writable&&<Card data-task-section="capture" title="Capture exact report financial sources"><div className="r9-stack"><p>Reviewed report date {reportDate} | Lag {config.lagDays} day(s) | Cutoff {config.cutoffLocal} IST</p>
  {isImport&&<><Alert type="warning" showIcon message="Normalized Adbrew CSV only" description="This is the internal reviewed contract, not a certified native Adbrew export format. One exact source row per seller and selected performance date; blank metrics stay unknown."/><Button onClick={()=>download('retailops-adbrew-normalized.csv',HEADERS.join(',')+'\r\n','text/csv;charset=utf-8')}>Download normalized CSV header</Button><label className="r9-field">Normalized source CSV<input type="file" accept=".csv,text/csv" onChange={chooseFile}/></label>{file&&<Typography.Text>{file.name}</Typography.Text>}</>}
  <Button type="primary" loading={cmd.busy} disabled={isImport&&!file} onClick={()=>cmd.run('capture',versioned(task,{rawAds:isImport?file.raw:null}),b=>tasksApi.r13Capture(id,b))}>{cmd.retry?'Retry exact capture':'Capture daily report sources'}</Button>
  <Typography.Text type="secondary">A recapture preserves earlier observations and narratives. Reconfirm each brand against the new source.</Typography.Text></div></Card>}
- <Card title={submission?'Exact sealed report submission':'Assigned brand coverage'} extra={!submission&&data.history?.length>0?<Select value={history||'LATEST'} options={[{value:'LATEST',label:'Latest capture'},...data.history.map(h=>({value:h.id,label:'Revision '+h.revision+' / '+stamp(h.capturedAtUtc)}))]} onChange={x=>setHistory(x==='LATEST'?'':x)}/>:null}>
+ <Card data-task-section="items" title={submission?'Exact sealed report submission':'Assigned brand coverage'} extra={!submission&&data.history?.length>0?<Select value={history||'LATEST'} options={[{value:'LATEST',label:'Latest capture'},...data.history.map(h=>({value:h.id,label:'Revision '+h.revision+' / '+stamp(h.capturedAtUtc)}))]} onChange={x=>setHistory(x==='LATEST'?'':x)}/>:null}>
  <div className="r9-buttons"><Tag>Ready brands {readiness.ready}/{readiness.total}</Tag>{badge(distribution.status)}<Tag>Share packages {distribution.artifactCount}</Tag><Tag>Manual delivery confirmations {distribution.confirmed}/{distribution.total}</Tag></div>
  {capture&&<><p>Source captured: {stamp(capture.meta.capturedAtUtc)} | {display(capture.meta.sourceMode)}</p><Typography.Paragraph copyable style={{overflowWrap:'anywhere'}}>Source hash: {capture.hash}</Typography.Paragraph><details><summary>Exact reporting periods and source basis</summary><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{JSON.stringify(capture.meta,null,2)}</pre></details>{!capture.latest&&!submission&&<Alert type="warning" message="Historical source capture is read-only"/>}</>}
  {submission&&<Typography.Paragraph copyable style={{overflowWrap:'anywhere'}}>Sealed report hash: {submission.hash}</Typography.Paragraph>}
@@ -211,13 +214,13 @@ function TaskBoard({id,mode,denied,onBack}){
  <div className="r9-stack">
  <Typography.Text type="secondary">Seller {x.brand.sellerId} | Destination {x.brand.destinationLabel||'Not configured'} {x.brand.destinationChannel||''} {x.brand.destinationId?' / '+x.brand.destinationId:''}</Typography.Text>
  {x.source?<div className="r9-two"><p>{ads?'Ad spend: '+money(x.source.data.ads?.totals?.spend):'Yesterday GMS: '+money(x.source.data.periods?.yesterday?.metrics?.orderedRevenue)}<br/>{ads?'Ads total sales: '+money(x.source.data.ads?.totals?.totalSales):'Last seven days: '+money(x.source.data.periods?.last7?.metrics?.orderedRevenue)}</p><p>{ads?'ACoS: '+pct(x.source.data.ads?.ratios?.acos?.value):'Closed MTD: '+money(x.source.data.periods?.mtd?.metrics?.orderedRevenue)}<br/>{ads?'Source status: '+display(x.source.data.ads?.status):'Target achievement: '+pct(x.source.data.target?.achievementPct)}</p></div>:<Alert type="warning" message="Financial source not captured"/>}
- {ads&&<Card size="small" title="Wallet observation">{badge(x.wallet?.status)}<p>Balance {x.wallet?.balanceMinor==null?'Unknown':money(rupees(x.wallet.balanceMinor))} | Observed {stamp(x.wallet?.balanceObservedAtUtc)} | Threshold {x.wallet?.thresholdMinor==null?'Not configured':money(rupees(x.wallet.thresholdMinor))}</p>{x.wallet?.recharge&&<p>Recharge claim: {money(rupees(x.wallet.recharge.amountMinor))} | {display(x.wallet.recharge.state)} | {stamp(x.wallet.recharge.claimedAtUtc)}</p>}<details><summary>Wallet evidence history ({x.walletEvents?.length||0})</summary>{(x.walletEvents||[]).map(e=><p key={e.id}>{display(e.data.kind)} | {stamp(e.data.observedAtUtc)} | {e.data.receipt} | {e.data.note}</p>)}</details></Card>}
+ {ads&&<Card data-task-section="wallet" size="small" title="Wallet observation">{badge(x.wallet?.status)}<p>Balance {x.wallet?.balanceMinor==null?'Unknown':money(rupees(x.wallet.balanceMinor))} | Observed {stamp(x.wallet?.balanceObservedAtUtc)} | Threshold {x.wallet?.thresholdMinor==null?'Not configured':money(rupees(x.wallet.thresholdMinor))}</p>{x.wallet?.recharge&&<p>Recharge claim: {money(rupees(x.wallet.recharge.amountMinor))} | {display(x.wallet.recharge.state)} | {stamp(x.wallet.recharge.claimedAtUtc)}</p>}<details><summary>Wallet evidence history ({x.walletEvents?.length||0})</summary>{(x.walletEvents||[]).map(e=><p key={e.id}>{display(e.data.kind)} | {stamp(e.data.observedAtUtc)} | {e.data.receipt} | {e.data.note}</p>)}</details></Card>}
  <div>{x.readiness.exceptions.map(f=><Tag key={f} color="orange">{display(f)}</Tag>)}</div>
  {x.narrative?<><p><strong>Seller-facing summary</strong>: {x.narrative.data.shareSummary}</p>{!x.narrativeCurrent&&<Alert type="warning" message="Prior narrative retained; reconfirm against current capture and wallet evidence"/>}<details><summary>Internal validation and action evidence</summary><p>{x.narrative.data.internalNote}</p>{x.narrative.data.findings.map((f,i)=><p key={i}>{display(f.certainty)} / {display(f.category)}: {f.note} {f.receipt||''}</p>)}{x.narrative.data.actions.map((a,i)=><p key={i}>{display(a.flag)} | {a.ownerId} | Due {stamp(a.dueAtUtc)} | {a.nextAction} {a.conversationId?'| Communication '+a.conversationId:''}</p>)}</details></>:<Typography.Text type="secondary">Narrative not yet recorded.</Typography.Text>}
- {x.artifact&&<Card size="small" title="Immutable seller share package"><Typography.Paragraph copyable style={{overflowWrap:'anywhere'}}>{x.artifact.hash}</Typography.Paragraph>{badge(x.deliveryState)}<div className="r9-buttons">{shareAllowed&&<Button onClick={()=>exportFile(x)}>Download approved printable report</Button>}{shareAllowed&&mode==='employee'&&x.brand.destinationId&&x.deliveryState!=='CONFIRMED_MANUAL'&&<Button type="primary" onClick={()=>setEditor({kind:'delivery',sellerId:x.brand.sellerId})}>Record delivery</Button>}</div><details><summary>Manual distribution history ({x.delivery.length})</summary>{x.delivery.map(e=><p key={e.id}>Attempt {e.data.attempt} | {display(e.data.kind)} | {stamp(e.data.occurredAtUtc)} | {e.data.receipt} | {e.data.note}</p>)}</details></Card>}
+ {x.artifact&&<Card data-task-section="delivery" size="small" title="Immutable seller share package"><Typography.Paragraph copyable style={{overflowWrap:'anywhere'}}>{x.artifact.hash}</Typography.Paragraph>{badge(x.deliveryState)}<div className="r9-buttons">{shareAllowed&&<Button onClick={()=>exportFile(x)}>Download approved printable report</Button>}{shareAllowed&&mode==='employee'&&x.brand.destinationId&&x.deliveryState!=='CONFIRMED_MANUAL'&&<Button type="primary" onClick={()=>setEditor({kind:'delivery',sellerId:x.brand.sellerId})}>Record delivery</Button>}</div><details><summary>Manual distribution history ({x.delivery.length})</summary>{x.delivery.map(e=><p key={e.id}>Attempt {e.data.attempt} | {display(e.data.kind)} | {stamp(e.data.occurredAtUtc)} | {e.data.receipt} | {e.data.note}</p>)}</details></Card>}
  </div></Card>)}
  {!shown.length&&<Empty description="No brands match this filter"/>}
- {mode==='review'&&submission&&task.status==='SUBMITTED'&&<Card title="Independent final report review"><Alert type="info" message="Approve exact report work and generated artifacts, not external delivery."/><Field label="Reviewer feedback" rows={3} value={feedback} onChange={setFeedback}/><div className="r9-buttons"><Button type="primary" loading={cmd.busy} onClick={()=>review('APPROVE_WORK')}>Approve report</Button><Button loading={cmd.busy} disabled={feedback.trim().length<8} onClick={()=>review('RETURN_REWORK')}>Return for rework</Button></div></Card>}
+ {mode==='review'&&submission&&task.status==='SUBMITTED'&&<Card data-task-section="review" title="Independent final report review"><Alert type="info" message="Approve exact report work and generated artifacts, not external delivery."/><Field label="Reviewer feedback" rows={3} value={feedback} onChange={setFeedback}/><div className="r9-buttons"><Button type="primary" loading={cmd.busy} onClick={()=>review('APPROVE_WORK')}>Approve report</Button><Button loading={cmd.busy} disabled={feedback.trim().length<8} onClick={()=>review('RETURN_REWORK')}>Return for rework</Button></div></Card>}
  <Card size="small" title="Report submission history">{data.submissionHistory?.length?<Table size="small" rowKey="id" dataSource={data.submissionHistory} pagination={{pageSize:5}} columns={[{title:'Revision',dataIndex:'revision'},{title:'Submitted',render:(_,r)=>stamp(r.submittedAtUtc)},{title:'Review',render:(_,r)=>badge(r.reviewDecision||'PENDING_REVIEW')},{title:'Feedback',dataIndex:'feedback'}]}/>:<Empty description="No sealed reports yet"/>}</Card>
  {selected&&editor.kind==='preview'&&<Drawer open width="min(96vw,960px)" title={'Pinned source preview / '+selected.brand.sellerName} onClose={()=>setEditor(null)}><FinancialPreview source={selected.source.data}/><Card size="small" title="Seller-facing summary"><p>{selected.narrative?.data.shareSummary||'Not recorded'}</p></Card></Drawer>}
  {selected&&editor.kind==='wallet'&&writable&&<WalletDrawer task={task} item={selected} onClose={()=>setEditor(null)} onDone={refresh} denied={denied}/>}
@@ -225,6 +228,13 @@ function TaskBoard({id,mode,denied,onBack}){
  {selected&&editor.kind==='delivery'&&shareAllowed&&mode==='employee'&&<DeliveryDrawer task={task} item={selected} onClose={()=>setEditor(null)} onDone={refresh} denied={denied}/>}
  </div>;
 }
+function TaskBoard(props){
+ return <TaskDetailEntry taskId={props.id} mode={props.mode} onBack={props.onBack} onDenied={props.denied} render={(onBack,onDenied)=><RawTaskBoard {...props} onBack={onBack} denied={onDenied}/>}/>;
+}
+export function TaskDetailWork({taskId,mode,onBack,onDenied,profileKey}){
+ return <RawTaskBoard id={taskId} mode={mode} onBack={onBack} denied={onDenied}/>;
+}
+
 export default function ReportsR13Page(){
  const {user,hasPermission}=useAuth(),[params,setParams]=useSearchParams(),navigate=useNavigate();
  const mode=modes.includes(params.get('mode'))?params.get('mode'):'employee';

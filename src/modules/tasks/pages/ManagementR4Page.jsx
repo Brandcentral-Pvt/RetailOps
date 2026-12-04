@@ -1,3 +1,5 @@
+import {TaskDetailEntry} from '../components/TaskDetailModal';
+import {useTaskDetail,useTaskDetailLock} from '../components/taskDetailContext';
 import {cleanTasksWorkspace} from '../utils/cleanWorkspace';
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -57,7 +59,7 @@ function parseOutput(task, raw) {
   if (task.deliverableKind === 'DECIMAL') return raw === '' || !Number.isFinite(Number(raw)) ? null : {value:Number(raw)};
   return raw === '' ? null : {value:raw};
 }
-function TaskDetail({ detail, role, onRefresh, onDenied, onBack }) {
+function RawTaskDetail({ detail, role, onRefresh, onDenied, onBack }) {
   const task = detail.task;
   const [raw, setRaw] = useState(task.output?.value === undefined ? '' : String(task.output.value));
   const [blocker, setBlocker] = useState(task.blocker || '');
@@ -65,6 +67,7 @@ function TaskDetail({ detail, role, onRefresh, onDenied, onBack }) {
   const [busy, setBusy] = useState(false), [error, setError] = useState(null), [pending, setPending] = useState(null);
   const [file, setFile] = useState(null);
   const dirty = (raw !== (task.output?.value === undefined ? '' : String(task.output.value))) || blocker !== (task.blocker || '');
+  const taskDetail=useTaskDetail();useTaskDetailLock(busy||Boolean(pending));useTaskDetailLock(dirty,'draft');
   useEffect(() => {
     setRaw(task.output?.value === undefined ? '' : String(task.output.value));
     setBlocker(task.blocker || '');
@@ -83,7 +86,7 @@ function TaskDetail({ detail, role, onRefresh, onDenied, onBack }) {
         : type==='evidence' ? await tasksApi.r4Evidence(task.id,body)
         : await tasksApi.r4Command(task.id,body);
       setPending(null); setFile(null); setNote('');
-      await onRefresh(result.data?.revision);
+      await onRefresh(result.data?.revision);taskDetail?.changed();
     }catch(failure){
       if(commandFailedAccess(failure)){setPending(null);onDenied();}
       else if(uncertain(failure))setError('The server result is uncertain. Retry the exact command without editing it.');
@@ -126,7 +129,7 @@ function TaskDetail({ detail, role, onRefresh, onDenied, onBack }) {
       <p className="r4-muted">Seller scope: {detail.sellers.map(s=>s.id).join(', ')}</p></section>
     {error && <Alert type="error" message={error} showIcon style={{marginBottom:14}} action={pending && <Button size="small" onClick={()=>apply(pending.type,pending.body)}>Retry command</Button>} />}
     {pending && <Alert type="warning" style={{marginBottom:14}} message="A command is awaiting confirmation. Do not start another command until its result is known." showIcon />}
-    {canWork && <section className="r4-section"><h3>Work and deliverable</h3>
+    {canWork && <section data-task-section="items" className="r4-section"><h3>Work and deliverable</h3>
       {task.status==='ASSIGNED' ? <Button type="primary" loading={busy} disabled={!!pending} onClick={()=>execute('ACCEPT')}>Accept assignment</Button>
         : task.status==='ACCEPTED'? <Button type="primary" loading={busy} disabled={!!pending} onClick={()=>execute('START')}>Start work</Button>
         : task.status==='REWORK'? <><Alert type="warning" message={detail.reviews?.[0]?.feedback||'Corrections requested'} style={{marginBottom:12}} />
@@ -143,7 +146,7 @@ function TaskDetail({ detail, role, onRefresh, onDenied, onBack }) {
               accept=".pdf,.jpg,.jpeg,.png"><Button disabled={!!pending||busy} icon={<FilePlus2 size={14} />}>Choose file</Button></Upload>
             {file && <span>{file.name} <Button size="small" loading={busy} disabled={!!pending} onClick={attach}>Attach evidence</Button></span>}</div></>}
     </section>}
-    {canReview && <section className="r4-section"><h3>Independent review</h3><p>Inspect the sealed employee submission and attachments before deciding.</p>
+    {canReview && <section data-task-section="review" className="r4-section"><h3>Independent review</h3><p>Inspect the sealed employee submission and attachments before deciding.</p>
       <TextArea rows={3} value={note} onChange={e=>setNote(e.target.value)} disabled={busy||!!pending}
         placeholder="Feedback for correction (required for rework)" maxLength={2000} />
       <div className="r4-row" style={{marginTop:12}}><Button type="primary" loading={busy} disabled={!!pending} onClick={()=>decide('APPROVE')} icon={<ShieldCheck size={14} />}>Approve submitted work</Button>
@@ -282,6 +285,22 @@ function ManagerTools({ onAssigned, onOpenTask, denied }) {
       <p className="r4-muted">Assignments are manual and pinned to the published version. Business outcomes are not auto-verified.</p>
     </section>
   </div>;
+}
+
+function TaskDetail(props){
+ return <TaskDetailEntry taskId={props.detail.task.id} mode={props.role} onBack={props.onBack} onDenied={props.onDenied} render={(onBack,onDenied)=><RawTaskDetail {...props} onBack={onBack} onDenied={onDenied}/>}/>;
+}
+export function TaskDetailWork({taskId,mode,onBack,onDenied}){
+ const [detail,setDetail]=useState(null),[error,setError]=useState(''),[loading,setLoading]=useState(true);
+ const refresh=useCallback(async()=>{
+  setLoading(true);
+  try{const r=await tasksApi.r4Task(taskId);if(r.data?.task?.id!==taskId)throw Error('Task not found.');setDetail(r.data);setError('');}
+  catch(e){if(commandFailedAccess(e)){setDetail(null);onDenied();}else setError(e.message||'Task work unavailable.');}
+  finally{setLoading(false);}
+ },[taskId,onDenied]);
+ useEffect(()=>{void refresh();},[refresh]);
+ if(!detail)return error?<Alert showIcon type="error" message={error} action={<Button onClick={refresh}>Retry</Button>}/>:<Spin/>;
+ return <>{error&&<Alert type="error" message={error}/>}<RawTaskDetail detail={detail} role={mode==='management'?'manager':mode} onRefresh={refresh} onDenied={onDenied} onBack={onBack}/></>;
 }
 
 export default function ManagementR4Page() {

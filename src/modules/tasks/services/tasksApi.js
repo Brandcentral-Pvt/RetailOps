@@ -68,6 +68,8 @@ function importForm(file, fields = {}) {
 }
 const versionPath=(templateId,versionId)=>studioPath+'/templates/'+encodeURIComponent(templateId)+'/versions/'+encodeURIComponent(versionId);
 const tasksApi = {
+  taskDetail: (id,mode='employee',options={}) => call(withQuery('/tasks-workspace/detail/tasks/'+encodeURIComponent(id),{mode}),options),
+  saveTaskActivity: (id,body) => call('/tasks-workspace/detail/tasks/'+encodeURIComponent(id)+'/activities',{method:'POST',body}),
   r18Status: (options={}) => call('/tasks-workspace/r18/schedules/status',options),
   r18Plans: (filters={},options={}) => call(withQuery('/tasks-workspace/r18/schedules/plans',filters),options),
   r18Detail: (id,options={}) => call('/tasks-workspace/r18/schedules/plans/'+encodeURIComponent(id),options),

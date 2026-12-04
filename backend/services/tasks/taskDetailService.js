@@ -104,7 +104,7 @@ function makeTaskDetails({sql,getPool,resolveAccessProfile,security,explicitSell
    const inserted=await tx.request().input('id',sql.VarChar(50),result.id).input('task',sql.VarChar(50),taskId)
     .input('version',sql.VarChar(50),result.versionId).input('key',sql.NVarChar(64),result.activityKey).input('rev',sql.Int,result.revision)
     .input('taskRev',sql.Int,result.taskRevision).input('status',sql.VarChar(16),result.status).input('note',sql.NVarChar(2000),result.note).input('actor',sql.VarChar(50),result.actorId)
-    .query("INSERT dbo.PemsTaskActivityUpdates(Id,TaskInstanceId,VersionId,ActivityKey,ActivityRevision,TaskRevision,WorkStatus,Note,ActorId) OUTPUT inserted.CreatedAtUtc createdAtUtc VALUES(@id,@task,@version,@key,@rev,@taskRev,@status,@note,@actor)");
+    .query("DECLARE @out TABLE(createdAtUtc datetime2(3));INSERT dbo.PemsTaskActivityUpdates(Id,TaskInstanceId,VersionId,ActivityKey,ActivityRevision,TaskRevision,WorkStatus,Note,ActorId) OUTPUT inserted.CreatedAtUtc INTO @out VALUES(@id,@task,@version,@key,@rev,@taskRev,@status,@note,@actor);SELECT createdAtUtc FROM @out;");
    result.createdAtUtc=new Date(inserted.recordset[0].createdAtUtc).toISOString();
    await revokeWrite(tx,sql,taskId);
    await db.audit(tx,{kind:'ACTIVITY_UPDATE',resourceId:taskId,taskId,actorId:user.Id,action:'ACTIVITY_UPDATE_SAVED',details:{activityKey:result.activityKey,activityRevision:result.revision,taskRevision:result.taskRevision,status:result.status,updateId:result.id}});

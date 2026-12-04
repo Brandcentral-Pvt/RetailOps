@@ -1,3 +1,5 @@
+import {TaskDetailEntry} from '../components/TaskDetailModal';
+import {useTaskDetail,useTaskDetailLock} from '../components/taskDetailContext';
 import React,{useCallback,useEffect,useState} from 'react';
 import {Alert,Button,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
 import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelect} from '../components/TaskWorkspaceUi';
@@ -23,13 +25,14 @@ const badge=v=><Tag color={
 }>{display(v)}</Tag>;
 function useCommand(refresh,denied){
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[retry,setRetry]=useState(null);
+ const taskDetail=useTaskDetail();useTaskDetailLock(busy||Boolean(retry));
  const run=async(key,body,fn)=>{
    if(busy)return false;
    const payload=retry?.key===key?retry.payload:{requestId:newId(),...body};
    setBusy(true);setError('');
    try{
      const response=await fn(payload);
-     setRetry(null);await refresh?.(response.data);
+     setRetry(null);await refresh?.(response.data);taskDetail?.changed();
      return true;
    }catch(e){
      setError(e?.message||'PO operation failed. Check the source and revision.');
@@ -280,7 +283,7 @@ function FollowupBoard({task,followups,mode,batches,portfolio,lines,onDone,denie
  </div></Drawer>}
  </Card>;
 }
-function TaskBoard({id,mode,denied,onBack}){
+function RawTaskBoard({id,mode,denied,onBack}){
  const [data,setData]=useState(null),[err,setErr]=useState(''),[page,setPage]=useState(1),[seller,setSeller]=useState(''),[line,setLine]=useState(null),[raw,setRaw]=useState(''),[importOpen,setImportOpen]=useState(false),[sealed,setSealed]=useState(null),[feedback,setFeedback]=useState('');
  const refresh=useCallback(async()=>{
    try{const r=await tasksApi.r10Task(id,{page,limit:50,...(seller?{sellerId:seller}:{})});setData(r.data);setErr('');
@@ -303,13 +306,13 @@ function TaskBoard({id,mode,denied,onBack}){
  <Alert showIcon type="info" message="Source-backed PO records" description="Accounting Central submission, seller acceptance, price correction and invoice handoff are recorded independently. Imported data and external confirmations are not independently certified."/>
  {err&&<Alert type="error" message={err}/>}
  {cmd.error&&<Alert type="error" message={cmd.error}/>}
- {mode==='employee'&&action&&<div className="r9-buttons"><Button type="primary" loading={cmd.busy} onClick={send}>{display(action)}</Button>{task.status==='IN_PROGRESS'&&<Button onClick={()=>setImportOpen(true)}>Import source lines</Button>}</div>}
+ {mode==='employee'&&action&&<div className="r9-buttons"><Button type="primary" loading={cmd.busy} onClick={send}>{display(action)}</Button>{task.status==='IN_PROGRESS'&&<Button data-task-section="actions" onClick={()=>setImportOpen(true)}>Import source lines</Button>}</div>}
  {mode==='review'&&sealed?.complete&&<Card title="Exact immutable submitted snapshot">
  <Table size="small" rowKey="id" columns={cols.filter(c=>c.title!=='Evidence')} dataSource={sealed.rows} scroll={{x:1250}} pagination={{pageSize:25}}/>
  <FollowupBoard task={task} followups={sealed.followups} readOnly mode={mode} denied={denied}/>
  {task.status==='SUBMITTED'&&<><Field label="Review feedback (required for rework)" rows={3} value={feedback} onChange={setFeedback}/><div className="r9-buttons"><Button type="primary" loading={cmd.busy} onClick={()=>review('APPROVE_WORK')}>Approve work</Button><Button disabled={feedback.trim().length<8} loading={cmd.busy} onClick={()=>review('RETURN_REWORK')}>Return for rework</Button></div></>}
  </Card>}
- <Card title={'Current PO lines ('+pagination.total+')'} extra={<Select allowClear placeholder="Filter seller" style={{minWidth:130}} value={seller||undefined} onChange={v=>{setSeller(v||'');setPage(1);}} options={portfolio.map(s=>({label:s.Id,value:s.Id}))}/>}>
+ <Card data-task-section="items" title={'Current PO lines ('+pagination.total+')'} extra={<Select allowClear placeholder="Filter seller" style={{minWidth:130}} value={seller||undefined} onChange={v=>{setSeller(v||'');setPage(1);}} options={portfolio.map(s=>({label:s.Id,value:s.Id}))}/>}>
  <Table size="small" rowKey="id" dataSource={lines} columns={cols} scroll={{x:1450}} pagination={{current:page,pageSize:50,total:pagination.total,showSizeChanger:false,onChange:setPage}}/>
  </Card>
  <FollowupBoard task={task} followups={followups} mode={mode} batches={batches} portfolio={portfolio} lines={lines} onDone={refresh} denied={denied}/>
@@ -318,6 +321,13 @@ function TaskBoard({id,mode,denied,onBack}){
  {importOpen&&<Drawer locked={Boolean(cmd.busy||cmd.retry)} open title="Prepare PO source line import" onClose={()=>setImportOpen(false)} width="min(96vw,650px)"><div className="r9-stack"><Alert type="warning" showIcon message="Only redacted real source metadata" description="Provide sellerId, marketplace, sourceAccountId, externalPoId, externalLineId, asin, fcCode, currency, orderedQuantity, approvedUnitMinor, approvedPriceRef, priceTaxBasis, priceUnitBasis, sourceObservedAtUtc, poCloseAtUtc, sourceReceipt and sourceBatchHash (SHA-256). Existing accepted quantities are never reset."/><Field label="Source records JSON" rows={14} maxLength={280000} value={raw} onChange={setRaw}/>{cmd.error&&<Alert type="error" message={cmd.error}/>}<Button type="primary" onClick={doImport} loading={cmd.busy}>Validate and register lines</Button></div></Drawer>}
  </div>;
 }
+function TaskBoard(props){
+ return <TaskDetailEntry taskId={props.id} mode={props.mode} onBack={props.onBack} onDenied={props.denied} render={(onBack,onDenied)=><RawTaskBoard {...props} onBack={onBack} denied={onDenied}/>}/>;
+}
+export function TaskDetailWork({taskId,mode,onBack,onDenied,profileKey}){
+ return <RawTaskBoard id={taskId} mode={mode} onBack={onBack} denied={onDenied}/>;
+}
+
 export default function PoR10Page(){
  const {user,hasPermission}=useAuth(),[params,setParams]=useSearchParams(),navigate=useNavigate();
  const mode=modes.includes(params.get('mode'))?params.get('mode'):'employee';

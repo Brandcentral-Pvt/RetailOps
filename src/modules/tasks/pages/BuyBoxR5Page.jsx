@@ -1,3 +1,5 @@
+import {TaskDetailEntry} from '../components/TaskDetailModal';
+import {useTaskDetail,useTaskDetailLock} from '../components/taskDetailContext';
 import {cleanTasksWorkspace} from '../utils/cleanWorkspace';
 import React, {useCallback,useEffect,useState} from 'react';
 import {Alert,Button,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
@@ -23,6 +25,7 @@ const toUtc=value=>{const d=new Date(value);return Number.isFinite(d.valueOf())?
 const emptyAction={reason:'UNKNOWN',evidenceLevel:'SUSPECTED',disposition:'INVESTIGATING',note:'',caseReference:''};
 function useCommands({onDone,onDenied}={}){
   const [pending,setPending]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(null);
+ const taskDetail=useTaskDetail();useTaskDetailLock(busy||Boolean(pending));
   const send=async(name,input,handler)=>{
     if(busy)return;
     const body=pending?.name===name?pending.body:{requestId:exactId(),...input};
@@ -30,7 +33,7 @@ function useCommands({onDone,onDenied}={}){
     try{
       const value=await handler(body);
       setPending(null);
-      await onDone?.(value?.data);
+      await onDone?.(value?.data);taskDetail?.changed();
     }catch(err){
       if(isRevoked(err)){setPending(null);onDenied?.();}
       else if(uncertain(err))setError('The server result is uncertain. Retry the exact same command.');
@@ -126,7 +129,7 @@ function Summary({summary,businessOutcome}){
     <p className="r5-muted">Business outcome: <b>{businessOutcome?.replaceAll('_',' ')||'UNKNOWN'}</b>.
       Human acceptance never changes the verified recovery count.</p></>;
 }
-function BuyBoxTaskFrame({id,mode,onBack,onDenied}){
+function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
   const [detail,setDetail]=useState(null),[loading,setLoading]=useState(true);
   const [error,setError]=useState(null),[selected,setSelected]=useState(null);
   const [outcome,setOutcome]=useState(''),[seller,setSeller]=useState(''),[page,setPage]=useState(1);
@@ -180,7 +183,7 @@ function BuyBoxTaskFrame({id,mode,onBack,onDenied}){
           'The current adapter cannot independently verify fresh Featured Offer ownership. Jobs can retry and escalate, but cannot mark recovered without acceptable provider evidence.'}
         style={{marginBottom:16}}/>
       <Summary summary={detail.summary} businessOutcome={detail.businessOutcome}/>
-      <div className="r5-row r5-work-actions">
+      <div data-task-section="actions" className="r5-row r5-work-actions">
         {canWork&&task.status==='ASSIGNED'&&<Button type="primary" onClick={()=>taskCommand('ACCEPT')}
           disabled={!!commands.pending} loading={commands.busy}>Accept monitoring</Button>}
         {canWork&&task.status==='ACCEPTED'&&<Button type="primary" onClick={()=>taskCommand('START')}
@@ -201,7 +204,7 @@ function BuyBoxTaskFrame({id,mode,onBack,onDenied}){
           onClick={()=>review('RETURN_REWORK')}>Request corrected work</Button></div></div>}
       <CommandNotice commands={commands} onRetry={()=>commands.pending?.name.startsWith('review:')
         ?review(commands.pending.name.slice(7)):taskCommand(commands.pending.name.slice(5))}/>
-      <div className="r5-row r5-row--between r5-table-head">
+      <div data-task-section="items" className="r5-row r5-row--between r5-table-head">
         <div><h3>ASIN monitoring and actions</h3><p>Each ASIN retains its exact seller and merchant policy snapshot.</p></div>
         <div className="r5-row"><Select value={seller} onChange={v=>{setPage(1);setSeller(v);}}
           style={{minWidth:170}} options={[{value:'',label:'All assigned sellers'},...detail.sellers.map(s=>({value:s.id,label:s.id}))]}/>
@@ -373,6 +376,13 @@ function ManagerSetup({onDenied,onOpen}){
     </section>
   </div>;
 }
+function BuyBoxTaskFrame(props){
+ return <TaskDetailEntry taskId={props.id} mode={props.mode} onBack={props.onBack} onDenied={props.onDenied} render={(onBack,onDenied)=><RawBuyBoxTaskFrame {...props} onBack={onBack} onDenied={onDenied}/>}/>;
+}
+export function TaskDetailWork({taskId,mode,onBack,onDenied,profileKey}){
+ return <RawBuyBoxTaskFrame id={taskId} mode={mode==='management'?'manager':mode} onBack={onBack} onDenied={onDenied}/>;
+}
+
 export default function BuyBoxR5Page(){
   const {user,hasPermission}=useAuth();
   const navigate=useNavigate(),[params,setParams]=useSearchParams();
