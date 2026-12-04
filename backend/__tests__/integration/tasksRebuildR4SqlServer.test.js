@@ -243,6 +243,8 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
     rev=(await command('ACCEPT')).revision;rev=(await command('START')).revision;
     for(const actorId of ['colleague','reviewer']){
       await expect(taskDetails.detail({actorId,taskId:id})).rejects.toHaveProperty('status',403);
+      await expect(svc.detail({actorId,taskId:id})).rejects.toHaveProperty('status',403);
+      await expect(svc.evidence({actorId,taskId:id,evidenceId:'unknown'})).rejects.toHaveProperty('status',403);
       await expect(save('first',false,0,{actorId})).rejects.toHaveProperty('status',403);
     }
     await expect(taskDetails.detail({actorId:'reviewer',taskId:id,mode:'review'})).rejects.toHaveProperty('status',403);
@@ -267,6 +269,7 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
     rev=(await svc.review({actorId:'reviewer',taskId:id,requestId:'r22-rework',expectedRevision:rev,submissionId:submitted.id,decision:'REWORK',feedback:'Repeat the actual checks.'})).revision;
     rev=(await command('RESTART_REWORK')).revision;
     expect((await taskDetails.detail({actorId:'worker',taskId:id})).activityProgress.ready).toBe(false);
+    await expect(svc.detail({actorId:'reviewer',taskId:id})).rejects.toHaveProperty('status',403);
     await expect(command('SUBMIT',{output:{value:'Daily summary'}})).rejects.toHaveProperty('status',409);
     await save('first',true,1);await save('deliverable',1,1);
     rev=(await command('SUBMIT',{output:{value:'Corrected daily summary'}})).revision;

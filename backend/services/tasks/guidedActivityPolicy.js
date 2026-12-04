@@ -23,10 +23,10 @@ function resultValue(kind,value,required=false){
  if(kind==='DATE'&&typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)){
   const date=new Date(value+'T00:00:00.000Z');if(Number.isFinite(date.getTime())&&date.toISOString().slice(0,10)===value)return value;
  }
- if(['TEXT','LINK'].includes(kind)&&typeof value==='string'&&value.trim()&&value.length<=1500&&!/[\u0000-\u001f\u007f]/.test(value)){
+ if(['TEXT','LINK'].includes(kind)&&typeof value==='string'&&value.trim()&&value.length<=1500&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value)){
   const v=value.trim();
   if(kind==='TEXT')return v;
-  try{const u=new URL(v);if(u.protocol==='https:'&&!u.username&&!u.password&&u.hostname)return v;}catch{}
+  try{if(!/^https:\/\//i.test(v)||/\s/.test(v))throw Error('Invalid link');const u=new URL(v);if(u.protocol==='https:'&&!u.username&&!u.password&&u.hostname)return v;}catch{}
  }
  throw invalid('Enter a valid '+({TEXT:'text',DECIMAL:'number',BOOLEAN:'yes or no result',DATE:'calendar date',LINK:'HTTPS link'}[kind]||'activity result')+'.');
 }
@@ -48,15 +48,18 @@ function assess(d,updates,{assigneeId,afterRevision=-1}={}){
  d.activities.forEach(a=>done(a.key));
  const requiredKeys=new Set(d.policy.completion?.requiredOutputKeys||[]);
  const required=d.activities.filter(a=>a.required||requiredKeys.has(a.key));
- const missing=[],seen=new Set();
+ const missing=new Set(),seen=new Set();
+ // Explicit output keys are exact even inside an alternative group.
+ for(const key of requiredKeys)if(!complete.has(key))missing.add(key);
  for(const a of required){
+  if(!a.required)continue;
   const group=a.alternativeGroup;
   if(group){
    if(seen.has(group))continue;seen.add(group);
-   if(!d.activities.some(b=>b.alternativeGroup===group&&complete.has(b.key)))missing.push(a.key);
-  }else if(!complete.has(a.key))missing.push(a.key);
+   if(!d.activities.some(b=>b.alternativeGroup===group&&complete.has(b.key)))missing.add(a.key);
+  }else if(!complete.has(a.key))missing.add(a.key);
  }
- return {ready:required.length>0&&!missing.length,missing,done:[...complete],
+ return {ready:required.length>0&&missing.size===0,missing:[...missing],done:[...complete],
   activities:d.activities.map(a=>{const u=byKey.get(a.key);return {key:a.key,revision:u?.revision||0,
    update:fresh(u)?u:null,waitingFor:(a.dependsOn||[]).filter(k=>!complete.has(k)),complete:complete.has(a.key)};})};
 }

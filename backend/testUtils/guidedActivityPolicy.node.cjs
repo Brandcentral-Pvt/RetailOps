@@ -30,3 +30,8 @@ test('only guided general work with explicit valid types is admitted',()=>{
  assert.throws(()=>p.validateDefinition({...d,activities:[a('file',{outputKind:'EVIDENCE'})]}));
  assert.throws(()=>p.validateDefinition({...d,policy:{evidence:{minimumCount:6}}}));
 });
+
+test('explicit required outputs cannot be replaced by an alternative activity',()=>{
+ const result=p.assess({...d,policy:{completion:{requiredOutputKeys:['alternate1']}}},[u('first'),u('second'),u('alternate2')],{assigneeId:'worker'});
+ assert.equal(result.ready,false);assert.ok(result.missing.includes('alternate1'));
+});

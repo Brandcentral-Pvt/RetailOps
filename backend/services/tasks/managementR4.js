@@ -118,7 +118,11 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
       assertTask(user, task, sellers, 'execute', dependencies);
       access.assertPortfolio(user, sellers, { active: true });
     } else {
+      // Independent reviewers may read submitted work, not private drafts.
+      if (user.Id!==task.AssignedTo && user.Id===task.ReviewerId && !isManager(user)
+        && !['SUBMITTED','UNDER_REVIEW','APPROVED','REWORK'].includes(task.Status)) throw forbidden();
       assertTask(user, task, sellers, 'view', dependencies);
+      access.assertPortfolio(user,sellers,{active:true});
     }
     return { task, user, sellers };
   }
