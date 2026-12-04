@@ -1867,5 +1867,38 @@
     "service": "taskDetailService",
     "operation": "saveActivity",
     "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r23/templates",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r23CreationService",
+    "operation": "list",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r23/routing",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r23CreationService",
+    "operation": "routing",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r23/create",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r23CreationService",
+    "operation": "create",
+    "kind": "command"
   }
 ]

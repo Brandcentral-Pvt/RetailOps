@@ -70,6 +70,9 @@ const versionPath=(templateId,versionId)=>studioPath+'/templates/'+encodeURIComp
 const tasksApi = {
   taskDetail: (id,mode='employee',options={}) => call(withQuery('/tasks-workspace/detail/tasks/'+encodeURIComponent(id),{mode}),options),
   saveTaskActivity: (id,body) => call('/tasks-workspace/detail/tasks/'+encodeURIComponent(id)+'/activities',{method:'POST',body}),
+  r23Templates: (filters={},options={}) => call(withQuery('/tasks-workspace/r23/templates',filters),options),
+  r23Routing: (sellerIds,versionId=null,options={}) => call(withQuery('/tasks-workspace/r23/routing',{sellerIds:sellerIds.join(','),...(versionId?{versionId}:{})}),options),
+  r23Create: body => call('/tasks-workspace/r23/create',{method:'POST',body}),
   r18Status: (options={}) => call('/tasks-workspace/r18/schedules/status',options),
   r18Plans: (filters={},options={}) => call(withQuery('/tasks-workspace/r18/schedules/plans',filters),options),
   r18Detail: (id,options={}) => call('/tasks-workspace/r18/schedules/plans/'+encodeURIComponent(id),options),
