@@ -139,7 +139,7 @@ function RawTaskDetail({ detail, role, onRefresh, onDenied, onBack }) {
             maxLength={2000} value={blocker} onChange={e=>setBlocker(e.target.value)} disabled={busy||!!pending}
             placeholder="Leave empty when the blocker is resolved" /></label>
           <div className="r4-row"><Button onClick={()=>execute('SAVE')} loading={busy} disabled={!!pending}>Save draft</Button>
-            <Button type="primary" onClick={()=>execute('SUBMIT')} loading={busy} disabled={!!pending||Boolean(blocker.trim())}>Submit for independent review</Button></div>
+            <Button type="primary" onClick={()=>execute('SUBMIT')} loading={busy} disabled={!!pending||Boolean(blocker.trim())||taskDetail?.guidedReady===false}>Submit for independent review</Button></div>
           <div className="r4-evidence"><strong>Supporting evidence</strong>
             <p>{task.minimumEvidence} new file(s) required for submission. PDF, JPEG or PNG, maximum 512 KiB each.</p>
             <Upload beforeUpload={f=>{setFile(f);return false;}} maxCount={1} showUploadList={false}

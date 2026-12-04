@@ -15,7 +15,7 @@ function makeRouter({svc=require('../../services/tasks/taskDetailService'),auth=
   return svc.detail({actorId,taskId:req.params.taskId,mode:q.mode||'employee'});
  }));
  router.post('/tasks/:taskId/activities',view,execute,run((req,actorId)=>{
-  const b=req.body;if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['requestId','expectedRevision','activityKey','taskRevision','status','note'].includes(k)))throw invalid('Unexpected activity update fields.');
+  const b=req.body;if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!['requestId','expectedRevision','activityKey','taskRevision','status','note','result'].includes(k)))throw invalid('Unexpected activity update fields.');
   return svc.saveActivity({actorId,taskId:req.params.taskId,...b});
  }));
  return router;

@@ -13,6 +13,8 @@ const { grantWrite, revokeWrite, evidenceFile } = require('../pems/replacementEx
 const { TABLES, IMMUTABLE } = require('../../migrations/123_tasks_r4_management');
 const { makeHandoffs } = require('./coreHandoffs');
 const outbox = require('../pems/replacementOutbox');
+const guidedPolicy=require('./guidedActivityPolicy');
+const guidedStorage=require('./guidedActivityStorage');
 
 const enabled = () => process.env.TASKS_R4_MANAGEMENT_ENABLED === 'true';
 const CATEGORIES = Object.freeze([
@@ -263,6 +265,7 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
 
       const definition = contracts.definition(JSON.parse(row.DefinitionJson)).value;
       if (contracts.hash(definition)!==row.DefinitionHash) throw conflict('Published candidate definition hash does not match stored bytes.');
+      if(guidedPolicy.guided(definition))await guidedStorage.schema(tx,sql);
       const r = contracts.readiness(definition);
       if (!r.policyComplete) throw invalid('Resolve required policies before publication: ' + r.missingPolicy.join(', '));
       if (definition.profileKey !== 'MANAGEMENT_REQUEST' || definition.policy.schedule?.frequency !== 'MANUAL'
@@ -318,6 +321,10 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
       if (contracts.hash(d)!==ver.DefinitionHash) throw conflict('Pinned template definition has changed unexpectedly.');
       if (d.policy.schedule?.frequency!=='MANUAL' || d.policy.review?.reviewerId!==reviewerId
         || !d.policy.assignment?.assigneeIds?.includes(assigneeId)) throw conflict('Assignee, reviewer or cadence differs from pinned policy.');
+      if(guidedPolicy.guided(d)){
+        await guidedStorage.schema(tx,sql);
+        if(minimumEvidence<(d.policy.evidence?.minimumCount||0))throw invalid('This assignment requires the template minimum number of proof files.');
+      }
       const receipt=await db.receipt(tx,'R4_ASSIGN',ver.TemplateId,manager.Id,command,
         {versionId,assigneeId,reviewerId,sellerIds,dueAtUtc,category,objective,successCriteria,deliverableKind,deliverableLabel,minimumEvidence});
 
@@ -458,6 +465,8 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
           WHERE TaskInstanceId=@tid AND Revision=@rev;`);
         revision=await advance(tx,task,'IN_PROGRESS',user.Id,{action:'SAVE',blocker});
       } else if(action==='SUBMIT') {
+        const definition=await guidedStorage.pinned(tx,sql,task);
+        if(guidedPolicy.guided(definition))guidedPolicy.assertReady((await guidedStorage.read(tx,sql,task,definition)).progress);
         const unresolved=(await tx.request().input('tid',sql.VarChar(50),task.Id).query(`
           SELECT COUNT_BIG(*) n FROM dbo.PemsTaskHandoffs WITH(HOLDLOCK)
           WHERE TaskInstanceId=@tid AND State NOT IN('COMPLETED','CANCELLED');`)).recordset[0].n;

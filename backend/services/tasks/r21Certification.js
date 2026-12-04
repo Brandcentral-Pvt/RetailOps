@@ -10,7 +10,7 @@ const MIGRATIONS=Object.freeze([
 '129_tasks_r7_asp_reconciliation.js','130_tasks_r8_cases_communications.js','131_tasks_r9_df_order_operations.js',
 '132_tasks_r10_po_lifecycle.js','133_tasks_r11_listing_optimization.js','134_tasks_r12_performance_monitoring.js',
 '135_tasks_r13_daily_business_reports.js','136_tasks_r14_operations_indexes.js','137_tasks_r15_legacy_admission.js',
-'138_tasks_r15_retain_legacy_records.js','139_tasks_r18_recurring_dispatch.js','140_tasks_r18_schedule_collation_repair.js','141_tasks_activity_updates.js'
+'138_tasks_r15_retain_legacy_records.js','139_tasks_r18_recurring_dispatch.js','140_tasks_r18_schedule_collation_repair.js','141_tasks_activity_updates.js','142_tasks_guided_results.js'
 ]);
 const INDEXES=Object.freeze([
  ['PemsTaskInstances','IX_R14CanonicalAssignee'],['PemsTaskInstances','IX_R14CanonicalReviewer'],['PemsTaskInstances','IX_R14CanonicalVersion'],
@@ -18,7 +18,7 @@ const INDEXES=Object.freeze([
  ['PemsR10FollowupEvents','IX_R14PoLatest'],['PemsR13DeliveryEvents','IX_R14ReportDeliveryLatest'],
  ['PemsR18ScheduleSlots','IX_R18Due'],['PemsR18ScheduleSlots','UX_R18LinkedTask'],['PemsTaskActivityUpdates','IX_TaskActivityUpdateLatest']
 ].map(Object.freeze));
-const GUARDS=Object.freeze([...new Map([...profiles.map(p=>[p.table,p.guard]),['PemsR18SchedulePlans','TR_R18SchedulePlan'],['PemsR18ScheduleSlots','TR_R18ScheduleSlot'],['PemsTaskActivityUpdates','TR_TaskActivityUpdate_Integrity']].map(x=>[x.join(':'),x])).values()].map(Object.freeze));
+const GUARDS=Object.freeze([...new Map([...profiles.map(p=>[p.table,p.guard]),['PemsR18SchedulePlans','TR_R18SchedulePlan'],['PemsR18ScheduleSlots','TR_R18ScheduleSlot'],['PemsTaskActivityUpdates','TR_TaskActivityUpdate_Integrity'],['PemsTaskActivityUpdates','TR_TaskActivityUpdate_GuidedResult']].map(x=>[x.join(':'),x])).values()].map(Object.freeze));
 const FLAGS=Object.freeze([...new Set([...profiles.map(p=>p.flag),'TASKS_R14_OPERATIONS_ENABLED','TASKS_R18_RECURRENCE_ENABLED','TASKS_R6_VERIFICATION_ENABLED','TASKS_R5_TRUSTED_PROVIDER_ENABLED','TASKS_R6_TRUSTED_STOCK_ENABLED','TASKS_R20_LEGACY_RETIRED'])]);
 const QUEUES=Object.freeze(['sla-escalation','pems-notification']);
 const CHECKS=Object.freeze(['exactRevision','cleanBuild','runtime','schema','featureConfiguration','archive','queueDrain','buyBoxProvider','stockProvider']);
