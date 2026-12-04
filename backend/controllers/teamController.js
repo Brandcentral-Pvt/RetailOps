@@ -313,26 +313,17 @@ exports.updateTeam = async (req, res) => {
  * Delete team
  */
 exports.deleteTeam = async (req, res) => {
-    try {
-        const { id } = req.params;
-        const pool = await getPool();
-
-        // Preserve team identity for existing internal task history. Owners
-        // may revoke membership, but cannot erase a task's bound team.
-        const bound=await pool.request().input('team',sql.VarChar,id).query("IF OBJECT_ID('dbo.PemsTaskInternalScopes','U') IS NULL SELECT 0 AS bound ELSE SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.PemsTaskInternalScopes WHERE TeamId=@team) THEN 1 ELSE 0 END AS bound;");
-        if(bound.recordset[0]?.bound===1)return res.status(409).json({success:false,message:'This team has retained task history and cannot be deleted.'});
-        // Remove members first
-        await pool.request()
-            .input('id', sql.VarChar, id)
-            .query("DELETE FROM TeamMembers WHERE TeamId = @id");
-
-        // Remove team
-        await pool.request()
-            .input('id', sql.VarChar, id)
-            .query("DELETE FROM Teams WHERE Id = @id");
-
-        res.json({ success: true, message: 'Team deleted' });
-    } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
-    }
+    const actor=req.user?.Id||req.user?._id||req.user?.id;
+    const {id}=req.params;
+    let tx;
+    try{
+        const pool=await getPool();
+        tx=new sql.Transaction(pool);await tx.begin(sql.ISOLATION_LEVEL.SERIALIZABLE);
+        const team=(await tx.request().input('id',sql.VarChar,id).input('actor',sql.VarChar,actor).query("SELECT Id,ManagerId FROM dbo.Teams WITH(UPDLOCK,HOLDLOCK) WHERE Id=@id AND ManagerId=@actor;")).recordset[0];
+        if(!team||team.Id!==id||team.ManagerId!==actor){await tx.rollback();return res.status(403).json({success:false,message:'Team access denied'});}
+        const bound=(await tx.request().input('id',sql.VarChar,id).query("IF OBJECT_ID('dbo.PemsTaskInternalScopes','U') IS NULL SELECT 0 AS bound ELSE SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.PemsTaskInternalScopes WITH(HOLDLOCK) WHERE TeamId=@id) THEN 1 ELSE 0 END AS bound;")).recordset[0]?.bound;
+        if(bound===1){await tx.rollback();return res.status(409).json({success:false,message:'This team has retained task history and cannot be deleted.'});}
+        await tx.request().input('id',sql.VarChar,id).query("DELETE dbo.TeamMembers WHERE TeamId=@id;DELETE dbo.Teams WHERE Id=@id;");
+        await tx.commit();return res.json({success:true,message:'Team deleted'});
+    }catch(error){await tx?.rollback().catch(()=>{});return res.status(500).json({success:false,message:'Team deletion unavailable'});}
 };
