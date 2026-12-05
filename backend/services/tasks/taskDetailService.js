@@ -12,6 +12,7 @@ const guidedPolicy=require('./guidedActivityPolicy');
 const {makeEvidence}=require('./taskEvidenceService');
 const {makeAssignmentManagement}=require('./r25AssignmentService');
 const r25Scope=require('./r25Scope');
+const {assertCurrentOwner}=require('./assignmentRouting');
 const attentionPolicy=require('./r26AttentionPolicy');
 const guidedStorage=require('./guidedActivityStorage');
 const STATES=Object.freeze(['NOT_STARTED','WORKING','DONE','BLOCKED','SKIPPED']);
@@ -59,7 +60,7 @@ function makeTaskDetails({sql,getPool,resolveAccessProfile,security,explicitSell
   const portfolio=await access.taskPortfolio(tx,row.Id);
   const scope=await r25Scope.internalTask(tx,sql,row,portfolio);
   if(scope)await r25Scope.assertInternalAccess(tx,sql,user,row,scope,write?'execute':mode==='review'?'review':'view',security);
-  else{assertTask(user,row,portfolio,write?'execute':'view',deps);access.assertPortfolio(user,portfolio,{active:true});if(mode==='review')await r25Scope.assertSupervisor(tx,sql,row.AssignedTo,user.Id);}
+  else{assertTask(user,row,portfolio,write?'execute':'view',deps);access.assertPortfolio(user,portfolio,{active:true});if(mode==='review')await r25Scope.assertSupervisor(tx,sql,row.AssignedTo,user.Id);if(profile.phase==='R4'&&mode!=='management')await assertCurrentOwner(tx,sql,row.AssignedTo,portfolio);}
   let d,snapshot;
   try{d=contracts.definition(JSON.parse(row.DefinitionJson));snapshot=JSON.parse(row.ViewDefinitionSnapshot);}catch{throw conflict('Saved task template could not be read.');}
   if(d.hash!==row.DefinitionHash||d.value.profileKey!==profile.profileKey||snapshot?.r4Renderer!==profile.renderer||snapshot.versionId!==row.ReplacementVersionId||snapshot.profileKey!==profile.profileKey)throw conflict('Task does not match its saved template.');

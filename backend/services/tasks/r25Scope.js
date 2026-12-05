@@ -55,7 +55,7 @@ async function assertInternalAccess(tx,sql,user,task,scope,mode,security){
  if(mode==='execute'){assertCapability(user,'tasks_execute');if(user.Id!==task.AssignedTo)throw forbidden();await assertMember(tx,sql,scope.id,user.Id);return;}
  if(mode==='review'||(mode==='view'&&user.Id===task.ReviewerId&&user.Id!==task.AssignedTo)){
   assertCapability(user,'tasks_approve');if(user.Id!==task.ReviewerId||user.Id===task.AssignedTo||!['SUBMITTED','APPROVED','REWORK','UNDER_REVIEW'].includes(task.Status))throw forbidden();
-  await assertMember(tx,sql,scope.id,user.Id);await assertSupervisor(tx,sql,task.AssignedTo,user.Id);return;
+  await assertMember(tx,sql,scope.id,user.Id);await assertMember(tx,sql,scope.id,task.AssignedTo);await assertSupervisor(tx,sql,task.AssignedTo,user.Id);return;
  }
  if(mode==='view'&&user.Id===task.AssignedTo){await assertMember(tx,sql,scope.id,user.Id);return;}
  if(mode==='view'&&security.globalUser(user)&&grant(user,'tasks_manage'))return;

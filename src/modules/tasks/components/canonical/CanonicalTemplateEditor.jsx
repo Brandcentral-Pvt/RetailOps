@@ -9,6 +9,10 @@ import useUnsavedTemplate from '../../hooks/useUnsavedTemplate';
 import { canonicalLocation, definitionDiff, displayValue, gapLabel, humanize, isAccessLoss, isUncertain, newActivity, newDefinition, OUTPUT_KINDS, patchPolicy, profileName, removeActivity, requestId, sectionForGap, stableJson, STUDIO_SECTIONS } from '../../utils/canonicalStudio';
 import { CheckGroup, EmptyState, Loading, Notice, Pill, SectionHeader, SelectField, TextAreaField, TextField } from './StudioUi';
 import PolicyEditor from './PolicyEditor';
+import {useAuth} from '../../../../contexts/AuthContext';
+import CreateTaskModal from '../CreateTaskModal';
+import TaskDetailModal from '../TaskDetailModal';
+import {dailyOperationsStarter,reusableTemplate,scheduleLocation} from '../../utils/r4WorkflowStarter.mjs';
 import SourceReview from './SourceReview';
 import './canonicalStudio.css';
 
@@ -23,6 +27,9 @@ const dateLabel = value => value ? new Date(value).toLocaleString(undefined, { d
 
 export default function CanonicalTemplateEditor({ templateId = null, versionId = null, initialProfileKey = null, retiredAt = null }) {
   const navigate = useNavigate();
+  const {user,hasPermission}=useAuth();
+  const ownerId=user?.Id||user?.id||user?._id;
+  const [assignOpen,setAssignOpen]=useState(false),[createdTask,setCreatedTask]=useState(null);
   const [definition, setDefinition] = useState(null), [base, setBase] = useState(null), [selected, setSelected] = useState(null);
   const [profiles, setProfiles] = useState([]), [users, setUsers] = useState([]), [versions, setVersions] = useState([]), [ledger, setLedger] = useState(null);
   const [advanced,setAdvanced]=useState(false);
@@ -33,7 +40,8 @@ export default function CanonicalTemplateEditor({ templateId = null, versionId =
   const alive = useRef(true), generation = useRef(0), lock = useRef(false);
   const dirty = Boolean(definition && base !== stableJson(definition));
   const allowNavigation = useUnsavedTemplate(dirty || Boolean(pending), Boolean(pending));
-  const deny = useCallback(failure => {
+  const deny = useCallback((failure={}) => {
+    setAssignOpen(false);setCreatedTask(null);
     generation.current++; lock.current = false; setDefinition(null); setBase(null); setSelected(null); setProfiles([]); setUsers([]); setVersions([]); setLedger(null);
     setPending(null); setLatest(null); setReadiness(null); setValidatedHash(null); setDenied(true); setBusy(false); setLoading(false); setNotice(null);
     setError(failure.message || 'Your access to this template is no longer available.');
@@ -78,6 +86,17 @@ export default function CanonicalTemplateEditor({ templateId = null, versionId =
   const profile = profiles.find(item => item.profileKey === definition?.profileKey);
   const managerLocation=specialistManagerLocation(definition?.profileKey);
   const canOpenSpecialist=Boolean(selected&&managerLocation&&!dirty&&!pending&&!busy&&!retiredAt&&!selected.retiredAt);
+  const isR4=cleanTasksWorkspace&&definition?.profileKey==='MANAGEMENT_REQUEST';
+  const mayManage=hasPermission('tasks_manage');
+  const published=isR4&&canOpenSpecialist?reusableTemplate({...selected,definition,readiness}):null;
+  const canPublish=Boolean(isR4&&mayManage&&canOpenSpecialist&&selected?.status==='DRAFT'&&readiness?.policyComplete&&!conflict);
+  function starter(scope){
+    if(!isR4||disabled||!mayManage||!ownerId||selected)return;
+    if(dirty&&!window.confirm('Replace the unsaved draft with the editable daily operations starter?'))return;
+    edit(dailyOperationsStarter(ownerId,{scope,calendarId:definition.policy.schedule?.calendarId||null,timeZone:definition.policy.schedule?.timeZone||null}));
+    setSection('assignment');
+    setNotice('Starter settings prepared. Choose the working calendar and review the settings before saving.');
+  }
   const currentSection = STUDIO_SECTIONS.find(item => item.key === section), sectionIndex = STUDIO_SECTIONS.findIndex(item => item.key === section);
   const work=WORK_SECTIONS.some(([key])=>key===section),basicKey=work?'assignment':section;
   const basicIndex=BASIC_SECTIONS.findIndex(item=>item.key===basicKey);
@@ -131,6 +150,27 @@ export default function CanonicalTemplateEditor({ templateId = null, versionId =
       }
     } finally { lock.current = false; if (current()) setBusy(false); }
   }
+
+  async function publishR4(retry=false){
+    if(lock.current||(!retry&&!canPublish))return;
+    const command=retry?pending:{operation:'publish',templateId:selected.templateId,versionId:selected.id,body:{requestId:requestId('publish'),expectedRevision:selected.revision}};
+    if(command?.operation!=='publish')return;
+    lock.current=true;setBusy(true);setError(null);setNotice(null);setPending(command);
+    const ticket=++generation.current,location=window.location.pathname+window.location.search;
+    const current=()=>alive.current&&ticket===generation.current&&location===window.location.pathname+window.location.search;
+    try{
+      const {data}=await tasksApi.r4Publish(command.templateId,command.versionId,command.body);
+      if(!current())return;
+      if(data?.templateId!==command.templateId||data?.versionId!==command.versionId||data.status!=='PUBLISHED'||data.revision!==command.body.expectedRevision+1)throw Error('Publication result could not be confirmed.');
+      setSelected(old=>({...old,status:'PUBLISHED',revision:data.revision}));
+      setVersions(old=>old.map(v=>v.id===data.versionId?{...v,status:'PUBLISHED',revision:data.revision}:v));
+      setPending(null);setConflict(false);setSection('readiness');setNotice('Template published. Assign it now or set up automatic recurring work. No task has been created yet.');
+    }catch(failure){
+      if(!current())return;
+      if(isAccessLoss(failure))deny(failure);
+      else{if(!isUncertain(failure))setPending(null);if(failure.status===409)setConflict(true);setError(failure.message||'Publication could not be confirmed. Retry the same request.');}
+    }finally{lock.current=false;if(current())setBusy(false);}
+  }
   async function reviewLatest() {
     if (!selected || lock.current || pending) return;
     lock.current = true; setBusy(true);
@@ -159,12 +199,13 @@ export default function CanonicalTemplateEditor({ templateId = null, versionId =
       <div className="cts-actions"><Button variant="outline" disabled={busy || Boolean(pending) || !enabled} onClick={validate}><FileCheck2 size={15} />{cleanTasksWorkspace?"Check template":"Validate definition"}</Button><Button disabled={disabled || conflict || Boolean(selected && !dirty)} onClick={() => save()}><Save size={15} />{busy && pending ? 'Saving...' : cleanTasksWorkspace?'Save template':'Save draft'}</Button></div>
     </header>
     {notice && <Notice title={notice} tone="success" />}
-    {error && <Notice title={pending ? 'Save outcome is not confirmed' : conflict ? 'This saved version changed' : 'The draft needs attention'} tone={pending || conflict ? 'warning' : 'error'} action={pending ? <Button variant="outline" disabled={busy} onClick={() => save({ retry: true })}><RefreshCw size={14} />Retry the same save</Button> : conflict && selected ? <Button variant="outline" disabled={busy} onClick={reviewLatest}><History size={14} />Review latest saved version</Button> : null}>{error}{pending && <p>Your exact command is retained. Inputs stay locked until the same save is confirmed or rejected.</p>}{conflict && <p>Your unsaved edits remain here. Review the latest version before deciding how to continue.</p>}</Notice>}
+    {error && <Notice title={pending ? (pending.operation==='publish'?'Publication outcome is not confirmed':'Save outcome is not confirmed') : conflict ? 'This saved version changed' : 'The draft needs attention'} tone={pending || conflict ? 'warning' : 'error'} action={pending ? <Button variant="outline" disabled={busy} onClick={() => pending.operation==='publish'?publishR4(true):save({ retry: true })}><RefreshCw size={14} />{pending.operation==='publish'?'Retry the same publication':'Retry the same save'}</Button> : conflict && selected ? <Button variant="outline" disabled={busy} onClick={reviewLatest}><History size={14} />Review latest saved version</Button> : null}>{error}{pending && <p>Your exact command is retained. Inputs stay locked until the same save is confirmed or rejected.</p>}{conflict && <p>Your unsaved edits remain here. Review the latest version before deciding how to continue.</p>}</Notice>}
     {latest && <div className="cts-editor-card" style={{ marginBottom: 20 }}><SectionHeader title={`Latest saved revision ${latest.revision}`}>Compare these fields with your unsaved edits.</SectionHeader><div className="cts-table-wrap"><table className="cts-table"><thead><tr><th>Field</th><th>Latest saved value</th><th>Your draft</th></tr></thead><tbody>{definitionDiff(latest.definition, definition).map(change => <tr key={change.path}><td>{humanize(change.path)}</td><td>{displayValue(change.before)}</td><td>{displayValue(change.after)}</td></tr>)}</tbody></table></div><div className="cts-actions" style={{ marginTop: 15 }}><Button variant="outline" disabled={busy} onClick={useLatest}>Use latest saved version</Button><Button disabled={busy || frozen} onClick={() => save({ asNew: true })}><Copy size={14} />Save my edits as a new version</Button></div></div>}
     <div className="cts-editor-grid"><nav className="cts-section-nav" aria-label="Template sections">{sections.map((item, index) => {const active=cleanTasksWorkspace?basicKey===item.key:section===item.key;const count=cleanTasksWorkspace&&item.key==='assignment'?WORK_SECTIONS.reduce((sum,[key])=>sum+(gapCounts[key]||0),0):gapCounts[item.key];return <button type="button" key={item.key} aria-current={active?'step':undefined} onClick={()=>moveSection(item.key)}><span className="cts-step-number">{index+1}</span><span>{item.title}</span>{count>0&&<span className="cts-step-gap">{count}</span>}</button>;})}</nav>
       <main className="cts-editor-card" aria-labelledby="studio-section-title"><SectionHeader eyebrow={cleanTasksWorkspace?undefined:`Section ${sectionIndex+1} of 8`} title={<span id="studio-section-title">{cleanTasksWorkspace?simpleLabels[section][0]:currentSection.title}</span>}>{cleanTasksWorkspace?simpleLabels[section][1]:currentSection.description}</SectionHeader>
         {cleanTasksWorkspace&&work&&<div className="cts-simple-tabs" aria-label="Work settings">{WORK_SECTIONS.map(([key,label])=><button type="button" key={key} aria-pressed={key===section} onClick={()=>moveSection(key)}>{label}{gapCounts[key]>0?' ('+gapCounts[key]+')':''}</button>)}</div>}
         {section === 'identity' && <>
+          {isR4&&mayManage&&!selected&&<Notice title="Start with a complete daily work template" action={<div className="cts-actions"><Button variant="outline" disabled={disabled||!ownerId} onClick={()=>starter('SELLER')}>Use seller-work starter</Button><Button variant="outline" disabled={disabled||!ownerId} onClick={()=>starter('TEAM')}>Use internal-work starter</Button></div>}>An editable three-step workflow with a typed result, supporting file, current owner and independent supervisor. Choose your approved working calendar; nothing is saved automatically.</Notice>}
           {!cleanTasksWorkspace&&profile?.processGuide && <Notice title="Amazon process guidance"><p>{profile.processGuide.boundary}</p><p>Public source references ({profile.processGuide.revision}). Configure and approve account-specific policies before publication.</p><ul>{profile.processGuide.sources.map(source=><li key={source.url}><a href={source.url} target="_blank" rel="noreferrer">{source.label}</a></li>)}</ul></Notice>}
           <TextField label="Template name" required value={definition.name} onChange={name => edit({ ...definition, name: name || '' })} maxLength={180} disabled={disabled} />
           <TextAreaField label="Description" value={definition.description} onChange={description => edit({ ...definition, description })} maxLength={3000} disabled={disabled} rows={3} placeholder={cleanTasksWorkspace?'What is this task for?':'Describe the purpose and boundary of this workflow.'} />
@@ -195,7 +236,7 @@ export default function CanonicalTemplateEditor({ templateId = null, versionId =
         {['sources', 'assignment', 'schedule', 'evidence', 'review'].includes(section) && <PolicyEditor advanced={advanced} section={section} definition={definition} setDefinition={edit} setPolicy={policy} users={users} disabled={disabled} onDenied={deny} />}
         {section === 'sources' && imported && <details className="cts-source-details"><summary>Review workbook values, instructions and unresolved fields</summary><div><SourceReview compact profile={imported} file={ledger.file || ledger.import?.file || definition.source} /></div></details>}
         {section === 'readiness' && <>
-          {cleanTasksWorkspace?<Notice title="Set up this task for use" action={<div className="cts-actions"><Button variant="outline" disabled={!canOpenSpecialist} onClick={()=>navigate(managerLocation)}>Open task setup</Button>{selected?.status==='PUBLISHED'&&<Button variant="outline" disabled={!canOpenSpecialist} onClick={()=>navigate('/tasks/schedules')}>Recurring schedules</Button>}</div>}>Check the settings below, then open the task setup to approve this version. Set recurring work separately. Saving does not start work.</Notice>:<Notice title="Publication and execution remain unavailable" tone="locked">All workflow profiles can be prepared as drafts. This profile cannot be published until its workspace, actions and verification requirements are implemented. A source review is not an executable preview.</Notice>}
+          {isR4&&mayManage?<Notice title="Publish, assign or schedule this version" action={<div className="cts-actions">{selected?.status==='PUBLISHED'?<><Button disabled={!published} onClick={()=>setAssignOpen('TEMPLATE')}>Assign this template</Button><Button variant="outline" disabled={!published} onClick={()=>navigate(scheduleLocation(published))}>Set automatic schedule</Button><Button variant="outline" disabled={busy||Boolean(pending)} onClick={()=>setAssignOpen('CUSTOM')}>Create custom task</Button></>:<Button disabled={!canPublish} onClick={()=>publishR4()}>Publish template</Button>}</div>}>{selected?.status==='PUBLISHED'?'Use the exact saved workflow for a manual assignment or an approved recurring plan. The current seller or team determines eligible employees and supervisors.':'Save the draft and resolve the missing settings before publication. Publication does not create assignments.'}</Notice>:cleanTasksWorkspace?<Notice title="Set up this task for use" action={<div className="cts-actions"><Button variant="outline" disabled={!canOpenSpecialist} onClick={()=>navigate(managerLocation)}>Open task setup</Button>{selected?.status==='PUBLISHED'&&<Button variant="outline" disabled={!canOpenSpecialist} onClick={()=>navigate('/tasks/schedules')}>Recurring schedules</Button>}</div>}>Check the settings below, then open the task setup to approve this version. Set recurring work separately. Saving does not start work.</Notice>:<Notice title="Publication and execution remain unavailable" tone="locked">All workflow profiles can be prepared as drafts. This profile cannot be published until its workspace, actions and verification requirements are implemented. A source review is not an executable preview.</Notice>}
           {!readiness ? <EmptyState icon={FileCheck2} title="Validate the current draft">Validation checks the typed definition and identifies unresolved policy without creating work.<Button variant="outline" disabled={busy || Boolean(pending)} onClick={validate}>Validate definition</Button></EmptyState>
             : <><div className="cts-section-heading"><h3>{readiness.policyComplete ? 'Policy fields are complete' : `${readiness.missingPolicy?.length || 0} policy decisions remain`}</h3><Pill tone={readiness.policyComplete ? 'green' : 'amber'}>{readiness.policyComplete ? 'Policy complete' : 'Draft only'}</Pill></div><ul className="cts-gap-list">{(readiness.missingPolicy || []).map(gap => <li key={gap}><button type="button" onClick={() => setSection(sectionForGap(gap))}><span className="cts-step-number">!</span>{gapLabel(gap)}<ChevronRight size={14} /></button></li>)}</ul>{validatedHash && <p className="cts-help" style={{ marginTop: 12 }}>Validation applies to the current definition. Editing any field requires validation again.</p>}</>}
           <hr className="cts-divider" /><h3 className="cts-subheading">Definition summary</h3><dl className="cts-key-value"><dt>Workflow</dt><dd>{profileName(profile)}</dd><dt>Priority</dt><dd>{definition.priority}</dd><dt>Activities</dt><dd>{definition.activities.length} typed activities</dd><dt>Source mode</dt><dd>{displayValue(definition.policy.sources?.mode)}</dd><dt>Cadence</dt><dd>{displayValue(definition.policy.schedule?.frequency)}</dd><dt>Completion rule</dt><dd>{displayValue(definition.policy.completion?.mode)}</dd></dl>
@@ -203,8 +244,10 @@ export default function CanonicalTemplateEditor({ templateId = null, versionId =
           <hr className="cts-divider" /><SectionHeader title="Saved version history" action={selected && !retiredAt && !selected.retiredAt && <Button variant="outline" disabled={busy || Boolean(pending) || dirty} onClick={() => { setSelected(null); setBase(null); setNotice('Preparing a new draft version. The previous saved version remains unchanged.'); }}><Copy size={14} />New version</Button>}>Saved versions retain their own definition and policy. Existing work keeps its original pinned version.</SectionHeader>
           {versions.length ? <ul className="cts-history-list">{versions.map(version => <li key={version.id}><div><strong>Version {version.version}</strong> <Pill>{humanize(version.status)}</Pill><p className="cts-inline-label">{dateLabel(version.updatedAt || version.createdAt)} · Revision {version.revision}</p></div>{version.id === selected?.id ? <Pill tone="blue">Selected</Pill> : <Button variant="ghost" onClick={() => navigate(canonicalLocation(version.templateId, version.id))}>Open version</Button>}</li>)}</ul> : <p className="cts-help">The first saved draft will appear here.</p>}
         </>}
-        <footer className="cts-editor-footer"><Button variant="ghost" disabled={(cleanTasksWorkspace?basicIndex:sectionIndex)===0} onClick={()=>moveSection(sections[(cleanTasksWorkspace?basicIndex:sectionIndex)-1].key)}><ArrowLeft size={14}/>{cleanTasksWorkspace?'Back':'Previous section'}</Button>{(cleanTasksWorkspace?basicIndex:sectionIndex)<sections.length-1?<Button variant="outline" onClick={()=>moveSection(sections[(cleanTasksWorkspace?basicIndex:sectionIndex)+1].key)}>{cleanTasksWorkspace?'Next':'Next section'}<ArrowRight size={14}/></Button> : <div className="cts-actions"><LockKeyhole size={14} /><span className="cts-help">{cleanTasksWorkspace?'Publish in the specialist workspace':'Publication is unavailable'}</span></div>}</footer>
+        <footer className="cts-editor-footer"><Button variant="ghost" disabled={(cleanTasksWorkspace?basicIndex:sectionIndex)===0} onClick={()=>moveSection(sections[(cleanTasksWorkspace?basicIndex:sectionIndex)-1].key)}><ArrowLeft size={14}/>{cleanTasksWorkspace?'Back':'Previous section'}</Button>{(cleanTasksWorkspace?basicIndex:sectionIndex)<sections.length-1?<Button variant="outline" onClick={()=>moveSection(sections[(cleanTasksWorkspace?basicIndex:sectionIndex)+1].key)}>{cleanTasksWorkspace?'Next':'Next section'}<ArrowRight size={14}/></Button> : <div className="cts-actions"><LockKeyhole size={14} /><span className="cts-help">{isR4?'Publish this saved version above':cleanTasksWorkspace?'Publish in the specialist workspace':'Publication is unavailable'}</span></div>}</footer>
       </main>
     </div>
+    {assignOpen&&(assignOpen==='CUSTOM'||published)&&<CreateTaskModal initialMode={assignOpen} initialTemplate={assignOpen==='TEMPLATE'?published:null} onClose={()=>setAssignOpen(false)} onDenied={deny} onCreated={task=>{setAssignOpen(false);setCreatedTask(task.id);setNotice('Task assigned successfully. Open the task details to verify the assigned employee and reviewer.');}}/>}
+    {createdTask&&<TaskDetailModal taskId={createdTask} mode="management" onClose={()=>setCreatedTask(null)}/>}
   </div></div>;
 }

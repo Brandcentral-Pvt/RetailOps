@@ -24,6 +24,14 @@ async function assertAssignmentRouting(tx,sql,assigneeId,reviewerId,sellers){
     selected.some(s=>!owned.some(r=>r.UserId===assigneeId&&r.SellerId===s)))throw routeError();
  await scope.assertAvailable(tx,sql,[assigneeId,reviewerId]);
 }
+// Existing work requires current ownership but not new-assignment
+// availability. Planned leave must not prevent review of already submitted work.
+async function assertCurrentOwner(tx,sql,assigneeId,sellers){
+ const selected=sellerIds(sellers.map(s=>typeof s==='string'?s:s.Id));
+ const rows=(await tx.request().input('worker',sql.VarChar(50),id(assigneeId)).input('ids',sql.NVarChar(sql.MAX),JSON.stringify(selected)).query(
+  "SELECT SellerId FROM dbo.UserSellers WITH(HOLDLOCK) WHERE UserId=@worker AND SellerId IN(SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@ids));")).recordset;
+ if(selected.some(s=>!rows.some(r=>r.SellerId===s)))throw forbidden();
+}
 function eligible(user,permission,profile){
  return grant(user,'tasks_view')&&grant(user,permission)&&profile.permissions.every(k=>grant(user,k));
 }
@@ -66,4 +74,4 @@ async function candidateRoutes(tx,sql,access,manager,sellers,profile,definition=
  }
  return {sellers:rows.map(r=>({id:r.Id,name:r.Name})),routes};
 }
-module.exports={sellerIds,assertAssignmentRouting,candidateRoutes};
+module.exports={sellerIds,assertAssignmentRouting,assertCurrentOwner,candidateRoutes};

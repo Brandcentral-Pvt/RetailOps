@@ -6,10 +6,11 @@ import {TaskSellerSelect} from './TaskWorkspaceUi';
 import TaskTeamSelect from './TaskTeamSelect';
 import {requestId} from '../utils/canonicalStudio';
 import './createTaskModal.css';
+import {managementDefaults} from '../utils/r4WorkflowStarter.mjs';
 const kinds=[{value:'TEXT',label:'Text answer'},{value:'DECIMAL',label:'Number'},{value:'BOOLEAN',label:'Yes or no'},{value:'DATE',label:'Date'}];
 const step=()=>({key:requestId('step'),title:'',instructions:'',outputKind:'TEXT',required:true});
 const initialCustom=()=>({name:'',description:'',priority:'P3',criteria:'',calendarId:'',workingMinutes:60,minimumEvidence:0,deliverableKind:'TEXT',deliverableLabel:'Work summary',activities:[step()]});
-const initialExtra=()=>({category:'GENERAL',objective:'',successCriteria:'',deliverableKind:'TEXT',deliverableLabel:'Work summary',minimumEvidence:0});
+const initialExtra=()=>managementDefaults(null);
 const revoked=e=>[401,403].includes(e?.status);
 const uncertain=e=>!e?.status||e.status===408||e.status>=500;
 function Field({label,required,children,wide=false}){return <label className={'r23-field'+(wide?' r23-wide':'')}><span>{label}{required&&<span className="r23-required"> *</span>}</span>{children}</label>;}
@@ -32,20 +33,21 @@ function ReportFields({seller,name,value,onChange,ads,disabled,onDenied}){
   <Field label="Approved report delivery destination" wide><Select disabled={disabled} loading={loading} allowClear value={value.destinationId||undefined} options={destinations.map(d=>({value:d.id,label:d.label+' / '+d.channel}))} onChange={v=>onChange('destinationId',v||null)}/></Field>
  </div>{error&&<Alert type="error" message={error}/>}</div>;
 }
-export default function CreateTaskModal({onClose,onCreated,onDenied}){
- const [mode,setMode]=useState('TEMPLATE'),[versions,setVersions]=useState([]),[version,setVersion]=useState(null),[page,setPage]=useState(1),[search,setSearch]=useState(''),[total,setTotal]=useState(0),[versionBusy,setVersionBusy]=useState(false);
- const [scope,setScope]=useState('SELLER'),[teamId,setTeamId]=useState('');
+export default function CreateTaskModal({onClose,onCreated,onDenied,initialTemplate=null,initialMode='TEMPLATE'}){
+ const [mode,setMode]=useState(initialMode==='CUSTOM'&&!initialTemplate?'CUSTOM':'TEMPLATE'),[versions,setVersions]=useState([]),[version,setVersion]=useState(initialTemplate),[page,setPage]=useState(1),[search,setSearch]=useState(''),[total,setTotal]=useState(0),[versionBusy,setVersionBusy]=useState(false);
+ const [scope,setScope]=useState(initialTemplate?.scope||'SELLER'),[teamId,setTeamId]=useState('');
  const [sellerIds,setSellerIds]=useState([]),[routing,setRouting]=useState(null),[routeBusy,setRouteBusy]=useState(false),[worker,setWorker]=useState(''),[reviewer,setReviewer]=useState('');
- const [custom,setCustom]=useState(initialCustom),[extras,setExtras]=useState(initialExtra),[reportDate,setReportDate]=useState(''),[brands,setBrands]=useState({}),[due,setDue]=useState('');
+ const [custom,setCustom]=useState(initialCustom),[extras,setExtras]=useState(()=>managementDefaults(initialTemplate)),[reportDate,setReportDate]=useState(''),[brands,setBrands]=useState({}),[due,setDue]=useState('');
  const [calendars,setCalendars]=useState([]),[calendarPage,setCalendarPage]=useState(1),[calendarTotal,setCalendarTotal]=useState(0),[calendarBusy,setCalendarBusy]=useState(false),[knownCalendar,setKnownCalendar]=useState(null);
  const [error,setError]=useState(''),[busy,setBusy]=useState(false),[pending,setPending]=useState(null),[attempt,setAttempt]=useState(0);
  const locked=busy||!!pending,lock=useRef(false),alive=useRef(true);
  const fail=useCallback(e=>{if(revoked(e)){onDenied();return;}setError(e?.message||'Task creation is temporarily unavailable.');},[onDenied]);
  useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
- useEffect(()=>{if(mode!=='TEMPLATE')return;let live=true;const c=new AbortController();setVersionBusy(true);setVersions([]);
+ useEffect(()=>{if(!pending)return;const guard=e=>{e.preventDefault();e.returnValue='';};window.addEventListener('beforeunload',guard);return()=>window.removeEventListener('beforeunload',guard);},[pending]);
+ useEffect(()=>{if(mode!=='TEMPLATE'||initialTemplate)return;let live=true;const c=new AbortController();setVersionBusy(true);setVersions([]);
   tasksApi.r23Templates({page,limit:25,search},{signal:c.signal}).then(r=>{if(live){setVersions(r.data.templates);setTotal(r.data.pagination.total);}}).catch(e=>{if(live&&!c.signal.aborted)fail(e);}).finally(()=>{if(live)setVersionBusy(false);});
   return()=>{live=false;c.abort();};
- },[mode,page,search,attempt,fail]);
+ },[mode,page,search,attempt,fail,initialTemplate]);
  useEffect(()=>{if(mode!=='CUSTOM')return;let live=true;setCalendarBusy(true);
   tasksApi.r4Calendars(calendarPage,25).then(r=>{if(live){setCalendars(r.data.calendars||[]);setCalendarTotal(r.data.pagination?.total||0);}}).catch(e=>{if(live)fail(e);}).finally(()=>{if(live)setCalendarBusy(false);});
   return()=>{live=false;};
@@ -70,7 +72,7 @@ export default function CreateTaskModal({onClose,onCreated,onDenied}){
  const selectWorker=id=>{setWorker(id);const eligible=routes.filter(r=>r.assigneeId===id);setReviewer(eligible.length===1?eligible[0].reviewerId:'');};
  const updateCustom=(k,v)=>setCustom(old=>({...old,[k]:v}));
  const updateExtra=(k,v)=>setExtras(old=>({...old,[k]:v}));
- const chooseVersion=id=>{const v=versions.find(x=>x.id===id)||null;setVersion(v);setScope(v?.scope||'SELLER');setSellerIds([]);setTeamId('');setBrands({});setReportDate('');setExtras({...initialExtra(),objective:v?.description||'',successCriteria:v?.criteria||'',minimumEvidence:v?.minimumEvidence||0});};
+ const chooseVersion=id=>{const v=versions.find(x=>x.id===id)||null;setVersion(v);setScope(v?.scope||'SELLER');setSellerIds([]);setTeamId('');setBrands({});setReportDate('');setExtras(managementDefaults(v));};
  const chooseMode=v=>{setMode(v);setVersion(null);setScope('SELLER');setTeamId('');setSellerIds([]);setRouting(null);setWorker('');setReviewer('');setError('');setCustom(initialCustom());setExtras(initialExtra());setBrands({});setReportDate('');};
  const isManagement=mode==='TEMPLATE'&&version?.profileKey==='MANAGEMENT_REQUEST',ads=version?.profileKey==='ADS_WALLET_REPORT',report=mode==='TEMPLATE'&&(ads||version?.profileKey==='GMS_DAILY_REPORT');
  const completeCustom=custom.name.trim()&&custom.description.trim().length>=8&&custom.criteria.trim().length>=8&&custom.calendarId&&Number.isInteger(custom.workingMinutes)&&custom.workingMinutes>0&&Number.isInteger(custom.minimumEvidence)&&custom.deliverableLabel.trim().length>=5&&custom.activities.some(a=>a.required)&&custom.activities.every(a=>a.title.trim()&&a.instructions.trim());
@@ -96,11 +98,11 @@ export default function CreateTaskModal({onClose,onCreated,onDenied}){
   <div className="r23-stack" data-testid="create-task-modal">
    {error&&<Alert type="error" showIcon message={error} action={!locked&&<Button size="small" onClick={()=>setAttempt(a=>a+1)}>Refresh choices</Button>}/>}
    {pending&&<Alert type="warning" showIcon message="Creation result not confirmed" description="Retry the exact request. Do not create a duplicate task."/>}
-   <Radio.Group value={mode} disabled={locked} onChange={e=>chooseMode(e.target.value)} optionType="button" buttonStyle="solid" options={[{label:'Use template',value:'TEMPLATE'},{label:'Custom task',value:'CUSTOM'}]}/>
-   {mode==='TEMPLATE'?<section className="r23-section"><h3>Task template</h3>
-    <Field label="Find published template"><Input.Search disabled={locked} placeholder="Search by name" maxLength={100} onSearch={v=>{setPage(1);setSearch(v);}}/></Field>
-    <Field label="Template" required><Select disabled={locked} loading={versionBusy} value={version?.id} placeholder="Choose template" options={shownVersions.map(v=>({value:v.id,label:v.name+' (v'+v.version+')'}))} onChange={chooseVersion}/></Field>
-    <Pagination size="small" current={page} pageSize={25} total={total} showSizeChanger={false} disabled={locked} onChange={setPage}/>
+   <Radio.Group value={mode} disabled={locked||Boolean(initialTemplate)} onChange={e=>chooseMode(e.target.value)} optionType="button" buttonStyle="solid" options={[{label:'Use template',value:'TEMPLATE'},{label:'Custom task',value:'CUSTOM'}]}/>
+   {mode==='TEMPLATE'?<section className="r23-section"><h3>Task template</h3>{initialTemplate&&<Alert type="info" showIcon message="Assignment is pinned to the published version you opened."/>}
+    {!initialTemplate&&<Field label="Find published template"><Input.Search disabled={locked} placeholder="Search by name" maxLength={100} onSearch={v=>{setPage(1);setSearch(v);}}/></Field>}
+    <Field label="Template" required><Select disabled={locked||Boolean(initialTemplate)} loading={versionBusy} value={version?.id} placeholder="Choose template" options={shownVersions.map(v=>({value:v.id,label:v.name+' (v'+v.version+')'}))} onChange={chooseVersion}/></Field>
+    {!initialTemplate&&<Pagination size="small" current={page} pageSize={25} total={total} showSizeChanger={false} disabled={locked} onChange={setPage}/>}
     {version&&<div className="r23-preview"><Space wrap><Tag>{version.priority}</Tag><Typography.Text>{version.activities} saved activities</Typography.Text></Space>{version.description&&<p>{version.description}</p>}<Typography.Text type="secondary">The published workflow, completion rules and verification remain unchanged.</Typography.Text></div>}
    </section>:<section className="r23-section"><h3>Task details</h3>
     <Field label="Task name" required><Input disabled={locked} value={custom.name} maxLength={180} onChange={e=>updateCustom('name',e.target.value)}/></Field>

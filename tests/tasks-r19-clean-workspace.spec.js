@@ -382,3 +382,50 @@ test('R26 task alerts show only current account notices, acknowledge privately a
  await expect(panel.getByText('No current alerts on this page',{exact:true})).toBeVisible();
  await expect(panel.getByText(event.title,{exact:true})).toHaveCount(0);
 });
+
+test('R28 saved management version publishes with exact retry then opens pinned assignment and automatic setup',async({page})=>{
+ await mock(page);
+ const {dailyOperationsStarter}=await import('../src/modules/tasks/utils/r4WorkflowStarter.mjs');
+ const d=dailyOperationsStarter('admin',{calendarId:'calendar-28',timeZone:'Asia/Kolkata'});
+ const v={id:'version-28',templateId:'template-28',name:d.name,version:1,status:'DRAFT',revision:0,profileKey:d.profileKey,definition:d,readiness:{policyComplete:true,missingPolicy:[]}};
+ const calls=[];let published=false;
+ const reply=(route,data,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify({success:status===200,data,error:status===503?'Publication outcome unconfirmed':undefined})});
+ await page.route('**/api/tasks-workspace/core/templates/template-28?*',r=>reply(r,{isCanonical:true,canonicalProfileKey:d.profileKey,latestCanonicalVersionId:v.id}));
+ await page.route('**/api/tasks-workspace/core/templates/template-28/versions/version-28/source',r=>reply(r,{source:null}));
+ await page.route('**/api/tasks-workspace/core/templates/template-28/versions/version-28',r=>reply(r,{...v,status:published?'PUBLISHED':'DRAFT',revision:published?1:0}));
+ await page.route('**/api/tasks-workspace/r4/templates/template-28/versions/version-28/publish',r=>{
+  calls.push(r.request().postDataJSON());published=true;
+  return calls.length===1?reply(r,null,503):reply(r,{templateId:v.templateId,versionId:v.id,status:'PUBLISHED',revision:1});
+ });
+ await page.route('**/api/tasks-workspace/r4/calendars/calendar-28',r=>reply(r,{id:'calendar-28',name:'Approved working calendar',revision:1,timeZone:'Asia/Kolkata'}));
+ await page.route('**/api/tasks-workspace/r23/routing?*',r=>{
+  expect(new URL(r.request().url()).searchParams.get('versionId')).toBe(v.id);
+  return reply(r,{sellers:[{id:'s1',name:'First page seller'}],routes:[{assigneeId:'worker',assigneeName:'Assigned employee',reviewerId:'reviewer',reviewerName:'Direct supervisor'}]});
+ });
+ await page.goto('/tasks/templates/template-28?version=version-28');
+ const editor=page.getByTestId('canonical-editor');
+ await expect(editor.getByLabel('Template name')).toHaveValue(d.name);
+ await editor.getByRole('button',{name:/Review & history/}).click();
+ await editor.getByRole('button',{name:'Publish template',exact:true}).click();
+ await expect(editor.getByRole('button',{name:'Retry the same publication'})).toBeVisible();
+ await editor.getByRole('button',{name:'Retry the same publication'}).click();
+ await expect(editor.getByRole('button',{name:'Assign this template',exact:true})).toBeEnabled();
+ expect(calls).toHaveLength(2);expect(calls[0]).toEqual(calls[1]);
+ await editor.getByRole('button',{name:'Assign this template',exact:true}).click();
+ const modal=page.getByRole('dialog',{name:'Create task'});
+ await expect(modal.getByText(d.name+' (v1)',{exact:true})).toBeVisible();
+ await expect(modal.getByRole('combobox').nth(0)).toBeDisabled();
+ await modal.getByRole('combobox').nth(1).click();await page.getByText('First page seller (s1)',{exact:true}).click();
+ await modal.getByRole('combobox').nth(1).press('Escape');
+ await expect(modal.getByText('Direct supervisor',{exact:true})).toBeVisible();
+ await modal.getByRole('button',{name:'Cancel',exact:true}).click();
+ await editor.getByRole('button',{name:'Create custom task',exact:true}).click();
+ await expect(page.getByRole('dialog',{name:'Create task'}).getByText('Task details',{exact:true})).toBeVisible();
+ await page.getByRole('dialog',{name:'Create task'}).getByRole('button',{name:'Cancel',exact:true}).click();
+ await editor.getByRole('button',{name:'Set automatic schedule',exact:true}).click();
+ await expect(page).toHaveURL(/\/tasks\/schedules\?new=1&template=template-28&version=version-28/);
+ const schedule=page.getByRole('dialog',{name:'Approve recurring workflow'});
+ await expect(schedule.getByText(d.name+' / MANAGEMENT REQUEST',{exact:true})).toBeVisible();
+ await expect(schedule.getByRole('combobox').nth(0)).toBeDisabled();
+ await expect(schedule.locator('input[value="Approved working calendar / revision 1 / Asia/Kolkata"]')).toBeVisible();
+});
