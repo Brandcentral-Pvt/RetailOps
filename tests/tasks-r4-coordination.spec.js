@@ -1,3 +1,4 @@
+import {registerTaskDetailFixture} from './fixtures/canonical-task-detail.mjs';
 import {test,expect} from '@playwright/test';
 
 // Browser cases run the actual RetailOps application shell, with synthetic
@@ -37,36 +38,36 @@ async function setup(page,actorName='worker'){
     const send=(data,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
     const ok=data=>send({success:true,data});
     if(path==='/api/auth/me')return ok(actor);
-    if(path==='/api/pems/r4/status')return ok({enabled:true,admissionReady:true});
-    if(path==='/api/pems/r4/calendars/status')return ok({enabled:true,forecastOnly:true,automaticAdmission:false});
-    if(path==='/api/pems/r4/tasks')return ok({tasks:actorName==='colleague'?[]:[state.task],
+    if(path==='/api/tasks-workspace/r4/status')return ok({enabled:true,admissionReady:true});
+    if(path==='/api/tasks-workspace/r4/calendars/status')return ok({enabled:true,forecastOnly:true,automaticAdmission:false});
+    if(path==='/api/tasks-workspace/r4/tasks')return ok({tasks:actorName==='colleague'?[]:[state.task],
       pagination:{page:1,limit:25,total:1}});
-    if(path==='/api/pems/r4/tasks/task-1')return ok({task:state.task,sellers:[{id:'s1',marketplace:'amazon.in'}],
+    if(path==='/api/tasks-workspace/r4/tasks/task-1')return ok({task:state.task,sellers:[{id:'s1',marketplace:'amazon.in'}],
       evidence:[],submissions:[],reviews:[],events:[]});
-    if(path==='/api/pems/r4/tasks/task-1/handoffs'&&method==='GET')
+    if(path==='/api/tasks-workspace/r4/tasks/task-1/handoffs'&&method==='GET')
       return ok({handoffs:state.handoffs,pagination:{page:1,limit:25,total:state.handoffs.length}});
-    if(path==='/api/pems/r4/tasks/task-1/eligible-people')return ok({people:options});
-    if(path==='/api/pems/r4/tasks/task-1/handoffs'&&method==='POST'){
+    if(path==='/api/tasks-workspace/r4/tasks/task-1/eligible-people')return ok({people:options});
+    if(path==='/api/tasks-workspace/r4/tasks/task-1/handoffs'&&method==='POST'){
       state.handoffs.push({id:'handoff-1',taskId:'task-1',revision:0,state:'REQUESTED',
         requestedBy:actor.Id,...body.handoff});
       state.task={...state.task,revision:state.task.revision+1};
       return ok({id:'handoff-1',state:'REQUESTED',revision:0,taskRevision:state.task.revision});
     }
-    if(path==='/api/pems/r4/handoffs/inbox'){
+    if(path==='/api/tasks-workspace/r4/handoffs/inbox'){
       return ok({items:[{handoffId:'handoff-1',taskId:'task-1',title:'Scoped assignment',
         requestedAction:'Confirm supplier delivery date',recipientKind:'INTERNAL',
         recipientUserId:'colleague',ownerId:'worker',requestedBy:'worker',
         state:'REQUESTED',revision:0,dueAtUtc:'2026-12-08T09:00:00.000Z',
         nextAction:'Send the confirmation to the BM',reason:'Needs supplier information'}]});
     }
-    if(path==='/api/pems/r4/handoffs/handoff-1/transitions')return ok({
+    if(path==='/api/tasks-workspace/r4/handoffs/handoff-1/transitions')return ok({
       id:'handoff-1',state:body.toState,revision:body.expectedRevision+1,taskRevision:state.task.revision+1});
-    if(path==='/api/pems/r4/calendars'&&method==='GET')
+    if(path==='/api/tasks-workspace/r4/calendars'&&method==='GET')
       return ok({calendars:[state.calendar],pagination:{page:1,limit:25,total:1}});
-    if(path==='/api/pems/r4/calendars/cal-ci/versions')
+    if(path==='/api/tasks-workspace/r4/calendars/cal-ci/versions')
       return ok({calendarId:'cal-ci',revision:1,versions:[{id:'version-1',revision:1,hash:'f'.repeat(64),
         createdAtUtc:'2026-12-02T10:00:00.000Z'}]});
-    if(path==='/api/pems/r4/calendars/preview'){
+    if(path==='/api/tasks-workspace/r4/calendars/preview'){
       return ok({calendarId:'cal-ci',calendarRevision:1,timeZone:'Asia/Kolkata',frequency:body.policy.frequency,
         occurrences:[{occurrenceKey:'schedule:2026-12-03',localDate:'2026-12-03',atUtc:'2026-12-03T04:30:00.000Z',
           disposition:'DEFERRED',reason:'CALENDAR_CLOSED'}]});
@@ -78,6 +79,7 @@ async function setup(page,actorName='worker'){
     if(path==='/api/pems/templates')return ok({templates:[],pagination:{total:0}});
     return ok([]);
   });
+ await registerTaskDetailFixture(page,{getTask:()=>state.task,profileKey:"MANAGEMENT_REQUEST",sourceTaskId:"DLY-009",mode:actorName==='manager'?'management':'employee',enabled:true});
   return state;
 }
 
@@ -109,7 +111,7 @@ test('recipient inbox shows only assigned handoff and accepts it without exposin
   await expect(page.getByText('Confirm supplier delivery date')).toBeVisible();
   await expect(page.getByText('Provide actual confirmation to the named manager')).toHaveCount(0);
   await page.getByRole('button',{name:'ACCEPTED'}).click();
-  const action=state.writes.find(x=>x.path==='/api/pems/r4/handoffs/handoff-1/transitions');
+  const action=state.writes.find(x=>x.path==='/api/tasks-workspace/r4/handoffs/handoff-1/transitions');
   expect(action?.body.toState).toBe('ACCEPTED');
 });
 
@@ -125,7 +127,7 @@ test('manager previews the explicitly configured calendar without scheduling wor
   await page.locator('.r4-calendar input[type=date]').fill('2026-12-02');
   await page.getByRole('button',{name:'Preview approved occurrence dates'}).click();
   await expect(page.locator('.r4-calendar-table')).toContainText('CALENDAR_CLOSED');
-  const preview=state.writes.find(x=>x.path==='/api/pems/r4/calendars/preview');
+  const preview=state.writes.find(x=>x.path==='/api/tasks-workspace/r4/calendars/preview');
   expect(preview.body.policy.timeZone).toBe('Asia/Kolkata');
   expect(state.writes.some(x=>x.path.includes('/assignments')||x.path.includes('/occurrences'))).toBe(false);
 });

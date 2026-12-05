@@ -1,3 +1,4 @@
+import {registerTaskDetailFixture} from './fixtures/canonical-task-detail.mjs';
 import { test, expect } from '@playwright/test';
 
 const users = {
@@ -37,17 +38,18 @@ async function setup(page, role='worker', overrides={}) {
     const ok=data=>send({success:true,data});
     if(path==='/api/auth/me')return ok(actor);
     if (path === '/api/pems/r15/cutover/status') return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,data:{mode:'COMPATIBLE',epoch:0,installed:true}})});
-    if (path === '/api/pems/r14/operations/status') return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,data:{enabled:false,legacyMode:'COMPATIBLE'}})});
-    if(path==='/api/pems/r4/status')return ok({enabled:true,profileKey:'MANAGEMENT_REQUEST',renderer:'MANAGEMENT_REQUEST_V1'});
-    if(path==='/api/pems/r4/tasks')return ok({tasks:role==='manager'?
+    if(path==='/api/tasks-workspace/r14/operations/status')return ok({enabled:true,canManage:role==='manager',canReview:role==='reviewer'});
+    if(path==='/api/tasks-workspace/r14/operations/overview')return ok({mode:'employee',asOfUtc:new Date().toISOString(),runtime:{mode:'OPEN'},profiles:[{profileKey:'MANAGEMENT_REQUEST',sourceTaskId:'DLY-009',label:'Management requests',state:'CONFIGURED',counts:{total:1,openCount:1,awaitingReview:0,approved:0},link:'/tasks/management?mode=employee'}],rows:[],counts:{total:1,openCount:1,awaitingReview:0,approved:0,overdue:0,routingRequired:0},pagination:{total:0},actions:[],actionCounts:{total:0,overdue:0,unowned:0},actionPagination:{total:0},verification:[]});
+    if(path==='/api/tasks-workspace/r4/status')return ok({enabled:true,profileKey:'MANAGEMENT_REQUEST',renderer:'MANAGEMENT_REQUEST_V1'});
+    if(path==='/api/tasks-workspace/r4/tasks')return ok({tasks:role==='manager'?
       [state.task]:role==='reviewer'&&state.task.status==='SUBMITTED'?[state.task]:
       role==='worker'?[state.task]:[],pagination:{page:1,limit:25,hasMore:false}});
-    if(path==='/api/pems/r4/tasks/r4-task'&&method==='GET')return ok({
+    if(path==='/api/tasks-workspace/r4/tasks/r4-task'&&method==='GET')return ok({
       task:state.task,sellers:[{id:'seller-1',marketplace:'amazon.in'}],
       evidence:state.evidence||[],submissions:state.submissions||[],
       reviews:state.reviews||[],events:state.events,
     });
-    if(path==='/api/pems/r4/tasks/r4-task/commands'&&method==='POST'){
+    if(path==='/api/tasks-workspace/r4/tasks/r4-task/commands'&&method==='POST'){
       const newStatus={ACCEPT:'ACCEPTED',START:'IN_PROGRESS',RESTART_REWORK:'IN_PROGRESS',
         SAVE:'IN_PROGRESS',SUBMIT:'SUBMITTED'}[post.action];
       if(!newStatus)return send({success:false,error:'Unsupported command'},400);
@@ -59,21 +61,21 @@ async function setup(page, role='worker', overrides={}) {
         output:post.output||state.task.output,submittedAtUtc:new Date().toISOString(),hash:'a'.repeat(64)},...(state.submissions||[])];
       return ok({revision:state.task.revision,status:newStatus});
     }
-    if(path==='/api/pems/r4/tasks/r4-task/reviews'&&method==='POST'){
+    if(path==='/api/tasks-workspace/r4/tasks/r4-task/reviews'&&method==='POST'){
       state.task={...state.task,status:post.decision==='APPROVE'?'APPROVED':'REWORK',
         revision:state.task.revision+1};
       state.reviews=[{id:'review-1',decision:post.decision,feedback:post.feedback,reviewedAtUtc:new Date().toISOString()}];
       return ok({revision:state.task.revision,status:state.task.status});
     }
-    if(path==='/api/pems/r4/tasks/r4-task/evidence'&&method==='POST')return ok({revision:state.task.revision+1,evidenceId:'test-evidence'});
-    if(path==='/api/pems/core/versions')return ok({versions:[version],pagination:{total:1}});
-    if(path==='/api/pems/core/options')return ok({users:[
+    if(path==='/api/tasks-workspace/r4/tasks/r4-task/evidence'&&method==='POST')return ok({revision:state.task.revision+1,evidenceId:'test-evidence'});
+    if(path==='/api/tasks-workspace/core/versions')return ok({versions:[version],pagination:{total:1}});
+    if(path==='/api/tasks-workspace/core/options')return ok({users:[
       {id:'worker',name:'Assigned Employee',role:'Employee',canExecute:true,canReview:false},
       {id:'reviewer',name:'Independent Reviewer',role:'Manager',canExecute:false,canReview:true},
     ],pagination:{page:1,limit:100,hasMore:false}});
-    if(path==='/api/pems/core/templates/r4-template/versions/r4-version')return ok({definition,...version});
-    if(path==='/api/pems/sellers')return ok({sellers:[{Id:'seller-1',Name:'Synthetic seller',Marketplace:'amazon.in'}]});
-    if(path==='/api/pems/r4/assignments'&&method==='POST')return ok({id:'new-assignment',status:'ASSIGNED',revision:1});
+    if(path==='/api/tasks-workspace/core/templates/r4-template/versions/r4-version')return ok({definition,...version});
+    if(path==='/api/tasks-workspace/sellers')return ok({sellers:[{Id:'seller-1',Name:'Synthetic seller',Marketplace:'amazon.in'}],pagination:{page:1,limit:50,total:1,hasMore:false}});
+    if(path==='/api/tasks-workspace/r4/assignments'&&method==='POST')return ok({id:'new-assignment',status:'ASSIGNED',revision:1});
     if(path==='/api/pems/replacement/employee/status')return ok({enabled:false});
     if(path==='/api/pems/replacement/oversight/status')return ok({enabled:false});
     if(path==='/api/pems/my-day')return ok({actionable:[],waiting:[],reviews:[],doneToday:[]});
@@ -81,18 +83,19 @@ async function setup(page, role='worker', overrides={}) {
     if(path==='/api/pems/templates')return ok({templates:[],pagination:{total:0}});
     return ok([]);
   });
+ await registerTaskDetailFixture(page,{getTask:()=>state.task,profileKey:"MANAGEMENT_REQUEST",sourceTaskId:"DLY-009",mode:role==='reviewer'?'review':role==='manager'?'management':'employee',enabled:true,sellers:[{id:'seller-1',name:'Synthetic seller'}]});
   return state;
 }
 
 test('R4 stays inside the existing Tasks shell and can open from My Day',async({page})=>{
   await setup(page,'worker');
   await page.goto('/tasks/my-day');
-  await expect(page.getByText('Management requests',{exact:true})).toBeVisible();
   const nav=page.getByRole('navigation',{name:'Tasks sections'});
-  await expect(nav.getByRole('link')).toHaveCount(3);
+  await expect(nav.getByRole('link')).toHaveCount(4);
   await expect(nav.getByRole('link',{name:'Task Templates'})).toHaveCount(0);
   await expect(nav.getByRole('link',{name:'Review Queue'})).toHaveCount(0);
-  await page.locator('.r4-entry__link').click();
+  await page.getByRole('tab',{name:'Workflows',exact:true}).click();
+  await page.getByRole('tabpanel',{name:'Workflows',exact:true}).getByRole('link',{name:'Open workspace',exact:true}).click();
   await expect(page.getByRole('heading',{name:'Management requests'})).toBeVisible();
   await expect(page.getByTestId('r4-management-workspace')).toBeVisible();
 });
@@ -142,7 +145,7 @@ test('manager explicitly assigns without manufacturing a recurring schedule',asy
   await page.getByPlaceholder('e.g. LMS course completion record').fill('Delivery status report');
   await page.locator('input[type=datetime-local]').fill('2026-12-05T15:00');
   await page.getByRole('button',{name:'Assign work',exact:true}).last().click();
-  const created=state.requests.find(x=>x.path==='/api/pems/r4/assignments');
+  const created=state.requests.find(x=>x.path==='/api/tasks-workspace/r4/assignments');
   expect(created).toBeDefined();
   expect(created.post.sellerIds).toEqual(['seller-1']);
   expect(created.post.category).toBe('GENERAL');

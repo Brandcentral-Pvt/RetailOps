@@ -1,3 +1,4 @@
+import {registerTaskDetailFixture} from './fixtures/canonical-task-detail.mjs';
 import {test,expect} from '@playwright/test';
 const people={
  employee:{Id:'worker',_id:'worker',firstName:'Brand',lastName:'Manager',
@@ -54,13 +55,13 @@ async function mock(page,{mode='employee',enabled=true,versionStatus='PUBLISHED'
    const send=(value,status=200)=>route.fulfill({status,contentType:'application/json',
      body:JSON.stringify({success:status<400,data:value})});
    if(p==='/api/auth/me')return send(user);
-   if(p==='/api/pems/r9/df/status')return send({enabled,
+   if(p==='/api/tasks-workspace/r9/df/status')return send({enabled,
      profileKey:'DF_ORDER_OPERATIONS',labelGeneratorInstalled:false,
      carrierHandoverVerified:false});
-   if(p==='/api/pems/r9/df/tasks'&&method==='GET')
+   if(p==='/api/tasks-workspace/r9/df/tasks'&&method==='GET')
      return send({tasks:mode!=='review'||['SUBMITTED','APPROVED'].includes(state.task.status)
        ?[state.task]:[],pagination:{page:1,limit:25,hasMore:false}});
-   if(p==='/api/pems/r9/df/tasks/df-task'&&method==='GET')
+   if(p==='/api/tasks-workspace/r9/df/tasks/df-task'&&method==='GET')
      return send({task:state.task,
        config:{timeZone:'Asia/Kolkata',downloadCutoffLocal:'13:30',
          maxLabelsPerBatch:50,workdays:[1,2,3,4,5,6],
@@ -79,7 +80,7 @@ async function mock(page,{mode='employee',enabled=true,versionStatus='PUBLISHED'
          incomplete:state.items.filter(x=>!x.terminal&&!x.exceptionOpen).length,
          lateLabels:state.items.filter(x=>x.labelCutoff==='AT_OR_AFTER_CUTOFF').length
        },invoiceGeneratedByRetailOps:false,labelGeneratedByRetailOps:false});
-   if(p==='/api/pems/r9/df/tasks/df-task/submission')
+   if(p==='/api/tasks-workspace/r9/df/tasks/df-task/submission')
      return send({complete:!!state.submitted,submission:state.submitted,
        rows:state.items.map(x=>({orderId:x.id,
          externalOrderId:x.externalOrderId,shipmentId:x.shipmentId,
@@ -87,7 +88,7 @@ async function mock(page,{mode='employee',enabled=true,versionStatus='PUBLISHED'
          nextAction:x.nextAction,nextFollowUpAtUtc:x.nextFollowUpAtUtc,
          sourcePath:x.sourcePath,labelCutoff:x.labelCutoff})),
        businessDelivered:false});
-   if(p==='/api/pems/r9/df/tasks/df-task/commands'&&method==='POST'){
+   if(p==='/api/tasks-workspace/r9/df/tasks/df-task/commands'&&method==='POST'){
      state.task={...state.task,status:{
        ACCEPT:'ACCEPTED',START:'IN_PROGRESS',RESTART_REWORK:'IN_PROGRESS',
        SUBMIT:'SUBMITTED'
@@ -97,7 +98,7 @@ async function mock(page,{mode='employee',enabled=true,versionStatus='PUBLISHED'
      return send({taskId:'df-task',status:state.task.status,revision:state.task.revision,
        submissionId:state.submitted?.id,physicallyDelivered:false});
    }
-   if(p==='/api/pems/r9/df/tasks/df-task/orders'&&method==='POST'){
+   if(p==='/api/tasks-workspace/r9/df/tasks/df-task/orders'&&method==='POST'){
      state.items=body.orders.map((x,i)=>({
        ...row(String.fromCharCode(65+i)),
        sourcePath:x.sourcePath,externalOrderId:x.externalOrderId,
@@ -107,7 +108,7 @@ async function mock(page,{mode='employee',enabled=true,versionStatus='PUBLISHED'
      return send({registered:state.items.length,revision:state.task.revision,
        records:state.items.map(x=>({orderId:x.id,bindingId:x.bindingId}))});
    }
-   if(p==='/api/pems/r9/df/tasks/df-task/stages'&&method==='POST'){
+   if(p==='/api/tasks-workspace/r9/df/tasks/df-task/stages'&&method==='POST'){
      const e=body.evidence;
      const key={INVOICE_RECORDED:'invoice',PRINT_CONFIRMED:'print',
        PACKED_CONFIRMED:'pack',RTD_RECORDED:'rtd',
@@ -130,7 +131,7 @@ async function mock(page,{mode='employee',enabled=true,versionStatus='PUBLISHED'
      state.task.revision++;
      return send({revision:state.task.revision,carrierHandoverIndependentlyVerified:false});
    }
-   if(p==='/api/pems/r9/df/tasks/df-task/label-batches'&&method==='POST'){
+   if(p==='/api/tasks-workspace/r9/df/tasks/df-task/label-batches'&&method==='POST'){
      const batchId='batch-r9';
      for(const result of body.batch.items){
        state.items=state.items.map(x=>x.id===result.orderId?{
@@ -153,7 +154,7 @@ async function mock(page,{mode='employee',enabled=true,versionStatus='PUBLISHED'
        attempted:state.batches[0].attempted,succeeded:state.batches[0].succeeded,
        failed:state.batches[0].failed,printed:0,packed:0,dispatched:0});
    }
-   if(p==='/api/pems/r9/df/tasks/df-task/label-batches/batch-r9')
+   if(p==='/api/tasks-workspace/r9/df/tasks/df-task/label-batches/batch-r9')
      return send({batch:{batchReference:'BATCH-1',attempted:2,succeeded:1,
        failed:1,sourcePath:'BRAND_CENTRAL',warehouseId:'WH1'},
        sourceIntegrated:false,
@@ -161,7 +162,7 @@ async function mock(page,{mode='employee',enabled=true,versionStatus='PUBLISHED'
          outcome:'SUCCEEDED',receipt:'label-receipt-a',cutoff:'BEFORE_CUTOFF',
          note:'Label downloaded outside the RetailOps app'}],
        pagination:{page:1,limit:50,total:2}});
-   if(p.startsWith('/api/pems/r9/df/tasks/df-task/orders/')&&p.endsWith('/timeline')){
+   if(p.startsWith('/api/tasks-workspace/r9/df/tasks/df-task/orders/')&&p.endsWith('/timeline')){
      const id=p.split('/')[8];
      const x=state.items.find(x=>x.id===id);
      return send({order:x||state.items[0],
@@ -170,7 +171,7 @@ async function mock(page,{mode='employee',enabled=true,versionStatus='PUBLISHED'
        pagination:{page:1,limit:50,total:(state.events[id]||[]).length},
        externalActionPerformedByRetailOps:false});
    }
-   if(p==='/api/pems/r9/df/tasks/df-task/manifests'&&method==='POST'){
+   if(p==='/api/tasks-workspace/r9/df/tasks/df-task/manifests'&&method==='POST'){
      state.manifests=[{id:'manifest-r9',sellerId:'s1',marketplace:'amazon.in',
        sourceAccountId:'account1',externalManifestId:body.manifest.externalManifestId,
        warehouseId:'WH1',carrier:'Carrier_A',method:'MANUAL_SCAN',state:'OPEN',
@@ -179,13 +180,13 @@ async function mock(page,{mode='employee',enabled=true,versionStatus='PUBLISHED'
      return send({manifestId:'manifest-r9',revision:state.task.revision,
        manifestClosed:false,externalManifestCreatedByRetailOps:false});
    }
-   if(p==='/api/pems/r9/df/tasks/df-task/manifests/manifest-r9/close'&&method==='POST'){
+   if(p==='/api/tasks-workspace/r9/df/tasks/df-task/manifests/manifest-r9/close'&&method==='POST'){
      state.manifests[0]={...state.manifests[0],state:'CLOSED'};
      state.task.revision++;
      return send({manifestClosedReported:true,revision:state.task.revision,
        carrierDeliveryConfirmed:false,businessDelivered:false});
    }
-   if(p==='/api/pems/r9/df/tasks/df-task/reviews'&&method==='POST'){
+   if(p==='/api/tasks-workspace/r9/df/tasks/df-task/reviews'&&method==='POST'){
      state.task={...state.task,status:body.decision==='APPROVE_WORK'?
        'APPROVED':'REWORK',revision:state.task.revision+1};
      state.reviews=[{id:'review1',decision:body.decision,
@@ -193,36 +194,37 @@ async function mock(page,{mode='employee',enabled=true,versionStatus='PUBLISHED'
      return send({status:state.task.status,revision:state.task.revision,
        shipmentsDeliveredByReview:false});
    }
-   if(p==='/api/pems/core/versions')return send({versions:[{
+   if(p==='/api/tasks-workspace/core/versions')return send({versions:[{
      id:'v9',templateId:'template9',name:'Reviewed DF Work',version:1,
      profileKey:'DF_ORDER_OPERATIONS',status:versionStatus,revision:0,
      readiness:{policyComplete:true}
    }]});
-   if(p.startsWith('/api/pems/core/templates/template9/versions/'))
+   if(p.startsWith('/api/tasks-workspace/core/templates/template9/versions/'))
      return send({definition:{policy:{assignment:{assigneeIds:['worker']},
        review:{reviewerId:'reviewer'}}}});
-   if(p==='/api/pems/r9/df/templates/v9/policy')return send({config:{
+   if(p==='/api/tasks-workspace/r9/df/templates/v9/policy')return send({config:{
      timeZone:'Asia/Kolkata',downloadCutoffLocal:'13:30',maxLabelsPerBatch:50,
      terminalCondition:'READY_FOR_PICKUP'
    }});
-   if(p==='/api/pems/r9/df/templates/v9/publish'&&method==='POST')
+   if(p==='/api/tasks-workspace/r9/df/templates/v9/publish'&&method==='POST')
      return send({status:'PUBLISHED'});
-   if(p==='/api/pems/r9/df/assignments'&&method==='POST')
+   if(p==='/api/tasks-workspace/r9/df/assignments'&&method==='POST')
      return send({id:'df-task',revision:1,status:'ASSIGNED'});
-   if(p==='/api/pems/core/options')return send({users:[
+   if(p==='/api/tasks-workspace/core/options')return send({users:[
      {id:'worker',name:'Assigned brand manager',canExecute:true},
      {id:'reviewer',name:'Independent reviewer',canReview:true}
    ]});
-   if(p==='/api/pems/sellers')return send({sellers:[{
+   if(p==='/api/tasks-workspace/sellers')return send({sellers:[{
      Id:'s1',Name:'Seller one',Marketplace:'amazon.in'
-   }]});
-   if(p==='/api/pems/r4/status')return send({enabled:false});
-   if(p==='/api/pems/r5/buy-box/status')return send({enabled:false});
-   if(p==='/api/pems/r6/oos-work/status')return send({enabled:false});
-   if(p==='/api/pems/r7/asp/status')return send({enabled:false});
-   if(p==='/api/pems/r8/coordination/status')return send({enabled:false});
+   }],pagination:{page:1,limit:50,total:1,hasMore:false}});
+   if(p==='/api/tasks-workspace/r4/status')return send({enabled:false});
+   if(p==='/api/tasks-workspace/r5/buy-box/status')return send({enabled:false});
+   if(p==='/api/tasks-workspace/r6/oos-work/status')return send({enabled:false});
+   if(p==='/api/tasks-workspace/r7/asp/status')return send({enabled:false});
+   if(p==='/api/tasks-workspace/r8/coordination/status')return send({enabled:false});
    return send([]);
  });
+ await registerTaskDetailFixture(page,{getTask:()=>state.task,profileKey:"DF_ORDER_OPERATIONS",sourceTaskId:"DLY-005",mode:mode,enabled:enabled});
  return state;
 }
 
@@ -264,7 +266,7 @@ test('operations chooses explicitly reviewed 13:30, workdays, batch cap and term
  await fillField(manager,'Escalation fallback queue','DF_OPERATIONS_ESCALATION');
  await manager.getByRole('button',{name:'Publish approved DF processing policy'}).click();
  const request=state.calls.find(x=>x.method==='POST'&&
-   x.path==='/api/pems/r9/df/templates/v9/publish');
+   x.path==='/api/tasks-workspace/r9/df/templates/v9/publish');
  expect(request?.body.processing).toMatchObject({
    timeZone:'Asia/Kolkata',downloadCutoffLocal:'13:30',maxLabelsPerBatch:50,
    terminalCondition:'READY_FOR_PICKUP',manifestCloseRule:'AFTER_DISPATCH',

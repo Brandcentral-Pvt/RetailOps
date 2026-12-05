@@ -1,3 +1,4 @@
+import {registerTaskDetailFixture} from './fixtures/canonical-task-detail.mjs';
 import {test,expect} from '@playwright/test';
 const users={employee:{Id:'worker',_id:'worker',firstName:'Brand',lastName:'Manager',role:{name:'brand_manager'},permissions:['tasks_view','tasks_execute']},review:{Id:'reviewer',_id:'reviewer',firstName:'Line',lastName:'Reviewer',role:{name:'operations_manager'},permissions:['tasks_view','tasks_approve']}};
 const clock=m=>new Date(Date.now()+m*60000).toISOString();
@@ -14,7 +15,7 @@ async function mock(page,{mode='employee',enabled=true,profile='LISTING_MANUAL',
  await page.route('**/api/**',route=>{
    const req=route.request(),p=new URL(req.url()).pathname,method=req.method(),body=method==='GET'?null:req.postDataJSON();s.calls.push({p,method,body});
    const send=(data,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify({success:status<400,data})});
-   const root='/api/pems/r11/listing';
+   const root='/api/tasks-workspace/r11/listing';
    if(p==='/api/auth/me')return send(user);
    if(p===root+'/status')return send({enabled,profiles:['LISTING_MANUAL','LISTING_BULK']});
    if(p===root+'/tasks'&&method==='GET')return send({tasks:[s.task],pagination:{hasMore:false}});
@@ -24,6 +25,7 @@ async function mock(page,{mode='employee',enabled=true,profile='LISTING_MANUAL',
    if(p===root+'/tasks/listing-task/batches/batch-1/approval'&&method==='POST'){s.batches[0].progress.approval='APPROVED';s.task.revision++;return send({revision:s.task.revision});}
    if(p.endsWith('/status'))return send({enabled:false});return send([]);
  });
+ await registerTaskDetailFixture(page,{getTask:()=>s.task,profileKey:profile,sourceTaskId:"DLY-0010",mode:mode,enabled:enabled});
  return s;
 }
 test('R11 remains disabled until reviewed activation',async({page})=>{

@@ -1,3 +1,4 @@
+import {registerTaskDetailFixture} from './fixtures/canonical-task-detail.mjs';
 import {test,expect} from '@playwright/test';
 const people={
   employee:{Id:'worker',_id:'worker',firstName:'Brand',lastName:'Manager',
@@ -34,18 +35,18 @@ async function fixture(page,mode='employee',{enabled=true}={}){
       status,contentType:'application/json',body:JSON.stringify({success:status<400,data:value})
     });
     if(p==='/api/auth/me')return send(actor);
-    if(p==='/api/pems/r7/asp/status')return send({enabled,
+    if(p==='/api/tasks-workspace/r7/asp/status')return send({enabled,
       profileKey:'ASP_RECONCILIATION',accountingProviderCertified:false,
       livePriceRecheckCertified:false,marketplaceWriteEnabled:false});
-    if(p==='/api/pems/r7/asp/tasks'&&method==='GET')return send({
+    if(p==='/api/tasks-workspace/r7/asp/tasks'&&method==='GET')return send({
       tasks:mode!=='review'||['SUBMITTED','APPROVED'].includes(data.task.status)
         ?[data.task]:[],
       pagination:{page:1,limit:25,hasMore:false}});
-    if(p==='/api/pems/r7/asp/tasks/asp-task/sealed-sheet'&&method==='GET')
+    if(p==='/api/tasks-workspace/r7/asp/tasks/asp-task/sealed-sheet'&&method==='GET')
       return send({taskId:'asp-task',submission:data.submitted,complete:!!data.submitted,
         rows:[data.item],reviewable:data.task.status==='SUBMITTED',
         businessCorrectionVerified:false});
-    if(p==='/api/pems/r7/asp/tasks/asp-task'&&method==='GET')return send({
+    if(p==='/api/tasks-workspace/r7/asp/tasks/asp-task'&&method==='GET')return send({
       task:data.task,sellers:[{id:'s1',marketplace:'amazon.in'}],
       policy:{currency:'INR',tolerancePaise:500,taxBasis:'INCLUSIVE',unitBasis:'EACH',
         observationSources:['BRAND_CENTRAL','RETAILOPS']},
@@ -54,7 +55,7 @@ async function fixture(page,mode='employee',{enabled=true}={}){
       submitted:data.submitted,reviews:data.reviews,handoffs:data.handoffs,
       rechecks:data.rechecks,liveAccountingConnected:false,autoPriceWrite:false,
       certifiedCorrection:false});
-    if(p==='/api/pems/r7/asp/tasks/asp-task/commands'&&method==='POST'){
+    if(p==='/api/tasks-workspace/r7/asp/tasks/asp-task/commands'&&method==='POST'){
       const next={ACCEPT:'ACCEPTED',START:'IN_PROGRESS',RESTART_REWORK:'IN_PROGRESS',
         SUBMIT:'SUBMITTED'};
       data.task={...data.task,status:next[body.action],revision:data.task.revision+1};
@@ -62,7 +63,7 @@ async function fixture(page,mode='employee',{enabled=true}={}){
       return send({status:data.task.status,revision:data.task.revision,
         submissionId:data.submitted?.id});
     }
-    if(p==='/api/pems/r7/asp/tasks/asp-task/observations'&&method==='POST'){
+    if(p==='/api/tasks-workspace/r7/asp/tasks/asp-task/observations'&&method==='POST'){
       const diff=Math.round(Number(body.observation.price)*100)-10000;
       data.item={...data.item,observedPrice:body.observation.price,
         delta:(diff/100).toFixed(2),
@@ -73,14 +74,14 @@ async function fixture(page,mode='employee',{enabled=true}={}){
       data.task={...data.task,revision:data.task.revision+1};
       return send({classification:data.item.status,revision:data.task.revision});
     }
-    if(p==='/api/pems/r7/asp/tasks/asp-task/reviews'&&method==='POST'){
+    if(p==='/api/tasks-workspace/r7/asp/tasks/asp-task/reviews'&&method==='POST'){
       data.reviews=body.decisions.map((d,i)=>({...d,id:'review'+i}));
       data.task={...data.task,status:body.decisions.some(d=>d.decision==='RETURN_REWORK')
         ?'REWORK':'APPROVED',revision:data.task.revision+1};
       return send({status:data.task.status,revision:data.task.revision,
         businessCorrectionsVerified:0});
     }
-    if(p==='/api/pems/r7/asp/tasks/asp-task/handoffs'&&method==='POST'){
+    if(p==='/api/tasks-workspace/r7/asp/tasks/asp-task/handoffs'&&method==='POST'){
       data.handoffs.push({id:'handoff1',itemId:'item1',caseId:'case1',state:'REQUESTED',
         ownerId:'worker',recipientName:body.recipientName,
         externalReference:body.externalReference,expectedPaise:10000,
@@ -89,14 +90,14 @@ async function fixture(page,mode='employee',{enabled=true}={}){
       return send({id:'handoff1',state:'REQUESTED',revision:data.task.revision,
         externalMessageSent:false});
     }
-    if(p==='/api/pems/r7/asp/tasks/asp-task/handoffs/handoff1/report'&&method==='POST'){
+    if(p==='/api/tasks-workspace/r7/asp/tasks/asp-task/handoffs/handoff1/report'&&method==='POST'){
       data.handoffs[0]={...data.handoffs[0],state:'CORRECTION_REPORTED',
         latestReceipt:body.receiptId};
       data.task.revision++;
       return send({state:'CORRECTION_REPORTED',revision:data.task.revision,
         independentlyVerified:false});
     }
-    if(p==='/api/pems/r7/asp/tasks/asp-task/handoffs/handoff1/recheck'&&method==='POST'){
+    if(p==='/api/tasks-workspace/r7/asp/tasks/asp-task/handoffs/handoff1/recheck'&&method==='POST'){
       data.rechecks.push({id:'recheck1',itemId:'item1',handoffId:'handoff1',
         pricePaise:10500,status:'RECHECK_REPORTED_WITHIN_TOLERANCE',
         receipt:body.observation.receiptId,observedAtUtc:body.observation.observedAtUtc});
@@ -104,33 +105,34 @@ async function fixture(page,mode='employee',{enabled=true}={}){
       return send({status:'RECHECK_REPORTED_WITHIN_TOLERANCE',
         independentlyVerified:false,priceCaseClosed:false});
     }
-    if(p==='/api/pems/core/versions')return send({versions:[{
+    if(p==='/api/tasks-workspace/core/versions')return send({versions:[{
       id:'v7',templateId:'t7',name:'Reviewed ASP version',version:1,
       profileKey:'ASP_RECONCILIATION',status:'PUBLISHED',revision:1
     }]});
-    if(p==='/api/pems/core/templates/t7/versions/v7')return send({
+    if(p==='/api/tasks-workspace/core/templates/t7/versions/v7')return send({
       definition:{policy:{assignment:{assigneeIds:['worker']},
         review:{reviewerId:'reviewer'}}}
     });
-    if(p==='/api/pems/r7/asp/templates/v7/policy')return send({
+    if(p==='/api/tasks-workspace/r7/asp/templates/v7/policy')return send({
       config:{currency:'INR',taxBasis:'INCLUSIVE',unitBasis:'EACH',tolerancePaise:500}
     });
-    if(p==='/api/pems/core/options')return send({users:[
+    if(p==='/api/tasks-workspace/core/options')return send({users:[
       {id:'worker',name:'Brand manager',canExecute:true},
       {id:'reviewer',name:'Line manager',canReview:true}
     ]});
-    if(p==='/api/pems/sellers')return send({sellers:[
+    if(p==='/api/tasks-workspace/sellers')return send({sellers:[
       {Id:'s1',Name:'Price seller',Marketplace:'amazon.in'}
-    ]});
-    if(p==='/api/pems/r7/asp/templates/v7/baselines'&&method==='POST')
+    ],pagination:{page:1,limit:50,total:1,hasMore:false}});
+    if(p==='/api/tasks-workspace/r7/asp/templates/v7/baselines'&&method==='POST')
       return send({imported:body.rows.length,immutable:true});
-    if(p==='/api/pems/r7/asp/assignments'&&method==='POST')
+    if(p==='/api/tasks-workspace/r7/asp/assignments'&&method==='POST')
       return send({id:'asp-task',status:'ASSIGNED',revision:1});
-    if(p==='/api/pems/r4/status')return send({enabled:false});
-    if(p==='/api/pems/r5/buy-box/status')return send({enabled:false});
-    if(p==='/api/pems/r6/oos-work/status')return send({enabled:false});
+    if(p==='/api/tasks-workspace/r4/status')return send({enabled:false});
+    if(p==='/api/tasks-workspace/r5/buy-box/status')return send({enabled:false});
+    if(p==='/api/tasks-workspace/r6/oos-work/status')return send({enabled:false});
     return send([]);
   });
+ await registerTaskDetailFixture(page,{getTask:()=>data.task,profileKey:"ASP_RECONCILIATION",sourceTaskId:"DLY-003",mode:mode,enabled:enabled});
   return data;
 }
 test('employee records ASP evidence and submits an exception without automatic price correction',async({page})=>{
@@ -191,7 +193,7 @@ test('manager imports attributable approved prices without a guessed source',asy
    documentHash:'a'.repeat(64)
  }]));
  await page.getByRole('button',{name:'Import immutable approved baseline rows'}).click();
- const call=data.calls.find(x=>x.path==='/api/pems/r7/asp/templates/v7/baselines'
+ const call=data.calls.find(x=>x.path==='/api/tasks-workspace/r7/asp/templates/v7/baselines'
    &&x.method==='POST');
  expect(call.body.rows[0].accountingReceipt).toBe('source-approval-01');
  expect(call.body.rows[0].documentHash).toHaveLength(64);

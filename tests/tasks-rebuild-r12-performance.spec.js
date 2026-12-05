@@ -1,3 +1,4 @@
+import {registerTaskDetailFixture} from './fixtures/canonical-task-detail.mjs';
 import {test,expect} from '@playwright/test';
 const financial=['gms_tracker_view','asinmanager_view','adsreport_view','targets_view','gms_tracker_export','adsreport_export'];
 const users={employee:{Id:'worker',_id:'worker',firstName:'Brand',lastName:'Manager',role:{name:'brand_manager'},permissions:['tasks_view','tasks_execute',...financial]},review:{Id:'reviewer',_id:'reviewer',firstName:'Line',lastName:'Reviewer',role:{name:'operations_manager'},permissions:['tasks_view','tasks_approve',...financial]}};
@@ -13,7 +14,7 @@ async function mock(page,{mode='employee',enabled=true,captured=false}={}){
  await page.route('**/api/**',route=>{
   const req=route.request(),url=new URL(req.url()),p=url.pathname,method=req.method(),body=method==='GET'?null:req.postDataJSON();s.calls.push({p,method,body,query:Object.fromEntries(url.searchParams)});
   const send=(data,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify({success:status<400,data})});
-  const root='/api/pems/r12/performance';
+  const root='/api/tasks-workspace/r12/performance';
   if(p==='/api/auth/me')return send(user);
   if(p===root+'/status')return send({enabled,profiles:['TOP_ASIN_MONITORING','GMS_ANALYSIS']});
   if(p===root+'/tasks'&&method==='GET')return send({tasks:[s.task],pagination:{hasMore:false}});
@@ -22,6 +23,7 @@ async function mock(page,{mode='employee',enabled=true,captured=false}={}){
   if(p===root+'/tasks/perf-task/reviews'&&method==='POST'){s.task.status='APPROVED';s.task.revision++;return send({revision:s.task.revision});}
   if(p.endsWith('/status'))return send({enabled:false});return send([]);
  });
+ await registerTaskDetailFixture(page,{getTask:()=>s.task,profileKey:"TOP_ASIN_MONITORING",sourceTaskId:"DLY-001",mode:mode,enabled:enabled});
  return s;
 }
 test('R12 remains disabled until reviewed activation',async({page})=>{
