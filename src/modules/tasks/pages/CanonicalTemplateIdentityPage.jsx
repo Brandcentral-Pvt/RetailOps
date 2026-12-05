@@ -6,7 +6,7 @@ import CanonicalTemplateEditor from '../components/canonical/CanonicalTemplateEd
 import {Button as CanonicalButton} from '@/components/ui/button';
 import {Loading as CanonicalLoading,Notice as CanonicalNotice} from '../components/canonical/StudioUi';
 import {isAccessLoss} from '../utils/canonicalStudio';
-export default function CanonicalTemplateIdentityPage({renderRetained=null}={}) {
+export default function CanonicalTemplateIdentityPage() {
   const { id } = useParams();
   const [params] = useSearchParams();
   const requestedVersionId = params.get('version');
@@ -37,6 +37,5 @@ export default function CanonicalTemplateIdentityPage({renderRetained=null}={}) 
   if (loadingIdentity || resolvedIdentity !== identityKey) return <div className="cts"><CanonicalLoading>Resolving this template identity</CanonicalLoading></div>;
   if (identityError || !identity) return <div className="cts"><div className="cts-shell"><CanonicalNotice title={identityError?.denied ? 'Template access is no longer available' : 'This template could not be opened'} tone="error" action={!identityError?.denied && <CanonicalButton variant="outline" onClick={() => setAttempt(value => value + 1)}>Retry</CanonicalButton>}>{identityError?.message || 'The server did not return a template identity.'}</CanonicalNotice><CanonicalButton variant="outline" onClick={() => navigate('/tasks/templates')}>Template library</CanonicalButton></div></div>;
   if (identity.isCanonical) return <CanonicalTemplateEditor key={`${id}:${requestedVersionId || identity.latestCanonicalVersionId || 'new'}:${location.key}`} templateId={id} versionId={requestedVersionId || identity.latestCanonicalVersionId || null} initialProfileKey={identity.canonicalProfileKey} retiredAt={identity.retiredAt} />;
-  if(renderRetained)return renderRetained(id);
   return <div className="r19-workspace"><Alert showIcon type="info" message="Historical template is not part of the operational workspace" description="The original template and task records remain retained. Open the read-only history or return to current workflow definitions." action={<div style={{display:'flex',gap:8,flexWrap:'wrap'}}><Button onClick={()=>navigate('/tasks/templates')}>Template library</Button><Button onClick={()=>navigate('/tasks/archive')}>Historical archive</Button></div>}/></div>;
 }
