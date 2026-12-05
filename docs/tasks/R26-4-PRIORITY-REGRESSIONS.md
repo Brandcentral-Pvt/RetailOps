@@ -1,0 +1,9 @@
+# R26.4 priority release regressions
+
+R26.3 merge 97df5f7ac983dffb3b5986523258214f7f47e131 retained zero high/critical dependency findings. Its previously failing acceptance runs exposed an actual SheetJS dense-layout regression, a workbook binary comparison problem, and a multiple-cascade-path error in fresh SQL Server installation.
+
+- Restore formula/array-formula/Excel error rejection for current `!data` dense worksheets without regressing older dense or sparse worksheet formats. Preserve row and column diagnostics. Test actual workbook bytes, including header formulas and cached zero results.
+- Normalize workbook output to a Node Buffer and compare exact saved bytes, not Jest cross-realm object equality. Keep immutable private filenames and checksums.
+- Correct the fresh SQL bootstrap Alerts seller foreign key to NO ACTION. The ASIN delete cascade remains; permanent seller deletion is already disabled by the seller service. No production schema or seller data are altered by editing the bootstrap script. Add a delete-cascade graph regression and retain real database startup smoke.
+
+Remaining release conditions: full merged-revision CI, lint remediation without rule suppression, verified fresh SQL Server startup, queue compatibility and authorized production deployment. No new feature phase is started until verified.

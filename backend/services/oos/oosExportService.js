@@ -235,7 +235,8 @@ async function buildExport(runId, { createdBy, taskInstanceId } = {}) {
     XLSX.utils.book_append_sheet(workbook, ws, sheet.name);
   }
 
-  const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
+  // Normalize cross-realm Buffer/typed-array output from the workbook library.
+  const buffer = Buffer.from(XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }));
   const fileHash = crypto.createHash('sha256').update(buffer).digest('hex');
 
   const versionResult = await pool
@@ -355,7 +356,7 @@ function buildWorkbookBuffer(contentJson) {
       XLSX.utils.book_append_sheet(workbook, worksheet, String(sheet.name).slice(0, 31));
     }
   }
-  return XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
+  return Buffer.from(XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }));
 }
 
 module.exports = { buildExport, getLatestExport, getExportById, buildWorkbook, buildWorkbookBuffer, sanitizeCell };

@@ -95,6 +95,21 @@ describe('strict GMS report validation', () => {
       expect(result.rows[n-1]).toMatchObject({asin:'B000100000',orderedRevenue:'-1.25',customerReturns:0});
     } finally { fs.rmSync(dir,{recursive:true,force:true}); }
   },120000);
+  test.each([['formula in header','E1',{t:'s',v:'Ordered Revenue',f:'"Ordered Revenue"'},1,'FORMULA_CELL'],['formula with cached zero','E2',{t:'n',v:0,f:'1-1'},2,'FORMULA_CELL'],['array formula','F2',{t:'n',v:20,f:'SUM(10,10)',F:'F2:F2'},2,'FORMULA_CELL'],['Excel error','G2',{t:'e',v:7},2,'EXCEL_ERROR_CELL']])('rejects %s in the actual workbook',(_name,address,cell,sourceRow,code)=>{
+    const dir=fs.mkdtempSync(path.join(os.tmpdir(),'gms-invalid-cell-'));
+    try{
+      const book=XLSX.utils.book_new(),sheet=XLSX.utils.aoa_to_sheet([headers,row({4:100,5:20,6:50})]);
+      sheet[address]=cell;
+      XLSX.utils.book_append_sheet(book,sheet,'Report');
+      const file=path.join(dir,'invalid.xlsx');
+      XLSX.writeFile(book,file);
+      const result=parseFile(file,'invalid.xlsx');
+      expect(result.invalid).toBe(1);
+      expect(result.rows).toHaveLength(0);
+      expect(result.allIssues[0]).toMatchObject({row:sourceRow,code});
+      if(sourceRow===2)expect(result.allIssues[0].asin).toBe('B000000001');
+    }finally{fs.rmSync(dir,{recursive:true,force:true});}
+  });
   test('reads an actual CSV and rejects Excel formula cells', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(),'gms-parser-'));
     try {
@@ -105,6 +120,10 @@ describe('strict GMS report validation', () => {
       ws.E2 = {t:'n',v:100,f:'1+99'};
       XLSX.utils.book_append_sheet(wb,ws,'Report');
       const xlsx = path.join(dir,'report.xlsx'); XLSX.writeFile(wb,xlsx);
+      const reopened = XLSX.readFile(xlsx,{dense:true,cellFormula:true});
+      const denseSheet = reopened.Sheets.Report;
+      const denseCells = denseSheet['!data'] || denseSheet;
+      expect(denseCells[1][4]).toMatchObject({f:'1+99',v:100});
       const rejected = parseFile(xlsx,'report.xlsx');
       expect(rejected.invalid).toBe(1);
       expect(rejected.allIssues[0]).toMatchObject({row:2,asin:'B000000001',code:'FORMULA_CELL',column:'E (Ordered Revenue)'});

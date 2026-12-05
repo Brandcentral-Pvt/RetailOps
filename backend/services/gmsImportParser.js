@@ -181,21 +181,26 @@ function parseFile(filePath, name) {
   // and error cells that otherwise become blank when converted to JSON.
   // This keeps the existing reject-on-invalid policy, but identifies the ASIN.
   const problems = new Map();
-  const header = Array.isArray(sheet) ? sheet[0] || [] : null;
+  // SheetJS 0.19+ stores dense cells in worksheet['!data']; 0.18 used
+  // the worksheet array itself. Support both layouts, plus sparse sheets.
+  const dense = Array.isArray(sheet['!data']) ? sheet['!data'] : Array.isArray(sheet) ? sheet : null;
+  const header = dense ? dense[0] || [] : null;
+  const isFormula = cell => typeof cell?.f === 'string' || typeof cell?.F === 'string';
+  const isProblem = cell => isFormula(cell) || cell?.t === 'e';
   const note = (r,c,cell) => {
-    if (problems.has(r+1) || !(cell?.f || cell?.F || cell?.t==='e')) return;
+    if (problems.has(r+1) || !isProblem(cell)) return;
     const headerCell = header ? header[c] : sheet[XLSX.utils.encode_cell({r:0,c})];
     const column = XLSX.utils.encode_col(c) + (headerCell?.v ? ' ('+String(headerCell.v).slice(0,70)+')' : '');
-    const formula = Boolean(cell.f || cell.F);
+    const formula = isFormula(cell);
     problems.set(r+1, { code:formula?'FORMULA_CELL':'EXCEL_ERROR_CELL', message:formula?'Formula cells are not supported':'Excel error cells are not supported', column });
   };
-  if (Array.isArray(sheet)) {
-    sheet.forEach((row,r)=>{ if(Array.isArray(row))row.forEach((cell,c)=>note(r,c,cell)); });
+  if (dense) {
+    dense.forEach((row,r)=>{ if(Array.isArray(row))row.forEach((cell,c)=>note(r,c,cell)); });
   } else {
     for (const key of Object.keys(sheet)) {
       if (key.startsWith('!')) continue;
       const cell=sheet[key];
-      if (!(cell?.f || cell?.F || cell?.t==='e')) continue;
+      if (!isProblem(cell)) continue;
       const {r,c}=XLSX.utils.decode_cell(key);
       note(r,c,cell);
     }

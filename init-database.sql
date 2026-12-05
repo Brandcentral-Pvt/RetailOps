@@ -1263,7 +1263,10 @@ BEGIN
         Metadata NVARCHAR(MAX),
         CreatedAt DATETIME2 NOT NULL DEFAULT dbo.GetEnvDate(),
         UpdatedAt DATETIME2 NOT NULL DEFAULT dbo.GetEnvDate(),
-        CONSTRAINT FK_Alerts_Seller FOREIGN KEY (SellerId) REFERENCES Sellers(Id) ON DELETE CASCADE,
+        -- Sellers are retained (hard deletion is disabled by the seller service).
+        -- Keep the direct reference restrictive and the ASIN cascade intact;
+        -- otherwise Sellers -> Asins -> Alerts duplicates the direct cascade.
+        CONSTRAINT FK_Alerts_Seller FOREIGN KEY (SellerId) REFERENCES Sellers(Id) ON DELETE NO ACTION,
         CONSTRAINT FK_Alerts_Asin FOREIGN KEY (AsinId) REFERENCES Asins(Id) ON DELETE CASCADE
     );
     CREATE INDEX IX_Alerts_SellerId_CreatedAt ON Alerts(SellerId, CreatedAt DESC) INCLUDE (Severity, Message);

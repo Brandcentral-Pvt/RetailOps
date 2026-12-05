@@ -191,6 +191,8 @@ jobs:
           tags: retail-ops-backend:test
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Validate bootstrap cascade graph
+        run: node --test backend/testUtils/bootstrapCascadePaths.node.cjs
       - name: Start against disposable SQL Server and Redis
         shell: bash
         run: |
