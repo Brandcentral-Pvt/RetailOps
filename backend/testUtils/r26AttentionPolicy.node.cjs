@@ -28,3 +28,35 @@ test('assignment and phase changes hide stale attention',()=>{
  assert.equal(p.stillRelevant({...e,CycleRevision:5},{...r,AssignedTo:'another'}),false);
  assert.equal(p.label('APPROVED','CLOSED',true),'Task work approved');
 });
+
+test('migration 145 declares the revision invariant as a table-level CHECK',async()=>{
+ const migration=require('../migrations/145_tasks_attention');
+ const statements=[];let committed=false,rolledBack=false;
+ class Transaction{
+  async begin(){}
+  request(){return {query:async statement=>{statements.push(statement);return {recordset:[]};}};}
+  async commit(){committed=true;}
+  async rollback(){rolledBack=true;}
+ }
+ await migration.up({}, {Transaction});
+ const ddl=statements.find(s=>s.includes('CREATE TABLE dbo.PemsTaskAttentionCycles'));
+ assert.match(ddl,/CycleRevision int NOT NULL,\s*Phase/);
+ assert.match(ddl,/CONSTRAINT CK_TaskAttentionCycle_RevisionOrder CHECK\(CycleRevision>=AssignmentRevision\)/);
+ assert.doesNotMatch(ddl,/CycleRevision int NOT NULL CHECK\(CycleRevision>=AssignmentRevision\)/);
+ assert.ok(statements.some(s=>s.includes('WITH CHECK CHECK CONSTRAINT CK_TaskAttentionCycle_RevisionOrder')));
+ assert.equal(committed,true);
+ assert.equal(rolledBack,false);
+});
+test('migration 145 rolls back when the database rejects a constraint',async()=>{
+ const migration=require('../migrations/145_tasks_attention');
+ let committed=false,rolledBack=false;
+ class Transaction{
+  async begin(){}
+  request(){return {query:async()=>{throw Error('SQL constraint rejected');}};}
+  async commit(){committed=true;}
+  async rollback(){rolledBack=true;}
+ }
+ await assert.rejects(migration.up({}, {Transaction}),/SQL constraint rejected/);
+ assert.equal(committed,false);
+ assert.equal(rolledBack,true);
+});

@@ -12,9 +12,10 @@ async function up(pool,sql){
    IF OBJECT_ID('dbo.PemsTaskInternalScopes','U') IS NULL THROW 53901,'R26 requires R25 task scope.',1;
    IF OBJECT_ID('dbo.PemsTaskAttentionCycles','U') IS NULL CREATE TABLE dbo.PemsTaskAttentionCycles(
     TaskId varchar(50) NOT NULL PRIMARY KEY REFERENCES dbo.PemsTaskInstances(Id),
-    AssignmentRevision int NOT NULL CHECK(AssignmentRevision>=0),CycleRevision int NOT NULL CHECK(CycleRevision>=AssignmentRevision),
+    AssignmentRevision int NOT NULL CHECK(AssignmentRevision>=0),CycleRevision int NOT NULL,
     Phase varchar(8) NOT NULL CHECK(Phase IN('WORK','REVIEW','CLOSED')),
     AssigneeId varchar(50) NOT NULL,ReviewerId varchar(50) NOT NULL,DueAtUtc datetime2(3) NULL,OpenedAtUtc datetime2(3) NOT NULL,
+    CONSTRAINT CK_TaskAttentionCycle_RevisionOrder CHECK(CycleRevision>=AssignmentRevision),
     CHECK(AssigneeId<>ReviewerId));
    IF OBJECT_ID('dbo.PemsTaskAttentionEvents','U') IS NULL CREATE TABLE dbo.PemsTaskAttentionEvents(
     Id bigint IDENTITY(1,1) NOT NULL PRIMARY KEY,TaskId varchar(50) NOT NULL REFERENCES dbo.PemsTaskInstances(Id),
@@ -33,6 +34,11 @@ async function up(pool,sql){
    IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.PemsTaskAttentionEvents') AND name='IX_TaskAttentionRecipient')
     CREATE INDEX IX_TaskAttentionRecipient ON dbo.PemsTaskAttentionEvents(RecipientId,Id DESC) INCLUDE(TaskId,AssignmentRevision,CycleRevision,Audience,Kind,AssigneeId,ReviewerId,CreatedAtUtc);
   `);
+  // SQL Server requires a table-level CHECK when two columns are involved.
+  // The failed original 145 transaction is rolled back and has no receipt.
+  // Correct the pending migration itself; a later migration cannot repair a
+  // startup that never gets past 145. Validate an existing table too.
+  await q("IF NOT EXISTS(SELECT 1 FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID('dbo.PemsTaskAttentionCycles','U') AND name='CK_TaskAttentionCycle_RevisionOrder') ALTER TABLE dbo.PemsTaskAttentionCycles WITH CHECK ADD CONSTRAINT CK_TaskAttentionCycle_RevisionOrder CHECK(CycleRevision>=AssignmentRevision); ALTER TABLE dbo.PemsTaskAttentionCycles WITH CHECK CHECK CONSTRAINT CK_TaskAttentionCycle_RevisionOrder;");
   // Existing open work enters monitoring without fictitious historical alerts.
   await q("INSERT dbo.PemsTaskAttentionCycles(TaskId,AssignmentRevision,CycleRevision,Phase,AssigneeId,ReviewerId,DueAtUtc,OpenedAtUtc) "+
    "SELECT t.Id,t.ReplacementRevision,t.ReplacementRevision,"+phase('t')+",t.AssignedTo,t.ReviewerId,t.DueDate,SYSUTCDATETIME() "+
