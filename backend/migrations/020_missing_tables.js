@@ -6,20 +6,31 @@
  *
  * Referenced PK types in the live DB (resolved at design time):
  *   Users.Id     varchar(50)   Sellers.Id  varchar(50)
- *   Asins.Id     varchar(24)   Pems*.Id    varchar(50)
+ *   Asins.Id     resolved from SQL Server metadata (legacy and fresh installs)
+ *   Pems*.Id     varchar(50)
  */
 module.exports = {
   up: async (pool) => {
-    const { tableExists } = require('./_helpers');
+    const { tableExists, columnTypeDdl } = require('./_helpers');
 
     async function createIfMissing(name, createSql) {
       if (await tableExists(pool, name)) {
         console.log(`  - skip ${name} (exists)`);
         return false;
       }
-      await pool.request().query(createSql);
+      await pool.request().query(typeof createSql === 'function' ? await createSql() : createSql);
       console.log(`  + created ${name}`);
       return true;
+    }
+
+    // Fresh databases use varchar(50); older databases may use varchar(24).
+    // Never omit the FK or guess the type if the referenced ID is missing.
+    async function asinIdDdl() {
+      const type = await columnTypeDdl(pool, 'Asins', 'Id');
+      if (typeof type !== 'string' || !/^(?:varchar|nvarchar|char|nchar)\([1-9]\d{0,3}\)$/i.test(type)) {
+        throw new Error('Migration 020: cannot resolve a supported Asins.Id type');
+      }
+      return type;
     }
 
     await createIfMissing('UserSupervisors', `
@@ -141,10 +152,10 @@ module.exports = {
       CREATE INDEX IX_RulesetExecutionLogs_Ruleset ON RulesetExecutionLogs(RulesetId, ExecutedAt DESC);
     `);
 
-    await createIfMissing('TagsHistory', `
+    await createIfMissing('TagsHistory', async () => `
       CREATE TABLE TagsHistory (
         Id VARCHAR(50) PRIMARY KEY,
-        AsinId VARCHAR(24) NOT NULL,
+        AsinId ${await asinIdDdl()} NOT NULL,
         UserId VARCHAR(50) NULL,
         UserName NVARCHAR(255) NULL DEFAULT 'System',
         PreviousTags NVARCHAR(MAX) NULL,
@@ -172,10 +183,10 @@ module.exports = {
       );
     `);
 
-    await createIfMissing('SubBsrHistory', `
+    await createIfMissing('SubBsrHistory', async () => `
       CREATE TABLE SubBsrHistory (
         Id VARCHAR(50) PRIMARY KEY,
-        AsinId VARCHAR(24) NOT NULL,
+        AsinId ${await asinIdDdl()} NOT NULL,
         Date DATETIME2 NOT NULL,
         SubBsrCategory NVARCHAR(255) NULL,
         SubBsrRank INT NULL,

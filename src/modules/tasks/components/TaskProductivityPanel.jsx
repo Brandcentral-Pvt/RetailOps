@@ -93,7 +93,7 @@ export default function TaskProductivityPanel({mode,profiles,onDenied}){
    <label>From (IST)<Input aria-label="Performance from date" type="date" value={draft.from} onChange={e=>change('from',e.target.value)}/></label>
    <label>To (IST)<Input aria-label="Performance to date" type="date" value={draft.to} onChange={e=>change('to',e.target.value)}/></label>
    <label>Workflow<Select aria-label="Performance workflow" value={draft.profile} options={profileOptions} onChange={v=>change('profile',v)} showSearch optionFilterProp="label"/></label>
-   <label>Breakdown<Select aria-label="Performance breakdown" value={draft.groupBy} options={groupOptions} onChange={v=>change('groupBy',v)}/></label>
+   <label>Breakdown<Select aria-label="Performance breakdown" virtual={false} value={draft.groupBy} options={groupOptions} onChange={v=>change('groupBy',v)}/></label>
    <Button type="primary" htmlType="submit" disabled={!validRange(draft)}>Apply</Button>
   </form>{!validRange(draft)&&<Typography.Text type="danger">Choose 1 to 92 valid calendar days.</Typography.Text>}</Card>
   {current?.error&&<Alert type="error" showIcon message="Performance data unavailable" description={current.error} action={<Button onClick={retry}>Retry</Button>}/>}
