@@ -5,7 +5,7 @@ jest.mock('../../middleware/auth',()=>({
  auth:(req,res,next)=>{if(!mockActor.value)return res.status(401).json({success:false});req.user=mockActor.value;next();},
  requirePermission:permission=>(req,res,next)=>req.user.permissions.includes(permission)?next():res.status(403).json({success:false})
 }));
-jest.mock('../../services/tasks/r14OperationsService',()=>({status:jest.fn(),overview:jest.fn(),exportWorkload:jest.fn()}));
+jest.mock('../../services/tasks/r14OperationsService',()=>({status:jest.fn(),overview:jest.fn(),exportWorkload:jest.fn(),productivity:jest.fn(),exportProductivity:jest.fn()}));
 const svc=require('../../services/tasks/r14OperationsService');
 const {makeRouter,MOUNTS}=require('../../routes/tasksWorkspaceRoutes');
 const root='/api/tasks-workspace';
@@ -743,7 +743,8 @@ const declared=[
   {"name":"taskDetailRoutes","declared":[["get","/tasks/:taskId"],["post","/tasks/:taskId/activities"],["get","/tasks/:taskId/evidence"],["post","/tasks/:taskId/evidence"],["post","/tasks/:taskId/evidence/:evidenceId/withdraw"],["get","/tasks/:taskId/evidence/:evidenceId"]]},
   {"name":"r23CreationRoutes","declared":[["get","/templates"],["get","/routing"],["post","/create"]]},
   {"name":"r25AssignmentRoutes","declared":[["get","/teams"],["get","/tasks/:taskId/options"],["get","/tasks/:taskId/history"],["post","/tasks/:taskId/change"],["get","/availability/:userId"],["post","/availability/:userId"]]},
-  {"name":"r26AttentionRoutes","declared":[["get","/alerts"],["post","/alerts/:eventId/read"]]}
+  {"name":"r26AttentionRoutes","declared":[["get","/alerts"],["post","/alerts/:eventId/read"]]},
+  {"name":"r27ProductivityRoutes","declared":[["get","/overview"],["get","/export"]]}
 ];
 beforeEach(()=>{mockActor.value=null;listSellers.mockReset().mockResolvedValue([{Id:'s1',Name:'Seller',Marketplace:'amazon.in'}]);Object.values(svc).forEach(fn=>fn.mockReset().mockResolvedValue({enabled:true}));});
 test('every registered canonical HTTP method and path refuses an unauthenticated request',async()=>{
@@ -757,3 +758,12 @@ test('every registered canonical HTTP method and path refuses an unauthenticated
 test('retained route groups and unknown namespace paths cannot fall through',async()=>{mockActor.value={Id:'admin',permissions:['tasks_view','tasks_manage']};for(const path of ['/templates','/instances','/my-day','/replacement/studio/status','/r6/oos/status','/r6/reconciliation/status','/r15/cutover/status','/unknown']){const response=await request(app).get(root+path);expect(response.status).toBe(404);expect(response.body.code).toBe('TASKS_ENDPOINT_NOT_FOUND');expect(response.headers['cache-control']).toBe('private, no-store');}});
 test('canonical operations preserve exact actor, scope query and envelope; revoked access denies service access',async()=>{mockActor.value={Id:'worker',permissions:['tasks_view']};const response=await request(app).get(root+'/r14/operations/overview?mode=employee&page=2');expect(response.status).toBe(200);expect(response.body).toEqual({success:true,data:{enabled:true}});expect(svc.overview).toHaveBeenCalledWith({actorId:'worker',mode:'employee',page:2});expect((await request(app).get(root+'/r14/operations/export')).status).toBe(403);expect(svc.exportWorkload).not.toHaveBeenCalled();expect((await request(app).get(root+'/r14/operations/overview?actorId=admin')).status).toBe(400);});
 test('seller directory validates permission, rejects caller-selected identity and does not expose private failures',async()=>{mockActor.value={Id:'worker',permissions:['tasks_view']};expect((await request(app).get(root+'/sellers')).status).toBe(403);expect(listSellers).not.toHaveBeenCalled();mockActor.value={Id:'manager',permissions:['tasks_view','tasks_manage']};expect((await request(app).get(root+'/sellers?actorId=admin')).status).toBe(400);expect(listSellers).not.toHaveBeenCalled();const response=await request(app).get(root+'/sellers');expect(response.status).toBe(200);expect(response.body.data).toEqual([{Id:'s1',Name:'Seller',Marketplace:'amazon.in'}]);expect(listSellers).toHaveBeenCalledWith('manager');listSellers.mockRejectedValueOnce(Error('SQL secret'));const failed=await request(app).get(root+'/sellers');expect(failed.status).toBe(500);expect(JSON.stringify(failed.body)).not.toContain('SQL secret');});
+test('R27 overview uses the authenticated actor and export remains management-only',async()=>{
+ mockActor.value={Id:'worker',permissions:['tasks_view']};
+ const result=await request(app).get(root+'/r27/overview?mode=employee&groupBy=seller&page=1');
+ expect(result.status).toBe(200);
+ expect(svc.productivity).toHaveBeenCalledWith({actorId:'worker',mode:'employee',groupBy:'seller',page:1});
+ expect((await request(app).get(root+'/r27/overview?actorId=admin')).status).toBe(400);
+ expect((await request(app).get(root+'/r27/export')).status).toBe(403);
+ expect(svc.exportProductivity).not.toHaveBeenCalled();
+});
