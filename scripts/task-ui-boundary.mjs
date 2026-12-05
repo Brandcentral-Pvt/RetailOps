@@ -30,7 +30,7 @@ const reviewed = new Set([
  'hooks/templateNavigationGuard.js','hooks/useUnsavedTemplate.js',
  'constants/index.js','constants/workflowStatuses.js',
  ...['canonicalStudio','cleanWorkspace','exportUtils','rbac','taskHealth','taskNavigation','templateNavigation','templateValidation'].map(name=>'utils/'+name+'.js'),
- ...['r4WorkflowStarter','retiredNavigation','taskActivityAreas','workflowWorkspace'].map(name=>'utils/'+name+'.mjs')
+ ...['r4WorkflowStarter','simpleTemplateSettings','retiredNavigation','taskActivityAreas','workflowWorkspace'].map(name=>'utils/'+name+'.mjs')
 ]);
 export function taskSource(id) {
  const clean=String(id).replaceAll('\\','/').split('?')[0];
