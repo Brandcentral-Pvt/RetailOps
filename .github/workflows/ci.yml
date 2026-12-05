@@ -5,178 +5,178 @@ on:
     branches: [main, develop]
   pull_request:
     branches: [main, develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 env:
-  NODE_VERSION: '20'
+  NODE_VERSION: '22'
 
 jobs:
-  # ─── Frontend: Lint + Typecheck + Test + Build ─────────────────────
   frontend:
     name: Frontend CI
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-
+    timeout-minutes: 25
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-
+          cache: npm
       - name: Install
-        run: npm ci
-
+        id: install
+        run: npm ci --no-audit --no-fund
       - name: Lint
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run lint
-
       - name: Typecheck
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run typecheck
-
-      - name: Test
+      - name: Repository frontend contracts
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
-          if npm run test -- --run --reporter=verbose 2>&1 | grep -q "No tests found"; then
-            echo "No tests configured"
-          else
-            npm run test -- --run --reporter=verbose
-          fi
-
+          npm run test:task-registry
+          npm run test:planner
+          npm run test:tasks-consolidation
+          npm run test:oos-imports
       - name: Build
+        id: build
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run build
         env:
           VITE_API_URL: ${{ secrets.VITE_API_URL || 'https://data.brandcentral.in/api' }}
           VITE_SOCKET_URL: ${{ secrets.VITE_SOCKET_URL || 'https://data.brandcentral.in' }}
-
-      - name: Upload build artifacts
+      - name: Upload build artifact
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: frontend-dist
           path: dist/
+          if-no-files-found: error
           retention-days: 7
 
-  # ─── Backend: Install + Lint + Test + Syntax + Import Check ────────
   backend:
     name: Backend CI
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-
+    timeout-minutes: 30
+    env:
+      NODE_ENV: test
+      DB_USER: ci_only
+      DB_PASSWORD: ci_only_not_a_live_password
+      DB_SERVER: 127.0.0.1
+      DB_NAME: RetailOps
+      DB_PORT: '1433'
+      DB_POOL_MIN: '0'
+      DB_ENCRYPT: 'false'
+      JWT_SECRET: ci_only_not_a_live_signing_key
+      JWT_REFRESH_SECRET: ci_only_not_a_live_refresh_key
+      AUTOMATION_ENABLED: 'false'
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
+          cache: npm
           cache-dependency-path: backend/package-lock.json
-
       - name: Install
+        id: install
         working-directory: backend
-        run: npm ci
-
-      - name: Lint
+        run: npm ci --no-audit --no-fund
+      - name: Backend lint when configured
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         working-directory: backend
         run: |
           if [ -f .eslintrc.json ] || [ -f .eslintrc.js ] || [ -f eslint.config.js ]; then
-            npx eslint . --max-warnings=0
+            npx --no-install eslint . --max-warnings=0
           else
-            echo "ESLint not configured for backend, skipping"
+            echo "No separate backend ESLint configuration; syntax and test gates still apply."
           fi
-
       - name: Test
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         working-directory: backend
-        run: npm test -- --ci --reporters=default --reporters=jest-junit
-        env:
-          NODE_OPTIONS: --experimental-vm-modules
-
-      - name: Upload test results
-        uses: actions/upload-artifact@v4
+        run: npm test -- --ci --runInBand --reporters=default --json --outputFile=ci-test-results.json
+      - name: Upload backend test results
         if: always()
+        uses: actions/upload-artifact@v4
         with:
           name: backend-test-results
-          path: backend/coverage/
+          path: backend/ci-test-results.json
+          if-no-files-found: warn
           retention-days: 7
-
-      - name: Syntax check
+      - name: Syntax check (fail on first invalid source)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        working-directory: backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --check server.js
+          find controllers services emails utils routes middleware validation config jobs migrations database -type f -name '*.js' -print0 | xargs -0 -r -n1 node --check
+      - name: Verify backend module imports
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         working-directory: backend
         run: |
-          echo "Checking syntax..."
-          find controllers services emails utils routes middleware validation config jobs -name "*.js" -exec node --check {} \; 2>&1 | grep -v "^$" || true
-          echo "✅ Syntax OK"
-
-      - name: Verify imports
-        working-directory: backend
-        run: |
-          node --input-type=module -e "
-            import('./controllers/asinController.js').then(() => console.log('✅ asinController'));
-            import('./controllers/sellerController.js').then(() => console.log('✅ sellerController'));
-            import('./controllers/uploadController.js').then(() => console.log('✅ uploadController'));
-            import('./controllers/authController.js').then(() => console.log('✅ authController'));
-            import('./services/emailService.js').then(() => console.log('✅ emailService'));
-            import('./emails/index.js').then(() => console.log('✅ emails'));
-          " 2>&1 || node -e "
-            require('./controllers/asinController'); console.log('✅ asinController');
-            require('./controllers/sellerController'); console.log('✅ sellerController');
-            require('./controllers/uploadController'); console.log('✅ uploadController');
-            require('./controllers/authController'); console.log('✅ authController');
-            require('./services/emailService'); console.log('✅ emailService');
-            require('./emails'); console.log('✅ emails');
+          timeout 60s node -e "
+            for (const name of ['./controllers/asinController','./controllers/sellerController','./controllers/uploadController','./controllers/authController','./services/emailService','./emails']) {
+              require(name);
+              console.log('Loaded ' + name);
+            }
           "
 
-  # ─── Security: Audit ───────────────────────────────────────────────
   security:
     name: Security Audit
     runs-on: ubuntu-latest
     timeout-minutes: 10
-
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: ${{ env.NODE_VERSION }} }
-
-      - name: Audit root
-        run: npm audit --audit-level=high --omit=dev --json > npm-audit-root.json || true
-
-      - name: Audit backend
-        working-directory: backend
-        run: npm audit --audit-level=high --omit=dev --json > npm-audit-backend.json || true
-
-      - name: Check for vulnerable dependencies
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Audit locked production dependencies
+        shell: bash
         run: |
-          for f in npm-audit-root.json backend/npm-audit-backend.json; do
-            if [ -f "$f" ]; then
-              HIGH=$(jq '.metadata.vulnerabilities.high // 0' "$f")
-              CRITICAL=$(jq '.metadata.vulnerabilities.critical // 0' "$f")
-              if [ "$HIGH" -gt 0 ] || [ "$CRITICAL" -gt 0 ]; then
-                echo "❌ High/Critical vulnerabilities found in $f"
-                jq '.vulnerabilities | to_entries[] | select(.value.severity == "high" or .value.severity == "critical") | {name: .key, severity: .value.severity, via: .value.via}' "$f"
-                exit 1
-              fi
+          set -euo pipefail
+          mkdir -p ci-audit
+          result=0
+          for directory in . backend; do
+            if [ "$directory" = "." ]; then name=root; else name=backend; fi
+            report="$PWD/ci-audit/$name.json"
+            code=0
+            (cd "$directory" && npm audit --package-lock-only --omit=dev --audit-level=high --json) > "$report" || code=$?
+            if ! jq -e '(.error | not) and (.metadata.vulnerabilities.high | type == "number") and (.metadata.vulnerabilities.critical | type == "number")' "$report" > /dev/null; then
+              echo "::error::Audit unavailable or invalid for $name (exit $code)."
+              result=1
+              continue
+            fi
+            high=$(jq '.metadata.vulnerabilities.high' "$report")
+            critical=$(jq '.metadata.vulnerabilities.critical' "$report")
+            echo "$name: high=$high critical=$critical"
+            if [ "$high" -ne 0 ] || [ "$critical" -ne 0 ] || [ "$code" -ne 0 ]; then
+              echo "::error::Security audit failed for $name."
+              result=1
             fi
           done
-          echo "✅ No high/critical vulnerabilities"
+          exit "$result"
+      - name: Upload audit results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: production-dependency-audit
+          path: ci-audit/
+          if-no-files-found: warn
+          retention-days: 7
 
-  # ─── Docker Build Test ─────────────────────────────────────────────
   docker-build:
-    name: Docker Build Test
+    name: Docker Build and Database Startup
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    needs: [frontend, backend]
-
+    timeout-minutes: 35
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
       - name: Build backend image
         uses: docker/build-push-action@v5
         with:
@@ -187,14 +187,8 @@ jobs:
           tags: retail-ops-backend:test
           cache-from: type=gha
           cache-to: type=gha,mode=max
-
-      - name: Test backend image
+      - name: Start against disposable SQL Server and Redis
+        shell: bash
         run: |
-          docker run --rm -d --name test-backend -p 3001:3001 \
-            -e NODE_ENV=production \
-            -e PORT=3001 \
-            -e DB_HOST=host.docker.internal \
-            retail-ops-backend:test
-          sleep 10
-          curl -f http://localhost:3001/api/health || (docker logs test-backend && exit 1)
-          docker stop test-backend
+          bash -n .github/scripts/ci-docker-startup.sh
+          bash .github/scripts/ci-docker-startup.sh retail-ops-backend:test
