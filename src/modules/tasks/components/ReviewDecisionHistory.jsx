@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Empty, Pagination, Space, Spin, Tag, Typography } from 'antd';
-import tasksApi from '../services/tasksApi';
+import tasksApi from '../services/retainedTasksApi';
 
 const { Text } = Typography;
 const labels = { BEGIN_REVIEW: 'Review started', APPROVE: 'Work approved', REWORK: 'Rework requested', REJECT: 'Submission rejected', ACCEPT_ITEM: 'Item work accepted', RETURN_ITEM: 'Item returned for rework' };

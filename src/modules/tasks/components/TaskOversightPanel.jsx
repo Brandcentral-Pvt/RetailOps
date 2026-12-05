@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useImperativeHandle, us
 import { Alert, Button, Card, Col, Collapse, Descriptions, Drawer, Empty, Input, Progress, Row, Select, Space, Spin, Statistic, Table, Tag, Typography } from 'antd';
 import { AuditOutlined, CheckCircleOutlined, ClockCircleOutlined, DownloadOutlined, FileTextOutlined, InfoCircleOutlined, ReloadOutlined, SearchOutlined, TeamOutlined } from '@ant-design/icons';
 import { useSearchParams } from 'react-router-dom';
-import tasksApi from '../services/tasksApi';
+import tasksApi from '../services/retainedTasksApi';
 import { WORKFLOW_STATUSES } from '../constants';
 import TaskSubmissionItems from './TaskSubmissionItems';
 import TaskReviewDecisionPanel from './TaskReviewDecisionPanel';

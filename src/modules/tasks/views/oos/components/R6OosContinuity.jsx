@@ -1,7 +1,7 @@
 import React,{useCallback,useEffect,useState} from 'react';
 import {Alert,Button,Card,Empty,Spin,Table,Tag,Typography} from 'antd';
 import {ReloadOutlined} from '@ant-design/icons';
-import tasksApi from '../../../services/tasksApi';
+import tasksApi from '../../../services/retainedTasksApi';
 
 const {Text}=Typography;
 const instant=v=>v?new Date(v).toLocaleString():'Unknown';

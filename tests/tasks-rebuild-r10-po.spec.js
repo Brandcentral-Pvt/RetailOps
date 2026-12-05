@@ -1,3 +1,4 @@
+import {registerTaskDetailFixture} from './fixtures/canonical-task-detail.mjs';
 import {test,expect} from '@playwright/test';
 const users={employee:{Id:'worker',_id:'worker',firstName:'Brand',lastName:'Manager',role:{name:'brand_manager'},permissions:['tasks_view','tasks_execute']},
  review:{Id:'reviewer',_id:'reviewer',firstName:'Line',lastName:'Reviewer',role:{name:'operations_manager'},permissions:['tasks_view','tasks_approve']}};
@@ -12,7 +13,7 @@ async function mock(page,{mode='employee',enabled=true,submitted=false}={}){
    const req=route.request(),p=new URL(req.url()).pathname,method=req.method(),body=method==='GET'?null:req.postDataJSON();
    state.calls.push({p,method,body});
    const send=(data,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify({success:status<400,data})});
-   const root='/api/pems/r10/po';
+   const root='/api/tasks-workspace/r10/po';
    if(p==='/api/auth/me')return send(user);
    if(p===root+'/status')return send({enabled,profileKey:'PO_LIFECYCLE'});
    if(p===root+'/tasks'&&method==='GET')return send({tasks:[state.task],pagination:{hasMore:false}});
@@ -27,6 +28,7 @@ async function mock(page,{mode='employee',enabled=true,submitted=false}={}){
    if(p.endsWith('/status'))return send({enabled:false});
    return send([]);
  });
+ await registerTaskDetailFixture(page,{getTask:()=>state.task,profileKey:"PO_LIFECYCLE",sourceTaskId:"DLY-006",mode:mode,enabled:enabled});
  return state;
 }
 test('PO route remains off until reviewed activation',async({page})=>{

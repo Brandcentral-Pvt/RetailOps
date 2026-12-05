@@ -3,7 +3,7 @@ export function isCanonicalPath(path){
   const pathname=path.split('?')[0];
   return PREFIXES.some(prefix=>pathname==='/pems/'+prefix||pathname.startsWith('/pems/'+prefix+'/')) || pathname.startsWith('/tasks-workspace/');
 }
-export function workspacePath(path,clean){return clean&&path.startsWith('/pems/')&&isCanonicalPath(path)?path.replace('/pems/','/tasks-workspace/'):path;}
+export function workspacePath(path){return path.startsWith('/pems/')&&isCanonicalPath(path)?path.replace('/pems/','/tasks-workspace/'):path;}
 export function responsePayload(path,response,payload){
   const canonical=isCanonicalPath(path);
   if(!response.ok||payload?.success===false){const error=new Error(typeof payload?.error==='string'?payload.error:typeof payload?.message==='string'?payload.message:'Request failed ('+response.status+')');error.status=response.status;error.code=payload?.code;error.payload=payload;throw error;}

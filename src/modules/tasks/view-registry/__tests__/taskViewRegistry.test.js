@@ -144,11 +144,11 @@ test('registered definitions resolve and use the instance snapshot version', () 
   assert.equal(resolved.definition.version, 7);
 });
 
-test('application boot imports the OOS registration module', () => {
+test('retired view registration is isolated from application boot', () => {
   const mainSource = readFileSync(join(projectRoot, 'src', 'main.jsx'), 'utf8');
   const oosSource = readFileSync(join(projectRoot, 'src', 'modules', 'tasks', 'views', 'oos', 'index.js'), 'utf8');
 
-  assert.match(mainSource, /import\s+['"]\.\/modules\/tasks\/views\/oos['"]/);
+  assert.doesNotMatch(mainSource, /import\s+['"]\.\/modules\/tasks\/views\/(?:oos|generic|guided)['"]/);
   assert.match(oosSource, /registerView\('OOS_RECON_V1',\s*OosTaskView\)/);
   assert.match(oosSource, /registerWidget\('OosAffectedAsinsGrid',\s*OosAffectedAsinsGrid\)/);
 });

@@ -1,5 +1,6 @@
 import React,{useCallback,useEffect,useState} from 'react';
-import {Alert,Button,Card,Drawer,Empty,Input,Select,Spin,Table,Tag,Typography} from 'antd';
+import {Alert,Button,Card,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
+import {TaskDrawer as Drawer,TaskTable as Table} from './TaskWorkspaceUi';
 import {ClipboardCheck,RefreshCw} from 'lucide-react';
 import tasksApi from '../services/tasksApi';
 
@@ -170,7 +171,7 @@ export default function R6LegacyReconciliation({taskId,taskRevision,canReview=fa
             ]}/>
         </div>}
       </Drawer>
-      <Drawer open={!!item} onClose={()=>{setItem(null);setPending(null);}}
+      <Drawer locked={Boolean(saving||pending)} open={!!item} onClose={()=>{setItem(null);setPending(null);}}
         title="Independent reconciliation review" width="min(96vw,510px)"
         destroyOnHidden>
         {item&&<div className="r6-recon-layout">

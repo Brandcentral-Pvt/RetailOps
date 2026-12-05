@@ -1,3 +1,4 @@
+import {registerTaskDetailFixture} from './fixtures/canonical-task-detail.mjs';
 import {test,expect} from '@playwright/test';
 const financial=['gms_tracker_view','asinmanager_view','adsreport_view','targets_view','gms_tracker_export','adsreport_export'];
 const users={employee:{Id:'worker',_id:'worker',firstName:'Brand',lastName:'Manager',role:{name:'brand_manager'},permissions:['tasks_view','tasks_execute',...financial]},review:{Id:'reviewer',_id:'reviewer',firstName:'Line',lastName:'Reviewer',role:{name:'operations_manager'},permissions:['tasks_view','tasks_approve',...financial]}};
@@ -15,7 +16,7 @@ async function mock(page,{mode='employee',enabled=true,captured=false,approved=f
  await page.route('**/socket.io/**',r=>r.abort());
  await page.route('**/api/**',route=>{
   const req=route.request(),p=new URL(req.url()).pathname,method=req.method(),body=method==='GET'?null:req.postDataJSON();s.calls.push({p,method,body});
-  const send=(data,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify({success:status<400,data})}),root='/api/pems/r13/reports';
+  const send=(data,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify({success:status<400,data})}),root='/api/tasks-workspace/r13/reports';
   if(p==='/api/auth/me')return send(user);
   if(p===root+'/status')return send({enabled,profiles:['ADS_WALLET_REPORT','GMS_DAILY_REPORT']});
   if(p===root+'/tasks')return send({tasks:[s.task],pagination:{hasMore:false}});
@@ -30,6 +31,7 @@ async function mock(page,{mode='employee',enabled=true,captured=false,approved=f
   if(p===root+'/tasks/report-task/artifacts/art1/delivery'&&method==='POST'){const e={id:'event'+(s.events.length+1),sequence:s.events.length+1,data:{...body.evidence,attempt:1}};s.events.push(e);return send({sequence:e.sequence,status:e.data.kind});}
   if(p.endsWith('/status'))return send({enabled:false});return send([]);
  });
+ await registerTaskDetailFixture(page,{getTask:()=>s.task,profileKey:"ADS_WALLET_REPORT",sourceTaskId:"DLY-0012",mode:mode,enabled:enabled});
  return s;
 }
 test('R13 is feature gated',async({page})=>{

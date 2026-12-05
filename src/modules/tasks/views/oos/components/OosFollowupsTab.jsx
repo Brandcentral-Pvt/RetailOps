@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { App, Card, Table, Tag, Space, Button, Modal, Form, Input, Select, DatePicker, Popconfirm, Typography, Alert } from 'antd';
 import { ReloadOutlined, EditOutlined, CheckCircleOutlined, ReloadOutlined as RefreshOutlined } from '@ant-design/icons';
-import tasksApi from '../../../services/tasksApi';
+import tasksApi from '../../../services/retainedTasksApi';
 import dayjs from 'dayjs';
 
 const { Text } = Typography;

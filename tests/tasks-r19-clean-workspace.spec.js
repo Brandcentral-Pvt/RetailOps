@@ -18,7 +18,7 @@ function model(mode){
 import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url);
 const {PROFILE_LIST}=require('../backend/services/tasks/profileRegistry.js');
-test.skip(process.env.VITE_TASKS_CLEAN_WORKSPACE!=='true','R19 clean workspace acceptance uses the opt-in build');
+// The rebuilt Tasks workspace is the only app entry, with or without a build flag.
 
 async function mock(page,{mode='management',enabled=true}={}){
  const s={calls:[],revoked:false,stops:[],stopped:false};

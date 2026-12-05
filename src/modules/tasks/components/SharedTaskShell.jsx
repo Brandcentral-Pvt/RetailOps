@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Drawer, Typography, Space, Tag, Button, Spin, Tooltip, Modal, App, Input, Alert } from 'antd';
 import { CheckCircleOutlined, ArrowRightOutlined, ReloadOutlined } from '@ant-design/icons';
-import tasksApi from '../services/tasksApi';
+import tasksApi from '../services/retainedTasksApi';
 import { useAuth } from '../../../contexts/AuthContext';
 import { resolveViewForTask, getView } from '../view-registry/taskViewRegistry';
 import GenericTaskView from '../views/generic/GenericTaskView';

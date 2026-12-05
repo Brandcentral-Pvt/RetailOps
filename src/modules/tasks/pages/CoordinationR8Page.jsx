@@ -227,7 +227,6 @@ function EventDrawer({item,task,profile,approvedSources,canWrite,onClose,onDone,
      note:'',sourceKey:approvedSources[0]||'',externalReceipt:'',
      nextAction:item.caseNextAction||item.threadNextAction||'',nextFollowup:''
    });
- const command=useAction(async()=>{await onDone();await loadTimeline();},denied);
  const change=(key,value)=>setF(prev=>({...prev,[key]:value}));
  const loadTimeline=useCallback(async()=>{
    setLoading(true);
@@ -239,6 +238,7 @@ function EventDrawer({item,task,profile,approvedSources,canWrite,onClose,onDone,
      else setError(e?.message||'Could not load source event history.');}
    finally{setLoading(false);}
  },[isCase,sourceId,task.id,denied]);
+ const command=useAction(async()=>{await onDone();await loadTimeline();},denied);
  useEffect(()=>{void loadTimeline();},[loadTimeline]);
  const record=()=>command.execute('event',{
    expectedRevision:task.revision,

@@ -59,28 +59,28 @@ async function setup(page, options = {}) {
     const ok = data => send({ success: true, data });
     const fail = (status, code, message) => send({ success: false, code, error: message }, status);
     if (path === '/api/auth/me') return ok(actor);
-    if (path === '/api/pems/core/status') return ok({ enabled: state.enabled, runtimeEnabled: false, importReady: state.importReady,
+    if (path === '/api/tasks-workspace/core/status') return ok({ enabled: state.enabled, runtimeEnabled: false, importReady: state.importReady,
       schemaVersion: 1, publicationReady: false, executionReady: false });
-    if (path === '/api/pems/core/profiles') return ok({ profiles });
-    if (path === '/api/pems/core/options') return ok({ users, pagination: { page: 1, limit: 100, hasMore: false } });
-    if (path === '/api/pems/core/versions') {
+    if (path === '/api/tasks-workspace/core/profiles') return ok({ profiles });
+    if (path === '/api/tasks-workspace/core/options') return ok({ users, pagination: { page: 1, limit: 100, hasMore: false } });
+    if (path === '/api/tasks-workspace/core/versions') {
       if (state.failLibrary) return fail(503, 'TASKS_CORE_SCHEMA_UNAVAILABLE', 'Synthetic library outage');
       let rows = state.versions.filter(row => !url.searchParams.get('templateId') || row.templateId === url.searchParams.get('templateId'));
       if (url.searchParams.get('latestOnly') === 'true') rows = rows.filter(row => !rows.some(other => other.templateId === row.templateId && other.version > row.version));
       return ok({ versions: rows.map(row => ({ ...row, definition: undefined })), pagination: { page: 1, limit: 100, total: rows.length } });
     }
-    if (path === '/api/pems/core/validate') {
+    if (path === '/api/tasks-workspace/core/validate') {
       try { const parsed = contracts.definition(body.definition); return ok({ definition: parsed.value, hash: parsed.hash, readiness: contracts.readiness(parsed.value) }); }
       catch (error) { return fail(400, error.code, error.message); }
     }
-    if (path === '/api/pems/core/drafts') {
+    if (path === '/api/tasks-workspace/core/drafts') {
       const row = version(`v${state.versions.length + 1}`, body.templateId || 'created', body.templateId ? state.versions.length + 1 : 1,
         contracts.definition(body.definition).value);
       state.versions.unshift(row);
       return ok(row);
     }
-    if (path === '/api/pems/core/imports/preview') return ok(state.preview);
-    if (path === '/api/pems/core/imports/commit') {
+    if (path === '/api/tasks-workspace/core/imports/preview') return ok(state.preview);
+    if (path === '/api/tasks-workspace/core/imports/commit') {
       if (state.importUnknownOnce) { state.importUnknownOnce = false; return route.abort('failed'); }
       if (state.importConflict) return fail(409, 'TASKS_CORE_CONFLICT', 'The current draft changed. Review the source diff again.');
       if (state.denyImport) return fail(403, 'TASKS_CORE_FORBIDDEN', 'Current import access was revoked.');
@@ -89,7 +89,7 @@ async function setup(page, options = {}) {
       return ok({ id: 'import_1', file, profiles: results, createdCount: results.filter(row => row.outcome === 'CREATED').length,
         unchangedCount: results.filter(row => row.outcome === 'UNCHANGED').length });
     }
-    const identity = path.match(/^\/api\/pems\/core\/templates\/([^/]+)$/);
+    const identity = path.match(/^\/api\/tasks-workspace\/core\/templates\/([^/]+)$/);
     if (identity) {
       const row = state.versions.find(item => item.templateId === identity[1]);
       if (!row) return fail(404, 'TASKS_CORE_NOT_FOUND', 'Template not found.');
@@ -97,7 +97,7 @@ async function setup(page, options = {}) {
         latestCanonicalVersionId: row.id, isReplacement: true, latestVersionId: row.id, latestVersionNumber: row.version,
         latestVersionStatus: row.status, retiredAt: null });
     }
-    const detail = path.match(/^\/api\/pems\/core\/templates\/([^/]+)\/versions\/([^/]+)(\/source)?$/);
+    const detail = path.match(/^\/api\/tasks-workspace\/core\/templates\/([^/]+)\/versions\/([^/]+)(\/source)?$/);
     if (detail) {
       const row = state.versions.find(item => item.templateId === detail[1] && item.id === detail[2]);
       if (!row) return fail(404, 'TASKS_CORE_NOT_FOUND', 'Template version not found.');
@@ -128,7 +128,20 @@ async function setup(page, options = {}) {
 }
 
 const editor = page => page.getByTestId('canonical-editor');
-const chooseSection = async (page, name) => editor(page).getByRole('button', { name: new RegExp(name) }).click();
+const chooseSection = async (page, name) => {
+  const primary = editor(page).getByRole('navigation', {name:'Template sections'});
+  const main={'Activities and branches':'Activities','Validation and version history':'Review & history'}[name];
+  if(main){await primary.getByRole('button',{name:new RegExp(main)}).click();return;}
+  const work={'Cadence and deadlines':'Time limit','Assignments and handoffs':'People','Review and escalation':'Approval'}[name];
+  if(!work)throw Error('Unknown test section: '+name);
+  await primary.getByRole('button',{name:/Work settings/}).click();
+  await editor(page).locator('.cts-simple-tabs').getByRole('button',{name:new RegExp('^'+work)}).click();
+};
+const choosePerson=async(page,label,name)=>{
+  await page.getByRole('combobox',{name:label,exact:true}).click();
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:name}).click();
+  await page.keyboard.press('Escape');
+};
 const uploadFixture = async page => {
   await page.getByRole('button', { name: 'Import workbook', exact: true }).click();
   await page.getByLabel('Daily operations workbook').setInputFiles({ name: file.fileName,
@@ -142,11 +155,12 @@ test('all14 profile drafts share the existing Templates destination and truthful
   const state = await setup(page);
   await page.goto('/tasks/templates');
   await expect(page.getByTestId('canonical-library')).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Template Studio', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Task Templates', exact: true })).toBeVisible();
+  await page.getByRole('tab',{name:'Workflow catalogue',exact:true}).click();
   for (const name of ['Top ASIN monitoring', 'Buy Box recovery', 'Management requests', 'Ads and wallet report', 'Daily GMS report', 'Bulk listing changes']) {
     await expect(page.getByText(name, { exact: true }).first()).toBeVisible();
   }
-  await expect(page.getByRole('navigation', { name: 'Tasks sections' }).getByRole('link')).toHaveCount(5);
+  await expect(page.getByRole('navigation', { name: 'Tasks sections' }).getByRole('link')).toHaveCount(7);
   expect(state.writes).toEqual([]);
   expect(state.reads.some(path => path.includes('/replacement/studio/versions'))).toBe(false);
 });
@@ -158,12 +172,13 @@ test('pinned canonical detail uses guided forms, preserves null policy, saves on
   await expect(page.getByLabel('Template name', { exact: true })).toHaveValue('Management request template');
   await page.getByLabel('Template name', { exact: true }).fill('Reviewed management request');
   await chooseSection(page, 'Cadence and deadlines');
-  await expect(page.getByLabel('Cadence', { exact: true })).toHaveValue('');
+  await expect(page.getByLabel('When work starts', { exact: true })).toHaveValue('');
+  await page.getByRole('button',{name:'Extra settings',exact:true}).click();
   await expect(page.getByLabel('Time zone', { exact: true })).toHaveValue('');
-  await page.getByRole('button', { name: 'Save draft', exact: true }).click();
+  await page.getByRole('button', { name: 'Save template', exact: true }).click();
   await expect.poll(() => state.writes.filter(write => write.method === 'PUT').length).toBe(1);
   const command = state.writes.find(write => write.method === 'PUT');
-  expect(command.path).toBe('/api/pems/core/templates/canonical/versions/v1');
+  expect(command.path).toBe('/api/tasks-workspace/core/templates/canonical/versions/v1');
   expect(command.body.expectedRevision).toBe(0);
   expect(command.body.definition.policy.schedule).toBeNull();
   expect(command.body.definition.policy.assignment).toBeNull();
@@ -178,15 +193,16 @@ test('typed activity and named people choices reach the canonical contract', asy
   await page.getByRole('button', { name: 'Add activity', exact: true }).click();
   await page.getByLabel('Activity 1 title', { exact: true }).fill('Record the requested deliverable');
   await page.getByLabel('Activity 1 instructions', { exact: true }).fill('Attach the reviewed source evidence.');
+  await page.getByRole('button',{name:'Extra activity settings',exact:true}).click();
   await page.getByLabel('Activity 1 output type', { exact: true }).selectOption('EVIDENCE');
   await chooseSection(page, 'Assignments and handoffs');
-  await page.getByLabel('Assignment strategy', { exact: true }).selectOption('EXPLICIT');
-  await page.getByLabel('Accountable owner', { exact: true }).selectOption('employee');
-  await page.getByLabel('Assigned employees', { exact: true }).selectOption(['employee']);
+  await page.getByLabel('How work is assigned', { exact: true }).selectOption('EXPLICIT');
+  await choosePerson(page,'Person in charge','Assigned Employee');
+  await choosePerson(page,'Employees','Assigned Employee');
   await chooseSection(page, 'Review and escalation');
-  await page.getByLabel('Review policy', { exact: true }).selectOption('HUMAN');
-  await page.getByLabel('Independent reviewer', { exact: true }).selectOption('reviewer');
-  await page.getByRole('button', { name: 'Save draft', exact: true }).click();
+  await page.getByLabel('How work is checked', { exact: true }).selectOption('HUMAN');
+  await choosePerson(page,'Reviewer','Independent Reviewer');
+  await page.getByRole('button', { name: 'Save template', exact: true }).click();
   await expect.poll(() => state.writes.filter(write => write.method === 'PUT').length).toBe(1);
   const policy = state.writes.find(write => write.method === 'PUT').body.definition.policy;
   expect(policy.assignment).toMatchObject({ strategy: 'EXPLICIT', ownerId: 'employee', assigneeIds: ['employee'] });
@@ -198,7 +214,7 @@ test('typed activity and named people choices reach the canonical contract', asy
 
 test('guided sections and typed fields remain operable by keyboard with visible focus', async ({ page }) => {
   await setup(page); await page.goto('/tasks/templates/canonical?version=v1');
-  const activities = page.getByRole('navigation', { name: 'Template sections' }).getByRole('button', { name: /Activities and branches/ });
+  const activities = page.getByRole('navigation', { name: 'Template sections' }).getByRole('button', { name: /Activities/ });
   await activities.focus(); await page.keyboard.press('Enter');
   await expect(activities).toBeFocused();
   await expect(activities).toHaveAttribute('aria-current', 'step');
@@ -213,10 +229,10 @@ test('guided sections and typed fields remain operable by keyboard with visible 
 test('validation shows policy gaps and does not offer a fake executable preview or publication', async ({ page }) => {
   const state = await setup(page);
   await page.goto('/tasks/templates/canonical?version=v1');
-  await page.getByRole('button', { name: 'Validate definition', exact: true }).click();
+  await page.getByRole('button', { name: 'Check template', exact: true }).click();
   await expect.poll(() => state.writes.filter(write => write.path.endsWith('/validate')).length).toBe(1);
   await chooseSection(page, 'Validation and version history');
-  await expect(editor(page).getByText('Publication and execution remain unavailable', { exact: true })).toBeVisible();
+  await expect(editor(page).getByText('Publish, assign or schedule this version', { exact: true })).toBeVisible();
   await expect(editor(page).getByRole('button', { name: /Choose an assignment strategy/ })).toBeVisible();
   const publish = page.getByRole('button', { name: /^Publish/i });
   if (await publish.count()) await expect(publish).toBeDisabled();
@@ -227,7 +243,7 @@ test('a stale revision preserves local edits and requires explicit conflict reco
   const state = await setup(page, { conflict: true });
   await page.goto('/tasks/templates/canonical?version=v1');
   await page.getByLabel('Template name', { exact: true }).fill('Local conflict draft');
-  await page.getByRole('button', { name: 'Save draft', exact: true }).click();
+  await page.getByRole('button', { name: 'Save template', exact: true }).click();
   await expect(page.getByRole('status').filter({ hasText: 'This saved version changed' })).toContainText('The draft changed in another session.');
   await expect(page.getByLabel('Template name', { exact: true })).toHaveValue('Local conflict draft');
   expect(state.writes.filter(write => write.method === 'PUT')).toHaveLength(1);
@@ -237,7 +253,7 @@ test('an uncertain draft save retries the exact request and does not duplicate t
   const state = await setup(page, { saveUnknownOnce: true });
   await page.goto('/tasks/templates/canonical?version=v1');
   await page.getByLabel('Template name', { exact: true }).fill('Recoverable draft');
-  await page.getByRole('button', { name: 'Save draft', exact: true }).click();
+  await page.getByRole('button', { name: 'Save template', exact: true }).click();
   await expect(page.getByRole('button', { name: /Retry the same (save|command)/i })).toBeVisible();
   await expect(page.getByLabel('Template name', { exact: true })).toBeDisabled();
   await page.getByRole('button', { name: /Retry the same (save|command)/i }).click();
@@ -253,7 +269,7 @@ test('current access loss clears the private draft and stops further editing', a
   await setup(page, { denySave: true });
   await page.goto('/tasks/templates/canonical?version=v1');
   await page.getByLabel('Template name', { exact: true }).fill('Private unsaved work');
-  await page.getByRole('button', { name: 'Save draft', exact: true }).click();
+  await page.getByRole('button', { name: 'Save template', exact: true }).click();
   await expect(page.getByText(/access.*no longer available/i).first()).toBeVisible();
   await expect(page.getByLabel('Template name', { exact: true })).toHaveCount(0);
   await expect(page.getByText('Private unsaved work', { exact: true })).toHaveCount(0);
@@ -333,6 +349,7 @@ for (const width of [390, 768, 1024, 1366, 1920]) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
     await setup(page); await page.goto('/tasks/templates');
     await expect(page.getByTestId('canonical-library')).toBeVisible();
+    await page.getByRole('tab',{name:'Workflow catalogue',exact:true}).click();
     await expect(page.locator('[data-testid^="profile-"]')).toHaveCount(14);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width + 1);
     await page.screenshot({ path: testInfo.outputPath(`studio-library-${width}.png`), fullPage: true });

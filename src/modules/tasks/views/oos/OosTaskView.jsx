@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { App, Tabs, Space, Button, Alert, Typography, Select } from 'antd';
 import { PlusOutlined } from '@ant-design/icons';
 import { useAuth } from '../../../../contexts/AuthContext';
-import tasksApi from '../../services/tasksApi';
+import tasksApi from '../../services/retainedTasksApi';
 import dayjs from 'dayjs';
 import OosAffectedAsinsTab from './components/OosAffectedAsinsTab';
 import OosSourceUploader from './components/OosSourceUploader';

@@ -7,7 +7,7 @@ import {
   AimOutlined, StarOutlined, ArrowUpOutlined, ArrowDownOutlined,
   ShopOutlined
 } from '@ant-design/icons';
-import tasksApi from '../services/tasksApi';
+import tasksApi from '../services/retainedTasksApi';
 import { DEPARTMENTS } from '../constants';
 
 const { Text, Title } = Typography;

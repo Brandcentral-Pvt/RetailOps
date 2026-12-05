@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAuth } from '../../../contexts/AuthContext';
 import { EVENT_BUS } from '../../../store/eventBus';
-import tasksApi from '../services/tasksApi';
+import tasksApi from '../services/retainedTasksApi';
 
 // The feed contains identifiers and revisions only. Every poll rechecks current
 // authorization, and canonical reads remain the authority for displayed data.

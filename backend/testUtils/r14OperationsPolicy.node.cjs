@@ -52,3 +52,8 @@ test('CSV exports only approved metadata fields and neutralize spreadsheet formu
  const out=p.csv([{id:'task1',profileKey:'GMS_ANALYSIS',title:'  =HYPERLINK("evil")',priority:'P2',status:'APPROVED',assignedTo:'@worker',reviewerId:'reviewer',sellerCount:2,overdue:false,privateEvidence:'DO_NOT_EXPORT'}]);
  assert.ok(out.includes("'  =HYPERLINK"));assert.ok(out.includes("'@worker"));assert.ok(out.includes('"Yes","No"'));assert.ok(!out.includes('DO_NOT_EXPORT'));
 });
+
+test('seller workload filter is an exact bounded internal identifier',()=>{
+ assert.equal(p.viewInput({sellerId:'s1'}).sellerId,'s1');
+ for(const sellerId of ['','ALL','s1,s2','s1/s2',[],null])assert.throws(()=>p.viewInput({sellerId}),/identifier/);
+});

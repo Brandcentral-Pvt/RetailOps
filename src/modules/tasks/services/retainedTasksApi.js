@@ -1,0 +1,299 @@
+import {responsePayload} from './workspaceTransport.mjs';
+const API_BASE = import.meta.env?.VITE_API_URL || '/api';
+
+const authHeaders = () => {
+  const token = localStorage.getItem('authToken');
+  return token ? { Authorization: `Bearer ${token}` } : {};
+};
+
+async function call(path, { method = 'GET', body, signal } = {}) {
+  const res = await fetch(`${API_BASE}${path}`, {
+    method,
+    cache: 'no-store',
+    headers: {
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+      ...authHeaders(),
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+    ...(signal ? { signal } : {}),
+  });
+  let payload;
+  try { payload = await res.json(); } catch { payload = null; }
+  return responsePayload(path,res,payload);
+}
+
+async function callForm(path, formData, { signal } = {}) {
+  const res = await fetch(`${API_BASE}${path}`, {
+    method: 'POST',
+    cache: 'no-store',
+    headers: authHeaders(),
+    body: formData,
+    ...(signal ? { signal } : {}),
+  });
+  let payload;
+  try { payload = await res.json(); } catch { payload = null; }
+  return responsePayload(path,res,payload);
+}
+
+async function callDownload(path, {signal} = {}) {
+  const res = await fetch(`${API_BASE}${path}`, {
+    method: 'GET',
+    cache: 'no-store',
+    headers: authHeaders(),
+    ...(signal ? {signal} : {}),
+  });
+  if (!res.ok) {
+    const payload = await res.json().catch(() => ({}));
+    const error = new Error(payload?.error || `Download failed (${res.status})`);
+    error.status = res.status; error.code = payload?.code; error.payload = payload;
+    throw error;
+  }
+  if ((res.headers?.get('content-type') || '').includes('text/html')) {const error=new Error('Unexpected HTML download response.');error.status=502;error.code='TASKS_INVALID_RESPONSE';throw error;}
+  return res.blob();
+}
+
+const query = params => new URLSearchParams(Object.entries(params || {}).filter(([, value]) => value !== undefined && value !== null && value !== '')).toString();
+const withQuery = (path, params) => { const q = query(params); return q ? `${path}?${q}` : path; };
+const oversightPath = '/pems/replacement/oversight';
+const studioPath='/pems/replacement/studio';
+const versionPath=(templateId,versionId)=>studioPath+'/templates/'+encodeURIComponent(templateId)+'/versions/'+encodeURIComponent(versionId);
+import activeTasksApi from './tasksApi.js';
+// Isolated historical API contract; never import into the live application.
+const tasksApi = {
+  ...activeTasksApi,
+  oversightStatus: mode => call(withQuery(oversightPath + '/status', { mode })),
+  oversightEvents: (mode, filters = {}, options = {}) => call(withQuery(oversightPath + '/events', { ...filters, mode }), { signal: options.signal }),
+  oversightTasks: (mode, filters = {}) => call(withQuery(oversightPath + '/tasks', { ...filters, mode })),
+  oversightTask: (mode, id) => call(withQuery(oversightPath + '/tasks/' + encodeURIComponent(id), { mode })),
+  oversightReviewHistory: (mode, id, filters = {}) => call(withQuery(oversightPath + '/tasks/' + encodeURIComponent(id) + '/review-history', { ...filters, mode })),
+  oversightSubmissionItems: (mode, id, filters = {}) => call(withQuery(oversightPath + '/tasks/' + encodeURIComponent(id) + '/submission-items', { ...filters, mode })),
+  oversightEvidence: (mode, id, evidenceId) => callDownload(withQuery(oversightPath + '/tasks/' + encodeURIComponent(id) + '/evidence/' + encodeURIComponent(evidenceId), { mode })),
+  reviewDecision: (id, body) => call(oversightPath + '/tasks/' + encodeURIComponent(id) + '/decisions', { method: 'POST', body }),
+  employeeWorkspaceStatus:()=>call('/pems/replacement/employee/status'),
+  employeeWorkspaceEvents:(filters = {}, options = {})=>call(withQuery('/pems/replacement/employee/events', filters), { signal: options.signal }),
+  employeeWorkspaceTasks:(page=1,limit=25)=>call('/pems/replacement/employee/tasks?'+new URLSearchParams({page,limit})),
+  employeeWorkspaceTask:id=>call('/pems/replacement/employee/tasks/'+encodeURIComponent(id)),
+  employeeReviewHistory:(id,filters={})=>call(withQuery('/pems/replacement/employee/tasks/'+encodeURIComponent(id)+'/review-history',filters)),
+  employeeBuyBox:(id,filters={})=>call('/pems/replacement/employee/tasks/'+encodeURIComponent(id)+'/buy-box?'+new URLSearchParams(filters)),
+  employeeBuyBoxHistory:(id,itemId)=>call('/pems/replacement/employee/tasks/'+encodeURIComponent(id)+'/buy-box/items/'+encodeURIComponent(itemId)+'/history'),
+  employeeWorkspaceCommand:(id,body)=>call('/pems/replacement/employee/tasks/'+encodeURIComponent(id)+'/commands',{method:'POST',body}),
+  employeeWorkspaceEvidence:(id,evidenceId)=>callDownload('/pems/replacement/employee/tasks/'+encodeURIComponent(id)+'/evidence/'+encodeURIComponent(evidenceId)),
+  studioStatus:()=>call(studioPath+'/status'),
+  studioVersions:(page=1,limit=20,templateId)=>call(withQuery(studioPath+'/versions',{page,limit,templateId})),
+  studioVersion:(templateId,versionId)=>call(versionPath(templateId,versionId)),
+  studioPreview:definition=>call(studioPath+'/preview',{method:'POST',body:{definition}}),
+  studioCreateDraft:(definition,templateId)=>call(studioPath+'/drafts',{method:'POST',body:{definition,...(templateId?{templateId}:{})}}),
+  studioSaveDraft:(templateId,versionId,expectedRevision,definition)=>call(versionPath(templateId,versionId),{method:'PUT',body:{expectedRevision,definition}}),
+  studioPublish:(templateId,versionId,expectedRevision)=>call(versionPath(templateId,versionId)+'/publish',{method:'POST',body:{expectedRevision}}),
+  studioRelease:(templateId,versionId,body)=>call(versionPath(templateId,versionId)+'/release',{method:'POST',body}),
+
+  // ── Templates ──
+  getTemplates: async (params = {}) => {
+    const q = new URLSearchParams(params).toString();
+    return call(`/pems/templates${q ? `?${q}` : ''}`);
+  },
+
+  getTemplateById: async (id) => call(`/pems/templates/${id}`),
+
+  getTemplateDetail: async (id) => call(`/pems/templates/${id}/detail`),
+
+  getTemplateSummary: async (params = {}) => call(withQuery('/pems/templates/summary', params)),
+
+  getFilterOptions: async () => call(`/pems/templates/filters`),
+
+  createTemplate: async (data) => call(`/pems/templates`, { method: 'POST', body: data }),
+
+  updateTemplate: async (id, data) => call(`/pems/templates/${id}`, { method: 'PUT', body: data }),
+
+  deleteTemplate: async (id) => call(`/pems/templates/${id}`, { method: 'DELETE' }),
+
+  validateTemplate: async (data) => call(`/pems/templates/validate`, { method: 'POST', body: data }),
+
+  saveTemplateConfig: async (id, data) => call(`/pems/templates/config/${id}`, { method: 'PUT', body: data }),
+
+  upsertAssignmentRules: async (templateId, data) =>
+    call(`/pems/templates/${templateId}/assignment-rules`, { method: 'PUT', body: data }),
+
+  // ── Task Instances ──
+  getInstances: async (params = {}) => {
+    const q = new URLSearchParams(params).toString();
+    return call(`/pems/instances${q ? `?${q}` : ''}`);
+  },
+
+  getInstanceById: async (id) => call(`/pems/instances/${id}`),
+
+  createInstance: async (data) => call(`/pems/instances`, { method: 'POST', body: data }),
+
+  transitionStatus: async (id, toStatus, remarks) =>
+    call(`/pems/instances/${id}/transition`, { method: 'POST', body: { toStatus, details: remarks } }),
+
+  bulkTransition: async (data, toStatus, remarks) => call('/pems/instances/bulk/transition', { method: 'POST', body: Array.isArray(data) ? { ids: data, toStatus, remarks } : data }),
+
+  addComment: async (id, text) =>
+    call(`/pems/instances/${id}/comments`, { method: 'POST', body: { text } }),
+
+  verifyFix: async (id) => call(`/pems/instances/${id}/verify-fix`, { method: 'POST' }),
+
+  updateAchievement: async (id, data) =>
+    call(`/pems/instances/${id}/achievement`, { method: 'PUT', body: data }),
+
+  setBrandCheck: async (taskId, brandId, completed) =>
+    call(`/pems/instances/${taskId}/brands/${brandId || 'all'}`, {
+      method: 'PUT',
+      body: { completed },
+    }),
+
+  getInstanceAsins: async (id) => call(`/pems/instances/${id}/asins`),
+
+  updateAsinRemarks: async (id, asinId, data) =>
+    call(`/pems/instances/${id}/asins/${asinId}/remarks`, { method: 'POST', body: data }),
+
+  resolveAsin: async (id, asinId, data) =>
+    call(`/pems/instances/${id}/asins/${asinId}/resolve`, { method: 'POST', body: data }),
+
+  // ── Sub Tasks & Activities ──
+  completeSubTask: async (stId) =>
+    call(`/pems/subtasks/${stId}/complete`, { method: 'POST' }),
+
+  completeActivity: async (actId) =>
+    call(`/pems/activities/${actId}/complete`, { method: 'POST' }),
+
+  // ── Evidence ──
+  uploadEvidence: async (data) =>
+    call(`/pems/evidence`, { method: 'POST', body: data }),
+
+  // V2 workflow contract. Types and validators are server-authoritative.
+  validateWorkflowV2: async (workflow) =>
+    call('/pems/templates/workflow/validate', { method: 'POST', body: { workflow } }),
+
+  getWorkflowExecution: async (taskInstanceId) =>
+    call(`/pems/instances/${taskInstanceId}/workflow`),
+
+  saveWorkflowActivityOutput: async (taskInstanceId, activityId, output, expectedRevision) =>
+    call(`/pems/instances/${taskInstanceId}/activities/${activityId}/output`,
+      { method: 'PUT', body: { output, expectedRevision } }),
+
+  // ── OOS (task-bound) ──
+  getTaskView: async (taskInstanceId) =>
+    call(`/pems/instances/${taskInstanceId}/view`),
+
+  getOosContext: async (taskInstanceId, runId) =>
+    call(`/pems/instances/${taskInstanceId}/oos/context?runId=${runId}`),
+
+  getOosRuns: async (taskInstanceId, sellerId) =>
+    call(`/pems/instances/${taskInstanceId}/oos/sellers/${sellerId}/runs`),
+
+  createOosRun: async (taskInstanceId, sellerId, data) =>
+    call(`/pems/instances/${taskInstanceId}/oos/sellers/${sellerId}/runs`, { method: 'POST', body: data }),
+
+  uploadOosFile: async (taskInstanceId, runId, formData) =>
+    callForm(`/pems/instances/${taskInstanceId}/oos/runs/${runId}/files`, formData),
+
+  getOosUploads: async (taskInstanceId, runId) =>
+    call(`/pems/instances/${taskInstanceId}/oos/runs/${runId}/files`),
+
+  downloadOosImport: async (taskInstanceId, importId) =>
+    callDownload(`/pems/instances/${taskInstanceId}/oos/imports/${importId}/download`),
+
+  reconcileOosRun: async (taskInstanceId, runId) =>
+    call(`/pems/instances/${taskInstanceId}/oos/runs/${runId}/reconcile`, { method: 'POST' }),
+
+  uploadInventory: async (taskInstanceId, runId, vendorCentralFile, brandCentralFile) => {
+    const formData = new FormData();
+    if (vendorCentralFile) formData.append('vendorCentralFile', vendorCentralFile);
+    if (brandCentralFile) formData.append('brandCentralFile', brandCentralFile);
+    return callForm(`/pems/instances/${taskInstanceId}/oos/runs/${runId}/inventory-upload`, formData);
+  },
+
+  getAffectedAsins: async (taskInstanceId, runId, params = {}) => {
+    const q = new URLSearchParams({ ...params, runId }).toString();
+    return call(`/pems/instances/${taskInstanceId}/oos/affected-asins?${q}`);
+  },
+
+  getAffectedAsinSummary: async (taskInstanceId, runId) =>
+    call(`/pems/instances/${taskInstanceId}/oos/affected-asins/summary?runId=${runId}`),
+
+  getAffectedAsinDetail: async (taskInstanceId, caseId) =>
+    call(`/pems/instances/${taskInstanceId}/oos/affected-asins/${caseId}`),
+
+  requestResync: async (taskInstanceId, runId, caseId, data) =>
+    call(`/pems/instances/${taskInstanceId}/oos/runs/${runId}/resync/${caseId}`, { method: 'POST', body: data }),
+
+  getResyncStatus: async (taskInstanceId, runId, caseId) =>
+    call(`/pems/instances/${taskInstanceId}/oos/runs/${runId}/resync/${caseId}`),
+
+  verifyResync: async (taskInstanceId, runId, caseId) =>
+    call(`/pems/instances/${taskInstanceId}/oos/runs/${runId}/resync/${caseId}/verify`, { method: 'POST' }),
+
+  resolveIncident: async (taskInstanceId, caseId, data) =>
+    call(`/pems/instances/${taskInstanceId}/oos/incidents/${caseId}/resolve`, { method: 'POST', body: data }),
+
+  updateIncident: async (taskInstanceId, caseId, data) =>
+    call(`/pems/instances/${taskInstanceId}/oos/incidents/${caseId}`, { method: 'PATCH', body: data }),
+
+  buildExport: async (taskInstanceId, runId) =>
+    call(`/pems/instances/${taskInstanceId}/oos/exports`, { method: 'POST', body: { runId } }),
+
+  downloadExport: async (taskInstanceId, exportId) =>
+    callDownload(`/pems/instances/${taskInstanceId}/oos/exports/${exportId}/download`),
+
+  listExports: async (taskInstanceId) =>
+    call(`/pems/instances/${taskInstanceId}/oos/exports`),
+
+  submitOos: async (taskInstanceId, body) =>
+    call(`/pems/instances/${taskInstanceId}/oos/submit`, { method: 'POST', body }),
+
+  reviewOos: async (taskInstanceId, body) =>
+    call(`/pems/instances/${taskInstanceId}/oos/review`, { method: 'POST', body }),
+
+  // ── Reviews ──
+  submitReview: async (data) =>
+    call('/pems/reviews', { method: 'POST', body: data }),
+
+  bulkReview: async (data) =>
+    call('/pems/reviews/bulk', { method: 'POST', body: data }),
+
+  getReviewStats: async () => call('/pems/reviews/stats'),
+
+  // ── My Day & Dashboard ──
+  getMyDay: async userId => call(withQuery('/pems/my-day', { userId })),
+
+  getDashboardKPIs: async () => call('/pems/dashboard/kpis'),
+
+  getDashboardSummary: async (params = {}) => call(withQuery('/pems/dashboard/summary', params)),
+
+  getDepartmentPerformance: (params = {}) => call(withQuery('/pems/dashboard/department-performance', params)),
+  getSellerPerformance: (params = {}) => call(withQuery('/pems/dashboard/seller-performance', params)),
+  getBrandManagerPerformance: (params = {}) => call(withQuery('/pems/dashboard/brand-manager-performance', params)),
+  getReviewerPerformance: (params = {}) => call(withQuery('/pems/dashboard/reviewer-performance', params)),
+
+  getLiveTasks: async (params = {}) => {
+    const q = new URLSearchParams(params).toString();
+    return call(`/pems/dashboard/live-tasks${q ? `?${q}` : ''}`);
+  },
+
+  getActivityFeed: async () => call('/pems/dashboard/activity-feed'),
+
+  getAutomationStats: async (params = {}) => {
+    const q = new URLSearchParams(params).toString();
+    return call(`/pems/automation-stats${q ? `?${q}` : ''}`);
+  },
+
+  // ── Sellers & Users ──
+  getSellers: (params = {}, options = {}) => call(withQuery('/pems/sellers',params),options),
+
+
+  getBrandManagers: async (params = {}) => {
+    const q = new URLSearchParams(params).toString();
+    return call(`/pems/brand-managers${q ? `?${q}` : ''}`);
+  },
+
+  getReviewers: async (params = {}) => call(withQuery('/pems/reviewers', params)),
+
+  // ── Daily Routine ──
+  importDailyOps: async (data) => call('/pems/routine/import', { method: 'POST', body: data }),
+
+  generateRoutineToday: async () => call('/pems/routine/generate', { method: 'POST' }),
+};
+
+export default tasksApi;

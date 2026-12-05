@@ -8,7 +8,7 @@ import {
   FireOutlined, RightOutlined, EditOutlined, RocketOutlined, DownloadOutlined
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
-import tasksApi from '../services/tasksApi';
+import tasksApi from '../services/retainedTasksApi';
 import { existingTaskLocation } from '../utils/taskExperience';
 import s from './TaskPerformanceDashboard.module.css';
 

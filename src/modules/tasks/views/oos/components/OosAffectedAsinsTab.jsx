@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Card, Tag, Space, Button, Alert, Tabs, Typography, message, Select } from 'antd';
 import { ReloadOutlined, SyncOutlined, ExportOutlined, DownloadOutlined, FilterOutlined } from '@ant-design/icons';
 import { useAuth } from '../../../../../contexts/AuthContext';
-import tasksApi from '../../../services/tasksApi';
+import tasksApi from '../../../services/retainedTasksApi';
 import dayjs from 'dayjs';
 import OosAffectedAsinsGrid from './OosAffectedAsinsGrid';
 import OosExportPanel from './OosExportPanel';

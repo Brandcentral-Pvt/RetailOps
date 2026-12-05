@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import tasksApi from '../services/tasksApi';
+import tasksApi from '../services/retainedTasksApi';
 
 export default function useTemplateStudioStatus(authorized = true) {
   const [attempt, setAttempt] = useState(0);

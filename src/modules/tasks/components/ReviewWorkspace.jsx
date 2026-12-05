@@ -6,7 +6,7 @@ import {
   ExclamationCircleOutlined, SafetyCertificateOutlined, LinkOutlined, MinusCircleOutlined,
   InfoCircleOutlined, CommentOutlined, HistoryOutlined, PaperClipOutlined, LockOutlined,
 } from '@ant-design/icons';
-import tasksApi from '../services/tasksApi';
+import tasksApi from '../services/retainedTasksApi';
 import { WORKFLOW_STATUSES, FREQUENCIES, PRIORITIES } from '../constants';
 import { calculateHealth, getDueDateLabel } from '../utils/taskHealth';
 import { getUserId } from '../utils/rbac';

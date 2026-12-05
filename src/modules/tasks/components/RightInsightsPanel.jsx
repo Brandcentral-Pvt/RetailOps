@@ -3,7 +3,7 @@ import {
   ClockCircleOutlined, EyeOutlined, WarningOutlined,
   ThunderboltOutlined, ReloadOutlined, CalendarOutlined
 } from '@ant-design/icons';
-import tasksApi from '../services/tasksApi';
+import tasksApi from '../services/retainedTasksApi';
 import { PRIORITIES } from '../constants';
 import { calculateHealth, getDueDateLabel, isOverdue } from '../utils/taskHealth';
 import dayjs from 'dayjs';

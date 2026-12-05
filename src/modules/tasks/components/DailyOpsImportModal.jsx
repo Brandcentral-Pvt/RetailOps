@@ -2,7 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { Modal, Upload, Button, Table, Tag, Alert, Switch, Input, InputNumber, Space, Typography, Tooltip, App } from 'antd';
 import { InboxOutlined, CheckCircleOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import * as XLSX from 'xlsx';
-import tasksApi from '../services/tasksApi';
+import tasksApi from '../services/retainedTasksApi';
 import { PRIORITIES } from '../constants';
 
 const { Text } = Typography;

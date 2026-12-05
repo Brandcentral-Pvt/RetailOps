@@ -9,8 +9,8 @@ async function mock(page){
   const send=(data,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify({success:status<400,data,error:status===403?'Permission revoked':undefined})});
   if(p==='/api/auth/me')return send(user);
   if(p==='/api/pems/r15/cutover/status')return send({mode:'ARCHIVED',epoch:2,installed:true});
-  if(p==='/api/pems/r14/operations/status')return send({enabled:true,legacyMode:'ARCHIVED',canManage:false,canReview:false});
-  if(p==='/api/pems/r14/operations/overview')return send({mode:'employee',asOfUtc:'2026-12-03T12:00:00Z',runtime:{mode:'OPEN',epoch:0},profiles:[],counts:{total:0,openCount:0,awaitingReview:0,approved:0,overdue:0,routingRequired:0},rows:[],pagination:{total:0},actions:[],actionCounts:{total:0,overdue:0,unowned:0},actionPagination:{total:0},verification:[],semantics:{}});
+  if(p==='/api/tasks-workspace/r14/operations/status')return send({enabled:true,legacyMode:'ARCHIVED',canManage:false,canReview:false});
+  if(p==='/api/tasks-workspace/r14/operations/overview')return send({mode:'employee',asOfUtc:'2026-12-03T12:00:00Z',runtime:{mode:'OPEN',epoch:0},profiles:[],counts:{total:0,openCount:0,awaitingReview:0,approved:0,overdue:0,routingRequired:0},rows:[],pagination:{total:0},actions:[],actionCounts:{total:0,overdue:0,unowned:0},actionPagination:{total:0},verification:[],semantics:{}});
   if(p==='/api/pems/r15/cutover/archive')return state.denied?send(null,403):send({state:{mode:'ARCHIVED'},rows:[{id:'old1',title:'Retained history',generation:'EXISTING',status:'APPROVED',evidenceCount:1,reviewCount:1}],pagination:{total:1},evidence:[{id:'file1',fileName:'Historical receipt',mimeType:'text/plain',fileSize:20}],reviews:[{id:'review1',reviewerId:'reviewer',decision:'APPROVED',createdAt:'2026-12-03T10:00:00Z'}],readOnly:true});
   if(p.endsWith('/status'))return send({enabled:false});return send([]);
  });
@@ -18,9 +18,8 @@ async function mock(page){
 }
 test('archived My Day does not mount legacy employee editor and historical link retains identity',async({page})=>{
  const s=await mock(page);await page.goto('/tasks/my-day?task=old1&taskSystem=existing');
- await expect(page.getByText('Legacy workflows archived',{exact:true})).toBeVisible();
+ await expect(page.getByTestId('historical-task-archive')).toBeVisible();
  expect(s.calls.some(p=>p.includes('/replacement/employee/'))).toBe(false);
- await page.getByRole('link',{name:'Open historical archive'}).click();
  await expect(page).toHaveURL(/\/tasks\/archive\?task=old1/);
  await expect(page.getByText('Historical receipt',{exact:true})).toBeVisible();
  await expect(page.getByText('review1',{exact:true})).toBeVisible();

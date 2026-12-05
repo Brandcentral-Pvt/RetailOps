@@ -1,4 +1,3 @@
-import {cleanTasksWorkspace} from './modules/tasks/utils/cleanWorkspace';
 import React, { Suspense, lazy } from 'react';
 import { Routes, Route, Navigate, useParams, useLocation } from 'react-router-dom';
 import { ConfigProvider, App as AntdApp } from 'antd';
@@ -63,13 +62,13 @@ const RevenueCalculatorPage = lazy(() => import('./pages/RevenueCalculatorPage')
 // DISABLED (2026-10-21): legacy Actions module removed — page kept for reference only.
 // const TemplateManagerPage = lazy(() => import('./pages/TemplateManagerPage'));
 
-const TaskReportsPage = lazy(() => import.meta.env.VITE_TASKS_CLEAN_WORKSPACE === 'true' ? import('./modules/tasks/pages/CleanTasksWorkspace').then(module=>({default:module.CleanReports})) : import('./modules/tasks/pages/TaskReportsPage'));
+const TaskReportsPage = lazy(() => import('./modules/tasks/pages/CleanTasksWorkspace').then(module=>({default:module.CleanReports})));
 const LegacyArchivePage = lazy(() => import('./modules/tasks/pages/LegacyArchivePage'));
 const TasksModuleLayout = lazy(() => import('./modules/tasks/components/TasksModuleLayout'));
 import { taskLanding, taskRedirect } from './modules/tasks/utils/taskNavigation';
-const TaskTemplatesPage = lazy(() => import.meta.env.VITE_TASKS_CLEAN_WORKSPACE === 'true' ? import('./modules/tasks/pages/CleanTasksWorkspace').then(module=>({default:module.CleanTemplates})) : import('./modules/tasks/pages/TaskTemplatesPage'));
+const TaskTemplatesPage = lazy(() => import('./modules/tasks/pages/CleanTasksWorkspace').then(module=>({default:module.CleanTemplates})));
 const RecurringTasksPage = lazy(() => import('./modules/tasks/pages/RecurringTasksPage'));
-const MyDayPage = lazy(() => import.meta.env.VITE_TASKS_CLEAN_WORKSPACE === 'true' ? import('./modules/tasks/pages/CleanTasksWorkspace').then(module=>({default:module.CleanMyDay})) : import('./modules/tasks/pages/MyDayPage'));
+const MyDayPage = lazy(() => import('./modules/tasks/pages/CleanTasksWorkspace').then(module=>({default:module.CleanMyDay})));
 const ManagementR4Page = lazy(() => import('./modules/tasks/pages/ManagementR4Page'));
 const BuyBoxR5Page = lazy(() => import('./modules/tasks/pages/BuyBoxR5Page'));
 const OosR6Page = lazy(() => import('./modules/tasks/pages/OosR6Page'));
@@ -81,9 +80,9 @@ const ListingR11Page = lazy(() => import('./modules/tasks/pages/ListingR11Page')
 const PerformanceR12Page = lazy(() => import('./modules/tasks/pages/PerformanceR12Page'));
 const ReportsR13Page = lazy(() => import('./modules/tasks/pages/ReportsR13Page'));
 
-const ReviewQueuePage = lazy(() => import.meta.env.VITE_TASKS_CLEAN_WORKSPACE === 'true' ? import('./modules/tasks/pages/CleanTasksWorkspace').then(module=>({default:module.CleanReviews})) : import('./modules/tasks/pages/ReviewQueuePage'));
-const OperationsCenterPage = lazy(() => import.meta.env.VITE_TASKS_CLEAN_WORKSPACE === 'true' ? import('./modules/tasks/pages/CleanTasksWorkspace').then(module=>({default:module.CleanOperations})) : import('./modules/tasks/pages/OperationsCenterPage'));
-const TemplateDetailPage = lazy(() => import.meta.env.VITE_TASKS_CLEAN_WORKSPACE === 'true' ? import('./modules/tasks/pages/CanonicalTemplateIdentityPage') : import('./modules/tasks/pages/TemplateDetailPage'));
+const ReviewQueuePage = lazy(() => import('./modules/tasks/pages/CleanTasksWorkspace').then(module=>({default:module.CleanReviews})));
+const OperationsCenterPage = lazy(() => import('./modules/tasks/pages/CleanTasksWorkspace').then(module=>({default:module.CleanOperations})));
+const TemplateDetailPage = lazy(() => import('./modules/tasks/pages/CanonicalTemplateIdentityPage'));
 const LiveSyncTrackerPage = lazy(() => import('./pages/LiveSyncTrackerPage'));
 const LiveDataInspectorPage = lazy(() => import('./pages/LiveDataInspectorPage'));
 const LiveSyncPage = lazy(() => import('./pages/LiveSyncPage'));
@@ -234,8 +233,8 @@ function AppRoutes() {
                     <Route path="/tasks/performance-monitoring" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><PerformanceR12Page /></ErrorBoundary></ProtectedRoute>} />
                     <Route path="/tasks/daily-business-reports" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><ReportsR13Page /></ErrorBoundary></ProtectedRoute>} />
                     <Route path="/tasks/templates" element={<ProtectedRoute permission="tasks_manage"><TaskTemplatesPage /></ProtectedRoute>} />
-                    {cleanTasksWorkspace && <Route path="/tasks/schedules" element={<ProtectedRoute permission="tasks_view"><ProtectedRoute permission="tasks_manage"><ErrorBoundary><RecurringTasksPage /></ErrorBoundary></ProtectedRoute></ProtectedRoute>} />}
-                    <Route path="/tasks/templates/:id" element={<ProtectedRoute permission="tasks_manage"><TemplateDetailPage clean={cleanTasksWorkspace} /></ProtectedRoute>} />
+                    <Route path="/tasks/schedules" element={<ProtectedRoute permission="tasks_view"><ProtectedRoute permission="tasks_manage"><ErrorBoundary><RecurringTasksPage /></ErrorBoundary></ProtectedRoute></ProtectedRoute>} />
+                    <Route path="/tasks/templates/:id" element={<ProtectedRoute permission="tasks_manage"><TemplateDetailPage /></ProtectedRoute>} />
                     <Route path="/tasks/operations" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><OperationsCenterPage /></ErrorBoundary></ProtectedRoute>} />
                     <Route path="/tasks/reviews" element={<ProtectedRoute permission="tasks_view"><ProtectedRoute permission="tasks_approve"><ReviewQueuePage /></ProtectedRoute></ProtectedRoute>} />
                     <Route path="/tasks/archive" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><LegacyArchivePage /></ErrorBoundary></ProtectedRoute>} />

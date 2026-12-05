@@ -212,75 +212,8 @@ const adsRoutes = require('./routes/adsRoutes');
 // Maintenance mode — returns 503 for /api/* when MAINTENANCE_MODE=true
 app.use(require('./middleware/maintenanceMode'));
 
-app.use('/api/tasks-workspace', require('./routes/tasksWorkspaceRoutes'));
-app.use('/api', dataRoutes);
-app.use('/api/ads', adsRoutes);
-// ✅ Route precedence fix: taskRoutes is the SINGLE owner of /api/tasks.
-// It must be mounted before the wildcard /api routers below; the duplicate
-// GET /tasks route was removed from growthExecutionRoutes entirely.
-app.use('/api/tasks', taskRoutes);
-if(taskViewRoutes)app.use('/api/pems',taskViewRoutes);
-// In retirement terminate this namespace before general /api routers can match it.
-if(retiredTasksRuntime)app.use('/api/pems',pemsRoutes);
-app.use('/api/oos', oosRoutes);
-app.use('/api/oos', oosUploadRoutes);
-app.use('/api/oos', oosInventoryUploadRoutes);
-app.use('/api', uploadRoutes);
-app.use('/api', alertsRoutes);
-app.use('/api/export', exportRoutes);
-app.use('/api', rulesetRoutes);
-app.use('/api/sellers', sellerRoutes);
-app.use('/api/asins', asinRoutes);
-app.use('/api/auth', createLimiter('AUTH'), authRoutes);
-app.use('/api/users', strictLimiter, userRoutes);
-app.use('/api/roles', strictLimiter, roleRoutes);
-app.use('/api/seed', seedRoutes);
-app.use('/api/revenue', revenueCalculatorRoutes);
-// DISABLED (2026-10-21): Legacy Actions module unmounted (actions, action templates,
-// goal templates, workflow/review endpoints, analysis endpoints, reports, SSE stream).
-// app.use('/api/actions', actionRoutes);
-app.use('/api/files', fileRoutes);
-app.use('/api/keys', apiKeyRoutes);
-app.use('/api/teams', teamRoutes);
-app.use('/api/objectives', objectiveRoutes);
-app.use('/api/notifications', notificationRoutes);
-app.use('/api/push', pushRoutes);
-app.use('/api/chat', chatRoutes);
-app.use('/api/messaging', messagingRoutes);
-app.use('/api/market-sync', marketSyncRoutes);
-app.use('/api/live-data', liveDataRoutes);
-app.use('/api/scraper', scraperRoutes);
-app.use('/api/logs', systemLogRoutes);
-app.use('/api/security', securityRoutes);
-app.use('/api/setup-wizard', setupWizardRoutes);
-app.use('/api/settings', systemSettingRoutes);
-app.use('/api/ai', aiRoutes);
-app.use('/api/strategy', aiRoutes);
-app.use('/api/ai/chat', aiChatRoutes);
-// AI chat router also owns the top-level /api/ai/models, /api/ai/usage and
-// /api/ai/stats endpoints (see the router's header docs). Mounting it here as
-// well keeps the documented paths working while /api/ai/chat/* stays canonical.
-app.use('/api/ai', aiChatRoutes);
-app.use('/api/seller-tracker', sellerAsinTrackerRoutes);
-app.use('/api/revenue-engine', revenueRoutes);
-app.use('/api/goals', goalRoutes);
-app.use('/api/asins-table', asinTableRoutes);
-app.use('/api/listing-quality', listingQualityRoutes);
-app.use('/api/bulk', bulkLimiter, bulkRoutes);
-app.use('/api/scheduled-runs', scheduledRunRoutes);
-app.use('/api/targets', targetRoutes);
-app.use('/api/webhooks', webhookRoutes);
-if(!retiredTasksRuntime)app.use('/api/pems',pemsRoutes);
-app.use('/api/live-sync-tracker', liveSyncTrackerRoutes);
-app.use('/api/keywords', keywordRoutes);
-app.use('/api/keyword-analysis', keywordAnalysisRoutes);
-
-// ✅ Mount LAST: growthExecutionRoutes registers wildcard /api routes
-// (GET /tasks, /goals/current, /analytics/performance, /insights). Mounted
-// any earlier it would shadow the specific routers above — most critically
-// GET /api/tasks (taskRoutes, mounted at the top of this block).
-app.use('/api', growthExecutionRoutes);
-
+// Exact public health endpoints must precede broad /api routers. HTTPS,
+// global request protection and maintenance middleware still run first.
 // Health check endpoints
 app.get('/api/health', async (req, res) => {
   const mem = process.memoryUsage();
@@ -361,6 +294,75 @@ app.get('/api/health/readiness', async (req, res) => {
     res.status(503).json({ status: 'not-ready', error: err.message });
   }
 });
+
+app.use('/api/tasks-workspace', require('./routes/tasksWorkspaceRoutes'));
+app.use('/api', dataRoutes);
+app.use('/api/ads', adsRoutes);
+// ✅ Route precedence fix: taskRoutes is the SINGLE owner of /api/tasks.
+// It must be mounted before the wildcard /api routers below; the duplicate
+// GET /tasks route was removed from growthExecutionRoutes entirely.
+app.use('/api/tasks', taskRoutes);
+if(taskViewRoutes)app.use('/api/pems',taskViewRoutes);
+// In retirement terminate this namespace before general /api routers can match it.
+if(retiredTasksRuntime)app.use('/api/pems',pemsRoutes);
+app.use('/api/oos', oosRoutes);
+app.use('/api/oos', oosUploadRoutes);
+app.use('/api/oos', oosInventoryUploadRoutes);
+app.use('/api', uploadRoutes);
+app.use('/api', alertsRoutes);
+app.use('/api/export', exportRoutes);
+app.use('/api', rulesetRoutes);
+app.use('/api/sellers', sellerRoutes);
+app.use('/api/asins', asinRoutes);
+app.use('/api/auth', createLimiter('AUTH'), authRoutes);
+app.use('/api/users', strictLimiter, userRoutes);
+app.use('/api/roles', strictLimiter, roleRoutes);
+app.use('/api/seed', seedRoutes);
+app.use('/api/revenue', revenueCalculatorRoutes);
+// DISABLED (2026-10-21): Legacy Actions module unmounted (actions, action templates,
+// goal templates, workflow/review endpoints, analysis endpoints, reports, SSE stream).
+// app.use('/api/actions', actionRoutes);
+app.use('/api/files', fileRoutes);
+app.use('/api/keys', apiKeyRoutes);
+app.use('/api/teams', teamRoutes);
+app.use('/api/objectives', objectiveRoutes);
+app.use('/api/notifications', notificationRoutes);
+app.use('/api/push', pushRoutes);
+app.use('/api/chat', chatRoutes);
+app.use('/api/messaging', messagingRoutes);
+app.use('/api/market-sync', marketSyncRoutes);
+app.use('/api/live-data', liveDataRoutes);
+app.use('/api/scraper', scraperRoutes);
+app.use('/api/logs', systemLogRoutes);
+app.use('/api/security', securityRoutes);
+app.use('/api/setup-wizard', setupWizardRoutes);
+app.use('/api/settings', systemSettingRoutes);
+app.use('/api/ai', aiRoutes);
+app.use('/api/strategy', aiRoutes);
+app.use('/api/ai/chat', aiChatRoutes);
+// AI chat router also owns the top-level /api/ai/models, /api/ai/usage and
+// /api/ai/stats endpoints (see the router's header docs). Mounting it here as
+// well keeps the documented paths working while /api/ai/chat/* stays canonical.
+app.use('/api/ai', aiChatRoutes);
+app.use('/api/seller-tracker', sellerAsinTrackerRoutes);
+app.use('/api/revenue-engine', revenueRoutes);
+app.use('/api/goals', goalRoutes);
+app.use('/api/asins-table', asinTableRoutes);
+app.use('/api/listing-quality', listingQualityRoutes);
+app.use('/api/bulk', bulkLimiter, bulkRoutes);
+app.use('/api/scheduled-runs', scheduledRunRoutes);
+app.use('/api/targets', targetRoutes);
+app.use('/api/webhooks', webhookRoutes);
+if(!retiredTasksRuntime)app.use('/api/pems',pemsRoutes);
+app.use('/api/live-sync-tracker', liveSyncTrackerRoutes);
+app.use('/api/keywords', keywordRoutes);
+app.use('/api/keyword-analysis', keywordAnalysisRoutes);
+
+// ✅ Mount LAST: growthExecutionRoutes registers wildcard /api routes
+// (GET /tasks, /goals/current, /analytics/performance, /insights). Mounted
+// any earlier it would shadow the specific routers above — most critically
+// GET /api/tasks (taskRoutes, mounted at the top of this block).
+app.use('/api', growthExecutionRoutes);
 
 // Error handling
 // Workspace parser/URI errors must not expose rejected input or private SQL details.

@@ -1,3 +1,4 @@
+import {registerTaskDetailFixture} from './fixtures/canonical-task-detail.mjs';
 import {test,expect} from '@playwright/test';
 
 const actors={
@@ -62,33 +63,33 @@ async function setup(page,role='employee',{enabled=true,reconciliationEnabled=fa
     return send({id:'review-record',itemId:payload.review.itemId,
       decision:payload.review.decision,legacyClosed:false,providerCertified:false});
   }
-  if(p==='/api/pems/r6/oos-work/status')return send({
+  if(p==='/api/tasks-workspace/r6/oos-work/status')return send({
     enabled,profileKey:'OOS_REPLENISHMENT',automaticRecoveryAvailable:false,
     admissionReady:enabled});
-  if(p==='/api/pems/r6/oos-work/escalations'&&method==='GET')return send({
+  if(p==='/api/tasks-workspace/r6/oos-work/escalations'&&method==='GET')return send({
     enabled:true,escalations:state.escalations,
     pagination:{page:1,limit:25,hasMore:false}
   });
-  if(p==='/api/pems/r6/oos-work/tasks'&&method==='GET')return send({
+  if(p==='/api/tasks-workspace/r6/oos-work/tasks'&&method==='GET')return send({
     tasks:role==='employee'||role==='manager'||
       (role==='reviewer'&&['SUBMITTED','APPROVED'].includes(state.task.status))?[state.task]:[],
     pagination:{page:1,limit:25,hasMore:false}
   });
-  if(p==='/api/pems/r6/oos-work/tasks/r6-task'&&method==='GET')return send({
+  if(p==='/api/tasks-workspace/r6/oos-work/tasks/r6-task'&&method==='GET')return send({
     task:state.task,sellers:[{id:'s1',marketplace:'amazon.in'}],
     items:[state.item],pagination:{page:1,limit:50,total:1},
     submitted:state.submitted,reviews:state.reviews,businessOutcome:'NOT_CERTIFIED',
     verification:state.verification,escalations:state.escalations,
     automatedStockRecoveryAvailable:false
   });
-  if(p==='/api/pems/r6/oos-work/tasks/r6-task/actions'&&method==='POST'){
+  if(p==='/api/tasks-workspace/r6/oos-work/tasks/r6-task/actions'&&method==='POST'){
     if(state.task.status!=='IN_PROGRESS')return send({error:'Task not active'},409);
     state.item={...state.item,disposition:payload.item.disposition,
       sourceKey:payload.item.sourceKey,note:payload.item.note};
     state.task={...state.task,revision:state.task.revision+1};
     return send({status:'IN_PROGRESS',revision:state.task.revision});
   }
-  if(p==='/api/pems/r6/oos-work/tasks/r6-task/commands'&&method==='POST'){
+  if(p==='/api/tasks-workspace/r6/oos-work/tasks/r6-task/commands'&&method==='POST'){
     const trans={ACCEPT:'ACCEPTED',START:'IN_PROGRESS',SUBMIT:'SUBMITTED',RESTART_REWORK:'IN_PROGRESS'};
     if(payload.action==='SUBMIT'&&!state.item.disposition)return send({error:'Action required'},400);
     state.task={...state.task,status:trans[payload.action],revision:state.task.revision+1};
@@ -96,41 +97,42 @@ async function setup(page,role='employee',{enabled=true,reconciliationEnabled=fa
     return send({status:state.task.status,revision:state.task.revision,
       submissionId:state.submitted?.id,businessOutcome:'NOT_CERTIFIED'});
   }
-  if(p==='/api/pems/r6/oos-work/tasks/r6-task/reviews'&&method==='POST'){
+  if(p==='/api/tasks-workspace/r6/oos-work/tasks/r6-task/reviews'&&method==='POST'){
     state.task={...state.task,status:payload.decision==='APPROVE_WORK'?'APPROVED':'REWORK',
       revision:state.task.revision+1};
     state.reviews=[{id:'review1',decision:payload.decision,feedback:payload.feedback,
       createdAtUtc:'2026-12-02T12:00:00.000Z'}];
     return send({status:state.task.status,revision:state.task.revision,businessOutcome:'NOT_CERTIFIED'});
   }
-  if(p==='/api/pems/core/versions')return send({versions:[{
+  if(p==='/api/tasks-workspace/core/versions')return send({versions:[{
     id:'v6',templateId:'t6',name:'Reviewed DLY-004',version:1,
     profileKey:'OOS_REPLENISHMENT',status:'PUBLISHED',revision:1,
     readiness:{policyComplete:true,missingPolicy:[]}
   }]});
-  if(p==='/api/pems/core/templates/t6/versions/v6')return send({
+  if(p==='/api/tasks-workspace/core/templates/t6/versions/v6')return send({
     definition:{policy:{assignment:{assigneeIds:['worker']},review:{reviewerId:'reviewer'}}}
   });
-  if(p==='/api/pems/r6/oos-work/templates/v6/policy')return send({
+  if(p==='/api/tasks-workspace/r6/oos-work/templates/v6/policy')return send({
     versionId:'v6',status:'PUBLISHED',config:{marketplace:'amazon.in'}
   });
-  if(p==='/api/pems/core/options')return send({users:[
+  if(p==='/api/tasks-workspace/core/options')return send({users:[
     {id:'worker',name:'Assigned BM',canExecute:true,canReview:false},
     {id:'reviewer',name:'Independent reviewer',canExecute:false,canReview:true}
   ]});
-  if(p==='/api/pems/sellers')return send({sellers:[
+  if(p==='/api/tasks-workspace/sellers')return send({sellers:[
     {Id:'s1',Name:'Assigned seller',Marketplace:'amazon.in'},
     {Id:'s2',Name:'Other seller',Marketplace:'amazon.in'}
-  ]});
-  if(p==='/api/pems/r6/oos-work/assignments'&&method==='POST')
+  ],pagination:{page:1,limit:50,total:2,hasMore:false}});
+  if(p==='/api/tasks-workspace/r6/oos-work/assignments'&&method==='POST')
     return send({id:'new-task',revision:1,status:'ASSIGNED'});
   if(p==='/api/pems/my-day')return send({actionable:[],waiting:[],doneToday:[],reviews:[]});
   if(p==='/api/pems/replacement/employee/status')return send({enabled:false});
   if(p==='/api/pems/replacement/oversight/status')return send({enabled:false});
-  if(p==='/api/pems/r4/status')return send({enabled:false});
-  if(p==='/api/pems/r5/buy-box/status')return send({enabled:false});
+  if(p==='/api/tasks-workspace/r4/status')return send({enabled:false});
+  if(p==='/api/tasks-workspace/r5/buy-box/status')return send({enabled:false});
   return send([]);
  });
+ await registerTaskDetailFixture(page,{getTask:()=>state.task,profileKey:"OOS_REPLENISHMENT",sourceTaskId:"DLY-004",mode:role==='reviewer'?'review':role==='manager'?'management':'employee',enabled:enabled});
  return state;
 }
 test('employee records scoped action and submits without fabricating recovery',async({page})=>{
@@ -148,7 +150,7 @@ test('employee records scoped action and submits without fabricating recovery',a
  await page.getByRole('button',{name:'Record OOS action'}).click();
  await expect(page.getByText('WAITING FOR STOCK',{exact:true})).toHaveCount(0);
  await page.getByRole('button',{name:'Submit monitored incidents'}).click();
- await expect(page.getByText('SUBMITTED',{exact:true})).toBeVisible();
+ await expect(page.getByTestId('r6-task-frame').getByText('SUBMITTED',{exact:true})).toBeVisible();
  const apiActions=state.calls.filter(c=>c.method==='POST'&&c.path.includes('/oos-work/'));
  expect(apiActions.some(c=>c.payload?.item?.verified===true||
    c.payload?.proof||c.payload?.item?.businessOutcome)).toBe(false);
@@ -161,7 +163,7 @@ test('reviewer accepts investigation separately from actual OOS recovery',async(
  await page.getByText('OOS Monitoring & Replenishment',{exact:true}).click();
  await expect(page.getByText('Business recovery is not certified')).toBeVisible();
  await page.getByRole('button',{name:'Accept investigation'}).click();
- await expect(page.getByText('APPROVED',{exact:true})).toBeVisible();
+ await expect(page.getByTestId('r6-task-frame').getByText('APPROVED',{exact:true})).toBeVisible();
  expect(state.item.legacyStatus).toBe('OPEN');
  expect(state.task.status).toBe('APPROVED');
 });
@@ -178,7 +180,7 @@ test('manager can assign a reviewed published OOS profile to explicit seller and
  await page.getByText('Assigned seller (s1)').last().click();
  await page.locator('input[type="datetime-local"]').fill('2026-12-15T10:00');
  await page.getByRole('button',{name:'Assign exact OOS incident portfolio'}).click();
- const write=state.calls.find(c=>c.path==='/api/pems/r6/oos-work/assignments'&&c.method==='POST');
+ const write=state.calls.find(c=>c.path==='/api/tasks-workspace/r6/oos-work/assignments'&&c.method==='POST');
  expect(write?.payload).toMatchObject({versionId:'v6',assigneeId:'worker',
    reviewerId:'reviewer',sellerIds:['s1']});
 });
@@ -242,7 +244,7 @@ test('independent reviewer sees the routed stock verification escalation without
  await expect(inbox.getByText('B000000001')).toBeVisible();
  await inbox.getByRole('button',{name:'Open task'}).click();
  await expect(page.getByTestId('r6-task-frame')).toBeVisible();
- expect(state.calls.some(c=>c.path==='/api/pems/r6/oos-work/escalations'&&c.method==='GET')).toBe(true);
+ expect(state.calls.some(c=>c.path==='/api/tasks-workspace/r6/oos-work/escalations'&&c.method==='GET')).toBe(true);
 });
 
 test('R6.4 independent reviewer acknowledges matching source evidence without closing the OOS incident',async({page})=>{

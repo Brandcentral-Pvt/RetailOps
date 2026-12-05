@@ -1,3 +1,4 @@
+import {registerTaskDetailFixture} from './fixtures/canonical-task-detail.mjs';
 import {test,expect} from '@playwright/test';
 const actors={
  employee:{Id:'worker',_id:'worker',firstName:'Brand',lastName:'Manager',
@@ -37,13 +38,13 @@ async function setup(page,{profile=cases,mode='employee',enabled=true,
    const send=(value,http=200)=>route.fulfill({status:http,contentType:'application/json',
      body:JSON.stringify({success:http<400,data:value})});
    if(p==='/api/auth/me')return send(actor);
-   if(p==='/api/pems/r8/coordination/status')return send({
+   if(p==='/api/tasks-workspace/r8/coordination/status')return send({
      enabled,profiles:[cases,seller],integratedMessageDeliveryAvailable:false,
      businessResolutionCertified:false});
-   if(p==='/api/pems/r8/coordination/tasks'&&method==='GET')
+   if(p==='/api/tasks-workspace/r8/coordination/tasks'&&method==='GET')
      return send({tasks:state.task.status==='SUBMITTED'||mode!=='review'?
        [state.task]:[],pagination:{page:1,limit:25,hasMore:false}});
-   if(p==='/api/pems/r8/coordination/tasks/task-r8'&&method==='GET')
+   if(p==='/api/tasks-workspace/r8/coordination/tasks/task-r8'&&method==='GET')
      return send({task:state.task,profileKey:profile,
        sellers:[{id:'s1',marketplace:'amazon.in'}],
        policy:{clockMode:'ELAPSED_UTC',
@@ -52,11 +53,11 @@ async function setup(page,{profile=cases,mode='employee',enabled=true,
        items:state.items,pagination:{page:1,limit:50,total:state.items.length},
        submission:state.submission,reviews:state.reviews,
        integratedDelivery:false,businessResolved:false});
-   if(p==='/api/pems/r8/coordination/tasks/task-r8/submission')
+   if(p==='/api/tasks-workspace/r8/coordination/tasks/task-r8/submission')
      return send({taskId:'task-r8',profileKey:profile,complete:!!state.submission,
        submission:state.submission,rows:state.items.map(x=>({...x,bindingId:x.bindingId})),
        businessResolved:false,deliveryConfirmed:false});
-   if(p==='/api/pems/r8/coordination/tasks/task-r8/commands'&&method==='POST'){
+   if(p==='/api/tasks-workspace/r8/coordination/tasks/task-r8/commands'&&method==='POST'){
      const changes={ACCEPT:'ACCEPTED',START:'IN_PROGRESS',
        RESTART_REWORK:'IN_PROGRESS',SUBMIT:'SUBMITTED'};
      state.task={...state.task,status:changes[body.action],
@@ -68,7 +69,7 @@ async function setup(page,{profile=cases,mode='employee',enabled=true,
        revision:state.task.revision,submissionId:state.submission?.id,
        deliveryConfirmed:false,businessResolved:false});
    }
-   if(p==='/api/pems/r8/coordination/tasks/task-r8/find-existing')
+   if(p==='/api/tasks-workspace/r8/coordination/tasks/task-r8/find-existing')
      return send({kind:u.searchParams.get('kind'),
        found:Boolean(state.caseData&&
          u.searchParams.get('externalCaseId')===state.caseData.externalCaseId),
@@ -76,7 +77,7 @@ async function setup(page,{profile=cases,mode='employee',enabled=true,
          id:state.caseId,externalId:state.caseData.externalCaseId,
          ownerId:'worker',status:state.items[0]?.caseStatus||'OPEN'
        }:null,reuseRequiresCurrentOwner:true,verifiedExternalDelivery:false});
-   if(p==='/api/pems/r8/coordination/tasks/task-r8/cases'&&method==='POST'){
+   if(p==='/api/tasks-workspace/r8/coordination/tasks/task-r8/cases'&&method==='POST'){
      state.caseData=body.caseData;
      state.items=[{bindingId:'binding-r8',kind:'CASE',
        sellerId:'s1',marketplace:'amazon.in',caseId:state.caseId,
@@ -94,7 +95,7 @@ async function setup(page,{profile=cases,mode='employee',enabled=true,
      return send({caseId:state.caseId,revision:state.task.revision,
        existing:false,externalCaseCreated:false});
    }
-   if(p==='/api/pems/r8/coordination/tasks/task-r8/cases/case-r8/timeline')
+   if(p==='/api/tasks-workspace/r8/coordination/tasks/task-r8/cases/case-r8/timeline')
      return send({case:{id:state.caseId,
        subject:state.caseData?.subject||'Provider case',status:state.items[0]?.caseStatus||'OPEN',
        nextAction:state.items[0]?.caseNextAction,
@@ -102,7 +103,7 @@ async function setup(page,{profile=cases,mode='employee',enabled=true,
        events:state.events,linkedIssues:[],
        pagination:{page:1,limit:50,total:state.events.length},
        externalDeliveryConfirmed:false});
-   if(p==='/api/pems/r8/coordination/tasks/task-r8/cases/case-r8/events'&&method==='POST'){
+   if(p==='/api/tasks-workspace/r8/coordination/tasks/task-r8/cases/case-r8/events'&&method==='POST'){
      const e=body.event;
      state.items=state.items.map(x=>({...x,
        caseStatus:e.eventType==='PROVIDER_CLOSED_REPORTED'?
@@ -117,7 +118,7 @@ async function setup(page,{profile=cases,mode='employee',enabled=true,
        taskRevision:state.task.revision,
        businessIssueVerified:false,externalActionDispatched:false});
    }
-   if(p==='/api/pems/r8/coordination/tasks/task-r8/conversations'&&method==='POST'){
+   if(p==='/api/tasks-workspace/r8/coordination/tasks/task-r8/conversations'&&method==='POST'){
      state.conversation=body.conversation;
      const received=body.conversation.receivedAtUtc,
        due=new Date(Date.parse(received)+120*60000).toISOString();
@@ -142,7 +143,7 @@ async function setup(page,{profile=cases,mode='employee',enabled=true,
      return send({conversationId:state.conversationId,revision:state.task.revision,
        delivered:false,responseDueAtUtc:due});
    }
-   if(p==='/api/pems/r8/coordination/tasks/task-r8/conversations/conversation-r8/timeline')
+   if(p==='/api/tasks-workspace/r8/coordination/tasks/task-r8/conversations/conversation-r8/timeline')
      return send({conversation:{id:state.conversationId,
        subject:state.conversation?.subject||'Seller reply',status:state.items[0]?.threadStatus||'OPEN',
        receivedAtUtc:state.items[0]?.receivedAtUtc,
@@ -150,7 +151,7 @@ async function setup(page,{profile=cases,mode='employee',enabled=true,
        response:state.items[0]?.response||{state:'WAITING_RESPONSE'},
        deliveryConfirmed:false,underlyingIssueResolved:false},
        events:state.events,pagination:{page:1,limit:50,total:state.events.length}});
-   if(p==='/api/pems/r8/coordination/tasks/task-r8/conversations/conversation-r8/events'&&method==='POST'){
+   if(p==='/api/tasks-workspace/r8/coordination/tasks/task-r8/conversations/conversation-r8/events'&&method==='POST'){
      const e=body.event;
      state.items=state.items.map(x=>({...x,threadStatus:'RESPONDED',
        firstResponseAtUtc:e.eventAtUtc,response:{
@@ -164,7 +165,7 @@ async function setup(page,{profile=cases,mode='employee',enabled=true,
        response:{state:'RESPONDED_ON_TIME',deliveryConfirmed:false},
        underlyingBusinessResolved:false});
    }
-   if(p==='/api/pems/r8/coordination/tasks/task-r8/reviews'&&method==='POST'){
+   if(p==='/api/tasks-workspace/r8/coordination/tasks/task-r8/reviews'&&method==='POST'){
      state.task={...state.task,status:body.decision==='APPROVE_WORK'?
        'APPROVED':'REWORK',revision:state.task.revision+1};
      state.reviews.push({id:'review1',decision:body.decision,
@@ -172,40 +173,41 @@ async function setup(page,{profile=cases,mode='employee',enabled=true,
      return send({status:state.task.status,revision:state.task.revision,
        businessResolved:false,deliveryConfirmed:false});
    }
-   if(p==='/api/pems/core/versions')return send({versions:[{
+   if(p==='/api/tasks-workspace/core/versions')return send({versions:[{
      id:profile===cases?'v8case':'v8seller',
      templateId:'t8',name:profile===cases?'DLY-007 reviewed cases':'DLY-008 reviewed channels',
      version:1,profileKey:profile,status:templateStatus,revision:0,
      readiness:{policyComplete:true}
    }]});
-   if(p.startsWith('/api/pems/core/templates/t8/versions/'))return send({
+   if(p.startsWith('/api/tasks-workspace/core/templates/t8/versions/'))return send({
      definition:{policy:{assignment:{assigneeIds:['worker']},
        review:{reviewerId:'reviewer'}}}
    });
-   if(p.startsWith('/api/pems/r8/coordination/templates/')&&method==='GET')
+   if(p.startsWith('/api/tasks-workspace/r8/coordination/templates/')&&method==='GET')
      return send({config:profile===cases?{
        clockMode:'ELAPSED_UTC',approvedSourceKeys:['MANUAL_PORTAL'],
        responseTargetsMinutes:null}:{
        clockMode:'ELAPSED_UTC',approvedSourceKeys:['MANUAL_CONTACT'],
        responseTargetsMinutes:{WHATSAPP:120,PHONE:15,EMAIL:1440}
      }});
-   if(p.startsWith('/api/pems/r8/coordination/templates/')&&method==='POST')
+   if(p.startsWith('/api/tasks-workspace/r8/coordination/templates/')&&method==='POST')
      return send({status:'PUBLISHED',profileKey:profile});
-   if(p==='/api/pems/r8/coordination/assignments'&&method==='POST')
+   if(p==='/api/tasks-workspace/r8/coordination/assignments'&&method==='POST')
      return send({id:'task-r8',status:'ASSIGNED',revision:1});
-   if(p==='/api/pems/core/options')return send({users:[
+   if(p==='/api/tasks-workspace/core/options')return send({users:[
      {id:'worker',name:'Assigned brand manager',canExecute:true},
      {id:'reviewer',name:'Independent reviewer',canReview:true}
    ]});
-   if(p==='/api/pems/sellers')return send({sellers:[
+   if(p==='/api/tasks-workspace/sellers')return send({sellers:[
      {Id:'s1',Name:'Seller one',Marketplace:'amazon.in'}
-   ]});
-   if(p==='/api/pems/r4/status')return send({enabled:false});
-   if(p==='/api/pems/r5/buy-box/status')return send({enabled:false});
-   if(p==='/api/pems/r6/oos-work/status')return send({enabled:false});
-   if(p==='/api/pems/r7/asp/status')return send({enabled:false});
+   ],pagination:{page:1,limit:50,total:1,hasMore:false}});
+   if(p==='/api/tasks-workspace/r4/status')return send({enabled:false});
+   if(p==='/api/tasks-workspace/r5/buy-box/status')return send({enabled:false});
+   if(p==='/api/tasks-workspace/r6/oos-work/status')return send({enabled:false});
+   if(p==='/api/tasks-workspace/r7/asp/status')return send({enabled:false});
    return send([]);
  });
+ await registerTaskDetailFixture(page,{getTask:()=>state.task,profileKey:profile,sourceTaskId:"DLY-007/008",mode:mode,enabled:enabled});
  return state;
 }
 
@@ -317,7 +319,7 @@ test('independent case reviewer accepts sealed employee work without closing the
  await expect(panel).toBeVisible();
  await expect(panel.getByText('EXTERNAL-CASE-100')).toBeVisible();
  await panel.getByRole('button',{name:'Accept documented work'}).click();
- await expect(page.getByText('APPROVED',{exact:true})).toBeVisible();
+ await expect(page.getByTestId('r8-task-frame').getByText('APPROVED',{exact:true})).toBeVisible();
  expect(state.task.status).toBe('APPROVED');
  expect(state.items[0].caseStatus).toBe('PROVIDER_CLOSED_UNVERIFIED');
  expect(state.reviews[0].decision).toBe('APPROVE_WORK');

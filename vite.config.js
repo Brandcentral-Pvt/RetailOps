@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react'
 import path from 'path'
 
 import tailwindcss from '@tailwindcss/vite'
+import { taskUiBoundary } from './scripts/task-ui-boundary.mjs'
 
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => {
@@ -13,7 +14,7 @@ export default defineConfig(({ mode }) => {
   } catch { /* VITE_API_URL may be a relative path like '/api' */ }
 
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), taskUiBoundary()],
     ssr: {
       noExternal: [
         'bootstrap',

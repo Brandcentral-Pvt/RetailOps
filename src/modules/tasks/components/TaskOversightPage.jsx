@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Card, Spin, Typography } from 'antd';
 import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../../contexts/AuthContext';
-import tasksApi from '../services/tasksApi';
+import tasksApi from '../services/retainedTasksApi';
 import { changeTaskSystem, initialTaskSystem, readTaskSystem } from '../utils/taskExperience';
 import TaskExperienceSwitch from './TaskExperienceSwitch';
 import TaskOversightPanel from './TaskOversightPanel';

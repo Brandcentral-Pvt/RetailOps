@@ -12,7 +12,7 @@ import {
   LinkOutlined, PlusOutlined, ShopOutlined, ExportOutlined,
   TableOutlined, DatabaseOutlined, ExclamationCircleOutlined
 } from '@ant-design/icons';
-import tasksApi from '../services/tasksApi';
+import tasksApi from '../services/retainedTasksApi';
 import BrandChecklist from './BrandChecklist';
 import {
   WORKFLOW_STATUSES, VALID_TRANSITIONS, SLA_STATUSES, FREQUENCIES,

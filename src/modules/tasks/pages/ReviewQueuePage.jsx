@@ -17,7 +17,7 @@ import {
   AlertOutlined, CalendarOutlined, UserOutlined, SyncOutlined, PlayCircleOutlined,
 } from '@ant-design/icons';
 import { useSearchParams } from 'react-router-dom';
-import tasksApi from '../services/tasksApi';
+import tasksApi from '../services/retainedTasksApi';
 import { WORKFLOW_STATUSES, PRIORITIES, DEPARTMENTS } from '../constants';
 import { getDueDateLabel } from '../utils/taskHealth';
 import { getUserId } from '../utils/rbac';

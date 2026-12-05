@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Card, Table, Tag, Typography, Space, Alert, Button, Input, Popconfirm, Spin, Tooltip, Modal, Descriptions } from 'antd';
 import { ReloadOutlined, EditOutlined, CheckCircleOutlined, ExclamationCircleOutlined, DownloadOutlined, SearchOutlined, FilterOutlined } from '@ant-design/icons';
 import { useAuth } from '../../../../../contexts/AuthContext';
-import tasksApi from '../../../services/tasksApi';
+import tasksApi from '../../../services/retainedTasksApi';
 
 const { Text } = Typography;
 
