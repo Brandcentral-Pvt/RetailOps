@@ -9,6 +9,7 @@ const {makeSqlHttp}=require('../../testUtils/tasksSqlHttpFixture');
 const {makeDirectory}=require('../../services/tasks/workspaceDirectory');
 jest.mock('../../middleware/auth',()=>({auth:(req,res,next)=>next(),requirePermission:()=> (req,res,next)=>next()}));
 const {makeRouter:makeOpsRouter}=require('../../routes/pems/r14OperationsRoutes');
+const {makeRouter:makeProductivityRouter}=require('../../routes/pems/r27ProductivityRoutes');
 const policy=require('../../services/tasks/r14OperationsPolicy');
 const contracts=require('../../services/tasks/canonicalContracts');
 const security=require('../../services/sellerSecurity');
@@ -172,6 +173,46 @@ suite('R14 consolidated operational scope on real SQL Server',()=>{
      const scoped=await svc.exportWorkload({actorId:'admin',mode:'management'});
      expect(scoped.csv).not.toContain('Foreign marketplace confidential');
    }finally{perms.admin=saved;}
+ });
+
+ test('R27 aggregates only current whole-portfolio scope, masks missing receipts and prevents non-management export',async()=>{
+   const analytics=ops.makeOperationsR14({...deps(),clock:()=>new Date()});
+   const http=makeSqlHttp({prefix:'r27',makeRouter:makeProductivityRouter,service:analytics,permissions:id=>perms[id]||[]});
+   const result=await http('worker','get','/overview?mode=employee&groupBy=employee');
+   expect(result.status).toBe(200);expect(result.headers['cache-control']).toBe('private, no-store');
+   expect(result.body.data.totals).toMatchObject({total:15,submitted:0,humanApproved:0,missingSubmission:14,onTimePct:null});
+   expect(result.body.data.groups).toHaveLength(1);expect(result.body.data.groups[0].id).toBe('worker');
+   expect(result.body.data).not.toHaveProperty('allGroups');
+   expect(JSON.stringify(result.body)).not.toContain('Mixed portfolio confidential');
+   expect((await http('worker','get','/overview?mode=management')).status).toBe(403);
+   expect((await http('worker','get','/export?mode=employee')).status).toBe(403);
+   expect((await http('worker','get','/overview?actorId=admin')).status).toBe(400);
+   const old=portfolios.worker;
+   try{
+     portfolios.worker=['s1','s2','ajio'];
+     const expanded=await analytics.productivity({actorId:'worker',mode:'employee',groupBy:'seller'});
+     expect(expanded.totals.total).toBe(17);
+     expect(expanded.groups.reduce((sum,g)=>sum+g.total,0)).toBe(18);
+     expect(expanded.groups.some(g=>g.id==='ajio')).toBe(false);
+     await query("DELETE dbo.UserSellers WHERE UserId='worker' AND SellerId='s2'");
+     const revoked=await analytics.productivity({actorId:'worker',mode:'employee',groupBy:'seller'});
+     expect(revoked.totals.total).toBe(15);expect(revoked.groups.some(g=>g.id==='s2')).toBe(false);
+   }finally{await query("IF NOT EXISTS(SELECT 1 FROM dbo.UserSellers WHERE UserId='worker' AND SellerId='s2') INSERT dbo.UserSellers VALUES('worker','s2')");portfolios.worker=old;}
+   const reviewed=await analytics.productivity({actorId:'reviewer',mode:'review',groupBy:'employee'});
+   expect(reviewed.totals.total).toBe(14);
+   try{
+     await query("DELETE dbo.UserSupervisors WHERE UserId='worker' AND SupervisorId='reviewer'");
+     expect((await analytics.productivity({actorId:'reviewer',mode:'review'})).totals.total).toBe(0);
+   }finally{await query("IF NOT EXISTS(SELECT 1 FROM dbo.UserSupervisors WHERE UserId='worker' AND SupervisorId='reviewer') INSERT dbo.UserSupervisors VALUES('worker','reviewer')");}
+   const saved=perms.worker;
+   try{
+    perms.worker=saved.filter(p=>p!=='adsreport_view');
+    expect((await analytics.productivity({actorId:'worker',mode:'employee'})).totals.total).toBe(12);
+    await expect(analytics.productivity({actorId:'worker',profile:'ADS_WALLET_REPORT'})).rejects.toHaveProperty('status',403);
+   }finally{perms.worker=saved;}
+   const csv=await analytics.exportProductivity({actorId:'admin',mode:'management',groupBy:'seller'});
+   expect(csv.csv).toContain('Unique task total');expect(csv.csv).not.toContain('Mixed portfolio confidential');
+   expect(csv.count).toBeGreaterThan(0);
  });
  test('R17 HTTP operations pagination, export and current seller revocation preserve the SQL scope',async()=>{
    const http=makeSqlHttp({prefix:'r14/operations',makeRouter:makeOpsRouter,service:svc,permissions:id=>perms[id]||[]});
