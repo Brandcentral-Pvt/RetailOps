@@ -433,4 +433,45 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     const rowsLeft=await rows('SELECT COUNT(*) n FROM dbo.PemsR5BuyBoxSubmissions');
     expect(rowsLeft[0].n).toBe(5);
   });
+  test('managed template publishes without merchant settings and scans only assigned reported or unknown issues at Start',async()=>{
+    await query("ALTER TABLE dbo.Asins ADD BuyBoxWin bit NULL");
+    await query("UPDATE dbo.Asins SET BuyBoxWin=1 WHERE SellerId='s1'");
+    const draft=await studio.createDraft({actorId:'admin',templateId:version.templateId,
+      requestId:'r31-draft',expectedRevision:0,definition:definition()});
+    const publish={actorId:'admin',versionId:draft.id,requestId:'r31-publish',expectedRevision:0};
+    await expect(svc.publish({...publish,actorId:'worker'})).rejects.toHaveProperty('status',403);
+    await expect(svc.publish({...publish,verification:{...config(),merchantMappings:[{sellerId:'s1',merchantIds:['S1']}]}})).rejects.toHaveProperty('status',400);
+    expect((await svc.publish(publish)).status).toBe('PUBLISHED');
+    expect((await svc.publish(publish)).replayed).toBe(true);
+    expect((await svc.publishedPolicy({actorId:'admin',versionId:draft.id})).config)
+      .toMatchObject({catalogMonitoring:true,merchantMappings:[],verificationDelayMinutes:15});
+    const data={actorId:'admin',requestId:'r31-assignment',expectedRevision:0,
+      versionId:draft.id,assigneeId:'worker',reviewerId:'reviewer',sellerIds:['s1'],dueAtUtc:future(180)};
+    const assigned=await svc.assign(data);
+    expect(assigned.itemCount).toBe(0);
+    expect((await svc.workspace({actorId:'worker',taskId:assigned.id})).businessOutcome).toBe('NOT_STARTED');
+    // Changed after assignment, so only the current start-time candidates count.
+    await query("UPDATE dbo.Asins SET BuyBoxWin=0 WHERE Id='a1'");
+    await query("UPDATE dbo.Asins SET BuyBoxWin=NULL WHERE Id='bulk-1'");
+    let rev=(await svc.command(command('ACCEPT',assigned.revision,assigned.id))).revision;
+    const start=command('START',rev,assigned.id);
+    rev=(await svc.command(start)).revision;
+    expect((await svc.command(start)).replayed).toBe(true);
+    const view=await svc.workspace({actorId:'worker',taskId:assigned.id});
+    expect(view.task.catalogMonitoring).toBe(true);
+    expect(view.items.map(i=>i.catalogId).sort()).toEqual(['a1','bulk-1']);
+    expect(view.items.every(i=>i.sellerId==='s1'&&i.outcome==='OPEN')).toBe(true);
+    expect((await rows('SELECT MerchantIdsJson FROM dbo.PemsR5BuyBoxItems WHERE TaskInstanceId=@id',{id:assigned.id})).map(x=>JSON.parse(x.MerchantIdsJson))).toEqual([[],[]]);
+    await expect(svc.command(command('SUBMIT',rev,assigned.id))).rejects.toHaveProperty('status',400);
+    for(const i of view.items)rev=(await svc.action(action(i.id,rev,assigned.id))).revision;
+    expect((await svc.command(command('SUBMIT',rev,assigned.id))).jobCount).toBe(2);
+    await query("UPDATE dbo.Asins SET BuyBoxWin=1 WHERE SellerId='s1'");
+    const clear=await svc.assign({...data,requestId:'r31-no-reported-issues'});
+    let clearRev=(await svc.command(command('ACCEPT',clear.revision,clear.id))).revision;
+    clearRev=(await svc.command(command('START',clearRev,clear.id))).revision;
+    const noIssues=await svc.workspace({actorId:'worker',taskId:clear.id});
+    expect(noIssues.businessOutcome).toBe('NO_REPORTED_ISSUES');
+    expect(noIssues.items).toHaveLength(0);
+    expect((await svc.command(command('SUBMIT',clearRev,clear.id))).jobCount).toBe(0);
+  });
 });
