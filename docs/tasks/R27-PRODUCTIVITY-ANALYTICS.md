@@ -13,3 +13,5 @@ A read-only Task performance tab in each canonical Tasks workspace. It uses the 
 
 ## Acceptance and release
 Run the R27 native policy tests, R17 route matrix, R14 SQL Server fixture and R21 clean workspace acceptance. This initial feature PR is not a certification of the live deployment. Main still has the independent R26.4 clean-install migration 020 foreign-key failure, lint backlog and live deployment configuration blockers. Do not bypass CI or enable production deployment until those release gates are resolved.
+
+The panel clears prior filter results while reloading, revalidates on visibility and at a one-minute interval, and aborts stale export/read requests. The clean browser fixture exercises all three roles, date/group filters, manager export and access revocation. The SQL fixture also creates actual R5 and R7 sealed receipts, including a zero-exception ASP decision, and verifies measured review time without disclosing submission identifiers.

@@ -40,6 +40,15 @@ async function mock(page,{mode='management',enabled=true}={}){
    return send(data);
   }
   if(p==='/api/tasks-workspace/r14/operations/export')return send({fileName:'r19.csv',csv:'Task ID,Status\ntask-1,ASSIGNED',count:1});
+  if(p==='/api/tasks-workspace/r27/overview'){
+   if(s.revoked)return send(null,403);
+   const totals={total:7,assigned:7,open:4,awaitingReview:2,humanApproved:3,approvedStatus:3,overdue:1,onTimePct:75,avgReviewMinutes:30,firstPassPct:66.7,rework:1,resubmitted:1,cancelled:0,timedSubmissions:4,reviewSamples:3,missingApproval:0,missingSubmission:0,missingDeadline:0};
+   return send({mode:q.mode,profile:q.profile,groupBy:q.groupBy,period:{from:q.from,to:q.to,timeZone:'Asia/Kolkata'},asOfUtc:'2026-12-05T12:00:00Z',totals,daily:[{date:q.from,...totals}],groups:[{id:'r27-fixture',key:'group',label:'Authorized productivity fixture',...totals}],pagination:{page:Number(q.page||1),limit:Number(q.limit||25),total:1},semantics:{cohort:'Current scope, occurrence dates only',approval:'Human approval is not marketplace recovery',sla:'Latest sealed submission versus recorded deadline',quality:'Matched independent review only'}});
+  }
+  if(p==='/api/tasks-workspace/r27/export'){
+   if(s.revoked||mode!=='management')return send(null,403);
+   return send({fileName:'retailops-task-performance-'+q.from+'_'+q.to+'.csv',csv:'Group,Tasks\nAuthorized productivity fixture,7',count:1});
+  }
   if(p==='/api/tasks-workspace/core/status')return send({enabled:true,importReady:true});
   if(p==='/api/tasks-workspace/core/profiles')return send({profiles:PROFILE_LIST});
   if(p==='/api/tasks-workspace/core/versions')return send({versions:[version],pagination:{total:1,page:1,limit:10}});
@@ -97,6 +106,31 @@ test('management reports export the current scope and clear data when access is 
  await expect(page.getByText('Current operational access unavailable or revoked')).toBeVisible();
  await expect(page.getByText('Private scoped task 0',{exact:true})).toHaveCount(0);
 });
+for(const [mode,path,view] of [['management','/tasks/reports','reports'],['employee','/tasks/my-day','employee'],['review','/tasks/reviews','review']]){
+ test('R27 '+mode+' performance preserves scoped filters and clears revoked data',async({page})=>{
+  const s=await mock(page,{mode});await page.goto(path);
+  const root=page.getByTestId('clean-task-'+view);
+  await root.getByRole('tab',{name:'Task performance',exact:true}).click();
+  const panel=root.getByTestId('task-productivity');
+  await expect(panel.getByText('Authorized productivity fixture',{exact:true})).toBeVisible();
+  await expect(panel.getByText('75%',{exact:true}).first()).toBeVisible();
+  await panel.getByLabel('Performance from date').fill('2026-12-01');
+  await panel.getByLabel('Performance to date').fill('2026-12-05');
+  await panel.getByRole('combobox',{name:'Performance breakdown'}).click();
+  await page.getByRole('option',{name:'Seller',exact:true}).click();
+  await panel.getByRole('button',{name:'Apply',exact:true}).click();
+  await expect.poll(()=>s.calls.filter(c=>c.p==='/api/tasks-workspace/r27/overview').at(-1)?.query).toMatchObject({mode,from:'2026-12-01',to:'2026-12-05',groupBy:'seller'});
+  await expect(panel.getByText('Authorized productivity fixture',{exact:true})).toBeVisible();
+  if(mode==='management'){
+   const [download]=await Promise.all([page.waitForEvent('download'),panel.getByRole('button',{name:'Export performance CSV'}).click()]);
+   expect(download.suggestedFilename()).toBe('retailops-task-performance-2026-12-01_2026-12-05.csv');
+   expect(s.calls.filter(c=>c.p==='/api/tasks-workspace/r27/export').at(-1).query).toMatchObject({mode,groupBy:'seller',from:'2026-12-01'});
+  }else await expect(panel.getByRole('button',{name:'Export performance CSV'})).toHaveCount(0);
+  s.revoked=true;await panel.getByRole('button',{name:'Refresh performance'}).click();
+  await expect(page.getByText('Current operational access unavailable or revoked')).toBeVisible();
+  await expect(page.getByText('Authorized productivity fixture',{exact:true})).toHaveCount(0);
+ });
+}
 test('review queue starts with server review bucket and never offers a management export',async({page})=>{
  const s=await mock(page,{mode:'review'});await page.goto('/tasks/reviews');
  const root=page.getByTestId('clean-task-review');

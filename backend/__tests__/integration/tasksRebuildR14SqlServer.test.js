@@ -312,4 +312,28 @@ suite('R14 consolidated operational scope on real SQL Server',()=>{
      expect((await svc.overview({actorId:'worker',mode:'employee'})).counts.total).toBe(2015);
    }
  });
+ test('R27 reads actual immutable SQL receipts, including task-level ASP decisions with no exception rows',async()=>{
+   const analytics=ops.makeOperationsR14({...deps(),clock:()=>new Date()});
+   const start=new Date(Date.now()-120*60000),finish=new Date(start.getTime()+45*60000);
+   for(const key of ['BUY_BOX_RECOVERY','ASP_RECONCILIATION']){
+    const profile=policy.profiles.find(p=>p.profileKey===key);
+    const id=await seed(profile,{status:'APPROVED',title:'R27 actual receipt fixture'});
+    const version=versions.get(key),submission=uid();
+    const tx=new sql.Transaction(pool);await tx.begin();
+    try{
+     await grantWrite(tx,sql,id);
+     const table=key==='BUY_BOX_RECOVERY'?'PemsR5BuyBoxSubmissions':'PemsR7Submissions';
+     await tx.request().input('id',sql.VarChar(50),submission).input('task',sql.VarChar(50),id).input('version',sql.VarChar(50),version.id).input('hash',sql.Char(64),'a'.repeat(64)).input('submitted',sql.DateTime2(3),start)
+      .query("INSERT dbo."+table+"(Id,TaskInstanceId,VersionId,TaskRevision,SnapshotJson,SnapshotHash,SubmittedBy,SubmittedAtUtc) VALUES(@id,@task,@version,4,N'[]',@hash,'worker',@submitted)");
+     const review=tx.request().input('id',sql.VarChar(50),uid()).input('task',sql.VarChar(50),id).input('submission',sql.VarChar(50),submission).input('reviewed',sql.DateTime2(3),finish);
+     if(key==='BUY_BOX_RECOVERY')await review.query("INSERT dbo.PemsR5WorkReviews(Id,TaskInstanceId,SubmissionId,ReviewerId,TaskRevision,Decision,CreatedAtUtc) VALUES(@id,@task,@submission,'reviewer',5,'APPROVE_WORK',@reviewed)");
+     else await review.input('details',sql.NVarChar(sql.MAX),JSON.stringify({from:'SUBMITTED',to:'APPROVED',revision:5,submissionId:submission,rowDecisions:0})).query("INSERT dbo.PemsTaskCoreAudit(Id,ResourceKind,ResourceId,TaskInstanceId,ActorId,Action,DetailsJson,CreatedAtUtc) VALUES(@id,'TASK',@task,@task,'reviewer','R7_DISPUTE_APPROVED',@details,@reviewed)");
+     await revokeWrite(tx,sql,id);await tx.commit();
+    }catch(e){await tx.rollback().catch(()=>{});throw e;}
+    const report=await analytics.productivity({actorId:'worker',mode:'employee',profile:key});
+    expect(report.totals).toMatchObject({total:2,submitted:1,humanApproved:1,approvedStatus:1,missingApproval:0,missingSubmission:1,reviewSamples:1,avgReviewMinutes:45,firstPassPct:100});
+    expect(report.groups[0].humanApproved).toBe(1);
+    expect(JSON.stringify(report)).not.toContain(submission);
+   }
+ });
 });

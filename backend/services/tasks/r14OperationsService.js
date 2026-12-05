@@ -61,7 +61,7 @@ function makeOperationsR14({sql,getPool,resolveAccessProfile,security,explicitSe
    // Materialize exactly the current seller and marketplace entitlement once.
    // A multi-seller task is not partially visible: one missing or changed
    // seller invalidates the complete aggregate, counts and action queue.
-   const role=filters.mode==='employee'?'t.AssignedTo=@actor':filters.mode==='review'?"t.ReviewerId=@actor AND t.AssignedTo<>@actor AND t.Status IN('SUBMITTED','APPROVED','REWORK')":'1=1';
+   const role=filters.mode==='employee'?'t.AssignedTo=@actor':filters.mode==='review'?"t.ReviewerId=@actor AND t.AssignedTo<>@actor AND t.Status IN('SUBMITTED','APPROVED','REWORK'"+(period?",'UNDER_REVIEW'":"")+")":'1=1';
    const internalClause=internalReady?" OR (portfolio.SellerCount=0 AND v.ProfileKey='MANAGEMENT_REQUEST' AND t.SellerId IS NULL AND JSON_VALUE(v.PolicyJson,'$.assignment.strategy')='MANAGER_ASSIGNMENT' AND JSON_VALUE(v.PolicyJson,'$.review.routing')='SUPERVISOR' AND EXISTS(SELECT 1 FROM dbo.PemsTaskInternalScopes its JOIN dbo.Teams tt ON tt.Id=its.TeamId WHERE its.TaskId=t.Id AND JSON_VALUE(t.ViewDefinitionSnapshot,'$.teamId')=its.TeamId "+(filters.mode==='management'?'':" AND EXISTS(SELECT 1 FROM dbo.TeamMembers tm WHERE tm.TeamId=its.TeamId AND tm.UserId=@actor)")+") )":"";
    // Reporting uses the same whole-portfolio predicate, with a bounded
    // occurrence range and stricter current assignment checks before any count.

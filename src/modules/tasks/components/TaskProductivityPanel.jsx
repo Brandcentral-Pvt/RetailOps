@@ -67,10 +67,16 @@ export default function TaskProductivityPanel({mode,profiles,onDenied}){
   });
   return()=>{c.abort();exportRef.current?.abort();};
  },[mode,filters,queryKey,onDenied]);
+ useEffect(()=>{
+  const recheck=()=>{if(document.visibilityState==='visible'){exportRef.current?.abort();setRefresh(x=>x+1);}};
+  document.addEventListener('visibilitychange',recheck);
+  const timer=setInterval(recheck,60000);
+  return()=>{document.removeEventListener('visibilitychange',recheck);clearInterval(timer);};
+ },[]);
  const change=(key,value)=>setDraft(old=>({...old,[key]:value,page:1}));
- const apply=()=>{if(validRange(draft)){setFilters({...draft,page:1});setRefresh(x=>x+1);}};
- const retry=()=>setRefresh(x=>x+1);
- const updatePage=(page,limit)=>{setFilters(old=>({...old,page:limit===old.limit?page:1,limit}));setDraft(old=>({...old,limit}));};
+ const apply=()=>{if(validRange(draft)){exportRef.current?.abort();setFilters({...draft,page:1});setRefresh(x=>x+1);}};
+ const retry=()=>{exportRef.current?.abort();setRefresh(x=>x+1);};
+ const updatePage=(page,limit)=>{exportRef.current?.abort();setFilters(old=>({...old,page:limit===old.limit?page:1,limit}));setDraft(old=>({...old,limit}));};
  async function exportReport(){
   if(mode!=='management'||loading||!report||exporting)return;
   exportRef.current?.abort();
