@@ -2028,5 +2028,26 @@
     "service": "r26AttentionService",
     "operation": "acknowledge",
     "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r27/overview",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r14OperationsService",
+    "operation": "productivity",
+    "kind": "read"
+  },
+  {
+    "method": "get",
+    "path": "/r27/export",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r14OperationsService",
+    "operation": "exportProductivity",
+    "kind": "read"
   }
 ]
