@@ -22,7 +22,7 @@ const sourceNames=Object.freeze({
  EXTERNAL_FILE:'Uploaded report',EXTERNAL_RECEIPT:'External confirmation',MANUAL_CONTACT:'Seller communication',
  WAREHOUSE_ATTESTATION:'Warehouse confirmation',CARRIER_RECEIPT:'Carrier receipt'
 });
-export const sourceLabel=value=>sourceNames[value]||String(value).replaceAll('_',' ');
+export const sourceLabel=value=>Object.hasOwn(sourceNames,value)?sourceNames[value]:String(value).replaceAll('_',' ');
 export function suggestedSources(profileKey,marketplace){
  const preset=Object.hasOwn(presets,profileKey)?presets[profileKey]:null;
  if(!preset)return [];
