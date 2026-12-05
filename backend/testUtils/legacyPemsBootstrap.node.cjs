@@ -40,3 +40,48 @@ test('migration 004 creates event store before requiring its unique revision ind
  assert.match(statements[create],/TaskInstanceId varchar\(24\) NOT NULL/);
  assert.match(statements[unique],/PemsTaskEvents\(TaskInstanceId, Version\)/);
 });
+
+function missingTablesFixture(type, existing=[]) {
+ const statements=[],lookups=[],created=new Set(existing);
+ const source=fs.readFileSync(path.join(__dirname,'../migrations/020_missing_tables.js'),'utf8');
+ const module={exports:{}};
+ const pool={request:()=>({query:async statement=>{
+  statements.push(statement);
+  const name=/CREATE TABLE (\w+)/.exec(statement)?.[1];
+  if(name)created.add(name);
+ }})};
+ vm.runInNewContext(source,{module,console:{log(){}},require(name){
+  assert.equal(name,'./_helpers');
+  return {
+   tableExists:async(p,table)=>{assert.equal(p,pool);return created.has(table);},
+   columnTypeDdl:async(p,table,column)=>{assert.equal(p,pool);lookups.push([table,column]);return type;}
+  };
+ }},{filename:'020_missing_tables.js'});
+ return {run:()=>module.exports.up(pool),statements,lookups,created};
+}
+test('migration 020 preserves both ASIN history foreign keys on fresh and legacy ID lengths',async()=>{
+ for(const type of ['varchar(50)','varchar(24)','nvarchar(100)']){
+  const f=missingTablesFixture(type);
+  await f.run();
+  assert.deepEqual(f.lookups,[['Asins','Id'],['Asins','Id']]);
+  for(const table of ['TagsHistory','SubBsrHistory']){
+   const ddl=f.statements.find(s=>s.includes('CREATE TABLE '+table+' ('));
+   assert.ok(ddl);
+   assert.ok(ddl.includes('AsinId '+type+' NOT NULL'));
+   assert.ok(ddl.includes('FOREIGN KEY (AsinId) REFERENCES Asins(Id) ON DELETE CASCADE'));
+   assert.ok(ddl.includes('CREATE INDEX IX_'+table+'_Asin_'));
+  }
+  const count=f.statements.length;
+  await f.run();
+  assert.equal(f.statements.length,count);
+  assert.equal(f.lookups.length,2);
+ }
+});
+test('migration 020 refuses to create an ASIN history table when the referenced type is missing or unsafe',async()=>{
+ for(const type of [null,'varchar(MAX)','varchar(50); DROP TABLE Asins;']){
+  const f=missingTablesFixture(type);
+  await assert.rejects(f.run(),/cannot resolve a supported Asins.Id type/);
+  assert.ok(!f.statements.some(s=>s.includes('CREATE TABLE TagsHistory')));
+  assert.ok(!f.statements.some(s=>s.includes('CREATE TABLE SubBsrHistory')));
+ }
+});
