@@ -1,0 +1,55 @@
+name: Sidebar S1 navigation acceptance
+
+on:
+  pull_request:
+    paths:
+      - 'src/navigation/**'
+      - 'src/hooks/useNavigationItems.js'
+      - 'src/components/common/Sidebar*'
+      - 'src/contexts/SidebarContext.jsx'
+      - 'src/contexts/AuthContext.jsx'
+      - 'src/components/ProtectedRoute.jsx'
+      - 'src/App.jsx'
+      - 'src/modules/tasks/utils/taskNavigation.js'
+      - 'tests/sidebar-s1.spec.js'
+      - '.github/workflows/sidebar-s1.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sidebar-s1-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test src/navigation/navigationRegistry.test.mjs
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VITE_API_URL: /api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test tests/sidebar-s1.spec.js
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: sidebar-s1-browser-failures
+          path: test-results/
+          if-no-files-found: ignore
