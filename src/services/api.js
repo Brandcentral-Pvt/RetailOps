@@ -126,11 +126,6 @@ export const authApi = {
     return res.json();
   },
 
-  getCurrentUser: () => {
-    const userStr = localStorage.getItem('user');
-    return userStr ? JSON.parse(userStr) : null;
-  },
-
   requestPasswordChange: async (currentPassword) => {
     const res = await fetch(`${API_BASE}/auth/request-password-change`, {
       method: 'POST',

@@ -27,11 +27,13 @@ case "${1:-}" in
     validate_settings
     [[ "${TARGET_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || fail 'Invalid approved commit.'
     [[ -s "$key" && -s "$hosts" ]] || fail 'SSH preflight was not completed.'
+    queue_approval="${QUEUE_MIGRATION_APPROVED_SHA:-none}"
+    [[ "$queue_approval" == none || "$queue_approval" =~ ^[0-9a-f]{40}$ ]] || fail 'Invalid queue migration approval SHA.'
     ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
       -o UserKnownHostsFile="$hosts" -o ConnectTimeout=15 -i "$key" \
-      "$DEPLOY_USER@$DEPLOY_HOST" bash -s -- "$TARGET_SHA" "$DEPLOY_PATH" "$DEPLOY_PM2_APP" <<'REMOTE'
+      "$DEPLOY_USER@$DEPLOY_HOST" bash -s -- "$TARGET_SHA" "$DEPLOY_PATH" "$DEPLOY_PM2_APP" "$queue_approval" <<'REMOTE'
 set -euo pipefail
-target="$1"; path="$2"; app="$3"
+target="$1"; path="$2"; app="$3"; queue_approval="$4"
 cd "$path"
 test "$(git rev-parse --is-inside-work-tree)" = true
 test "$(git symbolic-ref --short HEAD)" = main
@@ -44,6 +46,12 @@ git fetch origin refs/heads/main:refs/remotes/origin/main
 test "$(git rev-parse refs/remotes/origin/main)" = "$target"
 previous="$(git rev-parse HEAD)"
 git merge-base --is-ancestor "$previous" "$target"
+# Major queue format upgrades require a separately approved production drain/backup plan.
+old_bull="$(git show "$previous:backend/package-lock.json" | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).packages?.["node_modules/bull"]?.version || "unknown"')"
+new_bull="$(git show "$target:backend/package-lock.json" | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).packages?.["node_modules/bull"]?.version || "unknown"')"
+if [[ "${old_bull%%.*}" != "${new_bull%%.*}" || "$old_bull" == unknown || "$new_bull" == unknown ]]; then
+  [[ "$queue_approval" == "$target" ]] || { echo 'Queue major migration requires exact SHA approval after operator drain/backup verification; deployment refused.' >&2; exit 1; }
+fi
 echo "Previous release: $previous; target: $target"
 trap 'echo "Deployment interrupted; previous release $previous. Review migration state before rollback." >&2' ERR
 git merge --ff-only "$target"

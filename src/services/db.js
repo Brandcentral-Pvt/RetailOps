@@ -267,13 +267,6 @@ class DatabaseService {
   // --- ASINs ---
 
   /**
-   * @returns {Promise<AsinItem[]>}
-   */
-  async getAsins(params = {}) {
-    return this.request('/asins', { params }, []);
-  }
-
-  /**
    * @param {{ asin: string; stapleLevel: any }[]} items
    */
   async addAsinsBulk(items) {
@@ -305,10 +298,6 @@ class DatabaseService {
 
   async clearAsins() {
     await this.request('/asins', { method: 'DELETE' }, null);
-  }
-
-  async deleteAsin(id) {
-    await this.request(`/asins/${id}`, { method: 'DELETE' }, null);
   }
 
   // --- Refund Fees ---
