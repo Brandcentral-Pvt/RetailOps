@@ -138,6 +138,18 @@ suite('R14 consolidated operational scope on real SQL Server',()=>{
    expect(view.counts.total).toBe(18);expect(view.rows).toHaveLength(18);expect(view.rows.some(r=>r.id==='old')).toBe(false);
    expect(view.verification).toEqual([]);
  });
+ test('canonical workspace opens without a read flag, respects explicit pause and RBAC',async()=>{
+   const normal=ops.makeOperationsR14({...deps(),env:{...env},isEnabled:undefined});
+   await expect(normal.status({actorId:'admin'})).resolves.toMatchObject({enabled:true,canManage:true,canReview:true});
+   await expect(normal.status({actorId:'worker'})).resolves.toMatchObject({enabled:true,canManage:false,canReview:false});
+   const view=await normal.overview({actorId:'worker',mode:'employee',limit:100});
+   expect(view.rows.some(r=>r.id===ids.get('mixed'))).toBe(false);
+   expect(view.rows.some(r=>r.id===ids.get('foreign'))).toBe(false);
+   await expect(normal.overview({actorId:'worker',mode:'management'})).rejects.toHaveProperty('status',403);
+   const paused=ops.makeOperationsR14({...deps(),env:{...env,TASKS_R14_OPERATIONS_ENABLED:'false'},isEnabled:undefined});
+   await expect(paused.status({actorId:'admin'})).resolves.toMatchObject({enabled:false,reason:'OPERATOR_PAUSED'});
+   await expect(paused.overview({actorId:'worker',mode:'employee'})).rejects.toHaveProperty('code','TASKS_R14_DISABLED');
+ });
  test('employee entire mixed portfolio disappears from counts, page, actions and export on partial revocation',async()=>{
    let view=await svc.overview({actorId:'worker',mode:'employee',limit:5});
    expect(view.counts.total).toBe(15);expect(view.pagination.total).toBe(15);expect(view.rows).toHaveLength(5);

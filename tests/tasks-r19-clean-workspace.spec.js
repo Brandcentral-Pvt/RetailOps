@@ -158,6 +158,23 @@ test('disabled canonical workspace does not silently load retained task screens'
  await expect(page.getByText('Task workspace is unavailable',{exact:true})).toBeVisible();
  await expect(page.getByTestId('clean-task-employee')).toHaveCount(0);
 });
+test('malformed status is a service error rather than a feature-disabled response',async({page})=>{
+ const s=await mock(page,{mode:'employee'});
+ await page.route('**/api/tasks-workspace/r14/operations/status',r=>r.fulfill({status:200,json:{success:true,data:{}}}));
+ await page.goto('/tasks/my-day');
+ await expect(page.getByText('Operational console unavailable',{exact:true})).toBeVisible();
+ await expect(page.getByText('Task workspace status could not be verified.',{exact:true})).toBeVisible();
+ expect(s.calls.filter(c=>c.p===overview)).toHaveLength(0);
+});
+test('disabled recurrence does not misreport an empty schedule history',async({page})=>{
+ const s=await mock(page,{mode:'management'});
+ await page.route('**/api/tasks-workspace/r18/schedules/status',r=>r.fulfill({status:200,json:{success:true,data:{enabled:false,automaticAdmission:false}}}));
+ await page.goto('/tasks/schedules');
+ await expect(page.getByText('Recurring admission is disabled',{exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'New schedule',exact:true})).toBeDisabled();
+ await expect(page.getByText('No approved schedules',{exact:true})).toHaveCount(0);
+ expect(s.calls.filter(c=>c.p==='/api/tasks-workspace/r18/schedules/plans')).toHaveLength(0);
+});
 test('template studio separates saved templates and searchable workflow catalogue',async({page})=>{
  await mock(page);await page.goto('/tasks/templates');
  const root=page.getByTestId('canonical-library');

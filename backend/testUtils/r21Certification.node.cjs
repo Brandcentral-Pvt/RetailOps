@@ -33,6 +33,9 @@ test('feature flags do not establish actual provider availability',()=>{
  assert.equal(cert.providerAssessment({installed:true,adapterKey:'reviewed'},true).ready,true);
  assert.equal(cert.featureAssessment(Object.fromEntries(cert.FLAGS.map(k=>[k,'true']))).ready,true);
  assert.equal(cert.featureAssessment({}).ready,false);
+ const current=Object.fromEntries(cert.FLAGS.filter(k=>k!=='TASKS_R14_OPERATIONS_ENABLED').map(k=>[k,'true']));
+ assert.equal(cert.featureAssessment(current).ready,true);
+ assert.equal(cert.featureAssessment({...current,TASKS_R14_OPERATIONS_ENABLED:'false'}).ready,false);
  assert.equal(cert.revisionAssessment({expected:sha,actual:sha,clean:true}).ready,true);
  assert.equal(cert.revisionAssessment({expected:sha,actual:sha,clean:false}).ready,false);
 });
