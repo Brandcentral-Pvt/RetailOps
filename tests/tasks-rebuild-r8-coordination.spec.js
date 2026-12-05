@@ -319,7 +319,7 @@ test('independent case reviewer accepts sealed employee work without closing the
  await expect(panel).toBeVisible();
  await expect(panel.getByText('EXTERNAL-CASE-100')).toBeVisible();
  await panel.getByRole('button',{name:'Accept documented work'}).click();
- await expect(page.getByText('APPROVED',{exact:true})).toBeVisible();
+ await expect(page.getByTestId('r8-task-frame').getByText('APPROVED',{exact:true})).toBeVisible();
  expect(state.task.status).toBe('APPROVED');
  expect(state.items[0].caseStatus).toBe('PROVIDER_CLOSED_UNVERIFIED');
  expect(state.reviews[0].decision).toBe('APPROVE_WORK');

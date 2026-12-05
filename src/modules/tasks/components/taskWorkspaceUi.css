@@ -20,3 +20,8 @@
 .r19-clickable-card:focus-visible{outline:2px solid #1976d2;outline-offset:2px}
 .r19-directory-footer{display:grid;gap:8px;border-top:1px solid var(--ant-color-border-secondary,#e2e8f0);padding:8px;max-width:100%}
 @media(max-width:600px){.r19-drawer .ant-drawer-body{padding:10px}.r19-drawer .ant-drawer-header{padding:12px}.r19-table .ant-table-tbody>tr>td,.r19-table .ant-table-thead>tr>th{padding:9px 10px}.r19-table .ant-pagination-total-text{flex-basis:100%}}
+
+/* Global Ant overrides put ordinary drawers below the task modal. A specialist
+   drawer is a child overlay, not background content; keep its mask and panel
+   above the parent modal but below select/calendar popup layers. */
+.ant-drawer.r19-drawer--nested{z-index:calc(var(--z-modal,1060) + 20)!important}

@@ -150,7 +150,7 @@ test('employee records scoped action and submits without fabricating recovery',a
  await page.getByRole('button',{name:'Record OOS action'}).click();
  await expect(page.getByText('WAITING FOR STOCK',{exact:true})).toHaveCount(0);
  await page.getByRole('button',{name:'Submit monitored incidents'}).click();
- await expect(page.getByText('SUBMITTED',{exact:true})).toBeVisible();
+ await expect(page.getByTestId('r6-task-frame').getByText('SUBMITTED',{exact:true})).toBeVisible();
  const apiActions=state.calls.filter(c=>c.method==='POST'&&c.path.includes('/oos-work/'));
  expect(apiActions.some(c=>c.payload?.item?.verified===true||
    c.payload?.proof||c.payload?.item?.businessOutcome)).toBe(false);
@@ -163,7 +163,7 @@ test('reviewer accepts investigation separately from actual OOS recovery',async(
  await page.getByText('OOS Monitoring & Replenishment',{exact:true}).click();
  await expect(page.getByText('Business recovery is not certified')).toBeVisible();
  await page.getByRole('button',{name:'Accept investigation'}).click();
- await expect(page.getByText('APPROVED',{exact:true})).toBeVisible();
+ await expect(page.getByTestId('r6-task-frame').getByText('APPROVED',{exact:true})).toBeVisible();
  expect(state.item.legacyStatus).toBe('OPEN');
  expect(state.task.status).toBe('APPROVED');
 });

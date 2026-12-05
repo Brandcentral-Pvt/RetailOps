@@ -3,7 +3,7 @@ import {Alert,Button,Card as AntCard,Drawer as AntDrawer,Empty,Grid,Select as An
 import {ChevronLeft,ChevronRight} from 'lucide-react';
 import tasksApi from '../services/tasksApi';
 import './taskWorkspaceUi.css';
-import {useTaskDetailLock} from './taskDetailContext';
+import {useTaskDetail,useTaskDetailLock} from './taskDetailContext';
 
 export const taskLabel=value=>value==null||value===''?'Not recorded':String(value).replaceAll('_',' ');
 export const taskCount=value=>value==null||!Number.isFinite(Number(value))?'Not recorded':Number(value).toLocaleString('en-IN');
@@ -37,8 +37,9 @@ export function TaskTable({columns=[],scroll,className,locale,pagination,...prop
 }
 
 export function TaskDrawer({rootClassName,styles,keyboard,children,width,locked=false,closable,onClose,...props}){
+ const nested=Boolean(useTaskDetail());
  useTaskDetailLock(props.open===true,'drawer');
- return <AntDrawer {...props} width={width||'min(720px, 100vw)'} rootClassName={append(rootClassName,'r19-drawer')}
+ return <AntDrawer {...props} width={width||'min(720px, 100vw)'} rootClassName={append(rootClassName,nested?'r19-drawer r19-drawer--nested':'r19-drawer')}
   maskClosable={false} keyboard={!locked&&keyboard!==false} closable={locked?false:closable} onClose={locked?undefined:onClose}
   styles={{...styles,body:{...styles?.body,minWidth:0,overflowY:'auto',overscrollBehavior:'contain'}}}>
   {locked&&<Alert className="r19-drawer-lock" type="warning" showIcon message="Command confirmation required" description="Resolve or retry the original command before closing this action."/>}

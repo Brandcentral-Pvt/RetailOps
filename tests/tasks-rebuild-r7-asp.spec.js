@@ -39,7 +39,7 @@ async function fixture(page,mode='employee',{enabled=true}={}){
       profileKey:'ASP_RECONCILIATION',accountingProviderCertified:false,
       livePriceRecheckCertified:false,marketplaceWriteEnabled:false});
     if(p==='/api/tasks-workspace/r7/asp/tasks'&&method==='GET')return send({
-      tasks:mode!=='review'||['SUBMITTED','APPROVED'].includes(data.task.status)
+      tasks:mode!=='reviewer'||['SUBMITTED','APPROVED'].includes(data.task.status)
         ?[data.task]:[],
       pagination:{page:1,limit:25,hasMore:false}});
     if(p==='/api/tasks-workspace/r7/asp/tasks/asp-task/sealed-sheet'&&method==='GET')
@@ -156,7 +156,7 @@ test('employee records ASP evidence and submits an exception without automatic p
  await form.getByRole('button',{name:'Record ASP observation'}).click();
  await expect(page.getByText('₹5.01',{exact:true})).toBeVisible();
  await page.getByRole('button',{name:'Submit sealed dispute sheet'}).click();
- await expect(page.getByText('SUBMITTED',{exact:true})).toBeVisible();
+ await expect(page.getByTestId('r7-task-frame').getByText('SUBMITTED',{exact:true})).toBeVisible();
  expect(data.task.status).toBe('SUBMITTED');
  expect(data.calls.some(x=>x.body?.observation?.providerProof)).toBe(false);
 });
@@ -172,7 +172,7 @@ test('line manager reviews a mismatched row without claiming price correction',a
  await panel.locator('.ant-select').click();
  await page.getByText('Approve dispute',{exact:true}).last().click();
  await panel.getByRole('button',{name:'Record reviewed dispute rows'}).click();
- await expect(page.getByText('APPROVED',{exact:true})).toBeVisible();
+ await expect(page.getByTestId('r7-task-frame').getByText('APPROVED',{exact:true})).toBeVisible();
  expect(data.reviews[0].decision).toBe('APPROVE_DISPUTE');
  expect(data.calls.filter(x=>x.path.includes('/reviews')&&x.method==='POST')
    .every(x=>!x.body?.marketplacePriceUpdated)).toBe(true);

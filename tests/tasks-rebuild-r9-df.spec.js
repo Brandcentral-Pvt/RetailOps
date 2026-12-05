@@ -360,7 +360,7 @@ test('reviewer accepts exact sealed DF order work without inferring delivery',as
  await expect(panel).toBeVisible();
  await expect(panel.getByText('DF-ORDER-A')).toBeVisible();
  await panel.getByRole('button',{name:'Accept evidenced work'}).click();
- await expect(page.getByText('APPROVED',{exact:true})).toBeVisible();
+ await expect(page.getByTestId('r9-df-task').getByText('APPROVED',{exact:true})).toBeVisible();
  expect(state.reviews[0].decision).toBe('APPROVE_WORK');
  expect(state.calls.filter(c=>c.path.endsWith('/reviews')&&c.method==='POST')
    .every(c=>c.body?.businessDelivered!==true)).toBe(true);

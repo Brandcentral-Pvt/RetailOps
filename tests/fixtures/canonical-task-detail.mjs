@@ -1,7 +1,7 @@
 // Shared test-only fixture for the real canonical task-detail boundary.
 // Specialist commands still use each spec's original stateful HTTP handlers.
 export async function registerTaskDetailFixture(page,{getTask,profileKey,sourceTaskId,mode,sellers=[{id:'s1',name:'Seller one'}],enabled=true}){
- const actorMode=mode==='manager'?'management':mode;
+ const actorMode=mode==='manager'?'management':mode==='reviewer'?'review':mode==='worker'?'employee':mode;
  await page.route('**/api/tasks-workspace/detail/tasks/**',route=>{
   const request=route.request(),url=new URL(request.url()),task=getTask();
   const root='/api/tasks-workspace/detail/tasks/'+encodeURIComponent(task.id);

@@ -36,7 +36,7 @@ test('bulk employee uploads normalized CSV on mobile and cannot independently ap
  await page.setViewportSize({width:390,height:844});
  const s=await mock(page,{profile:'LISTING_BULK'});await page.goto('/tasks/listing-optimization?mode=employee&task=listing-task');
  await page.getByRole('button',{name:'Import normalized CSV'}).click();
- await page.locator('input[type=file]').setInputFiles({name:'listing.csv',mimeType:'text/csv',buffer:Buffer.from(raw)});
+ await page.getByRole('dialog',{name:'Bulk listing normalized CSV'}).getByLabel('UTF-8 normalized source file').setInputFiles({name:'listing.csv',mimeType:'text/csv',buffer:Buffer.from(raw)});
  await page.getByRole('button',{name:'Validate and save diff for approval'}).click();
  await expect(page.getByText('1 / SKU1',{exact:true})).toBeVisible();
  expect(s.calls.find(x=>x.method==='POST'&&x.p.endsWith('/batches'))?.body.input.sourceText).toBe(raw);
@@ -47,7 +47,7 @@ test('manual reviewer compares exact current and intended content and approves p
  await page.getByRole('button',{name:'title',exact:true}).click();
  await expect(page.getByText('Old title',{exact:true})).toBeVisible();
  await expect(page.getByText('New title',{exact:true})).toBeVisible();
- await page.getByRole('button',{name:'Close',exact:true}).click();
+ await page.getByRole('dialog',{name:/Exact before \/ intended diff/}).getByRole('button',{name:'Close',exact:true}).click();
  await page.getByRole('button',{name:'Approve exact diff'}).click();
  await expect.poll(()=>s.calls.find(x=>x.method==='POST'&&x.p.endsWith('/approval'))?.body.evidence).toEqual({kind:'APPROVE_DIFF',snapshotHash:'b'.repeat(64)});
  await expect(page.getByRole('button',{name:'Record external submission'})).toHaveCount(0);

@@ -138,7 +138,7 @@ test('manager explicitly assigns without manufacturing a recurring schedule',asy
   await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:/Management priorities v1/}).click();
   await page.getByRole('combobox',{name:/Assignee/}).click();
   await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:/Assigned Employee/}).click();
-  await page.getByRole('combobox',{name:/Seller scope/}).click();
+  await page.getByRole('combobox',{name:/Assigned seller scope/i}).click();
   await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:/Synthetic seller/}).click();
   await page.getByPlaceholder('Describe the actual management request').fill('Prepare a review of inventory delivery status.');
   await page.getByPlaceholder('Describe what makes the deliverable acceptable').fill('Record the supplier confirmation and delivery date.');
