@@ -12,6 +12,7 @@ const modules={
 const publishFields={R6:'verification',R7:'pricing',R8:'configuration',R9:'processing',R10:'processing',R11:'processing',R12:'processing',R13:'processing'};
 const onDemand=new Set(['MANAGEMENT_REQUEST','LISTING_MANUAL','LISTING_BULK']);
 const reports=new Set(['ADS_WALLET_REPORT','GMS_DAILY_REPORT']);
+const workMinutes=Object.freeze({DF_ORDER_OPERATIONS:60,GMS_DAILY_REPORT:30,ADS_WALLET_REPORT:30,BUY_BOX_RECOVERY:30,OOS_REPLENISHMENT:30,ASP_RECONCILIATION:30,SUPPORT_CASES:30,SELLER_COMMUNICATION:30,TOP_ASIN_MONITORING:45,GMS_ANALYSIS:30,PO_LIFECYCLE:60,MANAGEMENT_REQUEST:60,LISTING_MANUAL:60,LISTING_BULK:120});
 const listingFields=['title','highlights','brand','model','browseNodes','bullet1','bullet2','bullet3','bullet4','bullet5','description','searchTerms','imageReferences','productDetails'];
 function fail(message){throw Error(message);}
 function profile(key){const p=registry.profiles.find(x=>x.profileKey===key);if(!p)fail('Unknown workflow: '+key);return p;}
@@ -19,7 +20,7 @@ function engine(key){return require('./'+modules[profile(key).phase]);}
 function defaults(key){
  profile(key);
  const cadence=onDemand.has(key)?'MANUAL':key==='PO_LIFECYCLE'?'TWICE_WEEKLY':'DAILY';
- return {workingMinutes:120,frequency:cadence,...(cadence==='TWICE_WEEKLY'?{weekdays:[1,4]}:{}),processing:
+ return {workingMinutes:workMinutes[key],frequency:cadence,...(cadence==='TWICE_WEEKLY'?{weekdays:[1,4]}:{}),processing:
  key==='ASP_RECONCILIATION'?{taxBasis:null,unitBasis:null}:
  key==='PO_LIFECYCLE'?{priceTaxBasis:null,priceUnitBasis:null,allowPartialLines:null,allowPartialInvoices:null}:
  {}};
@@ -102,6 +103,7 @@ function processingFor(key,definition,calendar,options){
  if(phase==='R7'&&!same([config.baselineSource,...config.observationSources],sourceKeys))fail('Price data sources differ from the saved template.');
  if(phase==='R8'&&(!same(config.approvedSourceKeys,sourceKeys)||config.fallbackQueue!==p.escalation.fallbackQueue))fail('Case/communication source or fallback settings differ from the saved template.');
  if(phase==='R9'&&(!same([config.primarySource,config.fallbackSource,...config.sourceProvenances],sourceKeys)||config.fallbackQueue!==p.escalation.fallbackQueue))fail('DF source or fallback settings differ from the saved template.');
+ if(phase==='R10'&&(!['INCLUSIVE','EXCLUSIVE'].includes(config.priceTaxBasis)||!['EACH','PACK'].includes(config.priceUnitBasis)))fail('Review the actual PO tax and unit basis (INCLUSIVE/EXCLUSIVE, EACH/PACK).');
  if(phase==='R10'&&config.disputeQueue!==p.escalation.fallbackQueue)fail('PO dispute queue differs from the saved template.');
  if(['R11','R12','R13'].includes(phase)&&config.fallbackQueue!==p.escalation.fallbackQueue)fail('Specialist fallback queue differs from the saved template.');
  if(phase==='R12'&&key==='GMS_ANALYSIS'&&!config.includeTargets)fail('GMS analysis must include targets.');
