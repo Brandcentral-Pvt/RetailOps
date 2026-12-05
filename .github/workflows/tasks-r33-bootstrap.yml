@@ -1,0 +1,27 @@
+name: Tasks R33 bootstrap contracts
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/scripts/bootstrapTasks.js'
+      - 'backend/services/tasks/**'
+      - 'backend/testUtils/bootstrapWorkflowPolicy.node.cjs'
+      - 'src/modules/tasks/utils/simpleTemplateSettings.mjs'
+      - '.github/workflows/tasks-r33-bootstrap.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --prefix backend --no-audit --no-fund
+      - run: node --check backend/scripts/bootstrapTasks.js && node --check backend/services/tasks/bootstrapWorkflowPolicy.js
+      - run: node --test backend/testUtils/bootstrapWorkflowPolicy.node.cjs backend/testUtils/r18SchedulePolicy.node.cjs backend/testUtils/assignmentRouting.node.cjs backend/testUtils/r5BuyBoxPolicy.node.cjs
