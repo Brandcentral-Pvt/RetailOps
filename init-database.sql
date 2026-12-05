@@ -1230,7 +1230,7 @@ IF OBJECT_ID(N'dbo.PemsAssignmentRules', N'U') IS NULL
 BEGIN
     CREATE TABLE PemsAssignmentRules (
         Id VARCHAR(50) PRIMARY KEY,
-        TemplateId VARCHAR(50) NOT NULL,
+        TemplateId VARCHAR(24) NOT NULL,
         AssignmentMode NVARCHAR(20) NOT NULL DEFAULT 'manual',
         AutoAssignStrategy NVARCHAR(30) DEFAULT 'lowest_workload',
         ReviewerId VARCHAR(50),

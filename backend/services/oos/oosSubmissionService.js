@@ -74,11 +74,22 @@ async function submitRun(runId, { actorId, sourcesValidated, exceptionsRecorded,
     openIncidents,
     exportHash: latestExport?.FileHash || null,
     reviewerId: null, // Reviewer assigned later via PEMS review queue
+    reviewPending: true,
     blockingReasons: [
       ...(Array.isArray(blockingReasons) ? blockingReasons : []),
       ...(imports.length === 0 ? ['No source report has been uploaded for this run.'] : []),
     ],
   });
+
+  if (!gate.ok) {
+    return { ok: false, errors: gate.errors, checklist: gate.checklist, review: null,
+      runStatus: run.Status, openIncidents: openIncidents.length,
+      exportVersion: latestExport?.Version || null, exportHash: latestExport?.FileHash || null,
+      message: 'Submission blocked - see checklist' };
+  }
+  if (run.Status === 'CLOSED' || run.Status === 'SUBMITTED') {
+    throw httpError(409, 'Run is already closed or submitted', 'RUN_NOT_SUBMITTABLE');
+  }
 
   // Record submission request (SUBMITTED status, no reviewer assigned yet)
   const review = await pool
@@ -126,6 +137,7 @@ async function submitRun(runId, { actorId, sourcesValidated, exceptionsRecorded,
 async function reviewSubmission(runId, { reviewerId, actorId, decision, feedback, waiverReason, waiverExpiry } = {}) {
   if (!runId) throw httpError(400, 'runId is required', 'RUN_REQUIRED');
   if (!reviewerId) throw httpError(400, 'reviewerId is required', 'REVIEWER_REQUIRED');
+  if (!actorId || actorId !== reviewerId) throw httpError(403, 'Authenticated reviewer must match reviewer identity', 'REVIEWER_MISMATCH');
   if (!['APPROVED', 'REJECTED', 'WAIVED'].includes(decision)) {
     throw httpError(400, 'decision must be APPROVED, REJECTED, or WAIVED', 'INVALID_DECISION');
   }
@@ -158,6 +170,11 @@ async function reviewSubmission(runId, { reviewerId, actorId, decision, feedback
   if (latestReview && latestReview.Status !== 'SUBMITTED') {
     throw httpError(409, `Run already ${latestReview.Status.toLowerCase()}`, 'ALREADY_REVIEWED');
   }
+  let blockingReasonsAtSubmission;
+  try { blockingReasonsAtSubmission = JSON.parse(latestReview?.BlockingReasonsJson || 'null'); } catch { blockingReasonsAtSubmission = null; }
+  if (run.Status !== 'SUBMITTED' || !latestReview || !Array.isArray(blockingReasonsAtSubmission) || blockingReasonsAtSubmission.length) {
+    throw httpError(409, 'A valid unblocked submission is required before review', 'REVIEW_NOT_SUBMITTED');
+  }
 
   const status = decision === 'APPROVED' ? 'APPROVED' : decision === 'REJECTED' ? 'REJECTED' : 'WAIVED';
   const decidedAt = new Date();
@@ -170,7 +187,7 @@ async function reviewSubmission(runId, { reviewerId, actorId, decision, feedback
     .input('ReviewerAssigned', sql.VarChar, reviewerId)
     .input('ReviewerDecision', sql.VarChar, decision)
     .input('ReviewerDecisionAt', sql.DateTime2, decidedAt)
-    .input('WaiverReason', sql.NVarChar(1000, waiverReason || null))
+    .input('WaiverReason', sql.NVarChar(1000), waiverReason || null)
     .input('WaiverActor', sql.VarChar, decision === 'WAIVED' ? reviewerId : null)
     .input('WaiverExpiry', sql.DateTime2, waiverExpiry || null)
     .input('status', sql.VarChar, status)

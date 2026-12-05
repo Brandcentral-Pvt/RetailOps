@@ -160,6 +160,7 @@ test('checkSubmission: passes with all requirements met', () => {
     ],
     exportHash: 'abc123',
     reviewerId: null,
+    reviewPending: true,
   });
   assert.strictEqual(result.ok, true);
   assert.strictEqual(result.errors.length, 0);

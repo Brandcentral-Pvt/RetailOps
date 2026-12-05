@@ -364,21 +364,23 @@ async function verifyResync(jobId, actorId) {
     resultJson: { outcome },
   });
 
-  // If resolved, resolve the incident
+  // A verified observation and a persisted incident transition are separate facts.
+  let incidentResolved = false;
   if (outcome.resolved) {
-    await incidents.resolveForAsin({
+    const transition = await incidents.resolveForAsin({
       sellerId: job.SellerId,
       channel: job.Channel,
       asin: job.AsinCode,
-      actorId: 'system',
+      actorId: actorId || 'system',
       detail: { resyncJobId: jobId, outcome, autoResolved: true },
-    }).catch(() => {});
+    }).catch(() => null);
+    incidentResolved = transition?.changed === true;
   }
 
   return {
     jobId,
     ...outcome,
-    incidentResolved: outcome.resolved,
+    incidentResolved,
   };
 }
 

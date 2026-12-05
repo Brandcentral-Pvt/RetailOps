@@ -39,8 +39,9 @@ function saveExportBuffer(buffer, runId, version) {
   const dir = path.join(EXPORT_STORAGE_DIR, String(runId));
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   const fileName = `oos-export-v${version}.xlsx`;
-  const filePath = path.join(dir, fileName);
-  fs.writeFileSync(filePath, buffer);
+  // A competing export must never overwrite an already recorded file.
+  const filePath = path.join(dir, `${crypto.randomUUID()}-${fileName}`);
+  fs.writeFileSync(filePath, buffer, { flag: 'wx' });
   return { fileName, filePath, fileSize: buffer.length };
 }
 
@@ -103,8 +104,8 @@ function flattenDecision(d, sourceManifest, incidentsMap, resyncMap) {
 }
 
 /**
- * Build an immutable 4-sheet export. Identical content reuses the same hash;
- * every build still records a new immutable version row.
+ * Build an immutable 4-sheet export. Each workbook is hashed as written;
+ * each build records a new immutable version row.
  * Sheet names: '01 Active OOS', '02 Discrepancies', '03 Resync Resolved', '04 Summary & Sources'
  */
 async function buildExport(runId, { createdBy, taskInstanceId } = {}) {
@@ -237,7 +238,7 @@ async function buildExport(runId, { createdBy, taskInstanceId } = {}) {
   const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
   const fileHash = crypto.createHash('sha256').update(buffer).digest('hex');
 
-  const versionResult = await getPool()
+  const versionResult = await pool
     .request()
     .input('runId', sql.VarChar, runId)
     .query('SELECT ISNULL(MAX(Version), 0) AS MaxVersion FROM OosExports WHERE RunId = @runId');
@@ -270,7 +271,7 @@ async function buildExport(runId, { createdBy, taskInstanceId } = {}) {
     fileHash,
   });
 
-  const inserted = await getPool()
+  const inserted = await pool
     .request()
     .input('id', sql.VarChar, generateId())
     .input('runId', sql.VarChar, runId)
@@ -278,9 +279,9 @@ async function buildExport(runId, { createdBy, taskInstanceId } = {}) {
     .input('taskInstanceId', sql.VarChar, taskInstanceId || null)
     .input('version', sql.Int, version)
     .input('sheetCount', sql.Int, sheets.length)
-    .input('fileName', sql.NVarChar(260, storage.fileName))
+    .input('fileName', sql.NVarChar(260), storage.fileName)
     .input('fileSize', sql.BigInt, storage.fileSize)
-    .input('storagePath', sql.NVarChar(500, storage.filePath))
+    .input('storagePath', sql.NVarChar(500), storage.filePath)
     .input('fileHash', sql.VarChar(128), fileHash)
     .input('contentJson', sql.NVarChar(sql.MAX), JSON.stringify({ manifest, sheets: sheets.map(s => ({ name: s.name, rowCount: (s.data || []).length })) }))
     .input('exportManifestJson', sql.NVarChar(sql.MAX), JSON.stringify(manifest))
