@@ -1,7 +1,6 @@
 import React,{useEffect,useId,useMemo,useRef,useState} from 'react';
 import {Alert,Button,Card as AntCard,Drawer as AntDrawer,Empty,Grid,Select as AntSelect,Space,Table as AntTable,Typography} from 'antd';
 import {ChevronLeft,ChevronRight} from 'lucide-react';
-import {cleanTasksWorkspace} from '../utils/cleanWorkspace';
 import tasksApi from '../services/tasksApi';
 import './taskWorkspaceUi.css';
 import {useTaskDetailLock} from './taskDetailContext';
@@ -16,11 +15,9 @@ export const taskStamp=value=>{
 const append=(a,b)=>[a,b].filter(Boolean).join(' ');
 const widthOf=c=>typeof c.width==='number'?c.width:140;
 
-// Only the clean workspace opts into the new shared treatment. Existing
-// historical browser paths retain their old component props and behavior.
+// Shared treatment for every active task workflow.
 export function TaskTable({columns=[],scroll,className,locale,pagination,...props}){
  const screens=Grid.useBreakpoint();
- if(!cleanTasksWorkspace)return <AntTable columns={columns} scroll={scroll} className={className} locale={locale} pagination={pagination} {...props}/>;
  const wide=Boolean(scroll?.x)||columns.length>4;
  const mobile=screens.md===false;
  const prepared=columns.map((col,i)=>{
@@ -39,9 +36,8 @@ export function TaskTable({columns=[],scroll,className,locale,pagination,...prop
  </div>;
 }
 
-export function TaskDrawer({rootClassName,styles,maskClosable,keyboard,children,width,locked=false,closable,onClose,...props}){
+export function TaskDrawer({rootClassName,styles,maskClosable: _maskClosable,keyboard,children,width,locked=false,closable,onClose,...props}){
  useTaskDetailLock(props.open===true,'drawer');
- if(!cleanTasksWorkspace)return <AntDrawer {...props} width={width} rootClassName={rootClassName} styles={styles} maskClosable={maskClosable} keyboard={keyboard} closable={closable} onClose={onClose}>{children}</AntDrawer>;
  return <AntDrawer {...props} width={width||'min(720px, 100vw)'} rootClassName={append(rootClassName,'r19-drawer')}
   maskClosable={false} keyboard={!locked&&keyboard!==false} closable={locked?false:closable} onClose={locked?undefined:onClose}
   styles={{...styles,body:{...styles?.body,minWidth:0,overflowY:'auto',overscrollBehavior:'contain'}}}>
@@ -53,7 +49,7 @@ export function TaskDrawer({rootClassName,styles,maskClosable,keyboard,children,
 // Existing specialist queues use clickable cards. Supply keyboard activation
 // only for those exact cards; ordinary containers remain noninteractive.
 export function TaskCard({onClick,hoverable,className,children,...props}){
- if(!cleanTasksWorkspace||!onClick||!hoverable)return <AntCard {...props} className={className} onClick={onClick} hoverable={hoverable}>{children}</AntCard>;
+ if(!onClick||!hoverable)return <AntCard {...props} className={className} onClick={onClick} hoverable={hoverable}>{children}</AntCard>;
  const activate=e=>{if(e.currentTarget!==e.target)return;if(e.key==='Enter'||e.key===' '){e.preventDefault();onClick(e);}};
  return <AntCard {...props} className={append(className,'r19-clickable-card')} hoverable role="button" tabIndex={0} onClick={onClick} onKeyDown={activate}>{children}</AntCard>;
 }
@@ -127,6 +123,5 @@ function RemoteSellerSelect({options=[],value,onChange,onRecords,onDenied,allowI
 }
 
 export function TaskSellerSelect({onRecords,onDenied,allowIds,marketplace,maxCount,...props}){
- if(!cleanTasksWorkspace)return <AntSelect {...props} maxCount={maxCount}/>;
  return <RemoteSellerSelect {...props} onRecords={onRecords} onDenied={onDenied} allowIds={allowIds} marketplace={marketplace} maxCount={maxCount}/>;
 }
