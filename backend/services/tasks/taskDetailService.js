@@ -12,6 +12,7 @@ const guidedPolicy=require('./guidedActivityPolicy');
 const {makeEvidence}=require('./taskEvidenceService');
 const {makeAssignmentManagement}=require('./r25AssignmentService');
 const r25Scope=require('./r25Scope');
+const attentionPolicy=require('./r26AttentionPolicy');
 const guidedStorage=require('./guidedActivityStorage');
 const STATES=Object.freeze(['NOT_STARTED','WORKING','DONE','BLOCKED','SKIPPED']);
 const uuid=()=>randomUUID().replace(/-/g,'').slice(0,24);
@@ -92,7 +93,7 @@ function makeTaskDetails({sql,getPool,resolveAccessProfile,security,explicitSell
    const activities=guided?definition.activities.map((a,i)=>({...a,...guided.progress.activities[i]})):project(row,definition,await latest(tx,taskId));
    return {task:{id:row.Id,title:row.Title,status:row.Status,priority:row.Priority,dueAtUtc:row.DueDate,assignedTo:row.AssignedTo,assignedToName:[row.AssignedFirstName,row.AssignedLastName].filter(Boolean).join(' ')||null,reviewerId:row.ReviewerId,reviewerName:[row.ReviewerFirstName,row.ReviewerLastName].filter(Boolean).join(' ')||null,revision:row.ReplacementRevision,profileKey:row.ProfileKey},mode,
     template:{id:row.TemplateId,versionId:row.ReplacementVersionId,version:row.VersionNumber,name:definition.name,description:definition.description,sourceTaskId:profile.sourceTaskId,completion:definition.policy.completion?.criteria||null},
-    sellers,scope,activities,workflowAvailable,
+    sellers,scope,activities,workflowAvailable,sla:attentionPolicy.snapshot(row,definition),
     ...(guided?{activityExecution:guidedPolicy.MODE,activityProgress:{ready:guided.progress.ready,missing:guided.progress.missing,done:guided.progress.done}}:{}),
     canUpdate:workflowAvailable&&state.mode!=='RETIRED'&&mode==='employee'&&row.Status==='IN_PROGRESS'&&grant(user,'tasks_execute'),
     link:policy.route(profile,mode,row.Id),progressMeaning:'EMPLOYEE_REPORTED_ONLY'};

@@ -2008,5 +2008,25 @@
     "service": "taskDetailService",
     "operation": "setAvailability",
     "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r26/alerts",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r26AttentionService",
+    "operation": "list",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r26/alerts/:eventId/read",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r26AttentionService",
+    "operation": "acknowledge",
+    "kind": "command"
   }
 ]
