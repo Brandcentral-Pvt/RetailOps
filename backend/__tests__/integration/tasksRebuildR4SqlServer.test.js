@@ -10,6 +10,7 @@ const calendarService = require('../../services/tasks/r4BusinessCalendars');
 const {makeTaskDetails}=require('../../services/tasks/taskDetailService');
 const {makeSchedules}=require('../../services/tasks/r18ScheduleService');
 const {makeCreation}=require('../../services/tasks/r23CreationService');
+const {makeAttention}=require('../../services/tasks/r26AttentionService');
 const {localDate}=require('../../services/tasks/r18SchedulePolicy');
 const {resolveLocal}=require('../../services/tasks/r4CalendarPlanner');
 
@@ -17,7 +18,7 @@ const names = [
  '115_tasks_replacement_foundation','116_tasks_replacement_studio','117_tasks_replacement_execution',
  '118_tasks_buy_box_workspace','119_tasks_replacement_review','120_tasks_runtime_control',
  '121_tasks_canonical_contracts','122_tasks_workbook_import','123_tasks_r4_management',
- '124_tasks_business_calendars','139_tasks_r18_recurring_dispatch','140_tasks_r18_schedule_collation_repair','141_tasks_activity_updates','142_tasks_guided_results','143_tasks_private_evidence','144_tasks_scope_routing',
+ '124_tasks_business_calendars','139_tasks_r18_recurring_dispatch','140_tasks_r18_schedule_collation_repair','141_tasks_activity_updates','142_tasks_guided_results','143_tasks_private_evidence','144_tasks_scope_routing','145_tasks_attention',
 ];
 const migrations = names.map(name => require('../../migrations/' + name));
 const suite = process.env.TASKS_R4_SQL_SMOKE === '1' ? describe : describe.skip;
@@ -574,6 +575,81 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
     const slot=(await schedule.detail({actorId:'admin',planId:plan.id})).slots[0];
     expect((await taskDetails.detail({actorId:'worker',taskId:slot.taskId})).scope.id).toBe('team1');
     await query("DELETE dbo.UserSupervisors WHERE UserId='colleague' AND SupervisorId='reviewer'");
+  });
+
+  test('R26 durable private attention handles reminders, overdue escalation, receipt retry and scope revocation',async()=>{
+    const calendar=await calendars.create({actorId:'admin',requestId:'r26-calendar',expectedRevision:0,definition:{name:'Attention test calendar',timeZone:'Asia/Kolkata',workingDays:[1,2,3,4,5,6,7],startLocal:'09:00',endLocal:'18:00',closedDates:[]}});
+    const custom={name:'Private R26 deadline check',description:'Inspect the seller inventory and record the verified result.',priority:'P2',criteria:'Record an accountable work result.',calendarId:calendar.id,workingMinutes:60,minimumEvidence:0,deliverableKind:'TEXT',deliverableLabel:'Work summary',activities:[{title:'Inventory check',instructions:'Record the current inventory result.',outputKind:'TEXT',required:true}]};
+    const due=new Date(Date.now()+3600000);
+    let clock=new Date();
+    const attention=makeAttention({sql,getPool:async()=>pool,resolveAccessProfile,security,explicitSeller,clock:()=>clock,isEnabled:()=>true});
+    const created=await creation.create({actorId:'admin',requestId:'r26-custom-seller',expectedRevision:0,mode:'CUSTOM',sellerIds:['s1','s2'],assigneeId:'worker',reviewerId:'reviewer',dueAtUtc:due.toISOString(),custom});
+    const id=created.id;let rev=created.revision;
+    const events=async(actorId,taskId=id)=>(await attention.list({actorId,limit:50})).events.filter(e=>e.taskId===taskId);
+    const first=(await events('worker')).find(e=>e.kind==='ASSIGNED');
+    expect(first).toMatchObject({kind:'ASSIGNED',canOpen:true,mode:'employee',read:false});
+    expect(await events('colleague')).toEqual([]);
+    expect(await events('reviewer')).toEqual([]);
+    const ack={eventId:first.id,requestId:'r26-ack',expectedRevision:0};
+    await expect(attention.acknowledge({...ack,actorId:'colleague'})).rejects.toHaveProperty('status',404);
+    expect(await attention.acknowledge({...ack,actorId:'worker'})).toEqual({id:first.id,read:true});
+    expect(await attention.acknowledge({...ack,actorId:'worker'})).toEqual({id:first.id,read:true});
+    expect((await events('worker')).find(e=>e.id===first.id).read).toBe(true);
+    clock=new Date(due.getTime()-29*60000);
+    await attention.runOnce();
+    expect((await events('worker')).filter(e=>e.kind==='DUE_SOON')).toHaveLength(1);
+    clock=new Date(due.getTime()+1000);
+    await attention.runOnce();
+    expect((await events('worker')).filter(e=>e.kind==='OVERDUE')).toHaveLength(1);
+    expect((await events('worker')).some(e=>e.kind==='DUE_SOON')).toBe(false);
+    clock=new Date(due.getTime()+61*60000);
+    await Promise.all([attention.runOnce(),attention.runOnce()]);
+    await attention.runOnce();
+    const supervisor=(await events('reviewer')).find(e=>e.kind==='SLA_ESCALATED');
+    expect(supervisor).toMatchObject({mode:'review',canOpen:false,assignedTo:'worker',stage:'WORK'});
+    expect(supervisor).not.toHaveProperty('evidence');
+    expect((await events('admin')).find(e=>e.kind==='SLA_ESCALATED')).toMatchObject({mode:'management',canOpen:true});
+    expect((await rows("SELECT Id FROM dbo.PemsTaskAttentionEvents WHERE TaskId=@id AND Kind='SLA_ESCALATED'",{id}))).toHaveLength(2);
+    await expect(query('DELETE dbo.PemsTaskAttentionEvents WHERE TaskId=@id',{id})).rejects.toThrow();
+    await query("DELETE dbo.UserSupervisors WHERE UserId='worker' AND SupervisorId='reviewer'");
+    try{
+      expect(await events('reviewer')).toEqual([]);
+      await expect(attention.acknowledge({actorId:'reviewer',eventId:supervisor.id,requestId:'r26-revoked',expectedRevision:0})).rejects.toHaveProperty('status',404);
+    }finally{await query("INSERT dbo.UserSupervisors VALUES('worker','reviewer')");}
+    await query("DELETE dbo.UserSellers WHERE UserId='worker' AND SellerId='s2'");
+    try{expect(await events('worker')).toEqual([]);}
+    finally{await query("INSERT dbo.UserSellers VALUES('worker','s2')");}
+    const command=(action,extra={})=>svc.command({actorId:'worker',taskId:id,requestId:crypto.randomUUID().slice(0,30),expectedRevision:rev,action,...extra});
+    const before=(await rows('SELECT CycleRevision FROM dbo.PemsTaskAttentionCycles WHERE TaskId=@id',{id}))[0].CycleRevision;
+    rev=(await command('ACCEPT')).revision;rev=(await command('START')).revision;
+    expect((await rows('SELECT CycleRevision FROM dbo.PemsTaskAttentionCycles WHERE TaskId=@id',{id}))[0].CycleRevision).toBe(before);
+    const detail=await taskDetails.detail({actorId:'worker',taskId:id});
+    expect(detail.sla.stage).toBe('WORK');
+    await taskDetails.saveActivity({actorId:'worker',taskId:id,requestId:'r26-activity',expectedRevision:0,taskRevision:rev,activityKey:detail.activities[0].key,status:'DONE',note:'Verified the actual inventory result.',result:'Checked'});
+    rev=(await command('SUBMIT',{output:{value:'Inventory check completed'}})).revision;
+    expect((await events('worker')).some(e=>e.kind==='OVERDUE')).toBe(false);
+    expect((await events('reviewer')).find(e=>e.kind==='SUBMITTED')).toMatchObject({canOpen:true,stage:'REVIEW'});
+    const submission=(await svc.detail({actorId:'reviewer',taskId:id})).submissions[0];
+    await svc.review({actorId:'reviewer',taskId:id,requestId:'r26-approve',expectedRevision:rev,submissionId:submission.id,decision:'APPROVE'});
+    expect((await events('worker')).find(e=>e.kind==='APPROVED')).toMatchObject({stage:'CLOSED'});
+    await attention.runOnce();
+    expect((await events('reviewer')).some(e=>e.kind==='OVERDUE'||e.kind==='SLA_ESCALATED')).toBe(false);
+
+    // Reassignment invalidates the previous employee's alerts, including IDs.
+    await query("INSERT dbo.UserSupervisors VALUES('colleague','reviewer')");
+    try{
+      const t=await creation.create({actorId:'admin',requestId:'r26-internal',expectedRevision:0,mode:'CUSTOM',teamId:'team1',sellerIds:[],assigneeId:'worker',reviewerId:'reviewer',dueAtUtc:new Date(Date.now()+86400000).toISOString(),custom:{...custom,name:'Private R26 internal task'}});
+      const old=(await events('worker',t.id)).find(e=>e.kind==='ASSIGNED');
+      const moved=await taskDetails.change({actorId:'admin',taskId:t.id,requestId:'r26-transfer',expectedRevision:t.revision,action:'TRANSFER',assigneeId:'colleague',reviewerId:'reviewer',reason:'Delegate pending internal work'});
+      expect(await events('worker',t.id)).toEqual([]);
+      await expect(attention.acknowledge({actorId:'worker',eventId:old.id,requestId:'r26-old-ack',expectedRevision:0})).rejects.toHaveProperty('status',404);
+      expect((await events('colleague',t.id)).find(e=>e.kind==='REASSIGNED')).toMatchObject({canOpen:true});
+      await query("DELETE dbo.TeamMembers WHERE TeamId='team1' AND UserId='colleague'");
+      try{expect(await events('colleague',t.id)).toEqual([]);}
+      finally{await query("INSERT dbo.TeamMembers VALUES('team1','colleague','member')");}
+      await taskDetails.change({actorId:'admin',taskId:t.id,requestId:'r26-cancel',expectedRevision:moved.revision,action:'CANCEL',reason:'Internal work no longer needed'});
+      expect((await events('colleague',t.id)).find(e=>e.kind==='CANCELLED')).toMatchObject({stage:'CLOSED'});
+    }finally{await query("DELETE dbo.UserSupervisors WHERE UserId='colleague' AND SupervisorId='reviewer'");}
   });
   test('calendar editing can be paused separately without disabling employee management work',async()=>{
     process.env.TASKS_R4_CALENDAR_ENABLED='false';

@@ -39,15 +39,15 @@ function makeAttention({sql,getPool,resolveAccessProfile,security,explicitSeller
   const definition=d.value;
   try{
    const sellers=await access.taskPortfolio(tx,row.TaskId),team=await r25Scope.internalTask(tx,sql,{...row,Id:row.TaskId},sellers);
+   if(!team&&row.Audience!=='MANAGER'){
+    const owned=(await tx.request().input('worker',sql.VarChar(50),row.AssignedTo).input('ids',sql.NVarChar(sql.MAX),JSON.stringify(sellers.map(s=>s.Id))).query("SELECT SellerId FROM dbo.UserSellers WHERE UserId=@worker AND SellerId IN(SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@ids));")).recordset;
+    if(sellers.some(s=>!owned.some(o=>o.SellerId===s.Id)))return null;
+   }
    if(routing.internal(definition.policy)!==Boolean(team))return null;
    if(row.Audience==='EMPLOYEE'){
     assertCapability(user,'tasks_execute');if(row.AssignedTo!==user.Id)return null;
     if(team)await r25Scope.assertMember(tx,sql,team.id,user.Id);
-    else{
-     access.assertPortfolio(user,sellers,{active:true});
-     const owned=(await tx.request().input('worker',sql.VarChar(50),user.Id).input('ids',sql.NVarChar(sql.MAX),JSON.stringify(sellers.map(s=>s.Id))).query("SELECT SellerId FROM dbo.UserSellers WHERE UserId=@worker AND SellerId IN(SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@ids));")).recordset;
-     if(sellers.some(s=>!owned.some(o=>o.SellerId===s.Id)))return null;
-    }
+    else access.assertPortfolio(user,sellers,{active:true});
    }else if(row.Audience==='SUPERVISOR'){
     assertCapability(user,'tasks_approve');if(row.ReviewerId!==user.Id||row.AssignedTo===user.Id)return null;
     await r25Scope.assertSupervisor(tx,sql,row.AssignedTo,user.Id);
@@ -71,6 +71,7 @@ function makeAttention({sql,getPool,resolveAccessProfile,security,explicitSeller
    if(['R12','R13'].includes(profile.phase)&&sellers.some(s=>s.MarketplaceSnapshot!=='amazon.in'))return null;
   }catch(e){if(e?.status===403||e?.status===404)return null;throw e;}
   const s=sla.snapshot(row,definition,clock()),mode=row.Audience==='EMPLOYEE'?'employee':row.Audience==='MANAGER'?'management':'review';
+  if(row.Kind==='DUE_SOON'&&s.state!=='DUE_SOON')return null;
   const canOpen=mode!=='review'||['SUBMITTED','APPROVED','REWORK'].includes(row.Status);
   return {id:row.EventId,taskId:row.TaskId,kind:row.Kind,audience:row.Audience,title:row.Title,
    message:sla.label(row.Kind,s.stage,s.systemFirst),stage:s.stage,status:row.Status,deadline:s.dueAtUtc,
