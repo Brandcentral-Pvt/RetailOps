@@ -127,3 +127,55 @@ test('request identity, encoded durable links and failure classification support
   assert.equal(isAccessLoss({ status: 403 }), true);
   assert.equal(isAccessLoss({ status: 409 }), false);
 });
+
+
+test('R32 fills standard settings for all fourteen workflows and retains explicit business approval requirements', async () => {
+ const {applyStandardSettings,suggestedSources,groupTemplateGaps}=await import('../simpleTemplateSettings.mjs');
+ const {processGuide}=require('../../../../../backend/services/tasks/amazonProcessGuide.js');
+ const r5=require('../../../../../backend/services/tasks/r5BuyBoxPolicy.js');
+ for(const profile of registry.profiles()){
+  const draft=newDefinition({...profile,processGuide:processGuide(profile.profileKey)});
+  const old=structuredClone(draft);
+  const options={ownerId:'manager',calendar:{id:'calendar-1',timeZone:'Asia/Kolkata'},workingMinutes:45,marketplace:'amazon.in',sharedFileMinimum:1};
+  const result=applyStandardSettings(draft,options);
+  const normalized=contracts.definition(result).value;
+  assert.deepEqual(draft,old);
+  assert.deepEqual(result.activities,draft.activities);
+  assert.equal(result.policy.assignment.strategy,'SELLER_OWNER');
+  assert.equal(result.policy.review.routing,'SUPERVISOR');
+  assert.equal(result.policy.escalation.afterMinutes,45);
+  assert.equal(result.policy.evidence.sharedFileMinimum,1);
+  assert.equal(result.policy.schedule.frequency,'MANUAL');
+  assert.equal(contracts.readiness(normalized).policyComplete,true,profile.profileKey);
+  assert.deepEqual(contracts.readiness(normalized).missingPolicy,[],profile.profileKey);
+  if(profile.profileKey==='BUY_BOX_RECOVERY'){
+   assert.equal(normalized.policy.review.mode,'SYSTEM_FIRST');
+   assert.equal(normalized.policy.completion.mode,'VERIFIED_RECOVERY');
+   const managed=r5.managedPolicy(normalized);
+   assert.equal(managed.catalogMonitoring,true);
+   assert.deepEqual(managed.merchantMappings,[]);
+  }
+ }
+ const blank=newDefinition({...registry.profile('BUY_BOX_RECOVERY'),processGuide:processGuide('BUY_BOX_RECOVERY')});
+ const incomplete=applyStandardSettings(blank,{ownerId:'manager'});
+ assert.equal(contracts.readiness(incomplete).policyComplete,false);
+ assert.ok(groupTemplateGaps(contracts.readiness(incomplete).missingPolicy).some(g=>g.label==='Working calendar and time limit'));
+ assert.deepEqual(suggestedSources('OOS_REPLENISHMENT','ajio'),['RETAILOPS','BRAND_CENTRAL']);
+ assert.deepEqual(suggestedSources('OOS_REPLENISHMENT',''),[]);
+ assert.throws(()=>applyStandardSettings(blank,{ownerId:'manager',workingMinutes:0}));
+});
+
+test('R32 preserves existing explicitly selected people, source coverage, evidence and completion policy',async()=>{
+ const {applyStandardSettings}=await import('../simpleTemplateSettings.mjs');
+ const {processGuide}=require('../../../../../backend/services/tasks/amazonProcessGuide.js');
+ const draft=newDefinition({...registry.profile('MANAGEMENT_REQUEST'),processGuide:processGuide('MANAGEMENT_REQUEST')});
+ draft.policy.assignment={strategy:'EXPLICIT',ownerId:'other-manager',assigneeIds:['employee']};
+ draft.policy.review={mode:'HUMAN',reviewerId:'reviewer'};
+ draft.policy.sources={mode:'MANUAL',allowedSourceKeys:['APPROVED_FILE'],minimumCoveragePct:90};
+ draft.policy.evidence={requiredKinds:['FILE'],minimumCount:2,sharedFileMinimum:2};
+ draft.policy.completion={mode:'DELIVERABLES',criteria:'Existing reviewed rule',requiredOutputKeys:[draft.activities[0].key]};
+ const after=applyStandardSettings(draft,{ownerId:'manager',calendar:{id:'cal',timeZone:'Asia/Kolkata'},workingMinutes:30});
+ for(const key of ['assignment','review','sources','evidence','completion'])assert.deepEqual(after.policy[key],draft.policy[key],key);
+ assert.equal(after.policy.escalation.ownerId,'other-manager');
+ assert.equal(contracts.readiness(after).policyComplete,true);
+});
