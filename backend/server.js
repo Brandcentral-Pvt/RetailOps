@@ -901,6 +901,7 @@ async function bootWithMigrations() {
         require('./services/tasks/r6VerificationWorker').startWorker({ logger });
       }
       if(isPrimaryWorker&&process.env.TASKS_R18_RECURRENCE_ENABLED==='true')require('./services/tasks/r18ScheduleService').startWorker({logger});
+       if(isPrimaryWorker&&process.env.TASKS_R26_ATTENTION_ENABLED==='true')require('./services/tasks/r26AttentionService').startWorker({logger});
     },
     logger,
   });

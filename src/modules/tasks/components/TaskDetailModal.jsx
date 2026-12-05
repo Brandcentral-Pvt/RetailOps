@@ -8,6 +8,7 @@ import {requestId,isUncertain} from '../utils/canonicalStudio';
 import {activityArea,activityStatus,activitySummary} from '../utils/taskActivityAreas.mjs';
 import tasksApi from '../services/tasksApi';
 import './taskDetailModal.css';
+import './taskAttentionInbox.css';
 import TaskEvidencePanel from './TaskEvidencePanel';
 import TaskAssignmentPanel from './TaskAssignmentPanel';
 const adapter=loader=>lazy(()=>loader().then(m=>({default:m.TaskDetailWork})));
@@ -132,6 +133,7 @@ function Content({taskId,mode,onClose,onChanged}){
   {!data?(loading?<div className="td-padding"><Skeleton active paragraph={{rows:6}}/></div>:<div className="td-padding"><Button onClick={close}>Close</Button></div>):<>
    <header className="td-header"><div className="td-task-title"><Typography.Text type="secondary">{data.template.sourceTaskId} · Template version {data.template.version}</Typography.Text><h2>{data.task.title}</h2><Typography.Text>{data.template.name}</Typography.Text></div><Button icon={<RefreshCw size={15}/>} loading={loading} onClick={load}>Refresh task</Button>
     <div className="td-meta"><div><small>Priority</small><strong>{data.task.priority||'Not set'}</strong></div><div><small>Due</small><strong>{taskStamp(data.task.dueAtUtc)}</strong></div><div><small>Employee</small><strong>{data.task.assignedToName||data.task.assignedTo||'Not assigned'}</strong></div><div><small>Reviewer</small><strong>{data.task.reviewerName||data.task.reviewerId||'Not assigned'}</strong></div></div>
+    {data.sla&&<div className="r26-sla"><strong>Overall deadline</strong><Tag color={data.sla.state==='OVERDUE'?'red':data.sla.state==='DUE_SOON'?'orange':'default'}>{data.sla.state==='OVERDUE'?(data.sla.stage==='REVIEW'?'Review pending, past due':'Work overdue'):taskLabel(data.sla.state)}</Tag>{data.sla.stage!=='CLOSED'&&data.sla.escalationAfterMinutes!=null&&<Typography.Text type="secondary">Escalation grace: {data.sla.escalationAfterMinutes} minutes after the deadline or new responsibility starts, whichever is later.</Typography.Text>}{data.sla.systemFirst&&<Typography.Text type="secondary">Marketplace verification is separate.</Typography.Text>}</div>}
     <div className="td-sellers"><strong>{data.scope?'Internal team':'Sellers'}</strong><Space wrap size={[4,4]}>{data.scope?<Tag>{data.scope.name}</Tag>:data.sellers.map(s=><Tag key={s.id}>{s.name||s.id}</Tag>)}</Space></div>
    </header>
    <div className="td-layout">

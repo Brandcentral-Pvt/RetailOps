@@ -243,8 +243,12 @@ test('R23 creation modal resolves seller owner and supervisor and retries the ex
  expect((await firstResponse).status()).toBe(503);
  await expect.poll(()=>commands.length).toBe(1);
  await expect(modal.getByText('Creation result not confirmed',{exact:true})).toBeVisible();
- await expect(modal.getByRole('button',{name:'Retry same request',exact:true})).toBeVisible();
- await modal.getByRole('button',{name:'Retry same request',exact:true}).click();
+ const retry=modal.getByTestId('r23-create-submit');
+ await expect(retry).toBeVisible();
+ await expect(retry).toHaveAccessibleName('Retry same request');
+ await expect(retry).toBeEnabled();
+ await expect(retry).toHaveAttribute('aria-busy','false');
+ await retry.click();
  await expect(modal).toHaveCount(0);
  expect(commands).toHaveLength(2);expect(commands[1]).toEqual(commands[0]);expect(commands[0]).toMatchObject({mode:'TEMPLATE',versionId:'r4-v',sellerIds:['s1'],assigneeId:'worker',reviewerId:'reviewer'});
  await expect(page.getByText('Task created',{exact:true})).toBeVisible();
@@ -321,4 +325,26 @@ test('R25 internal template selects team and resolves current supervisor without
  await modal.getByRole('button',{name:'Create task',exact:true}).click();
  await expect(modal).toHaveCount(0);
  expect(command).toMatchObject({mode:'TEMPLATE',teamId:'team1',sellerIds:[],assigneeId:'worker',reviewerId:'reviewer'});
+});
+
+
+test('R26 task alerts show only current account notices, acknowledge privately and clear revoked records',async({page})=>{
+ await mock(page,{mode:'review'});
+ let read=false,revoked=false,command;
+ const event={id:'101',taskId:'task-1',kind:'SLA_ESCALATED',audience:'SUPERVISOR',title:'Private overdue seller check',message:'Overdue task escalated',stage:'WORK',status:'IN_PROGRESS',deadline:'2026-12-04T12:00:00Z',assignedTo:'worker',createdAtUtc:'2026-12-04T13:00:00Z',mode:'review',canOpen:false,systemFirst:false};
+ await page.route('**/api/tasks-workspace/r26/alerts?*',route=>r24Reply(route,{enabled:true,events:revoked?[]:[{...event,read}],hasMore:false,nextCursor:null,asOfUtc:'2026-12-04T13:01:00Z'}));
+ await page.route('**/api/tasks-workspace/r26/alerts/101/read',route=>{command=route.request().postDataJSON();read=true;return r24Reply(route,{id:'101',read:true});});
+ await page.goto('/tasks/reviews');
+ await page.getByRole('button',{name:'Task alerts',exact:true}).click();
+ const panel=page.getByTestId('task-attention-inbox');
+ await expect(panel.getByText(event.title,{exact:true})).toBeVisible();
+ await expect(panel.getByRole('button',{name:'Open task',exact:true})).toHaveCount(0);
+ await panel.getByRole('button',{name:'Mark as read',exact:true}).click();
+ await expect.poll(()=>command?.expectedRevision).toBe(0);
+ expect(Object.keys(command).sort()).toEqual(['expectedRevision','requestId']);
+ await expect(panel.getByText(event.title,{exact:true})).toBeVisible();
+ await expect(panel.getByRole('button',{name:'Mark as read',exact:true})).toHaveCount(0);
+ revoked=true;await panel.getByRole('button',{name:'Refresh task alerts',exact:true}).click();
+ await expect(panel.getByText('No current alerts on this page',{exact:true})).toBeVisible();
+ await expect(panel.getByText(event.title,{exact:true})).toHaveCount(0);
 });

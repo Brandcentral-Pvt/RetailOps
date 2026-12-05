@@ -6,7 +6,7 @@ const {sameLegacyPopulation}=require('../services/tasks/r20Retirement');
 const sha='a'.repeat(40);
 const fixture=()=>({migrations:[...cert.MIGRATIONS],tables:[...new Set([...cert.GUARDS,...cert.INDEXES].map(x=>x[0]))],guards:cert.GUARDS.map(([table,name])=>({table,name,disabled:false})),indexes:cert.INDEXES.map(([table,name])=>({table,name,disabled:false,hypothetical:false})),profileKeys:profiles.map(p=>p.profileKey),coreReady:true});
 test('required migration receipts, profiles, guard parents and indexes are checked',()=>{
- assert.equal(cert.MIGRATIONS.length,25);assert.equal(cert.schemaAssessment(fixture()).ready,true);
+ assert.equal(cert.MIGRATIONS.length,26);assert.equal(cert.schemaAssessment(fixture()).ready,true);
  for(const patch of [f=>f.migrations.pop(),f=>f.tables.pop(),f=>f.guards[0].disabled=true,f=>f.guards[0].table='Unrelated',f=>f.indexes[0].hypothetical=true,f=>f.indexes.pop(),f=>f.profileKeys.pop(),f=>f.profileKeys.push('FOREIGN_PROFILE'),f=>f.coreReady=false]){
   const f=fixture();patch(f);assert.equal(cert.schemaAssessment(f).ready,false);
  }

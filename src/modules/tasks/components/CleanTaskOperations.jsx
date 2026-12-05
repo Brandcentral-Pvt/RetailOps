@@ -9,6 +9,7 @@ import './cleanTaskOperations.css';
 import TaskDetailModal from './TaskDetailModal';
 import CreateTaskModal from './CreateTaskModal';
 import AssignmentAvailabilityModal from './AssignmentAvailabilityModal';
+import TaskAttentionInbox from './TaskAttentionInbox';
 
 const bucketOptions=[['ALL','All statuses'],['OPEN','Open work'],['REVIEW','Awaiting review'],['APPROVED','Approved'],['OVERDUE','Overdue'],['REWORK','Returned for rework'],['CANCELLED','Cancelled']].map(([value,label])=>({value,label}));
 const actionOptions=['ALL','HANDOFF','CASE','COMMUNICATION','ASP_HANDOFF','DF_EXCEPTION','PO_REQUEST','PERFORMANCE_FINDING','REPORT_ACTION','REPORT_DELIVERY','VERIFICATION'].map(value=>({value,label:value==='ALL'?'All action types':taskLabel(value)}));
@@ -84,7 +85,7 @@ function Dashboard({view,mode,onDenied}){
  const workloadColumns=[
   {title:'Task / workflow',width:250,fixed:'left',render:(_,r)=><div className="r19-identity"><strong>{r.title||'Untitled task'}</strong><span>{taskLabel(r.profileKey)}</span><small>{r.id}</small></div>},
   {title:'Priority',width:90,render:(_,r)=>stateTag(r.priority)},
-  {title:'Status',width:145,render:(_,r)=><Space wrap size={4}>{stateTag(r.status)}{r.overdue&&<Tag color="red">Overdue</Tag>}</Space>},
+  {title:'Status',width:145,render:(_,r)=><Space wrap size={4}>{stateTag(r.status)}{r.overdue&&<Tag color="red">{['SUBMITTED','UNDER_REVIEW'].includes(r.status)?'Review past due':'Work overdue'}</Tag>}{!r.overdue&&['ASSIGNED','ACCEPTED','IN_PROGRESS','REWORK','REJECTED','SUBMITTED','UNDER_REVIEW'].includes(r.status)&&r.dueAtUtc&&Date.parse(r.dueAtUtc)>Date.parse(displayData?.asOfUtc)&&Date.parse(r.dueAtUtc)-Date.parse(displayData?.asOfUtc)<=1800000&&<Tag color="orange">Due soon</Tag>}</Space>},
   {title:'Sellers',width:95,render:(_,r)=>Number(r.sellerCount)===0?'Internal':taskCount(r.sellerCount)},
   {title:'Employee / reviewer',width:180,render:(_,r)=><div className="r19-identity"><strong>{r.assignedTo||'Not assigned'}</strong><span>{r.reviewerId||'Routing required'}</span></div>},
   {title:'Deadline',width:190,render:(_,r)=>taskStamp(r.dueAtUtc)},
@@ -121,6 +122,7 @@ function Dashboard({view,mode,onDenied}){
     <Badge status={requestError?'error':showBusy?'processing':current?'success':'default'} text={requestError?'Refresh failed':showBusy?'Loading':current?'Current snapshot':'Not loaded'}/>
     {mode==='management'&&view==='management'&&<Button onClick={()=>setAvailabilityOpen(true)}>Assignment availability</Button>}
     {mode==='management'&&view==='management'&&<Button type="primary" disabled={current?.runtime?.mode!=='OPEN'} onClick={()=>{setCreatedTask(null);setCreateOpen(true);}}>Create task</Button>}
+    <TaskAttentionInbox onDenied={onDenied}/>
     <Button icon={<RefreshCw size={15}/>} loading={loading} onClick={refresh}>Refresh</Button>
     {mode==='management'&&<Button icon={<Download size={15}/>} loading={exporting} disabled={!displayData||showBusy} onClick={exportWorkload}>Export workload CSV</Button>}
    </Space></div>
