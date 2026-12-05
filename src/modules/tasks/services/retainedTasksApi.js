@@ -1,4 +1,4 @@
-import {workspacePath,responsePayload} from './workspaceTransport.mjs';
+import {responsePayload} from './workspaceTransport.mjs';
 const API_BASE = import.meta.env?.VITE_API_URL || '/api';
 
 const authHeaders = () => {
@@ -7,7 +7,7 @@ const authHeaders = () => {
 };
 
 async function call(path, { method = 'GET', body, signal } = {}) {
-  const res = await fetch(`${API_BASE}${workspacePath(path)}`, {
+  const res = await fetch(`${API_BASE}${path}`, {
     method,
     cache: 'no-store',
     headers: {
@@ -23,7 +23,7 @@ async function call(path, { method = 'GET', body, signal } = {}) {
 }
 
 async function callForm(path, formData, { signal } = {}) {
-  const res = await fetch(`${API_BASE}${workspacePath(path)}`, {
+  const res = await fetch(`${API_BASE}${path}`, {
     method: 'POST',
     cache: 'no-store',
     headers: authHeaders(),
@@ -36,7 +36,7 @@ async function callForm(path, formData, { signal } = {}) {
 }
 
 async function callDownload(path, {signal} = {}) {
-  const res = await fetch(`${API_BASE}${workspacePath(path)}`, {
+  const res = await fetch(`${API_BASE}${path}`, {
     method: 'GET',
     cache: 'no-store',
     headers: authHeaders(),
@@ -280,6 +280,7 @@ const tasksApi = {
   },
 
   // ── Sellers & Users ──
+  getSellers: (params = {}, options = {}) => call(withQuery('/pems/sellers',params),options),
 
 
   getBrandManagers: async (params = {}) => {

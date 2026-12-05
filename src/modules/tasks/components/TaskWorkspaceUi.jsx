@@ -36,7 +36,7 @@ export function TaskTable({columns=[],scroll,className,locale,pagination,...prop
  </div>;
 }
 
-export function TaskDrawer({rootClassName,styles,maskClosable: _maskClosable,keyboard,children,width,locked=false,closable,onClose,...props}){
+export function TaskDrawer({rootClassName,styles,keyboard,children,width,locked=false,closable,onClose,...props}){
  useTaskDetailLock(props.open===true,'drawer');
  return <AntDrawer {...props} width={width||'min(720px, 100vw)'} rootClassName={append(rootClassName,'r19-drawer')}
   maskClosable={false} keyboard={!locked&&keyboard!==false} closable={locked?false:closable} onClose={locked?undefined:onClose}

@@ -22,9 +22,9 @@ async function mock(page,{mode='management',enabled=true}={}){
   const req=route.request(),url=new URL(req.url()),p=url.pathname;s.calls.push({p,method:req.method(),query:Object.fromEntries(url.searchParams)});
   const send=(data,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify({success:status<400,data,error:status===403?'Current seller permission revoked':undefined})});
   if(p==='/api/auth/me')return send(users[mode]);
-  if(p==='/api/pems/r14/operations/status')return send({enabled,canManage:mode==='management',canReview:mode!=='employee'});
-  if(p==='/api/pems/r14/operations/overview')return s.revoked?send(null,403):send(model(mode));
-  if(p==='/api/pems/r14/operations/export')return send({fileName:'r14.csv',csv:'Task ID,Status\ntask-1,ASSIGNED',count:1});
+  if(p==='/api/tasks-workspace/r14/operations/status')return send({enabled,canManage:mode==='management',canReview:mode!=='employee'});
+  if(p==='/api/tasks-workspace/r14/operations/overview')return s.revoked?send(null,403):send(model(mode));
+  if(p==='/api/tasks-workspace/r14/operations/export')return send({fileName:'r14.csv',csv:'Task ID,Status\ntask-1,ASSIGNED',count:1});
   if(p.endsWith('/status'))return send({enabled:false});
   return send([]);
  });
@@ -36,33 +36,35 @@ for(const [device,viewport] of [['mobile',{width:390,height:844}],['tablet',{wid
    await page.setViewportSize(viewport);
    const s=await mock(page,{mode});
    await page.goto(mode==='review'?'/tasks/reviews':'/tasks/operations');
-   const grid=page.locator('.r14-profile-grid');
+   const workspace=page.getByTestId('clean-task-'+(mode==='review'?'review':'management'));
+   await workspace.getByRole('tab',{name:'Workflows',exact:true}).click();
+   const grid=workspace.getByRole('tabpanel',{name:'Workflows',exact:true});
    await expect(grid.getByRole('link',{name:'Open workspace'})).toHaveCount(14);
    const expected=source.map(p=>link(p,mode)).sort();
    const actual=await grid.getByRole('link',{name:'Open workspace'}).evaluateAll(nodes=>nodes.map(n=>n.getAttribute('href')).sort());
    expect(actual).toEqual(expected);
-   expect(s.calls.filter(x=>x.p==='/api/pems/r14/operations/status').length).toBeGreaterThanOrEqual(1);
-   expect(s.calls.some(x=>x.p==='/api/pems/r14/operations/overview'&&x.query.mode===mode)).toBe(true);
+   expect(s.calls.filter(x=>x.p==='/api/tasks-workspace/r14/operations/status').length).toBeGreaterThanOrEqual(1);
+   expect(s.calls.some(x=>x.p==='/api/tasks-workspace/r14/operations/overview'&&x.query.mode===mode)).toBe(true);
    expect(s.calls.filter(x=>/\/r(?:[4-9]|1[0-3])\/.+\/status$/.test(x.p))).toHaveLength(0);
    await expect(page.getByRole('button',{name:'Export workload CSV'})).toHaveCount(mode==='management'?1:0);
-   await page.getByRole('tab',{name:'Recorded follow-ups'}).click();
+   await page.getByRole('tab',{name:'Follow-ups',exact:true}).click();
    await expect(page.getByText('Approved artifact delivery',{exact:true})).toBeVisible();
-   await page.getByRole('tab',{name:'Release readiness'}).click();
-   await expect(page.getByText('Feature configuration is not production certification',{exact:true})).toBeVisible();
+   await page.getByRole('tab',{name:'Verification & readiness',exact:true}).click();
+   await expect(page.getByText('Configuration is not source certification',{exact:true})).toBeVisible();
   });
  }
 }
 test('refresh after current access revocation immediately clears prior task metadata',async({page})=>{
  const s=await mock(page);await page.goto('/tasks/operations');await expect(page.getByText('Private scoped task 0',{exact:true})).toBeVisible();
- s.revoked=true;await page.locator('.r14-console').getByRole('button',{name:'Refresh'}).click();
+ s.revoked=true;await page.getByTestId('clean-task-management').getByRole('button',{name:'Refresh',exact:true}).click();
  await expect(page.getByText('Current operational access unavailable or revoked',{exact:true})).toBeVisible();
  await expect(page.getByText('Private scoped task 0',{exact:true})).toHaveCount(0);
- await expect(page.locator('.r14-profile-grid')).toHaveCount(0);
+ await expect(page.getByTestId('clean-task-management')).toHaveCount(0);
 });
 test('Reports has canonical workload export and separate retained history',async({page})=>{
  await mock(page);await page.goto('/tasks/reports');
- await expect(page.getByText('Canonical Operations & Reports',{exact:true})).toBeVisible();
- await expect(page.getByText('Retained workflows and historical records',{exact:true})).toBeVisible();
+ await expect(page.getByRole('heading',{name:'Task Reports',exact:true})).toBeVisible();
+ await expect(page.getByRole('navigation',{name:'Tasks sections'}).getByRole('link',{name:'History',exact:true})).toHaveAttribute('href','/tasks/archive');
  const [file]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Export workload CSV'}).click()]);
  expect(file.suggestedFilename()).toBe('r14.csv');
 });
