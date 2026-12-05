@@ -27,6 +27,8 @@ const stable=value=>Array.isArray(value)?value.map(stable):value&&typeof value==
 const digest=value=>createHash('sha256').update(JSON.stringify(stable(value))).digest('hex');
 const requestId=(kind,payload)=>'boot_'+kind+'_'+digest(payload).slice(0,32);
 const plus=(day,n)=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
+const clockMinutes=x=>Number(x.slice(0,2))*60+Number(x.slice(3,5));
+const clockText=x=>String(Math.floor(x/60)).padStart(2,'0')+':'+String(x%60).padStart(2,'0');
 const json=x=>process.stdout.write(JSON.stringify(x,null,2)+'\n');
 function ensure(ok,message){if(!ok)throw Error(message);}
 function exactDay(x){return typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&Number.isFinite(Date.parse(x+'T00:00:00Z'))&&new Date(x+'T00:00:00Z').toISOString().slice(0,10)===x;}
@@ -54,17 +56,27 @@ function validateConfig(c){
  for(const key of keys)policies.validateOptions(c.workflows[key]);
  own(c.brandConfigs||{},Object.keys(c.brandConfigs||{}),'brand configuration');
  for(const [id,b] of Object.entries(c.brandConfigs||{})){
-  contracts.id(id);own(b,['walletAccountRef','walletThresholdMinor','destinationId'],'brand');
+  contracts.id(id);own(b,['walletAccountRef','walletThresholdMinor','destinationId','gmsDestinationId'],'brand');
   if(b.walletAccountRef!=null)ensure(typeof b.walletAccountRef==='string'&&b.walletAccountRef.trim()===b.walletAccountRef&&b.walletAccountRef.length>0&&b.walletAccountRef.length<=100,'Use a reviewed advertising account reference.');
   if(b.walletThresholdMinor!=null)ensure(Number.isSafeInteger(b.walletThresholdMinor)&&b.walletThresholdMinor>=0&&b.walletThresholdMinor<=1000000000000,'Wallet threshold must be an integer in paise.');
   if(b.destinationId!=null)contracts.id(b.destinationId);
+  if(b.gmsDestinationId!=null)contracts.id(b.gmsDestinationId);
  }
  return c;
 }
 function initialConfig(actorId,calendar,now=new Date()){
  const first=plus(localDate(now,calendar.definition.timeZone),1);
- return {actorId,calendarId:calendar.id,startDate:first,endDate:plus(first,29),allAmazonSellers:true,sellerIds:[],
- workflows:Object.fromEntries(keys.map(key=>[key,policies.defaults(key)])),brandConfigs:{}};
+ const workflows=Object.fromEntries(keys.map(key=>[key,policies.defaults(key)]));
+ const sequence=['DF_ORDER_OPERATIONS','GMS_DAILY_REPORT','ADS_WALLET_REPORT','BUY_BOX_RECOVERY','OOS_REPLENISHMENT','ASP_RECONCILIATION','SUPPORT_CASES','SELLER_COMMUNICATION','TOP_ASIN_MONITORING','GMS_ANALYSIS','PO_LIFECYCLE'];
+ let cursor=clockMinutes(calendar.definition.startLocal),end=clockMinutes(calendar.definition.endLocal);
+ for(const key of sequence){
+  const o=workflows[key];
+  // Keep a proposed staggered schedule inside the approved working day.
+  // Shorter company calendars are reported as capacity conflicts in plan.
+  o.localTime=cursor+o.workingMinutes<=end?clockText(cursor):calendar.definition.startLocal;
+  cursor+=o.workingMinutes;
+ }
+ return {actorId,calendarId:calendar.id,startDate:first,endDate:plus(first,29),allAmazonSellers:true,sellerIds:[],workflows,brandConfigs:{}};
 }
 function environment(){
  require('dotenv').config({path:path.join(__dirname,'..','.env'),quiet:true});
@@ -86,7 +98,7 @@ async function preflight(env,actorId){
  const studio=await core.status({actorId});
  ensure(studio.enabled&&studio.importReady,'Canonical templates or master import are unavailable.');
 }
-async function init(file,actorId,calendarId){
+async function init(env,file,actorId,calendarId){
  contracts.id(actorId);
  const list=await calendars.list({actorId,page:1,limit:100});
  if(!calendarId&&list.pagination.total!==1){
@@ -95,8 +107,21 @@ async function init(file,actorId,calendarId){
  }
  const cal=await calendars.get({actorId,calendarId:calendarId||list.calendars[0].id});
  const c=initialConfig(actorId,cal);
+ const {eligible}=await sellersFor(env,c);
+ // Reuse only unique historical account/destination mappings as proposals.
+ // No historical balance, price, or proof is copied into a task.
+ const history=await env.db.transaction(async tx=>{
+  await env.access.administrator(tx,actorId);
+  return (await tx.request().query("SELECT DISTINCT b.SellerId,b.ProfileKey,b.WalletAccountRef,b.WalletThresholdMinor,b.DestinationId FROM dbo.PemsR13Brands b JOIN dbo.Sellers s ON s.Id=b.SellerId WHERE s.IsActive=1 AND b.Marketplace='amazon.in'")).recordset;
+ });
+ const unique=(rows,key)=>{const values=[...new Set(rows.map(x=>x[key]).filter(x=>x!=null&&x!==''))];return values.length===1?values[0]:null;};
+ for(const seller of eligible){
+  const ads=history.filter(r=>r.SellerId===seller.Id&&r.ProfileKey==='ADS_WALLET_REPORT'),gms=history.filter(r=>r.SellerId===seller.Id&&r.ProfileKey==='GMS_DAILY_REPORT');
+  const account=unique(ads,'WalletAccountRef'),threshold=unique(ads,'WalletThresholdMinor');
+  c.brandConfigs[seller.Id]={walletAccountRef:account,walletThresholdMinor:threshold==null?null:Number(threshold),destinationId:unique(ads,'DestinationId'),gmsDestinationId:unique(gms,'DestinationId')};
+ }
  fs.writeFileSync(file,JSON.stringify(c,null,2)+'\n',{flag:'wx',mode:0o600});
- json({created:file,calendar:cal.name,startDate:c.startDate,endDate:c.endDate,workflows:keys.length,message:'Review the generated settings, supply ASP/PO price basis and Ads account mappings, then run plan. No SQL task data changed.'});
+ json({created:file,calendar:cal.name,startDate:c.startDate,endDate:c.endDate,workflows:keys.length,sellers:eligible.map(s=>({id:s.Id,name:s.Name})),message:'Review proposed times, price basis and report account mappings. Historical unique mappings are suggestions only. No SQL task data changed.'});
  return 0;
 }
 async function sellersFor(env,c){
@@ -166,6 +191,7 @@ async function brandsFor(c,entry,sellerIds){
  const result={};
  for(const sellerId of sellerIds){
   const b={...(c.brandConfigs?.[sellerId]||{})};
+  if(entry.key==='GMS_DAILY_REPORT')b.destinationId=b.gmsDestinationId??null;
   if(entry.key==='ADS_WALLET_REPORT')ensure(b.walletAccountRef,'Missing reviewed advertising account reference for seller '+sellerId);
   if(entry.processing.distributionRequired||b.destinationId){
    const available=(await report.destinations({actorId:c.actorId,sellerId})).destinations;
@@ -246,6 +272,26 @@ async function build(env,c,standard,now=new Date()){
    }catch(e){blockers.push({profile:key,assigneeId:group.assigneeId,sellerIds:group.sellerIds,stage:'SCHEDULE',reason:safeError(e)});}
   }
  }
+ // Flag overlapping/overbooked daily schedules across profiles for one person.
+ // Published durations may differ from the suggested initial work budgets.
+ const byDay=new Map();
+ for(const e of entries)for(const scheduled of e.schedules)for(const slot of scheduled.slots.filter(x=>x.state==='PENDING')){
+  const k=scheduled.input.assigneeId+'|'+slot.localDate;
+  const a=byDay.get(k)||[];a.push({entry:e,schedule:scheduled,slot,minutes:e.definition.policy.deadlines.workingMinutes});byDay.set(k,a);
+ }
+ const conflicts=new Set();
+ const dayMinutes=clockMinutes(calendar.definition.endLocal)-clockMinutes(calendar.definition.startLocal);
+ for(const [key,work] of byDay){
+  const total=work.reduce((n,x)=>n+x.minutes,0);
+  const sorted=[...work].sort((a,b)=>a.slot.atUtc.localeCompare(b.slot.atUtc));
+  const overlap=sorted.some((x,i)=>i>0&&Date.parse(x.slot.atUtc)<Date.parse(sorted[i-1].slot.dueAtUtc));
+  if(total>dayMinutes||overlap){
+   // Keep previously committed plans; do not add conflicting proposed plans.
+   for(const x of work)if(!x.schedule.reused)conflicts.add(x.schedule);
+   blockers.push({stage:'CAPACITY',employee:key.split('|')[0],date:key.split('|')[1],totalMinutes:total,availableMinutes:dayMinutes,reason:overlap?'Proposed work windows overlap. Stagger the schedule or reduce the approved durations.':'Proposed work exceeds the approved working day.'});
+  }
+ }
+ for(const e of entries)e.schedules=e.schedules.filter(x=>!conflicts.has(x));
  const manifest={config:c,calendar:{id:calendar.id,revision:calendar.revision,hash:calendar.hash},prepareMaster:prepare,masterPreviewHash:prepare?master.previewHash:null,entries,blockers};
  return {manifest,hash:digest(manifest),calendar};
 }
@@ -320,14 +366,22 @@ async function run(argv=process.argv.slice(2)){
  ensure(['init','plan','apply'].includes(action)&&file&&!rest.length,'Usage: bootstrapTasks.js init <config.json> <adminId> [calendarId] | plan <config.json> | apply <config.json> <planHash> [--allow-partial]');
  const env=environment();
  try{
-  if(action==='init'){ensure(a,'An actual authorized administrator ID is required.');return await init(file,a,b);}
+  if(action==='init'){ensure(a,'An actual authorized administrator ID is required.');return await init(env,file,a,b);}
   const c=configFrom(file);
   ensure(action==='plan'?!a&&!b:typeof a==='string'&&/^[a-f0-9]{64}$/.test(a)&&(!b||b==='--allow-partial'),'Provide the exact reviewed plan hash and optional --allow-partial.');
   const {applyStandardSettings}=await import(pathToFileURL(path.join(__dirname,'..','..','src','modules','tasks','utils','simpleTemplateSettings.mjs')).href);
-  const plan=await build(env,c,applyStandardSettings);
-  if(action==='plan'){json(summarize(plan));return plan.manifest.blockers.length?2:0;}
-  ensure(plan.hash===a,'Plan changed or was not approved. Run plan again, review the new hash, then apply.');
-  return await apply(env,plan,b==='--allow-partial');
+  if(action==='plan'){const plan=await build(env,c,applyStandardSettings);json(summarize(plan));return plan.manifest.blockers.length?2:0;}
+  // Serialize bootstrap applications. Existing canonical SQL guards and
+  // scheduler uniqueness continue to protect concurrent application writes.
+  const pool=await env.database.getPool(),lock=new env.sql.Transaction(pool);
+  await lock.begin();
+  try{
+   const acquired=(await lock.request().query("DECLARE @n int; EXEC @n=sys.sp_getapplock @Resource='retailops:tasks-bootstrap:r33',@LockMode='Exclusive',@LockOwner='Transaction',@LockTimeout=1000; SELECT @n n;")).recordset[0]?.n;
+   ensure(Number.isInteger(acquired)&&acquired>=0,'Another bootstrap apply is running. Re-plan after it finishes.');
+   const plan=await build(env,c,applyStandardSettings);
+   ensure(plan.hash===a,'Plan changed or was not approved. Run plan again, review the new hash, then apply.');
+   return await apply(env,plan,b==='--allow-partial');
+  }finally{await lock.rollback().catch(()=>{});}
  }finally{try{const p=await env.database.getPool();await p.close();}catch{/* Do not mask the task result. */}}
 }
 if(require.main===module)run().then(code=>{process.exitCode=code;}).catch(e=>{process.stderr.write(safeError(e)+'\n');process.exitCode=1;});
