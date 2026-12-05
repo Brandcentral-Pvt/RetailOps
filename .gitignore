@@ -40,6 +40,7 @@ coverage/
 .nyc_output/
 
 # Misc
+.archify/
 *.tgz
 .cache/
 backend/uploads/

@@ -85,7 +85,7 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-sf", "http://localhost:3001/api/health"]
+      test: ["CMD", "node", "/app/backend/scripts/dockerHealthcheck.js"]
       interval: 30s
       timeout: 5s
       retries: 3
