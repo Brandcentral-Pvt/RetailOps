@@ -3,6 +3,8 @@ import {Alert,Button,Empty,Input,InputNumber,Pagination,Select,Space,Spin,Tag,Ty
 import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card} from '../components/TaskWorkspaceUi';
 import {CalendarClock,Plus,RefreshCw} from 'lucide-react';
 import {useAuth} from '../../../contexts/AuthContext';
+import {useSearchParams} from 'react-router-dom';
+import {managementDefaults,reusableTemplate,scheduleSelection} from '../utils/r4WorkflowStarter.mjs';
 import {useHeader} from '../../../contexts/HeaderContext';
 import tasksApi from '../services/tasksApi';
 import TaskTeamSelect from '../components/TaskTeamSelect';
@@ -43,8 +45,8 @@ function ReportBrand({sellerId,name,ads,config,onChange,onRevoked,disabled}){
   {error&&<Alert type="error" showIcon message={error}/>}
  </Card>;
 }
-function ScheduleEditor({onDone,onClose,onRevoked}){
- const [page,setPage]=useState(1),[versions,setVersions]=useState([]),[total,setTotal]=useState(0),[version,setVersion]=useState(null);
+function ScheduleEditor({onDone,onClose,onRevoked,initialVersion=null}){
+ const [page,setPage]=useState(1),[versions,setVersions]=useState([]),[total,setTotal]=useState(0),[version,setVersion]=useState(initialVersion);
  const [definition,setDefinition]=useState(null),[calendar,setCalendar]=useState(null),[draft,setDraft]=useState(baseDraft),[brand,setBrand]=useState({});
  const [sellerPage,setSellerPage]=useState(1),[sellerSearch,setSellerSearch]=useState(''),[sellers,setSellers]=useState([]),[sellerTotal,setSellerTotal]=useState(0),[known,setKnown]=useState({});
  const [preview,setPreview]=useState(null),[pending,setPending]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[loading,setLoading]=useState(false),[retry,setRetry]=useState(0);
@@ -63,9 +65,11 @@ function ScheduleEditor({onDone,onClose,onRevoked}){
   if(!version)return()=>c.abort();setLoading(true);
   (async()=>{try{
    const r=await tasksApi.canonicalVersion(version.templateId,version.id,{signal:c.signal});if(!live)return;
-   const d=r.data?.definition;if(!d?.policy?.schedule?.calendarId)throw Error('Published execution policy has no business calendar.');
+   const d=r.data?.definition,selected=reusableTemplate(r.data);
+   if(!selected||selected.id!==version.id||selected.templateId!==version.templateId)throw Error('Choose a published reusable execution version.');
+   if(!d?.policy?.schedule?.calendarId)throw Error('Published execution policy has no business calendar.');
    const cal=await tasksApi.r4Calendar(d.policy.schedule.calendarId);
-   if(live){setDefinition(d);setCalendar(cal.data);}
+   if(live){setDefinition(d);setCalendar(cal.data);if(d.profileKey==='MANAGEMENT_REQUEST')setDraft(old=>({...old,extras:managementDefaults(selected)}));}
   }catch(e){if(live&&!c.signal.aborted)fail(e);}finally{if(live)setLoading(false);}})();
   return()=>{live=false;c.abort();};
  },[version,fail,retry]);
@@ -87,7 +91,8 @@ function ScheduleEditor({onDone,onClose,onRevoked}){
  },[routingKey,definition,fail,retry]);
  const eligibleRoutes=routes?.key===routingKey?routes.rows:[],selectedRoute=eligibleRoutes.find(r=>r.assigneeId===draft.assigneeId&&r.reviewerId===draft.reviewerId);
  const workers=[...new Map(eligibleRoutes.map(r=>[r.assigneeId,{value:r.assigneeId,label:r.assigneeName}])).values()],supervisors=eligibleRoutes.filter(r=>r.assigneeId===draft.assigneeId).map(r=>({value:r.reviewerId,label:r.reviewerName}));
- const canPreview=Boolean(definition&&calendar&&selectedRoute&&!routingBusy&&draft.assigneeId&&(internal?draft.teamId:draft.sellerIds.length)&&draft.frequency&&draft.localTime&&draft.missedRun&&draft.startDate&&draft.endDate&&draft.graceMinutes&&draft.reason.trim().length>=5);
+ const extrasReady=!management||(draft.extras.objective.trim().length>=8&&draft.extras.successCriteria.trim().length>=8&&draft.extras.deliverableLabel.trim().length>=5&&Number.isInteger(draft.extras.minimumEvidence)&&draft.extras.minimumEvidence>=(definition?.policy?.evidence?.minimumCount||0)&&draft.extras.minimumEvidence<=5);
+ const canPreview=Boolean(extrasReady&&definition&&calendar&&selectedRoute&&!routingBusy&&draft.assigneeId&&(internal?draft.teamId:draft.sellerIds.length)&&draft.frequency&&draft.localTime&&draft.missedRun&&draft.startDate&&draft.endDate&&draft.graceMinutes&&draft.reason.trim().length>=5);
  function input(){
   const extras=management?draft.extras:report?{brandConfigs:draft.sellerIds.map(sellerId=>({sellerId,walletAccountRef:ads?brand[sellerId]?.walletAccountRef||null:null,walletThresholdMinor:ads?brand[sellerId]?.walletThresholdMinor??null:null,destinationId:brand[sellerId]?.destinationId||null}))}:{};
   return {versionId:version.id,assigneeId:draft.assigneeId,reviewerId:selectedRoute.reviewerId,sellerIds:internal?[]:draft.sellerIds,...(internal?{teamId:draft.teamId}:{}),calendarId:calendar.id,calendarRevision:calendar.revision,frequency:draft.frequency,localTime:draft.localTime,weekdays:['WEEKLY','TWICE_WEEKLY'].includes(draft.frequency)?draft.weekdays:null,monthDay:draft.frequency==='MONTHLY'?draft.monthDay:null,missedRun:draft.missedRun,startDate:draft.startDate,endDate:draft.endDate,graceMinutes:draft.graceMinutes,reason:draft.reason,extras};
@@ -104,7 +109,7 @@ function ScheduleEditor({onDone,onClose,onRevoked}){
   <Alert type="info" showIcon message="Recurring admission is separate from the published execution definition." description="Choose the exact published workflow and its current calendar. Each approved local day creates at most one specialist task per template and employee. Enrollment covers at most 90 days; missed or closed dates are not automatically replayed."/>
   {error&&<Alert type="error" showIcon message={error} action={!pending&&<Button size="small" onClick={()=>setRetry(v=>v+1)}>Reload choices</Button>}/>}
   <fieldset disabled={disabled} className="r18-fieldset">
-   <Field label="Published execution version"><Select disabled={disabled} value={version?.id} placeholder="Choose a published specialist template" options={[...(version&&!versions.some(v=>v.id===version.id)?[version]:[]),...versions].map(v=>({value:v.id,label:v.name+' / '+human(v.profileKey)+' / v'+v.version}))} onChange={id=>setVersion(versions.find(v=>v.id===id)||version)}/></Field>
+   <Field label="Published execution version"><Select disabled={disabled||Boolean(initialVersion)} value={version?.id} placeholder="Choose a published specialist template" options={[...(version&&!versions.some(v=>v.id===version.id)?[version]:[]),...versions].map(v=>({value:v.id,label:v.name+' / '+human(v.profileKey)+' / v'+v.version}))} onChange={id=>setVersion(versions.find(v=>v.id===id)||version)}/></Field>
    <Pagination size="small" current={page} pageSize={pageSize} total={total} showSizeChanger={false} disabled={disabled} onChange={setPage}/>
    {loading&&<Spin/>}
    {definition&&calendar&&<>
@@ -132,7 +137,7 @@ function ScheduleEditor({onDone,onClose,onRevoked}){
       <Field label="Category"><Select disabled={disabled} value={draft.extras.category||undefined} options={choices(['GENERAL','RC_NEW_BRAND','RC_INVENTORY','VENDOR_COST_CHECK','DEAL_SUBMISSION','PICKUP_ADDRESS','LMS_TRAINING','STATUS_SHARING','OTHER'])} onChange={v=>extra('category',v)}/></Field>
       <Field label="Deliverable type"><Select disabled={disabled} value={draft.extras.deliverableKind||undefined} options={choices(['TEXT','DATE','BOOLEAN','DECIMAL'])} onChange={v=>extra('deliverableKind',v)}/></Field>
       <Field label="Deliverable label"><Input disabled={disabled} maxLength={180} value={draft.extras.deliverableLabel} onChange={e=>extra('deliverableLabel',e.target.value)}/></Field>
-      <Field label="Minimum evidence count"><InputNumber disabled={disabled} min={0} max={5} precision={0} value={draft.extras.minimumEvidence} onChange={v=>extra('minimumEvidence',v)}/></Field>
+      <Field label="Minimum evidence count"><InputNumber disabled={disabled} min={definition.policy.evidence?.minimumCount||0} max={5} precision={0} value={draft.extras.minimumEvidence} onChange={v=>extra('minimumEvidence',v)}/></Field>
      </div>
      <Field label="Objective"><Input.TextArea disabled={disabled} maxLength={1500} value={draft.extras.objective} onChange={e=>extra('objective',e.target.value)}/></Field>
      <Field label="Success criteria"><Input.TextArea disabled={disabled} maxLength={3000} value={draft.extras.successCriteria} onChange={e=>extra('successCriteria',e.target.value)}/></Field>
@@ -152,8 +157,8 @@ function ScheduleEditor({onDone,onClose,onRevoked}){
  </div>;
 }
 
-function Schedules(){
- const {setPageMeta}=useHeader(),[status,setStatus]=useState(null),[plans,setPlans]=useState([]),[page,setPage]=useState(1),[total,setTotal]=useState(0),[attempt,setAttempt]=useState(0),[loading,setLoading]=useState(true),[error,setError]=useState(''),[denied,setDenied]=useState(false),[creating,setCreating]=useState(false),[selected,setSelected]=useState(null),[detail,setDetail]=useState(null),[stopReason,setStopReason]=useState(''),[pendingStop,setPendingStop]=useState(null),[busy,setBusy]=useState(false);
+function Schedules({initialVersion=null}){
+ const {setPageMeta}=useHeader(),[status,setStatus]=useState(null),[plans,setPlans]=useState([]),[page,setPage]=useState(1),[total,setTotal]=useState(0),[attempt,setAttempt]=useState(0),[loading,setLoading]=useState(true),[error,setError]=useState(''),[denied,setDenied]=useState(false),[creating,setCreating]=useState(Boolean(initialVersion)),[selected,setSelected]=useState(null),[detail,setDetail]=useState(null),[stopReason,setStopReason]=useState(''),[pendingStop,setPendingStop]=useState(null),[busy,setBusy]=useState(false);
  const stopLock=useRef(false);
  const deny=useCallback(()=>{setDenied(true);setPlans([]);setStatus(null);setDetail(null);setSelected(null);setCreating(false);setPendingStop(null);setError('Your current task management access is unavailable.');},[]);
  const fail=useCallback(e=>{if(revoked(e))deny();else setError(e.message||'Schedule operation failed.');},[deny]);
@@ -190,7 +195,7 @@ function Schedules(){
     <Pagination current={page} pageSize={pageSize} total={total} showSizeChanger={false} onChange={setPage}/>
    </div>
   </Card>
-  <Drawer title="Approve recurring workflow" open={creating} onClose={()=>setCreating(false)} width="min(900px, 100vw)" destroyOnHidden={false} closable={false} maskClosable={false} keyboard={false}>{creating&&<ScheduleEditor onRevoked={deny} onClose={()=>setCreating(false)} onDone={()=>{setCreating(false);setAttempt(v=>v+1);}}/>}</Drawer>
+  <Drawer title="Approve recurring workflow" open={creating&&status?.enabled===true&&status?.automaticAdmission===true} onClose={()=>setCreating(false)} width="min(900px, 100vw)" destroyOnHidden={false} closable={false} maskClosable={false} keyboard={false}>{creating&&status?.enabled===true&&status?.automaticAdmission===true&&<ScheduleEditor initialVersion={initialVersion} onRevoked={deny} onClose={()=>setCreating(false)} onDone={()=>{setCreating(false);setAttempt(v=>v+1);}}/>}</Drawer>
   <Drawer title="Schedule history" open={Boolean(selected)} width="min(1050px, 100vw)" onClose={()=>{if(!pendingStop&&!busy){setSelected(null);setDetail(null);}}} maskClosable={!pendingStop&&!busy} closable={!pendingStop&&!busy} keyboard={!pendingStop&&!busy}>
    {detail?<div className="r18-stack">
     <Space wrap><State value={detail.state}/><Typography.Text strong>{human(detail.profileKey)}</Typography.Text><Typography.Text>{human(detail.config.frequency)} / {detail.config.localTime}</Typography.Text></Space>
@@ -206,6 +211,7 @@ function Schedules(){
 }
 export default function RecurringTasksPage(){
  const {user,hasPermission}=useAuth();const identity=user?.id||user?.Id||user?._id||'unknown';
+ const [params]=useSearchParams();const initialVersion=scheduleSelection(params);
  if(!hasPermission('tasks_view')||!hasPermission('tasks_manage'))return <Alert type="error" showIcon message="Current task management permission required."/>;
- return <Schedules key={String(identity)}/>;
+ return <Schedules key={String(identity)+':'+(initialVersion?.id||'directory')} initialVersion={initialVersion}/>;
 }
