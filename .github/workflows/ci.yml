@@ -85,7 +85,7 @@ jobs:
           cache-dependency-path: backend/package-lock.json
       - name: Release-gate contracts and shell syntax
         run: |
-          node --test .github/scripts/release-ci-gate.test.cjs backend/testUtils/legacyPemsBootstrap.node.cjs
+          node --test .github/scripts/release-ci-gate.test.cjs backend/testUtils/legacyPemsBootstrap.node.cjs backend/testUtils/nodeSchemaAlign.node.cjs
           bash -n .github/scripts/production-deploy.sh
           bash -n .github/scripts/ci-docker-startup.sh
       - name: Install
