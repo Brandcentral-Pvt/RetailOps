@@ -38,7 +38,28 @@ module.exports = {
         ALTER TABLE PemsTaskInstances ADD LastSlaBreachAt DATETIME2 NULL;
     `);
 
-    // ── Event-store integrity: unique (TaskInstanceId, Version) ──
+    // Own the event-store prerequisite before creating its indexes. The
+    // runtime initializer runs only after mandatory startup migrations.
+    // Match the established event store and migration 120 contract exactly.
+    await pool.request().query(`
+      IF OBJECT_ID('dbo.PemsTaskEvents','U') IS NULL
+      BEGIN
+        CREATE TABLE dbo.PemsTaskEvents(
+          Id varchar(24) PRIMARY KEY,
+          TaskInstanceId varchar(24) NOT NULL,
+          EventType varchar(50) NOT NULL,
+          FromStatus varchar(50), ToStatus varchar(50), ActorId varchar(24),
+          ActorName nvarchar(255), Payload nvarchar(max),
+          Version int NOT NULL DEFAULT 1,
+          CreatedAt datetime2 DEFAULT dbo.GetEnvDate()
+        );
+        CREATE INDEX IX_PemsTaskEvents_TaskId ON dbo.PemsTaskEvents(TaskInstanceId,Version);
+        CREATE INDEX IX_PemsTaskEvents_Type ON dbo.PemsTaskEvents(EventType);
+        CREATE INDEX IX_PemsTaskEvents_CreatedAt ON dbo.PemsTaskEvents(CreatedAt DESC);
+      END;
+    `);
+
+    // Event-store integrity: unique (TaskInstanceId, Version).
     await pool.request().query(`
       IF NOT EXISTS (
         SELECT 1 FROM sys.indexes

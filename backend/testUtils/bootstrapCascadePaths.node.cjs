@@ -30,7 +30,9 @@ test('all declared bootstrap index keys and included columns exist in the base t
   }
   tables.set(m[1].toLowerCase(),cols);
  }
- assert.ok(tables.size>=60,'bootstrap table inventory is incomplete');
+ assert.ok(tables.size>=58,'bootstrap table inventory is incomplete');
+ assert.ok(!tables.has('pemsnotifications'),'notifications must be owned by the numbered PEMS migration');
+ assert.ok(!tables.has('pemsassignmentrules'),'assignment rules must be owned by the numbered PEMS migration');
  let count=0;
  for(const index of sql.matchAll(/CREATE\s+(?:UNIQUE\s+)?(?:NONCLUSTERED\s+|CLUSTERED\s+)?INDEX\s+(\w+)\s+ON\s+(?:dbo\.)?(\w+)\s*\(([^)]*)\)(?:\s*INCLUDE\s*\(([^)]*)\))?/gi)){
   count++;

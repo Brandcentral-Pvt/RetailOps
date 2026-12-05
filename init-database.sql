@@ -1075,25 +1075,8 @@ BEGIN
 END
 GO
 
--- PemsNotifications
-IF OBJECT_ID(N'dbo.PemsNotifications', N'U') IS NULL
-BEGIN
-    CREATE TABLE PemsNotifications (
-        Id VARCHAR(50) PRIMARY KEY,
-        TaskInstanceId VARCHAR(50),
-        UserId VARCHAR(50) NOT NULL,
-        Type NVARCHAR(50) NOT NULL,
-        Title NVARCHAR(300) NOT NULL,
-        Message NVARCHAR(MAX),
-        IsRead BIT NOT NULL DEFAULT 0,
-        ActionUrl NVARCHAR(500),
-        CreatedAt DATETIME2 NOT NULL DEFAULT dbo.GetEnvDate(),
-        CONSTRAINT FK_PemsNotif_Instance FOREIGN KEY (TaskInstanceId) REFERENCES TaskInstances(Id)
-    );
-    CREATE INDEX IX_PemsNotif_User ON PemsNotifications(UserId, IsRead, CreatedAt DESC);
-    PRINT 'Created PemsNotifications';
-END
-GO
+-- PemsNotifications is created by its numbered PEMS migration after the
+-- authoritative PemsTaskInstances/PemsTaskTemplates tables exist.
 
 -- PemsScorecards
 IF OBJECT_ID(N'dbo.PemsScorecards', N'U') IS NULL
@@ -1225,26 +1208,8 @@ BEGIN
 END
 GO
 
--- PemsAssignmentRules
-IF OBJECT_ID(N'dbo.PemsAssignmentRules', N'U') IS NULL
-BEGIN
-    CREATE TABLE PemsAssignmentRules (
-        Id VARCHAR(50) PRIMARY KEY,
-        TemplateId VARCHAR(24) NOT NULL,
-        AssignmentMode NVARCHAR(20) NOT NULL DEFAULT 'manual',
-        AutoAssignStrategy NVARCHAR(30) DEFAULT 'lowest_workload',
-        ReviewerId VARCHAR(50),
-        BackupReviewerId VARCHAR(50),
-        EscalationHours INT DEFAULT 24,
-        EscalationReviewerId VARCHAR(50),
-        ApprovalLevel NVARCHAR(20) DEFAULT 'single',
-        QualityScoreRequired BIT NOT NULL DEFAULT 0,
-        CreatedAt DATETIME2 NOT NULL DEFAULT dbo.GetEnvDate(),
-        CONSTRAINT FK_AssignRule_Template FOREIGN KEY (TemplateId) REFERENCES TaskTemplates(Id)
-    );
-    PRINT 'Created PemsAssignmentRules';
-END
-GO
+-- PemsAssignmentRules is created by its numbered PEMS migration after the
+-- authoritative PemsTaskInstances/PemsTaskTemplates tables exist.
 
 -- ============================================================
 -- ALERTS & WEBHOOKS

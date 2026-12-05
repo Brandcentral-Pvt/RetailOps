@@ -103,7 +103,7 @@ const migrations = [
     CompletedBy VARCHAR(50),
     CreatedAt DATETIME2 NOT NULL DEFAULT dbo.GetEnvDate(),
     CONSTRAINT FK_PemsActivity_SubTask FOREIGN KEY (SubTaskId) REFERENCES PemsSubTasks(Id) ON DELETE CASCADE,
-    CONSTRAINT FK_PemsActivity_Instance FOREIGN KEY (TaskInstanceId) REFERENCES PemsTaskInstances(Id) ON DELETE CASCADE
+    CONSTRAINT FK_PemsActivity_Instance FOREIGN KEY (TaskInstanceId) REFERENCES PemsTaskInstances(Id) ON DELETE NO ACTION
   )`,
 
   `IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'PemsEvidence')
@@ -182,25 +182,15 @@ const migrations = [
    CREATE NONCLUSTERED INDEX IX_PemsAudit_CreatedAt ON PemsTaskAuditLogs(CreatedAt)`,
 ];
 
-async function runMigration() {
-  const pool = await getPool();
-  let success = 0, failed = 0;
+// Each statement already has an idempotent existence guard. A real SQL
+// failure must propagate to the numbered runner; otherwise it records a
+// successful receipt for a partially installed schema.
+async function runMigration(existingPool) {
+  const pool = existingPool || await getPool();
   for (let i = 0; i < migrations.length; i++) {
-    try {
-      await pool.request().query(migrations[i]);
-      success++;
-      console.log(`  ✅ Migration ${i + 1}/${migrations.length}`);
-    } catch (err) {
-      if (err.message.includes('already exists') || err.message.includes('There is already') || err.message.includes('duplicate')) {
-        success++;
-        console.log(`  ⏭️  Migration ${i + 1}/${migrations.length} (exists)`);
-      } else {
-        failed++;
-        console.error(`  ❌ Migration ${i + 1}: ${err.message.substring(0, 120)}`);
-      }
-    }
+    await pool.request().query(migrations[i]);
+    console.log(`  PEMS migration ${i + 1}/${migrations.length} complete`);
   }
-  console.log(`\nPEMS Migration: ${success} ok, ${failed} failed`);
 }
 
-module.exports = { runMigration, migrations };
+module.exports = { up: runMigration, runMigration, migrations };
