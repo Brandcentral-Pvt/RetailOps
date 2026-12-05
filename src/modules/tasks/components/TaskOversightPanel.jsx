@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useImperativeHandle, useRef, useState } from 'react';
 import { Alert, Button, Card, Col, Collapse, Descriptions, Drawer, Empty, Input, Progress, Row, Select, Space, Spin, Statistic, Table, Tag, Typography } from 'antd';
 import { AuditOutlined, CheckCircleOutlined, ClockCircleOutlined, DownloadOutlined, FileTextOutlined, InfoCircleOutlined, ReloadOutlined, SearchOutlined, TeamOutlined } from '@ant-design/icons';
 import { useSearchParams } from 'react-router-dom';
@@ -148,8 +148,7 @@ export default function TaskOversightPanel({ mode, leaveGuardRef, searchParams }
   const commandLock = useRef(false);
   const currentDetail = useRef(detail);
   const localWork = useRef(false);
-  currentDetail.current = detail;
-  localWork.current = Boolean(Object.values(dirty).some(Boolean) || pending);
+  useLayoutEffect(()=>{currentDetail.current=detail;localWork.current=Boolean(Object.values(dirty).some(Boolean)||pending);},[detail,dirty,pending]);
   const review = mode === 'reviews';
   const reports = mode === 'reports';
   const title = review ? 'Review Queue' : reports ? 'Task Reports' : 'Operations Center';

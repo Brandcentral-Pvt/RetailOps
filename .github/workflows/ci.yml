@@ -83,6 +83,11 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
           cache-dependency-path: backend/package-lock.json
+      - name: Release-gate contracts and shell syntax
+        run: |
+          node --test .github/scripts/release-ci-gate.test.cjs backend/testUtils/legacyPemsBootstrap.node.cjs backend/testUtils/nodeSchemaAlign.node.cjs
+          bash -n .github/scripts/production-deploy.sh
+          bash -n .github/scripts/ci-docker-startup.sh
       - name: Install
         id: install
         working-directory: backend
@@ -191,6 +196,8 @@ jobs:
           tags: retail-ops-backend:test
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Validate bootstrap foreign-key and index definitions
+        run: node --test backend/testUtils/bootstrapCascadePaths.node.cjs
       - name: Start against disposable SQL Server and Redis
         shell: bash
         run: |
@@ -199,5 +206,5 @@ jobs:
 
   tasks-release-acceptance:
     name: Tasks release acceptance
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
     uses: ./.github/workflows/tasks-r21-production.yml

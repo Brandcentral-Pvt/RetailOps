@@ -194,7 +194,9 @@ describe('immutable export', () => {
       expect(first.fileHash).toBe(a.fileHash);
       expect(first.fileName).toBe('oos-export-v2.xlsx');
       expect(second.storagePath).not.toBe(first.storagePath);
-      expect(fs.readFileSync(first.storagePath)).toEqual(a.buffer);
+      expect(Buffer.isBuffer(a.buffer)).toBe(true);
+      expect(Buffer.compare(fs.readFileSync(first.storagePath),a.buffer)).toBe(0);
+      expect(Buffer.compare(fs.readFileSync(second.storagePath),b.buffer)).toBe(0);
       expect(a.version).toBe(2);
     } finally {
       for (const path of writtenPaths) fs.rmSync(path, { force: true });

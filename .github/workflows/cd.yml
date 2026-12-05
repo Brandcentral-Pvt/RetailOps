@@ -11,6 +11,8 @@ permissions:
 concurrency:
   group: deploy-production
   cancel-in-progress: false
+env:
+  DEPLOY_BRANCH: main
 jobs:
   pre-deploy:
     name: Verify exact main CI revision
@@ -19,39 +21,23 @@ jobs:
     timeout-minutes: 5
     outputs:
       sha: ${{ steps.gate.outputs.sha }}
+      run_id: ${{ steps.gate.outputs.run_id }}
+      attempt: ${{ steps.gate.outputs.attempt }}
     steps:
-      - name: Verify successful main-push CI and current revision
+      - name: Checkout exact target
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+      - name: Verify successful push CI and current revision
         id: gate
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          EVENT: ${{ github.event_name }}
-          EVENT_RUN: ${{ github.event.workflow_run.id }}
           EVENT_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
-        run: |
-          set -euo pipefail
-          [[ "$EVENT_SHA" =~ ^[0-9a-f]{40}$ ]]
-          main_sha="$(gh api "repos/$REPO/git/ref/heads/main" --jq '.object.sha')"
-          test "$main_sha" = "$EVENT_SHA"
-          run="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=$main_sha&per_page=1" --jq '.workflow_runs[0]')"
-          jq -e --arg sha "$main_sha" --arg repo "$REPO" '
-            .path == ".github/workflows/ci.yml" and .name == "CI Pipeline" and
-            .head_sha == $sha and .head_branch == "main" and .event == "push" and
-            .head_repository.full_name == $repo and .status == "completed" and .conclusion == "success"
-          ' <<< "$run" >/dev/null
-          run_id="$(jq -r '.id' <<< "$run")"
-          if [[ "$EVENT" == workflow_run ]]; then test "$run_id" = "$EVENT_RUN"; fi
-          jobs="$(gh api --paginate "repos/$REPO/actions/runs/$run_id/jobs?per_page=100" --jq '.jobs[] | {name,conclusion}' | jq -s '.')"
-          jq -e '
-            def passed($name): any(.[]; .name == $name and .conclusion == "success");
-            passed("Frontend CI") and passed("Backend CI") and passed("Security Audit") and
-            passed("Docker Build and Database Startup") and
-            passed("Tasks release acceptance / contracts") and
-            passed("Tasks release acceptance / sql-performance") and
-            passed("Tasks release acceptance / clean-release")
-          ' <<< "$jobs" >/dev/null
-          echo "sha=$main_sha" >> "$GITHUB_OUTPUT"
+          EXPECTED_CI_RUN: ${{ github.event.workflow_run.id }}
+          EXPECTED_CI_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: node .github/scripts/release-ci-gate.cjs
   deploy:
     name: Deploy verified revision to VPS
     needs: pre-deploy
@@ -80,7 +66,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          EVENT_SHA: ${{ needs.pre-deploy.outputs.sha }}
           TARGET_SHA: ${{ needs.pre-deploy.outputs.sha }}
+          EXPECTED_CI_RUN: ${{ needs.pre-deploy.outputs.run_id }}
+          EXPECTED_CI_ATTEMPT: ${{ needs.pre-deploy.outputs.attempt }}
           QUEUE_MIGRATION_APPROVED_SHA: ${{ vars.QUEUE_MIGRATION_APPROVED_SHA }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
@@ -89,7 +78,8 @@ jobs:
           DEPLOY_HEALTH_URL: ${{ vars.DEPLOY_HEALTH_URL }}
         run: |
           set -euo pipefail
-          test "$(gh api "repos/$REPO/git/ref/heads/main" --jq '.object.sha')" = "$TARGET_SHA"
+          # Revalidate the exact CI attempt after any environment approval delay.
+          node .github/scripts/release-ci-gate.cjs
           bash .github/scripts/production-deploy.sh deploy
       - name: Remove SSH key material
         if: always()

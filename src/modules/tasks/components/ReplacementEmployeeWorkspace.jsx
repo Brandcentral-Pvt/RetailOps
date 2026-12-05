@@ -105,7 +105,7 @@ export default function ReplacementEmployeeWorkspace({standalone=false,selectedT
   const [itemDraft,setItemDraft]=useState(false),[itemDraftReset,setItemDraftReset]=useState(0);
   const generation=useRef(0),detailGeneration=useRef(0),syncGeneration=useRef(0),commandLock=useRef(false),accessLost=useRef(false);
   const current=useRef({detailId,detail,drafts,pending,detailLoading,itemDraft});
-  current.current={detailId,detail,drafts,pending,detailLoading,itemDraft};
+  useLayoutEffect(()=>{current.current={detailId,detail,drafts,pending,detailLoading,itemDraft};},[detailId,detail,drafts,pending,detailLoading,itemDraft]);
   const hasLocalWork=Boolean(Object.keys(drafts).length||pending||itemDraft);
   const canLeave=useCallback(nextId=>{
     if(nextId!==undefined&&(nextId||null)===detailId)return true;

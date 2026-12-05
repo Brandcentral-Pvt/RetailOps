@@ -4,6 +4,7 @@ key="$RUNNER_TEMP/retailops-deploy-key"
 hosts="$RUNNER_TEMP/retailops-known-hosts"
 fail(){ printf '::error::%s\n' "$1" >&2; exit 1; }
 validate_settings(){
+  [[ "${DEPLOY_BRANCH:-}" == main || "${DEPLOY_BRANCH:-}" == develop ]] || fail 'DEPLOY_BRANCH must be main or develop.'
   [[ "${DEPLOY_HOST:-}" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || fail 'DEPLOY_HOST is missing or invalid.'
   [[ "${DEPLOY_USER:-}" =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]] || fail 'DEPLOY_USER is missing or invalid.'
   [[ "${DEPLOY_PM2_APP:-}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || fail 'Set DEPLOY_PM2_APP to the existing verified PM2 process name.'
@@ -31,19 +32,20 @@ case "${1:-}" in
     [[ "$queue_approval" == none || "$queue_approval" =~ ^[0-9a-f]{40}$ ]] || fail 'Invalid queue migration approval SHA.'
     ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
       -o UserKnownHostsFile="$hosts" -o ConnectTimeout=15 -i "$key" \
-      "$DEPLOY_USER@$DEPLOY_HOST" bash -s -- "$TARGET_SHA" "$DEPLOY_PATH" "$DEPLOY_PM2_APP" "$queue_approval" <<'REMOTE'
+      "$DEPLOY_USER@$DEPLOY_HOST" bash -s -- "$TARGET_SHA" "$DEPLOY_PATH" "$DEPLOY_PM2_APP" "$queue_approval" "$DEPLOY_BRANCH" <<'REMOTE'
 set -euo pipefail
-target="$1"; path="$2"; app="$3"; queue_approval="$4"
+target="$1"; path="$2"; app="$3"; queue_approval="$4"; branch="$5"
+[[ "$branch" == main || "$branch" == develop ]]
 cd "$path"
 test "$(git rev-parse --is-inside-work-tree)" = true
-test "$(git symbolic-ref --short HEAD)" = main
+test "$(git symbolic-ref --short HEAD)" = "$branch"
 git diff --quiet && git diff --cached --quiet || { echo 'Tracked local changes: deployment refused.' >&2; exit 1; }
 command -v node >/dev/null
 command -v pm2 >/dev/null
 test "$(node -p 'process.versions.node.split(".")[0]')" = 22
 pm2 describe "$app" >/dev/null 2>&1 || { echo 'Configured PM2 application does not exist.' >&2; exit 1; }
-git fetch origin refs/heads/main:refs/remotes/origin/main
-test "$(git rev-parse refs/remotes/origin/main)" = "$target"
+git fetch origin "refs/heads/$branch:refs/remotes/origin/$branch"
+test "$(git rev-parse "refs/remotes/origin/$branch")" = "$target"
 previous="$(git rev-parse HEAD)"
 git merge-base --is-ancestor "$previous" "$target"
 # Major queue format upgrades require a separately approved production drain/backup plan.

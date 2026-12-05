@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Form, Input, Radio, Space, Typography } from 'antd';
 import { CheckOutlined, RollbackOutlined } from '@ant-design/icons';
 
@@ -10,7 +10,7 @@ export default function TaskReviewDecisionPanel({ detail, busy, stale, onDecisio
   const [feedback, setFeedback] = useState('');
   const [validation, setValidation] = useState('');
   const dirtyChanged = useRef(onDirtyChange);
-  dirtyChanged.current = onDirtyChange;
+  useLayoutEffect(()=>{dirtyChanged.current=onDirtyChange;},[onDirtyChange]);
   const review = detail.review;
   const editable = review?.canDecide === true;
   const blocked = busy || stale || !editable;

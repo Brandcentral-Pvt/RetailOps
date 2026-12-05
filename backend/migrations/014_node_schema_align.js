@@ -59,21 +59,40 @@ function parseInserts(file) {
   return out;
 }
 
+// sys.columns returns flat, column-specific metadata, not a nested type.
+// Never substitute a type or length for an unknown/unsupported SQL type.
 function fullTypeName(c) {
-  const len = c.type.max_length;
-  let base = c.type.name;
-  if (c.type.name === 'nchar' || c.type.name === 'nvarchar') base += len >= 4000 && c.type.name === 'nvarchar' && len === -1 ? '(MAX)' : `(${len / 2})`;
-  else if (c.type.name === 'char' || c.type.name === 'varchar') base += len === -1 ? '(MAX)' : `(${len})`;
-  else if (c.type.name === 'binary' || c.type.name === 'varbinary') base += len === -1 ? '(MAX)' : `(${len})`;
-  else if (c.type.name === 'decimal' || c.type.name === 'numeric') base += `(${c.precision},${c.scale})`;
-  else if (c.type.name === 'datetime2' || c.type.name === 'datetimeoffset') base += `(${c.scale})`;
-  else if (c.type.name === 'time') base += `(${c.scale})`;
-  // in v1.3+ mssql returns user_type_id for custom types; if the base type is
-  // a user-defined alias, fall back to a conservative NVARCHAR length
-  if (!/^(bit|int|bigint|smallint|tinyint|money|smallmoney|decimal|numeric|real|float|date|datetime2|datetime|smalldatetime|datetimeoffset|time|char|varchar|nchar|nvarchar|binary|varbinary|uniqueidentifier|text|ntext|image)$/i.test(c.type.name)) {
+  const type = typeof c.TypeName === 'string' ? c.TypeName.toLowerCase() : '';
+  const len = c.max_length, precision = c.precision, scale = c.scale;
+  const validInt = (n,min,max) => Number.isInteger(n) && n>=min && n<=max;
+  if (c.IsUserDefined) return null;
+  let base = type.toUpperCase();
+  if (['nchar','nvarchar','char','varchar','binary','varbinary'].includes(type)) {
+    if (len === -1) {
+      if (!['nvarchar','varchar','varbinary'].includes(type)) return null;
+      base += '(MAX)';
+    } else {
+      const unicode = type === 'nchar' || type === 'nvarchar';
+      if (!validInt(len,1,8000) || (unicode && len%2!==0)) return null;
+      base += '('+(unicode?len/2:len)+')';
+    }
+  } else if (type === 'decimal' || type === 'numeric') {
+    if (!validInt(precision,1,38) || !validInt(scale,0,precision)) return null;
+    base += '('+precision+','+scale+')';
+  } else if (['datetime2','datetimeoffset','time'].includes(type)) {
+    if (!validInt(scale,0,7)) return null;
+    base += '('+scale+')';
+  } else if (type === 'float') {
+    if (!validInt(precision,1,53)) return null;
+    base += '('+precision+')';
+  } else if (!/^(bit|int|bigint|smallint|tinyint|money|smallmoney|real|date|datetime|smalldatetime|uniqueidentifier|text|ntext|image)$/.test(type)) {
     return null;
   }
-  return base.toUpperCase();
+  if (c.collation_name) {
+    if (!/^[A-Za-z0-9_]+$/.test(c.collation_name)) return null;
+    base += ' COLLATE '+c.collation_name;
+  }
+  return base;
 }
 
 function defaultValueFor(type) {
@@ -127,11 +146,14 @@ module.exports = {
                   FROM sys.foreign_key_columns fk
                  WHERE (fk.parent_object_id = c.object_id AND fk.parent_column_id = c.column_id)
                     OR (fk.referenced_object_id = c.object_id AND fk.referenced_column_id = c.column_id)) AS IsFk,
-               ty.max_length, ty.precision, ty.scale
+               c.max_length, c.precision, c.scale, c.collation_name,
+               c.is_computed, ty.is_user_defined AS IsUserDefined,
+               (SELECT CAST(COUNT(*) AS INT) FROM sys.foreign_key_columns fk
+                 WHERE fk.referenced_object_id = c.object_id AND fk.referenced_column_id = c.column_id) AS IsReferencedKey
         FROM sys.columns c
         JOIN sys.tables tbl ON tbl.object_id = c.object_id
         JOIN sys.types ty ON ty.user_type_id = c.user_type_id
-        WHERE tbl.name = @t
+        WHERE tbl.schema_id = SCHEMA_ID('dbo') AND tbl.name = @t
       `);
       meta[t] = r.recordset;
     }
@@ -143,27 +165,28 @@ module.exports = {
 
     for (const [table, list] of Object.entries(insertsByTable)) {
       const cols = meta[table] || [];
-      const required = cols.filter(c => !c.is_identity && !c.is_nullable && !c.default_object_id);
+      const required = cols.filter(c => !c.is_identity && !c.is_computed && !c.is_nullable && !c.default_object_id);
       if (!required.length) continue;
 
       const omitted = new Set();
       for (const ins of list) {
         if (ins.noColumnList) continue;
-        const provided = new Set(ins.cols);
-        for (const c of required) if (!provided.has(c.name)) omitted.add(c.name);
+        const provided = new Set(ins.cols.map(name=>name.toLowerCase()));
+        for (const c of required) if (!provided.has(c.name.toLowerCase())) omitted.add(c.name);
       }
       if (!omitted.size) continue;
 
       for (const c of required) {
         if (!omitted.has(c.name)) continue;
         if (c.IsPk) { skipped.push({ table, col: c.name, reason: 'PRIMARY KEY — cannot default' }); continue; }
+        if (c.IsReferencedKey) { skipped.push({ table, col: c.name, reason: 'Referenced key must retain its nullability' }); continue; }
         if (c.IsFk) {
           const full = fullTypeName(c);
           if (full) makeNullable.push({ table, col: c.name, ddl: `${full} NULL` });
           else skipped.push({ table, col: c.name, reason: `FK column with unsupported type '${c.TypeName}'` });
           continue;
         }
-        const expr = defaultValueFor(c.TypeName);
+        const expr = c.IsUserDefined ? null : defaultValueFor(String(c.TypeName).toLowerCase());
         if (expr === null) { skipped.push({ table, col: c.name, reason: `unsupported type '${c.TypeName}'` }); continue; }
         addDefault.push({ table, col: c.name, expr });
       }
@@ -184,7 +207,7 @@ module.exports = {
                SELECT 1 FROM sys.default_constraints dc
                JOIN sys.columns c ON c.object_id = dc.parent_object_id AND c.column_id = dc.parent_column_id
                JOIN sys.tables t ON t.object_id = c.object_id
-               WHERE t.name = @table AND c.name = @col
+               WHERE t.schema_id = SCHEMA_ID('dbo') AND t.name = @table AND c.name = @col
              )
           BEGIN
             EXEC sp_executesql @ddl;
@@ -204,7 +227,7 @@ module.exports = {
              AND EXISTS (
                SELECT 1 FROM sys.columns c
                JOIN sys.tables t ON t.object_id = c.object_id
-               WHERE t.name = @table AND c.name = @col AND c.is_nullable = 0 AND c.is_identity = 0
+               WHERE t.schema_id = SCHEMA_ID('dbo') AND t.name = @table AND c.name = @col AND c.is_nullable = 0 AND c.is_identity = 0
              )
           BEGIN
             EXEC sp_executesql @ddl;

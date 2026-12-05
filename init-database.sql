@@ -1075,25 +1075,8 @@ BEGIN
 END
 GO
 
--- PemsNotifications
-IF OBJECT_ID(N'dbo.PemsNotifications', N'U') IS NULL
-BEGIN
-    CREATE TABLE PemsNotifications (
-        Id VARCHAR(50) PRIMARY KEY,
-        TaskInstanceId VARCHAR(50),
-        UserId VARCHAR(50) NOT NULL,
-        Type NVARCHAR(50) NOT NULL,
-        Title NVARCHAR(300) NOT NULL,
-        Message NVARCHAR(MAX),
-        IsRead BIT NOT NULL DEFAULT 0,
-        ActionUrl NVARCHAR(500),
-        CreatedAt DATETIME2 NOT NULL DEFAULT dbo.GetEnvDate(),
-        CONSTRAINT FK_PemsNotif_Instance FOREIGN KEY (TaskInstanceId) REFERENCES TaskInstances(Id)
-    );
-    CREATE INDEX IX_PemsNotif_User ON PemsNotifications(UserId, IsRead, CreatedAt DESC);
-    PRINT 'Created PemsNotifications';
-END
-GO
+-- PemsNotifications is created by its numbered PEMS migration after the
+-- authoritative PemsTaskInstances/PemsTaskTemplates tables exist.
 
 -- PemsScorecards
 IF OBJECT_ID(N'dbo.PemsScorecards', N'U') IS NULL
@@ -1225,26 +1208,8 @@ BEGIN
 END
 GO
 
--- PemsAssignmentRules
-IF OBJECT_ID(N'dbo.PemsAssignmentRules', N'U') IS NULL
-BEGIN
-    CREATE TABLE PemsAssignmentRules (
-        Id VARCHAR(50) PRIMARY KEY,
-        TemplateId VARCHAR(24) NOT NULL,
-        AssignmentMode NVARCHAR(20) NOT NULL DEFAULT 'manual',
-        AutoAssignStrategy NVARCHAR(30) DEFAULT 'lowest_workload',
-        ReviewerId VARCHAR(50),
-        BackupReviewerId VARCHAR(50),
-        EscalationHours INT DEFAULT 24,
-        EscalationReviewerId VARCHAR(50),
-        ApprovalLevel NVARCHAR(20) DEFAULT 'single',
-        QualityScoreRequired BIT NOT NULL DEFAULT 0,
-        CreatedAt DATETIME2 NOT NULL DEFAULT dbo.GetEnvDate(),
-        CONSTRAINT FK_AssignRule_Template FOREIGN KEY (TemplateId) REFERENCES TaskTemplates(Id)
-    );
-    PRINT 'Created PemsAssignmentRules';
-END
-GO
+-- PemsAssignmentRules is created by its numbered PEMS migration after the
+-- authoritative PemsTaskInstances/PemsTaskTemplates tables exist.
 
 -- ============================================================
 -- ALERTS & WEBHOOKS
@@ -1263,7 +1228,10 @@ BEGIN
         Metadata NVARCHAR(MAX),
         CreatedAt DATETIME2 NOT NULL DEFAULT dbo.GetEnvDate(),
         UpdatedAt DATETIME2 NOT NULL DEFAULT dbo.GetEnvDate(),
-        CONSTRAINT FK_Alerts_Seller FOREIGN KEY (SellerId) REFERENCES Sellers(Id) ON DELETE CASCADE,
+        -- Sellers are retained (hard deletion is disabled by the seller service).
+        -- Keep the direct reference restrictive and the ASIN cascade intact;
+        -- otherwise Sellers -> Asins -> Alerts duplicates the direct cascade.
+        CONSTRAINT FK_Alerts_Seller FOREIGN KEY (SellerId) REFERENCES Sellers(Id) ON DELETE NO ACTION,
         CONSTRAINT FK_Alerts_Asin FOREIGN KEY (AsinId) REFERENCES Asins(Id) ON DELETE CASCADE
     );
     CREATE INDEX IX_Alerts_SellerId_CreatedAt ON Alerts(SellerId, CreatedAt DESC) INCLUDE (Severity, Message);
@@ -1725,7 +1693,7 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_WebhookLogs_WebhookId_
     CREATE INDEX IX_WebhookLogs_WebhookId_CreatedAt ON WebhookLogs(WebhookId, CreatedAt DESC);
 
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_Asins_Category_Seller_Covering' AND object_id = OBJECT_ID('dbo.Asins'))
-    CREATE INDEX IX_Asins_Category_Seller_Covering ON Asins(Category, SellerId) INCLUDE (AsinCode, Title, Price, BSR, LQS, Status, ImagesCount);
+    CREATE INDEX IX_Asins_Category_Seller_Covering ON Asins(Category, SellerId) INCLUDE (AsinCode, Title, Price, BSR, LqsScore, Status, ImagesCount);
 
 -- Trigger for AsinScrapeData UpdatedAt
 IF OBJECT_ID(N'dbo.trg_AsinScrapeData_UpdatedAt', N'TR') IS NOT NULL

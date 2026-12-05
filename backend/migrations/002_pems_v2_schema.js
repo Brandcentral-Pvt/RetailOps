@@ -89,25 +89,15 @@ const migrations = [
    CREATE NONCLUSTERED INDEX IX_PemsInstance_Department ON PemsTaskInstances(Department) INCLUDE (Status, DueDate)`,
 ];
 
-async function runMigration() {
-  const pool = await getPool();
-  let success = 0, failed = 0;
+// Each statement already has an idempotent existence guard. A real SQL
+// failure must propagate to the numbered runner; otherwise it records a
+// successful receipt for a partially installed schema.
+async function runMigration(existingPool) {
+  const pool = existingPool || await getPool();
   for (let i = 0; i < migrations.length; i++) {
-    try {
-      await pool.request().query(migrations[i]);
-      success++;
-      console.log(`  ✅ V2 Migration ${i + 1}/${migrations.length}`);
-    } catch (err) {
-      if (err.message.includes('already exists') || err.message.includes('duplicate')) {
-        success++;
-        console.log(`  ⏭️  V2 Migration ${i + 1} (exists)`);
-      } else {
-        failed++;
-        console.error(`  ❌ V2 Migration ${i + 1}: ${err.message.substring(0, 120)}`);
-      }
-    }
+    await pool.request().query(migrations[i]);
+    console.log(`  PEMS V2 migration ${i + 1}/${migrations.length} complete`);
   }
-  console.log(`\nPEMS V2 Migration: ${success} ok, ${failed} failed`);
 }
 
-module.exports = { runMigration, migrations };
+module.exports = { up: runMigration, runMigration, migrations };

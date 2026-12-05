@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Form, Input, Space, Table, Tag, Typography } from 'antd';
 import { DownloadOutlined } from '@ant-design/icons';
 import tasksApi from '../services/tasksApi';
@@ -18,9 +18,8 @@ export default function TaskSubmissionItems({ mode, taskId, submissionId, revisi
   const [drafts, setDrafts] = useState({});
   const [validation, setValidation] = useState('');
   const accessLost = useRef(onAccessLost);
-  accessLost.current = onAccessLost;
   const dirtyChanged = useRef(onDirtyChange);
-  dirtyChanged.current = onDirtyChange;
+  useLayoutEffect(()=>{accessLost.current=onAccessLost;dirtyChanged.current=onDirtyChange;},[onAccessLost,onDirtyChange]);
   const editable = mode === 'reviews' && review?.canDecide === true;
   const blocked = Boolean(busy || stale || !editable);
 
