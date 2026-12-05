@@ -197,7 +197,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Validate bootstrap foreign-key and index definitions
-        run: node --test backend/testUtils/bootstrapCascadePaths.node.cjs backend/testUtils/dockerHealthcheck.node.cjs
+        run: node --test backend/testUtils/bootstrapCascadePaths.node.cjs backend/testUtils/dockerHealthcheck.node.cjs backend/testUtils/healthRouteOrder.node.cjs
       - name: Start against disposable SQL Server and Redis
         shell: bash
         run: |
