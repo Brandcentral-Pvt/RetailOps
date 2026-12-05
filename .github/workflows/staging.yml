@@ -1,144 +1,98 @@
 name: Deploy to Staging
-
 on:
-  push:
+  workflow_run:
+    workflows: [CI Pipeline]
+    types: [completed]
     branches: [develop]
   workflow_dispatch:
-
+permissions:
+  contents: read
+  actions: read
 concurrency:
   group: deploy-staging
-  cancel-in-progress: true
-
+  cancel-in-progress: false
 env:
-  DEPLOY_PATH: /var/www/retail-ops-staging
-
+  DEPLOY_BRANCH: develop
 jobs:
-  # ─── Pre-deploy Checks ───────────────────────────────────────────────
   pre-deploy:
-    name: Pre-deploy Validation
+    name: Verify exact develop CI revision
+    if: ${{ (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'develop' && github.event.workflow_run.head_repository.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.gate.outputs.sha }}
+      run_id: ${{ steps.gate.outputs.run_id }}
+      attempt: ${{ steps.gate.outputs.attempt }}
     steps:
-      - name: Checkout
+      - name: Checkout exact target
         uses: actions/checkout@v4
         with:
-          fetch-depth: 1
-
-      - name: Validate secrets
-        run: |
-          if [ -z "${{ secrets.STAGING_SSH_PRIVATE_KEY }}" ]; then
-            echo "❌ STAGING_SSH_PRIVATE_KEY secret not set"
-            exit 1
-          fi
-          if [ -z "${{ secrets.STAGING_DEPLOY_HOST }}" ]; then
-            echo "❌ STAGING_DEPLOY_HOST secret not set"
-            exit 1
-          fi
-          if [ -z "${{ secrets.STAGING_DEPLOY_USER }}" ]; then
-            echo "❌ STAGING_DEPLOY_USER secret not set"
-            exit 1
-          fi
-          echo "✅ All required staging secrets present"
-
-  # ─── Deploy ──────────────────────────────────────────────────────────
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+      - name: Verify successful push CI and current revision
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          EXPECTED_CI_RUN: ${{ github.event.workflow_run.id }}
+          EXPECTED_CI_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: node .github/scripts/release-ci-gate.cjs
   deploy:
-    name: Deploy to Staging VPS
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    environment: staging
+    name: Deploy verified revision to staging VPS
     needs: pre-deploy
-
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: staging
     steps:
-      - name: Checkout
+      - name: Checkout exact approved revision
         uses: actions/checkout@v4
         with:
-          fetch-depth: 1
-
-      - name: Setup SSH
-        uses: webfactory/ssh-agent@v0.9.0
-        with:
-          ssh-private-key: ${{ secrets.STAGING_SSH_PRIVATE_KEY }}
-
-      - name: Deploy to Staging VPS
+          ref: ${{ needs.pre-deploy.outputs.sha }}
+          persist-credentials: false
+      - name: Validate deployment configuration and pinned SSH identity
+        shell: bash
         env:
-          HOST: ${{ secrets.STAGING_DEPLOY_HOST }}
-          USER: ${{ secrets.STAGING_DEPLOY_USER }}
-          DEPLOY_PATH: ${{ env.DEPLOY_PATH }}
-        run: |
-          set -e
-          mkdir -p ~/.ssh
-          ssh-keyscan -H $HOST >> ~/.ssh/known_hosts 2>/dev/null
-
-          echo "🚀 Deploying ${{ github.sha }} to staging at $HOST"
-
-          ssh $USER@$HOST << 'DEPLOY'
-          set -e
-
-          DEPLOY_PATH="${DEPLOY_PATH:-/var/www/retail-ops-staging}"
-
-          echo "📡 Pulling latest code..."
-          cd "$DEPLOY_PATH"
-          git fetch origin
-          git reset --hard origin/develop
-
-          echo "📦 Installing backend dependencies..."
-          cd backend
-          npm ci --omit=dev 2>&1 | tail -3
-
-          echo "🔄 Running database migrations..."
-          npm run migrate 2>&1 | tail -10 || echo "⚠️ No migrate script or migration failed"
-
-          echo "📁 Ensuring directories..."
-          mkdir -p logs uploads/exports uploads/temp
-
-          echo "🔄 Restarting API..."
-          pm2 restart brand-central-api-staging --update-env 2>/dev/null || \
-          pm2 start server.js --name brand-central-api-staging \
-            --max-memory-restart 2G \
-            --node-options="--max-old-space-size=2048" \
-            --env production
-
-          echo "💾 Saving PM2 state..."
-          pm2 save 2>/dev/null || true
-
-          echo "✅ Staging deploy complete"
-          pm2 status
-          DEPLOY
-
-      - name: Health check
+          SSH_PRIVATE_KEY: ${{ secrets.STAGING_SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.STAGING_SSH_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ secrets.STAGING_DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.STAGING_DEPLOY_USER }}
+          DEPLOY_PM2_APP: ${{ vars.STAGING_DEPLOY_PM2_APP }}
+          DEPLOY_PATH: ${{ vars.STAGING_DEPLOY_PATH || '/var/www/retail-ops-staging' }}
+          DEPLOY_HEALTH_URL: ${{ vars.STAGING_DEPLOY_HEALTH_URL }}
+        run: bash .github/scripts/production-deploy.sh validate
+      - name: Deploy and verify exact commit
+        shell: bash
         env:
-          HEALTH_URL: https://${{ secrets.STAGING_DEPLOY_HOST }}/api/health
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT_SHA: ${{ needs.pre-deploy.outputs.sha }}
+          TARGET_SHA: ${{ needs.pre-deploy.outputs.sha }}
+          EXPECTED_CI_RUN: ${{ needs.pre-deploy.outputs.run_id }}
+          EXPECTED_CI_ATTEMPT: ${{ needs.pre-deploy.outputs.attempt }}
+          QUEUE_MIGRATION_APPROVED_SHA: ${{ vars.STAGING_QUEUE_MIGRATION_APPROVED_SHA }}
+          DEPLOY_HOST: ${{ secrets.STAGING_DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.STAGING_DEPLOY_USER }}
+          DEPLOY_PM2_APP: ${{ vars.STAGING_DEPLOY_PM2_APP }}
+          DEPLOY_PATH: ${{ vars.STAGING_DEPLOY_PATH || '/var/www/retail-ops-staging' }}
+          DEPLOY_HEALTH_URL: ${{ vars.STAGING_DEPLOY_HEALTH_URL }}
         run: |
-          echo "⏳ Waiting for staging server..."
-          for i in 1 2 3 4 5 6; do
-            sleep 5
-            if curl -sf --max-time 10 "$HEALTH_URL" 2>/dev/null; then
-              echo "✅ Staging health check passed"
-              exit 0
-            fi
-            echo "⏳ Attempt $i/6..."
-          done
-          echo "❌ Staging health check failed after 6 attempts"
-          exit 1
-
-  # ─── Summary ─────────────────────────────────────────────────────────
-  summary:
-    name: Staging Deployment Summary
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    needs: deploy
-    if: always()
-
-    steps:
-      - name: Summary
+          set -euo pipefail
+          # Revalidate the exact CI attempt after any environment approval delay.
+          node .github/scripts/release-ci-gate.cjs
+          bash .github/scripts/production-deploy.sh deploy
+      - name: Remove SSH key material
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/retailops-deploy-key" "$RUNNER_TEMP/retailops-known-hosts"
+      - name: Deployment result
+        if: always()
+        shell: bash
+        env:
+          TARGET_SHA: ${{ needs.pre-deploy.outputs.sha }}
+          RESULT: ${{ job.status }}
         run: |
-          echo "🚀 Staging deployment summary"
-          echo "   Commit: ${{ github.sha }}"
-          echo "   Branch: develop"
-          echo "   Status: ${{ needs.deploy.result }}"
-          echo "   Time:   $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          if [ "${{ needs.deploy.result }}" = "success" ]; then
-            echo "✅ Staging deployment successful"
-          else
-            echo "❌ Staging deployment failed"
+          echo "Verified revision: $TARGET_SHA; deployment result: $RESULT" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$RESULT" != success ]]; then
+            echo "No automatic schema rollback. Follow the reviewed recovery runbook." >> "$GITHUB_STEP_SUMMARY"
           fi
