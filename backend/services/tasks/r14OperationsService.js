@@ -2,6 +2,8 @@
 const contracts=require('./canonicalContracts');
 const r25Scope=require('./r25Scope');
 const policy=require('./r14OperationsPolicy');
+const productivity=require('./r27ProductivityPolicy');
+const productivitySources=require('./r27ProductivitySources');
 const {makeAccess,grant,assertCapability}=require('./currentAccess');
 const {makePersistence,invalid,forbidden,error}=require('./corePersistence');
 const {makeControl}=require('../taskRuntimeControl');
@@ -45,7 +47,7 @@ function makeOperationsR14({sql,getPool,resolveAccessProfile,security,explicitSe
    )).recordset;
    return allowed.map(p=>policy.health(p,rows.find(r=>r.profileKey===p.profileKey),state,env));
  }
- function scopeRequest(tx,user,filters,now,epoch,exporting=false,internalReady=false){
+ function scopeRequest(tx,user,filters,now,epoch,exporting=false,internalReady=false,period=null){
    const p=tx.request().input('actor',sql.VarChar(50),user.Id)
      .input('now',sql.DateTime2(3),now).input('epoch',sql.Int,epoch)
      .input('profile',sql.VarChar(50),filters.profile).input('bucket',sql.VarChar(20),filters.bucket)
@@ -54,14 +56,23 @@ function makeOperationsR14({sql,getPool,resolveAccessProfile,security,explicitSe
      .input('actionSkip',sql.Int,(filters.actionPage-1)*filters.actionLimit).input('actionTake',sql.Int,filters.actionLimit)
      .input('ads',sql.Bit,grant(user,'adsreport_view')).input('targets',sql.Bit,grant(user,'targets_view'))
      .input('profiles',sql.NVarChar(sql.MAX),JSON.stringify(policy.admittedProfiles(user).map(x=>({profileKey:x.profileKey,renderer:x.renderer}))));
+   if(period)p.input('r27From',sql.DateTime2(3),period.beginUtc).input('r27To',sql.DateTime2(3),period.endUtc).input('r27Group',sql.VarChar(20),period.groupBy);
    const sellerWhere=security.bindScope(p,sql,user,{},'s');
    // Materialize exactly the current seller and marketplace entitlement once.
    // A multi-seller task is not partially visible: one missing or changed
    // seller invalidates the complete aggregate, counts and action queue.
-   const role=filters.mode==='employee'?'t.AssignedTo=@actor':filters.mode==='review'?"t.ReviewerId=@actor AND t.AssignedTo<>@actor AND t.Status IN('SUBMITTED','APPROVED','REWORK')":'1=1';
+   const role=filters.mode==='employee'?'t.AssignedTo=@actor':filters.mode==='review'?"t.ReviewerId=@actor AND t.AssignedTo<>@actor AND t.Status IN('SUBMITTED','APPROVED','REWORK'"+(period?",'UNDER_REVIEW'":"")+")":'1=1';
    const internalClause=internalReady?" OR (portfolio.SellerCount=0 AND v.ProfileKey='MANAGEMENT_REQUEST' AND t.SellerId IS NULL AND JSON_VALUE(v.PolicyJson,'$.assignment.strategy')='MANAGER_ASSIGNMENT' AND JSON_VALUE(v.PolicyJson,'$.review.routing')='SUPERVISOR' AND EXISTS(SELECT 1 FROM dbo.PemsTaskInternalScopes its JOIN dbo.Teams tt ON tt.Id=its.TeamId WHERE its.TaskId=t.Id AND JSON_VALUE(t.ViewDefinitionSnapshot,'$.teamId')=its.TeamId "+(filters.mode==='management'?'':" AND EXISTS(SELECT 1 FROM dbo.TeamMembers tm WHERE tm.TeamId=its.TeamId AND tm.UserId=@actor)")+") )":"";
+   // Reporting uses the same whole-portfolio predicate, with a bounded
+   // occurrence range and stricter current assignment checks before any count.
+   const reportScope=period?" AND t.Status<>'DRAFT' AND t.ReplacementOccurrenceUtc>=@r27From AND t.ReplacementOccurrenceUtc<@r27To "+
+     "AND JSON_VALUE(CASE WHEN ISJSON(t.ViewDefinitionSnapshot)=1 THEN t.ViewDefinitionSnapshot ELSE '{}' END,'$.profileKey')=v.ProfileKey "+
+     "AND JSON_VALUE(CASE WHEN ISJSON(t.ViewDefinitionSnapshot)=1 THEN t.ViewDefinitionSnapshot ELSE '{}' END,'$.versionId')=v.Id "+
+     "AND (portfolio.SellerCount=0 OR ISNULL(JSON_VALUE(v.PolicyJson,'$.assignment.strategy'),'')<>'MANAGER_ASSIGNMENT') "+
+     (filters.mode==='management'?"":"AND NOT EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b WHERE b.TaskInstanceId=t.Id AND NOT EXISTS(SELECT 1 FROM dbo.UserSellers us WHERE us.UserId=t.AssignedTo AND us.SellerId=b.SellerId)) ")+
+     (internalReady?"AND (portfolio.SellerCount=0 OR NOT EXISTS(SELECT 1 FROM dbo.PemsTaskInternalScopes i WHERE i.TaskId=t.Id)) "+(filters.mode==='review'?"AND (portfolio.SellerCount>0 OR EXISTS(SELECT 1 FROM dbo.PemsTaskInternalScopes i JOIN dbo.TeamMembers tm ON tm.TeamId=i.TeamId AND tm.UserId=t.AssignedTo WHERE i.TaskId=t.Id)) ":""):""):"";
    const base="SELECT s.Id,s.Marketplace,"+security.marketplaceSql('s')+" MarketNormalized INTO #R14Allowed FROM dbo.Sellers s"+sellerWhere+" AND s.IsActive=1 AND NULLIF(LTRIM(RTRIM(s.Marketplace)),'') IS NOT NULL;CREATE UNIQUE CLUSTERED INDEX IX_R14Allowed ON #R14Allowed(Id);"+
-     "SELECT t.Id,v.ProfileKey,t.Title,t.Priority,t.Status,t.AssignedTo,t.ReviewerId,t.DueDate,t.ReplacementRevision,portfolio.SellerCount,CAST(CASE WHEN t.DueDate<@now AND t.Status NOT IN"+terminal+" THEN 1 ELSE 0 END AS bit) Overdue "+
+     "SELECT t.Id,v.ProfileKey,t.Title,t.Priority,t.Status,t.AssignedTo,t.ReviewerId,t.DueDate,t.ReplacementRevision,portfolio.SellerCount,"+(period?"t.ReplacementOccurrenceUtc,t.AssigneeName,":"")+"CAST(CASE WHEN t.DueDate<@now AND t.Status NOT IN"+terminal+" THEN 1 ELSE 0 END AS bit) Overdue "+
      "INTO #R14Scope FROM dbo.PemsTaskInstances t JOIN dbo.PemsTaskTemplateVersions v ON v.Id=t.ReplacementVersionId AND v.TemplateId=t.TemplateId AND v.Status='PUBLISHED' AND v.ContractSchemaVersion=1 "+
      "JOIN dbo.PemsTaskTemplateProfiles tp ON tp.TemplateId=t.TemplateId AND tp.ProfileKey=v.ProfileKey "+
      "JOIN OPENJSON(@profiles) WITH(profileKey varchar(50),renderer varchar(80)) p ON p.profileKey=v.ProfileKey "+
@@ -71,7 +82,7 @@ function makeOperationsR14({sql,getPool,resolveAccessProfile,security,explicitSe
      "AND NOT EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b LEFT JOIN #R14Allowed a ON a.Id=b.SellerId WHERE b.TaskInstanceId=t.Id AND (a.Id IS NULL OR a.MarketNormalized IS NULL OR b.MarketplaceSnapshot IS NULL OR b.MarketplaceSnapshot='' OR a.MarketNormalized<>b.MarketplaceSnapshot)) "+
      "AND (v.ProfileKey NOT IN('TOP_ASIN_MONITORING','GMS_ANALYSIS') OR (rp.VersionId IS NOT NULL AND (JSON_VALUE(rp.ConfigJson,'$.includeAds')='false' OR @ads=1) AND (JSON_VALUE(rp.ConfigJson,'$.includeTargets')='false' OR @targets=1))) "+
      "AND (v.ProfileKey NOT IN('ADS_WALLET_REPORT','GMS_DAILY_REPORT') OR bp.VersionId IS NOT NULL) "+
-     "AND (v.ProfileKey NOT IN('TOP_ASIN_MONITORING','GMS_ANALYSIS','ADS_WALLET_REPORT','GMS_DAILY_REPORT') OR NOT EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b JOIN #R14Allowed a ON a.Id=b.SellerId WHERE b.TaskInstanceId=t.Id AND a.Marketplace<>'amazon.in'));"+
+     "AND (v.ProfileKey NOT IN('TOP_ASIN_MONITORING','GMS_ANALYSIS','ADS_WALLET_REPORT','GMS_DAILY_REPORT') OR NOT EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b JOIN #R14Allowed a ON a.Id=b.SellerId WHERE b.TaskInstanceId=t.Id AND a.Marketplace<>'amazon.in'))"+reportScope+";"+
      "CREATE UNIQUE CLUSTERED INDEX IX_R14Scope ON #R14Scope(Id);"+
      "SELECT * INTO #R14Selected FROM #R14Scope WHERE (@profile='ALL' OR ProfileKey=@profile) AND "+bucketSql+" AND (@search='' OR CHARINDEX(@search,COALESCE(Title,''))>0 OR CHARINDEX(@search,Id)>0);"+
      "CREATE UNIQUE CLUSTERED INDEX IX_R14Selected ON #R14Selected(Id);";
@@ -181,8 +192,33 @@ function makeOperationsR14({sql,getPool,resolveAccessProfile,security,explicitSe
        semantics:{humanApprovalIsNotBusinessRecovery:true,actionQueue:'Recorded follow-ups and current verification/delivery states, not proof of unresolved external outcome. Specialist workflows own updates.',coverage:'Canonical profile-bound occurrences only; inactive or unauthorized portfolios are excluded as a whole. Legacy totals are separate.',health:'Schema/flag indicators only, not live provider certification.'}};
    });
  }
- return {status,overview:args=>read(args,false),exportWorkload:args=>read(args,true)};
+
+ async function readProductivity({actorId,...raw},exporting=false){
+   if(!isEnabled())throw error('TASKS_R14_DISABLED','Canonical operational reporting is not enabled.',409);
+   const now=clock(),f=productivity.input(raw,now);
+   return db.transaction(async tx=>{
+     const user=await current(tx,actorId);
+     productivity.authorize(user,f,security,exporting);
+     await schema(tx);
+     const state=await runtime.currentState({transaction:tx,force:true});
+     const installed=await r25Scope.schema(tx,sql,{optional:true});
+     // Internal team work has no marketplace. A market-restricted global
+     // manager must not infer counts from that independent scope.
+     const internalReady=installed&&(f.mode!=='management'||security.marketScope(user)===null);
+     const {p,base}=scopeRequest(tx,user,f,now,state.epoch,false,internalReady,f);
+     const result=await p.query(base+productivitySources.query(internalReady));
+     const sets=result.recordsets||[],count=Number(sets[0]?.[0]?.total);
+     if(!Number.isSafeInteger(count)||count<0)throw error('TASKS_R27_READ_UNAVAILABLE','Task performance source returned incomplete results.',503);
+     if(count>productivity.MAX_TASKS)throw invalid('More than 5,000 matching task occurrences; narrow the date range or workflow.');
+     if(sets.length!==3||sets[1].length!==count)throw error('TASKS_R27_READ_UNAVAILABLE','Task performance source returned incomplete results.',503);
+     const report=productivity.build(sets[1],sets[2],f,now);
+     if(exporting)return {fileName:'retailops-task-performance-'+f.from+'_'+f.to+'.csv',csv:productivity.csv(report),count:report.allGroups.length,asOfUtc:report.asOfUtc};
+     const {allGroups,...overview}=report;
+     return overview;
+   });
+ }
+ return {status,overview:args=>read(args,false),exportWorkload:args=>read(args,true),productivity:args=>readProductivity(args,false),exportProductivity:args=>readProductivity(args,true)};
 }
 let live;
 function service(){if(!live){const db=require('../../database/db');live=makeOperationsR14({...db,resolveAccessProfile:require('../accessProfileService').resolveAccessProfile,security:require('../sellerSecurity'),explicitSeller:require('../adsCanonicalScope').explicitSeller});}return live;}
-module.exports={enabled,makeOperationsR14,status:args=>service().status(args),overview:args=>service().overview(args),exportWorkload:args=>service().exportWorkload(args)};
+module.exports={enabled,makeOperationsR14,status:args=>service().status(args),overview:args=>service().overview(args),exportWorkload:args=>service().exportWorkload(args),productivity:args=>service().productivity(args),exportProductivity:args=>service().exportProductivity(args)};
