@@ -53,10 +53,10 @@ function ScheduleEditor({onDone,onClose,onRevoked,initialVersion=null}){
  const lock=useRef(false);
  const [routes,setRoutes]=useState(null),[routingBusy,setRoutingBusy]=useState(false);
  const fail=useCallback(e=>{setError(e.message||'Schedule request failed.');if(revoked(e))onRevoked();},[onRevoked]);
- useEffect(()=>{let live=true;const c=new AbortController();setVersions([]);
+ useEffect(()=>{if(initialVersion)return;let live=true;const c=new AbortController();setVersions([]);
   tasksApi.canonicalVersions({page,limit:pageSize},{signal:c.signal}).then(r=>{if(live){setVersions((r.data?.versions||[]).filter(v=>v.status==='PUBLISHED'&&!v.retiredAt));setTotal(r.data?.pagination?.total||0);}}).catch(e=>{if(live&&!c.signal.aborted)fail(e);});
   return()=>{live=false;c.abort();};
- },[page,fail,retry]);
+ },[page,fail,retry,initialVersion]);
  useEffect(()=>{let live=true;setSellers([]);
   tasksApi.getSellers({page:sellerPage,limit:pageSize,search:sellerSearch}).then(r=>{if(live){const rows=r.data?.sellers||[];setSellers(rows);setKnown(old=>({...old,...Object.fromEntries(rows.map(s=>[s.Id||s.id,s.Name||s.name||s.Id||s.id]))}));setSellerTotal(r.data?.pagination?.total||0);}}).catch(e=>{if(live)fail(e);});
   return()=>{live=false;};
@@ -110,7 +110,7 @@ function ScheduleEditor({onDone,onClose,onRevoked,initialVersion=null}){
   {error&&<Alert type="error" showIcon message={error} action={!pending&&<Button size="small" onClick={()=>setRetry(v=>v+1)}>Reload choices</Button>}/>}
   <fieldset disabled={disabled} className="r18-fieldset">
    <Field label="Published execution version"><Select disabled={disabled||Boolean(initialVersion)} value={version?.id} placeholder="Choose a published specialist template" options={[...(version&&!versions.some(v=>v.id===version.id)?[version]:[]),...versions].map(v=>({value:v.id,label:v.id===version?.id&&definition?definition.name+' / '+human(definition.profileKey):v.name+' / '+human(v.profileKey)+(v.version?' / v'+v.version:'')}))} onChange={id=>setVersion(versions.find(v=>v.id===id)||version)}/></Field>
-   <Pagination size="small" current={page} pageSize={pageSize} total={total} showSizeChanger={false} disabled={disabled} onChange={setPage}/>
+   {!initialVersion&&<Pagination size="small" current={page} pageSize={pageSize} total={total} showSizeChanger={false} disabled={disabled} onChange={setPage}/>}
    {loading&&<Spin/>}
    {definition&&calendar&&<>
     <div className="r18-grid">

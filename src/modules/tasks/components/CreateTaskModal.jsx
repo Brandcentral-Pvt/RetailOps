@@ -33,8 +33,8 @@ function ReportFields({seller,name,value,onChange,ads,disabled,onDenied}){
   <Field label="Approved report delivery destination" wide><Select disabled={disabled} loading={loading} allowClear value={value.destinationId||undefined} options={destinations.map(d=>({value:d.id,label:d.label+' / '+d.channel}))} onChange={v=>onChange('destinationId',v||null)}/></Field>
  </div>{error&&<Alert type="error" message={error}/>}</div>;
 }
-export default function CreateTaskModal({onClose,onCreated,onDenied,initialTemplate=null}){
- const [mode,setMode]=useState('TEMPLATE'),[versions,setVersions]=useState([]),[version,setVersion]=useState(initialTemplate),[page,setPage]=useState(1),[search,setSearch]=useState(''),[total,setTotal]=useState(0),[versionBusy,setVersionBusy]=useState(false);
+export default function CreateTaskModal({onClose,onCreated,onDenied,initialTemplate=null,initialMode='TEMPLATE'}){
+ const [mode,setMode]=useState(initialMode==='CUSTOM'&&!initialTemplate?'CUSTOM':'TEMPLATE'),[versions,setVersions]=useState([]),[version,setVersion]=useState(initialTemplate),[page,setPage]=useState(1),[search,setSearch]=useState(''),[total,setTotal]=useState(0),[versionBusy,setVersionBusy]=useState(false);
  const [scope,setScope]=useState(initialTemplate?.scope||'SELLER'),[teamId,setTeamId]=useState('');
  const [sellerIds,setSellerIds]=useState([]),[routing,setRouting]=useState(null),[routeBusy,setRouteBusy]=useState(false),[worker,setWorker]=useState(''),[reviewer,setReviewer]=useState('');
  const [custom,setCustom]=useState(initialCustom),[extras,setExtras]=useState(()=>managementDefaults(initialTemplate)),[reportDate,setReportDate]=useState(''),[brands,setBrands]=useState({}),[due,setDue]=useState('');
@@ -44,10 +44,10 @@ export default function CreateTaskModal({onClose,onCreated,onDenied,initialTempl
  const fail=useCallback(e=>{if(revoked(e)){onDenied();return;}setError(e?.message||'Task creation is temporarily unavailable.');},[onDenied]);
  useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
  useEffect(()=>{if(!pending)return;const guard=e=>{e.preventDefault();e.returnValue='';};window.addEventListener('beforeunload',guard);return()=>window.removeEventListener('beforeunload',guard);},[pending]);
- useEffect(()=>{if(mode!=='TEMPLATE')return;let live=true;const c=new AbortController();setVersionBusy(true);setVersions([]);
+ useEffect(()=>{if(mode!=='TEMPLATE'||initialTemplate)return;let live=true;const c=new AbortController();setVersionBusy(true);setVersions([]);
   tasksApi.r23Templates({page,limit:25,search},{signal:c.signal}).then(r=>{if(live){setVersions(r.data.templates);setTotal(r.data.pagination.total);}}).catch(e=>{if(live&&!c.signal.aborted)fail(e);}).finally(()=>{if(live)setVersionBusy(false);});
   return()=>{live=false;c.abort();};
- },[mode,page,search,attempt,fail]);
+ },[mode,page,search,attempt,fail,initialTemplate]);
  useEffect(()=>{if(mode!=='CUSTOM')return;let live=true;setCalendarBusy(true);
   tasksApi.r4Calendars(calendarPage,25).then(r=>{if(live){setCalendars(r.data.calendars||[]);setCalendarTotal(r.data.pagination?.total||0);}}).catch(e=>{if(live)fail(e);}).finally(()=>{if(live)setCalendarBusy(false);});
   return()=>{live=false;};
@@ -100,9 +100,9 @@ export default function CreateTaskModal({onClose,onCreated,onDenied,initialTempl
    {pending&&<Alert type="warning" showIcon message="Creation result not confirmed" description="Retry the exact request. Do not create a duplicate task."/>}
    <Radio.Group value={mode} disabled={locked||Boolean(initialTemplate)} onChange={e=>chooseMode(e.target.value)} optionType="button" buttonStyle="solid" options={[{label:'Use template',value:'TEMPLATE'},{label:'Custom task',value:'CUSTOM'}]}/>
    {mode==='TEMPLATE'?<section className="r23-section"><h3>Task template</h3>{initialTemplate&&<Alert type="info" showIcon message="Assignment is pinned to the published version you opened."/>}
-    <Field label="Find published template"><Input.Search disabled={locked} placeholder="Search by name" maxLength={100} onSearch={v=>{setPage(1);setSearch(v);}}/></Field>
+    {!initialTemplate&&<Field label="Find published template"><Input.Search disabled={locked} placeholder="Search by name" maxLength={100} onSearch={v=>{setPage(1);setSearch(v);}}/></Field>}
     <Field label="Template" required><Select disabled={locked||Boolean(initialTemplate)} loading={versionBusy} value={version?.id} placeholder="Choose template" options={shownVersions.map(v=>({value:v.id,label:v.name+' (v'+v.version+')'}))} onChange={chooseVersion}/></Field>
-    <Pagination size="small" current={page} pageSize={25} total={total} showSizeChanger={false} disabled={locked} onChange={setPage}/>
+    {!initialTemplate&&<Pagination size="small" current={page} pageSize={25} total={total} showSizeChanger={false} disabled={locked} onChange={setPage}/>}
     {version&&<div className="r23-preview"><Space wrap><Tag>{version.priority}</Tag><Typography.Text>{version.activities} saved activities</Typography.Text></Space>{version.description&&<p>{version.description}</p>}<Typography.Text type="secondary">The published workflow, completion rules and verification remain unchanged.</Typography.Text></div>}
    </section>:<section className="r23-section"><h3>Task details</h3>
     <Field label="Task name" required><Input disabled={locked} value={custom.name} maxLength={180} onChange={e=>updateCustom('name',e.target.value)}/></Field>
