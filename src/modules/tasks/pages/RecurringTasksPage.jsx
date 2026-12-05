@@ -164,10 +164,10 @@ function Schedules({initialVersion=null}){
  const fail=useCallback(e=>{if(revoked(e))deny();else setError(e.message||'Schedule operation failed.');},[deny]);
  useEffect(()=>{setPageMeta({title:'Recurring schedules',subtitle:'Approved calendar-based specialist assignments',breadcrumbs:[{label:'Workspace'},{label:'Tasks'},{label:'Schedules'}]});},[setPageMeta]);
  useEffect(()=>{if(denied)return;let live=true;const c=new AbortController();setLoading(true);setError('');
-  (async()=>{try{const s=await tasksApi.r18Status({signal:c.signal});if(!live)return;setStatus(s.data);
+  (async()=>{try{const s=await tasksApi.r18Status({signal:c.signal});if(!live)return;if(typeof s.data?.enabled!=='boolean')throw Error('Schedule status could not be verified.');setStatus(s.data);
    if(s.data?.enabled){const r=await tasksApi.r18Plans({page,limit:pageSize},{signal:c.signal});if(live){setPlans(r.data?.plans||[]);setTotal(r.data?.pagination?.total||0);}}
    else {setPlans([]);setTotal(0);}
-  }catch(e){if(live&&!c.signal.aborted){setPlans([]);fail(e);}}finally{if(live)setLoading(false);}})();return()=>{live=false;c.abort();};
+  }catch(e){if(live&&!c.signal.aborted){setStatus(null);setPlans([]);setTotal(0);fail(e);}}finally{if(live)setLoading(false);}})();return()=>{live=false;c.abort();};
  },[page,attempt,denied,fail]);
  useEffect(()=>{if(!selected||denied)return;let live=true;const c=new AbortController();setDetail(null);
   tasksApi.r18Detail(selected,{signal:c.signal}).then(r=>{if(live)setDetail(r.data);}).catch(e=>{if(live&&!c.signal.aborted)fail(e);});return()=>{live=false;c.abort();};
@@ -184,15 +184,15 @@ function Schedules({initialVersion=null}){
   <Card className="r18-card" title={<Space><CalendarClock size={18}/>Recurring schedules</Space>} extra={<Space><Button icon={<RefreshCw size={15}/>} loading={loading} onClick={()=>setAttempt(v=>v+1)}>Refresh</Button><Button type="primary" icon={<Plus size={15}/>} disabled={!status?.enabled||!status?.automaticAdmission||loading} onClick={()=>setCreating(true)}>New schedule</Button></Space>}>
    <div className="r18-stack">
     {error&&<Alert type="error" showIcon message={error}/>}
-    {status&&!status.enabled&&<Alert type="warning" showIcon message="Recurring admission is disabled" description="No automated task generation is active. A deployment owner must enable the reviewed scheduler after acceptance."/>}
+    {status&&!status.enabled&&<Alert type="warning" showIcon message="Recurring admission is disabled" description="Automatic task creation is paused. Existing schedules are retained but are not loaded while scheduling is disabled."/>}
     {status?.enabled&&!status.automaticAdmission&&<Alert type="warning" showIcon message={'Runtime '+human(status.runtimeMode)} description="New admissions are paused. Existing records are retained."/>}
     <Typography.Text type="secondary">A linked occurrence means an assignment was created, not that work was approved or independently verified. Blocked and missed slots require manager review.</Typography.Text>
-    <Table rowKey="id" loading={loading} size="middle" dataSource={plans} scroll={{x:1150}} pagination={false} locale={{emptyText:<Empty description="No approved schedules"/>}} columns={[
+    {status?.enabled&&<><Table rowKey="id" loading={loading} size="middle" dataSource={plans} scroll={{x:1150}} pagination={false} locale={{emptyText:<Empty description="No approved schedules"/>}} columns={[
      {title:'Workflow',dataIndex:'profileKey',render:human,width:200},{title:'Employee',dataIndex:'assigneeId',width:130},{title:'State',dataIndex:'state',render:v=><State value={v}/>,width:105},
      {title:'Pending',dataIndex:'pending',width:85},{title:'Assigned',dataIndex:'linked',width:90},{title:'Blocked',dataIndex:'blocked',width:85},{title:'Missed / deferred',render:(_,r)=>(r.missed||0)+' / '+(r.deferred||0),width:130},
      {title:'Next run (IST)',dataIndex:'nextAtUtc',render:dateTime,width:185},{title:'Details',render:(_,r)=><Button size="small" onClick={()=>{setSelected(r.id);setStopReason('');setPendingStop(null);}}>Open</Button>,width:90}
     ]}/>
-    <Pagination current={page} pageSize={pageSize} total={total} showSizeChanger={false} onChange={setPage}/>
+    <Pagination current={page} pageSize={pageSize} total={total} showSizeChanger={false} onChange={setPage}/></>}
    </div>
   </Card>
   <Drawer title="Approve recurring workflow" open={creating&&status?.enabled===true&&status?.automaticAdmission===true} onClose={()=>setCreating(false)} width="min(900px, 100vw)" destroyOnHidden={false} closable={false} maskClosable={false} keyboard={false}>{creating&&status?.enabled===true&&status?.automaticAdmission===true&&<ScheduleEditor initialVersion={initialVersion} onRevoked={deny} onClose={()=>setCreating(false)} onDone={()=>{setCreating(false);setAttempt(v=>v+1);}}/>}</Drawer>

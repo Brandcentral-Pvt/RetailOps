@@ -6,6 +6,7 @@ const DEFAULT_TTL = parseInt(process.env.CACHE_DEFAULT_TTL || '300', 10);
 const PREFIX = process.env.CACHE_PREFIX || 'retailops:';
 
 let client = null;
+let connecting = null;
 let enabled = true;
 
 function createClient() {
@@ -45,17 +46,28 @@ function key(...parts) {
 }
 
 async function connect() {
+  if (connecting) return connecting;
   if (client) return client;
-  client = createClient();
-  try {
-    await client.connect();
-    enabled = true;
-  } catch (err) {
-    logger.warn('Redis cache unavailable — running without cache', { error: err.message });
-    enabled = false;
-    client = null;
-  }
-  return client;
+  const current = createClient();
+  client = current;
+  connecting = (async () => {
+    try {
+      await current.connect();
+      enabled = true;
+      return current;
+    } catch (err) {
+      logger.warn('Redis cache unavailable; running without cache', { error: err.message });
+      if (client === current) {
+        enabled = false;
+        client = null;
+      }
+      current.disconnect();
+      return null;
+    } finally {
+      connecting = null;
+    }
+  })();
+  return connecting;
 }
 
 async function get(cacheKey) {
@@ -150,9 +162,9 @@ async function isEnabled() {
 /** PING reusing the shared client — health checks must not open a connection per call. */
 async function ping() {
   try {
-    if (!client) await connect();
-    if (!client) return false;
-    return (await client.ping()) === 'PONG';
+    const current = await connect();
+    if (!current || current.status !== 'ready') return false;
+    return (await current.ping()) === 'PONG';
   } catch (err) {
     logger.warn('Redis ping failed', { error: err.message });
     return false;
@@ -179,5 +191,6 @@ module.exports = {
   key,
   isEnabled,
   reserveOnce,
+  ping,
   disconnect,
 };

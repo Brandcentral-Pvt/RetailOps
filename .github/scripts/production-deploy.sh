@@ -62,6 +62,8 @@ cd backend
 npm ci --omit=dev --no-audit --no-fund
 npm run migrate
 node scripts/repairGmsSchema.js --check
+# The canonical-only Tasks release must not silently ship a disabled read workspace.
+node scripts/tasksWorkspaceConfig.js inspect workspace
 mkdir -p logs uploads/exports uploads/temp
 pm2 reload "$app" --update-env
 pm2 save
