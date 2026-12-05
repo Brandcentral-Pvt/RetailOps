@@ -6,6 +6,7 @@ import { Search } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import tasksApi from '../../services/tasksApi';
 import { changeFrequency, EVIDENCE_KINDS, isAccessLoss, userOptions, WEEKDAYS } from '../../utils/canonicalStudio';
+import { applyStandardSettings, suggestedSources, sourceLabel } from '../../utils/simpleTemplateSettings.mjs';
 import { CheckGroup, Field, Notice, NumberField, SelectField, TextAreaField, TextField, TokenField } from './StudioUi';
 
 function PersonField({ label, value, onChange, users, capability = 'canExecute', multiple, disabled, exclude = [], onDenied }) {
@@ -45,6 +46,50 @@ function CalendarField({schedule,disabled,onSelect,onDenied}){
  const options=rows.map(row=>({value:row.id,label:row.name+' / '+row.timeZone+' / revision '+row.revision}));
  if(schedule.calendarId&&!options.some(o=>o.value===schedule.calendarId))options.unshift({value:schedule.calendarId,label:schedule.calendarId+' (saved reference)',disabled:true});
  return <div className="r19-stack"><Field label={cleanTasksWorkspace?'Working calendar':'Approved business calendar'} help="The selected calendar supplies the time zone. No business hours or holidays are inferred.">{id=><AntSelect id={id} disabled={disabled||loading||Boolean(error)} value={schedule.calendarId||undefined} options={options} loading={loading} onChange={id=>{const calendar=rows.find(row=>row.id===id);if(calendar)onSelect(calendar);}} showSearch optionFilterProp="label" placeholder="Choose an approved calendar" style={{width:'100%'}}/>}</Field><Space wrap size={6}><AntButton size="small" disabled={disabled||loading||page===1} onClick={()=>setPage(p=>p-1)}>Previous calendars</AntButton><Typography.Text type="secondary">Page {page}</Typography.Text><AntButton size="small" disabled={disabled||loading||page*25>=total} onClick={()=>setPage(p=>p+1)}>Next calendars</AntButton><Link to="/tasks/management?mode=calendar">Manage calendars</Link></Space>{error&&<Notice title="Calendar directory unavailable" tone="warning" action={<AntButton size="small" onClick={()=>setAttempt(v=>v+1)}>Retry</AntButton>}>{error}</Notice>}</div>;
+}
+
+// The standard view collects business choices once. Advanced settings remain
+// available for existing custom contracts and genuinely unresolved exceptions.
+export function SimpleWorkSettings({definition,setDefinition,setPolicy,ownerId,disabled,onDenied,canManage}){
+ const p=definition.policy, profile=definition.profileKey;
+ const savedSources=p.sources?.allowedSourceKeys||[];
+ const [marketplace,setMarketplace]=useState(()=>profile==='OOS_REPLENISHMENT'&&savedSources.length?(savedSources.includes('VENDOR_CENTRAL')?'amazon.in':'ajio'):'');
+ const [applyError,setApplyError]=useState('');
+ const scope=p.assignment?.strategy==='MANAGER_ASSIGNMENT'?'TEAM':'SELLER';
+ const sourceList=savedSources.length?savedSources:suggestedSources(profile,marketplace);
+ const buyBox=profile==='BUY_BOX_RECOVERY';
+ const managed=canManage&&!disabled;
+ const workingMinutes=p.deadlines?.workingMinutes;
+ function apply(){
+  try{setDefinition(applyStandardSettings(definition,{ownerId,marketplace,scope}));setApplyError('');}
+  catch(e){setApplyError(e.message);}
+ }
+ function route(strategy){
+  const review={...(p.review||{}),mode:buyBox?'SYSTEM_FIRST':'HUMAN',reviewerId:null,routing:'SUPERVISOR'};
+  setDefinition({...definition,policy:{...p,assignment:{...p.assignment,strategy,assigneeIds:null,ownerId:p.assignment?.ownerId||ownerId},review}});
+ }
+ return <div data-testid="simple-work-settings">
+  <Notice title="Use standard work settings" tone="info" action={managed&&<AntButton type="primary" disabled={!ownerId||(profile==='OOS_REPLENISHMENT'&&!savedSources.length&&!marketplace)} onClick={apply}>Apply standard settings</AntButton>}>Fill missing system settings for this workflow. Existing choices are retained. Review and save the draft yourself; no task or schedule is started.</Notice>
+  {applyError&&<Notice title="Check work settings" tone="error">{applyError}</Notice>}
+  <div className="cts-field-grid" style={{marginTop:18}}>
+   <CalendarField schedule={p.schedule||{}} disabled={!managed} onDenied={onDenied} onSelect={c=>setPolicy('schedule',{calendarId:c.id,timeZone:c.timeZone})}/>
+   <NumberField label="Time to finish (minutes)" min={1} value={workingMinutes} disabled={!managed} onChange={value=>setPolicy('deadlines',{workingMinutes:value})} help="Choose the actual time allowed for this work. The workbook does not define it."/>
+   <NumberField label="Required proof files" min={0} max={20} value={p.evidence?.sharedFileMinimum??0} disabled={!managed} onChange={sharedFileMinimum=>setPolicy('evidence',{sharedFileMinimum})} help="Additional files required before submission. Specialist evidence rules still apply."/>
+   {profile==='OOS_REPLENISHMENT'&&!savedSources.length&&<SelectField label="Marketplace" value={marketplace} disabled={!managed} onChange={v=>setMarketplace(v||'')} options={[{value:'amazon.in',label:'Amazon India'},{value:'ajio',label:'AJIO'}]} help="Choose the market to suggest the correct inventory sources."/>}
+   {profile==='MANAGEMENT_REQUEST'&&p.assignment?.strategy!=='EXPLICIT'&&<SelectField label="Work belongs to" value={scope} disabled={!managed} onChange={v=>v&&route(v==='TEAM'?'MANAGER_ASSIGNMENT':'SELLER_OWNER')} options={[{value:'SELLER',label:'Assigned sellers'},{value:'TEAM',label:'Internal team'}]}/>}
+  </div>
+  <hr className="cts-divider"/>
+  <h3 className="cts-subheading">Assignment and review</h3>
+  <p>{p.assignment?.strategy==='EXPLICIT'?'This draft uses selected employees.':scope==='TEAM'?'The selected team determines eligible employees.':'The selected sellers determine eligible employees.'} {p.review?.routing==='SUPERVISOR'?'The current supervisor reviews work.':p.review?.reviewerId?'The saved reviewer is retained.':'Standard settings use the current supervisor.'}</p>
+  {managed&&p.assignment?.strategy==='EXPLICIT'&&<AntButton onClick={()=>route('SELLER_OWNER')}>Use seller owner and supervisor</AntButton>}
+  <h3 className="cts-subheading" style={{marginTop:18}}>Data used for this task</h3>
+  <p>{sourceList.length?sourceList.map(sourceLabel).join(', '):'Choose a marketplace to suggest data sources.'}</p>
+  <p className="cts-help">These are intended sources, not confirmation of a live integration or account access.</p>
+  <h3 className="cts-subheading" style={{marginTop:18}}>Completion</h3>
+  <p>{p.completion?.criteria||(buyBox?'Check reported issues, record actions and submit for system review.':'Finish the required activities, record exceptions and submit for supervisor review.')}</p>
+  {buyBox&&<Notice title="Buy Box recovery is separate from task approval" tone="warning">The existing catalog identifies reported issues. Live ownership verification is not connected; an unverified issue cannot be marked recovered.</Notice>}
+  <p className="cts-help">Set recurring schedules after publication. Use extra settings only to review or change a non-standard workflow requirement.</p>
+ </div>;
 }
 
 export default function PolicyEditor({ section, definition, setDefinition, setPolicy, users, disabled, onDenied, advanced=false }) {
