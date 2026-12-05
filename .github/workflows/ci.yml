@@ -192,3 +192,8 @@ jobs:
         run: |
           bash -n .github/scripts/ci-docker-startup.sh
           bash .github/scripts/ci-docker-startup.sh retail-ops-backend:test
+
+  tasks-release-acceptance:
+    name: Tasks release acceptance
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/tasks-r21-production.yml
