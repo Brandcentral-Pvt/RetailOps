@@ -24,4 +24,10 @@ export default defineConfig([
       'no-unused-vars': ['error', { varsIgnorePattern: '^[A-Z_]' }],
     },
   },
+  // Browser rules stay enabled for application code. These are Node-run
+  // scripts and Playwright tests, not browser execution contexts.
+  {
+    files: ['scripts/**/*.{js,mjs,cjs}', 'tests/**/*.{js,mjs,cjs}', 'scraper-package/**/*.js', '*.config.js', '*.config.mjs'],
+    languageOptions: { globals: globals.node },
+  },
 ])

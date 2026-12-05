@@ -1,5 +1,5 @@
 import React from 'react';
-import Skeleton from './Skeleton';
+import { Separator } from '../separator';
 
 /**
  * Skeleton skeleton for the header brand component.

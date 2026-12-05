@@ -17,6 +17,7 @@ function OosAffectedAsinsTab({ task, activeRun, runs, canResync }) {
   const runId = activeRun;
 
   const [exportLoading, setExportLoading] = useState(false);
+  const [exportRevision,setExportRevision]=useState(0);
   const [resyncLoading, setResyncLoading] = useState(false);
   const [gridData, setGridData] = useState({ rows: [], total: 0, summary: null });
 
@@ -114,7 +115,7 @@ function OosAffectedAsinsTab({ task, activeRun, runs, canResync }) {
           const res = await tasksApi.buildExport(taskInstanceId, activeRun);
           if (res.success) {
             message.success('Export generated');
-            loadExports();
+            setExportRevision(v=>v+1);
           }
         } catch (err) {
           message.error(err.message || 'Export generation failed');
@@ -343,6 +344,7 @@ function OosAffectedAsinsTab({ task, activeRun, runs, canResync }) {
                   <OosExportPanel
                     taskId={taskInstanceId}
                     runId={activeRun}
+                    refreshRevision={exportRevision}
                     canManage={canManage}
                   />
                 </div>
@@ -356,6 +358,7 @@ function OosAffectedAsinsTab({ task, activeRun, runs, canResync }) {
               <OosExportPanel
                 taskId={taskInstanceId}
                 runId={activeRun}
+                    refreshRevision={exportRevision}
                 canManage={canManage}
               />
             ),

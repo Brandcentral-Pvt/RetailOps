@@ -73,7 +73,6 @@ export default function LiveSyncPage() {
   const handleSyncAll = async () => {
     if (syncRunning) return;
     setSyncRunning(true);
-    setSyncResults(null);
     setSyncProgress({ status: 'STARTING', sellers: 0, asins: 0 });
     try {
       const res = await fetch(`${API_BASE}/market-sync/sync-all-live`, {
@@ -156,7 +155,7 @@ export default function LiveSyncPage() {
         method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ asins, metrics: selectedMetrics, ai: aiEnabled }),
       }).then(r => r.json());
-      if (res.success) { setInspectorResults(res.data || []); setLastFetch(new Date()); message.success(`Fetched data for ${res.total} ASINs`); }
+      if (res.success) { setInspectorResults(res.data || []); message.success(`Fetched data for ${res.total} ASINs`); }
       else message.error(res.error || 'Failed');
     } catch (err) { message.error('Failed to fetch live data'); }
     finally { setInspectorLoading(false); }

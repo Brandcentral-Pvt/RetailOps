@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import axios from 'axios';
 import { sellerApi, marketSyncApi } from '../services/api';
 import '../App.css';
 
