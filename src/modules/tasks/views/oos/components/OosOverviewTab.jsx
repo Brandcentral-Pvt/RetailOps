@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Card, Row, Col, Statistic, Button, Space, Tag, Alert, Empty, Spin, Divider, Descriptions, Table, Typography } from 'antd';
 import { ReloadOutlined, PlayCircleOutlined } from '@ant-design/icons';
-import tasksApi from '../../../services/tasksApi';
+import tasksApi from '../../../services/retainedTasksApi';
 import dayjs from 'dayjs';
 
 const { Text } = Typography;

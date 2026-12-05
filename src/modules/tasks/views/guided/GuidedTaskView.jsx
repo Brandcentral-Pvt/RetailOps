@@ -7,7 +7,7 @@ import {
   ExclamationCircleOutlined as ExclamationCircleOutlined2
 } from '@ant-design/icons';
 import { useAuth } from '../../../../contexts/AuthContext';
-import tasksApi from '../../services/tasksApi';
+import tasksApi from '../../services/retainedTasksApi';
 import { VISIBILITY_STATES } from '../../constants/workflowStatuses';
 
 // Import renderers

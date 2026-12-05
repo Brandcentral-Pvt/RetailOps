@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Upload, Button, Card, Alert, Space, Typography, Descriptions, Tag, Spin, Divider } from 'antd';
 import { UploadOutlined, CheckCircleOutlined, FileExcelOutlined, WarningOutlined, InfoCircleOutlined } from '@ant-design/icons';
-import tasksApi from '../../../services/tasksApi';
+import tasksApi from '../../../services/retainedTasksApi';
 import { message } from 'antd';
 
 const { Text } = Typography;

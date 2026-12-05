@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { App, Card, Alert, Space, Button, Form, Input, Checkbox, Tag, List, Typography, Divider, Descriptions } from 'antd';
-import tasksApi from '../../../services/tasksApi';
+import tasksApi from '../../../services/retainedTasksApi';
 import dayjs from 'dayjs';
 
 const { Text } = Typography;
