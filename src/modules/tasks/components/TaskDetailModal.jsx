@@ -2,7 +2,6 @@ import React,{lazy,Suspense,useCallback,useEffect,useMemo,useRef,useState} from 
 import {Alert,Button,Card,Empty,Input,Modal,Progress,Select,Skeleton,Space,Spin,Tag,Typography} from 'antd';
 import {ArrowDown,ArrowLeft,ArrowRight,ClipboardList,RefreshCw,Save,Search} from 'lucide-react';
 import {TaskDetailContext,useTaskDetail,useTaskDetailLock} from './taskDetailContext';
-import {cleanTasksWorkspace} from '../utils/cleanWorkspace';
 import {taskStamp,taskLabel} from './TaskWorkspaceUi';
 import {requestId,isUncertain} from '../utils/canonicalStudio';
 import {activityArea,activityStatus,activitySummary} from '../utils/taskActivityAreas.mjs';
@@ -162,6 +161,5 @@ export default function TaskDetailModal(props){return <Content key={props.taskId
 export function TaskDetailEntry({taskId,mode,onBack,onDenied,render}){
  const parent=useTaskDetail();
  if(parent)return render(parent.close,onDenied);
- if(!cleanTasksWorkspace)return render(onBack,onDenied);
  return <TaskDetailModal taskId={taskId} mode={mode} onClose={onBack}/>;
 }
