@@ -53,7 +53,7 @@ EXPOSE 3001
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-  CMD curl -sf http://localhost:3001/api/health || exit 1
+  CMD ["node", "/app/backend/scripts/dockerHealthcheck.js"]
 
 # Start backend
 WORKDIR /app/backend
