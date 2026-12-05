@@ -63,6 +63,14 @@ async function setup(page, options = {}) {
       schemaVersion: 1, publicationReady: false, executionReady: false });
     if (path === '/api/tasks-workspace/core/profiles') return ok({ profiles });
     if (path === '/api/tasks-workspace/core/options') return ok({ users, pagination: { page: 1, limit: 100, hasMore: false } });
+    if (path === '/api/tasks-workspace/r4/calendars') return ok({calendars:[{id:'cal-1',name:'Approved business calendar',timeZone:'Asia/Kolkata',revision:1}],pagination:{page:1,limit:25,total:1}});
+    const buyBoxPublish=path.match(/^\/api\/tasks-workspace\/r5\/versions\/([^/]+)\/publish$/);
+    if(buyBoxPublish&&method==='POST'){
+      const row=state.versions.find(v=>v.id===buyBoxPublish[1]);
+      if(!row||!row.readiness.policyComplete||row.revision!==body.expectedRevision)return fail(409,'TASKS_CORE_CONFLICT','Save the current work settings first.');
+      row.status='PUBLISHED';row.revision++;
+      return ok({versionId:row.id,templateId:row.templateId,status:row.status,revision:row.revision,trustedProofAvailable:false});
+    }
     if (path === '/api/tasks-workspace/core/versions') {
       if (state.failLibrary) return fail(503, 'TASKS_CORE_SCHEMA_UNAVAILABLE', 'Synthetic library outage');
       let rows = state.versions.filter(row => !url.searchParams.get('templateId') || row.templateId === url.searchParams.get('templateId'));
@@ -135,6 +143,7 @@ const chooseSection = async (page, name) => {
   const work={'Cadence and deadlines':'Time limit','Assignments and handoffs':'People','Review and escalation':'Approval'}[name];
   if(!work)throw Error('Unknown test section: '+name);
   await primary.getByRole('button',{name:/Work settings/}).click();
+  await editor(page).getByRole('button',{name:'Extra settings',exact:true}).click();
   await editor(page).locator('.cts-simple-tabs').getByRole('button',{name:new RegExp('^'+work)}).click();
 };
 const choosePerson=async(page,label,name)=>{
@@ -158,7 +167,7 @@ test('all14 profile drafts share the existing Templates destination and truthful
   await expect(page.getByRole('heading', { name: 'Task Templates', exact: true })).toBeVisible();
   await page.getByRole('tab',{name:'Workflow catalogue',exact:true}).click();
   for (const name of ['Top ASIN monitoring', 'Buy Box recovery', 'Management requests', 'Ads and wallet report', 'Daily GMS report', 'Bulk listing changes']) {
-    await expect(page.getByText(name, { exact: true }).first()).toBeVisible();
+    await expect(page.getByRole('tabpanel',{name:'Workflow catalogue'}).getByText(name,{exact:true}).first()).toBeVisible();
   }
   await expect(page.getByRole('navigation', { name: 'Tasks sections' }).getByRole('link')).toHaveCount(7);
   expect(state.writes).toEqual([]);
@@ -173,7 +182,6 @@ test('pinned canonical detail uses guided forms, preserves null policy, saves on
   await page.getByLabel('Template name', { exact: true }).fill('Reviewed management request');
   await chooseSection(page, 'Cadence and deadlines');
   await expect(page.getByLabel('When work starts', { exact: true })).toHaveValue('');
-  await page.getByRole('button',{name:'Extra settings',exact:true}).click();
   await expect(page.getByLabel('Time zone', { exact: true })).toHaveValue('');
   await page.getByRole('button', { name: 'Save template', exact: true }).click();
   await expect.poll(() => state.writes.filter(write => write.method === 'PUT').length).toBe(1);
@@ -232,7 +240,9 @@ test('validation shows policy gaps and does not offer a fake executable preview 
   await page.getByRole('button', { name: 'Check template', exact: true }).click();
   await expect.poll(() => state.writes.filter(write => write.path.endsWith('/validate')).length).toBe(1);
   await chooseSection(page, 'Validation and version history');
-  await expect(editor(page).getByText('Publish, assign or schedule this version', { exact: true })).toBeVisible();
+  await expect(editor(page).getByText('Publish your template', { exact: true })).toBeVisible();
+  await expect(editor(page).getByRole('button', { name: 'People and review' })).toBeVisible();
+  await editor(page).getByText('See remaining settings',{exact:true}).click();
   await expect(editor(page).getByRole('button', { name: /Choose an assignment strategy/ })).toBeVisible();
   const publish = page.getByRole('button', { name: /^Publish/i });
   if (await publish.count()) await expect(publish).toBeDisabled();
@@ -359,3 +369,33 @@ for (const width of [390, 768, 1024, 1366, 1920]) {
     await page.screenshot({ path: testInfo.outputPath(`studio-editor-${width}.png`), fullPage: true });
   });
 }
+
+
+test('R32 Buy Box draft applies real work choices and publishes from the template editor',async({page})=>{
+ const {processGuide}=require('../backend/services/tasks/amazonProcessGuide.js');
+ const d=contracts.definition({...fresh('BUY_BOX_RECOVERY','Buy Box recovery'),activities:processGuide('BUY_BOX_RECOVERY').activities}).value;
+ const state=await setup(page,{versions:[version('v1','canonical',1,d)]});
+ await page.goto('/tasks/templates/canonical?version=v1');
+ await editor(page).getByRole('button',{name:/Work settings/}).click();
+ const settings=page.getByTestId('simple-work-settings');
+ await expect(settings).toBeVisible();
+ await expect(editor(page).locator('.cts-simple-tabs')).toHaveCount(0);
+ await expect(settings.getByRole('button',{name:'Apply standard settings'})).toBeDisabled();
+ await settings.getByRole('combobox',{name:'Working calendar',exact:true}).click();
+ await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:'Approved business calendar'}).click();
+ await settings.getByLabel('Time to finish (minutes)',{exact:true}).fill('45');
+ await settings.getByRole('button',{name:'Apply standard settings'}).click();
+ expect(state.writes).toEqual([]);
+ await editor(page).getByRole('button',{name:'Save template',exact:true}).click();
+ await expect.poll(()=>state.versions[0].readiness.policyComplete).toBe(true);
+ await editor(page).getByRole('button',{name:/Review & history/}).click();
+ await expect(editor(page).getByText('Work settings ready',{exact:true})).toBeVisible();
+ await expect(editor(page).getByText('Live Buy Box recovery is not connected',{exact:true})).toBeVisible();
+ await editor(page).getByRole('button',{name:'Publish template',exact:true}).click();
+ await expect(editor(page).getByRole('button',{name:'Assign this template',exact:true})).toBeEnabled();
+ const command=state.writes.find(w=>w.path.endsWith('/publish'));
+ expect(command.body).toMatchObject({requestId:expect.any(String),expectedRevision:1});
+ expect(command.body.verification).toBeUndefined();
+ expect(state.writes.filter(w=>w.path.endsWith('/publish'))).toHaveLength(1);
+ expect(state.writes.some(w=>/\/instances|\/occurrences|\/schedules/.test(w.path))).toBe(false);
+});
