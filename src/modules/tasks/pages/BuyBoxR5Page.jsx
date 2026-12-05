@@ -1,9 +1,10 @@
+import CreateTaskModal from '../components/CreateTaskModal';
+import {reusableTemplate} from '../utils/r4WorkflowStarter.mjs';
 import {TaskDetailEntry} from '../components/TaskDetailModal';
 import {useTaskDetail,useTaskDetailLock} from '../components/taskDetailContext';
-import {cleanTasksWorkspace} from '../utils/cleanWorkspace';
 import React, {useCallback,useEffect,useState} from 'react';
 import {Alert,Button,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
-import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelect,mergeTaskSellers} from '../components/TaskWorkspaceUi';
+import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card} from '../components/TaskWorkspaceUi';
 import {useAuth} from '../../../contexts/AuthContext';
 import {useNavigate,useSearchParams} from 'react-router-dom';
 import {ArrowLeft,CheckCircle2,ClipboardList,RefreshCw,ShieldCheck,AlertTriangle,Search,Settings2} from 'lucide-react';
@@ -11,7 +12,6 @@ import tasksApi from '../services/tasksApi';
 import './r5BuyBox.css';
 
 const {TextArea}=Input;
-const CONTEXT='CREATORS_DEFAULT_IN';
 const CAUSES=['UNKNOWN','INVENTORY','PRICE','LISTING','ELIGIBILITY','FULFILLMENT','OTHER'];
 const LEVELS=['SUSPECTED','OBSERVED_CONDITION'];
 const ACTIONS=['INVESTIGATING','ACTION_TAKEN','WAITING_SELLER','WAITING_MANAGER'];
@@ -21,7 +21,6 @@ const isRevoked=e=>[401,403].includes(e?.status);
 const uncertain=e=>!e?.status||e.status>=500;
 const options=values=>values.map(value=>({value,label:value.replaceAll('_',' ')}));
 const date=value=>value?new Date(value).toLocaleString():'Not available';
-const toUtc=value=>{const d=new Date(value);return Number.isFinite(d.valueOf())?d.toISOString():null;};
 const emptyAction={reason:'UNKNOWN',evidenceLevel:'SUSPECTED',disposition:'INVESTIGATING',note:'',caseReference:''};
 function useCommands({onDone,onDenied}={}){
   const [pending,setPending]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(null);
@@ -183,6 +182,8 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
           'The current adapter cannot independently verify fresh Featured Offer ownership. Jobs can retry and escalate, but cannot mark recovered without acceptable provider evidence.'}
         style={{marginBottom:16}}/>
       <Summary summary={detail.summary} businessOutcome={detail.businessOutcome}/>
+      {task.catalogMonitoring&&detail.businessOutcome==='NOT_STARTED'&&<Alert type="info" showIcon message="Start the task to load Buy Box issues from the assigned sellers."/>}
+      {task.catalogMonitoring&&detail.businessOutcome==='NO_REPORTED_ISSUES'&&<Alert type="info" showIcon message="No Buy Box issues reported in the stored catalog" description="This is a catalog check, not live recovery confirmation."/>}
       <div data-task-section="actions" className="r5-row r5-work-actions">
         {canWork&&task.status==='ASSIGNED'&&<Button type="primary" onClick={()=>taskCommand('ACCEPT')}
           disabled={!!commands.pending} loading={commands.busy}>Accept monitoring</Button>}
@@ -205,7 +206,7 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
       <CommandNotice commands={commands} onRetry={()=>commands.pending?.name.startsWith('review:')
         ?review(commands.pending.name.slice(7)):taskCommand(commands.pending.name.slice(5))}/>
       <div data-task-section="items" className="r5-row r5-row--between r5-table-head">
-        <div><h3>ASIN monitoring and actions</h3><p>Each ASIN retains its exact seller and merchant policy snapshot.</p></div>
+        <div><h3>ASIN monitoring and actions</h3><p>{task.catalogMonitoring?'Reported Buy Box issues and products with missing status at task start.':'Each ASIN retains its exact seller and merchant policy snapshot.'}</p></div>
         <div className="r5-row"><Select value={seller} onChange={v=>{setPage(1);setSeller(v);}}
           style={{minWidth:170}} options={[{value:'',label:'All assigned sellers'},...detail.sellers.map(s=>({value:s.id,label:s.id}))]}/>
           <Select value={outcome} style={{minWidth:160}} onChange={v=>{setPage(1);setOutcome(v);}}
@@ -227,25 +228,15 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
   </section>;
 }
 function ManagerSetup({onDenied,onOpen}){
-  const [versions,setVersions]=useState([]),[users,setUsers]=useState([]),[sellers,setSellers]=useState([]);
-  const [work,setWork]=useState([]),[selected,setSelected]=useState(''),[policyState,setPolicyState]=useState(null);
-  const [form,setForm]=useState({versionId:'',assigneeId:'',reviewerId:'',sellerIds:[],dueAt:''});
-  const [config,setConfig]=useState({
-    maxObservationAgeMinutes:'',verificationDelayMinutes:'',retryIntervalMinutes:'',deadlineMinutes:'',
-    maxAttempts:'',requiredSuccesses:'',fallbackQueue:''});
-  const [mappings,setMappings]=useState({}),[error,setError]=useState(null),[loading,setLoading]=useState(true);
-  const [notice,setNotice]=useState(null);
+  const [versions,setVersions]=useState([]),[work,setWork]=useState([]),[selected,setSelected]=useState('');
+  const [policyState,setPolicyState]=useState(null),[error,setError]=useState(null),[loading,setLoading]=useState(true);
+  const [notice,setNotice]=useState(null),[assignOpen,setAssignOpen]=useState(false);
+  const navigate=useNavigate();
   const refresh=useCallback(async()=>{
     setLoading(true);
     try{
-      const [vs,ps,ss,ts]=await Promise.all([
-        tasksApi.canonicalVersions({limit:100}),tasksApi.canonicalOptions({limit:100}),
-        tasksApi.taskSellerSeed(),tasksApi.r5Tasks('management')]);
+      const [vs,ts]=await Promise.all([tasksApi.canonicalVersions({limit:100}),tasksApi.r5Tasks('management')]);
       setVersions((vs.data.versions||[]).filter(v=>v.profileKey==='BUY_BOX_RECOVERY'));
-      setUsers(ps.data.users||[]);
-      const raw=ss.data?.sellers||ss.data?.items||ss.data||[];
-      setSellers(Array.isArray(raw)?raw.map(s=>({id:s.Id||s.id,name:s.Name||s.name,marketplace:s.Marketplace||s.marketplace}))
-        .filter(s=>String(s.marketplace).toLowerCase()==='amazon.in'):[]);
       setWork(ts.data.tasks||[]);setError(null);
     }catch(e){if(isRevoked(e))onDenied();else setError(e.message);}
     finally{setLoading(false);}
@@ -255,119 +246,64 @@ function ManagerSetup({onDenied,onOpen}){
     if(!selected)return;
     let active=true;setPolicyState(null);
     const v=versions.find(v=>v.id===selected);
-    const p=[tasksApi.canonicalVersion(v.templateId,v.id)];
-    if(v.status==='PUBLISHED')p.push(tasksApi.r5Policy(v.id));
-    Promise.all(p).then(result=>{
+    if(!v)return;
+    const requests=[tasksApi.canonicalVersion(v.templateId,v.id)];
+    if(v.status==='PUBLISHED')requests.push(tasksApi.r5Policy(v.id));
+    Promise.all(requests).then(result=>{
       if(!active)return;
-      const reviewerId=result[0].data.definition?.policy?.review?.reviewerId||'';
-      setForm(f=>({...f,versionId:selected,reviewerId,assigneeId:'',sellerIds:[]}));
-      setPolicyState({definition:result[0].data.definition,
-        published:result[1]?.data?.config||null,hash:result[1]?.data?.hash||null});
+      setPolicyState({definition:result[0].data.definition,published:result[1]?.data?.config||null});
     }).catch(e=>{if(active){if(isRevoked(e))onDenied();else setError(e.message);}});
     return()=>{active=false;};
   },[selected,versions,onDenied]);
   const commands=useCommands({onDenied,onDone:async data=>{
-    setNotice('Saved changes. All records remain pinned to their published policy.');
-    if(data?.id)onOpen?.(data.id);
+    setNotice(data?.status==='PUBLISHED'?'Buy Box template published. You can now assign it to authorized sellers.':'Saved.');
     await refresh();
   }});
   const selectedVersion=versions.find(v=>v.id===selected);
-  const setConfigValue=(k,v)=>setConfig(c=>({...c,[k]:v}));
-  const mappingRows=cleanTasksWorkspace?Object.keys(mappings).map(id=>sellers.find(s=>s.id===id)||{id,name:id}):sellers.filter(s=>mappings[s.id]!==undefined);
-  function verification(){
-    return {context:CONTEXT,
-      ...Object.fromEntries(['maxObservationAgeMinutes','verificationDelayMinutes','retryIntervalMinutes',
-        'deadlineMinutes','maxAttempts','requiredSuccesses'].map(k=>[k,Number(config[k])])),
-      fallbackQueue:config.fallbackQueue.trim(),
-      merchantMappings:mappingRows.map(s=>({sellerId:s.id,merchantIds:
-        mappings[s.id].toUpperCase().split(/[\s,]+/).filter(Boolean)}))};
-  }
+  const template=selectedVersion&&policyState?.definition?reusableTemplate({...selectedVersion,definition:policyState.definition}):null;
   function publish(){
-    commands.send('publish',{expectedRevision:selectedVersion.revision,verification:verification()},
-      body=>tasksApi.r5Publish(selected,body));
+    if(!selectedVersion)return;
+    commands.send('publish:'+selectedVersion.id,{expectedRevision:selectedVersion.revision},
+      body=>tasksApi.r5Publish(selectedVersion.id,body));
   }
-  function assign(){
-    commands.send('assign',{expectedRevision:0,versionId:form.versionId,
-        assigneeId:form.assigneeId,reviewerId:form.reviewerId,
-        sellerIds:form.sellerIds,dueAtUtc:toUtc(form.dueAt)},tasksApi.r5Assign);
-  }
-  const eligibleAssignees=policyState?.definition?.policy?.assignment?.assigneeIds||[];
-  const allowedSellerIds=new Set((policyState?.published?.merchantMappings||[]).map(x=>x.sellerId));
   return <div className="r5-manager">
     <section className="r5-section"><div className="r5-row r5-row--between">
-      <h3>Publish an approved DLY-002 template</h3><Button size="small" icon={<RefreshCw size={14}/>}
-        onClick={refresh}>Reload</Button></div>
-      <p className="r5-muted">A published Buy Box template requires system-first review, explicit merchant IDs and numeric verification timing. No assumptions are made from the workbook's blank SLA fields.</p>
-      {loading?<Spin/>:<label className="r5-field"><span>Canonical DLY-002 draft or published version</span>
+      <h3>Buy Box task setup</h3><Button size="small" icon={<RefreshCw size={14}/>}
+        onClick={refresh} disabled={commands.busy||!!commands.pending}>Reload</Button></div>
+      <p className="r5-muted">Publish the reusable task once. The assigned sellers determine the products to check when work starts.</p>
+      {loading?<Spin/>:<label className="r5-field"><span>Buy Box template</span>
         <Select showSearch optionFilterProp="label" value={selected||undefined} onChange={setSelected}
-          placeholder="Select a reviewed Buy Box version" options={versions.map(v=>({
+          disabled={commands.busy||!!commands.pending}
+          placeholder="Choose a saved Buy Box template" options={versions.map(v=>({
             value:v.id,label:`${v.name} v${v.version} (${v.status})`}))}/></label>}
-      {selectedVersion&&<><Alert type="info" showIcon message={`Version ${selectedVersion.version}: ${selectedVersion.status}`}
-          description={selectedVersion.status==='DRAFT'?
-            'Complete all Studio fields and approved identity mappings before publication.':
-            'Published policy is immutable. New changes require a new draft version.'} style={{marginBottom:13}}/>
+      {selectedVersion&&<>
+        <Alert type="info" showIcon message={selectedVersion.status==='DRAFT'?'Ready to publish your saved task settings':'Template published'}
+          description="RetailOps manages the verification settings. No merchant IDs or retry timings are required in this form." style={{marginBottom:13}}/>
+        <Alert type="warning" showIcon message="Live recovery verification is not connected"
+          description="Stored Buy Box indicators identify products for investigation. They do not prove a recovery. Unverified issues remain for follow-up or supervisor review." style={{marginBottom:13}}/>
         {selectedVersion.status==='DRAFT'&&<>
-          <div className="r5-form-grid">
-            {[
-              ['maxObservationAgeMinutes','Max trusted observation age, min'],
-              ['verificationDelayMinutes','Delay after employee submission, min'],
-              ['retryIntervalMinutes','Retry interval, min'],
-              ['deadlineMinutes','Verification deadline after submission, min'],
-              ['maxAttempts','Maximum provider attempts'],
-              ['requiredSuccesses','Consecutive trusted wins required'],
-            ].map(([key,label])=><label className="r5-field" key={key}><span>{label}</span>
-              <Input type="number" min={1} value={config[key]} placeholder="Required, no default"
-                onChange={e=>setConfigValue(key,e.target.value)}/></label>)}
-            <label className="r5-field r5-field--full"><span>Authorized fallback queue</span>
-              <Input value={config.fallbackQueue} maxLength={50} placeholder="e.g. OPERATIONS_ESCALATION"
-                onChange={e=>setConfigValue('fallbackQueue',e.target.value)}/></label>
-          </div>
-          <div className="r5-mappings"><h4>Exact merchant mappings</h4>
-            <p className="r5-muted">Select each seller with a verified uppercase merchant ID. Seller display names are not recovery proof.</p>
-            <TaskSellerSelect onDenied={onDenied} aria-label="Verified merchant mapping sellers" maxCount={250} onRecords={rows=>setSellers(old=>mergeTaskSellers(old,rows,s=>({id:s.Id||s.id,name:s.Name||s.name,marketplace:s.Marketplace||s.marketplace})))} mode="multiple" showSearch optionFilterProp="label" value={Object.keys(mappings)}
-              placeholder="Choose sellers with verified mappings" className="r5-wide"
-              options={sellers.map(s=>({value:s.id,label:`${s.name} (${s.id})`}))}
-              onChange={ids=>setMappings(old=>Object.fromEntries(ids.map(id=>[id,old[id]||''])))}/>
-            {mappingRows.map(s=><label className="r5-field" key={s.id}>
-              <span>{s.name} | {s.id} | Merchant IDs separated by comma</span>
-              <Input value={mappings[s.id]} onChange={e=>setMappings(old=>({...old,[s.id]:e.target.value}))}
-                placeholder="Exact merchant IDs"/></label>)}
-          </div>
-          <Button type="primary" loading={commands.busy} disabled={!!commands.pending
-            ||!selectedVersion.readiness?.policyComplete||!mappingRows.length}
-            onClick={publish}>Publish system-first Buy Box version</Button>
+          {!selectedVersion.readiness?.policyComplete&&<Alert type="warning" showIcon message="Complete the saved template work settings first."
+            action={<Button size="small" disabled={commands.busy||!!commands.pending} onClick={()=>navigate('/tasks/templates')}>Open Task Templates</Button>} style={{marginBottom:12}}/>}
+          <Button type="primary" loading={commands.busy} disabled={!!commands.pending||!selectedVersion.readiness?.policyComplete||!policyState}
+            onClick={publish}>Publish template</Button>
         </>}
+        {selectedVersion.status==='PUBLISHED'&&<section className="r5-section">
+          <h3>Assign Buy Box check</h3>
+          <p className="r5-muted">Select the sellers and due date. RetailOps finds the eligible employee and their supervisor.</p>
+          <Button type="primary" disabled={!template||!policyState?.published} onClick={()=>setAssignOpen(true)}>Create task</Button>
+        </section>}
       </>}
     </section>
-    {selectedVersion?.status==='PUBLISHED'&&<section className="r5-section"><h3>Create an explicit monitoring assignment</h3>
-      <p className="r5-muted">Current run admission is manually authorized. Verification jobs start only after employee submission.</p>
-      <div className="r5-form-grid">
-        <label className="r5-field"><span>Assigned employee</span><Select showSearch optionFilterProp="label"
-          placeholder="Choose eligible employee" value={form.assigneeId||undefined}
-          options={users.filter(u=>u.canExecute&&eligibleAssignees.includes(u.id))
-            .map(u=>({value:u.id,label:u.name}))} onChange={v=>setForm(f=>({...f,assigneeId:v}))}/></label>
-        <label className="r5-field"><span>Independent reviewer</span><Select value={form.reviewerId||undefined}
-          disabled options={users.filter(u=>u.canReview).map(u=>({value:u.id,label:u.name}))}/></label>
-        <label className="r5-field"><span>Due date and time</span><input type="datetime-local" className="r5-input"
-          value={form.dueAt} onChange={e=>setForm(f=>({...f,dueAt:e.target.value}))}/></label>
-        <label className="r5-field"><span>Merchant-mapped seller scope</span>
-          <TaskSellerSelect onDenied={onDenied} aria-label="Assigned seller scope" allowIds={allowedSellerIds} mode="multiple" showSearch optionFilterProp="label" value={form.sellerIds}
-            placeholder="Select only pinned mapped sellers"
-            options={sellers.filter(s=>allowedSellerIds.has(s.id))
-              .map(s=>({value:s.id,label:`${s.name} (${s.id})`}))}
-            onChange={v=>setForm(f=>({...f,sellerIds:v}))}/></label>
-      </div>
-      <Button type="primary" loading={commands.busy} disabled={!!commands.pending||!form.assigneeId||
-        !form.reviewerId||!form.sellerIds.length||!form.dueAt} onClick={assign}>Assign monitoring portfolio</Button>
-    </section>}
-    <CommandNotice commands={commands} onRetry={()=>commands.pending?.name==='publish'?publish():assign()}/>
+    <CommandNotice commands={commands} onRetry={publish}/>
     {error&&<Alert type="error" showIcon message={error}/>}
     {notice&&<Alert type="success" showIcon message={notice}/>}
     <section className="r5-section"><h3>Assigned monitoring tasks</h3>
       {work.length?<div className="r5-task-list">{work.map(t=><Button block key={t.id}
-        onClick={()=>onOpen?.(t.id)}><span>{t.title} | {t.id.slice(0,8)} | {t.status}</span></Button>)}</div>:
-        <Empty description="No scoped Buy Box monitoring tasks" image={Empty.PRESENTED_IMAGE_SIMPLE}/>}
+        onClick={()=>onOpen?.(t.id)}><span>{t.title} | {t.status}</span></Button>)}</div>:
+        <Empty description="No Buy Box monitoring tasks" image={Empty.PRESENTED_IMAGE_SIMPLE}/>}
     </section>
+    {assignOpen&&template&&<CreateTaskModal initialTemplate={template} onDenied={onDenied}
+      onClose={()=>setAssignOpen(false)} onCreated={task=>{setAssignOpen(false);onOpen?.(task.id);refresh();}}/>}
   </div>;
 }
 function BuyBoxTaskFrame(props){
