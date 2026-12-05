@@ -51,6 +51,7 @@ function makeOperationsR14({sql,getPool,resolveAccessProfile,security,explicitSe
    const p=tx.request().input('actor',sql.VarChar(50),user.Id)
      .input('now',sql.DateTime2(3),now).input('epoch',sql.Int,epoch)
      .input('profile',sql.VarChar(50),filters.profile).input('bucket',sql.VarChar(20),filters.bucket)
+     .input('selectedSeller',sql.VarChar(50),filters.sellerId??'')
      .input('queue',sql.VarChar(30),filters.queue).input('search',sql.NVarChar(120),filters.search)
      .input('skip',sql.Int,exporting?0:(filters.page-1)*filters.limit).input('take',sql.Int,exporting?5001:filters.limit)
      .input('actionSkip',sql.Int,(filters.actionPage-1)*filters.actionLimit).input('actionTake',sql.Int,filters.actionLimit)
@@ -80,6 +81,7 @@ function makeOperationsR14({sql,getPool,resolveAccessProfile,security,explicitSe
      "CROSS APPLY(SELECT COUNT_BIG(*) SellerCount FROM dbo.PemsTaskBrands b WHERE b.TaskInstanceId=t.Id) portfolio "+
      "WHERE "+role+(filters.mode==='review'?" AND EXISTS(SELECT 1 FROM dbo.UserSupervisors sup WHERE sup.UserId=t.AssignedTo AND sup.SupervisorId=@actor)":"")+" AND (portfolio.SellerCount>0"+internalClause+") AND JSON_VALUE(CASE WHEN ISJSON(t.ViewDefinitionSnapshot)=1 THEN t.ViewDefinitionSnapshot ELSE '{}' END,'$.r4Renderer')=p.renderer "+
      "AND NOT EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b LEFT JOIN #R14Allowed a ON a.Id=b.SellerId WHERE b.TaskInstanceId=t.Id AND (a.Id IS NULL OR a.MarketNormalized IS NULL OR b.MarketplaceSnapshot IS NULL OR b.MarketplaceSnapshot='' OR a.MarketNormalized<>b.MarketplaceSnapshot)) "+
+     "AND (@selectedSeller='' OR EXISTS(SELECT 1 FROM dbo.PemsTaskBrands sb JOIN #R14Allowed sa ON sa.Id=sb.SellerId WHERE sb.TaskInstanceId=t.Id AND sb.SellerId=@selectedSeller)) "+
      "AND (v.ProfileKey NOT IN('TOP_ASIN_MONITORING','GMS_ANALYSIS') OR (rp.VersionId IS NOT NULL AND (JSON_VALUE(rp.ConfigJson,'$.includeAds')='false' OR @ads=1) AND (JSON_VALUE(rp.ConfigJson,'$.includeTargets')='false' OR @targets=1))) "+
      "AND (v.ProfileKey NOT IN('ADS_WALLET_REPORT','GMS_DAILY_REPORT') OR bp.VersionId IS NOT NULL) "+
      "AND (v.ProfileKey NOT IN('TOP_ASIN_MONITORING','GMS_ANALYSIS','ADS_WALLET_REPORT','GMS_DAILY_REPORT') OR NOT EXISTS(SELECT 1 FROM dbo.PemsTaskBrands b JOIN #R14Allowed a ON a.Id=b.SellerId WHERE b.TaskInstanceId=t.Id AND a.Marketplace<>'amazon.in'))"+reportScope+";"+

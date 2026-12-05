@@ -149,6 +149,10 @@ suite('R14 consolidated operational scope on real SQL Server',()=>{
    }finally{portfolios.worker=['s1'];}
    view=await svc.overview({actorId:'worker',mode:'employee',limit:100});
    expect(view.counts.total).toBe(15);expect(view.rows.some(r=>r.id===ids.get('mixed'))).toBe(false);
+   const selected=await svc.overview({actorId:'worker',mode:'employee',sellerId:'s1',limit:100});
+   expect(selected.counts.total).toBe(15);expect(selected.rows.some(r=>r.id===ids.get('mixed'))).toBe(false);
+   const foreign=await svc.overview({actorId:'worker',mode:'employee',sellerId:'s2',limit:100});
+   expect(foreign.counts.total).toBe(0);expect(foreign.rows).toEqual([]);expect(foreign.actions).toEqual([]);
    await expect(svc.exportWorkload({actorId:'worker',mode:'employee'})).rejects.toHaveProperty('status',403);
    await expect(svc.overview({actorId:'worker',mode:'management'})).rejects.toHaveProperty('status',403);
  });

@@ -1,7 +1,7 @@
 import React,{useCallback,useEffect,useId,useRef,useState} from 'react';
 import {Alert,Badge,Button,Card,Empty,Input,Select,Skeleton,Space,Tag,Typography} from 'antd';
 import {AlertTriangle,CheckCircle2,ClipboardList,Download,FilterX,Layers3,ListChecks,RefreshCw,Search,Timer,Users} from 'lucide-react';
-import {Link} from 'react-router-dom';
+import {Link,useSearchParams} from 'react-router-dom';
 import {useAuth} from '../../../contexts/AuthContext';
 import tasksApi from '../services/tasksApi';
 import {TaskTable,taskCount,taskLabel,taskStamp} from './TaskWorkspaceUi';
@@ -58,20 +58,20 @@ function OperationsTabs({items,activeKey,onChange}){
   </div>)}
  </>;
 }
-function Dashboard({view,mode,onDenied}){
+function Dashboard({view,mode,onDenied,sellerId,clearSeller}){
  const [filters,setFilters]=useState(()=>initial(view)),[search,setSearch]=useState(''),[tab,setTab]=useState(view==='reports'?'summary':'workload');
  const [openedTask,setOpenedTask]=useState(null),[createOpen,setCreateOpen]=useState(false),[createdTask,setCreatedTask]=useState(null),[availabilityOpen,setAvailabilityOpen]=useState(false);
  const openTask=(event,id)=>{if(event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;event.preventDefault();setOpenedTask(id);};
  const [stored,setStored]=useState(null),[error,setError]=useState(null),[loading,setLoading]=useState(true),[exporting,setExporting]=useState(false),[exportError,setExportError]=useState('');
  const sequence=useRef(0),controller=useRef(null),exportController=useRef(null);
- const key=JSON.stringify([mode,filters]);
+ const key=JSON.stringify([mode,sellerId,filters]);
  const current=stored?.key===key?stored.data:null;
  const requestError=error?.key===key?error.message:null;
  const busy=loading||(!current&&!requestError);
  const refresh=useCallback(async()=>{
   const n=++sequence.current;controller.current?.abort();const c=new AbortController();controller.current=c;setLoading(true);setError(null);
   try{
-   const r=await tasksApi.r14Overview({mode,...filters},{signal:c.signal});
+   const r=await tasksApi.r14Overview({mode,...filters,...(sellerId?{sellerId}:{})},{signal:c.signal});
    if(n!==sequence.current||c.signal.aborted)return;
    const d=r.data;
    if(d?.mode!==mode||!Array.isArray(d.rows)||!Array.isArray(d.profiles)||!d.pagination||!d.actionPagination)throw Error('Task source returned an invalid scoped overview.');
@@ -81,7 +81,7 @@ function Dashboard({view,mode,onDenied}){
    setStored(null);setError({key,message:e.message||'Current task data unavailable.'});
    if(revoked(e))onDenied();
   }finally{if(n===sequence.current&&!c.signal.aborted)setLoading(false);}
- },[mode,filters,key,onDenied]);
+ },[mode,filters,key,onDenied,sellerId]);
  useEffect(()=>{
   setExportError('');setExporting(false);void refresh();
   const visible=()=>{if(document.visibilityState==='visible')void refresh();};
@@ -95,16 +95,16 @@ function Dashboard({view,mode,onDenied}){
  },[search]);
  const change=(name,value)=>setFilters(old=>old[name]===value?old:{...old,[name]:value,page:1,actionPage:1});
  const chooseBucket=value=>{change('bucket',value);setTab('workload');};
- const reset=()=>{setSearch('');setFilters(initial(view));};
+ const reset=()=>{setSearch('');setFilters(initial(view));if(sellerId)clearSeller();};
  const exportWorkload=async()=>{
   if(exporting||!current||busy||search.trim()!==filters.search)return;
   const c=new AbortController();exportController.current=c;setExportError('');setExporting(true);
-  try{const r=await tasksApi.r14Export({mode,...filters},{signal:c.signal});if(!c.signal.aborted)exportFile(r.data);}
+  try{const r=await tasksApi.r14Export({mode,...filters,...(sellerId?{sellerId}:{})},{signal:c.signal});if(!c.signal.aborted)exportFile(r.data);}
   catch(e){if(!c.signal.aborted){if(revoked(e)){setStored(null);onDenied();}else setExportError(e.message||'Export unavailable.');}}
   finally{if(!c.signal.aborted)setExporting(false);}
  };
  const profiles=stored?.data?.profiles||[],counts=current?.counts||{},queue=current?.actionCounts||{};
- const filtersActive=filters.profile!=='ALL'||filters.bucket!==initial(view).bucket||filters.queue!=='ALL'||search.trim()!=='';
+ const filtersActive=Boolean(sellerId)||filters.profile!=='ALL'||filters.bucket!==initial(view).bucket||filters.queue!=='ALL'||search.trim()!=='';
  const pendingSearch=search.trim()!==filters.search;
  const displayData=pendingSearch?null:current;
  const showBusy=busy||pendingSearch;
@@ -160,6 +160,7 @@ function Dashboard({view,mode,onDenied}){
     <label>Status<Select aria-label="Work status filter" value={filters.bucket} options={bucketOptions} onChange={v=>change('bucket',v)}/></label>
     <Button icon={<FilterX size={15}/>} disabled={!filtersActive} onClick={reset}>Reset filters</Button>
    </div>
+   {sellerId&&<Alert type="info" showIcon message="Filtered to selected seller" description={sellerId} action={<Button size="small" onClick={clearSeller}>Clear seller filter</Button>}/>}
    <div className="r19-source-strip"><Tag>{mode==='management'?'Management scope':mode==='review'?'Assigned reviews':'Personal scope'}</Tag>{current?.runtime?.mode&&stateTag(current.runtime.mode)}<Typography.Text type="secondary">{current?'Snapshot: '+taskStamp(current.asOfUtc):'Snapshot not yet loaded'}</Typography.Text><Typography.Text type="secondary">Live marketplace outcomes are separate from task approval.</Typography.Text></div>
   </div></Card>
   {requestError&&<Alert type="error" showIcon message="Current task data unavailable" description={requestError} action={<Button size="small" onClick={refresh}>Retry</Button>}/>}
@@ -181,6 +182,9 @@ function Dashboard({view,mode,onDenied}){
 }
 
 export default function CleanTaskOperations({view}){
+ const [params,setParams]=useSearchParams();
+ const sellerValues=params.getAll('sellerId'),sellerId=sellerValues.length===1&&/^[A-Za-z0-9_-]{1,50}$/.test(sellerValues[0])&&!/^(all|none)$/i.test(sellerValues[0])?sellerValues[0]:null;
+ const clearSeller=()=>{const next=new URLSearchParams(params);next.delete('sellerId');setParams(next,{replace:true});};
  const {user,hasPermission}=useAuth(),[attempt,setAttempt]=useState(0),[state,setState]=useState({kind:'loading'});
  const deny=useCallback(()=>setState({kind:'denied'}),[]);
  useEffect(()=>{
@@ -189,9 +193,10 @@ export default function CleanTaskOperations({view}){
   tasksApi.r14Status({signal:c.signal}).then(r=>{if(live)setState({kind:r.data?.enabled?'ready':'disabled',data:r.data});}).catch(e=>{if(live&&!c.signal.aborted)setState({kind:revoked(e)?'denied':'error',message:e.message});});
   return()=>{live=false;c.abort();};
  },[attempt,user?.Id,user?.id,user?._id]); // clean layout remounts on any principal/grant/portfolio change
+ if(sellerValues.length&&!sellerId)return <Alert type="warning" showIcon message="Cannot open seller tasks" description="Select a valid single seller before loading tasks." action={<Button onClick={clearSeller}>Clear seller filter</Button>}/>;
  if(state.kind==='loading')return <div className="r19-workspace"><Card><Skeleton active paragraph={{rows:4}}/></Card></div>;
  if(state.kind!=='ready')return <div className="r19-workspace"><Alert type={state.kind==='disabled'?'warning':'error'} showIcon message={state.kind==='denied'?'Current operational access unavailable or revoked':state.kind==='disabled'?'Task workspace is unavailable':'Operational console unavailable'} description={state.message||(state.kind==='disabled'?'The canonical operations feature must be enabled. No legacy workflow fallback is available.':undefined)} action={<Button onClick={()=>setAttempt(x=>x+1)}>Retry</Button>}/></div>;
  if(view==='review'&&!state.data.canReview)return <Alert type="error" showIcon message="Current review permission required"/>;
  const mode=view==='review'?'review':view==='employee'?'employee':state.data.canManage?'management':state.data.canReview&&!hasPermission('tasks_execute')?'review':'employee';
- return <Dashboard key={view+':'+mode} view={view} mode={mode} onDenied={deny}/>;
+ return <Dashboard key={view+':'+mode+':'+(sellerId||'')} view={view} mode={mode} onDenied={deny} sellerId={sellerId} clearSeller={clearSeller}/>;
 }

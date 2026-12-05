@@ -99,7 +99,8 @@ async function mockWorkspace(page,options={}) {
       const params=Object.fromEntries(url.searchParams);state.adsCalls.push(params);
       return send({empty:true,period:{startDate:params.startDate,endDate:params.endDate,prevStart:'2026-10-02',prevEnd:'2026-10-31'},rows:[],total:0,page:1});
     }
-    if(path==='/api/pems/instances'){state.taskCalls.push(Object.fromEntries(url.searchParams));return route.fulfill({status:200,json:{success:true,instances:[],pagination:{page:1,limit:50,total:0,totalPages:0}}});}
+    if(path==='/api/tasks-workspace/r14/operations/status')return send({enabled:true,canManage:true,canReview:true});
+    if(path==='/api/tasks-workspace/r14/operations/overview'){const q=Object.fromEntries(url.searchParams);state.taskCalls.push(q);return send({mode:q.mode,asOfUtc:new Date().toISOString(),runtime:{mode:'OPEN'},profiles:[],counts:{total:0,openCount:0,awaitingReview:0,approved:0,overdue:0,routingRequired:0},rows:[],pagination:{total:0},actions:[],actionCounts:{total:0,overdue:0,unowned:0},actionPagination:{total:0},verification:[]});}
     if(path==='/api/pems/dashboard/summary')return send({total:0,pending:0,inProgress:0,completed:0,overdue:0});
     return send([]);
   });
