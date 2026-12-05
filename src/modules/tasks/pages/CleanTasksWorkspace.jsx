@@ -11,7 +11,7 @@ function Workspace({mode}){
  useEffect(()=>{const [title,subtitle]=meta[mode];setPageMeta({title,subtitle,breadcrumbs:[{label:'Workspace'},{label:'Tasks'},{label:title}]});if(mode==='employee')try{sessionStorage.setItem('landing.myday','1');}catch{}},[mode,setPageMeta]);
  const history=historicalTaskLocation(params);
  if(history&&mode!=='templates')return <Navigate replace to={history}/>;
- if(mode==='templates')return params.get('new')==='1'&&params.get('profile')?<CanonicalTemplateEditor key={params.get('profile')} initialProfileKey={params.get('profile')}/>:<CanonicalTemplateLibrary clean/>;
+ if(mode==='templates')return params.get('new')==='1'&&params.get('profile')?<CanonicalTemplateEditor key={params.get('profile')} initialProfileKey={params.get('profile')}/>:<CanonicalTemplateLibrary/>;
  return <CleanTaskOperations key={mode} view={mode}/>;
 }
 export function CleanMyDay(){return <Workspace mode="employee"/>;}
