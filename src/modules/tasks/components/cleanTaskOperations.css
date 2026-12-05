@@ -20,8 +20,12 @@ button.r19-metric{cursor:pointer}button.r19-metric:hover,button.r19-metric:focus
 .r19-metric-label{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--ant-color-text-secondary,#475569);font-weight:600;min-height:20px}
 .r19-metric-label svg{flex-shrink:0}.r19-metric strong{font-size:23px;line-height:1.2;font-weight:700;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .r19-metric--warning .r19-metric-label svg{color:var(--ant-color-warning,#ed6c02)}
-.r19-content .ant-tabs-content,.r19-content .ant-tabs-tabpane{min-width:0;max-width:100%}
-.r19-content .ant-tabs-nav{margin-bottom:12px}.r19-content .ant-tabs-tab{font-weight:600;padding:9px 0}
+.r19-tabs{display:flex;align-items:center;flex-wrap:wrap;gap:4px 16px;min-width:0;max-width:100%;margin-bottom:12px;border-bottom:1px solid var(--ant-color-border-secondary,#e2e8f0)}
+.r19-tabs button{font:inherit;font-size:13px;font-weight:600;line-height:1.45;text-align:left;color:var(--ant-color-text-secondary,#475569);background:transparent;cursor:pointer;border:0;border-bottom:2px solid transparent;padding:10px 3px;min-width:0;max-width:100%;overflow-wrap:anywhere}
+.r19-tabs button[aria-selected="true"]{color:var(--ant-color-primary,#1976d2);border-bottom-color:var(--ant-color-primary,#1976d2)}
+.r19-tabs button:hover{color:var(--ant-color-primary,#1976d2)}.r19-tabs button:focus-visible{outline:2px solid var(--ant-color-primary,#1976d2);outline-offset:2px;border-radius:3px}
+.r19-tab-panel{min-width:0;max-width:100%}.r19-tab-panel[hidden]{display:none}
+@media(max-width:600px){.r19-tabs{gap:3px 12px}.r19-tabs button{padding:10px 3px;font-size:12px;min-height:40px}}
 .r19-identity{display:flex;flex-direction:column;gap:3px;min-width:0}.r19-identity strong{font-size:13px;font-weight:650}.r19-identity span,.r19-identity small{font-size:11px;color:var(--ant-color-text-secondary,#64748b);overflow-wrap:anywhere}.r19-identity small{font-family:ui-monospace,monospace;font-size:10px}
 .r19-link{color:var(--ant-color-primary,#1976d2);font-weight:600;white-space:normal}.r19-link:focus-visible,button.r19-metric:focus-visible{outline:2px solid #1976d2;outline-offset:2px}
 .r19-queue-filter{width:min(260px,100%)}.r19-profile-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;min-width:0}

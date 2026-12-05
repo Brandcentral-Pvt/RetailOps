@@ -71,13 +71,17 @@ docker run -d --name "$app" --network "$network" -p 127.0.0.1:3001:3001 \
   -e RUN_MIGRATIONS_ON_STARTUP=true \
   "$image" >/dev/null
 
+# The disposable backend runs in production mode behind a simulated local TLS
+# terminator. A plain HTTP request receives a 301, which curl --fail accepts.
+# Require the actual endpoint's HTTP 200 and readiness JSON, never a redirect.
 ready=false
 for _ in $(seq 1 180); do
-  if curl --fail --silent --max-time 5 http://127.0.0.1:3001/api/health/readiness > /tmp/retailops-ci-ready.json; then
-    if jq -e '.status == "ready"' /tmp/retailops-ci-ready.json >/dev/null; then
-      ready=true
-      break
-    fi
+  if http_status="$(curl --noproxy '*' --silent --max-time 5 -H 'X-Forwarded-Proto: https' \
+    -o /tmp/retailops-ci-ready.json -w '%{http_code}' http://127.0.0.1:3001/api/health/readiness)" &&
+    [ "$http_status" = 200 ] &&
+    jq -e '.status == "ready"' /tmp/retailops-ci-ready.json >/dev/null 2>&1; then
+    ready=true
+    break
   fi
   if [ "$(docker inspect -f '{{.State.Running}}' "$app")" != true ]; then
     echo 'Backend exited before database readiness' >&2
@@ -86,9 +90,14 @@ for _ in $(seq 1 180); do
   sleep 2
 done
 if [ "$ready" != true ]; then
-  echo 'Backend did not reach database readiness' >&2
+  echo "Backend did not reach database readiness (last HTTP status: ${http_status:-none})" >&2
   exit 1
 fi
+# Verify the production HTTPS redirect still works without the simulated proxy.
+plain_status="$(curl --noproxy '*' --silent --max-time 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:3001/api/health/readiness)"
+[ "$plain_status" = 301 ] || { echo "Expected plain HTTP redirect; received $plain_status" >&2; exit 1; }
+# Require SQL and Redis connectivity through the actual runtime health probe.
+docker exec "$app" node /app/backend/scripts/dockerHealthcheck.js
 # Do not treat an HTTP response alone as proof that the R26 repair was applied.
 docker exec -e SQLCMDPASSWORD="$password" "$db" "$sqlcmd" -C -S localhost -U sa -d RetailOps -b -Q "
 IF NOT EXISTS(SELECT 1 FROM dbo.SchemaMigrations WHERE Name='145_tasks_attention.js')

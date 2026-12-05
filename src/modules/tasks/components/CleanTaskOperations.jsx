@@ -1,5 +1,5 @@
-import React,{useCallback,useEffect,useRef,useState} from 'react';
-import {Alert,Badge,Button,Card,Empty,Input,Select,Skeleton,Space,Tag,Typography,Tabs} from 'antd';
+import React,{useCallback,useEffect,useId,useRef,useState} from 'react';
+import {Alert,Badge,Button,Card,Empty,Input,Select,Skeleton,Space,Tag,Typography} from 'antd';
 import {AlertTriangle,CheckCircle2,ClipboardList,Download,FilterX,Layers3,ListChecks,RefreshCw,Search,Timer,Users} from 'lucide-react';
 import {Link} from 'react-router-dom';
 import {useAuth} from '../../../contexts/AuthContext';
@@ -31,6 +31,33 @@ function Metric({label,value,icon:Icon,selected,onClick,tone}){
  return onClick?<button type="button" aria-pressed={selected} className={'r19-metric'+(selected?' is-selected':'')+(tone?' r19-metric--'+tone:'')} onClick={onClick}>{content}</button>:<div className="r19-metric">{content}</div>;
 }
 function EmptyRows({text}){return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={text}/>;}
+// Keep every destination reachable on narrow screens instead of moving tabs
+// into an overflow menu. Only the selected panel mounts its private content.
+function OperationsTabs({items,activeKey,onChange}){
+ const id=useId();
+ function navigate(event,index){
+  const next=event.key==='ArrowRight'?(index+1)%items.length:
+   event.key==='ArrowLeft'?(index+items.length-1)%items.length:
+   event.key==='Home'?0:event.key==='End'?items.length-1:null;
+  if(next===null)return;
+  event.preventDefault();
+  onChange(items[next].key);
+  event.currentTarget.parentElement?.querySelectorAll('[role="tab"]')[next]?.focus();
+ }
+ return <>
+  <div role="tablist" aria-label="Task workspace sections" className="r19-tabs">
+   {items.map((item,index)=><button key={item.key} type="button" role="tab" id={id+'-tab-'+item.key}
+    aria-selected={activeKey===item.key} aria-controls={id+'-panel-'+item.key}
+    tabIndex={activeKey===item.key?0:-1} onClick={()=>onChange(item.key)} onKeyDown={event=>navigate(event,index)}>
+    {item.label}
+   </button>)}
+  </div>
+  {items.map(item=><div key={item.key} role="tabpanel" className="r19-tab-panel" id={id+'-panel-'+item.key}
+   aria-labelledby={id+'-tab-'+item.key} hidden={activeKey!==item.key} tabIndex={0}>
+   {activeKey===item.key?item.children:null}
+  </div>)}
+ </>;
+}
 function Dashboard({view,mode,onDenied}){
  const [filters,setFilters]=useState(()=>initial(view)),[search,setSearch]=useState(''),[tab,setTab]=useState(view==='reports'?'summary':'workload');
  const [openedTask,setOpenedTask]=useState(null),[createOpen,setCreateOpen]=useState(false),[createdTask,setCreatedTask]=useState(null),[availabilityOpen,setAvailabilityOpen]=useState(false);
@@ -145,7 +172,7 @@ function Dashboard({view,mode,onDenied}){
    <Metric label="Past due" value={counts.overdue} icon={Timer} selected={filters.bucket==='OVERDUE'} onClick={()=>chooseBucket('OVERDUE')} tone="warning"/>
    <Metric label="Routing required" value={counts.routingRequired} icon={AlertTriangle}/>
   </div></Card>:showBusy?<Card size="small"><Skeleton active paragraph={{rows:2}} title/></Card>:null}
-  <Card size="small" className="r19-content"><Tabs activeKey={tab} onChange={setTab} items={tabs} destroyOnHidden/></Card>
+  <Card size="small" className="r19-content"><OperationsTabs activeKey={tab} onChange={setTab} items={tabs}/></Card>
   {createdTask&&<Alert type="success" showIcon closable onClose={()=>setCreatedTask(null)} message="Task created" action={<Button size="small" onClick={()=>setOpenedTask(createdTask.id)}>Open task</Button>}/>}
   {createOpen&&<CreateTaskModal onClose={()=>setCreateOpen(false)} onDenied={onDenied} onCreated={task=>{setCreateOpen(false);setCreatedTask(task);void refresh();}}/>}
   {availabilityOpen&&<AssignmentAvailabilityModal onClose={()=>setAvailabilityOpen(false)} onDenied={onDenied}/>}
