@@ -89,7 +89,10 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
     pool=await connect(database);
     sql.Request.prototype.query=async function(statement,...args){
       try{return await originalQuery.call(this,statement,...args);}
-      catch(error){ error.stack+='\nSQL R4: '+String(statement).slice(0,1600);throw error; }
+      catch(error){
+        const diagnostics=[...(error.precedingErrors||[]),error.originalError?.info,error].filter(Boolean).map(e=>String(e.number??e.info?.number??'')+': '+String(e.message??e.info?.message??'')).join('\n');
+        error.stack+='\nSQL R4 diagnostics:\n'+diagnostics+'\nSQL R4: '+String(statement).slice(0,3200);throw error;
+      }
     };
     await query('CREATE FUNCTION dbo.GetEnvDate() RETURNS datetime2 AS BEGIN RETURN GETUTCDATE(); END');
     await query(fs.readFileSync(path.join(__dirname,'../fixtures/tasksReplacementPhase1.sql'),'utf8'));
@@ -577,6 +580,14 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
     await query("DELETE dbo.UserSupervisors WHERE UserId='colleague' AND SupervisorId='reviewer'");
   });
 
+  test('R26.1 migration creates a trusted table-level revision constraint and private acknowledgement FK',async()=>{
+    const c=await rows("SELECT parent_column_id,is_disabled,is_not_trusted FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID('dbo.PemsTaskAttentionCycles','U') AND name='CK_TaskAttentionCycle_RevisionOrder'");
+    expect(c).toEqual([{parent_column_id:0,is_disabled:false,is_not_trusted:false}]);
+    const f=await rows("SELECT is_disabled,is_not_trusted FROM sys.foreign_keys WHERE parent_object_id=OBJECT_ID('dbo.PemsTaskAttentionReads','U') AND referenced_object_id=OBJECT_ID('dbo.PemsTaskAttentionEvents','U') AND name='FK_TaskAttentionRead'");
+    expect(f).toEqual([{is_disabled:false,is_not_trusted:false}]);
+    // The fixture already applies every migration twice. Verify key uniqueness survives reruns.
+    expect((await rows("SELECT name FROM sys.key_constraints WHERE parent_object_id=OBJECT_ID('dbo.PemsTaskAttentionEvents','U') AND name IN('UX_TaskAttentionEpisode','UX_TaskAttentionRecipientIdentity')"))).toHaveLength(2);
+  });
   test('R26 durable private attention handles reminders, overdue escalation, receipt retry and scope revocation',async()=>{
     const calendar=await calendars.create({actorId:'admin',requestId:'r26-calendar',expectedRevision:0,definition:{name:'Attention test calendar',timeZone:'Asia/Kolkata',workingDays:[1,2,3,4,5,6,7],startLocal:'09:00',endLocal:'18:00',closedDates:[]}});
     const custom={name:'Private R26 deadline check',description:'Inspect the seller inventory and record the verified result.',priority:'P2',criteria:'Record an accountable work result.',calendarId:calendar.id,workingMinutes:60,minimumEvidence:0,deliverableKind:'TEXT',deliverableLabel:'Work summary',activities:[{title:'Inventory check',instructions:'Record the current inventory result.',outputKind:'TEXT',required:true}]};
@@ -588,6 +599,10 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
     const events=async(actorId,taskId=id)=>(await attention.list({actorId,limit:50})).events.filter(e=>e.taskId===taskId);
     const first=(await events('worker')).find(e=>e.kind==='ASSIGNED');
     expect(first).toMatchObject({kind:'ASSIGNED',canOpen:true,mode:'employee',read:false});
+    const beforeInvalid=(await rows('SELECT AssignmentRevision,CycleRevision FROM dbo.PemsTaskAttentionCycles WHERE TaskId=@id',{id}))[0];
+    await expect(query('UPDATE dbo.PemsTaskAttentionCycles SET AssignmentRevision=CycleRevision+1 WHERE TaskId=@id',{id})).rejects.toThrow();
+    expect((await rows('SELECT AssignmentRevision,CycleRevision FROM dbo.PemsTaskAttentionCycles WHERE TaskId=@id',{id}))[0]).toEqual(beforeInvalid);
+    await expect(query("INSERT dbo.PemsTaskAttentionReads(EventId,RecipientId) VALUES(CONVERT(bigint,@event),'colleague')",{event:first.id})).rejects.toThrow();
     expect(await events('colleague')).toEqual([]);
     expect(await events('reviewer')).toEqual([]);
     const ack={eventId:first.id,requestId:'r26-ack',expectedRevision:0};

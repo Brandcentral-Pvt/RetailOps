@@ -23,6 +23,8 @@ function makeAttention({sql,getPool,resolveAccessProfile,security,explicitSeller
    .input('guards',sql.NVarChar(sql.MAX),JSON.stringify(GUARDS.map(([table,name])=>({table,name}))))
    .input('indexes',sql.NVarChar(sql.MAX),JSON.stringify(INDEXES.map(([table,name])=>({table,name}))))
    .query("SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.SchemaMigrations WHERE Name=@name) "+
+   "AND EXISTS(SELECT 1 FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID('dbo.PemsTaskAttentionCycles','U') AND name='CK_TaskAttentionCycle_RevisionOrder' AND parent_column_id=0 AND is_disabled=0 AND is_not_trusted=0) "+
+   "AND EXISTS(SELECT 1 FROM sys.foreign_keys WHERE parent_object_id=OBJECT_ID('dbo.PemsTaskAttentionReads','U') AND referenced_object_id=OBJECT_ID('dbo.PemsTaskAttentionEvents','U') AND name='FK_TaskAttentionRead' AND is_disabled=0 AND is_not_trusted=0) "+
    "AND NOT EXISTS(SELECT 1 FROM OPENJSON(@guards) WITH([table] sysname,name sysname) g LEFT JOIN sys.triggers t ON t.parent_id=OBJECT_ID('dbo.'+g.[table],'U') AND t.name=g.name WHERE t.object_id IS NULL OR t.is_disabled=1) "+
    "AND NOT EXISTS(SELECT 1 FROM OPENJSON(@indexes) WITH([table] sysname,name sysname) g LEFT JOIN sys.indexes i ON i.object_id=OBJECT_ID('dbo.'+g.[table],'U') AND i.name=g.name WHERE i.index_id IS NULL OR i.is_disabled=1) THEN 1 ELSE 0 END ready;")).recordset[0];
   if(r?.ready!==1)throw error('TASKS_ATTENTION_SCHEMA_UNAVAILABLE','Task alert storage is unavailable.',503);
