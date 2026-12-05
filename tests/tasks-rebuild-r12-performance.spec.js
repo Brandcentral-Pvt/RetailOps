@@ -33,8 +33,13 @@ test('R12 remains disabled until reviewed activation',async({page})=>{
 test('employee captures exact period and sees pinned population on mobile',async({page})=>{
  await page.setViewportSize({width:390,height:844});
  const s=await mock(page);await page.goto('/tasks/performance-monitoring?mode=employee&task=perf-task');
- await page.locator('label.r9-field').filter({hasText:'Start date'}).locator('input').fill('2026-11-28');
- await page.locator('label.r9-field').filter({hasText:'End date'}).locator('input').fill('2026-11-28');
+ const start=page.locator('#r12-report-period'),end=page.locator('#r12-report-period-end');
+ await start.fill('28 Nov 2026');
+ await start.press('Enter');
+ await end.fill('28 Nov 2026');
+ await end.press('Enter');
+ await expect(start).toHaveValue('28 Nov 2026');
+ await expect(end).toHaveValue('28 Nov 2026');
  await page.getByRole('button',{name:'Capture canonical source snapshot'}).click();
  await expect(page.getByText('Full monitoring population',{exact:true})).toBeVisible();
  await expect(page.getByText('B000000001',{exact:true})).toBeVisible();
