@@ -22,7 +22,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --test backend/testUtils/r16AmazonProcess.node.cjs src/modules/tasks/services/workspaceTransport.test.mjs
+      - run: node --test backend/testUtils/r16AmazonProcess.node.cjs src/modules/tasks/services/workspaceTransport.test.mjs scripts/task-ui-boundary.test.mjs
       - run: node --check backend/routes/tasksWorkspaceRoutes.js
       - run: npm run test:tasks-consolidation
       - run: npm ci --prefix backend
