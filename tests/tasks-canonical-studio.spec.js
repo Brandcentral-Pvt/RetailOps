@@ -64,7 +64,7 @@ async function setup(page, options = {}) {
     if (path === '/api/tasks-workspace/core/profiles') return ok({ profiles });
     if (path === '/api/tasks-workspace/core/options') return ok({ users, pagination: { page: 1, limit: 100, hasMore: false } });
     if (path === '/api/tasks-workspace/r4/calendars') return ok({calendars:[{id:'cal-1',name:'Approved business calendar',timeZone:'Asia/Kolkata',revision:1}],pagination:{page:1,limit:25,total:1}});
-    const buyBoxPublish=path.match(/^\/api\/tasks-workspace\/r5\/versions\/([^/]+)\/publish$/);
+    const buyBoxPublish=path.match(/^\/api\/tasks-workspace\/r5\/buy-box\/templates\/([^/]+)\/publish$/);
     if(buyBoxPublish&&method==='POST'){
       const row=state.versions.find(v=>v.id===buyBoxPublish[1]);
       if(!row||!row.readiness.policyComplete||row.revision!==body.expectedRevision)return fail(409,'TASKS_CORE_CONFLICT','Save the current work settings first.');
