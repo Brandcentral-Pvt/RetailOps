@@ -4,7 +4,8 @@ jest.mock('../../database/db', () => ({
     generateId: jest.fn(),
 }));
 
-const nvidiaAiService = require('../../services/nvidiaAiService');
+let nvidiaAiService;
+const originalFetch=global.fetch;
 
 describe('NvidiaAiService vision requests', () => {
     const originalApiKey = process.env.NVIDIA_NIM_API_KEY;
@@ -12,10 +13,13 @@ describe('NvidiaAiService vision requests', () => {
     beforeEach(() => {
         process.env.NVIDIA_NIM_API_KEY = 'test-key';
         jest.resetAllMocks();
+        jest.isolateModules(()=>{nvidiaAiService=require('../../services/nvidiaAiService');});
     });
 
     afterAll(() => {
-        process.env.NVIDIA_NIM_API_KEY = originalApiKey;
+        if(originalApiKey===undefined)delete process.env.NVIDIA_NIM_API_KEY;
+        else process.env.NVIDIA_NIM_API_KEY = originalApiKey;
+        global.fetch=originalFetch;
     });
 
     it('uses the vision model and image-data payload for image analysis', async () => {
@@ -43,7 +47,8 @@ describe('NvidiaAiService vision requests', () => {
         const body = JSON.parse(visionRequest[1].body);
         expect(body.model).toBe(process.env.NVIDIA_VISION_MODEL || 'nvidia/nemotron-nano-12b-v2-vl');
         expect(body.stream).toBe(false);
-        expect(body.messages[0].content[0].text).toContain('Amazon product image');
-        expect(body.messages[0].content[1].image_url.url).toMatch(/^data:image\/jpeg;base64,/);
+        const userMessage=body.messages.find(m=>m.role==='user');
+        expect(userMessage.content[0].text).toMatch(/Amazon product image/i);
+        expect(userMessage.content[1].image_url.url).toMatch(/^data:image\/jpeg;base64,/);
     });
 });

@@ -62,11 +62,12 @@ export function useRealTimeDashboard(options?: RealTimeDashboardOptions) {
         for(const [name,handler] of handlers)bus.on(name,handler as EventListener);
         const onVisible=()=>{if(document.hidden)return;for(const key of [...FINANCIAL_KEYS,['alerts','dashboard'],['tasks','dashboard'],['dashboard','pipeline'],['dashboard','operations'],['dashboard','activity'],['dashboard','options']])void queryClient.refetchQueries({queryKey:key,type:'active',stale:true},{cancelRefetch:false});};
         document.addEventListener('visibilitychange',onVisible);
-        const unsubs=Object.entries(REALTIME_KEYS).map(([channel,keys])=>subscribe(channel,()=>{
+        const realtimeEntries=Object.entries(REALTIME_KEYS as Record<string,QueryKey[]>);
+        const unsubs=realtimeEntries.map(([channel,keys])=>subscribe(channel,()=>{
             markData();keys.forEach(key=>invalidator.add(key));
         }));
         // Some local actions emit friendly aliases directly, without a socket.
-        const local=Object.entries(REALTIME_KEYS).filter(([channel])=>channel!=='dataUpdate').map(([channel,keys])=>{
+        const local=realtimeEntries.filter(([channel])=>channel!=='dataUpdate').map(([channel,keys])=>{
             const handler=()=>keys.forEach(key=>invalidator.add(key));
             bus.on('socket:'+channel,handler as EventListener);
             return ()=>bus.off('socket:'+channel,handler as EventListener);

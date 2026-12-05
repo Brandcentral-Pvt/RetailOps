@@ -152,7 +152,7 @@ export function useDashboardOrchestration(cfg: OrchestrationConfig = {}) {
 
     // ── 8 · Optimistic mutations ──────────────────────────────────────────────
 
-    const { mutate: mutateAsinTag } = useOptimisticMutation(
+    const { mutateAsync: mutateAsinTag } = useOptimisticMutation(
         (id: string, payload: { tags: string[] }) =>
             apiClient.put(`/asins/${id}/tags`, payload).then((r: any) => r.data),
         {
@@ -164,7 +164,7 @@ export function useDashboardOrchestration(cfg: OrchestrationConfig = {}) {
         },
     );
 
-    const { mutate: mutateAck } = useOptimisticMutation(
+    const { mutateAsync: mutateAck } = useOptimisticMutation(
         (id: string) =>
             apiClient.patch(`/alerts/${id}`, { acknowledged: true }).then((r: any) => r.data),
         {
@@ -176,7 +176,7 @@ export function useDashboardOrchestration(cfg: OrchestrationConfig = {}) {
         },
     );
 
-    const { mutate: mutateTaskReassign } = useOptimisticMutation(
+    const { mutateAsync: mutateTaskReassign } = useOptimisticMutation(
         (id: string, payload: { userId: string }) =>
             apiClient.put(`/tasks/${id}/assign`, payload).then((r: any) => r.data),
         {
@@ -216,51 +216,16 @@ export function useDashboardOrchestration(cfg: OrchestrationConfig = {}) {
         }finally{manualRefresh.current=false;}
     }, [dashboardQuery.refetch,productsQuery.refetch,alertsQuery.refetch,targetsQuery.refetch,scopedEnabled,canTargets,rangeError,stages.activate,stages.products,stages.operations,stages.targets]);
 
-    // ✅ Fix 2 + Fix 14: correct mutation call signature + real async wait
-    const updateAsinTag = useCallback(
-        (id: string, tags: string[]): Promise<void> =>
-            new Promise((resolve, reject) => {
-                mutateAsinTag(
-                    id,
-                    { tags },
-                    {
-                        onSuccess: () => resolve(),
-                        onError: (e: any) => reject(e),
-                    } as any
-                );
-            }),
-        [mutateAsinTag],
-    );
-
-    const toggleAlertAck = useCallback(
-        (id: string): Promise<void> =>
-            new Promise((resolve, reject) => {
-                mutateAck(
-                    id,
-                    undefined as any,
-                    {
-                        onSuccess: () => resolve(),
-                        onError: (e: any) => reject(e),
-                    } as any
-                );
-            }),
-        [mutateAck],
-    );
-
-    const reassignTask = useCallback(
-        (id: string, userId: string): Promise<void> =>
-            new Promise((resolve, reject) => {
-                mutateTaskReassign(
-                    id,
-                    { userId },
-                    {
-                        onSuccess: () => resolve(),
-                        onError: (e: any) => reject(e),
-                    } as any
-                );
-            }),
-        [mutateTaskReassign],
-    );
+    // Await the actual React Query promise with its single variables object.
+    const updateAsinTag = useCallback(async (id: string, tags: string[]): Promise<void> => {
+        await mutateAsinTag({ id, payload: { tags } });
+    }, [mutateAsinTag]);
+    const toggleAlertAck = useCallback(async (id: string): Promise<void> => {
+        await mutateAck({ id, payload: undefined });
+    }, [mutateAck]);
+    const reassignTask = useCallback(async (id: string, userId: string): Promise<void> => {
+        await mutateTaskReassign({ id, payload: { userId } });
+    }, [mutateTaskReassign]);
 
     const kpisData=dashData?.kpi??null;
     const alertsData2=scopedEnabled&&!alertsQuery.isError?(alertsQuery.data??[]).filter(a=>matchesDashboardScope(scope,a.SellerId??a.sellerId??a.seller?._id)):[];

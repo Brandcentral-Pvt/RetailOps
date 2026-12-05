@@ -40,6 +40,7 @@ function response() {
   const res = {};
   res.status = jest.fn(() => res);
   res.json = jest.fn(() => res);
+  res.cookie = jest.fn(() => res);
   return res;
 }
 
@@ -67,10 +68,20 @@ describe('refresh-token contract', () => {
       'access-secret',
       { expiresIn: '2h' },
     );
+    expect(res.cookie).toHaveBeenCalledWith('refreshToken', 'next-refresh', expect.objectContaining({ httpOnly: true, path: '/api/auth/refresh-token' }));
     expect(res.json).toHaveBeenCalledWith({
       success: true,
       data: { accessToken: 'next-access', refreshToken: 'next-refresh' },
     });
+  });
+
+  test.each([null, 'not-an-object', {type:'refresh'}, {userId:'u-1',type:'other'}])('rejects invalid refresh claims without a database read (%p)', async claims => {
+    jwt.verify.mockReturnValue(claims);
+    const res=response();
+    await refreshToken({body:{refreshToken:'refresh-value'}},res);
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(mockQuery).not.toHaveBeenCalled();
+    expect(jwt.sign).not.toHaveBeenCalled();
   });
 
   test('rejects an access-token payload at the refresh endpoint', async () => {

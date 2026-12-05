@@ -9,7 +9,7 @@ jest.mock('../../database/db', () => ({
   getPool: async () => mockPool,
   generateId: () => `id-${++mockId}`,
   withTransaction: async (fn) => fn(mockPool),
-});
+}));
 
 jest.mock('../../services/liveDataSyncService', () => ({
   syncSellerLiveData: jest.fn().mockResolvedValue({
