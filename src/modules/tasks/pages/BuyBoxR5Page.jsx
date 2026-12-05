@@ -256,7 +256,7 @@ function ManagerSetup({onDenied,onOpen}){
     let active=true;setPolicyState(null);
     const v=versions.find(v=>v.id===selected);
     const p=[tasksApi.canonicalVersion(v.templateId,v.id)];
-    if(v.status==='PUBLISHED')p.push(fetchPublished(v.id));
+    if(v.status==='PUBLISHED')p.push(tasksApi.r5Policy(v.id));
     Promise.all(p).then(result=>{
       if(!active)return;
       const reviewerId=result[0].data.definition?.policy?.review?.reviewerId||'';
@@ -266,12 +266,6 @@ function ManagerSetup({onDenied,onOpen}){
     }).catch(e=>{if(active){if(isRevoked(e))onDenied();else setError(e.message);}});
     return()=>{active=false;};
   },[selected,versions,onDenied]);
-  const fetchPublished=versionId=>fetch(
-    `${import.meta.env?.VITE_API_URL||'/api'}/pems/r5/buy-box/templates/${encodeURIComponent(versionId)}/policy`,
-    {headers:{Authorization:`Bearer ${localStorage.getItem('authToken')||''}`}}).then(async r=>{
-      const j=await r.json();if(!r.ok||j.success===false)throw Object.assign(new Error(j.error||'Policy unavailable'),{status:r.status});
-      return j;
-    });
   const commands=useCommands({onDenied,onDone:async data=>{
     setNotice('Saved changes. All records remain pinned to their published policy.');
     if(data?.id)onOpen?.(data.id);
@@ -379,7 +373,7 @@ function ManagerSetup({onDenied,onOpen}){
 function BuyBoxTaskFrame(props){
  return <TaskDetailEntry taskId={props.id} mode={props.mode} onBack={props.onBack} onDenied={props.onDenied} render={(onBack,onDenied)=><RawBuyBoxTaskFrame {...props} onBack={onBack} onDenied={onDenied}/>}/>;
 }
-export function TaskDetailWork({taskId,mode,onBack,onDenied,profileKey}){
+export function TaskDetailWork({taskId,mode,onBack,onDenied}){
  return <RawBuyBoxTaskFrame id={taskId} mode={mode==='management'?'manager':mode} onBack={onBack} onDenied={onDenied}/>;
 }
 

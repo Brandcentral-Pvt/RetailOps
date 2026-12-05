@@ -462,7 +462,7 @@ function ManagerSetup({onOpen,denied}){
 function Workbench(props){
  return <TaskDetailEntry taskId={props.taskId} mode={props.mode} onBack={props.onBack} onDenied={props.denied} render={(onBack,onDenied)=><RawWorkbench {...props} onBack={onBack} denied={onDenied}/>}/>;
 }
-export function TaskDetailWork({taskId,mode,onBack,onDenied,profileKey}){
+export function TaskDetailWork({taskId,mode,onBack,onDenied}){
  return <RawWorkbench taskId={taskId} mode={mode} onBack={onBack} denied={onDenied}/>;
 }
 

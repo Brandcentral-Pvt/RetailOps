@@ -312,6 +312,7 @@ const tasksApi = {
   r5Tasks: (mode='employee',page=1,limit=25) => call(withQuery('/tasks-workspace/r5/buy-box/tasks',{mode,page,limit})),
   r5Task: (taskId,filters={}) => call(withQuery('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId),filters)),
   r5ItemHistory: (taskId,itemId) => call('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/items/'+encodeURIComponent(itemId)),
+  r5Policy: versionId => call('/tasks-workspace/r5/buy-box/templates/'+encodeURIComponent(versionId)+'/policy'),
   r5Publish: (versionId,body) => call('/tasks-workspace/r5/buy-box/templates/'+encodeURIComponent(versionId)+'/publish',{method:'POST',body}),
   r5Assign: body => call('/tasks-workspace/r5/buy-box/assignments',{method:'POST',body}),
   r5Action: (taskId,body) => call('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/actions',{method:'POST',body}),

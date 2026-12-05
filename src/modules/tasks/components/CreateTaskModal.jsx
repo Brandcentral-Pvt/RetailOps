@@ -81,7 +81,7 @@ export default function CreateTaskModal({onClose,onCreated,onDenied,initialTempl
  function payload(){
   const d=new Date(due);if(!Number.isFinite(d.getTime())||d.getTime()<=Date.now())throw Error('Choose a future due date and time.');
   const workflowExtras=isManagement?extras:report?{reportDate,brandConfigs:sellerIds.map(sellerId=>({sellerId,walletAccountRef:ads?brands[sellerId]?.walletAccountRef?.trim()||null:null,walletThresholdMinor:ads?brands[sellerId]?.walletThresholdMinor??null:null,destinationId:brands[sellerId]?.destinationId||null}))}:{};
-  return {requestId:requestId('create'),expectedRevision:0,mode,versionId:mode==='TEMPLATE'?version.id:null,sellerIds:scope==='TEAM'?[]:sellerIds,...(scope==='TEAM'?{teamId}:{}),assigneeId:worker,reviewerId:reviewer,dueAtUtc:d.toISOString(),custom:mode==='CUSTOM'?{...custom,activities:custom.activities.map(({key,...a})=>a)}:null,extras:workflowExtras};
+  return {requestId:requestId('create'),expectedRevision:0,mode,versionId:mode==='TEMPLATE'?version.id:null,sellerIds:scope==='TEAM'?[]:sellerIds,...(scope==='TEAM'?{teamId}:{}),assigneeId:worker,reviewerId:reviewer,dueAtUtc:d.toISOString(),custom:mode==='CUSTOM'?{...custom,activities:custom.activities.map(a=>Object.fromEntries(Object.entries(a).filter(([field])=>field!=='key')))}:null,extras:workflowExtras};
  }
  async function submit(){
   if(lock.current||(!ready&&!pending))return;

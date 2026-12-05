@@ -10,7 +10,6 @@ import tasksApi from '../services/tasksApi';
 import './dfR9.css';
 const {TextArea}=Input;
 const modes=['employee','review','management'];
-const sourcePaths=['BRAND_CENTRAL','VENDOR_CENTRAL'];
 const sourceProvenances=['MANUAL_PORTAL','EXTERNAL_FILE',
   'WAREHOUSE_ATTESTATION','CARRIER_RECEIPT'];
 const stageDefinitions=[
@@ -846,7 +845,7 @@ function ManagerSetup({onOpen,denied}){
 function TaskFrame(props){
  return <TaskDetailEntry taskId={props.taskId} mode={props.mode} onBack={props.onBack} onDenied={props.denied} render={(onBack,onDenied)=><RawTaskFrame {...props} onBack={onBack} denied={onDenied}/>}/>;
 }
-export function TaskDetailWork({taskId,mode,onBack,onDenied,profileKey}){
+export function TaskDetailWork({taskId,mode,onBack,onDenied}){
  return <RawTaskFrame taskId={taskId} mode={mode} onBack={onBack} denied={onDenied}/>;
 }
 
