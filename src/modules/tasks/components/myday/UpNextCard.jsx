@@ -6,7 +6,7 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import BrandChecklist from '../BrandChecklist';
-import tasksApi from '../../services/tasksApi';
+import tasksApi from '../../services/retainedTasksApi';
 import { primaryAction, formatDuration, FRIENDLY_STATUS } from '../../utils/dayPlanner';
 import { accentFor } from './myDayTheme';
 

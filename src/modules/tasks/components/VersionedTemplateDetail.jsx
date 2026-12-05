@@ -3,7 +3,7 @@ import { Alert, Button, Card, Popconfirm, Space, Spin, Tag, Typography, App } fr
 import { ArrowLeftOutlined, CopyOutlined, DeleteOutlined } from '@ant-design/icons';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../../contexts/AuthContext';
-import tasksApi from '../services/tasksApi';
+import tasksApi from '../services/retainedTasksApi';
 import { TemplateStudio } from './ReplacementTemplateStudio';
 import useTemplateStudioStatus from '../hooks/useTemplateStudioStatus';
 import { templateDetailLocation } from '../utils/templateNavigation';
