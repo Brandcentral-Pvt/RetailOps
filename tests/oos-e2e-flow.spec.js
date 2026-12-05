@@ -1,6 +1,6 @@
 /**
  * OOS-RECON-001 full E2E flow (OOS-049).
- * Mounts OosTaskView via page.evaluate with mocked API routes.
+ * Mounts OosTaskView via the imported fixture with mocked API routes.
  */
 import { test, expect } from '@playwright/test';
 
@@ -62,28 +62,7 @@ test('full OOS flow: view → upload → reconcile → export → submit → rev
   await page.goto('/tests/fixtures/oos-e2e.html');
   await page.waitForLoadState('networkidle');
 
-  const root = page.locator('#root');
-
-  // Mount the OOS view via page.evaluate after page loads
-  await page.evaluate(() => {
-    const rootDiv = document.createElement('div');
-    rootDiv.id = 'root';
-    document.body.appendChild(rootDiv);
-    const root = ReactDOM.createRoot(rootDiv);
-    root.render(
-      React.createElement(AuthProvider, null,
-        React.createElement(AntdApp, null,
-          React.createElement(OosTaskView, {
-            task: { Id: 'oos-inst-1', InstanceCode: 'OOS-INST-001', TemplateId: 'cf7dc8fb89884a2383cdde38', TemplateCode: 'OOS-RECON-001', Title: 'OOS Reconciliation - Nova Retail LLC', Description: 'Daily OOS reconciliation', Status: 'DRAFT', SellerId: 'seller-1', SellerName: 'Nova Retail LLC', AssignedTo: 'u-oos-1', brands: [], subTasks: [], Source: 'RULESET' },
-            open: true,
-          })
-        )
-      )
-    );
-  });
-
-  await page.waitForTimeout(2000);
-
+  // The imported fixture mounts the React tree once; wait on its rendered UI.
   const rootEl = page.locator('#root');
   await expect(rootEl).toContainText('Nova Retail LLC');
   await expect(rootEl.getByRole('tab', { name: 'Overview' })).toBeVisible();

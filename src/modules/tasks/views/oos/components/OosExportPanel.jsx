@@ -7,7 +7,7 @@ import dayjs from 'dayjs';
 
 const { Text } = Typography;
 
-function OosExportPanel({ taskId, runId, canManage }) {
+function OosExportPanel({ taskId, runId, canManage, refreshRevision=0 }) {
   const { message } = App.useApp();
   const [exports, setExports] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -30,7 +30,7 @@ function OosExportPanel({ taskId, runId, canManage }) {
     if (!runId) return undefined;
     const timer = setTimeout(() => { loadExports(); }, 0);
     return () => clearTimeout(timer);
-  }, [runId, loadExports]);
+  }, [runId, loadExports, refreshRevision]);
 
   const handleGenerate = async () => {
     if (!taskId || !runId || !canManage) return;

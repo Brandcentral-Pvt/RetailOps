@@ -9,7 +9,7 @@ jest.mock('../../database/db', () => ({
   getPool: async () => mockPool,
   generateId: () => `id-${++mockId}`,
   withTransaction: async (fn) => fn(mockPool),
-});
+}));
 
 jest.mock('../../services/liveDataSyncService', () => ({
   syncSellerLiveData: jest.fn().mockResolvedValue({
@@ -137,7 +137,7 @@ describe('resync', () => {
     mockPool = makeFakePool([
       { match: /FROM OosResyncJobs WHERE Id = @id/, rows: [{ Id: 'job-1', SellerId: 's1', Channel: 'amazon.in', AsinCode: 'A1', RunId: 'run-1', CreatedAt: new Date('2026-10-23T10:00:00Z') }] },
     ]);
-    const result = await sync.verifyResync('job-1', { state: 'IN_STOCK' }, 'u1');
+    const result = await sync.verifyResync('job-1', 'u1');
     expect(result.resolved).toBe(false);
     expect(result.status).toBe('OPEN_DISCREPANCY');
     const update = mockPool.callWhere(/UPDATE OosResyncJobs/);
@@ -147,12 +147,12 @@ describe('resync', () => {
   it('resolves only on a newer verified in-stock observation', async () => {
     mockPool = makeFakePool([
       { match: /FROM OosResyncJobs WHERE Id = @id/, rows: [{ Id: 'job-1', SellerId: 's1', Channel: 'amazon.in', AsinCode: 'A1', RunId: 'run-1', CreatedAt: new Date('2026-10-23T10:00:00Z') }] },
+      { match: /FROM Asins WHERE SellerId = @sellerId AND Marketplace = @channel AND AsinCode = @asin/, rows: [{ AsinCode: 'A1', Availability: 'InStock', LastScrapedAt: new Date('2026-10-23T11:00:00Z') }] },
       { match: /SELECT TOP 1 Id FROM OosIncidents/, rows: [{ Id: 'inc-1' }] },
       { match: /FROM OosIncidents WHERE Id = @id/, rows: [{ Id: 'inc-1', Status: 'OPEN' }] },
     ]);
-    const result = await sync.verifyResync('job-1', {
-      state: 'IN_STOCK', observationTime: new Date('2026-10-23T11:00:00Z'),
-    }, 'u1');
+    const result = await sync.verifyResync('job-1', 'u1');
+    expect(mockPool.callWhere(/FROM Asins WHERE SellerId = @sellerId AND Marketplace = @channel AND AsinCode = @asin/).inputs).toEqual(expect.objectContaining({ sellerId: 's1', channel: 'amazon.in', asin: 'A1' }));
     expect(result.resolved).toBe(true);
     expect(result.status).toBe('VERIFIED_RECOVERED');
     expect(result.incidentResolved).toBe(true);
@@ -163,7 +163,7 @@ describe('immutable export', () => {
   function exportPool() {
     return makeFakePool([
       { match: /FROM OosRuns WHERE Id = @id/, rows: [run] },
-      { match: /FROM OosDecisions WHERE RunId = @runId/, rows: [{ AsinCode: 'A1', Category: 'DISCREPANCY', RuleId: 'R2', Confidence: 85, Revision: 1, Reason: 'x', EvidenceJson: '{}' }] },
+      { match: /FROM vw_OosAffectedAsins v WHERE v.RunId = @runId/, rows: [{ AsinCode: 'A1', Category: 'DISCREPANCY', RuleId: 'R2', Confidence: 85, Revision: 1, Reason: 'x', EvidenceJson: '{}' }] },
       { match: /FROM OosImports WHERE RunId = @runId/, rows: [{ Id: 'imp-1', SourceType: 'BRAND_CENTRAL', TotalRows: 2, AcceptedCount: 2, RejectedCount: 0, Status: 'VALIDATED', FileHash: 'h' }] },
       { match: /FROM OosIncidents WHERE SellerId = @sellerId AND Channel = @channel/, rows: [{ Id: 'inc-1', AsinCode: 'A1', Status: 'OPEN', OwnerId: 'u1' }] },
       { match: /FROM OosResyncJobs WHERE RunId = @runId/, rows: [] },
@@ -172,18 +172,33 @@ describe('immutable export', () => {
     ]);
   }
 
-  it('always produces the four required sheets with a stable hash', async () => {
-    mockPool = exportPool();
-    const a = await exportsService.buildExport('run-1', { createdBy: 'u1' });
-    const hashA = a.fileHash;
-    mockPool = exportPool();
-    const b = await exportsService.buildExport('run-1', { createdBy: 'u1' });
-    expect(a.sheets.map((s) => s.name)).toEqual([
-      'Seller Summary', 'Source Manifest', 'Incidents & Follow-ups', 'Resolved Audit',
-    ]);
-    expect(a.sheets).toHaveLength(4);
-    expect(b.fileHash).toBe(hashA);
-    expect(a.version).toBe(2);
+  it('writes four required sheets, stores the exact workbook hash and never overwrites an export', async () => {
+    const fs = require('fs');
+    const crypto = require('crypto');
+    const writtenPaths = [];
+    try {
+      mockPool = exportPool();
+      const a = await exportsService.buildExport('run-1', { createdBy: 'u1' });
+      const first = mockPool.callWhere(/INSERT INTO OosExports/).inputs;
+      writtenPaths.push(first.storagePath);
+      mockPool = exportPool();
+      const b = await exportsService.buildExport('run-1', { createdBy: 'u1' });
+      const second = mockPool.callWhere(/INSERT INTO OosExports/).inputs;
+      writtenPaths.push(second.storagePath);
+      expect(XLSX.read(a.buffer, { type: 'buffer' }).SheetNames).toEqual([
+        '01 Active OOS', '02 Discrepancies', '03 Resync Resolved', '04 Summary & Sources',
+      ]);
+      expect(a.sheets).toHaveLength(4);
+      expect(a.fileHash).toBe(crypto.createHash('sha256').update(a.buffer).digest('hex'));
+      expect(b.fileHash).toBe(crypto.createHash('sha256').update(b.buffer).digest('hex'));
+      expect(first.fileHash).toBe(a.fileHash);
+      expect(first.fileName).toBe('oos-export-v2.xlsx');
+      expect(second.storagePath).not.toBe(first.storagePath);
+      expect(fs.readFileSync(first.storagePath)).toEqual(a.buffer);
+      expect(a.version).toBe(2);
+    } finally {
+      for (const path of writtenPaths) fs.rmSync(path, { force: true });
+    }
   });
 });
 
@@ -193,9 +208,10 @@ describe('daily submission gate', () => {
     NextAction: 'Chase PO', FollowUpDate: '2026-10-24',
   };
 
-  function submissionPool({ openIncidents = [owned], exportRow = { Version: 2, FileHash: 'hash-1' } } = {}) {
+  function submissionPool({ openIncidents = [owned], exportRow = { Version: 2, FileHash: 'hash-1' }, runStatus = 'RECONCILED', latestReview = null } = {}) {
     return makeFakePool([
-      { match: /FROM OosRuns WHERE Id = @id/, rows: [run] },
+      { match: /FROM OosRuns WHERE Id = @id/, rows: [{ ...run, Status: runStatus }] },
+      { match: /FROM OosSubmissionReviews WHERE RunId = @runId/, rows: latestReview ? [latestReview] : [] },
       { match: /AS Missing/, rows: [{ Missing: 0 }] },
       { match: /FROM OosImports WHERE RunId = @runId/, rows: [{ Id: 'imp-1', Status: 'VALIDATED' }] },
       { match: /FROM OosIncidents WHERE SellerId = @sellerId AND Channel = @channel AND Status = 'OPEN'/, rows: openIncidents },
@@ -204,12 +220,17 @@ describe('daily submission gate', () => {
     ]);
   }
 
-  it('closes the day while fully-owned open incidents persist', async () => {
+  it('submits while fully-owned open incidents persist; only independent review closes it', async () => {
     mockPool = submissionPool();
-    const result = await submission.submitRun('run-1', { reviewerId: 'reviewer-1', actorId: 'u1' });
+    const result = await submission.submitRun('run-1', { actorId: 'u1' });
     expect(result.ok).toBe(true);
-    expect(result.runStatus).toBe('CLOSED');
+    expect(result.runStatus).toBe('SUBMITTED');
     expect(result.openIncidents).toBe(1);
+    expect(mockPool.callWhere(/UPDATE OosRuns SET Status = 'CLOSED'/)).toBeNull();
+    expect(mockPool.callWhere(/INSERT INTO OosSubmissionReviews/).inputs).toEqual(expect.objectContaining({ reviewerId: null, status: 'SUBMITTED' }));
+    mockPool = submissionPool({ runStatus: 'SUBMITTED', latestReview: { Status: 'SUBMITTED', BlockingReasonsJson: '[]' } });
+    const reviewed = await submission.reviewSubmission('run-1', { reviewerId: 'reviewer-1', actorId: 'reviewer-1', decision: 'APPROVED' });
+    expect(reviewed.runStatus).toBe('CLOSED');
     expect(mockPool.callWhere(/UPDATE OosRuns SET Status = 'CLOSED'/)).not.toBeNull();
   });
 
@@ -223,9 +244,9 @@ describe('daily submission gate', () => {
 
   it('requires a reviewer independent of the preparer', async () => {
     mockPool = submissionPool();
-    const result = await submission.submitRun('run-1', { reviewerId: 'preparer' });
-    expect(result.ok).toBe(false);
-    expect(result.errors.join(' ')).toMatch(/independent/i);
+    await expect(submission.reviewSubmission('run-1', { reviewerId: 'preparer', actorId: 'preparer', decision: 'APPROVED' })).rejects.toMatchObject({ code: 'SELF_REVIEW_FORBIDDEN' });
+    await expect(submission.reviewSubmission('run-1', { reviewerId: 'reviewer-1', actorId: 'preparer', decision: 'APPROVED' })).rejects.toMatchObject({ code: 'REVIEWER_MISMATCH' });
+    await expect(submission.reviewSubmission('run-1', { reviewerId: 'reviewer-1', actorId: 'reviewer-1', decision: 'APPROVED' })).rejects.toMatchObject({ code: 'REVIEW_NOT_SUBMITTED' });
   });
 
   it('blocks when no immutable export exists', async () => {

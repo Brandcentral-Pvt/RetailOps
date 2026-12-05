@@ -2,6 +2,7 @@
 const mockQueries = [];
 let mockStatus = 'IN_PROGRESS';
 let mockRowsAffected = 1;
+let mockLegacyMode = 'COMPATIBLE';
 
 function mockPool() {
   return {
@@ -11,6 +12,7 @@ function mockPool() {
         input(n, t, v) { inp[n] = v === undefined ? t : v; return r; },
         async query(q) {
           mockQueries.push({ q, inp: { ...inp } });
+          if (/dbo\.TasksLegacyAdmission/.test(q)) return {recordset: mockLegacyMode ? [{mode:mockLegacyMode,epoch:0}] : []};
           if (/SELECT Id, Status FROM PemsTaskInstances/.test(q)) return { recordset: mockStatus ? [{ Id: 't1', Status: mockStatus }] : [] };
           if (/UPDATE PemsTaskBrands/.test(q)) return { recordset: [], rowsAffected: [mockRowsAffected] };
           if (/FROM PemsTaskBrands/.test(q)) return { recordset: [{ total: 3, done: 2 }] };
@@ -35,9 +37,14 @@ jest.mock('../../services/cacheService', () => ({}));
 jest.mock('../../services/rulesetEngineService', () => ({}));
 
 const svc = require('../../services/pems/pemsService');
-beforeEach(() => { mockQueries.length = 0; mockStatus = 'IN_PROGRESS'; mockRowsAffected = 1; });
+beforeEach(() => { mockQueries.length = 0; mockStatus = 'IN_PROGRESS'; mockRowsAffected = 1; mockLegacyMode = 'COMPATIBLE'; });
 
 describe('setBrandCheck', () => {
+  it.each([['ARCHIVED',410],[null,503]])('fails closed when legacy state is %p', async (mode,status) => {
+    mockLegacyMode=mode;
+    await expect(svc.setBrandCheck('t1','row1',true,'u1')).rejects.toMatchObject({status});
+    expect(mockQueries.some(x=>/UPDATE PemsTaskBrands/.test(x.q))).toBe(false);
+  });
   it('ticks one brand and returns the running count', async () => {
     const out = await svc.setBrandCheck('t1', 'row1', true, 'u1');
     expect(out).toEqual({ total: 3, done: 2 });

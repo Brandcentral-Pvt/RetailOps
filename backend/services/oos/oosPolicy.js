@@ -381,7 +381,10 @@ function checkSubmission(input = {}) {
   const blocking = Array.isArray(input.blockingReasons) ? input.blockingReasons.filter(Boolean) : [];
   if (blocking.length) errors.push(...blocking.map((r) => `Blocking reason: ${r}`));
 
-  if (!input.reviewerId) errors.push('An independent reviewer is required before submission.');
+  // Only internal admission to the review queue may defer reviewer assignment.
+  // A final decision must still be made by an independent authenticated reviewer.
+  const reviewPending = input.reviewPending === true;
+  if (!input.reviewerId && !reviewPending) errors.push('An independent reviewer is required before submission.');
 
   const checklist = [
     { key: 'sources', label: 'Sources validated or exceptions recorded', ok: sourcesOk },
@@ -389,7 +392,7 @@ function checkSubmission(input = {}) {
     { key: 'ownership', label: 'Every open incident has owner, communication, next action and follow-up',
       ok: openIncidents.every((i) => i.ownerId && i.communicationStatus && i.nextAction && i.followUpDate) },
     { key: 'export', label: 'Immutable export with hash', ok: Boolean(input.exportHash) },
-    { key: 'reviewer', label: 'Independent reviewer named', ok: Boolean(input.reviewerId) },
+    { key: 'reviewer', label: reviewPending ? 'Independent review required before closure' : 'Independent reviewer named', ok: Boolean(input.reviewerId) || reviewPending },
     { key: 'blocking', label: 'No unresolved blocking reasons', ok: blocking.length === 0 },
   ];
 

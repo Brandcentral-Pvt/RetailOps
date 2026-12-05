@@ -3,15 +3,15 @@ import { Card, Row, Col, Progress, Tag } from 'antd';
 import { 
   BarChart, Bar, LineChart, Line, PieChart, Pie, Cell,
   XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, 
-  Legend, ResponsiveContainer, AreaChart, Area
+  Legend, ResponsiveContainer, AreaChart, Area, ComposedChart
 } from 'recharts';
 import { TrendingUp, TrendingDown, DollarSign, ShoppingCart, AlertTriangle } from 'lucide-react';
 import styles from './DataVisualizationCharts.module.css';
 
 interface ChartDataPoint {
   name: string;
-  value: number;
-  [key: string]: any;
+  value?: number;
+  [key: string]: string | number | undefined;
 }
 
 interface DataChartProps {
@@ -52,18 +52,13 @@ const DataVisualizationChart: React.FC<DataChartProps> = ({
   }
 
   const renderChart = () => {
-    const commonProps = {
-      width: '100%',
-      height,
-      data,
-      margin: { top: 20, right: 30, left: 20, bottom: 40 }
-    };
+    const chartMargin = { top: 20, right: 30, left: 20, bottom: 40 };
 
     switch (type) {
       case 'bar':
         return (
-          <ResponsiveContainer {...commonProps}>
-            <BarChart data={data}>
+          <ResponsiveContainer width="100%" height={height}>
+            <BarChart data={data} margin={chartMargin}>
               {showGrid && <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />}
               <XAxis 
                 dataKey={xAxisKey} 
@@ -99,8 +94,8 @@ const DataVisualizationChart: React.FC<DataChartProps> = ({
 
       case 'line':
         return (
-          <ResponsiveContainer {...commonProps}>
-            <LineChart data={data}>
+          <ResponsiveContainer width="100%" height={height}>
+            <LineChart data={data} margin={chartMargin}>
               {showGrid && <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />}
               <XAxis 
                 dataKey={xAxisKey} 
@@ -139,8 +134,8 @@ const DataVisualizationChart: React.FC<DataChartProps> = ({
 
       case 'area':
         return (
-          <ResponsiveContainer {...commonProps}>
-            <AreaChart data={data}>
+          <ResponsiveContainer width="100%" height={height}>
+            <AreaChart data={data} margin={chartMargin}>
               <defs>
                 {dataKeys.length > 0 ? (
                   dataKeys.map((dk, idx) => (
@@ -193,8 +188,8 @@ const DataVisualizationChart: React.FC<DataChartProps> = ({
 
       case 'pie':
         return (
-          <ResponsiveContainer {...commonProps}>
-            <PieChart>
+          <ResponsiveContainer width="100%" height={height}>
+            <PieChart margin={chartMargin}>
               <Pie
                 data={data}
                 cx="50%"
@@ -225,8 +220,8 @@ const DataVisualizationChart: React.FC<DataChartProps> = ({
 
       case 'combo':
         return (
-          <ResponsiveContainer {...commonProps}>
-            <BarChart data={data}>
+          <ResponsiveContainer width="100%" height={height}>
+            <ComposedChart data={data} margin={chartMargin}>
               {showGrid && <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />}
               <XAxis 
                 dataKey={xAxisKey} 
@@ -252,7 +247,7 @@ const DataVisualizationChart: React.FC<DataChartProps> = ({
               ) : (
                 <Bar dataKey="value" fill={colors[0]} radius={[4, 4, 0, 0]} />
               )}
-            </BarChart>
+            </ComposedChart>
           </ResponsiveContainer>
         );
 

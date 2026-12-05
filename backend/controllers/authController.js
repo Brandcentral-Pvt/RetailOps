@@ -264,8 +264,12 @@ exports.refreshToken = async (req, res) => {
     const refreshToken = req.cookies?.refreshToken || req.body?.refreshToken;
     if (!refreshToken) return res.status(400).json({ success: false, message: 'Token required' });
 
+    let decoded;
     try {
-      const decoded = jwt.verify(refreshToken, config.jwt.refreshSecret);
+      decoded = jwt.verify(refreshToken, config.jwt.refreshSecret);
+      if (!decoded || typeof decoded !== 'object' || decoded.type !== 'refresh' || typeof decoded.userId !== 'string' || !decoded.userId) {
+        return res.status(401).json({ success: false, message: 'Invalid token' });
+      }
     } catch (e) {
       return res.status(401).json({ success: false, message: 'Invalid token' });
     }

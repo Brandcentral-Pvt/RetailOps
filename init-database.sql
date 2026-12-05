@@ -22,6 +22,16 @@ GO
 USE RetailOps;
 GO
 
+-- Required SET options for filtered and computed-column indexes.
+SET ANSI_NULLS ON;
+SET ANSI_PADDING ON;
+SET ANSI_WARNINGS ON;
+SET ARITHABORT ON;
+SET CONCAT_NULL_YIELDS_NULL ON;
+SET QUOTED_IDENTIFIER ON;
+SET NUMERIC_ROUNDABORT OFF;
+GO
+
 -- 2. Helper Function: GetEnvDate (timezone-aware)
 IF OBJECT_ID(N'dbo.GetEnvDate', N'FN') IS NULL
 BEGIN
@@ -1220,7 +1230,7 @@ IF OBJECT_ID(N'dbo.PemsAssignmentRules', N'U') IS NULL
 BEGIN
     CREATE TABLE PemsAssignmentRules (
         Id VARCHAR(50) PRIMARY KEY,
-        TemplateId VARCHAR(50) NOT NULL,
+        TemplateId VARCHAR(24) NOT NULL,
         AssignmentMode NVARCHAR(20) NOT NULL DEFAULT 'manual',
         AutoAssignStrategy NVARCHAR(30) DEFAULT 'lowest_workload',
         ReviewerId VARCHAR(50),

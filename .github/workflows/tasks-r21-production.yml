@@ -10,6 +10,7 @@ on:
       - 'scripts/verify-clean-task-bundle.mjs'
       - '.github/workflows/tasks-r21-production.yml'
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 jobs:

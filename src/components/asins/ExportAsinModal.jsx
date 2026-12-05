@@ -151,10 +151,10 @@ const FIELD_CATEGORIES = [...new Set(ALL_ASIN_FIELDS.map(f => f.category))];
 const FILTER_LABEL_MAP = {
   sku: 'SKU', parentAsin: 'Parent ASIN', scrapeStatus: 'Scrape Status',
   brand: 'Brand', category: 'Category', subBsrCategory: 'Sub BSR',
-  buyBoxWin: 'BuyBox', hasAplus: 'A+', hasVideo: 'Video', hasDeal: 'Deal',
+  buyBoxWin: 'BuyBox', hasAplus: 'A+', hasVideo: 'Video',
   minPrice: 'Min ₹', maxPrice: 'Max ₹', minBSR: 'Min BSR', maxBSR: 'Max BSR',
-  minRating: 'Min ⭐', maxRating: 'Max ⭐', priceDispute: 'Price Dispute',
-  bsrTrend: 'BSR Trend', ratingTrend: 'Rating Trend', status: 'Status',
+  minRating: 'Min ⭐', maxRating: 'Max ⭐',
+  bsrTrend: 'BSR Trend', status: 'Status',
   manufacturer: 'Manufacturer', stapleLevel: 'Staple Level', weight: 'Weight',
   hasDeal: 'Has Deal', dealType: 'Deal Type', dealPercentClaimed: 'Deal % Claimed',
   priceType: 'Price Type', priceDispute: 'Price Dispute', secondAsp: 'Second ASP',

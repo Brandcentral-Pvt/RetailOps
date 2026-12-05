@@ -52,11 +52,15 @@ done
 [ -n "$sqlcmd" ]
 docker exec -e SQLCMDPASSWORD="$password" "$db" "$sqlcmd" -C -S localhost -U sa -b -l 5 -Q 'SELECT 1' >/dev/null
 docker exec "$redis" redis-cli ping | grep -qx PONG
+# Exercise the production queue wrapper against disposable Redis before boot.
+timeout 90s docker run --rm --network "$network" \
+  -e REDIS_URL="redis://$redis:6379" -e QUEUE_PREFIX=retailops-ci:compat \
+  "$image" node scripts/verifyBullCompatibility.js
 
 # Bootstrap the repository's base schema; the backend must then apply every
 # pending migration before binding the HTTP listener.
 docker cp init-database.sql "$db:/tmp/retailops-init.sql"
-docker exec -e SQLCMDPASSWORD="$password" "$db" "$sqlcmd" -C -S localhost -U sa -b -i /tmp/retailops-init.sql
+docker exec -e SQLCMDPASSWORD="$password" "$db" "$sqlcmd" -C -S localhost -U sa -b -I -i /tmp/retailops-init.sql
 docker run -d --name "$app" --network "$network" -p 127.0.0.1:3001:3001 \
   -e NODE_ENV=production -e PORT=3001 \
   -e DB_USER=sa -e DB_PASSWORD="$password" -e DB_SERVER="$db" \
