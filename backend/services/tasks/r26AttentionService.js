@@ -121,23 +121,23 @@ function makeAttention({sql,getPool,resolveAccessProfile,security,explicitSeller
    const state=await runtime.currentState({transaction:tx,force:true});if(state.mode==='RETIRED')return {processed:0,paused:true};
    const locked=(await tx.request().query("DECLARE @r int;EXEC @r=sys.sp_getapplock @Resource='RetailOps.R26Attention',@LockMode='Exclusive',@LockOwner='Transaction',@LockTimeout=0;SELECT @r lockResult;")).recordset[0];
    if(!Number.isInteger(locked?.lockResult)||locked.lockResult<0)return {processed:0,busy:true};
-   const r=await tx.request().input('now',sql.DateTime2(3),clock()).input('soon',sql.Int,sla.REMINDER_MINUTES*60).input('profiles',sql.NVarChar(sql.MAX),JSON.stringify(profiles)).query(`
+   const r=await tx.request().input('now',sql.DateTime2(3),clock()).input('soon',sql.Int,sla.REMINDER_MINUTES*60000).input('profiles',sql.NVarChar(sql.MAX),JSON.stringify(profiles)).query(`
      INSERT dbo.PemsTaskAttentionEvents(TaskId,AssignmentRevision,CycleRevision,AssigneeId,ReviewerId,RecipientId,Audience,Kind)
      SELECT TOP(100) c.TaskId,c.AssignmentRevision,c.CycleRevision,c.AssigneeId,c.ReviewerId,n.RecipientId,n.Audience,n.Kind
      FROM dbo.PemsTaskAttentionCycles c JOIN dbo.PemsTaskInstances t ON t.Id=c.TaskId
      JOIN dbo.PemsTaskTemplateVersions v ON v.Id=t.ReplacementVersionId AND v.TemplateId=t.TemplateId AND v.ContractSchemaVersion=1 AND v.Status='PUBLISHED'
      JOIN OPENJSON(@profiles) p ON p.value COLLATE DATABASE_DEFAULT=v.ProfileKey
-     CROSS APPLY(SELECT DATEDIFF_BIG(SECOND,@now,c.DueAtUtc) Remaining,TRY_CONVERT(int,JSON_VALUE(v.PolicyJson,'$.escalation.afterMinutes')) DelayMinutes,
+     CROSS APPLY(SELECT DATEDIFF_BIG(MILLISECOND,@now,c.DueAtUtc) Remaining,TRY_CONVERT(int,JSON_VALUE(v.PolicyJson,'$.escalation.afterMinutes')) DelayMinutes,
       CONVERT(varchar(50),JSON_VALUE(v.PolicyJson,'$.escalation.ownerId')) OwnerId,
-      DATEDIFF_BIG(SECOND,CASE WHEN c.DueAtUtc>c.OpenedAtUtc THEN c.DueAtUtc ELSE c.OpenedAtUtc END,@now) GraceSeconds) d
+      DATEDIFF_BIG(MILLISECOND,CASE WHEN c.DueAtUtc>c.OpenedAtUtc THEN c.DueAtUtc ELSE c.OpenedAtUtc END,@now) GraceMs) d
      CROSS APPLY(VALUES
       ('DUE_SOON',CASE WHEN c.Phase='WORK' THEN 'EMPLOYEE' ELSE 'SUPERVISOR' END,CASE WHEN c.Phase='WORK' THEN c.AssigneeId ELSE c.ReviewerId END,CASE WHEN d.Remaining>0 AND d.Remaining<=@soon THEN 1 ELSE 0 END),
       ('OVERDUE',CASE WHEN c.Phase='WORK' THEN 'EMPLOYEE' ELSE 'SUPERVISOR' END,CASE WHEN c.Phase='WORK' THEN c.AssigneeId ELSE c.ReviewerId END,CASE WHEN d.Remaining<=0 THEN 1 ELSE 0 END),
-      ('SLA_ESCALATED','SUPERVISOR',c.ReviewerId,CASE WHEN d.Remaining<=0 AND d.DelayMinutes BETWEEN 1 AND 525600 AND d.GraceSeconds>=CONVERT(bigint,d.DelayMinutes)*60 THEN 1 ELSE 0 END),
-      ('SLA_ESCALATED','MANAGER',d.OwnerId,CASE WHEN d.Remaining<=0 AND d.DelayMinutes BETWEEN 1 AND 525600 AND d.GraceSeconds>=CONVERT(bigint,d.DelayMinutes)*60 AND d.OwnerId NOT IN(c.AssigneeId,c.ReviewerId) THEN 1 ELSE 0 END)
+      ('SLA_ESCALATED','SUPERVISOR',c.ReviewerId,CASE WHEN d.Remaining<=0 AND d.DelayMinutes BETWEEN 1 AND 525600 AND d.GraceMs>=CONVERT(bigint,d.DelayMinutes)*60000 THEN 1 ELSE 0 END),
+      ('SLA_ESCALATED','MANAGER',d.OwnerId,CASE WHEN d.Remaining<=0 AND d.DelayMinutes BETWEEN 1 AND 525600 AND d.GraceMs>=CONVERT(bigint,d.DelayMinutes)*60000 AND d.OwnerId NOT IN(c.AssigneeId,c.ReviewerId) THEN 1 ELSE 0 END)
      ) n(Kind,Audience,RecipientId,Eligible)
      JOIN dbo.Users u ON u.Id=n.RecipientId AND u.IsActive=1
-     WHERE c.Phase IN('WORK','REVIEW') AND c.DueAtUtc IS NOT NULL AND c.DueAtUtc<=DATEADD(SECOND,@soon,@now)
+     WHERE c.Phase IN('WORK','REVIEW') AND c.DueAtUtc IS NOT NULL AND c.DueAtUtc<=DATEADD(MILLISECOND,@soon,@now)
       AND c.AssigneeId=t.AssignedTo AND c.ReviewerId=t.ReviewerId AND n.Eligible=1
       AND (n.Audience<>'SUPERVISOR' OR EXISTS(SELECT 1 FROM dbo.UserSupervisors s WHERE s.UserId=c.AssigneeId AND s.SupervisorId=c.ReviewerId))
       AND NOT EXISTS(SELECT 1 FROM dbo.PemsTaskAttentionEvents e WHERE e.TaskId=c.TaskId AND e.CycleRevision=c.CycleRevision AND e.Kind=n.Kind AND e.RecipientId=n.RecipientId)

@@ -92,7 +92,7 @@ export default function CreateTaskModal({onClose,onCreated,onDenied}){
  const shownVersions=version&&!versions.some(v=>v.id===version.id)?[version,...versions]:versions;
  const shownCalendars=knownCalendar&&!calendars.some(c=>c.id===knownCalendar.id)?[knownCalendar,...calendars]:calendars;
  return <Modal open centered width={760} title="Create task" onCancel={locked?undefined:onClose} closable={!locked} keyboard={!locked} maskClosable={false} destroyOnHidden
-  styles={{body:{maxHeight:'min(70vh, 760px)',overflowY:'auto',paddingRight:8}}} footer={<Space><Button disabled={locked} onClick={onClose}>Cancel</Button><Button type="primary" loading={busy} disabled={!pending&&!ready} onClick={submit}>{pending?'Retry same request':'Create task'}</Button></Space>}>
+  styles={{body:{maxHeight:'min(70vh, 760px)',overflowY:'auto',paddingRight:8}}} footer={<Space><Button disabled={locked} onClick={onClose}>Cancel</Button><Button type="primary" aria-label={pending?'Retry same request':'Create task'} aria-busy={busy} data-testid="r23-create-submit" loading={busy} disabled={!pending&&!ready} onClick={submit}>{pending?'Retry same request':'Create task'}</Button></Space>}>
   <div className="r23-stack" data-testid="create-task-modal">
    {error&&<Alert type="error" showIcon message={error} action={!locked&&<Button size="small" onClick={()=>setAttempt(a=>a+1)}>Refresh choices</Button>}/>}
    {pending&&<Alert type="warning" showIcon message="Creation result not confirmed" description="Retry the exact request. Do not create a duplicate task."/>}

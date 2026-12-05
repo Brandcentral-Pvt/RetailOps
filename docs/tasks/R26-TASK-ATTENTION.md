@@ -13,3 +13,5 @@ Alerts are account-local, separate from the legacy global notification feed. Ser
 Migration 145 registers existing open work without fabricating historical lifecycle notifications; initial escalation grace starts at migration for that work. Enable the primary worker using TASKS_R26_ATTENTION_ENABLED=true after validation. Disable the flag to suspend inbox and worker without deleting records. A retired task runtime stops new timing alerts. No changes to live seller mappings, deadlines, assignments or provider credentials. R21 certification includes the new migration, guards, indexes and flag.
 
 CI must validate policy, route inventory, real SQL integration and browser acceptance. Independently verify the deployed primary worker, actual organization mappings, revoked access and UI. CI does not certify live delivery.
+
+R26 also addresses the inherited R23 create-task retry accessibility regression observed on the merged R25 revision. The retry button has an explicit accessible name, and acceptance asserts that the actual 503 response preserves the identical request payload before retry. The test is not waived.

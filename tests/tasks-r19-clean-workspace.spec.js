@@ -243,8 +243,12 @@ test('R23 creation modal resolves seller owner and supervisor and retries the ex
  expect((await firstResponse).status()).toBe(503);
  await expect.poll(()=>commands.length).toBe(1);
  await expect(modal.getByText('Creation result not confirmed',{exact:true})).toBeVisible();
- await expect(modal.getByRole('button',{name:'Retry same request',exact:true})).toBeVisible();
- await modal.getByRole('button',{name:'Retry same request',exact:true}).click();
+ const retry=modal.getByTestId('r23-create-submit');
+ await expect(retry).toBeVisible();
+ await expect(retry).toHaveAccessibleName('Retry same request');
+ await expect(retry).toBeEnabled();
+ await expect(retry).toHaveAttribute('aria-busy','false');
+ await retry.click();
  await expect(modal).toHaveCount(0);
  expect(commands).toHaveLength(2);expect(commands[1]).toEqual(commands[0]);expect(commands[0]).toMatchObject({mode:'TEMPLATE',versionId:'r4-v',sellerIds:['s1'],assigneeId:'worker',reviewerId:'reviewer'});
  await expect(page.getByText('Task created',{exact:true})).toBeVisible();

@@ -42,6 +42,7 @@ async function up(pool,sql){
   await q("CREATE OR ALTER TRIGGER dbo.TR_TaskAttentionCycle_Integrity ON dbo.PemsTaskAttentionCycles AFTER INSERT,UPDATE,DELETE AS "+
    "BEGIN SET NOCOUNT ON; "+
    "IF EXISTS(SELECT 1 FROM deleted d LEFT JOIN inserted i ON i.TaskId=d.TaskId WHERE i.TaskId IS NULL OR i.CycleRevision<=d.CycleRevision OR i.AssignmentRevision<d.AssignmentRevision OR (i.AssignmentRevision=d.AssignmentRevision AND (i.AssigneeId<>d.AssigneeId OR i.ReviewerId<>d.ReviewerId))) THROW 53901,'Task attention cycles cannot be erased or rewound.',1; "+
+   "IF EXISTS(SELECT 1 FROM deleted d JOIN inserted i ON i.TaskId=d.TaskId WHERE NOT EXISTS(SELECT 1 FROM dbo.PemsReplacementWriteGrants g WHERE g.TaskInstanceId=i.TaskId AND g.TransactionId=CURRENT_TRANSACTION_ID())) THROW 53901,'Attention cycle updates require the authorized task transaction.',1; "+
    "IF EXISTS(SELECT 1 FROM inserted i JOIN dbo.PemsTaskInstances t ON t.Id=i.TaskId WHERE i.CycleRevision<>t.ReplacementRevision OR i.Phase<>"+phase('t')+" OR ISNULL(t.AssignedTo,'')<>i.AssigneeId OR ISNULL(t.ReviewerId,'')<>i.ReviewerId OR ISNULL(i.DueAtUtc,CONVERT(datetime2(3),'19000101'))<>ISNULL(CONVERT(datetime2(3),t.DueDate),CONVERT(datetime2(3),'19000101'))) THROW 53901,'Task attention must match current task identity.',1; END;");
   await q(`CREATE OR ALTER TRIGGER dbo.TR_TaskAttentionEvent_Immutable ON dbo.PemsTaskAttentionEvents AFTER INSERT,UPDATE,DELETE AS
    BEGIN SET NOCOUNT ON;

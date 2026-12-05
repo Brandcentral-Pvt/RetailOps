@@ -8,6 +8,7 @@ import {requestId,isUncertain} from '../utils/canonicalStudio';
 import {activityArea,activityStatus,activitySummary} from '../utils/taskActivityAreas.mjs';
 import tasksApi from '../services/tasksApi';
 import './taskDetailModal.css';
+import './taskAttentionInbox.css';
 import TaskEvidencePanel from './TaskEvidencePanel';
 import TaskAssignmentPanel from './TaskAssignmentPanel';
 const adapter=loader=>lazy(()=>loader().then(m=>({default:m.TaskDetailWork})));
