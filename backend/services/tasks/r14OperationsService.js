@@ -8,7 +8,8 @@ const {makeAccess,grant,assertCapability}=require('./currentAccess');
 const {makePersistence,invalid,forbidden,error}=require('./corePersistence');
 const {makeControl}=require('../taskRuntimeControl');
 const {randomUUID}=require('node:crypto');
-const enabled=()=>process.env.TASKS_R14_OPERATIONS_ENABLED==='true';
+const {operationsEnabled,operationsPauseReason}=require('./workspaceAvailability');
+const enabled=()=>operationsEnabled(process.env);
 const uuid=()=>randomUUID().replace(/-/g,'').slice(0,24);
 const number=v=>Number(v??0);
 const terminal="('APPROVED','CANCELLED','COMPLETED','RETIRED')";
@@ -16,7 +17,7 @@ const activeJobs="('PENDING','LEASED','RETRY','ESCALATED')";
 const bucketSql="(@bucket='ALL' OR (@bucket='OPEN' AND Status NOT IN"+terminal+") OR (@bucket='REVIEW' AND Status='SUBMITTED') OR (@bucket='APPROVED' AND Status='APPROVED') OR (@bucket='OVERDUE' AND Overdue=1) OR (@bucket='REWORK' AND Status='REWORK') OR (@bucket='CANCELLED' AND Status='CANCELLED'))";
 // No provider credentials, external thread/account IDs, private evidence or
 // narrative bodies are returned by this cross-profile console.
-function makeOperationsR14({sql,getPool,resolveAccessProfile,security,explicitSeller,control,clock=()=>new Date(),isEnabled=enabled,env=process.env}){
+function makeOperationsR14({sql,getPool,resolveAccessProfile,security,explicitSeller,control,clock=()=>new Date(),env=process.env,isEnabled=()=>operationsEnabled(env)}){
  const db=makePersistence({sql,getPool,generateId:uuid});
  const access=makeAccess({sql,resolveAccessProfile,security,explicitSeller,id:contracts.id});
  const runtime=control||makeControl({sql,getPool,isEnabled:()=>true});
@@ -30,7 +31,7 @@ function makeOperationsR14({sql,getPool,resolveAccessProfile,security,explicitSe
    return db.transaction(async tx=>{
      const user=await current(tx,actorId);
      const cutover=await require('../legacyTaskAdmission').current(tx);
-     if(!isEnabled())return {enabled:false,legacyMode:cutover.mode};
+     if(!isEnabled())return {enabled:false,reason:operationsPauseReason(env),legacyMode:cutover.mode};
      await schema(tx);
      const state=await runtime.currentState({transaction:tx,force:true});
      return {enabled:true,legacyMode:cutover.mode,runtimeMode:state.mode,canManage:grant(user,'tasks_manage')&&security.globalUser(user),canReview:grant(user,'tasks_approve')};
