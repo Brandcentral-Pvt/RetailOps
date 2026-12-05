@@ -92,8 +92,8 @@ async function setup(page,role='employee',overrides={}){
     }
     if(path==='/api/tasks-workspace/core/versions')return ok({versions:state.versions,pagination:{page:1,limit:25,total:1}});
     if(path==='/api/tasks-workspace/core/templates/tpl-r5/versions/r5-version'){
-      return ok({definition:{policy:{
-        assignment:{assigneeIds:['worker']},review:{reviewerId:'reviewer'}}},...state.versions[0]});
+      return ok({definition:{profileKey:'BUY_BOX_RECOVERY',name:'Buy Box Recovery Policy',priority:'P1',activities:[],policy:{
+        assignment:{assigneeIds:['worker']},review:{reviewerId:'reviewer'},schedule:{frequency:'MANUAL'}}},...state.versions[0]});
     }
     if(path==='/api/tasks-workspace/core/options')return ok({users:[
       {id:'worker',name:'Assigned BM',canExecute:true,canReview:false},
@@ -108,7 +108,7 @@ async function setup(page,role='employee',overrides={}){
     }
     if(path==='/api/tasks-workspace/r5/buy-box/templates/r5-version/policy'&&method==='GET')return ok({
       versionId:'r5-version',status:'PUBLISHED',config:{
-        merchantMappings:[{sellerId:'s1',merchantIds:['EXACTMERCH1']}]},hash:'a'.repeat(64)});
+        merchantMappings:[],catalogMonitoring:true},hash:'a'.repeat(64)});
     if(path==='/api/tasks-workspace/r5/buy-box/assignments'&&method==='POST')return ok({id:'new-task',revision:1,status:'ASSIGNED'});
     if(path==='/api/pems/replacement/employee/status')return ok({enabled:false});
     if(path==='/api/pems/replacement/oversight/status')return ok({enabled:false});
@@ -164,24 +164,20 @@ test('human approval leaves business outcome unchanged',async({page})=>{
   expect(state.item.outcome).toBe('OPEN');
   expect(state.writes.some(x=>x.path.endsWith('/reviews')&&x.payload.decision==='APPROVE_WORK')).toBe(true);
 });
-test('manager can publish pinned exact merchant IDs with a complete reviewed version',async({page})=>{
+test('manager publishes a reusable Buy Box template without technical inputs',async({page})=>{
   const state=await setup(page,'manager');
   await page.goto('/tasks/buy-box?mode=manager');
-  await expect(page.getByRole('heading',{name:'Publish an approved DLY-002 template'})).toBeVisible();
-  await page.getByRole('combobox',{name:/Canonical DLY-002/}).click();
+  await expect(page.getByRole('heading',{name:'Buy Box task setup'})).toBeVisible();
+  await page.getByRole('combobox',{name:'Buy Box template'}).click();
   await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:'Buy Box Recovery Policy'}).click();
-  const values=['60','5','10','90','3','2'];
-  const fields=page.locator('.r5-manager input[type=number]');
-  await expect(fields).toHaveCount(6);
-  for(let n=0;n<6;n++)await fields.nth(n).fill(values[n]);
-  await page.getByPlaceholder('e.g. OPERATIONS_ESCALATION').fill('OPERATIONS_ESCALATION');
-  await page.locator('.r5-mappings [role="combobox"]').click();
-  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:'Synthetic seller'}).click();
-  await page.getByPlaceholder('Exact merchant IDs').fill('EXACTMERCH1');
-  await page.getByRole('button',{name:'Publish system-first Buy Box version'}).click();
+  await expect(page.locator('.r5-manager input[type=number]')).toHaveCount(0);
+  await expect(page.getByPlaceholder('Exact merchant IDs')).toHaveCount(0);
+  await expect(page.getByText('Live recovery verification is not connected')).toBeVisible();
+  await page.getByRole('button',{name:'Publish template',exact:true}).click();
+  await expect(page.getByText('Buy Box template published. You can now assign it to authorized sellers.')).toBeVisible();
   const sent=state.writes.find(x=>x.path.endsWith('/publish'));
-  expect(sent?.payload.verification.merchantMappings).toEqual([{sellerId:'s1',merchantIds:['EXACTMERCH1']}]);
-  expect(sent?.payload.verification.requiredSuccesses).toBe(2);
+  expect(sent?.payload.expectedRevision).toBe(0);
+  expect(sent?.payload.verification).toBeUndefined();
 });
 for(const width of [390,768,1024,1366,1920]){
   test(`Buy Box ASIN monitoring is usable in the Tasks shell at ${width}px`,async({page},testInfo)=>{
