@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAuth } from '../../../contexts/AuthContext';
 import { EVENT_BUS } from '../../../store/eventBus';
 import tasksApi from '../services/tasksApi';
@@ -11,7 +11,7 @@ export default function useTaskReviewSync({ enabled, mode = 'employee', taskId,
   const { user } = useAuth();
   const identity = user?.Id || user?.id || user?._id;
   const callbacks = useRef({ onInvalidate, onAccessLost, onError, taskId });
-  callbacks.current = { onInvalidate, onAccessLost, onError, taskId };
+  useLayoutEffect(()=>{callbacks.current={onInvalidate,onAccessLost,onError,taskId};},[onInvalidate,onAccessLost,onError,taskId]);
   const trigger = useRef(() => {});
   const [error, setError] = useState('');
   const [lastSyncedAt, setLastSyncedAt] = useState(null);

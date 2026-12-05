@@ -1,4 +1,4 @@
-import React,{useCallback,useEffect,useImperativeHandle,useLayoutEffect,useState,useRef} from 'react';
+import React,{useCallback,useEffect, useLayoutEffect,useImperativeHandle,useLayoutEffect,useState,useRef} from 'react';
 import {Alert,Button,Card,Checkbox,Col,Collapse,Drawer,Empty,Form,Input,InputNumber,Pagination,Popconfirm,Progress,Row,Select,Space,Spin,Steps,Tag,Typography} from 'antd';
 import {ReloadOutlined,DownloadOutlined,SaveOutlined,CheckOutlined} from '@ant-design/icons';
 import tasksApi from '../services/tasksApi';
@@ -105,7 +105,7 @@ export default function ReplacementEmployeeWorkspace({standalone=false,selectedT
   const [itemDraft,setItemDraft]=useState(false),[itemDraftReset,setItemDraftReset]=useState(0);
   const generation=useRef(0),detailGeneration=useRef(0),syncGeneration=useRef(0),commandLock=useRef(false),accessLost=useRef(false);
   const current=useRef({detailId,detail,drafts,pending,detailLoading,itemDraft});
-  current.current={detailId,detail,drafts,pending,detailLoading,itemDraft};
+  useLayoutEffect(()=>{current.current={detailId,detail,drafts,pending,detailLoading,itemDraft};},[detailId,detail,drafts,pending,detailLoading,itemDraft]);
   const hasLocalWork=Boolean(Object.keys(drafts).length||pending||itemDraft);
   const canLeave=useCallback(nextId=>{
     if(nextId!==undefined&&(nextId||null)===detailId)return true;

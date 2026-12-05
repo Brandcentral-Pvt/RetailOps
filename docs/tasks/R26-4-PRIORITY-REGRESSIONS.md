@@ -7,3 +7,6 @@ R26.3 merge 97df5f7ac983dffb3b5986523258214f7f47e131 retained zero high/critical
 - Correct the fresh SQL bootstrap Alerts seller foreign key to NO ACTION. The ASIN delete cascade remains; permanent seller deletion is already disabled by the seller service. No production schema or seller data are altered by editing the bootstrap script. Add a delete-cascade graph regression and retain real database startup smoke.
 
 Remaining release conditions: full merged-revision CI, lint remediation without rule suppression, verified fresh SQL Server startup, queue compatibility and authorized production deployment. No new feature phase is started until verified.
+
+## Task UI integrity
+The activity editor's rendered dirty/stale checks now use committed state for the saved baseline and revision. Seller labels are read from state rather than a mutable render-time ref. Event and request callbacks are refreshed in layout effects after a committed render. Existing stale revision and exact-request retry guards, access-denial clearing and dirty-work protections remain intact. The full clean workspace browser suite is required. These are targeted React correctness repairs, not a waiver of remaining repository-wide lint findings.

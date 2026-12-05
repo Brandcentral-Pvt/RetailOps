@@ -1,4 +1,4 @@
-import React,{useEffect,useRef,useState} from 'react';
+import React,{useEffect, useLayoutEffect,useRef,useState} from 'react';
 import {Alert,Button,Card,Col,Drawer,Empty,Form,Input,Modal,Pagination,Row,Select,Space,Spin,Statistic,Table,Tag,Typography} from 'antd';
 import {ReloadOutlined,SearchOutlined} from '@ant-design/icons';
 import tasksApi from '../services/tasksApi';
@@ -17,8 +17,7 @@ export default function ReplacementBuyBoxWorkspace({detail,busy,onCommand,onRead
   const [selected,setSelected]=useState(null),[action,setAction]=useState({reason:'UNKNOWN',disposition:'INVESTIGATING',note:'',evidenceId:null});
   const [history,setHistory]=useState(null),[historyError,setHistoryError]=useState(''),[historyLoading,setHistoryLoading]=useState(false),[historyItem,setHistoryItem]=useState(null);
   const gen=useRef(0),hgen=useRef(0),readyRef=useRef(onReady),accessRef=useRef(onAccessLost),dirtyRef=useRef(onDirtyChange);
-  readyRef.current=onReady;
-  accessRef.current=onAccessLost;dirtyRef.current=onDirtyChange;
+  useLayoutEffect(()=>{readyRef.current=onReady;accessRef.current=onAccessLost;dirtyRef.current=onDirtyChange;},[onReady,onAccessLost,onDirtyChange]);
   function denied(e){
     if(![401,403,404].includes(e.status))return false;
     gen.current++;hgen.current++;setData(null);setSelected(null);setHistory(null);setHistoryItem(null);

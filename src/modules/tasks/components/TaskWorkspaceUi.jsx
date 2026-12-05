@@ -70,7 +70,8 @@ export function mergeTaskSellers(previous,rows,mapper){
 function RemoteSellerSelect({options=[],value,onChange,onRecords,onDenied,allowIds,marketplace='amazon.in',maxCount,disabled,mode='multiple',...props}){
  const [open,setOpen]=useState(false),[search,setSearch]=useState(''),[page,setPage]=useState(1),[attempt,setAttempt]=useState(0);
  const [result,setResult]=useState(null),[error,setError]=useState(''),[loading,setLoading]=useState(false);
- const latest=useRef(0),labelCache=useRef(new Map());
+ const latest=useRef(0);
+ const [labelCache,setLabelCache]=useState(()=>new Map());
  const id=useId(),limit=50;
  const queryKey=JSON.stringify([search,page,attempt,marketplace]);
  const current=result?.key===queryKey?result:null;
@@ -86,12 +87,12 @@ function RemoteSellerSelect({options=[],value,onChange,onRecords,onDenied,allowI
     if(n!==latest.current||c.signal.aborted)return;
     const rows=r.data?.sellers;
     if(!Array.isArray(rows)||!r.data?.pagination)throw Error('Seller directory did not return a paginated response.');
-    for(const row of rows){const key=row.Id??row.id;if(key)labelCache.current.set(key,row.Name??row.name??key);}
+    setLabelCache(previous=>{const next=new Map(previous);for(const row of rows){const key=row.Id??row.id;if(key)next.set(key,row.Name??row.name??key);}return next;});
     setResult({key:queryKey,rows,total:r.data.pagination.total,more:r.data.pagination.hasMore});
    }catch(e){
     if(n!==latest.current||c.signal.aborted)return;
     setResult(null);setError(e.message||'Seller directory unavailable.');
-    if([401,403].includes(e?.status)){labelCache.current.clear();onDenied?.();}
+    if([401,403].includes(e?.status)){setLabelCache(new Map());onDenied?.();}
    }finally{if(n===latest.current&&!c.signal.aborted)setLoading(false);}
   },search?250:0);
   return()=>{latest.current++;clearTimeout(timer);c.abort();};
@@ -102,7 +103,7 @@ function RemoteSellerSelect({options=[],value,onChange,onRecords,onDenied,allowI
  const optionMap=new Map();
  for(const selectedId of selected){
   const old=options.find(o=>o.value===selectedId);
-  optionMap.set(selectedId,{value:selectedId,label:labelCache.current.get(selectedId)||old?.label||selectedId});
+  optionMap.set(selectedId,{value:selectedId,label:labelCache.get(selectedId)||old?.label||selectedId});
  }
  for(const row of visible){const key=row.Id??row.id;if(key)optionMap.set(key,{value:key,label:(row.Name??row.name??key)+' ('+key+')'});}
  const change=(ids,option)=>{

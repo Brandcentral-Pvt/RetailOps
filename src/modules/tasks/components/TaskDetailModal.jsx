@@ -39,28 +39,29 @@ function ResultInput({kind,value,onChange,disabled}){
 }
 function ActivityEditor({activity,model,onSave,onDenied,onRefresh,focusWork,stale,locked}){
  const [form,setForm]=useState(()=>newForm(activity)),[pending,setPending]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
- const lock=useRef(false),alive=useRef(true),baseline=useRef(newForm(activity)),revision=useRef(revOf(activity));
+ const lock=useRef(false),alive=useRef(true);
+ const [saved,setSaved]=useState(()=>({form:newForm(activity),revision:revOf(activity)}));
  const guided=model.activityExecution==='GUIDED_V1';
- const dirty=form.status!==baseline.current.status||form.note!==baseline.current.note||form.result!==baseline.current.result;
+ const dirty=form.status!==saved.form.status||form.note!==saved.form.note||form.result!==saved.form.result;
  useTaskDetailLock(Boolean(pending)||busy,'activity-command');useTaskDetailLock(dirty&&!pending,'draft');
  useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
  useEffect(()=>{
   const rev=revOf(activity);
-  if(rev===revision.current||dirty||pending)return;
-  const value=newForm(activity);baseline.current=value;revision.current=rev;setForm(value);
- },[activity.update,activity.revision,dirty,pending]);
- const changed=revOf(activity)!==revision.current;
+  if(rev===saved.revision||dirty||pending)return;
+  const value=newForm(activity);setSaved({form:value,revision:rev});setForm(value);
+ },[activity,dirty,pending,saved.revision]);
+ const changed=revOf(activity)!==saved.revision;
  const noteRequired=['DONE','BLOCKED','SKIPPED'].includes(form.status);
  const canSave=Boolean(model.canUpdate&&!stale&&!changed&&!locked&&dirty&&(!noteRequired||form.note.trim().length>=5)&&(!guided||form.status!=='DONE'||(form.result!==null&&!(activity.waitingFor?.length))));
  const area=activityArea(model.task.profileKey,activity.key);
  async function save(){
   if(lock.current||(!pending&&!canSave))return;
-  const body=pending||{requestId:requestId('activity'),expectedRevision:revision.current,taskRevision:model.task.revision,activityKey:activity.key,status:form.status,note:form.note,...(guided?{result:form.result}:{})};
+  const body=pending||{requestId:requestId('activity'),expectedRevision:saved.revision,taskRevision:model.task.revision,activityKey:activity.key,status:form.status,note:form.note,...(guided?{result:form.result}:{})};
   lock.current=true;setBusy(true);setPending(body);setError('');
   try{
    const result=(await tasksApi.saveTaskActivity(model.task.id,body)).data;
    if(!alive.current)return;
-   const value={status:result.status,note:result.note,result:result.result??null};baseline.current=value;revision.current=result.revision;setForm(value);setPending(null);
+   const value={status:result.status,note:result.note,result:result.result??null};setSaved({form:value,revision:result.revision});setForm(value);setPending(null);
    onSave(result);void onRefresh();
   }catch(e){
    if(!alive.current)return;
@@ -78,7 +79,7 @@ function ActivityEditor({activity,model,onSave,onDenied,onRefresh,focusWork,stal
   <div className="td-update">
    <h4>Activity update</h4>
    {activity.update&&<Typography.Text type="secondary">Last saved {taskStamp(activity.update.createdAtUtc)} · By {activity.update.actorId}{activity.update.taskRevision!==model.task.revision?' · Earlier task revision':''}</Typography.Text>}
-   {changed&&<Alert type="warning" showIcon message="This activity changed. Review the latest update before saving." action={<Button size="small" disabled={busy||!!pending} onClick={()=>{const next=newForm(activity);baseline.current=next;revision.current=revOf(activity);setForm(next);}}>Use latest</Button>}/>}
+   {changed&&<Alert type="warning" showIcon message="This activity changed. Review the latest update before saving." action={<Button size="small" disabled={busy||!!pending} onClick={()=>{const next=newForm(activity);setSaved({form:next,revision:revOf(activity)});setForm(next);}}>Use latest</Button>}/>}
    {error&&<Alert type="error" showIcon message={error}/>}
    {guided&&activity.waitingFor?.length>0&&<Alert type="info" showIcon message="Complete these activities first" description={activity.waitingFor.map(k=>model.activities.find(a=>a.key===k)?.title||k).join(', ')}/>}
    {model.canUpdate||pending?<><label className="td-field">Status<Select aria-label="Activity status" value={form.status} disabled={busy||!!pending||changed||stale||locked} options={Object.entries(activityStatus).filter(([key])=>key!=='SKIPPED'||!activity.required).map(([value,v])=>({value,label:v.label}))} onChange={status=>setForm(f=>({...f,status}))}/></label>
