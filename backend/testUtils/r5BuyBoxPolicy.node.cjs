@@ -72,3 +72,21 @@ test('timestamp parsing fails safely on invalid values',()=>{
   assert.ok(Number.isNaN(contracts.timestamp(null)));
   assert.ok(Number.isFinite(contracts.timestamp(now)));
 });
+
+test('server-managed monitoring has no typed merchant mappings or client timing input',()=>{
+  const p=contracts.managedPolicy({policy:{sources:{maxAgeMinutes:60},escalation:{}}});
+  assert.equal(p.catalogMonitoring,true);
+  assert.equal(p.maxObservationAgeMinutes,60);
+  assert.equal(p.verificationDelayMinutes,15);
+  assert.equal(p.retryIntervalMinutes,30);
+  assert.equal(p.deadlineMinutes,240);
+  assert.equal(p.maxAttempts,8);
+  assert.equal(p.requiredSuccesses,2);
+  assert.equal(p.fallbackQueue,'OPERATIONS_ESCALATION');
+  assert.deepEqual(p.merchantMappings,[]);
+  assert.equal(contracts.hash(contracts.policy(JSON.parse(JSON.stringify(p)))),contracts.hash(p));
+  assert.equal(assess(proof(),{policy:p,mapping:[]}).decision,'UNKNOWN');
+  assert.throws(()=>contracts.policy({...p,merchantMappings:config().merchantMappings}));
+  assert.throws(()=>contracts.managedPolicy({policy:{sources:{maxAgeMinutes:1}}}));
+  assert.equal(contracts.policy(config()).catalogMonitoring,undefined);
+});

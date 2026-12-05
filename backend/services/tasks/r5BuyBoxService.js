@@ -152,10 +152,12 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
     });
   }
   async function publish({actorId,versionId,requestId,expectedRevision,verification}){
-    const cmd=contracts.command({requestId,expectedRevision}),config=policy.policy(verification);
+    const cmd=contracts.command({requestId,expectedRevision});
+    if(verification?.catalogMonitoring!==undefined)throw invalid('Catalog monitoring settings are managed by RetailOps.');
     return transaction('admit',async tx=>{
       const manager=await access.administrator(tx,actorId);
       const {v,definition:d}=await versionRow(tx,versionId,true);
+      const config=verification===undefined?policy.managedPolicy(d):policy.policy(verification);
       const receipt=await db.receipt(tx,'R5_PUBLISH',v.Id,manager.Id,cmd,{config});
       if(receipt.replay){
         // Confirm current authority and persisted policy before revealing the receipt.
@@ -164,14 +166,16 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       }
       if(v.Status!=='DRAFT'||v.Revision!==expectedRevision||v.IsActive||v.AutoAssign||v.RetiredAt)
         throw conflict('Only an inactive current DLY-002 draft can publish.');
+      if(config.merchantMappings.some(m=>m.merchantIds.some(id=>id.toUpperCase()===m.sellerId.toUpperCase())))
+        throw invalid('A RetailOps seller ID is not an Amazon merchant ID.');
       const readiness=contracts.readiness(d);
       if(!readiness.policyComplete)throw invalid('Complete Buy Box policy fields: '+readiness.missingPolicy.join(', '));
       if(d.profileKey!=='BUY_BOX_RECOVERY'||d.policy.review?.mode!=='SYSTEM_FIRST'
         ||d.policy.completion?.mode!=='VERIFIED_RECOVERY'
         ||!routingPolicy.valid(d.policy)
         ||d.policy.sources?.maxAgeMinutes!==config.maxObservationAgeMinutes
-        ||!d.policy.escalation?.fallbackQueue
-        ||(!routingPolicy.dynamic(d.policy)&&!d.policy.review?.reviewerId))throw invalid('DLY-002 needs exact mapping, system-first review, verified recovery, escalation and source freshness.');
+        ||(!config.catalogMonitoring&&!d.policy.escalation?.fallbackQueue)
+        ||(!routingPolicy.dynamic(d.policy)&&!d.policy.review?.reviewerId))throw invalid('Complete the saved Buy Box template review, assignment, completion and data settings.');
       if(routingPolicy.dynamic(d.policy)){await r25Scope.schema(tx,sql);}else{
       const reviewer=await current(tx,d.policy.review.reviewerId);
       assertCapability(reviewer,'tasks_approve');
@@ -194,7 +198,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
           PublishedBy=@actor,PublishedAtUtc=SYSUTCDATETIME()
         WHERE Id=@version AND Revision=@rev AND Status='DRAFT';`);
       await db.audit(tx,{kind:'VERSION',resourceId:v.Id,actorId:manager.Id,
-        action:'R5_BUY_BOX_PUBLISHED',details:{policyHash:policy.hash(config),verifiedProviderAvailable:false}});
+        action:'R5_BUY_BOX_PUBLISHED',details:{policyHash:policy.hash(config),verifiedProviderAvailable:false,catalogMonitoring:config.catalogMonitoring===true}});
       return db.putReceipt(tx,'R5_PUBLISH',v.Id,manager.Id,cmd,receipt.payloadHash,
         {versionId:v.Id,templateId:v.TemplateId,status:'PUBLISHED',revision:v.Revision+1,
           policyHash:policy.hash(config),trustedProofAvailable:false});
@@ -211,6 +215,68 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       if(policy.hash(config)!==row.ConfigHash)throw error('TASKS_R5_INTEGRITY','Pinned policy does not match its hash.',503);
       return {versionId:v.Id,templateId:v.TemplateId,config,hash:row.ConfigHash,status:v.Status};
     });
+  }
+  // Exact seller/catalog pins remain immutable. Managed monitoring uses an empty
+  // merchant list deliberately; it cannot create verified ownership proof.
+  async function pinCatalog(tx,taskId,catalog,mappings,context){
+    if(!catalog.length)return;
+    // Pin the already approved catalog and exact seller merchant mapping in
+    // one set-based SQL batch. Thousands of sequential row requests would
+    // hold the SERIALIZABLE assignment transaction open for far too long.
+    const pinned=await tx.request()
+      .input('task',sql.VarChar(50),taskId)
+      .input('catalog',sql.NVarChar(sql.MAX),JSON.stringify(catalog))
+      .input('mappings',sql.NVarChar(sql.MAX),JSON.stringify(mappings))
+      .input('context',sql.VarChar(40),context).query(`
+      DECLARE @pins TABLE(Id varchar(50),SellerId varchar(50),CatalogId varchar(50),AsinCode nvarchar(100));
+      INSERT dbo.PemsTaskCatalogItems(Id,TaskInstanceId,SellerId,Marketplace,CatalogId,AsinCode,Brand,SignalCode)
+        OUTPUT inserted.Id,inserted.SellerId,inserted.CatalogId,inserted.AsinCode
+        INTO @pins(Id,SellerId,CatalogId,AsinCode)
+      SELECT LEFT(REPLACE(CONVERT(varchar(36),NEWID()),'-',''),24),@task,
+        a.SellerId,'amazon.in',a.CatalogId,a.AsinCode,a.Brand,'BUY_BOX'
+      FROM OPENJSON(@catalog) WITH(
+        CatalogId varchar(50) '$.catalogId',SellerId varchar(50) '$.sellerId',
+        AsinCode nvarchar(100) '$.asin',Brand nvarchar(255) '$.brand'
+      ) a;
+      INSERT dbo.PemsR5BuyBoxItems(Id,TaskInstanceId,SellerId,Marketplace,CatalogId,
+        AsinCode,MerchantIdsJson,BaselineObservationId)
+      SELECT p.Id,@task,p.SellerId,'amazon.in',p.CatalogId,p.AsinCode,m.MerchantIdsJson,obs.Id
+      FROM @pins p
+      JOIN OPENJSON(@mappings) WITH(
+        SellerId varchar(50) '$.sellerId',
+        MerchantIdsJson nvarchar(max) '$.merchantIds' AS JSON
+      ) m ON m.SellerId=p.SellerId
+      OUTER APPLY(
+        SELECT TOP(1) o.Id FROM dbo.PemsBbxObservations o
+        WHERE o.SellerId=p.SellerId AND o.CatalogId=p.CatalogId AND o.AsinCode=p.AsinCode
+          AND o.Marketplace='amazon.in' AND o.ContextKey=@context
+        ORDER BY o.ReceivedAtUtc DESC,o.Id DESC
+      ) obs;
+      SELECT @@ROWCOUNT AS insertedCount;`);
+    if(Number(pinned.recordset[0]?.insertedCount)!==catalog.length)
+      throw conflict('Catalog pinning or merchant mapping changed before commit.');
+  }
+  async function loadCatalogAtStart(tx,row){
+    const scope=(await tx.request().input('task',sql.VarChar(50),row.Id).query(`
+      SELECT b.SellerId sellerId,COUNT_BIG(a.Id) eligible
+      FROM dbo.PemsTaskBrands b
+      LEFT JOIN dbo.Asins a ON a.SellerId=b.SellerId AND a.Status='Active'
+        AND ISNULL(a.SellerPauseOwned,0)=0 AND LEN(a.AsinCode)=10
+        AND a.AsinCode NOT LIKE '%[^A-Z0-9]%'
+      WHERE b.TaskInstanceId=@task GROUP BY b.SellerId;`)).recordset;
+    if(!scope.length||scope.some(x=>Number(x.eligible)===0))
+      throw invalid('An assigned seller has no eligible active ASINs. Check the catalog before starting.');
+    const candidates=(await tx.request().input('task',sql.VarChar(50),row.Id).query(`
+      SELECT TOP(2501) a.Id catalogId,a.SellerId sellerId,a.AsinCode asin,a.Brand brand
+      FROM dbo.Asins a JOIN dbo.PemsTaskBrands b ON b.SellerId=a.SellerId
+        AND b.TaskInstanceId=@task
+      WHERE a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0
+        AND LEN(a.AsinCode)=10 AND a.AsinCode NOT LIKE '%[^A-Z0-9]%'
+        AND (a.BuyBoxWin=0 OR a.BuyBoxWin IS NULL)
+      ORDER BY a.SellerId,a.Id;`)).recordset;
+    if(candidates.length>2500)throw invalid('More than 2500 reported or unknown Buy Box issues. Split the seller assignment.');
+    await pinCatalog(tx,row.Id,candidates,scope.map(x=>({sellerId:x.sellerId,merchantIds:[]})),row.config.context);
+    return {checked:scope.reduce((n,x)=>n+Number(x.eligible),0),reportedOrUnknown:candidates.length,source:'RETAILOPS_CATALOG_SIGNAL_ONLY'};
   }
   async function assign({actorId,requestId,expectedRevision,versionId,assigneeId,reviewerId,sellerIds,dueAtUtc}, scheduled=null){
     assertAdmissionContext(scheduled,requestId);
@@ -231,7 +297,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       const config=policy.policy(JSON.parse(configRow.ConfigJson));
       if(policy.hash(config)!==configRow.ConfigHash)throw conflict('Merchant mapping changed after publication.');
       const mapping=new Map(config.merchantMappings.map(m=>[m.sellerId,m.merchantIds]));
-      if(sellerIds.some(id=>!mapping.has(id)))throw invalid('Every selected seller needs pinned exact merchant IDs.');
+      if(!config.catalogMonitoring&&sellerIds.some(id=>!mapping.has(id)))throw invalid('Every selected seller needs pinned exact merchant IDs.');
       const receipt=await db.receipt(tx,'R5_ASSIGN',v.TemplateId,manager.Id,cmd,
         {versionId,assigneeId,reviewerId,sellerIds,dueAtUtc});
       const assignee=await current(tx,assigneeId),reviewer=await current(tx,reviewerId);
@@ -244,7 +310,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       for(const who of [manager,assignee,reviewer])access.assertPortfolio(who,sellers,{active:true});
       await assertAssignmentRouting(tx,sql,assigneeId,reviewerId,sellerIds);
       if(receipt.replay)return receipt.replay;
-      const catalog=(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(sellerIds)).query(`
+      const catalog=config.catalogMonitoring?[]:(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(sellerIds)).query(`
         SELECT a.Id catalogId,a.SellerId sellerId,a.AsinCode asin,
           a.Brand brand, s.Marketplace marketplace
         FROM dbo.Asins a JOIN dbo.Sellers s ON s.Id=a.SellerId
@@ -252,7 +318,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         WHERE a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0
           AND LEN(a.AsinCode)=10 AND a.AsinCode NOT LIKE '%[^A-Z0-9]%'
         ORDER BY a.SellerId,a.Id;`)).recordset;
-      if(!catalog.length)throw invalid('No eligible active mapped ASINs. Do not create an empty monitoring task.');
+      if(!config.catalogMonitoring&&!catalog.length)throw invalid('No eligible active mapped ASINs. Do not create an empty monitoring task.');
       if(catalog.length>2500)throw invalid('Monitoring exceeds 2500 eligible ASINs. Split the approved seller scope.');
       const taskId=generateId(),now=scheduled?new Date(scheduled.atUtc):new Date(),view=JSON.stringify({
         r4Renderer:'BUY_BOX_RECOVERY_V1',schemaVersion:1,versionId:v.Id,profileKey:'BUY_BOX_RECOVERY',
@@ -272,7 +338,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
           Status,ReviewStatus,Frequency,Title,Description,Priority,DueDate,ViewDefinitionSnapshot,
           ReplacementVersionId,ReplacementOccurrenceUtc,ReplacementOriginalAssigneeId)
         VALUES(@id,@code,@template,@seller,@sellerName,@worker,@reviewer,'DRAFT','NOT_REVIEWED','ONE_TIME',
-          N'Buy Box Monitoring & Recovery',N'Exact merchant Featured Offer verification', 'P1',@due,@view,
+          N'Buy Box Monitoring & Recovery',N'Investigate Buy Box issues and submit for review', 'P1',@due,@view,
           @version,@now,@worker);`);
       await grantWrite(tx,sql,taskId);
       for(let idx=0;idx<sellers.length;idx++){
@@ -283,41 +349,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
           INSERT dbo.PemsTaskBrands(Id,TaskInstanceId,SellerId,SellerName,SortOrder,MarketplaceSnapshot)
           VALUES(@id,@task,@seller,@name,@order,@market);`);
       }
-      // Pin the already approved catalog and exact seller merchant mapping in
-      // one set-based SQL batch. Thousands of sequential row requests would
-      // hold the SERIALIZABLE assignment transaction open for far too long.
-      const pinned=await tx.request()
-        .input('task',sql.VarChar(50),taskId)
-        .input('catalog',sql.NVarChar(sql.MAX),JSON.stringify(catalog))
-        .input('mappings',sql.NVarChar(sql.MAX),JSON.stringify(config.merchantMappings))
-        .input('context',sql.VarChar(40),config.context).query(`
-        DECLARE @pins TABLE(Id varchar(50),SellerId varchar(50),CatalogId varchar(50),AsinCode nvarchar(100));
-        INSERT dbo.PemsTaskCatalogItems(Id,TaskInstanceId,SellerId,Marketplace,CatalogId,AsinCode,Brand,SignalCode)
-          OUTPUT inserted.Id,inserted.SellerId,inserted.CatalogId,inserted.AsinCode
-          INTO @pins(Id,SellerId,CatalogId,AsinCode)
-        SELECT LEFT(REPLACE(CONVERT(varchar(36),NEWID()),'-',''),24),@task,
-          a.SellerId,'amazon.in',a.CatalogId,a.AsinCode,a.Brand,'BUY_BOX'
-        FROM OPENJSON(@catalog) WITH(
-          CatalogId varchar(50) '$.catalogId',SellerId varchar(50) '$.sellerId',
-          AsinCode nvarchar(100) '$.asin',Brand nvarchar(255) '$.brand'
-        ) a;
-        INSERT dbo.PemsR5BuyBoxItems(Id,TaskInstanceId,SellerId,Marketplace,CatalogId,
-          AsinCode,MerchantIdsJson,BaselineObservationId)
-        SELECT p.Id,@task,p.SellerId,'amazon.in',p.CatalogId,p.AsinCode,m.MerchantIdsJson,obs.Id
-        FROM @pins p
-        JOIN OPENJSON(@mappings) WITH(
-          SellerId varchar(50) '$.sellerId',
-          MerchantIdsJson nvarchar(max) '$.merchantIds' AS JSON
-        ) m ON m.SellerId=p.SellerId
-        OUTER APPLY(
-          SELECT TOP(1) o.Id FROM dbo.PemsBbxObservations o
-          WHERE o.SellerId=p.SellerId AND o.CatalogId=p.CatalogId AND o.AsinCode=p.AsinCode
-            AND o.Marketplace='amazon.in' AND o.ContextKey=@context
-          ORDER BY o.ReceivedAtUtc DESC,o.Id DESC
-        ) obs;
-        SELECT @@ROWCOUNT AS insertedCount;`);
-      if(Number(pinned.recordset[0]?.insertedCount)!==catalog.length)
-        throw conflict('Catalog pinning or merchant mapping changed before commit.');
+      if(!config.catalogMonitoring)await pinCatalog(tx,taskId,catalog,config.merchantMappings,config.context);
       const row={Id:taskId,ReplacementRevision:0,Status:'DRAFT',AssignedTo:assigneeId,ReviewerId:reviewerId};
       const next=await revision(tx,row,manager.Id,'DRAFT','ASSIGNED','ASSIGNED',
         {versionId:v.Id,policyHash:configRow.ConfigHash,sellers:sellerIds,itemCount:catalog.length});
@@ -411,10 +443,12 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         assignedTo:row.AssignedTo,reviewerId:row.ReviewerId,dueAtUtc:row.DueDate,
         revision:row.ReplacementRevision,versionId:row.ReplacementVersionId,
         policyHash:row.ConfigHash,verificationDelayMinutes:row.config.verificationDelayMinutes,
+        catalogMonitoring:row.config.catalogMonitoring===true,
         trustedProofRequired:true,verificationProviderEnabled:false /* No approved provider adapter is installed */},
         sellers:sellers.map(s=>({id:s.Id,marketplace:s.MarketplaceSnapshot})),
         summary,items,pagination:{page,limit,total:Number(total)},submitted,reviews,escalations,
-        businessOutcome:Number(summary.verified)===Number(summary.total)&&Number(summary.total)>0?'VERIFIED_RESOLVED'
+        businessOutcome:row.config.catalogMonitoring&&Number(summary.total)===0?(['ASSIGNED','ACCEPTED'].includes(row.Status)?'NOT_STARTED':'NO_REPORTED_ISSUES'):
+          Number(summary.verified)===Number(summary.total)&&Number(summary.total)>0?'VERIFIED_RESOLVED'
           :Number(summary.verified)>0?'PARTIALLY_RESOLVED'
           :Number(summary.escalated)>0?'ESCALATED':'AWAITING_VERIFICATION'};
     });
@@ -489,7 +523,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
           OUTER APPLY(SELECT TOP(1) * FROM dbo.PemsR5BuyBoxActions
             WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id ORDER BY TaskRevision DESC,Id DESC) a
           WHERE i.TaskInstanceId=@task ORDER BY i.SellerId,i.AsinCode,i.Id;`)).recordset;
-        if(!items.length)throw invalid('Monitoring must have a nonempty eligible pinned catalog.');
+        if(!items.length&&!row.config.catalogMonitoring)throw invalid('Monitoring must have a nonempty eligible pinned catalog.');
         const snapshot=items.map(i=>({itemId:i.Id,sellerId:i.SellerId,marketplace:i.Marketplace,
           catalogId:i.CatalogId,asin:i.AsinCode,merchantIds:JSON.parse(i.MerchantIdsJson),
           baselineObservationId:i.BaselineObservationId||null,actionId:i.ActionId||null,
@@ -531,7 +565,8 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
           SELECT @@ROWCOUNT AS insertedCount;`);
         jobCount=Number(admitted.recordset[0]?.insertedCount||0);
       }else{
-        next=await revision(tx,row,user.Id,row.Status,transitions[action][1],action);
+        const scan=action==='START'&&row.config.catalogMonitoring?await loadCatalogAtStart(tx,row):{};
+        next=await revision(tx,row,user.Id,row.Status,transitions[action][1],action,scan);
       }
       await revokeWrite(tx,sql,taskId);
       return db.putReceipt(tx,'R5_COMMAND',taskId,user.Id,cmd,receipt.payloadHash,
