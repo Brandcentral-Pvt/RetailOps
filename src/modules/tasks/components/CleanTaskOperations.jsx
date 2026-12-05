@@ -190,12 +190,12 @@ export default function CleanTaskOperations({view}){
  useEffect(()=>{
   let live=true;const c=new AbortController();setState({kind:'loading'});
   if(!hasPermission('tasks_view')){setState({kind:'denied'});return()=>c.abort();}
-  tasksApi.r14Status({signal:c.signal}).then(r=>{if(live)setState({kind:r.data?.enabled?'ready':'disabled',data:r.data});}).catch(e=>{if(live&&!c.signal.aborted)setState({kind:revoked(e)?'denied':'error',message:e.message});});
+  tasksApi.r14Status({signal:c.signal}).then(r=>{if(!live)return;if(typeof r.data?.enabled!=='boolean')throw Error('Task workspace status could not be verified.');setState({kind:r.data.enabled?'ready':'disabled',data:r.data});}).catch(e=>{if(live&&!c.signal.aborted)setState({kind:revoked(e)?'denied':'error',message:e.message});});
   return()=>{live=false;c.abort();};
  },[attempt,user?.Id,user?.id,user?._id]); // clean layout remounts on any principal/grant/portfolio change
  if(sellerValues.length&&!sellerId)return <Alert type="warning" showIcon message="Cannot open seller tasks" description="Select a valid single seller before loading tasks." action={<Button onClick={clearSeller}>Clear seller filter</Button>}/>;
  if(state.kind==='loading')return <div className="r19-workspace"><Card><Skeleton active paragraph={{rows:4}}/></Card></div>;
- if(state.kind!=='ready')return <div className="r19-workspace"><Alert type={state.kind==='disabled'?'warning':'error'} showIcon message={state.kind==='denied'?'Current operational access unavailable or revoked':state.kind==='disabled'?'Task workspace is unavailable':'Operational console unavailable'} description={state.message||(state.kind==='disabled'?'The canonical operations feature must be enabled. No legacy workflow fallback is available.':undefined)} action={<Button onClick={()=>setAttempt(x=>x+1)}>Retry</Button>}/></div>;
+ if(state.kind!=='ready')return <div className="r19-workspace"><Alert type={state.kind==='disabled'?'warning':'error'} showIcon message={state.kind==='denied'?'Current operational access unavailable or revoked':state.kind==='disabled'?'Task workspace is unavailable':'Operational console unavailable'} description={state.message||(state.kind==='disabled'?'Task access is paused by the server configuration. Ask your deployment administrator to restore the Tasks workspace, then retry.':undefined)} action={<Button onClick={()=>setAttempt(x=>x+1)}>Retry</Button>}/></div>;
  if(view==='review'&&!state.data.canReview)return <Alert type="error" showIcon message="Current review permission required"/>;
  const mode=view==='review'?'review':view==='employee'?'employee':state.data.canManage?'management':state.data.canReview&&!hasPermission('tasks_execute')?'review':'employee';
  return <Dashboard key={view+':'+mode+':'+(sellerId||'')} view={view} mode={mode} onDenied={deny} sellerId={sellerId} clearSeller={clearSeller}/>;

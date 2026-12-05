@@ -97,7 +97,15 @@ fi
 plain_status="$(curl --noproxy '*' --silent --max-time 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:3001/api/health/readiness)"
 [ "$plain_status" = 301 ] || { echo "Expected plain HTTP redirect; received $plain_status" >&2; exit 1; }
 # Require SQL and Redis connectivity through the actual runtime health probe.
-docker exec "$app" node /app/backend/scripts/dockerHealthcheck.js
+deep_ready=false
+for _ in $(seq 1 30); do
+  if docker exec "$app" node /app/backend/scripts/dockerHealthcheck.js; then
+    deep_ready=true
+    break
+  fi
+  sleep 2
+done
+[ "$deep_ready" = true ] || { echo 'SQL/Redis deep health did not become ready' >&2; exit 1; }
 # Do not treat an HTTP response alone as proof that the R26 repair was applied.
 docker exec -e SQLCMDPASSWORD="$password" "$db" "$sqlcmd" -C -S localhost -U sa -d RetailOps -b -Q "
 IF NOT EXISTS(SELECT 1 FROM dbo.SchemaMigrations WHERE Name='145_tasks_attention.js')
