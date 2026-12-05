@@ -114,15 +114,15 @@ const Sidebar = () => {
                 {/* Bottom Area */}
                 <div className="bottom-area">
                     <button type="button" className="user-row" aria-label="Open your profile" onClick={() => handleNavigate('/profile')}>
-                        <div className="user-avatar">
+                        <span className="user-avatar">
                             {initials}
-                        </div>
+                        </span>
                         {!visuallyCollapsed && (
                             <>
-                                <div className="user-info">
-                                    <div className="user-name">{user?.fullName || 'User'}</div>
-                                    <div className="user-role">{user?.role?.displayName || user?.role?.name || 'User'}</div>
-                                </div>
+                                <span className="user-info">
+                                    <span className="user-name">{user?.fullName || 'User'}</span>
+                                    <span className="user-role">{user?.role?.displayName || user?.role?.name || 'User'}</span>
+                                </span>
                                 <ChevronRight size={14} className="user-arrow" />
                             </>
                         )}
@@ -131,7 +131,7 @@ const Sidebar = () => {
                         type="button"
                         className="logout-btn"
                         onClick={logout}
-                        title="Logout"
+                        title="Logout" aria-label="Logout"
                     >
                         <LogOut size={16} />
                         {!visuallyCollapsed && <span>Logout</span>}
