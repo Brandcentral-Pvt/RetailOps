@@ -10,3 +10,6 @@ Remaining release conditions: full merged-revision CI, lint remediation without 
 
 ## Task UI integrity
 The activity editor's rendered dirty/stale checks now use committed state for the saved baseline and revision. Seller labels are read from state rather than a mutable render-time ref. Event and request callbacks are refreshed in layout effects after a committed render. Existing stale revision and exact-request retry guards, access-denial clearing and dirty-work protections remain intact. The full clean workspace browser suite is required. These are targeted React correctness repairs, not a waiver of remaining repository-wide lint findings.
+
+## CI follow-up
+The first R26.4 CI run verified backend CI (1,099 Jest and 103 native tests passed), GMS ingestion, security, canonical task acceptance and the original cascade correction. The compatibility frontend bundle failed due to a duplicate useLayoutEffect import, which the clean bundle excludes. Remove the duplicate without disabling the compatibility build. The Docker bootstrap subsequently failed on the stale Asins.LQS index include; use the actual LqsScore column and statically check the full declared index inventory before real SQL startup. Keep both frontend bundles and lint as mandatory checks. No production deployment or credentials changed.

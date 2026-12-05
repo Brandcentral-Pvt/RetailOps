@@ -1728,7 +1728,7 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_WebhookLogs_WebhookId_
     CREATE INDEX IX_WebhookLogs_WebhookId_CreatedAt ON WebhookLogs(WebhookId, CreatedAt DESC);
 
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_Asins_Category_Seller_Covering' AND object_id = OBJECT_ID('dbo.Asins'))
-    CREATE INDEX IX_Asins_Category_Seller_Covering ON Asins(Category, SellerId) INCLUDE (AsinCode, Title, Price, BSR, LQS, Status, ImagesCount);
+    CREATE INDEX IX_Asins_Category_Seller_Covering ON Asins(Category, SellerId) INCLUDE (AsinCode, Title, Price, BSR, LqsScore, Status, ImagesCount);
 
 -- Trigger for AsinScrapeData UpdatedAt
 IF OBJECT_ID(N'dbo.trg_AsinScrapeData_UpdatedAt', N'TR') IS NOT NULL
