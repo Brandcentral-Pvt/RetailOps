@@ -3,15 +3,16 @@ import { Navigate } from 'react-router-dom';
 import { Alert, Button } from 'antd';
 import { useAuth } from '../contexts/AuthContext';
 import Spinner from './Spinner';
+import {canAccessRoute} from '../navigation/navigationRegistry.mjs';
+import {hasAnyEffectivePermission} from '../navigation/effectivePermissions.mjs';
 
-const ProtectedRoute = ({ children, permission, requiredRole }) => {
+const ProtectedRoute = ({ children, permission, requiredRole, routePath }) => {
     const {
         isAuthenticated,
         sessionError,
         retrySession,
         loading,             // general auth loading (user still being fetched)
         loadingPermissions,  // true while permissions are loaded after login
-        hasPermission,
         user,
     } = useAuth();
 
@@ -32,40 +33,11 @@ const ProtectedRoute = ({ children, permission, requiredRole }) => {
         return <Navigate to="/login" replace />;
     }
 
-    const currentPath = window.location.pathname;
-    const roleName = (user?.role?.name || user?.role?.displayName || '').toString().toLowerCase().trim();
-    const isBrandManager = roleName === 'brand manager' || roleName === 'brand_manager';
-
-    // Automatic login redirection to authorized page for restricted roles
-    if (currentPath === '/' || currentPath === '/dashboard') {
-        if (!hasPermission('dashboard_view') && !isBrandManager) {
-            return <Navigate to="/asin-tracker" replace />;
-        }
-    }
-
-    // Role check
-    if (requiredRole && user?.role?.name !== requiredRole) {
-        return <Navigate to="/unauthorized" replace />;
-    }
-
-    // Permission check – only runs when permissions are fully loaded
-    if (permission) {
-        const permissionsToCheck = Array.isArray(permission) ? permission : [permission];
-        
-        // If checking monthlyreport_view, we also allow access for targets_view
-        if (permissionsToCheck.includes('monthlyreport_view')) {
-            permissionsToCheck.push('targets_view');
-        }
-        if (permissionsToCheck.includes('dashboard_view') && isBrandManager) {
-            permissionsToCheck.push('targets_view');
-        }
-
-        const hasAccess = permissionsToCheck.some(p => hasPermission(p)) || (isBrandManager && (permissionsToCheck.includes('monthlyreport_view') || permissionsToCheck.includes('dashboard_view')));
-
-        if (!hasAccess) {
-            return <Navigate to="/unauthorized" replace />;
-        }
-    }
+    // Route policies and navigation use the same explicit grants. A role label
+    // or seller scope is never a substitute for a permission.
+    if (requiredRole && user?.role?.name !== requiredRole) return <Navigate to="/unauthorized" replace />;
+    if (routePath && !canAccessRoute(user,routePath)) return <Navigate to="/unauthorized" replace />;
+    if (permission && !hasAnyEffectivePermission(user,Array.isArray(permission)?permission:[permission])) return <Navigate to="/unauthorized" replace />;
 
     return children;
 };

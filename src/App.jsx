@@ -8,6 +8,7 @@ import { SidebarProvider } from './contexts/SidebarContext';
 import { PageTitleProvider } from './contexts/PageTitleContext';
 import { DateRangeProvider } from './contexts/DateRangeContext';
 import ProtectedRoute from './components/ProtectedRoute';
+import {selectLanding} from './navigation/navigationRegistry.mjs';
 import GlobalHeader from './components/header/GlobalHeader';
 import { HeaderProvider } from './contexts/HeaderContext';
 import RoutePageMeta from './components/layout/RoutePageMeta';
@@ -138,11 +139,11 @@ function TaskRedirect({ to, defaults }) {
 // Ops Center. MyDayPage marks the session as greeted, so a later visit to "/"
 // (e.g. the Dashboard link) shows the dashboard instead of bouncing back.
 function HomeRoute() {
-  const { isAdmin, isGlobalUser, hasPermission } = useAuth();
+  const { user } = useAuth();
   const greeted = typeof sessionStorage !== 'undefined' && sessionStorage.getItem('landing.myday') === '1';
-  const isEmployee = !isAdmin && !isGlobalUser && hasPermission('tasks_view');
-  if (isEmployee && !greeted) return <Navigate to="/tasks/my-day" replace />;
-  return <ProtectedRoute permission="dashboard_view"><OpsCenter /></ProtectedRoute>;
+  const landing = selectLanding(user,{greeted});
+  if (landing === '/dashboard') return <ProtectedRoute routePath="/dashboard"><OpsCenter /></ProtectedRoute>;
+  return <Navigate to={landing} replace />;
 }
 
 function AppRoutes() {
@@ -174,71 +175,71 @@ function AppRoutes() {
                 <RoutePageMeta />
                 <Routes>
                   <Route path="/" element={<HomeRoute />} />
-                  <Route path="/dashboard" element={<ProtectedRoute permission="dashboard_view"><OpsCenter /></ProtectedRoute>} />
-                  <Route path="/dashboard-v2" element={<ProtectedRoute permission="dashboard_view"><DashboardV2 /></ProtectedRoute>} />
-                  <Route path="/sku-report" element={<ProtectedRoute permission="skureport_view"><SkuReport /></ProtectedRoute>} />
-                  <Route path="/parent-asin-report" element={<ProtectedRoute permission="parentreport_view"><ParentAsinReport /></ProtectedRoute>} />
-                  <Route path="/month-wise-report" element={<ProtectedRoute permission="monthlyreport_view"><MonthWiseReport /></ProtectedRoute>} />
+                  <Route path="/dashboard" element={<ProtectedRoute routePath="/dashboard"><OpsCenter /></ProtectedRoute>} />
+                  <Route path="/dashboard-v2" element={<ProtectedRoute routePath="/dashboard-v2"><DashboardV2 /></ProtectedRoute>} />
+                  <Route path="/sku-report" element={<ProtectedRoute routePath="/sku-report"><SkuReport /></ProtectedRoute>} />
+                  <Route path="/parent-asin-report" element={<ProtectedRoute routePath="/parent-asin-report"><ParentAsinReport /></ProtectedRoute>} />
+                  <Route path="/month-wise-report" element={<ProtectedRoute routePath="/month-wise-report"><MonthWiseReport /></ProtectedRoute>} />
                   {/* Legacy route kept as a redirect: the Ads Report surface is now a view inside Ads Intelligence. */}
                   <Route path="/ads-report" element={<Navigate to="/ads-manager" replace />} />
-                  <Route path="/asin-tracker" element={<ProtectedRoute permission="asinmanager_view"><AsinManagerPage /></ProtectedRoute>} />
-                  <Route path="/keyword-research" element={<ProtectedRoute><KeywordResearchPage /></ProtectedRoute>} />
-                  <Route path="/ads-manager" element={<ProtectedRoute permission="adsreport_view"><AdsIntelligencePage /></ProtectedRoute>} />
-                  <Route path="/gms-tracker" element={<ProtectedRoute permission="gms_tracker_view"><GmsTrackerPage /></ProtectedRoute>} />
-                  <Route path="/profit-loss" element={<ProtectedRoute permission="pnlreport_view"><ProfitLossPage /></ProtectedRoute>} />
-                  <Route path="/inventory" element={<ProtectedRoute permission="inventoryreport_view"><InventoryPage /></ProtectedRoute>} />
-                  <Route path="/users" element={<ProtectedRoute permission="users_view"><UsersPage /></ProtectedRoute>} />
-                  <Route path="/roles" element={<ProtectedRoute permission="roles_view"><RolesPage /></ProtectedRoute>} />
-                  <Route path="/team-management" element={<ProtectedRoute permission="roles_view"><TeamManagementPage /></ProtectedRoute>} />
-                  <Route path="/settings" element={<ProtectedRoute permission="settings_manage"><SettingsPage /></ProtectedRoute>} />
-                  <Route path="/api-keys" element={<ProtectedRoute permission="apikeys_manage"><ApiKeysPage /></ProtectedRoute>} />
-                  <Route path="/file-manager" element={<ProtectedRoute permission="files_manage"><FileManagerPage /></ProtectedRoute>} />
-                  <Route path="/upload-export" element={<ProtectedRoute permission="asinmanager_import"><UploadExport /></ProtectedRoute>} />
-                  <Route path="/alerts" element={<ProtectedRoute permission="activitylogs_view"><ActivityLog /></ProtectedRoute>} />
-                  <Route path="/alert-rules" element={<ProtectedRoute permission="rules_view"><AlertRulesPage /></ProtectedRoute>} />
-                  <Route path="/rule-sets" element={<ProtectedRoute permission="rules_view"><RuleSetsPage /></ProtectedRoute>} />
-                  <Route path="/rule-sets/new" element={<ProtectedRoute permission="rules_manage"><RulesetBuilderPage /></ProtectedRoute>} />
-                  <Route path="/rule-sets/:id" element={<ProtectedRoute permission="rules_manage"><RulesetBuilderPage /></ProtectedRoute>} />
-                   <Route path="/scrape-tasks" element={<ProtectedRoute permission="scraping_view"><ScrapeTasksPage /></ProtectedRoute>} />
-                   <Route path="/scraper" element={<ProtectedRoute permission="scraping_view"><ScraperDashboardPage /></ProtectedRoute>} />
-                   <Route path="/live-sync-tracker" element={<ProtectedRoute permission="scraping_view"><LiveSyncPage /></ProtectedRoute>} />
-                   <Route path="/live-data-inspector" element={<ProtectedRoute permission="scraping_view"><LiveSyncPage /></ProtectedRoute>} />
-                   <Route path="/live-sync" element={<ProtectedRoute permission="scraping_view"><LiveSyncPage /></ProtectedRoute>} />
-                  <Route path="/scheduled-runs" element={<ProtectedRoute permission="scraping_view"><ScheduledRunsPage /></ProtectedRoute>} />
-                  <Route path="/sellers" element={<ProtectedRoute permission="seller_view"><ErrorBoundary><SellersPage /></ErrorBoundary></ProtectedRoute>} />
-                  <Route path="/seller-tracker" element={<ProtectedRoute permission="asintracker_view"><ErrorBoundary><SellerAsinTrackerPage /></ErrorBoundary></ProtectedRoute>} />
-                  <Route path="/seller-tracker/:sellerId" element={<ProtectedRoute permission="asintracker_view"><ErrorBoundary><SellerAsinTrackerPage /></ErrorBoundary></ProtectedRoute>} />
-                  <Route path="/activity-log" element={<ProtectedRoute permission="activitylogs_view"><ActivityLog /></ProtectedRoute>} />
+                  <Route path="/asin-tracker" element={<ProtectedRoute routePath="/asin-tracker"><AsinManagerPage /></ProtectedRoute>} />
+                  <Route path="/keyword-research" element={<ProtectedRoute routePath="/keyword-research"><KeywordResearchPage /></ProtectedRoute>} />
+                  <Route path="/ads-manager" element={<ProtectedRoute routePath="/ads-manager"><AdsIntelligencePage /></ProtectedRoute>} />
+                  <Route path="/gms-tracker" element={<ProtectedRoute routePath="/gms-tracker"><GmsTrackerPage /></ProtectedRoute>} />
+                  <Route path="/profit-loss" element={<ProtectedRoute routePath="/profit-loss"><ProfitLossPage /></ProtectedRoute>} />
+                  <Route path="/inventory" element={<ProtectedRoute routePath="/inventory"><InventoryPage /></ProtectedRoute>} />
+                  <Route path="/users" element={<ProtectedRoute routePath="/users"><UsersPage /></ProtectedRoute>} />
+                  <Route path="/roles" element={<ProtectedRoute routePath="/roles"><RolesPage /></ProtectedRoute>} />
+                  <Route path="/team-management" element={<ProtectedRoute routePath="/team-management"><TeamManagementPage /></ProtectedRoute>} />
+                  <Route path="/settings" element={<ProtectedRoute routePath="/settings"><SettingsPage /></ProtectedRoute>} />
+                  <Route path="/api-keys" element={<ProtectedRoute routePath="/api-keys"><ApiKeysPage /></ProtectedRoute>} />
+                  <Route path="/file-manager" element={<ProtectedRoute routePath="/file-manager"><FileManagerPage /></ProtectedRoute>} />
+                  <Route path="/upload-export" element={<ProtectedRoute routePath="/upload-export"><UploadExport /></ProtectedRoute>} />
+                  <Route path="/alerts" element={<ProtectedRoute routePath="/alerts"><ActivityLog /></ProtectedRoute>} />
+                  <Route path="/alert-rules" element={<ProtectedRoute routePath="/alert-rules"><AlertRulesPage /></ProtectedRoute>} />
+                  <Route path="/rule-sets" element={<ProtectedRoute routePath="/rule-sets"><RuleSetsPage /></ProtectedRoute>} />
+                  <Route path="/rule-sets/new" element={<ProtectedRoute routePath="/rule-sets/new"><RulesetBuilderPage /></ProtectedRoute>} />
+                  <Route path="/rule-sets/:id" element={<ProtectedRoute routePath="/rule-sets/:id"><RulesetBuilderPage /></ProtectedRoute>} />
+                   <Route path="/scrape-tasks" element={<ProtectedRoute routePath="/scrape-tasks"><ScrapeTasksPage /></ProtectedRoute>} />
+                   <Route path="/scraper" element={<ProtectedRoute routePath="/scraper"><ScraperDashboardPage /></ProtectedRoute>} />
+                   <Route path="/live-sync-tracker" element={<ProtectedRoute routePath="/live-sync-tracker"><LiveSyncPage /></ProtectedRoute>} />
+                   <Route path="/live-data-inspector" element={<ProtectedRoute routePath="/live-data-inspector"><LiveSyncPage /></ProtectedRoute>} />
+                   <Route path="/live-sync" element={<ProtectedRoute routePath="/live-sync"><LiveSyncPage /></ProtectedRoute>} />
+                  <Route path="/scheduled-runs" element={<ProtectedRoute routePath="/scheduled-runs"><ScheduledRunsPage /></ProtectedRoute>} />
+                  <Route path="/sellers" element={<ProtectedRoute routePath="/sellers"><ErrorBoundary><SellersPage /></ErrorBoundary></ProtectedRoute>} />
+                  <Route path="/seller-tracker" element={<ProtectedRoute routePath="/seller-tracker"><ErrorBoundary><SellerAsinTrackerPage /></ErrorBoundary></ProtectedRoute>} />
+                  <Route path="/seller-tracker/:sellerId" element={<ProtectedRoute routePath="/seller-tracker/:sellerId"><ErrorBoundary><SellerAsinTrackerPage /></ErrorBoundary></ProtectedRoute>} />
+                  <Route path="/activity-log" element={<ProtectedRoute routePath="/activity-log"><ActivityLog /></ProtectedRoute>} />
                   {/* DISABLED (2026-10-21): legacy Actions module removed.
                       <Route path="/actions/templates" element={<ProtectedRoute permission="actions_manage"><TemplateManagerPage /></ProtectedRoute>} />
                       <Route path="/actions/achievement-report" element={<ProtectedRoute permission="monthlyreport_view"><GoalAchievementReport /></ProtectedRoute>} /> */}
-                  <Route path="/target-achievement" element={<ProtectedRoute permission="monthlyreport_view"><TargetVsAchievement /></ProtectedRoute>} />
-                  <Route path="/target-achievement/dashboard" element={<ProtectedRoute permission="monthlyreport_view"><TargetVsAchievementDashboard /></ProtectedRoute>} />
-                  <Route path="/target-achievement/create" element={<ProtectedRoute permission="monthlyreport_edit"><TargetCreationPage /></ProtectedRoute>} />
+                  <Route path="/target-achievement" element={<ProtectedRoute routePath="/target-achievement"><TargetVsAchievement /></ProtectedRoute>} />
+                  <Route path="/target-achievement/dashboard" element={<ProtectedRoute routePath="/target-achievement/dashboard"><TargetVsAchievementDashboard /></ProtectedRoute>} />
+                  <Route path="/target-achievement/create" element={<ProtectedRoute routePath="/target-achievement/create"><TargetCreationPage /></ProtectedRoute>} />
                   {/* Disabled: RetailOps AI */}
                   {/* <Route path="/ai-chat" element={<ProtectedRoute permission="dashboard_view"><AIChatPage /></ProtectedRoute>} /> */}
-                  <Route path="/revenue-calculator" element={<ProtectedRoute permission="calculator_view"><RevenueCalculatorPage /></ProtectedRoute>} />
-                  <Route element={<ProtectedRoute permission={['tasks_view', 'tasks_manage']}><TasksModuleLayout /></ProtectedRoute>}>
+                  <Route path="/revenue-calculator" element={<ProtectedRoute routePath="/revenue-calculator"><RevenueCalculatorPage /></ProtectedRoute>} />
+                  <Route element={<ProtectedRoute routePath="/tasks"><TasksModuleLayout /></ProtectedRoute>}>
                     <Route path="/tasks" element={<TaskRedirect />} />
-                    <Route path="/tasks/my-day" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><MyDayPage /></ErrorBoundary></ProtectedRoute>} />
-                    <Route path="/tasks/management" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><ManagementR4Page /></ErrorBoundary></ProtectedRoute>} />
-                    <Route path="/tasks/buy-box" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><BuyBoxR5Page /></ErrorBoundary></ProtectedRoute>} />
-                    <Route path="/tasks/oos-replenishment" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><OosR6Page /></ErrorBoundary></ProtectedRoute>} />
-                    <Route path="/tasks/asp" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><AspR7Page /></ErrorBoundary></ProtectedRoute>} />
-                    <Route path="/tasks/support-cases" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><CoordinationR8Page profileKey="SUPPORT_CASES" /></ErrorBoundary></ProtectedRoute>} />
-                    <Route path="/tasks/seller-communications" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><CoordinationR8Page profileKey="SELLER_COMMUNICATION" /></ErrorBoundary></ProtectedRoute>} />
-                    <Route path="/tasks/df-orders" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><DfR9Page /></ErrorBoundary></ProtectedRoute>} />
-                    <Route path="/tasks/purchase-orders" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><PoR10Page /></ErrorBoundary></ProtectedRoute>} />
-                    <Route path="/tasks/listing-optimization" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><ListingR11Page /></ErrorBoundary></ProtectedRoute>} />
-                    <Route path="/tasks/performance-monitoring" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><PerformanceR12Page /></ErrorBoundary></ProtectedRoute>} />
-                    <Route path="/tasks/daily-business-reports" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><ReportsR13Page /></ErrorBoundary></ProtectedRoute>} />
-                    <Route path="/tasks/templates" element={<ProtectedRoute permission="tasks_manage"><TaskTemplatesPage /></ProtectedRoute>} />
-                    <Route path="/tasks/schedules" element={<ProtectedRoute permission="tasks_view"><ProtectedRoute permission="tasks_manage"><ErrorBoundary><RecurringTasksPage /></ErrorBoundary></ProtectedRoute></ProtectedRoute>} />
-                    <Route path="/tasks/templates/:id" element={<ProtectedRoute permission="tasks_manage"><TemplateDetailPage /></ProtectedRoute>} />
-                    <Route path="/tasks/operations" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><OperationsCenterPage /></ErrorBoundary></ProtectedRoute>} />
-                    <Route path="/tasks/reviews" element={<ProtectedRoute permission="tasks_view"><ProtectedRoute permission="tasks_approve"><ReviewQueuePage /></ProtectedRoute></ProtectedRoute>} />
-                    <Route path="/tasks/archive" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><LegacyArchivePage /></ErrorBoundary></ProtectedRoute>} />
-                    <Route path="/tasks/reports" element={<ProtectedRoute permission="tasks_view"><ErrorBoundary><TaskReportsPage /></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/my-day" element={<ProtectedRoute routePath="/tasks/my-day"><ErrorBoundary><MyDayPage /></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/management" element={<ProtectedRoute routePath="/tasks/management"><ErrorBoundary><ManagementR4Page /></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/buy-box" element={<ProtectedRoute routePath="/tasks/buy-box"><ErrorBoundary><BuyBoxR5Page /></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/oos-replenishment" element={<ProtectedRoute routePath="/tasks/oos-replenishment"><ErrorBoundary><OosR6Page /></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/asp" element={<ProtectedRoute routePath="/tasks/asp"><ErrorBoundary><AspR7Page /></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/support-cases" element={<ProtectedRoute routePath="/tasks/support-cases"><ErrorBoundary><CoordinationR8Page profileKey="SUPPORT_CASES" /></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/seller-communications" element={<ProtectedRoute routePath="/tasks/seller-communications"><ErrorBoundary><CoordinationR8Page profileKey="SELLER_COMMUNICATION" /></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/df-orders" element={<ProtectedRoute routePath="/tasks/df-orders"><ErrorBoundary><DfR9Page /></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/purchase-orders" element={<ProtectedRoute routePath="/tasks/purchase-orders"><ErrorBoundary><PoR10Page /></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/listing-optimization" element={<ProtectedRoute routePath="/tasks/listing-optimization"><ErrorBoundary><ListingR11Page /></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/performance-monitoring" element={<ProtectedRoute routePath="/tasks/performance-monitoring"><ErrorBoundary><PerformanceR12Page /></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/daily-business-reports" element={<ProtectedRoute routePath="/tasks/daily-business-reports"><ErrorBoundary><ReportsR13Page /></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/templates" element={<ProtectedRoute routePath="/tasks/templates"><TaskTemplatesPage /></ProtectedRoute>} />
+                    <Route path="/tasks/schedules" element={<ProtectedRoute routePath="/tasks/schedules"><ErrorBoundary><RecurringTasksPage /></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/templates/:id" element={<ProtectedRoute routePath="/tasks/templates/:id"><TemplateDetailPage /></ProtectedRoute>} />
+                    <Route path="/tasks/operations" element={<ProtectedRoute routePath="/tasks/operations"><ErrorBoundary><OperationsCenterPage /></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/reviews" element={<ProtectedRoute routePath="/tasks/reviews"><ReviewQueuePage /></ProtectedRoute>} />
+                    <Route path="/tasks/archive" element={<ProtectedRoute routePath="/tasks/archive"><ErrorBoundary><LegacyArchivePage /></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/reports" element={<ProtectedRoute routePath="/tasks/reports"><ErrorBoundary><TaskReportsPage /></ErrorBoundary></ProtectedRoute>} />
                     <Route path="/tasks/workspace" element={<TaskRedirect to="/tasks/my-day" defaults={{ taskSystem: 'versioned' }} />} />
                     <Route path="/tasks/dashboard" element={<TaskRedirect to="/tasks/reports" defaults={{ report: 'overview', taskSystem: 'existing' }} />} />
                     <Route path="/tasks/analytics" element={<TaskRedirect to="/tasks/reports" defaults={{ report: 'analytics', taskSystem: 'existing' }} />} />
@@ -250,7 +251,7 @@ function AppRoutes() {
                   <Route path="/pems/tasks" element={<TaskRedirect to="/tasks/operations" defaults={{ taskSystem: 'existing' }} />} />
                   <Route path="/pems/reviews" element={<TaskRedirect to="/tasks/reviews" defaults={{ taskSystem: 'existing' }} />} />
                   <Route path="/pems/analytics" element={<TaskRedirect to="/tasks/reports" defaults={{ report: 'analytics', taskSystem: 'existing' }} />} />
-                  <Route path="/webhooks" element={<ProtectedRoute permission="rules_manage"><WebhookSettingsPage /></ProtectedRoute>} />
+                  <Route path="/webhooks" element={<ProtectedRoute routePath="/webhooks"><WebhookSettingsPage /></ProtectedRoute>} />
 
                   <Route path="/profile" element={<ProfilePage />} />
                   <Route path="/profile/:id" element={<ProfilePage />} />
