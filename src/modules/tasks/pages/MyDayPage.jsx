@@ -15,7 +15,7 @@ import { Alert, Button, Card, Skeleton, Spin, App, Typography } from 'antd';
 import { ReloadOutlined, SmileOutlined, ScheduleOutlined, WarningOutlined } from '@ant-design/icons';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import dayjs from 'dayjs';
-import tasksApi from '../services/tasksApi';
+import tasksApi from '../services/retainedTasksApi';
 import { useAuth } from '../../../contexts/AuthContext';
 import TaskViewResolver from '../components/TaskViewResolver';
 import ReplacementEmployeeWorkspace from '../components/ReplacementEmployeeWorkspace';

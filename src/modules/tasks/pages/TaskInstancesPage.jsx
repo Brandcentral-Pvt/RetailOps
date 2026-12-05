@@ -37,7 +37,7 @@ import {
   InfoCircleOutlined, TeamOutlined, LineChartOutlined, FileTextOutlined,
   DownloadOutlined, UserOutlined, RocketOutlined
 } from '@ant-design/icons';
-import tasksApi from '../services/tasksApi';
+import tasksApi from '../services/retainedTasksApi';
 import { useSearchParams } from 'react-router-dom';
 import SellerSourceRoute from '../../../components/common/SellerSourceRoute';
 import { WORKFLOW_STATUSES, FREQUENCIES, PRIORITIES, DEPARTMENTS, TASK_LIST_GRID, TASK_LIST_MIN_WIDTH } from '../constants';

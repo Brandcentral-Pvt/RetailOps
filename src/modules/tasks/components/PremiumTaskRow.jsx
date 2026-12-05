@@ -9,7 +9,7 @@ import {
 } from '@ant-design/icons';
 import { WORKFLOW_STATUSES, VALID_TRANSITIONS, PRIORITIES, CATEGORY_METRIC_CONFIG, TASK_LIST_GRID, TASK_LIST_MIN_WIDTH, isListingHealthGated } from '../constants';
 import { calculateHealth, getDueDateLabel } from '../utils/taskHealth';
-import tasksApi from '../services/tasksApi';
+import tasksApi from '../services/retainedTasksApi';
 
 const { Text } = Typography;
 

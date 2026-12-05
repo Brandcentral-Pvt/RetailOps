@@ -1,6 +1,6 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import tasksApi from '../../services/tasksApi.js';
+import tasksApi from '../../services/retainedTasksApi.js';
 
 const originalFetch = globalThis.fetch;
 const originalStorage = globalThis.localStorage;

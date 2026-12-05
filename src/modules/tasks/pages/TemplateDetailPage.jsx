@@ -13,7 +13,7 @@ import {
   FileTextOutlined, DeleteOutlined
 } from '@ant-design/icons';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import tasksApi from '../services/tasksApi';
+import tasksApi from '../services/retainedTasksApi';
 import VersionedTemplateDetail from '../components/VersionedTemplateDetail';
 import CanonicalTemplateIdentityPage from './CanonicalTemplateIdentityPage';
 import { isVersionedTemplate, templateEditLocation, templateRunLocation } from '../utils/templateNavigation';
