@@ -69,7 +69,7 @@ export function SimpleWorkSettings({definition,setDefinition,setPolicy,ownerId,d
   setDefinition({...definition,policy:{...p,assignment:{...p.assignment,strategy,assigneeIds:null,ownerId:p.assignment?.ownerId||ownerId},review}});
  }
  return <div data-testid="simple-work-settings">
-  <Notice title="Use standard work settings" tone="info" action={managed&&<AntButton type="primary" disabled={!ownerId||(profile==='OOS_REPLENISHMENT'&&!savedSources.length&&!marketplace)} onClick={apply}>Apply standard settings</AntButton>}>Fill missing system settings for this workflow. Existing choices are retained. Review and save the draft yourself; no task or schedule is started.</Notice>
+  <Notice title="Use standard work settings" tone="info" action={managed&&<AntButton type="primary" disabled={!ownerId||!p.schedule?.calendarId||!p.schedule?.timeZone||!Number.isInteger(workingMinutes)||workingMinutes<1||workingMinutes>525600||(profile==='OOS_REPLENISHMENT'&&!savedSources.length&&!marketplace)} onClick={apply}>Apply standard settings</AntButton>}>Choose the working calendar and time to finish below, then apply the missing standard settings. Existing choices are retained. Review and save the draft yourself; no task or schedule is started.</Notice>
   {applyError&&<Notice title="Check work settings" tone="error">{applyError}</Notice>}
   <div className="cts-field-grid" style={{marginTop:18}}>
    <CalendarField schedule={p.schedule||{}} disabled={!managed} onDenied={onDenied} onSelect={c=>setPolicy('schedule',{calendarId:c.id,timeZone:c.timeZone})}/>
@@ -84,7 +84,7 @@ export function SimpleWorkSettings({definition,setDefinition,setPolicy,ownerId,d
   {managed&&p.assignment?.strategy==='EXPLICIT'&&<AntButton onClick={()=>route('SELLER_OWNER')}>Use seller owner and supervisor</AntButton>}
   <h3 className="cts-subheading" style={{marginTop:18}}>Data used for this task</h3>
   <p>{sourceList.length?sourceList.map(sourceLabel).join(', '):'Choose a marketplace to suggest data sources.'}</p>
-  <p className="cts-help">These are intended sources, not confirmation of a live integration or account access.</p>
+  <p className="cts-help">These are intended sources, not confirmation of a live integration or account access. Standard settings use a zero additional coverage threshold and preserve existing evidence requirements.</p>
   <h3 className="cts-subheading" style={{marginTop:18}}>Completion</h3>
   <p>{p.completion?.criteria||(buyBox?'Check reported issues, record actions and submit for system review.':'Finish the required activities, record exceptions and submit for supervisor review.')}</p>
   {buyBox&&<Notice title="Buy Box recovery is separate from task approval" tone="warning">The existing catalog identifies reported issues. Live ownership verification is not connected; an unverified issue cannot be marked recovered.</Notice>}
