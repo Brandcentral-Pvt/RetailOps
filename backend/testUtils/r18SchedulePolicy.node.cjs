@@ -49,3 +49,13 @@ test('internal scheduled context is not available to public command payloads',()
  assert.doesNotThrow(()=>assertAdmissionContext(context,req));
  assert.throws(()=>assertAdmissionContext(context,'different'));
 });
+
+test('general schedule rejects a weakened proof policy and one-time custom versions before enrollment',()=>{
+ const d=definition('MANAGEMENT_REQUEST');d.policy.evidence={minimumCount:1};
+ const cfg=input('MANAGEMENT_REQUEST');
+ const args={definition:d,templateId:'template',calendar,now:new Date('2026-12-04T00:00:00Z')};
+ assert.throws(()=>rules.buildPlan({...args,input:cfg}),/minimum proof count/);
+ const valid={...cfg,extras:{...cfg.extras,minimumEvidence:1}};
+ assert.ok(rules.buildPlan({...args,input:valid}).slots.length);
+ assert.throws(()=>rules.buildPlan({...args,input:valid,definition:{...d,oneOff:true}}),/one-time/);
+});

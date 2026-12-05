@@ -1,7 +1,7 @@
 'use strict';
 const routingPolicy=require('./r25RoutingPolicy');
 const r25Scope=require('./r25Scope');
-const {assertAssignmentRouting}=require('./assignmentRouting');
+const {assertAssignmentRouting,assertCurrentOwner}=require('./assignmentRouting');
 const sharedEvidence=require('./evidenceStorage');
 const {scanEvidence:defaultScanEvidence}=require('./evidenceScanner');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
@@ -29,7 +29,7 @@ const CATEGORIES = Object.freeze([
 const KINDS = Object.freeze(['TEXT','DATE','BOOLEAN','DECIMAL']);
 const id = () => randomUUID().replace(/-/g, '').slice(0, 24);
 const hash = value => createHash('sha256').update(value).digest('hex');
-const valid = value => typeof value === 'string' && value.length >= 1 && value.length <= 3000 && !/[\u0000-\u001f]/.test(value);
+const valid = value => typeof value === 'string' && value.length >= 1 && value.length <= 3000 && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value);
 const strict = (value, keys, label) => {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(k => !keys.includes(k))) throw invalid('Invalid ' + label + ' fields.');
   return value;
@@ -43,7 +43,7 @@ function output(input, kind, required) {
   if (input === null && !required) return null;
   strict(input, ['value'], 'deliverable');
   if (kind === 'TEXT' && (!valid(input.value) || !input.value.trim())) throw invalid('Provide the requested text deliverable.');
-  if (kind === 'DATE' && (typeof input.value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(input.value) || Number.isNaN(Date.parse(input.value)))) throw invalid('Provide an ISO date deliverable.');
+  if (kind === 'DATE' && (typeof input.value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(input.value) || !Number.isFinite(Date.parse(input.value)) || new Date(input.value+'T00:00:00.000Z').toISOString().slice(0,10)!==input.value)) throw invalid('Provide an ISO date deliverable.');
   if (kind === 'BOOLEAN' && typeof input.value !== 'boolean') throw invalid('Provide an explicit true or false result.');
   if (kind === 'DECIMAL' && (typeof input.value !== 'number' || !Number.isFinite(input.value))) throw invalid('Provide a finite numeric result.');
   return { value: input.value };
@@ -118,10 +118,12 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
     const scope=await r25Scope.internalTask(tx,sql,task,sellers);
     if(scope){await r25Scope.assertInternalAccess(tx,sql,user,task,scope,mode,security);task.internalScope=scope;return {task,user,sellers};}
     if(user.Id===task.ReviewerId&&user.Id!==task.AssignedTo&&(mode==='review'||!isManager(user)))await r25Scope.assertSupervisor(tx,sql,task.AssignedTo,user.Id);
+    if(mode==='execute'||mode==='review'||(mode==='view'&&!isManager(user)))await assertCurrentOwner(tx,sql,task.AssignedTo,sellers);
     // An assigned reviewer is not replaceable by an arbitrary global admin.
     if (mode === 'review') {
       if (user.Id !== task.ReviewerId || user.Id === task.AssignedTo) throw forbidden();
       assertTask(user, task, sellers, 'review', dependencies);
+      access.assertPortfolio(user,sellers,{active:true});
     } else if (mode === 'execute') {
       assertTask(user, task, sellers, 'execute', dependencies);
       access.assertPortfolio(user, sellers, { active: true });
@@ -337,10 +339,8 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
       if (contracts.hash(d)!==ver.DefinitionHash) throw conflict('Pinned template definition has changed unexpectedly.');
       if(d.oneOff===true&&scheduled?.kind!=='CUSTOM')throw conflict('A custom task version cannot be reused or scheduled.');
       if (d.policy.schedule?.frequency!=='MANUAL' || !routingPolicy.matches(d.policy,assigneeId,reviewerId,teamId)) throw conflict('Assignee, reviewer or cadence differs from pinned policy.');
-      if(guidedPolicy.guided(d)){
-        await guidedStorage.schema(tx,sql);
-        if(minimumEvidence<(d.policy.evidence?.minimumCount||0))throw invalid('This assignment requires the template minimum number of proof files.');
-      }
+      if(guidedPolicy.guided(d))await guidedStorage.schema(tx,sql);
+      if(minimumEvidence<(d.policy.evidence?.minimumCount||0))throw invalid('This assignment requires the template minimum number of proof files.');
       const receipt=await db.receipt(tx,'R4_ASSIGN',ver.TemplateId,manager.Id,command,
         {versionId,assigneeId,reviewerId,sellerIds,...(teamId?{teamId}:{}),dueAtUtc,category,objective,successCriteria,deliverableKind,deliverableLabel,minimumEvidence});
 

@@ -74,6 +74,8 @@ function normalizedInput(raw,profileKey){
 }
 function buildPlan({input,definition,templateId,calendar,now}){
  const p=normalizedInput(input,definition.profileKey),policy=definition.policy;
+ if(definition.oneOff===true)throw conflict('Custom one-time work cannot be scheduled. Save a reusable template instead.');
+ if(definition.profileKey==='MANAGEMENT_REQUEST'&&p.extras.minimumEvidence<(policy.evidence?.minimumCount||0))throw invalid('The schedule must retain the template minimum proof count.');
  if(policy.schedule?.frequency!=='MANUAL'||!routingPolicy.matches(policy,p.assigneeId,p.reviewerId,p.teamId||null))throw conflict('A published explicit manual execution contract with the selected independent people is required.');
  if(p.calendarId!==policy.schedule.calendarId||calendar.id!==p.calendarId||calendar.revision!==p.calendarRevision||calendar.definition.timeZone!==policy.schedule.timeZone)throw conflict('Schedule must pin the published calendar identity, current revision and time zone.');
  if(['ADS_WALLET_REPORT','GMS_DAILY_REPORT'].includes(definition.profileKey)&&calendar.definition.timeZone!=='Asia/Kolkata')throw invalid('India report schedules require Asia/Kolkata.');

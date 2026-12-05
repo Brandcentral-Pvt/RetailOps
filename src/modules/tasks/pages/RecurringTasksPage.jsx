@@ -109,7 +109,7 @@ function ScheduleEditor({onDone,onClose,onRevoked,initialVersion=null}){
   <Alert type="info" showIcon message="Recurring admission is separate from the published execution definition." description="Choose the exact published workflow and its current calendar. Each approved local day creates at most one specialist task per template and employee. Enrollment covers at most 90 days; missed or closed dates are not automatically replayed."/>
   {error&&<Alert type="error" showIcon message={error} action={!pending&&<Button size="small" onClick={()=>setRetry(v=>v+1)}>Reload choices</Button>}/>}
   <fieldset disabled={disabled} className="r18-fieldset">
-   <Field label="Published execution version"><Select disabled={disabled||Boolean(initialVersion)} value={version?.id} placeholder="Choose a published specialist template" options={[...(version&&!versions.some(v=>v.id===version.id)?[version]:[]),...versions].map(v=>({value:v.id,label:v.name+' / '+human(v.profileKey)+' / v'+v.version}))} onChange={id=>setVersion(versions.find(v=>v.id===id)||version)}/></Field>
+   <Field label="Published execution version"><Select disabled={disabled||Boolean(initialVersion)} value={version?.id} placeholder="Choose a published specialist template" options={[...(version&&!versions.some(v=>v.id===version.id)?[version]:[]),...versions].map(v=>({value:v.id,label:v.id===version?.id&&definition?definition.name+' / '+human(definition.profileKey):v.name+' / '+human(v.profileKey)+(v.version?' / v'+v.version:'')}))} onChange={id=>setVersion(versions.find(v=>v.id===id)||version)}/></Field>
    <Pagination size="small" current={page} pageSize={pageSize} total={total} showSizeChanger={false} disabled={disabled} onChange={setPage}/>
    {loading&&<Spin/>}
    {definition&&calendar&&<>

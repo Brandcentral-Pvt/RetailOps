@@ -127,7 +127,7 @@ function makeCreation(deps){
    if(Date.parse(dueAtUtc)<=Date.now())throw invalid('Choose a future due date and time.');
    const context=issueManual(tx,requestId,mode==='CUSTOM'?'CUSTOM':'MANUAL');
    if(mode==='CUSTOM'){
-    if(env.TASKS_TEMPLATE_STUDIO_ENABLED==='false')throw conflict('Task authoring is disabled.');
+    if(env.TASKS_TEMPLATE_STUDIO_ENABLED!=='true')throw conflict('Task authoring is disabled.');
     if(env.TASKS_R4_CALENDAR_ENABLED!=='true')throw conflict('Business calendar access is disabled.');
     const calendar=await getCalendar(tx,custom.calendarId);
     const prepared=customDefinition(custom,{managerId:u.Id,assigneeId,reviewerId,calendar,teamId});

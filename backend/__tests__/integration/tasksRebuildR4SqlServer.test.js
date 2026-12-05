@@ -666,6 +666,73 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
       expect((await events('colleague',t.id)).find(e=>e.kind==='CANCELLED')).toMatchObject({stage:'CLOSED'});
     }finally{await query("DELETE dbo.UserSupervisors WHERE UserId='colleague' AND SupervisorId='reviewer'");}
   });
+
+  test('R28 pilot: one reusable seller SOP through publication, manual and custom assignment, recurring dispatch, proof and supervisor approval',async()=>{
+    const now=new Date();
+    const unique=prefix=>prefix+'-'+crypto.randomUUID().slice(0,24);
+    const cal=await calendars.create({actorId:'admin',requestId:unique('cal'),expectedRevision:0,definition:{name:'R28 approved operations calendar',timeZone:'Asia/Kolkata',workingDays:[1,2,3,4,5,6,7],startLocal:'09:00',endLocal:'18:00',closedDates:[]}});
+    const d=definition();d.name='Daily seller operations check';d.description='Review the assigned operations records, document exceptions and attach supporting proof.';d.activityExecution='GUIDED_V1';d.priority='P3';d.policy.assignment={strategy:'SELLER_OWNER',assigneeIds:null,ownerId:'admin'};d.policy.review={mode:'HUMAN',routing:'SUPERVISOR'};d.policy.schedule.calendarId=cal.id;d.policy.evidence={requiredKinds:['FILE'],minimumCount:1};d.activities=[{key:'CHECK_WORK',title:'Check assigned work',instructions:'Review actual operations records.',required:true,outputKind:'TEXT',dependsOn:[]},{key:'RECORD_ISSUES',title:'Record exceptions',instructions:'Record exceptions and next action.',required:true,outputKind:'TEXT',dependsOn:['CHECK_WORK']},{key:'FINAL_CHECK',title:'Confirm work is ready',instructions:'Check actual results and proof.',required:true,outputKind:'BOOLEAN',dependsOn:['RECORD_ISSUES']}];d.policy.completion.requiredOutputKeys=d.activities.map(a=>a.key);
+    const v=await studio.createDraft({actorId:'admin',requestId:unique('draft'),expectedRevision:0,definition:d});
+    expect((await creation.list({actorId:'admin',limit:100})).templates.some(t=>t.id===v.id)).toBe(false);
+    const publish={actorId:'admin',templateId:v.templateId,versionId:v.id,requestId:unique('publish'),expectedRevision:0};
+    expect((await svc.publish(publish)).status).toBe('PUBLISHED');
+    expect((await svc.publish(publish)).revision).toBe(1);
+    expect((await creation.list({actorId:'admin',limit:100})).templates.find(t=>t.id===v.id)).toMatchObject({scope:'SELLER',dynamicRouting:true,minimumEvidence:1});
+    const route=(await creation.routing({actorId:'admin',sellerIds:['s1','s2'],versionId:v.id})).routes;
+    expect(route.map(({assigneeId,reviewerId})=>({assigneeId,reviewerId}))).toEqual([{assigneeId:'worker',reviewerId:'reviewer'}]);
+    const extras={category:'GENERAL',objective:d.description,successCriteria:d.policy.completion.criteria,deliverableKind:'TEXT',deliverableLabel:'Work summary',minimumEvidence:1};
+    const manual={actorId:'admin',requestId:unique('manual'),expectedRevision:0,mode:'TEMPLATE',versionId:v.id,sellerIds:['s1','s2'],assigneeId:'worker',reviewerId:'reviewer',dueAtUtc:new Date(now.getTime()+86400000).toISOString(),extras};
+    await expect(creation.create({...manual,actorId:'worker'})).rejects.toHaveProperty('status',403);
+    await expect(creation.create({...manual,extras:{...extras,minimumEvidence:0}})).rejects.toHaveProperty('status',400);
+    const assigned=await creation.create(manual);expect((await creation.create(manual)).id).toBe(assigned.id);
+    const customInput={...manual,requestId:unique('custom'),mode:'CUSTOM',versionId:null,extras:{},custom:{name:'One-time operations check',description:d.description,priority:d.priority,criteria:d.policy.completion.criteria,calendarId:cal.id,workingMinutes:60,minimumEvidence:1,deliverableKind:'TEXT',deliverableLabel:'Work summary',activities:d.activities.map(({title,instructions,outputKind,required})=>({title,instructions,outputKind,required}))}};
+    const oldStudio=process.env.TASKS_TEMPLATE_STUDIO_ENABLED;process.env.TASKS_TEMPLATE_STUDIO_ENABLED='true';
+    try{
+     const custom=await creation.create(customInput);expect((await creation.create(customInput)).id).toBe(custom.id);
+     expect(custom.versionId).not.toBe(v.id);
+     await expect(creation.routing({actorId:'admin',sellerIds:['s1','s2'],versionId:custom.versionId})).rejects.toHaveProperty('status',409);
+     let clock=now;
+     const schedule=makeSchedules({sql,getPool:async()=>pool,resolveAccessProfile,security,explicitSeller,clock:()=>clock,isEnabled:()=>true});
+     const day=localDate(new Date(now.getTime()+86400000),'Asia/Kolkata');
+     const cfg={versionId:v.id,assigneeId:'worker',reviewerId:'reviewer',sellerIds:['s1','s2'],calendarId:cal.id,calendarRevision:1,frequency:'DAILY',localTime:'10:00',weekdays:null,monthDay:null,missedRun:'SKIP',startDate:day,endDate:day,graceMinutes:30,reason:'Approved recurring operations review',extras};
+     await expect(schedule.preview({actorId:'admin',input:{...cfg,versionId:custom.versionId}})).rejects.toHaveProperty('status',409);
+     await expect(schedule.preview({actorId:'admin',input:{...cfg,extras:{...extras,minimumEvidence:0}}})).rejects.toHaveProperty('status',400);
+     const preview=await schedule.preview({actorId:'admin',input:cfg});
+     const enrollment={actorId:'admin',requestId:unique('plan'),expectedRevision:0,input:preview.config,previewHash:preview.previewHash};
+     const plan=await schedule.create(enrollment);expect((await schedule.create(enrollment)).id).toBe(plan.id);
+     clock=new Date(preview.slots[0].atUtc);expect((await schedule.runOnce()).state).toBe('LINKED');
+     const slot=(await schedule.detail({actorId:'admin',planId:plan.id})).slots[0];
+     expect(slot.taskId).toBeTruthy();expect((await schedule.runOnce()).processed).toBe(false);
+     for(const task of [assigned,custom,{id:slot.taskId,versionId:v.id,revision:1}]){
+      const id=task.id;let rev=task.revision;
+      const cmd=(action,extra={})=>svc.command({actorId:'worker',taskId:id,requestId:unique('work'),expectedRevision:rev,action,...extra});
+      await expect(taskDetails.detail({actorId:'colleague',taskId:id})).rejects.toHaveProperty('status',403);
+      await expect(taskDetails.detail({actorId:'reviewer',taskId:id,mode:'review'})).rejects.toHaveProperty('status',403);
+      rev=(await cmd('ACCEPT')).revision;rev=(await cmd('START')).revision;
+      const model=await taskDetails.detail({actorId:'worker',taskId:id});
+      expect(model.template.versionId).toBe(task.versionId);expect(model.activities).toHaveLength(3);
+      await expect(cmd('SUBMIT',{output:{value:'Incomplete check'}})).rejects.toHaveProperty('status',409);
+      for(const a of model.activities){
+       await taskDetails.saveActivity({actorId:'worker',taskId:id,requestId:unique('result'),expectedRevision:0,taskRevision:rev,activityKey:a.key,status:'DONE',note:'Recorded and checked the actual operation.',result:a.outputKind==='BOOLEAN'?true:'Reviewed fixture record'});
+      }
+      await expect(cmd('SUBMIT',{output:{value:'Missing proof'}})).rejects.toHaveProperty('status',400);
+      const proof=await taskDetails.uploadEvidence({actorId:'worker',taskId:id,requestId:unique('file'),expectedRevision:rev,activityKey:model.activities[0].key,file:{name:'operations.txt',mime:'text/plain',bytes:Buffer.from('R28 reviewed work proof '+id)}});
+      rev=(await cmd('SUBMIT',{output:{value:'Operations reviewed.\nSupporting proof attached.'}})).revision;
+      const sub=(await svc.detail({actorId:'reviewer',taskId:id})).submissions[0];
+      expect((await taskDetails.downloadEvidence({actorId:'reviewer',taskId:id,evidenceId:proof.id,mode:'review'})).bytes.toString()).toContain(id);
+      await query("DELETE dbo.UserSellers WHERE UserId='worker' AND SellerId='s2'");
+      try{
+       await expect(taskDetails.detail({actorId:'reviewer',taskId:id,mode:'review'})).rejects.toHaveProperty('status',403);
+       await expect(svc.review({actorId:'reviewer',taskId:id,requestId:unique('revoked'),expectedRevision:rev,submissionId:sub.id,decision:'APPROVE'})).rejects.toHaveProperty('status',403);
+      }finally{await query("INSERT dbo.UserSellers VALUES('worker','s2')");}
+      const review={actorId:'reviewer',taskId:id,requestId:unique('approve'),expectedRevision:rev,submissionId:sub.id,decision:'APPROVE'};
+      await expect(svc.review({...review,actorId:'worker'})).rejects.toHaveProperty('status',403);
+      expect((await svc.review(review)).status).toBe('APPROVED');
+      expect((await svc.review(review)).status).toBe('APPROVED');
+      expect((await taskDetails.detail({actorId:'worker',taskId:id})).task.status).toBe('APPROVED');
+     }
+    }finally{if(oldStudio===undefined)delete process.env.TASKS_TEMPLATE_STUDIO_ENABLED;else process.env.TASKS_TEMPLATE_STUDIO_ENABLED=oldStudio;}
+  });
   test('calendar editing can be paused separately without disabling employee management work',async()=>{
     process.env.TASKS_R4_CALENDAR_ENABLED='false';
     try{
