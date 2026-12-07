@@ -180,8 +180,8 @@ const ModuleStatusGrid = ({ moduleStats }) => {
         // ═══ 6. DATA PIPELINE ═══
         {
             title: 'Data Pipeline',
-            subtitle: 'Octoparse sync engine',
-            path: '/scrape-tasks',
+            subtitle: 'Latest Playwright job per seller',
+            path: '/scraper',
             color: 'var(--color-info-blue, #0288D1)',
             gradient: 'linear-gradient(135deg, #22d3ee 0%, #0288D1 100%)',
             icon: RefreshCw,
@@ -191,26 +191,26 @@ const ModuleStatusGrid = ({ moduleStats }) => {
                 color: 'var(--color-info-blue, #0288D1)',
                 icon: RefreshCw
             } : {
-                text: 'Idle',
+                text: 'No running jobs',
                 color: 'var(--text-secondary, #64748b)',
                 icon: Clock
             },
             primaryMetric: {
-                label: 'Pipeline Tasks',
+                label: 'Eligible sellers',
                 value: moduleStats.pipeline.total.toString(),
-                subValue: moduleStats.pipeline.running > 0 ? `${moduleStats.pipeline.running} running now` : 'No active jobs'
+                subValue: `${moduleStats.pipeline.running} running now`
             },
             stats: [
                 { label: 'Running', value: moduleStats.pipeline.running, color: 'var(--color-info-blue, #0288D1)', icon: RefreshCw, animate: moduleStats.pipeline.running > 0 },
                 { label: 'Completed', value: moduleStats.pipeline.completed, color: '#2E7D32', icon: CheckCircle2 },
                 { label: 'Failed', value: moduleStats.pipeline.failed, color: 'var(--text-danger, #D32F2F)', icon: AlertCircle, pulse: moduleStats.pipeline.failed > 0 },
-                { label: 'Idle', value: moduleStats.pipeline.idle, color: 'var(--text-secondary, #64748b)', icon: Clock }
+                { label: 'No job', value: moduleStats.pipeline.idle, color: 'var(--text-secondary, #64748b)', icon: Clock }
             ],
             segments: [
                 { label: 'Done', value: moduleStats.pipeline.completed, color: '#2E7D32' },
                 { label: 'Running', value: moduleStats.pipeline.running, color: 'var(--color-info-blue, #0288D1)' },
                 { label: 'Failed', value: moduleStats.pipeline.failed, color: 'var(--text-danger, #D32F2F)' },
-                { label: 'Idle', value: moduleStats.pipeline.idle, color: 'var(--text-secondary, #64748b)' }
+                { label: 'No job', value: moduleStats.pipeline.idle, color: 'var(--text-secondary, #64748b)' }
             ]
         }
     ], [moduleStats]);

@@ -84,17 +84,9 @@ module.exports = {
     user: process.env.SMTP_USER,
     pass: process.env.SMTP_PASS
   },
-  marketSync: {
-    username: process.env.MARKET_SYNC_USERNAME,
-    password: process.env.MARKET_SYNC_PASSWORD,
-    apiKey: process.env.MARKET_SYNC_API_KEY
-  },
   ai: {
     openaiKey: process.env.OPENAI_API_KEY,
     perplexityKey: process.env.PERPLEXITY_API_KEY,
     nimKey: process.env.NIM_API_KEY
-  },
-  octoparse: {
-    apiKey: process.env.OCTOPARSE_API_KEY
   }
 };

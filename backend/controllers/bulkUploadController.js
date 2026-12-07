@@ -582,7 +582,7 @@ exports.downloadCatalogTemplate = async (req, res) => {
 };
 
 /**
- * Handle direct ingestion of Octoparse JSON results file.
+ * Handle direct ingestion of archived scraper JSON results file.
  * POST /api/bulk/octoparse-json
  */
 exports.octoparseJsonUpload = async (req, res) => {
@@ -623,7 +623,7 @@ exports.octoparseJsonUpload = async (req, res) => {
         }
         importSecurity.checkRows(rawData);
 
-        console.log(`🗳️ [BulkUpload] Processing Octoparse JSON: ${req.file.originalname} (${rawData.length} items) for Seller ${sellerId}`);
+        console.log(`🗳️ [BulkUpload] Processing archived scraper JSON: ${req.file.originalname} (${rawData.length} items) for Seller ${sellerId}`);
 
         // 2. Delegate to marketDataSyncService for robust mapping and chunked processing
         const service = require('../services/marketDataSyncService');
@@ -638,7 +638,7 @@ exports.octoparseJsonUpload = async (req, res) => {
 
         res.json({
             success: true,
-            message: `Successfully processed Octoparse JSON file.`,
+            message: `Successfully processed archived scraper data.`,
             updated: result.updatedCount,
             created: result.createdCount,
             skipped: result.skippedNoCode + result.skippedNoMatch,

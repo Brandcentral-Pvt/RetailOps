@@ -2,6 +2,8 @@ import { Spinner } from "@/components/Spinner";
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import KPICard from '../components/KPICard';
 import ProgressBar from '../components/common/ProgressBar';
+import { useAuth } from '../contexts/AuthContext';
+import { describeScrapeReceipt } from '../components/asins/asinSyncAdmission.mjs';
 import { scraperApi } from '../services/api';
 import { 
   Store, 
@@ -21,6 +23,8 @@ import {
 } from 'lucide-react';
 
 const ScraperDashboardPage = () => {
+  const { hasPermission } = useAuth();
+  const canManage = hasPermission('scraping_manage');
   const [health, setHealth] = useState(null);
   const [stats, setStats] = useState(null);
   const [jobs, setJobs] = useState([]);
@@ -67,7 +71,7 @@ const ScraperDashboardPage = () => {
     setActingOn(prev => ({ ...prev, [seller.sellerId]: 'start' }));
     try {
       const res = await scraperApi.startScrape({ sellerId: seller.sellerId });
-      alert(res.message || `Scrape job started for ${seller.sellerName}`);
+      alert(describeScrapeReceipt(res).message);
       loadAll(false);
     } catch (error) {
       alert('Failed: ' + error.message);
@@ -95,7 +99,7 @@ const ScraperDashboardPage = () => {
     setActingOn(prev => ({ ...prev, [jobId]: 'retry' }));
     try {
       const res = await scraperApi.retryJob(jobId);
-      alert(res.message || 'Job retry started');
+      alert(res.accepted === false && res.count === 0 ? 'There are no eligible records to retry.' : describeScrapeReceipt(res).message);
       loadAll(false);
     } catch (error) {
       alert('Failed: ' + error.message);
@@ -204,7 +208,7 @@ const ScraperDashboardPage = () => {
       <div className="d-flex justify-content-between align-items-center flex-wrap gap-3 mb-4">
         <div>
           <h4 className="fw-bold mb-1">Playwright Scraper</h4>
-          <p className="text-muted small mb-0">In-house scraper replacing Octoparse — stats, jobs and seller sync.</p>
+          <p className="text-muted small mb-0">Review Playwright jobs, inspect results and start a seller scrape.</p>
         </div>
         <div className="d-flex gap-2">
           <button className="btn btn-white shadow-sm border px-3 d-flex align-items-center gap-2" onClick={() => loadAll(true)} disabled={refreshing}>
@@ -280,13 +284,13 @@ const ScraperDashboardPage = () => {
                     <td className="small text-muted">{formatDate(job.StartedAt || job.CreatedAt)}</td>
                     <td className="text-end">
                       <div className="d-flex gap-2 justify-content-end">
-                        {(job.Status === 'RUNNING' || job.Status === 'QUEUED') && (
+                        {canManage && (job.Status === 'RUNNING' || job.Status === 'QUEUED') && (
                           <button className="btn btn-outline-danger" title="Cancel job" disabled={!!actingOn[job.Id]}
                             onClick={() => handleCancelJob(job.Id)}>
                             {actingOn[job.Id] === 'cancel' ? <span className="icon-[svg-spinners--eclipse]" aria-hidden="true"></span> : <XCircle size={16} />}
                           </button>
                         )}
-                        {(['FAILED', 'CANCELLED', 'PARTIAL'].includes(job.Status) && (job.TotalAsins || 0) > (job.CompletedAsins || 0) + (job.SkippedAsins || 0)) && (
+                        {canManage && (['FAILED', 'CANCELLED', 'PARTIAL', 'INTERRUPTED'].includes(job.Status) && (job.TotalAsins || 0) > (job.CompletedAsins || 0) + (job.SkippedAsins || 0)) && (
                           <button className="btn btn-outline-primary" title="Retry failed ASINs" disabled={!!actingOn[job.Id]}
                             onClick={() => handleRetryJob(job.Id)}>
                             {actingOn[job.Id] === 'retry' ? <span className="icon-[svg-spinners--eclipse]" aria-hidden="true"></span> : <RotateCcw size={16} />}
@@ -346,7 +350,7 @@ const ScraperDashboardPage = () => {
                     <td className="text-end">
                       <button className="btn btn-outline-primary btn-sm d-inline-flex align-items-center gap-2" 
                         onClick={() => handleStartScrape(seller)}
-                        disabled={!!actingOn[seller.sellerId]}>
+                        disabled={!canManage || !!actingOn[seller.sellerId]}>
                         {actingOn[seller.sellerId] === 'start' ? <span className="icon-[svg-spinners--eclipse]" aria-hidden="true"></span> : <Play size={14} />}
                         Scrape
                       </button>
@@ -359,18 +363,6 @@ const ScraperDashboardPage = () => {
         </div>
       </div>
 
-      <div className="hint-card d-flex align-items-start gap-3">
-        <div className="icon-box bg-primary-subtle p-2 rounded-3 text-primary">
-          <Info size={20} />
-        </div>
-        <div>
-          <h6 className="fw-bold text-dark mb-1">Why this replaces Octoparse</h6>
-          <p className="text-muted small mb-0">
-            Scraping now runs in-house with Playwright — no Octoparse task IDs needed. Stats and per-ASIN snapshots are
-            stored in the database and streamed live via Socket.IO. Octoparse data remains intact, just no longer driving sync.
-          </p>
-        </div>
-      </div>
     </div>
   );
 };

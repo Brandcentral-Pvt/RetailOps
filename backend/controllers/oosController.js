@@ -1,3 +1,5 @@
+const {getPool, sql} = require('../database/db');
+const {admitSellerScrape} = require('../services/sellerScrapeAdmission');
 const { resolveSellerScope } = require('../utils/sellerScope');
 const { getActivePolicy } = require('../services/oos/oosPolicyService');
 const monitoring = require('../services/oos/oosMonitoringService');
@@ -423,54 +425,10 @@ exports.syncRetailOpsAvailability = async (req, res) => {
       return res.json({ success: true, message: 'No ASINs to sync', synced: 0 });
     }
 
-    // Get seller info for marketplace
-    const sellerResult = await pool.request()
-      .input('sellerId', sql.VarChar, run.SellerId)
-      .query('SELECT Id, Name, Marketplace, OctoparseId FROM Sellers WHERE Id = @sellerId');
-    const seller = sellerResult.recordset[0];
-    if (!seller) {
-      throw httpError(404, 'Seller not found', 'SELLER_NOT_FOUND');
-    }
-
-    // Trigger scrape for each ASIN via market-sync service
-    const marketSyncService = require('../services/marketDataSyncService');
-    let synced = 0;
-    let failed = 0;
-
-    for (const asinCode of asins) {
-      try {
-        // Check if ASIN exists in Asins table
-        const asinCheck = await pool.request()
-          .input('asinCode', sql.VarChar, asinCode)
-          .input('sellerId', sql.VarChar, run.SellerId)
-          .input('channel', sql.VarChar, run.Channel)
-          .query('SELECT TOP 1 Id FROM Asins WHERE AsinCode = @asinCode AND SellerId = @sellerId AND Marketplace = @channel');
-
-        if (!asinCheck.recordset[0]) {
-          // ASIN not tracked yet, skip
-          continue;
-        }
-
-        // Trigger sync via market-sync service (similar to syncAsin endpoint)
-        const syncStarted = await marketSyncService.syncSellerAsinsToOctoparse(run.SellerId, { 
-          triggerScrape: true,
-          asinFilter: [asinCode]
-        });
-
-        if (syncStarted) synced++;
-        else failed++;
-      } catch (err) {
-        console.error(`[OOS] Sync failed for ASIN ${asinCode}:`, err.message);
-        failed++;
-      }
-    }
-
-    return res.json({
-      success: true,
-      message: `RetailOps sync initiated for ${synced} ASIN${synced !== 1 ? 's' : ''}`,
-      synced,
-      failed,
-      total: asins.length,
+    const receipt = await admitSellerScrape(run.SellerId, req.user.Id || req.user.id || req.user._id, {asinCodes: asins});
+    return res.status(202).json({
+      success: true, jobId: receipt.jobId, synced: receipt.total, total: asins.length,
+      message: `Queued availability checks for ${receipt.total} ASINs.`,
     });
   } catch (err) { return fail(res, err); }
 };

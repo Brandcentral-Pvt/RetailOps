@@ -29,7 +29,7 @@ const BulkImportWorkspace = ({ isOpen, onClose, onComplete, isCurrentScope, init
     const canGlobalImport = isDashboardGlobal(user) && (!marketRestricted || grants.includes('*'));
     const canAmazon = !marketRestricted || grants.includes('*') || grants.includes('marketplace_amazon');
     const canAjio = !marketRestricted || grants.includes('*') || grants.includes('marketplace_ajio');
-    const [selectedTab, setActiveTab] = useState(initialTab || 'catalog');
+    const [selectedTab, setActiveTab] = useState(['catalog', 'ajio_catalog', 'tags', 'global'].includes(initialTab) ? initialTab : 'catalog');
     const activeTab = selectedTab === 'global' && !canGlobalImport ? 'catalog' : selectedTab;
     const [sellerLookup, setSellerLookup] = useState({ key: '', items: [], page: 0, total: 0, loading: false, error: null });
     const [sellerSearch, setSellerSearch] = useState('');
@@ -44,7 +44,6 @@ const BulkImportWorkspace = ({ isOpen, onClose, onComplete, isCurrentScope, init
     const [result, setResult] = useState(null);
     const [error, setError] = useState(null);
     const [marketplace, setMarketplace] = useState(initialTab === 'ajio_catalog' || !canAmazon && canAjio ? 'ajio' : 'amazon');
-    const [allowCreation, setAllowCreation] = useState(true);
     const uploadInFlight = useRef(false);
     const fileInput = useRef(null);
     const alive = useRef(true);
@@ -122,9 +121,9 @@ const BulkImportWorkspace = ({ isOpen, onClose, onComplete, isCurrentScope, init
     }
     function chooseFile(selectedFile) {
         if (uploadInFlight.current || !selectedFile) return;
-        const supported = activeTab === 'octoparse' ? /\.json$/i.test(selectedFile.name) : /\.(csv|xlsx|xls)$/i.test(selectedFile.name);
+        const supported = /\.(csv|xlsx|xls)$/i.test(selectedFile.name);
         if (!supported || !selectedFile.size || selectedFile.size > 10 * 1024 * 1024) {
-            setFile(null); setError(`Choose a non-empty ${activeTab === 'octoparse' ? 'JSON' : 'CSV or Excel'} file up to 10 MiB.`); return;
+            setFile(null); setError(`Choose a non-empty CSV or Excel file up to 10 MiB.`); return;
         }
         setFile(selectedFile); setResult(null); setError(null);
     }
@@ -165,8 +164,6 @@ const BulkImportWorkspace = ({ isOpen, onClose, onComplete, isCurrentScope, init
                 response = await bulkApi.tagsImport(file, selectedSellerId);
             } else if (activeTab === 'global') {
                 response = await asinApi.bulkUploadAllSellers(file);
-            } else if (activeTab === 'octoparse') {
-                response = await bulkApi.octoparseJsonUpload(file, selectedSellerId, allowCreation);
             }
 
             if (!alive.current || !isCurrentScope()) return;
@@ -189,9 +186,6 @@ const BulkImportWorkspace = ({ isOpen, onClose, onComplete, isCurrentScope, init
         try {
             if (activeTab === 'catalog' || activeTab === 'ajio_catalog') {
                 await bulkApi.downloadCatalogTemplate(activeTab === 'ajio_catalog' ? 'ajio' : marketplace);
-            } else if (activeTab === 'octoparse') {
-                // Octoparse JSON doesn't have a template, it's the raw task output
-                alert('Octoparse ingestion uses the raw JSON output from your Octoparse tasks.');
             } else if (activeTab === 'global') {
                 saveCsv([['Seller ID', 'Seller Name', 'Marketplace', 'ASIN', 'SKU', 'Parent ASIN', 'Release Date', 'Price']], 'global-catalog-import-template.csv');
             } else {
@@ -220,10 +214,6 @@ const BulkImportWorkspace = ({ isOpen, onClose, onComplete, isCurrentScope, init
                 ajio: ['Seller ID or exact Seller Name', 'Marketplace', 'ASIN', 'SKU', 'Parent ASIN', 'Release Date', 'Price'],
                 amazon: ['Seller ID or exact Seller Name', 'Marketplace', 'ASIN', 'SKU', 'Parent ASIN', 'Release Date', 'Price']
             },
-            octoparse: {
-                ajio: ['Original_URL', 'Product_ID', 'Price', 'Image_URLs', 'Product_Name'],
-                amazon: ['ASIN', 'Original_URL', 'Sale_Price', 'Main_Image', 'Product_Name']
-            }
         };
 
         const activeSchema = schemas[activeTab][marketplace];
@@ -231,7 +221,7 @@ const BulkImportWorkspace = ({ isOpen, onClose, onComplete, isCurrentScope, init
         return (
             <div className="bg-blue-50 border border-blue-100 rounded-3 p-3 mb-3" style={{ fontSize: 'var(--font-size-sm)' }}>
                 <span className="fw-bold text-blue-900 d-block mb-2">
-                    {activeTab === 'octoparse' ? 'Expected JSON Structure (Task Output):' : activeTab === 'global' ? 'Global catalog file columns:' : `Supported columns (${marketplace === 'ajio' ? 'Ajio' : 'Amazon Marketplace'}):`}
+                    {activeTab === 'global' ? 'Global catalog file columns:' : `Supported columns (${marketplace === 'ajio' ? 'Ajio' : 'Amazon Marketplace'}):`}
                 </span>
                 <div className="d-flex flex-wrap gap-2">
                     {activeSchema.map(col => (
@@ -241,11 +231,6 @@ const BulkImportWorkspace = ({ isOpen, onClose, onComplete, isCurrentScope, init
                 {activeTab === 'catalog' && marketplace === 'ajio' && (
                     <div className="mt-2 text-zinc-500 italic" style={{ fontSize: '10px' }}>
                         * Supports both standard headers and "Article Code Number" sheets.
-                    </div>
-                )}
-                {activeTab === 'octoparse' && (
-                    <div className="mt-2 text-zinc-500 italic" style={{ fontSize: '10px' }}>
-                        * Platform detection is automatic based on URLs in the JSON.
                     </div>
                 )}
                 {activeTab === 'global' && <p className={styles.lookupHint}>Use an exact external Seller ID or a unique exact Seller Name for each row. If both are supplied, they must identify the same seller. Marketplace must agree with that seller.</p>}
@@ -294,14 +279,6 @@ const BulkImportWorkspace = ({ isOpen, onClose, onComplete, isCurrentScope, init
                     >
                         Global Upload
                     </button>}
-                    <button
-                        type="button" disabled={controlsDisabled} aria-pressed={activeTab === 'octoparse'}
-                        className={`flex-grow-1 py-2 border-0 rounded-2 fw-bold transition-all ${activeTab === 'octoparse' ? 'bg-zinc-100 text-zinc-900' : 'bg-transparent text-zinc-400 hover-bg-zinc-50'}`}
-                        onClick={() => changeTab('octoparse')}
-                        style={{ fontSize: 'var(--font-size-sm)' }}
-                    >
-                        Octoparse JSON
-                    </button>
                 </div>
 
                 <div className={styles.body} data-testid="bulk-import-body">
@@ -353,27 +330,6 @@ const BulkImportWorkspace = ({ isOpen, onClose, onComplete, isCurrentScope, init
                         </div>
                     )}
 
-                    {/* Discovery Toggle for Octoparse */}
-                    {activeTab === 'octoparse' && (
-                        <div className="mb-3 p-3 rounded-3 border bg-zinc-50 d-flex align-items-center justify-content-between">
-                            <div>
-                                <div className="fw-bold text-zinc-900" style={{ fontSize: 'var(--font-size-sm)' }}>Auto-Discovery</div>
-                                <div className="text-zinc-500" style={{ fontSize: 'var(--font-size-xs)' }}>Create new ASINs if not found in database</div>
-                            </div>
-                            <div className="form-check form-switch m-0">
-                                <input 
-                                    className="form-check-input cursor-pointer" 
-                                    type="checkbox" 
-                                    disabled={controlsDisabled}
-                                    aria-label="Auto-discovery"
-                                    checked={allowCreation}
-                                    onChange={(e) => setAllowCreation(e.target.checked)}
-                                    style={{ width: '36px', height: '18px' }}
-                                />
-                            </div>
-                        </div>
-                    )}
-
                     {/* Optimized Drag Drop Container */}
                     <div className="mb-4">
                         <div className="border border-dashed rounded-3 p-4 text-center bg-zinc-50 hover-bg-zinc-100 transition-all cursor-pointer"
@@ -390,7 +346,7 @@ const BulkImportWorkspace = ({ isOpen, onClose, onComplete, isCurrentScope, init
                                 type="file"
                                 disabled={controlsDisabled}
                                 aria-label="Catalog import file"
-                                accept={activeTab === 'octoparse' ? ".json" : ".csv,.xlsx,.xls"}
+                                accept=".csv,.xlsx,.xls"
                                 onChange={handleFileChange}
                                 style={{ display: 'none' }}
                                 id="bulk-file-input"
@@ -409,8 +365,8 @@ const BulkImportWorkspace = ({ isOpen, onClose, onComplete, isCurrentScope, init
                             ) : (
                                 <button type="button" disabled={controlsDisabled} className={`${styles.fileChooser} w-100 cursor-pointer m-0 py-2 border-0 bg-transparent`} onClick={() => fileInput.current?.click()}>
                                     <Upload size={28} className="text-zinc-400 mb-2" />
-                                    <p className="text-zinc-600 mb-0 fw-semibold" style={{ fontSize: 'var(--font-size-sm)' }}>Choose {activeTab === 'octoparse' ? 'JSON' : 'Excel/CSV'} file</p>
-                                    <p className="text-zinc-400 mb-0" style={{ fontSize: 'var(--font-size-xs)' }}>{activeTab === 'octoparse' ? 'Click or drag a file up to 10 MiB here' : 'Click or drag a file up to 10 MiB and 10,000 rows here'}</p>
+                                    <p className="text-zinc-600 mb-0 fw-semibold" style={{ fontSize: 'var(--font-size-sm)' }}>Choose Excel/CSV file</p>
+                                    <p className="text-zinc-400 mb-0" style={{ fontSize: 'var(--font-size-xs)' }}>Click or drag a file up to 10 MiB and 10,000 rows here</p>
                                 </button>
                             )}
                         </div>

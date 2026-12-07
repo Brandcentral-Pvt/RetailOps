@@ -42,7 +42,7 @@ function startAjioScrape(seller, res) {
     })
         .then(r => console.log(`[scraper] Ajio scrape finished: ${r.scraped} succeeded, ${r.failed} failed`))
         .catch(e => console.error('[scraper] Ajio scrape failed:', e.code || e.name));
-    return res.json({ success: true, message: 'Ajio synchronization requested. Progress is available in its provider workflow.' });
+    return res.json({ success: true, provider: 'ajio', durable: false, accepted: true, status: 'REQUESTED', message: 'Ajio synchronization requested. Progress is available in its provider workflow.' });
 }
 
 async function startSeller(req, res, sellerId) {
@@ -54,6 +54,7 @@ async function startSeller(req, res, sellerId) {
         if (asinIds.length) throw security.invalid('Selected-record synchronization is not supported by this Ajio endpoint.');
         return startAjioScrape(seller, res);
     }
+    if (!/^amazon(?:[._ -]|$)/i.test(seller.Marketplace || '')) throw security.invalid('This marketplace has no configured scraper.');
     let asins;
     if (asinIds.length) {
         await access.checkAsinRows(req, asinIds);
@@ -170,12 +171,11 @@ router.get('/sync-status/:sellerId', authenticate, canRead, access.singleSeller(
         const pool = await getPool(), sellerId = req.params.sellerId;
         const [seller, jobs, counts] = await Promise.all([
             pool.request().input('id', sql.VarChar(50), sellerId)
-                .query('SELECT Id,Name,Marketplace,LastSyncAt AS LastOctoparseSyncAt FROM dbo.Sellers WHERE Id=@id'),
+                .query('SELECT Id,Name,Marketplace FROM dbo.Sellers WHERE Id=@id'),
             listScraperJobs({ pool, sql, user: req.user, sellerId, limit: 1 }),
             pool.request().input('sellerId', sql.VarChar(50), sellerId).query(`SELECT COUNT(*) AS TotalAsins,
                 SUM(CASE WHEN LastSyncSource='SCRAPER' THEN 1 ELSE 0 END) AS scraperSynced,
                 SUM(CASE WHEN LastSyncSource='LIVE' THEN 1 ELSE 0 END) AS liveSynced,
-                SUM(CASE WHEN LastSyncSource='OCTOPARSE' THEN 1 ELSE 0 END) AS octoparseSynced,
                 SUM(CASE WHEN ScrapeStatus='COMPLETED' THEN 1 ELSE 0 END) AS scrapedOk,
                 SUM(CASE WHEN ScrapeStatus='FAILED' THEN 1 ELSE 0 END) AS scrapedFailed,
                 MAX(LastScrapedAt) AS lastScrapedAt FROM dbo.Asins WHERE SellerId=@sellerId`),
@@ -183,7 +183,7 @@ router.get('/sync-status/:sellerId', authenticate, canRead, access.singleSeller(
         const row = counts.recordset[0] || {};
         res.json({ success: true, seller: seller.recordset[0] || null, lastJob: jobs[0] || null,
             summary: { totalAsins: row.TotalAsins || 0, scraperSynced: row.scraperSynced || 0,
-                liveSynced: row.liveSynced || 0, octoparseSynced: row.octoparseSynced || 0,
+                liveSynced: row.liveSynced || 0,
                 scrapedOk: row.scrapedOk || 0, scrapedFailed: row.scrapedFailed || 0, lastScrapedAt: row.lastScrapedAt || null } });
     } catch (err) { sendError(res, err); }
 });

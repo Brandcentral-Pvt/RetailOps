@@ -25,14 +25,14 @@ function fakePool(rows = []) {
   const queries = [];
   return { queries, request() { return { input() { return this; }, async query(query) { queries.push(query); return { recordset: rows, rowsAffected: [1] }; } }; } };
 }
-function serviceHarness({ pool = fakePool(), gate = {}, sdk = {}, tracker = {}, completeness = {} } = {}) {
+function serviceHarness({ pool = fakePool(), gate = {}, sdk = {}, tracker = {}, completeness = {}, scraper = {} } = {}) {
   const service = load('../services/liveDataSyncService.js', {
     '../database/db': { sql, getPool: async () => pool, generateId: () => 'id' },
     '../lib/creatorsapi-sdk/index': sdk,
     './creatorsApiRateGate': gate,
     './SystemLogService': { log: async () => {} },
     '../controllers/notificationController': {},
-    './listingQualityService': {}, './playwrightScraperService': {}, './asinCompletenessService': completeness,
+    './listingQualityService': {}, './playwrightScraperRunner': scraper, './asinCompletenessService': completeness,
     './syncTracker': { LiveSyncTracker: tracker },
     './sellerLiveSyncStore': storeModule,
     './sellerSyncExecutionAccess': { syncError },
@@ -45,7 +45,8 @@ function serviceHarness({ pool = fakePool(), gate = {}, sdk = {}, tracker = {}, 
 function controllerHarness(service, pool = fakePool()) {
   return load('../controllers/marketDataSyncController.js', {
     '../database/db': { sql, getPool: async () => pool },
-    '../services/marketDataSyncService': { isConfigured: () => false },
+    '../services/marketDataSyncService': {},
+    '../services/sellerScrapeAdmission': {},
     '../services/liveDataSyncService': service,
     './asinController': {},
     '../services/sellerSyncExecutionAccess': { syncError, assertSyncExecutionAccess: async () => ({ seller: {} }) },
@@ -306,4 +307,52 @@ test('SQL deadlocks retry only a bounded transaction, not an external operation'
   attempts = 0;
   await assert.rejects(store.transaction(async () => { attempts++; throw Object.assign(new Error('deadlock'), { number: 1205 }); }));
   assert.equal(attempts, 3);
+});
+
+test('a successful partial API batch sends only missing or ambiguous catalog identities to one native fallback', async () => {
+  const asins = Array.from({ length: 5 }, (_, i) => ({ Id: `row${i}`, AsinCode: `B00000000${i}` }));
+  const run = { sellerId: 's1', userId: 'manager', runId: 'live-test', token: 'lease' };
+  const states = new Map(asins.map(a => [a.Id, 'PENDING']));
+  const catalogWrites = [];
+  const queue = [];
+  const service = serviceHarness({
+    gate: { accountKeyFor: id => id, getRemaining: async () => 20, recordRequest: async () => true, setPolicyFromHeader() {} },
+    sdk: { GetItemsRequestContent: class {} },
+    scraper: {
+      async startJob(input) { queue.push(input); return { jobId: 'child', accepted: true, status: 'QUEUED' }; },
+      async getJobStatus() { return { status: 'PARTIAL' }; },
+      async getJobDetails() {
+        return queue[0].asins.map(row => ({ AsinId: row.Id, SellerId: 's1', Status: row.Id === 'row4' ? 'FAILED' : 'COMPLETED' }));
+      },
+    },
+  });
+  const marked = { isBuyBoxWinner: true, merchantInfo: { id: 'A1' } };
+  const items = [
+    { asin: asins[0].AsinCode, offersV2: { listings: [marked] } },
+    { asin: asins[1].AsinCode, itemInfo: { title: { displayValue: 'Known title' } }, offersV2: { listings: [{ ...marked, isBuyBoxWinner: false }] } },
+    { asin: asins[2].AsinCode },
+    { asin: asins[3].AsinCode, offersV2: { listings: [marked, marked] } },
+    { asin: 'B999999999', offersV2: { listings: [marked] } },
+  ];
+  service._assertRun = async () => ({run});
+  service._freshLiveBatch = async rows => rows;
+  service._sellerRuns.attempt = async () => {};
+  service._sellerRuns.mark = async (_run, id, status) => { states.set(id, status); };
+  service._rateLimit = async () => {};
+  service._getCredInfo = () => ({ marketplace: 'amazon.in', partnerTag: 'test' });
+  service._getSdkApi = () => ({ getItemsWithHttpInfo: async () => ({ data: { itemsResult: { items } } }) });
+  service._updateAsinFromLiveSync = async (id, seller, item, row, scrape, name, capture, options) => {
+    catalogWrites.push(id);
+    if (options.complete) states.set(id, 'COMPLETED');
+  };
+  await service._processBatch('s1', asins, 'cred', null);
+  assert.deepEqual(catalogWrites, ['row0', 'row1', 'row3']);
+  await service._runScraperFallback(run, asins.filter(a => states.get(a.Id) === 'PENDING'));
+  assert.equal(queue.length, 1);
+  assert.deepEqual(queue[0].asins.map(a => a.Id), ['row1', 'row2', 'row3', 'row4']);
+  assert.equal(queue[0].jobType, 'API_FALLBACK');
+  assert.equal(queue[0].parentRunId, run.runId);
+  assert.equal(queue[0].parentLeaseToken, run.token);
+  assert.equal(queue[0].userId, 'manager');
+  assert.deepEqual([...states.values()], ['COMPLETED', 'COMPLETED', 'COMPLETED', 'COMPLETED', 'FAILED']);
 });

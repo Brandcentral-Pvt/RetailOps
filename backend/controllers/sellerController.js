@@ -92,7 +92,7 @@ async function replaceManagers(tx,id,ids){
 }
 const FIELDS={
  name:['Name',sql.NVarChar],email:['Email',sql.NVarChar],marketplace:['Marketplace',sql.NVarChar],sellerId:['SellerId',sql.NVarChar],
- isActive:['IsActive',sql.Bit],isPriority:['IsPriority',sql.Bit],octoparseId:['OctoparseId',sql.NVarChar],plan:['[Plan]',sql.NVarChar],scrapeLimit:['ScrapeLimit',sql.Int],
+ isActive:['IsActive',sql.Bit],isPriority:['IsPriority',sql.Bit],plan:['[Plan]',sql.NVarChar],scrapeLimit:['ScrapeLimit',sql.Int],
  liveSyncClientId:['LiveSyncClientId',sql.NVarChar],liveSyncClientSecret:['LiveSyncClientSecret',sql.NVarChar],partnerTag:['PartnerTag',sql.NVarChar],liveSyncEnabled:['LiveSyncEnabled',sql.Bit]
 };
 function bindWrite(request,values){

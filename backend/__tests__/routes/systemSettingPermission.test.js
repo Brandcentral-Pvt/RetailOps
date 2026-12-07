@@ -7,8 +7,8 @@ jest.mock('../../middleware/auth', () => ({
 jest.mock('../../controllers/systemSettingController', () => ({
   getSettings: jest.fn(),
   getScheduleConfig: jest.fn(),
-  getOctoparseAutomation: jest.fn(),
-  toggleOctoparseAutomation: jest.fn(),
+  getScraperAutomation: jest.fn(),
+  toggleScraperAutomation: jest.fn(),
   getSettingByKey: jest.fn(),
   updateSettings: jest.fn(),
   testEmail: jest.fn(),

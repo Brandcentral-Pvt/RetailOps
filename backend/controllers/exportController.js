@@ -133,7 +133,7 @@ const ALL_ASIN_FIELDS = [
     // Sync
     { key: 'lastSyncSource', label: 'Last Sync Source', category: 'Sync' },
     { key: 'lastLiveSyncAt', label: 'Last Live Sync', category: 'Sync' },
-    { key: 'lastOctoparseSyncAt', label: 'Last Octoparse Sync', category: 'Sync' },
+    { key: 'lastScraperSyncAt', label: 'Last Playwright Sync', category: 'Sync' },
     { key: 'lastScrapeStatus', label: 'Last Scrape Status', category: 'Sync' },
     { key: 'lastScrapeError', label: 'Last Scrape Error', category: 'Sync' },
 ];
@@ -205,7 +205,7 @@ exports.startExport = async (req, res) => {
  * Background export processing function
  */
 // Single source of truth for BuyBox own-seller names
-const OWN_SELLERS = ['ETrade Online', 'Cocoblu Retail', 'Clicktech Retail Private Ltd', 'RetailEZ Pvt Ltd'];
+const { featuredOfferWinSql } = require('../utils/buyBoxUtils');
 
 async function processExportJob(downloadId, params, userId) {
     const pool = await getPool();
@@ -352,12 +352,8 @@ async function processExportJob(downloadId, params, userId) {
                 whereClause += ' AND a.HasAplus = @hasAplus';
             }
             if (buyBoxWin !== undefined && buyBoxWin !== '' && buyBoxWin !== null) {
-                OWN_SELLERS.forEach((s, i) => request.input(`ownSeller${i}`, sql.NVarChar, s));
-                if (buyBoxWin === true || buyBoxWin === 'true') {
-                    whereClause += ` AND (${OWN_SELLERS.map((s, i) => `a.SoldBy = @ownSeller${i}`).join(' OR ')})`;
-                } else {
-                    whereClause += ` AND (${OWN_SELLERS.map((s, i) => `a.SoldBy != @ownSeller${i}`).join(' AND ')})`;
-                }
+                request.input('ownBuyBox', sql.Bit, buyBoxWin === true || buyBoxWin === 'true');
+                whereClause += ` AND ${featuredOfferWinSql('a', {hasMerchantId: true})} = @ownBuyBox`;
             }
             if (priceDispute !== undefined && priceDispute !== '' && priceDispute !== null) {
                 if (priceDispute === 'true' || priceDispute === true) {
@@ -522,9 +518,9 @@ async function processExportJob(downloadId, params, userId) {
             'descriptionGrade': 'a.DescriptionGrade',
             'cdq': 'a.Cdq',
             'cdqGrade': 'a.CdqGrade',
-            'buyBoxWin': `CASE WHEN a.SoldBy IN (${OWN_SELLERS.map(s => `'${s}'`).join(',')}) THEN 'Yes' WHEN a.SoldBy IS NULL AND a.BuyBoxes IS NOT NULL AND a.BuyBoxes != '[]' THEN (SELECT TOP 1 CASE WHEN JSON_VALUE(a.BuyBoxes, '$[0].isBuyBoxWinner') = 'true' AND JSON_VALUE(a.BuyBoxes, '$[0].seller') IN (${OWN_SELLERS.map(s => `'${s}'`).join(',')}) THEN 'Yes' ELSE 'No' END) ELSE 'No' END`,
+            'buyBoxWin': featuredOfferWinSql('a', {hasMerchantId: true}),
             'buyBoxStatus': 'a.BuyBoxStatus',
-            'buyBoxSellerId': 'a.BuyBoxSellerId',
+            'buyBoxSellerId': 'a.FeaturedOfferMerchantId',
             'soldBy': `CASE WHEN a.SoldBy IS NOT NULL THEN a.SoldBy WHEN a.BuyBoxes IS NOT NULL AND a.BuyBoxes != '[]' THEN JSON_VALUE(a.BuyBoxes, '$[0].seller') ELSE '' END`,
             'soldBySec': 'a.SoldBySec',
             'allOffers': 'a.AllOffers',
@@ -547,6 +543,8 @@ async function processExportJob(downloadId, params, userId) {
             'sellerExternalId': 'a.SellerExternalId',
             'lastSyncSource': 'a.LastSyncSource',
             'lastLiveSyncAt': 'a.LastScrapedAt',
+            'lastScraperSyncAt': "CASE WHEN a.LastSyncSource='SCRAPER' THEN a.LastScrapedAt END",
+            'lastCatalogSyncAt': 'a.LastScrapedAt',
             'lastOctoparseSyncAt': 'a.LastScrapedAt',
             // Date fields removed per request — users don't need them in export
             'lastScraped': null,
@@ -571,6 +569,8 @@ async function processExportJob(downloadId, params, userId) {
             'lossPerReturn': 'a.LossPerReturn',
             'lastSyncSource': 'a.LastSyncSource',
             'lastLiveSyncAt': 'a.LastScrapedAt',
+            'lastScraperSyncAt': "CASE WHEN a.LastSyncSource='SCRAPER' THEN a.LastScrapedAt END",
+            'lastCatalogSyncAt': 'a.LastScrapedAt',
             'lastOctoparseSyncAt': 'a.LastScrapedAt',
             'lastScrapeStatus': 'a.LastScrapeStatus',
             'lastScrapeError': 'a.LastScrapeError',
@@ -617,9 +617,9 @@ async function processExportJob(downloadId, params, userId) {
             'descriptionGrade': 'a.DescriptionGrade',
             'cdq': 'a.Cdq',
             'cdqGrade': 'a.CdqGrade',
-            'buyBoxWin': `CASE WHEN a.SoldBy IN (${OWN_SELLERS.map(s => `'${s}'`).join(',')}) THEN 'Yes' WHEN a.SoldBy IS NULL AND a.BuyBoxes IS NOT NULL AND a.BuyBoxes != '[]' THEN (SELECT TOP 1 CASE WHEN JSON_VALUE(a.BuyBoxes, '$[0].isBuyBoxWinner') = 'true' AND JSON_VALUE(a.BuyBoxes, '$[0].seller') IN (${OWN_SELLERS.map(s => `'${s}'`).join(',')}) THEN 'Yes' ELSE 'No' END) ELSE 'No' END`,
+            'buyBoxWin': featuredOfferWinSql('a', {hasMerchantId: true}),
             'buyBoxStatus': 'a.BuyBoxStatus',
-            'buyBoxSellerId': 'a.BuyBoxSellerId',
+            'buyBoxSellerId': 'a.FeaturedOfferMerchantId',
             'soldBy': `CASE WHEN a.SoldBy IS NOT NULL THEN a.SoldBy WHEN a.BuyBoxes IS NOT NULL AND a.BuyBoxes != '[]' THEN JSON_VALUE(a.BuyBoxes, '$[0].seller') ELSE '' END`,
             'soldBySec': 'a.SoldBySec',
             'allOffers': 'a.AllOffers',
@@ -645,6 +645,8 @@ async function processExportJob(downloadId, params, userId) {
             'sellerExternalId': 'a.SellerExternalId',
             'lastSyncSource': 'a.LastSyncSource',
             'lastLiveSyncAt': 'a.LastScrapedAt',
+            'lastScraperSyncAt': "CASE WHEN a.LastSyncSource='SCRAPER' THEN a.LastScrapedAt END",
+            'lastCatalogSyncAt': 'a.LastScrapedAt',
             'lastOctoparseSyncAt': 'a.LastScrapedAt',
             'lastScrapeStatus': 'a.LastScrapeStatus',
             'lastScrapeError': 'a.LastScrapeError',
@@ -675,7 +677,7 @@ async function processExportJob(downloadId, params, userId) {
             'bulletDetails': 'a.BulletDetails',
             'imageDetails': 'a.ImageDetails',
             'descriptionDetails': 'a.DescriptionDetails',
-            'buyBoxSellerId': 'a.BuyBoxSellerId',
+            'buyBoxSellerId': 'a.FeaturedOfferMerchantId',
             'allOffers': 'a.AllOffers',
             'buyBoxes': 'a.BuyBoxes',
         };
@@ -765,7 +767,7 @@ async function processExportJob(downloadId, params, userId) {
             // Build SELECT columns for history query
             const historySelectCols = historyMetrics.map(m => {
                 if (m.metricKey === 'BuyBoxStatus') {
-                    return `CASE WHEN ah.BuyBoxStatus = 1 THEN 'Yes' ELSE 'No' END as [${m.name}]`;
+                    return `CASE ah.BuyBoxStatus WHEN 1 THEN 'Yes' WHEN 0 THEN 'No' ELSE 'Unknown' END as [${m.name}]`;
                 }
                 return `ah.[${m.metricKey}] as [${m.name}]`;
             }).join(',\n                  ');
@@ -855,7 +857,9 @@ async function processExportJob(downloadId, params, userId) {
 
                 if (field === 'brand' || field === 'Brand') {
                     value = row.sellerName || row.SellerName || row.brand || row.Brand || '';
-                } else                 if (field === 'buyBoxWin' || field === 'hasAplus' || field === 'priceDispute') {
+                } else if (field === 'buyBoxWin' && value == null) {
+                    value = 'Unknown';
+                } else if (field === 'buyBoxWin' || field === 'hasAplus' || field === 'priceDispute') {
                     value = (value === 1 || value === true || value === 'true' || value === 'Yes') ? 'Yes' : 'No';
                 } else if (field === 'availabilityStatus') {
                     value = value || 'Available';

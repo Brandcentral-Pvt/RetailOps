@@ -2,7 +2,6 @@ const XLSX = require("xlsx");
 const fs = require("fs");
 const { sql, getPool, generateId, executeWithRetry } = require('../database/db');
 const { buildInClause } = require('../utils/sqlHelpers');
-const marketDataSyncService = require("../services/marketDataSyncService");
 const SystemLogService = require('../services/SystemLogService');
 const { resolveSellerScope, bindSellerFilter } = require('../utils/sellerScope');
 const { dateWindow, unambiguousSellerSql, gmsCatalogApplySql } = require('../utils/gmsPhase1');
@@ -517,106 +516,6 @@ exports.uploadAdsData = async (req, res) => {
     if (filePath && fs.existsSync(filePath)) {
       try { fs.unlinkSync(filePath); } catch (e) {}
     }
-  }
-};
-
-exports.uploadOctoparseData = async (req, res) => {
-  try {
-    const filePath = req.file.path;
-    const sellerId = req.body.sellerId;
-
-    if (!sellerId) {
-      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-      return res.status(400).json({ error: "Seller ID is required for Octoparse upload" });
-    }
-
-    const ext = filePath.toLowerCase().split('.').pop();
-    let rawDataArray = [];
-
-    if (ext === 'txt' || ext === 'text' || ext === 'csv') {
-      // Handle raw tab-delimited format
-      const fileContent = fs.readFileSync(filePath, 'utf8');
-      // Split by double newline (each entry separated by blank line)
-      rawDataArray = fileContent.split(/\n\s*\n/).filter(entry => entry.trim().length > 0);
-    } else if (ext === 'json') {
-      // JSON array or wrapped object
-      const fileContent = fs.readFileSync(filePath, 'utf8');
-      let jsonData = JSON.parse(fileContent);
-      
-      if (!Array.isArray(jsonData) && jsonData && typeof jsonData === 'object') {
-        // Look for array properties like data, records, list, results, etc.
-        const arrayProp = Object.values(jsonData).find(v => Array.isArray(v));
-        if (arrayProp) {
-          jsonData = arrayProp;
-        } else if (jsonData.data && Array.isArray(jsonData.data)) {
-          jsonData = jsonData.data;
-        } else if (jsonData.records && Array.isArray(jsonData.records)) {
-          jsonData = jsonData.records;
-        } else if (jsonData.list && Array.isArray(jsonData.list)) {
-          jsonData = jsonData.list;
-        } else if (jsonData.results && Array.isArray(jsonData.results)) {
-          jsonData = jsonData.results;
-        }
-      }
-      
-      rawDataArray = Array.isArray(jsonData) ? jsonData : [jsonData];
-    } else {
-      // Excel format
-      let workbook = XLSX.readFile(filePath);
-      const sheetName = workbook.SheetNames[0];
-      let sheet = workbook.Sheets[sheetName];
-      const jsonData = XLSX.utils.sheet_to_json(sheet, { defval: '' });
-      // Free large workbook objects immediately to avoid memory retention
-      sheet = null;
-      workbook = null;
-      rawDataArray = Array.isArray(jsonData) ? jsonData : [jsonData];
-    }
-
-    console.log(`📊 Octoparse upload: Processing ${rawDataArray.length} records for seller ${sellerId}`);
-
-    // If raw text format, parse into objects first
-    if (ext === 'txt' || ext === 'text' || ext === 'csv') {
-      const AsinDataParser = require('../services/asinDataParser');
-      rawDataArray = rawDataArray.map(entry => AsinDataParser.parseRawData(entry));
-    }
-
-    // Use unified ingestion pipeline for consistent mapping and tracking
-    const batchResult = await marketDataSyncService.processBatchResults(sellerId, rawDataArray);
-
-    const successCount = batchResult.updatedCount || 0;
-    const errorCount = (batchResult.skippedNoCode || 0) + (batchResult.skippedNoMatch || 0);
-
-    // Update seller scrape stats
-    const pool = await getPool();
-    await pool.request()
-      .input('sellerId', sql.VarChar, sellerId)
-      .input('count', sql.Int, successCount)
-      .query(`
-        UPDATE Sellers
-        SET ScrapeUsed = ScrapeUsed + @count,
-            LastScrapedAt = dbo.GetEnvDate(),
-            UpdatedAt = dbo.GetEnvDate()
-        WHERE Id = @sellerId
-      `);
-
-    // Cleanup
-    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-
-    res.json({
-      success: true,
-      message: `Processed ${rawDataArray.length} entries`,
-      stats: {
-        total: rawDataArray.length,
-        success: successCount,
-        failed: errorCount,
-        skippedNoCode: batchResult.skippedNoCode,
-        skippedNoMatch: batchResult.skippedNoMatch
-      }
-    });
-  } catch (err) {
-    console.error("❌ Octoparse Upload Error:", err);
-    if (req.file?.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
-    res.status(500).json({ error: err.message });
   }
 };
 

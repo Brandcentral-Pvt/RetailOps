@@ -53,13 +53,20 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
       CREATE TABLE dbo.UserBrandManagers(UserId varchar(50),BrandManagerId varchar(50));
       CREATE TABLE dbo.Asins(Id varchar(50) PRIMARY KEY,AsinCode nvarchar(100),SellerId varchar(50),
         Marketplace varchar(50),Status varchar(50),SellerPauseOwned bit NOT NULL DEFAULT 0,UploadedPrice decimal(18,2));
+      CREATE TABLE dbo.ScrapeJobHistory(Id nvarchar(50) PRIMARY KEY,JobType nvarchar(50) NOT NULL DEFAULT 'SCRAPE',
+        Status nvarchar(20) NOT NULL DEFAULT 'QUEUED',TargetType nvarchar(20) NOT NULL DEFAULT 'SELLER',TargetId nvarchar(50),InitiatedBy nvarchar(50),
+        TotalAsins int NOT NULL DEFAULT 0,CompletedAsins int NOT NULL DEFAULT 0,FailedAsins int NOT NULL DEFAULT 0,
+        StartedAt datetime2,FinishedAt datetime2,Error nvarchar(max),CreatedAt datetime2 NOT NULL DEFAULT dbo.GetEnvDate(),UpdatedAt datetime2 NOT NULL DEFAULT dbo.GetEnvDate());
+      CREATE TABLE dbo.ScrapeJobDetails(Id nvarchar(50) PRIMARY KEY,JobId nvarchar(50) NOT NULL,AsinId nvarchar(50) NOT NULL,
+        AsinCode nvarchar(20) NOT NULL,Status nvarchar(20) NOT NULL DEFAULT 'PENDING',Attempts int NOT NULL DEFAULT 0,
+        Error nvarchar(max),ScrapedAt datetime2,CreatedAt datetime2 NOT NULL DEFAULT dbo.GetEnvDate(),UpdatedAt datetime2 NOT NULL DEFAULT dbo.GetEnvDate());
       CREATE TABLE dbo.AsinHistory(AsinId varchar(50),[Date] date,Price decimal(18,2),Mrp decimal(18,2),
         BSR int,SubBSR int,Rating decimal(3,2),ReviewCount int,Source nvarchar(50),PRIMARY KEY(AsinId,[Date]));
     `);
     const textColumns = ['Title','ParentAsin','Category','Brand','SubBSRCategory','ImageUrl','Images','BulletPointsText',
       'SoldBy','SoldBySec','AllOffers','SellerExternalId','CategoryPath','VariantImages','Dimensions','BuyBoxes','DealBadge',
       'DealType','DealAccessType','DealPercentClaimed','Manufacturer','AvailabilityStatus','ScrapeStatus','LastScrapeStatus',
-      'LastSyncSource','ProductDescription','TitleGrade','TitleIssues','TitleRecommendations','TitleDetails','BulletGrade',
+      'LastScrapeError','LastSyncSource','ProductDescription','TitleGrade','TitleIssues','TitleRecommendations','TitleDetails','BulletGrade',
       'BulletIssues','BulletRecommendations','BulletDetails','ImageGrade','ImageIssues','ImageRecommendations','ImageDetails',
       'DescriptionGrade','DescriptionIssues','DescriptionRecommendations','DescriptionDetails','LQSGrade'];
     const integerColumns = ['BSR','SubBSR','ReviewCount','ImagesCount','BulletPoints','DiscountPercentage','VideoCount',
@@ -89,6 +96,8 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
       await assert.rejects(store.admit({ sellerId: 's1', userId: 'manager' }), error => error.code === 'seller_sync_schema_unavailable');
       assert.equal((await pool.request().query('SELECT COUNT(*) AS n FROM dbo.LiveSyncRuns;')).recordset[0].n, 0);
     });
+    await require('../migrations/113_scraper_job_leases').up(pool);
+    await require('../migrations/148_featured_offer_merchant').up(pool);
     await require('../migrations/114_seller_live_sync_runs').up();
     await require('../migrations/114_seller_live_sync_runs').up();
 
@@ -107,7 +116,7 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
       getRemaining: async () => transport.remaining, recordRequest: async () => transport.remaining-- > 0,
       setPolicyFromHeader: () => {}, cooldownAfter429: async () => {},
     });
-    replace('../services/playwrightScraperService', { scrapeAsin: async code => { transport.browserRequests.push(code); return transport.browserHook ? transport.browserHook(code) : null; } });
+    replace('../services/playwrightScraperService', { close: async () => {}, scrapeAsin: async code => { transport.browserRequests.push(code); return transport.browserHook ? transport.browserHook(code) : null; } });
     replace('../services/SystemLogService', { log: async () => {} });
     replace('../controllers/notificationController', { createNotification: async () => {} });
     replace('../services/socketService', { getIo: () => ({ emit: (...args) => transport.emitted.push(args) }) });
@@ -116,7 +125,7 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
       const service = new LiveDataSyncService();
       service._config.maxRetries = 1;
       service._config.retryDelay = 0;
-      service._config.scraperEnrichment = false;
+      service._delay = ms => new Promise(resolve => setTimeout(resolve, Math.min(10, ms)));
       service._config.fallbackToScraperOnTpd = false;
       service._selectBestCred = () => transport.noCredential ? null : 'test-credential';
       service._getCredInfo = () => ({ marketplace: 'amazon.in', partnerTag: 'test-tag' });
@@ -132,6 +141,8 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
     }
     async function reset() {
       await pool.request().query(`
+        DELETE dbo.ScrapeJobDetails;
+        DELETE dbo.ScrapeJobHistory;
         DELETE dbo.SellerLiveSyncItems;
         DELETE dbo.LiveSyncSellerDetails;
         DELETE dbo.LiveSyncRuns;
@@ -331,7 +342,7 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
     await t.test('full fallback counts once and late data cannot write after parent lease invalidation', async () => {
       await reset();
       transport.noCredential = true;
-      transport.browserHook = async () => ({ title: 'Fallback product', currentPrice: 155, mrp: 199, rating: 4, reviewCount: 10, hasAplus: true });
+      transport.browserHook = async () => ({ soldBy: 'Captured Merchant', title: 'Fallback product', currentPrice: 155, mrp: 199, rating: 4, reviewCount: 10, hasAplus: true });
       const successful = newService();
       successful._config.fallbackToScraperOnTpd = true;
       const result = await successful.syncSellerLiveData('s1', { userId: 'manager', asinCodes: [codes[0]] });
@@ -339,11 +350,14 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
       assert.deepEqual([result.updatedAsins, result.failedAsins, result.pendingAsinsCount], [1, 0, 0]);
       assert.equal(result.pausedReason, null);
       assert.equal(await priceOf('a1'), 155);
+      assert.deepEqual(transport.browserRequests, [codes[0]]);
+      const child = (await pool.request().query('SELECT JobType,ParentLiveRunId FROM dbo.ScrapeJobHistory;')).recordset;
+      assert.deepEqual(child, [{ JobType: 'API_FALLBACK', ParentLiveRunId: result.runId }]);
       await reset();
       transport.noCredential = true;
       transport.browserHook = async () => {
         await pool.request().query("UPDATE dbo.LiveSyncRuns SET LeaseExpiresAt=DATEADD(second,-1,SYSUTCDATETIME()) WHERE SellerScopeId='s1' AND Status='RUNNING';");
-        return { title: 'Late fallback product', currentPrice: 777, rating: 5, reviewCount: 99, hasAplus: true };
+        return { soldBy: 'Captured Merchant', title: 'Late fallback product', currentPrice: 777, rating: 5, reviewCount: 99, hasAplus: true };
       };
       const late = newService();
       late._config.fallbackToScraperOnTpd = true;

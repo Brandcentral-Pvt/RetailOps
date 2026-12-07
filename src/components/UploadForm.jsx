@@ -1,6 +1,5 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import axios from 'axios';
-import { sellerApi, marketSyncApi } from '../services/api';
 import '../App.css';
 
 const UploadForm = () => {
@@ -9,57 +8,15 @@ const UploadForm = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [uploadStatus, setUploadStatus] = useState(null);
   const [errors, setErrors] = useState([]);
-  const [uploadType, setUploadType] = useState('monthly'); // 'monthly', 'octoparse', or 'ads'
-  const [sellers, setSellers] = useState([]);
-  const [selectedSeller, setSelectedSeller] = useState('');
-  const [isFetchingSellers, setIsFetchingSellers] = useState(false);
-
-  useEffect(() => {
-    if (uploadType === 'octoparse') {
-      fetchSellers();
-    }
-  }, [uploadType]);
-
-  const fetchSellers = async () => {
-    setIsFetchingSellers(true);
-    try {
-      const response = await sellerApi.getAll();
-      let extractedSellers = [];
-      
-      if (response) {
-        if (response.success && response.data) {
-          extractedSellers = response.data.sellers || (Array.isArray(response.data) ? response.data : []);
-        } else if (response.sellers && Array.isArray(response.sellers)) {
-          extractedSellers = response.sellers;
-        } else if (Array.isArray(response)) {
-          extractedSellers = response;
-        } else if (response.data && Array.isArray(response.data)) {
-          extractedSellers = response.data;
-        }
-      }
-      
-      setSellers(extractedSellers);
-    } catch (err) {
-      console.error('Failed to fetch sellers:', err);
-      setErrors(['Failed to load sellers. Please try again.']);
-    } finally {
-      setIsFetchingSellers(false);
-    }
-  };
-
+  const [uploadType, setUploadType] = useState('monthly');
   const validateFile = (selectedFile) => {
     const validExcelTypes = ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.ms-excel'];
-    const isJson = selectedFile.type === 'application/json' || selectedFile.name.endsWith('.json');
     const isExcel = validExcelTypes.includes(selectedFile.type);
 
     if (uploadType === 'monthly' && !isExcel) {
       return 'Only Excel files (.xlsx, .xls) are accepted for monthly data';
     }
     
-    if (uploadType === 'octoparse' && !isJson) {
-      return 'Only JSON files are accepted for Octoparse sync';
-    }
-
     const isCsv = selectedFile.name.toLowerCase().endsWith('.csv') || selectedFile.type === 'text/csv';
     if (uploadType === 'ads' && !isCsv) {
       return 'Only CSV files are accepted for Advertising Performance';
@@ -94,18 +51,14 @@ const UploadForm = () => {
     // Validate inputs
     const fileError = file ? validateFile(file) : 'Please select a file';
     let monthError = null;
-    let sellerError = null;
 
     if (uploadType === 'monthly') {
       monthError = validateMonth(month);
-    } else {
-      if (!selectedSeller) sellerError = 'Please select a seller';
     }
 
     const validationErrors = [];
     if (fileError) validationErrors.push(fileError);
     if (monthError) validationErrors.push(monthError);
-    if (sellerError) validationErrors.push(sellerError);
 
     if (validationErrors.length > 0) {
       setErrors(validationErrors);
@@ -128,7 +81,7 @@ const UploadForm = () => {
           message: `✅ Uploaded Successfully: ${res.data.inserted} records added.`,
           details: res.data
         });
-      } else if (uploadType === 'ads') {
+      } else {
         const formData = new FormData();
         formData.append('file', file);
         formData.append('reportType', 'daily');
@@ -146,19 +99,10 @@ const UploadForm = () => {
           message: `✅ Ads Import Complete: ${axiosRes.data.processed} entries updated.`,
           details: axiosRes.data
         });
-      } else {
-        // Octoparse manual sync
-        const response = await marketSyncApi.uploadOctoparseJson(file, selectedSeller);
-        setUploadStatus({
-          type: 'success',
-          message: `✅ Sync Completed: ${response.message}`,
-          details: response.data
-        });
       }
       
       setFile(null);
       setMonth('');
-      // Keep selectedSeller for convenience if uploading multiple files for same seller
     } catch (err) {
       console.error("❌ Upload error:", err);
       setUploadStatus({
@@ -216,18 +160,7 @@ const UploadForm = () => {
             Monthly Sales
           </button>
           <button 
-            className={`btn ${uploadType === 'octoparse' ? 'btn-primary' : 'btn-outline-primary'}`}
-            onClick={() => {
-              setUploadType('octoparse');
-              setFile(null);
-              setErrors([]);
-              setUploadStatus(null);
-            }}
-          >
-            Octoparse Sync
-          </button>
-          <button 
-            className={`btn ${uploadType === 'ads' ? 'btn-primary' : 'btn-outline-primary'}`}
+            className={`btn ${'btn-primary'}`}
             onClick={() => {
               setUploadType('ads');
               setFile(null);
@@ -254,55 +187,21 @@ const UploadForm = () => {
         </div>
       )}
 
-      {/* Seller Selection (Octoparse only) */}
-      {uploadType === 'octoparse' && (
-        <div className="form-group pb-3">
-          <label className="form-label d-flex justify-content-between align-items-center">
-            <span>🏪 Select Seller</span>
-            {selectedSeller && (
-              <button 
-                className="btn btn-link p-0 text-primary smallest fw-bold border-0" 
-                style={{ fontSize: '10px', textDecoration: 'none' }}
-                onClick={() => {
-                   // This assumes we have a way to trigger the Global ASIN Add
-                   // For now, let's just make it clear they can add ASINs
-                   window.location.href = '/inventory?add=true&sellerId=' + selectedSeller;
-                }}
-              >
-                + ADD ASINS TO THIS SELLER
-              </button>
-            )}
-          </label>
-          <select 
-            className={`form-select ${errors.some(e => e.includes('seller')) ? 'is-invalid' : ''}`}
-            value={selectedSeller}
-            onChange={(e) => setSelectedSeller(e.target.value)}
-            disabled={isFetchingSellers}
-          >
-            <option value="">Choose a seller for sync...</option>
-            {sellers.map(s => (
-              <option key={s._id} value={s._id}>{s.name} ({s.marketplace})</option>
-            ))}
-          </select>
-          {isFetchingSellers && <small className="text-muted">Loading sellers...</small>}
-        </div>
-      )}
-
       {/* File Upload */}
       <div className="form-group">
         <label className="form-label">
           {uploadType === 'monthly' ? '📄 Select Excel File' : 
-           uploadType === 'ads' ? '📄 Select Ads CSV File' : '📄 Select Octoparse JSON File'}
+           '📄 Select Ads CSV File'}
         </label>
         <div className="upload-area" onClick={() => document.getElementById('fileInput').click()}>
           <div className="upload-icon">
             <i className={`bi ${
               uploadType === 'monthly' ? 'bi-file-earmark-spreadsheet' : 
-              uploadType === 'ads' ? 'bi-file-earmark-bar-graph' : 'bi-filetype-json'}`} 
+              'bi-file-earmark-bar-graph'}`} 
               style={{ 
                 fontSize: '48px', 
                 color: uploadType === 'monthly' ? 'var(--color-success-500)' : 
-                       uploadType === 'ads' ? 'var(--color-indigo-500)' : 'var(--color-primary-500)' 
+                       'var(--color-indigo-500)' 
               }}
             ></i>
           </div>
@@ -311,7 +210,7 @@ const UploadForm = () => {
           </p>
           <p className="upload-hint">
             {uploadType === 'monthly' ? 'Excel files only (.xlsx, .xls)' : 
-             uploadType === 'ads' ? 'CSV files only (.csv)' : 'JSON files only (.json)'}
+             'CSV files only (.csv)'}
           </p>
           <input
             id="fileInput"
@@ -319,7 +218,7 @@ const UploadForm = () => {
             className="d-none"
             onChange={handleFileChange}
             accept={uploadType === 'monthly' ? ".xlsx,.xls" : 
-                    uploadType === 'ads' ? ".csv" : ".json"}
+                    ".csv"}
           />
         </div>
         {file && (
@@ -355,18 +254,18 @@ const UploadForm = () => {
         <button
           className={`btn btn-primary ${isLoading ? 'disabled' : ''}`}
           onClick={handleUpload}
-          disabled={isLoading || !file || (uploadType === 'monthly' && !month) || (uploadType === 'octoparse' && !selectedSeller)}
+          disabled={isLoading || !file || (uploadType === 'monthly' && !month)}
           style={{ flex: 1 }}
         >
           {isLoading ? (
             <>
               <span className="icon-[svg-spinners--eclipse] me-2" aria-hidden="true"></span>
-              {uploadType === 'monthly' ? 'Uploading...' : uploadType === 'ads' ? 'Importing Ads...' : 'Syncing...'}
+              {uploadType === 'monthly' ? 'Uploading...' : 'Importing Ads...'}
             </>
           ) : (
             <>
-              <i className={`bi ${uploadType === 'monthly' ? 'bi-cloud-arrow-up' : uploadType === 'ads' ? 'bi-file-earmark-bar-graph' : 'bi-arrow-repeat'} me-2`}></i>
-              {uploadType === 'monthly' ? 'Upload Data' : uploadType === 'ads' ? 'Import Ads CSV' : 'Start Octoparse Sync'}
+              <i className={`bi ${uploadType === 'monthly' ? 'bi-cloud-arrow-up' : 'bi-file-earmark-bar-graph'} me-2`}></i>
+              {uploadType === 'monthly' ? 'Upload Data' : 'Import Ads CSV'}
             </>
           )}
         </button>
@@ -400,19 +299,12 @@ const UploadForm = () => {
             <li>Required columns: ASIN, Ordered Revenue, Ordered Units</li>
             <li>Ensure all ASINs exist in master product data</li>
           </ul>
-        ) : uploadType === 'ads' ? (
+        ) : (
           <ul className="text-sm text-muted mb-0" style={{ paddingLeft: 'var(--space-4)' }}>
             <li>File format: CSV (.csv) containing daily ad performance</li>
             <li>Requires: date, asin, sku, metrics.sales, metrics.spend, etc.</li>
             <li>System aggregates these into dynamic historical trends</li>
             <li>Ensures target ASINs are mapped correctly in master database</li>
-          </ul>
-        ) : (
-          <ul className="text-sm text-muted mb-0" style={{ paddingLeft: 'var(--space-4)' }}>
-            <li>File format: JSON (.json) exported from Octoparse</li>
-            <li>Size limit: 20 MB</li>
-            <li>Structure: Array of objects with field RT/Rating, ASIN, etc.</li>
-            <li>Maps directly to ASIN metrics including Rating breakdown.</li>
           </ul>
         )}
       </div>

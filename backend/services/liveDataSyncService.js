@@ -4,9 +4,9 @@ const creatorsApiRateGate = require('./creatorsApiRateGate');
 const SystemLogService = require('./SystemLogService');
 const notificationController = require('../controllers/notificationController');
 const listingQualityService = require('./listingQualityService');
-const playwrightScraperService = require('./playwrightScraperService');
+const playwrightScraperRunner = require('./playwrightScraperRunner');
+const { classifyFeaturedOffer, extractFeaturedOffer } = require('../utils/buyBoxUtils');
 const asinCompletenessService = require('./asinCompletenessService');
-const { isBuyBoxWinner } = require('../utils/buyBoxUtils');
 const {randomUUID}=require('node:crypto');
 const bbxObservation=require('./catalog/buyBoxObservation');
 const { asinUsableSqlFor } = require('../utils/asinUtils');
@@ -42,6 +42,17 @@ function isValidAsinCode(code) {
     return typeof code === 'string' && ASIN_CODE_REGEX.test(code);
 }
 
+// A response can contain only its requested ASIN, URLs or empty SDK resource objects.
+function hasCatalogData(item) {
+    const hasValue = value => {
+        if (value == null) return false;
+        if (typeof value === 'object') return Object.values(value).some(hasValue);
+        return typeof value !== 'string' || value.trim().length > 0;
+    };
+    return ['itemInfo', 'images', 'offersV2', 'buyBoxes', 'browseNodeInfo', 'customerReviews',
+        'productName', 'stock', 'deals'].some(key => hasValue(item?.[key]));
+}
+
 class LiveDataSyncService extends EventEmitter {
     constructor() {
         super();
@@ -52,13 +63,11 @@ class LiveDataSyncService extends EventEmitter {
             requestDelay: 1100,            // 1.1s between requests (API limit = 1 TPS)
             sellerDelay: 2000,            // 2s between sellers
             maxRetries: 3,
+            fallbackToScraperOnTpd: process.env.LIVE_SYNC_FALLBACK_TO_SCRAPER === 'true',
             retryDelay: 3000,
             rateLimitPerSecond: 1,        // API rate = 1 TPS per account
             tpdLimit: 8600,               // Daily limit = 8640 TPD, leave 40 buffer
             maxConcurrency: 1,            // One seller at a time
-            scraperEnrichment: process.env.LIVE_SYNC_SCRAPER_ENRICHMENT === 'true',
-            scraperTimeout: parseInt(process.env.LIVE_SYNC_SCRAPER_TIMEOUT || '25000', 10),
-            fallbackToScraperOnTpd: process.env.LIVE_SYNC_FALLBACK_TO_SCRAPER === 'true',
         };
 
         this._sdkClients = new Map();          // credId -> DefaultApi instance (cached SDK client)
@@ -262,6 +271,7 @@ class LiveDataSyncService extends EventEmitter {
                 this.activeSyncs.set(run.sellerId, { runId: run.runId, status: 'RUNNING', totalAsins: initial.length });
                 this.emit('liveSync:started', { sellerId: run.sellerId, runId: run.runId, totalAsins: initial.length });
                 const batches = this._createBatches(initial, this._config.maxPerRequest);
+                const attempted = new Set();
                 for (const original of batches) {
                     await this._assertRun();
                     const batch = await this._freshLiveBatch(original);
@@ -276,19 +286,17 @@ class LiveDataSyncService extends EventEmitter {
                             reason = error.code;
                             break;
                         }
-                        for (const asin of batch) await this._sellerRuns.mark(run, asin.Id, 'FAILED', 'seller_sync_failed');
+                        // Provider retries exhausted. These pending rows go through the same durable fallback.
                     }
+                    for (const asin of batch) attempted.add(asin.Id);
                     const progress = await this._sellerRuns.get(run.sellerId, run.runId);
                     this.emit('liveSync:progress', { sellerId: run.sellerId, runId: run.runId, ...progress.progress });
                 }
-                if (reason && this._config.fallbackToScraperOnTpd) {
-                    const pending = (await this._sellerRuns.items(run)).filter(a => a.Status === 'PENDING').map(a => a.AsinCode);
-                    await this._scrapeFallbackForSeller(run.sellerId, pending, null, run.sellerName);
-                    const remaining = await this._sellerRuns.items(run);
-                    if (!remaining.some(item => item.Status === 'PENDING')) {
-                        reason = remaining.some(item => item.Status === 'FAILED') ? 'seller_sync_failed' : null;
-                    }
-                }
+                const pending = (await this._sellerRuns.items(run)).filter(a => a.Status === 'PENDING');
+                const fallback = reason && !this._config.fallbackToScraperOnTpd
+                    ? pending.filter(a => attempted.has(a.Id)) : pending;
+                if (fallback.length) await this._runScraperFallback(run, fallback);
+                if (fallback.length === pending.length) reason = null;
                 await this._assertRun();
                 const completed = (await this._sellerRuns.items(run)).filter(a => a.Status === 'COMPLETED');
                 await this._triggerPostSync(run.sellerId, completed);
@@ -374,14 +382,14 @@ class LiveDataSyncService extends EventEmitter {
         return this._sellerRuns.transaction(async (tx, db) => {
             await this._sellerRuns.fence(run, tx, { lock: true });
             const item = await this._sellerRuns.item(run, asinId, tx);
-            if ((complete && item.Status !== 'PENDING') || (!complete && item.Status !== 'COMPLETED')) return false;
+            if (item.Status !== 'PENDING') return false;
             const eligible = (await db.request().input('asinId', sql.VarChar(50), asinId)
                 .input('sellerId', sql.VarChar(50), sellerId).input('code', sql.NVarChar(100), item.AsinCode)
                 .query(`SELECT * FROM dbo.Asins WITH(UPDLOCK,HOLDLOCK) WHERE Id=@asinId AND SellerId=@sellerId
                     AND AsinCode=@code AND SellerPauseOwned=0 AND (Status IS NULL OR Status NOT IN('Archived','Inactive','Paused'))
                     AND (Marketplace IS NULL OR LOWER(Marketplace) LIKE 'amazon%');`)).recordset[0];
             if (!eligible) {
-                if (complete) await this._sellerRuns.mark(run, asinId, 'SKIPPED', 'seller_sync_item_ineligible', tx);
+                await this._sellerRuns.mark(run, asinId, 'SKIPPED', 'seller_sync_item_ineligible', tx);
                 return false;
             }
             await write(tx, db, eligible);
@@ -1014,161 +1022,6 @@ class LiveDataSyncService extends EventEmitter {
     }
 
     // ============================================
-    // Internal: Playwright Scraper Enrichment for a batch
-    // Scrapes rating, reviewCount, hasAplus concurrently (or FULL product data
-    // when opts.full=true) for API-inaccessible ASINs. Concurrency is capped by
-    // the scraper service semaphore (SCRAPER_CONCURRENT_PAGES). Never throws —
-    // failures are collected as missing entries. Returns Map<asinCode, data>.
-    // ============================================
-    async _scrapeEnrichmentBatch(codes, opts = {}) {
-        const results = new Map();
-        const errors = new Map();
-        await Promise.allSettled(
-            codes.map(async (code) => {
-                try {
-                    await this._assertRun();
-                    const r = await playwrightScraperService.scrapeAsin(code, opts);
-                    if (r && r.title) {
-                        results.set(code, opts.full ? r : {
-                            rating: r.rating ?? null,
-                            reviewCount: r.reviewCount ?? null,
-                            hasAplus: r.hasAplus ?? false,
-                        });
-                    } else {
-                        errors.set(code, 'NO_TITLE');
-                    }
-                } catch (e) {
-                    errors.set(code, e.message);
-                }
-            }),
-        );
-        await this._assertRun();
-        return { results, errors };
-    }
-
-    // ============================================
-    // Internal: Apply scraped rating/review/hasAplus to Asins + today's history
-    // Runs AFTER the API batch write, so scraped values always win without
-    // clobbering API-provided fields.
-    // ============================================
-    async _applyScrapeEnrichment(results, ownerSellerId) {
-        if (!(results instanceof Map) || !results.size) return;
-        const { run } = await this._assertRun();
-        const items = (await this._sellerRuns.items(run)).filter(a => a.Status === 'COMPLETED');
-        for (const item of items) {
-            const d = results.get(item.AsinCode);
-            if (!d) continue;
-            try {
-                await this._withLiveWrite(item.Id, ownerSellerId, async (tx, db) => {
-                    const updated = await db.request().input('id', sql.VarChar(50), item.Id)
-                        .input('rating', sql.Decimal(3, 2), d.rating)
-                        .input('reviewCount', sql.Int, d.reviewCount).input('hasAplus', sql.Bit, d.hasAplus)
-                        .query(`UPDATE dbo.Asins SET Rating=ISNULL(@rating,Rating),ReviewCount=ISNULL(@reviewCount,ReviewCount),
-                            HasAplus=ISNULL(@hasAplus,HasAplus),UpdatedAt=dbo.GetEnvDate() WHERE Id=@id;`);
-                    if (updated.rowsAffected[0] !== 1) throw syncError('seller_sync_write_conflict', 'The catalog item could not be committed.', 409);
-                    await this._upsertAsinHistory(tx, item.Id, { rating: d.rating, reviewCount: d.reviewCount, source: 'LIVE' });
-                }, { complete: false });
-            } catch (error) {
-                if (this._isRunStop(error)) throw error;
-                // Optional rating enrichment does not undo the already
-                // committed API result or claim that an enrichment write won.
-                console.warn('[liveDataSync] Optional enrichment was not applied');
-            }
-        }
-    }
-
-    // ============================================
-    // Internal: Write FULL scraped product data (API-inaccessible ASINs)
-    // ============================================
-    async _applyFullScrape(results,ownerSellerId) {
-        if (!(results instanceof Map) || results.size === 0) return;
-        const { run } = await this._assertRun();
-        const items = (await this._sellerRuns.items(run)).filter(a => a.Status === 'PENDING');
-        for (const item of items) {
-            const code = item.AsinCode;
-            const d = results.get(code);
-            if (!d) continue;
-            try {
-                await this._withLiveWrite(item.Id, ownerSellerId, async (transaction, pool) => {
-                const hasDeal = !!(d.dealBadge && d.dealBadge.trim() && !/no deal/i.test(d.dealBadge));
-                const dealBadge = (d.dealBadge ?? '').toString().trim().slice(0, 100);
-                const updated = await pool.request()
-                    .input('id', sql.VarChar, item.Id)
-                    .input('title', sql.NVarChar(sql.MAX), d.title)
-                    .input('currentPrice', sql.Decimal(18, 2), d.currentPrice)
-                    .input('mrp', sql.Decimal(18, 2), d.mrp)
-                    .input('discount', sql.Int, d.discountPercentage)
-                    .input('rating', sql.Decimal(3, 2), d.rating)
-                    .input('reviewCount', sql.Int, d.reviewCount)
-                    .input('hasAplus', sql.Bit, d.hasAplus ? 1 : 0)
-                    .input('mainImage', sql.NVarChar(sql.MAX), d.imageUrl)
-                    .input('imageCount', sql.Int, d.imagesCount)
-                    .input('mainCategory', sql.NVarChar, d.category)
-                    .input('brand', sql.NVarChar, d.brand)
-                    .input('availability', sql.NVarChar, d.availability)
-                    .input('soldBy', sql.NVarChar, d.soldBy)
-                    .input('hasDeal', sql.Bit, hasDeal ? 1 : 0)
-                    .input('dealBadge', sql.NVarChar, dealBadge)
-                    .input('dealType', sql.NVarChar, dealBadge.slice(0, 50))
-                    .input('mainBSR', sql.Int, d.bsr)
-                    .input('subBSR', sql.Int, d.subBsr)
-                    .input('subBSRCategory', sql.NVarChar(255), d.subBsrCategory)
-                    .input('bulletPointCount', sql.Int, Array.isArray(d.bulletPoints) ? d.bulletPoints.length : 0)
-                    .input('bulletPoints', sql.NVarChar(sql.MAX), Array.isArray(d.bulletPoints) ? JSON.stringify(d.bulletPoints) : (d.bulletPointsText || null))
-                    .input('description', sql.NVarChar(sql.MAX), d.description || null)
-                    .query(`
-                        UPDATE Asins SET
-                            Title = ISNULL(@title, Title),
-                            CurrentPrice = ISNULL(NULLIF(@currentPrice, 0), CurrentPrice),
-                            Mrp = ISNULL(@mrp, Mrp),
-                            DiscountPercentage = ISNULL(@discount, DiscountPercentage),
-                            Rating = ISNULL(NULLIF(@rating, 0), Rating),
-                            ReviewCount = ISNULL(@reviewCount, ReviewCount),
-                            HasAplus = ISNULL(@hasAplus, HasAplus),
-                            ImageUrl = ISNULL(@mainImage, ImageUrl),
-                            ImagesCount = ISNULL(@imageCount, ImagesCount),
-                            Category = ISNULL(@mainCategory, Category),
-                            Brand = ISNULL(@brand, Brand),
-                            AvailabilityStatus = ISNULL(@availability, AvailabilityStatus),
-                            SoldBy = ISNULL(@soldBy, SoldBy),
-                            HasDeal = ISNULL(@hasDeal, HasDeal),
-                            DealBadge = ISNULL(@dealBadge, DealBadge),
-                            DealType = ISNULL(@dealType, DealType),
-                            BSR = ISNULL(NULLIF(@mainBSR, 0), BSR),
-                            SubBSR = ISNULL(NULLIF(@subBSR, 0), SubBSR),
-                            SubBSRCategory = ISNULL(@subBSRCategory, SubBSRCategory),
-                            BulletPoints = ISNULL(NULLIF(@bulletPointCount, 0), BulletPoints),
-                            BulletPointsText = ISNULL(@bulletPoints, BulletPointsText),
-                            ProductDescription = ISNULL(NULLIF(@description, ''), ProductDescription),
-                            ScrapeStatus = 'COMPLETED',
-                            LastScrapeStatus = 'COMPLETED',
-                            LastScrapedAt = dbo.GetEnvDate(),
-                            LastSyncSource = 'SCRAPER',
-                            UpdatedAt = dbo.GetEnvDate()
-                        WHERE Id = @id
-                    `);
-
-                if (updated.rowsAffected[0] !== 1) throw syncError('seller_sync_write_conflict', 'The catalog item could not be committed.', 409);
-
-                // Record today's history snapshot for the full-scraped ASIN
-                await this._upsertAsinHistory(transaction, item.Id, {
-                    price: d.currentPrice,
-                    mrp: d.mrp,
-                    bsr: d.bsr,
-                    subBsr: d.subBsr,
-                    rating: d.rating,
-                    reviewCount: d.reviewCount,
-                    source: 'SCRAPER'
-                });
-                });
-            } catch (error) {
-                if (this._isRunStop(error)) throw error;
-                await this._sellerRuns.mark(run, item.Id, 'FAILED', 'seller_sync_write_failed');
-            }
-        }
-    }
-
-    // ============================================
     // Internal: Upsert today's AsinHistory snapshot
     // One row per ASIN per day — price, MRP, BSR, SubBSR, rating, reviews.
     // ============================================
@@ -1262,30 +1115,21 @@ class LiveDataSyncService extends EventEmitter {
         }
         if (!data) throw lastError || new Error('Provider response unavailable');
         await this._assertRun();
-        const items = data.itemsResult?.items || [];
-        const fallback = [];
-        const updated = [];
+        const items = Array.isArray(data.itemsResult?.items) ? data.itemsResult.items : [];
+        const byCode = new Map();
+        for (const item of items) {
+            if (item?.asin) byCode.set(item.asin, byCode.has(item.asin) ? null : item);
+        }
         for (const asin of batch) {
-            const item = items.find(i => i.asin === asin.AsinCode);
-            if (!item) { fallback.push(asin); continue; }
+            const item = byCode.get(asin.AsinCode);
+            if (!hasCatalogData(item)) continue;
             try {
-                if (await this._updateAsinFromLiveSync(asin.Id, sellerId, item, asin, null, sellerName,offerCapture)) updated.push(asin.AsinCode);
+                // Preserve usable API fields even when only the winning offer needs a page read.
+                await this._updateAsinFromLiveSync(asin.Id, sellerId, item, asin, null, sellerName,
+                    offerCapture, { complete: Boolean(extractFeaturedOffer(item)) });
             } catch (error) {
                 if (this._isRunStop(error)) throw error;
                 await this._sellerRuns.mark(run, asin.Id, 'FAILED', 'seller_sync_write_failed');
-            }
-        }
-        // All applies finish before the run can become terminal. Each write
-        // repeats actor, seller, lifecycle, item scope and lease validation.
-        if (this._config.scraperEnrichment && updated.length) {
-            const { results } = await this._scrapeEnrichmentBatch([...new Set(updated)]);
-            await this._applyScrapeEnrichment(results, sellerId);
-        }
-        if (fallback.length) {
-            const { results } = await this._scrapeEnrichmentBatch([...new Set(fallback.map(a => a.AsinCode))], { full: true });
-            await this._applyFullScrape(results, sellerId);
-            for (const asin of fallback) {
-                if (!results.has(asin.AsinCode)) await this._sellerRuns.mark(run, asin.Id, 'FAILED', 'seller_sync_provider_missing');
             }
         }
     }
@@ -1295,7 +1139,7 @@ class LiveDataSyncService extends EventEmitter {
     // ============================================
     // 🔥 KEY: Update ALL Fields EXCEPT A+ and Rating Breakdown
     // ============================================
-    async _updateAsinFromLiveSync(asinId, sellerId, item, asinRecord = null, scrapeData = null, sellerName = null,offerCapture=null) {
+    async _updateAsinFromLiveSync(asinId, sellerId, item, asinRecord = null, scrapeData = null, sellerName = null,offerCapture=null, writeOptions) {
         return this._withLiveWrite(asinId, sellerId, async (transaction, _db, current) => {
             asinRecord = current;
 
@@ -1366,13 +1210,14 @@ class LiveDataSyncService extends EventEmitter {
                 .input('dimensions', sql.NVarChar(sql.MAX), JSON.stringify(extracted.dimensions))
                 .input('buyBoxes', sql.NVarChar(sql.MAX), JSON.stringify(extracted.buyBoxes))
                 .input('soldBy', sql.NVarChar, extracted.soldBy)
+                .input('featuredMerchant', sql.VarChar(50), extracted.featuredOfferMerchantId)
                 .input('soldBySec', sql.NVarChar, extracted.soldBySec)
-                .input('buyBoxWin', sql.Bit, extracted.buyBoxWin ? 1 : 0)
+                .input('buyBoxWin', sql.Bit, extracted.buyBoxWin)
                 .input('allOffersJson', sql.NVarChar(sql.MAX), JSON.stringify(extracted.allOffers))
                 .query(`
                     UPDATE Asins SET
-                        Title = @title,
-                        ParentAsin = @parentAsin,
+                        Title = COALESCE(NULLIF(@title,''),Title),
+                        ParentAsin = COALESCE(@parentAsin,ParentAsin),
                         CurrentPrice = ISNULL(NULLIF(@currentPrice, 0), CurrentPrice),
                         Mrp = ISNULL(@mrp, Mrp),
                         Category = ISNULL(@mainCategory, Category),
@@ -1389,9 +1234,10 @@ class LiveDataSyncService extends EventEmitter {
                         BulletPoints = @bulletPointCount,
                         BulletPointsText = @bulletPoints,
 
-                        SoldBy = ISNULL(@soldBy, SoldBy),
+                        SoldBy = @soldBy,
+                        FeaturedOfferMerchantId = @featuredMerchant,
                         SoldBySec = ISNULL(@soldBySec, SoldBySec),
-                        BuyBoxWin = ISNULL(@buyBoxWin, BuyBoxWin),
+                        BuyBoxWin = @buyBoxWin,
                         AllOffers = @allOffersJson,
                         SellerExternalId = ISNULL(@sellerId, SellerExternalId),
                         CategoryPath = ISNULL(@categoryPath, CategoryPath),
@@ -1410,8 +1256,8 @@ class LiveDataSyncService extends EventEmitter {
                         DiscountPercentage = ISNULL(@discount, DiscountPercentage),
                         LastScrapedAt = dbo.GetEnvDate(),
                         LastSyncSource = 'LIVE',
-                        ScrapeStatus = 'COMPLETED',
-                        LastScrapeStatus = 'COMPLETED',
+                        ScrapeStatus = CASE WHEN @buyBoxWin IS NULL THEN 'PENDING' ELSE 'COMPLETED' END,
+                        LastScrapeStatus = CASE WHEN @buyBoxWin IS NULL THEN 'PENDING' ELSE 'COMPLETED' END,
                         UpdatedAt = dbo.GetEnvDate(),
                         AvailabilityStatus = ISNULL(@availability, AvailabilityStatus)
                     WHERE Id = @asinId AND SellerId=@ownerSellerId AND SellerPauseOwned=0
@@ -1437,7 +1283,7 @@ class LiveDataSyncService extends EventEmitter {
                 source: 'LIVE'
             });
 
-        });
+        }, writeOptions);
     }
 
     // ============================================
@@ -1565,7 +1411,7 @@ class LiveDataSyncService extends EventEmitter {
 
         const buyBoxes = (item.offersV2?.listings || item.buyBoxes || []).map(l => ({
             buyBoxNumber: l.buyBoxNumber || 1,
-            isBuyBoxWinner: l.isBuyBoxWinner || false,
+            isBuyBoxWinner: l.isBuyBoxWinner === true,
             seller: l.merchantInfo?.name || l.seller || null,
             sellerId: l.merchantInfo?.id || l.sellerId || null,
             price: l.price?.money?.displayAmount || l.price,
@@ -1586,7 +1432,7 @@ class LiveDataSyncService extends EventEmitter {
             type: l.type
         }));
 
-        const buyBoxWinner = buyBoxes.find(b => b.isBuyBoxWinner) || buyBoxes[0];
+        const featured = extractFeaturedOffer(item);
 
         // ── New SDK fields ─────────────────────────────────────────
         const pi = item.itemInfo?.productInfo || {};
@@ -1650,9 +1496,10 @@ class LiveDataSyncService extends EventEmitter {
             variantImages,
             dimensions: item.dimensions || null,
             buyBoxes,
-            soldBy: buyBoxWinner?.seller || listing?.merchantInfo?.name || null,
+            soldBy: featured?.soldBy ?? null,
+            featuredOfferMerchantId: featured?.merchantId ?? null,
             soldBySec: buyBoxes.find(b => !b.isBuyBoxWinner && b.seller)?.seller || null,
-            buyBoxWin: isBuyBoxWinner(buyBoxWinner?.seller || listing?.merchantInfo?.name || null, sellerName),
+            buyBoxWin: classifyFeaturedOffer(featured || {}),
             allOffers: buyBoxes.map(b => ({
                 seller: b.seller,
                 price: b.priceAmount || 0,
@@ -1847,27 +1694,51 @@ class LiveDataSyncService extends EventEmitter {
         }
     }
 
-    /**
-   * Full scraper fallback when TPD/throttle hits — scrapes all pending ASINs
-   * using the in-house Playwright scraper (same as Ajio flow).
-   */
-  async _scrapeFallbackForSeller(sellerId, pendingAsinCodes, _stats, _sellerName = null) {
-    const { run } = await this._assertRun();
-    const pendingCodes = new Set(pendingAsinCodes);
-    const items = (await this._sellerRuns.items(run)).filter(a => a.Status === 'PENDING' && pendingCodes.has(a.AsinCode));
-    // Full fallback remains inside the parent's run and ownership fence. A
-    // separate rating-only scraper job is not proof of a live data refresh.
-    for (const original of this._createBatches(items, this._config.maxPerRequest)) {
-      const batch = await this._freshLiveBatch(original);
-      if (!batch.length) continue;
-      await this._sellerRuns.attempt(run, batch.map(a => a.Id));
-      const { results } = await this._scrapeEnrichmentBatch([...new Set(batch.map(a => a.AsinCode))], { full: true });
-      await this._applyFullScrape(results, sellerId);
-      for (const item of batch) {
-        if (!results.has(item.AsinCode)) await this._sellerRuns.mark(run, item.Id, 'FAILED', 'seller_sync_scraper_failed');
-      }
+    async _runScraperFallback(run, pending) {
+        // One exact, deduplicated selection per seller, including items omitted by a successful batch.
+        const valid = [];
+        for (const asin of pending) {
+            if (isValidAsinCode(asin.AsinCode)) valid.push(asin);
+            else await this._sellerRuns.mark(run, asin.Id, 'FAILED', 'invalid_asin_code');
+        }
+        for (const group of this._createBatches(valid, 100000)) {
+            let receipt;
+            while (!receipt) {
+                const asins = await this._freshLiveBatch(group);
+                if (!asins.length) break;
+                try {
+                    receipt = await playwrightScraperRunner.startJob({
+                        sellerId: run.sellerId, asins, userId: run.userId, jobType: 'API_FALLBACK', targetType: 'BULK',
+                        parentRunId: run.runId, parentLeaseToken: run.token,
+                    });
+                } catch (error) {
+                    if (error.code !== 'scraper_scope_busy') throw error;
+                    await this._delay(3000);
+                }
+            }
+            if (!receipt) continue;
+            if (!receipt.jobId) throw syncError('seller_sync_not_accepted', 'The fallback job was not accepted.', 409);
+            try {
+                for (;;) {
+                    await this._assertRun();
+                    const current = await playwrightScraperRunner.getJobStatus(receipt.jobId);
+                    if (!['QUEUED', 'RUNNING', 'CANCELLING'].includes(current.status)) break;
+                    await this._delay(3000);
+                }
+                const details = await playwrightScraperRunner.getJobDetails(receipt.jobId);
+                const byId = new Map(details.filter(d => d.SellerId === run.sellerId).map(d => [d.AsinId, d]));
+                for (const asin of group) {
+                    const detail = byId.get(asin.Id);
+                    if (!detail) continue; // _freshLiveBatch already marked newly ineligible rows.
+                    const status = detail.Status === 'COMPLETED' ? 'COMPLETED' : detail.Status === 'SKIPPED' ? 'SKIPPED' : 'FAILED';
+                    await this._sellerRuns.mark(run, asin.Id, status, status === 'COMPLETED' ? null : 'seller_sync_scraper_failed');
+                }
+            } catch (error) {
+                if (this._isRunStop(error) && !receipt.resumed) await playwrightScraperRunner.cancelJob(receipt.jobId, run.userId).catch(() => {});
+                throw error;
+            }
+        }
     }
-  }
 
   _createBatches(items, size) {
         const batches = [];

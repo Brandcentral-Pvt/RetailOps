@@ -320,7 +320,7 @@ for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 800 
 test('an idle global snapshot cannot announce success for the accepted run', async ({ page }) => {
   const state = await mockWorkspace(page); await open(page);
   await page.getByRole('button', { name: 'Seller operations', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Sync all sellers', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Live sync all sellers', exact: true }).click();
   await expect(page.getByText('Global live sync accepted. Following its recorded progress.', { exact: true })).toBeVisible();
   await expect(page.getByText('Global live sync running', { exact: true })).toBeVisible();
   await page.clock.fastForward(10100);
@@ -332,7 +332,7 @@ test('an idle global snapshot cannot announce success for the accepted run', asy
 test('a global completion event reads persisted partial counts before describing the outcome', async ({ page }) => {
   const state = await mockWorkspace(page); await open(page);
   await page.getByRole('button', { name: 'Seller operations', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Sync all sellers', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Live sync all sellers', exact: true }).click();
   await expect(page.getByText('Global live sync accepted. Following its recorded progress.', { exact: true })).toBeVisible();
   await expect(page.getByText('Global live sync running', { exact: true })).toBeVisible();
   state.globalStatus = { success: true, runId: 'global-run-one', status: 'COMPLETED', isRunning: false,

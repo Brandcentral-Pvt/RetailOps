@@ -32,6 +32,10 @@ on:
       - 'backend/services/dashboardOperationalRules.js'
       - 'backend/services/dashboardReadBudget.js'
       - 'backend/utils/sellerScope.js'
+      - 'backend/utils/*FeaturedOffer.js'
+      - 'backend/utils/buyBoxUtils.js'
+      - 'backend/testUtils/featuredOffer.node.cjs'
+      - 'tests/featured-offer-page.spec.js'
       - 'backend/utils/roleUtils.js'
       - 'backend/routes/sellerRoutes.js'
       - 'backend/routes/marketDataSyncRoutes.js'
@@ -150,8 +154,8 @@ jobs:
           node --check backend/migrations/114_seller_live_sync_runs.js
           node --check src/components/sellers/sellerSyncPresentation.mjs
           node --check src/components/sellers/sellerPresentation.mjs
-          node --test backend/testUtils/sellersPhase1.contract.node.cjs backend/testUtils/sellersPhase2.contract.node.cjs backend/testUtils/sellersPhase3.catalog.node.cjs backend/testUtils/sellersPhase4.import.contract.node.cjs backend/testUtils/sellersPhase4.catalog.contract.node.cjs backend/testUtils/sellersPhase4.fileReader.node.cjs backend/testUtils/sellersPhase5.intelligence.node.cjs backend/testUtils/sellersPhase6.access.node.cjs backend/testUtils/sellersPhase6.scraper.node.cjs backend/testUtils/sellersPhase6.live.node.cjs
-          node --test src/services/__tests__/sellerPresentation.test.mjs src/services/__tests__/sellerSourceLinks.test.mjs src/services/__tests__/sellerSyncPresentation.test.mjs src/services/__tests__/asinSyncAdmission.test.mjs
+          node --test backend/testUtils/enterpriseScraperScheduler.node.cjs backend/testUtils/featuredOffer.node.cjs backend/testUtils/sellersPhase1.contract.node.cjs backend/testUtils/sellersPhase2.contract.node.cjs backend/testUtils/sellersPhase3.catalog.node.cjs backend/testUtils/sellersPhase4.import.contract.node.cjs backend/testUtils/sellersPhase4.catalog.contract.node.cjs backend/testUtils/sellersPhase4.fileReader.node.cjs backend/testUtils/sellersPhase5.intelligence.node.cjs backend/testUtils/sellersPhase6.access.node.cjs backend/testUtils/sellersPhase6.scraper.node.cjs backend/testUtils/sellersPhase6.live.node.cjs
+          node --test src/services/__tests__/buyBoxPresentation.test.mjs src/services/__tests__/sellerPresentation.test.mjs src/services/__tests__/sellerSourceLinks.test.mjs src/services/__tests__/sellerSyncPresentation.test.mjs src/services/__tests__/asinSyncAdmission.test.mjs
         env:
           ADS_TEST_XLSX_MODULE: '/tmp/sellers-test-xlsx/node_modules/xlsx'
 
@@ -194,7 +198,7 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - name: Verify seller data engine, responsive workspace and shared sync callers
-        run: npx playwright test tests/sellers-phase2.spec.js tests/sellers-phase3.spec.js tests/sellers-phase4.spec.js tests/sellers-phase5.spec.js tests/sellers-phase6.spec.js tests/asin-manager-phase6-sync.spec.js tests/scraper-phase6-status.spec.js --max-failures=3
+        run: npx playwright test tests/featured-offer-page.spec.js tests/sellers-phase2.spec.js tests/sellers-phase3.spec.js tests/sellers-phase4.spec.js tests/sellers-phase5.spec.js tests/sellers-phase6.spec.js tests/asin-manager-phase6-sync.spec.js tests/scraper-phase6-status.spec.js --max-failures=3
       - uses: actions/upload-artifact@v4
         if: always()
         with:

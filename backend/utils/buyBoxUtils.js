@@ -2,10 +2,10 @@
 
 // Operational catalog ownership. Task recovery has its own dated, seller-scoped evidence rules.
 const VENDORS = Object.freeze({
-  A1WYWER0W24N8S: ['Cocoblu Retail', 'Cocblu Retail', 'Cocoblu', 'Cocblu', 'Cocoblu Retail India', 'Cocblu Retail India', 'Cocoblu India'],
-  A2AL6IVND0I91F: ['ETrade Online', 'ETrade'],
-  AJ6SIZC8YQDZX: ['Clicktech Retail', 'Clicktech India'],
-  AXOGFIT0PZZ7G: ['RetailEZ', 'RetailEZ India'],
+  A1WYWER0W24N8S: ['Cocoblu Retail'],
+  A2AL6IVND0I91F: ['ETrade Online'],
+  AJ6SIZC8YQDZX: ['Clicktech Retail'],
+  AXOGFIT0PZZ7G: ['RetailEZ'],
 });
 const SUFFIXES = ['', ' Private Limited', ' Private Ltd', ' Pvt Ltd', ' Pvt Limited'];
 const OWN_SELLERS = Object.values(VENDORS).flatMap(names => names.flatMap(name => SUFFIXES.map(suffix => name + suffix)));

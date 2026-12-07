@@ -120,9 +120,9 @@ async function mockWorkspace(page, options = {}) {
       state.calls.push({ kind: 'options', params: Object.fromEntries(params) });
       return state.failOptions ? send({ success: false, error: 'Manager directory unavailable.' }, 503) : send({ success: true, data: managers });
     }
-    if (path.startsWith('/api/market-sync/sync-all/') && method === 'POST') {
-      state.calls.push({ kind: 'sync', path, method, params: Object.fromEntries(params) });
-      return send({ success: true, message: 'Seller sync started.' });
+    if (path === '/api/scraper/scrape/start' && method === 'POST') {
+      state.calls.push({ kind: 'sync', path, method, body: request.postDataJSON() });
+      return send({ success: true, accepted: true, jobId: 'job-1', status: 'QUEUED', total: 3 });
     }
     if ((path === '/api/sellers' && method === 'POST') || (path.startsWith('/api/sellers/') && method === 'PUT')) {
       const payload = request.postDataJSON();
@@ -454,13 +454,13 @@ test('authorization changes close seller details and discard the former profile 
   } finally { profile.release(); auth.release(); }
 });
 
-test('seller detail synchronization passes the selected seller ID to the existing route', async ({ page }) => {
+test('seller detail synchronization passes the selected seller ID to the Playwright job route', async ({ page }) => {
   const state = await mockWorkspace(page);
   await openWorkspace(page);
   await openDetails(page);
   await details(page).getByRole('button', { name: 'Sync seller', exact: true }).click();
   await expect.poll(() => state.calls.filter(call => call.kind === 'sync')).toEqual([
-    { kind: 'sync', path: '/api/market-sync/sync-all/seller-1', method: 'POST', params: {} },
+    { kind: 'sync', path: '/api/scraper/scrape/start', method: 'POST', body: { sellerId: 'seller-1', asinIds: [], onlyMissing: false } },
   ]);
   expect(state.calls.some(call => call.path?.includes('/undefined'))).toBe(false);
 });

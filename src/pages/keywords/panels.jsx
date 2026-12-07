@@ -1,3 +1,4 @@
+import { observedFlag } from '../../utils/buyBoxPresentation.mjs';
 /**
  * Keyword Research — analysis panels.
  *
@@ -75,7 +76,7 @@ export const ProductCell = ({ item, onWatch, watched, onOpen, showKeyword }) => 
                     <span className="kw-rating"><StarFilled /> {Number(item.rating).toFixed(1)} · {int(item.reviewCount)} reviews</span>
                 ) : <span className="kw-muted">no rating</span>}
                 {isNum(item.mainBSR) ? <span className="kw-muted">BSR {int(item.mainBSR)}</span> : null}
-                {item.isBuyBoxWinner ? <Chip label="buy box" palette={{ 'BUY BOX': { bg: 'var(--bc-indigo-100)', fg: 'var(--bc-indigo-700)' } }} /> : null}
+                {observedFlag(item.isBuyBoxWinner) === true ? <Chip label="buy box" palette={{ 'BUY BOX': { bg: 'var(--bc-indigo-100)', fg: 'var(--bc-indigo-700)' } }} /> : null}
             </div>
             {Array.isArray(item.ourListings) && item.ourListings.length > 0 ? (
                 <div className="kw-ourline">

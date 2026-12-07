@@ -29,10 +29,11 @@ function registerProcessors() {
       const { sellerId, type, options } = job.data;
       logger.info(`Processing market sync for seller ${sellerId}`, { type });
 
-      // DISABLED: Octoparse replaced by Playwright scraper
-      if (type === 'octoparse') {
-        logger.warn('Octoparse sync type is disabled');
-        return { success: false, disabled: true };
+      // Drain already-persisted provider requests through the native workflow.
+      if (type === 'playwright' || type === 'octoparse') {
+        const { admitSellerScrape } = require('../services/sellerScrapeAdmission');
+        const selection = { asinIds: options?.asinIds || options?.targetAsins, asinCodes: options?.asinCodes || options?.asinFilter };
+        return admitSellerScrape(sellerId, options?.userId ?? job.data.userId ?? null, selection);
       }
 
       if (type === 'live') {
@@ -51,8 +52,8 @@ function registerProcessors() {
   if (kq) {
     kq.process(async (job) => {
       const { sellerId } = job.data;
-      const MarketSyncService = require('../services/marketDataSyncService');
-      return MarketSyncService.syncSellerFromKeepa(sellerId);
+      const inventoryTracker = require('../services/sellerInventoryTrackerService');
+      return inventoryTracker.syncSellerInventory(sellerId);
     });
   }
 

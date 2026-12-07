@@ -277,9 +277,11 @@ class ScraperJobStore {
           .input('soldBy', sql.NVarChar(255), soldBy).input('merchant', sql.VarChar(50), id).input('won', sql.Bit, won)
           .input('fallback', sql.Bit, fallback).input('status', sql.NVarChar(20), missingOffer ? 'FAILED' : 'COMPLETED')
           .input('error', sql.NVarChar(sql.MAX), errorText).query(`
-          UPDATE a SET Rating=COALESCE(@rating,Rating),ReviewCount=COALESCE(@reviews,ReviewCount),HasAplus=COALESCE(@aplus,HasAplus),
-            Title=COALESCE(CASE WHEN @fallback=1 THEN NULLIF(Title,'') END,@title,Title),
-            CurrentPrice=COALESCE(@price,CurrentPrice),Mrp=COALESCE(@mrp,Mrp),BSR=COALESCE(@bsr,BSR),
+          UPDATE a SET Rating=COALESCE(CASE WHEN @fallback=1 THEN Rating END,@rating,Rating),
+            ReviewCount=COALESCE(CASE WHEN @fallback=1 THEN ReviewCount END,@reviews,ReviewCount),
+            HasAplus=COALESCE(CASE WHEN @fallback=1 THEN HasAplus END,@aplus,HasAplus),
+            Title=COALESCE(CASE WHEN @fallback=1 AND Title NOT LIKE 'Amazon Product%' THEN NULLIF(Title,'') END,@title,Title),
+            CurrentPrice=COALESCE(@price,CurrentPrice),Mrp=COALESCE(@mrp,Mrp),BSR=COALESCE(CASE WHEN @fallback=1 THEN NULLIF(BSR,0) END,@bsr,BSR),
             Brand=COALESCE(CASE WHEN @fallback=1 THEN NULLIF(Brand,'') END,@brand,Brand),
             Category=COALESCE(CASE WHEN @fallback=1 THEN NULLIF(Category,'') END,@category,Category),
             ImageUrl=COALESCE(CASE WHEN @fallback=1 THEN NULLIF(ImageUrl,'') END,@image,ImageUrl),
