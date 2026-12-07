@@ -142,3 +142,15 @@ test('R5 affected list and selected exports use only CTE columns in outer filter
  assert.match(statements[0],/catalog\\.FeaturedOfferMerchantId/);
  assert.doesNotMatch(statements[3],/catalog\\.FeaturedOfferMerchantId/);
 });
+
+test('configured R5 provider accepts only fresh nonce-bound merchant evidence',async()=>{
+ const {makeProvider,configuration}=require('../services/tasks/r5TrustedProvider');
+ const env={TASKS_R5_TRUSTED_PROVIDER_ENABLED:'true',TASKS_R5_PROOF_PROVIDER_URL:'https://provider.example/offer',TASKS_R5_PROOF_PROVIDER_TOKEN:'test-token'};
+ const scope={context:contracts.CONTEXT,marketplace:'amazon.in',sellerId:'sellerA',catalogId:'catalogA',asinCode:'B012345678',merchantIds:['A001'],submittedAtUtc:'2026-12-02T11:00:00.000Z'};
+ const clock=()=>new Date('2026-12-02T12:00:00.000Z');
+ const run=override=>makeProvider({env,clock,fetchImpl:async(url,options)=>({ok:true,json:async()=>({...JSON.parse(options.body),providerRequestId:'request1',observedAtUtc:clock().toISOString(),kind:'MARKED_WINNER',winnerMerchantId:'A001',...override})})}).verifyOffer(scope);
+ assert.equal(configuration(env).installed,true);
+ assert.equal(configuration({...env,TASKS_R5_PROOF_PROVIDER_URL:'http://provider.example'}).installed,false);
+ assert.equal((await run({})).proof.winnerMerchantId,'A001');
+ for(const bad of [{nonce:'different'},{asinCode:'B000000001'},{observedAtUtc:'2026-12-02T11:59:00.000Z'},{winnerMerchantId:null}])assert.equal((await run(bad)).status,'UNAVAILABLE');
+});
