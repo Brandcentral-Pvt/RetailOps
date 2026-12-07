@@ -318,6 +318,7 @@ const tasksApi = {
   r5Action: (taskId,body) => call('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/actions',{method:'POST',body}),
   r5Command: (taskId,body) => call('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/commands',{method:'POST',body}),
   r5Review: (taskId,body) => call('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/reviews',{method:'POST',body}),
+  r5ExportWorkspace: (taskId,filters={}) => callDownload(withQuery('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/export',filters)),
   r4Status: (options = {}) => call('/tasks-workspace/r4/status', options),
   r4Tasks: (mode = 'employee', page = 1, limit = 25) => call(withQuery('/tasks-workspace/r4/tasks', { mode, page, limit })),
   r4Task: taskId => call('/tasks-workspace/r4/tasks/' + encodeURIComponent(taskId)),

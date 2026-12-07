@@ -3,11 +3,11 @@ import {reusableTemplate} from '../utils/r4WorkflowStarter.mjs';
 import {TaskDetailEntry} from '../components/TaskDetailModal';
 import {useTaskDetail,useTaskDetailLock} from '../components/taskDetailContext';
 import React, {useCallback,useEffect,useState} from 'react';
-import {Alert,Button,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
+import {Alert,Button,Empty,Input,Select,Spin,Tag,Typography,Checkbox,Dropdown,Menu} from 'antd';
 import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card} from '../components/TaskWorkspaceUi';
 import {useAuth} from '../../../contexts/AuthContext';
 import {useNavigate,useSearchParams} from 'react-router-dom';
-import {ArrowLeft,CheckCircle2,ClipboardList,RefreshCw,ShieldCheck,AlertTriangle,Search,Settings2} from 'lucide-react';
+import {ArrowLeft,CheckCircle2,ClipboardList,RefreshCw,ShieldCheck,AlertTriangle,Search,Settings2,Download,CheckSquare,CheckSquare2,MinusSquare} from 'lucide-react';
 import tasksApi from '../services/tasksApi';
 import './r5BuyBox.css';
 
@@ -95,9 +95,9 @@ function ItemPanel({record,detail,onClose,onChange,onDenied,canExecute}){
           <label className="r5-field"><span>External case reference (if applicable)</span>
             <Input maxLength={180} value={form.caseReference} onChange={e=>set('caseReference',e.target.value)}
               placeholder="Only enter a real support case ID"/></label>
-          <label className="r5-field r5-field--full"><span>Action, investigation or blocking dependency</span>
+          <label className="r5-field r5-field--full"><span>Action / remark (required)</span>
             <TextArea rows={4} maxLength={2000} value={form.note}
-              placeholder="State what was observed, what you did and the next follow-up"
+              placeholder="Explain the cause or action taken. If cause cannot be identified, state why (min 5 chars)."
               onChange={e=>set('note',e.target.value)}/></label>
         </div>
         <CommandNotice commands={commands} onRetry={execute}/>
@@ -134,6 +134,15 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
   const [outcome,setOutcome]=useState(''),[seller,setSeller]=useState(''),[page,setPage]=useState(1);
   const [feedback,setFeedback]=useState('');
   const commands=useCommands({onDenied,onDone:async()=>{await load();setSelected(null);}});
+  const exportWorkspace=async(format='csv')=>{
+    try{
+      const r=await tasksApi.r5ExportWorkspace(id,{format,outcome,sellerId:seller});
+      const blob=r.data;const url=window.URL.createObjectURL(blob);const a=document.createElement('a');
+      a.href=url;a.download=`buybox-${id}.${format}`;document.body.appendChild(a);a.click();a.remove();
+      window.URL.revokeObjectURL(url);
+    }catch(e){if(isRevoked(e))onDenied();else setError(e.message);}
+  };
+  const onSelectionChange=keys=>setSelectedRows(keys);
   const load=useCallback(async()=>{
     setLoading(true);
     try{
@@ -157,7 +166,7 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
   const columns=[
     {title:'ASIN',dataIndex:'asin',key:'asin',width:150,fixed:'left',
       render:(v,r)=><Button type="link" className="r5-link" onClick={()=>setSelected(r)}>{v}</Button>},
-    {title:'Seller',dataIndex:'sellerId',key:'sellerId',width:155},
+    {title:'Seller',dataIndex:'sellerName',key:'sellerName',width:155,render:(v,r)=>v||r.sellerId},
     {title:'Brand',dataIndex:'brand',key:'brand',width:145,render:v=>v||'Not provided'},
     {title:'Business outcome',dataIndex:'outcome',key:'outcome',width:145,render:v=><StatePill state={v}/>},
     {title:'Current action',dataIndex:'disposition',key:'disposition',width:175,render:v=>v?.replaceAll('_',' ')||'Needs investigation'},
@@ -208,13 +217,26 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
       <div data-task-section="items" className="r5-row r5-row--between r5-table-head">
         <div><h3>ASIN monitoring and actions</h3><p>{task.catalogMonitoring?'Reported Buy Box issues and products with missing status at task start.':'Each ASIN retains its exact seller and merchant policy snapshot.'}</p></div>
         <div className="r5-row"><Select value={seller} onChange={v=>{setPage(1);setSeller(v);}}
-          style={{minWidth:170}} options={[{value:'',label:'All assigned sellers'},...detail.sellers.map(s=>({value:s.id,label:s.id}))]}/>
+          style={{minWidth:170}} options={[{value:'',label:'All assigned sellers'},...detail.sellers.map(s=>({value:s.id,label:s.name||s.id}))]}/>
           <Select value={outcome} style={{minWidth:160}} onChange={v=>{setPage(1);setOutcome(v);}}
-            options={[{value:'',label:'All business outcomes'},...['OPEN','VERIFIED','ESCALATED','EXCLUDED'].map(v=>({value:v,label:v}))]}/></div>
+            options={[{value:'',label:'All business outcomes'},...['OPEN','VERIFIED','ESCALATED','EXCLUDED'].map(v=>({value:v,label:v}))]}/>
+          <Dropdown menu={{items:[
+            {key:'csv',icon:<Download size={14}/>,label:'Export CSV',onClick:()=>exportWorkspace('csv')},
+            {key:'json',icon:<Download size={14}/>,label:'Export JSON',onClick:()=>exportWorkspace('json')},
+          ]}}>
+            <Button icon={<Download size={14}/>} type="primary">Export</Button>
+          </Dropdown>
+          <Dropdown menu={{items:[
+            {key:'all',icon:<CheckSquare2 size={14}/>,label:'Select all',onClick:()=>setSelectedRows(detail.items.map(r=>r.id))},
+            {key:'none',icon:<MinusSquare size={14}/>,label:'Clear selection',onClick:()=>setSelectedRows([])},
+          ]}}>
+            <Button icon={<CheckSquare size={14}/>}>Select</Button>
+          </Dropdown></div>
       </div>
       <div className="r5-table-wrap"><Table size="small" rowKey="id" columns={columns} dataSource={detail.items}
         scroll={{x:1365}} pagination={{pageSize:50,current:page,total:detail.pagination?.total||0,
-          showSizeChanger:false,onChange:setPage}}/></div>
+          showSizeChanger:false,onChange:setPage}}
+        rowSelection={{selectedRowKeys:selectedRows,onChange:onSelectionChange}}/></div>
       {detail.escalations?.length>0&&<section className="r5-section"><h3>Manager escalation queue</h3>
         {detail.escalations.map(e=><div className="r5-history-item" key={e.id}><b>{e.reason.replaceAll('_',' ')}</b>
           <p>Item {e.itemId} | Responsible reviewer {e.reviewerId||'Current reviewer unavailable'}</p>
