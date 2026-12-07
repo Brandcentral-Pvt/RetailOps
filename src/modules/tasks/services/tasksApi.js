@@ -328,6 +328,7 @@ const tasksApi = {
   r5Task: (taskId,filters={},options={}) => call(withQuery('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId),filters),options),
   r5Export: (taskId,body,options={}) => call('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/export',{...options,method:'POST',body}),
   r5ExportWorkspace: (taskId,filters={},options={}) => callDownload(withQuery('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/export',filters),options),
+  r5UploadInventory: (taskId,{vendorCentralFile,brandCentralFile}={}) => { const fd=new FormData(); if(vendorCentralFile) fd.append('vendorCentralFile',vendorCentralFile); if(brandCentralFile) fd.append('brandCentralFile',brandCentralFile); return callForm('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/inventory-upload',fd); },
   r5ItemHistory: (taskId,itemId) => call('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/items/'+encodeURIComponent(itemId)),
   r5Policy: versionId => call('/tasks-workspace/r5/buy-box/templates/'+encodeURIComponent(versionId)+'/policy'),
   r5Publish: (versionId,body) => call('/tasks-workspace/r5/buy-box/templates/'+encodeURIComponent(versionId)+'/publish',{method:'POST',body}),

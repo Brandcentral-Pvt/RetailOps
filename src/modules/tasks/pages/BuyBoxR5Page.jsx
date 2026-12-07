@@ -117,6 +117,8 @@ function ItemPanel({record,detail,onClose,onChange,onDenied,canExecute}){
       <div className="r5-detail-pair"><span>Opening channel price</span><strong>{money(record.openingChannelPrice)}</strong></div>
       {record.priceType&&<div className="r5-detail-pair"><span>Price type</span><strong>{record.priceType}</strong></div>}
       <div className="r5-detail-pair"><span>Recorded stock / opening stock</span><strong>{textValue(record.stockLevel)} / {textValue(record.openingStockLevel)}</strong></div>
+      <div className="r5-detail-pair"><span>BrandCentral stock</span><strong>{record.brandCentralStock==null?'-':Number(record.brandCentralStock)}</strong></div>
+      <div className="r5-detail-pair"><span>Vendor Central stock</span><strong>{record.vendorCentralStock==null?'-':Number(record.vendorCentralStock)}</strong></div>
       <div className="r5-detail-pair"><span>Availability</span><strong>{textValue(record.availabilityStatus)} | {textValue(record.availability)}</strong></div>
       <div className="r5-detail-pair"><span>Catalog last refreshed (not proof)</span><strong>{date(record.catalogUpdatedAt)}</strong></div>
       <div className="r5-detail-pair"><span>Recovery proof</span><StatePill state={record.proofStatus||'PENDING'}/></div>
@@ -163,6 +165,32 @@ function ItemPanel({record,detail,onClose,onChange,onDenied,canExecute}){
       </section>
     </div>
   </Drawer>;
+}
+function InventoryUploadPanel({taskId,onUploaded,onDenied}){
+  const [vc,setVc]=useState(null),[bc,setBc]=useState(null),[busy,setBusy]=useState(false),[msg,setMsg]=useState(null),[err,setErr]=useState(null);
+  const submit=async()=>{
+    if(!vc&&!bc){setErr('Select a BrandCentral or Vendor Central file.');return;}
+    setBusy(true);setErr(null);setMsg(null);
+    try{
+      const r=await tasksApi.r5UploadInventory(taskId,{vendorCentralFile:vc,brandCentralFile:bc});
+      const d=r.data||{};
+      setMsg(`Uploaded. VC matched ${d.vendorCentral?.matched||0}/${d.vendorCentral?.rows||0}, BC matched ${d.brandCentral?.matched||0}/${d.brandCentral?.rows||0}.`);
+      setVc(null);setBc(null); onUploaded?.();
+    }catch(e){ if(isRevoked(e)) onDenied?.(); else setErr(e.message||'Upload failed.'); }
+    finally{setBusy(false);}
+  };
+  return <section className="r5-section"><h3>Inventory files (BrandCentral / Vendor Central)</h3>
+    <p className="r5-muted">Upload stock files for this task. Quantities are matched to affected ASINs and shown in the table.</p>
+    <div className="r5-row" style={{gap:12,flexWrap:'wrap',alignItems:'flex-end'}}>
+      <label className="r5-field" style={{minWidth:260}}><span>Vendor Central file</span>
+        <input type="file" accept=".xlsx,.xls,.csv" onChange={e=>setVc(e.target.files?.[0]||null)}/></label>
+      <label className="r5-field" style={{minWidth:260}}><span>BrandCentral file</span>
+        <input type="file" accept=".xlsx,.xls,.csv" onChange={e=>setBc(e.target.files?.[0]||null)}/></label>
+      <Button type="primary" loading={busy} disabled={busy||(!vc&&!bc)} onClick={submit}>Upload inventory</Button>
+    </div>
+    {msg&&<Alert type="success" showIcon message={msg} style={{marginTop:10}}/>}
+    {err&&<Alert type="error" showIcon message={err} style={{marginTop:10}}/>}
+  </section>;
 }
 function Summary({summary,businessOutcome}){
   const cards=[['Pinned ASINs',summary?.total||0],['Open',summary?.openItems||0],
@@ -230,6 +258,8 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
     {title:'Current price',dataIndex:'currentPrice',width:130,render:money},
     {title:'Uploaded channel price',dataIndex:'channelPrice',width:150,render:money},
     {title:'Stock quantity',dataIndex:'stockLevel',width:115,render:textValue},
+    {title:'BC stock',dataIndex:'brandCentralStock',key:'brandCentralStock',width:100,render:v=>v==null?'-':Number(v)},
+    {title:'VC stock',dataIndex:'vendorCentralStock',key:'vendorCentralStock',width:100,render:v=>v==null?'-':Number(v)},
     {title:'Availability',key:'availability',width:205,render:(_,r)=><div className="r5-cell-stack"><strong>{textValue(r.availabilityStatus)}</strong>{r.availability&&<small>{r.availability}</small>}</div>},
     {title:'Business outcome',dataIndex:'outcome',key:'outcome',width:145,render:v=><StatePill state={v}/>},
     {title:'Recovery proof',dataIndex:'proofStatus',width:145,render:v=><StatePill state={v||'PENDING'}/>},
@@ -256,6 +286,7 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
           'The current adapter cannot independently verify fresh Featured Offer ownership. Jobs can retry and escalate, but cannot mark recovered without acceptable provider evidence.'}
         style={{marginBottom:16}}/>
       <Summary summary={detail.summary} businessOutcome={detail.businessOutcome}/>
+      <InventoryUploadPanel taskId={task.id} onUploaded={load} onDenied={deny}/>
       {task.catalogMonitoring&&detail.businessOutcome==='NOT_STARTED'&&<Alert type="info" showIcon message="Start the task to load Buy Box issues from the assigned sellers."/>}
       {task.catalogMonitoring&&detail.businessOutcome==='NO_REPORTED_ISSUES'&&<Alert type="info" showIcon message="No Buy Box issues reported in the stored catalog" description="This is a catalog check, not live recovery confirmation."/>}
       <div data-task-section="actions" className="r5-row r5-work-actions">
