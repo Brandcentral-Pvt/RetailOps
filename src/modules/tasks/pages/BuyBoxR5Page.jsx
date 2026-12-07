@@ -68,13 +68,14 @@ function ItemPanel({record,detail,onClose,onChange,onDenied,canExecute}){
   const [history,setHistory]=useState(null),[error,setError]=useState(null);
   const [form,setForm]=useState(emptyAction);
   const commands=useCommands({onDenied,onDone:async()=>{setForm(emptyAction);await onChange?.();onClose?.();}});
+  const taskId=detail?.task?.id,itemId=record?.id,revision=detail?.task?.revision;
   useEffect(()=>{
-    if(!record||!detail)return undefined;
-    let current=true;setHistory(null);setError(null);
-    tasksApi.r5ItemHistory(detail.task.id,record.id).then(r=>{if(current)setHistory(r.data);})
+    if(!taskId||!itemId)return undefined;
+    let current=true;
+    tasksApi.r5ItemHistory(taskId,itemId).then(r=>{if(current){setHistory(r.data);setError(null);}})
       .catch(e=>{if(!current)return;if(isRevoked(e))onDenied();else setError(e.message);});
     return()=>{current=false;};
-  },[record?.id,detail?.task?.id,onDenied]);
+  },[taskId,itemId,revision,onDenied]);
   if(!record)return null;
   const set=(key,value)=>setForm(old=>({...old,[key]:value}));
   const execute=()=>commands.send('action',{
@@ -174,8 +175,8 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
       if(isRevoked(e))deny();else{setLoadedKey(null);setError(e.message);}
     }finally{if(!controller.signal.aborted&&seq===sequence.current)setLoading(false);}
   },[id,page,limit,filters,requestKey,deny]);
-  useEffect(()=>{load();return()=>{sequence.current++;readRef.current?.abort();};},[load]);
-  useEffect(()=>{setChecked([]);setSelectedId(null);setExportError('');setExporting(false);return()=>{exportRef.current?.abort();exportRef.current=null;};},[id]);
+  useEffect(()=>{load();return()=>{readRef.current?.abort();};},[load]);
+  useEffect(()=>()=>{exportRef.current?.abort();},[]);
   useEffect(()=>{
     const timer=setInterval(()=>{if(document.visibilityState==='visible')load();},30000);
     return()=>clearInterval(timer);
@@ -375,10 +376,10 @@ function ManagerSetup({onDenied,onOpen}){
   </div>;
 }
 function BuyBoxTaskFrame(props){
- return <TaskDetailEntry taskId={props.id} mode={props.mode} onBack={props.onBack} onDenied={props.onDenied} render={(onBack,onDenied)=><RawBuyBoxTaskFrame {...props} onBack={onBack} onDenied={onDenied}/>}/>;
+ return <TaskDetailEntry taskId={props.id} mode={props.mode} onBack={props.onBack} onDenied={props.onDenied} render={(onBack,onDenied)=><RawBuyBoxTaskFrame key={props.id+'-'+props.mode} {...props} onBack={onBack} onDenied={onDenied}/>}/>;
 }
 export function TaskDetailWork({taskId,mode,onBack,onDenied}){
- return <RawBuyBoxTaskFrame id={taskId} mode={mode==='management'?'manager':mode} onBack={onBack} onDenied={onDenied}/>;
+ return <RawBuyBoxTaskFrame key={taskId+'-'+mode} id={taskId} mode={mode==='management'?'manager':mode} onBack={onBack} onDenied={onDenied}/>;
 }
 
 export default function BuyBoxR5Page(){

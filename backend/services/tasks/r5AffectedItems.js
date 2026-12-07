@@ -87,7 +87,7 @@ function shape(row){
  AvailabilityStatus:row.availabilityStatus,CurrentPrice:row.currentPrice,ChannelPrice:row.channelPrice,
  StockLevel:row.stockLevel,Availability:row.availability,Remarks:row.remarks,RecoveryProofStatus:row.proofStatus};
 }
-async function read(tx,sql,taskId,f,{page=null,ids=null,hasUploadedPrice}){
+async function read(tx,sql,taskId,f,{page=null,ids=null,hasUploadedPrice}={}){
  const base=';WITH items AS ('+projection(hasUploadedPrice)+') ';
  const q=()=>request(tx,sql,taskId,f,ids);
  if(page){
