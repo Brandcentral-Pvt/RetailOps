@@ -289,7 +289,12 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
                   CROSS APPLY OPENJSON(merchantIds) WITH (merchantId NVARCHAR(50) '$.merchantId')
                 ) m
                 FULL OUTER JOIN (
-                  SELECT 'A1WYWER0W24N8S' as merchantId
+                  SELECT merchantId FROM (VALUES
+                    ('A1WYWER0W24N8S'),  -- Cocoblu Retail
+                    ('A2AL6IVND0I91F'),  -- ETrade Online
+                    ('AJ6SIZC8YQDZX'),   -- Clicktech Retail Private Ltd
+                    ('AXOGFIT0PZZ7G')    -- RetailEZ Pvt Ltd
+                  ) AS v(merchantId)
                 ) d ON 1=1
               )
           )
