@@ -121,6 +121,7 @@ function neededPermissions(key,config){
  return [...set].sort();
 }
 function scheduleExtras(key,definition,sellerIds,brandConfigs){
+ if(key==='OOS_REPLENISHMENT')return {onlyAffected:true};
  if(key==='MANAGEMENT_REQUEST')return {category:'GENERAL',objective:(definition.description||definition.policy.completion.criteria).slice(0,1500),successCriteria:definition.policy.completion.criteria,deliverableKind:'TEXT',deliverableLabel:'Work summary',minimumEvidence:definition.policy.evidence.minimumCount||0};
  if(reports.has(key))return {brandConfigs:sellerIds.map(sellerId=>({sellerId,walletAccountRef:key==='ADS_WALLET_REPORT'?brandConfigs[sellerId]?.walletAccountRef??null:null,walletThresholdMinor:key==='ADS_WALLET_REPORT'?brandConfigs[sellerId]?.walletThresholdMinor??null:null,destinationId:brandConfigs[sellerId]?.destinationId??null}))};
  return {};

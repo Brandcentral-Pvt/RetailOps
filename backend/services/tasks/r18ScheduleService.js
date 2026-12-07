@@ -246,8 +246,17 @@ function makeSchedules(deps){
      .input('key',sql.NVarChar(200),'schedule:'+localDate).input('group',sql.NVarChar(200),plan.AssigneeId).query(
       "SELECT Id FROM dbo.PemsTaskOccurrenceIdentities WITH(UPDLOCK,HOLDLOCK) WHERE TemplateId=@template AND ProfileKey=@profile AND OccurrenceKey=@key AND GroupKey=@group")).recordset[0];
     if(occupied)return settle(tx,slot,'BLOCKED','EXISTING_OCCURRENCE_IDENTITY');
-    const extra=v.profile.phase==='R13'?{...p.extras,reportDate:localDate}:p.extras;
-    const result=await adapter(v.profile).assign({actorId:manager.Id,versionId:plan.VersionId,requestId:slot.RequestId,expectedRevision:0,assigneeId:p.assigneeId,reviewerId:p.reviewerId,sellerIds:p.sellerIds,...(p.teamId?{teamId:p.teamId}:{}),dueAtUtc,...extra},issue(tx,identity));
+    let selectedSellers=p.sellerIds,extra=v.profile.phase==='R13'?{...p.extras,reportDate:localDate}:p.extras;
+    if(v.profile.phase==='R6'&&p.extras.onlyAffected===true){
+     // Approval covers the maximum portfolio. Recheck the full scope above,
+     // then admit only the subset with current unassigned open incidents.
+     // Never manufacture an empty recovery task or infer a recovered ASIN.
+     const {openIncidentCatalog,affectedSellerIds}=require('./r6AssignmentSources');
+     const catalog=await openIncidentCatalog(tx,sql,p.sellerIds,'amazon.in');
+     selectedSellers=affectedSellerIds(p.sellerIds,catalog);extra={};
+     if(!selectedSellers.length)return settle(tx,slot,'DEFERRED','NO_NEW_OPEN_OOS_INCIDENTS');
+    }
+    const result=await adapter(v.profile).assign({actorId:manager.Id,versionId:plan.VersionId,requestId:slot.RequestId,expectedRevision:0,assigneeId:p.assigneeId,reviewerId:p.reviewerId,sellerIds:selectedSellers,...(p.teamId?{teamId:p.teamId}:{}),dueAtUtc,...extra},issue(tx,identity));
     // The migration trigger independently checks exact task and occurrence identity.
     if(!result?.id||result.status!=='ASSIGNED'||result.replayed)throw conflict('Specialist admission did not create the expected occurrence.');
     return settle(tx,slot,'LINKED','SPECIALIST_ASSIGNMENT_CREATED',result.id);
