@@ -280,7 +280,7 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
       await expect(svc.exportWorkspace({actorId:'other',taskId,itemIds:[itemId]})).rejects.toHaveProperty('status',403);
       const excel=await svc.exportWorkspace({actorId:'worker',taskId,format:'xlsx',itemIds:[itemId]});
       const book=require('xlsx').read(excel.data,{type:'base64'});
-      expect(book.SheetNames).toEqual(['Affected ASINs']);
+      expect(book.SheetNames).toEqual(['Affected ASINs','Resolution Template','Instructions']);
       expect(require('xlsx').utils.sheet_to_json(book.Sheets['Affected ASINs'])[0]).toMatchObject({'ASIN':'B000000001','Seller':'One','Current catalog price (INR)':0,'Channel price (INR, if available)':189.25,'Opening channel price (INR)':219.75,'Image URL':'https://example.test/one.jpg',Category:'Apparel',Subcategory:'Shirts','Price type':'Standard'});
       await query("UPDATE dbo.Asins SET CurrentPrice=NULL,StockLevel=NULL,Availability=NULL,AvailabilityStatus=NULL WHERE Id='a1'");
       expect((await svc.workspace({actorId:'worker',taskId})).items[0]).toMatchObject({
@@ -312,7 +312,15 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     revision=(await svc.command(command('ACCEPT',revision))).revision;
     revision=(await svc.command(command('START',revision))).revision;
     await expect(svc.command(command('SUBMIT',revision))).rejects.toHaveProperty('status',400);
-    const act=await svc.action(action(itemId,revision));
+    const XLSX=require('xlsx');
+    const exported=await svc.exportWorkspace({actorId:'worker',taskId,format:'xlsx'});
+    const book=XLSX.read(exported.data,{type:'base64'}),sheet=book.Sheets['Resolution Template'];
+    sheet.K2={t:'s',v:'INVENTORY'};sheet.L2={t:'s',v:'WAITING_SELLER'};sheet.M2={t:'s',v:'Waiting for seller, stock confirmation.'};
+    const request={actorId:'worker',taskId,expectedRevision:revision,requestId:'bulk-resolution-test',fileName:'resolution.xlsx',fileBuffer:XLSX.write(book,{type:'buffer',bookType:'xlsx'})};
+    await expect(svc.bulkUpdateFromSheet({...request,actorId:'other'})).rejects.toHaveProperty('status',403);
+    const act=await svc.bulkUpdateFromSheet(request);
+    expect(act).toMatchObject({updatedCount:1,errorCount:0,remainingActions:0,escalatedCount:0});
+    expect((await svc.bulkUpdateFromSheet(request)).replayed).toBe(true);
     revision=act.revision;
     expect((await svc.itemHistory({actorId:'worker',taskId,itemId})).opening.diagnostic)
       .toBe('FRESHNESS_NOT_ESTABLISHED');
