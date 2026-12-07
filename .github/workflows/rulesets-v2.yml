@@ -1,0 +1,37 @@
+name: Rulesets v2 regression
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/services/rulesV2/**'
+      - 'backend/routes/rulesetRoutes.js'
+      - 'backend/migrations/149_rules_v2_lifecycle.js'
+      - 'backend/testUtils/rulesV2*.cjs'
+      - '.github/workflows/rulesets-v2.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lifecycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: 'RulesDisposable#2026!'
+        ports:
+          - 1433:1433
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - run: node --test backend/testUtils/rulesV2.node.cjs backend/testUtils/rulesV2.lifecycle.sql.node.cjs
+        env:
+          ADS_SQL_SMOKE: '1'
+          ADS_TEST_SQL_PASSWORD: 'RulesDisposable#2026!'
