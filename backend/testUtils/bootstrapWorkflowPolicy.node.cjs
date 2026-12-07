@@ -80,3 +80,19 @@ test('existing identical active schedules are reused; overlapping seller or work
  const a=cli.requestId('plan',{b:1,a:2}),b=cli.requestId('plan',{a:2,b:1});
  assert.equal(a,b);assert.ok(a.length<=50);
 });
+
+test('R34 summarizes repeated routing errors without losing exact profile or stage',()=>{
+ const rows=[{profile:'DF_ORDER_OPERATIONS',stage:'ASSIGNMENT',sellerId:'s1',reason:'No eligible owner/supervisor pair'},
+ {profile:'DF_ORDER_OPERATIONS',stage:'ASSIGNMENT',sellerId:'s2',reason:'No eligible owner/supervisor pair'},
+ {profile:'ASP_RECONCILIATION',stage:'TEMPLATE',reason:'Price basis required'},
+ {profile:'DF_ORDER_OPERATIONS',stage:'ASSIGNMENT',sellerIds:['s2','s3'],reason:'No eligible owner/supervisor pair'}];
+ assert.deepEqual(cli.blockerSummary(rows),[
+ {profile:'DF_ORDER_OPERATIONS',stage:'ASSIGNMENT',reason:'No eligible owner/supervisor pair',count:3,affectedSellers:3},
+ {profile:'ASP_RECONCILIATION',stage:'TEMPLATE',reason:'Price basis required',count:1,affectedSellers:0}
+ ]);
+});
+test('R34 stage is part of reviewed plan identity and OOS is opted into affected-only scheduling',()=>{
+ assert.notEqual(cli.digest({stage:'templates',config:fixture()}),cli.digest({stage:'schedules',config:fixture()}));
+ assert.deepEqual(p.scheduleExtras('OOS_REPLENISHMENT',{},['s1'],{}),{onlyAffected:true});
+ assert.deepEqual(p.scheduleExtras('BUY_BOX_RECOVERY',{},['s1'],{}),{});
+});
