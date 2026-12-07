@@ -574,13 +574,15 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     expect(view.items.find(i=>i.catalogId==='a1')).toMatchObject({channelPrice:219.75,openingChannelPrice:219.75});
     expect(view.items.find(i=>i.catalogId==='bulk-1')).toMatchObject({channelPrice:null,openingChannelPrice:null});
     expect(view.items.every(i=>i.sellerId==='s1'&&i.outcome==='OPEN')).toBe(true);
-    expect((await rows('SELECT MerchantIdsJson FROM dbo.PemsR5BuyBoxItems WHERE TaskInstanceId=@id',{id:assigned.id})).map(x=>JSON.parse(x.MerchantIdsJson))).toEqual([[],[],[]]);
+    expect((await rows('SELECT MerchantIdsJson FROM dbo.PemsR5BuyBoxItems WHERE TaskInstanceId=@id',{id:assigned.id})).map(x=>JSON.parse(x.MerchantIdsJson))).toEqual(Array.from({length:3},()=>Object.keys(require('../../utils/buyBoxUtils').VENDORS).sort()));
     await expect(svc.command(command('SUBMIT',rev,assigned.id))).rejects.toHaveProperty('status',400);
     const stale=view.items.find(i=>i.catalogId==='a1');
     await query("UPDATE dbo.Asins SET FeaturedOfferMerchantId='A1WYWER0W24N8S' WHERE Id='a1'");
     const current=await svc.workspace({actorId:'worker',taskId:assigned.id,limit:1});
     expect(current.summary).toMatchObject({pinnedTotal:3,total:2,openItems:2,pendingRecovery:2,verified:0});
     expect(current.pagination.total).toBe(2);
+    expect(current.summary.needsAction).toBe(2);
+    expect((await svc.workspace({actorId:'worker',taskId:assigned.id,actionRequired:'YES'})).pagination.total).toBe(2);
     await query("UPDATE dbo.Asins SET Marketplace='amazon.com' WHERE Id='bulk-1'");
     try{
       const scoped=await svc.workspace({actorId:'worker',taskId:assigned.id});
