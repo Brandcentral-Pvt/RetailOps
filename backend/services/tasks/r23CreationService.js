@@ -77,7 +77,18 @@ function makeCreation(deps){
    "JOIN dbo.PemsTaskTemplates t WITH(HOLDLOCK) ON t.Id=v.TemplateId JOIN dbo.PemsTaskTemplateProfiles p ON p.TemplateId=t.Id AND p.ProfileKey=v.ProfileKey "+
    "WHERE v.Id=@version AND v.Status='PUBLISHED' AND v.ContractSchemaVersion=1 AND t.IsActive=0 AND t.AutoAssign=0 AND t.RetiredAt IS NULL;")).recordset[0];
   if(!row||row.Id!==versionId)throw conflict('The published task template is no longer available.');
-  return {row,definition:checked(row),profile:profileFor(row.ProfileKey)};
+  const definition=checked(row),profile=profileFor(row.ProfileKey);
+  // Performance work can request additional sources beyond its registry permissions.
+  // The pinned specialist policy must be checked before offering assignment choices.
+  if(profile.phase==='R12'){
+   const saved=(await tx.request().input('version',sql.VarChar(50),row.Id).query('SELECT ConfigJson,ConfigHash FROM dbo.PemsR12PerformancePolicies WITH(HOLDLOCK) WHERE VersionId=@version;')).recordset[0];
+   const policy=require('./r12PerformancePolicy');let cfg;
+   try{cfg=policy.policy(JSON.parse(saved.ConfigJson));}catch{throw conflict('Saved monitoring policy unavailable.');}
+   if(policy.hash(cfg)!==saved.ConfigHash)throw conflict('Saved monitoring policy changed.');
+   const permissions=[...new Set([...profile.permissions,...(cfg.includeAds?['adsreport_view']:[]),...(cfg.includeTargets?['targets_view']:[])])];
+   return {row,definition,profile:{...profile,permissions}};
+  }
+  return {row,definition,profile};
  }
  async function list({actorId,page=1,limit=25,search=''}){
   const p=pagination(page,limit);
@@ -97,8 +108,8 @@ function makeCreation(deps){
   if(teamId){contracts.id(teamId);if(ids&&ids.length)throw invalid('Choose a team or sellers, not both.');ids=[];}else ids=sellerIds(typeof ids==='string'?ids.split(','):ids);
   return db.transaction(async tx=>{
    const u=await manager(tx,actorId),v=versionId?await version(tx,versionId):null,p=v?.profile||profileFor('MANAGEMENT_REQUEST');
-   if(teamId){if(p.phase!=='R4')throw invalid('Only general tasks use an internal team.');return r25Scope.teamCandidates(tx,sql,access,u,teamId,v?.definition);}
-   return candidateRoutes(tx,sql,access,u,ids,p,v?.definition);
+   if(teamId){if(p.phase!=='R4')throw invalid('Only general tasks use an internal team.');return r25Scope.teamCandidates(tx,sql,access,u,teamId,v?.definition,{diagnose:true});}
+   return candidateRoutes(tx,sql,access,u,ids,p,v?.definition,{diagnose:true});
   });
  }
  async function getCalendar(tx,calendarId){
