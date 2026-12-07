@@ -26,12 +26,12 @@ function acceptMultipart(req,res,next) {
     assertMarket(req.user,'amazon.in');
     if (resolveSellerScope(req.user).empty) return res.status(403).json({success:false,error:'No assigned seller is available.'});
   } catch (err) { return fail(res,err); }
-  if (!req.is('multipart/form-data')) return res.status(415).json({success:false,error:'Upload both inventory CSV files as multipart form data.'});
+  if (!req.is('multipart/form-data')) return res.status(415).json({success:false,error:'Upload both inventory reports as multipart form data.'});
   receiveFiles(req,res,err => {
     if (!err) return next();
     const tooLarge = err.code === 'LIMIT_FILE_SIZE';
     return res.status(tooLarge ? 413 : 400).json({success:false,error:tooLarge ?
-      'Each inventory CSV must be 10 MiB or smaller.' : 'Invalid multipart upload. Select one Brand Central CSV and one Vendor Central CSV.'});
+      'Each inventory report must be 10 MiB or smaller.' : 'Invalid multipart upload. Select one report from each source.'});
   });
 }
 

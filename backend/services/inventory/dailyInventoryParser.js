@@ -2,6 +2,7 @@
 
 const { TextDecoder } = require('node:util');
 const { records } = require('../csvRecords');
+const { workbookFormat, workbookCsv } = require('./dailyInventoryWorkbook');
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const MAX_ROWS = 50000;
@@ -15,13 +16,17 @@ function invalid(message) {
 }
 
 function* report(input, label, required) {
-  if (!Buffer.isBuffer(input) || !input.length) invalid('Select both inventory CSV files.');
+  if (!Buffer.isBuffer(input) || !input.length) invalid('Select both inventory report files.');
   if (input.length > MAX_BYTES) invalid(label + ' exceeds 10 MiB.');
+  const format = workbookFormat(input);
   let text;
-  try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(input);
-  } catch {
-    invalid(label + ' must be a UTF-8 CSV.');
+  if (format) text = workbookCsv(input, format, label, MAX_ROWS, MAX_BYTES);
+  else {
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(input);
+    } catch {
+      invalid(label + ' must be a UTF-8 CSV or an Excel workbook.');
+    }
   }
   if (text.includes('\0')) invalid(label + ' contains a null character.');
   const iterator = records(text, (code, reason) => invalid(label + ': ' + reason));
@@ -70,8 +75,9 @@ function sum(left, right, location) {
 function parseInventoryPair({ brandCentral, vendorCentral } = {}) {
   const pairs = new Map();
   const skuAsins = new Map();
+  const reportedBrands = new Set(), reportedWarehouses = new Set();
   const summary = { brandRows: 0, vcRows: 0, matchedPairs: 0, equalPairs: 0, differentPairs: 0,
-    conflictingSkus: 0, brandOnly: 0, vcOnly: 0, brandUnits: 0, vcUnits: 0 };
+    brandZeroItems: 0, vcZeroItems: 0, conflictingSkus: 0, brandOnly: 0, vcOnly: 0, brandUnits: 0, vcUnits: 0 };
   function item(rawSku, rawAsin, location) {
     const sku = identifier(rawSku);
     const asin = identifier(rawAsin).toUpperCase();
@@ -90,6 +96,7 @@ function parseInventoryPair({ brandCentral, vendorCentral } = {}) {
     row.brandQuantity = quantity(get('old_quantity'), location);
     if (get('new_quantity')) row.proposedBrandQuantity = quantity(get('new_quantity'), location);
     row.title = get('name');
+    if (get('brand')) reportedBrands.add(get('brand'));
     summary.brandRows++;
     summary.brandUnits = sum(summary.brandUnits, row.brandQuantity, location);
   }
@@ -103,6 +110,7 @@ function parseInventoryPair({ brandCentral, vendorCentral } = {}) {
     const units = quantity(get('available units'), location);
     row.warehouses.push({ code, name: get('warehouse name'), quantity: units, status: get('status') });
     row.title ||= get('title');
+    if (get('warehouse name')) reportedWarehouses.add(get('warehouse name'));
     row.vcQuantity = sum(row.vcQuantity ?? 0, units, location);
     summary.vcRows++;
     summary.vcUnits = sum(summary.vcUnits, units, location);
@@ -110,6 +118,8 @@ function parseInventoryPair({ brandCentral, vendorCentral } = {}) {
   summary.conflictingSkus = [...skuAsins.values()].filter(asins => asins.size > 1).length;
   const rows = [];
   for (const { warehouseCodes, ...row } of pairs.values()) {
+    if (row.brandQuantity === 0) summary.brandZeroItems++;
+    if (row.vcQuantity === 0) summary.vcZeroItems++;
     if (skuAsins.get(row.sku).size > 1) {
       row.matchStatus = 'IDENTITY_CONFLICT';
     } else if (row.vcQuantity === null) {
@@ -130,6 +140,8 @@ function parseInventoryPair({ brandCentral, vendorCentral } = {}) {
     }
     rows.push(row);
   }
+  summary.brandNames = [...reportedBrands].sort();
+  summary.vcWarehouseNames = [...reportedWarehouses].sort();
   return { rows, summary };
 }
 

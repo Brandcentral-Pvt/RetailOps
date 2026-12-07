@@ -61,13 +61,13 @@ function UploadReports({ sellerId, onPreview, onPublished, onDenied, preview, to
   const chooseFile = (key, file) => {
     resetPreview();
     setFiles(previous => ({ ...previous, [key]: file || null }));
-    if (file?.size > 10 * 1024 * 1024) setError('Each CSV must be 10 MiB or smaller.');
+    if (file?.size > 10 * 1024 * 1024) setError('Each report must be 10 MiB or smaller.');
   };
   async function submit(event) {
     event.preventDefault();
     if (pending.current || !reportDate || !files.brandCentral || !files.vendorCentral) return;
     if (reportDate > today || Object.values(files).some(file => file.size > 10 * 1024 * 1024)) {
-      setError('Choose a report date up to today and CSVs of 10 MiB or less each.');
+      setError('Choose a report date up to today and reports of 10 MiB or less each.');
       return;
     }
     const action = preview ? 'publish' : 'preview';
@@ -98,12 +98,12 @@ function UploadReports({ sellerId, onPreview, onPublished, onDenied, preview, to
   }
   return <form className="di-panel" onSubmit={submit}>
     <h2>Upload daily reports</h2>
-    <p className="di-muted">Use both CSVs for the same seller and report date (IST). Brand Central uses the recorded quantity in <code>old_quantity</code>. VC uses available units at its warehouses.</p>
+    <p className="di-muted">Choose both reports for the same seller and date (IST). Use CSV, XLS or XLSX with the data on the first worksheet. Brand Central uses the recorded quantity in <code>old_quantity</code>. VC uses available units at its warehouses.</p>
     <div className="di-upload-grid">
       <label>Report date (IST)<input type="date" value={reportDate} max={today} required disabled={!!busy}
         onChange={event => { resetPreview(); setReportDate(event.target.value); }}/></label>
-      {[['brandCentral', 'Brand Central CSV'], ['vendorCentral', 'Vendor Central CSV']].map(([key, title]) =>
-        <label key={key}>{title}<input type="file" accept=".csv,text/csv" required disabled={!!busy}
+      {[['brandCentral', 'Brand Central report file'], ['vendorCentral', 'Vendor Central report file']].map(([key, title]) =>
+        <label key={key}>{title}<input type="file" accept=".csv,.xls,.xlsx,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required disabled={!!busy}
           onChange={event => chooseFile(key, event.target.files?.[0])}/></label>)}
     </div>
     {error && <Alert type="error" showIcon message={error}/>}
@@ -120,6 +120,14 @@ const matchTag = status => {
   const [label, color] = reasons[status] || [status || 'Unknown', 'default'];
   return <Tag color={color}>{label}</Tag>;
 };
+function unitDifference(row) {
+  return row.brandQuantity == null || row.vcQuantity == null || row.matchStatus === 'IDENTITY_CONFLICT'
+    ? null : row.vcQuantity - row.brandQuantity;
+}
+function compareNumbers(a, b) {
+  if (a == null) return b == null ? 0 : 1;
+  return b == null ? -1 : a - b;
+}
 const quantityColumns = [
   { title: 'Brand Central units', dataIndex: 'brandQuantity', align: 'right', width: 130, render: count },
   { title: 'VC available units', dataIndex: 'vcQuantity', align: 'right', width: 130, render: count },
@@ -130,6 +138,8 @@ const itemColumns = [
   { title: 'Seller SKU', dataIndex: 'sku', width: 160 },
 ];
 const stockColumns = [...itemColumns, ...quantityColumns,
+  { title: 'VC minus Brand Central', key: 'variance', align: 'right', width: 150,
+    render: (_, row) => count(unitDifference(row)), sorter: (a, b) => compareNumbers(unitDifference(a), unitDifference(b)) },
   { title: 'Reconciliation', dataIndex: 'matchStatus', width: 175, render: matchTag },
   { title: 'VC warehouses', dataIndex: 'warehouses', width: 200, render: warehouses =>
     warehouses?.length ? warehouses.map(wh => <div key={wh.code}><b>{wh.code}</b> · {count(wh.quantity)} units{wh.name && ' · ' + wh.name}{wh.status && ' · ' + wh.status}</div>) : 'N/A' },
@@ -137,8 +147,8 @@ const stockColumns = [...itemColumns, ...quantityColumns,
 
 function Summary({ summary }) {
   const metrics = [
-    ['Brand Central units', summary.brandUnits, count(summary.brandRows) + ' source rows'],
-    ['VC available units', summary.vcUnits, count(summary.vcRows) + ' source rows'],
+    ['Brand Central units', summary.brandUnits, count(summary.brandRows) + ' source rows' + (summary.brandZeroItems == null ? '' : ' · ' + count(summary.brandZeroItems) + ' zero-stock items')],
+    ['VC available units', summary.vcUnits, count(summary.vcRows) + ' source rows' + (summary.vcZeroItems == null ? '' : ' · ' + count(summary.vcZeroItems) + ' zero-stock items')],
     ['Quantity differences', summary.differentPairs, count(summary.matchedPairs) + ' matched SKU / ASIN pairs'],
     ['SKU / ASIN conflicts', summary.conflictingSkus, 'Review conflicting identifiers'],
   ];
@@ -160,8 +170,8 @@ const forecastColumns = [...itemColumns,
     {row.forecast?.daysObserved != null && <small className="di-context">{row.forecast.daysObserved} / {row.forecast.historyDays} sales days</small>}</div> },
   { title: 'Projected 7-day demand', align: 'right', width: 120, render: (_, row) => rate(row.forecast?.demand7d) },
   { title: 'Units / day', align: 'right', width: 115, render: (_, row) => rate(row.forecast?.unitsPerDay) },
-  { title: 'Brand Central days of cover', align: 'right', width: 145, render: (_, row) => rate(row.forecast?.brandDaysCover) },
-  { title: 'VC days of cover', align: 'right', width: 130, render: (_, row) => rate(row.forecast?.vcDaysCover) },
+  { title: 'Brand Central days of cover', align: 'right', width: 145, sorter: (a,b) => compareNumbers(a.forecast?.brandDaysCover,b.forecast?.brandDaysCover), render: (_, row) => rate(row.forecast?.brandDaysCover) },
+  { title: 'VC days of cover', align: 'right', width: 130, sorter: (a,b) => compareNumbers(a.forecast?.vcDaysCover,b.forecast?.vcDaysCover), render: (_, row) => rate(row.forecast?.vcDaysCover) },
   { title: 'Brand Central estimated stockout', width: 175, render: (_, row) => reportLabel(row.forecast?.brandStockoutDate) },
   { title: 'VC estimated stockout', width: 155, render: (_, row) => reportLabel(row.forecast?.vcStockoutDate) },
 ];
@@ -172,6 +182,7 @@ function InventoryRows({ rows, preview }) {
   const [status, setStatus] = useState('');
   const [stock, setStock] = useState('');
   const [forecastStatus, setForecastStatus] = useState('');
+  const [weekCover, setWeekCover] = useState(false);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const filtered = useMemo(() => {
@@ -179,8 +190,10 @@ function InventoryRows({ rows, preview }) {
     return rows.filter(row => (!status || row.matchStatus === status)
       && (!stock || row[stock] === 0)
       && (tab !== 'forecast' || !forecastStatus || row.forecast?.status === forecastStatus)
+      && (tab !== 'forecast' || !weekCover || [row.forecast?.brandDaysCover, row.forecast?.vcDaysCover]
+        .some(days => days != null && days <= 7))
       && (!term || [row.asin, row.sku, row.title].some(value => value?.toLowerCase().includes(term))));
-  }, [rows, search, status, stock, forecastStatus, tab]);
+  }, [rows, search, status, stock, forecastStatus, weekCover, tab]);
   const forecast = tab === 'forecast';
   const comparisonColumns = useMemo(() => rows.some(row => row.proposedBrandQuantity != null)
     ? [...stockColumns, { title: 'Brand Central proposed units', dataIndex: 'proposedBrandQuantity', width: 145, align: 'right', render: count }]
@@ -203,6 +216,8 @@ function InventoryRows({ rows, preview }) {
       {forecast && !preview && <Select aria-label="Filter forecasts" value={forecastStatus}
         onChange={value => { setForecastStatus(value); setPage(1); }}
         options={[{ value: '', label: 'All forecasts' }, ...Object.entries(forecastStatuses).map(([value, label]) => ({ value, label }))]}/>}
+      {forecast && !preview && <label><span><input type="checkbox" checked={weekCover}
+        onChange={event => { setWeekCover(event.target.checked); setPage(1); }}/> 7 days of cover or less in either source</span></label>}
       <span className="di-muted">{count(filtered.length)} matching rows</span>
     </div>
     <Table size="small" columns={forecast ? forecastColumns : comparisonColumns} dataSource={filtered}
@@ -242,6 +257,9 @@ function SellerInventory({ seller, canUpload, today, onDenied }) {
   const historyColumns = [
     { title: 'Report date (IST)', dataIndex: 'reportDate', render: reportLabel },
     { title: 'Revision', dataIndex: 'revision' },
+    { title: 'Brand Central units', render: (_, row) => count(row.summary?.brandUnits) },
+    { title: 'VC available units', render: (_, row) => count(row.summary?.vcUnits) },
+    { title: 'Quantity differences', render: (_, row) => count(row.summary?.differentPairs) },
     { title: 'Published (IST)', dataIndex: 'publishedAt', render: value => {
       const date = new Date(value);
       return value && Number.isFinite(date.getTime()) ? date.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : 'N/A';
@@ -276,6 +294,12 @@ function SellerInventory({ seller, canUpload, today, onDenied }) {
       </div>
       {!preview && current.error && <Alert type="error" showIcon message={current.error}/>}
       {!preview && current.loading && <Spin aria-label="Loading inventory"/>}
+      {preview && <div>
+        <p>Confirm that these files belong to {seller.name} for {reportLabel(reportDate)}.</p>
+        {!!preview.summary.brandNames?.length && <p>Brand Central brands · {preview.summary.brandNames.slice(0,8).join(', ')}{preview.summary.brandNames.length > 8 ? '…' : ''}</p>}
+        {!!preview.summary.vcWarehouseNames?.length && <p>VC warehouses · {preview.summary.vcWarehouseNames.slice(0,8).join(', ')}{preview.summary.vcWarehouseNames.length > 8 ? '…' : ''}</p>}
+        {preview.summary.matchedPairs === 0 && <Alert type="warning" showIcon message="No unambiguous SKU and ASIN pair appears in both reports. Check the selected seller and files before publishing."/>}
+      </div>}
       {report?.summary && <>
         <Summary summary={report.summary}/>
         <div className="di-toolbar di-muted">
@@ -292,7 +316,7 @@ function SellerInventory({ seller, canUpload, today, onDenied }) {
       {history.error ? <Alert type="error" showIcon message={history.error}/> :
         <Table aria-label="Publication history" size="small" rowKey="id" columns={historyColumns} dataSource={history.data?.history || []}
           loading={!!history.loading} pagination={{ pageSize: 10, hideOnSinglePage: true, showSizeChanger: false }}
-          scroll={{ x: 620 }} locale={{ emptyText: 'No saved revisions.' }}/>}
+          scroll={{ x: 900 }} locale={{ emptyText: 'No saved revisions.' }}/>}
     </section>
   </>;
 }

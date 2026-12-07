@@ -39,7 +39,7 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci --prefix backend --no-audit --no-fund
-      - run: node --test backend/testUtils/dailyInventory.node.cjs backend/testUtils/taskInventoryContext.node.cjs backend/testUtils/sellersPhase4.import.contract.node.cjs
+      - run: node --test backend/testUtils/dailyInventory.node.cjs backend/testUtils/dailyInventoryWorkbook.node.cjs backend/testUtils/taskInventoryContext.node.cjs backend/testUtils/sellersPhase4.import.contract.node.cjs
       - name: Test inventory publication, forecasts and task access on SQL Server
         working-directory: backend
         env:

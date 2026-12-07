@@ -51,13 +51,13 @@ test('daily inventory previews both source reports and publishes the reviewed re
   await page.getByLabel('Report date (IST)', { exact: true }).fill(reportDate);
   const brand = { name: 'brand.csv', mimeType: 'text/csv', buffer: Buffer.from('sku,Model No,old_quantity\nSTYLE-S,B000000001,5') };
   const vc = { name: 'vc.csv', mimeType: 'text/csv', buffer: Buffer.from('SKU,ASIN,Warehouse,Available units\nSTYLE-S,B000000001,A1,4') };
-  await page.getByLabel('Brand Central CSV').setInputFiles(brand);
+  await page.getByLabel('Brand Central report file').setInputFiles(brand);
   await expect(page.getByRole('button', { name: 'Preview reports' })).toBeDisabled();
-  await page.getByLabel('Vendor Central CSV').setInputFiles(vc);
+  await page.getByLabel('Vendor Central report file').setInputFiles(vc);
   await page.getByRole('button', { name: 'Preview reports' }).click();
   await expect(page.getByRole('heading', { name: 'Upload preview' })).toBeVisible();
   await expect(page.getByText('Quantities differ', { exact: true })).toBeVisible();
-  await page.getByLabel('Brand Central CSV').setInputFiles({ ...brand, name: 'corrected.csv' });
+  await page.getByLabel('Brand Central report file').setInputFiles({ ...brand, name: 'corrected.csv' });
   await expect(page.getByRole('button', { name: 'Publish daily inventory' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Preview reports' }).click();
   await page.getByRole('button', { name: 'Publish daily inventory' }).click();

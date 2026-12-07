@@ -164,8 +164,8 @@ function hashPreview(actorId,sellerId,reportDate,expectedRevision,hashes) {
 function readPair(files) {
   for (const source of ['brandCentral','vendorCentral']) {
     const buffer=files?.[source];
-    if (!Buffer.isBuffer(buffer) || !buffer.length) throw problem(400,'Both inventory CSV reports are required.');
-    if (buffer.length>MAX_FILE_BYTES) throw problem(413,'Each inventory CSV must be 10 MB or smaller.');
+    if (!Buffer.isBuffer(buffer) || !buffer.length) throw problem(400,'Both inventory reports are required.');
+    if (buffer.length>MAX_FILE_BYTES) throw problem(413,'Each inventory report must be 10 MB or smaller.');
   }
   const data=parseInventoryPair(files);
   const hashes={brand:digest(files.brandCentral),vc:digest(files.vendorCentral)};
