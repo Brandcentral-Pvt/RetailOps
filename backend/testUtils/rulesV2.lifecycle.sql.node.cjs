@@ -1,0 +1,35 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+test('RS02 SQL lifecycle, exact retry, stale revisions and immutable history',{skip:process.env.ADS_SQL_SMOKE!=='1',timeout:120000},async()=>{
+ const sql=require('mssql');
+ const cfg={server:'127.0.0.1',user:'sa',password:process.env.ADS_TEST_SQL_PASSWORD,options:{trustServerCertificate:true,encrypt:false}};
+ const database='RulesV2_'+Date.now();let admin,pool;
+ for(let i=0;i<40;i++){const candidate=new sql.ConnectionPool(cfg);try{admin=await candidate.connect();break;}catch{await candidate.close().catch(()=>{});await new Promise(r=>setTimeout(r,1000));}}
+ assert.ok(admin);
+ try{
+  await admin.request().query('CREATE DATABASE ['+database+']');
+  pool=await new sql.ConnectionPool({...cfg,database}).connect();
+  await pool.request().query("CREATE TABLE dbo.SchemaMigrations(Name nvarchar(200)); INSERT dbo.SchemaMigrations VALUES('149_rules_v2_lifecycle.js');");
+  const migration=require('../migrations/149_rules_v2_lifecycle');await migration.up(pool);await migration.up(pool);
+  const {makePersistence}=require('../services/tasks/corePersistence');
+  const db=makePersistence({sql,getPool:async()=>pool});
+  const repo=require('../services/rulesV2/repository').makeRepository({sql,db,authorize:async(_tx,id,write)=>{if(id==='outsider'||(write&&id==='reader'))throw Object.assign(Error('Forbidden'),{status:403});return {Id:id};},portfolio:async()=>{}});
+  const config={name:'Stock rule',source:'AMAZON_CATALOG',sellerIds:['s1'],condition:{field:'stock',operator:'eq',value:0},action:'REPORT'};
+  const create={actorId:'admin',kind:'CREATE',input:{requestId:'create',expectedRevision:0,config}};
+  const initial=await repo.mutate(create);
+  assert.equal(initial.state,'DRAFT');assert.equal((await repo.mutate(create)).replayed,true);
+  await assert.rejects(repo.mutate({...create,input:{...create.input,config:{...config,name:'Changed'}}}),{status:409});
+  const call=(kind,revision,extra={})=>repo.mutate({actorId:'admin',ruleId:initial.id,kind,input:{requestId:kind+'-'+revision,expectedRevision:revision,...extra}});
+  await call('PUBLISH',1);await call('ACTIVATE',2);
+  await call('SAVE',3,{config:{...config,name:'Edited'}});
+  const detail=await repo.detail({actorId:'reader',ruleId:initial.id});
+  assert.equal(detail.published.config.name,'Stock rule');assert.equal(detail.draft.config.name,'Edited');
+  await assert.rejects(call('PAUSE',3),{status:409});
+  await call('PUBLISH',4);
+  assert.equal((await repo.history({actorId:'reader',ruleId:initial.id})).events.length,5);
+  assert.equal((await repo.list({actorId:'reader'})).pagination.total,1);
+  await assert.rejects(repo.detail({actorId:'outsider',ruleId:initial.id}),{status:403});
+  await assert.rejects(pool.request().query("UPDATE dbo.RulesV2Versions SET Name='tampered'"));
+  await assert.rejects(pool.request().query('DELETE FROM dbo.RulesV2Audit'));
+ }finally{if(pool)await pool.close();if(admin){await admin.request().query('ALTER DATABASE ['+database+'] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE ['+database+']');await admin.close();}}
+});
