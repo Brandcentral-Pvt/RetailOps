@@ -9,14 +9,42 @@ export function buyBoxOwnershipLabel(value) {
   return observed === null ? 'Unknown' : observed ? 'Won' : 'Lost';
 }
 
+const nameOf = offer => String(offer?.seller ?? offer?.merchantInfo?.name ?? '').trim();
+const idOf = offer => String(offer?.sellerId ?? offer?.merchantId ?? offer?.merchantInfo?.id ?? '').trim().toUpperCase();
+
+function sameSeller(left, right) {
+  const id = idOf(left), otherId = idOf(right);
+  const name = nameOf(left).toLowerCase(), otherName = nameOf(right).toLowerCase();
+  if (id && otherId) return id === otherId && (!name || !otherName || name === otherName);
+  return Boolean(name && name === otherName);
+}
+
+export function matchesFeaturedOffer(offer, winner) {
+  return offer?.isBuyBoxWinner === true && winner?.isBuyBoxWinner === true && sameSeller(offer, winner);
+}
+
 export function featuredOffer(asin) {
-  const marked = [asin?.buyBoxes, asin?.allOffers].flatMap(offers =>
-    Array.isArray(offers) ? offers.filter(offer => observedFlag(offer?.isBuyBoxWinner) === true) : []);
-  if (!marked.length) return null;
-  const sellerNames = new Set(marked.map(offer => String(offer.seller || '').trim().toLowerCase()).filter(Boolean));
-  const sellerIds = new Set(marked.map(offer => String(offer.sellerId || offer.merchantId || '').trim().toUpperCase()).filter(Boolean));
-  if (sellerIds.size > 1 || sellerNames.size > 1) return null;
-  return marked.find(offer => offer.seller) || marked[0];
+  if (!asin) return null;
+  // The catalog row is the latest observation. Attached offers can predate it.
+  const hasCatalogResult = Object.hasOwn(asin, 'buyBoxWin') || Object.hasOwn(asin, 'featuredOfferMerchantId');
+  const merchant = String(asin.featuredOfferMerchantId || '').trim();
+  const hasIdentity = merchant || observedFlag(asin.buyBoxWin) !== null;
+  const seller = hasIdentity ? String(asin.soldBy || '').trim() : '';
+  const current = merchant || seller ? { seller, sellerId: merchant } : null;
+  if (hasCatalogResult && !current) return null;
+
+  let candidate = null;
+  for (const offers of [asin.buyBoxes, asin.allOffers]) {
+    if (!Array.isArray(offers)) continue;
+    const marked = offers.filter(offer => offer?.isBuyBoxWinner === true);
+    if (marked.length > 1) return current;
+    const next = marked[0];
+    if (!next) continue;
+    if ((!idOf(next) && !nameOf(next)) || (candidate && !sameSeller(candidate, next))) return current;
+    candidate ??= next;
+  }
+  if (!candidate || (current && !sameSeller(current, candidate))) return current;
+  return { ...candidate, seller: current?.seller || nameOf(candidate), sellerId: current?.sellerId || idOf(candidate) };
 }
 
 export function taskBuyBoxWinRate(tasks) {

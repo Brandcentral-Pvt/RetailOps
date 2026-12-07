@@ -266,7 +266,7 @@ exports.getGlobalSyncTasks = async (req, res) => {
             predicates.push(access.marketplaceSql('s') + ' IN (SELECT value FROM OPENJSON(@markets))');
         }
         const { recordset } = await request.query(`
-            SELECT s.Id AS sellerId,s.Name AS sellerName,s.Marketplace AS marketplace,
+            SELECT s.Id AS sellerId,s.Name AS sellerName,s.Marketplace AS marketplace,s.IsActive AS isActive,
                 job.Id AS jobId,job.status,job.lastSync,
                 COALESCE(job.total,0) AS asinCount,COALESCE(job.processed,0) AS processed
             FROM dbo.Sellers s

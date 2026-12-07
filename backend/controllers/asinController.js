@@ -9,8 +9,8 @@ const { admitSellerScrape } = require('../services/sellerScrapeAdmission');
 
 async function queueCatalogChanges(req, sellerId, asinIds) {
   const actor = req.user?.Id || req.user?._id;
-  if (!actor || process.env.AUTOMATION_ENABLED === 'false') return;
-  try { await admitSellerScrape(sellerId, actor, { asinIds }); }
+  if (!actor) return;
+  try { await admitSellerScrape(sellerId, actor, { asinIds, automatic: true }); }
   catch (error) {
     if (error.code !== 'seller_sync_empty' && error.code !== 'seller_sync_marketplace') {
       console.warn('[catalog] Scraper admission failed', error.code || 'scraper_unavailable');
@@ -1034,7 +1034,7 @@ exports.getAsin = async (req, res) => {
       lqs: parseFloat(a.LQS) || 0,
       
       featuredOfferMerchantId: a.FeaturedOfferMerchantId || null,
-            buyBoxWin: catalogWin(a),
+      buyBoxWin: catalogWin(a),
       hasAplus: a.HasAplus === 1 || a.HasAplus === true,
       buyBoxStatus: catalogWin(a),
       

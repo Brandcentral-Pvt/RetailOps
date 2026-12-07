@@ -1,4 +1,5 @@
 const {extractFeaturedOffer, classifyFeaturedOffer} = require('../../utils/buyBoxUtils');
+const { createHash } = require('node:crypto');
 const axios = require('axios');
 const XLSX = require('xlsx');
 const path = require('path');
@@ -576,16 +577,14 @@ async function enrichWithAi(items, selectedMetrics, totalRequested, aiFlag) {
 }
 
 // ── Scraper-backed enrichment for the Live Data Inspector ────────────────
-// Scrapes the actual Amazon product page via Playwright to get data the
-// Creators API cannot provide: A+ content flag, and optionally more accurate
-// rating/reviewCount. Results are persisted to AsinScrapeData + Asins table.
-// Inspector requests may be public and do not bind a managed seller. Cache only
-// verified public page data under a market-specific key with a bounded Redis TTL.
+// Inspector requests may be public and do not bind a managed seller. Only
+// confirmed public pages share this cache. The 4096 slots bound its size and
+// a collision is a cache miss because the ASIN, market and time are checked.
 async function getInspectScrapeData(targets) {
     const scraped = new Map();
     if (!targets.length) return scraped;
     const redis = await getRedis();
-    const key = asin => 'ldi:page:v1:amazon.in:' + asin;
+    const key = asin => 'ldi:page:v1:amazon.in:' + createHash('sha256').update(asin).digest('hex').slice(0,3);
     if (redis) {
         try {
             const cached = await redis.mget(...targets.map(key));
@@ -618,6 +617,8 @@ async function getInspectScrapeData(targets) {
 
 function matchesProductPage(data, asin) {
     if (!data?.title || data.asin !== asin) return false;
+    const ageMs = Date.now() - Date.parse(data.scrapedAt);
+    if (!Number.isFinite(ageMs) || ageMs < 0 || ageMs > SCRAPE_FRESH_HOURS * 3600000) return false;
     try {
         const url = new URL(data.url);
         const pageAsin = url.pathname.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})(?:\/|$)/i)?.[1];
@@ -631,11 +632,14 @@ const positiveMetrics = new Set(['price','mrp','rating','bsr','subBsr','imagesCo
 function mergePageRow(row, page, metrics) {
     // Retain an explicit API winner (including a foreign merchant ID with no label).
     // An absent page identity conveys no ownership conclusion.
-    if (!row.seller && !row.merchantId) {
-        row.seller = page.soldBy || page.merchantId || null;
-        row.merchantId = page.merchantId || null;
+    const sameId = row.merchantId && page.merchantId && row.merchantId === page.merchantId;
+    const sameName = !row.merchantId && row.seller && page.soldBy &&
+        row.seller.trim().toLowerCase() === page.soldBy.trim().toLowerCase();
+    if ((!row.seller && !row.merchantId) || sameId || sameName) {
+        if (!row.seller || row.seller === row.merchantId) row.seller = page.soldBy || page.merchantId || row.seller || null;
+        row.merchantId ||= page.merchantId || null;
         if (metrics.includes('buyBoxWinner')) {
-            const win = classifyFeaturedOffer(page);
+            const win = classifyFeaturedOffer({merchantId:row.merchantId,soldBy:row.seller});
             row.buyBoxWinner = win === null ? null : win ? 'Yes' : 'No';
         }
     }
@@ -1120,7 +1124,7 @@ async function processJob(jobId, asinList, selectedMetrics, credId, aiFlag) {
             // every intermediate saveJob keeps a complete, downloadable partial.
             let preRetry = await loadJob(jobId);
             const failedAsins = notFoundList.map(n => n.asin);
-            if (preRetry && preRetry.status === 'processing' && failedAsins.length > 0 && failedAsins.length <= 5000) {
+            if (token && preRetry && preRetry.status === 'processing' && failedAsins.length > 0 && failedAsins.length <= 5000) {
                 console.log(`Retry pass 2: re-fetching ${failedAsins.length} failed ASINs...`);
                 const byAsin = new Map(notFoundList.map(n => [n.asin, n]));
 

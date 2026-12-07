@@ -1,4 +1,4 @@
-import { buyBoxOwnershipLabel, featuredOffer, observedFlag } from '../utils/buyBoxPresentation.mjs';
+import { buyBoxOwnershipLabel, featuredOffer, matchesFeaturedOffer } from '../utils/buyBoxPresentation.mjs';
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   Package, IndianRupee, Star, Award, Store, Activity, BarChart3,
@@ -518,9 +518,9 @@ const AsinDetailModal = ({ asin, isOpen, onClose }) => {
                                     <div>
                                       <Text strong style={{ fontSize: 'var(--font-size-sm)', color: C.text, display: 'flex', alignItems: 'center', gap: 4 }}>
                                         {offer.seller || offer.sellerId || offer.merchantId || 'Unknown seller'}
-                                        {winner && observedFlag(offer.isBuyBoxWinner) === true && <Trophy size={11} style={{ color: C.warning }} />}
+                                        {matchesFeaturedOffer(offer, winner) && <Trophy size={11} style={{ color: C.warning }} />}
                                       </Text>
-                                      <Text type="secondary" style={{ fontSize: 10, display: 'block' }}>{winner && observedFlag(offer.isBuyBoxWinner) === true ? 'Featured offer' : 'Recorded offer'}</Text>
+                                      <Text type="secondary" style={{ fontSize: 10, display: 'block' }}>{matchesFeaturedOffer(offer, winner) ? 'Featured offer' : 'Recorded offer'}</Text>
                                       {offer.delivery && (
                                         <Text type="secondary" style={{ fontSize: 9, display: 'block', color: C.textSecondary, marginTop: 2, maxWidth: 160 }}>
                                           {offer.delivery}

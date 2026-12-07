@@ -117,6 +117,7 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
       setPolicyFromHeader: () => {}, cooldownAfter429: async () => {},
     });
     replace('../services/playwrightScraperService', { close: async () => {}, scrapeAsin: async code => { transport.browserRequests.push(code); return transport.browserHook ? transport.browserHook(code) : null; } });
+    replace('../utils/logger', {error() {}, warn() {}, info() {}});
     replace('../services/SystemLogService', { log: async () => {} });
     replace('../controllers/notificationController', { createNotification: async () => {} });
     replace('../services/socketService', { getIo: () => ({ emit: (...args) => transport.emitted.push(args) }) });
@@ -134,7 +135,13 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
         if (transport.hook) await transport.hook(request);
         if (transport.mode === 'fail') throw Object.assign(new Error('PRIVATE_PROVIDER_DETAIL'), { status: 500 });
         if (transport.mode === 'throttle') throw Object.assign(new Error('PRIVATE_PROVIDER_DETAIL'), { status: 429 });
-        const items = request.itemIds.filter(code => transport.mode !== 'missing-second' || code !== codes[1]).map(providerItem);
+        const items = request.itemIds
+          .filter(code => !(['missing-second', 'partial-offer'].includes(transport.mode) && code === codes[1]))
+          .map(code => {
+            const item = providerItem(code);
+            if (transport.mode === 'partial-offer' && code === codes[2]) delete item.offersV2;
+            return item;
+          });
         return { data: { itemsResult: { items } }, response: { headers: {} } };
       } });
       return service;
@@ -337,6 +344,29 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
       assert.equal((await pool.request().query("SELECT Status FROM dbo.Asins WHERE Id='a1';")).recordset[0].Status, 'Archived');
       assert.equal((await pool.request().query("SELECT COUNT(*) AS n FROM dbo.AsinHistory WHERE AsinId='a1';")).recordset[0].n, 0);
       for (const id of ['archived','inactive','paused','pause-owned','other']) assert.equal(await priceOf(id), null);
+    });
+
+    await t.test('mixed API batch preserves complete rows and applies the native job only to incomplete catalog IDs', async () => {
+      await reset();
+      transport.mode = 'partial-offer';
+      transport.browserHook = async code => ({
+        title: 'Page title ' + code, currentPrice: 155,
+        soldBy: code === codes[1] ? 'Observed Merchant' : null,
+      });
+      const result = await newService().syncSellerLiveData('s1', { userId: 'manager', asinCodes: codes.slice(0, 3) });
+      assert.deepEqual([result.status, result.updatedAsins, result.failedAsins], ['PARTIAL', 2, 1]);
+      assert.deepEqual([...transport.browserRequests].sort(), codes.slice(1, 3));
+      const { recordset } = await pool.request().query(`
+          SELECT a.Id,a.Title,a.SoldBy,a.BuyBoxWin,a.LastSyncSource
+          FROM dbo.Asins a WHERE a.Id IN ('a1','a2','a3','other') ORDER BY a.Id;`);
+      assert.equal(recordset[0].LastSyncSource, 'LIVE');
+      assert.equal(recordset[1].SoldBy, 'Observed Merchant');
+      assert.equal(recordset[1].LastSyncSource, 'SCRAPER');
+      assert.equal(recordset[2].Title, 'Updated Product ' + codes[2]);
+      assert.equal(recordset[2].BuyBoxWin, null);
+      assert.equal(recordset[3].LastSyncSource, null);
+      const details = await pool.request().query('SELECT AsinId,Status FROM dbo.ScrapeJobDetails ORDER BY AsinId;');
+      assert.deepEqual(details.recordset, [{ AsinId: 'a2', Status: 'COMPLETED' }, { AsinId: 'a3', Status: 'FAILED' }]);
     });
 
     await t.test('full fallback counts once and late data cannot write after parent lease invalidation', async () => {

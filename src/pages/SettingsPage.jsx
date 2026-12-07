@@ -148,16 +148,17 @@ const SettingsPage = () => {
         minTitleLength: 80,
         minImageCount: 7,
         minDescLength: 1000,
-        AUTOMATION_SCHEDULE_TIME: '11:20',
-        AUTOMATION_AJIO_SCHEDULE_TIME: '12:00',
-        AUTOMATION_AMAZON_ENABLED: true,
-        AUTOMATION_AJIO_ENABLED: true,
+        AUTOMATION_SCHEDULE_TIME: '00:00',
+        AUTOMATION_AJIO_SCHEDULE_TIME: '00:00',
+        AUTOMATION_AMAZON_ENABLED: false,
+        AUTOMATION_AJIO_ENABLED: false,
         LIVE_SYNC_ENABLED: false,
         LIVE_SYNC_SCHEDULE_TIME: '06:00',
         LIVE_SYNC_CONCURRENCY: 3,
     });
 
     const [loading, setLoading] = useState(true);
+    const [loadFailed, setLoadFailed] = useState(false);
     const [saving, setSaving] = useState(false);
     const [checkingScraper, setCheckingScraper] = useState(false);
     const [testResult, setTestResult] = useState(null);
@@ -182,10 +183,12 @@ const SettingsPage = () => {
         setLoading(true);
         try {
             const dbSettings = await db.getSettings();
+            setLoadFailed(false);
             if (dbSettings && Object.keys(dbSettings).length > 0) {
                 setSettings(prev => Object.fromEntries(Object.entries(prev).map(([key, value]) => [key, dbSettings[key] ?? value])));
             }
         } catch (error) {
+            setLoadFailed(true);
             console.error('Failed to load settings:', error);
             messageApi.error('Failed to load configurations');
         } finally {
@@ -266,6 +269,7 @@ const SettingsPage = () => {
     };
 
 
+    if (loadFailed && !loading) return <Alert type="error" showIcon message="Settings could not be loaded" action={<Button onClick={loadSettings}>Retry</Button>} />;
     if (loading) {
         return <Spinner />;
     }
@@ -435,7 +439,7 @@ const SettingsPage = () => {
                                         </div>
                                         <Switch
                                             size="small"
-                                            checked={settings.AUTOMATION_AMAZON_ENABLED !== false && settings.AUTOMATION_AMAZON_ENABLED !== 'false'}
+                                            checked={settings.AUTOMATION_AMAZON_ENABLED === true || settings.AUTOMATION_AMAZON_ENABLED === 'true'}
                                             onChange={checked => handleFieldChange('AUTOMATION_AMAZON_ENABLED', checked)}
                                         />
                                     </div>
@@ -464,7 +468,7 @@ const SettingsPage = () => {
                                         </div>
                                         <Switch
                                             size="small"
-                                            checked={settings.AUTOMATION_AJIO_ENABLED !== false && settings.AUTOMATION_AJIO_ENABLED !== 'false'}
+                                            checked={settings.AUTOMATION_AJIO_ENABLED === true || settings.AUTOMATION_AJIO_ENABLED === 'true'}
                                             onChange={checked => handleFieldChange('AUTOMATION_AJIO_ENABLED', checked)}
                                         />
                                     </div>

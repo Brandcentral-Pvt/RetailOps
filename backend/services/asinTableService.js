@@ -121,7 +121,7 @@ class AsinTableService {
           lqs: asin.LQS || 0,
           cdq: asin.Cdq || 0,
           cdqGrade: asin.CdqGrade || 'D',
-          buyBoxWin: classifyFeaturedOffer({merchantId: asin.FeaturedOfferMerchantId, soldBy: asin.SoldBy}) ?? (asin.BuyBoxWin == null ? null : Boolean(asin.BuyBoxWin)),
+          buyBoxWin: classifyFeaturedOffer({merchantId: asin.FeaturedOfferMerchantId, soldBy: asin.SoldBy}),
           soldBy: asin.SoldBy || 'N/A',
           soldBySec: asin.SoldBySec || 'N/A',
           secondAsp: asin.SecondAsp || 0,

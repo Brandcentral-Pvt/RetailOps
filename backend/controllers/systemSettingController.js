@@ -113,32 +113,6 @@ exports.testEmail = async (req, res) => {
 };
 
 /**
- * Get Scraper automation status
- * GET /api/settings/scraper-automation
- */
-exports.getScraperAutomation = async (req, res) => {
-  const enabled = process.env.AUTOMATION_ENABLED !== 'false';
-  res.json({
-    success: true,
-    data: { enabled }
-  });
-};
-
-/**
- * Toggle Scraper automation on/off
- * POST /api/settings/scraper-automation
- */
-exports.toggleScraperAutomation = async (req, res) => {
-  const enabled = req.body?.enabled !== false;
-  process.env.AUTOMATION_ENABLED = enabled ? 'true' : 'false';
-  res.json({
-    success: true,
-    data: { enabled },
-    message: `Scraper automation ${enabled ? 'enabled' : 'disabled'}`
-  });
-};
-
-/**
  * Get scheduler config (schedule time + automation flag) from DB/Environment
  * GET /api/settings/schedule-config
  */

@@ -18,7 +18,7 @@ for (const [id, name] of vendors) {
 }
 test('unknown, similarly named sellers, punctuation and unmarked listings', () => {
   for (const name of [null, '', 'N/A', 'Unknown', '.']) assert.equal(classifyFeaturedOffer({soldBy: name}), null);
-  for (const name of ['Retail', 'ETrade Online Outlet', 'The Cocoblu Retail Shop', 'Appario Retail']) {
+  for (const name of ['Retail', 'ETrade', 'Clicktech India', 'ETrade Online Outlet', 'The Cocoblu Retail Shop', 'Appario Retail']) {
     assert.equal(classifyFeaturedOffer({soldBy: name}), false);
   }
   assert.equal(classifyFeaturedOffer({soldBy: 'RetailEZ Pvt. Ltd.'}), true);

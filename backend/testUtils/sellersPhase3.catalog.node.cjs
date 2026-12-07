@@ -9,14 +9,14 @@ const Module = require('node:module');
 // Execute the actual catalog controller with only its external services and SQL
 // transport replaced. This exercises its response paths and SQL parameters,
 // including the populated path's catalog enrichment, without a live database.
-function controllerHarness({ filteredTotal = 43, rawTotal = 127 } = {}) {
+function controllerHarness({ filteredTotal = 43, rawTotal = 127, rowValues = [] } = {}) {
   const queries = [];
   let poolReads = 0;
   const rows = Array.from({ length: filteredTotal }, (_, index) => ({
     Id: `asin-${String(index + 1).padStart(4, '0')}`,
     AsinCode: `B${String(index + 1).padStart(9, '0')}`,
     SellerId: 'seller-a', Status: 'Active', Sku: `SKU-${index + 1}`,
-    Title: 'Matching product', sellerName: 'Scoped seller', sellerMarketplace: 'amazon.in',
+    Title: 'Matching product', sellerName: 'Scoped seller', sellerMarketplace: 'amazon.in', ...rowValues[index],
   }));
   const pool = {
     request() {
@@ -44,7 +44,8 @@ function controllerHarness({ filteredTotal = 43, rawTotal = 127 } = {}) {
         return values.map((value, index) => { request.input(`${prefix}_${index}`, sql.VarChar, value); return `@${prefix}_${index}`; }).join(',');
       },
     },
-    '../utils/buyBoxUtils': { isBuyBoxWinner: () => false },
+    '../utils/buyBoxUtils': require('../utils/buyBoxUtils'),
+    '../services/sellerScrapeAdmission': { admitSellerScrape: async () => ({}) },
     '../services/marketDataSyncService': {},
     '../services/imageGenerationService': {},
     '../services/asinDataParser': {},
@@ -161,4 +162,19 @@ test('global catalog consumers retain their existing pagination contract', async
   assert.equal(Object.hasOwn(response.body, 'catalogTotal'), false);
   assert.equal(dataQuery(harness).inputs.limit, 500);
   assert.doesNotMatch(dataQuery(harness).statement, /a\.Title ASC,\s*a\.Id ASC/);
+});
+
+test('catalog filters and DTO use verified merchant IDs and leave price-only rows unknown', async () => {
+  const harness = controllerHarness({ filteredTotal: 4, rawTotal: 4, rowValues: [
+    { FeaturedOfferMerchantId: 'A1WYWER0W24N8S', SoldBy: 'Display Alias' },
+    { FeaturedOfferMerchantId: 'ANOTHERSELLER', SoldBy: 'Cocoblu Retail' },
+    { SoldBy: 'Cocoblu Retail' },
+    { CurrentPrice: 599, BuyBoxWin: true, SoldBySec: 'Cocoblu Retail' },
+  ] });
+  const response = await harness.read({ buyBoxWin: 'true' });
+  assert.deepEqual(response.body.asins.map(a => a.buyBoxWin), [true, false, true, null]);
+  assert.equal(response.body.asins[0].buyBoxSellerId, 'A1WYWER0W24N8S');
+  assert.ok(!response.body.asins[3].allOffers.some(offer => offer.isBuyBoxWinner));
+  assert.match(dataQuery(harness).statement, /a\.FeaturedOfferMerchantId/);
+  assert.doesNotMatch(dataQuery(harness).statement, /\$\[0\]\.seller/);
 });

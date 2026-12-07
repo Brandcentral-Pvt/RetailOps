@@ -1195,6 +1195,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
   }, [newAsin, loadData, selectedSellerId]);
 
   const handleIndividualScrape = async (asinId) => {
+    if (!hasPermission('scraping_manage')) return;
     try {
       setScrapingIds(prev => new Set(prev).add(asinId));
       const result = await admitAsinScrape({
@@ -1408,7 +1409,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
       setSelectedIds(previous => retainUnconfirmedSelection(previous, result.acceptedIds));
       const accepted = result.acceptedIds.length, unconfirmed = result.unconfirmedIds.length;
       const content = `Sync accepted for ${accepted} of ${selectedAsinIds.length} selected ASINs.`
-        + (unconfirmed ? ` ${unconfirmed} remain selected because acceptance was not confirmed. ${result.errors[0] || ''}` : ' Check recorded progress in the scraper or provider workspace.');
+        + (unconfirmed ? ` ${unconfirmed} remain selected because acceptance was not confirmed. ${result.errors[0] || ''}` : ' Check recorded progress in Scraper jobs.');
       message[unconfirmed ? 'warning' : 'info']({ content, duration: 6 });
       await loadData(pagination.page, pagination.limit);
     } catch (err) {
@@ -3719,7 +3720,8 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                                 },
                                 {
                                   key: 'sync',
-                                  label: 'Sync Marketplace',
+                                  label: 'Scrape catalog record',
+                                  disabled: !hasPermission('scraping_manage') || !/^amazon(?:[._ -]|$)/i.test(asin.marketplace || asin.seller?.marketplace || '') || asin._isParent,
                                   icon: <RefreshCw size={14} className="text-emerald-500" />,
                                     onClick: () => handleIndividualScrape(asin._id)
                                 },

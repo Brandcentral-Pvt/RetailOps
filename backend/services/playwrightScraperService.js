@@ -16,8 +16,7 @@ class PlaywrightScraperService {
         // Global page cap — bound in the constructor so the adaptive semaphore
         // actually throttles (previously this was read but never assigned, so
         // concurrency was NaN and open pages were effectively unlimited).
-        // Default CPU-aware: 1 page per core (this box also runs the Octoparse
-        // pipeline + live sync), overridable but hard-capped to keep it stable.
+        // The worker shares CPU with live sync. Limit concurrent pages on small hosts.
         const cpuCount = require('os').cpus().length;
         const defaultCap = Math.max(2, cpuCount);
         const rawCap = parseInt(process.env.SCRAPER_BASE_CONCURRENT_PAGES || process.env.SCRAPER_CONCURRENT_PAGES || String(defaultCap), 10);

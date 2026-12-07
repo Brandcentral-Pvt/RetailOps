@@ -43,7 +43,7 @@ test('Sellers Phase 6 SQL: durable scraper leases, fencing, cancellation and cat
       INSERT dbo.UserSellers VALUES('manager','s1');
       CREATE TABLE dbo.UserBrandManagers(UserId varchar(50),BrandManagerId varchar(50));
       CREATE TABLE dbo.Asins(Id varchar(50) PRIMARY KEY,AsinCode nvarchar(20),SellerId varchar(50),Title nvarchar(255),
-        SoldBy nvarchar(255),BuyBoxWin bit,Brand nvarchar(255),Category nvarchar(255),ImageUrl nvarchar(max),AvailabilityStatus nvarchar(255),
+        SoldBy nvarchar(255),SoldBySec nvarchar(255),BuyBoxes nvarchar(max),AllOffers nvarchar(max),BuyBoxWin bit,Brand nvarchar(255),Category nvarchar(255),ImageUrl nvarchar(max),AvailabilityStatus nvarchar(255),
         Mrp decimal(18,2),CurrentPrice decimal(18,2),BSR int,Rating decimal(3,2),ReviewCount int,HasAplus bit,
         Status nvarchar(50),SellerPauseOwned bit NOT NULL DEFAULT 0,ScrapeStatus nvarchar(20),LastScrapeStatus nvarchar(20),
         LastScrapeError nvarchar(max),LastScrapedAt datetime2,LastSyncSource nvarchar(50),CreatedAt datetime2,UpdatedAt datetime2);

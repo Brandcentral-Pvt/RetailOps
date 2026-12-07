@@ -1,13 +1,15 @@
 'use strict';
 
-const { getPool, sql } = require('../database/db');
-const { assertSyncExecutionAccess, syncError } = require('./sellerSyncExecutionAccess');
-
-async function admitSellerScrape(sellerId, userId, { asinIds, asinCodes } = {}) {
+async function admitSellerScrape(sellerId, userId, { asinIds, asinCodes, automatic = false } = {}) {
+    const { getPool, sql } = require('../database/db');
+    const { assertSyncExecutionAccess, syncError } = require('./sellerSyncExecutionAccess');
     const pool = await getPool();
     const { seller } = await assertSyncExecutionAccess({ pool, sql, sellerId, userId });
     const marketplace = String(seller.Marketplace || '').toLowerCase();
     const selected = asinIds !== undefined || asinCodes !== undefined;
+    if (automatic && process.env.AUTOMATION_ENABLED !== 'true') {
+        return { sellerId, accepted: false, status: 'SKIPPED', total: 0 };
+    }
     if (marketplace === 'ajio') {
         if (selected) throw syncError('seller_sync_marketplace', 'Ajio synchronization requires a whole-seller request.', 400);
         const result = await require('./ajioScraperService').scrapeAllSellerProducts(sellerId, {

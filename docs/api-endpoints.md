@@ -500,8 +500,6 @@ All require `auth`.
 |---|---|---|---|---|
 | GET | `/api/settings` | `auth` | `systemSettingController.getSettings` | All settings |
 | GET | `/api/settings/schedule-config` | `auth` | `systemSettingController.getScheduleConfig` | Schedule config |
-| GET | `/api/settings/scraper-automation` | `auth` | `systemSettingController.getScraperAutomation` | Automation flag |
-| POST | `/api/settings/scraper-automation` | `isAdmin` | `systemSettingController.toggleScraperAutomation` | Toggle automation |
 | GET | `/api/settings/:key` | `auth` | `systemSettingController.getSettingByKey` | One setting |
 | POST | `/api/settings/update` | `isAdmin` | `systemSettingController.updateSettings` | Update settings |
 | POST | `/api/settings/test-email` | `isAdmin` | `systemSettingController.testEmail` | Send test email |

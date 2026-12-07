@@ -35,6 +35,7 @@ function normaliseChild(row, parentAsin) {
     reviewCount: pick('ReviewCount', 'reviewCount') || 0,
     lqs: pick('LQS', 'lqs') || 0,
     buyBoxWin: pick('BuyBoxWin', 'buyBoxWin') ?? null,
+    featuredOfferMerchantId: pick('FeaturedOfferMerchantId', 'featuredOfferMerchantId') ?? null,
     hasAplus: pick('HasAplus', 'hasAplus') || 0,
     soldBy: pick('SoldBy', 'soldBy') || '',
     availabilityStatus: pick('AvailabilityStatus', 'availabilityStatus') || '',

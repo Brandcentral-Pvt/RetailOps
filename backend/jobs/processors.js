@@ -32,7 +32,10 @@ function registerProcessors() {
       // Drain already-persisted provider requests through the native workflow.
       if (type === 'playwright' || type === 'octoparse') {
         const { admitSellerScrape } = require('../services/sellerScrapeAdmission');
-        const selection = { asinIds: options?.asinIds || options?.targetAsins, asinCodes: options?.asinCodes || options?.asinFilter };
+        const selection = {
+          asinIds: options?.asinIds || options?.targetAsins,
+          asinCodes: options?.asinCodes || options?.asinFilter || options?.targetAsins,
+        };
         return admitSellerScrape(sellerId, options?.userId ?? job.data.userId ?? null, selection);
       }
 

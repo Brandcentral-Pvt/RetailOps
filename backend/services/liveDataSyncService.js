@@ -47,10 +47,10 @@ function hasCatalogData(item) {
     const hasValue = value => {
         if (value == null) return false;
         if (typeof value === 'object') return Object.values(value).some(hasValue);
-        return typeof value !== 'string' || value.trim().length > 0;
+        return typeof value === 'number' ? Number.isFinite(value) : typeof value === 'string' && value.trim().length > 0;
     };
     return ['itemInfo', 'images', 'offersV2', 'buyBoxes', 'browseNodeInfo', 'customerReviews',
-        'productName', 'stock', 'deals'].some(key => hasValue(item?.[key]));
+        'productName', 'stock', 'deals', 'price', 'mrp', 'rankings', 'rating', 'reviewCount'].some(key => hasValue(item?.[key]));
 }
 
 class LiveDataSyncService extends EventEmitter {
@@ -1292,10 +1292,9 @@ class LiveDataSyncService extends EventEmitter {
     // ============================================
     _extractFields(item, sellerName = null) {
         // ── Buy Box / Listing (Creators API uses offersV2.listings) ─────
-        const listing = item.offersV2?.listings?.find(l => l.isBuyBoxWinner)
-            || item.offersV2?.listings?.[0]
-            || item.buyBoxes?.find(b => b.isBuyBoxWinner)
-            || item.buyBoxes?.[0];
+        const rawListings = item.offersV2?.listings ?? item.buyBoxes;
+        const marked = Array.isArray(rawListings) ? rawListings.filter(row => row?.isBuyBoxWinner === true) : [];
+        const listing = marked.length === 1 ? marked[0] : null;
 
         // ── Price (Creators API: offersV2.listings[].price.money.amount) ─
         const priceMoney = listing?.price?.money;
@@ -1703,8 +1702,8 @@ class LiveDataSyncService extends EventEmitter {
         }
         for (const group of this._createBatches(valid, 100000)) {
             let receipt;
+            let asins = await this._freshLiveBatch(group);
             while (!receipt) {
-                const asins = await this._freshLiveBatch(group);
                 if (!asins.length) break;
                 try {
                     receipt = await playwrightScraperRunner.startJob({
@@ -1712,8 +1711,14 @@ class LiveDataSyncService extends EventEmitter {
                         parentRunId: run.runId, parentLeaseToken: run.token,
                     });
                 } catch (error) {
-                    if (error.code !== 'scraper_scope_busy') throw error;
-                    await this._delay(3000);
+                    if (error.code === 'scraper_scope_busy') {
+                        await this._delay(3000);
+                        asins = await this._freshLiveBatch(asins);
+                    } else if (['scraper_scope_changed', 'scraper_ineligible'].includes(error.code)) {
+                        const fresh = await this._freshLiveBatch(asins);
+                        if (fresh.length === asins.length) throw error;
+                        asins = fresh;
+                    } else throw error;
                 }
             }
             if (!receipt) continue;
@@ -1727,10 +1732,9 @@ class LiveDataSyncService extends EventEmitter {
                 }
                 const details = await playwrightScraperRunner.getJobDetails(receipt.jobId);
                 const byId = new Map(details.filter(d => d.SellerId === run.sellerId).map(d => [d.AsinId, d]));
-                for (const asin of group) {
+                for (const asin of asins) {
                     const detail = byId.get(asin.Id);
-                    if (!detail) continue; // _freshLiveBatch already marked newly ineligible rows.
-                    const status = detail.Status === 'COMPLETED' ? 'COMPLETED' : detail.Status === 'SKIPPED' ? 'SKIPPED' : 'FAILED';
+                    const status = detail?.Status === 'COMPLETED' ? 'COMPLETED' : detail?.Status === 'SKIPPED' ? 'SKIPPED' : 'FAILED';
                     await this._sellerRuns.mark(run, asin.Id, status, status === 'COMPLETED' ? null : 'seller_sync_scraper_failed');
                 }
             } catch (error) {

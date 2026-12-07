@@ -265,6 +265,9 @@ class ScraperJobStore {
         const won = classifyFeaturedOffer({soldBy, merchantId: id});
         const fallback = job.JobType === 'API_FALLBACK';
         const missingOffer = fallback && won === null;
+        // A fresh product page supersedes any marked winner in an older API offer array.
+        const offers = won === null ? [] : [{isBuyBoxWinner: true, seller: soldBy, sellerId: id,
+          priceAmount: Number.isFinite(data.currentPrice) && data.currentPrice > 0 ? data.currentPrice : null}];
         const errorText = missingOffer ? 'The product page did not identify a featured merchant.' : null;
         const text = (value, max) => typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null;
         const positive = value => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
@@ -275,6 +278,7 @@ class ScraperJobStore {
           .input('brand', sql.NVarChar(255), text(data.brand, 255)).input('category', sql.NVarChar(255), text(data.category, 255))
           .input('availability', sql.NVarChar(255), text(data.availability, 255))
           .input('soldBy', sql.NVarChar(255), soldBy).input('merchant', sql.VarChar(50), id).input('won', sql.Bit, won)
+          .input('offers', sql.NVarChar(sql.MAX), JSON.stringify(offers))
           .input('fallback', sql.Bit, fallback).input('status', sql.NVarChar(20), missingOffer ? 'FAILED' : 'COMPLETED')
           .input('error', sql.NVarChar(sql.MAX), errorText).query(`
           UPDATE a SET Rating=COALESCE(CASE WHEN @fallback=1 THEN Rating END,@rating,Rating),
@@ -286,7 +290,7 @@ class ScraperJobStore {
             Category=COALESCE(CASE WHEN @fallback=1 THEN NULLIF(Category,'') END,@category,Category),
             ImageUrl=COALESCE(CASE WHEN @fallback=1 THEN NULLIF(ImageUrl,'') END,@image,ImageUrl),
             AvailabilityStatus=COALESCE(@availability,AvailabilityStatus),
-            SoldBy=@soldBy,FeaturedOfferMerchantId=@merchant,BuyBoxWin=@won,
+            SoldBy=@soldBy,SoldBySec=NULL,FeaturedOfferMerchantId=@merchant,BuyBoxWin=@won,BuyBoxes=@offers,AllOffers=@offers,
             ScrapeStatus=@status,LastScrapeStatus=@status,LastScrapeError=@error,LastScrapedAt=dbo.GetEnvDate(),LastSyncSource='SCRAPER',UpdatedAt=dbo.GetEnvDate()
           FROM dbo.Asins a WHERE a.Id=@id AND a.SellerId=@seller AND ${eligibleSql('a')};`);
         if (missingOffer) providerError = failure('scraper_offer_unknown', errorText);

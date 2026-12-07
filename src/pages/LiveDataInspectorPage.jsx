@@ -64,7 +64,7 @@ export default function LiveDataInspectorPage() {
   const columns = [
     { title: 'ASIN', dataIndex: 'asin', key: 'asin', width: 120, render: (v) => <Text code style={{ fontSize: 10 }}>{v}</Text> },
     { title: 'Seller', dataIndex: 'seller', key: 'seller', width: 160 },
-    ...selectedMetrics.map(key => {
+    ...selectedMetrics.filter(key => key !== 'seller').map(key => {
       const m = metrics.find(x => x.key === key);
       const renderValue = (v) => {
         if (v === null || v === undefined) return <Text type="secondary">-</Text>;
