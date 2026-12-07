@@ -12,7 +12,7 @@ const forecast = { status: 'READY', daysObserved: 28, historyDays: 28, unitsPerD
 const snapshot = { id: 'daily-1', sellerId: seller.id, reportDate, revision: 1, publishedAt: '2026-01-16T02:30:00Z' };
 
 async function setup(page, { canUpload = true, published = false, denied = false } = {}) {
-  const state = { published, denied, actions: [], reads: [] };
+  const state = { revisions: published ? [snapshot] : [], replayedSnapshot: null, denied, actions: [], reads: [] };
   await page.addInitScript(() => { localStorage.setItem('retailops_onboarding_complete', 'true'); });
   await page.route('**/socket.io/**', route => route.abort());
   await page.route('**/api/**', async route => {
@@ -26,9 +26,13 @@ async function setup(page, { canUpload = true, published = false, denied = false
     if (state.denied) return route.fulfill({ status: 403, json: { success: false, error: 'Seller access revoked.' } });
     if (request.method() === 'GET') {
       state.reads.push({ action, query: Object.fromEntries(url.searchParams) });
-      if (action === 'history') return ok({ history: state.published ? [snapshot] : [] });
-      if (action === 'latest') return ok(state.published ? { snapshot, summary, rows: stock.map(row => ({ ...row, forecast })) }
-        : { snapshot: null, rows: [], summary: null });
+      if (action === 'history') return ok({ history: state.revisions });
+      if (action === 'latest') {
+        const revision = url.searchParams.get('revision');
+        const found = revision ? state.revisions.find(saved => saved.revision === Number(revision)) : state.revisions[0];
+        return ok(found ? { snapshot: found, summary, rows: stock.map(row => ({ ...row, forecast })) }
+          : { snapshot: null, rows: [], summary: null });
+      }
     }
     const body = await new Response(request.postDataBuffer(), {
       headers: { 'Content-Type': request.headers()['content-type'] },
@@ -36,9 +40,10 @@ async function setup(page, { canUpload = true, published = false, denied = false
     state.actions.push({ action, sellerId: body.get('sellerId'), reportDate: body.get('reportDate'),
       brandFile: body.get('brandCentral').name, vcFile: body.get('vendorCentral').name,
       expectedRevision: body.get('expectedRevision'), hash: body.get('previewHash') });
-    if (action === 'preview') return ok({ rows: stock, summary, previewHash: 'preview-hash', expectedRevision: 0 });
-    state.published = true;
-    return ok({ snapshot, summary });
+    if (action === 'preview') return ok({ rows: stock, summary, previewHash: 'preview-hash', expectedRevision: state.revisions[0]?.revision || 0 });
+    if (state.replayedSnapshot) return ok({ snapshot: state.replayedSnapshot, summary, replayed: true });
+    state.revisions = [snapshot];
+    return ok({ snapshot, summary, replayed: false });
   });
   return state;
 }
@@ -85,4 +90,33 @@ test('published inventory separates missing quantities from zero and clears the 
   await page.getByRole('button', { name: 'Refresh reports' }).click();
   await expect(page.getByText('Seller access revoked.')).toBeVisible();
   await expect(page.getByText('Medium shirt')).toHaveCount(0);
+});
+
+test('an already-published pair reopens its exact revision after a newer correction', async ({ page }) => {
+  const state = await setup(page, { published: true });
+  await page.goto('/inventory');
+  await page.getByRole('button', { name: 'Upload daily reports' }).click();
+  await page.getByLabel('Report date (IST)', { exact: true }).fill(reportDate);
+  await page.getByLabel('Brand Central report file').setInputFiles({
+    name: 'reviewed-brand.csv', mimeType: 'text/csv', buffer: Buffer.from('sku,Model No,old_quantity\nSTYLE-S,B000000001,5'),
+  });
+  await page.getByLabel('Vendor Central report file').setInputFiles({
+    name: 'reviewed-vc.csv', mimeType: 'text/csv', buffer: Buffer.from('SKU,ASIN,Warehouse,Available units\nSTYLE-S,B000000001,A1,4'),
+  });
+  await page.getByRole('button', { name: 'Preview reports' }).click();
+  await expect(page.getByText('New files create revision 2', { exact: false })).toBeVisible();
+
+  // Another employee corrects this date while the existing publication is being retried.
+  state.revisions.unshift({ ...snapshot, id: 'daily-2', revision: 2 });
+  state.replayedSnapshot = snapshot;
+  await page.getByRole('button', { name: 'Publish daily inventory' }).click();
+  await expect(page.getByText('These files were already published as revision 1', { exact: false })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Saved revision' })).toBeVisible();
+  await expect(page.getByText(/Example apparel · Report dated .* · Revision 1/)).toBeVisible();
+  expect(state.actions.at(-1)).toMatchObject({ action: 'publish', expectedRevision: '1', hash: 'preview-hash' });
+  expect(state.reads.filter(read => read.action === 'latest').at(-1).query).toEqual({
+    sellerId: seller.id, date: reportDate, revision: '1',
+  });
+  await page.getByRole('button', { name: 'Show latest' }).click();
+  await expect(page.getByText(/Example apparel · Report dated .* · Revision 2/)).toBeVisible();
 });

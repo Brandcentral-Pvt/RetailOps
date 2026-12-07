@@ -80,8 +80,15 @@ function UploadReports({ sellerId, onPreview, onPublished, onDenied, preview, to
       if (preview) Object.assign(values, { previewHash: preview.previewHash, expectedRevision: preview.expectedRevision });
       const result = await dailyInventoryApi[action](values, controller.signal);
       if (controller.signal.aborted) return;
-      if (action === 'publish') onPublished(reportDate);
-      else if (Array.isArray(result.rows) && result.summary && result.previewHash && Number.isInteger(result.expectedRevision)) {
+      if (action === 'publish') {
+        const { snapshot, replayed } = result;
+        if (snapshot?.sellerId !== sellerId || snapshot.reportDate !== reportDate ||
+            !Number.isInteger(snapshot.revision) || snapshot.revision < 1 || typeof replayed !== 'boolean' ||
+            (!replayed && snapshot.revision !== preview.expectedRevision + 1)) {
+          throw new Error('The publication could not be confirmed for this seller, report date and revision. Check publication history.');
+        }
+        onPublished(snapshot, replayed);
+      } else if (Array.isArray(result.rows) && result.summary && result.previewHash && Number.isInteger(result.expectedRevision)) {
         onPreview({ ...result, reportDate });
       } else throw new Error('The server returned an incomplete inventory preview.');
     } catch (failure) {
@@ -111,7 +118,7 @@ function UploadReports({ sellerId, onPreview, onPublished, onDenied, preview, to
       <Button htmlType="submit" type="primary" loading={!!busy} disabled={!reportDate || !files.brandCentral || !files.vendorCentral}>
         {preview ? 'Publish daily inventory' : 'Preview reports'}
       </Button>
-      {preview && <span>Publishing saves revision {preview.expectedRevision + 1} for {reportLabel(reportDate)}.</span>}
+      {preview && <span>New files create revision {preview.expectedRevision + 1} for {reportLabel(reportDate)}. Repeating the same publication opens its saved revision.</span>}
     </div>
   </form>;
 }
@@ -249,9 +256,12 @@ function SellerInventory({ seller, canUpload, today, onDenied }) {
     setAsOf(date);
     setRevision(selectedRevision);
   }
-  function published(date) {
-    view(date);
-    setNotice('Daily inventory published for ' + reportLabel(date) + '.');
+  function published(snapshot, replayed) {
+    view(snapshot.reportDate, snapshot.revision);
+    const date = reportLabel(snapshot.reportDate);
+    setNotice(replayed
+      ? 'These files were already published as revision ' + snapshot.revision + ' for ' + date + '.'
+      : 'Daily inventory published for ' + date + ' as revision ' + snapshot.revision + '.');
     setRefresh(value => value + 1);
   }
   const historyColumns = [
