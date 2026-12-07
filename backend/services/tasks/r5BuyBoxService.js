@@ -81,10 +81,10 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
     const row=(await tx.request().input('id',sql.VarChar(50),contracts.id(taskId)).query(`
       SELECT i.Id,i.TemplateId,i.ReplacementVersionId,i.ReplacementRevision,
         i.Status,i.ReviewStatus,i.AssignedTo,i.ReviewerId,i.Title,i.DueDate,i.Priority,
-        p.ConfigJson,p.ConfigHash,s.CreatedAtUtc SubmittedAtUtc
+        p.ConfigJson,p.ConfigHash,s.SubmittedAtUtc
       FROM dbo.PemsTaskInstances i WITH(UPDLOCK,HOLDLOCK)
       JOIN dbo.PemsR5BuyBoxPolicies p ON p.VersionId=i.ReplacementVersionId
-      OUTER APPLY(SELECT TOP(1) CreatedAtUtc FROM dbo.PemsR5BuyBoxSubmissions s
+      OUTER APPLY(SELECT TOP(1) SubmittedAtUtc FROM dbo.PemsR5BuyBoxSubmissions s
         WHERE s.TaskInstanceId=i.Id ORDER BY s.TaskRevision DESC) s
       WHERE i.Id=@id;`)).recordset[0];
     if(!row)throw missing('DLY-002 task not found.');
@@ -266,6 +266,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       throw conflict('Catalog pinning or merchant mapping changed before commit.');
   }
   async function loadCatalogAtStart(tx,row){
+    await affected.assertSchema(tx);
     const scope=(await tx.request().input('task',sql.VarChar(50),row.Id).query(`
       SELECT b.SellerId sellerId,COUNT_BIG(a.Id) eligible
       FROM dbo.PemsTaskBrands b
@@ -277,7 +278,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       throw invalid('An assigned seller has no eligible active ASINs. Check the catalog before starting.');
     const candidates=(await tx.request().input('task',sql.VarChar(50),row.Id).query(`
       SELECT TOP(2501) a.Id catalogId,a.SellerId sellerId,a.AsinCode asin,a.Brand brand,
-        a.AvailabilityStatus availabilityStatus,TRY_CONVERT(decimal(18,2),a.CurrentPrice) currentPrice,TRY_CONVERT(int,a.StockLevel) stockLevel,a.Availability availability
+        LEFT(CONVERT(nvarchar(max),a.AvailabilityStatus),200) availabilityStatus,TRY_CONVERT(decimal(18,2),a.CurrentPrice) currentPrice,TRY_CONVERT(int,a.StockLevel) stockLevel,LEFT(CONVERT(nvarchar(max),a.Availability),200) availability
       FROM dbo.Asins a JOIN dbo.PemsTaskBrands b ON b.SellerId=a.SellerId
         AND b.TaskInstanceId=@task
       WHERE a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0
@@ -320,10 +321,11 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       for(const who of [manager,assignee,reviewer])access.assertPortfolio(who,sellers,{active:true});
       await assertAssignmentRouting(tx,sql,assigneeId,reviewerId,sellerIds);
       if(receipt.replay)return receipt.replay;
+      await affected.assertSchema(tx);
       const catalog=config.catalogMonitoring?[]:(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(sellerIds)).query(`
         SELECT a.Id catalogId,a.SellerId sellerId,a.AsinCode asin,
           a.Brand brand, s.Marketplace marketplace,
-          a.AvailabilityStatus availabilityStatus,TRY_CONVERT(decimal(18,2),a.CurrentPrice) currentPrice,TRY_CONVERT(int,a.StockLevel) stockLevel,a.Availability availability
+          LEFT(CONVERT(nvarchar(max),a.AvailabilityStatus),200) availabilityStatus,TRY_CONVERT(decimal(18,2),a.CurrentPrice) currentPrice,TRY_CONVERT(int,a.StockLevel) stockLevel,LEFT(CONVERT(nvarchar(max),a.Availability),200) availability
         FROM dbo.Asins a JOIN dbo.Sellers s ON s.Id=a.SellerId
         JOIN OPENJSON(@ids) j ON j.value=a.SellerId
         WHERE a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0
@@ -417,6 +419,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
     return transaction(null,async tx=>{
       const {row,sellers}=await authorized(tx,actorId,taskId,'view');
       const f=affected.scopedFilter(raw,sellers);
+      await affected.assertSchema(tx);
       const summary=await affected.summary(tx,sql,taskId);
       const {items,total}=await affected.read(tx,sql,taskId,f,{page:p});
       const names=await affected.sellerNames(tx,sql,taskId);
@@ -459,6 +462,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       if(receipt.replay)return receipt.replay;
       if(row.ReplacementRevision!==expectedRevision||row.Status!=='IN_PROGRESS')
         throw conflict('Only current in-progress work can record a Buy Box action.');
+      await affected.assertSchema(tx);
       const work=(await tx.request().input('task',sql.VarChar(50),taskId)
         .input('item',sql.VarChar(50),a.itemId).query(`
         SELECT Outcome FROM dbo.PemsR5BuyBoxItems WITH(UPDLOCK,HOLDLOCK)
@@ -647,6 +651,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
     const exported=await transaction(null,async tx=>{
       const {row,sellers}=await authorized(tx,actorId,taskId,'view');
       const f=affected.scopedFilter(requestedFilters===undefined?raw:requestedFilters,sellers);
+      await affected.assertSchema(tx);
       const {items}=await affected.read(tx,sql,taskId,f,{ids});
       const names=(await tx.request().input('worker',sql.VarChar(50),row.AssignedTo).input('reviewer',sql.VarChar(50),row.ReviewerId).query(
         "SELECT Id id,NULLIF(LTRIM(RTRIM(CONCAT(FirstName,' ',LastName))),'') name FROM dbo.Users WHERE Id IN(@worker,@reviewer);")).recordset;
