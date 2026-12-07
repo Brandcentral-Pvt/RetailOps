@@ -225,6 +225,7 @@ function exportFile(items,format,taskId){
  sheet['!autofilter']={ref:sheet['!ref']};
  sheet['!cols']=columns.map(([label])=>({wch:Math.max(14,Math.min(48,label.length+4))}));
  XLSX.utils.book_append_sheet(book,sheet,'Affected ASINs');
+ require('./r5BulkWorkbook').addSheets(book,items,taskId);
  return {success:true,data:XLSX.write(book,{type:'base64',bookType:'xlsx'}),format,encoding:'base64',fileName,count:items.length};
 }
 module.exports={FILTERS,OUTCOMES,PROOFS,MAX_ITEMS,filters,selection,scopedFilter,assertSchema,uploadedPriceSql,catalogOfferWinSql,indiaCatalogSql,catalogJoin,visibleWorkSql,read,summary,sellerNames,exportFile};

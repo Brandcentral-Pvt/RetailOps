@@ -6,7 +6,6 @@ const {assertAssignmentRouting}=require('./assignmentRouting');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
 
 const { createHash,randomUUID } = require('node:crypto');
-const { gzipSync,gunzipSync } = require('node:zlib');
 const policy=require('./r5BuyBoxPolicy');
 const affected=require('./r5AffectedItems');
 const contracts=require('./canonicalContracts');
@@ -677,85 +676,46 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
     // from the authorized snapshot are exported.
     return affected.exportFile(exported,format,taskId);
   }
-  async function bulkUpdateFromSheet({actorId,taskId,requestId,expectedRevision,fileBuffer,fileName}){
-    if(typeof expectedRevision==='string'&&/^\d+$/.test(expectedRevision))expectedRevision=Number(expectedRevision);
-    const cmd=contracts.command({requestId,expectedRevision});
-    if(!Buffer.isBuffer(fileBuffer)||!fileBuffer.length)throw invalid('Upload a CSV or Excel sheet.');
-    const XLSX=require('xlsx');
-    let rows,fullRange;
-    try{
-      const csv=/\.csv$/i.test(fileName||'');
-      const book=XLSX.read(csv?fileBuffer.toString('utf8'):fileBuffer,{
-        type:csv?'string':'buffer',raw:true,sheets:0,sheetRows:affected.MAX_ITEMS+2
-      });
-      const sheet=book.Sheets[book.SheetNames[0]];
-      fullRange=sheet['!fullref']||sheet['!ref'];
-      rows=XLSX.utils.sheet_to_json(sheet,{defval:null,raw:false});
-    }catch{throw invalid('The uploaded sheet could not be read.');}
-    if(!rows.length||rows.length>affected.MAX_ITEMS||(fullRange&&XLSX.utils.decode_range(fullRange).e.r>affected.MAX_ITEMS))
-      throw invalid('Upload a sheet with a header and up to 2500 data rows.');
-    if(!Object.hasOwn(rows[0],'ASIN')||!Object.hasOwn(rows[0],'Seller'))throw invalid('Sheet must include ASIN and Seller columns.');
-    return transaction('write',async tx=>{
-      const {user,row}=await authorized(tx,actorId,taskId,'execute');
-      const digest=createHash('sha256').update(fileBuffer).digest('hex');
-      const receipt=await db.receipt(tx,'R5_BULK_UPDATE',taskId,user.Id,cmd,{digest});
-      if(receipt.replay){
-        if(!receipt.replay.compressed)return receipt.replay;
-        return {...JSON.parse(gunzipSync(Buffer.from(receipt.replay.compressed,'base64')).toString('utf8')),replayed:true};
-      }
-      if(row.ReplacementRevision!==expectedRevision||row.Status!=='IN_PROGRESS')
-        throw conflict('Only current in-progress work can accept bulk updates.');
-      const schema=await affected.assertSchema(tx);
-      const {items}=await affected.read(tx,sql,taskId,affected.filters({}),{schema});
-      const bySeller=new Map();
-      for(const it of items){
-        if(!['OPEN','ESCALATED'].includes(it.outcome))continue;
-        for(const seller of new Set([it.sellerId,it.sellerName].filter(Boolean))){
-          const key=JSON.stringify([it.asin,seller]);
-          // Display names need not be unique. An ambiguous exported name cannot select a different seller's item.
-          bySeller.set(key,bySeller.has(key)?null:it);
-        }
-      }
-      const updated=[],errors=[],actions=[],seen=new Set();
-      for(const [index,line] of rows.entries()){
-        const field=(...keys)=>String(keys.map(k=>line[k]).find(v=>v!=null&&String(v).trim())??'').trim();
-        const asin=field('ASIN').toUpperCase(),seller=field('Seller');
-        try{
-          const it=bySeller.get(JSON.stringify([asin,seller]));
-          if(!it)throw invalid('No unique current affected item matches this ASIN and seller.');
-          const outcome=field('Business outcome','Outcome');
-          if(outcome&&outcome!==it.outcome)throw invalid('A spreadsheet cannot change the recorded business outcome.');
-          const a=policy.action({itemId:it.id,reason:field('Suspected cause','SuspectedCause')||'UNKNOWN',
-            disposition:field('Action','Disposition')||'INVESTIGATING',evidenceLevel:field('Evidence confidence','EvidenceLevel')||'SUSPECTED',
-            note:field('Remarks'),caseReference:field('Support case','CaseReference')||null});
-          if(seen.has(it.id))throw invalid('This affected item already has an action in this sheet.');
-          seen.add(it.id);
-          actions.push({...a,id:generateId()});
-          updated.push({asin,seller,itemId:it.id,outcome:it.outcome,disposition:a.disposition,cause:a.reason});
-        }catch(err){
-          if(err.status!==400)throw err;
-          errors.push({row:line.__rowNum__==null?index+2:line.__rowNum__+1,asin:asin.slice(0,50),seller:seller.slice(0,200),error:err.message});
-        }
-      }
-      let next=row.ReplacementRevision;
-      if(actions.length){
-        await grantWrite(tx,sql,taskId);
-        await writeActions(tx,taskId,user.Id,next+1,actions);
-        next=await revision(tx,row,user.Id,row.Status,row.Status,'BULK_UPDATE',{updatedCount:updated.length,errorCount:errors.length});
-        await revokeWrite(tx,sql,taskId);
-      }
-      const result={taskId,status:row.Status,revision:next,updatedCount:updated.length,escalatedCount:0,
-        errorCount:errors.length,updated,escalated:[],errors};
-      // SQL receipts have a 512 KiB UTF-16 limit. Keep the complete row-level
-      // report available on an idempotent retry, including for larger task sheets.
-      const json=JSON.stringify(result);
-      const stored=Buffer.byteLength(json,'utf16le')<=524288?result:{compressed:gzipSync(json).toString('base64')};
-      if(stored.compressed&&Buffer.byteLength(JSON.stringify(stored),'utf16le')>524288)throw invalid('The bulk result is too large. Split the sheet and upload it again.');
-      await db.putReceipt(tx,'R5_BULK_UPDATE',taskId,user.Id,cmd,receipt.payloadHash,stored);
-      return result;
-    });
+async function bulkUpdateFromSheet({actorId,taskId,requestId,expectedRevision,fileBuffer,fileName}){
+ const cmd=contracts.command({requestId,expectedRevision});
+ if(!Buffer.isBuffer(fileBuffer)||!fileBuffer.length||fileBuffer.length>20*1024*1024)throw invalid('Upload a valid resolution workbook.');
+ const digest=createHash('sha256').update(fileBuffer).digest('hex');
+ const parsed=require('./r5BulkWorkbook').parse(fileBuffer,fileName);
+ return transaction('write',async tx=>{
+  const {user,row}=await authorized(tx,actorId,taskId,'execute');
+  const receipt=await db.receipt(tx,'R5_BULK_UPDATE',taskId,user.Id,cmd,{digest});
+  if(receipt.replay)return receipt.replay;
+  if(row.ReplacementRevision!==expectedRevision||row.Status!=='IN_PROGRESS')
+   throw conflict('Only current in-progress work can accept bulk updates.');
+  const schema=await affected.assertSchema(tx);
+  const items=(await tx.request().input('task',sql.VarChar(50),taskId).query(`
+   SELECT i.Id,i.AsinCode,i.SellerId,i.Outcome,${affected.visibleWorkSql(schema)} visible
+   FROM dbo.PemsR5BuyBoxItems i WITH(UPDLOCK,HOLDLOCK) ${affected.catalogJoin(schema)}
+   WHERE i.TaskInstanceId=@task;`)).recordset;
+  const byId=new Map(items.map(i=>[i.Id,i])),errors=[...parsed.errors],accepted=[];
+  for(const entry of parsed.rows){
+   const item=byId.get(entry.action.itemId);
+   if(entry.taskId!==taskId||!item||item.AsinCode!==entry.asin||item.SellerId!==entry.seller||!item.visible||!['OPEN','ESCALATED'].includes(item.Outcome)){
+    errors.push({row:entry.row,asin:entry.asin,seller:entry.seller,error:'Item identity or current affected scope does not match this task.'});continue;
+   }
+   accepted.push({...entry.action,id:generateId()});
   }
-  return {status,publish,publishedPolicy,assign,list,workspace,action,command,review,itemHistory,exportWorkspace,bulkUpdateFromSheet};
+  let next=row.ReplacementRevision;
+  if(accepted.length){
+   await grantWrite(tx,sql,taskId);
+   await writeActions(tx,taskId,user.Id,next+1,accepted);
+   next=await revision(tx,row,user.Id,row.Status,row.Status,'BULK_UPDATE',{updatedCount:accepted.length,errorCount:errors.length});
+   await revokeWrite(tx,sql,taskId);
+  }
+  const summary=await affected.summary(tx,sql,taskId,schema);
+  return db.putReceipt(tx,'R5_BULK_UPDATE',taskId,user.Id,cmd,receipt.payloadHash,{
+   taskId,status:row.Status,revision:next,updatedCount:accepted.length,skippedCount:parsed.skipped,errorCount:errors.length,
+   escalatedCount:0,remainingActions:summary.needsAction,errors:errors.sort((a,b)=>a.row-b.row)
+  });
+ });
+}
+
+return {status,publish,publishedPolicy,assign,list,workspace,action,command,review,itemHistory,exportWorkspace,bulkUpdateFromSheet};
 }
 
 let live;

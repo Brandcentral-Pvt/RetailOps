@@ -280,7 +280,7 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
       await expect(svc.exportWorkspace({actorId:'other',taskId,itemIds:[itemId]})).rejects.toHaveProperty('status',403);
       const excel=await svc.exportWorkspace({actorId:'worker',taskId,format:'xlsx',itemIds:[itemId]});
       const book=require('xlsx').read(excel.data,{type:'base64'});
-      expect(book.SheetNames).toEqual(['Affected ASINs']);
+      expect(book.SheetNames).toEqual(['Affected ASINs','Resolution Template','Instructions']);
       expect(require('xlsx').utils.sheet_to_json(book.Sheets['Affected ASINs'])[0]).toMatchObject({'ASIN':'B000000001','Seller':'One','Current catalog price (INR)':0,'Channel price (INR, if available)':189.25,'Opening channel price (INR)':219.75,'Image URL':'https://example.test/one.jpg',Category:'Apparel',Subcategory:'Shirts','Price type':'Standard'});
       await query("UPDATE dbo.Asins SET CurrentPrice=NULL,StockLevel=NULL,Availability=NULL,AvailabilityStatus=NULL WHERE Id='a1'");
       expect((await svc.workspace({actorId:'worker',taskId})).items[0]).toMatchObject({
@@ -312,7 +312,17 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     revision=(await svc.command(command('ACCEPT',revision))).revision;
     revision=(await svc.command(command('START',revision))).revision;
     await expect(svc.command(command('SUBMIT',revision))).rejects.toHaveProperty('status',400);
-    const act=await svc.action(action(itemId,revision));
+    const XLSX=require('xlsx');
+    const exported=await svc.exportWorkspace({actorId:'worker',taskId,format:'xlsx'});
+    const book=XLSX.read(exported.data,{type:'base64'}),sheet=book.Sheets['Resolution Template'];
+    sheet.K2={t:'s',v:'INVENTORY'};sheet.L2={t:'s',v:'WAITING_SELLER'};sheet.M2={t:'s',v:'Waiting for seller, stock confirmation.'};
+    const request={actorId:'worker',taskId,expectedRevision:revision,requestId:'bulk-resolution-test',fileName:'resolution.xlsx',fileBuffer:XLSX.write(book,{type:'buffer',bookType:'xlsx'})};
+    await expect(svc.bulkUpdateFromSheet({...request,actorId:'other'})).rejects.toHaveProperty('status',403);
+    const act=await svc.bulkUpdateFromSheet(request);
+    expect(act).toMatchObject({updatedCount:1,errorCount:0,remainingActions:0,escalatedCount:0});
+    expect((await svc.bulkUpdateFromSheet(request)).replayed).toBe(true);
+    sheet.M2={t:'s',v:'Revised note after the original submission.'};
+    await expect(svc.bulkUpdateFromSheet({...request,fileBuffer:XLSX.write(book,{type:'buffer',bookType:'xlsx'})})).rejects.toHaveProperty('status',409);
     revision=act.revision;
     expect((await svc.itemHistory({actorId:'worker',taskId,itemId})).opening.diagnostic)
       .toBe('FRESHNESS_NOT_ESTABLISHED');
@@ -583,6 +593,7 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     expect((await rows('SELECT MerchantIdsJson FROM dbo.PemsR5BuyBoxItems WHERE TaskInstanceId=@id',{id:assigned.id})).map(x=>JSON.parse(x.MerchantIdsJson))).toEqual(Array.from({length:3},()=>Object.keys(require('../../utils/buyBoxUtils').VENDORS).sort()));
     await expect(svc.command(command('SUBMIT',rev,assigned.id))).rejects.toHaveProperty('status',400);
     const stale=view.items.find(i=>i.catalogId==='a1');
+    const staleExport=await svc.exportWorkspace({actorId:'worker',taskId:assigned.id,itemIds:[stale.id],format:'xlsx'});
     await query("UPDATE dbo.Asins SET FeaturedOfferMerchantId='A1WYWER0W24N8S' WHERE Id='a1'");
     const current=await svc.workspace({actorId:'worker',taskId:assigned.id,limit:1});
     expect(current.summary).toMatchObject({pinnedTotal:3,total:2,openItems:2,pendingRecovery:2,verified:0});
@@ -599,28 +610,14 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     expect(exported.data.map(i=>i.catalogId).sort()).toEqual(['bulk-1','bulk-10']);
     await expect(svc.exportWorkspace({actorId:'worker',taskId:assigned.id,itemIds:[stale.id]})).rejects.toHaveProperty('status',400);
     await expect(svc.action(action(stale.id,rev,assigned.id))).rejects.toHaveProperty('status',409);
-    const editable=exported.data.find(i=>i.catalogId==='bulk-1');
-    const another=exported.data.find(i=>i.catalogId==='bulk-10');
-    const csv=['ASIN,Seller,Action,Suspected cause,Business outcome,Evidence confidence,Remarks',
-      [editable.asin,editable.sellerName,'ACTION_TAKEN','PRICE','OPEN','SUSPECTED','"Checked price, confirmed listing"'].join(','),
-      [stale.asin,stale.sellerName,'INVESTIGATING','PRICE','OPEN','SUSPECTED','Vendor owns this now'].join(','),
-      [another.asin,another.sellerId,'INVESTIGATING','PRICE','VERIFIED','SUSPECTED','Cannot create proof with a sheet'].join(',')
-    ].join('\r\n');
-    const bulk={actorId:'worker',taskId:assigned.id,requestId:'r5-sheet-csv',expectedRevision:String(rev),fileName:'actions.csv',fileBuffer:Buffer.from(csv)};
-    const saved=await svc.bulkUpdateFromSheet(bulk);
-    expect(saved).toMatchObject({updatedCount:1,errorCount:2,escalatedCount:0});
-    expect(saved.errors.map(e=>e.row)).toEqual([3,4]);
-    expect((await svc.bulkUpdateFromSheet(bulk)).replayed).toBe(true);
-    await expect(svc.bulkUpdateFromSheet({...bulk,fileBuffer:Buffer.from(csv.replace('Checked price','Revised price'))})).rejects.toHaveProperty('status',409);
-    expect((await svc.itemHistory({actorId:'worker',taskId:assigned.id,itemId:editable.id})).actions[0].note).toBe('Checked price, confirmed listing');
+    const XLSX=require('xlsx'),book=XLSX.read(staleExport.data,{type:'base64'}),sheet=book.Sheets['Resolution Template'];
+    sheet.K2={t:'s',v:'PRICE'};sheet.L2={t:'s',v:'INVESTIGATING'};sheet.M2={t:'s',v:'Checking the captured price.'};
+    const rejected=await svc.bulkUpdateFromSheet({actorId:'worker',taskId:assigned.id,requestId:'now-owned-workbook',
+      expectedRevision:rev,fileName:'resolution.xlsx',fileBuffer:XLSX.write(book,{type:'buffer',bookType:'xlsx'})});
+    expect(rejected).toMatchObject({revision:rev,updatedCount:0,errorCount:1,remainingActions:2});
+    expect(rejected.errors[0]).toMatchObject({row:2,asin:stale.asin,seller:stale.sellerId});
     expect((await svc.itemHistory({actorId:'worker',taskId:assigned.id,itemId:stale.id})).actions).toHaveLength(0);
-    rev=saved.revision;
-    const XLSX=require('xlsx'),book=XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet([{ASIN:another.asin,Seller:another.sellerId,Remarks:'Investigating availability'}]),'Edits');
-    const excel=await svc.bulkUpdateFromSheet({...bulk,requestId:'r5-sheet-xlsx',expectedRevision:rev,fileName:'actions.xlsx',
-      fileBuffer:Buffer.from(XLSX.write(book,{type:'buffer',bookType:'xlsx'}))});
-    expect(excel).toMatchObject({updatedCount:1,errorCount:0,escalatedCount:0});
-    rev=excel.revision;
+    for(const item of exported.data)rev=(await svc.action(action(item.id,rev,assigned.id))).revision;
     const sealed=await svc.command(command('SUBMIT',rev,assigned.id));
     expect(sealed.jobCount).toBe(2);
     const stored=await rows('SELECT SnapshotJson FROM dbo.PemsR5BuyBoxSubmissions WHERE Id=@id',{id:sealed.submissionId});

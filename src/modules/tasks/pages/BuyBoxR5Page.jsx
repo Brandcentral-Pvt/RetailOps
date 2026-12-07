@@ -187,7 +187,7 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
   const [error,setError]=useState(null),[selectedId,setSelectedId]=useState(null);
   const [filters,setFilters]=useState(emptyFilters),[searchText,setSearchText]=useState(''),[page,setPage]=useState(1),[limit,setLimit]=useState(50);
   const [checked,setChecked]=useState([]),[format,setFormat]=useState('xlsx'),[exporting,setExporting]=useState(false),[exportError,setExportError]=useState('');
-  const bulkInput=useRef(null),bulkRequest=useRef(null);
+  const bulkRequest=useRef(null);
   const [bulkFile,setBulkFile]=useState(null),[bulkLoading,setBulkLoading]=useState(false),[bulkResult,setBulkResult]=useState(null),[bulkError,setBulkError]=useState('');
   const [feedback,setFeedback]=useState(''),[loadedKey,setLoadedKey]=useState(null);
   const requestKey=JSON.stringify([id,page,limit,filters]),readRef=useRef(null),exportRef=useRef(null),sequence=useRef(0);
@@ -219,32 +219,29 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
   const selectedRow=current&&selectedId?detail.items.find(item=>item.id===selectedId):null;
   const changeFilter=(key,value)=>{setFilters(old=>({...old,[key]:value}));setPage(1);setChecked([]);setSelectedId(null);setExportError('');};
   const resetFilters=()=>{setFilters(emptyFilters());setSearchText('');setPage(1);setChecked([]);setSelectedId(null);setExportError('');};
-  const download=async(selectedOnly)=>{
+  const download=async(selectedOnly,workbook=false)=>{
     if(!current||loading||exportRef.current||selectedOnly&&!checked.length)return;
     const c=new AbortController();exportRef.current=c;setExporting(true);setExportError('');
     try{
-      const result=await tasksApi.r5Export(id,{format,filters,...(selectedOnly?{itemIds:checked}:{})},{signal:c.signal});
+      const result=await tasksApi.r5Export(id,{format:workbook?'xlsx':format,filters,...(selectedOnly?{itemIds:checked}:{})},{signal:c.signal});
       if(!c.signal.aborted)saveAffectedFile(result.data);
     }catch(e){if(!c.signal.aborted){if(isRevoked(e))deny();else setExportError(e.message||'Unable to export affected ASINs.');}}
     finally{if(exportRef.current===c){exportRef.current=null;if(!c.signal.aborted)setExporting(false);}}
   };
   const handleBulkUpload=async()=>{
-    if(!bulkFile||bulkLoading||!current)return;
-    const formData=new FormData();formData.append('bulkFile',bulkFile);
-    const request=bulkRequest.current||{id:exactId(),revision:detail.task.revision};
+    if(!bulkFile||bulkLoading||!current||commands.pending)return;
+    const request=bulkRequest.current||{file:bulkFile,id:exactId(),revision:detail.task.revision};
     bulkRequest.current=request;
+    const formData=new FormData();formData.append('bulkFile',request.file);
     formData.append('requestId',request.id);
     formData.append('expectedRevision',String(request.revision));
     setBulkLoading(true);setBulkError('');setBulkResult(null);
     try{
       const result=await tasksApi.r5BulkUpdate(id,formData);
-      setBulkResult(result.data);
-      setBulkFile(null);bulkRequest.current=null;
-      if(bulkInput.current?.input)bulkInput.current.input.value='';
+      setBulkResult(result.data);bulkRequest.current=null;setBulkFile(null);
       await load();
     }catch(e){
-      if(!uncertain(e))bulkRequest.current=null;
-      if(isRevoked(e))deny();else setBulkError(e.message||'Bulk update failed.');
+      if(isRevoked(e)){bulkRequest.current=null;setBulkFile(null);deny();}else if(uncertain(e)||e.status===408){setBulkError('Upload result is uncertain. Retry the same workbook.');}else{bulkRequest.current=null;setBulkError(e.message||'Bulk update failed.');await load();}
     }finally{setBulkLoading(false);}
   };
   const task=detail?.task,canWork=hasPermission('tasks_execute')&&mode==='employee'&&['ASSIGNED','ACCEPTED','IN_PROGRESS','REWORK'].includes(task?.status);
@@ -304,7 +301,7 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
         {canWork&&task.status==='REWORK'&&<Button onClick={()=>taskCommand('RESTART_REWORK')}
           disabled={!!commands.pending} loading={commands.busy}>Start corrected investigation</Button>}
         {canWork&&task.status==='IN_PROGRESS'&&<Button type="primary" icon={<ShieldCheck size={14}/>}
-          disabled={!!commands.pending} loading={commands.busy}
+          disabled={!!commands.pending||bulkLoading||!!bulkRequest.current||!current||loading||Number(detail.summary?.needsAction)>0} loading={commands.busy}
           onClick={()=>taskCommand('SUBMIT')}>Submit and schedule verification</Button>}
       </div>
       {canReview&&<div className="r5-review-panel"><h3>Independent human work review</h3>
@@ -341,17 +338,18 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
           <Button type="primary" icon={<Download size={14}/>} loading={exporting} disabled={!current||loading||exporting||!(detail.pagination?.total>0)} onClick={()=>download(false)}>Export filtered</Button></div>
         </div>
         {exportError&&<Alert type="error" showIcon message={exportError}/>}
-        {canWork&&task.status==='IN_PROGRESS'&&<section className="r5-section"><h3>Bulk update from sheet</h3>
-          <p>Export selected or filtered ASINs as CSV or Excel, then edit the cause, action and remarks. The upload uses the ASIN and seller on each row of the file. Only open or escalated items that are still affected can be updated. Historical rows are read-only.</p>
+        {canWork&&task.status==='IN_PROGRESS'&&<section className="r5-section"><h3>Bulk resolution workbook</h3>
+          <p>Download Excel, fill the Resolution Template tab, then upload the same workbook. Blank rows are skipped. Valid actions update the table; system verification runs after submission.</p>
+          <div className="r5-row"><Button icon={<Download size={14}/>} disabled={!current||loading||exporting||!detail.pagination?.total} onClick={()=>download(false,true)}>Download resolution workbook</Button><Button disabled={!current||loading||exporting||!checked.length} onClick={()=>download(true,true)}>Download selected workbook</Button></div>
           <div className="r5-row r5-row--between">
             <div className="r5-upload-zone">
-              <Input ref={bulkInput} type="file" aria-label="Affected ASIN update sheet" accept=".csv,.xlsx" onChange={e=>{bulkRequest.current=null;setBulkError('');setBulkResult(null);setBulkFile(e.target.files?.[0]||null);}} disabled={bulkLoading}/>
+              <Input type="file" accept=".xlsx,.xls,.csv" key={bulkResult?.revision??'initial'} onChange={e=>{bulkRequest.current=null;setBulkFile(e.target.files?.[0]||null);}} disabled={bulkLoading||!!bulkRequest.current}/>
               {bulkFile&&<span className="r5-muted" style={{marginLeft:8}}>{bulkFile.name}</span>}
             </div>
-            <Button type="primary" icon={<Upload size={14}/>} loading={bulkLoading} disabled={!bulkFile||bulkLoading||!current} onClick={handleBulkUpload}>Apply sheet updates</Button>
+            <Button type="primary" icon={<Upload size={14}/>} loading={bulkLoading} disabled={!bulkFile||bulkLoading||!current||!!commands.pending} onClick={handleBulkUpload}>{bulkRequest.current?'Retry same workbook':'Apply resolution workbook'}</Button>
           </div>
           {bulkError&&<Alert type="error" showIcon message={bulkError}/>}
-          {bulkResult&&<Alert type={bulkResult.errorCount ? 'warning' : 'success'} showIcon message={`${bulkResult.updatedCount} item${bulkResult.updatedCount===1?'':'s'} updated. ${bulkResult.errorCount} row${bulkResult.errorCount===1?'':'s'} rejected.`} description={bulkResult.errors?.slice(0,5).map(e=>`Row ${e.row}: ${e.error}`).join('\n')||undefined}/>}
+          {bulkResult&&<Alert type={bulkResult.errorCount?'warning':'success'} showIcon message={`Workbook processed: ${bulkResult.updatedCount} updated, ${bulkResult.skippedCount} skipped, ${bulkResult.errorCount} errors. ${bulkResult.remainingActions} actions remaining.`} description={bulkResult.errors?.slice(0,5).map(e=>`Row ${e.row}: ${e.error}`).join('\n')||'Refresh complete. Submit when all actions are recorded.'}/>}
         </section>}
       </div>
       <div className="r5-table-wrap"><Table size="small" rowKey="id" columns={columns} dataSource={current?detail.items:[]} loading={loading}
