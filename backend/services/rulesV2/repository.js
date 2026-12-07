@@ -5,7 +5,7 @@ const {pagination}=require('../tasks/corePersistence');
 const missing=()=>Object.assign(new Error('Rule not found.'),{status:404});
 function makeRepository({sql,db,authorize,portfolio,allowedSources}){
  const req=(tx,id)=>tx.request().input('id',sql.VarChar(50),id);
- const shape=r=>({id:r.Id,state:r.State,revision:r.Revision,draftVersion:r.DraftVersion,publishedVersion:r.PublishedVersion,createdBy:r.CreatedBy,createdAtUtc:r.CreatedAtUtc,updatedAtUtc:r.UpdatedAtUtc,executionEnabled:false});
+ const shape=r=>({id:r.Id,state:r.State,revision:r.Revision,draftVersion:r.DraftVersion,publishedVersion:r.PublishedVersion,createdBy:r.CreatedBy,createdAtUtc:r.CreatedAtUtc,updatedAtUtc:r.UpdatedAtUtc,executionEnabled:r.State==='ACTIVE'});
  async function ready(tx){
   const r=(await tx.request().query("SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.SchemaMigrations WHERE Name='149_rules_v2_lifecycle.js') AND OBJECT_ID('dbo.RulesV2Rules','U') IS NOT NULL AND OBJECT_ID('dbo.RulesV2Versions','U') IS NOT NULL AND OBJECT_ID('dbo.RulesV2Audit','U') IS NOT NULL AND OBJECT_ID('dbo.RulesV2Receipts','U') IS NOT NULL AND (SELECT COUNT(*) FROM sys.triggers WHERE is_disabled=0 AND name IN('TR_RulesV2Versions_Immutable','TR_RulesV2Audit_Immutable','TR_RulesV2Receipts_Immutable','TR_RulesV2Rules_Guard'))=4 THEN 1 ELSE 0 END ready")).recordset[0];
   if(r?.ready!==1)throw Object.assign(new Error('Rules lifecycle migration is unavailable.'),{status:503});
@@ -45,7 +45,7 @@ function makeRepository({sql,db,authorize,portfolio,allowedSources}){
     if(kind==='SAVE')await insertVersion(tx,id,next.draftVersion,cmd.config,user.Id);
     await req(tx,id).input('state',sql.VarChar(10),next.state).input('revision',sql.Int,next.revision).input('draft',sql.Int,next.draftVersion).input('published',sql.Int,next.publishedVersion).input('expected',sql.Int,cmd.expectedRevision).query("UPDATE dbo.RulesV2Rules SET State=@state,Revision=@revision,DraftVersion=@draft,PublishedVersion=@published,UpdatedAtUtc=SYSUTCDATETIME() WHERE Id=@id AND Revision=@expected; IF @@ROWCOUNT<>1 THROW 54002,'Rule changed.',1;");
    }
-   const result={id,...next,executionEnabled:false};
+   const result={id,...next,executionEnabled:next.state==='ACTIVE'};
    await req(tx,id).input('rev',sql.Int,next.revision).input('actor',sql.VarChar(50),user.Id).input('event',sql.VarChar(20),kind).input('details',sql.NVarChar(sql.MAX),JSON.stringify(result)).query('INSERT dbo.RulesV2Audit(RuleId,Revision,ActorId,Event,DetailsJson) VALUES(@id,@rev,@actor,@event,@details)');
    await req(tx,id).input('actor',sql.VarChar(50),user.Id).input('request',sql.VarChar(50),cmd.requestId).input('hash',sql.Char(64),digest).input('result',sql.NVarChar(sql.MAX),JSON.stringify(result)).query('INSERT dbo.RulesV2Receipts(ActorId,RequestId,PayloadHash,RuleId,ResultJson) VALUES(@actor,@request,@hash,@id,@result)');
    return result;
@@ -83,6 +83,15 @@ function makeRepository({sql,db,authorize,portfolio,allowedSources}){
   if(!Number.isSafeInteger(versionNumber)||versionNumber<1||versionNumber>=2147483647)throw c.invalid('Invalid version.');
   return db.transaction(async tx=>{const user=await authorize(tx,actorId,false);await ready(tx);await load(tx,user,ruleId);const v=await version(tx,ruleId,versionNumber);await portfolio(tx,user,v.config,false);return v;});
  }
- return {mutate,list,detail,history,getVersion};
+ async function loadExecutionRule(tx,user,id,lock=false){
+  await ready(tx);
+  const rule=await load(tx,user,id,lock);
+  if(lock && rule.r.State==='ACTIVE'){
+   const audit=await req(tx,rule.r.Id).query("SELECT MAX(Revision) AS revision FROM dbo.RulesV2Audit WHERE RuleId=@id AND Event='ACTIVATE'");
+   rule.r.LastActivationRevision=audit.recordset[0].revision;
+  }
+  return rule;
+ }
+ return {mutate,list,detail,history,getVersion,loadExecutionRule,loadVersion:version};
 }
 module.exports={makeRepository};

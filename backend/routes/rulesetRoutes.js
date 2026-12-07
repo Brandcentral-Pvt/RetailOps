@@ -7,7 +7,7 @@ const validate = require('../middleware/validate');
 
 // V2 lifecycle is isolated from legacy execution until cutover.
 const v2=require('../services/rulesV2/service').makeService({...require('../database/db'),resolveAccessProfile:require('../services/accessProfileService').resolveAccessProfile});
-const v2run=fn=>async(req,res)=>{try{res.set('Cache-Control','private, no-store');return res.json({success:true,data:await fn(req,req.user.Id||req.user._id)});}catch(e){const status=[400,401,403,404,409,503].includes(e.status)?e.status:500;return res.status(status).json({success:false,error:status===500?'Rule operation unavailable.':e.message});}};
+const v2run=fn=>async(req,res)=>{try{res.set('Cache-Control','private, no-store');return res.json({success:true,data:await fn(req,req.user.Id||req.user._id,res)});}catch(e){const status=[400,401,403,404,409,503].includes(e.status)?e.status:500;return res.status(status).json({success:false,error:status===500?'Rule operation unavailable.':e.message});}};
 router.get('/rulesets-v2/schema',authenticate,requirePermission('rules_view'),v2run((req,actorId)=>v2.schema({actorId})));
 router.post('/rulesets-v2/preview',authenticate,requirePermission('rules_view'),v2run((req,actorId)=>v2.preview({actorId,input:req.body})));
 
@@ -21,6 +21,17 @@ router.get('/rulesets-v2/rules',authenticate,v2view,v2run((req,actorId)=>v2.list
 router.get('/rulesets-v2/rules/:id',authenticate,v2view,v2run((req,actorId)=>v2.detail({actorId,ruleId:req.params.id})));
 router.get('/rulesets-v2/rules/:id/history',authenticate,v2view,v2run((req,actorId)=>v2.history({actorId,ruleId:req.params.id,...v2page(req)})));
 router.get('/rulesets-v2/rules/:id/versions/:version',authenticate,v2view,v2run((req,actorId)=>v2.getVersion({actorId,ruleId:req.params.id,versionNumber:/^[1-9]\d{0,9}$/.test(req.params.version)?Number(req.params.version):NaN})));
+router.post('/rulesets-v2/rules/:id/runs', authenticate, v2view, v2manage, v2run(async (req, actorId, res) => {
+ const run = await v2.execute({ actorId, ruleId: req.params.id, input: req.body });
+ if (run.status === 'RUNNING') res.status(202);
+ return run;
+}));
+router.get('/rulesets-v2/rules/:id/runs', authenticate, v2view, v2run((req, actorId) =>
+ v2.listRuns({ actorId, ruleId: req.params.id, ...v2page(req) })));
+router.get('/rulesets-v2/rules/:id/runs/:runId', authenticate, v2view, v2run((req, actorId) =>
+ v2.getRun({ actorId, ruleId: req.params.id, runId: req.params.runId })));
+router.get('/rulesets-v2/rules/:id/runs/:runId/items', authenticate, v2view, v2run((req, actorId) =>
+ v2.getRunItems({ actorId, ruleId: req.params.id, runId: req.params.runId, ...v2page(req) })));
 router.post('/rulesets-v2/rules',authenticate,v2view,v2manage,v2run((req,actorId)=>v2.mutate({actorId,kind:'CREATE',input:req.body})));
 for(const [suffix,kind] of [['draft','SAVE'],['publish','PUBLISH'],['activate','ACTIVATE'],['pause','PAUSE']]){
  router.post('/rulesets-v2/rules/:id/'+suffix,authenticate,v2view,v2manage,v2run((req,actorId)=>v2.mutate({actorId,ruleId:req.params.id,kind,input:req.body})));

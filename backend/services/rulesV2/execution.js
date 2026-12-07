@@ -1,0 +1,165 @@
+'use strict';
+
+const { randomUUID } = require('node:crypto');
+const { id, invalid } = require('./contract');
+const { conflict } = require('./lifecycle');
+const { MAX_ATTEMPTS } = require('./runStore');
+const { pagination } = require('../tasks/corePersistence');
+
+const missing = () => Object.assign(new Error('Run not found.'), { status: 404 });
+const corrupt = () => Object.assign(new Error('Stored rule execution identity is inconsistent.'), {
+  status: 503, code: 'RULES_INTEGRITY',
+});
+const ineligible = () => Object.assign(new Error('The published rule is no longer active for this request.'), {
+  status: 409, code: 'RULES_RUN_INELIGIBLE',
+});
+
+function command(input) {
+  const keys = ['requestId', 'expectedRevision', 'expectedVersion'];
+  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(k => !keys.includes(k))) {
+    throw invalid('A run requires a request ID, rule revision and published version.');
+  }
+  for (const key of ['expectedRevision', 'expectedVersion']) {
+    if (!Number.isSafeInteger(input[key]) || input[key] < 1 || input[key] > 2147483647) {
+      throw invalid('Select an exact rule revision and published version.');
+    }
+  }
+  return { requestId: id(input.requestId), expectedRevision: input.expectedRevision, expectedVersion: input.expectedVersion };
+}
+
+function publicRun(run, viewerId) {
+  const { token, leaseExpired, admittedAtMs, requestId, ...output } = run;
+  if (requestId !== undefined && viewerId === run.actorId) output.requestId = requestId;
+  return output;
+}
+
+function checkActive(rule, revision, version, hash) {
+  if (rule.r.State !== 'ACTIVE' || rule.r.PublishedVersion !== version || rule.published?.hash !== hash
+    || !Number.isInteger(rule.r.LastActivationRevision) || rule.r.LastActivationRevision > revision
+    || rule.r.LastActivationRevision < 1) throw ineligible();
+}
+
+function classifyFailure(error) {
+  if (error.status === 401 || error.status === 403) return { code: 'RULES_ACCESS_REVOKED', retryable: false };
+  if (error.code === 'RULES_RUN_INELIGIBLE') return { code: error.code, retryable: false };
+  if (error.code === 'RULES_INTEGRITY' || error.code === 'RULES_SOURCE_INTEGRITY') {
+    return { code: 'RULES_EVIDENCE_INTEGRITY', retryable: false };
+  }
+  if (error.status === 400) return { code: 'RULES_INVALID_INPUT', retryable: false };
+  if (error.status === 503 || error.number === 1205 || error.code === 'ETIMEOUT') {
+    return { code: 'RULES_TEMPORARILY_UNAVAILABLE', retryable: true };
+  }
+  return { code: 'RULES_EXECUTION_ERROR', retryable: false };
+}
+
+function makeExecution({ sql, db, authorize, portfolio, allowedSources, loadRule, loadVersion, store, evaluateRun, generateId = randomUUID }) {
+  async function context(tx, actorId, ruleId, write) {
+    const user = await authorize(tx, actorId, write);
+    await store.ready(tx);
+    const rule = await loadRule(tx, user, ruleId, write);
+    return { user, rule };
+  }
+
+  async function pinned(tx, user, rule, run) {
+    const version = rule.published?.version === run.version
+      ? rule.published : await loadVersion(tx, rule.r.Id, run.version);
+    if (run.ruleId !== rule.r.Id || version.hash !== run.configHash) throw corrupt();
+    await portfolio(tx, user, version.config, false);
+    return version;
+  }
+
+  async function claim(tx, actorId, ruleId, cmd) {
+    const { user, rule } = await context(tx, actorId, ruleId, true);
+    const prior = await store.findRequest(tx, user.Id, cmd.requestId);
+    if (prior) {
+      if (prior.ruleId !== rule.r.Id || prior.requestId !== cmd.requestId || prior.revision !== cmd.expectedRevision
+        || prior.version !== cmd.expectedVersion) throw conflict('Request ID is already in use for a different run.');
+      await pinned(tx, user, rule, prior);
+      if (prior.status === 'RUNNING' && prior.leaseExpired && prior.attempts >= MAX_ATTEMPTS) {
+        return { run: await store.expireExhausted(tx, prior.id) ?? prior, replayed: true };
+      }
+      const mayRetry = prior.status === 'RUNNING' ? prior.leaseExpired : prior.status === 'FAILED' && prior.retryable;
+      if (mayRetry && prior.attempts < MAX_ATTEMPTS) {
+        const token = generateId();
+        const run = await store.reclaim(tx, prior.id, token);
+        if (run) return { run, token, replayed: true };
+      }
+      return { run: prior, replayed: true };
+    }
+
+    if (rule.r.Revision !== cmd.expectedRevision || rule.r.PublishedVersion !== cmd.expectedVersion) {
+      throw conflict('Rule changed. Reload its revision and published version.');
+    }
+    checkActive(rule, cmd.expectedRevision, cmd.expectedVersion, rule.published?.hash);
+    await portfolio(tx, user, rule.published.config, true);
+    const token = generateId();
+    const run = await store.createClaim(tx, { id: generateId(), ruleId: rule.r.Id, actorId: user.Id,
+      requestId: cmd.requestId, revision: cmd.expectedRevision, version: cmd.expectedVersion,
+      configHash: rule.published.hash, token });
+    return { run, token, replayed: false };
+  }
+
+  async function perform(tx, actorId, ruleId, runId, token) {
+    const { user, rule } = await context(tx, actorId, ruleId, true);
+    const run = await store.findById(tx, rule.r.Id, runId, true);
+    if (!run) throw missing();
+    const version = await pinned(tx, user, rule, run);
+    if (run.status !== 'RUNNING' || run.token !== token) return run;
+    checkActive(rule, run.revision, run.version, run.configHash);
+    await portfolio(tx, user, version.config, true);
+    if (!Number.isSafeInteger(run.admittedAtMs)) throw corrupt();
+    const outcome = await evaluateRun(tx, sql, version.config, run.admittedAtMs);
+    const completed = await store.complete(tx, run.id, token, outcome);
+    if (!completed) throw corrupt();
+    return completed;
+  }
+
+  async function read({ actorId, ruleId, runId }, getItems, page, limit) {
+    id(ruleId);
+    id(runId);
+    if (getItems) pagination(page, limit);
+    return db.transaction(async tx => {
+      const { user, rule } = await context(tx, actorId, ruleId, false);
+      const run = await store.findById(tx, rule.r.Id, runId);
+      if (!run) throw missing();
+      await pinned(tx, user, rule, run);
+      return getItems ? store.items(tx, run.id, page, limit) : publicRun(run, user.Id);
+    });
+  }
+
+  async function execute({ actorId, ruleId, input }) {
+    id(ruleId);
+    const cmd = command(input);
+    const { run, token, replayed } = await db.transaction(tx => claim(tx, actorId, ruleId, cmd));
+    if (!token) return { ...publicRun(run, run.actorId), replayed };
+
+    try {
+      const result = await db.transaction(tx => perform(tx, actorId, ruleId, run.id, token));
+      return { ...publicRun(result, run.actorId), replayed };
+    } catch (error) {
+      // On a lost commit acknowledgement the receipts may already be durable.
+      // Only a read/replay under the same request identity can resolve this.
+      if (error.code === 'TASKS_COMMIT_OUTCOME_UNKNOWN') throw error;
+      const failure = classifyFailure(error);
+      await db.transaction(tx => store.endFailure(tx, run.id, token, failure));
+      if ([401, 403, 404].includes(error.status)) throw error;
+      const result = await read({ actorId, ruleId, runId: run.id }, false);
+      return { ...result, replayed };
+    }
+  }
+
+  async function listRuns({ actorId, ruleId, page = 1, limit = 25 }) {
+    id(ruleId);
+    pagination(page, limit);
+    return db.transaction(async tx => {
+      const { user, rule } = await context(tx, actorId, ruleId, false);
+      const result = await store.list(tx, rule.r.Id, allowedSources(user), page, limit);
+      return { ...result, runs: result.runs.map(run => publicRun(run, user.Id)) };
+    });
+  }
+
+  return { execute, listRuns, getRun: params => read(params, false),
+    getRunItems: ({ page = 1, limit = 25, ...params }) => read(params, true, page, limit) };
+}
+
+module.exports = { makeExecution };

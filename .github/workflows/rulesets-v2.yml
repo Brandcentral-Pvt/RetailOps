@@ -6,6 +6,7 @@ on:
       - 'backend/services/rulesV2/**'
       - 'backend/routes/rulesetRoutes.js'
       - 'backend/migrations/149_rules_v2_lifecycle.js'
+      - 'backend/migrations/150_rules_v2_execution.js'
       - 'backend/testUtils/rulesV2*.cjs'
       - '.github/workflows/rulesets-v2.yml'
   workflow_dispatch:
