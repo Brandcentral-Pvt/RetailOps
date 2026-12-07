@@ -8,7 +8,7 @@ import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card} from '../compo
 import {useAuth} from '../../../contexts/AuthContext';
 import {useNavigate,useSearchParams} from 'react-router-dom';
 import {ArrowLeft,CheckCircle2,ClipboardList,RefreshCw,ShieldCheck,AlertTriangle,Search,Settings2,Download} from 'lucide-react';
-import tasksApi from '../services/tasksApi';
+import tasksApi,{affectedExportBlob} from '../services/tasksApi';
 import './r5BuyBox.css';
 
 const {TextArea}=Input;
@@ -27,9 +27,7 @@ const sellerName=(item,detail)=>item.sellerName||detail?.sellers?.find(s=>s.id==
 const emptyFilters=()=>({sellerId:'',outcome:'',search:'',cause:'',disposition:'',proofStatus:'',stock:''});
 const filterOptions=(label,values)=>[{value:'',label},...options(values)];
 function saveAffectedFile(data){
- if(!data||typeof data.fileName!=='string'||typeof data.data!=='string'||!['csv','xlsx'].includes(data.format))throw Error('Export response was not a valid file.');
- const blob=data.format==='xlsx'&&data.encoding==='base64'?new Blob([Uint8Array.from(atob(data.data),c=>c.charCodeAt(0))],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}):data.format==='csv'?new Blob(['\uFEFF',data.data],{type:'text/csv;charset=utf-8'}):null;
- if(!blob)throw Error('Export file format is unavailable.');
+ const blob=affectedExportBlob(data);
  const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=data.fileName;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 const emptyAction={reason:'UNKNOWN',evidenceLevel:'SUSPECTED',disposition:'INVESTIGATING',note:'',caseReference:''};
@@ -119,9 +117,9 @@ function ItemPanel({record,detail,onClose,onChange,onDenied,canExecute}){
           <label className="r5-field"><span>External case reference (if applicable)</span>
             <Input maxLength={180} value={form.caseReference} onChange={e=>set('caseReference',e.target.value)}
               placeholder="Only enter a real support case ID"/></label>
-          <label className="r5-field r5-field--full"><span>Action, investigation or blocking dependency</span>
+          <label className="r5-field r5-field--full"><span>Action / remark (required)</span>
             <TextArea rows={4} maxLength={2000} value={form.note}
-              placeholder="State what was observed, what you did and the next follow-up"
+              placeholder="Explain the cause or action taken. If cause cannot be identified, state why (min 5 chars)."
               onChange={e=>set('note',e.target.value)}/></label>
         </div>
         <CommandNotice commands={commands} onRetry={execute}/>
@@ -274,7 +272,7 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
         </div>
         <div className="r5-row r5-row--between r5-selection-toolbar">
           <div className="r5-row"><Typography.Text strong>{checked.length} selected</Typography.Text><Typography.Text type="secondary">Checkbox selects current page; selections carry across pages.</Typography.Text><Button type="link" disabled={!checked.length||exporting} onClick={()=>setChecked([])}>Clear selection</Button></div>
-          <div className="r5-row"><Select aria-label="Export format" value={format} disabled={exporting} options={[{value:'xlsx',label:'Excel (.xlsx)'},{value:'csv',label:'CSV'}]} onChange={setFormat}/>
+          <div className="r5-row"><Select aria-label="Export format" value={format} disabled={exporting} options={[{value:'xlsx',label:'Excel (.xlsx)'},{value:'csv',label:'CSV'},{value:'json',label:'JSON'}]} onChange={setFormat}/>
           <Button icon={<Download size={14}/>} loading={exporting} disabled={!current||loading||exporting||!checked.length} onClick={()=>download(true)}>Export selected</Button>
           <Button type="primary" icon={<Download size={14}/>} loading={exporting} disabled={!current||loading||exporting||!(detail.pagination?.total>0)} onClick={()=>download(false)}>Export filtered</Button></div>
         </div>

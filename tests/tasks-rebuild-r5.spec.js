@@ -62,6 +62,7 @@ async function setup(page,role='employee',overrides={}){
       const rows=payload.itemIds?matches.filter(row=>payload.itemIds.includes(row.id)):matches;
       const values=[['ASIN','Seller'],...rows.map(row=>[row.asin,row.sellerName])];
       const {format}=payload,fileName='buy-box-affected-task-r5.'+format;
+      if(format==='json')return ok({format,fileName,count:rows.length,data:rows});
       if(format==='csv')return ok({format,fileName,count:rows.length,data:values.map(row=>row.join(',')).join('\r\n')});
       const workbook=XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(workbook,XLSX.utils.aoa_to_sheet(values),'Affected ASINs');
@@ -163,7 +164,7 @@ test('employee cannot submit without a diagnosis and can submit without claiming
   await expect(page.getByText('Diagnose affected ASIN')).toBeVisible();
   await page.getByRole('button',{name:'B000000001'}).click();
   await expect(page.getByText('FRESHNESS_NOT_ESTABLISHED')).toBeVisible();
-  await page.getByPlaceholder('State what was observed, what you did and the next follow-up')
+  await page.getByRole('textbox',{name:'Action / remark (required)',exact:true})
     .fill('The merchant is not verified and needs investigation.');
   await page.getByRole('button',{name:'Save item action'}).click();
   await page.getByRole('button',{name:'Submit and schedule verification'}).click();
@@ -237,7 +238,7 @@ test('R38 affected ASIN workbench shows actual metadata, filters on the server a
  expect(state.writes.filter(w=>!w.path.endsWith('/export'))).toHaveLength(0);
 });
 
-test('R38 retains checked ASINs across pages and downloads only the requested rows in Excel',async({page},testInfo)=>{
+test('R38 retains checked ASINs across pages and downloads only the requested Excel and JSON rows',async({page},testInfo)=>{
   const items=Array.from({length:52},(_,i)=>({
     ...item(),id:'item-'+i,asin:'B'+String(i+1).padStart(9,'0'),sku:'SKU-'+i,
     stockLevel:i===51?9:0,
@@ -281,6 +282,17 @@ test('R38 retains checked ASINs across pages and downloads only the requested ro
   expect([...requests[0].itemIds].sort()).toEqual([items[0].id,items[50].id].sort());
   expect(requests[1]).not.toHaveProperty('itemIds');
   for(const request of requests)expect(request).toMatchObject({format:'xlsx',filters:{stock:'OUT_OF_STOCK'}});
+
+  await frame.getByRole('combobox',{name:'Export format'}).click();
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').getByText('JSON',{exact:true}).click();
+  const [jsonDownload]=await Promise.all([
+    page.waitForEvent('download'),frame.getByRole('button',{name:'Export selected',exact:true}).click(),
+  ]);
+  expect(jsonDownload.suggestedFilename()).toBe('buy-box-affected-task-r5.json');
+  const jsonPath=testInfo.outputPath('selected.json');
+  await jsonDownload.saveAs(jsonPath);
+  expect(JSON.parse(await readFile(jsonPath,'utf8'))).toEqual([items[0],items[50]]);
+  expect(state.writes.at(-1).payload).toMatchObject({format:'json',filters:{stock:'OUT_OF_STOCK'}});
 });
 
 test('R38 refreshes an open ASIN drawer while preserving its opening prices, stock and draft',async({page})=>{
@@ -294,7 +306,7 @@ test('R38 refreshes an open ASIN drawer while preserving its opening prices, sto
   await page.getByRole('button',{name:state.item.asin,exact:true}).click();
   const drawer=page.locator('.r5-detail');
   const field=label=>drawer.locator('.r5-detail-pair').filter({has:page.getByText(label,{exact:true})}).locator('strong');
-  const note=drawer.getByPlaceholder('State what was observed, what you did and the next follow-up');
+  const note=drawer.getByRole('textbox',{name:'Action / remark (required)',exact:true});
   await expect(field('Current catalog price')).toHaveText('₹199.50');
   await note.fill('Following up on the seller stock update');
   state.item={...state.item,currentPrice:0,channelPrice:175,stockLevel:5,remarks:'Warehouse restocked'};
