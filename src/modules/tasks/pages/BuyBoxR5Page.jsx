@@ -286,6 +286,7 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
           'Each item still requires a fresh matching trusted Featured Offer observation.' :
           'The current adapter cannot independently verify fresh Featured Offer ownership. Jobs can retry and escalate, but cannot mark recovered without acceptable provider evidence.'}
         style={{marginBottom:16}}/>
+      {Number(detail.summary?.missingMerchantMappings)>0&&<Alert type="warning" showIcon message={`${detail.summary.missingMerchantMappings} affected ASIN(s) have no pinned merchant IDs.`} description="These legacy records cannot be automatically verified. A new monitoring task uses the current approved vendor IDs; existing task history remains unchanged." style={{marginBottom:12}}/>}
       <Summary summary={detail.summary} businessOutcome={detail.businessOutcome}/>
       {task.catalogMonitoring&&detail.businessOutcome==='NOT_STARTED'&&<Alert type="info" showIcon message="Start the task to load Buy Box issues from the assigned sellers."/>}
       {task.catalogMonitoring&&detail.businessOutcome==='NO_REPORTED_ISSUES'&&<Alert type="info" showIcon message="No Buy Box issues reported in the stored catalog" description="This is a catalog check, not live recovery confirmation."/>}
