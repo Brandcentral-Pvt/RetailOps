@@ -4,6 +4,7 @@ const {grant}=require('./currentAccess');
 const {id}=require('./canonicalContracts');
 const scope=require('./r25Scope');
 const routing=require('./r25RoutingPolicy');
+const {sellerDiagnostics}=require('./routingDiagnostics');
 const DENIED=new Set(['TASK_FOUNDATION_FORBIDDEN','TASKS_CORE_FORBIDDEN']);
 function sellerIds(input){
  if(!Array.isArray(input)||input.length<1||input.length>20||new Set(input).size!==input.length)throw invalid('Choose one to twenty distinct sellers.');
@@ -35,7 +36,7 @@ async function assertCurrentOwner(tx,sql,assigneeId,sellers){
 function eligible(user,permission,profile){
  return grant(user,'tasks_view')&&grant(user,permission)&&profile.permissions.every(k=>grant(user,k));
 }
-async function candidateRoutes(tx,sql,access,manager,sellers,profile,definition=null){
+async function candidateRoutes(tx,sql,access,manager,sellers,profile,definition=null,{diagnose=false}={}){
  const selected=sellerIds(sellers);
  const rows=(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(selected)).query(
   "SELECT s.Id,s.Name,s.Marketplace,s.IsActive FROM dbo.Sellers s WITH(HOLDLOCK) JOIN OPENJSON(@ids) j ON s.Id=j.value COLLATE DATABASE_DEFAULT ORDER BY s.Id;")).recordset;
@@ -72,6 +73,8 @@ async function candidateRoutes(tx,sql,access,manager,sellers,profile,definition=
   routes.push({assigneeId:c.assigneeId,assigneeName:[c.firstName,c.lastName].filter(Boolean).join(' ')||c.assigneeId,
    reviewerId:c.reviewerId,reviewerName:[c.reviewerFirst,c.reviewerLast].filter(Boolean).join(' ')||c.reviewerId});
  }
- return {sellers:rows.map(r=>({id:r.Id,name:r.Name})),routes};
+ const result={sellers:rows.map(r=>({id:r.Id,name:r.Name})),routes};
+ if(diagnose&&!routes.length)result.diagnostics=await sellerDiagnostics({tx,sql,access,portfolio:rows,permissions:profile.permissions,pinned,assertAvailable:ids=>scope.assertAvailable(tx,sql,ids)});
+ return result;
 }
 module.exports={sellerIds,assertAssignmentRouting,assertCurrentOwner,candidateRoutes};

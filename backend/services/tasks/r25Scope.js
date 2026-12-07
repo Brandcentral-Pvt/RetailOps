@@ -3,6 +3,7 @@ const {invalid,conflict,forbidden,error}=require('./corePersistence');
 const {grant,assertCapability}=require('./currentAccess');
 const contracts=require('./canonicalContracts');
 const routing=require('./r25RoutingPolicy');
+const {teamDiagnostics}=require('./routingDiagnostics');
 const {MIGRATION,GUARDS}=require('../../migrations/144_tasks_scope_routing');
 async function schema(tx,sql,{optional=false}={}){
  const r=(await tx.request().input('migration',sql.NVarChar(200),MIGRATION).input('guards',sql.NVarChar(sql.MAX),JSON.stringify(GUARDS.map(([table,name])=>({table,name})))).query(
@@ -61,7 +62,7 @@ async function assertInternalAccess(tx,sql,user,task,scope,mode,security){
  if(mode==='view'&&security.globalUser(user)&&grant(user,'tasks_manage'))return;
  throw forbidden();
 }
-async function teamCandidates(tx,sql,access,manager,teamId,definition=null){
+async function teamCandidates(tx,sql,access,manager,teamId,definition=null,{diagnose=false}={}){
  const t=await team(tx,sql,teamId);
  if(definition&&!routing.internal(definition.policy))throw invalid('Choose an internal team task template.');
  const rows=(await tx.request().input('team',sql.VarChar(50),t.id).query(
@@ -78,6 +79,8 @@ async function teamCandidates(tx,sql,access,manager,teamId,definition=null){
    routes.push({assigneeId:worker.Id,assigneeName:[r.firstName,r.lastName].filter(Boolean).join(' ')||worker.Id,reviewerId:reviewer.Id,reviewerName:[r.reviewerFirst,r.reviewerLast].filter(Boolean).join(' ')||reviewer.Id});
   }catch(e){if(e.status!==403)throw e;}
  }
- return {team:{id:t.id,name:t.name},sellers:[],routes};
+ const result={team:{id:t.id,name:t.name},sellers:[],routes};
+ if(diagnose&&!routes.length)result.diagnostics=await teamDiagnostics({tx,sql,access,teamId:t.id,assertAvailable:ids=>assertAvailable(tx,sql,ids)});
+ return result;
 }
 module.exports={schema,team,assertMember,assertSupervisor,assertAvailable,assertTeamRouting,internalTask,assertInternalAccess,teamCandidates};
