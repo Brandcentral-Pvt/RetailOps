@@ -10,7 +10,7 @@ const actors={
     role:{name:'super_admin'},permissions:['tasks_view','tasks_manage','tasks_execute','tasks_approve']},
 };
 const item=()=>({id:'item-a',sellerId:'s1',marketplace:'amazon.in',catalogId:'catalog-a',
-  asin:'B000000001',brand:'Brand A',outcome:'OPEN',baselineObservationId:'candidate-a',
+  asin:'B000000001',brand:'Brand A',sellerName:'Synthetic seller',sku:'SKU-A1',currentPrice:199.5,channelPrice:null,stockLevel:0,availabilityStatus:'Unavailable',availability:'Out of stock',recordedSoldBy:'Recorded merchant',proofStatus:'PENDING',remarks:'Check stock with seller',outcome:'OPEN',baselineObservationId:'candidate-a',
   verifiedProofId:null,incidentId:null,disposition:null,suspectedCause:null,
   verificationState:null,attemptCount:0,verificationDeadline:null});
 const task=()=>({id:'task-r5',title:'Buy Box Monitoring & Recovery',status:'ASSIGNED',
@@ -49,12 +49,15 @@ async function setup(page,role='employee',overrides={}){
           title:state.task.title,reviewerId:state.task.reviewerId,
           dueAtUtc:state.task.dueAtUtc}]:[],pagination:{page:1,limit:25,total:1}});
     }
+    if(path==='/api/tasks-workspace/r5/buy-box/tasks/task-r5/export'&&method==='POST')return ok({format:'csv',fileName:'buy-box-affected-task-r5.csv',count:1,data:'ASIN,Seller\r\nB000000001,Synthetic seller'});
     if(path==='/api/tasks-workspace/r5/buy-box/tasks/task-r5'&&method==='GET'){
-      return ok({task:state.task,sellers:[{id:'s1',marketplace:'amazon.in'}],
+      const search=url.searchParams.get('search'),stock=url.searchParams.get('stock');
+      const matched=(!search||[state.item.asin,state.item.sku,state.item.sellerName].some(x=>x?.includes(search)))&&(!stock||stock==='OUT_OF_STOCK');
+      return ok({task:state.task,sellers:[{id:'s1',marketplace:'amazon.in',name:'Synthetic seller'}],
         summary:{total:1,openItems:state.item.outcome==='OPEN'?1:0,
           verified:state.item.outcome==='VERIFIED'?1:0,
           escalated:state.item.outcome==='ESCALATED'?1:0,excluded:0},
-        items:[state.item],pagination:{page:1,limit:50,total:1},
+        items:matched?[state.item]:[],pagination:{page:1,limit:50,total:matched?1:0},
         submitted:state.submitted,reviews:state.reviews,
         escalations:state.escalations,businessOutcome:state.item.outcome==='VERIFIED'?'VERIFIED_RESOLVED':'AWAITING_VERIFICATION'});
     }
@@ -190,3 +193,29 @@ for(const width of [390,768,1024,1366,1920]){
     await page.screenshot({path:testInfo.outputPath(`r5-buybox-${width}.png`),fullPage:true});
   });
 }
+
+test('R38 affected ASIN workbench shows actual metadata, filters on the server and exports selected rows',async({page})=>{
+ const state=await setup(page,'employee',{task:{...task(),status:'IN_PROGRESS',revision:3}});
+ await page.goto('/tasks/buy-box?mode=employee');
+ await page.locator('.r5-task-entry').click();
+ const frame=page.getByTestId('r5-task-frame'),row=frame.getByRole('row').filter({has:page.getByRole('button',{name:'B000000001',exact:true})});
+ await expect(row.getByText('Synthetic seller',{exact:true})).toBeVisible();
+ await expect(row.getByText('₹199.50',{exact:true})).toBeVisible();
+ await expect(row.getByText('Out of stock',{exact:true})).toBeVisible();
+ await expect(row.getByText('Check stock with seller',{exact:true})).toBeVisible();
+ await row.getByRole('checkbox').check();
+ await expect(frame.getByText('1 selected',{exact:true})).toBeVisible();
+ await frame.getByRole('combobox',{name:'Export format'}).click();
+ await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:'CSV'}).click();
+ const [download]=await Promise.all([page.waitForEvent('download'),frame.getByRole('button',{name:'Export selected',exact:true}).click()]);
+ expect(download.suggestedFilename()).toBe('buy-box-affected-task-r5.csv');
+ expect(state.writes.find(w=>w.path.endsWith('/export')).payload).toMatchObject({format:'csv',itemIds:['item-a']});
+ const search=frame.getByRole('textbox',{name:'Search affected ASINs'});
+ await search.fill('NO MATCH');await search.press('Enter');
+ await expect(frame.getByText('0 matching ASINs',{exact:true})).toBeVisible();
+ await expect(frame.getByText('0 selected',{exact:true})).toBeVisible();
+ await expect(frame.getByRole('button',{name:'Export filtered',exact:true})).toBeDisabled();
+ await frame.getByRole('button',{name:'Clear filters',exact:true}).click();
+ await expect(row.getByText('Synthetic seller',{exact:true})).toBeVisible();
+ expect(state.writes.filter(w=>!w.path.endsWith('/export'))).toHaveLength(0);
+});
