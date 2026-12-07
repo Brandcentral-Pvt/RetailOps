@@ -5,11 +5,26 @@ const rulesetController = require('../controllers/rulesetController');
 const { authenticate, requirePermission } = require('../middleware/auth');
 const validate = require('../middleware/validate');
 
-// V2 is a separate, read-only foundation until migration and cutover are approved.
+// V2 lifecycle is isolated from legacy execution until cutover.
 const v2=require('../services/rulesV2/service').makeService({...require('../database/db'),resolveAccessProfile:require('../services/accessProfileService').resolveAccessProfile});
-const v2run=fn=>async(req,res)=>{try{res.set('Cache-Control','private, no-store');return res.json({success:true,data:await fn(req,req.user.Id||req.user._id)});}catch(e){const status=[400,401,403,409,503].includes(e.status)?e.status:500;return res.status(status).json({success:false,error:status===500?'Rule operation unavailable.':e.message});}};
+const v2run=fn=>async(req,res)=>{try{res.set('Cache-Control','private, no-store');return res.json({success:true,data:await fn(req,req.user.Id||req.user._id)});}catch(e){const status=[400,401,403,404,409,503].includes(e.status)?e.status:500;return res.status(status).json({success:false,error:status===500?'Rule operation unavailable.':e.message});}};
 router.get('/rulesets-v2/schema',authenticate,requirePermission('rules_view'),v2run((req,actorId)=>v2.schema({actorId})));
 router.post('/rulesets-v2/preview',authenticate,requirePermission('rules_view'),v2run((req,actorId)=>v2.preview({actorId,input:req.body})));
+
+const v2view=requirePermission('rules_view'),v2manage=requirePermission('rules_manage');
+const v2page=req=>{
+ const q=req.query||{};if(Object.keys(q).some(k=>!['page','limit'].includes(k)))throw require('../services/rulesV2/contract').invalid('Unsupported query.');
+ const number=(v,d)=>{if(v===undefined)return d;if(typeof v!=='string'||!/^[1-9]\d{0,5}$/.test(v))throw require('../services/rulesV2/contract').invalid('Invalid page.');return Number(v);};
+ return {page:number(q.page,1),limit:number(q.limit,25)};
+};
+router.get('/rulesets-v2/rules',authenticate,v2view,v2run((req,actorId)=>v2.list({actorId,...v2page(req)})));
+router.get('/rulesets-v2/rules/:id',authenticate,v2view,v2run((req,actorId)=>v2.detail({actorId,ruleId:req.params.id})));
+router.get('/rulesets-v2/rules/:id/history',authenticate,v2view,v2run((req,actorId)=>v2.history({actorId,ruleId:req.params.id,...v2page(req)})));
+router.get('/rulesets-v2/rules/:id/versions/:version',authenticate,v2view,v2run((req,actorId)=>v2.getVersion({actorId,ruleId:req.params.id,versionNumber:/^[1-9]\d{0,9}$/.test(req.params.version)?Number(req.params.version):NaN})));
+router.post('/rulesets-v2/rules',authenticate,v2view,v2manage,v2run((req,actorId)=>v2.mutate({actorId,kind:'CREATE',input:req.body})));
+for(const [suffix,kind] of [['draft','SAVE'],['publish','PUBLISH'],['activate','ACTIVATE'],['pause','PAUSE']]){
+ router.post('/rulesets-v2/rules/:id/'+suffix,authenticate,v2view,v2manage,v2run((req,actorId)=>v2.mutate({actorId,ruleId:req.params.id,kind,input:req.body})));
+}
 
 router.get('/rulesets', authenticate, requirePermission('rules_view'), rulesetController.getAllRulesets);
 router.get('/rulesets-stats', authenticate, requirePermission('rules_view'), rulesetController.getRulesetStats);

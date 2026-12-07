@@ -19,3 +19,25 @@ test('typed zero and one remain numbers; missing is not zero',()=>{
 test('reject unsupported actions, fields, operators, wildcard scopes and malformed values',()=>{
  for(const input of [config(leaf('password','eq','x')),config(leaf('stock','OR 1=1',0)),config(leaf('stock','eq','0')),config({mode:'OR; DROP TABLE',children:[leaf('stock','eq',0)]}),{...config(leaf('stock','eq',0)),sellerIds:['all']},{...config(leaf('stock','eq',0)),action:'SQL'}])assert.throws(()=>normalize(input),{status:400});
 });
+
+test('rule lifecycle preserves published version on edit and requires explicit activation after publish',()=>{
+ const {transition}=require('../services/rulesV2/lifecycle');
+ const draft={State:'DRAFT',Revision:1,DraftVersion:1,PublishedVersion:null};
+ const step=(row,kind)=>{const n=transition(row,kind,row.Revision);return {State:n.state,Revision:n.revision,DraftVersion:n.draftVersion,PublishedVersion:n.publishedVersion};};
+ assert.throws(()=>step(draft,'ACTIVATE'),{status:409});
+ const paused=step(draft,'PUBLISH');assert.equal(paused.State,'PAUSED');
+ const active=step(paused,'ACTIVATE');assert.equal(active.State,'ACTIVE');
+ const edited=step(active,'SAVE');assert.equal(edited.PublishedVersion,1);assert.equal(edited.DraftVersion,2);
+ const republished=step(edited,'PUBLISH');assert.equal(republished.State,'PAUSED');assert.equal(republished.PublishedVersion,2);
+ assert.equal(step(step(republished,'ACTIVATE'),'PAUSE').State,'PAUSED');
+ assert.throws(()=>transition(active,'PAUSE',1),{status:409});
+});
+test('lifecycle commands reject client-owned state and version hashes detect tampering',()=>{
+ const l=require('../services/rulesV2/lifecycle');
+ const cfg=normalize(config(leaf('stock','eq',0)));
+ const row={ConfigJson:JSON.stringify(cfg),ConfigHash:l.hash(cfg),Name:cfg.name};
+ assert.deepEqual(l.decode(row),cfg);
+ assert.throws(()=>l.decode({...row,Name:'Other'}),{status:503});
+ assert.throws(()=>l.command({requestId:'r1',expectedRevision:0,config:cfg,state:'ACTIVE'},'CREATE'),{status:400});
+ assert.throws(()=>l.command({requestId:'r1',expectedRevision:1,config:cfg},'CREATE'),{status:400});
+});
