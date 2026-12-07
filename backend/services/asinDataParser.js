@@ -8,7 +8,7 @@ const {
     computeRatingFromBreakdown,
     hasAplusContent
 } = require('../utils/marketDataParser');
-const { isBuyBoxWinner } = require('../utils/buyBoxUtils');
+const { classifyFeaturedOffer, merchantId } = require('../utils/buyBoxUtils');
 const { isUsableAsinCode } = require('../utils/asinUtils');
 
 // Cache seller -> isAmazon so bulk upserts don't issue a DB hit per row.
@@ -308,12 +308,12 @@ class AsinDataParser {
         const buttonText = (parsed.Button_text || parsed.button_text || parsed.biutton_text || parsed.unavilable || '').trim();
         const buyBoxStatus = buttonText || 'Unknown';
 
-        const scrapedBuyBoxWin = parsed.buy_box_win || 0;
         const buyBoxSellerId = parsed.second_buybox ? parsed.second_buybox.match(/seller=([^&]+)/)?.[1] || '' : '';
         const soldBy = parsed.sold_by || '';
 
         // Compute BuyBox win using our authoritative logic, not the scraped value
-        const buyBoxWin = isBuyBoxWinner(soldBy, sellerName);
+        const featuredId = merchantId(parsed.merchantId || parsed.featuredOfferMerchantId);
+        const buyBoxWin = classifyFeaturedOffer({merchantId: featuredId, soldBy});
         
         // Deal badge / MRP
         const secondAsp = mrp || this.parsePrice(parsed.second_asp || parsed.SecondAsp);
@@ -366,7 +366,8 @@ class AsinDataParser {
             CdqComponents: null,
             FeePreview: null,
             BuyBoxStatus: buyBoxStatus.toLowerCase().includes('add to bag') || buyBoxStatus.toLowerCase().includes('add to cart') || buyBoxStatus.toLowerCase().includes('in stock') ? 1 : 0,
-            BuyBoxWin: buyBoxWin ? 1 : 0,
+            BuyBoxWin: buyBoxWin === null ? null : Number(buyBoxWin),
+            FeaturedOfferMerchantId: featuredId,
             BuyBoxSellerId: buyBoxSellerId,
             SoldBy: soldBy,
             HasAplus: hasAplus ? 1 : 0,
@@ -454,6 +455,10 @@ class AsinDataParser {
             }
         }
 
+        if (row.BuyBoxWin != null) {
+            if (!row.FeaturedOfferMerchantId) updates.push('[FeaturedOfferMerchantId] = NULL');
+            if (!row.SoldBy) updates.push('[SoldBy] = NULL');
+        }
         const query = `
             MERGE INTO Asins AS target
             USING (SELECT @targetAsinCode AS AsinCode, @targetSellerId AS SellerId) AS source

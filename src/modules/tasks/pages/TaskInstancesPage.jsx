@@ -1,3 +1,4 @@
+import { taskBuyBoxWinRate } from '../../../utils/buyBoxPresentation.mjs';
 /* ═══════════════════════════════════════════════════════════════════════════
    Task Execution Center — v2 (UI/UX redesign)
    Expected location: src/modules/tasks/pages/TaskInstancesPage.jsx
@@ -675,8 +676,7 @@ function SellerTaskInstances({ initialSellerId }) {
     const slaOk = instances.filter(t => t.SLAStatus === 'WITHIN_SLA' || !t.SLAStatus).length;
     const slaCompliance = total > 0 ? Math.round((slaOk / total) * 100) : 100;
     const buyBoxTasks = instances.filter(t => t.InstanceCode?.includes('DLY-002'));
-    const buyBoxWin = buyBoxTasks.filter(t => t.IsBuyBoxWon || t.BuyBoxStatus === 'WON').length;
-    const buyBoxPct = buyBoxTasks.length > 0 ? Math.round((buyBoxWin / buyBoxTasks.length) * 100) : null;
+    const buyBoxPct = taskBuyBoxWinRate(buyBoxTasks);
 
     return {
       // Headline counts come from the server-wide summary so they describe the
@@ -696,7 +696,7 @@ function SellerTaskInstances({ initialSellerId }) {
       autoOpen: ruleTasks.filter(t => !['COMPLETED','APPROVED','CANCELLED','REJECTED'].includes(t.Status)).length + (automationStats?.open || 0),
       autoOverdue: automationStats?.overdue || ruleTasks.filter(t => isOverdue(t)).length,
       activeDisputes: ruleTasks.filter(t => ['IN_PROGRESS', 'SUBMITTED'].includes(t.Status)).length,
-      buyBoxPct: buyBoxPct ?? summary?.kpi?.buyBoxPct,
+      buyBoxPct,
       disputeTrend: summary?.kpi?.disputeTrend,
       pricingTrend: summary?.kpi?.pricingTrend,
       qualityTrend: summary?.kpi?.qualityTrend,

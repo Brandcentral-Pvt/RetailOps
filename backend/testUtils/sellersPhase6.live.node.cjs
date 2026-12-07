@@ -25,14 +25,15 @@ function fakePool(rows = []) {
   const queries = [];
   return { queries, request() { return { input() { return this; }, async query(query) { queries.push(query); return { recordset: rows, rowsAffected: [1] }; } }; } };
 }
-function serviceHarness({ pool = fakePool(), gate = {}, sdk = {}, tracker = {}, completeness = {} } = {}) {
+function serviceHarness({ pool = fakePool(), gate = {}, sdk = {}, tracker = {}, completeness = {}, scraper = {}, credentials = [] } = {}) {
   const service = load('../services/liveDataSyncService.js', {
     '../database/db': { sql, getPool: async () => pool, generateId: () => 'id' },
     '../lib/creatorsapi-sdk/index': sdk,
     './creatorsApiRateGate': gate,
+    './creatorsApiCredentials': { credentials },
     './SystemLogService': { log: async () => {} },
     '../controllers/notificationController': {},
-    './listingQualityService': {}, './playwrightScraperService': {}, './asinCompletenessService': completeness,
+    './listingQualityService': {}, './playwrightScraperRunner': scraper, './asinCompletenessService': completeness,
     './syncTracker': { LiveSyncTracker: tracker },
     './sellerLiveSyncStore': storeModule,
     './sellerSyncExecutionAccess': { syncError },
@@ -45,7 +46,8 @@ function serviceHarness({ pool = fakePool(), gate = {}, sdk = {}, tracker = {}, 
 function controllerHarness(service, pool = fakePool()) {
   return load('../controllers/marketDataSyncController.js', {
     '../database/db': { sql, getPool: async () => pool },
-    '../services/marketDataSyncService': { isConfigured: () => false },
+    '../services/marketDataSyncService': {},
+    '../services/sellerScrapeAdmission': {},
     '../services/liveDataSyncService': service,
     './asinController': {},
     '../services/sellerSyncExecutionAccess': { syncError, assertSyncExecutionAccess: async () => ({ seller: {} }) },
@@ -191,6 +193,18 @@ test('provider retries have one bounded budget and quota denial makes no provide
   assert.equal(providerCalls, 3);
 });
 
+test('seller sync only rotates private credentials for its admitted marketplace', () => {
+  const template = { clientId: 'id', clientSecret: 'secret', consecutiveErrors: 0, lastUsed: 0 };
+  const service = serviceHarness({ credentials: [
+    { ...template, id: 'public-v3', marketplace: 'www.amazon.in', excludeFromRotation: true, lastUsed: Date.now() },
+    { ...template, id: 'us', marketplace: 'www.amazon.com' },
+    { ...template, id: 'india', marketplace: 'www.amazon.in' },
+  ] });
+  assert.equal(service._selectBestCred('amazon.in'), 'india');
+  assert.equal(service._selectBestCred('amazon.com'), 'us');
+  assert.equal(service._selectBestCred('amazon.co.uk'), null);
+});
+
 test('all pending batches remain deferred when no credential is available', async () => {
   const items = Array.from({ length: 24 }, (_, i) => ({ Id: `a${i}`, AsinCode: `B${String(i).padStart(9, '0')}`, Status: 'PENDING' }));
   const service = serviceHarness({ pool: fakePool(items), gate: { acquireLock: async () => ({ owner: 'owner' }), releaseLock: async () => {} } });
@@ -306,4 +320,89 @@ test('SQL deadlocks retry only a bounded transaction, not an external operation'
   attempts = 0;
   await assert.rejects(store.transaction(async () => { attempts++; throw Object.assign(new Error('deadlock'), { number: 1205 }); }));
   assert.equal(attempts, 3);
+});
+
+test('a successful partial API batch sends only missing or ambiguous catalog identities to one native fallback', async () => {
+  const asins = Array.from({ length: 6 }, (_, i) => ({ Id: `row${i}`, AsinCode: `B00000000${i}` }));
+  const run = { sellerId: 's1', userId: 'manager', runId: 'live-test', token: 'lease' };
+  const states = new Map(asins.map(a => [a.Id, 'PENDING']));
+  const catalogWrites = [];
+  const queue = [];
+  const service = serviceHarness({
+    gate: { accountKeyFor: id => id, getRemaining: async () => 20, recordRequest: async () => true, setPolicyFromHeader() {} },
+    sdk: { GetItemsRequestContent: class {} },
+    scraper: {
+      async startJob(input) { queue.push(input); return { jobId: 'child', accepted: true, status: 'QUEUED' }; },
+      async getJobStatus() { return { status: 'PARTIAL' }; },
+      async getJobDetails() {
+        return queue[0].asins.map(row => ({ AsinId: row.Id, SellerId: 's1', Status: row.Id === 'row4' ? 'FAILED' : 'COMPLETED' }));
+      },
+    },
+  });
+  const marked = { isBuyBoxWinner: true, merchantInfo: { id: 'A1' } };
+  const items = [
+    { asin: asins[0].AsinCode, offersV2: { listings: [marked] } },
+    { asin: asins[1].AsinCode, itemInfo: { title: { displayValue: 'Known title' } }, offersV2: { listings: [{ ...marked, isBuyBoxWinner: false }] } },
+    { asin: asins[2].AsinCode },
+    { asin: asins[3].AsinCode, offersV2: { listings: [marked, marked] } },
+    { asin: asins[5].AsinCode, offersV2: { listings: [{ isBuyBoxWinner: true, merchantInfo: { name: 'Cocoblu Retail' } }] } },
+    { asin: 'B999999999', offersV2: { listings: [marked] } },
+  ];
+  service._assertRun = async () => ({run});
+  service._freshLiveBatch = async rows => rows;
+  service._sellerRuns.attempt = async () => {};
+  service._sellerRuns.items = async () => asins.map(a => ({...a, Status: states.get(a.Id)}));
+  service._sellerRuns.mark = async (_run, id, status) => { states.set(id, status); };
+  service._rateLimit = async () => {};
+  service._getCredInfo = () => ({ marketplace: 'amazon.in', partnerTag: 'test' });
+  service._getSdkApi = () => ({ getItemsWithHttpInfo: async () => ({ data: { itemsResult: { items } } }) });
+  service._updateAsinFromLiveSync = async (id, seller, item, row, scrape, name, capture, options) => {
+    catalogWrites.push(id);
+    if (options.complete) states.set(id, 'COMPLETED');
+  };
+  await service._processBatch('s1', asins, 'cred', null);
+  assert.deepEqual(catalogWrites, ['row0', 'row1', 'row3', 'row5']);
+  await service._runScraperFallback(run, asins.filter(a => states.get(a.Id) === 'PENDING'));
+  assert.equal(queue.length, 1);
+  assert.deepEqual(queue[0].asins.map(a => a.Id), ['row1', 'row2', 'row3', 'row4', 'row5']);
+  assert.equal(queue[0].jobType, 'API_FALLBACK');
+  assert.equal(queue[0].parentRunId, run.runId);
+  assert.equal(queue[0].parentLeaseToken, run.token);
+  assert.equal(queue[0].userId, 'manager');
+  assert.deepEqual([...states.values()], ['COMPLETED', 'COMPLETED', 'COMPLETED', 'COMPLETED', 'FAILED', 'COMPLETED']);
+});
+
+test('seller admission queues the exact selected Amazon records and preserves automatic opt-in', async () => {
+  const starts = [];
+  const actors = [];
+  const seller = { Id: 's1', Marketplace: 'amazon.in' };
+  const runner = {
+    getSellerAsins: async () => [{ Id: 'a1', AsinCode: 'B000000001' }, { Id: 'a2', AsinCode: 'B000000002' }],
+    startJob: async input => { starts.push(input); return { accepted: true, jobId: 'job1', status: 'QUEUED', total: input.asins.length }; },
+  };
+  const { admitSellerScrape } = load('../services/sellerScrapeAdmission.js', {
+    '../database/db': { getPool: async () => ({}), sql },
+    './sellerSyncExecutionAccess': { syncError, assertSyncExecutionAccess: async ctx => { actors.push(ctx.userId); return { seller }; } },
+    './playwrightScraperRunner': runner,
+    './ajioScraperService': { scrapeAllSellerProducts() { throw Error('Ajio must never run on a selected or Amazon item.'); } },
+  });
+  const old = process.env.AUTOMATION_ENABLED;
+  try {
+    delete process.env.AUTOMATION_ENABLED;
+    assert.equal((await admitSellerScrape('s1', 'manager', { asinIds: ['a1'], automatic: true })).status, 'SKIPPED');
+    const manual = await admitSellerScrape('s1', 'manager', { asinCodes: ['b000000002', 'B000000002'] });
+    assert.deepEqual([manual.provider, manual.jobId, manual.status], ['playwright', 'job1', 'QUEUED']);
+    assert.deepEqual(starts[0].asins.map(a => a.Id), ['a2']);
+    assert.equal(starts[0].targetType, 'BULK');
+    process.env.AUTOMATION_ENABLED = 'true';
+    assert.equal((await admitSellerScrape('s1', 'manager', { automatic: true })).total, 2);
+    assert.equal(starts[1].targetType, 'SELLER');
+    seller.Marketplace = 'ajio';
+    await assert.rejects(admitSellerScrape('s1', 'manager', { asinIds: ['a1'] }), { code: 'seller_sync_marketplace' });
+    assert.deepEqual(actors, ['manager', 'manager', 'manager', 'manager']);
+    assert.equal(starts.length, 2);
+  } finally {
+    if (old === undefined) delete process.env.AUTOMATION_ENABLED;
+    else process.env.AUTOMATION_ENABLED = old;
+  }
 });

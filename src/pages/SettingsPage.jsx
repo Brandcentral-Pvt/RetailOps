@@ -1,15 +1,17 @@
 import { Spinner } from "@/components/Spinner";
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
     Card, Input, InputNumber, Switch, TimePicker, Button,
-    Typography, Space, Row, Col, Select, Tooltip, message,
-    notification, Divider, Alert, Progress, List, Tag, Modal
+    Typography, Space, Row, Col, Select, message,
+    notification, Divider, Alert, Progress, Tag, Modal
 } from 'antd';
 import {
     Cloud, Mail, Clock, Sliders, Bell, User, HelpCircle,
     CheckCircle2, Info, AlertTriangle, Terminal, Save, Send,
-    RefreshCw, Link2, ExternalLink, Settings, Lock, Cpu, Zap
+    RefreshCw, ExternalLink, Settings, Cpu, Zap
 } from 'lucide-react';
+import { scraperApi } from '../services/api';
+import { useAuth } from '../contexts/AuthContext';
 import { db } from '../services/db';
 import { PageLoader } from '@/components/application/loading-indicator/PageLoader';
 import dayjs from 'dayjs';
@@ -132,10 +134,9 @@ const ToggleRow = ({ title, description, checked, onChange }) => (
 );
 
 const SettingsPage = () => {
+    const { hasPermission } = useAuth();
+    const canCheckScraper = hasPermission('scraping_view') || hasPermission('scraping_manage');
     const [settings, setSettings] = useState({
-        octoparseApiKey: '',
-        octoparseTaskId: '',
-        scrapePollInterval: '300000',
         smtpHost: '',
         smtpPort: '',
         smtpUser: '',
@@ -147,18 +148,19 @@ const SettingsPage = () => {
         minTitleLength: 80,
         minImageCount: 7,
         minDescLength: 1000,
-        AUTOMATION_SCHEDULE_TIME: '11:20',
-        AUTOMATION_AJIO_SCHEDULE_TIME: '12:00',
-        AUTOMATION_AMAZON_ENABLED: true,
-        AUTOMATION_AJIO_ENABLED: true,
+        AUTOMATION_SCHEDULE_TIME: '00:00',
+        AUTOMATION_AJIO_SCHEDULE_TIME: '00:00',
+        AUTOMATION_AMAZON_ENABLED: false,
+        AUTOMATION_AJIO_ENABLED: false,
         LIVE_SYNC_ENABLED: false,
         LIVE_SYNC_SCHEDULE_TIME: '06:00',
         LIVE_SYNC_CONCURRENCY: 3,
     });
 
     const [loading, setLoading] = useState(true);
+    const [loadFailed, setLoadFailed] = useState(false);
     const [saving, setSaving] = useState(false);
-    const [testingOctoparse, setTestingOctoparse] = useState(false);
+    const [checkingScraper, setCheckingScraper] = useState(false);
     const [testResult, setTestResult] = useState(null);
     const [emailModalVisible, setEmailModalVisible] = useState(false);
     const [testTargetEmail, setTestTargetEmail] = useState('');
@@ -181,10 +183,12 @@ const SettingsPage = () => {
         setLoading(true);
         try {
             const dbSettings = await db.getSettings();
+            setLoadFailed(false);
             if (dbSettings && Object.keys(dbSettings).length > 0) {
-                setSettings(prev => ({ ...prev, ...dbSettings }));
+                setSettings(prev => Object.fromEntries(Object.entries(prev).map(([key, value]) => [key, dbSettings[key] ?? value])));
             }
         } catch (error) {
+            setLoadFailed(true);
             console.error('Failed to load settings:', error);
             messageApi.error('Failed to load configurations');
         } finally {
@@ -217,18 +221,18 @@ const SettingsPage = () => {
         }
     };
 
-    const handleTestOctoparse = async () => {
-        setTestingOctoparse(true);
+    const checkScraper = async () => {
+        setCheckingScraper(true);
         setTestResult(null);
-        await new Promise(resolve => setTimeout(resolve, 1500));
-        if (settings.octoparseApiKey && settings.octoparseTaskId) {
-            setTestResult({ success: true, message: 'Connection verified successfully' });
-            messageApi.success('API connection verified');
-        } else {
-            setTestResult({ success: false, message: 'Connection failed. Verify credentials.' });
-            messageApi.error('Invalid API details');
+        try {
+            const result = await scraperApi.getHealth();
+            if (result?.ready !== true || result.success !== true) throw new Error('Scraper browser unavailable');
+            setTestResult({ success: true, message: result.browserVersion ? `Browser ready · ${result.browserVersion}` : 'Browser ready' });
+        } catch {
+            setTestResult({ success: false, message: 'Scraper health could not be verified' });
+        } finally {
+            setCheckingScraper(false);
         }
-        setTestingOctoparse(false);
     };
 
     const handleSendTestEmail = async () => {
@@ -264,14 +268,8 @@ const SettingsPage = () => {
         }
     };
 
-    const xpathsHelp = [
-        { title: 'Title', xpath: '//*[@id="productTitle"]' },
-        { title: 'Price', xpath: '//*[@id="corePriceDisplay_desktop_feature_div"]/div[1]/span[3]' },
-        { title: 'Rating', xpath: '//*[@id="averageCustomerReviews"]' },
-        { title: 'Rank', xpath: '//*[@id="detailBullets_feature_div"]/ul/li[15]/span' },
-        { title: 'Reviews', xpath: '//*[@id="cm_cr_dp_d_rating_histogram"]' },
-    ];
 
+    if (loadFailed && !loading) return <Alert type="error" showIcon message="Settings could not be loaded" action={<Button onClick={loadSettings}>Retry</Button>} />;
     if (loading) {
         return <Spinner />;
     }
@@ -295,17 +293,6 @@ const SettingsPage = () => {
                 }
                 .settings-pro .ant-input-number-input {
                     height: 38px !important;
-                }
-                .xpath-code {
-                    background: #f1f5f9;
-                    padding: 3px 8px;
-                    border-radius: 4px;
-                    font-family: JetBrains Mono, Consolas, monospace;
-                    font-size: 11px;
-                    color: #475569;
-                    border: 1px solid #e5e7eb;
-                    display: inline-block;
-                    word-break: break-all;
                 }
                 .help-link {
                     color: #475569;
@@ -352,80 +339,14 @@ const SettingsPage = () => {
             <Row gutter={[20, 0]}>
                 {/* LEFT COLUMN */}
                 <Col xs={24} lg={16}>
-                    {/* Scraper Integration */}
-                    <SectionCard icon={Cloud} iconColor="#1d4ed8" title="Scraper Integration">
-                        <Alert
-                            message="Octoparse Cloud Integration"
-                            description={
-                                <span>
-                                    Connect to Octoparse for automated ASIN data extraction.
-                                    Obtain credentials from{' '}
-                                    <a href="https://www.octoparse.com" target="_blank" rel="noreferrer" style={{ fontWeight: 600, color: '#1d4ed8' }}>
-                                        octoparse.com
-                                    </a>.
-                                </span>
-                            }
-                            type="info"
-                            showIcon
-                            icon={<Info size={14} strokeWidth={2} />}
-                            style={{ marginBottom: 20, borderRadius: 6 }}
-                        />
-                        <Row gutter={[16, 16]}>
-                            <Col span={24}>
-                                <FieldLabel>API Key</FieldLabel>
-                                <Input.Password
-                                    placeholder="Enter Octoparse API key"
-                                    value={settings.octoparseApiKey}
-                                    onChange={e => handleFieldChange('octoparseApiKey', e.target.value)}
-                                    prefix={<Lock size={13} style={{ color: '#94a3b8', marginRight: 4 }} />}
-                                    style={{ height: 38 }}
-                                />
-                            </Col>
-                            <Col xs={24} md={12}>
-                                <FieldLabel>Task ID</FieldLabel>
-                                <Input
-                                    placeholder="e.g. e8266a91-..."
-                                    value={settings.octoparseTaskId}
-                                    onChange={e => handleFieldChange('octoparseTaskId', e.target.value)}
-                                    prefix={<Terminal size={13} style={{ color: '#94a3b8', marginRight: 4 }} />}
-                                    style={{ height: 38 }}
-                                />
-                                <FieldHelp>Specific crawling task identifier</FieldHelp>
-                            </Col>
-                            <Col xs={24} md={12}>
-                                <FieldLabel>Poll Interval (ms)</FieldLabel>
-                                <InputNumber
-                                    placeholder="300000"
-                                    value={settings.scrapePollInterval}
-                                    onChange={val => handleFieldChange('scrapePollInterval', val)}
-                                    style={{ width: '100%', height: 38 }}
-                                    min={60000}
-                                />
-                                <FieldHelp>Minimum: 60000ms (1 minute)</FieldHelp>
-                            </Col>
-                            <Col span={24}>
-                                <Divider style={{ margin: '8px 0' }} />
-                                <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-                                    <Button
-                                        icon={<RefreshCw size={13} strokeWidth={2} />}
-                                        loading={testingOctoparse}
-                                        onClick={handleTestOctoparse}
-                                        style={{ borderRadius: 6, fontWeight: 600, fontSize: 'var(--font-size-sm)', height: 34 }}
-                                    >
-                                        Test Connection
-                                    </Button>
-                                    {testResult && (
-                                        <Tag
-                                            color={testResult.success ? 'success' : 'error'}
-                                            style={{ borderRadius: "var(--radius-sm)", padding: '3px 10px', border: 'none', fontWeight: 600, fontSize: 'var(--font-size-xs)' }}
-                                        >
-                                            {testResult.message}
-                                        </Tag>
-                                    )}
-                                </div>
-                            </Col>
-                        </Row>
-                    </SectionCard>
+                    {canCheckScraper && <SectionCard icon={Cloud} iconColor="#1d4ed8" title="Playwright scraper">
+                        <Paragraph>Check the browser used to synchronize Amazon catalog records.</Paragraph>
+                        <Space wrap>
+                            <Button icon={<RefreshCw size={13} />} loading={checkingScraper} onClick={checkScraper}>Check browser health</Button>
+                            {hasPermission('scraping_view') && <Button href="/scraper">View scraper jobs</Button>}
+                            {testResult && <span role="status"><Tag color={testResult.success ? 'success' : 'error'}>{testResult.message}</Tag></span>}
+                        </Space>
+                    </SectionCard>}
 
                     {/* SMTP Configuration */}
                     <SectionCard icon={Mail} iconColor="#b91c1c" title="SMTP Configuration">
@@ -518,7 +439,7 @@ const SettingsPage = () => {
                                         </div>
                                         <Switch
                                             size="small"
-                                            checked={settings.AUTOMATION_AMAZON_ENABLED !== false && settings.AUTOMATION_AMAZON_ENABLED !== 'false'}
+                                            checked={settings.AUTOMATION_AMAZON_ENABLED === true || settings.AUTOMATION_AMAZON_ENABLED === 'true'}
                                             onChange={checked => handleFieldChange('AUTOMATION_AMAZON_ENABLED', checked)}
                                         />
                                     </div>
@@ -547,7 +468,7 @@ const SettingsPage = () => {
                                         </div>
                                         <Switch
                                             size="small"
-                                            checked={settings.AUTOMATION_AJIO_ENABLED !== false && settings.AUTOMATION_AJIO_ENABLED !== 'false'}
+                                            checked={settings.AUTOMATION_AJIO_ENABLED === true || settings.AUTOMATION_AJIO_ENABLED === 'true'}
                                             onChange={checked => handleFieldChange('AUTOMATION_AJIO_ENABLED', checked)}
                                         />
                                     </div>
@@ -722,37 +643,6 @@ const SettingsPage = () => {
                         </div>
                     </SectionCard>
 
-                    {/* XPath Reference */}
-                    <SectionCard icon={Terminal} title="XPath Reference">
-                        <Paragraph style={{ fontSize: 'var(--font-size-xs)', color: '#64748b', marginBottom: 14 }}>
-                            Standard extraction selectors for Octoparse configuration:
-                        </Paragraph>
-                        <List
-                            dataSource={xpathsHelp}
-                            split={false}
-                            renderItem={item => (
-                                <div style={{ padding: '10px 0', borderBottom: '1px solid #f1f5f9' }}>
-                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                                        <span style={{ fontWeight: 600, color: '#0f172a', fontSize: 'var(--font-size-sm)' }}>{item.title}</span>
-                                        <Tooltip title="Copy XPath">
-                                            <Button
-                                                type="text"
-                                                size="small"
-                                                icon={<Link2 size={12} style={{ color: '#94a3b8' }} />}
-                                                onClick={() => {
-                                                    navigator.clipboard.writeText(item.xpath);
-                                                    messageApi.success(`${item.title} XPath copied`);
-                                                }}
-                                                style={{ height: 22, width: 22, padding: 0 }}
-                                            />
-                                        </Tooltip>
-                                    </div>
-                                    <code className="xpath-code">{item.xpath}</code>
-                                </div>
-                            )}
-                        />
-                    </SectionCard>
-
                     {/* Resources */}
                     <SectionCard icon={HelpCircle} title="Resources">
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
@@ -764,11 +654,6 @@ const SettingsPage = () => {
                             <a href="#" className="help-link">
                                 <Info size={14} strokeWidth={2} />
                                 <span>Support Center</span>
-                                <ExternalLink size={11} style={{ marginLeft: 'auto', opacity: 0.4 }} />
-                            </a>
-                            <a href="https://www.octoparse.com" target="_blank" rel="noopener noreferrer" className="help-link">
-                                <Cloud size={14} strokeWidth={2} />
-                                <span>Octoparse Console</span>
                                 <ExternalLink size={11} style={{ marginLeft: 'auto', opacity: 0.4 }} />
                             </a>
                         </div>

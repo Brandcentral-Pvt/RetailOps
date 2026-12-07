@@ -27,7 +27,8 @@ function initializeQueues() {
 
   queueService.create(QUEUES.PIPELINE_RUN, {
     attempts: 1,
-    timeout: 7200000,
+    // Seller jobs own their execution leases. The pipeline waits for their durable results.
+    timeout: 0,
     limiter: { max: 1, duration: 1000 },
   });
 

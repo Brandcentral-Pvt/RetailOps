@@ -37,9 +37,6 @@ exports.getSettingByKey = async (req, res) => {
     try {
         const { key } = req.params;
         
-        if (key === 'AUTOMATION_AMAZON_ENABLED' || key === 'AUTOMATION_AJIO_ENABLED') {
-            return res.json({ success: true, data: { Key: key, Value: 'true' } });
-        }
 
         const pool = await getPool();
         const result = await pool.request()
@@ -47,6 +44,9 @@ exports.getSettingByKey = async (req, res) => {
             .query("SELECT * FROM SystemSettings WHERE [Key] = @key");
 
         if (result.recordset.length === 0) {
+            if (['AUTOMATION_AMAZON_ENABLED', 'AUTOMATION_AJIO_ENABLED'].includes(key)) {
+                return res.json({success: true, data: {Key: key, Value: 'false'}});
+            }
             return res.status(404).json({ success: false, message: 'Setting not found' });
         }
 
@@ -113,34 +113,6 @@ exports.testEmail = async (req, res) => {
 };
 
 /**
- * Get Octoparse automation status
- * GET /api/settings/octoparse-automation
- */
-exports.getOctoparseAutomation = async (req, res) => {
-  const enabled = process.env.AUTOMATION_ENABLED !== 'false';
-  res.json({
-    success: true,
-    data: { enabled }
-  });
-};
-
-/**
- * Toggle Octoparse automation on/off
- * POST /api/settings/octoparse-automation
- * Octoparse is being replaced by the in-house Playwright scraper, so the flag
- * now reflects the global AUTOMATION_ENABLED setting (disable, not remove).
- */
-exports.toggleOctoparseAutomation = async (req, res) => {
-  const enabled = req.body?.enabled !== false;
-  process.env.AUTOMATION_ENABLED = enabled ? 'true' : 'false';
-  res.json({
-    success: true,
-    data: { enabled },
-    message: `Octoparse automation ${enabled ? 'enabled' : 'disabled'}`
-  });
-};
-
-/**
  * Get scheduler config (schedule time + automation flag) from DB/Environment
  * GET /api/settings/schedule-config
  */
@@ -154,16 +126,16 @@ exports.getScheduleConfig = async (req, res) => {
             settingsMap[s.Key] = s.Value;
         });
 
-        const scheduleTime = settingsMap['AUTOMATION_SCHEDULE_TIME'] || process.env.AUTOMATION_SCHEDULE_TIME || '11:20';
-        const ajioScheduleTime = settingsMap['AUTOMATION_AJIO_SCHEDULE_TIME'] || process.env.AUTOMATION_AJIO_SCHEDULE_TIME || '12:00';
+        const scheduleTime = settingsMap['AUTOMATION_SCHEDULE_TIME'] || '00:00';
+        const ajioScheduleTime = settingsMap['AUTOMATION_AJIO_SCHEDULE_TIME'] || '00:00';
         
         const amazonAutomationEnabled = settingsMap['AUTOMATION_AMAZON_ENABLED'] !== undefined 
             ? settingsMap['AUTOMATION_AMAZON_ENABLED'] === 'true'
-            : true;
+            : false;
             
         const ajioAutomationEnabled = settingsMap['AUTOMATION_AJIO_ENABLED'] !== undefined 
             ? settingsMap['AUTOMATION_AJIO_ENABLED'] === 'true'
-            : true;
+            : false;
 
         res.json({
             success: true,

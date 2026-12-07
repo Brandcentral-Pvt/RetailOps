@@ -1,3 +1,4 @@
+import { observedFlag } from '../../utils/buyBoxPresentation.mjs';
 /**
  * Keyword Research — working surfaces.
  *
@@ -442,7 +443,7 @@ export const ProductDrawer = ({ item, open, onClose, watched, onWatch }) => {
         ['Size', item.size],
         ['Main BSR', isNum(item.mainBSR) ? int(item.mainBSR) : null],
         ['Sub BSR', isNum(item.subBSR) ? int(item.subBSR) : null],
-        ['Buy box winner', item.isBuyBoxWinner ? 'yes' : 'no'],
+        ['Buy box winner', observedFlag(item.isBuyBoxWinner) === null ? 'Unknown' : observedFlag(item.isBuyBoxWinner) ? 'Yes' : 'No'],
         ['Currency', item.currency],
     ].filter(([, v]) => v !== null && v !== undefined && v !== '');
 

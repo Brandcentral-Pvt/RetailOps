@@ -256,18 +256,6 @@ export const marketSyncApi = {
     return res.json();
   },
 
-  fetchResults: async (sellerId) => {
-    const res = await fetch(`${API_BASE}/market-sync/fetch-results/${sellerId}`, {
-      method: 'POST',
-      headers: { ...getAuthHeader() },
-    });
-    if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error || 'Failed to fetch results');
-    }
-    return res.json();
-  },
-
   syncAll: async () => {
     const res = await fetch(`${API_BASE}/market-sync/sync-all`, {
       method: 'POST',
@@ -280,105 +268,11 @@ export const marketSyncApi = {
     return res.json();
   },
 
-   setupAutoSync: async (sellerId) => {
-    const res = await fetch(`${API_BASE}/market-sync/setup-task/${sellerId}`, {
-      method: 'POST',
-      headers: { ...getAuthHeader() },
-    });
-    if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error || 'Failed to setup auto-sync');
-    }
-    return res.json();
-  },
-
-  getPoolStatus: async () => {
-    const res = await fetch(`${API_BASE}/market-sync/pool-status`, {
-      headers: { ...getAuthHeader() },
-    });
-    if (!res.ok) throw new Error('Failed to fetch pool status');
-    return res.json();
-  },
-
-  uploadPoolTasks: async (taskIds) => {
-    const res = await fetch(`${API_BASE}/market-sync/pool-tasks`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
-      body: JSON.stringify({ taskIds }),
-    });
-    if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error || 'Failed to upload task pool');
-    }
-    return res.json();
-  },
-
-  syncTaskPool: async () => {
-    const res = await fetch(`${API_BASE}/market-sync/sync-pool`, {
-      method: 'POST',
-      headers: { ...getAuthHeader() },
-    });
-    if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error || 'Failed to sync task pool');
-    }
-    return res.json();
-  },
-
-  ingestAllResults: async () => {
-    const res = await fetch(`${API_BASE}/market-sync/ingest-all`, {
-      method: 'POST',
-      headers: { ...getAuthHeader() },
-    });
-    if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error || 'Failed to initiate global ingestion');
-    }
-    return res.json();
-  },
-
   getSyncTasks: async () => {
     const res = await fetch(`${API_BASE}/market-sync/tasks`, {
       headers: { ...getAuthHeader() },
     });
     if (!res.ok) throw new Error('Failed to fetch global sync tasks');
-    return res.json();
-  },
-
-  startTask: async (sellerId) => {
-    const res = await fetch(`${API_BASE}/market-sync/start-task/${sellerId}`, {
-      method: 'POST',
-      headers: { ...getAuthHeader() },
-    });
-    if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error || 'Failed to start extraction');
-    }
-    return res.json();
-  },
-
-  syncResults: async (sellerId) => {
-    const res = await fetch(`${API_BASE}/market-sync/sync-results/${sellerId}`, {
-      method: 'POST',
-      headers: { ...getAuthHeader() },
-    });
-    if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error || 'Failed to sync results');
-    }
-    return res.json();
-  },
-
-  bulkUpdateTasks: async (sellerIds = []) => {
-    const res = await fetch(`${API_BASE}/market-sync/bulk-update-tasks`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
-      body: JSON.stringify({ sellerIds }),
-    });
-    if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error || 'Failed to duplicate and assign tasks');
-    }
     return res.json();
   },
 
@@ -391,36 +285,6 @@ export const marketSyncApi = {
     if (!res.ok) {
       const error = await res.json();
       throw new Error(error.error || 'Failed to manually inject JSON data');
-    }
-    return res.json();
-  },
-
-  bulkInjectAsins: async (sellerIds = []) => {
-    const res = await fetch(`${API_BASE}/market-sync/bulk-inject-asins`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
-      body: JSON.stringify({ sellerIds }),
-    });
-    if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error || 'Failed to trigger bulk ASIN injection');
-    }
-    return res.json();
-  },
-  
-  uploadOctoparseJson: async (file, sellerId) => {
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('sellerId', sellerId);
-    
-    const res = await fetch(`${API_BASE}/upload/octoparse`, {
-      method: 'POST',
-      headers: { ...getAuthHeader() },
-      body: formData,
-    });
-    if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error || error.message || 'Failed to upload Octoparse JSON');
     }
     return res.json();
   },
@@ -483,13 +347,6 @@ export const marketSyncApi = {
     return handleResponse(res, 'Failed to abort global live sync');
   },
 
-  restartAllOctoparse: async () => {
-    const res = await fetch(`${API_BASE}/market-sync/restart-all`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
-    });
-    return handleResponse(res, 'Failed to restart Octoparse tasks');
-  },
 };
 
 // Scheduled Runs API
@@ -1394,23 +1251,6 @@ export const settingsApi = {
     return res.json();
   },
 
-  getOctoparseAutomation: async () => {
-    const res = await fetch(`${API_BASE}/settings/octoparse-automation`, {
-      headers: { ...getAuthHeader() },
-    });
-    if (!res.ok) throw new Error('Failed to fetch octoparse automation setting');
-    return res.json();
-  },
-  
-  toggleOctoparseAutomation: async (enabled) => {
-    const res = await fetch(`${API_BASE}/settings/octoparse-automation`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
-      body: JSON.stringify({ enabled }),
-    });
-    if (!res.ok) throw new Error('Failed to toggle octoparse automation');
-    return res.json();
-  },
 
   getScheduleConfig: async () => {
     const res = await fetch(`${API_BASE}/settings/schedule-config`, {
@@ -1457,13 +1297,6 @@ export const bulkApi = {
     document.body.removeChild(link);
     window.URL.revokeObjectURL(url);
     return { success: true };
-  },
-  octoparseJsonUpload: async (file, sellerId, allowCreation = false) => {
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('sellerId', sellerId);
-    formData.append('allowCreation', allowCreation);
-    return api.post('/bulk/octoparse-json', formData);
   },
 };
 
@@ -2236,7 +2069,7 @@ export const keywordAnalysisApi = {
   }
 };
 
-// Playwright Scraper API (replaces Octoparse)
+// Playwright scraper API
 export const scraperApi = {
   getHealth: async () => {
     const res = await fetch(`${API_BASE}/scraper/health`, {

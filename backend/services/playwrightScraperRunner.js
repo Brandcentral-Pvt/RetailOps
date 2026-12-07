@@ -1,6 +1,7 @@
 'use strict';
 
 const { ScraperJobStore, TERMINAL, safeError, validId } = require('./scraperJobStore');
+const { marketplaceSql } = require('./sellerSecurity');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const publicFields = ['Id', 'JobType', 'Status', 'TargetType', 'TargetId', 'TotalAsins', 'CompletedAsins',
     'FailedAsins', 'SkippedAsins', 'CancelledAsins', 'StartedAt', 'FinishedAt', 'CreatedAt', 'UpdatedAt', 'RecoveryPending'];
@@ -53,7 +54,8 @@ class PlaywrightScraperRunner {
         const result = await pool.request().input('seller', sql.VarChar(50), sellerId).query(`
             SELECT a.Id,a.AsinCode,a.SellerId,a.Title,a.CurrentPrice,a.BSR,a.Rating,a.ReviewCount,a.LastScrapedAt
             FROM dbo.Asins a JOIN dbo.Sellers s ON s.Id=a.SellerId
-            WHERE a.SellerId=@seller AND s.IsActive=1 AND LOWER(s.Marketplace) LIKE 'amazon%'
+            WHERE a.SellerId=@seller AND s.IsActive=1 AND ${marketplaceSql('s')}='amazon.in'
+              AND (NULLIF(LTRIM(RTRIM(a.Marketplace)),'') IS NULL OR ${marketplaceSql('a')}='amazon.in')
               AND a.AsinCode IS NOT NULL AND a.AsinCode<>'' AND a.SellerPauseOwned=0
               AND (a.Status IS NULL OR a.Status NOT IN ('Archived','Inactive','Paused'))
               ${onlyMissing ? "AND (a.Title IS NULL OR a.Title='' OR a.Title LIKE '%Amazon Product%' OR a.CurrentPrice=0 OR a.BSR=0 OR a.Rating IS NULL)" : ''}
@@ -72,6 +74,7 @@ class PlaywrightScraperRunner {
         const job = await store.get(previousId);
         if (!job) throw Object.assign(new Error('Synchronization job not found.'), { status: 404 });
         if (!TERMINAL.includes(job.Status)) throw Object.assign(new Error('Wait for the current synchronization to finish before retrying.'), { status: 409 });
+        if (job.JobType === 'API_FALLBACK') throw Object.assign(new Error('Retry this ASIN through live synchronization.'), {status: 409, code: 'retry_live_sync'});
         const details = await store.details(previousId);
         const completedIds = new Set(details.filter(row => row.Status === 'COMPLETED').map(row => row.AsinId));
         const asins = details.filter(row => !completedIds.has(row.AsinId) && ['FAILED', 'PENDING', 'RUNNING', 'CANCELLED'].includes(row.Status))
@@ -199,7 +202,7 @@ class PlaywrightScraperRunner {
         assertLease();
         let data = null, providerError = null;
         try {
-            data = await this._provider().scrapeAsin(prepared.AsinCode);
+            data = await this._provider().scrapeAsin(prepared.AsinCode, {full: true});
             if (!data?.title || (data.rating != null && (!Number.isFinite(data.rating) || data.rating < 0 || data.rating > 5)) ||
                 (data.reviewCount != null && (!Number.isInteger(data.reviewCount) || data.reviewCount < 0 || data.reviewCount > 2147483647))) {
                 throw new Error('The provider returned invalid product metrics.');

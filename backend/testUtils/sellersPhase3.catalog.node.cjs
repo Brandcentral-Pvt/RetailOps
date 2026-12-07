@@ -9,14 +9,14 @@ const Module = require('node:module');
 // Execute the actual catalog controller with only its external services and SQL
 // transport replaced. This exercises its response paths and SQL parameters,
 // including the populated path's catalog enrichment, without a live database.
-function controllerHarness({ filteredTotal = 43, rawTotal = 127 } = {}) {
+function controllerHarness({ filteredTotal = 43, rawTotal = 127, rowValues = [] } = {}) {
   const queries = [];
   let poolReads = 0;
   const rows = Array.from({ length: filteredTotal }, (_, index) => ({
     Id: `asin-${String(index + 1).padStart(4, '0')}`,
     AsinCode: `B${String(index + 1).padStart(9, '0')}`,
     SellerId: 'seller-a', Status: 'Active', Sku: `SKU-${index + 1}`,
-    Title: 'Matching product', sellerName: 'Scoped seller', sellerMarketplace: 'amazon.in',
+    Title: 'Matching product', sellerName: 'Scoped seller', sellerMarketplace: 'amazon.in', ...rowValues[index],
   }));
   const pool = {
     request() {
@@ -27,6 +27,7 @@ function controllerHarness({ filteredTotal = 43, rawTotal = 127 } = {}) {
           queries.push({ statement, inputs: { ...inputs } });
           if (/SELECT COUNT\(\*\) as total FROM Asins a JOIN Sellers s/i.test(statement)) return { recordset: [{ total: filteredTotal }] };
           if (/SELECT COUNT\(\*\) as total FROM Asins a\s+WHERE/i.test(statement)) return { recordset: [{ total: rawTotal }] };
+          if (/s\.Marketplace AS SellerMarketplace,\s*a\.AvailabilityStatus/i.test(statement)) return { recordset: rows };
           if (/SELECT a\.\*, s\.Name as sellerName/i.test(statement)) return { recordset: rows.slice(inputs.offset, inputs.offset + inputs.limit) };
           return { recordset: [] };
         },
@@ -37,6 +38,8 @@ function controllerHarness({ filteredTotal = 43, rawTotal = 127 } = {}) {
     VarChar: 'varchar', NVarChar: 'nvarchar', Int: 'int', Bit: 'bit', Float: 'float',
     Decimal: () => 'decimal', DateTime2: 'datetime2', Date: 'date', MAX: -1,
   };
+  sql.NVarChar = () => 'nvarchar';
+  let exportRows;
   const stubs = {
     '../database/db': { sql, getPool: async () => { poolReads++; return pool; }, generateId: () => 'fixture-id', executeWithRetry: operation => operation() },
     '../utils/sqlHelpers': {
@@ -44,13 +47,14 @@ function controllerHarness({ filteredTotal = 43, rawTotal = 127 } = {}) {
         return values.map((value, index) => { request.input(`${prefix}_${index}`, sql.VarChar, value); return `@${prefix}_${index}`; }).join(',');
       },
     },
-    '../utils/buyBoxUtils': { isBuyBoxWinner: () => false },
+    '../utils/buyBoxUtils': require('../utils/buyBoxUtils'),
+    '../services/sellerScrapeAdmission': { admitSellerScrape: async () => ({}) },
     '../services/marketDataSyncService': {},
     '../services/imageGenerationService': {},
     '../services/asinDataParser': {},
     '../utils/lqs': {},
     '../services/SystemLogService': {},
-    xlsx: {},
+    xlsx: {utils: {json_to_sheet(rows) { exportRows = rows; }, book_new: () => ({}), book_append_sheet() {}}, write: () => Buffer.alloc(0)},
   };
   const filename = path.resolve(__dirname, '../controllers/asinController.js');
   const loaded = new Module(filename, module);
@@ -71,7 +75,12 @@ function controllerHarness({ filteredTotal = 43, rawTotal = 127 } = {}) {
     await (sellerRoute ? loaded.exports.getAsinsBySeller : loaded.exports.getAsins)(request, response);
     return response;
   }
-  return { read, queries, poolReads: () => poolReads };
+  async function fullExport(user, query = {}) {
+    const response = {statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; }, setHeader() {}, send() {}};
+    await loaded.exports.fullExport({user, query}, response);
+    return {status: response.statusCode, rows: exportRows};
+  }
+  return { read, fullExport, queries, poolReads: () => poolReads };
 }
 
 const dataQuery = harness => harness.queries.find(query => /SELECT a\.\*, s\.Name as sellerName/i.test(query.statement));
@@ -161,4 +170,44 @@ test('global catalog consumers retain their existing pagination contract', async
   assert.equal(Object.hasOwn(response.body, 'catalogTotal'), false);
   assert.equal(dataQuery(harness).inputs.limit, 500);
   assert.doesNotMatch(dataQuery(harness).statement, /a\.Title ASC,\s*a\.Id ASC/);
+});
+
+test('catalog filters and DTO use verified merchant IDs and leave price-only rows unknown', async () => {
+  const harness = controllerHarness({ filteredTotal: 4, rawTotal: 4, rowValues: [
+    { FeaturedOfferMerchantId: 'A1WYWER0W24N8S', SoldBy: 'Display Alias' },
+    { FeaturedOfferMerchantId: 'ANOTHERSELLER', SoldBy: 'Cocoblu Retail' },
+    { SoldBy: 'Cocoblu Retail' },
+    { CurrentPrice: 599, BuyBoxWin: true, SoldBySec: 'Cocoblu Retail' },
+  ] });
+  const response = await harness.read({ buyBoxWin: 'true' });
+  assert.deepEqual(response.body.asins.map(a => a.buyBoxWin), [true, false, true, null]);
+  assert.equal(response.body.asins[0].buyBoxSellerId, 'A1WYWER0W24N8S');
+  assert.ok(!response.body.asins[3].allOffers.some(offer => offer.isBuyBoxWinner));
+  assert.match(dataQuery(harness).statement, /a\.FeaturedOfferMerchantId/);
+  assert.doesNotMatch(dataQuery(harness).statement, /\$\[0\]\.seller/);
+});
+
+
+test('full export scopes results to assigned sellers and marketplaces and uses the current sold-by name', async () => {
+  const owned = 'A1WYWER0W24N8S';
+  const row = {FeaturedOfferMerchantId: owned, SoldBy: 'Cocoblu Retail', BuyBoxWin: 1, SellerMarketplace: 'amazon.in'};
+  const stale = {isBuyBoxWinner: true, sellerId: owned, seller: 'Stale name', priceAmount: 149};
+  const harness = controllerHarness({filteredTotal: 2, rowValues: [
+    {...row, BuyBoxes: JSON.stringify([stale])},
+    {...row, BuyBoxes: JSON.stringify([{...stale, seller: row.SoldBy}])}
+  ]});
+  const user = {role: {name: 'employee'}, permissions: ['marketplace_amazon'], assignedSellers: ['seller-a']};
+  const exported = await harness.fullExport(user);
+  assert.equal(exported.status, 200);
+  assert.deepEqual(exported.rows.map(r => [r.BuyBoxSeller, r.BuyBoxPrice]), [['Cocoblu Retail', ''], ['Cocoblu Retail', 149]]);
+  assert.match(harness.queries[0].statement, /s\.Id IN \(SELECT value FROM OPENJSON\(@scopeIds/);
+  assert.match(harness.queries[0].statement, /OPENJSON\(@allowedMarkets/);
+  assert.equal(harness.queries[0].inputs.scopeIds, '["seller-a"]');
+  assert.equal(harness.queries[0].inputs.allowedMarkets, '["amazon.in"]');
+  assert.equal((await harness.fullExport(user, {sellerId:'other'})).status, 403);
+  assert.equal(harness.queries.length, 1);
+  await harness.fullExport({...user, assignedSellers: []});
+  assert.match(harness.queries[1].statement, /WHERE 1=0/);
+  await harness.fullExport({role:{name:'admin'},permissions:['*']});
+  assert.doesNotMatch(harness.queries[2].statement, /@scopeIds|@allowedMarkets/);
 });

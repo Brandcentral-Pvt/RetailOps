@@ -57,7 +57,7 @@ export default function SellerDetailsDrawer({
             {onOpenIntelligence && <Button aria-label="Seller intelligence" icon={<ChartNoAxesCombined size={15} aria-hidden="true" />} onClick={() => onOpenIntelligence(profile)}>Seller intelligence</Button>}
             {canViewCatalog && <Button type="primary" icon={<Package size={15} />} onClick={() => onOpenCatalog?.(profile)}>Open catalog</Button>}
             {canEdit && <Button onClick={() => onEdit?.(profile)}>Edit seller</Button>}
-            {canSync && profile.status === 'Active' && <Button icon={<RefreshCw size={15} />} loading={syncing} onClick={() => onSync?.(profile._id || profile.id)}>Sync seller</Button>}
+            {canSync && ['Amazon.in', 'Ajio'].includes(marketLabel(profile.marketplace)) && profile.status === 'Active' && <Button icon={<RefreshCw size={15} />} loading={syncing} onClick={() => onSync?.(profile._id || profile.id)}>Sync seller</Button>}
           </div>
           {profile.status !== 'Active' && <Alert type="info" showIcon title="This seller is paused" description="Its records are retained. Resume the seller before starting catalog changes or synchronization." />}
           <section className={styles.detailSection} aria-labelledby="seller-catalog-summary"><h3 id="seller-catalog-summary"><Package size={16} />Catalog summary</h3>
@@ -78,7 +78,6 @@ export default function SellerDetailsDrawer({
           </section>
           <section className={styles.detailSection} aria-labelledby="seller-integration-heading"><h3 id="seller-integration-heading"><ShieldCheck size={16} />Integration settings</h3><dl className={styles.detailsGrid}>
             <Detail label="Live sync configured">{typeof profile.liveSyncConfigured === 'boolean' ? (profile.liveSyncConfigured ? 'Configured' : 'Not configured') : 'Not recorded'}</Detail><Detail label="Live sync enabled">{typeof profile.liveSyncEnabled === 'boolean' ? (profile.liveSyncEnabled ? 'Enabled' : 'Disabled') : 'Not recorded'}</Detail>
-            {Object.hasOwn(profile, 'octoparseId') && <Detail label="Provider task">{profile.octoparseId || 'Not assigned'}</Detail>}
             <Detail label="Plan">{profile.plan || profile.sellerPlan || 'Not recorded'}</Detail><Detail label="Scrape limit">{count(profile.scrapeLimit)}</Detail>
           </dl><p className={styles.fieldHint}>Configuration flags describe saved settings. They do not confirm a successful provider connection.</p></section>
         </>}

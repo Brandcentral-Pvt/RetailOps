@@ -3,7 +3,8 @@ import React, {
   useRef, Suspense, lazy
 } from 'react';
 import { useDebounce } from '../hooks/useDebounce';
-import { sellerApi, asinApi, marketSyncApi } from '../services/api';
+import { describeGlobalScrape, describeScrapeReceipt } from '../components/asins/asinSyncAdmission.mjs';
+import { sellerApi, asinApi, scraperApi, marketSyncApi } from '../services/api';
 import { Button, Space, Tag, Badge, Popconfirm, Modal } from 'antd';
 import { RefreshCw, Square } from 'lucide-react';
 import { LoadingIndicator } from '@/components/application/loading-indicator/loading-indicator';
@@ -28,7 +29,6 @@ const AddSellerModal = lazy(() => import('../components/sellers/AddSellerModal')
 const SellerDetailsDrawer = lazy(() => import('../components/sellers/SellerDetailsDrawer'));
 const SellerIntelligenceDrawer = lazy(() => import('../components/sellers/SellerIntelligenceDrawer'));
 const SellerAsinsModal = lazy(() => import('../components/sellers/SellerAsinsModal'));
-const PoolManagementModal = lazy(() => import('../components/sellers/PoolManagementModal'));
 const BulkImportModal = lazy(() => import('../components/asins/BulkImportModal'));
 const ImportSellerModal = lazy(() => import('../components/sellers/ImportSellerModal'));
 
@@ -93,7 +93,6 @@ const ScopedSellersPage = () => {
   const [showBulkImportModal, setShowBulkImportModal] = useState(false);
   const [showSellerImportModal, setShowSellerImportModal] = useState(false);
   const [showAsinModal, setShowAsinModal] = useState(false);
-  const [showPoolModal, setShowPoolModal] = useState(false);
   const [selectedSeller, setSelectedSeller] = useState(null);
   const [editingSeller, setEditingSeller] = useState(null);
   const [sellerAsins, setSellerAsins] = useState([]);
@@ -105,7 +104,6 @@ const ScopedSellersPage = () => {
   const [selectedSellerIds, setSelectedSellerIds] = useState([]);
   const [selectionKey, setSelectionKey] = useState(null);
   const [bulkImportConfig, setBulkImportConfig] = useState({ sellerId: '', tab: 'catalog' });
-  const [poolStats, setPoolStats] = useState({ total: 0, assigned: 0, available: 0 });
   const [syncingIds, setSyncingIds] = useState(new Set());
   const [globalSyncing, setGlobalSyncing] = useState(false);
   const [globalAborting, setGlobalAborting] = useState(false);
@@ -427,7 +425,7 @@ const ScopedSellersPage = () => {
       setSellers([]); setTotalItems(0); setListDataKey(null); setStatsData(null); setStatsDataKey(null); setManagersList([]);
       setError(null); setStatsError(null); setOptionsError(null); setLoading(true); setStatsLoading(true);
       setShowAsinModal(false); setSelectedSeller(null); selectedSellerRef.current = null; setSellerAsins([]); setDetailSeller(null); setAsinError(null); setCatalogDataKey(null); lastLoadedCatalogKey.current = null;
-      setShowAddModal(false); setEditingSeller(null); setShowBulkImportModal(false); setShowSellerImportModal(false); setShowPoolModal(false); setSelectedSellerIds([]);
+      setShowAddModal(false); setEditingSeller(null); setShowBulkImportModal(false); setShowSellerImportModal(false); setSelectedSellerIds([]);
       setIntelligenceSeller(null);
       intelligenceOpener.current = null;
       try {
@@ -456,17 +454,6 @@ const ScopedSellersPage = () => {
     socket.on('access_profile_changed', handler);
     return () => { active = false; controller?.abort(); socket.off('access_profile_changed', handler); };
   }, [socket, principal, refreshWorkspace, invalidateLiveSync, currentUser?.Id, currentUser?._id, currentUser?.id]);
-
-  // Pool stats
-  const fetchPoolStats = useCallback(() => {
-    return marketSyncApi.getPoolStatus().then(res => {
-      if (mounted.current && !accessPending.current && res.success) setPoolStats(res.stats);
-    }).catch(err => { console.error('Failed to fetch pool stats:', err); });
-  }, []);
-
-  useEffect(() => {
-    if (canGlobalSync) fetchPoolStats();
-  }, [canGlobalSync, fetchPoolStats]);
 
   // Mutation side effects must not execute inside React state updaters.
   const pendingWrites=useRef(new Set());
@@ -597,41 +584,33 @@ const ScopedSellersPage = () => {
   }, [selectedSeller, refreshAsinList]);
 
   const handleSyncAsin = useCallback(async (asinId) => {
-    try {
-      await marketSyncApi.syncAsin(asinId);
-      toastRef.current('ASIN sync triggered!', 'success');
-    } catch (error) {
-      console.error('Failed to sync ASIN:', error);
-      if (error?.response?.status === 429) {
-        console.error(`[429] Rate limit exceeded : retry after ${error.response.headers?.['retry-after'] || 60}s`);
-      } else if (error?.response?.status === 500) {
-        console.error('[500] Internal server error : sync service may be down');
-      }
-      throw error;
-    }
-  }, []);
+    if (!canSync || !selectedSeller || accessPending.current) return;
+    const receipt = await scraperApi.startScrape({ sellerId: selectedSeller._id, asinIds: [asinId] });
+    const result = describeScrapeReceipt(receipt);
+    if (mounted.current && !accessPending.current) toastRef.current(result.message, 'info');
+  }, [canSync, selectedSeller]);
 
-  // ── Row-level sync (no global loading flash) ──────────────────────────
+  const requestSellerScrape = useCallback(async (sellerId) => {
+    const seller = sellers.find(row => row._id === sellerId);
+    if (!seller || !canSync || accessPending.current) throw new Error('Seller unavailable.');
+    if (!/^(ajio|amazon(?:[._ -](?:in|india))?)$/i.test(seller.marketplace || '')) throw new Error('Catalog scraping is unavailable for this marketplace.');
+    const receipt = seller.marketplace?.toLowerCase() === 'ajio'
+      ? await marketSyncApi.syncSellerAsins(sellerId, false)
+      : await scraperApi.startScrape({ sellerId });
+    return describeScrapeReceipt(receipt);
+  }, [sellers, canSync]);
+
   const handleSyncSeller = useCallback(async (sellerId) => {
     setSyncingIds(prev => new Set(prev).add(sellerId));
     try {
-      const res = await marketSyncApi.syncSellerAsins(sellerId, false);
-      if (res.success) toastRef.current(res.message || 'Sync triggered!', 'success');
-      else toastRef.current(res.error || res.hint || 'Sync failed', 'error');
+      const result = await requestSellerScrape(sellerId);
+      if (mounted.current && !accessPending.current) toastRef.current(result.message, 'info');
     } catch (error) {
-      console.error('Failed to sync seller:', error);
-      if (error?.response?.status === 429) {
-        console.error(`[429] Rate limit exceeded : retry after ${error.response.headers?.['retry-after'] || 60}s`);
-      } else if (error?.response?.status === 500) {
-        console.error('[500] Internal server error : sync worker may be overloaded');
-      }
-      const msg = error.message || 'Sync failed';
-      const hint = msg.includes('No sync method') ? 'Use Bulk Import for catalog data or configure Live Sync' : '';
-      toastRef.current(hint ? `${msg}\n${hint}` : msg, 'error');
+      if (mounted.current && !accessPending.current) toastRef.current(error.message, 'error');
     } finally {
-      setSyncingIds(prev => { const n = new Set(prev); n.delete(sellerId); return n; });
+      if (mounted.current) setSyncingIds(prev => { const next = new Set(prev); next.delete(sellerId); return next; });
     }
-  }, []);
+  }, [requestSellerScrape]);
 
   const handleCatalogSync = useCallback((seller) => {
     if (!canImportCatalog || seller.status !== 'Active' || accessPending.current) return;
@@ -648,59 +627,48 @@ const ScopedSellersPage = () => {
     setBulkSyncing(true);
     const ids = [...selectedSellerIds];
     const failed = [];
-    let next = 0, started = 0;
+    let next = 0, started = 0, skipped = 0;
     try {
       await Promise.all(Array.from({ length: Math.min(4, ids.length) }, async () => {
         while (mounted.current && !accessPending.current && next < ids.length) {
           const id = ids[next++];
           try {
-            const result = await marketSyncApi.syncSellerAsins(id, false);
-            if (!result?.success) throw new Error(result?.error || 'Synchronization could not be started.');
-            started++;
+            const result = await requestSellerScrape(id);
+            if (result.kind === 'skipped') skipped++;
+            else started++;
           } catch { failed.push(id); }
         }
       }));
       if (!mounted.current || accessPending.current) return;
-      toastRef.current(`Sync started for ${started} sellers.${failed.length ? ` ${failed.length} could not be started.` : ''}`, failed.length ? 'warning' : 'success');
+      toastRef.current(`Sync accepted for ${started} sellers. ${skipped} had no eligible records.${failed.length ? ` ${failed.length} could not be started.` : ''}`, failed.length ? 'warning' : 'success');
       setSelectedSellerIds(failed);
     } finally {
       if (mounted.current) setBulkSyncing(false);
     }
-  }, [selectedSellerIds, canSync]);
+  }, [selectedSellerIds, canSync, requestSellerScrape]);
 
   // ── Global Live Sync All ──────────────────────────────────────────────
-  // ── Restart All Octoparse Tasks ─────────────────────────────────────────
-  const handleRestartOctoparse = useCallback(async () => {
-    if (accessPending.current) return;
-    const confirmed = await new Promise(resolve => openConfirmation({
-      title: 'Restart all provider tasks?',
-      content: 'Running provider tasks will stop and restart for every active seller. This affects all permitted sellers.',
-      okText: 'Restart tasks', cancelText: 'Cancel', okButtonProps: { danger: true },
-      onOk: () => resolve(true), onCancel: () => resolve(false), afterClose: () => resolve(false),
-    }));
-    if (!confirmed || accessPending.current) return;
-    try {
-      setGlobalSyncing(true);
-      toastRef.current('Restarting all Octoparse tasks...', 'info');
-      const res = await marketSyncApi.restartAllOctoparse();
-      if (res.success) {
-        toastRef.current(res.message, 'success');
-        void refreshWorkspace({ silent: true });
-      } else {
-        toastRef.current(res.error || 'Restart failed', 'error');
-      }
-    } catch (error) {
-      console.error('Failed to restart Octoparse:', error);
-      if (error?.response?.status === 429) {
-        console.error(`[429] Rate limit exceeded : too many restart requests`);
-      } else if (error?.response?.status === 500) {
-        console.error('[500] Internal server error : Octoparse service unreachable');
-      }
-      toastRef.current(error.message || 'Restart failed', 'error');
-    } finally {
-      setGlobalSyncing(false);
-    }
-  }, [refreshWorkspace, openConfirmation]);
+  const [scrapingAll, setScrapingAll] = useState(false);
+  const handleScrapeAll = useCallback(() => {
+    if (!canGlobalSync || accessPending.current || scrapingAll) return;
+    openConfirmation({
+      title: 'Scrape all eligible sellers?',
+      content: 'This submits marketplace catalog jobs for all eligible active sellers.',
+      okText: 'Scrape all sellers', cancelText: 'Cancel',
+      onOk: async () => {
+        if (accessPending.current) return;
+        setScrapingAll(true);
+        try {
+          const result = describeGlobalScrape(await marketSyncApi.syncAll());
+          if (mounted.current && !accessPending.current) toastRef.current(result.message, result.warning ? 'warning' : 'info');
+        } catch (error) {
+          if (mounted.current && !accessPending.current) toastRef.current(error.message, 'error');
+        } finally {
+          if (mounted.current) setScrapingAll(false);
+        }
+      },
+    });
+  }, [canGlobalSync, openConfirmation, scrapingAll]);
 
   // Poll the global-sync status every 10s until the run finishes. Extracted so
   // both "start" and "re-attach after reload" share one implementation.
@@ -805,19 +773,6 @@ const ScopedSellersPage = () => {
     return () => { cancelled = true; controller.abort(); };
   }, [attachGlobalSyncPoll,canGlobalSync]);
 
-  const handleIngestAll = useCallback(async () => {
-    setLoading(true);
-    try {
-      await marketSyncApi.ingestAllResults();
-      toastRef.current('Global ingestion started.', 'info');
-    } catch (error) {
-      console.error('Failed to start ingestion:', error);
-      toastRef.current(error.message, 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
   const resetFilters = () => { setActiveTab('all'); setMarketplaceFilter('all'); setManagerFilter('all'); setSearchQuery(''); };
   const hasActiveFilters = activeTab !== 'all' || marketplaceFilter !== 'all' || managerFilter !== 'all' || Boolean(searchQuery);
   const catalogSeller = sellers.find(seller => seller._id === selectedSeller?._id) || selectedSeller;
@@ -832,8 +787,8 @@ const ScopedSellersPage = () => {
         onOpenAddStore={() => { setEditingSeller(null); setShowAddModal(true); }}
         onOpenImportSellers={() => { if (canManage && isGlobalUser && !accessPending.current) setShowSellerImportModal(true); }}
         globalSyncing={globalSyncing} handleGlobalLiveSync={handleGlobalLiveSync}
-        onRestartOctoparse={handleRestartOctoparse} canManage={canManage && isGlobalUser && !accessBlocked}
-        canGlobalSync={canGlobalSync && !accessBlocked} onOpenPool={() => setShowPoolModal(true)} onIngestAll={handleIngestAll} />
+        onScrapeAll={handleScrapeAll} scrapingAll={scrapingAll} canViewJobs={permitted(PERMISSIONS.SCRAPING_VIEW) && !accessBlocked} canManage={canManage && isGlobalUser && !accessBlocked}
+        canGlobalSync={canGlobalSync && !accessBlocked} />
       <SellerStatsStrip dbStats={dbStats} statsLoading={statsLoading || (!statsError && !dbStats)} statsError={statsError} activeStatus={activeTab}
         onStatClick={(type, value) => { if (type === 'status') setActiveTab(value); }} />
       </section>
@@ -885,10 +840,9 @@ const ScopedSellersPage = () => {
           onPageChange={(page, limit) => setCatalogQuery(previous => ({ ...previous, page: previous.limit === limit ? page : 1, limit }))}
           searchQuery={catalogQuery.search} onSearchChange={search => setCatalogQuery(previous => ({ ...previous, search, page: 1 }))}
           statusFilter={catalogQuery.status} onStatusChange={status => setCatalogQuery(previous => ({ ...previous, status, page: 1 }))}
-          canView={canViewCatalog} canManage={canManageCatalog} canImport={canImportCatalog} canSync={canSync}
+          canView={canViewCatalog} canManage={canManageCatalog} canImport={canImportCatalog} canSync={canSync && /^amazon(?:[._ -](?:in|india))?$/i.test(catalogSeller?.marketplace || '')}
           onImport={handleCatalogSync}
           canDelete={canManageCatalog && currentUser?.role?.name === 'admin'} />}
-        {showPoolModal && !accessBlocked && <PoolManagementModal stats={poolStats} onClose={() => setShowPoolModal(false)} onRefresh={fetchPoolStats} />}
         {showBulkImportModal && !accessBlocked && <BulkImportModal key={`${bulkImportConfig.sellerId}-${bulkImportConfig.tab}`} isOpen onClose={() => setShowBulkImportModal(false)} onComplete={() => refreshWorkspace({ silent: true })} initialSellerId={bulkImportConfig.sellerId} initialTab={bulkImportConfig.tab} />}
         {showSellerImportModal && canManage && isGlobalUser && !accessBlocked && <ImportSellerModal onClose={() => setShowSellerImportModal(false)} onComplete={() => refreshWorkspace({ silent: true, options: true })} />}
       </Suspense>

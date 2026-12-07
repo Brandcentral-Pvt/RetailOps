@@ -81,11 +81,11 @@ async function checkedSeller({pool,sql,user,id,lock=false,active=false}){
  if(active&&!row.IsActive)throw conflict('Seller is paused. Resume the seller before starting synchronization.');
  return row;
 }
-const CONFIG_FIELDS=['octoparseId','plan','scrapeLimit','liveSyncClientId','liveSyncClientSecret','partnerTag','liveSyncEnabled'];
+const CONFIG_FIELDS=['plan','scrapeLimit','liveSyncClientId','liveSyncClientSecret','partnerTag','liveSyncEnabled'];
 function validateWrite(user,body,{create=false}={}){
  if(!body||typeof body!=='object'||Array.isArray(body))throw invalid('Invalid seller payload.');
  const out={};
- const fields={name:255,email:255,marketplace:50,sellerId:100,octoparseId:100,plan:500,liveSyncClientId:500,liveSyncClientSecret:500,partnerTag:200};
+ const fields={name:255,email:255,marketplace:50,sellerId:100,plan:500,liveSyncClientId:500,liveSyncClientSecret:500,partnerTag:200};
  const allowed=new Set([...Object.keys(fields),'isActive','status','isPriority','liveSyncEnabled','scrapeLimit','assignedUserIds']);
  for(const k of Object.keys(body))if(!allowed.has(k))throw invalid('Unsupported seller field: '+k+'.');
  for(const [k,max] of Object.entries(fields)){
@@ -129,7 +129,6 @@ function publicSeller(row,user){
  const p={_id:row.Id,name:row.Name,marketplace:row.Marketplace,sellerId:row.SellerId,status:row.IsActive?'Active':'Inactive',isActive:!!row.IsActive,isPriority:!!row.IsPriority,plan:row.Plan,sellerPlan:row.Plan,scrapeLimit:row.ScrapeLimit,createdAt:row.CreatedAt,updatedAt:row.UpdatedAt,lastScraped:row.LastScrapedAt,liveSyncEnabled:!!row.LiveSyncEnabled,liveSyncConfigured:!!row.LiveSyncConfigured};
  if(contactAllowed(user))p.email=row.Email||'';
  // Remote task identifiers are not credentials but are integration metadata.
- if(has(user,'scraping_view')||has(user,'scraping_manage'))p.octoparseId=row.OctoparseId;
  return p;
 }
 function sendError(res,e){

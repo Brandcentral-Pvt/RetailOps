@@ -19,7 +19,7 @@ function create(name, opts = {}) {
       },
       removeOnComplete: opts.removeOnComplete !== undefined ? opts.removeOnComplete : 100,
       removeOnFail: opts.removeOnFail !== undefined ? opts.removeOnFail : 50,
-      timeout: opts.timeout || 600000,
+      timeout: opts.timeout ?? 600000,
     },
     settings: {
       stalledInterval: opts.stalledInterval || 30000,

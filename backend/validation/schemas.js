@@ -122,7 +122,6 @@ const schemas = {
     status: Joi.string().optional(),
     isPriority: Joi.boolean().optional(),
     assignedUserIds: Joi.array().items(Joi.string()).optional().default([]),
-    octoparseId: Joi.string().optional().allow('', null),
     plan: Joi.string().optional(),
     scrapeLimit: Joi.number().integer().optional(),
     liveSyncClientId: Joi.string().optional().allow('', null),

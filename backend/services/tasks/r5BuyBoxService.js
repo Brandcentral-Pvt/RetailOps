@@ -271,7 +271,9 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
     const scope=(await tx.request().input('task',sql.VarChar(50),row.Id).query(`
       SELECT b.SellerId sellerId,COUNT_BIG(a.Id) eligible
       FROM dbo.PemsTaskBrands b
+      LEFT JOIN dbo.Sellers s ON s.Id=b.SellerId
       LEFT JOIN dbo.Asins a ON a.SellerId=b.SellerId AND a.Status='Active'
+        AND ${affected.indiaCatalogSql(catalogSchema,'a','s')}
         AND ISNULL(a.SellerPauseOwned,0)=0 AND LEN(a.AsinCode)=10
         AND a.AsinCode NOT LIKE '%[^A-Z0-9]%'
       WHERE b.TaskInstanceId=@task GROUP BY b.SellerId;`)).recordset;
@@ -283,9 +285,11 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
           ${affected.uploadedPriceSql(catalogSchema,'a')} channelPrice,TRY_CONVERT(int,a.StockLevel) stockLevel,LEFT(CONVERT(nvarchar(max),a.Availability),200) availability
       FROM dbo.Asins a JOIN dbo.PemsTaskBrands b ON b.SellerId=a.SellerId
         AND b.TaskInstanceId=@task
+      JOIN dbo.Sellers s ON s.Id=b.SellerId
       WHERE a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0
+        AND ${affected.indiaCatalogSql(catalogSchema,'a','s')}
         AND LEN(a.AsinCode)=10 AND a.AsinCode NOT LIKE '%[^A-Z0-9]%'
-        AND (a.BuyBoxWin=0 OR a.BuyBoxWin IS NULL)
+        AND COALESCE(${affected.catalogOfferWinSql(catalogSchema,'a')},a.BuyBoxWin,0)=0
       ORDER BY a.SellerId,a.Id;`)).recordset;
     if(candidates.length>2500)throw invalid('More than 2500 reported or unknown Buy Box issues. Split the seller assignment.');
     await pinCatalog(tx,row.Id,candidates,scope.map(x=>({sellerId:x.sellerId,merchantIds:[]})),row.config.context);
@@ -332,6 +336,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         FROM dbo.Asins a JOIN dbo.Sellers s ON s.Id=a.SellerId
         JOIN OPENJSON(@ids) j ON j.value=a.SellerId
         WHERE a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0
+          AND ${affected.indiaCatalogSql(catalogSchema,'a','s')}
           AND LEN(a.AsinCode)=10 AND a.AsinCode NOT LIKE '%[^A-Z0-9]%'
         ORDER BY a.SellerId,a.Id;`)).recordset;
       if(!config.catalogMonitoring&&!catalog.length)throw invalid('No eligible active mapped ASINs. Do not create an empty monitoring task.');
@@ -439,6 +444,12 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         SELECT Id id,ItemId itemId,SubmissionId submissionId,Reason reason,
           ReviewerId reviewerId,FallbackQueue fallbackQueue,CreatedAtUtc createdAtUtc
         FROM dbo.PemsR5Escalations WHERE TaskInstanceId=@task ORDER BY CreatedAtUtc DESC;`)).recordset;
+      let businessOutcome='AWAITING_VERIFICATION';
+      if(summary.pinnedTotal>0&&summary.historicalVerifiedRecovery===summary.pinnedTotal)businessOutcome='VERIFIED_RESOLVED';
+      else if(summary.historicalVerifiedRecovery>0)businessOutcome='PARTIALLY_RESOLVED';
+      else if(!summary.total&&(row.config.catalogMonitoring||summary.pinnedTotal>0)){
+        businessOutcome=row.config.catalogMonitoring&&['ASSIGNED','ACCEPTED'].includes(row.Status)?'NOT_STARTED':'NO_REPORTED_ISSUES';
+      }else if(summary.escalated>0)businessOutcome='ESCALATED';
       return {task:{id:row.Id,title:row.Title,status:row.Status,reviewStatus:row.ReviewStatus,
         assignedTo:row.AssignedTo,reviewerId:row.ReviewerId,dueAtUtc:row.DueDate,
         revision:row.ReplacementRevision,versionId:row.ReplacementVersionId,
@@ -446,11 +457,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         catalogMonitoring:row.config.catalogMonitoring===true,
         trustedProofRequired:true,verificationProviderEnabled:false /* No approved provider adapter is installed */},
         sellers:names,
-        summary,items,filters:f,pagination:{page,limit,total},submitted,reviews,escalations,
-        businessOutcome:row.config.catalogMonitoring&&Number(summary.total)===0?(['ASSIGNED','ACCEPTED'].includes(row.Status)?'NOT_STARTED':'NO_REPORTED_ISSUES'):
-          Number(summary.verifiedRecovery)===Number(summary.total)&&Number(summary.total)>0?'VERIFIED_RESOLVED'
-          :Number(summary.verified)>0?'PARTIALLY_RESOLVED'
-          :Number(summary.escalated)>0?'ESCALATED':'AWAITING_VERIFICATION'};
+        summary,items,filters:f,pagination:{page,limit,total},submitted,reviews,escalations,businessOutcome};
     });
   }
   async function action({actorId,taskId,requestId,expectedRevision,item}){
@@ -464,12 +471,14 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       if(receipt.replay)return receipt.replay;
       if(row.ReplacementRevision!==expectedRevision||row.Status!=='IN_PROGRESS')
         throw conflict('Only current in-progress work can record a Buy Box action.');
-      await affected.assertSchema(tx);
+      const catalogSchema=await affected.assertSchema(tx);
       const work=(await tx.request().input('task',sql.VarChar(50),taskId)
         .input('item',sql.VarChar(50),a.itemId).query(`
-        SELECT Outcome FROM dbo.PemsR5BuyBoxItems WITH(UPDLOCK,HOLDLOCK)
-        WHERE TaskInstanceId=@task AND Id=@item;`)).recordset[0];
+        SELECT i.Outcome,${affected.visibleWorkSql(catalogSchema)} visible
+        FROM dbo.PemsR5BuyBoxItems i WITH(UPDLOCK,HOLDLOCK) ${affected.catalogJoin(catalogSchema)}
+        WHERE i.TaskInstanceId=@task AND i.Id=@item;`)).recordset[0];
       if(!work)throw missing('Affected item not in your pinned portfolio.');
+      if(!work.visible)throw conflict('This catalog item is no longer in the current affected ASINs. Refresh the worklist.');
       if(work.Outcome==='VERIFIED'||work.Outcome==='EXCLUDED')
         throw conflict('Verified or excluded items cannot be silently rewritten.');
       await grantWrite(tx,sql,taskId);
@@ -508,28 +517,25 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       let next,submissionId=null,jobCount=0;
       if(action==='SUBMIT'){
         await requireSharedMinimum(tx,sql,row);
-        const pending=(await tx.request().input('task',sql.VarChar(50),taskId).query(`
-          SELECT COUNT_BIG(*) n FROM dbo.PemsR5BuyBoxItems i
-          WHERE i.TaskInstanceId=@task AND i.Outcome IN('OPEN','ESCALATED')
-            AND NOT EXISTS(SELECT 1 FROM dbo.PemsR5BuyBoxActions a
-              WHERE a.TaskInstanceId=i.TaskInstanceId AND a.ItemId=i.Id
-                AND a.TaskRevision>ISNULL((SELECT MAX(r.TaskRevision)
-                  FROM dbo.PemsR5WorkReviews r WHERE r.TaskInstanceId=@task
-                    AND r.Decision='RETURN_REWORK'),0));`)).recordset[0].n;
-        if(Number(pending)>0)throw invalid('Every unknown or affected ASIN needs a diagnosis or documented waiting action.');
+        const catalogSchema=await affected.assertSchema(tx);
         const handoffs=(await tx.request().input('task',sql.VarChar(50),taskId).query(`
           SELECT COUNT_BIG(*) n FROM dbo.PemsTaskHandoffs
           WHERE TaskInstanceId=@task AND State NOT IN('COMPLETED','CANCELLED');`)).recordset[0].n;
         if(Number(handoffs)>0)throw conflict('Resolve assigned handoffs before submitting monitoring work.');
-        const items=(await tx.request().input('task',sql.VarChar(50),taskId).query(`
+        const pins=(await tx.request().input('task',sql.VarChar(50),taskId).query(`
+          DECLARE @lastRework int=ISNULL((SELECT MAX(TaskRevision) FROM dbo.PemsR5WorkReviews
+            WHERE TaskInstanceId=@task AND Decision='RETURN_REWORK'),0);
           SELECT i.Id,i.SellerId,i.Marketplace,i.CatalogId,i.AsinCode,i.MerchantIdsJson,
-            i.BaselineObservationId,i.Outcome,
+            i.BaselineObservationId,i.Outcome,${affected.visibleWorkSql(catalogSchema)} visible,
+            CASE WHEN i.Outcome IN('OPEN','ESCALATED') AND ISNULL(a.TaskRevision,0)<=@lastRework THEN 1 ELSE 0 END needsAction,
             a.Id ActionId,a.SuspectedCause,a.EvidenceLevel,a.Disposition,a.Note,a.CaseReference
-          FROM dbo.PemsR5BuyBoxItems i
+          FROM dbo.PemsR5BuyBoxItems i ${affected.catalogJoin(catalogSchema)}
           OUTER APPLY(SELECT TOP(1) * FROM dbo.PemsR5BuyBoxActions
             WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id ORDER BY TaskRevision DESC,Id DESC) a
           WHERE i.TaskInstanceId=@task ORDER BY i.SellerId,i.AsinCode,i.Id;`)).recordset;
-        if(!items.length&&!row.config.catalogMonitoring)throw invalid('Monitoring must have a nonempty eligible pinned catalog.');
+        if(!pins.length&&!row.config.catalogMonitoring)throw invalid('Monitoring must have a nonempty eligible pinned catalog.');
+        const items=pins.filter(pin=>pin.visible);
+        if(items.some(item=>item.needsAction))throw invalid('Every unknown or affected ASIN needs a diagnosis or documented waiting action.');
         const snapshot=items.map(i=>({itemId:i.Id,sellerId:i.SellerId,marketplace:i.Marketplace,
           catalogId:i.CatalogId,asin:i.AsinCode,merchantIds:JSON.parse(i.MerchantIdsJson),
           baselineObservationId:i.BaselineObservationId||null,actionId:i.ActionId||null,
@@ -552,6 +558,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         // separately scheduled migration/job command is necessary.
         const admitted=await tx.request().input('task',sql.VarChar(50),taskId)
           .input('submission',sql.VarChar(50),submissionId)
+          .input('snapshot',sql.NVarChar(sql.MAX),encoded)
           .input('version',sql.VarChar(50),row.ReplacementVersionId)
           .input('rev',sql.Int,next).input('epoch',sql.Int,epoch.epoch)
           .input('hash',sql.Char(64),row.ConfigHash)
@@ -567,6 +574,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
             @task,i.Id,@submission,@version,@rev,@epoch,@hash,'PENDING',
             @due,DATEADD(MINUTE,@deadline,@now),@due,@attempts
           FROM dbo.PemsR5BuyBoxItems i
+          JOIN OPENJSON(@snapshot) WITH(itemId varchar(50) '$.itemId') selected ON selected.itemId=i.Id
           WHERE i.TaskInstanceId=@task AND i.Outcome IN('OPEN','ESCALATED');
           SELECT @@ROWCOUNT AS insertedCount;`);
         jobCount=Number(admitted.recordset[0]?.insertedCount||0);

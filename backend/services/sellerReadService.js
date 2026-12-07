@@ -5,7 +5,7 @@ const { normalizeRoleName } = require('../utils/roleUtils');
 
 const MANAGER_ROLES = new Set(['brand_manager', 'manager', 'operational_manager', 'admin', 'super_admin', 'developer']);
 const managerRole = row => MANAGER_ROLES.has(normalizeRoleName(row.RoleName));
-const SELECT_COLUMNS = `S.Id,S.Name,S.Email,S.Marketplace,S.SellerId,S.OctoparseId,
+const SELECT_COLUMNS = `S.Id,S.Name,S.Email,S.Marketplace,S.SellerId,
  S.IsActive,S.IsPriority,S.[Plan],S.ScrapeLimit,S.CreatedAt,S.UpdatedAt,
  S.LastScrapedAt,S.LiveSyncEnabled,
  CASE WHEN NULLIF(S.LiveSyncClientId,'') IS NOT NULL

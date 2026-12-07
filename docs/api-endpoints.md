@@ -19,7 +19,7 @@ Generated from source. Two API surfaces exist:
 | Caching | `cacheRoute(key, ttl)` / `invalidateCache(key)` |
 | Uploads | `multer` via `upload.single('file')`, `upload.array('files', 20)` |
 | Static mounts | `GET /uploads/*` (backend/uploads), `GET /tools/*` (backend/public) |
-| Server timeouts | 10 min request / 610s keep-alive / 620s headers (large Octoparse ingests) |
+| Server timeouts | 10 min request / 610s keep-alive / 620s headers (large imports) |
 
 ---
 
@@ -86,7 +86,6 @@ All require `auth`.
 |---|---|---|---|---|
 | POST | `/api/upload/upload-monthly` | `authenticate`, file | `uploadController.uploadMonthlyData` | Upload monthly data (multipart) |
 | POST | `/api/upload/upload-ads` | `adsreport_import`, file | `uploadController.uploadAdsData` | Upload ads report |
-| POST | `/api/upload/octoparse` | `authenticate`, file | `uploadController.uploadOctoparseData` | Upload Octoparse scrape |
 | GET | `/api/upload/upload-stats` | `authenticate` | `uploadController.getUploadStats` | Upload status/stats |
 | POST | `/api/upload/upload-gms` | `gms_tracker_import` | Retired | 409; staged import required |
 | POST | `/api/upload/gms-imports` | `gms_tracker_import`, file | `gmsImportController.preview` | Validate and create durable preview |
@@ -413,7 +412,7 @@ All require `auth`.
 | PUT | `/api/chat/groups/:conversationId/role` | `authenticate` | `chatController.updateMemberRole` | Change member role |
 | GET | `/api/chat/groups/:conversationId/media` | `authenticate` | `chatController.getSharedMedia` | Shared media |
 
-### 2.23 Market Sync (Octoparse) — `/api/market-sync` (`routes/marketDataSyncRoutes.js`)
+### 2.23 Market Sync (Playwright and Creators API) — `/api/market-sync` (`routes/marketDataSyncRoutes.js`)
 
 | Method | Path | Guard | Handler | Description |
 |---|---|---|---|---|
@@ -424,23 +423,11 @@ All require `auth`.
 | POST | `/api/market-sync/sync/:id` | `scraping_manage` | `marketSyncController.syncAsin` | Sync one ASIN |
 | POST | `/api/market-sync/sync-all` | `scraping_manage` | `marketSyncController.syncAllAsins` | Sync all ASINs |
 | POST | `/api/market-sync/sync-all/:sellerId` | `scraping_manage` + `checkSellerAccess` | `marketSyncController.syncSellerAsins` | Sync seller ASINs |
-| POST | `/api/market-sync/fetch-results/:sellerId` | `scraping_manage` + `checkSellerAccess` | `marketSyncController.fetchAndApplyResults` | Fetch + apply results |
-| POST | `/api/market-sync/ingest-task` | `scraping_manage` | `marketSyncController.ingestTaskResults` | Ingest task results |
-| POST | `/api/market-sync/ingest-all` | `scraping_manage` | `marketSyncController.syncAllSellersResults` | Ingest all sellers |
-| POST | `/api/market-sync/setup-task/:sellerId` | `scraping_manage` + `checkSellerAccess` | `marketSyncController.setupSellerTask` | Setup Octoparse task |
 | POST | `/api/market-sync/update` | `scraping_manage` | `marketSyncController.handleSyncComplete` | Handle sync completion |
-| GET | `/api/market-sync/pool-status` | `scraping_manage` | `marketSyncController.getPoolStatus` | Task pool status |
-| POST | `/api/market-sync/pool-tasks` | `scraping_manage` | `marketSyncController.uploadTaskPool` | Upload task pool |
-| POST | `/api/market-sync/sync-pool` | `scraping_manage` | `marketSyncController.syncTaskPool` | Sync task pool |
 | GET | `/api/market-sync/tasks` | `scraping_view` | `marketSyncController.getGlobalSyncTasks` | Global sync tasks |
-| POST | `/api/market-sync/bulk-update-tasks` | `scraping_manage` | `marketSyncController.bulkUpdateSellerTasks` | Bulk update seller tasks |
-| POST | `/api/market-sync/bulk-inject-asins` | `scraping_manage` | `marketSyncController.bulkInjectAsinsToTasks` | Bulk inject ASINs |
-| POST | `/api/market-sync/start-task/:sellerId` | `scraping_manage` + `checkSellerAccess` | `marketSyncController.startTask` | Start seller task |
 | POST | `/api/market-sync/bulk-inject-json` | `scraping_manage` | `marketSyncController.bulkInjectJson` | Bulk inject JSON |
-| POST | `/api/market-sync/repair` | `scraping_manage` | `marketSyncController.triggerRepair` | Trigger repair |
 | POST | `/api/market-sync/sync-all-live` | `scraping_manage` | `marketSyncController.syncAllLiveSync` | Sync all live |
 | GET | `/api/market-sync/sync-all-live/status` | `scraping_manage` | `marketSyncController.getGlobalLiveSyncStatus` | Global live-sync status |
-| POST | `/api/market-sync/restart-all` | `scraping_manage` | `marketSyncController.restartAllOctoparseTasks` | Restart all Octoparse tasks |
 
 ### 2.24 Live Data — `/api/live-data` (`routes/pems/liveDataRoutes.js`) — `auth`
 
@@ -513,8 +500,6 @@ All require `auth`.
 |---|---|---|---|---|
 | GET | `/api/settings` | `auth` | `systemSettingController.getSettings` | All settings |
 | GET | `/api/settings/schedule-config` | `auth` | `systemSettingController.getScheduleConfig` | Schedule config |
-| GET | `/api/settings/octoparse-automation` | `auth` | `systemSettingController.getOctoparseAutomation` | Automation flag |
-| POST | `/api/settings/octoparse-automation` | `isAdmin` | `systemSettingController.toggleOctoparseAutomation` | Toggle automation |
 | GET | `/api/settings/:key` | `auth` | `systemSettingController.getSettingByKey` | One setting |
 | POST | `/api/settings/update` | `isAdmin` | `systemSettingController.updateSettings` | Update settings |
 | POST | `/api/settings/test-email` | `isAdmin` | `systemSettingController.testEmail` | Send test email |
@@ -597,7 +582,7 @@ Permission gates: `sellers_view` OR `sellers_manage` (reads), `sellers_manage` /
 | POST | `/api/bulk/catalog-sync` | `catalogSync` | Catalog sync from file |
 | POST | `/api/bulk/ajio-catalog-sync` | `ajioBulkImport` | Ajio catalog import |
 | POST | `/api/bulk/tags-import` | `tagsImport` | Tags import from file |
-| POST | `/api/bulk/octoparse-json` | `octoparseJsonUpload` | OCToparse JSON ingest |
+| POST | `/api/bulk/octoparse-json` | `octoparseJsonUpload` | Archived scraper JSON import |
 | GET | `/api/bulk/catalog-template` | `downloadCatalogTemplate` | Download import template |
 
 ### 2.37 Scheduled Runs — `/api/scheduled-runs` (`routes/scheduledRunRoutes.js`) — `protect`
