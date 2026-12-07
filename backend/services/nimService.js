@@ -1,6 +1,6 @@
 const OpenAI = require('openai');
 
-const DEFAULT_MODEL = 'openai/gpt-oss-20b';
+const DEFAULT_MODEL = 'minimaxai/minimax-m3.1-flash';
 const DEFAULT_BASE_URL = 'https://integrate.api.nvidia.com/v1';
 const DEFAULT_TIMEOUT_MS = 60_000;
 const MAX_MAX_TOKENS = 16_384;

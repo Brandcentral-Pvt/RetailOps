@@ -125,7 +125,7 @@ class AIService {
     async generateTaskInstructions(action) {
         try {
             const completion = await this.nvidiaOpenAI.chat.completions.create({
-                model: "openai/gpt-oss-20b",
+                model: "minimaxai/minimax-m3.1-flash",
                 messages: [
                     {
                         role: "system",
@@ -162,7 +162,7 @@ class AIService {
     async generateWeeklyTasks(goal) {
         try {
             const completion = await this.nvidiaOpenAI.chat.completions.create({
-                model: "openai/gpt-oss-20b",
+                model: "minimaxai/minimax-m3.1-flash",
                 messages: [
                     {
                         role: "system",

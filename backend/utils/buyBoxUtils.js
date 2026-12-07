@@ -20,8 +20,6 @@ const OWN_SELLERS = [
     'RetailEZ India',
     'ETrade Pvt Ltd',
     'ETrade Private Limited',
-    'Appario Retail',
-    'Appario',
     'ETrade Online'
 ];
 
