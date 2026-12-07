@@ -459,3 +459,31 @@ test('R28 saved management version publishes with exact retry then opens pinned 
  await expect(schedule.getByRole('combobox').nth(0)).toBeDisabled();
  await expect(schedule.locator('input[value="Approved working calendar / revision 1 / Asia/Kolkata"]')).toBeVisible();
 });
+
+test('R35 creation displays precise routing blockers and refreshes the selected scope without creating work',async({page})=>{
+ await mock(page);
+ const reply=(route,data)=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,data})});
+ const template={id:'r5-v',templateId:'r5-template',name:'Buy Box recovery',version:1,profileKey:'BUY_BOX_RECOVERY',scope:'SELLER',dynamicRouting:true,priority:'P1',description:'Investigate reported Buy Box issues.',criteria:'Record corrections and evidence.',minimumEvidence:0,activities:6};
+ await page.route('**/api/tasks-workspace/r23/templates?*',route=>reply(route,{templates:[template],pagination:{page:1,limit:25,total:1}}));
+ let repaired=false,creates=0;
+ await page.route('**/api/tasks-workspace/r23/routing?*',route=>{
+  const q=new URL(route.request().url()).searchParams;
+  expect(q.get('versionId')).toBe(template.id);
+  return reply(route,{sellers:[{id:'s1',name:'First page seller'}],routes:repaired?[{assigneeId:'worker',assigneeName:'Assigned employee',reviewerId:'reviewer',reviewerName:'Direct supervisor'}]:[],...(repaired?{}:{diagnostics:{reasons:[{code:'NO_SUPERVISOR',message:'The employee has no direct supervisor mapping. Set their reporting supervisor in User Management.',count:1,examples:['Assigned employee']}]}})});
+ });
+ await page.route('**/api/tasks-workspace/r23/create',route=>{creates++;return reply(route,{id:'task-created',status:'ASSIGNED'});});
+ await page.goto('/tasks/operations');
+ await page.getByRole('button',{name:'Create task',exact:true}).click();
+ const modal=page.getByRole('dialog',{name:'Create task'});
+ await modal.getByRole('combobox').nth(0).click();await page.getByText('Buy Box recovery (v1)',{exact:true}).click();
+ await modal.getByRole('combobox').nth(1).click();await page.getByText('First page seller (s1)',{exact:true}).click();
+ await modal.getByRole('combobox').nth(1).press('Escape');
+ await expect(modal.getByTestId('r35-routing-diagnostics')).toContainText('no direct supervisor mapping');
+ await expect(modal.getByTestId('r35-routing-diagnostics')).toContainText('Assigned employee');
+ await expect(modal.getByTestId('r23-create-submit')).toBeDisabled();
+ repaired=true;
+ await modal.getByRole('button',{name:'Refresh assignment',exact:true}).click();
+ await expect(modal.getByText('Direct supervisor',{exact:true})).toBeVisible();
+ await expect(modal.getByTestId('r35-routing-diagnostics')).toHaveCount(0);
+ expect(creates).toBe(0);
+});
