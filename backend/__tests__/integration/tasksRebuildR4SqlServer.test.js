@@ -449,6 +449,43 @@ suite('R4 management requests use the real R1/R2 SQL and current-access boundari
     await expect(query("DELETE dbo.PemsR18ScheduleSlots WHERE PlanId=@id",{id:p.id})).rejects.toThrow();
     await expect(query("UPDATE dbo.PemsR18SchedulePlans SET ConfigHash=REPLICATE('0',64) WHERE Id=@id",{id:p.id})).rejects.toThrow();
   });
+  test('R37 named automation shares the canonical schedule writer and defers overlapping open work',async()=>{
+    const cal=await calendars.create({actorId:'admin',requestId:'r37-cal',expectedRevision:0,definition:{name:'Rule automation calendar',timeZone:'Asia/Kolkata',workingDays:[1,2,3,4,5,6,7],startLocal:'09:00',endLocal:'18:00',closedDates:[]}});
+    const d=definition();d.name='Rule generated management work';d.policy.schedule.calendarId=cal.id;
+    const v=await studio.createDraft({actorId:'admin',requestId:'r37-draft',expectedRevision:0,definition:d});
+    await svc.publish({actorId:'admin',templateId:v.templateId,versionId:v.id,requestId:'r37-publish',expectedRevision:0});
+    let clock=new Date();
+    const schedule=makeSchedules({sql,getPool:async()=>pool,resolveAccessProfile,security,explicitSeller,clock:()=>clock,isEnabled:()=>true});
+    const startDate=localDate(new Date(Date.now()+10*86400000),'Asia/Kolkata');
+    const endDate=new Date(Date.parse(startDate+'T00:00:00Z')+86400000).toISOString().slice(0,10);
+    const input={versionId:v.id,assigneeId:'worker',reviewerId:'reviewer',sellerIds:['s1'],calendarId:cal.id,calendarRevision:1,frequency:'DAILY',localTime:'10:00',weekdays:null,monthDay:null,missedRun:'SKIP',startDate,endDate,graceMinutes:30,reason:'Approved automatic rule test',taskRule:{name:'Daily management follow-up',trigger:'NO_OPEN_TASK'},extras:{category:'GENERAL',objective:'Inspect the seller inventory and record evidence',successCriteria:'Produce an accountable status note for the selected seller',deliverableKind:'TEXT',deliverableLabel:'Inventory status note',minimumEvidence:0}};
+    const old=apiPermissions.admin;
+    apiPermissions.admin=['tasks_view','tasks_manage'];
+    try{await expect(schedule.preview({actorId:'admin',input})).rejects.toHaveProperty('status',403);}
+    finally{apiPermissions.admin=old;}
+    const preview=await schedule.preview({actorId:'admin',input});
+    const body={actorId:'admin',requestId:'r37-plan',expectedRevision:0,input,previewHash:preview.previewHash};
+    const p=await schedule.create(body);
+    expect((await schedule.create(body)).replayed).toBe(true);
+    const list=await schedule.list({actorId:'admin',limit:100});
+    expect(list.plans.find(x=>x.id===p.id)).toMatchObject({ruleName:'Daily management follow-up',ruleTrigger:'NO_OPEN_TASK'});
+    const ordinary={...input};delete ordinary.taskRule;
+    await expect(schedule.preview({actorId:'admin',input:ordinary})).rejects.toHaveProperty('status',409);
+    // A prior open management assignment for s1 from the R18 fixture is
+    // deliberately still present. Suppression is not an approval or recovery.
+    const open=await rows("SELECT TOP(1) t.Id FROM dbo.PemsTaskInstances t JOIN dbo.PemsTaskBrands b ON b.TaskInstanceId=t.Id JOIN dbo.PemsTaskTemplateVersions v ON v.Id=t.ReplacementVersionId WHERE b.SellerId='s1' AND v.ProfileKey='MANAGEMENT_REQUEST' AND t.Status IN('ASSIGNED','ACCEPTED','IN_PROGRESS','SUBMITTED','UNDER_REVIEW','REWORK','REJECTED')");
+    expect(open).toHaveLength(1);
+    clock=new Date(preview.slots[0].atUtc);
+    expect(await schedule.runOnce()).toMatchObject({state:'DEFERRED',reason:'OPEN_WORK_ALREADY_ASSIGNED',taskId:null});
+    clock=new Date(preview.slots[1].atUtc);
+    apiPermissions.admin=['tasks_view','tasks_manage','rules_view'];
+    try{expect(await schedule.runOnce()).toMatchObject({state:'BLOCKED',taskId:null});}
+    finally{apiPermissions.admin=old;}
+    const history=await schedule.detail({actorId:'admin',planId:p.id});
+    expect(history.config.taskRule).toEqual(input.taskRule);
+    expect(history.slots.map(x=>x.state)).toEqual(['DEFERRED','BLOCKED']);
+    await schedule.stop({actorId:'admin',planId:p.id,requestId:'r37-stop',expectedRevision:0,reason:'Finish rule regression'});
+  });
   test('R24 uploads, sealed proof, supervisor-only downloads and rework are transaction scoped',async()=>{
     const d=definition();d.name='R24 private evidence fixture';d.activityExecution='GUIDED_V1';
     d.policy.evidence={requiredKinds:['FILE'],minimumCount:1,sharedFileMinimum:1};

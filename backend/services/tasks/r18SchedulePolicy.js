@@ -5,6 +5,7 @@ const planner=require('./r4CalendarPlanner');
 const {invalid,conflict,boundedText}=require('./corePersistence');
 const {profiles}=require('./r14OperationsPolicy');
 const {requestIdentity}=require('./r18AdmissionContext');
+const {normalizeTaskRule}=require('./taskAutomationPolicy');
 const recurring=['DAILY','WEEKLY','TWICE_WEEKLY','MONTHLY'];
 const DAY=86400000;
 function own(input,keys,label){
@@ -40,7 +41,7 @@ function workingDeadline(atUtc,calendar,minutes){
  throw invalid('Published working deadline exceeds the supported calendar horizon.');
 }
 function normalizedInput(raw,profileKey){
- own(raw,['versionId','assigneeId','reviewerId','sellerIds','teamId','calendarId','calendarRevision','frequency','localTime','weekdays','monthDay','missedRun','startDate','endDate','graceMinutes','extras','reason'],'schedule');
+ own(raw,['versionId','assigneeId','reviewerId','sellerIds','teamId','calendarId','calendarRevision','frequency','localTime','weekdays','monthDay','missedRun','startDate','endDate','graceMinutes','extras','reason','taskRule'],'schedule');
  if(!profiles.some(p=>p.profileKey===profileKey))throw invalid('Select a supported published specialist profile.');
  const assigneeId=contracts.id(raw.assigneeId),reviewerId=contracts.id(raw.reviewerId);
  if(assigneeId===reviewerId)throw invalid('An independent reviewer is required.');
@@ -51,6 +52,7 @@ function normalizedInput(raw,profileKey){
  const startDate=day(raw.startDate),endDate=day(raw.endDate),days=(Date.parse(endDate)-Date.parse(startDate))/DAY+1;
  integer(days,'schedule horizon (1 to 90 local days)',1,90);
  if(!recurring.includes(raw.frequency)||!['SKIP','DEFER','MANUAL_REPLAY'].includes(raw.missedRun))throw invalid('Explicit recurring cadence and missed-run policy required.');
+ const taskRule=normalizeTaskRule(raw.taskRule,profileKey);
  const extra=raw.extras??{};
  let extras={};
  if(profileKey==='MANAGEMENT_REQUEST'){
@@ -72,8 +74,10 @@ function normalizedInput(raw,profileKey){
  }else if(profileKey==='OOS_REPLENISHMENT'){
   own(extra,['onlyAffected'],'inventory recovery schedule');
   if(extra.onlyAffected!==undefined){if(extra.onlyAffected!==true)throw invalid('Affected inventory work must be explicitly enabled.');extras={onlyAffected:true};}
+  if(taskRule?.trigger==='OPEN_OOS')extras={onlyAffected:true};
+  else if(taskRule&&extra.onlyAffected===true)throw invalid('Select the open OOS incident trigger for affected-only work.');
  }else own(extra,[],'specialist schedule');
- return {versionId:contracts.id(raw.versionId),assigneeId,reviewerId,sellerIds,...(teamId?{teamId}:{}),calendarId:contracts.id(raw.calendarId),calendarRevision:integer(raw.calendarRevision,'calendar revision',1,2147483646),frequency:raw.frequency,localTime:raw.localTime??null,weekdays:raw.weekdays??null,monthDay:raw.monthDay??null,missedRun:raw.missedRun,startDate,endDate,graceMinutes:integer(raw.graceMinutes,'admission grace minutes',1,1440),extras,reason:boundedText(raw.reason,'schedule approval reason',{min:5,max:1000})};
+ return {versionId:contracts.id(raw.versionId),assigneeId,reviewerId,sellerIds,...(teamId?{teamId}:{}),calendarId:contracts.id(raw.calendarId),calendarRevision:integer(raw.calendarRevision,'calendar revision',1,2147483646),frequency:raw.frequency,localTime:raw.localTime??null,weekdays:raw.weekdays??null,monthDay:raw.monthDay??null,missedRun:raw.missedRun,startDate,endDate,graceMinutes:integer(raw.graceMinutes,'admission grace minutes',1,1440),extras,reason:boundedText(raw.reason,'schedule approval reason',{min:5,max:1000}),...(taskRule?{taskRule}:{})};
 }
 function buildPlan({input,definition,templateId,calendar,now}){
  const p=normalizedInput(input,definition.profileKey),policy=definition.policy;

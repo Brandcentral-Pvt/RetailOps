@@ -3,6 +3,7 @@ const {randomUUID}=require('node:crypto');
 const contracts=require('./canonicalContracts');
 const planner=require('./r4CalendarPlanner');
 const rules=require('./r18SchedulePolicy');
+const automation=require('./taskAutomationPolicy');
 const {issue,requestIdentity}=require('./r18AdmissionContext');
 const {assertAssignmentRouting}=require('./assignmentRouting');
 const r25Scope=require('./r25Scope');
@@ -71,7 +72,15 @@ function makeSchedules(deps){
   try{definition=contracts.definition(JSON.parse(v.DefinitionJson));}catch{throw conflict('Stored execution definition is malformed.');}
   if(definition.hash!==v.DefinitionHash||definition.value.profileKey!==v.ProfileKey||!contracts.readiness(definition.value).policyComplete)throw conflict('Published execution definition or policy is incomplete.');
   if(definition.value.oneOff===true)throw conflict('Custom one-time work cannot be scheduled.');
-  return {row:v,definition:definition.value,profile:profileFor(v.ProfileKey)};
+  let profile=profileFor(v.ProfileKey);
+  if(profile.phase==='R12'){
+   const saved=(await tx.request().input('version',sql.VarChar(50),v.Id).query('SELECT ConfigJson,ConfigHash FROM dbo.PemsR12PerformancePolicies WITH(HOLDLOCK) WHERE VersionId=@version;')).recordset[0];
+   const policy=require('./r12PerformancePolicy');let cfg;
+   try{cfg=policy.policy(JSON.parse(saved.ConfigJson));}catch{throw conflict('Saved monitoring policy unavailable.');}
+   if(policy.hash(cfg)!==saved.ConfigHash)throw conflict('Saved monitoring policy changed.');
+   profile={...profile,permissions:[...new Set([...profile.permissions,...(cfg.includeAds?['adsreport_view']:[]),...(cfg.includeTargets?['targets_view']:[])])]};
+  }
+  return {row:v,definition:definition.value,profile};
  }
  async function readCalendar(tx,calendarId,revision){
   const row=(await tx.request().input('id',sql.VarChar(50),contracts.id(calendarId)).input('rev',sql.Int,revision).query(
@@ -100,9 +109,12 @@ function makeSchedules(deps){
   const v=await readVersion(tx,input.versionId);
   activeProfile(v.profile);
   const p=rules.normalizedInput(input,v.profile.profileKey);
+  automation.assertRuleManager(manager,p);
   const calendar=await readCalendar(tx,p.calendarId,p.calendarRevision);
   const result=rules.buildPlan({input:p,definition:v.definition,templateId:v.row.TemplateId,calendar,now:clock()});
   await peopleAndSellers(tx,manager,p,v.profile);
+  if(p.taskRule&&v.profile.phase==='R7')await automation.assertAspSource(tx,sql,p,clock());
+  await automation.assertNoRuleOverlap(tx,sql,{profileKey:v.profile.profileKey,config:result.config,slots:result.slots});
   const identity={templateId:v.row.TemplateId,profileKey:v.profile.profileKey,definitionHash:v.row.DefinitionHash,calendarHash:calendar.hash,config:result.config,slots:result.slots};
   return {...identity,previewHash:contracts.hash(identity)};
  }
@@ -128,6 +140,7 @@ function makeSchedules(deps){
    const manager=await administrator(tx,actorId);
    // Validate current identity and seller scope even when retrying a committed enrollment.
    const v=await readVersion(tx,input?.versionId),p=rules.normalizedInput(input,v.profile.profileKey);
+   automation.assertRuleManager(manager,p);
    await peopleAndSellers(tx,manager,p,v.profile);
    const receipt=await db.receipt(tx,'R18_PLAN_CREATE','global',manager.Id,cmd,{input:p,previewHash});
    if(receipt.replay)return receipt.replay;
@@ -171,10 +184,12 @@ function makeSchedules(deps){
    const result=await tx.request().input('skip',sql.Int,p.skip).input('take',sql.Int,p.limit).query(
     "SELECT COUNT_BIG(*) total FROM dbo.PemsR18SchedulePlans;"+
     "SELECT p.Id id,p.ProfileKey profileKey,p.TemplateId templateId,p.VersionId versionId,p.AssigneeId assigneeId,p.ReviewerId reviewerId,p.State state,p.Revision revision,p.CreatedAtUtc createdAtUtc,"+
+    "MAX(JSON_VALUE(p.ConfigJson,'$.taskRule.name')) ruleName,MAX(JSON_VALUE(p.ConfigJson,'$.taskRule.trigger')) ruleTrigger,MAX(JSON_VALUE(p.ConfigJson,'$.extras.onlyAffected')) onlyAffected,"+
+    "MAX(NULLIF(LTRIM(RTRIM(CONCAT(w.FirstName,' ',w.LastName))),'')) assigneeName,MAX(NULLIF(LTRIM(RTRIM(CONCAT(r.FirstName,' ',r.LastName))),'')) reviewerName,"+
     "COUNT(s.Id) slotCount,SUM(CASE WHEN s.State='PENDING' THEN 1 ELSE 0 END) pending,SUM(CASE WHEN s.State='LINKED' THEN 1 ELSE 0 END) linked,SUM(CASE WHEN s.State='BLOCKED' THEN 1 ELSE 0 END) blocked,"+
     "SUM(CASE WHEN s.State='MISSED' THEN 1 ELSE 0 END) missed,SUM(CASE WHEN s.State='DEFERRED' THEN 1 ELSE 0 END) deferred,MIN(CASE WHEN s.State='PENDING' THEN s.ScheduledAtUtc END) nextAtUtc "+
-    "FROM dbo.PemsR18SchedulePlans p LEFT JOIN dbo.PemsR18ScheduleSlots s ON s.PlanId=p.Id GROUP BY p.Id,p.ProfileKey,p.TemplateId,p.VersionId,p.AssigneeId,p.ReviewerId,p.State,p.Revision,p.CreatedAtUtc ORDER BY p.CreatedAtUtc DESC,p.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;");
-   return {plans:result.recordsets[1],pagination:{page,limit,total:Number(result.recordsets[0][0].total)}};
+    "FROM dbo.PemsR18SchedulePlans p LEFT JOIN dbo.PemsR18ScheduleSlots s ON s.PlanId=p.Id LEFT JOIN dbo.Users w ON w.Id=p.AssigneeId LEFT JOIN dbo.Users r ON r.Id=p.ReviewerId GROUP BY p.Id,p.ProfileKey,p.TemplateId,p.VersionId,p.AssigneeId,p.ReviewerId,p.State,p.Revision,p.CreatedAtUtc ORDER BY p.CreatedAtUtc DESC,p.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;");
+   return {plans:result.recordsets[1].map(({onlyAffected,ruleTrigger,...row})=>({...row,ruleTrigger:ruleTrigger||(onlyAffected==='true'?'OPEN_OOS':'SCHEDULED')})),pagination:{page,limit,total:Number(result.recordsets[0][0].total)}};
   });
  }
  async function detail({actorId,planId}){
@@ -233,6 +248,7 @@ function makeSchedules(deps){
     if(decision==='WAIT')return {processed:false};
     if(decision==='MISSED')return settle(tx,slot,p.missedRun==='SKIP'?'MISSED':'DEFERRED',p.missedRun==='SKIP'?'OUTSIDE_ADMISSION_WINDOW':'MANUAL_REVIEW_REQUIRED');
     const manager=await administrator(tx,plan.CreatedBy);
+    automation.assertRuleManager(manager,p);
     const v=await readVersion(tx,plan.VersionId);activeProfile(v.profile);
     if(v.row.TemplateId!==plan.TemplateId||v.row.ProfileKey!==plan.ProfileKey||v.row.DefinitionHash!==plan.DefinitionHash)throw conflict('Execution version changed.');
     const calendar=await readCalendar(tx,plan.CalendarId,plan.CalendarRevision);
@@ -246,6 +262,7 @@ function makeSchedules(deps){
      .input('key',sql.NVarChar(200),'schedule:'+localDate).input('group',sql.NVarChar(200),plan.AssigneeId).query(
       "SELECT Id FROM dbo.PemsTaskOccurrenceIdentities WITH(UPDLOCK,HOLDLOCK) WHERE TemplateId=@template AND ProfileKey=@profile AND OccurrenceKey=@key AND GroupKey=@group")).recordset[0];
     if(occupied)return settle(tx,slot,'BLOCKED','EXISTING_OCCURRENCE_IDENTITY');
+    if(p.taskRule?.trigger==='NO_OPEN_TASK'&&await automation.hasOpenWork(tx,sql,{profileKey:v.profile.profileKey,sellerIds:p.sellerIds,teamId:p.teamId}))return settle(tx,slot,'DEFERRED','OPEN_WORK_ALREADY_ASSIGNED');
     let selectedSellers=p.sellerIds,extra=v.profile.phase==='R13'?{...p.extras,reportDate:localDate}:p.extras;
     if(v.profile.phase==='R6'&&p.extras.onlyAffected===true){
      // Approval covers the maximum portfolio. Recheck the full scope above,
