@@ -543,6 +543,26 @@
   },
   {
     "method": "get",
+    "path": "/r5/buy-box/tasks/:taskId/export",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r5BuyBoxService",
+    "operation": "exportWorkspace",
+    "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r5/buy-box/tasks/:taskId/export",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r5BuyBoxService",
+    "operation": "exportWorkspace",
+    "kind": "preview"
+  },
+  {
+    "method": "get",
     "path": "/r6/oos-work/status",
     "permission": [
       "tasks_view"
