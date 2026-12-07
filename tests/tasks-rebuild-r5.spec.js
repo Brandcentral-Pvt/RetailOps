@@ -343,14 +343,71 @@ test('R38 refreshes an open ASIN drawer while preserving its opening prices, sto
   await expect(note).toHaveValue('Following up on the seller stock update');
 });
 
+function resolutionWorkbook({task,item}){
+  const headers=['Task ID','Item ID','Seller ID','Seller','ASIN','SKU','Brand','Current seller','Current price','Stock','Suspected cause','Action','Resolution remarks','Support case','Evidence confidence'];
+  const row=[task.id,item.id,item.sellerId,item.sellerName,item.asin,item.sku,item.brand,item.recordedSoldBy,item.currentPrice,item.stockLevel,
+    'INVENTORY','ACTION_TAKEN','Stock confirmed by seller','','OBSERVED_CONDITION'];
+  const book=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([headers,row]),'Resolution Template');
+  return XLSX.write(book,{type:'buffer',bookType:'xlsx'});
+}
+
 test('bulk workbook upload sends multipart and refreshes submission readiness',async({page})=>{
- await setup(page,'employee',{task:{...task(),status:'IN_PROGRESS'}});
- await page.goto('/tasks/buy-box?mode=employee');
- await page.locator('.r5-task-entry').click();
- await expect(page.getByRole('button',{name:'Submit and schedule verification'})).toBeDisabled();
- const book=XLSX.utils.book_new();XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([['Resolution remarks'],['Stock confirmed by seller']]),'Resolution Template');
- await page.locator('input[type=file]').setInputFiles({name:'resolution.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:XLSX.write(book,{type:'buffer',bookType:'xlsx'})});
- await page.getByRole('button',{name:'Apply resolution workbook'}).click();
- await expect(page.getByText('Workbook processed: 1 updated, 0 skipped, 0 errors. 0 actions remaining.')).toBeVisible();
- await expect(page.getByRole('button',{name:'Submit and schedule verification'})).toBeEnabled();
+  const state=await setup(page,'employee',{task:{...task(),status:'IN_PROGRESS'}});
+  await page.goto('/tasks/buy-box?mode=employee');
+  await page.locator('.r5-task-entry').click();
+  const frame=page.getByTestId('r5-task-frame'),submit=frame.getByRole('button',{name:'Submit and schedule verification'});
+  await expect(submit).toBeDisabled();
+  await frame.locator('input[type=file]').setInputFiles({name:'resolution.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:resolutionWorkbook(state)});
+  await frame.getByRole('button',{name:'Apply resolution workbook'}).click();
+  await expect(frame.getByText('Workbook processed: 1 updated, 0 skipped, 0 errors. 0 actions remaining.',{exact:true})).toBeVisible();
+  await expect(submit).toBeEnabled();
+});
+
+test('uncertain workbook upload retries the identical file and revision and reports rejected rows',async({page})=>{
+  const state=await setup(page,'employee',{task:{...task(),status:'IN_PROGRESS',revision:3}});
+  const bytes=resolutionWorkbook(state),received=[];
+  await page.route('**/api/tasks-workspace/r5/buy-box/tasks/task-r5/bulk-update',async route=>{
+    const request=route.request();
+    const contentType=request.headers()['content-type']||'';
+    if(!contentType.startsWith('multipart/form-data;')){
+      await route.fulfill({status:400,json:{success:false,error:'A multipart workbook is required.'}});
+      return;
+    }
+    const form=await new Response(request.postDataBuffer(),{headers:{'Content-Type':contentType}}).formData();
+    const file=form.get('bulkFile');
+    received.push({name:file?.name,bytes:file?Buffer.from(await file.arrayBuffer()):null,
+      revision:form.get('expectedRevision'),requestId:form.get('requestId')});
+    if(received.length===1){
+      await route.fulfill({status:503,json:{success:false,error:'Unable to confirm the upload.'}});
+      return;
+    }
+    await route.fulfill({json:{success:true,data:{updatedCount:0,skippedCount:0,errorCount:1,
+      remainingActions:1,revision:3,errors:[{row:2,asin:state.item.asin,seller:state.item.sellerId,error:'Item is no longer affected.'}]}}});
+  });
+  await page.goto('/tasks/buy-box?mode=employee');
+  await page.locator('.r5-task-entry').click();
+  const frame=page.getByTestId('r5-task-frame');
+  const panel=frame.getByRole('region',{name:'Bulk resolution workbook',exact:true});
+  const input=panel.getByLabel('Choose completed workbook',{exact:true});
+  await expect(panel.getByRole('button',{name:'Selected (0)',exact:true})).toBeDisabled();
+  await input.setInputFiles({name:'resolution.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:bytes});
+  await panel.getByRole('button',{name:'Apply resolution workbook'}).click();
+  await expect(panel.getByText('Upload result is uncertain. Retry the same workbook.',{exact:true})).toBeVisible();
+  await expect(input).toBeDisabled();
+  await expect(frame.getByRole('button',{name:'Submit and schedule verification'})).toBeDisabled();
+  await panel.getByRole('button',{name:'Retry same workbook',exact:true}).click();
+  const result=panel.getByRole('status');
+  await expect(result).toContainText('Workbook processed: 0 updated, 0 skipped, 1 errors. 1 actions remaining.');
+  const disclosure=result.locator('details'),row=disclosure.getByRole('listitem',{includeHidden:true});
+  await expect(disclosure.locator('summary')).toHaveText('View row errors (1)');
+  await expect(row).toBeHidden();
+  await disclosure.locator('summary').click();
+  await expect(row).toHaveText(`Row 2: ${state.item.asin} Item is no longer affected.`);
+  await expect(row).toBeVisible();
+  expect(received).toHaveLength(2);
+  expect(received[0].requestId).toBeTruthy();
+  expect(received[0]).toMatchObject({name:'resolution.xlsx',bytes,revision:'3'});
+  expect(received[1]).toEqual(received[0]);
+  await expect(panel.getByRole('button',{name:'Apply resolution workbook'})).toBeDisabled();
 });

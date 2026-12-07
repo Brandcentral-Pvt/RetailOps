@@ -5,7 +5,7 @@ const {requireSharedMinimum}=require('./evidenceStorage');
 const {assertAssignmentRouting}=require('./assignmentRouting');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
 
-const { randomUUID } = require('node:crypto');
+const { createHash,randomUUID } = require('node:crypto');
 const policy=require('./r5BuyBoxPolicy');
 const affected=require('./r5AffectedItems');
 const contracts=require('./canonicalContracts');
@@ -218,8 +218,8 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       return {versionId:v.Id,templateId:v.TemplateId,config,hash:row.ConfigHash,status:v.Status};
     });
   }
-  // Exact seller/catalog pins remain immutable. Managed monitoring uses an empty
-  // merchant list deliberately; it cannot create verified ownership proof.
+  // Freeze the approved merchant IDs alongside each seller/catalog pin. Only
+  // subsequent trusted observations can verify a recovery.
   async function pinCatalog(tx,taskId,catalog,mappings,context){
     if(!catalog.length)return;
     // Pin the already approved catalog and exact seller merchant mapping in
@@ -283,8 +283,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
     const candidates=(await tx.request().input('task',sql.VarChar(50),row.Id).query(`
       SELECT TOP(2501) a.Id catalogId,a.SellerId sellerId,a.AsinCode asin,a.Brand brand,
         LEFT(CONVERT(nvarchar(max),a.AvailabilityStatus),200) availabilityStatus,TRY_CONVERT(decimal(18,2),a.CurrentPrice) currentPrice,
-          ${affected.uploadedPriceSql(catalogSchema,'a')} channelPrice,TRY_CONVERT(int,a.StockLevel) stockLevel,LEFT(CONVERT(nvarchar(max),a.Availability),200) availability,
-        a.SoldBy soldBy,a.BuyBoxes buyBoxes
+          ${affected.uploadedPriceSql(catalogSchema,'a')} channelPrice,TRY_CONVERT(int,a.StockLevel) stockLevel,LEFT(CONVERT(nvarchar(max),a.Availability),200) availability
       FROM dbo.Asins a JOIN dbo.PemsTaskBrands b ON b.SellerId=a.SellerId
         AND b.TaskInstanceId=@task
       JOIN dbo.Sellers s ON s.Id=b.SellerId
@@ -293,10 +292,10 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         AND LEN(a.AsinCode)=10 AND a.AsinCode NOT LIKE '%[^A-Z0-9]%'
         AND COALESCE(${affected.catalogOfferWinSql(catalogSchema,'a')},a.BuyBoxWin,0)=0
       ORDER BY a.SellerId,a.Id;`)).recordset;
-    const filteredCandidates=candidates; // SQL already applies exact merchant ID precedence.
-    if(filteredCandidates.length>2500)throw invalid('More than 2500 reported or unknown Buy Box issues. Split the seller assignment.');
-    await pinCatalog(tx,row.Id,filteredCandidates,scope.map(x=>({sellerId:x.sellerId,merchantIds:Object.keys(VENDORS).sort()})),row.config.context);
-    return {checked:scope.reduce((n,x)=>n+Number(x.eligible),0),reportedOrUnknown:filteredCandidates.length,source:'RETAILOPS_CATALOG_SIGNAL_ONLY'};
+    if(candidates.length>2500)throw invalid('More than 2500 reported or unknown Buy Box issues. Split the seller assignment.');
+    const vendorIds=Object.keys(VENDORS).sort();
+    await pinCatalog(tx,row.Id,candidates,scope.map(x=>({sellerId:x.sellerId,merchantIds:vendorIds})),row.config.context);
+    return {checked:scope.reduce((n,x)=>n+Number(x.eligible),0),reportedOrUnknown:candidates.length,source:'RETAILOPS_CATALOG_SIGNAL_ONLY'};
   }
   async function assign({actorId,requestId,expectedRevision,versionId,assigneeId,reviewerId,sellerIds,dueAtUtc}, scheduled=null){
     assertAdmissionContext(scheduled,requestId);
@@ -463,6 +462,18 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         summary,items,filters:f,pagination:{page,limit,total},submitted,reviews,escalations,businessOutcome};
     });
   }
+  async function writeActions(tx,taskId,actorId,taskRevision,actions){
+    await tx.request().input('task',sql.VarChar(50),taskId).input('actor',sql.VarChar(50),actorId)
+      .input('revision',sql.Int,taskRevision).input('actions',sql.NVarChar(sql.MAX),JSON.stringify(actions)).query(`
+        INSERT dbo.PemsR5BuyBoxActions(Id,TaskInstanceId,ItemId,SuspectedCause,EvidenceLevel,
+          Disposition,Note,CaseReference,ActorId,TaskRevision)
+        SELECT id,@task,itemId,reason,evidenceLevel,disposition,note,caseReference,@actor,@revision
+        FROM OPENJSON(@actions) WITH(id varchar(50),itemId varchar(50),reason varchar(16),
+          evidenceLevel varchar(22),disposition varchar(18),note nvarchar(2000),caseReference nvarchar(180));
+        UPDATE i SET Remarks=a.note FROM dbo.PemsR5BuyBoxItems i
+        JOIN OPENJSON(@actions) WITH(itemId varchar(50),note nvarchar(2000)) a ON a.itemId=i.Id
+        WHERE i.TaskInstanceId=@task;`);
+  }
   async function action({actorId,taskId,requestId,expectedRevision,item}){
     const cmd=contracts.command({requestId,expectedRevision}),a=policy.action(item);
     // Require remark for cause of issue when recording an action
@@ -486,17 +497,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         throw conflict('Verified or excluded items cannot be silently rewritten.');
       await grantWrite(tx,sql,taskId);
       const actionId=generateId();
-      await tx.request().input('id',sql.VarChar(50),actionId).input('task',sql.VarChar(50),taskId)
-        .input('item',sql.VarChar(50),a.itemId).input('cause',sql.VarChar(16),a.reason)
-        .input('level',sql.VarChar(22),a.evidenceLevel).input('disposition',sql.VarChar(18),a.disposition)
-        .input('note',sql.NVarChar(2000),a.note).input('case',sql.NVarChar(180),a.caseReference)
-        .input('actor',sql.VarChar(50),user.Id)
-        .input('revision',sql.Int,row.ReplacementRevision+1).query(`
-        INSERT dbo.PemsR5BuyBoxActions(Id,TaskInstanceId,ItemId,SuspectedCause,EvidenceLevel,
-          Disposition,Note,CaseReference,ActorId,TaskRevision)
-        VALUES(@id,@task,@item,@cause,@level,@disposition,@note,@case,@actor,@revision);
-        -- Also update the Remarks field on the item with the cause of issue
-        UPDATE dbo.PemsR5BuyBoxItems SET Remarks = @note WHERE TaskInstanceId = @task AND Id = @item;`);
+      await writeActions(tx,taskId,user.Id,row.ReplacementRevision+1,[{...a,id:actionId}]);
       const next=await revision(tx,row,user.Id,row.Status,row.Status,'ACTION_RECORDED',
         {itemId:a.itemId,actionId,reason:a.reason,level:a.evidenceLevel,disposition:a.disposition});
       await revokeWrite(tx,sql,taskId);
@@ -678,7 +679,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
 async function bulkUpdateFromSheet({actorId,taskId,requestId,expectedRevision,fileBuffer,fileName}){
  const cmd=contracts.command({requestId,expectedRevision});
  if(!Buffer.isBuffer(fileBuffer)||!fileBuffer.length||fileBuffer.length>20*1024*1024)throw invalid('Upload a valid resolution workbook.');
- const digest=require('node:crypto').createHash('sha256').update(fileBuffer).digest('hex');
+ const digest=createHash('sha256').update(fileBuffer).digest('hex');
  const parsed=require('./r5BulkWorkbook').parse(fileBuffer,fileName);
  return transaction('write',async tx=>{
   const {user,row}=await authorized(tx,actorId,taskId,'execute');
@@ -697,20 +698,12 @@ async function bulkUpdateFromSheet({actorId,taskId,requestId,expectedRevision,fi
    if(entry.taskId!==taskId||!item||item.AsinCode!==entry.asin||item.SellerId!==entry.seller||!item.visible||!['OPEN','ESCALATED'].includes(item.Outcome)){
     errors.push({row:entry.row,asin:entry.asin,seller:entry.seller,error:'Item identity or current affected scope does not match this task.'});continue;
    }
-   accepted.push({...entry.action,actionId:generateId()});
+   accepted.push({...entry.action,id:generateId()});
   }
   let next=row.ReplacementRevision;
   if(accepted.length){
    await grantWrite(tx,sql,taskId);
-   await tx.request().input('task',sql.VarChar(50),taskId)
-    .input('actor',sql.VarChar(50),user.Id).input('rev',sql.Int,next+1)
-    .input('rows',sql.NVarChar(sql.MAX),JSON.stringify(accepted)).query(`
-    INSERT dbo.PemsR5BuyBoxActions(Id,TaskInstanceId,ItemId,SuspectedCause,EvidenceLevel,Disposition,Note,CaseReference,ActorId,TaskRevision)
-    SELECT a.actionId,@task,a.itemId,a.reason,a.evidenceLevel,a.disposition,a.note,a.caseReference,@actor,@rev
-    FROM OPENJSON(@rows) WITH(actionId varchar(50),itemId varchar(50),reason varchar(16),evidenceLevel varchar(22),disposition varchar(18),note nvarchar(2000),caseReference nvarchar(180)) a;
-    UPDATE i SET Remarks=a.note FROM dbo.PemsR5BuyBoxItems i
-    JOIN OPENJSON(@rows) WITH(itemId varchar(50),note nvarchar(2000)) a ON a.itemId=i.Id
-    WHERE i.TaskInstanceId=@task;`);
+   await writeActions(tx,taskId,user.Id,next+1,accepted);
    next=await revision(tx,row,user.Id,row.Status,row.Status,'BULK_UPDATE',{updatedCount:accepted.length,errorCount:errors.length});
    await revokeWrite(tx,sql,taskId);
   }

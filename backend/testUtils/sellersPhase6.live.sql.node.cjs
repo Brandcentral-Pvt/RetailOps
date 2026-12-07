@@ -46,8 +46,8 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
       INSERT dbo.Permissions VALUES('manage','scraping_manage'),('view','scraping_view');
       CREATE TABLE dbo.RolePermissions(RoleId varchar(50),PermissionId varchar(50),PRIMARY KEY(RoleId,PermissionId));
       INSERT dbo.RolePermissions SELECT r.Id,p.Id FROM dbo.Roles r CROSS JOIN dbo.Permissions p;
-      CREATE TABLE dbo.Sellers(Id varchar(50) PRIMARY KEY,Name nvarchar(255),Marketplace varchar(50),SellerId varchar(50),IsActive bit NOT NULL);
-      INSERT dbo.Sellers VALUES('s1','Selected Seller','amazon.in','M1',1),('s2','Other Seller','amazon.in','M2',1);
+      CREATE TABLE dbo.Sellers(Id varchar(50) PRIMARY KEY,Name nvarchar(255),Marketplace varchar(50),SellerId varchar(50),IsActive bit NOT NULL,LastSyncAt datetime2,LastScrapedAt datetime2);
+      INSERT dbo.Sellers(Id,Name,Marketplace,SellerId,IsActive) VALUES('s1','Selected Seller','amazon.in','M1',1),('s2','Other Seller','amazon.in','M2',1);
       CREATE TABLE dbo.UserSellers(UserId varchar(50),SellerId varchar(50),PRIMARY KEY(UserId,SellerId));
       INSERT dbo.UserSellers VALUES('manager','s1');
       CREATE TABLE dbo.UserBrandManagers(UserId varchar(50),BrandManagerId varchar(50));
@@ -158,7 +158,7 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
         DELETE dbo.LiveSyncSellerDetails;
         DELETE dbo.LiveSyncRuns;
         DELETE dbo.AsinHistory;
-        UPDATE dbo.Sellers SET IsActive=1,Marketplace='amazon.in';
+        UPDATE dbo.Sellers SET IsActive=1,Marketplace='amazon.in',LastSyncAt=NULL,LastScrapedAt='2026-01-01';
         UPDATE dbo.Users SET IsActive=1,ExcludedPermissions=NULL;
         UPDATE dbo.Roles SET IsActive=1;
         IF NOT EXISTS(SELECT 1 FROM dbo.UserSellers WHERE UserId='manager' AND SellerId='s1') INSERT dbo.UserSellers VALUES('manager','s1');
@@ -227,6 +227,36 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
       assert.equal((await pool.request().query('SELECT COUNT(*) AS n FROM dbo.AsinHistory;')).recordset[0].n, 1);
       assert.equal((await store.finish(admitted.run)).status, 'COMPLETED');
       assert.equal(await priceOf('other'), null);
+    });
+
+    await t.test('only an authorized completed run advances the seller live timestamp', async () => {
+      await reset();
+      const service = newService();
+      const start = async () => {
+        const {run} = await store.admit({sellerId: 's1', userId: 'manager', asinCodes: [codes[0]]});
+        await store.claim(run);
+        await service._runContext.run({run}, () => service._updateAsinFromLiveSync('a1','s1',providerItem(codes[0])));
+        return run;
+      };
+      const first = await start();
+      await assert.rejects(store.finish({...first, userId:'admin'}), {code: 'seller_sync_lease_lost'});
+      assert.equal((await store.finish(first)).status, 'COMPLETED');
+      const timestamps = async () => (await pool.request().input('id',sql.VarChar(50),first.runId).query(`
+        SELECT (SELECT EndTime FROM dbo.LiveSyncRuns WHERE Id=@id) AS finished,
+          (SELECT LastSyncAt FROM dbo.Sellers WHERE Id='s1') AS synced,
+          (SELECT LastScrapedAt FROM dbo.Sellers WHERE Id='s1') AS scraped,
+          (SELECT LastSyncAt FROM dbo.Sellers WHERE Id='s2') AS other;`)).recordset[0];
+      const expected = await timestamps();
+      assert.ok(expected.synced instanceof Date);
+      assert.equal(expected.synced.getTime(), expected.finished.getTime());
+      assert.equal(expected.scraped.toISOString().slice(0,10), '2026-01-01');
+      assert.equal(expected.other, null);
+      const second = await start();
+      await pool.request().query("DELETE dbo.UserSellers WHERE UserId='manager' AND SellerId='s1';");
+      assert.equal((await store.finish(second)).status, 'CANCELLED');
+      assert.deepEqual(await timestamps(), expected);
+      await assert.rejects(store.finish(first), {code: 'seller_sync_lease_lost'});
+      assert.deepEqual(await timestamps(), expected);
     });
 
     await t.test('a zero-row SQL update cannot record success or history', async () => {
