@@ -117,3 +117,28 @@ test('R38 CSV and XLSX export preserve numeric zero, quotes, and safe text cells
  assert.throws(()=>a.exportFile(rows,'pdf','task-1'),{status:400});
  assert.equal(a.exportFile([],'csv','task-1').count,0);
 });
+
+test('R5 affected list and selected exports use only CTE columns in outer filters',async()=>{
+ const affected=require('../services/tasks/r5AffectedItems');
+ const statements=[];
+ const tx={request(){return {input(){return this;},async query(statement){
+  statements.push(statement);
+  return {recordset:statement.includes('SELECT COUNT_BIG(*) n FROM items')?[{n:1}]:[{id:'row-a'}]};
+ }}}};
+ const type=()=>null,sql={VarChar:type,NVarChar:type,Bit:type,Int:type,MAX:-1};
+ const schema={FeaturedOfferMerchantId:50,Marketplace:50};
+ for(const raw of [{},{outcome:'VERIFIED'},{proofStatus:'NOT_REQUIRED'}]){
+  const f=affected.filters(raw);
+  await affected.read(tx,sql,'task-a',f,{schema,page:{skip:0,limit:50}});
+  await affected.read(tx,sql,'task-a',f,{schema,ids:['row-a']});
+ }
+ assert.equal(statements.length,9);
+ for(const statement of statements){
+  const outer=statement.slice(statement.lastIndexOf('FROM items WHERE'));
+  assert.ok(outer.startsWith('FROM items WHERE'));
+  assert.doesNotMatch(outer,/\\bcatalog\\./i);
+  assert.doesNotMatch(statement,/OPENJSON\\(ISNULL\\(catalog\\.BuyBoxes/i);
+ }
+ assert.match(statements[0],/catalog\\.FeaturedOfferMerchantId/);
+ assert.doesNotMatch(statements[3],/catalog\\.FeaturedOfferMerchantId/);
+});
