@@ -1,166 +1,328 @@
-import { Spinner } from "@/components/Spinner";
-import React, { useState, useEffect, useMemo } from 'react';
-import { PageLoader } from '@/components/application/loading-indicator/PageLoader';
-import { LoadingIndicator } from '@/components/application/loading-indicator/loading-indicator';
-import Filters from '../components/Filters';
-import DataTable from '../components/DataTable';
-import KPICard from '../components/KPICard';
-import { asinApi, sellerApi } from '../services/api';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Button, Empty, Input, Select, Spin, Table, Tabs, Tag } from 'antd';
+import { History, RefreshCw, Upload } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
+import { dailyInventoryApi } from '../services/dailyInventoryApi';
+import './InventoryPage.css';
 
-const InventoryPage = () => {
-  const [data, setData] = useState([]);
-  const [monthlyData, setMonthlyData] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [filters, setFilters] = useState({ 
-    dateRange: 'month',
-    startDate: new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().split('T')[0],
-    endDate: new Date(new Date().getFullYear(), new Date().getMonth() + 1, 0).toISOString().split('T')[0],
-    searchTerm: '', 
-    status: 'all' 
-  });
-
-  useEffect(() => {
-    const loadData = async () => {
-      setLoading(true);
-      try {
-        const asinResponse = await asinApi.getAll({ limit: 500 });
-        const sellerResponse = await sellerApi.getAll({ limit: 100 });
-
-        const asins = asinResponse.asins || [];
-        const sellers = sellerResponse.sellers || [];
-        const totalAsins = asins.length || 10;
-
-        // Generate inventory data based on ASINs from database
-        const productNames = [
-          'Wireless Bluetooth Headphones', 'USB-C Charging Cable', 'Smart Watch Pro',
-          'Laptop Stand Aluminum', 'Mechanical Keyboard RGB', 'Wireless Mouse Ergonomic',
-          'Monitor Light Bar', 'Webcam HD 1080p', 'Desk Organizer Premium', 'Phone Stand Adjustable'
-        ];
-
-        const inventoryData = asins.length > 0 ? asins.map((asin, idx) => {
-          const quantity = Math.floor(Math.random() * 500);
-          const reserved = Math.floor(quantity * 0.15);
-          const available = quantity - reserved;
-          const reorderPoint = Math.floor(Math.random() * 150) + 50;
-          const status = quantity === 0 ? 'Out of Stock' : quantity < reorderPoint ? 'Low Stock' : 'In Stock';
-
-          return {
-            sku: `SKU-${String(idx + 1).padStart(3, '0')}`,
-            productName: asin.title || productNames[idx % productNames.length],
-            asin: asin.asin || `B08ABC${String(idx).padStart(3, '0')}`,
-            quantity,
-            reserved,
-            available,
-            reorderPoint,
-            status,
-            turnoverRate: parseFloat((2 + Math.random() * 7).toFixed(1)),
-          };
-        }) : productNames.map((name, idx) => {
-          const quantity = Math.floor(Math.random() * 500);
-          const reserved = Math.floor(quantity * 0.15);
-          const available = quantity - reserved;
-          const reorderPoint = Math.floor(Math.random() * 150) + 50;
-          const status = quantity === 0 ? 'Out of Stock' : quantity < reorderPoint ? 'Low Stock' : 'In Stock';
-
-          return {
-            sku: `SKU-${String(idx + 1).padStart(3, '0')}`,
-            productName: name,
-            asin: `B08ABC${String(idx).padStart(3, '0')}`,
-            quantity,
-            reserved,
-            available,
-            reorderPoint,
-            status,
-            turnoverRate: parseFloat((2 + Math.random() * 7).toFixed(1)),
-          };
-        });
-
-        // Generate monthly stock data
-        const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-        const totalUnits = inventoryData.reduce((sum, item) => sum + item.quantity, 0);
-        const monthlyStock = monthNames.map((month, idx) => {
-          const baseStock = totalUnits || 30000;
-          const seasonalGrowth = 1 + (idx / 11) * 0.3;
-          const inflow = Math.round((baseStock / 12) * 1.1 * seasonalGrowth);
-          const outflow = Math.round((baseStock / 12) * 0.95 * seasonalGrowth);
-          const stock = Math.round(baseStock * seasonalGrowth * (0.9 + Math.random() * 0.2));
-          return { month, inflow, outflow, stock };
-        });
-
-        setData(inventoryData);
-        setMonthlyData(monthlyStock);
-      } catch (error) {
-        console.error('Failed to load inventory data:', error);
-        setData([]);
-        setMonthlyData([]);
-      }
-      setLoading(false);
-    };
-    loadData();
-  }, [filters.startDate, filters.endDate]);
-
-  const kpis = useMemo(() => {
-    const totalUnits = data.reduce((sum, item) => sum + item.quantity, 0);
-    const availableUnits = data.reduce((sum, item) => sum + item.available, 0);
-    const lowStockCount = data.filter(item => item.status === 'Low Stock').length;
-    const outOfStockCount = data.filter(item => item.status === 'Out of Stock').length;
-
-    return [
-      { title: 'Total Units', value: totalUnits.toLocaleString(), icon: 'bi-box-seam', trend: 5.2, trendType: 'positive' },
-      { title: 'Available Units', value: availableUnits.toLocaleString(), icon: 'bi-box', trend: 4.8, trendType: 'positive' },
-      { title: 'Low Stock Items', value: lowStockCount.toString(), icon: 'bi-exclamation-triangle', trend: 2, trendType: 'negative' },
-      { title: 'Out of Stock', value: outOfStockCount.toString(), icon: 'bi-x-circle', trend: 1, trendType: 'negative' },
-    ];
-  }, [data]);
-
-  const handleFilterChange = (newFilters) => {
-    setFilters(prev => ({ ...prev, ...newFilters }));
-  };
-
-  const getStatusBadge = (item) => {
-    const status = item.status;
-    const statusMap = {
-      'In Stock': { class: 'badge-success', label: 'In Stock' },
-      'Low Stock': { class: 'badge-warning', label: 'Low Stock' },
-      'Out of Stock': { class: 'badge-danger', label: 'Out of Stock' },
-    };
-    const { class: className, label } = statusMap[status] || { class: 'badge-secondary', label: String(status || '') };
-    return <span className={`badge ${className}`}>{label}</span>;
-  };
-
-  if (loading && data.length === 0) {
-    return <Spinner />;
-  }
-
-  return (
-    <>
-      {loading && (
-        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, zIndex: 9999 }}>
-          <LoadingIndicator type="line-simple" size="md" />
-        </div>
-      )}
-      <div className="page-content">
-        <Filters filters={filters} onFilterChange={handleFilterChange} showDateRange={true} showSearch={true} />
-
-        <div className="kpi-grid mb-4">
-          {kpis.map((kpi, idx) => (
-            <KPICard key={idx} title={kpi.title} value={kpi.value} icon={kpi.icon} trend={kpi.trend} trendType={kpi.trendType} />
-          ))}
-        </div>
-
-        <DataTable
-          title="Inventory Details"
-          data={data}
-          columns={['sku', 'productName', 'quantity', 'reserved', 'available', 'reorderPoint', 'status', 'turnoverRate']}
-          searchable={true}
-          sortable={true}
-          customRenderers={{
-            status: getStatusBadge,
-          }}
-        />
-      </div>
-    </>
-  );
+const reasons = {
+  MATCHED: ['Quantities match', 'green'],
+  QUANTITY_DIFF: ['Quantities differ', 'orange'],
+  BRAND_ONLY: ['Brand Central only', 'blue'],
+  VC_ONLY: ['VC only', 'purple'],
+  IDENTITY_CONFLICT: ['SKU / ASIN conflict', 'red'],
 };
+const integer = new Intl.NumberFormat('en-IN');
+const decimal = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 });
+const dateLabel = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+const dayValue = value => typeof value === 'string' ? value.slice(0, 10) : '';
+const count = value => value == null ? 'N/A' : integer.format(value);
+const rate = value => value == null ? 'N/A' : decimal.format(value);
+function reportLabel(value) {
+  const day = dayValue(value);
+  const date = new Date(day + 'T00:00:00Z');
+  return day && Number.isFinite(date.getTime()) ? dateLabel.format(date) : 'N/A';
+}
+function todayInIndia() {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en', {
+    timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(new Date()).map(part => [part.type, part.value]));
+  return [parts.year, parts.month, parts.day].join('-');
+}
+const revoked = error => error.status === 401 || error.status === 403;
 
-export default InventoryPage;
+function useInventoryRead(load, onDenied, version = 0) {
+  const [state, setState] = useState(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    load(controller.signal).then(data => {
+      if (!controller.signal.aborted) setState({ load, version, data });
+    }).catch(error => {
+      if (controller.signal.aborted) return;
+      if (revoked(error)) onDenied(error);
+      else setState({ load, version, error: error.message });
+    });
+    return () => controller.abort();
+  }, [load, onDenied, version]);
+  return state?.load === load && state.version === version ? state : { loading: true };
+}
+
+function UploadReports({ sellerId, onPreview, onPublished, onDenied, preview, today }) {
+  const [reportDate, setReportDate] = useState(today);
+  const [files, setFiles] = useState({ brandCentral: null, vendorCentral: null });
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState('');
+  const pending = useRef(null);
+  useEffect(() => () => pending.current?.abort(), []);
+  function resetPreview() {
+    setError('');
+    onPreview(null);
+  }
+  const chooseFile = (key, file) => {
+    resetPreview();
+    setFiles(previous => ({ ...previous, [key]: file || null }));
+    if (file?.size > 10 * 1024 * 1024) setError('Each CSV must be 10 MiB or smaller.');
+  };
+  async function submit(event) {
+    event.preventDefault();
+    if (pending.current || !reportDate || !files.brandCentral || !files.vendorCentral) return;
+    if (reportDate > today || Object.values(files).some(file => file.size > 10 * 1024 * 1024)) {
+      setError('Choose a report date up to today and CSVs of 10 MiB or less each.');
+      return;
+    }
+    const action = preview ? 'publish' : 'preview';
+    const controller = new AbortController();
+    pending.current = controller;
+    setBusy(action);
+    setError('');
+    try {
+      const values = { sellerId, reportDate, ...files };
+      if (preview) Object.assign(values, { previewHash: preview.previewHash, expectedRevision: preview.expectedRevision });
+      const result = await dailyInventoryApi[action](values, controller.signal);
+      if (controller.signal.aborted) return;
+      if (action === 'publish') onPublished(reportDate);
+      else if (Array.isArray(result.rows) && result.summary && result.previewHash && Number.isInteger(result.expectedRevision)) {
+        onPreview({ ...result, reportDate });
+      } else throw new Error('The server returned an incomplete inventory preview.');
+    } catch (failure) {
+      if (controller.signal.aborted) return;
+      if (revoked(failure)) onDenied(failure);
+      else {
+        if (failure.status === 409) onPreview(null);
+        setError(failure.message);
+      }
+    } finally {
+      if (pending.current === controller) pending.current = null;
+      if (!controller.signal.aborted) setBusy('');
+    }
+  }
+  return <form className="di-panel" onSubmit={submit}>
+    <h2>Upload daily reports</h2>
+    <p className="di-muted">Use both CSVs for the same seller and report date (IST). Brand Central uses the recorded quantity in <code>old_quantity</code>. VC uses available units at its warehouses.</p>
+    <div className="di-upload-grid">
+      <label>Report date (IST)<input type="date" value={reportDate} max={today} required disabled={!!busy}
+        onChange={event => { resetPreview(); setReportDate(event.target.value); }}/></label>
+      {[['brandCentral', 'Brand Central CSV'], ['vendorCentral', 'Vendor Central CSV']].map(([key, title]) =>
+        <label key={key}>{title}<input type="file" accept=".csv,text/csv" required disabled={!!busy}
+          onChange={event => chooseFile(key, event.target.files?.[0])}/></label>)}
+    </div>
+    {error && <Alert type="error" showIcon message={error}/>}
+    <div className="di-toolbar">
+      <Button htmlType="submit" type="primary" loading={!!busy} disabled={!reportDate || !files.brandCentral || !files.vendorCentral}>
+        {preview ? 'Publish daily inventory' : 'Preview reports'}
+      </Button>
+      {preview && <span>Publishing saves revision {preview.expectedRevision + 1} for {reportLabel(reportDate)}.</span>}
+    </div>
+  </form>;
+}
+
+const matchTag = status => {
+  const [label, color] = reasons[status] || [status || 'Unknown', 'default'];
+  return <Tag color={color}>{label}</Tag>;
+};
+const quantityColumns = [
+  { title: 'Brand Central units', dataIndex: 'brandQuantity', align: 'right', width: 130, render: count },
+  { title: 'VC available units', dataIndex: 'vcQuantity', align: 'right', width: 130, render: count },
+];
+const itemColumns = [
+  { title: 'Product / ASIN', key: 'product', width: 270, render: (_, row) => <div className="di-product">
+    {row.title && <span title={row.title}>{row.title}</span>}<strong>{row.asin || 'ASIN unavailable'}</strong></div> },
+  { title: 'Seller SKU', dataIndex: 'sku', width: 160 },
+];
+const stockColumns = [...itemColumns, ...quantityColumns,
+  { title: 'Reconciliation', dataIndex: 'matchStatus', width: 175, render: matchTag },
+  { title: 'VC warehouses', dataIndex: 'warehouses', width: 200, render: warehouses =>
+    warehouses?.length ? warehouses.map(wh => <div key={wh.code}><b>{wh.code}</b> · {count(wh.quantity)} units{wh.name && ' · ' + wh.name}{wh.status && ' · ' + wh.status}</div>) : 'N/A' },
+];
+
+function Summary({ summary }) {
+  const metrics = [
+    ['Brand Central units', summary.brandUnits, count(summary.brandRows) + ' source rows'],
+    ['VC available units', summary.vcUnits, count(summary.vcRows) + ' source rows'],
+    ['Quantity differences', summary.differentPairs, count(summary.matchedPairs) + ' matched SKU / ASIN pairs'],
+    ['SKU / ASIN conflicts', summary.conflictingSkus, 'Review conflicting identifiers'],
+  ];
+  return <dl className="di-metrics">{metrics.map(([label, value, detail]) => <div key={label}>
+    <dt>{label}</dt><dd>{count(value)}</dd><small>{detail}</small>
+  </div>)}</dl>;
+}
+
+const forecastStatuses = {
+  READY: 'Forecast available', NO_DEMAND: 'No recorded demand', INSUFFICIENT_HISTORY: 'Incomplete sales history',
+  IDENTITY_CONFLICT: 'Resolve SKU / ASIN conflict', AMBIGUOUS_ITEM: 'Ambiguous sales item',
+  SALES_ACCESS_REQUIRED: 'Sales permission required',
+};
+function forecastLabel(value) {
+  return forecastStatuses[value] || 'Unavailable';
+}
+const forecastColumns = [...itemColumns,
+  { title: 'Forecast', width: 180, render: (_, row) => <div>{forecastLabel(row.forecast?.status)}
+    {row.forecast?.daysObserved != null && <small className="di-context">{row.forecast.daysObserved} / {row.forecast.historyDays} sales days</small>}</div> },
+  { title: 'Projected 7-day demand', align: 'right', width: 120, render: (_, row) => rate(row.forecast?.demand7d) },
+  { title: 'Units / day', align: 'right', width: 115, render: (_, row) => rate(row.forecast?.unitsPerDay) },
+  { title: 'Brand Central days of cover', align: 'right', width: 145, render: (_, row) => rate(row.forecast?.brandDaysCover) },
+  { title: 'VC days of cover', align: 'right', width: 130, render: (_, row) => rate(row.forecast?.vcDaysCover) },
+  { title: 'Brand Central estimated stockout', width: 175, render: (_, row) => reportLabel(row.forecast?.brandStockoutDate) },
+  { title: 'VC estimated stockout', width: 155, render: (_, row) => reportLabel(row.forecast?.vcStockoutDate) },
+];
+
+function InventoryRows({ rows, preview }) {
+  const [tab, setTab] = useState('stock');
+  const [search, setSearch] = useState('');
+  const [status, setStatus] = useState('');
+  const [stock, setStock] = useState('');
+  const [forecastStatus, setForecastStatus] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const filtered = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    return rows.filter(row => (!status || row.matchStatus === status)
+      && (!stock || row[stock] === 0)
+      && (tab !== 'forecast' || !forecastStatus || row.forecast?.status === forecastStatus)
+      && (!term || [row.asin, row.sku, row.title].some(value => value?.toLowerCase().includes(term))));
+  }, [rows, search, status, stock, forecastStatus, tab]);
+  const forecast = tab === 'forecast';
+  const comparisonColumns = useMemo(() => rows.some(row => row.proposedBrandQuantity != null)
+    ? [...stockColumns, { title: 'Brand Central proposed units', dataIndex: 'proposedBrandQuantity', width: 145, align: 'right', render: count }]
+    : stockColumns, [rows]);
+  return <section className="di-panel" aria-label="Inventory report rows">
+    <Tabs activeKey={tab} onChange={key => { setTab(key); setPage(1); }} items={[
+      { key: 'stock', label: 'Stock comparison' }, { key: 'forecast', label: 'Demand forecast' },
+    ]}/>
+    {forecast && <p className="di-muted">{preview ? 'Demand forecasts are calculated after publication.' :
+      'Demand uses ordered units from the 28 complete days before the report date. Days of cover and estimated stockout dates are calculated separately for each stock report.'}</p>}
+    <div className="di-toolbar">
+      <Input allowClear type="search" aria-label="Search inventory" placeholder="Search ASIN, SKU or product"
+        value={search} onChange={event => { setSearch(event.target.value); setPage(1); }}/>
+      <Select aria-label="Filter reconciliation" value={status} onChange={value => { setStatus(value); setPage(1); }}
+        options={[{ value: '', label: 'All reconciliation results' }, ...Object.entries(reasons).map(([value, [label]]) => ({ value, label }))]}/>
+      <Select aria-label="Filter stock" value={stock} onChange={value => { setStock(value); setPage(1); }} options={[
+        { value: '', label: 'All stock quantities' }, { value: 'brandQuantity', label: 'Brand Central zero stock' },
+        { value: 'vcQuantity', label: 'VC zero stock' },
+      ]}/>
+      {forecast && !preview && <Select aria-label="Filter forecasts" value={forecastStatus}
+        onChange={value => { setForecastStatus(value); setPage(1); }}
+        options={[{ value: '', label: 'All forecasts' }, ...Object.entries(forecastStatuses).map(([value, label]) => ({ value, label }))]}/>}
+      <span className="di-muted">{count(filtered.length)} matching rows</span>
+    </div>
+    <Table size="small" columns={forecast ? forecastColumns : comparisonColumns} dataSource={filtered}
+      rowKey={row => JSON.stringify([row.sku, row.asin])} scroll={{ x: forecast ? 1450 : 1080 }}
+      pagination={{ current: page, pageSize, total: filtered.length, showSizeChanger: true, pageSizeOptions: [25, 50, 100],
+        onChange: (next, size) => { setPage(size === pageSize ? next : 1); setPageSize(size); } }}
+      locale={{ emptyText: 'No rows match these filters.' }}/>
+  </section>;
+}
+
+function SellerInventory({ seller, canUpload, today, onDenied }) {
+  const [asOf, setAsOf] = useState('');
+  const [revision, setRevision] = useState(null);
+  const [refresh, setRefresh] = useState(0);
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [preview, setPreview] = useState(null);
+  const [notice, setNotice] = useState('');
+  const fetchLatest = useCallback(signal => dailyInventoryApi.latest(seller.id, asOf, revision, signal), [seller.id, asOf, revision]);
+  const fetchHistory = useCallback(signal => dailyInventoryApi.history(seller.id, signal), [seller.id]);
+  const current = useInventoryRead(fetchLatest, onDenied, refresh);
+  const history = useInventoryRead(fetchHistory, onDenied, refresh);
+  const snap = current.data?.snapshot;
+  const report = preview || (snap ? current.data : null);
+  const reportDate = preview?.reportDate || snap?.reportDate;
+  function view(date, selectedRevision = null) {
+    setPreview(null);
+    setUploadOpen(false);
+    setNotice('');
+    setAsOf(date);
+    setRevision(selectedRevision);
+  }
+  function published(date) {
+    view(date);
+    setNotice('Daily inventory published for ' + reportLabel(date) + '.');
+    setRefresh(value => value + 1);
+  }
+  const historyColumns = [
+    { title: 'Report date (IST)', dataIndex: 'reportDate', render: reportLabel },
+    { title: 'Revision', dataIndex: 'revision' },
+    { title: 'Published (IST)', dataIndex: 'publishedAt', render: value => {
+      const date = new Date(value);
+      return value && Number.isFinite(date.getTime()) ? date.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : 'N/A';
+    } },
+    { title: '', key: 'open', render: (_, row) =>
+      <Button type="link" aria-label={'View report ' + dayValue(row.reportDate) + ' revision ' + row.revision}
+        onClick={() => view(dayValue(row.reportDate), row.revision)}>View report</Button> },
+  ];
+  return <>
+    <div className="di-toolbar di-toolbar-end">
+      {canUpload && <Button type={uploadOpen ? 'default' : 'primary'} icon={<Upload size={16}/>}
+        onClick={() => { setPreview(null); setUploadOpen(open => !open); setNotice(''); }}>
+        {uploadOpen ? 'Close upload' : 'Upload daily reports'}
+      </Button>}
+      <Button icon={<RefreshCw size={16}/>} onClick={() => setRefresh(value => value + 1)}>Refresh reports</Button>
+    </div>
+    {notice && <Alert type="success" showIcon message={notice}/>}
+    {uploadOpen && <UploadReports sellerId={seller.id} today={today} preview={preview}
+      onPreview={setPreview} onPublished={published} onDenied={onDenied}/>}
+    <section className="di-panel">
+      <div className="di-heading-row">
+        <div>
+          <h2>{preview ? 'Upload preview' : revision != null ? 'Saved revision' : asOf ? 'Inventory as of ' + reportLabel(asOf) : 'Latest published inventory'}</h2>
+          {reportDate && <p className="di-muted">{seller.name} · Report dated {reportLabel(reportDate)}
+            {preview ? ' · Awaiting publication' : ' · Revision ' + snap.revision}</p>}
+        </div>
+        {!preview && <div className="di-toolbar">
+          <label>View as of (IST)<input type="date" aria-label="View as of (IST)" value={asOf} max={today}
+            onChange={event => view(event.target.value)}/></label>
+          {asOf && <Button onClick={() => view('')}>Show latest</Button>}
+        </div>}
+      </div>
+      {!preview && current.error && <Alert type="error" showIcon message={current.error}/>}
+      {!preview && current.loading && <Spin aria-label="Loading inventory"/>}
+      {report?.summary && <>
+        <Summary summary={report.summary}/>
+        <div className="di-toolbar di-muted">
+          <span>{count(report.summary.equalPairs)} equal pairs</span>
+          <span>{count(report.summary.brandOnly)} Brand Central only</span>
+          <span>{count(report.summary.vcOnly)} VC only</span>
+        </div>
+      </>}
+      {!preview && current.data && !snap && <Empty description={asOf ? 'No published inventory on or before this date.' : 'No inventory has been published for this seller.'}/>}
+    </section>
+    {report && <InventoryRows key={preview?.previewHash || snap.id} rows={report.rows || []} preview={!!preview}/>}
+    <section className="di-panel">
+      <h2><History size={18}/> Publication history</h2>
+      {history.error ? <Alert type="error" showIcon message={history.error}/> :
+        <Table aria-label="Publication history" size="small" rowKey="id" columns={historyColumns} dataSource={history.data?.history || []}
+          loading={!!history.loading} pagination={{ pageSize: 10, hideOnSinglePage: true, showSizeChanger: false }}
+          scroll={{ x: 620 }} locale={{ emptyText: 'No saved revisions.' }}/>}
+    </section>
+  </>;
+}
+
+function InventoryDirectory() {
+  const [generation, setGeneration] = useState(0);
+  const [denied, setDenied] = useState('');
+  const [activeSeller, setActiveSeller] = useState('');
+  const onDenied = useCallback(error => { setActiveSeller(''); setDenied(error.message); }, []);
+  const directory = useInventoryRead(dailyInventoryApi.sellers, onDenied, generation);
+  const sellers = directory.data?.sellers || [];
+  const selected = sellers.find(seller => seller.id === activeSeller) || (sellers.length === 1 ? sellers[0] : null);
+  const reload = () => { setDenied(''); setGeneration(value => value + 1); };
+  return <main className="page-content daily-inventory">
+    <header className="di-heading-row">
+      <div><h1>Daily inventory</h1><p className="di-muted">Compare Brand Central and Vendor Central stock by seller, ASIN and SKU.</p></div>
+      {!denied && sellers.length > 0 && <label>Seller<Select showSearch optionFilterProp="label" aria-label="Inventory seller"
+        value={selected?.id} placeholder="Choose a seller" onChange={setActiveSeller}
+        options={sellers.map(seller => ({ value: seller.id, label: seller.name }))}/></label>}
+    </header>
+    {denied || directory.error ? <Alert type="error" showIcon message={denied || directory.error}
+      action={<Button onClick={reload}>Retry access</Button>}/> :
+      directory.loading ? <Spin aria-label="Loading assigned sellers"/> :
+      selected ? <SellerInventory key={selected.id} seller={selected} today={todayInIndia()}
+        canUpload={directory.data?.canUpload === true} onDenied={onDenied}/> :
+      <Empty description={sellers.length ? 'Choose a seller to view daily inventory.' : 'No sellers are assigned to this account.'}/>}
+  </main>;
+}
+
+export default function InventoryPage() {
+  const { user } = useAuth();
+  return <InventoryDirectory key={user?.Id || user?.id || user?._id}/>;
+}

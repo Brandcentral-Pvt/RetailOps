@@ -108,6 +108,7 @@ const tasksApi = {
   r27Export: (filters={},options={})=>call(withQuery('/tasks-workspace/r27/export',filters),options),
   r26Alerts: (filters={},options={})=>call(withQuery('/tasks-workspace/r26/alerts',filters),options),
   r26Read: (id,body)=>call('/tasks-workspace/r26/alerts/'+encodeURIComponent(id)+'/read',{method:'POST',body}),
+  taskInventory: (id,params,options={}) => call(withQuery('/inventory/task-context/'+encodeURIComponent(id),params),options),
   taskDetail: (id,mode='employee',options={}) => call(withQuery('/tasks-workspace/detail/tasks/'+encodeURIComponent(id),{mode}),options),
   taskEvidence: (id,mode='employee',options={}) => call(withQuery('/tasks-workspace/detail/tasks/'+encodeURIComponent(id)+'/evidence',{mode}),options),
   uploadTaskEvidence: (id,file,fields,options={}) => uploadWithProgress('/tasks-workspace/detail/tasks/'+encodeURIComponent(id)+'/evidence',importForm(file,fields),options),

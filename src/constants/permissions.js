@@ -23,6 +23,7 @@ export const PERMISSIONS = {
     PNLREPORT_VIEW: 'pnlreport_view',
     PNLREPORT_EXPORT: 'pnlreport_export',
     INVENTORYREPORT_VIEW: 'inventoryreport_view',
+    INVENTORYREPORT_UPLOAD: 'inventoryreport_upload',
     INVENTORYREPORT_EXPORT: 'inventoryreport_export',
     GOALSREPORT_VIEW: 'goalsreport_view',
     GOALSREPORT_MANAGE: 'goalsreport_manage',

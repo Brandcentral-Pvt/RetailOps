@@ -39,6 +39,7 @@ async function assertSchema(tx){
   ...requiredCatalogColumns.map(name=>"COL_LENGTH('dbo.Asins','"+name+"') IS NOT NULL")
  ];
  const optional=optionalCatalogColumns.map(name=>"COL_LENGTH('dbo.Asins','"+name+"') AS ["+name+"]");
+ optional.push("CASE WHEN OBJECT_ID('dbo.DailyInventorySnapshots','U') IS NOT NULL AND OBJECT_ID('dbo.DailyInventoryRows','U') IS NOT NULL THEN 1 ELSE 0 END AS dailyInventory");
  const result=await tx.request().query('SELECT CASE WHEN '+required.join(' AND ')+' THEN 1 ELSE 0 END AS ready, '+optional.join(', ')+';');
  const schema=result.recordset[0];
  if(schema?.ready!==1)throw error('TASKS_R5_AFFECTED_SCHEMA_UNAVAILABLE','Buy Box catalog or item enhancement migration is unavailable.',503);
@@ -53,6 +54,18 @@ function catalogText(schema,column){
 // Only call inside the same transaction after authorized(task, 'view').
 // Catalog values are current stored metadata, NOT trusted recovery proof.
 // Opening values are preserved separately; no historical backfill.
+function dailyInventoryJoin(schema){
+ if(!schema?.dailyInventory)return '';
+ return `OUTER APPLY (
+    SELECT TOP (1) d.Id,d.ReportDate,d.Revision FROM dbo.DailyInventorySnapshots d
+    WHERE d.SellerId=i.SellerId AND i.Marketplace='amazon.in'
+      AND d.ReportDate<=CONVERT(date,DATEADD(minute,330,SYSUTCDATETIME()))
+    ORDER BY d.ReportDate DESC,d.Revision DESC
+  ) daily
+  LEFT JOIN dbo.DailyInventoryRows reported ON reported.SnapshotId=daily.Id
+    AND reported.Asin=UPPER(LTRIM(RTRIM(i.AsinCode))) AND
+      reported.Sku COLLATE Latin1_General_100_BIN2=LTRIM(RTRIM(catalog.Sku)) COLLATE Latin1_General_100_BIN2`;
+}
 const projection=schema=>[
  "SELECT i.Id id,i.SellerId sellerId,i.CatalogId catalogId,i.AsinCode asin,COALESCE(NULLIF(LTRIM(RTRIM(c.Brand)),''),catalog.Brand) brand,i.Marketplace marketplace,i.Outcome outcome,",
  "COALESCE(NULLIF(LTRIM(RTRIM(s.Name)),''),NULLIF(LTRIM(RTRIM(b.SellerName)),'')) sellerName,",
@@ -65,6 +78,9 @@ const projection=schema=>[
  "CAST(CASE WHEN catalog.Id IS NULL THEN 0 ELSE 1 END AS bit) catalogAvailable,",
  "catalog.AvailabilityStatus availabilityStatus,TRY_CONVERT(decimal(18,2),catalog.CurrentPrice) currentPrice,",
  uploadedPriceSql(schema,'catalog')+" channelPrice,TRY_CONVERT(int,catalog.StockLevel) stockLevel,catalog.Availability availability,",
+ schema?.dailyInventory
+  ? "reported.BrandQuantity dailyBrandQuantity,reported.VcQuantity dailyVcQuantity,CONVERT(char(10),daily.ReportDate,23) inventoryReportDate,daily.Revision inventoryRevision,reported.MatchStatus inventoryMatchStatus,"
+  : "NULL dailyBrandQuantity,NULL dailyVcQuantity,NULL inventoryReportDate,NULL inventoryRevision,NULL inventoryMatchStatus,",
  "i.AvailabilityStatus openingAvailabilityStatus,i.CurrentPrice openingCurrentPrice,i.ChannelPrice openingChannelPrice,i.StockLevel openingStockLevel,i.Availability openingAvailability,",
  "i.CreatedAtUtc openingRecordedAt,COALESCE(a.Note,i.Remarks) remarks,",
  "CASE WHEN i.Outcome='VERIFIED' AND i.VerifiedProofId IS NOT NULL THEN 'VERIFIED' WHEN i.Outcome='EXCLUDED' THEN 'NOT_REQUIRED'",
@@ -77,6 +93,7 @@ const projection=schema=>[
  "JOIN dbo.PemsTaskBrands b ON b.TaskInstanceId=i.TaskInstanceId AND b.SellerId=i.SellerId AND b.MarketplaceSnapshot=i.Marketplace",
  "LEFT JOIN dbo.Sellers s ON s.Id=b.SellerId",
  "LEFT JOIN dbo.Asins catalog ON catalog.Id=i.CatalogId AND catalog.SellerId=i.SellerId AND catalog.AsinCode=i.AsinCode",
+ dailyInventoryJoin(schema),
  "OUTER APPLY(SELECT TOP(1) * FROM dbo.PemsR5BuyBoxActions WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id ORDER BY TaskRevision DESC,Id DESC) a",
  "OUTER APPLY(SELECT TOP(1) * FROM dbo.PemsR5VerificationJobs WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id ORDER BY TaskRevision DESC,UpdatedAtUtc DESC,Id DESC) j",
  "OUTER APPLY(SELECT TOP(1) Reason FROM dbo.PemsR5Escalations WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id AND SubmissionId=j.SubmissionId ORDER BY CreatedAtUtc DESC,Id DESC) e",
@@ -129,6 +146,8 @@ async function sellerNames(tx,sql,taskId){
 const columns=[
  ['ASIN','asin'],['SKU','sku'],['Seller','sellerName'],['Brand','brand'],['Product title','productTitle'],['Marketplace','marketplace'],
  ['Recorded sold by','recordedSoldBy'],['Current catalog price (INR)','currentPrice'],['Channel price (INR, if available)','channelPrice'],
+ ['Brand Central reported units','dailyBrandQuantity'],['VC available units','dailyVcQuantity'],['Inventory report date','inventoryReportDate'],
+ ['Inventory revision','inventoryRevision'],['Inventory comparison','inventoryMatchStatus'],
  ['Recorded stock quantity','stockLevel'],['Availability status','availabilityStatus'],['Availability','availability'],
  ['Catalog last refreshed (stored timestamp, not proof)','catalogUpdatedAt'],['Catalog row available','catalogAvailable'],
  ['Opening price (INR)','openingCurrentPrice'],['Opening channel price (INR)','openingChannelPrice'],['Opening stock quantity','openingStockLevel'],['Opening availability status','openingAvailabilityStatus'],['Opening availability','openingAvailability'],['Opening recorded at','openingRecordedAt'],

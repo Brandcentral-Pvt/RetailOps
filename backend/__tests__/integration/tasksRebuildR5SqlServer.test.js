@@ -17,7 +17,7 @@ const migrationNames=[
  '119_tasks_replacement_review','120_tasks_runtime_control',
  '121_tasks_canonical_contracts','122_tasks_workbook_import',
  '123_tasks_r4_management','124_tasks_business_calendars',
- '125_tasks_r5_buy_box_recovery','134_buybox_enhancements'
+ '125_tasks_r5_buy_box_recovery','134_buybox_enhancements','146_daily_inventory'
 ];
 const migrations=migrationNames.map(name=>require('../../migrations/'+name));
 const suite=process.env.TASKS_R5_SQL_SMOKE==='1'?describe:describe.skip;
@@ -124,6 +124,7 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     await query("UPDATE dbo.Asins SET AsinCode='B000000001',Sku='SKU-A1',Title='Fixture product',SoldBy='Recorded merchant',LastScrapedAt=SYSUTCDATETIME(),AvailabilityStatus='Unavailable',Availability='Out of stock',CurrentPrice=199.50,UploadedPrice=219.75,StockLevel=0 WHERE Id='a1'; UPDATE dbo.Users SET FirstName='Assigned',LastName='Employee' WHERE Id='worker'; UPDATE dbo.Users SET FirstName='Direct',LastName='Supervisor' WHERE Id='reviewer';");
     await query(`UPDATE dbo.Asins SET ImageUrl=N'https://example.test/one.jpg',MainImageUrl=N'https://example.test/fallback.jpg',
       Images=N'["https://example.test/two.jpg"]',Category=N'Apparel',SubBSRCategory=N'Shirts',SubCategory=N'Tops',PriceType=N'Standard' WHERE Id='a1'`);
+    await query("ALTER TABLE dbo.Permissions ADD DisplayName nvarchar(255),Description nvarchar(500),Category nvarchar(100),Action nvarchar(50),CreatedAt datetime2");
     // Older fixtures preserve all historical records to prove additive migration.
     for(const migration of migrations){
       await migration.up(pool,sql);
@@ -242,8 +243,16 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
       {template:version.templateId,version:version.id})).rejects.toThrow();
   });
   test('R38 affected table and exports share scoped filters and preserve opening snapshots and zero stock',async()=>{
+    await query(`
+      INSERT dbo.DailyInventorySnapshots(Id,SellerId,ReportDate,Revision,PublishedBy,BrandHash,VcHash,PreviewHash,SummaryJson)
+      VALUES ('d1','s1','2020-01-01',1,'admin','b','v','p1','{}'),('d2','s1','2020-01-01',2,'admin','b','v','p2','{}'),
+        ('foreign','s2','2020-01-02',1,'admin','b','v','pf','{}');
+      INSERT dbo.DailyInventoryRows(SnapshotId,RowNumber,Asin,Sku,BrandQuantity,VcQuantity,MatchStatus,RowJson)
+      VALUES ('d1',1,'B000000001','SKU-A1',20,5,'QUANTITY_DIFF','{}'),('d2',1,'B000000001','SKU-A1',7,0,'QUANTITY_DIFF','{}'),
+        ('d2',2,'B000000001','sku-a1',40,50,'QUANTITY_DIFF','{}'),('foreign',1,'B000000001','SKU-A1',99,99,'MATCHED','{}');`);
     const initial=await svc.workspace({actorId:'worker',taskId,search:'SKU-A1',stock:'OUT_OF_STOCK',proofStatus:'PENDING'});
     expect(initial.pagination.total).toBe(1);
+    expect(initial.items[0]).toMatchObject({dailyBrandQuantity:7,dailyVcQuantity:0,inventoryReportDate:'2020-01-01',inventoryRevision:2,inventoryMatchStatus:'QUANTITY_DIFF'});
     expect(initial.sellers).toEqual([{id:'s1',marketplace:'amazon.in',name:'One'}]);
     expect(initial.items[0]).toMatchObject({id:itemId,sellerName:'One',sku:'SKU-A1',currentPrice:199.5,openingCurrentPrice:199.5,stockLevel:0,openingStockLevel:0,availability:'Out of stock',channelPrice:219.75,openingChannelPrice:219.75,proofStatus:'PENDING'});
     expect(initial.items[0]).toMatchObject({
@@ -260,6 +269,7 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
       await expect(svc.workspace({actorId:'worker',taskId,sellerId:'s2'})).rejects.toHaveProperty('status',400);
       const exported=await svc.exportWorkspace({actorId:'worker',taskId,format:'json',filters:{stock:'IN_STOCK'},itemIds:[itemId]});
       expect(exported.count).toBe(1);
+      expect(exported.data[0]).toMatchObject({dailyBrandQuantity:7,dailyVcQuantity:0,inventoryRevision:2});
       expect(exported.data[0]).toMatchObject({asin:'B000000001',sellerName:'One',currentPrice:0,channelPrice:189.25,openingChannelPrice:219.75,stockLevel:5,openingStockLevel:0,assigneeName:'Assigned Employee',reviewerName:'Direct Supervisor'});
       const csv=await svc.exportWorkspace({actorId:'worker',taskId,format:'csv',itemIds:[itemId]});
       expect(csv.data).toContain('"One"');expect(csv.data).toContain('"0"');expect(csv.fileName.endsWith('.csv')).toBe(true);
