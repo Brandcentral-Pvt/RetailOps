@@ -5,6 +5,7 @@ const router=require('express').Router();
 const {auth,requirePermission}=require('../../middleware/auth');
 const service=require('../../services/tasks/r5BuyBoxService');
 const {invalid,normalizeError}=require('../../services/tasks/corePersistence');
+const {FILTERS}=require('../../services/tasks/r5AffectedItems');
 const view=requirePermission('tasks_view'),execute=requirePermission('tasks_execute');
 const approve=requirePermission('tasks_approve'),manage=requirePermission('tasks_manage');
 router.use((req,res,next)=>{res.set('Cache-Control','private, no-store');next();},auth);
@@ -51,7 +52,7 @@ router.get('/tasks',view,run((req,actorId)=>{
   return service.list({actorId,mode:q.mode||'employee',page:positive(q.page,1),limit:positive(q.limit,25)});
 }));
 router.get('/tasks/:taskId',view,run((req,actorId)=>{
-  const q=query(req,['page','limit','outcome','sellerId']);
+  const q=query(req,['page','limit',...FILTERS]);
   return service.workspace({actorId,taskId:req.params.taskId,...q,page:positive(q.page,1),limit:positive(q.limit,50)});
 }));
 router.get('/tasks/:taskId/items/:itemId',view,run((req,actorId)=>{
@@ -71,9 +72,14 @@ router.post('/tasks/:taskId/reviews',view,approve,run((req,actorId)=>{
   return service.review({actorId,taskId:req.params.taskId,...b});
 }));
 router.get('/tasks/:taskId/export',view,run((req,actorId)=>{
-  query(req,['outcome','sellerId','format']);
-  const format = req.query.format || 'csv';
-  return service.exportWorkspace({actorId,taskId:req.params.taskId,outcome:req.query.outcome,sellerId:req.query.sellerId,format});
+  const q=query(req,[...FILTERS,'format']);
+  return service.exportWorkspace({actorId,taskId:req.params.taskId,...q});
+}));
+// A bounded JSON body supports explicit selections across pages without a long URL.
+// This is read-only, not a task command or a proof update.
+router.post('/tasks/:taskId/export',view,run((req,actorId)=>{
+  query(req,[]);const b=strict(req.body,['filters','itemIds','format']);
+  return service.exportWorkspace({actorId,taskId:req.params.taskId,...b});
 }));
 // Deliberately NO HTTP endpoint that can assert trusted Featured Offer proof.
 // Only an explicitly approved, server-held provider adapter may generate it.
