@@ -28,7 +28,7 @@
     "@mui/x-data-grid": "^9.18.0",
     "@pusher/push-notifications-web": "^1.1.0",
     "@radix-ui/react-tooltip": "^1.4.1",
-    "@syncfusion/ej2-react-dropdowns": "^35.2.12",
+    "@syncfusion/ej2-react-dropdowns": "^35.2.15",
     "@tabler/icons-react": "^3.49.0",
     "@tanstack/react-query": "^5.108.4",
     "@tanstack/react-virtual": "^3.14.15",
