@@ -154,3 +154,18 @@ test('configured R5 provider accepts only fresh nonce-bound merchant evidence',a
  assert.equal((await run({})).proof.winnerMerchantId,'A001');
  for(const bad of [{nonce:'different'},{asinCode:'B000000001'},{observedAtUtc:'2026-12-02T11:59:00.000Z'},{winnerMerchantId:null}])assert.equal((await run(bad)).status,'UNAVAILABLE');
 });
+
+test('resolution workbook round trips exact identity and quoted multiline remarks, skips blank rows, rejects invalid actions',()=>{
+ const XLSX=require('xlsx'),bulk=require('../services/tasks/r5BulkWorkbook'),affected=require('../services/tasks/r5AffectedItems');
+ const items=[1,2,3].map(i=>({id:'item-'+i,sellerId:'s'+i,sellerName:'Same seller',asin:'B000000001',outcome:'OPEN'}));
+ const book=XLSX.read(affected.exportFile(items,'xlsx','task-a').data,{type:'base64'});
+ assert.deepEqual(book.SheetNames,['Affected ASINs','Resolution Template','Instructions']);
+ const sheet=book.Sheets['Resolution Template'];
+ for(const [address,v] of Object.entries({K2:'PRICE',L2:'ACTION_TAKEN',M2:'Price updated, seller confirmed.\nCheck again tomorrow.',K4:'OTHER',L4:'ACTION_TAKEN',M4:'bad'}))sheet[address]={t:'s',v};
+ const parse=()=>bulk.parse(XLSX.write(book,{type:'buffer',bookType:'xlsx'}),'resolution.xlsx');
+ const result=parse();
+ assert.equal(result.rows.length,1);assert.equal(result.skipped,1);assert.equal(result.errors.length,1);
+ assert.equal(result.rows[0].seller,'s1');assert.equal(result.rows[0].action.note,'Price updated, seller confirmed.\nCheck again tomorrow.');
+ sheet.B4={t:'s',v:'item-1'};
+ assert.throws(parse,/Duplicate item ID/);
+});
