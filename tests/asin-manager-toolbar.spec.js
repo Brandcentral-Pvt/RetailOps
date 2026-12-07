@@ -255,12 +255,12 @@ test.describe('asin manager toolbar', () => {
     await mockApi(page);
     await gotoAsinManager(page, 2560);
     await expect(
-      page.getByRole('button', { name: 'Sync marketplace data' }).locator(syncLabel)
+      page.getByRole('button', { name: 'Scrape catalog records on this page', exact: true }).locator(syncLabel)
     ).toBeVisible();
 
     await mockApi(page);
     await gotoAsinManager(page, 1920);
-    const sync = page.getByRole('button', { name: 'Sync marketplace data' });
+    const sync = page.getByRole('button', { name: 'Scrape catalog records on this page', exact: true });
     // Collapsed to an icon, but still named for assistive tech.
     await expect(sync.locator(syncLabel)).toBeHidden();
     await expect(sync).toBeVisible();

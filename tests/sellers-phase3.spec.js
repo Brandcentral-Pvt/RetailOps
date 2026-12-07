@@ -380,7 +380,7 @@ for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 800 
     await expect(dialog).toBeVisible();
     await assertDialogFits(dialog);
     const types = dialog.getByRole('group', { name: 'Import type', exact: true });
-    await expect(types.getByRole('button')).toHaveCount(5);
+    await expect(types.getByRole('button')).toHaveText(['Catalog Sync', 'Ajio Catalog', 'Tags Import', 'Global Upload']);
     await expect(types.getByRole('button', { name: 'Catalog Sync', exact: true })).toHaveAttribute('aria-pressed', 'true');
     const dimensions = await page.getByTestId('bulk-import-workspace').evaluate(node => ({ width: node.clientWidth, scroll: node.scrollWidth }));
     expect(dimensions.scroll).toBeLessThanOrEqual(dimensions.width + 1);

@@ -14,8 +14,8 @@ const second = catalogRow('asin-two', 'B0PHASE602');
 const acceptedBulk = total => ({ success: true, accepted: true, jobId: 'job-selected', status: 'QUEUED', total, resumed: false });
 
 async function mockWorkspace(page, options = {}) {
-  const state = { rows: [first, second], bulkRequests: [], legacyRequests: [], liveRequests: [], listRequests: [],
-    bulkReceipt: acceptedBulk(2), bulkStatus: 200, legacyReceipt: { success: false, error: 'Provider did not accept the request.' }, legacyStatus: 409,
+  const state = { rows: [first, second], bulkRequests: [], unexpectedScrapeRequests: [], liveRequests: [], listRequests: [],
+    bulkReceipt: acceptedBulk(2), bulkStatus: 200,
     selectedSeller: '', ...options };
   await page.route('**/socket.io/**', route => route.abort());
   await page.routeWebSocket('**/socket.io/**', socket => socket.close());
@@ -47,9 +47,9 @@ async function mockWorkspace(page, options = {}) {
       state.liveRequests.push(request.postDataJSON());
       return send(state.liveReceipt);
     }
-    if (path.startsWith('/api/market-sync/sync/') && request.method() === 'POST') {
-      state.legacyRequests.push(path.split('/').at(-1));
-      return send(state.legacyReceipt, state.legacyStatus);
+    if (request.method() === 'POST' && (path.startsWith('/api/scraper/') || path.startsWith('/api/market-sync/'))) {
+      state.unexpectedScrapeRequests.push(path);
+      return send({ success: false, error: 'Unexpected synchronization request.' }, 409);
     }
     return send({ success: true, data: [] });
   });
@@ -69,7 +69,7 @@ test('two selected Amazon records from one seller enter one durable batch', asyn
   const state = await mockWorkspace(page); await select(page, [first, second]); await requestSync(page);
   await expect.poll(() => state.bulkRequests.length).toBe(1);
   expect(state.bulkRequests).toEqual([{ asinIds: [first._id, second._id] }]);
-  expect(state.legacyRequests).toEqual([]);
+  expect(state.unexpectedScrapeRequests).toEqual([]);
   await expect(page.getByText('Sync accepted for 2 of 2 selected ASINs.', { exact: false })).toBeVisible();
   await expect(checkbox(page, first)).not.toBeChecked(); await expect(checkbox(page, second)).not.toBeChecked();
   await expect(page.getByText(/Sync initiated for/)).toHaveCount(0);
@@ -81,16 +81,19 @@ test('rejected batch admission keeps both selected records available for review'
   await expect(page.getByText(/Sync accepted for 0 of 2 selected ASINs/)).toBeVisible();
   await expect(page.getByText(/2 remain selected because acceptance was not confirmed/)).toBeVisible();
   await expect(checkbox(page, first)).toBeChecked(); await expect(checkbox(page, second)).toBeChecked();
-  expect(state.bulkRequests).toHaveLength(1); expect(state.legacyRequests).toHaveLength(0);
+  expect(state.bulkRequests).toHaveLength(1); expect(state.unexpectedScrapeRequests).toHaveLength(0);
   await expect(page.getByText(/Sync initiated for/)).toHaveCount(0);
 });
 
-test('a mixed provider selection batches Amazon and retains rejected legacy requests', async ({ page }) => {
+test('a mixed selection submits only Amazon records and retains Ajio for whole-seller sync', async ({ page }) => {
   const ajio = catalogRow('ajio-one', '123456789012', 'seller-ajio', 'ajio');
   const state = await mockWorkspace(page, { rows: [first, ajio], bulkReceipt: acceptedBulk(1) });
   await select(page, [first, ajio]); await requestSync(page);
   await expect(page.getByText(/Sync accepted for 1 of 2 selected ASINs/)).toBeVisible();
-  expect(state.bulkRequests).toEqual([{ asinIds: [first._id] }]); expect(state.legacyRequests).toEqual([ajio._id]);
+  await expect(page.getByText(/Ajio only supports whole-seller sync/)).toBeVisible();
+  expect(state.bulkRequests).toEqual([{ asinIds: [first._id] }]);
+  expect(state.unexpectedScrapeRequests).toEqual([]);
+  expect(state.liveRequests).toEqual([]);
   await expect(checkbox(page, first)).not.toBeChecked(); await expect(checkbox(page, ajio)).toBeChecked();
 });
 
