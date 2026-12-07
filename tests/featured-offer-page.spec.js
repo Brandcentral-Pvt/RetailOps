@@ -16,6 +16,6 @@ test('only the primary merchant of the requested product supplies ownership', as
     }
     await render('<div id="merchantInfoFeature_feature_div"><span class="offer-display-feature-text-message">RetailEZ Pvt. Ltd.</span></div>');
     expect(await page.evaluate(pageOffer.readPageFeaturedOffer, asin)).toEqual({soldBy: 'RetailEZ Pvt. Ltd.', merchantId: null});
-    await render('<div id="other-sellers"><a href="/sp?seller=A2AL6IVND0I91F">ETrade Online</a></div>');
+    await render('<div id="other-sellers"><a id="sellerProfileTriggerId" href="/sp?seller=A2AL6IVND0I91F">ETrade Online</a></div>');
     expect(await page.evaluate(pageOffer.readPageFeaturedOffer, asin)).toEqual({soldBy: null, merchantId: null});
 });

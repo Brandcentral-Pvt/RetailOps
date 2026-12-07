@@ -10,7 +10,9 @@ function readPageFeaturedOffer(expectedAsin) {
     throw new Error('Product page identity differs from the requested ASIN.');
   }
   const selectors = ['#merchantInfoFeature_feature_div', '#tabular-buybox [tabular-attribute-name="Sold by"]',
-    '#buybox #sellerProfileTriggerId', '#sellerProfileTriggerId'];
+    '#merchant-info #sellerProfileTriggerId', '#buybox #sellerProfileTriggerId',
+    '#desktop_buybox #sellerProfileTriggerId', '#mobile_buybox #sellerProfileTriggerId',
+    '#tabular-buybox-widget_feature_div #sellerProfileTriggerId'];
   for (const selector of selectors) {
     const field = document.querySelector(selector);
     if (!field) continue;
