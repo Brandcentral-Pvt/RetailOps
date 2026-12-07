@@ -72,11 +72,33 @@ function ItemPanel({record,detail,onClose,onChange,onDenied,canExecute}){
         disposition:form.disposition,note:form.note,caseReference:form.caseReference||null}},
     body=>tasksApi.r5Action(detail.task.id,body));
   const enabled=canExecute&&detail.task.status==='IN_PROGRESS'&&record.outcome==='OPEN';
+  const imgs=(()=>{try{const v=JSON.parse(record.images||'[]');return Array.isArray(v)?v.filter(Boolean):[];}catch{return record.imageUrl?[record.imageUrl]:[];}})();
+  const mainImg=record.imageUrl||imgs[0]||null;
+  const marketplaceUrl=record.asin?`https://www.amazon.in/dp/${encodeURIComponent(record.asin)}`:null;
+  const money=v=>v!=null&&v!==''?`₹${Number(v).toLocaleString('en-IN')}`:'-';
   return <Drawer locked={Boolean(commands.busy||commands.pending)} title={<span>ASIN {record.asin}</span>} open={Boolean(record)}
-    width={Math.min(650,typeof window!=='undefined'?window.innerWidth-16:650)}
+    width={Math.min(720,typeof window!=='undefined'?window.innerWidth-16:720)}
     onClose={onClose} destroyOnHidden>
     <div className="r5-detail">
-      <p className="r5-muted">Seller {record.sellerId} | {record.marketplace} | Catalog {record.catalogId}</p>
+      <div style={{display:'flex',gap:16,alignItems:'flex-start',marginBottom:12}}>
+        {mainImg?<img src={mainImg} alt={record.title||record.asin} style={{width:110,height:110,objectFit:'contain',border:'1px solid #eee',borderRadius:8,background:'#fff'}}/>:null}
+        <div style={{flex:1,minWidth:0}}>
+          <div style={{fontWeight:600,marginBottom:6,lineHeight:1.35}}>{record.title||'Title not available'}</div>
+          <div className="r5-muted" style={{marginBottom:6}}>Seller: {record.sellerName||record.sellerId} | {record.marketplace} | Catalog {record.catalogId}</div>
+          <div style={{display:'flex',gap:8,flexWrap:'wrap',marginBottom:8}}>
+            {record.category&&<Tag>{record.category}</Tag>}
+            {record.subCategory&&record.subCategory!==record.category&&<Tag>{record.subCategory}</Tag>}
+          </div>
+          {marketplaceUrl&&<Button size="small" type="primary" onClick={()=>window.open(marketplaceUrl,'_blank','noopener,noreferrer')}>Open on Amazon</Button>}
+        </div>
+      </div>
+      <div className="r5-form-grid" style={{marginBottom:12}}>
+        <div className="r5-detail-pair"><span>Current price</span><strong>{money(record.currentPrice ?? record.asinCurrentPrice)}</strong></div>
+        <div className="r5-detail-pair"><span>Uploaded price</span><strong>{money(record.uploadedPrice)}</strong></div>
+        <div className="r5-detail-pair"><span>Channel price</span><strong>{money(record.channelPrice)}</strong></div>
+        <div className="r5-detail-pair"><span>Stock / availability</span><strong>{record.stockLevel ?? '-'} {record.availabilityStatus||record.availability?`(${record.availabilityStatus||record.availability})`:''}</strong></div>
+      </div>
+      {imgs.length>1&&<div style={{display:'flex',gap:8,flexWrap:'wrap',marginBottom:12}}>{imgs.slice(0,6).map((src,i)=><img key={i} src={src} alt="" style={{width:56,height:56,objectFit:'contain',border:'1px solid #eee',borderRadius:6,background:'#fff'}}/>)}</div>}
       <div className="r5-detail-pair"><span>Item outcome</span><StatePill state={record.outcome}/></div>
       <div className="r5-detail-pair"><span>Verification job</span><StatePill state={record.verificationState||'NOT_SUBMITTED'}/></div>
       <div className="r5-detail-pair"><span>Opening observation</span><strong>{record.baselineObservationId?'Candidate recorded':'No confirmed baseline'}</strong></div>
@@ -171,6 +193,7 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
     {title:'Seller',dataIndex:'sellerName',key:'sellerName',width:155,render:(v,r)=>v||r.sellerId},
     {title:'Brand',dataIndex:'brand',key:'brand',width:145,render:v=>v||'Not provided'},
     {title:'Price',dataIndex:'currentPrice',key:'currentPrice',width:110,render:(v,r)=>v!=null?`₹${Number(v).toLocaleString('en-IN')}`:(r.channelPrice!=null?`₹${Number(r.channelPrice).toLocaleString('en-IN')}`:'-')},
+    {title:'Uploaded price',dataIndex:'uploadedPrice',key:'uploadedPrice',width:120,render:v=>v!=null?`₹${Number(v).toLocaleString('en-IN')}`:'-'},
     {title:'Stock',dataIndex:'stockLevel',key:'stockLevel',width:90,render:v=>v??'-'},
     {title:'Availability',dataIndex:'availabilityStatus',key:'availabilityStatus',width:150,render:(v,r)=>v||r.availability||'-'},
     {title:'Business outcome',dataIndex:'outcome',key:'outcome',width:145,render:v=><StatePill state={v}/>},

@@ -462,7 +462,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       const total=(await r().query(`SELECT COUNT_BIG(*) n FROM dbo.PemsR5BuyBoxItems i WHERE ${filtered};`)).recordset[0].n;
       const items=(await r().input('skip',sql.Int,p.skip).input('take',sql.Int,p.limit).query(`
         SELECT i.Id id,i.SellerId sellerId,i.CatalogId catalogId,i.AsinCode asin,
-          c.Brand brand,i.Marketplace marketplace,i.Outcome outcome,
+          COALESCE(c.Brand,asins.Brand) brand,i.Marketplace marketplace,i.Outcome outcome,
           i.BaselineObservationId baselineObservationId,i.VerifiedProofId verifiedProofId,
           i.IncidentId incidentId,
           i.AvailabilityStatus availabilityStatus,i.CurrentPrice currentPrice,i.ChannelPrice channelPrice,
@@ -471,10 +471,15 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
           a.Disposition disposition,a.Note note,a.CaseReference caseReference,a.CreatedAtUtc actionAt,
           j.State verificationState,j.AttemptCount attemptCount,j.LastDiagnostic diagnostic,
           j.DeadlineAtUtc verificationDeadline,
-          s.Name as sellerName
+          s.Name as sellerName,
+          asins.Title as title, asins.ImageUrl as imageUrl, asins.Images as images,
+          asins.Category as category, asins.SubBSRCategory as subCategory,
+          asins.UploadedPrice as uploadedPrice, asins.PriceType as priceType,
+          asins.CurrentPrice as asinCurrentPrice
         FROM dbo.PemsR5BuyBoxItems i
         JOIN dbo.PemsTaskCatalogItems c ON c.Id=i.Id
         LEFT JOIN Sellers s ON s.Id = i.SellerId
+        LEFT JOIN Asins asins ON asins.Id = i.CatalogId
         OUTER APPLY(SELECT TOP(1) * FROM dbo.PemsR5BuyBoxActions
           WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id ORDER BY CreatedAtUtc DESC,Id DESC) a
         OUTER APPLY(SELECT TOP(1) * FROM dbo.PemsR5VerificationJobs
@@ -711,7 +716,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         .input('seller',sql.VarChar(50),sellerId).input('outcome',sql.VarChar(18),outcome);
       const items=(await r().query(`
         SELECT i.Id id,i.SellerId sellerId,i.CatalogId catalogId,i.AsinCode asin,
-          c.Brand brand,i.Marketplace marketplace,i.Outcome outcome,
+          COALESCE(c.Brand,asins.Brand) brand,i.Marketplace marketplace,i.Outcome outcome,
           i.BaselineObservationId baselineObservationId,i.VerifiedProofId verifiedProofId,
           i.IncidentId incidentId,
           i.AvailabilityStatus availabilityStatus,i.CurrentPrice currentPrice,i.ChannelPrice channelPrice,
@@ -722,10 +727,13 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
           j.DeadlineAtUtc verificationDeadline,
           s.Name as sellerName,
           u.FirstName + ' ' + u.LastName as assigneeName,
-          r.FirstName + ' ' + r.LastName as reviewerName
+          r.FirstName + ' ' + r.LastName as reviewerName,
+          asins.Title as title, asins.Category as category, asins.SubBSRCategory as subCategory,
+          asins.UploadedPrice as uploadedPrice, asins.ImageUrl as imageUrl
         FROM dbo.PemsR5BuyBoxItems i
         JOIN dbo.PemsTaskCatalogItems c ON c.Id=i.Id
         LEFT JOIN Sellers s ON s.Id = i.SellerId
+        LEFT JOIN Asins asins ON asins.Id = i.CatalogId
         LEFT JOIN Users u ON u.Id = (SELECT AssignedTo FROM PemsTaskInstances WHERE Id = i.TaskInstanceId)
         LEFT JOIN Users r ON r.Id = (SELECT ReviewerId FROM PemsTaskInstances WHERE Id = i.TaskInstanceId)
         OUTER APPLY(SELECT TOP(1) * FROM dbo.PemsR5BuyBoxActions
@@ -745,27 +753,30 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       }
       
       const headers=[
-        'ASIN','Brand','Seller','Marketplace','Outcome',
-        'AvailabilityStatus','CurrentPrice','ChannelPrice','StockLevel','Availability',
+        'ASIN','Title','Brand','Category','Seller','Marketplace','Outcome',
+        'AvailabilityStatus','CurrentPrice','UploadedPrice','ChannelPrice','StockLevel','Availability',
         'RecoveryProofStatus','Remarks',
         'ActionId','SuspectedCause','EvidenceLevel','Disposition','Note','CaseReference','ActionAt',
         'VerificationState','AttemptCount','LastDiagnostic','VerificationDeadline',
-        'Assignee','Reviewer'
+        'Assignee','Reviewer','ImageUrl'
       ];
       
       const rows=items.map(item=>[
         item.asin,
-        item.brand,
+        item.title || '',
+        item.brand || '',
+        item.category || item.subCategory || '',
         item.sellerName || item.sellerId,
         item.marketplace,
         item.outcome,
-        item.AvailabilityStatus || '',
-        item.CurrentPrice || '',
-        item.ChannelPrice || '',
-        item.StockLevel || '',
-        item.Availability || '',
-        item.RecoveryProofStatus || '',
-        (item.Remarks || '').replace(/"/g,'""').replace(/\n/g,' '),
+        item.availabilityStatus || item.AvailabilityStatus || '',
+        item.currentPrice ?? item.CurrentPrice ?? '',
+        item.uploadedPrice ?? '',
+        item.channelPrice ?? item.ChannelPrice ?? '',
+        item.stockLevel ?? item.StockLevel ?? '',
+        item.availability || item.Availability || '',
+        item.recoveryProofStatus || item.RecoveryProofStatus || '',
+        (item.remarks || item.Remarks || '').replace(/"/g,'""').replace(/\n/g,' '),
         item.actionId || '',
         item.suspectedCause || '',
         item.evidenceLevel || '',
@@ -778,7 +789,8 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         item.diagnostic || '',
         item.verificationDeadline || '',
         item.assigneeName || '',
-        item.reviewerName || ''
+        item.reviewerName || '',
+        item.imageUrl || ''
       ].map(v=>`"${String(v).replace(/"/g,'""')}"`).join(','));
       
       const csv=[headers.join(','),...rows].join('\n');
