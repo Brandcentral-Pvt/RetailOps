@@ -1,6 +1,6 @@
 const OpenAI = require('openai');
 
-const DEFAULT_MODEL = 'meta/llama-3.1-8b-instruct';
+const DEFAULT_MODEL = 'moonshotai/kimi-k3.1-pro';
 const DEFAULT_BASE_URL = 'https://integrate.api.nvidia.com/v1';
 const DEFAULT_TIMEOUT_MS = 60_000;
 const MAX_MAX_TOKENS = 16_384;
@@ -80,7 +80,12 @@ class NIMService {
       model: options.model || DEFAULT_MODEL,
       messages,
       temperature: options.temperature ?? 0.6,
+      seed: options.seed ?? 0,
     };
+
+    if (options.reasoning_effort !== undefined) {
+      payload.reasoning_effort = options.reasoning_effort;
+    }
 
     // Start high enough to leave room for the model's reasoning tokens; grows on truncation.
     let maxTokens = Math.min(options.max_tokens || 4096, MAX_MAX_TOKENS);

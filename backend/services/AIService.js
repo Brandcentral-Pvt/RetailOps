@@ -125,7 +125,7 @@ class AIService {
     async generateTaskInstructions(action) {
         try {
             const completion = await this.nvidiaOpenAI.chat.completions.create({
-                model: "meta/llama-3.1-8b-instruct",
+                model: "moonshotai/kimi-k3.1-pro",
                 messages: [
                     {
                         role: "system",
@@ -162,7 +162,7 @@ class AIService {
     async generateWeeklyTasks(goal) {
         try {
             const completion = await this.nvidiaOpenAI.chat.completions.create({
-                model: "meta/llama-3.1-8b-instruct",
+                model: "moonshotai/kimi-k3.1-pro",
                 messages: [
                     {
                         role: "system",

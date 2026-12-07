@@ -20,7 +20,7 @@ function analystAvailability(env=process.env){
 async function rankWithNim(messages){
  const nim=require('./nimService');
  if(!nim.isConfigured())throw Error('Provider not configured');
- const model=process.env.ADS_ANALYST_NIM_MODEL||'meta/llama-3.1-8b-instruct';
+ const model=process.env.ADS_ANALYST_NIM_MODEL||'moonshotai/kimi-k3.1-pro';
  const result=await nim.getClient().chat.completions.create({model,messages,temperature:0,max_tokens:2048,response_format:{type:'json_object'}},{timeout:20000,maxRetries:0});
  const choice=result?.choices?.[0];
  if(choice?.finish_reason!=='stop')throw Error('Incomplete analyst response');
