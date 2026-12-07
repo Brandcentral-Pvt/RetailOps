@@ -70,6 +70,11 @@ router.post('/tasks/:taskId/reviews',view,approve,run((req,actorId)=>{
     ['requestId','expectedRevision','submissionId','decision','feedback']);
   return service.review({actorId,taskId:req.params.taskId,...b});
 }));
+router.get('/tasks/:taskId/export',view,run((req,actorId)=>{
+  query(req,['outcome','sellerId','format']);
+  const format = req.query.format || 'csv';
+  return service.exportWorkspace({actorId,taskId:req.params.taskId,outcome:req.query.outcome,sellerId:req.query.sellerId,format});
+}));
 // Deliberately NO HTTP endpoint that can assert trusted Featured Offer proof.
 // Only an explicitly approved, server-held provider adapter may generate it.
 module.exports=router;

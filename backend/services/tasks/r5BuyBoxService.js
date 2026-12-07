@@ -700,7 +700,92 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       return {itemId,opening:opening?.id?opening:null,actions,attempts};
     });
   }
-  return {status,publish,publishedPolicy,assign,list,workspace,action,command,review,itemHistory};
+  async function exportWorkspace({actorId,taskId,outcome='',sellerId='',format='csv'}){
+    const allowedFormats=['csv','xlsx','json'];
+    if(!allowedFormats.includes(format))throw invalid('Invalid export format. Use csv, xlsx, or json.');
+    return transaction(null,async tx=>{
+      await authorized(tx,actorId,taskId,'view');
+      const filtered=`i.TaskInstanceId=@task AND (@seller='' OR i.SellerId=@seller)
+        AND (@outcome='' OR i.Outcome=@outcome)`;
+      const r=()=>tx.request().input('task',sql.VarChar(50),taskId)
+        .input('seller',sql.VarChar(50),sellerId).input('outcome',sql.VarChar(18),outcome);
+      const items=(await r().query(`
+        SELECT i.Id id,i.SellerId sellerId,i.CatalogId catalogId,i.AsinCode asin,
+          c.Brand brand,i.Marketplace marketplace,i.Outcome outcome,
+          i.BaselineObservationId baselineObservationId,i.VerifiedProofId verifiedProofId,
+          i.IncidentId incidentId,
+          i.AvailabilityStatus,i.CurrentPrice,i.ChannelPrice,i.StockLevel,i.Availability,
+          i.Remarks,i.RecoveryProofStatus,
+          a.Id actionId,a.SuspectedCause suspectedCause,a.EvidenceLevel evidenceLevel,
+          a.Disposition disposition,a.Note note,a.CaseReference caseReference,a.CreatedAtUtc actionAt,
+          j.State verificationState,j.AttemptCount attemptCount,j.LastDiagnostic diagnostic,
+          j.DeadlineAtUtc verificationDeadline,
+          s.Name as sellerName,
+          u.FirstName + ' ' + u.LastName as assigneeName,
+          r.FirstName + ' ' + r.LastName as reviewerName
+        FROM dbo.PemsR5BuyBoxItems i
+        JOIN dbo.PemsTaskCatalogItems c ON c.Id=i.Id
+        LEFT JOIN Sellers s ON s.Id = i.SellerId
+        LEFT JOIN Users u ON u.Id = (SELECT AssignedTo FROM PemsTaskInstances WHERE Id = i.TaskInstanceId)
+        LEFT JOIN Users r ON r.Id = (SELECT ReviewerId FROM PemsTaskInstances WHERE Id = i.TaskInstanceId)
+        OUTER APPLY(SELECT TOP(1) * FROM dbo.PemsR5BuyBoxActions
+          WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id ORDER BY CreatedAtUtc DESC,Id DESC) a
+        OUTER APPLY(SELECT TOP(1) * FROM dbo.PemsR5VerificationJobs
+          WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id ORDER BY UpdatedAtUtc DESC,Id DESC) j
+        WHERE ${filtered}
+        ORDER BY i.SellerId,i.AsinCode,i.Id;`)).recordset;
+      
+      if(format === 'json'){
+        return {success:true,data:items,format:'json'};
+      }
+      
+      // Generate CSV
+      if(items.length === 0){
+        return {success:true,data:'',format:'csv',message:'No data to export'};
+      }
+      
+      const headers=[
+        'ASIN','Brand','Seller','Marketplace','Outcome',
+        'AvailabilityStatus','CurrentPrice','ChannelPrice','StockLevel','Availability',
+        'RecoveryProofStatus','Remarks',
+        'ActionId','SuspectedCause','EvidenceLevel','Disposition','Note','CaseReference','ActionAt',
+        'VerificationState','AttemptCount','LastDiagnostic','VerificationDeadline',
+        'Assignee','Reviewer'
+      ];
+      
+      const rows=items.map(item=>[
+        item.asin,
+        item.brand,
+        item.sellerName || item.sellerId,
+        item.marketplace,
+        item.outcome,
+        item.AvailabilityStatus || '',
+        item.CurrentPrice || '',
+        item.ChannelPrice || '',
+        item.StockLevel || '',
+        item.Availability || '',
+        item.RecoveryProofStatus || '',
+        (item.Remarks || '').replace(/"/g,'""').replace(/\n/g,' '),
+        item.actionId || '',
+        item.suspectedCause || '',
+        item.evidenceLevel || '',
+        item.disposition || '',
+        (item.note || '').replace(/"/g,'""').replace(/\n/g,' '),
+        item.caseReference || '',
+        item.actionAt || '',
+        item.verificationState || '',
+        item.attemptCount || '',
+        item.diagnostic || '',
+        item.verificationDeadline || '',
+        item.assigneeName || '',
+        item.reviewerName || ''
+      ].map(v=>`"${String(v).replace(/"/g,'""')}"`).join(','));
+      
+      const csv=[headers.join(','),...rows].join('\n');
+      return {success:true,data:csv,format:'csv'};
+    });
+  }
+  return {status,publish,publishedPolicy,assign,list,workspace,action,command,review,itemHistory,exportWorkspace};
 }
 let live;
 function service(){
@@ -711,5 +796,5 @@ function service(){
   }
   return live;
 }
-const METHODS=['status','publish','publishedPolicy','assign','list','workspace','action','command','review','itemHistory'];
+const METHODS=['status','publish','publishedPolicy','assign','list','workspace','action','command','review','itemHistory','exportWorkspace'];
 module.exports={enabled,makeBuyBoxR5,...Object.fromEntries(METHODS.map(method=>[method,args=>service()[method](args)]))};
