@@ -69,6 +69,9 @@ function normalizedInput(raw,profileKey){
    return {sellerId,walletAccountRef,walletThresholdMinor,destinationId};
   }).sort((a,b)=>a.sellerId.localeCompare(b.sellerId))};
   if(new Set(extras.brandConfigs.map(x=>x.sellerId)).size!==sellerIds.length)throw invalid('Duplicate report seller.');
+ }else if(profileKey==='OOS_REPLENISHMENT'){
+  own(extra,['onlyAffected'],'inventory recovery schedule');
+  if(extra.onlyAffected!==undefined){if(extra.onlyAffected!==true)throw invalid('Affected inventory work must be explicitly enabled.');extras={onlyAffected:true};}
  }else own(extra,[],'specialist schedule');
  return {versionId:contracts.id(raw.versionId),assigneeId,reviewerId,sellerIds,...(teamId?{teamId}:{}),calendarId:contracts.id(raw.calendarId),calendarRevision:integer(raw.calendarRevision,'calendar revision',1,2147483646),frequency:raw.frequency,localTime:raw.localTime??null,weekdays:raw.weekdays??null,monthDay:raw.monthDay??null,missedRun:raw.missedRun,startDate,endDate,graceMinutes:integer(raw.graceMinutes,'admission grace minutes',1,1440),extras,reason:boundedText(raw.reason,'schedule approval reason',{min:5,max:1000})};
 }
