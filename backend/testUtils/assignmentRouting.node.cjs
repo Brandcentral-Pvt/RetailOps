@@ -24,3 +24,41 @@ test('manual admission context cannot be supplied over HTTP and cannot reuse sch
  assert.throws(()=>issueManual(tx,'r18_reserved'),{status:400});
  assert.throws(()=>assertAdmissionContext(ctx,'manual-other'),{status:400});
 });
+
+test('R35 explains account, mapping, permissions, seller scope and availability without altering eligibility',async()=>{
+ const {explainPairs}=require('../services/tasks/routingDiagnostics');
+ const denied=()=>Object.assign(Error('not authorized'),{status:403});
+ const workers={w1:{Id:'w1',permissions:['tasks_view']},r1:{Id:'r1',permissions:['tasks_view','tasks_approve']},w2:{Id:'w2',permissions:['tasks_view','tasks_execute','adsreport_view']},r2:{Id:'r2',permissions:['tasks_view']},w3:{Id:'w3',permissions:['tasks_view','tasks_execute']}};
+ const access={actor:async(_tx,id)=>{if(!workers[id])throw denied();return workers[id];},assertPortfolio:user=>{if(user.Id==='r1')throw denied();}};
+ const portfolio=[{Id:'s1'}];
+ const candidates=[
+  {assigneeId:'w1',reviewerId:'r1',firstName:'First worker',reviewerFirst:'First supervisor'},
+  {assigneeId:'w2',reviewerId:'r2'},
+  {assigneeId:'w3',reviewerId:null},
+  {assigneeId:'inactive',reviewerId:'r1'}
+ ];
+ const result=await explainPairs({tx:{},access,candidates,portfolio,permissions:['adsreport_view'],assertAvailable:async ids=>{if(ids.includes('w2'))throw Object.assign(Error('paused'),{status:409});}});
+ const byCode=new Map(result.reasons.map(r=>[r.code,r]));
+ for(const code of ['EMPLOYEE_PERMISSION','SUPERVISOR_PERMISSION','SUPERVISOR_SCOPE','UNAVAILABLE','NO_SUPERVISOR','EMPLOYEE_ACCOUNT'])assert.ok(byCode.has(code),code);
+ assert.ok(byCode.get('EMPLOYEE_PERMISSION').examples.some(x=>x.includes('First worker')&&x.includes('tasks_execute')));
+ assert.ok(byCode.get('SUPERVISOR_PERMISSION').examples.some(x=>x.includes('tasks_approve')));
+ const pinned=await explainPairs({tx:{},access,candidates:[candidates[0]],portfolio,pinned:{workers:['another'],reviewer:'r1'},assertAvailable:async()=>{}});
+ assert.deepEqual(pinned.reasons.map(x=>x.code),['TEMPLATE_EMPLOYEE']);
+ const team=await explainPairs({tx:{},access,candidates:[{...candidates[1],reviewerMember:0}],team:true,assertAvailable:async()=>{}});
+ assert.ok(team.reasons.some(x=>x.code==='SUPERVISOR_TEAM'));
+});
+test('R35 seller diagnostics identify missing seller ownership versus no common employee',async()=>{
+ const {sellerDiagnostics}=require('../services/tasks/routingDiagnostics');
+ const portfolio=[{Id:'s1',Name:'Seller One'},{Id:'s2',Name:'Seller Two'}];
+ const makeTx=mapped=>{const q={input:()=>q,query:async()=>({recordsets:[mapped,[]]})};return {request:()=>q};};
+ const run=mapped=>sellerDiagnostics({tx:makeTx(mapped),sql,access:{},portfolio,permissions:[],pinned:null,assertAvailable:async()=>{}});
+ assert.deepEqual((await run([{SellerId:'s1'}])).reasons.map(r=>[r.code,r.examples]),[['NO_SELLER_OWNER',['Seller Two']]]);
+ assert.deepEqual((await run([{SellerId:'s1'},{SellerId:'s2'}])).reasons.map(r=>r.code),['NO_COMMON_OWNER']);
+});
+test('R35 optional diagnostics do not swallow infrastructure errors or accidentally admit self-review',async()=>{
+ const {explainPairs}=require('../services/tasks/routingDiagnostics');
+ const data={tx:{},candidates:[{assigneeId:'w',reviewerId:'w'}],portfolio:[],assertAvailable:async()=>{}};
+ await assert.rejects(explainPairs({...data,access:{actor:async()=>{throw Object.assign(Error('SQL unavailable'),{status:503});}}}),{status:503});
+ const result=await explainPairs({...data,access:{actor:async()=>({Id:'w',permissions:['*']}),assertPortfolio:()=>{}}});
+ assert.deepEqual(result.reasons.map(r=>r.code),['SELF_REVIEW']);
+});
