@@ -4,6 +4,7 @@ const { randomUUID } = require('node:crypto');
 const { id, invalid } = require('./contract');
 const { conflict } = require('./lifecycle');
 const { MAX_ATTEMPTS } = require('./runStore');
+const { canManageRuleTasks } = require('./ruleTasks');
 const { pagination } = require('../tasks/corePersistence');
 
 const missing = () => Object.assign(new Error('Run not found.'), { status: 404 });
@@ -45,6 +46,12 @@ function classifyFailure(error) {
   if (error.code === 'RULES_INTEGRITY' || error.code === 'RULES_SOURCE_INTEGRITY') {
     return { code: 'RULES_EVIDENCE_INTEGRITY', retryable: false };
   }
+  if (['RULES_TASK_ROUTE_UNAVAILABLE', 'RULES_TASK_ROUTE_AMBIGUOUS', 'RULES_TASK_ADMISSION_BLOCKED'].includes(error.code)) {
+    return { code: error.code, retryable: true };
+  }
+  if (['RULES_TASK_SUPERSEDED', 'RULES_TASK_SCOPE_CHANGED', 'RULES_TASK_IDENTITY_CHANGED', 'RULES_TASK_TEMPLATE_UNAVAILABLE'].includes(error.code)) {
+    return { code: error.code, retryable: false };
+  }
   if (error.status === 400) return { code: 'RULES_INVALID_INPUT', retryable: false };
   if (error.status === 503 || error.number === 1205 || error.code === 'ETIMEOUT') {
     return { code: 'RULES_TEMPORARILY_UNAVAILABLE', retryable: true };
@@ -52,7 +59,7 @@ function classifyFailure(error) {
   return { code: 'RULES_EXECUTION_ERROR', retryable: false };
 }
 
-function makeExecution({ sql, db, authorize, portfolio, allowedSources, loadRule, loadVersion, store, evaluateRun, generateId = randomUUID }) {
+function makeExecution({ sql, db, authorize, portfolio, allowedSources, loadRule, loadVersion, store, evaluateRun, ruleTasks, generateId = randomUUID }) {
   async function context(tx, actorId, ruleId, write) {
     const user = await authorize(tx, actorId, write);
     await store.ready(tx);
@@ -109,6 +116,18 @@ function makeExecution({ sql, db, authorize, portfolio, allowedSources, loadRule
     await portfolio(tx, user, version.config, true);
     if (!Number.isSafeInteger(run.admittedAtMs)) throw corrupt();
     const outcome = await evaluateRun(tx, sql, version.config, run.admittedAtMs);
+    if (version.config.action === 'CREATE_TASK') {
+      try {
+        Object.assign(outcome, await ruleTasks.apply(tx, { actorId: user.Id, run, config: version.config, items: outcome.items }));
+      } catch (cause) {
+        if ([400, 409].includes(cause.status) && !String(cause.code).startsWith('RULES_')) {
+          throw Object.assign(new Error('The task workflow could not accept this assignment.'), {
+            status: 409, code: 'RULES_TASK_ADMISSION_BLOCKED', cause,
+          });
+        }
+        throw cause;
+      }
+    }
     const completed = await store.complete(tx, run.id, token, outcome);
     if (!completed) throw corrupt();
     return completed;
@@ -122,8 +141,8 @@ function makeExecution({ sql, db, authorize, portfolio, allowedSources, loadRule
       const { user, rule } = await context(tx, actorId, ruleId, false);
       const run = await store.findById(tx, rule.r.Id, runId);
       if (!run) throw missing();
-      await pinned(tx, user, rule, run);
-      return getItems ? store.items(tx, run.id, page, limit) : publicRun(run, user.Id);
+      const version = await pinned(tx, user, rule, run);
+      return getItems ? store.items(tx, run.id, page, limit, version.config.action === 'CREATE_TASK') : publicRun(run, user.Id);
     });
   }
 
@@ -153,7 +172,7 @@ function makeExecution({ sql, db, authorize, portfolio, allowedSources, loadRule
     pagination(page, limit);
     return db.transaction(async tx => {
       const { user, rule } = await context(tx, actorId, ruleId, false);
-      const result = await store.list(tx, rule.r.Id, allowedSources(user), page, limit);
+      const result = await store.list(tx, rule.r.Id, allowedSources(user), page, limit, canManageRuleTasks(user));
       return { ...result, runs: result.runs.map(run => publicRun(run, user.Id)) };
     });
   }

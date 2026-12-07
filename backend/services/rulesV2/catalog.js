@@ -2,10 +2,10 @@
 
 const { featuredOfferWinSql } = require('../../utils/buyBoxUtils');
 const security = require('../sellerSecurity');
-const { evaluate, invalid } = require('./contract');
+const { evaluate, invalid, id } = require('./contract');
 const { byKey, catalog } = require('./sources/registry');
 const { resolveDates } = require('./sourceDates');
-const { receiptFor } = require('./actions');
+const { receiptFor, taskOptions } = require('./actions');
 
 const MAX = 10000;
 const SAMPLE = 100;
@@ -120,6 +120,7 @@ async function preview(tx, sql, config, now = Date.now()) {
 
 async function evaluateRun(tx, sql, config, now = Date.now()) {
   const receipt = receiptFor(config.action);
+  taskOptions(config.action, config.task, id);
   const fields = conditionFields(config.condition);
   const items = [];
   const summary = await evaluatePortfolio(tx, sql, config, now, (row, verdict) => {

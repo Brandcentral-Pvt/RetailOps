@@ -78,7 +78,7 @@ function makeTaskDetails({sql,getPool,resolveAccessProfile,security,explicitSell
    if(!found)throw conflict('Saved reporting settings unavailable.');
   }
   if(['R12','R13'].includes(profile.phase)&&portfolio.some(s=>s.MarketplaceSnapshot!=='amazon.in'))throw forbidden();
-  return {user,row,profile,definition:d.value,portfolio,scope};
+  return {user,row,profile,definition:d.value,portfolio,scope,ruleScoped:snapshot.ruleScope===true};
  }
  async function latest(tx,taskId){
   return (await tx.request().input('task',sql.VarChar(50),taskId).query(
@@ -91,11 +91,18 @@ function makeTaskDetails({sql,getPool,resolveAccessProfile,security,explicitSell
    const {row,profile,definition,user,scope}=c,workflowAvailable=env[profile.flag]==='true';
    const state=await runtime.currentState({transaction:tx,force:true});
    const sellers=(await tx.request().input('id',sql.VarChar(50),taskId).query("SELECT b.SellerId id,s.Name name,b.MarketplaceSnapshot marketplace FROM dbo.PemsTaskBrands b JOIN dbo.Sellers s ON s.Id=b.SellerId WHERE b.TaskInstanceId=@id ORDER BY s.Name,b.SellerId")).recordset;
+   // Only assigned identities are shared with the task viewer. The rule's
+   // condition values may require separate inventory, ads or accounting grants.
+   const ruleItems=c.ruleScoped?(await tx.request().input('id',sql.VarChar(50),taskId).query(`
+     SELECT i.CatalogId catalogId,i.Asin asin,i.Sku sku
+     FROM dbo.RulesV2TaskIncidents link JOIN dbo.RulesV2RunItems i
+       ON i.RunId=link.OpenedByRunId AND i.CatalogId=link.CatalogId AND i.SellerId=link.SellerId
+     WHERE link.TaskId=@id ORDER BY i.Ordinal;`)).recordset:null;
    const guided=guidedPolicy.guided(definition)?await guidedStorage.read(tx,sql,row,definition):null;
    const activities=guided?definition.activities.map((a,i)=>({...a,...guided.progress.activities[i]})):project(row,definition,await latest(tx,taskId));
    return {task:{id:row.Id,title:row.Title,status:row.Status,priority:row.Priority,dueAtUtc:row.DueDate,assignedTo:row.AssignedTo,assignedToName:[row.AssignedFirstName,row.AssignedLastName].filter(Boolean).join(' ')||null,reviewerId:row.ReviewerId,reviewerName:[row.ReviewerFirstName,row.ReviewerLastName].filter(Boolean).join(' ')||null,revision:row.ReplacementRevision,profileKey:row.ProfileKey},mode,
     template:{id:row.TemplateId,versionId:row.ReplacementVersionId,version:row.VersionNumber,name:definition.name,description:definition.description,sourceTaskId:profile.sourceTaskId,completion:definition.policy.completion?.criteria||null},
-    sellers,scope,activities,workflowAvailable,dailyInventoryAvailable:inventoryContext.available(c),sla:attentionPolicy.snapshot(row,definition),
+    ...(ruleItems?{ruleItems}:{}),sellers,scope,activities,workflowAvailable,dailyInventoryAvailable:inventoryContext.available(c),sla:attentionPolicy.snapshot(row,definition),
     ...(guided?{activityExecution:guidedPolicy.MODE,activityProgress:{ready:guided.progress.ready,missing:guided.progress.missing,done:guided.progress.done}}:{}),
     canUpdate:workflowAvailable&&state.mode!=='RETIRED'&&mode==='employee'&&row.Status==='IN_PROGRESS'&&grant(user,'tasks_execute'),
     link:policy.route(profile,mode,row.Id),progressMeaning:'EMPLOYEE_REPORTED_ONLY'};

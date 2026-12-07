@@ -1,0 +1,61 @@
+'use strict';
+
+const { createHash } = require('node:crypto');
+const { id } = require('./canonicalContracts');
+const { invalid } = require('./corePersistence');
+const { marketplaceSql } = require('../sellerSecurity');
+
+const MAX_ITEMS = 200;
+const PREFIX = 'rs05_';
+const PROFILES = Object.freeze(['MANAGEMENT_REQUEST', 'BUY_BOX_RECOVERY']);
+
+function taskError(code, message) { return Object.assign(new Error(message), { status: 409, code }); }
+
+function ruleScope({ ruleId, runId, versionId, sellerId, items }) {
+  [ruleId, runId, versionId, sellerId].forEach(id);
+  if (!Array.isArray(items) || !items.length || items.length > MAX_ITEMS) {
+    throw invalid('A rule task requires 1 to 200 matched catalog items for one seller.');
+  }
+  const keys = new Set();
+  const catalog = items.map(item => {
+    if (!item || item.verdict !== 'MATCHED' || item.sellerId !== sellerId ||
+        typeof item.asin !== 'string' || !/^[A-Z0-9]{10}$/.test(item.asin) || keys.has(item.catalogId)) {
+      throw taskError('RULES_TASK_SCOPE_CHANGED','Each task item must be a distinct matched catalog record with a valid ASIN for this seller.');
+    }
+    const catalogId = id(item.catalogId);
+    keys.add(catalogId);
+    return Object.freeze({ catalogId, sellerId, asin: item.asin });
+  });
+  catalog.sort((a,b) => a.catalogId < b.catalogId ? -1 : a.catalogId > b.catalogId ? 1 : 0);
+  const digest = createHash('sha256').update(JSON.stringify([ruleId, runId, versionId, sellerId, catalog])).digest('hex');
+  return { requestId: PREFIX + digest.slice(0, 40), catalog: Object.freeze(catalog) };
+}
+
+// Explicit binary comparison also checks the ASIN snapshot: a reused catalog
+// identity cannot silently point a rule task at a different item.
+const scopedMatch = `EXISTS (SELECT 1 FROM OPENJSON(@ruleItems)
+  WITH (catalogId varchar(50), sellerId varchar(50), asin nvarchar(100)) pin
+  WHERE pin.catalogId COLLATE Latin1_General_100_BIN2 = a.Id
+    AND pin.sellerId COLLATE Latin1_General_100_BIN2 = a.SellerId
+    AND pin.asin COLLATE Latin1_General_100_BIN2 = a.AsinCode)`;
+
+async function pinManagementCatalog(tx, sql, taskId, catalog) {
+  const result = await tx.request().input('task', sql.VarChar(50), taskId)
+    .input('ruleItems', sql.NVarChar(sql.MAX), JSON.stringify(catalog)).query(`
+      INSERT dbo.PemsTaskCatalogItems(Id,TaskInstanceId,SellerId,Marketplace,CatalogId,AsinCode,Brand,SignalCode)
+      SELECT REPLACE(CONVERT(varchar(36),NEWID()),'-',''),@task,a.SellerId,'amazon.in',a.Id,a.AsinCode,a.Brand,'RULE_MATCH'
+      FROM dbo.Asins a JOIN dbo.Sellers s ON s.Id=a.SellerId
+      WHERE s.IsActive=1 AND ${marketplaceSql('s')}='amazon.in' AND a.Status='Active'
+        AND ISNULL(a.SellerPauseOwned,0)=0 AND (NULLIF(LTRIM(RTRIM(a.Marketplace)),'') IS NULL OR ${marketplaceSql('a')}='amazon.in')
+        AND ${scopedMatch};
+      SELECT @@ROWCOUNT AS pinned;`);
+  if (result.recordset[0].pinned !== catalog.length) throw taskError('RULES_TASK_SCOPE_CHANGED','The matched catalog has changed before task creation.');
+}
+
+function oneRoute(candidates) {
+  if (!candidates.length) throw taskError('RULES_TASK_ROUTE_UNAVAILABLE','No eligible seller employee and supervisor. Check seller assignment, supervisor, permissions and availability.');
+  if (candidates.length !== 1) throw taskError('RULES_TASK_ROUTE_AMBIGUOUS','Several employee and supervisor pairs qualify. Pin the intended pair in the published template or update seller ownership.');
+  return candidates[0];
+}
+
+module.exports = { taskError, MAX_ITEMS, PREFIX, PROFILES, ruleScope, scopedMatch, pinManagementCatalog, oneRoute };

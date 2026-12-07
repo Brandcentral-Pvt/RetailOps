@@ -3,6 +3,7 @@
 const { pagination } = require('../tasks/corePersistence');
 const { marketplaceSql } = require('../sellerSecurity');
 const { guards } = require('../../migrations/150_rules_v2_execution');
+const { applyTaskIncidentsSql, taskLinkJoinSql, taskLinkColumnsSql } = require('./taskIncidents');
 
 const MAX_ATTEMPTS = 3;
 const LEASE_SECONDS = 120;
@@ -92,11 +93,14 @@ function makeRunStore(sql) {
       ${changedRow}`);
   }
 
-  function complete(tx, runId, token, { items, metadata }) {
+  function complete(tx, runId, token, outcome) {
+    const { items, metadata } = outcome;
+    const createsTasks = Object.hasOwn(outcome, 'newTaskLinks');
+    const request = run(tx, runId).input('token', sql.VarChar(50), token);
+    if (createsTasks) request.input('newTaskLinks', sql.NVarChar(sql.MAX), JSON.stringify(outcome.newTaskLinks));
     // The owning transaction rolls back results, receipts and summary together. A
     // worker overtaken by another lease never inserts, even if it finishes later.
-    return firstRun(run(tx, runId).input('token', sql.VarChar(50), token)
-      .input('items', sql.NVarChar(sql.MAX), JSON.stringify(items))
+    return firstRun(request.input('items', sql.NVarChar(sql.MAX), JSON.stringify(items))
       .input('metadata', sql.NVarChar(sql.MAX), JSON.stringify(metadata)), `${changed}
       IF EXISTS(SELECT 1 FROM dbo.RulesV2Runs WITH(UPDLOCK,HOLDLOCK)
           WHERE Id=@id AND Status='RUNNING' AND LeaseToken=@token) BEGIN
@@ -104,7 +108,7 @@ function makeRunStore(sql) {
           Ordinal int PRIMARY KEY,CatalogId varchar(50) NOT NULL,SellerId varchar(50) NOT NULL,
           Asin nvarchar(100),Sku nvarchar(255),Verdict varchar(10) NOT NULL,EvidenceJson nvarchar(max) NOT NULL,
           ActionKind varchar(12),
-          CHECK ((Verdict='MATCHED' AND ActionKind IS NOT NULL AND ActionKind='REPORT')
+          CHECK ((Verdict='MATCHED' AND ActionKind IS NOT NULL AND ActionKind='${createsTasks ? 'CREATE_TASK' : 'REPORT'}')
             OR (Verdict IN ('UNMATCHED','UNKNOWN') AND ActionKind IS NULL))
         );
         INSERT @itemsToSave(Ordinal,CatalogId,SellerId,Asin,Sku,Verdict,EvidenceJson,ActionKind)
@@ -115,8 +119,8 @@ function makeRunStore(sql) {
           ) i;
         INSERT dbo.RulesV2RunItems(RunId,Ordinal,CatalogId,SellerId,Asin,Sku,Verdict,EvidenceJson)
           SELECT @id,Ordinal,CatalogId,SellerId,Asin,Sku,Verdict,EvidenceJson FROM @itemsToSave;
-        INSERT dbo.RulesV2RunActions(RunId,CatalogId,ActionKind)
-          SELECT @id,CatalogId,ActionKind FROM @itemsToSave WHERE ActionKind IS NOT NULL;
+        ${createsTasks ? applyTaskIncidentsSql : `INSERT dbo.RulesV2RunActions(RunId,CatalogId,ActionKind)
+          SELECT @id,CatalogId,ActionKind FROM @itemsToSave WHERE ActionKind IS NOT NULL;`}
         UPDATE dbo.RulesV2Runs SET Status='SUCCEEDED',LeaseToken=NULL,LeaseUntilUtc=NULL,CompletedAtUtc=SYSUTCDATETIME(),
           MetadataJson=@metadata,Evaluated=counts.total,Matched=counts.matched,Unmatched=counts.unmatched,UnknownCount=counts.unknownCount
         OUTPUT inserted.Id INTO @changed
@@ -127,15 +131,16 @@ function makeRunStore(sql) {
       ${changedRow}`);
   }
 
-  async function list(tx, ruleId, allowedSourceKeys, page = 1, limit = 25) {
+  async function list(tx, ruleId, allowedSourceKeys, page = 1, limit = 25, allowTasks = false) {
     const { skip } = pagination(page, limit);
     const visible = `FROM dbo.RulesV2Runs r JOIN dbo.RulesV2Versions v ON v.RuleId=r.RuleId AND v.Version=r.RuleVersion
-      WHERE r.RuleId=@rule AND JSON_VALUE(v.ConfigJson,'$.source') IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@allowed))
+      WHERE r.RuleId=@rule AND (@allowTasks=1 OR JSON_VALUE(v.ConfigJson,'$.action')='REPORT')
+      AND JSON_VALUE(v.ConfigJson,'$.source') IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@allowed))
       AND EXISTS(SELECT 1 FROM OPENJSON(v.ConfigJson,'$.sellerIds'))
       AND NOT EXISTS (SELECT 1 FROM OPENJSON(v.ConfigJson,'$.sellerIds') j WHERE NOT EXISTS
         (SELECT 1 FROM dbo.Sellers s WHERE s.Id=j.value COLLATE DATABASE_DEFAULT AND ${marketplaceSql('s')}='amazon.in'))`;
     const result = await tx.request().input('rule', sql.VarChar(50), ruleId)
-      .input('allowed', sql.NVarChar(sql.MAX), JSON.stringify(allowedSourceKeys))
+      .input('allowTasks', sql.Bit, allowTasks).input('allowed', sql.NVarChar(sql.MAX), JSON.stringify(allowedSourceKeys))
       .input('skip', sql.Int, skip).input('take', sql.Int, limit).query(`
         SELECT COUNT_BIG(*) total ${visible};
         SELECT ${runColumns} ${visible} ORDER BY r.CreatedAtUtc DESC,r.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`);
@@ -146,13 +151,14 @@ function makeRunStore(sql) {
     return { runs, pagination: { page, limit, total: Number(result.recordsets[0][0].total) } };
   }
 
-  async function items(tx, runId, page = 1, limit = 25) {
+  async function items(tx, runId, page = 1, limit = 25, showTaskLinks = false) {
     const { skip } = pagination(page, limit);
     const result = await run(tx, runId).input('skip', sql.Int, skip).input('take', sql.Int, limit).query(`
       SELECT COUNT_BIG(*) total FROM dbo.RulesV2RunItems WHERE RunId=@id;
       SELECT i.Ordinal ordinal,i.CatalogId catalogId,i.SellerId sellerId,i.Asin asin,i.Sku sku,i.Verdict verdict,
-        i.EvidenceJson evidence,a.ActionKind [action] FROM dbo.RulesV2RunItems i
+        i.EvidenceJson evidence,a.ActionKind [action]${showTaskLinks ? ', ' + taskLinkColumnsSql : ''} FROM dbo.RulesV2RunItems i
         LEFT JOIN dbo.RulesV2RunActions a ON a.RunId=i.RunId AND a.CatalogId=i.CatalogId
+        ${showTaskLinks ? taskLinkJoinSql : ''}
         WHERE i.RunId=@id ORDER BY i.Ordinal OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`);
     return { items: result.recordsets[1].map(row => ({ ...row, evidence: JSON.parse(row.evidence) })),
       pagination: { page, limit, total: Number(result.recordsets[0][0].total) } };

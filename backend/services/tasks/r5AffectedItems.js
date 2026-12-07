@@ -51,8 +51,8 @@ async function assertSchema(tx){
 function uploadedPriceSql(schema,tableAlias){
  return schema?.UploadedPrice!=null?'TRY_CONVERT(decimal(18,2),'+tableAlias+'.UploadedPrice)':'CAST(NULL AS decimal(18,2))';
 }
-function catalogOfferWinSql(schema,alias){
- return featuredOfferWinSql(alias,{hasMerchantId:schema.FeaturedOfferMerchantId!=null,hasBuyBoxes:schema.BuyBoxes!=null});
+function catalogOfferWinSql(schema,alias,additionalMerchantIds){
+ return featuredOfferWinSql(alias,{hasMerchantId:schema.FeaturedOfferMerchantId!=null,hasBuyBoxes:schema.BuyBoxes!=null,additionalMerchantIds});
 }
 function indiaCatalogSql(schema,catalog,seller){
  const india=marketplaceSql(seller)+"='amazon.in'";

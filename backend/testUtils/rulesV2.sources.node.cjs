@@ -134,3 +134,30 @@ test('duplicate and out-of-portfolio evidence fail closed and oversized portfoli
   await assert.rejects(service.preview({ actorId: 'u', input: inventory }), { status: 400 });
   assert.equal(queries.some(q => q.statement.includes('WITH eligible AS')), false);
 });
+
+test('task rules pin exactly one published template and preserve REPORT configuration hashes', () => {
+  const task = { templateVersionId: 'published-1' };
+  const bound = normalize({ ...stock, action: 'CREATE_TASK', task });
+  assert.deepEqual(bound.task, task);
+  assert.deepEqual(decode({ ConfigJson: JSON.stringify(bound), ConfigHash: hash(bound), Name: bound.name }), bound);
+  for (const options of [
+    { action: 'REPORT', task }, { action: 'CREATE_TASK' }, { action: 'CREATE_TASK', task: { templateVersionId: 'all' } },
+    { action: 'CREATE_TASK', task: { ...task, reviewerId: 'someone' } },
+    { action: 'CREATE_TASK', task, sellerOverride: 's1' },
+  ]) assert.throws(() => normalize({ ...stock, ...options }), { status: 400 });
+});
+test('rule action discovery and previews respect both Tasks grants', async () => {
+  const input = { ...stock, action: 'CREATE_TASK', task: { templateVersionId: 'published-1' } };
+  for (const permissions of [grants, [...grants, 'tasks_manage'], [...grants, 'tasks_view']]) {
+    const { service, queries } = serviceFixture({ permissions });
+    const schema = await service.schema({ actorId: 'u' });
+    assert.deepEqual(schema.actions, ['REPORT']);
+    assert.equal(schema.taskAction, undefined);
+    await assert.rejects(service.preview({ actorId: 'u', input }), { status: 403 });
+    assert.equal(queries.some(q => q.statement.includes('SELECT TOP (10001)')), false);
+  }
+  const schema = await serviceFixture({ permissions: ['*'] }).service.schema({ actorId: 'u' });
+  assert.deepEqual(schema.actions, ['REPORT', 'CREATE_TASK']);
+  assert.deepEqual(schema.taskAction.profiles, ['MANAGEMENT_REQUEST', 'BUY_BOX_RECOVERY']);
+  assert.equal(schema.taskAction.maxItemsPerTask, 200);
+});

@@ -647,5 +647,57 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     trustedRev=(await svc.command(command('START',trustedRev,trusted.id))).revision;
     expect((await svc.command(command('SUBMIT',trustedRev,trusted.id))).jobCount).toBe(0);
   });
+  test('RS05 Buy Box recovery admits exactly the matched lost offer and preserves that scope at Start',async()=>{
+    const {issueRule}=require('../../services/tasks/r18AdmissionContext');
+    const {makePersistence}=require('../../services/tasks/corePersistence');
+    const db=makePersistence({sql,getPool:async()=>pool});
+    const draft=await studio.createDraft({actorId:'admin',...(version?{templateId:version.templateId}:{}),
+      requestId:'rs05-buybox-template',expectedRevision:0,definition:definition()});
+    await svc.publish({actorId:'admin',versionId:draft.id,requestId:'rs05-buybox-publish',expectedRevision:0});
+    await query(`INSERT dbo.Asins(Id,SellerId,AsinCode,Brand,Status,SellerPauseOwned,SoldBy,BuyBoxWin)
+      VALUES('rs05-selected','s1','B0RS050001',N'Brand','Active',0,N'Other Retailer',0),
+            ('rs05-outside','s1','B0RS050002',N'Brand','Active',0,N'Another Retailer',0),
+            ('rs05-owned','s1','B0RS050003',N'Brand','Active',0,N'Cocoblu Retail',0),
+            ('rs05-unknown','s1','B0RS050004',N'Brand','Active',0,NULL,0)`);
+    const item=(catalogId,asin)=>({verdict:'MATCHED',sellerId:'s1',catalogId,asin});
+    const selected=item('rs05-selected','B0RS050001');
+    const create=(items,versionId=draft.id)=>db.transaction(async tx=>{
+      const context=issueRule(tx,{ruleId:'rule',runId:'run',versionId,sellerId:'s1',items},new Date().toISOString());
+      return svc.assign({actorId:'admin',versionId,assigneeId:'worker',reviewerId:'reviewer',
+        sellerIds:['s1'],dueAtUtc:future(90),expectedRevision:0,requestId:context.requestId},context);
+    });
+    for(const ineligible of [item('rs05-owned','B0RS050003'),item('rs05-unknown','B0RS050004')]){
+      await expect(create([selected,ineligible])).rejects.toMatchObject({code:'RULES_TASK_SCOPE_CHANGED'});
+    }
+    const assigned=await create([selected]);
+    expect(assigned.itemCount).toBe(1);
+    const accepted=await svc.command(command('ACCEPT',assigned.revision,assigned.id));
+    const start=command('START',accepted.revision,assigned.id);
+    await svc.command(start);
+    expect((await svc.command(start)).replayed).toBe(true);
+    const view=await svc.workspace({actorId:'worker',taskId:assigned.id});
+    expect(view.summary.pinnedTotal).toBe(1);
+    expect(view.items.map(i=>i.catalogId)).toEqual(['rs05-selected']);
+    expect((await rows('SELECT MerchantIdsJson FROM dbo.PemsR5BuyBoxItems WHERE TaskInstanceId=@id',{id:assigned.id}))
+      .map(row=>JSON.parse(row.MerchantIdsJson))).toEqual([Object.keys(require('../../utils/buyBoxUtils').VENDORS).sort()]);
+    await require('../../migrations/148_featured_offer_merchant').up(pool,sql);
+    await query("IF COL_LENGTH('dbo.Asins','BuyBoxes') IS NULL ALTER TABLE dbo.Asins ADD BuyBoxes nvarchar(max) NULL");
+    const mapped=await studio.createDraft({actorId:'admin',templateId:draft.templateId,
+      requestId:'rs05-mapped-template',expectedRevision:0,definition:definition()});
+    await svc.publish({actorId:'admin',versionId:mapped.id,requestId:'rs05-mapped-publish',expectedRevision:0,verification:config()});
+    const outside=item('rs05-outside','B0RS050002');
+    await query("UPDATE dbo.Asins SET FeaturedOfferMerchantId='EXACTMERCH1' WHERE Id='rs05-outside'");
+    await expect(create([selected,outside],mapped.id)).rejects.toMatchObject({code:'RULES_TASK_SCOPE_CHANGED'});
+    for(const placeholder of ['UNKNOWN','?']){
+      await query("UPDATE dbo.Asins SET FeaturedOfferMerchantId=@merchant WHERE Id='rs05-outside'",{merchant:placeholder});
+      await expect(create([selected,outside],mapped.id)).rejects.toMatchObject({code:'RULES_TASK_SCOPE_CHANGED'});
+    }
+    await query("UPDATE dbo.Asins SET FeaturedOfferMerchantId=NULL,SoldBy=NULL,BuyBoxes=@boxes WHERE Id='rs05-outside'",
+      {boxes:JSON.stringify([{isBuyBoxWinner:true,sellerId:'EXACTMERCH1'}])});
+    await expect(create([selected,outside],mapped.id)).rejects.toMatchObject({code:'RULES_TASK_SCOPE_CHANGED'});
+    const mappedTask=await create([selected],mapped.id);
+    expect((await rows('SELECT MerchantIdsJson FROM dbo.PemsR5BuyBoxItems WHERE TaskInstanceId=@id',{id:mappedTask.id}))
+      .map(row=>JSON.parse(row.MerchantIdsJson))).toEqual([['EXACTMERCH1']]);
+  });
 });
 

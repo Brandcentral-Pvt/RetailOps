@@ -252,6 +252,7 @@ test('template-driven modal preserves worklist context and retries the exact act
  const calls=[];let update=null,revoked=false;
  const task={id:'task-1',profileKey:'BUY_BOX_RECOVERY',title:'Private scoped task 1',priority:'P2',status:'IN_PROGRESS',revision:3,dueAtUtc:'2026-12-04T12:00:00Z',assignedTo:'worker',reviewerId:'reviewer',versionId:'r5-v',verificationProviderEnabled:false};
  const activities=[{key:'ROW_21',title:'Buy Box analysis',instructions:'Check the exact intended seller offer.',required:true},{key:'ROW_23',title:'Support ticket',instructions:'Use the specialist case controls.',required:false}];
+ const ruleItems=[{catalogId:'catalog-1',asin:'B012345678',sku:'Assigned product SKU'}];
  const reply=(route,data,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify({success:status===200,data,error:status===503?'Unknown save result':'Access denied'})});
  await page.route('**/api/tasks-workspace/detail/tasks/task-1/activities',route=>{
    const body=route.request().postDataJSON();calls.push(body);
@@ -259,13 +260,16 @@ test('template-driven modal preserves worklist context and retries the exact act
    update={id:'update-1',activityKey:body.activityKey,versionId:'r5-v',revision:1,taskRevision:body.taskRevision,status:body.status,note:body.note,actorId:'worker',createdAtUtc:'2026-12-04T08:00:00Z'};
    return reply(route,update);
  });
- await page.route('**/api/tasks-workspace/detail/tasks/task-1?*',route=>revoked?reply(route,null,403):reply(route,{task,mode:'employee',template:{id:'r5',versionId:'r5-v',version:1,sourceTaskId:'DLY-002',name:'Buy Box recovery'},sellers:[{id:'s1',name:'Seller 1'}],activities:activities.map(a=>({...a,update:a.key===update?.activityKey?update:null})),canUpdate:true,workflowAvailable:true}));
+ await page.route('**/api/tasks-workspace/detail/tasks/task-1?*',route=>revoked?reply(route,null,403):reply(route,{task,mode:'employee',template:{id:'r5',versionId:'r5-v',version:1,sourceTaskId:'DLY-002',name:'Buy Box recovery'},sellers:[{id:'s1',name:'Seller 1'}],ruleItems,activities:activities.map(a=>({...a,update:a.key===update?.activityKey?update:null})),canUpdate:true,workflowAvailable:true}));
  await page.route('**/api/tasks-workspace/r5/buy-box/tasks/task-1?*',route=>reply(route,{task,sellers:[{id:'s1',name:'Seller 1'}],summary:{total:0,openItems:0,verified:0,escalated:0,excluded:0},items:[],pagination:{total:0,page:1,limit:50},businessOutcome:'AWAITING_VERIFICATION',submitted:null,reviews:[],escalations:[]}));
  await page.goto('/tasks/my-day');
  const row=page.getByRole('row').filter({has:page.getByText('Private scoped task 1',{exact:true})});
  await row.getByRole('link',{name:'Open',exact:true}).click();
  const dialog=page.getByRole('dialog');
  await expect(dialog.getByText('Check the exact intended seller offer.',{exact:true})).toBeVisible();
+ const products=dialog.getByRole('table',{name:'ASINs and SKUs assigned to this task'});
+ await expect(products.getByRole('cell',{name:'B012345678'})).toBeVisible();
+ await expect(products.getByRole('cell',{name:'Assigned product SKU'})).toBeVisible();
  await expect(page.getByTestId('r5-task-frame')).toBeAttached();
  await expect(dialog.getByText('Automatic recovery proof is unavailable')).toBeVisible();
  await expect(page).toHaveURL(/\/tasks\/my-day/);
@@ -281,6 +285,8 @@ test('template-driven modal preserves worklist context and retries the exact act
  revoked=true;
  await dialog.getByRole('button',{name:'Refresh task'}).click();
  await expect(dialog.getByText('You no longer have access to this task.')).toBeVisible();
+ await expect(products).toHaveCount(0);
+ await expect(dialog.getByText('Assigned product SKU',{exact:true})).toHaveCount(0);
  await expect(dialog.getByText('Use the specialist case controls.',{exact:true})).toHaveCount(0);
 });
 
