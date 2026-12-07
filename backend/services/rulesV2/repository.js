@@ -3,7 +3,7 @@ const c=require('./contract'),l=require('./lifecycle');
 const {randomUUID}=require('node:crypto');
 const {pagination}=require('../tasks/corePersistence');
 const missing=()=>Object.assign(new Error('Rule not found.'),{status:404});
-function makeRepository({sql,db,authorize,portfolio}){
+function makeRepository({sql,db,authorize,portfolio,allowedSources}){
  const req=(tx,id)=>tx.request().input('id',sql.VarChar(50),id);
  const shape=r=>({id:r.Id,state:r.State,revision:r.Revision,draftVersion:r.DraftVersion,publishedVersion:r.PublishedVersion,createdBy:r.CreatedBy,createdAtUtc:r.CreatedAtUtc,updatedAtUtc:r.UpdatedAtUtc,executionEnabled:false});
  async function ready(tx){
@@ -54,8 +54,18 @@ function makeRepository({sql,db,authorize,portfolio}){
  async function list({actorId,page=1,limit=25}){
   const p=pagination(page,limit);
   return db.transaction(async tx=>{
-   await authorize(tx,actorId,false);await ready(tx);
-   const result=await tx.request().input('skip',sql.Int,p.skip).input('take',sql.Int,p.limit).query('SELECT COUNT_BIG(*) total FROM dbo.RulesV2Rules; SELECT r.*,v.Name FROM dbo.RulesV2Rules r JOIN dbo.RulesV2Versions v ON v.RuleId=r.Id AND v.Version=r.DraftVersion ORDER BY r.UpdatedAtUtc DESC,r.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;');
+   const user=await authorize(tx,actorId,false);await ready(tx);
+   // Filter both live pointers before counting or paging, including a rule whose
+   // published version still reads a restricted source after its draft was edited.
+   const visible = `FROM dbo.RulesV2Rules r
+    JOIN dbo.RulesV2Versions v ON v.RuleId=r.Id AND v.Version=r.DraftVersion
+    LEFT JOIN dbo.RulesV2Versions p ON p.RuleId=r.Id AND p.Version=r.PublishedVersion
+    WHERE JSON_VALUE(v.ConfigJson,'$.source') IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@allowed))
+      AND (r.PublishedVersion IS NULL OR JSON_VALUE(p.ConfigJson,'$.source') IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@allowed)))`;
+   const result=await tx.request().input('skip',sql.Int,p.skip).input('take',sql.Int,p.limit)
+    .input('allowed',sql.NVarChar(sql.MAX),JSON.stringify(allowedSources(user)))
+    .query(`SELECT COUNT_BIG(*) total ${visible};
+      SELECT r.*,v.Name ${visible} ORDER BY r.UpdatedAtUtc DESC,r.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`);
    return {rules:result.recordsets[1].map(r=>({...shape(r),name:r.Name})),pagination:{page,limit,total:Number(result.recordsets[0][0].total)}};
   });
  }

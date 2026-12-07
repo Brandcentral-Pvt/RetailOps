@@ -1,0 +1,136 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { normalize } = require('../services/rulesV2/contract');
+const { decode, hash } = require('../services/rulesV2/lifecycle');
+const { resolveDates } = require('../services/rulesV2/sourceDates');
+const { makeService } = require('../services/rulesV2/service');
+const { sources } = require('../services/rulesV2/sources/registry');
+
+const stock = { name: 'Stock rule', source: 'AMAZON_CATALOG', sellerIds: ['s2', 's1'],
+  condition: { field: 'stock', operator: 'eq', value: 0 }, action: 'REPORT' };
+const inventory = { ...stock, sellerIds: ['s1'], source: 'PUBLISHED_INVENTORY', snapshot: { maxAgeDays: 1 },
+  condition: { field: 'brandQuantity', operator: 'eq', value: 0 } };
+const gms = { ...stock, sellerIds: ['s1'], source: 'GMS_SALES', window: { days: 3 },
+  condition: { field: 'gmsOrderedUnits', operator: 'gt', value: 10 } };
+const pricing = { ...inventory, source: 'ACCOUNTING_PRICING', baselineVersionId: 'v7',
+  condition: { field: 'approvedPaise', operator: 'gt', value: 0 } };
+const grants = ['rules_view', 'asinmanager_view'];
+const identity = { Id: 'u', IsActive: true, RoleActive: true };
+const seller = { Id: 's1', IsActive: true, Marketplace: 'amazon.in' };
+
+function serviceFixture({ permissions = grants, role = 'admin', sellers = [seller], rows = [], evidence = [] } = {}) {
+  const queries = [];
+  class Transaction {
+    async begin() {}
+    async commit() {}
+    async rollback() {}
+    request() {
+      const parameters = {};
+      return {
+        input(name, _type, value) { parameters[name] = value; return this; },
+        async query(statement) {
+          queries.push({ statement, parameters });
+          if (statement.includes('FROM dbo.Users U')) return { recordset: [identity] };
+          if (statement.includes('s.IsActive FROM dbo.Sellers s WITH')) return { recordset: sellers };
+          if (statement.includes('SELECT TOP (10001)')) return { recordset: rows.map(row => ({ ...row })) };
+          if (statement.includes('WITH eligible AS')) return { recordset: evidence };
+          throw Error('Unexpected fixture query: ' + statement);
+        },
+      };
+    }
+  }
+  const sql = { Transaction, ISOLATION_LEVEL: { SERIALIZABLE: 4 }, Char: n => n, VarChar: n => n, NVarChar: n => n, Int: 1 };
+  return { queries, service: makeService({ sql, getPool: async () => ({}),
+    resolveAccessProfile: async () => ({ permissions, role: { Name: role } }) }) };
+}
+
+test('the deployed RS02 catalog config retains its exact hash and decodes intact', () => {
+  const config = normalize(stock);
+  const expected = '9d9f1cd9b855858f9aab71d19d8b1466b3bdb4bda915d7a7c8c952a9fe6ad38c';
+  assert.equal(hash(config), expected);
+  assert.deepEqual(decode({ ConfigJson: JSON.stringify(config), Name: config.name, ConfigHash: expected }), config);
+});
+
+test('fixed and relative calendar windows resolve across the India midnight, leap day and year boundary', () => {
+  const before = Date.parse('2024-03-01T18:29:59.999Z'), after = before + 1;
+  assert.deepEqual(resolveDates(gms, before), { startDate: '2024-02-27', endDate: '2024-02-29', previousStartDate: '2024-02-24', previousEndDate: '2024-02-26' });
+  assert.deepEqual(resolveDates(gms, after), { startDate: '2024-02-28', endDate: '2024-03-01', previousStartDate: '2024-02-25', previousEndDate: '2024-02-27' });
+  assert.equal(resolveDates(inventory, after).asOfDate, '2024-03-02');
+  assert.equal(resolveDates({ window: { days: 1, endDate: '2024-01-01' } }, after).previousStartDate, '2023-12-31');
+  for (const cfg of [
+    { window: { days: 2, endDate: '2024-03-02' } }, { snapshot: { maxAgeDays: 0, asOfDate: '2024-03-03' } },
+    { window: { days: 90, endDate: '0001-01-02' } }, { snapshot: { maxAgeDays: 4, asOfDate: '0001-01-05' } },
+  ]) assert.throws(() => resolveDates(cfg, after), { status: 400 });
+});
+
+test('source contracts reject mixed fields, invalid windows and unpinned pricing', () => {
+  for (const input of [inventory, gms, pricing]) {
+    const config = normalize(input);
+    assert.deepEqual(decode({ ConfigJson: JSON.stringify(config), Name: config.name, ConfigHash: hash(config) }), config);
+  }
+  for (const input of [
+    { ...inventory, condition: stock.condition }, { ...stock, snapshot: { maxAgeDays: 2 } },
+    { ...inventory, snapshot: { maxAgeDays: -1 } }, { ...pricing, baselineVersionId: 'all' },
+    { ...gms, window: { days: 91 } }, { ...gms, window: { days: 1, endDate: '2023-02-29' } },
+    { ...gms, window: { days: 1, previousStartDate: '2020-01-01' } }, { ...gms, window: undefined },
+    { ...gms, condition: { field: ['gmsOrderedUnits'], operator: 'gt', value: 2 } },
+  ]) assert.throws(() => normalize(input), { status: 400 });
+});
+
+test('schema lists only authorized data sources and keeps SQL private', async () => {
+  const limited = await serviceFixture().service.schema({ actorId: 'u' });
+  assert.deepEqual(limited.sources.map(s => s.key), ['AMAZON_CATALOG', 'LISTING_QUALITY']);
+  const admin = await serviceFixture({ permissions: ['*'] }).service.schema({ actorId: 'u' });
+  assert.equal(admin.sources.length, 6);
+  assert.equal(new Set(sources.map(source => source.key)).size, 6);
+  assert.equal(admin.sources.some(s => 'query' in s), false);
+  assert.deepEqual(admin.sources.find(s => s.key === gms.source).window.days, [1, 90]);
+  for (const source of sources) assert.ok(Object.keys(source.fields).length);
+});
+
+test('revoked grants, mixed seller aliases, inactive sellers and wrong marketplaces stop before evidence is read', async () => {
+  for (const [opts, input] of [
+    [{}, inventory], [{ permissions: [...grants, 'tasks_view'] }, pricing],
+    [{ permissions: ['*'], role: 'brand_manager' }, inventory],
+    [{ permissions: ['*'] }, { ...inventory, sellerIds: ['s1', 'S1'] }],
+    [{ permissions: ['*'], sellers: [{ ...seller, IsActive: false }] }, gms],
+    [{ permissions: ['*'], sellers: [{ ...seller, Marketplace: 'myntra' }] }, gms],
+  ]) {
+    const { service, queries } = serviceFixture(opts);
+    await assert.rejects(service.preview({ actorId: 'u', input }), { status: 403 });
+    assert.equal(queries.some(q => q.statement.includes('SELECT TOP (10001)')), false);
+  }
+});
+
+test('preview preserves zero, absent and missing evidence and binds exact calendar strings', async () => {
+  const rows = ['c1', 'c2', 'c3'].map(catalogId => ({ catalogId, sellerId: 's1', asin: 'A', sku: catalogId }));
+  const opts = { permissions: ['*'], rows, evidence: [{ catalogId: 'c1', brandQuantity: 0 }, { catalogId: 'c2', brandQuantity: 3 }] };
+  const { service, queries } = serviceFixture(opts);
+  const input = { ...inventory, snapshot: { asOfDate: '2024-02-29', maxAgeDays: 0 } };
+  const result = await service.preview({ actorId: 'u', input });
+  assert.deepEqual([result.evaluated, result.matched, result.unmatched, result.unknown], [3, 1, 1, 1]);
+  assert.equal(result.source, 'PUBLISHED_INVENTORY');
+  assert.equal(result.liveProof, false);
+  assert.equal(result.sample[0].brandQuantity, 0);
+  const query = queries.at(-1);
+  assert.equal(query.parameters.asOfDateIso, '2024-02-29');
+  assert.equal(query.parameters.maxAgeDays, 0);
+  assert.deepEqual(JSON.parse(query.parameters.ids), ['s1']);
+  assert.equal(result.timeZone, 'Asia/Kolkata');
+  const missing = await service.preview({ actorId: 'u', input: { ...input, condition: { field: 'brandQuantity', operator: 'missing' } } });
+  assert.deepEqual(missing.sample.map(r => r.catalogId), ['c3']);
+  assert.equal(missing.sample[0].brandQuantity, null);
+});
+
+test('duplicate and out-of-portfolio evidence fail closed and oversized portfolios skip the source query', async () => {
+  const row = { catalogId: 'c1' };
+  for (const evidence of [[row, row], [{ catalogId: 'outside' }]]) {
+    const { service } = serviceFixture({ permissions: ['*'], rows: [row], evidence });
+    await assert.rejects(service.preview({ actorId: 'u', input: inventory }), { code: 'RULES_SOURCE_INTEGRITY' });
+  }
+  const { service, queries } = serviceFixture({ permissions: ['*'], rows: Array(10001).fill(row) });
+  await assert.rejects(service.preview({ actorId: 'u', input: inventory }), { status: 400 });
+  assert.equal(queries.some(q => q.statement.includes('WITH eligible AS')), false);
+});
