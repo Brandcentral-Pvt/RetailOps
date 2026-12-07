@@ -18,7 +18,7 @@ function makeService({sql,getPool,resolveAccessProfile}){
   return db.transaction(async tx=>{
    const user=await access.actor(tx,actorId);assertCapability(user,'rules_view');
    // First release is restricted to unrestricted administrators with catalog permission.
-   security.assertGlobal(user);assertCapability(user,'asin_view');
+   security.assertGlobal(user);assertCapability(user,'asinmanager_view');
    const sellers=(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(config.sellerIds)).query(
     'SELECT s.Id,s.Marketplace,s.IsActive FROM dbo.Sellers s WITH(HOLDLOCK) JOIN OPENJSON(@ids) j ON j.value COLLATE DATABASE_DEFAULT=s.Id'
    )).recordset;
