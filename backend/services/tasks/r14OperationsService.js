@@ -91,8 +91,24 @@ function makeOperationsR14({sql,getPool,resolveAccessProfile,security,explicitSe
      "CREATE UNIQUE CLUSTERED INDEX IX_R14Selected ON #R14Selected(Id);";
    return {p,base};
  }
- const taskProjection="Id id,ProfileKey profileKey,Title title,Priority priority,Status status,AssignedTo assignedTo,ReviewerId reviewerId,DueDate dueAtUtc,ReplacementRevision revision,SellerCount sellerCount,Overdue overdue";
- const taskOrder=" ORDER BY Overdue DESC,CASE Priority WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 WHEN 'P3' THEN 3 WHEN 'P4' THEN 4 ELSE 5 END,CASE WHEN DueDate IS NULL THEN 1 ELSE 0 END,DueDate,Id";
+ // Resolve display metadata only AFTER whole-portfolio authorization and
+ // pagination. Join the current assignee/reviewer IDs, not stale snapshots.
+ // Single-seller names come from the scoped seller, never from an ASIN brand.
+ const taskOrder=" ORDER BY t.Overdue DESC,CASE t.Priority WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 WHEN 'P3' THEN 3 WHEN 'P4' THEN 4 ELSE 5 END,CASE WHEN t.DueDate IS NULL THEN 1 ELSE 0 END,t.DueDate,t.Id";
+ function worklistPage(internalReady){
+   return ";WITH workPage AS (SELECT t.* FROM #R14Selected t"+taskOrder+" OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY) "+
+     "SELECT t.Id id,t.ProfileKey profileKey,t.Title title,t.Priority priority,t.Status status,t.AssignedTo assignedTo,t.ReviewerId reviewerId,t.DueDate dueAtUtc,t.ReplacementRevision revision,t.SellerCount sellerCount,t.Overdue overdue,"+
+     "NULLIF(LTRIM(RTRIM(CONCAT(LTRIM(RTRIM(w.FirstName)),' ',LTRIM(RTRIM(w.LastName))))),'') assigneeName,"+
+     "NULLIF(LTRIM(RTRIM(CONCAT(LTRIM(RTRIM(r.FirstName)),' ',LTRIM(RTRIM(r.LastName))))),'') reviewerName,"+
+     "CASE WHEN s.Id IS NOT NULL THEN COALESCE(NULLIF(LTRIM(RTRIM(s.Name)),''),NULLIF(LTRIM(RTRIM(b.SellerName)),'')) END sellerName,"+
+     (internalReady?"COALESCE(NULLIF(LTRIM(RTRIM(tm.Name)),''),NULLIF(LTRIM(RTRIM(i.TeamName)),'')) teamName ":"CAST(NULL AS nvarchar(200)) teamName ")+
+     "FROM workPage t LEFT JOIN dbo.Users w ON w.Id=t.AssignedTo LEFT JOIN dbo.Users r ON r.Id=t.ReviewerId "+
+     "LEFT JOIN dbo.PemsTaskBrands b ON b.TaskInstanceId=t.Id AND t.SellerCount=1 "+
+     "LEFT JOIN #R14Allowed a ON a.Id=b.SellerId AND a.MarketNormalized=b.MarketplaceSnapshot "+
+     "LEFT JOIN dbo.Sellers s ON s.Id=a.Id "+
+     (internalReady?"LEFT JOIN dbo.PemsTaskInternalScopes i ON i.TaskId=t.Id AND t.SellerCount=0 LEFT JOIN dbo.Teams tm ON tm.Id=i.TeamId ":"")+
+     taskOrder+";";
+ }
  const actionSql=`
  CREATE TABLE #R14Actions(ActionKey nvarchar(160) COLLATE DATABASE_DEFAULT NOT NULL,Kind varchar(30) COLLATE DATABASE_DEFAULT NOT NULL,TaskId varchar(50) COLLATE DATABASE_DEFAULT NOT NULL,SellerId varchar(50) COLLATE DATABASE_DEFAULT NULL,OwnerId varchar(50) COLLATE DATABASE_DEFAULT NULL,DueAt datetime2(3) NULL,State varchar(60) COLLATE DATABASE_DEFAULT NOT NULL,SourceLabel nvarchar(150) COLLATE DATABASE_DEFAULT NOT NULL);
  INSERT #R14Actions
@@ -175,7 +191,7 @@ function makeOperationsR14({sql,getPool,resolveAccessProfile,security,explicitSe
      const {p,base}=scopeRequest(tx,user,f,now,state.epoch,exporting,internalReady);
      const counts="SELECT COUNT_BIG(*) total,COUNT_BIG(CASE WHEN Status NOT IN"+terminal+" THEN 1 END) openCount,COUNT_BIG(CASE WHEN Status='SUBMITTED' THEN 1 END) awaitingReview,COUNT_BIG(CASE WHEN Status='APPROVED' THEN 1 END) approved,COUNT_BIG(CASE WHEN Overdue=1 THEN 1 END) overdue,COUNT_BIG(CASE WHEN Status='REWORK' THEN 1 END) rework,COUNT_BIG(CASE WHEN Status NOT IN"+terminal+" AND (ReviewerId IS NULL OR ReviewerId=AssignedTo) THEN 1 END) routingRequired FROM #R14Scope;";
      const result=await p.query(base+counts+"SELECT ProfileKey profileKey,COUNT_BIG(*) total,COUNT_BIG(CASE WHEN Status NOT IN"+terminal+" THEN 1 END) openCount,COUNT_BIG(CASE WHEN Status='SUBMITTED' THEN 1 END) awaitingReview,COUNT_BIG(CASE WHEN Status='APPROVED' THEN 1 END) approved,COUNT_BIG(CASE WHEN Overdue=1 THEN 1 END) overdue FROM #R14Scope GROUP BY ProfileKey;"+
-       "SELECT COUNT_BIG(*) total FROM #R14Selected;SELECT "+taskProjection+" FROM #R14Selected"+taskOrder+" OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;"+
+       "SELECT COUNT_BIG(*) total FROM #R14Selected;"+worklistPage(internalReady)+
        (exporting?'':actionSql+
        "SELECT COUNT_BIG(*) total,COUNT_BIG(CASE WHEN DueAt<@now THEN 1 END) overdue,COUNT_BIG(CASE WHEN OwnerId IS NULL THEN 1 END) unowned FROM #R14Queue WHERE @queue='ALL' OR Kind=@queue;"+
        "SELECT Kind kind,COUNT_BIG(*) total,COUNT_BIG(CASE WHEN DueAt<@now THEN 1 END) overdue FROM #R14Queue GROUP BY Kind;"+
