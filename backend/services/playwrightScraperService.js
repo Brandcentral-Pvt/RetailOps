@@ -326,7 +326,7 @@ class PlaywrightScraperService {
             const response=await page.goto('https://www.amazon.in/dp/'+asin,{waitUntil:'domcontentloaded',timeout:20000});
             if(!response||response.status()!==200||response.fromServiceWorker())throw new Error('PAGE_UNAVAILABLE');
             await page.waitForSelector('#productTitle',{timeout:8000});
-            const offer=await page.evaluate(readPageFeaturedOffer,asin);
+            const offer=await page.evaluate(readPageFeaturedOffer,{asin,strict:true});
             if(!offer.merchantId)throw new Error('MISSING_MERCHANT_ID');
             return {asin,merchantId:offer.merchantId,startedAtUtc,observedAtUtc:new Date().toISOString(),source:'AMAZON_IN_PRODUCT_PAGE'};
         } finally {
