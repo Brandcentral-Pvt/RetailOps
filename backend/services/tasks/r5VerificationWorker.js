@@ -17,7 +17,8 @@ const enabled=()=>process.env.TASKS_R5_BUY_BOX_ENABLED==='true';
 // This reports the actual bundled production wiring, not an environment flag.
 // No trusted adapter is installed in this revision. Future approved adapters
 // must be explicitly passed into startWorker and report their reviewed identity.
-const providerConfiguration=()=>({installed:false,adapterKey:null,reason:'NO_APPROVED_R5_PROVIDER_ADAPTER'});
+const trustedProvider=require('./r5TrustedProvider');
+const providerConfiguration=()=>trustedProvider.configuration();
 const providerEnabled=()=>process.env.TASKS_R5_TRUSTED_PROVIDER_ENABLED==='true';
 const noProvider={async verifyOffer(){return {status:'UNAVAILABLE',diagnostic:'NO_APPROVED_PROVIDER_ADAPTER'};}};
 const bounded=message=>String(message||'VERIFICATION_UNAVAILABLE').replace(/[^A-Z0-9_]/g,'_').slice(0,70);
@@ -315,7 +316,7 @@ let worker,stopped=false,active=false,timer;
 function startWorker({logger=require('../../utils/logger'),intervalMs=60000}={}){
   if(worker||!enabled()||stopped)return false;
   const db=require('../../database/db');
-  worker=makeVerificationR5({...db,resolveAccessProfile:require('../accessProfileService').resolveAccessProfile,
+  worker=makeVerificationR5({...db,provider:trustedProvider.makeProvider(),resolveAccessProfile:require('../accessProfileService').resolveAccessProfile,
     security:require('../sellerSecurity'),explicitSeller:require('../adsCanonicalScope').explicitSeller});
   async function tick(){
     if(active||!enabled())return;

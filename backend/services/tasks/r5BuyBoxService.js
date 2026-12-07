@@ -9,7 +9,7 @@ const { randomUUID } = require('node:crypto');
 const policy=require('./r5BuyBoxPolicy');
 const affected=require('./r5AffectedItems');
 const contracts=require('./canonicalContracts');
-const {isBuyBoxWinner}=require('../../utils/buyBoxUtils');
+const {VENDORS}=require('../../utils/buyBoxUtils');
 const { makeAccess,assertCapability,assertTask,grant }=require('./currentAccess');
 const { makePersistence,error,invalid,conflict,missing,forbidden,pagination }=require('./corePersistence');
 const { makeControl }=require('../taskRuntimeControl');
@@ -150,7 +150,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       const state=await runtime.currentState({transaction:tx,force:true});
       return {enabled:true,profileKey:'BUY_BOX_RECOVERY',renderer:'BUY_BOX_RECOVERY_V1',
         admissionReady:state.mode==='OPEN',runtimeMode:state.mode,
-        trustedProofAdapter:false /* No approved provider adapter is installed */};
+        trustedProofAdapter:require('./r5TrustedProvider').configuration().installed};
     });
   }
   async function publish({actorId,versionId,requestId,expectedRevision,verification}){
@@ -293,16 +293,9 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         AND LEN(a.AsinCode)=10 AND a.AsinCode NOT LIKE '%[^A-Z0-9]%'
         AND COALESCE(${affected.catalogOfferWinSql(catalogSchema,'a')},a.BuyBoxWin,0)=0
       ORDER BY a.SellerId,a.Id;`)).recordset;
-    // Exclude items where an authorized seller already holds the Buy Box — no issue to recover.
-    const filteredCandidates=candidates.filter(c=>{
-      try{
-        const boxes=JSON.parse(c.buyBoxes||'[]');
-        if(boxes.some(b=>b.isBuyBoxWinner&&isBuyBoxWinner(b.seller)))return false;
-      }catch{} // ignore malformed JSON; rely on BuyBoxWin column filter
-      return true;
-    });
+    const filteredCandidates=candidates; // SQL already applies exact merchant ID precedence.
     if(filteredCandidates.length>2500)throw invalid('More than 2500 reported or unknown Buy Box issues. Split the seller assignment.');
-    await pinCatalog(tx,row.Id,filteredCandidates,scope.map(x=>({sellerId:x.sellerId,merchantIds:[]})),row.config.context);
+    await pinCatalog(tx,row.Id,filteredCandidates,scope.map(x=>({sellerId:x.sellerId,merchantIds:Object.keys(VENDORS).sort()})),row.config.context);
     return {checked:scope.reduce((n,x)=>n+Number(x.eligible),0),reportedOrUnknown:filteredCandidates.length,source:'RETAILOPS_CATALOG_SIGNAL_ONLY'};
   }
   async function assign({actorId,requestId,expectedRevision,versionId,assigneeId,reviewerId,sellerIds,dueAtUtc}, scheduled=null){
@@ -465,7 +458,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         revision:row.ReplacementRevision,versionId:row.ReplacementVersionId,
         policyHash:row.ConfigHash,verificationDelayMinutes:row.config.verificationDelayMinutes,
         catalogMonitoring:row.config.catalogMonitoring===true,
-        trustedProofRequired:true,verificationProviderEnabled:false /* No approved provider adapter is installed */},
+        trustedProofRequired:true,verificationProviderEnabled:require('./r5TrustedProvider').configuration().installed},
         sellers:names,
         summary,items,filters:f,pagination:{page,limit,total},submitted,reviews,escalations,businessOutcome};
     });
@@ -545,7 +538,8 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
           WHERE i.TaskInstanceId=@task ORDER BY i.SellerId,i.AsinCode,i.Id;`)).recordset;
         if(!pins.length&&!row.config.catalogMonitoring)throw invalid('Monitoring must have a nonempty eligible pinned catalog.');
         const items=pins.filter(pin=>pin.visible);
-        if(items.some(item=>item.needsAction))throw invalid('Every unknown or affected ASIN needs a diagnosis or documented waiting action.');
+        const missingActions=items.filter(item=>item.needsAction);
+        if(missingActions.length)throw invalid(`${missingActions.length} affected ASIN(s) need a saved resolution action before submission. First pending: ${missingActions.slice(0,5).map(item=>item.AsinCode).join(', ')}. Use the Action required filter.`);
         const snapshot=items.map(i=>({itemId:i.Id,sellerId:i.SellerId,marketplace:i.Marketplace,
           catalogId:i.CatalogId,asin:i.AsinCode,merchantIds:JSON.parse(i.MerchantIdsJson),
           baselineObservationId:i.BaselineObservationId||null,actionId:i.ActionId||null,
