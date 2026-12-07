@@ -28,6 +28,8 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
+      - name: Verify the frontend and backend SheetJS install sources
+        run: node --test scripts/sheetjs-install.test.mjs
       - name: Install
         id: install
         run: npm ci --no-audit --no-fund

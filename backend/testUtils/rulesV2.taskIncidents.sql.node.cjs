@@ -14,7 +14,7 @@ test('RS05 SQL task lineage, repeated matches, definitive recovery, stale runs a
   const admin = await new sql.ConnectionPool(config).connect();
   let pool;
   try {
-    await admin.request().query('CREATE DATABASE [' + database + ']');
+    await admin.request().query('CREATE DATABASE [' + database + '] COLLATE SQL_Latin1_General_CP1_CI_AS');
     pool = await new sql.ConnectionPool({ ...config, database }).connect();
     await pool.request().query(`
       CREATE TABLE dbo.SchemaMigrations(Name nvarchar(255) PRIMARY KEY);
@@ -39,10 +39,11 @@ test('RS05 SQL task lineage, repeated matches, definitive recovery, stale runs a
     const reportHash = 'a'.repeat(64), taskHash = 'b'.repeat(64);
     await pool.request().input('report', sql.Char(64), reportHash).input('task', sql.Char(64), taskHash).query(`
       INSERT dbo.RulesV2Rules(Id,CreatedBy,State,Revision,DraftVersion,PublishedVersion)
-        VALUES('report','u','ACTIVE',3,1,1),('task','u','ACTIVE',3,1,1);
+        VALUES('report','u','ACTIVE',3,1,1),('task','u','ACTIVE',3,1,1),('case','u','ACTIVE',3,1,1);
       INSERT dbo.RulesV2Versions(RuleId,Version,Name,ConfigJson,ConfigHash,CreatedBy) VALUES
         ('report',1,'Stock report','{"action":"REPORT"}',@report,'u'),
-        ('task',1,'Task rule','{"action":"CREATE_TASK","task":{"templateVersionId":"tv"}}',@task,'u');
+        ('task',1,'Task rule','{"action":"CREATE_TASK","task":{"templateVersionId":"tv"}}',@task,'u'),
+        ('case',1,'Malformed action','{"action":"report"}',@report,'u');
     `);
     function claim(id, ruleId = 'task') {
       return db.transaction(tx => store.createClaim(tx, { id, ruleId, revision: 3, version: 1,
@@ -66,12 +67,31 @@ test('RS05 SQL task lineage, repeated matches, definitive recovery, stale runs a
     await db.transaction(tx => store.complete(tx, 'preexisting', 'token-preexisting', {
       metadata, items: [{ ...a, action: 'REPORT' }],
     }));
+    // Verify this database reproduces the comparison rejected by production.
+    await assert.rejects(pool.request().query(`SELECT a.ActionKind FROM dbo.RulesV2RunActions a
+      JOIN dbo.RulesV2Runs r ON r.Id=a.RunId
+      JOIN dbo.RulesV2Versions v ON v.RuleId=r.RuleId AND v.Version=r.RuleVersion
+      WHERE ISNULL(JSON_VALUE(v.ConfigJson,'$.action'),'')<>a.ActionKind`), { number: 468 });
     await migration.up(pool);
+    // Recreate the partial schema left when the final DDL batch fails.
+    await pool.request().query('DROP TRIGGER dbo.TR_RulesV2RunActions_TaskLink');
     await migration.up(pool);
     await pool.request().query("INSERT dbo.SchemaMigrations VALUES ('151_rules_v2_tasks.js')");
     await db.transaction(tx => incidents.ready(tx));
     assert.equal((await read('preexisting')).items[0].action, 'REPORT');
     assert.equal((await read('preexisting')).items[0].taskId ?? null, null);
+
+    // Newly written REPORT receipts still work, but mismatched action casing
+    // must be rejected even on a case-insensitive database.
+    const writeReport = runId => db.transaction(tx => store.complete(tx, runId, 'token-' + runId, {
+      metadata, items: [{ ...a, action: 'REPORT' }],
+    }));
+    await claim('new-report', 'report');
+    assert.equal((await writeReport('new-report')).matched, 1);
+    await claim('case-only', 'case');
+    await assert.rejects(writeReport('case-only'), err =>
+      [err, ...(err.precedingErrors || [])].some(e => e.number === 54034));
+    assert.equal((await read('case-only')).pagination.total, 0);
 
     await claim('old');
     // Ensure SQL datetime2(3) records a strictly later admission.
