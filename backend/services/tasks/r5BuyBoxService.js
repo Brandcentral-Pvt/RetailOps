@@ -241,7 +241,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       INSERT dbo.PemsR5BuyBoxItems(Id,TaskInstanceId,SellerId,Marketplace,CatalogId,
         AsinCode,MerchantIdsJson,BaselineObservationId,AvailabilityStatus,CurrentPrice,ChannelPrice,StockLevel,Availability,RecoveryProofStatus)
       SELECT p.Id,@task,p.SellerId,'amazon.in',p.CatalogId,p.AsinCode,m.MerchantIdsJson,obs.Id,
-        a.AvailabilityStatus,a.CurrentPrice,a.Price,a.StockLevel,a.Availability,'PENDING'
+        a.AvailabilityStatus,a.CurrentPrice,a.CurrentPrice,a.StockLevel,a.Availability,'PENDING'
       FROM @pins p
       JOIN OPENJSON(@mappings) WITH(
         SellerId varchar(50) '$.sellerId',
@@ -277,7 +277,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       throw invalid('An assigned seller has no eligible active ASINs. Check the catalog before starting.');
     const candidates=(await tx.request().input('task',sql.VarChar(50),row.Id).query(`
       SELECT TOP(2501) a.Id catalogId,a.SellerId sellerId,a.AsinCode asin,a.Brand brand,
-        a.AvailabilityStatus,a.CurrentPrice,a.Price as ChannelPrice,a.StockLevel,a.Availability
+        a.AvailabilityStatus,a.CurrentPrice,a.CurrentPrice as ChannelPrice,a.StockLevel,a.Availability
       FROM dbo.Asins a JOIN dbo.PemsTaskBrands b ON b.SellerId=a.SellerId
         AND b.TaskInstanceId=@task
       WHERE a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0
@@ -349,7 +349,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       const catalog=config.catalogMonitoring?[]:(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(sellerIds)).query(`
         SELECT a.Id catalogId,a.SellerId sellerId,a.AsinCode asin,
           a.Brand brand, s.Marketplace marketplace,
-          a.AvailabilityStatus,a.CurrentPrice,a.Price as ChannelPrice,a.StockLevel,a.Availability
+          a.AvailabilityStatus,a.CurrentPrice,a.CurrentPrice as ChannelPrice,a.StockLevel,a.Availability
         FROM dbo.Asins a JOIN dbo.Sellers s ON s.Id=a.SellerId
         JOIN OPENJSON(@ids) j ON j.value=a.SellerId
         WHERE a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0
