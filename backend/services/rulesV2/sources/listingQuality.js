@@ -19,9 +19,9 @@ const query = `
   WHERE a.TitleScore BETWEEN 0 AND 100 AND a.BulletScore BETWEEN 0 AND 100
     AND a.ImageScore BETWEEN 0 AND 100 AND a.DescriptionScore BETWEEN 0 AND 100
     AND (a.TitleScore > 0 OR a.BulletScore > 0 OR a.ImageScore > 0 OR a.DescriptionScore > 0)
-    AND a.LQS = FLOOR(a.LQS)
-    AND ABS(a.LQS - (a.TitleScore * 30 + a.BulletScore * 25
-      + a.ImageScore * 25 + a.DescriptionScore * 20) / 100.0) <= 0.5
+    -- Match the analyzer's floating-point weights and its rounding of positive scores.
+    AND a.LQS = ROUND(a.TitleScore * 3.0E-1 + a.BulletScore * 2.5E-1
+      + a.ImageScore * 2.5E-1 + a.DescriptionScore * 2.0E-1, 0)
     AND a.LQSGrade COLLATE Latin1_General_100_BIN2 = CASE WHEN a.LQS >= 80 THEN 'A' WHEN a.LQS >= 70 THEN 'B'
       WHEN a.LQS >= 50 THEN 'C' ELSE 'D' END`;
 

@@ -14,6 +14,8 @@ const qualityFixture = `
   INSERT INTO QualityFixture VALUES
     ('good', 's', 70, 'B', 100, 100, 60, 0),
     ('low', 's', 6, 'D', 20, 0, 0, 0),
+    ('half', 's', 70, 'B', 100, 100, 50, 10),
+    ('rounded-down', 's', 69, 'C', 100, 100, 50, 10),
     ('legacy', 's', 7, 'B', 0, 0, 0, 0),
     ('zero', 's', 0, 'D', 0, 0, 0, 0),
     ('partial', 's', 70, 'B', NULL, 100, 60, 0),
@@ -25,7 +27,7 @@ const qualitySql = ';WITH eligible AS (SELECT Id AS catalogId, \'s\' AS sellerId
   + quality.query.replace('dbo.Asins', 'QualityFixture') + ' ORDER BY e.catalogId;';
 function assertQuality(rows) {
   assert.deepEqual(rows.map(r => [r.catalogId, r.qualityScore, r.qualityGrade, r.titleScore, r.descriptionScore]),
-    [['good', 70, 'B', 100, 0], ['low', 6, 'D', 20, 0]]);
+    [['good', 70, 'B', 100, 0], ['half', 70, 'B', 100, 10], ['low', 6, 'D', 20, 0]]);
 }
 
 test('stored listing quality admits genuine low scores and rejects mixed scales and incomplete analysis', () => {
