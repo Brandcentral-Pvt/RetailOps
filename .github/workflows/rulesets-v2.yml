@@ -5,8 +5,18 @@ on:
     paths:
       - 'backend/services/rulesV2/**'
       - 'backend/routes/rulesetRoutes.js'
+      - 'backend/services/tasks/rule*.js'
+      - 'backend/services/tasks/r23CreationService.js'
+      - 'backend/services/tasks/r18AdmissionContext.js'
+      - 'backend/services/tasks/r5AffectedItems.js'
+      - 'backend/services/tasks/r5BuyBoxService.js'
+      - 'backend/services/tasks/managementR4.js'
+      - 'backend/services/tasks/taskDetailService.js'
+      - 'backend/utils/buyBoxUtils.js'
+      - 'backend/__tests__/integration/tasksRebuildR5SqlServer.test.js'
       - 'backend/migrations/149_rules_v2_lifecycle.js'
       - 'backend/migrations/150_rules_v2_execution.js'
+      - 'backend/migrations/151_rules_v2_tasks.js'
       - 'backend/testUtils/rulesV2*.cjs'
       - '.github/workflows/rulesets-v2.yml'
   workflow_dispatch:
@@ -39,3 +49,9 @@ jobs:
         env:
           ADS_SQL_SMOKE: '1'
           ADS_TEST_SQL_PASSWORD: 'RulesDisposable#2026!'
+      - name: Verify rule-created Buy Box tasks on SQL Server
+        working-directory: backend
+        run: node node_modules/jest/bin/jest.js --runInBand --runTestsByPath __tests__/integration/tasksRebuildR5SqlServer.test.js --testNamePattern=RS05
+        env:
+          TASKS_R5_SQL_SMOKE: '1'
+          PEMS_TEST_SQLSERVER_PASSWORD: 'RulesDisposable#2026!'

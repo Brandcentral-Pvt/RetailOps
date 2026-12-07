@@ -96,4 +96,56 @@ The request identity belongs to the current database user. Each run allows up to
 
 Admission and evaluation each check the operator, source grants, seller eligibility and approved version under database locks. Draft edits can proceed between attempts. A pause, reactivation or new publication ends the approval under which the pending run was admitted. Reading historical results requires access to the current rule and to the source and seller portfolio of the pinned version. Historical listing filters inaccessible runs before computing totals and page boundaries.
 
-Migration `150_rules_v2_execution.js` is additive and is picked up by the existing startup migration runner. The migration creates run, item and report receipt tables with integrity guards. It does not dispatch runs during deployment. The only trigger in RS04 is an explicit API request. Task creation is scheduled for RS05 and scheduled or sync-triggered dispatch for RS06.
+Migration `150_rules_v2_execution.js` is additive and is picked up by the existing startup migration runner. The migration creates run, item and report receipt tables with integrity guards. It does not dispatch runs during deployment. The only trigger in RS04 is an explicit API request. RS05 adds task creation to explicit runs. Scheduled and sync-triggered dispatch belong to RS06.
+
+## RS05 tasks from rule matches
+
+Choose `CREATE_TASK` to assign new matches through a published Tasks workflow. Discover reusable versions through `GET /api/tasks-workspace/r23/templates`. Select a seller-scoped `MANAGEMENT_REQUEST` or `BUY_BOX_RECOVERY` version and use its `id` as `task.templateVersionId`. The rule lifecycle validates that version when saving, publishing and activating the rule. The task workflow rechecks eligibility when the rule runs. Existing `REPORT` configurations keep their original format and hash.
+
+For example, this rule assigns a seller's recorded zero-stock ASINs for investigation through an approved Management Request template. Replace the seller and template version IDs with the actual IDs from the workspace.
+
+```json
+{
+  "name": "Investigate zero stock",
+  "source": "AMAZON_CATALOG",
+  "sellerIds": ["seller-1"],
+  "condition": { "field": "stock", "operator": "eq", "value": 0 },
+  "action": "CREATE_TASK",
+  "task": { "templateVersionId": "published-management-version-id" }
+}
+```
+
+Preview checks the configuration and returns matches without assigning work. After publication and activation, the ordinary RS04 run request creates tasks. Starting a run is an explicit API operation in this release.
+
+### Assignment and employee view
+
+New matches are grouped by seller into tasks with at most 200 catalog items each. Each batch uses the pinned workflow version, an eligible employee assigned to that seller and the employee's current authorized supervisor. The published business calendar and working-minute deadline determine the due time. If several employee and supervisor pairs qualify, the manager can choose an explicit pair in the template or correct seller ownership. Missing or ambiguous routing blocks the entire run. Tasks, ASINs, report results and task links commit in one transaction.
+
+The management workflow uses its published instructions, completion criteria and evidence minimum. The employee supplies resolution notes for the assigned products. Buy Box Recovery additionally requires stored evidence that the selected ASIN lost the Buy Box. A known owned vendor or an unidentified merchant cannot be assigned as a confirmed loss. Starting the task preserves its assigned list, even when other ASINs for that seller have since lost the Buy Box.
+
+The existing task detail shows the matched ASINs and SKUs to the authorized task viewer. Each identity comes from the opening run, so a subsequent SKU change in the live catalog cannot rewrite an assignment. Source metrics remain under Rulesets permissions. Rule-side configuration, list totals, historical run items and task links for task-creating rules require both `tasks_view` and `tasks_manage` in addition to the existing Rulesets, source and portfolio checks.
+
+### Repeated observations
+
+| Current observation | Behavior |
+| --- | --- |
+| First match for this rule, seller and catalog item | Assign the item and return its task ID with `taskDisposition: CREATED`. |
+| Same item still matches | Return the original task ID with `taskDisposition: REUSED`. Task completion or a new rule publication alone does not open another incident. |
+| Verdict is unknown or the item is absent from the evaluated portfolio | Keep the existing link. No recovery is inferred. |
+| Item is evaluated and no longer matches | Close the rule incident. The employee's task retains its normal review and completion process. |
+| Item matches after a confirmed nonmatch | Create a new assignment and retain both episodes in the run history. |
+
+A run admitted before a later successful task run cannot overwrite that newer observation. Equal admission timestamps share a business instant and follow the serialized evaluation order. If an existing catalog identity now refers to a different ASIN, the run stops for investigation. Separate rules track their own conditions independently. Running a report-only version does not alter a task incident.
+
+Use `GET /api/rulesets-v2/rules/:id/runs/:runId/items` to see which task each matched product belongs to. An interrupted or retryable run can use the same RS04 request ID. Check the saved failure code before retrying.
+
+| Failure code | Operator action |
+| --- | --- |
+| `RULES_TASK_ROUTE_UNAVAILABLE` | Check seller ownership, supervisor membership, permissions and availability. |
+| `RULES_TASK_ROUTE_AMBIGUOUS` | Resolve the multiple eligible routes, then retry. |
+| `RULES_TASK_TEMPLATE_UNAVAILABLE` | Check the published version, profile, calendar and enabled workflow. |
+| `RULES_TASK_SCOPE_CHANGED` or `RULES_TASK_IDENTITY_CHANGED` | Verify the current seller, catalog ID, ASIN and Buy Box evidence for the assignment. |
+| `RULES_TASK_SUPERSEDED` | Inspect the newer successful run. |
+| `RULES_TASK_ADMISSION_BLOCKED` | Check the canonical Tasks workflow and its admission settings. |
+
+Migration `151_rules_v2_tasks.js` extends the report receipt table and records the opening run, task and eventual clearing run. Deploying it creates no employee work by itself. The Rulesets builder and scheduled execution remain separate phases.

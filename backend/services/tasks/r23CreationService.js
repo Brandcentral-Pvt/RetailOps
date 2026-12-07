@@ -118,7 +118,7 @@ function makeCreation(deps){
   if(!r||r.Id!==calendarId)throw conflict('Choose an available business calendar.');
   const d=calendarDefinition(JSON.parse(r.DefinitionJson));
   if(calendarHash(d)!==r.DefinitionHash)throw conflict('Business calendar integrity check failed.');
-  return {id:r.Id,timeZone:d.timeZone};
+  return {id:r.Id,timeZone:d.timeZone,definition:d};
  }
  async function create({actorId,requestId,expectedRevision,mode,versionId=null,sellerIds:ids,teamId=null,assigneeId,reviewerId,dueAtUtc,custom=null,extras={}}){
   assertAdmissionContext(null,requestId);
@@ -153,7 +153,9 @@ function makeCreation(deps){
    return db.putReceipt(tx,'R23_CREATE',u.Id,u.Id,command,receipt.payloadHash,result);
   });
  }
- return {list,routing,create};
+ const ruleAdmission=require('./ruleAdmission').makeRuleAdmission({sql,manager,version,getCalendar,runtime,engine,
+  routes:(tx,user,ids,profile,definition)=>candidateRoutes(tx,sql,access,user,ids,profile,definition)});
+ return {list,routing,create,ruleAdmission};
 }
 let live;
 function service(){if(!live){const db=require('../../database/db');live=makeCreation({...db,security:require('../sellerSecurity'),resolveAccessProfile:require('../accessProfileService').resolveAccessProfile,explicitSeller:require('../adsCanonicalScope').explicitSeller});}return live;}

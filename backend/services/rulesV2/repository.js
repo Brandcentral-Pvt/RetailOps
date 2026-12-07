@@ -2,6 +2,7 @@
 const c=require('./contract'),l=require('./lifecycle');
 const {randomUUID}=require('node:crypto');
 const {pagination}=require('../tasks/corePersistence');
+const {canManageRuleTasks}=require('./ruleTasks');
 const missing=()=>Object.assign(new Error('Rule not found.'),{status:404});
 function makeRepository({sql,db,authorize,portfolio,allowedSources}){
  const req=(tx,id)=>tx.request().input('id',sql.VarChar(50),id);
@@ -60,10 +61,12 @@ function makeRepository({sql,db,authorize,portfolio,allowedSources}){
    const visible = `FROM dbo.RulesV2Rules r
     JOIN dbo.RulesV2Versions v ON v.RuleId=r.Id AND v.Version=r.DraftVersion
     LEFT JOIN dbo.RulesV2Versions p ON p.RuleId=r.Id AND p.Version=r.PublishedVersion
-    WHERE JSON_VALUE(v.ConfigJson,'$.source') IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@allowed))
+    WHERE (@allowTasks=1 OR (JSON_VALUE(v.ConfigJson,'$.action')='REPORT' AND
+      (r.PublishedVersion IS NULL OR JSON_VALUE(p.ConfigJson,'$.action')='REPORT')))
+      AND JSON_VALUE(v.ConfigJson,'$.source') IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@allowed))
       AND (r.PublishedVersion IS NULL OR JSON_VALUE(p.ConfigJson,'$.source') IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@allowed)))`;
    const result=await tx.request().input('skip',sql.Int,p.skip).input('take',sql.Int,p.limit)
-    .input('allowed',sql.NVarChar(sql.MAX),JSON.stringify(allowedSources(user)))
+    .input('allowTasks',sql.Bit,canManageRuleTasks(user)).input('allowed',sql.NVarChar(sql.MAX),JSON.stringify(allowedSources(user)))
     .query(`SELECT COUNT_BIG(*) total ${visible};
       SELECT r.*,v.Name ${visible} ORDER BY r.UpdatedAtUtc DESC,r.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`);
    return {rules:result.recordsets[1].map(r=>({...shape(r),name:r.Name})),pagination:{page,limit,total:Number(result.recordsets[0][0].total)}};

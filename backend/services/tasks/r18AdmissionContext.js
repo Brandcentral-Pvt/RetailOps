@@ -3,6 +3,8 @@ const {invalid}=require('./corePersistence');
 const {createHash}=require('node:crypto');
 const issued=new WeakSet();
 const PREFIX='r18_';
+const ruleScope=require('./ruleTaskScope');
+const reserved=id=>id.startsWith(PREFIX)||id.toLowerCase().startsWith(ruleScope.PREFIX);
 function requestIdentity({templateId,assigneeId,localDate}){
  return PREFIX+createHash('sha256').update(JSON.stringify([templateId,assigneeId,localDate])).digest('hex').slice(0,40);
 }
@@ -15,15 +17,22 @@ function issue(tx,slot){
 }
 function issueManual(tx,requestId,kind='MANUAL'){
  if(!tx||typeof tx.request!=='function'||!['MANUAL','CUSTOM'].includes(kind))throw invalid('Internal manual admission transaction required.');
- if(typeof requestId!=='string'||requestId.startsWith(PREFIX))throw invalid('Invalid manual request identity.');
+ if(typeof requestId!=='string'||reserved(requestId))throw invalid('Invalid manual request identity.');
  const context=Object.freeze({tx,kind,requestId,atUtc:new Date().toISOString(),occurrenceKey:'manual:'+requestId});
+ issued.add(context);return context;
+}
+function issueRule(tx,scope,atUtc){
+ if(!tx||typeof tx.request!=='function')throw invalid('Internal rule transaction required.');
+ const {requestId,catalog}=ruleScope.ruleScope(scope);
+ const context=Object.freeze({tx,kind:'RULE',requestId,atUtc,occurrenceKey:'rule:'+requestId,catalog});
  issued.add(context);return context;
 }
 function assertAdmissionContext(context,requestId){
  if(context===null||context===undefined){
   if(typeof requestId==='string'&&requestId.startsWith(PREFIX))throw invalid('This request identity is reserved for recurring dispatch.');
+  if(typeof requestId==='string'&&requestId.toLowerCase().startsWith(ruleScope.PREFIX))throw invalid('This request identity is reserved for rule dispatch.');
   return;
  }
  if(!issued.has(context)||context.requestId!==requestId)throw invalid('Invalid internal recurrence admission.');
 }
-module.exports={issue,issueManual,assertAdmissionContext,requestIdentity};
+module.exports={issue,issueManual,issueRule,assertAdmissionContext,requestIdentity};

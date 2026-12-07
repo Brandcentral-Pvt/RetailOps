@@ -4,6 +4,7 @@ const r25Scope=require('./r25Scope');
 const {requireSharedMinimum}=require('./evidenceStorage');
 const {assertAssignmentRouting}=require('./assignmentRouting');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
+const {scopedMatch,taskError}=require('./ruleTaskScope');
 
 const { createHash,randomUUID } = require('node:crypto');
 const policy=require('./r5BuyBoxPolicy');
@@ -82,7 +83,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
     const row=(await tx.request().input('id',sql.VarChar(50),contracts.id(taskId)).query(`
       SELECT i.Id,i.TemplateId,i.ReplacementVersionId,i.ReplacementRevision,
         i.Status,i.ReviewStatus,i.AssignedTo,i.ReviewerId,i.Title,i.DueDate,i.Priority,
-        p.ConfigJson,p.ConfigHash,s.SubmittedAtUtc
+        p.ConfigJson,p.ConfigHash,s.SubmittedAtUtc,JSON_VALUE(i.ViewDefinitionSnapshot,'$.ruleScope') AS RuleScope
       FROM dbo.PemsTaskInstances i WITH(UPDLOCK,HOLDLOCK)
       JOIN dbo.PemsR5BuyBoxPolicies p ON p.VersionId=i.ReplacementVersionId
       OUTER APPLY(SELECT TOP(1) SubmittedAtUtc FROM dbo.PemsR5BuyBoxSubmissions s
@@ -330,7 +331,10 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       await assertAssignmentRouting(tx,sql,assigneeId,reviewerId,sellerIds);
       if(receipt.replay)return receipt.replay;
       const catalogSchema=await affected.assertSchema(tx);
-      const catalog=config.catalogMonitoring?[]:(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(sellerIds)).query(`
+      const rulePins=scheduled?.kind==='RULE'?scheduled.catalog:null;
+      const request=tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(sellerIds));
+      if(rulePins)request.input('ruleItems',sql.NVarChar(sql.MAX),JSON.stringify(rulePins));
+      const catalog=config.catalogMonitoring&&!rulePins?[]:(await request.query(`
         SELECT a.Id catalogId,a.SellerId sellerId,a.AsinCode asin,
           a.Brand brand, s.Marketplace marketplace,
           LEFT(CONVERT(nvarchar(max),a.AvailabilityStatus),200) availabilityStatus,TRY_CONVERT(decimal(18,2),a.CurrentPrice) currentPrice,
@@ -340,12 +344,15 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         WHERE a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0
           AND ${affected.indiaCatalogSql(catalogSchema,'a','s')}
           AND LEN(a.AsinCode)=10 AND a.AsinCode NOT LIKE '%[^A-Z0-9]%'
+          ${rulePins?'AND '+scopedMatch:''}
+          ${rulePins?'AND ('+affected.catalogOfferWinSql(catalogSchema,'a',mapping.get(sellerIds[0])||[])+')=0':''}
         ORDER BY a.SellerId,a.Id;`)).recordset;
+      if(rulePins && catalog.length!==rulePins.length)throw taskError('RULES_TASK_SCOPE_CHANGED','Each matched ASIN must be eligible and have a recorded competing Buy Box owner.');
       if(!config.catalogMonitoring&&!catalog.length)throw invalid('No eligible active mapped ASINs. Do not create an empty monitoring task.');
       if(catalog.length>2500)throw invalid('Monitoring exceeds 2500 eligible ASINs. Split the approved seller scope.');
       const taskId=generateId(),now=scheduled?new Date(scheduled.atUtc):new Date(),view=JSON.stringify({
         r4Renderer:'BUY_BOX_RECOVERY_V1',schemaVersion:1,versionId:v.Id,profileKey:'BUY_BOX_RECOVERY',
-        merchantPolicyHash:configRow.ConfigHash,offerContext:config.context
+        merchantPolicyHash:configRow.ConfigHash,offerContext:config.context,...(rulePins?{ruleScope:true}:{})
       });
       await tx.request().input('tid',sql.VarChar(50),v.TemplateId)
         .input('version',sql.VarChar(50),v.Id).input('actor',sql.VarChar(50),manager.Id).query(`
@@ -372,7 +379,10 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
           INSERT dbo.PemsTaskBrands(Id,TaskInstanceId,SellerId,SellerName,SortOrder,MarketplaceSnapshot)
           VALUES(@id,@task,@seller,@name,@order,@market);`);
       }
-      if(!config.catalogMonitoring)await pinCatalog(tx,taskId,catalog,config.merchantMappings,config.context);
+      if(!config.catalogMonitoring||rulePins){
+        const mappings=config.catalogMonitoring?sellerIds.map(sellerId=>({sellerId,merchantIds:Object.keys(VENDORS).sort()})):config.merchantMappings;
+        await pinCatalog(tx,taskId,catalog,mappings,config.context);
+      }
       const row={Id:taskId,ReplacementRevision:0,Status:'DRAFT',AssignedTo:assigneeId,ReviewerId:reviewerId};
       const next=await revision(tx,row,manager.Id,'DRAFT','ASSIGNED','ASSIGNED',
         {versionId:v.Id,policyHash:configRow.ConfigHash,sellers:sellerIds,itemCount:catalog.length});
@@ -584,7 +594,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
           SELECT @@ROWCOUNT AS insertedCount;`);
         jobCount=Number(admitted.recordset[0]?.insertedCount||0);
       }else{
-        const scan=action==='START'&&row.config.catalogMonitoring?await loadCatalogAtStart(tx,row):{};
+        const scan=action==='START'&&row.config.catalogMonitoring&&row.RuleScope!=='true'?await loadCatalogAtStart(tx,row):{};
         next=await revision(tx,row,user.Id,row.Status,transitions[action][1],action,scan);
       }
       await revokeWrite(tx,sql,taskId);
