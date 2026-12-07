@@ -43,7 +43,8 @@ test('Sellers Phase 6 SQL: durable scraper leases, fencing, cancellation and cat
       INSERT dbo.UserSellers VALUES('manager','s1');
       CREATE TABLE dbo.UserBrandManagers(UserId varchar(50),BrandManagerId varchar(50));
       CREATE TABLE dbo.Asins(Id varchar(50) PRIMARY KEY,AsinCode nvarchar(20),SellerId varchar(50),Title nvarchar(255),
-        CurrentPrice decimal(18,2),BSR int,Rating decimal(3,2),ReviewCount int,HasAplus bit,
+        SoldBy nvarchar(255),BuyBoxWin bit,Brand nvarchar(255),Category nvarchar(255),ImageUrl nvarchar(max),AvailabilityStatus nvarchar(255),
+        Mrp decimal(18,2),CurrentPrice decimal(18,2),BSR int,Rating decimal(3,2),ReviewCount int,HasAplus bit,
         Status nvarchar(50),SellerPauseOwned bit NOT NULL DEFAULT 0,ScrapeStatus nvarchar(20),LastScrapeStatus nvarchar(20),
         LastScrapeError nvarchar(max),LastScrapedAt datetime2,LastSyncSource nvarchar(50),CreatedAt datetime2,UpdatedAt datetime2);
       CREATE TABLE dbo.ScrapeJobHistory(Id nvarchar(50) PRIMARY KEY,JobType nvarchar(50) NOT NULL DEFAULT 'SCRAPE',
@@ -80,6 +81,8 @@ test('Sellers Phase 6 SQL: durable scraper leases, fencing, cancellation and cat
     const { PlaywrightScraperRunner } = require('../services/playwrightScraperRunner');
     const migration = require('../migrations/113_scraper_job_leases');
     await migration.up(pool); await migration.up(pool);
+    const offerMigration = require('../migrations/148_featured_offer_merchant');
+    await offerMigration.up(pool); await offerMigration.up(pool);
     let queryTransform = null, beforeQuery = null;
     const transactionQueries = [];
     class ObservedTransaction extends sql.Transaction {
@@ -133,6 +136,29 @@ test('Sellers Phase 6 SQL: durable scraper leases, fencing, cancellation and cat
       assert.equal(old.Status, 'COMPLETED'); assert.equal(old.CompletedAsins, 1); assert.equal(old.LeaseToken, null);
       assert.equal((await rows("SELECT * FROM dbo.ScrapeJobDetails WHERE Id='legacy-detail'"))[0].Status, 'COMPLETED');
       assert.equal((await rows("SELECT COUNT(*) AS n FROM sys.indexes WHERE name='IX_ScrapeJobDetails_Commit'"))[0].n, 1);
+    });
+
+    await scenario('saving a new primary merchant replaces the old identity and corrects a stale loss', async () => {
+      const [item] = await seed('offer');
+      const page = {...product, soldBy: 'Cocoblu Retail', merchantId: 'A1WYWER0W24N8S', currentPrice: 250};
+      const app = makeRunner({getCurrentConcurrency: () => 1, scrapeAsin: async () => page});
+      const sync = async () => {
+        const receipt = await admit(app, [item]);
+        assert.equal((await app.runJob(receipt.jobId)).status, 'COMPLETED');
+        return catalog(item.Id);
+      };
+      let saved = await sync();
+      assert.equal(saved.BuyBoxWin, true);
+      assert.equal(saved.FeaturedOfferMerchantId, page.merchantId);
+      assert.equal(saved.CurrentPrice, 250);
+      page.merchantId = 'FOREIGN123';
+      assert.equal((await sync()).BuyBoxWin, false);
+      page.merchantId = null; page.soldBy = 'ETrade Online';
+      saved = await sync();
+      assert.equal(saved.FeaturedOfferMerchantId, null);
+      assert.equal(saved.BuyBoxWin, true);
+      page.soldBy = null;
+      assert.equal((await sync()).BuyBoxWin, null);
     });
 
     await scenario('four workers admit one complete 500 item job with bounded set based persistence', async () => {

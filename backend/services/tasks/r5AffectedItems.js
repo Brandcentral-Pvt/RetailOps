@@ -2,6 +2,7 @@
 const {invalid,conflict,error}=require('./corePersistence');
 const {id}=require('./canonicalContracts');
 const {CAUSES,DISPOSITIONS}=require('./r5BuyBoxPolicy');
+const {featuredOfferWinSql}=require('../../utils/buyBoxUtils');
 const FILTERS=['sellerId','outcome','search','cause','disposition','proofStatus','stock'];
 const OUTCOMES=['OPEN','VERIFIED','ESCALATED','EXCLUDED'];
 const PROOFS=['PENDING','VERIFIED','UNAVAILABLE','NOT_VERIFIED','NOT_REQUIRED'];
@@ -30,7 +31,7 @@ function scopedFilter(raw,sellers){
 }
 const requiredItemColumns=['AvailabilityStatus','CurrentPrice','ChannelPrice','StockLevel','Availability','Remarks','RecoveryProofStatus'];
 const requiredCatalogColumns=['AvailabilityStatus','CurrentPrice','StockLevel','Availability','Sku','Title','SoldBy','LastScrapedAt','BuyBoxWin'];
-const optionalCatalogColumns=['UploadedPrice','ImageUrl','MainImageUrl','Images','Category','SubBSRCategory','SubCategory','PriceType'];
+const optionalCatalogColumns=['UploadedPrice','ImageUrl','MainImageUrl','Images','Category','SubBSRCategory','SubCategory','PriceType','FeaturedOfferMerchantId'];
 
 async function assertSchema(tx){
  // All identifiers are fixed above. Read schema metadata once for this operation, including optional fields that vary between installations.
@@ -48,6 +49,14 @@ async function assertSchema(tx){
 }
 function uploadedPriceSql(schema,tableAlias){
  return schema?.UploadedPrice!=null?'TRY_CONVERT(decimal(18,2),'+tableAlias+'.UploadedPrice)':'CAST(NULL AS decimal(18,2))';
+}
+function catalogOfferWinSql(schema,alias){
+ return featuredOfferWinSql(alias,{hasMerchantId:schema.FeaturedOfferMerchantId!=null});
+}
+const catalogJoin='LEFT JOIN dbo.Asins catalog ON catalog.Id=i.CatalogId AND catalog.SellerId=i.SellerId AND catalog.AsinCode=i.AsinCode';
+// A live catalog winner only removes active work. Closed items retain their historical proof and disposition.
+function visibleWorkSql(schema){
+ return "CASE WHEN i.Outcome IN('OPEN','ESCALATED') AND ("+catalogOfferWinSql(schema,'catalog')+")=1 THEN 0 ELSE 1 END";
 }
 function catalogText(schema,column){
  return schema?.[column]!=null?"NULLIF(CONVERT(nvarchar(max),catalog.["+column+"]),N'')":"CAST(NULL AS nvarchar(max))";
@@ -96,7 +105,7 @@ const projection=schema=>[
  "JOIN dbo.PemsTaskCatalogItems c ON c.Id=i.Id AND c.TaskInstanceId=i.TaskInstanceId AND c.SellerId=i.SellerId AND c.CatalogId=i.CatalogId AND c.AsinCode=i.AsinCode AND c.Marketplace=i.Marketplace",
  "JOIN dbo.PemsTaskBrands b ON b.TaskInstanceId=i.TaskInstanceId AND b.SellerId=i.SellerId AND b.MarketplaceSnapshot=i.Marketplace",
  "LEFT JOIN dbo.Sellers s ON s.Id=b.SellerId",
- "LEFT JOIN dbo.Asins catalog ON catalog.Id=i.CatalogId AND catalog.SellerId=i.SellerId AND catalog.AsinCode=i.AsinCode",
+ catalogJoin,
  dailyInventoryJoin(schema),
  schema?.taskInventory ? `OUTER APPLY (
    SELECT TOP (1) Quantity FROM dbo.PemsR5BuyBoxInventory WHERE TaskInstanceId=i.TaskInstanceId AND SellerId=i.SellerId
@@ -108,7 +117,7 @@ const projection=schema=>[
  "OUTER APPLY(SELECT TOP(1) * FROM dbo.PemsR5BuyBoxActions WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id ORDER BY TaskRevision DESC,Id DESC) a",
  "OUTER APPLY(SELECT TOP(1) * FROM dbo.PemsR5VerificationJobs WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id ORDER BY TaskRevision DESC,UpdatedAtUtc DESC,Id DESC) j",
  "OUTER APPLY(SELECT TOP(1) Reason FROM dbo.PemsR5Escalations WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id AND SubmissionId=j.SubmissionId ORDER BY CreatedAtUtc DESC,Id DESC) e",
- "WHERE i.TaskInstanceId=@task"
+ "WHERE i.TaskInstanceId=@task AND "+visibleWorkSql(schema)+"=1"
 ].join(' ');
 const where=[
  "(@sellerId='' OR sellerId=@sellerId)",
@@ -148,7 +157,7 @@ async function read(tx,sql,taskId,f,{page=null,ids=null,schema}={}){
  return {items:rows.map(shape),total:rows.length};
 }
 async function summary(tx,sql,taskId,schema){
- const r=(await tx.request().input('task',sql.VarChar(50),taskId).query(';WITH items AS ('+projection(schema)+") SELECT COUNT_BIG(*) total,COUNT_BIG(CASE WHEN outcome='OPEN' THEN 1 END) openItems,COUNT_BIG(CASE WHEN outcome='VERIFIED' THEN 1 END) verified,COUNT_BIG(CASE WHEN outcome='ESCALATED' THEN 1 END) escalated,COUNT_BIG(CASE WHEN outcome='EXCLUDED' THEN 1 END) excluded,COUNT_BIG(CASE WHEN proofStatus='PENDING' THEN 1 END) pendingRecovery,COUNT_BIG(CASE WHEN proofStatus='VERIFIED' THEN 1 END) verifiedRecovery,COUNT_BIG(CASE WHEN proofStatus='UNAVAILABLE' THEN 1 END) unavailableRecovery FROM items;")).recordset[0];
+ const r=(await tx.request().input('task',sql.VarChar(50),taskId).query(';WITH items AS ('+projection(schema)+") SELECT (SELECT COUNT_BIG(*) FROM dbo.PemsR5BuyBoxItems WHERE TaskInstanceId=@task) pinnedTotal,COUNT_BIG(*) total,COUNT_BIG(CASE WHEN outcome='OPEN' THEN 1 END) openItems,COUNT_BIG(CASE WHEN outcome='VERIFIED' THEN 1 END) verified,COUNT_BIG(CASE WHEN outcome='ESCALATED' THEN 1 END) escalated,COUNT_BIG(CASE WHEN outcome='EXCLUDED' THEN 1 END) excluded,COUNT_BIG(CASE WHEN proofStatus='PENDING' THEN 1 END) pendingRecovery,COUNT_BIG(CASE WHEN proofStatus='VERIFIED' THEN 1 END) verifiedRecovery,COUNT_BIG(CASE WHEN proofStatus='UNAVAILABLE' THEN 1 END) unavailableRecovery FROM items;")).recordset[0];
  return Object.fromEntries(Object.entries(r).map(([k,v])=>[k,Number(v)]));
 }
 async function sellerNames(tx,sql,taskId){
@@ -184,4 +193,4 @@ function exportFile(items,format,taskId){
  XLSX.utils.book_append_sheet(book,sheet,'Affected ASINs');
  return {success:true,data:XLSX.write(book,{type:'base64',bookType:'xlsx'}),format,encoding:'base64',fileName,count:items.length};
 }
-module.exports={FILTERS,OUTCOMES,PROOFS,MAX_ITEMS,filters,selection,scopedFilter,assertSchema,uploadedPriceSql,read,summary,sellerNames,exportFile};
+module.exports={FILTERS,OUTCOMES,PROOFS,MAX_ITEMS,filters,selection,scopedFilter,assertSchema,uploadedPriceSql,catalogOfferWinSql,catalogJoin,visibleWorkSql,read,summary,sellerNames,exportFile};

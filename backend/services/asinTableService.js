@@ -1,5 +1,5 @@
 const { sql, getPool } = require('../database/db');
-const { isBuyBoxWinner } = require('../utils/buyBoxUtils');
+const { classifyFeaturedOffer } = require('../utils/buyBoxUtils');
 
 /**
  * ASIN Table Service - High-Performance Data Orchestration (SQL Version)
@@ -121,7 +121,7 @@ class AsinTableService {
           lqs: asin.LQS || 0,
           cdq: asin.Cdq || 0,
           cdqGrade: asin.CdqGrade || 'D',
-          buyBoxWin: asin.BuyBoxWin === 1 || asin.BuyBoxWin === true || isBuyBoxWinner(asin.SoldBy),
+          buyBoxWin: classifyFeaturedOffer({merchantId: asin.FeaturedOfferMerchantId, soldBy: asin.SoldBy}) ?? (asin.BuyBoxWin == null ? null : Boolean(asin.BuyBoxWin)),
           soldBy: asin.SoldBy || 'N/A',
           soldBySec: asin.SoldBySec || 'N/A',
           secondAsp: asin.SecondAsp || 0,

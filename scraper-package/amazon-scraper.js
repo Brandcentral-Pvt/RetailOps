@@ -32,6 +32,7 @@
  */
 require('dotenv').config();
 
+const { readPageFeaturedOffer } = require('./pageFeaturedOffer');
 const fs = require('fs');
 const path = require('path');
 const ExcelJS = require('exceljs');
@@ -95,7 +96,7 @@ function sanitize(v) {
 }
 
 const OUT_FIELDS = [
-    'asin', 'title', 'currentPrice', 'mrp', 'discountPercentage', 'soldBy',
+    'asin', 'title', 'currentPrice', 'mrp', 'discountPercentage', 'soldBy', 'merchantId',
     'dealBadge', 'availability', 'status', 'error',
 ];
 
@@ -470,18 +471,7 @@ async function extractFullFromPage(page, asin) {
         if (t && t.length > 3 && t.length < 200 && !/^P\.when/i.test(t)) { availability = t; break; }
     }
 
-    let soldBy = '';
-    const merchantSelectors = [
-        '#merchantInfoFeature_feature_div a',
-        '#sellerProfileTriggerId',
-        '#sellerProfileTriggerId2',
-        '#tabular-buybox-widget_feature_div a[href*="/sp?marketplaceID="]',
-    ];
-    for (const sel of merchantSelectors) {
-        const t = await textContent(sel);
-        if (t && t.toLowerCase() !== 'amazon') { soldBy = t; break; }
-    }
-    if (!soldBy && /sold by amazon/i.test(await textContent('#buybox'))) soldBy = 'Amazon';
+    const {soldBy, merchantId} = await page.evaluate(readPageFeaturedOffer, asin);
 
     // Deal badge — real deal label (Lightning Deal, Deal of the Day, Mega
     // Festival Deal...) with the countdown/CSS noise stripped. The bare
@@ -554,6 +544,7 @@ async function extractFullFromPage(page, asin) {
         category,
         availability,
         soldBy,
+        merchantId,
         dealBadge,
         dealPrice,
         savingsAmount,

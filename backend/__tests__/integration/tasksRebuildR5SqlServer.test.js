@@ -507,6 +507,8 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     expect(rowsLeft[0].n).toBe(5);
   });
   test('managed template publishes without merchant settings and scans only assigned reported or unknown issues at Start',async()=>{
+    // Earlier cases exercise the historical catalog schema without a merchant ID.
+    await query("ALTER TABLE dbo.Asins ADD FeaturedOfferMerchantId nvarchar(100) NULL");
     await query("UPDATE dbo.Asins SET BuyBoxWin=1 WHERE SellerId='s1'");
     const draft=await studio.createDraft({actorId:'admin',templateId:version.templateId,
       requestId:'r31-draft',expectedRevision:0,definition:definition()});
@@ -523,23 +525,52 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     expect(assigned.itemCount).toBe(0);
     expect((await svc.workspace({actorId:'worker',taskId:assigned.id})).businessOutcome).toBe('NOT_STARTED');
     // Changed after assignment, so only the current start-time candidates count.
-    await query("UPDATE dbo.Asins SET BuyBoxWin=0 WHERE Id='a1'");
+    await query("UPDATE dbo.Asins SET BuyBoxWin=1,SoldBy='Cocoblu Retail',FeaturedOfferMerchantId='OTHERSELLER1' WHERE Id='a1'");
     await query("UPDATE dbo.Asins SET BuyBoxWin=NULL WHERE Id='bulk-1'");
+    const owned=[
+      ['A1WYWER0W24N8S','Cocoblu Retail'],['A2AL6IVND0I91F','ETrade Online'],
+      ['AJ6SIZC8YQDZX','Clicktech Retail Private Ltd'],['AXOGFIT0PZZ7G','RetailEZ Pvt Ltd']
+    ];
+    for(const [index,[merchantId,vendor]] of owned.entries()){
+      await query("UPDATE dbo.Asins SET BuyBoxWin=0,FeaturedOfferMerchantId=@merchantId,SoldBy=NULL WHERE Id=@id",
+        {merchantId,id:'bulk-'+(2+index)});
+      await query("UPDATE dbo.Asins SET BuyBoxWin=0,FeaturedOfferMerchantId=NULL,SoldBy=@vendor WHERE Id=@id",
+        {vendor,id:'bulk-'+(6+index)});
+    }
+    await query("UPDATE dbo.Asins SET BuyBoxWin=1,SoldBy='ETrade Online Outlet' WHERE Id='bulk-10'");
     let rev=(await svc.command(command('ACCEPT',assigned.revision,assigned.id))).revision;
     const start=command('START',rev,assigned.id);
     rev=(await svc.command(start)).revision;
     expect((await svc.command(start)).replayed).toBe(true);
     const view=await svc.workspace({actorId:'worker',taskId:assigned.id});
     expect(view.task.catalogMonitoring).toBe(true);
-    expect(view.items.map(i=>i.catalogId).sort()).toEqual(['a1','bulk-1']);
+    expect(view.items.map(i=>i.catalogId).sort()).toEqual(['a1','bulk-1','bulk-10']);
     expect(view.items.find(i=>i.catalogId==='a1')).toMatchObject({channelPrice:219.75,openingChannelPrice:219.75});
     expect(view.items.find(i=>i.catalogId==='bulk-1')).toMatchObject({channelPrice:null,openingChannelPrice:null});
     expect(view.items.every(i=>i.sellerId==='s1'&&i.outcome==='OPEN')).toBe(true);
-    expect((await rows('SELECT MerchantIdsJson FROM dbo.PemsR5BuyBoxItems WHERE TaskInstanceId=@id',{id:assigned.id})).map(x=>JSON.parse(x.MerchantIdsJson))).toEqual([[],[]]);
+    expect((await rows('SELECT MerchantIdsJson FROM dbo.PemsR5BuyBoxItems WHERE TaskInstanceId=@id',{id:assigned.id})).map(x=>JSON.parse(x.MerchantIdsJson))).toEqual([[],[],[]]);
     await expect(svc.command(command('SUBMIT',rev,assigned.id))).rejects.toHaveProperty('status',400);
-    for(const i of view.items)rev=(await svc.action(action(i.id,rev,assigned.id))).revision;
-    expect((await svc.command(command('SUBMIT',rev,assigned.id))).jobCount).toBe(2);
-    await query("UPDATE dbo.Asins SET BuyBoxWin=1 WHERE SellerId='s1'");
+    const stale=view.items.find(i=>i.catalogId==='a1');
+    await query("UPDATE dbo.Asins SET FeaturedOfferMerchantId='A1WYWER0W24N8S' WHERE Id='a1'");
+    const current=await svc.workspace({actorId:'worker',taskId:assigned.id,limit:1});
+    expect(current.summary).toMatchObject({pinnedTotal:3,total:2,openItems:2,pendingRecovery:2,verified:0});
+    expect(current.pagination.total).toBe(2);
+    const exported=await svc.exportWorkspace({actorId:'worker',taskId:assigned.id,format:'json'});
+    expect(exported.data.map(i=>i.catalogId).sort()).toEqual(['bulk-1','bulk-10']);
+    await expect(svc.exportWorkspace({actorId:'worker',taskId:assigned.id,itemIds:[stale.id]})).rejects.toHaveProperty('status',400);
+    await expect(svc.action(action(stale.id,rev,assigned.id))).rejects.toHaveProperty('status',409);
+    for(const i of exported.data)rev=(await svc.action(action(i.id,rev,assigned.id))).revision;
+    const sealed=await svc.command(command('SUBMIT',rev,assigned.id));
+    expect(sealed.jobCount).toBe(2);
+    const stored=await rows('SELECT SnapshotJson FROM dbo.PemsR5BuyBoxSubmissions WHERE Id=@id',{id:sealed.submissionId});
+    expect(JSON.parse(stored[0].SnapshotJson).map(i=>i.catalogId).sort()).toEqual(['bulk-1','bulk-10']);
+    expect((await rows('SELECT Outcome,VerifiedProofId FROM dbo.PemsR5BuyBoxItems WHERE Id=@id',{id:stale.id}))[0])
+      .toMatchObject({Outcome:'OPEN',VerifiedProofId:null});
+    await query("UPDATE dbo.Asins SET BuyBoxWin=1,FeaturedOfferMerchantId=NULL,SoldBy='RetailEZ Pvt Ltd' WHERE SellerId='s1'");
+    const after=await svc.workspace({actorId:'worker',taskId:assigned.id});
+    expect(after.businessOutcome).toBe('NO_REPORTED_ISSUES');
+    expect(after.summary).toMatchObject({total:0,pinnedTotal:3,verified:0});
+    expect((await rows('SELECT ItemId FROM dbo.PemsR5VerificationJobs WHERE SubmissionId=@id',{id:sealed.submissionId}))).toHaveLength(2);
     const clear=await svc.assign({...data,requestId:'r31-no-reported-issues'});
     let clearRev=(await svc.command(command('ACCEPT',clear.revision,clear.id))).revision;
     clearRev=(await svc.command(command('START',clearRev,clear.id))).revision;
@@ -547,5 +578,15 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     expect(noIssues.businessOutcome).toBe('NO_REPORTED_ISSUES');
     expect(noIssues.items).toHaveLength(0);
     expect((await svc.command(command('SUBMIT',clearRev,clear.id))).jobCount).toBe(0);
+    // A trusted merchant policy pins its monitoring scope. A current catalog vendor
+    // neither needs a loss action nor earns an attested recovery in this mode.
+    const trusted=await svc.assign({...data,versionId:version.id,requestId:'r5-vendor-policy-scope'});
+    expect(trusted.itemCount).toBe(120);
+    const trustedView=await svc.workspace({actorId:'worker',taskId:trusted.id});
+    expect(trustedView.summary).toMatchObject({total:0,pinnedTotal:120,verified:0});
+    expect(trustedView.businessOutcome).toBe('NO_REPORTED_ISSUES');
+    let trustedRev=(await svc.command(command('ACCEPT',trusted.revision,trusted.id))).revision;
+    trustedRev=(await svc.command(command('START',trustedRev,trusted.id))).revision;
+    expect((await svc.command(command('SUBMIT',trustedRev,trusted.id))).jobCount).toBe(0);
   });
 });

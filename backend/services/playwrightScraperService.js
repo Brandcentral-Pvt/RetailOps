@@ -1,3 +1,4 @@
+const { readPageFeaturedOffer } = require('../utils/pageFeaturedOffer');
 const { chromium } = require('playwright');
 
 /**
@@ -66,6 +67,7 @@ class PlaywrightScraperService {
         if (this.browser) return this.browser;
         this.browser = await chromium.launch({
             headless: this.headless,
+            executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
             args: [
                 '--disable-blink-features=AutomationControlled',
                 '--disable-features=IsolateOrigins,site-per-process',
@@ -571,18 +573,7 @@ class PlaywrightScraperService {
         }
 
         // SoldBy — buybox merchant
-        let soldBy = '';
-        const merchantSelectors = [
-            '#merchantInfoFeature_feature_div a',
-            '#sellerProfileTriggerId',
-            '#sellerProfileTriggerId2',
-            '#tabular-buybox-widget_feature_div a[href*="/sp?marketplaceID="]',
-        ];
-        for (const sel of merchantSelectors) {
-            const t = await textContent(sel);
-            if (t && t.toLowerCase() !== 'amazon') { soldBy = t; break; }
-        }
-        if (!soldBy && /sold by amazon/i.test(await textContent('#buybox'))) soldBy = 'Amazon';
+        const {soldBy, merchantId} = await page.evaluate(readPageFeaturedOffer, asin);
 
         // Deal badge — prefer the real deal label (Lightning Deal, Deal of the
         // Day, Limited time deal) from the badge container, stripping the live
@@ -682,6 +673,7 @@ class PlaywrightScraperService {
             category,
             availability,
             soldBy,
+            merchantId,
             dealBadge,
             dealPrice,
             savingsAmount,

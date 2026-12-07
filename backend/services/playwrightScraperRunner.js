@@ -72,6 +72,7 @@ class PlaywrightScraperRunner {
         const job = await store.get(previousId);
         if (!job) throw Object.assign(new Error('Synchronization job not found.'), { status: 404 });
         if (!TERMINAL.includes(job.Status)) throw Object.assign(new Error('Wait for the current synchronization to finish before retrying.'), { status: 409 });
+        if (job.JobType === 'API_FALLBACK') throw Object.assign(new Error('Retry this ASIN through live synchronization.'), {status: 409, code: 'retry_live_sync'});
         const details = await store.details(previousId);
         const completedIds = new Set(details.filter(row => row.Status === 'COMPLETED').map(row => row.AsinId));
         const asins = details.filter(row => !completedIds.has(row.AsinId) && ['FAILED', 'PENDING', 'RUNNING', 'CANCELLED'].includes(row.Status))
@@ -199,7 +200,7 @@ class PlaywrightScraperRunner {
         assertLease();
         let data = null, providerError = null;
         try {
-            data = await this._provider().scrapeAsin(prepared.AsinCode);
+            data = await this._provider().scrapeAsin(prepared.AsinCode, {full: true});
             if (!data?.title || (data.rating != null && (!Number.isFinite(data.rating) || data.rating < 0 || data.rating > 5)) ||
                 (data.reviewCount != null && (!Number.isInteger(data.reviewCount) || data.reviewCount < 0 || data.reviewCount > 2147483647))) {
                 throw new Error('The provider returned invalid product metrics.');
