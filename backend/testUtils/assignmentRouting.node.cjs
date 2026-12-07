@@ -62,3 +62,24 @@ test('R35 optional diagnostics do not swallow infrastructure errors or accidenta
  const result=await explainPairs({...data,access:{actor:async()=>({Id:'w',permissions:['*']}),assertPortfolio:()=>{}}});
  assert.deepEqual(result.reasons.map(r=>r.code),['SELF_REVIEW']);
 });
+
+test('R35 route diagnostics are opt-in and inaccessible before seller scope authorization',async()=>{
+ const {candidateRoutes}=require('../services/tasks/assignmentRouting');
+ const rows=[{Id:'s1',Name:'Seller One',Marketplace:'amazon.in',IsActive:true}];
+ const manager={Id:'admin',permissions:['*']};
+ const req={input:()=>req,query:async statement=>{
+  if(statement.includes('SELECT s.Id,s.Name'))return {recordset:rows};
+  if(statement.includes('SELECT DISTINCT us.SellerId'))return {recordsets:[[],[]]};
+  if(statement.includes('WITH owners AS'))return {recordset:[]};
+  throw Error('Unexpected query');
+ }};
+ const tx={request:()=>req},types={...sql,Int:0,Bit:0},profile={permissions:[]};
+ const access={assertPortfolio:()=>{}};
+ const ordinary=await candidateRoutes(tx,types,access,manager,['s1'],profile);
+ assert.deepEqual(ordinary,{sellers:[{id:'s1',name:'Seller One'}],routes:[]});
+ const diagnostic=await candidateRoutes(tx,types,access,manager,['s1'],profile,null,{diagnose:true});
+ assert.equal(diagnostic.diagnostics.reasons[0].code,'NO_SELLER_OWNER');
+ let queries=0;const forbiddenReq={input:()=>forbiddenReq,query:async()=>{queries++;return {recordset:rows};}};
+ await assert.rejects(candidateRoutes({request:()=>forbiddenReq},types,{assertPortfolio:()=>{throw Object.assign(Error('scope denied'),{status:403});}},manager,['s1'],profile,null,{diagnose:true}),{status:403});
+ assert.equal(queries,1);
+});
