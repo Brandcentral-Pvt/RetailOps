@@ -14,7 +14,7 @@ jest.mock('../../middleware/auth',()=>({
     ? next() : res.status(403).json({success:false})
 }));
 jest.mock('../../services/inventory/dailyInventoryService',()=>({
-  MAX_FILE_BYTES:10*1024*1024,listSellers:jest.fn(),latest:jest.fn(),history:jest.fn(),preview:jest.fn(),publish:jest.fn()
+  MAX_FILE_BYTES:10*1024*1024,listSellers:jest.fn(),overview:jest.fn(),searchItems:jest.fn(),latest:jest.fn(),history:jest.fn(),preview:jest.fn(),publish:jest.fn()
 }));
 const inventory=require('../../services/inventory/dailyInventoryService');
 const router=require('../../routes/dailyInventoryRoutes');
@@ -99,4 +99,44 @@ test('history and latest use the authenticated identity and retain seller-scope 
   mockActor=null;
   expect((await request(app).get(root+'/sellers')).status).toBe(401);
   expect(inventory.listSellers).not.toHaveBeenCalled();
+});
+
+test('portfolio HTTP reads bind the actor, allow only supported query fields and require inventory access', async () => {
+  const cutoff='2025-11-12';
+  mockActor.permissions=['inventoryreport_view'];
+  inventory.overview.mockResolvedValue({asOfDate:cutoff,canUpload:false,sellers:[{id:'one',brandUnits:0}]});
+  inventory.searchItems.mockResolvedValue({asOfDate:cutoff,page:2,pageSize:25,total:26,items:[{sku:'SKU%_A'}]});
+  const directory=await request(app).get(root+'/overview').query({date:cutoff});
+  expect(directory.status).toBe(200);
+  expect(directory.body.data.sellers).toEqual([{id:'one',brandUnits:0}]);
+  expect(directory.headers['cache-control']).toBe('private, no-store');
+  expect(inventory.overview).toHaveBeenCalledWith('worker',cutoff);
+  const lookup=await request(app).get(root+'/items').query({date:cutoff,search:'SKU%_A',page:'2'});
+  expect(lookup.status).toBe(200);
+  expect(lookup.body.data).toMatchObject({page:2,total:26,items:[{sku:'SKU%_A'}]});
+  expect(inventory.searchItems).toHaveBeenCalledWith('worker','SKU%_A',cutoff,'2');
+  for (const path of ['/overview?actorId=other','/overview?date=2025-01-01&date=2025-01-02',
+    '/items?search=SKU&sellerId=other','/items?search=A1&search=B2']) {
+    expect((await request(app).get(root+path)).status).toBe(400);
+  }
+  expect(inventory.overview).toHaveBeenCalledTimes(1);
+  expect(inventory.searchItems).toHaveBeenCalledTimes(1);
+  mockActor.permissions=[];
+  for (const path of ['/overview','/items?search=SKU']) {
+    expect((await request(app).get(root+path)).status).toBe(403);
+  }
+  mockActor=null;
+  expect((await request(app).get(root+'/overview')).status).toBe(401);
+  expect((await request(app).get(root+'/items?search=SKU')).status).toBe(401);
+});
+
+test('an out-of-range report date or invalid lookup produces an HTTP 400 envelope', async () => {
+  inventory.overview.mockRejectedValue(Object.assign(Error('Invalid report date'),{status:400}));
+  inventory.searchItems.mockRejectedValue(Object.assign(Error('Enter at least two characters'),{status:400}));
+  expect((await request(app).get(root+'/overview?date=2999-01-01')).status).toBe(400);
+  for (const query of ['', '?search=a']) {
+    const result=await request(app).get(root+'/items'+query);
+    expect(result.status).toBe(400);
+    expect(result.body.success).toBe(false);
+  }
 });

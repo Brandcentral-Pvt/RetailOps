@@ -59,6 +59,16 @@ router.get('/sellers',run((actor,req)=>{
   return inventory.listSellers(actor);
 }));
 
+router.get('/overview',run((actor,req)=>{
+  allowedFields(req.query,['date']);
+  return inventory.overview(actor,req.query.date);
+}));
+
+router.get('/items',run((actor,req)=>{
+  allowedFields(req.query,['search','date','page']);
+  return inventory.searchItems(actor,req.query.search,req.query.date,req.query.page);
+}));
+
 router.get('/latest',run((actor,req)=>{
   allowedFields(req.query,['sellerId','date','revision']);
   return inventory.latest(actor,req.query.sellerId,req.query.date,req.query.revision);

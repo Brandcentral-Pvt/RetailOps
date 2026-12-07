@@ -156,4 +156,120 @@ suite('central daily inventory on real SQL Server',()=>{
     expect(saved.snapshot).toMatchObject({reportDate:day.reportDate,revision:1});
   });
 
+  describe('portfolio inventory reads', () => {
+    const cutoff = '2025-11-12';
+    beforeAll(async () => {
+      await query(`
+        INSERT dbo.Roles VALUES('portfolio-global','operational_manager','Operations manager',1);
+        INSERT dbo.RolePermissions VALUES('portfolio-global','view');
+        INSERT dbo.Users(Id,RoleId,IsActive) VALUES ('portfolio-reader','reader',1),('no-sellers','reader',1),
+          ('all-read','portfolio-global',1);
+        INSERT dbo.Sellers VALUES('p1','Apparel','amazon.in',1),('p2','Books','Amazon India',1),
+          ('p3','Home','amazon.in',1),('p4','Restricted','amazon.in',1),('p5','Inactive','amazon.in',0);
+        INSERT dbo.UserSellers VALUES('portfolio-reader','p1'),('portfolio-reader','p2'),
+          ('portfolio-reader','p3'),('portfolio-reader','p5'),('portfolio-reader','s3');
+        INSERT dbo.DailyInventorySnapshots
+          (Id,SellerId,ReportDate,Revision,PublishedBy,BrandHash,VcHash,PreviewHash,SummaryJson)
+        SELECT id,seller,day,revision,'worker','a','b',id,summary FROM (VALUES
+          ('p1-old','p1','2025-11-10',1,'{"brandUnits":90,"vcUnits":80}'),
+          ('p1-v1','p1','2025-11-12',1,'{"brandUnits":75,"vcUnits":50}'),
+          ('p1-v2','p1','2025-11-12',2,'{"brandUnits":0,"vcUnits":4,"brandZeroItems":1,"vcZeroItems":0,"differentPairs":1,"conflictingSkus":0}'),
+          ('p1-next','p1','2025-11-13',1,'{"brandUnits":61,"vcUnits":57}'),
+          ('p2-old','p2','2025-11-09',1,'{"brandUnits":17,"vcUnits":0}'),
+          ('p4-secret','p4','2025-11-12',1,'{"brandUnits":987,"vcUnits":987}'),
+          ('p5-hidden','p5','2025-11-12',1,'{"brandUnits":975,"vcUnits":975}'),
+          ('ajio-hid','s3','2025-11-12',1,'{"brandUnits":964,"vcUnits":964}')
+        ) AS data(id,seller,day,revision,summary);
+        INSERT dbo.DailyInventoryRows
+          (SnapshotId,RowNumber,Asin,Sku,BrandQuantity,VcQuantity,MatchStatus,RowJson)
+        SELECT id,1,'B000000099',sku,b,v,'QUANTITY_DIFF','{}' FROM (VALUES
+          ('p1-old','REMOVED-SKU',90,80),('p1-v1','SUPERSEDED-SKU',75,50),('p1-v2','Shared%_Sku',0,4),
+          ('p1-next','FUTURE-SKU',61,57),('p2-old','Shared%_Sku',NULL,0),('p4-secret','Shared%_Sku',987,987),
+          ('p5-hidden','Shared%_Sku',975,975),('ajio-hid','Shared%_Sku',964,964)
+        ) AS data(id,sku,b,v);
+        ;WITH numbers AS (SELECT 1 n UNION ALL SELECT n+1 FROM numbers WHERE n<27)
+        INSERT dbo.DailyInventoryRows(SnapshotId,RowNumber,Asin,Sku,BrandQuantity,VcQuantity,MatchStatus,RowJson)
+          SELECT 'p2-old',n+1,'B000000100',CONCAT('PAGE-',n),NULL,0,'VC_ONLY','{}' FROM numbers;
+      `);
+    });
+
+    test('the overview selects one eligible revision per active Amazon seller, with unknown quantities distinct from zero', async () => {
+      const result = await inventory.overview('portfolio-reader',cutoff);
+      expect(result).toMatchObject({asOfDate:cutoff,canUpload:false});
+      expect(result.sellers.map(s => s.id).sort()).toEqual(['p1','p2','p3']);
+      const bySeller = Object.fromEntries(result.sellers.map(s => [s.id,s]));
+      expect(bySeller.p1).toEqual({id:'p1',name:'Apparel',reportDate:cutoff,revision:2,brandUnits:0,vcUnits:4,
+        brandZeroItems:1,vcZeroItems:0,differentPairs:1,conflictingSkus:0});
+      expect(bySeller.p2).toMatchObject({reportDate:'2025-11-09',revision:1,brandUnits:17,vcUnits:0,
+        differentPairs:null,brandZeroItems:null});
+      expect(bySeller.p3).toMatchObject({reportDate:null,revision:null,brandUnits:null,vcUnits:null});
+      const older = await inventory.overview('portfolio-reader','2025-11-10');
+      expect(older.sellers.find(s => s.id==='p1')).toMatchObject({reportDate:'2025-11-10',revision:1,brandUnits:90,vcUnits:80});
+      const global = await inventory.overview('all-read',cutoff);
+      const globalIds = global.sellers.map(s => s.id);
+      expect(globalIds).toContain('p4');
+      expect(globalIds).not.toContain('s3');
+      expect(globalIds).not.toContain('p5');
+    });
+
+    test('portfolio reads recheck seller, role and marketplace access and validate the report cutoff', async () => {
+      for (const actor of ['no-sellers','other-market']) {
+        expect((await inventory.overview(actor,cutoff)).sellers).toEqual([]);
+        expect(await inventory.searchItems(actor,'Shared',cutoff)).toMatchObject({items:[],total:0});
+      }
+      await query("DELETE dbo.UserSellers WHERE UserId='portfolio-reader' AND SellerId='p2'");
+      try {
+        expect((await inventory.overview('portfolio-reader',cutoff)).sellers.map(s=>s.id)).not.toContain('p2');
+        expect((await inventory.searchItems('portfolio-reader','Shared',cutoff)).items.map(row=>row.sellerId)).toEqual(['p1']);
+      } finally {
+        await query("INSERT dbo.UserSellers VALUES('portfolio-reader','p2')");
+      }
+      await query("UPDATE dbo.Users SET IsActive=0 WHERE Id='portfolio-reader'");
+      try {
+        await expect(inventory.overview('portfolio-reader',cutoff)).rejects.toHaveProperty('status',403);
+        await expect(inventory.searchItems('portfolio-reader','Shared',cutoff)).rejects.toHaveProperty('status',403);
+      } finally {
+        await query("UPDATE dbo.Users SET IsActive=1 WHERE Id='portfolio-reader'");
+      }
+      for (const invalid of ['2025-02-30','2999-01-01']) {
+        await expect(inventory.overview('portfolio-reader',invalid)).rejects.toHaveProperty('status',400);
+        await expect(inventory.searchItems('portfolio-reader','Shared',invalid)).rejects.toHaveProperty('status',400);
+      }
+    });
+
+    test('SKU and ASIN searches stay within each seller’s selected snapshot and preserve literal wildcard text', async () => {
+      for (const term of ['shared%_sku','%_','b000000099']) {
+        const result = await inventory.searchItems('portfolio-reader',term,cutoff);
+        expect(result).toMatchObject({asOfDate:cutoff,page:1,pageSize:25,total:2});
+        expect(result.items).toHaveLength(2);
+        expect(result.items).toEqual(expect.arrayContaining([
+          expect.objectContaining({sellerId:'p1',sellerName:'Apparel',sku:'Shared%_Sku',asin:'B000000099',
+            reportDate:cutoff,revision:2,brandQuantity:0,vcQuantity:4}),
+          expect.objectContaining({sellerId:'p2',sellerName:'Books',sku:'Shared%_Sku',asin:'B000000099',
+            reportDate:'2025-11-09',revision:1,brandQuantity:null,vcQuantity:0})
+        ]));
+      }
+      for (const term of ['REMOVED','SUPERSEDED','FUTURE']) {
+        expect(await inventory.searchItems('portfolio-reader',term,cutoff)).toMatchObject({items:[],total:0});
+      }
+      expect((await inventory.searchItems('portfolio-reader','REMOVED','2025-11-10')).total).toBe(1);
+      expect((await inventory.searchItems('portfolio-reader','FUTURE','2025-11-13')).total).toBe(1);
+      for (const term of [undefined,' ','a','x'.repeat(256)]) {
+        await expect(inventory.searchItems('portfolio-reader',term,cutoff)).rejects.toHaveProperty('status',400);
+      }
+    });
+
+    test('item pagination returns every result once and retains the true total on an empty page', async () => {
+      const lookup = page => inventory.searchItems('portfolio-reader','PAGE-',cutoff,page);
+      const [first, second, last] = await Promise.all([lookup('1'),lookup('2'),lookup('3')]);
+      expect(first).toMatchObject({page:1,pageSize:25,total:27});
+      expect(first.items).toHaveLength(25);
+      expect(second).toMatchObject({page:2,pageSize:25,total:27});
+      expect(second.items).toHaveLength(2);
+      expect(last).toMatchObject({page:3,pageSize:25,total:27,items:[]});
+      expect(new Set([...first.items,...second.items].map(row => row.sku)).size).toBe(27);
+      expect((await lookup('1')).items).toEqual(first.items);
+      await expect(lookup('0')).rejects.toHaveProperty('status',400);
+    });
+  });
 });

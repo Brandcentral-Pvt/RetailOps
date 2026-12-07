@@ -8,6 +8,8 @@ const sellerSecurity = require('../sellerSecurity');
 const config = require('../../config/env');
 const { parseInventoryPair } = require('./dailyInventoryParser');
 const { withDemandForecast } = require('./dailyInventoryForecast');
+const { bindPortfolioScope, sellerScopeSql, latestSnapshotSql, portfolioMarketAllowed } = require('./dailyInventoryPortfolioScope');
+const { queryPortfolioItems } = require('./dailyInventoryPortfolioItems');
 
 const VIEW = 'inventoryreport_view';
 const UPLOAD = 'inventoryreport_upload';
@@ -84,19 +86,52 @@ async function authorizedSeller(db, profile, requested) {
   return row;
 }
 
-async function listSellers(actorId) {
+async function readSellerDirectory(actorId, readSellers) {
   const pool = await getPool();
   return inTransaction(pool,async tx => {
     const profile = await access(tx,actorId,VIEW);
-    const markets=sellerSecurity.marketScope(profile);
-    if (markets && !markets.includes('amazon.in')) return {sellers:[],canUpload:false};
-    const scope = resolveSellerScope(profile);
-    const sellers = (await tx.request().input('global',sql.Bit,scope.unrestricted)
-      .input('ids',sql.NVarChar(sql.MAX),JSON.stringify(scope.allowed)).query(`
-        SELECT s.Id id,s.Name name FROM dbo.Sellers s WHERE s.IsActive=1 AND ${sellerSecurity.marketplaceSql('s')}='amazon.in' AND
-          (@global=1 OR EXISTS(SELECT 1 FROM OPENJSON(@ids) j WHERE j.value COLLATE DATABASE_DEFAULT=s.Id))
-        ORDER BY s.Name,s.Id;`)).recordset;
+    if (!portfolioMarketAllowed(profile)) return {sellers:[],canUpload:false};
+    const sellers = await readSellers(bindPortfolioScope(tx,sql,profile));
     return {sellers,canUpload:permits(profile,UPLOAD)};
+  });
+}
+
+async function listSellers(actorId) {
+  return readSellerDirectory(actorId, async request => (await request.query(`
+    SELECT s.Id id,s.Name name FROM dbo.Sellers s
+    WHERE ${sellerScopeSql} ORDER BY s.Name,s.Id;`)).recordset);
+}
+
+const portfolioMetrics = ['brandUnits','vcUnits','brandZeroItems','vcZeroItems','differentPairs','conflictingSkus'];
+const overviewColumns = portfolioMetrics.map(field =>
+  `JSON_VALUE(published.SummaryJson,'$.${field}') AS [${field}]`).join(', ');
+
+async function overview(actorId, rawDate=indiaDate.format(new Date())) {
+  const asOfDate = sourceDay(rawDate);
+  const directory = await readSellerDirectory(actorId, async request => {
+    const { recordset } = await request.input('day',sql.VarChar(10),asOfDate).query(`
+      SELECT s.Id id,s.Name name,CONVERT(char(10),published.ReportDate,23) reportDate,
+        published.Revision revision,${overviewColumns}
+      FROM dbo.Sellers s ${latestSnapshotSql}
+      WHERE ${sellerScopeSql} ORDER BY s.Name,s.Id;`);
+    for (const seller of recordset) {
+      for (const field of portfolioMetrics) {
+        const raw = seller[field];
+        const value = /^\d+$/.test(raw) ? Number(raw) : NaN;
+        seller[field] = Number.isSafeInteger(value) ? value : null;
+      }
+    }
+    return recordset;
+  });
+  return {asOfDate,...directory};
+}
+
+async function searchItems(actorId, search, rawDate=indiaDate.format(new Date()), page) {
+  const asOfDate = sourceDay(rawDate);
+  const pool = await getPool();
+  return inTransaction(pool, async tx => {
+    const profile = await access(tx,actorId,VIEW);
+    return queryPortfolioItems(tx,sql,{asOfDate,search,page,profile});
   });
 }
 
@@ -253,4 +288,4 @@ async function publish(actorId,input,files) {
   });
 }
 
-module.exports={MAX_FILE_BYTES,listSellers,latest,history,preview,publish,loadPublishedInventory};
+module.exports={MAX_FILE_BYTES,listSellers,overview,searchItems,latest,history,preview,publish,loadPublishedInventory};
