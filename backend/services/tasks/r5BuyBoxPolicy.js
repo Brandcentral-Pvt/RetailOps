@@ -91,7 +91,8 @@ function assess({proof,mapping,asOfUtc,submittedAtUtc,policy:p,expected}){
   // A captured crawler receipt without providerObservedAt or merchant identity
   // MUST NOT be promoted to a verified recovered status.
   const result=(decision,reason)=>({decision,reason,verified:decision==='WON'});
-  if(!proof||proof.trust!=='PROVIDER_ATTESTED'||!proof.adapterKey||!proof.providerRequestId)
+  const direct=proof?.trust==='DIRECT_PAGE_OBSERVATION'&&proof.adapterKey==='R5_AMAZON_IN_PAGE'&&p.catalogMonitoring===true;
+  if(!proof||(!direct&&proof.trust!=='PROVIDER_ATTESTED')||!proof.adapterKey||!proof.providerRequestId)
     return result('UNKNOWN','NO_TRUSTED_PROVIDER_PROOF');
   if(!expected||proof.context!==CONTEXT||proof.marketplace!==expected.marketplace
     ||proof.sellerId!==expected.sellerId||proof.catalogId!==expected.catalogId
@@ -103,7 +104,7 @@ function assess({proof,mapping,asOfUtc,submittedAtUtc,policy:p,expected}){
     ||started<submitted||observed>received||received>now+1000||observed>now
     ||now-observed>p.maxObservationAgeMinutes*60000)
     return result('UNKNOWN','STALE_OR_UNVERIFIED_OBSERVATION_TIME');
-  if(proof.kind==='NO_FEATURED_OFFER'&&proof.winnerMerchantId==null)
+  if(!direct&&proof.kind==='NO_FEATURED_OFFER'&&proof.winnerMerchantId==null)
     return result('NO_FEATURED_OFFER','FRESH_EXPLICIT_NO_FEATURED_OFFER');
   if(proof.kind!=='MARKED_WINNER'||!merchant(proof.winnerMerchantId))
     return result('UNKNOWN','MISSING_EXPLICIT_WINNER_OR_MERCHANT');

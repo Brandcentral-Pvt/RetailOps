@@ -310,6 +310,31 @@ class PlaywrightScraperService {
      * @returns {Promise<object>} normalized extracted data.
      * @throws {Error} after retries exhausted.
      */
+    // Fresh, isolated product-page observation for the R5 worker. No stored catalog
+    // timestamps, inferred seller names, cached page or generic scrape receipt.
+    async observeFeaturedOffer(asin) {
+        if (!/^[A-Z0-9]{10}$/.test(asin)) throw new Error('INVALID_ASIN');
+        const slot = await this.acquire();
+        let context;
+        try {
+            const startedAtUtc = new Date().toISOString();
+            const browser = await this.getBrowser();
+            context = await browser.newContext({locale:'en-IN',serviceWorkers:'block'});
+            const page = await context.newPage();
+            // Routing disables the browser HTTP cache; do not bypass access challenges.
+            await page.route('**/*',route=>route.continue());
+            const response=await page.goto('https://www.amazon.in/dp/'+asin,{waitUntil:'domcontentloaded',timeout:20000});
+            if(!response||response.status()!==200||response.fromServiceWorker())throw new Error('PAGE_UNAVAILABLE');
+            await page.waitForSelector('#productTitle',{timeout:8000});
+            const offer=await page.evaluate(readPageFeaturedOffer,{asin,strict:true});
+            if(!offer.merchantId)throw new Error('MISSING_MERCHANT_ID');
+            return {asin,merchantId:offer.merchantId,startedAtUtc,observedAtUtc:new Date().toISOString(),source:'AMAZON_IN_PRODUCT_PAGE'};
+        } finally {
+            if(context)await context.close().catch(()=>{});
+            this.release(slot);
+        }
+    }
+
     async scrapeAsin(asin, opts = {}) {
         if (!asin || !/^[A-Z0-9]{10}$/i.test(asin)) {
             throw new Error(`Invalid ASIN: ${asin}`);
