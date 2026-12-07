@@ -37,6 +37,7 @@ function send(row,{query='',body,actor=mockActor.value}={}){
  return call;
 }
 function fixture(row){
+ if(row.operation==='exportWorkspace'&&row.method==='post')return {filters:{},format:'csv'};
  if(row.kind==='preview')return row.service==='r18ScheduleService'?{input:{}}:row.operation==='validateDefinition'?{definition:{}}:{policy:{}};
  if(row.operation==='requestHandoff')return {...command,handoff:{}};
  return command;
@@ -51,11 +52,11 @@ beforeEach(()=>{
  mocks.taskDetailService.downloadEvidence.mockResolvedValue({name:'fixture.txt',mime:'text/plain',bytes:Buffer.from('fixture evidence')});
 });
 jest.setTimeout(180000);
-test('195 reviewed method/path identities exactly match the mounted Express route inventory',()=>{
+test('197 reviewed method/path identities exactly match the mounted Express route inventory',()=>{
  const actual=MOUNTS.flatMap(([prefix,name])=>require('../../routes/pems/'+name).stack.filter(layer=>layer.route).flatMap(layer=>Object.keys(layer.route.methods).filter(method=>layer.route.methods[method]).map(method=>method+' /'+prefix+layer.route.path)));
  actual.push('get /sellers');
  expect(actual.sort()).toEqual(inventory.map(row=>row.method+' '+row.path).sort());
- expect(new Set(actual).size).toBe(195);
+ expect(new Set(actual).size).toBe(197);
 });
 test('every endpoint denies unauthenticated and missing-capability callers without reaching any service',async()=>{
  for(const row of inventory){
