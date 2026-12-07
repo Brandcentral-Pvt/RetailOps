@@ -150,7 +150,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       const state=await runtime.currentState({transaction:tx,force:true});
       return {enabled:true,profileKey:'BUY_BOX_RECOVERY',renderer:'BUY_BOX_RECOVERY_V1',
         admissionReady:state.mode==='OPEN',runtimeMode:state.mode,
-        trustedProofAdapter:false /* No approved provider adapter is installed */};
+        trustedProofAdapter:require('./r5TrustedProvider').configuration().installed};
     });
   }
   async function publish({actorId,versionId,requestId,expectedRevision,verification}){
@@ -458,7 +458,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         revision:row.ReplacementRevision,versionId:row.ReplacementVersionId,
         policyHash:row.ConfigHash,verificationDelayMinutes:row.config.verificationDelayMinutes,
         catalogMonitoring:row.config.catalogMonitoring===true,
-        trustedProofRequired:true,verificationProviderEnabled:false /* No approved provider adapter is installed */},
+        trustedProofRequired:true,verificationProviderEnabled:require('./r5TrustedProvider').configuration().installed},
         sellers:names,
         summary,items,filters:f,pagination:{page,limit,total},submitted,reviews,escalations,businessOutcome};
     });
