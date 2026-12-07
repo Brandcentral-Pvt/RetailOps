@@ -1,5 +1,7 @@
 import {registerTaskDetailFixture} from './fixtures/canonical-task-detail.mjs';
 import {test,expect} from '@playwright/test';
+import {readFile} from 'node:fs/promises';
+import * as XLSX from 'xlsx';
 
 const actors={
   employee:{Id:'worker',_id:'worker',firstName:'Assigned',lastName:'BM',
@@ -10,7 +12,7 @@ const actors={
     role:{name:'super_admin'},permissions:['tasks_view','tasks_manage','tasks_execute','tasks_approve']},
 };
 const item=()=>({id:'item-a',sellerId:'s1',marketplace:'amazon.in',catalogId:'catalog-a',
-  asin:'B000000001',brand:'Brand A',outcome:'OPEN',baselineObservationId:'candidate-a',
+  asin:'B000000001',brand:'Brand A',sellerName:'Synthetic seller',sku:'SKU-A1',currentPrice:199.5,channelPrice:null,stockLevel:0,availabilityStatus:'Unavailable',availability:'Out of stock',recordedSoldBy:'Recorded merchant',proofStatus:'PENDING',remarks:'Check stock with seller',outcome:'OPEN',baselineObservationId:'candidate-a',
   verifiedProofId:null,incidentId:null,disposition:null,suspectedCause:null,
   verificationState:null,attemptCount:0,verificationDeadline:null});
 const task=()=>({id:'task-r5',title:'Buy Box Monitoring & Recovery',status:'ASSIGNED',
@@ -20,6 +22,12 @@ const task=()=>({id:'task-r5',title:'Buy Box Monitoring & Recovery',status:'ASSI
 const versions=[{id:'r5-version',templateId:'tpl-r5',name:'Buy Box Recovery Policy',
   version:1,status:'DRAFT',revision:0,profileKey:'BUY_BOX_RECOVERY',
   readiness:{policyComplete:true,missingPolicy:[]}}];
+function matchingItems(state,{search,stock}){
+  const rows=state.items??[state.item];
+  return rows.filter(row=>
+    (!search||[row.asin,row.sku,row.sellerName].some(value=>value?.includes(search)))&&
+    (!stock||(stock==='OUT_OF_STOCK'&&row.stockLevel===0)||(stock==='IN_STOCK'&&row.stockLevel>0)));
+}
 async function setup(page,role='employee',overrides={}){
   const actor=actors[role],state={actor,task:task(),item:item(),actions:[],reads:[],writes:[],
     submitted:null,reviews:[],escalations:[],versions:structuredClone(versions),...overrides};
@@ -49,12 +57,25 @@ async function setup(page,role='employee',overrides={}){
           title:state.task.title,reviewerId:state.task.reviewerId,
           dueAtUtc:state.task.dueAtUtc}]:[],pagination:{page:1,limit:25,total:1}});
     }
+    if(path==='/api/tasks-workspace/r5/buy-box/tasks/task-r5/export'&&method==='POST'){
+      const matches=matchingItems(state,payload.filters);
+      const rows=payload.itemIds?matches.filter(row=>payload.itemIds.includes(row.id)):matches;
+      const values=[['ASIN','Seller'],...rows.map(row=>[row.asin,row.sellerName])];
+      const {format}=payload,fileName='buy-box-affected-task-r5.'+format;
+      if(format==='json')return ok({format,fileName,count:rows.length,data:rows});
+      if(format==='csv')return ok({format,fileName,count:rows.length,data:values.map(row=>row.join(',')).join('\r\n')});
+      const workbook=XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook,XLSX.utils.aoa_to_sheet(values),'Affected ASINs');
+      return ok({format,fileName,count:rows.length,encoding:'base64',data:XLSX.write(workbook,{type:'base64',bookType:'xlsx'})});
+    }
     if(path==='/api/tasks-workspace/r5/buy-box/tasks/task-r5'&&method==='GET'){
-      return ok({task:state.task,sellers:[{id:'s1',marketplace:'amazon.in'}],
+      const matched=matchingItems(state,Object.fromEntries(url.searchParams));
+      const currentPage=Number(url.searchParams.get('page')||1),limit=Number(url.searchParams.get('limit')||50);
+      return ok({task:state.task,sellers:[{id:'s1',marketplace:'amazon.in',name:'Synthetic seller'}],
         summary:{total:1,openItems:state.item.outcome==='OPEN'?1:0,
           verified:state.item.outcome==='VERIFIED'?1:0,
           escalated:state.item.outcome==='ESCALATED'?1:0,excluded:0},
-        items:[state.item],pagination:{page:1,limit:50,total:1},
+        items:matched.slice((currentPage-1)*limit,currentPage*limit),pagination:{page:currentPage,limit,total:matched.length},
         submitted:state.submitted,reviews:state.reviews,
         escalations:state.escalations,businessOutcome:state.item.outcome==='VERIFIED'?'VERIFIED_RESOLVED':'AWAITING_VERIFICATION'});
     }
@@ -143,7 +164,7 @@ test('employee cannot submit without a diagnosis and can submit without claiming
   await expect(page.getByText('Diagnose affected ASIN')).toBeVisible();
   await page.getByRole('button',{name:'B000000001'}).click();
   await expect(page.getByText('FRESHNESS_NOT_ESTABLISHED')).toBeVisible();
-  await page.getByPlaceholder('State what was observed, what you did and the next follow-up')
+  await page.getByRole('textbox',{name:'Action / remark (required)',exact:true})
     .fill('The merchant is not verified and needs investigation.');
   await page.getByRole('button',{name:'Save item action'}).click();
   await page.getByRole('button',{name:'Submit and schedule verification'}).click();
@@ -190,3 +211,125 @@ for(const width of [390,768,1024,1366,1920]){
     await page.screenshot({path:testInfo.outputPath(`r5-buybox-${width}.png`),fullPage:true});
   });
 }
+
+test('R38 affected ASIN workbench shows actual metadata, filters on the server and exports selected rows',async({page})=>{
+ const state=await setup(page,'employee',{task:{...task(),status:'IN_PROGRESS',revision:3}});
+ await page.goto('/tasks/buy-box?mode=employee');
+ await page.locator('.r5-task-entry').click();
+ const frame=page.getByTestId('r5-task-frame'),row=frame.getByRole('row').filter({has:page.getByRole('button',{name:'B000000001',exact:true})});
+ await expect(row.getByText('Synthetic seller',{exact:true})).toBeVisible();
+ await expect(row.getByText('₹199.50',{exact:true})).toBeVisible();
+ await expect(row.getByText('Out of stock',{exact:true})).toBeVisible();
+ await expect(row.getByText('Check stock with seller',{exact:true})).toBeVisible();
+ await row.getByRole('checkbox').check();
+ await expect(frame.getByText('1 selected',{exact:true})).toBeVisible();
+ await frame.getByRole('combobox',{name:'Export format'}).click();
+ await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:'CSV'}).click();
+ const [download]=await Promise.all([page.waitForEvent('download'),frame.getByRole('button',{name:'Export selected',exact:true}).click()]);
+ expect(download.suggestedFilename()).toBe('buy-box-affected-task-r5.csv');
+ expect(state.writes.find(w=>w.path.endsWith('/export')).payload).toMatchObject({format:'csv',itemIds:['item-a']});
+ const search=frame.getByRole('searchbox',{name:'Search affected ASINs'});
+ await search.fill('NO MATCH');await search.press('Enter');
+ await expect(frame.getByText('0 matching ASINs',{exact:true})).toBeVisible();
+ await expect(frame.getByText('0 selected',{exact:true})).toBeVisible();
+ await expect(frame.getByRole('button',{name:'Export filtered',exact:true})).toBeDisabled();
+ await frame.getByRole('button',{name:'Clear filters',exact:true}).click();
+ await expect(row.getByText('Synthetic seller',{exact:true})).toBeVisible();
+ expect(state.writes.filter(w=>!w.path.endsWith('/export'))).toHaveLength(0);
+});
+
+test('R38 retains checked ASINs across pages and downloads only the requested Excel and JSON rows',async({page},testInfo)=>{
+  const items=Array.from({length:52},(_,i)=>({
+    ...item(),id:'item-'+i,asin:'B'+String(i+1).padStart(9,'0'),sku:'SKU-'+i,
+    stockLevel:i===51?9:0,
+  }));
+  const state=await setup(page,'employee',{items});
+  await page.goto('/tasks/buy-box?mode=employee');
+  await page.locator('.r5-task-entry').click();
+  const frame=page.getByTestId('r5-task-frame');
+  await frame.getByRole('combobox',{name:'Filter stock'}).click();
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').getByText('Zero quantity',{exact:true}).click();
+  await expect(frame.getByText('51 matching ASINs',{exact:true})).toBeVisible();
+
+  const rowFor=asin=>frame.getByRole('row').filter({has:page.getByRole('button',{name:asin,exact:true})});
+  await rowFor(items[0].asin).getByRole('checkbox').check();
+  await frame.locator('.ant-pagination-next').click();
+  await expect(rowFor(items[50].asin)).toBeVisible();
+  await frame.locator('thead').getByRole('checkbox').check();
+  await expect(frame.getByText('2 selected',{exact:true})).toBeVisible();
+  await frame.locator('.ant-pagination-prev').click();
+  await expect(rowFor(items[0].asin).getByRole('checkbox')).toBeChecked();
+
+  for(const [label,expected] of [
+    ['Export selected',[items[0],items[50]]],
+    ['Export filtered',items.slice(0,51)],
+  ]){
+    const [download]=await Promise.all([
+      page.waitForEvent('download'),frame.getByRole('button',{name:label,exact:true}).click(),
+    ]);
+    expect(download.suggestedFilename()).toBe('buy-box-affected-task-r5.xlsx');
+    const path=testInfo.outputPath(label+'.xlsx');
+    await download.saveAs(path);
+    const bytes=await readFile(path);
+    expect(bytes.subarray(0,4).toString('hex')).toBe('504b0304');
+    const book=XLSX.read(bytes,{type:'buffer'});
+    expect(XLSX.utils.sheet_to_json(book.Sheets['Affected ASINs'],{header:1})).toEqual([
+      ['ASIN','Seller'],...expected.map(row=>[row.asin,row.sellerName]),
+    ]);
+  }
+  const requests=state.writes.filter(row=>row.path.endsWith('/export')).map(row=>row.payload);
+  expect(requests).toHaveLength(2);
+  expect([...requests[0].itemIds].sort()).toEqual([items[0].id,items[50].id].sort());
+  expect(requests[1]).not.toHaveProperty('itemIds');
+  for(const request of requests)expect(request).toMatchObject({format:'xlsx',filters:{stock:'OUT_OF_STOCK'}});
+
+  await frame.getByRole('combobox',{name:'Export format'}).click();
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').getByText('JSON',{exact:true}).click();
+  const [jsonDownload]=await Promise.all([
+    page.waitForEvent('download'),frame.getByRole('button',{name:'Export selected',exact:true}).click(),
+  ]);
+  expect(jsonDownload.suggestedFilename()).toBe('buy-box-affected-task-r5.json');
+  const jsonPath=testInfo.outputPath('selected.json');
+  await jsonDownload.saveAs(jsonPath);
+  expect(JSON.parse(await readFile(jsonPath,'utf8'))).toEqual([items[0],items[50]]);
+  expect(state.writes.at(-1).payload).toMatchObject({format:'json',filters:{stock:'OUT_OF_STOCK'}});
+});
+
+test('R38 refreshes an open ASIN drawer while preserving its opening prices, stock and draft',async({page})=>{
+  await page.clock.install();
+  const firstImage='/catalog-fixtures/front.svg',secondImage='/catalog-fixtures/back.svg';
+  await page.route('**/catalog-fixtures/*.svg',route=>route.fulfill({
+    contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" fill="navy"/></svg>',
+  }));
+  const state=await setup(page,'employee',{
+    task:{...task(),status:'IN_PROGRESS'},
+    item:{...item(),productTitle:'Cotton shirt',category:'Clothing',subCategory:'Shirts',priceType:'Sale',
+      imageUrl:firstImage,images:JSON.stringify([firstImage,secondImage]),
+      channelPrice:189,openingChannelPrice:189,openingCurrentPrice:199.5,openingStockLevel:0},
+  });
+  await page.goto('/tasks/buy-box?mode=employee');
+  await page.locator('.r5-task-entry').click();
+  await page.getByRole('button',{name:state.item.asin,exact:true}).click();
+  const drawer=page.locator('.r5-detail');
+  const field=label=>drawer.locator('.r5-detail-pair').filter({has:page.getByText(label,{exact:true})}).locator('strong');
+  const note=drawer.getByRole('textbox',{name:'Action / remark (required)',exact:true});
+  await expect(drawer.getByText('Cotton shirt',{exact:true})).toBeVisible();
+  await expect(drawer.getByRole('img',{name:'Cotton shirt'})).toHaveAttribute('src',firstImage);
+  await expect(drawer.locator('img')).toHaveCount(2);
+  await expect(drawer.locator('img').last()).toHaveAttribute('src',secondImage);
+  await expect(drawer.getByText('Clothing',{exact:true})).toBeVisible();
+  await expect(drawer.getByText('Shirts',{exact:true})).toBeVisible();
+  await expect(field('Price type')).toHaveText('Sale');
+  await expect(drawer.getByRole('link',{name:'Open on Amazon'})).toHaveAttribute('href','https://www.amazon.in/dp/'+state.item.asin);
+  await expect(field('Current catalog price')).toHaveText('₹199.50');
+  await note.fill('Following up on the seller stock update');
+  state.item={...state.item,currentPrice:0,channelPrice:175,stockLevel:5,remarks:'Warehouse restocked'};
+  await page.clock.fastForward(30_000);
+  await expect(field('Current catalog price')).toHaveText('₹0.00');
+  await expect(field('Opening recorded price')).toHaveText('₹199.50');
+  await expect(field('Uploaded channel price')).toHaveText('₹175.00');
+  await expect(field('Opening channel price')).toHaveText('₹189.00');
+  await expect(field('Recorded stock / opening stock')).toHaveText('5 / 0');
+  await expect(drawer.getByText('Latest remarks: Warehouse restocked')).toBeVisible();
+  await expect(note).toHaveValue('Following up on the seller stock update');
+});

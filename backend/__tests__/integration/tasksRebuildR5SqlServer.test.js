@@ -17,7 +17,7 @@ const migrationNames=[
  '119_tasks_replacement_review','120_tasks_runtime_control',
  '121_tasks_canonical_contracts','122_tasks_workbook_import',
  '123_tasks_r4_management','124_tasks_business_calendars',
- '125_tasks_r5_buy_box_recovery'
+ '125_tasks_r5_buy_box_recovery','134_buybox_enhancements'
 ];
 const migrations=migrationNames.map(name=>require('../../migrations/'+name));
 const suite=process.env.TASKS_R5_SQL_SMOKE==='1'?describe:describe.skip;
@@ -120,7 +120,10 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     };
     await query('CREATE FUNCTION dbo.GetEnvDate() RETURNS datetime2 AS BEGIN RETURN GETUTCDATE(); END');
     await query(fs.readFileSync(path.join(__dirname,'../fixtures/tasksReplacementPhase1.sql'),'utf8'));
-    await query("UPDATE dbo.Asins SET AsinCode='B000000001' WHERE Id='a1'");
+    await query("ALTER TABLE dbo.Asins ADD Sku nvarchar(150),Title nvarchar(500),SoldBy nvarchar(255),LastScrapedAt datetime2,AvailabilityStatus nvarchar(200),Availability nvarchar(200),CurrentPrice decimal(18,2),UploadedPrice decimal(18,2),StockLevel int,BuyBoxWin bit NULL,ImageUrl nvarchar(1000),MainImageUrl nvarchar(1000),Images nvarchar(max),Category nvarchar(255),SubBSRCategory nvarchar(255),SubCategory nvarchar(255),PriceType nvarchar(100);");
+    await query("UPDATE dbo.Asins SET AsinCode='B000000001',Sku='SKU-A1',Title='Fixture product',SoldBy='Recorded merchant',LastScrapedAt=SYSUTCDATETIME(),AvailabilityStatus='Unavailable',Availability='Out of stock',CurrentPrice=199.50,UploadedPrice=219.75,StockLevel=0 WHERE Id='a1'; UPDATE dbo.Users SET FirstName='Assigned',LastName='Employee' WHERE Id='worker'; UPDATE dbo.Users SET FirstName='Direct',LastName='Supervisor' WHERE Id='reviewer';");
+    await query(`UPDATE dbo.Asins SET ImageUrl=N'https://example.test/one.jpg',MainImageUrl=N'https://example.test/fallback.jpg',
+      Images=N'["https://example.test/two.jpg"]',Category=N'Apparel',SubBSRCategory=N'Shirts',SubCategory=N'Tops',PriceType=N'Standard' WHERE Id='a1'`);
     // Older fixtures preserve all historical records to prove additive migration.
     for(const migration of migrations){
       await migration.up(pool,sql);
@@ -238,6 +241,56 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
         SYSUTCDATETIME(),'worker','{"r4Renderer":"BUY_BOX_RECOVERY_V1"}');`,
       {template:version.templateId,version:version.id})).rejects.toThrow();
   });
+  test('R38 affected table and exports share scoped filters and preserve opening snapshots and zero stock',async()=>{
+    const initial=await svc.workspace({actorId:'worker',taskId,search:'SKU-A1',stock:'OUT_OF_STOCK',proofStatus:'PENDING'});
+    expect(initial.pagination.total).toBe(1);
+    expect(initial.sellers).toEqual([{id:'s1',marketplace:'amazon.in',name:'One'}]);
+    expect(initial.items[0]).toMatchObject({id:itemId,sellerName:'One',sku:'SKU-A1',currentPrice:199.5,openingCurrentPrice:199.5,stockLevel:0,openingStockLevel:0,availability:'Out of stock',channelPrice:219.75,openingChannelPrice:219.75,proofStatus:'PENDING'});
+    expect(initial.items[0]).toMatchObject({
+      title:'Fixture product',productTitle:'Fixture product',uploadedPrice:219.75,asinCurrentPrice:199.5,brand:'Brand',
+      imageUrl:'https://example.test/one.jpg',images:'["https://example.test/two.jpg"]',
+      category:'Apparel',subCategory:'Shirts',priceType:'Standard'
+    });
+    await query("UPDATE dbo.Asins SET CurrentPrice=0,UploadedPrice=189.25,StockLevel=5,AvailabilityStatus='Available',Availability='In stock' WHERE Id='a1'");
+    try{
+      const view=await svc.workspace({actorId:'worker',taskId,stock:'IN_STOCK',sellerId:'s1'});
+      expect(view.items[0]).toMatchObject({currentPrice:0,channelPrice:189.25,openingChannelPrice:219.75,stockLevel:5,openingCurrentPrice:199.5,openingStockLevel:0,proofStatus:'PENDING'});
+      expect((await svc.workspace({actorId:'worker',taskId,stock:'OUT_OF_STOCK'})).pagination.total).toBe(0);
+      expect((await svc.workspace({actorId:'worker',taskId,search:'not a match'})).items).toEqual([]);
+      await expect(svc.workspace({actorId:'worker',taskId,sellerId:'s2'})).rejects.toHaveProperty('status',400);
+      const exported=await svc.exportWorkspace({actorId:'worker',taskId,format:'json',filters:{stock:'IN_STOCK'},itemIds:[itemId]});
+      expect(exported.count).toBe(1);
+      expect(exported.data[0]).toMatchObject({asin:'B000000001',sellerName:'One',currentPrice:0,channelPrice:189.25,openingChannelPrice:219.75,stockLevel:5,openingStockLevel:0,assigneeName:'Assigned Employee',reviewerName:'Direct Supervisor'});
+      const csv=await svc.exportWorkspace({actorId:'worker',taskId,format:'csv',itemIds:[itemId]});
+      expect(csv.data).toContain('"One"');expect(csv.data).toContain('"0"');expect(csv.fileName.endsWith('.csv')).toBe(true);
+      await expect(svc.exportWorkspace({actorId:'worker',taskId,itemIds:[itemId,'foreign-item']})).rejects.toHaveProperty('status',400);
+      await expect(svc.exportWorkspace({actorId:'worker',taskId,filters:{stock:'OUT_OF_STOCK'},itemIds:[itemId]})).rejects.toHaveProperty('status',400);
+      await expect(svc.exportWorkspace({actorId:'other',taskId,itemIds:[itemId]})).rejects.toHaveProperty('status',403);
+      const excel=await svc.exportWorkspace({actorId:'worker',taskId,format:'xlsx',itemIds:[itemId]});
+      const book=require('xlsx').read(excel.data,{type:'base64'});
+      expect(book.SheetNames).toEqual(['Affected ASINs']);
+      expect(require('xlsx').utils.sheet_to_json(book.Sheets['Affected ASINs'])[0]).toMatchObject({'ASIN':'B000000001','Seller':'One','Current catalog price (INR)':0,'Channel price (INR, if available)':189.25,'Opening channel price (INR)':219.75,'Image URL':'https://example.test/one.jpg',Category:'Apparel',Subcategory:'Shirts','Price type':'Standard'});
+      await query("UPDATE dbo.Asins SET UploadedPrice=0 WHERE Id='a1'");
+      expect((await svc.workspace({actorId:'worker',taskId})).items[0]).toMatchObject({channelPrice:0,openingChannelPrice:219.75});
+      await query("UPDATE dbo.Asins SET UploadedPrice=NULL,CurrentPrice=249.50 WHERE Id='a1'");
+      expect((await svc.workspace({actorId:'worker',taskId})).items[0]).toMatchObject({currentPrice:249.5,channelPrice:null,openingChannelPrice:219.75});
+    }finally{await query("UPDATE dbo.Asins SET CurrentPrice=199.50,UploadedPrice=219.75,StockLevel=0,AvailabilityStatus='Unavailable',Availability='Out of stock' WHERE Id='a1'");}
+  });
+  test('older catalogs without a team-uploaded price column still show the marketplace and opening prices',async()=>{
+    const renamed=['UploadedPrice','ImageUrl','Images','SubBSRCategory','PriceType'];
+    for(const name of renamed)await query("EXEC sys.sp_rename N'dbo.Asins."+name+"', N'Hidden"+name+"', N'COLUMN'");
+    try{
+      const sourceMissing=await svc.workspace({actorId:'worker',taskId});
+      expect(sourceMissing.items.find(item=>item.id===itemId)).toMatchObject({
+        currentPrice:199.5,asinCurrentPrice:199.5,channelPrice:null,uploadedPrice:null,openingChannelPrice:219.75,
+        imageUrl:'https://example.test/fallback.jpg',images:null,category:'Apparel',subCategory:'Tops',priceType:null
+      });
+      const exported=await svc.exportWorkspace({actorId:'worker',taskId,format:'json',itemIds:[itemId]});
+      expect(exported.data[0]).toMatchObject({currentPrice:199.5,channelPrice:null,openingChannelPrice:219.75});
+    }finally{
+      for(const name of renamed)await query("EXEC sys.sp_rename N'dbo.Asins.Hidden"+name+"', N'"+name+"', N'COLUMN'");
+    }
+  });
   test('employee diagnosis and action cannot claim a winner without provider verification',async()=>{
     revision=(await svc.command(command('ACCEPT',revision))).revision;
     revision=(await svc.command(command('START',revision))).revision;
@@ -289,7 +342,10 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
       }});
       expect(stale.decision).toBe('UNKNOWN');
       expect(stale.state).toBe('ESCALATED');
-      expect((await svc.workspace({actorId:'worker',taskId})).businessOutcome).toBe('ESCALATED');
+      const escalated=await svc.workspace({actorId:'worker',taskId});
+      expect(escalated.businessOutcome).toBe('ESCALATED');
+      expect(escalated.summary).toMatchObject({escalated:1,unavailableRecovery:1,verified:0});
+      expect(escalated.items.find(item=>item.id===itemId)).toMatchObject({outcome:'ESCALATED',proofStatus:'UNAVAILABLE',verifiedProofId:null});
       const esc=await rows('SELECT Reason,FallbackQueue FROM dbo.PemsR5Escalations WHERE TaskInstanceId=@id',{id:taskId});
       expect(esc).toHaveLength(1);
       expect(esc[0].Reason).toBe('VERIFICATION_UNAVAILABLE');
@@ -434,7 +490,6 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     expect(rowsLeft[0].n).toBe(5);
   });
   test('managed template publishes without merchant settings and scans only assigned reported or unknown issues at Start',async()=>{
-    await query("ALTER TABLE dbo.Asins ADD BuyBoxWin bit NULL");
     await query("UPDATE dbo.Asins SET BuyBoxWin=1 WHERE SellerId='s1'");
     const draft=await studio.createDraft({actorId:'admin',templateId:version.templateId,
       requestId:'r31-draft',expectedRevision:0,definition:definition()});
@@ -460,6 +515,8 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     const view=await svc.workspace({actorId:'worker',taskId:assigned.id});
     expect(view.task.catalogMonitoring).toBe(true);
     expect(view.items.map(i=>i.catalogId).sort()).toEqual(['a1','bulk-1']);
+    expect(view.items.find(i=>i.catalogId==='a1')).toMatchObject({channelPrice:219.75,openingChannelPrice:219.75});
+    expect(view.items.find(i=>i.catalogId==='bulk-1')).toMatchObject({channelPrice:null,openingChannelPrice:null});
     expect(view.items.every(i=>i.sellerId==='s1'&&i.outcome==='OPEN')).toBe(true);
     expect((await rows('SELECT MerchantIdsJson FROM dbo.PemsR5BuyBoxItems WHERE TaskInstanceId=@id',{id:assigned.id})).map(x=>JSON.parse(x.MerchantIdsJson))).toEqual([[],[]]);
     await expect(svc.command(command('SUBMIT',rev,assigned.id))).rejects.toHaveProperty('status',400);

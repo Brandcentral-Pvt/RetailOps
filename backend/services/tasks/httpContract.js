@@ -72,7 +72,7 @@ function validateRequest(req){
  if(!req.body||typeof req.body!=='object'||Array.isArray(req.body)||
    ![Object.prototype,null].includes(Object.getPrototypeOf(req.body)))throw failure(400,'A JSON object is required.');
  if(!req.is('application/json'))throw failure(415,'Task commands require application/json.');
- if(path!=='/validate'&&path!=='/calendars/preview'&&!(path==='/plans/preview'&&String(req.baseUrl).endsWith('/r18/schedules')))
+ if(path!=='/validate'&&path!=='/calendars/preview'&&!(path==='/plans/preview'&&String(req.baseUrl).endsWith('/r18/schedules'))&&!(path==='/tasks/:taskId/export'&&String(req.baseUrl).endsWith('/r5/buy-box')))
   contracts.command({requestId:req.body.requestId,expectedRevision:req.body.expectedRevision});
 }
 function safeCode(code,fallback){return typeof code==='string'&&/^TASK[A-Z0-9_]{1,100}$/.test(code)?code:fallback;}

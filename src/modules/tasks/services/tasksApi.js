@@ -78,6 +78,21 @@ function uploadWithProgress(path,form,{signal,onProgress}={}){
 }
 const query = params => new URLSearchParams(Object.entries(params || {}).filter(([, value]) => value !== undefined && value !== null && value !== '')).toString();
 const withQuery = (path, params) => { const q = query(params); return q ? `${path}?${q}` : path; };
+export function affectedExportBlob(file) {
+  if (typeof file?.fileName === 'string' && file.fileName) {
+    if (file.format === 'json' && Array.isArray(file.data)) {
+      return new Blob([JSON.stringify(file.data, null, 2)], { type: 'application/json;charset=utf-8' });
+    }
+    if (file.format === 'csv' && typeof file.data === 'string') {
+      return new Blob(['\uFEFF', file.data], { type: 'text/csv;charset=utf-8' });
+    }
+    if (file.format === 'xlsx' && file.encoding === 'base64' && typeof file.data === 'string') {
+      const bytes = Uint8Array.from(atob(file.data), c => c.charCodeAt(0));
+      return new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    }
+  }
+  throw new Error('The affected ASIN export did not contain a valid file.');
+}
 const corePath = '/tasks-workspace/core';
 const canonicalVersionPath = (templateId, versionId) => `${corePath}/templates/${encodeURIComponent(templateId)}/versions/${encodeURIComponent(versionId)}`;
 function importForm(file, fields = {}) {
@@ -310,7 +325,9 @@ const tasksApi = {
     call(withQuery('/pems/r6/oos/tasks/'+encodeURIComponent(taskId)+'/continuity',filters),options),
   r5Status: (options={}) => call('/tasks-workspace/r5/buy-box/status', options),
   r5Tasks: (mode='employee',page=1,limit=25) => call(withQuery('/tasks-workspace/r5/buy-box/tasks',{mode,page,limit})),
-  r5Task: (taskId,filters={}) => call(withQuery('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId),filters)),
+  r5Task: (taskId,filters={},options={}) => call(withQuery('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId),filters),options),
+  r5Export: (taskId,body,options={}) => call('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/export',{...options,method:'POST',body}),
+  r5ExportWorkspace: (taskId,filters={},options={}) => callDownload(withQuery('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/export',filters),options),
   r5ItemHistory: (taskId,itemId) => call('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/items/'+encodeURIComponent(itemId)),
   r5Policy: versionId => call('/tasks-workspace/r5/buy-box/templates/'+encodeURIComponent(versionId)+'/policy'),
   r5Publish: (versionId,body) => call('/tasks-workspace/r5/buy-box/templates/'+encodeURIComponent(versionId)+'/publish',{method:'POST',body}),
@@ -318,7 +335,6 @@ const tasksApi = {
   r5Action: (taskId,body) => call('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/actions',{method:'POST',body}),
   r5Command: (taskId,body) => call('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/commands',{method:'POST',body}),
   r5Review: (taskId,body) => call('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/reviews',{method:'POST',body}),
-  r5ExportWorkspace: (taskId,filters={}) => callDownload(withQuery('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/export',filters)),
   r4Status: (options = {}) => call('/tasks-workspace/r4/status', options),
   r4Tasks: (mode = 'employee', page = 1, limit = 25) => call(withQuery('/tasks-workspace/r4/tasks', { mode, page, limit })),
   r4Task: taskId => call('/tasks-workspace/r4/tasks/' + encodeURIComponent(taskId)),

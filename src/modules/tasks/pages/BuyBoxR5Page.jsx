@@ -2,13 +2,13 @@ import CreateTaskModal from '../components/CreateTaskModal';
 import {reusableTemplate} from '../utils/r4WorkflowStarter.mjs';
 import {TaskDetailEntry} from '../components/TaskDetailModal';
 import {useTaskDetail,useTaskDetailLock} from '../components/taskDetailContext';
-import React, {useCallback,useEffect,useState} from 'react';
-import {Alert,Button,Empty,Input,Select,Spin,Tag,Typography,Checkbox,Dropdown,Menu} from 'antd';
+import React, {useCallback,useEffect,useRef,useState} from 'react';
+import {Alert,Button,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
 import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card} from '../components/TaskWorkspaceUi';
 import {useAuth} from '../../../contexts/AuthContext';
 import {useNavigate,useSearchParams} from 'react-router-dom';
-import {ArrowLeft,CheckCircle2,ClipboardList,RefreshCw,ShieldCheck,AlertTriangle,Search,Settings2,Download,CheckSquare,CheckSquare2,MinusSquare} from 'lucide-react';
-import tasksApi from '../services/tasksApi';
+import {ArrowLeft,CheckCircle2,ClipboardList,RefreshCw,ShieldCheck,AlertTriangle,Search,Settings2,Download} from 'lucide-react';
+import tasksApi,{affectedExportBlob} from '../services/tasksApi';
 import './r5BuyBox.css';
 
 const {TextArea}=Input;
@@ -21,6 +21,23 @@ const isRevoked=e=>[401,403].includes(e?.status);
 const uncertain=e=>!e?.status||e.status>=500;
 const options=values=>values.map(value=>({value,label:value.replaceAll('_',' ')}));
 const date=value=>value?new Date(value).toLocaleString():'Not available';
+const textValue=v=>v===null||v===undefined||v===''?'Not recorded':String(v);
+const money=v=>v===null||v===undefined||v===''?'Not recorded':Number.isFinite(Number(v))?new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'}).format(Number(v)):'Not recorded';
+const sellerName=(item,detail)=>item.sellerName||detail?.sellers?.find(s=>s.id===item.sellerId)?.name||'Seller name unavailable';
+const emptyFilters=()=>({sellerId:'',outcome:'',search:'',cause:'',disposition:'',proofStatus:'',stock:''});
+const filterOptions=(label,values)=>[{value:'',label},...options(values)];
+function catalogImages(primary,images){
+  let gallery=images;
+  if(typeof gallery==='string'){
+    try{gallery=JSON.parse(gallery);}catch{gallery=[];}
+  }
+  const urls=[primary,...(Array.isArray(gallery)?gallery:[])];
+  return [...new Set(urls.filter(url=>typeof url==='string'&&url.trim()).map(url=>url.trim()))].slice(0,7);
+}
+function saveAffectedFile(data){
+ const blob=affectedExportBlob(data);
+ const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=data.fileName;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
 const emptyAction={reason:'UNKNOWN',evidenceLevel:'SUSPECTED',disposition:'INVESTIGATING',note:'',caseReference:''};
 function useCommands({onDone,onDenied}={}){
   const [pending,setPending]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(null);
@@ -57,13 +74,14 @@ function ItemPanel({record,detail,onClose,onChange,onDenied,canExecute}){
   const [history,setHistory]=useState(null),[error,setError]=useState(null);
   const [form,setForm]=useState(emptyAction);
   const commands=useCommands({onDenied,onDone:async()=>{setForm(emptyAction);await onChange?.();onClose?.();}});
+  const taskId=detail?.task?.id,itemId=record?.id,revision=detail?.task?.revision;
   useEffect(()=>{
-    if(!record||!detail)return undefined;
-    let current=true;setHistory(null);setError(null);
-    tasksApi.r5ItemHistory(detail.task.id,record.id).then(r=>{if(current)setHistory(r.data);})
+    if(!taskId||!itemId)return undefined;
+    let current=true;
+    tasksApi.r5ItemHistory(taskId,itemId).then(r=>{if(current){setHistory(r.data);setError(null);}})
       .catch(e=>{if(!current)return;if(isRevoked(e))onDenied();else setError(e.message);});
     return()=>{current=false;};
-  },[record?.id,detail?.task?.id,onDenied]);
+  },[taskId,itemId,revision,onDenied]);
   if(!record)return null;
   const set=(key,value)=>setForm(old=>({...old,[key]:value}));
   const execute=()=>commands.send('action',{
@@ -72,33 +90,37 @@ function ItemPanel({record,detail,onClose,onChange,onDenied,canExecute}){
         disposition:form.disposition,note:form.note,caseReference:form.caseReference||null}},
     body=>tasksApi.r5Action(detail.task.id,body));
   const enabled=canExecute&&detail.task.status==='IN_PROGRESS'&&record.outcome==='OPEN';
-  const imgs=(()=>{try{const v=JSON.parse(record.images||'[]');return Array.isArray(v)?v.filter(Boolean):[];}catch{return record.imageUrl?[record.imageUrl]:[];}})();
-  const mainImg=record.imageUrl||imgs[0]||null;
-  const marketplaceUrl=record.asin?`https://www.amazon.in/dp/${encodeURIComponent(record.asin)}`:null;
-  const money=v=>v!=null&&v!==''?`₹${Number(v).toLocaleString('en-IN')}`:'-';
+  const [primaryImage,...otherImages]=catalogImages(record.imageUrl,record.images);
   return <Drawer locked={Boolean(commands.busy||commands.pending)} title={<span>ASIN {record.asin}</span>} open={Boolean(record)}
     width={Math.min(720,typeof window!=='undefined'?window.innerWidth-16:720)}
     onClose={onClose} destroyOnHidden>
     <div className="r5-detail">
-      <div style={{display:'flex',gap:16,alignItems:'flex-start',marginBottom:12}}>
-        {mainImg?<img src={mainImg} alt={record.title||record.asin} style={{width:110,height:110,objectFit:'contain',border:'1px solid #eee',borderRadius:8,background:'#fff'}}/>:null}
-        <div style={{flex:1,minWidth:0}}>
-          <div style={{fontWeight:600,marginBottom:6,lineHeight:1.35}}>{record.title||'Title not available'}</div>
-          <div className="r5-muted" style={{marginBottom:6}}>Seller: {record.sellerName||record.sellerId} | {record.marketplace} | Catalog {record.catalogId}</div>
-          <div style={{display:'flex',gap:8,flexWrap:'wrap',marginBottom:8}}>
+      <div className="r5-row" style={{alignItems:'flex-start',marginBottom:12}}>
+        {primaryImage&&<img src={primaryImage} alt={record.productTitle||record.asin} width={110} height={110} style={{objectFit:'contain'}}/>}
+        <div style={{flex:'1 1 160px',minWidth:0}}>
+          {record.productTitle&&<strong>{record.productTitle}</strong>}
+          <p className="r5-muted">{sellerName(record,detail)} | {record.marketplace}</p>
+          <div className="r5-row">
             {record.category&&<Tag>{record.category}</Tag>}
             {record.subCategory&&record.subCategory!==record.category&&<Tag>{record.subCategory}</Tag>}
+            {record.asin&&<Button size="small" href={'https://www.amazon.in/dp/'+encodeURIComponent(record.asin)} target="_blank" rel="noopener noreferrer">Open on Amazon</Button>}
           </div>
-          {marketplaceUrl&&<Button size="small" type="primary" onClick={()=>window.open(marketplaceUrl,'_blank','noopener,noreferrer')}>Open on Amazon</Button>}
         </div>
       </div>
-      <div className="r5-form-grid" style={{marginBottom:12}}>
-        <div className="r5-detail-pair"><span>Current price</span><strong>{money(record.currentPrice ?? record.asinCurrentPrice)}</strong></div>
-        <div className="r5-detail-pair"><span>Uploaded price</span><strong>{money(record.uploadedPrice)}</strong></div>
-        <div className="r5-detail-pair"><span>Channel price</span><strong>{money(record.channelPrice)}</strong></div>
-        <div className="r5-detail-pair"><span>Stock / availability</span><strong>{record.stockLevel ?? '-'} {record.availabilityStatus||record.availability?`(${record.availabilityStatus||record.availability})`:''}</strong></div>
-      </div>
-      {imgs.length>1&&<div style={{display:'flex',gap:8,flexWrap:'wrap',marginBottom:12}}>{imgs.slice(0,6).map((src,i)=><img key={i} src={src} alt="" style={{width:56,height:56,objectFit:'contain',border:'1px solid #eee',borderRadius:6,background:'#fff'}}/>)}</div>}
+      {otherImages.length>0&&<div className="r5-row" style={{marginBottom:12}}>{otherImages.map(src=><img key={src} src={src} alt="" width={56} height={56} loading="lazy" style={{objectFit:'contain'}}/>)}</div>}
+      <div className="r5-detail-pair"><span>SKU</span><strong>{textValue(record.sku)}</strong></div>
+      <div className="r5-detail-pair"><span>Catalog ID</span><strong>{textValue(record.catalogId)}</strong></div>
+      <div className="r5-detail-pair"><span>Recorded sold by</span><strong>{textValue(record.recordedSoldBy)}</strong></div>
+      <div className="r5-detail-pair"><span>Current catalog price</span><strong>{money(record.currentPrice)}</strong></div>
+      <div className="r5-detail-pair"><span>Opening recorded price</span><strong>{money(record.openingCurrentPrice)}</strong></div>
+      <div className="r5-detail-pair"><span>Uploaded channel price</span><strong>{money(record.channelPrice)}</strong></div>
+      <div className="r5-detail-pair"><span>Opening channel price</span><strong>{money(record.openingChannelPrice)}</strong></div>
+      {record.priceType&&<div className="r5-detail-pair"><span>Price type</span><strong>{record.priceType}</strong></div>}
+      <div className="r5-detail-pair"><span>Recorded stock / opening stock</span><strong>{textValue(record.stockLevel)} / {textValue(record.openingStockLevel)}</strong></div>
+      <div className="r5-detail-pair"><span>Availability</span><strong>{textValue(record.availabilityStatus)} | {textValue(record.availability)}</strong></div>
+      <div className="r5-detail-pair"><span>Catalog last refreshed (not proof)</span><strong>{date(record.catalogUpdatedAt)}</strong></div>
+      <div className="r5-detail-pair"><span>Recovery proof</span><StatePill state={record.proofStatus||'PENDING'}/></div>
+      {record.remarks&&<p className="r5-remarks">Latest remarks: {record.remarks}</p>}
       <div className="r5-detail-pair"><span>Item outcome</span><StatePill state={record.outcome}/></div>
       <div className="r5-detail-pair"><span>Verification job</span><StatePill state={record.verificationState||'NOT_SUBMITTED'}/></div>
       <div className="r5-detail-pair"><span>Opening observation</span><strong>{record.baselineObservationId?'Candidate recorded':'No confirmed baseline'}</strong></div>
@@ -152,34 +174,46 @@ function Summary({summary,businessOutcome}){
 }
 function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
   const [detail,setDetail]=useState(null),[loading,setLoading]=useState(true);
-  const [error,setError]=useState(null),[selected,setSelected]=useState(null);
-  const [outcome,setOutcome]=useState(''),[seller,setSeller]=useState(''),[page,setPage]=useState(1);
-  const [feedback,setFeedback]=useState('');
-  const [selectedRows,setSelectedRows]=useState([]);
-  const commands=useCommands({onDenied,onDone:async()=>{await load();setSelected(null);}});
-  const exportWorkspace=async(format='csv')=>{
-    try{
-      const blob=await tasksApi.r5ExportWorkspace(id,{format,outcome,sellerId:seller});
-      const url=window.URL.createObjectURL(blob instanceof Blob?blob:new Blob([blob]));
-      const a=document.createElement('a');
-      a.href=url;a.download=`buybox-${id}.${format}`;document.body.appendChild(a);a.click();a.remove();
-      window.URL.revokeObjectURL(url);
-    }catch(e){if(isRevoked(e))onDenied();else setError(e.message);}
-  };
-  const onSelectionChange=keys=>setSelectedRows(keys);
+  const [error,setError]=useState(null),[selectedId,setSelectedId]=useState(null);
+  const [filters,setFilters]=useState(emptyFilters),[searchText,setSearchText]=useState(''),[page,setPage]=useState(1),[limit,setLimit]=useState(50);
+  const [checked,setChecked]=useState([]),[format,setFormat]=useState('xlsx'),[exporting,setExporting]=useState(false),[exportError,setExportError]=useState('');
+  const [feedback,setFeedback]=useState(''),[loadedKey,setLoadedKey]=useState(null);
+  const requestKey=JSON.stringify([id,page,limit,filters]),readRef=useRef(null),exportRef=useRef(null),sequence=useRef(0);
+  const deny=useCallback(()=>{sequence.current++;readRef.current?.abort();exportRef.current?.abort();setDetail(null);setLoadedKey(null);setChecked([]);setSelectedId(null);setExporting(false);onDenied();},[onDenied]);
+  const commands=useCommands({onDenied:deny,onDone:async()=>{await load();setSelectedId(null);}});
   const load=useCallback(async()=>{
+    readRef.current?.abort();
+    const controller=new AbortController(),seq=++sequence.current;readRef.current=controller;
     setLoading(true);
     try{
-      const r=await tasksApi.r5Task(id,{page,limit:50,outcome,sellerId:seller});
-      setDetail(r.data);setError(null);
-    }catch(e){if(isRevoked(e)){setDetail(null);onDenied();}else{setError(e.message);}}
-    finally{setLoading(false);}
-  },[id,page,outcome,seller,onDenied]);
-  useEffect(()=>{load();},[load]);
+      const r=await tasksApi.r5Task(id,{page,limit,...filters},{signal:controller.signal});
+      if(controller.signal.aborted||seq!==sequence.current)return;
+      setDetail(r.data);setLoadedKey(requestKey);setError(null);
+      setSelectedId(openId=>openId&&r.data.items.some(item=>item.id===openId)?openId:null);
+    }catch(e){
+      if(controller.signal.aborted||seq!==sequence.current)return;
+      if(isRevoked(e))deny();else{setLoadedKey(null);setError(e.message);}
+    }finally{if(!controller.signal.aborted&&seq===sequence.current)setLoading(false);}
+  },[id,page,limit,filters,requestKey,deny]);
+  useEffect(()=>{load();return()=>{readRef.current?.abort();};},[load]);
+  useEffect(()=>()=>{exportRef.current?.abort();},[]);
   useEffect(()=>{
     const timer=setInterval(()=>{if(document.visibilityState==='visible')load();},30000);
     return()=>clearInterval(timer);
   },[load]);
+  const current=loadedKey===requestKey;
+  const selectedRow=current&&selectedId?detail.items.find(item=>item.id===selectedId):null;
+  const changeFilter=(key,value)=>{setFilters(old=>({...old,[key]:value}));setPage(1);setChecked([]);setSelectedId(null);setExportError('');};
+  const resetFilters=()=>{setFilters(emptyFilters());setSearchText('');setPage(1);setChecked([]);setSelectedId(null);setExportError('');};
+  const download=async(selectedOnly)=>{
+    if(!current||loading||exportRef.current||selectedOnly&&!checked.length)return;
+    const c=new AbortController();exportRef.current=c;setExporting(true);setExportError('');
+    try{
+      const result=await tasksApi.r5Export(id,{format,filters,...(selectedOnly?{itemIds:checked}:{})},{signal:c.signal});
+      if(!c.signal.aborted)saveAffectedFile(result.data);
+    }catch(e){if(!c.signal.aborted){if(isRevoked(e))deny();else setExportError(e.message||'Unable to export affected ASINs.');}}
+    finally{if(exportRef.current===c){exportRef.current=null;if(!c.signal.aborted)setExporting(false);}}
+  };
   const task=detail?.task,canWork=mode==='employee'&&['ASSIGNED','ACCEPTED','IN_PROGRESS','REWORK'].includes(task?.status);
   const canReview=mode==='review'&&task?.status==='SUBMITTED'&&Boolean(detail?.submitted);
   const taskCommand=action=>commands.send('task:'+action,{expectedRevision:task.revision,action},
@@ -188,21 +222,24 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
       expectedRevision:task.revision,submissionId:detail.submitted.id,decision,feedback:feedback.trim()||null},
     body=>tasksApi.r5Review(id,body));
   const columns=[
-    {title:'ASIN',dataIndex:'asin',key:'asin',width:150,fixed:'left',
-      render:(v,r)=><Button type="link" className="r5-link" onClick={()=>setSelected(r)}>{v}</Button>},
-    {title:'Seller',dataIndex:'sellerName',key:'sellerName',width:155,render:(v,r)=>v||r.sellerId},
-    {title:'Brand',dataIndex:'brand',key:'brand',width:145,render:v=>v||'Not provided'},
-    {title:'Price',dataIndex:'currentPrice',key:'currentPrice',width:110,render:(v,r)=>v!=null?`₹${Number(v).toLocaleString('en-IN')}`:(r.channelPrice!=null?`₹${Number(r.channelPrice).toLocaleString('en-IN')}`:'-')},
-    {title:'Uploaded price',dataIndex:'uploadedPrice',key:'uploadedPrice',width:120,render:v=>v!=null?`₹${Number(v).toLocaleString('en-IN')}`:'-'},
-    {title:'Stock',dataIndex:'stockLevel',key:'stockLevel',width:90,render:v=>v??'-'},
-    {title:'Availability',dataIndex:'availabilityStatus',key:'availabilityStatus',width:150,render:(v,r)=>v||r.availability||'-'},
+    {title:'ASIN / SKU',dataIndex:'asin',key:'asin',width:165,fixed:'left',
+      render:(v,r)=><div className="r5-cell-stack"><Button type="link" className="r5-link" onClick={()=>setSelectedId(r.id)}>{v}</Button>{r.sku&&<small>{r.sku}</small>}</div>},
+    {title:'Seller',key:'seller',width:190,render:(_,r)=><strong>{sellerName(r,detail)}</strong>},
+    {title:'Brand',dataIndex:'brand',key:'brand',width:145,render:textValue},
+    {title:'Recorded sold by',dataIndex:'recordedSoldBy',width:175,render:textValue},
+    {title:'Current price',dataIndex:'currentPrice',width:130,render:money},
+    {title:'Uploaded channel price',dataIndex:'channelPrice',width:150,render:money},
+    {title:'Stock quantity',dataIndex:'stockLevel',width:115,render:textValue},
+    {title:'Availability',key:'availability',width:205,render:(_,r)=><div className="r5-cell-stack"><strong>{textValue(r.availabilityStatus)}</strong>{r.availability&&<small>{r.availability}</small>}</div>},
     {title:'Business outcome',dataIndex:'outcome',key:'outcome',width:145,render:v=><StatePill state={v}/>},
+    {title:'Recovery proof',dataIndex:'proofStatus',width:145,render:v=><StatePill state={v||'PENDING'}/>},
+    {title:'Suspected cause',dataIndex:'suspectedCause',key:'suspectedCause',width:145,render:v=>v?.replaceAll('_',' ')||'Not recorded'},
     {title:'Current action',dataIndex:'disposition',key:'disposition',width:175,render:v=>v?.replaceAll('_',' ')||'Needs investigation'},
-    {title:'Suspected cause',dataIndex:'suspectedCause',key:'suspectedCause',width:170,render:v=>v||'Unknown'},
-    {title:'Verification',dataIndex:'verificationState',key:'verificationState',width:150,
-      render:v=><StatePill state={v||'NOT_SCHEDULED'}/>},
-    {title:'Attempts',dataIndex:'attemptCount',key:'attemptCount',width:90,render:v=>v||0},
-    {title:'Deadline',dataIndex:'verificationDeadline',key:'verificationDeadline',width:185,render:v=>date(v)},
+    {title:'Remarks',key:'remarks',width:250,render:(_,r)=><span className="r5-table-remarks" title={r.remarks||r.note||undefined}>{textValue(r.remarks??r.note)}</span>},
+    {title:'Verification',dataIndex:'verificationState',key:'verificationState',width:150,render:v=><StatePill state={v||'NOT_SCHEDULED'}/>},
+    {title:'Attempts',dataIndex:'attemptCount',key:'attemptCount',width:90,render:v=>v??0},
+    {title:'Verification deadline',dataIndex:'verificationDeadline',key:'verificationDeadline',width:185,render:date},
+    {title:'Catalog refreshed',dataIndex:'catalogUpdatedAt',width:185,render:date}
   ];
   return <section className="r5-task-frame" data-testid="r5-task-frame">
     <div className="r5-row r5-row--between"><Button icon={<ArrowLeft size={14}/>} onClick={onBack}>Assignments</Button>
@@ -242,29 +279,31 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
           onClick={()=>review('RETURN_REWORK')}>Request corrected work</Button></div></div>}
       <CommandNotice commands={commands} onRetry={()=>commands.pending?.name.startsWith('review:')
         ?review(commands.pending.name.slice(7)):taskCommand(commands.pending.name.slice(5))}/>
-      <div data-task-section="items" className="r5-row r5-row--between r5-table-head">
-        <div><h3>ASIN monitoring and actions</h3><p>{task.catalogMonitoring?'Reported Buy Box issues and products with missing status at task start.':'Each ASIN retains its exact seller and merchant policy snapshot.'}</p></div>
-        <div className="r5-row"><Select value={seller} onChange={v=>{setPage(1);setSeller(v);}}
-          style={{minWidth:170}} options={[{value:'',label:'All assigned sellers'},...detail.sellers.map(s=>({value:s.id,label:s.name||s.id}))]}/>
-          <Select value={outcome} style={{minWidth:160}} onChange={v=>{setPage(1);setOutcome(v);}}
-            options={[{value:'',label:'All business outcomes'},...['OPEN','VERIFIED','ESCALATED','EXCLUDED'].map(v=>({value:v,label:v}))]}/>
-          <Dropdown menu={{items:[
-            {key:'csv',icon:<Download size={14}/>,label:'Export CSV',onClick:()=>exportWorkspace('csv')},
-            {key:'json',icon:<Download size={14}/>,label:'Export JSON',onClick:()=>exportWorkspace('json')},
-          ]}}>
-            <Button icon={<Download size={14}/>} type="primary">Export</Button>
-          </Dropdown>
-          <Dropdown menu={{items:[
-            {key:'all',icon:<CheckSquare2 size={14}/>,label:'Select all',onClick:()=>setSelectedRows(detail.items.map(r=>r.id))},
-            {key:'none',icon:<MinusSquare size={14}/>,label:'Clear selection',onClick:()=>setSelectedRows([])},
-          ]}}>
-            <Button icon={<CheckSquare size={14}/>}>Select</Button>
-          </Dropdown></div>
+      <div data-task-section="items" className="r5-table-head">
+        <div className="r5-row r5-row--between"><div><h3>Affected ASINs</h3><p>{task.catalogMonitoring?'Reported Buy Box issues and products with missing status at task start.':'Each ASIN retains its exact seller and merchant policy snapshot.'}</p></div><Typography.Text type="secondary">{current?String(detail.pagination?.total??0)+' matching ASINs':'Loading matching ASINs'}</Typography.Text></div>
+        <p className="r5-muted">Prices, stock and availability come from the current catalogue. Channel price is the amount uploaded for that ASIN. Open an ASIN or export the table to compare it with the values recorded when monitoring started.</p>
+        <div className="r5-filter-grid">
+          <label className="r5-field"><span>Search ASINs</span><Input.Search type="search" aria-label="Search affected ASINs" maxLength={120} allowClear value={searchText} disabled={exporting} placeholder="ASIN, SKU, seller, brand" onChange={e=>{setSearchText(e.target.value);if(!e.target.value)changeFilter('search','');}} onSearch={v=>changeFilter('search',v.trim())}/></label>
+          <label className="r5-field"><span>Seller</span><Select aria-label="Filter seller" disabled={exporting} value={filters.sellerId} onChange={v=>changeFilter('sellerId',v)} options={[{value:'',label:'All assigned sellers'},...detail.sellers.map(s=>({value:s.id,label:s.name||'Seller name unavailable'}))]}/></label>
+          <label className="r5-field"><span>Outcome</span><Select aria-label="Filter business outcome" disabled={exporting} value={filters.outcome} onChange={v=>changeFilter('outcome',v)} options={filterOptions('All business outcomes',['OPEN','VERIFIED','ESCALATED','EXCLUDED'])}/></label>
+          <label className="r5-field"><span>Stock quantity</span><Select aria-label="Filter stock" disabled={exporting} value={filters.stock} onChange={v=>changeFilter('stock',v)} options={[{value:'',label:'All stock quantities'},{value:'IN_STOCK',label:'Positive quantity'},{value:'OUT_OF_STOCK',label:'Zero quantity'},{value:'UNKNOWN',label:'Quantity unknown'}]}/></label>
+          <label className="r5-field"><span>Suspected cause</span><Select aria-label="Filter suspected cause" disabled={exporting} value={filters.cause} onChange={v=>changeFilter('cause',v)} options={filterOptions('All causes',[...CAUSES,'NOT_RECORDED'])}/></label>
+          <label className="r5-field"><span>Action</span><Select aria-label="Filter action" disabled={exporting} value={filters.disposition} onChange={v=>changeFilter('disposition',v)} options={filterOptions('All actions',[...ACTIONS,'NOT_RECORDED'])}/></label>
+          <label className="r5-field"><span>Recovery proof</span><Select aria-label="Filter recovery proof" disabled={exporting} value={filters.proofStatus} onChange={v=>changeFilter('proofStatus',v)} options={filterOptions('All proof states',['PENDING','VERIFIED','UNAVAILABLE','NOT_VERIFIED','NOT_REQUIRED'])}/></label>
+          <div className="r5-filter-reset"><Button disabled={exporting} onClick={resetFilters}>Clear filters</Button></div>
+        </div>
+        <div className="r5-row r5-row--between r5-selection-toolbar">
+          <div className="r5-row"><Typography.Text strong>{checked.length} selected</Typography.Text><Typography.Text type="secondary">Checkbox selects current page; selections carry across pages.</Typography.Text><Button type="link" disabled={!checked.length||exporting} onClick={()=>setChecked([])}>Clear selection</Button></div>
+          <div className="r5-row"><Select aria-label="Export format" value={format} disabled={exporting} options={[{value:'xlsx',label:'Excel (.xlsx)'},{value:'csv',label:'CSV'},{value:'json',label:'JSON'}]} onChange={setFormat}/>
+          <Button icon={<Download size={14}/>} loading={exporting} disabled={!current||loading||exporting||!checked.length} onClick={()=>download(true)}>Export selected</Button>
+          <Button type="primary" icon={<Download size={14}/>} loading={exporting} disabled={!current||loading||exporting||!(detail.pagination?.total>0)} onClick={()=>download(false)}>Export filtered</Button></div>
+        </div>
+        {exportError&&<Alert type="error" showIcon message={exportError}/>}
       </div>
-      <div className="r5-table-wrap"><Table size="small" rowKey="id" columns={columns} dataSource={detail.items}
-        scroll={{x:1365}} pagination={{pageSize:50,current:page,total:detail.pagination?.total||0,
-          showSizeChanger:false,onChange:setPage}}
-        rowSelection={{selectedRowKeys:selectedRows,onChange:onSelectionChange}}/></div>
+      <div className="r5-table-wrap"><Table size="small" rowKey="id" columns={columns} dataSource={current?detail.items:[]} loading={loading}
+        rowSelection={{fixed:true,preserveSelectedRowKeys:true,selectedRowKeys:checked,onChange:keys=>setChecked(keys),getCheckboxProps:()=>({disabled:exporting||!current||loading})}}
+        scroll={{x:2500}} pagination={{pageSize:limit,current:page,total:current?detail.pagination?.total||0:0,
+          showSizeChanger:true,pageSizeOptions:[25,50,100],onChange:(next,size)=>{if(exporting)return;setPage(size===limit?next:1);setLimit(size);}}}/></div>
       {detail.escalations?.length>0&&<section className="r5-section"><h3>Manager escalation queue</h3>
         {detail.escalations.map(e=><div className="r5-history-item" key={e.id}><b>{e.reason.replaceAll('_',' ')}</b>
           <p>Item {e.itemId} | Responsible reviewer {e.reviewerId||'Current reviewer unavailable'}</p>
@@ -272,8 +311,8 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
       {detail.reviews?.length>0&&<section className="r5-section"><h3>Human review history</h3>
         {detail.reviews.map(r=><div className="r5-history-item" key={r.id}><b>{r.decision.replaceAll('_',' ')}</b>
           <p>{r.feedback||'No additional note'}</p><small>{date(r.createdAtUtc)}</small></div>)}</section>}
-      <ItemPanel record={selected} detail={detail} canExecute={canWork}
-        onClose={()=>setSelected(null)} onChange={load} onDenied={onDenied}/>
+      <ItemPanel key={selectedId} record={selectedRow} detail={detail} canExecute={canWork}
+        onClose={()=>setSelectedId(null)} onChange={load} onDenied={onDenied}/>
     </>}
   </section>;
 }
@@ -357,10 +396,10 @@ function ManagerSetup({onDenied,onOpen}){
   </div>;
 }
 function BuyBoxTaskFrame(props){
- return <TaskDetailEntry taskId={props.id} mode={props.mode} onBack={props.onBack} onDenied={props.onDenied} render={(onBack,onDenied)=><RawBuyBoxTaskFrame {...props} onBack={onBack} onDenied={onDenied}/>}/>;
+ return <TaskDetailEntry taskId={props.id} mode={props.mode} onBack={props.onBack} onDenied={props.onDenied} render={(onBack,onDenied)=><RawBuyBoxTaskFrame key={props.id+'-'+props.mode} {...props} onBack={onBack} onDenied={onDenied}/>}/>;
 }
 export function TaskDetailWork({taskId,mode,onBack,onDenied}){
- return <RawBuyBoxTaskFrame id={taskId} mode={mode==='management'?'manager':mode} onBack={onBack} onDenied={onDenied}/>;
+ return <RawBuyBoxTaskFrame key={taskId+'-'+mode} id={taskId} mode={mode==='management'?'manager':mode} onBack={onBack} onDenied={onDenied}/>;
 }
 
 export default function BuyBoxR5Page(){

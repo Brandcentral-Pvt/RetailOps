@@ -90,3 +90,30 @@ test('server-managed monitoring has no typed merchant mappings or client timing 
   assert.throws(()=>contracts.managedPolicy({policy:{sources:{maxAgeMinutes:1}}}));
   assert.equal(contracts.policy(config()).catalogMonitoring,undefined);
 });
+
+test('R38 affected ASIN filters and selected export IDs are bounded and exact',()=>{
+ const a=require('../services/tasks/r5AffectedItems');
+ assert.equal(a.filters({search:'  SKU A  ',stock:'OUT_OF_STOCK'}).search,'SKU A');
+ assert.equal(a.scopedFilter({sellerId:'s1'},[{Id:'s1'}]).sellerId,'s1');
+ for(const raw of [{sellerId:'all'},{outcome:'WON'},{stock:'arbitrary'},{proofStatus:'RECOVERED'},{search:['bad']},{query:'SELECT *'}])assert.throws(()=>a.filters(raw),{status:400});
+ assert.throws(()=>a.scopedFilter({sellerId:'s2'},[{Id:'s1'}]),{status:400});
+ assert.equal(a.selection(undefined),null);
+ assert.deepEqual(a.selection(['row-b','row-a']),['row-a','row-b']);
+ for(const raw of [null,[],['row-a','row-a'],['bad/id'],'row-a',Array.from({length:2501},(_,i)=>'row-'+i)])assert.throws(()=>a.selection(raw),{status:400});
+});
+test('R38 CSV and XLSX export preserve numeric zero, quotes, and safe text cells',()=>{
+ const a=require('../services/tasks/r5AffectedItems'),XLSX=require('xlsx');
+ const rows=[{asin:'B000000001',sellerName:'Seller One',sku:'SKU-1',currentPrice:0,stockLevel:0,remarks:'=HYPERLINK("bad")',proofStatus:'PENDING'}];
+ const csv=a.exportFile(rows,'csv','task-1');
+ assert.equal(csv.count,1);assert.equal(csv.fileName,'buy-box-affected-task-1.csv');
+ assert.ok(csv.data.includes('"0"'));assert.ok(csv.data.includes("'=HYPERLINK"));
+ const excel=a.exportFile(rows,'xlsx','task-1');
+ assert.equal(excel.encoding,'base64');assert.equal(excel.format,'xlsx');
+ const book=XLSX.read(excel.data,{type:'base64'}),sheet=book.Sheets['Affected ASINs'],data=XLSX.utils.sheet_to_json(sheet);
+ assert.equal(data[0]['Current catalog price (INR)'],0);
+ assert.equal(data[0]['Recorded stock quantity'],0);
+ assert.equal(data[0].Remarks,'=HYPERLINK("bad")');
+ assert.ok(Object.keys(sheet).filter(k=>!k.startsWith('!')).every(k=>!sheet[k].f));
+ assert.throws(()=>a.exportFile(rows,'pdf','task-1'),{status:400});
+ assert.equal(a.exportFile([],'csv','task-1').count,0);
+});
