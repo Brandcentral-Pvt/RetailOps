@@ -59,3 +59,19 @@ test('general schedule rejects a weakened proof policy and one-time custom versi
  assert.ok(rules.buildPlan({...args,input:valid}).slots.length);
  assert.throws(()=>rules.buildPlan({...args,input:valid,definition:{...d,oneOff:true}}),/one-time/);
 });
+
+test('R34 affected-only OOS recurrence is explicit and preserves historical empty extras',()=>{
+ const old=rules.normalizedInput(input('OOS_REPLENISHMENT'),'OOS_REPLENISHMENT');
+ assert.deepEqual(old.extras,{});
+ const reviewed=build('OOS_REPLENISHMENT',{extras:{onlyAffected:true}});
+ assert.deepEqual(reviewed.config.extras,{onlyAffected:true});
+ assert.deepEqual(rules.normalizedInput(reviewed.config,'OOS_REPLENISHMENT'),reviewed.config);
+ assert.throws(()=>build('OOS_REPLENISHMENT',{extras:{onlyAffected:false}}));
+ assert.throws(()=>build('BUY_BOX_RECOVERY',{extras:{onlyAffected:true}}));
+});
+test('R34 affected seller selection never widens the approved seller scope',()=>{
+ const {affectedSellerIds}=require('../services/tasks/r6AssignmentSources');
+ assert.deepEqual(affectedSellerIds(['s1','s2','s3'],[{sellerId:'s3'},{sellerId:'s1'},{sellerId:'s3'}]),['s1','s3']);
+ assert.deepEqual(affectedSellerIds(['s1'],[]),[]);
+ assert.throws(()=>affectedSellerIds(['s1'],[{sellerId:'unapproved'}]),/unapproved seller/);
+});
