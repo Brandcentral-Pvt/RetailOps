@@ -72,7 +72,15 @@ function makeSchedules(deps){
   try{definition=contracts.definition(JSON.parse(v.DefinitionJson));}catch{throw conflict('Stored execution definition is malformed.');}
   if(definition.hash!==v.DefinitionHash||definition.value.profileKey!==v.ProfileKey||!contracts.readiness(definition.value).policyComplete)throw conflict('Published execution definition or policy is incomplete.');
   if(definition.value.oneOff===true)throw conflict('Custom one-time work cannot be scheduled.');
-  return {row:v,definition:definition.value,profile:profileFor(v.ProfileKey)};
+  let profile=profileFor(v.ProfileKey);
+  if(profile.phase==='R12'){
+   const saved=(await tx.request().input('version',sql.VarChar(50),v.Id).query('SELECT ConfigJson,ConfigHash FROM dbo.PemsR12PerformancePolicies WITH(HOLDLOCK) WHERE VersionId=@version;')).recordset[0];
+   const policy=require('./r12PerformancePolicy');let cfg;
+   try{cfg=policy.policy(JSON.parse(saved.ConfigJson));}catch{throw conflict('Saved monitoring policy unavailable.');}
+   if(policy.hash(cfg)!==saved.ConfigHash)throw conflict('Saved monitoring policy changed.');
+   profile={...profile,permissions:[...new Set([...profile.permissions,...(cfg.includeAds?['adsreport_view']:[]),...(cfg.includeTargets?['targets_view']:[])])]};
+  }
+  return {row:v,definition:definition.value,profile};
  }
  async function readCalendar(tx,calendarId,revision){
   const row=(await tx.request().input('id',sql.VarChar(50),contracts.id(calendarId)).input('rev',sql.Int,revision).query(
@@ -105,6 +113,8 @@ function makeSchedules(deps){
   const calendar=await readCalendar(tx,p.calendarId,p.calendarRevision);
   const result=rules.buildPlan({input:p,definition:v.definition,templateId:v.row.TemplateId,calendar,now:clock()});
   await peopleAndSellers(tx,manager,p,v.profile);
+  if(p.taskRule&&v.profile.phase==='R7')await automation.assertAspSource(tx,sql,p,clock());
+  await automation.assertNoRuleOverlap(tx,sql,{profileKey:v.profile.profileKey,config:result.config,slots:result.slots});
   const identity={templateId:v.row.TemplateId,profileKey:v.profile.profileKey,definitionHash:v.row.DefinitionHash,calendarHash:calendar.hash,config:result.config,slots:result.slots};
   return {...identity,previewHash:contracts.hash(identity)};
  }
