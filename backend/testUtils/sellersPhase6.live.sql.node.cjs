@@ -140,6 +140,10 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
           .map(code => {
             const item = providerItem(code);
             if (transport.mode === 'partial-offer' && code === codes[2]) delete item.offersV2;
+            if (transport.mode === 'name-only') {
+              delete item.images;
+              item.offersV2.listings[0].merchantInfo = { name: 'Cocoblu Retail' };
+            }
             return item;
           });
         return { data: { itemsResult: { items } }, response: { headers: {} } };
@@ -154,7 +158,7 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
         DELETE dbo.LiveSyncSellerDetails;
         DELETE dbo.LiveSyncRuns;
         DELETE dbo.AsinHistory;
-        UPDATE dbo.Sellers SET IsActive=1;
+        UPDATE dbo.Sellers SET IsActive=1,Marketplace='amazon.in';
         UPDATE dbo.Users SET IsActive=1,ExcludedPermissions=NULL;
         UPDATE dbo.Roles SET IsActive=1;
         IF NOT EXISTS(SELECT 1 FROM dbo.UserSellers WHERE UserId='manager' AND SellerId='s1') INSERT dbo.UserSellers VALUES('manager','s1');
@@ -319,6 +323,7 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
     await t.test('pause, revoked assignment and disabled account stop writes after provider completion', async () => {
       for (const [label, mutation] of [
         ['pause', "UPDATE dbo.Sellers SET IsActive=0 WHERE Id='s1';"],
+        ['marketplace', "UPDATE dbo.Sellers SET Marketplace='amazon.com' WHERE Id='s1';"],
         ['assignment', "DELETE dbo.UserSellers WHERE UserId='manager' AND SellerId='s1';"],
         ['account', "UPDATE dbo.Users SET IsActive=0 WHERE Id='manager';"],
         ['permission', "UPDATE dbo.Users SET ExcludedPermissions='[\"scraping_manage\"]' WHERE Id='manager';"],
@@ -389,6 +394,34 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
       assert.equal(recordset[3].LastSyncSource, null);
       const details = await pool.request().query('SELECT AsinId,Status FROM dbo.ScrapeJobDetails ORDER BY AsinId;');
       assert.deepEqual(details.recordset, [{ AsinId: 'a2', Status: 'COMPLETED' }, { AsinId: 'a3', Status: 'FAILED' }]);
+    });
+
+    await t.test('a name-only API winner is checked on the page and omitted listing content survives', async () => {
+      await reset();
+      transport.mode = 'name-only';
+      await pool.request().query(`
+        UPDATE dbo.Asins SET ImageUrl='main.jpg',Images='["main.jpg","detail.jpg"]',ImagesCount=2,
+          VariantImages='["detail.jpg"]',BulletPoints=1,BulletPointsText='["Original bullet"]',
+          Dimensions='{"width":10}' WHERE Id='a1';`);
+      const observation = () => pool.request().query(`
+        SELECT ImageUrl,Images,ImagesCount,VariantImages,BulletPoints,BulletPointsText,Dimensions,
+          ScrapeStatus,FeaturedOfferMerchantId,BuyBoxWin FROM dbo.Asins WHERE Id='a1';`)
+        .then(result => result.recordset[0]);
+      let pending;
+      transport.browserHook = async () => {
+        pending = await observation();
+        return { title: 'Product', soldBy: 'Cocoblu Retail', merchantId: 'FOREIGNMERCHANT' };
+      };
+      const result = await newService().syncSellerLiveData('s1', { userId: 'manager', asinCodes: [codes[0]] });
+      assert.deepEqual(transport.browserRequests, [codes[0]]);
+      assert.equal(result.status, 'COMPLETED');
+      assert.equal(pending.ScrapeStatus, 'PENDING');
+      const stored = await observation();
+      assert.deepEqual(stored, {
+        ImageUrl: 'main.jpg', Images: '["main.jpg","detail.jpg"]', ImagesCount: 2,
+        VariantImages: '["detail.jpg"]', BulletPoints: 1, BulletPointsText: '["Original bullet"]',
+        Dimensions: '{"width":10}', ScrapeStatus: 'COMPLETED', FeaturedOfferMerchantId: 'FOREIGNMERCHANT', BuyBoxWin: false,
+      });
     });
 
     await t.test('full fallback counts once and late data cannot write after parent lease invalidation', async () => {

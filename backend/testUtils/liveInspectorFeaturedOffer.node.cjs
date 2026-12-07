@@ -108,3 +108,37 @@ test('the same seller on API and page can supply its missing merchant ID and tha
   assert.equal(data.data[0].merchantId,'FOREIGNMERCHANT');
   assert.equal(data.data[0].buyBoxWinner,'No');
 });
+
+
+test('an upload exceeding the page budget records every deferred ASIN in the results', async () => {
+  const previousLimit = process.env.LIVE_SYNC_SCRAPE_MAX_ASINS;
+  process.env.LIVE_SYNC_SCRAPE_MAX_ASINS = '1';
+  try {
+    const codes = ['B000000011', 'B000000012', 'B000000013'];
+    const pages = Object.fromEntries(codes.map(asin => [asin, page(asin, {soldBy: 'ETrade Online'})]));
+    const h = harness({rows: codes.map(asin => ({ASIN: asin})), invalidateToken: true, pages});
+    const start = reply();
+    await h.ctrl.uploadAndProcessV2({headers: {}, body: {metrics: ['seller']}, file: {buffer: Buffer.alloc(0)}}, start);
+    const id = start.body.jobId;
+    for (let i = 0; i < 20 && JSON.parse(h.memory.get('ldi:job:' + id)).status !== 'completed'; i++) await yieldToJob();
+    const result = reply();
+    await h.ctrl.getResultsV2({params: {jobId: id}}, result);
+    assert.deepEqual(h.requests, codes.slice(0, 1));
+    assert.deepEqual(result.body.data.map(row => row.asin), codes.slice(0, 1));
+    assert.deepEqual(result.body.notFound.map(row => row.asin), codes.slice(1));
+    for (const row of result.body.notFound) assert.match(row.pageLookupStatus, /deferred/i);
+
+    const cached = harness({items: [
+      item(codes[0], [listing(null, 'Cocoblu Retail')]),
+      item(codes[1], [listing(null, 'RetailEZ')]),
+      item(codes[2], [listing('KNOWN', 'Known seller')]),
+    ], pages});
+    const response = await cached.fetch(codes, ['buyBoxWinner']);
+    assert.deepEqual(cached.requests, [codes[0]]);
+    assert.match(response.data[1].pageLookupStatus, /deferred/i);
+    assert.equal(response.data[2].pageLookupStatus, undefined);
+  } finally {
+    if (previousLimit === undefined) delete process.env.LIVE_SYNC_SCRAPE_MAX_ASINS;
+    else process.env.LIVE_SYNC_SCRAPE_MAX_ASINS = previousLimit;
+  }
+});

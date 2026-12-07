@@ -3,6 +3,13 @@ const { createHash, randomUUID } = require('node:crypto');
 
 const {classifyFeaturedOffer, merchantId, merchantName} = require('../utils/buyBoxUtils');
 
+const { market } = require('./sellerSecurity');
+
+function supportsScrapeMarket(sellerMarket, catalogMarket) {
+  const catalog = market(catalogMarket);
+  return market(sellerMarket) === 'amazon.in' && (!catalog || catalog === 'amazon.in');
+}
+
 const ACTIVE = ['QUEUED', 'RUNNING'];
 const TERMINAL = ['COMPLETED', 'PARTIAL', 'FAILED', 'CANCELLED', 'SKIPPED'];
 const eligibleSql = alias => `${alias}.SellerPauseOwned=0 AND (${alias}.Status IS NULL OR ${alias}.Status NOT IN ('Archived','Inactive','Paused'))`;
@@ -116,12 +123,12 @@ class ScraperJobStore {
         sellers.set(sellerId, (await this.access(tx, sellerId, request.userId)).seller);
       }
       const rows = (await tx.request().input('ids', sql.NVarChar(sql.MAX), JSON.stringify(request.ids)).query(`
-        SELECT a.Id,a.AsinCode,a.SellerId,a.Status,a.SellerPauseOwned
+        SELECT a.Id,a.AsinCode,a.SellerId,a.Status,a.SellerPauseOwned,a.Marketplace
         FROM dbo.Asins a WITH(UPDLOCK,HOLDLOCK)
         JOIN OPENJSON(@ids) WITH(Id varchar(50) '$') j ON j.Id=a.Id ORDER BY a.SellerId,a.Id;`)).recordset;
       if (rows.length !== request.ids.length || rows.some(row => owners.get(row.Id) !== row.SellerId)) throw failure('scraper_scope_changed', 'One or more selected catalog records changed ownership.', 403);
       if (rows.some(row => request.sellerId && row.SellerId !== request.sellerId)) throw failure('scraper_scope_changed', 'A selected catalog record belongs to another seller.', 403);
-      if (rows.some(row => row.SellerPauseOwned || ['Archived', 'Inactive', 'Paused'].includes(row.Status) || !row.AsinCode || !/^amazon(?:[._ -]|$)/i.test(sellers.get(row.SellerId)?.Marketplace || ''))) throw failure('scraper_ineligible', 'Selected records must belong to active Amazon sellers and be eligible for synchronization.');
+      if (rows.some(row => row.SellerPauseOwned || ['Archived', 'Inactive', 'Paused'].includes(row.Status) || !row.AsinCode || !supportsScrapeMarket(sellers.get(row.SellerId)?.Marketplace, row.Marketplace))) throw failure('scraper_ineligible', 'Selected records must belong to active Amazon India sellers and be eligible for synchronization.');
       if (existing) {
         const covered = (await tx.request().input('job', sql.NVarChar(50), existing.Id).input('ids', sql.NVarChar(sql.MAX), JSON.stringify(request.ids)).query(`
           SELECT COUNT(DISTINCT j.Id) AS n FROM OPENJSON(@ids) WITH(Id varchar(50) '$') j
@@ -218,10 +225,10 @@ class ScraperJobStore {
       throw error;
     }
     const current = (await tx.request().input('id', this.sql.VarChar(50), item.AsinId).query(`
-      SELECT Id,SellerId,AsinCode,Status,SellerPauseOwned FROM dbo.Asins WITH(UPDLOCK,HOLDLOCK) WHERE Id=@id;`)).recordset[0];
+      SELECT Id,SellerId,AsinCode,Status,SellerPauseOwned,Marketplace FROM dbo.Asins WITH(UPDLOCK,HOLDLOCK) WHERE Id=@id;`)).recordset[0];
     if (!current || current.SellerId !== item.SellerId || current.AsinCode !== item.AsinCode) return 'Catalog ownership or identity changed.';
     if (current.SellerPauseOwned || ['Archived', 'Inactive', 'Paused'].includes(current.Status)) return 'Catalog record is no longer eligible for synchronization.';
-    if (!/^amazon(?:[._ -]|$)/i.test(seller.Marketplace || '')) return 'Marketplace is not supported by this scraper.';
+    if (!supportsScrapeMarket(seller.Marketplace, current.Marketplace)) return 'Marketplace is not supported by this scraper.';
     return null;
   }
   async setDetail(tx, detailId, status, error, token = null) {

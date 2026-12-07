@@ -52,6 +52,15 @@ test('mixed selection submits Amazon records only and retains Ajio for an explic
   assert.match(result.errors.join(' '), /whole-seller/);
 });
 
+test('the India scraper accepts a legacy Indian seller alias and excludes other storefronts', async () => {
+  const rows = [row('india', 's1', 'Amazon India'), row('us', 's2', 'amazon.com'),
+    row('mismatch', 's3', 'amazon.com', { marketplace: 'amazon.in' })];
+  const result = await admitAsinScrape({ ids: rows.map(r => r._id), rows,
+    startBulkScrape: async ids => { assert.deepEqual(ids, ['india']); return scraperReceipt(1); },
+  });
+  assert.deepEqual(result.unconfirmedIds, ['us', 'mismatch']);
+});
+
 test('seller receipts distinguish work admission, skipped work, malformed replies and Ajio', () => {
   assert.match(describeScrapeReceipt(scraperReceipt(1)).message, /job-one is queued/);
   assert.equal(describeScrapeReceipt({ success: true, status: 'SKIPPED', total: 0 }).kind, 'skipped');

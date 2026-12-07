@@ -1,6 +1,7 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
+const { market } = require('./sellerSecurity');
 const { assertSyncExecutionAccess, syncError } = require('./sellerSyncExecutionAccess');
 
 const ACTIVE = new Set(['QUEUED', 'RUNNING']);
@@ -147,7 +148,7 @@ class SellerLiveSyncStore {
         return { reused: true, run: { runId: active.Id, sellerId }, snapshot: await this.snapshot(db, active) };
       }
 
-      const run = { runId: `live-${randomUUID()}`, sellerId, userId, token: randomUUID(), sellerName: seller.Name };
+      const run = { runId: `live-${randomUUID()}`, sellerId, userId, token: randomUUID(), sellerName: seller.Name, marketplace: market(seller.Marketplace) };
       await db.request().input('id', this.sql.VarChar(50), run.runId).input('sellerId', this.sql.VarChar(50), sellerId)
         .input('userId', this.sql.VarChar(50), userId).input('token', this.sql.VarChar(50), run.token)
         .input('ttl', this.sql.Int, this.leaseSeconds).input('count', this.sql.Int, selected.length)
@@ -167,7 +168,12 @@ class SellerLiveSyncStore {
 
   async fence(run, parent = null, { access = true, lock = false } = {}) {
     const db = parent ? this.adapter(parent) : await this.getPool();
-    if (access) await this.assertAccess({ pool: db, sql: this.sql, sellerId: run.sellerId, userId: run.userId, lock });
+    if (access) {
+      const { seller } = await this.assertAccess({ pool: db, sql: this.sql, sellerId: run.sellerId, userId: run.userId, lock });
+      if (run.marketplace !== market(seller.Marketplace)) {
+        throw syncError('seller_sync_access_changed', 'The seller marketplace changed during synchronization.', 409);
+      }
+    }
     const row = (await db.request().input('id', this.sql.VarChar(50), run.runId)
       .input('sellerId', this.sql.VarChar(50), run.sellerId).input('token', this.sql.VarChar(50), run.token)
       .query(`SELECT Id FROM dbo.LiveSyncRuns ${lock ? 'WITH(UPDLOCK,HOLDLOCK)' : ''}

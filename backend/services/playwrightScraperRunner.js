@@ -1,6 +1,7 @@
 'use strict';
 
 const { ScraperJobStore, TERMINAL, safeError, validId } = require('./scraperJobStore');
+const { marketplaceSql } = require('./sellerSecurity');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const publicFields = ['Id', 'JobType', 'Status', 'TargetType', 'TargetId', 'TotalAsins', 'CompletedAsins',
     'FailedAsins', 'SkippedAsins', 'CancelledAsins', 'StartedAt', 'FinishedAt', 'CreatedAt', 'UpdatedAt', 'RecoveryPending'];
@@ -53,7 +54,8 @@ class PlaywrightScraperRunner {
         const result = await pool.request().input('seller', sql.VarChar(50), sellerId).query(`
             SELECT a.Id,a.AsinCode,a.SellerId,a.Title,a.CurrentPrice,a.BSR,a.Rating,a.ReviewCount,a.LastScrapedAt
             FROM dbo.Asins a JOIN dbo.Sellers s ON s.Id=a.SellerId
-            WHERE a.SellerId=@seller AND s.IsActive=1 AND LOWER(s.Marketplace) LIKE 'amazon%'
+            WHERE a.SellerId=@seller AND s.IsActive=1 AND ${marketplaceSql('s')}='amazon.in'
+              AND (NULLIF(LTRIM(RTRIM(a.Marketplace)),'') IS NULL OR ${marketplaceSql('a')}='amazon.in')
               AND a.AsinCode IS NOT NULL AND a.AsinCode<>'' AND a.SellerPauseOwned=0
               AND (a.Status IS NULL OR a.Status NOT IN ('Archived','Inactive','Paused'))
               ${onlyMissing ? "AND (a.Title IS NULL OR a.Title='' OR a.Title LIKE '%Amazon Product%' OR a.CurrentPrice=0 OR a.BSR=0 OR a.Rating IS NULL)" : ''}

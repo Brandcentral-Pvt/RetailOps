@@ -15,6 +15,7 @@ const { LiveSyncTracker, LiveSyncTrackerClass } = require('./syncTracker');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { SellerLiveSyncStore, safeMessage, ACCESS_ERRORS } = require('./sellerLiveSyncStore');
 const { syncError } = require('./sellerSyncExecutionAccess');
+const { market } = require('./sellerSecurity');
 
 // Transient account-level Creators API conditions (TPD exhausted, throttled,
 // no healthy credential). These must NOT count batches as 'failed' — the
@@ -276,7 +277,7 @@ class LiveDataSyncService extends EventEmitter {
                     await this._assertRun();
                     const batch = await this._freshLiveBatch(original);
                     if (!batch.length) continue;
-                    const credId = this._selectBestCred();
+                    const credId = this._selectBestCred(run.marketplace);
                     if (!credId) { reason = 'NO_CREDENTIAL'; break; }
                     try {
                         await this._processBatch(run.sellerId, batch, credId, null, run.sellerName);
@@ -363,14 +364,15 @@ class LiveDataSyncService extends EventEmitter {
         const { run } = await this._assertRun();
         const found = await (await getPool()).request().input('sellerId', sql.VarChar(50), run.sellerId)
             .input('ids', sql.NVarChar(sql.MAX), JSON.stringify(original.map(a => a.Id)))
-            .query(`SELECT Id,AsinCode,UploadedPrice FROM dbo.Asins WHERE SellerId=@sellerId
+            .query(`SELECT Id,AsinCode,UploadedPrice,Marketplace FROM dbo.Asins WHERE SellerId=@sellerId
                 AND Id IN(SELECT value FROM OPENJSON(@ids)) AND SellerPauseOwned=0
                 AND (Status IS NULL OR Status NOT IN('Archived','Inactive','Paused'))
                 AND (Marketplace IS NULL OR LOWER(Marketplace) LIKE 'amazon%');`);
+        const byId = new Map(found.recordset.map(row => [row.Id, row]));
         const batch = [];
         for (const asin of original) {
-            const row = found.recordset.find(a => a.Id === asin.Id && a.AsinCode === asin.AsinCode);
-            if (row) batch.push(row);
+            const row = byId.get(asin.Id);
+            if (row && row.AsinCode === asin.AsinCode && (!row.Marketplace || market(row.Marketplace) === run.marketplace)) batch.push(row);
             else await this._sellerRuns.mark(run, asin.Id, 'SKIPPED', 'seller_sync_item_ineligible');
         }
         return batch;
@@ -388,7 +390,7 @@ class LiveDataSyncService extends EventEmitter {
                 .query(`SELECT * FROM dbo.Asins WITH(UPDLOCK,HOLDLOCK) WHERE Id=@asinId AND SellerId=@sellerId
                     AND AsinCode=@code AND SellerPauseOwned=0 AND (Status IS NULL OR Status NOT IN('Archived','Inactive','Paused'))
                     AND (Marketplace IS NULL OR LOWER(Marketplace) LIKE 'amazon%');`)).recordset[0];
-            if (!eligible) {
+            if (!eligible || (eligible.Marketplace && market(eligible.Marketplace) !== run.marketplace)) {
                 await this._sellerRuns.mark(run, asinId, 'SKIPPED', 'seller_sync_item_ineligible', tx);
                 return false;
             }
@@ -988,10 +990,11 @@ class LiveDataSyncService extends EventEmitter {
         };
     }
 
-    _selectBestCred() {
+    _selectBestCred(marketplace) {
         const CreatorsApiCredentials = require('./creatorsApiCredentials');
         const healthy = CreatorsApiCredentials.credentials
-            .filter(c => c.clientId && c.clientSecret && c.consecutiveErrors < 5);
+            .filter(c => !c.excludeFromRotation && c.clientId && c.clientSecret && c.consecutiveErrors < 5
+                && market(c.marketplace).replace(/^www\./, '') === marketplace);
         if (healthy.length === 0) return null;
 
         // Prefer non-throttled credentials (TPD is account-wide, tracked by the rate gate)
@@ -1108,7 +1111,7 @@ class LiveDataSyncService extends EventEmitter {
                     lastError = creatorsTransient('CREATORS_THROTTLED', 'Provider request throttled');
                 } else if (status === 400 || status === 401) {
                     this._sdkClients.delete(credId);
-                    credId = this._selectBestCred() || credId;
+                    credId = this._selectBestCred(run.marketplace) || credId;
                 }
                 if (attempt < this._config.maxRetries) await this._delay(this._config.retryDelay);
             }
@@ -1126,7 +1129,7 @@ class LiveDataSyncService extends EventEmitter {
             try {
                 // Preserve usable API fields even when only the winning offer needs a page read.
                 await this._updateAsinFromLiveSync(asin.Id, sellerId, item, asin, null, sellerName,
-                    offerCapture, { complete: Boolean(extractFeaturedOffer(item)) });
+                    offerCapture, { complete: Boolean(extractFeaturedOffer(item)?.merchantId) });
             } catch (error) {
                 if (this._isRunStop(error)) throw error;
                 await this._sellerRuns.mark(run, asin.Id, 'FAILED', 'seller_sync_write_failed');
@@ -1168,9 +1171,10 @@ class LiveDataSyncService extends EventEmitter {
                 }
             }
 
-            // ⚠️ Update ALL fields EXCEPT:
-            // - HasAplus, AplusContent, AplusModuleCount (from Octoparse)
-            // - RatingBreakdown (from Octoparse)
+            // A sparse API item may omit whole resources while the page lookup is pending.
+            const hasVariants = Array.isArray(item.images?.variants) || Array.isArray(item.variantImages);
+            const hasImages = extracted.imageCount > 0 || hasVariants;
+            const hasBullets = Array.isArray(item.itemInfo?.features?.displayValues) || Array.isArray(item.bulletPoints);
 
             const updated = await new sql.Request(transaction)
                 .input('asinId', sql.VarChar, asinId)
@@ -1194,10 +1198,10 @@ class LiveDataSyncService extends EventEmitter {
                 .input('seller', sql.NVarChar, extracted.seller)
                 .input('sellerId', sql.NVarChar, extracted.sellerId)
                 .input('availability', sql.NVarChar, extracted.availability)
-                .input('imageCount', sql.Int, extracted.imageCount)
-                .input('bulletPointCount', sql.Int, extracted.bulletPointCount)
-                .input('bulletPoints', sql.NVarChar(sql.MAX), JSON.stringify(extracted.bulletPoints))
-                .input('imagesJson', sql.NVarChar(sql.MAX), JSON.stringify([extracted.mainImage, ...extracted.variantImages].filter(Boolean)))
+                .input('imageCount', sql.Int, hasImages ? extracted.imageCount : null)
+                .input('bulletPointCount', sql.Int, hasBullets || item.bulletPointsCount != null ? extracted.bulletPointCount : null)
+                .input('bulletPoints', sql.NVarChar(sql.MAX), hasBullets ? JSON.stringify(extracted.bulletPoints) : null)
+                .input('imagesJson', sql.NVarChar(sql.MAX), hasImages ? JSON.stringify([extracted.mainImage, ...extracted.variantImages].filter(Boolean)) : null)
                 .input('hasDeal', sql.Bit, extracted.hasDeal ? 1 : 0)
                 .input('dealType', sql.NVarChar, extracted.dealType)
                 .input('dealStartTime', sql.DateTime, extracted.dealStartTime)
@@ -1206,8 +1210,8 @@ class LiveDataSyncService extends EventEmitter {
                 .input('dealPercentClaimed', sql.NVarChar, extracted.dealPercentClaimed)
                 .input('manufacturer', sql.NVarChar, extracted.manufacturer)
                 .input('priceDispute', sql.Bit, priceDispute ? 1 : 0)
-                .input('variantImages', sql.NVarChar(sql.MAX), JSON.stringify(extracted.variantImages))
-                .input('dimensions', sql.NVarChar(sql.MAX), JSON.stringify(extracted.dimensions))
+                .input('variantImages', sql.NVarChar(sql.MAX), hasVariants ? JSON.stringify(extracted.variantImages) : null)
+                .input('dimensions', sql.NVarChar(sql.MAX), extracted.dimensions == null ? null : JSON.stringify(extracted.dimensions))
                 .input('buyBoxes', sql.NVarChar(sql.MAX), JSON.stringify(extracted.buyBoxes))
                 .input('soldBy', sql.NVarChar, extracted.soldBy)
                 .input('featuredMerchant', sql.VarChar(50), extracted.featuredOfferMerchantId)
@@ -1228,11 +1232,11 @@ class LiveDataSyncService extends EventEmitter {
                         Rating = ISNULL(@rating, Rating),
                         ReviewCount = ISNULL(@reviewCount, ReviewCount),
                         HasAplus = ISNULL(@hasAplus, HasAplus),
-                        ImageUrl = @mainImage,
-                        ImagesCount = @imageCount,
-                        Images = @imagesJson,
-                        BulletPoints = @bulletPointCount,
-                        BulletPointsText = @bulletPoints,
+                        ImageUrl = COALESCE(@mainImage, ImageUrl),
+                        ImagesCount = COALESCE(@imageCount, ImagesCount),
+                        Images = COALESCE(@imagesJson, Images),
+                        BulletPoints = COALESCE(@bulletPointCount, BulletPoints),
+                        BulletPointsText = COALESCE(@bulletPoints, BulletPointsText),
 
                         SoldBy = @soldBy,
                         FeaturedOfferMerchantId = @featuredMerchant,
@@ -1241,8 +1245,8 @@ class LiveDataSyncService extends EventEmitter {
                         AllOffers = @allOffersJson,
                         SellerExternalId = ISNULL(@sellerId, SellerExternalId),
                         CategoryPath = ISNULL(@categoryPath, CategoryPath),
-                        VariantImages = @variantImages,
-                        Dimensions = @dimensions,
+                        VariantImages = COALESCE(@variantImages, VariantImages),
+                        Dimensions = COALESCE(@dimensions, Dimensions),
                         BuyBoxes = @buyBoxes,
                         HasDeal = ISNULL(@hasDeal, HasDeal),
                         DealBadge = ISNULL(@dealType, DealBadge),
@@ -1256,8 +1260,8 @@ class LiveDataSyncService extends EventEmitter {
                         DiscountPercentage = ISNULL(@discount, DiscountPercentage),
                         LastScrapedAt = dbo.GetEnvDate(),
                         LastSyncSource = 'LIVE',
-                        ScrapeStatus = CASE WHEN @buyBoxWin IS NULL THEN 'PENDING' ELSE 'COMPLETED' END,
-                        LastScrapeStatus = CASE WHEN @buyBoxWin IS NULL THEN 'PENDING' ELSE 'COMPLETED' END,
+                        ScrapeStatus = CASE WHEN @featuredMerchant IS NULL THEN 'PENDING' ELSE 'COMPLETED' END,
+                        LastScrapeStatus = CASE WHEN @featuredMerchant IS NULL THEN 'PENDING' ELSE 'COMPLETED' END,
                         UpdatedAt = dbo.GetEnvDate(),
                         AvailabilityStatus = ISNULL(@availability, AvailabilityStatus)
                     WHERE Id = @asinId AND SellerId=@ownerSellerId AND SellerPauseOwned=0
@@ -1359,9 +1363,9 @@ class LiveDataSyncService extends EventEmitter {
             || item.images?.primary?.small?.url
             || item.mainImage
             || null;
-        const variantImages = (item.images?.variants || []).map(v => v?.large?.url || v?.medium?.url || v?.url).filter(Boolean)
-            || item.variantImages
-            || [];
+        const variantImages = Array.isArray(item.images?.variants)
+            ? item.images.variants.map(v => v?.large?.url || v?.medium?.url || v?.url).filter(Boolean)
+            : Array.isArray(item.variantImages) ? item.variantImages : [];
 
         // ── Deals (Creators API: from listing.dealDetails, NOT item.deals) ──
         const listingDealDetails = listing?.dealDetails || null;

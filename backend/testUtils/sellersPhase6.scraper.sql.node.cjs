@@ -42,7 +42,7 @@ test('Sellers Phase 6 SQL: durable scraper leases, fencing, cancellation and cat
       CREATE TABLE dbo.UserSellers(UserId varchar(50),SellerId varchar(50),PRIMARY KEY(UserId,SellerId));
       INSERT dbo.UserSellers VALUES('manager','s1');
       CREATE TABLE dbo.UserBrandManagers(UserId varchar(50),BrandManagerId varchar(50));
-      CREATE TABLE dbo.Asins(Id varchar(50) PRIMARY KEY,AsinCode nvarchar(20),SellerId varchar(50),Title nvarchar(255),
+      CREATE TABLE dbo.Asins(Id varchar(50) PRIMARY KEY,AsinCode nvarchar(20),SellerId varchar(50),Title nvarchar(255),Marketplace nvarchar(50),
         SoldBy nvarchar(255),SoldBySec nvarchar(255),BuyBoxes nvarchar(max),AllOffers nvarchar(max),BuyBoxWin bit,Brand nvarchar(255),Category nvarchar(255),ImageUrl nvarchar(max),AvailabilityStatus nvarchar(255),
         Mrp decimal(18,2),CurrentPrice decimal(18,2),BSR int,Rating decimal(3,2),ReviewCount int,HasAplus bit,
         Status nvarchar(50),SellerPauseOwned bit NOT NULL DEFAULT 0,ScrapeStatus nvarchar(20),LastScrapeStatus nvarchar(20),
@@ -276,8 +276,20 @@ test('Sellers Phase 6 SQL: durable scraper leases, fencing, cancellation and cat
       assert.equal((await rows('SELECT COUNT(*) AS n FROM dbo.ScrapeJobHistory'))[0].n, 0);
     });
 
+    await scenario('India scraper selects eligible local records and refuses other storefronts', async () => {
+      const local = await seed('local'), foreign = await seed('foreign');
+      await pool.request().query("UPDATE dbo.Sellers SET Marketplace='Amazon India' WHERE Id='s1'; UPDATE dbo.Asins SET Marketplace='amazon.com' WHERE Id='foreign-0';");
+      const app = makeRunner();
+      assert.deepEqual((await app.getSellerAsins('s1')).map(item => item.Id), [local[0].Id]);
+      await assert.rejects(admit(app, foreign), { code: 'scraper_ineligible' });
+      await pool.request().query("UPDATE dbo.Sellers SET Marketplace='amazon.com' WHERE Id='s1';");
+      assert.deepEqual(await app.getSellerAsins('s1'), []);
+      await assert.rejects(admit(app, local, { userId: null }), { code: 'scraper_ineligible' });
+      assert.equal((await rows('SELECT COUNT(*) AS n FROM dbo.ScrapeJobHistory'))[0].n, 0);
+    });
+
     await scenario('catalog archival and ownership changes during provider work preserve current records', async () => {
-      for (const change of ["Status='Archived'", "Status='Inactive'", 'SellerPauseOwned=1', "SellerId='s2'", "AsinCode='REPLACED'"]) {
+      for (const change of ["Status='Archived'", "Status='Inactive'", 'SellerPauseOwned=1', "SellerId='s2'", "AsinCode='REPLACED'", "Marketplace='amazon.co.uk'"]) {
         await reset();
         const items = await seed('changed'), gate = gateProvider(), app = makeRunner(gate.provider);
         const accepted = await admit(app, items), work = app.runJob(accepted.jobId);

@@ -296,7 +296,7 @@ for (const { width, height, collapsed, navigation } of layouts) {
     await openWorkspace(page);
     await expect(page.getByTestId('global-header')).toBeVisible();
     if (collapsed) {
-      await page.getByTitle('Collapse Sidebar', { exact: true }).click();
+      await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click();
       await page.mouse.move(width - 24, 24);
     }
     if (width >= 992) {

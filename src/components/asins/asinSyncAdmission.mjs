@@ -1,4 +1,4 @@
-import { readSellerSyncAcceptance } from '../sellers/sellerSyncPresentation.mjs';
+import { isAmazonSeller, readSellerSyncAcceptance } from '../sellers/sellerSyncPresentation.mjs';
 
 const active = new Set(['QUEUED', 'RUNNING']);
 const excluded = new Set(['archived', 'inactive', 'paused']);
@@ -9,7 +9,7 @@ const unique = values => [...new Set(values)];
 
 // Route only records whose current catalog identity and provider are known.
 // A retained selection from another page or a parent aggregate is not a row.
-export function planAsinSync(ids, rows) {
+export function planAsinSync(ids, rows, { scrape = false } = {}) {
   const requestedIds = unique(ids);
   const byId = new Map(rows.map(row => [row._id || row.Id || row.id, row]));
   const amazon = [], ajio = [], unconfirmed = [];
@@ -21,6 +21,11 @@ export function planAsinSync(ids, rows) {
     if (!identifier(id) || !row || row._isParent || row._isChildLoading || !identifier(sellerId) || !marketplace
       || excluded.has(String(row.status || '').toLowerCase()) || row.SellerPauseOwned === true || row.SellerPauseOwned === 1
       || row.sellerPauseOwned === true || row.sellerPauseOwned === 1 || seller?.isActive === false) {
+      unconfirmed.push(id);
+      continue;
+    }
+    if (scrape && /^amazon(?:[._ -]|$)/i.test(marketplace) &&
+      (!isAmazonSeller({ marketplace }) || (seller?.marketplace && !isAmazonSeller(seller)))) {
       unconfirmed.push(id);
       continue;
     }
@@ -86,7 +91,7 @@ function outcome(plan, acceptedIds, receipts, errors) {
 }
 
 export async function admitAsinScrape({ ids, rows, startBulkScrape }) {
-  const plan = planAsinSync(ids, rows), accepted = [], receipts = [], errors = [];
+  const plan = planAsinSync(ids, rows, { scrape: true }), accepted = [], receipts = [], errors = [];
   if (plan.unconfirmed.length) errors.push('Some selected records are unavailable or ineligible in the current view.');
   if (plan.amazon.length) {
     const amazonIds = plan.amazon.map(item => item.id);

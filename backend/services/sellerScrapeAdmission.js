@@ -1,11 +1,13 @@
 'use strict';
 
+const { market } = require('./sellerSecurity');
+
 async function admitSellerScrape(sellerId, userId, { asinIds, asinCodes, automatic = false } = {}) {
     const { getPool, sql } = require('../database/db');
     const { assertSyncExecutionAccess, syncError } = require('./sellerSyncExecutionAccess');
     const pool = await getPool();
     const { seller } = await assertSyncExecutionAccess({ pool, sql, sellerId, userId });
-    const marketplace = String(seller.Marketplace || '').toLowerCase();
+    const marketplace = market(seller.Marketplace);
     const selected = asinIds !== undefined || asinCodes !== undefined;
     if (automatic && process.env.AUTOMATION_ENABLED !== 'true') {
         return { sellerId, accepted: false, status: 'SKIPPED', total: 0 };
@@ -19,7 +21,7 @@ async function admitSellerScrape(sellerId, userId, { asinIds, asinCodes, automat
         });
         return { sellerId, provider: 'ajio', durable: false, accepted: true, status: result.skipped ? 'IN_PROGRESS' : 'FINISHED', result };
     }
-    if (!marketplace.startsWith('amazon')) throw syncError('seller_sync_marketplace', 'This marketplace has no configured scraper.', 400);
+    if (marketplace !== 'amazon.in') throw syncError('seller_sync_marketplace', 'This marketplace has no configured scraper.', 400);
     const runner = require('./playwrightScraperRunner');
     let asins = await runner.getSellerAsins(sellerId);
     if (selected) {

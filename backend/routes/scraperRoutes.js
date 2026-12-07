@@ -54,7 +54,7 @@ async function startSeller(req, res, sellerId) {
         if (asinIds.length) throw security.invalid('Selected-record synchronization is not supported by this Ajio endpoint.');
         return startAjioScrape(seller, res);
     }
-    if (!/^amazon(?:[._ -]|$)/i.test(seller.Marketplace || '')) throw security.invalid('This marketplace has no configured scraper.');
+    if (security.market(seller.Marketplace) !== 'amazon.in') throw security.invalid('This marketplace has no configured scraper.');
     let asins;
     if (asinIds.length) {
         await access.checkAsinRows(req, asinIds);

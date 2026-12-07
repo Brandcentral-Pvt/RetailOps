@@ -656,12 +656,22 @@ function mergePageRow(row, page, metrics) {
 
 async function completeInspectorRows(results, notFound, metrics, marketplace, requested) {
     if (!['amazon.in','www.amazon.in'].includes(String(marketplace).toLowerCase())) return;
-    const eligible = results.filter(row => !row.seller || metrics.some(key => row[key] == null && (
+    const checkOwnership = metrics.includes('buyBoxWinner') || metrics.includes('merchantId');
+    const eligible = results.filter(row => !row.seller || (checkOwnership && !row.merchantId) || metrics.some(key => row[key] == null && (
         Object.hasOwn(pageFields,key) || ['hasAplus','titleLength','bulletPointCount','buyBoxWinner','merchantId'].includes(key))));
     const enrich = metrics.some(key=>SCRAPE_METRICS.includes(key)) ? results : [];
     const targets = dedupe([...notFound,...eligible,...enrich].map(row=>row.asin))
-        .filter(asin => /^[A-Z0-9]{10}$/.test(asin)).slice(0,SCRAPE_MAX);
-    const pages = await getInspectScrapeData(targets);
+        .filter(asin => /^[A-Z0-9]{10}$/.test(asin));
+    // The same budget applies to private and public Inspector requests.
+    // Retain the API outcome and identify every page lookup left for a later request.
+    const deferred = new Set(targets.slice(SCRAPE_MAX));
+    if (deferred.size) {
+        const message = `Deferred after reaching the page lookup limit of ${SCRAPE_MAX} ASINs. Submit this ASIN again to check its product page.`;
+        for (const row of [...results, ...notFound]) {
+            if (deferred.has(row.asin)) row.pageLookupStatus = message;
+        }
+    }
+    const pages = await getInspectScrapeData(targets.slice(0, SCRAPE_MAX));
     const byAsin = new Map(results.map(row=>[row.asin,row]));
     for (const [asin,page] of pages) {
         let row = byAsin.get(asin);

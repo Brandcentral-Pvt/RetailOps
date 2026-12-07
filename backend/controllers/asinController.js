@@ -2,6 +2,9 @@ const { isGlobalUserRole } = require('../utils/roleUtils');
 const { sql, getPool, generateId, executeWithRetry } = require('../database/db');
 const { buildInClause } = require('../utils/sqlHelpers');
 const { classifyFeaturedOffer, featuredOfferWinSql } = require('../utils/buyBoxUtils');
+const { currentOffer } = require('../utils/catalogOfferExport');
+const sellerSecurity = require('../services/sellerSecurity');
+const { explicitSeller } = require('../services/adsCanonicalScope');
 const catalogWinSql = featuredOfferWinSql('a', { hasMerchantId: true });
 const catalogWin = row => classifyFeaturedOffer({ merchantId: row.FeaturedOfferMerchantId, soldBy: row.SoldBy });
 const winLabel = value => value == null ? 'Unknown' : value ? 'Yes' : 'No';
@@ -3134,10 +3137,11 @@ exports.fullExport = async (req, res) => {
     const { sellerId, status, limit: limitParam } = req.query;
     const limit = Math.min(parseInt(limitParam) || 0, 200000);
 
-    let whereClause = 'WHERE a.AsinCode IS NOT NULL';
     const request = pool.request();
+    let whereClause = sellerSecurity.bindScope(request, sql, req.user, {}, 's') + ' AND a.AsinCode IS NOT NULL';
 
     if (sellerId) {
+      explicitSeller(req.user, sellerId);
       request.input('sellerId', sql.VarChar, sellerId);
       whereClause += ' AND a.SellerId = @sellerId';
     }
@@ -3166,6 +3170,7 @@ exports.fullExport = async (req, res) => {
         a.RatingBreakdown,
         ${catalogWinSql} as BuyBoxWin,
         a.FeaturedOfferMerchantId,
+        s.Marketplace AS SellerMarketplace,
         a.AvailabilityStatus,
         a.DealBadge,
         a.DealType,
@@ -3196,10 +3201,9 @@ exports.fullExport = async (req, res) => {
       let buyBoxSeller = r.SoldBy || '', buyBoxPrice = '', buyBoxMrp = '', buyBoxCondition = '', buyBoxAvailability = '';
       try {
         const buyBoxes = typeof r.BuyBoxes === 'string' ? JSON.parse(r.BuyBoxes) : r.BuyBoxes;
-        const marked = Array.isArray(buyBoxes) ? buyBoxes.filter(o => o?.isBuyBoxWinner === true) : [];
-        if (marked.length === 1 && r.BuyBoxWin != null && (r.FeaturedOfferMerchantId ? marked[0].sellerId === r.FeaturedOfferMerchantId : marked[0].seller === r.SoldBy)) {
-          const bb = marked[0];
-          buyBoxSeller = bb.seller || '';
+        const bb = currentOffer(buyBoxes, {merchantId: r.FeaturedOfferMerchantId, soldBy: r.SoldBy, marketplace: r.SellerMarketplace});
+        if (bb) {
+          buyBoxSeller = r.SoldBy || bb.seller || '';
           buyBoxPrice = bb.price || bb.priceAmount || '';
           buyBoxMrp = bb.mrp || bb.mrpAmount || '';
           buyBoxCondition = typeof bb.condition === 'object' ? (bb.condition.value || bb.condition.subCondition || '') : (bb.condition || '');
@@ -3258,8 +3262,7 @@ exports.fullExport = async (req, res) => {
     res.setHeader('Content-Disposition', `attachment; filename="asin_full_export_${new Date().toISOString().slice(0,10)}.xlsx"`);
     res.send(buf);
   } catch (error) {
-    console.error('fullExport Error:', error);
-    res.status(500).json({ success: false, error: error.message });
+    sellerSecurity.sendError(res, error);
   }
 };
 

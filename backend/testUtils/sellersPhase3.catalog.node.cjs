@@ -27,6 +27,7 @@ function controllerHarness({ filteredTotal = 43, rawTotal = 127, rowValues = [] 
           queries.push({ statement, inputs: { ...inputs } });
           if (/SELECT COUNT\(\*\) as total FROM Asins a JOIN Sellers s/i.test(statement)) return { recordset: [{ total: filteredTotal }] };
           if (/SELECT COUNT\(\*\) as total FROM Asins a\s+WHERE/i.test(statement)) return { recordset: [{ total: rawTotal }] };
+          if (/s\.Marketplace AS SellerMarketplace,\s*a\.AvailabilityStatus/i.test(statement)) return { recordset: rows };
           if (/SELECT a\.\*, s\.Name as sellerName/i.test(statement)) return { recordset: rows.slice(inputs.offset, inputs.offset + inputs.limit) };
           return { recordset: [] };
         },
@@ -37,6 +38,8 @@ function controllerHarness({ filteredTotal = 43, rawTotal = 127, rowValues = [] 
     VarChar: 'varchar', NVarChar: 'nvarchar', Int: 'int', Bit: 'bit', Float: 'float',
     Decimal: () => 'decimal', DateTime2: 'datetime2', Date: 'date', MAX: -1,
   };
+  sql.NVarChar = () => 'nvarchar';
+  let exportRows;
   const stubs = {
     '../database/db': { sql, getPool: async () => { poolReads++; return pool; }, generateId: () => 'fixture-id', executeWithRetry: operation => operation() },
     '../utils/sqlHelpers': {
@@ -51,7 +54,7 @@ function controllerHarness({ filteredTotal = 43, rawTotal = 127, rowValues = [] 
     '../services/asinDataParser': {},
     '../utils/lqs': {},
     '../services/SystemLogService': {},
-    xlsx: {},
+    xlsx: {utils: {json_to_sheet(rows) { exportRows = rows; }, book_new: () => ({}), book_append_sheet() {}}, write: () => Buffer.alloc(0)},
   };
   const filename = path.resolve(__dirname, '../controllers/asinController.js');
   const loaded = new Module(filename, module);
@@ -72,7 +75,12 @@ function controllerHarness({ filteredTotal = 43, rawTotal = 127, rowValues = [] 
     await (sellerRoute ? loaded.exports.getAsinsBySeller : loaded.exports.getAsins)(request, response);
     return response;
   }
-  return { read, queries, poolReads: () => poolReads };
+  async function fullExport(user, query = {}) {
+    const response = {statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; }, setHeader() {}, send() {}};
+    await loaded.exports.fullExport({user, query}, response);
+    return {status: response.statusCode, rows: exportRows};
+  }
+  return { read, fullExport, queries, poolReads: () => poolReads };
 }
 
 const dataQuery = harness => harness.queries.find(query => /SELECT a\.\*, s\.Name as sellerName/i.test(query.statement));
@@ -177,4 +185,29 @@ test('catalog filters and DTO use verified merchant IDs and leave price-only row
   assert.ok(!response.body.asins[3].allOffers.some(offer => offer.isBuyBoxWinner));
   assert.match(dataQuery(harness).statement, /a\.FeaturedOfferMerchantId/);
   assert.doesNotMatch(dataQuery(harness).statement, /\$\[0\]\.seller/);
+});
+
+
+test('full export scopes results to assigned sellers and marketplaces and uses the current sold-by name', async () => {
+  const owned = 'A1WYWER0W24N8S';
+  const row = {FeaturedOfferMerchantId: owned, SoldBy: 'Cocoblu Retail', BuyBoxWin: 1, SellerMarketplace: 'amazon.in'};
+  const stale = {isBuyBoxWinner: true, sellerId: owned, seller: 'Stale name', priceAmount: 149};
+  const harness = controllerHarness({filteredTotal: 2, rowValues: [
+    {...row, BuyBoxes: JSON.stringify([stale])},
+    {...row, BuyBoxes: JSON.stringify([{...stale, seller: row.SoldBy}])}
+  ]});
+  const user = {role: {name: 'employee'}, permissions: ['marketplace_amazon'], assignedSellers: ['seller-a']};
+  const exported = await harness.fullExport(user);
+  assert.equal(exported.status, 200);
+  assert.deepEqual(exported.rows.map(r => [r.BuyBoxSeller, r.BuyBoxPrice]), [['Cocoblu Retail', ''], ['Cocoblu Retail', 149]]);
+  assert.match(harness.queries[0].statement, /s\.Id IN \(SELECT value FROM OPENJSON\(@scopeIds/);
+  assert.match(harness.queries[0].statement, /OPENJSON\(@allowedMarkets/);
+  assert.equal(harness.queries[0].inputs.scopeIds, '["seller-a"]');
+  assert.equal(harness.queries[0].inputs.allowedMarkets, '["amazon.in"]');
+  assert.equal((await harness.fullExport(user, {sellerId:'other'})).status, 403);
+  assert.equal(harness.queries.length, 1);
+  await harness.fullExport({...user, assignedSellers: []});
+  assert.match(harness.queries[1].statement, /WHERE 1=0/);
+  await harness.fullExport({role:{name:'admin'},permissions:['*']});
+  assert.doesNotMatch(harness.queries[2].statement, /@scopeIds|@allowedMarkets/);
 });
