@@ -284,9 +284,9 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
         <h2>{task.title}</h2><p>Due {date(task.dueAtUtc)} | Version {task.versionId?.slice(0,9)}</p></div>
         <StatePill state={task.status}/></div>
       <Alert type={task.verificationProviderEnabled?'info':'warning'} showIcon
-        message={task.verificationProviderEnabled?'Trusted proof adapter enabled':'Automatic recovery proof is unavailable'}
+        message={task.verificationProviderEnabled?'Automatic recovery verification configured':'Automatic recovery proof is unavailable'}
         description={task.verificationProviderEnabled?
-          'Each item still requires a fresh matching trusted Featured Offer observation.' :
+          'The system checks fresh Featured Offer ownership after submission. Missing or ambiguous merchant evidence is retried, not marked recovered.' :
           'The current adapter cannot independently verify fresh Featured Offer ownership. Jobs can retry and escalate, but cannot mark recovered without acceptable provider evidence.'}
         style={{marginBottom:16}}/>
       {Number(detail.summary?.missingMerchantMappings)>0&&<Alert type="warning" showIcon message={`${detail.summary.missingMerchantMappings} affected ASIN(s) have no pinned merchant IDs.`} description="These legacy records cannot be automatically verified. A new monitoring task uses the current approved vendor IDs; existing task history remains unchanged." style={{marginBottom:12}}/>}
@@ -315,6 +315,15 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
       {canWork&&task.status==='IN_PROGRESS'&&Number(detail.summary?.needsAction)>0&&<Alert type="warning" showIcon message={`${detail.summary.needsAction} affected ASIN(s) need a saved resolution action before submission.`} action={<Button size="small" onClick={()=>{setFilters({...emptyFilters(),actionRequired:'YES'});setSearchText('');setPage(1);setChecked([]);setSelectedId(null);}}>Show pending actions</Button>}/>}
       <CommandNotice commands={commands} onRetry={()=>commands.pending?.name.startsWith('review:')
         ?review(commands.pending.name.slice(7)):taskCommand(commands.pending.name.slice(5))}/>
+      {canWork&&task.status==='IN_PROGRESS'&&<section className="r5-workbook" aria-label="Bulk resolution workbook">
+        <header className="r5-workbook-header"><div><h3>Bulk resolution workbook</h3><p>Resolve multiple ASINs in Excel instead of opening each item.</p></div><Tag color={Number(detail.summary?.needsAction)>0?'orange':'green'}>{detail.summary?.needsAction??0} actions remaining</Tag></header>
+        <div className="r5-workbook-grid">
+          <div className="r5-workbook-step"><span className="r5-step-number">1</span><div><h4>Download Excel</h4><p>Includes affected data, resolution template and instructions. Uses current filters.</p><div className="r5-row"><Button icon={<Download size={15}/>} disabled={!current||loading||exporting||!detail.pagination?.total} onClick={()=>download(false,true)}>Download resolution workbook</Button><Button disabled={!current||loading||exporting||!checked.length} onClick={()=>download(true,true)}>Selected ({checked.length})</Button></div></div></div>
+          <div className="r5-workbook-step"><span className="r5-step-number">2</span><div><h4>Complete and upload</h4><p>Fill the Resolution Template tab. Keep IDs unchanged. Blank rows are skipped.</p><label className="r5-file-picker"><Upload size={18}/><span>{bulkFile?bulkFile.name:'Choose completed workbook'}<small>Excel or CSV · Up to 20 MB</small></span><input aria-label="Choose completed workbook" type="file" accept=".xlsx,.xls,.csv" key={bulkResult?.revision??'initial'} onChange={e=>{bulkRequest.current=null;setBulkFile(e.target.files?.[0]||null);}} disabled={bulkLoading||!!bulkRequest.current}/></label><Button type="primary" icon={<Upload size={14}/>} loading={bulkLoading} disabled={!bulkFile||bulkLoading||!current||!!commands.pending} onClick={handleBulkUpload}>{bulkRequest.current?'Retry same workbook':'Apply resolution workbook'}</Button></div></div>
+        </div>
+        {bulkError&&<Alert type="error" showIcon message={bulkError}/>}
+        {bulkResult&&<div className="r5-workbook-result" role="status"><Alert type={bulkResult.errorCount?'warning':'success'} showIcon message={`Workbook processed: ${bulkResult.updatedCount} updated, ${bulkResult.skippedCount} skipped, ${bulkResult.errorCount} errors. ${bulkResult.remainingActions} actions remaining.`}/>{bulkResult.errors?.length>0&&<details><summary>View row errors ({bulkResult.errors.length})</summary><ul>{bulkResult.errors.map((e,i)=><li key={i}>Row {e.row}: {e.asin||''} {e.error}</li>)}</ul></details>}</div>}
+      </section>}
       <div data-task-section="items" className="r5-table-head">
         <div className="r5-row r5-row--between"><div><h3>{showHistory?'Pinned ASIN history':'Affected ASINs'}</h3><p>{showHistory
           ?'These filters include historical task records, including ASINs currently owned by a tracked vendor.'
@@ -338,19 +347,7 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
           <Button type="primary" icon={<Download size={14}/>} loading={exporting} disabled={!current||loading||exporting||!(detail.pagination?.total>0)} onClick={()=>download(false)}>Export filtered</Button></div>
         </div>
         {exportError&&<Alert type="error" showIcon message={exportError}/>}
-        {canWork&&task.status==='IN_PROGRESS'&&<section className="r5-section"><h3>Bulk resolution workbook</h3>
-          <p>Download Excel, fill the Resolution Template tab, then upload the same workbook. Blank rows are skipped. Valid actions update the table; system verification runs after submission.</p>
-          <div className="r5-row"><Button icon={<Download size={14}/>} disabled={!current||loading||exporting||!detail.pagination?.total} onClick={()=>download(false,true)}>Download resolution workbook</Button><Button disabled={!current||loading||exporting||!checked.length} onClick={()=>download(true,true)}>Download selected workbook</Button></div>
-          <div className="r5-row r5-row--between">
-            <div className="r5-upload-zone">
-              <Input type="file" accept=".xlsx,.xls,.csv" key={bulkResult?.revision??'initial'} onChange={e=>{bulkRequest.current=null;setBulkFile(e.target.files?.[0]||null);}} disabled={bulkLoading||!!bulkRequest.current}/>
-              {bulkFile&&<span className="r5-muted" style={{marginLeft:8}}>{bulkFile.name}</span>}
-            </div>
-            <Button type="primary" icon={<Upload size={14}/>} loading={bulkLoading} disabled={!bulkFile||bulkLoading||!current||!!commands.pending} onClick={handleBulkUpload}>{bulkRequest.current?'Retry same workbook':'Apply resolution workbook'}</Button>
-          </div>
-          {bulkError&&<Alert type="error" showIcon message={bulkError}/>}
-          {bulkResult&&<Alert type={bulkResult.errorCount?'warning':'success'} showIcon message={`Workbook processed: ${bulkResult.updatedCount} updated, ${bulkResult.skippedCount} skipped, ${bulkResult.errorCount} errors. ${bulkResult.remainingActions} actions remaining.`} description={bulkResult.errors?.slice(0,5).map(e=>`Row ${e.row}: ${e.error}`).join('\n')||'Refresh complete. Submit when all actions are recorded.'}/>}
-        </section>}
+
       </div>
       <div className="r5-table-wrap"><Table size="small" rowKey="id" columns={columns} dataSource={current?detail.items:[]} loading={loading}
         locale={{emptyText:showHistory ? 'No pinned history matches these filters.' : <div><span>No affected ASINs match these filters.</span><p>{historyHint}</p></div>}}
