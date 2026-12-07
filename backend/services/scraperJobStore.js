@@ -296,6 +296,19 @@ class ScraperJobStore {
         if (missingOffer) providerError = failure('scraper_offer_unknown', errorText);
       }
       if (result.rowsAffected[0] !== 1) throw failure('SCRAPER_WRITE_MISMATCH', 'The expected catalog record was not updated.');
+      if (job.JobType === 'API_FALLBACK') {
+        // Persist the parent ledger in this transaction too. A restart after the
+        // catalog commit must never send an already completed ASIN back to the provider.
+        const parent = await tx.request().input('run', sql.VarChar(50), job.ParentLiveRunId)
+          .input('lease', sql.VarChar(50), job.ParentLiveLeaseToken).input('asin', sql.VarChar(50), item.AsinId)
+          .input('status', sql.VarChar(20), providerError ? 'FAILED' : 'COMPLETED')
+          .input('code', sql.VarChar(80), providerError ? 'seller_sync_scraper_failed' : null).query(`
+            UPDATE i SET Status=@status,ErrorCode=@code,UpdatedAt=SYSUTCDATETIME()
+            FROM dbo.SellerLiveSyncItems i JOIN dbo.LiveSyncRuns r ON r.Id=i.RunId
+            WHERE i.RunId=@run AND i.AsinId=@asin AND i.Status='PENDING'
+              AND r.LeaseToken=@lease AND r.Status='RUNNING' AND r.LeaseExpiresAt>SYSUTCDATETIME();`);
+        if (parent.rowsAffected[0] !== 1) throw failure('SCRAPER_WRITE_MISMATCH', 'The parent live run could not commit its result.');
+      }
       await this.setDetail(tx, detailId, providerError ? 'FAILED' : 'COMPLETED', providerError ? safeError(providerError) : null);
       await this.reconcile(tx, jobId);
       return !providerError;

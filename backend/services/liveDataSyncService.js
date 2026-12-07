@@ -1730,9 +1730,15 @@ class LiveDataSyncService extends EventEmitter {
                     if (!['QUEUED', 'RUNNING', 'CANCELLING'].includes(current.status)) break;
                     await this._delay(3000);
                 }
+                // Child catalog writes settle their parent item in the same SQL transaction.
+                // Only lifecycle skips or cancellations may still need to be reconciled here.
+                const pendingIds = new Set((await this._sellerRuns.items(run))
+                    .filter(item => item.Status === 'PENDING').map(item => item.Id));
+                const unsettled = asins.filter(item => pendingIds.has(item.Id));
+                if (!unsettled.length) continue;
                 const details = await playwrightScraperRunner.getJobDetails(receipt.jobId);
                 const byId = new Map(details.filter(d => d.SellerId === run.sellerId).map(d => [d.AsinId, d]));
-                for (const asin of asins) {
+                for (const asin of unsettled) {
                     const detail = byId.get(asin.Id);
                     const status = detail?.Status === 'COMPLETED' ? 'COMPLETED' : detail?.Status === 'SKIPPED' ? 'SKIPPED' : 'FAILED';
                     await this._sellerRuns.mark(run, asin.Id, status, status === 'COMPLETED' ? null : 'seller_sync_scraper_failed');

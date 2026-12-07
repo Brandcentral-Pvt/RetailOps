@@ -337,6 +337,7 @@ test('a successful partial API batch sends only missing or ambiguous catalog ide
   service._assertRun = async () => ({run});
   service._freshLiveBatch = async rows => rows;
   service._sellerRuns.attempt = async () => {};
+  service._sellerRuns.items = async () => asins.map(a => ({...a, Status: states.get(a.Id)}));
   service._sellerRuns.mark = async (_run, id, status) => { states.set(id, status); };
   service._rateLimit = async () => {};
   service._getCredInfo = () => ({ marketplace: 'amazon.in', partnerTag: 'test' });

@@ -346,6 +346,28 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
       for (const id of ['archived','inactive','paused','pause-owned','other']) assert.equal(await priceOf(id), null);
     });
 
+    await t.test('a parent crash after a committed fallback page retries only unresolved records', async () => {
+      await reset();
+      const { run } = await store.admit({ sellerId: 's1', userId: 'manager', asinCodes: codes.slice(0, 2) });
+      await store.claim(run);
+      // Run the durable child independently, without a live parent observer to reconcile its receipt.
+      const { PlaywrightScraperRunner } = require('../services/playwrightScraperRunner');
+      const worker = new PlaywrightScraperRunner({ pool, sql, autoRun: false, provider: {
+        scrapeAsin: async () => ({ title: 'Child captured product', currentPrice: 137, soldBy: 'Observed Merchant' }),
+      } });
+      const child = await worker.startJob({ sellerId: 's1', userId: 'manager', asins: [{ Id: 'a1' }],
+        jobType: 'API_FALLBACK', targetType: 'BULK', parentRunId: run.runId, parentLeaseToken: run.token });
+      assert.equal((await worker.runJob(child.jobId)).status, 'COMPLETED');
+      assert.deepEqual((await store.items(run)).map(item => item.Status), ['COMPLETED', 'PENDING']);
+      await pool.request().input('id', sql.VarChar(50), run.runId)
+        .query('UPDATE dbo.LiveSyncRuns SET LeaseExpiresAt=DATEADD(second,-1,SYSUTCDATETIME()) WHERE Id=@id;');
+      assert.equal((await store.get('s1', run.runId)).status, 'INTERRUPTED');
+      const retry = await newService().syncSellerLiveData('s1', { userId: 'manager', retryRunId: run.runId });
+      assert.deepEqual([retry.status, retry.totalAsins, retry.updatedAsins], ['COMPLETED', 1, 1]);
+      assert.deepEqual(transport.requests, [[codes[1]]]);
+      assert.equal(await priceOf('a1'), 137);
+    });
+
     await t.test('mixed API batch preserves complete rows and applies the native job only to incomplete catalog IDs', async () => {
       await reset();
       transport.mode = 'partial-offer';
