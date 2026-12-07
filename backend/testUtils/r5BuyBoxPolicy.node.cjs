@@ -97,8 +97,9 @@ test('R38 affected ASIN filters and selected export IDs are bounded and exact',(
  assert.equal(a.scopedFilter({sellerId:'s1'},[{Id:'s1'}]).sellerId,'s1');
  for(const raw of [{sellerId:'all'},{outcome:'WON'},{stock:'arbitrary'},{proofStatus:'RECOVERED'},{search:['bad']},{query:'SELECT *'}])assert.throws(()=>a.filters(raw),{status:400});
  assert.throws(()=>a.scopedFilter({sellerId:'s2'},[{Id:'s1'}]),{status:400});
+ assert.equal(a.selection(undefined),null);
  assert.deepEqual(a.selection(['row-b','row-a']),['row-a','row-b']);
- for(const raw of [[],['row-a','row-a'],['bad/id'],'row-a',Array.from({length:2501},(_,i)=>'row-'+i)])assert.throws(()=>a.selection(raw),{status:400});
+ for(const raw of [null,[],['row-a','row-a'],['bad/id'],'row-a',Array.from({length:2501},(_,i)=>'row-'+i)])assert.throws(()=>a.selection(raw),{status:400});
 });
 test('R38 CSV and XLSX export preserve numeric zero, quotes, and safe text cells',()=>{
  const a=require('../services/tasks/r5AffectedItems'),XLSX=require('xlsx');

@@ -93,6 +93,8 @@ function ItemPanel({record,detail,onClose,onChange,onDenied,canExecute}){
       <div className="r5-detail-pair"><span>Recorded sold by</span><strong>{textValue(record.recordedSoldBy)}</strong></div>
       <div className="r5-detail-pair"><span>Current catalog price</span><strong>{money(record.currentPrice)}</strong></div>
       <div className="r5-detail-pair"><span>Opening recorded price</span><strong>{money(record.openingCurrentPrice)}</strong></div>
+      <div className="r5-detail-pair"><span>Uploaded channel price</span><strong>{money(record.channelPrice)}</strong></div>
+      <div className="r5-detail-pair"><span>Opening channel price</span><strong>{money(record.openingChannelPrice)}</strong></div>
       <div className="r5-detail-pair"><span>Recorded stock / opening stock</span><strong>{textValue(record.stockLevel)} / {textValue(record.openingStockLevel)}</strong></div>
       <div className="r5-detail-pair"><span>Availability</span><strong>{textValue(record.availabilityStatus)} | {textValue(record.availability)}</strong></div>
       <div className="r5-detail-pair"><span>Catalog last refreshed (not proof)</span><strong>{date(record.catalogUpdatedAt)}</strong></div>
@@ -151,13 +153,13 @@ function Summary({summary,businessOutcome}){
 }
 function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
   const [detail,setDetail]=useState(null),[loading,setLoading]=useState(true);
-  const [error,setError]=useState(null),[selected,setSelected]=useState(null);
+  const [error,setError]=useState(null),[selectedId,setSelectedId]=useState(null);
   const [filters,setFilters]=useState(emptyFilters),[searchText,setSearchText]=useState(''),[page,setPage]=useState(1),[limit,setLimit]=useState(50);
   const [checked,setChecked]=useState([]),[format,setFormat]=useState('xlsx'),[exporting,setExporting]=useState(false),[exportError,setExportError]=useState('');
   const [feedback,setFeedback]=useState(''),[loadedKey,setLoadedKey]=useState(null);
   const requestKey=JSON.stringify([id,page,limit,filters]),readRef=useRef(null),exportRef=useRef(null),sequence=useRef(0);
-  const deny=useCallback(()=>{sequence.current++;readRef.current?.abort();exportRef.current?.abort();setDetail(null);setLoadedKey(null);setChecked([]);setSelected(null);setExporting(false);onDenied();},[onDenied]);
-  const commands=useCommands({onDenied:deny,onDone:async()=>{await load();setSelected(null);}});
+  const deny=useCallback(()=>{sequence.current++;readRef.current?.abort();exportRef.current?.abort();setDetail(null);setLoadedKey(null);setChecked([]);setSelectedId(null);setExporting(false);onDenied();},[onDenied]);
+  const commands=useCommands({onDenied:deny,onDone:async()=>{await load();setSelectedId(null);}});
   const load=useCallback(async()=>{
     readRef.current?.abort();
     const controller=new AbortController(),seq=++sequence.current;readRef.current=controller;
@@ -166,20 +168,22 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
       const r=await tasksApi.r5Task(id,{page,limit,...filters},{signal:controller.signal});
       if(controller.signal.aborted||seq!==sequence.current)return;
       setDetail(r.data);setLoadedKey(requestKey);setError(null);
+      setSelectedId(openId=>openId&&r.data.items.some(item=>item.id===openId)?openId:null);
     }catch(e){
       if(controller.signal.aborted||seq!==sequence.current)return;
       if(isRevoked(e))deny();else{setLoadedKey(null);setError(e.message);}
     }finally{if(!controller.signal.aborted&&seq===sequence.current)setLoading(false);}
   },[id,page,limit,filters,requestKey,deny]);
   useEffect(()=>{load();return()=>{sequence.current++;readRef.current?.abort();};},[load]);
-  useEffect(()=>{setChecked([]);setSelected(null);setExportError('');setExporting(false);return()=>{exportRef.current?.abort();exportRef.current=null;};},[id]);
+  useEffect(()=>{setChecked([]);setSelectedId(null);setExportError('');setExporting(false);return()=>{exportRef.current?.abort();exportRef.current=null;};},[id]);
   useEffect(()=>{
     const timer=setInterval(()=>{if(document.visibilityState==='visible')load();},30000);
     return()=>clearInterval(timer);
   },[load]);
   const current=loadedKey===requestKey;
-  const changeFilter=(key,value)=>{setFilters(old=>({...old,[key]:value}));setPage(1);setChecked([]);setSelected(null);setExportError('');};
-  const resetFilters=()=>{setFilters(emptyFilters());setSearchText('');setPage(1);setChecked([]);setSelected(null);setExportError('');};
+  const selectedRow=current&&selectedId?detail.items.find(item=>item.id===selectedId):null;
+  const changeFilter=(key,value)=>{setFilters(old=>({...old,[key]:value}));setPage(1);setChecked([]);setSelectedId(null);setExportError('');};
+  const resetFilters=()=>{setFilters(emptyFilters());setSearchText('');setPage(1);setChecked([]);setSelectedId(null);setExportError('');};
   const download=async(selectedOnly)=>{
     if(!current||loading||exportRef.current||selectedOnly&&!checked.length)return;
     const c=new AbortController();exportRef.current=c;setExporting(true);setExportError('');
@@ -198,12 +202,12 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
     body=>tasksApi.r5Review(id,body));
   const columns=[
     {title:'ASIN / SKU',dataIndex:'asin',key:'asin',width:165,fixed:'left',
-      render:(v,r)=><div className="r5-cell-stack"><Button type="link" className="r5-link" onClick={()=>setSelected(r)}>{v}</Button>{r.sku&&<small>{r.sku}</small>}</div>},
+      render:(v,r)=><div className="r5-cell-stack"><Button type="link" className="r5-link" onClick={()=>setSelectedId(r.id)}>{v}</Button>{r.sku&&<small>{r.sku}</small>}</div>},
     {title:'Seller',key:'seller',width:190,render:(_,r)=><strong>{sellerName(r,detail)}</strong>},
     {title:'Brand',dataIndex:'brand',key:'brand',width:145,render:textValue},
     {title:'Recorded sold by',dataIndex:'recordedSoldBy',width:175,render:textValue},
     {title:'Current price',dataIndex:'currentPrice',width:130,render:money},
-    {title:'Channel price',dataIndex:'channelPrice',width:130,render:money},
+    {title:'Uploaded channel price',dataIndex:'channelPrice',width:150,render:money},
     {title:'Stock quantity',dataIndex:'stockLevel',width:115,render:textValue},
     {title:'Availability',key:'availability',width:205,render:(_,r)=><div className="r5-cell-stack"><strong>{textValue(r.availabilityStatus)}</strong>{r.availability&&<small>{r.availability}</small>}</div>},
     {title:'Business outcome',dataIndex:'outcome',key:'outcome',width:145,render:v=><StatePill state={v}/>},
@@ -256,9 +260,9 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
         ?review(commands.pending.name.slice(7)):taskCommand(commands.pending.name.slice(5))}/>
       <div data-task-section="items" className="r5-table-head">
         <div className="r5-row r5-row--between"><div><h3>Affected ASINs</h3><p>{task.catalogMonitoring?'Reported Buy Box issues and products with missing status at task start.':'Each ASIN retains its exact seller and merchant policy snapshot.'}</p></div><Typography.Text type="secondary">{current?String(detail.pagination?.total??0)+' matching ASINs':'Loading matching ASINs'}</Typography.Text></div>
-        <p className="r5-muted">Prices, stock and availability show current stored catalog values, not verified marketplace recovery. Opening values remain in the ASIN details and export. Channel price is blank unless independently available.</p>
+        <p className="r5-muted">Prices, stock and availability come from the current catalogue. Channel price is the amount uploaded for that ASIN. Open an ASIN or export the table to compare it with the values recorded when monitoring started.</p>
         <div className="r5-filter-grid">
-          <label className="r5-field"><span>Search ASINs</span><Input.Search aria-label="Search affected ASINs" maxLength={120} allowClear value={searchText} disabled={exporting} placeholder="ASIN, SKU, seller, brand" onChange={e=>{setSearchText(e.target.value);if(!e.target.value)changeFilter('search','');}} onSearch={v=>changeFilter('search',v.trim())}/></label>
+          <label className="r5-field"><span>Search ASINs</span><Input.Search type="search" aria-label="Search affected ASINs" maxLength={120} allowClear value={searchText} disabled={exporting} placeholder="ASIN, SKU, seller, brand" onChange={e=>{setSearchText(e.target.value);if(!e.target.value)changeFilter('search','');}} onSearch={v=>changeFilter('search',v.trim())}/></label>
           <label className="r5-field"><span>Seller</span><Select aria-label="Filter seller" disabled={exporting} value={filters.sellerId} onChange={v=>changeFilter('sellerId',v)} options={[{value:'',label:'All assigned sellers'},...detail.sellers.map(s=>({value:s.id,label:s.name||'Seller name unavailable'}))]}/></label>
           <label className="r5-field"><span>Outcome</span><Select aria-label="Filter business outcome" disabled={exporting} value={filters.outcome} onChange={v=>changeFilter('outcome',v)} options={filterOptions('All business outcomes',['OPEN','VERIFIED','ESCALATED','EXCLUDED'])}/></label>
           <label className="r5-field"><span>Stock quantity</span><Select aria-label="Filter stock" disabled={exporting} value={filters.stock} onChange={v=>changeFilter('stock',v)} options={[{value:'',label:'All stock quantities'},{value:'IN_STOCK',label:'Positive quantity'},{value:'OUT_OF_STOCK',label:'Zero quantity'},{value:'UNKNOWN',label:'Quantity unknown'}]}/></label>
@@ -286,8 +290,8 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
       {detail.reviews?.length>0&&<section className="r5-section"><h3>Human review history</h3>
         {detail.reviews.map(r=><div className="r5-history-item" key={r.id}><b>{r.decision.replaceAll('_',' ')}</b>
           <p>{r.feedback||'No additional note'}</p><small>{date(r.createdAtUtc)}</small></div>)}</section>}
-      <ItemPanel record={selected} detail={detail} canExecute={canWork}
-        onClose={()=>setSelected(null)} onChange={load} onDenied={onDenied}/>
+      <ItemPanel key={selectedId} record={selectedRow} detail={detail} canExecute={canWork}
+        onClose={()=>setSelectedId(null)} onChange={load} onDenied={onDenied}/>
     </>}
   </section>;
 }

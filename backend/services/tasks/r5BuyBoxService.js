@@ -242,7 +242,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       INSERT dbo.PemsR5BuyBoxItems(Id,TaskInstanceId,SellerId,Marketplace,CatalogId,
         AsinCode,MerchantIdsJson,BaselineObservationId,AvailabilityStatus,CurrentPrice,ChannelPrice,StockLevel,Availability,RecoveryProofStatus)
       SELECT p.Id,@task,p.SellerId,'amazon.in',p.CatalogId,p.AsinCode,m.MerchantIdsJson,obs.Id,
-        a.AvailabilityStatus,a.CurrentPrice,NULL,a.StockLevel,a.Availability,'PENDING'
+        a.AvailabilityStatus,a.CurrentPrice,a.ChannelPrice,a.StockLevel,a.Availability,'PENDING'
       FROM @pins p
       JOIN OPENJSON(@mappings) WITH(
         SellerId varchar(50) '$.sellerId',
@@ -258,6 +258,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         CatalogId varchar(50) '$.catalogId',SellerId varchar(50) '$.sellerId',AsinCode nvarchar(100) '$.asin',
         AvailabilityStatus nvarchar(200) '$.availabilityStatus',
         CurrentPrice decimal(18,2) '$.currentPrice',
+        ChannelPrice decimal(18,2) '$.channelPrice',
         StockLevel int '$.stockLevel',
         Availability nvarchar(200) '$.availability'
       ) a ON a.CatalogId=p.CatalogId AND a.SellerId=p.SellerId AND a.AsinCode=p.AsinCode;
@@ -266,7 +267,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       throw conflict('Catalog pinning or merchant mapping changed before commit.');
   }
   async function loadCatalogAtStart(tx,row){
-    await affected.assertSchema(tx);
+    const hasUploadedPrice=await affected.assertSchema(tx);
     const scope=(await tx.request().input('task',sql.VarChar(50),row.Id).query(`
       SELECT b.SellerId sellerId,COUNT_BIG(a.Id) eligible
       FROM dbo.PemsTaskBrands b
@@ -278,7 +279,8 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       throw invalid('An assigned seller has no eligible active ASINs. Check the catalog before starting.');
     const candidates=(await tx.request().input('task',sql.VarChar(50),row.Id).query(`
       SELECT TOP(2501) a.Id catalogId,a.SellerId sellerId,a.AsinCode asin,a.Brand brand,
-        LEFT(CONVERT(nvarchar(max),a.AvailabilityStatus),200) availabilityStatus,TRY_CONVERT(decimal(18,2),a.CurrentPrice) currentPrice,TRY_CONVERT(int,a.StockLevel) stockLevel,LEFT(CONVERT(nvarchar(max),a.Availability),200) availability
+        LEFT(CONVERT(nvarchar(max),a.AvailabilityStatus),200) availabilityStatus,TRY_CONVERT(decimal(18,2),a.CurrentPrice) currentPrice,
+          ${affected.uploadedPriceSql(hasUploadedPrice,'a')} channelPrice,TRY_CONVERT(int,a.StockLevel) stockLevel,LEFT(CONVERT(nvarchar(max),a.Availability),200) availability
       FROM dbo.Asins a JOIN dbo.PemsTaskBrands b ON b.SellerId=a.SellerId
         AND b.TaskInstanceId=@task
       WHERE a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0
@@ -321,11 +323,12 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       for(const who of [manager,assignee,reviewer])access.assertPortfolio(who,sellers,{active:true});
       await assertAssignmentRouting(tx,sql,assigneeId,reviewerId,sellerIds);
       if(receipt.replay)return receipt.replay;
-      await affected.assertSchema(tx);
+      const hasUploadedPrice=await affected.assertSchema(tx);
       const catalog=config.catalogMonitoring?[]:(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(sellerIds)).query(`
         SELECT a.Id catalogId,a.SellerId sellerId,a.AsinCode asin,
           a.Brand brand, s.Marketplace marketplace,
-          LEFT(CONVERT(nvarchar(max),a.AvailabilityStatus),200) availabilityStatus,TRY_CONVERT(decimal(18,2),a.CurrentPrice) currentPrice,TRY_CONVERT(int,a.StockLevel) stockLevel,LEFT(CONVERT(nvarchar(max),a.Availability),200) availability
+          LEFT(CONVERT(nvarchar(max),a.AvailabilityStatus),200) availabilityStatus,TRY_CONVERT(decimal(18,2),a.CurrentPrice) currentPrice,
+          ${affected.uploadedPriceSql(hasUploadedPrice,'a')} channelPrice,TRY_CONVERT(int,a.StockLevel) stockLevel,LEFT(CONVERT(nvarchar(max),a.Availability),200) availability
         FROM dbo.Asins a JOIN dbo.Sellers s ON s.Id=a.SellerId
         JOIN OPENJSON(@ids) j ON j.value=a.SellerId
         WHERE a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0
@@ -419,9 +422,9 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
     return transaction(null,async tx=>{
       const {row,sellers}=await authorized(tx,actorId,taskId,'view');
       const f=affected.scopedFilter(raw,sellers);
-      await affected.assertSchema(tx);
-      const summary=await affected.summary(tx,sql,taskId);
-      const {items,total}=await affected.read(tx,sql,taskId,f,{page:p});
+      const hasUploadedPrice=await affected.assertSchema(tx);
+      const summary=await affected.summary(tx,sql,taskId,hasUploadedPrice);
+      const {items,total}=await affected.read(tx,sql,taskId,f,{page:p,hasUploadedPrice});
       const names=await affected.sellerNames(tx,sql,taskId);
       const r=()=>tx.request().input('task',sql.VarChar(50),taskId);
       const submitted=(await r().query(`
@@ -446,7 +449,6 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         summary,items,filters:f,pagination:{page,limit,total},submitted,reviews,escalations,
         businessOutcome:row.config.catalogMonitoring&&Number(summary.total)===0?(['ASSIGNED','ACCEPTED'].includes(row.Status)?'NOT_STARTED':'NO_REPORTED_ISSUES'):
           Number(summary.verifiedRecovery)===Number(summary.total)&&Number(summary.total)>0?'VERIFIED_RESOLVED'
-          :Number(summary.unavailableRecovery)>0?'RECOVERY_PROOF_UNAVAILABLE'
           :Number(summary.verified)>0?'PARTIALLY_RESOLVED'
           :Number(summary.escalated)>0?'ESCALATED':'AWAITING_VERIFICATION'};
     });
@@ -644,15 +646,15 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       return {itemId,opening:opening?.id?opening:null,actions,attempts};
     });
   }
-  async function exportWorkspace({actorId,taskId,format='csv',itemIds=null,filters:requestedFilters,...raw}){
+  async function exportWorkspace({actorId,taskId,format='csv',itemIds,filters:requestedFilters,...raw}){
     if(!['csv','xlsx','json'].includes(format))throw invalid('Choose CSV, XLSX or JSON.');
     if(requestedFilters!==undefined&&Object.keys(raw).length)throw invalid('Use one affected ASIN filter object.');
     const ids=affected.selection(itemIds);
     const exported=await transaction(null,async tx=>{
       const {row,sellers}=await authorized(tx,actorId,taskId,'view');
       const f=affected.scopedFilter(requestedFilters===undefined?raw:requestedFilters,sellers);
-      await affected.assertSchema(tx);
-      const {items}=await affected.read(tx,sql,taskId,f,{ids});
+      const hasUploadedPrice=await affected.assertSchema(tx);
+      const {items}=await affected.read(tx,sql,taskId,f,{ids,hasUploadedPrice});
       const names=(await tx.request().input('worker',sql.VarChar(50),row.AssignedTo).input('reviewer',sql.VarChar(50),row.ReviewerId).query(
         "SELECT Id id,NULLIF(LTRIM(RTRIM(CONCAT(FirstName,' ',LastName))),'') name FROM dbo.Users WHERE Id IN(@worker,@reviewer);")).recordset;
       return items.map(i=>({...i,assigneeName:names.find(n=>n.id===row.AssignedTo)?.name||null,reviewerName:names.find(n=>n.id===row.ReviewerId)?.name||null}));
