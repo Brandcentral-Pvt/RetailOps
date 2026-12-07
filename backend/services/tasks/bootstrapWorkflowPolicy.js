@@ -129,7 +129,10 @@ function scheduleExtras(key,definition,sellerIds,brandConfigs){
 function groupRoutes(rows){
  const groups=new Map(),blocked=[];
  for(const row of rows){
-  if(row.routes.length!==1){blocked.push({sellerId:row.sellerId,reason:row.routes.length?'Multiple eligible owner/supervisor pairs':'No eligible owner/supervisor pair'});continue;}
+  if(row.routes.length!==1){
+   const reasons=!row.routes.length&&Array.isArray(row.diagnostics?.reasons)?row.diagnostics.reasons:[];
+   blocked.push({sellerId:row.sellerId,reason:row.routes.length?'Multiple eligible owner/supervisor pairs':reasons.length?reasons.map(r=>r.message).join(' '):'No eligible owner/supervisor pair',...(reasons.length?{diagnostics:reasons}:{})});continue;
+  }
   const route=row.routes[0],g=groups.get(route.assigneeId)||{assigneeId:route.assigneeId,reviewerId:route.reviewerId,sellerIds:[],ambiguous:false};
   if(g.reviewerId!==route.reviewerId)g.ambiguous=true;
   g.sellerIds.push(row.sellerId);groups.set(route.assigneeId,g);
