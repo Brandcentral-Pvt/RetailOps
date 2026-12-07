@@ -40,6 +40,7 @@ async function assertSchema(tx){
  ];
  const optional=optionalCatalogColumns.map(name=>"COL_LENGTH('dbo.Asins','"+name+"') AS ["+name+"]");
  optional.push("CASE WHEN OBJECT_ID('dbo.DailyInventorySnapshots','U') IS NOT NULL AND OBJECT_ID('dbo.DailyInventoryRows','U') IS NOT NULL THEN 1 ELSE 0 END AS dailyInventory");
+ optional.push("OBJECT_ID('dbo.PemsR5BuyBoxInventory','U') AS taskInventory");
  const result=await tx.request().query('SELECT CASE WHEN '+required.join(' AND ')+' THEN 1 ELSE 0 END AS ready, '+optional.join(', ')+';');
  const schema=result.recordset[0];
  if(schema?.ready!==1)throw error('TASKS_R5_AFFECTED_SCHEMA_UNAVAILABLE','Buy Box catalog or item enhancement migration is unavailable.',503);
@@ -76,11 +77,14 @@ const projection=schema=>[
  'COALESCE('+catalogText(schema,'SubBSRCategory')+','+catalogText(schema,'SubCategory')+') subCategory,',
  catalogText(schema,'PriceType')+' priceType,',
  "CAST(CASE WHEN catalog.Id IS NULL THEN 0 ELSE 1 END AS bit) catalogAvailable,",
- "catalog.AvailabilityStatus availabilityStatus,TRY_CONVERT(decimal(18,2),catalog.CurrentPrice) currentPrice,",
- uploadedPriceSql(schema,'catalog')+" channelPrice,TRY_CONVERT(int,catalog.StockLevel) stockLevel,catalog.Availability availability,",
+ "COALESCE(catalog.AvailabilityStatus,i.AvailabilityStatus) availabilityStatus,COALESCE(TRY_CONVERT(decimal(18,2),catalog.CurrentPrice),i.CurrentPrice) currentPrice,",
+ uploadedPriceSql(schema,'catalog')+" channelPrice,COALESCE(TRY_CONVERT(int,catalog.StockLevel),i.StockLevel) stockLevel,COALESCE(catalog.Availability,i.Availability) availability,",
  schema?.dailyInventory
   ? "reported.BrandQuantity dailyBrandQuantity,reported.VcQuantity dailyVcQuantity,CONVERT(char(10),daily.ReportDate,23) inventoryReportDate,daily.Revision inventoryRevision,reported.MatchStatus inventoryMatchStatus,"
   : "NULL dailyBrandQuantity,NULL dailyVcQuantity,NULL inventoryReportDate,NULL inventoryRevision,NULL inventoryMatchStatus,",
+ schema?.taskInventory
+  ? "legacyBc.Quantity brandCentralStock,legacyVc.Quantity vendorCentralStock,"
+  : "NULL brandCentralStock,NULL vendorCentralStock,",
  "i.AvailabilityStatus openingAvailabilityStatus,i.CurrentPrice openingCurrentPrice,i.ChannelPrice openingChannelPrice,i.StockLevel openingStockLevel,i.Availability openingAvailability,",
  "i.CreatedAtUtc openingRecordedAt,COALESCE(a.Note,i.Remarks) remarks,",
  "CASE WHEN i.Outcome='VERIFIED' AND i.VerifiedProofId IS NOT NULL THEN 'VERIFIED' WHEN i.Outcome='EXCLUDED' THEN 'NOT_REQUIRED'",
@@ -94,6 +98,13 @@ const projection=schema=>[
  "LEFT JOIN dbo.Sellers s ON s.Id=b.SellerId",
  "LEFT JOIN dbo.Asins catalog ON catalog.Id=i.CatalogId AND catalog.SellerId=i.SellerId AND catalog.AsinCode=i.AsinCode",
  dailyInventoryJoin(schema),
+ schema?.taskInventory ? `OUTER APPLY (
+   SELECT TOP (1) Quantity FROM dbo.PemsR5BuyBoxInventory WHERE TaskInstanceId=i.TaskInstanceId AND SellerId=i.SellerId
+     AND AsinCode=i.AsinCode AND Source='BRAND_CENTRAL' ORDER BY UploadedAtUtc DESC,Id DESC
+ ) legacyBc OUTER APPLY (
+   SELECT TOP (1) Quantity FROM dbo.PemsR5BuyBoxInventory WHERE TaskInstanceId=i.TaskInstanceId AND SellerId=i.SellerId
+     AND AsinCode=i.AsinCode AND Source='VENDOR_CENTRAL' ORDER BY UploadedAtUtc DESC,Id DESC
+ ) legacyVc` : '', 
  "OUTER APPLY(SELECT TOP(1) * FROM dbo.PemsR5BuyBoxActions WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id ORDER BY TaskRevision DESC,Id DESC) a",
  "OUTER APPLY(SELECT TOP(1) * FROM dbo.PemsR5VerificationJobs WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id ORDER BY TaskRevision DESC,UpdatedAtUtc DESC,Id DESC) j",
  "OUTER APPLY(SELECT TOP(1) Reason FROM dbo.PemsR5Escalations WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id AND SubmissionId=j.SubmissionId ORDER BY CreatedAtUtc DESC,Id DESC) e",

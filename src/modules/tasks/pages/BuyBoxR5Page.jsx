@@ -124,6 +124,7 @@ function ItemPanel({record,detail,onClose,onChange,onDenied,canExecute}){
       <div className="r5-detail-pair"><span>Brand Central reported units</span><strong>{textValue(record.dailyBrandQuantity)}</strong></div>
       <div className="r5-detail-pair"><span>VC available units</span><strong>{textValue(record.dailyVcQuantity)}</strong></div>
       <div className="r5-detail-pair"><span>Daily inventory report</span><strong>{record.inventoryReportDate ? record.inventoryReportDate+' · Revision '+record.inventoryRevision : 'No published report'}</strong></div>
+      {(record.brandCentralStock!=null||record.vendorCentralStock!=null)&&<div className="r5-detail-pair"><span>Earlier task upload (Brand Central / VC)</span><strong>{textValue(record.brandCentralStock)} / {textValue(record.vendorCentralStock)}</strong></div>}
       <div className="r5-detail-pair"><span>Inventory comparison</span><strong>{inventoryComparison(record)}</strong></div>
       <div className="r5-detail-pair"><span>Availability</span><strong>{textValue(record.availabilityStatus)} | {textValue(record.availability)}</strong></div>
       <div className="r5-detail-pair"><span>Catalog last refreshed (not proof)</span><strong>{date(record.catalogUpdatedAt)}</strong></div>
@@ -181,6 +182,7 @@ function Summary({summary,businessOutcome}){
       Human acceptance never changes the verified recovery count.</p></>;
 }
 function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
+  const {hasPermission}=useAuth();
   const [detail,setDetail]=useState(null),[loading,setLoading]=useState(true);
   const [error,setError]=useState(null),[selectedId,setSelectedId]=useState(null);
   const [filters,setFilters]=useState(emptyFilters),[searchText,setSearchText]=useState(''),[page,setPage]=useState(1),[limit,setLimit]=useState(50);
@@ -292,7 +294,7 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
         ?review(commands.pending.name.slice(7)):taskCommand(commands.pending.name.slice(5))}/>
       <div data-task-section="items" className="r5-table-head">
         <div className="r5-row r5-row--between"><div><h3>Affected ASINs</h3><p>{task.catalogMonitoring?'Reported Buy Box issues and products with missing status at task start.':'Each ASIN retains its exact seller and merchant policy snapshot.'}</p></div><Typography.Text type="secondary">{current?String(detail.pagination?.total??0)+' matching ASINs':'Loading matching ASINs'}</Typography.Text></div>
-        <p className="r5-muted">Brand Central and VC quantities come from the latest published Inventory report for each seller. The report date and revision identify its source. Catalog stock, prices and availability are also shown.</p>
+        <p className="r5-muted">Brand Central and VC quantities come from the latest published Inventory report for each seller. The report date and revision identify its source. Catalog stock, price and availability fall back to their opening values when the catalog lacks a value. {hasPermission('inventoryreport_view')&&<a href="/inventory">Open Inventory</a>}</p>
         <div className="r5-filter-grid">
           <label className="r5-field"><span>Search ASINs</span><Input.Search type="search" aria-label="Search affected ASINs" maxLength={120} allowClear value={searchText} disabled={exporting} placeholder="ASIN, SKU, seller, brand" onChange={e=>{setSearchText(e.target.value);if(!e.target.value)changeFilter('search','');}} onSearch={v=>changeFilter('search',v.trim())}/></label>
           <label className="r5-field"><span>Seller</span><Select aria-label="Filter seller" disabled={exporting} value={filters.sellerId} onChange={v=>changeFilter('sellerId',v)} options={[{value:'',label:'All assigned sellers'},...detail.sellers.map(s=>({value:s.id,label:s.name||'Seller name unavailable'}))]}/></label>

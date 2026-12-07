@@ -6,7 +6,7 @@ let mockPool;
 jest.mock('../../database/db',()=>({sql:require('mssql'),getPool:async()=>mockPool}));
 jest.mock('../../config/env',()=>({jwt:{secret:'daily-inventory-test-key'}}));
 
-const migration=require('../../migrations/146_daily_inventory');
+const migration=require('../../migrations/147_daily_inventory');
 const inventory=require('../../services/inventory/dailyInventoryService');
 const suite=process.env.DAILY_INVENTORY_SQL_SMOKE==='1'?describe:describe.skip;
 jest.setTimeout(180000);

@@ -7,7 +7,7 @@ on:
       - 'backend/**/taskInventoryContext*'
       - 'backend/**/inventoryTaskContext*'
       - 'backend/**/taskDailyInventory*'
-      - 'backend/migrations/146_daily_inventory.js'
+      - 'backend/migrations/147_daily_inventory.js'
       - 'backend/services/csvRecords.js'
       - 'backend/services/sellerImportCsv.js'
       - 'backend/services/tasks/r5AffectedItems.js'

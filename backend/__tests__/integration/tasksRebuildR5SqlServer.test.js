@@ -17,7 +17,7 @@ const migrationNames=[
  '119_tasks_replacement_review','120_tasks_runtime_control',
  '121_tasks_canonical_contracts','122_tasks_workbook_import',
  '123_tasks_r4_management','124_tasks_business_calendars',
- '125_tasks_r5_buy_box_recovery','134_buybox_enhancements','146_daily_inventory'
+ '125_tasks_r5_buy_box_recovery','134_buybox_enhancements','146_buybox_inventory_upload','147_daily_inventory'
 ];
 const migrations=migrationNames.map(name=>require('../../migrations/'+name));
 const suite=process.env.TASKS_R5_SQL_SMOKE==='1'?describe:describe.skip;
@@ -244,15 +244,17 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
   });
   test('R38 affected table and exports share scoped filters and preserve opening snapshots and zero stock',async()=>{
     await query(`
+      INSERT dbo.PemsR5BuyBoxInventory(Id,TaskInstanceId,SellerId,AsinCode,Source,Quantity)
+      VALUES ('archive',@task,'s1','B000000001','BRAND_CENTRAL',45);
       INSERT dbo.DailyInventorySnapshots(Id,SellerId,ReportDate,Revision,PublishedBy,BrandHash,VcHash,PreviewHash,SummaryJson)
       VALUES ('d1','s1','2020-01-01',1,'admin','b','v','p1','{}'),('d2','s1','2020-01-01',2,'admin','b','v','p2','{}'),
         ('foreign','s2','2020-01-02',1,'admin','b','v','pf','{}');
       INSERT dbo.DailyInventoryRows(SnapshotId,RowNumber,Asin,Sku,BrandQuantity,VcQuantity,MatchStatus,RowJson)
       VALUES ('d1',1,'B000000001','SKU-A1',20,5,'QUANTITY_DIFF','{}'),('d2',1,'B000000001','SKU-A1',7,0,'QUANTITY_DIFF','{}'),
-        ('d2',2,'B000000001','sku-a1',40,50,'QUANTITY_DIFF','{}'),('foreign',1,'B000000001','SKU-A1',99,99,'MATCHED','{}');`);
+        ('d2',2,'B000000001','sku-a1',40,50,'QUANTITY_DIFF','{}'),('foreign',1,'B000000001','SKU-A1',99,99,'MATCHED','{}');`,{task:taskId});
     const initial=await svc.workspace({actorId:'worker',taskId,search:'SKU-A1',stock:'OUT_OF_STOCK',proofStatus:'PENDING'});
     expect(initial.pagination.total).toBe(1);
-    expect(initial.items[0]).toMatchObject({dailyBrandQuantity:7,dailyVcQuantity:0,inventoryReportDate:'2020-01-01',inventoryRevision:2,inventoryMatchStatus:'QUANTITY_DIFF'});
+    expect(initial.items[0]).toMatchObject({dailyBrandQuantity:7,dailyVcQuantity:0,inventoryReportDate:'2020-01-01',inventoryRevision:2,inventoryMatchStatus:'QUANTITY_DIFF',brandCentralStock:45,vendorCentralStock:null});
     expect(initial.sellers).toEqual([{id:'s1',marketplace:'amazon.in',name:'One'}]);
     expect(initial.items[0]).toMatchObject({id:itemId,sellerName:'One',sku:'SKU-A1',currentPrice:199.5,openingCurrentPrice:199.5,stockLevel:0,openingStockLevel:0,availability:'Out of stock',channelPrice:219.75,openingChannelPrice:219.75,proofStatus:'PENDING'});
     expect(initial.items[0]).toMatchObject({
@@ -280,6 +282,11 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
       const book=require('xlsx').read(excel.data,{type:'base64'});
       expect(book.SheetNames).toEqual(['Affected ASINs']);
       expect(require('xlsx').utils.sheet_to_json(book.Sheets['Affected ASINs'])[0]).toMatchObject({'ASIN':'B000000001','Seller':'One','Current catalog price (INR)':0,'Channel price (INR, if available)':189.25,'Opening channel price (INR)':219.75,'Image URL':'https://example.test/one.jpg',Category:'Apparel',Subcategory:'Shirts','Price type':'Standard'});
+      await query("UPDATE dbo.Asins SET CurrentPrice=NULL,StockLevel=NULL,Availability=NULL,AvailabilityStatus=NULL WHERE Id='a1'");
+      expect((await svc.workspace({actorId:'worker',taskId})).items[0]).toMatchObject({
+        currentPrice:199.5,stockLevel:0,availability:'Out of stock',availabilityStatus:'Unavailable',
+        dailyBrandQuantity:7,dailyVcQuantity:0,brandCentralStock:45
+      });
       await query("UPDATE dbo.Asins SET UploadedPrice=0 WHERE Id='a1'");
       expect((await svc.workspace({actorId:'worker',taskId})).items[0]).toMatchObject({channelPrice:0,openingChannelPrice:219.75});
       await query("UPDATE dbo.Asins SET UploadedPrice=NULL,CurrentPrice=249.50 WHERE Id='a1'");

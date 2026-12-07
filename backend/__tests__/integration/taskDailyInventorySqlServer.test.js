@@ -2,7 +2,7 @@
 
 const { randomUUID } = require('node:crypto');
 const sql = require('mssql');
-const migration = require('../../migrations/146_daily_inventory');
+const migration = require('../../migrations/147_daily_inventory');
 const inventory = require('../../services/tasks/taskInventoryContext');
 
 const suite = process.env.DAILY_INVENTORY_SQL_SMOKE === '1' ? describe : describe.skip;
