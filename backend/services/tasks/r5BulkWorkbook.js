@@ -5,7 +5,7 @@ const XLSX=require('xlsx');
 const HEADERS=['Task ID','Item ID','Seller ID','Seller','ASIN','SKU','Brand','Current seller','Current price','Stock','Suspected cause','Action','Resolution remarks','Support case','Evidence confidence'];
 const text=v=>v==null?'':String(v).trim();
 function addSheets(book,items,taskId){
- const rows=items.filter(i=>['OPEN','ESCALATED'].includes(i.outcome)).map(i=>[taskId,i.id,i.sellerId,i.sellerName,i.asin,i.sku,i.brand,i.recordedSoldBy,i.currentPrice,i.stockLevel,i.suspectedCause||'',i.disposition||'',i.remarks||'',i.caseReference||'',i.evidenceLevel||'SUSPECTED'].map(v=>v??''));
+ const rows=items.filter(i=>['OPEN','ESCALATED'].includes(i.outcome)).map(i=>[taskId,i.id,i.sellerId,i.sellerName,i.asin,i.sku,i.brand,i.recordedSoldBy,i.currentPrice,i.stockLevel,i.actionId?i.suspectedCause||'':'',i.actionId?i.disposition||'':'',i.actionId?i.remarks||'':'',i.actionId?i.caseReference||'':'',i.evidenceLevel||'SUSPECTED'].map(v=>v??''));
  const sheet=XLSX.utils.aoa_to_sheet([HEADERS,...rows]);
  sheet['!autofilter']={ref:sheet['!ref']};
  sheet['!cols']=HEADERS.map((h,i)=>({wch:i===12?65:i<3?28:22}));
