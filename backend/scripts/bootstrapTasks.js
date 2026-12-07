@@ -84,17 +84,19 @@ function environment(){
  const deps={...database,security:require('../services/sellerSecurity'),resolveAccessProfile:require('../services/accessProfileService').resolveAccessProfile,explicitSeller:require('../services/adsCanonicalScope').explicitSeller,id:contracts.id};
  return {database,sql,access:makeAccess(deps),db:makePersistence({...deps,generateId:()=>randomUUID().replace(/-/g,'').slice(0,24)})};
 }
-async function preflight(env,actorId){
+async function preflight(env,actorId,stage='all'){
  await env.db.transaction(async tx=>{const u=await env.access.administrator(tx,actorId);ensure(u.Id===actorId,'Use the exact authorized administrator ID.');assertCapability(u,'tasks_view');});
- const flags=configurationAssessment(process.env,'all-recurring');
+ const flags=configurationAssessment(process.env,stage==='templates'?'all-manual':'all-recurring');
  ensure(flags.ready,'Enable reviewed task configuration first. Missing flags: '+flags.missing.join(', '));
  const schema=await require('../services/tasks/r21Certification').inspectSchema(env.database);
  ensure(schema.ready===true,'Task schema or SQL guards are not ready. Run normal migrations and resolve readiness.');
  const runtime=await require('../services/taskRuntimeStartup').inspectReadiness({database:env.database});
  ensure(runtime.ready===true&&runtime.mode==='OPEN','Task runtime is unavailable or not OPEN.');
  ensure(await require('../services/tasks/evidenceScanner').scanEvidence(Buffer.from('RetailOps task setup probe\n'))===true,'Evidence scanner unavailable.');
- const status=await schedules.status({actorId});
- ensure(status.enabled&&status.automaticAdmission,'Recurring admissions are not enabled.');
+ if(stage!=='templates'){
+  const status=await schedules.status({actorId});
+  ensure(status.enabled&&status.automaticAdmission,'Recurring admissions are not enabled.');
+ }
  const studio=await core.status({actorId});
  ensure(studio.enabled&&studio.importReady,'Canonical templates or master import are unavailable.');
 }
@@ -202,16 +204,16 @@ async function brandsFor(c,entry,sellerIds){
  }
  return result;
 }
-async function build(env,c,standard,now=new Date()){
- await preflight(env,c.actorId);
+async function build(env,c,standard,now=new Date(),stage='all'){
+ await preflight(env,c.actorId,stage);
  const calendar=await calendars.get({actorId:c.actorId,calendarId:c.calendarId});
- ensure(c.startDate>=localDate(now,calendar.definition.timeZone),'Start date is in the past. Update the configuration; no backdated tasks are generated.');
+ if(stage!=='templates')ensure(c.startDate>=localDate(now,calendar.definition.timeZone),'Start date is in the past. Update the configuration; no backdated tasks are generated.');
  const master=await core.previewMaster({actorId:c.actorId});
  ensure(master.canCommit&&master.profiles.length===14,'The bundled reviewed master source is unavailable.');
  const source=new Map(masterSource.loadMaster().profiles.map(p=>[p.profileKey,p.definition]));
  const prepare=master.profiles.some(p=>!p.target?.templateId);
- const {eligible,excluded}=await sellersFor(env,c);
- const existing=await existingSlots(env,c);
+ const {eligible,excluded}=stage==='templates'?{eligible:[],excluded:[]}:await sellersFor(env,c);
+ const existing=stage==='templates'?[]:await existingSlots(env,c);
  const entries=[],blockers=[...excluded.map(x=>({stage:'SCOPE',...x}))];
  const routeCache=new Map();
  for(const p of [...master.profiles].sort((a,b)=>order(a.profileKey,b.profileKey))){
@@ -242,7 +244,10 @@ async function build(env,c,standard,now=new Date()){
    }
    entry.publishReady=true;
   }catch(e){blockers.push({profile:key,stage:'TEMPLATE',reason:safeError(e)});continue;}
-  if(entry.onDemand)continue;
+  if(stage==='templates'||entry.onDemand)continue;
+  if(entry.state!=='PUBLISHED'&&stage==='schedules'){
+   blockers.push({profile:key,stage:'TEMPLATE',reason:'Publish this template before creating recurring work.'});continue;
+  }
   const selected=eligible.filter(s=>!o.sellerIds||o.sellerIds.includes(s.Id));
   if(o.sellerIds)for(const sellerId of o.sellerIds)if(!selected.some(s=>s.Id===sellerId))blockers.push({profile:key,sellerId,stage:'ASSIGNMENT',reason:'Seller outside approved active bootstrap scope'});
   if(!selected.length){blockers.push({profile:key,stage:'ASSIGNMENT',reason:'No eligible sellers in the selected scope'});continue;}
@@ -252,6 +257,15 @@ async function build(env,c,standard,now=new Date()){
    try{
     if(meta.phase==='R5'&&!entry.processing.catalogMonitoring)ensure(entry.processing.merchantMappings?.some(m=>m.sellerId===s.Id),'Existing Buy Box version lacks this seller merchant mapping.');
     if(meta.phase==='R6')ensure(entry.processing.marketplace==='amazon.in','Existing OOS version has a different marketplace.');
+    if(meta.phase==='R7'){
+     ensure(entry.state==='PUBLISHED','Publish ASP and import approved Accounting Central prices before enrollment.');
+     const count=await env.db.transaction(async tx=>{
+      await env.access.administrator(tx,c.actorId);
+      const r=(await tx.request().input('version',env.sql.VarChar(50),entry.versionId).input('seller',env.sql.VarChar(50),s.Id).query("SELECT COUNT(DISTINCT b.CatalogId) n FROM dbo.PemsR7ApprovedBaselines b JOIN dbo.Asins a ON a.Id=b.CatalogId AND a.SellerId=b.SellerId AND a.AsinCode=b.AsinCode WHERE b.VersionId=@version AND b.SellerId=@seller AND b.EffectiveAtUtc<=SYSUTCDATETIME() AND a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0")).recordset[0];
+      return Number(r.n);
+     });
+     ensure(count>0,'Import currently effective Accounting Central approved-price rows before enrollment.');
+    }
     const cacheKey=digest([s.Id,pWithPermissions.permissions,entry.definition.policy.assignment,entry.definition.policy.review]);
     if(!routeCache.has(cacheKey))routeCache.set(cacheKey,await routeFor(env,c.actorId,s.Id,pWithPermissions,entry.definition));
     const routes=routeCache.get(cacheKey).routes;
@@ -292,12 +306,13 @@ async function build(env,c,standard,now=new Date()){
   }
  }
  for(const e of entries)e.schedules=e.schedules.filter(x=>!conflicts.has(x));
- const manifest={config:c,calendar:{id:calendar.id,revision:calendar.revision,hash:calendar.hash},prepareMaster:prepare,masterPreviewHash:prepare?master.previewHash:null,entries,blockers};
+ const manifest={stage,config:c,calendar:{id:calendar.id,revision:calendar.revision,hash:calendar.hash},prepareMaster:prepare,masterPreviewHash:prepare?master.previewHash:null,entries,blockers};
  return {manifest,hash:digest(manifest),calendar};
 }
 function summarize(plan){
  const m=plan.manifest;
- return {planHash:plan.hash,readOnly:true,calendar:m.calendar,prepareMaster:m.prepareMaster,
+ return {planHash:plan.hash,stage:m.stage,readOnly:true,calendar:m.calendar,prepareMaster:m.prepareMaster,
+  summary:{published:m.entries.filter(e=>e.state==='PUBLISHED').length,readyToPublish:m.entries.filter(e=>e.state==='DRAFT'&&e.publishReady).length,templateBlockers:m.blockers.filter(b=>b.stage==='TEMPLATE').length,plannedSchedules:m.entries.reduce((n,e)=>n+e.schedules.length,0),assignmentBlockers:m.blockers.filter(b=>b.stage==='ASSIGNMENT').length,otherBlockers:m.blockers.filter(b=>!['TEMPLATE','ASSIGNMENT'].includes(b.stage)).length},
  templates:m.entries.map(e=>({profile:e.key,templateId:e.templateId,versionId:e.versionId,status:e.state,masterDraft:e.importNew,
   definitionHash:e.definition?contracts.hash(e.definition):null,standardSettings:e.definition?.policy??null,specialistSettings:e.processing,
   publishReady:e.publishReady===true,onDemand:e.onDemand,schedules:e.schedules.map(s=>({employee:s.input.assigneeId,supervisor:s.input.reviewerId,sellerIds:s.input.sellerIds,frequency:s.input.frequency,time:s.input.localTime,startDate:s.input.startDate,endDate:s.input.endDate,slots:s.slots.length,pending:s.slots.filter(x=>x.state==='PENDING').length,first:s.slots.find(x=>x.state==='PENDING')?.atUtc||null,existingPlan:s.reused}))})),blockers:m.blockers,
@@ -307,7 +322,7 @@ async function apply(env,plan,allowPartial){
  const m=plan.manifest,c=m.config,actorId=c.actorId;
  ensure(allowPartial||!m.blockers.length,'Plan contains blockers. Resolve them or explicitly approve --allow-partial.');
  let imported=new Map();
- if(m.prepareMaster){
+ if(m.prepareMaster&&m.stage!=='schedules'){
   const result=await core.prepareMaster({actorId,requestId:requestId('master',m.masterPreviewHash),expectedRevision:0,previewHash:m.masterPreviewHash});
   imported=new Map(result.profiles.map(p=>[p.profileKey,p]));
  }
@@ -315,7 +330,7 @@ async function apply(env,plan,allowPartial){
  for(const entry of m.entries){
   const result={profile:entry.key,templateId:entry.templateId,versionId:entry.versionId,status:'SKIPPED',schedules:[]};
   results.push(result);
-  if(!entry.definition)continue;
+  if(!entry.definition||m.stage==='schedules'&&entry.state!=='PUBLISHED')continue;
   try{
    const row=entry.importNew?imported.get(entry.key):entry;
    const tid=entry.importNew?row?.templateId:entry.templateId,vid=entry.importNew?row?.versionId:entry.versionId;
@@ -328,12 +343,13 @@ async function apply(env,plan,allowPartial){
    }
    result.templateId=tid;result.versionId=vid;result.status=saved.status;
    if(!entry.publishReady)continue;
-   if(saved.status==='DRAFT'){
+   if(saved.status==='DRAFT'&&m.stage!=='schedules'){
     const publication=policies.publicationArgs(entry.key,saved,actorId,requestId('pub',[vid,saved.revision,entry.processing]),entry.processing);
     const published=await policies.engine(entry.key).publish(publication);
     ensure(published.status==='PUBLISHED'&&published.versionId===vid,'Publication was not confirmed.');
     result.status='PUBLISHED';
    }
+   if(m.stage==='templates')continue;
    for(const proposed of entry.schedules){
     const one={employee:proposed.input.assigneeId,sellerCount:proposed.input.sellerIds.length,status:'SKIPPED'};
     result.schedules.push(one);
@@ -358,19 +374,21 @@ async function apply(env,plan,allowPartial){
   }
  }
  const failed=m.blockers.length>0||results.some(r=>r.error||r.status!=='PUBLISHED'||r.schedules.some(s=>s.status==='FAILED'));
- json({applied:true,complete:!failed,results,blockers:m.blockers,liveProviderCertified:false,message:'Confirm the PM2 recurring worker is running. Scheduled tasks are created automatically at approved future slots; manual-only workflows can be assigned from Create Task.'});
+ json({applied:true,stage:m.stage,complete:!failed,results,blockers:m.blockers,liveProviderCertified:false,message:m.stage==='templates'?'Template publication is independent of scheduling. Review remaining template blockers, then plan recurring work with plan-schedules.':'Confirm the PM2 recurring worker is running. Scheduled tasks are created automatically at approved future slots; manual-only workflows can be assigned from Create Task.'});
  return failed?2:0;
 }
 async function run(argv=process.argv.slice(2)){
  const [action,file,a,b,...rest]=argv;
- ensure(['init','plan','apply'].includes(action)&&file&&!rest.length,'Usage: bootstrapTasks.js init <config.json> <adminId> [calendarId] | plan <config.json> | apply <config.json> <planHash> [--allow-partial]');
+ const stages={'plan':'all','apply':'all','plan-templates':'templates','apply-templates':'templates','plan-schedules':'schedules','apply-schedules':'schedules'};
+ const stage=stages[action],planning=action?.startsWith('plan');
+ ensure((action==='init'||Object.hasOwn(stages,action))&&file&&!rest.length,'Usage: bootstrapTasks.js init <config.json> <adminId> [calendarId] | plan[-templates|-schedules] <config.json> | apply[-templates|-schedules] <config.json> <planHash> [--allow-partial]');
  const env=environment();
  try{
   if(action==='init'){ensure(a,'An actual authorized administrator ID is required.');return await init(env,file,a,b);}
   const c=configFrom(file);
-  ensure(action==='plan'?!a&&!b:typeof a==='string'&&/^[a-f0-9]{64}$/.test(a)&&(!b||b==='--allow-partial'),'Provide the exact reviewed plan hash and optional --allow-partial.');
+  ensure(planning?!a&&!b:typeof a==='string'&&/^[a-f0-9]{64}$/.test(a)&&(!b||b==='--allow-partial'),'Provide the exact reviewed plan hash and optional --allow-partial.');
   const {applyStandardSettings}=await import(pathToFileURL(path.join(__dirname,'..','..','src','modules','tasks','utils','simpleTemplateSettings.mjs')).href);
-  if(action==='plan'){const plan=await build(env,c,applyStandardSettings);json(summarize(plan));return plan.manifest.blockers.length?2:0;}
+  if(planning){const plan=await build(env,c,applyStandardSettings,new Date(),stage);json(summarize(plan));return plan.manifest.blockers.length?2:0;}
   // Serialize bootstrap applications. Existing canonical SQL guards and
   // scheduler uniqueness continue to protect concurrent application writes.
   const pool=await env.database.getPool(),lock=new env.sql.Transaction(pool);
@@ -378,7 +396,7 @@ async function run(argv=process.argv.slice(2)){
   try{
    const acquired=(await lock.request().query("DECLARE @n int; EXEC @n=sys.sp_getapplock @Resource='retailops:tasks-bootstrap:r33',@LockMode='Exclusive',@LockOwner='Transaction',@LockTimeout=1000; SELECT @n n;")).recordset[0]?.n;
    ensure(Number.isInteger(acquired)&&acquired>=0,'Another bootstrap apply is running. Re-plan after it finishes.');
-   const plan=await build(env,c,applyStandardSettings);
+   const plan=await build(env,c,applyStandardSettings,new Date(),stage);
    ensure(plan.hash===a,'Plan changed or was not approved. Run plan again, review the new hash, then apply.');
    return await apply(env,plan,b==='--allow-partial');
   }finally{await lock.rollback().catch(()=>{});}
