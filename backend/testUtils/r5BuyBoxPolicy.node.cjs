@@ -136,9 +136,9 @@ test('R5 affected list and selected exports use only CTE columns in outer filter
  for(const statement of statements){
   const outer=statement.slice(statement.lastIndexOf('FROM items WHERE'));
   assert.ok(outer.startsWith('FROM items WHERE'));
-  assert.doesNotMatch(outer,/\\bcatalog\\./i);
-  assert.doesNotMatch(statement,/OPENJSON\\(ISNULL\\(catalog\\.BuyBoxes/i);
+  assert.doesNotMatch(outer,/\bcatalog\./i);
+  assert.doesNotMatch(statement,/OPENJSON\(ISNULL\(catalog\.BuyBoxes/i);
  }
- assert.match(statements[0],/catalog\\.FeaturedOfferMerchantId/);
- assert.doesNotMatch(statements[3],/catalog\\.FeaturedOfferMerchantId/);
+ assert.match(statements[0],/catalog\.FeaturedOfferMerchantId/);
+ assert.doesNotMatch(statements[3],/catalog\.FeaturedOfferMerchantId/);
 });

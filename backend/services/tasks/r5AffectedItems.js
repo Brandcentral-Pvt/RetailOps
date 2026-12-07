@@ -2,7 +2,7 @@
 const {invalid,conflict,error}=require('./corePersistence');
 const {id}=require('./canonicalContracts');
 const {CAUSES,DISPOSITIONS}=require('./r5BuyBoxPolicy');
-const {featuredOfferWinSql,isBuyBoxWinner}=require('../../utils/buyBoxUtils');
+const {featuredOfferWinSql}=require('../../utils/buyBoxUtils');
 const {marketplaceSql}=require('../sellerSecurity');
 const FILTERS=['sellerId','outcome','search','cause','disposition','proofStatus','stock'];
 const OUTCOMES=['OPEN','VERIFIED','ESCALATED','EXCLUDED'];
@@ -32,7 +32,7 @@ function scopedFilter(raw,sellers){
 }
 const requiredItemColumns=['AvailabilityStatus','CurrentPrice','ChannelPrice','StockLevel','Availability','Remarks','RecoveryProofStatus'];
 const requiredCatalogColumns=['AvailabilityStatus','CurrentPrice','StockLevel','Availability','Sku','Title','SoldBy','LastScrapedAt','BuyBoxWin'];
-const optionalCatalogColumns=['UploadedPrice','ImageUrl','MainImageUrl','Images','Category','SubBSRCategory','SubCategory','PriceType','FeaturedOfferMerchantId','Marketplace'];
+const optionalCatalogColumns=['UploadedPrice','ImageUrl','MainImageUrl','Images','Category','SubBSRCategory','SubCategory','PriceType','FeaturedOfferMerchantId','Marketplace','BuyBoxes'];
 
 async function assertSchema(tx){
  // All identifiers are fixed above. Read schema metadata once for this operation, including optional fields that vary between installations.
@@ -52,7 +52,7 @@ function uploadedPriceSql(schema,tableAlias){
  return schema?.UploadedPrice!=null?'TRY_CONVERT(decimal(18,2),'+tableAlias+'.UploadedPrice)':'CAST(NULL AS decimal(18,2))';
 }
 function catalogOfferWinSql(schema,alias){
- return featuredOfferWinSql(alias,{hasMerchantId:schema.FeaturedOfferMerchantId!=null});
+ return featuredOfferWinSql(alias,{hasMerchantId:schema.FeaturedOfferMerchantId!=null,hasBuyBoxes:schema.BuyBoxes!=null});
 }
 function indiaCatalogSql(schema,catalog,seller){
  const india=marketplaceSql(seller)+"='amazon.in'";
@@ -112,7 +112,8 @@ const projection=(schema,includeHistory=false)=>[
  "WHEN i.Outcome='ESCALATED' AND e.Reason='VERIFICATION_UNAVAILABLE' THEN 'UNAVAILABLE'",
  "WHEN i.Outcome='ESCALATED' THEN 'NOT_VERIFIED' ELSE 'PENDING' END proofStatus,",
  "a.Id actionId,a.SuspectedCause suspectedCause,a.EvidenceLevel evidenceLevel,a.Disposition disposition,a.Note note,a.CaseReference caseReference,a.CreatedAtUtc actionAt,",
-   "j.State verificationState,j.AttemptCount attemptCount,j.LastDiagnostic diagnostic,j.DeadlineAtUtc verificationDeadline",
+ "j.State verificationState,j.AttemptCount attemptCount,j.LastDiagnostic diagnostic,j.DeadlineAtUtc verificationDeadline,",
+ (schema.BuyBoxes!=null?'catalog.BuyBoxes':'CAST(NULL AS nvarchar(max))')+' buyBoxes',
  "FROM dbo.PemsR5BuyBoxItems i",
  "JOIN dbo.PemsTaskCatalogItems c ON c.Id=i.Id AND c.TaskInstanceId=i.TaskInstanceId AND c.SellerId=i.SellerId AND c.CatalogId=i.CatalogId AND c.AsinCode=i.AsinCode AND c.Marketplace=i.Marketplace",
  "JOIN dbo.PemsTaskBrands b ON b.TaskInstanceId=i.TaskInstanceId AND b.SellerId=i.SellerId AND b.MarketplaceSnapshot=i.Marketplace",

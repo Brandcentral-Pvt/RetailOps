@@ -17,7 +17,7 @@ test('seller read query has bounded pagination and explicit global ordering defa
 });
 
 test('seller read sorting accepts only documented fields and directions', () => {
-  for (const sortBy of ['name', 'marketplace', 'status', 'totalAsins', 'activeAsins', 'lastScraped', 'createdAt']) {
+  for (const sortBy of ['name', 'marketplace', 'status', 'totalAsins', 'activeAsins', 'lastScraped', 'lastSyncAt', 'createdAt']) {
     for (const sortOrder of ['asc', 'desc']) {
       const query = parseReadQuery({ sortBy, sortOrder });
       assert.equal(query.sortBy, sortBy);
@@ -127,4 +127,13 @@ test('successful seller read cleanup removes listeners and preserves genuine SQL
   assert.equal(cancellations, 0);
   assert.equal(req.listenerCount('aborted'), 0);
   assert.equal(res.listenerCount('close'), 0);
+});
+
+test('seller projection preserves the completed live timestamp separately from the scrape timestamp', () => {
+  const { publicSeller } = require('../services/sellerSecurity');
+  const row = { Id: 's1', LastScrapedAt: '2026-10-01T14:00:00', LastSyncAt: '2026-11-01T15:00:00' };
+  const seller = publicSeller(row, { permissions: [] });
+  assert.equal(seller.lastSyncAt, row.LastSyncAt);
+  assert.equal(seller.lastScraped, row.LastScrapedAt);
+  assert.equal(publicSeller({...row, LastSyncAt: null}, { permissions: [] }).lastSyncAt, null);
 });

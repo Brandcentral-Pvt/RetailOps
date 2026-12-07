@@ -352,15 +352,6 @@ class LiveDataSyncService extends EventEmitter {
                 if (result.updatedAsins) io?.emit('ASINS_UPDATED', { runId: run.runId });
             } catch { /* Event transport does not determine completion. */ }
             if (options.global) result.itemResults = items.recordset.map(item => ({ asinId: item.AsinId, status: item.Status }));
-            // Persist the live sync timestamp on the seller record so the Sellers
-            // page "LAST SYNC" column reflects the most recent live sync activity.
-            try {
-                await (await getPool()).request()
-                    .input('sellerId', sql.VarChar(50), run.sellerId)
-                    .input('lastSync', sql.DateTime2, new Date())
-                    .input('syncStatus', sql.NVarChar(50), result.status)
-                    .query('UPDATE dbo.Sellers SET LastSyncAt = @lastSync, LastScrapedAt = @lastSync, SyncStatus = @syncStatus, UpdatedAt = dbo.GetEnvDate() WHERE Id = @sellerId');
-            } catch { /* non-fatal — UI can still show run status from tracker */ }
             return result;
         });
     }

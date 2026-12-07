@@ -285,25 +285,39 @@ class SellerLiveSyncStore {
 
   async finish(run, reason = null) {
     return this.transaction(async (tx, db) => {
-      // Access revocation must still allow recording the cancelled result.
-      await this.fence(run, tx, { access: false, lock: true });
+      // Check current access and take the seller lock before the run lock, as catalog commits do.
+      // A revoked actor can still close their owned run as cancelled.
+      let finalReason = reason;
+      try { await this.fence(run, tx, { lock: true }); }
+      catch (error) {
+        if (!ACCESS_ERRORS.has(error.code)) throw error;
+        finalReason = error.code;
+        await this.fence(run, tx, { access: false, lock: true });
+      }
       const row = (await db.request().input('id', this.sql.VarChar(50), run.runId)
         .query('SELECT * FROM dbo.LiveSyncRuns WHERE Id=@id;')).recordset[0];
+      if ((row.ActorUserId ?? null) !== (run.userId ?? null)) {
+        throw syncError('seller_sync_lease_lost', safeMessage('seller_sync_lease_lost'), 409);
+      }
       const current = await this.snapshot(db, row);
       const counts = current.lastResult;
-      const status = terminalStatus(counts, reason);
-      if ((counts.failed || counts.pending) && !reason) reason = 'seller_sync_failed';
+      const status = terminalStatus(counts, finalReason);
+      if ((counts.failed || counts.pending) && !finalReason) finalReason = 'seller_sync_failed';
       await db.request().input('id', this.sql.VarChar(50), run.runId).input('status', this.sql.VarChar(50), status)
         .input('success', this.sql.Int, counts.success).input('failed', this.sql.Int, counts.failed)
         .input('skipped', this.sql.Int, counts.skipped).input('pending', this.sql.Int, counts.pending)
-        .input('reason', this.sql.VarChar(80), reason).input('error', this.sql.NVarChar(this.sql.MAX), safeMessage(reason)).query(`
+        .input('reason', this.sql.VarChar(80), finalReason).input('error', this.sql.NVarChar(this.sql.MAX), safeMessage(finalReason)).query(`
           UPDATE dbo.LiveSyncRuns SET Status=@status,UpdatedAsins=@success,FailedAsins=@failed,SkippedAsins=@skipped,
             DeferredAsins=@pending,ProcessedSellers=1,SuccessfulSellers=CASE WHEN @status='COMPLETED' THEN 1 ELSE 0 END,
             FailedSellers=CASE WHEN @status IN('FAILED','PARTIAL','INTERRUPTED','CANCELLED') THEN 1 ELSE 0 END,
             FailureCode=@reason,ErrorMessage=@error,EndTime=dbo.GetEnvDate(),UpdatedAt=dbo.GetEnvDate(),
             LeaseToken=NULL,LeaseExpiresAt=NULL WHERE Id=@id;
+          IF @status='COMPLETED'
+            UPDATE s SET LastSyncAt=r.EndTime
+            FROM dbo.Sellers s JOIN dbo.LiveSyncRuns r ON r.SellerScopeId=s.Id
+            WHERE r.Id=@id AND (s.LastSyncAt IS NULL OR s.LastSyncAt<r.EndTime);
         `);
-      return { ...current, status, terminal: true, reason, error: safeMessage(reason) };
+      return { ...current, status, terminal: true, reason: finalReason, error: safeMessage(finalReason) };
     });
   }
 }

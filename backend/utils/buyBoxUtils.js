@@ -41,17 +41,41 @@ function extractFeaturedOffer(item) {
   return id || soldBy ? {merchantId: id, soldBy} : null;
 }
 const sqlString = value => "N'" + value.replace(/'/g, "''") + "'";
-function featuredOfferWinSql(alias, {hasMerchantId = false} = {}) {
-  if (!/^[a-zA-Z_][a-zA-Z_0-9]*$/.test(alias)) throw new Error('Invalid catalog alias');
-  const id = 'NULLIF(UPPER(LTRIM(RTRIM(' + alias + ".FeaturedOfferMerchantId))), '')";
+// Only fixed column expressions are passed here. Source names come from the catalog
+// configuration and remain quoted literals, including any configured apostrophes.
+function identityWinSql(idColumn, nameColumn, unknown = 'NULL') {
+  const id = idColumn && `NULLIF(UPPER(LTRIM(RTRIM(${idColumn}))), '')`;
   const name = ["N' '", "N'.'", "N','", "N'('", "N')'", "N'-'", 'NCHAR(9)', 'NCHAR(10)', 'NCHAR(13)', 'NCHAR(160)']
-    .reduce((expr, part) => "REPLACE(" + expr + "," + part + ",N'')", 'LOWER(' + alias + '.SoldBy)');
+    .reduce((expr, part) => `REPLACE(${expr},${part},N'')`, `LOWER(${nameColumn})`);
   const ids = Object.keys(VENDORS).map(sqlString).join(',');
   const names = trustedNames().map(sqlString).join(',');
-  const unknown = [...unavailable].map(sqlString).join(',');
-  return '(CASE ' + (hasMerchantId ? 'WHEN ' + id + ' IS NOT NULL THEN CASE WHEN ' + id + ' COLLATE Latin1_General_100_BIN2 IN (' + ids + ') THEN 1 ELSE 0 END ' : '')
-    + 'WHEN ' + alias + '.SoldBy IS NULL OR ' + name + ' IN (' + unknown + ') THEN NULL '
-    + 'WHEN ' + name + ' COLLATE Latin1_General_100_BIN2 IN (' + names + ') THEN 1 ELSE 0 END)';
+  const missing = [...unavailable].map(sqlString).join(',');
+  return `(CASE ${id ? `WHEN ${id} IS NOT NULL THEN CASE WHEN ${id} COLLATE Latin1_General_100_BIN2 IN (${ids}) THEN 1 ELSE 0 END` : ''}
+    WHEN ${nameColumn} IS NULL OR ${name} IN (${missing}) THEN ${unknown}
+    WHEN ${name} COLLATE Latin1_General_100_BIN2 IN (${names}) THEN 1 ELSE 0 END)`;
+}
+function featuredOfferWinSql(alias, {hasMerchantId = false, hasBuyBoxes = false} = {}) {
+  if (!/^[a-zA-Z_][a-zA-Z_0-9]*$/.test(alias)) throw new Error('Invalid catalog alias');
+  let legacy = 'NULL';
+  if (hasBuyBoxes) {
+    // Historical Amazon.in rows can have only a serialized offer list. A
+    // malformed list, a string marker or two marked offers supplies no answer.
+    // Check the array only when the current typed observation has no identity.
+    const source = `${alias}.BuyBoxes`;
+    const identity = identityWinSql("COALESCE(boxInfo.rawId,boxInfo.sellerId,boxInfo.merchantId)", "COALESCE(boxInfo.rawName,boxInfo.seller)");
+    legacy = `(SELECT TOP (1) CASE WHEN COUNT_BIG(*) OVER () = 1 AND
+        (NULLIF(LTRIM(RTRIM(boxInfo.market)), '') IS NULL OR LOWER(LTRIM(RTRIM(boxInfo.market))) IN ('amazon','amazon india','amazon_in','amazon-in','amazon.in'))
+        THEN ${identity} END
+      FROM OPENJSON(CASE WHEN ISJSON(${source})=1 AND LEFT(LTRIM(${source}),1)='[' THEN ${source} ELSE N'[]' END) boxes
+      CROSS APPLY (VALUES (CASE WHEN boxes.[type]=5 THEN boxes.[value] ELSE N'{}' END)) boxData(payload)
+      CROSS APPLY OPENJSON(boxData.payload) WITH (
+        rawId nvarchar(4000) '$.merchantInfo.id', sellerId nvarchar(4000) '$.sellerId', merchantId nvarchar(4000) '$.merchantId',
+        rawName nvarchar(4000) '$.merchantInfo.name', seller nvarchar(4000) '$.seller', market nvarchar(255) '$.marketplace'
+      ) boxInfo
+      WHERE EXISTS (SELECT 1 FROM OPENJSON(boxData.payload) marker
+        WHERE marker.[key] COLLATE Latin1_General_100_BIN2=N'isBuyBoxWinner' AND marker.[type]=3 AND marker.[value]=N'true'))`;
+  }
+  return identityWinSql(hasMerchantId ? `${alias}.FeaturedOfferMerchantId` : null, `${alias}.SoldBy`, legacy);
 }
 const ownedFeaturedOfferSql = (alias, options) => '(' + featuredOfferWinSql(alias, options) + '=1)';
 const isBuyBoxWinner = (soldBy, configuredSellers) => classifyFeaturedOffer({soldBy, configuredSellers}) === true;

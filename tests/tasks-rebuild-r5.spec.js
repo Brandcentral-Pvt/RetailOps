@@ -336,3 +336,41 @@ test('R38 refreshes an open ASIN drawer while preserving its opening prices, sto
   await expect(drawer.getByText('Latest remarks: Warehouse restocked')).toBeVisible();
   await expect(note).toHaveValue('Following up on the seller stock update');
 });
+
+test('bulk action upload sends the original sheet and revision as multipart and displays row errors',async({page})=>{
+  await setup(page,'employee',{task:{...task(),status:'IN_PROGRESS',revision:3}});
+  const source='ASIN,Seller,Remarks\r\nB000000001,Synthetic seller,"Note, with comma"';
+  const received=[];
+  await page.route('**/api/tasks-workspace/r5/buy-box/tasks/task-r5/bulk-update',async route=>{
+    const request=route.request();
+    const contentType=request.headers()['content-type']||'';
+    if(!contentType.startsWith('multipart/form-data;')){
+      await route.fulfill({status:400,json:{success:false,error:'A multipart sheet is required.'}});
+      return;
+    }
+    const form=await new Response(request.postDataBuffer(),{headers:{'Content-Type':contentType}}).formData();
+    const sheet=form.get('bulkFile');
+    received.push({name:sheet?.name,text:await sheet?.text(),revision:form.get('expectedRevision'),requestId:form.get('requestId')});
+    if(received.length===1){
+      await route.fulfill({status:503,json:{success:false,error:'Unable to confirm the update.'}});
+      return;
+    }
+    await route.fulfill({json:{success:true,data:{updatedCount:0,errorCount:1,errors:[{row:2,error:'Item is no longer affected.'}]}}});
+  });
+  await page.goto('/tasks/buy-box?mode=employee');
+  await page.locator('.r5-task-entry').click();
+  const frame=page.getByTestId('r5-task-frame');
+  const upload=frame.getByLabel('Affected ASIN update sheet');
+  const submit=frame.getByRole('button',{name:'Apply sheet updates'});
+  await upload.setInputFiles({name:'affected.csv',mimeType:'text/csv',buffer:Buffer.from(source)});
+  await submit.click();
+  await expect(frame.getByText('Unable to confirm the update.',{exact:true})).toBeVisible();
+  await submit.click();
+  await expect(frame.getByText('0 items updated. 1 row rejected.',{exact:true})).toBeVisible();
+  await expect(frame.getByText('Row 2: Item is no longer affected.',{exact:true})).toBeVisible();
+  expect(received).toHaveLength(2);
+  expect(received[0]).toMatchObject({name:'affected.csv',text:source,revision:'3',requestId:expect.any(String)});
+  expect(received[0].requestId).toBeTruthy();
+  expect(received[1]).toEqual(received[0]);
+  await expect(submit).toBeDisabled();
+});

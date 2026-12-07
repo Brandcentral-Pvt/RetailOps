@@ -20,7 +20,7 @@ const SORTS = Object.freeze({
   totalAsins: 'ISNULL(C.totalAsins,0)',
   activeAsins: 'ISNULL(C.activeAsins,0)',
   lastScraped: 'S.LastScrapedAt',
-  lastSyncAt: 'S.LastSyncAt',
+  lastSyncAt: 'COALESCE(S.LastSyncAt,S.LastScrapedAt)',
   createdAt: 'S.CreatedAt',
 });
 
@@ -126,7 +126,7 @@ async function getSellers({ pool, sql, user, filters, session }) {
   const result = await session.query(request, `
     SET NOCOUNT ON;
     SELECT S.Id,S.Name,${security.marketplaceSql()} AS Marketplace,
-      S.IsActive,S.LastScrapedAt,S.CreatedAt
+      S.IsActive,S.LastScrapedAt,S.LastSyncAt,S.CreatedAt
     INTO #SellerReadScope FROM dbo.Sellers S ${where};
     CREATE UNIQUE CLUSTERED INDEX IX_SellerReadScope ON #SellerReadScope(Id);
     DECLARE @total bigint=(SELECT COUNT_BIG(*) FROM #SellerReadScope);

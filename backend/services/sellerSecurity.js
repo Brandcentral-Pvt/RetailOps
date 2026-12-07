@@ -126,7 +126,7 @@ function validateWrite(user,body,{create=false}={}){
 function publicSeller(row,user){
  // Never spread database rows into a response. Credentials, settings and
  // future columns are excluded by default.
- const p={_id:row.Id,name:row.Name,marketplace:row.Marketplace,sellerId:row.SellerId,status:row.IsActive?'Active':'Inactive',isActive:!!row.IsActive,isPriority:!!row.IsPriority,plan:row.Plan,sellerPlan:row.Plan,scrapeLimit:row.ScrapeLimit,createdAt:row.CreatedAt,updatedAt:row.UpdatedAt,lastScraped:row.LastScrapedAt,liveSyncEnabled:!!row.LiveSyncEnabled,liveSyncConfigured:!!row.LiveSyncConfigured};
+ const p={_id:row.Id,name:row.Name,marketplace:row.Marketplace,sellerId:row.SellerId,status:row.IsActive?'Active':'Inactive',isActive:!!row.IsActive,isPriority:!!row.IsPriority,plan:row.Plan,sellerPlan:row.Plan,scrapeLimit:row.ScrapeLimit,createdAt:row.CreatedAt,updatedAt:row.UpdatedAt,lastScraped:row.LastScrapedAt,lastSyncAt:row.LastSyncAt??null,liveSyncEnabled:!!row.LiveSyncEnabled,liveSyncConfigured:!!row.LiveSyncConfigured};
  if(contactAllowed(user))p.email=row.Email||'';
  // Remote task identifiers are not credentials but are integration metadata.
  return p;

@@ -31,6 +31,7 @@ function makeFixture() {
       Id: id, Name: i === 1207 ? 'Literal %_[x] Store' : 'Store ' + String(i % 13).padStart(2, '0'),
       Marketplace: MARKETPLACES[(i - 1) % MARKETPLACES.length], SellerId: 'merchant-' + String(i).padStart(4, '0'),
       IsActive: i % 3 !== 0, LastScrapedAt: SYNC_DATES[i % SYNC_DATES.length],
+      LastSyncAt: i % 3 === 0 ? SYNC_DATES[(i+1) % SYNC_DATES.length] : null,
       CreatedAt: i % 19 === 0 ? null : '2026-10-' + String(i % 27 + 1).padStart(2, '0') + 'T10:00:00.000',
       totalAsins: sellerAsins.length, activeAsins: sellerAsins.filter(asin => ['Active', 'Scraping'].includes(asin.Status)).length,
       freshness: BUCKETS[i % BUCKETS.length], managers,
@@ -81,7 +82,7 @@ function assertStats(actual, sellers) {
 function compare(key, direction = 'asc') {
   const value = seller => ({
     name: seller.Name, marketplace: canonical(seller.Marketplace), status: seller.IsActive ? 'Active' : 'Paused',
-    totalAsins: seller.totalAsins, activeAsins: seller.activeAsins, lastScraped: seller.LastScrapedAt, createdAt: seller.CreatedAt,
+    totalAsins: seller.totalAsins, activeAsins: seller.activeAsins, lastScraped: seller.LastScrapedAt, lastSyncAt: seller.LastSyncAt ?? seller.LastScrapedAt, createdAt: seller.CreatedAt,
   })[key];
   return (a, b) => {
     const av = value(a), bv = value(b);
@@ -122,7 +123,7 @@ test('Sellers Phase 2 SQL: complete filtered populations, stable server ordering
       CREATE TABLE dbo.Sellers(
         Id varchar(50) PRIMARY KEY, Name nvarchar(255) NOT NULL, Email nvarchar(255), Marketplace nvarchar(50) NOT NULL,
         SellerId nvarchar(100) NOT NULL UNIQUE, OctoparseId nvarchar(100), IsActive bit, IsPriority bit, [Plan] nvarchar(500),
-        ScrapeLimit int, CreatedAt datetime2(3), UpdatedAt datetime2(3), LastScrapedAt datetime2(3), LiveSyncEnabled bit,
+        ScrapeLimit int, CreatedAt datetime2(3), UpdatedAt datetime2(3), LastScrapedAt datetime2(3), LastSyncAt datetime2(3), LiveSyncEnabled bit,
         LiveSyncClientId nvarchar(500), LiveSyncClientSecret nvarchar(500), PartnerTag nvarchar(200), Credentials nvarchar(max), Settings nvarchar(max)
       );
       CREATE TABLE dbo.Roles(Id varchar(50) PRIMARY KEY, Name nvarchar(50));
@@ -141,9 +142,9 @@ test('Sellers Phase 2 SQL: complete filtered populations, stable server ordering
     `);
     const fixture = makeFixture();
     await pool.request().input('rows', sql.NVarChar(sql.MAX), JSON.stringify(fixture.sellers)).query(`
-      INSERT dbo.Sellers(Id,Name,Marketplace,SellerId,IsActive,LastScrapedAt,CreatedAt,Email,LiveSyncClientId,LiveSyncClientSecret,PartnerTag,Credentials,Settings,LiveSyncEnabled)
-      SELECT Id,Name,Marketplace,SellerId,IsActive,LastScrapedAt,CreatedAt,'seller-contact@example.invalid','private-client-fixture','private-secret-fixture','private-partner-fixture','private-credentials-fixture','private-settings-fixture',1
-      FROM OPENJSON(@rows) WITH (Id varchar(50),Name nvarchar(255),Marketplace nvarchar(50),SellerId nvarchar(100),IsActive bit,LastScrapedAt datetime2(3),CreatedAt datetime2(3));
+      INSERT dbo.Sellers(Id,Name,Marketplace,SellerId,IsActive,LastScrapedAt,LastSyncAt,CreatedAt,Email,LiveSyncClientId,LiveSyncClientSecret,PartnerTag,Credentials,Settings,LiveSyncEnabled)
+      SELECT Id,Name,Marketplace,SellerId,IsActive,LastScrapedAt,LastSyncAt,CreatedAt,'seller-contact@example.invalid','private-client-fixture','private-secret-fixture','private-partner-fixture','private-credentials-fixture','private-settings-fixture',1
+      FROM OPENJSON(@rows) WITH (Id varchar(50),Name nvarchar(255),Marketplace nvarchar(50),SellerId nvarchar(100),IsActive bit,LastScrapedAt datetime2(3),LastSyncAt datetime2(3),CreatedAt datetime2(3));
     `);
     await pool.request().input('rows', sql.NVarChar(sql.MAX), JSON.stringify(fixture.asins)).query(`
       INSERT dbo.Asins(Id,SellerId,Status,AsinCode,CreatedAt)
@@ -272,7 +273,7 @@ test('Sellers Phase 2 SQL: complete filtered populations, stable server ordering
     });
 
     await t.test('computed inventory and timestamp sorting occurs before paging, with stable ties and nulls last', async () => {
-      for (const sortBy of ['name', 'marketplace', 'status', 'totalAsins', 'activeAsins', 'lastScraped', 'createdAt']) {
+      for (const sortBy of ['name', 'marketplace', 'status', 'totalAsins', 'activeAsins', 'lastScraped', 'lastSyncAt', 'createdAt']) {
         for (const sortOrder of ['asc', 'desc']) {
           const expected = [...fixture.sellers].sort(compare(sortBy, sortOrder));
           const first = checked(await invoke('getSellers', unrestricted, { limit: '31', page: '1', sortBy, sortOrder }));
@@ -282,12 +283,12 @@ test('Sellers Phase 2 SQL: complete filtered populations, stable server ordering
           assert.equal(first.pagination.total, expected.length);
         }
       }
-      for (const sortBy of ['lastScraped', 'createdAt']) {
+      for (const sortBy of ['lastScraped', 'lastSyncAt', 'createdAt']) {
         for (const sortOrder of ['asc', 'desc']) {
           const expected = [...fixture.sellers].sort(compare(sortBy, sortOrder));
           const last = checked(await invoke('getSellers', unrestricted, { limit: '200', page: '7', sortBy, sortOrder }));
           assertRows(last.sellers, expected.slice(1200));
-          assert.ok(last.sellers.every(seller => seller[sortBy] === null));
+          assert.ok(last.sellers.every(seller => (sortBy === 'lastSyncAt' ? seller.lastSyncAt ?? seller.lastScraped : seller[sortBy]) === null));
         }
       }
     });

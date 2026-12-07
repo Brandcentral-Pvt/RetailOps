@@ -187,6 +187,7 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
   const [error,setError]=useState(null),[selectedId,setSelectedId]=useState(null);
   const [filters,setFilters]=useState(emptyFilters),[searchText,setSearchText]=useState(''),[page,setPage]=useState(1),[limit,setLimit]=useState(50);
   const [checked,setChecked]=useState([]),[format,setFormat]=useState('xlsx'),[exporting,setExporting]=useState(false),[exportError,setExportError]=useState('');
+  const bulkInput=useRef(null),bulkRequest=useRef(null);
   const [bulkFile,setBulkFile]=useState(null),[bulkLoading,setBulkLoading]=useState(false),[bulkResult,setBulkResult]=useState(null),[bulkError,setBulkError]=useState('');
   const [feedback,setFeedback]=useState(''),[loadedKey,setLoadedKey]=useState(null);
   const requestKey=JSON.stringify([id,page,limit,filters]),readRef=useRef(null),exportRef=useRef(null),sequence=useRef(0);
@@ -228,18 +229,23 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
     finally{if(exportRef.current===c){exportRef.current=null;if(!c.signal.aborted)setExporting(false);}}
   };
   const handleBulkUpload=async()=>{
-    if(!bulkFile||bulkLoading)return;
+    if(!bulkFile||bulkLoading||!current)return;
     const formData=new FormData();formData.append('bulkFile',bulkFile);
-    formData.append('requestId',exactId());
-    formData.append('expectedRevision',detail?.task?.revision||0);
+    const request=bulkRequest.current||{id:exactId(),revision:detail.task.revision};
+    bulkRequest.current=request;
+    formData.append('requestId',request.id);
+    formData.append('expectedRevision',String(request.revision));
     setBulkLoading(true);setBulkError('');setBulkResult(null);
     try{
       const result=await tasksApi.r5BulkUpdate(id,formData);
       setBulkResult(result.data);
+      setBulkFile(null);bulkRequest.current=null;
+      if(bulkInput.current?.input)bulkInput.current.input.value='';
       await load();
     }catch(e){
+      if(!uncertain(e))bulkRequest.current=null;
       if(isRevoked(e))deny();else setBulkError(e.message||'Bulk update failed.');
-    }finally{setBulkLoading(false);setBulkFile(null);}
+    }finally{setBulkLoading(false);}
   };
   const task=detail?.task,canWork=mode==='employee'&&['ASSIGNED','ACCEPTED','IN_PROGRESS','REWORK'].includes(task?.status);
   const canReview=mode==='review'&&task?.status==='SUBMITTED'&&Boolean(detail?.submitted);
@@ -332,16 +338,16 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
         </div>
         {exportError&&<Alert type="error" showIcon message={exportError}/>}
         {canWork&&task.status==='IN_PROGRESS'&&<section className="r5-section"><h3>Bulk update from sheet</h3>
-          <p>Download the affected ASIN sheet, complete remedy entries offline, then upload to auto-update remarks and escalate unresolved items.</p>
+          <p>Export selected or filtered ASINs as CSV or Excel, then edit the cause, action and remarks. The upload uses the ASIN and seller on each row of the file. Only open or escalated items that are still affected can be updated. Historical rows are read-only.</p>
           <div className="r5-row r5-row--between">
             <div className="r5-upload-zone">
-              <Input type="file" accept=".csv,.xlsx,.xls" onChange={e=>setBulkFile(e.target.files?.[0])} disabled={bulkLoading}/>
+              <Input ref={bulkInput} type="file" aria-label="Affected ASIN update sheet" accept=".csv,.xlsx" onChange={e=>{bulkRequest.current=null;setBulkError('');setBulkResult(null);setBulkFile(e.target.files?.[0]||null);}} disabled={bulkLoading}/>
               {bulkFile&&<span className="r5-muted" style={{marginLeft:8}}>{bulkFile.name}</span>}
             </div>
             <Button type="primary" icon={<Upload size={14}/>} loading={bulkLoading} disabled={!bulkFile||bulkLoading||!current} onClick={handleBulkUpload}>Apply sheet updates</Button>
           </div>
           {bulkError&&<Alert type="error" showIcon message={bulkError}/>}
-          {bulkResult&&<Alert type="success" showIcon message={`Bulk update complete: ${bulkResult.updatedCount} items updated, ${bulkResult.escalatedCount} escalated, ${bulkResult.errorCount} errors.`} description={bulkResult.errors?.slice(0,5).map(e=>`Row ${e.row}: ${e.error}`).join('\n')||undefined}/>}
+          {bulkResult&&<Alert type={bulkResult.errorCount ? 'warning' : 'success'} showIcon message={`${bulkResult.updatedCount} item${bulkResult.updatedCount===1?'':'s'} updated. ${bulkResult.errorCount} row${bulkResult.errorCount===1?'':'s'} rejected.`} description={bulkResult.errors?.slice(0,5).map(e=>`Row ${e.row}: ${e.error}`).join('\n')||undefined}/>}
         </section>}
       </div>
       <div className="r5-table-wrap"><Table size="small" rowKey="id" columns={columns} dataSource={current?detail.items:[]} loading={loading}

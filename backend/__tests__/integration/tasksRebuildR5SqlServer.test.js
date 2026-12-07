@@ -534,6 +534,7 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     await featuredOfferMigration.up(pool,sql);
     await featuredOfferMigration.up(pool,sql);
     expect((await rows("SELECT COL_LENGTH('dbo.Asins','FeaturedOfferMerchantId') n"))[0].n).toBe(50);
+    await query("ALTER TABLE dbo.Asins ADD BuyBoxes nvarchar(max) NULL");
     await query("UPDATE dbo.Asins SET BuyBoxWin=1 WHERE SellerId='s1'");
     const draft=await studio.createDraft({actorId:'admin',templateId:version.templateId,
       requestId:'r31-draft',expectedRevision:0,definition:definition()});
@@ -551,7 +552,12 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     expect((await svc.workspace({actorId:'worker',taskId:assigned.id})).businessOutcome).toBe('NOT_STARTED');
     // Changed after assignment, so only the current start-time candidates count.
     await query("UPDATE dbo.Asins SET BuyBoxWin=1,SoldBy='Cocoblu Retail',FeaturedOfferMerchantId='OTHERSELLER1' WHERE Id='a1'");
-    await query("UPDATE dbo.Asins SET BuyBoxWin=NULL WHERE Id='bulk-1'");
+    const ownOffer=JSON.stringify([{isBuyBoxWinner:true,seller:'ETrade Online',sellerId:'A2AL6IVND0I91F'}]);
+    const foreignOffer=JSON.stringify([{isBuyBoxWinner:true,seller:'ETrade Online',sellerId:'OTHERSELLER1'}]);
+    await query("UPDATE dbo.Asins SET BuyBoxes=@own WHERE Id='a1'",{own:ownOffer});
+    await query("UPDATE dbo.Asins SET BuyBoxWin=1,BuyBoxes=@foreign WHERE Id='bulk-1'",{foreign:foreignOffer});
+    await query("UPDATE dbo.Asins SET BuyBoxWin=0,BuyBoxes=@own WHERE Id='bulk-12'",{own:ownOffer});
+    await query("UPDATE dbo.Asins SET BuyBoxWin=1,BuyBoxes='{invalid' WHERE Id='bulk-13'");
     const owned=[
       ['A1WYWER0W24N8S','Cocoblu Retail'],['A2AL6IVND0I91F','ETrade Online'],
       ['AJ6SIZC8YQDZX','Clicktech Retail Private Ltd'],['AXOGFIT0PZZ7G','RetailEZ Pvt Ltd']
@@ -591,7 +597,28 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     expect(exported.data.map(i=>i.catalogId).sort()).toEqual(['bulk-1','bulk-10']);
     await expect(svc.exportWorkspace({actorId:'worker',taskId:assigned.id,itemIds:[stale.id]})).rejects.toHaveProperty('status',400);
     await expect(svc.action(action(stale.id,rev,assigned.id))).rejects.toHaveProperty('status',409);
-    for(const i of exported.data)rev=(await svc.action(action(i.id,rev,assigned.id))).revision;
+    const editable=exported.data.find(i=>i.catalogId==='bulk-1');
+    const another=exported.data.find(i=>i.catalogId==='bulk-10');
+    const csv=['ASIN,Seller,Action,Suspected cause,Business outcome,Evidence confidence,Remarks',
+      [editable.asin,editable.sellerName,'ACTION_TAKEN','PRICE','OPEN','SUSPECTED','"Checked price, confirmed listing"'].join(','),
+      [stale.asin,stale.sellerName,'INVESTIGATING','PRICE','OPEN','SUSPECTED','Vendor owns this now'].join(','),
+      [another.asin,another.sellerId,'INVESTIGATING','PRICE','VERIFIED','SUSPECTED','Cannot create proof with a sheet'].join(',')
+    ].join('\r\n');
+    const bulk={actorId:'worker',taskId:assigned.id,requestId:'r5-sheet-csv',expectedRevision:String(rev),fileName:'actions.csv',fileBuffer:Buffer.from(csv)};
+    const saved=await svc.bulkUpdateFromSheet(bulk);
+    expect(saved).toMatchObject({updatedCount:1,errorCount:2,escalatedCount:0});
+    expect(saved.errors.map(e=>e.row)).toEqual([3,4]);
+    expect((await svc.bulkUpdateFromSheet(bulk)).replayed).toBe(true);
+    await expect(svc.bulkUpdateFromSheet({...bulk,fileBuffer:Buffer.from(csv.replace('Checked price','Revised price'))})).rejects.toHaveProperty('status',409);
+    expect((await svc.itemHistory({actorId:'worker',taskId:assigned.id,itemId:editable.id})).actions[0].note).toBe('Checked price, confirmed listing');
+    expect((await svc.itemHistory({actorId:'worker',taskId:assigned.id,itemId:stale.id})).actions).toHaveLength(0);
+    rev=saved.revision;
+    const XLSX=require('xlsx'),book=XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet([{ASIN:another.asin,Seller:another.sellerId,Remarks:'Investigating availability'}]),'Edits');
+    const excel=await svc.bulkUpdateFromSheet({...bulk,requestId:'r5-sheet-xlsx',expectedRevision:rev,fileName:'actions.xlsx',
+      fileBuffer:Buffer.from(XLSX.write(book,{type:'buffer',bookType:'xlsx'}))});
+    expect(excel).toMatchObject({updatedCount:1,errorCount:0,escalatedCount:0});
+    rev=excel.revision;
     const sealed=await svc.command(command('SUBMIT',rev,assigned.id));
     expect(sealed.jobCount).toBe(2);
     const stored=await rows('SELECT SnapshotJson FROM dbo.PemsR5BuyBoxSubmissions WHERE Id=@id',{id:sealed.submissionId});
@@ -622,3 +649,4 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     expect((await svc.command(command('SUBMIT',trustedRev,trusted.id))).jobCount).toBe(0);
   });
 });
+

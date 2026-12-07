@@ -5,11 +5,11 @@ const {requireSharedMinimum}=require('./evidenceStorage');
 const {assertAssignmentRouting}=require('./assignmentRouting');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
 
-const { randomUUID } = require('node:crypto');
+const { createHash,randomUUID } = require('node:crypto');
+const { gzipSync,gunzipSync } = require('node:zlib');
 const policy=require('./r5BuyBoxPolicy');
 const affected=require('./r5AffectedItems');
 const contracts=require('./canonicalContracts');
-const {isBuyBoxWinner}=require('../../utils/buyBoxUtils');
 const { makeAccess,assertCapability,assertTask,grant }=require('./currentAccess');
 const { makePersistence,error,invalid,conflict,missing,forbidden,pagination }=require('./corePersistence');
 const { makeControl }=require('../taskRuntimeControl');
@@ -283,8 +283,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
     const candidates=(await tx.request().input('task',sql.VarChar(50),row.Id).query(`
       SELECT TOP(2501) a.Id catalogId,a.SellerId sellerId,a.AsinCode asin,a.Brand brand,
         LEFT(CONVERT(nvarchar(max),a.AvailabilityStatus),200) availabilityStatus,TRY_CONVERT(decimal(18,2),a.CurrentPrice) currentPrice,
-          ${affected.uploadedPriceSql(catalogSchema,'a')} channelPrice,TRY_CONVERT(int,a.StockLevel) stockLevel,LEFT(CONVERT(nvarchar(max),a.Availability),200) availability,
-        a.SoldBy soldBy,a.BuyBoxes buyBoxes
+          ${affected.uploadedPriceSql(catalogSchema,'a')} channelPrice,TRY_CONVERT(int,a.StockLevel) stockLevel,LEFT(CONVERT(nvarchar(max),a.Availability),200) availability
       FROM dbo.Asins a JOIN dbo.PemsTaskBrands b ON b.SellerId=a.SellerId
         AND b.TaskInstanceId=@task
       JOIN dbo.Sellers s ON s.Id=b.SellerId
@@ -293,17 +292,9 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         AND LEN(a.AsinCode)=10 AND a.AsinCode NOT LIKE '%[^A-Z0-9]%'
         AND COALESCE(${affected.catalogOfferWinSql(catalogSchema,'a')},a.BuyBoxWin,0)=0
       ORDER BY a.SellerId,a.Id;`)).recordset;
-    // Exclude items where an authorized seller already holds the Buy Box — no issue to recover.
-    const filteredCandidates=candidates.filter(c=>{
-      try{
-        const boxes=JSON.parse(c.buyBoxes||'[]');
-        if(boxes.some(b=>b.isBuyBoxWinner&&isBuyBoxWinner(b.seller)))return false;
-      }catch{} // ignore malformed JSON; rely on BuyBoxWin column filter
-      return true;
-    });
-    if(filteredCandidates.length>2500)throw invalid('More than 2500 reported or unknown Buy Box issues. Split the seller assignment.');
-    await pinCatalog(tx,row.Id,filteredCandidates,scope.map(x=>({sellerId:x.sellerId,merchantIds:[]})),row.config.context);
-    return {checked:scope.reduce((n,x)=>n+Number(x.eligible),0),reportedOrUnknown:filteredCandidates.length,source:'RETAILOPS_CATALOG_SIGNAL_ONLY'};
+    if(candidates.length>2500)throw invalid('More than 2500 reported or unknown Buy Box issues. Split the seller assignment.');
+    await pinCatalog(tx,row.Id,candidates,scope.map(x=>({sellerId:x.sellerId,merchantIds:[]})),row.config.context);
+    return {checked:scope.reduce((n,x)=>n+Number(x.eligible),0),reportedOrUnknown:candidates.length,source:'RETAILOPS_CATALOG_SIGNAL_ONLY'};
   }
   async function assign({actorId,requestId,expectedRevision,versionId,assigneeId,reviewerId,sellerIds,dueAtUtc}, scheduled=null){
     assertAdmissionContext(scheduled,requestId);
@@ -470,6 +461,18 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         summary,items,filters:f,pagination:{page,limit,total},submitted,reviews,escalations,businessOutcome};
     });
   }
+  async function writeActions(tx,taskId,actorId,taskRevision,actions){
+    await tx.request().input('task',sql.VarChar(50),taskId).input('actor',sql.VarChar(50),actorId)
+      .input('revision',sql.Int,taskRevision).input('actions',sql.NVarChar(sql.MAX),JSON.stringify(actions)).query(`
+        INSERT dbo.PemsR5BuyBoxActions(Id,TaskInstanceId,ItemId,SuspectedCause,EvidenceLevel,
+          Disposition,Note,CaseReference,ActorId,TaskRevision)
+        SELECT id,@task,itemId,reason,evidenceLevel,disposition,note,caseReference,@actor,@revision
+        FROM OPENJSON(@actions) WITH(id varchar(50),itemId varchar(50),reason varchar(16),
+          evidenceLevel varchar(22),disposition varchar(18),note nvarchar(2000),caseReference nvarchar(180));
+        UPDATE i SET Remarks=a.note FROM dbo.PemsR5BuyBoxItems i
+        JOIN OPENJSON(@actions) WITH(itemId varchar(50),note nvarchar(2000)) a ON a.itemId=i.Id
+        WHERE i.TaskInstanceId=@task;`);
+  }
   async function action({actorId,taskId,requestId,expectedRevision,item}){
     const cmd=contracts.command({requestId,expectedRevision}),a=policy.action(item);
     // Require remark for cause of issue when recording an action
@@ -493,17 +496,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         throw conflict('Verified or excluded items cannot be silently rewritten.');
       await grantWrite(tx,sql,taskId);
       const actionId=generateId();
-      await tx.request().input('id',sql.VarChar(50),actionId).input('task',sql.VarChar(50),taskId)
-        .input('item',sql.VarChar(50),a.itemId).input('cause',sql.VarChar(16),a.reason)
-        .input('level',sql.VarChar(22),a.evidenceLevel).input('disposition',sql.VarChar(18),a.disposition)
-        .input('note',sql.NVarChar(2000),a.note).input('case',sql.NVarChar(180),a.caseReference)
-        .input('actor',sql.VarChar(50),user.Id)
-        .input('revision',sql.Int,row.ReplacementRevision+1).query(`
-        INSERT dbo.PemsR5BuyBoxActions(Id,TaskInstanceId,ItemId,SuspectedCause,EvidenceLevel,
-          Disposition,Note,CaseReference,ActorId,TaskRevision)
-        VALUES(@id,@task,@item,@cause,@level,@disposition,@note,@case,@actor,@revision);
-        -- Also update the Remarks field on the item with the cause of issue
-        UPDATE dbo.PemsR5BuyBoxItems SET Remarks = @note WHERE TaskInstanceId = @task AND Id = @item;`);
+      await writeActions(tx,taskId,user.Id,row.ReplacementRevision+1,[{...a,id:actionId}]);
       const next=await revision(tx,row,user.Id,row.Status,row.Status,'ACTION_RECORDED',
         {itemId:a.itemId,actionId,reason:a.reason,level:a.evidenceLevel,disposition:a.disposition});
       await revokeWrite(tx,sql,taskId);
@@ -681,154 +674,85 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
     // from the authorized snapshot are exported.
     return affected.exportFile(exported,format,taskId);
   }
-const OUTCOMES=['OPEN','VERIFIED','ESCALATED','EXCLUDED'];
-const DISPOSITIONS=['INVESTIGATING','ACTION_TAKEN','WAITING_SELLER','WAITING_MANAGER'];
-const CAUSES=['UNKNOWN','INVENTORY','PRICE','LISTING','ELIGIBILITY','FULFILLMENT','OTHER'];
-const EVIDENCE_LEVELS=['SUSPECTED','OBSERVED_CONDITION','EXTERNALLY_CONFIRMED'];
-
-async function bulkUpdateFromSheet({actorId,taskId,requestId,expectedRevision,fileBuffer,fileName}){
-  const cmd=contracts.command({requestId,expectedRevision});
-  const isXlsx=/\.xlsx?$/i.test(fileName||'');
-  const XLSX=require('xlsx');
-  let rows;
-  if(isXlsx){
-    const book=XLSX.read(fileBuffer,{type:'buffer'});
-    const sheet=book.Sheets[book.SheetNames[0]];
-    rows=XLSX.utils.sheet_to_json(sheet,{defval:null,raw:false});
-  } else {
-    const text=fileBuffer.toString('utf8');
-    const lines=text.split(/\r?\n/).filter(l=>l.trim().length>0);
-    if(lines.length<2)throw invalid('Sheet must contain a header row and at least one data row.');
-    const header=lines[0].split(',').map(h=>h.trim().replace(/^"|"$/g,''));
-    rows=lines.slice(1).map(line=>{
-      const vals=line.split(',').map(v=>v.trim().replace(/^"|"$/g,''));
-      const obj={};
-      header.forEach((h,i)=>{obj[h]=vals[i]||null;});
-      return obj;
+  async function bulkUpdateFromSheet({actorId,taskId,requestId,expectedRevision,fileBuffer,fileName}){
+    if(typeof expectedRevision==='string'&&/^\d+$/.test(expectedRevision))expectedRevision=Number(expectedRevision);
+    const cmd=contracts.command({requestId,expectedRevision});
+    if(!Buffer.isBuffer(fileBuffer)||!fileBuffer.length)throw invalid('Upload a CSV or Excel sheet.');
+    const XLSX=require('xlsx');
+    let rows,fullRange;
+    try{
+      const csv=/\.csv$/i.test(fileName||'');
+      const book=XLSX.read(csv?fileBuffer.toString('utf8'):fileBuffer,{
+        type:csv?'string':'buffer',raw:true,sheets:0,sheetRows:affected.MAX_ITEMS+2
+      });
+      const sheet=book.Sheets[book.SheetNames[0]];
+      fullRange=sheet['!fullref']||sheet['!ref'];
+      rows=XLSX.utils.sheet_to_json(sheet,{defval:null,raw:false});
+    }catch{throw invalid('The uploaded sheet could not be read.');}
+    if(!rows.length||rows.length>affected.MAX_ITEMS||(fullRange&&XLSX.utils.decode_range(fullRange).e.r>affected.MAX_ITEMS))
+      throw invalid('Upload a sheet with a header and up to 2500 data rows.');
+    if(!Object.hasOwn(rows[0],'ASIN')||!Object.hasOwn(rows[0],'Seller'))throw invalid('Sheet must include ASIN and Seller columns.');
+    return transaction('write',async tx=>{
+      const {user,row}=await authorized(tx,actorId,taskId,'execute');
+      const digest=createHash('sha256').update(fileBuffer).digest('hex');
+      const receipt=await db.receipt(tx,'R5_BULK_UPDATE',taskId,user.Id,cmd,{digest});
+      if(receipt.replay){
+        if(!receipt.replay.compressed)return receipt.replay;
+        return {...JSON.parse(gunzipSync(Buffer.from(receipt.replay.compressed,'base64')).toString('utf8')),replayed:true};
+      }
+      if(row.ReplacementRevision!==expectedRevision||row.Status!=='IN_PROGRESS')
+        throw conflict('Only current in-progress work can accept bulk updates.');
+      const schema=await affected.assertSchema(tx);
+      const {items}=await affected.read(tx,sql,taskId,affected.filters({}),{schema});
+      const bySeller=new Map();
+      for(const it of items){
+        if(!['OPEN','ESCALATED'].includes(it.outcome))continue;
+        for(const seller of new Set([it.sellerId,it.sellerName].filter(Boolean))){
+          const key=JSON.stringify([it.asin,seller]);
+          // Display names need not be unique. An ambiguous exported name cannot select a different seller's item.
+          bySeller.set(key,bySeller.has(key)?null:it);
+        }
+      }
+      const updated=[],errors=[],actions=[],seen=new Set();
+      for(const [index,line] of rows.entries()){
+        const field=(...keys)=>String(keys.map(k=>line[k]).find(v=>v!=null&&String(v).trim())??'').trim();
+        const asin=field('ASIN').toUpperCase(),seller=field('Seller');
+        try{
+          const it=bySeller.get(JSON.stringify([asin,seller]));
+          if(!it)throw invalid('No unique current affected item matches this ASIN and seller.');
+          const outcome=field('Business outcome','Outcome');
+          if(outcome&&outcome!==it.outcome)throw invalid('A spreadsheet cannot change the recorded business outcome.');
+          const a=policy.action({itemId:it.id,reason:field('Suspected cause','SuspectedCause')||'UNKNOWN',
+            disposition:field('Action','Disposition')||'INVESTIGATING',evidenceLevel:field('Evidence confidence','EvidenceLevel')||'SUSPECTED',
+            note:field('Remarks'),caseReference:field('Support case','CaseReference')||null});
+          if(seen.has(it.id))throw invalid('This affected item already has an action in this sheet.');
+          seen.add(it.id);
+          actions.push({...a,id:generateId()});
+          updated.push({asin,seller,itemId:it.id,outcome:it.outcome,disposition:a.disposition,cause:a.reason});
+        }catch(err){
+          if(err.status!==400)throw err;
+          errors.push({row:line.__rowNum__==null?index+2:line.__rowNum__+1,asin:asin.slice(0,50),seller:seller.slice(0,200),error:err.message});
+        }
+      }
+      let next=row.ReplacementRevision;
+      if(actions.length){
+        await grantWrite(tx,sql,taskId);
+        await writeActions(tx,taskId,user.Id,next+1,actions);
+        next=await revision(tx,row,user.Id,row.Status,row.Status,'BULK_UPDATE',{updatedCount:updated.length,errorCount:errors.length});
+        await revokeWrite(tx,sql,taskId);
+      }
+      const result={taskId,status:row.Status,revision:next,updatedCount:updated.length,escalatedCount:0,
+        errorCount:errors.length,updated,escalated:[],errors};
+      // SQL receipts have a 512 KiB UTF-16 limit. Keep the complete row-level
+      // report available on an idempotent retry, including for larger task sheets.
+      const json=JSON.stringify(result);
+      const stored=Buffer.byteLength(json,'utf16le')<=524288?result:{compressed:gzipSync(json).toString('base64')};
+      if(stored.compressed&&Buffer.byteLength(JSON.stringify(stored),'utf16le')>524288)throw invalid('The bulk result is too large. Split the sheet and upload it again.');
+      await db.putReceipt(tx,'R5_BULK_UPDATE',taskId,user.Id,cmd,receipt.payloadHash,stored);
+      return result;
     });
   }
-  if(!rows.length)throw invalid('No data rows found in the sheet.');
-
-  // Required columns
-  const requiredCols=['ASIN','Seller'];
-  const missingCols=requiredCols.filter(c=>!rows[0]||!(c in rows[0]));
-  if(missingCols.length)throw invalid('Sheet must include columns: '+missingCols.join(', '));
-
-  return transaction('write',async tx=>{
-    const {user,row}=await authorized(tx,actorId,taskId,'execute');
-    const receipt=await db.receipt(tx,'R5_BULK_UPDATE',taskId,user.Id,cmd);
-    if(receipt.replay)return receipt.replay;
-    if(row.ReplacementRevision!==expectedRevision||row.Status!=='IN_PROGRESS')
-      throw conflict('Only current in-progress work can accept bulk updates.');
-
-    // Load all items for this task into a map keyed by ASIN|SellerId
-    const items=(await tx.request().input('task',sql.VarChar(50),taskId).query(`
-      SELECT i.Id,i.AsinCode,i.SellerId,i.Outcome,i.Remarks,i.Disposition,i.SuspectedCause,
-             i.CaseReference,i.EvidenceLevel,i.TaskInstanceId
-      FROM dbo.PemsR5BuyBoxItems i WHERE i.TaskInstanceId=@task`)).recordset;
-    const itemMap=new Map();
-    for(const it of items)itemMap.set(`${it.AsinCode}|${it.SellerId}`,it);
-
-    const updated=[];const errors=[];const escalated=[];
-    const now=new Date();const nextRev=row.ReplacementRevision+1;
-
-    for(let ri=0;ri<rows.length;ri++){
-      const r=rows[ri];
-      const asin=(r.ASIN||'').trim();
-      const seller=(r.Seller||'').trim();
-      if(!asin||!seller){errors.push({row:ri+2,asin,seller,error:'ASIN and Seller are required'});continue;}
-      const key=`${asin}|${seller}`;
-      const it=itemMap.get(key);
-      if(!it){errors.push({row:ri+2,asin,seller,error:'Item not found in this task'});continue;}
-
-      const remarks=(r.Remarks||'').trim()||null;
-      const disposition=(r.Action||r.Disposition||'').trim()||'INVESTIGATING';
-      const cause=(r['Suspected cause']||r.SuspectedCause||'UNKNOWN').trim()||'UNKNOWN';
-      const outcome=(r['Business outcome']||r.Outcome||'').trim()||'OPEN';
-      const caseRef=(r['Support case']||r.CaseReference||'').trim()||null;
-      const evidence=(r['Evidence confidence']||r.EvidenceLevel||'SUSPECTED').trim()||'SUSPECTED';
-
-      if(!DISPOSITIONS.includes(disposition))errors.push({row:ri+2,asin,seller,error:`Invalid disposition '${disposition}'`});
-      if(!CAUSES.includes(cause))errors.push({row:ri+2,asin,seller,error:`Invalid cause '${cause}'`});
-      if(!OUTCOMES.includes(outcome))errors.push({row:ri+2,asin,seller,error:`Invalid outcome '${outcome}'`});
-      if(!EVIDENCE_LEVELS.includes(evidence))errors.push({row:ri+2,asin,seller,error:`Invalid evidence '${evidence}'`});
-      if(remarks&&remarks.length<5)errors.push({row:ri+2,asin,seller,error:'Remarks must be at least 5 characters'});
-      if(errors.some(e=>e.row===ri+2))continue;
-
-      // Update the item
-      await tx.request()
-        .input('id',sql.VarChar(50),it.Id)
-        .input('remarks',sql.NVarChar(2000),remarks)
-        .input('disposition',sql.NVarChar(50),disposition)
-        .input('cause',sql.NVarChar(50),cause)
-        .input('outcome',sql.NVarChar(50),outcome)
-        .input('caseRef',sql.NVarChar(180),caseRef)
-        .input('evidence',sql.NVarChar(50),evidence)
-        .input('actor',sql.VarChar(50),user.Id)
-        .input('revision',sql.Int,nextRev)
-        .query(`
-        UPDATE dbo.PemsR5BuyBoxItems SET
-          Remarks=ISNULL(@remarks,Remarks),
-          Disposition=@disposition,
-          SuspectedCause=@cause,
-          Outcome=@outcome,
-          CaseReference=ISNULL(@caseRef,CaseReference),
-          EvidenceLevel=@evidence,
-          UpdatedAt=dbo.GetEnvDate()
-        WHERE Id=@id`);
-
-      // Create audit action
-      const actionId=generate();
-      await tx.request()
-        .input('id',sql.VarChar(50),actionId)
-        .input('task',sql.VarChar(50),taskId)
-        .input('item',sql.VarChar(50),it.Id)
-        .input('cause',sql.VarChar(50),cause)
-        .input('level',sql.NVarChar(22),evidence)
-        .input('disposition',sql.NVarChar(50),disposition)
-        .input('note',sql.NVarChar(2000),remarks||'Bulk sheet update')
-        .input('case',sql.NVarChar(180),caseRef)
-        .input('actor',sql.VarChar(50),user.Id)
-        .input('revision',sql.Int,nextRev)
-        .query(`
-        INSERT dbo.PemsR5BuyBoxActions(Id,TaskInstanceId,ItemId,SuspectedCause,EvidenceLevel,
-          Disposition,Note,CaseReference,ActorId,TaskRevision)
-        VALUES(@id,@task,@item,@cause,@level,@disposition,@note,@case,@actor,@revision)`);
-
-      updated.push({asin,seller,itemId:it.Id,outcome,disposition,cause});
-
-      // Escalate unresolved items (still OPEN or ESCALATED without verified/excluded outcome)
-      if(outcome==='OPEN'||outcome==='ESCALATED'){
-        const escId=generate();
-        await tx.request()
-          .input('id',sql.VarChar(50),escId)
-          .input('task',sql.VarChar(50),taskId)
-          .input('item',sql.VarChar(50),it.Id)
-          .input('submission',sql.VarChar(50),null)
-          .input('reason',sql.NVarChar(200),`Unresolved after bulk update: ${disposition} / ${cause}`)
-          .input('reviewer',sql.VarChar(50),null)
-          .input('queue',sql.NVarChar(100),row.config.fallbackQueue||'OPERATIONS_ESCALATION')
-          .input('details',sql.NVarChar(sql.MAX),JSON.stringify({source:'BULK_SHEET_UPDATE',asin,seller,outcome,disposition,cause,remarks}))
-          .query(`
-          INSERT dbo.PemsR5Escalations(Id,TaskInstanceId,ItemId,SubmissionId,Reason,ReviewerId,FallbackQueue,DetailsJson,CreatedAtUtc)
-          VALUES(@id,@task,@item,NULL,@reason,NULL,@queue,@details,dbo.GetEnvDate())`);
-        escalated.push({asin,seller,itemId:it.Id});
-      }
-    }
-
-    const next=await revision(tx,row,user.Id,row.Status,row.Status,'BULK_UPDATE',
-      {updatedCount:updated.length,escalatedCount:escalated.length,errorCount:errors.length});
-
-    await revokeWrite(tx,sql,taskId);
-    return {
-      taskId,status:row.Status,revision:next,
-      updatedCount:updated.length,escalatedCount:escalated.length,errorCount:errors.length,
-      updated,escalated,errors
-    };
-  });
-}
-
-return {status,publish,publishedPolicy,assign,list,workspace,action,command,review,itemHistory,exportWorkspace,bulkUpdateFromSheet};
+  return {status,publish,publishedPolicy,assign,list,workspace,action,command,review,itemHistory,exportWorkspace,bulkUpdateFromSheet};
 }
 
 let live;
