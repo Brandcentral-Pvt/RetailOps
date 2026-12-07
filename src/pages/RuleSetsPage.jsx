@@ -1,6 +1,8 @@
 import { Spinner } from '@/components/Spinner';
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useAuth } from '../contexts/AuthContext';
+import { TaskAutomationRules } from '../modules/tasks/pages/RecurringTasksPage';
 import { message } from 'antd';
 import {
   Button, Input, Select, Tag, Tooltip,
@@ -86,7 +88,7 @@ const parseRules = (raw) => {
   }
 };
 
-const RuleSetsPage = () => {
+const LegacyRulesets = ({canTaskRules,onTaskRules}) => {
   const navigate = useNavigate();
   const [rulesets, setRulesets] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -518,10 +520,11 @@ const RuleSetsPage = () => {
               <h2 className="rulesets-toolbar__title">Automation Rules</h2>
               <Tag color="green" className="rulesets-env-badge">PRODUCTION</Tag>
             </div>
-            <p className="rulesets-toolbar__subtitle">Rules for listing quality, pricing, inventory alerts &amp; task creation</p>
+            <p className="rulesets-toolbar__subtitle">Existing ASIN rules for listing quality, pricing and alerts</p>
           </div>
         </div>
         <div className="rulesets-toolbar__right">
+          {canTaskRules&&<Button type="primary" icon={<Zap size={14}/>} onClick={onTaskRules}>Automatic task rules</Button>}
           <Tooltip title="Board view">
             <Button
               type="text"
@@ -890,4 +893,14 @@ const RuleSetsPage = () => {
   );
 };
 
-export default RuleSetsPage;
+export default function RuleSetsPage(){
+ const {hasPermission}=useAuth();
+ const navigate=useNavigate(),[params,setParams]=useSearchParams();
+ const canTaskRules=['rules_view','rules_manage','tasks_view','tasks_manage'].every(hasPermission);
+ const openTaskRules=()=>setParams({view:'task-automation'});
+ if(params.get('view')==='task-automation')return <div className="rulesets-page">
+  <div className="rulesets-toolbar"><div className="rulesets-toolbar__heading"><h2 className="rulesets-toolbar__title">Task automation rules</h2><p className="rulesets-toolbar__subtitle">Generate tasks from published workflows using the approved business calendar.</p></div><div className="rulesets-toolbar__right"><Button onClick={()=>setParams({view:'asin-rules'})}>ASIN rules</Button>{canTaskRules&&<Button onClick={()=>navigate('/tasks/operations')}>View generated tasks</Button>}</div></div>
+  {canTaskRules?<><Alert type="info" showIcon message="Connected to the Tasks module" description="These rules use the same approved schedules and task history as Tasks. Existing ASIN rule actions are not automatically migrated. Only supported conditions are available; external reports must already be configured where required."/><TaskAutomationRules/></>:<Alert type="error" showIcon message="Current rule and task management permissions required."/>}
+ </div>;
+ return <LegacyRulesets canTaskRules={canTaskRules} onTaskRules={openTaskRules}/>;
+}
