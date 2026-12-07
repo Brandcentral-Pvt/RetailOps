@@ -75,3 +75,42 @@ test('R34 affected seller selection never widens the approved seller scope',()=>
  assert.deepEqual(affectedSellerIds(['s1'],[]),[]);
  assert.throws(()=>affectedSellerIds(['s1'],[{sellerId:'unapproved'}]),/unapproved seller/);
 });
+
+test('R37 named task automation pins approved trigger without changing historical schedule serialization',()=>{
+ const {hash}=require('../services/tasks/canonicalContracts');
+ const old=rules.normalizedInput(input('BUY_BOX_RECOVERY'),'BUY_BOX_RECOVERY');
+ assert.equal(Object.hasOwn(old,'taskRule'),false);
+ assert.equal(hash(old),hash(rules.normalizedInput(old,'BUY_BOX_RECOVERY')));
+ const rule={name:'Daily Buy Box check',trigger:'NO_OPEN_TASK'};
+ const result=build('BUY_BOX_RECOVERY',{taskRule:rule});
+ assert.deepEqual(result.config.taskRule,rule);
+ assert.notEqual(hash(result.config),hash(old));
+ assert.equal(result.slots[0].requestId,build('BUY_BOX_RECOVERY').slots[0].requestId);
+ const inventory=build('OOS_REPLENISHMENT',{taskRule:{name:'New stock issue',trigger:'OPEN_OOS'}});
+ assert.deepEqual(inventory.config.extras,{onlyAffected:true});
+ assert.deepEqual(rules.normalizedInput(inventory.config,'OOS_REPLENISHMENT'),inventory.config);
+ for(const taskRule of [{name:'Wrong trigger',trigger:'OPEN_OOS'},{name:'Arbitrary SQL',trigger:'SQL'},{name:'x',trigger:'SCHEDULED'},{name:'Injected',trigger:'SCHEDULED',query:'SELECT *'}])assert.throws(()=>build('BUY_BOX_RECOVERY',{taskRule}));
+ assert.throws(()=>build('OOS_REPLENISHMENT',{taskRule:{name:'Wrong mode',trigger:'SCHEDULED'}}));
+});
+test('R37 named rules require both effective rules grants while existing schedules remain compatible',()=>{
+ const {assertRuleManager}=require('../services/tasks/taskAutomationPolicy');
+ const config={taskRule:{name:'Daily work',trigger:'SCHEDULED'}};
+ assert.doesNotThrow(()=>assertRuleManager({Id:'admin',permissions:['tasks_manage']},{}));
+ for(const permissions of [['tasks_manage'],['rules_view'],['rules_manage']])assert.throws(()=>assertRuleManager({Id:'admin',permissions},config),{status:403});
+ assert.doesNotThrow(()=>assertRuleManager({Id:'admin',permissions:['rules_view','rules_manage']},config));
+});
+test('R37 conditions use exact scope and defer when open work or duplicate rule dates exist',async()=>{
+ const {hasOpenWork,assertNoRuleOverlap,assertAspSource}=require('../services/tasks/taskAutomationPolicy');
+ const sql={VarChar:()=>0,NVarChar:()=>0,Bit:0,DateTime2:()=>0,MAX:-1};
+ const fixture=rows=>{const params={};let statement;const req={input:(k,t,v)=>{params[k]=v;return req;},query:async q=>{statement=q;return {recordset:rows};}};return {tx:{request:()=>req},params,statement:()=>statement};};
+ const seller=fixture([{present:1}]);assert.equal(await hasOpenWork(seller.tx,sql,{profileKey:'BUY_BOX_RECOVERY',sellerIds:['s1']}),true);
+ assert.equal(seller.params.profile,'BUY_BOX_RECOVERY');assert.equal(seller.params.sellers,'["s1"]');assert.match(seller.statement(),/PemsTaskBrands/);
+ const team=fixture([]);assert.equal(await hasOpenWork(team.tx,sql,{profileKey:'MANAGEMENT_REQUEST',sellerIds:[],teamId:'team1'}),false);assert.match(team.statement(),/PemsTaskInternalScopes/);
+ const data={profileKey:'BUY_BOX_RECOVERY',config:{sellerIds:['s1'],taskRule:{name:'Daily work',trigger:'SCHEDULED'}},slots:[{localDate:'2026-12-08'}]};
+ await assert.rejects(assertNoRuleOverlap(seller.tx,sql,data),{status:409});
+ assert.equal(seller.params.dates,'["2026-12-08"]');
+ await assert.doesNotReject(assertNoRuleOverlap(team.tx,sql,data));
+ await assert.rejects(assertAspSource(team.tx,sql,{versionId:'v1',sellerIds:['s1']},new Date()),{status:409});
+ await assert.rejects(assertAspSource(fixture([{sellerId:'s1',n:201}]).tx,sql,{versionId:'v1',sellerIds:['s1']},new Date()),{status:409});
+ await assert.doesNotReject(assertAspSource(fixture([{sellerId:'s1',n:1}]).tx,sql,{versionId:'v1',sellerIds:['s1']},new Date()));
+});
