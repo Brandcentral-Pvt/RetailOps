@@ -7,12 +7,12 @@ function makeRepository({sql,db,authorize,portfolio}){
  const req=(tx,id)=>tx.request().input('id',sql.VarChar(50),id);
  const shape=r=>({id:r.Id,state:r.State,revision:r.Revision,draftVersion:r.DraftVersion,publishedVersion:r.PublishedVersion,createdBy:r.CreatedBy,createdAtUtc:r.CreatedAtUtc,updatedAtUtc:r.UpdatedAtUtc,executionEnabled:false});
  async function ready(tx){
-  const r=(await tx.request().query("SELECT CASE WHEN OBJECT_ID('dbo.RulesV2Rules','U') IS NOT NULL AND OBJECT_ID('dbo.RulesV2Versions','U') IS NOT NULL AND OBJECT_ID('dbo.RulesV2Audit','U') IS NOT NULL AND OBJECT_ID('dbo.RulesV2Receipts','U') IS NOT NULL AND (SELECT COUNT(*) FROM sys.triggers WHERE is_disabled=0 AND name IN('TR_RulesV2Versions_Immutable','TR_RulesV2Audit_Immutable','TR_RulesV2Receipts_Immutable','TR_RulesV2Rules_Guard'))=4 THEN 1 ELSE 0 END ready")).recordset[0];
+  const r=(await tx.request().query("SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.SchemaMigrations WHERE Name='149_rules_v2_lifecycle.js') AND OBJECT_ID('dbo.RulesV2Rules','U') IS NOT NULL AND OBJECT_ID('dbo.RulesV2Versions','U') IS NOT NULL AND OBJECT_ID('dbo.RulesV2Audit','U') IS NOT NULL AND OBJECT_ID('dbo.RulesV2Receipts','U') IS NOT NULL AND (SELECT COUNT(*) FROM sys.triggers WHERE is_disabled=0 AND name IN('TR_RulesV2Versions_Immutable','TR_RulesV2Audit_Immutable','TR_RulesV2Receipts_Immutable','TR_RulesV2Rules_Guard'))=4 THEN 1 ELSE 0 END ready")).recordset[0];
   if(r?.ready!==1)throw Object.assign(new Error('Rules lifecycle migration is unavailable.'),{status:503});
  }
  async function version(tx,id,n){
   const r=(await req(tx,id).input('version',sql.Int,n).query('SELECT * FROM dbo.RulesV2Versions WHERE RuleId=@id AND Version=@version')).recordset[0];
-  if(!r)throw Object.assign(new Error('Rule version unavailable.'),{status:503});
+  if(!r)throw missing();
   return {version:r.Version,config:l.decode(r),hash:r.ConfigHash,createdBy:r.CreatedBy,createdAtUtc:r.CreatedAtUtc};
  }
  async function load(tx,user,id,lock=false){
