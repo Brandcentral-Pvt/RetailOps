@@ -92,7 +92,7 @@ async function read(tx,sql,taskId,f,{page=null,ids=null}={}){
  }
  const rows=(await q().query(base+'SELECT TOP(2501) * FROM items WHERE '+where+order+';')).recordset;
  if(rows.length>MAX_ITEMS)throw conflict('Affected ASIN export exceeds the task limit. Narrow the filters.');
- if(ids&&rows.length!==ids.length)throw invalid('Some selected ASINs no longer match this task and filters. Refresh and select again.');
+ if(ids&&(rows.length!==ids.length||rows.some(row=>!ids.includes(row.id))))throw invalid('Some selected ASINs no longer match this task and filters. Refresh and select again.');
  return {items:rows.map(shape),total:rows.length};
 }
 async function summary(tx,sql,taskId){
