@@ -25,7 +25,8 @@ function sendExport(req,res,file){
   else if(file.format==='json'&&Array.isArray(file.data))bytes=JSON.stringify(file.data,null,2);
   else if(file.format==='csv'&&typeof file.data==='string')bytes=file.data;
   else throw new Error('Invalid Buy Box export result.');
-  return res.attachment('buybox-'+req.params.taskId+'.'+file.format).type(mime[file.format]).send(bytes);
+  const filename='buybox-'+req.params.taskId+'.'+file.format;
+  return res.set('Content-Disposition',`attachment; filename="${filename}"`).type(mime[file.format]).send(bytes);
 }
 const run=(callback,respond=sendResult)=>async(req,res)=>{
   try{
