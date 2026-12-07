@@ -6,8 +6,20 @@ const {auth,requirePermission}=require('../../middleware/auth');
 const service=require('../../services/tasks/r5BuyBoxService');
 const {invalid,normalizeError}=require('../../services/tasks/corePersistence');
 const {FILTERS}=require('../../services/tasks/r5AffectedItems');
+const multer=require('multer');
 const view=requirePermission('tasks_view'),execute=requirePermission('tasks_execute');
 const approve=requirePermission('tasks_approve'),manage=requirePermission('tasks_manage');
+
+const upload=multer({
+  storage:multer.memoryStorage(),
+  limits:{fileSize:20*1024*1024},
+  fileFilter:(req,file,cb)=>{
+    const ext=(file.originalname||'').toLowerCase();
+    if(ext.endsWith('.csv')||ext.endsWith('.xlsx')||ext.endsWith('.xls'))cb(null,true);
+    else cb(new Error('Only Excel (.xlsx, .xls) and CSV files are accepted'),false);
+  }
+});
+
 router.use((req,res,next)=>{res.set('Cache-Control','private, no-store');next();},auth);
 const strict=(data,keys)=>{
   if(!data||typeof data!=='object'||Array.isArray(data)||Object.keys(data).some(x=>!keys.includes(x))
@@ -94,4 +106,13 @@ router.post('/tasks/:taskId/export',view,run((req,actorId)=>{
 }));
 // Deliberately NO HTTP endpoint that can assert trusted Featured Offer proof.
 // Only an explicitly approved, server-held provider adapter may generate it.
+router.post('/tasks/:taskId/bulk-update',view,execute,upload.single('bulkFile'),run((req,actorId)=>{
+  query(req,[]);
+  if(!req.file)throw invalid('No file uploaded. Use form field "bulkFile".');
+  return service.bulkUpdateFromSheet({
+    actorId,taskId:req.params.taskId,
+    requestId:req.body.requestId,expectedRevision:req.body.expectedRevision,
+    fileBuffer:req.file.buffer,fileName:req.file.originalname
+  });
+}));
 module.exports=router;

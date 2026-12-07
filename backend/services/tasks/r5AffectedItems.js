@@ -2,6 +2,7 @@
 const {invalid,conflict,error}=require('./corePersistence');
 const {id}=require('./canonicalContracts');
 const {CAUSES,DISPOSITIONS}=require('./r5BuyBoxPolicy');
+const {isBuyBoxWinner}=require('../../utils/buyBoxUtils');
 const FILTERS=['sellerId','outcome','search','cause','disposition','proofStatus','stock'];
 const OUTCOMES=['OPEN','VERIFIED','ESCALATED','EXCLUDED'];
 const PROOFS=['PENDING','VERIFIED','UNAVAILABLE','NOT_VERIFIED','NOT_REQUIRED'];
@@ -91,7 +92,8 @@ const projection=schema=>[
  "WHEN i.Outcome='ESCALATED' AND e.Reason='VERIFICATION_UNAVAILABLE' THEN 'UNAVAILABLE'",
  "WHEN i.Outcome='ESCALATED' THEN 'NOT_VERIFIED' ELSE 'PENDING' END proofStatus,",
  "a.Id actionId,a.SuspectedCause suspectedCause,a.EvidenceLevel evidenceLevel,a.Disposition disposition,a.Note note,a.CaseReference caseReference,a.CreatedAtUtc actionAt,",
- "j.State verificationState,j.AttemptCount attemptCount,j.LastDiagnostic diagnostic,j.DeadlineAtUtc verificationDeadline",
+   "j.State verificationState,j.AttemptCount attemptCount,j.LastDiagnostic diagnostic,j.DeadlineAtUtc verificationDeadline,",
+  "catalog.BuyBoxes buyBoxes",
  "FROM dbo.PemsR5BuyBoxItems i",
  "JOIN dbo.PemsTaskCatalogItems c ON c.Id=i.Id AND c.TaskInstanceId=i.TaskInstanceId AND c.SellerId=i.SellerId AND c.CatalogId=i.CatalogId AND c.AsinCode=i.AsinCode AND c.Marketplace=i.Marketplace",
  "JOIN dbo.PemsTaskBrands b ON b.TaskInstanceId=i.TaskInstanceId AND b.SellerId=i.SellerId AND b.MarketplaceSnapshot=i.Marketplace",
@@ -118,7 +120,8 @@ const where=[
  "(@proofStatus='' OR proofStatus=@proofStatus)",
  "(@stock='' OR (@stock='IN_STOCK' AND stockLevel>0) OR (@stock='OUT_OF_STOCK' AND stockLevel=0) OR (@stock='UNKNOWN' AND (stockLevel IS NULL OR stockLevel<0)))",
  "(@search='' OR CHARINDEX(@search,asin)>0 OR CHARINDEX(@search,COALESCE(sku,''))>0 OR CHARINDEX(@search,COALESCE(brand,''))>0 OR CHARINDEX(@search,COALESCE(sellerName,''))>0 OR CHARINDEX(@search,COALESCE(productTitle,''))>0)",
- "(@selected=0 OR id IN(SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@ids)))"
+ "(@selected=0 OR id IN(SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@ids)))",
+   "NOT EXISTS(SELECT 1 FROM OPENJSON(ISNULL(catalog.BuyBoxes,'[]')) WITH(isBuyBoxWinner bit '$.isBuyBoxWinner',seller nvarchar(200) '$.seller') obb WHERE obb.isBuyBoxWinner=1 AND obb.seller IN('Cocoblu Retail','Cocblu Retail','Cocoblu','Cocblu','Cocoblu Retail Private Limited','Cocblu Retail Private Limited','Cocoblu Retail India','Cocblu Retail India','Cocoblu India','Clicktech Retail Private Ltd','Clicktech Retail','Clicktech India','RetailEZ Pvt Ltd','RetailEZ Private Limited','RetailEZ India','ETrade Pvt Ltd','ETrade Private Limited','Appario Retail','Appario','ETrade Online'))"
 ].join(' AND ');
 const order=" ORDER BY sellerName,sellerId,asin,id";
 function request(tx,sql,taskId,f,ids=null){

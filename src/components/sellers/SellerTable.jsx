@@ -91,9 +91,10 @@ export default function SellerTable({ sellers, loading, error, total, page, limi
       },
     },
     {
-      title: 'LAST SYNC', key: 'lastScraped', dataIndex: 'lastScraped', width: 200, ...sorted('lastScraped'),
+      title: 'LAST SYNC', key: 'lastSyncAt', dataIndex: 'lastSyncAt', width: 200, ...sorted('lastSyncAt'),
       render: (value, seller) => {
-        const record = recordedDate(value);
+        const syncValue = seller.lastSyncAt ?? seller.lastScraped;
+        const record = recordedDate(syncValue);
         return <div className={styles.syncCell}>
           <span>{record.date}</span>
           <small>{syncingIds.has(seller._id) ? 'Requesting catalog sync' : record.time ? `${record.time} recorded` : 'No recorded sync'}</small>

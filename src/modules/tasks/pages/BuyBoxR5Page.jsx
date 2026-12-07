@@ -7,7 +7,7 @@ import {Alert,Button,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
 import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card} from '../components/TaskWorkspaceUi';
 import {useAuth} from '../../../contexts/AuthContext';
 import {useNavigate,useSearchParams} from 'react-router-dom';
-import {ArrowLeft,CheckCircle2,ClipboardList,RefreshCw,ShieldCheck,AlertTriangle,Search,Settings2,Download} from 'lucide-react';
+import {ArrowLeft,CheckCircle2,ClipboardList,RefreshCw,ShieldCheck,AlertTriangle,Search,Settings2,Download,Upload} from 'lucide-react';
 import tasksApi,{affectedExportBlob} from '../services/tasksApi';
 import './r5BuyBox.css';
 
@@ -187,6 +187,7 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
   const [error,setError]=useState(null),[selectedId,setSelectedId]=useState(null);
   const [filters,setFilters]=useState(emptyFilters),[searchText,setSearchText]=useState(''),[page,setPage]=useState(1),[limit,setLimit]=useState(50);
   const [checked,setChecked]=useState([]),[format,setFormat]=useState('xlsx'),[exporting,setExporting]=useState(false),[exportError,setExportError]=useState('');
+  const [bulkFile,setBulkFile]=useState(null),[bulkLoading,setBulkLoading]=useState(false),[bulkResult,setBulkResult]=useState(null),[bulkError,setBulkError]=useState('');
   const [feedback,setFeedback]=useState(''),[loadedKey,setLoadedKey]=useState(null);
   const requestKey=JSON.stringify([id,page,limit,filters]),readRef=useRef(null),exportRef=useRef(null),sequence=useRef(0);
   const deny=useCallback(()=>{sequence.current++;readRef.current?.abort();exportRef.current?.abort();setDetail(null);setLoadedKey(null);setChecked([]);setSelectedId(null);setExporting(false);onDenied();},[onDenied]);
@@ -223,6 +224,20 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
       if(!c.signal.aborted)saveAffectedFile(result.data);
     }catch(e){if(!c.signal.aborted){if(isRevoked(e))deny();else setExportError(e.message||'Unable to export affected ASINs.');}}
     finally{if(exportRef.current===c){exportRef.current=null;if(!c.signal.aborted)setExporting(false);}}
+  };
+  const handleBulkUpload=async()=>{
+    if(!bulkFile||bulkLoading)return;
+    const formData=new FormData();formData.append('bulkFile',bulkFile);
+    formData.append('requestId',exactId());
+    formData.append('expectedRevision',detail?.task?.revision||0);
+    setBulkLoading(true);setBulkError('');setBulkResult(null);
+    try{
+      const result=await tasksApi.r5BulkUpdate(id,formData);
+      setBulkResult(result.data);
+      await load();
+    }catch(e){
+      if(isRevoked(e))deny();else setBulkError(e.message||'Bulk update failed.');
+    }finally{setBulkLoading(false);setBulkFile(null);}
   };
   const task=detail?.task,canWork=mode==='employee'&&['ASSIGNED','ACCEPTED','IN_PROGRESS','REWORK'].includes(task?.status);
   const canReview=mode==='review'&&task?.status==='SUBMITTED'&&Boolean(detail?.submitted);
@@ -312,6 +327,18 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
           <Button type="primary" icon={<Download size={14}/>} loading={exporting} disabled={!current||loading||exporting||!(detail.pagination?.total>0)} onClick={()=>download(false)}>Export filtered</Button></div>
         </div>
         {exportError&&<Alert type="error" showIcon message={exportError}/>}
+        {canWork&&task.status==='IN_PROGRESS'&&<section className="r5-section"><h3>Bulk update from sheet</h3>
+          <p>Download the affected ASIN sheet, complete remedy entries offline, then upload to auto-update remarks and escalate unresolved items.</p>
+          <div className="r5-row r5-row--between">
+            <div className="r5-upload-zone">
+              <Input type="file" accept=".csv,.xlsx,.xls" onChange={e=>setBulkFile(e.target.files?.[0])} disabled={bulkLoading}/>
+              {bulkFile&&<span className="r5-muted" style={{marginLeft:8}}>{bulkFile.name}</span>}
+            </div>
+            <Button type="primary" icon={<Upload size={14}/>} loading={bulkLoading} disabled={!bulkFile||bulkLoading||!current} onClick={handleBulkUpload}>Apply sheet updates</Button>
+          </div>
+          {bulkError&&<Alert type="error" showIcon message={bulkError}/>}
+          {bulkResult&&<Alert type="success" showIcon message={`Bulk update complete: ${bulkResult.updatedCount} items updated, ${bulkResult.escalatedCount} escalated, ${bulkResult.errorCount} errors.`} description={bulkResult.errors?.slice(0,5).map(e=>`Row ${e.row}: ${e.error}`).join('\n')||undefined}/>}
+        </section>}
       </div>
       <div className="r5-table-wrap"><Table size="small" rowKey="id" columns={columns} dataSource={current?detail.items:[]} loading={loading}
         rowSelection={{fixed:true,preserveSelectedRowKeys:true,selectedRowKeys:checked,onChange:keys=>setChecked(keys),getCheckboxProps:()=>({disabled:exporting||!current||loading})}}
