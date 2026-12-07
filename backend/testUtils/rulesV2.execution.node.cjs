@@ -19,7 +19,7 @@ const result = { evaluated: 1, matched: 1, unmatched: 0, unknown: 0,
     verdict: 'MATCHED', evidence: { stock: 0 }, action: 'REPORT' }],
   metadata: { source: 'STORED_CATALOG', temporal: 'current', timeZone: 'Asia/Kolkata', liveProof: false } };
 
-function fixture() {
+function fixture(automatic) {
   const control = { rejectEvaluation: null, loseCommit: null, beforeEvaluation: null, afterCommit: null,
     grants: new Set(['AMAZON_CATALOG', 'AMAZON_ADS']), canRead: true, canManage: true, sellersActive: true };
   const rule = { Id: ruleId, State: 'ACTIVE', Revision: 3, LastActivationRevision: 3, DraftVersion: 1, PublishedVersion: 1 };
@@ -123,7 +123,7 @@ function fixture() {
       return { items: rows.slice((page - 1) * limit, page * limit), pagination: { page, limit, total: rows.length } };
     },
   };
-  const engine = makeExecution({ sql: {}, db, store, authorize, portfolio, allowedSources: () => [...control.grants],
+  const engine = makeExecution({ sql: {}, db, store, automatic, authorize, portfolio, allowedSources: () => [...control.grants],
     loadRule, loadVersion, generateId: () => 'id-' + nextId++,
     evaluateRun: async (_tx, _sql, config, now) => {
       evaluated.push({ config, now });
@@ -323,4 +323,43 @@ test('history refuses evidence if the pinned version hash disagrees with the rec
   const request = { actorId, ruleId, runId: run.id, page: 1, limit: 10 };
   await assert.rejects(f.engine.getRun(request), { status: 503 });
   await assert.rejects(f.engine.getRunItems(request), { status: 503 });
+});
+
+test('automatic admission survives a lost acknowledgement and a draft edit with one canonical run', async () => {
+  const occurrence = { actorId, ruleId, version: 1, activationRevision: 3, requestId: 'rs06.' + 'a'.repeat(40) };
+  const automatic = {
+    async fence(_tx, c, rule) { assert.equal(c.activationRevision, rule.r.LastActivationRevision); },
+    async attachRun(tx, _c, id) { assert.ok(!tx.link || tx.link === id); tx.link = id; },
+    async finish(tx, _c, outcome) {
+      assert.equal(tx.runs.get(tx.link).status, 'SUCCEEDED');
+      assert.equal(outcome.runId, tx.link); tx.occurrenceStatus = outcome.status; return true;
+    },
+  };
+  const f = fixture(automatic);
+  await assert.rejects(f.execute({ input: { ...input, requestId: occurrence.requestId } }), { status: 400 });
+  f.rule.Revision++;
+  f.control.loseCommit = 'claim';
+  await assert.rejects(f.engine.executeAutomatic(occurrence), { code: 'TASKS_COMMIT_OUTCOME_UNKNOWN' });
+  assert.equal(f.run().revision, 4);
+  f.rule.Revision++;
+  f.run().leaseExpired = true;
+  const retried = await f.engine.executeAutomatic(occurrence);
+  assert.deepEqual([retried.id, retried.revision, retried.status], [f.state().link, 4, 'SUCCEEDED']);
+  assert.equal(f.state().occurrenceStatus, 'SUCCEEDED');
+  assert.equal(f.evaluated.length, 1);
+  assert.equal(f.state().runs.size, 1);
+});
+
+test('replacing an automatic trigger between admission and performance prevents evaluation', async () => {
+  let active = true;
+  const occurrence = { actorId, ruleId, version: 1, activationRevision: 3, requestId: 'rs06.' + 'b'.repeat(40) };
+  const f = fixture({
+    async fence() { if (!active) throw failure(409, 'RULES_DISPATCH_SUPERSEDED'); },
+    async attachRun(tx, _c, id) { tx.link = id; },
+    async finish() { assert.fail('a retired approval must never complete'); },
+  });
+  f.control.afterCommit = stage => { if (stage === 'claim') active = false; };
+  await assert.rejects(f.engine.executeAutomatic(occurrence), { code: 'RULES_DISPATCH_SUPERSEDED' });
+  assert.equal(f.evaluated.length, 0);
+  assert.equal(f.state().items.size, 0);
 });

@@ -83,6 +83,12 @@ function makeBusinessCalendars({ sql,getPool,resolveAccessProfile,security,expli
   async function get({actorId,calendarId}){
     return transaction(null,async tx=>{await administrator(tx,actorId);return readCalendar(tx,calendarId);});
   }
+  async function getForRule(tx,actorId,calendarId){
+    gate();
+    await schema(tx);
+    await administrator(tx,actorId);
+    return readCalendar(tx,calendarId,true);
+  }
   async function versions({actorId,calendarId,page=1,limit=25}){
     const p=pagination(page,limit);
     return transaction(null,async tx=>{
@@ -162,7 +168,7 @@ function makeBusinessCalendars({ sql,getPool,resolveAccessProfile,security,expli
       return planner.forecast({calendar,policy,startDate,days,groupKey,...(now?{now}:{})});
     });
   }
-  return {status,list,get,versions,create,revise,preview};
+  return {status,list,get,getForRule,versions,create,revise,preview};
 }
 let live;
 function service(){

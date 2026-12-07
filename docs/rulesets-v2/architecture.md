@@ -149,3 +149,57 @@ Use `GET /api/rulesets-v2/rules/:id/runs/:runId/items` to see which task each ma
 | `RULES_TASK_ADMISSION_BLOCKED` | Check the canonical Tasks workflow and its admission settings. |
 
 Migration `151_rules_v2_tasks.js` extends the report receipt table and records the opening run, task and eventual clearing run. Deploying it creates no employee work by itself. The Rulesets builder and scheduled execution remain separate phases.
+
+## RS06 automatic rule runs
+
+An authorized manager can attach one trigger to an active published rule. On each occurrence, the worker runs that version under the approving manager's current permissions. Both REPORT and CREATE_TASK use the existing rule evaluator. A matching CREATE_TASK rule uses the employee, supervisor, calendar and incident deduplication from RS05. Saving a new draft leaves the approved publication eligible. Pausing and reactivating the rule or publishing another version requires fresh trigger approval.
+
+### Enable and approve a trigger
+
+Migration `152_rules_v2_dispatch.js` creates empty trigger, occurrence and seller sync event tables. The primary API worker starts polling after startup migrations when global automation and the rule dispatcher are enabled. The new backend setting defaults to `RULES_V2_DISPATCH_ENABLED=false`. Use `RULES_V2_DISPATCH_ENABLED=true` on the API processes for an intentional rollout and reload their environment. Check the existing `AUTOMATION_ENABLED` policy first. Changing that global setting also affects other RetailOps jobs.
+
+The authenticated manager API is available at `/api/rulesets-v2/rules/:id`.
+
+| Operation | Request | Result |
+| --- | --- | --- |
+| Inspect | `GET /trigger` | Current binding, dispatch switch and whether the binding still matches the rule's activation. |
+| Approve or replace | `PUT /trigger` | Requires the current rule revision, published version and trigger generation. Use generation 0 for the first approval. |
+| Stop | `POST /trigger/stop` with `{"expectedGeneration":1}` | Retires outstanding work for that generation. Use the actual current generation. |
+| Inspect individual occurrences | `GET /trigger/occurrences?page=1&limit=25` | Current generation's scheduled dates or seller sync event IDs, status, failure reason, attempts and associated rule run ID. |
+
+All four operations require global rule management plus the source, seller and action permissions on the rule. Reading an earlier binding also checks its pinned version. Each scheduled approval requires current Tasks calendar management access. Rule execution rechecks the approving account, published version and activation before admitting and performing work. A calendar revision change requires a new approval. The existing run and item endpoints retain completed run history across trigger changes.
+
+For a rule at revision 3, published version 1, a first post-sync approval looks like this.
+
+```json
+{
+  "expectedRevision": 3,
+  "expectedVersion": 1,
+  "expectedGeneration": 0,
+  "trigger": { "kind": "POST_SYNC" }
+}
+```
+
+Post-sync applies to an AMAZON_CATALOG rule for one Amazon India seller. A successful seller live sync records its event in the same transaction that marks the sync complete. Partial, failed, cancelled and empty syncs produce no event. The worker evaluates the rule's stored seller catalog. The sync may have refreshed a selected list of ASINs, so its completion time does not establish a live check time for every catalog item. Old events are excluded when a trigger is approved. Duplicate completions share an event identity. If several completions arrive before the worker can evaluate, it uses the latest catalog state once.
+
+For a daily run at 09:30 in the selected calendar's time zone, replace the trigger object with the following and supply the real calendar ID, revision and approval dates.
+
+```json
+{
+  "kind": "SCHEDULE",
+  "calendarId": "calendar-id",
+  "calendarRevision": 1,
+  "startDate": "2026-12-08",
+  "endDate": "2026-12-31",
+  "frequency": "DAILY",
+  "localTime": "09:30",
+  "graceMinutes": 30,
+  "missedRun": "SKIP"
+}
+```
+
+An approval covers 1 to 90 local dates. Renew it to continue past the end date. Weekly and twice-weekly schedules select ISO weekdays (Monday is 1). Monthly schedules select a day of the month. The canonical Tasks calendar determines local instants, nonworking days and holidays. Dates before approval are recorded as missed or closed. If a 09:30 run has a 30-minute grace period and the worker recovers at 10:10, it records the missed run and creates no task for that occurrence.
+
+### Worker recovery
+
+The worker polls every minute and processes at most five occurrences per poll. SQL Server coordinates concurrent workers. One stable internal request ID links each occurrence to its rule run. The run claim and its link commit together. The run's results, any employee tasks and the successful occurrence also commit together. If a worker loses its connection at commit, a later worker uses the same request ID to determine what was saved. Unclaimed schedules outside their grace period become MISSED. In-progress work can recover under a time-limited lease, with at most six queue claims and three canonical execution attempts. The occurrence list shows the outcome, and the linked run's items show the employee task assigned to each matched product.

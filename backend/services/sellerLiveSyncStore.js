@@ -3,6 +3,7 @@
 const { randomUUID } = require('node:crypto');
 const { market } = require('./sellerSecurity');
 const { assertSyncExecutionAccess, syncError } = require('./sellerSyncExecutionAccess');
+const { dispatchEnabled } = require('./rulesV2/automaticWorker');
 
 const ACTIVE = new Set(['QUEUED', 'RUNNING']);
 const TERMINAL = new Set(['COMPLETED', 'PARTIAL', 'FAILED', 'CANCELLED', 'INTERRUPTED', 'DEFERRED', 'SKIPPED']);
@@ -42,10 +43,12 @@ function safeMessage(code) {
 }
 
 class SellerLiveSyncStore {
-  constructor({ getPool, sql, assertAccess = assertSyncExecutionAccess, leaseSeconds = 120 }) {
+  constructor({ getPool, sql, assertAccess = assertSyncExecutionAccess, leaseSeconds = 120,
+    enqueueRuleSync = (tx, event) => require('./rulesV2/dispatchStore').makeDispatchStore(sql).enqueueSync(tx, event) }) {
     this.getPool = getPool;
     this.sql = sql;
     this.assertAccess = assertAccess;
+    this.enqueueRuleSync = enqueueRuleSync;
     this.leaseSeconds = Math.max(30, Math.min(300, leaseSeconds));
   }
 
@@ -317,6 +320,10 @@ class SellerLiveSyncStore {
             FROM dbo.Sellers s JOIN dbo.LiveSyncRuns r ON r.SellerScopeId=s.Id
             WHERE r.Id=@id AND (s.LastSyncAt IS NULL OR s.LastSyncAt<r.EndTime);
         `);
+      // The durable event and terminal seller status must commit or roll back together.
+      if (status === 'COMPLETED' && !finalReason && run.marketplace === 'amazon.in' && dispatchEnabled()) {
+        await this.enqueueRuleSync(tx, { source: 'AMAZON_CATALOG', sellerId: row.SellerScopeId, eventId: row.Id });
+      }
       return { ...current, status, terminal: true, reason: finalReason, error: safeMessage(finalReason) };
     });
   }

@@ -32,6 +32,14 @@ router.get('/rulesets-v2/rules/:id/runs/:runId', authenticate, v2view, v2run((re
  v2.getRun({ actorId, ruleId: req.params.id, runId: req.params.runId })));
 router.get('/rulesets-v2/rules/:id/runs/:runId/items', authenticate, v2view, v2run((req, actorId) =>
  v2.getRunItems({ actorId, ruleId: req.params.id, runId: req.params.runId, ...v2page(req) })));
+router.get('/rulesets-v2/rules/:id/trigger', authenticate, v2view, v2manage, v2run((req, actorId) =>
+  v2.getDispatch({ actorId, ruleId: req.params.id })));
+router.put('/rulesets-v2/rules/:id/trigger', authenticate, v2view, v2manage, v2run((req, actorId) =>
+  v2.setDispatch({ actorId, ruleId: req.params.id, input: req.body })));
+router.post('/rulesets-v2/rules/:id/trigger/stop', authenticate, v2view, v2manage, v2run((req, actorId) =>
+  v2.stopDispatch({ actorId, ruleId: req.params.id, input: req.body })));
+router.get('/rulesets-v2/rules/:id/trigger/occurrences', authenticate, v2view, v2manage, v2run((req, actorId) =>
+  v2.listDispatch({ actorId, ruleId: req.params.id, ...v2page(req) })));
 router.post('/rulesets-v2/rules',authenticate,v2view,v2manage,v2run((req,actorId)=>v2.mutate({actorId,kind:'CREATE',input:req.body})));
 for(const [suffix,kind] of [['draft','SAVE'],['publish','PUBLISH'],['activate','ACTIVATE'],['pause','PAUSE']]){
  router.post('/rulesets-v2/rules/:id/'+suffix,authenticate,v2view,v2manage,v2run((req,actorId)=>v2.mutate({actorId,ruleId:req.params.id,kind,input:req.body})));

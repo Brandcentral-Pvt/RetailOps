@@ -15,7 +15,7 @@ const names = [
   '124_tasks_business_calendars', '139_tasks_r18_recurring_dispatch', '140_tasks_r18_schedule_collation_repair',
   '141_tasks_activity_updates', '142_tasks_guided_results', '143_tasks_private_evidence',
   '144_tasks_scope_routing', '145_tasks_attention', '149_rules_v2_lifecycle', '150_rules_v2_execution',
-  '151_rules_v2_tasks',
+  '151_rules_v2_tasks', '152_rules_v2_dispatch',
 ];
 
 function definition(calendarId) {
@@ -38,7 +38,99 @@ function definition(calendarId) {
   };
 }
 
-test('RS05 executes an approved seller task with real routing, exact catalog pins, recurrence and transactional rollback', {
+async function verifyAutomaticDispatch({ rules, sql, pool, deps, activeRule, tasks, permissions, calendars, multi }) {
+  const store = require('../services/rulesV2/dispatchStore').makeDispatchStore(sql);
+  const db = require('../services/tasks/corePersistence').makePersistence(deps);
+  const sync = (sellerId, eventId) => db.transaction(tx =>
+    store.enqueueSync(tx, { source: 'AMAZON_CATALOG', sellerId, eventId }));
+  const target = { actorId: 'admin', ruleId: await activeRule(['s1'], 'auto') };
+  const postSync = { expectedRevision: 3, expectedVersion: 1, expectedGeneration: 0, trigger: { kind: 'POST_SYNC' } };
+  const count = (await tasks()).length;
+
+  await sync('s1', 'before-approval');
+  await assert.rejects(rules.setDispatch({ ...target, ruleId: multi, input: postSync }), { status: 400 });
+  const approval = await rules.setDispatch({ ...target, input: postSync });
+  assert.equal(approval.generation, 1);
+  assert.equal((await rules.getDispatch(target)).binding.enabled, true);
+  await sync('s2', 'other-seller');
+  assert.equal((await rules.tick()).processed, 0);
+
+  assert.equal(await sync('s1', 'catalog-complete-1'), true);
+  assert.equal(await sync('s1', 'catalog-complete-1'), false);
+  const polls = await Promise.all([rules.tick(), rules.tick()]);
+  assert.equal(polls.reduce((n, poll) => n + poll.processed, 0), 1);
+  const history = await rules.listDispatch(target);
+  assert.equal(history.pagination.total, 1);
+  const first = history.occurrences[0];
+  assert.equal(first.status, 'SUCCEEDED');
+  const run = await rules.getRun({ ...target, runId: first.runId });
+  assert.equal(run.status, 'SUCCEEDED');
+  assert.match(run.requestId, /^rs06\.[a-f0-9]{40}$/);
+  await assert.rejects(rules.execute({ ...target, input: {
+    expectedVersion: 1, expectedRevision: 3, requestId: run.requestId,
+  } }), { status: 400 });
+  const initialItems = await rules.getRunItems({ ...target, runId: first.runId });
+  const assigned = initialItems.items.find(row => row.catalogId === 'a1');
+  assert.equal(assigned.taskDisposition, 'CREATED');
+  const task = (await tasks()).find(row => row.Id === assigned.taskId);
+  assert.deepEqual([task.AssignedTo, task.ReviewerId], ['worker', 'reviewer']);
+  await assert.rejects(rules.listDispatch({ ...target, actorId: 'reader' }), { status: 403 });
+
+  assert.equal(await sync('s1', 'catalog-complete-1'), false);
+  assert.equal((await rules.tick()).processed, 0);
+  await sync('s1', 'catalog-complete-2');
+  assert.equal((await rules.tick()).processed, 1);
+  const after = await rules.listDispatch(target);
+  const newRun = after.occurrences.find(row => row.runId !== first.runId);
+  const nextItems = await rules.getRunItems({ ...target, runId: newRun.runId });
+  const repeated = nextItems.items.find(row => row.catalogId === 'a1');
+  assert.deepEqual([repeated.taskDisposition, repeated.taskId], ['REUSED', assigned.taskId]);
+  assert.equal((await tasks()).length, count + 1);
+
+  await sync('s1', 'after-revocation');
+  const original = permissions.admin;
+  permissions.admin = ['rules_view','rules_manage','asinmanager_view'];
+  try {
+    assert.equal((await rules.tick()).processed, 1);
+  } finally { permissions.admin = original; }
+  const denied = (await rules.listDispatch(target)).occurrences.find(row => row.status === 'FAILED');
+  assert.ok(denied, 'a revoked approver cannot admit work');
+  assert.equal((await rules.listRuns(target)).pagination.total, 2);
+
+  // Enroll just before a known slot, then let the worker use the real SQL clock.
+  // This exercises late admission inside grace without changing persisted rows or sleeping.
+  const utcCalendar = await calendars.create({ actorId: 'admin', requestId: 'dispatch-calendar', expectedRevision: 0,
+    definition: { name: 'Rule calendar UTC', timeZone: 'UTC', workingDays: [1,2,3,4,5,6,7],
+      startLocal: '00:00', endLocal: '23:59', closedDates: [] } });
+  const clock = (await pool.request().query("SELECT CONVERT(varchar(23),SYSUTCDATETIME(),126)+'Z' nowUtc")).recordset[0].nowUtc;
+  const slot = new Date(Math.floor(Date.parse(clock) / 60000) * 60000 - 120000);
+  if (slot.toISOString().slice(11, 16) === '23:59') slot.setUTCMinutes(58);
+  const enrollment = new Date(slot.getTime() - 60000);
+  const scheduler = require('../services/rulesV2/service').makeService({ ...deps, dispatchClock: () => enrollment });
+  const nextDate = new Date(slot.getTime() + 86400000).toISOString().slice(0, 10);
+  const configured = await scheduler.setDispatch({ ...target, input: { ...postSync, expectedGeneration: 1,
+    trigger: { kind: 'SCHEDULE', calendarId: utcCalendar.id, calendarRevision: 1, frequency: 'DAILY',
+      startDate: slot.toISOString().slice(0,10), endDate: nextDate, localTime: slot.toISOString().slice(11,16),
+      graceMinutes: 60, missedRun: 'SKIP' } } });
+  assert.equal(configured.generation, 2);
+  await assert.rejects(rules.stopDispatch({ ...target, input: { expectedGeneration: 1 } }), { status: 409 });
+  const pending = await rules.listDispatch(target);
+  assert.equal(pending.pagination.total, 2, 'history is scoped to the newly approved generation');
+  assert.ok(pending.occurrences.every(row => row.status === 'PENDING'));
+  assert.equal((await rules.tick()).processed, 1);
+  const current = (await rules.listDispatch(target)).occurrences;
+  assert.deepEqual(current.map(row => row.status).sort(), ['PENDING','SUCCEEDED']);
+  assert.equal((await tasks()).length, count + 1);
+  const stopped = await rules.stopDispatch({ ...target, input: { expectedGeneration: 2 } });
+  assert.equal(stopped.enabled, false);
+  const remaining = await pool.request().input('id', sql.UniqueIdentifier, configured.id).query(
+    'SELECT Status status FROM dbo.RulesV2Occurrences WHERE BindingId=@id AND Generation=2');
+  assert.deepEqual(remaining.recordset.map(row => row.status).sort(), ['SKIPPED','SUCCEEDED']);
+  await sync('s1', 'after-stop');
+  assert.equal((await rules.tick()).processed, 0);
+}
+
+test('RS05/RS06 seller tasks use real routing, exact catalog scopes and transactional manual and automatic runs', {
   skip: process.env.ADS_SQL_SMOKE !== '1', timeout: 240000,
 }, async () => {
   const sql = require('mssql');
@@ -46,13 +138,13 @@ test('RS05 executes an approved seller task with real routing, exact catalog pin
   const config = { server: '127.0.0.1', user: 'sa', password: process.env.ADS_TEST_SQL_PASSWORD,
     requestTimeout: 90000, options: { encrypt: false, trustServerCertificate: true } };
   const flags = ['TASKS_R4_MANAGEMENT_ENABLED', 'TASKS_R4_CALENDAR_ENABLED',
-    'TASKS_TEMPLATE_STUDIO_ENABLED', 'TASKS_RUNTIME_CONTROL_ENABLED'];
+    'TASKS_TEMPLATE_STUDIO_ENABLED', 'TASKS_RUNTIME_CONTROL_ENABLED', 'AUTOMATION_ENABLED', 'RULES_V2_DISPATCH_ENABLED'];
   const previous = Object.fromEntries(flags.map(f => [f, process.env[f]]));
   const admin = await new sql.ConnectionPool(config).connect();
   let pool, databaseCreated = false;
   try {
     for (const flag of flags) process.env[flag] = 'true';
-    await admin.request().query('CREATE DATABASE [' + database + ']');
+    await admin.request().query('CREATE DATABASE [' + database + '] COLLATE SQL_Latin1_General_CP1_CI_AS');
     databaseCreated = true;
     pool = await new sql.ConnectionPool({ ...config, database }).connect();
     const query = statement => pool.request().query(statement);
@@ -171,6 +263,7 @@ test('RS05 executes an approved seller task with real routing, exact catalog pin
     const retried = await execute('cannot-route-second-seller', multi);
     assert.deepEqual([retried.id, retried.status, retried.attempts], [failed.id, 'SUCCEEDED', 2]);
     assert.equal((await tasks()).length, 4);
+    await verifyAutomaticDispatch({ rules, sql, pool, deps, activeRule, tasks, permissions, calendars, multi });
   } finally {
     for (const flag of flags) {
       if (previous[flag] === undefined) delete process.env[flag];

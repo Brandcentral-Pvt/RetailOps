@@ -59,7 +59,7 @@ function classifyFailure(error) {
   return { code: 'RULES_EXECUTION_ERROR', retryable: false };
 }
 
-function makeExecution({ sql, db, authorize, portfolio, allowedSources, loadRule, loadVersion, store, evaluateRun, ruleTasks, generateId = randomUUID }) {
+function makeExecution({ sql, db, authorize, portfolio, allowedSources, loadRule, loadVersion, store, evaluateRun, ruleTasks, automatic, generateId = randomUUID }) {
   async function context(tx, actorId, ruleId, write) {
     const user = await authorize(tx, actorId, write);
     await store.ready(tx);
@@ -75,9 +75,15 @@ function makeExecution({ sql, db, authorize, portfolio, allowedSources, loadRule
     return version;
   }
 
-  async function claim(tx, actorId, ruleId, cmd) {
+  async function claim(tx, actorId, ruleId, command, occurrence) {
     const { user, rule } = await context(tx, actorId, ruleId, true);
-    const prior = await store.findRequest(tx, user.Id, cmd.requestId);
+    if (occurrence) await automatic.fence(tx, occurrence, rule);
+    const requestId = occurrence ? occurrence.requestId : command.requestId;
+    const prior = await store.findRequest(tx, user.Id, requestId);
+    // Draft edits advance the rule revision. The activation stays approved until
+    // a pause or publication, and a retry must keep its original run revision.
+    const cmd = occurrence ? { requestId, expectedVersion: occurrence.version,
+      expectedRevision: prior?.revision ?? rule.r.Revision } : command;
     if (prior) {
       if (prior.ruleId !== rule.r.Id || prior.requestId !== cmd.requestId || prior.revision !== cmd.expectedRevision
         || prior.version !== cmd.expectedVersion) throw conflict('Request ID is already in use for a different run.');
@@ -106,8 +112,9 @@ function makeExecution({ sql, db, authorize, portfolio, allowedSources, loadRule
     return { run, token, replayed: false };
   }
 
-  async function perform(tx, actorId, ruleId, runId, token) {
+  async function perform(tx, actorId, ruleId, runId, token, occurrence) {
     const { user, rule } = await context(tx, actorId, ruleId, true);
+    if (occurrence) await automatic.fence(tx, occurrence, rule);
     const run = await store.findById(tx, rule.r.Id, runId, true);
     if (!run) throw missing();
     const version = await pinned(tx, user, rule, run);
@@ -130,6 +137,7 @@ function makeExecution({ sql, db, authorize, portfolio, allowedSources, loadRule
     }
     const completed = await store.complete(tx, run.id, token, outcome);
     if (!completed) throw corrupt();
+    if (occurrence && !await automatic.finish(tx, occurrence, { status: 'SUCCEEDED', runId: run.id })) throw corrupt();
     return completed;
   }
 
@@ -146,19 +154,23 @@ function makeExecution({ sql, db, authorize, portfolio, allowedSources, loadRule
     });
   }
 
-  async function execute({ actorId, ruleId, input }) {
+  async function runCommand(actorId, ruleId, cmd, occurrence) {
     id(ruleId);
-    const cmd = command(input);
-    const { run, token, replayed } = await db.transaction(tx => claim(tx, actorId, ruleId, cmd));
+    const { run, token, replayed } = await db.transaction(async tx => {
+      const result = await claim(tx, actorId, ruleId, cmd, occurrence);
+      if (occurrence) await automatic.attachRun(tx, occurrence, result.run.id);
+      return result;
+    });
     if (!token) return { ...publicRun(run, run.actorId), replayed };
 
     try {
-      const result = await db.transaction(tx => perform(tx, actorId, ruleId, run.id, token));
+      const result = await db.transaction(tx => perform(tx, actorId, ruleId, run.id, token, occurrence));
       return { ...publicRun(result, run.actorId), replayed };
     } catch (error) {
       // On a lost commit acknowledgement the receipts may already be durable.
       // Only a read/replay under the same request identity can resolve this.
-      if (error.code === 'TASKS_COMMIT_OUTCOME_UNKNOWN') throw error;
+      if (error.code === 'TASKS_COMMIT_OUTCOME_UNKNOWN' || (occurrence &&
+        ['RULES_DISPATCH_SUPERSEDED','RULES_DISPATCH_LEASE_LOST','RULES_DISPATCH_CALENDAR_CHANGED'].includes(error.code))) throw error;
       const failure = classifyFailure(error);
       await db.transaction(tx => store.endFailure(tx, run.id, token, failure));
       if ([401, 403, 404].includes(error.status)) throw error;
@@ -177,7 +189,9 @@ function makeExecution({ sql, db, authorize, portfolio, allowedSources, loadRule
     });
   }
 
-  return { execute, listRuns, getRun: params => read(params, false),
+  const execute = async ({ actorId, ruleId, input }) => runCommand(actorId, ruleId, command(input));
+  const executeAutomatic = occurrence => runCommand(occurrence.actorId, occurrence.ruleId, null, occurrence);
+  return { execute, executeAutomatic, listRuns, getRun: params => read(params, false),
     getRunItems: ({ page = 1, limit = 25, ...params }) => read(params, true, page, limit) };
 }
 
