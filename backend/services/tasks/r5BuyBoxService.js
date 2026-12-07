@@ -239,8 +239,9 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         AsinCode nvarchar(100) '$.asin',Brand nvarchar(255) '$.brand'
       ) a;
       INSERT dbo.PemsR5BuyBoxItems(Id,TaskInstanceId,SellerId,Marketplace,CatalogId,
-        AsinCode,MerchantIdsJson,BaselineObservationId)
-      SELECT p.Id,@task,p.SellerId,'amazon.in',p.CatalogId,p.AsinCode,m.MerchantIdsJson,obs.Id
+        AsinCode,MerchantIdsJson,BaselineObservationId,AvailabilityStatus,CurrentPrice,ChannelPrice,StockLevel,Availability,RecoveryProofStatus)
+      SELECT p.Id,@task,p.SellerId,'amazon.in',p.CatalogId,p.AsinCode,m.MerchantIdsJson,obs.Id,
+        a.AvailabilityStatus,a.CurrentPrice,a.Price,a.StockLevel,a.Availability,'PENDING'
       FROM @pins p
       JOIN OPENJSON(@mappings) WITH(
         SellerId varchar(50) '$.sellerId',
@@ -251,7 +252,15 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         WHERE o.SellerId=p.SellerId AND o.CatalogId=p.CatalogId AND o.AsinCode=p.AsinCode
           AND o.Marketplace='amazon.in' AND o.ContextKey=@context
         ORDER BY o.ReceivedAtUtc DESC,o.Id DESC
-      ) obs;
+      ) obs
+      JOIN OPENJSON(@catalog) WITH(
+        CatalogId varchar(50) '$.catalogId',
+        AvailabilityStatus nvarchar(200) '$.availabilityStatus',
+        CurrentPrice decimal(18,2) '$.currentPrice',
+        Price decimal(18,2) '$.price',
+        StockLevel int '$.stockLevel',
+        Availability nvarchar(200) '$.availability'
+      ) a ON a.CatalogId = p.CatalogId;
       SELECT @@ROWCOUNT AS insertedCount;`);
     if(Number(pinned.recordset[0]?.insertedCount)!==catalog.length)
       throw conflict('Catalog pinning or merchant mapping changed before commit.');
@@ -267,7 +276,8 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
     if(!scope.length||scope.some(x=>Number(x.eligible)===0))
       throw invalid('An assigned seller has no eligible active ASINs. Check the catalog before starting.');
     const candidates=(await tx.request().input('task',sql.VarChar(50),row.Id).query(`
-      SELECT TOP(2501) a.Id catalogId,a.SellerId sellerId,a.AsinCode asin,a.Brand brand
+      SELECT TOP(2501) a.Id catalogId,a.SellerId sellerId,a.AsinCode asin,a.Brand brand,
+        a.AvailabilityStatus,a.CurrentPrice,a.Price as ChannelPrice,a.StockLevel,a.Availability
       FROM dbo.Asins a JOIN dbo.PemsTaskBrands b ON b.SellerId=a.SellerId
         AND b.TaskInstanceId=@task
       WHERE a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0
@@ -338,7 +348,8 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       if(receipt.replay)return receipt.replay;
       const catalog=config.catalogMonitoring?[]:(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(sellerIds)).query(`
         SELECT a.Id catalogId,a.SellerId sellerId,a.AsinCode asin,
-          a.Brand brand, s.Marketplace marketplace
+          a.Brand brand, s.Marketplace marketplace,
+          a.AvailabilityStatus,a.CurrentPrice,a.Price as ChannelPrice,a.StockLevel,a.Availability
         FROM dbo.Asins a JOIN dbo.Sellers s ON s.Id=a.SellerId
         JOIN OPENJSON(@ids) j ON j.value=a.SellerId
         WHERE a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0
@@ -443,7 +454,10 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
           SUM(CASE WHEN Outcome='OPEN' THEN 1 ELSE 0 END) openItems,
           SUM(CASE WHEN Outcome='VERIFIED' THEN 1 ELSE 0 END) verified,
           SUM(CASE WHEN Outcome='ESCALATED' THEN 1 ELSE 0 END) escalated,
-          SUM(CASE WHEN Outcome='EXCLUDED' THEN 1 ELSE 0 END) excluded
+          SUM(CASE WHEN Outcome='EXCLUDED' THEN 1 ELSE 0 END) excluded,
+          SUM(CASE WHEN RecoveryProofStatus='PENDING' THEN 1 ELSE 0 END) pendingRecovery,
+          SUM(CASE WHEN RecoveryProofStatus='VERIFIED' THEN 1 ELSE 0 END) verifiedRecovery,
+          SUM(CASE WHEN RecoveryProofStatus='UNAVAILABLE' THEN 1 ELSE 0 END) unavailableRecovery
         FROM dbo.PemsR5BuyBoxItems WHERE TaskInstanceId=@task;`)).recordset[0];
       const total=(await r().query(`SELECT COUNT_BIG(*) n FROM dbo.PemsR5BuyBoxItems i WHERE ${filtered};`)).recordset[0].n;
       const items=(await r().input('skip',sql.Int,p.skip).input('take',sql.Int,p.limit).query(`
@@ -451,6 +465,8 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
           c.Brand brand,i.Marketplace marketplace,i.Outcome outcome,
           i.BaselineObservationId baselineObservationId,i.VerifiedProofId verifiedProofId,
           i.IncidentId incidentId,
+          i.AvailabilityStatus,i.CurrentPrice,i.ChannelPrice,i.StockLevel,i.Availability,
+          i.Remarks,i.RecoveryProofStatus,
           a.Id actionId,a.SuspectedCause suspectedCause,a.EvidenceLevel evidenceLevel,
           a.Disposition disposition,a.Note note,a.CaseReference caseReference,a.CreatedAtUtc actionAt,
           j.State verificationState,j.AttemptCount attemptCount,j.LastDiagnostic diagnostic,
@@ -486,13 +502,17 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         sellers:sellers.map(s=>({id:s.Id,marketplace:s.MarketplaceSnapshot, name: s.SellerName})),
         summary,items,pagination:{page,limit,total:Number(total)},submitted,reviews,escalations,
         businessOutcome:row.config.catalogMonitoring&&Number(summary.total)===0?(['ASSIGNED','ACCEPTED'].includes(row.Status)?'NOT_STARTED':'NO_REPORTED_ISSUES'):
-          Number(summary.verified)===Number(summary.total)&&Number(summary.total)>0?'VERIFIED_RESOLVED'
+          Number(summary.verifiedRecovery)===Number(summary.total)&&Number(summary.total)>0?'VERIFIED_RESOLVED'
+          :Number(summary.unavailableRecovery)>0?'RECOVERY_PROOF_UNAVAILABLE'
           :Number(summary.verified)>0?'PARTIALLY_RESOLVED'
           :Number(summary.escalated)>0?'ESCALATED':'AWAITING_VERIFICATION'};
     });
   }
   async function action({actorId,taskId,requestId,expectedRevision,item}){
     const cmd=contracts.command({requestId,expectedRevision}),a=policy.action(item);
+    // Require remark for cause of issue when recording an action
+    if(!a.note||a.note.trim().length<5)
+      throw invalid('A remark explaining the cause of the issue is required (minimum 5 characters).');
     return transaction('write',async tx=>{
       const {user,row}=await authorized(tx,actorId,taskId,'execute');
       const receipt=await db.receipt(tx,'R5_ACTION',taskId,user.Id,cmd,a);
@@ -516,7 +536,9 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         .input('revision',sql.Int,row.ReplacementRevision+1).query(`
         INSERT dbo.PemsR5BuyBoxActions(Id,TaskInstanceId,ItemId,SuspectedCause,EvidenceLevel,
           Disposition,Note,CaseReference,ActorId,TaskRevision)
-        VALUES(@id,@task,@item,@cause,@level,@disposition,@note,@case,@actor,@revision);`);
+        VALUES(@id,@task,@item,@cause,@level,@disposition,@note,@case,@actor,@revision);
+        -- Also update the Remarks field on the item with the cause of issue
+        UPDATE dbo.PemsR5BuyBoxItems SET Remarks = @note WHERE TaskInstanceId = @task AND Id = @item;`);
       const next=await revision(tx,row,user.Id,row.Status,row.Status,'ACTION_RECORDED',
         {itemId:a.itemId,actionId,reason:a.reason,level:a.evidenceLevel,disposition:a.disposition});
       await revokeWrite(tx,sql,taskId);
