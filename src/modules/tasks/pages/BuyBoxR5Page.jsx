@@ -133,6 +133,7 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
   const [error,setError]=useState(null),[selected,setSelected]=useState(null);
   const [outcome,setOutcome]=useState(''),[seller,setSeller]=useState(''),[page,setPage]=useState(1);
   const [feedback,setFeedback]=useState('');
+  const [selectedRows,setSelectedRows]=useState([]);
   const commands=useCommands({onDenied,onDone:async()=>{await load();setSelected(null);}});
   const exportWorkspace=async(format='csv')=>{
     try{
