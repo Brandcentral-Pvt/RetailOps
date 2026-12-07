@@ -17,3 +17,8 @@ The new engine starts with an allowlisted source contract, typed condition tree,
 Unit, SQL Server, authorization isolation, concurrent execution, scheduler replay, browser, accessibility and realistic portfolio performance tests. Source-level permission checks and stable catalog identity are mandatory. Unknown inputs must not become zero, false, or confirmed recovery. Never claim live provider certification from stored catalog data.
 
 RS01 does not replace the live legacy UI or disable existing rules. No database migration or production rule changes in this phase. Legacy security issues remain until containment/cutover is explicitly implemented.
+
+## RS02 lifecycle
+Migration 149 adds separate rule, immutable version, audit and command receipt tables. Every write requires current global rules management and catalog access, exact seller portfolio and optimistic revision. Create at revision zero; save appends a new immutable draft; publish pauses the rule; activate explicitly approves the latest published version; pause stops future eligibility. Saving an active rule leaves the previously published version intact. No execution dispatcher exists yet, and every lifecycle response returns executionEnabled=false. No legacy data is changed. The new list, detail, version and audit endpoints are administrator-only; delegated seller-scoped management is deferred until explicit scoped listing and ownership policies are implemented.
+
+Deployment: the existing startup migration runner applies 149. Verify the dedicated Rulesets v2 regression workflow against SQL Server, then inspect the schema receipt and API responses. No new environment flags required.
