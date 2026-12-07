@@ -171,7 +171,7 @@ function collision(plans,{templateId,profileKey,input,slots}){
 async function routeFor(env,actorId,sellerId,p,definition){
  return env.db.transaction(async tx=>{
   const u=await env.access.administrator(tx,actorId);
-  return candidateRoutes(tx,env.sql,env.access,u,[sellerId],p,definition);
+  return candidateRoutes(tx,env.sql,env.access,u,[sellerId],p,definition,{diagnose:true});
  });
 }
 function scheduleInput(c,cal,entry,group,brandConfigs){
@@ -271,8 +271,8 @@ async function build(env,c,standard,now=new Date(),stage='all'){
     }
     const cacheKey=digest([s.Id,pWithPermissions.permissions,entry.definition.policy.assignment,entry.definition.policy.review]);
     if(!routeCache.has(cacheKey))routeCache.set(cacheKey,await routeFor(env,c.actorId,s.Id,pWithPermissions,entry.definition));
-    const routes=routeCache.get(cacheKey).routes;
-    routeRows.push({sellerId:s.Id,routes});
+    const {routes,diagnostics}=routeCache.get(cacheKey);
+    routeRows.push({sellerId:s.Id,routes,diagnostics});
    }catch(e){blockers.push({profile:key,sellerId:s.Id,stage:'ASSIGNMENT',reason:safeError(e)});}
   }
   const grouped=policies.groupRoutes(routeRows);
