@@ -10,6 +10,8 @@ on:
       - 'backend/server.js'
       - 'src/modules/tasks/**'
       - 'src/App.jsx'
+      - 'scripts/task-ui-boundary*.mjs'
+      - 'vite.config.js'
       - '.github/workflows/tasks-clean-workspace.yml'
   workflow_dispatch:
 permissions:

@@ -13,7 +13,7 @@ const reviewed = new Set([
  'AspR7Entry','AssignmentAvailabilityModal','BusinessR4Calendars','BuyBoxR5Entry','CleanTaskOperations',
  'CreateTaskModal','DfR9Entry','ListingR11Entry','ManagementR4Entry','ManagementR4Handoffs',
  'OosR6Entry','PerformanceR12Entry','PoR10Entry','R6LegacyReconciliation','R8CoordinationEntry',
- 'ReportsR13Entry','TaskAssignmentPanel','TaskAttentionInbox','TaskEvidencePanel','TaskInventoryPanel','TaskProductivityPanel',
+ 'ReportsR13Entry','RuleTaskProducts','TaskAssignmentPanel','TaskAttentionInbox','TaskEvidencePanel','TaskInventoryPanel','TaskProductivityPanel',
  'TaskTeamSelect','TaskWorkspaceUi'
  ].map(name=>'components/'+name+'.jsx'),
  ...[

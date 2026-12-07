@@ -2,6 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {assertTaskUiGraph,taskSource} from './task-ui-boundary.mjs';
 import tasksApi from '../src/modules/tasks/services/tasksApi.js';
+test('task details can include the products assigned by a rule',()=>{
+ const modules=['components/TaskDetailModal.jsx','components/RuleTaskProducts.jsx'];
+ assert.deepEqual(assertTaskUiGraph(modules.map(p=>'src/modules/tasks/'+p),{requireRoots:false}),modules.toSorted());
+});
 test('the rebuilt UI admits specialist components and read-only history, not prior operational screens or CSS',()=>{
  assert.deepEqual(assertTaskUiGraph(['/repo/src/modules/tasks/pages/ManagementR4Page.jsx','C:\\repo\\src\\modules\\tasks\\pages\\LegacyArchivePage.jsx','/repo/src/modules/tasks/components/TaskDetailModal.jsx?direct','/repo/src/App.jsx'],{requireRoots:false}),['components/TaskDetailModal.jsx','pages/LegacyArchivePage.jsx','pages/ManagementR4Page.jsx']);
  for(const path of ['pages/MyDayPage.jsx','components/ReplacementEmployeeWorkspace.jsx','components/TaskExperienceSwitch.jsx','components/TaskOversightPanel.jsx','views/oos/OosTaskView.jsx','task-module.css','services/retainedTasksApi.js','components/UnreviewedWidget.jsx']){

@@ -10,6 +10,7 @@ WORKDIR /app/backend
 
 # Copy package files first for layer caching
 COPY backend/package.json backend/package-lock.json ./
+COPY backend/vendor/xlsx-0.20.3.tgz ./vendor/
 
 # Install production dependencies only
 RUN npm ci --omit=dev && npm cache clean --force

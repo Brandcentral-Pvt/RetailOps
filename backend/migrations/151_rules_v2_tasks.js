@@ -90,7 +90,9 @@ async function up(pool) {
         JOIN dbo.RulesV2RunItems ri ON ri.RunId=a.RunId AND ri.CatalogId=a.CatalogId
         LEFT JOIN dbo.RulesV2TaskIncidents i ON i.Id=a.IncidentId
         LEFT JOIN dbo.RulesV2RunItems opened ON opened.RunId=i.OpenedByRunId AND opened.CatalogId=i.CatalogId
-        WHERE ISNULL(JSON_VALUE(v.ConfigJson,'$.action'),'')<>a.ActionKind OR
+        -- ConfigJson inherits the database collation. Compare its action using the
+        -- BIN2 semantics of RulesV2RunActions.ActionKind from migration 150.
+        WHERE ISNULL(JSON_VALUE(v.ConfigJson,'$.action'),'') COLLATE Latin1_General_100_BIN2<>a.ActionKind OR
           (a.ActionKind='CREATE_TASK' AND (i.Id IS NULL OR i.ClosedByRunId IS NOT NULL OR i.RuleId<>r.RuleId
             OR i.SellerId<>ri.SellerId OR i.CatalogId<>ri.CatalogId OR ri.Asin IS NULL OR opened.Asin IS NULL
             OR opened.Asin COLLATE Latin1_General_100_BIN2<>ri.Asin)))
