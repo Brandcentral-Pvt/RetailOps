@@ -169,3 +169,21 @@ test('resolution workbook round trips exact identity and quoted multiline remark
  sheet.B4={t:'s',v:'item-1'};
  assert.throws(parse,/Duplicate item ID/);
 });
+
+test('native page verification is opt-in, scoped to managed tasks and rejects ambiguous evidence',async()=>{
+ const {configuration,makeProvider}=require('../services/tasks/r5TrustedProvider');
+ const env={TASKS_R5_TRUSTED_PROVIDER_ENABLED:'true'};
+ assert.equal(configuration(env).adapterKey,'R5_AMAZON_IN_PAGE');
+ assert.equal(configuration({}).installed,false);
+ const scope={catalogMonitoring:true,context:contracts.CONTEXT,marketplace:'amazon.in',sellerId:'sellerA',catalogId:'catalogA',asinCode:'B012345678',merchantIds:['A001'],submittedAtUtc:'2026-12-02T11:00:00.000Z'};
+ const observed={source:'AMAZON_IN_PRODUCT_PAGE',asin:scope.asinCode,merchantId:'A001',startedAtUtc:'2026-12-02T11:59:00.000Z',observedAtUtc:'2026-12-02T11:59:30.000Z'};
+ const run=(record,request=scope)=>makeProvider({env,clock:()=>new Date('2026-12-02T12:00:00.000Z'),observe:async()=>record}).verifyOffer(request);
+ const {proof}=await run(observed);
+ assert.equal(proof.trust,'DIRECT_PAGE_OBSERVATION');
+ const input={proof,mapping:scope.merchantIds,asOfUtc:'2026-12-02T12:00:00.000Z',submittedAtUtc:scope.submittedAtUtc,expected:scope,policy:{catalogMonitoring:true,maxObservationAgeMinutes:5}};
+ assert.equal(contracts.assess(input).decision,'WON');
+ assert.equal(contracts.assess({...input,policy:{maxObservationAgeMinutes:5}}).decision,'UNKNOWN');
+ assert.equal((await run({...observed,merchantId:null})).status,'UNAVAILABLE');
+ assert.equal((await run({...observed,asin:'B000000001'})).status,'UNAVAILABLE');
+ assert.equal((await run(observed,{...scope,catalogMonitoring:false})).status,'UNAVAILABLE');
+});

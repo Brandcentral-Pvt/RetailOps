@@ -383,21 +383,31 @@ test('uncertain workbook upload retries the identical file and revision and repo
       return;
     }
     await route.fulfill({json:{success:true,data:{updatedCount:0,skippedCount:0,errorCount:1,
-      remainingActions:1,revision:3,errors:[{row:2,error:'Item is no longer affected.'}]}}});
+      remainingActions:1,revision:3,errors:[{row:2,asin:state.item.asin,seller:state.item.sellerId,error:'Item is no longer affected.'}]}}});
   });
   await page.goto('/tasks/buy-box?mode=employee');
   await page.locator('.r5-task-entry').click();
-  const frame=page.getByTestId('r5-task-frame'),input=frame.locator('input[type=file]');
+  const frame=page.getByTestId('r5-task-frame');
+  const panel=frame.getByRole('region',{name:'Bulk resolution workbook',exact:true});
+  const input=panel.getByLabel('Choose completed workbook',{exact:true});
+  await expect(panel.getByRole('button',{name:'Selected (0)',exact:true})).toBeDisabled();
   await input.setInputFiles({name:'resolution.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:bytes});
-  await frame.getByRole('button',{name:'Apply resolution workbook'}).click();
-  await expect(frame.getByText('Upload result is uncertain. Retry the same workbook.',{exact:true})).toBeVisible();
+  await panel.getByRole('button',{name:'Apply resolution workbook'}).click();
+  await expect(panel.getByText('Upload result is uncertain. Retry the same workbook.',{exact:true})).toBeVisible();
   await expect(input).toBeDisabled();
   await expect(frame.getByRole('button',{name:'Submit and schedule verification'})).toBeDisabled();
-  await frame.getByRole('button',{name:'Retry same workbook',exact:true}).click();
-  await expect(frame.getByText('Row 2: Item is no longer affected.',{exact:true})).toBeVisible();
+  await panel.getByRole('button',{name:'Retry same workbook',exact:true}).click();
+  const result=panel.getByRole('status');
+  await expect(result).toContainText('Workbook processed: 0 updated, 0 skipped, 1 errors. 1 actions remaining.');
+  const disclosure=result.locator('details'),row=disclosure.getByRole('listitem',{includeHidden:true});
+  await expect(disclosure.locator('summary')).toHaveText('View row errors (1)');
+  await expect(row).toBeHidden();
+  await disclosure.locator('summary').click();
+  await expect(row).toHaveText(`Row 2: ${state.item.asin} Item is no longer affected.`);
+  await expect(row).toBeVisible();
   expect(received).toHaveLength(2);
   expect(received[0].requestId).toBeTruthy();
   expect(received[0]).toMatchObject({name:'resolution.xlsx',bytes,revision:'3'});
   expect(received[1]).toEqual(received[0]);
-  await expect(frame.getByRole('button',{name:'Apply resolution workbook'})).toBeDisabled();
+  await expect(panel.getByRole('button',{name:'Apply resolution workbook'})).toBeDisabled();
 });

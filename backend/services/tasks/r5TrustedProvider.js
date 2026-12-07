@@ -2,8 +2,10 @@
 const {randomUUID}=require('node:crypto');
 const {CONTEXT,merchant}=require('../catalog/buyBoxObservation');
 const KEY='R5_HTTPS_OFFER_PROVIDER';
+const NATIVE='R5_AMAZON_IN_PAGE';
 function configuration(env=process.env){
   if(env.TASKS_R5_TRUSTED_PROVIDER_ENABLED!=='true')return {installed:false,adapterKey:null,reason:'PROVIDER_DISABLED'};
+  if(!env.TASKS_R5_PROOF_PROVIDER_URL&&!env.TASKS_R5_PROOF_PROVIDER_TOKEN)return {installed:true,adapterKey:NATIVE,reason:null};
   try{
     const url=new URL(env.TASKS_R5_PROOF_PROVIDER_URL);
     const token=env.TASKS_R5_PROOF_PROVIDER_TOKEN;
@@ -11,11 +13,20 @@ function configuration(env=process.env){
     return {installed:true,adapterKey:KEY,reason:null};
   }catch{return {installed:false,adapterKey:null,reason:'PROVIDER_CONFIGURATION_MISSING'};}
 }
-function makeProvider({env=process.env,fetchImpl=globalThis.fetch,clock=()=>new Date()}={}){
+function makeProvider({env=process.env,fetchImpl=globalThis.fetch,clock=()=>new Date(),observe=asin=>require('../playwrightScraperService').observeFeaturedOffer(asin)}={}){
   return {async verifyOffer(scope){
     const unavailable=diagnostic=>({status:'UNAVAILABLE',diagnostic});
-    if(!configuration(env).installed||typeof fetchImpl!=='function')return unavailable('PROVIDER_CONFIGURATION_MISSING');
+    if(!configuration(env).installed)return unavailable('PROVIDER_CONFIGURATION_MISSING');
     if(scope.context!==CONTEXT||scope.marketplace!=='amazon.in'||!Array.isArray(scope.merchantIds)||!scope.merchantIds.length||!scope.merchantIds.every(merchant))return unavailable('PINNED_MERCHANT_MAPPING_MISSING');
+    if(configuration(env).adapterKey===NATIVE){
+      if(!scope.catalogMonitoring)return unavailable('PAGE_SOURCE_NOT_ALLOWED_FOR_EXPLICIT_POLICY');
+      try{
+        const result=await observe(scope.asinCode),received=clock().toISOString();
+        if(result?.source!=='AMAZON_IN_PRODUCT_PAGE'||result.asin!==scope.asinCode||!merchant(result.merchantId))return unavailable('INVALID_PAGE_OBSERVATION');
+        return {status:'AVAILABLE',proof:{trust:'DIRECT_PAGE_OBSERVATION',adapterKey:NATIVE,providerRequestId:randomUUID(),context:scope.context,marketplace:scope.marketplace,sellerId:scope.sellerId,catalogId:scope.catalogId,asinCode:scope.asinCode,requestStartedAtUtc:result.startedAtUtc,observedAtUtc:result.observedAtUtc,receivedAtUtc:received,kind:'MARKED_WINNER',winnerMerchantId:result.merchantId}};
+      }catch{return unavailable('PAGE_OBSERVATION_UNAVAILABLE');}
+    }
+    if(typeof fetchImpl!=='function')return unavailable('PROVIDER_CONFIGURATION_MISSING');
     const started=clock().toISOString(),nonce=randomUUID();
     const request={nonce,context:scope.context,marketplace:scope.marketplace,asinCode:scope.asinCode,sellerId:scope.sellerId,catalogId:scope.catalogId,requestStartedAtUtc:started};
     try{
