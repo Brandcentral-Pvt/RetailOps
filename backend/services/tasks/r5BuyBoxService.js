@@ -545,7 +545,8 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
           WHERE i.TaskInstanceId=@task ORDER BY i.SellerId,i.AsinCode,i.Id;`)).recordset;
         if(!pins.length&&!row.config.catalogMonitoring)throw invalid('Monitoring must have a nonempty eligible pinned catalog.');
         const items=pins.filter(pin=>pin.visible);
-        if(items.some(item=>item.needsAction))throw invalid('Every unknown or affected ASIN needs a diagnosis or documented waiting action.');
+        const missingActions=items.filter(item=>item.needsAction);
+        if(missingActions.length)throw invalid(`${missingActions.length} affected ASIN(s) need a saved resolution action before submission. First pending: ${missingActions.slice(0,5).map(item=>item.AsinCode).join(', ')}. Use the Action required filter.`);
         const snapshot=items.map(i=>({itemId:i.Id,sellerId:i.SellerId,marketplace:i.Marketplace,
           catalogId:i.CatalogId,asin:i.AsinCode,merchantIds:JSON.parse(i.MerchantIdsJson),
           baselineObservationId:i.BaselineObservationId||null,actionId:i.ActionId||null,
