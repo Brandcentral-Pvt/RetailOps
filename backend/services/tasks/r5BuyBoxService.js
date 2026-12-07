@@ -272,7 +272,23 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         AND b.TaskInstanceId=@task
       WHERE a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0
         AND LEN(a.AsinCode)=10 AND a.AsinCode NOT LIKE '%[^A-Z0-9]%'
-        AND (a.BuyBoxWin=0 OR a.BuyBoxWin IS NULL)
+        AND (
+          a.BuyBoxes IS NULL
+          OR NOT EXISTS (
+            SELECT 1 FROM OPENJSON(a.BuyBoxes) WITH (
+              sellerId NVARCHAR(50) '$.sellerId',
+              isBuyBoxWinner BIT '$.isBuyBoxWinner'
+            ) bb
+            WHERE bb.isBuyBoxWinner = 1
+              AND bb.sellerId IN (
+                SELECT merchantId FROM OPENJSON((
+                  SELECT ConfigJson FROM dbo.PemsR5BuyBoxPolicies 
+                  WHERE VersionId = (SELECT ReplacementVersionId FROM dbo.PemsTaskInstances WHERE Id = @task)
+                ), '$.merchantMappings') WITH (sellerId NVARCHAR(50) '$.sellerId', merchantIds NVARCHAR(MAX) '$.merchantIds')
+                CROSS APPLY OPENJSON(merchantIds) WITH (merchantId NVARCHAR(50) '$')
+              )
+          )
+        )
       ORDER BY a.SellerId,a.Id;`)).recordset;
     if(candidates.length>2500)throw invalid('More than 2500 reported or unknown Buy Box issues. Split the seller assignment.');
     await pinCatalog(tx,row.Id,candidates,scope.map(x=>({sellerId:x.sellerId,merchantIds:[]})),row.config.context);
