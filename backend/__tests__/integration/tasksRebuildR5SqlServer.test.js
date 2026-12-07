@@ -120,8 +120,10 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     };
     await query('CREATE FUNCTION dbo.GetEnvDate() RETURNS datetime2 AS BEGIN RETURN GETUTCDATE(); END');
     await query(fs.readFileSync(path.join(__dirname,'../fixtures/tasksReplacementPhase1.sql'),'utf8'));
-    await query("ALTER TABLE dbo.Asins ADD Sku nvarchar(150),Title nvarchar(500),SoldBy nvarchar(255),LastScrapedAt datetime2,AvailabilityStatus nvarchar(200),Availability nvarchar(200),CurrentPrice decimal(18,2),UploadedPrice decimal(18,2),StockLevel int,BuyBoxWin bit NULL;");
+    await query("ALTER TABLE dbo.Asins ADD Sku nvarchar(150),Title nvarchar(500),SoldBy nvarchar(255),LastScrapedAt datetime2,AvailabilityStatus nvarchar(200),Availability nvarchar(200),CurrentPrice decimal(18,2),UploadedPrice decimal(18,2),StockLevel int,BuyBoxWin bit NULL,ImageUrl nvarchar(1000),MainImageUrl nvarchar(1000),Images nvarchar(max),Category nvarchar(255),SubBSRCategory nvarchar(255),SubCategory nvarchar(255),PriceType nvarchar(100);");
     await query("UPDATE dbo.Asins SET AsinCode='B000000001',Sku='SKU-A1',Title='Fixture product',SoldBy='Recorded merchant',LastScrapedAt=SYSUTCDATETIME(),AvailabilityStatus='Unavailable',Availability='Out of stock',CurrentPrice=199.50,UploadedPrice=219.75,StockLevel=0 WHERE Id='a1'; UPDATE dbo.Users SET FirstName='Assigned',LastName='Employee' WHERE Id='worker'; UPDATE dbo.Users SET FirstName='Direct',LastName='Supervisor' WHERE Id='reviewer';");
+    await query(`UPDATE dbo.Asins SET ImageUrl=N'https://example.test/one.jpg',MainImageUrl=N'https://example.test/fallback.jpg',
+      Images=N'["https://example.test/two.jpg"]',Category=N'Apparel',SubBSRCategory=N'Shirts',SubCategory=N'Tops',PriceType=N'Standard' WHERE Id='a1'`);
     // Older fixtures preserve all historical records to prove additive migration.
     for(const migration of migrations){
       await migration.up(pool,sql);
@@ -244,6 +246,11 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     expect(initial.pagination.total).toBe(1);
     expect(initial.sellers).toEqual([{id:'s1',marketplace:'amazon.in',name:'One'}]);
     expect(initial.items[0]).toMatchObject({id:itemId,sellerName:'One',sku:'SKU-A1',currentPrice:199.5,openingCurrentPrice:199.5,stockLevel:0,openingStockLevel:0,availability:'Out of stock',channelPrice:219.75,openingChannelPrice:219.75,proofStatus:'PENDING'});
+    expect(initial.items[0]).toMatchObject({
+      title:'Fixture product',productTitle:'Fixture product',uploadedPrice:219.75,asinCurrentPrice:199.5,brand:'Brand',
+      imageUrl:'https://example.test/one.jpg',images:'["https://example.test/two.jpg"]',
+      category:'Apparel',subCategory:'Shirts',priceType:'Standard'
+    });
     await query("UPDATE dbo.Asins SET CurrentPrice=0,UploadedPrice=189.25,StockLevel=5,AvailabilityStatus='Available',Availability='In stock' WHERE Id='a1'");
     try{
       const view=await svc.workspace({actorId:'worker',taskId,stock:'IN_STOCK',sellerId:'s1'});
@@ -262,7 +269,7 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
       const excel=await svc.exportWorkspace({actorId:'worker',taskId,format:'xlsx',itemIds:[itemId]});
       const book=require('xlsx').read(excel.data,{type:'base64'});
       expect(book.SheetNames).toEqual(['Affected ASINs']);
-      expect(require('xlsx').utils.sheet_to_json(book.Sheets['Affected ASINs'])[0]).toMatchObject({'ASIN':'B000000001','Seller':'One','Current catalog price (INR)':0,'Channel price (INR, if available)':189.25,'Opening channel price (INR)':219.75});
+      expect(require('xlsx').utils.sheet_to_json(book.Sheets['Affected ASINs'])[0]).toMatchObject({'ASIN':'B000000001','Seller':'One','Current catalog price (INR)':0,'Channel price (INR, if available)':189.25,'Opening channel price (INR)':219.75,'Image URL':'https://example.test/one.jpg',Category:'Apparel',Subcategory:'Shirts','Price type':'Standard'});
       await query("UPDATE dbo.Asins SET UploadedPrice=0 WHERE Id='a1'");
       expect((await svc.workspace({actorId:'worker',taskId})).items[0]).toMatchObject({channelPrice:0,openingChannelPrice:219.75});
       await query("UPDATE dbo.Asins SET UploadedPrice=NULL,CurrentPrice=249.50 WHERE Id='a1'");
@@ -270,14 +277,18 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     }finally{await query("UPDATE dbo.Asins SET CurrentPrice=199.50,UploadedPrice=219.75,StockLevel=0,AvailabilityStatus='Unavailable',Availability='Out of stock' WHERE Id='a1'");}
   });
   test('older catalogs without a team-uploaded price column still show the marketplace and opening prices',async()=>{
-    await query("EXEC sys.sp_rename N'dbo.Asins.UploadedPrice', N'HiddenUploadedPrice', N'COLUMN'");
+    const renamed=['UploadedPrice','ImageUrl','Images','SubBSRCategory','PriceType'];
+    for(const name of renamed)await query("EXEC sys.sp_rename N'dbo.Asins."+name+"', N'Hidden"+name+"', N'COLUMN'");
     try{
       const sourceMissing=await svc.workspace({actorId:'worker',taskId});
-      expect(sourceMissing.items.find(item=>item.id===itemId)).toMatchObject({currentPrice:199.5,channelPrice:null,openingChannelPrice:219.75});
+      expect(sourceMissing.items.find(item=>item.id===itemId)).toMatchObject({
+        currentPrice:199.5,asinCurrentPrice:199.5,channelPrice:null,uploadedPrice:null,openingChannelPrice:219.75,
+        imageUrl:'https://example.test/fallback.jpg',images:null,category:'Apparel',subCategory:'Tops',priceType:null
+      });
       const exported=await svc.exportWorkspace({actorId:'worker',taskId,format:'json',itemIds:[itemId]});
       expect(exported.data[0]).toMatchObject({currentPrice:199.5,channelPrice:null,openingChannelPrice:219.75});
     }finally{
-      await query("EXEC sys.sp_rename N'dbo.Asins.HiddenUploadedPrice', N'UploadedPrice', N'COLUMN'");
+      for(const name of renamed)await query("EXEC sys.sp_rename N'dbo.Asins.Hidden"+name+"', N'"+name+"', N'COLUMN'");
     }
   });
   test('employee diagnosis and action cannot claim a winner without provider verification',async()=>{

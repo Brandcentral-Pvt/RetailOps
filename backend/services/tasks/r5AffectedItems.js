@@ -28,26 +28,43 @@ function scopedFilter(raw,sellers){
  if(f.sellerId&&!sellers.some(s=>s.Id===f.sellerId))throw invalid('Selected seller is outside this task portfolio.');
  return f;
 }
+const requiredItemColumns=['AvailabilityStatus','CurrentPrice','ChannelPrice','StockLevel','Availability','Remarks','RecoveryProofStatus'];
+const requiredCatalogColumns=['AvailabilityStatus','CurrentPrice','StockLevel','Availability','Sku','Title','SoldBy','LastScrapedAt','BuyBoxWin'];
+const optionalCatalogColumns=['UploadedPrice','ImageUrl','MainImageUrl','Images','Category','SubBSRCategory','SubCategory','PriceType'];
+
 async function assertSchema(tx){
- const row=(await tx.request().query("SELECT CASE WHEN COL_LENGTH('dbo.PemsR5BuyBoxItems','AvailabilityStatus') IS NOT NULL AND COL_LENGTH('dbo.PemsR5BuyBoxItems','CurrentPrice') IS NOT NULL AND COL_LENGTH('dbo.PemsR5BuyBoxItems','ChannelPrice') IS NOT NULL AND COL_LENGTH('dbo.PemsR5BuyBoxItems','StockLevel') IS NOT NULL AND COL_LENGTH('dbo.PemsR5BuyBoxItems','Availability') IS NOT NULL AND COL_LENGTH('dbo.PemsR5BuyBoxItems','Remarks') IS NOT NULL AND COL_LENGTH('dbo.PemsR5BuyBoxItems','RecoveryProofStatus') IS NOT NULL AND COL_LENGTH('dbo.Asins','AvailabilityStatus') IS NOT NULL AND COL_LENGTH('dbo.Asins','CurrentPrice') IS NOT NULL AND COL_LENGTH('dbo.Asins','StockLevel') IS NOT NULL AND COL_LENGTH('dbo.Asins','Availability') IS NOT NULL AND COL_LENGTH('dbo.Asins','Sku') IS NOT NULL AND COL_LENGTH('dbo.Asins','Title') IS NOT NULL AND COL_LENGTH('dbo.Asins','SoldBy') IS NOT NULL AND COL_LENGTH('dbo.Asins','LastScrapedAt') IS NOT NULL AND COL_LENGTH('dbo.Asins','BuyBoxWin') IS NOT NULL THEN 1 ELSE 0 END ready, CASE WHEN COL_LENGTH('dbo.Asins','UploadedPrice') IS NULL THEN 0 ELSE 1 END hasUploadedPrice;")).recordset[0];
- if(row?.ready!==1)throw error('TASKS_R5_AFFECTED_SCHEMA_UNAVAILABLE','Buy Box catalog or item enhancement migration is unavailable.',503);
- return row.hasUploadedPrice===1;
+ // All identifiers are fixed above. Read schema metadata once for this operation, including optional fields that vary between installations.
+ const required=[
+  ...requiredItemColumns.map(name=>"COL_LENGTH('dbo.PemsR5BuyBoxItems','"+name+"') IS NOT NULL"),
+  ...requiredCatalogColumns.map(name=>"COL_LENGTH('dbo.Asins','"+name+"') IS NOT NULL")
+ ];
+ const optional=optionalCatalogColumns.map(name=>"COL_LENGTH('dbo.Asins','"+name+"') AS ["+name+"]");
+ const result=await tx.request().query('SELECT CASE WHEN '+required.join(' AND ')+' THEN 1 ELSE 0 END AS ready, '+optional.join(', ')+';');
+ const schema=result.recordset[0];
+ if(schema?.ready!==1)throw error('TASKS_R5_AFFECTED_SCHEMA_UNAVAILABLE','Buy Box catalog or item enhancement migration is unavailable.',503);
+ return schema;
 }
-// Some older catalogs have no team-uploaded price column. A missing source is a blank, even when a marketplace price exists.
-function uploadedPriceSql(hasUploadedPrice,tableAlias){
- return hasUploadedPrice?'TRY_CONVERT(decimal(18,2),'+tableAlias+'.UploadedPrice)':'CAST(NULL AS decimal(18,2))';
+function uploadedPriceSql(schema,tableAlias){
+ return schema?.UploadedPrice!=null?'TRY_CONVERT(decimal(18,2),'+tableAlias+'.UploadedPrice)':'CAST(NULL AS decimal(18,2))';
+}
+function catalogText(schema,column){
+ return schema?.[column]!=null?"NULLIF(CONVERT(nvarchar(max),catalog.["+column+"]),N'')":"CAST(NULL AS nvarchar(max))";
 }
 // Only call inside the same transaction after authorized(task, 'view').
 // Catalog values are current stored metadata, NOT trusted recovery proof.
 // Opening values are preserved separately; no historical backfill.
-const projection=hasUploadedPrice=>[
- "SELECT i.Id id,i.SellerId sellerId,i.CatalogId catalogId,i.AsinCode asin,c.Brand brand,i.Marketplace marketplace,i.Outcome outcome,",
+const projection=schema=>[
+ "SELECT i.Id id,i.SellerId sellerId,i.CatalogId catalogId,i.AsinCode asin,COALESCE(NULLIF(LTRIM(RTRIM(c.Brand)),''),catalog.Brand) brand,i.Marketplace marketplace,i.Outcome outcome,",
  "COALESCE(NULLIF(LTRIM(RTRIM(s.Name)),''),NULLIF(LTRIM(RTRIM(b.SellerName)),'')) sellerName,",
  "i.BaselineObservationId baselineObservationId,i.VerifiedProofId verifiedProofId,i.IncidentId incidentId,",
  "catalog.Sku sku,catalog.Title productTitle,catalog.SoldBy recordedSoldBy,catalog.LastScrapedAt catalogUpdatedAt,",
+ 'COALESCE('+catalogText(schema,'ImageUrl')+','+catalogText(schema,'MainImageUrl')+') imageUrl,',
+ catalogText(schema,'Images')+' images,'+catalogText(schema,'Category')+' category,',
+ 'COALESCE('+catalogText(schema,'SubBSRCategory')+','+catalogText(schema,'SubCategory')+') subCategory,',
+ catalogText(schema,'PriceType')+' priceType,',
  "CAST(CASE WHEN catalog.Id IS NULL THEN 0 ELSE 1 END AS bit) catalogAvailable,",
  "catalog.AvailabilityStatus availabilityStatus,TRY_CONVERT(decimal(18,2),catalog.CurrentPrice) currentPrice,",
- uploadedPriceSql(hasUploadedPrice,'catalog')+" channelPrice,TRY_CONVERT(int,catalog.StockLevel) stockLevel,catalog.Availability availability,",
+ uploadedPriceSql(schema,'catalog')+" channelPrice,TRY_CONVERT(int,catalog.StockLevel) stockLevel,catalog.Availability availability,",
  "i.AvailabilityStatus openingAvailabilityStatus,i.CurrentPrice openingCurrentPrice,i.ChannelPrice openingChannelPrice,i.StockLevel openingStockLevel,i.Availability openingAvailability,",
  "i.CreatedAtUtc openingRecordedAt,COALESCE(a.Note,i.Remarks) remarks,",
  "CASE WHEN i.Outcome='VERIFIED' AND i.VerifiedProofId IS NOT NULL THEN 'VERIFIED' WHEN i.Outcome='EXCLUDED' THEN 'NOT_REQUIRED'",
@@ -84,12 +101,13 @@ function request(tx,sql,taskId,f,ids=null){
 function shape(row){
  return {...row,
  // Compatibility aliases for clients of the initial enhancement endpoint.
+ title:row.productTitle,uploadedPrice:row.channelPrice,asinCurrentPrice:row.currentPrice,
  AvailabilityStatus:row.availabilityStatus,CurrentPrice:row.currentPrice,ChannelPrice:row.channelPrice,
  StockLevel:row.stockLevel,Availability:row.availability,Remarks:row.remarks,
  recoveryProofStatus:row.proofStatus,RecoveryProofStatus:row.proofStatus};
 }
-async function read(tx,sql,taskId,f,{page=null,ids=null,hasUploadedPrice}={}){
- const base=';WITH items AS ('+projection(hasUploadedPrice)+') ';
+async function read(tx,sql,taskId,f,{page=null,ids=null,schema}={}){
+ const base=';WITH items AS ('+projection(schema)+') ';
  const q=()=>request(tx,sql,taskId,f,ids);
  if(page){
   const total=Number((await q().query(base+'SELECT COUNT_BIG(*) n FROM items WHERE '+where+';')).recordset[0].n);
@@ -101,8 +119,8 @@ async function read(tx,sql,taskId,f,{page=null,ids=null,hasUploadedPrice}={}){
  if(ids&&(rows.length!==ids.length||rows.some(row=>!ids.includes(row.id))))throw invalid('Some selected ASINs no longer match this task and filters. Refresh and select again.');
  return {items:rows.map(shape),total:rows.length};
 }
-async function summary(tx,sql,taskId,hasUploadedPrice){
- const r=(await tx.request().input('task',sql.VarChar(50),taskId).query(';WITH items AS ('+projection(hasUploadedPrice)+") SELECT COUNT_BIG(*) total,COUNT_BIG(CASE WHEN outcome='OPEN' THEN 1 END) openItems,COUNT_BIG(CASE WHEN outcome='VERIFIED' THEN 1 END) verified,COUNT_BIG(CASE WHEN outcome='ESCALATED' THEN 1 END) escalated,COUNT_BIG(CASE WHEN outcome='EXCLUDED' THEN 1 END) excluded,COUNT_BIG(CASE WHEN proofStatus='PENDING' THEN 1 END) pendingRecovery,COUNT_BIG(CASE WHEN proofStatus='VERIFIED' THEN 1 END) verifiedRecovery,COUNT_BIG(CASE WHEN proofStatus='UNAVAILABLE' THEN 1 END) unavailableRecovery FROM items;")).recordset[0];
+async function summary(tx,sql,taskId,schema){
+ const r=(await tx.request().input('task',sql.VarChar(50),taskId).query(';WITH items AS ('+projection(schema)+") SELECT COUNT_BIG(*) total,COUNT_BIG(CASE WHEN outcome='OPEN' THEN 1 END) openItems,COUNT_BIG(CASE WHEN outcome='VERIFIED' THEN 1 END) verified,COUNT_BIG(CASE WHEN outcome='ESCALATED' THEN 1 END) escalated,COUNT_BIG(CASE WHEN outcome='EXCLUDED' THEN 1 END) excluded,COUNT_BIG(CASE WHEN proofStatus='PENDING' THEN 1 END) pendingRecovery,COUNT_BIG(CASE WHEN proofStatus='VERIFIED' THEN 1 END) verifiedRecovery,COUNT_BIG(CASE WHEN proofStatus='UNAVAILABLE' THEN 1 END) unavailableRecovery FROM items;")).recordset[0];
  return Object.fromEntries(Object.entries(r).map(([k,v])=>[k,Number(v)]));
 }
 async function sellerNames(tx,sql,taskId){
@@ -114,7 +132,8 @@ const columns=[
  ['Recorded stock quantity','stockLevel'],['Availability status','availabilityStatus'],['Availability','availability'],
  ['Catalog last refreshed (stored timestamp, not proof)','catalogUpdatedAt'],['Catalog row available','catalogAvailable'],
  ['Opening price (INR)','openingCurrentPrice'],['Opening channel price (INR)','openingChannelPrice'],['Opening stock quantity','openingStockLevel'],['Opening availability status','openingAvailabilityStatus'],['Opening availability','openingAvailability'],['Opening recorded at','openingRecordedAt'],
- ['Business outcome','outcome'],['Recovery proof status','proofStatus'],['Suspected cause','suspectedCause'],['Action','disposition'],['Evidence confidence','evidenceLevel'],['Remarks','remarks'],['Support case','caseReference'],['Action recorded at','actionAt'],['Verification state','verificationState'],['Attempts','attemptCount'],['Verification diagnostic','diagnostic'],['Verification deadline','verificationDeadline'],['Assigned to','assigneeName'],['Reviewer','reviewerName']
+ ['Business outcome','outcome'],['Recovery proof status','proofStatus'],['Suspected cause','suspectedCause'],['Action','disposition'],['Evidence confidence','evidenceLevel'],['Remarks','remarks'],['Support case','caseReference'],['Action recorded at','actionAt'],['Verification state','verificationState'],['Attempts','attemptCount'],['Verification diagnostic','diagnostic'],['Verification deadline','verificationDeadline'],['Assigned to','assigneeName'],['Reviewer','reviewerName'],
+ ['Category','category'],['Subcategory','subCategory'],['Price type','priceType'],['Image URL','imageUrl']
 ];
 const value=v=>v instanceof Date?v.toISOString():v??'';
 function csvCell(v){

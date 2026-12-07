@@ -26,6 +26,14 @@ const money=v=>v===null||v===undefined||v===''?'Not recorded':Number.isFinite(Nu
 const sellerName=(item,detail)=>item.sellerName||detail?.sellers?.find(s=>s.id===item.sellerId)?.name||'Seller name unavailable';
 const emptyFilters=()=>({sellerId:'',outcome:'',search:'',cause:'',disposition:'',proofStatus:'',stock:''});
 const filterOptions=(label,values)=>[{value:'',label},...options(values)];
+function catalogImages(primary,images){
+  let gallery=images;
+  if(typeof gallery==='string'){
+    try{gallery=JSON.parse(gallery);}catch{gallery=[];}
+  }
+  const urls=[primary,...(Array.isArray(gallery)?gallery:[])];
+  return [...new Set(urls.filter(url=>typeof url==='string'&&url.trim()).map(url=>url.trim()))].slice(0,7);
+}
 function saveAffectedFile(data){
  const blob=affectedExportBlob(data);
  const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=data.fileName;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
@@ -82,18 +90,32 @@ function ItemPanel({record,detail,onClose,onChange,onDenied,canExecute}){
         disposition:form.disposition,note:form.note,caseReference:form.caseReference||null}},
     body=>tasksApi.r5Action(detail.task.id,body));
   const enabled=canExecute&&detail.task.status==='IN_PROGRESS'&&record.outcome==='OPEN';
+  const [primaryImage,...otherImages]=catalogImages(record.imageUrl,record.images);
   return <Drawer locked={Boolean(commands.busy||commands.pending)} title={<span>ASIN {record.asin}</span>} open={Boolean(record)}
-    width={Math.min(650,typeof window!=='undefined'?window.innerWidth-16:650)}
+    width={Math.min(720,typeof window!=='undefined'?window.innerWidth-16:720)}
     onClose={onClose} destroyOnHidden>
     <div className="r5-detail">
-      <p className="r5-muted">{sellerName(record,detail)} | {record.marketplace}</p>
-      {record.productTitle&&<p><strong>{record.productTitle}</strong></p>}
+      <div className="r5-row" style={{alignItems:'flex-start',marginBottom:12}}>
+        {primaryImage&&<img src={primaryImage} alt={record.productTitle||record.asin} width={110} height={110} style={{objectFit:'contain'}}/>}
+        <div style={{flex:'1 1 160px',minWidth:0}}>
+          {record.productTitle&&<strong>{record.productTitle}</strong>}
+          <p className="r5-muted">{sellerName(record,detail)} | {record.marketplace}</p>
+          <div className="r5-row">
+            {record.category&&<Tag>{record.category}</Tag>}
+            {record.subCategory&&record.subCategory!==record.category&&<Tag>{record.subCategory}</Tag>}
+            {record.asin&&<Button size="small" href={'https://www.amazon.in/dp/'+encodeURIComponent(record.asin)} target="_blank" rel="noopener noreferrer">Open on Amazon</Button>}
+          </div>
+        </div>
+      </div>
+      {otherImages.length>0&&<div className="r5-row" style={{marginBottom:12}}>{otherImages.map(src=><img key={src} src={src} alt="" width={56} height={56} loading="lazy" style={{objectFit:'contain'}}/>)}</div>}
       <div className="r5-detail-pair"><span>SKU</span><strong>{textValue(record.sku)}</strong></div>
+      <div className="r5-detail-pair"><span>Catalog ID</span><strong>{textValue(record.catalogId)}</strong></div>
       <div className="r5-detail-pair"><span>Recorded sold by</span><strong>{textValue(record.recordedSoldBy)}</strong></div>
       <div className="r5-detail-pair"><span>Current catalog price</span><strong>{money(record.currentPrice)}</strong></div>
       <div className="r5-detail-pair"><span>Opening recorded price</span><strong>{money(record.openingCurrentPrice)}</strong></div>
       <div className="r5-detail-pair"><span>Uploaded channel price</span><strong>{money(record.channelPrice)}</strong></div>
       <div className="r5-detail-pair"><span>Opening channel price</span><strong>{money(record.openingChannelPrice)}</strong></div>
+      {record.priceType&&<div className="r5-detail-pair"><span>Price type</span><strong>{record.priceType}</strong></div>}
       <div className="r5-detail-pair"><span>Recorded stock / opening stock</span><strong>{textValue(record.stockLevel)} / {textValue(record.openingStockLevel)}</strong></div>
       <div className="r5-detail-pair"><span>Availability</span><strong>{textValue(record.availabilityStatus)} | {textValue(record.availability)}</strong></div>
       <div className="r5-detail-pair"><span>Catalog last refreshed (not proof)</span><strong>{date(record.catalogUpdatedAt)}</strong></div>

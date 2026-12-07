@@ -267,7 +267,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       throw conflict('Catalog pinning or merchant mapping changed before commit.');
   }
   async function loadCatalogAtStart(tx,row){
-    const hasUploadedPrice=await affected.assertSchema(tx);
+    const catalogSchema=await affected.assertSchema(tx);
     const scope=(await tx.request().input('task',sql.VarChar(50),row.Id).query(`
       SELECT b.SellerId sellerId,COUNT_BIG(a.Id) eligible
       FROM dbo.PemsTaskBrands b
@@ -280,7 +280,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
     const candidates=(await tx.request().input('task',sql.VarChar(50),row.Id).query(`
       SELECT TOP(2501) a.Id catalogId,a.SellerId sellerId,a.AsinCode asin,a.Brand brand,
         LEFT(CONVERT(nvarchar(max),a.AvailabilityStatus),200) availabilityStatus,TRY_CONVERT(decimal(18,2),a.CurrentPrice) currentPrice,
-          ${affected.uploadedPriceSql(hasUploadedPrice,'a')} channelPrice,TRY_CONVERT(int,a.StockLevel) stockLevel,LEFT(CONVERT(nvarchar(max),a.Availability),200) availability
+          ${affected.uploadedPriceSql(catalogSchema,'a')} channelPrice,TRY_CONVERT(int,a.StockLevel) stockLevel,LEFT(CONVERT(nvarchar(max),a.Availability),200) availability
       FROM dbo.Asins a JOIN dbo.PemsTaskBrands b ON b.SellerId=a.SellerId
         AND b.TaskInstanceId=@task
       WHERE a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0
@@ -323,12 +323,12 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       for(const who of [manager,assignee,reviewer])access.assertPortfolio(who,sellers,{active:true});
       await assertAssignmentRouting(tx,sql,assigneeId,reviewerId,sellerIds);
       if(receipt.replay)return receipt.replay;
-      const hasUploadedPrice=await affected.assertSchema(tx);
+      const catalogSchema=await affected.assertSchema(tx);
       const catalog=config.catalogMonitoring?[]:(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(sellerIds)).query(`
         SELECT a.Id catalogId,a.SellerId sellerId,a.AsinCode asin,
           a.Brand brand, s.Marketplace marketplace,
           LEFT(CONVERT(nvarchar(max),a.AvailabilityStatus),200) availabilityStatus,TRY_CONVERT(decimal(18,2),a.CurrentPrice) currentPrice,
-          ${affected.uploadedPriceSql(hasUploadedPrice,'a')} channelPrice,TRY_CONVERT(int,a.StockLevel) stockLevel,LEFT(CONVERT(nvarchar(max),a.Availability),200) availability
+          ${affected.uploadedPriceSql(catalogSchema,'a')} channelPrice,TRY_CONVERT(int,a.StockLevel) stockLevel,LEFT(CONVERT(nvarchar(max),a.Availability),200) availability
         FROM dbo.Asins a JOIN dbo.Sellers s ON s.Id=a.SellerId
         JOIN OPENJSON(@ids) j ON j.value=a.SellerId
         WHERE a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0
@@ -422,9 +422,9 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
     return transaction(null,async tx=>{
       const {row,sellers}=await authorized(tx,actorId,taskId,'view');
       const f=affected.scopedFilter(raw,sellers);
-      const hasUploadedPrice=await affected.assertSchema(tx);
-      const summary=await affected.summary(tx,sql,taskId,hasUploadedPrice);
-      const {items,total}=await affected.read(tx,sql,taskId,f,{page:p,hasUploadedPrice});
+      const catalogSchema=await affected.assertSchema(tx);
+      const summary=await affected.summary(tx,sql,taskId,catalogSchema);
+      const {items,total}=await affected.read(tx,sql,taskId,f,{page:p,schema:catalogSchema});
       const names=await affected.sellerNames(tx,sql,taskId);
       const r=()=>tx.request().input('task',sql.VarChar(50),taskId);
       const submitted=(await r().query(`
@@ -653,8 +653,8 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
     const exported=await transaction(null,async tx=>{
       const {row,sellers}=await authorized(tx,actorId,taskId,'view');
       const f=affected.scopedFilter(requestedFilters===undefined?raw:requestedFilters,sellers);
-      const hasUploadedPrice=await affected.assertSchema(tx);
-      const {items}=await affected.read(tx,sql,taskId,f,{ids,hasUploadedPrice});
+      const catalogSchema=await affected.assertSchema(tx);
+      const {items}=await affected.read(tx,sql,taskId,f,{ids,schema:catalogSchema});
       const names=(await tx.request().input('worker',sql.VarChar(50),row.AssignedTo).input('reviewer',sql.VarChar(50),row.ReviewerId).query(
         "SELECT Id id,NULLIF(LTRIM(RTRIM(CONCAT(FirstName,' ',LastName))),'') name FROM dbo.Users WHERE Id IN(@worker,@reviewer);")).recordset;
       return items.map(i=>({...i,assigneeName:names.find(n=>n.id===row.AssignedTo)?.name||null,reviewerName:names.find(n=>n.id===row.ReviewerId)?.name||null}));

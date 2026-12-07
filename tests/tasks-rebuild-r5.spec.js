@@ -297,9 +297,15 @@ test('R38 retains checked ASINs across pages and downloads only the requested Ex
 
 test('R38 refreshes an open ASIN drawer while preserving its opening prices, stock and draft',async({page})=>{
   await page.clock.install();
+  const firstImage='/catalog-fixtures/front.svg',secondImage='/catalog-fixtures/back.svg';
+  await page.route('**/catalog-fixtures/*.svg',route=>route.fulfill({
+    contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" fill="navy"/></svg>',
+  }));
   const state=await setup(page,'employee',{
     task:{...task(),status:'IN_PROGRESS'},
-    item:{...item(),channelPrice:189,openingChannelPrice:189,openingCurrentPrice:199.5,openingStockLevel:0},
+    item:{...item(),productTitle:'Cotton shirt',category:'Clothing',subCategory:'Shirts',priceType:'Sale',
+      imageUrl:firstImage,images:JSON.stringify([firstImage,secondImage]),
+      channelPrice:189,openingChannelPrice:189,openingCurrentPrice:199.5,openingStockLevel:0},
   });
   await page.goto('/tasks/buy-box?mode=employee');
   await page.locator('.r5-task-entry').click();
@@ -307,6 +313,14 @@ test('R38 refreshes an open ASIN drawer while preserving its opening prices, sto
   const drawer=page.locator('.r5-detail');
   const field=label=>drawer.locator('.r5-detail-pair').filter({has:page.getByText(label,{exact:true})}).locator('strong');
   const note=drawer.getByRole('textbox',{name:'Action / remark (required)',exact:true});
+  await expect(drawer.getByText('Cotton shirt',{exact:true})).toBeVisible();
+  await expect(drawer.getByRole('img',{name:'Cotton shirt'})).toHaveAttribute('src',firstImage);
+  await expect(drawer.locator('img')).toHaveCount(2);
+  await expect(drawer.locator('img').last()).toHaveAttribute('src',secondImage);
+  await expect(drawer.getByText('Clothing',{exact:true})).toBeVisible();
+  await expect(drawer.getByText('Shirts',{exact:true})).toBeVisible();
+  await expect(field('Price type')).toHaveText('Sale');
+  await expect(drawer.getByRole('link',{name:'Open on Amazon'})).toHaveAttribute('href','https://www.amazon.in/dp/'+state.item.asin);
   await expect(field('Current catalog price')).toHaveText('₹199.50');
   await note.fill('Following up on the seller stock update');
   state.item={...state.item,currentPrice:0,channelPrice:175,stockLevel:5,remarks:'Warehouse restocked'};
