@@ -60,8 +60,12 @@ function makeService({ sql, getPool, resolveAccessProfile }) {
       return catalog.preview(tx, sql, config);
     });
   }
-  const repository = require('./repository').makeRepository({ sql, db, authorize, portfolio,
-    allowedSources: user => accessibleSources(user).map(source => source.key) });
-  return { schema, preview, ...repository };
+  const allowedSources = user => accessibleSources(user).map(source => source.key);
+  const { loadExecutionRule, loadVersion, ...repository } = require('./repository')
+    .makeRepository({ sql, db, authorize, portfolio, allowedSources });
+  const execution = require('./execution').makeExecution({ sql, db, authorize, portfolio, allowedSources,
+    loadRule: loadExecutionRule, loadVersion, store: require('./runStore').makeRunStore(sql),
+    evaluateRun: catalog.evaluateRun });
+  return { schema, preview, ...repository, ...execution };
 }
 module.exports = { makeService };

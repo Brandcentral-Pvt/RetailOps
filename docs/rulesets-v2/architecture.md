@@ -19,7 +19,7 @@ Unit, SQL Server, authorization isolation, concurrent execution, scheduler repla
 RS01 does not replace the live legacy UI or disable existing rules. No database migration or production rule changes in this phase. Legacy security issues remain until containment/cutover is explicitly implemented.
 
 ## RS02 lifecycle
-Migration 149 adds separate rule, immutable version, audit and command receipt tables. Every write requires current global rules management and catalog access, exact seller portfolio and optimistic revision. Create at revision zero; save appends a new immutable draft; publish pauses the rule; activate explicitly approves the latest published version; pause stops future eligibility. Saving an active rule leaves the previously published version intact. No execution dispatcher exists yet, and every lifecycle response returns executionEnabled=false. No legacy data is changed. The new list, detail, version and audit endpoints are administrator-only; delegated seller-scoped management is deferred until explicit scoped listing and ownership policies are implemented.
+Migration 149 adds separate rule, immutable version, audit and command receipt tables. Every write requires current global rules management and catalog access, exact seller portfolio and optimistic revision. Create at revision zero; save appends a new immutable draft; publish pauses the rule; activate explicitly approves the latest published version; pause stops future eligibility. Saving an active rule leaves the previously published version intact. At the RS02 release, lifecycle responses returned executionEnabled=false. RS04 enables manual runs on active rules. No legacy data is changed. The new list, detail, version and audit endpoints are administrator-only; delegated seller-scoped management is deferred until explicit scoped listing and ownership policies are implemented.
 
 Deployment: the existing startup migration runner applies 149. Verify the dedicated Rulesets v2 regression workflow against SQL Server, then inspect the schema receipt and API responses. No new environment flags required.
 
@@ -55,4 +55,45 @@ For example, this preview finds products with complete weekly ad-spend totals in
 
 Source capabilities apply to previews and rule lifecycle access. In addition to the existing Rulesets and catalog grants, inventory requires `inventoryreport_view`, sales requires `gms_tracker_view`, ads requires `adsreport_view`, and accounting pricing requires both `tasks_view` and `tasks_manage`. A rule appears in the paginated list only if the caller may access both its draft and its published source. Access to a historical version is checked against that version's source as well. The current-only catalog and listing-quality sources accept no historical date or freshness settings.
 
-RS03 adds backend capabilities through the existing schema, preview and lifecycle endpoints. It needs no migration or new configuration. Runtime execution belongs to RS04, and the Rulesets interface is scheduled for RS07.
+RS03 adds backend capabilities through the existing schema, preview and lifecycle endpoints. It needs no migration or new configuration. RS04 adds manual runs. The Rulesets interface is scheduled for RS07.
+
+## RS04 manual rule execution
+
+An authorized manager can run an active published rule and inspect the saved result for each catalog item. An unsaved change or a newer draft cannot change the publication chosen by a run. Manual execution uses the same source adapters, typed conditions and three-valued evaluator as preview. Preview still samples up to 100 matches. A completed run stores every evaluated item in a portfolio of up to 10,000. Larger portfolios are rejected as a whole.
+
+### API
+
+All paths below are under `/api/rulesets-v2/rules/:id`.
+
+| Method and path | Result |
+| --- | --- |
+| `POST /runs` | Starts a run or recovers the same request. Returns the run ID, state, attempt count and item totals. |
+| `GET /runs?page=1&limit=25` | Returns authorized runs for this rule, newest first. |
+| `GET /runs/:runId` | Returns the pinned publication, config hash, actor, timestamps, execution status, data source metadata and totals. |
+| `GET /runs/:runId/items?page=1&limit=25` | Returns catalog ID, seller ID, ASIN, SKU, verdict, condition values, and the action recorded for the item. |
+
+Use the version and revision from the rule detail. An active first publication commonly has revision 3 and published version 1. Generate a new request ID for each intentional run, and preserve the full body until its outcome is known.
+
+```json
+{
+  "requestId": "cdb92fe2-e359-4539-b6fd-ae4579ba011e",
+  "expectedRevision": 3,
+  "expectedVersion": 1
+}
+```
+
+A new request with a stale revision, a different publication, or a paused rule receives HTTP 409. Reusing an actor's request ID with different rule or version inputs also receives 409. HTTP 202 means another attempt owns an unfinished run. HTTP 200 returns the saved run state. A completed business operation can have status `FAILED`, so clients must inspect the state and `retryable`. Both listing endpoints accept page sizes from 1 to 100.
+
+### What a result means
+
+`MATCHED` records one internal `REPORT` receipt for the item. `UNMATCHED` and `UNKNOWN` each retain their own verdict and have no receipt. A completed run with no eligible items has four zero counts. Item evidence captures the fields used by the condition, with null and zero preserved. A rule's immutable version holds the condition and thresholds that explain those values. The successful transaction stores items, receipts and counts together. Later catalog edits or report imports cannot rewrite that result.
+
+The run fixes the India business date at admission. If evaluation has to start again, it uses the same date windows and reads the source data available to the successful transaction. A new source correction between attempts may therefore appear in the final evidence. Stored source results have the same freshness limits as their corresponding previews.
+
+### Retry, interruption and permissions
+
+The request identity belongs to the current database user. Each run allows up to three durable attempts. An interrupted worker's claim becomes eligible for recovery after two minutes. To recover, submit the original POST body again. A read request only inspects history. For an expired third attempt, the original POST records a final failure. Exact replay of a successful request returns its original run and receipts. A client that loses a commit response should retry with the same request ID.
+
+Admission and evaluation each check the operator, source grants, seller eligibility and approved version under database locks. Draft edits can proceed between attempts. A pause, reactivation or new publication ends the approval under which the pending run was admitted. Reading historical results requires access to the current rule and to the source and seller portfolio of the pinned version. Historical listing filters inaccessible runs before computing totals and page boundaries.
+
+Migration `150_rules_v2_execution.js` is additive and is picked up by the existing startup migration runner. The migration creates run, item and report receipt tables with integrity guards. It does not dispatch runs during deployment. The only trigger in RS04 is an explicit API request. Task creation is scheduled for RS05 and scheduled or sync-triggered dispatch for RS06.

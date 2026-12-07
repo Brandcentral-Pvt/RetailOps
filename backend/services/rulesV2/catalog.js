@@ -5,6 +5,7 @@ const security = require('../sellerSecurity');
 const { evaluate, invalid } = require('./contract');
 const { byKey, catalog } = require('./sources/registry');
 const { resolveDates } = require('./sourceDates');
+const { receiptFor } = require('./actions');
 
 const MAX = 10000;
 const SAMPLE = 100;
@@ -16,42 +17,55 @@ const scope = `
     AND s.IsActive = 1 AND ${security.marketplaceSql('s')} = 'amazon.in'
     AND (NULLIF(LTRIM(RTRIM(a.Marketplace)), '') IS NULL OR ${security.marketplaceSql('a')} = 'amazon.in')
     AND a.Status = 'Active' AND ISNULL(a.SellerPauseOwned, 0) = 0`;
-const catalogColumns = `,
-  a.Brand brand, a.Category category, a.Title title, TRY_CONVERT(float,a.CurrentPrice) currentPrice,
-  TRY_CONVERT(float,a.UploadedPrice) channelPrice, TRY_CONVERT(float,a.StockLevel) stock,
-  TRY_CONVERT(float,a.Rating) rating, TRY_CONVERT(float,a.ReviewCount) reviews,
-  TRY_CONVERT(float,a.LQS) lqs, TRY_CONVERT(float,a.BSR) bsr, a.AvailabilityStatus availability, a.Status status,
-  CASE ${featuredOfferWinSql('a', { hasMerchantId: true })}
-    WHEN 1 THEN 'WON' WHEN 0 THEN 'LOST' ELSE 'UNKNOWN' END buyBox`;
+const catalogColumns = {
+  brand: 'a.Brand', category: 'a.Category', title: 'a.Title',
+  currentPrice: 'TRY_CONVERT(float,a.CurrentPrice)', channelPrice: 'TRY_CONVERT(float,a.UploadedPrice)',
+  stock: 'TRY_CONVERT(float,a.StockLevel)', rating: 'TRY_CONVERT(float,a.Rating)',
+  reviews: 'TRY_CONVERT(float,a.ReviewCount)', lqs: 'TRY_CONVERT(float,a.LQS)', bsr: 'TRY_CONVERT(float,a.BSR)',
+  availability: 'a.AvailabilityStatus', status: 'a.Status',
+  buyBox: `CASE ${featuredOfferWinSql('a', { hasMerchantId: true })}
+    WHEN 1 THEN 'WON' WHEN 0 THEN 'LOST' ELSE 'UNKNOWN' END`,
+};
 const integrityError = () => Object.assign(new Error('Source evidence has an inconsistent catalog identity.'), {
   status: 503, code: 'RULES_SOURCE_INTEGRITY',
 });
 
-function summarize(rows, config, source) {
-  const sample = [];
-  let matched = 0, unknown = 0;
-  for (const row of rows) {
-    const verdict = evaluate(config.condition, row, source.fields);
-    if (verdict === null) unknown++;
-    if (verdict === true) {
-      matched++;
-      if (sample.length < SAMPLE) sample.push(row);
-    }
+function conditionFields(condition, fields = new Set()) {
+  if (condition.children) {
+    for (const child of condition.children) conditionFields(child, fields);
+  } else {
+    fields.add(condition.field);
   }
-  return { evaluated: rows.length, matched, unknown, unmatched: rows.length - matched - unknown, sample, sampleLimit: SAMPLE };
+  return fields;
 }
 
-async function preview(tx, sql, config, now = Date.now()) {
+async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields) {
   const adapter = byKey.get(config.source);
   const dates = resolveDates(config, now);
   const request = () => tx.request().input('ids', sql.NVarChar(sql.MAX), JSON.stringify(config.sellerIds));
   const isCatalog = adapter === catalog;
+  // The preview sample shows all catalog fields. A persisted run only needs its
+  // condition fields, so a stock-only run can skip reading titles or classifying ownership.
+  const columns = [identity];
+  if (isCatalog) {
+    for (const [field, expression] of Object.entries(catalogColumns)) {
+      if (!requiredFields || requiredFields.has(field)) columns.push(expression + ' AS ' + field);
+    }
+  }
   // Both reads run in the caller's serializable transaction. Check the portfolio limit
   // before asking the source to aggregate any facts or build the preview sample.
   const { recordset: rows } = await request().query(`
-    SELECT TOP (${MAX + 1}) ${identity}${isCatalog ? catalogColumns : ''}
+    SELECT TOP (${MAX + 1}) ${columns.join(', ')}
     ${scope} ORDER BY a.SellerId, a.Id;`);
-  if (rows.length > MAX) throw invalid('Portfolio exceeds the 10000-row preview limit. Split the seller selection.');
+  if (rows.length > MAX) throw invalid('Portfolio exceeds the 10000-row evaluation limit. Split the seller selection.');
+  const byId = new Map();
+  for (const row of rows) {
+    if (typeof row.catalogId !== 'string' || !row.catalogId.trim() ||
+        typeof row.sellerId !== 'string' || !row.sellerId.trim() || byId.has(row.catalogId)) {
+      throw integrityError();
+    }
+    byId.set(row.catalogId, row);
+  }
   if (!isCatalog && rows.length) {
     const query = request();
     const declarations = [];
@@ -69,7 +83,6 @@ async function preview(tx, sql, config, now = Date.now()) {
     if (config.baselineVersionId) query.input('baselineVersionId', sql.VarChar(50), config.baselineVersionId);
     const evidence = await query.query(`${declarations.join('\n')}
 ;WITH eligible AS (SELECT ${identity} ${scope})\n${adapter.query}`);
-    const byId = new Map(rows.map(row => [row.catalogId, row]));
     const seen = new Set();
     const fields = Object.keys(adapter.fields);
     for (const record of evidence.recordset) {
@@ -82,7 +95,49 @@ async function preview(tx, sql, config, now = Date.now()) {
       if (!seen.has(row.catalogId)) for (const field of fields) row[field] = null;
     }
   }
-  return { ...summarize(rows, config, adapter), source: isCatalog ? 'STORED_CATALOG' : adapter.key,
-    liveProof: false, temporal: adapter.temporal, timeZone: 'Asia/Kolkata', ...dates };
+  let matched = 0, unknown = 0;
+  for (const row of rows) {
+    const result = evaluate(config.condition, row, adapter.fields);
+    const verdict = result === null ? 'UNKNOWN' : result ? 'MATCHED' : 'UNMATCHED';
+    if (verdict === 'MATCHED') matched++;
+    if (verdict === 'UNKNOWN') unknown++;
+    visit(row, verdict);
+  }
+  return {
+    evaluated: rows.length, matched, unmatched: rows.length - matched - unknown, unknown,
+    metadata: { source: isCatalog ? 'STORED_CATALOG' : adapter.key,
+      liveProof: false, temporal: adapter.temporal, timeZone: 'Asia/Kolkata', ...dates },
+  };
 }
-module.exports = { preview, MAX, SAMPLE };
+
+async function preview(tx, sql, config, now = Date.now()) {
+  const sample = [];
+  const { metadata, ...counts } = await evaluatePortfolio(tx, sql, config, now, (row, verdict) => {
+    if (verdict === 'MATCHED' && sample.length < SAMPLE) sample.push(row);
+  });
+  return { ...counts, sample, sampleLimit: SAMPLE, ...metadata };
+}
+
+async function evaluateRun(tx, sql, config, now = Date.now()) {
+  const receipt = receiptFor(config.action);
+  const fields = conditionFields(config.condition);
+  const items = [];
+  const summary = await evaluatePortfolio(tx, sql, config, now, (row, verdict) => {
+    const evidence = {};
+    for (const field of fields) {
+      const value = row[field] ?? null;
+      // Refuse values JSON cannot represent faithfully in the durable evidence.
+      if (value !== null && typeof value !== 'string' && !Number.isFinite(value)) {
+        throw Object.assign(new Error('Rule evidence contains an unsupported value.'), {
+          status: 503, code: 'RULES_SOURCE_INTEGRITY',
+        });
+      }
+      evidence[field] = value;
+    }
+    items.push({ catalogId: row.catalogId, sellerId: row.sellerId, asin: row.asin ?? null, sku: row.sku ?? null,
+      verdict, evidence, action: verdict === 'MATCHED' ? receipt : null });
+  }, fields);
+  return { ...summary, items };
+}
+
+module.exports = { preview, evaluateRun, MAX, SAMPLE };

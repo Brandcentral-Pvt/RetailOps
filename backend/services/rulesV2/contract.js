@@ -8,7 +8,7 @@ const operators = Object.freeze({
   number: ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'between', 'missing', 'present'],
   enum: ['eq', 'ne'],
 });
-const actions = Object.freeze(['REPORT']);
+const { actions } = require('./actions');
 
 function exact(object, keys) {
   if (!object || typeof object !== 'object' || Array.isArray(object) || Object.keys(object).some(k => !keys.includes(k))) {
