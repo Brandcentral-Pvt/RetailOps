@@ -85,7 +85,8 @@ function shape(row){
  return {...row,
  // Compatibility aliases for clients of the initial enhancement endpoint.
  AvailabilityStatus:row.availabilityStatus,CurrentPrice:row.currentPrice,ChannelPrice:row.channelPrice,
- StockLevel:row.stockLevel,Availability:row.availability,Remarks:row.remarks,RecoveryProofStatus:row.proofStatus};
+ StockLevel:row.stockLevel,Availability:row.availability,Remarks:row.remarks,
+ recoveryProofStatus:row.proofStatus,RecoveryProofStatus:row.proofStatus};
 }
 async function read(tx,sql,taskId,f,{page=null,ids=null,hasUploadedPrice}={}){
  const base=';WITH items AS ('+projection(hasUploadedPrice)+') ';

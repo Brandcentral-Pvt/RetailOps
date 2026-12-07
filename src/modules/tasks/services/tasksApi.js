@@ -327,10 +327,7 @@ const tasksApi = {
   r5Tasks: (mode='employee',page=1,limit=25) => call(withQuery('/tasks-workspace/r5/buy-box/tasks',{mode,page,limit})),
   r5Task: (taskId,filters={},options={}) => call(withQuery('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId),filters),options),
   r5Export: (taskId,body,options={}) => call('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/export',{...options,method:'POST',body}),
-  r5ExportWorkspace: async (taskId,filters={},options={}) => {
-    const result=await call(withQuery('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/export',filters),options);
-    return affectedExportBlob(result.data);
-  },
+  r5ExportWorkspace: (taskId,filters={},options={}) => callDownload(withQuery('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/export',filters),options),
   r5ItemHistory: (taskId,itemId) => call('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/items/'+encodeURIComponent(itemId)),
   r5Policy: versionId => call('/tasks-workspace/r5/buy-box/templates/'+encodeURIComponent(versionId)+'/policy'),
   r5Publish: (versionId,body) => call('/tasks-workspace/r5/buy-box/templates/'+encodeURIComponent(versionId)+'/publish',{method:'POST',body}),

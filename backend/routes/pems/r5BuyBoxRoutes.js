@@ -17,12 +17,22 @@ const strict=(data,keys)=>{
 const query=(req,keys)=>strict(req.query||{},keys);
 const positive=(value,fallback)=>value===undefined?fallback:
   typeof value==='string'&&/^[1-9]\d{0,5}$/.test(value)?Number(value):(()=>{throw invalid('Invalid pagination value.');})();
-const run=callback=>async(req,res)=>{
+const sendResult=(req,res,data)=>res.json({success:true,data});
+function sendExport(req,res,file){
+  const mime={csv:'text/csv',json:'application/json',xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'};
+  let bytes;
+  if(file.format==='xlsx'&&file.encoding==='base64'&&typeof file.data==='string')bytes=Buffer.from(file.data,'base64');
+  else if(file.format==='json'&&Array.isArray(file.data))bytes=JSON.stringify(file.data,null,2);
+  else if(file.format==='csv'&&typeof file.data==='string')bytes=file.data;
+  else throw new Error('Invalid Buy Box export result.');
+  return res.attachment('buybox-'+req.params.taskId+'.'+file.format).type(mime[file.format]).send(bytes);
+}
+const run=(callback,respond=sendResult)=>async(req,res)=>{
   try{
     const actorId=req.user?.Id||req.user?.id;
     if(!actorId)return res.status(401).json({success:false,error:'Authentication required.'});
     validateRequest(req);
-    return res.json({success:true,data:await callback(req,actorId)});
+    return respond(req,res,await callback(req,actorId));
   }catch(err){
     const e=normalizeError(err);
     const known=String(e.code||'').startsWith('TASK');
@@ -73,8 +83,8 @@ router.post('/tasks/:taskId/reviews',view,approve,run((req,actorId)=>{
 }));
 router.get('/tasks/:taskId/export',view,run((req,actorId)=>{
   const q=query(req,[...FILTERS,'format']);
-  return service.exportWorkspace({actorId,taskId:req.params.taskId,...q});
-}));
+  return service.exportWorkspace({actorId,taskId:req.params.taskId,...q,format:(q.format||'csv').toLowerCase()});
+},sendExport));
 // A bounded JSON body supports explicit selections across pages without a long URL.
 // This is read-only, not a task command or a proof update.
 router.post('/tasks/:taskId/export',view,run((req,actorId)=>{

@@ -549,7 +549,7 @@
     ],
     "service": "r5BuyBoxService",
     "operation": "exportWorkspace",
-    "kind": "read"
+    "kind": "binary"
   },
   {
     "method": "post",

@@ -87,6 +87,8 @@ test('all versioned JSON writes require a well-formed command receipt and reject
 test('real router handlers dispatch authenticated identity, preserve route IDs and response envelopes',async()=>{
  for(const row of inventory){
   const service=mocks[row.service][row.operation];service.mockClear();
+  const exportDownload=row.kind==='binary'&&row.operation==='exportWorkspace';
+  if(exportDownload)service.mockResolvedValueOnce({format:'csv',data:'ASIN,Seller'});
   const result=await send(row,{body:fixture(row)});
   assertPrivate(result,200,row);expect(service).toHaveBeenCalledTimes(1);
   if(row.service==='workspaceDirectory')expect(service).toHaveBeenCalledWith('matrix-actor');
@@ -99,9 +101,50 @@ test('real router handlers dispatch authenticated identity, preserve route IDs a
     else expect(args[key]).toBe('fixture-id');
    }
   }
-  if(row.kind==='binary'){expect(result.headers['content-disposition']).toContain('attachment;');expect(result.text||result.body.toString()).toBe('fixture evidence');}
+  if(row.kind==='binary'){expect(result.headers['content-disposition']).toContain('attachment;');expect(result.text||result.body.toString()).toBe(exportDownload?'ASIN,Seller':'fixture evidence');}
   else expect(result.body).toEqual({success:true,data:marker});
  }
+});
+test('Buy Box GET downloads and selected POST exports keep their distinct HTTP contracts',async()=>{
+ const XLSX=require('xlsx');
+ const {exportFile}=require('../../services/tasks/r5AffectedItems');
+ const exportWorkspace=mocks.r5BuyBoxService.exportWorkspace;
+ const endpoint=root+'/r5/buy-box/tasks/fixture-id/export';
+ const items=[{id:'item-one',asin:'B000000001',sellerName:'Seller One',stockLevel:0}];
+ exportWorkspace.mockImplementation(async options=>exportFile(items,options.format,options.taskId));
+ const filters={sellerId:'seller-1',stock:'OUT_OF_STOCK',search:'Seller One',outcome:'OPEN',cause:'UNKNOWN',disposition:'INVESTIGATING',proofStatus:'PENDING'};
+ const csv=await request(app).get(endpoint).query(filters);
+ expect(csv.status).toBe(200);
+ expect(csv.headers['content-disposition']).toBe('attachment; filename="buybox-fixture-id.csv"');
+ expect(csv.headers['content-type']).toMatch(/^text\/csv/);
+ expect(csv.text).toBe(exportFile(items,'csv','fixture-id').data);
+ expect(exportWorkspace).toHaveBeenCalledWith({actorId:'matrix-actor',taskId:'fixture-id',format:'csv',...filters});
+ const json=await request(app).get(endpoint).query({format:'JSON'});
+ expect(json.status).toBe(200);
+ expect(json.headers['content-disposition']).toBe('attachment; filename="buybox-fixture-id.json"');
+ expect(json.headers['content-type']).toMatch(/^application\/json/);
+ expect(json.body).toEqual(items);
+ const excel=await request(app).get(endpoint).query({format:'xlsx'}).buffer(true).parse((res,done)=>{
+  const chunks=[];
+  res.on('data',chunk=>chunks.push(chunk));
+  res.on('error',done);
+  res.on('end',()=>done(null,Buffer.concat(chunks)));
+ });
+ expect(excel.status).toBe(200);
+ expect(excel.headers['content-disposition']).toBe('attachment; filename="buybox-fixture-id.xlsx"');
+ expect(excel.headers['content-type']).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+ const sheet=XLSX.read(excel.body,{type:'buffer'}).Sheets['Affected ASINs'];
+ expect(XLSX.utils.sheet_to_json(sheet)[0]).toMatchObject({ASIN:'B000000001',Seller:'Seller One','Recorded stock quantity':0});
+ const post=await request(app).post(endpoint).send({format:'json',filters,itemIds:['item-one']});
+ expect(post.status).toBe(200);
+ expect(post.headers['content-disposition']).toBeUndefined();
+ expect(post.body).toEqual({success:true,data:exportFile(items,'json','fixture-id')});
+ expect(exportWorkspace).toHaveBeenLastCalledWith({actorId:'matrix-actor',taskId:'fixture-id',format:'json',filters,itemIds:['item-one']});
+ exportWorkspace.mockRejectedValueOnce(Object.assign(new Error('Outside this task portfolio.'),{status:403,code:'TASKS_FORBIDDEN'}));
+ const denied=await request(app).get(endpoint).query({format:'xlsx'});
+ expect(denied.status).toBe(403);
+ expect(denied.headers['content-disposition']).toBeUndefined();
+ expect(denied.body).toMatchObject({success:false,code:'TASKS_FORBIDDEN'});
 });
 test('scalar paging, URI, malformed JSON, unsupported type, and missing success data fail safely',async()=>{
  for(const query of ['?page=0','?page=100001','?limit=101','?limit=1&limit=2','?page[]=1','?page=1.5']){

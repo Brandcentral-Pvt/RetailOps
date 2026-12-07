@@ -8,7 +8,8 @@ The canonical DLY-002 Buy Box detail view now uses the same server-side affected
 - The managed start-time scan uses the stored BuyBoxWin false/unknown signal as in R31. Remove the unscoped hardcoded merchant list, which could suppress a different seller's affected ASIN. The catalog flag may be stale or globally classified and is only a reported signal. Exact seller-qualified offer observations and automated recovery remain separate work. Existing pinned items and sealed submissions are not reclassified.
 - Filters: literal search across ASIN, SKU, seller, brand and product title; seller, business outcome, recorded stock quantity category, cause, action and proof status. They are validated and applied on the server before pagination. Task-wide KPI totals stay task-wide.
 - Row checkbox and page-level selection preserve checked IDs across pages and clear on filter/task change. Export selected uses an explicit bounded list (up to 2500 task item IDs), while Export filtered includes all matching rows regardless of page. The server rechecks current actor, whole task portfolio, filters and exact requested IDs. Unknown/foreign or no longer matching IDs reject the complete selected export. Selection does not change task state or grant permission to perform bulk actions.
-- CSV is formula-neutralized and quoted; XLSX is a real workbook with data types, header filters and literal text cells. Zero is retained. Missing values stay blank in files.
+- CSV quotes values and protects text that spreadsheet apps could interpret as formulas. Excel downloads contain a workbook with typed cells and column filters. JSON downloads contain the matching records. Each format preserves numeric zero.
+- A direct GET to the task export URL returns a file attachment. The table uses POST so it can send checked item IDs and filters together. Both routes use the same authorized query.
 
 ## Deployment and validation
 
