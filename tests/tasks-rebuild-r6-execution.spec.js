@@ -334,3 +334,36 @@ test('R6.4 review UI is not advertised when the reconciliation feature is off',a
   expect(state.calls.filter(c=>c.path.startsWith('/api/pems/r6/reconciliation/')&&c.method==='POST'))
     .toHaveLength(0);
 });
+
+test('employee reads the daily report on an OOS task without uploading inventory or certifying recovery', async ({page}) => {
+ const state = await setup(page, 'employee');
+ await page.route('**/api/tasks-workspace/detail/tasks/r6-task?*', route => route.fulfill({
+  json: {success:true, data:{
+   task:{...state.task,profileKey:'OOS_REPLENISHMENT'},mode:'employee',
+   template:{id:'template-1',versionId:'v6',version:1,sourceTaskId:'DLY-004',name:state.task.title},
+   sellers:[{id:'s1',name:'Assigned seller',marketplace:'amazon.in'}],
+   activities:[],canUpdate:false,workflowAvailable:true,dailyInventoryAvailable:true,
+  }},
+ }));
+ const inventoryReads = [];
+ await page.route('**/api/inventory/task-context/r6-task?*', route => {
+  const req = route.request(), query = new URL(req.url()).searchParams;
+  inventoryReads.push([req.method(),query.get('mode'),query.get('sellerId')]);
+  return route.fulfill({json:{success:true,data:{
+   snapshot:{reportDate:'2026-12-05',revision:2},summary:{taskItemsOnly:true,totalRows:1,quantityDifferences:0,oneSourceRows:1,identityConflicts:0},
+   rows:[{rowNumber:1,asin:'B000000001',sku:'TASK-INV-REF',brandQuantity:0,vcQuantity:null,matchStatus:'BRAND_ONLY'}],
+   sellerId:'s1',page:1,pageSize:25,asOfDate:'2026-12-07',
+  }}});
+ });
+ await page.goto('/tasks/oos-replenishment?mode=employee');
+ await page.getByText('OOS Monitoring & Replenishment',{exact:true}).click();
+ await page.locator('summary').filter({hasText:'Daily inventory'}).click();
+ await expect(page.getByText('Report dated 2026-12-05')).toBeVisible();
+ const row = page.getByRole('row').filter({hasText:'TASK-INV-REF'});
+ await expect(row.getByText('0',{exact:true})).toBeVisible();
+ await expect(row.getByText('Not reported',{exact:true})).toBeVisible();
+ await expect(row.getByText('Brand Central only',{exact:true})).toBeVisible();
+ await expect(page.getByText('Business recovery is not certified')).toBeVisible();
+ expect(inventoryReads).toEqual([['GET','employee','s1']]);
+ expect(state.calls.filter(c=>c.method!=='GET'&&c.path.includes('oos'))).toHaveLength(0);
+});

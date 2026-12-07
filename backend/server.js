@@ -155,6 +155,8 @@ app.use((req, res, next) => {
 // Routes (same as before)
 const dataRoutes = require('./routes/dataRoutes');
 const uploadRoutes = require('./routes/uploadRoutes');
+const dailyInventoryRoutes = require('./routes/dailyInventoryRoutes');
+const inventoryTaskContextRoutes = require('./routes/inventoryTaskContextRoutes');
 const alertsRoutes = require('./routes/alertsRoutes');
 const exportRoutes = require('./routes/exportRoutes');
 const sellerRoutes = require('./routes/sellerRoutes');
@@ -308,6 +310,8 @@ if(retiredTasksRuntime)app.use('/api/pems',pemsRoutes);
 app.use('/api/oos', oosRoutes);
 app.use('/api/oos', oosUploadRoutes);
 app.use('/api/oos', oosInventoryUploadRoutes);
+app.use('/api/inventory/daily', dailyInventoryRoutes);
+app.use('/api/inventory/task-context', inventoryTaskContextRoutes);
 app.use('/api', uploadRoutes);
 app.use('/api', alertsRoutes);
 app.use('/api/export', exportRoutes);

@@ -15,6 +15,7 @@ const r25Scope=require('./r25Scope');
 const {assertCurrentOwner}=require('./assignmentRouting');
 const attentionPolicy=require('./r26AttentionPolicy');
 const guidedStorage=require('./guidedActivityStorage');
+const inventoryContext=require('./taskInventoryContext');
 const STATES=Object.freeze(['NOT_STARTED','WORKING','DONE','BLOCKED','SKIPPED']);
 const uuid=()=>randomUUID().replace(/-/g,'').slice(0,24);
 function activityUpdate(raw,definition){
@@ -94,7 +95,7 @@ function makeTaskDetails({sql,getPool,resolveAccessProfile,security,explicitSell
    const activities=guided?definition.activities.map((a,i)=>({...a,...guided.progress.activities[i]})):project(row,definition,await latest(tx,taskId));
    return {task:{id:row.Id,title:row.Title,status:row.Status,priority:row.Priority,dueAtUtc:row.DueDate,assignedTo:row.AssignedTo,assignedToName:[row.AssignedFirstName,row.AssignedLastName].filter(Boolean).join(' ')||null,reviewerId:row.ReviewerId,reviewerName:[row.ReviewerFirstName,row.ReviewerLastName].filter(Boolean).join(' ')||null,revision:row.ReplacementRevision,profileKey:row.ProfileKey},mode,
     template:{id:row.TemplateId,versionId:row.ReplacementVersionId,version:row.VersionNumber,name:definition.name,description:definition.description,sourceTaskId:profile.sourceTaskId,completion:definition.policy.completion?.criteria||null},
-    sellers,scope,activities,workflowAvailable,sla:attentionPolicy.snapshot(row,definition),
+    sellers,scope,activities,workflowAvailable,dailyInventoryAvailable:inventoryContext.available(c),sla:attentionPolicy.snapshot(row,definition),
     ...(guided?{activityExecution:guidedPolicy.MODE,activityProgress:{ready:guided.progress.ready,missing:guided.progress.missing,done:guided.progress.done}}:{}),
     canUpdate:workflowAvailable&&state.mode!=='RETIRED'&&mode==='employee'&&row.Status==='IN_PROGRESS'&&grant(user,'tasks_execute'),
     link:policy.route(profile,mode,row.Id),progressMeaning:'EMPLOYEE_REPORTED_ONLY'};
@@ -129,10 +130,17 @@ function makeTaskDetails({sql,getPool,resolveAccessProfile,security,explicitSell
    return db.putReceipt(tx,'ACTIVITY_UPDATE',taskId,user.Id,cmd,receipt.payloadHash,result);
   });
  }
+ async function dailyInventory({actorId,taskId,query}){
+  const filters=inventoryContext.parseQuery(query);
+  return db.transaction(async tx=>{
+   const c=await context(tx,actorId,taskId,filters.mode);
+   return inventoryContext.read(tx,sql,c,filters);
+  });
+ }
  const evidence=makeEvidence({sql,db,context,runtime,generateId,env,scanEvidence,scannerConfigured});
  const assignments=makeAssignmentManagement({sql,db,access,context,runtime,env});
- return {detail,saveActivity,...evidence,...assignments};
+ return {detail,saveActivity,dailyInventory,...evidence,...assignments};
 }
 let live;
 function service(){if(!live){const db=require('../../database/db');live=makeTaskDetails({...db,resolveAccessProfile:require('../accessProfileService').resolveAccessProfile,security:require('../sellerSecurity'),explicitSeller:require('../adsCanonicalScope').explicitSeller});}return live;}
-module.exports={STATES,activityUpdate,project,makeTaskDetails,detail:args=>service().detail(args),saveActivity:args=>service().saveActivity(args),listEvidence:args=>service().listEvidence(args),uploadEvidence:args=>service().uploadEvidence(args),withdrawEvidence:args=>service().withdrawEvidence(args),downloadEvidence:args=>service().downloadEvidence(args),...Object.fromEntries(['teams','options','history','change','availability','setAvailability'].map(k=>[k,args=>service()[k](args)]))};
+module.exports={STATES,activityUpdate,project,makeTaskDetails,detail:args=>service().detail(args),saveActivity:args=>service().saveActivity(args),listEvidence:args=>service().listEvidence(args),uploadEvidence:args=>service().uploadEvidence(args),withdrawEvidence:args=>service().withdrawEvidence(args),downloadEvidence:args=>service().downloadEvidence(args),...Object.fromEntries(['teams','options','history','change','availability','setAvailability','dailyInventory'].map(k=>[k,args=>service()[k](args)]))};

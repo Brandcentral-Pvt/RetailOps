@@ -15,7 +15,6 @@ const { makeControl }=require('../taskRuntimeControl');
 const { grantWrite,revokeWrite }=require('../pems/replacementExecutionPersistence');
 const outbox=require('../pems/replacementOutbox');
 const { TABLES,IMMUTABLE }=require('../../migrations/125_tasks_r5_buy_box_recovery');
-const invParser=require('./r5BuyBoxInventory');
 
 const generate=()=>randomUUID().replace(/-/g,'').slice(0,24);
 const enabled=()=>process.env.TASKS_R5_BUY_BOX_ENABLED==='true';
@@ -647,45 +646,6 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       return {itemId,opening:opening?.id?opening:null,actions,attempts};
     });
   }
-  async function uploadInventory({actorId,taskId,vendorFile=null,brandFile=null}){
-    if(!vendorFile && !brandFile) throw invalid('Upload at least one inventory file (BrandCentral or Vendor Central).');
-    return transaction('write',async tx=>{
-      const {row,user}=await authorized(tx,actorId,taskId,'view');
-      assertCapability(user,'tasks_execute');
-      if(!isManager(user) && row.AssignedTo!==user.Id) throw forbidden('Only the assigned owner can upload inventory for this task.');
-      if(!['ASSIGNED','ACCEPTED','IN_PROGRESS','REWORK','SUBMITTED','APPROVED','COMPLETED'].includes(row.Status))
-        throw conflict('This task is not in a state that accepts inventory uploads.');
-      const sellers=(await tx.request().input('task',sql.VarChar(50),taskId).query(`SELECT DISTINCT SellerId FROM dbo.PemsR5BuyBoxItems WHERE TaskInstanceId=@task`)).recordset.map(r=>r.SellerId);
-      const sellerSet=new Set(sellers);
-      const summary={vendorCentral:{rows:0,matched:0,file:null},brandCentral:{rows:0,matched:0,file:null}};
-      const apply=async(source,file,rows)=>{
-        if(!file) return;
-        const key=source==='VENDOR_CENTRAL'?'vendorCentral':'brandCentral';
-        summary[key].rows=rows.length; summary[key].file=file.originalname||null;
-        await tx.request().input('task',sql.VarChar(50),taskId).input('source',sql.VarChar(30),source)
-          .query(`DELETE FROM dbo.PemsR5BuyBoxInventory WHERE TaskInstanceId=@task AND Source=@source`);
-        for(const r of rows){
-          const matched=(await tx.request().input('task',sql.VarChar(50),taskId).input('asin',sql.NVarChar(100),r.asin)
-            .query(`SELECT DISTINCT SellerId FROM dbo.PemsR5BuyBoxItems WHERE TaskInstanceId=@task AND AsinCode=@asin`)).recordset;
-          if(!matched.length) continue;
-          summary[key].matched++;
-          for(const m of matched){
-            if(!sellerSet.has(m.SellerId)) continue;
-            await tx.request().input('id',sql.VarChar(50),generateId())
-              .input('task',sql.VarChar(50),taskId).input('seller',sql.VarChar(50),m.SellerId)
-              .input('asin',sql.NVarChar(100),r.asin).input('source',sql.VarChar(30),source)
-              .input('qty',sql.Decimal(18,4),r.quantity==null?null:r.quantity).input('status',sql.NVarChar(200),r.rawStatus||null)
-              .input('file',sql.NVarChar(260),file.originalname||null).input('by',sql.VarChar(50),user.Id)
-              .query(`INSERT INTO dbo.PemsR5BuyBoxInventory(Id,TaskInstanceId,SellerId,AsinCode,Source,Quantity,RawStatus,FileName,UploadedBy)
-                VALUES(@id,@task,@seller,@asin,@source,@qty,@status,@file,@by);`);
-          }
-        }
-      };
-      if(vendorFile){ const rows=invParser.parseVendor(invParser.parseBuffer(vendorFile.buffer)); await apply('VENDOR_CENTRAL',vendorFile,rows); }
-      if(brandFile){ const rows=invParser.parseBrandCentral(invParser.parseBuffer(brandFile.buffer)); await apply('BRAND_CENTRAL',brandFile,rows); }
-      return summary;
-    });
-  }
   async function exportWorkspace({actorId,taskId,format='csv',itemIds,filters:requestedFilters,...raw}){
     if(!['csv','xlsx','json'].includes(format))throw invalid('Choose CSV, XLSX or JSON.');
     if(requestedFilters!==undefined&&Object.keys(raw).length)throw invalid('Use one affected ASIN filter object.');
@@ -703,7 +663,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
     // from the authorized snapshot are exported.
     return affected.exportFile(exported,format,taskId);
   }
-  return {status,publish,publishedPolicy,assign,list,workspace,action,command,review,itemHistory,exportWorkspace,uploadInventory};
+  return {status,publish,publishedPolicy,assign,list,workspace,action,command,review,itemHistory,exportWorkspace};
 }
 let live;
 function service(){
@@ -714,5 +674,5 @@ function service(){
   }
   return live;
 }
-const METHODS=['status','publish','publishedPolicy','assign','list','workspace','action','command','review','itemHistory','exportWorkspace','uploadInventory'];
+const METHODS=['status','publish','publishedPolicy','assign','list','workspace','action','command','review','itemHistory','exportWorkspace'];
 module.exports={enabled,makeBuyBoxR5,...Object.fromEntries(METHODS.map(method=>[method,args=>service()[method](args)]))};

@@ -2,8 +2,6 @@
 const {validateRequest}=require('../../services/tasks/httpContract');
 
 const router=require('express').Router();
-const multer=require('multer');
-const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:50*1024*1024}});
 const {auth,requirePermission}=require('../../middleware/auth');
 const service=require('../../services/tasks/r5BuyBoxService');
 const {invalid,normalizeError}=require('../../services/tasks/corePersistence');
@@ -96,11 +94,4 @@ router.post('/tasks/:taskId/export',view,run((req,actorId)=>{
 }));
 // Deliberately NO HTTP endpoint that can assert trusted Featured Offer proof.
 // Only an explicitly approved, server-held provider adapter may generate it.
-
-router.post('/tasks/:taskId/inventory-upload',view,execute,upload.fields([{name:'vendorCentralFile',maxCount:1},{name:'brandCentralFile',maxCount:1}]),run((req,actorId)=>{
-  const files=req.files||{};
-  const vendor=files.vendorCentralFile?.[0]||null;
-  const brand=files.brandCentralFile?.[0]||null;
-  return service.uploadInventory({actorId,taskId:req.params.taskId,vendorFile:vendor,brandFile:brand});
-}));
 module.exports=router;

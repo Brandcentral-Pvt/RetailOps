@@ -10,6 +10,7 @@ import './taskDetailModal.css';
 import './taskAttentionInbox.css';
 import TaskEvidencePanel from './TaskEvidencePanel';
 import TaskAssignmentPanel from './TaskAssignmentPanel';
+import TaskInventoryPanel from './TaskInventoryPanel';
 const adapter=loader=>lazy(()=>loader().then(m=>({default:m.TaskDetailWork})));
 const management=adapter(()=>import('../pages/ManagementR4Page'));
 const coordination=adapter(()=>import('../pages/CoordinationR8Page'));
@@ -148,6 +149,7 @@ function Content({taskId,mode,onClose,onChanged}){
       <ActivityEditor key={selectedActivity.key} activity={selectedActivity} model={data} onSave={saveLocal} onDenied={clearPrivate} onRefresh={changed} focusWork={focusWork} stale={Boolean(error)||loading} locked={locks.includes('drawer')||locks.includes('command')||locks.includes('evidence-command')||locks.includes('routing-command')}/></>:<Alert showIcon type="info" message="No activities were saved in this version" description="Use the specialist controls. A manager can prepare a new version for future assignments."/>}
      {data.template.completion&&<details className="td-completion"><summary>What counts as complete</summary><p>{data.template.completion}</p></details>}
      {mode==='management'&&<TaskAssignmentPanel task={data.task} locked={loading||Boolean(error)||locks.some(x=>['command','drawer','activity-command','evidence-command'].includes(x))} onChanged={changed} onDenied={clearPrivate}/>}
+     {!error&&<TaskInventoryPanel model={data} onDenied={clearPrivate}/>}
      <TaskEvidencePanel key={taskId+':'+mode} model={data} selectedActivityKey={selected} stale={Boolean(error)||loading} locked={locks.includes('drawer')||locks.includes('command')||locks.includes('activity-command')||locks.includes('routing-command')} onDenied={clearPrivate} onChanged={changed}/>
      <section className="td-work" ref={work} data-task-section="work" inert={locks.includes('activity-command')||locks.includes('evidence-command')||locks.includes('routing-command')||Boolean(error)?true:undefined}><div className="td-work-heading"><ClipboardList size={19}/><div><h3>{mode==='review'?'Review task work':'Task work area'}</h3><p>Save task records, submit work and record reviews here.</p></div></div>
       {!data.workflowAvailable?<Alert showIcon type="warning" message="This workflow is disabled. Saved activities are read only."/>:<Suspense fallback={<Spin/>}><Work taskId={taskId} profileKey={data.task.profileKey} mode={mode} onBack={close} onDenied={clearPrivate}/></Suspense>}

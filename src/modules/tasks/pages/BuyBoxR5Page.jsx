@@ -21,6 +21,10 @@ const isRevoked=e=>[401,403].includes(e?.status);
 const uncertain=e=>!e?.status||e.status>=500;
 const options=values=>values.map(value=>({value,label:value.replaceAll('_',' ')}));
 const date=value=>value?new Date(value).toLocaleString():'Not available';
+function inventoryComparison(row) {
+  const labels={MATCHED:'Quantities agree',QUANTITY_DIFF:'Quantities differ',BRAND_ONLY:'Brand Central only',VC_ONLY:'VC only',IDENTITY_CONFLICT:'SKU identity conflict'};
+  return labels[row.inventoryMatchStatus] || (row.inventoryReportDate ? 'No matching SKU and ASIN' : 'No published report');
+}
 const textValue=v=>v===null||v===undefined||v===''?'Not recorded':String(v);
 const money=v=>v===null||v===undefined||v===''?'Not recorded':Number.isFinite(Number(v))?new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'}).format(Number(v)):'Not recorded';
 const sellerName=(item,detail)=>item.sellerName||detail?.sellers?.find(s=>s.id===item.sellerId)?.name||'Seller name unavailable';
@@ -117,8 +121,11 @@ function ItemPanel({record,detail,onClose,onChange,onDenied,canExecute}){
       <div className="r5-detail-pair"><span>Opening channel price</span><strong>{money(record.openingChannelPrice)}</strong></div>
       {record.priceType&&<div className="r5-detail-pair"><span>Price type</span><strong>{record.priceType}</strong></div>}
       <div className="r5-detail-pair"><span>Recorded stock / opening stock</span><strong>{textValue(record.stockLevel)} / {textValue(record.openingStockLevel)}</strong></div>
-      <div className="r5-detail-pair"><span>BrandCentral stock</span><strong>{record.brandCentralStock==null?'-':Number(record.brandCentralStock)}</strong></div>
-      <div className="r5-detail-pair"><span>Vendor Central stock</span><strong>{record.vendorCentralStock==null?'-':Number(record.vendorCentralStock)}</strong></div>
+      <div className="r5-detail-pair"><span>Brand Central reported units</span><strong>{textValue(record.dailyBrandQuantity)}</strong></div>
+      <div className="r5-detail-pair"><span>VC available units</span><strong>{textValue(record.dailyVcQuantity)}</strong></div>
+      <div className="r5-detail-pair"><span>Daily inventory report</span><strong>{record.inventoryReportDate ? record.inventoryReportDate+' · Revision '+record.inventoryRevision : 'No published report'}</strong></div>
+      {(record.brandCentralStock!=null||record.vendorCentralStock!=null)&&<div className="r5-detail-pair"><span>Earlier task upload (Brand Central / VC)</span><strong>{textValue(record.brandCentralStock)} / {textValue(record.vendorCentralStock)}</strong></div>}
+      <div className="r5-detail-pair"><span>Inventory comparison</span><strong>{inventoryComparison(record)}</strong></div>
       <div className="r5-detail-pair"><span>Availability</span><strong>{textValue(record.availabilityStatus)} | {textValue(record.availability)}</strong></div>
       <div className="r5-detail-pair"><span>Catalog last refreshed (not proof)</span><strong>{date(record.catalogUpdatedAt)}</strong></div>
       <div className="r5-detail-pair"><span>Recovery proof</span><StatePill state={record.proofStatus||'PENDING'}/></div>
@@ -166,32 +173,6 @@ function ItemPanel({record,detail,onClose,onChange,onDenied,canExecute}){
     </div>
   </Drawer>;
 }
-function InventoryUploadPanel({taskId,onUploaded,onDenied}){
-  const [vc,setVc]=useState(null),[bc,setBc]=useState(null),[busy,setBusy]=useState(false),[msg,setMsg]=useState(null),[err,setErr]=useState(null);
-  const submit=async()=>{
-    if(!vc&&!bc){setErr('Select a BrandCentral or Vendor Central file.');return;}
-    setBusy(true);setErr(null);setMsg(null);
-    try{
-      const r=await tasksApi.r5UploadInventory(taskId,{vendorCentralFile:vc,brandCentralFile:bc});
-      const d=r.data||{};
-      setMsg(`Uploaded. VC matched ${d.vendorCentral?.matched||0}/${d.vendorCentral?.rows||0}, BC matched ${d.brandCentral?.matched||0}/${d.brandCentral?.rows||0}.`);
-      setVc(null);setBc(null); onUploaded?.();
-    }catch(e){ if(isRevoked(e)) onDenied?.(); else setErr(e.message||'Upload failed.'); }
-    finally{setBusy(false);}
-  };
-  return <section className="r5-section"><h3>Inventory files (BrandCentral / Vendor Central)</h3>
-    <p className="r5-muted">Upload stock files for this task. Quantities are matched to affected ASINs and shown in the table.</p>
-    <div className="r5-row" style={{gap:12,flexWrap:'wrap',alignItems:'flex-end'}}>
-      <label className="r5-field" style={{minWidth:260}}><span>Vendor Central file</span>
-        <input type="file" accept=".xlsx,.xls,.csv" onChange={e=>setVc(e.target.files?.[0]||null)}/></label>
-      <label className="r5-field" style={{minWidth:260}}><span>BrandCentral file</span>
-        <input type="file" accept=".xlsx,.xls,.csv" onChange={e=>setBc(e.target.files?.[0]||null)}/></label>
-      <Button type="primary" loading={busy} disabled={busy||(!vc&&!bc)} onClick={submit}>Upload inventory</Button>
-    </div>
-    {msg&&<Alert type="success" showIcon message={msg} style={{marginTop:10}}/>}
-    {err&&<Alert type="error" showIcon message={err} style={{marginTop:10}}/>}
-  </section>;
-}
 function Summary({summary,businessOutcome}){
   const cards=[['Pinned ASINs',summary?.total||0],['Open',summary?.openItems||0],
     ['Verified recovery',summary?.verified||0],['Escalated',summary?.escalated||0]];
@@ -201,6 +182,7 @@ function Summary({summary,businessOutcome}){
       Human acceptance never changes the verified recovery count.</p></>;
 }
 function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
+  const {hasPermission}=useAuth();
   const [detail,setDetail]=useState(null),[loading,setLoading]=useState(true);
   const [error,setError]=useState(null),[selectedId,setSelectedId]=useState(null);
   const [filters,setFilters]=useState(emptyFilters),[searchText,setSearchText]=useState(''),[page,setPage]=useState(1),[limit,setLimit]=useState(50);
@@ -257,9 +239,10 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
     {title:'Recorded sold by',dataIndex:'recordedSoldBy',width:175,render:textValue},
     {title:'Current price',dataIndex:'currentPrice',width:130,render:money},
     {title:'Uploaded channel price',dataIndex:'channelPrice',width:150,render:money},
-    {title:'Stock quantity',dataIndex:'stockLevel',width:115,render:textValue},
-    {title:'BC stock',dataIndex:'brandCentralStock',key:'brandCentralStock',width:100,render:v=>v==null?'-':Number(v)},
-    {title:'VC stock',dataIndex:'vendorCentralStock',key:'vendorCentralStock',width:100,render:v=>v==null?'-':Number(v)},
+    {title:'Catalog stock',dataIndex:'stockLevel',width:115,render:textValue},
+    {title:'Brand Central units',dataIndex:'dailyBrandQuantity',width:145,render:textValue},
+    {title:'VC available units',dataIndex:'dailyVcQuantity',width:135,render:textValue},
+    {title:'Daily inventory report',key:'dailyReport',width:205,render:(_,r)=><div className="r5-cell-stack"><strong>{inventoryComparison(r)}</strong>{r.inventoryReportDate&&<small>{r.inventoryReportDate} · Revision {r.inventoryRevision}</small>}</div>},
     {title:'Availability',key:'availability',width:205,render:(_,r)=><div className="r5-cell-stack"><strong>{textValue(r.availabilityStatus)}</strong>{r.availability&&<small>{r.availability}</small>}</div>},
     {title:'Business outcome',dataIndex:'outcome',key:'outcome',width:145,render:v=><StatePill state={v}/>},
     {title:'Recovery proof',dataIndex:'proofStatus',width:145,render:v=><StatePill state={v||'PENDING'}/>},
@@ -286,7 +269,6 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
           'The current adapter cannot independently verify fresh Featured Offer ownership. Jobs can retry and escalate, but cannot mark recovered without acceptable provider evidence.'}
         style={{marginBottom:16}}/>
       <Summary summary={detail.summary} businessOutcome={detail.businessOutcome}/>
-      <InventoryUploadPanel taskId={task.id} onUploaded={load} onDenied={deny}/>
       {task.catalogMonitoring&&detail.businessOutcome==='NOT_STARTED'&&<Alert type="info" showIcon message="Start the task to load Buy Box issues from the assigned sellers."/>}
       {task.catalogMonitoring&&detail.businessOutcome==='NO_REPORTED_ISSUES'&&<Alert type="info" showIcon message="No Buy Box issues reported in the stored catalog" description="This is a catalog check, not live recovery confirmation."/>}
       <div data-task-section="actions" className="r5-row r5-work-actions">
@@ -312,12 +294,12 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
         ?review(commands.pending.name.slice(7)):taskCommand(commands.pending.name.slice(5))}/>
       <div data-task-section="items" className="r5-table-head">
         <div className="r5-row r5-row--between"><div><h3>Affected ASINs</h3><p>{task.catalogMonitoring?'Reported Buy Box issues and products with missing status at task start.':'Each ASIN retains its exact seller and merchant policy snapshot.'}</p></div><Typography.Text type="secondary">{current?String(detail.pagination?.total??0)+' matching ASINs':'Loading matching ASINs'}</Typography.Text></div>
-        <p className="r5-muted">Prices, stock and availability come from the current catalogue. Channel price is the amount uploaded for that ASIN. Open an ASIN or export the table to compare it with the values recorded when monitoring started.</p>
+        <p className="r5-muted">Brand Central and VC quantities come from the latest published Inventory report for each seller. The report date and revision identify its source. Catalog stock, price and availability fall back to their opening values when the catalog lacks a value. {hasPermission('inventoryreport_view')&&<a href="/inventory">Open Inventory</a>}</p>
         <div className="r5-filter-grid">
           <label className="r5-field"><span>Search ASINs</span><Input.Search type="search" aria-label="Search affected ASINs" maxLength={120} allowClear value={searchText} disabled={exporting} placeholder="ASIN, SKU, seller, brand" onChange={e=>{setSearchText(e.target.value);if(!e.target.value)changeFilter('search','');}} onSearch={v=>changeFilter('search',v.trim())}/></label>
           <label className="r5-field"><span>Seller</span><Select aria-label="Filter seller" disabled={exporting} value={filters.sellerId} onChange={v=>changeFilter('sellerId',v)} options={[{value:'',label:'All assigned sellers'},...detail.sellers.map(s=>({value:s.id,label:s.name||'Seller name unavailable'}))]}/></label>
           <label className="r5-field"><span>Outcome</span><Select aria-label="Filter business outcome" disabled={exporting} value={filters.outcome} onChange={v=>changeFilter('outcome',v)} options={filterOptions('All business outcomes',['OPEN','VERIFIED','ESCALATED','EXCLUDED'])}/></label>
-          <label className="r5-field"><span>Stock quantity</span><Select aria-label="Filter stock" disabled={exporting} value={filters.stock} onChange={v=>changeFilter('stock',v)} options={[{value:'',label:'All stock quantities'},{value:'IN_STOCK',label:'Positive quantity'},{value:'OUT_OF_STOCK',label:'Zero quantity'},{value:'UNKNOWN',label:'Quantity unknown'}]}/></label>
+          <label className="r5-field"><span>Catalog stock quantity</span><Select aria-label="Filter stock" disabled={exporting} value={filters.stock} onChange={v=>changeFilter('stock',v)} options={[{value:'',label:'All stock quantities'},{value:'IN_STOCK',label:'Positive quantity'},{value:'OUT_OF_STOCK',label:'Zero quantity'},{value:'UNKNOWN',label:'Quantity unknown'}]}/></label>
           <label className="r5-field"><span>Suspected cause</span><Select aria-label="Filter suspected cause" disabled={exporting} value={filters.cause} onChange={v=>changeFilter('cause',v)} options={filterOptions('All causes',[...CAUSES,'NOT_RECORDED'])}/></label>
           <label className="r5-field"><span>Action</span><Select aria-label="Filter action" disabled={exporting} value={filters.disposition} onChange={v=>changeFilter('disposition',v)} options={filterOptions('All actions',[...ACTIONS,'NOT_RECORDED'])}/></label>
           <label className="r5-field"><span>Recovery proof</span><Select aria-label="Filter recovery proof" disabled={exporting} value={filters.proofStatus} onChange={v=>changeFilter('proofStatus',v)} options={filterOptions('All proof states',['PENDING','VERIFIED','UNAVAILABLE','NOT_VERIFIED','NOT_REQUIRED'])}/></label>
@@ -333,7 +315,7 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
       </div>
       <div className="r5-table-wrap"><Table size="small" rowKey="id" columns={columns} dataSource={current?detail.items:[]} loading={loading}
         rowSelection={{fixed:true,preserveSelectedRowKeys:true,selectedRowKeys:checked,onChange:keys=>setChecked(keys),getCheckboxProps:()=>({disabled:exporting||!current||loading})}}
-        scroll={{x:2500}} pagination={{pageSize:limit,current:page,total:current?detail.pagination?.total||0:0,
+        scroll={{x:3050}} pagination={{pageSize:limit,current:page,total:current?detail.pagination?.total||0:0,
           showSizeChanger:true,pageSizeOptions:[25,50,100],onChange:(next,size)=>{if(exporting)return;setPage(size===limit?next:1);setLimit(size);}}}/></div>
       {detail.escalations?.length>0&&<section className="r5-section"><h3>Manager escalation queue</h3>
         {detail.escalations.map(e=><div className="r5-history-item" key={e.id}><b>{e.reason.replaceAll('_',' ')}</b>
