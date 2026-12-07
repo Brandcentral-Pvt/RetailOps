@@ -70,11 +70,32 @@ router.post('/tasks/:taskId/reviews',view,approve,run((req,actorId)=>{
     ['requestId','expectedRevision','submissionId','decision','feedback']);
   return service.review({actorId,taskId:req.params.taskId,...b});
 }));
-router.get('/tasks/:taskId/export',view,run((req,actorId)=>{
-  query(req,['outcome','sellerId','format']);
-  const format = req.query.format || 'csv';
-  return service.exportWorkspace({actorId,taskId:req.params.taskId,outcome:req.query.outcome,sellerId:req.query.sellerId,format});
-}));
+router.get('/tasks/:taskId/export',view,async(req,res)=>{
+  try{
+    const actorId=req.user?.Id||req.user?.id;
+    if(!actorId)return res.status(401).json({success:false,error:'Authentication required.'});
+    validateRequest(req);
+    query(req,['outcome','sellerId','format']);
+    const format = String(req.query.format||'csv').toLowerCase();
+    const result=await service.exportWorkspace({actorId,taskId:req.params.taskId,outcome:req.query.outcome,sellerId:req.query.sellerId,format});
+    if(format==='json'){
+      res.setHeader('Content-Type','application/json; charset=utf-8');
+      res.setHeader('Content-Disposition',`attachment; filename="buybox-${req.params.taskId}.json"`);
+      return res.send(JSON.stringify(result.data||[],null,2));
+    }
+    const csv=typeof result?.data==='string'?result.data:'';
+    res.setHeader('Content-Type','text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition',`attachment; filename="buybox-${req.params.taskId}.csv"`);
+    return res.send(csv);
+  }catch(err){
+    const e=normalizeError(err);
+    const known=String(e.code||'').startsWith('TASK');
+    const status=known&&[400,401,403,404,409,410,413,415,503].includes(e.status)?e.status:500;
+    return res.status(status).json({success:false,
+      code:status===500?'TASKS_R5_UNAVAILABLE':e.code,
+      error:status===500?'Buy Box monitoring is unavailable.':e.message});
+  }
+});
 // Deliberately NO HTTP endpoint that can assert trusted Featured Offer proof.
 // Only an explicitly approved, server-held provider adapter may generate it.
 module.exports=router;

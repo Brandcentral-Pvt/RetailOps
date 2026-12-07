@@ -137,8 +137,9 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
   const commands=useCommands({onDenied,onDone:async()=>{await load();setSelected(null);}});
   const exportWorkspace=async(format='csv')=>{
     try{
-      const r=await tasksApi.r5ExportWorkspace(id,{format,outcome,sellerId:seller});
-      const blob=r.data;const url=window.URL.createObjectURL(blob);const a=document.createElement('a');
+      const blob=await tasksApi.r5ExportWorkspace(id,{format,outcome,sellerId:seller});
+      const url=window.URL.createObjectURL(blob instanceof Blob?blob:new Blob([blob]));
+      const a=document.createElement('a');
       a.href=url;a.download=`buybox-${id}.${format}`;document.body.appendChild(a);a.click();a.remove();
       window.URL.revokeObjectURL(url);
     }catch(e){if(isRevoked(e))onDenied();else setError(e.message);}
@@ -169,6 +170,9 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
       render:(v,r)=><Button type="link" className="r5-link" onClick={()=>setSelected(r)}>{v}</Button>},
     {title:'Seller',dataIndex:'sellerName',key:'sellerName',width:155,render:(v,r)=>v||r.sellerId},
     {title:'Brand',dataIndex:'brand',key:'brand',width:145,render:v=>v||'Not provided'},
+    {title:'Price',dataIndex:'currentPrice',key:'currentPrice',width:110,render:(v,r)=>v!=null?`₹${Number(v).toLocaleString('en-IN')}`:(r.channelPrice!=null?`₹${Number(r.channelPrice).toLocaleString('en-IN')}`:'-')},
+    {title:'Stock',dataIndex:'stockLevel',key:'stockLevel',width:90,render:v=>v??'-'},
+    {title:'Availability',dataIndex:'availabilityStatus',key:'availabilityStatus',width:150,render:(v,r)=>v||r.availability||'-'},
     {title:'Business outcome',dataIndex:'outcome',key:'outcome',width:145,render:v=><StatePill state={v}/>},
     {title:'Current action',dataIndex:'disposition',key:'disposition',width:175,render:v=>v?.replaceAll('_',' ')||'Needs investigation'},
     {title:'Suspected cause',dataIndex:'suspectedCause',key:'suspectedCause',width:170,render:v=>v||'Unknown'},
