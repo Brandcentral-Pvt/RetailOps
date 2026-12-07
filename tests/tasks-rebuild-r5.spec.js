@@ -40,7 +40,7 @@ async function setup(page,role='employee',overrides={}){
   await page.route('**/socket.io/**',r=>r.abort());
   await page.route('**/api/**',async route=>{
     const request=route.request(),url=new URL(request.url()),path=url.pathname,method=request.method();
-    const payload=method==='GET'?null:request.postDataJSON();
+    const payload=method==='GET'?null:path.endsWith('/bulk-update')?request.postData():request.postDataJSON();
     if(method==='GET')state.reads.push(path);else state.writes.push({path,method,payload});
     const send=(data,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
     const ok=data=>send({success:true,data});
@@ -72,7 +72,7 @@ async function setup(page,role='employee',overrides={}){
       const matched=matchingItems(state,Object.fromEntries(url.searchParams));
       const currentPage=Number(url.searchParams.get('page')||1),limit=Number(url.searchParams.get('limit')||50);
       return ok({task:state.task,sellers:[{id:'s1',marketplace:'amazon.in',name:'Synthetic seller'}],
-        summary:{total:1,pinnedTotal:2,historicalVerifiedRecovery:state.item.outcome==='VERIFIED'?2:1,openItems:state.item.outcome==='OPEN'?1:0,
+        summary:{needsAction:state.item.outcome==='OPEN'&&!state.actions.length?1:0,total:1,pinnedTotal:2,historicalVerifiedRecovery:state.item.outcome==='VERIFIED'?2:1,openItems:state.item.outcome==='OPEN'?1:0,
           verified:state.item.outcome==='VERIFIED'?1:0,
           escalated:state.item.outcome==='ESCALATED'?1:0,excluded:0},
         items:matched.slice((currentPage-1)*limit,currentPage*limit),pagination:{page:currentPage,limit,total:matched.length},
@@ -82,6 +82,12 @@ async function setup(page,role='employee',overrides={}){
     if(path==='/api/tasks-workspace/r5/buy-box/tasks/task-r5/items/item-a'&&method==='GET')
       return ok({itemId:'item-a',opening:{id:'candidate-a',diagnostic:'FRESHNESS_NOT_ESTABLISHED',
         observedAtUtc:null},actions:state.actions,attempts:[]});
+    if(path==='/api/tasks-workspace/r5/buy-box/tasks/task-r5/bulk-update'&&method==='POST'){
+      expect(request.headers()['content-type']).toContain('multipart/form-data');
+      expect(payload).toContain('resolution.xlsx');
+      state.actions.push({id:'bulk-action'});state.item={...state.item,remarks:'Stock confirmed by seller',actionId:'bulk-action'};state.task={...state.task,revision:state.task.revision+1};
+      return ok({updatedCount:1,skippedCount:0,errorCount:0,remainingActions:0,revision:state.task.revision,errors:[]});
+    }
     if(path==='/api/tasks-workspace/r5/buy-box/tasks/task-r5/actions'&&method==='POST'){
       if(!state.task.status||state.task.status!=='IN_PROGRESS')return rejected(409,'TASKS_CORE_CONFLICT','Task not active');
       state.actions.push({...payload.item,id:'action-1',createdAtUtc:new Date().toISOString()});
@@ -160,8 +166,8 @@ test('employee cannot submit without a diagnosis and can submit without claiming
   await expect(page.getByText('Verified recovery',{exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Accept monitoring'}).click();
   await page.getByRole('button',{name:'Start monitoring'}).click();
-  await page.getByRole('button',{name:'Submit and schedule verification'}).click();
-  await expect(page.getByText('Diagnose affected ASIN')).toBeVisible();
+  await expect(page.getByRole('button',{name:'Submit and schedule verification'})).toBeDisabled();
+  await expect(page.getByText('1 affected ASIN(s) need a saved resolution action before submission.')).toBeVisible();
   await page.getByRole('button',{name:'Record resolution'}).first().click();
   await expect(page.getByText('FRESHNESS_NOT_ESTABLISHED')).toBeVisible();
   await page.getByRole('textbox',{name:'Action / remark (required)',exact:true})
@@ -172,7 +178,7 @@ test('employee cannot submit without a diagnosis and can submit without claiming
   expect(state.item.outcome).toBe('OPEN');
   expect(state.item.verificationState).toBe('PENDING');
   expect(state.writes.filter(x=>x.path.endsWith('/commands')).map(x=>x.payload.action))
-    .toEqual(['ACCEPT','START','SUBMIT','SUBMIT']);
+    .toEqual(['ACCEPT','START','SUBMIT']);
 });
 test('human approval leaves business outcome unchanged',async({page})=>{
   const state=await setup(page,'reviewer',{
@@ -335,4 +341,16 @@ test('R38 refreshes an open ASIN drawer while preserving its opening prices, sto
   await expect(field('Recorded stock / opening stock')).toHaveText('5 / 0');
   await expect(drawer.getByText('Latest remarks: Warehouse restocked')).toBeVisible();
   await expect(note).toHaveValue('Following up on the seller stock update');
+});
+
+test('bulk workbook upload sends multipart and refreshes submission readiness',async({page})=>{
+ await setup(page,'employee',{task:{...task(),status:'IN_PROGRESS'}});
+ await page.goto('/tasks/buy-box?mode=employee');
+ await page.locator('.r5-task-entry').click();
+ await expect(page.getByRole('button',{name:'Submit and schedule verification'})).toBeDisabled();
+ const book=XLSX.utils.book_new();XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([['Resolution remarks'],['Stock confirmed by seller']]),'Resolution Template');
+ await page.locator('input[type=file]').setInputFiles({name:'resolution.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:XLSX.write(book,{type:'buffer',bookType:'xlsx'})});
+ await page.getByRole('button',{name:'Apply resolution workbook'}).click();
+ await expect(page.getByText('Workbook processed: 1 updated, 0 skipped, 0 errors. 0 actions remaining.')).toBeVisible();
+ await expect(page.getByRole('button',{name:'Submit and schedule verification'})).toBeEnabled();
 });

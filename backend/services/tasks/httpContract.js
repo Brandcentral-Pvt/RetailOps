@@ -65,6 +65,12 @@ function validateRequest(req){
   if(!req.is('multipart/form-data'))throw failure(415,'Evidence upload requires multipart form data.');
   return;
  }
+ if(path==='/tasks/:taskId/bulk-update'&&String(req.baseUrl).endsWith('/r5/buy-box')){
+  if(!req.is('multipart/form-data'))throw failure(415,'Resolution upload requires multipart form data.');
+  if(!req.body||Object.keys(req.body).some(k=>!['requestId','expectedRevision'].includes(k))||typeof req.body.expectedRevision!=='string'||!/^\d{1,10}$/.test(req.body.expectedRevision))throw failure(400,'Invalid resolution upload command.');
+  contracts.command({requestId:req.body.requestId,expectedRevision:Number(req.body.expectedRevision)});
+  return;
+ }
  if(path==='/imports/preview'||path==='/imports/commit'){
   if(!req.is('multipart/form-data'))throw failure(415,'Workbook import requires multipart form data.');
   return;
