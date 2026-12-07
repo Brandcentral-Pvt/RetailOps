@@ -356,3 +356,38 @@ test('a successful partial API batch sends only missing or ambiguous catalog ide
   assert.equal(queue[0].userId, 'manager');
   assert.deepEqual([...states.values()], ['COMPLETED', 'COMPLETED', 'COMPLETED', 'COMPLETED', 'FAILED']);
 });
+
+test('seller admission queues the exact selected Amazon records and preserves automatic opt-in', async () => {
+  const starts = [];
+  const actors = [];
+  const seller = { Id: 's1', Marketplace: 'amazon.in' };
+  const runner = {
+    getSellerAsins: async () => [{ Id: 'a1', AsinCode: 'B000000001' }, { Id: 'a2', AsinCode: 'B000000002' }],
+    startJob: async input => { starts.push(input); return { accepted: true, jobId: 'job1', status: 'QUEUED', total: input.asins.length }; },
+  };
+  const { admitSellerScrape } = load('../services/sellerScrapeAdmission.js', {
+    '../database/db': { getPool: async () => ({}), sql },
+    './sellerSyncExecutionAccess': { syncError, assertSyncExecutionAccess: async ctx => { actors.push(ctx.userId); return { seller }; } },
+    './playwrightScraperRunner': runner,
+    './ajioScraperService': { scrapeAllSellerProducts() { throw Error('Ajio must never run on a selected or Amazon item.'); } },
+  });
+  const old = process.env.AUTOMATION_ENABLED;
+  try {
+    delete process.env.AUTOMATION_ENABLED;
+    assert.equal((await admitSellerScrape('s1', 'manager', { asinIds: ['a1'], automatic: true })).status, 'SKIPPED');
+    const manual = await admitSellerScrape('s1', 'manager', { asinCodes: ['b000000002', 'B000000002'] });
+    assert.deepEqual([manual.provider, manual.jobId, manual.status], ['playwright', 'job1', 'QUEUED']);
+    assert.deepEqual(starts[0].asins.map(a => a.Id), ['a2']);
+    assert.equal(starts[0].targetType, 'BULK');
+    process.env.AUTOMATION_ENABLED = 'true';
+    assert.equal((await admitSellerScrape('s1', 'manager', { automatic: true })).total, 2);
+    assert.equal(starts[1].targetType, 'SELLER');
+    seller.Marketplace = 'ajio';
+    await assert.rejects(admitSellerScrape('s1', 'manager', { asinIds: ['a1'] }), { code: 'seller_sync_marketplace' });
+    assert.deepEqual(actors, ['manager', 'manager', 'manager', 'manager']);
+    assert.equal(starts.length, 2);
+  } finally {
+    if (old === undefined) delete process.env.AUTOMATION_ENABLED;
+    else process.env.AUTOMATION_ENABLED = old;
+  }
+});

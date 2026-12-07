@@ -648,11 +648,11 @@ export const PipelinePanel = ({ tasks = [], onRetry, status }) => {
     const colorOf = (s) => (s === 'RUNNING' ? PIPELINE_COLORS.running : s === 'COMPLETED' ? PIPELINE_COLORS.completed : s === 'FAILED' ? PIPELINE_COLORS.failed : PIPELINE_COLORS.idle);
 
     return (
-        <Panel id="ops-pipeline" span={6} kicker="Playwright scraper" meta={`Latest recorded job per seller · ${tasks.length} sellers`}>
+        <Panel id="ops-pipeline" span={6} kicker="Playwright scraper" meta={`Latest recorded job · ${tasks.length} Amazon sellers`}>
             {status==='loading'?<MiniState tone="loading" title="Loading pipeline" />:status === 'error' ? (
                 <MiniState tone="error" title="Pipeline unavailable" note="Sync status could not be loaded." onRetry={onRetry} />
             ) : tasks.length === 0 ? (
-                <MiniState tone="empty" title="No eligible sellers" note="No seller summaries are available in this scope." />
+                <MiniState tone="empty" title="No Amazon sellers" note="No seller summaries are available in this scope." />
             ) : (
                 <>
                     <SegmentedBar segments={segments} onSelect={setFilter} selected={filter} />

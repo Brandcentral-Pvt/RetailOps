@@ -405,6 +405,22 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
       const view=await svc.workspace({actorId:'worker',taskId:task});
       expect(view.summary.verified).toBe(1);
       expect(view.businessOutcome).toBe('VERIFIED_RESOLVED');
+      // The operational table follows present ownership. The genuine proof, sealed
+      // scope and historical filters continue to describe the original recovery.
+      await query("UPDATE dbo.Asins SET SoldBy='RetailEZ Pvt Ltd' WHERE Id='a1'");
+      try{
+        const current=await svc.workspace({actorId:'worker',taskId:task});
+        expect(current.items).toHaveLength(0);
+        expect(current.pagination.total).toBe(0);
+        expect(current.summary).toMatchObject({total:0,verifiedRecovery:0,pinnedTotal:1,historicalVerifiedRecovery:1});
+        expect(current.businessOutcome).toBe('VERIFIED_RESOLVED');
+        expect((await svc.exportWorkspace({actorId:'worker',taskId:task,format:'json'})).count).toBe(0);
+        const historical=await svc.workspace({actorId:'worker',taskId:task,outcome:'VERIFIED'});
+        expect(historical.items[0]).toMatchObject({id:item,outcome:'VERIFIED',proofStatus:'VERIFIED'});
+        const exported=await svc.exportWorkspace({actorId:'worker',taskId:task,format:'json',filters:{proofStatus:'VERIFIED'},itemIds:[item]});
+        expect(exported.count).toBe(1);
+        expect(exported.data[0].verifiedProofId).toBe(view.items[0].verifiedProofId);
+      }finally{await query("UPDATE dbo.Asins SET SoldBy='Recorded merchant' WHERE Id='a1'");}
       expect((await rows('SELECT COUNT(*) n FROM dbo.PemsR5TrustedProofs'))[0].n).toBe(3);
       await expect(query("UPDATE dbo.PemsR5TrustedProofs SET AdapterKey='MANUAL'")).rejects.toThrow();
       expect(submission.status).toBe('SUBMITTED');
@@ -508,7 +524,10 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
   });
   test('managed template publishes without merchant settings and scans only assigned reported or unknown issues at Start',async()=>{
     // Earlier cases exercise the historical catalog schema without a merchant ID.
-    await query("ALTER TABLE dbo.Asins ADD FeaturedOfferMerchantId nvarchar(100) NULL");
+    const featuredOfferMigration=require('../../migrations/148_featured_offer_merchant');
+    await featuredOfferMigration.up(pool,sql);
+    await featuredOfferMigration.up(pool,sql);
+    expect((await rows("SELECT COL_LENGTH('dbo.Asins','FeaturedOfferMerchantId') n"))[0].n).toBe(50);
     await query("UPDATE dbo.Asins SET BuyBoxWin=1 WHERE SellerId='s1'");
     const draft=await studio.createDraft({actorId:'admin',templateId:version.templateId,
       requestId:'r31-draft',expectedRevision:0,definition:definition()});

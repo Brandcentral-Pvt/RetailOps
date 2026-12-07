@@ -519,7 +519,7 @@ async function processExportJob(downloadId, params, userId) {
             'cdq': 'a.Cdq',
             'cdqGrade': 'a.CdqGrade',
             'buyBoxWin': featuredOfferWinSql('a', {hasMerchantId: true}),
-            'buyBoxStatus': 'a.BuyBoxStatus',
+            'buyBoxStatus': featuredOfferWinSql('a', {hasMerchantId: true}),
             'buyBoxSellerId': 'a.FeaturedOfferMerchantId',
             'soldBy': `CASE WHEN a.SoldBy IS NOT NULL THEN a.SoldBy WHEN a.BuyBoxes IS NOT NULL AND a.BuyBoxes != '[]' THEN JSON_VALUE(a.BuyBoxes, '$[0].seller') ELSE '' END`,
             'soldBySec': 'a.SoldBySec',
@@ -618,7 +618,7 @@ async function processExportJob(downloadId, params, userId) {
             'cdq': 'a.Cdq',
             'cdqGrade': 'a.CdqGrade',
             'buyBoxWin': featuredOfferWinSql('a', {hasMerchantId: true}),
-            'buyBoxStatus': 'a.BuyBoxStatus',
+            'buyBoxStatus': featuredOfferWinSql('a', {hasMerchantId: true}),
             'buyBoxSellerId': 'a.FeaturedOfferMerchantId',
             'soldBy': `CASE WHEN a.SoldBy IS NOT NULL THEN a.SoldBy WHEN a.BuyBoxes IS NOT NULL AND a.BuyBoxes != '[]' THEN JSON_VALUE(a.BuyBoxes, '$[0].seller') ELSE '' END`,
             'soldBySec': 'a.SoldBySec',
@@ -857,9 +857,9 @@ async function processExportJob(downloadId, params, userId) {
 
                 if (field === 'brand' || field === 'Brand') {
                     value = row.sellerName || row.SellerName || row.brand || row.Brand || '';
-                } else if (field === 'buyBoxWin' && value == null) {
+                } else if ((field === 'buyBoxWin' || field === 'buyBoxStatus') && value == null) {
                     value = 'Unknown';
-                } else if (field === 'buyBoxWin' || field === 'hasAplus' || field === 'priceDispute') {
+                } else if (field === 'buyBoxWin' || field === 'buyBoxStatus' || field === 'hasAplus' || field === 'priceDispute') {
                     value = (value === 1 || value === true || value === 'true' || value === 'Yes') ? 'Yes' : 'No';
                 } else if (field === 'availabilityStatus') {
                     value = value || 'Available';

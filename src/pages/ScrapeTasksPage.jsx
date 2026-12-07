@@ -138,7 +138,7 @@ const ScrapeTasksPage = () => {
   };
 
   const kpis = [
-    { title: 'Enabled Sellers', value: tasks.length.toString(), icon: 'Store', trend: 0, trendType: 'neutral' },
+    { title: 'Amazon sellers', value: tasks.length.toString(), icon: 'Store', trend: 0, trendType: 'neutral' },
     { title: 'Active Syncs', value: tasks.filter(t => t.status === 'RUNNING').length.toString(), icon: 'RefreshCcw', trend: 0, trendType: 'neutral' },
     { title: 'ASINs in latest jobs', value: tasks.reduce((acc, t) => acc + (t.asinCount || 0), 0).toLocaleString(), icon: 'Package', trend: 0, trendType: 'neutral' },
     { title: 'Sellers with a job', value: tasks.filter(t => t.jobId).length.toString(), icon: 'Store', trend: 0, trendType: 'neutral' },
@@ -249,7 +249,7 @@ const ScrapeTasksPage = () => {
       <div className="page-header-v2">
         <div className="d-flex justify-content-between align-items-center flex-wrap gap-4">
           <div>
-            <p className="text-muted small mb-0">Latest recorded Playwright job for each eligible seller.</p>
+            <p className="text-muted small mb-0">Latest recorded Playwright job for each Amazon seller in your scope.</p>
           </div>
           <div className="d-flex gap-2">
             <button className="btn btn-white shadow-sm border px-3 d-flex align-items-center gap-2" onClick={() => loadSyncTasks(true)} disabled={refreshing}>
@@ -312,7 +312,7 @@ const ScrapeTasksPage = () => {
                   <td colSpan="6" className="text-center py-5">
                     <div className="text-muted opacity-50">
                       <div className="mb-3"><RefreshCcw size={48} /></div>
-                      {readError ? 'Seller jobs could not be loaded. Refresh to retry.' : 'No eligible sellers in this scope.'}
+                      {readError ? 'Seller jobs could not be loaded. Refresh to retry.' : 'No Amazon sellers in this scope.'}
                     </div>
                   </td>
                 </tr>
@@ -357,7 +357,7 @@ const ScrapeTasksPage = () => {
                         <button 
                           className="btn btn-outline-primary" 
                           onClick={() => handleStartSync(task.sellerId)}
-                          disabled={!canManage || ['RUNNING', 'QUEUED', 'CANCELLING'].includes(task.status) || syncing[task.sellerId]}
+                          disabled={!canManage || !task.isActive || ['RUNNING', 'QUEUED', 'CANCELLING'].includes(task.status) || syncing[task.sellerId]}
                           title="Trigger extraction"
                         >
                           {syncing[task.sellerId] ? <span className="icon-[svg-spinners--eclipse]" aria-hidden="true"></span> : <Play size={18} />}

@@ -54,9 +54,9 @@ function catalogOfferWinSql(schema,alias){
  return featuredOfferWinSql(alias,{hasMerchantId:schema.FeaturedOfferMerchantId!=null});
 }
 const catalogJoin='LEFT JOIN dbo.Asins catalog ON catalog.Id=i.CatalogId AND catalog.SellerId=i.SellerId AND catalog.AsinCode=i.AsinCode';
-// A live catalog winner only removes active work. Closed items retain their historical proof and disposition.
+// Ownership changes the current worklist without changing the durable pin or its proof.
 function visibleWorkSql(schema){
- return "CASE WHEN i.Outcome IN('OPEN','ESCALATED') AND ("+catalogOfferWinSql(schema,'catalog')+")=1 THEN 0 ELSE 1 END";
+ return "CASE WHEN ("+catalogOfferWinSql(schema,'catalog')+")=1 THEN 0 ELSE 1 END";
 }
 function catalogText(schema,column){
  return schema?.[column]!=null?"NULLIF(CONVERT(nvarchar(max),catalog.["+column+"]),N'')":"CAST(NULL AS nvarchar(max))";
@@ -76,7 +76,7 @@ function dailyInventoryJoin(schema){
     AND reported.Asin=UPPER(LTRIM(RTRIM(i.AsinCode))) AND
       reported.Sku COLLATE Latin1_General_100_BIN2=LTRIM(RTRIM(catalog.Sku)) COLLATE Latin1_General_100_BIN2`;
 }
-const projection=schema=>[
+const projection=(schema,includeHistory=false)=>[
  "SELECT i.Id id,i.SellerId sellerId,i.CatalogId catalogId,i.AsinCode asin,COALESCE(NULLIF(LTRIM(RTRIM(c.Brand)),''),catalog.Brand) brand,i.Marketplace marketplace,i.Outcome outcome,",
  "COALESCE(NULLIF(LTRIM(RTRIM(s.Name)),''),NULLIF(LTRIM(RTRIM(b.SellerName)),'')) sellerName,",
  "i.BaselineObservationId baselineObservationId,i.VerifiedProofId verifiedProofId,i.IncidentId incidentId,",
@@ -117,7 +117,7 @@ const projection=schema=>[
  "OUTER APPLY(SELECT TOP(1) * FROM dbo.PemsR5BuyBoxActions WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id ORDER BY TaskRevision DESC,Id DESC) a",
  "OUTER APPLY(SELECT TOP(1) * FROM dbo.PemsR5VerificationJobs WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id ORDER BY TaskRevision DESC,UpdatedAtUtc DESC,Id DESC) j",
  "OUTER APPLY(SELECT TOP(1) Reason FROM dbo.PemsR5Escalations WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id AND SubmissionId=j.SubmissionId ORDER BY CreatedAtUtc DESC,Id DESC) e",
- "WHERE i.TaskInstanceId=@task AND "+visibleWorkSql(schema)+"=1"
+ "WHERE i.TaskInstanceId=@task"+(includeHistory?'':" AND "+visibleWorkSql(schema)+"=1")
 ].join(' ');
 const where=[
  "(@sellerId='' OR sellerId=@sellerId)",
@@ -144,7 +144,8 @@ function shape(row){
  recoveryProofStatus:row.proofStatus,RecoveryProofStatus:row.proofStatus};
 }
 async function read(tx,sql,taskId,f,{page=null,ids=null,schema}={}){
- const base=';WITH items AS ('+projection(schema)+') ';
+ const history=['VERIFIED','EXCLUDED'].includes(f.outcome)||['VERIFIED','NOT_REQUIRED'].includes(f.proofStatus);
+ const base=';WITH items AS ('+projection(schema,history)+') ';
  const q=()=>request(tx,sql,taskId,f,ids);
  if(page){
   const total=Number((await q().query(base+'SELECT COUNT_BIG(*) n FROM items WHERE '+where+';')).recordset[0].n);
@@ -157,7 +158,22 @@ async function read(tx,sql,taskId,f,{page=null,ids=null,schema}={}){
  return {items:rows.map(shape),total:rows.length};
 }
 async function summary(tx,sql,taskId,schema){
- const r=(await tx.request().input('task',sql.VarChar(50),taskId).query(';WITH items AS ('+projection(schema)+") SELECT (SELECT COUNT_BIG(*) FROM dbo.PemsR5BuyBoxItems WHERE TaskInstanceId=@task) pinnedTotal,COUNT_BIG(*) total,COUNT_BIG(CASE WHEN outcome='OPEN' THEN 1 END) openItems,COUNT_BIG(CASE WHEN outcome='VERIFIED' THEN 1 END) verified,COUNT_BIG(CASE WHEN outcome='ESCALATED' THEN 1 END) escalated,COUNT_BIG(CASE WHEN outcome='EXCLUDED' THEN 1 END) excluded,COUNT_BIG(CASE WHEN proofStatus='PENDING' THEN 1 END) pendingRecovery,COUNT_BIG(CASE WHEN proofStatus='VERIFIED' THEN 1 END) verifiedRecovery,COUNT_BIG(CASE WHEN proofStatus='UNAVAILABLE' THEN 1 END) unavailableRecovery FROM items;")).recordset[0];
+ const r=(await tx.request().input('task',sql.VarChar(50),taskId).query(`
+   ;WITH items AS (${projection(schema)}), currentCounts AS (
+     SELECT COUNT_BIG(*) total,
+       COUNT_BIG(CASE WHEN outcome='OPEN' THEN 1 END) openItems,
+       COUNT_BIG(CASE WHEN outcome='VERIFIED' THEN 1 END) verified,
+       COUNT_BIG(CASE WHEN outcome='ESCALATED' THEN 1 END) escalated,
+       COUNT_BIG(CASE WHEN outcome='EXCLUDED' THEN 1 END) excluded,
+       COUNT_BIG(CASE WHEN proofStatus='PENDING' THEN 1 END) pendingRecovery,
+       COUNT_BIG(CASE WHEN proofStatus='VERIFIED' THEN 1 END) verifiedRecovery,
+       COUNT_BIG(CASE WHEN proofStatus='UNAVAILABLE' THEN 1 END) unavailableRecovery
+     FROM items
+   ), history AS (
+     SELECT COUNT_BIG(*) pinnedTotal,
+       COUNT_BIG(CASE WHEN Outcome='VERIFIED' AND VerifiedProofId IS NOT NULL THEN 1 END) historicalVerifiedRecovery
+     FROM dbo.PemsR5BuyBoxItems WHERE TaskInstanceId=@task
+   ) SELECT currentCounts.*,history.* FROM currentCounts CROSS JOIN history;`)).recordset[0];
  return Object.fromEntries(Object.entries(r).map(([k,v])=>[k,Number(v)]));
 }
 async function sellerNames(tx,sql,taskId){

@@ -439,6 +439,12 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         SELECT Id id,ItemId itemId,SubmissionId submissionId,Reason reason,
           ReviewerId reviewerId,FallbackQueue fallbackQueue,CreatedAtUtc createdAtUtc
         FROM dbo.PemsR5Escalations WHERE TaskInstanceId=@task ORDER BY CreatedAtUtc DESC;`)).recordset;
+      let businessOutcome='AWAITING_VERIFICATION';
+      if(summary.pinnedTotal>0&&summary.historicalVerifiedRecovery===summary.pinnedTotal)businessOutcome='VERIFIED_RESOLVED';
+      else if(summary.historicalVerifiedRecovery>0)businessOutcome='PARTIALLY_RESOLVED';
+      else if(!summary.total&&(row.config.catalogMonitoring||summary.pinnedTotal>0)){
+        businessOutcome=row.config.catalogMonitoring&&['ASSIGNED','ACCEPTED'].includes(row.Status)?'NOT_STARTED':'NO_REPORTED_ISSUES';
+      }else if(summary.escalated>0)businessOutcome='ESCALATED';
       return {task:{id:row.Id,title:row.Title,status:row.Status,reviewStatus:row.ReviewStatus,
         assignedTo:row.AssignedTo,reviewerId:row.ReviewerId,dueAtUtc:row.DueDate,
         revision:row.ReplacementRevision,versionId:row.ReplacementVersionId,
@@ -446,11 +452,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         catalogMonitoring:row.config.catalogMonitoring===true,
         trustedProofRequired:true,verificationProviderEnabled:false /* No approved provider adapter is installed */},
         sellers:names,
-        summary,items,filters:f,pagination:{page,limit,total},submitted,reviews,escalations,
-        businessOutcome:!summary.total&&(row.config.catalogMonitoring||summary.pinnedTotal>0)?(row.config.catalogMonitoring&&['ASSIGNED','ACCEPTED'].includes(row.Status)?'NOT_STARTED':'NO_REPORTED_ISSUES'):
-          summary.verifiedRecovery===summary.pinnedTotal&&summary.pinnedTotal>0?'VERIFIED_RESOLVED'
-          :Number(summary.verified)>0?'PARTIALLY_RESOLVED'
-          :Number(summary.escalated)>0?'ESCALATED':'AWAITING_VERIFICATION'};
+        summary,items,filters:f,pagination:{page,limit,total},submitted,reviews,escalations,businessOutcome};
     });
   }
   async function action({actorId,taskId,requestId,expectedRevision,item}){

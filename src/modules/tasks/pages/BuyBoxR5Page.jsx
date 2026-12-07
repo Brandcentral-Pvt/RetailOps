@@ -174,12 +174,12 @@ function ItemPanel({record,detail,onClose,onChange,onDenied,canExecute}){
   </Drawer>;
 }
 function Summary({summary,businessOutcome}){
-  const cards=[['Pinned ASINs',summary?.total||0],['Open',summary?.openItems||0],
-    ['Verified recovery',summary?.verified||0],['Escalated',summary?.escalated||0]];
+  const cards=[['Affected ASINs',summary?.total],['Pinned ASINs',summary?.pinnedTotal],['Open',summary?.openItems],
+    ['Verified recovery',summary?.historicalVerifiedRecovery],['Escalated',summary?.escalated]];
   return <><div className="r5-kpi-grid">{cards.map(([name,value])=><div className="r5-kpi" key={name}>
-    <span>{name}</span><strong>{value}</strong></div>)}</div>
+    <span>{name}</span><strong>{value ?? 'Unavailable'}</strong></div>)}</div>
     <p className="r5-muted">Business outcome: <b>{businessOutcome?.replaceAll('_',' ')||'UNKNOWN'}</b>.
-      Human acceptance never changes the verified recovery count.</p></>;
+      Verified recovery counts all pinned items with trusted task proof, including items outside the current affected list.</p></>;
 }
 function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
   const {hasPermission}=useAuth();
@@ -212,6 +212,8 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
     return()=>clearInterval(timer);
   },[load]);
   const current=loadedKey===requestKey;
+  const showHistory=['VERIFIED','EXCLUDED'].includes(filters.outcome)||['VERIFIED','NOT_REQUIRED'].includes(filters.proofStatus);
+  const historyHint='Select a Verified or Excluded outcome, or Verified or Not required recovery proof, to include historical items.';
   const selectedRow=current&&selectedId?detail.items.find(item=>item.id===selectedId):null;
   const changeFilter=(key,value)=>{setFilters(old=>({...old,[key]:value}));setPage(1);setChecked([]);setSelectedId(null);setExportError('');};
   const resetFilters=()=>{setFilters(emptyFilters());setSearchText('');setPage(1);setChecked([]);setSelectedId(null);setExportError('');};
@@ -293,7 +295,9 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
       <CommandNotice commands={commands} onRetry={()=>commands.pending?.name.startsWith('review:')
         ?review(commands.pending.name.slice(7)):taskCommand(commands.pending.name.slice(5))}/>
       <div data-task-section="items" className="r5-table-head">
-        <div className="r5-row r5-row--between"><div><h3>Affected ASINs</h3><p>{task.catalogMonitoring?'Reported Buy Box issues and products with missing status at task start.':'Each ASIN retains its exact seller and merchant policy snapshot.'}</p></div><Typography.Text type="secondary">{current?String(detail.pagination?.total??0)+' matching ASINs':'Loading matching ASINs'}</Typography.Text></div>
+        <div className="r5-row r5-row--between"><div><h3>{showHistory?'Pinned ASIN history':'Affected ASINs'}</h3><p>{showHistory
+          ?'These filters include historical task records, including ASINs currently owned by a tracked vendor.'
+          :`Current catalog ownership determines which pinned ASINs appear here.${current && detail.items.length ? ' '+historyHint : ''}`}</p></div><Typography.Text type="secondary">{current?String(detail.pagination?.total??0)+' matching ASINs':'Loading matching ASINs'}</Typography.Text></div>
         <p className="r5-muted">Brand Central and VC quantities come from the latest published Inventory report for each seller. The report date and revision identify its source. Catalog stock, price and availability fall back to their opening values when the catalog lacks a value. {hasPermission('inventoryreport_view')&&<a href="/inventory">Open Inventory</a>}</p>
         <div className="r5-filter-grid">
           <label className="r5-field"><span>Search ASINs</span><Input.Search type="search" aria-label="Search affected ASINs" maxLength={120} allowClear value={searchText} disabled={exporting} placeholder="ASIN, SKU, seller, brand" onChange={e=>{setSearchText(e.target.value);if(!e.target.value)changeFilter('search','');}} onSearch={v=>changeFilter('search',v.trim())}/></label>
@@ -314,6 +318,7 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
         {exportError&&<Alert type="error" showIcon message={exportError}/>}
       </div>
       <div className="r5-table-wrap"><Table size="small" rowKey="id" columns={columns} dataSource={current?detail.items:[]} loading={loading}
+        locale={{emptyText:showHistory ? 'No pinned history matches these filters.' : <div><span>No affected ASINs match these filters.</span><p>{historyHint}</p></div>}}
         rowSelection={{fixed:true,preserveSelectedRowKeys:true,selectedRowKeys:checked,onChange:keys=>setChecked(keys),getCheckboxProps:()=>({disabled:exporting||!current||loading})}}
         scroll={{x:3050}} pagination={{pageSize:limit,current:page,total:current?detail.pagination?.total||0:0,
           showSizeChanger:true,pageSizeOptions:[25,50,100],onChange:(next,size)=>{if(exporting)return;setPage(size===limit?next:1);setLimit(size);}}}/></div>

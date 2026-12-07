@@ -779,86 +779,19 @@ class PlaywrightScraperService {
     }
 
     /**
-     * Scrape all ASINs for a given seller.
-     * @param {string} sellerId - Seller ID
-     * @param {object} [opts] - Options: { maxAsins, delayMs, full }
-     * @returns {Promise<{scraped: number, failed: number, errors: string[]}>}
+     * Compatibility entry point for callers waiting on a seller's scrape.
+     * All writes go through the leased job and its seller and catalog checks.
      */
     async scrapeAllSellerAsins(sellerId, opts = {}) {
-        const { sql, getPool } = require('../database/db');
-        const pool = await getPool();
-        
-        const maxAsins = opts.maxAsins || 500;
-        const delayMs = opts.delayMs || 2000;
-        const full = opts.full || false;
-
-        const result = await pool.request()
-            .input('sellerId', sql.VarChar, sellerId)
-            .query(`
-                SELECT TOP (@maxAsins) Id, AsinCode
-                FROM Asins 
-                WHERE SellerId = @sellerId 
-                AND Status IN ('Active', 'Error', 'Scraping')
-                AND AsinCode IS NOT NULL
-                AND AsinCode LIKE 'B0%'
-                ORDER BY 
-                    CASE WHEN LastScrapedAt IS NULL THEN 0 ELSE 1 END,
-                    LastScrapedAt ASC
-            `);
-
-        const asins = result.recordset;
-        const errors = [];
-        let scraped = 0;
-        let failed = 0;
-
-        logger.info(`[Scraper] Starting batch scrape for seller ${sellerId}: ${asins.length} ASINs`);
-
-        for (const asinRecord of asins) {
-            try {
-                const asinCode = asinRecord.AsinCode;
-                await this.scrapeAsin(asinCode, { full });
-                
-                // Update DB with scraped data
-                await pool.request()
-                    .input('asin', sql.NVarChar, asinCode)
-                    .input('scrapedAt', sql.DateTime, new Date())
-                    .query(`
-                        UPDATE Asins SET
-                            LastScrapedAt = @scrapedAt,
-                            ScrapeStatus = 'COMPLETED',
-                            Status = 'Active'
-                        WHERE AsinCode = @asin
-                    `);
-                scraped++;
-                
-                // Rate limiting between ASINs
-                if (delayMs > 0) await new Promise(r => setTimeout(r, delayMs));
-            } catch (err) {
-                failed++;
-                const msg = `ASIN ${asinRecord.AsinCode}: ${err.message}`;
-                errors.push(msg);
-                logger.warn(`[Scraper] Failed ${asinRecord.AsinCode}: ${err.message}`);
-                
-                // Update DB with error
-                try {
-                    await pool.request()
-                        .input('asin', sql.NVarChar, asinRecord.AsinCode)
-                        .input('error', sql.NVarChar, err.message)
-                        .query(`
-                            UPDATE Asins SET
-                                ScrapeStatus = 'FAILED',
-                                LastScrapeError = @error,
-                                Status = 'Error'
-                            WHERE AsinCode = @asin
-                        `);
-                } catch (dbErr) {
-                    logger.error(`[Scraper] DB update failed for ${asinRecord.AsinCode}:`, dbErr.message);
-                }
-            }
-        }
-
-        logger.info(`[Scraper] Completed seller ${sellerId}: ${scraped} scraped, ${failed} failed`);
-        return { scraped, failed, errors };
+        const runner = require('./playwrightScraperRunner');
+        const limit = Number.isSafeInteger(opts.maxAsins) && opts.maxAsins > 0 ? opts.maxAsins : 500;
+        const rows = (await runner.getSellerAsins(sellerId)).slice(0, limit);
+        if (!rows.length) return {scraped: 0, failed: 0, errors: []};
+        const {jobId} = await runner.startJob({sellerId, asins: rows, userId: opts.userId ?? null, targetType: 'BULK'});
+        const result = await runner.waitForJob(jobId);
+        const details = await runner.getJobDetails(jobId);
+        return {scraped: result.completedAsins, failed: result.failedAsins, jobId,
+            errors: details.filter(row => row.Status === 'FAILED').map(row => row.Error || 'Product synchronization failed.')};
     }
 
     /**

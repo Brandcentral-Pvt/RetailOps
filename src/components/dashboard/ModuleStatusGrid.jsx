@@ -196,7 +196,7 @@ const ModuleStatusGrid = ({ moduleStats }) => {
                 icon: Clock
             },
             primaryMetric: {
-                label: 'Eligible sellers',
+                label: 'Amazon sellers',
                 value: moduleStats.pipeline.total.toString(),
                 subValue: `${moduleStats.pipeline.running} running now`
             },

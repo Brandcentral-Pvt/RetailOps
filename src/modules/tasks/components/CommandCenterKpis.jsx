@@ -91,7 +91,7 @@ export function CommandCenterKpis({ kpi, risk, loading, onDrillDown, disputesOnl
     {
       key: 'buybox',
       title: 'BuyBox Integrity',
-      value: kpi.buyBoxPct != null ? `${kpi.buyBoxPct}%` : '—',
+      value: kpi.buyBoxPct != null ? `${kpi.buyBoxPct}%` : 'Unknown',
       subtitle: 'Listings holding BuyBox',
       color: 'var(--bc-violet-600, #7c3aed)',
       icon: <ShoppingCartOutlined />,
