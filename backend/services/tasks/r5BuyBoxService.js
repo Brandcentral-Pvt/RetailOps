@@ -9,7 +9,7 @@ const { randomUUID } = require('node:crypto');
 const policy=require('./r5BuyBoxPolicy');
 const affected=require('./r5AffectedItems');
 const contracts=require('./canonicalContracts');
-const {isBuyBoxWinner}=require('../../utils/buyBoxUtils');
+const {VENDORS}=require('../../utils/buyBoxUtils');
 const { makeAccess,assertCapability,assertTask,grant }=require('./currentAccess');
 const { makePersistence,error,invalid,conflict,missing,forbidden,pagination }=require('./corePersistence');
 const { makeControl }=require('../taskRuntimeControl');
@@ -293,16 +293,9 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
         AND LEN(a.AsinCode)=10 AND a.AsinCode NOT LIKE '%[^A-Z0-9]%'
         AND COALESCE(${affected.catalogOfferWinSql(catalogSchema,'a')},a.BuyBoxWin,0)=0
       ORDER BY a.SellerId,a.Id;`)).recordset;
-    // Exclude items where an authorized seller already holds the Buy Box — no issue to recover.
-    const filteredCandidates=candidates.filter(c=>{
-      try{
-        const boxes=JSON.parse(c.buyBoxes||'[]');
-        if(boxes.some(b=>b.isBuyBoxWinner&&isBuyBoxWinner(b.seller)))return false;
-      }catch{} // ignore malformed JSON; rely on BuyBoxWin column filter
-      return true;
-    });
+    const filteredCandidates=candidates; // SQL already applies exact merchant ID precedence.
     if(filteredCandidates.length>2500)throw invalid('More than 2500 reported or unknown Buy Box issues. Split the seller assignment.');
-    await pinCatalog(tx,row.Id,filteredCandidates,scope.map(x=>({sellerId:x.sellerId,merchantIds:[]})),row.config.context);
+    await pinCatalog(tx,row.Id,filteredCandidates,scope.map(x=>({sellerId:x.sellerId,merchantIds:Object.keys(VENDORS).sort()})),row.config.context);
     return {checked:scope.reduce((n,x)=>n+Number(x.eligible),0),reportedOrUnknown:filteredCandidates.length,source:'RETAILOPS_CATALOG_SIGNAL_ONLY'};
   }
   async function assign({actorId,requestId,expectedRevision,versionId,assigneeId,reviewerId,sellerIds,dueAtUtc}, scheduled=null){
