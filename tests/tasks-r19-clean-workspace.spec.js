@@ -20,17 +20,18 @@ const require=createRequire(import.meta.url);
 const {PROFILE_LIST}=require('../backend/services/tasks/profileRegistry.js');
 // The rebuilt Tasks workspace is the only app entry, with or without a build flag.
 
-async function mock(page,{mode='management',enabled=true}={}){
+async function mock(page,{mode='management',enabled=true,ruleAccess=false}={}){
+ const actor=ruleAccess?{...users[mode],permissions:[...users[mode].permissions,'rules_view','rules_manage']}:users[mode];
  const s={calls:[],revoked:false,stops:[],stopped:false};
  const version={id:'r4-v',templateId:'r4-template',name:'Reviewed management SOP',version:1,status:'PUBLISHED',profileKey:'MANAGEMENT_REQUEST',priority:'P2',revision:1,readiness:{policyComplete:true,missingPolicy:[]}};
  const plan={id:'plan-1',profileKey:'MANAGEMENT_REQUEST',assigneeId:'worker',state:'ACTIVE',revision:1,pending:1,linked:0,blocked:0,missed:0,deferred:0,nextAtUtc:'2026-12-04T06:00:00Z'};
- await page.addInitScript(actor=>{localStorage.setItem('authToken','r19-browser-contract');localStorage.setItem('user',JSON.stringify(actor));localStorage.setItem('retailops_onboarding_complete','true');sessionStorage.setItem('landing.myday','1');},users[mode]);
+ await page.addInitScript(actor=>{localStorage.setItem('authToken','r19-browser-contract');localStorage.setItem('user',JSON.stringify(actor));localStorage.setItem('retailops_onboarding_complete','true');sessionStorage.setItem('landing.myday','1');},actor);
  await page.route('**/socket.io/**',r=>r.abort());
  await page.route('**/api/**',route=>{
   const req=route.request(),url=new URL(req.url()),p=url.pathname,q=Object.fromEntries(url.searchParams);
   s.calls.push({p,method:req.method(),query:q});
   const send=(data,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify({success:status<400,data,error:status===403?'Current seller permission revoked':status===503?'Command outcome unconfirmed':undefined})});
-  if(p==='/api/auth/me')return send(users[mode]);
+  if(p==='/api/auth/me')return send(actor);
   if(p==='/api/tasks-workspace/r14/operations/status')return send({enabled,canManage:mode==='management',canReview:mode!=='employee'});
   if(p==='/api/tasks-workspace/r14/operations/overview'){
    if(s.revoked)return send(null,403);
@@ -503,4 +504,21 @@ test('R36 shared worklist renders names and scope for single-seller, group and i
   await expect(row(i).getByText('worker',{exact:true})).toHaveCount(0);
   await expect(row(i).getByText('reviewer',{exact:true})).toHaveCount(0);
  }
+});
+
+test('R37 Rulesets opens the same canonical task schedule store and requires current rule and task grants',async({page})=>{
+ const s=await mock(page,{ruleAccess:true});
+ await page.route('**/api/rulesets?*',r=>r.fulfill({status:200,json:{success:true,data:[]}}));
+ await page.route('**/api/rulesets',r=>r.fulfill({status:200,json:{success:true,data:[]}}));
+ await page.route('**/api/tasks-workspace/r18/schedules/plans?*',r=>r.fulfill({status:200,json:{success:true,data:{plans:[{id:'rule-plan',profileKey:'BUY_BOX_RECOVERY',ruleName:'Daily Buy Box follow-up',ruleTrigger:'NO_OPEN_TASK',assigneeName:'Assigned employee',reviewerName:'Direct supervisor',state:'ACTIVE',pending:3,linked:1,blocked:0,missed:0,deferred:0,nextAtUtc:'2026-12-08T04:30:00Z'}],pagination:{page:1,limit:25,total:1}}}}));
+ await page.goto('/rule-sets?view=task-automation');
+ await expect(page.getByRole('heading',{name:'Task automation rules',exact:true})).toBeVisible();
+ await expect(page.getByText('Daily Buy Box follow-up',{exact:true})).toBeVisible();
+ await expect(page.getByText('Only when no matching task is open',{exact:true})).toBeVisible();
+ await expect(page.getByText('Assigned employee',{exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Create task rule',exact:true})).toBeEnabled();
+ await page.getByRole('button',{name:'Create task rule',exact:true}).click();
+ await expect(page.getByRole('dialog',{name:'Create automatic task rule'})).toBeVisible();
+ await expect.poll(()=>s.calls.some(c=>c.p==='/api/tasks-workspace/r23/templates')).toBe(true);
+ expect(s.calls.some(c=>c.p==='/api/tasks-workspace/r18/schedules/plans'&&c.method==='POST')).toBe(false);
 });
