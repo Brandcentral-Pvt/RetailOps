@@ -1,5 +1,5 @@
 'use strict';
-const {invalid,conflict}=require('./corePersistence');
+const {invalid,conflict,error}=require('./corePersistence');
 const {id}=require('./canonicalContracts');
 const {CAUSES,DISPOSITIONS}=require('./r5BuyBoxPolicy');
 const FILTERS=['sellerId','outcome','search','cause','disposition','proofStatus','stock'];
@@ -27,6 +27,10 @@ function scopedFilter(raw,sellers){
  const f=filters(raw);
  if(f.sellerId&&!sellers.some(s=>s.Id===f.sellerId))throw invalid('Selected seller is outside this task portfolio.');
  return f;
+}
+async function assertSchema(tx){
+ const row=(await tx.request().query("SELECT CASE WHEN COL_LENGTH('dbo.PemsR5BuyBoxItems','AvailabilityStatus') IS NOT NULL AND COL_LENGTH('dbo.PemsR5BuyBoxItems','CurrentPrice') IS NOT NULL AND COL_LENGTH('dbo.PemsR5BuyBoxItems','ChannelPrice') IS NOT NULL AND COL_LENGTH('dbo.PemsR5BuyBoxItems','StockLevel') IS NOT NULL AND COL_LENGTH('dbo.PemsR5BuyBoxItems','Availability') IS NOT NULL AND COL_LENGTH('dbo.PemsR5BuyBoxItems','Remarks') IS NOT NULL AND COL_LENGTH('dbo.PemsR5BuyBoxItems','RecoveryProofStatus') IS NOT NULL AND COL_LENGTH('dbo.Asins','AvailabilityStatus') IS NOT NULL AND COL_LENGTH('dbo.Asins','CurrentPrice') IS NOT NULL AND COL_LENGTH('dbo.Asins','StockLevel') IS NOT NULL AND COL_LENGTH('dbo.Asins','Availability') IS NOT NULL AND COL_LENGTH('dbo.Asins','Sku') IS NOT NULL AND COL_LENGTH('dbo.Asins','Title') IS NOT NULL AND COL_LENGTH('dbo.Asins','SoldBy') IS NOT NULL AND COL_LENGTH('dbo.Asins','LastScrapedAt') IS NOT NULL AND COL_LENGTH('dbo.Asins','BuyBoxWin') IS NOT NULL THEN 1 ELSE 0 END ready;")).recordset[0];
+ if(row?.ready!==1)throw error('TASKS_R5_AFFECTED_SCHEMA_UNAVAILABLE','Buy Box catalog or item enhancement migration is unavailable.',503);
 }
 // Only call inside the same transaction after authorized(task, 'view').
 // Catalog values are current stored metadata, NOT trusted recovery proof.
@@ -125,4 +129,4 @@ function exportFile(items,format,taskId){
  XLSX.utils.book_append_sheet(book,sheet,'Affected ASINs');
  return {success:true,data:XLSX.write(book,{type:'base64',bookType:'xlsx'}),format,encoding:'base64',fileName,count:items.length};
 }
-module.exports={FILTERS,OUTCOMES,PROOFS,MAX_ITEMS,filters,selection,scopedFilter,read,summary,sellerNames,exportFile};
+module.exports={FILTERS,OUTCOMES,PROOFS,MAX_ITEMS,filters,selection,scopedFilter,assertSchema,read,summary,sellerNames,exportFile};
