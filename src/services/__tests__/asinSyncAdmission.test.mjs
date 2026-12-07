@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { admitAsinLiveSync, admitAsinScrape, planAsinSync, retainUnconfirmedSelection } from '../../components/asins/asinSyncAdmission.mjs';
+import { admitAsinLiveSync, admitAsinScrape, describeGlobalScrape, describeScrapeReceipt, planAsinSync, retainUnconfirmedSelection } from '../../components/asins/asinSyncAdmission.mjs';
 
 const row = (id, sellerId = 'seller-one', marketplace = 'amazon.in', extra = {}) => ({
   _id: id, asinCode: `B00000000${id.slice(-1)}`, status: 'Active', marketplace,
@@ -40,19 +40,42 @@ test('rejected, cancelling or malformed Amazon admissions retain every requested
   assert.match(rejected.errors[0], /different selection/);
 });
 
-test('legacy provider requests are independent and only verified admissions clear selection', async () => {
+test('mixed selection submits Amazon records only and retains Ajio for an explicit whole-seller request', async () => {
   const calls = [];
-  const result = await admitAsinScrape({ ids: ['asin-1', 'ajio-1', 'ajio-2'],
-    rows: [row('asin-1'), row('ajio-1', 'seller-ajio', 'ajio'), row('ajio-2', 'seller-ajio', 'ajio')],
-    startBulkScrape: async ids => { calls.push(['bulk', ids]); return scraperReceipt(1); },
-    syncAsin: async id => {
-      calls.push(['legacy', id]);
-      return id === 'ajio-1' ? { success: true, accepted: true, durable: false, provider: 'octoparse', status: 'REQUESTED' } : { success: true };
-    },
+  const result = await admitAsinScrape({ ids: ['asin-1', 'ajio-1', 'other-1'],
+    rows: [row('asin-1'), row('ajio-1', 'seller-ajio', 'ajio'), row('other-1', 's', 'myntra')],
+    startBulkScrape: async ids => { calls.push(ids); return scraperReceipt(1); },
   });
-  assert.deepEqual(calls, [['bulk', ['asin-1']], ['legacy', 'ajio-1'], ['legacy', 'ajio-2']]);
-  assert.deepEqual(result.acceptedIds, ['asin-1', 'ajio-1']);
-  assert.deepEqual(result.unconfirmedIds, ['ajio-2']);
+  assert.deepEqual(calls, [['asin-1']]);
+  assert.deepEqual(result.acceptedIds, ['asin-1']);
+  assert.deepEqual(result.unconfirmedIds, ['ajio-1', 'other-1']);
+  assert.match(result.errors.join(' '), /whole-seller/);
+});
+
+test('the India scraper accepts a legacy Indian seller alias and excludes other storefronts', async () => {
+  const rows = [row('india', 's1', 'Amazon India'), row('us', 's2', 'amazon.com'),
+    row('mismatch', 's3', 'amazon.com', { marketplace: 'amazon.in' })];
+  const result = await admitAsinScrape({ ids: rows.map(r => r._id), rows,
+    startBulkScrape: async ids => { assert.deepEqual(ids, ['india']); return scraperReceipt(1); },
+  });
+  assert.deepEqual(result.unconfirmedIds, ['us', 'mismatch']);
+});
+
+test('seller receipts distinguish work admission, skipped work, malformed replies and Ajio', () => {
+  assert.match(describeScrapeReceipt(scraperReceipt(1)).message, /job-one is queued/);
+  assert.equal(describeScrapeReceipt({ success: true, status: 'SKIPPED', total: 0 }).kind, 'skipped');
+  assert.throws(() => describeScrapeReceipt({ success: true, message: 'done' }), /could not be confirmed/);
+  assert.equal(describeScrapeReceipt({ success: true, provider: 'ajio', accepted: true, durable: false, status: 'REQUESTED' }).kind, 'accepted');
+  assert.throws(() => describeScrapeReceipt({ success: true, provider: 'retired', accepted: true, durable: false, status: 'REQUESTED' }), /could not be confirmed/);
+});
+
+test('global result reports each receipt rather than counting fulfilled requests as completed', () => {
+  const result = describeGlobalScrape({ success: true, accepted: 2, failed: 1, results: [
+    scraperReceipt(2), { success: true, status: 'SKIPPED', total: 0 }, { success: false, error: 'Unavailable' },
+  ] });
+  assert.equal(result.warning, true);
+  assert.match(result.message, /accepted for 1 seller.*1 had no eligible records.*1 could not be confirmed/);
+  assert.throws(() => describeGlobalScrape({ success: true, message: 'Sync started' }), /could not be confirmed/);
 });
 
 test('parent, missing, unknown-provider and paused records are never guessed into a provider request', async () => {

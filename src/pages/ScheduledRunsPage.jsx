@@ -45,7 +45,6 @@ import {
     Drawer,
     Timeline,
     Tabs,
-    Switch,
     Badge,
     Segmented,
     Divider,
@@ -175,9 +174,7 @@ const ScheduledRunsPage = () => {
     const [searchTerm, setSearchTerm] = useState('');
     const [message, setMessage] = useState(null);
     const [activeTab, setActiveTab] = useState('overview');
-    const [scheduleConfig, setScheduleConfig] = useState({
-        scheduleTime: '00:01', ajioScheduleTime: '12:00', automationEnabled: false
-    });
+    const [scheduleConfig, setScheduleConfig] = useState(null);
     const [logsDrawerVisible, setLogsDrawerVisible] = useState(false);
     const [selectedSeller, setSelectedSeller] = useState(null);
     const [sellerLogs, setSellerLogs] = useState([]);
@@ -189,14 +186,11 @@ const ScheduledRunsPage = () => {
             const [runsRes, metricsRes, configRes] = await Promise.all([
                 scheduledRunsApi.getAll().catch(() => ({ success: false, data: [] })),
                 scheduledRunsApi.getSellerMetrics().catch(() => ({ success: false, data: [] })),
-                settingsApi.getScheduleConfig().catch(() => ({
-                    success: false,
-                    data: { scheduleTime: '00:01', ajioScheduleTime: '12:00', automationEnabled: false }
-                }))
+                settingsApi.getScheduleConfig().catch(() => ({ success: false }))
             ]);
             if (runsRes.success) setRuns(runsRes.data || []);
             if (metricsRes.success) setMetrics(metricsRes.data || []);
-            if (configRes.success) setScheduleConfig(configRes.data);
+            setScheduleConfig(configRes.success ? configRes.data : null);
         } catch (err) {
             setMessage({ type: 'error', text: err.message || 'Telemetry sync failed' });
         } finally {
@@ -765,28 +759,15 @@ const ScheduledRunsPage = () => {
                         <Card style={cardBase} styles={{ body: { padding: '24px' } }}>
                             <SectionHeader title="Schedule Configuration" subtitle="Automated pipeline triggers" />
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '0' }}>
-                                {/* Automation toggle */}
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '16px 0', borderBottom: `1px solid ${tokens.borderLight}` }}>
-                                    <div>
-                                        <Text strong style={{ fontSize: 'var(--font-size-sm)', display: 'block', color: tokens.text.primary }}>Global Automation</Text>
-                                        <Text style={{ fontSize: 'var(--font-size-xs)', color: tokens.text.tertiary }}>Master switch for all scheduled pipelines</Text>
-                                    </div>
-                                    <Switch
-                                        checked={scheduleConfig.automationEnabled}
-                                        disabled
-                                        checkedChildren="ON"
-                                        unCheckedChildren="OFF"
-                                    />
-                                </div>
                                 {/* Amazon */}
                                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '16px 0', borderBottom: `1px solid ${tokens.borderLight}` }}>
                                     <div>
                                         <Text strong style={{ fontSize: 'var(--font-size-sm)', display: 'block', color: tokens.text.primary }}>Amazon Pipeline</Text>
-                                        <Text style={{ fontSize: 'var(--font-size-xs)', color: tokens.text.tertiary }}>Daily scheduled ingestion</Text>
+                                        <Text style={{ fontSize: 'var(--font-size-xs)', color: tokens.text.tertiary }}>Daily catalog scrape</Text>
                                     </div>
                                     <Tag style={{ margin: 0, fontWeight: 600, fontSize: 'var(--font-size-sm)', borderRadius: tokens.radius.sm, background: tokens.semantic.infoLight, color: tokens.semantic.info, border: 'none' }}>
                                         <Clock size={11} style={{ marginRight: 4 }} />
-                                        {scheduleConfig.scheduleTime || '00:01'} IST
+                                        {scheduleConfig ? `${scheduleConfig.amazonAutomationEnabled === true ? 'Enabled' : 'Disabled'} · ${scheduleConfig.scheduleTime || '00:00'} IST` : 'Schedule unavailable'}
                                     </Tag>
                                 </div>
                                 {/* Ajio */}
@@ -797,7 +778,7 @@ const ScheduledRunsPage = () => {
                                     </div>
                                     <Tag style={{ margin: 0, fontWeight: 600, fontSize: 'var(--font-size-sm)', borderRadius: tokens.radius.sm, background: tokens.borderLight, color: tokens.text.tertiary, border: 'none' }}>
                                         <Clock size={11} style={{ marginRight: 4 }} />
-                                        {scheduleConfig.ajioScheduleTime || '12:00'} IST
+                                        {scheduleConfig ? `${scheduleConfig.ajioAutomationEnabled === true ? 'Enabled' : 'Disabled'} · ${scheduleConfig.ajioScheduleTime || '00:00'} IST` : 'Schedule unavailable'}
                                     </Tag>
                                 </div>
                             </div>

@@ -1,6 +1,15 @@
 'use strict';
 const { createHash, randomUUID } = require('node:crypto');
 
+const {classifyFeaturedOffer, merchantId, merchantName} = require('../utils/buyBoxUtils');
+
+const { market } = require('./sellerSecurity');
+
+function supportsScrapeMarket(sellerMarket, catalogMarket) {
+  const catalog = market(catalogMarket);
+  return market(sellerMarket) === 'amazon.in' && (!catalog || catalog === 'amazon.in');
+}
+
 const ACTIVE = ['QUEUED', 'RUNNING'];
 const TERMINAL = ['COMPLETED', 'PARTIAL', 'FAILED', 'CANCELLED', 'SKIPPED'];
 const eligibleSql = alias => `${alias}.SellerPauseOwned=0 AND (${alias}.Status IS NULL OR ${alias}.Status NOT IN ('Archived','Inactive','Paused'))`;
@@ -10,15 +19,21 @@ function validId(value, name = 'identifier') {
   if (typeof value !== 'string' || !value.trim() || value.length > 50 || /[\u0000-\u001f]/.test(value)) throw failure('invalid_scraper_input', `Invalid ${name}.`, 400);
   return value;
 }
-function normalizeInput({ sellerId, asins, userId, jobType = 'SCRAPE', targetType = 'SELLER' }) {
-  if (!['SELLER', 'BULK'].includes(targetType) || !['SCRAPE', 'RETRY', 'RECOVERY'].includes(jobType)) throw failure('invalid_scraper_input', 'Invalid scraper job type.', 400);
+function normalizeInput({ sellerId, asins, userId, jobType = 'SCRAPE', targetType = 'SELLER', parentRunId, parentLeaseToken }) {
+  if (!['SELLER', 'BULK'].includes(targetType) || !['SCRAPE', 'RETRY', 'RECOVERY', 'API_FALLBACK'].includes(jobType)) throw failure('invalid_scraper_input', 'Invalid scraper job type.', 400);
   if (targetType === 'SELLER') validId(sellerId, 'seller');
   if (sellerId != null) validId(sellerId, 'seller');
   if (userId != null) validId(userId, 'user');
   if (!Array.isArray(asins) || !asins.length || asins.length > 100000) throw failure('invalid_scraper_input', 'A job requires between 1 and 100,000 catalog records.', 400);
   const ids = [...new Set(asins.map(row => validId(row?.Id ?? row?.AsinId, 'catalog record')))].sort();
-  const scopeKey = targetType === 'SELLER' ? `seller:${sellerId}` : `bulk:${createHash('sha256').update(ids.join('\n')).digest('hex')}`;
-  return { sellerId: sellerId || null, ids, userId: userId || null, jobType, targetType, scopeKey };
+  if (jobType === 'API_FALLBACK') {
+    validId(parentRunId, 'parent live run');
+    validId(parentLeaseToken, 'parent lease');
+    validId(sellerId, 'seller');
+  }
+  const fallbackKey = jobType === 'API_FALLBACK' && 'fallback:' + createHash('sha256').update(JSON.stringify([parentRunId, parentLeaseToken, sellerId, ids])).digest('hex');
+  const scopeKey = fallbackKey || (targetType === 'SELLER' ? `seller:${sellerId}` : `bulk:${createHash('sha256').update(ids.join('\n')).digest('hex')}`);
+  return { sellerId: sellerId || null, ids, userId: userId || null, jobType, targetType, scopeKey, parentRunId, parentLeaseToken };
 }
 function deriveStatus(counts, cancelled = false) {
   if (cancelled) return 'CANCELLED';
@@ -33,6 +48,7 @@ function countsOf(row = {}) {
   return { total: number('Total'), completed: number('Completed'), failed: number('Failed'), skipped: number('Skipped'), cancelled: number('Cancelled'), pending: number('Pending') };
 }
 function safeError(error) {
+  if (error?.code === 'scraper_offer_unknown') return 'The product page did not identify a featured merchant.';
   if (error?.code === 'seller_sync_access_changed') return 'Synchronization stopped because access changed.';
   if (error?.code === 'seller_sync_paused') return 'The seller is paused.';
   if (error?.code === 'SCRAPER_LEASE_LOST') return 'The synchronization worker was replaced.';
@@ -107,12 +123,12 @@ class ScraperJobStore {
         sellers.set(sellerId, (await this.access(tx, sellerId, request.userId)).seller);
       }
       const rows = (await tx.request().input('ids', sql.NVarChar(sql.MAX), JSON.stringify(request.ids)).query(`
-        SELECT a.Id,a.AsinCode,a.SellerId,a.Status,a.SellerPauseOwned
+        SELECT a.Id,a.AsinCode,a.SellerId,a.Status,a.SellerPauseOwned,a.Marketplace
         FROM dbo.Asins a WITH(UPDLOCK,HOLDLOCK)
         JOIN OPENJSON(@ids) WITH(Id varchar(50) '$') j ON j.Id=a.Id ORDER BY a.SellerId,a.Id;`)).recordset;
       if (rows.length !== request.ids.length || rows.some(row => owners.get(row.Id) !== row.SellerId)) throw failure('scraper_scope_changed', 'One or more selected catalog records changed ownership.', 403);
       if (rows.some(row => request.sellerId && row.SellerId !== request.sellerId)) throw failure('scraper_scope_changed', 'A selected catalog record belongs to another seller.', 403);
-      if (rows.some(row => row.SellerPauseOwned || ['Archived', 'Inactive', 'Paused'].includes(row.Status) || !row.AsinCode || !/^amazon(?:[._ -]|$)/i.test(sellers.get(row.SellerId)?.Marketplace || ''))) throw failure('scraper_ineligible', 'Selected records must belong to active Amazon sellers and be eligible for synchronization.');
+      if (rows.some(row => row.SellerPauseOwned || ['Archived', 'Inactive', 'Paused'].includes(row.Status) || !row.AsinCode || !supportsScrapeMarket(sellers.get(row.SellerId)?.Marketplace, row.Marketplace))) throw failure('scraper_ineligible', 'Selected records must belong to active Amazon India sellers and be eligible for synchronization.');
       if (existing) {
         const covered = (await tx.request().input('job', sql.NVarChar(50), existing.Id).input('ids', sql.NVarChar(sql.MAX), JSON.stringify(request.ids)).query(`
           SELECT COUNT(DISTINCT j.Id) AS n FROM OPENJSON(@ids) WITH(Id varchar(50) '$') j
@@ -130,6 +146,11 @@ class ScraperJobStore {
         .input('target', sql.NVarChar(50), request.sellerId).input('actor', sql.NVarChar(50), request.userId).input('total', sql.Int, rows.length)
         .query(`INSERT dbo.ScrapeJobHistory(Id,JobType,Status,TargetType,TargetId,InitiatedBy,TotalAsins,ScopeKey,CreatedAt,UpdatedAt)
           VALUES(@id,@jobType,'QUEUED',@targetType,@target,@actor,@total,@scope,dbo.GetEnvDate(),dbo.GetEnvDate());`);
+      if (request.jobType === 'API_FALLBACK') {
+        await tx.request().input('id', sql.NVarChar(50), id).input('parent', sql.VarChar(50), request.parentRunId)
+          .input('lease', sql.VarChar(50), request.parentLeaseToken).query(
+            'UPDATE dbo.ScrapeJobHistory SET ParentLiveRunId=@parent,ParentLiveLeaseToken=@lease WHERE Id=@id;');
+      }
       await tx.request().input('job', sql.NVarChar(50), id).input('rows', sql.NVarChar(sql.MAX), JSON.stringify(rows.map(row => ({ Id: row.Id, AsinCode: row.AsinCode, SellerId: row.SellerId, LegacyScraping: row.Status === 'Scraping' }))))
         .query(`INSERT dbo.ScrapeJobDetails(Id,JobId,AsinId,AsinCode,SellerId,Status,Attempts,LegacyScraping,CreatedAt,UpdatedAt)
           SELECT CONVERT(nvarchar(50),NEWID()),@job,Id,AsinCode,SellerId,'PENDING',0,LegacyScraping,dbo.GetEnvDate(),dbo.GetEnvDate()
@@ -185,6 +206,18 @@ class ScraperJobStore {
   }
   async itemAccess(tx, job, item) {
     if (!item?.SellerId || (job.TargetType === 'SELLER' && item.SellerId !== job.TargetId)) return 'Catalog ownership or identity changed.';
+    if (job.JobType === 'API_FALLBACK') {
+      const parent = await tx.request().input('run', this.sql.VarChar(50), job.ParentLiveRunId)
+        .input('lease', this.sql.VarChar(50), job.ParentLiveLeaseToken).input('actor', this.sql.VarChar(50), job.InitiatedBy)
+        .input('seller', this.sql.VarChar(50), item.SellerId).input('asin', this.sql.VarChar(50), item.AsinId)
+        .input('code', this.sql.NVarChar(100), item.AsinCode).query(`
+          SELECT r.Id FROM dbo.LiveSyncRuns r WITH(UPDLOCK,HOLDLOCK)
+          JOIN dbo.SellerLiveSyncItems i WITH(UPDLOCK,HOLDLOCK) ON i.RunId=r.Id
+          WHERE r.Id=@run AND r.LeaseToken=@lease AND r.LeaseExpiresAt>SYSUTCDATETIME()
+            AND r.Status='RUNNING' AND r.SellerScopeId=@seller AND (r.ActorUserId=@actor OR (r.ActorUserId IS NULL AND @actor IS NULL))
+            AND i.AsinId=@asin AND i.AsinCode=@code AND i.Status='PENDING';`);
+      if (!parent.recordset.length) return 'The parent synchronization no longer owns this catalog item.';
+    }
     let seller;
     try { ({ seller } = await this.access(tx, item.SellerId, job.InitiatedBy)); }
     catch (error) {
@@ -192,10 +225,10 @@ class ScraperJobStore {
       throw error;
     }
     const current = (await tx.request().input('id', this.sql.VarChar(50), item.AsinId).query(`
-      SELECT Id,SellerId,AsinCode,Status,SellerPauseOwned FROM dbo.Asins WITH(UPDLOCK,HOLDLOCK) WHERE Id=@id;`)).recordset[0];
+      SELECT Id,SellerId,AsinCode,Status,SellerPauseOwned,Marketplace FROM dbo.Asins WITH(UPDLOCK,HOLDLOCK) WHERE Id=@id;`)).recordset[0];
     if (!current || current.SellerId !== item.SellerId || current.AsinCode !== item.AsinCode) return 'Catalog ownership or identity changed.';
     if (current.SellerPauseOwned || ['Archived', 'Inactive', 'Paused'].includes(current.Status)) return 'Catalog record is no longer eligible for synchronization.';
-    if (!/^amazon(?:[._ -]|$)/i.test(seller.Marketplace || '')) return 'Marketplace is not supported by this scraper.';
+    if (!supportsScrapeMarket(seller.Marketplace, current.Marketplace)) return 'Marketplace is not supported by this scraper.';
     return null;
   }
   async setDetail(tx, detailId, status, error, token = null) {
@@ -235,12 +268,54 @@ class ScraperJobStore {
           UPDATE a SET ScrapeStatus='FAILED',LastScrapeStatus='FAILED',LastScrapeError=@error,UpdatedAt=dbo.GetEnvDate()
           FROM dbo.Asins a WHERE a.Id=@id AND a.SellerId=@seller AND ${eligibleSql('a')};`);
       } else {
-        result = await request.input('rating', sql.Decimal(3, 2), data.rating ?? null).input('reviews', sql.Int, data.reviewCount ?? null).input('aplus', sql.Bit, data.hasAplus ? 1 : 0).query(`
-          UPDATE a SET Rating=ISNULL(@rating,Rating),ReviewCount=ISNULL(@reviews,ReviewCount),HasAplus=@aplus,
-            ScrapeStatus='COMPLETED',LastScrapeStatus='COMPLETED',LastScrapeError=NULL,LastScrapedAt=dbo.GetEnvDate(),LastSyncSource='SCRAPER',UpdatedAt=dbo.GetEnvDate()
+        const soldBy = merchantName(data.soldBy), id = merchantId(data.merchantId);
+        const won = classifyFeaturedOffer({soldBy, merchantId: id});
+        const fallback = job.JobType === 'API_FALLBACK';
+        const missingOffer = fallback && won === null;
+        // A fresh product page supersedes any marked winner in an older API offer array.
+        const offers = won === null ? [] : [{isBuyBoxWinner: true, seller: soldBy, sellerId: id,
+          priceAmount: Number.isFinite(data.currentPrice) && data.currentPrice > 0 ? data.currentPrice : null}];
+        const errorText = missingOffer ? 'The product page did not identify a featured merchant.' : null;
+        const text = (value, max) => typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null;
+        const positive = value => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+        result = await request.input('rating', sql.Decimal(3, 2), data.rating ?? null).input('reviews', sql.Int, data.reviewCount ?? null)
+          .input('aplus', sql.Bit, data.hasAplus ?? null).input('title', sql.NVarChar(255), text(data.title, 255))
+          .input('price', sql.Decimal(18,2), positive(data.currentPrice)).input('mrp', sql.Decimal(18,2), positive(data.mrp))
+          .input('bsr', sql.Int, positive(data.bsr)).input('image', sql.NVarChar(sql.MAX), data.imageUrl || null)
+          .input('brand', sql.NVarChar(255), text(data.brand, 255)).input('category', sql.NVarChar(255), text(data.category, 255))
+          .input('availability', sql.NVarChar(255), text(data.availability, 255))
+          .input('soldBy', sql.NVarChar(255), soldBy).input('merchant', sql.VarChar(50), id).input('won', sql.Bit, won)
+          .input('offers', sql.NVarChar(sql.MAX), JSON.stringify(offers))
+          .input('fallback', sql.Bit, fallback).input('status', sql.NVarChar(20), missingOffer ? 'FAILED' : 'COMPLETED')
+          .input('error', sql.NVarChar(sql.MAX), errorText).query(`
+          UPDATE a SET Rating=COALESCE(CASE WHEN @fallback=1 THEN Rating END,@rating,Rating),
+            ReviewCount=COALESCE(CASE WHEN @fallback=1 THEN ReviewCount END,@reviews,ReviewCount),
+            HasAplus=COALESCE(CASE WHEN @fallback=1 THEN HasAplus END,@aplus,HasAplus),
+            Title=COALESCE(CASE WHEN @fallback=1 AND Title NOT LIKE 'Amazon Product%' THEN NULLIF(Title,'') END,@title,Title),
+            CurrentPrice=COALESCE(@price,CurrentPrice),Mrp=COALESCE(@mrp,Mrp),BSR=COALESCE(CASE WHEN @fallback=1 THEN NULLIF(BSR,0) END,@bsr,BSR),
+            Brand=COALESCE(CASE WHEN @fallback=1 THEN NULLIF(Brand,'') END,@brand,Brand),
+            Category=COALESCE(CASE WHEN @fallback=1 THEN NULLIF(Category,'') END,@category,Category),
+            ImageUrl=COALESCE(CASE WHEN @fallback=1 THEN NULLIF(ImageUrl,'') END,@image,ImageUrl),
+            AvailabilityStatus=COALESCE(@availability,AvailabilityStatus),
+            SoldBy=@soldBy,SoldBySec=NULL,FeaturedOfferMerchantId=@merchant,BuyBoxWin=@won,BuyBoxes=@offers,AllOffers=@offers,
+            ScrapeStatus=@status,LastScrapeStatus=@status,LastScrapeError=@error,LastScrapedAt=dbo.GetEnvDate(),LastSyncSource='SCRAPER',UpdatedAt=dbo.GetEnvDate()
           FROM dbo.Asins a WHERE a.Id=@id AND a.SellerId=@seller AND ${eligibleSql('a')};`);
+        if (missingOffer) providerError = failure('scraper_offer_unknown', errorText);
       }
       if (result.rowsAffected[0] !== 1) throw failure('SCRAPER_WRITE_MISMATCH', 'The expected catalog record was not updated.');
+      if (job.JobType === 'API_FALLBACK') {
+        // Persist the parent ledger in this transaction too. A restart after the
+        // catalog commit must never send an already completed ASIN back to the provider.
+        const parent = await tx.request().input('run', sql.VarChar(50), job.ParentLiveRunId)
+          .input('lease', sql.VarChar(50), job.ParentLiveLeaseToken).input('asin', sql.VarChar(50), item.AsinId)
+          .input('status', sql.VarChar(20), providerError ? 'FAILED' : 'COMPLETED')
+          .input('code', sql.VarChar(80), providerError ? 'seller_sync_scraper_failed' : null).query(`
+            UPDATE i SET Status=@status,ErrorCode=@code,UpdatedAt=SYSUTCDATETIME()
+            FROM dbo.SellerLiveSyncItems i JOIN dbo.LiveSyncRuns r ON r.Id=i.RunId
+            WHERE i.RunId=@run AND i.AsinId=@asin AND i.Status='PENDING'
+              AND r.LeaseToken=@lease AND r.Status='RUNNING' AND r.LeaseExpiresAt>SYSUTCDATETIME();`);
+        if (parent.rowsAffected[0] !== 1) throw failure('SCRAPER_WRITE_MISMATCH', 'The parent live run could not commit its result.');
+      }
       await this.setDetail(tx, detailId, providerError ? 'FAILED' : 'COMPLETED', providerError ? safeError(providerError) : null);
       await this.reconcile(tx, jobId);
       return !providerError;

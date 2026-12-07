@@ -35,7 +35,7 @@ function SellerActions({ seller, canEdit, canManage, canViewCatalog, canImport, 
     ...(canViewCatalog ? [{ key: 'catalog', label: 'Open catalog', icon: <FolderOpen size={15} />, onClick: () => onCatalog(seller) }] : []),
     ...(canEdit ? [{ key: 'edit', label: 'Edit seller', icon: <Pencil size={15} />, disabled: busy, onClick: () => onEdit(seller) }] : []),
     ...(canImport && ['Amazon.in', 'Ajio'].includes(marketplaceLabel(seller.marketplace)) ? [{ key: 'import', label: 'Import catalog', icon: <Upload size={15} />, disabled: !active || busy, onClick: () => onImport(seller) }] : []),
-    ...(canSync ? [
+    ...(canSync && ['Amazon.in', 'Ajio'].includes(marketplaceLabel(seller.marketplace)) ? [
       { type: 'divider' },
       { key: 'sync', label: syncingIds.has(seller._id) ? 'Sync starting' : 'Sync catalog', icon: <RefreshCw size={15} />, disabled: !active || busy, onClick: () => onSync(seller._id) },
       ...(marketplaceLabel(seller.marketplace) === 'Amazon.in' ? [{ key: 'live', label: liveSyncingIds.has(seller._id) ? 'Live sync in progress' : canRetrySellerSync(liveSyncStatus) ? 'Retry live sync' : 'Live sync', icon: <Zap size={15} />, disabled: !active || busy, onClick: () => onLiveSync(seller._id) }] : []),
@@ -110,7 +110,7 @@ export default function SellerTable({ sellers, loading, error, total, page, limi
   ];
   const rowSelection = useMemo(() => canSync ? {
     selectedRowKeys: selectedIds, onChange: onSelectionChange, fixed: true, columnWidth: 38,
-    getCheckboxProps: seller => ({ name: seller.name, 'aria-label': `Select ${seller.name}`, disabled: seller.status !== 'Active' || Boolean(seller._saving) }),
+    getCheckboxProps: seller => ({ name: seller.name, 'aria-label': `Select ${seller.name}`, disabled: !['Amazon.in', 'Ajio'].includes(marketplaceLabel(seller.marketplace)) || seller.status !== 'Active' || Boolean(seller._saving) }),
   } : undefined, [canSync, selectedIds, onSelectionChange]);
   const rangeStart = total ? (page - 1) * limit + 1 : 0;
   return <section className={styles.tablePanel} data-testid="seller-table" aria-labelledby="seller-directory-title">

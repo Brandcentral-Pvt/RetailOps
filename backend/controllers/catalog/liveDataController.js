@@ -1,4 +1,5 @@
-const { sql, getPool } = require('../../database/db');
+const {extractFeaturedOffer, classifyFeaturedOffer} = require('../../utils/buyBoxUtils');
+const { createHash } = require('node:crypto');
 const axios = require('axios');
 const XLSX = require('xlsx');
 const path = require('path');
@@ -48,9 +49,7 @@ async function saveJob(job) {
         if (results && results.length > 0) {
             await r.setex(JOB_RESULTS_PREFIX + job.id + ':data', JOB_TTL, JSON.stringify(results));
         }
-        if (notFoundList && notFoundList.length > 0) {
-            await r.setex(JOB_RESULTS_PREFIX + job.id + ':nf', JOB_TTL, JSON.stringify(notFoundList));
-        }
+        if (notFoundList) await r.setex(JOB_RESULTS_PREFIX + job.id + ':nf', JOB_TTL, JSON.stringify(notFoundList));
     } else {
         // Fallback to file-based storage
         fs.writeFileSync(path.join(UPLOADS_DIR, job.id + '.json'), JSON.stringify({ meta, results, notFoundList }));
@@ -419,6 +418,7 @@ const AVAILABLE_METRICS = [
     { key: 'reviewCount', label: 'Review Count' },
     { key: 'buyBoxWinner', label: 'BuyBox Winner' },
     { key: 'seller', label: 'Seller (BuyBox)' },
+    { key: 'merchantId', label: 'Featured Offer merchant ID' },
     { key: 'availability', label: 'Availability' },
     { key: 'title', label: 'Title' },
     { key: 'brand', label: 'Brand' },
@@ -462,11 +462,10 @@ function dedupe(arr) {
 }
 
 function getListing(item) {
-    const offers = item.offersV2?.listings?.find(l => l.isBuyBoxWinner)
-        || item.offersV2?.listings?.[0]
-        || item.buyBoxes?.find(b => b.isBuyBoxWinner)
-        || item.buyBoxes?.[0];
-    return offers;
+    const listings = item.offersV2?.listings ?? item.buyBoxes;
+    if (!Array.isArray(listings)) return null;
+    const marked = listings.filter(listing => listing?.isBuyBoxWinner === true);
+    return marked.length === 1 ? marked[0] : null;
 }
 
 function extractImages(item) {
@@ -578,198 +577,124 @@ async function enrichWithAi(items, selectedMetrics, totalRequested, aiFlag) {
 }
 
 // ── Scraper-backed enrichment for the Live Data Inspector ────────────────
-// Scrapes the actual Amazon product page via Playwright to get data the
-// Creators API cannot provide: A+ content flag, and optionally more accurate
-// rating/reviewCount. Results are persisted to AsinScrapeData + Asins table.
-// Runs at most SCRAPE_CONCURRENT_PAGES pages in parallel; results are cached
-// in AsinScrapeData for SCRAPE_FRESH_HOURS so repeat inspections stay fast.
-
-// Read previously-persisted scrapes that are still fresh (cache fast path).
-async function loadCachedScrapes(asins) {
-    const cache = new Map();
-    if (!asins || asins.length === 0) return cache;
-    const pool = await getPool();
-    const chunks = [];
-    for (let i = 0; i < asins.length; i += 500) chunks.push(asins.slice(i, i + 500));
-    for (const chunk of chunks) {
-        const placeholders = chunk.map((_, i) => `@a${i}`).join(',');
-        const request = pool.request();
-        chunk.forEach((a, i) => request.input(`a${i}`, sql.VarChar, a));
+// Inspector requests may be public and do not bind a managed seller. Only
+// confirmed public pages share this cache. The 4096 slots bound its size and
+// a collision is a cache miss because the ASIN, market and time are checked.
+async function getInspectScrapeData(targets) {
+    const scraped = new Map();
+    if (!targets.length) return scraped;
+    const redis = await getRedis();
+    const key = asin => 'ldi:page:v1:amazon.in:' + createHash('sha256').update(asin).digest('hex').slice(0,3);
+    if (redis) {
         try {
-            const r = await request.query(`
-                SELECT Asin, Rating, ReviewCount, HasAplus, AplusDetails, LastScrapedAt
-                FROM AsinScrapeData
-                WHERE Asin IN (${placeholders})
-                  AND LastScrapedAt >= DATEADD(HOUR, -${SCRAPE_FRESH_HOURS}, dbo.GetEnvDate())
-            `);
-            for (const row of r.recordset) cache.set(row.Asin.toUpperCase(), row);
-        } catch (err) {
-            console.warn(`[Inspector] Cache read failed: ${err.message}`);
-        }
+            const cached = await redis.mget(...targets.map(key));
+            cached.forEach((entry, index) => {
+                if (!entry) return;
+                try {
+                    const data = JSON.parse(entry);
+                    if (matchesProductPage(data, targets[index])) scraped.set(targets[index],data);
+                } catch {}
+            });
+        } catch (err) { console.warn('[Inspector] Page cache read failed:', err.message); }
     }
-    return cache;
-}
-
-// Live-scrape the given ASINs (raw, no cache) — the worker pool bounds the
-// parallel Playwright pages; the service itself caps at concurrentPages.
-async function scrapeAsinsRaw(asins) {
-    const scraped = new Map();
-    const targets = asins.slice(0, SCRAPE_MAX);
+    const missing = targets.filter(asin => !scraped.has(asin));
     let index = 0;
-
-    async function worker() {
-        while (index < targets.length) {
-            const asin = targets[index++];
+    const worker = async () => {
+        while (index < missing.length) {
+            const asin = missing[index++];
             try {
-                const data = await playwrightScraperService.scrapeAsin(asin, { timeout: SCRAPE_TIMEOUT });
-                scraped.set(asin.toUpperCase(), data);
-                console.log(`[Inspector] Scraped ${asin}: rating=${data.rating}, reviews=${data.reviewCount}, A+=${data.hasAplus}`);
-            } catch (err) {
-                console.warn(`[Inspector] Scrape failed for ${asin}: ${err.message}`);
-            }
+                const data = await playwrightScraperService.scrapeAsin(asin, { full:true, timeout:SCRAPE_TIMEOUT });
+                if (!matchesProductPage(data,asin)) continue;
+                scraped.set(asin,data);
+                if (redis) await redis.setex(key(asin), SCRAPE_FRESH_HOURS * 3600, JSON.stringify(data));
+            } catch (err) { console.warn('[Inspector] Page lookup failed for ' + asin + ':', err.message); }
         }
-    }
-
-    // The scraper service has its own concurrency cap (concurrentPages),
-    // so launching workers beyond that just queues internally.  Cap workers
-    // at a reasonable number to avoid spawning too many Playwright contexts.
-    const workerCount = Math.min(targets.length, parseInt(process.env.SCRAPER_CONCURRENT_PAGES || '2', 10) + 1);
-    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    };
+    const workers = Math.min(missing.length,Math.max(1,Number(process.env.SCRAPER_CONCURRENT_PAGES) || 2));
+    await Promise.all(Array.from({length:workers},worker));
     return scraped;
 }
 
-// Combined path: serve fresh ASINs from cache, live-scrape only what's missing,
-// persist the new scrapes (fire-and-forget), return merged {rating,reviewCount,hasAplus}.
-async function getInspectScrapeData(asins) {
-    const scraped = new Map();
-    const targets = asins.slice(0, SCRAPE_MAX);
-
-    const cached = await loadCachedScrapes(targets);
-    for (const [asin, row] of cached) {
-        scraped.set(asin, {
-            rating: row.Rating || null,
-            reviewCount: row.ReviewCount || null,
-            hasAplus: row.HasAplus === true || row.HasAplus === 1 ? true : false,
-        });
-    }
-    const cachedCount = cached.size;
-
-    const missing = targets.filter(a => !cached.has(a.toUpperCase()));
-    if (missing.length > 0) {
-        const fresh = await scrapeAsinsRaw(missing);
-        for (const [asin, data] of fresh) scraped.set(asin, data);
-
-        // Persist newly scraped to DB (fire-and-forget, don't block response)
-        Promise.allSettled(
-            missing.map(asin => {
-                const data = fresh.get(asin.toUpperCase());
-                return data ? persistInspectorScrape(asin, data) : null;
-            })
-        ).catch(() => {});
-    }
-
-    if (cachedCount > 0) {
-        console.log(`[Inspector] Scraper enrichment: ${cachedCount} served from cache + ${scraped.size - cachedCount} freshly scraped (of ${targets.length})`);
-    } else {
-        console.log(`[Inspector] Scraper enrichment: ${scraped.size}/${targets.length} ASINs scraped`);
-    }
-    return scraped;
-}
-
-async function persistInspectorScrape(asinCode, data) {
+function matchesProductPage(data, asin) {
+    if (!data?.title || data.asin !== asin) return false;
+    const ageMs = Date.now() - Date.parse(data.scrapedAt);
+    if (!Number.isFinite(ageMs) || ageMs < 0 || ageMs > SCRAPE_FRESH_HOURS * 3600000) return false;
     try {
-        const pool = await getPool();
-        // Find AsinId + SellerId if the ASIN exists in the Asins table.
-        // The real AsinScrapeData table requires Asin + SellerId NOT NULL, so
-        // we only snapshot ASINs that already exist as managed ASINs.
-        const asinResult = await pool.request()
-            .input('asinCode', sql.VarChar(20), asinCode)
-            .query(`SELECT TOP 1 Id, SellerId FROM Asins WHERE AsinCode = @asinCode`);
-        const asinRow = asinResult.recordset[0];
-        if (!asinRow) return;
-        const asinId = asinRow.Id;
-        const sellerId = asinRow.SellerId || '';
-
-        const req = pool.request()
-            .input('asinCode', sql.NVarChar(20), asinCode)
-            .input('sellerId', sql.NVarChar(50), sellerId)
-            .input('title', sql.NVarChar(sql.MAX), data.title || null)
-            .input('price', sql.Decimal(18, 2), data.currentPrice || null)
-            .input('mrp', sql.Decimal(18, 2), data.mrp || null)
-            .input('discountPercentage', sql.Decimal(5, 2), data.discountPercentage || null)
-            .input('rating', sql.Decimal(3, 2), data.rating || null)
-            .input('reviewCount', sql.Int, data.reviewCount || null)
-            .input('hasAplus', sql.Bit, data.hasAplus ? 1 : 0)
-            .input('aplusDetails', sql.NVarChar(400), data.hasAplus ? 'Yes' : 'No')
-            .input('verifiedAsin', sql.NVarChar(20), asinCode)
-            .input('imagesCount', sql.Int, data.imagesCount || null)
-            .input('mainImage', sql.NVarChar(sql.MAX), data.imageUrl || null)
-            .input('brand', sql.NVarChar(255), data.brand || null)
-            .input('category', sql.NVarChar(255), data.category || null)
-            .input('availability', sql.NVarChar(255), data.availability || null)
-            .input('soldBy', sql.NVarChar(255), data.soldBy || null)
-            .input('dealBadge', sql.NVarChar(1000), data.dealBadge || null)
-            .input('dealPrice', sql.Decimal(18, 2), data.dealPrice || null)
-            .input('savingsAmount', sql.Decimal(18, 2), data.savingsAmount || null)
-            .input('bsr', sql.Int, data.bsr || null)
-            .input('subBsr', sql.Int, data.subBsr || null);
-
-        // Upsert: refresh the existing row for this ASIN (dedupe + keep cache TTL)
-        const exists = await pool.request()
-            .input('asinCode', sql.VarChar(20), asinCode)
-            .input('sellerId', sql.NVarChar(50), sellerId)
-            .query(`SELECT TOP 1 Id FROM AsinScrapeData WHERE Asin = @asinCode AND SellerId = @sellerId`);
-        const existingRow = exists.recordset[0];
-
-        if (existingRow) {
-            await req.input('id', sql.NVarChar(50), existingRow.Id).query(`
-                UPDATE AsinScrapeData
-                SET Rating = @rating, ReviewCount = @reviewCount, HasAplus = @hasAplus,
-                    AplusDetails = @aplusDetails, Title = @title, Price = @price,
-                    Mrp = @mrp, DiscountPercentage = @discountPercentage, ImagesCount = @imagesCount,
-                    MainImage = @mainImage, Brand = @brand, Category = @category,
-                    Availability = @availability, SoldBy = @soldBy, DealBadge = @dealBadge,
-                    DealPrice = @dealPrice, SavingsAmount = @savingsAmount, BSR = @bsr,
-                    SubBsr = @subBsr, LastScrapedAt = dbo.GetEnvDate(), UpdatedAt = dbo.GetEnvDate()
-                WHERE Id = @id
-            `);
-        } else {
-            const id = `insp_${Date.now()}_${asinCode}_${Math.random().toString(36).slice(2, 6)}`;
-            await req.input('id', sql.NVarChar(50), id).query(`
-                INSERT INTO AsinScrapeData
-                    (Id, Asin, SellerId, Rating, ReviewCount, HasAplus, AplusDetails,
-                     VerifiedAsin, Title, Price, Mrp, DiscountPercentage, ImagesCount,
-                     MainImage, Brand, Category, Availability, SoldBy, DealBadge,
-                     DealPrice, SavingsAmount, BSR, SubBsr, LastScrapedAt, CreatedAt, UpdatedAt)
-                VALUES
-                    (@id, @asinCode, @sellerId, @rating, @reviewCount, @hasAplus, @aplusDetails,
-                     @verifiedAsin, @title, @price, @mrp, @discountPercentage, @imagesCount,
-                     @mainImage, @brand, @category, @availability, @soldBy, @dealBadge,
-                     @dealPrice, @savingsAmount, @bsr, @subBsr, dbo.GetEnvDate(), dbo.GetEnvDate(), dbo.GetEnvDate())
-            `);
+        const url = new URL(data.url);
+        const pageAsin = url.pathname.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})(?:\/|$)/i)?.[1];
+        return url.protocol === 'https:' && ['www.amazon.in','amazon.in'].includes(url.hostname) && pageAsin?.toUpperCase() === asin;
+    } catch { return false; }
+}
+const pageFields = { title:'title', price:'currentPrice', mrp:'mrp', brand:'brand', category:'category',
+    rating:'rating', reviewCount:'reviewCount', availability:'availability', dealBadge:'dealBadge', bsr:'bsr',
+    subBsr:'subBsr', imagesCount:'imagesCount', mainImage:'imageUrl' };
+const positiveMetrics = new Set(['price','mrp','rating','bsr','subBsr','imagesCount']);
+function mergePageRow(row, page, metrics) {
+    // Retain an explicit API winner (including a foreign merchant ID with no label).
+    // An absent page identity conveys no ownership conclusion.
+    const sameId = row.merchantId && page.merchantId && row.merchantId === page.merchantId;
+    const sameName = !row.merchantId && row.seller && page.soldBy &&
+        row.seller.trim().toLowerCase() === page.soldBy.trim().toLowerCase();
+    if ((!row.seller && !row.merchantId) || sameId || sameName) {
+        if (!row.seller || row.seller === row.merchantId) row.seller = page.soldBy || page.merchantId || row.seller || null;
+        row.merchantId ||= page.merchantId || null;
+        if (metrics.includes('buyBoxWinner')) {
+            const win = classifyFeaturedOffer({merchantId:row.merchantId,soldBy:row.seller});
+            row.buyBoxWinner = win === null ? null : win ? 'Yes' : 'No';
         }
-
-        // Also update the Asins row if it exists
-        if (asinId) {
-            await pool.request()
-                .input('id', sql.NVarChar(50), asinId)
-                .input('rating', sql.Decimal(3, 2), data.rating || null)
-                .input('reviewCount', sql.Int, data.reviewCount || null)
-                .input('hasAplus', sql.Bit, data.hasAplus ? 1 : 0)
-                .query(`
-                    UPDATE Asins
-                    SET Rating = ISNULL(@rating, Rating),
-                        ReviewCount = ISNULL(@reviewCount, ReviewCount),
-                        HasAplus = @hasAplus,
-                        LastScrapeStatus = 'COMPLETED',
-                        LastSyncSource = 'SCRAPER',
-                        UpdatedAt = dbo.GetEnvDate()
-                    WHERE Id = @id
-                `);
-        }
-    } catch (err) {
-        console.warn(`[Inspector] Failed to persist scrape for ${asinCode}: ${err.message}`);
     }
+    for (const metric of metrics) {
+        if (metric === 'hasAplus' && typeof page.hasAplus === 'boolean') row.hasAplus = page.hasAplus ? 'Yes' : 'No';
+        if (metric === 'titleLength' && row.titleLength == null) row.titleLength = page.title?.length ?? null;
+        if (metric === 'bulletPointCount' && row.bulletPointCount == null) row.bulletPointCount = page.bulletPoints?.length ?? null;
+        if (!Object.hasOwn(pageFields,metric)) continue;
+        const value = page[pageFields[metric]];
+        if (value == null || value === '' || (positiveMetrics.has(metric) && !(value > 0))) continue;
+        if (row[metric] == null || SCRAPE_METRICS.includes(metric)) row[metric] = value;
+    }
+}
+
+async function completeInspectorRows(results, notFound, metrics, marketplace, requested) {
+    if (!['amazon.in','www.amazon.in'].includes(String(marketplace).toLowerCase())) return;
+    const checkOwnership = metrics.includes('buyBoxWinner') || metrics.includes('merchantId');
+    const eligible = results.filter(row => !row.seller || (checkOwnership && !row.merchantId) || metrics.some(key => row[key] == null && (
+        Object.hasOwn(pageFields,key) || ['hasAplus','titleLength','bulletPointCount','buyBoxWinner','merchantId'].includes(key))));
+    const enrich = metrics.some(key=>SCRAPE_METRICS.includes(key)) ? results : [];
+    const targets = dedupe([...notFound,...eligible,...enrich].map(row=>row.asin))
+        .filter(asin => /^[A-Z0-9]{10}$/.test(asin));
+    // The same budget applies to private and public Inspector requests.
+    // Retain the API outcome and identify every page lookup left for a later request.
+    const deferred = new Set(targets.slice(SCRAPE_MAX));
+    if (deferred.size) {
+        const message = `Deferred after reaching the page lookup limit of ${SCRAPE_MAX} ASINs. Submit this ASIN again to check its product page.`;
+        for (const row of [...results, ...notFound]) {
+            if (deferred.has(row.asin)) row.pageLookupStatus = message;
+        }
+    }
+    const pages = await getInspectScrapeData(targets.slice(0, SCRAPE_MAX));
+    const byAsin = new Map(results.map(row=>[row.asin,row]));
+    for (const [asin,page] of pages) {
+        let row = byAsin.get(asin);
+        if (!row) {
+            row = Object.fromEntries(metrics.map(metric=>[metric,null]));
+            Object.assign(row,{asin,seller:null,merchantId:null});
+            byAsin.set(asin,row);
+            results.push(row);
+        }
+        mergePageRow(row,page,metrics);
+    }
+    const unresolved = notFound.filter(row=>!pages.has(row.asin));
+    notFound.length = 0;
+    for (const entry of unresolved) notFound.push(entry);
+    const order = new Map(requested.map((asin,index)=>[asin,index]));
+    results.sort((a,b)=>order.get(a.asin)-order.get(b.asin));
+}
+
+function inspectorRow(asin,item,metrics) {
+    const offer = extractFeaturedOffer(item);
+    const row = { asin, seller:offer?.soldBy || offer?.merchantId || null, merchantId:offer?.merchantId || null };
+    for (const key of metrics) row[key] = extractMetricValue(key,item);
+    return row;
 }
 
 function extractMetricValue(key, item) {
@@ -796,9 +721,13 @@ function extractMetricValue(key, item) {
             return nodes[0]?.salesRank || null;
         }
         case 'rating': return item.customerReviews?.starRating || null;
-        case 'reviewCount': return item.customerReviews?.count || null;
-        case 'buyBoxWinner': return listing?.isBuyBoxWinner ? 'Yes' : 'No';
-        case 'seller': return listing?.merchantInfo?.name || listing?.seller || null;
+        case 'reviewCount': return item.customerReviews?.count ?? null;
+        case 'buyBoxWinner': {
+            const won = classifyFeaturedOffer(extractFeaturedOffer(item) || {});
+            return won === null ? null : won ? 'Yes' : 'No';
+        }
+        case 'seller': { const offer = extractFeaturedOffer(item); return offer?.soldBy || offer?.merchantId || null; }
+        case 'merchantId': return extractFeaturedOffer(item)?.merchantId || null;
         case 'availability': return listing?.availability?.message || listing?.availability?.status || item.stock?.status || null;
         case 'title': return item.itemInfo?.title?.displayValue || item.productName || null;
         case 'brand': return item.itemInfo?.byLineInfo?.brand?.displayValue || null;
@@ -905,12 +834,11 @@ exports.fetchLiveData = async (req, res) => {
         if (selectedMetrics.length === 0)
             return res.status(400).json({ success: false, error: 'No valid metrics selected' });
 
-        const asinList = asins.map(a => a.toUpperCase().trim());
+        if (asins.some(a => typeof a !== 'string' || !/^[A-Z0-9]{10}$/i.test(a.trim())))
+            return res.status(400).json({ success:false, error:'Use ten-character ASINs.' });
+        const asinList = dedupe(asins.map(a => a.trim().toUpperCase()));
         const targetCredId = credId || null;
         const aiFlag = !(req.body.ai === false || req.body.ai === 'false' || req.body.ai === '0');
-
-        if (CreatorsApiCredentials.count === 0)
-            return res.status(500).json({ success: false, error: 'Live Sync credentials not configured on server' });
 
         const creds = getCreds(targetCredId);
 
@@ -936,9 +864,7 @@ exports.fetchLiveData = async (req, res) => {
                 for (const asinCode of batch) {
                     const item = items.find(i => i.asin === asinCode);
                     if (!item) { notFound.push({ asin: asinCode, reason: errorMap.get(asinCode) || 'Not returned' }); continue; }
-                    const row = { asin: asinCode, seller: extractMetricValue('seller', item) };
-                    for (const key of selectedMetrics) row[key] = extractMetricValue(key, item);
-                    results.push(row);
+                    results.push(inspectorRow(asinCode,item,selectedMetrics));
                 }
                 if (i + BATCH_SIZE < asinList.length) await sleep(BATCH_DELAY_MS);
             }
@@ -946,61 +872,29 @@ exports.fetchLiveData = async (req, res) => {
         }
 
         // ── Credential selection ─────────────────────────────────────
+        async function fetchWithCredential(id, codes) {
+            if (!codes.length) return {results:[],notFound:[]};
+            let info;
+            if (CreatorsApiCredentials.count) {
+                try { info = await getTokenInfo(id); }
+                catch (error) { console.warn('[Inspector] API credential unavailable:', error.message); }
+            }
+            if (!info) return {results:[],notFound:codes.map(asin=>({asin,reason:'API credential unavailable'}))};
+            return processBatches(info.credId,info.token,codes,selectedMetrics);
+        }
         let apiResult;
-        if (targetCredId) {
-            const info = await getTokenInfo(targetCredId);
-            apiResult = await processBatches(info.credId, info.token, asinList, selectedMetrics);
-        } else if (CreatorsApiCredentials.count >= 2) {
-            const mid = Math.ceil(asinList.length / 2);
-            const half1 = asinList.slice(0, mid);
-            const half2 = asinList.slice(mid);
-
-            let token1, token2;
-            try {
-                [token1, token2] = await Promise.all([getTokenInfo('primary'), getTokenInfo('secondary')]);
-            } catch (tokenErr) {
-                console.error('[Inspector] Token error:', tokenErr.message);
-                return res.status(500).json({ success: false, error: 'Failed to get API token: ' + tokenErr.message });
-            }
-
-            console.log(`[Inspector] Dual-key: ${half1.length} ASINs → primary, ${half2.length} ASINs → secondary`);
-
-            const [r1, r2] = await Promise.all([
-                processBatches(token1.credId, token1.token, half1, selectedMetrics),
-                processBatches(token2.credId, token2.token, half2, selectedMetrics),
+        if (!targetCredId && CreatorsApiCredentials.count >= 2) {
+            const split = Math.ceil(asinList.length/2);
+            const [first,second] = await Promise.all([
+                fetchWithCredential('primary',asinList.slice(0,split)),
+                fetchWithCredential('secondary',asinList.slice(split)),
             ]);
-
-            apiResult = {
-                results: [...r1.results, ...r2.results],
-                notFound: [...r1.notFound, ...r2.notFound],
-            };
-            console.log(`[Inspector] Dual-key result: ${r1.results.length} (primary) + ${r2.results.length} (secondary) = ${apiResult.results.length} total`);
+            apiResult = {results:first.results.concat(second.results),notFound:first.notFound.concat(second.notFound)};
         } else {
-            const info = await getTokenInfo(null);
-            apiResult = await processBatches(info.credId, info.token, asinList, selectedMetrics);
+            apiResult = await fetchWithCredential(targetCredId,asinList);
         }
 
-        // ── Scraper-backed metrics: live-scrape if requested ────────────
-        // rating/reviewCount are now unified — the scrape overrides the API
-        // values, and repeats are served fast from the AsinScrapeData cache.
-        const needsScrape = selectedMetrics.some(k => SCRAPE_METRICS.includes(k));
-        if (needsScrape && apiResult.results.length > 0) {
-            const scrapeTargets = apiResult.results.map(r => r.asin);
-            if (scrapeTargets.length > SCRAPE_MAX) {
-                console.log(`[Inspector] Scraping capped at ${SCRAPE_MAX} of ${scrapeTargets.length} ASINs`);
-            }
-            const scraped = await getInspectScrapeData(scrapeTargets);
-
-            for (const row of apiResult.results) {
-                const data = scraped.get(row.asin.toUpperCase());
-                if (data) {
-                    if (selectedMetrics.includes('hasAplus')) row.hasAplus = data.hasAplus ? 'Yes' : 'No';
-                    if (selectedMetrics.includes('rating') && data.rating > 0) row.rating = data.rating;
-                    if (selectedMetrics.includes('reviewCount') && data.reviewCount > 0) row.reviewCount = data.reviewCount;
-                }
-            }
-            // Persistence of freshly-scraped ASINs is handled inside getInspectScrapeData.
-        }
+        await completeInspectorRows(apiResult.results,apiResult.notFound,selectedMetrics,creds.mk,asinList);
 
         res.json({
             success: true,
@@ -1040,7 +934,7 @@ exports.uploadAndProcess = async (req, res) => {
         for (const row of rows) {
             for (const key of Object.keys(row)) {
                 const val = String(row[key] || '').trim().toUpperCase();
-                if (/^B[A-Z0-9]{9,}$/.test(val)) asinSet.add(val);
+                if (/^B[A-Z0-9]{9}$/.test(val)) asinSet.add(val);
             }
         }
 
@@ -1163,17 +1057,19 @@ exports.cancelJob = async (req, res) => {
 // A heartbeat keeps the job's updatedAt fresh so the stale-mark logic in
 // loadJob only fires when the worker is actually gone (crash/restart).
 async function processJob(jobId, asinList, selectedMetrics, credId, aiFlag) {
-    if (CreatorsApiCredentials.count === 0) throw new Error('Live Sync credentials not configured');
-
     const heartbeat = setInterval(() => { touchJob(jobId).catch(() => { }); }, 60000);
     try {
         await withJobSlot(async () => {
             const creds = getCreds(credId);
-            let token = await getToken(credId);
+            let token;
+            if (CreatorsApiCredentials.count) {
+                try { token = await getToken(credId); }
+                catch (error) { console.warn('[Inspector] Upload API credential unavailable:', error.message); }
+            }
             let tokenExpiry = Date.now() + 3600000;
             let results = [];
-            let notFoundList = [];
-            let processed = 0, found = 0, notFound = 0;
+            let notFoundList = token ? [] : asinList.map(asin=>({asin,reason:'API credential unavailable'}));
+            let processed = notFoundList.length, found = 0, notFound = notFoundList.length;
             let consecutiveErrors = 0;
 
             const refreshToken = async () => {
@@ -1182,7 +1078,7 @@ async function processJob(jobId, asinList, selectedMetrics, credId, aiFlag) {
                 return t;
             };
 
-            for (let i = 0; i < asinList.length; i += BATCH_SIZE) {
+            for (let i = 0; token && i < asinList.length; i += BATCH_SIZE) {
                 const job = await loadJob(jobId);
                 if (!job || job.status !== 'processing') break;
 
@@ -1205,9 +1101,7 @@ async function processJob(jobId, asinList, selectedMetrics, credId, aiFlag) {
                             notFoundList.push({ asin: asinCode, reason: errorMap.get(asinCode) || 'Not returned by API' });
                             notFound++;
                         } else {
-                            const row = { asin: asinCode, seller: extractMetricValue('seller', item) };
-                            for (const key of selectedMetrics) row[key] = extractMetricValue(key, item);
-                            results.push(row);
+                            results.push(inspectorRow(asinCode,item,selectedMetrics));
                             found++;
                         }
                         processed++;
@@ -1240,7 +1134,7 @@ async function processJob(jobId, asinList, selectedMetrics, credId, aiFlag) {
             // every intermediate saveJob keeps a complete, downloadable partial.
             let preRetry = await loadJob(jobId);
             const failedAsins = notFoundList.map(n => n.asin);
-            if (preRetry && preRetry.status === 'processing' && failedAsins.length > 0 && failedAsins.length <= 5000) {
+            if (token && preRetry && preRetry.status === 'processing' && failedAsins.length > 0 && failedAsins.length <= 5000) {
                 console.log(`Retry pass 2: re-fetching ${failedAsins.length} failed ASINs...`);
                 const byAsin = new Map(notFoundList.map(n => [n.asin, n]));
 
@@ -1273,9 +1167,7 @@ async function processJob(jobId, asinList, selectedMetrics, credId, aiFlag) {
                         const item = retryBatchOk ? items.find(it => it.asin === asinCode) : null;
                         const entry = byAsin.get(asinCode);
                         if (item) {
-                            const row = { asin: asinCode, seller: extractMetricValue('seller', item) };
-                            for (const key of selectedMetrics) row[key] = extractMetricValue(key, item);
-                            results.push(row);
+                            results.push(inspectorRow(asinCode,item,selectedMetrics));
                             found++;
                             if (entry) {
                                 const idx = notFoundList.indexOf(entry);
@@ -1296,22 +1188,11 @@ async function processJob(jobId, asinList, selectedMetrics, credId, aiFlag) {
                 }
             }
 
-            // ── Scraper-backed metrics for upload jobs ─────────────────────
-            const needsScrape = selectedMetrics.some(k => SCRAPE_METRICS.includes(k));
             const midJob = await loadJob(jobId);
-            if (midJob && midJob.status === 'processing' && needsScrape && results.length > 0) {
-                const scrapeTargets = results.slice(0, SCRAPE_MAX).map(r => r.asin);
-                console.log(`[Inspector] Upload job: scraping ${scrapeTargets.length} of ${results.length} ASINs for scraper metrics`);
-                const scraped = await getInspectScrapeData(scrapeTargets);
-                for (const row of results.slice(0, SCRAPE_MAX)) {
-                    const data = scraped.get(row.asin.toUpperCase());
-                    if (data) {
-                        if (selectedMetrics.includes('hasAplus')) row.hasAplus = data.hasAplus ? 'Yes' : 'No';
-                        if (selectedMetrics.includes('rating') && data.rating > 0) row.rating = data.rating;
-                        if (selectedMetrics.includes('reviewCount') && data.reviewCount > 0) row.reviewCount = data.reviewCount;
-                    }
-                }
-                // Persistence of freshly-scraped ASINs is handled inside getInspectScrapeData.
+            if (midJob?.status === 'processing') {
+                await completeInspectorRows(results,notFoundList,selectedMetrics,creds.mk,asinList);
+                found = results.length;
+                notFound = notFoundList.length;
             }
 
             // ── Finalize: sync whatever we collected into the job record and
@@ -1322,6 +1203,7 @@ async function processJob(jobId, asinList, selectedMetrics, credId, aiFlag) {
                 // Partial: keep latest rows so the file/endpoint sees everything
                 finalJob.results = results;
                 finalJob.notFoundList = notFoundList;
+                finalJob.processed = processed;
                 finalJob.found = found;
                 finalJob.notFound = notFoundList.length;
                 finalJob.completedAt = finalJob.completedAt || new Date().toISOString();
@@ -1332,6 +1214,7 @@ async function processJob(jobId, asinList, selectedMetrics, credId, aiFlag) {
                 finalJob.completedAt = new Date().toISOString();
                 finalJob.results = results;
                 finalJob.notFoundList = notFoundList;
+                finalJob.processed = processed;
                 finalJob.found = found;
                 finalJob.notFound = notFoundList.length;
                 await saveJob(finalJob);

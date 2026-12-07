@@ -178,8 +178,12 @@ async function schedulerFixture(statuses) {
   const remaining = () => starts.length < statuses.length;
   const scheduler = isolated('../services/schedulerService.js', {
     'node-cron': { schedule: (expression, run) => ({ run, stop() {} }) },
-    '../database/db': { sql, getPool: async () => pool },
-    './marketDataSyncService': {}, '../controllers/sellerAsinTrackerController': {}, './autoTagService': {},
+    '../database/db': { sql: { ...sql, Transaction: class {
+      async begin() {}
+      async rollback() {}
+      request() { return { input() { return this; }, async query() { return { recordset:[{result:0}] }; } }; }
+    } }, getPool: async () => pool },
+    './sellerScrapeAdmission': {}, '../controllers/sellerAsinTrackerController': {}, './autoTagService': {},
     '../utils/logger': { service: () => log }, './WebhookService': {}, './queueService': {}, '../jobs/queueDefinitions': { QUEUES: {} },
     './creatorsApiRateGate': { acquireLock: async () => 'lock', releaseLock: noop }, './syncTracker': { ScraperTracker: tracker },
     './playwrightScraperRunner': {

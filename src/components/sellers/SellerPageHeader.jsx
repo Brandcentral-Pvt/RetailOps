@@ -1,39 +1,26 @@
 import React from 'react';
 import { Button, Dropdown } from 'antd';
 import {
-  PlusOutlined, DownOutlined, ThunderboltOutlined, ReloadOutlined,
-  DatabaseOutlined, CloudDownloadOutlined, UploadOutlined,
+  PlusOutlined, DownOutlined, ThunderboltOutlined, HistoryOutlined,
+  UploadOutlined,
 } from '@ant-design/icons';
 import styles from './SellerWorkspaceChrome.module.css';
 
 export default function SellerPageHeader({
   totalItems, loading, error, scopeLabel = 'Your authorized sellers',
   onOpenAddStore, globalSyncing, handleGlobalLiveSync,
-  onRestartOctoparse, canManage, canGlobalSync,
-  onOpenPool, onIngestAll, onOpenImportSellers,
+  onScrapeAll, scrapingAll, canManage, canGlobalSync, canViewJobs, onOpenImportSellers,
 }) {
   const operations = [
     {
-      key: 'sync', label: globalSyncing ? 'Sync in progress' : 'Sync all sellers',
+      key: 'sync', label: globalSyncing ? 'Live sync in progress' : 'Live sync all sellers',
       icon: <ThunderboltOutlined aria-hidden="true" />, disabled: globalSyncing,
       onClick: handleGlobalLiveSync,
     },
-    ...(onIngestAll ? [{
-      key: 'ingest', label: 'Fetch completed sync results',
-      icon: <CloudDownloadOutlined aria-hidden="true" />, onClick: onIngestAll,
-    }] : []),
-    ...(onOpenPool ? [{
-      key: 'pool', label: 'Manage sync task pool',
-      icon: <DatabaseOutlined aria-hidden="true" />, onClick: onOpenPool,
-    }] : []),
-    ...(onRestartOctoparse ? [
-      { type: 'divider' },
-      {
-        key: 'restart', label: 'Restart all provider tasks',
-        icon: <ReloadOutlined aria-hidden="true" />, danger: true, disabled: globalSyncing,
-        onClick: onRestartOctoparse,
-      },
-    ] : []),
+    {
+      key: 'scrape', label: 'Scrape all sellers', icon: <ThunderboltOutlined aria-hidden="true" />,
+      disabled: scrapingAll, onClick: onScrapeAll,
+    },
   ];
 
   return (
@@ -49,8 +36,9 @@ export default function SellerPageHeader({
           <span>{error ? 'Seller count unavailable' : loading ? 'Loading storefronts' : `${Number(totalItems || 0).toLocaleString('en-IN')} matching storefront${totalItems === 1 ? '' : 's'}`}</span>
         </div>
       </div>
-      {(canManage || canGlobalSync) && (
+      {(canManage || canGlobalSync || canViewJobs) && (
         <div className={styles.headerActions}>
+          {canViewJobs && <Button href="/scraper" icon={<HistoryOutlined />} className={styles.headerButton}>Scraper jobs</Button>}
           {canGlobalSync && (
             <Dropdown menu={{ items: operations }} trigger={['click']} placement="bottomRight">
               <Button icon={<ThunderboltOutlined />} aria-label="Seller operations" className={styles.headerButton}>

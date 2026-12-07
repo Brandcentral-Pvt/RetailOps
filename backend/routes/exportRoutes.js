@@ -11,7 +11,7 @@ const {
 } = require('../controllers/exportController');
 const startAdsExport=(_req,res)=>res.status(410).json({success:false,code:'ads_legacy_retired',message:'Use the canonical Ads Intelligence workbook export.'});
 
-router.post('/start', auth, startExport);
+router.post('/start', auth, requirePermission('asinmanager_export'), startExport);
 router.post('/start-ads', auth, requirePermission('adsreport_export'), startAdsExport);
 router.post('/start-gms', auth, requirePermission('gms_tracker_export'), startGmsExport);
 const gmsJobs=require('../controllers/reportExportJobsController').createReportExportController(require('../services/gmsExportJobs'),data=>{

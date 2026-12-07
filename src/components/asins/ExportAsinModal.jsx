@@ -141,7 +141,7 @@ const ALL_ASIN_FIELDS = [
   // Sync
   { key: 'lastSyncSource',     label: 'Last Sync Source',     category: 'Sync' },
   { key: 'lastLiveSyncAt',     label: 'Last Live Sync',       category: 'Sync' },
-  { key: 'lastOctoparseSyncAt',label: 'Last Octoparse Sync',  category: 'Sync' },
+  { key: 'lastScraperSyncAt',  label: 'Last Scraper Sync',  category: 'Sync' },
   { key: 'lastScrapeStatus',   label: 'Last Scrape Status',   category: 'Sync' },
   { key: 'lastScrapeError',    label: 'Last Scrape Error',    category: 'Sync' },
 ];

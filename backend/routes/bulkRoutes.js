@@ -31,7 +31,7 @@ router.post('/ajio-catalog-sync', protect, requirePermission('asinmanager_import
 // Tags import - upload CSV with ASIN codes and tags
 router.post('/tags-import', protect, requirePermission('asinmanager_import'), receiveFile, tagsImport);
 
-// Octoparse JSON ingestion - direct mapping of scraped data
+// Historical file import. Current scraper jobs publish their results directly.
 router.post('/octoparse-json', protect, requirePermission('asinmanager_import'), receiveFile, octoparseJsonUpload);
 
 // Download empty catalog template

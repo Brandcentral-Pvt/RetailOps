@@ -1,4 +1,4 @@
-import { readSellerSyncAcceptance } from '../sellers/sellerSyncPresentation.mjs';
+import { isAmazonSeller, readSellerSyncAcceptance } from '../sellers/sellerSyncPresentation.mjs';
 
 const active = new Set(['QUEUED', 'RUNNING']);
 const excluded = new Set(['archived', 'inactive', 'paused']);
@@ -9,10 +9,10 @@ const unique = values => [...new Set(values)];
 
 // Route only records whose current catalog identity and provider are known.
 // A retained selection from another page or a parent aggregate is not a row.
-export function planAsinSync(ids, rows) {
+export function planAsinSync(ids, rows, { scrape = false } = {}) {
   const requestedIds = unique(ids);
   const byId = new Map(rows.map(row => [row._id || row.Id || row.id, row]));
-  const amazon = [], legacy = [], unconfirmed = [];
+  const amazon = [], ajio = [], unconfirmed = [];
   for (const id of requestedIds) {
     const row = byId.get(id);
     const seller = row?.seller || row?.sellerId;
@@ -24,11 +24,17 @@ export function planAsinSync(ids, rows) {
       unconfirmed.push(id);
       continue;
     }
+    if (scrape && /^amazon(?:[._ -]|$)/i.test(marketplace) &&
+      (!isAmazonSeller({ marketplace }) || (seller?.marketplace && !isAmazonSeller(seller)))) {
+      unconfirmed.push(id);
+      continue;
+    }
     const item = { id, sellerId };
     if (/^amazon(?:[._ -]|$)/i.test(marketplace)) amazon.push(item);
-    else legacy.push(item);
+    else if (marketplace === 'ajio') ajio.push(item);
+    else unconfirmed.push(id);
   }
-  return { requestedIds, amazon, legacy, unconfirmed };
+  return { requestedIds, amazon, ajio, unconfirmed };
 }
 
 function scraperReceipt(response, expectedCount) {
@@ -36,10 +42,42 @@ function scraperReceipt(response, expectedCount) {
     && active.has(response.status) && integer(response.total) && response.total >= expectedCount;
 }
 
-function legacyReceipt(response) {
-  if (scraperReceipt(response, 1)) return true;
+function ajioReceipt(response) {
   return response?.success === true && response.accepted === true && response.durable === false
-    && ['ajio', 'octoparse'].includes(response.provider) && ['REQUESTED', 'FINISHED', 'IN_PROGRESS'].includes(response.status);
+    && response.provider === 'ajio' && ['REQUESTED', 'FINISHED', 'IN_PROGRESS'].includes(response.status);
+}
+
+// Report what was acknowledged at admission. Completion comes from the job history.
+export function describeScrapeReceipt(receipt) {
+  if (receipt?.success === true && receipt.status === 'SKIPPED' && receipt.total === 0) {
+    return { kind: 'skipped', message: 'No eligible catalog records to scrape.' };
+  }
+  if (scraperReceipt(receipt, 1)) {
+    return { kind: 'accepted', message: `Playwright job ${receipt.jobId} is ${receipt.status.toLowerCase()} for ${receipt.total} catalog record(s).` };
+  }
+  if (ajioReceipt(receipt)) {
+    return { kind: 'accepted', message: receipt.status === 'FINISHED' ? 'Ajio reported that the request finished.' : 'Ajio accepted the catalog sync request.' };
+  }
+  throw new Error(unknownReceipt);
+}
+
+export function describeGlobalScrape(response) {
+  if (!response || !Array.isArray(response.results) || !integer(response.accepted) || !integer(response.failed)
+    || typeof response.success !== 'boolean') throw new Error(unknownReceipt);
+  let accepted = 0, skipped = 0, unconfirmed = 0;
+  for (const receipt of response.results) {
+    try {
+      const { kind } = describeScrapeReceipt(receipt);
+      if (kind === 'skipped') skipped++;
+      else accepted++;
+    } catch { unconfirmed++; }
+  }
+  return {
+    warning: unconfirmed > 0 || response.success === false,
+    message: response.results.length
+      ? `Catalog sync accepted for ${accepted} seller(s). ${skipped} had no eligible records. ${unconfirmed} could not be confirmed.`
+      : 'No eligible sellers to scrape.',
+  };
 }
 
 function outcome(plan, acceptedIds, receipts, errors) {
@@ -52,8 +90,8 @@ function outcome(plan, acceptedIds, receipts, errors) {
   };
 }
 
-export async function admitAsinScrape({ ids, rows, startBulkScrape, syncAsin }) {
-  const plan = planAsinSync(ids, rows), accepted = [], receipts = [], errors = [];
+export async function admitAsinScrape({ ids, rows, startBulkScrape }) {
+  const plan = planAsinSync(ids, rows, { scrape: true }), accepted = [], receipts = [], errors = [];
   if (plan.unconfirmed.length) errors.push('Some selected records are unavailable or ineligible in the current view.');
   if (plan.amazon.length) {
     const amazonIds = plan.amazon.map(item => item.id);
@@ -64,22 +102,13 @@ export async function admitAsinScrape({ ids, rows, startBulkScrape, syncAsin }) 
       receipts.push(receipt);
     } catch (error) { errors.push(error.message || unknownReceipt); }
   }
-  // Legacy providers keep their existing endpoint and monitoring. A fulfilled
-  // HTTP request alone does not establish either admission or completion.
-  for (const item of plan.legacy) {
-    try {
-      const receipt = await syncAsin(item.id);
-      if (!legacyReceipt(receipt)) throw new Error(unknownReceipt);
-      accepted.push(item.id);
-      receipts.push(receipt);
-    } catch (error) { errors.push(error.message || unknownReceipt); }
-  }
+  if (plan.ajio.length) errors.push('Ajio only supports whole-seller sync. Open the seller to request its catalog.');
   return outcome(plan, accepted, receipts, errors);
 }
 
 export async function admitAsinLiveSync({ ids, rows, syncAsinsLive }) {
   const plan = planAsinSync(ids, rows), accepted = [], receipts = [], errors = [];
-  if (plan.unconfirmed.length || plan.legacy.length) errors.push('Live sync requires eligible Amazon records available in the current view.');
+  if (plan.unconfirmed.length || plan.ajio.length) errors.push('Live sync requires eligible Amazon records available in the current view.');
   if (plan.amazon.length) {
     try {
       const response = await syncAsinsLive(plan.amazon.map(item => item.id));

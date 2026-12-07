@@ -30,6 +30,10 @@ function reportForm({ sellerId, reportDate, brandCentral, vendorCentral, preview
 }
 
 export const dailyInventoryApi = {
+  overview: (date, signal) => request('/overview', { query: date ? { date } : undefined, signal }),
+  items: (search, date, page, signal) => request('/items', {
+    query: { search, date, page: String(page) }, signal,
+  }),
   sellers: signal => request('/sellers', { signal }),
   history: (sellerId, signal) => request('/history', { query: { sellerId }, signal }),
   latest: (sellerId, date, revision, signal) => request('/latest', {

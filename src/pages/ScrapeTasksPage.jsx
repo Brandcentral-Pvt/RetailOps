@@ -2,7 +2,10 @@ import { Spinner } from "@/components/Spinner";
 import React, { useState, useEffect, useRef } from 'react';
 import KPICard from '../components/KPICard';
 import ProgressBar from '../components/common/ProgressBar';
-import { scraperApi } from '../services/api';
+import { useAuth } from '../contexts/AuthContext';
+import { isDashboardGlobal } from '../utils/dashboardScope.mjs';
+import { describeGlobalScrape, describeScrapeReceipt } from '../components/asins/asinSyncAdmission.mjs';
+import { marketSyncApi, scraperApi } from '../services/api';
 import { PageLoader } from '@/components/application/loading-indicator/PageLoader';
 import { LoadingIndicator } from '@/components/application/loading-indicator/loading-indicator';
 import { 
@@ -18,7 +21,12 @@ import {
 } from 'lucide-react';
 
 const ScrapeTasksPage = () => {
+  const { user, hasPermission } = useAuth();
+  const canManage = hasPermission('scraping_manage');
+  const grants = user?.permissions || [];
+  const canScrapeAll = canManage && isDashboardGlobal(user) && (grants.includes('*') || !grants.some(p => p.startsWith('marketplace_')));
   const [tasks, setTasks] = useState([]);
+  const [readError, setReadError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [syncing, setSyncing] = useState({}); // sellerId -> boolean
@@ -30,25 +38,13 @@ const ScrapeTasksPage = () => {
     else setRefreshing(true);
     
     try {
-      const [summaryRes, statsRes] = await Promise.allSettled([
-        scraperApi.getSellersSummary(),
-        scraperApi.getStats(),
-      ]);
-      const sellers = summaryRes.status === 'fulfilled' ? (summaryRes.value.sellers || []) : [];
-      const stats = statsRes.status === 'fulfilled' ? (statsRes.value.stats || {}) : {};
-      setTasks(sellers.map(seller => ({
-        sellerId: seller.sellerId,
-        sellerName: seller.sellerName,
-        marketplace: 'amazon.in',
-        taskId: seller.sellerId.slice(0, 13),
-        asinCount: seller.totalAsins || 0,
-        lastSync: seller.lastScrapedAt,
-        status: stats.running > 0 ? 'RUNNING' : 'IDLE',
-        progress: stats.running > 0 ? 50 : 0,
-        scrapedCount: seller.scrapedCount || 0,
-      })));
-    } catch (error) {
-      console.error('Failed to load sync tasks:', error);
+      const response = await marketSyncApi.getSyncTasks();
+      if (response?.success !== true || !Array.isArray(response.tasks)) throw new Error();
+      setTasks(response.tasks);
+      setReadError(false);
+    } catch {
+      setTasks([]);
+      setReadError(true);
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -66,21 +62,16 @@ const ScrapeTasksPage = () => {
     };
   }, []);
 
-  const handleBulkInject = async () => {
-    if (!window.confirm('This will start a global Playwright scrape across all sellers. Continue?')) {
+  const handleScrapeAll = async () => {
+    if (!canScrapeAll || bulkSyncing) return;
+    if (!window.confirm('Request catalog scrapes for all eligible active sellers?')) {
       return;
     }
 
     setBulkSyncing(true);
     try {
-      let started = 0;
-      for (const task of tasks) {
-        try {
-          await scraperApi.syncSeller(task.sellerId);
-          started++;
-        } catch (e) { /* skip failures */ }
-      }
-      alert(`Global scrape started for ${started} of ${tasks.length} sellers.`);
+      const result = describeGlobalScrape(await marketSyncApi.syncAll());
+      alert(result.message);
       loadSyncTasks(false);
     } catch (err) {
       console.error('Bulk scrape failed:', err);
@@ -94,8 +85,8 @@ const ScrapeTasksPage = () => {
     setSyncing(prev => ({ ...prev, [sellerId]: true }));
     try {
       const response = await scraperApi.syncSeller(sellerId);
-      setTimeout(() => loadSyncTasks(false), 2000);
-      alert(response.message || 'Playwright scrape job started for seller.');
+      void loadSyncTasks(false);
+      alert(describeScrapeReceipt(response).message);
     } catch (error) {
       console.error('Failed to start extraction:', error);
       alert('Failed: ' + error.message);
@@ -123,7 +114,8 @@ const ScrapeTasksPage = () => {
 
   const getStatusBadge = (status) => {
     const map = {
-      'IDLE': { className: 'badge-idle', icon: Clock, label: 'Idle' },
+      'UNKNOWN': { className: 'badge-idle', icon: Clock, label: 'No recorded job' },
+      'QUEUED': { className: 'badge-idle', icon: Clock, label: 'Queued' },
       'RUNNING': { className: 'badge-running', icon: RefreshCcw, label: 'Running', spin: true },
       'COMPLETED': { className: 'badge-success', icon: CheckCircle, label: 'Completed' },
       'STOPPED': { className: 'badge-warning', icon: PauseCircle, label: 'Stopped' },
@@ -146,10 +138,10 @@ const ScrapeTasksPage = () => {
   };
 
   const kpis = [
-    { title: 'Enabled Sellers', value: tasks.length.toString(), icon: 'Store', trend: 0, trendType: 'neutral' },
+    { title: 'Amazon sellers', value: tasks.length.toString(), icon: 'Store', trend: 0, trendType: 'neutral' },
     { title: 'Active Syncs', value: tasks.filter(t => t.status === 'RUNNING').length.toString(), icon: 'RefreshCcw', trend: 0, trendType: 'neutral' },
-    { title: 'Total ASINs', value: tasks.reduce((acc, t) => acc + (t.asinCount || 0), 0).toLocaleString(), icon: 'Package', trend: 0, trendType: 'neutral' },
-    { title: 'Latest Progress', value: tasks.length > 0 ? (tasks.find(t => t.status === 'RUNNING')?.progress || 0) + '%' : '0%', icon: 'Percent', trend: 0, trendType: 'neutral' },
+    { title: 'ASINs in latest jobs', value: tasks.reduce((acc, t) => acc + (t.asinCount || 0), 0).toLocaleString(), icon: 'Package', trend: 0, trendType: 'neutral' },
+    { title: 'Sellers with a job', value: tasks.filter(t => t.jobId).length.toString(), icon: 'Store', trend: 0, trendType: 'neutral' },
   ];
 
   if (loading) return <Spinner />;
@@ -257,30 +249,33 @@ const ScrapeTasksPage = () => {
       <div className="page-header-v2">
         <div className="d-flex justify-content-between align-items-center flex-wrap gap-4">
           <div>
-            <p className="text-muted small mb-0">Live monitoring of Amazon marketplace extraction tasks.</p>
+            <p className="text-muted small mb-0">Latest recorded Playwright job for each Amazon seller in your scope.</p>
           </div>
           <div className="d-flex gap-2">
             <button className="btn btn-white shadow-sm border px-3 d-flex align-items-center gap-2" onClick={() => loadSyncTasks(true)} disabled={refreshing}>
               {refreshing ? <span className="icon-[svg-spinners--eclipse]" aria-hidden="true"></span> : <RefreshCcw size={16} />}
               Refresh Status
             </button>
-            <button 
+            {canScrapeAll && <button 
                 className="btn btn-outline-primary shadow-sm px-3 d-flex align-items-center gap-2" 
-                onClick={handleBulkInject} 
+                onClick={handleScrapeAll} 
                 disabled={bulkSyncing || loading}
             >
                 {bulkSyncing ? <span className="icon-[svg-spinners--eclipse]" aria-hidden="true"></span> : <CloudDownload size={16} />}
                 {bulkSyncing ? 'Scraping...' : 'Scrape All Sellers'}
-            </button>
-            <button className="btn btn-primary shadow-sm px-4 d-flex align-items-center gap-2" onClick={() => scraperApi.getHealth().then(() => loadSyncTasks(true))}>
+            </button>}
+            <button className="btn btn-primary shadow-sm px-4 d-flex align-items-center gap-2" onClick={async () => {
+              try { const health = await scraperApi.getHealth(); alert(health.ready ? 'Scraper browser ready.' : 'Scraper browser unavailable.'); }
+              catch { alert('Scraper health could not be verified.'); }
+            }}>
               <Rocket size={16} />
-              Refresh Health
+              Check browser health
             </button>
           </div>
         </div>
       </div>
 
-      <div className="row g-4 mb-5">
+      {!readError && <div className="row g-4 mb-5">
         {kpis.map((kpi, idx) => (
           <div key={idx} className="col-md-3">
             <KPICard 
@@ -292,20 +287,20 @@ const ScrapeTasksPage = () => {
             />
           </div>
         ))}
-      </div>
+      </div>}
 
       <div className="data-table-v2 mb-5">
         <div className="px-4 py-3 border-bottom d-flex align-items-center justify-content-between bg-white sticky-top shadow-sm-bottom">
-          <h6 className="mb-0 text-dark fw-bold">Active Seller Tasks</h6>
-          <div className="small text-muted">{tasks.length} Configured Tasks</div>
+          <h6 className="mb-0 text-dark fw-bold">Seller scraper jobs</h6>
+          <div className="small text-muted">{tasks.length} sellers</div>
         </div>
         <div className="table-responsive">
           <table className="table data-table mb-0">
             <thead>
               <tr>
                 <th style={{ width: '25%' }}>Seller Details</th>
-                <th style={{ width: '20%' }}>Task ID</th>
-                <th style={{ width: '15%' }}>Sync Stats</th>
+                <th style={{ width: '20%' }}>Latest job ID</th>
+                <th style={{ width: '15%' }}>Latest job</th>
                 <th style={{ width: '15%' }}>Current Status</th>
                 <th style={{ width: '15%' }}>Progress</th>
                 <th className="text-end" style={{ width: '10%' }}>Actions</th>
@@ -317,7 +312,7 @@ const ScrapeTasksPage = () => {
                   <td colSpan="6" className="text-center py-5">
                     <div className="text-muted opacity-50">
                       <div className="mb-3"><RefreshCcw size={48} /></div>
-                      No sellers found with active scrape tasks.
+                      {readError ? 'Seller jobs could not be loaded. Refresh to retry.' : 'No Amazon sellers in this scope.'}
                     </div>
                   </td>
                 </tr>
@@ -337,33 +332,32 @@ const ScrapeTasksPage = () => {
                     </td>
                     <td>
                       <div className="d-flex flex-column">
-                        <div className="font-monospace text-primary fw-medium" style={{ fontSize: '0.75rem', letterSpacing: '-0.01em' }}>{task.taskId}</div>
-                        <div className="text-muted x-small mt-0.5">Playwright Scrape Job</div>
+                        <div className="font-monospace text-primary fw-medium" style={{ fontSize: '0.75rem', letterSpacing: '-0.01em' }}>{task.jobId || 'No recorded job'}</div>
                       </div>
                     </td>
                     <td>
                       <div className="d-flex flex-column">
-                        <span className="fw-bold text-dark" style={{ fontSize: '0.85rem' }}>{task.asinCount} ASINs</span>
-                        <span className="text-muted x-small" style={{ fontSize: '0.7rem' }}>Last sync: {formatDate(task.lastSync)}</span>
+                        <span className="fw-bold text-dark" style={{ fontSize: '0.85rem' }}>{task.jobId ? `${task.asinCount} ASINs` : 'No job data'}</span>
+                        <span className="text-muted x-small" style={{ fontSize: '0.7rem' }}>Last completed: {task.lastSync ? formatDate(task.lastSync) : 'Unknown'}</span>
                       </div>
                     </td>
                     <td>{getStatusBadge(task.status)}</td>
                     <td>
-                      <div style={{ width: '120px' }}>
+                      {task.progress != null ? <div style={{ width: '120px' }}>
                         <ProgressBar 
                           value={task.progress} 
                           color={task.status === 'RUNNING' ? 'primary' : 'success'} 
                           size="sm" 
                         />
-                        <div className="progress-hint x-small text-muted mt-1 fw-medium">{task.progress || 0}% Completed</div>
-                      </div>
+                        <div className="progress-hint x-small text-muted mt-1 fw-medium">{task.progress}% processed</div>
+                      </div> : <span className="text-muted">Unavailable</span>}
                     </td>
                     <td className="text-end">
                       <div className="btn-action-group d-flex gap-2 justify-content-end">
                         <button 
                           className="btn btn-outline-primary" 
                           onClick={() => handleStartSync(task.sellerId)}
-                          disabled={task.status === 'RUNNING' || syncing[task.sellerId]}
+                          disabled={!canManage || !task.isActive || ['RUNNING', 'QUEUED', 'CANCELLING'].includes(task.status) || syncing[task.sellerId]}
                           title="Trigger extraction"
                         >
                           {syncing[task.sellerId] ? <span className="icon-[svg-spinners--eclipse]" aria-hidden="true"></span> : <Play size={18} />}
@@ -372,7 +366,7 @@ const ScrapeTasksPage = () => {
                           className="btn btn-outline-success" 
                           onClick={() => handleFetchResults(task.sellerId)}
                           disabled={syncing[task.sellerId]}
-                          title="Import data"
+                          title="View recorded results"
                         >
                           <CloudDownload size={18} />
                         </button>
@@ -391,10 +385,9 @@ const ScrapeTasksPage = () => {
           <Info size={20} />
         </div>
         <div>
-          <h6 className="fw-bold text-dark mb-1">Pipeline Optimization Engaged</h6>
+          <h6 className="fw-bold text-dark mb-1">Seller scrape jobs</h6>
           <p className="text-muted small mb-0">
-            Scraping now runs in-house with Playwright — no Octoparse required. Click the play button to start a seller's
-            scrape job; the download button shows live per-seller progress (streamed via Socket.IO).
+            Start a seller scrape or inspect its latest recorded results.
           </p>
         </div>
       </div>

@@ -72,7 +72,7 @@ async function setup(page,role='employee',overrides={}){
       const matched=matchingItems(state,Object.fromEntries(url.searchParams));
       const currentPage=Number(url.searchParams.get('page')||1),limit=Number(url.searchParams.get('limit')||50);
       return ok({task:state.task,sellers:[{id:'s1',marketplace:'amazon.in',name:'Synthetic seller'}],
-        summary:{total:1,openItems:state.item.outcome==='OPEN'?1:0,
+        summary:{total:1,pinnedTotal:2,historicalVerifiedRecovery:state.item.outcome==='VERIFIED'?2:1,openItems:state.item.outcome==='OPEN'?1:0,
           verified:state.item.outcome==='VERIFIED'?1:0,
           escalated:state.item.outcome==='ESCALATED'?1:0,excluded:0},
         items:matched.slice((currentPage-1)*limit,currentPage*limit),pagination:{page:currentPage,limit,total:matched.length},
@@ -231,6 +231,9 @@ test('R38 affected ASIN workbench shows actual metadata, filters on the server a
  const search=frame.getByRole('searchbox',{name:'Search affected ASINs'});
  await search.fill('NO MATCH');await search.press('Enter');
  await expect(frame.getByText('0 matching ASINs',{exact:true})).toBeVisible();
+ await expect(frame.getByText('No affected ASINs match these filters.',{exact:true})).toBeVisible();
+ await expect(frame.locator('.r5-kpi').filter({hasText:'Pinned ASINs'}).locator('strong')).toHaveText('2');
+ await expect(frame.locator('.r5-kpi').filter({hasText:'Affected ASINs'}).locator('strong')).toHaveText('1');
  await expect(frame.getByText('0 selected',{exact:true})).toBeVisible();
  await expect(frame.getByRole('button',{name:'Export filtered',exact:true})).toBeDisabled();
  await frame.getByRole('button',{name:'Clear filters',exact:true}).click();

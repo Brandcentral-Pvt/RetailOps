@@ -4,7 +4,7 @@ const { respondIfBlocked } = require('../middleware/taskRuntimeControl');
 const { isGlobalUserRole } = require('../utils/roleUtils');
 const { sql, getPool, generateId } = require('../database/db');
 const { getSellerAsins, getTokenStatus, getDomainId, isValidSellerId } = require('../services/keepaService');
-const MarketSyncService = require('../services/marketDataSyncService');
+const {admitSellerScrape} = require('../services/sellerScrapeAdmission');
 const SystemLogService = require('../services/SystemLogService');
 const { isUsableAsinCode } = require('../utils/asinUtils');
 
@@ -135,7 +135,7 @@ exports.getSellerAsins = async (req, res) => {
  * Core sync logic for a single seller.
  * Returns { added, total, newAsins[] }
  */
-const syncSellerFromKeepa = async (seller) => {
+const syncSellerFromKeepa = async (seller, userId = null) => {
     // Use keepaSellerId if set, otherwise fall back to sellerId
     const keepaId = seller.keepaSellerId || seller.sellerId;
     if (!keepaId) throw new Error('Seller has no Amazon Seller ID (keepaSellerId or sellerId field)');
@@ -194,12 +194,9 @@ const syncSellerFromKeepa = async (seller) => {
             await notifySellerUsers(seller.Id, seller.name, newAsins.length);
         }
 
-        // BACKGROUND: Trigger Octoparse sync for the newly discovered ASINs
-        const automationEnabled = process.env.AUTOMATION_ENABLED !== 'false';
-        if (newAsins.length > 0 && MarketSyncService.isConfigured() && automationEnabled) {
-            console.log(`🤖 [SellerTracker] Triggering ROBUST Octoparse sync for: ${seller.name} (+${newAsins.length} ASINs)`);
-            MarketSyncService.syncSellerAsinsToOctoparse(seller.Id, { triggerScrape: true })
-                .catch(err => console.error(`⚠️ [SellerTracker] Octoparse trigger failed for ${seller.name}:`, err.message));
+        if (newAsins.length && process.env.AUTOMATION_ENABLED !== 'false') {
+            await admitSellerScrape(seller.Id, userId, {asinCodes: newAsins})
+                .catch(err => console.error('Could not queue discovered ASINs:', err.message));
         }
     } else {
         await pool.request()
@@ -256,7 +253,7 @@ exports.syncSeller = async (req, res) => {
         }
 
         const seller = sellerResult.recordset[0];
-        const result = await syncSellerFromKeepa(seller);
+        const result = await syncSellerFromKeepa(seller, req.user.Id || req.user.id || req.user._id);
         res.json({ success: true, seller: seller.name, ...result });
     } catch (error) {
     if (respondIfBlocked(res, error)) return;
@@ -291,7 +288,7 @@ exports.syncAll = async (req, res) => {
 
         // 1. Concurrent Keepa Sync
         const results = await Promise.allSettled(
-            sellers.map(seller => syncSellerFromKeepa(seller).then(r => ({
+            sellers.map(seller => syncSellerFromKeepa(seller, req.user.Id || req.user.id || req.user._id).then(r => ({
                 seller: seller.name,
                 sellerId: seller.Id,
                 ...r,

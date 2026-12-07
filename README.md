@@ -1348,7 +1348,7 @@ There are five ingestion paths. They overlap and all write to the same catalogue
 | --- | --- | --- | --- | --- |
 | Live Sync | UI, nightly cron, completeness loop | Amazon Creators API | `LIVE_SYNC_*`, `CREATORS_API_*_2/3` | `services/liveDataSyncService.js` |
 | Live Data Inspector | UI | Creators API plus AI LQS | same | `services/aiLqsService.js`, `controllers/pems/liveDataController.js` |
-| Market sync (legacy) | UI, cron | Octoparse tasks / scrapers | `OCTOPARSE_API_KEY` | `services/marketDataSyncService.js` |
+| Amazon product scrape | Sellers, ASIN Manager, cron, incomplete API results | In-house Playwright worker | Chromium | `services/playwrightScraperRunner.js` |
 | Playwright scraper | UI, cron | Rendered pages | none | `services/playwrightScraperService.js`, `playwrightScraperRunner.js` |
 | Uploads | UI | Excel/CSV | n/a | `services/*Import*`, `controllers/uploadController.js` |
 
@@ -1416,8 +1416,8 @@ Live Sync endpoints (all under `/api/market-sync`):
 | `POST /sync-all-live/abort` | Abort global sync |
 | `GET /status`, `GET /sync/status/:sellerId` | Last run state |
 | `GET /creators-rate/status` | Live TPS/TPD budget |
-| `POST /fetch-results/:sellerId`, `/ingest-task`, `/ingest-all`, `/update` | Legacy Octoparse result ingestion |
-| `POST /setup-task/:sellerId`, `/sync-pool`, `/pool-tasks`, `/start-task/:sellerId`, `/bulk-inject-*`, `/repair`, `/restart-all` | Legacy Octoparse pool management; still mounted |
+| `POST /sync/:id`, `/sync-all/:sellerId` | Queue an ASIN or seller for Playwright |
+| `GET /tasks` | View scraper jobs within the caller’s seller scope |
 
 ### 8.2 Creators API rate gate
 
@@ -1480,12 +1480,10 @@ flowchart LR
     A["ASIN list or seller"] --> B{"Path"}
     B -->|"Playwright"| C["playwrightScraperRunner<br/>adaptive concurrency"]
     B -->|"Ajio"| D["ajioScraperService<br/>separate DOM selectors"]
-    B -->|"Legacy"| E["Octoparse task pool<br/>marketDataSyncService"]
     C --> F["Circuit breaker<br/>consecutive + per-ASIN failure caps"]
     C --> G["Exponential backoff<br/>base, max, jitter"]
     F --> H["Parse price, MRP, buy box, BSR,<br/>availability, reviews, A+"]
     D --> H
-    E --> H
     H --> I["Catalogue ingestion<br/>Asins, AsinHistory, AsinScrapeData"]
     I --> J["Socket: scrape_batch_start,<br/>scrape_data_ingested, ASINS_UPDATED"]
 ```
@@ -1501,7 +1499,9 @@ Playwright tuning (`backend/.env.example`):
 | `SCRAPER_ASIN_FAILURE_TIMEOUT` | Cooldown for a failing ASIN |
 | `SCRAPER_BACKOFF_BASE`, `SCRAPER_BACKOFF_MAX`, `SCRAPER_BACKOFF_JITTER` | Retry backoff curve |
 
-Scraper results and history live in `ScrapeJobHistory` / `ScrapeJobDetails`. Octoparse is legacy but still reachable; removing it requires checking every `/api/market-sync` pool endpoint and the seller configuration columns (`Sellers.OctoparseId`).
+Scraper jobs and per-ASIN outcomes are recorded in `ScrapeJobHistory` and `ScrapeJobDetails`. If Creators API omits a requested ASIN or returns no identifiable featured merchant, live sync queues that ASIN for the in-house Playwright worker. Account-level quota exhaustion follows the configured deferral policy.
+    
+Catalog Buy Box ownership uses the explicitly marked featured merchant ID, or its exact normalized sold-by name when an ID is unavailable. Missing identity stays unknown. The four configured retail merchants are Cocoblu Retail, ETrade Online, Clicktech Retail Private Ltd and RetailEZ Pvt Ltd. Existing catalog wins leave the active affected list without changing sealed task evidence.
 
 `scraper-package/` is a separate standalone Amazon.in page scraper that writes files and never touches the database. It is useful for one-off investigations and for reproducing a page outside the API, but it is not part of the production request path.
 
@@ -2018,7 +2018,7 @@ Credential health is visible at `GET /api/live-data/creds-stats` and `GET /api/m
 | `OPENAI_API_KEY` | AI chat and goals |
 | `NIM_API_KEY` | NVIDIA NIM for LQS text and vision |
 | `PERPLEXITY_API_KEY` | Keyword and market research |
-| `OCTOPARSE_API_KEY`, `MARKET_SYNC_USERNAME`, `MARKET_SYNC_PASSWORD`, `MARKET_SYNC_API_KEY` | Legacy Octoparse |
+| `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` | Optional system Chromium executable for the in-house worker |
 | `KEEPA_API_KEY` | Seller ASIN discovery |
 
 ### 11.10 Frontend (build time)
@@ -2342,7 +2342,6 @@ Minimum viable policy:
 - [ ] Add an admin permission to `/api/security/otp-logs`.
 - [ ] Hash or encrypt `PasswordResets.Token` and `Users.RefreshToken` at rest.
 - [ ] Set `CREATORS_RATE_REQUIRE_REDIS=true` in production so the rate gate cannot silently multiply.
-- [ ] Disable or remove legacy Octoparse pool endpoints if Octoparse is retired.
 - [ ] Set `DB_TRUST_SERVER_CERT=false` with a valid certificate, and `DB_ENCRYPT=true` for remote SQL.
 - [ ] Add file-type and size validation on evidence uploads; serve downloads with `Content-Disposition: attachment`.
 - [ ] Add backup, upload retention and export cleanup jobs.
@@ -2366,7 +2365,7 @@ Minimum viable policy:
 | Amazon Creators API | Partner account, client ids/secrets, partner tags, quota contact | Multiple credentials possible |
 | SMTP | Sender domain, relay credentials, SPF/DKIM ownership | OTP and reset email depend on it |
 | AI providers | OpenAI, NVIDIA NIM, Perplexity keys and billing owners | Costs scale with usage |
-| Keepa / Octoparse | Keys and account owners, or confirmation they are retired | Legacy paths still mounted |
+| Keepa | Credential owner | Catalog discovery |
 | DNS and TLS | Domain control for `data.brandcentral.in`, certificate renewal | Repo config is HTTP-only |
 | Mobile client | Repo, release process, API contract owner | Separate Expo app, same API |
 | Monitoring | Existing uptime checks, log destination, on-call rota | Verify what actually exists |
@@ -2400,7 +2399,6 @@ Minimum viable policy:
 - How is `dist/` built and published today?
 - Where do database backups run, and when was the last restore test?
 - Which Amazon accounts own each Creators credential, and what are their TPD limits?
-- Is Octoparse still in use? Which sellers depend on it?
 - Who are the OOS reviewers, and is reviewer independence enforced by policy or only by habit?
 - Which Seller/Brand Manager role rows are authoritative when the duplicate rows disagree?
 - Are the `Task*` legacy tables still written anywhere, or are they safe to archive?
@@ -2508,7 +2506,7 @@ Severity: **S1** production risk or security, **S2** correctness or operational 
 | TPS / TPD | Transactions per second and per day; the Creators API budget |
 | Creators API | Amazon's affiliate/product data API used for live catalogue data |
 | Keepa | Third-party price and seller history API |
-| Octoparse | Legacy scraping platform still reachable through market-sync endpoints |
+| Playwright scraper | In-house product-page worker for seller jobs and incomplete API responses |
 | PM2 cluster | Node process manager running four workers behind one port |
 | Redis adapter | Socket.IO adapter that broadcasts rooms across workers |
 | Seller scope | The set of sellers a user may see; global, assigned or self |
