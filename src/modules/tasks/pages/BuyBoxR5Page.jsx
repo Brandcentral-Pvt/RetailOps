@@ -172,7 +172,7 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
     }finally{if(!controller.signal.aborted&&seq===sequence.current)setLoading(false);}
   },[id,page,limit,filters,requestKey,deny]);
   useEffect(()=>{load();return()=>{sequence.current++;readRef.current?.abort();};},[load]);
-  useEffect(()=>{setChecked([]);setSelected(null);setExportError('');return()=>{exportRef.current?.abort();};},[id]);
+  useEffect(()=>{setChecked([]);setSelected(null);setExportError('');setExporting(false);return()=>{exportRef.current?.abort();exportRef.current=null;};},[id]);
   useEffect(()=>{
     const timer=setInterval(()=>{if(document.visibilityState==='visible')load();},30000);
     return()=>clearInterval(timer);
@@ -255,7 +255,7 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
       <CommandNotice commands={commands} onRetry={()=>commands.pending?.name.startsWith('review:')
         ?review(commands.pending.name.slice(7)):taskCommand(commands.pending.name.slice(5))}/>
       <div data-task-section="items" className="r5-table-head">
-        <div className="r5-row r5-row--between"><div><h3>Affected ASINs</h3><p>{task.catalogMonitoring?'Reported Buy Box issues and products with missing status at task start.':'Each ASIN retains its exact seller and merchant policy snapshot.'}</p></div><Typography.Text type="secondary">{current?detail.pagination?.total??0:0} matching ASINs</Typography.Text></div>
+        <div className="r5-row r5-row--between"><div><h3>Affected ASINs</h3><p>{task.catalogMonitoring?'Reported Buy Box issues and products with missing status at task start.':'Each ASIN retains its exact seller and merchant policy snapshot.'}</p></div><Typography.Text type="secondary">{current?String(detail.pagination?.total??0)+' matching ASINs':'Loading matching ASINs'}</Typography.Text></div>
         <p className="r5-muted">Prices, stock and availability show current stored catalog values, not verified marketplace recovery. Opening values remain in the ASIN details and export. Channel price is blank unless independently available.</p>
         <div className="r5-filter-grid">
           <label className="r5-field"><span>Search ASINs</span><Input.Search aria-label="Search affected ASINs" maxLength={120} allowClear value={searchText} disabled={exporting} placeholder="ASIN, SKU, seller, brand" onChange={e=>{setSearchText(e.target.value);if(!e.target.value)changeFilter('search','');}} onSearch={v=>changeFilter('search',v.trim())}/></label>
