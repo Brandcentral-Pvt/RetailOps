@@ -4,14 +4,14 @@ const {id}=require('./canonicalContracts');
 const {CAUSES,DISPOSITIONS}=require('./r5BuyBoxPolicy');
 const {featuredOfferWinSql}=require('../../utils/buyBoxUtils');
 const {marketplaceSql}=require('../sellerSecurity');
-const FILTERS=['sellerId','outcome','search','cause','disposition','proofStatus','stock'];
+const FILTERS=['sellerId','outcome','search','cause','disposition','proofStatus','stock','actionRequired'];
 const OUTCOMES=['OPEN','VERIFIED','ESCALATED','EXCLUDED'];
 const PROOFS=['PENDING','VERIFIED','UNAVAILABLE','NOT_VERIFIED','NOT_REQUIRED'];
 const MAX_ITEMS=2500;
 function filters(raw={}){
  if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).some(k=>!FILTERS.includes(k)))throw invalid('Unsupported affected ASIN filters.');
  const f=Object.fromEntries(FILTERS.map(k=>[k,raw[k]??'']));
- for(const [key,values] of [['outcome',OUTCOMES],['cause',[...CAUSES,'NOT_RECORDED']],['disposition',[...DISPOSITIONS,'NOT_RECORDED']],['proofStatus',PROOFS],['stock',['IN_STOCK','OUT_OF_STOCK','UNKNOWN']]]){
+ for(const [key,values] of [['outcome',OUTCOMES],['cause',[...CAUSES,'NOT_RECORDED']],['disposition',[...DISPOSITIONS,'NOT_RECORDED']],['proofStatus',PROOFS],['stock',['IN_STOCK','OUT_OF_STOCK','UNKNOWN']],['actionRequired',['YES','NO']]]){
   if(typeof f[key]!=='string'||(f[key]&&!values.includes(f[key])))throw invalid('Invalid '+key+' filter.');
  }
  if(typeof f.sellerId!=='string')throw invalid('Invalid seller filter.');
@@ -111,6 +111,8 @@ const projection=(schema,includeHistory=false)=>[
  "CASE WHEN i.Outcome='VERIFIED' AND i.VerifiedProofId IS NOT NULL THEN 'VERIFIED' WHEN i.Outcome='EXCLUDED' THEN 'NOT_REQUIRED'",
  "WHEN i.Outcome='ESCALATED' AND e.Reason='VERIFICATION_UNAVAILABLE' THEN 'UNAVAILABLE'",
  "WHEN i.Outcome='ESCALATED' THEN 'NOT_VERIFIED' ELSE 'PENDING' END proofStatus,",
+ "CASE WHEN NOT EXISTS(SELECT 1 FROM OPENJSON(i.MerchantIdsJson)) THEN 1 ELSE 0 END missingMerchantMapping,",
+ "CASE WHEN i.Outcome IN('OPEN','ESCALATED') AND ISNULL(a.TaskRevision,0)<=ISNULL(rework.lastRevision,0) THEN 1 ELSE 0 END needsAction,",
  "a.Id actionId,a.SuspectedCause suspectedCause,a.EvidenceLevel evidenceLevel,a.Disposition disposition,a.Note note,a.CaseReference caseReference,a.CreatedAtUtc actionAt,",
  "j.State verificationState,j.AttemptCount attemptCount,j.LastDiagnostic diagnostic,j.DeadlineAtUtc verificationDeadline,",
  (schema.BuyBoxes!=null?'catalog.BuyBoxes':'CAST(NULL AS nvarchar(max))')+' buyBoxes',
@@ -126,6 +128,7 @@ const projection=(schema,includeHistory=false)=>[
    SELECT TOP (1) Quantity FROM dbo.PemsR5BuyBoxInventory WHERE TaskInstanceId=i.TaskInstanceId AND SellerId=i.SellerId
      AND AsinCode=i.AsinCode AND Source='VENDOR_CENTRAL' ORDER BY UploadedAtUtc DESC,Id DESC
  ) legacyVc` : '', 
+ "OUTER APPLY(SELECT MAX(TaskRevision) lastRevision FROM dbo.PemsR5WorkReviews WHERE TaskInstanceId=i.TaskInstanceId AND Decision='RETURN_REWORK') rework",
  "OUTER APPLY(SELECT TOP(1) * FROM dbo.PemsR5BuyBoxActions WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id ORDER BY TaskRevision DESC,Id DESC) a",
  "OUTER APPLY(SELECT TOP(1) * FROM dbo.PemsR5VerificationJobs WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id ORDER BY TaskRevision DESC,UpdatedAtUtc DESC,Id DESC) j",
  "OUTER APPLY(SELECT TOP(1) Reason FROM dbo.PemsR5Escalations WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id AND SubmissionId=j.SubmissionId ORDER BY CreatedAtUtc DESC,Id DESC) e",
@@ -139,6 +142,7 @@ const where=[
  "(@proofStatus='' OR proofStatus=@proofStatus)",
  "(@stock='' OR (@stock='IN_STOCK' AND stockLevel>0) OR (@stock='OUT_OF_STOCK' AND stockLevel=0) OR (@stock='UNKNOWN' AND (stockLevel IS NULL OR stockLevel<0)))",
  "(@search='' OR CHARINDEX(@search,asin)>0 OR CHARINDEX(@search,COALESCE(sku,''))>0 OR CHARINDEX(@search,COALESCE(brand,''))>0 OR CHARINDEX(@search,COALESCE(sellerName,''))>0 OR CHARINDEX(@search,COALESCE(productTitle,''))>0)",
+ "(@actionRequired='' OR (@actionRequired='YES' AND needsAction=1) OR (@actionRequired='NO' AND needsAction=0))",
  "(@selected=0 OR id IN(SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@ids)))"
 ].join(' AND ');
 const order=" ORDER BY sellerName,sellerId,asin,id";
@@ -174,6 +178,8 @@ async function summary(tx,sql,taskId,schema){
    ;WITH items AS (${projection(schema)}), currentCounts AS (
      SELECT COUNT_BIG(*) total,
        COUNT_BIG(CASE WHEN outcome='OPEN' THEN 1 END) openItems,
+       COUNT_BIG(CASE WHEN needsAction=1 THEN 1 END) needsAction,
+       COUNT_BIG(CASE WHEN missingMerchantMapping=1 AND outcome IN('OPEN','ESCALATED') THEN 1 END) missingMerchantMappings,
        COUNT_BIG(CASE WHEN outcome='VERIFIED' THEN 1 END) verified,
        COUNT_BIG(CASE WHEN outcome='ESCALATED' THEN 1 END) escalated,
        COUNT_BIG(CASE WHEN outcome='EXCLUDED' THEN 1 END) excluded,

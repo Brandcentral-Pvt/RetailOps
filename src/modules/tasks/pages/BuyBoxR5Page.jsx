@@ -28,7 +28,7 @@ function inventoryComparison(row) {
 const textValue=v=>v===null||v===undefined||v===''?'Not recorded':String(v);
 const money=v=>v===null||v===undefined||v===''?'Not recorded':Number.isFinite(Number(v))?new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'}).format(Number(v)):'Not recorded';
 const sellerName=(item,detail)=>item.sellerName||detail?.sellers?.find(s=>s.id===item.sellerId)?.name||'Seller name unavailable';
-const emptyFilters=()=>({sellerId:'',outcome:'',search:'',cause:'',disposition:'',proofStatus:'',stock:''});
+const emptyFilters=()=>({sellerId:'',outcome:'',search:'',cause:'',disposition:'',proofStatus:'',stock:'',actionRequired:''});
 const filterOptions=(label,values)=>[{value:'',label},...options(values)];
 function catalogImages(primary,images){
   let gallery=images;
@@ -76,7 +76,7 @@ function StatePill({state}){
 }
 function ItemPanel({record,detail,onClose,onChange,onDenied,canExecute}){
   const [history,setHistory]=useState(null),[error,setError]=useState(null);
-  const [form,setForm]=useState(emptyAction);
+  const [form,setForm]=useState(()=>record?{reason:CAUSES.includes(record.suspectedCause)?record.suspectedCause:'UNKNOWN',evidenceLevel:LEVELS.includes(record.evidenceLevel)?record.evidenceLevel:'SUSPECTED',disposition:ACTIONS.includes(record.disposition)?record.disposition:'INVESTIGATING',note:record.note||record.remarks||'',caseReference:record.caseReference||''}:emptyAction);
   const commands=useCommands({onDenied,onDone:async()=>{setForm(emptyAction);await onChange?.();onClose?.();}});
   const taskId=detail?.task?.id,itemId=record?.id,revision=detail?.task?.revision;
   useEffect(()=>{
@@ -93,7 +93,7 @@ function ItemPanel({record,detail,onClose,onChange,onDenied,canExecute}){
       item:{itemId:record.id,reason:form.reason,evidenceLevel:form.evidenceLevel,
         disposition:form.disposition,note:form.note,caseReference:form.caseReference||null}},
     body=>tasksApi.r5Action(detail.task.id,body));
-  const enabled=canExecute&&detail.task.status==='IN_PROGRESS'&&record.outcome==='OPEN';
+  const enabled=canExecute&&detail.task.status==='IN_PROGRESS'&&['OPEN','ESCALATED'].includes(record.outcome);
   const [primaryImage,...otherImages]=catalogImages(record.imageUrl,record.images);
   return <Drawer locked={Boolean(commands.busy||commands.pending)} title={<span>ASIN {record.asin}</span>} open={Boolean(record)}
     width={Math.min(720,typeof window!=='undefined'?window.innerWidth-16:720)}
@@ -247,7 +247,7 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
       if(isRevoked(e))deny();else setBulkError(e.message||'Bulk update failed.');
     }finally{setBulkLoading(false);}
   };
-  const task=detail?.task,canWork=mode==='employee'&&['ASSIGNED','ACCEPTED','IN_PROGRESS','REWORK'].includes(task?.status);
+  const task=detail?.task,canWork=hasPermission('tasks_execute')&&mode==='employee'&&['ASSIGNED','ACCEPTED','IN_PROGRESS','REWORK'].includes(task?.status);
   const canReview=mode==='review'&&task?.status==='SUBMITTED'&&Boolean(detail?.submitted);
   const taskCommand=action=>commands.send('task:'+action,{expectedRevision:task.revision,action},
     body=>tasksApi.r5Command(id,body));
@@ -257,6 +257,7 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
   const columns=[
     {title:'ASIN / SKU',dataIndex:'asin',key:'asin',width:165,fixed:'left',
       render:(v,r)=><div className="r5-cell-stack"><Button type="link" className="r5-link" onClick={()=>setSelectedId(r.id)}>{v}</Button>{r.sku&&<small>{r.sku}</small>}</div>},
+    {title:'Resolution',key:'resolution',width:165,fixed:'left',render:(_,r)=>canWork&&task.status==='IN_PROGRESS'&&['OPEN','ESCALATED'].includes(r.outcome)?<div className="r5-cell-stack"><Button size="small" type="primary" disabled={loading||!!commands.pending||bulkLoading} onClick={()=>setSelectedId(r.id)}>{r.actionId?'Edit resolution':'Record resolution'}</Button>{r.needsAction===1&&<Tag color="orange">Action required</Tag>}</div>:<Button size="small" onClick={()=>setSelectedId(r.id)}>View details</Button>},
     {title:'Seller',key:'seller',width:190,render:(_,r)=><strong>{sellerName(r,detail)}</strong>},
     {title:'Brand',dataIndex:'brand',key:'brand',width:145,render:textValue},
     {title:'Recorded sold by',dataIndex:'recordedSoldBy',width:175,render:textValue},
@@ -291,6 +292,7 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
           'Each item still requires a fresh matching trusted Featured Offer observation.' :
           'The current adapter cannot independently verify fresh Featured Offer ownership. Jobs can retry and escalate, but cannot mark recovered without acceptable provider evidence.'}
         style={{marginBottom:16}}/>
+      {Number(detail.summary?.missingMerchantMappings)>0&&<Alert type="warning" showIcon message={`${detail.summary.missingMerchantMappings} affected ASIN(s) have no pinned merchant IDs.`} description="These legacy records cannot be automatically verified. A new monitoring task uses the current approved vendor IDs; existing task history remains unchanged." style={{marginBottom:12}}/>}
       <Summary summary={detail.summary} businessOutcome={detail.businessOutcome}/>
       {task.catalogMonitoring&&detail.businessOutcome==='NOT_STARTED'&&<Alert type="info" showIcon message="Start the task to load Buy Box issues from the assigned sellers."/>}
       {task.catalogMonitoring&&detail.businessOutcome==='NO_REPORTED_ISSUES'&&<Alert type="info" showIcon message="No Buy Box issues reported in the stored catalog" description="This is a catalog check, not live recovery confirmation."/>}
@@ -313,6 +315,7 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
           loading={commands.busy} onClick={()=>review('APPROVE_WORK')}>Accept submitted work</Button>
           <Button disabled={!!commands.pending||feedback.trim().length<5} loading={commands.busy}
           onClick={()=>review('RETURN_REWORK')}>Request corrected work</Button></div></div>}
+      {canWork&&task.status==='IN_PROGRESS'&&Number(detail.summary?.needsAction)>0&&<Alert type="warning" showIcon message={`${detail.summary.needsAction} affected ASIN(s) need a saved resolution action before submission.`} action={<Button size="small" onClick={()=>{setFilters({...emptyFilters(),actionRequired:'YES'});setSearchText('');setPage(1);setChecked([]);setSelectedId(null);}}>Show pending actions</Button>}/>}
       <CommandNotice commands={commands} onRetry={()=>commands.pending?.name.startsWith('review:')
         ?review(commands.pending.name.slice(7)):taskCommand(commands.pending.name.slice(5))}/>
       <div data-task-section="items" className="r5-table-head">
@@ -328,6 +331,7 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
           <label className="r5-field"><span>Suspected cause</span><Select aria-label="Filter suspected cause" disabled={exporting} value={filters.cause} onChange={v=>changeFilter('cause',v)} options={filterOptions('All causes',[...CAUSES,'NOT_RECORDED'])}/></label>
           <label className="r5-field"><span>Action</span><Select aria-label="Filter action" disabled={exporting} value={filters.disposition} onChange={v=>changeFilter('disposition',v)} options={filterOptions('All actions',[...ACTIONS,'NOT_RECORDED'])}/></label>
           <label className="r5-field"><span>Recovery proof</span><Select aria-label="Filter recovery proof" disabled={exporting} value={filters.proofStatus} onChange={v=>changeFilter('proofStatus',v)} options={filterOptions('All proof states',['PENDING','VERIFIED','UNAVAILABLE','NOT_VERIFIED','NOT_REQUIRED'])}/></label>
+          <label className="r5-field"><span>Resolution status</span><Select aria-label="Filter resolution status" value={filters.actionRequired} disabled={exporting} onChange={v=>changeFilter('actionRequired',v)} options={[{value:'',label:'All resolution statuses'},{value:'YES',label:'Action required'},{value:'NO',label:'Action recorded / not required'}]}/></label>
           <div className="r5-filter-reset"><Button disabled={exporting} onClick={resetFilters}>Clear filters</Button></div>
         </div>
         <div className="r5-row r5-row--between r5-selection-toolbar">
@@ -353,7 +357,7 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
       <div className="r5-table-wrap"><Table size="small" rowKey="id" columns={columns} dataSource={current?detail.items:[]} loading={loading}
         locale={{emptyText:showHistory ? 'No pinned history matches these filters.' : <div><span>No affected ASINs match these filters.</span><p>{historyHint}</p></div>}}
         rowSelection={{fixed:true,preserveSelectedRowKeys:true,selectedRowKeys:checked,onChange:keys=>setChecked(keys),getCheckboxProps:()=>({disabled:exporting||!current||loading})}}
-        scroll={{x:3050}} pagination={{pageSize:limit,current:page,total:current?detail.pagination?.total||0:0,
+        scroll={{x:3215}} pagination={{pageSize:limit,current:page,total:current?detail.pagination?.total||0:0,
           showSizeChanger:true,pageSizeOptions:[25,50,100],onChange:(next,size)=>{if(exporting)return;setPage(size===limit?next:1);setLimit(size);}}}/></div>
       {detail.escalations?.length>0&&<section className="r5-section"><h3>Manager escalation queue</h3>
         {detail.escalations.map(e=><div className="r5-history-item" key={e.id}><b>{e.reason.replaceAll('_',' ')}</b>

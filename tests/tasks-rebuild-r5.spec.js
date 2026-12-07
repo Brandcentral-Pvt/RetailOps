@@ -162,7 +162,7 @@ test('employee cannot submit without a diagnosis and can submit without claiming
   await page.getByRole('button',{name:'Start monitoring'}).click();
   await page.getByRole('button',{name:'Submit and schedule verification'}).click();
   await expect(page.getByText('Diagnose affected ASIN')).toBeVisible();
-  await page.getByRole('button',{name:'B000000001'}).click();
+  await page.getByRole('button',{name:'Record resolution'}).first().click();
   await expect(page.getByText('FRESHNESS_NOT_ESTABLISHED')).toBeVisible();
   await page.getByRole('textbox',{name:'Action / remark (required)',exact:true})
     .fill('The merchant is not verified and needs investigation.');
