@@ -1,4 +1,5 @@
 'use strict';
+const {openIncidentCatalog}=require('./r6AssignmentSources');
 const routingPolicy=require('./r25RoutingPolicy');
 const r25Scope=require('./r25Scope');
 const {requireSharedMinimum}=require('./evidenceStorage');
@@ -276,23 +277,7 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
       if(receipt.replay)return receipt.replay;
       // Only actual existing open OOS incidents may create an affected-item task.
       // Never fabricate OOS from UNKNOWN or invent a duplicate incident.
-      const catalog=(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(sellerIds))
-        .input('market',sql.VarChar(50),config.marketplace).query(
-        "SELECT old.Id incidentId,a.Id catalogId,a.SellerId sellerId,"+
-        "a.AsinCode asin,a.Brand brand,s.Marketplace marketplace "+
-        "FROM dbo.OosIncidents old WITH(HOLDLOCK) "+
-        "JOIN dbo.Sellers s ON s.Id=old.SellerId AND s.Marketplace=old.Channel "+
-        "JOIN dbo.Asins a ON a.SellerId=old.SellerId AND a.AsinCode=old.AsinCode "+
-        "JOIN OPENJSON(@ids) j ON j.value=a.SellerId "+
-        "WHERE old.Status='OPEN' AND old.EpisodeKey='ongoing' AND old.Channel=@market "+
-        "AND a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0 "+
-        "AND NOT EXISTS(SELECT 1 FROM dbo.PemsR6OosItems existing "+
-        "JOIN dbo.PemsTaskInstances active ON active.Id=existing.TaskInstanceId "+
-        "WHERE existing.LegacyIncidentId=old.Id "+
-        "AND active.Status IN('ASSIGNED','ACCEPTED','IN_PROGRESS','SUBMITTED','UNDER_REVIEW','REWORK')) "+
-        "AND LEN(a.AsinCode)=10 AND a.AsinCode NOT LIKE '%[^A-Z0-9]%' "+
-        "ORDER BY a.SellerId,a.Id,old.Id"
-      )).recordset;
+      const catalog=await openIncidentCatalog(tx,sql,sellerIds,config.marketplace);
       if(!catalog.length)throw invalid('No verified existing open OOS incidents in the selected scope.');
       if(catalog.length>200)throw invalid('More than 200 open OOS items. Split into bounded assignments.');
       if(new Set(catalog.map(c=>c.incidentId)).size!==catalog.length)
