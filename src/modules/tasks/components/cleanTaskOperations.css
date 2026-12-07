@@ -26,7 +26,7 @@ button.r19-metric{cursor:pointer}button.r19-metric:hover,button.r19-metric:focus
 .r19-tabs button:hover{color:var(--ant-color-primary,#1976d2)}.r19-tabs button:focus-visible{outline:2px solid var(--ant-color-primary,#1976d2);outline-offset:2px;border-radius:3px}
 .r19-tab-panel{min-width:0;max-width:100%}.r19-tab-panel[hidden]{display:none}
 @media(max-width:600px){.r19-tabs{gap:3px 12px}.r19-tabs button{padding:10px 3px;font-size:12px;min-height:40px}}
-.r19-identity{display:flex;flex-direction:column;gap:3px;min-width:0}.r19-identity strong{font-size:13px;font-weight:650}.r19-identity span,.r19-identity small{font-size:11px;color:var(--ant-color-text-secondary,#64748b);overflow-wrap:anywhere}.r19-identity small{font-family:ui-monospace,monospace;font-size:10px}
+.r19-identity{display:flex;flex-direction:column;gap:3px;min-width:0}.r19-identity strong{font-size:13px;font-weight:650;overflow-wrap:anywhere}.r19-identity span,.r19-identity small{font-size:11px;color:var(--ant-color-text-secondary,#64748b);overflow-wrap:anywhere}.r19-identity small{font-family:ui-monospace,monospace;font-size:10px}
 .r19-link{color:var(--ant-color-primary,#1976d2);font-weight:600;white-space:normal}.r19-link:focus-visible,button.r19-metric:focus-visible{outline:2px solid #1976d2;outline-offset:2px}
 .r19-queue-filter{width:min(260px,100%)}.r19-profile-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;min-width:0}
 .r19-profile{display:flex;flex-direction:column;gap:9px;border:1px solid var(--ant-color-border-secondary,#e2e8f0);border-radius:9px;padding:13px;min-width:0}

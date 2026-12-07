@@ -21,6 +21,16 @@ const stateTag=x=><Tag color={stateColors[x]||'default'}>{taskLabel(x)}</Tag>;
 const titleFor={employee:'My Tasks',review:'Review Queue',management:'Operations Center',reports:'Task Reports'};
 const subtitleFor={employee:'Prioritize your assigned Amazon workflows and accountable follow-ups.',review:'Review submitted work, return exceptions and inspect sealed evidence.',management:'Monitor operational workload, follow-ups and workflow readiness.',reports:'Current scoped task performance and workload exports.'};
 const reportProfile=p=>p.label&&p.label!==p.profileKey?p.label:taskLabel(p.profileKey);
+const visibleName=(value,fallback)=>typeof value==='string'&&value.trim()?value.trim():fallback;
+const assigneeLabel=r=>visibleName(r.assigneeName,r.assignedTo?'Name unavailable':'Not assigned');
+const reviewerLabel=r=>visibleName(r.reviewerName,r.reviewerId?'Name unavailable':'Routing required');
+function WorkScope({row:r}){
+ const count=Number(r.sellerCount);
+ if(r.sellerCount==null||!Number.isSafeInteger(count)||count<0)return <Typography.Text type="secondary">Scope not recorded</Typography.Text>;
+ if(count===0)return <div className="r19-identity"><strong>{visibleName(r.teamName,'Internal team')}</strong><span>Internal task</span></div>;
+ if(count===1)return <div className="r19-identity"><strong>{visibleName(r.sellerName,'Seller name unavailable')}</strong><span>Single seller</span></div>;
+ return <div className="r19-identity"><strong>{assigneeLabel(r)}</strong><span>Group task · {taskCount(count)} sellers</span></div>;
+}
 function exportFile(data){
  if(typeof data?.csv!=='string'||typeof data.fileName!=='string')throw Error('Invalid workload export response.');
  const url=URL.createObjectURL(new Blob(['\uFEFF',data.csv],{type:'text/csv;charset=utf-8'}));
@@ -114,8 +124,9 @@ function Dashboard({view,mode,onDenied,sellerId,clearSeller}){
   {title:'Task / workflow',width:250,fixed:'left',render:(_,r)=><div className="r19-identity"><strong>{r.title||'Untitled task'}</strong><span>{taskLabel(r.profileKey)}</span><small>{r.id}</small></div>},
   {title:'Priority',width:90,render:(_,r)=>stateTag(r.priority)},
   {title:'Status',width:145,render:(_,r)=><Space wrap size={4}>{stateTag(r.status)}{r.overdue&&<Tag color="red">{['SUBMITTED','UNDER_REVIEW'].includes(r.status)?'Review past due':'Work overdue'}</Tag>}{!r.overdue&&['ASSIGNED','ACCEPTED','IN_PROGRESS','REWORK','REJECTED','SUBMITTED','UNDER_REVIEW'].includes(r.status)&&r.dueAtUtc&&Date.parse(r.dueAtUtc)>Date.parse(displayData?.asOfUtc)&&Date.parse(r.dueAtUtc)-Date.parse(displayData?.asOfUtc)<=1800000&&<Tag color="orange">Due soon</Tag>}</Space>},
-  {title:'Sellers',width:95,render:(_,r)=>Number(r.sellerCount)===0?'Internal':taskCount(r.sellerCount)},
-  {title:'Employee / reviewer',width:180,render:(_,r)=><div className="r19-identity"><strong>{r.assignedTo||'Not assigned'}</strong><span>{r.reviewerId||'Routing required'}</span></div>},
+  {title:'Seller / portfolio',width:220,render:(_,r)=><WorkScope row={r}/>},
+  {title:'Assigned to',width:155,render:(_,r)=><div className="r19-identity"><strong>{assigneeLabel(r)}</strong></div>},
+  {title:'Reviewer',width:155,render:(_,r)=><div className="r19-identity"><strong>{reviewerLabel(r)}</strong></div>},
   {title:'Deadline',width:190,render:(_,r)=>taskStamp(r.dueAtUtc)},
   {title:'Action',width:105,fixed:'right',render:(_,r)=>r.link?<Link to={r.link} className="r19-link" onClick={e=>openTask(e,r.id)}>{view==='review'?'Review':'Open'}</Link>:<Typography.Text type="secondary">Unavailable</Typography.Text>}
  ];

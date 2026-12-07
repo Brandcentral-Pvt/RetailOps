@@ -107,6 +107,7 @@ suite('R14 consolidated operational scope on real SQL Server',()=>{
    dbName='TasksR14_'+uid();master=await connection('master');await master.request().query('CREATE DATABASE ['+dbName+']');pool=await connection(dbName);
    await query('CREATE FUNCTION dbo.GetEnvDate() RETURNS datetime2 AS BEGIN RETURN GETUTCDATE(); END');
    await query(fs.readFileSync(path.join(__dirname,'../fixtures/tasksReplacementPhase1.sql'),'utf8'));
+   await query("UPDATE dbo.Users SET FirstName='Assigned',LastName='Manager' WHERE Id='worker'; UPDATE dbo.Users SET FirstName='Review',LastName='Supervisor' WHERE Id='reviewer';");
    await query("CREATE TABLE dbo.OosIncidents(Id varchar(50) PRIMARY KEY,SellerId varchar(50),Channel varchar(30),AsinCode varchar(50),EpisodeKey varchar(100),Status varchar(20))");
    await query("ALTER TABLE dbo.Asins ADD Sku nvarchar(150) NULL,ParentAsin nvarchar(100) NULL,Title nvarchar(500) NULL,Rating decimal(4,2) NULL,Availability nvarchar(200) NULL,AvailabilityStatus nvarchar(200) NULL,StockLevel nvarchar(200) NULL,CurrentPrice decimal(18,2) NULL,BuyBoxWin bit NULL,PriceDispute bit NULL,LastScrapedAt datetime2(3) NULL");
    for(const m of migrations){await m.up(pool,sql);await m.up(pool,sql);}
@@ -137,6 +138,26 @@ suite('R14 consolidated operational scope on real SQL Server',()=>{
    expect(view.profiles).toHaveLength(14);expect(view.profiles.every(p=>!p.liveCertified)).toBe(true);
    expect(view.counts.total).toBe(18);expect(view.rows).toHaveLength(18);expect(view.rows.some(r=>r.id==='old')).toBe(false);
    expect(view.verification).toEqual([]);
+ });
+ test('R36 resolves current worklist names after scoped pagination and preserves grouped seller privacy',async()=>{
+   const admin=await svc.overview({actorId:'admin',mode:'management',limit:100});
+   const single=admin.rows.find(r=>r.id===ids.get('BUY_BOX_RECOVERY'));
+   expect(single).toMatchObject({sellerCount:1,sellerName:'One',assignedTo:'worker',assigneeName:'Assigned Manager',reviewerId:'reviewer',reviewerName:'Review Supervisor',teamName:null});
+   const mixed=admin.rows.find(r=>r.id===ids.get('mixed'));
+   expect(mixed).toMatchObject({sellerCount:2,sellerName:null,assigneeName:'Assigned Manager',reviewerName:'Review Supervisor'});
+   const worker=await svc.overview({actorId:'worker',mode:'employee',limit:100});
+   expect(worker.rows.some(r=>r.id===mixed.id||r.sellerName==='Two')).toBe(false);
+   const review=await svc.overview({actorId:'reviewer',mode:'review',limit:1});
+   expect(review.rows[0]).toMatchObject({assigneeName:'Assigned Manager',reviewerName:'Review Supervisor',sellerName:'One'});
+   await query("UPDATE dbo.Users SET FirstName='Current' WHERE Id='worker'; UPDATE dbo.Sellers SET Name='Renamed seller' WHERE Id='s1';");
+   try{
+     const renamed=await svc.overview({actorId:'worker',mode:'employee',profile:'BUY_BOX_RECOVERY',limit:1});
+     expect(renamed.rows[0]).toMatchObject({assigneeName:'Current Manager',sellerName:'Renamed seller'});
+     const exported=await svc.exportWorkload({actorId:'admin',mode:'management',profile:'BUY_BOX_RECOVERY'});
+     expect(exported.csv).toContain('"Current Manager","Review Supervisor","Renamed seller"');
+   }finally{
+     await query("UPDATE dbo.Users SET FirstName='Assigned' WHERE Id='worker'; UPDATE dbo.Sellers SET Name='One' WHERE Id='s1';");
+   }
  });
  test('canonical workspace opens without a read flag, respects explicit pause and RBAC',async()=>{
    const normal=ops.makeOperationsR14({...deps(),env:{...env},isEnabled:undefined});

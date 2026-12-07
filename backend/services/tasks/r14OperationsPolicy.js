@@ -56,8 +56,8 @@ function health(p,record,runtime,env=process.env){
   automation: p.phase==='R5'||p.phase==='R6'?'PROVIDER_CERTIFICATION_REQUIRED':'NO_NEW_AUTOMATION',path:p.path};
 }
 function csv(rows){
- const headers=['Task ID','Profile','Title','Priority','Status','Assignee ID','Reviewer ID','Due UTC','Seller count','Human approved','Overdue'];
+ const headers=['Task ID','Profile','Title','Priority','Status','Assignee ID','Reviewer ID','Due UTC','Seller count','Human approved','Overdue','Assignee name','Reviewer name','Seller name','Team name'];
  const cell=v=>{let s=String(v??'');if(/^[\s\uFEFF]*[=+\-@]|^[\t\r\n]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"';};
- return [headers,...rows.map(r=>[r.id,r.profileKey,r.title,r.priority,r.status,r.assignedTo,r.reviewerId,r.dueAtUtc??'',r.sellerCount,r.status==='APPROVED'?'Yes':'No',r.overdue?'Yes':'No'])].map(r=>r.map(cell).join(',')).join('\r\n');
+ return [headers,...rows.map(r=>[r.id,r.profileKey,r.title,r.priority,r.status,r.assignedTo,r.reviewerId,r.dueAtUtc??'',r.sellerCount,r.status==='APPROVED'?'Yes':'No',r.overdue?'Yes':'No',r.assigneeName??'',r.reviewerName??'',r.sellerName??'',r.teamName??''])].map(r=>r.map(cell).join(',')).join('\r\n');
 }
 module.exports={profiles,modes,buckets,queues,viewMode,admittedProfiles,route,viewInput,health,csv};

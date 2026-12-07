@@ -11,7 +11,7 @@ const users={
 const link=(p,mode,id=null)=>'/tasks/'+p[3]+'?mode='+(mode==='management'&&['R4','R5'].includes(p[2])?'manager':mode)+(id?'&task='+id:'');
 function model(mode){
  const profiles=source.map(p=>({profileKey:p[0],sourceTaskId:p[1],phase:p[2],label:p[0],enabled:true,schemaReady:true,state:'CONFIGURED',source:'MANUAL_SOURCE_EVIDENCE',releaseBlocker:'Live source acceptance required',liveCertified:false,counts:{total:1,openCount:1,awaitingReview:0,approved:0,overdue:0},link:link(p,mode)}));
- return {mode,asOfUtc:'2026-12-03T12:00:00Z',runtime:{mode:'OPEN',epoch:1},profiles,counts:{total:14,openCount:14,awaitingReview:2,approved:0,overdue:3,routingRequired:0},rows:source.map((p,i)=>({id:'task-'+i,profileKey:p[0],title:'Private scoped task '+i,priority:'P2',status:mode==='review'?'SUBMITTED':'ASSIGNED',sellerCount:1,assignedTo:'worker',reviewerId:'reviewer',dueAtUtc:'2026-12-04T12:00:00Z',overdue:false,link:link(p,mode,'task-'+i)})),pagination:{page:1,limit:25,total:14},
+ return {mode,asOfUtc:'2026-12-03T12:00:00Z',runtime:{mode:'OPEN',epoch:1},profiles,counts:{total:14,openCount:14,awaitingReview:2,approved:0,overdue:3,routingRequired:0},rows:source.map((p,i)=>({id:'task-'+i,profileKey:p[0],title:'Private scoped task '+i,priority:'P2',status:mode==='review'?'SUBMITTED':'ASSIGNED',sellerCount:i===1?3:i===8?0:1,sellerName:i===1||i===8?null:'Seller '+i,teamName:i===8?'Operations team':null,assignedTo:'worker',assigneeName:'Assigned Manager',reviewerId:'reviewer',reviewerName:'Review Supervisor',dueAtUtc:'2026-12-04T12:00:00Z',overdue:false,link:link(p,mode,'task-'+i)})),pagination:{page:1,limit:25,total:14},
  actions:[{id:'action1',kind:'REPORT_DELIVERY',taskId:'task-12',profileKey:'GMS_DAILY_REPORT',sellerId:'s1',ownerId:'worker',dueAtUtc:null,state:'NOT_ATTEMPTED',label:'Approved artifact delivery',overdue:false,link:link(source[12],mode,'task-12')}],actionCounts:{total:1,overdue:0,unowned:0},actionGroups:[{kind:'REPORT_DELIVERY',total:1,overdue:0}],actionPagination:{page:1,limit:25,total:1},verification:[{phase:'R5',state:'RETRY',total:1,dueJobs:1,expiredLeases:0,staleEpoch:0}],semantics:{actionQueue:'Recorded evidence only; not independent recovery.'}};
 }
 
@@ -486,4 +486,21 @@ test('R35 creation displays precise routing blockers and refreshes the selected 
  await expect(modal.getByText('Direct supervisor',{exact:true})).toBeVisible();
  await expect(modal.getByTestId('r35-routing-diagnostics')).toHaveCount(0);
  expect(creates).toBe(0);
+});
+
+test('R36 shared worklist renders names and scope for single-seller, group and internal tasks',async({page})=>{
+ await page.setViewportSize({width:1600,height:960});
+ await mock(page);await page.goto('/tasks/operations');
+ const root=page.getByTestId('clean-task-management');
+ const row=i=>root.getByRole('row').filter({has:root.getByText('Private scoped task '+i,{exact:true})});
+ await expect(row(0).getByText('Seller 0',{exact:true})).toBeVisible();
+ await expect(row(0).getByText('Assigned Manager',{exact:true})).toBeVisible();
+ await expect(row(0).getByText('Review Supervisor',{exact:true})).toBeVisible();
+ await expect(row(1).getByText('Group task · 3 sellers',{exact:true})).toBeVisible();
+ await expect(row(1).getByText('Assigned Manager',{exact:true})).toHaveCount(2);
+ await expect(row(8).getByText('Operations team',{exact:true})).toBeVisible();
+ for(const i of [0,1,8]){
+  await expect(row(i).getByText('worker',{exact:true})).toHaveCount(0);
+  await expect(row(i).getByText('reviewer',{exact:true})).toHaveCount(0);
+ }
 });
