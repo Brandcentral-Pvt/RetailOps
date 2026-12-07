@@ -192,6 +192,7 @@ test('shared schedules start before readiness; task timers require explicit enab
     'node-cron': { schedule(expression, callback, options) { const timer = { expression, callback, options, stopped: false, stop() { this.stopped = true; } }; timers.push(timer); return timer; } },
     '../database/db': { getPool: async () => pool, sql: {}, generateId() {}, executeWithRetry() {} },
     './sellerScrapeAdmission': {}, '../controllers/sellerAsinTrackerController': {}, './autoTagService': {},
+    './sellerSecurity': { marketplaceSql: alias => alias+'.Marketplace' },
     '../utils/logger': logger(), './WebhookService': {}, './queueService': {}, './creatorsApiRateGate': {},
     '../jobs/queueDefinitions': { QUEUES: {} }, './taskRuntimeControl': {}, './syncTracker': {},
     './tasks/r20Retirement': { enabled: () => retired },

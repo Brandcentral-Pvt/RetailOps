@@ -1,6 +1,7 @@
 const cron = require('node-cron');
 const { sql, getPool, generateId, executeWithRetry } = require('../database/db');
 const { admitSellerScrape } = require('./sellerScrapeAdmission');
+const { market, marketplaceSql } = require('./sellerSecurity');
 const { syncSellerFromKeepaInternal } = require('../controllers/sellerAsinTrackerController');
 const AutoTagService = require('./autoTagService');
 const logger = require('../utils/logger').service('scheduler');
@@ -220,7 +221,7 @@ class SchedulerService {
                     // Worst-first: sellers with the most incomplete ASINs go first,
                     // so a shortened run still fixes the biggest gaps.
                     const sellersResult = await pool.request()
-                        .query("SELECT Id FROM Sellers WHERE IsActive = 1 AND LOWER(Marketplace) = 'amazon.in'");
+                        .query("SELECT Id FROM Sellers s WHERE s.IsActive = 1 AND "+marketplaceSql('s')+"='amazon.in'");
                     const sellerIds = sellersResult.recordset.map(s => s.Id);
                     const ordered = await asinCompletenessService.getSellersOrderedByIncompleteness({ marketplace: 'amazon.in' });
                     const orderedMap = new Map(ordered.map(s => [s.id, s]));
@@ -392,7 +393,7 @@ class SchedulerService {
                     const maxProductsPerSeller = parseInt(process.env.AJIO_SCRAPER_CRON_MAX_PRODUCTS_PER_SELLER || '10000', 10);
                     const pool = await getPool();
                     const sellersResult = await pool.request()
-                        .query("SELECT Id FROM Sellers WHERE IsActive = 1 AND LOWER(Marketplace) = 'ajio'");
+                        .query("SELECT Id FROM Sellers s WHERE s.IsActive = 1 AND "+marketplaceSql('s')+"='ajio'");
                     const sellerIds = sellersResult.recordset.map(s => s.Id);
                     
                     for (const sellerId of sellerIds) {
@@ -561,8 +562,7 @@ class SchedulerService {
             LEFT JOIN dbo.Sellers s ON s.Id=JSON_VALUE(j.payload,'$[0].sellerId')
             WHERE r.Status='RUNNING' ORDER BY r.StartTime,r.Id;`);
         for (const marketplace of ['amazon', 'ajio']) {
-            const runs = recordset.filter(r => marketplace === 'ajio'
-                ? r.marketplace?.toLowerCase() === 'ajio' : /^amazon(?:$|[. _-])/i.test(r.marketplace || ''));
+            const runs = recordset.filter(r => market(r.marketplace) === market(marketplace));
             if (!runs.length) continue;
             this._withScrapeLock(marketplace, async () => {
                 for (const run of runs) await this._executeEnterpriseRun(marketplace, run.Id);
@@ -708,10 +708,8 @@ class SchedulerService {
             details = JSON.parse(run.Details);
             if (!Array.isArray(details)) throw new Error('Invalid scheduled run seller history.');
         }
-        const sellers = (await pool.request().input('market', sql.VarChar, marketplace).query(`
-            SELECT s.Id,s.Name FROM dbo.Sellers s WHERE s.IsActive=1
-              AND ((@market='ajio' AND LOWER(s.Marketplace)='ajio') OR
-                   (@market='amazon' AND (LOWER(s.Marketplace)='amazon' OR LOWER(s.Marketplace) LIKE 'amazon[._ -]%')))
+        const sellers = (await pool.request().input('market', sql.VarChar, market(marketplace)).query(`
+            SELECT s.Id,s.Name FROM dbo.Sellers s WHERE s.IsActive=1 AND ${marketplaceSql('s')}=@market
             ORDER BY s.Name,s.Id;`)).recordset;
         // Earlier runs recorded sellers only as they started. Preserve that history and
         // fill the original whole-market workflow before resuming it.

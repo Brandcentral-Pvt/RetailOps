@@ -407,6 +407,8 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
       expect(view.businessOutcome).toBe('VERIFIED_RESOLVED');
       // The operational table follows present ownership. The genuine proof, sealed
       // scope and historical filters continue to describe the original recovery.
+      // Earlier cases exercised a legacy schema without a per-ASIN marketplace.
+      await query("ALTER TABLE dbo.Asins ADD Marketplace nvarchar(50) NULL");
       await query("UPDATE dbo.Asins SET SoldBy='RetailEZ Pvt Ltd' WHERE Id='a1'");
       try{
         const current=await svc.workspace({actorId:'worker',taskId:task});
@@ -420,7 +422,11 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
         const exported=await svc.exportWorkspace({actorId:'worker',taskId:task,format:'json',filters:{proofStatus:'VERIFIED'},itemIds:[item]});
         expect(exported.count).toBe(1);
         expect(exported.data[0].verifiedProofId).toBe(view.items[0].verifiedProofId);
-      }finally{await query("UPDATE dbo.Asins SET SoldBy='Recorded merchant' WHERE Id='a1'");}
+        // A foreign current record must not supply metadata to this Indian pin.
+        await query("UPDATE dbo.Asins SET Marketplace='amazon.com',SoldBy='Foreign-only storefront' WHERE Id='a1'");
+        const masked=await svc.exportWorkspace({actorId:'worker',taskId:task,format:'json',filters:{outcome:'VERIFIED'}});
+        expect(masked.data[0]).toMatchObject({id:item,recordedSoldBy:null,sku:null,catalogAvailable:false,verifiedProofId:view.items[0].verifiedProofId});
+      }finally{await query("UPDATE dbo.Asins SET Marketplace=NULL,SoldBy='Recorded merchant' WHERE Id='a1'");}
       expect((await rows('SELECT COUNT(*) n FROM dbo.PemsR5TrustedProofs'))[0].n).toBe(3);
       await expect(query("UPDATE dbo.PemsR5TrustedProofs SET AdapterKey='MANUAL'")).rejects.toThrow();
       expect(submission.status).toBe('SUBMITTED');
@@ -556,7 +562,8 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
       await query("UPDATE dbo.Asins SET BuyBoxWin=0,FeaturedOfferMerchantId=NULL,SoldBy=@vendor WHERE Id=@id",
         {vendor,id:'bulk-'+(6+index)});
     }
-    await query("UPDATE dbo.Asins SET BuyBoxWin=1,SoldBy='ETrade Online Outlet' WHERE Id='bulk-10'");
+    await query("UPDATE dbo.Asins SET BuyBoxWin=1,SoldBy='ETrade Online Outlet',Marketplace='Amazon_IN' WHERE Id='bulk-10'");
+    await query("UPDATE dbo.Asins SET BuyBoxWin=0,SoldBy='Foreign-only storefront',Marketplace='amazon.com' WHERE Id='bulk-11'");
     let rev=(await svc.command(command('ACCEPT',assigned.revision,assigned.id))).revision;
     const start=command('START',rev,assigned.id);
     rev=(await svc.command(start)).revision;
@@ -574,6 +581,12 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     const current=await svc.workspace({actorId:'worker',taskId:assigned.id,limit:1});
     expect(current.summary).toMatchObject({pinnedTotal:3,total:2,openItems:2,pendingRecovery:2,verified:0});
     expect(current.pagination.total).toBe(2);
+    await query("UPDATE dbo.Asins SET Marketplace='amazon.com' WHERE Id='bulk-1'");
+    try{
+      const scoped=await svc.workspace({actorId:'worker',taskId:assigned.id});
+      expect(scoped.items.map(i=>i.catalogId)).toEqual(['bulk-10']);
+      expect(scoped.summary).toMatchObject({total:1,pinnedTotal:3});
+    }finally{await query("UPDATE dbo.Asins SET Marketplace=NULL WHERE Id='bulk-1'");}
     const exported=await svc.exportWorkspace({actorId:'worker',taskId:assigned.id,format:'json'});
     expect(exported.data.map(i=>i.catalogId).sort()).toEqual(['bulk-1','bulk-10']);
     await expect(svc.exportWorkspace({actorId:'worker',taskId:assigned.id,itemIds:[stale.id]})).rejects.toHaveProperty('status',400);
@@ -600,9 +613,9 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     // A trusted merchant policy pins its monitoring scope. A current catalog vendor
     // neither needs a loss action nor earns an attested recovery in this mode.
     const trusted=await svc.assign({...data,versionId:version.id,requestId:'r5-vendor-policy-scope'});
-    expect(trusted.itemCount).toBe(120);
+    expect(trusted.itemCount).toBe(119);
     const trustedView=await svc.workspace({actorId:'worker',taskId:trusted.id});
-    expect(trustedView.summary).toMatchObject({total:0,pinnedTotal:120,verified:0});
+    expect(trustedView.summary).toMatchObject({total:0,pinnedTotal:119,verified:0});
     expect(trustedView.businessOutcome).toBe('NO_REPORTED_ISSUES');
     let trustedRev=(await svc.command(command('ACCEPT',trusted.revision,trusted.id))).revision;
     trustedRev=(await svc.command(command('START',trustedRev,trusted.id))).revision;

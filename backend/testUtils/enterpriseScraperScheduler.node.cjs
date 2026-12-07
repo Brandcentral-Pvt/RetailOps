@@ -11,7 +11,11 @@ function harness({ sellers = [], admit, wait, settings = [], resumedDetails, loc
     const pool = { request() {
         const inputs = {};
         return { input(key, type, value) { inputs[key] = value; return this; }, async query(text) {
-            if (text.includes('SELECT s.Id,s.Name')) return {recordset:sellers};
+            if (text.includes('SELECT s.Id,s.Name')) {
+                assert.match(text,/CanonicalMarket\(s\)=@market/);
+                assert.ok(['amazon.in','ajio'].includes(inputs.market));
+                return {recordset:sellers.filter(seller=>!seller.marketplace||seller.marketplace===inputs.market)};
+            }
             if (text.includes('SELECT Details FROM')) return {recordset:resumedDetails ? [{Details:JSON.stringify(resumedDetails)}] : []};
             if (text.includes('SELECT [Key], Value')) return {recordset:settings};
             if (text.includes('UPDATE dbo.ScheduledRuns')) runs.push({status:inputs.status,details:JSON.parse(inputs.details)});
@@ -33,6 +37,7 @@ function harness({ sellers = [], admit, wait, settings = [], resumedDetails, loc
         './sellerScrapeAdmission': {async admitSellerScrape(id,actor) {
             admissions.push({id,actor}); return admit(id);
         }},
+        './sellerSecurity': {market:value=>value==='amazon'?'amazon.in':value,marketplaceSql:alias=>'CanonicalMarket('+alias+')'},
         './playwrightScraperRunner': {maxConcurrentJobs:2,async waitForJob(id) { waits.push(id); return wait(id); }},
         './WebhookService': {fire(){}}, './queueService': {add(...args) { enqueued.push(args); }},
         './creatorsApiRateGate': {}, './taskRuntimeControl': {}, './syncTracker': {}, './autoTagService': {},
@@ -50,7 +55,7 @@ function harness({ sellers = [], admit, wait, settings = [], resumedDetails, loc
 }
 
 test('enterprise Amazon waits for durable results and records a partial seller and run failure', async () => {
-    const h = harness({sellers:[{Id:'s1',Name:'Seller 1'},{Id:'s2',Name:'Seller 2'}],
+    const h = harness({sellers:[{Id:'s1',Name:'Seller 1'},{Id:'s2',Name:'Seller 2'},{Id:'us',marketplace:'amazon.com'}],
         admit:async id=>({provider:'playwright',jobId:'job-'+id,total:2}),
         wait:async id=>({status:id==='job-s1'?'COMPLETED':'PARTIAL',totalAsins:2,completedAsins:id==='job-s1'?2:1})});
     const run = await h.service.runEnterprisePipeline('amazon');

@@ -3,6 +3,7 @@ const {invalid,conflict,error}=require('./corePersistence');
 const {id}=require('./canonicalContracts');
 const {CAUSES,DISPOSITIONS}=require('./r5BuyBoxPolicy');
 const {featuredOfferWinSql}=require('../../utils/buyBoxUtils');
+const {marketplaceSql}=require('../sellerSecurity');
 const FILTERS=['sellerId','outcome','search','cause','disposition','proofStatus','stock'];
 const OUTCOMES=['OPEN','VERIFIED','ESCALATED','EXCLUDED'];
 const PROOFS=['PENDING','VERIFIED','UNAVAILABLE','NOT_VERIFIED','NOT_REQUIRED'];
@@ -31,7 +32,7 @@ function scopedFilter(raw,sellers){
 }
 const requiredItemColumns=['AvailabilityStatus','CurrentPrice','ChannelPrice','StockLevel','Availability','Remarks','RecoveryProofStatus'];
 const requiredCatalogColumns=['AvailabilityStatus','CurrentPrice','StockLevel','Availability','Sku','Title','SoldBy','LastScrapedAt','BuyBoxWin'];
-const optionalCatalogColumns=['UploadedPrice','ImageUrl','MainImageUrl','Images','Category','SubBSRCategory','SubCategory','PriceType','FeaturedOfferMerchantId'];
+const optionalCatalogColumns=['UploadedPrice','ImageUrl','MainImageUrl','Images','Category','SubBSRCategory','SubCategory','PriceType','FeaturedOfferMerchantId','Marketplace'];
 
 async function assertSchema(tx){
  // All identifiers are fixed above. Read schema metadata once for this operation, including optional fields that vary between installations.
@@ -53,10 +54,21 @@ function uploadedPriceSql(schema,tableAlias){
 function catalogOfferWinSql(schema,alias){
  return featuredOfferWinSql(alias,{hasMerchantId:schema.FeaturedOfferMerchantId!=null});
 }
-const catalogJoin='LEFT JOIN dbo.Asins catalog ON catalog.Id=i.CatalogId AND catalog.SellerId=i.SellerId AND catalog.AsinCode=i.AsinCode';
+function indiaCatalogSql(schema,catalog,seller){
+ const india=marketplaceSql(seller)+"='amazon.in'";
+ return schema.Marketplace==null?india:india+" AND (NULLIF(LTRIM(RTRIM("+catalog+".Marketplace)),'') IS NULL OR "+marketplaceSql(catalog)+"='amazon.in')";
+}
+function catalogJoin(schema){
+ // The first join locates the original catalog identity only. The second exposes
+ // metadata only while that same identity remains in the assigned Indian market.
+ return "LEFT JOIN dbo.Sellers catalogOwner ON catalogOwner.Id=i.SellerId "+
+   "LEFT JOIN dbo.Asins catalogKey ON catalogKey.Id=i.CatalogId AND catalogKey.SellerId=i.SellerId AND catalogKey.AsinCode=i.AsinCode "+
+   "LEFT JOIN dbo.Asins catalog ON catalog.Id=catalogKey.Id AND "+indiaCatalogSql(schema,'catalog','catalogOwner');
+}
 // Ownership changes the current worklist without changing the durable pin or its proof.
 function visibleWorkSql(schema){
- return "CASE WHEN ("+catalogOfferWinSql(schema,'catalog')+")=1 THEN 0 ELSE 1 END";
+ return "CASE WHEN (catalogOwner.Id IS NOT NULL AND COALESCE("+marketplaceSql('catalogOwner')+",'')<>'amazon.in') "+
+   "OR (catalogKey.Id IS NOT NULL AND catalog.Id IS NULL) OR ("+catalogOfferWinSql(schema,'catalog')+")=1 THEN 0 ELSE 1 END";
 }
 function catalogText(schema,column){
  return schema?.[column]!=null?"NULLIF(CONVERT(nvarchar(max),catalog.["+column+"]),N'')":"CAST(NULL AS nvarchar(max))";
@@ -78,7 +90,7 @@ function dailyInventoryJoin(schema){
 }
 const projection=(schema,includeHistory=false)=>[
  "SELECT i.Id id,i.SellerId sellerId,i.CatalogId catalogId,i.AsinCode asin,COALESCE(NULLIF(LTRIM(RTRIM(c.Brand)),''),catalog.Brand) brand,i.Marketplace marketplace,i.Outcome outcome,",
- "COALESCE(NULLIF(LTRIM(RTRIM(s.Name)),''),NULLIF(LTRIM(RTRIM(b.SellerName)),'')) sellerName,",
+ "COALESCE(NULLIF(LTRIM(RTRIM(catalogOwner.Name)),''),NULLIF(LTRIM(RTRIM(b.SellerName)),'')) sellerName,",
  "i.BaselineObservationId baselineObservationId,i.VerifiedProofId verifiedProofId,i.IncidentId incidentId,",
  "catalog.Sku sku,catalog.Title productTitle,catalog.SoldBy recordedSoldBy,catalog.LastScrapedAt catalogUpdatedAt,",
  'COALESCE('+catalogText(schema,'ImageUrl')+','+catalogText(schema,'MainImageUrl')+') imageUrl,',
@@ -104,8 +116,7 @@ const projection=(schema,includeHistory=false)=>[
  "FROM dbo.PemsR5BuyBoxItems i",
  "JOIN dbo.PemsTaskCatalogItems c ON c.Id=i.Id AND c.TaskInstanceId=i.TaskInstanceId AND c.SellerId=i.SellerId AND c.CatalogId=i.CatalogId AND c.AsinCode=i.AsinCode AND c.Marketplace=i.Marketplace",
  "JOIN dbo.PemsTaskBrands b ON b.TaskInstanceId=i.TaskInstanceId AND b.SellerId=i.SellerId AND b.MarketplaceSnapshot=i.Marketplace",
- "LEFT JOIN dbo.Sellers s ON s.Id=b.SellerId",
- catalogJoin,
+ catalogJoin(schema),
  dailyInventoryJoin(schema),
  schema?.taskInventory ? `OUTER APPLY (
    SELECT TOP (1) Quantity FROM dbo.PemsR5BuyBoxInventory WHERE TaskInstanceId=i.TaskInstanceId AND SellerId=i.SellerId
@@ -209,4 +220,4 @@ function exportFile(items,format,taskId){
  XLSX.utils.book_append_sheet(book,sheet,'Affected ASINs');
  return {success:true,data:XLSX.write(book,{type:'base64',bookType:'xlsx'}),format,encoding:'base64',fileName,count:items.length};
 }
-module.exports={FILTERS,OUTCOMES,PROOFS,MAX_ITEMS,filters,selection,scopedFilter,assertSchema,uploadedPriceSql,catalogOfferWinSql,catalogJoin,visibleWorkSql,read,summary,sellerNames,exportFile};
+module.exports={FILTERS,OUTCOMES,PROOFS,MAX_ITEMS,filters,selection,scopedFilter,assertSchema,uploadedPriceSql,catalogOfferWinSql,indiaCatalogSql,catalogJoin,visibleWorkSql,read,summary,sellerNames,exportFile};
