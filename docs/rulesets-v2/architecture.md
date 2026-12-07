@@ -22,3 +22,37 @@ RS01 does not replace the live legacy UI or disable existing rules. No database 
 Migration 149 adds separate rule, immutable version, audit and command receipt tables. Every write requires current global rules management and catalog access, exact seller portfolio and optimistic revision. Create at revision zero; save appends a new immutable draft; publish pauses the rule; activate explicitly approves the latest published version; pause stops future eligibility. Saving an active rule leaves the previously published version intact. No execution dispatcher exists yet, and every lifecycle response returns executionEnabled=false. No legacy data is changed. The new list, detail, version and audit endpoints are administrator-only; delegated seller-scoped management is deferred until explicit scoped listing and ownership policies are implemented.
 
 Deployment: the existing startup migration runner applies 149. Verify the dedicated Rulesets v2 regression workflow against SQL Server, then inspect the schema receipt and API responses. No new environment flags required.
+
+## RS03 source registry and preview
+
+Rules select one source and an explicit portfolio of active Amazon.in sellers. `GET /api/rulesets-v2/schema` provides field names, types, available operators and date options. Preview and saved versions use the same configuration contract. The existing catalog configuration keeps its original serialization, hash, and Buy Box classification. Each preview still evaluates up to 10,000 eligible catalog items and returns at most 100 matches ordered by seller and catalog ID.
+
+| Source | Data and grain | Time and evidence |
+| --- | --- | --- |
+| `AMAZON_CATALOG` | Stored catalog row, including Buy Box ownership | Current row. Unknown ownership stays unknown for comparisons with WON or LOST. |
+| `PUBLISHED_INVENTORY` | Published Brand Central and Vendor Central quantities and reconciliation status by seller, ASIN and case-sensitive SKU | Choose the latest report date and revision available by the cutoff. Missing items in that revision cannot fall back to an older report. Each side retains its own quantity, including zero. |
+| `GMS_SALES` | India sales at seller and ASIN, including ordered and shipped revenue, units, shipped cost of goods and returns | Current and preceding windows use corrected stored facts. GMS import policy maps blank numeric spreadsheet cells to zero. The stored record cannot distinguish these from an entered zero. |
+| `ACCOUNTING_PRICING` | Approved integer INR paise, currency, unit and tax basis for an exact R7 template version and catalog identity | Require a matching policy, an effective price and an import available by the cutoff. Freshness is measured from the effective date. |
+| `AMAZON_ADS` | Canonical Amazon.in INR daily product facts at seller and ASIN | Current and preceding periods expose totals and ratios. Ratios use period totals and require a positive denominator. Missing daily values remain unknown. |
+| `LISTING_QUALITY` | Current 100-point overall score, grade and four component scores | Only rows consistent with the component-based analysis qualify. The application also has a 10-point writer. It does not store a dedicated analysis timestamp. |
+
+Windowed rules require `window.days` from 1 to 90. By default the window ends yesterday in India. Optional `window.endDate` pins the last complete business date. The comparison period has the same length and ends just before the current period. Each metric needs exactly one populated daily record per day. A missing or duplicate day makes its total unknown. A percentage change additionally needs a usable previous total different from zero. Observed-day counts and the most recent current report date describe coverage. Different SKUs under the same seller and ASIN can share a measure. A preview counts catalog rows, so the sample is unsuitable for summing seller sales across SKUs.
+
+Snapshot rules require `snapshot.maxAgeDays` from 0 to 365. Zero means the evidence must be dated on the selected India business date. Optional `snapshot.asOfDate` pins that date, otherwise the rule uses today in India. Inventory and pricing both check when evidence was actually available. Pricing additionally requires `baselineVersionId`, the exact R7 ASP template version ID. Historical dates always evaluate against the currently eligible catalog portfolio.
+
+For example, this preview finds products with complete weekly ad-spend totals in both windows and an increase of more than 25 percent.
+
+```json
+{
+  "name": "Weekly ad spend increase",
+  "source": "AMAZON_ADS",
+  "sellerIds": ["seller-1"],
+  "window": { "days": 7 },
+  "condition": { "field": "adsSpendChangePct", "operator": "gt", "value": 25 },
+  "action": "REPORT"
+}
+```
+
+Source capabilities apply to previews and rule lifecycle access. In addition to the existing Rulesets and catalog grants, inventory requires `inventoryreport_view`, sales requires `gms_tracker_view`, ads requires `adsreport_view`, and accounting pricing requires both `tasks_view` and `tasks_manage`. A rule appears in the paginated list only if the caller may access both its draft and its published source. Access to a historical version is checked against that version's source as well. The current-only catalog and listing-quality sources accept no historical date or freshness settings.
+
+RS03 adds backend capabilities through the existing schema, preview and lifecycle endpoints. It needs no migration or new configuration. Runtime execution belongs to RS04, and the Rulesets interface is scheduled for RS07.

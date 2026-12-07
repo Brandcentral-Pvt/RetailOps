@@ -1,48 +1,118 @@
 'use strict';
-const invalid=message=>Object.assign(new Error(message),{status:400,code:'RULES_INVALID'});
-const fields=Object.freeze({
- asin:{type:'text',label:'ASIN'},brand:{type:'text',label:'Brand'},category:{type:'text',label:'Category'},title:{type:'text',label:'Product title'},sellerName:{type:'text',label:'Seller'},
- currentPrice:{type:'number',label:'Current price'},channelPrice:{type:'number',label:'Channel price'},stock:{type:'number',label:'Recorded stock'},rating:{type:'number',label:'Rating'},reviews:{type:'number',label:'Review count'},lqs:{type:'number',label:'Listing quality score'},bsr:{type:'number',label:'Best seller rank'},buyBox:{type:'enum',label:'Buy Box ownership',values:['WON','LOST','UNKNOWN']},availability:{type:'text',label:'Availability'},status:{type:'text',label:'Catalog status'}
+
+const { byKey, catalog } = require('./sources/registry');
+const { options, invalid } = require('./sourceDates');
+
+const operators = Object.freeze({
+  text: ['eq', 'ne', 'contains', 'startsWith', 'missing', 'present'],
+  number: ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'between', 'missing', 'present'],
+  enum: ['eq', 'ne'],
 });
-const operators=Object.freeze({text:['eq','ne','contains','startsWith','missing','present'],number:['eq','ne','gt','gte','lt','lte','between','missing','present'],enum:['eq','ne']});
-const actions=Object.freeze(['REPORT']);
-function exact(o,keys){if(!o||typeof o!=='object'||Array.isArray(o)||Object.keys(o).some(k=>!keys.includes(k)))throw invalid('Unsupported rule fields.');}
-function id(v){if(typeof v!=='string'||!/^[A-Za-z0-9_-]{1,50}$/.test(v)||/^all$/i.test(v))throw invalid('Select an explicit identity.');return v;}
-function text(v,max){if(typeof v!=='string'||!v.trim()||v.length>max||/[\u0000-\u001f]/.test(v))throw invalid('Invalid text value.');return v.trim();}
-function condition(node,depth,state){
- if(++state.count>100||depth>5)throw invalid('Rule exceeds condition limits.');
- if(node&&Object.hasOwn(node,'children')){
-  exact(node,['mode','children']);
-  if(!['ALL','ANY'].includes(node.mode)||!Array.isArray(node.children)||!node.children.length||node.children.length>20)throw invalid('Select a valid condition group.');
-  return {mode:node.mode,children:node.children.map(n=>condition(n,depth+1,state))};
- }
- exact(node,['field','operator','value','value2']);
- if(!Object.hasOwn(fields,node.field))throw invalid('Unsupported data field.');
- const f=fields[node.field];
- if(!operators[f.type].includes(node.operator))throw invalid('Unsupported condition operator.');
- const out={field:node.field,operator:node.operator};
- if(['missing','present'].includes(node.operator)){if(Object.hasOwn(node,'value')||Object.hasOwn(node,'value2'))throw invalid('Presence conditions take no values.');return out;}
- const val=v=>{if(f.type==='number'){if(typeof v!=='number'||!Number.isFinite(v)||Math.abs(v)>1e12)throw invalid('Enter a valid number.');return v;}if(f.type==='enum'){if(!f.values.includes(v))throw invalid('Choose a supported value.');return v;}return text(v,200);};
- out.value=val(node.value);
- if(node.operator==='between'){out.value2=val(node.value2);if(out.value>out.value2)throw invalid('Invalid range.');}else if(Object.hasOwn(node,'value2'))throw invalid('Unexpected second value.');
- return out;
+const actions = Object.freeze(['REPORT']);
+
+function exact(object, keys) {
+  if (!object || typeof object !== 'object' || Array.isArray(object) || Object.keys(object).some(k => !keys.includes(k))) {
+    throw invalid('Unsupported rule fields.');
+  }
 }
-function normalize(raw){
- exact(raw,['name','source','sellerIds','condition','action']);
- if(raw.source!=='AMAZON_CATALOG'||!actions.includes(raw.action))throw invalid('Unsupported source or action.');
- if(!Array.isArray(raw.sellerIds)||!raw.sellerIds.length||raw.sellerIds.length>100||new Set(raw.sellerIds).size!==raw.sellerIds.length)throw invalid('Choose 1 to 100 distinct sellers.');
- return {name:text(raw.name,120),source:raw.source,sellerIds:raw.sellerIds.map(id).sort(),condition:condition(raw.condition,0,{count:0}),action:raw.action};
+
+function id(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,50}$/.test(value) || /^all$/i.test(value)) {
+    throw invalid('Select an explicit identity.');
+  }
+  return value;
 }
-// Three-valued logic: unknown data cannot make a negative comparison match.
-function evaluate(n,row){
- if(n.children){const vals=n.children.map(c=>evaluate(c,row));return n.mode==='ALL'?(vals.includes(false)?false:vals.includes(null)?null:true):(vals.includes(true)?true:vals.includes(null)?null:false);}
- const v=row[n.field],missing=v==null||v==='';
- if(n.operator==='missing')return missing;
- if(n.operator==='present')return !missing;
- if(missing)return null;
- const f=fields[n.field];if(n.field==='buyBox'&&v==='UNKNOWN'&&n.value!=='UNKNOWN')return null;
- if(f.type==='number'&&(typeof v!=='number'||!Number.isFinite(v)))return null;
- const a=f.type==='text'?String(v).toLowerCase():v,b=f.type==='text'?n.value.toLowerCase():n.value;
- switch(n.operator){case 'eq':return a===b;case 'ne':return a!==b;case 'contains':return a.includes(b);case 'startsWith':return a.startsWith(b);case 'gt':return a>b;case 'gte':return a>=b;case 'lt':return a<b;case 'lte':return a<=b;case 'between':return a>=b&&a<=n.value2;default:return null;}
+
+function text(value, max) {
+  if (typeof value !== 'string' || !value.trim() || value.length > max || /[\u0000-\u001f]/.test(value)) {
+    throw invalid('Invalid text value.');
+  }
+  return value.trim();
 }
-module.exports={fields,operators,actions,normalize,evaluate,id,invalid};
+
+function typedValue(field, value) {
+  if (field.type === 'number') {
+    if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > 1e12) throw invalid('Enter a valid number.');
+    return value;
+  }
+  if (field.type === 'enum') {
+    if (!field.values.includes(value)) throw invalid('Choose a supported value.');
+    return value;
+  }
+  return text(value, 200);
+}
+
+function condition(node, fields, depth, state) {
+  if (++state.count > 100 || depth > 5) throw invalid('Rule exceeds condition limits.');
+  if (node && Object.hasOwn(node, 'children')) {
+    exact(node, ['mode', 'children']);
+    if (!['ALL', 'ANY'].includes(node.mode) || !Array.isArray(node.children) || !node.children.length || node.children.length > 20) {
+      throw invalid('Select a valid condition group.');
+    }
+    return { mode: node.mode, children: node.children.map(child => condition(child, fields, depth + 1, state)) };
+  }
+
+  exact(node, ['field', 'operator', 'value', 'value2']);
+  if (typeof node.field !== 'string' || !Object.hasOwn(fields, node.field)) throw invalid('Unsupported data field.');
+  const field = fields[node.field];
+  if (!operators[field.type].includes(node.operator)) throw invalid('Unsupported condition operator.');
+  const result = { field: node.field, operator: node.operator };
+  if (['missing', 'present'].includes(node.operator)) {
+    if (Object.hasOwn(node, 'value') || Object.hasOwn(node, 'value2')) throw invalid('Presence conditions take no values.');
+    return result;
+  }
+  result.value = typedValue(field, node.value);
+  if (node.operator === 'between') {
+    result.value2 = typedValue(field, node.value2);
+    if (result.value > result.value2) throw invalid('Invalid range.');
+  } else if (Object.hasOwn(node, 'value2')) throw invalid('Unexpected second value.');
+  return result;
+}
+
+function normalize(raw) {
+  const source = byKey.get(raw?.source);
+  if (!source || !actions.includes(raw.action)) throw invalid('Unsupported source or action.');
+  const keys = ['name', 'source', 'sellerIds', 'condition', 'action'];
+  if (source.temporal === 'window') keys.push('window');
+  if (source.temporal === 'snapshot') keys.push('snapshot');
+  if (source.key === 'ACCOUNTING_PRICING') keys.push('baselineVersionId');
+  exact(raw, keys);
+  if (!Array.isArray(raw.sellerIds) || !raw.sellerIds.length || raw.sellerIds.length > 100 || new Set(raw.sellerIds).size !== raw.sellerIds.length) {
+    throw invalid('Choose 1 to 100 distinct sellers.');
+  }
+  // Preserve the exact canonical property order of persisted RS01/RS02 catalog hashes.
+  return { name: text(raw.name, 120), source: raw.source, sellerIds: raw.sellerIds.map(id).sort(),
+    condition: condition(raw.condition, source.fields, 0, { count: 0 }), action: raw.action, ...options(source, raw, id, exact) };
+}
+
+function evaluate(node, row, fields = catalog.fields) {
+  if (node.children) {
+    const values = node.children.map(child => evaluate(child, row, fields));
+    if (node.mode === 'ALL') return values.includes(false) ? false : values.includes(null) ? null : true;
+    return values.includes(true) ? true : values.includes(null) ? null : false;
+  }
+  const value = row[node.field];
+  const missing = value == null || value === '';
+  if (node.operator === 'missing') return missing;
+  if (node.operator === 'present') return !missing;
+  if (missing) return null;
+  const field = fields[node.field];
+  if (node.field === 'buyBox' && value === 'UNKNOWN' && node.value !== 'UNKNOWN') return null;
+  if (field.type === 'number' && (typeof value !== 'number' || !Number.isFinite(value))) return null;
+  const actual = field.type === 'text' ? String(value).toLowerCase() : value;
+  const expected = field.type === 'text' ? node.value.toLowerCase() : node.value;
+  switch (node.operator) {
+    case 'eq': return actual === expected;
+    case 'ne': return actual !== expected;
+    case 'contains': return actual.includes(expected);
+    case 'startsWith': return actual.startsWith(expected);
+    case 'gt': return actual > expected;
+    case 'gte': return actual >= expected;
+    case 'lt': return actual < expected;
+    case 'lte': return actual <= expected;
+    case 'between': return actual >= expected && actual <= node.value2;
+    default: return null;
+  }
+}
+
+module.exports = { fields: catalog.fields, operators, actions, normalize, evaluate, id, invalid };

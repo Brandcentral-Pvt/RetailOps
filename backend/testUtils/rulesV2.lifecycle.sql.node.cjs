@@ -13,7 +13,7 @@ test('RS02 SQL lifecycle, exact retry, stale revisions and immutable history',{s
   const migration=require('../migrations/149_rules_v2_lifecycle');await migration.up(pool);await migration.up(pool);
   const {makePersistence}=require('../services/tasks/corePersistence');
   const db=makePersistence({sql,getPool:async()=>pool});
-  const repo=require('../services/rulesV2/repository').makeRepository({sql,db,authorize:async(_tx,id,write)=>{if(id==='outsider'||(write&&id==='reader'))throw Object.assign(Error('Forbidden'),{status:403});return {Id:id};},portfolio:async()=>{}});
+  const repo=require('../services/rulesV2/repository').makeRepository({sql,db,authorize:async(_tx,id,write)=>{if(id==='outsider'||(write&&id==='reader'))throw Object.assign(Error('Forbidden'),{status:403});return {Id:id};},portfolio:async()=>{},allowedSources:user=>user.Id==='reader'?['AMAZON_CATALOG']:['AMAZON_CATALOG','GMS_SALES']});
   const config={name:'Stock rule',source:'AMAZON_CATALOG',sellerIds:['s1'],condition:{field:'stock',operator:'eq',value:0},action:'REPORT'};
   const create={actorId:'admin',kind:'CREATE',input:{requestId:'create',expectedRevision:0,config}};
   const initial=await repo.mutate(create);
@@ -28,6 +28,17 @@ test('RS02 SQL lifecycle, exact retry, stale revisions and immutable history',{s
   await call('PUBLISH',4);
   assert.equal((await repo.history({actorId:'reader',ruleId:initial.id})).events.length,5);
   assert.equal((await repo.list({actorId:'reader'})).pagination.total,1);
+  const sales={...config,source:'GMS_SALES',window:{days:7},condition:{field:'gmsOrderedRevenue',operator:'gt',value:0}};
+  const hidden=await repo.mutate({actorId:'admin',kind:'CREATE',input:{requestId:'restricted',expectedRevision:0,config:sales}});
+  assert.equal((await repo.list({actorId:'reader'})).pagination.total,1);
+  assert.equal((await repo.list({actorId:'admin'})).pagination.total,2);
+  const edit=(kind,expectedRevision,config)=>repo.mutate({actorId:'admin',ruleId:hidden.id,kind,
+   input:{requestId:'hidden-'+expectedRevision,expectedRevision,...(config?{config}:{})}});
+  await edit('PUBLISH',1);
+  await edit('SAVE',2,config);
+  assert.equal((await repo.list({actorId:'reader'})).pagination.total,1);
+  await edit('PUBLISH',3);
+  assert.equal((await repo.list({actorId:'reader'})).pagination.total,2);
   await assert.rejects(repo.detail({actorId:'outsider',ruleId:initial.id}),{status:403});
   await assert.rejects(pool.request().query("UPDATE dbo.RulesV2Versions SET Name='tampered'"));
   await assert.rejects(pool.request().query('DELETE FROM dbo.RulesV2Audit'));
