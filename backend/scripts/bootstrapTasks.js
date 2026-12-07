@@ -244,15 +244,16 @@ async function build(env,c,standard,now=new Date(),stage='all'){
    }
    entry.publishReady=true;
   }catch(e){blockers.push({profile:key,stage:'TEMPLATE',reason:safeError(e)});continue;}
-  if(stage==='templates'||entry.onDemand)continue;
+  if(stage==='templates')continue;
   if(entry.state!=='PUBLISHED'&&stage==='schedules'){
    blockers.push({profile:key,stage:'TEMPLATE',reason:'Publish this template before creating recurring work.'});continue;
   }
+  if(entry.onDemand)continue;
   const selected=eligible.filter(s=>!o.sellerIds||o.sellerIds.includes(s.Id));
   if(o.sellerIds)for(const sellerId of o.sellerIds)if(!selected.some(s=>s.Id===sellerId))blockers.push({profile:key,sellerId,stage:'ASSIGNMENT',reason:'Seller outside approved active bootstrap scope'});
   if(!selected.length){blockers.push({profile:key,stage:'ASSIGNMENT',reason:'No eligible sellers in the selected scope'});continue;}
   const pWithPermissions={...meta,permissions:policies.neededPermissions(key,entry.processing)};
-  const routeRows=[];
+  const routeRows=[],aspCounts=new Map();
   for(const s of selected){
    try{
     if(meta.phase==='R5'&&!entry.processing.catalogMonitoring)ensure(entry.processing.merchantMappings?.some(m=>m.sellerId===s.Id),'Existing Buy Box version lacks this seller merchant mapping.');
@@ -265,6 +266,8 @@ async function build(env,c,standard,now=new Date(),stage='all'){
       return Number(r.n);
      });
      ensure(count>0,'Import currently effective Accounting Central approved-price rows before enrollment.');
+     ensure(count<=200,'More than 200 approved ASINs for this seller. Current ASP assignment limit must be resolved.');
+     aspCounts.set(s.Id,count);
     }
     const cacheKey=digest([s.Id,pWithPermissions.permissions,entry.definition.policy.assignment,entry.definition.policy.review]);
     if(!routeCache.has(cacheKey))routeCache.set(cacheKey,await routeFor(env,c.actorId,s.Id,pWithPermissions,entry.definition));
@@ -276,6 +279,7 @@ async function build(env,c,standard,now=new Date(),stage='all'){
   for(const b of grouped.blocked)blockers.push({profile:key,stage:'ASSIGNMENT',...b});
   for(const group of grouped.groups){
    try{
+    if(meta.phase==='R7')ensure(group.sellerIds.reduce((n,id)=>n+(aspCounts.get(id)||0),0)<=200,'Employee portfolio exceeds 200 approved ASP items per task. Resolve assignment capacity before enrollment.');
     const brandConfigs=await brandsFor(c,entry,group.sellerIds);
     const input=scheduleInput(c,calendar,entry,group,brandConfigs);
     const planned=buildPlan({input,definition:entry.definition,templateId:entry.templateId||'bootstrap-preview-template',calendar,now});
@@ -309,9 +313,15 @@ async function build(env,c,standard,now=new Date(),stage='all'){
  const manifest={stage,config:c,calendar:{id:calendar.id,revision:calendar.revision,hash:calendar.hash},prepareMaster:prepare,masterPreviewHash:prepare?master.previewHash:null,entries,blockers};
  return {manifest,hash:digest(manifest),calendar};
 }
+function blockerSummary(blockers){
+ const grouped=new Map();
+ for(const b of blockers){const key=JSON.stringify([b.profile||null,b.stage,b.reason]);const row=grouped.get(key)||{profile:b.profile||null,stage:b.stage,reason:b.reason,count:0,sellerIds:new Set()};row.count++;for(const id of b.sellerIds||[])row.sellerIds.add(id);if(b.sellerId)row.sellerIds.add(b.sellerId);grouped.set(key,row);}
+ return [...grouped.values()].map(({sellerIds,...row})=>({...row,affectedSellers:sellerIds.size}));
+}
 function summarize(plan){
  const m=plan.manifest;
  return {planHash:plan.hash,stage:m.stage,readOnly:true,calendar:m.calendar,prepareMaster:m.prepareMaster,
+  blockerSummary:blockerSummary(m.blockers),
   summary:{published:m.entries.filter(e=>e.state==='PUBLISHED').length,readyToPublish:m.entries.filter(e=>e.state==='DRAFT'&&e.publishReady).length,templateBlockers:m.blockers.filter(b=>b.stage==='TEMPLATE').length,plannedSchedules:m.entries.reduce((n,e)=>n+e.schedules.length,0),assignmentBlockers:m.blockers.filter(b=>b.stage==='ASSIGNMENT').length,otherBlockers:m.blockers.filter(b=>!['TEMPLATE','ASSIGNMENT'].includes(b.stage)).length},
  templates:m.entries.map(e=>({profile:e.key,templateId:e.templateId,versionId:e.versionId,status:e.state,masterDraft:e.importNew,
   definitionHash:e.definition?contracts.hash(e.definition):null,standardSettings:e.definition?.policy??null,specialistSettings:e.processing,
@@ -403,4 +413,4 @@ async function run(argv=process.argv.slice(2)){
  }finally{try{const p=await env.database.getPool();await p.close();}catch{/* Do not mask the task result. */}}
 }
 if(require.main===module)run().then(code=>{process.exitCode=code;}).catch(e=>{process.stderr.write(safeError(e)+'\n');process.exitCode=1;});
-module.exports={validateConfig,initialConfig,collision,scheduleInput,requestId,digest,run};
+module.exports={validateConfig,initialConfig,collision,scheduleInput,requestId,digest,blockerSummary,summarize,run};
