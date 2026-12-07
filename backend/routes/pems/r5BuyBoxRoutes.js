@@ -12,7 +12,7 @@ const approve=requirePermission('tasks_approve'),manage=requirePermission('tasks
 
 const upload=multer({
   storage:multer.memoryStorage(),
-  limits:{fileSize:20*1024*1024},
+  limits:{fileSize:20*1024*1024,files:1,fields:2,fieldSize:100},
   fileFilter:(req,file,cb)=>{
     const ext=(file.originalname||'').toLowerCase();
     if(ext.endsWith('.csv')||ext.endsWith('.xlsx')||ext.endsWith('.xls'))cb(null,true);
@@ -111,7 +111,7 @@ router.post('/tasks/:taskId/bulk-update',view,execute,upload.single('bulkFile'),
   if(!req.file)throw invalid('No file uploaded. Use form field "bulkFile".');
   return service.bulkUpdateFromSheet({
     actorId,taskId:req.params.taskId,
-    requestId:req.body.requestId,expectedRevision:req.body.expectedRevision,
+    requestId:req.body.requestId,expectedRevision:Number(req.body.expectedRevision),
     fileBuffer:req.file.buffer,fileName:req.file.originalname
   });
 }));
