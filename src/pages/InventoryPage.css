@@ -32,3 +32,17 @@
   .di-toolbar-end { justify-content: flex-start; }
 }
 .di-context { display: block; color: var(--text-secondary, #52677a); }
+.di-date-coverage { margin: 0; color: var(--text-secondary, #52677a); }
+.di-date-coverage strong { color: var(--text-primary, #172b40); }
+.di-overview-metrics dd { overflow-wrap: anywhere; }
+.di-seller-search { width: min(320px, 100%); }
+.di-coverage-controls { display: flex; flex-wrap: wrap; gap: 8px; }
+.di-coverage-controls button { display: inline-flex; align-items: center; gap: 8px; padding: 6px 11px; border: 1px solid var(--border-color, #cad8e4); border-radius: 6px; background: var(--bg-primary, #fff); color: var(--text-primary, #172b40); font: inherit; cursor: pointer; }
+.di-coverage-controls button[aria-pressed="true"] { border-color: var(--primary-color, #2860aa); box-shadow: inset 0 0 0 1px var(--primary-color, #2860aa); }
+.di-coverage-controls strong { font-variant-numeric: tabular-nums; }
+.daily-inventory .di-seller-link { white-space: normal; text-align: left; height: auto; padding: 0; }
+.daily-inventory .di-back { padding-inline: 0; }
+@media(max-width:760px) {
+  .daily-inventory .di-heading-row > *, .daily-inventory .di-heading-row .di-seller-search { max-width: 100%; }
+  .di-coverage-controls button { flex: 1 1 calc(50% - 8px); justify-content: space-between; }
+}

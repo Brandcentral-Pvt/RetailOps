@@ -12,7 +12,7 @@ const forecast = { status: 'READY', daysObserved: 28, historyDays: 28, unitsPerD
 const snapshot = { id: 'daily-1', sellerId: seller.id, reportDate, revision: 1, publishedAt: '2026-01-16T02:30:00Z' };
 
 async function setup(page, { canUpload = true, published = false, denied = false } = {}) {
-  const state = { revisions: published ? [snapshot] : [], replayedSnapshot: null, denied, actions: [], reads: [] };
+  const state = { sellers: [seller], searchRows: [], waitForOverview: null, revisions: published ? [snapshot] : [], replayedSnapshot: null, denied, actions: [], reads: [] };
   await page.addInitScript(() => { localStorage.setItem('retailops_onboarding_complete', 'true'); });
   await page.route('**/socket.io/**', route => route.abort());
   await page.route('**/api/**', async route => {
@@ -22,15 +22,32 @@ async function setup(page, { canUpload = true, published = false, denied = false
       role: { name: 'employee' }, permissions: ['inventoryreport_view'] });
     if (!url.pathname.startsWith('/api/inventory/daily/')) return ok([]);
     const action = url.pathname.split('/').at(-1);
-    if (action === 'sellers') return ok({ sellers: [seller], canUpload });
     if (state.denied) return route.fulfill({ status: 403, json: { success: false, error: 'Seller access revoked.' } });
     if (request.method() === 'GET') {
       state.reads.push({ action, query: Object.fromEntries(url.searchParams) });
-      if (action === 'history') return ok({ history: state.revisions });
+      const asOfDate = url.searchParams.get('date') || reportDate;
+      const revision = url.searchParams.get('revision');
+      const sellerId = url.searchParams.get('sellerId');
+      const reports = state.revisions
+        .filter(saved => saved.reportDate <= asOfDate && (!sellerId || saved.sellerId === sellerId))
+        .sort((a,b) => b.reportDate.localeCompare(a.reportDate) || b.revision - a.revision);
+      if (action === 'overview') {
+        if (state.waitForOverview) await state.waitForOverview;
+        const sellers = state.sellers.map(allowed => {
+          const latest = reports.find(saved => saved.sellerId === allowed.id);
+          return { ...allowed, reportDate: latest?.reportDate || null, revision: latest?.revision ?? null,
+            ...(latest ? latest.summary || summary : {}) };
+        });
+        return ok({ asOfDate, sellers, canUpload });
+      }
+      if (action === 'items') {
+        return ok({ asOfDate, page: Number(url.searchParams.get('page') || 1), pageSize: 25,
+          total: state.searchRows.length, items: state.searchRows });
+      }
+      if (action === 'history') return ok({ history: state.revisions.filter(saved => saved.sellerId === sellerId) });
       if (action === 'latest') {
-        const revision = url.searchParams.get('revision');
-        const found = revision ? state.revisions.find(saved => saved.revision === Number(revision)) : state.revisions[0];
-        return ok(found ? { snapshot: found, summary, rows: stock.map(row => ({ ...row, forecast })) }
+        const found = revision ? reports.find(saved => saved.revision === Number(revision) && saved.reportDate === asOfDate) : reports[0];
+        return ok(found ? { snapshot: found, summary, rows: (found.rows || stock).map(row => ({ ...row, forecast })) }
           : { snapshot: null, rows: [], summary: null });
       }
     }
@@ -119,4 +136,114 @@ test('an already-published pair reopens its exact revision after a newer correct
   });
   await page.getByRole('button', { name: 'Show latest' }).click();
   await expect(page.getByText(/Example apparel · Report dated .* · Revision 2/)).toBeVisible();
+});
+
+function assignPortfolio(state) {
+  const second={id:'seller-two',name:'Home collection'};
+  const third={id:'seller-three',name:'Accessories'};
+  const earlier={...snapshot,id:'daily-earlier',sellerId:second.id,reportDate:'2026-01-12',revision:2,
+    summary:{brandUnits:0,vcUnits:2,differentPairs:1,conflictingSkus:0,brandZeroItems:1,vcZeroItems:0}};
+  state.sellers=[seller,second,third];
+  state.revisions=[snapshot,earlier];
+  return {second,third,earlier};
+}
+
+test('assigned sellers open together with dated coverage and exact historical drilldown', async ({page}) => {
+  const state=await setup(page);
+  const {second,third,earlier}=assignPortfolio(state);
+  await page.goto('/inventory');
+  const reports=page.getByRole('region',{name:'Seller reports'});
+  await expect(page.getByRole('heading',{name:'All assigned sellers'})).toBeVisible();
+  await expect(page.getByText('2 of 3 sellers')).toBeVisible();
+  const metrics=page.getByRole('region',{name:'Inventory overview'});
+  await expect(metrics.getByText('Brand Central units',{exact:true}).locator('..').locator('dd')).toHaveText('5');
+  await expect(metrics.getByText('VC available units',{exact:true}).locator('..').locator('dd')).toHaveText('6');
+  const secondRow=reports.getByRole('row').filter({hasText:second.name});
+  const missing=reports.getByRole('row').filter({hasText:third.name});
+  await expect(secondRow.getByRole('cell').nth(3)).toHaveText('0');
+  await expect(missing.getByRole('cell').nth(3)).toHaveText('N/A');
+  await expect(reports.getByRole('button',{name:'On selected date'})).toContainText('1');
+  await expect(reports.getByRole('button',{name:'No report'})).toContainText('1');
+  await expect(page.getByRole('button',{name:'Upload daily reports'})).toHaveCount(0);
+  expect(state.reads.every(read=>read.action==='overview')).toBe(true);
+
+  await reports.getByRole('button',{name:'Earlier report'}).click();
+  await expect(reports.getByRole('button',{name:'Open inventory for '+seller.name})).toHaveCount(0);
+  await reports.getByRole('searchbox',{name:'Search sellers'}).fill('home');
+  await secondRow.getByRole('button',{name:'Open inventory for '+second.name}).click();
+  await expect(page.getByRole('heading',{name:'Saved revision'})).toBeVisible();
+  await expect.poll(()=>state.reads.filter(read=>read.action==='latest').at(-1)?.query)
+    .toEqual({sellerId:second.id,date:earlier.reportDate,revision:'2'});
+  await page.getByRole('button',{name:'All assigned sellers'}).click();
+  await expect(reports.getByRole('button',{name:'Earlier report'})).toHaveAttribute('aria-pressed','true');
+  await expect(reports.getByRole('searchbox',{name:'Search sellers'})).toHaveValue('home');
+  await reports.getByRole('searchbox',{name:'Search sellers'}).fill('');
+  await reports.getByRole('button',{name:'No report'}).click();
+  await missing.getByRole('button',{name:'Open inventory for '+third.name}).click();
+  await expect(page.getByRole('button',{name:'Upload daily reports'})).toBeVisible();
+  await expect.poll(()=>state.reads.filter(read=>read.action==='latest').at(-1)?.query)
+    .toMatchObject({sellerId:third.id});
+});
+
+test('an ASIN or SKU search keeps matching sellers separate and opens the selected item’s report revision', async ({page}) => {
+  const state=await setup(page);
+  const {second,earlier}=assignPortfolio(state);
+  const item={asin:'B000000001',sku:'SHARED-SKU',brandQuantity:1,vcQuantity:3,matchStatus:'QUANTITY_DIFF'};
+  state.searchRows=[{...item,sellerId:seller.id,sellerName:seller.name,revision:1,reportDate},
+    {...item,sellerId:second.id,sellerName:second.name,revision:2,reportDate:earlier.reportDate,brandQuantity:null,vcQuantity:0,matchStatus:'VC_ONLY'}];
+  earlier.rows=[stock[1],{...item,sku:'SHARED-SKU',title:'Shared product',warehouses:[]}];
+  await page.goto('/inventory');
+  const lookup=page.getByRole('region',{name:'Find an ASIN or SKU'});
+  const input=lookup.getByRole('searchbox',{name:'Search ASIN or SKU across sellers'});
+  await input.fill('s');
+  await lookup.getByRole('button',{name:'Search items'}).click();
+  expect(state.reads.filter(read=>read.action==='items')).toHaveLength(0);
+  await input.fill('SHARED-SKU');
+  await lookup.getByRole('button',{name:'Search items'}).click();
+  await expect(lookup.getByText('2 matching items')).toBeVisible();
+  const secondRow=lookup.getByRole('row').filter({hasText:second.name});
+  await expect(secondRow.getByRole('cell').nth(3)).toHaveText('Not reported');
+  await expect(secondRow.getByRole('cell').nth(4)).toHaveText('0');
+  expect(state.reads.find(read=>read.action==='items').query)
+    .toEqual({search:'SHARED-SKU',date:reportDate,page:'1'});
+  await secondRow.getByRole('button',{name:'Open inventory for '+second.name+' · SHARED-SKU'}).click();
+  await expect(page.getByRole('heading',{name:'Saved revision'})).toBeVisible();
+  await expect.poll(()=>state.reads.filter(read=>read.action==='latest').at(-1)?.query)
+    .toEqual({sellerId:second.id,date:earlier.reportDate,revision:'2'});
+  await expect(page.getByRole('searchbox',{name:'Search inventory'})).toHaveValue('SHARED-SKU');
+  await expect(page.getByText('Shared product',{exact:true})).toBeVisible();
+  await expect(page.getByText('Medium shirt',{exact:true})).toHaveCount(0);
+});
+
+test('changing the portfolio date clears old data while loading; revoked access clears the directory', async ({page}) => {
+  const state=await setup(page);
+  assignPortfolio(state);
+  await page.goto('/inventory');
+  await expect(page.getByText('2 of 3 sellers')).toBeVisible();
+  let complete;
+  state.waitForOverview=new Promise(resolve=>{complete=resolve;});
+  try {
+    await page.getByLabel('Overview as of (IST)').fill('2026-01-10');
+    await expect.poll(()=>state.reads.filter(r=>r.action==='overview').at(-1)?.query.date).toBe('2026-01-10');
+    await expect(page.getByText('2 of 3 sellers')).toHaveCount(0);
+  } finally {
+    complete();
+  }
+  await expect(page.getByText(/No seller has a published report on or before/)).toBeVisible();
+  state.denied=true;
+  await page.getByRole('button',{name:'Refresh overview'}).click();
+  await expect(page.getByText('Seller access revoked.')).toBeVisible();
+  await expect(page.getByRole('region',{name:'Seller reports'})).toHaveCount(0);
+  await expect(page.getByRole('region',{name:'Find an ASIN or SKU'})).toHaveCount(0);
+  await expect(page.getByText('Example apparel',{exact:true})).toHaveCount(0);
+});
+
+test('an employee with zero assigned sellers sees neither stock nor a publish action', async ({page}) => {
+  const state=await setup(page);
+  state.sellers=[];
+  await page.goto('/inventory');
+  await expect(page.getByText('No sellers are assigned to this account.')).toBeVisible();
+  await expect(page.getByRole('button',{name:'Upload daily reports'})).toHaveCount(0);
+  await expect(page.getByRole('region',{name:'Seller reports'})).toHaveCount(0);
+  expect(state.reads.every(r=>r.action==='overview')).toBe(true);
 });

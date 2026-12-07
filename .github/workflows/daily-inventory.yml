@@ -14,6 +14,7 @@ on:
       - 'backend/services/tasks/taskDetailService.js'
       - 'backend/server.js'
       - 'src/pages/InventoryPage.*'
+      - 'src/pages/PortfolioItemSearch.jsx'
       - 'src/services/dailyInventoryApi.js'
       - 'src/modules/tasks/**'
       - 'tests/*daily-inventory.spec.js'

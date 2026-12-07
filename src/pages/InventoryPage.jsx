@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Empty, Input, Select, Spin, Table, Tabs, Tag } from 'antd';
-import { History, RefreshCw, Upload } from 'lucide-react';
+import { ArrowLeft, History, RefreshCw, Upload } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { dailyInventoryApi } from '../services/dailyInventoryApi';
+import PortfolioItemSearch from './PortfolioItemSearch';
 import './InventoryPage.css';
 
 const reasons = {
@@ -183,9 +184,9 @@ const forecastColumns = [...itemColumns,
   { title: 'VC estimated stockout', width: 155, render: (_, row) => reportLabel(row.forecast?.vcStockoutDate) },
 ];
 
-function InventoryRows({ rows, preview }) {
+function InventoryRows({ rows, preview, initialSearch }) {
   const [tab, setTab] = useState('stock');
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(initialSearch);
   const [status, setStatus] = useState('');
   const [stock, setStock] = useState('');
   const [forecastStatus, setForecastStatus] = useState('');
@@ -235,9 +236,10 @@ function InventoryRows({ rows, preview }) {
   </section>;
 }
 
-function SellerInventory({ seller, canUpload, today, onDenied }) {
-  const [asOf, setAsOf] = useState('');
-  const [revision, setRevision] = useState(null);
+function SellerInventory({ seller, canUpload, today, onDenied, initialDate, initialRevision, initialSearch }) {
+  const [itemSearch, setItemSearch] = useState(initialSearch);
+  const [asOf, setAsOf] = useState(initialDate);
+  const [revision, setRevision] = useState(initialRevision);
   const [refresh, setRefresh] = useState(0);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [preview, setPreview] = useState(null);
@@ -250,6 +252,7 @@ function SellerInventory({ seller, canUpload, today, onDenied }) {
   const report = preview || (snap ? current.data : null);
   const reportDate = preview?.reportDate || snap?.reportDate;
   function view(date, selectedRevision = null) {
+    setItemSearch('');
     setPreview(null);
     setUploadOpen(false);
     setNotice('');
@@ -281,7 +284,7 @@ function SellerInventory({ seller, canUpload, today, onDenied }) {
   return <>
     <div className="di-toolbar di-toolbar-end">
       {canUpload && <Button type={uploadOpen ? 'default' : 'primary'} icon={<Upload size={16}/>}
-        onClick={() => { setPreview(null); setUploadOpen(open => !open); setNotice(''); }}>
+        onClick={() => { setItemSearch(''); setPreview(null); setUploadOpen(open => !open); setNotice(''); }}>
         {uploadOpen ? 'Close upload' : 'Upload daily reports'}
       </Button>}
       <Button icon={<RefreshCw size={16}/>} onClick={() => setRefresh(value => value + 1)}>Refresh reports</Button>
@@ -320,7 +323,8 @@ function SellerInventory({ seller, canUpload, today, onDenied }) {
       </>}
       {!preview && current.data && !snap && <Empty description={asOf ? 'No published inventory on or before this date.' : 'No inventory has been published for this seller.'}/>}
     </section>
-    {report && <InventoryRows key={preview?.previewHash || snap.id} rows={report.rows || []} preview={!!preview}/>}
+    {report && <InventoryRows key={JSON.stringify([preview?.previewHash || snap.id, itemSearch])}
+      rows={report.rows || []} preview={!!preview} initialSearch={preview ? '' : itemSearch}/>}
     <section className="di-panel">
       <h2><History size={18}/> Publication history</h2>
       {history.error ? <Alert type="error" showIcon message={history.error}/> :
@@ -331,28 +335,155 @@ function SellerInventory({ seller, canUpload, today, onDenied }) {
   </>;
 }
 
+const reportStatuses = {
+  current: { label: 'On selected date', color: 'green' },
+  earlier: { label: 'Earlier report', color: 'gold' },
+  missing: { label: 'No report', color: 'default' },
+};
+
+function reportStatus(seller, asOfDate) {
+  if (!seller.reportDate) return 'missing';
+  return seller.reportDate === asOfDate ? 'current' : 'earlier';
+}
+
+const portfolioMetrics = [
+  ['brandUnits', 'Brand Central units'],
+  ['vcUnits', 'VC available units'],
+  ['differentPairs', 'Quantity differences'],
+  ['conflictingSkus', 'SKU / ASIN conflicts'],
+];
+
+function portfolioSummary(sellers, asOfDate) {
+  const coverage = { current: 0, earlier: 0, missing: 0 };
+  const metrics = Object.fromEntries(portfolioMetrics.map(([key]) => [key, { sum: 0n, available: 0 }]));
+  let firstDate, lastDate;
+  for (const seller of sellers) {
+    coverage[reportStatus(seller, asOfDate)]++;
+    if (!seller.reportDate) continue;
+    if (!firstDate || seller.reportDate < firstDate) firstDate = seller.reportDate;
+    if (!lastDate || seller.reportDate > lastDate) lastDate = seller.reportDate;
+    for (const [key] of portfolioMetrics) {
+      if (Number.isSafeInteger(seller[key]) && seller[key] >= 0) {
+        metrics[key].sum += BigInt(seller[key]);
+        metrics[key].available++;
+      }
+    }
+  }
+  return { coverage, metrics, firstDate, lastDate, reported: sellers.length - coverage.missing };
+}
+
+function PortfolioOverview({ overview, today, onDate, onRefresh, onOpen, onDenied, filters, setFilters }) {
+  const { asOfDate, sellers } = overview;
+  const summary = useMemo(() => portfolioSummary(sellers, asOfDate), [sellers, asOfDate]);
+  const filtered = useMemo(() => {
+    const term = filters.search.trim().toLowerCase();
+    return sellers.filter(seller => (!filters.status || reportStatus(seller, asOfDate) === filters.status)
+      && (!term || String(seller.name || seller.id).toLowerCase().includes(term)));
+  }, [sellers, asOfDate, filters.status, filters.search]);
+  function filterBy(change) {
+    setFilters(previous => ({ ...previous, ...change, page: 1 }));
+  }
+  const columns = [
+    { title: 'Seller', dataIndex: 'name', fixed: 'left', width: 155, render: (_, row) =>
+      <Button className="di-seller-link" type="link" aria-label={'Open inventory for ' + row.name}
+        onClick={() => onOpen(row.id, row.reportDate || asOfDate, row.revision)}>{row.name}</Button> },
+    { title: 'Report status', key: 'status', width: 145, render: (_, row) => {
+      const status = reportStatuses[reportStatus(row, asOfDate)];
+      return <Tag color={status.color}>{status.label}</Tag>;
+    } },
+    { title: 'Report date', dataIndex: 'reportDate', width: 135, render: (date, row) => date
+      ? <><span>{reportLabel(date)}</span><small className="di-context">Revision {row.revision}</small></> : 'N/A' },
+    ...portfolioMetrics.map(([key, label]) => ({ title: label, dataIndex: key, align: 'right', width: 150,
+      render: count, sorter: (a, b) => compareNumbers(a[key], b[key]) })),
+    { title: 'Brand Central zero-stock items', dataIndex: 'brandZeroItems', align: 'right', width: 160, render: count },
+    { title: 'VC zero-stock items', dataIndex: 'vcZeroItems', align: 'right', width: 145, render: count },
+  ];
+  return <>
+    <section className="di-panel di-overview" aria-label="Inventory overview">
+      <div className="di-heading-row">
+        <h2>All assigned sellers</h2>
+        <div className="di-toolbar">
+          <label>Overview as of (IST)<input type="date" min="0001-01-01" max={today} value={asOfDate}
+            onChange={event => {
+              if (event.target.validity.valid) onDate(event.target.value);
+              else event.target.reportValidity();
+            }}/></label>
+          <Button icon={<RefreshCw size={16}/>} onClick={onRefresh}>Refresh overview</Button>
+        </div>
+      </div>
+      <p className="di-date-coverage">{summary.reported ? <>
+        Latest published reports for <strong>{count(summary.reported)} of {count(sellers.length)} sellers</strong>
+        {summary.firstDate === summary.lastDate ? ' · Report date ' + reportLabel(summary.firstDate)
+          : ' · Report dates from ' + reportLabel(summary.firstDate) + ' to ' + reportLabel(summary.lastDate)}
+      </> : 'No seller has a published report on or before ' + reportLabel(asOfDate) + '.'}</p>
+      <dl className="di-metrics di-overview-metrics">{portfolioMetrics.map(([key, label]) => {
+        const { available, sum } = summary.metrics[key];
+        return <div key={key}><dt>{label}</dt><dd>{available ? count(sum) : 'N/A'}</dd>
+          <small>{available === summary.reported ? 'Reported by ' + count(available) + (available === 1 ? ' seller' : ' sellers')
+            : 'Available for ' + count(available) + ' of ' + count(summary.reported) + ' reporting sellers'}</small>
+        </div>;
+      })}</dl>
+    </section>
+    <PortfolioItemSearch key={JSON.stringify([asOfDate, sellers.map(seller => seller.id)])} asOfDate={asOfDate} onOpen={onOpen} onDenied={onDenied}/>
+    <section className="di-panel" aria-label="Seller reports">
+      <div className="di-heading-row"><h2>Seller reports</h2>
+        <Input type="search" allowClear className="di-seller-search" aria-label="Search sellers" placeholder="Search sellers"
+          value={filters.search} onChange={event => filterBy({ search: event.target.value })}/>
+      </div>
+      <div className="di-coverage-controls" role="group" aria-label="Filter sellers by report status">
+        {[['', 'All statuses', sellers.length], ...Object.entries(reportStatuses).map(([key, value]) =>
+          [key, value.label, summary.coverage[key]])].map(([key, label, total]) =>
+          <button key={key} type="button" aria-label={label} aria-pressed={key === filters.status}
+            onClick={() => filterBy({ status: key })}><span>{label}</span><strong>{count(total)}</strong></button>)}
+      </div>
+      <Table size="small" rowKey="id" dataSource={filtered} columns={columns} scroll={{ x: 1350 }}
+        locale={{ emptyText: 'No sellers match these filters.' }}
+        pagination={{ current: Math.min(filters.page, Math.max(1, Math.ceil(filtered.length / 15))), pageSize: 15,
+          hideOnSinglePage: true, showSizeChanger: false,
+          onChange: page => setFilters(previous => ({ ...previous, page })) }}/>
+    </section>
+  </>;
+}
+
 function InventoryDirectory() {
   const [generation, setGeneration] = useState(0);
   const [denied, setDenied] = useState('');
-  const [activeSeller, setActiveSeller] = useState('');
-  const onDenied = useCallback(error => { setActiveSeller(''); setDenied(error.message); }, []);
-  const directory = useInventoryRead(dailyInventoryApi.sellers, onDenied, generation);
-  const sellers = directory.data?.sellers || [];
-  const selected = sellers.find(seller => seller.id === activeSeller) || (sellers.length === 1 ? sellers[0] : null);
+  const [selection, setSelection] = useState(null);
+  const [asOf, setAsOf] = useState('');
+  const [filters, setFilters] = useState({ status: '', search: '', page: 1 });
+  const onDenied = useCallback(error => { setSelection(null); setDenied(error.message); }, []);
+  const fetchOverview = useCallback(signal => dailyInventoryApi.overview(asOf, signal), [asOf]);
+  const directory = useInventoryRead(fetchOverview, onDenied, generation);
+  const overview = directory.data;
+  const sellers = overview?.sellers || [];
+  const selected = selection ? sellers.find(seller => seller.id === selection.sellerId)
+    : sellers.length === 1 ? sellers[0] : null;
+  const today = todayInIndia();
   const reload = () => { setDenied(''); setGeneration(value => value + 1); };
+  const showPortfolio = () => { setSelection({ sellerId: '' }); reload(); };
+  const openReport = (sellerId, reportDate = '', revision = null, sku = '') =>
+    setSelection({ sellerId, reportDate, revision: revision ?? null, sku });
+  const selectSeller = id => {
+    if (id === '*') showPortfolio();
+    else openReport(id, asOf);
+  };
   return <main className="page-content daily-inventory">
     <header className="di-heading-row">
-      <div><h1>Daily inventory</h1><p className="di-muted">Compare Brand Central and Vendor Central stock by seller, ASIN and SKU.</p></div>
-      {!denied && sellers.length > 0 && <label>Seller<Select showSearch optionFilterProp="label" aria-label="Inventory seller"
-        value={selected?.id} placeholder="Choose a seller" onChange={setActiveSeller}
-        options={sellers.map(seller => ({ value: seller.id, label: seller.name }))}/></label>}
+      <div><h1>Daily inventory</h1>{selected && !denied &&
+        <Button type="link" className="di-back" icon={<ArrowLeft size={15}/>} onClick={showPortfolio}>All assigned sellers</Button>}</div>
+      {!denied && sellers.length > 0 && <label>Inventory view<Select showSearch optionFilterProp="label" aria-label="Inventory seller"
+        value={selected?.id || '*'} onChange={selectSeller}
+        options={[{ value: '*', label: 'All assigned sellers' }, ...sellers.map(seller => ({ value: seller.id, label: seller.name }))]}/></label>}
     </header>
     {denied || directory.error ? <Alert type="error" showIcon message={denied || directory.error}
       action={<Button onClick={reload}>Retry access</Button>}/> :
       directory.loading ? <Spin aria-label="Loading assigned sellers"/> :
-      selected ? <SellerInventory key={selected.id} seller={selected} today={todayInIndia()}
-        canUpload={directory.data?.canUpload === true} onDenied={onDenied}/> :
-      <Empty description={sellers.length ? 'Choose a seller to view daily inventory.' : 'No sellers are assigned to this account.'}/>}
+      selected ? <SellerInventory key={JSON.stringify([selected.id, selection?.reportDate, selection?.revision, selection?.sku])}
+        seller={selected} today={today} initialDate={selection?.reportDate || ''} initialRevision={selection?.revision ?? null} initialSearch={selection?.sku || ''}
+        canUpload={overview.canUpload === true} onDenied={onDenied}/> :
+      sellers.length ? <PortfolioOverview overview={overview} today={today} onOpen={openReport} onDenied={onDenied}
+        filters={filters} setFilters={setFilters} onRefresh={reload} onDate={setAsOf}/> :
+      <Empty description="No sellers are assigned to this account."/>}
   </main>;
 }
 
