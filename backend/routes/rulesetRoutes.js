@@ -37,6 +37,10 @@ router.post('/rulesets-v2/legacy/:id/apply', authenticate, v2view, v2manage, v2r
   v2.applyLegacyMapping({ actorId, legacyId: req.params.id, input: req.body })));
 router.get('/rulesets-v2/options/:kind', authenticate, v2view, v2run((req, actorId) =>
   v2.listOptions({ actorId, kind: req.params.kind, query: req.query })));
+router.get('/rulesets-v2/operations',authenticate,v2view,v2manage,v2run((req,actorId)=>{
+ const q=req.query||{};if(Object.keys(q).some(key=>!['page','limit','state'].includes(key)))throw require('../services/rulesV2/contract').invalid('Unsupported operations filter.');
+ return v2.operations({actorId,...v2page({query:{page:q.page,limit:q.limit}}),state:q.state??'ALL'});
+}));
 router.get('/rulesets-v2/rules',authenticate,v2view,v2run((req,actorId)=>v2.list({actorId,...v2listPage(req)})));
 router.get('/rulesets-v2/rules/:id',authenticate,v2view,v2run((req,actorId)=>v2.detail({actorId,ruleId:req.params.id})));
 router.get('/rulesets-v2/rules/:id/history',authenticate,v2view,v2run((req,actorId)=>v2.history({actorId,ruleId:req.params.id,...v2page(req)})));

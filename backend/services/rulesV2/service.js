@@ -134,6 +134,7 @@ function makeService({ sql, getPool, resolveAccessProfile, dispatchClock }) {
   const { loadExecutionRule, loadVersion, mutateInTransaction, ...repository } = require('./repository')
     .makeRepository({ sql, db, authorize, portfolio: definitionPortfolio, allowedSources });
   const { dispatchEnabled } = require('./automaticWorker');
+  const operations=require('./operations').makeOperations({sql,db,authorize,allowedSources,dispatchEnabled});
   const calendars = require('../tasks/r4BusinessCalendars').makeBusinessCalendars({ sql, getPool, resolveAccessProfile, security, explicitSeller });
   const dispatchStore = require('./dispatchStore').makeDispatchStore(sql, { getCalendar: calendars.getForRule });
   const { fence, ...dispatch } = require('./dispatchService').makeDispatchService({ db, store: dispatchStore,
@@ -146,6 +147,6 @@ function makeService({ sql, getPool, resolveAccessProfile, dispatchClock }) {
   const listOptions = require('./editorOptions').makeEditorOptions({ db, sql, authorize, taskAdmission: admission });
   const migration = require('./legacyMigration').makeLegacyMigration({ sql, db, authorize,
     portfolio: definitionPortfolio, mutateInTransaction });
-  return { schema, preview, listOptions, ...migration, ...repository, ...execution, ...dispatch, tick };
+  return { schema, preview, listOptions, operations, ...migration, ...repository, ...execution, ...dispatch, tick };
 }
 module.exports = { makeService };

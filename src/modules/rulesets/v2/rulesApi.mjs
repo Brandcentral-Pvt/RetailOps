@@ -33,6 +33,7 @@ export function makeRulesApi({ baseUrl = '/api', fetcher = (...args) => fetch(..
   return {
     schema: options => request(root + '/schema', options),
     list: (params, options) => page(rules, params, options),
+    operations: (params, options) => page(root+'/operations',params,options),
     legacyList: (params, options) => page(legacy, params, options),
     legacyDetail: (id, options) => request(legacy + '/' + encode(id), options),
     legacyHistory: (id, params, options) => page(legacy + '/' + encode(id) + '/history', params, options),

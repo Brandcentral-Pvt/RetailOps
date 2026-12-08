@@ -9,6 +9,7 @@ import { RULE_STARTERS, starterForQuery, starterQuery } from './ruleExperience.m
 import LegacyMigrationWorkspace from './LegacyMigrationWorkspace';
 import RuleDetail from './RuleDetail';
 import RuleEditor from './RuleEditor';
+import RuleOperations from './RuleOperations';
 import '../../../styles/rulesets-v2.css';
 import '../../../styles/rulesets-v2-workspace.css';
 import '../../../styles/rulesets-v2-experience.css';
@@ -157,13 +158,14 @@ function WorkspaceHome({ schema, canManage, onCreateAction }) {
 }
 
 function RulePanel({ id, mode, schema, detail, loading, error, refresh, onSaved, onCancel, onEdit,
-  onChanged, onDenied, onDirtyChange, hasPermission, initialAction, editorSession, onCreateAction, legacyId, page, onArchive }) {
+  onChanged, onDenied, onDirtyChange, hasPermission, initialAction, editorSession, onCreateAction, onOpenRule, legacyId, page, onArchive }) {
   const canManage = Boolean(schema?.automaticDispatch) && hasPermission('rules_manage');
   const editing = mode === 'new' || mode === 'edit';
   const canEdit = canManage && (mode !== 'new' || schema.actions.includes(initialAction));
   if (mode === 'archive') return <LegacyMigrationWorkspace key={legacyId || 'list'} api={api}
     allowed={canManage && hasPermission('asinmanager_view')} legacyId={legacyId} page={page}/>;
   if (!schema) return <p role="status" className="rs8-loading">Loading workspace permissions…</p>;
+  if(mode==='operations')return canManage?<RuleOperations api={api} schema={schema} onDenied={onDenied} onOpen={onOpenRule}/>:<p role="alert">Rule management access is required for the automation overview.</p>;
   if (editing && !canEdit) return <section className="rs7-section" role="alert">
     <h2>Rule access unavailable</h2><p>Your current permissions do not allow you to create or change this rule.</p>
   </section>;
@@ -195,7 +197,7 @@ function RulePanel({ id, mode, schema, detail, loading, error, refresh, onSaved,
 function UnifiedWorkspace({ hasPermission }) {
   const [params, setParams] = useSearchParams();
   const ruleId = params.get('rule') || null;
-  const mode = params.get('view') === 'legacy-migration' || params.has('legacy') ? 'archive'
+  const mode = params.get('view') === 'operations' ? 'operations' : params.get('view') === 'legacy-migration' || params.has('legacy') ? 'archive'
     : params.get('mode') === 'new' ? 'new'
       : params.get('mode') === 'edit' && ruleId ? 'edit' : 'detail';
   const initialAction = starterForQuery(params.get('action'));
@@ -275,7 +277,7 @@ function UnifiedWorkspace({ hasPermission }) {
     editingIdentity.current = identity;
   }, [ruleId, mode]);
   useEffect(() => {
-    if (!readAllowed || denied || !ruleId || mode === 'archive' || mode === 'new') return;
+    if (!readAllowed || denied || !ruleId || mode === 'archive' || mode === 'new' || mode==='operations') return;
     const controller = new AbortController();
     // Preserve the mounted rule work panel during background revalidation.
     // Remounting RuleDetail on every focus destroyed open trigger approvals.
@@ -362,6 +364,7 @@ function UnifiedWorkspace({ hasPermission }) {
       <div className="rs8-top-actions">
         <button type="button" onClick={reload} aria-label="Refresh rules"><RefreshCw size={16}/> Refresh</button>
         {schema && !canManage && <span className="rs16-view-only">View only</span>}
+        {canManage && <button type="button" onClick={()=>navigate({view:'operations'})}>Automation overview</button>}
         {canManage && <button type="button" className="rs7-primary" onClick={newRule}><Plus size={16} aria-hidden="true"/> Create rule</button>}
       </div>
     </header>
@@ -386,7 +389,7 @@ function UnifiedWorkspace({ hasPermission }) {
           onCancel={() => navigate(ruleId ? {rule: ruleId} : {})}
           onEdit={edit} onChanged={reload} onDenied={deny} onDirtyChange={setDirty}
           hasPermission={hasPermission} initialAction={initialAction} editorSession={editorSession}
-          onCreateAction={createAction} legacyId={params.get('legacy')} page={archivePage}
+          onCreateAction={createAction} onOpenRule={openRule} legacyId={params.get('legacy')} page={archivePage}
           onArchive={id => navigate({view: 'legacy-migration', legacy: id})}/>
       </section>
     </div>
