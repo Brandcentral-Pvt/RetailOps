@@ -63,12 +63,12 @@ test('one workspace keeps rule list, overview, preview, automation, runs and his
   await page.goto('/rule-sets');
   await expect(page.getByRole('heading',{name:'Rulesets',exact:true})).toBeVisible();
   await expect(page.getByRole('region',{name:'Rule directory'})).toBeVisible();
-  await expect(page.getByRole('main',{name:'Rule workspace'})).toBeVisible();
+  await expect(page.getByRole('region',{name:'Rule workspace'})).toBeVisible();
   await expect(page.getByRole('link',{name:'Inventory follow-up'})).toBeVisible();
   await expect(page.getByRole('link',{name:'Legacy ASIN rules'})).toHaveCount(0);
   await expect(page.getByRole('link',{name:'Automatic task rules'})).toHaveCount(0);
   await page.getByRole('link',{name:'Inventory follow-up'}).click();
-  const right=page.getByRole('main',{name:'Rule workspace'});
+  const right=page.getByRole('region',{name:'Rule workspace'});
   await expect(right.getByRole('heading',{name:'Inventory follow-up'})).toBeVisible();
   await expect(right.getByRole('region',{name:'Rule overview'})).toBeVisible();
   await expect(right.getByRole('region',{name:'Automatic runs'})).toBeVisible();
@@ -108,7 +108,7 @@ test('mobile workspace does not leak the retired rules UI or create a second scr
   await page.goto('/rule-sets');
   await expect(page.getByRole('region',{name:'Rule directory'})).toBeVisible();
   await page.getByRole('link',{name:'Inventory follow-up'}).click();
-  await expect(page.getByRole('main',{name:'Rule workspace'})).toBeVisible();
+  await expect(page.getByRole('region',{name:'Rule workspace'})).toBeVisible();
   const sizes=await page.evaluate(()=>({body:document.documentElement.scrollWidth,viewport:window.innerWidth}));
   expect(sizes.body).toBeLessThanOrEqual(sizes.viewport+1);
 });
