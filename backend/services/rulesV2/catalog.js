@@ -73,7 +73,9 @@ async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields, pr
     byId.set(row.catalogId, row);
   }
   if (!isCatalog && rows.length) {
-    const query = request();
+    // Non-catalog adapters must evaluate the same pinned catalog rows, even
+    // when a preview samples only the first 500 products in a larger portfolio.
+    const query = request().input('catalogIds', sql.NVarChar(sql.MAX), JSON.stringify(rows.map(row=>row.catalogId)));
     const declarations = [];
     const boundDates = config.window ? { ...dates, asOfDate: dates.endDate } : dates;
     for (const [key, value] of Object.entries(boundDates)) {
@@ -88,7 +90,8 @@ async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields, pr
     }
     if (config.baselineVersionId) query.input('baselineVersionId', sql.VarChar(50), config.baselineVersionId);
     const evidence = await query.query(`${declarations.join('\n')}
-;WITH eligible AS (SELECT ${identity} ${scope})\n${adapter.query}`);
+;WITH eligible AS (SELECT ${identity} ${scope}
+      AND a.Id IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@catalogIds)))\n${adapter.query}`);
     const seen = new Set();
     const fields = Object.keys(adapter.fields);
     for (const record of evidence.recordset) {
@@ -130,7 +133,8 @@ async function preview(tx, sql, config, now = Date.now(), matchedBySeller) {
       if (matchedBySeller) matchedBySeller.set(row.sellerId, (matchedBySeller.get(row.sellerId) || 0) + 1);
     }
   }, undefined, true);
-  return { ...counts, sample, sampleLimit: SAMPLE, ...metadata };
+  return { ...counts, sample, sampleLimit: SAMPLE, previewLimit: PREVIEW_MAX,
+    previewMayBePartial: counts.evaluated >= PREVIEW_MAX, ...metadata };
 }
 
 async function evaluateRun(tx, sql, config, now = Date.now()) {

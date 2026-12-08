@@ -29,6 +29,7 @@ export function initialForm(schema, config) {
     name: config?.name ?? '', sellerIds: [...(config?.sellerIds ?? [])],
     sellerScope: config ? (config.sellerScope ?? 'SELECTED') : 'ALL_ASSIGNED',
     action: config?.action || 'REPORT', templateVersionId: config?.task?.templateVersionId ?? '',
+    notifyOnMatch: config?.task?.notifyOnMatch === true,
     ...(config?.condition ? { condition: conditionRow(config.condition) } : {}),
     ...(config?.window ? { days: config.window.days, endDate: config.window.endDate ?? '' } : {}),
     ...(config?.snapshot ? { maxAgeDays: config.snapshot.maxAgeDays, asOfDate: config.snapshot.asOfDate ?? '' } : {}),
@@ -125,7 +126,21 @@ export function buildConfig(form, schema, now = Date.now()) {
   }
   if (config.action === 'CREATE_TASK') {
     if (!validId(form.templateVersionId)) throw new Error('Choose a published task template.');
-    config.task = { templateVersionId: form.templateVersionId };
+    config.task = { templateVersionId: form.templateVersionId,
+      ...(form.notifyOnMatch === true && { notifyOnMatch:true }) };
   }
   return config;
+}
+
+export function addMetricCondition(node,field,operator) {
+  const selected={field,operator,value:'',value2:''};
+  if(!node.children&&!node.field)return {...node,...selected};
+  if(node.children){
+    const index=node.children.findIndex(child=>!child.children&&!child.field);
+    if(index>=0)return {...node,children:node.children.map((child,i)=>i===index?{...child,...selected}:child)};
+    if(node.children.length>=20||sizeOf(node)+1>100)throw new Error('Remove a condition or add the metric within an existing group.');
+    return {...node,children:[...node.children,conditionRow(selected)]};
+  }
+  if(sizeOf(node)+2>100)throw new Error('The condition limit has been reached.');
+  return {...conditionRow({mode:'ALL',children:[]}),children:[node,conditionRow(selected)]};
 }

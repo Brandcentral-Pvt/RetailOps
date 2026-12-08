@@ -4,6 +4,7 @@ const contract = require('./contract');
 const catalog = require('./catalog');
 const { sources, byKey, publicSource } = require('./sources/registry');
 const { resolveDates } = require('./sourceDates');
+const { sendsAlert } = require('./actions');
 const { makeAccess, assertCapability, grant } = require('../tasks/currentAccess');
 const { makePersistence } = require('../tasks/corePersistence');
 const security = require('../sellerSecurity');
@@ -18,6 +19,7 @@ function makeService({ sql, getPool, resolveAccessProfile, dispatchClock }) {
   const { makeRuleTasks, canManageRuleTasks, PROFILES, BATCH_SIZE } = require('./ruleTasks');
   const admission = require('./taskAdmission').makeTaskAdmission({ sql, getPool, security, explicitSeller, resolveAccessProfile });
   const ruleTasks = makeRuleTasks({ incidents: require('./taskIncidents').makeTaskIncidents(sql), admission });
+  const ruleAlerts = require('./ruleAlerts').makeRuleAlerts(sql);
   const db = makePersistence({ sql, getPool, generateId: () => require('node:crypto').randomUUID() });
 
   async function authorize(tx, actorId, write) {
@@ -43,8 +45,10 @@ function makeService({ sql, getPool, resolveAccessProfile, dispatchClock }) {
         grant(user, 'asinmanager_view') && canManageRuleTasks(user);
       const canDispatch = security.globalUser(user) && security.marketScope(user) === null &&
         grant(user, 'asinmanager_view') && grant(user, 'rules_manage');
+      const canReadAlerts = security.globalUser(user) && security.marketScope(user) === null && grant(user, 'asinmanager_view');
       return { sources: available.map(publicSource), operators: contract.operators,
-        actions: canConfigure ? contract.actions : ['REPORT'],
+        actions: canConfigure ? contract.actions : canReadAlerts ? ['REPORT','SEND_ALERT'] : ['REPORT'],
+        ...(canReadAlerts && { alertAction: { channel:'IN_APP', recipient:'RUN_ACTOR', frequency:'PER_MATCHING_RUN' } }),
         ...(canDispatch ? { automaticDispatch: { enabled: dispatchEnabled(), kinds: ['SCHEDULE','POST_SYNC'],
           postSyncSource: 'AMAZON_CATALOG', postSyncSellerLimit: 1, maxCalendarDays: 90 } } : {}),
         ...(canConfigure ? { taskAction: { templateVersionId: 'required', profiles: PROFILES, maxItemsPerTask: BATCH_SIZE, sellerScopes: ['SELECTED', 'ALL_ASSIGNED'] } } : {}),
@@ -72,6 +76,7 @@ function makeService({ sql, getPool, resolveAccessProfile, dispatchClock }) {
 
   async function definitionPortfolio(tx, user, config, active) {
     await portfolio(tx, user, config, active);
+    if (active && sendsAlert(config)) await ruleAlerts.ready(tx);
     if (active && config.action === 'CREATE_TASK') return ruleTasks.prepare(tx, user.Id, config);
   }
 
@@ -128,7 +133,7 @@ function makeService({ sql, getPool, resolveAccessProfile, dispatchClock }) {
     getCalendar: calendars.getForRule, enabled: dispatchEnabled, clock: dispatchClock });
   const { executeAutomatic, ...execution } = require('./execution').makeExecution({ sql, db, authorize, portfolio, planAssigned, allowedSources,
     loadRule: loadExecutionRule, loadVersion, store: require('./runStore').makeRunStore(sql),
-    evaluateRun: catalog.evaluateRun, ruleTasks, automatic: { fence, attachRun: dispatchStore.attachRun, finish: dispatchStore.finish } });
+    evaluateRun: catalog.evaluateRun, ruleTasks, ruleAlerts, automatic: { fence, attachRun: dispatchStore.attachRun, finish: dispatchStore.finish } });
   const tick = require('./automaticRuntime').makeTick({ db, store: dispatchStore, execute: executeAutomatic, enabled: dispatchEnabled });
   const listOptions = require('./editorOptions').makeEditorOptions({ db, sql, authorize, taskAdmission: admission });
   const migration = require('./legacyMigration').makeLegacyMigration({ sql, db, authorize,

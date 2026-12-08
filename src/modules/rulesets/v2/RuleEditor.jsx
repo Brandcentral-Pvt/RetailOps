@@ -1,14 +1,15 @@
 import React, {useEffect, useRef, useState} from 'react';
 import '../../../styles/rulesets-v2-editor.css';
 import ConditionEditor from './ConditionEditor';
+import MetricCatalog from './MetricCatalog';
 import RuleOptionPicker from './RuleOptionPicker';
 import {GroupedAssignments, TaskAssignmentPreview} from './RuleTaskAssignments';
 import RuleSellerSelect from './RuleSellerSelect';
-import {buildConfig, dateLimits, initialForm, sourceOptions} from './ruleEditorModel.mjs';
+import {buildConfig, dateLimits, initialForm, sourceOptions, addMetricCondition} from './ruleEditorModel.mjs';
 import {revalidateWhenVisible} from './revalidateWhenVisible.mjs';
 
 const counts = [['evaluated','Checked'],['matched','Matched'],['unmatched','Did not match'],['unknown','Unknown']];
-const actionLabel = { REPORT: 'Record matching products', CREATE_TASK: 'Create employee tasks' };
+const actionLabel = { REPORT: 'Record matching products', CREATE_TASK: 'Create employee tasks', SEND_ALERT: 'Send in-app alert' };
 
 function evidenceFields(node) {
   return node.children ? node.children.flatMap(evidenceFields) : [node.field];
@@ -29,6 +30,8 @@ export function RulePreviewResults({result,config,source}) {
   </div>;
   return <section className="rs7-section rs7-preview" aria-label="Preview results">
     <h3>Preview results</h3><p>{caption}</p>
+    {result.previewMayBePartial && <p className="rs7-note">Preview checks the first {result.previewLimit} eligible catalog records. A full run can find additional matches.</p>}
+    {(config.action==='SEND_ALERT'||config.task?.notifyOnMatch) && <p className="rs7-note">Preview never sends an alert. A successful matching run sends one in-app notification to its authorized runner.</p>}
     <dl className="rs7-counts">{counts.map(([key,name]) => <div key={key}><dt>{name}</dt><dd>{result[key]}</dd></div>)}</dl>
     {grouped ? <GroupedAssignments routing={result.taskRouting} sample={result.sample} renderProducts={products}/> : <>
       {result.sample.length > 0 ? <><p>Showing {result.sample.length} of {result.matched} matching products.</p>{products(result.sample)}</>
@@ -90,6 +93,18 @@ export default function RuleEditor({schema, detail = null, taskAction = false, a
     sourceDrafts.current.set(form.source,{source:form.source,condition,days,endDate,maxAgeDays,asOfDate,baselineVersionId});
     change(sourceDrafts.current.get(key) || sourceOptions(key));
   }
+  function chooseMetric(key,field) {
+    try {
+      const selected=schema.sources.find(item=>item.key===key);
+      const previous=key===form.source?{condition:form.condition}:sourceDrafts.current.get(key)||sourceOptions(key);
+      const condition=addMetricCondition(previous.condition,field,schema.operators[selected.fields[field].type][0]);
+      if(key!==form.source){
+        const {condition,days,endDate,maxAgeDays,asOfDate,baselineVersionId}=form;
+        sourceDrafts.current.set(form.source,{source:form.source,condition,days,endDate,maxAgeDays,asOfDate,baselineVersionId});
+      }
+      change({...previous,condition});
+    }catch(err){setError(err.message);}
+  }
   async function checkMatches() {
     if (saving.current) return;
     scope.current?.abort();
@@ -139,7 +154,7 @@ export default function RuleEditor({schema, detail = null, taskAction = false, a
     }
     if (mounted.current) { write.current = null; setRetry(false); onDirtyChange?.(false); onSaved(result); }
   }
-  if (denied || !source || (form.action === 'CREATE_TASK' && !schema.actions.includes('CREATE_TASK'))) {
+  if (denied || !source || !schema.actions.includes(form.action)) {
     return <section className="rs7-section"><p role="alert">Access to this rule has changed.</p>
       <button type="button" onClick={onCancel}>Back to rules</button></section>;
   }
@@ -181,6 +196,7 @@ export default function RuleEditor({schema, detail = null, taskAction = false, a
       </section>
       <section className="rs7-section">
         <h3>Conditions</h3>
+        <MetricCatalog sources={schema.sources} currentSource={form.source} onChoose={chooseMetric}/>
         <ConditionEditor condition={form.condition} fields={source.fields} operators={schema.operators} onChange={condition=>change({condition})}/>
       </section>
       <section className="rs7-section">
@@ -192,7 +208,10 @@ export default function RuleEditor({schema, detail = null, taskAction = false, a
           <RuleOptionPicker label="Task template" choose="Choose task template" noun="template" collection="templates"
             load={api.templates} selected={selectedTemplate} onChange={ids=>change({templateVersionId:ids[0] || ''})} onDenied={optionAccessError}/>
           <p>Preview matches to see who can work on and review tasks for each seller.</p>
+          {schema.alertAction && <label className="rs15-alert-option"><input type="checkbox" checked={form.notifyOnMatch}
+            onChange={event=>change({notifyOnMatch:event.target.checked})}/> Also send an in-app alert to the run owner</label>}
         </>}
+        {form.action==='SEND_ALERT' && <p>Send one in-app notification per successful matching run to the authorized manual runner or schedule approver. No alert is sent when there are no matches.</p>}
       </section>
     </fieldset>
     {error && <p role="alert" className="rs7-error">{error}</p>}

@@ -22,7 +22,8 @@ export default function RuleVersionSummary({ version, schema, sellerNames, templ
     <dl className="rs7-facts">
       <dt>Data source</dt><dd>{source?.label || config.source}</dd>
       <dt>Sellers</dt><dd>{config.sellerScope === 'ALL_ASSIGNED' ? 'All assigned sellers' : sellerIds.map(id => named(sellers.data, id, named(sellerNames, id))).join(', ')}</dd>
-      <dt>Action</dt><dd>{config.action === 'CREATE_TASK' ? 'Create tasks for matching products' : 'Record matching products'}</dd>
+      <dt>Action</dt><dd>{config.action === 'CREATE_TASK' ? 'Create tasks for matching products' : config.action === 'SEND_ALERT' ? 'Send in-app alert' : 'Record matching products'}</dd>
+      {(config.action==='SEND_ALERT'||config.task?.notifyOnMatch) && <><dt>Alert recipient</dt><dd>Authorized run owner (one alert per matching run)</dd></>}
       {config.task && <><dt>Task template version</dt><dd>{named(templates.data, config.task.templateVersionId, named(templateNames, config.task.templateVersionId))}</dd></>}
       {config.window && <><dt>Report period</dt><dd>{config.window.days} days ending {config.window.endDate || 'yesterday in India'}</dd></>}
       {config.snapshot && <><dt>Snapshot</dt><dd>Up to {config.snapshot.maxAgeDays} days old as of {config.snapshot.asOfDate || 'the run date in India'}</dd></>}

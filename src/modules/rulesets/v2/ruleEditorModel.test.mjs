@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildConfig, conditionRow, dateLimits, initialForm, sizeOf } from './ruleEditorModel.mjs';
+import { buildConfig, conditionRow, dateLimits, initialForm, sizeOf, addMetricCondition } from './ruleEditorModel.mjs';
 
 const schema = {
   sources: [
@@ -13,7 +13,7 @@ const schema = {
     { key: 'ACCOUNTING_PRICING', temporal: 'snapshot', fields: { approvedPaise: { type: 'number', label: 'Price in paise' } } },
   ],
   operators: { number: ['eq', 'between', 'missing', 'present'], text: ['eq', 'contains', 'missing'], enum: ['eq', 'ne'] },
-  actions: ['REPORT', 'CREATE_TASK'],
+  actions: ['REPORT', 'CREATE_TASK','SEND_ALERT'],
 };
 const now = Date.parse('2026-02-02T18:30:00Z');
 const leaf = { field: 'stock', operator: 'eq', value: 0 };
@@ -126,4 +126,21 @@ test('employee task rules default to dynamic ownership and preserve older fixed 
   const explicit = {...existing,action:'CREATE_TASK',task:{templateVersionId:'template-v2'}};
   assert.equal(initialForm(schema,explicit).sellerScope,'SELECTED');
   assert.deepEqual(buildConfig(initialForm(schema,explicit),schema),explicit);
+});
+
+test('custom alerts and optional task notifications round trip without stray options',()=>{
+  const model=form({action:'SEND_ALERT',notifyOnMatch:true,templateVersionId:'v1'});
+  assert.deepEqual(buildConfig(model,schema,now),{...existing,action:'SEND_ALERT'});
+  const cfg=buildConfig(form({action:'CREATE_TASK',templateVersionId:'v1',notifyOnMatch:true}),schema,now);
+  assert.deepEqual(cfg.task,{templateVersionId:'v1',notifyOnMatch:true});
+  assert.equal(initialForm(schema,cfg).notifyOnMatch,true);
+  assert.deepEqual(buildConfig(form({action:'CREATE_TASK',templateVersionId:'v1'}),schema,now).task,{templateVersionId:'v1'});
+});
+test('choosing metrics fills empty rows and preserves configured conditions',()=>{
+  const empty=conditionRow({mode:'ALL',children:[{}]});
+  const first=addMetricCondition(empty,'stock','eq');
+  assert.equal(first.children[0].field,'stock');
+  const second=addMetricCondition(first,'brand','eq');
+  assert.deepEqual(second.children.map(child=>child.field),['stock','brand']);
+  assert.equal(empty.children[0].field,'');
 });

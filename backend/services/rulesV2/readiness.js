@@ -7,7 +7,7 @@ const { dispatchEnabled } = require('./automaticWorker');
 const migrations = [
   '149_rules_v2_lifecycle.js', '150_rules_v2_execution.js', '151_rules_v2_tasks.js',
   '152_rules_v2_dispatch.js', '153_rules_v2_legacy_cutover.js', '154_seller_task_owner.js',
-  '155_rules_v2_ongoing_dispatch.js',
+  '155_rules_v2_ongoing_dispatch.js', '156_rules_v2_alert_actions.js',
 ];
 
 const tables = ['RulesV2Rules', 'RulesV2Versions', 'RulesV2Audit', 'RulesV2Receipts',

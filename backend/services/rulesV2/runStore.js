@@ -96,6 +96,7 @@ function makeRunStore(sql) {
   function complete(tx, runId, token, outcome) {
     const { items, metadata } = outcome;
     const createsTasks = Object.hasOwn(outcome, 'newTaskLinks');
+    const actionKind = createsTasks ? 'CREATE_TASK' : outcome.alertOnly === true ? 'SEND_ALERT' : 'REPORT';
     const request = run(tx, runId).input('token', sql.VarChar(50), token);
     if (createsTasks) request.input('newTaskLinks', sql.NVarChar(sql.MAX), JSON.stringify(outcome.newTaskLinks));
     // The owning transaction rolls back results, receipts and summary together. A
@@ -108,7 +109,7 @@ function makeRunStore(sql) {
           Ordinal int PRIMARY KEY,CatalogId varchar(50) NOT NULL,SellerId varchar(50) NOT NULL,
           Asin nvarchar(100),Sku nvarchar(255),Verdict varchar(10) NOT NULL,EvidenceJson nvarchar(max) NOT NULL,
           ActionKind varchar(12),
-          CHECK ((Verdict='MATCHED' AND ActionKind IS NOT NULL AND ActionKind='${createsTasks ? 'CREATE_TASK' : 'REPORT'}')
+          CHECK ((Verdict='MATCHED' AND ActionKind IS NOT NULL AND ActionKind='${actionKind}')
             OR (Verdict IN ('UNMATCHED','UNKNOWN') AND ActionKind IS NULL))
         );
         INSERT @itemsToSave(Ordinal,CatalogId,SellerId,Asin,Sku,Verdict,EvidenceJson,ActionKind)
@@ -134,7 +135,7 @@ function makeRunStore(sql) {
   async function list(tx, ruleId, allowedSourceKeys, page = 1, limit = 25, allowTasks = false) {
     const { skip } = pagination(page, limit);
     const visible = `FROM dbo.RulesV2Runs r JOIN dbo.RulesV2Versions v ON v.RuleId=r.RuleId AND v.Version=r.RuleVersion
-      WHERE r.RuleId=@rule AND (@allowTasks=1 OR JSON_VALUE(v.ConfigJson,'$.action')='REPORT')
+      WHERE r.RuleId=@rule AND (@allowTasks=1 OR JSON_VALUE(v.ConfigJson,'$.action') IN ('REPORT','SEND_ALERT'))
       AND JSON_VALUE(v.ConfigJson,'$.source') IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@allowed))
       AND (EXISTS(SELECT 1 FROM OPENJSON(v.ConfigJson,'$.sellerIds')) OR
         (JSON_VALUE(v.ConfigJson,'$.sellerScope')='ALL_ASSIGNED' AND

@@ -20,7 +20,7 @@ const names = [
   '141_tasks_activity_updates', '142_tasks_guided_results', '143_tasks_private_evidence',
   '144_tasks_scope_routing', '145_tasks_attention', '149_rules_v2_lifecycle', '150_rules_v2_execution',
   '151_rules_v2_tasks', '152_rules_v2_dispatch', '153_rules_v2_legacy_cutover',
-  '154_seller_task_owner','155_rules_v2_ongoing_dispatch',
+  '154_seller_task_owner','155_rules_v2_ongoing_dispatch','156_rules_v2_alert_actions',
 ];
 
 function definition(calendarId) {
@@ -373,6 +373,10 @@ test('manual and scheduled rules create exact catalog tasks for selected sellers
     await query('CREATE FUNCTION dbo.GetEnvDate() RETURNS datetime2 AS BEGIN RETURN GETUTCDATE(); END');
     await query(fs.readFileSync(path.join(__dirname, '../__tests__/fixtures/tasksReplacementPhase1.sql'), 'utf8'));
     await query(legacySchema);
+    await query(`IF OBJECT_ID('dbo.Notifications','U') IS NULL
+      CREATE TABLE dbo.Notifications(Id varchar(50) PRIMARY KEY, RecipientId varchar(50) NOT NULL,
+        Type nvarchar(50), ReferenceModel nvarchar(50), ReferenceId varchar(50), Message nvarchar(max),
+        IsRead bit NOT NULL DEFAULT 0,CreatedAt datetime2);`);
     // R6 retains the production legacy OOS table as a migration prerequisite.
     await query(`CREATE TABLE dbo.OosIncidents(Id varchar(50) PRIMARY KEY, SellerId varchar(50),
       Channel varchar(30), AsinCode varchar(50), EpisodeKey varchar(100), Status varchar(20));`);
@@ -434,7 +438,8 @@ test('manual and scheduled rules create exact catalog tasks for selected sellers
       return rule.id;
     }
 
-    const ruleId = await activeRule(['s1'], 'single');
+    const ruleId = await activeRule(['s1'], 'single', {task:{templateVersionId:draft.id,notifyOnMatch:true}});
+    const alerts=async()=> (await query("SELECT Id,RecipientId,ReferenceModel,ReferenceId FROM dbo.Notifications WHERE ReferenceModel='RulesetV2'")).recordset;
     const execute = (requestId, id = ruleId) => rules.execute({ actorId: 'admin', ruleId: id,
       input: { requestId, expectedRevision: 3, expectedVersion: 1 } });
     const tasks = async () => (await pool.request().input('version', sql.VarChar(50), draft.id)
@@ -442,8 +447,11 @@ test('manual and scheduled rules create exact catalog tasks for selected sellers
     const configured = await rules.detail({ actorId: 'admin', ruleId });
     await verifyRoutingPreview({ rules, config: configured.published.config, query, permissions });
     assert.deepEqual(await tasks(), [], 'preview and lifecycle approval create no task');
+    assert.equal((await alerts()).length,0,'preview and approval create no alert');
     const first = await execute('first');
     assert.equal(first.status, 'SUCCEEDED');
+    assert.deepEqual(first.metadata.alert,{status:'CREATED',recipient:'RUN_ACTOR',notificationId:first.id});
+    assert.deepEqual(await alerts(),[{Id:first.id,RecipientId:'admin',ReferenceModel:'RulesetV2',ReferenceId:ruleId}]);
     assert.deepEqual([first.matched, first.unmatched, first.unknown], [1, 1, 1]);
     const assigned = await tasks();
     assert.equal(assigned.length, 1);
@@ -468,6 +476,7 @@ test('manual and scheduled rules create exact catalog tasks for selected sellers
     await assert.rejects(rules.getRunItems({ actorId: 'reader', ruleId, runId: first.id }), { status: 403 });
 
     assert.equal((await execute('first')).id, first.id);
+    assert.equal((await alerts()).length,1,'exact replay does not send another alert');
     const repeated = await execute('same-incident');
     assert.equal(repeated.status, 'SUCCEEDED');
     const reused = await linkedItem(repeated.id);
@@ -478,10 +487,46 @@ test('manual and scheduled rules create exact catalog tasks for selected sellers
     assert.equal((await execute('still-affected')).matched, 1);
     assert.equal((await tasks()).length, 1);
     await query("UPDATE dbo.Asins SET StockLevel=9 WHERE Id='a1'");
-    assert.equal((await execute('recovered')).matched, 0);
+    const beforeRecovery=(await alerts()).length;
+    const recovered=await execute('recovered');
+    assert.equal(recovered.matched,0);
+    assert.equal(recovered.metadata.alert.status,'NO_MATCH');
+    assert.equal((await alerts()).length,beforeRecovery);
     await query("UPDATE dbo.Asins SET StockLevel=0 WHERE Id='a1'");
     assert.equal((await execute('new-incident')).matched, 1);
     assert.equal((await tasks()).length, 2);
+
+    // A standalone alert is available without Tasks grants and never creates a task.
+    const alertConfig={name:'Stock alert',source:'AMAZON_CATALOG',sellerIds:['s1'],
+      condition:{field:'stock',operator:'eq',value:0},action:'SEND_ALERT'};
+    const alertRule=await rules.mutate({actorId:'reader',kind:'CREATE',input:{requestId:'alert-draft',expectedRevision:0,config:alertConfig}});
+    for(const [kind,revision] of [['PUBLISH',1],['ACTIVATE',2]]) await rules.mutate({actorId:'reader',ruleId:alertRule.id,kind,
+      input:{requestId:'alert-'+kind,expectedRevision:revision}});
+    const taskCount=(await tasks()).length,alertCount=(await alerts()).length;
+    await rules.preview({actorId:'reader',input:alertConfig});
+    assert.equal((await alerts()).length,alertCount);
+    const alertRequest={actorId:'reader',ruleId:alertRule.id,input:{requestId:'alert-run',expectedRevision:3,expectedVersion:1}};
+    const alertRun=await rules.execute(alertRequest);
+    assert.equal(alertRun.status,'SUCCEEDED');
+    assert.equal(alertRun.metadata.alert.notificationId,alertRun.id);
+    assert.equal((await tasks()).length,taskCount);
+    assert.equal((await alerts()).length,alertCount+1);
+    assert.ok((await alerts()).some(row=>row.Id===alertRun.id&&row.RecipientId==='reader'));
+    assert.equal((await rules.execute(alertRequest)).id,alertRun.id);
+    assert.equal((await alerts()).length,alertCount+1);
+    const alertItems=await rules.getRunItems({actorId:'reader',ruleId:alertRule.id,runId:alertRun.id});
+    assert.equal(alertItems.items.find(item=>item.verdict==='MATCHED').action,'SEND_ALERT');
+    assert.ok(alertItems.items.every(item=>!item.taskId));
+    await assert.rejects(rules.execute({...alertRequest,actorId:'worker'}),{status:403});
+    // Force failure after notification insertion: the transaction must leave
+    // neither a notification nor any partial product receipts behind.
+    await query("CREATE TRIGGER dbo.TR_TestAlertRollback ON dbo.RulesV2RunItems AFTER INSERT AS THROW 54158,'Test alert rollback',1;");
+    try {
+      const rejected=await rules.execute({...alertRequest,input:{...alertRequest.input,requestId:'alert-rollback'}});
+      assert.equal(rejected.status,'FAILED');
+      assert.equal((await alerts()).length,alertCount+1);
+      assert.equal((await rules.getRunItems({actorId:'reader',ruleId:alertRule.id,runId:rejected.id})).pagination.total,0);
+    }finally{await query('DROP TRIGGER dbo.TR_TestAlertRollback');}
 
     const multi = await activeRule(['s1','s2'], 'multi');
     const multiVersion = (await rules.detail({ actorId: 'admin', ruleId: multi })).published;

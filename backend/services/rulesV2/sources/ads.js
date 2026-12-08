@@ -19,7 +19,9 @@ const ratios = {
   TacosPct: { label: 'Total advertising cost of sales (%)', numerator: 'Spend', denominator: 'TotalSales', factor: 100 },
   Roas: { label: 'Return on ad spend', numerator: 'Sales', denominator: 'Spend', factor: 1 },
   CtrPct: { label: 'Click-through rate (%)', numerator: 'Clicks', denominator: 'Impressions', factor: 100 },
-  CvrPct: { label: 'Conversion rate (%)', numerator: 'Conversions', denominator: 'Clicks', factor: 100 }
+  CvrPct: { label: 'Conversion rate (%)', numerator: 'Conversions', denominator: 'Clicks', factor: 100 },
+  Cpc: { label: 'Cost per click (INR)', numerator: 'Spend', denominator: 'Clicks', factor: 1 },
+  CostPerOrder: { label: 'Ad cost per order (INR)', numerator: 'Spend', denominator: 'Orders', factor: 1 }
 };
 
 const facts = `

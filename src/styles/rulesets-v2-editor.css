@@ -193,3 +193,14 @@
   border-radius: 0.375rem;
 }
 .rs7-assignment-group summary { cursor: pointer; overflow-wrap: anywhere; }
+
+.rs15-metric-catalog{border:1px solid var(--bc-border-default,#dce3ee);border-radius:8px;padding:10px;margin-bottom:14px}
+.rs15-metric-catalog summary{cursor:pointer;font-weight:650}
+.rs15-metric-catalog label{display:grid;gap:4px;margin-top:10px}
+.rs15-metric-catalog p{font-size:12px;line-height:1.5}
+.rs15-metric-list{max-height:280px;overflow:auto;overscroll-behavior:contain}
+.rs15-metric-list h4{font-size:12px;margin:12px 0 5px}
+.rs15-metric-list button{display:flex;width:100%;justify-content:space-between;align-items:center;gap:8px;text-align:left;margin:3px 0;white-space:normal;overflow-wrap:anywhere}
+.rs15-metric-list button small{font-size:10px;flex-shrink:0}
+.rs15-alert-option{display:flex!important;gap:8px;align-items:center;margin-top:10px}
+.rs15-alert-option input[type=checkbox]{width:auto}

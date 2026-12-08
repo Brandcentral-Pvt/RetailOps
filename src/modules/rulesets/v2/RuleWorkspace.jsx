@@ -26,7 +26,7 @@ const SUMMARY_ITEMS = [
   ['total','ALL','All rules'], ['active','ACTIVE','Active'], ['paused','PAUSED','Paused'],
   ['draft','DRAFT','Drafts'], ['needsPublication','UNPUBLISHED','Needs publication'],
 ];
-const actionName = action => action === 'CREATE_TASK' ? 'Employee tasks' : action === 'REPORT' ? 'Report' : 'Unavailable';
+const actionName = action => action === 'CREATE_TASK' ? 'Employee tasks' : action === 'SEND_ALERT' ? 'In-app alert' : action === 'REPORT' ? 'Report' : 'Unavailable';
 const sourceName = (sources, key) => sources.find(source => source.key === key)?.label || 'Source unavailable';
 
 function RuleSummary({summary, status, onStatus, loading}) {

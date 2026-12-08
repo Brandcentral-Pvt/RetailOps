@@ -6,6 +6,7 @@ const { conflict } = require('./lifecycle');
 const { MAX_ATTEMPTS } = require('./runStore');
 const { canManageRuleTasks } = require('./ruleTasks');
 const { pagination } = require('../tasks/corePersistence');
+const { sendsAlert } = require('./actions');
 
 const missing = () => Object.assign(new Error('Run not found.'), { status: 404 });
 const corrupt = () => Object.assign(new Error('Stored rule execution identity is inconsistent.'), {
@@ -53,13 +54,14 @@ function classifyFailure(error) {
     return { code: error.code, retryable: false };
   }
   if (error.status === 400) return { code: 'RULES_INVALID_INPUT', retryable: false };
+  if (error.code === 'RULES_ALERT_UNAVAILABLE') return { code:error.code, retryable:true };
   if (error.status === 503 || error.number === 1205 || error.code === 'ETIMEOUT') {
     return { code: 'RULES_TEMPORARILY_UNAVAILABLE', retryable: true };
   }
   return { code: 'RULES_EXECUTION_ERROR', retryable: false };
 }
 
-function makeExecution({ sql, db, authorize, portfolio, planAssigned, allowedSources, loadRule, loadVersion, store, evaluateRun, ruleTasks, automatic, generateId = randomUUID }) {
+function makeExecution({ sql, db, authorize, portfolio, planAssigned, allowedSources, loadRule, loadVersion, store, evaluateRun, ruleTasks, ruleAlerts, automatic, generateId = randomUUID }) {
   async function context(tx, actorId, ruleId, write) {
     const user = await authorize(tx, actorId, write);
     await store.ready(tx);
@@ -152,6 +154,10 @@ function makeExecution({ sql, db, authorize, portfolio, planAssigned, allowedSou
         }
         throw cause;
       }
+    }
+    if (sendsAlert(config)) {
+      outcome.metadata.alert = await ruleAlerts.deliver(tx, {user,run,config,matched:outcome.matched});
+      if (config.action === 'SEND_ALERT') outcome.alertOnly = true;
     }
     const completed = await store.complete(tx, run.id, token, outcome);
     if (!completed) throw corrupt();

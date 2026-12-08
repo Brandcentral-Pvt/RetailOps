@@ -19,7 +19,7 @@ function commandDescription(kind, rule) {
   if (kind === 'pause') return 'Pause this rule. Its automatic trigger will need fresh approval after reactivation.';
   if (kind === 'retry') return 'Retry the original run with its saved version and request ID.';
   return 'Run published version ' + rule.publishedVersion + ' now. ' + (rule.published?.config.action === 'CREATE_TASK'
-    ? 'Matching products can create employee tasks.' : 'The results will be saved in run history.');
+    ? 'Matching products can create employee tasks.' + (rule.published.config.task?.notifyOnMatch ? ' An in-app alert may also be sent.' : '') : rule.published?.config.action==='SEND_ALERT' ? 'One in-app alert will be sent if products match.' : 'The results will be saved in run history.');
 }
 
 function SavedPreview({ version, source, api, onDenied }) {
