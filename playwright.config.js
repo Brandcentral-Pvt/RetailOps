@@ -22,7 +22,9 @@ export default defineConfig({
   },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 960 } } }],
   webServer: {
-    command: 'npm run dev -- --host 127.0.0.1 --port 5173 --strictPort',
+    command: process.env.PLAYWRIGHT_PRODUCTION_PREVIEW === 'true'
+      ? 'npm run preview -- --host 127.0.0.1 --port 5173 --strictPort'
+      : 'npm run dev -- --host 127.0.0.1 --port 5173 --strictPort',
     url: 'http://127.0.0.1:5173/login',
     reuseExistingServer: !process.env.CI,
     timeout: 60_000,

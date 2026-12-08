@@ -1,0 +1,319 @@
+import { test, expect } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+
+const fixtureName = 'Stock exceptions for Delhi';
+const asin = 'B0RS070001';
+const product = { asin, catalogId:'item-1', sellerId:'seller-1', sellerName:'Delhi Retail', sku:'DELHI-100', stock:0, brand:'Acme' };
+const config = { name:fixtureName, source:'AMAZON_CATALOG', sellerIds:['seller-1'], action:'CREATE_TASK',
+  task:{templateVersionId:'template-v2'}, condition:{field:'stock',operator:'eq',value:0} };
+const schema = {
+  sources:[{key:'AMAZON_CATALOG',label:'Amazon catalog',temporal:'current',marketplace:'amazon.in',
+    fields:{stock:{type:'number',label:'Recorded stock'},brand:{type:'text',label:'Brand'}}}],
+  operators:{number:['eq','lt','between','present'],text:['eq','contains','present']}, actions:['REPORT','CREATE_TASK'],
+  limits:{sellers:100,rows:10000,sample:100},
+  automaticDispatch:{enabled:true,kinds:['SCHEDULE','POST_SYNC'],postSyncSource:'AMAZON_CATALOG',postSyncSellerLimit:1,maxCalendarDays:90},
+};
+const version = {version:1,config};
+const initialRule = {id:'rule-1',name:fixtureName,revision:3,state:'ACTIVE',draftVersion:1,publishedVersion:1,
+  draft:version,published:version,updatedAtUtc:'2026-12-01T05:00:00Z'};
+const run = {id:'run-1',ruleId:'rule-1',status:'SUCCEEDED',requestId:'run-request-1',version:1,revision:3,
+  source:'AMAZON_CATALOG',createdAtUtc:'2026-12-02T05:00:00Z',evaluated:3,matched:1,unmatched:1,unknown:1};
+const calendar = {id:'cal-1',name:'India business days',revision:7,timeZone:'Asia/Kolkata',
+  definition:{startLocal:'09:00',endLocal:'18:00',workdays:[1,2,3,4,5]}};
+const rulesPath = '/api/rulesets-v2/rules';
+
+async function mockApi(page, {manager=true, draft=false}={}) {
+  const permissions = ['rules_view','asinmanager_view','tasks_view',...(manager ? ['rules_manage','tasks_manage'] : [])];
+  const actor = {Id:'author',_id:'author',firstName:'Rule',lastName:'Operator',role:{name:manager ? 'admin' : 'brand_manager'},permissions};
+  const state = {calls:[],binding:null,rule:structuredClone(initialRule),deny:false,failCreate:false,failRun:false};
+  if (draft) Object.assign(state.rule,{state:'DRAFT',revision:1,published:null,publishedVersion:null});
+  await page.addInitScript(actor => {
+    localStorage.setItem('authToken','rs07-browser-contract');
+    localStorage.setItem('user',JSON.stringify(actor));
+    localStorage.setItem('retailops_onboarding_complete','true');
+    sessionStorage.setItem('landing.myday','1');
+  },actor);
+  await page.route('**/socket.io/**',route=>route.abort());
+  await page.route('**/api/**',async route => {
+    const request=route.request(), url=new URL(request.url()), path=url.pathname, method=request.method();
+    const body = request.postData() ? request.postDataJSON() : null;
+    state.calls.push({path,method,body,query:Object.fromEntries(url.searchParams)});
+    const respond = (data,status=200) => route.fulfill({status,contentType:'application/json',
+      body:JSON.stringify({success:status<400,data,...(status>=400 && {error:status===403 ? 'Permission revoked' : 'Response unavailable'})})});
+    const paged = (collection,rows,total=rows.length) => ({[collection]:rows,pagination:{
+      page:Number(url.searchParams.get('page')||1),limit:Number(url.searchParams.get('limit')||25),total}});
+    if (path === '/api/auth/me') return respond(actor);
+    if (path.startsWith('/api/rulesets-v2/') && state.deny) return respond(null,403);
+    if (path === '/api/rulesets-v2/schema') {
+      if (manager) return respond(schema);
+      const {automaticDispatch, ...readOnly} = schema;
+      return respond({...readOnly,actions:['REPORT']});
+    }
+    if (path.startsWith('/api/rulesets-v2/options/')) {
+      const kind=path.split('/').pop();
+      const rows={sellers:[{id:'seller-1',name:'Delhi Retail'}],templates:[{id:'template-v2',name:'Restock check',version:2}],baselines:[]}[kind];
+      return respond(paged(kind,rows));
+    }
+    if (path === '/api/rulesets-v2/preview') return respond({...run,sample:[product]});
+    if (path===rulesPath && method==='GET') return respond(paged('rules',[state.rule]));
+    if (path===rulesPath && method==='POST') {
+      if (state.failCreate) {state.failCreate=false;return respond(null,503);}
+      state.rule={id:'new-rule',state:'DRAFT',revision:1,draftVersion:1,publishedVersion:null,
+        published:null,name:body.config.name,draft:{version:1,config:body.config}};
+      return respond({id:state.rule.id,state:'DRAFT',revision:1,draftVersion:1,publishedVersion:null});
+    }
+    const rulePath=rulesPath+'/'+state.rule.id, suffix=path.slice(rulePath.length);
+    if (path===rulePath) return respond(state.rule);
+    if (path.startsWith(rulePath+'/')) {
+      if (['/publish','/activate','/pause','/draft'].includes(suffix) && method==='POST') {
+        state.rule.revision++;
+        if (suffix==='/publish') Object.assign(state.rule,{published:state.rule.draft,publishedVersion:state.rule.draftVersion,state:'PAUSED'});
+        if (suffix==='/activate') state.rule.state='ACTIVE';
+        if (suffix==='/pause') state.rule.state='PAUSED';
+        if (suffix==='/draft') {
+          state.rule.draftVersion++;
+          Object.assign(state.rule,{draft:{version:state.rule.draftVersion,config:body.config},name:body.config.name});
+        }
+        return respond({id:state.rule.id,state:state.rule.state,revision:state.rule.revision,
+          draftVersion:state.rule.draftVersion,publishedVersion:state.rule.publishedVersion});
+      }
+      if (suffix==='/history') return respond(paged('events',[{revision:1,event:'CREATE',actorId:'author',
+        createdAtUtc:initialRule.updatedAtUtc,details:{draftVersion:1}}]));
+      if (suffix==='/versions/1') return respond(version);
+      if (suffix==='/runs' && method==='GET') return respond(paged('runs',[run]));
+      if (suffix==='/runs' && method==='POST') {
+        if (state.failRun) {state.failRun=false;return respond(null,503);}
+        return respond(run);
+      }
+      if (suffix==='/runs/run-1') return respond(run);
+      if (suffix==='/runs/run-1/items') return respond(paged('items',[{...product,ordinal:1,verdict:'MATCHED',
+        evidence:{stock:0,brand:'Acme'},taskId:'task-1',taskDisposition:'CREATED'}]));
+      if (suffix==='/trigger' && method==='GET') return respond({binding:state.binding,dispatchEnabled:true,ruleApprovalCurrent:true});
+      if (suffix==='/trigger' && method==='PUT') {
+        if (body.expectedRevision!==state.rule.revision || body.expectedGeneration!==(state.binding?.generation ?? 0)) return respond(null,409);
+        state.binding={config:body.trigger,enabled:true,generation:body.expectedGeneration+1,version:body.expectedVersion};
+        return respond(state.binding);
+      }
+      if (suffix==='/trigger/stop') {
+        if (body.expectedGeneration!==state.binding?.generation) return respond(null,409);
+        state.binding={...state.binding,enabled:false,generation:state.binding.generation+1};
+        return respond(state.binding);
+      }
+      if (suffix==='/trigger/occurrences') return respond(paged('occurrences',state.binding?.enabled ? [{
+        id:'occ-1',atUtc:run.createdAtUtc,runId:run.id,attempts:1,status:'SUCCEEDED',generation:state.binding.generation,
+      }] : []));
+    }
+    if (path==='/api/tasks-workspace/r4/calendars') return respond(paged('calendars',[calendar]));
+    if (path==='/api/tasks-workspace/r4/calendars/cal-1') return respond(calendar);
+    if (path==='/api/tasks-workspace/detail/tasks/task-1') return respond({
+      mode:'management',task:{id:'task-1',profileKey:'MANAGEMENT_REQUEST',title:'Review the Delhi stock exception',status:'ASSIGNED',priority:'P2'},
+      template:{id:'restock',versionId:'template-v2',version:2,sourceTaskId:'DLY-009',name:'Restock check'},
+      sellers:[{id:'seller-1',name:'Delhi Retail'}],activities:[],ruleItems:[{catalogId:product.catalogId,asin,sku:product.sku,sellerName:product.sellerName}],
+      canUpdate:false,workflowAvailable:false});
+    if (path.startsWith('/api/rulesets-v2/')) return respond(null,404);
+    return respond(path.endsWith('/status') ? {enabled:false} : []);
+  });
+  return state;
+}
+
+const button=(page,name)=>page.getByRole('button',{name,exact:true});
+const requests=(state,suffix,method)=>state.calls.filter(c=>c.path.endsWith(suffix)&&c.method===method);
+async function fitsViewport(page) {
+  const width = await page.locator('.rs7-workspace').evaluate(node => {
+    const bounds=node.getBoundingClientRect();
+    return {left:bounds.left,right:bounds.right,viewport:document.documentElement.clientWidth,
+      page:document.documentElement.scrollWidth};
+  });
+  expect(width.left).toBeGreaterThanOrEqual(-1);
+  expect(width.right).toBeLessThanOrEqual(width.viewport+1);
+  expect(width.page).toBeLessThanOrEqual(width.viewport+1);
+}
+
+async function checkAccessibility(page) {
+  const report=await new AxeBuilder({page}).include('.rs7-workspace')
+    .withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze();
+  expect(report.violations.map(rule=>({id:rule.id, targets:rule.nodes.map(node=>node.target)}))).toEqual([]);
+}
+
+test('desktop author chooses sellers, groups and a template, previews, and retries the same draft',async({page},testInfo)=>{
+  const state=await mockApi(page); state.failCreate=true;
+  await page.goto('/rule-sets');
+  await expect(page.getByRole('link',{name:fixtureName})).toBeVisible();
+  await expect(page.getByRole('link',{name:'Automatic task rules'})).toHaveAttribute('href',/view=task-automation/);
+  await button(page,'Create rule').click();
+  await page.getByLabel('Rule name').fill('Stock and brand review');
+  await button(page,'Choose sellers').click();
+  await page.getByRole('checkbox',{name:'Delhi Retail'}).check();
+  await button(page,'Close choices').click();
+  await page.getByLabel('Condition field').selectOption('stock');
+  await page.getByLabel('Condition value').fill('0');
+  await button(page,'Add group').click();
+  const group=page.getByRole('group',{name:'Condition group 2',exact:true});
+  await group.getByLabel('Match conditions').selectOption('ANY');
+  await group.getByLabel('Condition field').selectOption('brand');
+  await group.getByLabel('Comparison').selectOption('contains');
+  await group.getByLabel('Condition value').fill('Acme');
+  await page.getByLabel('Action',{exact:true}).selectOption('CREATE_TASK');
+  await button(page,'Choose task template').click();
+  await page.getByRole('radio',{name:'Restock check (version 2)'}).check();
+  await button(page,'Preview matches').click();
+  await expect(page.getByRole('region',{name:'Preview results'}).getByText(asin)).toBeVisible();
+  await expect(page.getByText('Showing 1 of 1 matching products.')).toBeVisible();
+  await fitsViewport(page);
+  await checkAccessibility(page);
+  await page.screenshot({path:testInfo.outputPath('desktop-rule-editor.png'),fullPage:true});
+  await button(page,'Save draft').click();
+  await button(page,'Retry same save').click();
+  await expect(page.getByRole('heading',{name:'Stock and brand review'})).toBeVisible();
+  const writes=requests(state,'/rules','POST').map(r=>r.body);
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toEqual(writes[0]);
+  expect(writes[0].expectedRevision).toBe(0);
+  expect(writes[0].config).toEqual({...config,name:'Stock and brand review',condition:{mode:'ALL',children:[
+    {field:'stock',operator:'eq',value:0},{mode:'ANY',children:[{field:'brand',operator:'contains',value:'Acme'}]}]}});
+  expect(requests(state,'/preview','POST')[0].body).toEqual(writes[0].config);
+});
+
+test('publish, activate and run require confirmation and a failed acknowledgement reuses the command',async({page})=>{
+  const state=await mockApi(page,{draft:true}); state.failRun=true;
+  await page.goto('/rule-sets?rule=rule-1');
+  await button(page,'Publish version').click();
+  expect(requests(state,'/publish','POST')).toHaveLength(0);
+  await button(page,'Confirm publish').click();
+  await button(page,'Activate rule').click();
+  await button(page,'Confirm activation').click();
+  await button(page,'Run now').click();
+  expect(requests(state,'/runs','POST')).toHaveLength(0);
+  await button(page,'Confirm run').click();
+  await button(page,'Retry same request').click();
+  const results=page.getByRole('region',{name:'Run results'});
+  await expect(results.getByText(asin)).toBeVisible();
+  expect(requests(state,'/publish','POST')[0].body.expectedRevision).toBe(1);
+  expect(requests(state,'/activate','POST')[0].body.expectedRevision).toBe(2);
+  const submitted=requests(state,'/runs','POST').map(r=>r.body);
+  expect(submitted).toHaveLength(2);
+  expect(submitted[1]).toEqual(submitted[0]);
+  expect(submitted[0]).toMatchObject({expectedVersion:1,expectedRevision:3});
+  await results.getByText('View values').click();
+  await expect(results.getByText('Acme')).toBeVisible();
+  await results.getByRole('button',{name:'Open task'}).click();
+  const modal=page.getByRole('dialog');
+  await expect(modal.getByRole('heading',{name:'Review the Delhi stock exception'})).toBeVisible();
+  const assigned=modal.getByRole('table',{name:'ASINs and SKUs assigned to this task'});
+  await expect(assigned.getByRole('cell',{name:asin})).toBeVisible();
+  await expect(assigned.getByRole('cell',{name:product.sku})).toBeVisible();
+  expect(requests(state,'/detail/tasks/task-1','GET').at(-1).query.mode).toBe('management');
+  await page.keyboard.press('Escape');
+  await expect(modal).not.toBeVisible();
+  await button(page,'Change history').click();
+  await button(page,'View version 1').click();
+  await expect(page.getByRole('region',{name:'Saved version 1'})).toContainText(fixtureName);
+  await button(page,'Pause rule').click();
+  await button(page,'Confirm pause').click();
+  await expect(button(page,'Activate rule')).toBeVisible();
+});
+
+test('a manager reviews, replaces and stops automatic runs with current rule and calendar versions',async({page})=>{
+  const state=await mockApi(page);
+  await page.goto('/rule-sets?rule=rule-1');
+  await button(page,'Automation').click();
+  await button(page,'Set up automatic runs').click();
+  await page.getByLabel('Run this rule').selectOption('POST_SYNC');
+  await button(page,'Review trigger').click();
+  expect(requests(state,'/trigger','PUT')).toHaveLength(0);
+  await button(page,'Approve trigger').click();
+  await expect(button(page,'Change trigger')).toBeVisible();
+  expect(requests(state,'/trigger','PUT')[0].body).toEqual({
+    expectedGeneration:0,expectedVersion:1,expectedRevision:3,trigger:{kind:'POST_SYNC'}});
+  await button(page,'Change trigger').click();
+  await page.getByLabel('Run this rule').selectOption('SCHEDULE');
+  await page.getByLabel('Business calendar').selectOption('cal-1');
+  await page.getByLabel('Frequency').selectOption('TWICE_WEEKLY');
+  await page.getByLabel('Monday',{exact:true}).check();
+  await page.getByLabel('Friday',{exact:true}).check();
+  await page.getByLabel('Local run time').fill('10:15');
+  const startDate=await page.getByLabel('Start date',{exact:true}).inputValue();
+  const endDate=await page.getByLabel('End date',{exact:true}).inputValue();
+  await button(page,'Review trigger').click();
+  const confirm=page.getByRole('group',{name:'Confirm trigger approval'});
+  await expect(confirm).toContainText('Monday and Friday');
+  await expect(confirm).toContainText('Asia/Kolkata');
+  await confirm.getByRole('button',{name:'Approve trigger'}).click();
+  await expect(button(page,'Change trigger')).toBeVisible();
+  expect(requests(state,'/trigger','PUT')[1].body).toEqual({expectedGeneration:1,expectedVersion:1,expectedRevision:3,
+    trigger:{kind:'SCHEDULE',frequency:'TWICE_WEEKLY',calendarId:'cal-1',calendarRevision:7,weekdays:[1,5],
+      localTime:'10:15',startDate,endDate,graceMinutes:30,missedRun:'SKIP'}});
+  await button(page,'View run').click();
+  await expect(page.getByRole('region',{name:'Run results'}).getByText(asin)).toBeVisible();
+  await button(page,'Automation').click();
+  await button(page,'Stop trigger').click();
+  expect(requests(state,'/trigger/stop','POST')).toHaveLength(0);
+  await button(page,'Confirm stop').click();
+  await expect(page.getByText('The trigger is stopped.')).toBeVisible();
+  expect(requests(state,'/trigger/stop','POST')[0].body).toEqual({expectedGeneration:2});
+});
+
+test('a second manager pausing a rule invalidates an open trigger approval',async({page})=>{
+  const state=await mockApi(page);
+  await page.goto('/rule-sets?rule=rule-1');
+  await button(page,'Automation').click();
+  await button(page,'Set up automatic runs').click();
+  await button(page,'Review trigger').click();
+  await expect(page.getByRole('heading',{name:'Approve this trigger?'})).toBeFocused();
+  state.rule.revision++;
+  state.rule.state='PAUSED';
+  await button(page,'Approve trigger').click();
+  await expect(button(page,'Activate rule')).toBeVisible();
+  await expect(button(page,'Set up automatic runs')).toHaveCount(0);
+  expect(requests(state,'/trigger','PUT')).toHaveLength(1);
+  expect(state.binding).toBeNull();
+});
+
+test('a read-only user can inspect a run and loses access to loaded evidence on revocation',async({page})=>{
+  const state=await mockApi(page,{manager:false});
+  await page.goto('/rule-sets');
+  await expect(page.getByRole('link',{name:fixtureName})).toBeVisible();
+  await expect(button(page,'Create rule')).toHaveCount(0);
+  await page.getByRole('link',{name:fixtureName}).click();
+  await expect(page.getByRole('heading',{name:fixtureName})).toBeVisible();
+  for (const command of ['Edit draft','Run now','Pause rule','Automation']) await expect(button(page,command)).toHaveCount(0);
+  await button(page,'Runs').click();
+  await button(page,'View results').click();
+  await expect(page.getByText(asin,{exact:true})).toBeVisible();
+  state.deny=true;
+  await button(page,'Refresh result').click();
+  await expect(page.getByRole('heading',{name:'Rule access unavailable'})).toBeVisible();
+  await expect(page.getByText(asin,{exact:true})).toHaveCount(0);
+  await expect(page.getByText(fixtureName,{exact:true})).toHaveCount(0);
+  expect(requests(state,'/trigger','GET')).toHaveLength(0);
+  state.deny=false;
+  await page.goto('/rule-sets?mode=new');
+  await expect(page.getByRole('heading',{name:'Rule access unavailable'})).toBeVisible();
+  await expect(page.getByLabel('Rule name')).toHaveCount(0);
+});
+
+test('mobile list, editor and run evidence fit the viewport and support keyboard navigation',async({page},testInfo)=>{
+  await page.setViewportSize({width:390,height:844});
+  await mockApi(page);
+  await page.goto('/rule-sets');
+  const link=page.getByRole('link',{name:fixtureName});
+  await expect(link).toBeVisible();
+  await fitsViewport(page);
+  await checkAccessibility(page);
+  await page.screenshot({path:testInfo.outputPath('mobile-rules-list.png'),fullPage:true});
+  await link.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading',{name:fixtureName})).toBeVisible();
+  await button(page,'Edit draft').click();
+  await expect(page.getByLabel('Rule name')).toHaveValue(fixtureName);
+  await expect(page.getByRole('list',{name:'Selected sellers'})).toContainText('Delhi Retail');
+  await fitsViewport(page);
+  await checkAccessibility(page);
+  await page.getByLabel('Rule name').fill('Edited stock review');
+  await button(page,'Save draft').click();
+  await expect(page.getByRole('heading',{name:'Edited stock review'})).toBeVisible();
+  await button(page,'Runs').click();
+  await button(page,'View results').click();
+  await expect(page.getByText(asin,{exact:true})).toBeVisible();
+  await fitsViewport(page);
+});

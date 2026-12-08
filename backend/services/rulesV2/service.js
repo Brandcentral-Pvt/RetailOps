@@ -16,8 +16,8 @@ function accessibleSources(user) {
 function makeService({ sql, getPool, resolveAccessProfile, dispatchClock }) {
   const access = makeAccess({ sql, resolveAccessProfile, security, explicitSeller, id: contract.id });
   const { makeRuleTasks, canManageRuleTasks, PROFILES, BATCH_SIZE } = require('./ruleTasks');
-  const ruleTasks = makeRuleTasks({ incidents: require('./taskIncidents').makeTaskIncidents(sql),
-    admission: require('./taskAdmission').makeTaskAdmission({ sql, getPool, security, explicitSeller, resolveAccessProfile }) });
+  const admission = require('./taskAdmission').makeTaskAdmission({ sql, getPool, security, explicitSeller, resolveAccessProfile });
+  const ruleTasks = makeRuleTasks({ incidents: require('./taskIncidents').makeTaskIncidents(sql), admission });
   const db = makePersistence({ sql, getPool, generateId: () => require('node:crypto').randomUUID() });
 
   async function authorize(tx, actorId, write) {
@@ -93,6 +93,7 @@ function makeService({ sql, getPool, resolveAccessProfile, dispatchClock }) {
     loadRule: loadExecutionRule, loadVersion, store: require('./runStore').makeRunStore(sql),
     evaluateRun: catalog.evaluateRun, ruleTasks, automatic: { fence, attachRun: dispatchStore.attachRun, finish: dispatchStore.finish } });
   const tick = require('./automaticRuntime').makeTick({ db, store: dispatchStore, execute: executeAutomatic, enabled: dispatchEnabled });
-  return { schema, preview, ...repository, ...execution, ...dispatch, tick };
+  const listOptions = require('./editorOptions').makeEditorOptions({ db, sql, authorize, taskAdmission: admission });
+  return { schema, preview, listOptions, ...repository, ...execution, ...dispatch, tick };
 }
 module.exports = { makeService };

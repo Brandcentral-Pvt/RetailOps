@@ -12,6 +12,7 @@ const {calendarDefinition,calendarHash}=require('./r4CalendarPlanner');
 const guided=require('./guidedActivityPolicy');
 const routingPolicy=require('./r25RoutingPolicy');
 const r25Scope=require('./r25Scope');
+const {PROFILES: ruleProfiles}=require('./ruleTaskScope');
 const engines={R4:['managementR4','makeManagementR4'],R5:['r5BuyBoxService','makeBuyBoxR5'],R6:['r6OosService','makeOosR6'],R7:['r7AspService','makeAspR7'],R8:['r8CasesCommunicationsService','makeR8'],R9:['r9DfService','makeDfR9'],R10:['r10PoService','makePoR10'],R11:['r11ListingService','makeListingR11'],R12:['r12PerformanceService','makePerformanceR12'],R13:['r13ReportService','makeReportR13']};
 const uid=()=>randomUUID().replace(/-/g,'').slice(0,24);
 const own=(v,keys,label)=>{if(!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).some(k=>!keys.includes(k)))throw invalid('Invalid '+label+' fields.');return v;};
@@ -90,19 +91,68 @@ function makeCreation(deps){
   }
   return {row,definition,profile};
  }
- async function list({actorId,page=1,limit=25,search=''}){
-  const p=pagination(page,limit);
-  if(typeof search!=='string'||search.length>100)throw invalid('Invalid template search.');
-  return db.transaction(async tx=>{
-   const u=await manager(tx,actorId),keys=profiles.filter(p=>env[p.flag]==='true'&&p.permissions.every(k=>grant(u,k))).map(p=>p.profileKey);
-   const request=()=>tx.request().input('profiles',sql.NVarChar(sql.MAX),JSON.stringify(keys)).input('search',sql.NVarChar(100),search.trim());
-   const from=" FROM dbo.PemsTaskTemplateVersions v JOIN dbo.PemsTaskTemplates t ON t.Id=v.TemplateId JOIN dbo.PemsTaskTemplateProfiles p ON p.TemplateId=t.Id AND p.ProfileKey=v.ProfileKey "+
-    "WHERE v.Status='PUBLISHED' AND v.ContractSchemaVersion=1 AND t.IsActive=0 AND t.AutoAssign=0 AND t.RetiredAt IS NULL AND ISNULL(JSON_VALUE(v.DefinitionJson,'$.oneOff'),'false')<>'true' "+
-    "AND JSON_VALUE(v.DefinitionJson,'$.policy.schedule.frequency')='MANUAL' AND (JSON_VALUE(v.DefinitionJson,'$.policy.assignment.strategy')='EXPLICIT' AND JSON_VALUE(v.DefinitionJson,'$.policy.review.reviewerId') IS NOT NULL OR JSON_VALUE(v.DefinitionJson,'$.policy.review.routing')='SUPERVISOR') AND v.ProfileKey IN(SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@profiles)) AND (@search='' OR CHARINDEX(@search,t.Name)>0 OR CHARINDEX(@search,JSON_VALUE(v.DefinitionJson,'$.name'))>0)";
-   const total=(await request().query("SELECT COUNT_BIG(*) total"+from)).recordset[0].total;
-   const rows=(await request().input('skip',sql.Int,p.skip).input('take',sql.Int,p.limit).query("SELECT v.Id,v.TemplateId,v.ProfileKey,v.DefinitionJson,v.DefinitionHash,v.VersionNumber"+from+" ORDER BY t.Name,v.VersionNumber DESC,v.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;")).recordset;
-   return {templates:rows.map(r=>{const d=checked(r);return {id:r.Id,templateId:r.TemplateId,profileKey:r.ProfileKey,version:r.VersionNumber,name:d.name,priority:d.priority,description:d.description,criteria:d.policy.completion?.criteria,minimumEvidence:d.policy.evidence?.minimumCount||0,activities:d.activities.length,scope:routingPolicy.internal(d.policy)?'TEAM':'SELLER',dynamicRouting:routingPolicy.dynamic(d.policy)};}),pagination:{page,limit,total:Number(total)}};
+ async function listInTransaction(tx, { actorId, page = 1, limit = 25, search = '', ids = null }, forRules = false) {
+  const { skip } = pagination(page, limit);
+  if (typeof search !== 'string' || search.length > 100) throw invalid('Invalid template search.');
+  const user = await manager(tx, actorId);
+  const keys = profiles.filter(profile =>
+    env[profile.flag] === 'true' && profile.permissions.every(key => grant(user, key))
+    && (!forRules || ruleProfiles.includes(profile.profileKey))).map(profile => profile.profileKey);
+  const request = tx.request()
+    .input('profiles', sql.NVarChar(sql.MAX), JSON.stringify(keys))
+    .input('search', sql.NVarChar(100), search.trim())
+    .input('skip', sql.Int, skip).input('take', sql.Int, limit);
+
+  let from = `FROM dbo.PemsTaskTemplateVersions v
+    JOIN dbo.PemsTaskTemplates t ON t.Id = v.TemplateId
+    JOIN dbo.PemsTaskTemplateProfiles p ON p.TemplateId = t.Id AND p.ProfileKey = v.ProfileKey
+    WHERE v.Status = 'PUBLISHED' AND v.ContractSchemaVersion = 1
+      AND t.IsActive = 0 AND t.AutoAssign = 0 AND t.RetiredAt IS NULL
+      AND ISNULL(JSON_VALUE(v.DefinitionJson, '$.oneOff'), 'false') <> 'true'
+      AND JSON_VALUE(v.DefinitionJson, '$.policy.schedule.frequency') = 'MANUAL'
+      AND ((JSON_VALUE(v.DefinitionJson, '$.policy.assignment.strategy') = 'EXPLICIT'
+        AND JSON_VALUE(v.DefinitionJson, '$.policy.review.reviewerId') IS NOT NULL)
+        OR JSON_VALUE(v.DefinitionJson, '$.policy.review.routing') = 'SUPERVISOR')
+      AND v.ProfileKey IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@profiles))
+      AND (@search = '' OR CHARINDEX(@search, t.Name) > 0 OR CHARINDEX(@search, JSON_VALUE(v.DefinitionJson, '$.name')) > 0)`;
+  if (forRules) {
+    request.input('ids', sql.NVarChar(sql.MAX), ids === null ? null : JSON.stringify(ids));
+    // Rule admission requires seller routing, a calendar in the template's zone, and R4 form limits.
+    // Apply these conditions before counting and paging the general creation catalog.
+    from += ` AND JSON_VALUE(v.DefinitionJson, '$.policy.assignment.strategy') IN ('SELLER_OWNER', 'EXPLICIT')
+      AND EXISTS (
+        SELECT 1 FROM dbo.PemsTaskBusinessCalendars c
+        WHERE c.Id = JSON_VALUE(v.DefinitionJson, '$.policy.schedule.calendarId') COLLATE Latin1_General_100_BIN2
+          AND JSON_VALUE(c.DefinitionJson, '$.timeZone') = JSON_VALUE(v.DefinitionJson, '$.policy.schedule.timeZone') COLLATE Latin1_General_100_BIN2
+      )
+      AND (v.ProfileKey <> 'MANAGEMENT_REQUEST' OR (
+        TRY_CONVERT(int, JSON_VALUE(v.DefinitionJson, '$.policy.evidence.minimumCount')) BETWEEN 0 AND 5
+        AND ISNULL(DATALENGTH(JSON_VALUE(v.DefinitionJson, '$.description')), 0) <= 3000
+        AND NULLIF(LTRIM(RTRIM(JSON_VALUE(v.DefinitionJson, '$.policy.completion.criteria'))), '') IS NOT NULL
+      ))
+      AND (@ids IS NULL OR v.Id IN (
+        SELECT id COLLATE Latin1_General_100_BIN2 FROM OPENJSON(@ids) WITH (id varchar(50) '$')
+      ))`;
+  }
+  const result = await request.query(`SELECT COUNT_BIG(*) AS total ${from};
+    SELECT v.Id, v.TemplateId, v.ProfileKey, v.DefinitionJson, v.DefinitionHash, v.VersionNumber ${from}
+    ORDER BY t.Name, v.VersionNumber DESC, v.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`);
+  const templates = result.recordsets[1].map(row => {
+    const definition = checked(row);
+    const option = { id: row.Id, name: definition.name, profileKey: row.ProfileKey, version: row.VersionNumber };
+    if (forRules) return option;
+    return { ...option, templateId: row.TemplateId, priority: definition.priority, description: definition.description,
+      criteria: definition.policy.completion?.criteria, minimumEvidence: definition.policy.evidence?.minimumCount || 0,
+      activities: definition.activities.length, scope: routingPolicy.internal(definition.policy) ? 'TEAM' : 'SELLER',
+      dynamicRouting: routingPolicy.dynamic(definition.policy) };
   });
+  return { templates, pagination: { page, limit, total: Number(result.recordsets[0][0].total) } };
+ }
+ function list(params) {
+  return db.transaction(tx => listInTransaction(tx, params));
+ }
+ function listRuleTemplates(tx, params) {
+  return listInTransaction(tx, params, true);
  }
  async function routing({actorId,sellerIds:ids,versionId=null,teamId=null}){
   if(teamId){contracts.id(teamId);if(ids&&ids.length)throw invalid('Choose a team or sellers, not both.');ids=[];}else ids=sellerIds(typeof ids==='string'?ids.split(','):ids);
@@ -155,7 +205,7 @@ function makeCreation(deps){
  }
  const ruleAdmission=require('./ruleAdmission').makeRuleAdmission({sql,manager,version,getCalendar,runtime,engine,
   routes:(tx,user,ids,profile,definition)=>candidateRoutes(tx,sql,access,user,ids,profile,definition)});
- return {list,routing,create,ruleAdmission};
+ return {list, routing, create, ruleAdmission, listRuleTemplates};
 }
 let live;
 function service(){if(!live){const db=require('../../database/db');live=makeCreation({...db,security:require('../sellerSecurity'),resolveAccessProfile:require('../accessProfileService').resolveAccessProfile,explicitSeller:require('../adsCanonicalScope').explicitSeller});}return live;}
