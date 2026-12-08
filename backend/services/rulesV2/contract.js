@@ -72,16 +72,17 @@ function condition(node, fields, depth, state) {
 function normalize(raw) {
   const source = byKey.get(raw?.source);
   if (!source || !actions.includes(raw.action)) throw invalid('Unsupported source or action.');
-  const keys = ['name', 'source', 'sellerIds', 'condition', 'action'];
+  const keys = ['name', 'source', 'condition', 'action'];
   if (source.temporal === 'window') keys.push('window');
   if (source.temporal === 'snapshot') keys.push('snapshot');
   if (source.key === 'ACCOUNTING_PRICING') keys.push('baselineVersionId');
   if (raw.action === 'CREATE_TASK') keys.push('task', 'sellerScope');
+  // sellerIds is optional when sellerScope is ALL_ASSIGNED (backward-compatible configs)
+  if (!Object.hasOwn(raw, 'sellerScope')) keys.push('sellerIds');
   exact(raw, keys);
   let scope;
   if (Object.hasOwn(raw, 'sellerScope')) {
     if (raw.sellerScope !== 'ALL_ASSIGNED') throw invalid('Seller scope must be ALL_ASSIGNED when selecting all assigned sellers.');
-    // Ignore sellerIds when sellerScope is ALL_ASSIGNED to allow backward-compatible configs
     scope = { sellerScope: 'ALL_ASSIGNED' };
   } else {
     if (!Array.isArray(raw.sellerIds) || !raw.sellerIds.length || raw.sellerIds.length > 100 || new Set(raw.sellerIds).size !== raw.sellerIds.length) {
