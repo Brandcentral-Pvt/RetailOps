@@ -211,7 +211,7 @@ function Detail({ id, api, onDenied }) {
 export default function LegacyMigrationWorkspace({ api, legacyId, page, allowed }) {
   const [denied, setDenied] = useState(false);
   const onDenied = useCallback(() => setDenied(true), []);
-  return <div className="rs7-workspace rs8-migration">
+  return <div className="rs8-migration">
     <Link className="rs7-back" to={legacyId ? migrationLink(page) : '/rule-sets'}><ArrowLeft size={16} aria-hidden="true"/>
       {legacyId ? 'Legacy rule migration' : 'All rules'}</Link>
     {denied || !allowed ? <section className="rs7-section" role="alert"><h1>Migration access unavailable</h1>
