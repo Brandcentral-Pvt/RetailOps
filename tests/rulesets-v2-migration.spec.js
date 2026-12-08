@@ -7,7 +7,7 @@ const reviewIdFor = counter => '00000000-0000-4000-8000-' + String(counter).padS
 const legacy = { id:'old-stock', name:'Stock review for Delhi', sellerId:'s1', sellerName:'Delhi Retail',
   sellerIds:['s1'], isActive:true, isAutomated:true, runFrequency:'Daily', runTime:'08 AM', status:'NEEDS_TEMPLATE',
   reasons:[], warnings:['The selected template supplies the assignment and deadline.'], legacyActions:['create_task'], targetRuleId:null };
-const blocked = { ...legacy, id:'old-mail', name:'Email for low stock', status:'BLOCKED', reasons:['This rule requests email delivery.'], legacyActions:['send_email'] };
+const blocked = { ...legacy, id:'old-mail', name:'Email for low stock', status:'BLOCKED', isActive:false, isAutomated:false, reasons:['This rule requests email delivery.'], legacyActions:['send_email'] };
 const schema = { sources:[{ key:'AMAZON_CATALOG', label:'Amazon catalog', fields:{stock:{label:'Stock',type:'number'}} }],
   limits:{sellers:100}, actions:['REPORT','CREATE_TASK'], automaticDispatch:{ enabled:false } };
 const config = { name:legacy.name, source:'AMAZON_CATALOG', condition:{field:'stock',operator:'eq',value:0},
