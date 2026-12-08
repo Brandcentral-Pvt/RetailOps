@@ -15,6 +15,7 @@ import {
   History, Columns, MoreHorizontal, AlertTriangle, XCircle,
   LayoutGrid, List, RotateCw
 } from 'lucide-react';
+import RuleWorkspace from '../modules/rulesets/v2/RuleWorkspace';
 import '../styles/rulesets.css';
 
 const RULE_TYPE_OPTIONS = [
@@ -88,7 +89,7 @@ const parseRules = (raw) => {
   }
 };
 
-const LegacyRulesets = ({canTaskRules,onTaskRules}) => {
+const LegacyRulesets = ({canTaskRules,onTaskRules,onWorkspace}) => {
   const navigate = useNavigate();
   const [rulesets, setRulesets] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -524,6 +525,7 @@ const LegacyRulesets = ({canTaskRules,onTaskRules}) => {
           </div>
         </div>
         <div className="rulesets-toolbar__right">
+          <Button onClick={onWorkspace}>Rule workspace</Button>
           {canTaskRules&&<Button type="primary" icon={<Zap size={14}/>} onClick={onTaskRules}>Automatic task rules</Button>}
           <Tooltip title="Board view">
             <Button
@@ -899,8 +901,9 @@ export default function RuleSetsPage(){
  const canTaskRules=['rules_view','rules_manage','tasks_view','tasks_manage'].every(hasPermission);
  const openTaskRules=()=>setParams({view:'task-automation'});
  if(params.get('view')==='task-automation')return <div className="rulesets-page">
-  <div className="rulesets-toolbar"><div className="rulesets-toolbar__heading"><h2 className="rulesets-toolbar__title">Task automation rules</h2><p className="rulesets-toolbar__subtitle">Generate tasks from published workflows using the approved business calendar.</p></div><div className="rulesets-toolbar__right"><Button onClick={()=>setParams({view:'asin-rules'})}>ASIN rules</Button>{canTaskRules&&<Button onClick={()=>navigate('/tasks/operations')}>View generated tasks</Button>}</div></div>
+  <div className="rulesets-toolbar"><div className="rulesets-toolbar__heading"><h2 className="rulesets-toolbar__title">Task automation rules</h2><p className="rulesets-toolbar__subtitle">Generate tasks from published workflows using the approved business calendar.</p></div><div className="rulesets-toolbar__right"><Button onClick={()=>setParams({})}>Rule workspace</Button><Button onClick={()=>setParams({view:'asin-rules'})}>ASIN rules</Button>{canTaskRules&&<Button onClick={()=>navigate('/tasks/operations')}>View generated tasks</Button>}</div></div>
   {canTaskRules?<><Alert type="info" showIcon message="Connected to the Tasks module" description="These rules use the same approved schedules and task history as Tasks. Existing ASIN rule actions are not automatically migrated. Only supported conditions are available; external reports must already be configured where required."/><TaskAutomationRules/></>:<Alert type="error" showIcon message="Current rule and task management permissions required."/>}
  </div>;
- return <LegacyRulesets canTaskRules={canTaskRules} onTaskRules={openTaskRules}/>;
+ if(params.get('view')==='asin-rules')return <LegacyRulesets canTaskRules={canTaskRules} onTaskRules={openTaskRules} onWorkspace={()=>setParams({})}/>;
+ return <RuleWorkspace canTaskRules={canTaskRules}/>;
 }

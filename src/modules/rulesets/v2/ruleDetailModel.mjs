@@ -1,0 +1,68 @@
+const operatorLabels = {
+  eq: 'equals', ne: 'does not equal', contains: 'contains', startsWith: 'starts with',
+  missing: 'is missing', present: 'is present', gt: 'is greater than', gte: 'is at least',
+  lt: 'is less than', lte: 'is at most', between: 'is between',
+};
+
+const statuses = {
+  DRAFT: 'Draft', PAUSED: 'Paused', ACTIVE: 'Active', RUNNING: 'Running', SUCCEEDED: 'Completed', FAILED: 'Failed',
+  MATCHED: 'Matched', UNMATCHED: 'No match', UNKNOWN: 'Insufficient data', CREATED: 'Created', REUSED: 'Existing task',
+  CREATE: 'Draft created', SAVE: 'New draft saved', PUBLISH: 'Version published', ACTIVATE: 'Rule activated', PAUSE: 'Rule paused',
+};
+
+export const statusLabel = value => Object.hasOwn(statuses, value) ? statuses[value] : value || 'Unavailable';
+export const sourceFor = (schema, source) => schema?.sources?.find(s => s.key === source);
+export function named(names, key, fallback = key) {
+  if (names instanceof Map) return names.get(key) || fallback;
+  return names && Object.hasOwn(names, key) ? names[key] : fallback;
+}
+export function conditionLabel(condition, fields = {}) {
+  const label = fields[condition.field]?.label || condition.field;
+  const op = operatorLabels[condition.operator] || condition.operator;
+  if (['present', 'missing'].includes(condition.operator)) return label + ' ' + op;
+  return label + ' ' + op + ' ' + condition.value + (condition.operator === 'between' ? ' and ' + condition.value2 : '');
+}
+
+export function allowedCommands(rule) {
+  const commands = [];
+  if (rule.draftVersion !== rule.publishedVersion) commands.push('publish');
+  if (rule.state === 'PAUSED' && rule.draftVersion === rule.publishedVersion && rule.publishedVersion) commands.push('activate');
+  if (rule.state === 'ACTIVE') commands.push('pause', 'run');
+  return commands;
+}
+
+export function manualRetry(run, now = Date.now()) {
+  if (typeof run?.requestId !== 'string' || !/^[A-Za-z0-9_-]{1,50}$/.test(run.requestId) || /^all$/i.test(run.requestId)) return null;
+  const expired = run.status === 'RUNNING' && Date.parse(run.leaseUntilUtc) <= now;
+  if ((!run.retryable || run.status !== 'FAILED') && !expired) return null;
+  return { requestId: run.requestId, expectedRevision: run.revision, expectedVersion: run.version };
+}
+
+const time = new Intl.DateTimeFormat('en-IN', { year: 'numeric', month: 'short', day: 'numeric',
+  hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata', timeZoneName: 'short' });
+export const ruleTime = value => value && Number.isFinite(Date.parse(value)) ? time.format(new Date(value)) : 'Unavailable';
+
+const failures = {
+  RULES_INVALID_INPUT: 'The source could not evaluate this rule configuration.',
+  RULES_EXECUTION_ERROR: 'The execution service could not finish this run.',
+  RULES_ATTEMPTS_EXHAUSTED: 'The original run exhausted its recovery attempts.',
+  RULES_ACCESS_REVOKED: 'The account that started the run no longer has access.',
+  RULES_RUN_INELIGIBLE: 'The approved rule version is no longer active.',
+  RULES_TASK_ROUTE_UNAVAILABLE: 'A matched seller has no eligible employee and supervisor.',
+  RULES_TASK_ROUTE_AMBIGUOUS: 'A matched seller has more than one eligible assignment.',
+  RULES_TASK_ADMISSION_BLOCKED: 'The task workflow could not accept the assignment.',
+  RULES_TASK_TEMPLATE_UNAVAILABLE: 'The selected task template is unavailable.',
+  RULES_TASK_SUPERSEDED: 'A more recent run has already checked these products.',
+  RULES_TASK_SCOPE_CHANGED: 'The seller or affected products changed during assignment.',
+  RULES_TASK_IDENTITY_CHANGED: 'A catalog record now points to a different ASIN.',
+  RULES_TEMPORARILY_UNAVAILABLE: 'The source or database was temporarily unavailable.',
+  RULES_EVIDENCE_INTEGRITY: 'The stored source data could not be verified.',
+};
+export const failureLabel = code => Object.hasOwn(failures, code) ? failures[code] : 'The rule could not finish.';
+
+export function evidenceValue(value) {
+  if (value === null || value === undefined) return 'Unavailable';
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  if (typeof value === 'object') return JSON.stringify(value);
+  return String(value);
+}

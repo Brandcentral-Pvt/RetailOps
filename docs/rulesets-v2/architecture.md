@@ -203,3 +203,15 @@ An approval covers 1 to 90 local dates. Renew it to continue past the end date. 
 ### Worker recovery
 
 The worker polls every minute and processes at most five occurrences per poll. SQL Server coordinates concurrent workers. One stable internal request ID links each occurrence to its rule run. The run claim and its link commit together. The run's results, any employee tasks and the successful occurrence also commit together. If a worker loses its connection at commit, a later worker uses the same request ID to determine what was saved. Unclaimed schedules outside their grace period become MISSED. In-progress work can recover under a time-limited lease, with at most six queue claims and three canonical execution attempts. The occurrence list shows the outcome, and the linked run's items show the employee task assigned to each matched product.
+
+## RS07 Rulesets workspace
+
+Open **Rulesets** at `/rule-sets`. The list shows the saved rules visible to the current user, their state, draft or published version and last update. Links to **Legacy ASIN rules** and **Automatic task rules** open their existing workspaces. Existing legacy rule IDs continue to use the path form `/rule-sets/:id`. A new rule uses a separate shareable URL, `/rule-sets?rule=<id>`.
+
+1. Select **Create rule**, give the rule a name and choose its data source and sellers. The server supplies field types, comparisons and available actions. Combine conditions with **All** or **Any**. Windowed sources offer a reporting period. Snapshot sources accept a date and an age limit. Accounting pricing also requires an approved baseline version.
+2. Choose a report or a published task template. **Preview matches** shows how many products were checked, matched, did not match or had insufficient evidence. The returned sample is bounded. Previewing does not create tasks.
+3. **Save draft** records a version. From the rule detail page, review the draft, **Publish version**, then **Activate rule**. Publication pauses the rule. Editing an active rule leaves its existing publication in use until a manager deliberately publishes the draft.
+4. **Run now** executes the active publication. **Runs** shows the execution status, per-product evidence and any generated task. **Open task** uses the same task detail view as Tasks. **Change history** shows who changed the rule and links to the saved versions.
+5. Managers use **Automation** to approve a scheduled or qualifying post-sync trigger, review occurrences, open a linked run or stop a trigger. The screen reports the dispatcher switch from the API. Deployment and trigger approval do not enable the dispatcher.
+
+The three editor option endpoints under `GET /api/rulesets-v2/options/{sellers,templates,baselines}` support a bounded page, a search string and exact selected IDs. They use the current server-side rule, source and task permissions. Saved rules retain their pinned identifiers when a name is unavailable. This phase adds no database migration or production environment setting. Legacy conversion and scheduler cutover belong to RS08.

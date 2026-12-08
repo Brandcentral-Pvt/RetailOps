@@ -1,0 +1,113 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { buildConfig, conditionRow, dateLimits, initialForm, sizeOf } from './ruleEditorModel.mjs';
+
+const schema = {
+  sources: [
+    { key: 'AMAZON_CATALOG', temporal: 'current', fields: {
+      brand: { type: 'text', label: 'Brand' },
+      stock: { type: 'number', label: 'Recorded stock' },
+      buyBox: { type: 'enum', label: 'Buy Box ownership', values: ['WON', 'LOST', 'UNKNOWN'] },
+    } },
+    { key: 'GMS_SALES', temporal: 'window', fields: { units: { type: 'number', label: 'Units' } } },
+    { key: 'ACCOUNTING_PRICING', temporal: 'snapshot', fields: { approvedPaise: { type: 'number', label: 'Price in paise' } } },
+  ],
+  operators: { number: ['eq', 'between', 'missing', 'present'], text: ['eq', 'contains', 'missing'], enum: ['eq', 'ne'] },
+  actions: ['REPORT', 'CREATE_TASK'],
+};
+const now = Date.parse('2026-02-02T18:30:00Z');
+const leaf = { field: 'stock', operator: 'eq', value: 0 };
+const existing = {
+  name: 'Low stock', source: 'AMAZON_CATALOG', sellerIds: ['A', 'B'], condition: leaf, action: 'REPORT',
+};
+const form = (patch = {}) => ({ ...initialForm(schema, existing), ...patch });
+
+test('an existing single-condition draft round trips without mutable UI keys or stray options', () => {
+  const model = form({ baselineVersionId: 'old', endDate: 'bad', asOfDate: 'bad', templateVersionId: 'old-task' });
+  assert.deepEqual(buildConfig(model, schema, now), existing);
+  assert.notEqual(model.sellerIds, existing.sellerIds);
+  assert.notEqual(model.condition, existing.condition);
+});
+
+test('nested ALL/ANY retain order, support zero, and omit values for presence checks', () => {
+  const conditions = { mode: 'ALL', children: [
+    { field: 'stock', operator: 'between', value: '0', value2: '2.5' },
+    { mode: 'ANY', children: [
+      { field: 'brand', operator: 'contains', value: ' Shoes ' },
+      { field: 'stock', operator: 'missing', value: '3', value2: '4' },
+      { field: 'buyBox', operator: 'eq', value: 'LOST' },
+    ] },
+  ] };
+  const model = form({ name: '  Check  ', sellerIds: ['B','A'], condition: conditionRow(conditions) });
+  const config = buildConfig(model, schema, now);
+  assert.deepEqual(config.sellerIds, ['A','B']);
+  assert.deepEqual(model.sellerIds, ['B','A']);
+  assert.equal(config.name, 'Check');
+  assert.equal(sizeOf(model.condition), 6);
+  assert.deepEqual(config.condition, { mode: 'ALL', children: [
+    { field:'stock', operator:'between', value:0, value2:2.5 },
+    { mode:'ANY', children:[
+      { field:'brand', operator:'contains', value:'Shoes' },
+      { field:'stock', operator:'missing' },
+      { field:'buyBox', operator:'eq', value:'LOST' },
+    ] },
+  ] });
+});
+
+test('each typed input is checked against the selected source and comparison', () => {
+  const cases = [
+    [{ ...leaf, value: '' }, /valid number/],
+    [{ ...leaf, value: '1e13' }, /valid number/],
+    [{ field:'stock', operator:'between', value:'2', value2:'1' }, /upper limit/],
+    [{ field:'brand', operator:'contains', value:' ' }, /value of 1 to 200/],
+    [{ field:'buyBox', operator:'eq', value:'maybe' }, /Choose a value/],
+    [{ field:'buyBox', operator:'between', value:0, value2:1 }, /comparison/],
+    [{ field:'unknown', operator:'eq', value:1 }, /field and a comparison/],
+  ];
+  for (const [condition, message] of cases) {
+    assert.throws(() => buildConfig(form({ condition: conditionRow(condition) }), schema, now), message);
+  }
+});
+
+test('reporting dates use completed India days including the midnight boundary', () => {
+  assert.deepEqual(dateLimits(now-1), { today:'2026-02-02', yesterday:'2026-02-01' });
+  assert.deepEqual(dateLimits(now), { today:'2026-02-03', yesterday:'2026-02-02' });
+  const win = form({ source:'GMS_SALES', condition: conditionRow({ field:'units', operator:'present' }), days:'2' });
+  assert.deepEqual(buildConfig(win, schema, now).window, { days:2 });
+  assert.deepEqual(buildConfig({ ...win, endDate:'2026-02-02' }, schema, now).window, { days:2, endDate:'2026-02-02' });
+  for (const endDate of ['2026-02-03', '2025-02-29', '0001-01-02']) {
+    assert.throws(() => buildConfig({ ...win, endDate }, schema, now));
+  }
+  for (const days of [0, 91, 1.5]) assert.throws(() => buildConfig({ ...win, days }, schema, now));
+});
+
+test('accounting requires an approved version, supports same-day snapshots and zero report age', () => {
+  const pricing = form({ source:'ACCOUNTING_PRICING', condition: conditionRow({ field:'approvedPaise', operator:'present' }),
+    asOfDate:'2026-02-03', maxAgeDays:'0', action:'CREATE_TASK', templateVersionId:'template-v2' });
+  assert.throws(() => buildConfig(pricing, schema, now), /pricing baseline/);
+  const selected = { ...pricing, baselineVersionId:'baseline-v3' };
+  const built = buildConfig(selected, schema, now);
+  assert.deepEqual(built.snapshot, { maxAgeDays:0, asOfDate:'2026-02-03' });
+  assert.equal(built.baselineVersionId, 'baseline-v3');
+  assert.deepEqual(built.task, { templateVersionId:'template-v2' });
+  assert.deepEqual(buildConfig(initialForm(schema, built), schema, now), built);
+  for (const asOfDate of ['2026-02-04', '0001-01-01']) assert.throws(() => buildConfig({ ...selected, asOfDate }, schema, now));
+  assert.throws(() => buildConfig({ ...selected, templateVersionId:'' }, schema, now), /published task template/);
+  assert.throws(() => buildConfig(selected, { ...schema, actions:['REPORT'] }, now), /available action/);
+});
+
+test('only explicitly selected sellers and authorized sources can be submitted', () => {
+  for (const sellerIds of [[], ['A','A'], ['all'], ['A,B'], Array.from({length:101}, (_,i) => 's' + i)]) {
+    assert.throws(() => buildConfig(form({ sellerIds }), schema, now), /sellers/);
+  }
+  assert.throws(() => buildConfig(form(), { ...schema, sources:[] }, now), /available data source/);
+});
+
+test('group depth, width and total nodes respect server limits', () => {
+  const nested = (levels) => levels ? { mode:'ALL', children:[nested(levels - 1)] } : leaf;
+  for (const condition of [{ mode:'ALL', children:[] }, { mode:'ALL', children:Array(21).fill(leaf) }, nested(6),
+    { mode:'ALL', children:Array.from({length:5}, () => ({ mode:'ANY', children:Array(19).fill(leaf) })) }]) {
+    assert.throws(() => buildConfig(form({ condition:conditionRow(condition) }), schema, now));
+  }
+  assert.deepEqual(buildConfig(form({ condition:conditionRow(nested(5)) }), schema, now).condition, nested(5));
+});

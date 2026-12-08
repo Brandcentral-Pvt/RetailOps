@@ -17,7 +17,7 @@ const user = {
   lastName: 'User',
   role: { name: 'super_admin' },
   isAdmin: true,
-  permissions: ['rules_view', 'rules_manage', 'marketplace_amazon', 'marketplace_ajio'],
+  permissions: ['rules_view', 'rules_manage', 'asinmanager_view', 'marketplace_amazon', 'marketplace_ajio'],
 };
 
 const now = Date.now();
@@ -83,6 +83,12 @@ async function mockApi(page, opts = {}) {
 
     if (pathname.endsWith('/auth/me')) return json({ success: true, data: user });
     if (pathname.endsWith('/notifications')) return json({ success: true, data: [] });
+    if (pathname.endsWith('/rulesets-v2/schema')) {
+      return json({ success: true, data: { sources: [], operators: {}, actions: ['REPORT'] } });
+    }
+    if (pathname.endsWith('/rulesets-v2/rules')) {
+      return json({ success: true, data: { rules: [], pagination: { page: 1, limit: 25, total: 0 } } });
+    }
 
     if (/\/rulesets\/[^/]+\/history/.test(pathname)) return json({ success: true, data: history });
 
@@ -121,7 +127,7 @@ async function mockApi(page, opts = {}) {
 }
 
 async function gotoRuleSets(page) {
-  await page.goto('/rule-sets');
+  await page.goto('/rule-sets?view=asin-rules');
   await expect(page.getByRole('heading', { name: 'Automation Rules', level: 2 })).toBeVisible({ timeout: 20000 });
 }
 
@@ -134,6 +140,18 @@ async function expectFirstRow(page) {
 }
 
 test.describe('automation rules', () => {
+  test('the default rule workspace links to the existing ASIN rules and back', async ({ page }) => {
+    await mockApi(page);
+    await page.goto('/rule-sets');
+    await expect(page.getByRole('heading', { name: 'Saved rules', exact: true, level: 2 })).toBeVisible(SETTLED);
+    await page.getByRole('link', { name: 'Legacy ASIN rules' }).click();
+    await expect(page).toHaveURL(/\/rule-sets\?view=asin-rules$/);
+    await expectFirstRow(page);
+    await page.getByRole('button', { name: 'Rule workspace' }).click();
+    await expect(page).toHaveURL(/\/rule-sets$/);
+    await expect(page.getByRole('heading', { name: 'Saved rules', exact: true, level: 2 })).toBeVisible(SETTLED);
+  });
+
   test('every --bc-* token in the stylesheet is actually defined', async ({ page }) => {
     const pageErrors = [];
     page.on('pageerror', e => pageErrors.push(e.message));
@@ -361,6 +379,9 @@ test.describe('automation rules', () => {
     await name.focus();
     await page.keyboard.press('Enter');
     await expect(page).toHaveURL(/\/rule-sets\/rs1$/);
+    await page.getByRole('button', { name: 'Back to ASIN rules' }).click();
+    await expect(page).toHaveURL(/\/rule-sets\?view=asin-rules$/);
+    await expectFirstRow(page);
   });
 
   test('pausing a failed toggle reverts the optimistic switch', async ({ page }) => {

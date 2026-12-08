@@ -17,6 +17,8 @@ const v2page=req=>{
  const number=(v,d)=>{if(v===undefined)return d;if(typeof v!=='string'||!/^[1-9]\d{0,5}$/.test(v))throw require('../services/rulesV2/contract').invalid('Invalid page.');return Number(v);};
  return {page:number(q.page,1),limit:number(q.limit,25)};
 };
+router.get('/rulesets-v2/options/:kind', authenticate, v2view, v2run((req, actorId) =>
+  v2.listOptions({ actorId, kind: req.params.kind, query: req.query })));
 router.get('/rulesets-v2/rules',authenticate,v2view,v2run((req,actorId)=>v2.list({actorId,...v2page(req)})));
 router.get('/rulesets-v2/rules/:id',authenticate,v2view,v2run((req,actorId)=>v2.detail({actorId,ruleId:req.params.id})));
 router.get('/rulesets-v2/rules/:id/history',authenticate,v2view,v2run((req,actorId)=>v2.history({actorId,ruleId:req.params.id,...v2page(req)})));

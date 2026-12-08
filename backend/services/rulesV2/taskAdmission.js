@@ -7,9 +7,13 @@ function makeTaskAdmission(deps) {
   function creation() {
     if (!service) service = require('../tasks/r23CreationService').makeCreation({ ...deps,
       security: deps.security || require('../sellerSecurity'),
-      explicitSeller: deps.explicitSeller || require('../adsCanonicalScope').explicitSeller }).ruleAdmission;
+      explicitSeller: deps.explicitSeller || require('../adsCanonicalScope').explicitSeller });
     return service;
   }
-  return { prepare: (...args) => creation().prepare(...args), admit: (...args) => creation().admit(...args) };
+  return {
+    listTemplates: (tx, params) => creation().listRuleTemplates(tx, params),
+    prepare: (...args) => creation().ruleAdmission.prepare(...args),
+    admit: (...args) => creation().ruleAdmission.admit(...args),
+  };
 }
 module.exports = { makeTaskAdmission };

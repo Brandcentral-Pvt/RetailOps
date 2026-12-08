@@ -1,0 +1,176 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { RuleHistory, RuleRuns, RunResult } from './RuleActivity';
+import { allowedCommands, statusLabel } from './ruleDetailModel.mjs';
+import RuleVersionSummary from './RuleVersionSummary';
+import { RulePreviewResults } from './RuleEditor';
+
+const actions = {
+  publish: { label: 'Publish version', confirm: 'Confirm publish' },
+  activate: { label: 'Activate rule', confirm: 'Confirm activation' },
+  pause: { label: 'Pause rule', confirm: 'Confirm pause' },
+  run: { label: 'Run now', confirm: 'Confirm run' },
+  retry: { label: 'Retry this run', confirm: 'Confirm retry' },
+};
+
+function commandDescription(kind, rule) {
+  if (kind === 'publish') return 'Publish version ' + rule.draftVersion + ' and leave the rule paused until it is activated.';
+  if (kind === 'activate') return 'Activate published version ' + rule.publishedVersion + ' so it can be run.';
+  if (kind === 'pause') return 'Pause this rule. Its automatic trigger will need fresh approval after reactivation.';
+  if (kind === 'retry') return 'Retry the original run with its saved version and request ID.';
+  return 'Run published version ' + rule.publishedVersion + ' now. ' + (rule.published?.config.action === 'CREATE_TASK'
+    ? 'Matching products can create employee tasks.' : 'The results will be saved in run history.');
+}
+
+function SavedPreview({ version, source, api, onDenied }) {
+  const [result, setResult] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const controllerRef = useRef(null);
+  useEffect(() => () => controllerRef.current?.abort(), []);
+
+  async function preview() {
+    if (controllerRef.current) return;
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    setBusy(true);
+    setResult(null);
+    setError('');
+    try {
+      const data = await api.preview(version.config, { signal: controller.signal });
+      if (!controller.signal.aborted) setResult(data);
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      if ([401, 403].includes(err.status || err.response?.status)) onDenied(err);
+      else setError(err.message || 'Could not check the current products.');
+    } finally {
+      controllerRef.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+  return <>
+    <button type="button" disabled={busy} onClick={preview}>{busy ? 'Checking matches…' : 'Preview matches'}</button>
+    {error && <p className="rs7-error" role="alert">{error}</p>}
+    {result && <RulePreviewResults result={result} config={version.config} source={source}/>}
+  </>;
+}
+
+function VersionOverview({ rule, schema, sellerNames, templateNames, api, onDenied }) {
+  const [selection, setSelection] = useState('draft');
+  const hasSeparate = rule.published && rule.published.version !== rule.draft.version;
+  const version = hasSeparate && selection === 'published' ? rule.published : rule.draft;
+  const source = schema.sources.find(item => item.key === version.config.source);
+  return <section className="rs7-section" aria-label="Rule overview">
+    {hasSeparate ? <label>Version to inspect{' '}
+      <select value={selection} onChange={event => setSelection(event.target.value)}>
+        <option value="draft">Draft version {rule.draftVersion}</option>
+        <option value="published">Published version {rule.publishedVersion}</option>
+      </select></label> : <h3>{rule.publishedVersion ? 'Published version ' + rule.publishedVersion : 'Draft version ' + rule.draftVersion}</h3>}
+    {hasSeparate && <p className="rs7-note">Runs use published version {rule.publishedVersion}. The latest draft is version {rule.draftVersion}.</p>}
+    {hasSeparate && version.config.name !== rule.draft.config.name && <h3>{version.config.name}</h3>}
+    <RuleVersionSummary version={version} schema={schema} sellerNames={sellerNames} templateNames={templateNames} api={api} onDenied={onDenied}/>
+    {source && <SavedPreview key={version.version} version={version} source={source} api={api} onDenied={onDenied}/>}
+  </section>;
+}
+
+export default function RuleDetail({ rule, schema, canManage, api, onEdit, onChanged, onDenied, children,
+  sellerNames, templateNames }) {
+  const [tab, setTab] = useState('Overview');
+  const [runId, setRunId] = useState(null);
+  const [serial, setSerial] = useState(0);
+  const [pending, setPending] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [uncertain, setUncertain] = useState(false);
+  const [denied, setDenied] = useState(false);
+  const commandController = useRef(null);
+
+  const clearPrivate = useCallback(error => {
+    commandController.current?.abort();
+    setDenied(true);
+    onDenied?.(error);
+  }, [onDenied]);
+
+  useEffect(() => () => commandController.current?.abort(), []);
+  const openRun = useCallback(id => { setRunId(id); setTab('Runs'); }, []);
+
+  function prepare(kind, retryBody) {
+    if (!canManage || busy || pending) return;
+    const body = retryBody || { requestId: crypto.randomUUID(), expectedRevision: rule.revision,
+      ...(kind === 'run' ? { expectedVersion: rule.publishedVersion } : {}) };
+    setPending({ kind, body, description: commandDescription(kind, rule) });
+    setUncertain(false);
+    setNotice('');
+  }
+
+  async function submit() {
+    if (!canManage || !pending || commandController.current) return;
+    const controller = new AbortController();
+    commandController.current = controller;
+    setBusy(true);
+    setNotice('');
+    const { kind, body } = pending;
+    const isRun = kind === 'run' || kind === 'retry';
+    try {
+      const result = isRun ? await api.run(rule.id, body, { signal: controller.signal })
+        : await api.lifecycle(rule.id, kind, body, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      setPending(null);
+      setUncertain(false);
+      setSerial(n => n + 1);
+      if (isRun) openRun(result.id);
+      else {
+        setNotice({ publish: 'Version published. The rule is paused.', activate: 'Rule activated.', pause: 'Rule paused.' }[kind]);
+        onChanged?.();
+      }
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      const status = error.status || error.response?.status;
+      if (status === 401 || status === 403) { clearPrivate(error); return; }
+      if ([400, 404, 409, 422].includes(status)) {
+        setPending(null);
+        setUncertain(false);
+        setNotice(error.message || 'The rule changed. Reload its current version.');
+        if (status === 409 || status === 404) onChanged?.();
+      } else {
+        setUncertain(true);
+        setNotice('The outcome could not be confirmed. Retry the same request to check what was saved.');
+      }
+    } finally {
+      commandController.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+
+  if (denied) return <p role="alert" className="rs7-error">You no longer have access to this rule.</p>;
+  const tabs = ['Overview', 'Runs', 'Change history', ...(children && canManage ? ['Automation'] : [])];
+  const visibleTab = tabs.includes(tab) ? tab : 'Overview';
+  return <section className="rs7-detail" aria-label="Rule details">
+    <div className="rs7-detail-heading"><div><h2>{rule.draft.config.name}</h2>
+      <span className={'rs7-status rs7-status-' + rule.state.toLowerCase()}>{statusLabel(rule.state)}</span></div>
+      {canManage && <div className="rs7-actions">
+        <button type="button" disabled={busy || Boolean(pending)} onClick={onEdit}>Edit draft</button>
+        {allowedCommands(rule).map(kind => <button key={kind} type="button" disabled={busy || Boolean(pending)}
+          onClick={() => prepare(kind)}>{actions[kind].label}</button>)}
+      </div>}
+    </div>
+    {canManage && pending && <div className="rs7-confirm" role="group" aria-label={actions[pending.kind].label + ' confirmation'}>
+      <p>{pending.description}</p>
+      <div className="rs7-actions">
+        <button type="button" className="rs7-primary" disabled={busy} onClick={submit}>
+          {busy ? 'Working…' : uncertain ? 'Retry same request' : actions[pending.kind].confirm}
+        </button>
+        {!uncertain && <button type="button" disabled={busy} onClick={() => setPending(null)}>Cancel</button>}
+      </div>
+    </div>}
+    {notice && <p className="rs7-note" role="status">{notice}</p>}
+    <nav className="rs7-tabs" aria-label="Rule sections">{tabs.map(name => <button key={name} type="button"
+      aria-current={visibleTab === name ? 'page' : undefined} onClick={() => { setTab(name); if (name === 'Runs') setRunId(null); }}>{name}</button>)}</nav>
+    {visibleTab === 'Overview' && <VersionOverview rule={rule} schema={schema} sellerNames={sellerNames} templateNames={templateNames} api={api} onDenied={clearPrivate}/>}
+    {visibleTab === 'Change history' && <RuleHistory rule={rule} schema={schema} api={api} sellerNames={sellerNames} templateNames={templateNames} onDenied={clearPrivate}/>}
+    {visibleTab === 'Runs' && (runId
+      ? <RunResult key={runId} rule={rule} runId={runId} schema={schema} api={api} canManage={canManage && !busy && !pending}
+        onRetry={body => prepare('retry', body)} sellerNames={sellerNames} onDenied={clearPrivate} onBack={() => setRunId(null)} revision={serial}/>
+      : <RuleRuns rule={rule} api={api} onDenied={clearPrivate} onOpenRun={openRun} revision={serial}/>)}
+    {visibleTab === 'Automation' && (typeof children === 'function' ? children(openRun) : children)}
+  </section>;
+}
