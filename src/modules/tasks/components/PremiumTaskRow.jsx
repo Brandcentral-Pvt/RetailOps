@@ -1,3 +1,4 @@
+import { rulesetDetailUrl } from '../../rulesets/v2/ruleLinks.mjs';
 import React, { useState } from 'react';
 import { Typography, Tag, Progress, Button, Space, Tooltip, Modal, Input, App, Dropdown } from 'antd';
 import {
@@ -335,8 +336,7 @@ export default function PremiumTaskRow({ task, selected, onSelect, onView, onRef
   const rulesetId = task.SourceId || task.RulesetId || '';
   const handleRulesetClick = (e) => {
     e.stopPropagation();
-    if (rulesetId) window.open(`/rule-sets/${rulesetId}`, '_blank', 'noopener');
-    else window.open('/rule-sets', '_blank', 'noopener');
+    window.open(rulesetDetailUrl(rulesetId), '_blank', 'noopener');
   };
   const health = calculateHealth(task);
   const due = getDueDateLabel(task);

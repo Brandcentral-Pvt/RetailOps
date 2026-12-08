@@ -99,7 +99,9 @@ function RulePanel({ id, mode, schema, detail, loading, error, refresh, onSaved,
   </div>;
   if (loading && !detail) return <p className="rs8-loading" role="status">Loading rule details…</p>;
   if (error && !detail) return <section className="rs7-section" role="alert"><h2>Rule unavailable</h2>
-    <p>{error.message}</p><button type="button" onClick={refresh}>Retry rule details</button></section>;
+    <p>{error.message}</p><button type="button" onClick={refresh}>Retry rule details</button>
+    {error.status === 404 && canManage && <button type="button" onClick={() => onArchive(id)}>Look in legacy archive</button>}
+  </section>;
   if (!detail) return null;
   if (editing) return <div className="rs8-work-area">
     <h2 className="rs8-editor-title">Edit draft</h2>
@@ -271,7 +273,8 @@ function UnifiedWorkspace({ hasPermission }) {
           onCancel={() => navigate(ruleId ? {rule: ruleId} : {})}
           onEdit={edit} onChanged={reload} onDenied={deny} onDirtyChange={setDirty}
           hasPermission={hasPermission} taskAction={taskAction}
-          legacyId={params.get('legacy')} page={page} onArchive={archive}/>
+          legacyId={params.get('legacy')} page={page}
+          onArchive={id => navigate({view: 'legacy-migration', legacy: id})}/>
       </section>
     </div>
   </div>;

@@ -1,3 +1,4 @@
+import { rulesetDetailUrl } from '../../rulesets/v2/ruleLinks.mjs';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { Drawer, Typography, Space, Tag, Button, Progress, Tabs, Rate, Input, Spin, Empty, Tooltip, Avatar, Checkbox, App, Badge } from 'antd';
 import {
@@ -275,7 +276,7 @@ export default function ReviewWorkspace({ open, onClose, taskId, onRefresh, queu
               <Text style={{ fontSize: 12, color: '#475569' }}>{task.SourceRef ? <>Rule: <b>{task.SourceRef}</b></> : 'Ruleset-generated task'} · {asins.length} ASIN{asins.length === 1 ? '' : 's'}</Text>
             </div>
             <Button size="small" icon={<ExportOutlined />} style={{ borderRadius: 8, fontWeight: 600 }}
-              onClick={() => window.open(task.SourceId ? `/rule-sets/${task.SourceId}` : '/rule-sets', '_blank', 'noopener')}>Open rule</Button>
+              onClick={() => window.open(rulesetDetailUrl(task.SourceId), '_blank', 'noopener')}>Open rule</Button>
             <Button size="small" type="primary" loading={verify.loading} icon={<SafetyCertificateOutlined />} onClick={runVerify}
               style={{ borderRadius: 8, fontWeight: 600, background: 'linear-gradient(135deg,#0891b2,#7c3aed)', border: 'none' }}>
               {verify.status ? 'Re-verify fix' : 'Verify fix'}

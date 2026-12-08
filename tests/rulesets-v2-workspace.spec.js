@@ -601,3 +601,22 @@ test('mobile list, editor and run evidence fit the viewport and support keyboard
   await expect(page.getByText(asin,{exact:true})).toBeVisible();
   await fitsViewport(page);
 });
+
+
+test('task origin URLs resolve V2 rules and offer a manager-only legacy fallback', async ({page}) => {
+  await mockApi(page);
+  await page.goto('/rule-sets?rule=rule-1');
+  await expect(page.getByRole('heading', {name:fixtureName})).toBeVisible();
+  await page.goto('/rule-sets?rule=legacy-123');
+  await expect(page.getByRole('heading', {name:'Rule unavailable'})).toBeVisible();
+  await button(page,'Look in legacy archive').click();
+  await expect(page).toHaveURL(/view=legacy-migration/);
+  await expect(page).toHaveURL(/legacy=legacy-123/);
+});
+
+test('read-only operator cannot navigate from missing V2 rule into legacy archive', async ({page}) => {
+  await mockApi(page,{manager:false});
+  await page.goto('/rule-sets?rule=legacy-123');
+  await expect(page.getByRole('heading', {name:'Rule unavailable'})).toBeVisible();
+  await expect(button(page,'Look in legacy archive')).toHaveCount(0);
+});

@@ -1,3 +1,4 @@
+import { rulesetDetailUrl } from '../../rulesets/v2/ruleLinks.mjs';
 import React from 'react';
 import { Typography, Tag, Progress, Button, Tooltip } from 'antd';
 import { EyeOutlined, ThunderboltOutlined } from '@ant-design/icons';
@@ -15,7 +16,7 @@ export default function MobileTaskCard({ task, onView }) {
   const isRuleTask = task.IsRuleTask || task.source === 'ACTION_RULE' || task.InstanceCode?.startsWith('R') || task.Source === 'RULESET';
   const rulesetName = task.SourceRef || task.RulesetName || '';
   const rulesetId = task.SourceId || task.RulesetId || '';
-  const openRuleset = () => window.open(rulesetId ? `/rule-sets/${rulesetId}` : '/rule-sets', '_blank', 'noopener');
+  const openRuleset = () => window.open(rulesetDetailUrl(rulesetId), '_blank', 'noopener');
 
   return (
     <div style={{

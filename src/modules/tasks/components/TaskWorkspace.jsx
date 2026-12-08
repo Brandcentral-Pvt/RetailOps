@@ -1,3 +1,4 @@
+import { rulesetDetailUrl } from '../../rulesets/v2/ruleLinks.mjs';
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Drawer, Typography, Space, Tag, Button, Row, Col, Progress, Card, Input, Badge, Spin, Rate, Empty, Tabs, Tooltip, Avatar, Divider, Modal, App, Select, Table } from 'antd';
@@ -785,7 +786,7 @@ export default function TaskWorkspace({ open, onClose, taskId, onRefresh }) {
   const rulesetName = task?.SourceRef || task?.RulesetName || '';
   const rulesetId = task?.SourceId || task?.RulesetId || '';
   const taskAsins = task ? parseJsonArray(task.Asins) : [];
-  const openRuleset = () => window.open(rulesetId ? `/rule-sets/${rulesetId}` : '/rule-sets', '_blank', 'noopener');
+  const openRuleset = () => window.open(rulesetDetailUrl(rulesetId), '_blank', 'noopener');
   const categoryKey = task?.Category || task?.Department || 'GENERAL';
   const theme = CATEGORY_THEME[categoryKey] || CATEGORY_THEME.GENERAL;
 
