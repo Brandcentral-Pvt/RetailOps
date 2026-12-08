@@ -30,7 +30,7 @@ export function newTriggerForm(config, canUseSync) {
     calendarId: config?.calendarId || '', frequency: config?.frequency || 'DAILY',
     localTime: config?.localTime || '', weekdays: config?.weekdays || [],
     monthDay: config?.monthDay ?? 1, startDate: config?.startDate || '',
-    endDate: config?.endDate || '', graceMinutes: config?.graceMinutes ?? 30,
+    graceMinutes: config?.graceMinutes ?? 30,
   };
 }
 
@@ -39,7 +39,7 @@ export function selectCalendar(form, calendar, now = new Date()) {
   const today = dateMs(localDay(now, calendar.timeZone));
   const date = offset => new Date(today + offset * DAY).toISOString().slice(0,10);
   return { ...form, calendarId: calendar.id,
-    startDate: form.startDate || date(1), endDate: form.endDate || date(30),
+    startDate: form.startDate || date(1),
     localTime: form.localTime || calendar.definition.startLocal };
 }
 
@@ -57,9 +57,8 @@ export function approvalPayload(rule, binding, form, calendar, { canSchedule, ca
   if (!calendar?.id || form.calendarId !== calendar.id || !Number.isInteger(calendar.revision) || calendar.revision < 1) {
     throw new Error('Choose an available business calendar.');
   }
-  const { startDate, endDate, localTime, frequency } = form;
-  const days = 1 + (dateMs(endDate) - dateMs(startDate)) / DAY;
-  if (!Number.isInteger(days) || days < 1 || days > maxDays) throw new Error('Choose a date range of 1 to ' + maxDays + ' days.');
+  const { startDate, localTime, frequency } = form;
+  if (!Number.isFinite(dateMs(startDate))) throw new Error('Choose a valid start date.');
   const { startLocal, endLocal } = calendar.definition;
   if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(localTime) || localTime < startLocal || localTime >= endLocal) {
     throw new Error('Choose a local time during business hours, from ' + startLocal + ' to before ' + endLocal + '.');
@@ -70,7 +69,7 @@ export function approvalPayload(rule, binding, form, calendar, { canSchedule, ca
     throw new Error('Enter a late-start allowance from 1 to 1440 minutes.');
   }
   const trigger = { kind: 'SCHEDULE', calendarId: calendar.id, calendarRevision: calendar.revision, frequency,
-    localTime, startDate, endDate, graceMinutes, missedRun: 'SKIP' };
+    localTime, startDate, graceMinutes, missedRun: 'SKIP' };
   if (frequency === 'WEEKLY' || frequency === 'TWICE_WEEKLY') {
     const count = frequency === 'WEEKLY' ? 1 : 2;
     const chosen = [...new Set(form.weekdays)].sort((a,b) => a-b);
@@ -81,7 +80,7 @@ export function approvalPayload(rule, binding, form, calendar, { canSchedule, ca
   }
   if (frequency === 'MONTHLY') {
     const day = Number(form.monthDay);
-    if (!Number.isInteger(day) || day < 1 || day > 31) throw new Error('Choose a day of the month from 1 to 31.');
+    if (!Number.isInteger(day) || day < 1 || day > 28) throw new Error('Ongoing monthly rules use a day from 1 to 28.');
     trigger.monthDay = day;
   }
   return { ...payload, trigger };
@@ -92,7 +91,8 @@ export function triggerDescription(config, calendar) {
   let cadence = FREQUENCIES[config.frequency] || config.frequency;
   if (config.weekdays?.length) cadence += ' on ' + config.weekdays.map(d => WEEKDAYS[d-1]).join(' and ');
   if (config.frequency === 'MONTHLY') cadence += ' on day ' + config.monthDay;
-  return cadence + ' at ' + config.localTime + (calendar ? ' (' + calendar.timeZone + ')' : ' in calendar time');
+  return cadence + ' at ' + config.localTime + (calendar ? ' (' + calendar.timeZone + ')' : ' in calendar time') +
+    (config.endDate ? ', through ' + config.endDate : ', until stopped');
 }
 
 const REASONS = {
