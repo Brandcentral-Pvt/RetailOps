@@ -18,6 +18,7 @@ router.get('/imports/:importId/errors', authenticate, requirePermission('seller_
 router.post('/imports/:importId/confirm', authenticate, requirePermission('seller_manage'), sellerImports.confirm);
 router.post('/imports/:importId/cancel', authenticate, requirePermission('seller_manage'), sellerImports.cancel);
 router.get('/imports/:importId', authenticate, requirePermission('seller_manage'), sellerImports.get);
+router.get('/:id/task-routing-options', authenticate, requirePermission('seller_manage'), sellerController.getTaskOwnerOptions);
 router.get('/:id/intelligence', authenticate, requirePermission('seller_view'), sellerIntelligence.get);
 router.get('/:id', authenticate, requirePermission('seller_view'), sellerController.getSeller);
 router.post('/', authenticate, requirePermission('seller_manage'), sellerController.createSeller);
