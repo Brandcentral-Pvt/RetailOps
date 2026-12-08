@@ -3,6 +3,7 @@ import { RuleHistory, RuleRuns, RunResult } from './RuleActivity';
 import { allowedCommands, statusLabel } from './ruleDetailModel.mjs';
 import RuleVersionSummary from './RuleVersionSummary';
 import { RulePreviewResults } from './RuleEditor';
+import { revalidateWhenVisible } from './revalidateWhenVisible.mjs';
 
 const actions = {
   publish: { label: 'Publish version', confirm: 'Confirm publish' },
@@ -27,6 +28,15 @@ function SavedPreview({ version, source, api, onDenied }) {
   const [error, setError] = useState('');
   const controllerRef = useRef(null);
   useEffect(() => () => controllerRef.current?.abort(), []);
+  useEffect(() => {
+    if (version.config.action !== 'CREATE_TASK') return;
+    return revalidateWhenVisible(() => {
+      controllerRef.current?.abort();
+      controllerRef.current = null;
+      setResult(null);
+      setBusy(false);
+    });
+  }, [version.config.action]);
 
   async function preview() {
     if (controllerRef.current) return;
@@ -43,7 +53,7 @@ function SavedPreview({ version, source, api, onDenied }) {
       if ([401, 403].includes(err.status || err.response?.status)) onDenied(err);
       else setError(err.message || 'Could not check the current products.');
     } finally {
-      controllerRef.current = null;
+      if (controllerRef.current === controller) controllerRef.current = null;
       if (!controller.signal.aborted) setBusy(false);
     }
   }
@@ -68,7 +78,8 @@ function VersionOverview({ rule, schema, sellerNames, templateNames, api, onDeni
     {hasSeparate && <p className="rs7-note">Runs use published version {rule.publishedVersion}. The latest draft is version {rule.draftVersion}.</p>}
     {hasSeparate && version.config.name !== rule.draft.config.name && <h3>{version.config.name}</h3>}
     <RuleVersionSummary version={version} schema={schema} sellerNames={sellerNames} templateNames={templateNames} api={api} onDenied={onDenied}/>
-    {source && <SavedPreview key={version.version} version={version} source={source} api={api} onDenied={onDenied}/>}
+    {source && schema.actions.includes(version.config.action)
+      && <SavedPreview key={version.version} version={version} source={source} api={api} onDenied={onDenied}/>}
   </section>;
 }
 

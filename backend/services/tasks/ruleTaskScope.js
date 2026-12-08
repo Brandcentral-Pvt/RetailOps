@@ -52,10 +52,16 @@ async function pinManagementCatalog(tx, sql, taskId, catalog) {
   if (result.recordset[0].pinned !== catalog.length) throw taskError('RULES_TASK_SCOPE_CHANGED','The matched catalog has changed before task creation.');
 }
 
+function routeStatus(candidates) {
+  if (!candidates.length) return 'UNAVAILABLE';
+  return candidates.length === 1 ? 'READY' : 'AMBIGUOUS';
+}
+
 function oneRoute(candidates) {
-  if (!candidates.length) throw taskError('RULES_TASK_ROUTE_UNAVAILABLE','No eligible seller employee and supervisor. Check seller assignment, supervisor, permissions and availability.');
-  if (candidates.length !== 1) throw taskError('RULES_TASK_ROUTE_AMBIGUOUS','Several employee and supervisor pairs qualify. Pin the intended pair in the published template or update seller ownership.');
+  const status = routeStatus(candidates);
+  if (status === 'UNAVAILABLE') throw taskError('RULES_TASK_ROUTE_UNAVAILABLE','No eligible seller employee and supervisor. Check seller assignment, supervisor, permissions and availability.');
+  if (status === 'AMBIGUOUS') throw taskError('RULES_TASK_ROUTE_AMBIGUOUS','Several employee and supervisor pairs qualify. Pin the intended pair in the published template or update seller ownership.');
   return candidates[0];
 }
 
-module.exports = { taskError, MAX_ITEMS, PREFIX, PROFILES, ruleScope, scopedMatch, pinManagementCatalog, oneRoute };
+module.exports = { taskError, MAX_ITEMS, PREFIX, PROFILES, ruleScope, scopedMatch, pinManagementCatalog, oneRoute, routeStatus };

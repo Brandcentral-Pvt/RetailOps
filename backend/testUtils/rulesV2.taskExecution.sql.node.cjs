@@ -15,7 +15,7 @@ const names = [
   '121_tasks_canonical_contracts', '122_tasks_workbook_import', '123_tasks_r4_management',
   '124_tasks_business_calendars', '125_tasks_r5_buy_box_recovery', '126_tasks_r6_oos_replenishment',
   '127_tasks_r6_oos_verification', '128_tasks_r6_legacy_reconciliation', '129_tasks_r7_asp_reconciliation',
-  '139_tasks_r18_recurring_dispatch', '140_tasks_r18_schedule_collation_repair',
+  '134_buybox_enhancements', '139_tasks_r18_recurring_dispatch', '140_tasks_r18_schedule_collation_repair',
   '141_tasks_activity_updates', '142_tasks_guided_results', '143_tasks_private_evidence',
   '144_tasks_scope_routing', '145_tasks_attention', '149_rules_v2_lifecycle', '150_rules_v2_execution',
   '151_rules_v2_tasks', '152_rules_v2_dispatch', '153_rules_v2_legacy_cutover',
@@ -108,6 +108,99 @@ async function verifyEditorOptions({ rules, deps, studio, management, calendar, 
   await query("UPDATE dbo.Sellers SET IsActive=0 WHERE Id='s1'");
   try { assert.equal((await options('baselines', { ids: priceVersion.id })).pagination.total, 0); }
   finally { await query("UPDATE dbo.Sellers SET IsActive=1 WHERE Id='s1'"); }
+}
+
+async function verifyRoutingPreview({ rules, config, query, permissions }) {
+  const input = { ...config, sellerIds: ['s1', 's2'] };
+  const preview = (actorId = 'admin', selection = input) => rules.preview({ actorId, input: selection });
+  const state = async () => (await query(`SELECT
+    (SELECT COUNT(*) FROM dbo.PemsTaskInstances) tasks,
+    (SELECT COUNT(*) FROM dbo.RulesV2Runs) runs,
+    (SELECT COUNT(*) FROM dbo.RulesV2RunActions) actions,
+    (SELECT COUNT(*) FROM dbo.RulesV2TaskIncidents) incidents,
+    (SELECT COUNT(*) FROM dbo.RulesV2Receipts) receipts`)).recordset[0];
+  const before = await state();
+  const readySeller = (sellerId, sellerName) => ({
+    sellerId, sellerName, status: 'READY', assignee: { id: 'worker', name: 'Assigned Employee' },
+    reviewer: { id: 'reviewer', name: 'Direct Supervisor' },
+  });
+  const expected = [readySeller('s1', 'One'), readySeller('s2', 'Two')];
+  const first = await preview();
+  assert.deepEqual(first.taskRouting, { ready: true, sellers: expected });
+  const noMatches = await preview('admin', { ...input, condition: { field: 'stock', operator: 'eq', value: 12345 } });
+  assert.equal(noMatches.matched, 0);
+  assert.deepEqual(noMatches.taskRouting, first.taskRouting);
+
+  const { task, ...report } = input;
+  assert.equal(Object.hasOwn(await preview('admin', { ...report, action: 'REPORT' }), 'taskRouting'), false);
+  await assert.rejects(preview('reader'), { status: 403 });
+  await assert.rejects(preview('admin', { ...input, sellerIds: ['s1', 'ajio'] }), { status: 403 });
+  const savedGrants = permissions.reader;
+  try {
+    permissions.reader = ['rules_view', 'asinmanager_view', 'tasks_view', 'tasks_manage'];
+    const viewOnly = await preview('reader');
+    assert.equal(viewOnly.matched, first.matched);
+    assert.equal(Object.hasOwn(viewOnly, 'taskRouting'), false);
+  } finally { permissions.reader = savedGrants; }
+
+  // One seller now has two eligible employees, the other has none.
+  await query("INSERT dbo.UserSupervisors VALUES('peer','reviewer'); DELETE dbo.UserSellers WHERE UserId='worker' AND SellerId='s2'");
+  try {
+    const blocked = await preview();
+    assert.equal(blocked.matched, first.matched);
+    assert.deepEqual(blocked.taskRouting, { ready: false, sellers: [
+      { sellerId: 's1', sellerName: 'One', status: 'AMBIGUOUS', assignee: null, reviewer: null },
+      { sellerId: 's2', sellerName: 'Two', status: 'UNAVAILABLE', assignee: null, reviewer: null },
+    ] });
+    // Select two different seller owners, each with an independent, valid route.
+    await query("INSERT dbo.UserSellers VALUES('worker','s2'); DELETE dbo.UserSellers WHERE UserId='worker' AND SellerId='s1'");
+    const split = await preview();
+    assert.equal(split.taskRouting.ready, true);
+    assert.deepEqual(split.taskRouting.sellers.map(row => [row.sellerId, row.assignee.id]), [['s1', 'peer'], ['s2', 'worker']]);
+  } finally {
+    await query(`DELETE dbo.UserSupervisors WHERE UserId='peer' AND SupervisorId='reviewer';
+      INSERT dbo.UserSellers(UserId,SellerId)
+        SELECT 'worker',s.Id FROM dbo.Sellers s WHERE s.Id IN ('s1','s2') AND NOT EXISTS
+          (SELECT 1 FROM dbo.UserSellers u WHERE u.UserId='worker' AND u.SellerId=s.Id)`);
+  }
+  assert.deepEqual(await state(), before);
+}
+
+async function verifyBuyBoxRuleRouting({ rules, studio, deps, calendar, query, activeRule, pool }) {
+  const buyBox = require('../services/tasks/r5BuyBoxService').makeBuyBoxR5(deps);
+  const template = definition(calendar.id);
+  template.profileKey = 'BUY_BOX_RECOVERY';
+  template.name = 'Recover the Buy Box';
+  template.description = 'Investigate matched products with a competing Featured Offer.';
+  template.policy.assignment = { strategy: 'EXPLICIT', assigneeIds: ['worker'], ownerId: 'admin' };
+  template.policy.sources = { mode: 'MANUAL', allowedSourceKeys: ['TRUSTED_OFFER'], maxAgeMinutes: 60, minimumCoveragePct: 0 };
+  template.policy.evidence = { requiredKinds: ['MANUAL_ATTESTATION'], minimumCount: 0 };
+  template.policy.completion = { mode: 'VERIFIED_RECOVERY', requiredOutputKeys: ['investigate'], criteria: 'Verify recovery of the Featured Offer.' };
+  template.policy.review = { mode: 'SYSTEM_FIRST', reviewerId: 'reviewer', fallbackQueue: 'OPERATIONS_ESCALATION' };
+  template.policy.escalation.fallbackQueue = 'OPERATIONS_ESCALATION';
+  template.activities = [{ key: 'investigate', title: 'Investigate the offer', instructions: 'Record the cause and action taken.',
+    required: true, outputKind: 'TEXT', dependsOn: [] }];
+  const draft = await studio.createDraft({ actorId: 'admin', requestId: 'routing-buybox-template', expectedRevision: 0, definition: template });
+  await buyBox.publish({ actorId: 'admin', versionId: draft.id, requestId: 'routing-buybox-publish', expectedRevision: 0 });
+  await query(`UPDATE dbo.Asins SET FeaturedOfferMerchantId='COMPETITOR123' WHERE Id='a1';
+    UPDATE dbo.Asins SET FeaturedOfferMerchantId='A1WYWER0W24N8S' WHERE Id='positive';
+    INSERT dbo.UserSupervisors VALUES('peer','reviewer')`);
+  // Two employees qualify by ownership. The published template pins one of them.
+  const input = { name: 'Recorded Buy Box losses', source: 'AMAZON_CATALOG', sellerIds: ['s1'],
+    condition: { field: 'buyBox', operator: 'eq', value: 'LOST' }, action: 'CREATE_TASK', task: { templateVersionId: draft.id } };
+  const preview = await rules.preview({ actorId: 'admin', input });
+  assert.equal(preview.matched, 1);
+  const route = preview.taskRouting.sellers[0];
+  assert.deepEqual([route.status, route.assignee.id, route.reviewer.id], ['READY', 'worker', 'reviewer']);
+  const ruleId = await activeRule(['s1'], 'buybox-routing', input);
+  const run = await rules.execute({ actorId: 'admin', ruleId, input: { expectedVersion: 1, expectedRevision: 3, requestId: 'routing-buybox-run' } });
+  assert.equal(run.status, 'SUCCEEDED', run.failureCode);
+  const { items } = await rules.getRunItems({ actorId: 'admin', ruleId, runId: run.id });
+  const linked = items.filter(item => item.taskId);
+  assert.deepEqual(linked.map(item => [item.catalogId, item.taskDisposition]), [['a1', 'CREATED']]);
+  const row = (await pool.request().input('task', deps.sql.VarChar(50), linked[0].taskId)
+    .query('SELECT AssignedTo, ReviewerId, Status FROM dbo.PemsTaskInstances WHERE Id=@task')).recordset[0];
+  assert.deepEqual(row, { AssignedTo: route.assignee.id, ReviewerId: route.reviewer.id, Status: 'ASSIGNED' });
 }
 
 async function verifyAutomaticDispatch({ rules, sql, pool, deps, activeRule, tasks, permissions, calendars, multi }) {
@@ -209,7 +302,7 @@ test('RS05/RS06 seller tasks use real routing, exact catalog scopes and transact
   const database = 'RulesTask_' + randomUUID().replaceAll('-', '');
   const config = { server: '127.0.0.1', user: 'sa', password: process.env.ADS_TEST_SQL_PASSWORD,
     requestTimeout: 90000, options: { encrypt: false, trustServerCertificate: true } };
-  const flags = ['TASKS_R4_MANAGEMENT_ENABLED', 'TASKS_R4_CALENDAR_ENABLED',
+  const flags = ['TASKS_R4_MANAGEMENT_ENABLED', 'TASKS_R4_CALENDAR_ENABLED', 'TASKS_R5_BUY_BOX_ENABLED',
     'TASKS_TEMPLATE_STUDIO_ENABLED', 'TASKS_RUNTIME_CONTROL_ENABLED', 'TASKS_R7_ASP_ENABLED', 'AUTOMATION_ENABLED', 'RULES_V2_DISPATCH_ENABLED'];
   const previous = Object.fromEntries(flags.map(f => [f, process.env[f]]));
   const admin = await new sql.ConnectionPool(config).connect();
@@ -229,7 +322,9 @@ test('RS05/RS06 seller tasks use real routing, exact catalog scopes and transact
     await query(`ALTER TABLE dbo.Asins ADD Sku nvarchar(100), Marketplace varchar(50), StockLevel int,
       Category nvarchar(100),Title nvarchar(500),CurrentPrice decimal(18,2),UploadedPrice decimal(18,2),
       Rating decimal(5,2),ReviewCount int,LQS int,BSR int,AvailabilityStatus nvarchar(100),
-      FeaturedOfferMerchantId varchar(50),SoldBy nvarchar(200);
+      FeaturedOfferMerchantId varchar(50),SoldBy nvarchar(200),LastScrapedAt datetime2,Availability nvarchar(200),BuyBoxWin bit;
+      UPDATE dbo.Users SET FirstName='Assigned',LastName='Employee' WHERE Id='worker';
+      UPDATE dbo.Users SET FirstName='Direct',LastName='Supervisor' WHERE Id='reviewer';
       INSERT dbo.Users(Id,RoleId,IsActive,ForcePasswordReset,IsFirstLogin) VALUES ('reader','admin-role',1,0,0), ('peer','worker-role',1,0,0);
       INSERT dbo.UserSellers(UserId,SellerId) VALUES('peer','s1');`);
     await query(`UPDATE dbo.Asins SET AsinCode='B000000001',Sku='own-sku',StockLevel=0 WHERE Id='a1';
@@ -268,10 +363,10 @@ test('RS05/RS06 seller tasks use real routing, exact catalog scopes and transact
     await verifyEditorOptions({ rules, deps, studio, management, calendar, draft, query, permissions });
     await verifyLegacyMigration({ rules, draft, sql, pool, permissions });
 
-    async function activeRule(sellerIds, suffix) {
+    async function activeRule(sellerIds, suffix, overrides = {}) {
       const newConfig = { name: 'Stock exceptions ' + suffix, source: 'AMAZON_CATALOG', sellerIds,
         condition: { field: 'stock', operator: 'eq', value: 0 }, action: 'CREATE_TASK',
-        task: { templateVersionId: draft.id } };
+        task: { templateVersionId: draft.id }, ...overrides };
       const rule = await rules.mutate({ actorId: 'admin', kind: 'CREATE',
         input: { requestId: 'create-' + suffix, expectedRevision: 0, config: newConfig } });
       for (const [kind, expectedRevision] of [['PUBLISH', 1], ['ACTIVATE', 2]]) {
@@ -287,7 +382,7 @@ test('RS05/RS06 seller tasks use real routing, exact catalog scopes and transact
     const tasks = async () => (await pool.request().input('version', sql.VarChar(50), draft.id)
       .query('SELECT Id,AssignedTo,ReviewerId,Status,DueDate FROM dbo.PemsTaskInstances WHERE ReplacementVersionId=@version')).recordset;
     const configured = await rules.detail({ actorId: 'admin', ruleId });
-    assert.equal((await rules.preview({ actorId: 'admin', input: configured.published.config })).matched, 1);
+    await verifyRoutingPreview({ rules, config: configured.published.config, query, permissions });
     assert.deepEqual(await tasks(), [], 'preview and lifecycle approval create no task');
     const first = await execute('first');
     assert.equal(first.status, 'SUCCEEDED');
@@ -331,6 +426,8 @@ test('RS05/RS06 seller tasks use real routing, exact catalog scopes and transact
     assert.equal((await tasks()).length, 2);
 
     const multi = await activeRule(['s1','s2'], 'multi');
+    const multiVersion = (await rules.detail({ actorId: 'admin', ruleId: multi })).published;
+    assert.equal((await rules.preview({ actorId: 'admin', input: multiVersion.config })).taskRouting.ready, true);
     await query("DELETE dbo.UserSellers WHERE UserId='worker' AND SellerId='s2'");
     const failed = await execute('cannot-route-second-seller', multi);
     assert.equal(failed.status, 'FAILED');
@@ -343,6 +440,7 @@ test('RS05/RS06 seller tasks use real routing, exact catalog scopes and transact
     assert.deepEqual([retried.id, retried.status, retried.attempts], [failed.id, 'SUCCEEDED', 2]);
     assert.equal((await tasks()).length, 4);
     await verifyAutomaticDispatch({ rules, sql, pool, deps, activeRule, tasks, permissions, calendars, multi });
+    await verifyBuyBoxRuleRouting({ rules, studio, deps, calendar, query, activeRule, pool });
   } finally {
     for (const flag of flags) {
       if (previous[flag] === undefined) delete process.env[flag];

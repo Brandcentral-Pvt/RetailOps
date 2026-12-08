@@ -69,15 +69,20 @@ function makeService({ sql, getPool, resolveAccessProfile, dispatchClock }) {
 
   async function definitionPortfolio(tx, user, config, active) {
     await portfolio(tx, user, config, active);
-    if (active && config.action === 'CREATE_TASK') await ruleTasks.prepare(tx, user.Id, config);
+    if (active && config.action === 'CREATE_TASK') return ruleTasks.prepare(tx, user.Id, config);
   }
 
   async function preview({ actorId, input }) {
     const config = contract.normalize(input);
     return db.transaction(async tx => {
       const user = await authorize(tx, actorId, false);
-      await definitionPortfolio(tx, user, config, true);
-      return catalog.preview(tx, sql, config);
+      const prepared = await definitionPortfolio(tx, user, config, true);
+      const result = await catalog.preview(tx, sql, config);
+      if (config.action === 'CREATE_TASK' && grant(user, 'rules_manage')) {
+        result.taskRouting = await admission.previewRouting(tx, { actorId: user.Id,
+          versionId: config.task.templateVersionId, prepared, sellerIds: config.sellerIds });
+      }
+      return result;
     });
   }
   const allowedSources = user => accessibleSources(user).map(source => source.key);

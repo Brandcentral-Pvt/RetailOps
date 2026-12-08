@@ -27,9 +27,21 @@ function fixture(options = {}) {
   const calendar = { timeZone: 'Asia/Kolkata', definition: { timeZone: 'Asia/Kolkata', workingDays: [1,2,3,4,5],
     startLocal: '09:00', endLocal: '17:00', closedDates: ['2026-12-07'] } };
   const sql = { VarChar: n=>n, DateTime2: n=>n };
-  const api = makeRuleAdmission({ sql, manager: async()=>({ Id: 'manager', permissions: ['tasks_manage','tasks_view'] }),
+  const api = makeRuleAdmission({ sql, manager: async()=>({ Id: 'manager',
+    permissions: options.actorPermissions || ['tasks_manage','tasks_view','rules_manage'] }),
     version: async()=>({ row:{ Id:'version',TemplateId:'template' },profile,definition }), getCalendar: async()=>calendar,
-    routes: async current => { assert.equal(current,tx); calls.push('route'); return { routes: options.routes || [{assigneeId:'employee',reviewerId:'supervisor'}] }; },
+    routes: options.resolveRoutes || (async (current, manager, sellers, usedProfile, usedDefinition) => {
+      assert.equal(current,tx);
+      assert.equal(manager.Id,'manager');
+      assert.equal(sellers.length,1);
+      assert.equal(usedProfile,profile);
+      assert.equal(usedDefinition,definition);
+      const [sellerId] = sellers;
+      calls.push('route');
+      return { sellers:[{id:sellerId,name:'Store '+sellerId}],
+        routes: options.routesForSeller ? options.routesForSeller(sellerId) :
+          options.routes || [{assigneeId:'employee',reviewerId:'supervisor'}] };
+    }),
     runtime: { assertAllowed: async (mode,opts) => { assert.equal(opts.transaction,tx); assert.equal(mode,'admit'); calls.push('gate'); } },
     engine: () => ({ assign: async (input,context) => { calls.push({input,context});return {id:'created',status:'ASSIGNED'}; } }),
     clock: () => new Date('2026-12-04T11:00:00.000Z'), // Friday at 16:30 in India
@@ -89,4 +101,114 @@ test('unsupported workflows, team-only versions, missing grants and nonunique se
   assert.throws(()=>oneRoute([]),{code:'RULES_TASK_ROUTE_UNAVAILABLE'});
   assert.throws(()=>oneRoute([{assigneeId:'a',reviewerId:'r'},{assigneeId:'b',reviewerId:'r'}]),
     {code:'RULES_TASK_ROUTE_AMBIGUOUS'});
+});
+
+test('task routing preview checks each selected seller independently and reveals only a single eligible pair', async () => {
+  const pair = {assigneeId:'e1',assigneeName:'Riya',reviewerId:'r1',reviewerName:'Nilesh'};
+  const extra = {assigneeId:'e2',assigneeName:'Manish',reviewerId:'r2',reviewerName:'Kiran'};
+  const candidates = {seller1:[pair], seller2:[], seller3:[pair,extra]};
+  const {tx,api,calls} = fixture({profile:'BUY_BOX_RECOVERY', routesForSeller:sellerId=>candidates[sellerId]});
+  const prepared = await api.prepare(tx,'manager','version');
+  const input = {actorId:'manager',versionId:'version',prepared,sellerIds:['seller1','seller2','seller3']};
+  assert.deepEqual(await api.previewRouting(tx,input), {ready:false,sellers:[
+    {sellerId:'seller1',sellerName:'Store seller1',status:'READY',assignee:{id:'e1',name:'Riya'},reviewer:{id:'r1',name:'Nilesh'}},
+    {sellerId:'seller2',sellerName:'Store seller2',status:'UNAVAILABLE',assignee:null,reviewer:null},
+    {sellerId:'seller3',sellerName:'Store seller3',status:'AMBIGUOUS',assignee:null,reviewer:null},
+  ]});
+  assert.deepEqual(calls,['route','route','route']);
+  await assert.rejects(api.previewRouting({},input),{code:'RULES_TASK_TEMPLATE_UNAVAILABLE'});
+  await assert.rejects(api.previewRouting(tx,{...input,actorId:'other'}),{code:'RULES_TASK_TEMPLATE_UNAVAILABLE'});
+  await assert.rejects(api.previewRouting(tx,{...input,versionId:'other'}),{code:'RULES_TASK_TEMPLATE_UNAVAILABLE'});
+  assert.equal((await api.previewRouting(tx,{...input,sellerIds:['seller1']})).ready,true);
+  candidates.seller1 = [];
+  // A read preview never supplies a cached admission decision, even if reused in this transaction.
+  await assert.rejects(api.admit(tx,{...args,prepared}), {code:'RULES_TASK_ROUTE_UNAVAILABLE'});
+});
+
+test('task routing preview refuses names when rule management is missing and propagates a seller scope denial', async () => {
+  const viewer = fixture({actorPermissions:['tasks_view','tasks_manage']});
+  const request = {actorId:'manager',versionId:'version',sellerIds:['seller1']};
+  const prepared = await viewer.api.prepare(viewer.tx,'manager','version');
+  await assert.rejects(viewer.api.previewRouting(viewer.tx,{...request,prepared}),{status:403});
+  assert.deepEqual(viewer.calls,[]);
+  const denied = fixture({ routesForSeller(sellerId) {
+    if (sellerId === 'denied') throw Object.assign(new Error('Seller permission changed.'),{status:403});
+    return [];
+  } });
+  const checked = await denied.api.prepare(denied.tx,'manager','version');
+  await assert.rejects(denied.api.previewRouting(denied.tx,{...request,prepared:checked,sellerIds:['seller1','denied']}),{status:403});
+  assert.deepEqual(denied.calls,['route','route']);
+});
+
+test('only the raw candidate limit leaves an unchecked seller alongside the other preview results', async () => {
+  const pair = {assigneeId:'employee',assigneeName:'Riya',reviewerId:'supervisor',reviewerName:'Nilesh'};
+  let databaseError;
+  const {tx,api} = fixture({resolveRoutes: async (_tx,_user,[sellerId],_profile,_definition,{rulePreview}) => {
+    assert.ok(rulePreview.actors instanceof Map);
+    if (databaseError) throw databaseError;
+    const sellers = [{id:sellerId,name:'Store '+sellerId}];
+    return sellerId === 'large' ? {sellers,routes:[],reason:'CANDIDATE_LIMIT'} : {sellers,routes:[pair]};
+  }});
+  const prepared = await api.prepare(tx,'manager','version');
+  const request = {actorId:'manager',versionId:'version',prepared,sellerIds:['large','small']};
+  const result = await api.previewRouting(tx,request);
+  assert.equal(result.ready,false);
+  assert.deepEqual(result.sellers[0], {sellerId:'large',sellerName:'Store large',status:'UNAVAILABLE',
+    reason:'CANDIDATE_LIMIT',assignee:null,reviewer:null});
+  assert.equal(result.sellers[1].assignee.id,'employee');
+  for (const status of [403,409,503]) {
+    databaseError = Object.assign(new Error('unrelated assignment read failure'),{status});
+    await assert.rejects(api.previewRouting(tx,request),e=>e===databaseError);
+  }
+});
+
+test('canonical lookup limits only previews, shares actor reads and rechecks each seller and pair', async () => {
+  const {candidateRoutes} = require('../services/tasks/assignmentRouting');
+  const actorsRead = [], availability = [];
+  const manager = {Id:'manager', permissions:['*']}, profile = {permissions:[]};
+  const access = {
+    async actor(_tx,person) { actorsRead.push(person); return {Id:person,permissions:['*']}; },
+    assertPortfolio(user,rows) {
+      if (user.Id==='w2' && rows[0].Id==='single') {
+        throw Object.assign(new Error('Worker lacks this seller.'),{code:'TASK_FOUNDATION_FORBIDDEN',status:403});
+      }
+      if (rows[0].Id==='denied') throw Object.assign(new Error('Manager lacks this seller.'),{status:403});
+    },
+  };
+  const pair = assigneeId=>({assigneeId,reviewerId:'supervisor',firstName:assigneeId,reviewerFirst:'Supervisor'});
+  const tx = {request() {
+    const inputs = {};
+    return {
+      input(key,_type,value) { inputs[key]=value; return this; },
+      async query(statement) {
+        if (statement.includes('SELECT s.Id,s.Name')) {
+          const [Id]=JSON.parse(inputs.ids);
+          return {recordset:[{Id,Name:Id,IsActive:1,Marketplace:'amazon.in'}]};
+        }
+        if (statement.includes('WITH owners AS')) {
+          const [seller]=JSON.parse(inputs.ids);
+          if (seller==='large') return {recordset:Array(201).fill(pair('raw'))};
+          if (seller==='denied') assert.fail('Candidate count queried before manager authorization');
+          return {recordset:(seller==='single'?['w1','w2']:['w1','w2','w3']).map(pair)};
+        }
+        if (statement.includes('SchemaMigrations')) return {recordset:[{installed:1,present:1,guarded:1}]};
+        if (statement.includes('FROM dbo.PemsTaskAssignmentPauses')) {
+          availability.push(JSON.parse(inputs.ids)); return {recordset:[]};
+        }
+        throw Error('Unexpected routing query');
+      },
+    };
+  }};
+  const types = {VarChar:n=>n,NVarChar:n=>n,Int:0,Bit:0,MAX:-1};
+  const opts = {rulePreview:{actors:new Map()}};
+  const routes = (seller,options) => candidateRoutes(tx,types,access,manager,[seller],profile,null,options);
+  await assert.rejects(routes('denied',opts),{status:403});
+  assert.deepEqual(await routes('large',opts),{sellers:[{id:'large',name:'large'}],routes:[],reason:'CANDIDATE_LIMIT'});
+  await assert.rejects(routes('large'),{status:409});
+  assert.deepEqual(actorsRead,[]);
+  assert.deepEqual((await routes('multiple',opts)).routes.map(p=>p.assigneeId),['w1','w2']);
+  assert.deepEqual((await routes('single',opts)).routes.map(p=>p.assigneeId),['w1']);
+  assert.deepEqual(actorsRead,['w1','supervisor','w2']);
+  assert.deepEqual(availability,[['w1','supervisor'],['w2','supervisor'],['w1','supervisor']]);
+  assert.deepEqual((await routes('multiple')).routes.map(p=>p.assigneeId),['w1','w2','w3']);
 });

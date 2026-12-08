@@ -204,7 +204,7 @@ function makeCreation(deps){
   });
  }
  const ruleAdmission=require('./ruleAdmission').makeRuleAdmission({sql,manager,version,getCalendar,runtime,engine,
-  routes:(tx,user,ids,profile,definition)=>candidateRoutes(tx,sql,access,user,ids,profile,definition)});
+  routes:(tx,user,ids,profile,definition,options)=>candidateRoutes(tx,sql,access,user,ids,profile,definition,options)});
  return {list, routing, create, ruleAdmission, listRuleTemplates};
 }
 let live;

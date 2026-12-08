@@ -16,6 +16,7 @@ on:
       - 'backend/testUtils/sellersPhase6.live.node.cjs'
       - 'backend/testUtils/sellersPhase6.live.sql.node.cjs'
       - 'backend/services/tasks/rule*.js'
+      - 'backend/services/tasks/assignmentRouting.js'
       - 'backend/services/tasks/r23CreationService.js'
       - 'backend/services/tasks/r18AdmissionContext.js'
       - 'backend/services/tasks/r5AffectedItems.js'

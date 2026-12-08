@@ -13,6 +13,7 @@ function makeTaskAdmission(deps) {
   return {
     listTemplates: (tx, params) => creation().listRuleTemplates(tx, params),
     prepare: (...args) => creation().ruleAdmission.prepare(...args),
+    previewRouting: (...args) => creation().ruleAdmission.previewRouting(...args),
     admit: (...args) => creation().ruleAdmission.admit(...args),
   };
 }

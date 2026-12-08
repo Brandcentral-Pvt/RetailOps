@@ -36,7 +36,7 @@ async function assertCurrentOwner(tx,sql,assigneeId,sellers){
 function eligible(user,permission,profile){
  return grant(user,'tasks_view')&&grant(user,permission)&&profile.permissions.every(k=>grant(user,k));
 }
-async function candidateRoutes(tx,sql,access,manager,sellers,profile,definition=null,{diagnose=false}={}){
+async function candidateRoutes(tx,sql,access,manager,sellers,profile,definition=null,{diagnose=false,rulePreview=null}={}){
  const selected=sellerIds(sellers);
  const rows=(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(selected)).query(
   "SELECT s.Id,s.Name,s.Marketplace,s.IsActive FROM dbo.Sellers s WITH(HOLDLOCK) JOIN OPENJSON(@ids) j ON s.Id=j.value COLLATE DATABASE_DEFAULT ORDER BY s.Id;")).recordset;
@@ -54,8 +54,12 @@ async function candidateRoutes(tx,sql,access,manager,sellers,profile,definition=
    "FROM owners o JOIN dbo.UserSupervisors sp WITH(HOLDLOCK) ON sp.UserId=o.UserId JOIN dbo.Users u WITH(HOLDLOCK) ON u.Id=o.UserId "+
    "JOIN dbo.Users r WITH(HOLDLOCK) ON r.Id=sp.SupervisorId WHERE o.UserId<>sp.SupervisorId AND u.IsActive=1 AND r.IsActive=1 "+
    "AND (@pinned=0 OR sp.SupervisorId=@reviewer) ORDER BY assigneeId,reviewerId;")).recordset;
- if(candidates.length>200)throw conflict('Too many matching people. Choose a smaller seller scope.');
- const users=new Map(),routes=[];
+ const sellerNames=rows.map(r=>({id:r.Id,name:r.Name}));
+ if(candidates.length>200){
+  if(rulePreview)return {sellers:sellerNames,routes:[],reason:'CANDIDATE_LIMIT'};
+  throw conflict('Too many matching people. Choose a smaller seller scope.');
+ }
+ const users=rulePreview?.actors || new Map(),routes=[];
  async function current(person){
   if(!users.has(person)){
    try{users.set(person,await access.actor(tx,person));}
@@ -72,8 +76,9 @@ async function candidateRoutes(tx,sql,access,manager,sellers,profile,definition=
   catch(e){if(!DENIED.has(e.code)&&e.status!==409)throw e;continue;}
   routes.push({assigneeId:c.assigneeId,assigneeName:[c.firstName,c.lastName].filter(Boolean).join(' ')||c.assigneeId,
    reviewerId:c.reviewerId,reviewerName:[c.reviewerFirst,c.reviewerLast].filter(Boolean).join(' ')||c.reviewerId});
+  if(rulePreview&&routes.length===2)break;
  }
- const result={sellers:rows.map(r=>({id:r.Id,name:r.Name})),routes};
+ const result={sellers:sellerNames,routes};
  if(diagnose&&!routes.length)result.diagnostics=await sellerDiagnostics({tx,sql,access,portfolio:rows,permissions:profile.permissions,pinned,assertAvailable:ids=>scope.assertAvailable(tx,sql,ids)});
  return result;
 }
