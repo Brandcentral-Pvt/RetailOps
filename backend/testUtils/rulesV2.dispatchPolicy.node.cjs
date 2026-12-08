@@ -60,6 +60,25 @@ test('RS06 bounds generated work and rejects ambiguous or caller-supplied trigge
   }
 });
 
+test('RS13 ongoing schedule has no end date and generates bounded rolling calendar windows', () => {
+  const ongoing = normalizeTrigger({ ...schedule, endDate: undefined });
+  assert.equal(Object.hasOwn(ongoing,'endDate'),false);
+  const first = buildSlots(ongoing,calendar,approve);
+  assert.ok(first.length>40 && first.length<=45);
+  assert.equal(first[0].localDate,'2026-12-08');
+  assert.equal(first.at(-1).localDate,'2027-01-21');
+  const later=buildSlots(ongoing,calendar,new Date('2027-01-15T03:30:00Z'));
+  assert.equal(later[0].localDate,'2027-01-15');
+  assert.equal(later.at(-1).localDate,'2027-02-28');
+  assert.equal(normalizeTrigger(ongoing).startDate,ongoing.startDate);
+  assert.equal(Object.hasOwn(normalizeTrigger(ongoing),'endDate'),false);
+  const future=normalizeTrigger({ ...ongoing,startDate:'2027-03-01' });
+  assert.equal(buildSlots(future,calendar,new Date('2027-01-15T00:00:00Z'))[0].localDate,'2027-03-01');
+  for(const invalidDay of [29,30,31])assert.throws(()=>normalizeTrigger({ ...ongoing,
+    frequency:'MONTHLY',monthDay:invalidDay }),{status:400});
+  assert.equal(normalizeTrigger({ ...ongoing,frequency:'MONTHLY',monthDay:28 }).monthDay,28);
+});
+
 test('RS06 replay identities survive retries and cannot be submitted as manual run requests', () => {
   const requestId = dispatchRequestId('binding-01', 'seller_1:source:001');
   assert.match(requestId, /^rs06\.[a-f0-9]{40}$/);
