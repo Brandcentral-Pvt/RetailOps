@@ -7,7 +7,7 @@ const { dispatchEnabled } = require('./automaticWorker');
 const migrations = [
   '149_rules_v2_lifecycle.js', '150_rules_v2_execution.js', '151_rules_v2_tasks.js',
   '152_rules_v2_dispatch.js', '153_rules_v2_legacy_cutover.js', '154_seller_task_owner.js',
-  '155_rules_v2_ongoing_dispatch.js', '156_rules_v2_alert_actions.js',
+  '155_rules_v2_ongoing_dispatch.js', '156_rules_v2_alert_actions.js', '157_rules_v2_run_capacity.js',
 ];
 
 const tables = ['RulesV2Rules', 'RulesV2Versions', 'RulesV2Audit', 'RulesV2Receipts',
@@ -111,6 +111,9 @@ function inspectSchema(recordsets) {
   }
   for (const [table, names] of Object.entries(columns)) {
     if (present.has(table)) for (const name of names) check(named(columnRows, table, name), 'MISSING_COLUMN', table + '.' + name);
+  }
+  for (const [table,name] of [['RulesV2Runs','CK_RulesV2Runs_Capacity'],['RulesV2RunItems','CK_RulesV2RunItems_OrdinalCapacity']]) {
+    if (present.has(table)) check(named(constraintRows,table,name),'MISSING_CONSTRAINT',table+'.'+name);
   }
   if (present.has('RulesV2RunActions')) check(named(constraintRows, 'RulesV2RunActions', 'CK_RulesV2RunActions_KindIncident'),
     'MISSING_CONSTRAINT', 'RulesV2RunActions.CK_RulesV2RunActions_KindIncident');

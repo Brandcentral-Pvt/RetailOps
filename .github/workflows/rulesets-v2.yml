@@ -35,6 +35,7 @@ on:
       - 'backend/migrations/154_seller_task_owner.js'
       - 'backend/migrations/155_rules_v2_ongoing_dispatch.js'
       - 'backend/migrations/156_rules_v2_alert_actions.js'
+      - 'backend/migrations/157_rules_v2_run_capacity.js'
       - 'backend/controllers/notificationController.js'
       - 'src/components/header/NotificationCenter.jsx'
       - 'backend/controllers/sellerController.js'

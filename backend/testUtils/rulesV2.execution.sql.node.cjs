@@ -101,6 +101,23 @@ test('RS04 SQL service, concurrent admission, evidence, lease fencing, rollback 
     assert.equal((await db.transaction(tx => store.endFailure(tx, old.id, 'third', { code: 'TRANSIENT', retryable: true }))).retryable, false);
     assert.equal(await db.transaction(tx => store.reclaim(tx, old.id, 'fourth')), null);
 
+    // Apply the capacity repair to a database that already has durable runs.
+    const capacity=require('../migrations/157_rules_v2_run_capacity');
+    await capacity.up(pool);
+    await capacity.up(pool);
+    const largeRule=(await service.mutate({actorId:'admin',kind:'CREATE',input:{
+      requestId:'large-create',expectedRevision:0,config:{...config,name:'Large portfolio',sellerIds:['s2']}}})).id;
+    for(const [kind,expectedRevision] of [['PUBLISH',1],['ACTIVATE',2]]) await service.mutate({
+      actorId:'admin',ruleId:largeRule,kind,input:{requestId:'large-'+kind,expectedRevision}});
+    await pool.request().query(`
+      WITH nums AS (SELECT TOP(10000) ROW_NUMBER() OVER(ORDER BY (SELECT NULL)) n FROM sys.all_objects x CROSS JOIN sys.all_objects y)
+      INSERT dbo.Asins(Id,SellerId,AsinCode,Sku,Marketplace,Status,SellerPauseOwned,StockLevel)
+        SELECT CONCAT('large-',n),'s2',CONCAT('A',n),NULL,'amazon.in','Active',0,1 FROM nums;
+    `);
+    const large=await service.execute({actorId:'admin',ruleId:largeRule,input:{requestId:'large-run',expectedRevision:3,expectedVersion:1}});
+    assert.deepEqual([large.status,large.evaluated,large.matched,large.unmatched],['SUCCEEDED',10001,1,10000],large.failureCode);
+    assert.equal((await service.getRunItems({actorId:'admin',ruleId:largeRule,runId:large.id,page:101,limit:100})).items[0].ordinal,10001);
+    assert.equal((await service.getRun(target)).matched,1,'old immutable run remains readable');
     await change('SAVE', 3, { ...config, sellerIds: ['s2'], source: 'LISTING_QUALITY',
       condition: { field: 'qualityScore', operator: 'gt', value: 60 } });
     await change('PUBLISH', 4);
