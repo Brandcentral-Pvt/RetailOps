@@ -3,12 +3,44 @@ import '../../../styles/rulesets-v2-editor.css';
 import ConditionEditor from './ConditionEditor';
 import RuleOptionPicker from './RuleOptionPicker';
 import {buildConfig, dateLimits, initialForm, sourceOptions} from './ruleEditorModel.mjs';
+import {revalidateWhenVisible} from './revalidateWhenVisible.mjs';
 
 const counts = [['evaluated','Checked'],['matched','Matched'],['unmatched','Did not match'],['unknown','Unknown']];
 const actionLabel = { REPORT: 'Record matching products', CREATE_TASK: 'Create employee tasks' };
 
 function evidenceFields(node) {
   return node.children ? node.children.flatMap(evidenceFields) : [node.field];
+}
+
+function assignmentProblem(seller) {
+  if (seller.reason === 'CANDIDATE_LIMIT') {
+    return 'Too many possible assignments for this seller to check. Set the intended employee and supervisor in the published task template.';
+  }
+  if (seller.status === 'AMBIGUOUS') {
+    return 'Several pairs qualify. Choose one employee and supervisor in the task template, or update seller ownership.';
+  }
+  return 'No eligible pair. Check the seller’s assigned employee, supervisor, task permissions and availability.';
+}
+
+function TaskAssignmentPreview({routing}) {
+  return <section aria-label="Task assignments">
+    <h4>Task assignments</h4>
+    {routing ? <>
+      <p>{routing.ready ? 'Every selected seller has one eligible employee and supervisor.' : 'Some sellers need an assignment change.'}{' '}
+        If a new match needs a task, RetailOps checks the assignment again when the rule runs.</p>
+      <div className="rs7-table-wrap" tabIndex={0} role="region" aria-label="Assignments by seller">
+        <table className="rs7-table"><caption className="rs7-sr-only">Assignments by seller</caption>
+          <thead><tr><th scope="col">Seller</th><th scope="col">Assigned employee</th><th scope="col">Reviewing supervisor</th></tr></thead>
+          <tbody>{routing.sellers.map(seller => <tr key={seller.sellerId}>
+            <th scope="row">{seller.sellerName}</th>
+            {seller.status === 'READY'
+              ? <><td>{seller.assignee.name}</td><td>{seller.reviewer.name}</td></>
+              : <td colSpan={2}>{assignmentProblem(seller)}</td>}
+          </tr>)}</tbody>
+        </table>
+      </div>
+    </> : <p>Assignment details are unavailable for this preview.</p>}
+  </section>;
 }
 
 export function RulePreviewResults({result,config,source}) {
@@ -29,6 +61,7 @@ export function RulePreviewResults({result,config,source}) {
         </tr>)}</tbody></table>
       </div>
     </> : <p>{result.evaluated ? 'No products matched the conditions.' : 'No eligible products were found for these sellers.'}</p>}
+    {config.action === 'CREATE_TASK' && <TaskAssignmentPreview routing={result.taskRouting}/>}
   </section>;
 }
 
@@ -51,6 +84,14 @@ export default function RuleEditor({schema, detail = null, api, onSaved, onCance
   const source = schema.sources.find(item => item.key === form.source);
   const dates = dateLimits();
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; scope.current?.abort(); }; }, []);
+  useEffect(() => {
+    if (form.action !== 'CREATE_TASK') return;
+    return revalidateWhenVisible(() => {
+      scope.current?.abort();
+      setPreview(null);
+      setPending(current => current === 'preview' ? '' : current);
+    });
+  }, [form.action]);
 
   function accessError(err) {
     if (![401,403].includes(err.status)) return false;
@@ -107,7 +148,10 @@ export default function RuleEditor({schema, detail = null, api, onSaved, onCance
         setRetry(true); setError('The save could not be confirmed. Retry the same save to check the result.');
       } else {
         write.current = null; setRetry(false);
-        if (err.status === 409 && /changed|reload|revision|request identity already used/i.test(err.message)) setStale(true);
+        if (err.status === 409 && /changed|reload|revision|request identity already used/i.test(err.message)) {
+          setStale(true);
+          setPreview(null);
+        }
         setError(err.message || 'Could not save this draft.');
       }
       return;
@@ -163,7 +207,7 @@ export default function RuleEditor({schema, detail = null, api, onSaved, onCance
         {form.action === 'CREATE_TASK' && <>
           <RuleOptionPicker label="Task template" choose="Choose task template" noun="template" collection="templates"
             load={api.templates} selected={selectedTemplate} onChange={ids=>change({templateVersionId:ids[0] || ''})} onDenied={optionAccessError}/>
-          <p>The selected template assigns matching products to the seller’s employee for supervisor review.</p>
+          <p>Preview matches to see who can work on and review tasks for each seller.</p>
         </>}
       </section>
     </fieldset>

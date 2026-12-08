@@ -6,7 +6,7 @@ const { forbidden } = require('./corePersistence');
 const { issueRule } = require('./r18AdmissionContext');
 const { workingDeadline } = require('./r18SchedulePolicy');
 const { internal } = require('./r25RoutingPolicy');
-const { PROFILES, oneRoute, taskError } = require('./ruleTaskScope');
+const { PROFILES, oneRoute, routeStatus, taskError } = require('./ruleTaskScope');
 
 const unavailable = message => taskError('RULES_TASK_TEMPLATE_UNAVAILABLE', message);
 
@@ -67,16 +67,49 @@ function makeRuleAdmission({ sql, manager, version, getCalendar, runtime, routes
     return key;
   }
 
-  async function admit(tx, { actorId, ruleId, runId, versionId, sellerId, items, prepared }) {
+  function preparedState(tx, actorId, versionId, prepared) {
     const state = preparedVersions.get(prepared);
     if (!state || state.tx !== tx || state.user.Id !== actorId || prepared.versionId !== versionId) {
       throw unavailable('Recheck the approved task template in the current transaction.');
     }
-    const { user, target, calendar, extras, pairs } = state;
+    return state;
+  }
+
+  function candidatesForSeller(state, sellerId, options) {
+    const { tx, user, target } = state;
+    return routes(tx, user, [sellerId], target.profile, target.definition, options);
+  }
+
+  async function previewRouting(tx, { actorId, versionId, prepared, sellerIds }) {
+    const state = preparedState(tx, actorId, versionId, prepared);
+    if (!grant(state.user, 'rules_manage')) throw forbidden();
+    const sellers = [];
+    // Profiles may repeat across sellers in this transaction. Seller scope and
+    // current availability still have to be checked for each candidate pair.
+    const rulePreview = { actors: new Map() };
+    // Each automatic task is assigned for one seller. Looking for an employee
+    // shared by the whole selection would answer a different assignment question.
+    for (const sellerId of sellerIds) {
+      const result = await candidatesForSeller(state, sellerId, { rulePreview });
+      const seller = result.sellers[0];
+      if (seller?.id !== sellerId) throw forbidden();
+      const status = routeStatus(result.routes);
+      const pair = status === 'READY' ? result.routes[0] : null;
+      sellers.push({ sellerId, sellerName: seller.name, status,
+        ...(result.reason === 'CANDIDATE_LIMIT' && { reason: result.reason }),
+        assignee: pair ? { id: pair.assigneeId, name: pair.assigneeName } : null,
+        reviewer: pair ? { id: pair.reviewerId, name: pair.reviewerName } : null });
+    }
+    return { ready: sellers.every(seller => seller.status === 'READY'), sellers };
+  }
+
+  async function admit(tx, { actorId, ruleId, runId, versionId, sellerId, items, prepared }) {
+    const state = preparedState(tx, actorId, versionId, prepared);
+    const { target, calendar, extras, pairs } = state;
     const { row, profile, definition } = target;
     await runtime.assertAllowed('admit', { transaction: tx, force: true });
     if (!pairs.has(sellerId)) {
-      const result = await routes(tx, user, [sellerId], profile, definition);
+      const result = await candidatesForSeller(state, sellerId);
       pairs.set(sellerId, oneRoute(result.routes));
     }
     const { assigneeId, reviewerId } = pairs.get(sellerId);
@@ -91,7 +124,7 @@ function makeRuleAdmission({ sql, manager, version, getCalendar, runtime, routes
     return { id: created.id, versionId, profileKey: profile.profileKey, assigneeId, reviewerId };
   }
 
-  return { prepare, admit };
+  return { prepare, previewRouting, admit };
 }
 
 module.exports = { makeRuleAdmission, managementDetails };

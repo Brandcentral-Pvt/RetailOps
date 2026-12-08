@@ -23,6 +23,13 @@ const run = {id:'run-1',ruleId:'rule-1',status:'SUCCEEDED',requestId:'run-reques
 const calendar = {id:'cal-1',name:'India business days',revision:7,timeZone:'Asia/Kolkata',
   definition:{startLocal:'09:00',endLocal:'18:00',workdays:[1,2,3,4,5]}};
 const rulesPath = '/api/rulesets-v2/rules';
+const routingSellers = [
+  {sellerId:'seller-1',sellerName:'Delhi Retail',status:'READY',
+    assignee:{id:'employee-1',name:'Asha Patel'},reviewer:{id:'supervisor-1',name:'Mira Shah'}},
+  {sellerId:'seller-2',sellerName:'Mumbai Retail',status:'UNAVAILABLE',assignee:null,reviewer:null},
+  {sellerId:'seller-3',sellerName:'Pune Retail',status:'AMBIGUOUS',assignee:null,reviewer:null},
+  {sellerId:'seller-4',sellerName:'Surat Retail',status:'UNAVAILABLE',reason:'CANDIDATE_LIMIT',assignee:null,reviewer:null},
+];
 
 async function mockApi(page, {manager=true, draft=false}={}) {
   const permissions = ['rules_view','asinmanager_view','tasks_view',...(manager ? ['rules_manage','tasks_manage'] : [])];
@@ -58,10 +65,14 @@ async function mockApi(page, {manager=true, draft=false}={}) {
     }
     if (path.startsWith('/api/rulesets-v2/options/')) {
       const kind=path.split('/').pop();
-      const rows={sellers:[{id:'seller-1',name:'Delhi Retail'}],templates:[{id:'template-v2',name:'Restock check',version:2}],baselines:[{id:'price-v4',name:'India price policy',version:4}]}[kind];
+      const rows={sellers:routingSellers.map(row=>({id:row.sellerId,name:row.sellerName})),templates:[{id:'template-v2',name:'Restock check',version:2}],baselines:[{id:'price-v4',name:'India price policy',version:4}]}[kind];
       return respond(paged(kind,rows));
     }
-    if (path === '/api/rulesets-v2/preview') return respond({...run,sample:[product]});
+    if (path === '/api/rulesets-v2/preview') {
+      const sellers=routingSellers.filter(row=>body.sellerIds.includes(row.sellerId));
+      return respond({...run,sample:[product],...state.previewCounts,
+        ...(body.action==='CREATE_TASK' && {taskRouting:{ready:sellers.every(row=>row.status==='READY'), sellers}})});
+    }
     if (path===rulesPath && method==='GET') return respond(paged('rules',[state.rule]));
     if (path===rulesPath && method==='POST') {
       if (state.failCreate) {state.failCreate=false;return respond(null,503);}
@@ -168,6 +179,8 @@ test('desktop author chooses sellers, groups and a template, previews, and retri
   await button(page,'Preview matches').click();
   await expect(page.getByRole('region',{name:'Preview results'}).getByText(asin)).toBeVisible();
   await expect(page.getByText('Showing 1 of 1 matching products.')).toBeVisible();
+  await expect(page.getByRole('region',{name:'Task assignments'})).toContainText('Every selected seller has one eligible employee and supervisor.');
+  await expect(page.getByRole('row',{name:/Delhi Retail Asha Patel Mira Shah/})).toBeVisible();
   await fitsViewport(page);
   await checkAccessibility(page);
   await page.getByRole('heading',{name:'Create rule',exact:true}).scrollIntoViewIfNeeded();
@@ -182,6 +195,72 @@ test('desktop author chooses sellers, groups and a template, previews, and retri
   expect(writes[0].config).toEqual({...config,name:'Stock and brand review',condition:{mode:'ALL',children:[
     {field:'stock',operator:'eq',value:0},{mode:'ANY',children:[{field:'brand',operator:'contains',value:'Acme'}]}]}});
   expect(requests(state,'/preview','POST')[0].body).toEqual(writes[0].config);
+});
+
+test('saved versions show current assignment for each selected seller even without matching products',async({page})=>{
+  const state=await mockApi(page);
+  const {task:_task,...report}=config;
+  state.rule.published={version:1,config:{...report,action:'REPORT'}};
+  state.rule.draft={version:2,config:{...config,sellerIds:routingSellers.map(s=>s.sellerId)}};
+  state.rule.draftVersion=2;
+  state.previewCounts={matched:0,unmatched:3,unknown:0,sample:[]};
+  await page.setViewportSize({width:390,height:844});
+  await page.goto('/rule-sets?rule=rule-1');
+  await button(page,'Preview matches').click();
+  const assignments=page.getByRole('region',{name:'Task assignments'});
+  await expect(assignments.getByRole('row',{name:/Delhi Retail Asha Patel Mira Shah/})).toBeVisible();
+  await expect(assignments.getByRole('row',{name:/Mumbai Retail/})).toContainText('No eligible pair.');
+  await expect(assignments.getByRole('row',{name:/Pune Retail/})).toContainText('Several pairs qualify.');
+  const limited=assignments.getByRole('row',{name:/Surat Retail/});
+  await expect(limited).toContainText('Too many possible assignments for this seller to check.');
+  await expect(limited).toContainText('published task template');
+  await expect(limited).not.toContainText('No eligible pair');
+  await expect(page.getByText('No products matched the conditions.')).toBeVisible();
+  await fitsViewport(page);
+  await checkAccessibility(page);
+  await page.getByLabel('Version to inspect').selectOption('published');
+  await expect(assignments).toHaveCount(0);
+  await button(page,'Preview matches').click();
+  await expect(page.getByRole('region',{name:'Preview results'})).toBeVisible();
+  await expect(assignments).toHaveCount(0);
+  expect(state.calls.filter(call=>call.method!=='GET').map(call=>call.path)).toEqual([
+    '/api/rulesets-v2/preview','/api/rulesets-v2/preview',
+  ]);
+});
+
+test('task assignment evidence clears on an edit and on return after permission revocation',async({page})=>{
+  const state=await mockApi(page);
+  await page.goto('/rule-sets?rule=rule-1&mode=edit');
+  await button(page,'Preview matches').click();
+  const employee=page.getByText('Asha Patel',{exact:true});
+  await expect(employee).toBeVisible();
+  await page.getByLabel('Condition value').fill('1');
+  await expect(employee).toHaveCount(0);
+  const held=Promise.withResolvers();
+  const release=Promise.withResolvers();
+  const path='**/api/rulesets-v2/preview';
+  await page.route(path,async route=>{
+    held.resolve();
+    await release.promise;
+    await route.fallback();
+  });
+  await button(page,'Preview matches').click();
+  await held.promise;
+  const cancelled=page.waitForEvent('requestfailed',request=>request.url().endsWith('/preview'));
+  await page.getByLabel('Condition value').fill('2');
+  release.resolve();
+  await cancelled;
+  await page.unroute(path);
+  await expect(employee).toHaveCount(0);
+  await button(page,'Preview matches').click();
+  await expect(employee).toBeVisible();
+  state.deny=true;
+  await page.evaluate(()=>{
+    window.dispatchEvent(new Event('blur'));
+    window.dispatchEvent(new Event('focus'));
+  });
+  await expect(employee).toHaveCount(0);
+  await expect(page.getByRole('heading',{name:'Rule access unavailable'})).toBeVisible();
 });
 
 test('switching sources restores the authored conditions and serializes only applicable pricing settings',async({page})=>{
