@@ -30,6 +30,13 @@ const typeColors = {
   },
 };
 
+const ruleStatus = rule => rule.isMigrated ? 'retired' : rule.isActive ? 'active' : 'paused';
+
+const ruleSchedule = rule => {
+  if (rule.isMigrated) return null;
+  return rule.isAutomated ? (rule.runFrequency || 'Daily').toLowerCase() : 'manual';
+};
+
 const TypeBadge = ({ type }) => {
   const c = typeColors[type] || typeColors.ASIN;
   return (
@@ -209,11 +216,9 @@ const LegacyRulesets = ({canTaskRules,onTaskRules,onWorkspace}) => {
         (r.description || '').toLowerCase().includes(q)
       );
     }
-    if (filterStatus === 'active') list = list.filter(r => r.isActive);
-    if (filterStatus === 'paused') list = list.filter(r => !r.isActive);
-    if (filterAutoRun === 'auto') list = list.filter(r => r.isAutomated);
-    if (filterAutoRun === 'manual') list = list.filter(r => !r.isAutomated);
-    if (filterSchedule !== 'all') list = list.filter(r => (r.runFrequency || '').toLowerCase() === filterSchedule.toLowerCase());
+    if (filterStatus !== 'all') list = list.filter(r => ruleStatus(r) === filterStatus);
+    if (filterAutoRun !== 'all') list = list.filter(r => !r.isMigrated && (r.isAutomated ? 'auto' : 'manual') === filterAutoRun);
+    if (filterSchedule !== 'all') list = list.filter(r => ruleSchedule(r) === filterSchedule);
     if (filterUpdated !== 'all') {
       const now = Date.now();
       const windows = {
@@ -242,9 +247,9 @@ const LegacyRulesets = ({canTaskRules,onTaskRules,onWorkspace}) => {
     };
   }, [filtered, page]);
 
-  const activeCount = useMemo(() => rulesets.filter(r => r.isActive).length, [rulesets]);
-  const autoCount = useMemo(() => rulesets.filter(r => r.isAutomated).length, [rulesets]);
-  const pausedCount = useMemo(() => rulesets.filter(r => !r.isActive).length, [rulesets]);
+  const activeCount = useMemo(() => rulesets.filter(r => ruleStatus(r) === 'active').length, [rulesets]);
+  const autoCount = useMemo(() => rulesets.filter(r => !r.isMigrated && r.isAutomated).length, [rulesets]);
+  const pausedCount = useMemo(() => rulesets.filter(r => ruleStatus(r) === 'paused').length, [rulesets]);
 
   // Any filter change invalidates the current page number.
   const applySearch = useCallback((value) => {
@@ -268,16 +273,12 @@ const LegacyRulesets = ({canTaskRules,onTaskRules,onWorkspace}) => {
 
   // KPI strip quick-filter: click a card to filter by that status.
   // "total" shows everything (default).
-  const [kpiFilter, setKpiFilter] = useState('total');
+  const kpiFilter = filterStatus === 'all'
+    ? ({ all: 'total', auto: 'auto' })[filterAutoRun]
+    : filterAutoRun === 'all' ? filterStatus : null;
   const applyKpiFilter = useCallback((key) => {
-    setKpiFilter(key);
-    if (key === 'total') applyStatusFilter('all');
-    else if (key === 'active') applyStatusFilter('active');
-    else if (key === 'paused') applyStatusFilter('paused');
-    // auto doesn't toggle status; handled separately in filter logic below
-    if (key === 'auto') setFilterAutoRun('auto');
-    else setFilterAutoRun('all');
-    setPage(1);
+    applyStatusFilter(key === 'auto' || key === 'total' ? 'all' : key);
+    setFilterAutoRun(key === 'auto' ? 'auto' : 'all');
   }, [applyStatusFilter]);
 
   const hasActiveFilters = Boolean(searchQuery.trim()) || filterStatus !== 'all' || filterAutoRun !== 'all' || filterSchedule !== 'all' || filterUpdated !== 'all';
@@ -382,7 +383,7 @@ const LegacyRulesets = ({canTaskRules,onTaskRules,onWorkspace}) => {
       title: 'SCHEDULE',
       key: 'schedule',
       width: '10%',
-      render: (_, record) => <FrequencyBadge isAutomated={record.isAutomated} runFrequency={record.runFrequency} />
+      render: (_, record) => record.isMigrated ? 'Stopped' : <FrequencyBadge isAutomated={record.isAutomated} runFrequency={record.runFrequency} />
     },
     {
       title: 'RUNS',
@@ -676,6 +677,7 @@ const LegacyRulesets = ({canTaskRules,onTaskRules,onWorkspace}) => {
             { value: 'all', label: 'All statuses' },
             { value: 'active', label: 'Active' },
             { value: 'paused', label: 'Paused' },
+            { value: 'retired', label: 'Retired' },
           ]}
         />
         <Select
@@ -767,7 +769,7 @@ const LegacyRulesets = ({canTaskRules,onTaskRules,onWorkspace}) => {
                     <span className="rulesets-empty__desc">
                       {searchQuery.trim()
                         ? 'No rulesets match your search'
-                        : `No ${filterStatus} rulesets`}
+                        : filterStatus === 'all' ? 'No rulesets match these filters' : `No ${filterStatus} rulesets`}
                     </span>
                   }
                 />

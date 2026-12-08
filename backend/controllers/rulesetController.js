@@ -85,32 +85,29 @@ exports.getRulesets = async (req, res) => {
     }
 };
 
-/**
- * GET /api/rulesets/stats — lightweight summary for dashboard widget
- */
+async function readRulesetStats(pool) {
+    const result = await pool.request().query(`
+        DECLARE @now datetime2 = dbo.GetEnvDate();
+        SELECT
+            COUNT(*) AS total,
+            COUNT(CASE WHEN m.LegacyRuleId IS NULL AND r.IsActive = 1 THEN 1 END) AS active,
+            COUNT(CASE WHEN m.LegacyRuleId IS NULL AND r.IsAutomated = 1 THEN 1 END) AS autoRun,
+            COUNT(CASE WHEN m.LegacyRuleId IS NULL AND r.IsActive = 0 THEN 1 END) AS paused,
+            COUNT(m.LegacyRuleId) AS retired,
+            (SELECT COUNT(*) FROM dbo.RulesetExecutionLogs
+             WHERE ExecutedAt >= DATEADD(HOUR, -24, @now) AND ExecutedAt <= @now) AS runs24h
+        FROM dbo.Rulesets r
+        LEFT JOIN dbo.RulesV2LegacyCutovers m ON m.LegacyRuleId = r.Id COLLATE Latin1_General_100_BIN2
+    `);
+    return result.recordset[0];
+}
+
+exports.readRulesetStats = readRulesetStats;
+
 exports.getRulesetStats = async (req, res) => {
     try {
-        const pool = await getPool();
-        const result = await pool.request().query(`
-            SELECT
-                COUNT(*) AS total,
-                SUM(CASE WHEN IsActive = 1 THEN 1 ELSE 0 END) AS active,
-                SUM(CASE WHEN IsAutomated = 1 THEN 1 ELSE 0 END) AS autoRun,
-                SUM(CASE WHEN IsActive = 0 THEN 1 ELSE 0 END) AS paused,
-                SUM(CASE WHEN LastRunAt >= DATEADD(HOUR, -24, dbo.GetEnvDate()) THEN ISNULL(TotalRunCount, 0) ELSE 0 END) AS runs24h
-            FROM Rulesets
-        `);
-        const row = result.recordset[0] || {};
-        res.json({
-            success: true,
-            data: {
-                total: row.total || 0,
-                active: row.active || 0,
-                autoRun: row.autoRun || 0,
-                paused: row.paused || 0,
-                runs24h: row.runs24h || 0,
-            }
-        });
+        const stats = await readRulesetStats(await getPool());
+        res.json({ success: true, data: stats });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }

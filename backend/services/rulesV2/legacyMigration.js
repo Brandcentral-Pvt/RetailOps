@@ -20,10 +20,11 @@ function body(value, keys) {
 }
 
 function sourceHash(rule) {
-  // LastRunAt, counters and receipt summaries describe execution, not a definition edit.
+  // The legacy executor also writes UpdatedAt when saving its run summary.
+  // Fingerprint the definition itself so a finished run preserves a valid review.
   const columns = ['Id','Name','CreatedAt','CreatedBy','Description','Rules','Conditions','Actions','Type',
     'SellerId','IsActive','IsAutomated','UsingDataFrom','ExcludeDays','RunFrequency','RunTime','Scope',
-    'ConflictResolution','EmailOnRun','EmailOnAction','EmailAddress','UpdatedAt'];
+    'ConflictResolution','EmailOnRun','EmailOnAction','EmailAddress'];
   return hash(columns.map(key => rule[key] ?? null));
 }
 
@@ -107,7 +108,7 @@ function makeLegacyMigration({ sql, db, authorize, portfolio, mutateInTransactio
     });
   }
 
-  function compareLegacyMapping({ actorId, legacyId, input }) {
+  async function compareLegacyMapping({ actorId, legacyId, input }) {
     body(input,['templateVersionId']);
     const options = Object.hasOwn(input,'templateVersionId') ? { templateVersionId:id(input.templateVersionId) } : {};
     return db.transaction(async tx => {
@@ -140,7 +141,7 @@ function makeLegacyMigration({ sql, db, authorize, portfolio, mutateInTransactio
     });
   }
 
-  function applyLegacyMapping({ actorId, legacyId, input }) {
+  async function applyLegacyMapping({ actorId, legacyId, input }) {
     body(input,['reviewId','confirm']);
     if (input.confirm !== true || typeof input.reviewId !== 'string'
       || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.reviewId)) {

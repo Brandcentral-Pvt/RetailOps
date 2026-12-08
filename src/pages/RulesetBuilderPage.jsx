@@ -45,8 +45,7 @@ const TEMPLATE_ICONS = {
   FileText, Percent: MessageSquare, Eye, MessageSquare, DollarSign, TrendingUp, Settings
 };
 
-const RulesetBuilderPage = () => {
-  const { id: rulesetId } = useParams();
+const RulesetBuilder = ({ rulesetId }) => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { hasPermission } = useAuth();
@@ -55,6 +54,8 @@ const RulesetBuilderPage = () => {
   const [messageApi, msgCtx] = antdMessage.useMessage();
 
   const [loading, setLoading] = useState(!!rulesetId);
+  const [loadError, setLoadError] = useState('');
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
   const [executing, setExecuting] = useState(false);
 
@@ -105,8 +106,11 @@ const RulesetBuilderPage = () => {
 
   useEffect(() => {
     if (rulesetId) {
+      let current = true;
       setLoading(true);
+      setLoadError('');
       rulesetApi.getById(rulesetId).then(res => {
+        if (!current) return;
         if (res?.success && res.data) {
           const d = res.data;
           // Rules come back pre-parsed as an array from the backend
@@ -148,15 +152,15 @@ const RulesetBuilderPage = () => {
           });
           if (historyRequested) { setShowHistoryDrawer(true); void loadHistory(); }
         } else {
-          messageApi.error('Ruleset not found');
+          setLoadError(res?.message || 'Ruleset not found.');
         }
       }).catch((e) => {
-        console.error('Failed to load ruleset:', e);
-        messageApi.error(e?.message || 'Failed to load ruleset');
+        if (current) setLoadError(e?.message || 'Failed to load ruleset.');
       })
-        .finally(() => setLoading(false));
+        .finally(() => { if (current) setLoading(false); });
+      return () => { current = false; };
     }
-  }, [rulesetId, messageApi, historyRequested, loadHistory]);
+  }, [rulesetId, historyRequested, loadHistory, loadAttempt]);
 
   const handleSave = useCallback(async () => {
     if (!ruleset.name.trim()) { messageApi.warning('Please enter a ruleset name'); return; }
@@ -388,6 +392,12 @@ const RulesetBuilderPage = () => {
   };
 
   if (loading) return <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '60vh' }}><Spin size="large" /></div>;
+  if (loadError) return <main className="rs7-workspace">
+    <Link className="rs7-back" to="/rule-sets?view=asin-rules"><ArrowLeft size={16}/> Back to ASIN rules</Link>
+    <section className="rs7-section" role="alert"><h1>Could not load ruleset</h1><p>{loadError}</p>
+      <button type="button" onClick={() => setLoadAttempt(n => n + 1)}>Retry</button>
+    </section>
+  </main>;
 
   return (
     <div className="ruleset-builder">
@@ -1053,7 +1063,10 @@ const RuleCard = ({
   );
 };
 
-export default RulesetBuilderPage;
+export default function RulesetBuilderPage() {
+  const { id } = useParams();
+  return <RulesetBuilder key={id} rulesetId={id}/>;
+}
 
 
 

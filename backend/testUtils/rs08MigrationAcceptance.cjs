@@ -7,9 +7,11 @@ const legacySchema = `
     Id varchar(50) COLLATE Latin1_General_100_BIN2 NOT NULL PRIMARY KEY, Name nvarchar(200) NOT NULL,
     Type varchar(30) NOT NULL, SellerId varchar(50) NULL, Rules nvarchar(max) NOT NULL, Scope nvarchar(max) NULL,
     IsActive bit NOT NULL, IsAutomated bit NOT NULL, RunFrequency varchar(30), RunTime varchar(30),
-    UpdatedAt datetime2 DEFAULT dbo.GetEnvDate()
+    UpdatedAt datetime2 DEFAULT dbo.GetEnvDate(), LastRunAt datetime2, TotalRunCount int DEFAULT 0,
+    LastRunSummary nvarchar(max)
   );
-  CREATE TABLE dbo.RulesetExecutionLogs (Id varchar(50) PRIMARY KEY, RulesetId varchar(50), Summary nvarchar(200));`;
+  CREATE TABLE dbo.RulesetExecutionLogs (Id varchar(50) PRIMARY KEY, RulesetId varchar(50),
+    Summary nvarchar(200), ExecutedAt datetime2 NOT NULL DEFAULT dbo.GetEnvDate());`;
 
 async function verifyLegacyMigration({ rules, draft, sql, pool, permissions }) {
   const sqlQuery = statement => pool.request().query(statement);
@@ -20,7 +22,9 @@ async function verifyLegacyMigration({ rules, draft, sql, pool, permissions }) {
     INSERT dbo.Rulesets(Id,Name,Type,SellerId,Rules,Scope,IsActive,IsAutomated,RunFrequency,RunTime)
       VALUES('legacyA','Stock check','ASIN','s1',@rules,'{"applyTo":"all"}',1,1,'Daily','08 AM'),
             ('legacyB','Unscoped check','ASIN',NULL,@rules,'{"applyTo":"all"}',1,0,NULL,NULL);
-    INSERT dbo.RulesetExecutionLogs VALUES('log1','legacyA','previous execution');`);
+    INSERT dbo.RulesetExecutionLogs(Id,RulesetId,Summary,ExecutedAt)
+      VALUES('log1','legacyA','previous execution',DATEADD(day,-2,dbo.GetEnvDate()));
+    UPDATE dbo.Rulesets SET TotalRunCount=1, LastRunAt=DATEADD(day,-2,dbo.GetEnvDate()) WHERE Id='legacyA';`);
   const list = await rules.listLegacyRules({ actorId:'admin', page:1, limit:1 });
   assert.equal(list.rules.length,1);
   assert.equal(list.pagination.total,2);
@@ -35,6 +39,7 @@ async function verifyLegacyMigration({ rules, draft, sql, pool, permissions }) {
   await assert.rejects(rules.compareLegacyMapping({ ...target, actorId:'reader', input:{templateVersionId:draft.id} }),{ status:403 });
   await assert.rejects(rules.compareLegacyMapping({ ...target, legacyId:'legacyB', input:{templateVersionId:draft.id} }),{ status:400 });
   await assert.rejects(rules.compareLegacyMapping({ ...target, input:{templateVersionId:draft.id,skipComparison:true} }),{ status:400 });
+  await assert.rejects(rules.applyLegacyMapping({ ...target, input:{reviewId:'invalid',confirm:true} }),{ status:400 });
 
   await sqlQuery("UPDATE dbo.Asins SET Status='Error' WHERE Id='positive'");
   const difference = await compare();
@@ -76,7 +81,12 @@ async function verifyLegacyMigration({ rules, draft, sql, pool, permissions }) {
       .query("INSERT dbo.RulesV2LegacyCutovers(LegacyRuleId,TargetRuleId,ReviewId,AppliedBy) VALUES('legacyA','test-direct',@review,'admin')"),
     error => [error,...(error.precedingErrors || [])].some(e => e.number === 54080));
   } finally { await direct.rollback().catch(() => {}); }
-  await sqlQuery("DELETE dbo.RulesV2LegacyActiveRuns WHERE LegacyRuleId='legacyA'");
+  // A completed execution writes UpdatedAt even when every reviewed setting is unchanged.
+  await sqlQuery(`INSERT dbo.RulesetExecutionLogs(Id,RulesetId,Summary) VALUES('log2','legacyA','completed execution');
+    UPDATE dbo.Rulesets SET LastRunAt=dbo.GetEnvDate(), TotalRunCount=TotalRunCount+1,
+    LastRunSummary=N'{"totalMatched":1}', UpdatedAt=DATEADD(second,1,UpdatedAt) WHERE Id='legacyA';
+    DELETE dbo.RulesV2LegacyActiveRuns WHERE LegacyRuleId='legacyA'`);
+  assert.equal((await compare()).reviewId,current.reviewId);
   const taskCount = async () => (await sqlQuery('SELECT COUNT(*) n FROM dbo.PemsTaskInstances')).recordset[0].n;
   const tasksBefore = await taskCount();
   assert.equal((await sqlQuery('SELECT COUNT(*) n FROM dbo.RulesV2Rules')).recordset[0].n,0);
@@ -100,6 +110,8 @@ async function verifyLegacyMigration({ rules, draft, sql, pool, permissions }) {
   assert.deepEqual([migrated.isActive,migrated.isAutomated],[false,false]);
   assert.equal((await rules.getLegacyMapping({...target,actorId:'reader'})).targetRuleId,null);
   assert.equal((await rules.listLegacyRules({actorId:'admin'})).rules.find(r=>r.id==='legacyA').status,'MIGRATED');
+  const { readRulesetStats } = require('../controllers/rulesetController');
+  assert.deepEqual(await readRulesetStats(pool), { total:2, active:1, autoRun:0, paused:0, retired:1, runs24h:1 });
   const detail = await rules.detail({ actorId:'admin',ruleId:migrated.targetRuleId });
   assert.equal(detail.state,'DRAFT');
   assert.equal(detail.publishedVersion,null);
