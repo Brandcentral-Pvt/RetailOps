@@ -98,6 +98,24 @@ function makeRunStore(sql) {
       ${changedRow}`);
   }
 
+  // Only manual identities are eligible. Automatic occurrences have their
+  // own generation and lease fences. An active writer holds the run lock;
+  // the short maintenance lock budget cannot overwrite its transaction.
+  async function settleExpiredManual(tx) {
+    await ready(tx);
+    const result=await tx.request().query(`
+      DECLARE @settled TABLE(Id varchar(50) PRIMARY KEY);
+      UPDATE TOP(16) dbo.RulesV2Runs
+      SET Status='FAILED',LeaseToken=NULL,LeaseUntilUtc=NULL,CompletedAtUtc=SYSUTCDATETIME(),
+        FailureCode=CASE WHEN Attempts<${MAX_ATTEMPTS} THEN 'RULES_RUN_INTERRUPTED' ELSE 'RULES_ATTEMPTS_EXHAUSTED' END,
+        Retryable=CASE WHEN Attempts<${MAX_ATTEMPTS} THEN 1 ELSE 0 END
+      OUTPUT inserted.Id INTO @settled
+      WHERE Status='RUNNING' AND LeaseUntilUtc<=DATEADD(second,-15,SYSUTCDATETIME())
+        AND CHARINDEX('.',RequestId)=0;
+      SELECT COUNT(*) settled FROM @settled;`);
+    return Number(result.recordset[0].settled);
+  }
+
   function complete(tx, runId, token, outcome) {
     const { items, metadata } = outcome;
     const createsTasks = Object.hasOwn(outcome, 'newTaskLinks');
@@ -186,7 +204,7 @@ function makeRunStore(sql) {
     return result.recordset;
   }
 
-  return { ready, findRequest, findById, findActive, createClaim, reclaim, endFailure, expireExhausted, complete, list, items, exportItems };
+  return { ready, findRequest, findById, findActive, createClaim, reclaim, endFailure, expireExhausted, settleExpiredManual, complete, list, items, exportItems };
 }
 
 module.exports = { makeRunStore, MAX_ATTEMPTS, LEASE_SECONDS };

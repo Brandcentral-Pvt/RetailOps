@@ -859,6 +859,7 @@ async function bootWithMigrations() {
     const schedulerService = require('./services/schedulerService');
     schedulerService.init();
     require('./services/rulesV2/automaticWorker').startWorker({ logger });
+    require('./services/rulesV2/recoveryWorker').startRecoveryWorker({ logger });
 
     logger.info('Primary Node Worker [0] — initialized schedulers and background tasks');
   } else {

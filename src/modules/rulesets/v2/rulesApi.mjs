@@ -1,3 +1,4 @@
+import {withReadDeadline} from '../../tasks/services/workspaceTransport.mjs';
 const encode = encodeURIComponent;
 const root = '/rulesets-v2';
 const rules = root + '/rules';
@@ -15,16 +16,20 @@ function withQuery(path, values) {
 
 export function makeRulesApi({ baseUrl = '/api', fetcher = (...args) => fetch(...args) } = {}) {
   async function request(path, { method = 'GET', body, signal } = {}) {
-    const response = await fetcher(baseUrl.replace(/\/$/, '') + path, {
-      method, signal, credentials: 'include', cache: 'no-store',
-      ...(body !== undefined && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
-    });
-    const payload = await response.json().catch(() => null);
-    if (!response.ok || payload?.success !== true || payload.data == null) {
-      const message = typeof payload?.error === 'string' ? payload.error : 'Could not load the rule workspace.';
-      throw Object.assign(new Error(message), { status: response.ok ? 502 : response.status });
-    }
-    return payload.data;
+    const perform=async scopedSignal=>{
+      const response = await fetcher(baseUrl.replace(/\/$/, '') + path, {
+        method, signal:scopedSignal, credentials: 'include', cache: 'no-store',
+        ...(body !== undefined && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+      });
+      const payload = await response.json().catch(err=>{if(scopedSignal?.aborted)throw scopedSignal.reason||err;return null;});
+      if (!response.ok || payload?.success !== true || payload.data == null) {
+        const message = typeof payload?.error === 'string' ? payload.error : 'Could not load the rule workspace.';
+        throw Object.assign(new Error(message), { status: response.ok ? 502 : response.status,code:payload?.code });
+      }
+      return payload.data;
+    };
+    // Do not time out mutations in a way that implies their outcome is known.
+    return method==='GET'?withReadDeadline(perform,{signal,timeoutMs:25000}):perform(signal);
   }
   const post = (path, body, options) => request(path, { ...options, method: 'POST', body });
   const page = (path, params, options) => request(withQuery(path, params), options);

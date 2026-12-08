@@ -28,7 +28,7 @@ export default function RuleOperations({api,schema,onDenied,onOpen}) {
             <span className="rs7-meta">{schema.sources.find(source=>source.key===rule.source)?.label||'Source unavailable'} · {statusLabel(rule.ruleState)}</span></td>
           <td>{states[rule.automationState]||'Unavailable'}{rule.planningFailureCode&&<small className="rs7-meta">{rule.planningFailureCode}</small>}</td>
           <td>{rule.nextAtUtc?ruleTime(rule.nextAtUtc):rule.automationState==='APPROVED'&&rule.triggerKind==='POST_SYNC'?'After seller sync':'Not scheduled'}</td>
-          <td>{rule.lastRunStatus?statusLabel(rule.lastRunStatus):'No run'}{rule.lastRunAtUtc&&<small className="rs7-meta">{ruleTime(rule.lastRunAtUtc)}</small>}
+          <td>{rule.lastLeaseExpired?'Recovery required':rule.lastRunStatus?statusLabel(rule.lastRunStatus):'No run'}{rule.lastRunAtUtc&&<small className="rs7-meta">{ruleTime(rule.lastRunAtUtc)}</small>}
             {rule.lastFailureCode&&<small className="rs7-meta">{failureLabel(rule.lastFailureCode)}</small>}</td>
           <td>{rule.lastMatched==null?'Unavailable':rule.lastMatched+' matches'}
             {rule.lastCreatedTasks!=null&&<small className="rs7-meta">{rule.lastCreatedTasks} new · {rule.lastReusedTasks} reused tasks</small>}</td>

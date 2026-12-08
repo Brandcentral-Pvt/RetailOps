@@ -43,6 +43,7 @@ function makeOperations({sql,db,authorize,allowedSources,dispatchEnabled}) {
             THEN CONVERT(varchar(23),occ.nextAt,126)+'Z' END nextAtUtc,
           CASE WHEN b.RuleVersion=r.PublishedVersion THEN b.PlanFailureCode END planningFailureCode,
           lr.Id lastRunId,lr.Status lastRunStatus,lr.FailureCode lastFailureCode,
+          CAST(CASE WHEN lr.Status='RUNNING' AND lr.LeaseUntilUtc<=SYSUTCDATETIME() THEN 1 ELSE 0 END AS bit) lastLeaseExpired,
           CONVERT(varchar(23),lr.CreatedAtUtc,126)+'Z' lastRunAtUtc,
           CASE WHEN lr.Status='SUCCEEDED' THEN lr.Matched END lastMatched,
           CASE WHEN lr.Status='SUCCEEDED' AND JSON_VALUE(p.ConfigJson,'$.action')='CREATE_TASK' THEN taskCounts.created END lastCreatedTasks,
@@ -69,15 +70,15 @@ function makeOperations({sql,db,authorize,allowedSources,dispatchEnabled}) {
         WHERE ${permitted('v.ConfigJson')} AND (r.PublishedVersion IS NULL OR (${permitted('p.ConfigJson')}));
         SELECT COUNT_BIG(*) total,
           COUNT_BIG(CASE WHEN automationState='APPROVED' THEN 1 END) approved,
-          COUNT_BIG(CASE WHEN automationState IN('APPROVAL_REQUIRED','DISPATCH_DISABLED','PLANNING_ERROR') OR lastRunStatus='FAILED' THEN 1 END) attention,
+          COUNT_BIG(CASE WHEN automationState IN('APPROVAL_REQUIRED','DISPATCH_DISABLED','PLANNING_ERROR') OR lastRunStatus='FAILED' OR lastLeaseExpired=1 THEN 1 END) attention,
           COUNT_BIG(CASE WHEN automationState='MANUAL' THEN 1 END) manual,
           COUNT_BIG(CASE WHEN automationState='STOPPED' THEN 1 END) stopped
         FROM #RulesOps;
         SELECT COUNT_BIG(*) total FROM #RulesOps WHERE @state='ALL' OR automationState=@state OR
-          (@state='ATTENTION' AND (automationState IN('APPROVAL_REQUIRED','DISPATCH_DISABLED','PLANNING_ERROR') OR lastRunStatus='FAILED'));
+          (@state='ATTENTION' AND (automationState IN('APPROVAL_REQUIRED','DISPATCH_DISABLED','PLANNING_ERROR') OR lastRunStatus='FAILED' OR lastLeaseExpired=1));
         SELECT * FROM #RulesOps WHERE @state='ALL' OR automationState=@state OR
-          (@state='ATTENTION' AND (automationState IN('APPROVAL_REQUIRED','DISPATCH_DISABLED','PLANNING_ERROR') OR lastRunStatus='FAILED'))
-          ORDER BY CASE WHEN automationState IN('APPROVAL_REQUIRED','DISPATCH_DISABLED','PLANNING_ERROR') OR lastRunStatus='FAILED' THEN 0 ELSE 1 END,
+          (@state='ATTENTION' AND (automationState IN('APPROVAL_REQUIRED','DISPATCH_DISABLED','PLANNING_ERROR') OR lastRunStatus='FAILED' OR lastLeaseExpired=1))
+          ORDER BY CASE WHEN automationState IN('APPROVAL_REQUIRED','DISPATCH_DISABLED','PLANNING_ERROR') OR lastRunStatus='FAILED' OR lastLeaseExpired=1 THEN 0 ELSE 1 END,
           name,id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;
         DROP TABLE #RulesOps;`);
       const summary=Object.fromEntries(Object.entries(result.recordsets[0][0]).map(([key,value])=>[key,Number(value)]));
