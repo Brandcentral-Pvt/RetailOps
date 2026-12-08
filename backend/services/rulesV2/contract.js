@@ -80,9 +80,8 @@ function normalize(raw) {
   exact(raw, keys);
   let scope;
   if (Object.hasOwn(raw, 'sellerScope')) {
-    if (raw.sellerScope !== 'ALL_ASSIGNED' || Object.hasOwn(raw, 'sellerIds')) {
-      throw invalid('Choose all assigned sellers or a specific seller selection.');
-    }
+    if (raw.sellerScope !== 'ALL_ASSIGNED') throw invalid('Seller scope must be ALL_ASSIGNED when selecting all assigned sellers.');
+    // Ignore sellerIds when sellerScope is ALL_ASSIGNED to allow backward-compatible configs
     scope = { sellerScope: 'ALL_ASSIGNED' };
   } else {
     if (!Array.isArray(raw.sellerIds) || !raw.sellerIds.length || raw.sellerIds.length > 100 || new Set(raw.sellerIds).size !== raw.sellerIds.length) {
