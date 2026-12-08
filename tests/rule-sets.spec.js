@@ -93,6 +93,22 @@ test('directory searches and filters before pagination using canonical API',asyn
   await expect(page.getByRole('link',{name:'Inventory follow-up'})).toBeVisible();
 });
 
+test('unsaved edits cannot be discarded by switching to another rule form',async({page})=>{
+  await mockRules(page);
+  await page.goto('/rule-sets?rule=r-stock&mode=edit');
+  const name=page.getByLabel('Rule name');
+  await expect(name).toHaveValue('Inventory follow-up');
+  await name.fill('Unsaved change');
+  await page.getByRole('button',{name:'Create rule',exact:true}).click();
+  await expect(page.getByRole('group',{name:'Unsaved changes'})).toBeVisible();
+  await page.getByRole('button',{name:'Keep editing'}).click();
+  await expect(name).toHaveValue('Unsaved change');
+  await page.getByRole('button',{name:'Create rule',exact:true}).click();
+  await page.getByRole('button',{name:'Discard changes'}).click();
+  await expect(page.getByRole('form',{name:'Create rule'})).toBeVisible();
+  await expect(page.getByRole('group',{name:'Unsaved changes'})).toHaveCount(0);
+});
+
 test('retired new-rule URL opens builder inside the same workspace',async({page})=>{
   await mockRules(page);
   await page.goto('/rule-sets/new');
