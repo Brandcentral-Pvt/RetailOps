@@ -72,8 +72,8 @@ test('one workspace keeps rule list, overview, preview, automation, runs and his
   await expect(right.getByRole('heading',{name:'Inventory follow-up'})).toBeVisible();
   await expect(right.getByRole('region',{name:'Rule overview'})).toBeVisible();
   await expect(right.getByRole('region',{name:'Automatic runs'})).toBeVisible();
-  await expect(right.getByRole('region',{name:'Run history'})).toBeVisible();
-  await expect(right.getByRole('region',{name:'Change history'})).toBeVisible();
+  await expect(right.getByRole('region',{name:'Rule runs'})).toBeVisible();
+  await expect(right.getByRole('region',{name:'Rule change history'})).toBeVisible();
   await expect(page.getByRole('region',{name:'Rule directory'})).toBeVisible();
   expect(calls.some(call=>call.path==='/api/rulesets'||call.path==='/api/rulesets-stats')).toBe(false);
 });
