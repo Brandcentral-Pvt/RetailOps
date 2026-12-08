@@ -113,12 +113,27 @@ async function setTaskOwner(tx,sellerId,pair,actorId){
    .input('employee',sql.VarChar(50),pair.assigneeId)
    .input('reviewer',sql.VarChar(50),pair.reviewerId)
    .input('actor',sql.VarChar(50),actorId).query(`
-     UPDATE dbo.SellerTaskOwners WITH(UPDLOCK,HOLDLOCK)
-     SET AssigneeId=@employee,ReviewerId=@reviewer,UpdatedBy=@actor,UpdatedAtUtc=SYSUTCDATETIME()
-     WHERE SellerId=@seller;
-     IF @@ROWCOUNT=0
-       INSERT dbo.SellerTaskOwners(SellerId,AssigneeId,ReviewerId,UpdatedBy)
-       VALUES(@seller,@employee,@reviewer,@actor);`);
+      UPDATE dbo.SellerTaskOwners WITH(UPDLOCK,HOLDLOCK)
+      SET AssigneeId=@employee,ReviewerId=@reviewer,UpdatedBy=@actor,UpdatedAtUtc=SYSUTCDATETIME()
+      WHERE SellerId=@seller;
+      IF @@ROWCOUNT=0
+        INSERT dbo.SellerTaskOwners(SellerId,AssigneeId,ReviewerId,UpdatedBy)
+        VALUES(@seller,@employee,@reviewer,@actor);`);
+}
+
+// Auto-assign primary task owner when a seller has exactly one eligible
+// employee+supervisor pair and no task routing was explicitly supplied.
+// Prevents sellers from being marked AMBIGUOUS in rule evaluation.
+async function autoAssignTaskOwner(tx,sellerId,actorId){
+  const pairs=await tx.request().input('seller',sql.VarChar(50),sellerId).query(`
+    SELECT TOP(2) us.UserId AS assigneeId,sp.SupervisorId AS reviewerId
+    FROM dbo.UserSellers us
+    JOIN dbo.UserSupervisors sp ON sp.UserId=us.UserId
+    WHERE us.SellerId=@seller
+      AND EXISTS (SELECT 1 FROM dbo.Users e WHERE e.Id=us.UserId AND e.IsActive=1)
+      AND EXISTS (SELECT 1 FROM dbo.Users r WHERE r.Id=sp.SupervisorId AND r.IsActive=1)
+      AND us.UserId<>sp.SupervisorId`);
+  if(pairs.recordset.length===1)await setTaskOwner(tx,sellerId,pairs.recordset[0],actorId);
 }
 exports.getTaskOwnerOptions=async(req,res)=>{
  noStore(res);
@@ -180,9 +195,10 @@ exports.createSeller=async(req,res)=>{
    if(Boolean(values.liveSyncClientId)!==Boolean(values.liveSyncClientSecret))throw security.invalid('Supply both integration credentials or neither.');
    const request=tx.request().input('id',sql.VarChar,id),bound=bindWrite(request,values);
    await request.query('INSERT INTO dbo.Sellers(Id,'+bound.columns.join(',')+',CreatedAt,UpdatedAt) VALUES(@id,'+bound.params.join(',')+',dbo.GetEnvDate(),dbo.GetEnvDate())');
-   const changes=await replaceManagers(tx,id,v.assignedUserIds||[]);
-   if(v.taskRouting!==undefined)await setTaskOwner(tx,id,v.taskRouting,req.user.Id||req.user._id);
-   const row=(await tx.request().input('id',sql.VarChar,id).query('SELECT '+SELECT_COLUMNS+' FROM dbo.Sellers S WHERE S.Id=@id')).recordset[0];
+    const changes=await replaceManagers(tx,id,v.assignedUserIds||[]);
+    if(v.taskRouting!==undefined)await setTaskOwner(tx,id,v.taskRouting,req.user.Id||req.user._id);
+    else if(security.has(req.user,'tasks_manage')&&security.globalUser(req.user))await autoAssignTaskOwner(tx,id,req.user.Id||req.user._id);
+    const row=(await tx.request().input('id',sql.VarChar,id).query('SELECT '+SELECT_COLUMNS+' FROM dbo.Sellers S WHERE S.Id=@id')).recordset[0];
    return {changes,data:{...security.publicSeller(row,req.user),managers:changes.added.map(m=>({_id:m.Id,firstName:m.FirstName,lastName:m.LastName,...(security.contactAllowed(req.user)?{email:m.Email}:{})})),totalAsins:0,activeAsins:0}};
   });
   res.status(201).json({success:true,data:created.data});
@@ -220,14 +236,15 @@ exports.updateSeller=async(req,res)=>{
    const request=tx.request().input('id',sql.VarChar,id),bound=bindWrite(request,v);
    if(bound.assignments.length)await request.query('UPDATE dbo.Sellers SET '+bound.assignments.join(',')+',UpdatedAt=dbo.GetEnvDate() WHERE Id=@id');
    const changes=v.assignedUserIds===undefined?{added:[],removed:[]}:await replaceManagers(tx,id,v.assignedUserIds);
-   if(v.assignedUserIds!==undefined&&v.taskRouting===undefined){
-     const prior=(await tx.request().input('seller',sql.VarChar(50),id).query(
-       'SELECT AssigneeId FROM dbo.SellerTaskOwners WITH(UPDLOCK,HOLDLOCK) WHERE SellerId=@seller;')).recordset[0];
-     if(prior && changes.removed.some(person=>person.Id===prior.AssigneeId))
-       throw security.conflict('Select a new primary task owner before removing the current owner from this seller.');
-   }
-   if(v.taskRouting!==undefined)await setTaskOwner(tx,id,v.taskRouting,req.user.Id||req.user._id);
-   return {changes,name:v.name||current.Name,marketplace:current.Marketplace,taskRoutingChanged:v.taskRouting!==undefined};
+    if(v.assignedUserIds!==undefined&&v.taskRouting===undefined){
+      const prior=(await tx.request().input('seller',sql.VarChar(50),id).query(
+        'SELECT AssigneeId FROM dbo.SellerTaskOwners WITH(UPDLOCK,HOLDLOCK) WHERE SellerId=@seller;')).recordset[0];
+      if(prior && changes.removed.some(person=>person.Id===prior.AssigneeId))
+        throw security.conflict('Select a new primary task owner before removing the current owner from this seller.');
+    }
+    if(v.taskRouting!==undefined)await setTaskOwner(tx,id,v.taskRouting,req.user.Id||req.user._id);
+    else if(v.taskRouting===undefined&&security.has(req.user,'tasks_manage')&&security.globalUser(req.user))await autoAssignTaskOwner(tx,id,req.user.Id||req.user._id);
+    return {changes,name:v.name||current.Name,marketplace:current.Marketplace,taskRoutingChanged:v.taskRouting!==undefined};
   });
   res.json({success:true});
   await postCommit(req.user,id,saved.name,saved.marketplace,'UPDATE',saved.changes,saved.taskRoutingChanged);
