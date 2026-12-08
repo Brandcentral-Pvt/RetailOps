@@ -86,10 +86,10 @@ function makeRepository({sql,db,authorize,portfolio,allowedSources}){
   if(!Number.isSafeInteger(versionNumber)||versionNumber<1||versionNumber>=2147483647)throw c.invalid('Invalid version.');
   return db.transaction(async tx=>{const user=await authorize(tx,actorId,false);await ready(tx);await load(tx,user,ruleId);const v=await version(tx,ruleId,versionNumber);await portfolio(tx,user,v.config,false);return v;});
  }
- async function loadExecutionRule(tx,user,id,lock=false){
+ async function loadExecutionRule(tx,user,id,lock=false,includeActivation=lock){
   await ready(tx);
   const rule=await load(tx,user,id,lock);
-  if(lock && rule.r.State==='ACTIVE'){
+  if(includeActivation && rule.r.State==='ACTIVE'){
    const audit=await req(tx,rule.r.Id).query("SELECT MAX(Revision) AS revision FROM dbo.RulesV2Audit WHERE RuleId=@id AND Event='ACTIVATE'");
    rule.r.LastActivationRevision=audit.recordset[0].revision;
   }

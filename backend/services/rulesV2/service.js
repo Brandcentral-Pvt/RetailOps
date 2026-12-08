@@ -13,7 +13,7 @@ function accessibleSources(user) {
   return sources.filter(source => source.capabilities.every(capability => grant(user, capability)));
 }
 
-function makeService({ sql, getPool, resolveAccessProfile }) {
+function makeService({ sql, getPool, resolveAccessProfile, dispatchClock }) {
   const access = makeAccess({ sql, resolveAccessProfile, security, explicitSeller, id: contract.id });
   const { makeRuleTasks, canManageRuleTasks, PROFILES, BATCH_SIZE } = require('./ruleTasks');
   const ruleTasks = makeRuleTasks({ incidents: require('./taskIncidents').makeTaskIncidents(sql),
@@ -41,8 +41,12 @@ function makeService({ sql, getPool, resolveAccessProfile }) {
       }
       const canConfigure = security.globalUser(user) && security.marketScope(user) === null &&
         grant(user, 'asinmanager_view') && canManageRuleTasks(user);
+      const canDispatch = security.globalUser(user) && security.marketScope(user) === null &&
+        grant(user, 'asinmanager_view') && grant(user, 'rules_manage');
       return { sources: available.map(publicSource), operators: contract.operators,
         actions: canConfigure ? contract.actions : ['REPORT'],
+        ...(canDispatch ? { automaticDispatch: { enabled: dispatchEnabled(), kinds: ['SCHEDULE','POST_SYNC'],
+          postSyncSource: 'AMAZON_CATALOG', postSyncSellerLimit: 1, maxCalendarDays: 90 } } : {}),
         ...(canConfigure ? { taskAction: { templateVersionId: 'required', profiles: PROFILES, maxItemsPerTask: BATCH_SIZE } } : {}),
         limits: { sellers: 100, rows: catalog.MAX, sample: catalog.SAMPLE } };
     });
@@ -79,9 +83,16 @@ function makeService({ sql, getPool, resolveAccessProfile }) {
   const allowedSources = user => accessibleSources(user).map(source => source.key);
   const { loadExecutionRule, loadVersion, ...repository } = require('./repository')
     .makeRepository({ sql, db, authorize, portfolio: definitionPortfolio, allowedSources });
-  const execution = require('./execution').makeExecution({ sql, db, authorize, portfolio, allowedSources,
+  const { dispatchEnabled } = require('./automaticWorker');
+  const dispatchStore = require('./dispatchStore').makeDispatchStore(sql);
+  const calendars = require('../tasks/r4BusinessCalendars').makeBusinessCalendars({ sql, getPool, resolveAccessProfile, security, explicitSeller });
+  const { fence, ...dispatch } = require('./dispatchService').makeDispatchService({ db, store: dispatchStore,
+    authorize, loadRule: loadExecutionRule, loadVersion, portfolio, definitionPortfolio,
+    getCalendar: calendars.getForRule, enabled: dispatchEnabled, clock: dispatchClock });
+  const { executeAutomatic, ...execution } = require('./execution').makeExecution({ sql, db, authorize, portfolio, allowedSources,
     loadRule: loadExecutionRule, loadVersion, store: require('./runStore').makeRunStore(sql),
-    evaluateRun: catalog.evaluateRun, ruleTasks });
-  return { schema, preview, ...repository, ...execution };
+    evaluateRun: catalog.evaluateRun, ruleTasks, automatic: { fence, attachRun: dispatchStore.attachRun, finish: dispatchStore.finish } });
+  const tick = require('./automaticRuntime').makeTick({ db, store: dispatchStore, execute: executeAutomatic, enabled: dispatchEnabled });
+  return { schema, preview, ...repository, ...execution, ...dispatch, tick };
 }
 module.exports = { makeService };

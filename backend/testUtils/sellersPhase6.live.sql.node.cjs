@@ -229,8 +229,18 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
       assert.equal(await priceOf('other'), null);
     });
 
-    await t.test('only an authorized completed run advances the seller live timestamp', async () => {
+    await t.test('only an authorized completed run advances the seller timestamp and appends its rule event atomically', async subtest => {
       await reset();
+      await require('../migrations/149_rules_v2_lifecycle').up(pool);
+      await require('../migrations/150_rules_v2_execution').up(pool);
+      await require('../migrations/152_rules_v2_dispatch').up(pool);
+      const flags = ['AUTOMATION_ENABLED', 'RULES_V2_DISPATCH_ENABLED'];
+      const previous = flags.map(k => process.env[k]);
+      subtest.after(() => flags.forEach((k, i) => {
+        if (previous[i] === undefined) delete process.env[k];
+        else process.env[k] = previous[i];
+      }));
+      flags.forEach(k => { process.env[k] = 'true'; });
       const service = newService();
       const start = async () => {
         const {run} = await store.admit({sellerId: 's1', userId: 'manager', asinCodes: [codes[0]]});
@@ -240,7 +250,18 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
       };
       const first = await start();
       await assert.rejects(store.finish({...first, userId:'admin'}), {code: 'seller_sync_lease_lost'});
+      const events = async () => (await pool.request().query(
+        'SELECT SourceKey,SellerId,EventId FROM dbo.RulesV2SyncEvents;')).recordset;
+      await pool.request().query(`CREATE TRIGGER dbo.FailRuleSyncEvent ON dbo.RulesV2SyncEvents AFTER INSERT AS
+        BEGIN THROW 54701,'Injected rule event failure.',1; END;`);
+      await assert.rejects(store.finish(first));
+      assert.equal((await store.get('s1',first.runId)).status, 'RUNNING');
+      assert.equal((await pool.request().query("SELECT LastSyncAt FROM dbo.Sellers WHERE Id='s1'")).recordset[0].LastSyncAt, null);
+      assert.deepEqual(await events(), []);
+      await pool.request().query('DROP TRIGGER dbo.FailRuleSyncEvent;');
       assert.equal((await store.finish(first)).status, 'COMPLETED');
+      const expectedEvents = [{ SourceKey: 'AMAZON_CATALOG', SellerId: 's1', EventId: first.runId }];
+      assert.deepEqual(await events(), expectedEvents);
       const timestamps = async () => (await pool.request().input('id',sql.VarChar(50),first.runId).query(`
         SELECT (SELECT EndTime FROM dbo.LiveSyncRuns WHERE Id=@id) AS finished,
           (SELECT LastSyncAt FROM dbo.Sellers WHERE Id='s1') AS synced,
@@ -257,6 +278,7 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
       assert.deepEqual(await timestamps(), expected);
       await assert.rejects(store.finish(first), {code: 'seller_sync_lease_lost'});
       assert.deepEqual(await timestamps(), expected);
+      assert.deepEqual(await events(), expectedEvents);
     });
 
     await t.test('a zero-row SQL update cannot record success or history', async () => {

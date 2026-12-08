@@ -83,6 +83,44 @@ test('exact run identifiers reject ambiguous query values', () => {
   }
 });
 
+test('RS06 records one seller completion event inside the same transaction, only for a successful enabled sync', async t => {
+  const flags = ['AUTOMATION_ENABLED', 'RULES_V2_DISPATCH_ENABLED'];
+  const previous = flags.map(k => process.env[k]);
+  t.after(() => flags.forEach((k, i) => {
+    if (previous[i] === undefined) delete process.env[k];
+    else process.env[k] = previous[i];
+  }));
+  flags.forEach(k => { process.env[k] = 'true'; });
+  const run = { runId: 'sync-1', sellerId: 'seller-1', userId: 'worker', marketplace: 'amazon.in' };
+  const db = fakePool([{ Id: run.runId, SellerScopeId: run.sellerId, ActorUserId: run.userId }]);
+  const tx = {};
+  let counts = { success: 2, failed: 0, skipped: 0, pending: 0 };
+  const events = [];
+  const store = new SellerLiveSyncStore({ sql, enqueueRuleSync: async (handle, event) => {
+    assert.equal(handle, tx);
+    assert.match(db.queries.at(-1), /UPDATE dbo.LiveSyncRuns SET Status=@status/);
+    events.push(event);
+  } });
+  store.transaction = fn => fn(tx, db);
+  store.fence = async () => {};
+  store.snapshot = async () => ({ lastResult: counts });
+  assert.equal((await store.finish(run)).status, 'COMPLETED');
+  assert.deepEqual(events, [{ source: 'AMAZON_CATALOG', sellerId: run.sellerId, eventId: run.runId }]);
+  await store.finish({ ...run, marketplace: 'amazon.com' });
+  for (const reason of ['seller_sync_access_changed', 'seller_sync_timeout', 'seller_sync_failed']) {
+    await store.finish(run, reason);
+  }
+  counts = { success: 1, failed: 1, skipped: 0, pending: 0 };
+  assert.equal((await store.finish(run)).status, 'PARTIAL');
+  counts = { ...counts, failed: 0 };
+  process.env.RULES_V2_DISPATCH_ENABLED = 'false';
+  await store.finish(run);
+  assert.equal(events.length, 1);
+  process.env.RULES_V2_DISPATCH_ENABLED = 'true';
+  store.enqueueRuleSync = async () => { throw new Error('inbox unavailable'); };
+  await assert.rejects(store.finish(run), /inbox unavailable/);
+});
+
 test('SQL schema absence refuses admission and never invokes a memory fallback', async () => {
   const store = new SellerLiveSyncStore({ sql, getPool: async () => fakePool([{ Ready: 0 }]) });
   let transactions = 0;

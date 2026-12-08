@@ -1,0 +1,102 @@
+'use strict';
+
+const { id, invalid } = require('./contract');
+const { conflict } = require('./lifecycle');
+const { normalizeTrigger, buildSlots } = require('./dispatchPolicy');
+const { pagination } = require('../tasks/corePersistence');
+
+const dispatchError = (code, message, status = 409) => Object.assign(new Error(message), { code, status });
+const stale = () => dispatchError('RULES_DISPATCH_SUPERSEDED', 'The approved trigger or rule activation has changed.');
+
+function validateCommand(input, stop) {
+  const keys = stop ? ['expectedGeneration'] : ['expectedGeneration', 'expectedVersion', 'expectedRevision', 'trigger'];
+  if (!input || typeof input !== 'object' || Array.isArray(input) ||
+      Object.keys(input).some(key => !keys.includes(key))) throw invalid('Unsupported rule trigger fields.');
+  for (const key of keys.filter(key => key !== 'trigger')) {
+    const min = key === 'expectedGeneration' && !stop ? 0 : 1;
+    if (!Number.isSafeInteger(input[key]) || input[key] < min || input[key] >= 2147483647) {
+      throw invalid('Select a current rule version, revision and trigger generation.');
+    }
+  }
+}
+
+function makeDispatchService({ db, store, authorize, loadRule, loadVersion, portfolio, definitionPortfolio,
+  getCalendar, enabled, clock = async tx => {
+    const result = await tx.request().query("SELECT CONVERT(varchar(23),SYSUTCDATETIME(),126)+'Z' AS nowUtc;");
+    return new Date(result.recordset[0].nowUtc);
+  } }) {
+  async function context(tx, actorId, ruleId, write) {
+    const user = await authorize(tx, actorId, true);
+    const rule = await loadRule(tx, user, id(ruleId), write, true);
+    const binding = await store.get(tx, ruleId);
+    // A later publication may use a different source or action. The previous
+    // approval and its history still require the grants of that pinned version.
+    if (binding && binding.version !== rule.published?.version) {
+      const prior = await loadVersion(tx, ruleId, binding.version);
+      await portfolio(tx, user, prior.config, false);
+    }
+    return { user, rule, binding };
+  }
+
+  async function getDispatch({ actorId, ruleId }) {
+    return db.transaction(async tx => {
+      const { rule, binding } = await context(tx, actorId, ruleId, false);
+      const ruleApprovalCurrent = Boolean(binding?.enabled && rule.r.State === 'ACTIVE' &&
+        rule.published?.version === binding.version && rule.r.LastActivationRevision === binding.activationRevision);
+      return { binding, dispatchEnabled: enabled(), ruleApprovalCurrent };
+    });
+  }
+
+  async function setDispatch({ actorId, ruleId, input }) {
+    validateCommand(input, false);
+    const config = normalizeTrigger(input.trigger);
+    return db.transaction(async tx => {
+      const { user, rule, binding } = await context(tx, actorId, ruleId, true);
+      if ((binding?.generation ?? 0) !== input.expectedGeneration) throw conflict('Trigger changed. Reload its current generation.');
+      if (rule.r.State !== 'ACTIVE' || !rule.r.LastActivationRevision || rule.r.Revision !== input.expectedRevision ||
+          rule.published?.version !== input.expectedVersion) throw stale();
+      const definition = rule.published.config;
+      await definitionPortfolio(tx, user, definition, true);
+      if (config.kind === 'POST_SYNC' && (definition.source !== 'AMAZON_CATALOG' || definition.sellerIds.length !== 1)) {
+        throw invalid('Post-sync triggers require an Amazon catalog rule for exactly one seller.');
+      }
+      const slots = config.kind === 'SCHEDULE'
+        ? buildSlots(config, await getCalendar(tx, user.Id, config.calendarId), await clock(tx)) : [];
+      return store.put(tx, { ruleId, actorId: user.Id, version: rule.published.version,
+        activationRevision: rule.r.LastActivationRevision, expectedGeneration: input.expectedGeneration,
+        source: definition.source, sellerIds: definition.sellerIds, config, slots });
+    });
+  }
+
+  async function stopDispatch({ actorId, ruleId, input }) {
+    validateCommand(input, true);
+    return db.transaction(async tx => {
+      await context(tx, actorId, ruleId, true);
+      return store.stop(tx, { ruleId, actorId, expectedGeneration: input.expectedGeneration });
+    });
+  }
+
+  async function listDispatch({ actorId, ruleId, page = 1, limit = 25 }) {
+    pagination(page, limit);
+    return db.transaction(async tx => {
+      await context(tx, actorId, ruleId, false);
+      return store.listOccurrences(tx, ruleId, page, limit);
+    });
+  }
+
+  async function fence(tx, occurrence, rule) {
+    if (!enabled()) throw dispatchError('RULES_DISPATCH_DISABLED', 'Automatic rule execution is disabled.', 503);
+    const binding = await store.fence(tx, occurrence);
+    if (rule.r.State !== 'ACTIVE' || rule.published?.version !== occurrence.version ||
+        rule.r.LastActivationRevision !== occurrence.activationRevision) throw stale();
+    if (binding.config.kind === 'SCHEDULE') {
+      const calendar = await getCalendar(tx, occurrence.actorId, binding.config.calendarId);
+      if (calendar.revision !== binding.config.calendarRevision) {
+        throw dispatchError('RULES_DISPATCH_CALENDAR_CHANGED', 'Approve the trigger against the new calendar revision.');
+      }
+    }
+  }
+  return { getDispatch, setDispatch, stopDispatch, listDispatch, fence };
+}
+
+module.exports = { makeDispatchService };
