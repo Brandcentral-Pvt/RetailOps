@@ -87,7 +87,7 @@ function RulePanel({ id, mode, schema, detail, loading, error, refresh, onSaved,
   if (editing && !canEdit) return <section className="rs7-section" role="alert">
     <h2>Rule editor unavailable</h2><p>Your current permissions do not allow you to create or change this rule.</p>
   </section>;
-  if (mode === 'new') return <div className="rs8-work-area"><h2 className="rs8-editor-title">Create rule</h2><RuleEditor key="new" schema={schema
+  if (mode === 'new') return <div className="rs8-work-area"><h2 className="rs8-editor-title">Create rule</h2><RuleEditor key="new" schema={schema}
     detail={null} api={api} taskAction={taskAction} onDirtyChange={onDirtyChange}
     onSaved={onSaved} onCancel={onCancel} onDenied={onDenied}/></div>;
   if (!id) return <div className="rs8-welcome" aria-label="Rule workspace start">
