@@ -1,6 +1,7 @@
 const encode = encodeURIComponent;
 const root = '/rulesets-v2';
 const rules = root + '/rules';
+const legacy = root + '/legacy';
 const calendars = '/tasks-workspace/r4/calendars';
 const rulePath = id => rules + '/' + encode(id);
 
@@ -32,6 +33,10 @@ export function makeRulesApi({ baseUrl = '/api', fetcher = (...args) => fetch(..
   return {
     schema: options => request(root + '/schema', options),
     list: (params, options) => page(rules, params, options),
+    legacyList: (params, options) => page(legacy, params, options),
+    legacyDetail: (id, options) => request(legacy + '/' + encode(id), options),
+    compareLegacy: (id, body, options) => post(legacy + '/' + encode(id) + '/compare', body, options),
+    migrateLegacy: (id, reviewId, options) => post(legacy + '/' + encode(id) + '/apply', { reviewId, confirm: true }, options),
     detail: (id, options) => request(rulePath(id), options),
     sellers: optionsFor('sellers'), templates: optionsFor('templates'), baselines: optionsFor('baselines'),
     preview: (config, options) => post(root + '/preview', config, options),

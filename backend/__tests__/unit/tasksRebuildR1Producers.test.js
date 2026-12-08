@@ -104,6 +104,7 @@ const originalEmailEnabled = process.env.PEMS_EMAIL_ENABLED;
 function ruleQuery(actionType) {
   const rule = { name: 'Price discrepancy', isActive: true, conditions: [{ attribute: 'currentPrice', operator: '>', value: '1' }], action: { actionType } };
   return async query => {
+    if (query.includes('FROM dbo.Rulesets WITH (UPDLOCK,HOLDLOCK)')) return [{ Id: 'ruleset' }];
     if (query.includes('FROM Rulesets WHERE')) return [{ Id: 'ruleset', Name: 'Price rules', Type: 'ASIN', SellerId: 'seller', CreatedBy: 'manager', IsActive: true, Rules: [rule] }];
     if (query.includes('FROM Asins a')) return [{ Id: 'asin', AsinCode: 'B000000001', SellerId: 'seller', CurrentPrice: 100, Title: 'Product', StockLevel: 2 }];
     if (query.includes('SELECT Id, Name FROM Sellers')) return [{ Id: 'seller', Name: 'Seller' }];

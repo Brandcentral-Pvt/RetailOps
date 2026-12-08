@@ -1,4 +1,5 @@
-const { sql, getPool, generateId } = require('../database/db');
+const { sql, getPool, generateId, withTransaction } = require('../database/db');
+const { withLegacyExecution } = require('./rulesV2/legacyWriterGuard');
 const taskRuntimeControl = require('./taskRuntimeControl');
 
 const DATE_RANGE_MAP = {
@@ -15,6 +16,58 @@ const EXCLUDE_DAYS_MAP = {
   'Latest 3 days': 3,
   'None': 0
 };
+
+function legacyAsinEntity(asin) {
+  let tags = [];
+  try { tags = JSON.parse(asin.Tags || '[]'); } catch (e) { tags = []; }
+
+  return {
+    asinCode: asin.AsinCode,
+    title: asin.Title || '',
+    seller: asin.SellerId || '',
+    category: asin.Category || '',
+    brand: asin.Brand || '',
+    status: asin.Status || 'Active',
+    tags: tags,
+
+    // Price & Buybox
+    currentPrice: asin.CurrentPrice || 0,
+    uploadedPrice: asin.UploadedPrice || 0,
+    mrp: asin.Mrp || 0,
+    discountPercentage: asin.DiscountPercentage || 0,
+    priceDispute: asin.PriceDispute === 1 || asin.PriceDispute === true,
+    buyBoxWin: asin.BuyBoxWin === 1 || asin.BuyBoxWin === true,
+    hasDeal: asin.HasDeal === 1 || asin.HasDeal === true,
+    dealBadge: asin.DealBadge || '',
+
+    // Listing Quality
+    lqs: asin.LQS || 0,
+    titleScore: asin.TitleScore || 0,
+    bulletScore: asin.BulletScore || 0,
+    imageScore: asin.ImageScore || 0,
+    descriptionScore: asin.DescriptionScore || 0,
+    imagesCount: asin.ImagesCount || 0,
+    bulletPoints: asin.BulletPoints || 0,
+    hasAplus: asin.HasAplus === 1 || asin.HasAplus === true,
+
+    // Performance
+    bsr: asin.BSR || 0,
+    subBsr: asin.SubBsr || 0,
+    rating: asin.Rating || 0,
+    reviewCount: asin.ReviewCount || 0,
+    bsrTrend: asin.BsrTrend || 'Stable',
+    ratingTrend: asin.RatingTrend || 'Stable',
+    totalOrders: asin.totalOrders || 0,
+
+    // Inventory
+    stockLevel: asin.StockLevel || 0,
+    availabilityStatus: asin.AvailabilityStatus || 'Available',
+
+    // Ads
+    ads: asin.Ads ? 1 : 0,
+    adsActive: asin.Ads === 1 || asin.Ads === true,
+  };
+}
 
 async function getEntityData(type, sellerId, dateRange, excludeDays, hasTotalOrders = true, sqlFilter = '', filterParams = {}, sharedPool = null) {
   const pool = sharedPool || await getPool();
@@ -51,57 +104,7 @@ async function getEntityData(type, sellerId, dateRange, excludeDays, hasTotalOrd
 
     const result = await request.query(query);
     
-    return result.recordset.map(asin => {
-      let tags = [];
-      try { tags = JSON.parse(asin.Tags || '[]'); } catch (e) { tags = []; }
-
-      return {
-        asinCode: asin.AsinCode,
-        title: asin.Title || '',
-        seller: asin.SellerId || '',
-        category: asin.Category || '',
-        brand: asin.Brand || '',
-        status: asin.Status || 'Active',
-        tags: tags,
-
-        // Price & Buybox
-        currentPrice: asin.CurrentPrice || 0,
-        uploadedPrice: asin.UploadedPrice || 0,
-        mrp: asin.Mrp || 0,
-        discountPercentage: asin.DiscountPercentage || 0,
-        priceDispute: asin.PriceDispute === 1 || asin.PriceDispute === true,
-        buyBoxWin: asin.BuyBoxWin === 1 || asin.BuyBoxWin === true,
-        hasDeal: asin.HasDeal === 1 || asin.HasDeal === true,
-        dealBadge: asin.DealBadge || '',
-
-        // Listing Quality
-        lqs: asin.LQS || 0,
-        titleScore: asin.TitleScore || 0,
-        bulletScore: asin.BulletScore || 0,
-        imageScore: asin.ImageScore || 0,
-        descriptionScore: asin.DescriptionScore || 0,
-        imagesCount: asin.ImagesCount || 0,
-        bulletPoints: asin.BulletPoints || 0,
-        hasAplus: asin.HasAplus === 1 || asin.HasAplus === true,
-
-        // Performance
-        bsr: asin.BSR || 0,
-        subBsr: asin.SubBsr || 0,
-        rating: asin.Rating || 0,
-        reviewCount: asin.ReviewCount || 0,
-        bsrTrend: asin.BsrTrend || 'Stable',
-        ratingTrend: asin.RatingTrend || 'Stable',
-        totalOrders: asin.totalOrders || 0,
-
-        // Inventory
-        stockLevel: asin.StockLevel || 0,
-        availabilityStatus: asin.AvailabilityStatus || 'Available',
-
-        // Ads
-        ads: asin.Ads ? 1 : 0,
-        adsActive: asin.Ads === 1 || asin.Ads === true,
-      };
-    });
+    return result.recordset.map(legacyAsinEntity);
   }
 
   return [];
@@ -797,7 +800,7 @@ const RULE_ATTRIBUTE_COLUMNS = {
 const RULE_GROUP_BY_FIELDS = ['seller', 'category', 'brand', 'bsrRange', 'priceRange'];
 
 function mapAttributeToColumn(attr) {
-  return RULE_ATTRIBUTE_COLUMNS[attr] || null;
+  return Object.hasOwn(RULE_ATTRIBUTE_COLUMNS, attr) ? RULE_ATTRIBUTE_COLUMNS[attr] : null;
 }
 
 // formatSqlCondition removed — use parameterized buildSqlFilter instead
@@ -885,7 +888,9 @@ function buildSqlFilter(rules) {
       }
 
       if (condFilters.length > 1 && i > 0) {
-        condFilters[condFilters.length - 1] = ` ${cond.logicalOp || 'AND'} ${condFilters[condFilters.length - 1]}`;
+        const join = cond.logicalOp || 'AND';
+        if (join !== 'AND' && join !== 'OR') throw Object.assign(new Error('Choose AND or OR between conditions.'), { status: 400 });
+        condFilters[condFilters.length - 1] = ` ${join} ${condFilters[condFilters.length - 1]}`;
       }
     }
     if (condFilters.length > 0) {
@@ -900,11 +905,16 @@ function buildSqlFilter(rules) {
 }
 
 async function evaluateRuleset(rulesetId, options = {}) {
+  const pool = await getPool();
+  if (options.dryRun === true) return evaluateLegacy(pool, rulesetId, options);
+  return withLegacyExecution({ pool, sql, withTransaction }, rulesetId, id => evaluateLegacy(pool, id, options));
+}
+
+async function evaluateLegacy(pool, rulesetId, options) {
   const dryRun = options.dryRun || false;
   const triggeredBy = options.triggeredBy || 'manual';
   const selectedAsins = options.selectedAsins || null;
 
-  const pool = await getPool();
   const result = await pool.request()
     .input('id', sql.VarChar, rulesetId)
     .query("SELECT * FROM Rulesets WHERE Id = @id");
@@ -1003,7 +1013,7 @@ async function evaluateRuleset(rulesetId, options = {}) {
   // Process individual actions (existing logic)
   for (let i = 0; i < individualEntities.length; i += batchSize) {
     const batch = individualEntities.slice(i, i + batchSize);
-    await Promise.all(batch.map(async ({ entity, matchedRule, matchedIndex }) => {
+    const outcomes = await Promise.allSettled(batch.map(async ({ entity, matchedRule, matchedIndex }) => {
       let actionResults = [];
       if (!dryRun) {
         actionResults = await applyAction(
@@ -1034,6 +1044,9 @@ async function evaluateRuleset(rulesetId, options = {}) {
         ...(actionResults.some(r => r.status === 'blocked') ? { controlCode: actionResults.find(r => r.status === 'blocked').code } : {})
       });
     }));
+    // Keep the reservation until every action already started in this batch settles.
+    const failed = outcomes.find(result => result.status === 'rejected');
+    if (failed) throw failed.reason;
   }
 
   // Process group actions (e.g., create_group_task)
@@ -1170,6 +1183,8 @@ module.exports = {
   scheduleRuleset,
   runForSeller,
   getEntityData,
+  legacyAsinEntity,
+  buildSqlFilter,
   evaluateCondition,
   evaluateRule,
   // Exported so the AI prompt builder derives its allowed-attribute list from

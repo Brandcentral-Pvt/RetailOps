@@ -81,7 +81,7 @@ function makeService({ sql, getPool, resolveAccessProfile, dispatchClock }) {
     });
   }
   const allowedSources = user => accessibleSources(user).map(source => source.key);
-  const { loadExecutionRule, loadVersion, ...repository } = require('./repository')
+  const { loadExecutionRule, loadVersion, mutateInTransaction, ...repository } = require('./repository')
     .makeRepository({ sql, db, authorize, portfolio: definitionPortfolio, allowedSources });
   const { dispatchEnabled } = require('./automaticWorker');
   const dispatchStore = require('./dispatchStore').makeDispatchStore(sql);
@@ -94,6 +94,8 @@ function makeService({ sql, getPool, resolveAccessProfile, dispatchClock }) {
     evaluateRun: catalog.evaluateRun, ruleTasks, automatic: { fence, attachRun: dispatchStore.attachRun, finish: dispatchStore.finish } });
   const tick = require('./automaticRuntime').makeTick({ db, store: dispatchStore, execute: executeAutomatic, enabled: dispatchEnabled });
   const listOptions = require('./editorOptions').makeEditorOptions({ db, sql, authorize, taskAdmission: admission });
-  return { schema, preview, listOptions, ...repository, ...execution, ...dispatch, tick };
+  const migration = require('./legacyMigration').makeLegacyMigration({ sql, db, authorize,
+    portfolio: definitionPortfolio, mutateInTransaction });
+  return { schema, preview, listOptions, ...migration, ...repository, ...execution, ...dispatch, tick };
 }
 module.exports = { makeService };

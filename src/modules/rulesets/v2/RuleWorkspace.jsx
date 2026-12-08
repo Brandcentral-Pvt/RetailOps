@@ -5,6 +5,7 @@ import { useAuth } from '../../../contexts/AuthContext';
 import { rulesApi as api } from './rulesApi.mjs';
 import { revalidateWhenVisible } from './revalidateWhenVisible.mjs';
 import { ruleTime, statusLabel } from './ruleDetailModel.mjs';
+import LegacyMigrationWorkspace from './LegacyMigrationWorkspace';
 import RuleDetail from './RuleDetail';
 import RuleEditor from './RuleEditor';
 import RuleTrigger from './RuleTrigger';
@@ -118,6 +119,7 @@ function WorkspaceScreen({ id, mode, page, setParams, canTaskRules, hasPermissio
           canSchedule={hasPermission('tasks_manage')} onAccessDenied={deny} onOpenRun={onOpenRun} onRuleChanged={reload}/>}
       </RuleDetail>}
     {list && <nav className="rs7-related" aria-label="Other rules">
+      {canManage && <Link to="?view=legacy-migration">Migrate legacy rules <ArrowUpRight size={14} aria-hidden="true"/></Link>}
       <Link to="?view=asin-rules">Legacy ASIN rules <ArrowUpRight size={14} aria-hidden="true"/></Link>
       {canTaskRules && <Link to="?view=task-automation">Automatic task rules <ArrowUpRight size={14} aria-hidden="true"/></Link>}
     </nav>}
@@ -131,6 +133,12 @@ export default function RuleWorkspace({ canTaskRules }) {
   const mode = id ? (params.get('mode') === 'edit' ? 'edit' : 'detail') : (params.get('mode') === 'new' ? 'new' : 'list');
   const number = Number(params.get('page'));
   const page = mode === 'list' && Number.isSafeInteger(number) && number >= 1 && number <= 100000 ? number : 1;
+  if (params.get('view') === 'legacy-migration') {
+    const legacyId = params.get('legacy');
+    const allowed = ['rules_view', 'rules_manage', 'asinmanager_view'].every(hasPermission);
+    return <LegacyMigrationWorkspace key={JSON.stringify([user, legacyId, page])}
+      api={api} legacyId={legacyId} page={page} allowed={allowed}/>;
+  }
   // Navigation and account changes must dispose of rendered evidence, outstanding reads and unsaved edits together.
   return <WorkspaceScreen key={JSON.stringify([user, id, mode, page])} {...{ id, mode, page, setParams, canTaskRules, hasPermission }}/>;
 }

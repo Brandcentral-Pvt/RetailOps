@@ -90,6 +90,8 @@ const parseRules = (raw) => {
 };
 
 const LegacyRulesets = ({canTaskRules,onTaskRules,onWorkspace}) => {
+  const {hasPermission} = useAuth();
+  const canReviewMigration = ['rules_view','rules_manage','asinmanager_view'].every(hasPermission);
   const navigate = useNavigate();
   const [rulesets, setRulesets] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -441,6 +443,7 @@ const LegacyRulesets = ({canTaskRules,onTaskRules,onWorkspace}) => {
       align: 'center',
       render: (checked, record) => {
         const id = record._id || record.id;
+        if (record.isMigrated) return <Tag>Retired</Tag>;
         const busy = toggling === id;
         return (
           <div className="rulesets-statuscell">
@@ -472,7 +475,11 @@ const LegacyRulesets = ({canTaskRules,onTaskRules,onWorkspace}) => {
       render: (_, record) => {
         const id = record._id || record.id;
         const isExecuting = executing === id;
-        const menuItems = [
+        const menuItems = record.isMigrated ? [
+          { key: 'history', label: 'Execution History', icon: <History size={14} />, onClick: () => loadHistory(id, record.name) },
+          ...(canReviewMigration ? [{ key: 'migration', label: 'Review migration', onClick: () =>
+            navigate('/rule-sets?' + new URLSearchParams({view:'legacy-migration', legacy:id})) }] : []),
+        ] : [
           { key: 'execute', label: 'Run Now', icon: <PlayCircle size={14} />, disabled: isExecuting, onClick: () => handleExecute(id) },
           { key: 'history', label: 'Execution History', icon: <History size={14} />, onClick: () => loadHistory(id, record.name) },
           { key: 'duplicate', label: 'Duplicate', icon: <Copy size={14} />, onClick: () => handleDuplicate(id) },
@@ -500,7 +507,7 @@ const LegacyRulesets = ({canTaskRules,onTaskRules,onWorkspace}) => {
         );
       }
     }
-  ].filter(c => isColumnVisible(c.key)), [isColumnVisible, handleToggle, handleExecute, handleDuplicate, loadHistory, navigate, executing, toggling, deleting]);
+  ].filter(c => isColumnVisible(c.key)), [canReviewMigration, isColumnVisible, handleToggle, handleExecute, handleDuplicate, loadHistory, navigate, executing, toggling, deleting]);
 
   // Deleting a ruleset also discards its rules and execution history, and the
   // API offers no undo, so the destructive action is confirmed first.

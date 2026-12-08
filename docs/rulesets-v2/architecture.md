@@ -215,3 +215,25 @@ Open **Rulesets** at `/rule-sets`. The list shows the saved rules visible to the
 5. Managers use **Automation** to approve a scheduled or qualifying post-sync trigger, review occurrences, open a linked run or stop a trigger. The screen reports the dispatcher switch from the API. Deployment and trigger approval do not enable the dispatcher.
 
 The three editor option endpoints under `GET /api/rulesets-v2/options/{sellers,templates,baselines}` support a bounded page, a search string and exact selected IDs. They use the current server-side rule, source and task permissions. Saved rules retain their pinned identifiers when a name is unavailable. This phase adds no database migration or production environment setting. Legacy conversion and scheduler cutover belong to RS08.
+
+## RS08 legacy ASIN rule migration
+
+Managers open **Migrate legacy rules** from the Rulesets workspace. The inventory comes from the connected database. A legacy rule with an unsupported action or an open seller portfolio stays available in the existing ASIN workspace. A manager can inspect the reason and review the original rule and its execution history.
+
+### Review one rule
+
+1. Open the legacy rule in the migration inventory. Check the seller, enabled conditions, legacy action and automation settings. An explicit seller on the rule, or a mandatory equality condition that fixes the same seller for every enabled branch, can establish a bounded portfolio.
+2. For supported standard task rules, choose a published task template version. Review the template's assignment, deadline and repeat-match behavior. Notification delivery, tag changes, grouped work and custom action settings require a separate decision.
+3. Compare both engines against the same committed catalog data. The comparison checks each seller and catalog row, all eligible products and every matched identity. The page can display a bounded sample of differences. The decision uses the complete sets. Matching counts alone cannot authorize a move. A portfolio exceeding the comparison limit is blocked.
+4. Review the results and explicitly confirm the move. The server checks current access, the original settings, the selected template and the complete comparison again. A change affecting the review requires a new comparison. The handoff stops both legacy flags, records which manager approved which review, and creates one V2 draft in a single database transaction.
+5. Open the new draft to preview, publish and activate it. A scheduled or seller-sync trigger needs its own approval. Historical runs stay attached to the original ASIN rule. The handoff issues no run, recreates no historic task and transfers no previous trigger.
+
+A successful comparison describes the products present at review and handoff. Later catalog records and missing data are evaluated under the published V2 definition. Review the selected template and supported condition semantics alongside the comparison result.
+
+### Deployment and interrupted executions
+
+Migration `153_rules_v2_legacy_cutover.js` installs the review, active-run and cutover records. Installing it leaves existing rules operating. Complete the application rollout and drain older API and scheduling processes before the first handoff. Processes running earlier builds do not participate in the RS08 writer check.
+
+Every current write-capable legacy run reserves its rule before acting and releases its reservation after its actions and log updates finish. Managers can compare the rule while a run is active. A handoff must wait for outstanding runs. The database also rejects changes to a retired definition. Historical read-only evaluation remains available for existing task verification.
+
+An interrupted process can leave a reservation behind. Its age alone cannot prove that its side effects have finished. Inspect the rule ID, run ID and start time in `dbo.RulesV2LegacyActiveRuns`. If the runner has stopped, reconcile its last execution log and any affected tasks or notifications. An administrator can clear the specific orphaned run ID after all processes capable of continuing it have drained. Perform a fresh comparison before confirming the handoff. Repeated confirmation of a completed handoff returns the recorded replacement.

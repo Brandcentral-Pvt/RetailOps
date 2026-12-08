@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Button, Input, Select, Space, Tag, Tooltip, Card, Switch, Typography,
   InputNumber, Drawer, Modal, Badge, Divider, Spin, Empty, Popconfirm,
@@ -23,6 +23,7 @@ import {
   DollarSign, MessageSquare
 } from 'lucide-react';
 import '../styles/ruleset-builder.css';
+import '../styles/rulesets-v2.css';
 
 const { Text, Title } = Typography;
 
@@ -48,7 +49,9 @@ const RulesetBuilderPage = () => {
   const { id: rulesetId } = useParams();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { user: _user } = useAuth();
+  const { hasPermission } = useAuth();
+  const canReviewMigration = ['rules_view','rules_manage','asinmanager_view'].every(hasPermission);
+  const historyRequested = searchParams.get('history') === '1';
   const [messageApi, msgCtx] = antdMessage.useMessage();
 
   const [loading, setLoading] = useState(!!rulesetId);
@@ -85,16 +88,18 @@ const RulesetBuilderPage = () => {
   const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
   const [executionHistory, setExecutionHistory] = useState([]);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState(false);
 
   const loadHistory = useCallback(async () => {
     if (!rulesetId) return;
     setHistoryLoading(true);
+    setHistoryError(false);
     try {
       const res = await rulesetApi.getHistory(rulesetId);
       // Backend returns { success, data: [...] } directly (no .logs wrapping).
       const logs = Array.isArray(res?.data) ? res.data : Array.isArray(res?.data?.logs) ? res.data.logs : [];
       setExecutionHistory(logs);
-    } catch (_e) { console.error(_e); }
+    } catch { setExecutionHistory([]); setHistoryError(true); }
     finally { setHistoryLoading(false); }
   }, [rulesetId]);
 
@@ -125,6 +130,7 @@ const RulesetBuilderPage = () => {
           }
 
           setRuleset({
+            isMigrated: d.isMigrated === true,
             name: d.name || '',
             description: d.description || '',
             type: d.type || 'ASIN',
@@ -140,6 +146,7 @@ const RulesetBuilderPage = () => {
             emailOnRun: d.emailOnRun || false,
             emailAddress: d.emailAddress || '',
           });
+          if (historyRequested) { setShowHistoryDrawer(true); void loadHistory(); }
         } else {
           messageApi.error('Ruleset not found');
         }
@@ -149,7 +156,7 @@ const RulesetBuilderPage = () => {
       })
         .finally(() => setLoading(false));
     }
-  }, [rulesetId, messageApi]);
+  }, [rulesetId, messageApi, historyRequested, loadHistory]);
 
   const handleSave = useCallback(async () => {
     if (!ruleset.name.trim()) { messageApi.warning('Please enter a ruleset name'); return; }
@@ -386,6 +393,20 @@ const RulesetBuilderPage = () => {
     <div className="ruleset-builder">
       {msgCtx}
 
+      {ruleset.isMigrated ? (
+        <main className="rs7-workspace">
+          <Link className="rs7-back" to="/rule-sets?view=asin-rules"><ArrowLeft size={16}/> Back to ASIN rules</Link>
+          <header className="rs7-header"><div><h1>{ruleset.name}</h1><p>Retired after migration</p></div></header>
+          <section className="rs7-section"><h2>Archived legacy rule</h2>
+            {ruleset.description && <p>{ruleset.description}</p>}
+            <p>Its run history remains available here.</p>
+            <div className="rs7-actions">
+              <button type="button" onClick={() => { setShowHistoryDrawer(true); void loadHistory(); }}>Execution history</button>
+              {canReviewMigration && <Link to={'/rule-sets?' + new URLSearchParams({ view:'legacy-migration', legacy:rulesetId })}>Review migration</Link>}
+            </div>
+          </section>
+        </main>
+      ) : <>
       {/* Header */}
       <header className="ruleset-builder__header">
         <div className="ruleset-builder__header-inner">
@@ -567,6 +588,8 @@ const RulesetBuilderPage = () => {
         </aside>
       </div>
 
+      </>}
+
       {/* History Drawer */}
       <Drawer
         className="ruleset-builder__drawer"
@@ -578,6 +601,8 @@ const RulesetBuilderPage = () => {
       >
         {historyLoading ? (
           <Spin style={{ display: 'block', margin: '40px auto' }} />
+        ) : historyError ? (
+          <p role="alert">Could not load execution history. <Button onClick={loadHistory}>Retry</Button></p>
         ) : executionHistory.length === 0 ? (
           <Empty description="No execution history yet" />
         ) : (
