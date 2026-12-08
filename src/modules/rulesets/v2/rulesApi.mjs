@@ -40,7 +40,7 @@ export function makeRulesApi({ baseUrl = '/api', fetcher = (...args) => fetch(..
     migrateLegacy: (id, reviewId, options) => post(legacy + '/' + encode(id) + '/apply', { reviewId, confirm: true }, options),
     detail: (id, options) => request(rulePath(id), options),
     sellers: optionsFor('sellers'), templates: optionsFor('templates'), baselines: optionsFor('baselines'),
-    preview: (config, options) => post(root + '/preview', config, options),
+    preview: (config, options={}) => post(withQuery(root + '/preview',{coverage:options.coverage==='full'?'full':undefined}), config, options),
     create: (body, options) => post(rules, body, options),
     save: (id, body, options) => post(rulePath(id) + '/draft', body, options),
     lifecycle: (id, action, body, options) => post(rulePath(id) + '/' + encode(action), body, options),

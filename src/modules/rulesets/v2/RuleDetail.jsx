@@ -39,7 +39,7 @@ function SavedPreview({ version, source, api, onDenied }) {
     });
   }, [version.config.action]);
 
-  async function preview() {
+  async function preview(coverage='sample') {
     if (controllerRef.current) return;
     const controller = new AbortController();
     controllerRef.current = controller;
@@ -47,7 +47,7 @@ function SavedPreview({ version, source, api, onDenied }) {
     setResult(null);
     setError('');
     try {
-      const data = await api.preview(version.config, { signal: controller.signal });
+      const data = await api.preview(version.config, { signal: controller.signal, coverage });
       if (!controller.signal.aborted) setResult(data);
     } catch (err) {
       if (controller.signal.aborted) return;
@@ -59,7 +59,8 @@ function SavedPreview({ version, source, api, onDenied }) {
     }
   }
   return <>
-    <button type="button" disabled={busy} onClick={preview}>{busy ? 'Checking matches…' : 'Preview matches'}</button>
+    <div className="rs7-actions"><button type="button" disabled={busy} onClick={()=>preview('sample')}>{busy ? 'Checking matches…' : 'Preview matches'}</button>
+      <button type="button" disabled={busy} onClick={()=>preview('full')}>Full preview</button></div>
     {error && <p className="rs7-error" role="alert">{error}</p>}
     {result && <RulePreviewResults result={result} config={version.config} source={source}/>}
   </>;

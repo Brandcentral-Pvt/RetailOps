@@ -32,7 +32,8 @@ export function RulePreviewResults({result,config,source}) {
   return <section className="rs7-section rs7-preview" aria-label="Preview results">
     <h3>Preview results</h3><p>{caption}</p>
     {result.evaluationScope==='BUY_BOX_LOSSES' && <p className="rs7-note">Buy Box preview checks recorded competing offers only. Owned or unknown offers are not new recovery tasks. Execution also rechecks previously opened incidents.</p>}
-    {result.previewMayBePartial && <p className="rs7-note">Preview checks up to {result.previewLimit} candidate records. The displayed counts and seller matches are a sample, not the full portfolio total.</p>}
+    {result.previewCoverage==='full' && <p className="rs7-note">Complete candidate evaluation. Counts include the full evaluated scope; the product table shows up to {result.sampleLimit} matching records. Preview creates no tasks or alerts.</p>}
+    {result.previewMayBePartial && <p className="rs7-note">Preview checks up to {result.previewLimit} candidate records. The displayed counts and seller matches are a sample, not the full portfolio total. Use Full preview for exact candidate counts.</p>}
     {(config.action==='SEND_ALERT'||config.task?.notifyOnMatch) && <p className="rs7-note">Preview never sends an alert. A successful matching run sends one in-app notification to its authorized runner.</p>}
     <dl className="rs7-counts">{counts.map(([key,name]) => <div key={key}><dt>{name}</dt><dd>{result[key]}</dd></div>)}</dl>
     {grouped ? <GroupedAssignments routing={result.taskRouting} sample={result.sample} renderProducts={products}/> : <>
@@ -126,7 +127,7 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
       change({...previous,condition});
     }catch(err){setError(err.message);}
   }
-  async function checkMatches() {
+  async function checkMatches(coverage='sample') {
     if (saving.current) return;
     scope.current?.abort();
     const controller = new AbortController(); scope.current = controller;
@@ -134,7 +135,7 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
     try {
       const config = buildConfig(form,schema);
       setPending('preview');
-      const result = await api.preview(config, {signal:controller.signal});
+      const result = await api.preview(config, {signal:controller.signal,coverage});
       if (!controller.signal.aborted) setPreview({result,config});
     } catch (err) {
       if (!controller.signal.aborted && !accessError(err)) setError(err.message || 'Could not preview this rule.');
@@ -274,7 +275,8 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
         <span>{preview?'Review matches before saving.':'Preview is read-only; saving does not activate the rule.'}</span></div>
       <div className="rs7-actions rs7-editor-footer">
         <button type="button" onClick={onCancel} disabled={pending==='save'}>{stale ? 'Back to reload rule' : 'Cancel'}</button>
-        <button type="button" onClick={checkMatches} disabled={Boolean(pending) || retry || stale}>{pending === 'preview' ? 'Checking matches…' : 'Preview matches'}</button>
+        <button type="button" onClick={()=>checkMatches('sample')} disabled={Boolean(pending) || retry || stale}>{pending === 'preview' ? 'Checking matches…' : 'Preview matches'}</button>
+        <button type="button" onClick={()=>checkMatches('full')} disabled={Boolean(pending) || retry || stale}>Full preview</button>
         <button type="submit" className="rs7-primary" disabled={pending==='save' || stale}>{pending === 'save' ? 'Saving…' : retry ? 'Retry same save' : 'Save draft'}</button>
       </div>
     </div>

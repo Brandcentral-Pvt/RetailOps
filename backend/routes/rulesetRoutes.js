@@ -7,7 +7,10 @@ const { authenticate, requirePermission } = require('../middleware/auth');
 const v2=require('../services/rulesV2/service').makeService({...require('../database/db'),resolveAccessProfile:require('../services/accessProfileService').resolveAccessProfile});
 const v2run=fn=>async(req,res)=>{try{res.set('Cache-Control','private, no-store');return res.json({success:true,data:await fn(req,req.user.Id||req.user._id,res)});}catch(e){const status=[400,401,403,404,409,503].includes(e.status)?e.status:500;return res.status(status).json({success:false,error:status===500?'Rule operation unavailable.':e.message});}};
 router.get('/rulesets-v2/schema',authenticate,requirePermission('rules_view'),v2run((req,actorId)=>v2.schema({actorId})));
-router.post('/rulesets-v2/preview',authenticate,requirePermission('rules_view'),v2run((req,actorId)=>v2.preview({actorId,input:req.body})));
+router.post('/rulesets-v2/preview',authenticate,requirePermission('rules_view'),v2run((req,actorId)=>{
+ const q=req.query||{};if(Object.keys(q).some(key=>key!=='coverage'))throw require('../services/rulesV2/contract').invalid('Unsupported preview option.');
+ return v2.preview({actorId,input:req.body,coverage:q.coverage??'sample'});
+}));
 
 const v2view=requirePermission('rules_view'),v2manage=requirePermission('rules_manage');
 const v2page=req=>{

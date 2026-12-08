@@ -124,3 +124,20 @@ test('duplicate identities, ambiguous adapter evidence, and unknown actions cann
   await assert.rejects(evaluateRun(noIO, sql, { ...stock, action: 'CREATE_TASK' }, fixedTime), { code: 'RULES_INVALID' });
   assert.equal(noIO.calls.length, 0);
 });
+
+test('full preview evaluates beyond the quick sample and keeps exact per-seller totals without actions',async()=>{
+  const rows=Array.from({length:601},(_,i)=>({...catalogRow(i),sellerId:i<500?'s1':'s2'}));
+  const matches=new Map();
+  const sampled=await preview(transaction(rows),sql,stock,fixedTime);
+  assert.equal(sampled.evaluated,500);
+  assert.equal(sampled.previewMayBePartial,true);
+  const tx=transaction(rows);
+  const complete=await preview(tx,sql,stock,fixedTime,matches,'full');
+  assert.equal(complete.previewCoverage,'full');
+  assert.equal(complete.previewMayBePartial,false);
+  assert.equal(complete.matched,601);
+  assert.equal(complete.sample.length,SAMPLE);
+  assert.deepEqual([...matches],[['s1',500],['s2',101]]);
+  assert.equal(tx.calls.length,1);
+  await assert.rejects(preview(transaction(Array.from({length:MAX+1},(_,i)=>catalogRow(i))),sql,stock,fixedTime,undefined,'full'),{code:'RULES_PORTFOLIO_LIMIT'});
+});
