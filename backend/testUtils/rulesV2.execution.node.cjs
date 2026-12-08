@@ -363,3 +363,14 @@ test('replacing an automatic trigger between admission and performance prevents 
   assert.equal(f.evaluated.length, 0);
   assert.equal(f.state().items.size, 0);
 });
+
+test('candidate overflow and merchant mapping problems retain distinct failure codes',async()=>{
+  for(const code of ['RULES_PORTFOLIO_LIMIT','RULES_TASK_MERCHANT_MAPPING_MISSING']){
+    const f=fixture();
+    f.control.rejectEvaluation=failure(400,code);
+    const run=await f.execute();
+    assert.equal(run.status,'FAILED');
+    assert.equal(run.failureCode,code);
+    assert.equal(run.retryable,false);
+  }
+});

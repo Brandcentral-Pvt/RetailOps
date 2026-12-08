@@ -20,7 +20,7 @@ const names = [
   '141_tasks_activity_updates', '142_tasks_guided_results', '143_tasks_private_evidence',
   '144_tasks_scope_routing', '145_tasks_attention', '149_rules_v2_lifecycle', '150_rules_v2_execution',
   '151_rules_v2_tasks', '152_rules_v2_dispatch', '153_rules_v2_legacy_cutover',
-  '154_seller_task_owner','155_rules_v2_ongoing_dispatch','156_rules_v2_alert_actions',
+  '154_seller_task_owner','155_rules_v2_ongoing_dispatch','156_rules_v2_alert_actions','157_rules_v2_run_capacity',
 ];
 
 function definition(calendarId) {

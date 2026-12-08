@@ -2,7 +2,7 @@
 
 const { featuredOfferWinSql } = require('../../utils/buyBoxUtils');
 const security = require('../sellerSecurity');
-const { evaluate, invalid, id } = require('./contract');
+const { evaluate, id } = require('./contract');
 const { byKey, catalog } = require('./sources/registry');
 const { resolveDates } = require('./sourceDates');
 const { receiptFor, taskOptions } = require('./actions');
@@ -11,13 +11,15 @@ const MAX = 50000;
 const SAMPLE = 100;
 const PREVIEW_MAX = 500;
 const identity = 'a.Id AS catalogId, a.SellerId AS sellerId, a.AsinCode AS asin, a.Sku AS sku, s.Name AS sellerName';
-const scope = `
+const catalogFrom = `
   FROM dbo.Asins a
-  JOIN dbo.Sellers s ON s.Id = a.SellerId
+  JOIN dbo.Sellers s ON s.Id = a.SellerId`;
+const catalogWhere = `
   WHERE s.Id IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@ids))
     AND s.IsActive = 1 AND ${security.marketplaceSql('s')} = 'amazon.in'
     AND (NULLIF(LTRIM(RTRIM(a.Marketplace)), '') IS NULL OR ${security.marketplaceSql('a')} = 'amazon.in')
     AND a.Status = 'Active' AND ISNULL(a.SellerPauseOwned, 0) = 0`;
+const scope = catalogFrom + catalogWhere;
 const catalogColumns = {
   brand: 'a.Brand', category: 'a.Category', title: 'a.Title',
   currentPrice: 'TRY_CONVERT(float,a.CurrentPrice)', channelPrice: 'TRY_CONVERT(float,a.UploadedPrice)',
@@ -58,12 +60,15 @@ async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields, pr
   // before asking the source to aggregate any facts or build the preview sample.
   // In preview mode only a bounded sample is loaded so the UI stays responsive.
   const limit = preview ? PREVIEW_MAX : MAX + 1;
-  const { recordset: rows } = await request().query(`
-    SELECT TOP (${limit}) ${columns.join(', ')}
-    ${scope} ORDER BY a.SellerId, a.Id;`);
-  if (!preview && rows.length > MAX) throw invalid(config.sellerScope === 'ALL_ASSIGNED'
-    ? 'The assigned sellers have more than 50,000 eligible catalog rows. Use Selected sellers to split this rule into smaller portfolios.'
-    : 'Portfolio exceeds the 50000-row evaluation limit. Split the seller selection.');
+  const rows = config.buyBox
+    ? await require('./buyBoxPortfolio').selectCandidates(tx,sql,{sellerIds:config.sellerIds,
+        buyBox:config.buyBox,ruleId:preview?null:config.ruleId,columns,from:catalogFrom,where:catalogWhere,limit})
+    : (await request().query(`
+      SELECT TOP (${limit}) ${columns.join(', ')}
+      ${scope} ORDER BY a.SellerId, a.Id;`)).recordset;
+  if (!preview && rows.length > MAX) throw Object.assign(new Error(
+    'The rule exceeds the 50,000 candidate-row limit. Split the seller selection before running it.'),
+    {status:400,code:'RULES_PORTFOLIO_LIMIT',limit:MAX});
   const byId = new Map();
   for (const row of rows) {
     if (typeof row.catalogId !== 'string' || !row.catalogId.trim() ||
@@ -104,15 +109,14 @@ async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields, pr
       if (!seen.has(row.catalogId)) for (const field of fields) row[field] = null;
     }
   }
-  const offers = config.buyBox ? await require('./buyBoxPortfolio').offerStates(tx, sql, rows, config.buyBox) : null;
   let matched = 0, unknown = 0;
   for (const row of rows) {
-    if (offers) row.buyBox = offers.get(row.catalogId);
+    if (config.buyBox && !['WON','LOST','UNKNOWN'].includes(row.buyBox)) throw integrityError();
     let result = evaluate(config.condition, row, adapter.fields);
     // A recovery template also requires a recorded competing offer. Preserve
     // unknown ownership so a missing observation cannot clear an open incident.
-    if (offers && row.buyBox === 'WON') result = false;
-    if (offers && row.buyBox === 'UNKNOWN' && result !== false) result = null;
+    if (config.buyBox && row.buyBox === 'WON') result = false;
+    if (config.buyBox && row.buyBox === 'UNKNOWN') result = null;
     const verdict = result === null ? 'UNKNOWN' : result ? 'MATCHED' : 'UNMATCHED';
     if (verdict === 'MATCHED') matched++;
     if (verdict === 'UNKNOWN') unknown++;
@@ -121,7 +125,8 @@ async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields, pr
   return {
     evaluated: rows.length, matched, unmatched: rows.length - matched - unknown, unknown,
     metadata: { source: isCatalog ? 'STORED_CATALOG' : adapter.key,
-      liveProof: false, temporal: adapter.temporal, timeZone: 'Asia/Kolkata', ...dates },
+      liveProof: false, temporal: adapter.temporal, timeZone: 'Asia/Kolkata', ...dates,
+      ...(config.buyBox && {evaluationScope:preview?'BUY_BOX_LOSSES':'BUY_BOX_LOSSES_AND_OPEN_INCIDENTS'}) },
   };
 }
 

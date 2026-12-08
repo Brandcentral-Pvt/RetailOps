@@ -53,6 +53,8 @@ function classifyFailure(error) {
   if (['RULES_TASK_SUPERSEDED', 'RULES_TASK_SCOPE_CHANGED', 'RULES_TASK_IDENTITY_CHANGED', 'RULES_TASK_TEMPLATE_UNAVAILABLE'].includes(error.code)) {
     return { code: error.code, retryable: false };
   }
+  if (['RULES_PORTFOLIO_LIMIT','RULES_TASK_MERCHANT_MAPPING_MISSING'].includes(error.code)) return {code:error.code,retryable:false};
+  if (error.code === 'TASKS_CONTRACT_INVALID') return {code:'RULES_TASK_ADMISSION_BLOCKED',retryable:true};
   if (error.status === 400) return { code: 'RULES_INVALID_INPUT', retryable: false };
   if (error.code === 'RULES_ALERT_UNAVAILABLE') return { code:error.code, retryable:true };
   if (error.status === 503 || error.number === 1205 || error.code === 'ETIMEOUT') {
@@ -61,7 +63,7 @@ function classifyFailure(error) {
   return { code: 'RULES_EXECUTION_ERROR', retryable: false };
 }
 
-function makeExecution({ sql, db, authorize, portfolio, planAssigned, allowedSources, loadRule, loadVersion, store, evaluateRun, ruleTasks, ruleAlerts, automatic, generateId = randomUUID }) {
+function makeExecution({ sql, db, authorize, portfolio, planAssigned, selectedBuyBox = async()=>null, allowedSources, loadRule, loadVersion, store, evaluateRun, ruleTasks, ruleAlerts, automatic, generateId = randomUUID }) {
   async function context(tx, actorId, ruleId, write) {
     const user = await authorize(tx, actorId, write);
     await store.ready(tx);
@@ -132,7 +134,8 @@ function makeExecution({ sql, db, authorize, portfolio, planAssigned, allowedSou
     await portfolio(tx, user, version.config, true);
     if (!Number.isSafeInteger(run.admittedAtMs)) throw corrupt();
     const routingPlan = version.config.sellerScope === 'ALL_ASSIGNED' ? await planAssigned(tx, user, version.config) : null;
-    const config = routingPlan ? { ...version.config, sellerIds: routingPlan.sellerIds, buyBox: routingPlan.buyBox } : version.config;
+    const buyBox = routingPlan ? routingPlan.buyBox : await selectedBuyBox(tx,user,version.config);
+    const config = { ...version.config, ...(routingPlan && {sellerIds:routingPlan.sellerIds}), ...(buyBox && {buyBox,ruleId:rule.r.Id}) };
     const outcome = await evaluateRun(tx, sql, config, run.admittedAtMs);
     if (routingPlan) {
       outcome.metadata.scopeSellerIds = routingPlan.scopeSellerIds;
@@ -196,6 +199,12 @@ function makeExecution({ sql, db, authorize, portfolio, planAssigned, allowedSou
       if (error.code === 'TASKS_COMMIT_OUTCOME_UNKNOWN' || (occurrence &&
         ['RULES_DISPATCH_SUPERSEDED','RULES_DISPATCH_LEASE_LOST','RULES_DISPATCH_CALENDAR_CHANGED'].includes(error.code))) throw error;
       const failure = classifyFailure(error);
+      // Emit operational context without exposing catalog records, tokens, SQL
+      // text, or a raw provider response. The durable failure code remains safe.
+      console.warn('Rulesets execution failed', {ruleId,runId:run.id,failureCode:failure.code,
+        errorCode:typeof error.code==='string' && /^[A-Z0-9_]{1,80}$/.test(error.code)?error.code:undefined,
+        sqlNumber:Number.isSafeInteger(error.number)?error.number:undefined,
+        limit:Number.isSafeInteger(error.limit)?error.limit:undefined});
       await db.transaction(tx => store.endFailure(tx, run.id, token, failure));
       if ([401, 403, 404].includes(error.status)) throw error;
       const result = await read({ actorId, ruleId, runId: run.id }, false);
