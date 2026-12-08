@@ -53,7 +53,7 @@ function makeRepository({sql,db,authorize,portfolio,allowedSources}){
  }
  async function list({actorId,page=1,limit=25,search='',state='ALL'}){
   const p=pagination(page,limit);
-  if(typeof search!=='string'||search.length>100||/[\\u0000-\\u001f]/.test(search))
+  if(typeof search!=='string'||search.length>100||/[\u0000-\u001f]/.test(search))
     throw c.invalid('Search must contain at most 100 characters.');
   if(!['ALL','ACTIVE','PAUSED','DRAFT'].includes(state))throw c.invalid('Unsupported rule status filter.');
   const term=search.trim();
