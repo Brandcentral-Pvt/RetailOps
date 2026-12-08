@@ -91,6 +91,13 @@ test('Seller Phase 1 SQL: scoped reads, redaction, transactional rollback, pause
     {AssigneeId:'m2',ReviewerId:'c1'});
    check(await invoke('updateSeller',adminUser,{body:{assignedUserIds:[]}}),409);
    assert.ok((await pool.request().query("SELECT 1 AS ok FROM dbo.UserSellers WHERE UserId='m2' AND SellerId='s1'")).recordset.length);
+   // Reviewer changes must never silently overwrite an approved pair on an
+   // unrelated seller edit. The rule engine will separately fail closed until
+   // the designated supervisor is reviewed and corrected.
+   await pool.request().query("DELETE FROM dbo.UserSupervisors WHERE UserId='m2'; INSERT dbo.UserSupervisors VALUES('m2','m1')");
+   check(await invoke('updateSeller',adminUser,{body:{name:'Alpha with stale reviewer'}}));
+   assert.equal((await pool.request().query("SELECT ReviewerId FROM dbo.SellerTaskOwners WHERE SellerId='s1'")).recordset[0].ReviewerId,'c1');
+   await pool.request().query("DELETE FROM dbo.UserSupervisors WHERE UserId='m2'; INSERT dbo.UserSupervisors VALUES('m2','c1')");
    check(await invoke('updateSeller',adminUser,{body:{taskRouting:null}}));
    assert.equal((await pool.request().query("SELECT 1 AS ok FROM dbo.SellerTaskOwners WHERE SellerId='s1'")).recordset.length,0);
    await pool.request().query("UPDATE dbo.Asins SET Status='Inactive' WHERE Id='error'");
