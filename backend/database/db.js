@@ -61,6 +61,7 @@ const readerConfig = process.env.DB_READER_SERVER ? {
 let poolPromise = null;
 let readerPoolPromise = null;
 let adsWorkerPoolPromise = null;
+let tasksReadPoolPromise = null;
 
 // Separate primary-database connections for durable Ads work. Never fall back
 // to the interactive pool: resource isolation must hold during outages.
@@ -73,6 +74,27 @@ function getAdsWorkerPool(){
   adsWorkerPoolPromise=pool.connect().catch(async err=>{adsWorkerPoolPromise=null;await pool.close().catch(()=>{});throw err;});
  }
  return adsWorkerPoolPromise;
+}
+
+// The task workspace's read-only projections must not queue behind bulk
+// rule execution or verification in the general pool. Use the primary DB,
+// never a lagging replica, because access grants and task state are current.
+// Query and pool wait budgets are intentionally much shorter than write jobs.
+function getTaskWorkspaceReadPool() {
+    if (!tasksReadPoolPromise) {
+        const requested = Number(process.env.TASKS_READ_POOL_MAX || 4);
+        const max = Number.isInteger(requested) && requested >= 2 && requested <= 8 ? requested : 4;
+        const pool = new sql.ConnectionPool({...config,
+            requestTimeout: 12000, connectionTimeout: 5000, cancelTimeout: 3000,
+            pool: {...config.pool, min: 0, max, acquireTimeoutMillis: 5000}});
+        pool.on('error', err => logger.warn('Task workspace read pool error', {code:err.code}));
+        tasksReadPoolPromise = pool.connect().catch(async err => {
+            tasksReadPoolPromise = null;
+            await pool.close().catch(()=>{});
+            throw err;
+        });
+    }
+    return tasksReadPoolPromise;
 }
 
 async function initUdf(pool) {
@@ -221,6 +243,7 @@ module.exports = {
     getPool,
     getReader,
     getAdsWorkerPool,
+    getTaskWorkspaceReadPool,
     query,
     generateId,
     executeWithRetry,

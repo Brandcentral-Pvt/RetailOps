@@ -30,17 +30,18 @@ function normalizeError(err) {
   const controlled = runtime.normalizeError(err);
   if (controlled !== err || String(err?.code || '').startsWith('TASK')) return controlled;
   const numbers = sqlErrorNumbers(err);
+  if (numbers.includes(1222)) return Object.assign(error('TASKS_READ_BUSY','Task data is busy with another operation. Please refresh shortly.',503),{cause:err});
   if (numbers.some(n => [2601, 2627, 1205].includes(n))) return Object.assign(conflict('The resource changed or its business identity already exists. Refresh before retrying.'),{cause:err,number:numbers.find(n=>[2601,2627,1205].includes(n))});
   if (numbers.some(n => (n >= 52100 && n <= 52199) || (n >= 52300 && n <= 53599) || n === 53901)) return Object.assign(conflict('The requested change violates a canonical task integrity rule.'),{cause:err,number:numbers.find(n=>(n>=52100&&n<=52199)||(n>=52300&&n<=53599)||n===53901)});
   if (['ETIMEOUT','ESOCKET','ECONNCLOSED','ENOTOPEN','ECONNRESET','ECONNREFUSED','ELOGIN','EINSTLOOKUP'].includes(err?.code)) return Object.assign(error('TASKS_DATABASE_UNAVAILABLE','Task database is temporarily unavailable.',503),{cause:err});
   return err;
 }
 
-function makePersistence({ sql, getPool, generateId }) {
+function makePersistence({ sql, getPool, generateId, maxAttempts = 3 }) {
   async function transaction(work) {
     let pool;
     try { pool=await getPool(); } catch(err) { throw normalizeError(err); }
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
       const tx = new sql.Transaction(pool);
       let stage='begin';
       try {
@@ -54,7 +55,7 @@ function makePersistence({ sql, getPool, generateId }) {
         if(stage!=='begin')await tx.rollback().catch(() => {});
         // Retry only confirmed pre-commit deadlocks. An ambiguous commit
         // acknowledgement must be reconciled with the exact command receipt.
-        if(stage==='work'&&sqlErrorNumbers(err).includes(1205)&&attempt<2)continue;
+        if(stage==='work'&&sqlErrorNumbers(err).includes(1205)&&attempt<maxAttempts-1)continue;
         if(stage==='commit')throw Object.assign(error('TASKS_COMMIT_OUTCOME_UNKNOWN','Commit outcome is not confirmed. Retry with the original request identity.',503),{cause:err});
         throw normalizeError(err);
       }
@@ -93,6 +94,8 @@ function makePersistence({ sql, getPool, generateId }) {
           THEN 1 ELSE 0 END ready;`)).recordset?.[0]?.ready;
       if (exists !== 1) throw new Error('Missing migration receipt.');
     } catch (cause) {
+      const normalized=normalizeError(cause);
+      if(['TASKS_READ_BUSY','TASKS_DATABASE_UNAVAILABLE'].includes(normalized?.code))throw normalized;
       throw Object.assign(error('TASKS_CORE_SCHEMA_UNAVAILABLE', 'Canonical task migration is unavailable.', 503), { cause });
     }
   }
@@ -126,4 +129,16 @@ function makePersistence({ sql, getPool, generateId }) {
   return { transaction, schemaReady, receipt, putReceipt, audit };
 }
 
-module.exports = { MIGRATION, error, conflict, invalid, forbidden, missing, pagination, boundedText, normalizeError, makePersistence };
+// All task read operations continue to use the exact same serializable
+// transaction and authorization checks. Lock timeout is only applied to a
+// dedicated read pool, never a connection used for writes or rule execution.
+function makeTaskReadPersistence({sql,getPool,getTaskWorkspaceReadPool,generateId}) {
+  const db=makePersistence({sql,getPool:getTaskWorkspaceReadPool||getPool,generateId,maxAttempts:1});
+  if(!getTaskWorkspaceReadPool)return db;
+  return {...db,transaction:work=>db.transaction(async tx=>{
+    await tx.request().query('SET LOCK_TIMEOUT 4000;');
+    return work(tx);
+  })};
+}
+
+module.exports = { MIGRATION, error, conflict, invalid, forbidden, missing, pagination, boundedText, normalizeError, makePersistence, makeTaskReadPersistence };

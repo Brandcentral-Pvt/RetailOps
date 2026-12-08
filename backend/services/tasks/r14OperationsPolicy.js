@@ -41,12 +41,13 @@ function route(p,mode,id=null){
  return exact.path+'?mode='+m+(id?'&task='+encodeURIComponent(id):'');
 }
 function viewInput(x){
- const fields=['mode','profile','bucket','queue','search','sellerId','page','limit','actionPage','actionLimit'];
+ const fields=['mode','profile','bucket','queue','search','sellerId','page','limit','actionPage','actionLimit','section'];
  if(!x||typeof x!=='object'||Array.isArray(x)||Object.keys(x).some(k=>!fields.includes(k)))throw invalid('Unexpected operational filter.');
  const mode=x.mode??'employee',profile=x.profile??'ALL',bucket=x.bucket??'ALL',queue=x.queue??'ALL',search=x.search??'';
  if(!modes.includes(mode)||profile!=='ALL'&&!profiles.some(p=>p.profileKey===profile)||!buckets.includes(bucket)||!queues.includes(queue)||typeof search!=='string'||search.length>120)throw invalid('Invalid operational filter.');
+ if(x.section!==undefined&&!['all','workload','queue','verification'].includes(x.section))throw invalid('Invalid operational section.');
  const integer=(v,d,max)=>{if(v===undefined)return d;if(!Number.isSafeInteger(v)||v<1||v>max)throw invalid('Use bounded page and page size.');return v;};
- return {mode,profile,bucket,queue,search:search.trim(),...(x.sellerId===undefined?{}:{sellerId:id(x.sellerId)}),page:integer(x.page,1,100000),limit:integer(x.limit,25,100),actionPage:integer(x.actionPage,1,100000),actionLimit:integer(x.actionLimit,25,100)};
+ return {mode,profile,bucket,queue,search:search.trim(),...(x.section!==undefined&&{section:x.section}),...(x.sellerId===undefined?{}:{sellerId:id(x.sellerId)}),page:integer(x.page,1,100000),limit:integer(x.limit,25,100),actionPage:integer(x.actionPage,1,100000),actionLimit:integer(x.actionLimit,25,100)};
 }
 function health(p,record,runtime,env=process.env){
  const enabled=env[p.flag]==='true',schemaReady=record?.ready===1||record?.ready===true;
