@@ -141,6 +141,7 @@ export function RunResult({ rule, runId, schema, api, onDenied, onBack, canManag
       <RunSellerCoverage routing={run.metadata?.taskRouting} api={api} onDenied={onDenied}
         canReview={canManage && schema.actions.includes('CREATE_TASK')}/>
       {run.status === 'SUCCEEDED' && <>
+        {run.metadata?.alert && <p className="rs7-note">{run.metadata.alert.status==='CREATED'?'In-app alert created for the authorized run owner.':'No alert was created because no products matched.'}</p>}
         <dl className="rs7-totals">{[['Products checked', run.evaluated], ['Matched', run.matched], ['No match', run.unmatched], ['Insufficient data', run.unknown]]
           .map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
         {source && <p className="rs7-note">{source.label}{run.metadata?.endDate ? ' · ' + run.metadata.startDate + ' to ' + run.metadata.endDate

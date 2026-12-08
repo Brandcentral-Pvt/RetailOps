@@ -1,4 +1,6 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import { Link } from 'react-router-dom';
+import { rulesetDetailUrl } from '../../modules/rulesets/v2/ruleLinks.mjs';
 import { Drawer, Badge, Tabs, Tooltip, Button, Empty, Spin } from 'antd';
 import {
   BellOutlined,
@@ -47,7 +49,8 @@ const typeStyles = {
   RULE_TRIGGERED: { color: '#9C27B0', bg: '#f5f3ff', border: '#ddd6fe' },
 };
 
-const mapTypeToDisplay = (type, message) => {
+const mapTypeToDisplay = (type, message, referenceModel) => {
+  if (referenceModel === 'RulesetV2') return { type:'RULE_TRIGGERED', category:'alert' };
   const t = (type || '').toUpperCase();
   if (t.includes('LIVE_SYNC')) {
     if (message && message.includes('failed')) return { type: 'warning', category: 'alert' };
@@ -111,8 +114,8 @@ function NotificationCenter({ loading = false }) {
           referenceId: n.ReferenceId,
           read: n.IsRead === 1 || n.IsRead === true,
           timestamp: new Date(n.CreatedAt),
-          category: mapTypeToDisplay(n.Type, n.Message).category,
-          displayType: mapTypeToDisplay(n.Type, n.Message).type,
+          category: mapTypeToDisplay(n.Type, n.Message, n.ReferenceModel).category,
+          displayType: mapTypeToDisplay(n.Type, n.Message, n.ReferenceModel).type,
         }));
         setNotifications((prev) => (append ? [...prev, ...mapped] : mapped));
         setServerUnreadCount(res.unreadCount || 0);
@@ -150,8 +153,8 @@ function NotificationCenter({ loading = false }) {
         referenceId: n.referenceId || n.ReferenceId,
         read: false,
         timestamp: new Date(n.createdAt || n.CreatedAt || Date.now()),
-        category: mapTypeToDisplay(n.type || n.Type, n.message || n.Message).category,
-        displayType: mapTypeToDisplay(n.type || n.Type, n.message || n.Message).type,
+        category: mapTypeToDisplay(n.type || n.Type, n.message || n.Message, n.referenceModel || n.ReferenceModel).category,
+        displayType: mapTypeToDisplay(n.type || n.Type, n.message || n.Message, n.referenceModel || n.ReferenceModel).type,
       };
 
       setNotifications((prev) => {
@@ -341,7 +344,7 @@ title={
                             lineHeight: 1.35,
                             marginBottom: 3,
                           }}>
-                            {notif.type?.replace(/_/g, ' ') || 'Notification'}
+                            {notif.referenceModel === 'RulesetV2' ? 'Ruleset alert' : notif.type?.replace(/_/g, ' ') || 'Notification'}
                           </div>
                           <div className="notif-item-message" style={{
                             fontSize: 12,
@@ -350,6 +353,8 @@ title={
                             marginBottom: 6,
                           }}>
                             {notif.message}
+                            {notif.referenceModel === 'RulesetV2' && <div><Link to={rulesetDetailUrl(notif.referenceId)}
+                              onClick={event => {event.stopPropagation();void markOne(notif.id);setNotifOpen(false);}}>Open rule</Link></div>}
                           </div>
                           <div className="notif-item-meta flex items-center gap-2">
                             <span className="notif-item-time" style={{

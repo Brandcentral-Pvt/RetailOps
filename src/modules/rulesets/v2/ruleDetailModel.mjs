@@ -45,6 +45,7 @@ export const ruleTime = value => value && Number.isFinite(Date.parse(value)) ? t
 const failures = {
   RULES_INVALID_INPUT: 'The source could not evaluate this rule configuration.',
   RULES_EXECUTION_ERROR: 'The execution service could not finish this run.',
+  RULES_ALERT_UNAVAILABLE: 'In-app notification storage or alert migration is unavailable.' ,
   RULES_ATTEMPTS_EXHAUSTED: 'The original run exhausted its recovery attempts.',
   RULES_ACCESS_REVOKED: 'The account that started the run no longer has access.',
   RULES_RUN_INELIGIBLE: 'The approved rule version is no longer active.',
