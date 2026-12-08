@@ -43,6 +43,19 @@ test('write validation rejects restricted configuration, assignment and contradi
  const secret=' <opaque>&="quoted" ';
  assert.equal(s.validateWrite(admin,{liveSyncClientSecret:secret}).liveSyncClientSecret,secret);
 });
+test('only a global seller and tasks manager can designate a single task owner and supervisor',()=>{
+ const pair={assigneeId:'employee',reviewerId:'supervisor'};
+ assert.deepEqual(s.validateWrite(admin,{taskRouting:pair}),{taskRouting:pair});
+ assert.deepEqual(s.validateWrite(admin,{taskRouting:null}),{taskRouting:null});
+ for(const malformed of [null,{},[],{assigneeId:'a',reviewerId:'a'},{assigneeId:'a'},
+  {assigneeId:'a',reviewerId:'b',extra:true},{assigneeId:'not allowed',reviewerId:'b'}]){
+   if(malformed===null)continue;
+   assert.throws(()=>s.validateWrite(admin,{taskRouting:malformed}),e=>e.status===400);
+ }
+ assert.throws(()=>s.validateWrite(restricted,{taskRouting:pair}),e=>e.status===403);
+ assert.throws(()=>s.validateWrite({...admin,permissions:['seller_manage']},{taskRouting:pair}),e=>e.status===403);
+});
+
 test('explicit seller authorization fails closed before querying a foreign ID',async()=>{
  let reads=0;const pool={request(){return {input(){return this},async query(){reads++;return {recordset:[{Id:'s1',Marketplace:'ajio',IsActive:true}]}}}}};
  const sql={VarChar:'varchar'};

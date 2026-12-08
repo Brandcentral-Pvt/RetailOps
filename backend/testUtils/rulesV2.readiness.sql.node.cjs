@@ -49,17 +49,19 @@ test('read-only readiness CLI handles migrated and fresh databases, permissions,
     assert.equal(empty.report.counts,null);
     await run('CREATE FUNCTION dbo.GetEnvDate() RETURNS datetime2 AS BEGIN RETURN SYSUTCDATETIME(); END');
     await run(`CREATE TABLE dbo.SchemaMigrations(Name nvarchar(200) PRIMARY KEY);
+      CREATE TABLE dbo.Users(Id varchar(50) PRIMARY KEY);
+      CREATE TABLE dbo.Sellers(Id varchar(50) PRIMARY KEY);
       CREATE TABLE dbo.PemsTaskInstances(Id varchar(50) PRIMARY KEY,ReplacementVersionId varchar(50),ViewDefinitionSnapshot nvarchar(max));
       CREATE TABLE dbo.PemsTaskCatalogItems(TaskInstanceId varchar(50),SellerId varchar(50),Marketplace varchar(50),
         CatalogId varchar(50),AsinCode nvarchar(100));`);
-    for (const name of ['149_rules_v2_lifecycle','150_rules_v2_execution','151_rules_v2_tasks','152_rules_v2_dispatch','153_rules_v2_legacy_cutover']) {
+    for (const name of ['149_rules_v2_lifecycle','150_rules_v2_execution','151_rules_v2_tasks','152_rules_v2_dispatch','153_rules_v2_legacy_cutover','154_seller_task_owner']) {
       await require('../migrations/' + name).up(pool);
       await pool.request().input('name',sql.NVarChar(200),name+'.js').query('INSERT dbo.SchemaMigrations VALUES(@name)');
     }
     const clean = cli();
     assert.equal(clean.status,0);
     assert.equal(clean.report.legacyInstalled,false);
-    assert.equal(clean.report.migrations.length,5);
+    assert.equal(clean.report.migrations.length,6);
     assert.equal(clean.report.counts.retiredRules,0);
     assert.equal(clean.report.counts.enabledSchedules,0);
     assert.equal(cli(['unknown']).status,1);

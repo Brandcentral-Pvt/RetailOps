@@ -553,6 +553,28 @@ test('edit preserves immutable identity, reports failed saves and omits credenti
   expect(state.writes).toHaveLength(2);
 });
 
+test('primary task owner can be selected without removing account manager access', async ({page}) => {
+  const state=await mockWorkspace(page,{principal:{...administrator,permissions:[...permissions,'tasks_manage']}});
+  await page.route('**/api/sellers/seller-1/task-routing-options',route=>route.fulfill({json:{
+    success:true,data:{current:null,options:[
+      {assigneeId:'manager-1',assigneeName:'Meera Chandrasekhar',reviewerId:'supervisor-1',reviewerName:'Direct Supervisor'},
+      {assigneeId:'manager-2',assigneeName:'Rohan Shah',reviewerId:'supervisor-1',reviewerName:'Direct Supervisor'}
+    ]},
+  }}));
+  await openWorkspace(page);
+  await openDetails(page);
+  await details(page).getByRole('button',{name:'Edit seller',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:`Edit seller: ${sellerName(1)}`});
+  const owner=dialog.getByRole('combobox',{name:'Primary task owner and reviewer'});
+  await expect(owner).toBeEnabled();
+  await owner.click();
+  await page.getByText('Meera Chandrasekhar · Supervisor: Direct Supervisor',{exact:true}).click();
+  await dialog.getByRole('button',{name:'Save changes',exact:true}).click();
+  await expect(dialog).not.toBeVisible();
+  expect(state.writes[0].payload.taskRouting).toEqual({assigneeId:'manager-1',reviewerId:'supervisor-1'});
+  expect(state.writes[0].payload).not.toHaveProperty('assignedUserIds');
+});
+
 test('manager directory failure is actionable and cannot silently clear an existing assignment', async ({ page }) => {
   const state = await mockWorkspace(page);
   await openWorkspace(page);

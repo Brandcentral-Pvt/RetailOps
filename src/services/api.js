@@ -497,6 +497,7 @@ export const roleApi = {
 
 // Seller API
 export const sellerApi = {
+  getTaskOwnerOptions: async (id,options={}) => handleResponse(await fetch(`${API_BASE}/sellers/${encodeURIComponent(id)}/task-routing-options`,{headers:getAuthHeader(),credentials:'include',cache:'no-store',signal:options.signal}),'Failed to load task owner options'),
   getOptions: async (options = {}) => handleResponse(await fetch(`${API_BASE}/sellers/options`,{headers:getAuthHeader(),credentials:'include',cache:'no-store',signal:options.signal}),'Failed to load seller options'),
   getAll: async (params = {}, options = {}) => {
     const {noCache,...rest}=params;

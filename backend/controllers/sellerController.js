@@ -90,6 +90,59 @@ async function replaceManagers(tx,id,ids){
  if(added.length)await reqIds(tx.request().input('id',sql.VarChar,id),'added',added.map(u=>u.Id)).query('INSERT INTO dbo.UserSellers(UserId,SellerId) SELECT value,@id FROM OPENJSON(@added)');
  return {added,removed};
 }
+// Task ownership is distinct from UserSellers access memberships. The selected
+// pair is approved by a global seller and task manager and checked again when
+// the Rulesets engine creates work.
+async function setTaskOwner(tx,sellerId,pair,actorId){
+ const base=tx.request().input('seller',sql.VarChar(50),sellerId);
+ if(pair===null){
+  await base.query('DELETE FROM dbo.SellerTaskOwners WHERE SellerId=@seller;');
+  return;
+ }
+ const permitted=(await tx.request().input('seller',sql.VarChar(50),sellerId)
+  .input('employee',sql.VarChar(50),pair.assigneeId)
+  .input('reviewer',sql.VarChar(50),pair.reviewerId).query(`
+    SELECT COUNT_BIG(*) AS number FROM dbo.UserSellers us WITH(HOLDLOCK)
+    JOIN dbo.UserSupervisors sp WITH(HOLDLOCK) ON sp.UserId=us.UserId
+    JOIN dbo.Users e WITH(HOLDLOCK) ON e.Id=us.UserId
+    JOIN dbo.Users r WITH(HOLDLOCK) ON r.Id=sp.SupervisorId
+    WHERE us.SellerId=@seller AND us.UserId=@employee AND sp.SupervisorId=@reviewer
+      AND e.IsActive=1 AND r.IsActive=1 AND e.Id<>r.Id;`)).recordset[0];
+ if(Number(permitted?.number)!==1)throw security.conflict('The selected employee is not assigned to this seller or their supervisor mapping has changed.');
+ await tx.request().input('seller',sql.VarChar(50),sellerId)
+   .input('employee',sql.VarChar(50),pair.assigneeId)
+   .input('reviewer',sql.VarChar(50),pair.reviewerId)
+   .input('actor',sql.VarChar(50),actorId).query(`
+     UPDATE dbo.SellerTaskOwners WITH(UPDLOCK,HOLDLOCK)
+     SET AssigneeId=@employee,ReviewerId=@reviewer,UpdatedBy=@actor,UpdatedAtUtc=SYSUTCDATETIME()
+     WHERE SellerId=@seller;
+     IF @@ROWCOUNT=0
+       INSERT dbo.SellerTaskOwners(SellerId,AssigneeId,ReviewerId,UpdatedBy)
+       VALUES(@seller,@employee,@reviewer,@actor);`);
+}
+exports.getTaskOwnerOptions=async(req,res)=>{
+ noStore(res);
+ try{
+  requireManage(req.user);
+  if(!security.globalUser(req.user)||!security.has(req.user,'tasks_manage'))throw security.deny();
+  const pool=await getPool(),sellerId=req.params.id;
+  await security.checkedSeller({pool,sql,user:req.user,id:sellerId});
+  const rows=(await pool.request().input('seller',sql.VarChar(50),sellerId).query(`
+    SELECT TOP(201) us.UserId AS assigneeId,
+      CONCAT(LTRIM(RTRIM(COALESCE(e.FirstName,''))),' ',LTRIM(RTRIM(COALESCE(e.LastName,'')))) AS assigneeName,
+      sp.SupervisorId AS reviewerId,
+      CONCAT(LTRIM(RTRIM(COALESCE(r.FirstName,''))),' ',LTRIM(RTRIM(COALESCE(r.LastName,'')))) AS reviewerName
+    FROM dbo.UserSellers us JOIN dbo.UserSupervisors sp ON sp.UserId=us.UserId
+    JOIN dbo.Users e ON e.Id=us.UserId JOIN dbo.Users r ON r.Id=sp.SupervisorId
+    WHERE us.SellerId=@seller AND e.IsActive=1 AND r.IsActive=1 AND e.Id<>r.Id
+    ORDER BY us.UserId,sp.SupervisorId;`)).recordset;
+  if(rows.length>200)throw security.conflict('More than 200 possible owner pairs. Reduce direct seller memberships first.');
+  const current=(await pool.request().input('seller',sql.VarChar(50),sellerId)
+    .query('SELECT AssigneeId AS assigneeId,ReviewerId AS reviewerId FROM dbo.SellerTaskOwners WHERE SellerId=@seller;')).recordset[0]||null;
+  res.json({success:true,data:{current,options:rows}});
+ }catch(e){return error(res,e);}
+};
+
 const FIELDS={
  name:['Name',sql.NVarChar],email:['Email',sql.NVarChar],marketplace:['Marketplace',sql.NVarChar],sellerId:['SellerId',sql.NVarChar],
  isActive:['IsActive',sql.Bit],isPriority:['IsPriority',sql.Bit],plan:['[Plan]',sql.NVarChar],scrapeLimit:['ScrapeLimit',sql.Int],
@@ -103,10 +156,10 @@ function bindWrite(request,values){
  }
  return {assignments,columns,params};
 }
-async function postCommit(user,id,name,marketplace,type,changes){
+async function postCommit(user,id,name,marketplace,type,changes,taskRoutingChanged=false){
  // No external effects run before commit. A notification failure cannot
  // change a committed mutation into a misleading HTTP failure.
- try{await require('../services/SystemLogService').log({type,entityType:'SELLER',entityId:id,entityTitle:name,user:user.Id||user._id,description:type+' seller profile: '+name,metadata:{addedManagerIds:changes.added.map(m=>m.Id),removedManagerIds:changes.removed.map(m=>m.Id)}});}catch(e){console.warn('[seller audit notification failed]',e.code||e.name);}
+ try{await require('../services/SystemLogService').log({type,entityType:'SELLER',entityId:id,entityTitle:name,user:user.Id||user._id,description:type+' seller profile: '+name,metadata:{addedManagerIds:changes.added.map(m=>m.Id),removedManagerIds:changes.removed.map(m=>m.Id),taskRoutingChanged}});}catch(e){console.warn('[seller audit notification failed]',e.code||e.name);}
  try{
   const emailService=require('../services/emailService'),{brandAssigned,brandRemoved}=require('../emails');
   const baseUrl=process.env.APP_URL||process.env.FRONTEND_URL||process.env.DASHBOARD_URL||'https://data.brandcentral.in';
@@ -128,6 +181,7 @@ exports.createSeller=async(req,res)=>{
    const request=tx.request().input('id',sql.VarChar,id),bound=bindWrite(request,values);
    await request.query('INSERT INTO dbo.Sellers(Id,'+bound.columns.join(',')+',CreatedAt,UpdatedAt) VALUES(@id,'+bound.params.join(',')+',dbo.GetEnvDate(),dbo.GetEnvDate())');
    const changes=await replaceManagers(tx,id,v.assignedUserIds||[]);
+   if(v.taskRouting!==undefined)await setTaskOwner(tx,id,v.taskRouting,req.user.Id||req.user._id);
    const row=(await tx.request().input('id',sql.VarChar,id).query('SELECT '+SELECT_COLUMNS+' FROM dbo.Sellers S WHERE S.Id=@id')).recordset[0];
    return {changes,data:{...security.publicSeller(row,req.user),managers:changes.added.map(m=>({_id:m.Id,firstName:m.FirstName,lastName:m.LastName,...(security.contactAllowed(req.user)?{email:m.Email}:{})})),totalAsins:0,activeAsins:0}};
   });
@@ -166,10 +220,17 @@ exports.updateSeller=async(req,res)=>{
    const request=tx.request().input('id',sql.VarChar,id),bound=bindWrite(request,v);
    if(bound.assignments.length)await request.query('UPDATE dbo.Sellers SET '+bound.assignments.join(',')+',UpdatedAt=dbo.GetEnvDate() WHERE Id=@id');
    const changes=v.assignedUserIds===undefined?{added:[],removed:[]}:await replaceManagers(tx,id,v.assignedUserIds);
-   return {changes,name:v.name||current.Name,marketplace:current.Marketplace};
+   if(v.assignedUserIds!==undefined&&v.taskRouting===undefined){
+     const prior=(await tx.request().input('seller',sql.VarChar(50),id).query(
+       'SELECT AssigneeId FROM dbo.SellerTaskOwners WITH(UPDLOCK,HOLDLOCK) WHERE SellerId=@seller;')).recordset[0];
+     if(prior && changes.removed.some(person=>person.Id===prior.AssigneeId))
+       throw security.conflict('Select a new primary task owner before removing the current owner from this seller.');
+   }
+   if(v.taskRouting!==undefined)await setTaskOwner(tx,id,v.taskRouting,req.user.Id||req.user._id);
+   return {changes,name:v.name||current.Name,marketplace:current.Marketplace,taskRoutingChanged:v.taskRouting!==undefined};
   });
   res.json({success:true});
-  await postCommit(req.user,id,saved.name,saved.marketplace,'UPDATE',saved.changes);
+  await postCommit(req.user,id,saved.name,saved.marketplace,'UPDATE',saved.changes,saved.taskRoutingChanged);
  }catch(e){return error(res,e);}
 };
 exports.deleteSeller=async(req,res)=>{

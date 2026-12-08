@@ -20,6 +20,7 @@ const names = [
   '141_tasks_activity_updates', '142_tasks_guided_results', '143_tasks_private_evidence',
   '144_tasks_scope_routing', '145_tasks_attention', '149_rules_v2_lifecycle', '150_rules_v2_execution',
   '151_rules_v2_tasks', '152_rules_v2_dispatch', '153_rules_v2_legacy_cutover',
+  '154_seller_task_owner',
 ];
 
 function definition(calendarId) {
@@ -153,12 +154,28 @@ async function verifyRoutingPreview({ rules, config, query, permissions }) {
       { sellerId: 's1', sellerName: 'One', status: 'AMBIGUOUS', assignee: null, reviewer: null },
       { sellerId: 's2', sellerName: 'Two', status: 'UNAVAILABLE', assignee: null, reviewer: null },
     ] });
+    // An administrator explicitly designates an owner without removing any
+    // other seller memberships. The preview and run use that exact pair.
+    await query("INSERT dbo.SellerTaskOwners(SellerId,AssigneeId,ReviewerId,UpdatedBy) VALUES('s1','worker','reviewer','admin')");
+    const selected = await preview();
+    assert.equal(selected.taskRouting.sellers[0].status, 'READY');
+    assert.equal(selected.taskRouting.sellers[0].assignee.id, 'worker');
+    assert.equal(selected.taskRouting.sellers[1].status, 'UNAVAILABLE');
+
+    // Revoking direct seller access must NEVER fall back to a different
+    // employee, even when that other employee remains eligible.
+    await query("DELETE dbo.UserSellers WHERE UserId='worker' AND SellerId='s1'");
+    const revoked = await preview();
+    assert.equal(revoked.taskRouting.sellers[0].status, 'UNAVAILABLE');
+    await query("INSERT dbo.UserSellers(UserId,SellerId) VALUES('worker','s1')");
+    await query("DELETE dbo.SellerTaskOwners WHERE SellerId='s1'");
     // Select two different seller owners, each with an independent, valid route.
     await query("INSERT dbo.UserSellers VALUES('worker','s2'); DELETE dbo.UserSellers WHERE UserId='worker' AND SellerId='s1'");
     const split = await preview();
     assert.equal(split.taskRouting.ready, true);
     assert.deepEqual(split.taskRouting.sellers.map(row => [row.sellerId, row.assignee.id]), [['s1', 'peer'], ['s2', 'worker']]);
   } finally {
+    await query("DELETE dbo.SellerTaskOwners WHERE SellerId='s1'");
     await query(`DELETE dbo.UserSupervisors WHERE UserId='peer' AND SupervisorId='reviewer';
       INSERT dbo.UserSellers(UserId,SellerId)
         SELECT 'worker',s.Id FROM dbo.Sellers s WHERE s.Id IN ('s1','s2') AND NOT EXISTS

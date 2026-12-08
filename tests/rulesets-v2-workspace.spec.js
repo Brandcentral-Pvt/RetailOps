@@ -233,7 +233,7 @@ test('new employee tasks default to current ownership, group matches and show sk
   const assignments=page.getByRole('region',{name:'Task assignments'});
   await expect(assignments).toContainText('Evaluated 2 of 5 sellers in scope.');
   await expect(assignments).toContainText('Add this seller’s merchant IDs to the Buy Box task template.');
-  await expect(assignments).toContainText('Several pairs qualify.');
+  await expect(assignments).toContainText('Several employees or supervisors have access. In Sellers, edit this account and select one Primary task owner and reviewer.');
   await expect(assignments).toContainText('Too many possible assignments');
   const group=assignments.locator('details');
   await expect(group.locator('summary')).toHaveText('Asha Patel · Supervisor Mira Shah · 2 sellers · 3 matching rows');
@@ -272,7 +272,7 @@ test('run results preserve skipped-seller reasons when all sellers were skipped'
   const coverage=page.getByRole('region',{name:'Seller coverage'});
   await expect(coverage).toContainText('Evaluated 0 of 3 sellers in scope.');
   await expect(coverage).toContainText('Mumbai Retail · Add this seller’s merchant IDs');
-  await expect(coverage).toContainText('Pune Retail · Several pairs qualify.');
+  await expect(coverage).toContainText('Pune Retail · Several employees or supervisors have access. In Sellers, edit this account and select one Primary task owner and reviewer.');
   await expect(coverage).toContainText('Surat Retail · Too many possible assignments');
 });
 
@@ -335,7 +335,7 @@ test('saved versions show current assignment for each selected seller even witho
   const assignments=page.getByRole('region',{name:'Task assignments'});
   await expect(assignments.getByRole('row',{name:/Delhi Retail Asha Patel Mira Shah/})).toBeVisible();
   await expect(assignments.getByRole('row',{name:/Mumbai Retail/})).toContainText('No eligible pair.');
-  await expect(assignments.getByRole('row',{name:/Pune Retail/})).toContainText('Several pairs qualify.');
+  await expect(assignments.getByRole('row',{name:/Pune Retail/})).toContainText('Several employees or supervisors have access. In Sellers, edit this account and select one Primary task owner and reviewer.');
   const limited=assignments.getByRole('row',{name:/Surat Retail/});
   await expect(limited).toContainText('Too many possible assignments for this seller to check.');
   await expect(limited).toContainText('published task template');

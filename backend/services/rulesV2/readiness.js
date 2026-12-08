@@ -6,13 +6,13 @@ const { dispatchEnabled } = require('./automaticWorker');
 
 const migrations = [
   '149_rules_v2_lifecycle.js', '150_rules_v2_execution.js', '151_rules_v2_tasks.js',
-  '152_rules_v2_dispatch.js', '153_rules_v2_legacy_cutover.js',
+  '152_rules_v2_dispatch.js', '153_rules_v2_legacy_cutover.js', '154_seller_task_owner.js',
 ];
 
 const tables = ['RulesV2Rules', 'RulesV2Versions', 'RulesV2Audit', 'RulesV2Receipts',
   'RulesV2Runs', 'RulesV2RunItems', 'RulesV2RunActions', 'RulesV2TaskIncidents',
   'RulesV2SyncEvents', 'RulesV2Bindings', 'RulesV2Occurrences', 'RulesV2LegacyReviews',
-  'RulesV2LegacyActiveRuns', 'RulesV2LegacyCutovers', 'SchemaMigrations'];
+  'RulesV2LegacyActiveRuns', 'RulesV2LegacyCutovers', 'SellerTaskOwners', 'SchemaMigrations'];
 
 const triggers = [
   ['RulesV2Rules', 'TR_RulesV2Rules_Guard'],
@@ -28,6 +28,7 @@ const indexes = [
   ['RulesV2TaskIncidents', 'IX_RulesV2TaskIncidents_Task'],
   ['RulesV2LegacyReviews', 'UX_RulesV2LegacyReviews_Evidence', true, false],
   ['RulesV2LegacyActiveRuns', 'IX_RulesV2LegacyActiveRuns_Source'],
+  ['SellerTaskOwners', 'IX_SellerTaskOwners_Assignee'],
   ['RulesV2SyncEvents', 'IX_RulesV2SyncEvents_Latest'], ['RulesV2Bindings', 'IX_RulesV2Bindings_Sync'],
   ['RulesV2Occurrences', 'IX_RulesV2Occurrences_Due'], ['RulesV2Occurrences', 'IX_RulesV2Occurrences_Binding'],
 ];
@@ -49,7 +50,7 @@ function dispatchConfiguration(env) {
 
 const metadata = `
   SELECT name FROM sys.tables WHERE schema_id=SCHEMA_ID('dbo') AND
-    (name LIKE 'RulesV2%' OR name IN ('SchemaMigrations','Rulesets','RulesetExecutionLogs'));
+    (name LIKE 'RulesV2%' OR name IN ('SchemaMigrations','Rulesets','RulesetExecutionLogs','SellerTaskOwners','Sellers','Users'));
   SELECT t.name AS parentName, g.name FROM sys.triggers g JOIN sys.tables t ON t.object_id=g.parent_id
     WHERE t.schema_id=SCHEMA_ID('dbo') AND (t.name LIKE 'RulesV2%' OR t.name='Rulesets') AND g.is_disabled=0;
   SELECT t.name AS parentName, i.name, i.is_unique AS isUnique, i.has_filter AS hasFilter,
@@ -58,22 +59,22 @@ const metadata = `
     OUTER APPLY (SELECT STRING_AGG(c.name, ',') WITHIN GROUP (ORDER BY ic.key_ordinal) AS keyColumns
       FROM sys.index_columns ic JOIN sys.columns c ON c.object_id=ic.object_id AND c.column_id=ic.column_id
       WHERE ic.object_id=i.object_id AND ic.index_id=i.index_id AND ic.key_ordinal>0) k
-    WHERE t.schema_id=SCHEMA_ID('dbo') AND t.name LIKE 'RulesV2%' AND i.is_disabled=0 AND i.is_hypothetical=0;
+    WHERE t.schema_id=SCHEMA_ID('dbo') AND (t.name LIKE 'RulesV2%' OR t.name='SellerTaskOwners') AND i.is_disabled=0 AND i.is_hypothetical=0;
   SELECT t.name AS parentName, c.name FROM sys.columns c JOIN sys.tables t ON t.object_id=c.object_id
-    WHERE t.schema_id=SCHEMA_ID('dbo') AND t.name IN ('Rulesets','RulesetExecutionLogs','SchemaMigrations','RulesV2RunActions');
+    WHERE t.schema_id=SCHEMA_ID('dbo') AND t.name IN ('Rulesets','RulesetExecutionLogs','SchemaMigrations','RulesV2RunActions','SellerTaskOwners');
   SELECT t.name AS parentName, c.name, c.is_disabled AS disabled, c.is_not_trusted AS untrusted
     FROM sys.check_constraints c JOIN sys.tables t ON t.object_id=c.parent_object_id
-    WHERE t.schema_id=SCHEMA_ID('dbo') AND t.name LIKE 'RulesV2%'
+    WHERE t.schema_id=SCHEMA_ID('dbo') AND (t.name LIKE 'RulesV2%' OR t.name='SellerTaskOwners')
     UNION ALL SELECT t.name, f.name, f.is_disabled, f.is_not_trusted
     FROM sys.foreign_keys f JOIN sys.tables t ON t.object_id=f.parent_object_id
-    WHERE t.schema_id=SCHEMA_ID('dbo') AND t.name LIKE 'RulesV2%';
+    WHERE t.schema_id=SCHEMA_ID('dbo') AND (t.name LIKE 'RulesV2%' OR t.name='SellerTaskOwners');
   SELECT t.name AS parentName, pc.name AS parentColumn, rt.name AS targetName, rc.name AS targetColumn
     FROM sys.foreign_key_columns fc JOIN sys.tables t ON t.object_id=fc.parent_object_id
     JOIN sys.tables rt ON rt.object_id=fc.referenced_object_id
     JOIN sys.columns pc ON pc.object_id=t.object_id AND pc.column_id=fc.parent_column_id
     JOIN sys.columns rc ON rc.object_id=rt.object_id AND rc.column_id=fc.referenced_column_id
     WHERE t.schema_id=SCHEMA_ID('dbo') AND rt.schema_id=SCHEMA_ID('dbo')
-      AND t.name IN ('RulesV2RunActions','RulesV2LegacyCutovers');`;
+      AND t.name IN ('RulesV2RunActions','RulesV2LegacyCutovers','SellerTaskOwners');`;
 
 function inspectSchema(recordsets) {
   const [tableRows, triggerRows, indexRows, columnRows, constraintRows, keyRows] = recordsets;
@@ -100,7 +101,8 @@ function inspectSchema(recordsets) {
         (index.filterDefinition || '').replace(/[\s\[\]()]/g, '').toLowerCase() === 'closedbyrunidisnull'),
     'MISSING_OR_INVALID_INDEX', table + '.' + name);
   }
-  const columns = { SchemaMigrations: ['Name'], RulesV2RunActions: ['IncidentId'] };
+  const columns = { SchemaMigrations: ['Name'], RulesV2RunActions: ['IncidentId'],
+    SellerTaskOwners: ['SellerId','AssigneeId','ReviewerId','UpdatedBy','UpdatedAtUtc'] };
   if (legacyInstalled) {
     columns.Rulesets = ['Id', 'Name', 'SellerId', 'IsActive', 'IsAutomated'];
     columns.RulesetExecutionLogs = ['RulesetId', 'ExecutedAt'];
@@ -118,6 +120,10 @@ function inspectSchema(recordsets) {
     ['RulesV2RunActions', 'IncidentId', 'RulesV2TaskIncidents'],
     ['RulesV2LegacyCutovers', 'TargetRuleId', 'RulesV2Rules'],
     ['RulesV2LegacyCutovers', 'ReviewId', 'RulesV2LegacyReviews'],
+    ['SellerTaskOwners','SellerId','Sellers'],
+    ['SellerTaskOwners','AssigneeId','Users'],
+    ['SellerTaskOwners','ReviewerId','Users'],
+    ['SellerTaskOwners','UpdatedBy','Users'],
   ]) {
     if (present.has(parent) && present.has(target)) check(keyRows.some(r => r.parentName === parent &&
       r.parentColumn === column && r.targetName === target && r.targetColumn === 'Id'), 'MISSING_FOREIGN_KEY', parent + '.' + column);
