@@ -6,7 +6,7 @@ const { sources, byKey, publicSource } = require('./sources/registry');
 const { resolveDates } = require('./sourceDates');
 const { sendsAlert } = require('./actions');
 const { makeAccess, assertCapability, grant } = require('../tasks/currentAccess');
-const { makePersistence } = require('../tasks/corePersistence');
+const { makePersistence, makeTaskReadPersistence } = require('../tasks/corePersistence');
 const security = require('../sellerSecurity');
 const { explicitSeller } = require('../adsCanonicalScope');
 
@@ -14,13 +14,15 @@ function accessibleSources(user) {
   return sources.filter(source => source.capabilities.every(capability => grant(user, capability)));
 }
 
-function makeService({ sql, getPool, resolveAccessProfile, dispatchClock }) {
+function makeService({ sql, getPool, getRulesExecutionPool, getTaskWorkspaceReadPool, resolveAccessProfile, dispatchClock }) {
   const access = makeAccess({ sql, resolveAccessProfile, security, explicitSeller, id: contract.id });
   const { makeRuleTasks, canManageRuleTasks, PROFILES, BATCH_SIZE } = require('./ruleTasks');
   const admission = require('./taskAdmission').makeTaskAdmission({ sql, getPool, security, explicitSeller, resolveAccessProfile });
   const ruleTasks = makeRuleTasks({ incidents: require('./taskIncidents').makeTaskIncidents(sql), admission });
   const ruleAlerts = require('./ruleAlerts').makeRuleAlerts(sql);
   const db = makePersistence({ sql, getPool, generateId: () => require('node:crypto').randomUUID() });
+  const executionDb = getRulesExecutionPool ? makePersistence({sql,getPool:getRulesExecutionPool,maxAttempts:1}) : db;
+  const readDb = getTaskWorkspaceReadPool ? makeTaskReadPersistence({sql,getPool,getTaskWorkspaceReadPool}) : db;
 
   async function authorize(tx, actorId, write) {
     const user = await access.actor(tx, actorId);
@@ -140,7 +142,7 @@ function makeService({ sql, getPool, resolveAccessProfile, dispatchClock }) {
   const { fence, ...dispatch } = require('./dispatchService').makeDispatchService({ db, store: dispatchStore,
     authorize, loadRule: loadExecutionRule, loadVersion, portfolio, definitionPortfolio,
     getCalendar: calendars.getForRule, enabled: dispatchEnabled, clock: dispatchClock });
-  const { executeAutomatic, ...execution } = require('./execution').makeExecution({ sql, db, authorize, portfolio, planAssigned, selectedBuyBox, allowedSources,
+  const { executeAutomatic, ...execution } = require('./execution').makeExecution({ sql, db, executionDb, readDb, boundedSql:Boolean(getRulesExecutionPool), authorize, portfolio, planAssigned, selectedBuyBox, allowedSources,
     loadRule: loadExecutionRule, loadVersion, store: require('./runStore').makeRunStore(sql),
     evaluateRun: catalog.evaluateRun, ruleTasks, ruleAlerts, automatic: { fence, attachRun: dispatchStore.attachRun, finish: dispatchStore.finish } });
   const tick = require('./automaticRuntime').makeTick({ db, store: dispatchStore, execute: executeAutomatic, enabled: dispatchEnabled });

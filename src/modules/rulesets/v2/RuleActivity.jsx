@@ -1,5 +1,5 @@
 import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { evidenceValue, failureLabel, manualRetry, named, ruleTime, sourceFor, statusLabel } from './ruleDetailModel.mjs';
+import { evidenceValue, failureLabel, manualRetry, named, ruleTime, sourceFor, statusLabel, runNeedsRecovery, runStatusLabel } from './ruleDetailModel.mjs';
 import { RunSellerCoverage } from './RuleTaskAssignments';
 import RuleVersionSummary from './RuleVersionSummary';
 import { useRead, useRuleOptionLabels } from './useRuleDetailRead';
@@ -63,6 +63,8 @@ export function RuleRuns({ rule, api, onDenied, onOpenRun, revision }) {
   const [page, setPage] = useState(1);
   const request = useCallback(options => api.runs(rule.id, { page, limit: PAGE_SIZE }, options), [api, rule.id, page]);
   const result = useRead([rule.id, page, revision].join(':'), request, onDenied);
+  const {data,reload}=result;
+  useEffect(()=>{if(!data?.runs.some(run=>run.status==='RUNNING'))return;const timer=setTimeout(reload,10000);return ()=>clearTimeout(timer);},[data,reload]);
   return <section className="rs7-section" aria-label="Rule runs">
     <div className="rs7-section-head rs16-history-heading"><h3>Run history</h3>
       <button type="button" className="rs7-link" onClick={result.reload}>Refresh runs</button></div>
@@ -70,9 +72,9 @@ export function RuleRuns({ rule, api, onDenied, onOpenRun, revision }) {
       : !result.data.runs.length ? <p>No runs recorded for this rule.</p> : <>
         <div className="rs7-table-wrap"><table className="rs7-table" aria-label="Rule run history">
           <thead><tr><th scope="col">Started</th><th scope="col">Status</th><th scope="col">Version</th>
-            <th scope="col">Matched</th><th scope="col"><span className="rs7-sr-only">Results</span></th></tr></thead>
+            <th scope="col">Attempt</th><th scope="col">Matched</th><th scope="col"><span className="rs7-sr-only">Results</span></th></tr></thead>
           <tbody>{result.data.runs.map(run => <tr key={run.id}><td>{ruleTime(run.createdAtUtc)}</td>
-            <td><span className={'rs16-tag rs16-tag-'+(run.status==='SUCCEEDED'?'success':run.status==='FAILED'?'warning':run.status==='RUNNING'?'info':'neutral')}>{statusLabel(run.status)}</span></td><td>{run.version}</td><td>{run.status === 'SUCCEEDED' ? run.matched : 'Unavailable'}</td>
+            <td><span className={'rs16-tag rs16-tag-'+(run.status==='SUCCEEDED'?'success':run.status==='FAILED'||runNeedsRecovery(run)?'warning':run.status==='RUNNING'?'info':'neutral')}>{runStatusLabel(run)}</span></td><td>{run.version}</td><td>{run.attempts ?? 'Unavailable'}</td><td>{run.status === 'SUCCEEDED' ? run.matched : 'Not committed'}</td>
             <td><button type="button" className="rs7-link" onClick={() => onOpenRun(run.id)}>View results</button></td></tr>)}</tbody>
         </table></div>
         <PageNav pagination={result.data.pagination} onPage={setPage} label="Run history pages"/>
@@ -162,14 +164,14 @@ export function RunResult({ rule, runId, schema, api, onDenied, onBack, canManag
       <button type="button" className="rs7-link" onClick={reload}>Refresh result</button></div>
     <h3>Run results</h3>
     {!run ? <ReadStatus result={result} label="run results"/> : <>
-      <p>{statusLabel(run.status)} · Started {ruleTime(run.createdAtUtc)} ·{' '}
+      <p>{runStatusLabel(run)} · Started {ruleTime(run.createdAtUtc)} ·{' '}
         <button type="button" className="rs7-link" onClick={() => setShowVersion(true)}>View version {run.version}</button></p>
       {run.completedAtUtc && <p className="rs7-note">Completed {ruleTime(run.completedAtUtc)} · {run.attempts} {run.attempts === 1 ? 'attempt' : 'attempts'}</p>}
       {run.status === 'FAILED' && <div className="rs7-error" role="status">
         {failureLabel(run.failureCode)} {run.failureCode && <small>{run.failureCode}</small>}
       </div>}
+      {run.status === 'RUNNING' && <div role="status" className="rs7-note"><strong>{runNeedsRecovery(run)?'Execution lease expired':'Processing, awaiting committed results'}</strong><p>Attempt {run.attempts ?? 'Unavailable'} of 3 · Lease until {ruleTime(run.leaseUntilUtc)}.</p><p>{runNeedsRecovery(run)?'The original transaction may still be finishing or rolling back. Refresh for reconciliation; retry only the original run if eligible.':'Task creation and result receipts are atomic. Counts remain unavailable until the transaction commits.'}</p></div>}
       {retry && <button type="button" onClick={() => onRetry(retry)}>Retry this run</button>}
-      {run.status === 'RUNNING' && <p role="status">Waiting for product results.</p>}
       <RunSellerCoverage routing={run.metadata?.taskRouting} api={api} onDenied={onDenied}
         canReview={canManage && schema.actions.includes('CREATE_TASK')}/>
       {run.status === 'SUCCEEDED' && <>

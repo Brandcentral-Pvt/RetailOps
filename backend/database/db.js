@@ -62,6 +62,7 @@ let poolPromise = null;
 let readerPoolPromise = null;
 let adsWorkerPoolPromise = null;
 let tasksReadPoolPromise = null;
+let rulesExecutionPoolPromise = null;
 
 // Separate primary-database connections for durable Ads work. Never fall back
 // to the interactive pool: resource isolation must hold during outages.
@@ -95,6 +96,19 @@ function getTaskWorkspaceReadPool() {
         });
     }
     return tasksReadPoolPromise;
+}
+
+// Bound rule execution independently of the interactive task read pool.
+function getRulesExecutionPool() {
+    if (!rulesExecutionPoolPromise) {
+        const pool=new sql.ConnectionPool({...config,requestTimeout:25000,connectionTimeout:5000,cancelTimeout:5000,
+            pool:{...config.pool,min:0,max:2,acquireTimeoutMillis:5000}});
+        pool.on('error',err=>logger.warn('Rules execution SQL pool error',{code:err.code}));
+        rulesExecutionPoolPromise=pool.connect().catch(async err=>{
+            rulesExecutionPoolPromise=null;await pool.close().catch(()=>{});throw err;
+        });
+    }
+    return rulesExecutionPoolPromise;
 }
 
 async function initUdf(pool) {
@@ -244,6 +258,7 @@ module.exports = {
     getReader,
     getAdsWorkerPool,
     getTaskWorkspaceReadPool,
+    getRulesExecutionPool,
     query,
     generateId,
     executeWithRetry,

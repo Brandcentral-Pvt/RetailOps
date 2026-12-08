@@ -55,6 +55,11 @@ function makeRunStore(sql) {
       `SELECT ${runColumns} FROM dbo.RulesV2Runs r ${lock ? 'WITH(UPDLOCK,HOLDLOCK)' : ''} WHERE r.Id=@id AND r.RuleId=@rule;`);
   }
 
+  function findActive(tx,ruleId,excludeId=null) {
+    return firstRun(tx.request().input('rule',sql.VarChar(50),ruleId).input('exclude',sql.VarChar(50),excludeId),
+      `SELECT TOP(1) ${runColumns} FROM dbo.RulesV2Runs r WITH(UPDLOCK,HOLDLOCK) WHERE r.RuleId=@rule AND r.Status='RUNNING' AND (@exclude IS NULL OR r.Id<>@exclude) ORDER BY r.CreatedAtUtc,r.Id;`);
+  }
+
   function createClaim(tx, { id, ruleId, revision, version, configHash, actorId, requestId, token }) {
     return firstRun(run(tx, id).input('rule', sql.VarChar(50), ruleId).input('revision', sql.Int, revision)
       .input('version', sql.Int, version).input('hash', sql.Char(64), configHash).input('actor', sql.VarChar(50), actorId)
@@ -91,6 +96,24 @@ function makeRunStore(sql) {
       OUTPUT inserted.Id INTO @changed
       WHERE Id=@id AND Status='RUNNING' AND Attempts=${MAX_ATTEMPTS} AND LeaseUntilUtc<=SYSUTCDATETIME();
       ${changedRow}`);
+  }
+
+  // Only manual identities are eligible. Automatic occurrences have their
+  // own generation and lease fences. An active writer holds the run lock;
+  // the short maintenance lock budget cannot overwrite its transaction.
+  async function settleExpiredManual(tx) {
+    await ready(tx);
+    const result=await tx.request().query(`
+      DECLARE @settled TABLE(Id varchar(50) PRIMARY KEY);
+      UPDATE TOP(16) dbo.RulesV2Runs
+      SET Status='FAILED',LeaseToken=NULL,LeaseUntilUtc=NULL,CompletedAtUtc=SYSUTCDATETIME(),
+        FailureCode=CASE WHEN Attempts<${MAX_ATTEMPTS} THEN 'RULES_RUN_INTERRUPTED' ELSE 'RULES_ATTEMPTS_EXHAUSTED' END,
+        Retryable=CASE WHEN Attempts<${MAX_ATTEMPTS} THEN 1 ELSE 0 END
+      OUTPUT inserted.Id INTO @settled
+      WHERE Status='RUNNING' AND LeaseUntilUtc<=DATEADD(second,-15,SYSUTCDATETIME())
+        AND CHARINDEX('.',RequestId)=0;
+      SELECT COUNT(*) settled FROM @settled;`);
+    return Number(result.recordset[0].settled);
   }
 
   function complete(tx, runId, token, outcome) {
@@ -149,7 +172,7 @@ function makeRunStore(sql) {
         SELECT COUNT_BIG(*) total ${visible};
         SELECT ${runColumns} ${visible} ORDER BY r.CreatedAtUtc DESC,r.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`);
     const runs = result.recordsets[1].map(row => {
-      const { token, leaseExpired, admittedAtMs, requestId, ...summary } = shape(row);
+      const { token, admittedAtMs, requestId, ...summary } = shape(row);
       return summary;
     });
     return { runs, pagination: { page, limit, total: Number(result.recordsets[0][0].total) } };
@@ -181,7 +204,7 @@ function makeRunStore(sql) {
     return result.recordset;
   }
 
-  return { ready, findRequest, findById, createClaim, reclaim, endFailure, expireExhausted, complete, list, items, exportItems };
+  return { ready, findRequest, findById, findActive, createClaim, reclaim, endFailure, expireExhausted, settleExpiredManual, complete, list, items, exportItems };
 }
 
 module.exports = { makeRunStore, MAX_ATTEMPTS, LEASE_SECONDS };

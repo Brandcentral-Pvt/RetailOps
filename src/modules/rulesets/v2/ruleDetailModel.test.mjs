@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { allowedCommands, conditionLabel, evidenceValue, failureLabel, manualRetry, named, ruleTime } from './ruleDetailModel.mjs';
+import { allowedCommands, conditionLabel, evidenceValue, failureLabel, manualRetry, named, ruleTime, runNeedsRecovery, runStatusLabel } from './ruleDetailModel.mjs';
 
 test('lifecycle actions follow both publication and activation, including an edited active rule', () => {
   const permitted = (state, draftVersion, publishedVersion) => allowedCommands({ state, draftVersion, publishedVersion });
@@ -48,4 +48,13 @@ test('run timestamps use the India calendar date and unknown failures keep their
   assert.match(failureLabel('RULES_TASK_ROUTE_UNAVAILABLE'), /employee and supervisor/);
   assert.match(failureLabel('RULES_ATTEMPTS_EXHAUSTED'), /exhausted/);
   assert.equal(failureLabel('constructor'), 'The rule could not finish.');
+});
+
+test('run history distinguishes an expired lease from a verified failure',()=>{
+ const run={status:'RUNNING',leaseExpired:true,requestId:'manual_1',revision:3,version:2};
+ assert.equal(runStatusLabel(run),'Recovery required');assert.equal(runNeedsRecovery(run),true);
+ assert.equal(runStatusLabel({...run,leaseExpired:false}),'Running');
+ assert.equal(runStatusLabel({...run,status:'SUCCEEDED'}),'Completed');
+ assert.equal(manualRetry({...run,requestId:undefined}),null);
+ assert.deepEqual(manualRetry(run),{requestId:'manual_1',expectedRevision:3,expectedVersion:2});
 });
