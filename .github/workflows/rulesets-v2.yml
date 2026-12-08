@@ -33,6 +33,7 @@ on:
       - 'backend/migrations/152_rules_v2_dispatch.js'
       - 'backend/migrations/153_rules_v2_legacy_cutover.js'
       - 'backend/migrations/154_seller_task_owner.js'
+      - 'backend/migrations/155_rules_v2_ongoing_dispatch.js'
       - 'backend/controllers/sellerController.js'
       - 'backend/services/sellerSecurity.js'
       - 'backend/routes/sellerRoutes.js'

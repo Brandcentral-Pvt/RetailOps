@@ -7,6 +7,7 @@ const { dispatchEnabled } = require('./automaticWorker');
 const migrations = [
   '149_rules_v2_lifecycle.js', '150_rules_v2_execution.js', '151_rules_v2_tasks.js',
   '152_rules_v2_dispatch.js', '153_rules_v2_legacy_cutover.js', '154_seller_task_owner.js',
+  '155_rules_v2_ongoing_dispatch.js',
 ];
 
 const tables = ['RulesV2Rules', 'RulesV2Versions', 'RulesV2Audit', 'RulesV2Receipts',
@@ -61,7 +62,7 @@ const metadata = `
       WHERE ic.object_id=i.object_id AND ic.index_id=i.index_id AND ic.key_ordinal>0) k
     WHERE t.schema_id=SCHEMA_ID('dbo') AND (t.name LIKE 'RulesV2%' OR t.name='SellerTaskOwners') AND i.is_disabled=0 AND i.is_hypothetical=0;
   SELECT t.name AS parentName, c.name FROM sys.columns c JOIN sys.tables t ON t.object_id=c.object_id
-    WHERE t.schema_id=SCHEMA_ID('dbo') AND t.name IN ('Rulesets','RulesetExecutionLogs','SchemaMigrations','RulesV2RunActions','SellerTaskOwners');
+    WHERE t.schema_id=SCHEMA_ID('dbo') AND t.name IN ('Rulesets','RulesetExecutionLogs','SchemaMigrations','RulesV2RunActions','RulesV2Bindings','SellerTaskOwners');
   SELECT t.name AS parentName, c.name, c.is_disabled AS disabled, c.is_not_trusted AS untrusted
     FROM sys.check_constraints c JOIN sys.tables t ON t.object_id=c.parent_object_id
     WHERE t.schema_id=SCHEMA_ID('dbo') AND (t.name LIKE 'RulesV2%' OR t.name='SellerTaskOwners')
@@ -102,6 +103,7 @@ function inspectSchema(recordsets) {
     'MISSING_OR_INVALID_INDEX', table + '.' + name);
   }
   const columns = { SchemaMigrations: ['Name'], RulesV2RunActions: ['IncidentId'],
+    RulesV2Bindings: ['LastPlanAttemptUtc','PlanFailureCode'],
     SellerTaskOwners: ['SellerId','AssigneeId','ReviewerId','UpdatedBy','UpdatedAtUtc'] };
   if (legacyInstalled) {
     columns.Rulesets = ['Id', 'Name', 'SellerId', 'IsActive', 'IsAutomated'];
@@ -150,6 +152,11 @@ function countsSql(legacyInstalled) {
     (SELECT COUNT(*) FROM dbo.RulesV2LegacyActiveRuns a JOIN dbo.RulesV2LegacyCutovers c
       ON c.LegacyRuleId=a.LegacyRuleId) AS writersOnRetiredRules,
     (SELECT COUNT(*) FROM dbo.RulesV2Bindings WHERE Enabled=1 AND Kind='SCHEDULE') AS enabledSchedules,
+    (SELECT COUNT(*) FROM dbo.RulesV2Bindings WHERE Enabled=1 AND Kind='SCHEDULE'
+       AND JSON_VALUE(ConfigJson,'$.endDate') IS NULL) AS ongoingSchedules,
+    (SELECT COUNT(*) FROM dbo.RulesV2Bindings WHERE Enabled=1 AND Kind='SCHEDULE'
+       AND JSON_VALUE(ConfigJson,'$.endDate') IS NOT NULL) AS finiteSchedules,
+    (SELECT COUNT(*) FROM dbo.RulesV2Bindings WHERE Enabled=1 AND PlanFailureCode IS NOT NULL) AS planningErrors,
     (SELECT COUNT(*) FROM dbo.RulesV2Bindings WHERE Enabled=1 AND Kind='POST_SYNC') AS enabledPostSync;`;
 }
 

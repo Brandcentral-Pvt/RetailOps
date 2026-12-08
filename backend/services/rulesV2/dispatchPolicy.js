@@ -6,6 +6,7 @@ const { forecast } = require('../tasks/r4CalendarPlanner');
 
 const DAY_MS = 86400000;
 const REQUEST_PREFIX = 'rs06.';
+const ROLLING_DAYS = 45;
 const scheduleFields = new Set([
   'kind', 'calendarId', 'calendarRevision', 'startDate', 'endDate', 'frequency',
   'localTime', 'weekdays', 'monthDay', 'graceMinutes', 'missedRun',
@@ -22,6 +23,13 @@ function localDay(value) {
   return time;
 }
 
+function scheduleDay(now, zone) {
+  const parts = new Intl.DateTimeFormat('en-GB', { timeZone: zone, year: 'numeric',
+    month: '2-digit', day: '2-digit' }).formatToParts(now);
+  const values = Object.fromEntries(parts.filter(part => part.type !== 'literal').map(part => [part.type,part.value]));
+  return values.year + '-' + values.month + '-' + values.day;
+}
+
 function normalizeTrigger(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw invalid('Select a rule trigger.');
   if (raw.kind === 'POST_SYNC') {
@@ -35,8 +43,14 @@ function normalizeTrigger(raw) {
   if (!Number.isInteger(raw.calendarRevision) || raw.calendarRevision < 1 || raw.calendarRevision > 2147483647) {
     throw invalid('Select the current calendar revision.');
   }
-  const days = 1 + (localDay(raw.endDate) - localDay(raw.startDate)) / DAY_MS;
-  if (days < 1 || days > 90) throw invalid('Approve a schedule window of 1 to 90 local days.');
+  localDay(raw.startDate);
+  // New approvals omit endDate. Older explicitly approved finite schedules still
+  // deserialize and run until their original end, unless a manager reapproves.
+  const finite = raw.endDate !== undefined && raw.endDate !== null;
+  if (finite) {
+    const days = 1 + (localDay(raw.endDate) - localDay(raw.startDate)) / DAY_MS;
+    if (days < 1 || days > 90) throw invalid('Existing finite schedules must stay within 1 to 90 local days.');
+  }
   if (!['DAILY', 'WEEKLY', 'TWICE_WEEKLY', 'MONTHLY'].includes(raw.frequency)) throw invalid('Select a recurring frequency.');
   if (typeof raw.localTime !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(raw.localTime)) {
     throw invalid('Set a local run time in HH:mm.');
@@ -54,11 +68,14 @@ function normalizeTrigger(raw) {
     weekdays = [...raw.weekdays].sort((a,b) => a - b);
   } else if (raw.weekdays != null) throw invalid('Only weekly schedules take weekdays.');
   if (raw.frequency === 'MONTHLY') {
-    if (!Number.isInteger(raw.monthDay) || raw.monthDay < 1 || raw.monthDay > 31) throw invalid('Select a valid monthly run day.');
+    if (!Number.isInteger(raw.monthDay) || raw.monthDay < 1 || raw.monthDay > (finite ? 31 : 28)) {
+      throw invalid(finite ? 'Select a valid monthly run day.' :
+        'Ongoing monthly rules use day 1 to 28 so they never silently miss a short month.');
+    }
   } else if (raw.monthDay != null) throw invalid('Only monthly schedules take a day of month.');
   return { kind: 'SCHEDULE', calendarId, calendarRevision: raw.calendarRevision, startDate: raw.startDate,
-    endDate: raw.endDate, frequency: raw.frequency, localTime: raw.localTime, weekdays, monthDay: raw.monthDay ?? null,
-    graceMinutes: raw.graceMinutes, missedRun: raw.missedRun };
+    ...(finite ? { endDate: raw.endDate } : {}), frequency: raw.frequency, localTime: raw.localTime, weekdays,
+    monthDay: raw.monthDay ?? null, graceMinutes: raw.graceMinutes, missedRun: raw.missedRun };
 }
 
 function buildSlots(config, calendar, now) {
@@ -69,10 +86,14 @@ function buildSlots(config, calendar, now) {
     });
   }
   if (!(now instanceof Date) || !Number.isFinite(now.getTime())) throw invalid('Invalid approval time.');
-  const days = 1 + (localDay(config.endDate) - localDay(config.startDate)) / DAY_MS;
+  const finite = config.endDate !== undefined && config.endDate !== null;
+  const startDate = finite ? config.startDate :
+    (config.startDate > scheduleDay(now, calendar.definition.timeZone) ?
+      config.startDate : scheduleDay(now, calendar.definition.timeZone));
+  const days = finite ? 1 + (localDay(config.endDate) - localDay(config.startDate)) / DAY_MS : ROLLING_DAYS;
   const { calendarId, frequency, localTime, weekdays, monthDay, missedRun } = config;
   const policy = { calendarId, frequency, localTime, weekdays, monthDay, missedRun, timeZone: calendar.definition.timeZone };
-  const { occurrences } = forecast({ calendar, policy, startDate: config.startDate, days, now: now.toISOString() });
+  const { occurrences } = forecast({ calendar, policy, startDate, days, now: now.toISOString() });
   if (!occurrences.length) throw invalid('This window contains no occurrences of the selected frequency.');
   const states = { UPCOMING: 'PENDING', MISSED: 'MISSED', DEFERRED: 'SKIPPED' };
   return occurrences.map(({ localDate, atUtc, disposition, reason }) => ({
@@ -89,4 +110,4 @@ function dispatchRequestId(bindingId, occurrenceKey) {
   return REQUEST_PREFIX + digest.slice(0, 40);
 }
 
-module.exports = { normalizeTrigger, buildSlots, dispatchRequestId, REQUEST_PREFIX };
+module.exports = { normalizeTrigger, buildSlots, dispatchRequestId, REQUEST_PREFIX, ROLLING_DAYS, scheduleDay };

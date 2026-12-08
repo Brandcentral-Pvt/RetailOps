@@ -196,7 +196,7 @@ For a rule at revision 3, published version 1, a first post-sync approval looks 
 
 Post-sync applies to an AMAZON_CATALOG rule for one Amazon India seller. A successful seller live sync records its event in the same transaction that marks the sync complete. Partial, failed, cancelled and empty syncs produce no event. The worker evaluates the rule's stored seller catalog. The sync may have refreshed a selected list of ASINs, so its completion time does not establish a live check time for every catalog item. Old events are excluded when a trigger is approved. Duplicate completions share an event identity. If several completions arrive before the worker can evaluate, it uses the latest catalog state once.
 
-For a daily run at 09:30 in the selected calendar's time zone, replace the trigger object with the following and supply the real calendar ID, revision and approval dates.
+For a daily run at 09:30 in the selected calendar's time zone, replace the trigger object with the following and supply the real calendar ID and revision. Newly approved Rulesets schedules have **no end date**.
 
 ```json
 {
@@ -204,7 +204,6 @@ For a daily run at 09:30 in the selected calendar's time zone, replace the trigg
   "calendarId": "calendar-id",
   "calendarRevision": 1,
   "startDate": "2026-12-08",
-  "endDate": "2026-12-31",
   "frequency": "DAILY",
   "localTime": "09:30",
   "graceMinutes": 30,
@@ -212,7 +211,7 @@ For a daily run at 09:30 in the selected calendar's time zone, replace the trigg
 }
 ```
 
-An approval covers 1 to 90 local dates. Renew it to continue past the end date. Weekly and twice-weekly schedules select ISO weekdays (Monday is 1). Monthly schedules select a day of the month. The canonical Tasks calendar determines local instants, nonworking days and holidays. Dates before approval are recorded as missed or closed. If a 09:30 run has a 30-minute grace period and the worker recovers at 10:10, it records the missed run and creates no task for that occurrence.
+An ongoing approval continues until an authorized manager stops the trigger, the rule is paused or superseded, or a required security condition becomes invalid. The worker plans at most 45 local days ahead and refills the horizon when it becomes short. It never stores an infinite set of future runs. Existing previously approved finite schedules retain their original end date until a manager explicitly reapproves them without one. Weekly and twice-weekly schedules select ISO weekdays (Monday is 1). Ongoing monthly schedules use days 1 to 28. The canonical Tasks calendar determines local instants, nonworking days and holidays. Past dates at approval are recorded as missed or closed, and missed work is not silently replayed after downtime. If a 09:30 run has a 30-minute grace period and the worker recovers at 10:10, it records the missed run and creates no task for that occurrence. See [Ongoing automation](ongoing-automation.md) for migration and safety details.
 
 ### Worker recovery
 

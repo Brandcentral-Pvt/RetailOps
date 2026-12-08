@@ -477,7 +477,8 @@ test('a manager reviews, replaces and stops automatic runs with current rule and
   await page.getByLabel('Friday',{exact:true}).check();
   await page.getByLabel('Local run time').fill('10:15');
   const startDate=await page.getByLabel('Start date',{exact:true}).inputValue();
-  const endDate=await page.getByLabel('End date',{exact:true}).inputValue();
+  await expect(page.getByLabel('End date',{exact:true})).toHaveCount(0);
+  await expect(page.getByText(/No end date\. The schedule continues/)).toBeVisible();
   await button(page,'Review trigger').click();
   const confirm=page.getByRole('group',{name:'Confirm trigger approval'});
   await expect(confirm).toContainText('Monday and Friday');
@@ -486,7 +487,7 @@ test('a manager reviews, replaces and stops automatic runs with current rule and
   await expect(button(page,'Change trigger')).toBeVisible();
   expect(requests(state,'/trigger','PUT')[1].body).toEqual({expectedGeneration:1,expectedVersion:1,expectedRevision:3,
     trigger:{kind:'SCHEDULE',frequency:'TWICE_WEEKLY',calendarId:'cal-1',calendarRevision:7,weekdays:[1,5],
-      localTime:'10:15',startDate,endDate,graceMinutes:30,missedRun:'SKIP'}});
+      localTime:'10:15',startDate,graceMinutes:30,missedRun:'SKIP'}});
   await button(page,'View run').click();
   await expect(page.getByRole('region',{name:'Run results'}).getByText(asin)).toBeVisible();
   await button(page,'Automation').click();

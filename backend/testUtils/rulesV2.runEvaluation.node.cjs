@@ -28,9 +28,10 @@ function transaction(rows, evidence = []) {
         input(name, _type, value) { params[name] = value; return this; },
         async query(statement) {
           calls.push({ statement, params });
-          if (statement.includes('SELECT TOP (10001)')) {
+          const limit = statement.match(/SELECT TOP \((\d+)\)/)?.[1];
+          if (limit && [500, MAX + 1].includes(Number(limit))) {
             assert.match(statement, /ORDER BY a\.SellerId, a\.Id/);
-            return { recordset: rows.map(row => ({ ...row })) };
+            return { recordset: rows.slice(0,Number(limit)).map(row => ({ ...row })) };
           }
           if (statement.includes('WITH eligible AS')) return { recordset: evidence };
           assert.fail('Unexpected evaluation SQL');

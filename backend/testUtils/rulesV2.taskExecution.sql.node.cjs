@@ -20,7 +20,7 @@ const names = [
   '141_tasks_activity_updates', '142_tasks_guided_results', '143_tasks_private_evidence',
   '144_tasks_scope_routing', '145_tasks_attention', '149_rules_v2_lifecycle', '150_rules_v2_execution',
   '151_rules_v2_tasks', '152_rules_v2_dispatch', '153_rules_v2_legacy_cutover',
-  '154_seller_task_owner',
+  '154_seller_task_owner','155_rules_v2_ongoing_dispatch',
 ];
 
 function definition(calendarId) {
@@ -312,6 +312,43 @@ async function verifyAutomaticDispatch({ rules, sql, pool, deps, activeRule, tas
   assert.deepEqual(remaining.recordset.map(row => row.status).sort(), ['SKIPPED','SUCCEEDED']);
   await sync('s1', 'after-stop');
   assert.equal((await rules.tick()).processed, 0);
+
+  // A new manager approval removes the end date. Only a bounded initial
+  // window is persisted. The worker must extend that window when it runs low,
+  // without duplicate occurrence keys or a new authorization request.
+  const ongoing = { ...trigger };
+  delete ongoing.endDate;
+  const continuous = await scheduler.setDispatch({ ...target, input: { ...postSync,
+    expectedGeneration: 3, trigger: ongoing } });
+  assert.equal(continuous.generation,4);
+  assert.equal(Object.hasOwn(continuous.config,'endDate'),false);
+  const totals = async () => (await pool.request().input('id',sql.UniqueIdentifier,continuous.id)
+    .input('gen',sql.Int,continuous.generation).query(`
+      SELECT COUNT_BIG(*) total,COUNT(DISTINCT LocalDate) distinctDays
+      FROM dbo.RulesV2Occurrences WHERE BindingId=@id AND Generation=@gen;`)).recordset[0];
+  const initial = await totals();
+  assert.equal(Number(initial.total),45);
+  assert.equal(Number(initial.distinctDays),45);
+  await pool.request().input('id',sql.UniqueIdentifier,continuous.id)
+    .input('gen',sql.Int,continuous.generation).query(`
+      DELETE FROM dbo.RulesV2Occurrences WHERE BindingId=@id AND Generation=@gen
+        AND LocalDate>DATEADD(day,10,CONVERT(date,SYSUTCDATETIME()));
+      UPDATE dbo.RulesV2Bindings SET LastPlanAttemptUtc=DATEADD(minute,-20,SYSUTCDATETIME())
+        WHERE Id=@id;`);
+  const shortened = await totals();
+  assert.ok(Number(shortened.total) < Number(initial.total));
+  await rules.tick();
+  const replenished = await totals();
+  assert.ok(Number(replenished.total) > Number(shortened.total),
+    'the trusted dispatcher extends a perpetual schedule before the stored dates run out');
+  assert.equal(Number(replenished.total),Number(replenished.distinctDays),
+    'calendar dates and dispatch identities are never duplicated');
+  await rules.tick();
+  assert.deepEqual(await totals(),replenished,'repeated polls do not duplicate occurrences');
+  const halted=await rules.stopDispatch({ ...target,input:{expectedGeneration:4} });
+  assert.equal(halted.enabled,false);
+  await rules.tick();
+  assert.deepEqual(await totals(),replenished,'stopped triggers cannot create new occurrences');
   return { scheduler, trigger };
 }
 

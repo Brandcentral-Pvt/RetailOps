@@ -11,7 +11,7 @@ const build = changes => approvalPayload(rule, {generation:7}, {...form,...chang
 
 test('business calendar sets dates in its own zone across year and UTC date boundaries', () => {
   assert.equal(form.startDate,'2027-01-02');
-  assert.equal(form.endDate,'2027-01-31');
+  assert.equal(Object.hasOwn(form,'endDate'),false);
   assert.equal(form.localTime,'09:00');
   assert.equal(selectCalendar({...form,localTime:'13:05'},calendar).localTime,'13:05');
 });
@@ -32,21 +32,25 @@ test('schedules send only the fields the server accepts for each frequency', () 
   const daily = build({weekdays:[7],monthDay:12});
   assert.deepEqual(daily, {expectedGeneration:7,expectedVersion:2,expectedRevision:6,
     trigger:{kind:'SCHEDULE',calendarId:'calendar-1',calendarRevision:4,frequency:'DAILY',localTime:'09:00',
-      startDate:'2027-01-02',endDate:'2027-01-31',graceMinutes:30,missedRun:'SKIP'}});
+      startDate:'2027-01-02',graceMinutes:30,missedRun:'SKIP'}});
   assert.deepEqual(build({frequency:'TWICE_WEEKLY',weekdays:[5,1]}).trigger.weekdays,[1,5]);
   assert.deepEqual(build({frequency:'WEEKLY',weekdays:[3]}).trigger.weekdays,[3]);
-  assert.equal(build({frequency:'MONTHLY',monthDay:'31'}).trigger.monthDay,31);
+  assert.equal(build({frequency:'MONTHLY',monthDay:'28'}).trigger.monthDay,28);
+  assert.equal(Object.hasOwn(daily.trigger,'endDate'),false);
+  assert.match(triggerDescription(daily.trigger,calendar),/until stopped/);
   assert.match(triggerDescription(build({frequency:'WEEKLY',weekdays:[3]}).trigger,calendar),/Wednesday.*09:00.*Asia\/Kolkata/);
 });
 
 test('ineligible calendar, invalid Gregorian dates, late starts and invalid cadence fail before approval', () => {
-  for (const changes of [{calendarId:'old'},{startDate:'2027-02-30'},{endDate:'2027-01-01'},
-    {startDate:'2027-01-01',endDate:'2027-04-01'},{localTime:'17:00'},{localTime:'09:61'},
+  for (const changes of [{calendarId:'old'},{startDate:'2027-02-30'},
+    {localTime:'17:00'},{localTime:'09:61'},
     {graceMinutes:'0'},{graceMinutes:'1441'},{frequency:'WEEKLY',weekdays:[0]},
-    {frequency:'TWICE_WEEKLY',weekdays:[1,1]},{frequency:'MONTHLY',monthDay:32}]) {
+    {frequency:'TWICE_WEEKLY',weekdays:[1,1]},{frequency:'MONTHLY',monthDay:29},
+    {frequency:'MONTHLY',monthDay:32}]) {
     assert.throws(()=>build(changes));
   }
-  assert.equal(build({startDate:'2027-01-01',endDate:'2027-03-31'}).trigger.endDate,'2027-03-31');
+  assert.equal(build({startDate:'2027-01-01',endDate:'2027-03-31'}).trigger.endDate,undefined);
+  assert.equal(newTriggerForm({kind:'SCHEDULE',startDate:'2027-02-01',endDate:'2027-02-28'},false).endDate,undefined);
   assert.throws(()=>approvalPayload(rule,null,form,calendar,{...allowed,canSchedule:false}),/available/);
   assert.throws(()=>approvalPayload(rule,null,form,{...calendar,revision:0},allowed),/available business calendar/);
 });

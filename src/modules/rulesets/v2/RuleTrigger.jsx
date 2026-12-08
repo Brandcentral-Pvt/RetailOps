@@ -69,7 +69,7 @@ function Occurrences({ api, ruleId, generation, onAccessDenied, onOpenRun }) {
   </section>;
 }
 
-function ScheduleFields({ form, setForm, api, savedCalendar, maxDays, onAccessDenied }) {
+function ScheduleFields({ form, setForm, api, savedCalendar, onAccessDenied }) {
   const [page, setPage] = useState(1);
   const [retry, setRetry] = useState(0);
   const request = useCallback(options => api.calendars(page, 25, options), [api, page]);
@@ -109,9 +109,8 @@ function ScheduleFields({ form, setForm, api, savedCalendar, maxDays, onAccessDe
       }}>{Object.entries(FREQUENCIES).map(([v,text]) => <option key={v} value={v}>{text}</option>)}</select></label>
       <label className="rs7-field">Local run time<input type="time" value={form.localTime} onChange={e => update('localTime', e.target.value)}/></label>
       <label className="rs7-field">Start date<input type="date" value={form.startDate} onChange={e => update('startDate', e.target.value)}/></label>
-      <label className="rs7-field">End date<input type="date" min={form.startDate || undefined} value={form.endDate} onChange={e => update('endDate', e.target.value)}/></label>
       <label className="rs7-field">Late-start allowance (minutes)<input type="number" min="1" max="1440" step="1" value={form.graceMinutes} onChange={e => update('graceMinutes', e.target.value)}/></label>
-      {form.frequency === 'MONTHLY' && <label className="rs7-field">Day of the month<input type="number" min="1" max="31" value={form.monthDay} onChange={e => update('monthDay', e.target.value)}/></label>}
+      {form.frequency === 'MONTHLY' && <label className="rs7-field">Day of the month<input type="number" min="1" max="28" value={form.monthDay} onChange={e => update('monthDay', e.target.value)}/></label>}
     </div>
     {['WEEKLY','TWICE_WEEKLY'].includes(form.frequency) && <fieldset className="rs7-weekdays">
       <legend>{form.frequency === 'WEEKLY' ? 'Choose one weekday' : 'Choose two weekdays'}</legend>
@@ -119,7 +118,7 @@ function ScheduleFields({ form, setForm, api, savedCalendar, maxDays, onAccessDe
         name={form.frequency === 'WEEKLY' ? 'rs7-trigger-weekday' : undefined}
         checked={form.weekdays.includes(i+1)} onChange={() => toggleDay(i+1)}/>{name}</label>)}
     </fieldset>}
-    <p className="rs7-note">Approve up to {maxDays} days. Calendar closures and runs outside the late-start allowance are skipped.</p>
+    <p className="rs7-note">No end date. The schedule continues until an authorized manager stops this trigger. RetailOps automatically plans the next runs. Calendar closures and late runs are skipped.</p>
   </>;
 }
 
@@ -138,7 +137,7 @@ function TriggerForm({ api, rule, binding, capabilities, canSchedule, canUseSync
   function review(event) {
     event.preventDefault();
     try {
-      const payload = approvalPayload(rule, binding, form, calendar.data, { canSchedule, canUseSync, maxDays: capabilities.maxCalendarDays });
+      const payload = approvalPayload(rule, binding, form, calendar.data, { canSchedule, canUseSync });
       setError('');
       onReview({ kind: 'approve', payload, calendar: calendar.data });
     } catch (e) { setError(e.message); }
@@ -153,7 +152,7 @@ function TriggerForm({ api, rule, binding, capabilities, canSchedule, canUseSync
     </select></label>
     {form.kind === 'POST_SYNC' ? <p className="rs7-note">A completed catalog sync starts a run for the published rule's seller. Failed and partial syncs are skipped.</p> :
       <ScheduleFields api={api} form={form} setForm={setForm} savedCalendar={calendar.data}
-        maxDays={capabilities.maxCalendarDays} onAccessDenied={onAccessDenied}/>}
+        onAccessDenied={onAccessDenied}/>}
     {calendar.error && <p role="alert" className="rs7-error">{calendar.error.message}</p>}
     {error && <p role="alert" className="rs7-error">{error}</p>}
     <div className="rs7-actions">
@@ -249,10 +248,11 @@ function TriggerPanel({ rule, schema, api, onAccessDenied, onRuleChanged, canSch
       {!read.data.dispatchEnabled && <p className="rs7-note">Automatic dispatch is switched off. Approved triggers can run when your administrator enables it.</p>}
       {binding?.enabled ? <>
         <strong>{triggerDescription(config, calendar.data)}</strong>
-        {config.kind === 'SCHEDULE' && <p>{calendar.data?.name || 'Approved calendar'} · {config.startDate} to {config.endDate} · {config.graceMinutes} minutes allowed for a late start.</p>}
+        {config.kind === 'SCHEDULE' && <p>{calendar.data?.name || 'Approved calendar'} · Starts {config.startDate} · {config.endDate ? 'Previously approved end date ' + config.endDate + '. Change trigger to remove the end date.' : 'Runs until stopped.'} · {config.graceMinutes} minutes allowed for a late start.</p>}
         <p className="rs7-note">Approved for published version {binding.version}.</p>
         {!read.data.ruleApprovalCurrent && <p role="status">This approval belongs to an earlier activation. Approve the current active version to resume automatic runs.</p>}
         {calendar.data && calendar.data.revision !== config.calendarRevision && <p role="status">The business calendar has changed. Review its new revision before approving again.</p>}
+        {binding.planningFailureCode && <p role="alert" className="rs7-error">Upcoming runs need review ({occurrenceReason(binding.planningFailureCode)}). Check the calendar and the approving manager's access, then reapprove the trigger.</p>}
       </> : <p>{binding ? 'The trigger is stopped.' : 'This rule has no automatic trigger.'}</p>}
       {calendar.error && <p role="alert" className="rs7-error">{calendar.error.message}</p>}
       {!active && <p className="rs7-note">Publish and activate the rule to approve an automatic trigger.</p>}
@@ -270,7 +270,7 @@ function TriggerPanel({ rule, schema, api, onAccessDenied, onRuleChanged, canSch
         <h4 tabIndex={-1} ref={confirmationTitle}>{confirmation.kind === 'stop' ? 'Stop this trigger?' : 'Approve this trigger?'}</h4>
         {review && <>
           <p>{triggerDescription(review, confirmation.calendar)} for published version {rule.published.version}.</p>
-          {review.kind === 'SCHEDULE' && <p>{confirmation.calendar.name} · {review.startDate} to {review.endDate} · {review.graceMinutes} minutes allowed for a late start.</p>}
+          {review.kind === 'SCHEDULE' && <p>{confirmation.calendar.name} · Starts {review.startDate} · Continues until an authorized person stops this trigger · {review.graceMinutes} minutes allowed for a late start.</p>}
           {rule.published.config.action === 'CREATE_TASK' && <p>Each run can assign employee tasks for matching products.</p>}
           {binding?.enabled && <p>The new approval replaces the current trigger and cancels its pending occurrences.</p>}
         </>}

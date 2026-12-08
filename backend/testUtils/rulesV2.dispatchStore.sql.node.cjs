@@ -21,6 +21,7 @@ test('RS06 SQL queue fences concurrent workers, replays committed syncs, and clo
     const migration = require('../migrations/152_rules_v2_dispatch');
     await migration.up(pool);
     await migration.up(pool);
+    await require('../migrations/155_rules_v2_ongoing_dispatch').up(pool);
     const q = stmt => pool.request().query(stmt);
     await q(`INSERT dbo.RulesV2Rules(Id,CreatedBy,State,Revision,DraftVersion,PublishedVersion)
       VALUES ('r','u','ACTIVE',3,1,1);

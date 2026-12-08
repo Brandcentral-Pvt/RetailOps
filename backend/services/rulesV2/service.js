@@ -121,8 +121,8 @@ function makeService({ sql, getPool, resolveAccessProfile, dispatchClock }) {
   const { loadExecutionRule, loadVersion, mutateInTransaction, ...repository } = require('./repository')
     .makeRepository({ sql, db, authorize, portfolio: definitionPortfolio, allowedSources });
   const { dispatchEnabled } = require('./automaticWorker');
-  const dispatchStore = require('./dispatchStore').makeDispatchStore(sql);
   const calendars = require('../tasks/r4BusinessCalendars').makeBusinessCalendars({ sql, getPool, resolveAccessProfile, security, explicitSeller });
+  const dispatchStore = require('./dispatchStore').makeDispatchStore(sql, { getCalendar: calendars.getForRule });
   const { fence, ...dispatch } = require('./dispatchService').makeDispatchService({ db, store: dispatchStore,
     authorize, loadRule: loadExecutionRule, loadVersion, portfolio, definitionPortfolio,
     getCalendar: calendars.getForRule, enabled: dispatchEnabled, clock: dispatchClock });

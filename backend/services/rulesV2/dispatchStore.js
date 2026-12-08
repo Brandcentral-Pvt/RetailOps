@@ -1,7 +1,7 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
-const { dispatchRequestId } = require('./dispatchPolicy');
+const { dispatchRequestId, buildSlots } = require('./dispatchPolicy');
 const { pagination } = require('../tasks/corePersistence');
 
 const MAX_CLAIMS = 6;
@@ -12,10 +12,11 @@ const conflict = () => Object.assign(new Error('Automatic rule settings have cha
   { status: 409, code: 'RULES_DISPATCH_CONFLICT' });
 const utc = column => `CONVERT(varchar(23),${column},126)+'Z'`;
 const columns = `Id id,RuleId ruleId,Generation generation,ActorId actorId,RuleVersion version,
-  ActivationRevision activationRevision,ConfigJson config,SourceKey source,Enabled enabled,${utc('UpdatedAtUtc')} updatedAtUtc`;
+  ActivationRevision activationRevision,ConfigJson config,SourceKey source,Enabled enabled,${utc('UpdatedAtUtc')} updatedAtUtc,
+  ${utc('LastPlanAttemptUtc')} lastPlanAttemptUtc,PlanFailureCode planningFailureCode`;
 const binding = row => row ? { ...row, config: JSON.parse(row.config), enabled: Boolean(row.enabled) } : null;
 
-function makeDispatchStore(sql) {
+function makeDispatchStore(sql, { getCalendar } = {}) {
   const forRule = (tx, ruleId) => tx.request().input('rule', sql.VarChar(50), ruleId);
   const forClaim = (tx, c) => tx.request().input('id', sql.UniqueIdentifier, c.id)
     .input('token', sql.UniqueIdentifier, c.token).input('generation', sql.Int, c.generation);
@@ -39,6 +40,82 @@ function makeDispatchStore(sql) {
       WHERE BindingId=@binding AND Generation=@generation AND Status IN('PENDING','RUNNING');`);
   }
 
+  // A bounded set of future slots, never a hard end date. Per-generation
+  // occurrence keys remain unique across restarts, concurrent workers and
+  // retries. The outer planning transaction owns RulesV2.DispatchPlanning.
+  async function insertScheduleSlots(tx, { bindingId, generation, graceMinutes, slots }) {
+    const rows = slots.map(slot => {
+      const occurrence = randomUUID();
+      return { ...slot, id: occurrence, requestId: dispatchRequestId(bindingId,
+        'schedule:' + generation + ':' + slot.localDate) };
+    });
+    if (!rows.length) return;
+    await tx.request().input('slots', sql.NVarChar(sql.MAX), JSON.stringify(rows))
+      .input('binding', sql.UniqueIdentifier, bindingId).input('gen', sql.Int, generation)
+      .input('grace', sql.Int, graceMinutes).query(`
+        INSERT dbo.RulesV2Occurrences(Id,BindingId,Generation,OccurrenceKey,RequestId,LocalDate,AtUtc,
+          DeadlineUtc,AvailableAtUtc,Status,FailureCode)
+        SELECT s.id,@binding,@gen,s.localDate,s.requestId,CAST(s.localDate AS date),t.atUtc,
+          DATEADD(minute,@grace,t.atUtc),t.atUtc,s.state,s.reason
+        FROM OPENJSON(@slots) WITH(id uniqueidentifier,requestId varchar(50),localDate varchar(10),
+          atText varchar(24) '$.atUtc',state varchar(10),reason varchar(100)) s
+        CROSS APPLY(SELECT CONVERT(datetime2(3),REPLACE(s.atText,'Z',''),126) atUtc) t
+        WHERE NOT EXISTS(SELECT 1 FROM dbo.RulesV2Occurrences o WITH(UPDLOCK,HOLDLOCK)
+          WHERE o.BindingId=@binding AND o.Generation=@gen AND o.OccurrenceKey=s.localDate COLLATE Latin1_General_100_BIN2);
+      `);
+  }
+
+  // A short, fairly rotating planning batch. Invalid calendars or revoked
+  // approving managers cannot starve other active rules: failed attempts are
+  // durably timestamped and shown in the manager UI. They NEVER disable the
+  // rule or reassign its work.
+  async function materializeSchedule(tx) {
+    if (!getCalendar) return;
+    const candidates = (await tx.request().query(`
+      SELECT TOP(12) b.Id id,b.Generation generation,b.ActorId actorId,b.ConfigJson config,
+        CONVERT(varchar(23),SYSUTCDATETIME(),126)+'Z' nowUtc
+      FROM dbo.RulesV2Bindings b
+      JOIN dbo.RulesV2Rules r ON r.Id=b.RuleId AND r.State='ACTIVE' AND r.PublishedVersion=b.RuleVersion
+      OUTER APPLY(SELECT MAX(o.LocalDate) lastDate FROM dbo.RulesV2Occurrences o
+        WHERE o.BindingId=b.Id AND o.Generation=b.Generation) h
+      WHERE b.Enabled=1 AND b.Kind='SCHEDULE' AND JSON_VALUE(b.ConfigJson,'$.endDate') IS NULL
+        AND b.ActivationRevision=(SELECT MAX(Revision) FROM dbo.RulesV2Audit
+          WHERE RuleId=r.Id AND Event='ACTIVATE')
+        AND (h.lastDate IS NULL OR h.lastDate < DATEADD(day,21,CONVERT(date,SYSUTCDATETIME())))
+        AND (b.LastPlanAttemptUtc IS NULL OR b.LastPlanAttemptUtc<DATEADD(minute,-10,SYSUTCDATETIME()))
+      ORDER BY CASE WHEN b.LastPlanAttemptUtc IS NULL THEN 0 ELSE 1 END,
+        b.LastPlanAttemptUtc,b.Id;`)).recordset;
+    for (const candidate of candidates) {
+      const config = JSON.parse(candidate.config), now = new Date(candidate.nowUtc);
+      let slots, failure = null;
+      try {
+        const calendar = await getCalendar(tx, candidate.actorId, config.calendarId);
+        if (calendar.revision !== config.calendarRevision) {
+          failure = 'RULES_DISPATCH_CALENDAR_CHANGED';
+        } else {
+          slots = buildSlots(config, calendar, now);
+        }
+      } catch (error) {
+        if (![400,401,403,404,409].includes(error.status)) throw error;
+        failure = /^[A-Z0-9_]{1,80}$/.test(error.code || '') ? error.code : 'RULES_SCHEDULE_PLAN_INVALID';
+      }
+      const current = (await tx.request().input('binding', sql.UniqueIdentifier, candidate.id)
+        .input('generation',sql.Int,candidate.generation).query(`
+          SELECT Id FROM dbo.RulesV2Bindings WITH(UPDLOCK,HOLDLOCK)
+          WHERE Id=@binding AND Generation=@generation AND Enabled=1 AND Kind='SCHEDULE';`)).recordset[0];
+      if (!current) continue; // Stopped or replaced while calendar was read.
+      if (!failure) {
+        await insertScheduleSlots(tx, { bindingId:candidate.id,generation:candidate.generation,
+          graceMinutes:config.graceMinutes,slots });
+      }
+      await tx.request().input('binding',sql.UniqueIdentifier,candidate.id)
+        .input('generation',sql.Int,candidate.generation)
+        .input('error',sql.VarChar(80),failure).query(`
+          UPDATE dbo.RulesV2Bindings SET LastPlanAttemptUtc=SYSUTCDATETIME(),PlanFailureCode=@error
+          WHERE Id=@binding AND Generation=@generation AND Enabled=1;`);
+    }
+  }
+
   async function put(tx, p) {
     const prev = await get(tx, p.ruleId, true);
     if ((prev?.generation ?? 0) !== p.expectedGeneration) throw conflict();
@@ -49,33 +126,21 @@ function makeDispatchStore(sql) {
       .input('actor', sql.VarChar(50), p.actorId).input('version', sql.Int, p.version)
       .input('activation', sql.Int, p.activationRevision).input('kind', sql.VarChar(12), p.config.kind)
       .input('source', sql.VarChar(50), p.source).input('seller', sql.VarChar(50), sync ? p.sellerIds[0] : null)
-      .input('config', sql.NVarChar(sql.MAX), JSON.stringify(p.config));
+      .input('config', sql.NVarChar(sql.MAX), JSON.stringify(p.config))
+      .input('ongoing',sql.Bit,!sync && !p.config.endDate);
     await request.query(`
       DECLARE @cursor bigint=0;
       IF @kind='POST_SYNC' SELECT @cursor=ISNULL(MAX(Seq),0) FROM dbo.RulesV2SyncEvents WITH(HOLDLOCK)
         WHERE SourceKey=@source AND SellerId=@seller;
       ${prev ? `UPDATE dbo.RulesV2Bindings SET Generation=@gen,Enabled=1,ActorId=@actor,RuleVersion=@version,
         ActivationRevision=@activation,Kind=@kind,SourceKey=@source,SellerId=@seller,ConfigJson=@config,
-        SyncCursor=@cursor,UpdatedAtUtc=SYSUTCDATETIME() WHERE Id=@binding;`
+        SyncCursor=@cursor,LastPlanAttemptUtc=CASE WHEN @ongoing=1 THEN SYSUTCDATETIME() ELSE NULL END,
+        PlanFailureCode=NULL,UpdatedAtUtc=SYSUTCDATETIME() WHERE Id=@binding;`
         : `INSERT dbo.RulesV2Bindings(Id,RuleId,Generation,Enabled,ActorId,RuleVersion,ActivationRevision,
-          Kind,SourceKey,SellerId,ConfigJson,SyncCursor) VALUES(@binding,@rule,@gen,1,@actor,@version,@activation,
-          @kind,@source,@seller,@config,@cursor);`}`);
-    if (!sync) {
-      const rows = p.slots.map(slot => {
-        const occurrence = randomUUID();
-        return { ...slot, id: occurrence, requestId: dispatchRequestId(id, occurrence) };
-      });
-      await tx.request().input('slots', sql.NVarChar(sql.MAX), JSON.stringify(rows))
-        .input('binding', sql.UniqueIdentifier, id).input('gen', sql.Int, generation)
-        .input('grace', sql.Int, p.config.graceMinutes).query(`
-          INSERT dbo.RulesV2Occurrences(Id,BindingId,Generation,OccurrenceKey,RequestId,LocalDate,AtUtc,
-            DeadlineUtc,AvailableAtUtc,Status,FailureCode)
-          SELECT id,@binding,@gen,localDate,requestId,CAST(localDate AS date),t.atUtc,
-            DATEADD(minute,@grace,t.atUtc),t.atUtc,state,reason
-          FROM OPENJSON(@slots) WITH(id uniqueidentifier,requestId varchar(50),localDate varchar(10),
-            atText varchar(24) '$.atUtc',state varchar(10),reason varchar(100)) s
-          CROSS APPLY(SELECT CONVERT(datetime2(3),REPLACE(s.atText,'Z',''),126) atUtc) t;`);
-    }
+          Kind,SourceKey,SellerId,ConfigJson,SyncCursor,LastPlanAttemptUtc) VALUES(@binding,@rule,@gen,1,@actor,@version,@activation,
+          @kind,@source,@seller,@config,@cursor,CASE WHEN @ongoing=1 THEN SYSUTCDATETIME() ELSE NULL END);`}`);
+    if (!sync) await insertScheduleSlots(tx,
+      { bindingId:id,generation,graceMinutes:p.config.graceMinutes,slots:p.slots });
     return get(tx, p.ruleId);
   }
 
@@ -146,6 +211,7 @@ function makeDispatchStore(sql) {
     if (lock === -1) return null;
     if (lock < 0) throw new Error('Could not acquire the rule dispatcher planning lock.');
     await materializeSync(tx);
+    await materializeSchedule(tx);
     const r = await tx.request().query(`
       DECLARE @now datetime2(3)=SYSUTCDATETIME();
       UPDATE TOP(90) dbo.RulesV2Occurrences SET Status='MISSED',FailureCode='RULES_SCHEDULE_MISSED'
