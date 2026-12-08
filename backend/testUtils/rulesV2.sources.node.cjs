@@ -164,13 +164,24 @@ test('rule action discovery and previews respect both Tasks grants', async () =>
   for (const permissions of [grants, [...grants, 'tasks_manage'], [...grants, 'tasks_view']]) {
     const { service, queries } = serviceFixture({ permissions });
     const schema = await service.schema({ actorId: 'u' });
-    assert.deepEqual(schema.actions, ['REPORT']);
+    assert.deepEqual(schema.actions, ['REPORT','SEND_ALERT']);
     assert.equal(schema.taskAction, undefined);
     await assert.rejects(service.preview({ actorId: 'u', input }), { status: 403 });
     assert.equal(queries.some(q => /SELECT TOP \((500|50001)\)/.test(q.statement)), false);
   }
   const schema = await serviceFixture({ permissions: ['*'] }).service.schema({ actorId: 'u' });
-  assert.deepEqual(schema.actions, ['REPORT', 'CREATE_TASK']);
+  assert.deepEqual(schema.actions, ['REPORT', 'CREATE_TASK','SEND_ALERT']);
   assert.deepEqual(schema.taskAction.profiles, ['MANAGEMENT_REQUEST', 'BUY_BOX_RECOVERY']);
   assert.equal(schema.taskAction.maxItemsPerTask, 200);
+});
+
+test('custom alert definitions and optional task alerts reject arbitrary delivery data',()=>{
+  const alert=normalize({...stock,action:'SEND_ALERT'});
+  assert.equal(alert.action,'SEND_ALERT');
+  const task=normalize({...stock,action:'CREATE_TASK',task:{templateVersionId:'v1',notifyOnMatch:true}});
+  assert.equal(task.task.notifyOnMatch,true);
+  for(const input of [
+    {...alert,recipientId:'other'}, {...alert,message:'custom'}, {...alert,task:{templateVersionId:'v1'}},
+    {...task,task:{...task.task,notifyOnMatch:false}}, {...task,task:{...task.task,recipientId:'other'}}
+  ]) assert.throws(()=>normalize(input),{status:400});
 });

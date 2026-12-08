@@ -31,7 +31,6 @@ exports.getNotifications = async (req, res) => {
             whereClause = 'WHERE 1=1';
         } else if (roleName === 'brand_manager') {
             // Brand managers see their own + notifications for their assigned sellers
-            request.input('userId', sql.VarChar, userId);
             whereClause = `WHERE n.RecipientId = @userId
                 OR (n.ReferenceModel = 'Seller' AND n.ReferenceId IN (
                     SELECT Value FROM STRING_SPLIT(
@@ -45,6 +44,9 @@ exports.getNotifications = async (req, res) => {
             whereClause = 'WHERE n.RecipientId = @userId';
         }
 
+        // New Rulesets alerts are private to their recipient, including when
+        // the legacy notification reader has a global role.
+        whereClause = 'WHERE (' + whereClause.replace(/^WHERE /,'') + ") AND (ISNULL(n.ReferenceModel,'')<>'RulesetV2' OR n.RecipientId=@userId)";
         if (unreadOnly) {
             whereClause += ' AND n.IsRead = 0';
         }
@@ -222,7 +224,7 @@ exports.getUnreadCount = async (req, res) => {
         request.input('userId', sql.VarChar, userId);
 
         if (isAdminOrOps) {
-            query = "SELECT COUNT(*) as count FROM Notifications WHERE IsRead = 0";
+            query = "SELECT COUNT(*) as count FROM Notifications WHERE IsRead = 0 AND (ISNULL(ReferenceModel,'')<>'RulesetV2' OR RecipientId=@userId)";
         } else if (roleName === 'brand_manager') {
             query = "SELECT COUNT(*) as count FROM Notifications WHERE (RecipientId = @userId OR ReferenceModel = 'Seller') AND IsRead = 0";
         } else {

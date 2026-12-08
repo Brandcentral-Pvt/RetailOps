@@ -7,16 +7,20 @@ const { invalid } = require('./sourceDates');
 const registry = new Map([
   ['REPORT', { receipt: 'REPORT' }],
   ['CREATE_TASK', { receipt: 'CREATE_TASK' }],
+  ['SEND_ALERT', { receipt: 'SEND_ALERT' }],
 ]);
 const actions = Object.freeze([...registry.keys()]);
 
 function taskOptions(action, task, validateId) {
   if (action !== 'CREATE_TASK') return {};
   if (!task || typeof task !== 'object' || Array.isArray(task) ||
-      Object.keys(task).length !== 1 || !Object.hasOwn(task, 'templateVersionId')) {
+      Object.keys(task).some(key => !['templateVersionId','notifyOnMatch'].includes(key)) ||
+      !Object.hasOwn(task, 'templateVersionId') ||
+      (Object.hasOwn(task, 'notifyOnMatch') && task.notifyOnMatch !== true)) {
     throw invalid('Select a published task template version.');
   }
-  return { task: { templateVersionId: validateId(task.templateVersionId) } };
+  return { task: { templateVersionId: validateId(task.templateVersionId),
+    ...(task.notifyOnMatch === true && { notifyOnMatch: true }) } };
 }
 
 function receiptFor(action) {
@@ -25,4 +29,7 @@ function receiptFor(action) {
   return definition.receipt;
 }
 
-module.exports = { actions, receiptFor, taskOptions };
+const sendsAlert = config => config.action === 'SEND_ALERT' ||
+  (config.action === 'CREATE_TASK' && config.task?.notifyOnMatch === true);
+
+module.exports = { actions, receiptFor, taskOptions, sendsAlert };

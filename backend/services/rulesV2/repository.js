@@ -70,8 +70,8 @@ function makeRepository({sql,db,authorize,portfolio,allowedSources}){
    const visible = `FROM dbo.RulesV2Rules r
     JOIN dbo.RulesV2Versions v ON v.RuleId=r.Id AND v.Version=r.DraftVersion
     LEFT JOIN dbo.RulesV2Versions p ON p.RuleId=r.Id AND p.Version=r.PublishedVersion
-    WHERE (@allowTasks=1 OR (JSON_VALUE(v.ConfigJson,'$.action')='REPORT' AND
-      (r.PublishedVersion IS NULL OR JSON_VALUE(p.ConfigJson,'$.action')='REPORT')))
+    WHERE (@allowTasks=1 OR (JSON_VALUE(v.ConfigJson,'$.action') IN ('REPORT','SEND_ALERT') AND
+      (r.PublishedVersion IS NULL OR JSON_VALUE(p.ConfigJson,'$.action') IN ('REPORT','SEND_ALERT'))))
       AND JSON_VALUE(v.ConfigJson,'$.source') IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@allowed))
       AND (r.PublishedVersion IS NULL OR JSON_VALUE(p.ConfigJson,'$.source') IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@allowed)))`;
    // Search either name, and classify a rule by the definition actually used
