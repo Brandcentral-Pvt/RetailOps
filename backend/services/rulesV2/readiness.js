@@ -7,6 +7,7 @@ const { dispatchEnabled } = require('./automaticWorker');
 const migrations = [
   '149_rules_v2_lifecycle.js', '150_rules_v2_execution.js', '151_rules_v2_tasks.js',
   '152_rules_v2_dispatch.js', '153_rules_v2_legacy_cutover.js', '154_seller_task_owner.js',
+  '155_rules_v2_ongoing_dispatch.js',
 ];
 
 const tables = ['RulesV2Rules', 'RulesV2Versions', 'RulesV2Audit', 'RulesV2Receipts',
@@ -102,6 +103,7 @@ function inspectSchema(recordsets) {
     'MISSING_OR_INVALID_INDEX', table + '.' + name);
   }
   const columns = { SchemaMigrations: ['Name'], RulesV2RunActions: ['IncidentId'],
+    RulesV2Bindings: ['LastPlanAttemptUtc','PlanFailureCode'],
     SellerTaskOwners: ['SellerId','AssigneeId','ReviewerId','UpdatedBy','UpdatedAtUtc'] };
   if (legacyInstalled) {
     columns.Rulesets = ['Id', 'Name', 'SellerId', 'IsActive', 'IsAutomated'];
