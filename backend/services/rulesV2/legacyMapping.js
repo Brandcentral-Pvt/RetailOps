@@ -215,7 +215,7 @@ async function compare(tx, sql, row, config) {
       CASE WHEN 1=1 ${filter.sql} THEN 1 ELSE 0 END AS passedFilter
     FROM dbo.Asins a WITH (HOLDLOCK)
     WHERE a.SellerId = @sellerId AND a.Status IN ('Active','Error') ORDER BY a.SellerId, a.Id`);
-  requireMapping(recordset.length <= catalog.MAX, 'The legacy seller portfolio exceeds the 10000-row comparison limit.');
+  requireMapping(recordset.length <= catalog.MAX, 'The legacy seller portfolio exceeds the 50000-row comparison limit.');
   const legacyRows = recordset.map(raw => {
     const entity = engine.legacyAsinEntity(raw), passed = Boolean(raw.passedFilter);
     return { sellerId: raw.SellerId, catalogId: raw.Id, asin: raw.AsinCode, candidate: passed,

@@ -7,7 +7,7 @@ const { byKey, catalog } = require('./sources/registry');
 const { resolveDates } = require('./sourceDates');
 const { receiptFor, taskOptions } = require('./actions');
 
-const MAX = 10000;
+const MAX = 50000;
 const SAMPLE = 100;
 const identity = 'a.Id AS catalogId, a.SellerId AS sellerId, a.AsinCode AS asin, a.Sku AS sku, s.Name AS sellerName';
 const scope = `
@@ -59,8 +59,8 @@ async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields) {
     SELECT TOP (${MAX + 1}) ${columns.join(', ')}
     ${scope} ORDER BY a.SellerId, a.Id;`);
   if (rows.length > MAX) throw invalid(config.sellerScope === 'ALL_ASSIGNED'
-    ? 'The assigned sellers have more than 10,000 eligible catalog rows. Use Selected sellers to split this rule into smaller portfolios.'
-    : 'Portfolio exceeds the 10000-row evaluation limit. Split the seller selection.');
+    ? 'The assigned sellers have more than 50,000 eligible catalog rows. Use Selected sellers to split this rule into smaller portfolios.'
+    : 'Portfolio exceeds the 50000-row evaluation limit. Split the seller selection.');
   const byId = new Map();
   for (const row of rows) {
     if (typeof row.catalogId !== 'string' || !row.catalogId.trim() ||
