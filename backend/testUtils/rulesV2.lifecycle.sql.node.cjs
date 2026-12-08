@@ -39,6 +39,19 @@ test('RS02 SQL lifecycle, exact retry, stale revisions and immutable history',{s
   assert.equal((await repo.list({actorId:'reader'})).pagination.total,1);
   await edit('PUBLISH',3);
   assert.equal((await repo.list({actorId:'reader'})).pagination.total,2);
+  // A single-screen directory must search and filter the authorized full rule
+  // population before count/pagination. Restricted sources stay excluded.
+  assert.equal((await repo.list({actorId:'reader',search:'Edited'})).pagination.total,1);
+  assert.equal((await repo.list({actorId:'reader',search:'Not a rule'})).pagination.total,0);
+  assert.equal((await repo.list({actorId:'reader',search:'%'})).pagination.total,0);
+  assert.equal((await repo.list({actorId:'reader',state:'PAUSED'})).pagination.total,2);
+  assert.equal((await repo.list({actorId:'reader',state:'ACTIVE'})).pagination.total,0);
+  assert.equal((await repo.list({actorId:'reader',page:2,limit:1})).rules.length,1);
+  assert.equal((await repo.list({actorId:'reader',page:1,limit:1})).pagination.total,2);
+  assert.ok((await repo.list({actorId:'reader'})).rules.every(rule=>rule.action==='REPORT'));
+  for(const args of [{search:'x'.repeat(101)},{search:['name']},{state:'ALL;DROP'},{state:'active'}])
+    await assert.rejects(repo.list({actorId:'reader',...args}),{status:400});
+  await assert.rejects(repo.list({actorId:'outsider'}),{status:403});
   await assert.rejects(repo.detail({actorId:'outsider',ruleId:initial.id}),{status:403});
   await assert.rejects(pool.request().query("UPDATE dbo.RulesV2Versions SET Name='tampered'"));
   await assert.rejects(pool.request().query('DELETE FROM dbo.RulesV2Audit'));
