@@ -63,6 +63,7 @@
 .rs8-canvas { min-height:540px;min-width:0;overflow:hidden; }
 .rs8-canvas > .rs8-work-area { width:100%;min-width:0;overflow-x:auto; }
 .rs8-work-area { padding:clamp(13px,1.65vw,25px); }
+.rs8-editor-title { margin:0 0 17px;font-size:21px;line-height:1.3; }
 .rs8-work-area .rs7-workspace { padding:0; }
 .rs8-work-area .rs7-editor,.rs8-work-area .rs7-detail { max-width:none;min-width:0; }
 .rs8-canvas .rs7-section { max-width:100%; }
