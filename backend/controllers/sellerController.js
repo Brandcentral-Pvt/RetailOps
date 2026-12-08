@@ -125,6 +125,11 @@ async function setTaskOwner(tx,sellerId,pair,actorId){
 // employee+supervisor pair and no task routing was explicitly supplied.
 // Prevents sellers from being marked AMBIGUOUS in rule evaluation.
 async function autoAssignTaskOwner(tx,sellerId,actorId){
+  // A normal seller profile edit must never silently override an approved
+  // task owner. Lock even a missing mapping against concurrent owner writes.
+  const current=(await tx.request().input('seller',sql.VarChar(50),sellerId).query(
+    'SELECT AssigneeId FROM dbo.SellerTaskOwners WITH(UPDLOCK,HOLDLOCK) WHERE SellerId=@seller;')).recordset;
+  if(current.length) return false;
   const pairs=await tx.request().input('seller',sql.VarChar(50),sellerId).query(`
     SELECT TOP(2) us.UserId AS assigneeId,sp.SupervisorId AS reviewerId
     FROM dbo.UserSellers us
@@ -133,7 +138,9 @@ async function autoAssignTaskOwner(tx,sellerId,actorId){
       AND EXISTS (SELECT 1 FROM dbo.Users e WHERE e.Id=us.UserId AND e.IsActive=1)
       AND EXISTS (SELECT 1 FROM dbo.Users r WHERE r.Id=sp.SupervisorId AND r.IsActive=1)
       AND us.UserId<>sp.SupervisorId`);
-  if(pairs.recordset.length===1)await setTaskOwner(tx,sellerId,pairs.recordset[0],actorId);
+  if(pairs.recordset.length!==1) return false;
+  await setTaskOwner(tx,sellerId,pairs.recordset[0],actorId);
+  return true;
 }
 exports.getTaskOwnerOptions=async(req,res)=>{
  noStore(res);
@@ -242,9 +249,11 @@ exports.updateSeller=async(req,res)=>{
       if(prior && changes.removed.some(person=>person.Id===prior.AssigneeId))
         throw security.conflict('Select a new primary task owner before removing the current owner from this seller.');
     }
+    let ownerChanged=v.taskRouting!==undefined;
     if(v.taskRouting!==undefined)await setTaskOwner(tx,id,v.taskRouting,req.user.Id||req.user._id);
-    else if(v.taskRouting===undefined&&security.has(req.user,'tasks_manage')&&security.globalUser(req.user))await autoAssignTaskOwner(tx,id,req.user.Id||req.user._id);
-    return {changes,name:v.name||current.Name,marketplace:current.Marketplace,taskRoutingChanged:v.taskRouting!==undefined};
+    else if(security.has(req.user,'tasks_manage')&&security.globalUser(req.user))
+      ownerChanged=await autoAssignTaskOwner(tx,id,req.user.Id||req.user._id);
+    return {changes,name:v.name||current.Name,marketplace:current.Marketplace,taskRoutingChanged:ownerChanged};
   });
   res.json({success:true});
   await postCommit(req.user,id,saved.name,saved.marketplace,'UPDATE',saved.changes,saved.taskRoutingChanged);
