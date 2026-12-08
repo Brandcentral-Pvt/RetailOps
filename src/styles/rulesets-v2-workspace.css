@@ -1,7 +1,7 @@
 .rs8-workspace {
   --rs8-border: var(--bc-border-default, #dce3ee);
   --rs8-surface: var(--bc-surface-card, #fff);
-  --rs8-muted: var(--bc-text-muted, #687287);
+  --rs8-muted: var(--bc-text-body, #364154);
   --rs8-text: var(--bc-text-heading, #182337);
   min-width: 0;
   max-width: 100%;
@@ -96,4 +96,24 @@
   .rs8-work-area { padding:12px; }
   .rs8-index-header { padding:12px; }
   .rs8-jumps { position:static; }
+}
+
+/* The parent Rulesets form rules must not draw another border inside the
+   unified directory input/select surfaces. */
+.rs7-workspace .rs8-search input[type="search"], .rs7-workspace .rs8-filter select {
+  border: 0;
+  background: transparent;
+  border-radius: 0;
+  min-height: 34px;
+  padding: 0;
+  box-shadow: none;
+}
+.rs7-workspace .rs8-search input[type="search"]:focus-visible,
+.rs7-workspace .rs8-filter select:focus-visible {
+  outline-offset: 1px;
+}
+.rs7-workspace .rs8-index-header p,.rs7-workspace .rs8-topbar p,
+.rs7-workspace .rs8-rule-meta,.rs7-workspace .rs8-rule-submeta,
+.rs7-workspace .rs8-index-footer button,.rs7-workspace .rs8-welcome p {
+  color: var(--bc-text-body, #364154);
 }
