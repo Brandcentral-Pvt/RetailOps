@@ -554,7 +554,7 @@ test('edit preserves immutable identity, reports failed saves and omits credenti
 });
 
 test('primary task owner can be selected without removing account manager access', async ({page}) => {
-  const state=await mockWorkspace(page,{principal:{...administrator,permissions:[...permissions,'tasks_manage']}});
+  const state=await mockWorkspace(page,{principal:{...administrator,permissions:[...permissions,'tasks_view','tasks_manage']}});
   await page.route('**/api/sellers/seller-1/task-routing-options',route=>route.fulfill({json:{
     success:true,data:{current:null,options:[
       {assigneeId:'manager-1',assigneeName:'Meera Chandrasekhar',reviewerId:'supervisor-1',reviewerName:'Direct Supervisor'},
