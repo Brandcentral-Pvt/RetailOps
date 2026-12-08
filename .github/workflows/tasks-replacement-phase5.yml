@@ -85,7 +85,7 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - name: Reviewer decisions and employee synchronization in the real application shell
         run: npx playwright test tests/task-review-phase5.spec.js tests/task-employee-review-phase5.spec.js
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: tasks-phase5-browser-evidence

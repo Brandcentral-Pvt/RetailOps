@@ -130,7 +130,7 @@ jobs:
         run: |
           set -o pipefail
           env "${{ matrix.flag }}=1" npm test -- --runInBand "__tests__/integration/${{ matrix.file }}" 2>&1 | tee "r15-${{ matrix.phase }}.log"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: r15-sql-${{ matrix.phase }}
@@ -152,7 +152,7 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - name: Specialist workflow, R14 navigation and R15 archive regressions
         run: npx playwright test tests/tasks-rebuild-*.spec.js tests/tasks-canonical-studio.spec.js tests/tasks-r4-coordination.spec.js
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: r15-browser

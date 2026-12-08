@@ -93,7 +93,7 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - name: Consolidated Tasks pages in the real application shell
         run: npx playwright test tests/task-module-consolidation.spec.js tests/task-template-consolidation.spec.js tests/task-oversight-consolidation.spec.js
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: tasks-consolidation-browser-evidence

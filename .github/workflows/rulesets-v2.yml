@@ -116,7 +116,7 @@ jobs:
       - run: npx playwright test tests/rulesets-v2-workspace.spec.js tests/rulesets-v2-migration.spec.js tests/rule-sets.spec.js
       - run: npx playwright test tests/tasks-r19-clean-workspace.spec.js --grep 'R37 Rulesets|template-driven modal preserves worklist context' --output=test-results-task-handoff
       - run: npx playwright test tests/sellers-phase3.spec.js --grep 'primary task owner' --output=test-results-owner-routing
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: rules-workspace-browser-results
