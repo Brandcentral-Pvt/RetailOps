@@ -62,7 +62,7 @@ const metadata = `
       WHERE ic.object_id=i.object_id AND ic.index_id=i.index_id AND ic.key_ordinal>0) k
     WHERE t.schema_id=SCHEMA_ID('dbo') AND (t.name LIKE 'RulesV2%' OR t.name='SellerTaskOwners') AND i.is_disabled=0 AND i.is_hypothetical=0;
   SELECT t.name AS parentName, c.name FROM sys.columns c JOIN sys.tables t ON t.object_id=c.object_id
-    WHERE t.schema_id=SCHEMA_ID('dbo') AND t.name IN ('Rulesets','RulesetExecutionLogs','SchemaMigrations','RulesV2RunActions','SellerTaskOwners');
+    WHERE t.schema_id=SCHEMA_ID('dbo') AND t.name IN ('Rulesets','RulesetExecutionLogs','SchemaMigrations','RulesV2RunActions','RulesV2Bindings','SellerTaskOwners');
   SELECT t.name AS parentName, c.name, c.is_disabled AS disabled, c.is_not_trusted AS untrusted
     FROM sys.check_constraints c JOIN sys.tables t ON t.object_id=c.parent_object_id
     WHERE t.schema_id=SCHEMA_ID('dbo') AND (t.name LIKE 'RulesV2%' OR t.name='SellerTaskOwners')
