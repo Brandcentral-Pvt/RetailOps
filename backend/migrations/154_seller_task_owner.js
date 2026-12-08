@@ -4,15 +4,27 @@
 // explicitly approved employee and reviewing supervisor. No arbitrary backfill
 // is attempted for ambiguous existing seller memberships.
 async function up(pool) {
-  const { columnTypeDdl } = require('./_helpers');
-  const sellerType = await columnTypeDdl(pool, 'Sellers', 'Id');
-  const userType = await columnTypeDdl(pool, 'Users', 'Id');
+  // Do not import the application DB singleton here. Migration callers already
+  // provide a SQL pool and the isolated seller SQL test deliberately installs
+  // its driver outside backend/node_modules.
+  async function columnTypeDdl(table, column) {
+    const row = (await pool.request().input('table', table).input('column', column).query(`
+      SELECT ty.name AS typeName, c.max_length AS bytes
+      FROM sys.columns c JOIN sys.types ty ON ty.user_type_id=c.user_type_id
+      JOIN sys.tables t ON t.object_id=c.object_id
+      WHERE t.schema_id=SCHEMA_ID('dbo') AND t.name=@table AND c.name=@column;`)).recordset[0];
+    if (!row || !['varchar','nvarchar','char','nchar'].includes(row.typeName) ||
+        !Number.isInteger(row.bytes) || row.bytes<1) return null;
+    const width = row.typeName.startsWith('n') ? row.bytes / 2 : row.bytes;
+    return Number.isInteger(width) && width > 0 ? `${row.typeName}(${width})` : null;
+  }
+  const sellerType = await columnTypeDdl('Sellers', 'Id');
+  const userType = await columnTypeDdl('Users', 'Id');
   const valid = type => typeof type === 'string' && /^(?:n?varchar|n?char)\([1-9]\d{0,3}\)$/i.test(type);
   if (!valid(sellerType) || !valid(userType)) throw new Error('Migration 154: seller and user identities are unavailable.');
 
   const collation = async (table, column) => {
-    const row = (await pool.request().input('table', require('mssql').NVarChar(128), table)
-      .input('column', require('mssql').NVarChar(128), column).query(`
+    const row = (await pool.request().input('table', table).input('column', column).query(`
       SELECT c.collation_name AS collationName
       FROM sys.columns c JOIN sys.tables t ON t.object_id=c.object_id
       WHERE t.schema_id=SCHEMA_ID('dbo') AND t.name=@table AND c.name=@column;`)).recordset[0];
