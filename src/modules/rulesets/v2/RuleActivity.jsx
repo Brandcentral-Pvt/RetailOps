@@ -64,7 +64,7 @@ export function RuleRuns({ rule, api, onDenied, onOpenRun, revision }) {
   const request = useCallback(options => api.runs(rule.id, { page, limit: PAGE_SIZE }, options), [api, rule.id, page]);
   const result = useRead([rule.id, page, revision].join(':'), request, onDenied);
   return <section className="rs7-section" aria-label="Rule runs">
-    <div className="rs7-actions"><h3>Run history</h3>
+    <div className="rs7-section-head rs16-history-heading"><h3>Run history</h3>
       <button type="button" className="rs7-link" onClick={result.reload}>Refresh runs</button></div>
     {!result.data ? <ReadStatus result={result} label="runs"/>
       : !result.data.runs.length ? <p>No runs recorded for this rule.</p> : <>
@@ -72,7 +72,7 @@ export function RuleRuns({ rule, api, onDenied, onOpenRun, revision }) {
           <thead><tr><th scope="col">Started</th><th scope="col">Status</th><th scope="col">Version</th>
             <th scope="col">Matched</th><th scope="col"><span className="rs7-sr-only">Results</span></th></tr></thead>
           <tbody>{result.data.runs.map(run => <tr key={run.id}><td>{ruleTime(run.createdAtUtc)}</td>
-            <td>{statusLabel(run.status)}</td><td>{run.version}</td><td>{run.status === 'SUCCEEDED' ? run.matched : 'Unavailable'}</td>
+            <td><span className={'rs16-tag rs16-tag-'+(run.status==='SUCCEEDED'?'success':run.status==='FAILED'?'warning':run.status==='RUNNING'?'info':'neutral')}>{statusLabel(run.status)}</span></td><td>{run.version}</td><td>{run.status === 'SUCCEEDED' ? run.matched : 'Unavailable'}</td>
             <td><button type="button" className="rs7-link" onClick={() => onOpenRun(run.id)}>View results</button></td></tr>)}</tbody>
         </table></div>
         <PageNav pagination={result.data.pagination} onPage={setPage} label="Run history pages"/>

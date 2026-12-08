@@ -643,3 +643,81 @@ test('custom rule discovers authorized metrics and saves a standalone alert',asy
   expect(write.body.config.task).toBeUndefined();
   expect(write.body.config.condition.children[0].field).toBe('stock');
 });
+
+test('Rulesets starters preselect the action and discarding a new draft resets the same editor',async({page})=>{
+  const state=await mockApi(page);
+  await page.goto('/rule-sets');
+  const start=page.getByRole('region',{name:'Rule workspace start'});
+  await expect(start.getByRole('button',{name:'Create report rule'})).toBeVisible();
+  await expect(start.getByRole('button',{name:'Create task rule'})).toBeVisible();
+  await start.getByRole('button',{name:'Create alert rule'}).click();
+  await expect(page.getByLabel('Action',{exact:true})).toHaveValue('SEND_ALERT');
+  const summary=page.getByRole('region',{name:'Current rule configuration'});
+  await expect(summary).toContainText('Send in-app alert');
+  await expect(summary).toContainText('Setup in progress');
+  await page.getByLabel('Rule name').fill('Discard this alert draft');
+  await button(page,'Create rule').click();
+  const confirm=page.getByRole('group',{name:'Unsaved changes'});
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole('button',{name:'Keep editing'}).click();
+  await expect(page.getByLabel('Rule name')).toHaveValue('Discard this alert draft');
+  await button(page,'Create rule').click();
+  await confirm.getByRole('button',{name:'Discard changes'}).click();
+  await expect(page.getByLabel('Rule name')).toHaveValue('');
+  await expect(page.getByLabel('Action',{exact:true})).toHaveValue('REPORT');
+  await page.getByLabel('Rule name').fill('Discard another report draft');
+  await button(page,'Create rule').click();
+  await confirm.getByRole('button',{name:'Discard changes'}).click();
+  await expect(page.getByLabel('Rule name')).toHaveValue('');
+  expect(requests(state,'/rules','POST')).toHaveLength(0);
+});
+
+test('an unavailable action is not exposed through shortcuts or a direct alert builder URL',async({page})=>{
+  await mockApi(page);
+  await page.route('**/api/rulesets-v2/schema',route=>route.fulfill({json:{success:true,data:{...schema,actions:['REPORT']}}}));
+  await page.goto('/rule-sets');
+  await expect(page.getByRole('button',{name:'Create report rule'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Create task rule'})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Create alert rule'})).toHaveCount(0);
+  await page.goto('/rule-sets?mode=new&action=send-alert');
+  await expect(page.getByRole('heading',{name:'Rule access unavailable'})).toBeVisible();
+  await expect(button(page,'Save draft')).toHaveCount(0);
+});
+
+test('builder summary, section navigation and metric source filters stay in one form',async({page})=>{
+  await mockApi(page);
+  await page.goto('/rule-sets?mode=new');
+  const summary=page.getByRole('region',{name:'Current rule configuration'});
+  await page.getByLabel('Rule name').fill('Inventory report');
+  await page.getByRole('combobox',{name:'Sellers',exact:true}).fill('Delhi');
+  await page.getByRole('option',{name:/Delhi Retail/}).click();
+  await page.getByRole('combobox',{name:'Sellers',exact:true}).press('Escape');
+  const nav=page.getByRole('navigation',{name:'Jump to builder section'});
+  await nav.getByRole('button',{name:'Conditions',exact:true}).click();
+  await expect(page.getByLabel('Condition field')).toBeVisible();
+  await page.getByText('Browse metrics (3)',{exact:true}).click();
+  const catalog=page.getByRole('region',{name:'Available rule metrics'});
+  await page.getByLabel('Metric source',{exact:true}).selectOption('ACCOUNTING_PRICING');
+  await expect(catalog.getByRole('button',{name:'Use Recorded stock from Amazon catalog'})).toHaveCount(0);
+  await page.getByRole('button',{name:'Clear metric filters'}).click();
+  await page.getByRole('searchbox',{name:'Search metrics'}).fill('stock');
+  await catalog.getByRole('button',{name:'Use Recorded stock from Amazon catalog'}).click();
+  await page.getByLabel('Condition value').fill('0');
+  await expect(summary).toContainText('1 of 1 fields chosen');
+  await expect(summary).toContainText('Ready for preview');
+  await expect(page.getByRole('region',{name:'Rule directory'})).toBeVisible();
+  await expect(page.getByRole('form',{name:'Create rule'})).toBeVisible();
+});
+
+test('saved rule clearly separates published version and trigger approval',async({page})=>{
+  const state=await mockApi(page);
+  await page.goto('/rule-sets?rule=rule-1');
+  const publication=page.locator('[aria-label="Publication status"]');
+  await expect(publication).toContainText('Uses published v1');
+  const automation=page.getByRole('region',{name:'Automatic runs'});
+  await expect(automation).toContainText('Not configured');
+  state.binding={enabled:true,version:1,generation:1,config:{kind:'POST_SYNC'}};
+  await automation.getByRole('button',{name:'Refresh automatic runs'}).click();
+  await expect(automation).toContainText('Trigger approved');
+  await expect(automation.getByRole('button',{name:'Stop trigger'})).toBeVisible();
+});
