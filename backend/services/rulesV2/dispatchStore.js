@@ -61,7 +61,7 @@ function makeDispatchStore(sql, { getCalendar } = {}) {
           atText varchar(24) '$.atUtc',state varchar(10),reason varchar(100)) s
         CROSS APPLY(SELECT CONVERT(datetime2(3),REPLACE(s.atText,'Z',''),126) atUtc) t
         WHERE NOT EXISTS(SELECT 1 FROM dbo.RulesV2Occurrences o WITH(UPDLOCK,HOLDLOCK)
-          WHERE o.BindingId=@binding AND o.Generation=@gen AND o.OccurrenceKey=s.localDate);
+          WHERE o.BindingId=@binding AND o.Generation=@gen AND o.OccurrenceKey=s.localDate COLLATE Latin1_General_100_BIN2);
       `);
   }
 
