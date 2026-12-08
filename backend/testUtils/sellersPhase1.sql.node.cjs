@@ -35,6 +35,7 @@ test('Seller Phase 1 SQL: scoped reads, redaction, transactional rollback, pause
   `);
   const migration=require('../migrations/110_seller_pause_provenance');
   await migration.up(pool);await migration.up(pool);
+  await require('../migrations/154_seller_task_owner').up(pool);
   const dbPath=require.resolve('../database/db');
   const old=require.cache[dbPath];let generated=0;
   require.cache[dbPath]={id:dbPath,filename:dbPath,loaded:true,exports:{sql,getPool:async()=>pool,generateId:()=> 'generated-'+(++generated),withTransaction:async fn=>{
