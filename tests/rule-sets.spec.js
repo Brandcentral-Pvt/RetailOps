@@ -38,8 +38,13 @@ async function mockRules(page) {
     if(path==='/api/rulesets-v2/rules'){
       const search=(url.searchParams.get('search')||'').toLowerCase();
       const state=url.searchParams.get('state')||'ALL';
-      const rows=[rule].filter(item=>(state==='ALL'||item.state===state)&&item.name.toLowerCase().includes(search));
-      return send({rules:rows.map(({draft,published,...item})=>({...item,action:'REPORT'})),
+      const source=url.searchParams.get('source')||'ALL',action=url.searchParams.get('action')||'ALL';
+      const rows=[rule].filter(item=>(state==='ALL'||item.state===state)
+        &&(source==='ALL'||source===item.published.config.source)
+        &&(action==='ALL'||action===item.published.config.action)&&item.name.toLowerCase().includes(search));
+      return send({rules:rows.map(({draft,published,...item})=>({...item,action:published.config.action,
+        source:published.config.source,needsPublication:false})),
+        summary:{total:1,active:1,paused:0,draft:0,needsPublication:0},
         pagination:{page:1,limit:25,total:rows.length}});
     }
     if(path==='/api/rulesets-v2/rules/r-stock')return send(rule);
@@ -127,4 +132,26 @@ test('mobile workspace does not leak the retired rules UI or create a second scr
   await expect(page.getByRole('region',{name:'Rule workspace'})).toBeVisible();
   const sizes=await page.evaluate(()=>({body:document.documentElement.scrollWidth,viewport:window.innerWidth}));
   expect(sizes.body).toBeLessThanOrEqual(sizes.viewport+1);
+});
+
+test('inventory totals are actionable and advanced filters apply on the server',async({page})=>{
+  const calls=await mockRules(page);
+  await page.goto('/rule-sets');
+  const summary=page.getByRole('region',{name:'Ruleset inventory summary'});
+  await expect(summary.getByRole('button',{name:'Filter rules: Active'})).toContainText('1');
+  await summary.getByRole('button',{name:'Filter rules: Needs publication'}).click();
+  await expect(page.getByText('No rules found')).toBeVisible();
+  await expect(summary.getByRole('button',{name:'Filter rules: All rules'})).toContainText('1');
+  await expect(summary.getByRole('button',{name:'Filter rules: Needs publication'})).toHaveAttribute('aria-pressed','true');
+  await summary.getByRole('button',{name:'Filter rules: All rules'}).click();
+  await expect(page.getByRole('link',{name:'Inventory follow-up'})).toBeVisible();
+  await page.getByText('More filters',{exact:true}).click();
+  await page.getByRole('combobox',{name:'Filter rules by source'}).selectOption('AMAZON_CATALOG');
+  await page.getByRole('combobox',{name:'Filter rules by action'}).selectOption('CREATE_TASK');
+  await page.getByRole('combobox',{name:'Sort rules'}).selectOption('NAME');
+  await expect.poll(()=>calls.filter(call=>call.path==='/api/rulesets-v2/rules').at(-1)?.query).toMatchObject({
+    page:'1',source:'AMAZON_CATALOG',action:'CREATE_TASK',sort:'NAME'});
+  await expect(page.getByText('No rules found')).toBeVisible();
+  await page.getByRole('button',{name:'Clear filters'}).click();
+  await expect(page.getByRole('link',{name:'Inventory follow-up'})).toBeVisible();
 });

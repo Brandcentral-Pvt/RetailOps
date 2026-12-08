@@ -17,10 +17,10 @@ const v2page=req=>{
 };
 const v2listPage=req=>{
  const query=req.query||{};
- if(Object.keys(query).some(key=>!['page','limit','search','state'].includes(key)))
+ if(Object.keys(query).some(key=>!['page','limit','search','state','source','action','sort'].includes(key)))
    throw require('../services/rulesV2/contract').invalid('Unsupported rule list filter.');
  const page=v2page({query:{page:query.page,limit:query.limit}});
- return {...page,search:query.search??'',state:query.state??'ALL'};
+ return {...page,search:query.search??'',state:query.state??'ALL',source:query.source??'ALL',action:query.action??'ALL',sort:query.sort??'RECENT'};
 };
 router.get('/rulesets-v2/legacy', authenticate, v2view, v2manage, v2run((req, actorId) =>
   v2.listLegacyRules({ actorId, ...v2page(req) })));

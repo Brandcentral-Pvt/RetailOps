@@ -31,3 +31,11 @@ The dashboard Rulesets card reads V2 lifecycle data. It does not invent daily ru
 ## Follow-on
 
 Rulesets data sources and supported actions remain the canonical contract. Historical legacy actions without V2 equivalents are not silently migrated, simulated, or relabeled as working. New conditions, providers or workflow actions require separate backend contracts and regression coverage.
+
+## RS14 directory enhancement
+
+The same workspace now displays actionable, permission-filtered inventory totals for all rules, active rules, paused rules, drafts and rules needing publication. The totals represent the complete authorized inventory, not the current page or the active search. Needs publication includes new drafts and unpublished edits to existing rules.
+
+The directory supports data-source and action filtering, sorting by update time, name or creation time, and clearing filters without leaving the workspace. Source/action classification is based on the published definition where one exists, otherwise the draft. Search checks both names; the directory shows the published name and pending draft version when they differ. Counts and rows use the same SQL visibility predicate before filters and paging. No new database tables, permissions, worker actions or automation flags are introduced.
+
+Regression coverage checks that restricted source/action definitions cannot appear through inventory counts, that filters and sort are validated server-side, and that the summary and secondary filters work together.

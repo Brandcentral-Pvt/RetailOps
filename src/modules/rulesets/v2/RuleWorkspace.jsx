@@ -15,20 +15,42 @@ import '../../../styles/rulesets-v2-workspace.css';
 const PAGE_SIZE = 25;
 const STATUSES = [
   ['ALL', 'All statuses'], ['ACTIVE', 'Active'], ['PAUSED', 'Paused'], ['DRAFT', 'Draft'],
+  ['UNPUBLISHED', 'Needs publication'],
 ];
 const normalizePage = value => {
   const number = Number(value);
   return Number.isSafeInteger(number) && number > 0 && number < 100001 ? number : 1;
 };
 
+const SUMMARY_ITEMS = [
+  ['total','ALL','All rules'], ['active','ACTIVE','Active'], ['paused','PAUSED','Paused'],
+  ['draft','DRAFT','Drafts'], ['needsPublication','UNPUBLISHED','Needs publication'],
+];
+const actionName = action => action === 'CREATE_TASK' ? 'Employee tasks' : action === 'REPORT' ? 'Report' : 'Unavailable';
+const sourceName = (sources, key) => sources.find(source => source.key === key)?.label || 'Source unavailable';
+
+function RuleSummary({summary, status, onStatus, loading}) {
+  if (!summary && !loading) return null;
+  return <section className="rs8-summary" aria-label="Ruleset inventory summary" aria-busy={loading}>
+    {SUMMARY_ITEMS.map(([key,value,label]) => <button type="button" key={key}
+      aria-label={'Filter rules: ' + label} aria-pressed={status === value}
+      disabled={!summary} onClick={() => onStatus(value)}>
+      <span>{label}</span><strong>{summary ? summary[key].toLocaleString() : '…'}</strong>
+    </button>)}
+    <p>All rules you can access. Needs publication includes new drafts and changed published rules.</p>
+  </section>;
+}
+
 function RuleIndex({ list, loading, error, page, search, onSearch, status, onStatus,
+  source, action, sort, onSource, onAction, onSort, onReset, sources, actions,
   selectedId, onOpen, onPage, onRetry, canManage, onCreate, onArchive }) {
   const rules = list?.rules || [];
   const total = list?.pagination?.total ?? 0;
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const filtered = Boolean(search || status !== 'ALL' || source !== 'ALL' || action !== 'ALL');
   return <section className="rs8-index" aria-label="Rule directory">
     <div className="rs8-index-header">
-      <div><h2>Saved rules</h2><p>{total.toLocaleString()} {search || status !== 'ALL' ? 'matching' : 'total'}</p></div>
+      <div><h2>Saved rules</h2><p>{loading ? 'Updating…' : total.toLocaleString() + (filtered ? ' matching' : ' total')}</p></div>
       {canManage && <button type="button" onClick={onCreate} className="rs8-add" aria-label="Add rule"><Plus size={18}/></button>}
     </div>
     <div className="rs8-index-filters">
@@ -41,6 +63,26 @@ function RuleIndex({ list, loading, error, page, search, onSearch, status, onSta
           {STATUSES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
       </label>
+      <details className="rs8-advanced-filters">
+        <summary>More filters{source !== 'ALL' || action !== 'ALL' || sort !== 'RECENT' ? ' (applied)' : ''}</summary>
+        <div>
+          <label>Data source<select aria-label="Filter rules by source" value={source}
+            onChange={event => onSource(event.target.value)}>
+            <option value="ALL">All sources</option>
+            {sources.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
+          </select></label>
+          <label>Rule action<select aria-label="Filter rules by action" value={action}
+            onChange={event => onAction(event.target.value)}>
+            <option value="ALL">All actions</option>
+            {actions.map(item => <option key={item} value={item}>{actionName(item)}</option>)}
+          </select></label>
+          <label>Sort by<select aria-label="Sort rules" value={sort} onChange={event => onSort(event.target.value)}>
+            <option value="RECENT">Recently updated</option><option value="NAME">Name (A to Z)</option>
+            <option value="OLDEST">Oldest created</option>
+          </select></label>
+        </div>
+      </details>
+      {(filtered || sort !== 'RECENT') && <button className="rs8-clear-filters" type="button" onClick={onReset}>Clear filters</button>}
     </div>
     {error && <div role="alert" className="rs8-index-message"><p>{error.message}</p>
       <button type="button" onClick={onRetry}>Retry rule list</button></div>}
@@ -54,15 +96,20 @@ function RuleIndex({ list, loading, error, page, search, onSearch, status, onSta
             className="rs8-rule-link">{rule.name}</Link>
           <div className="rs8-rule-meta">
             <span className={'rs7-status rs7-status-' + rule.state.toLowerCase()}>{statusLabel(rule.state)}</span>
-            <span>{rule.action === 'CREATE_TASK' ? 'Employee tasks' : 'Report'}</span>
+            <span>{actionName(rule.action)}</span>
           </div>
+          {rule.source && <p className="rs8-rule-source">{sourceName(sources, rule.source)}</p>}
+          {rule.publishedName && rule.publishedName !== rule.name &&
+            <p className="rs8-rule-source">Published name: {rule.publishedName}</p>}
           <div className="rs8-rule-submeta"><span>{rule.publishedVersion ?
             'Published v' + rule.publishedVersion : 'Draft v' + rule.draftVersion}</span>
             <span>{ruleTime(rule.updatedAtUtc)}</span></div>
+          {rule.needsPublication && rule.publishedVersion != null &&
+            <p className="rs8-pending-publication">Draft v{rule.draftVersion} needs publication</p>}
         </li>)}
       </ul> : <div className="rs8-empty"><ClipboardList size={24} aria-hidden="true"/>
         <strong>No rules found</strong>
-        <p>{search || status !== 'ALL' ? 'Clear your search or status filter.' : 'Create a rule to start monitoring products.'}</p>
+        <p>{filtered ? 'Clear filters to broaden your search.' : 'Create a rule to start monitoring products.'}</p>
       </div>}
     </div>}
     {total > PAGE_SIZE && !error && <nav className="rs8-index-pagination" aria-label="Rule directory pages">
@@ -135,6 +182,9 @@ function UnifiedWorkspace({ hasPermission }) {
   }, [archivePage]);
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('ALL');
+  const [source, setSource] = useState('ALL');
+  const [action, setAction] = useState('ALL');
+  const [sort, setSort] = useState('RECENT');
   const [delayedSearch, setDelayedSearch] = useState('');
   const [schema, setSchema] = useState(null);
   const [list, setList] = useState(null);
@@ -154,6 +204,7 @@ function UnifiedWorkspace({ hasPermission }) {
   const deny = useCallback(() => {
     setSchema(null); setList(null); setDetail(null);
     setIndexError(new Error('Your rule access has changed. Refresh your access permissions.'));
+    editingSnapshot.current = null;setLeaveTo(null);
     setDetailError(null); setDirty(false);setDenied(true);
   },[]);
   const reload = useCallback(() => setRefresh(n => n + 1),[]);
@@ -170,22 +221,24 @@ function UnifiedWorkspace({ hasPermission }) {
     api.schema({ signal: controller.signal }).then(result => {
       if (!controller.signal.aborted) setSchema(result);
     }).catch(error => {
-      if (!controller.signal.aborted) setIndexError(error);
+      if (!controller.signal.aborted) {
+        if ([401,403].includes(error.status)) deny(); else setIndexError(error);
+      }
     });
     return () => controller.abort();
-  }, [readAllowed, denied, refresh]);
+  }, [readAllowed, denied, refresh, deny]);
 
   useEffect(() => {
     if (!readAllowed || denied) return;
     const controller = new AbortController();
     setLoadingList(true);setIndexError(null);setList(null);
-    api.list({ page, limit: PAGE_SIZE, search: delayedSearch, state: status }, { signal: controller.signal })
+    api.list({ page, limit: PAGE_SIZE, search: delayedSearch, state: status, source, action, sort }, { signal: controller.signal })
       .then(result => { if (!controller.signal.aborted) setList(result); })
       .catch(error => { if (!controller.signal.aborted) {
         if ([401,403].includes(error.status)) deny(); else setIndexError(error);
       } }).finally(() => { if (!controller.signal.aborted) setLoadingList(false); });
     return () => controller.abort();
-  }, [readAllowed, denied, page, delayedSearch, status, refresh, deny]);
+  }, [readAllowed, denied, page, delayedSearch, status, source, action, sort, refresh, deny]);
 
   useEffect(() => {
     const identity = mode === 'edit' ? ruleId : null;
@@ -235,6 +288,8 @@ function UnifiedWorkspace({ hasPermission }) {
     setDetail(null);setParams({ rule: result.id });reload();
   };
   const currentDetail = detail?.id === ruleId ? detail : null;
+  const selectStatus = value => {setStatus(value);setPage(1);};
+  const clearFilters = () => {setSearch('');setDelayedSearch('');setStatus('ALL');setSource('ALL');setAction('ALL');setSort('RECENT');setPage(1);};
   if (denied) return <section className="rs7-workspace rs8-workspace" role="alert">
     <h1>Rule access unavailable</h1>
     <p>Your permission to view or manage this rule has changed. Private previews and rule details were cleared.</p>
@@ -262,9 +317,13 @@ function UnifiedWorkspace({ hasPermission }) {
         editingSnapshot.current = null;setDirty(false);setParams(leaveTo);setLeaveTo(null);
       }}>Discard changes</button>
     </div>}
+    <RuleSummary summary={list?.summary} status={status} onStatus={selectStatus} loading={loadingList}/>
     <div className="rs8-layout">
       <RuleIndex list={list} loading={loadingList} error={indexError} page={page} search={search}
-        onSearch={setSearch} status={status} onStatus={value => {setStatus(value);setPage(1);}}
+        onSearch={setSearch} status={status} onStatus={selectStatus}
+        sources={schema?.sources || []} actions={schema?.actions || []}
+        source={source} action={action} sort={sort} onSource={value => {setSource(value);setPage(1);}}
+        onAction={value => {setAction(value);setPage(1);}} onSort={value => {setSort(value);setPage(1);}} onReset={clearFilters}
         selectedId={ruleId} onOpen={openRule} onPage={setPage} onRetry={reload}
         canManage={canManage} onCreate={newRule} onArchive={archive}/>
       <section className="rs8-canvas" aria-label="Rule workspace">
