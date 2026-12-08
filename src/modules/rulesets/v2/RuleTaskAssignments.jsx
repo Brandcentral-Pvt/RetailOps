@@ -56,8 +56,8 @@ function ChangedAssignments({changes, api, onDenied}) {
   const rows = changes.slice((page-1)*pageSize, page*pageSize);
   const sellers = useRuleOptionLabels(api, 'sellers', rows.map(row => row.sellerId), onDenied);
   return <details className="rs7-assignment-group">
-    <summary>Review assignments on existing tasks ({changes.length})</summary>
-    <p>The current employee or supervisor differs from the assignment on these open tasks. The matched items stayed on their existing tasks. No new task was created for these items.</p>
+    <summary>Seller assignments to review ({changes.length})</summary>
+    <p>These sellers now have a different employee or supervisor. Their matching items are already attached to the tasks listed below.</p>
     <ul>{rows.map(row => <li key={JSON.stringify([row.taskId,row.sellerId])}>
       <strong>{sellers.data?.[row.sellerId] || row.sellerId}</strong> · Task {row.taskId} · {row.matched} {row.matched===1?'match needs':'matches need'} review
     </li>)}</ul>

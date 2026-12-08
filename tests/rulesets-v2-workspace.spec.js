@@ -284,9 +284,9 @@ test('managers can identify reused tasks that need their employee or supervisor 
   await button(page,'Runs').click();
   await button(page,'View results').click();
   const changes=page.getByRole('region',{name:'Seller coverage'}).locator('details');
-  await expect(changes.locator('summary')).toHaveText('Review assignments on existing tasks (2)');
+  await expect(changes.locator('summary')).toHaveText('Seller assignments to review (2)');
   await changes.locator('summary').click();
-  await expect(changes).toContainText('No new task was created for these items.');
+  await expect(changes).toContainText('Their matching items are already attached to the tasks listed below.');
   await expect(changes.getByText(/Task existing-task-123/)).toHaveText('Delhi Retail · Task existing-task-123 · 2 matches need review');
   await expect(changes.getByText(/Task existing-task-456/)).toHaveText('Mumbai Retail · Task existing-task-456 · 1 match needs review');
   expect(state.calls.filter(call=>call.method!=='GET')).toEqual([]);
