@@ -50,7 +50,7 @@ function dispatchConfiguration(env) {
 
 const metadata = `
   SELECT name FROM sys.tables WHERE schema_id=SCHEMA_ID('dbo') AND
-    (name LIKE 'RulesV2%' OR name IN ('SchemaMigrations','Rulesets','RulesetExecutionLogs','SellerTaskOwners'));
+    (name LIKE 'RulesV2%' OR name IN ('SchemaMigrations','Rulesets','RulesetExecutionLogs','SellerTaskOwners','Sellers','Users'));
   SELECT t.name AS parentName, g.name FROM sys.triggers g JOIN sys.tables t ON t.object_id=g.parent_id
     WHERE t.schema_id=SCHEMA_ID('dbo') AND (t.name LIKE 'RulesV2%' OR t.name='Rulesets') AND g.is_disabled=0;
   SELECT t.name AS parentName, i.name, i.is_unique AS isUnique, i.has_filter AS hasFilter,
