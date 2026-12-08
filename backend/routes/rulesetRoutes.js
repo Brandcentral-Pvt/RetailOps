@@ -1,9 +1,7 @@
 const express = require('express');
 const router = express.Router();
-const rulesetController = require('../controllers/rulesetController');
 
 const { authenticate, requirePermission } = require('../middleware/auth');
-const validate = require('../middleware/validate');
 
 // V2 lifecycle is isolated from legacy execution until cutover.
 const v2=require('../services/rulesV2/service').makeService({...require('../database/db'),resolveAccessProfile:require('../services/accessProfileService').resolveAccessProfile});
@@ -17,6 +15,13 @@ const v2page=req=>{
  const number=(v,d)=>{if(v===undefined)return d;if(typeof v!=='string'||!/^[1-9]\d{0,5}$/.test(v))throw require('../services/rulesV2/contract').invalid('Invalid page.');return Number(v);};
  return {page:number(q.page,1),limit:number(q.limit,25)};
 };
+const v2listPage=req=>{
+ const query=req.query||{};
+ if(Object.keys(query).some(key=>!['page','limit','search','state'].includes(key)))
+   throw require('../services/rulesV2/contract').invalid('Unsupported rule list filter.');
+ const page=v2page({query:{page:query.page,limit:query.limit}});
+ return {...page,search:query.search??'',state:query.state??'ALL'};
+};
 router.get('/rulesets-v2/legacy', authenticate, v2view, v2manage, v2run((req, actorId) =>
   v2.listLegacyRules({ actorId, ...v2page(req) })));
 router.get('/rulesets-v2/legacy/:id', authenticate, v2view, v2manage, v2run((req, actorId) =>
@@ -27,7 +32,7 @@ router.post('/rulesets-v2/legacy/:id/apply', authenticate, v2view, v2manage, v2r
   v2.applyLegacyMapping({ actorId, legacyId: req.params.id, input: req.body })));
 router.get('/rulesets-v2/options/:kind', authenticate, v2view, v2run((req, actorId) =>
   v2.listOptions({ actorId, kind: req.params.kind, query: req.query })));
-router.get('/rulesets-v2/rules',authenticate,v2view,v2run((req,actorId)=>v2.list({actorId,...v2page(req)})));
+router.get('/rulesets-v2/rules',authenticate,v2view,v2run((req,actorId)=>v2.list({actorId,...v2listPage(req)})));
 router.get('/rulesets-v2/rules/:id',authenticate,v2view,v2run((req,actorId)=>v2.detail({actorId,ruleId:req.params.id})));
 router.get('/rulesets-v2/rules/:id/history',authenticate,v2view,v2run((req,actorId)=>v2.history({actorId,ruleId:req.params.id,...v2page(req)})));
 router.get('/rulesets-v2/rules/:id/versions/:version',authenticate,v2view,v2run((req,actorId)=>v2.getVersion({actorId,ruleId:req.params.id,versionNumber:/^[1-9]\d{0,9}$/.test(req.params.version)?Number(req.params.version):NaN})));
@@ -55,18 +60,25 @@ for(const [suffix,kind] of [['draft','SAVE'],['publish','PUBLISH'],['activate','
  router.post('/rulesets-v2/rules/:id/'+suffix,authenticate,v2view,v2manage,v2run((req,actorId)=>v2.mutate({actorId,ruleId:req.params.id,kind,input:req.body})));
 }
 
-router.get('/rulesets', authenticate, requirePermission('rules_view'), rulesetController.getAllRulesets);
-router.get('/rulesets-stats', authenticate, requirePermission('rules_view'), rulesetController.getRulesetStats);
-router.get('/rulesets/:id', authenticate, requirePermission('rules_view'), rulesetController.getRulesetById);
-router.post('/rulesets', authenticate, requirePermission('rules_manage'), validate('createRuleset'), rulesetController.createRuleset);
-router.put('/rulesets/:id', authenticate, requirePermission('rules_manage'), validate('updateRuleset'), rulesetController.updateRuleset);
-router.delete('/rulesets/:id', authenticate, requirePermission('rules_manage'), rulesetController.deleteRuleset);
-router.patch('/rulesets/:id/toggle', authenticate, requirePermission('rules_manage'), rulesetController.toggleRuleset);
-router.post('/rulesets/:id/execute', authenticate, requirePermission('rules_manage'), rulesetController.executeRuleset);
-router.post('/rulesets/execute-for-asins', authenticate, requirePermission('rules_manage'), rulesetController.executeAllRulesetsForAsins);
-router.post('/rulesets/:id/preview', authenticate, requirePermission('rules_view'), rulesetController.previewRuleset);
-router.get('/rulesets/:id/history', authenticate, requirePermission('rules_view'), rulesetController.getRulesetHistory);
-router.get('/rulesets/history/:logId', authenticate, requirePermission('rules_view'), rulesetController.getExecutionDetails);
-router.post('/rulesets/:id/duplicate', authenticate, requirePermission('rules_manage'), rulesetController.duplicateRuleset);
+// Legacy Rulesets writer is permanently retired. V2 owns all new rule writes,
+// previews, schedules, and task creation. Keep V2's separate, access-controlled
+// legacy archive and migration endpoints for retained historical records.
+const legacyGone=(req,res)=>res.set('Cache-Control','private, no-store').status(410).json({
+ success:false,code:'LEGACY_RULESET_RETIRED',
+ error:'The old Rulesets module is retired. Open Rulesets to manage current rules.'
+});
+router.get('/rulesets',authenticate,requirePermission('rules_view'),legacyGone);
+router.get('/rulesets-stats',authenticate,requirePermission('rules_view'),legacyGone);
+router.get('/rulesets/:id',authenticate,requirePermission('rules_view'),legacyGone);
+router.post('/rulesets',authenticate,requirePermission('rules_manage'),legacyGone);
+router.put('/rulesets/:id',authenticate,requirePermission('rules_manage'),legacyGone);
+router.delete('/rulesets/:id',authenticate,requirePermission('rules_manage'),legacyGone);
+router.patch('/rulesets/:id/toggle',authenticate,requirePermission('rules_manage'),legacyGone);
+router.post('/rulesets/:id/execute',authenticate,requirePermission('rules_manage'),legacyGone);
+router.post('/rulesets/execute-for-asins',authenticate,requirePermission('rules_manage'),legacyGone);
+router.post('/rulesets/:id/preview',authenticate,requirePermission('rules_view'),legacyGone);
+router.get('/rulesets/:id/history',authenticate,requirePermission('rules_view'),legacyGone);
+router.get('/rulesets/history/:logId',authenticate,requirePermission('rules_view'),legacyGone);
+router.post('/rulesets/:id/duplicate',authenticate,requirePermission('rules_manage'),legacyGone);
 
 module.exports = router;
