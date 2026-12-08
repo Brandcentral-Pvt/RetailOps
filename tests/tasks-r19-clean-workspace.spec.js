@@ -38,6 +38,9 @@ async function mock(page,{mode='management',enabled=true,ruleAccess=false}={}){
    const data=model(q.mode);
    data.rows=data.rows.filter(r=>(!q.search||r.title.toLowerCase().includes(q.search.toLowerCase()))&&(!q.profile||q.profile==='ALL'||r.profileKey===q.profile));
    data.pagination.total=data.rows.length;
+   data.section=q.section||'all';
+   if(!['all','queue'].includes(data.section))Object.assign(data,{actions:null,actionCounts:null,actionGroups:null,actionPagination:null});
+   if(!['all','verification'].includes(data.section))data.verification=null;
    return send(data);
   }
   if(p==='/api/tasks-workspace/r14/operations/export')return send({fileName:'r19.csv',csv:'Task ID,Status\ntask-1,ASSIGNED',count:1});
@@ -568,4 +571,35 @@ test('R37 Rulesets uses canonical published task templates and exact seller rout
  await page.route('**/api/rulesets-v2/schema',route=>route.fulfill({json:{success:true,data:{...schema,actions:['REPORT']}}}));
  await page.goto('/rule-sets?mode=new&action=create-tasks');
  await expect(page.getByRole('heading',{name:'Rule access unavailable'})).toBeVisible();
+});
+
+test('first task page defers heavy follow-up and verification projections until opened',async({page})=>{
+ const s=await mock(page,{mode:'employee'});
+ await page.goto('/tasks/my-day');
+ const root=page.getByTestId('clean-task-employee');
+ await expect(root.getByText('Private scoped task 0',{exact:true})).toBeVisible();
+ expect(s.calls.filter(c=>c.p===overview).map(c=>c.query.section)).toEqual(['workload']);
+ await root.getByRole('tab',{name:'Follow-ups',exact:true}).click();
+ await expect(root.getByText('Approved artifact delivery',{exact:true})).toBeVisible();
+ expect(s.calls.filter(c=>c.p===overview).at(-1).query.section).toBe('queue');
+ await root.getByRole('tab',{name:'Verification & readiness',exact:true}).click();
+ await expect(root.getByText('Retry',{exact:true}).first()).toBeVisible();
+ expect(s.calls.filter(c=>c.p===overview).at(-1).query.section).toBe('verification');
+ await root.getByRole('tab',{name:'Worklist',exact:true}).click();
+ await expect(root.getByText('Private scoped task 0',{exact:true})).toBeVisible();
+ await expect.poll(()=>s.calls.filter(c=>c.p===overview).at(-1)?.query.section).toBe('workload');
+});
+test('busy task reads show an actionable error and retry successfully',async({page})=>{
+ await mock(page,{mode:'employee'});
+ let fail=true;
+ await page.route('**/api/tasks-workspace/r14/operations/overview?*',async route=>{
+  if(fail){fail=false;return route.fulfill({status:503,json:{success:false,code:'TASKS_READ_BUSY',error:'Task data is busy with another operation. Please refresh shortly.'}});}
+  await route.fallback();
+ });
+ await page.goto('/tasks/my-day');
+ const root=page.getByTestId('clean-task-employee');
+ await expect(root.getByText('Current task data unavailable',{exact:true})).toBeVisible();
+ await expect(root.getByText('Task data is busy with another operation. Please refresh shortly.',{exact:true})).toBeVisible();
+ await root.getByRole('button',{name:'Retry',exact:true}).click();
+ await expect(root.getByText('Private scoped task 0',{exact:true})).toBeVisible();
 });

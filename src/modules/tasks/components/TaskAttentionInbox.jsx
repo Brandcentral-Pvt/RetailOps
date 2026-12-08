@@ -1,15 +1,15 @@
-import React,{useCallback,useEffect,useRef,useState} from 'react';
+import React,{lazy,Suspense,useCallback,useEffect,useRef,useState} from 'react';
 import {Alert,Badge,Button,Card,Empty,Modal,Space,Spin,Tag,Typography} from 'antd';
 import {Bell,RefreshCw} from 'lucide-react';
 import tasksApi from '../services/tasksApi';
 import {requestId} from '../utils/canonicalStudio';
 import {taskStamp,taskLabel} from './TaskWorkspaceUi';
-import TaskDetailModal from './TaskDetailModal';
+const TaskDetailModal=lazy(()=>import('./TaskDetailModal'));
 import './taskAttentionInbox.css';
 
 const valid=d=>d&&typeof d.enabled==='boolean'&&Array.isArray(d.events)&&typeof d.hasMore==='boolean'&&(!d.hasMore||typeof d.nextCursor==='string');
 const severity=k=>k==='SLA_ESCALATED'||k==='OVERDUE'?'red':k==='DUE_SOON'||k==='REWORK'?'orange':k==='APPROVED'?'green':'blue';
-export default function TaskAttentionInbox({onDenied}){
+export default function TaskAttentionInbox({onDenied,ready=true}){
  const [open,setOpen]=useState(false),[model,setModel]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[reading,setReading]=useState(null),[selected,setSelected]=useState(null),[older,setOlder]=useState(false);
  const sequence=useRef(0),controller=useRef(null),alive=useRef(true),ackLock=useRef(false),revoked=useRef(false);
  const load=useCallback(async(before=null)=>{
@@ -25,14 +25,21 @@ export default function TaskAttentionInbox({onDenied}){
    if(n!==sequence.current||c.signal.aborted||!alive.current)return;
    setModel(null);setError(e.message||'Task alerts unavailable.');
    if([401,403].includes(e?.status)){revoked.current=true;setSelected(null);onDenied?.();}
-  }finally{if(n===sequence.current&&!c.signal.aborted&&alive.current)setBusy(false);}
+  }finally{if(controller.current===c)controller.current=null;if(n===sequence.current&&!c.signal.aborted&&alive.current)setBusy(false);}
  },[onDenied]);
  useEffect(()=>{
-  alive.current=true;revoked.current=false;void load();
-  const refresh=()=>{if(document.visibilityState==='visible')void load();else{sequence.current++;controller.current?.abort();setModel(null);}};
-  document.addEventListener('visibilitychange',refresh);const timer=setInterval(()=>{if(document.visibilityState==='visible')void load();},60000);
-  return()=>{alive.current=false;sequence.current++;controller.current?.abort();clearInterval(timer);document.removeEventListener('visibilitychange',refresh);};
- },[load]);
+  alive.current=true;revoked.current=false;
+  return()=>{alive.current=false;sequence.current++;controller.current?.abort();controller.current=null;};
+ },[]);
+ useEffect(()=>{
+  // Keep the initial task read ahead of optional alert polling.
+  const refresh=()=>{if((ready||open)&&document.visibilityState==='visible'&&!controller.current&&!ackLock.current)void load();};
+  const initial=ready?setTimeout(refresh,1500):null;
+  const visible=()=>{if(document.visibilityState==='visible')refresh();else{sequence.current++;controller.current?.abort();controller.current=null;setModel(null);setBusy(false);}};
+  document.addEventListener('visibilitychange',visible);
+  const timer=setInterval(refresh,90000);
+  return()=>{clearTimeout(initial);clearInterval(timer);document.removeEventListener('visibilitychange',visible);};
+ },[load,ready,open]);
  async function acknowledge(event){
   if(ackLock.current||revoked.current||event.read)return;
   ackLock.current=true;setReading(event.id);setError('');
@@ -49,7 +56,7 @@ export default function TaskAttentionInbox({onDenied}){
  const unread=!older?(model?.events||[]).filter(e=>!e.read).length:0;
  function openAlert(event){if(event.canOpen&&['employee','review','management'].includes(event.mode)){setOpen(false);setSelected({taskId:event.taskId,mode:event.mode});}}
  return <>
-  <Badge count={unread} size="small" overflowCount={25}><Button aria-label="Task alerts" icon={<Bell size={15}/>} onClick={()=>{setOpen(true);void load();}}>Task alerts</Button></Badge>
+  <Badge count={unread} size="small" overflowCount={25}><Button aria-label="Task alerts" icon={<Bell size={15}/>} onClick={()=>{setOpen(true);if(!controller.current)void load();}}>Task alerts</Button></Badge>
   {open&&<Modal open title="Task alerts" centered width={680} onCancel={()=>setOpen(false)} footer={null} destroyOnHidden styles={{body:{maxHeight:'min(70vh, 650px)',overflowY:'auto'}}}>
    <div className="r26-alerts" data-testid="task-attention-inbox">
     <div className="r26-alert-toolbar"><Typography.Text type="secondary">{older?'Older alerts':'Recent alerts for your account only'}{model?' · '+model.events.filter(e=>!e.read).length+' unread on this page':''}</Typography.Text><Button aria-label="Refresh task alerts" icon={<RefreshCw size={15}/>} loading={busy} onClick={()=>void load()}>Refresh</Button></div>
@@ -67,6 +74,6 @@ export default function TaskAttentionInbox({onDenied}){
     {older&&<Button onClick={()=>void load()}>Back to recent alerts</Button>}
    </div>
   </Modal>}
-  {selected&&<TaskDetailModal taskId={selected.taskId} mode={selected.mode} onClose={()=>{setSelected(null);void load();}} onChanged={()=>void load()}/>}
+  {selected&&<Suspense fallback={<p role="status">Loading task details…</p>}><TaskDetailModal taskId={selected.taskId} mode={selected.mode} onClose={()=>{setSelected(null);void load();}} onChanged={()=>void load()}/></Suspense>}
  </>;
 }

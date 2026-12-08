@@ -17,7 +17,7 @@ const run=fn=>async(req,res)=>{
  }
 };
 function filters(req){
- const q=req.query||{},allowed=['mode','profile','bucket','queue','search','sellerId','page','limit','actionPage','actionLimit'];
+ const q=req.query||{},allowed=['mode','profile','bucket','queue','search','sellerId','page','limit','actionPage','actionLimit','section'];
  if(Object.keys(q).some(k=>!allowed.includes(k)||typeof q[k]!=='string'))throw invalid('Invalid operational query.');
  const out={...q};
  for(const k of ['page','limit','actionPage','actionLimit'])if(out[k]!==undefined){

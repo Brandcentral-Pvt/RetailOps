@@ -6,7 +6,7 @@ const r25Scope=require('./r25Scope');
 const routing=require('./r25RoutingPolicy');
 const performance=require('./r12PerformancePolicy');
 const {makeAccess,assertCapability,grant}=require('./currentAccess');
-const {makePersistence,error,invalid,missing}=require('./corePersistence');
+const {makePersistence,makeTaskReadPersistence,error,invalid,missing}=require('./corePersistence');
 const {makeControl}=require('../taskRuntimeControl');
 const {MIGRATION,GUARDS,INDEXES}=require('../../migrations/145_tasks_attention');
 const enabled=()=>process.env.TASKS_R26_ATTENTION_ENABLED==='true';
@@ -14,7 +14,8 @@ const idValue=v=>{
  if(typeof v!=='string'||!/^[1-9][0-9]{0,18}$/.test(v)||BigInt(v)>9223372036854775807n)throw invalid('Invalid task alert identity.');
  return v;
 };
-function makeAttention({sql,getPool,resolveAccessProfile,security,explicitSeller,control,clock=()=>new Date(),isEnabled=enabled,env=process.env}){
+function makeAttention({sql,getPool,getTaskWorkspaceReadPool,resolveAccessProfile,security,explicitSeller,control,clock=()=>new Date(),isEnabled=enabled,env=process.env}){
+ const readDb=makeTaskReadPersistence({sql,getPool,getTaskWorkspaceReadPool});
  const db=makePersistence({sql,getPool}),access=makeAccess({sql,resolveAccessProfile,security,explicitSeller,id:contracts.id});
  const runtime=control||makeControl({sql,getPool,isEnabled:()=>true});
  async function schema(tx){
@@ -91,7 +92,7 @@ function makeAttention({sql,getPool,resolveAccessProfile,security,explicitSeller
  async function list({actorId,before=null,limit=25}){
   if(before!==null)idValue(before);
   if(!Number.isSafeInteger(limit)||limit<1||limit>50)throw invalid('Choose a task alert page size from 1 to 50.');
-  return db.transaction(async tx=>{
+  return readDb.transaction(async tx=>{
    const user=await actor(tx,actorId);
    if(!isEnabled())return {enabled:false,events:[],nextCursor:null,hasMore:false};
    await schema(tx);

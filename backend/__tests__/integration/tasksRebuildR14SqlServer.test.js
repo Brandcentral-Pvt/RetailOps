@@ -139,6 +139,24 @@ suite('R14 consolidated operational scope on real SQL Server',()=>{
    expect(view.counts.total).toBe(18);expect(view.rows).toHaveLength(18);expect(view.rows.some(r=>r.id==='old')).toBe(false);
    expect(view.verification).toEqual([]);
  });
+ test('first-load worklist omits deferred sections and all projections retain the same authorized scope',async()=>{
+   const filters={actorId:'worker',mode:'employee',limit:5};
+   const whole=await svc.overview(filters);
+   const first=await svc.overview({...filters,section:'workload'});
+   expect(first.section).toBe('workload');
+   expect(first.rows).toEqual(whole.rows);expect(first.counts).toEqual(whole.counts);
+   expect(first.pagination).toEqual(whole.pagination);expect(first.profiles).toEqual(whole.profiles);
+   expect(first.actions).toBeNull();expect(first.actionCounts).toBeNull();
+   expect(first.actionPagination).toBeNull();expect(first.verification).toBeNull();
+   const queue=await svc.overview({...filters,section:'queue'});
+   expect(queue.rows).toEqual(whole.rows);expect(queue.actions).toEqual(whole.actions);
+   expect(queue.actionCounts).toEqual(whole.actionCounts);expect(queue.verification).toBeNull();
+   const jobs=await svc.overview({...filters,section:'verification'});
+   expect(jobs.verification).toEqual(whole.verification);expect(jobs.actions).toBeNull();
+   const foreign=await svc.overview({...filters,section:'queue',sellerId:'s2'});
+   expect(foreign.counts.total).toBe(0);expect(foreign.rows).toEqual([]);expect(foreign.actions).toEqual([]);
+   await expect(svc.overview({...filters,section:'unbounded'})).rejects.toHaveProperty('status',400);
+ });
  test('R36 resolves current worklist names after scoped pagination and preserves grouped seller privacy',async()=>{
    const admin=await svc.overview({actorId:'admin',mode:'management',limit:100});
    const single=admin.rows.find(r=>r.id===ids.get('BUY_BOX_RECOVERY'));
