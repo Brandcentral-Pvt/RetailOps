@@ -152,6 +152,11 @@ function countsSql(legacyInstalled) {
     (SELECT COUNT(*) FROM dbo.RulesV2LegacyActiveRuns a JOIN dbo.RulesV2LegacyCutovers c
       ON c.LegacyRuleId=a.LegacyRuleId) AS writersOnRetiredRules,
     (SELECT COUNT(*) FROM dbo.RulesV2Bindings WHERE Enabled=1 AND Kind='SCHEDULE') AS enabledSchedules,
+    (SELECT COUNT(*) FROM dbo.RulesV2Bindings WHERE Enabled=1 AND Kind='SCHEDULE'
+       AND JSON_VALUE(ConfigJson,'$.endDate') IS NULL) AS ongoingSchedules,
+    (SELECT COUNT(*) FROM dbo.RulesV2Bindings WHERE Enabled=1 AND Kind='SCHEDULE'
+       AND JSON_VALUE(ConfigJson,'$.endDate') IS NOT NULL) AS finiteSchedules,
+    (SELECT COUNT(*) FROM dbo.RulesV2Bindings WHERE Enabled=1 AND PlanFailureCode IS NOT NULL) AS planningErrors,
     (SELECT COUNT(*) FROM dbo.RulesV2Bindings WHERE Enabled=1 AND Kind='POST_SYNC') AS enabledPostSync;`;
 }
 
