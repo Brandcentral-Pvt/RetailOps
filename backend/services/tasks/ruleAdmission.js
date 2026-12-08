@@ -77,7 +77,7 @@ function makeRuleAdmission({ sql, manager, version, getCalendar, runtime, routes
 
   function candidatesForSeller(state, sellerId, options) {
     const { tx, user, target } = state;
-    return routes(tx, user, [sellerId], target.profile, target.definition, options);
+    return routes(tx, user, [sellerId], target.profile, target.definition, { ...options, ruleTask: true });
   }
 
   async function inspectRouting(tx, { actorId, versionId, prepared, sellerIds }, planAssignment) {
