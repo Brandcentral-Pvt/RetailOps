@@ -9,6 +9,7 @@ const { receiptFor, taskOptions } = require('./actions');
 
 const MAX = 50000;
 const SAMPLE = 100;
+const PREVIEW_MAX = 500;
 const identity = 'a.Id AS catalogId, a.SellerId AS sellerId, a.AsinCode AS asin, a.Sku AS sku, s.Name AS sellerName';
 const scope = `
   FROM dbo.Asins a
@@ -39,7 +40,7 @@ function conditionFields(condition, fields = new Set()) {
   return fields;
 }
 
-async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields) {
+async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields, preview = false) {
   const adapter = byKey.get(config.source);
   const dates = resolveDates(config, now);
   const request = () => tx.request().input('ids', sql.NVarChar(sql.MAX), JSON.stringify(config.sellerIds));
@@ -55,10 +56,12 @@ async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields) {
   }
   // Both reads run in the caller's serializable transaction. Check the portfolio limit
   // before asking the source to aggregate any facts or build the preview sample.
+  // In preview mode only a bounded sample is loaded so the UI stays responsive.
+  const limit = preview ? PREVIEW_MAX : MAX + 1;
   const { recordset: rows } = await request().query(`
-    SELECT TOP (${MAX + 1}) ${columns.join(', ')}
+    SELECT TOP (${limit}) ${columns.join(', ')}
     ${scope} ORDER BY a.SellerId, a.Id;`);
-  if (rows.length > MAX) throw invalid(config.sellerScope === 'ALL_ASSIGNED'
+  if (!preview && rows.length > MAX) throw invalid(config.sellerScope === 'ALL_ASSIGNED'
     ? 'The assigned sellers have more than 50,000 eligible catalog rows. Use Selected sellers to split this rule into smaller portfolios.'
     : 'Portfolio exceeds the 50000-row evaluation limit. Split the seller selection.');
   const byId = new Map();
@@ -126,7 +129,7 @@ async function preview(tx, sql, config, now = Date.now(), matchedBySeller) {
       if (sample.length < SAMPLE) sample.push(row);
       if (matchedBySeller) matchedBySeller.set(row.sellerId, (matchedBySeller.get(row.sellerId) || 0) + 1);
     }
-  });
+  }, undefined, true);
   return { ...counts, sample, sampleLimit: SAMPLE, ...metadata };
 }
 
