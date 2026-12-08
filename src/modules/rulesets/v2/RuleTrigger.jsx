@@ -69,7 +69,7 @@ function Occurrences({ api, ruleId, generation, onAccessDenied, onOpenRun }) {
   </section>;
 }
 
-function ScheduleFields({ form, setForm, api, savedCalendar, maxDays, onAccessDenied }) {
+function ScheduleFields({ form, setForm, api, savedCalendar, onAccessDenied }) {
   const [page, setPage] = useState(1);
   const [retry, setRetry] = useState(0);
   const request = useCallback(options => api.calendars(page, 25, options), [api, page]);
@@ -152,7 +152,7 @@ function TriggerForm({ api, rule, binding, capabilities, canSchedule, canUseSync
     </select></label>
     {form.kind === 'POST_SYNC' ? <p className="rs7-note">A completed catalog sync starts a run for the published rule's seller. Failed and partial syncs are skipped.</p> :
       <ScheduleFields api={api} form={form} setForm={setForm} savedCalendar={calendar.data}
-        maxDays={capabilities.maxCalendarDays} onAccessDenied={onAccessDenied}/>}
+        onAccessDenied={onAccessDenied}/>}
     {calendar.error && <p role="alert" className="rs7-error">{calendar.error.message}</p>}
     {error && <p role="alert" className="rs7-error">{error}</p>}
     <div className="rs7-actions">
