@@ -1,4 +1,6 @@
 .rs7-workspace {
+  box-sizing: border-box;
+  width: 100%;
   max-width: 1280px;
   min-width: 0;
   margin: 0 auto;
@@ -59,6 +61,7 @@
 .rs7-rules-table :is(td,th):first-child { padding-left: 20px; }
 .rs7-rules-table td { vertical-align: middle; }
 .rs7-rules-table td:first-child { width: 43%; overflow-wrap: anywhere; }
+.rs7-mobile-updated { display: none; }
 .rs7-rule-name { font-weight: 650; }
 .rs7-status { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 99px; background: var(--bc-surface-muted); color: var(--bc-text-secondary); font-size: 12px; font-weight: 600; }
 .rs7-status::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
@@ -94,6 +97,7 @@
   .rs7-rules-table :is(td,th) { padding: 10px 8px; }
   .rs7-rules-table :is(td,th):first-child { padding-left: 12px; }
   .rs7-rules-table :is(td,th):last-child { display: none; }
+  .rs7-mobile-updated { display: block; color: var(--bc-text-body); font-size: 12px; margin-top: 4px; }
   .rs7-list-head { padding: 14px 12px; }
   .rs7-related { gap: 10px 16px; }
 }

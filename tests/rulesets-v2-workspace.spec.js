@@ -131,6 +131,7 @@ async function fitsViewport(page) {
     return {left:bounds.left,right:bounds.right,viewport:document.documentElement.clientWidth,
       page:document.documentElement.scrollWidth};
   });
+  if (width.viewport >= 1200) expect(width.right - width.left).toBeGreaterThan(800);
   expect(width.left).toBeGreaterThanOrEqual(-1);
   expect(width.right).toBeLessThanOrEqual(width.viewport+1);
   expect(width.page).toBeLessThanOrEqual(width.viewport+1);
@@ -169,6 +170,7 @@ test('desktop author chooses sellers, groups and a template, previews, and retri
   await expect(page.getByText('Showing 1 of 1 matching products.')).toBeVisible();
   await fitsViewport(page);
   await checkAccessibility(page);
+  await page.getByRole('heading',{name:'Create rule',exact:true}).scrollIntoViewIfNeeded();
   await page.screenshot({path:testInfo.outputPath('desktop-rule-editor.png'),fullPage:true});
   await button(page,'Save draft').click();
   await button(page,'Retry same save').click();
@@ -305,6 +307,30 @@ test('a second manager pausing a rule invalidates an open trigger approval',asyn
   await expect(button(page,'Set up automatic runs')).toHaveCount(0);
   expect(requests(state,'/trigger','PUT')).toHaveLength(1);
   expect(state.binding).toBeNull();
+});
+
+test('returning to an unchanged trigger preserves review and a replaced trigger requires a fresh review',async({page})=>{
+  const state=await mockApi(page);
+  await page.goto('/rule-sets?rule=rule-1');
+  await button(page,'Automation').click();
+  await button(page,'Set up automatic runs').click();
+  await button(page,'Review trigger').click();
+  async function returnToTab() {
+    const refreshed=page.waitForResponse(r=>r.url().endsWith('/rule-1/trigger') && r.request().method()==='GET');
+    await page.evaluate(()=>{
+      window.dispatchEvent(new Event('blur'));
+      window.dispatchEvent(new Event('focus'));
+    });
+    await refreshed;
+  }
+  await returnToTab();
+  await expect(button(page,'Approve trigger')).toBeVisible();
+  state.binding={enabled:true,version:1,generation:1,config:{kind:'POST_SYNC'}};
+  await returnToTab();
+  await expect(button(page,'Approve trigger')).toHaveCount(0);
+  await expect(button(page,'Change trigger')).toBeVisible();
+  await expect(page.getByText(/Another manager changed this trigger/)).toBeVisible();
+  expect(requests(state,'/trigger','PUT')).toHaveLength(0);
 });
 
 test('a read-only user can inspect a run and loses access to loaded evidence on revocation',async({page})=>{

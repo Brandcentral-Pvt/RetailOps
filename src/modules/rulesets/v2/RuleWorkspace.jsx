@@ -24,7 +24,8 @@ function RuleList({ data, page, goPage }) {
       <table className="rs7-table rs7-rules-table"><caption className="rs7-sr-only">Saved rules</caption>
         <thead><tr><th scope="col">Rule name</th><th scope="col">Status</th><th scope="col">Version</th><th scope="col">Last updated</th></tr></thead>
         <tbody>{rules.map(rule => <tr key={rule.id}>
-          <td><Link className="rs7-rule-name" to={searchFor(rule.id)}>{rule.name}</Link></td>
+          <td><Link className="rs7-rule-name" to={searchFor(rule.id)}>{rule.name}</Link>
+            <small className="rs7-mobile-updated">Updated {ruleTime(rule.updatedAtUtc)}</small></td>
           <td><span className={'rs7-status rs7-status-' + rule.state.toLowerCase()}>{statusLabel(rule.state)}</span></td>
           <td>{rule.publishedVersion ? 'Published v' + rule.publishedVersion : 'Draft v' + rule.draftVersion}
             {rule.publishedVersion && rule.draftVersion !== rule.publishedVersion ? <small className="rs7-meta">Draft v{rule.draftVersion}</small> : null}</td>

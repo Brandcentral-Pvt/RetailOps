@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { revalidateWhenVisible } from './revalidateWhenVisible.mjs';
 import { FREQUENCIES, WEEKDAYS, approvalPayload, newTriggerForm, occurrenceReason,
   selectCalendar, supportsSellerSync, triggerDescription } from './ruleTriggerModel.mjs';
 
@@ -14,15 +15,23 @@ function useRead(request, onDenied, revision = 0) {
   const [result, setResult] = useState(null);
   useEffect(() => {
     if (!request) return;
-    const controller = new AbortController();
-    request({ signal: controller.signal }).then(data => {
-      if (!controller.signal.aborted) setResult({ request, revision, data });
-    }).catch(error => {
-      if (controller.signal.aborted) return;
-      setResult({ request, revision, error });
-      if ([401, 403].includes(error.status)) onDenied?.(error);
-    });
-    return () => controller.abort();
+    let controller;
+    async function refresh() {
+      controller?.abort();
+      controller = new AbortController();
+      const { signal } = controller;
+      try {
+        const data = await request({ signal });
+        if (!signal.aborted) setResult({ request, revision, data });
+      } catch (error) {
+        if (signal.aborted) return;
+        setResult({ request, revision, error });
+        if ([401, 403].includes(error.status)) onDenied?.(error);
+      }
+    }
+    void refresh();
+    const unsubscribe = revalidateWhenVisible(refresh);
+    return () => { unsubscribe(); controller.abort(); };
   }, [request, onDenied, revision]);
   return request && result?.request === request && result.revision === revision ? result : {};
 }
@@ -159,7 +168,7 @@ function TriggerPanel({ rule, schema, api, onAccessDenied, onRuleChanged, canSch
   const schedule = canSchedule && capabilities.kinds.includes('SCHEDULE');
   const sync = supportsSellerSync(rule, capabilities);
   const [refresh, setRefresh] = useState(0);
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(null);
   const [confirmation, setConfirmation] = useState(null);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState('');
@@ -178,16 +187,19 @@ function TriggerPanel({ rule, schema, api, onAccessDenied, onRuleChanged, canSch
   const get = useCallback(options => api.getTrigger(rule.id, options), [api, rule.id]);
   const read = useRead(get, onAccessDenied, refresh);
   const binding = read.data?.binding;
+  const generation = binding?.generation ?? 0;
+  const changed = Boolean(read.data && ((editing && editing.generation !== generation) ||
+    (confirmation && confirmation.payload.expectedGeneration !== generation)));
   const calendarId = binding?.config.calendarId;
   const getCalendar = useCallback(options => api.calendar(calendarId, options), [api, calendarId]);
   // Managers can inspect/stop an existing trigger independently of calendar administration.
   const calendar = useRead(schedule && calendarId ? getCalendar : null, onAccessDenied, refresh);
   function reload() {
-    setEditing(false); setConfirmation(null); setError(''); setFeedback(''); setRefresh(n => n + 1);
+    setEditing(null); setConfirmation(null); setError(''); setFeedback(''); setRefresh(n => n + 1);
   }
 
   async function commit() {
-    if (!confirmation || pending.current || !read.data) return;
+    if (!confirmation || pending.current || !read.data || changed) return;
     const operation = confirmation;
     const scope = guard.current;
     if (!scope || scope.signal.aborted) return;
@@ -199,18 +211,18 @@ function TriggerPanel({ rule, schema, api, onAccessDenied, onRuleChanged, canSch
       else await api.setTrigger(rule.id, operation.payload, options);
       if (scope.signal.aborted) return;
       setFeedback(operation.kind === 'stop' ? 'Automatic runs stopped.' : 'Trigger approved.');
-      setEditing(false); setConfirmation(null); setRefresh(n => n + 1);
+      setEditing(null); setConfirmation(null); setRefresh(n => n + 1);
     } catch (e) {
       if (scope.signal.aborted) return;
       setConfirmation(null);
       if ([401, 403].includes(e.status)) {
-        setEditing(false); setRefresh(n => n + 1); onAccessDenied?.(e);
+        setEditing(null); setRefresh(n => n + 1); onAccessDenied?.(e);
       } else if (e.status === 400) {
         setError(e.message);
       } else {
         // A timed-out write may have committed. Reload the generation before
         // offering another approval, and never automatically resend a mutation.
-        setEditing(false); setRefresh(n => n + 1);
+        setEditing(null); setRefresh(n => n + 1);
         if (e.status === 409) onRuleChanged?.();
         setError(e.status === 409 ? e.message + ' Review the current rule and trigger before trying again.'
           : 'The change could not be confirmed. Check the saved trigger before trying again.');
@@ -231,7 +243,8 @@ function TriggerPanel({ rule, schema, api, onAccessDenied, onRuleChanged, canSch
     {read.error && <p role="alert" className="rs7-error">{read.error.message}</p>}
     {!read.data && !read.error && <p role="status">Loading trigger…</p>}
     {feedback && <p role="status">{feedback}</p>}
-    {error && <p role="alert" className="rs7-error">{error}</p>}
+    {changed ? <p role="alert" className="rs7-error">Another manager changed this trigger. Review its current settings before approving changes.</p>
+      : error && <p role="alert" className="rs7-error">{error}</p>}
     {read.data && <>
       {!read.data.dispatchEnabled && <p className="rs7-note">Automatic dispatch is switched off. Approved triggers can run when your administrator enables it.</p>}
       {binding?.enabled ? <>
@@ -244,16 +257,16 @@ function TriggerPanel({ rule, schema, api, onAccessDenied, onRuleChanged, canSch
       {calendar.error && <p role="alert" className="rs7-error">{calendar.error.message}</p>}
       {!active && <p className="rs7-note">Publish and activate the rule to approve an automatic trigger.</p>}
       {active && !canApprove && <p className="rs7-note">A business calendar requires Tasks management access. After-sync runs require one Amazon India seller and the Amazon catalog source.</p>}
-      {!editing && !confirmation && <div className="rs7-actions">
-        {canApprove && <button type="button" onClick={() => { setEditing(true); setFeedback(''); setError(''); }}>
+      {((!editing && !confirmation) || changed) && <div className="rs7-actions">
+        {canApprove && <button type="button" onClick={() => { setConfirmation(null); setEditing({ generation }); setFeedback(''); setError(''); }}>
           {binding?.enabled ? 'Change trigger' : 'Set up automatic runs'}</button>}
-        {binding?.enabled && <button type="button" onClick={() => { setConfirmation({ kind: 'stop', payload: { expectedGeneration: binding.generation } }); setError(''); setFeedback(''); }}>Stop trigger</button>}
+        {binding?.enabled && <button type="button" onClick={() => { setEditing(null); setConfirmation({ kind: 'stop', payload: { expectedGeneration: binding.generation } }); setError(''); setFeedback(''); }}>Stop trigger</button>}
       </div>}
-      {editing && <div hidden={Boolean(confirmation)}>
+      {editing && !changed && <div hidden={Boolean(confirmation)}>
         <TriggerForm rule={rule} binding={binding} capabilities={capabilities} api={api} canSchedule={schedule} canUseSync={sync}
-          onAccessDenied={onAccessDenied} onReview={setConfirmation} onCancel={() => setEditing(false)}/>
+          onAccessDenied={onAccessDenied} onReview={setConfirmation} onCancel={() => setEditing(null)}/>
       </div>}
-      {confirmation && <div className="rs7-confirm" role="group" aria-label={confirmation.kind === 'stop' ? 'Confirm stop' : 'Confirm trigger approval'}>
+      {confirmation && !changed && <div className="rs7-confirm" role="group" aria-label={confirmation.kind === 'stop' ? 'Confirm stop' : 'Confirm trigger approval'}>
         <h4 tabIndex={-1} ref={confirmationTitle}>{confirmation.kind === 'stop' ? 'Stop this trigger?' : 'Approve this trigger?'}</h4>
         {review && <>
           <p>{triggerDescription(review, confirmation.calendar)} for published version {rule.published.version}.</p>
