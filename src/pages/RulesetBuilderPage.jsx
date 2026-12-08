@@ -53,9 +53,9 @@ const RulesetBuilder = ({ rulesetId }) => {
   const historyRequested = searchParams.get('history') === '1';
   const [messageApi, msgCtx] = antdMessage.useMessage();
 
-  const [loading, setLoading] = useState(!!rulesetId);
-  const [loadError, setLoadError] = useState('');
   const [loadAttempt, setLoadAttempt] = useState(0);
+  const [definitionRead, setDefinitionRead] = useState(null);
+  const readKey = JSON.stringify([rulesetId, historyRequested, loadAttempt]);
   const [saving, setSaving] = useState(false);
   const [executing, setExecuting] = useState(false);
 
@@ -107,8 +107,6 @@ const RulesetBuilder = ({ rulesetId }) => {
   useEffect(() => {
     if (rulesetId) {
       let current = true;
-      setLoading(true);
-      setLoadError('');
       rulesetApi.getById(rulesetId).then(res => {
         if (!current) return;
         if (res?.success && res.data) {
@@ -150,17 +148,17 @@ const RulesetBuilder = ({ rulesetId }) => {
             emailOnRun: d.emailOnRun || false,
             emailAddress: d.emailAddress || '',
           });
+          setDefinitionRead({ key:readKey });
           if (historyRequested) { setShowHistoryDrawer(true); void loadHistory(); }
         } else {
-          setLoadError(res?.message || 'Ruleset not found.');
+          setDefinitionRead({ key:readKey, error:res?.message || 'Ruleset not found.' });
         }
       }).catch((e) => {
-        if (current) setLoadError(e?.message || 'Failed to load ruleset.');
-      })
-        .finally(() => { if (current) setLoading(false); });
+        if (current) setDefinitionRead({ key:readKey, error:e?.message || 'Failed to load ruleset.' });
+      });
       return () => { current = false; };
     }
-  }, [rulesetId, historyRequested, loadHistory, loadAttempt]);
+  }, [rulesetId, historyRequested, loadHistory, readKey]);
 
   const handleSave = useCallback(async () => {
     if (!ruleset.name.trim()) { messageApi.warning('Please enter a ruleset name'); return; }
@@ -391,10 +389,10 @@ const RulesetBuilder = ({ rulesetId }) => {
     catch { return dateStr; }
   };
 
-  if (loading) return <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '60vh' }}><Spin size="large" /></div>;
-  if (loadError) return <main className="rs7-workspace">
+  if (rulesetId && definitionRead?.key !== readKey) return <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '60vh' }}><Spin size="large" /></div>;
+  if (definitionRead?.error) return <main className="rs7-workspace">
     <Link className="rs7-back" to="/rule-sets?view=asin-rules"><ArrowLeft size={16}/> Back to ASIN rules</Link>
-    <section className="rs7-section" role="alert"><h1>Could not load ruleset</h1><p>{loadError}</p>
+    <section className="rs7-section" role="alert"><h1>Could not load ruleset</h1><p>{definitionRead.error}</p>
       <button type="button" onClick={() => setLoadAttempt(n => n + 1)}>Retry</button>
     </section>
   </main>;
