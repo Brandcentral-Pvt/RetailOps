@@ -160,18 +160,35 @@ export default function RuleDetail({ rule, schema, canManage, api, onEdit, onCha
 
   if (denied) return <p role="alert" className="rs7-error">You no longer have access to this rule.</p>;
   const sections = ['Overview', ...(children && canManage ? ['Automation'] : []), 'Runs', 'Change history'];
+  const commands = allowedCommands(rule);
+  const primary = commands.includes('publish') ? 'publish' : commands.includes('activate') ? 'activate' : commands.includes('run') ? 'run' : null;
+  const published = rule.published;
+  const latestDraftPending = rule.draftVersion !== rule.publishedVersion;
+  const source = schema.sources.find(item=>item.key === (published || rule.draft).config.source);
   const jumpTo = name => {
     const targets = { Overview: overviewRef, Automation: automationRef, Runs: runsRef, 'Change history': historyRef };
     targets[name]?.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
   return <section className="rs7-detail" aria-label="Rule details">
-    <div className="rs7-detail-heading"><div><h2>{rule.draft.config.name}</h2>
-      <span className={'rs7-status rs7-status-' + rule.state.toLowerCase()}>{statusLabel(rule.state)}</span></div>
-      {canManage && <div className="rs7-actions">
-        <button type="button" disabled={busy || Boolean(pending)} onClick={onEdit}>Edit draft</button>
-        {allowedCommands(rule).map(kind => <button key={kind} type="button" disabled={busy || Boolean(pending)}
-          onClick={() => prepare(kind)}>{actions[kind].label}</button>)}
-      </div>}
+    <div className="rs16-detail-top">
+      <div className="rs7-detail-heading">
+        <div><div className="rs16-detail-eyebrow">Saved rule {source ? '· '+source.label : ''}</div><h2>{rule.draft.config.name}</h2>
+          <span className={'rs7-status rs7-status-' + rule.state.toLowerCase()}>{statusLabel(rule.state)}</span></div>
+        {canManage && <div className="rs7-actions rs16-detail-actions">
+          <button type="button" disabled={busy || Boolean(pending)} onClick={onEdit}>Edit draft</button>
+          {commands.map(kind => <button key={kind} type="button" disabled={busy || Boolean(pending)}
+            className={kind===primary?'rs7-primary':kind==='pause'?'rs7-button-danger':undefined}
+            onClick={() => prepare(kind)}>{actions[kind].label}</button>)}
+        </div>}
+      </div>
+      <dl className="rs16-lifecycle" aria-label="Publication status">
+        <div><dt>Latest draft</dt><dd>v{rule.draftVersion}</dd></div>
+        <div><dt>Published version</dt><dd>{rule.publishedVersion?'v'+rule.publishedVersion:'Not published'}</dd></div>
+        <div><dt>Execution</dt><dd>{rule.state==='ACTIVE'&&rule.publishedVersion?'Uses published v'+rule.publishedVersion:'Not active'}</dd></div>
+      </dl>
+      {latestDraftPending && <p className="rs16-publication-note">{rule.publishedVersion
+        ? 'Draft changes are not live. Runs use the published version until you publish and activate the new version.'
+        : 'Publish the draft and activate the rule before running it.'}</p>}
     </div>
     {canManage && pending && <div className="rs7-confirm" role="group" aria-label={actions[pending.kind].label + ' confirmation'}>
       <p>{pending.description}</p>
@@ -194,14 +211,12 @@ export default function RuleDetail({ rule, schema, canManage, api, onEdit, onCha
       {typeof children === 'function' ? children(openRun) : children}
     </div>}
     <div className="rs8-section" ref={runsRef} aria-label="Runs section">
-      <h3>Runs</h3>
       {runId ? <RunResult key={runId} rule={rule} runId={runId} schema={schema} api={api}
         canManage={canManage && !busy && !pending} onRetry={body => prepare('retry', body)}
         sellerNames={sellerNames} onDenied={clearPrivate} onBack={() => setRunId(null)} revision={serial}/>
         : <RuleRuns rule={rule} api={api} onDenied={clearPrivate} onOpenRun={openRun} revision={serial}/>}
     </div>
     <div className="rs8-section" ref={historyRef} aria-label="Change history section">
-      <h3>Change history</h3>
       <RuleHistory rule={rule} schema={schema} api={api} sellerNames={sellerNames}
         templateNames={templateNames} onDenied={clearPrivate}/>
     </div>

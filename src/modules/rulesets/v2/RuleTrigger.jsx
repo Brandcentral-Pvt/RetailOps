@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { revalidateWhenVisible } from './revalidateWhenVisible.mjs';
+import { automationLabel } from './ruleExperience.mjs';
 import { FREQUENCIES, WEEKDAYS, approvalPayload, newTriggerForm, occurrenceReason,
   selectCalendar, supportsSellerSync, triggerDescription } from './ruleTriggerModel.mjs';
 
@@ -56,7 +57,7 @@ function Occurrences({ api, ruleId, generation, onAccessDenied, onOpenRun }) {
       <tbody>{rows.map(row => <tr key={row.id}>
         <td><time dateTime={row.atUtc}>{dateFormat.format(new Date(row.atUtc))}</time>
           {row.eventId && <small className="rs7-meta">Seller sync {row.eventId}</small>}</td>
-        <td>{statusLabel[row.status] || row.status}{row.failureCode && <small className="rs7-meta">{occurrenceReason(row.failureCode)}</small>}</td>
+        <td><span className={'rs16-tag rs16-tag-'+(row.status==='SUCCEEDED'?'success':['FAILED','MISSED'].includes(row.status)?'warning':row.status==='RUNNING'?'info':'neutral')}>{statusLabel[row.status] || row.status}</span>{row.failureCode && <small className="rs7-meta">{occurrenceReason(row.failureCode)}</small>}</td>
         <td>{row.attempts}</td>
         <td>{row.runId ? (onOpenRun ? <button type="button" onClick={() => onOpenRun(row.runId)}>View run</button> : row.runId) : 'No run'}</td>
       </tr>)}</tbody>
@@ -235,8 +236,10 @@ function TriggerPanel({ rule, schema, api, onAccessDenied, onRuleChanged, canSch
   const canApprove = active && (schedule || sync);
   const config = binding?.config;
   const review = confirmation?.payload.trigger;
+  const automation = automationLabel(read.data,calendar.data);
   return <section className="rs7-panel" aria-label="Automatic runs">
-    <div className="rs7-section-head"><h3>Automatic runs</h3>
+    <div className="rs7-section-head rs16-trigger-heading"><div><h3>Automatic runs</h3>
+      {read.data && <span className={'rs16-tag rs16-tag-'+automation.tone}>{automation.label}</span>}</div>
       <button type="button" disabled={busy} onClick={reload}>Refresh automatic runs</button>
     </div>
     {read.error && <p role="alert" className="rs7-error">{read.error.message}</p>}
@@ -272,6 +275,7 @@ function TriggerPanel({ rule, schema, api, onAccessDenied, onRuleChanged, canSch
           <p>{triggerDescription(review, confirmation.calendar)} for published version {rule.published.version}.</p>
           {review.kind === 'SCHEDULE' && <p>{confirmation.calendar.name} · Starts {review.startDate} · Continues until an authorized person stops this trigger · {review.graceMinutes} minutes allowed for a late start.</p>}
           {rule.published.config.action === 'CREATE_TASK' && <p>Each run can assign employee tasks for matching products.</p>}
+          {(rule.published.config.action === 'SEND_ALERT'||rule.published.config.task?.notifyOnMatch) && <p>Matching runs can also notify the authorized run owner in-app.</p>}
           {binding?.enabled && <p>The new approval replaces the current trigger and cancels its pending occurrences.</p>}
         </>}
         {confirmation.kind === 'stop' && <p>Pending occurrences will be cancelled. Completed runs and their tasks stay in run history.</p>}

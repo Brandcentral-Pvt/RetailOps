@@ -7,6 +7,7 @@ import {GroupedAssignments, TaskAssignmentPreview} from './RuleTaskAssignments';
 import RuleSellerSelect from './RuleSellerSelect';
 import {buildConfig, dateLimits, initialForm, sourceOptions, addMetricCondition} from './ruleEditorModel.mjs';
 import {revalidateWhenVisible} from './revalidateWhenVisible.mjs';
+import {conditionStats} from './ruleExperience.mjs';
 
 const counts = [['evaluated','Checked'],['matched','Matched'],['unmatched','Did not match'],['unknown','Unknown']];
 const actionLabel = { REPORT: 'Record matching products', CREATE_TASK: 'Create employee tasks', SEND_ALERT: 'Send in-app alert' };
@@ -44,10 +45,16 @@ export function RulePreviewResults({result,config,source}) {
 const requestId = () => globalThis.crypto.randomUUID?.() ?? Array.from(
   globalThis.crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2,'0')).join('');
 
-export default function RuleEditor({schema, detail = null, taskAction = false, api, onSaved, onCancel, onDenied, onDirtyChange}) {
+function BuilderHeading({number,title,description}) {
+  return <div className="rs16-builder-heading"><span aria-hidden="true">{number}</span><div><h3>{title}</h3><p>{description}</p></div></div>;
+}
+
+const BUILDER_STEPS = [['setup','Rule details'],['scope','Data and sellers'],['conditions','Conditions'],['action','Action settings']];
+
+export default function RuleEditor({schema, detail = null, initialAction = 'REPORT', api, onSaved, onCancel, onDenied, onDirtyChange}) {
   const [form,setForm] = useState(() => {
     const initial = initialForm(schema,detail?.draft.config);
-    if (taskAction && !detail && schema.actions.includes('CREATE_TASK')) initial.action = 'CREATE_TASK';
+    if (!detail && schema.actions.includes(initialAction)) initial.action = initialAction;
     return initial;
   });
   const [preview,setPreview] = useState(null);
@@ -61,6 +68,9 @@ export default function RuleEditor({schema, detail = null, taskAction = false, a
   const saving = useRef(false);
   const mounted = useRef(false);
   const sourceDrafts = useRef(new Map());
+  const sections = useRef({});
+  const previewRef = useRef(null);
+  const errorRef = useRef(null);
   const source = schema.sources.find(item => item.key === form.source);
   const dates = dateLimits();
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; scope.current?.abort(); }; }, []);
@@ -72,6 +82,16 @@ export default function RuleEditor({schema, detail = null, taskAction = false, a
       setPending(current => current === 'preview' ? '' : current);
     });
   }, [form.action]);
+
+  useEffect(() => {
+    if (preview) previewRef.current?.scrollIntoView({block:'start'});
+  }, [preview]);
+  useEffect(() => {
+    if (error && errorRef.current) {
+      errorRef.current.focus({preventScroll:true});
+      errorRef.current.scrollIntoView({block:'nearest'});
+    }
+  }, [error]);
 
   function accessError(err) {
     if (![401,403].includes(err.status)) return false;
@@ -160,13 +180,46 @@ export default function RuleEditor({schema, detail = null, taskAction = false, a
   }
   const selectedTemplate = form.templateVersionId ? [form.templateVersionId] : [];
   const selectedBaseline = form.baselineVersionId ? [form.baselineVersionId] : [];
-  return <form className="rs7-editor" aria-label={detail ? 'Edit rule' : 'Create rule'} onSubmit={save} noValidate>
+  const stats = conditionStats(form.condition);
+  const allAssigned = form.action === 'CREATE_TASK' && form.sellerScope === 'ALL_ASSIGNED';
+  let ready = false;
+  try { buildConfig(form,schema); ready = true; } catch { /* Validation messages are shown on preview or save. */ }
+  const jump = key => {
+    const target=sections.current[key];
+    target?.focus({preventScroll:true});
+    target?.scrollIntoView({block:'start'});
+  };
+  return <form className="rs7-editor rs16-editor" aria-label={detail ? 'Edit rule' : 'Create rule'} onSubmit={save} noValidate>
+    <section className="rs16-draft-summary" aria-label="Current rule configuration">
+      <div className="rs16-draft-head"><strong>{detail ? 'Editing draft v' + detail.draftVersion : 'New draft'}</strong>
+        <span className={'rs16-tag rs16-tag-'+(ready?'success':'neutral')}>{ready?'Ready for preview':'Setup in progress'}</span></div>
+      <dl>
+        <div><dt>Rule action</dt><dd>{actionLabel[form.action] || form.action}</dd></div>
+        <div><dt>Source</dt><dd>{source.label}</dd></div>
+        <div><dt>Seller scope</dt><dd>{allAssigned?'All assigned accounts':form.sellerIds.length+' selected'}</dd></div>
+        <div><dt>Conditions</dt><dd>{stats.selected} of {stats.count} fields chosen</dd></div>
+      </dl>
+      <p>Saving only creates a draft. Publish and activate before running it.</p>
+    </section>
+    <nav className="rs16-builder-nav" aria-label="Jump to builder section">
+      {BUILDER_STEPS.map(([key,label],index)=><button type="button" key={key} onClick={()=>jump(key)}>
+        <span aria-hidden="true">{index+1}</span>{label}
+      </button>)}
+    </nav>
     <fieldset className="rs7-editor-fields" disabled={pending === 'save' || retry || stale}>
-      <section className="rs7-section">
-        <h3>Rule details</h3>
+      <section className="rs7-section rs16-builder-section" ref={node=>{sections.current.setup=node;}} tabIndex={-1}>
+        <BuilderHeading number="01" title="Rule details" description="Name the rule and choose what RetailOps should do when products match."/>
         <div className="rs7-grid">
           <label>Rule name<input maxLength={120} value={form.name} onChange={e=>change({name:e.target.value})}
             placeholder="e.g. Products with a lost Buy Box"/></label>
+          <label><span id="rs7-action-label">Action</span><select aria-labelledby="rs7-action-label" value={form.action} onChange={e=>change({action:e.target.value})}>
+            {schema.actions.map(action => <option key={action} value={action}>{actionLabel[action] || action}</option>)}
+          </select></label>
+        </div>
+      </section>
+      <section className="rs7-section rs16-builder-section" ref={node=>{sections.current.scope=node;}} tabIndex={-1}>
+        <BuilderHeading number="02" title="Data and sellers" description="Select the authorized source, seller scope and reporting period."/>
+        <div className="rs7-grid">
           <label>Data source<select value={form.source} onChange={e=>switchSource(e.target.value)}>
             {schema.sources.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
           </select></label>
@@ -194,16 +247,15 @@ export default function RuleEditor({schema, detail = null, taskAction = false, a
           noun="baseline" collection="baselines" load={api.baselines} selected={selectedBaseline}
           onChange={ids=>change({baselineVersionId:ids[0] || ''})} onDenied={optionAccessError}/>}
       </section>
-      <section className="rs7-section">
-        <h3>Conditions</h3>
+      <section className="rs7-section rs16-builder-section" ref={node=>{sections.current.conditions=node;}} tabIndex={-1}>
+        <BuilderHeading number="03" title="Conditions" description="Choose metrics, comparisons and AND/OR groups. Browse the metric library to find the right field."/>
         <MetricCatalog sources={schema.sources} currentSource={form.source} onChoose={chooseMetric}/>
         <ConditionEditor condition={form.condition} fields={source.fields} operators={schema.operators} onChange={condition=>change({condition})}/>
       </section>
-      <section className="rs7-section">
-        <h3>When products match</h3>
-        <label><span id="rs7-action-label">Action</span><select aria-labelledby="rs7-action-label" value={form.action} onChange={e=>change({action:e.target.value})}>
-          {schema.actions.map(action => <option key={action} value={action}>{actionLabel[action] || action}</option>)}
-        </select></label>
+      <section className="rs7-section rs16-builder-section" ref={node=>{sections.current.action=node;}} tabIndex={-1}>
+        <BuilderHeading number="04" title="When products match" description="Review the selected action and any required settings."/>
+        <div className="rs16-action-summary"><strong>{actionLabel[form.action]}</strong><span>Runs against the published rule version</span></div>
+        {form.action === 'REPORT' && <p>Matching products are recorded in run history. No employee tasks or notifications are created.</p>}
         {form.action === 'CREATE_TASK' && <>
           <RuleOptionPicker label="Task template" choose="Choose task template" noun="template" collection="templates"
             load={api.templates} selected={selectedTemplate} onChange={ids=>change({templateVersionId:ids[0] || ''})} onDenied={optionAccessError}/>
@@ -214,12 +266,16 @@ export default function RuleEditor({schema, detail = null, taskAction = false, a
         {form.action==='SEND_ALERT' && <p>Send one in-app notification per successful matching run to the authorized manual runner or schedule approver. No alert is sent when there are no matches.</p>}
       </section>
     </fieldset>
-    {error && <p role="alert" className="rs7-error">{error}</p>}
-    {preview && <RulePreviewResults {...preview} source={source}/>}
-    <div className="rs7-actions rs7-editor-footer">
-      <button type="button" onClick={onCancel} disabled={pending==='save'}>{stale ? 'Back to reload rule' : 'Cancel'}</button>
-      <button type="button" onClick={checkMatches} disabled={Boolean(pending) || retry || stale}>{pending === 'preview' ? 'Checking matches…' : 'Preview matches'}</button>
-      <button type="submit" className="rs7-primary" disabled={pending==='save' || stale}>{pending === 'save' ? 'Saving…' : retry ? 'Retry same save' : 'Save draft'}</button>
+    {error && <p ref={errorRef} tabIndex={-1} role="alert" className="rs7-error">{error}</p>}
+    {preview && <div ref={previewRef} className="rs16-preview-anchor"><RulePreviewResults {...preview} source={source}/></div>}
+    <div className="rs16-builder-footer">
+      <div className="rs16-footer-copy"><strong>{preview?'Preview completed':ready?'Ready for preview':'Complete rule setup'}</strong>
+        <span>{preview?'Review matches before saving.':'Preview is read-only; saving does not activate the rule.'}</span></div>
+      <div className="rs7-actions rs7-editor-footer">
+        <button type="button" onClick={onCancel} disabled={pending==='save'}>{stale ? 'Back to reload rule' : 'Cancel'}</button>
+        <button type="button" onClick={checkMatches} disabled={Boolean(pending) || retry || stale}>{pending === 'preview' ? 'Checking matches…' : 'Preview matches'}</button>
+        <button type="submit" className="rs7-primary" disabled={pending==='save' || stale}>{pending === 'save' ? 'Saving…' : retry ? 'Retry same save' : 'Save draft'}</button>
+      </div>
     </div>
     <span className="rs7-sr-only" role="status">{preview ? 'Preview complete. ' + preview.result.matched + ' products matched.' : pending === 'preview' ? 'Checking matches.' : ''}</span>
   </form>;
