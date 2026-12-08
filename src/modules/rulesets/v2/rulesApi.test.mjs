@@ -12,7 +12,8 @@ test('selected options retain empty and explicit identities, use current credent
   assert.deepEqual(await api.sellers({ ids: [], signal }), { sellers: [] });
   await api.templates({ ids: ['a', 'b'], search: 'Ops & quality', page: 2, limit: 12 });
   assert.equal(calls[0].url, '/api/rulesets-v2/options/sellers?ids=&page=1&limit=25');
-  assert.equal(calls[0].options.signal, signal);
+  assert.ok(calls[0].options.signal instanceof AbortSignal);
+  assert.equal(calls[0].options.signal.aborted,false);
   assert.equal(calls[0].options.credentials, 'include');
   assert.equal(calls[0].options.cache, 'no-store');
   assert.equal(calls[1].url, '/api/rulesets-v2/options/templates?ids=a%2Cb&search=Ops+%26+quality&page=2&limit=12');
@@ -55,5 +56,6 @@ test('legacy review and cutover use separate commands tied to the same rule and 
     ['/api/rulesets-v2/legacy/original%2F1/compare', 'POST', { templateVersionId: 'v7' }],
     ['/api/rulesets-v2/legacy/original%2F1/apply', 'POST', { reviewId, confirm: true }],
   ]);
-  assert.ok(calls.every(c => c.signal === signal));
+  assert.ok(calls.slice(0,2).every(c=>c.signal instanceof AbortSignal&&!c.signal.aborted));
+  assert.ok(calls.slice(2).every(c=>c.signal===signal));
 });

@@ -55,9 +55,9 @@ function makeRunStore(sql) {
       `SELECT ${runColumns} FROM dbo.RulesV2Runs r ${lock ? 'WITH(UPDLOCK,HOLDLOCK)' : ''} WHERE r.Id=@id AND r.RuleId=@rule;`);
   }
 
-  function findActive(tx,ruleId) {
-    return firstRun(tx.request().input('rule',sql.VarChar(50),ruleId),
-      `SELECT TOP(1) ${runColumns} FROM dbo.RulesV2Runs r WITH(UPDLOCK,HOLDLOCK) WHERE r.RuleId=@rule AND r.Status='RUNNING' ORDER BY r.CreatedAtUtc,r.Id;`);
+  function findActive(tx,ruleId,excludeId=null) {
+    return firstRun(tx.request().input('rule',sql.VarChar(50),ruleId).input('exclude',sql.VarChar(50),excludeId),
+      `SELECT TOP(1) ${runColumns} FROM dbo.RulesV2Runs r WITH(UPDLOCK,HOLDLOCK) WHERE r.RuleId=@rule AND r.Status='RUNNING' AND (@exclude IS NULL OR r.Id<>@exclude) ORDER BY r.CreatedAtUtc,r.Id;`);
   }
 
   function createClaim(tx, { id, ruleId, revision, version, configHash, actorId, requestId, token }) {

@@ -15,7 +15,6 @@ async function withExecutionBudget(tx,work,{timeoutMs=LIMIT_MS,clock=()=>perform
     elapsed=true;
     try{active?.cancel();}catch{/* The request may already have settled. */}
   },timeoutMs);
-  timer.unref?.();
   const own=Object.getOwnPropertyDescriptor(tx,'request');
   const original=tx.request;
   try{

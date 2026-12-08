@@ -116,6 +116,7 @@ function makeExecution({ sql, db, executionDb=db, readDb=db, boundedSql=false, a
       }
       const mayRetry = prior.status === 'RUNNING' ? prior.leaseExpired : prior.status === 'FAILED' && prior.retryable;
       if (mayRetry && prior.attempts < MAX_ATTEMPTS) {
+        if(await store.findActive?.(tx,ruleId,prior.id))throw activeRun();
         const token = generateId();
         const run = await store.reclaim(tx, prior.id, token);
         if (run) return { run, token, replayed: true };

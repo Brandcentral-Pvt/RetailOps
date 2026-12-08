@@ -145,7 +145,10 @@ export default function RuleDetail({ rule, schema, canManage, api, onEdit, onCha
       if (controller.signal.aborted) return;
       const status = error.status || error.response?.status;
       if (status === 401 || status === 403) { clearPrivate(error); return; }
-      if ([400, 404, 409, 422].includes(status)) {
+      if (error.code==='RULES_RUN_ALREADY_RUNNING') {
+        setPending(null);setUncertain(false);setNotice(error.message);setRunId(null);setSerial(n=>n+1);
+        runsRef.current?.scrollIntoView({block:'start',behavior:'smooth'});
+      } else if ([400, 404, 409, 422].includes(status)) {
         setPending(null);
         setUncertain(false);
         setNotice(error.message || 'The rule changed. Reload its current version.');

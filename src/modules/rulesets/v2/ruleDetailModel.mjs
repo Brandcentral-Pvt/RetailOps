@@ -31,9 +31,14 @@ export function allowedCommands(rule) {
   return commands;
 }
 
+export function runNeedsRecovery(run, now=Date.now()) {
+  return run?.status==='RUNNING'&&(run.leaseExpired===true||
+    (run.leaseExpired==null&&Number.isFinite(Date.parse(run.leaseUntilUtc))&&Date.parse(run.leaseUntilUtc)<=now));
+}
+export const runStatusLabel=run=>runNeedsRecovery(run)?'Recovery required':statusLabel(run?.status);
 export function manualRetry(run, now = Date.now()) {
   if (typeof run?.requestId !== 'string' || !/^[A-Za-z0-9_-]{1,50}$/.test(run.requestId) || /^all$/i.test(run.requestId)) return null;
-  const expired = run.status === 'RUNNING' && Date.parse(run.leaseUntilUtc) <= now;
+  const expired = runNeedsRecovery(run,now);
   if ((!run.retryable || run.status !== 'FAILED') && !expired) return null;
   return { requestId: run.requestId, expectedRevision: run.revision, expectedVersion: run.version };
 }
@@ -49,6 +54,9 @@ const failures = {
   RULES_EXECUTION_ERROR: 'The execution service could not finish this run.',
   RULES_ALERT_UNAVAILABLE: 'In-app notification storage or alert migration is unavailable.' ,
   RULES_ATTEMPTS_EXHAUSTED: 'The original run exhausted its recovery attempts.',
+  RULES_RUN_INTERRUPTED: 'The previous execution stopped before a committed result was recorded. Retry this original run if the approved version is still active.',
+  RULES_RUN_TIMEOUT: 'The execution exceeded its processing budget. No partial task results were committed. Review the seller scope and retry the original request.',
+  RULES_RUN_ALREADY_RUNNING: 'This rule already has an unfinished execution. Recover its original request before starting another.',
   RULES_ACCESS_REVOKED: 'The account that started the run no longer has access.',
   RULES_RUN_INELIGIBLE: 'The approved rule version is no longer active.',
   RULES_TASK_ROUTE_UNAVAILABLE: 'A matched seller has no eligible employee and supervisor.',
