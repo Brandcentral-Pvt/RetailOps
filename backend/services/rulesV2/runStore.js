@@ -55,6 +55,11 @@ function makeRunStore(sql) {
       `SELECT ${runColumns} FROM dbo.RulesV2Runs r ${lock ? 'WITH(UPDLOCK,HOLDLOCK)' : ''} WHERE r.Id=@id AND r.RuleId=@rule;`);
   }
 
+  function findActive(tx,ruleId) {
+    return firstRun(tx.request().input('rule',sql.VarChar(50),ruleId),
+      `SELECT TOP(1) ${runColumns} FROM dbo.RulesV2Runs r WITH(UPDLOCK,HOLDLOCK) WHERE r.RuleId=@rule AND r.Status='RUNNING' ORDER BY r.CreatedAtUtc,r.Id;`);
+  }
+
   function createClaim(tx, { id, ruleId, revision, version, configHash, actorId, requestId, token }) {
     return firstRun(run(tx, id).input('rule', sql.VarChar(50), ruleId).input('revision', sql.Int, revision)
       .input('version', sql.Int, version).input('hash', sql.Char(64), configHash).input('actor', sql.VarChar(50), actorId)
@@ -149,7 +154,7 @@ function makeRunStore(sql) {
         SELECT COUNT_BIG(*) total ${visible};
         SELECT ${runColumns} ${visible} ORDER BY r.CreatedAtUtc DESC,r.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`);
     const runs = result.recordsets[1].map(row => {
-      const { token, leaseExpired, admittedAtMs, requestId, ...summary } = shape(row);
+      const { token, admittedAtMs, requestId, ...summary } = shape(row);
       return summary;
     });
     return { runs, pagination: { page, limit, total: Number(result.recordsets[0][0].total) } };
@@ -181,7 +186,7 @@ function makeRunStore(sql) {
     return result.recordset;
   }
 
-  return { ready, findRequest, findById, createClaim, reclaim, endFailure, expireExhausted, complete, list, items, exportItems };
+  return { ready, findRequest, findById, findActive, createClaim, reclaim, endFailure, expireExhausted, complete, list, items, exportItems };
 }
 
 module.exports = { makeRunStore, MAX_ATTEMPTS, LEASE_SECONDS };
