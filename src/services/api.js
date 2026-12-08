@@ -1595,57 +1595,7 @@ export const alertApi = {
   }
 };
 
-export const rulesetApi = {
-  getAll: async (params = {}) => {
-    const query = new URLSearchParams(params).toString();
-    return api.get(`/rulesets?${query}`);
-  },
-  getStats: async () => {
-    return api.get('/rulesets-stats');
-  },
-  getById: async (id) => {
-    return api.get(`/rulesets/${id}`);
-  },
-  create: async (data) => {
-    return api.post('/rulesets', data);
-  },
-  update: async (id, data) => {
-    return api.put(`/rulesets/${id}`, data);
-  },
-  delete: async (id) => {
-    return api.delete(`/rulesets/${id}`);
-  },
-  toggle: async (id) => {
-    return api.patch(`/rulesets/${id}/toggle`);
-  },
-  execute: async (id) => {
-    return api.post(`/rulesets/${id}/execute`);
-  },
-  preview: async (id) => {
-    return api.post(`/rulesets/${id}/preview`);
-  },
-  getHistory: async (id, params = {}) => {
-    const query = new URLSearchParams(params).toString();
-    return api.get(`/rulesets/${id}/history?${query}`);
-  },
-  getExecutionDetails: async (logId) => {
-    return api.get(`/rulesets/history/${logId}`);
-  },
-  duplicate: async (id) => {
-    return api.post(`/rulesets/${id}/duplicate`);
-  },
-  executeForAsins: async (selectedAsins) => {
-    return api.post('/rulesets/execute-for-asins', { selectedAsins });
-  },
-  // AI-assisted rule generation (NVIDIA NIM).
-  // aiRoutes is mounted at /api/strategy in server.js, not /api/ai.
-  aiGenerate: async (prompt, existingRules = [], context = {}) => {
-    return api.post('/strategy/rules/generate', { prompt, existingRules, context });
-  },
-  aiExplain: async (rules) => {
-    return api.post('/strategy/rules/explain', { rules });
-  },
-};
+// Legacy Rulesets client removed. Use rulesApi in modules/rulesets/v2/rulesApi.mjs.
 
 export const taskApi = {
     getAll: async (params = {}) => {
