@@ -100,7 +100,7 @@ function makeRuleAdmission({ sql, manager, version, getCalendar, runtime, routes
         else state.pairs.delete(sellerId);
       }
       sellers.push({ sellerId, sellerName: seller.name, status,
-        ...(result.reason === 'CANDIDATE_LIMIT' && { reason: result.reason }),
+        ...(result.reason && { reason: result.reason }),
         assignee: pair ? { id: pair.assigneeId, name: pair.assigneeName } : null,
         reviewer: pair ? { id: pair.reviewerId, name: pair.reviewerName } : null });
     }
