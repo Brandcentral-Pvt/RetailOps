@@ -51,8 +51,12 @@ function makeRepository({sql,db,authorize,portfolio,allowedSources}){
    await req(tx,id).input('actor',sql.VarChar(50),user.Id).input('request',sql.VarChar(50),cmd.requestId).input('hash',sql.Char(64),digest).input('result',sql.NVarChar(sql.MAX),JSON.stringify(result)).query('INSERT dbo.RulesV2Receipts(ActorId,RequestId,PayloadHash,RuleId,ResultJson) VALUES(@actor,@request,@hash,@id,@result)');
    return result;
  }
- async function list({actorId,page=1,limit=25}){
+ async function list({actorId,page=1,limit=25,search='',state='ALL'}){
   const p=pagination(page,limit);
+  if(typeof search!=='string'||search.length>100||/[\\u0000-\\u001f]/.test(search))
+    throw c.invalid('Search must contain at most 100 characters.');
+  if(!['ALL','ACTIVE','PAUSED','DRAFT'].includes(state))throw c.invalid('Unsupported rule status filter.');
+  const term=search.trim();
   return db.transaction(async tx=>{
    const user=await authorize(tx,actorId,false);await ready(tx);
    // Filter both live pointers before counting or paging, including a rule whose
@@ -63,12 +67,17 @@ function makeRepository({sql,db,authorize,portfolio,allowedSources}){
     WHERE (@allowTasks=1 OR (JSON_VALUE(v.ConfigJson,'$.action')='REPORT' AND
       (r.PublishedVersion IS NULL OR JSON_VALUE(p.ConfigJson,'$.action')='REPORT')))
       AND JSON_VALUE(v.ConfigJson,'$.source') IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@allowed))
-      AND (r.PublishedVersion IS NULL OR JSON_VALUE(p.ConfigJson,'$.source') IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@allowed)))`;
+      AND (r.PublishedVersion IS NULL OR JSON_VALUE(p.ConfigJson,'$.source') IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@allowed)))
+      AND (@state='ALL' OR r.State=@state)
+      AND (@search='' OR CHARINDEX(@search,v.Name)>0)`;
    const result=await tx.request().input('skip',sql.Int,p.skip).input('take',sql.Int,p.limit)
     .input('allowTasks',sql.Bit,canManageRuleTasks(user)).input('allowed',sql.NVarChar(sql.MAX),JSON.stringify(allowedSources(user)))
+    .input('search',sql.NVarChar(100),term).input('state',sql.VarChar(10),state)
     .query(`SELECT COUNT_BIG(*) total ${visible};
-      SELECT r.*,v.Name ${visible} ORDER BY r.UpdatedAtUtc DESC,r.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`);
-   return {rules:result.recordsets[1].map(r=>({...shape(r),name:r.Name})),pagination:{page,limit,total:Number(result.recordsets[0][0].total)}};
+      SELECT r.*,v.Name,JSON_VALUE(v.ConfigJson,'$.action') RuleAction ${visible}
+      ORDER BY r.UpdatedAtUtc DESC,r.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`);
+   return {rules:result.recordsets[1].map(r=>({...shape(r),name:r.Name,action:r.RuleAction})),
+     pagination:{page,limit,total:Number(result.recordsets[0][0].total)}};
   });
  }
  async function detail({actorId,ruleId}){
