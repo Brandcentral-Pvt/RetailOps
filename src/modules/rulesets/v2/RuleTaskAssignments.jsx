@@ -5,6 +5,9 @@ function assignmentProblem(seller) {
   if (seller.reason === 'MERCHANT_MAPPING_MISSING') {
     return 'Add this seller’s merchant IDs to the Buy Box task template.';
   }
+  if (seller.reason === 'TASK_OWNER_UNAVAILABLE') {
+    return 'The selected primary task owner or supervisor no longer qualifies. Open Sellers and update the designated task owner and reviewer.';
+  }
   if (seller.reason === 'CANDIDATE_LIMIT') {
     return 'Too many possible assignments for this seller to check. Set the intended employee and supervisor in the published task template.';
   }
