@@ -245,7 +245,7 @@ test.describe('automation rules', () => {
     expect(calls.list).toBe(listCallsAfterFirstPage);
   });
 
-  test('row density control actually changes the table', async ({ page }) => {
+  test('row density supports keyboard selection and persists after reload', async ({ page }) => {
     await mockApi(page);
     await gotoRuleSets(page);
     await expectFirstRow(page);
@@ -253,29 +253,14 @@ test.describe('automation rules', () => {
     const table = page.locator('.rulesets-tablewrap');
     await expect(table).toHaveAttribute('data-density', 'comfortable');
 
-    const heightOf = () => page.evaluate(() => {
-      // Skip antd's hidden measure row; measure a real one.
-      const td = document.querySelector('.rulesets-tablewrap tbody tr.ant-table-row td');
-      return td ? Math.round(td.getBoundingClientRect().height) : 0;
-    });
-
-    const comfortable = await heightOf();
-    const densityBtn = page.getByRole('button', { name: /^Row density/ });
-
-    // The cycle runs compact -> comfortable -> roomy -> compact, so from the
-    // comfortable default one click advances to roomy.
-    const heights = { comfortable };
-    for (const expected of ['roomy', 'compact', 'comfortable']) {
-      await densityBtn.click();
-      await expect(table).toHaveAttribute('data-density', expected);
-      heights[expected] = await heightOf();
-    }
-
-    expect(heights.compact).toBeLessThan(heights.comfortable);
-    expect(heights.roomy).toBeGreaterThan(heights.comfortable);
-    // The control is not merely flipping an attribute: the rendered row box
-    // actually changes size.
-    expect(new Set([heights.compact, heights.comfortable, heights.roomy]).size).toBe(3);
+    await page.getByRole('button', { name: 'Row density: Comfortable' }).press('Enter');
+    await expect(table).toHaveAttribute('data-density', 'roomy');
+    await page.getByRole('button', { name: 'Row density: Roomy' }).press('Space');
+    await expect(table).toHaveAttribute('data-density', 'compact');
+    await page.reload();
+    await expectFirstRow(page);
+    await expect(table).toHaveAttribute('data-density', 'compact');
+    await expect(page.getByRole('button', { name: 'Row density: Compact' })).toBeVisible();
   });
 
   test('a failed load shows an error, not a false empty state', async ({ page }) => {
@@ -440,10 +425,11 @@ test.describe('automation rules', () => {
     await gotoRuleSets(page);
     await expectFirstRow(page);
 
+    await expect(page.getByRole('columnheader', { name: /^Rule Name$/i })).toBeVisible();
     await page.getByRole('button', { name: 'Column visibility' }).click();
     // Hiding Name or Actions would leave rows with no way to open or act on a
     // ruleset, so those two entries are not selectable.
-    await expect(page.getByRole('menuitem', { name: 'Ruleset Name' })).toBeDisabled();
+    await expect(page.getByRole('menuitem', { name: /^Rule Name$/i })).toBeDisabled();
     await expect(page.getByRole('menuitem', { name: 'Actions' })).toBeDisabled();
     await expect(page.getByRole('menuitem', { name: 'Last Run' })).toBeEnabled();
   });
@@ -455,7 +441,7 @@ test.describe('automation rules', () => {
       localStorage.setItem('user', JSON.stringify(JSON.parse('null') || '{}'));
       // Preferences from an older column set reference keys that no longer
       // exist; those must be ignored rather than hiding everything.
-      localStorage.setItem('rulesets-visible-columns', JSON.stringify({ removedColumn: false, anotherGone: false }));
+      localStorage.setItem('rulesets-visible-columns', JSON.stringify({ removedColumn: false, name: false, actions: false }));
       localStorage.setItem('rulesets-table-density', 'nonsense');
     });
     await page.route('**/api/**', route => {
@@ -471,6 +457,7 @@ test.describe('automation rules', () => {
 
     await gotoRuleSets(page);
     await expectFirstRow(page);
+    await expect(page.getByRole('button', { name: 'Actions for Ruleset 01' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Ruleset 25', exact: true })).toHaveCount(0);
     // The invalid density value falls back to the default rather than
     // rendering an unstyled table.
@@ -486,10 +473,15 @@ test.describe('automation rules', () => {
       await gotoRuleSets(page);
       await expectFirstRow(page);
 
-      // The old nth-child rules hid whichever column happened to land on
-      // index 4/5/6, which drifted as soon as a user hid any column.
-      await expectFirstRow(page);
-      await expect(page.getByRole('button', { name: /^Row density/ })).toBeVisible();
+      const row = page.getByRole('row').filter({ has: page.getByRole('button', { name: 'Ruleset 01', exact: true }) });
+      const height = () => row.evaluate(node => Math.round(node.getBoundingClientRect().height));
+      const comfortable = await height();
+      await page.getByRole('button', { name: 'Row density: Comfortable' }).click();
+      await expect.poll(height).toBeGreaterThan(comfortable);
+      await page.getByRole('button', { name: 'Row density: Roomy' }).click();
+      await expect.poll(height).toBeLessThan(comfortable);
+      await page.getByRole('button', { name: 'Row density: Compact' }).click();
+      await expect.poll(height).toBe(comfortable);
 
       const overflow = await page.evaluate(() =>
         document.documentElement.scrollWidth - document.documentElement.clientWidth);

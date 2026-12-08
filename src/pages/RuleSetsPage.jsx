@@ -1,5 +1,5 @@
 import { Spinner } from '@/components/Spinner';
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { TaskAutomationRules } from '../modules/tasks/pages/RecurringTasksPage';
@@ -11,9 +11,9 @@ import {
 import { rulesetApi } from '../services/api';
 import {
   Plus, Search, PlayCircle, Trash2, Copy, SlidersHorizontal, Zap,
-  Activity, RefreshCw, Clock, CheckCircle2, Package, Settings,
+  Activity, Clock, CheckCircle2, Rows3,
   History, Columns, MoreHorizontal, AlertTriangle, XCircle,
-  LayoutGrid, List, RotateCw
+  RotateCw
 } from 'lucide-react';
 import RuleWorkspace from '../modules/rulesets/v2/RuleWorkspace';
 import '../styles/rulesets.css';
@@ -72,7 +72,6 @@ const MatchedCount = ({ matched }) => (
 
 const DENSITY_ORDER = ['compact', 'comfortable', 'roomy'];
 const DENSITY_LABELS = { compact: 'Compact', comfortable: 'Comfortable', roomy: 'Roomy' };
-const DENSITY_ICONS = { compact: <Package size={12} />, comfortable: <Settings size={12} />, roomy: <Activity size={12} /> };
 
 const pageSize = 20;
 
@@ -96,6 +95,15 @@ const parseRules = (raw) => {
   }
 };
 
+function parseRunSummary(raw) {
+  try {
+    const summary = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return summary ?? {};
+  } catch {
+    return {};
+  }
+}
+
 const LegacyRulesets = ({canTaskRules,onTaskRules,onWorkspace}) => {
   const {hasPermission} = useAuth();
   const canReviewMigration = ['rules_view','rules_manage','asinmanager_view'].every(hasPermission);
@@ -107,8 +115,7 @@ const LegacyRulesets = ({canTaskRules,onTaskRules,onWorkspace}) => {
   const [filterStatus, setFilterStatus] = useState('all');
   const [filterAutoRun, setFilterAutoRun] = useState('all');
   const [filterSchedule, setFilterSchedule] = useState('all');
-  const [filterUpdated, setFilterUpdated] = useState('all');
-  const [viewMode, setViewMode] = useState('list');
+  const [updatedFilter, setUpdatedFilter] = useState({ period: 'all', selectedAt: 0 });
   const [executing, setExecuting] = useState(null);
   const [toggling, setToggling] = useState(null);
   const [deleting, setDeleting] = useState(null);
@@ -116,6 +123,7 @@ const LegacyRulesets = ({canTaskRules,onTaskRules,onWorkspace}) => {
   const [page, setPage] = useState(1);
   const [lastRefreshed, setLastRefreshed] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
+  const latestListRequest = useRef(null);
 
   // History Drawer State
   const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
@@ -170,27 +178,38 @@ const LegacyRulesets = ({canTaskRules,onTaskRules,onWorkspace}) => {
 
   // An explicit `false` is a deliberate hide. Anything absent stays visible,
   // so a stored preference from an older column set can never blank the table.
-  const isColumnVisible = useCallback((key) => visibleColumns[key] !== false, [visibleColumns]);
+  const isColumnVisible = useCallback((key) => columnDefs.some(column => column.key === key && column.required)
+    || visibleColumns[key] !== false, [columnDefs, visibleColumns]);
 
-  const loadRulesets = useCallback(async (silent = false) => {
-    try {
-      if (silent) setRefreshing(true);
-      else setLoading(true);
-      setLoadError(null);
-      // getAllRulesets ignores page/limit and returns the full set, so paging
-      // is applied client-side below. No params are sent.
-      const res = await rulesetApi.getAll();
+  const readRulesets = useCallback(() => {
+    // Only the latest response can replace the current list or clear its loading state.
+    const request = rulesetApi.getAll();
+    latestListRequest.current = request;
+    return request.then(res => {
+      if (request !== latestListRequest.current) return;
       setRulesets(res.data || []);
       setLastRefreshed(new Date());
-    } catch (e) {
-      setLoadError(e?.message || 'Could not load rulesets');
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
+    }).catch(error => {
+      if (request === latestListRequest.current) setLoadError(error?.message || 'Could not load rulesets');
+    }).finally(() => {
+      if (request === latestListRequest.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    });
   }, []);
 
-  useEffect(() => { loadRulesets(); }, [loadRulesets]);
+  useEffect(() => {
+    void readRulesets();
+    return () => { latestListRequest.current = null; };
+  }, [readRulesets]);
+
+  const loadRulesets = useCallback((silent = false) => {
+    if (silent) setRefreshing(true);
+    else setLoading(true);
+    setLoadError(null);
+    return readRulesets();
+  }, [readRulesets]);
 
   const loadHistory = useCallback(async (rulesetId, rulesetName) => {
     setShowHistoryDrawer(true);
@@ -219,19 +238,19 @@ const LegacyRulesets = ({canTaskRules,onTaskRules,onWorkspace}) => {
     if (filterStatus !== 'all') list = list.filter(r => ruleStatus(r) === filterStatus);
     if (filterAutoRun !== 'all') list = list.filter(r => !r.isMigrated && (r.isAutomated ? 'auto' : 'manual') === filterAutoRun);
     if (filterSchedule !== 'all') list = list.filter(r => ruleSchedule(r) === filterSchedule);
-    if (filterUpdated !== 'all') {
-      const now = Date.now();
+    if (updatedFilter.period !== 'all') {
+      const now = Math.max(updatedFilter.selectedAt, lastRefreshed?.getTime() ?? 0);
       const windows = {
         'hour': 60 * 60 * 1000,
         'day': 24 * 60 * 60 * 1000,
         'week': 7 * 24 * 60 * 60 * 1000,
         'month': 30 * 24 * 60 * 60 * 1000,
       };
-      const win = windows[filterUpdated];
+      const win = windows[updatedFilter.period];
       if (win) list = list.filter(r => r.updatedAt && (now - new Date(r.updatedAt).getTime()) < win);
     }
     return list;
-  }, [rulesets, searchQuery, filterStatus, filterAutoRun, filterSchedule, filterUpdated]);
+  }, [rulesets, searchQuery, filterStatus, filterAutoRun, filterSchedule, updatedFilter, lastRefreshed]);
 
   // The endpoint returns everything at once, so the pager slices client-side
   // and its total is the *filtered* count rather than the unfiltered one.
@@ -267,7 +286,7 @@ const LegacyRulesets = ({canTaskRules,onTaskRules,onWorkspace}) => {
     setFilterStatus('all');
     setFilterAutoRun('all');
     setFilterSchedule('all');
-    setFilterUpdated('all');
+    setUpdatedFilter({ period: 'all', selectedAt: 0 });
     setPage(1);
   }, []);
 
@@ -281,7 +300,7 @@ const LegacyRulesets = ({canTaskRules,onTaskRules,onWorkspace}) => {
     setFilterAutoRun(key === 'auto' ? 'auto' : 'all');
   }, [applyStatusFilter]);
 
-  const hasActiveFilters = Boolean(searchQuery.trim()) || filterStatus !== 'all' || filterAutoRun !== 'all' || filterSchedule !== 'all' || filterUpdated !== 'all';
+  const hasActiveFilters = Boolean(searchQuery.trim()) || filterStatus !== 'all' || filterAutoRun !== 'all' || filterSchedule !== 'all' || updatedFilter.period !== 'all';
 
   const handleToggle = useCallback(async (id, nextActive) => {
     setToggling(id);
@@ -399,8 +418,7 @@ const LegacyRulesets = ({canTaskRules,onTaskRules,onWorkspace}) => {
       width: '8%',
       align: 'center',
       render: (_, record) => {
-        let summary = {};
-        try { summary = JSON.parse(record.lastRunSummary || '{}'); } catch { summary = {}; }
+        const summary = parseRunSummary(record.lastRunSummary);
         return <MatchedCount matched={summary.totalMatched ?? 0} />;
       }
     },
@@ -535,25 +553,11 @@ const LegacyRulesets = ({canTaskRules,onTaskRules,onWorkspace}) => {
         <div className="rulesets-toolbar__right">
           <Button onClick={onWorkspace}>Rule workspace</Button>
           {canTaskRules&&<Button type="primary" icon={<Zap size={14}/>} onClick={onTaskRules}>Automatic task rules</Button>}
-          <Tooltip title="Board view">
-            <Button
-              type="text"
-              size="small"
-              className={`rulesets-iconbtn ${viewMode === 'board' ? 'rulesets-iconbtn--active' : ''}`}
-              icon={<LayoutGrid size={14} />}
-              onClick={() => setViewMode('board')}
-              aria-label="Board view"
-            />
-          </Tooltip>
-          <Tooltip title="List view">
-            <Button
-              type="text"
-              size="small"
-              className={`rulesets-iconbtn ${viewMode === 'list' ? 'rulesets-iconbtn--active' : ''}`}
-              icon={<List size={14} />}
-              onClick={() => setViewMode('list')}
-              aria-label="List view"
-            />
+          <Tooltip title="Change row density">
+            <Button icon={<Rows3 size={14} aria-hidden="true"/>} onClick={cycleRowDensity}
+              aria-label={`Row density: ${DENSITY_LABELS[rowDensity]}`}>
+              {DENSITY_LABELS[rowDensity]}
+            </Button>
           </Tooltip>
           <Tooltip title="Column Visibility">
             <Dropdown
@@ -708,8 +712,8 @@ const LegacyRulesets = ({canTaskRules,onTaskRules,onWorkspace}) => {
         />
         <Select
           size="small"
-          value={filterUpdated}
-          onChange={v => { setFilterUpdated(v); setPage(1); }}
+          value={updatedFilter.period}
+          onChange={period => { setUpdatedFilter({ period, selectedAt: Date.now() }); setPage(1); }}
           aria-label="Filter by updated time"
           className="rulesets-filter-select"
           options={[
@@ -872,8 +876,7 @@ const LegacyRulesets = ({canTaskRules,onTaskRules,onWorkspace}) => {
             const triggeredBy = log.TriggeredBy || log.triggeredBy || 'manual';
             const executedAt = log.ExecutedAt || log.executedAt;
             const errMsg = log.ErrorMessage || log.errorMessage;
-            let summary = {};
-            try { summary = JSON.parse(log.Summary || errMsg || '{}'); } catch { summary = {}; }
+            const summary = parseRunSummary(log.Summary || errMsg);
             const failed = status !== 'SUCCESS' && status !== 'success';
             return (
               <div key={log.Id || log.id || i} className="rulesets-drawer__item">

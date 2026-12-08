@@ -521,6 +521,17 @@
   },
   {
     "method": "post",
+    "path": "/r5/buy-box/tasks/:taskId/bulk-update",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r5BuyBoxService",
+    "operation": "bulkUpdateFromSheet",
+    "kind": "multipart"
+  },
+  {
+    "method": "post",
     "path": "/r5/buy-box/tasks/:taskId/commands",
     "permission": [
       "tasks_view",
