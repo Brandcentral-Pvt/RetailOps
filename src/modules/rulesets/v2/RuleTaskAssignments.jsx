@@ -9,7 +9,7 @@ function assignmentProblem(seller) {
     return 'Too many possible assignments for this seller to check. Set the intended employee and supervisor in the published task template.';
   }
   if (seller.status === 'AMBIGUOUS') {
-    return 'Several pairs qualify. Choose one employee and supervisor in the task template, or update seller ownership.';
+    return 'Several employees or supervisors have access. In Sellers, edit this account and select one Primary task owner and reviewer.';
   }
   return 'No eligible pair. Check the seller’s assigned employee, supervisor, task permissions and availability.';
 }
