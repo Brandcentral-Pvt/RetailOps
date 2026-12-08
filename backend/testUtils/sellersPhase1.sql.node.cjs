@@ -20,6 +20,8 @@ test('Seller Phase 1 SQL: scoped reads, redaction, transactional rollback, pause
   CREATE TABLE dbo.Users(Id varchar(50) PRIMARY KEY,FirstName nvarchar(100),LastName nvarchar(100),Email nvarchar(255),RoleId varchar(50),IsActive bit);
   INSERT dbo.Users VALUES('m1','One','Manager','m1@example.invalid','r1',1),('m2','Two','Manager','m2@example.invalid','r1',1),('m3','Inactive','Manager',NULL,'r1',0),('c1','Client','User',NULL,'r2',1);
   CREATE TABLE dbo.UserSellers(UserId varchar(50) NOT NULL,SellerId varchar(50) NOT NULL,PRIMARY KEY(UserId,SellerId),FOREIGN KEY(UserId) REFERENCES dbo.Users(Id),FOREIGN KEY(SellerId) REFERENCES dbo.Sellers(Id));
+  CREATE TABLE dbo.UserSupervisors(UserId varchar(50) NOT NULL,SupervisorId varchar(50) NOT NULL,PRIMARY KEY(UserId,SupervisorId));
+  INSERT dbo.UserSupervisors VALUES('m2','c1');
   INSERT dbo.UserSellers VALUES('m1','s1'),('m2','s2'),('c1','s1');
   CREATE TABLE dbo.Asins(Id varchar(50) PRIMARY KEY,AsinCode nvarchar(30),Title nvarchar(255),Sku nvarchar(100),SellerId varchar(50) NOT NULL,Status nvarchar(50),Marketplace nvarchar(50),AvailabilityStatus nvarchar(50),CurrentPrice decimal(18,2),LastScrapedAt datetime2,CreatedAt datetime2,UpdatedAt datetime2,FOREIGN KEY(SellerId) REFERENCES dbo.Sellers(Id));
   INSERT dbo.Asins(Id,AsinCode,SellerId,Status,Marketplace,CreatedAt) VALUES
@@ -79,6 +81,18 @@ test('Seller Phase 1 SQL: scoped reads, redaction, transactional rollback, pause
    assert.equal(rows.active.Status,'Archived');assert.equal(rows.error.SellerPausePreviousStatus,'Error');assert.equal(rows.null.SellerPauseOwned,true);assert.equal(rows.archive.SellerPauseOwned,false);assert.equal(rows.inactive.Status,'Inactive');
    const mappings=(await pool.request().query("SELECT UserId FROM dbo.UserSellers WHERE SellerId='s1' ORDER BY UserId")).recordset.map(r=>r.UserId);
    assert.deepEqual(mappings,['c1','m2']);
+   const taskOwners=check(await invoke('getTaskOwnerOptions',adminUser)).data;
+   assert.equal(taskOwners.current,null);
+   assert.deepEqual(taskOwners.options.map(pair=>[pair.assigneeId,pair.reviewerId]),[['m2','c1']]);
+   check(await invoke('getTaskOwnerOptions',user),403);
+   check(await invoke('updateSeller',adminUser,{body:{taskRouting:{assigneeId:'m1',reviewerId:'c1'}}}),409);
+   check(await invoke('updateSeller',adminUser,{body:{taskRouting:{assigneeId:'m2',reviewerId:'c1'}}}));
+   assert.deepEqual((await pool.request().query("SELECT AssigneeId,ReviewerId FROM dbo.SellerTaskOwners WHERE SellerId='s1'")).recordset[0],
+    {AssigneeId:'m2',ReviewerId:'c1'});
+   check(await invoke('updateSeller',adminUser,{body:{assignedUserIds:[]}}),409);
+   assert.ok((await pool.request().query("SELECT 1 AS ok FROM dbo.UserSellers WHERE UserId='m2' AND SellerId='s1'")).recordset.length);
+   check(await invoke('updateSeller',adminUser,{body:{taskRouting:null}}));
+   assert.equal((await pool.request().query("SELECT 1 AS ok FROM dbo.SellerTaskOwners WHERE SellerId='s1'")).recordset.length,0);
    await pool.request().query("UPDATE dbo.Asins SET Status='Inactive' WHERE Id='error'");
    check(await invoke('updateSeller',adminUser,{body:{isActive:true}}));rows=await states();
    assert.equal(rows.active.Status,'Active');assert.equal(rows.archive.Status,'Archived');assert.equal(rows.error.Status,'Inactive');assert.equal(rows.null.Status,null);assert.ok(Object.values(rows).every(r=>r.SellerPauseOwned===false));
