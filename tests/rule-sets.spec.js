@@ -143,13 +143,13 @@ test.describe('automation rules', () => {
   test('the default rule workspace links to the existing ASIN rules and back', async ({ page }) => {
     await mockApi(page);
     await page.goto('/rule-sets');
-    await expect(page.getByRole('heading', { name: 'Saved rules' })).toBeVisible(SETTLED);
+    await expect(page.getByRole('heading', { name: 'Saved rules', exact: true, level: 2 })).toBeVisible(SETTLED);
     await page.getByRole('link', { name: 'Legacy ASIN rules' }).click();
     await expect(page).toHaveURL(/\/rule-sets\?view=asin-rules$/);
     await expectFirstRow(page);
     await page.getByRole('button', { name: 'Rule workspace' }).click();
     await expect(page).toHaveURL(/\/rule-sets$/);
-    await expect(page.getByRole('heading', { name: 'Saved rules' })).toBeVisible(SETTLED);
+    await expect(page.getByRole('heading', { name: 'Saved rules', exact: true, level: 2 })).toBeVisible(SETTLED);
   });
 
   test('every --bc-* token in the stylesheet is actually defined', async ({ page }) => {
