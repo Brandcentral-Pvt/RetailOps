@@ -172,7 +172,8 @@ test('desktop author chooses sellers, groups and a template, previews, and retri
   const state=await mockApi(page); state.failCreate=true;
   await page.goto('/rule-sets');
   await expect(page.getByRole('link',{name:fixtureName})).toBeVisible();
-  await expect(page.getByRole('link',{name:'Automatic task rules'})).toHaveAttribute('href',/view=task-automation/);
+  await expect(page.getByRole('region',{name:'Rule directory'})).toBeVisible();
+  await expect(page.getByRole('link',{name:'Automatic task rules'})).toHaveCount(0);
   await button(page,'Create rule').click();
   await page.getByLabel('Rule name').fill('Stock and brand review');
   await page.getByLabel('Action',{exact:true}).selectOption('CREATE_TASK');
@@ -217,9 +218,8 @@ test('desktop author chooses sellers, groups and a template, previews, and retri
 test('new employee tasks default to current ownership, group matches and show skipped sellers',async({page})=>{
   const state=await mockApi(page);
   await page.setViewportSize({width:390,height:844});
-  await page.goto('/rule-sets?view=task-automation');
-  const create=page.getByRole('link',{name:'Create product task rule'});
-  await expect(create).toHaveAttribute('href',/mode=new&action=create-tasks/);
+  await page.goto('/rule-sets');
+  const create=page.getByRole('button',{name:'Create task rule',exact:true});
   await create.click();
   await page.getByLabel('Rule name').fill('Assigned account stock checks');
   await expect(page.getByLabel('Action',{exact:true})).toHaveValue('CREATE_TASK');
