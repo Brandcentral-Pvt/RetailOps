@@ -164,7 +164,10 @@ function Review({ rule, schema, api, onDenied, reload }) {
         <dl className="rs7-facts"><dt>Execution</dt><dd>{rule.isActive ? 'Active' : 'Paused'}</dd>
           <dt>Schedule</dt><dd>{rule.isAutomated ? [rule.runFrequency, rule.runTime].filter(Boolean).join(' ') || 'Automatic' : 'Manual'}</dd>
           <dt>Actions</dt><dd>{rule.legacyActions?.map(value => actionNames.get(value) || value).join(', ') || 'None recorded'}</dd></dl>
-        <OriginalLinks rule={rule}/>
+        <div className="rs7-related">
+          <Link to={'/rule-sets/' + encodeURIComponent(rule.id)} target="_blank" rel="noopener noreferrer">Open original definition (new tab)</Link>
+          <OriginalLinks rule={rule}/>
+        </div>
       </section>
       {rule.status === 'BLOCKED' || !['READY','NEEDS_TEMPLATE'].includes(rule.status)
         ? <section className="rs7-section"><h2>Manual review required</h2><Notes items={rule.reasons}/><Notes items={rule.warnings}/></section>

@@ -129,6 +129,9 @@ test('the inventory is paginated and explains unsupported rules without offering
   await link(page,'Next').click();
   await link(page,blocked.name).click();
   await expect(page.getByRole('heading',{name:'Manual review required'})).toBeVisible();
+  const original=link(page,'Open original definition (new tab)');
+  await expect(original).toHaveAttribute('href','/rule-sets/old-mail');
+  await expect(original).toHaveAttribute('target','_blank');
   await expect(page.getByText('This rule requests email delivery.')).toBeVisible();
   await expect(button(page,'Compare both rules')).toHaveCount(0);
   await link(page,'Legacy rule migration').click();

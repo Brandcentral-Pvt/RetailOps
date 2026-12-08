@@ -129,6 +129,14 @@ afterEach(() => {
 });
 
 describe('ruleset task controls', () => {
+  test('legacy SQL connectors accept existing casing and whitespace', () => {
+    const first = { attribute: 'stockLevel', operator: '>', value: '2' };
+    const filter = logicalOp => rules.buildSqlFilter([{ isActive: true, conditions: [first, { ...first, logicalOp }] }]);
+    expect(filter(' and ')).toEqual(filter('AND'));
+    expect(filter('or')).toEqual(filter('OR'));
+    expect(() => filter('XOR')).toThrow('Choose AND or OR');
+  });
+
   test.each(['create_task', 'create_task_high', 'create_group_task'])('%s reports blocked and never falls back when admission is paused', async actionType => {
     mockState.control = { mode: 'DRAINING', epoch: 1 };
     mockState.query = ruleQuery(actionType);

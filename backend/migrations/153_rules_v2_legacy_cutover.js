@@ -5,7 +5,7 @@ async function up(pool) {
     IF OBJECT_ID('dbo.RulesV2LegacyReviews','U') IS NULL
       CREATE TABLE dbo.RulesV2LegacyReviews (
         Id uniqueidentifier NOT NULL PRIMARY KEY,
-        LegacyRuleId varchar(50) COLLATE Latin1_General_100_BIN2 NOT NULL, ReviewedBy varchar(50) NOT NULL,
+        LegacyRuleId varchar(50) COLLATE Latin1_General_100_BIN2 NOT NULL, ReviewedBy varchar(50) COLLATE Latin1_General_100_BIN2 NOT NULL,
         SourceHash char(64) NOT NULL, ConfigHash char(64) NOT NULL, ComparisonHash char(64) NOT NULL,
         ConfigJson nvarchar(max) NOT NULL CHECK (ISJSON(ConfigJson)=1),
         ComparisonJson nvarchar(max) NOT NULL CHECK (ISJSON(ComparisonJson)=1),
@@ -29,7 +29,7 @@ async function up(pool) {
         LegacyRuleId varchar(50) COLLATE Latin1_General_100_BIN2 NOT NULL PRIMARY KEY,
         TargetRuleId varchar(50) NOT NULL UNIQUE REFERENCES dbo.RulesV2Rules(Id),
         ReviewId uniqueidentifier NOT NULL UNIQUE REFERENCES dbo.RulesV2LegacyReviews(Id),
-        AppliedBy varchar(50) NOT NULL, AppliedAtUtc datetime2(3) NOT NULL DEFAULT SYSUTCDATETIME()
+        AppliedBy varchar(50) COLLATE Latin1_General_100_BIN2 NOT NULL, AppliedAtUtc datetime2(3) NOT NULL DEFAULT SYSUTCDATETIME()
       );
   `);
 
@@ -58,7 +58,7 @@ async function up(pool) {
       LEFT JOIN dbo.RulesV2Versions d ON d.RuleId=t.Id AND d.Version=1
       WHERE s.Id IS NULL OR ISNULL(s.IsActive,1)<>0 OR ISNULL(s.IsAutomated,1)<>0
         OR v.LegacyRuleId<>i.LegacyRuleId OR v.ReviewedBy<>i.AppliedBy OR v.EqualResults<>1
-        OR t.CreatedBy<>i.AppliedBy OR t.State<>'DRAFT' OR t.Revision<>1 OR t.DraftVersion<>1
+        OR t.CreatedBy COLLATE Latin1_General_100_BIN2<>i.AppliedBy OR t.State<>'DRAFT' OR t.Revision<>1 OR t.DraftVersion<>1
         OR t.PublishedVersion IS NOT NULL OR d.ConfigHash IS NULL OR d.ConfigHash<>v.ConfigHash
         OR EXISTS(SELECT 1 FROM dbo.RulesV2LegacyActiveRuns a WITH(UPDLOCK,HOLDLOCK) WHERE a.LegacyRuleId=i.LegacyRuleId))
       THROW 54080,'A reviewed draft and a stopped, idle legacy rule are required.',1;`

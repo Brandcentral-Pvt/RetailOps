@@ -888,7 +888,7 @@ function buildSqlFilter(rules) {
       }
 
       if (condFilters.length > 1 && i > 0) {
-        const join = cond.logicalOp || 'AND';
+        const join = String(cond.logicalOp || 'AND').trim().toUpperCase();
         if (join !== 'AND' && join !== 'OR') throw Object.assign(new Error('Choose AND or OR between conditions.'), { status: 400 });
         condFilters[condFilters.length - 1] = ` ${join} ${condFilters[condFilters.length - 1]}`;
       }
