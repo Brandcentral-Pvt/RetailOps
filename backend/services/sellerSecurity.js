@@ -86,7 +86,7 @@ function validateWrite(user,body,{create=false}={}){
  if(!body||typeof body!=='object'||Array.isArray(body))throw invalid('Invalid seller payload.');
  const out={};
  const fields={name:255,email:255,marketplace:50,sellerId:100,plan:500,liveSyncClientId:500,liveSyncClientSecret:500,partnerTag:200};
- const allowed=new Set([...Object.keys(fields),'isActive','status','isPriority','liveSyncEnabled','scrapeLimit','assignedUserIds']);
+ const allowed=new Set([...Object.keys(fields),'isActive','status','isPriority','liveSyncEnabled','scrapeLimit','assignedUserIds','taskRouting']);
  for(const k of Object.keys(body))if(!allowed.has(k))throw invalid('Unsupported seller field: '+k+'.');
  for(const [k,max] of Object.entries(fields)){
   if(body[k]===undefined)continue;
@@ -115,6 +115,19 @@ function validateWrite(user,body,{create=false}={}){
   if(!globalUser(user))throw deny('Manager assignments require global seller access.');
   if(!Array.isArray(body.assignedUserIds)||body.assignedUserIds.length>500||body.assignedUserIds.some(id=>typeof id!=='string'||!id||id.length>50||/[,\s*]/.test(id)))throw invalid('Invalid manager assignments.');
   out.assignedUserIds=[...new Set(body.assignedUserIds)];
+ }
+ if(body.taskRouting!==undefined){
+  if(!globalUser(user)||!has(user,'tasks_manage'))throw deny('Task owner assignment requires global seller and task management access.');
+  const pair=body.taskRouting;
+  if(pair===null)out.taskRouting=null;
+  else{
+   const valid=id=>typeof id==='string'&&id.length>0&&id.length<=50&&!/[,\s*\x00-\x1f\x7f]/.test(id);
+   if(!pair||typeof pair!=='object'||Array.isArray(pair)||
+     Object.keys(pair).sort().join(',')!=='assigneeId,reviewerId'||
+     !valid(pair.assigneeId)||!valid(pair.reviewerId)||pair.assigneeId===pair.reviewerId)
+    throw invalid('Choose one assigned employee and a different direct supervisor.');
+   out.taskRouting={assigneeId:pair.assigneeId,reviewerId:pair.reviewerId};
+  }
  }
  if(create&&!globalUser(user))throw deny('Creating sellers requires global seller access.');
  if(CONFIG_FIELDS.some(k=>Object.hasOwn(out,k)))assertCredentialWrite(user);
