@@ -43,7 +43,7 @@ export function selectCalendar(form, calendar, now = new Date()) {
     localTime: form.localTime || calendar.definition.startLocal };
 }
 
-export function approvalPayload(rule, binding, form, calendar, { canSchedule, canUseSync, maxDays = 90 }) {
+export function approvalPayload(rule, binding, form, calendar, { canSchedule, canUseSync }) {
   if (rule.state !== 'ACTIVE' || !rule.published || !Number.isInteger(rule.revision)) {
     throw new Error('Activate a published rule before approving a trigger.');
   }
