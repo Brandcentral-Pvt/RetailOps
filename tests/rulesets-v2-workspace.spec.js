@@ -119,6 +119,7 @@ async function mockApi(page, {manager=true, draft=false}={}) {
         return respond(run);
       }
       if (suffix==='/runs/run-1') return respond({...run,...state.run});
+      if (suffix==='/runs/run-1/export') return respond({fileName:'ruleset-run-1-matched.csv',count:1,csv:'ASIN,SKU\n'+asin+',DELHI-100\n'});
       if (suffix==='/runs/run-1/items') return respond(paged('items',state.items || [{...product,ordinal:1,verdict:'MATCHED',
         evidence:{stock:0,brand:'Acme'},taskId:manager ? 'task-1' : null,taskDisposition:manager ? 'CREATED' : null}]));
       if (suffix==='/trigger' && method==='GET') return respond({binding:state.binding,dispatchEnabled:true,ruleApprovalCurrent:true});
@@ -720,4 +721,16 @@ test('saved rule clearly separates published version and trigger approval',async
   await automation.getByRole('button',{name:'Refresh automatic runs'}).click();
   await expect(automation).toContainText('Trigger approved');
   await expect(automation.getByRole('button',{name:'Stop trigger'})).toBeVisible();
+});
+
+test('completed run exports server-authorized matched results and clears access on denial',async({page})=>{
+  const state=await mockApi(page);
+  await page.goto('/rule-sets?rule=rule-1');
+  await page.getByRole('button',{name:'View run',exact:true}).click();
+  const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Export matched CSV'}).click()]);
+  expect(download.suggestedFilename()).toBe('ruleset-run-1-matched.csv');
+  expect(requests(state,'/runs/run-1/export','GET').at(-1).query.selection).toBe('MATCHED');
+  state.deny=true;
+  await page.getByRole('button',{name:'Export all evaluated CSV'}).click();
+  await expect(page.getByRole('heading',{name:'Rule access unavailable'})).toBeVisible();
 });

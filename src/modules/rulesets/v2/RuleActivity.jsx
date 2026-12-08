@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { evidenceValue, failureLabel, manualRetry, named, ruleTime, sourceFor, statusLabel } from './ruleDetailModel.mjs';
 import { RunSellerCoverage } from './RuleTaskAssignments';
 import RuleVersionSummary from './RuleVersionSummary';
@@ -109,6 +109,38 @@ function Items({ ruleId, run, fields, api, onDenied, sellerNames }) {
   </>;
 }
 
+function RunExport({ruleId,run,api,onDenied}) {
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const controller=useRef(null);
+  useEffect(()=>()=>controller.current?.abort(),[]);
+  async function download(selection) {
+    if(controller.current)return;
+    const request=new AbortController();controller.current=request;setBusy(true);setError('');
+    try {
+      const result=await api.exportRun(ruleId,run.id,selection,{signal:request.signal});
+      if(request.signal.aborted)return;
+      if(typeof result.csv!=='string'||typeof result.fileName!=='string')throw new Error('Invalid export response.');
+      const url=URL.createObjectURL(new Blob(['\uFEFF',result.csv],{type:'text/csv;charset=utf-8'}));
+      const a=document.createElement('a');a.href=url;a.download=result.fileName;
+      try{document.body.appendChild(a);a.click();}finally{a.remove();URL.revokeObjectURL(url);}
+    }catch(err){
+      if(request.signal.aborted)return;
+      if([401,403].includes(err.status))onDenied?.(err);
+      else setError(err.message||'Could not export run evidence.');
+    }finally{
+      if(controller.current===request)controller.current=null;
+      if(!request.signal.aborted)setBusy(false);
+    }
+  }
+  return <div className="rs7-actions" aria-label="Download run products">
+    <button type="button" disabled={busy} onClick={()=>download('MATCHED')}>Export matched CSV</button>
+    <button type="button" disabled={busy} onClick={()=>download('ALL')}>Export all evaluated CSV</button>
+    {busy&&<span role="status">Preparing CSV…</span>}
+    {error&&<p role="alert">{error}</p>}
+  </div>;
+}
+
 export function RunResult({ rule, runId, schema, api, onDenied, onBack, canManage, onRetry, sellerNames, revision }) {
   const [showVersion, setShowVersion] = useState(false);
   const request = useCallback(options => api.getRun(rule.id, runId, options), [api, rule.id, runId]);
@@ -147,6 +179,7 @@ export function RunResult({ rule, runId, schema, api, onDenied, onBack, canManag
           .map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
         {source && <p className="rs7-note">{source.label}{run.metadata?.endDate ? ' · ' + run.metadata.startDate + ' to ' + run.metadata.endDate
           : run.metadata?.asOfDate ? ' · Snapshot date ' + run.metadata.asOfDate : ''}</p>}
+        <RunExport key={run.id} ruleId={rule.id} run={run} api={api} onDenied={onDenied}/>
         <Items ruleId={rule.id} run={run} api={api} fields={source?.fields} onDenied={onDenied} sellerNames={sellerNames}/>
       </>}
     </>}

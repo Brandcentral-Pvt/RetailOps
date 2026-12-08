@@ -48,6 +48,7 @@ export function makeRulesApi({ baseUrl = '/api', fetcher = (...args) => fetch(..
     runs: (id, params, options) => page(rulePath(id) + '/runs', params, options),
     getRun: (id, run, options) => request(rulePath(id) + '/runs/' + encode(run), options),
     runItems: (id, run, params, options) => page(rulePath(id) + '/runs/' + encode(run) + '/items', params, options),
+    exportRun: (id, run, selection, options) => page(rulePath(id) + '/runs/' + encode(run) + '/export',{selection},options),
     history: (id, params, options) => page(rulePath(id) + '/history', params, options),
     version: (id, version, options) => request(rulePath(id) + '/versions/' + encode(version), options),
     getTrigger: (id, options) => request(rulePath(id) + '/trigger', options),

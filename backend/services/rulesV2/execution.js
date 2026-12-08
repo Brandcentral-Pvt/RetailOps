@@ -181,6 +181,22 @@ function makeExecution({ sql, db, authorize, portfolio, planAssigned, selectedBu
     });
   }
 
+  async function exportRun({actorId,ruleId,runId,selection='MATCHED'}) {
+    id(ruleId);id(runId);
+    if(!['MATCHED','ALL'].includes(selection))throw invalid('Choose matched or all evaluated products.');
+    return db.transaction(async tx=>{
+      const {user,rule}=await context(tx,actorId,ruleId,false);
+      const run=await store.findById(tx,rule.r.Id,runId);
+      if(!run)throw missing();
+      const version=await pinned(tx,user,rule,run);
+      if(run.status!=='SUCCEEDED')throw conflict('Only completed runs can be exported.');
+      const showTaskLinks=version.config.action==='CREATE_TASK';
+      const rows=await store.exportItems(tx,run.id,selection,showTaskLinks);
+      if(rows.length!==(selection==='MATCHED'?run.matched:run.evaluated))throw corrupt();
+      return require('./runExport').exportRows(run,rows,selection,showTaskLinks);
+    });
+  }
+
   async function runCommand(actorId, ruleId, cmd, occurrence) {
     id(ruleId);
     const { run, token, replayed } = await db.transaction(async tx => {
@@ -224,7 +240,7 @@ function makeExecution({ sql, db, authorize, portfolio, planAssigned, selectedBu
 
   const execute = async ({ actorId, ruleId, input }) => runCommand(actorId, ruleId, command(input));
   const executeAutomatic = occurrence => runCommand(occurrence.actorId, occurrence.ruleId, null, occurrence);
-  return { execute, executeAutomatic, listRuns, getRun: params => read(params, false),
+  return { execute, executeAutomatic, listRuns, exportRun, getRun: params => read(params, false),
     getRunItems: ({ page = 1, limit = 25, ...params }) => read(params, true, page, limit) };
 }
 

@@ -52,6 +52,10 @@ router.get('/rulesets-v2/rules/:id/runs/:runId', authenticate, v2view, v2run((re
  v2.getRun({ actorId, ruleId: req.params.id, runId: req.params.runId })));
 router.get('/rulesets-v2/rules/:id/runs/:runId/items', authenticate, v2view, v2run((req, actorId) =>
  v2.getRunItems({ actorId, ruleId: req.params.id, runId: req.params.runId, ...v2page(req) })));
+router.get('/rulesets-v2/rules/:id/runs/:runId/export', authenticate, v2view, v2run((req,actorId)=>{
+ const q=req.query||{};if(Object.keys(q).some(key=>key!=='selection'))throw require('../services/rulesV2/contract').invalid('Unsupported export option.');
+ return v2.exportRun({actorId,ruleId:req.params.id,runId:req.params.runId,selection:q.selection??'MATCHED'});
+}));
 router.get('/rulesets-v2/rules/:id/trigger', authenticate, v2view, v2manage, v2run((req, actorId) =>
   v2.getDispatch({ actorId, ruleId: req.params.id })));
 router.put('/rulesets-v2/rules/:id/trigger', authenticate, v2view, v2manage, v2run((req, actorId) =>
