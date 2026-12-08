@@ -35,3 +35,25 @@ test('run command preserves the exact approved revision, publication and operati
   } });
   assert.equal((await api.run('rule-123', body)).id, 'run-77');
 });
+
+test('legacy review and cutover use separate commands tied to the same rule and review', async () => {
+  const calls = [];
+  const api = makeRulesApi({ fetcher: async (url, options) => {
+    calls.push({ url, method: options.method, body: options.body && JSON.parse(options.body), signal: options.signal });
+    return Response.json({ success: true, data: {} });
+  } });
+  const { signal } = new AbortController();
+  const identity = 'original/1';
+  const reviewId = '1c70a150-08dd-40c4-9245-098e4cdaac29';
+  await api.legacyList({ page: 2, limit: 25 }, { signal });
+  await api.legacyDetail(identity, { signal });
+  await api.compareLegacy(identity, { templateVersionId: 'v7' }, { signal });
+  await api.migrateLegacy(identity, reviewId, { signal });
+  assert.deepEqual(calls.map(c => [c.url, c.method, c.body]), [
+    ['/api/rulesets-v2/legacy?page=2&limit=25', 'GET', undefined],
+    ['/api/rulesets-v2/legacy/original%2F1', 'GET', undefined],
+    ['/api/rulesets-v2/legacy/original%2F1/compare', 'POST', { templateVersionId: 'v7' }],
+    ['/api/rulesets-v2/legacy/original%2F1/apply', 'POST', { reviewId, confirm: true }],
+  ]);
+  assert.ok(calls.every(c => c.signal === signal));
+});

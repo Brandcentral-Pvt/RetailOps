@@ -120,7 +120,7 @@ const RulesetBuilderPage = () => {
             }
           }
           if (!Array.isArray(parsedRules) || parsedRules.length === 0) {
-            parsedRules = [initialRule(0)];
+            parsedRules = d.isMigrated ? [] : [initialRule(0)];
           }
 
           // Scope is also pre-parsed by the backend
@@ -399,7 +399,9 @@ const RulesetBuilderPage = () => {
           <header className="rs7-header"><div><h1>{ruleset.name}</h1><p>Retired after migration</p></div></header>
           <section className="rs7-section"><h2>Archived legacy rule</h2>
             {ruleset.description && <p>{ruleset.description}</p>}
-            <p>Its run history remains available here.</p>
+            <details><summary>Original conditions and actions</summary>
+              <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{JSON.stringify(ruleset.rules, null, 2)}</pre>
+            </details>
             <div className="rs7-actions">
               <button type="button" onClick={() => { setShowHistoryDrawer(true); void loadHistory(); }}>Execution history</button>
               {canReviewMigration && <Link to={'/rule-sets?' + new URLSearchParams({ view:'legacy-migration', legacy:rulesetId })}>Review migration</Link>}

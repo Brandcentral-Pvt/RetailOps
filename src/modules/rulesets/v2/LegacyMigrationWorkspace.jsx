@@ -99,7 +99,7 @@ function Receipt({ rule, receipt }) {
   return <section className="rs7-section" aria-label="Migration complete"><h2>Legacy execution retired</h2>
     <p>The replacement was created as a draft. Its publication, activation and automatic runs are managed in Rulesets.</p>
     {receipt.appliedAtUtc && <p className="rs7-note">Migrated {ruleTime(receipt.appliedAtUtc)}</p>}
-    <div className="rs7-related"><Link to={'/rule-sets?' + new URLSearchParams({ rule: receipt.targetRuleId })}>Open replacement rule</Link>
+    <div className="rs7-related">{receipt.targetRuleId && <Link to={'/rule-sets?' + new URLSearchParams({ rule: receipt.targetRuleId })}>Open replacement rule</Link>}
       <OriginalLinks rule={rule}/></div>
   </section>;
 }
@@ -156,7 +156,7 @@ function Review({ rule, schema, api, onDenied, reload }) {
     }
   }
 
-  const migrated = receipt || rule.cutover || (rule.targetRuleId && { targetRuleId: rule.targetRuleId });
+  const migrated = receipt || rule.cutover || (rule.status === 'MIGRATED' && { targetRuleId: rule.targetRuleId });
   return <>
     <header className="rs7-header"><div><h1>{rule.name}</h1><p>{sellerLabel(rule)}</p></div></header>
     {migrated ? <Receipt rule={rule} receipt={migrated}/> : <>

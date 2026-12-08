@@ -3,6 +3,7 @@ import AxeBuilder from '@axe-core/playwright';
 
 const workspace = '/rule-sets?view=legacy-migration';
 const apiPath = '/api/rulesets-v2/legacy';
+const reviewIdFor = counter => '00000000-0000-4000-8000-' + String(counter).padStart(12, '0');
 const legacy = { id:'old-stock', name:'Stock review for Delhi', sellerId:'s1', sellerName:'Delhi Retail',
   sellerIds:['s1'], isActive:true, isAutomated:true, runFrequency:'Daily', runTime:'08 AM', status:'NEEDS_TEMPLATE',
   reasons:[], warnings:['The selected template supplies the assignment and deadline.'], legacyActions:['create_task'], targetRuleId:null };
@@ -29,7 +30,7 @@ async function mock(page, { manager=true }={}) {
     const req=route.request(),url=new URL(req.url()),path=url.pathname,body=req.postData() ? req.postDataJSON() : null;
     state.calls.push({path,body,query:Object.fromEntries(url.searchParams),method:req.method()});
     const send=(data,status=200,error)=>route.fulfill({status,json:{success:status<400,data,error}});
-    const rule=state.cutover ? {...legacy,status:'MIGRATED',isActive:false,isAutomated:false,targetRuleId:'new-stock',cutover:state.cutover} : legacy;
+    const rule=state.cutover ? {...legacy,status:'MIGRATED',isActive:false,isAutomated:false,targetRuleId:state.cutover.targetRuleId,cutover:state.cutover} : legacy;
     const paged=(key,rows,total=rows.length)=>({[key]:rows,pagination:{page:Number(url.searchParams.get('page')||1),limit:Number(url.searchParams.get('limit')||25),total}});
     if(path==='/api/auth/me')return send(actor);
     if(path.startsWith(apiPath)&&(!manager||state.deny))return send(null,403,'Management access required.');
@@ -45,7 +46,7 @@ async function mock(page, { manager=true }={}) {
         {kind:'MATCH_ONLY_LEGACY',sellerId:'s1',catalogId:'c1',asin:'B0RS080001'},
         {kind:'MATCH_ONLY_V2',sellerId:'s1',catalogId:'c2',asin:'B0RS080002'},
       ]} : comparison;
-      return send({reviewId:'review-'+(++state.reviews),legacyId:rule.id,config,comparison:data,legacyActions:rule.legacyActions,warnings:rule.warnings});
+      return send({reviewId:reviewIdFor(++state.reviews),legacyId:rule.id,config,comparison:data,legacyActions:rule.legacyActions,warnings:rule.warnings});
     }
     if(path===apiPath+'/old-stock/apply'){
       if(state.stale)return send(null,409,'Catalog matches changed.');
@@ -87,15 +88,19 @@ async function fits(page){
   expect(width.right).toBeLessThanOrEqual(width.viewport+1);expect(width.page).toBeLessThanOrEqual(width.viewport+1);
 }
 
-test('a manager approves an exact comparison, safely retries a lost reply and opens archived history',async({page})=>{
+test('a manager approves an exact comparison, safely retries a lost reply and opens archived history',async({page},info)=>{
   const state=await mock(page);state.loseAck=true;
   await page.goto('/rule-sets');
   await link(page,'Migrate legacy rules').click();
+  await expect(link(page,legacy.name)).toBeVisible();
+  await page.locator('.rs8-migration').screenshot({path:info.outputPath('desktop-migration-inventory.png')});
   await link(page,legacy.name).click();
   await chooseTemplate(page);
   await button(page,'Compare both rules').click();
   await expect(page.getByRole('heading',{name:'Product sets match'})).toBeVisible();
   await expect(page.getByRole('region',{name:'Comparison results'})).toContainText('Stock follow-up (version 5)');
+  await checkAccessible(page);await fits(page);
+  await page.locator('.rs8-migration').screenshot({path:info.outputPath('desktop-migration-comparison.png')});
   expect(commands(state,'compare')[0].body).toEqual({templateVersionId:'version-5'});
   const apply=button(page,'Retire legacy rule and create draft');
   await expect(apply).toBeDisabled();
@@ -104,12 +109,14 @@ test('a manager approves an exact comparison, safely retries a lost reply and op
   await apply.click();
   await button(page,'Retry same migration').click();
   await expect(page.getByRole('heading',{name:'Legacy execution retired'})).toBeVisible();
-  expect(commands(state,'apply').map(x=>x.body)).toEqual([{reviewId:'review-1',confirm:true},{reviewId:'review-1',confirm:true}]);
+  expect(commands(state,'apply').map(x=>x.body)).toEqual([{reviewId:reviewIdFor(1),confirm:true},{reviewId:reviewIdFor(1),confirm:true}]);
   await expect(link(page,'Open replacement rule')).toHaveAttribute('href','/rule-sets?rule=new-stock');
   await page.reload();
   await link(page,'View legacy execution history').click();
   await expect(page.getByText('Retired after migration',{exact:true})).toBeVisible();
   await expect(page.getByRole('dialog')).toContainText('2 matched');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).not.toBeVisible();
   await expect(button(page,'Save Changes')).toHaveCount(0);
   await expect(button(page,'Run Now')).toHaveCount(0);
   await expect(link(page,'Review migration')).toHaveAttribute('href',/view=legacy-migration&legacy=old-stock/);
@@ -133,7 +140,9 @@ test('equal totals with different products cannot retire a legacy rule',async({p
   const state=await mock(page);state.different=true;
   await page.setViewportSize({width:390,height:844});
   await page.goto(workspace);
+  await expect(link(page,legacy.name)).toBeVisible();
   await checkAccessible(page);await fits(page);
+  await page.locator('.rs8-migration').screenshot({path:info.outputPath('mobile-migration-inventory.png')});
   await prepare(page);
   await expect(page.getByRole('heading',{name:'Product sets differ'})).toBeVisible();
   await page.getByText('View product differences (2 shown)').click();
@@ -141,7 +150,7 @@ test('equal totals with different products cannot retire a legacy rule',async({p
   await expect(page.getByText('B0RS080002')).toBeVisible();
   await expect(button(page,'Retire legacy rule and create draft')).toHaveCount(0);
   await checkAccessible(page);await fits(page);
-  await page.screenshot({path:info.outputPath('mobile-migration-comparison.png')});
+  await page.locator('.rs8-migration').screenshot({path:info.outputPath('mobile-migration-comparison.png')});
   expect(commands(state,'apply')).toHaveLength(0);
 });
 
@@ -168,6 +177,16 @@ test('returning to a comparison purges its evidence after access revocation',asy
   await expect(page.getByText(legacy.name,{exact:true})).toHaveCount(0);
   await expect(page.getByRole('region',{name:'Comparison results'})).toHaveCount(0);
   expect(commands(state,'apply')).toHaveLength(0);
+});
+
+test('a retired rule keeps its legacy history when the replacement is outside current permissions',async({page})=>{
+  const state=await mock(page);
+  state.cutover={targetRuleId:null,legacyId:legacy.id,appliedAtUtc:'2026-12-01T10:00:00Z'};
+  await page.goto(workspace+'&legacy='+legacy.id);
+  await expect(page.getByRole('heading',{name:'Legacy execution retired'})).toBeVisible();
+  await expect(link(page,'View legacy execution history')).toBeVisible();
+  await expect(link(page,'Open replacement rule')).toHaveCount(0);
+  await expect(button(page,'Compare both rules')).toHaveCount(0);
 });
 
 test('a viewer cannot open the migration inventory through a direct URL',async({page})=>{
