@@ -12,7 +12,8 @@ import EmptyState from '../components/common/EmptyState';
 import { LoadError } from '../components/LoadError';
 import { AsinManagerSkeleton } from '../components/ui/PageSkeletons';
 import { db } from '../services/db';
-import { asinApi, marketSyncApi, scraperApi, sellerApi, taskApi, rulesetApi } from '../services/api';
+import { asinApi, marketSyncApi, scraperApi, sellerApi, taskApi } from '../services/api';
+import { useNavigate } from 'react-router-dom';
 import { admitAsinLiveSync, admitAsinScrape, describeGlobalScrape, describeScrapeReceipt, retainUnconfirmedSelection } from '../components/asins/asinSyncAdmission.mjs';
 import InfiniteScrollSelect from '../components/common/InfiniteScrollSelect';
 import { useSocket } from '../contexts/SocketContext';
@@ -113,6 +114,7 @@ function isUnavailableStatus(asin) {
 }
 
 const AsinManagerPage = () => {
+  const navigate = useNavigate();
     const { user, isAdmin, hasPermission } = useAuth();
   const grants = user?.permissions || [];
   const canScrapeAll = hasPermission('scraping_manage') && isDashboardGlobal(user) && (grants.includes('*') || !grants.some(p => p.startsWith('marketplace_')));
@@ -653,42 +655,10 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
     }
   };
 
-  const handleRunRulesets = async () => {
-    if (selectedIds.size === 0) {
-      message.warning('Please select at least one ASIN');
-      return;
-    }
-
-    const selectedAsinCodes = asins
-      .filter(a => selectedIds.has(a._id || a.Id))
-      .map(a => a.asinCode || a.AsinCode);
-
-    if (selectedAsinCodes.length === 0) {
-      message.warning('No valid ASIN codes found in selection.');
-      return;
-    }
-
-    const confirmed = await new Promise(resolve => {
-      Modal.confirm({ title: 'Confirm', content: `Are you sure you want to run active rulesets on ${selectedAsinCodes.length} selected ASIN(s)?`, onOk: () => resolve(true), onCancel: () => resolve(false) });
-    });
-    if (!confirmed) return;
-
-    setLoading(true);
-    try {
-      const res = await rulesetApi.executeForAsins(selectedAsinCodes);
-      if (res.success) {
-        message.success(`Successfully evaluated active rulesets and generated tasks!`);
-        setSelectedIds(new Set());
-      } else {
-        message.error('Ruleset execution failed: ' + (res.message || 'Unknown error'));
-      }
-    } catch (err) {
-      console.error('Ruleset execution error:', err);
-      message.error('Error running rulesets: ' + err.message);
-    } finally {
-      setLoading(false);
-      setShowActionsDropdown(false);
-    }
+  const openRulesWorkspace = () => {
+    setShowActionsDropdown(false);
+    message.info('Rulesets use their saved seller scope. Preview matches before starting a rule.');
+    navigate('/rule-sets');
   };
 
   const handleOpenTaskModal = () => {
@@ -2033,11 +2003,11 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                           onClick: () => handleBulkPriceDispute(false)
                         },
                         {
-                          key: 'run-rulesets',
-                          label: 'Run Rulesets on Selected',
+                          key: 'open-rulesets',
+                          label: 'Open Rulesets workspace',
                           icon: <PlayCircle size={14} />,
-                          disabled: selectedIds.size === 0,
-                          onClick: handleRunRulesets
+                          disabled: !hasPermission('rules_view'),
+                          onClick: openRulesWorkspace
                         },
                         {
                           key: 'create-task',
