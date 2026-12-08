@@ -89,8 +89,6 @@
   top: 0;
   z-index: 2;
 }
-/* antd sets .ant-table-cell padding with its own specificity, which beat
-   `.rulesets-table td` and made the density padding a no-op. */
 .rulesets-table td,
 .rulesets-table .ant-table-cell {
   padding: var(--rulesets-cell-pad-y) var(--rulesets-cell-pad-x);
@@ -101,6 +99,10 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* The shared Ant table stylesheet sets fixed cell padding with !important. */
+.rulesets-table .ant-table-tbody > tr.ant-table-row > td {
+  padding: var(--rulesets-cell-pad-y) var(--rulesets-cell-pad-x) !important;
 }
 /* antd applies a larger line-height and default vertical padding via
    `size`, so reset those to let the density tokens control the row box. */
@@ -289,10 +291,6 @@
 .rulesets-kebab:hover { color: var(--bc-text-heading); background: var(--bc-surface-hover); }
 .rulesets-iconbtn:focus-visible,
 .rulesets-kebab:focus-visible { outline: 2px solid var(--bc-shadow-focus); outline-offset: -2px; }
-.rulesets-iconbtn--active {
-  color: var(--bc-primary-600) !important;
-  background: var(--bc-primary-50) !important;
-}
 
 .rulesets-cta {
   border-radius: var(--radius-md);

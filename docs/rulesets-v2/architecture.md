@@ -237,3 +237,24 @@ Migration `153_rules_v2_legacy_cutover.js` installs the review, active-run and c
 Every current write-capable legacy run reserves its rule before acting and releases its reservation after its actions and log updates finish. Managers can compare the rule while a run is active. A handoff must wait for outstanding runs. The database also rejects changes to a retired definition. Historical read-only evaluation remains available for existing task verification.
 
 An interrupted process can leave a reservation behind. Its age alone cannot prove that its side effects have finished. Inspect the rule ID, run ID and start time in `dbo.RulesV2LegacyActiveRuns`. If the runner has stopped, reconcile its last execution log and any affected tasks or notifications. An administrator can clear the specific orphaned run ID after all processes capable of continuing it have drained. Perform a fresh comparison before confirming the handoff. Repeated confirmation of a completed handoff returns the recorded replacement.
+
+## Post-deployment acceptance
+
+From the deployed backend directory, run the following command using the SQL Server settings for that installation.
+
+```bash
+cd /var/www/retail-ops/backend
+node scripts/checkRulesetsReadiness.js
+```
+
+The command opens a dedicated connection to the configured primary database. Use a SQL identity with `VIEW DEFINITION` on the database or the `dbo` schema and `SELECT` on the inspected tables. The JSON report includes migration receipts 149 through 153, schema findings, counts of legacy rules and writers, and the enabled schedule and post-sync counts. A null count means that the prerequisite checks prevented counting.
+
+| Exit code | Meaning | Operator action |
+| --- | --- | --- |
+| `0` | The inspected schema and rule records passed the checks. | Confirm the updated API and scheduler processes are serving the deployed build before the first legacy handoff. |
+| `2` | The inspection found a missing migration receipt, an invalid schema protection, or inconsistent rule records. | Review the named finding and the startup migration log before approving a migration. |
+| `1` | The command could not complete the inspection. | Check the invocation, primary database connection, permissions and any reported timeout, then rerun. |
+
+Dispatch settings describe the environment of the command. To verify that a live scheduled rule actually ran, open that rule's **Automation** history and inspect its occurrence and linked run. A site with dispatch intentionally disabled can still use manual rules. A normal outstanding legacy execution can block migration of its own rule until it finishes. A writer associated with an already retired rule is a separate integrity finding and requires investigation.
+
+For the user-facing check, open **Rulesets → Legacy ASIN rules**. Change the row density and reload to confirm the preference persists. Open a migrated rule through its history link. For an existing rule-created Buy Box task, the assigned employee can export selected affected products and upload a completed resolution sheet through the task workspace. Use a disposable acceptance task for write-path testing. The release workflow exercises this path against an isolated SQL Server.

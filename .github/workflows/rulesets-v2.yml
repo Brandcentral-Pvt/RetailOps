@@ -4,7 +4,9 @@ on:
     branches: [main]
     paths:
       - 'backend/services/rulesV2/**'
+      - 'backend/scripts/checkRulesetsReadiness.js'
       - 'backend/routes/rulesetRoutes.js'
+      - 'backend/routes/pems/r5BuyBoxRoutes.js'
       - 'backend/controllers/rulesetController.js'
       - 'backend/services/rulesetEngineService.js'
       - 'backend/server.js'
@@ -17,6 +19,7 @@ on:
       - 'backend/services/tasks/r23CreationService.js'
       - 'backend/services/tasks/r18AdmissionContext.js'
       - 'backend/services/tasks/r5AffectedItems.js'
+      - 'backend/services/tasks/r5BulkWorkbook.js'
       - 'backend/services/tasks/r5BuyBoxService.js'
       - 'backend/services/tasks/managementR4.js'
       - 'backend/services/tasks/taskDetailService.js'
@@ -33,12 +36,14 @@ on:
       - 'src/modules/rulesets/v2/**'
       - 'src/pages/RuleSetsPage.jsx'
       - 'src/pages/RulesetBuilderPage.jsx'
+      - 'src/styles/rulesets.css'
       - 'src/styles/rulesets-v2*.css'
       - 'src/styles/rulesets-migration.css'
       - 'playwright.config.js'
       - 'tests/rulesets-v2-workspace.spec.js'
       - 'tests/rulesets-v2-migration.spec.js'
       - 'tests/rule-sets.spec.js'
+      - 'tests/tasks-r19-clean-workspace.spec.js'
       - '.github/workflows/rulesets-v2.yml'
   workflow_dispatch:
 permissions:
@@ -73,9 +78,9 @@ jobs:
       - name: Verify legacy task producers under migration and task controls
         working-directory: backend
         run: node node_modules/jest/bin/jest.js --runInBand --runTestsByPath __tests__/unit/tasksRebuildR1Producers.test.js
-      - name: Verify rule-created Buy Box tasks on SQL Server
+      - name: Verify Buy Box task assignments, uploads and rule-created work on SQL Server
         working-directory: backend
-        run: node node_modules/jest/bin/jest.js --runInBand --runTestsByPath __tests__/integration/tasksRebuildR5SqlServer.test.js --testNamePattern=RS05
+        run: node node_modules/jest/bin/jest.js --runInBand --runTestsByPath __tests__/integration/tasksRebuildR5SqlServer.test.js
         env:
           TASKS_R5_SQL_SMOKE: '1'
           PEMS_TEST_SQLSERVER_PASSWORD: 'RulesDisposable#2026!'
@@ -97,13 +102,13 @@ jobs:
       - run: node --test src/modules/rulesets/v2/*.test.mjs
       - run: npm run build
       - run: npx playwright install --with-deps chromium
-      - run: npx playwright test tests/rulesets-v2-workspace.spec.js tests/rulesets-v2-migration.spec.js
-      - run: npx playwright test tests/tasks-r19-clean-workspace.spec.js tests/rule-sets.spec.js --grep 'R37 Rulesets|default rule workspace|ruleset name is keyboard operable' --output=test-results-legacy
+      - run: npx playwright test tests/rulesets-v2-workspace.spec.js tests/rulesets-v2-migration.spec.js tests/rule-sets.spec.js
+      - run: npx playwright test tests/tasks-r19-clean-workspace.spec.js --grep 'R37 Rulesets' --output=test-results-task-handoff
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: rules-workspace-browser-results
           path: |
             test-results/
-            test-results-legacy/
+            test-results-task-handoff/
           if-no-files-found: ignore

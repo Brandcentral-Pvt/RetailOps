@@ -1,5 +1,5 @@
 'use strict';
-const {validateRequest}=require('../../services/tasks/httpContract');
+const {failure,validateRequest}=require('../../services/tasks/httpContract');
 
 const router=require('express').Router();
 const {auth,requirePermission}=require('../../middleware/auth');
@@ -16,9 +16,17 @@ const upload=multer({
   fileFilter:(req,file,cb)=>{
     const ext=(file.originalname||'').toLowerCase();
     if(ext.endsWith('.csv')||ext.endsWith('.xlsx')||ext.endsWith('.xls'))cb(null,true);
-    else cb(new Error('Only Excel (.xlsx, .xls) and CSV files are accepted'),false);
+    else cb(invalid('Only Excel (.xlsx, .xls) and CSV files are accepted.'));
   }
-});
+}).single('bulkFile');
+
+function receiveBulkFile(req,res,next){
+  upload(req,res,cause=>{
+    if(!(cause instanceof multer.MulterError))return next(cause);
+    if(cause.code==='LIMIT_FILE_SIZE')return next(failure(413));
+    return next(invalid('Send one resolution file with its request ID and task revision.'));
+  });
+}
 
 router.use((req,res,next)=>{res.set('Cache-Control','private, no-store');next();},auth);
 const strict=(data,keys)=>{
@@ -106,7 +114,7 @@ router.post('/tasks/:taskId/export',view,run((req,actorId)=>{
 }));
 // Deliberately NO HTTP endpoint that can assert trusted Featured Offer proof.
 // Only an explicitly approved, server-held provider adapter may generate it.
-router.post('/tasks/:taskId/bulk-update',view,execute,upload.single('bulkFile'),run((req,actorId)=>{
+router.post('/tasks/:taskId/bulk-update',view,execute,receiveBulkFile,run((req,actorId)=>{
   query(req,[]);
   if(!req.file)throw invalid('No file uploaded. Use form field "bulkFile".');
   return service.bulkUpdateFromSheet({
