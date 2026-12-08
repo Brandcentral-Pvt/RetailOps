@@ -137,7 +137,7 @@ function TriggerForm({ api, rule, binding, capabilities, canSchedule, canUseSync
   function review(event) {
     event.preventDefault();
     try {
-      const payload = approvalPayload(rule, binding, form, calendar.data, { canSchedule, canUseSync, maxDays: capabilities.maxCalendarDays });
+      const payload = approvalPayload(rule, binding, form, calendar.data, { canSchedule, canUseSync });
       setError('');
       onReview({ kind: 'approve', payload, calendar: calendar.data });
     } catch (e) { setError(e.message); }
