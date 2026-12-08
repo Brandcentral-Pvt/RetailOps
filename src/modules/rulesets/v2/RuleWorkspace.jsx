@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, ArrowUpRight, ListFilter, Plus } from 'lucide-react';
 import { useAuth } from '../../../contexts/AuthContext';
 import { rulesApi as api } from './rulesApi.mjs';
+import { revalidateWhenVisible } from './revalidateWhenVisible.mjs';
 import { ruleTime, statusLabel } from './ruleDetailModel.mjs';
 import RuleDetail from './RuleDetail';
 import RuleEditor from './RuleEditor';
@@ -45,26 +46,50 @@ function WorkspaceScreen({ id, mode, page, setParams, canTaskRules, hasPermissio
   const [error, setError] = useState(null);
   const [refresh, setRefresh] = useState(0);
   const [denied, setDenied] = useState(false);
-  const deny = useCallback(() => { setData(null); setError(null); setDenied(true); }, []);
+  const editingSnapshot = useRef(null);
+  const deny = useCallback(() => { editingSnapshot.current = null; setData(null); setError(null); setDenied(true); }, []);
   const reload = useCallback(() => { setError(null); setRefresh(n => n + 1); }, []);
   const readAllowed = hasPermission('rules_view') && hasPermission('asinmanager_view');
   const list = !id && mode !== 'new';
   useEffect(() => {
     if (!readAllowed || denied) return;
-    const controller = new AbortController();
-    const options = { signal: controller.signal };
-    Promise.all([
-      api.schema(options),
-      id ? api.detail(id, options) : list ? api.list({ page, limit: PAGE_SIZE }, options) : Promise.resolve(null),
-    ]).then(([schema, result]) => {
-      if (!controller.signal.aborted) setData({ schema, result });
-    }).catch(e => {
-      if (controller.signal.aborted) return;
-      if ([401,403].includes(e.status)) deny();
-      else { setData(null); setError(e); }
-    });
-    return () => controller.abort();
-  }, [id, list, page, readAllowed, denied, refresh, deny]);
+    let active;
+    async function read(background = false) {
+      active?.abort();
+      const controller = new AbortController();
+      active = controller;
+      const options = { signal: controller.signal };
+      try {
+        const [schema, result] = await Promise.all([
+          api.schema(options),
+          id ? api.detail(id, options) : list ? api.list({ page, limit: PAGE_SIZE }, options) : Promise.resolve(null),
+        ]);
+        if (controller.signal.aborted) return;
+        if (mode === 'edit') {
+          const original = editingSnapshot.current;
+          if (original && original.draftVersion !== result.draftVersion) {
+            // The user may still be editing fields from the previous version. Check access to it too.
+            await api.version(id, original.draftVersion, options);
+            if (controller.signal.aborted) return;
+          }
+          editingSnapshot.current ??= result;
+        }
+        setData({ schema, result: editingSnapshot.current ?? result });
+        setError(null);
+      } catch (e) {
+        if (controller.signal.aborted) return;
+        if ([401,403].includes(e.status)) deny();
+        else {
+          const transient = !e.status || e.status >= 500;
+          if (!(background && transient && (mode === 'new' || mode === 'edit'))) setData(null);
+          setError(e);
+        }
+      }
+    }
+    void read();
+    const unsubscribe = revalidateWhenVisible(() => read(true));
+    return () => { active?.abort(); unsubscribe(); };
+  }, [id, list, mode, page, readAllowed, denied, refresh, deny]);
 
   const canManage = Boolean(data?.schema.automaticDispatch) && hasPermission('rules_manage');
   const editor = mode === 'new' || mode === 'edit';
@@ -77,10 +102,11 @@ function WorkspaceScreen({ id, mode, page, setParams, canTaskRules, hasPermissio
       <div><h1>{heading}</h1>{list && <p>Choose which products need attention and what happens when they match.</p>}</div>
       {list && canManage && <button className="rs7-primary" type="button" onClick={() => setParams({ mode: 'new' })}><Plus size={16} aria-hidden="true"/>Create rule</button>}
     </header>
+    {data && error && editor && <p className="rs7-note" role="status">Could not refresh access. Your edits are still here. Previewing or saving checks your access again.</p>}
     {inaccessible ? <div className="rs7-section" role="alert">
       <h2>Rule access unavailable</h2><p>Your current permissions do not allow this view.</p>
       {readAllowed && denied && <button type="button" onClick={() => setDenied(false)}>Check access again</button>}
-    </div> : error ? <div className="rs7-section" role="alert"><p>{error.message}</p><button type="button" onClick={reload}>Retry</button></div>
+    </div> : !data && error ? <div className="rs7-section" role="alert"><p>{error.message}</p><button type="button" onClick={reload}>Retry</button></div>
       : !data ? <p className="rs7-note" role="status">Loading rules…</p>
       : list ? <RuleList data={data.result} page={page} goPage={n => setParams(n === 1 ? {} : { page: n })}/>
       : editor ? <RuleEditor schema={data.schema} detail={data.result} api={api}

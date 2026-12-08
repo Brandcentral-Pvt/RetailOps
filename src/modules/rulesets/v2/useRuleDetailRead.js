@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { revalidateWhenVisible } from './revalidateWhenVisible.mjs';
 
 export function useRead(scope, request, onDenied) {
   const [attempt, setAttempt] = useState(0);
@@ -6,19 +7,23 @@ export function useRead(scope, request, onDenied) {
   const key = scope + ':' + attempt;
   const reload = useCallback(() => setAttempt(n => n + 1), []);
   useEffect(() => {
-    const controller = new AbortController();
+    let controller;
     async function read() {
+      controller?.abort();
+      controller = new AbortController();
+      const { signal } = controller;
       try {
-        const data = await request({ signal: controller.signal });
-        if (!controller.signal.aborted) setResponse({ key, data });
+        const data = await request({ signal });
+        if (!signal.aborted) setResponse({ key, data });
       } catch (error) {
-        if (controller.signal.aborted) return;
+        if (signal.aborted) return;
         if ([401, 403].includes(error.status || error.response?.status)) onDenied(error);
         else setResponse({ key, error: error.message || 'Unable to load this information.' });
       }
     }
     void read();
-    return () => controller.abort();
+    const unsubscribe = revalidateWhenVisible(read);
+    return () => { unsubscribe(); controller.abort(); };
   }, [key, request, onDenied]);
   return { ...(response?.key === key ? response : {}), reload };
 }

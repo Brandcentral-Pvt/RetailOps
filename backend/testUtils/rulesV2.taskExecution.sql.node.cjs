@@ -12,7 +12,9 @@ const names = [
   '115_tasks_replacement_foundation', '116_tasks_replacement_studio', '117_tasks_replacement_execution',
   '118_tasks_buy_box_workspace', '119_tasks_replacement_review', '120_tasks_runtime_control',
   '121_tasks_canonical_contracts', '122_tasks_workbook_import', '123_tasks_r4_management',
-  '124_tasks_business_calendars', '139_tasks_r18_recurring_dispatch', '140_tasks_r18_schedule_collation_repair',
+  '124_tasks_business_calendars', '125_tasks_r5_buy_box_recovery', '126_tasks_r6_oos_replenishment',
+  '127_tasks_r6_oos_verification', '128_tasks_r6_legacy_reconciliation', '129_tasks_r7_asp_reconciliation',
+  '139_tasks_r18_recurring_dispatch', '140_tasks_r18_schedule_collation_repair',
   '141_tasks_activity_updates', '142_tasks_guided_results', '143_tasks_private_evidence',
   '144_tasks_scope_routing', '145_tasks_attention', '149_rules_v2_lifecycle', '150_rules_v2_execution',
   '151_rules_v2_tasks', '152_rules_v2_dispatch',
@@ -36,6 +38,75 @@ function definition(calendarId) {
       escalation: { ownerId: 'admin', afterMinutes: 120 },
     },
   };
+}
+
+async function verifyEditorOptions({ rules, deps, studio, management, calendar, draft, query, permissions }) {
+  const options = (kind, query = {}, actorId = 'admin') => rules.listOptions({ actorId, kind, query });
+  const names = rows => rows.map(row => row.id);
+  const sellers = await options('sellers', { page: '2', limit: '1' }, 'reader');
+  assert.deepEqual(sellers, { sellers: [{ id: 's2', name: 'Two' }], pagination: { page: 2, limit: 1, total: 2 } });
+  assert.deepEqual(names((await options('sellers', { ids: 's1,paused,ajio,S2' })).sellers), ['s1']);
+  assert.deepEqual(names((await options('sellers', { search: 'On' })).sellers), ['s1']);
+  assert.equal((await options('sellers', { search: '%' })).pagination.total, 0);
+  for (const invalid of [{ limit: '101' }, { page: '0' }, { ids: 's1,ALL' }, { ids: ['s1'] },
+    { arbitrary: 'field' }, { ids: Array(101).fill('s1').join(',') }]) {
+    await assert.rejects(options('sellers', invalid), { status: 400 });
+  }
+  for (const kind of ['templates', 'baselines']) {
+    await assert.rejects(options(kind, { ids: draft.id }, 'reader'), { status: 403 });
+  }
+  const original = permissions.reader;
+  try {
+    permissions.reader = ['rules_view', 'asinmanager_view', 'marketplace_ajio'];
+    await assert.rejects(options('sellers', {}, 'reader'), { status: 403 });
+  } finally { permissions.reader = original; }
+
+  // A reusable Tasks version can be valid for its general workspace while unsuitable for a rule.
+  const offZone = definition(calendar.id);
+  offZone.name = 'Manual task in a different zone';
+  offZone.policy.schedule.timeZone = 'UTC';
+  const other = await studio.createDraft({ actorId: 'admin', requestId: 'rs07-other-template',
+    expectedRevision: 0, definition: offZone });
+  await management.publish({ actorId: 'admin', requestId: 'rs07-other-publish', expectedRevision: 0,
+    templateId: other.templateId, versionId: other.id });
+  const general = await require('../services/tasks/r23CreationService').makeCreation(deps).list({ actorId: 'admin' });
+  assert.ok(names(general.templates).includes(other.id));
+  const templates = await options('templates', { ids: [other.id, draft.id].join(','), limit: '1' });
+  assert.deepEqual(names(templates.templates), [draft.id]);
+  assert.equal(templates.pagination.total, 1);
+  assert.equal(templates.templates[0].name, 'Check out of stock products');
+  assert.equal((await options('templates', { ids: other.id })).pagination.total, 0);
+
+  // Publish and import through the same R7 services that supply pricing rule evidence.
+  const asp = require('../services/tasks/r7AspService').makeAspR7(deps);
+  const priceDefinition = definition(calendar.id);
+  priceDefinition.profileKey = 'ASP_RECONCILIATION';
+  priceDefinition.name = 'Approved INR price list';
+  priceDefinition.policy.sources = { mode: 'IMPORTED', allowedSourceKeys: ['ACCOUNTING_CENTRAL', 'BRAND_CENTRAL', 'RETAILOPS'],
+    maxAgeMinutes: 1440, minimumCoveragePct: 0 };
+  priceDefinition.policy.assignment = { strategy: 'EXPLICIT', ownerId: 'admin', assigneeIds: ['worker'] };
+  priceDefinition.policy.review = { mode: 'HUMAN', reviewerId: 'reviewer' };
+  priceDefinition.policy.completion.mode = 'MONITORING_DISPOSITION';
+  priceDefinition.policy.evidence = { requiredKinds: ['SOURCE_SNAPSHOT'], minimumCount: 0 };
+  priceDefinition.activities[0].outputKind = 'PRICE_ROW';
+  const priceVersion = await studio.createDraft({ actorId: 'admin', expectedRevision: 0, requestId: 'rs07-price-def',
+    definition: priceDefinition });
+  const pricing = { currency: 'INR', taxBasis: 'INCLUSIVE', unitBasis: 'EACH', tolerancePaise: 500,
+    baselineSource: 'ACCOUNTING_CENTRAL', observationSources: ['BRAND_CENTRAL', 'RETAILOPS'],
+    maxObservationAgeMinutes: 1440, recheckCriterion: 'WITHIN_APPROVED_TOLERANCE', handoffMode: 'DOCUMENTED_EXTERNAL',
+    fallbackQueue: 'PRICING_ESCALATION' };
+  await asp.publish({ actorId: 'admin', versionId: priceVersion.id, requestId: 'rs07-price-publish', expectedRevision: 0, pricing });
+  assert.equal((await options('baselines', { ids: priceVersion.id })).pagination.total, 0);
+  await asp.importBaseline({ actorId: 'admin', versionId: priceVersion.id, requestId: 'rs07-price-import', expectedRevision: 0,
+    rows: [{ sellerId: 's1', marketplace: 'amazon.in', catalogId: 'a1', asin: 'B000000001', price: '19.99',
+      currency: 'INR', taxBasis: 'INCLUSIVE', unitBasis: 'EACH', effectiveAtUtc: '2026-01-01T00:00:00.000Z',
+      approvedVersion: 'approved-price', accountingReceipt: 'approved-accounting-receipt', documentHash: 'a'.repeat(64) }] });
+  const baselines = await options('baselines', { search: 'INR' });
+  assert.deepEqual(baselines.baselines, [{ id: priceVersion.id, name: priceDefinition.name, version: 1 }]);
+  assert.equal((await options('baselines', { ids: priceVersion.templateId })).pagination.total, 0);
+  await query("UPDATE dbo.Sellers SET IsActive=0 WHERE Id='s1'");
+  try { assert.equal((await options('baselines', { ids: priceVersion.id })).pagination.total, 0); }
+  finally { await query("UPDATE dbo.Sellers SET IsActive=1 WHERE Id='s1'"); }
 }
 
 async function verifyAutomaticDispatch({ rules, sql, pool, deps, activeRule, tasks, permissions, calendars, multi }) {
@@ -138,7 +209,7 @@ test('RS05/RS06 seller tasks use real routing, exact catalog scopes and transact
   const config = { server: '127.0.0.1', user: 'sa', password: process.env.ADS_TEST_SQL_PASSWORD,
     requestTimeout: 90000, options: { encrypt: false, trustServerCertificate: true } };
   const flags = ['TASKS_R4_MANAGEMENT_ENABLED', 'TASKS_R4_CALENDAR_ENABLED',
-    'TASKS_TEMPLATE_STUDIO_ENABLED', 'TASKS_RUNTIME_CONTROL_ENABLED', 'AUTOMATION_ENABLED', 'RULES_V2_DISPATCH_ENABLED'];
+    'TASKS_TEMPLATE_STUDIO_ENABLED', 'TASKS_RUNTIME_CONTROL_ENABLED', 'TASKS_R7_ASP_ENABLED', 'AUTOMATION_ENABLED', 'RULES_V2_DISPATCH_ENABLED'];
   const previous = Object.fromEntries(flags.map(f => [f, process.env[f]]));
   const admin = await new sql.ConnectionPool(config).connect();
   let pool, databaseCreated = false;
@@ -150,6 +221,9 @@ test('RS05/RS06 seller tasks use real routing, exact catalog scopes and transact
     const query = statement => pool.request().query(statement);
     await query('CREATE FUNCTION dbo.GetEnvDate() RETURNS datetime2 AS BEGIN RETURN GETUTCDATE(); END');
     await query(fs.readFileSync(path.join(__dirname, '../__tests__/fixtures/tasksReplacementPhase1.sql'), 'utf8'));
+    // R6 retains the production legacy OOS table as a migration prerequisite.
+    await query(`CREATE TABLE dbo.OosIncidents(Id varchar(50) PRIMARY KEY, SellerId varchar(50),
+      Channel varchar(30), AsinCode varchar(50), EpisodeKey varchar(100), Status varchar(20));`);
     await query(`ALTER TABLE dbo.Asins ADD Sku nvarchar(100), Marketplace varchar(50), StockLevel int,
       Category nvarchar(100),Title nvarchar(500),CurrentPrice decimal(18,2),UploadedPrice decimal(18,2),
       Rating decimal(5,2),ReviewCount int,LQS int,BSR int,AvailabilityStatus nvarchar(100),
@@ -188,6 +262,8 @@ test('RS05/RS06 seller tasks use real routing, exact catalog scopes and transact
       definition: definition(calendar.id) });
     await management.publish({ actorId: 'admin', requestId: 'publish-template', templateId: draft.templateId,
       versionId: draft.id, expectedRevision: 0 });
+
+    await verifyEditorOptions({ rules, deps, studio, management, calendar, draft, query, permissions });
 
     async function activeRule(sellerIds, suffix) {
       const newConfig = { name: 'Stock exceptions ' + suffix, source: 'AMAZON_CATALOG', sellerIds,

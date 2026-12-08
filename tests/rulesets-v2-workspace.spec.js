@@ -8,7 +8,9 @@ const config = { name:fixtureName, source:'AMAZON_CATALOG', sellerIds:['seller-1
   task:{templateVersionId:'template-v2'}, condition:{field:'stock',operator:'eq',value:0} };
 const schema = {
   sources:[{key:'AMAZON_CATALOG',label:'Amazon catalog',temporal:'current',marketplace:'amazon.in',
-    fields:{stock:{type:'number',label:'Recorded stock'},brand:{type:'text',label:'Brand'}}}],
+    fields:{stock:{type:'number',label:'Recorded stock'},brand:{type:'text',label:'Brand'}}},
+    {key:'ACCOUNTING_PRICING',label:'Accounting Central approved pricing',temporal:'snapshot',marketplace:'amazon.in',
+      fields:{approvedPaise:{type:'number',label:'Approved price (INR paise)'}}}],
   operators:{number:['eq','lt','between','present'],text:['eq','contains','present']}, actions:['REPORT','CREATE_TASK'],
   limits:{sellers:100,rows:10000,sample:100},
   automaticDispatch:{enabled:true,kinds:['SCHEDULE','POST_SYNC'],postSyncSource:'AMAZON_CATALOG',postSyncSellerLimit:1,maxCalendarDays:90},
@@ -26,6 +28,11 @@ async function mockApi(page, {manager=true, draft=false}={}) {
   const permissions = ['rules_view','asinmanager_view','tasks_view',...(manager ? ['rules_manage','tasks_manage'] : [])];
   const actor = {Id:'author',_id:'author',firstName:'Rule',lastName:'Operator',role:{name:manager ? 'admin' : 'brand_manager'},permissions};
   const state = {calls:[],binding:null,rule:structuredClone(initialRule),deny:false,failCreate:false,failRun:false};
+  if (!manager) {
+    const {task:_task,...reportConfig}=config;
+    const reportVersion={version:1,config:{...reportConfig,action:'REPORT'}};
+    Object.assign(state.rule,{draft:reportVersion,published:reportVersion});
+  }
   if (draft) Object.assign(state.rule,{state:'DRAFT',revision:1,published:null,publishedVersion:null});
   await page.addInitScript(actor => {
     localStorage.setItem('authToken','rs07-browser-contract');
@@ -46,12 +53,12 @@ async function mockApi(page, {manager=true, draft=false}={}) {
     if (path.startsWith('/api/rulesets-v2/') && state.deny) return respond(null,403);
     if (path === '/api/rulesets-v2/schema') {
       if (manager) return respond(schema);
-      const {automaticDispatch, ...readOnly} = schema;
-      return respond({...readOnly,actions:['REPORT']});
+      const {automaticDispatch:_automaticDispatch, ...readOnly} = schema;
+      return respond({...readOnly,sources:[readOnly.sources[0]],actions:['REPORT']});
     }
     if (path.startsWith('/api/rulesets-v2/options/')) {
       const kind=path.split('/').pop();
-      const rows={sellers:[{id:'seller-1',name:'Delhi Retail'}],templates:[{id:'template-v2',name:'Restock check',version:2}],baselines:[]}[kind];
+      const rows={sellers:[{id:'seller-1',name:'Delhi Retail'}],templates:[{id:'template-v2',name:'Restock check',version:2}],baselines:[{id:'price-v4',name:'India price policy',version:4}]}[kind];
       return respond(paged(kind,rows));
     }
     if (path === '/api/rulesets-v2/preview') return respond({...run,sample:[product]});
@@ -87,7 +94,7 @@ async function mockApi(page, {manager=true, draft=false}={}) {
       }
       if (suffix==='/runs/run-1') return respond(run);
       if (suffix==='/runs/run-1/items') return respond(paged('items',[{...product,ordinal:1,verdict:'MATCHED',
-        evidence:{stock:0,brand:'Acme'},taskId:'task-1',taskDisposition:'CREATED'}]));
+        evidence:{stock:0,brand:'Acme'},taskId:manager ? 'task-1' : null,taskDisposition:manager ? 'CREATED' : null}]));
       if (suffix==='/trigger' && method==='GET') return respond({binding:state.binding,dispatchEnabled:true,ruleApprovalCurrent:true});
       if (suffix==='/trigger' && method==='PUT') {
         if (body.expectedRevision!==state.rule.revision || body.expectedGeneration!==(state.binding?.generation ?? 0)) return respond(null,409);
@@ -155,7 +162,8 @@ test('desktop author chooses sellers, groups and a template, previews, and retri
   await group.getByLabel('Condition value').fill('Acme');
   await page.getByLabel('Action',{exact:true}).selectOption('CREATE_TASK');
   await button(page,'Choose task template').click();
-  await page.getByRole('radio',{name:'Restock check (version 2)'}).check();
+  await page.getByRole('radio',{name:'Restock check (version 2)'}).click();
+  await expect(page.getByRole('list',{name:'Selected task template'})).toContainText('Restock check (version 2)');
   await button(page,'Preview matches').click();
   await expect(page.getByRole('region',{name:'Preview results'}).getByText(asin)).toBeVisible();
   await expect(page.getByText('Showing 1 of 1 matching products.')).toBeVisible();
@@ -172,6 +180,36 @@ test('desktop author chooses sellers, groups and a template, previews, and retri
   expect(writes[0].config).toEqual({...config,name:'Stock and brand review',condition:{mode:'ALL',children:[
     {field:'stock',operator:'eq',value:0},{mode:'ANY',children:[{field:'brand',operator:'contains',value:'Acme'}]}]}});
   expect(requests(state,'/preview','POST')[0].body).toEqual(writes[0].config);
+});
+
+test('switching sources restores the authored conditions and serializes only applicable pricing settings',async({page})=>{
+  const state=await mockApi(page);
+  await page.goto('/rule-sets?rule=rule-1&mode=edit');
+  await page.getByLabel('Data source').selectOption('ACCOUNTING_PRICING');
+  await page.getByLabel('Maximum report age').fill('12');
+  await page.getByLabel('Snapshot date').fill('2026-01-04');
+  await button(page,'Choose pricing baseline').click();
+  await page.getByRole('radio',{name:'India price policy (version 4)'}).click();
+  await expect(page.getByRole('list',{name:'Selected pricing baseline'})).toContainText('India price policy (version 4)');
+  await page.getByLabel('Condition field').selectOption('approvedPaise');
+  await page.getByLabel('Comparison').selectOption('between');
+  await page.getByLabel('Lower limit').fill('100');
+  await page.getByLabel('Upper limit').fill('250');
+  await page.getByLabel('Data source').selectOption('AMAZON_CATALOG');
+  await expect(page.getByLabel('Condition field')).toHaveValue('stock');
+  await expect(page.getByLabel('Condition value')).toHaveValue('0');
+  await expect(button(page,'Choose pricing baseline')).toHaveCount(0);
+  await page.getByLabel('Data source').selectOption('ACCOUNTING_PRICING');
+  await expect(page.getByLabel('Upper limit')).toHaveValue('250');
+  await page.getByLabel('Action',{exact:true}).selectOption('REPORT');
+  await button(page,'Save draft').click();
+  await expect(page.getByRole('heading',{name:fixtureName})).toBeVisible();
+  expect(requests(state,'/draft','POST')[0].body).toMatchObject({expectedRevision:3,
+    config:{name:fixtureName,source:'ACCOUNTING_PRICING',action:'REPORT',baselineVersionId:'price-v4',snapshot:{maxAgeDays:12,asOfDate:'2026-01-04'},
+      condition:{mode:'ALL',children:[{field:'approvedPaise',operator:'between',value:100,value2:250}]}}});
+  const saved=requests(state,'/draft','POST')[0].body.config;
+  expect(saved).not.toHaveProperty('task');
+  expect(saved).not.toHaveProperty('window');
 });
 
 test('publish, activate and run require confirmation and a failed acknowledgement reuses the command',async({page})=>{
@@ -290,6 +328,21 @@ test('a read-only user can inspect a run and loses access to loaded evidence on 
   await page.goto('/rule-sets?mode=new');
   await expect(page.getByRole('heading',{name:'Rule access unavailable'})).toBeVisible();
   await expect(page.getByLabel('Rule name')).toHaveCount(0);
+});
+
+test('returning to a run clears revoked evidence without a refresh click',async({page})=>{
+  const state=await mockApi(page,{manager:false});
+  await page.goto('/rule-sets?rule=rule-1');
+  await button(page,'Runs').click();
+  await button(page,'View results').click();
+  await expect(page.getByRole('heading',{name:fixtureName})).toBeVisible();
+  await expect(page.getByText(asin,{exact:true})).toBeVisible();
+  await page.evaluate(()=>window.dispatchEvent(new Event('blur')));
+  state.deny=true;
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await expect(page.getByRole('heading',{name:'Rule access unavailable'})).toBeVisible();
+  await expect(page.getByText(fixtureName,{exact:true})).toHaveCount(0);
+  await expect(page.getByText(asin,{exact:true})).toHaveCount(0);
 });
 
 test('mobile list, editor and run evidence fit the viewport and support keyboard navigation',async({page},testInfo)=>{

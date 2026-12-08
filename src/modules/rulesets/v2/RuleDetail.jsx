@@ -66,7 +66,7 @@ function VersionOverview({ rule, schema, sellerNames, templateNames, api, onDeni
         <option value="published">Published version {rule.publishedVersion}</option>
       </select></label> : <h3>{rule.publishedVersion ? 'Published version ' + rule.publishedVersion : 'Draft version ' + rule.draftVersion}</h3>}
     {hasSeparate && <p className="rs7-note">Runs use published version {rule.publishedVersion}. The latest draft is version {rule.draftVersion}.</p>}
-    {hasSeparate && <h3>{version.config.name}</h3>}
+    {hasSeparate && version.config.name !== rule.draft.config.name && <h3>{version.config.name}</h3>}
     <RuleVersionSummary version={version} schema={schema} sellerNames={sellerNames} templateNames={templateNames} api={api} onDenied={onDenied}/>
     {source && <SavedPreview key={version.version} version={version} source={source} api={api} onDenied={onDenied}/>}
   </section>;

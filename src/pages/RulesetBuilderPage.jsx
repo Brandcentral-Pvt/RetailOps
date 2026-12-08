@@ -390,7 +390,7 @@ const RulesetBuilderPage = () => {
       <header className="ruleset-builder__header">
         <div className="ruleset-builder__header-inner">
           <div className="ruleset-builder__title-group">
-            <Button type="text" icon={<ArrowLeft size={16} />} onClick={() => navigate('/rule-sets?view=asin-rules')} className="ruleset-builder__back" />
+            <Button type="text" aria-label="Back to ASIN rules" icon={<ArrowLeft size={16} />} onClick={() => navigate('/rule-sets?view=asin-rules')} className="ruleset-builder__back" />
             <div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <h2 className="ruleset-builder__title">{rulesetId ? 'Edit Ruleset' : 'Create Ruleset'}</h2>

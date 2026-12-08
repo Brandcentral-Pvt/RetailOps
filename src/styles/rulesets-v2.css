@@ -55,7 +55,7 @@
 .rs7-table-wrap, .rs7-table-scroll { max-width: 100%; overflow-x: auto; }
 .rs7-workspace table { border-collapse: collapse; width: 100%; font-size: 14px; }
 .rs7-workspace :is(th,td) { padding: 11px 14px; text-align: left; vertical-align: top; border-top: 1px solid var(--bc-border-subtle); }
-.rs7-workspace th { color: var(--bc-text-secondary); background: var(--bc-surface-subtle); font-size: 12px; font-weight: 650; }
+.rs7-workspace th { color: var(--bc-text-body); background: var(--bc-surface-subtle); font-size: 12px; font-weight: 650; }
 .rs7-rules-table :is(td,th):first-child { padding-left: 20px; }
 .rs7-rules-table td { vertical-align: middle; }
 .rs7-rules-table td:first-child { width: 43%; overflow-wrap: anywhere; }
@@ -80,7 +80,7 @@
 .rs7-confirm { margin: 12px 0; border: 1px solid var(--bc-border-brand); background: var(--bc-primary-50); }
 .rs7-confirm p:first-child { margin-top: 0; }
 .rs7-facts { display: grid; grid-template-columns: minmax(80px, min(30%, 180px)) minmax(0,1fr); gap: 7px 16px; margin: 12px 0 20px; }
-.rs7-facts dt, .rs7-totals dt { font-weight: 500; color: var(--bc-text-secondary); }
+.rs7-workspace :is(.rs7-facts,.rs7-totals,.rs7-counts) dt { font-weight: 500; color: var(--bc-text-body); }
 .rs7-workspace dd { margin: 0; overflow-wrap: anywhere; }
 .rs7-totals { display: grid; grid-template-columns: repeat(auto-fit,minmax(110px,1fr)); gap: 10px; }
 .rs7-totals > div { background: var(--bc-surface-subtle); padding: 12px; border-radius: 8px; }

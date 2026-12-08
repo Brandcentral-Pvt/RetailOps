@@ -107,7 +107,7 @@ export default function RuleEditor({schema, detail = null, api, onSaved, onCance
         setRetry(true); setError('The save could not be confirmed. Retry the same save to check the result.');
       } else {
         write.current = null; setRetry(false);
-        if (err.status === 409 && /changed|reload|revision|request id is already in use/i.test(err.message)) setStale(true);
+        if (err.status === 409 && /changed|reload|revision|request identity already used/i.test(err.message)) setStale(true);
         setError(err.message || 'Could not save this draft.');
       }
       return;
@@ -157,7 +157,7 @@ export default function RuleEditor({schema, detail = null, api, onSaved, onCance
       </section>
       <section className="rs7-section">
         <h3>When products match</h3>
-        <label>Action<select value={form.action} onChange={e=>change({action:e.target.value})}>
+        <label><span id="rs7-action-label">Action</span><select aria-labelledby="rs7-action-label" value={form.action} onChange={e=>change({action:e.target.value})}>
           {schema.actions.map(action => <option key={action} value={action}>{actionLabel[action] || action}</option>)}
         </select></label>
         {form.action === 'CREATE_TASK' && <>
