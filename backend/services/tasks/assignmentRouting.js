@@ -88,6 +88,7 @@ async function candidateRoutes(tx,sql,access,manager,sellers,profile,definition=
   if(rulePreview&&routes.length===2)break;
  }
  const result={sellers:sellerNames,routes};
+ if(ruleTask&&taskOwner&&!routes.length)result.reason='TASK_OWNER_UNAVAILABLE';
  if(diagnose&&!routes.length)result.diagnostics=await sellerDiagnostics({tx,sql,access,portfolio:rows,permissions:profile.permissions,pinned,assertAvailable:ids=>scope.assertAvailable(tx,sql,ids)});
  return result;
 }
