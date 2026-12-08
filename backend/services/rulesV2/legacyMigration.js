@@ -129,8 +129,8 @@ function makeLegacyMigration({ sql, db, authorize, portfolio, mutateInTransactio
       const history = result.recordsets[1].map(row => ({
         id: row.Id, executedAt: row.ExecutedAt,
         status: row.Status === 'SUCCESS' ? 'SUCCESS' : row.Status ? 'FAILED' : 'RECORDED',
-        matched: Number.isFinite(Number(row.MatchedCount)) ? Number(row.MatchedCount) : null,
-        actioned: Number.isFinite(Number(row.ActionedCount)) ? Number(row.ActionedCount) : null,
+        matched: row.MatchedCount == null ? null : Number.isFinite(Number(row.MatchedCount)) ? Number(row.MatchedCount) : null,
+        actioned: row.ActionedCount == null ? null : Number.isFinite(Number(row.ActionedCount)) ? Number(row.ActionedCount) : null,
         trigger: row.TriggeredBy === 'automated' ? 'Automatic' : row.TriggeredBy === 'manual' ? 'Manual' : 'Recorded',
       }));
       return {history,pagination:{page,limit,total:Number(result.recordsets[0][0].total)}};
