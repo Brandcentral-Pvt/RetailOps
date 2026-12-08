@@ -29,7 +29,7 @@ function RuleIndex({ list, loading, error, page, search, onSearch, status, onSta
   return <aside className="rs8-index" aria-label="Rule directory">
     <div className="rs8-index-header">
       <div><h2>Saved rules</h2><p>{total.toLocaleString()} {search || status !== 'ALL' ? 'matching' : 'total'}</p></div>
-      {canManage && <button type="button" onClick={onCreate} className="rs8-add" aria-label="Create rule"><Plus size={18}/></button>}
+      {canManage && <button type="button" onClick={onCreate} className="rs8-add" aria-label="Add rule"><Plus size={18}/></button>}
     </div>
     <div className="rs8-index-filters">
       <label className="rs8-search"><Search size={16} aria-hidden="true"/>
@@ -87,14 +87,14 @@ function RulePanel({ id, mode, schema, detail, loading, error, refresh, onSaved,
   if (editing && !canEdit) return <section className="rs7-section" role="alert">
     <h2>Rule editor unavailable</h2><p>Your current permissions do not allow you to create or change this rule.</p>
   </section>;
-  if (mode === 'new') return <div className="rs8-work-area"><RuleEditor key="new" schema={schema}
+  if (mode === 'new') return <div className="rs8-work-area"><h2 className="rs8-editor-title">Create rule</h2><RuleEditor key="new" schema={schema
     detail={null} api={api} taskAction={taskAction} onDirtyChange={onDirtyChange}
     onSaved={onSaved} onCancel={onCancel} onDenied={onDenied}/></div>;
   if (!id) return <div className="rs8-welcome" aria-label="Rule workspace start">
     <div className="rs8-welcome-icon"><ShieldCheck size={30} aria-hidden="true"/></div>
     <h2>One workspace for all product rules</h2>
     <p>Select a rule to inspect its conditions, check matching products, run it, review assigned work, and manage its automatic schedule without changing pages.</p>
-    {canManage && <button className="rs7-primary" type="button" onClick={onEdit}>Create rule</button>}
+    {canManage && <button className="rs7-primary" type="button" onClick={onEdit}>Create first rule</button>}
     <p className="rs8-welcome-hint">Archived legacy data remains read-only in the Legacy archive. New rules use the supported Rulesets engine.</p>
   </div>;
   if (loading && !detail) return <p className="rs8-loading" role="status">Loading rule details…</p>;
@@ -102,6 +102,7 @@ function RulePanel({ id, mode, schema, detail, loading, error, refresh, onSaved,
     <p>{error.message}</p><button type="button" onClick={refresh}>Retry rule details</button></section>;
   if (!detail) return null;
   if (editing) return <div className="rs8-work-area">
+    <h2 className="rs8-editor-title">Edit draft</h2>
     {error && <p className="rs7-note" role="status">Your saved draft changed or access could not be refreshed. Saving checks the latest revision.</p>}
     <RuleEditor key={id + ':' + detail.draftVersion} schema={schema} detail={detail} api={api}
       taskAction={false} onDirtyChange={onDirtyChange} onSaved={onSaved}
@@ -138,14 +139,16 @@ function UnifiedWorkspace({ hasPermission }) {
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [dirty, setDirty] = useState(false);
+  const [denied, setDenied] = useState(false);
   const [leaveTo, setLeaveTo] = useState(null);
   const editingSnapshot = useRef(null);
+  const editingIdentity = useRef(null);
   const readAllowed = hasPermission('rules_view') && hasPermission('asinmanager_view');
   const canManage = Boolean(schema?.automaticDispatch) && hasPermission('rules_manage');
   const deny = useCallback(() => {
     setSchema(null); setList(null); setDetail(null);
     setIndexError(new Error('Your rule access has changed. Refresh your access permissions.'));
-    setDetailError(null); setDirty(false);
+    setDetailError(null); setDirty(false);setDenied(true);
   },[]);
   const reload = useCallback(() => setRefresh(n => n + 1),[]);
 
@@ -156,7 +159,7 @@ function UnifiedWorkspace({ hasPermission }) {
     return () => clearTimeout(timer);
   }, [search]);
   useEffect(() => {
-    if (!readAllowed) return;
+    if (!readAllowed || denied) return;
     const controller = new AbortController();
     api.schema({ signal: controller.signal }).then(result => {
       if (!controller.signal.aborted) setSchema(result);
@@ -164,10 +167,10 @@ function UnifiedWorkspace({ hasPermission }) {
       if (!controller.signal.aborted) setIndexError(error);
     });
     return () => controller.abort();
-  }, [readAllowed, refresh]);
+  }, [readAllowed, denied, refresh]);
 
   useEffect(() => {
-    if (!readAllowed) return;
+    if (!readAllowed || denied) return;
     const controller = new AbortController();
     setLoadingList(true);setIndexError(null);setList(null);
     api.list({ page, limit: PAGE_SIZE, search: delayedSearch, state: status }, { signal: controller.signal })
@@ -176,13 +179,15 @@ function UnifiedWorkspace({ hasPermission }) {
         if ([401,403].includes(error.status)) deny(); else setIndexError(error);
       } }).finally(() => { if (!controller.signal.aborted) setLoadingList(false); });
     return () => controller.abort();
-  }, [readAllowed, page, delayedSearch, status, refresh, deny]);
+  }, [readAllowed, denied, page, delayedSearch, status, refresh, deny]);
 
   useEffect(() => {
-    if (mode !== 'edit') editingSnapshot.current = null;
+    const identity = mode === 'edit' ? ruleId : null;
+    if (editingIdentity.current !== identity) editingSnapshot.current = null;
+    editingIdentity.current = identity;
   }, [ruleId, mode]);
   useEffect(() => {
-    if (!readAllowed || !ruleId || mode === 'archive' || mode === 'new') {setDetail(null);return;}
+    if (!readAllowed || denied || !ruleId || mode === 'archive' || mode === 'new') {setDetail(null);return;}
     const controller = new AbortController();
     setLoadingDetail(true);setDetailError(null);
     if (mode !== 'edit') setDetail(null);
@@ -201,12 +206,12 @@ function UnifiedWorkspace({ hasPermission }) {
       if ([401,403].includes(error.status)) deny(); else setDetailError(error);
     } }).finally(() => { if (!controller.signal.aborted) setLoadingDetail(false); });
     return () => controller.abort();
-  }, [readAllowed, ruleId, mode, refresh, deny]);
+  }, [readAllowed, denied, ruleId, mode, refresh, deny]);
 
   useEffect(() => {
-    if (!readAllowed) return;
+    if (!readAllowed || denied) return;
     return revalidateWhenVisible(reload);
-  }, [readAllowed, reload]);
+  }, [readAllowed, denied, reload]);
 
   const navigate = useCallback(target => {
     if (dirty) { setLeaveTo(target); return; }
@@ -221,16 +226,23 @@ function UnifiedWorkspace({ hasPermission }) {
     editingSnapshot.current = null;setDirty(false);setLeaveTo(null);
     setDetail(null);setParams({ rule: result.id });reload();
   };
-  if (!readAllowed) return <section className="rs8-workspace" role="alert">
+  if (denied) return <section className="rs7-workspace rs8-workspace" role="alert">
+    <h1>Rule access unavailable</h1>
+    <p>Your permission to view or manage this rule has changed. Private previews and rule details were cleared.</p>
+    <button type="button" onClick={() => {setDenied(false);reload();}}>Check access again</button>
+  </section>;
+  if (!readAllowed) return <section className="rs7-workspace rs8-workspace" role="alert">
     <h1>Rulesets unavailable</h1><p>Current catalog and rule permissions are required.</p>
   </section>;
 
-  return <div className="rs8-workspace" data-testid="unified-rulesets">
+  return <div className="rs7-workspace rs8-workspace" data-testid="unified-rulesets">
     <header className="rs8-topbar">
       <div><span className="rs8-eyebrow">Retail operations</span><h1>Rulesets</h1>
         <p>Define conditions, preview matches, create tasks, schedule runs and review outcomes in one place.</p></div>
       <div className="rs8-top-actions">
         <button type="button" onClick={reload} aria-label="Refresh rules"><RefreshCw size={16}/> Refresh</button>
+        {canManage && schema?.actions.includes('CREATE_TASK') && <button type="button"
+          onClick={() => navigate({mode:'new',action:'create-tasks'})}><ClipboardList size={16}/> Create task rule</button>}
         {canManage && <button type="button" className="rs7-primary" onClick={newRule}><Plus size={16}/> Create rule</button>}
       </div>
     </header>
