@@ -111,3 +111,19 @@ test('group depth, width and total nodes respect server limits', () => {
   }
   assert.deepEqual(buildConfig(form({ condition:conditionRow(nested(5)) }), schema, now).condition, nested(5));
 });
+
+test('employee task rules default to dynamic ownership and preserve older fixed scopes', () => {
+  const newForm = {...initialForm(schema), name:'New employee tasks', action:'CREATE_TASK',
+    condition:conditionRow(leaf), templateVersionId:'template-v2'};
+  const dynamic = buildConfig({...newForm, sellerIds:['ignored']},schema);
+  assert.equal(dynamic.sellerScope,'ALL_ASSIGNED');
+  assert.equal(Object.hasOwn(dynamic,'sellerIds'),false);
+  assert.deepEqual(buildConfig(initialForm(schema,dynamic),schema),dynamic);
+  assert.throws(()=>buildConfig({...newForm,action:'REPORT'},schema), /sellers/);
+  const report = buildConfig({...newForm,action:'REPORT',sellerIds:['A']},schema);
+  assert.deepEqual(report.sellerIds,['A']);
+  assert.equal(Object.hasOwn(report,'sellerScope'),false);
+  const explicit = {...existing,action:'CREATE_TASK',task:{templateVersionId:'template-v2'}};
+  assert.equal(initialForm(schema,explicit).sellerScope,'SELECTED');
+  assert.deepEqual(buildConfig(initialForm(schema,explicit),schema),explicit);
+});

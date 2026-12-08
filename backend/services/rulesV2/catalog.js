@@ -49,6 +49,7 @@ async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields) {
   const columns = [identity];
   if (isCatalog) {
     for (const [field, expression] of Object.entries(catalogColumns)) {
+      if (field === 'buyBox' && config.buyBox) continue;
       if (!requiredFields || requiredFields.has(field)) columns.push(expression + ' AS ' + field);
     }
   }
@@ -57,7 +58,9 @@ async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields) {
   const { recordset: rows } = await request().query(`
     SELECT TOP (${MAX + 1}) ${columns.join(', ')}
     ${scope} ORDER BY a.SellerId, a.Id;`);
-  if (rows.length > MAX) throw invalid('Portfolio exceeds the 10000-row evaluation limit. Split the seller selection.');
+  if (rows.length > MAX) throw invalid(config.sellerScope === 'ALL_ASSIGNED'
+    ? 'The assigned sellers have more than 10,000 eligible catalog rows. Use Selected sellers to split this rule into smaller portfolios.'
+    : 'Portfolio exceeds the 10000-row evaluation limit. Split the seller selection.');
   const byId = new Map();
   for (const row of rows) {
     if (typeof row.catalogId !== 'string' || !row.catalogId.trim() ||
@@ -95,9 +98,15 @@ async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields) {
       if (!seen.has(row.catalogId)) for (const field of fields) row[field] = null;
     }
   }
+  const offers = config.buyBox ? await require('./buyBoxPortfolio').offerStates(tx, sql, rows, config.buyBox) : null;
   let matched = 0, unknown = 0;
   for (const row of rows) {
-    const result = evaluate(config.condition, row, adapter.fields);
+    if (offers) row.buyBox = offers.get(row.catalogId);
+    let result = evaluate(config.condition, row, adapter.fields);
+    // A recovery template also requires a recorded competing offer. Preserve
+    // unknown ownership so a missing observation cannot clear an open incident.
+    if (offers && row.buyBox === 'WON') result = false;
+    if (offers && row.buyBox === 'UNKNOWN' && result !== false) result = null;
     const verdict = result === null ? 'UNKNOWN' : result ? 'MATCHED' : 'UNMATCHED';
     if (verdict === 'MATCHED') matched++;
     if (verdict === 'UNKNOWN') unknown++;
@@ -110,10 +119,13 @@ async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields) {
   };
 }
 
-async function preview(tx, sql, config, now = Date.now()) {
+async function preview(tx, sql, config, now = Date.now(), matchedBySeller) {
   const sample = [];
   const { metadata, ...counts } = await evaluatePortfolio(tx, sql, config, now, (row, verdict) => {
-    if (verdict === 'MATCHED' && sample.length < SAMPLE) sample.push(row);
+    if (verdict === 'MATCHED') {
+      if (sample.length < SAMPLE) sample.push(row);
+      if (matchedBySeller) matchedBySeller.set(row.sellerId, (matchedBySeller.get(row.sellerId) || 0) + 1);
+    }
   });
   return { ...counts, sample, sampleLimit: SAMPLE, ...metadata };
 }
@@ -124,7 +136,7 @@ async function evaluateRun(tx, sql, config, now = Date.now()) {
   const fields = conditionFields(config.condition);
   const items = [];
   const summary = await evaluatePortfolio(tx, sql, config, now, (row, verdict) => {
-    const evidence = {};
+    const evidence = config.buyBox ? { buyBox: row.buyBox } : {};
     for (const field of fields) {
       const value = row[field] ?? null;
       // Refuse values JSON cannot represent faithfully in the durable evidence.

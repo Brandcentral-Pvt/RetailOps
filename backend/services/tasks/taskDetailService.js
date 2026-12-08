@@ -65,6 +65,10 @@ function makeTaskDetails({sql,getPool,resolveAccessProfile,security,explicitSell
   let d,snapshot;
   try{d=contracts.definition(JSON.parse(row.DefinitionJson));snapshot=JSON.parse(row.ViewDefinitionSnapshot);}catch{throw conflict('Saved task template could not be read.');}
   if(d.hash!==row.DefinitionHash||d.value.profileKey!==profile.profileKey||snapshot?.r4Renderer!==profile.renderer||snapshot.versionId!==row.ReplacementVersionId||snapshot.profileKey!==profile.profileKey)throw conflict('Task does not match its saved template.');
+  const employeeGrouped=snapshot.ruleScope===true&&(snapshot.employeeGrouped===true || portfolio.length>1);
+  if(profile.phase==='R5'&&employeeGrouped&&mode!=='management') {
+   await assertCurrentOwner(tx,sql,row.AssignedTo,portfolio);
+  }
   // R12 can optionally include ads and targets even for a basic profile.
   if(profile.phase==='R12'){
    const found=(await tx.request().input('version',sql.VarChar(50),row.ReplacementVersionId).query("SELECT ConfigJson,ConfigHash FROM dbo.PemsR12PerformancePolicies WHERE VersionId=@version")).recordset[0];
@@ -78,7 +82,7 @@ function makeTaskDetails({sql,getPool,resolveAccessProfile,security,explicitSell
    if(!found)throw conflict('Saved reporting settings unavailable.');
   }
   if(['R12','R13'].includes(profile.phase)&&portfolio.some(s=>s.MarketplaceSnapshot!=='amazon.in'))throw forbidden();
-  return {user,row,profile,definition:d.value,portfolio,scope,ruleScoped:snapshot.ruleScope===true};
+  return {user,row,profile,definition:d.value,portfolio,scope,ruleScoped:snapshot.ruleScope===true,employeeGrouped};
  }
  async function latest(tx,taskId){
   return (await tx.request().input('task',sql.VarChar(50),taskId).query(
@@ -93,11 +97,15 @@ function makeTaskDetails({sql,getPool,resolveAccessProfile,security,explicitSell
    const sellers=(await tx.request().input('id',sql.VarChar(50),taskId).query("SELECT b.SellerId id,s.Name name,b.MarketplaceSnapshot marketplace FROM dbo.PemsTaskBrands b JOIN dbo.Sellers s ON s.Id=b.SellerId WHERE b.TaskInstanceId=@id ORDER BY s.Name,b.SellerId")).recordset;
    // Only assigned identities are shared with the task viewer. The rule's
    // condition values may require separate inventory, ads or accounting grants.
+   const showSellerBrands = c.employeeGrouped || sellers.length > 1;
    const ruleItems=c.ruleScoped?(await tx.request().input('id',sql.VarChar(50),taskId).query(`
      SELECT i.CatalogId catalogId,i.Asin asin,i.Sku sku
+       ${showSellerBrands ? ',i.SellerId sellerId,b.SellerName sellerName,pin.Brand brand' : ''}
      FROM dbo.RulesV2TaskIncidents link JOIN dbo.RulesV2RunItems i
        ON i.RunId=link.OpenedByRunId AND i.CatalogId=link.CatalogId AND i.SellerId=link.SellerId
-     WHERE link.TaskId=@id ORDER BY i.Ordinal;`)).recordset:null;
+     ${showSellerBrands ? `JOIN dbo.PemsTaskBrands b ON b.TaskInstanceId=link.TaskId AND b.SellerId=i.SellerId
+       JOIN dbo.PemsTaskCatalogItems pin ON pin.TaskInstanceId=link.TaskId AND pin.SellerId=i.SellerId AND pin.CatalogId=i.CatalogId` : ''}
+     WHERE link.TaskId=@id ORDER BY ${showSellerBrands ? 'b.SellerName,i.SellerId,pin.Brand,' : ''}i.Ordinal;`)).recordset:null;
    const guided=guidedPolicy.guided(definition)?await guidedStorage.read(tx,sql,row,definition):null;
    const activities=guided?definition.activities.map((a,i)=>({...a,...guided.progress.activities[i]})):project(row,definition,await latest(tx,taskId));
    return {task:{id:row.Id,title:row.Title,status:row.Status,priority:row.Priority,dueAtUtc:row.DueDate,assignedTo:row.AssignedTo,assignedToName:[row.AssignedFirstName,row.AssignedLastName].filter(Boolean).join(' ')||null,reviewerId:row.ReviewerId,reviewerName:[row.ReviewerFirstName,row.ReviewerLastName].filter(Boolean).join(' ')||null,revision:row.ReplacementRevision,profileKey:row.ProfileKey},mode,

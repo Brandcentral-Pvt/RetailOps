@@ -129,6 +129,16 @@ Product matches and assignment eligibility answer different questions. A seller 
 
 The existing task detail shows the matched ASINs and SKUs to the authorized task viewer. Each identity comes from the opening run, so a subsequent SKU change in the live catalog cannot rewrite an assignment. Source metrics remain under Rulesets permissions. Rule-side configuration, list totals, historical run items and task links for task-creating rules require both `tasks_view` and `tasks_manage` in addition to the existing Rulesets, source and portfolio checks.
 
+### All assigned sellers, grouped by employee
+
+For a new **Create employee tasks** rule, **All assigned sellers** covers the active Amazon.in seller accounts visible to the rule manager. Each account's assigned employee owns the work for every catalog brand under that account. Use a reusable task template set to seller owner with supervisor review to cover employees across the portfolio. A template with an explicit employee or reviewer limits eligibility to that assignment. Every preview and manual or scheduled run reads current seller ownership, authorized supervisor relationships, workflow permissions and availability. This also picks up sellers added after rule publication. Choose **Selected sellers** for a fixed list. Existing versions retain their saved seller selection and grouping.
+
+The preview shows each employee and supervisor, the sellers assigned to them and the number of matching catalog rows. A repeated match can already belong to an existing task. The actual run groups only new incident items into tasks for the same employee and supervisor, with up to 20 sellers and 200 products per task. The employee sees the affected ASINs and SKUs under the relevant seller and product brand on grouped tasks. Sellers with no new items do not add an empty task.
+
+A seller without a unique eligible assignment appears under skipped sellers. For Buy Box Recovery, the published workflow's seller-specific merchant policy applies to each product. A seller missing required merchant IDs is skipped. The other sellers can still receive work. Skipped sellers are excluded from the run totals, and their existing incidents are left for a future evaluation. Run history records the seller coverage at evaluation time. Reassigning a seller affects new work. If an existing incident matches again after its employee or supervisor changes, the run identifies the original task, seller and number of affected matches for management follow-up.
+
+Store `"sellerScope": "ALL_ASSIGNED"` in a task rule definition and omit `sellerIds`. The two inputs are mutually exclusive. Report rules continue to use a fixed selection. Manual runs and calendar schedules support employee grouping. A post-sync trigger belongs to one explicitly selected seller. The existing 10,000 eligible catalog rows per run limit applies across the routed portfolio. An oversized run stops before creating tasks.
+
 ### Repeated observations
 
 | Current observation | Behavior |

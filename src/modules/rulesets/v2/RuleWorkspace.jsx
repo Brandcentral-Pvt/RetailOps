@@ -43,7 +43,7 @@ function RuleList({ data, page, goPage }) {
   </section>;
 }
 
-function WorkspaceScreen({ id, mode, page, setParams, canTaskRules, hasPermission }) {
+function WorkspaceScreen({ id, mode, taskAction, page, setParams, canTaskRules, hasPermission }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [refresh, setRefresh] = useState(0);
@@ -95,7 +95,7 @@ function WorkspaceScreen({ id, mode, page, setParams, canTaskRules, hasPermissio
 
   const canManage = Boolean(data?.schema.automaticDispatch) && hasPermission('rules_manage');
   const editor = mode === 'new' || mode === 'edit';
-  const inaccessible = denied || !readAllowed || (data && editor && !canManage);
+  const inaccessible = denied || !readAllowed || (data && editor && (!canManage || (taskAction && !data.schema.actions.includes('CREATE_TASK'))));
   const goto = id => setParams({ rule: id });
   const heading = list ? 'Rulesets' : editor ? (id ? 'Edit draft' : 'Create rule') : 'Rule workspace';
   return <div className="rs7-workspace">
@@ -111,7 +111,7 @@ function WorkspaceScreen({ id, mode, page, setParams, canTaskRules, hasPermissio
     </div> : !data && error ? <div className="rs7-section" role="alert"><p>{error.message}</p><button type="button" onClick={reload}>Retry</button></div>
       : !data ? <p className="rs7-note" role="status">Loading rules…</p>
       : list ? <RuleList data={data.result} page={page} goPage={n => setParams(n === 1 ? {} : { page: n })}/>
-      : editor ? <RuleEditor schema={data.schema} detail={data.result} api={api}
+      : editor ? <RuleEditor schema={data.schema} detail={data.result} api={api} taskAction={taskAction}
         onSaved={result => goto(result.id)} onCancel={() => id ? goto(id) : setParams({})} onDenied={deny}/>
       : <RuleDetail rule={data.result} schema={data.schema} api={api} canManage={canManage} onDenied={deny}
         onEdit={() => setParams({ rule: id, mode: 'edit' })} onChanged={reload}>
@@ -131,6 +131,7 @@ export default function RuleWorkspace({ canTaskRules }) {
   const [params, setParams] = useSearchParams();
   const id = params.get('rule') || null;
   const mode = id ? (params.get('mode') === 'edit' ? 'edit' : 'detail') : (params.get('mode') === 'new' ? 'new' : 'list');
+  const taskAction = mode === 'new' && params.get('action') === 'create-tasks';
   const number = Number(params.get('page'));
   const page = mode === 'list' && Number.isSafeInteger(number) && number >= 1 && number <= 100000 ? number : 1;
   if (params.get('view') === 'legacy-migration') {
@@ -140,5 +141,5 @@ export default function RuleWorkspace({ canTaskRules }) {
       api={api} legacyId={legacyId} page={page} allowed={allowed}/>;
   }
   // Navigation and account changes must dispose of rendered evidence, outstanding reads and unsaved edits together.
-  return <WorkspaceScreen key={JSON.stringify([user, id, mode, page])} {...{ id, mode, page, setParams, canTaskRules, hasPermission }}/>;
+  return <WorkspaceScreen key={JSON.stringify([user, id, mode, taskAction, page])} {...{ id, mode, taskAction, page, setParams, canTaskRules, hasPermission }}/>;
 }

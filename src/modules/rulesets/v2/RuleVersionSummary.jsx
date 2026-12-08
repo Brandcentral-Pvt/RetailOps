@@ -13,14 +13,15 @@ function Conditions({ node, fields }) {
 export default function RuleVersionSummary({ version, schema, sellerNames, templateNames, api, onDenied }) {
   const config = version.config;
   const source = sourceFor(schema, config.source);
-  const sellers = useRuleOptionLabels(api, 'sellers', config.sellerIds, onDenied);
+  const sellerIds = config.sellerIds ?? [];
+  const sellers = useRuleOptionLabels(api, 'sellers', sellerIds, onDenied);
   const templates = useRuleOptionLabels(api, 'templates', config.task ? [config.task.templateVersionId] : [], onDenied);
   const baselines = useRuleOptionLabels(api, 'baselines', config.baselineVersionId ? [config.baselineVersionId] : [], onDenied);
   const failed = [sellers, templates, baselines].filter(result => result.error);
   return <div className="rs7-version">
     <dl className="rs7-facts">
       <dt>Data source</dt><dd>{source?.label || config.source}</dd>
-      <dt>Sellers</dt><dd>{config.sellerIds.map(id => named(sellers.data, id, named(sellerNames, id))).join(', ')}</dd>
+      <dt>Sellers</dt><dd>{config.sellerScope === 'ALL_ASSIGNED' ? 'All assigned sellers' : sellerIds.map(id => named(sellers.data, id, named(sellerNames, id))).join(', ')}</dd>
       <dt>Action</dt><dd>{config.action === 'CREATE_TASK' ? 'Create tasks for matching products' : 'Record matching products'}</dd>
       {config.task && <><dt>Task template version</dt><dd>{named(templates.data, config.task.templateVersionId, named(templateNames, config.task.templateVersionId))}</dd></>}
       {config.window && <><dt>Report period</dt><dd>{config.window.days} days ending {config.window.endDate || 'yesterday in India'}</dd></>}

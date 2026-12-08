@@ -37,7 +37,7 @@
 .rs7-workspace .rs7-button-danger { color: var(--bc-status-danger-text); }
 .rs7-workspace .rs7-link { padding: 2px 0; border: 0; background: transparent; }
 .rs7-workspace :is(button,a,input,select,summary):focus-visible { outline: 2px solid var(--bc-border-focus); outline-offset: 2px; }
-.rs7-workspace :is(select, input:not([type=checkbox]):not([type=radio])) {
+.rs7-workspace :is(select, input:not([type=checkbox]):not([type=radio]):not([role=combobox])) {
   width: 100%; min-width: 0; min-height: 40px; color: var(--bc-text-body); background: var(--bc-surface-card);
   border: 1px solid var(--bc-border-default); border-radius: 6px; padding: 7px 10px; font: inherit;
 }
@@ -101,3 +101,5 @@
   .rs7-list-head { padding: 14px 12px; }
   .rs7-related { gap: 10px 16px; }
 }
+
+.rs7-product-rule-link { color: #1e40af; font-weight: 600; padding: 0.4rem 0.6rem; }

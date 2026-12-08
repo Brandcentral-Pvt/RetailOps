@@ -1,6 +1,6 @@
-import React,{useCallback,useEffect,useMemo,useRef,useState} from 'react';
+import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {Alert,Button,Empty,Input,InputNumber,Pagination,Select,Space,Spin,Tag,Typography} from 'antd';
-import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card} from '../components/TaskWorkspaceUi';
+import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelect} from '../components/TaskWorkspaceUi';
 import {CalendarClock,Plus,RefreshCw} from 'lucide-react';
 import {useAuth} from '../../../contexts/AuthContext';
 import {useSearchParams} from 'react-router-dom';
@@ -51,7 +51,7 @@ function ReportBrand({sellerId,name,ads,config,onChange,onRevoked,disabled}){
 function ScheduleEditor({onDone,onClose,onRevoked,initialVersion=null,rulesMode=false}){
  const [page,setPage]=useState(1),[versions,setVersions]=useState([]),[total,setTotal]=useState(0),[version,setVersion]=useState(initialVersion);
  const [definition,setDefinition]=useState(null),[calendar,setCalendar]=useState(null),[draft,setDraft]=useState(baseDraft),[brand,setBrand]=useState({});
- const [sellerPage,setSellerPage]=useState(1),[sellerSearch,setSellerSearch]=useState(''),[sellers,setSellers]=useState([]),[sellerTotal,setSellerTotal]=useState(0),[known,setKnown]=useState({});
+ const [known,setKnown]=useState({});
  const [preview,setPreview]=useState(null),[pending,setPending]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[loading,setLoading]=useState(false),[retry,setRetry]=useState(0);
  const lock=useRef(false);
  const [routes,setRoutes]=useState(null),[routingBusy,setRoutingBusy]=useState(false);
@@ -61,10 +61,7 @@ function ScheduleEditor({onDone,onClose,onRevoked,initialVersion=null,rulesMode=
   fetch.then(r=>{if(live){setVersions(rulesMode?(r.data?.templates||[]):(r.data?.versions||[]).filter(v=>v.status==='PUBLISHED'&&!v.retiredAt));setTotal(r.data?.pagination?.total||0);}}).catch(e=>{if(live&&!c.signal.aborted)fail(e);});
   return()=>{live=false;c.abort();};
  },[page,fail,retry,initialVersion,rulesMode]);
- useEffect(()=>{let live=true;setSellers([]);
-  tasksApi.getSellers({page:sellerPage,limit:pageSize,search:sellerSearch}).then(r=>{if(live){const rows=r.data?.sellers||[];setSellers(rows);setKnown(old=>({...old,...Object.fromEntries(rows.map(s=>[s.Id||s.id,s.Name||s.name||s.Id||s.id]))}));setSellerTotal(r.data?.pagination?.total||0);}}).catch(e=>{if(live)fail(e);});
-  return()=>{live=false;};
- },[sellerPage,sellerSearch,fail,retry]);
+
  useEffect(()=>{let live=true;const c=new AbortController();setDefinition(null);setCalendar(null);setPreview(null);setDraft(baseDraft());setBrand({});
   if(!version)return()=>c.abort();setLoading(true);
   (async()=>{try{
@@ -81,7 +78,6 @@ function ScheduleEditor({onDone,onClose,onRevoked,initialVersion=null,rulesMode=
  const change=(key,value)=>{setDraft(old=>({...old,[key]:value}));setPreview(null);setError('');};
  const extra=(key,value)=>{setDraft(old=>({...old,extras:{...old.extras,[key]:value}}));setPreview(null);};
  const changeBrand=(id,key,value)=>{setBrand(old=>({...old,[id]:{...old[id],[key]:value}}));setPreview(null);};
- const sellerOptions=useMemo(()=>Object.entries({...Object.fromEntries(draft.sellerIds.map(id=>[id,known[id]||id])),...Object.fromEntries(sellers.map(s=>[s.Id||s.id,s.Name||s.name||s.Id||s.id]))}).map(([value,label])=>({value,label})),[sellers,draft.sellerIds,known]);
  const internal=definition?.policy?.review?.routing==='SUPERVISOR'&&definition?.policy?.assignment?.strategy==='MANAGER_ASSIGNMENT';
  const routingKey=JSON.stringify([version?.id,internal,draft.teamId,[...draft.sellerIds].sort()]);
  useEffect(()=>{let live=true;const c=new AbortController();setRoutes(null);setRoutingBusy(false);setPreview(null);setDraft(old=>({...old,assigneeId:'',reviewerId:''}));
@@ -126,9 +122,13 @@ function ScheduleEditor({onDone,onClose,onRevoked,initialVersion=null,rulesMode=
      <Field label="Approved calendar"><Input readOnly value={(calendar.name||calendar.id)+' / revision '+calendar.revision+' / '+calendar.timeZone}/></Field>
      <Field label="Published working-minute deadline"><Input readOnly value={definition.policy.deadlines?.workingMinutes??'Not configured'}/></Field>
     </div>
-    {internal?<Field label="Internal team / department"><TaskTeamSelect value={draft.teamId} disabled={disabled} onChange={v=>change('teamId',v)} onDenied={onRevoked}/></Field>:<><Field label="Seller portfolio (search and select up to 20)"><Input.Search disabled={disabled} placeholder="Search Amazon India sellers" onSearch={value=>{setSellerSearch(value);setSellerPage(1);}}/><Select disabled={disabled} mode="multiple" maxCount={20} value={draft.sellerIds} options={sellerOptions} onChange={v=>change('sellerIds',v)}/></Field>
+    {internal?<Field label="Internal team / department"><TaskTeamSelect value={draft.teamId} disabled={disabled} onChange={v=>change('teamId',v)} onDenied={onRevoked}/></Field>:<><Field label="Seller portfolio (up to 20)">
+     <TaskSellerSelect disabled={disabled} aria-label="Seller portfolio" placeholder="Search sellers"
+      virtual={false} mode="multiple" maxCount={20} value={draft.sellerIds} onDenied={onRevoked}
+      onRecords={rows=>setKnown(old=>({...old,...Object.fromEntries(rows.map(row=>[row.Id??row.id,row.Name??row.name]))}))}
+      onChange={v=>change('sellerIds',v)}/></Field>
     {routes?.key===routingKey&&!eligibleRoutes.length&&<Alert type="warning" showIcon message="No eligible employee and supervisor match this scope and published version." description={routes.diagnostics?.reasons?.map(r=>r.message).join(' ')||'Check the current seller assignments and reporting supervisor.'}/>}
-    <Pagination size="small" current={sellerPage} pageSize={pageSize} total={sellerTotal} showSizeChanger={false} disabled={disabled} onChange={setSellerPage}/></>}
+    </>}
     <div className="r18-grid">
      <Field label="Cadence"><Select disabled={disabled} value={draft.frequency||undefined} options={choices(['DAILY','WEEKLY','TWICE_WEEKLY','MONTHLY'])} onChange={v=>change('frequency',v)}/></Field>
      <Field label="Local run time"><Input disabled={disabled} type="time" value={draft.localTime} onChange={e=>change('localTime',e.target.value)}/></Field>

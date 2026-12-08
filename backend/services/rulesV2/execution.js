@@ -59,7 +59,7 @@ function classifyFailure(error) {
   return { code: 'RULES_EXECUTION_ERROR', retryable: false };
 }
 
-function makeExecution({ sql, db, authorize, portfolio, allowedSources, loadRule, loadVersion, store, evaluateRun, ruleTasks, automatic, generateId = randomUUID }) {
+function makeExecution({ sql, db, authorize, portfolio, planAssigned, allowedSources, loadRule, loadVersion, store, evaluateRun, ruleTasks, automatic, generateId = randomUUID }) {
   async function context(tx, actorId, ruleId, write) {
     const user = await authorize(tx, actorId, write);
     await store.ready(tx);
@@ -71,7 +71,14 @@ function makeExecution({ sql, db, authorize, portfolio, allowedSources, loadRule
     const version = rule.published?.version === run.version
       ? rule.published : await loadVersion(tx, rule.r.Id, run.version);
     if (run.ruleId !== rule.r.Id || version.hash !== run.configHash) throw corrupt();
-    await portfolio(tx, user, version.config, false);
+    if (version.config.sellerScope === 'ALL_ASSIGNED' && run.status === 'SUCCEEDED') {
+      // Historic results can include sellers that subsequently moved marketplaces.
+      const sellerIds = run.metadata?.scopeSellerIds;
+      if (!Array.isArray(sellerIds)) throw corrupt();
+      await portfolio(tx, user, { ...version.config, sellerIds }, false);
+    } else {
+      await portfolio(tx, user, version.config, false);
+    }
     return version;
   }
 
@@ -122,10 +129,21 @@ function makeExecution({ sql, db, authorize, portfolio, allowedSources, loadRule
     checkActive(rule, run.revision, run.version, run.configHash);
     await portfolio(tx, user, version.config, true);
     if (!Number.isSafeInteger(run.admittedAtMs)) throw corrupt();
-    const outcome = await evaluateRun(tx, sql, version.config, run.admittedAtMs);
-    if (version.config.action === 'CREATE_TASK') {
+    const routingPlan = version.config.sellerScope === 'ALL_ASSIGNED' ? await planAssigned(tx, user, version.config) : null;
+    const config = routingPlan ? { ...version.config, sellerIds: routingPlan.sellerIds, buyBox: routingPlan.buyBox } : version.config;
+    const outcome = await evaluateRun(tx, sql, config, run.admittedAtMs);
+    if (routingPlan) {
+      outcome.metadata.scopeSellerIds = routingPlan.scopeSellerIds;
+      outcome.metadata.taskRouting = { selectedSellerCount: routingPlan.scopeSellerIds.length,
+        evaluatedSellerCount: routingPlan.sellerIds.length, skippedSellers: routingPlan.skippedSellers };
+    }
+    if (config.action === 'CREATE_TASK') {
       try {
-        Object.assign(outcome, await ruleTasks.apply(tx, { actorId: user.Id, run, config: version.config, items: outcome.items }));
+        const { newTaskLinks, assignmentChanges } = await ruleTasks.apply(tx, {
+          actorId: user.Id, run, config, items: outcome.items, routingPlan,
+        });
+        outcome.newTaskLinks = newTaskLinks;
+        if (routingPlan) outcome.metadata.taskRouting.assignmentChanges = assignmentChanges;
       } catch (cause) {
         if ([400, 409].includes(cause.status) && !String(cause.code).startsWith('RULES_')) {
           throw Object.assign(new Error('The task workflow could not accept this assignment.'), {

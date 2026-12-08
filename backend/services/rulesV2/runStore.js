@@ -136,8 +136,11 @@ function makeRunStore(sql) {
     const visible = `FROM dbo.RulesV2Runs r JOIN dbo.RulesV2Versions v ON v.RuleId=r.RuleId AND v.Version=r.RuleVersion
       WHERE r.RuleId=@rule AND (@allowTasks=1 OR JSON_VALUE(v.ConfigJson,'$.action')='REPORT')
       AND JSON_VALUE(v.ConfigJson,'$.source') IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@allowed))
-      AND EXISTS(SELECT 1 FROM OPENJSON(v.ConfigJson,'$.sellerIds'))
-      AND NOT EXISTS (SELECT 1 FROM OPENJSON(v.ConfigJson,'$.sellerIds') j WHERE NOT EXISTS
+      AND (EXISTS(SELECT 1 FROM OPENJSON(v.ConfigJson,'$.sellerIds')) OR
+        (JSON_VALUE(v.ConfigJson,'$.sellerScope')='ALL_ASSIGNED' AND
+          (r.Status<>'SUCCEEDED' OR JSON_QUERY(r.MetadataJson,'$.scopeSellerIds') IS NOT NULL)))
+      AND NOT EXISTS (SELECT 1 FROM OPENJSON(CASE WHEN JSON_VALUE(v.ConfigJson,'$.sellerScope')='ALL_ASSIGNED'
+        THEN JSON_QUERY(r.MetadataJson,'$.scopeSellerIds') ELSE JSON_QUERY(v.ConfigJson,'$.sellerIds') END) j WHERE NOT EXISTS
         (SELECT 1 FROM dbo.Sellers s WHERE s.Id=j.value COLLATE DATABASE_DEFAULT AND ${marketplaceSql('s')}='amazon.in'))`;
     const result = await tx.request().input('rule', sql.VarChar(50), ruleId)
       .input('allowTasks', sql.Bit, allowTasks).input('allowed', sql.NVarChar(sql.MAX), JSON.stringify(allowedSourceKeys))

@@ -76,13 +76,22 @@ function normalize(raw) {
   if (source.temporal === 'window') keys.push('window');
   if (source.temporal === 'snapshot') keys.push('snapshot');
   if (source.key === 'ACCOUNTING_PRICING') keys.push('baselineVersionId');
-  if (raw.action === 'CREATE_TASK') keys.push('task');
+  if (raw.action === 'CREATE_TASK') keys.push('task', 'sellerScope');
   exact(raw, keys);
-  if (!Array.isArray(raw.sellerIds) || !raw.sellerIds.length || raw.sellerIds.length > 100 || new Set(raw.sellerIds).size !== raw.sellerIds.length) {
-    throw invalid('Choose 1 to 100 distinct sellers.');
+  let scope;
+  if (Object.hasOwn(raw, 'sellerScope')) {
+    if (raw.sellerScope !== 'ALL_ASSIGNED' || Object.hasOwn(raw, 'sellerIds')) {
+      throw invalid('Choose all assigned sellers or a specific seller selection.');
+    }
+    scope = { sellerScope: 'ALL_ASSIGNED' };
+  } else {
+    if (!Array.isArray(raw.sellerIds) || !raw.sellerIds.length || raw.sellerIds.length > 100 || new Set(raw.sellerIds).size !== raw.sellerIds.length) {
+      throw invalid('Choose 1 to 100 distinct sellers.');
+    }
+    scope = { sellerIds: raw.sellerIds.map(id).sort() };
   }
-  // Preserve the exact canonical property order of persisted RS01/RS02 catalog hashes.
-  return { name: text(raw.name, 120), source: raw.source, sellerIds: raw.sellerIds.map(id).sort(),
+  // Explicit seller rules keep the original serialized property order and version hash.
+  return { name: text(raw.name, 120), source: raw.source, ...scope,
     condition: condition(raw.condition, source.fields, 0, { count: 0 }), action: raw.action, ...options(source, raw, id, exact), ...taskOptions(raw.action, raw.task, id) };
 }
 

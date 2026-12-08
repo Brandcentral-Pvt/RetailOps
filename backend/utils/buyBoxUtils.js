@@ -43,7 +43,7 @@ function extractFeaturedOffer(item) {
 const sqlString = value => "N'" + value.replace(/'/g, "''") + "'";
 // Only fixed column expressions are passed here. Source names come from the catalog
 // configuration and remain quoted literals, including any configured apostrophes.
-function identityWinSql(idColumn, nameColumn, unknown = 'NULL', additionalMerchantIds) {
+function identityWinSql(idColumn, nameColumn, unknown = 'NULL', additionalMerchantIds, r5PinnedMerchants) {
   const id = idColumn && `NULLIF(UPPER(LTRIM(RTRIM(${idColumn}))), '')`;
   const name = ["N' '", "N'.'", "N','", "N'('", "N')'", "N'-'", 'NCHAR(9)', 'NCHAR(10)', 'NCHAR(13)', 'NCHAR(160)']
     .reduce((expr, part) => `REPLACE(${expr},${part},N'')`, `LOWER(${nameColumn})`);
@@ -52,13 +52,17 @@ function identityWinSql(idColumn, nameColumn, unknown = 'NULL', additionalMercha
   const missing = [...unavailable].map(sqlString).join(',');
   // A rule-triggered recovery needs an identifiable competitor. An invalid or
   // placeholder merchant token provides no positive evidence of a loss.
-  const invalidRuleId = additionalMerchantIds && id ? `WHEN ${id} IS NOT NULL AND (LEN(${id})>50 OR
+  // The R5 worklist joins its immutable task item as i. Read only that item's
+  // approved exact merchant IDs, even when two sellers share the same task.
+  const pinned = r5PinnedMerchants && id ? ` OR EXISTS (SELECT 1 FROM OPENJSON(i.MerchantIdsJson) pinnedMerchant
+    WHERE pinnedMerchant.[value] COLLATE Latin1_General_100_BIN2=${id} COLLATE Latin1_General_100_BIN2)` : '';
+  const invalidRuleId = (additionalMerchantIds || r5PinnedMerchants) && id ? `WHEN ${id} IS NOT NULL AND (LEN(${id})>50 OR
     ${id} COLLATE Latin1_General_100_BIN2 LIKE '%[^A-Z0-9]%' OR LOWER(${id}) IN (${missing})) THEN NULL ` : '';
-  return `(CASE ${invalidRuleId}${id ? `WHEN ${id} IS NOT NULL THEN CASE WHEN ${id} COLLATE Latin1_General_100_BIN2 IN (${ids}) THEN 1 ELSE 0 END` : ''}
+  return `(CASE ${invalidRuleId}${id ? `WHEN ${id} IS NOT NULL THEN CASE WHEN ${id} COLLATE Latin1_General_100_BIN2 IN (${ids})${pinned} THEN 1 ELSE 0 END` : ''}
     WHEN ${nameColumn} IS NULL OR ${name} IN (${missing}) THEN ${unknown}
     WHEN ${name} COLLATE Latin1_General_100_BIN2 IN (${names}) THEN 1 ELSE 0 END)`;
 }
-function featuredOfferWinSql(alias, {hasMerchantId = false, hasBuyBoxes = false, additionalMerchantIds} = {}) {
+function featuredOfferWinSql(alias, {hasMerchantId = false, hasBuyBoxes = false, additionalMerchantIds, r5PinnedMerchants = false} = {}) {
   if (!/^[a-zA-Z_][a-zA-Z_0-9]*$/.test(alias)) throw new Error('Invalid catalog alias');
   let legacy = 'NULL';
   if (hasBuyBoxes) {
@@ -66,7 +70,7 @@ function featuredOfferWinSql(alias, {hasMerchantId = false, hasBuyBoxes = false,
     // malformed list, a string marker or two marked offers supplies no answer.
     // Check the array only when the current typed observation has no identity.
     const source = `${alias}.BuyBoxes`;
-    const identity = identityWinSql("COALESCE(boxInfo.rawId,boxInfo.sellerId,boxInfo.merchantId)", "COALESCE(boxInfo.rawName,boxInfo.seller)", 'NULL', additionalMerchantIds);
+    const identity = identityWinSql("COALESCE(boxInfo.rawId,boxInfo.sellerId,boxInfo.merchantId)", "COALESCE(boxInfo.rawName,boxInfo.seller)", 'NULL', additionalMerchantIds, r5PinnedMerchants);
     legacy = `(SELECT TOP (1) CASE WHEN COUNT_BIG(*) OVER () = 1 AND
         (NULLIF(LTRIM(RTRIM(boxInfo.market)), '') IS NULL OR LOWER(LTRIM(RTRIM(boxInfo.market))) IN ('amazon','amazon india','amazon_in','amazon-in','amazon.in'))
         THEN ${identity} END
@@ -79,7 +83,7 @@ function featuredOfferWinSql(alias, {hasMerchantId = false, hasBuyBoxes = false,
       WHERE EXISTS (SELECT 1 FROM OPENJSON(boxData.payload) marker
         WHERE marker.[key] COLLATE Latin1_General_100_BIN2=N'isBuyBoxWinner' AND marker.[type]=3 AND marker.[value]=N'true'))`;
   }
-  return identityWinSql(hasMerchantId ? `${alias}.FeaturedOfferMerchantId` : null, `${alias}.SoldBy`, legacy, additionalMerchantIds);
+  return identityWinSql(hasMerchantId ? `${alias}.FeaturedOfferMerchantId` : null, `${alias}.SoldBy`, legacy, additionalMerchantIds, r5PinnedMerchants);
 }
 const ownedFeaturedOfferSql = (alias, options) => '(' + featuredOfferWinSql(alias, options) + '=1)';
 const isBuyBoxWinner = (soldBy, configuredSellers) => classifyFeaturedOffer({soldBy, configuredSellers}) === true;

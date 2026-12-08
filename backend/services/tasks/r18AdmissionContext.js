@@ -23,16 +23,20 @@ function issueManual(tx,requestId,kind='MANUAL'){
 }
 function issueRule(tx,scope,atUtc){
  if(!tx||typeof tx.request!=='function')throw invalid('Internal rule transaction required.');
- const {requestId,catalog}=ruleScope.ruleScope(scope);
- const context=Object.freeze({tx,kind:'RULE',requestId,atUtc,occurrenceKey:'rule:'+requestId,catalog});
+ const {requestId,catalog,sellerIds}=ruleScope.ruleScope(scope);
+ const context=Object.freeze({tx,kind:'RULE',requestId,atUtc,occurrenceKey:'rule:'+requestId,catalog,sellerIds,employeeGrouped:scope.sellerIds!==undefined});
  issued.add(context);return context;
 }
-function assertAdmissionContext(context,requestId){
+function assertAdmissionContext(context,requestId,sellerIds){
  if(context===null||context===undefined){
   if(typeof requestId==='string'&&requestId.startsWith(PREFIX))throw invalid('This request identity is reserved for recurring dispatch.');
   if(typeof requestId==='string'&&requestId.toLowerCase().startsWith(ruleScope.PREFIX))throw invalid('This request identity is reserved for rule dispatch.');
   return;
  }
  if(!issued.has(context)||context.requestId!==requestId)throw invalid('Invalid internal recurrence admission.');
+ if(context.kind==='RULE' && sellerIds!==undefined && (!Array.isArray(sellerIds) ||
+    sellerIds.length!==context.sellerIds.length || [...sellerIds].sort().some((id,i)=>id!==context.sellerIds[i]))) {
+   throw invalid('Rule assignment sellers must match the pinned catalog.');
+ }
 }
 module.exports={issue,issueManual,issueRule,assertAdmissionContext,requestIdentity};

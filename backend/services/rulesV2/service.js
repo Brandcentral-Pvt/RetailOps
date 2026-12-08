@@ -47,7 +47,7 @@ function makeService({ sql, getPool, resolveAccessProfile, dispatchClock }) {
         actions: canConfigure ? contract.actions : ['REPORT'],
         ...(canDispatch ? { automaticDispatch: { enabled: dispatchEnabled(), kinds: ['SCHEDULE','POST_SYNC'],
           postSyncSource: 'AMAZON_CATALOG', postSyncSellerLimit: 1, maxCalendarDays: 90 } } : {}),
-        ...(canConfigure ? { taskAction: { templateVersionId: 'required', profiles: PROFILES, maxItemsPerTask: BATCH_SIZE } } : {}),
+        ...(canConfigure ? { taskAction: { templateVersionId: 'required', profiles: PROFILES, maxItemsPerTask: BATCH_SIZE, sellerScopes: ['SELECTED', 'ALL_ASSIGNED'] } } : {}),
         limits: { sellers: 100, rows: catalog.MAX, sample: catalog.SAMPLE } };
     });
   }
@@ -59,6 +59,9 @@ function makeService({ sql, getPool, resolveAccessProfile, dispatchClock }) {
       assertCapability(user, 'tasks_manage');
     }
     if (active) resolveDates(config);
+    // Dynamic rule definitions contain no seller IDs. Their actual portfolio is
+    // resolved under the manager's current grants in the evaluation transaction.
+    if (config.sellerScope === 'ALL_ASSIGNED' && !config.sellerIds?.length) return;
     const { recordset: sellers } = await tx.request().input('ids', sql.NVarChar(sql.MAX), JSON.stringify(config.sellerIds))
       .query('SELECT s.Id,s.Marketplace,s.IsActive FROM dbo.Sellers s WITH(HOLDLOCK) WHERE s.Id IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@ids))');
     if (sellers.length !== config.sellerIds.length || sellers.some(s => security.market(s.Marketplace) !== 'amazon.in')) {
@@ -72,11 +75,40 @@ function makeService({ sql, getPool, resolveAccessProfile, dispatchClock }) {
     if (active && config.action === 'CREATE_TASK') return ruleTasks.prepare(tx, user.Id, config);
   }
 
+  async function planAssigned(tx, user, config) {
+    assertCapability(user, 'rules_manage');
+    const request = tx.request();
+    const where = security.bindScope(request, sql, user, { marketplace: 'amazon.in', status: 'Active' }, 's');
+    const { recordset } = await request.query(`SELECT s.Id FROM dbo.Sellers s WITH(HOLDLOCK) ${where} ORDER BY s.Id`);
+    const sellerIds = recordset.map(row => row.Id);
+    let plan = await ruleTasks.planAssigned(tx, { actorId: user.Id, config: { ...config, sellerIds } });
+    if (plan.prepared.profileKey === 'BUY_BOX_RECOVERY') plan = await require('./buyBoxPortfolio').applyMerchantPolicy(tx, sql, plan);
+    return { ...plan, scopeSellerIds: sellerIds };
+  }
+
   async function preview({ actorId, input }) {
     const config = contract.normalize(input);
     return db.transaction(async tx => {
       const user = await authorize(tx, actorId, false);
-      const prepared = await definitionPortfolio(tx, user, config, true);
+      await portfolio(tx, user, config, true);
+      if (config.sellerScope === 'ALL_ASSIGNED') {
+        const plan = await planAssigned(tx, user, config);
+        const matches = new Map();
+        const result = await catalog.preview(tx, sql, { ...config, sellerIds: plan.sellerIds, buyBox: plan.buyBox }, Date.now(), matches);
+        const groups = new Map();
+        for (const { sellerId, sellerName, assignee, reviewer } of plan.routes) {
+          const key = JSON.stringify([assignee.id, reviewer.id]);
+          if (!groups.has(key)) groups.set(key, { assignee, reviewer, matched: 0, sellers: [] });
+          const group = groups.get(key);
+          const matched = matches.get(sellerId) || 0;
+          group.sellers.push({ sellerId, sellerName, matched });
+          group.matched += matched;
+        }
+        return { ...result, taskRouting: { ready: plan.routes.length > 0 && plan.skippedSellers.length === 0,
+          selectedSellerCount: plan.scopeSellerIds.length, evaluatedSellerCount: plan.sellerIds.length,
+          groups: [...groups.values()], skippedSellers: plan.skippedSellers } };
+      }
+      const prepared = config.action === 'CREATE_TASK' ? await ruleTasks.prepare(tx, user.Id, config) : undefined;
       const result = await catalog.preview(tx, sql, config);
       if (config.action === 'CREATE_TASK' && grant(user, 'rules_manage')) {
         result.taskRouting = await admission.previewRouting(tx, { actorId: user.Id,
@@ -94,7 +126,7 @@ function makeService({ sql, getPool, resolveAccessProfile, dispatchClock }) {
   const { fence, ...dispatch } = require('./dispatchService').makeDispatchService({ db, store: dispatchStore,
     authorize, loadRule: loadExecutionRule, loadVersion, portfolio, definitionPortfolio,
     getCalendar: calendars.getForRule, enabled: dispatchEnabled, clock: dispatchClock });
-  const { executeAutomatic, ...execution } = require('./execution').makeExecution({ sql, db, authorize, portfolio, allowedSources,
+  const { executeAutomatic, ...execution } = require('./execution').makeExecution({ sql, db, authorize, portfolio, planAssigned, allowedSources,
     loadRule: loadExecutionRule, loadVersion, store: require('./runStore').makeRunStore(sql),
     evaluateRun: catalog.evaluateRun, ruleTasks, automatic: { fence, attachRun: dispatchStore.attachRun, finish: dispatchStore.finish } });
   const tick = require('./automaticRuntime').makeTick({ db, store: dispatchStore, execute: executeAutomatic, enabled: dispatchEnabled });

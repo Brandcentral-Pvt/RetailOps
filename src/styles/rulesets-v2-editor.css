@@ -10,6 +10,7 @@
   min-inline-size: 0;
 }
 .rs7-editor .rs7-section { margin: 0; }
+.rs7-seller-select { display: grid; gap: var(--bc-space-1); margin-block: var(--bc-space-3); }
 .rs7-condition-fields > label, .rs7-group-heading > label, .rs7-picker-panel > label,
 .rs7-editor .rs7-section > label {
   display: grid;
@@ -184,3 +185,11 @@
   }
   .rs7-editor-footer > button { flex: 1 1 8rem; }
 }
+
+.rs7-assignment-group {
+  margin-block: 0.5rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--bc-border-default);
+  border-radius: 0.375rem;
+}
+.rs7-assignment-group summary { cursor: pointer; overflow-wrap: anywhere; }

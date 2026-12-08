@@ -80,21 +80,25 @@ function makeRuleAdmission({ sql, manager, version, getCalendar, runtime, routes
     return routes(tx, user, [sellerId], target.profile, target.definition, options);
   }
 
-  async function previewRouting(tx, { actorId, versionId, prepared, sellerIds }) {
+  async function inspectRouting(tx, { actorId, versionId, prepared, sellerIds }, planAssignment) {
     const state = preparedState(tx, actorId, versionId, prepared);
     if (!grant(state.user, 'rules_manage')) throw forbidden();
     const sellers = [];
     // Profiles may repeat across sellers in this transaction. Seller scope and
     // current availability still have to be checked for each candidate pair.
     const rulePreview = { actors: new Map() };
-    // Each automatic task is assigned for one seller. Looking for an employee
-    // shared by the whole selection would answer a different assignment question.
+    // Resolve each seller independently before combining sellers that share
+    // exactly the same eligible employee and supervisor.
     for (const sellerId of sellerIds) {
       const result = await candidatesForSeller(state, sellerId, { rulePreview });
       const seller = result.sellers[0];
       if (seller?.id !== sellerId) throw forbidden();
       const status = routeStatus(result.routes);
       const pair = status === 'READY' ? result.routes[0] : null;
+      if (planAssignment) {
+        if (pair) state.pairs.set(sellerId, pair);
+        else state.pairs.delete(sellerId);
+      }
       sellers.push({ sellerId, sellerName: seller.name, status,
         ...(result.reason === 'CANDIDATE_LIMIT' && { reason: result.reason }),
         assignee: pair ? { id: pair.assigneeId, name: pair.assigneeName } : null,
@@ -103,28 +107,36 @@ function makeRuleAdmission({ sql, manager, version, getCalendar, runtime, routes
     return { ready: sellers.every(seller => seller.status === 'READY'), sellers };
   }
 
-  async function admit(tx, { actorId, ruleId, runId, versionId, sellerId, items, prepared }) {
+  async function admit(tx, { actorId, ruleId, runId, versionId, sellerId, sellerIds, items, prepared }) {
     const state = preparedState(tx, actorId, versionId, prepared);
     const { target, calendar, extras, pairs } = state;
     const { row, profile, definition } = target;
     await runtime.assertAllowed('admit', { transaction: tx, force: true });
-    if (!pairs.has(sellerId)) {
+    if (sellerIds === undefined && !pairs.has(sellerId)) {
       const result = await candidatesForSeller(state, sellerId);
       pairs.set(sellerId, oneRoute(result.routes));
     }
-    const { assigneeId, reviewerId } = pairs.get(sellerId);
+    const selected = sellerIds === undefined ? [sellerId] : sellerIds;
+    if (!Array.isArray(selected) || !selected.length) throw taskError('RULES_TASK_ROUTE_UNAVAILABLE','A task needs at least one assigned seller.');
+    const pair = pairs.get(selected[0]);
+    if (!pair || selected.some(id => pairs.get(id)?.assigneeId !== pair.assigneeId ||
+        pairs.get(id)?.reviewerId !== pair.reviewerId)) {
+      throw taskError('RULES_TASK_ROUTE_UNAVAILABLE','All sellers must share the approved employee and supervisor for this task.');
+    }
+    const { assigneeId, reviewerId } = pair;
     const atUtc = await occurrence(tx, sql, row.TemplateId, assigneeId, clock());
-    const context = issueRule(tx, { ruleId, runId, versionId, sellerId, items }, atUtc);
+    const context = issueRule(tx, { ruleId, runId, versionId, sellerId, sellerIds, items }, atUtc);
     const dueAtUtc = workingDeadline(atUtc, calendar, definition.policy.deadlines.workingMinutes);
     const created = await engine(profile).assign({ actorId, requestId: context.requestId, expectedRevision: 0,
-      versionId, assigneeId, reviewerId, sellerIds: [sellerId], dueAtUtc, ...extras }, context);
+      versionId, assigneeId, reviewerId, sellerIds: selected, dueAtUtc, ...extras }, context);
     if (!created?.id || created.status !== 'ASSIGNED') {
       throw taskError('RULES_TASK_ADMISSION_BLOCKED','The selected workflow did not create an assigned task.');
     }
     return { id: created.id, versionId, profileKey: profile.profileKey, assigneeId, reviewerId };
   }
 
-  return { prepare, previewRouting, admit };
+  return { prepare, admit, previewRouting: (tx,args)=>inspectRouting(tx,args,false),
+    planRouting: (tx,args)=>inspectRouting(tx,args,true) };
 }
 
 module.exports = { makeRuleAdmission, managementDetails };

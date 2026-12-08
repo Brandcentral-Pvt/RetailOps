@@ -311,7 +311,7 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
     },internal?.tx);
   }
   async function assign({ actorId, requestId, expectedRevision, versionId, assigneeId, reviewerId, sellerIds, teamId=null, dueAtUtc, category, objective, successCriteria, deliverableKind, deliverableLabel, minimumEvidence = 0 }, scheduled=null) {
-    assertAdmissionContext(scheduled,requestId);
+    assertAdmissionContext(scheduled,requestId,sellerIds);
     const command = contracts.command({requestId,expectedRevision});
     if (expectedRevision !== 0) throw conflict('New assignments start at revision zero.');
     if(teamId!==null){contracts.id(teamId);if(!scheduled?.tx||!Array.isArray(sellerIds)||sellerIds.length)throw invalid('Internal work requires an explicit team and no sellers.');}
@@ -354,7 +354,7 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
       if(teamId){scope=await r25Scope.assertTeamRouting(tx,sql,teamId,assigneeId,reviewerId);}
       else{for(const u of [manager,who,reviewer])access.assertPortfolio(u,sellers,{active:true});await assertAssignmentRouting(tx,sql,assigneeId,reviewerId,sellerIds);}
       if (receipt.replay) return receipt.replay;
-      const when=scheduled?new Date(scheduled.atUtc):new Date(),taskId=generateId(),view=JSON.stringify({r4Renderer:'MANAGEMENT_REQUEST_V1',schemaVersion:1,versionId,profileKey:'MANAGEMENT_REQUEST',...(scope?{teamId:scope.id}:{}),...(scheduled?.kind==='RULE'?{ruleScope:true}:{})});
+      const when=scheduled?new Date(scheduled.atUtc):new Date(),taskId=generateId(),view=JSON.stringify({r4Renderer:'MANAGEMENT_REQUEST_V1',schemaVersion:1,versionId,profileKey:'MANAGEMENT_REQUEST',...(scope?{teamId:scope.id}:{}),...(scheduled?.kind==='RULE'?{ruleScope:true}:{}),...(scheduled?.employeeGrouped?{employeeGrouped:true}:{})});
       // Permit only this checked, serializable transaction to admit a
       // profile-bound task. Other application SQL paths remain fenced.
       await tx.request().input('tid',sql.VarChar(50),ver.TemplateId)

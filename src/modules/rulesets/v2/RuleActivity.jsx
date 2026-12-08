@@ -1,5 +1,6 @@
 import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { evidenceValue, failureLabel, manualRetry, named, ruleTime, sourceFor, statusLabel } from './ruleDetailModel.mjs';
+import { RunSellerCoverage } from './RuleTaskAssignments';
 import RuleVersionSummary from './RuleVersionSummary';
 import { useRead, useRuleOptionLabels } from './useRuleDetailRead';
 
@@ -137,6 +138,8 @@ export function RunResult({ rule, runId, schema, api, onDenied, onBack, canManag
       </div>}
       {retry && <button type="button" onClick={() => onRetry(retry)}>Retry this run</button>}
       {run.status === 'RUNNING' && <p role="status">Waiting for product results.</p>}
+      <RunSellerCoverage routing={run.metadata?.taskRouting} api={api} onDenied={onDenied}
+        canReview={canManage && schema.actions.includes('CREATE_TASK')}/>
       {run.status === 'SUCCEEDED' && <>
         <dl className="rs7-totals">{[['Products checked', run.evaluated], ['Matched', run.matched], ['No match', run.unmatched], ['Insufficient data', run.unknown]]
           .map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
