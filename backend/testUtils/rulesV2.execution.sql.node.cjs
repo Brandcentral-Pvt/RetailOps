@@ -137,6 +137,24 @@ test('RS04 SQL service, concurrent admission, evidence, lease fencing, rollback 
     assert.equal((await service.listRuns(target)).pagination.total, 0);
     await assert.rejects(service.getRunItems(target), { status: 403 });
     await assert.rejects(service.exportRun({...target,selection:'ALL'}),{status:403});
+    // Maintenance must preserve completed work, skip automatic claims, and
+    // settle only genuinely expired manual rows with their existing identity.
+    await pool.request().input('rule',sql.VarChar(50),largeRule).query(`
+      INSERT dbo.RulesV2Runs(Id,RuleId,RuleRevision,RuleVersion,ConfigHash,ActorId,RequestId,Status,Attempts,LeaseToken,LeaseUntilUtc)
+      SELECT x.id,RuleId,3,1,ConfigHash,'admin',x.request,'RUNNING',1,x.id,DATEADD(second,x.offset,SYSUTCDATETIME())
+      FROM dbo.RulesV2Versions CROSS JOIN (VALUES ('expired-manual','old-manual',-60),
+        ('expired-auto','rs06.old-automatic',-60),('fresh-manual','fresh-manual',120)) x(id,request,offset)
+      WHERE RuleId=@rule AND Version=1;
+    `);
+    assert.equal(await db.transaction(tx=>store.settleExpiredManual(tx)),1);
+    const settled=await service.getRun({actorId:'admin',ruleId:largeRule,runId:'expired-manual'});
+    assert.deepEqual([settled.status,settled.failureCode,settled.retryable],['FAILED','RULES_RUN_INTERRUPTED',true]);
+    const automatic=await service.getRun({actorId:'admin',ruleId:largeRule,runId:'expired-auto'});
+    assert.equal(automatic.status,'RUNNING');assert.equal(automatic.leaseExpired,true);
+    assert.equal(automatic.requestId,undefined);
+    assert.equal((await service.getRun({actorId:'admin',ruleId:largeRule,runId:'fresh-manual'})).status,'RUNNING');
+    assert.equal(await db.transaction(tx=>store.settleExpiredManual(tx)),0);
+    assert.equal((await service.getRun({actorId:'admin',ruleId:largeRule,runId:large.id})).status,'SUCCEEDED');
     await pool.request().query('DISABLE TRIGGER dbo.TR_RulesV2RunItems_Guard ON dbo.RulesV2RunItems');
     await assert.rejects(db.transaction(tx => store.ready(tx)), { status: 503 });
   } finally {

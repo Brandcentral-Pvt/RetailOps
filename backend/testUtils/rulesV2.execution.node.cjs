@@ -80,6 +80,7 @@ function fixture(automatic) {
       const run = tx.runs.get(id);
       return run?.ruleId === rule ? run : null;
     },
+    async findActive(tx,rule,excludeId){return [...tx.runs.values()].find(r=>r.ruleId===rule&&r.status==='RUNNING'&&r.id!==excludeId)||null;},
     async createClaim(tx, values) {
       assert.equal(await this.findRequest(tx, values.actorId, values.requestId), null);
       return setStage(tx, 'claim', { ...values, status: 'RUNNING', attempts: 1, leaseExpired: false,
@@ -373,4 +374,31 @@ test('candidate overflow and merchant mapping problems retain distinct failure c
     assert.equal(run.failureCode,code);
     assert.equal(run.retryable,false);
   }
+});
+
+test('new request cannot bypass an existing unfinished manual run; same identity can recover',async()=>{
+  const f=fixture();
+  f.control.loseCommit='claim';
+  await assert.rejects(f.execute(),{code:'TASKS_COMMIT_OUTCOME_UNKNOWN'});
+  const original=f.run().id;
+  await assert.rejects(f.execute({input:{...input,requestId:'different-request'}}),{code:'RULES_RUN_ALREADY_RUNNING'});
+  assert.equal(f.state().runs.size,1);
+  assert.equal(f.evaluated.length,0);
+  f.run().leaseExpired=true;
+  const observed=await f.engine.getRun({actorId,ruleId,runId:original});
+  assert.equal(observed.leaseExpired,true);
+  assert.equal(observed.requestId,input.requestId);
+  const recovered=await f.execute();
+  assert.equal(recovered.id,original);
+  assert.equal(recovered.status,'SUCCEEDED');
+  assert.equal(recovered.attempts,2);
+  assert.equal(f.evaluated.length,1);
+});
+test('execution timeout is persisted as retryable and contains no partial evidence',async()=>{
+  const f=fixture();f.control.rejectEvaluation=failure(503,'RULES_RUN_TIMEOUT');
+  const run=await f.execute();
+  assert.equal(run.status,'FAILED');assert.equal(run.failureCode,'RULES_RUN_TIMEOUT');assert.equal(run.retryable,true);
+  assert.equal(f.state().items.size,0);
+  f.control.rejectEvaluation=null;
+  const retried=await f.execute();assert.equal(retried.id,run.id);assert.equal(retried.status,'SUCCEEDED');
 });

@@ -29,7 +29,7 @@ export function makeRulesApi({ baseUrl = '/api', fetcher = (...args) => fetch(..
       return payload.data;
     };
     // Do not time out mutations in a way that implies their outcome is known.
-    return method==='GET'?withReadDeadline(perform,{signal,timeoutMs:25000}):perform(signal);
+    return method==='GET'?withReadDeadline(perform,{signal,timeoutMs:25000,timeoutError:()=>Object.assign(new Error('Rulesets data is temporarily busy. Refresh run history shortly.'),{status:503,code:'RULES_READ_TIMEOUT'})}):perform(signal);
   }
   const post = (path, body, options) => request(path, { ...options, method: 'POST', body });
   const page = (path, params, options) => request(withQuery(path, params), options);
