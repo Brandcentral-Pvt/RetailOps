@@ -28,9 +28,9 @@ function makeRepository({sql,db,authorize,portfolio,allowedSources}){
  async function insertVersion(tx,id,n,config,actor){
   await req(tx,id).input('version',sql.Int,n).input('name',sql.NVarChar(120),config.name).input('config',sql.NVarChar(sql.MAX),JSON.stringify(config)).input('hash',sql.Char(64),l.hash(config)).input('actor',sql.VarChar(50),actor).query('INSERT dbo.RulesV2Versions(RuleId,Version,Name,ConfigJson,ConfigHash,CreatedBy) VALUES(@id,@version,@name,@config,@hash,@actor)');
  }
- async function mutate({actorId,ruleId,kind,input}){
+ function mutate(args){return db.transaction(tx=>mutateInTransaction(tx,args));}
+ async function mutateInTransaction(tx,{actorId,ruleId,kind,input}){
   const cmd=l.command(input,kind),digest=l.hash({kind,ruleId:ruleId??null,...cmd});
-  return db.transaction(async tx=>{
    const user=await authorize(tx,actorId,true);await ready(tx);
    if(cmd.config)await portfolio(tx,user,cmd.config,true);
    const prior=(await tx.request().input('actor',sql.VarChar(50),user.Id).input('request',sql.VarChar(50),cmd.requestId).query('SELECT * FROM dbo.RulesV2Receipts WITH(UPDLOCK,HOLDLOCK) WHERE ActorId=@actor AND RequestId=@request')).recordset[0];
@@ -50,7 +50,6 @@ function makeRepository({sql,db,authorize,portfolio,allowedSources}){
    await req(tx,id).input('rev',sql.Int,next.revision).input('actor',sql.VarChar(50),user.Id).input('event',sql.VarChar(20),kind).input('details',sql.NVarChar(sql.MAX),JSON.stringify(result)).query('INSERT dbo.RulesV2Audit(RuleId,Revision,ActorId,Event,DetailsJson) VALUES(@id,@rev,@actor,@event,@details)');
    await req(tx,id).input('actor',sql.VarChar(50),user.Id).input('request',sql.VarChar(50),cmd.requestId).input('hash',sql.Char(64),digest).input('result',sql.NVarChar(sql.MAX),JSON.stringify(result)).query('INSERT dbo.RulesV2Receipts(ActorId,RequestId,PayloadHash,RuleId,ResultJson) VALUES(@actor,@request,@hash,@id,@result)');
    return result;
-  });
  }
  async function list({actorId,page=1,limit=25}){
   const p=pagination(page,limit);
@@ -95,6 +94,6 @@ function makeRepository({sql,db,authorize,portfolio,allowedSources}){
   }
   return rule;
  }
- return {mutate,list,detail,history,getVersion,loadExecutionRule,loadVersion:version};
+ return {mutate,mutateInTransaction,list,detail,history,getVersion,loadExecutionRule,loadVersion:version};
 }
 module.exports={makeRepository};

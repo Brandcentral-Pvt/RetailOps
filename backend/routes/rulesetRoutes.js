@@ -17,6 +17,14 @@ const v2page=req=>{
  const number=(v,d)=>{if(v===undefined)return d;if(typeof v!=='string'||!/^[1-9]\d{0,5}$/.test(v))throw require('../services/rulesV2/contract').invalid('Invalid page.');return Number(v);};
  return {page:number(q.page,1),limit:number(q.limit,25)};
 };
+router.get('/rulesets-v2/legacy', authenticate, v2view, v2manage, v2run((req, actorId) =>
+  v2.listLegacyRules({ actorId, ...v2page(req) })));
+router.get('/rulesets-v2/legacy/:id', authenticate, v2view, v2manage, v2run((req, actorId) =>
+  v2.getLegacyMapping({ actorId, legacyId: req.params.id })));
+router.post('/rulesets-v2/legacy/:id/compare', authenticate, v2view, v2manage, v2run((req, actorId) =>
+  v2.compareLegacyMapping({ actorId, legacyId: req.params.id, input: req.body })));
+router.post('/rulesets-v2/legacy/:id/apply', authenticate, v2view, v2manage, v2run((req, actorId) =>
+  v2.applyLegacyMapping({ actorId, legacyId: req.params.id, input: req.body })));
 router.get('/rulesets-v2/options/:kind', authenticate, v2view, v2run((req, actorId) =>
   v2.listOptions({ actorId, kind: req.params.kind, query: req.query })));
 router.get('/rulesets-v2/rules',authenticate,v2view,v2run((req,actorId)=>v2.list({actorId,...v2page(req)})));

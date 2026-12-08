@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { legacySchema, verifyLegacyMigration } = require('./rs08MigrationAcceptance.cjs');
 
 // The existing Tasks fixture starts with the production-shaped legacy tables,
 // users, seller ownership and supervisor membership used by the R4 acceptance suite.
@@ -17,7 +18,7 @@ const names = [
   '139_tasks_r18_recurring_dispatch', '140_tasks_r18_schedule_collation_repair',
   '141_tasks_activity_updates', '142_tasks_guided_results', '143_tasks_private_evidence',
   '144_tasks_scope_routing', '145_tasks_attention', '149_rules_v2_lifecycle', '150_rules_v2_execution',
-  '151_rules_v2_tasks', '152_rules_v2_dispatch',
+  '151_rules_v2_tasks', '152_rules_v2_dispatch', '153_rules_v2_legacy_cutover',
 ];
 
 function definition(calendarId) {
@@ -221,6 +222,7 @@ test('RS05/RS06 seller tasks use real routing, exact catalog scopes and transact
     const query = statement => pool.request().query(statement);
     await query('CREATE FUNCTION dbo.GetEnvDate() RETURNS datetime2 AS BEGIN RETURN GETUTCDATE(); END');
     await query(fs.readFileSync(path.join(__dirname, '../__tests__/fixtures/tasksReplacementPhase1.sql'), 'utf8'));
+    await query(legacySchema);
     // R6 retains the production legacy OOS table as a migration prerequisite.
     await query(`CREATE TABLE dbo.OosIncidents(Id varchar(50) PRIMARY KEY, SellerId varchar(50),
       Channel varchar(30), AsinCode varchar(50), EpisodeKey varchar(100), Status varchar(20));`);
@@ -264,6 +266,7 @@ test('RS05/RS06 seller tasks use real routing, exact catalog scopes and transact
       versionId: draft.id, expectedRevision: 0 });
 
     await verifyEditorOptions({ rules, deps, studio, management, calendar, draft, query, permissions });
+    await verifyLegacyMigration({ rules, draft, sql, pool, permissions });
 
     async function activeRule(sellerIds, suffix) {
       const newConfig = { name: 'Stock exceptions ' + suffix, source: 'AMAZON_CATALOG', sellerIds,

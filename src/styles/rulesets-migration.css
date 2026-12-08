@@ -1,0 +1,19 @@
+.rs8-inventory table { table-layout: fixed; }
+.rs8-inventory td, .rs8-inventory th { overflow-wrap: anywhere; }
+.rs8-inventory th:first-child { width: 43%; }
+.rs8-inventory td:first-child small { margin-top: 4px; }
+.rs8-controls { min-width: 0; padding: 0; margin: 12px 0 0; border: 0; }
+.rs8-controls > button { margin-top: 8px; }
+.rs8-migration .rs8-ack { display: flex; align-items: baseline; gap: 8px; margin-bottom: 14px; }
+.rs8-migration .rs8-ack input { flex: 0 0 auto; }
+.rs8-notes { padding-inline-start: 20px; margin: 10px 0; overflow-wrap: anywhere; }
+.rs8-differences { margin: 12px 0; }
+.rs8-migration section > h3 { margin-top: 18px; }
+.rs8-migration .rs7-meta, .rs8-migration .rs7-list-head > span { color: var(--bc-text-body); }
+.rs8-migration .rs7-table-wrap:focus-visible { outline: 2px solid var(--bc-border-focus); }
+@media (max-width: 600px) {
+  .rs8-inventory th:first-child { width: 42%; }
+  .rs8-migration :is(th, td) { padding: 8px; }
+  .rs8-migration .rs7-header h1 { overflow-wrap: anywhere; }
+  .rs8-migration .rs7-primary { width: 100%; }
+}
