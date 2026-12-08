@@ -11,7 +11,8 @@ const schema = {
     fields:{stock:{type:'number',label:'Recorded stock'},brand:{type:'text',label:'Brand'}}},
     {key:'ACCOUNTING_PRICING',label:'Accounting Central approved pricing',temporal:'snapshot',marketplace:'amazon.in',
       fields:{approvedPaise:{type:'number',label:'Approved price (INR paise)'}}}],
-  operators:{number:['eq','lt','between','present'],text:['eq','contains','present']}, actions:['REPORT','CREATE_TASK'],
+  operators:{number:['eq','lt','between','present'],text:['eq','contains','present']}, actions:['REPORT','CREATE_TASK','SEND_ALERT'],
+  alertAction:{channel:'IN_APP',recipient:'RUN_ACTOR',frequency:'PER_MATCHING_RUN'},
   limits:{sellers:100,rows:10000,sample:100},
   automaticDispatch:{enabled:true,kinds:['SCHEDULE','POST_SYNC'],postSyncSource:'AMAZON_CATALOG',postSyncSellerLimit:1,maxCalendarDays:90},
 };
@@ -619,4 +620,26 @@ test('read-only operator cannot navigate from missing V2 rule into legacy archiv
   await page.goto('/rule-sets?rule=legacy-123');
   await expect(page.getByRole('heading', {name:'Rule unavailable'})).toBeVisible();
   await expect(button(page,'Look in legacy archive')).toHaveCount(0);
+});
+
+test('custom rule discovers authorized metrics and saves a standalone alert',async({page})=>{
+  const state=await mockApi(page);
+  await page.goto('/rule-sets?mode=new');
+  await page.getByLabel('Rule name').fill('Custom stock alert');
+  await page.getByLabel('Action',{exact:true}).selectOption('SEND_ALERT');
+  await page.getByText('Browse metrics (3)',{exact:true}).click();
+  await page.getByRole('searchbox',{name:'Search metrics'}).fill('stock');
+  await page.getByRole('button',{name:'Use Recorded stock from Amazon catalog'}).click();
+  await page.getByLabel('Condition value').fill('0');
+  await page.getByRole('combobox',{name:'Sellers',exact:true}).fill('Delhi');
+  await page.getByRole('option',{name:/Delhi Retail/}).click();
+  await page.getByRole('combobox',{name:'Sellers',exact:true}).press('Escape');
+  await button(page,'Preview matches').click();
+  await expect(page.getByText(/Preview never sends an alert/)).toBeVisible();
+  await button(page,'Save draft').click();
+  await expect(page.getByRole('heading',{name:'Custom stock alert'})).toBeVisible();
+  const write=state.calls.find(call=>call.path===rulesPath&&call.method==='POST');
+  expect(write.body.config.action).toBe('SEND_ALERT');
+  expect(write.body.config.task).toBeUndefined();
+  expect(write.body.config.condition.children[0].field).toBe('stock');
 });
