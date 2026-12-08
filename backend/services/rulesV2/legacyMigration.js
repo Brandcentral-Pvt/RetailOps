@@ -108,6 +108,35 @@ function makeLegacyMigration({ sql, db, authorize, portfolio, mutateInTransactio
     });
   }
 
+  // The old execution history remains read-only in the unified workspace.
+  // Fetch it through the V2 manager authorization boundary. Never expose raw
+  // old actions, SQL error details, or legacy writer endpoints.
+  function listLegacyHistory({ actorId, legacyId, page = 1, limit = 25 }) {
+    const { skip } = pagination(page, limit);
+    return db.transaction(async tx => {
+      const { present } = await authorizeMigration(tx, actorId);
+      if (!present) throw missing('Legacy rule not found.');
+      const rule = await source(tx, legacyId);
+      const available = (await tx.request().query(
+        "SELECT CASE WHEN OBJECT_ID('dbo.RulesetExecutionLogs','U') IS NULL THEN 0 ELSE 1 END available"))
+        .recordset[0]?.available === 1;
+      if (!available) return {history:[],pagination:{page,limit,total:0}};
+      const result = await sourceRequest(tx, rule.Id)
+        .input('skip', sql.Int, skip).input('take', sql.Int, limit).query(`
+          SELECT COUNT_BIG(*) total FROM dbo.RulesetExecutionLogs WHERE RulesetId=@legacy;
+          SELECT * FROM dbo.RulesetExecutionLogs WHERE RulesetId=@legacy
+          ORDER BY ExecutedAt DESC,Id DESC OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`);
+      const history = result.recordsets[1].map(row => ({
+        id: row.Id, executedAt: row.ExecutedAt,
+        status: row.Status === 'SUCCESS' ? 'SUCCESS' : row.Status ? 'FAILED' : 'RECORDED',
+        matched: Number.isFinite(Number(row.MatchedCount)) ? Number(row.MatchedCount) : null,
+        actioned: Number.isFinite(Number(row.ActionedCount)) ? Number(row.ActionedCount) : null,
+        trigger: row.TriggeredBy === 'automated' ? 'Automatic' : row.TriggeredBy === 'manual' ? 'Manual' : 'Recorded',
+      }));
+      return {history,pagination:{page,limit,total:Number(result.recordsets[0][0].total)}};
+    });
+  }
+
   async function compareLegacyMapping({ actorId, legacyId, input }) {
     body(input,['templateVersionId']);
     const options = Object.hasOwn(input,'templateVersionId') ? { templateVersionId:id(input.templateVersionId) } : {};
@@ -190,7 +219,7 @@ function makeLegacyMigration({ sql, db, authorize, portfolio, mutateInTransactio
       return result(draft.id,false);
     });
   }
-  return { listLegacyRules, getLegacyMapping, compareLegacyMapping, applyLegacyMapping };
+  return { listLegacyRules, getLegacyMapping, listLegacyHistory, compareLegacyMapping, applyLegacyMapping };
 }
 
 module.exports = { makeLegacyMigration };
