@@ -43,7 +43,9 @@ const time = new Intl.DateTimeFormat('en-IN', { year: 'numeric', month: 'short',
 export const ruleTime = value => value && Number.isFinite(Date.parse(value)) ? time.format(new Date(value)) : 'Unavailable';
 
 const failures = {
-  RULES_INVALID_INPUT: 'The source could not evaluate this rule configuration.',
+  RULES_INVALID_INPUT: 'The source could not evaluate this rule configuration. Check the published source, conditions and reporting period.',
+  RULES_PORTFOLIO_LIMIT: 'This rule exceeds the 50,000 candidate-row safety limit. Edit the rule to use smaller seller selections, publish and activate it, then start a new run.',
+  RULES_TASK_MERCHANT_MAPPING_MISSING: 'One or more selected sellers lack approved merchant IDs in the Buy Box template. Update and publish the task template before running again.',
   RULES_EXECUTION_ERROR: 'The execution service could not finish this run.',
   RULES_ALERT_UNAVAILABLE: 'In-app notification storage or alert migration is unavailable.' ,
   RULES_ATTEMPTS_EXHAUSTED: 'The original run exhausted its recovery attempts.',

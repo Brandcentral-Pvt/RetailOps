@@ -108,7 +108,7 @@ test('empty, exactly-at-cap and oversized portfolios have no hidden sampling', a
   assert.equal(full.matched, MAX);
   assert.equal(full.items.length, MAX);
   const large = transaction([...rows, catalogRow(MAX)]);
-  await assert.rejects(evaluateRun(large, sql, sales, fixedTime), { code: 'RULES_INVALID' });
+  await assert.rejects(evaluateRun(large, sql, sales, fixedTime), { code: 'RULES_PORTFOLIO_LIMIT' });
   assert.equal(large.calls.length, 1, 'the source aggregation must not start for an oversized portfolio');
 });
 

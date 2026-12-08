@@ -91,6 +91,12 @@ function makeService({ sql, getPool, resolveAccessProfile, dispatchClock }) {
     return { ...plan, scopeSellerIds: sellerIds };
   }
 
+  async function selectedBuyBox(tx,user,config,prepared) {
+    if(config.action!=='CREATE_TASK')return null;
+    const version=prepared||await ruleTasks.prepare(tx,user.Id,config);
+    return require('./buyBoxPortfolio').selectedMerchantPolicy(tx,sql,version,config.sellerIds);
+  }
+
   async function preview({ actorId, input }) {
     const config = contract.normalize(input);
     return db.transaction(async tx => {
@@ -114,7 +120,8 @@ function makeService({ sql, getPool, resolveAccessProfile, dispatchClock }) {
           groups: [...groups.values()], skippedSellers: plan.skippedSellers } };
       }
       const prepared = config.action === 'CREATE_TASK' ? await ruleTasks.prepare(tx, user.Id, config) : undefined;
-      const result = await catalog.preview(tx, sql, config);
+      const buyBox = await selectedBuyBox(tx,user,config,prepared);
+      const result = await catalog.preview(tx, sql, buyBox ? {...config,buyBox} : config);
       if (config.action === 'CREATE_TASK' && grant(user, 'rules_manage')) {
         result.taskRouting = await admission.previewRouting(tx, { actorId: user.Id,
           versionId: config.task.templateVersionId, prepared, sellerIds: config.sellerIds });
@@ -131,7 +138,7 @@ function makeService({ sql, getPool, resolveAccessProfile, dispatchClock }) {
   const { fence, ...dispatch } = require('./dispatchService').makeDispatchService({ db, store: dispatchStore,
     authorize, loadRule: loadExecutionRule, loadVersion, portfolio, definitionPortfolio,
     getCalendar: calendars.getForRule, enabled: dispatchEnabled, clock: dispatchClock });
-  const { executeAutomatic, ...execution } = require('./execution').makeExecution({ sql, db, authorize, portfolio, planAssigned, allowedSources,
+  const { executeAutomatic, ...execution } = require('./execution').makeExecution({ sql, db, authorize, portfolio, planAssigned, selectedBuyBox, allowedSources,
     loadRule: loadExecutionRule, loadVersion, store: require('./runStore').makeRunStore(sql),
     evaluateRun: catalog.evaluateRun, ruleTasks, ruleAlerts, automatic: { fence, attachRun: dispatchStore.attachRun, finish: dispatchStore.finish } });
   const tick = require('./automaticRuntime').makeTick({ db, store: dispatchStore, execute: executeAutomatic, enabled: dispatchEnabled });

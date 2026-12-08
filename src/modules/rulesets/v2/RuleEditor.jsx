@@ -31,7 +31,8 @@ export function RulePreviewResults({result,config,source}) {
   </div>;
   return <section className="rs7-section rs7-preview" aria-label="Preview results">
     <h3>Preview results</h3><p>{caption}</p>
-    {result.previewMayBePartial && <p className="rs7-note">Preview checks the first {result.previewLimit} eligible catalog records. A full run can find additional matches.</p>}
+    {result.evaluationScope==='BUY_BOX_LOSSES' && <p className="rs7-note">Buy Box preview checks recorded competing offers only. Owned or unknown offers are not new recovery tasks. Execution also rechecks previously opened incidents.</p>}
+    {result.previewMayBePartial && <p className="rs7-note">Preview checks up to {result.previewLimit} candidate records. The displayed counts and seller matches are a sample, not the full portfolio total.</p>}
     {(config.action==='SEND_ALERT'||config.task?.notifyOnMatch) && <p className="rs7-note">Preview never sends an alert. A successful matching run sends one in-app notification to its authorized runner.</p>}
     <dl className="rs7-counts">{counts.map(([key,name]) => <div key={key}><dt>{name}</dt><dd>{result[key]}</dd></div>)}</dl>
     {grouped ? <GroupedAssignments routing={result.taskRouting} sample={result.sample} renderProducts={products}/> : <>
