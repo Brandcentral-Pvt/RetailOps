@@ -172,7 +172,8 @@ test('desktop author chooses sellers, groups and a template, previews, and retri
   const state=await mockApi(page); state.failCreate=true;
   await page.goto('/rule-sets');
   await expect(page.getByRole('link',{name:fixtureName})).toBeVisible();
-  await expect(page.getByRole('link',{name:'Automatic task rules'})).toHaveAttribute('href',/view=task-automation/);
+  await expect(page.getByRole('region',{name:'Rule directory'})).toBeVisible();
+  await expect(page.getByRole('link',{name:'Automatic task rules'})).toHaveCount(0);
   await button(page,'Create rule').click();
   await page.getByLabel('Rule name').fill('Stock and brand review');
   await page.getByLabel('Action',{exact:true}).selectOption('CREATE_TASK');
@@ -217,9 +218,8 @@ test('desktop author chooses sellers, groups and a template, previews, and retri
 test('new employee tasks default to current ownership, group matches and show skipped sellers',async({page})=>{
   const state=await mockApi(page);
   await page.setViewportSize({width:390,height:844});
-  await page.goto('/rule-sets?view=task-automation');
-  const create=page.getByRole('link',{name:'Create product task rule'});
-  await expect(create).toHaveAttribute('href',/mode=new&action=create-tasks/);
+  await page.goto('/rule-sets');
+  const create=page.getByRole('button',{name:'Create task rule',exact:true});
   await create.click();
   await page.getByLabel('Rule name').fill('Assigned account stock checks');
   await expect(page.getByLabel('Action',{exact:true})).toHaveValue('CREATE_TASK');
@@ -450,7 +450,7 @@ test('publish, activate and run require confirmation and a failed acknowledgemen
   await page.keyboard.press('Escape');
   await expect(modal).not.toBeVisible();
   await button(page,'Change history').click();
-  await button(page,'View version 1').click();
+  await page.getByRole('table',{name:'Changes to this rule'}).getByRole('button',{name:'View version 1'}).click();
   await expect(page.getByRole('region',{name:'Saved version 1'})).toContainText(fixtureName);
   await button(page,'Pause rule').click();
   await button(page,'Confirm pause').click();
@@ -600,4 +600,23 @@ test('mobile list, editor and run evidence fit the viewport and support keyboard
   await button(page,'View results').click();
   await expect(page.getByText(asin,{exact:true})).toBeVisible();
   await fitsViewport(page);
+});
+
+
+test('task origin URLs resolve V2 rules and offer a manager-only legacy fallback', async ({page}) => {
+  await mockApi(page);
+  await page.goto('/rule-sets?rule=rule-1');
+  await expect(page.getByRole('heading', {name:fixtureName})).toBeVisible();
+  await page.goto('/rule-sets?rule=legacy-123');
+  await expect(page.getByRole('heading', {name:'Rule unavailable'})).toBeVisible();
+  await button(page,'Look in legacy archive').click();
+  await expect(page).toHaveURL(/view=legacy-migration/);
+  await expect(page).toHaveURL(/legacy=legacy-123/);
+});
+
+test('read-only operator cannot navigate from missing V2 rule into legacy archive', async ({page}) => {
+  await mockApi(page,{manager:false});
+  await page.goto('/rule-sets?rule=legacy-123');
+  await expect(page.getByRole('heading', {name:'Rule unavailable'})).toBeVisible();
+  await expect(button(page,'Look in legacy archive')).toHaveCount(0);
 });

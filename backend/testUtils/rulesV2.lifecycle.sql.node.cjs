@@ -13,7 +13,7 @@ test('RS02 SQL lifecycle, exact retry, stale revisions and immutable history',{s
   const migration=require('../migrations/149_rules_v2_lifecycle');await migration.up(pool);await migration.up(pool);
   const {makePersistence}=require('../services/tasks/corePersistence');
   const db=makePersistence({sql,getPool:async()=>pool});
-  const repo=require('../services/rulesV2/repository').makeRepository({sql,db,authorize:async(_tx,id,write)=>{if(id==='outsider'||(write&&id==='reader'))throw Object.assign(Error('Forbidden'),{status:403});return {Id:id};},portfolio:async()=>{},allowedSources:user=>user.Id==='reader'?['AMAZON_CATALOG']:['AMAZON_CATALOG','GMS_SALES']});
+  const repo=require('../services/rulesV2/repository').makeRepository({sql,db,authorize:async(_tx,id,write)=>{if(id==='outsider'||(write&&id==='reader'))throw Object.assign(Error('Forbidden'),{status:403});return {Id:id,permissions:id==='admin'?['tasks_view','tasks_manage']:[]};},portfolio:async()=>{},allowedSources:user=>user.Id==='reader'?['AMAZON_CATALOG']:['AMAZON_CATALOG','GMS_SALES']});
   const config={name:'Stock rule',source:'AMAZON_CATALOG',sellerIds:['s1'],condition:{field:'stock',operator:'eq',value:0},action:'REPORT'};
   const create={actorId:'admin',kind:'CREATE',input:{requestId:'create',expectedRevision:0,config}};
   const initial=await repo.mutate(create);
@@ -39,6 +39,40 @@ test('RS02 SQL lifecycle, exact retry, stale revisions and immutable history',{s
   assert.equal((await repo.list({actorId:'reader'})).pagination.total,1);
   await edit('PUBLISH',3);
   assert.equal((await repo.list({actorId:'reader'})).pagination.total,2);
+  // A single-screen directory must search and filter the authorized full rule
+  // population before count/pagination. Restricted sources stay excluded.
+  assert.equal((await repo.list({actorId:'reader',search:'Edited'})).pagination.total,1);
+  assert.equal((await repo.list({actorId:'reader',search:'Not a rule'})).pagination.total,0);
+  assert.equal((await repo.list({actorId:'reader',search:'%'})).pagination.total,0);
+  assert.equal((await repo.list({actorId:'reader',state:'PAUSED'})).pagination.total,2);
+  assert.equal((await repo.list({actorId:'reader',state:'ACTIVE'})).pagination.total,0);
+  assert.equal((await repo.list({actorId:'reader',page:2,limit:1})).rules.length,1);
+  assert.equal((await repo.list({actorId:'reader',page:1,limit:1})).pagination.total,2);
+  assert.ok((await repo.list({actorId:'reader'})).rules.every(rule=>rule.action==='REPORT'));
+  for(const args of [{search:'x'.repeat(101)},{search:['name']},{state:'ALL;DROP'},{state:'active'}])
+    await assert.rejects(repo.list({actorId:'reader',...args}),{status:400});
+  // Directory summaries never include a restricted source or task action.
+  const restrictedDraft=await repo.mutate({actorId:'admin',kind:'CREATE',input:{
+    requestId:'restricted-task',expectedRevision:0,config:{...config,name:'A task rule',action:'CREATE_TASK',task:{templateVersionId:'template-1'}}}});
+  assert.ok(restrictedDraft.id);
+  await repo.mutate({actorId:'admin',ruleId:hidden.id,kind:'SAVE',input:{
+    requestId:'hidden-later-draft',expectedRevision:4,config:{...config,name:'Z renamed rule'}}});
+  const adminList=await repo.list({actorId:'admin',limit:1,state:'UNPUBLISHED',sort:'NAME'});
+  assert.deepEqual(adminList.summary,{total:3,active:0,paused:2,draft:1,needsPublication:2});
+  assert.equal(adminList.pagination.total,2);
+  assert.equal(adminList.rules[0].id,restrictedDraft.id);
+  const filteredReader=await repo.list({actorId:'reader',state:'UNPUBLISHED',action:'REPORT',source:'AMAZON_CATALOG'});
+  assert.deepEqual(filteredReader.summary,{total:2,active:0,paused:2,draft:0,needsPublication:1});
+  assert.equal(filteredReader.pagination.total,1);
+  assert.equal(filteredReader.rules[0].publishedName,'Stock rule');
+  assert.equal(filteredReader.rules[0].source,'AMAZON_CATALOG');
+  assert.equal(filteredReader.rules[0].needsPublication,true);
+  assert.equal((await repo.list({actorId:'reader',search:'Stock rule',state:'UNPUBLISHED'})).pagination.total,1);
+  assert.equal((await repo.list({actorId:'reader',action:'CREATE_TASK'})).pagination.total,0);
+  assert.equal((await repo.list({actorId:'reader',source:'GMS_SALES'})).pagination.total,0);
+  for(const args of [{source:['AMAZON_CATALOG']},{source:'unknown'},{action:'DELETE'},{sort:'DROP TABLE'},{sort:['NAME']}])
+    await assert.rejects(repo.list({actorId:'reader',...args}),{status:400});
+  await assert.rejects(repo.list({actorId:'outsider'}),{status:403});
   await assert.rejects(repo.detail({actorId:'outsider',ruleId:initial.id}),{status:403});
   await assert.rejects(pool.request().query("UPDATE dbo.RulesV2Versions SET Name='tampered'"));
   await assert.rejects(pool.request().query('DELETE FROM dbo.RulesV2Audit'));

@@ -41,7 +41,7 @@ export function RulePreviewResults({result,config,source}) {
 const requestId = () => globalThis.crypto.randomUUID?.() ?? Array.from(
   globalThis.crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2,'0')).join('');
 
-export default function RuleEditor({schema, detail = null, taskAction = false, api, onSaved, onCancel, onDenied}) {
+export default function RuleEditor({schema, detail = null, taskAction = false, api, onSaved, onCancel, onDenied, onDirtyChange}) {
   const [form,setForm] = useState(() => {
     const initial = initialForm(schema,detail?.draft.config);
     if (taskAction && !detail && schema.actions.includes('CREATE_TASK')) initial.action = 'CREATE_TASK';
@@ -82,6 +82,7 @@ export default function RuleEditor({schema, detail = null, taskAction = false, a
     if (saving.current || retry || stale) return;
     scope.current?.abort(); scope.current = null;
     setPending(''); setPreview(null); setError(''); write.current = null;
+    onDirtyChange?.(true);
     setForm(current => ({ ...current,...changes }));
   }
   function switchSource(key) {
@@ -136,7 +137,7 @@ export default function RuleEditor({schema, detail = null, taskAction = false, a
       saving.current = false;
       if (mounted.current) setPending('');
     }
-    if (mounted.current) { write.current = null; setRetry(false); onSaved(result); }
+    if (mounted.current) { write.current = null; setRetry(false); onDirtyChange?.(false); onSaved(result); }
   }
   if (denied || !source || (form.action === 'CREATE_TASK' && !schema.actions.includes('CREATE_TASK'))) {
     return <section className="rs7-section"><p role="alert">Access to this rule has changed.</p>

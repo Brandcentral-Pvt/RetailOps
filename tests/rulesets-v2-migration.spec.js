@@ -7,7 +7,7 @@ const reviewIdFor = counter => '00000000-0000-4000-8000-' + String(counter).padS
 const legacy = { id:'old-stock', name:'Stock review for Delhi', sellerId:'s1', sellerName:'Delhi Retail',
   sellerIds:['s1'], isActive:true, isAutomated:true, runFrequency:'Daily', runTime:'08 AM', status:'NEEDS_TEMPLATE',
   reasons:[], warnings:['The selected template supplies the assignment and deadline.'], legacyActions:['create_task'], targetRuleId:null };
-const blocked = { ...legacy, id:'old-mail', name:'Email for low stock', status:'BLOCKED', reasons:['This rule requests email delivery.'], legacyActions:['send_email'] };
+const blocked = { ...legacy, id:'old-mail', name:'Email for low stock', status:'BLOCKED', isActive:false, isAutomated:false, reasons:['This rule requests email delivery.'], legacyActions:['send_email'] };
 const schema = { sources:[{ key:'AMAZON_CATALOG', label:'Amazon catalog', fields:{stock:{label:'Stock',type:'number'}} }],
   limits:{sellers:100}, actions:['REPORT','CREATE_TASK'], automaticDispatch:{ enabled:false } };
 const config = { name:legacy.name, source:'AMAZON_CATALOG', condition:{field:'stock',operator:'eq',value:0},
@@ -40,6 +40,9 @@ async function mock(page, { manager=true }={}) {
     if(path==='/api/rulesets-v2/options/sellers')return send(paged('sellers',[{id:'s1',name:'Delhi Retail'}]));
     if(path===apiPath)return send(paged('rules',url.searchParams.get('page')==='2' ? [blocked] : [rule],26));
     if(path===apiPath+'/old-mail')return send(blocked);
+    if(path===apiPath+'/old-stock/history')return send(paged('history',[
+      {id:'log1',executedAt:'2026-12-01T10:00:00Z',status:'SUCCESS',matched:2,actioned:1,trigger:'Manual'}
+    ]));
     if(path===apiPath+'/old-stock')return send(rule);
     if(path===apiPath+'/old-stock/compare'){
       const data=state.different ? {...comparison,equal:false,legacyOnly:1,v2Only:1,differences:[
@@ -92,7 +95,7 @@ async function fits(page){
 test('a manager approves an exact comparison, safely retries a lost reply and opens archived history',async({page},info)=>{
   const state=await mock(page);state.loseAck=true;
   await page.goto('/rule-sets');
-  await link(page,'Migrate legacy rules').click();
+  await button(page,'Legacy archive').click();
   await expect(link(page,legacy.name)).toBeVisible();
   await page.locator('.rs8-migration').screenshot({path:info.outputPath('desktop-migration-inventory.png')});
   await link(page,legacy.name).click();
@@ -113,14 +116,13 @@ test('a manager approves an exact comparison, safely retries a lost reply and op
   expect(commands(state,'apply').map(x=>x.body)).toEqual([{reviewId:reviewIdFor(1),confirm:true},{reviewId:reviewIdFor(1),confirm:true}]);
   await expect(link(page,'Open replacement rule')).toHaveAttribute('href','/rule-sets?rule=new-stock');
   await page.reload();
-  await link(page,'View legacy execution history').click();
-  await expect(page.getByText('Retired after migration',{exact:true})).toBeVisible();
-  await expect(page.getByRole('dialog')).toContainText('2 matched');
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('dialog')).not.toBeVisible();
+  await button(page,'View legacy execution history').click();
+  await expect(page.getByRole('region',{name:'Archived execution history'})).toContainText('SUCCESS');
+  await expect(page.getByRole('region',{name:'Archived execution history'})).toContainText('2');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(button(page,'Save Changes')).toHaveCount(0);
   await expect(button(page,'Run Now')).toHaveCount(0);
-  await expect(link(page,'Review migration')).toHaveAttribute('href',/view=legacy-migration&legacy=old-stock/);
+  await expect(page).toHaveURL(/view=legacy-migration&legacy=old-stock/);
 });
 
 test('the inventory is paginated and explains unsupported rules without offering execution',async({page})=>{
@@ -130,9 +132,8 @@ test('the inventory is paginated and explains unsupported rules without offering
   await link(page,'Next').click();
   await link(page,blocked.name).click();
   await expect(page.getByRole('heading',{name:'Manual review required'})).toBeVisible();
-  const original=link(page,'Open original definition (new tab)');
-  await expect(original).toHaveAttribute('href','/rule-sets/old-mail');
-  await expect(original).toHaveAttribute('target','_blank');
+  await expect(link(page,'Open original definition (new tab)')).toHaveCount(0);
+  await expect(button(page,'View legacy execution history')).toBeVisible();
   await expect(page.getByText('This rule requests email delivery.')).toBeVisible();
   await expect(button(page,'Compare both rules')).toHaveCount(0);
   await link(page,'Legacy rule migration').click();
@@ -188,52 +189,41 @@ test('a retired rule keeps its legacy history when the replacement is outside cu
   state.cutover={targetRuleId:null,legacyId:legacy.id,appliedAtUtc:'2026-12-01T10:00:00Z'};
   await page.goto(workspace+'&legacy='+legacy.id);
   await expect(page.getByRole('heading',{name:'Legacy execution retired'})).toBeVisible();
-  await expect(link(page,'View legacy execution history')).toBeVisible();
+  await expect(button(page,'View legacy execution history')).toBeVisible();
   await expect(link(page,'Open replacement rule')).toHaveCount(0);
   await expect(button(page,'Compare both rules')).toHaveCount(0);
 });
 
-test('an unavailable archived rule offers retry and only opens its history after loading',async({page})=>{
+test('an unavailable archived rule offers an inline retry without invoking the old module',async({page})=>{
   const state=await mock(page);
   state.cutover={targetRuleId:'new-stock',legacyId:legacy.id,appliedAtUtc:'2026-12-01T10:00:00Z'};
-  const definition='**/api/rulesets/old-stock';
-  await page.route(definition,route=>route.fulfill({status:503,json:{success:false,message:'Catalog temporarily unavailable.'}}));
-  await page.goto('/rule-sets/old-stock?history=1');
-  await expect(page.getByRole('heading',{name:'Could not load ruleset'})).toBeVisible();
+  const source='**/api/rulesets-v2/legacy/old-stock';
+  await page.route(source,route=>route.fulfill({status:503,json:{success:false,error:'Archive temporarily unavailable.'}}));
+  await page.goto('/rule-sets?view=legacy-migration&legacy=old-stock');
+  await expect(page.getByRole('alert')).toContainText('Archive temporarily unavailable.');
   await expect(button(page,'Save Changes')).toHaveCount(0);
   await expect(button(page,'Run Now')).toHaveCount(0);
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await page.unroute(definition);
+  await page.unroute(source);
   await button(page,'Retry').click();
-  await expect(page.getByText('Retired after migration',{exact:true})).toBeVisible();
-  await expect(page.getByRole('dialog')).toContainText('2 matched');
-  expect(state.calls.filter(call=>call.path==='/api/rulesets/old-stock/history')).toHaveLength(1);
+  await expect(page.getByRole('heading',{name:'Legacy execution retired'})).toBeVisible();
+  await button(page,'View legacy execution history').click();
+  await expect(page.getByRole('region',{name:'Archived execution history'})).toContainText('SUCCESS');
+  expect(state.calls.some(call=>call.path==='/api/rulesets/old-stock/history')).toBe(false);
 });
 
-test('legacy status totals and execution filters distinguish retired rules from paused rules',async({page})=>{
+test('retired and paused legacy rules remain distinguishable in the read-only archive',async({page})=>{
   const state=await mock(page);
   state.cutover={targetRuleId:'new-stock',legacyId:legacy.id,appliedAtUtc:'2026-12-01T10:00:00Z'};
-  await page.goto('/rule-sets?view=asin-rules');
-  const retired=page.getByRole('row').filter({has:button(page,legacy.name)});
+  await page.goto('/rule-sets?view=legacy-migration');
+  const archive=page.getByRole('region',{name:'Legacy rule inventory'});
+  const retired=archive.getByRole('row').filter({has:link(page,legacy.name)});
   await expect(retired).toContainText('Retired');
-  await expect(retired).toContainText('Stopped');
-  await page.getByRole('button',{name:'Paused 1',exact:true}).click();
-  await expect(button(page,blocked.name)).toBeVisible();
+  await expect(retired).toContainText('Migrated');
+  await link(page,'Next').click();
+  await expect(archive.getByRole('row').filter({has:link(page,blocked.name)})).toContainText('Paused');
   await expect(retired).toHaveCount(0);
-  await page.getByLabel('Filter by status').click();
-  await page.getByTitle('Retired',{exact:true}).click();
-  await expect(retired).toBeVisible();
-  await expect(button(page,blocked.name)).toHaveCount(0);
-  await button(page,'Clear filters').click();
-  await page.getByLabel('Filter by auto-run').click();
-  await page.getByTitle('Manual',{exact:true}).click();
-  await expect(button(page,blocked.name)).toBeVisible();
-  await expect(retired).toHaveCount(0);
-  await button(page,'Clear filters').click();
-  await page.getByLabel('Filter by schedule').click();
-  await page.getByTitle('Daily',{exact:true}).click();
-  await expect(retired).toHaveCount(0);
-  await expect(button(page,blocked.name)).toHaveCount(0);
+  expect(state.calls.some(call=>call.path===apiPath&&call.query.page==='2')).toBe(true);
 });
 
 test('a viewer cannot open the migration inventory through a direct URL',async({page})=>{

@@ -91,16 +91,41 @@ function Comparison({ review, schema, api, onDenied }) {
   </section>;
 }
 
-function OriginalLinks({ rule }) {
-  return <Link to={'/rule-sets/' + encodeURIComponent(rule.id) + '?history=1'}>View legacy execution history</Link>;
+function LegacyRunHistory({ ruleId, api, onDenied }) {
+  const get = useCallback(options => api.legacyHistory(ruleId, {page:1,limit:25}, options), [ruleId,api]);
+  const read = useRead('legacy-history:' + ruleId, get, onDenied);
+  if (!read.data) return <ReadStatus result={read}/>;
+  const records=read.data.history || [];
+  return <section className="rs7-section" aria-label="Archived execution history">
+    <h3>Archived execution history</h3>
+    {records.length ? <div className="rs7-table-wrap"><table className="rs7-table">
+      <thead><tr><th scope="col">Executed</th><th scope="col">Status</th>
+        <th scope="col">Matched</th><th scope="col">Actions</th></tr></thead>
+      <tbody>{records.map(record => <tr key={record.id}>
+        <td>{record.executedAt ? ruleTime(record.executedAt) : 'Recorded'}</td>
+        <td>{record.status}</td><td>{record.matched ?? 'Unavailable'}</td>
+        <td>{record.actioned ?? 'Unavailable'}</td></tr>)}</tbody>
+    </table></div> : <p>No archived execution records were found for this rule.</p>}
+    {read.data.pagination?.total>records.length && <p className="rs7-note">
+      Showing {records.length} of {read.data.pagination.total} saved runs.</p>}
+  </section>;
+}
+function OriginalLinks({ rule, api, onDenied }) {
+  const [opened,setOpened] = useState(false);
+  return <div>
+    <button type="button" onClick={() => setOpened(value=>!value)}>
+      {opened ? 'Hide legacy execution history' : 'View legacy execution history'}
+    </button>
+    {opened && <LegacyRunHistory key={rule.id} ruleId={rule.id} api={api} onDenied={onDenied}/>}
+  </div>;
 }
 
-function Receipt({ rule, receipt }) {
+function Receipt({ rule, receipt, api, onDenied }) {
   return <section className="rs7-section" aria-label="Migration complete"><h2>Legacy execution retired</h2>
     <p>The replacement was created as a draft. Its publication, activation and automatic runs are managed in Rulesets.</p>
     {receipt.appliedAtUtc && <p className="rs7-note">Migrated {ruleTime(receipt.appliedAtUtc)}</p>}
     <div className="rs7-related">{receipt.targetRuleId && <Link to={'/rule-sets?' + new URLSearchParams({ rule: receipt.targetRuleId })}>Open replacement rule</Link>}
-      <OriginalLinks rule={rule}/></div>
+      <OriginalLinks rule={rule} api={api} onDenied={onDenied}/></div>
   </section>;
 }
 
@@ -159,14 +184,13 @@ function Review({ rule, schema, api, onDenied, reload }) {
   const migrated = receipt || rule.cutover || (rule.status === 'MIGRATED' && { targetRuleId: rule.targetRuleId });
   return <>
     <header className="rs7-header"><div><h1>{rule.name}</h1><p>{sellerLabel(rule)}</p></div></header>
-    {migrated ? <Receipt rule={rule} receipt={migrated}/> : <>
+    {migrated ? <Receipt rule={rule} receipt={migrated} api={api} onDenied={onDenied}/> : <>
       <section className="rs7-section" aria-label="Legacy rule settings"><h2>Legacy rule settings</h2>
         <dl className="rs7-facts"><dt>Execution</dt><dd>{rule.isActive ? 'Active' : 'Paused'}</dd>
           <dt>Schedule</dt><dd>{rule.isAutomated ? [rule.runFrequency, rule.runTime].filter(Boolean).join(' ') || 'Automatic' : 'Manual'}</dd>
           <dt>Actions</dt><dd>{rule.legacyActions?.map(value => actionNames.get(value) || value).join(', ') || 'None recorded'}</dd></dl>
         <div className="rs7-related">
-          <Link to={'/rule-sets/' + encodeURIComponent(rule.id)} target="_blank" rel="noopener noreferrer">Open original definition (new tab)</Link>
-          <OriginalLinks rule={rule}/>
+          <OriginalLinks rule={rule} api={api} onDenied={onDenied}/>
         </div>
       </section>
       {rule.status === 'BLOCKED' || !['READY','NEEDS_TEMPLATE'].includes(rule.status)
@@ -211,7 +235,7 @@ function Detail({ id, api, onDenied }) {
 export default function LegacyMigrationWorkspace({ api, legacyId, page, allowed }) {
   const [denied, setDenied] = useState(false);
   const onDenied = useCallback(() => setDenied(true), []);
-  return <div className="rs7-workspace rs8-migration">
+  return <div className="rs8-migration">
     <Link className="rs7-back" to={legacyId ? migrationLink(page) : '/rule-sets'}><ArrowLeft size={16} aria-hidden="true"/>
       {legacyId ? 'Legacy rule migration' : 'All rules'}</Link>
     {denied || !allowed ? <section className="rs7-section" role="alert"><h1>Migration access unavailable</h1>

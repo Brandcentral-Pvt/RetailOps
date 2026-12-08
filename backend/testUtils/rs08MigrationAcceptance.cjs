@@ -32,6 +32,12 @@ async function verifyLegacyMigration({ rules, draft, sql, pool, permissions }) {
   assert.deepEqual(list.rules[0].legacyActions,['create_task']);
   assert.equal((await rules.getLegacyMapping({ ...target, legacyId:'legacyB' })).status,'BLOCKED');
   assert.equal((await rules.getLegacyMapping(target)).sellerName,'One');
+  const archived = await rules.listLegacyHistory(target);
+  assert.equal(archived.pagination.total,1);
+  assert.deepEqual(archived.history.map(item=>[item.id,item.status,item.matched,item.actioned]),
+    [['log1','RECORDED',null,null]]);
+  await assert.rejects(rules.listLegacyHistory({...target,actorId:'worker'}),{status:403});
+  await assert.rejects(rules.listLegacyHistory({...target,legacyId:'missing'}),{status:404});
   const compare = () => rules.compareLegacyMapping({ ...target, input:{ templateVersionId:draft.id } });
   const apply = (reviewId, actorId='admin') => rules.applyLegacyMapping({ ...target, actorId, input:{ reviewId, confirm:true } });
 

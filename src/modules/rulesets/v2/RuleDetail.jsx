@@ -85,7 +85,10 @@ function VersionOverview({ rule, schema, sellerNames, templateNames, api, onDeni
 
 export default function RuleDetail({ rule, schema, canManage, api, onEdit, onChanged, onDenied, children,
   sellerNames, templateNames }) {
-  const [tab, setTab] = useState('Overview');
+  const overviewRef = useRef(null);
+  const runsRef = useRef(null);
+  const historyRef = useRef(null);
+  const automationRef = useRef(null);
   const [runId, setRunId] = useState(null);
   const [serial, setSerial] = useState(0);
   const [pending, setPending] = useState(null);
@@ -102,7 +105,10 @@ export default function RuleDetail({ rule, schema, canManage, api, onEdit, onCha
   }, [onDenied]);
 
   useEffect(() => () => commandController.current?.abort(), []);
-  const openRun = useCallback(id => { setRunId(id); setTab('Runs'); }, []);
+  const openRun = useCallback(id => {
+    setRunId(id);
+    runsRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }, []);
 
   function prepare(kind, retryBody) {
     if (!canManage || busy || pending) return;
@@ -153,8 +159,11 @@ export default function RuleDetail({ rule, schema, canManage, api, onEdit, onCha
   }
 
   if (denied) return <p role="alert" className="rs7-error">You no longer have access to this rule.</p>;
-  const tabs = ['Overview', 'Runs', 'Change history', ...(children && canManage ? ['Automation'] : [])];
-  const visibleTab = tabs.includes(tab) ? tab : 'Overview';
+  const sections = ['Overview', ...(children && canManage ? ['Automation'] : []), 'Runs', 'Change history'];
+  const jumpTo = name => {
+    const targets = { Overview: overviewRef, Automation: automationRef, Runs: runsRef, 'Change history': historyRef };
+    targets[name]?.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
   return <section className="rs7-detail" aria-label="Rule details">
     <div className="rs7-detail-heading"><div><h2>{rule.draft.config.name}</h2>
       <span className={'rs7-status rs7-status-' + rule.state.toLowerCase()}>{statusLabel(rule.state)}</span></div>
@@ -174,14 +183,27 @@ export default function RuleDetail({ rule, schema, canManage, api, onEdit, onCha
       </div>
     </div>}
     {notice && <p className="rs7-note" role="status">{notice}</p>}
-    <nav className="rs7-tabs" aria-label="Rule sections">{tabs.map(name => <button key={name} type="button"
-      aria-current={visibleTab === name ? 'page' : undefined} onClick={() => { setTab(name); if (name === 'Runs') setRunId(null); }}>{name}</button>)}</nav>
-    {visibleTab === 'Overview' && <VersionOverview rule={rule} schema={schema} sellerNames={sellerNames} templateNames={templateNames} api={api} onDenied={clearPrivate}/>}
-    {visibleTab === 'Change history' && <RuleHistory rule={rule} schema={schema} api={api} sellerNames={sellerNames} templateNames={templateNames} onDenied={clearPrivate}/>}
-    {visibleTab === 'Runs' && (runId
-      ? <RunResult key={runId} rule={rule} runId={runId} schema={schema} api={api} canManage={canManage && !busy && !pending}
-        onRetry={body => prepare('retry', body)} sellerNames={sellerNames} onDenied={clearPrivate} onBack={() => setRunId(null)} revision={serial}/>
-      : <RuleRuns rule={rule} api={api} onDenied={clearPrivate} onOpenRun={openRun} revision={serial}/>)}
-    {visibleTab === 'Automation' && (typeof children === 'function' ? children(openRun) : children)}
+    <nav className="rs8-jumps" aria-label="Jump to rule section">
+      {sections.map(name => <button key={name} type="button" onClick={() => jumpTo(name)}>{name}</button>)}
+    </nav>
+    <div className="rs8-section" ref={overviewRef} aria-label="Overview section">
+      <VersionOverview rule={rule} schema={schema} sellerNames={sellerNames} templateNames={templateNames}
+        api={api} onDenied={clearPrivate}/>
+    </div>
+    {children && canManage && <div className="rs8-section" ref={automationRef} aria-label="Automation section">
+      {typeof children === 'function' ? children(openRun) : children}
+    </div>}
+    <div className="rs8-section" ref={runsRef} aria-label="Runs section">
+      <h3>Runs</h3>
+      {runId ? <RunResult key={runId} rule={rule} runId={runId} schema={schema} api={api}
+        canManage={canManage && !busy && !pending} onRetry={body => prepare('retry', body)}
+        sellerNames={sellerNames} onDenied={clearPrivate} onBack={() => setRunId(null)} revision={serial}/>
+        : <RuleRuns rule={rule} api={api} onDenied={clearPrivate} onOpenRun={openRun} revision={serial}/>}
+    </div>
+    <div className="rs8-section" ref={historyRef} aria-label="Change history section">
+      <h3>Change history</h3>
+      <RuleHistory rule={rule} schema={schema} api={api} sellerNames={sellerNames}
+        templateNames={templateNames} onDenied={clearPrivate}/>
+    </div>
   </section>;
 }

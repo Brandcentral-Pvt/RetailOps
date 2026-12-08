@@ -3,6 +3,7 @@ const c=require('./contract'),l=require('./lifecycle');
 const {randomUUID}=require('node:crypto');
 const {pagination}=require('../tasks/corePersistence');
 const {canManageRuleTasks}=require('./ruleTasks');
+const {byKey}=require('./sources/registry');
 const missing=()=>Object.assign(new Error('Rule not found.'),{status:404});
 function makeRepository({sql,db,authorize,portfolio,allowedSources}){
  const req=(tx,id)=>tx.request().input('id',sql.VarChar(50),id);
@@ -51,12 +52,21 @@ function makeRepository({sql,db,authorize,portfolio,allowedSources}){
    await req(tx,id).input('actor',sql.VarChar(50),user.Id).input('request',sql.VarChar(50),cmd.requestId).input('hash',sql.Char(64),digest).input('result',sql.NVarChar(sql.MAX),JSON.stringify(result)).query('INSERT dbo.RulesV2Receipts(ActorId,RequestId,PayloadHash,RuleId,ResultJson) VALUES(@actor,@request,@hash,@id,@result)');
    return result;
  }
- async function list({actorId,page=1,limit=25}){
+ async function list({actorId,page=1,limit=25,search='',state='ALL',source='ALL',action='ALL',sort='RECENT'}){
   const p=pagination(page,limit);
+  if(typeof search!=='string'||search.length>100||/[\u0000-\u001f]/.test(search))
+    throw c.invalid('Search must contain at most 100 characters.');
+  if(!['ALL','ACTIVE','PAUSED','DRAFT','UNPUBLISHED'].includes(state))throw c.invalid('Unsupported rule status filter.');
+  if(source!=='ALL'&&!byKey.has(source))throw c.invalid('Unsupported rule source filter.');
+  if(action!=='ALL'&&!c.actions.includes(action))throw c.invalid('Unsupported rule action filter.');
+  const orders={RECENT:'r.UpdatedAtUtc DESC,r.Id',NAME:'v.Name ASC,r.Id',OLDEST:'r.CreatedAtUtc ASC,r.Id'};
+  if(typeof sort!=='string'||!Object.hasOwn(orders,sort))throw c.invalid('Unsupported rule sort.');
+  const term=search.trim();
   return db.transaction(async tx=>{
    const user=await authorize(tx,actorId,false);await ready(tx);
-   // Filter both live pointers before counting or paging, including a rule whose
-   // published version still reads a restricted source after its draft was edited.
+   // Permission filtering is independent of the user-selected filters. Counts,
+   // pagination and directory rows all derive from exactly these visible rules.
+   // Check BOTH current pointers, even when a newer draft changes source/action.
    const visible = `FROM dbo.RulesV2Rules r
     JOIN dbo.RulesV2Versions v ON v.RuleId=r.Id AND v.Version=r.DraftVersion
     LEFT JOIN dbo.RulesV2Versions p ON p.RuleId=r.Id AND p.Version=r.PublishedVersion
@@ -64,11 +74,33 @@ function makeRepository({sql,db,authorize,portfolio,allowedSources}){
       (r.PublishedVersion IS NULL OR JSON_VALUE(p.ConfigJson,'$.action')='REPORT')))
       AND JSON_VALUE(v.ConfigJson,'$.source') IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@allowed))
       AND (r.PublishedVersion IS NULL OR JSON_VALUE(p.ConfigJson,'$.source') IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@allowed)))`;
+   // Search either name, and classify a rule by the definition actually used
+   // for runs (published when present, otherwise draft).
+   const currentSource = "COALESCE(JSON_VALUE(p.ConfigJson,'$.source'),JSON_VALUE(v.ConfigJson,'$.source'))";
+   const currentAction = "COALESCE(JSON_VALUE(p.ConfigJson,'$.action'),JSON_VALUE(v.ConfigJson,'$.action'))";
+   const unpublished = '(r.PublishedVersion IS NULL OR r.DraftVersion<>r.PublishedVersion)';
+   const filtered = visible + `
+      AND (@state='ALL' OR r.State=@state OR (@state='UNPUBLISHED' AND ${unpublished}))
+      AND (@search='' OR CHARINDEX(@search,v.Name)>0 OR CHARINDEX(@search,p.Name)>0)
+      AND (@source='ALL' OR ${currentSource}=@source)
+      AND (@action='ALL' OR ${currentAction}=@action)`;
    const result=await tx.request().input('skip',sql.Int,p.skip).input('take',sql.Int,p.limit)
     .input('allowTasks',sql.Bit,canManageRuleTasks(user)).input('allowed',sql.NVarChar(sql.MAX),JSON.stringify(allowedSources(user)))
-    .query(`SELECT COUNT_BIG(*) total ${visible};
-      SELECT r.*,v.Name ${visible} ORDER BY r.UpdatedAtUtc DESC,r.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`);
-   return {rules:result.recordsets[1].map(r=>({...shape(r),name:r.Name})),pagination:{page,limit,total:Number(result.recordsets[0][0].total)}};
+    .input('search',sql.NVarChar(100),term).input('state',sql.VarChar(12),state)
+    .input('source',sql.VarChar(50),source).input('action',sql.VarChar(20),action)
+    .query(`SELECT COUNT_BIG(*) total,
+        COUNT_BIG(CASE WHEN r.State='ACTIVE' THEN 1 END) active,
+        COUNT_BIG(CASE WHEN r.State='PAUSED' THEN 1 END) paused,
+        COUNT_BIG(CASE WHEN r.State='DRAFT' THEN 1 END) draft,
+        COUNT_BIG(CASE WHEN ${unpublished} THEN 1 END) needsPublication
+      ${visible};
+      SELECT COUNT_BIG(*) total ${filtered};
+      SELECT r.*,v.Name,p.Name PublishedName,${currentAction} RuleAction,${currentSource} RuleSource ${filtered}
+      ORDER BY ${orders[sort]} OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`);
+   const summary=Object.fromEntries(Object.entries(result.recordsets[0][0]).map(([key,value])=>[key,Number(value)]));
+   return {rules:result.recordsets[2].map(r=>({...shape(r),name:r.Name,publishedName:r.PublishedName,
+       action:r.RuleAction,source:r.RuleSource,needsPublication:r.PublishedVersion===null||r.DraftVersion!==r.PublishedVersion})),
+     summary,pagination:{page,limit,total:Number(result.recordsets[1][0].total)}};
   });
  }
  async function detail({actorId,ruleId}){

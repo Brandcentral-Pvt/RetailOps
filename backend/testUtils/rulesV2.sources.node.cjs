@@ -34,7 +34,10 @@ function serviceFixture({ permissions = grants, role = 'admin', sellers = [selle
           queries.push({ statement, parameters });
           if (statement.includes('FROM dbo.Users U')) return { recordset: [identity] };
           if (statement.includes('s.IsActive FROM dbo.Sellers s WITH')) return { recordset: sellers };
-          if (statement.includes('SELECT TOP (10001)')) return { recordset: rows.map(row => ({ ...row })) };
+          const top = statement.match(/SELECT TOP \((\d+)\)/)?.[1];
+          if (top && [500,50001].includes(Number(top))) {
+            return {recordset:rows.slice(0,Number(top)).map(row=>({...row}))};
+          }
           if (statement.includes('WITH eligible AS')) return { recordset: evidence };
           throw Error('Unexpected fixture query: ' + statement);
         },
@@ -42,7 +45,7 @@ function serviceFixture({ permissions = grants, role = 'admin', sellers = [selle
     }
   }
   const sql = { Transaction, ISOLATION_LEVEL: { SERIALIZABLE: 4 }, Char: n => n, VarChar: n => n, NVarChar: n => n, Int: 1 };
-  return { queries, service: makeService({ sql, getPool: async () => ({}),
+  return { queries, sql, tx:new Transaction(), service: makeService({ sql, getPool: async () => ({}),
     resolveAccessProfile: async () => ({ permissions, role: { Name: role } }) }) };
 }
 
@@ -100,7 +103,7 @@ test('revoked grants, mixed seller aliases, inactive sellers and wrong marketpla
   ]) {
     const { service, queries } = serviceFixture(opts);
     await assert.rejects(service.preview({ actorId: 'u', input }), { status: 403 });
-    assert.equal(queries.some(q => q.statement.includes('SELECT TOP (10001)')), false);
+    assert.equal(queries.some(q => /SELECT TOP \((500|50001)\)/.test(q.statement)), false);
   }
 });
 
@@ -130,9 +133,19 @@ test('duplicate and out-of-portfolio evidence fail closed and oversized portfoli
     const { service } = serviceFixture({ permissions: ['*'], rows: [row], evidence });
     await assert.rejects(service.preview({ actorId: 'u', input: inventory }), { code: 'RULES_SOURCE_INTEGRITY' });
   }
-  const { service, queries } = serviceFixture({ permissions: ['*'], rows: Array(10001).fill(row) });
-  await assert.rejects(service.preview({ actorId: 'u', input: inventory }), { status: 400 });
-  assert.equal(queries.some(q => q.statement.includes('WITH eligible AS')), false);
+  // Preview is an exploratory 500-row sample. Execution still rejects an
+  // oversized 50,000-row portfolio before reading external source facts.
+  const catalogRows=Array.from({length:50001},(_,i)=>({catalogId:'c'+i,sellerId:'s1',asin:'A'+i,sku:'S'+i}));
+  const { service, sql, tx, queries } = serviceFixture({ permissions: ['*'], rows: catalogRows });
+  const sampled=await service.preview({actorId:'u',input:inventory});
+  assert.equal(sampled.evaluated,500);
+  assert.equal(sampled.matched,0);
+  assert.ok(queries.some(q=>q.statement.includes('SELECT TOP (500)')));
+  const before=queries.length;
+  await assert.rejects(require('../services/rulesV2/catalog').evaluateRun(tx,sql,normalize(inventory)),{status:400});
+  assert.ok(queries.slice(before).some(q=>q.statement.includes('SELECT TOP (50001)')));
+  assert.equal(queries.slice(before).some(q=>q.statement.includes('WITH eligible AS')),false,
+    'oversized execution must fail before querying source evidence');
 });
 
 test('task rules pin exactly one published template and preserve REPORT configuration hashes', () => {
@@ -154,7 +167,7 @@ test('rule action discovery and previews respect both Tasks grants', async () =>
     assert.deepEqual(schema.actions, ['REPORT']);
     assert.equal(schema.taskAction, undefined);
     await assert.rejects(service.preview({ actorId: 'u', input }), { status: 403 });
-    assert.equal(queries.some(q => q.statement.includes('SELECT TOP (10001)')), false);
+    assert.equal(queries.some(q => /SELECT TOP \((500|50001)\)/.test(q.statement)), false);
   }
   const schema = await serviceFixture({ permissions: ['*'] }).service.schema({ actorId: 'u' });
   assert.deepEqual(schema.actions, ['REPORT', 'CREATE_TASK']);
