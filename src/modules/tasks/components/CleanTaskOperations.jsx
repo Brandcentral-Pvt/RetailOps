@@ -1,4 +1,4 @@
-import React,{useCallback,useEffect,useId,useRef,useState} from 'react';
+import React,{lazy,Suspense,useCallback,useEffect,useId,useRef,useState} from 'react';
 import {Alert,Badge,Button,Card,Empty,Input,Select,Skeleton,Space,Tag,Typography} from 'antd';
 import {AlertTriangle,CheckCircle2,ClipboardList,Download,FilterX,Layers3,ListChecks,RefreshCw,Search,Timer,Users} from 'lucide-react';
 import {Link,useSearchParams} from 'react-router-dom';
@@ -6,11 +6,12 @@ import {useAuth} from '../../../contexts/AuthContext';
 import tasksApi from '../services/tasksApi';
 import {TaskTable,taskCount,taskLabel,taskStamp} from './TaskWorkspaceUi';
 import './cleanTaskOperations.css';
-import TaskDetailModal from './TaskDetailModal';
-import CreateTaskModal from './CreateTaskModal';
-import AssignmentAvailabilityModal from './AssignmentAvailabilityModal';
 import TaskAttentionInbox from './TaskAttentionInbox';
-import TaskProductivityPanel from './TaskProductivityPanel';
+const TaskDetailModal=lazy(()=>import('./TaskDetailModal'));
+const CreateTaskModal=lazy(()=>import('./CreateTaskModal'));
+const AssignmentAvailabilityModal=lazy(()=>import('./AssignmentAvailabilityModal'));
+const TaskProductivityPanel=lazy(()=>import('./TaskProductivityPanel'));
+const opening=<p role="status" className="r19-source-strip">Loading selected task tools…</p>;
 
 const bucketOptions=[['ALL','All statuses'],['OPEN','Open work'],['REVIEW','Awaiting review'],['APPROVED','Approved'],['OVERDUE','Overdue'],['REWORK','Returned for rework'],['CANCELLED','Cancelled']].map(([value,label])=>({value,label}));
 const actionOptions=['ALL','HANDOFF','CASE','COMMUNICATION','ASP_HANDOFF','DF_EXCEPTION','PO_REQUEST','PERFORMANCE_FINDING','REPORT_ACTION','REPORT_DELIVERY','VERIFICATION'].map(value=>({value,label:value==='ALL'?'All action types':taskLabel(value)}));
@@ -74,30 +75,41 @@ function Dashboard({view,mode,onDenied,sellerId,clearSeller}){
  const openTask=(event,id)=>{if(event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;event.preventDefault();setOpenedTask(id);};
  const [stored,setStored]=useState(null),[error,setError]=useState(null),[loading,setLoading]=useState(true),[exporting,setExporting]=useState(false),[exportError,setExportError]=useState('');
  const sequence=useRef(0),controller=useRef(null),exportController=useRef(null);
- const key=JSON.stringify([mode,sellerId,filters]);
- const current=stored?.key===key?stored.data:null;
+ // Fetch expensive follow-up and verification projections only on demand.
+ const section=tab==='queue'?'queue':tab==='diagnostics'?'verification':'workload';
+ const commonKey=JSON.stringify([mode,sellerId,filters]);
+ const key=JSON.stringify([commonKey,section]);
+ const current=stored?.commonKey===commonKey?stored.data:null;
+ const panelCurrent=stored?.key===key?stored.data:null;
  const requestError=error?.key===key?error.message:null;
  const busy=loading||(!current&&!requestError);
  const refresh=useCallback(async()=>{
   const n=++sequence.current;controller.current?.abort();const c=new AbortController();controller.current=c;setLoading(true);setError(null);
   try{
-   const r=await tasksApi.r14Overview({mode,...filters,...(sellerId?{sellerId}:{})},{signal:c.signal});
+   const r=await tasksApi.r14Overview({mode,...filters,section,...(sellerId?{sellerId}:{})},{signal:c.signal});
    if(n!==sequence.current||c.signal.aborted)return;
    const d=r.data;
-   if(d?.mode!==mode||!Array.isArray(d.rows)||!Array.isArray(d.profiles)||!d.pagination||!d.actionPagination)throw Error('Task source returned an invalid scoped overview.');
-   setStored({key,data:d});
+   if(d?.mode!==mode||!Array.isArray(d.rows)||!Array.isArray(d.profiles)||!d.pagination||
+      (d.section&&d.section!==section&&d.section!=='all')||
+      (section==='queue'&&(!Array.isArray(d.actions)||!d.actionPagination))||
+      (section==='verification'&&!Array.isArray(d.verification)))throw Error('Task source returned an invalid scoped overview.');
+   setStored({key,commonKey,data:d});
   }catch(e){
    if(n!==sequence.current||c.signal.aborted)return;
    setStored(null);setError({key,message:e.message||'Current task data unavailable.'});
    if(revoked(e))onDenied();
-  }finally{if(n===sequence.current&&!c.signal.aborted)setLoading(false);}
- },[mode,filters,key,onDenied,sellerId]);
+  }finally{
+   if(controller.current===c)controller.current=null;
+   if(n===sequence.current&&!c.signal.aborted)setLoading(false);
+  }
+ },[mode,filters,key,commonKey,section,onDenied,sellerId]);
  useEffect(()=>{
   setExportError('');setExporting(false);void refresh();
-  const visible=()=>{if(document.visibilityState==='visible')void refresh();};
+  // Polling cannot abort and replace an in-flight read.
+  const visible=()=>{if(document.visibilityState==='visible'&&!controller.current)void refresh();};
   document.addEventListener('visibilitychange',visible);
-  const timer=setInterval(visible,60000);
-  return()=>{sequence.current++;controller.current?.abort();exportController.current?.abort();document.removeEventListener('visibilitychange',visible);clearInterval(timer);};
+  const timer=setInterval(visible,90000);
+  return()=>{sequence.current++;controller.current?.abort();controller.current=null;exportController.current?.abort();document.removeEventListener('visibilitychange',visible);clearInterval(timer);};
  },[refresh]);
  useEffect(()=>{
   const timer=setTimeout(()=>{const value=search.trim();setFilters(old=>old.search===value?old:{...old,search:value,page:1,actionPage:1});},250);
@@ -113,11 +125,11 @@ function Dashboard({view,mode,onDenied,sellerId,clearSeller}){
   catch(e){if(!c.signal.aborted){if(revoked(e)){setStored(null);onDenied();}else setExportError(e.message||'Export unavailable.');}}
   finally{if(!c.signal.aborted)setExporting(false);}
  };
- const profiles=stored?.data?.profiles||[],counts=current?.counts||{},queue=current?.actionCounts||{};
+ const profiles=stored?.data?.profiles||[],counts=current?.counts||{},queue=panelCurrent?.actionCounts||{};
  const filtersActive=Boolean(sellerId)||filters.profile!=='ALL'||filters.bucket!==initial(view).bucket||filters.queue!=='ALL'||search.trim()!=='';
  const pendingSearch=search.trim()!==filters.search;
- const displayData=pendingSearch?null:current;
- const showBusy=busy||pendingSearch;
+ const displayData=pendingSearch?null:section==='workload'?current:panelCurrent;
+ const showBusy=pendingSearch||(!displayData&&!requestError);
  const filterOptions=[{value:'ALL',label:'All permitted workflows'},...profiles.map(p=>({value:p.profileKey,label:p.sourceTaskId+' / '+reportProfile(p)}))];
  const tablePager=(actions=false)=>({current:actions?filters.actionPage:filters.page,pageSize:actions?filters.actionLimit:filters.limit,total:actions?displayData?.actionPagination?.total||0:displayData?.pagination?.total||0,showSizeChanger:true,pageSizeOptions:[25,50,100],onChange:(p,l)=>setFilters(old=>actions?{...old,actionPage:l===old.actionLimit?p:1,actionLimit:l}:{...old,page:l===old.limit?p:1,limit:l})});
  const workloadColumns=[
@@ -154,14 +166,14 @@ function Dashboard({view,mode,onDenied,sellerId,clearSeller}){
  const directory=<div className="r19-stack"><div className="r19-section-head"><div><h2>Workflow directory</h2><p>Only the profiles allowed by your current scope are shown.</p></div></div><div className="r19-profile-grid">{(displayData?.profiles||[]).filter(p=>filters.profile==='ALL'||p.profileKey===filters.profile).map(p=><article className="r19-profile" key={p.profileKey}><div className="r19-profile-top"><span>{p.sourceTaskId}</span>{stateTag(p.state)}</div><h3>{reportProfile(p)}</h3><div className="r19-profile-counts"><span><strong>{taskCount(p.counts?.openCount)}</strong> open</span><span><strong>{taskCount(p.counts?.awaitingReview)}</strong> review</span></div>{p.link?<Link className="r19-link" to={p.link}>Open workspace</Link>:<Typography.Text type="secondary">Workspace unavailable</Typography.Text>}</article>)}</div>{!showBusy&&!displayData?.profiles?.length&&<EmptyRows text="No authorized workflow profiles"/>}</div>;
  const summary=<div className="r19-stack"><div className="r19-section-head"><div><h2>Current portfolio by workflow</h2><p>These are current totals, not historical completion trends. Profile counts are not affected by the worklist filters.</p></div></div><TaskTable size="small" rowKey="profileKey" dataSource={displayData?.profiles||[]} columns={profileColumns} loading={showBusy} pagination={false} scroll={{x:1050}}/></div>;
  const diagnostics=<div className="r19-stack"><Alert type="info" showIcon message="Configuration is not source certification" description="A human approval, queued verification, or successful lease does not establish independent marketplace recovery."/><div className="r19-section-head"><div><h2>Verification jobs</h2><p>Current jobs for the selected workload.</p></div></div><TaskTable rowKey={r=>r.phase+':'+r.state} size="small" loading={showBusy} dataSource={displayData?.verification||[]} pagination={false} scroll={{x:760}} columns={[{title:'Phase',dataIndex:'phase',width:90},{title:'Job state',width:170,render:(_,r)=>stateTag(r.state)},{title:'Jobs',dataIndex:'total',width:100},{title:'Due for attempt',dataIndex:'dueJobs',width:140},{title:'Expired leases',dataIndex:'expiredLeases',width:140},{title:'Stale epoch',dataIndex:'staleEpoch',width:140}]}/><div className="r19-section-head"><div><h2>Workflow readiness</h2><p>Schema, configuration and outstanding source acceptance.</p></div></div><TaskTable rowKey="profileKey" size="small" loading={showBusy} dataSource={displayData?.profiles||[]} pagination={false} scroll={{x:1000}} columns={[{title:'Workflow',width:240,fixed:'left',render:(_,p)=>reportProfile(p)},{title:'Configuration',width:150,render:(_,p)=>stateTag(p.state)},{title:'Source contract',width:220,render:(_,p)=>taskLabel(p.source)},{title:'Remaining release gate',width:350,dataIndex:'releaseBlocker'}]}/></div>;
- const tabs=[...(view==='reports'?[{key:'summary',label:'Portfolio summary',children:summary}]:[]),{key:'performance',label:'Task performance',children:<TaskProductivityPanel mode={mode} profiles={profiles} onDenied={onDenied}/>},{key:'workload',label:view==='review'?'Review worklist':'Worklist',children:workload},{key:'queue',label:'Follow-ups',children:followups},{key:'profiles',label:'Workflows',children:directory},{key:'diagnostics',label:'Verification & readiness',children:diagnostics}];
+ const tabs=[...(view==='reports'?[{key:'summary',label:'Portfolio summary',children:summary}]:[]),{key:'performance',label:'Task performance',children:<Suspense fallback={opening}><TaskProductivityPanel mode={mode} profiles={profiles} onDenied={onDenied}/></Suspense>},{key:'workload',label:view==='review'?'Review worklist':'Worklist',children:workload},{key:'queue',label:'Follow-ups',children:followups},{key:'profiles',label:'Workflows',children:directory},{key:'diagnostics',label:'Verification & readiness',children:diagnostics}];
  return <main className="r19-workspace" data-testid={'clean-task-'+view}>
   <Card size="small" className="r19-toolbar"><div className="r19-stack">
    <div className="r19-toolbar-top"><div className="r19-title"><h1>{titleFor[view]}</h1><p>{subtitleFor[view]}</p></div><Space wrap size={8}>
-    <Badge status={requestError?'error':showBusy?'processing':current?'success':'default'} text={requestError?'Refresh failed':showBusy?'Loading':current?'Current snapshot':'Not loaded'}/>
+    <Badge status={requestError?'error':loading||showBusy?'processing':current?'success':'default'} text={requestError?'Refresh failed':showBusy?'Loading':loading?'Refreshing':current?'Current snapshot':'Not loaded'}/>
     {mode==='management'&&view==='management'&&<Button onClick={()=>setAvailabilityOpen(true)}>Assignment availability</Button>}
     {mode==='management'&&view==='management'&&<Button type="primary" disabled={current?.runtime?.mode!=='OPEN'} onClick={()=>{setCreatedTask(null);setCreateOpen(true);}}>Create task</Button>}
-    <TaskAttentionInbox onDenied={onDenied}/>
+    <TaskAttentionInbox onDenied={onDenied} ready={Boolean(stored)}/>
     <Button icon={<RefreshCw size={15}/>} loading={loading} onClick={refresh}>Refresh</Button>
     {mode==='management'&&<Button icon={<Download size={15}/>} loading={exporting} disabled={!displayData||showBusy} onClick={exportWorkload}>Export workload CSV</Button>}
    </Space></div>
@@ -186,9 +198,11 @@ function Dashboard({view,mode,onDenied,sellerId,clearSeller}){
   </div></Card>:showBusy?<Card size="small"><Skeleton active paragraph={{rows:2}} title/></Card>:null}
   <Card size="small" className="r19-content"><OperationsTabs activeKey={tab} onChange={setTab} items={tabs}/></Card>
   {createdTask&&<Alert type="success" showIcon closable onClose={()=>setCreatedTask(null)} message="Task created" action={<Button size="small" onClick={()=>setOpenedTask(createdTask.id)}>Open task</Button>}/>}
+  <Suspense fallback={opening}>
   {createOpen&&<CreateTaskModal onClose={()=>setCreateOpen(false)} onDenied={onDenied} onCreated={task=>{setCreateOpen(false);setCreatedTask(task);void refresh();}}/>}
   {availabilityOpen&&<AssignmentAvailabilityModal onClose={()=>setAvailabilityOpen(false)} onDenied={onDenied}/>}
   {openedTask&&<TaskDetailModal taskId={openedTask} mode={mode} onClose={()=>{setOpenedTask(null);void refresh();}} onChanged={refresh}/>}
+  </Suspense>
  </main>;
 }
 
@@ -205,7 +219,7 @@ export default function CleanTaskOperations({view}){
   return()=>{live=false;c.abort();};
  },[attempt,user?.Id,user?.id,user?._id]); // clean layout remounts on any principal/grant/portfolio change
  if(sellerValues.length&&!sellerId)return <Alert type="warning" showIcon message="Cannot open seller tasks" description="Select a valid single seller before loading tasks." action={<Button onClick={clearSeller}>Clear seller filter</Button>}/>;
- if(state.kind==='loading')return <div className="r19-workspace"><Card><Skeleton active paragraph={{rows:4}}/></Card></div>;
+ if(state.kind==='loading')return <div className="r19-workspace"><Card><div role="status">Checking current task access…</div><Skeleton active paragraph={{rows:4}}/></Card></div>;
  if(state.kind!=='ready')return <div className="r19-workspace"><Alert type={state.kind==='disabled'?'warning':'error'} showIcon message={state.kind==='denied'?'Current operational access unavailable or revoked':state.kind==='disabled'?'Task workspace is unavailable':'Operational console unavailable'} description={state.message||(state.kind==='disabled'?'Task access is paused by the server configuration. Ask your deployment administrator to restore the Tasks workspace, then retry.':undefined)} action={<Button onClick={()=>setAttempt(x=>x+1)}>Retry</Button>}/></div>;
  if(view==='review'&&!state.data.canReview)return <Alert type="error" showIcon message="Current review permission required"/>;
  const mode=view==='review'?'review':view==='employee'?'employee':state.data.canManage?'management':state.data.canReview&&!hasPermission('tasks_execute')?'review':'employee';
