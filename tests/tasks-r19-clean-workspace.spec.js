@@ -519,37 +519,53 @@ test('R36 shared worklist renders names and scope for single-seller, group and i
  }
 });
 
-test('R37 Rulesets opens the same canonical task schedule store and requires current rule and task grants',async({page})=>{
+test('R37 Rulesets uses canonical published task templates and exact seller routing',async({page})=>{
  const s=await mock(page,{ruleAccess:true});
- const template={id:'bb-v1',templateId:'bb',name:'Buy Box review',profileKey:'BUY_BOX_RECOVERY',version:1};
- const json=(route,data)=>route.fulfill({status:200,json:{success:true,data}});
- await page.route('**/api/tasks-workspace/r23/templates?*',r=>json(r,{templates:[template],pagination:{page:1,limit:25,total:1}}));
- await page.route('**/api/tasks-workspace/core/templates/bb/versions/bb-v1',r=>json(r,{...template,status:'PUBLISHED',readiness:{policyComplete:true},definition:{
-  ...template,policy:{schedule:{frequency:'MANUAL',calendarId:'calendar'},assignment:{strategy:'SELLER_OWNER'},review:{routing:'SUPERVISOR'}}
- }}));
- await page.route('**/api/tasks-workspace/r4/calendars/calendar',r=>json(r,{id:'calendar',name:'Business days',revision:1,timeZone:'Asia/Kolkata',definition:{startLocal:'09:00',endLocal:'18:00'}}));
- await page.route('**/api/tasks-workspace/r23/routing?*',r=>json(r,{routes:[{assigneeId:'worker',assigneeName:'Account owner',reviewerId:'reviewer',reviewerName:'Team lead'}]}));
- await page.route('**/api/rulesets?*',r=>r.fulfill({status:200,json:{success:true,data:[]}}));
- await page.route('**/api/rulesets',r=>r.fulfill({status:200,json:{success:true,data:[]}}));
- await page.route('**/api/tasks-workspace/r18/schedules/plans?*',r=>r.fulfill({status:200,json:{success:true,data:{plans:[{id:'rule-plan',profileKey:'BUY_BOX_RECOVERY',ruleName:'Daily Buy Box follow-up',ruleTrigger:'NO_OPEN_TASK',assigneeName:'Assigned employee',reviewerName:'Direct supervisor',state:'ACTIVE',pending:3,linked:1,blocked:0,missed:0,deferred:0,nextAtUtc:'2026-12-08T04:30:00Z'}],pagination:{page:1,limit:25,total:1}}}}));
+ const calls=[];
+ const template={id:'bb-v1',name:'Buy Box review',profileKey:'BUY_BOX_RECOVERY',version:1};
+ const schema={sources:[{key:'AMAZON_CATALOG',label:'Amazon catalog',temporal:'current',
+  fields:{buyBox:{type:'enum',label:'Buy Box ownership',values:['WON','LOST','UNKNOWN']}}}],
+  actions:['REPORT','CREATE_TASK'],operators:{enum:['eq','ne']},limits:{sellers:100,rows:50000,sample:100},
+  automaticDispatch:{enabled:true,kinds:['SCHEDULE','POST_SYNC'],postSyncSource:'AMAZON_CATALOG',postSyncSellerLimit:1,maxCalendarDays:90}};
+ await page.route('**/api/rulesets-v2/**',async route=>{
+  const req=route.request(),url=new URL(req.url()),p=url.pathname,body=req.postData()?req.postDataJSON():null;
+  calls.push({p,method:req.method(),body,query:Object.fromEntries(url.searchParams)});
+  const send=(data,status=200)=>route.fulfill({status,json:{success:status<400,data,error:status===403?'Current access denied':undefined}});
+  const paged=(key,rows)=>({[key]:rows,pagination:{page:1,limit:25,total:rows.length}});
+  if(p.endsWith('/schema'))return send(schema);
+  if(p.endsWith('/rules')&&req.method()==='GET')return send({...paged('rules',[]),summary:{total:0,active:0,paused:0,draft:0,needsPublication:0}});
+  if(p.endsWith('/options/templates'))return send(paged('templates',[template]));
+  if(p.endsWith('/options/sellers'))return send(paged('sellers',[{id:'s1',name:'First page seller'}]));
+  if(p.endsWith('/preview'))return send({evaluated:1,matched:1,unmatched:0,unknown:0,
+    sample:[{catalogId:'a1',sellerId:'s1',sellerName:'First page seller',asin:'B000000001',sku:'SKU-1',buyBox:'LOST'}],
+    taskRouting:{ready:true,sellers:[{sellerId:'s1',sellerName:'First page seller',status:'READY',
+      assignee:{id:'worker',name:'Account owner'},reviewer:{id:'reviewer',name:'Team lead'}}]}});
+  return send(null,404);
+ });
  await page.goto('/rule-sets?view=task-automation');
- await expect(page.getByRole('heading',{name:'Task automation rules',exact:true})).toBeVisible();
- await expect(page.getByText('Daily Buy Box follow-up',{exact:true})).toBeVisible();
- await expect(page.getByText('Only when no matching task is open',{exact:true})).toBeVisible();
- await expect(page.getByText('Assigned employee',{exact:true})).toBeVisible();
- await expect(page.getByRole('button',{name:'Create task rule',exact:true})).toBeEnabled();
+ await expect(page.getByRole('heading',{name:'Rulesets',exact:true})).toBeVisible();
+ await expect(page.getByRole('heading',{name:'Task automation rules',exact:true})).toHaveCount(0);
  await page.getByRole('button',{name:'Create task rule',exact:true}).click();
- await expect(page.getByRole('dialog',{name:'Create automatic task rule'})).toBeVisible();
- const editor=page.getByRole('dialog',{name:'Create automatic task rule'});
- await editor.getByRole('combobox').first().click();
- await page.getByText(/Buy Box review \/ BUY BOX RECOVERY/i).click();
- const seller=editor.getByRole('combobox',{name:'Seller portfolio'});
+ const editor=page.getByRole('form',{name:'Create rule'});
+ await editor.getByLabel('Rule name').fill('Daily Buy Box follow-up');
+ await expect(editor.getByLabel('Action',{exact:true})).toHaveValue('CREATE_TASK');
+ await editor.getByLabel('Seller scope').selectOption('SELECTED');
+ const seller=editor.getByRole('combobox',{name:'Sellers',exact:true});
  await seller.fill('First page');
  await page.getByRole('option',{name:/First page seller/}).click();
  await seller.press('Escape');
- await expect(editor.getByText('Account owner',{exact:true})).toBeVisible();
- await expect(editor.getByText('Team lead',{exact:true})).toBeVisible();
- await expect(editor.getByRole('searchbox')).toHaveCount(0);
- expect(s.calls.some(c=>c.p==='/api/tasks-workspace/sellers'&&c.query.search==='First page')).toBe(true);
- expect(s.calls.some(c=>c.p==='/api/tasks-workspace/r18/schedules/plans'&&c.method==='POST')).toBe(false);
+ await editor.getByLabel('Condition field').selectOption('buyBox');
+ await editor.getByLabel('Condition value').selectOption('LOST');
+ await editor.getByRole('button',{name:'Choose task template'}).click();
+ await editor.getByRole('radio',{name:'Buy Box review (version 1)'}).click();
+ await editor.getByRole('button',{name:'Preview matches'}).click();
+ await expect(editor.getByRole('region',{name:'Task assignments'})).toContainText('Account owner');
+ await expect(editor.getByRole('region',{name:'Task assignments'})).toContainText('Team lead');
+ expect(calls.some(c=>c.p.endsWith('/options/sellers')&&c.query.search==='First page')).toBe(true);
+ expect(calls.find(c=>c.p.endsWith('/preview')).body).toMatchObject({action:'CREATE_TASK',sellerIds:['s1'],task:{templateVersionId:'bb-v1'}});
+ expect(calls.filter(c=>c.method==='POST').every(c=>c.p.endsWith('/preview'))).toBe(true);
+ expect(s.calls.some(c=>c.p==='/api/rulesets'||c.p==='/api/tasks-workspace/r18/schedules/plans')).toBe(false);
+ await page.route('**/api/rulesets-v2/schema',route=>route.fulfill({json:{success:true,data:{...schema,actions:['REPORT']}}}));
+ await page.goto('/rule-sets?mode=new&action=create-tasks');
+ await expect(page.getByRole('heading',{name:'Rule access unavailable'})).toBeVisible();
 });

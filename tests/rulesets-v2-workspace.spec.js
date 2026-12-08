@@ -726,11 +726,22 @@ test('saved rule clearly separates published version and trigger approval',async
 test('completed run exports server-authorized matched results and clears access on denial',async({page})=>{
   const state=await mockApi(page);
   await page.goto('/rule-sets?rule=rule-1');
-  await page.getByRole('button',{name:'View run',exact:true}).click();
+  await page.getByRole('button',{name:'View results',exact:true}).click();
   const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Export matched CSV'}).click()]);
   expect(download.suggestedFilename()).toBe('ruleset-run-1-matched.csv');
   expect(requests(state,'/runs/run-1/export','GET').at(-1).query.selection).toBe('MATCHED');
   state.deny=true;
   await page.getByRole('button',{name:'Export all evaluated CSV'}).click();
   await expect(page.getByRole('heading',{name:'Rule access unavailable'})).toBeVisible();
+});
+
+test('full preview sends an explicit read-only coverage option and displays complete counts',async({page})=>{
+  const state=await mockApi(page);
+  state.previewCounts={previewCoverage:'full',previewMayBePartial:false,previewLimit:50000,sampleLimit:100,
+    evaluated:601,matched:601,unmatched:0,unknown:0};
+  await page.goto('/rule-sets?rule=rule-1');
+  await page.getByRole('button',{name:'Full preview',exact:true}).click();
+  await expect(page.getByText(/Complete candidate evaluation/)).toBeVisible();
+  expect(requests(state,'/preview','POST').at(-1).query.coverage).toBe('full');
+  expect(requests(state,'/runs','POST')).toHaveLength(0);
 });
