@@ -42,7 +42,7 @@ async function mockRules(page) {
       const rows=[rule].filter(item=>(state==='ALL'||item.state===state)
         &&(source==='ALL'||source===item.published.config.source)
         &&(action==='ALL'||action===item.published.config.action)&&item.name.toLowerCase().includes(search));
-      return send({rules:rows.map(({draft,published,...item})=>({...item,action:published.config.action,
+      return send({rules:rows.map(({draft:_draft,published,...item})=>({...item,action:published.config.action,
         source:published.config.source,needsPublication:false})),
         summary:{total:1,active:1,paused:0,draft:0,needsPublication:0},
         pagination:{page:1,limit:25,total:rows.length}});
@@ -68,12 +68,12 @@ test('one workspace keeps rule list, overview, preview, automation, runs and his
   await page.goto('/rule-sets');
   await expect(page.getByRole('heading',{name:'Rulesets',exact:true})).toBeVisible();
   await expect(page.getByRole('region',{name:'Rule directory'})).toBeVisible();
-  await expect(page.getByRole('region',{name:'Rule workspace'})).toBeVisible();
+  await expect(page.getByRole('region',{name:'Rule workspace',exact:true})).toBeVisible();
   await expect(page.getByRole('link',{name:'Inventory follow-up'})).toBeVisible();
   await expect(page.getByRole('link',{name:'Legacy ASIN rules'})).toHaveCount(0);
   await expect(page.getByRole('link',{name:'Automatic task rules'})).toHaveCount(0);
   await page.getByRole('link',{name:'Inventory follow-up'}).click();
-  const right=page.getByRole('region',{name:'Rule workspace'});
+  const right=page.getByRole('region',{name:'Rule workspace',exact:true});
   await expect(right.getByRole('heading',{name:'Inventory follow-up'})).toBeVisible();
   await expect(right.getByRole('region',{name:'Rule overview'})).toBeVisible();
   await expect(right.getByRole('region',{name:'Automatic runs'})).toBeVisible();
@@ -129,7 +129,7 @@ test('mobile workspace does not leak the retired rules UI or create a second scr
   await page.goto('/rule-sets');
   await expect(page.getByRole('region',{name:'Rule directory'})).toBeVisible();
   await page.getByRole('link',{name:'Inventory follow-up'}).click();
-  await expect(page.getByRole('region',{name:'Rule workspace'})).toBeVisible();
+  await expect(page.getByRole('region',{name:'Rule workspace',exact:true})).toBeVisible();
   const sizes=await page.evaluate(()=>({body:document.documentElement.scrollWidth,viewport:window.innerWidth}));
   expect(sizes.body).toBeLessThanOrEqual(sizes.viewport+1);
 });

@@ -88,6 +88,7 @@ async function mockApi(page, {manager=true, draft=false}={}) {
       return respond({...run,sample:[product],...state.previewCounts,
         ...(body.action==='CREATE_TASK' && {taskRouting:{ready:sellers.every(row=>row.status==='READY'), sellers}})});
     }
+    if(path==='/api/rulesets-v2/operations')return respond({dispatchEnabled:true,summary:{total:1,approved:0,attention:1,manual:0,stopped:0},rules:[{id:state.rule.id,name:state.rule.name,ruleState:'ACTIVE',source:'AMAZON_CATALOG',automationState:'APPROVAL_REQUIRED',lastRunStatus:'FAILED',lastFailureCode:'RULES_PORTFOLIO_LIMIT'}],pagination:{page:1,limit:25,total:1}});
     if (path===rulesPath && method==='GET') return respond(paged('rules',[state.rule]));
     if (path===rulesPath && method==='POST') {
       if (state.failCreate) {state.failCreate=false;return respond(null,503);}
@@ -119,6 +120,7 @@ async function mockApi(page, {manager=true, draft=false}={}) {
         return respond(run);
       }
       if (suffix==='/runs/run-1') return respond({...run,...state.run});
+      if (suffix==='/runs/run-1/export') return respond({fileName:'ruleset-run-1-matched.csv',count:1,csv:'ASIN,SKU\n'+asin+',DELHI-100\n'});
       if (suffix==='/runs/run-1/items') return respond(paged('items',state.items || [{...product,ordinal:1,verdict:'MATCHED',
         evidence:{stock:0,brand:'Acme'},taskId:manager ? 'task-1' : null,taskDisposition:manager ? 'CREATED' : null}]));
       if (suffix==='/trigger' && method==='GET') return respond({binding:state.binding,dispatchEnabled:true,ruleApprovalCurrent:true});
@@ -720,4 +722,40 @@ test('saved rule clearly separates published version and trigger approval',async
   await automation.getByRole('button',{name:'Refresh automatic runs'}).click();
   await expect(automation).toContainText('Trigger approved');
   await expect(automation.getByRole('button',{name:'Stop trigger'})).toBeVisible();
+});
+
+test('completed run exports server-authorized matched results and clears access on denial',async({page})=>{
+  const state=await mockApi(page);
+  await page.goto('/rule-sets?rule=rule-1');
+  await page.getByRole('button',{name:'View results',exact:true}).click();
+  const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Export matched CSV'}).click()]);
+  expect(download.suggestedFilename()).toBe('ruleset-run-1-matched.csv');
+  expect(requests(state,'/runs/run-1/export','GET').at(-1).query.selection).toBe('MATCHED');
+  state.deny=true;
+  await page.getByRole('button',{name:'Export all evaluated CSV'}).click();
+  await expect(page.getByRole('heading',{name:'Rule access unavailable'})).toBeVisible();
+});
+
+test('full preview sends an explicit read-only coverage option and displays complete counts',async({page})=>{
+  const state=await mockApi(page);
+  state.previewCounts={previewCoverage:'full',previewMayBePartial:false,previewLimit:50000,sampleLimit:100,
+    evaluated:601,matched:601,unmatched:0,unknown:0};
+  await page.goto('/rule-sets?rule=rule-1');
+  await page.getByRole('button',{name:'Full preview',exact:true}).click();
+  await expect(page.getByText(/Complete candidate evaluation/)).toBeVisible();
+  expect(requests(state,'/preview','POST').at(-1).query.coverage).toBe('full');
+  expect(requests(state,'/runs','POST')).toHaveLength(0);
+});
+
+test('automation overview stays in the unified workspace and opens the authorized rule',async({page})=>{
+  const state=await mockApi(page);
+  await page.goto('/rule-sets');
+  await page.getByRole('button',{name:'Automation overview',exact:true}).click();
+  const overview=page.getByRole('region',{name:'Automation overview',exact:true});
+  await expect(overview).toContainText('Approval required');
+  await expect(overview).toContainText('50,000 candidate-row');
+  await overview.getByRole('button',{name:/Needs attention/}).click();
+  await expect.poll(()=>requests(state,'/operations','GET').at(-1).query.state).toBe('ATTENTION');
+  await overview.getByRole('button',{name:fixtureName,exact:true}).click();
+  await expect(page.getByRole('heading',{name:fixtureName,exact:true})).toBeVisible();
 });

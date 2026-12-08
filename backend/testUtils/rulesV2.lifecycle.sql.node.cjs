@@ -10,6 +10,7 @@ test('RS02 SQL lifecycle, exact retry, stale revisions and immutable history',{s
   await admin.request().query('CREATE DATABASE ['+database+']');
   pool=await new sql.ConnectionPool({...cfg,database}).connect();
   await pool.request().query("CREATE TABLE dbo.SchemaMigrations(Name nvarchar(200)); INSERT dbo.SchemaMigrations VALUES('149_rules_v2_lifecycle.js');");
+  await pool.request().query("CREATE TABLE dbo.Sellers(Id varchar(50) PRIMARY KEY,Marketplace varchar(40)); INSERT dbo.Sellers VALUES('s1','amazon.in');");
   const migration=require('../migrations/149_rules_v2_lifecycle');await migration.up(pool);await migration.up(pool);
   const {makePersistence}=require('../services/tasks/corePersistence');
   const db=makePersistence({sql,getPool:async()=>pool});
@@ -72,6 +73,9 @@ test('RS02 SQL lifecycle, exact retry, stale revisions and immutable history',{s
   assert.equal((await repo.list({actorId:'reader',source:'GMS_SALES'})).pagination.total,0);
   for(const args of [{source:['AMAZON_CATALOG']},{source:'unknown'},{action:'DELETE'},{sort:'DROP TABLE'},{sort:['NAME']}])
     await assert.rejects(repo.list({actorId:'reader',...args}),{status:400});
+  await pool.request().query("UPDATE dbo.Sellers SET Marketplace='amazon.com' WHERE Id='s1'");
+  assert.equal((await repo.list({actorId:'admin'})).summary.total,0);
+  await pool.request().query("UPDATE dbo.Sellers SET Marketplace='amazon.in' WHERE Id='s1'");
   await assert.rejects(repo.list({actorId:'outsider'}),{status:403});
   await assert.rejects(repo.detail({actorId:'outsider',ruleId:initial.id}),{status:403});
   await assert.rejects(pool.request().query("UPDATE dbo.RulesV2Versions SET Name='tampered'"));

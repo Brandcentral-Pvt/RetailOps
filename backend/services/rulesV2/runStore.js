@@ -168,7 +168,20 @@ function makeRunStore(sql) {
       pagination: { page, limit, total: Number(result.recordsets[0][0].total) } };
   }
 
-  return { ready, findRequest, findById, createClaim, reclaim, endFailure, expireExhausted, complete, list, items };
+  async function exportItems(tx,runId,selection,showTaskLinks) {
+    const result=await run(tx,runId).input('matchedOnly',sql.Bit,selection==='MATCHED').query(`
+      SELECT i.Ordinal ordinal,i.CatalogId catalogId,i.SellerId sellerId,s.Name sellerName,
+        i.Asin asin,i.Sku sku,i.Verdict verdict,i.EvidenceJson evidence,a.ActionKind [action]${showTaskLinks ? ', ' + taskLinkColumnsSql : ''}
+      FROM dbo.RulesV2RunItems i
+      LEFT JOIN dbo.Sellers s ON s.Id=i.SellerId
+      LEFT JOIN dbo.RulesV2RunActions a ON a.RunId=i.RunId AND a.CatalogId=i.CatalogId
+      ${showTaskLinks ? taskLinkJoinSql : ''}
+      WHERE i.RunId=@id AND (@matchedOnly=0 OR i.Verdict='MATCHED')
+      ORDER BY i.Ordinal;`);
+    return result.recordset;
+  }
+
+  return { ready, findRequest, findById, createClaim, reclaim, endFailure, expireExhausted, complete, list, items, exportItems };
 }
 
 module.exports = { makeRunStore, MAX_ATTEMPTS, LEASE_SECONDS };

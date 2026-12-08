@@ -97,7 +97,8 @@ function makeService({ sql, getPool, resolveAccessProfile, dispatchClock }) {
     return require('./buyBoxPortfolio').selectedMerchantPolicy(tx,sql,version,config.sellerIds);
   }
 
-  async function preview({ actorId, input }) {
+  async function preview({ actorId, input, coverage='sample' }) {
+    if (!['sample','full'].includes(coverage)) throw contract.invalid('Choose sample or full preview.');
     const config = contract.normalize(input);
     return db.transaction(async tx => {
       const user = await authorize(tx, actorId, false);
@@ -105,7 +106,7 @@ function makeService({ sql, getPool, resolveAccessProfile, dispatchClock }) {
       if (config.sellerScope === 'ALL_ASSIGNED') {
         const plan = await planAssigned(tx, user, config);
         const matches = new Map();
-        const result = await catalog.preview(tx, sql, { ...config, sellerIds: plan.sellerIds, buyBox: plan.buyBox }, Date.now(), matches);
+        const result = await catalog.preview(tx, sql, { ...config, sellerIds: plan.sellerIds, buyBox: plan.buyBox }, Date.now(), matches, coverage);
         const groups = new Map();
         for (const { sellerId, sellerName, assignee, reviewer } of plan.routes) {
           const key = JSON.stringify([assignee.id, reviewer.id]);
@@ -121,7 +122,7 @@ function makeService({ sql, getPool, resolveAccessProfile, dispatchClock }) {
       }
       const prepared = config.action === 'CREATE_TASK' ? await ruleTasks.prepare(tx, user.Id, config) : undefined;
       const buyBox = await selectedBuyBox(tx,user,config,prepared);
-      const result = await catalog.preview(tx, sql, buyBox ? {...config,buyBox} : config);
+      const result = await catalog.preview(tx, sql, buyBox ? {...config,buyBox} : config,Date.now(),undefined,coverage);
       if (config.action === 'CREATE_TASK' && grant(user, 'rules_manage')) {
         result.taskRouting = await admission.previewRouting(tx, { actorId: user.Id,
           versionId: config.task.templateVersionId, prepared, sellerIds: config.sellerIds });
@@ -133,6 +134,7 @@ function makeService({ sql, getPool, resolveAccessProfile, dispatchClock }) {
   const { loadExecutionRule, loadVersion, mutateInTransaction, ...repository } = require('./repository')
     .makeRepository({ sql, db, authorize, portfolio: definitionPortfolio, allowedSources });
   const { dispatchEnabled } = require('./automaticWorker');
+  const operations=require('./operations').makeOperations({sql,db,authorize,allowedSources,dispatchEnabled});
   const calendars = require('../tasks/r4BusinessCalendars').makeBusinessCalendars({ sql, getPool, resolveAccessProfile, security, explicitSeller });
   const dispatchStore = require('./dispatchStore').makeDispatchStore(sql, { getCalendar: calendars.getForRule });
   const { fence, ...dispatch } = require('./dispatchService').makeDispatchService({ db, store: dispatchStore,
@@ -145,6 +147,6 @@ function makeService({ sql, getPool, resolveAccessProfile, dispatchClock }) {
   const listOptions = require('./editorOptions').makeEditorOptions({ db, sql, authorize, taskAdmission: admission });
   const migration = require('./legacyMigration').makeLegacyMigration({ sql, db, authorize,
     portfolio: definitionPortfolio, mutateInTransaction });
-  return { schema, preview, listOptions, ...migration, ...repository, ...execution, ...dispatch, tick };
+  return { schema, preview, listOptions, operations, ...migration, ...repository, ...execution, ...dispatch, tick };
 }
 module.exports = { makeService };

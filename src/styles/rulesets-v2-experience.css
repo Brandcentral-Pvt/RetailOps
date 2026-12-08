@@ -168,3 +168,21 @@
 @media (prefers-reduced-motion:reduce) {
   .rs8-workspace * {scroll-behavior:auto!important}
 }
+
+/* Keep native links/buttons named by their visible title. A stretched hit
+   target makes the entire non-interactive card selectable without hiding
+   the status, metadata or description from assistive technology. */
+.rs8-workspace .rs8-rule-list li.rs16-rule-card {position:relative;padding:10px 11px}
+.rs8-workspace a.rs16-rule-entry {padding:0}
+.rs8-workspace a.rs16-rule-entry::after,.rs8-workspace .rs18-starter-copy button::after {content:'';position:absolute;inset:0;border-radius:8px}
+.rs8-workspace .rs16-rule-card:focus-within,.rs8-workspace .rs16-starter:focus-within {outline:2px solid var(--bc-border-focus);outline-offset:1px}
+.rs8-workspace .rs16-starter {position:relative}
+.rs8-workspace .rs16-starter:hover {border-color:var(--bc-border-focus);background:var(--bc-surface-subtle)}
+.rs8-workspace .rs18-starter-copy {display:grid;gap:4px;min-width:0}
+.rs8-workspace .rs18-starter-copy button {justify-content:flex-start;text-align:left;min-height:0;padding:0;background:transparent;border:0;color:var(--rs8-text);white-space:normal}
+.rs8-workspace .rs18-starter-copy button strong {overflow-wrap:anywhere}
+
+.rs8-workspace .rs18-ops-totals {display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:8px;margin:12px 0}
+.rs8-workspace .rs18-ops-totals button {display:grid;justify-items:start;gap:6px;padding:10px;font-size:12px}
+.rs8-workspace .rs18-ops-totals button strong {font-size:20px;font-variant-numeric:tabular-nums}
+.rs8-workspace .rs18-ops-totals button[aria-pressed=true] {border-color:var(--bc-border-focus);box-shadow:inset 0 -2px 0 var(--bc-primary-600)}

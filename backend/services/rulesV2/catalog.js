@@ -42,7 +42,7 @@ function conditionFields(condition, fields = new Set()) {
   return fields;
 }
 
-async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields, preview = false) {
+async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields, preview = false, coverage = 'sample') {
   const adapter = byKey.get(config.source);
   const dates = resolveDates(config, now);
   const request = () => tx.request().input('ids', sql.NVarChar(sql.MAX), JSON.stringify(config.sellerIds));
@@ -59,14 +59,15 @@ async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields, pr
   // Both reads run in the caller's serializable transaction. Check the portfolio limit
   // before asking the source to aggregate any facts or build the preview sample.
   // In preview mode only a bounded sample is loaded so the UI stays responsive.
-  const limit = preview ? PREVIEW_MAX : MAX + 1;
+  const sampledPreview=preview&&coverage==='sample';
+  const limit = sampledPreview ? PREVIEW_MAX : MAX + 1;
   const rows = config.buyBox
     ? await require('./buyBoxPortfolio').selectCandidates(tx,sql,{sellerIds:config.sellerIds,
         buyBox:config.buyBox,ruleId:preview?null:config.ruleId,columns,from:catalogFrom,where:catalogWhere,limit})
     : (await request().query(`
       SELECT TOP (${limit}) ${columns.join(', ')}
       ${scope} ORDER BY a.SellerId, a.Id;`)).recordset;
-  if (!preview && rows.length > MAX) throw Object.assign(new Error(
+  if (!sampledPreview && rows.length > MAX) throw Object.assign(new Error(
     'The rule exceeds the 50,000 candidate-row limit. Split the seller selection before running it.'),
     {status:400,code:'RULES_PORTFOLIO_LIMIT',limit:MAX});
   const byId = new Map();
@@ -130,16 +131,17 @@ async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields, pr
   };
 }
 
-async function preview(tx, sql, config, now = Date.now(), matchedBySeller) {
+async function preview(tx, sql, config, now = Date.now(), matchedBySeller, coverage = 'sample') {
+  if (!['sample','full'].includes(coverage)) throw Object.assign(new Error('Choose sample or full preview.'),{status:400,code:'RULES_INVALID'});
   const sample = [];
   const { metadata, ...counts } = await evaluatePortfolio(tx, sql, config, now, (row, verdict) => {
     if (verdict === 'MATCHED') {
       if (sample.length < SAMPLE) sample.push(row);
       if (matchedBySeller) matchedBySeller.set(row.sellerId, (matchedBySeller.get(row.sellerId) || 0) + 1);
     }
-  }, undefined, true);
-  return { ...counts, sample, sampleLimit: SAMPLE, previewLimit: PREVIEW_MAX,
-    previewMayBePartial: counts.evaluated >= PREVIEW_MAX, ...metadata };
+  }, coverage==='full'?conditionFields(config.condition):undefined, true, coverage);
+  return { ...counts, sample, sampleLimit: SAMPLE, previewLimit: coverage==='full'?MAX:PREVIEW_MAX,
+    previewCoverage:coverage,previewMayBePartial: coverage==='sample' && counts.evaluated >= PREVIEW_MAX, ...metadata };
 }
 
 async function evaluateRun(tx, sql, config, now = Date.now()) {

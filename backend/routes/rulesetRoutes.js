@@ -7,7 +7,10 @@ const { authenticate, requirePermission } = require('../middleware/auth');
 const v2=require('../services/rulesV2/service').makeService({...require('../database/db'),resolveAccessProfile:require('../services/accessProfileService').resolveAccessProfile});
 const v2run=fn=>async(req,res)=>{try{res.set('Cache-Control','private, no-store');return res.json({success:true,data:await fn(req,req.user.Id||req.user._id,res)});}catch(e){const status=[400,401,403,404,409,503].includes(e.status)?e.status:500;return res.status(status).json({success:false,error:status===500?'Rule operation unavailable.':e.message});}};
 router.get('/rulesets-v2/schema',authenticate,requirePermission('rules_view'),v2run((req,actorId)=>v2.schema({actorId})));
-router.post('/rulesets-v2/preview',authenticate,requirePermission('rules_view'),v2run((req,actorId)=>v2.preview({actorId,input:req.body})));
+router.post('/rulesets-v2/preview',authenticate,requirePermission('rules_view'),v2run((req,actorId)=>{
+ const q=req.query||{};if(Object.keys(q).some(key=>key!=='coverage'))throw require('../services/rulesV2/contract').invalid('Unsupported preview option.');
+ return v2.preview({actorId,input:req.body,coverage:q.coverage??'sample'});
+}));
 
 const v2view=requirePermission('rules_view'),v2manage=requirePermission('rules_manage');
 const v2page=req=>{
@@ -34,6 +37,10 @@ router.post('/rulesets-v2/legacy/:id/apply', authenticate, v2view, v2manage, v2r
   v2.applyLegacyMapping({ actorId, legacyId: req.params.id, input: req.body })));
 router.get('/rulesets-v2/options/:kind', authenticate, v2view, v2run((req, actorId) =>
   v2.listOptions({ actorId, kind: req.params.kind, query: req.query })));
+router.get('/rulesets-v2/operations',authenticate,v2view,v2manage,v2run((req,actorId)=>{
+ const q=req.query||{};if(Object.keys(q).some(key=>!['page','limit','state'].includes(key)))throw require('../services/rulesV2/contract').invalid('Unsupported operations filter.');
+ return v2.operations({actorId,...v2page({query:{page:q.page,limit:q.limit}}),state:q.state??'ALL'});
+}));
 router.get('/rulesets-v2/rules',authenticate,v2view,v2run((req,actorId)=>v2.list({actorId,...v2listPage(req)})));
 router.get('/rulesets-v2/rules/:id',authenticate,v2view,v2run((req,actorId)=>v2.detail({actorId,ruleId:req.params.id})));
 router.get('/rulesets-v2/rules/:id/history',authenticate,v2view,v2run((req,actorId)=>v2.history({actorId,ruleId:req.params.id,...v2page(req)})));
@@ -49,6 +56,10 @@ router.get('/rulesets-v2/rules/:id/runs/:runId', authenticate, v2view, v2run((re
  v2.getRun({ actorId, ruleId: req.params.id, runId: req.params.runId })));
 router.get('/rulesets-v2/rules/:id/runs/:runId/items', authenticate, v2view, v2run((req, actorId) =>
  v2.getRunItems({ actorId, ruleId: req.params.id, runId: req.params.runId, ...v2page(req) })));
+router.get('/rulesets-v2/rules/:id/runs/:runId/export', authenticate, v2view, v2run((req,actorId)=>{
+ const q=req.query||{};if(Object.keys(q).some(key=>key!=='selection'))throw require('../services/rulesV2/contract').invalid('Unsupported export option.');
+ return v2.exportRun({actorId,ruleId:req.params.id,runId:req.params.runId,selection:q.selection??'MATCHED'});
+}));
 router.get('/rulesets-v2/rules/:id/trigger', authenticate, v2view, v2manage, v2run((req, actorId) =>
   v2.getDispatch({ actorId, ruleId: req.params.id })));
 router.put('/rulesets-v2/rules/:id/trigger', authenticate, v2view, v2manage, v2run((req, actorId) =>

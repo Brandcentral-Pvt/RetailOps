@@ -13,7 +13,7 @@ export default function MetricCatalog({sources,currentSource,onChoose}) {
     <div className="rs16-metric-tools">
       <label>Search metrics<input type="search" placeholder="Stock, ROAS, sales, returns…" value={search}
         maxLength={100} onChange={event=>setSearch(event.target.value)}/></label>
-      <label>Metric source<select value={sourceFilter} onChange={event=>setSourceFilter(event.target.value)}>
+      <label>Metric source<select aria-label="Metric source" value={sourceFilter} onChange={event=>setSourceFilter(event.target.value)}>
         <option value="ALL">All authorized sources</option>
         {sources.map(source=><option key={source.key} value={source.key}>{source.label}</option>)}
       </select></label>

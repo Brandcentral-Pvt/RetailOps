@@ -68,6 +68,12 @@ test('RS04 SQL service, concurrent admission, evidence, lease fencing, rollback 
     ]);
     assert.equal((await service.getRunItems({ ...target, page: 2, limit: 2 })).items[0].verdict, 'UNKNOWN');
     assert.equal((await pool.request().query('SELECT COUNT(*) n FROM dbo.RulesV2RunActions')).recordset[0].n, 1);
+    const matchedExport=await service.exportRun({...target,selection:'MATCHED'});
+    assert.equal(matchedExport.count,1);
+    assert.match(matchedExport.csv,/Seller One/);
+    assert.doesNotMatch(matchedExport.csv,/sku2|foreign/);
+    assert.equal((await service.exportRun({...target,selection:'ALL'})).count,3);
+    await assert.rejects(service.exportRun({...target,selection:'bad'}),{status:400});
     for (const statement of [
       "UPDATE dbo.RulesV2RunItems SET Verdict='UNKNOWN' WHERE CatalogId='c1'",
       'DELETE FROM dbo.RulesV2RunActions', "UPDATE dbo.RulesV2Runs SET Attempts=Attempts",
@@ -130,6 +136,7 @@ test('RS04 SQL service, concurrent admission, evidence, lease fencing, rollback 
     await pool.request().query("UPDATE dbo.Sellers SET Marketplace='amazon.com' WHERE Id='s1'");
     assert.equal((await service.listRuns(target)).pagination.total, 0);
     await assert.rejects(service.getRunItems(target), { status: 403 });
+    await assert.rejects(service.exportRun({...target,selection:'ALL'}),{status:403});
     await pool.request().query('DISABLE TRIGGER dbo.TR_RulesV2RunItems_Guard ON dbo.RulesV2RunItems');
     await assert.rejects(db.transaction(tx => store.ready(tx)), { status: 503 });
   } finally {

@@ -4,6 +4,7 @@ const {randomUUID}=require('node:crypto');
 const {pagination}=require('../tasks/corePersistence');
 const {canManageRuleTasks}=require('./ruleTasks');
 const {byKey}=require('./sources/registry');
+const {permitted}=require('./operations');
 const missing=()=>Object.assign(new Error('Rule not found.'),{status:404});
 function makeRepository({sql,db,authorize,portfolio,allowedSources}){
  const req=(tx,id)=>tx.request().input('id',sql.VarChar(50),id);
@@ -70,10 +71,7 @@ function makeRepository({sql,db,authorize,portfolio,allowedSources}){
    const visible = `FROM dbo.RulesV2Rules r
     JOIN dbo.RulesV2Versions v ON v.RuleId=r.Id AND v.Version=r.DraftVersion
     LEFT JOIN dbo.RulesV2Versions p ON p.RuleId=r.Id AND p.Version=r.PublishedVersion
-    WHERE (@allowTasks=1 OR (JSON_VALUE(v.ConfigJson,'$.action') IN ('REPORT','SEND_ALERT') AND
-      (r.PublishedVersion IS NULL OR JSON_VALUE(p.ConfigJson,'$.action') IN ('REPORT','SEND_ALERT'))))
-      AND JSON_VALUE(v.ConfigJson,'$.source') IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@allowed))
-      AND (r.PublishedVersion IS NULL OR JSON_VALUE(p.ConfigJson,'$.source') IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@allowed)))`;
+    WHERE ${permitted('v.ConfigJson')} AND (r.PublishedVersion IS NULL OR (${permitted('p.ConfigJson')}))`;
    // Search either name, and classify a rule by the definition actually used
    // for runs (published when present, otherwise draft).
    const currentSource = "COALESCE(JSON_VALUE(p.ConfigJson,'$.source'),JSON_VALUE(v.ConfigJson,'$.source'))";

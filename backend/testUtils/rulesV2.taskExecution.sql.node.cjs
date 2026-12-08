@@ -466,6 +466,17 @@ test('manual and scheduled rules create exact catalog tasks for selected sellers
     }
     const opened = await linkedItem(first.id);
     assert.deepEqual([opened.taskId, opened.taskDisposition], [assigned[0].Id, 'CREATED']);
+    const ops=await rules.operations({actorId:'admin',limit:100});
+    const taskRule=ops.rules.find(row=>row.id===ruleId);
+    assert.deepEqual([taskRule.automationState,taskRule.lastRunStatus,taskRule.lastMatched,taskRule.lastCreatedTasks,taskRule.lastReusedTasks],
+      ['MANUAL','SUCCEEDED',1,1,0]);
+    const readerOps=await rules.operations({actorId:'reader',limit:100});
+    assert.equal(readerOps.rules.some(row=>row.id===ruleId),false);
+    await assert.rejects(rules.operations({actorId:'worker'}),{status:403});
+    await assert.rejects(rules.operations({actorId:'admin',state:'INVALID'}),{status:400});
+    const taskCsv=await rules.exportRun({actorId:'admin',ruleId,runId:first.id,selection:'MATCHED'});
+    assert.equal(taskCsv.count,1);assert.match(taskCsv.csv,new RegExp(assigned[0].Id));
+    await assert.rejects(rules.exportRun({actorId:'reader',ruleId,runId:first.id,selection:'MATCHED'}),{status:403});
     const workspace = require('../services/tasks/taskDetailService').makeTaskDetails(deps);
     await query("UPDATE dbo.Asins SET Sku='revised-sku' WHERE Id='a1'");
     const taskView = { actorId: 'worker', taskId: assigned[0].Id, mode: 'employee' };
@@ -481,6 +492,8 @@ test('manual and scheduled rules create exact catalog tasks for selected sellers
     assert.equal(repeated.status, 'SUCCEEDED');
     const reused = await linkedItem(repeated.id);
     assert.deepEqual([reused.taskId, reused.taskDisposition], [assigned[0].Id, 'REUSED']);
+    const repeatedOps=(await rules.operations({actorId:'admin',limit:100})).rules.find(row=>row.id===ruleId);
+    assert.deepEqual([repeatedOps.lastCreatedTasks,repeatedOps.lastReusedTasks],[0,1]);
     await query("UPDATE dbo.Asins SET StockLevel=NULL WHERE Id='a1'");
     assert.equal((await execute('inconclusive')).unknown, 2);
     await query("UPDATE dbo.Asins SET StockLevel=0 WHERE Id='a1'");
@@ -534,6 +547,9 @@ test('manual and scheduled rules create exact catalog tasks for selected sellers
     await query("DELETE dbo.UserSellers WHERE UserId='worker' AND SellerId='s2'");
     const failed = await execute('cannot-route-second-seller', multi);
     assert.equal(failed.status, 'FAILED');
+    const attention=await rules.operations({actorId:'admin',state:'ATTENTION',limit:100});
+    assert.ok(attention.rules.some(row=>row.id===multi&&row.lastRunStatus==='FAILED'));
+    await assert.rejects(rules.exportRun({actorId:'admin',ruleId:multi,runId:failed.id}),{status:409});
     assert.equal((await tasks()).length, 2, 'failed second seller rolls back the task for the first seller');
     const failedItems = await rules.getRunItems({ actorId: 'admin', ruleId: multi, runId: failed.id });
     assert.equal(failedItems.pagination.total, 0);
