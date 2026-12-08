@@ -45,14 +45,14 @@ async function up(pool) {
     await pool.request().query(`CREATE OR ALTER TRIGGER dbo.TR_Rulesets_RetiredGuard
       ON dbo.Rulesets AFTER UPDATE,DELETE AS
       BEGIN SET NOCOUNT ON;
-        IF EXISTS(SELECT 1 FROM deleted d JOIN dbo.RulesV2LegacyCutovers c
+        IF EXISTS(SELECT 1 FROM deleted d JOIN dbo.RulesV2LegacyCutovers c WITH(UPDLOCK,HOLDLOCK)
           ON c.LegacyRuleId=d.Id COLLATE Latin1_General_100_BIN2)
           THROW 54080,'This legacy rule has moved. Open its new rule.',1;
       END;`);
   }
   const checkInsert = legacy ? `
     IF EXISTS(SELECT 1 FROM inserted i
-      LEFT JOIN dbo.Rulesets s ON s.Id COLLATE Latin1_General_100_BIN2=i.LegacyRuleId
+      LEFT JOIN dbo.Rulesets s WITH(UPDLOCK,HOLDLOCK) ON s.Id COLLATE Latin1_General_100_BIN2=i.LegacyRuleId
       JOIN dbo.RulesV2LegacyReviews v ON v.Id=i.ReviewId
       JOIN dbo.RulesV2Rules t ON t.Id=i.TargetRuleId
       LEFT JOIN dbo.RulesV2Versions d ON d.RuleId=t.Id AND d.Version=1

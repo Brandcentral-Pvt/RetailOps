@@ -62,6 +62,20 @@ async function verifyLegacyMigration({ rules, draft, sql, pool, permissions }) {
   } finally { permissions.admin=original; }
   await sqlQuery("INSERT dbo.RulesV2LegacyActiveRuns(RunId,LegacyRuleId) VALUES(NEWID(),'legacyA')");
   await assert.rejects(apply(current.reviewId),{ status:409 });
+  // Direct SQL must also reject an otherwise valid marker while the old writer is running.
+  const direct = new sql.Transaction(pool);
+  await direct.begin(sql.ISOLATION_LEVEL.SERIALIZABLE);
+  try {
+    await direct.request().input('review',sql.UniqueIdentifier,current.reviewId).query(`
+      UPDATE dbo.Rulesets SET IsActive=0, IsAutomated=0 WHERE Id='legacyA';
+      INSERT dbo.RulesV2Rules(Id,CreatedBy,State,Revision,DraftVersion) VALUES('test-direct','admin','DRAFT',1,1);
+      INSERT dbo.RulesV2Versions(RuleId,Version,Name,ConfigJson,ConfigHash,CreatedBy)
+        SELECT 'test-direct',1,JSON_VALUE(ConfigJson,'$.name'),ConfigJson,ConfigHash,'admin'
+        FROM dbo.RulesV2LegacyReviews WHERE Id=@review;`);
+    await assert.rejects(direct.request().input('review',sql.UniqueIdentifier,current.reviewId)
+      .query("INSERT dbo.RulesV2LegacyCutovers(LegacyRuleId,TargetRuleId,ReviewId,AppliedBy) VALUES('legacyA','test-direct',@review,'admin')"),
+    error => [error,...(error.precedingErrors || [])].some(e => e.number === 54080));
+  } finally { await direct.rollback().catch(() => {}); }
   await sqlQuery("DELETE dbo.RulesV2LegacyActiveRuns WHERE LegacyRuleId='legacyA'");
   const taskCount = async () => (await sqlQuery('SELECT COUNT(*) n FROM dbo.PemsTaskInstances')).recordset[0].n;
   const tasksBefore = await taskCount();

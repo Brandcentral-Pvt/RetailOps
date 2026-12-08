@@ -16,6 +16,7 @@ test('legacy admission serializes with handoff across connections and holds thro
   let pool;
   try {
     await admin.request().query('CREATE DATABASE [' + database + '] COLLATE SQL_Latin1_General_CP1_CI_AS');
+    await admin.request().query('ALTER DATABASE [' + database + '] SET READ_COMMITTED_SNAPSHOT ON');
     pool = await new sql.ConnectionPool({ ...config, database }).connect();
     await pool.request().query(`
       CREATE TABLE dbo.Rulesets(Id varchar(50) PRIMARY KEY, IsActive bit);
@@ -26,7 +27,8 @@ test('legacy admission serializes with handoff across connections and holds thro
     `);
     async function withTransaction(fn) {
       const tx = new sql.Transaction(pool);
-      await tx.begin(sql.ISOLATION_LEVEL.SERIALIZABLE);
+      // Match the legacy worker's default isolation while the cutover uses SERIALIZABLE.
+      await tx.begin();
       try { const outcome = await fn(tx); await tx.commit(); return outcome; }
       catch (error) { await tx.rollback().catch(() => {}); throw error; }
     }
