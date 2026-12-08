@@ -35,6 +35,7 @@ export function makeRulesApi({ baseUrl = '/api', fetcher = (...args) => fetch(..
     list: (params, options) => page(rules, params, options),
     legacyList: (params, options) => page(legacy, params, options),
     legacyDetail: (id, options) => request(legacy + '/' + encode(id), options),
+    legacyHistory: (id, params, options) => page(legacy + '/' + encode(id) + '/history', params, options),
     compareLegacy: (id, body, options) => post(legacy + '/' + encode(id) + '/compare', body, options),
     migrateLegacy: (id, reviewId, options) => post(legacy + '/' + encode(id) + '/apply', { reviewId, confirm: true }, options),
     detail: (id, options) => request(rulePath(id), options),
