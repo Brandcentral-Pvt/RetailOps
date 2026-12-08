@@ -24,6 +24,8 @@ const v2listPage=req=>{
 };
 router.get('/rulesets-v2/legacy', authenticate, v2view, v2manage, v2run((req, actorId) =>
   v2.listLegacyRules({ actorId, ...v2page(req) })));
+router.get('/rulesets-v2/legacy/:id/history', authenticate, v2view, v2manage, v2run((req, actorId) =>
+  v2.listLegacyHistory({ actorId, legacyId: req.params.id, ...v2page(req) })));
 router.get('/rulesets-v2/legacy/:id', authenticate, v2view, v2manage, v2run((req, actorId) =>
   v2.getLegacyMapping({ actorId, legacyId: req.params.id })));
 router.post('/rulesets-v2/legacy/:id/compare', authenticate, v2view, v2manage, v2run((req, actorId) =>
