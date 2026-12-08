@@ -185,3 +185,13 @@ test('custom alert definitions and optional task alerts reject arbitrary deliver
     {...task,task:{...task.task,notifyOnMatch:false}}, {...task,task:{...task.task,recipientId:'other'}}
   ]) assert.throws(()=>normalize(input),{status:400});
 });
+
+test('extra daily metrics expose validated period totals and their comparison fields',()=>{
+  const {byKey}=require('../services/rulesV2/sources/registry');
+  for(const [source,field] of [['AMAZON_ADS','adsCpc'],['AMAZON_ADS','adsCostPerOrderChangePct'],
+    ['GMS_SALES','gmsOrderedRevenuePerUnit'],['GMS_SALES','gmsReturnsToShippedUnitsPctPrevious']]){
+    assert.equal(byKey.get(source).fields[field].type,'number');
+    assert.equal(normalize({...stock,action:'SEND_ALERT',source,window:{days:7},
+      condition:{field,operator:'gt',value:5}}).condition.field,field);
+  }
+});
