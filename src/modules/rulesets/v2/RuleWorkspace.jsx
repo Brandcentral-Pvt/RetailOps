@@ -26,7 +26,7 @@ function RuleIndex({ list, loading, error, page, search, onSearch, status, onSta
   const rules = list?.rules || [];
   const total = list?.pagination?.total ?? 0;
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  return <aside className="rs8-index" aria-label="Rule directory">
+  return <section className="rs8-index" aria-label="Rule directory">
     <div className="rs8-index-header">
       <div><h2>Saved rules</h2><p>{total.toLocaleString()} {search || status !== 'ALL' ? 'matching' : 'total'}</p></div>
       {canManage && <button type="button" onClick={onCreate} className="rs8-add" aria-label="Add rule"><Plus size={18}/></button>}
@@ -73,7 +73,7 @@ function RuleIndex({ list, loading, error, page, search, onSearch, status, onSta
     {canManage && <div className="rs8-index-footer">
       <button type="button" onClick={onArchive}>Legacy archive <ArrowUpRight size={14} aria-hidden="true"/></button>
     </div>}
-  </aside>;
+  </section>;
 }
 
 function RulePanel({ id, mode, schema, detail, loading, error, refresh, onSaved, onCancel, onEdit,
@@ -258,14 +258,14 @@ function UnifiedWorkspace({ hasPermission }) {
         onSearch={setSearch} status={status} onStatus={value => {setStatus(value);setPage(1);}}
         selectedId={ruleId} onOpen={openRule} onPage={setPage} onRetry={reload}
         canManage={canManage} onCreate={newRule} onArchive={archive}/>
-      <main className="rs8-canvas" aria-label="Rule workspace">
+      <section className="rs8-canvas" aria-label="Rule workspace">
         <RulePanel id={ruleId} mode={mode} schema={schema} detail={detail}
           error={detailError} loading={loadingDetail} refresh={reload} onSaved={done}
           onCancel={() => navigate(ruleId ? {rule: ruleId} : {})}
           onEdit={edit} onChanged={reload} onDenied={deny} onDirtyChange={setDirty}
           hasPermission={hasPermission} taskAction={taskAction}
           legacyId={params.get('legacy')} page={page} onArchive={archive}/>
-      </main>
+      </section>
     </div>
   </div>;
 }
