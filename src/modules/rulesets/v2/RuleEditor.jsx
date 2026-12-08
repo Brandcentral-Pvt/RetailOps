@@ -2,6 +2,8 @@ import React, {useEffect, useRef, useState} from 'react';
 import '../../../styles/rulesets-v2-editor.css';
 import ConditionEditor from './ConditionEditor';
 import RuleOptionPicker from './RuleOptionPicker';
+import {GroupedAssignments, TaskAssignmentPreview} from './RuleTaskAssignments';
+import RuleSellerSelect from './RuleSellerSelect';
 import {buildConfig, dateLimits, initialForm, sourceOptions} from './ruleEditorModel.mjs';
 import {revalidateWhenVisible} from './revalidateWhenVisible.mjs';
 
@@ -12,64 +14,39 @@ function evidenceFields(node) {
   return node.children ? node.children.flatMap(evidenceFields) : [node.field];
 }
 
-function assignmentProblem(seller) {
-  if (seller.reason === 'CANDIDATE_LIMIT') {
-    return 'Too many possible assignments for this seller to check. Set the intended employee and supervisor in the published task template.';
-  }
-  if (seller.status === 'AMBIGUOUS') {
-    return 'Several pairs qualify. Choose one employee and supervisor in the task template, or update seller ownership.';
-  }
-  return 'No eligible pair. Check the seller’s assigned employee, supervisor, task permissions and availability.';
-}
-
-function TaskAssignmentPreview({routing}) {
-  return <section aria-label="Task assignments">
-    <h4>Task assignments</h4>
-    {routing ? <>
-      <p>{routing.ready ? 'Every selected seller has one eligible employee and supervisor.' : 'Some sellers need an assignment change.'}{' '}
-        If a new match needs a task, RetailOps checks the assignment again when the rule runs.</p>
-      <div className="rs7-table-wrap" tabIndex={0} role="region" aria-label="Assignments by seller">
-        <table className="rs7-table"><caption className="rs7-sr-only">Assignments by seller</caption>
-          <thead><tr><th scope="col">Seller</th><th scope="col">Assigned employee</th><th scope="col">Reviewing supervisor</th></tr></thead>
-          <tbody>{routing.sellers.map(seller => <tr key={seller.sellerId}>
-            <th scope="row">{seller.sellerName}</th>
-            {seller.status === 'READY'
-              ? <><td>{seller.assignee.name}</td><td>{seller.reviewer.name}</td></>
-              : <td colSpan={2}>{assignmentProblem(seller)}</td>}
-          </tr>)}</tbody>
-        </table>
-      </div>
-    </> : <p>Assignment details are unavailable for this preview.</p>}
-  </section>;
-}
-
 export function RulePreviewResults({result,config,source}) {
   const fields = [...new Set(evidenceFields(config.condition))].filter(key => key in source.fields);
   const caption = result.endDate ? 'Report dates ' + result.startDate + ' to ' + result.endDate :
     result.asOfDate ? 'Snapshot date ' + result.asOfDate : 'Current stored data';
+  const grouped = config.action === 'CREATE_TASK' && config.sellerScope === 'ALL_ASSIGNED';
+  const products = rows => <div className="rs7-table-wrap" tabIndex={0} role="region" aria-label="Matching products">
+    <table className="rs7-table"><caption className="rs7-sr-only">Matching products</caption><thead><tr>
+      <th scope="col">ASIN</th><th scope="col">SKU</th><th scope="col">Seller</th><th scope="col">Condition values</th>
+    </tr></thead><tbody>{rows.map(row => <tr key={row.catalogId}>
+      <td>{row.asin || 'Unavailable'}</td><td>{row.sku || 'Unavailable'}</td><td>{row.sellerName || 'Unavailable'}</td>
+      <td>{fields.map(key => <div key={key}>{source.fields[key].label} · {row[key] == null || row[key] === '' ? 'Unavailable' : String(row[key])}</div>)}</td>
+    </tr>)}</tbody></table>
+  </div>;
   return <section className="rs7-section rs7-preview" aria-label="Preview results">
     <h3>Preview results</h3><p>{caption}</p>
     <dl className="rs7-counts">{counts.map(([key,name]) => <div key={key}><dt>{name}</dt><dd>{result[key]}</dd></div>)}</dl>
-    {result.sample.length > 0 ? <>
-      <p>Showing {result.sample.length} of {result.matched} matching products.</p>
-      <div className="rs7-table-wrap" tabIndex={0} role="region" aria-label="Matching products">
-        <table className="rs7-table"><caption className="rs7-sr-only">Matching products</caption><thead><tr>
-          <th scope="col">ASIN</th><th scope="col">SKU</th><th scope="col">Seller</th><th scope="col">Condition values</th>
-        </tr></thead><tbody>{result.sample.map(row => <tr key={row.catalogId}>
-          <td>{row.asin || 'Unavailable'}</td><td>{row.sku || 'Unavailable'}</td><td>{row.sellerName || 'Unavailable'}</td>
-          <td>{fields.map(key => <div key={key}>{source.fields[key].label} · {row[key] == null || row[key] === '' ? 'Unavailable' : String(row[key])}</div>)}</td>
-        </tr>)}</tbody></table>
-      </div>
-    </> : <p>{result.evaluated ? 'No products matched the conditions.' : 'No eligible products were found for these sellers.'}</p>}
-    {config.action === 'CREATE_TASK' && <TaskAssignmentPreview routing={result.taskRouting}/>}
+    {grouped ? <GroupedAssignments routing={result.taskRouting} sample={result.sample} renderProducts={products}/> : <>
+      {result.sample.length > 0 ? <><p>Showing {result.sample.length} of {result.matched} matching products.</p>{products(result.sample)}</>
+        : <p>{result.evaluated ? 'No products matched the conditions.' : 'No eligible products were found for these sellers.'}</p>}
+      {config.action === 'CREATE_TASK' && <TaskAssignmentPreview routing={result.taskRouting}/>}
+    </>}
   </section>;
 }
 
 const requestId = () => globalThis.crypto.randomUUID?.() ?? Array.from(
   globalThis.crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2,'0')).join('');
 
-export default function RuleEditor({schema, detail = null, api, onSaved, onCancel, onDenied}) {
-  const [form,setForm] = useState(() => initialForm(schema,detail?.draft.config));
+export default function RuleEditor({schema, detail = null, taskAction = false, api, onSaved, onCancel, onDenied}) {
+  const [form,setForm] = useState(() => {
+    const initial = initialForm(schema,detail?.draft.config);
+    if (taskAction && !detail && schema.actions.includes('CREATE_TASK')) initial.action = 'CREATE_TASK';
+    return initial;
+  });
   const [preview,setPreview] = useState(null);
   const [error,setError] = useState('');
   const [pending,setPending] = useState('');
@@ -179,8 +156,14 @@ export default function RuleEditor({schema, detail = null, api, onSaved, onCance
           </select></label>
         </div>
         {source.description && <details className="rs7-source-help"><summary>About this data</summary><p>{source.description}</p></details>}
-        <RuleOptionPicker label="Sellers" choose="Choose sellers" noun="seller" collection="sellers" load={api.sellers} selected={form.sellerIds}
-          max={schema.limits?.sellers ?? 100} onChange={ids=>change({sellerIds:ids})} onDenied={accessError}/>
+        {form.action === 'CREATE_TASK' && <label>Seller scope<select value={form.sellerScope}
+          onChange={event=>change({sellerScope:event.target.value})}>
+          <option value="ALL_ASSIGNED">All assigned sellers</option><option value="SELECTED">Selected sellers</option>
+        </select></label>}
+        {form.action === 'CREATE_TASK' && form.sellerScope === 'ALL_ASSIGNED'
+          ? <p>Each run uses current seller ownership. All brands on an assigned seller account belong to its employee.</p>
+          : <RuleSellerSelect api={api} ids={form.sellerIds} disabled={pending === 'save' || retry || stale}
+            maxCount={schema.limits?.sellers ?? 100} onChange={ids=>change({sellerIds:ids})} onDenied={accessError}/>}
         {source.temporal === 'window' && <div className="rs7-grid">
           <label>Reporting window (days)<input type="number" min="1" max="90" value={form.days} onChange={e=>change({days:e.target.value})}/></label>
           <label>End date (optional)<input type="date" max={dates.yesterday} value={form.endDate} onChange={e=>change({endDate:e.target.value})}/>

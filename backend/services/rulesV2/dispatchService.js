@@ -57,7 +57,7 @@ function makeDispatchService({ db, store, authorize, loadRule, loadVersion, port
           rule.published?.version !== input.expectedVersion) throw stale();
       const definition = rule.published.config;
       await definitionPortfolio(tx, user, definition, true);
-      if (config.kind === 'POST_SYNC' && (definition.source !== 'AMAZON_CATALOG' || definition.sellerIds.length !== 1)) {
+      if (config.kind === 'POST_SYNC' && (definition.source !== 'AMAZON_CATALOG' || definition.sellerIds?.length !== 1)) {
         throw invalid('Post-sync triggers require an Amazon catalog rule for exactly one seller.');
       }
       const slots = config.kind === 'SCHEDULE'

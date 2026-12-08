@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { legacySchema, verifyLegacyMigration } = require('./rs08MigrationAcceptance.cjs');
+const { verifyEmployeeGroups } = require('./ruleEmployeeGroups.sql.cjs');
 
 // The existing Tasks fixture starts with the production-shaped legacy tables,
 // users, seller ownership and supervisor membership used by the R4 acceptance suite.
@@ -201,6 +202,7 @@ async function verifyBuyBoxRuleRouting({ rules, studio, deps, calendar, query, a
   const row = (await pool.request().input('task', deps.sql.VarChar(50), linked[0].taskId)
     .query('SELECT AssignedTo, ReviewerId, Status FROM dbo.PemsTaskInstances WHERE Id=@task')).recordset[0];
   assert.deepEqual(row, { AssignedTo: route.assignee.id, ReviewerId: route.reviewer.id, Status: 'ASSIGNED' });
+  return template;
 }
 
 async function verifyAutomaticDispatch({ rules, sql, pool, deps, activeRule, tasks, permissions, calendars, multi }) {
@@ -273,10 +275,10 @@ async function verifyAutomaticDispatch({ rules, sql, pool, deps, activeRule, tas
   const enrollment = new Date(slot.getTime() - 60000);
   const scheduler = require('../services/rulesV2/service').makeService({ ...deps, dispatchClock: () => enrollment });
   const nextDate = new Date(slot.getTime() + 86400000).toISOString().slice(0, 10);
-  const configured = await scheduler.setDispatch({ ...target, input: { ...postSync, expectedGeneration: 1,
-    trigger: { kind: 'SCHEDULE', calendarId: utcCalendar.id, calendarRevision: 1, frequency: 'DAILY',
-      startDate: slot.toISOString().slice(0,10), endDate: nextDate, localTime: slot.toISOString().slice(11,16),
-      graceMinutes: 60, missedRun: 'SKIP' } } });
+  const trigger = { kind: 'SCHEDULE', calendarId: utcCalendar.id, calendarRevision: 1, frequency: 'DAILY',
+    startDate: slot.toISOString().slice(0,10), endDate: nextDate, localTime: slot.toISOString().slice(11,16),
+    graceMinutes: 60, missedRun: 'SKIP' };
+  const configured = await scheduler.setDispatch({ ...target, input: { ...postSync, expectedGeneration: 1, trigger } });
   assert.equal(configured.generation, 2);
   await assert.rejects(rules.stopDispatch({ ...target, input: { expectedGeneration: 1 } }), { status: 409 });
   const pending = await rules.listDispatch(target);
@@ -293,9 +295,10 @@ async function verifyAutomaticDispatch({ rules, sql, pool, deps, activeRule, tas
   assert.deepEqual(remaining.recordset.map(row => row.status).sort(), ['SKIPPED','SUCCEEDED']);
   await sync('s1', 'after-stop');
   assert.equal((await rules.tick()).processed, 0);
+  return { scheduler, trigger };
 }
 
-test('RS05/RS06 seller tasks use real routing, exact catalog scopes and transactional manual and automatic runs', {
+test('manual and scheduled rules create exact catalog tasks for selected sellers and current employee groups', {
   skip: process.env.ADS_SQL_SMOKE !== '1', timeout: 240000,
 }, async () => {
   const sql = require('mssql');
@@ -346,8 +349,9 @@ test('RS05/RS06 seller tasks use real routing, exact catalog scopes and transact
     };
     const deps = { sql, getPool: async () => pool, security: require('../services/sellerSecurity'),
       explicitSeller: require('../services/adsCanonicalScope').explicitSeller,
-      resolveAccessProfile: async row => ({ permissions: permissions[row.Id], role: { Name: row.RoleName },
-        assignedSellers: row.Id === 'worker' ? ['s1','s2'] : row.Id === 'peer' ? ['s1'] : [] }) };
+      resolveAccessProfile: async (row, tx) => ({ permissions: permissions[row.Id], role: { Name: row.RoleName },
+        assignedSellers: (await (tx || pool).request().input('user',sql.VarChar(50),row.Id)
+          .query('SELECT SellerId FROM dbo.UserSellers WHERE UserId=@user')).recordset.map(s => s.SellerId) }) };
     const studio = require('../services/tasks/coreService').makeCore(deps);
     const management = require('../services/tasks/managementR4').makeManagementR4(deps);
     const calendars = require('../services/tasks/r4BusinessCalendars').makeBusinessCalendars(deps);
@@ -364,7 +368,7 @@ test('RS05/RS06 seller tasks use real routing, exact catalog scopes and transact
     await verifyLegacyMigration({ rules, draft, sql, pool, permissions });
 
     async function activeRule(sellerIds, suffix, overrides = {}) {
-      const newConfig = { name: 'Stock exceptions ' + suffix, source: 'AMAZON_CATALOG', sellerIds,
+      const newConfig = { name: 'Stock exceptions ' + suffix, source: 'AMAZON_CATALOG', ...(sellerIds && {sellerIds}),
         condition: { field: 'stock', operator: 'eq', value: 0 }, action: 'CREATE_TASK',
         task: { templateVersionId: draft.id }, ...overrides };
       const rule = await rules.mutate({ actorId: 'admin', kind: 'CREATE',
@@ -439,8 +443,9 @@ test('RS05/RS06 seller tasks use real routing, exact catalog scopes and transact
     const retried = await execute('cannot-route-second-seller', multi);
     assert.deepEqual([retried.id, retried.status, retried.attempts], [failed.id, 'SUCCEEDED', 2]);
     assert.equal((await tasks()).length, 4);
-    await verifyAutomaticDispatch({ rules, sql, pool, deps, activeRule, tasks, permissions, calendars, multi });
-    await verifyBuyBoxRuleRouting({ rules, studio, deps, calendar, query, activeRule, pool });
+    const schedule = await verifyAutomaticDispatch({ rules, sql, pool, deps, activeRule, tasks, permissions, calendars, multi });
+    const buyBoxDefinition = await verifyBuyBoxRuleRouting({ rules, studio, deps, calendar, query, activeRule, pool });
+    await verifyEmployeeGroups({ rules, deps, studio, draft, buyBoxDefinition, schedule, permissions, query, activeRule });
   } finally {
     for (const flag of flags) {
       if (previous[flag] === undefined) delete process.env[flag];

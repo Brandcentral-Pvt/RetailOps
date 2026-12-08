@@ -2,7 +2,7 @@
 const routingPolicy=require('./r25RoutingPolicy');
 const r25Scope=require('./r25Scope');
 const {requireSharedMinimum}=require('./evidenceStorage');
-const {assertAssignmentRouting}=require('./assignmentRouting');
+const {assertAssignmentRouting,assertCurrentOwner}=require('./assignmentRouting');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
 const {scopedMatch,taskError}=require('./ruleTaskScope');
 
@@ -83,7 +83,8 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
     const row=(await tx.request().input('id',sql.VarChar(50),contracts.id(taskId)).query(`
       SELECT i.Id,i.TemplateId,i.ReplacementVersionId,i.ReplacementRevision,
         i.Status,i.ReviewStatus,i.AssignedTo,i.ReviewerId,i.Title,i.DueDate,i.Priority,
-        p.ConfigJson,p.ConfigHash,s.SubmittedAtUtc,JSON_VALUE(i.ViewDefinitionSnapshot,'$.ruleScope') AS RuleScope
+        p.ConfigJson,p.ConfigHash,s.SubmittedAtUtc,JSON_VALUE(i.ViewDefinitionSnapshot,'$.ruleScope') AS RuleScope,
+        JSON_VALUE(i.ViewDefinitionSnapshot,'$.employeeGrouped') AS EmployeeGrouped
       FROM dbo.PemsTaskInstances i WITH(UPDLOCK,HOLDLOCK)
       JOIN dbo.PemsR5BuyBoxPolicies p ON p.VersionId=i.ReplacementVersionId
       OUTER APPLY(SELECT TOP(1) SubmittedAtUtc FROM dbo.PemsR5BuyBoxSubmissions s
@@ -107,7 +108,11 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       assertTask(user,row,sellers,mode,dependencies);
       if(mode==='execute')access.assertPortfolio(user,sellers,{active:true});
     }
-    return {user,row,sellers};
+    const groupedRule=row.RuleScope==='true' && (row.EmployeeGrouped==='true' || sellers.length>1);
+    if(groupedRule && (mode!=='view'||!isManager(user))) {
+      await assertCurrentOwner(tx,sql,row.AssignedTo,sellers);
+    }
+    return {user,row,sellers,groupedRule};
   }
   async function revision(tx,row,actorId,from,to,action,details={}){
     const next=row.ReplacementRevision+1;
@@ -299,7 +304,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
     return {checked:scope.reduce((n,x)=>n+Number(x.eligible),0),reportedOrUnknown:candidates.length,source:'RETAILOPS_CATALOG_SIGNAL_ONLY'};
   }
   async function assign({actorId,requestId,expectedRevision,versionId,assigneeId,reviewerId,sellerIds,dueAtUtc}, scheduled=null){
-    assertAdmissionContext(scheduled,requestId);
+    assertAdmissionContext(scheduled,requestId,sellerIds);
     const cmd=contracts.command({requestId,expectedRevision});
     if(expectedRevision!==0)throw conflict('New assignments require revision zero.');
     versionId=contracts.id(versionId);assigneeId=contracts.id(assigneeId);
@@ -332,9 +337,14 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       if(receipt.replay)return receipt.replay;
       const catalogSchema=await affected.assertSchema(tx);
       const rulePins=scheduled?.kind==='RULE'?scheduled.catalog:null;
-      const request=tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(sellerIds));
-      if(rulePins)request.input('ruleItems',sql.NVarChar(sql.MAX),JSON.stringify(rulePins));
-      const catalog=config.catalogMonitoring&&!rulePins?[]:(await request.query(`
+      const catalog=[];
+      // A seller's approved merchants apply only to its own catalog items, including
+      // when several sellers share one employee task. Manual monitoring uses its usual portfolio.
+      const scopes=rulePins?sellerIds.map(id=>[id]):config.catalogMonitoring?[]:[sellerIds];
+      for(const sellersToRead of scopes){
+        const request=tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(sellersToRead));
+        if(rulePins)request.input('ruleItems',sql.NVarChar(sql.MAX),JSON.stringify(rulePins.filter(item=>item.sellerId===sellersToRead[0])));
+        const rows=(await request.query(`
         SELECT a.Id catalogId,a.SellerId sellerId,a.AsinCode asin,
           a.Brand brand, s.Marketplace marketplace,
           LEFT(CONVERT(nvarchar(max),a.AvailabilityStatus),200) availabilityStatus,TRY_CONVERT(decimal(18,2),a.CurrentPrice) currentPrice,
@@ -345,14 +355,16 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
           AND ${affected.indiaCatalogSql(catalogSchema,'a','s')}
           AND LEN(a.AsinCode)=10 AND a.AsinCode NOT LIKE '%[^A-Z0-9]%'
           ${rulePins?'AND '+scopedMatch:''}
-          ${rulePins?'AND ('+affected.catalogOfferWinSql(catalogSchema,'a',mapping.get(sellerIds[0])||[])+')=0':''}
+          ${rulePins?'AND ('+affected.catalogOfferWinSql(catalogSchema,'a',mapping.get(sellersToRead[0])||[])+')=0':''}
         ORDER BY a.SellerId,a.Id;`)).recordset;
+        for(const item of rows)catalog.push(item);
+      }
       if(rulePins && catalog.length!==rulePins.length)throw taskError('RULES_TASK_SCOPE_CHANGED','Each matched ASIN must be eligible and have a recorded competing Buy Box owner.');
       if(!config.catalogMonitoring&&!catalog.length)throw invalid('No eligible active mapped ASINs. Do not create an empty monitoring task.');
       if(catalog.length>2500)throw invalid('Monitoring exceeds 2500 eligible ASINs. Split the approved seller scope.');
       const taskId=generateId(),now=scheduled?new Date(scheduled.atUtc):new Date(),view=JSON.stringify({
         r4Renderer:'BUY_BOX_RECOVERY_V1',schemaVersion:1,versionId:v.Id,profileKey:'BUY_BOX_RECOVERY',
-        merchantPolicyHash:configRow.ConfigHash,offerContext:config.context,...(rulePins?{ruleScope:true}:{})
+        merchantPolicyHash:configRow.ConfigHash,offerContext:config.context,...(rulePins?{ruleScope:true}:{}),...(scheduled?.employeeGrouped?{employeeGrouped:true}:{})
       });
       await tx.request().input('tid',sql.VarChar(50),v.TemplateId)
         .input('version',sql.VarChar(50),v.Id).input('actor',sql.VarChar(50),manager.Id).query(`
@@ -437,11 +449,11 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
   async function workspace({actorId,taskId,page=1,limit=50,...raw}) {
     const p=pagination(page,limit);
     return transaction(null,async tx=>{
-      const {row,sellers}=await authorized(tx,actorId,taskId,'view');
+      const {row,sellers,groupedRule}=await authorized(tx,actorId,taskId,'view');
       const f=affected.scopedFilter(raw,sellers);
       const catalogSchema=await affected.assertSchema(tx);
-      const summary=await affected.summary(tx,sql,taskId,catalogSchema);
-      const {items,total}=await affected.read(tx,sql,taskId,f,{page:p,schema:catalogSchema});
+      const summary=await affected.summary(tx,sql,taskId,catalogSchema,groupedRule);
+      const {items,total}=await affected.read(tx,sql,taskId,f,{page:p,schema:catalogSchema,groupedRule});
       const names=await affected.sellerNames(tx,sql,taskId);
       const r=()=>tx.request().input('task',sql.VarChar(50),taskId);
       const submitted=(await r().query(`
@@ -490,7 +502,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
     if(!a.note||a.note.trim().length<5)
       throw invalid('A remark explaining the cause of the issue is required (minimum 5 characters).');
     return transaction('write',async tx=>{
-      const {user,row}=await authorized(tx,actorId,taskId,'execute');
+      const {user,row,groupedRule}=await authorized(tx,actorId,taskId,'execute');
       const receipt=await db.receipt(tx,'R5_ACTION',taskId,user.Id,cmd,a);
       if(receipt.replay)return receipt.replay;
       if(row.ReplacementRevision!==expectedRevision||row.Status!=='IN_PROGRESS')
@@ -498,7 +510,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       const catalogSchema=await affected.assertSchema(tx);
       const work=(await tx.request().input('task',sql.VarChar(50),taskId)
         .input('item',sql.VarChar(50),a.itemId).query(`
-        SELECT i.Outcome,${affected.visibleWorkSql(catalogSchema)} visible
+        SELECT i.Outcome,${affected.visibleWorkSql(catalogSchema,groupedRule)} visible
         FROM dbo.PemsR5BuyBoxItems i WITH(UPDLOCK,HOLDLOCK) ${affected.catalogJoin(catalogSchema)}
         WHERE i.TaskInstanceId=@task AND i.Id=@item;`)).recordset[0];
       if(!work)throw missing('Affected item not in your pinned portfolio.');
@@ -520,7 +532,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
     const transitions={ACCEPT:['ASSIGNED','ACCEPTED'],START:['ACCEPTED','IN_PROGRESS'],RESTART_REWORK:['REWORK','IN_PROGRESS']};
     if(!Object.hasOwn(transitions,action)&&action!=='SUBMIT')throw invalid('Unsupported R5 task command.');
     return transaction(action==='SUBMIT'?'admit':'write',async tx=>{
-      const {user,row}=await authorized(tx,actorId,taskId,'execute');
+      const {user,row,groupedRule}=await authorized(tx,actorId,taskId,'execute');
       const receipt=await db.receipt(tx,'R5_COMMAND',taskId,user.Id,cmd,{action});
       if(receipt.replay)return receipt.replay;
       if(row.ReplacementRevision!==expectedRevision)throw conflict('Task changed. Reload current revision.');
@@ -540,7 +552,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
           DECLARE @lastRework int=ISNULL((SELECT MAX(TaskRevision) FROM dbo.PemsR5WorkReviews
             WHERE TaskInstanceId=@task AND Decision='RETURN_REWORK'),0);
           SELECT i.Id,i.SellerId,i.Marketplace,i.CatalogId,i.AsinCode,i.MerchantIdsJson,
-            i.BaselineObservationId,i.Outcome,${affected.visibleWorkSql(catalogSchema)} visible,
+            i.BaselineObservationId,i.Outcome,${affected.visibleWorkSql(catalogSchema,groupedRule)} visible,
             CASE WHEN i.Outcome IN('OPEN','ESCALATED') AND ISNULL(a.TaskRevision,0)<=@lastRework THEN 1 ELSE 0 END needsAction,
             a.Id ActionId,a.SuspectedCause,a.EvidenceLevel,a.Disposition,a.Note,a.CaseReference
           FROM dbo.PemsR5BuyBoxItems i ${affected.catalogJoin(catalogSchema)}
@@ -674,10 +686,10 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
     if(requestedFilters!==undefined&&Object.keys(raw).length)throw invalid('Use one affected ASIN filter object.');
     const ids=affected.selection(itemIds);
     const exported=await transaction(null,async tx=>{
-      const {row,sellers}=await authorized(tx,actorId,taskId,'view');
+      const {row,sellers,groupedRule}=await authorized(tx,actorId,taskId,'view');
       const f=affected.scopedFilter(requestedFilters===undefined?raw:requestedFilters,sellers);
       const catalogSchema=await affected.assertSchema(tx);
-      const {items}=await affected.read(tx,sql,taskId,f,{ids,schema:catalogSchema});
+      const {items}=await affected.read(tx,sql,taskId,f,{ids,schema:catalogSchema,groupedRule});
       const names=(await tx.request().input('worker',sql.VarChar(50),row.AssignedTo).input('reviewer',sql.VarChar(50),row.ReviewerId).query(
         "SELECT Id id,NULLIF(LTRIM(RTRIM(CONCAT(FirstName,' ',LastName))),'') name FROM dbo.Users WHERE Id IN(@worker,@reviewer);")).recordset;
       return items.map(i=>({...i,assigneeName:names.find(n=>n.id===row.AssignedTo)?.name||null,reviewerName:names.find(n=>n.id===row.ReviewerId)?.name||null}));
@@ -692,14 +704,14 @@ async function bulkUpdateFromSheet({actorId,taskId,requestId,expectedRevision,fi
  const digest=createHash('sha256').update(fileBuffer).digest('hex');
  const parsed=require('./r5BulkWorkbook').parse(fileBuffer,fileName);
  return transaction('write',async tx=>{
-  const {user,row}=await authorized(tx,actorId,taskId,'execute');
+  const {user,row,groupedRule}=await authorized(tx,actorId,taskId,'execute');
   const receipt=await db.receipt(tx,'R5_BULK_UPDATE',taskId,user.Id,cmd,{digest});
   if(receipt.replay)return receipt.replay;
   if(row.ReplacementRevision!==expectedRevision||row.Status!=='IN_PROGRESS')
    throw conflict('Only current in-progress work can accept bulk updates.');
   const schema=await affected.assertSchema(tx);
   const items=(await tx.request().input('task',sql.VarChar(50),taskId).query(`
-   SELECT i.Id,i.AsinCode,i.SellerId,i.Outcome,${affected.visibleWorkSql(schema)} visible
+   SELECT i.Id,i.AsinCode,i.SellerId,i.Outcome,${affected.visibleWorkSql(schema,groupedRule)} visible
    FROM dbo.PemsR5BuyBoxItems i WITH(UPDLOCK,HOLDLOCK) ${affected.catalogJoin(schema)}
    WHERE i.TaskInstanceId=@task;`)).recordset;
   const byId=new Map(items.map(i=>[i.Id,i])),errors=[...parsed.errors],accepted=[];
@@ -717,7 +729,7 @@ async function bulkUpdateFromSheet({actorId,taskId,requestId,expectedRevision,fi
    next=await revision(tx,row,user.Id,row.Status,row.Status,'BULK_UPDATE',{updatedCount:accepted.length,errorCount:errors.length});
    await revokeWrite(tx,sql,taskId);
   }
-  const summary=await affected.summary(tx,sql,taskId,schema);
+  const summary=await affected.summary(tx,sql,taskId,schema,groupedRule);
   return db.putReceipt(tx,'R5_BULK_UPDATE',taskId,user.Id,cmd,receipt.payloadHash,{
    taskId,status:row.Status,revision:next,updatedCount:accepted.length,skippedCount:parsed.skipped,errorCount:errors.length,
    escalatedCount:0,remainingActions:summary.needsAction,errors:errors.sort((a,b)=>a.row-b.row)

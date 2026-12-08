@@ -699,5 +699,76 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     expect((await rows('SELECT MerchantIdsJson FROM dbo.PemsR5BuyBoxItems WHERE TaskInstanceId=@id',{id:mappedTask.id}))
       .map(row=>JSON.parse(row.MerchantIdsJson))).toEqual([['EXACTMERCH1']]);
   });
+  test('grouped rule tasks keep separate exact merchant policies and revoke whole-task access when either seller changes owner',async()=>{
+    const {issueRule}=require('../../services/tasks/r18AdmissionContext');
+    const {makePersistence}=require('../../services/tasks/corePersistence');
+    const db=makePersistence({sql,getPool:async()=>pool});
+    // Preserve inherited read visibility for both sellers even after the direct
+    // employee mapping changes. The task reader must independently check ownership.
+    const groupService=r5.makeBuyBoxR5({...deps(),explicitSeller:(user,id)=>{
+      if(user.Id==='worker'&&['s1','s2'].includes(id))return;
+      explicitSeller(user,id);
+    }});
+    await require('../../migrations/148_featured_offer_merchant').up(pool,sql);
+    await query("IF COL_LENGTH('dbo.Asins','BuyBoxes') IS NULL ALTER TABLE dbo.Asins ADD BuyBoxes nvarchar(max) NULL");
+    const draft=await studio.createDraft({actorId:'admin',...(version?{templateId:version.templateId}:{}),
+      requestId:'grouped-buybox-template',expectedRevision:0,definition:definition()});
+    const approved={...config(),merchantMappings:[
+      {sellerId:'s1',merchantIds:['STOREONE']},{sellerId:'s2',merchantIds:['STORETWO']}]};
+    await groupService.publish({actorId:'admin',versionId:draft.id,requestId:'grouped-buybox-publish',
+      expectedRevision:0,verification:approved});
+    const asin='B0GROUP001';
+    const items=['s1','s2'].map(sellerId=>({verdict:'MATCHED',sellerId,catalogId:'grouped-'+sellerId,asin}));
+    await query(`INSERT dbo.Asins(Id,SellerId,AsinCode,Brand,Status,SellerPauseOwned,FeaturedOfferMerchantId)
+      VALUES('grouped-s1','s1',@asin,N'Brand One','Active',0,'STORETWO'),
+            ('grouped-s2','s2',@asin,N'Brand Two','Active',0,'STORETWO')`,{asin});
+    const create=(matches=items)=>db.transaction(async tx=>{
+      const sellerIds=matches.map(i=>i.sellerId);
+      const context=issueRule(tx,{ruleId:'grouped-rule',runId:'grouped-run',versionId:draft.id,sellerIds,items:matches},
+        new Date().toISOString());
+      return groupService.assign({actorId:'admin',versionId:draft.id,assigneeId:'worker',reviewerId:'reviewer',
+        sellerIds,dueAtUtc:future(90),expectedRevision:0,requestId:context.requestId},context);
+    });
+    await expect(create()).rejects.toMatchObject({code:'RULES_TASK_SCOPE_CHANGED'});
+    // Each account's competing merchant happens to be the other account's own.
+    await query("UPDATE dbo.Asins SET FeaturedOfferMerchantId='STOREONE' WHERE Id='grouped-s2'");
+    const task=await create();
+    const single=await create([items[1]]);
+    const singleRequest={actorId:'worker',taskId:single.id};
+    expect((await groupService.workspace(singleRequest)).summary).toMatchObject({pinnedTotal:1,total:1});
+    const request={actorId:'worker',taskId:task.id};
+    expect(task.itemCount).toBe(2);
+    const pins=await rows("SELECT CatalogId,SellerId,MerchantIdsJson FROM dbo.PemsR5BuyBoxItems WHERE TaskInstanceId=@id ORDER BY SellerId",{id:task.id});
+    expect(pins.map(p=>[p.CatalogId,p.SellerId,JSON.parse(p.MerchantIdsJson)]))
+      .toEqual([['grouped-s1','s1',['STOREONE']],['grouped-s2','s2',['STORETWO']]]);
+    let revision=(await groupService.command(command('ACCEPT',task.revision,task.id))).revision;
+    revision=(await groupService.command(command('START',revision,task.id))).revision;
+    const initial=await groupService.workspace(request);
+    expect(initial.items.map(i=>[i.sellerId,i.asin])).toEqual([['s1',asin],['s2',asin]]);
+    await query("UPDATE dbo.Asins SET FeaturedOfferMerchantId='STORETWO' WHERE Id='grouped-s2'");
+    expect((await groupService.workspace(singleRequest)).summary).toMatchObject({pinnedTotal:1,total:0,verified:0});
+    const changed=await groupService.workspace(request);
+    expect(changed.summary).toMatchObject({pinnedTotal:2,total:1,verified:0});
+    expect(changed.items.map(i=>i.sellerId)).toEqual(['s1']);
+    expect((await groupService.exportWorkspace({...request,format:'json'})).data.map(i=>i.sellerId)).toEqual(['s1']);
+    await expect(groupService.action(action(initial.items[1].id,revision,task.id))).rejects.toHaveProperty('status',409);
+    await query("UPDATE dbo.Asins SET FeaturedOfferMerchantId=NULL,BuyBoxes=@boxes WHERE Id='grouped-s2'",
+      {boxes:JSON.stringify([{isBuyBoxWinner:true,sellerId:'STORETWO'}])});
+    expect((await groupService.workspace(request)).items.map(i=>i.sellerId)).toEqual(['s1']);
+    await query("UPDATE dbo.Asins SET FeaturedOfferMerchantId='A1WYWER0W24N8S' WHERE Id='grouped-s1'");
+    expect((await groupService.workspace(request)).summary).toMatchObject({total:0,pinnedTotal:2,verified:0});
+    expect((await groupService.command(command('SUBMIT',revision,task.id))).jobCount).toBe(0);
+    await query("DELETE dbo.UserSellers WHERE UserId='worker' AND SellerId='s2'");
+    try{
+      await expect(groupService.workspace(singleRequest)).rejects.toHaveProperty('status',403);
+      await expect(groupService.workspace(request)).rejects.toHaveProperty('status',403);
+      await expect(groupService.workspace({...request,actorId:'reviewer'})).rejects.toHaveProperty('status',403);
+      await expect(groupService.exportWorkspace({...request,format:'json'})).rejects.toHaveProperty('status',403);
+      await expect(groupService.itemHistory({...request,itemId:initial.items[0].id})).rejects.toHaveProperty('status',403);
+      expect((await groupService.workspace({...request,actorId:'admin'})).summary.pinnedTotal).toBe(2);
+    }finally{
+      await query("INSERT dbo.UserSellers(UserId,SellerId) VALUES('worker','s2')");
+    }
+  });
 });
 

@@ -212,3 +212,44 @@ test('canonical lookup limits only previews, shares actor reads and rechecks eac
   assert.deepEqual(availability,[['w1','supervisor'],['w2','supervisor'],['w1','supervisor']]);
   assert.deepEqual((await routes('multiple')).routes.map(p=>p.assigneeId),['w1','w2','w3']);
 });
+
+test('a grouped rule context binds the exact seller set and exact catalog identities, including identical ASINs across accounts',()=>{
+  const {tx}=fixture();
+  const {sellerId,...common}=args;
+  const other={...second,sellerId:'seller2',asin:first.asin};
+  const grouped={...common,sellerIds:['seller2','seller1'],items:[other,first]};
+  const context=issueRule(tx,grouped,'2026-12-04T11:00:00.000Z');
+  assert.deepEqual(context.sellerIds,['seller1','seller2']);
+  assert.equal(context.employeeGrouped,true);
+  assert.equal(issueRule(tx,{...common,sellerIds:[sellerId]},context.atUtc).employeeGrouped,true);
+  assert.equal(issueRule(tx,args,context.atUtc).employeeGrouped,false);
+  assert.deepEqual(context.catalog.map(i=>[i.sellerId,i.asin]),[['seller1',first.asin],['seller2',other.asin]]);
+  assert.equal(ruleScope({...grouped,sellerIds:['seller1','seller2'],items:[first,other]}).requestId,context.requestId);
+  assert.equal(ruleScope({...common,sellerIds:[sellerId]}).requestId,ruleScope(args).requestId);
+  assertAdmissionContext(context,context.requestId,['seller2','seller1']);
+  for(const bad of [['seller1'],['seller1','seller3'],['seller2','seller2']]) {
+    assert.throws(()=>assertAdmissionContext(context,context.requestId,bad),{status:400});
+  }
+  assert.throws(()=>ruleScope({...grouped,sellerIds:['seller1','seller2','no-matches']}),{code:'RULES_TASK_SCOPE_CHANGED'});
+  assert.throws(()=>ruleScope({...grouped,sellerIds:['seller1']}),{code:'RULES_TASK_SCOPE_CHANGED'});
+  assert.throws(()=>ruleScope({...grouped,sellerIds:Array.from({length:21},(_,i)=>'s'+i)}),{status:400});
+});
+
+test('group admissions consume transaction-bound unique pairs and reject unplanned, ambiguous and mixed supervisor scopes before a task is written',async()=>{
+  const firstPair={assigneeId:'employee',assigneeName:'Riya',reviewerId:'r1',reviewerName:'Nilesh'};
+  const secondPair={...firstPair,reviewerId:'r2'};
+  const eligible={seller1:[firstPair],seller2:[firstPair],other:[secondPair],ambiguous:[firstPair,secondPair],none:[]};
+  const {tx,api,calls}=fixture({routesForSeller:s=>eligible[s]});
+  const prepared=await api.prepare(tx,'manager','version');
+  const common={...args,sellerId:undefined,prepared};
+  await api.planRouting(tx,{actorId:'manager',versionId:'version',sellerIds:Object.keys(eligible),prepared});
+  const scope=['seller1','seller2'];
+  await api.admit(tx,{...common,sellerIds:scope,items:[first,{...second,sellerId:'seller2'}]});
+  assert.deepEqual(calls.find(c=>c?.input).input.sellerIds,scope);
+  for(const seller of ['other','ambiguous','none','never-planned']) {
+    await assert.rejects(api.admit(tx,{...common,sellerIds:['seller1',seller],items:[first,{...second,sellerId:seller}]}),
+      {code:'RULES_TASK_ROUTE_UNAVAILABLE'});
+  }
+  assert.equal(calls.filter(c=>c==='route').length,Object.keys(eligible).length);
+  assert.equal(calls.filter(c=>c?.input).length,1);
+});

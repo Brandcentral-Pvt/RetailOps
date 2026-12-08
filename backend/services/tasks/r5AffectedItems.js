@@ -51,8 +51,8 @@ async function assertSchema(tx){
 function uploadedPriceSql(schema,tableAlias){
  return schema?.UploadedPrice!=null?'TRY_CONVERT(decimal(18,2),'+tableAlias+'.UploadedPrice)':'CAST(NULL AS decimal(18,2))';
 }
-function catalogOfferWinSql(schema,alias,additionalMerchantIds){
- return featuredOfferWinSql(alias,{hasMerchantId:schema.FeaturedOfferMerchantId!=null,hasBuyBoxes:schema.BuyBoxes!=null,additionalMerchantIds});
+function catalogOfferWinSql(schema,alias,additionalMerchantIds,r5PinnedMerchants=false){
+ return featuredOfferWinSql(alias,{hasMerchantId:schema.FeaturedOfferMerchantId!=null,hasBuyBoxes:schema.BuyBoxes!=null,additionalMerchantIds,r5PinnedMerchants});
 }
 function indiaCatalogSql(schema,catalog,seller){
  const india=marketplaceSql(seller)+"='amazon.in'";
@@ -66,9 +66,9 @@ function catalogJoin(schema){
    "LEFT JOIN dbo.Asins catalog ON catalog.Id=catalogKey.Id AND "+indiaCatalogSql(schema,'catalog','catalogOwner');
 }
 // Ownership changes the current worklist without changing the durable pin or its proof.
-function visibleWorkSql(schema){
+function visibleWorkSql(schema,groupedRule=false){
  return "CASE WHEN (catalogOwner.Id IS NOT NULL AND COALESCE("+marketplaceSql('catalogOwner')+",'')<>'amazon.in') "+
-   "OR (catalogKey.Id IS NOT NULL AND catalog.Id IS NULL) OR ("+catalogOfferWinSql(schema,'catalog')+")=1 THEN 0 ELSE 1 END";
+   "OR (catalogKey.Id IS NOT NULL AND catalog.Id IS NULL) OR ("+catalogOfferWinSql(schema,'catalog',undefined,groupedRule)+")=1 THEN 0 ELSE 1 END";
 }
 function catalogText(schema,column){
  return schema?.[column]!=null?"NULLIF(CONVERT(nvarchar(max),catalog.["+column+"]),N'')":"CAST(NULL AS nvarchar(max))";
@@ -88,7 +88,7 @@ function dailyInventoryJoin(schema){
     AND reported.Asin=UPPER(LTRIM(RTRIM(i.AsinCode))) AND
       reported.Sku COLLATE Latin1_General_100_BIN2=LTRIM(RTRIM(catalog.Sku)) COLLATE Latin1_General_100_BIN2`;
 }
-const projection=(schema,includeHistory=false)=>[
+const projection=(schema,includeHistory=false,groupedRule=false)=>[
  "SELECT i.Id id,i.SellerId sellerId,i.CatalogId catalogId,i.AsinCode asin,COALESCE(NULLIF(LTRIM(RTRIM(c.Brand)),''),catalog.Brand) brand,i.Marketplace marketplace,i.Outcome outcome,",
  "COALESCE(NULLIF(LTRIM(RTRIM(catalogOwner.Name)),''),NULLIF(LTRIM(RTRIM(b.SellerName)),'')) sellerName,",
  "i.BaselineObservationId baselineObservationId,i.VerifiedProofId verifiedProofId,i.IncidentId incidentId,",
@@ -132,7 +132,7 @@ const projection=(schema,includeHistory=false)=>[
  "OUTER APPLY(SELECT TOP(1) * FROM dbo.PemsR5BuyBoxActions WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id ORDER BY TaskRevision DESC,Id DESC) a",
  "OUTER APPLY(SELECT TOP(1) * FROM dbo.PemsR5VerificationJobs WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id ORDER BY TaskRevision DESC,UpdatedAtUtc DESC,Id DESC) j",
  "OUTER APPLY(SELECT TOP(1) Reason FROM dbo.PemsR5Escalations WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id AND SubmissionId=j.SubmissionId ORDER BY CreatedAtUtc DESC,Id DESC) e",
- "WHERE i.TaskInstanceId=@task"+(includeHistory?'':" AND "+visibleWorkSql(schema)+"=1")
+ "WHERE i.TaskInstanceId=@task"+(includeHistory?'':" AND "+visibleWorkSql(schema,groupedRule)+"=1")
 ].join(' ');
 const where=[
  "(@sellerId='' OR sellerId=@sellerId)",
@@ -159,9 +159,9 @@ function shape(row){
  StockLevel:row.stockLevel,Availability:row.availability,Remarks:row.remarks,
  recoveryProofStatus:row.proofStatus,RecoveryProofStatus:row.proofStatus};
 }
-async function read(tx,sql,taskId,f,{page=null,ids=null,schema}={}){
+async function read(tx,sql,taskId,f,{page=null,ids=null,schema,groupedRule=false}={}){
  const history=['VERIFIED','EXCLUDED'].includes(f.outcome)||['VERIFIED','NOT_REQUIRED'].includes(f.proofStatus);
- const base=';WITH items AS ('+projection(schema,history)+') ';
+ const base=';WITH items AS ('+projection(schema,history,groupedRule)+') ';
  const q=()=>request(tx,sql,taskId,f,ids);
  if(page){
   const total=Number((await q().query(base+'SELECT COUNT_BIG(*) n FROM items WHERE '+where+';')).recordset[0].n);
@@ -173,9 +173,9 @@ async function read(tx,sql,taskId,f,{page=null,ids=null,schema}={}){
  if(ids&&(rows.length!==ids.length||rows.some(row=>!ids.includes(row.id))))throw invalid('Some selected ASINs no longer match this task and filters. Refresh and select again.');
  return {items:rows.map(shape),total:rows.length};
 }
-async function summary(tx,sql,taskId,schema){
+async function summary(tx,sql,taskId,schema,groupedRule=false){
  const r=(await tx.request().input('task',sql.VarChar(50),taskId).query(`
-   ;WITH items AS (${projection(schema)}), currentCounts AS (
+   ;WITH items AS (${projection(schema,false,groupedRule)}), currentCounts AS (
      SELECT COUNT_BIG(*) total,
        COUNT_BIG(CASE WHEN outcome='OPEN' THEN 1 END) openItems,
        COUNT_BIG(CASE WHEN needsAction=1 THEN 1 END) needsAction,

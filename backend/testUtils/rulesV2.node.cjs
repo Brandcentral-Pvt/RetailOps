@@ -41,3 +41,19 @@ test('lifecycle commands reject client-owned state and version hashes detect tam
  assert.throws(()=>l.command({requestId:'r1',expectedRevision:0,config:cfg,state:'ACTIVE'},'CREATE'),{status:400});
  assert.throws(()=>l.command({requestId:'r1',expectedRevision:1,config:cfg},'CREATE'),{status:400});
 });
+
+test('an employee-grouped task rule is explicit about dynamic scope and preserves old version hashes', () => {
+ const {hash, decode} = require('../services/rulesV2/lifecycle');
+ const base = {name:'Stock', source:'AMAZON_CATALOG', condition:leaf('stock','eq',0),
+   action:'CREATE_TASK', task:{templateVersionId:'v1'}};
+ const fixed = normalize({...base, sellerIds:['s2','s1']});
+ const original = {name:'Stock', source:'AMAZON_CATALOG', sellerIds:['s1','s2'], condition:base.condition, action:'CREATE_TASK', task:base.task};
+ assert.equal(hash(fixed), hash(original));
+ const dynamic = normalize({...base, sellerScope:'ALL_ASSIGNED'});
+ assert.deepEqual(decode({ConfigJson:JSON.stringify(dynamic), ConfigHash:hash(dynamic), Name:'Stock'}), dynamic);
+ assert.notEqual(hash(dynamic), hash(fixed));
+ for (const patch of [{sellerScope:'ALL_ASSIGNED',sellerIds:[]}, {sellerScope:'ALL_ASSIGNED',sellerIds:['s1']},
+   {sellerScope:'ALL_ASSIGNED', action:'REPORT', task:undefined}, {sellerScope:'ALL'}, {}]) {
+   assert.throws(() => normalize({...base,...patch}), {status:400});
+ }
+});

@@ -252,7 +252,11 @@ test('template-driven modal preserves worklist context and retries the exact act
  const calls=[];let update=null,revoked=false;
  const task={id:'task-1',profileKey:'BUY_BOX_RECOVERY',title:'Private scoped task 1',priority:'P2',status:'IN_PROGRESS',revision:3,dueAtUtc:'2026-12-04T12:00:00Z',assignedTo:'worker',reviewerId:'reviewer',versionId:'r5-v',verificationProviderEnabled:false};
  const activities=[{key:'ROW_21',title:'Buy Box analysis',instructions:'Check the exact intended seller offer.',required:true},{key:'ROW_23',title:'Support ticket',instructions:'Use the specialist case controls.',required:false}];
- const ruleItems=[{catalogId:'catalog-1',asin:'B012345678',sku:'Assigned product SKU'}];
+ const assignedSellers=[{id:'s1',name:'Seller 1'},{id:'s2',name:'Seller 2'}];
+ const ruleItems=[
+  {catalogId:'catalog-1',sellerId:'s1',sellerName:'Seller 1',brand:'Fion',asin:'B012345678',sku:'Assigned product SKU'},
+  {catalogId:'catalog-2',sellerId:'s2',sellerName:'Seller 2',brand:'Myli',asin:'B012345678',sku:'Second seller SKU'},
+ ];
  const reply=(route,data,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify({success:status===200,data,error:status===503?'Unknown save result':'Access denied'})});
  await page.route('**/api/tasks-workspace/detail/tasks/task-1/activities',route=>{
    const body=route.request().postDataJSON();calls.push(body);
@@ -260,7 +264,7 @@ test('template-driven modal preserves worklist context and retries the exact act
    update={id:'update-1',activityKey:body.activityKey,versionId:'r5-v',revision:1,taskRevision:body.taskRevision,status:body.status,note:body.note,actorId:'worker',createdAtUtc:'2026-12-04T08:00:00Z'};
    return reply(route,update);
  });
- await page.route('**/api/tasks-workspace/detail/tasks/task-1?*',route=>revoked?reply(route,null,403):reply(route,{task,mode:'employee',template:{id:'r5',versionId:'r5-v',version:1,sourceTaskId:'DLY-002',name:'Buy Box recovery'},sellers:[{id:'s1',name:'Seller 1'}],ruleItems,activities:activities.map(a=>({...a,update:a.key===update?.activityKey?update:null})),canUpdate:true,workflowAvailable:true}));
+ await page.route('**/api/tasks-workspace/detail/tasks/task-1?*',route=>revoked?reply(route,null,403):reply(route,{task,mode:'employee',template:{id:'r5',versionId:'r5-v',version:1,sourceTaskId:'DLY-002',name:'Buy Box recovery'},sellers:assignedSellers,ruleItems,activities:activities.map(a=>({...a,update:a.key===update?.activityKey?update:null})),canUpdate:true,workflowAvailable:true}));
  await page.route('**/api/tasks-workspace/r5/buy-box/tasks/task-1?*',route=>reply(route,{task,sellers:[{id:'s1',name:'Seller 1'}],summary:{total:0,openItems:0,verified:0,escalated:0,excluded:0},items:[],pagination:{total:0,page:1,limit:50},businessOutcome:'AWAITING_VERIFICATION',submitted:null,reviews:[],escalations:[]}));
  await page.goto('/tasks/my-day');
  const row=page.getByRole('row').filter({has:page.getByText('Private scoped task 1',{exact:true})});
@@ -268,7 +272,9 @@ test('template-driven modal preserves worklist context and retries the exact act
  const dialog=page.getByRole('dialog');
  await expect(dialog.getByText('Check the exact intended seller offer.',{exact:true})).toBeVisible();
  const products=dialog.getByRole('table',{name:'ASINs and SKUs assigned to this task'});
- await expect(products.getByRole('cell',{name:'B012345678'})).toBeVisible();
+ await expect(products.getByRole('cell',{name:'B012345678'})).toHaveCount(2);
+ await expect(products.getByRole('rowgroup').filter({hasText:'Seller 1 · Fion'})).toContainText('Assigned product SKU');
+ await expect(products.getByRole('rowgroup').filter({hasText:'Seller 2 · Myli'})).toContainText('Second seller SKU');
  await expect(products.getByRole('cell',{name:'Assigned product SKU'})).toBeVisible();
  await expect(page.getByTestId('r5-task-frame')).toBeAttached();
  await expect(dialog.getByText('Automatic recovery proof is unavailable')).toBeVisible();
@@ -390,7 +396,8 @@ test('R25 internal template selects team and resolves current supervisor without
  await page.getByRole('button',{name:'Create task',exact:true}).click();
  const modal=page.getByRole('dialog',{name:'Create task'});
  await modal.getByRole('combobox').nth(0).click();await page.getByText('Internal operations (v1)',{exact:true}).click();
- await modal.getByRole('combobox',{name:'Internal team'}).click();await page.getByText('Operations team',{exact:true}).click();
+ await modal.getByRole('combobox',{name:'Internal team'}).click();
+ await page.locator('.ant-select-dropdown:visible').getByText('Operations team',{exact:true}).click();
  await expect(modal.getByText('Team supervisor',{exact:true})).toBeVisible();
  await modal.locator('input[type="datetime-local"]').fill(new Date(Date.now()+86400000).toISOString().slice(0,16));
  await modal.getByRole('button',{name:'Create task',exact:true}).click();
@@ -499,7 +506,7 @@ test('R36 shared worklist renders names and scope for single-seller, group and i
  await page.setViewportSize({width:1600,height:960});
  await mock(page);await page.goto('/tasks/operations');
  const root=page.getByTestId('clean-task-management');
- const row=i=>root.getByRole('row').filter({has:root.getByText('Private scoped task '+i,{exact:true})});
+ const row=i=>root.getByRole('row').filter({has:page.getByText('Private scoped task '+i,{exact:true})});
  await expect(row(0).getByText('Seller 0',{exact:true})).toBeVisible();
  await expect(row(0).getByText('Assigned Manager',{exact:true})).toBeVisible();
  await expect(row(0).getByText('Review Supervisor',{exact:true})).toBeVisible();
@@ -514,6 +521,14 @@ test('R36 shared worklist renders names and scope for single-seller, group and i
 
 test('R37 Rulesets opens the same canonical task schedule store and requires current rule and task grants',async({page})=>{
  const s=await mock(page,{ruleAccess:true});
+ const template={id:'bb-v1',templateId:'bb',name:'Buy Box review',profileKey:'BUY_BOX_RECOVERY',version:1};
+ const json=(route,data)=>route.fulfill({status:200,json:{success:true,data}});
+ await page.route('**/api/tasks-workspace/r23/templates?*',r=>json(r,{templates:[template],pagination:{page:1,limit:25,total:1}}));
+ await page.route('**/api/tasks-workspace/core/templates/bb/versions/bb-v1',r=>json(r,{...template,status:'PUBLISHED',readiness:{policyComplete:true},definition:{
+  ...template,policy:{schedule:{frequency:'MANUAL',calendarId:'calendar'},assignment:{strategy:'SELLER_OWNER'},review:{routing:'SUPERVISOR'}}
+ }}));
+ await page.route('**/api/tasks-workspace/r4/calendars/calendar',r=>json(r,{id:'calendar',name:'Business days',revision:1,timeZone:'Asia/Kolkata',definition:{startLocal:'09:00',endLocal:'18:00'}}));
+ await page.route('**/api/tasks-workspace/r23/routing?*',r=>json(r,{routes:[{assigneeId:'worker',assigneeName:'Account owner',reviewerId:'reviewer',reviewerName:'Team lead'}]}));
  await page.route('**/api/rulesets?*',r=>r.fulfill({status:200,json:{success:true,data:[]}}));
  await page.route('**/api/rulesets',r=>r.fulfill({status:200,json:{success:true,data:[]}}));
  await page.route('**/api/tasks-workspace/r18/schedules/plans?*',r=>r.fulfill({status:200,json:{success:true,data:{plans:[{id:'rule-plan',profileKey:'BUY_BOX_RECOVERY',ruleName:'Daily Buy Box follow-up',ruleTrigger:'NO_OPEN_TASK',assigneeName:'Assigned employee',reviewerName:'Direct supervisor',state:'ACTIVE',pending:3,linked:1,blocked:0,missed:0,deferred:0,nextAtUtc:'2026-12-08T04:30:00Z'}],pagination:{page:1,limit:25,total:1}}}}));
@@ -525,6 +540,16 @@ test('R37 Rulesets opens the same canonical task schedule store and requires cur
  await expect(page.getByRole('button',{name:'Create task rule',exact:true})).toBeEnabled();
  await page.getByRole('button',{name:'Create task rule',exact:true}).click();
  await expect(page.getByRole('dialog',{name:'Create automatic task rule'})).toBeVisible();
- await expect.poll(()=>s.calls.some(c=>c.p==='/api/tasks-workspace/r23/templates')).toBe(true);
+ const editor=page.getByRole('dialog',{name:'Create automatic task rule'});
+ await editor.getByRole('combobox').first().click();
+ await page.getByText(/Buy Box review \/ BUY BOX RECOVERY/i).click();
+ const seller=editor.getByRole('combobox',{name:'Seller portfolio'});
+ await seller.fill('First page');
+ await page.getByRole('option',{name:/First page seller/}).click();
+ await seller.press('Escape');
+ await expect(editor.getByText('Account owner',{exact:true})).toBeVisible();
+ await expect(editor.getByText('Team lead',{exact:true})).toBeVisible();
+ await expect(editor.getByRole('searchbox')).toHaveCount(0);
+ expect(s.calls.some(c=>c.p==='/api/tasks-workspace/sellers'&&c.query.search==='First page')).toBe(true);
  expect(s.calls.some(c=>c.p==='/api/tasks-workspace/r18/schedules/plans'&&c.method==='POST')).toBe(false);
 });

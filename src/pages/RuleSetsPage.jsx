@@ -1,6 +1,6 @@
 import { Spinner } from '@/components/Spinner';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { TaskAutomationRules } from '../modules/tasks/pages/RecurringTasksPage';
 import { message } from 'antd';
@@ -913,7 +913,8 @@ export default function RuleSetsPage(){
  const canTaskRules=['rules_view','rules_manage','tasks_view','tasks_manage'].every(hasPermission);
  const openTaskRules=()=>setParams({view:'task-automation'});
  if(params.get('view')==='task-automation')return <div className="rulesets-page">
-  <div className="rulesets-toolbar"><div className="rulesets-toolbar__heading"><h2 className="rulesets-toolbar__title">Task automation rules</h2><p className="rulesets-toolbar__subtitle">Generate tasks from published workflows using the approved business calendar.</p></div><div className="rulesets-toolbar__right"><Button onClick={()=>setParams({})}>Rule workspace</Button><Button onClick={()=>setParams({view:'asin-rules'})}>ASIN rules</Button>{canTaskRules&&<Button onClick={()=>navigate('/tasks/operations')}>View generated tasks</Button>}</div></div>
+  <div className="rulesets-toolbar"><div className="rulesets-toolbar__heading"><h2 className="rulesets-toolbar__title">Task automation rules</h2><p className="rulesets-toolbar__subtitle">Group matching products by their assigned employee or schedule a published workflow for a fixed portfolio.</p></div><div className="rulesets-toolbar__right">{canTaskRules&&hasPermission('asinmanager_view')&&
+   <Link className="rs7-product-rule-link" to="?mode=new&action=create-tasks">Create product task rule</Link>}<Button onClick={()=>setParams({})}>Rule workspace</Button><Button onClick={()=>setParams({view:'asin-rules'})}>ASIN rules</Button>{canTaskRules&&<Button onClick={()=>navigate('/tasks/operations')}>View generated tasks</Button>}</div></div>
   {canTaskRules?<><Alert type="info" showIcon message="Connected to the Tasks module" description="These rules use the same approved schedules and task history as Tasks. Existing ASIN rule actions are not automatically migrated. Only supported conditions are available; external reports must already be configured where required."/><TaskAutomationRules/></>:<Alert type="error" showIcon message="Current rule and task management permissions required."/>}
  </div>;
  if(params.get('view')==='asin-rules')return <LegacyRulesets canTaskRules={canTaskRules} onTaskRules={openTaskRules} onWorkspace={()=>setParams({})}/>;

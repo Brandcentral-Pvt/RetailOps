@@ -31,6 +31,14 @@ const routingSellers = [
   {sellerId:'seller-4',sellerName:'Surat Retail',status:'UNAVAILABLE',reason:'CANDIDATE_LIMIT',assignee:null,reviewer:null},
 ];
 
+const dynamicRouting = {
+  ready:false, selectedSellerCount:5, evaluatedSellerCount:2,
+  groups:[{assignee:routingSellers[0].assignee,reviewer:routingSellers[0].reviewer,matched:3,sellers:[
+    {sellerId:'seller-1',sellerName:'Delhi Retail',matched:2},{sellerId:'seller-5',sellerName:'Kolkata Retail',matched:1},
+  ]}],
+  skippedSellers:[routingSellers[2],routingSellers[3],{...routingSellers[1],reason:'MERCHANT_MAPPING_MISSING'}],
+};
+
 async function mockApi(page, {manager=true, draft=false}={}) {
   const permissions = ['rules_view','asinmanager_view','tasks_view',...(manager ? ['rules_manage','tasks_manage'] : [])];
   const actor = {Id:'author',_id:'author',firstName:'Rule',lastName:'Operator',role:{name:manager ? 'admin' : 'brand_manager'},permissions};
@@ -65,10 +73,16 @@ async function mockApi(page, {manager=true, draft=false}={}) {
     }
     if (path.startsWith('/api/rulesets-v2/options/')) {
       const kind=path.split('/').pop();
-      const rows={sellers:routingSellers.map(row=>({id:row.sellerId,name:row.sellerName})),templates:[{id:'template-v2',name:'Restock check',version:2}],baselines:[{id:'price-v4',name:'India price policy',version:4}]}[kind];
-      return respond(paged(kind,rows));
+      let rows={sellers:state.directory || routingSellers.map(row=>({id:row.sellerId,name:row.sellerName})),templates:[{id:'template-v2',name:'Restock check',version:2}],baselines:[{id:'price-v4',name:'India price policy',version:4}]}[kind];
+      const search=(url.searchParams.get('search') || '').toLowerCase(), ids=url.searchParams.get('ids');
+      if(ids) rows=rows.filter(row=>ids.split(',').includes(row.id));
+      if(search) rows=rows.filter(row=>(row.name+' '+row.id).toLowerCase().includes(search));
+      const total=rows.length, limit=Number(url.searchParams.get('limit')||25), offset=(Number(url.searchParams.get('page')||1)-1)*limit;
+      return respond(paged(kind,rows.slice(offset,offset+limit),total));
     }
     if (path === '/api/rulesets-v2/preview') {
+      if(body.sellerScope==='ALL_ASSIGNED') return respond({...run,evaluated:4,matched:3,unmatched:1,unknown:0,
+        sample:[product,{...product,catalogId:'item-2',sku:'DELHI-200'}],taskRouting:dynamicRouting,...state.previewCounts});
       const sellers=routingSellers.filter(row=>body.sellerIds.includes(row.sellerId));
       return respond({...run,sample:[product],...state.previewCounts,
         ...(body.action==='CREATE_TASK' && {taskRouting:{ready:sellers.every(row=>row.status==='READY'), sellers}})});
@@ -103,8 +117,8 @@ async function mockApi(page, {manager=true, draft=false}={}) {
         if (state.failRun) {state.failRun=false;return respond(null,503);}
         return respond(run);
       }
-      if (suffix==='/runs/run-1') return respond(run);
-      if (suffix==='/runs/run-1/items') return respond(paged('items',[{...product,ordinal:1,verdict:'MATCHED',
+      if (suffix==='/runs/run-1') return respond({...run,...state.run});
+      if (suffix==='/runs/run-1/items') return respond(paged('items',state.items || [{...product,ordinal:1,verdict:'MATCHED',
         evidence:{stock:0,brand:'Acme'},taskId:manager ? 'task-1' : null,taskDisposition:manager ? 'CREATED' : null}]));
       if (suffix==='/trigger' && method==='GET') return respond({binding:state.binding,dispatchEnabled:true,ruleApprovalCurrent:true});
       if (suffix==='/trigger' && method==='PUT') {
@@ -161,9 +175,12 @@ test('desktop author chooses sellers, groups and a template, previews, and retri
   await expect(page.getByRole('link',{name:'Automatic task rules'})).toHaveAttribute('href',/view=task-automation/);
   await button(page,'Create rule').click();
   await page.getByLabel('Rule name').fill('Stock and brand review');
-  await button(page,'Choose sellers').click();
-  await page.getByRole('checkbox',{name:'Delhi Retail'}).check();
-  await button(page,'Close choices').click();
+  await page.getByLabel('Action',{exact:true}).selectOption('CREATE_TASK');
+  await page.getByLabel('Seller scope').selectOption('SELECTED');
+  const sellers=page.getByRole('combobox',{name:'Sellers',exact:true});
+  await sellers.fill('Delhi');
+  await page.getByRole('option',{name:/Delhi Retail/}).click();
+  await sellers.press('Escape');
   await page.getByLabel('Condition field').selectOption('stock');
   await page.getByLabel('Condition value').fill('0');
   await button(page,'Add group').click();
@@ -195,6 +212,114 @@ test('desktop author chooses sellers, groups and a template, previews, and retri
   expect(writes[0].config).toEqual({...config,name:'Stock and brand review',condition:{mode:'ALL',children:[
     {field:'stock',operator:'eq',value:0},{mode:'ANY',children:[{field:'brand',operator:'contains',value:'Acme'}]}]}});
   expect(requests(state,'/preview','POST')[0].body).toEqual(writes[0].config);
+});
+
+test('new employee tasks default to current ownership, group matches and show skipped sellers',async({page})=>{
+  const state=await mockApi(page);
+  await page.setViewportSize({width:390,height:844});
+  await page.goto('/rule-sets?view=task-automation');
+  const create=page.getByRole('link',{name:'Create product task rule'});
+  await expect(create).toHaveAttribute('href',/mode=new&action=create-tasks/);
+  await create.click();
+  await page.getByLabel('Rule name').fill('Assigned account stock checks');
+  await expect(page.getByLabel('Action',{exact:true})).toHaveValue('CREATE_TASK');
+  await expect(page.getByLabel('Seller scope')).toHaveValue('ALL_ASSIGNED');
+  await expect(page.getByRole('combobox',{name:'Sellers',exact:true})).toHaveCount(0);
+  await page.getByLabel('Condition field').selectOption('stock');
+  await page.getByLabel('Condition value').fill('0');
+  await button(page,'Choose task template').click();
+  await page.getByRole('radio',{name:'Restock check (version 2)'}).click();
+  await button(page,'Preview matches').click();
+  const assignments=page.getByRole('region',{name:'Task assignments'});
+  await expect(assignments).toContainText('Evaluated 2 of 5 sellers in scope.');
+  await expect(assignments).toContainText('Add this seller’s merchant IDs to the Buy Box task template.');
+  await expect(assignments).toContainText('Several pairs qualify.');
+  await expect(assignments).toContainText('Too many possible assignments');
+  const group=assignments.locator('details');
+  await expect(group.locator('summary')).toHaveText('Asha Patel · Supervisor Mira Shah · 2 sellers · 3 matching rows');
+  await group.locator('summary').click();
+  await expect(group).toContainText('Kolkata Retail · 1 matching row');
+  await expect(group).toContainText('Delhi Retail · 2 matching rows');
+  await expect(group).toContainText('Showing 2 of 3 matching rows');
+  await expect(group.getByRole('row',{name:/DELHI-200/})).toContainText(asin);
+  await fitsViewport(page);
+  await checkAccessibility(page);
+  await button(page,'Save draft').click();
+  await expect(page.getByRole('heading',{name:'Assigned account stock checks'})).toBeVisible();
+  const submitted=requests(state,'/rules','POST')[0].body.config;
+  expect(submitted.sellerScope).toBe('ALL_ASSIGNED');
+  expect(submitted).not.toHaveProperty('sellerIds');
+  expect(requests(state,'/preview','POST')[0].body).toEqual(submitted);
+  await expect(page.getByText('All assigned sellers',{exact:true})).toBeVisible();
+});
+
+test('direct product task creation requires the task action in the current schema',async({page})=>{
+  await mockApi(page);
+  await page.route('**/api/rulesets-v2/schema',route=>route.fulfill({json:{success:true,data:{...schema,actions:['REPORT']}}}));
+  await page.goto('/rule-sets?mode=new&action=create-tasks');
+  await expect(page.getByRole('heading',{name:'Rule access unavailable'})).toBeVisible();
+  await expect(button(page,'Save draft')).toHaveCount(0);
+});
+
+test('run results preserve skipped-seller reasons when all sellers were skipped',async({page})=>{
+  const state=await mockApi(page);
+  state.run={evaluated:0,matched:0,unmatched:0,unknown:0,metadata:{source:'STORED_CATALOG',
+    taskRouting:{selectedSellerCount:3,evaluatedSellerCount:0,skippedSellers:dynamicRouting.skippedSellers}}};
+  state.items=[];
+  await page.goto('/rule-sets?rule=rule-1');
+  await button(page,'Runs').click();
+  await button(page,'View results').click();
+  const coverage=page.getByRole('region',{name:'Seller coverage'});
+  await expect(coverage).toContainText('Evaluated 0 of 3 sellers in scope.');
+  await expect(coverage).toContainText('Mumbai Retail · Add this seller’s merchant IDs');
+  await expect(coverage).toContainText('Pune Retail · Several pairs qualify.');
+  await expect(coverage).toContainText('Surat Retail · Too many possible assignments');
+});
+
+test('managers can identify reused tasks that need their employee or supervisor reviewed',async({page})=>{
+  const state=await mockApi(page);
+  state.run={metadata:{source:'STORED_CATALOG',taskRouting:{selectedSellerCount:2,evaluatedSellerCount:2,skippedSellers:[],
+    assignmentChanges:[{sellerId:'seller-1',taskId:'existing-task-123',matched:2},{sellerId:'seller-2',taskId:'existing-task-456',matched:1}]}}};
+  await page.goto('/rule-sets?rule=rule-1');
+  await button(page,'Runs').click();
+  await button(page,'View results').click();
+  const changes=page.getByRole('region',{name:'Seller coverage'}).locator('details');
+  await expect(changes.locator('summary')).toHaveText('Seller assignments to review (2)');
+  await changes.locator('summary').click();
+  await expect(changes).toContainText('Their matching items are already attached to the tasks listed below.');
+  await expect(changes.getByText(/Task existing-task-123/)).toHaveText('Delhi Retail · Task existing-task-123 · 2 matches need review');
+  await expect(changes.getByText(/Task existing-task-456/)).toHaveText('Mumbai Retail · Task existing-task-456 · 1 match needs review');
+  expect(state.calls.filter(call=>call.method!=='GET')).toEqual([]);
+});
+
+test('seller multiselect searches, pages, selects and removes with the keyboard',async({page})=>{
+  const state=await mockApi(page);
+  state.directory=[...routingSellers.map(row=>({id:row.sellerId,name:row.sellerName})),
+    ...Array.from({length:48},(_,i)=>({id:'extra-'+i,name:'Extra seller '+i}))];
+  await page.goto('/rule-sets?rule=rule-1&mode=edit');
+  const picker=page.getByRole('combobox',{name:'Sellers',exact:true});
+  await expect(page.getByLabel('Seller scope')).toHaveValue('SELECTED');
+  await expect(page.locator('.rs7-seller-select')).toContainText('Delhi Retail');
+  await picker.click();
+  await expect(button(page,'Next seller page')).toBeEnabled();
+  await picker.press('PageDown');
+  await expect(page.getByRole('option',{name:/Extra seller 47/})).toBeVisible();
+  await picker.fill('mumbai');
+  await expect(page.getByRole('option',{name:/Mumbai Retail/})).toBeVisible();
+  await expect.poll(()=>requests(state,'/options/sellers','GET').some(call=>call.query.search==='mumbai'&&call.query.page==='1')).toBe(true);
+  await page.getByRole('option',{name:/Mumbai Retail/}).click();
+  await picker.press('Escape');
+  await expect(page.locator('.rs7-seller-select')).toContainText('Mumbai Retail');
+  await picker.press('Backspace');
+  await expect(page.locator('.rs7-seller-select')).not.toContainText('Mumbai Retail');
+  await picker.fill('pune');
+  await expect(page.getByRole('option',{name:/Pune Retail/})).toBeVisible();
+  await picker.press('ArrowDown');
+  await picker.press('Enter');
+  await picker.press('Escape');
+  await button(page,'Save draft').click();
+  await expect(page.getByRole('heading',{name:fixtureName})).toBeVisible();
+  expect(requests(state,'/draft','POST')[0].body.config.sellerIds).toEqual(['seller-1','seller-3']);
 });
 
 test('saved versions show current assignment for each selected seller even without matching products',async({page})=>{
@@ -464,7 +589,7 @@ test('mobile list, editor and run evidence fit the viewport and support keyboard
   await expect(page.getByRole('heading',{name:fixtureName})).toBeVisible();
   await button(page,'Edit draft').click();
   await expect(page.getByLabel('Rule name')).toHaveValue(fixtureName);
-  await expect(page.getByRole('list',{name:'Selected sellers'})).toContainText('Delhi Retail');
+  await expect(page.locator('.rs7-seller-select')).toContainText('Delhi Retail');
   await fitsViewport(page);
   await checkAccessibility(page);
   await page.getByLabel('Rule name').fill('Edited stock review');

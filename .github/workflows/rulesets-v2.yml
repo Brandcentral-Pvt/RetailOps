@@ -34,7 +34,12 @@ on:
       - 'backend/migrations/153_rules_v2_legacy_cutover.js'
       - 'backend/testUtils/rulesV2*.cjs'
       - 'backend/testUtils/rs08MigrationAcceptance.cjs'
+      - 'backend/testUtils/ruleEmployeeGroups.sql.cjs'
       - 'src/modules/rulesets/v2/**'
+      - 'src/modules/tasks/components/RuleTaskProducts.jsx'
+      - 'src/modules/tasks/components/TaskDetailModal.jsx'
+      - 'src/modules/tasks/components/TaskWorkspaceUi.jsx'
+      - 'src/modules/tasks/pages/RecurringTasksPage.jsx'
       - 'src/pages/RuleSetsPage.jsx'
       - 'src/pages/RulesetBuilderPage.jsx'
       - 'src/styles/rulesets.css'
@@ -104,7 +109,7 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: npx playwright test tests/rulesets-v2-workspace.spec.js tests/rulesets-v2-migration.spec.js tests/rule-sets.spec.js
-      - run: npx playwright test tests/tasks-r19-clean-workspace.spec.js --grep 'R37 Rulesets' --output=test-results-task-handoff
+      - run: npx playwright test tests/tasks-r19-clean-workspace.spec.js --grep 'R37 Rulesets|template-driven modal preserves worklist context' --output=test-results-task-handoff
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -50,3 +50,10 @@ test('ineligible calendar, invalid Gregorian dates, late starts and invalid cade
   assert.throws(()=>approvalPayload(rule,null,form,calendar,{...allowed,canSchedule:false}),/available/);
   assert.throws(()=>approvalPayload(rule,null,form,{...calendar,revision:0},allowed),/available business calendar/);
 });
+
+test('dynamic ownership supports schedules and excludes a single seller sync trigger', () => {
+  const dynamic = {...rule,published:{...rule.published,config:{source:'AMAZON_CATALOG',sellerScope:'ALL_ASSIGNED'}}};
+  const canUseSync = supportsSellerSync(dynamic,capabilities);
+  assert.equal(canUseSync,false);
+  assert.equal(approvalPayload(dynamic,null,form,calendar,{canSchedule:true,canUseSync}).trigger.kind,'SCHEDULE');
+});

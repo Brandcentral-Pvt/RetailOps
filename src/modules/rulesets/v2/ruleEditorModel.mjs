@@ -27,6 +27,7 @@ export function initialForm(schema, config) {
   return {
     ...sourceOptions(config?.source ?? schema.sources[0]?.key ?? ''),
     name: config?.name ?? '', sellerIds: [...(config?.sellerIds ?? [])],
+    sellerScope: config ? (config.sellerScope ?? 'SELECTED') : 'ALL_ASSIGNED',
     action: config?.action || 'REPORT', templateVersionId: config?.task?.templateVersionId ?? '',
     ...(config?.condition ? { condition: conditionRow(config.condition) } : {}),
     ...(config?.window ? { days: config.window.days, endDate: config.window.endDate ?? '' } : {}),
@@ -63,10 +64,11 @@ export function buildConfig(form, schema, now = Date.now()) {
   const name = form.name.trim();
   if (!name || name.length > 120 || /[\u0000-\u001f]/.test(name)) throw new Error('Enter a rule name of 1 to 120 characters.');
   const limit = schema.limits?.sellers ?? 100;
-  if (!form.sellerIds.length || form.sellerIds.length > limit || new Set(form.sellerIds).size !== form.sellerIds.length) {
+  const allAssigned = form.action === 'CREATE_TASK' && form.sellerScope === 'ALL_ASSIGNED';
+  if (!allAssigned && (!form.sellerIds.length || form.sellerIds.length > limit || new Set(form.sellerIds).size !== form.sellerIds.length)) {
     throw new Error('Select between 1 and ' + limit + ' sellers.');
   }
-  if (!form.sellerIds.every(validId)) throw new Error('Select explicit sellers from the available choices.');
+  if (!allAssigned && !form.sellerIds.every(validId)) throw new Error('Select explicit sellers from the available choices.');
   if (sizeOf(form.condition) > 100) throw new Error('Use up to 100 conditions and groups in total.');
   function encode(node, depth) {
     if (depth > 5) throw new Error('A group can be nested up to five levels deep.');
@@ -96,7 +98,8 @@ export function buildConfig(form, schema, now = Date.now()) {
     return out;
   }
   if (!schema.actions.includes(form.action)) throw new Error('Choose an available action.');
-  const config = { name, source: source.key, sellerIds: [...form.sellerIds].sort(), condition: encode(form.condition, 0), action: form.action };
+  const config = { name, source: source.key, ...(allAssigned ? { sellerScope:'ALL_ASSIGNED' } : { sellerIds: [...form.sellerIds].sort() }),
+    condition: encode(form.condition, 0), action: form.action };
   const { today, yesterday } = dateLimits(now);
   if (source.temporal === 'window') {
     config.window = { days: dayCount(form.days, 1, 90, 'the reporting window') };
