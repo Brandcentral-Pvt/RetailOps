@@ -123,7 +123,7 @@ function ScheduleFields({ form, setForm, api, savedCalendar, onAccessDenied }) {
   </>;
 }
 
-function TriggerForm({ api, rule, binding, capabilities, canSchedule, canUseSync, onReview, onCancel, onAccessDenied }) {
+function TriggerForm({ api, rule, binding, canSchedule, canUseSync, onReview, onCancel, onAccessDenied }) {
   const initial = binding?.config;
   const [form, setForm] = useState(() => {
     const draft = newTriggerForm(initial, canUseSync);
@@ -266,7 +266,7 @@ function TriggerPanel({ rule, schema, api, onAccessDenied, onRuleChanged, canSch
         {binding?.enabled && <button type="button" onClick={() => { setEditing(null); setConfirmation({ kind: 'stop', payload: { expectedGeneration: binding.generation } }); setError(''); setFeedback(''); }}>Stop trigger</button>}
       </div>}
       {editing && !changed && <div hidden={Boolean(confirmation)}>
-        <TriggerForm rule={rule} binding={binding} capabilities={capabilities} api={api} canSchedule={schedule} canUseSync={sync}
+        <TriggerForm rule={rule} binding={binding} api={api} canSchedule={schedule} canUseSync={sync}
           onAccessDenied={onAccessDenied} onReview={setConfirmation} onCancel={() => setEditing(null)}/>
       </div>}
       {confirmation && !changed && <div className="rs7-confirm" role="group" aria-label={confirmation.kind === 'stop' ? 'Confirm stop' : 'Confirm trigger approval'}>

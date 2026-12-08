@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { RuleHistory, RuleRuns, RunResult } from './RuleActivity';
+import RuleTrigger from './RuleTrigger';
 import { allowedCommands, statusLabel } from './ruleDetailModel.mjs';
 import RuleVersionSummary from './RuleVersionSummary';
 import { RulePreviewResults } from './RuleEditor';
@@ -83,7 +84,7 @@ function VersionOverview({ rule, schema, sellerNames, templateNames, api, onDeni
   </section>;
 }
 
-export default function RuleDetail({ rule, schema, canManage, api, onEdit, onChanged, onDenied, children,
+export default function RuleDetail({ rule, schema, canManage, api, onEdit, onChanged, onDenied, canSchedule,
   sellerNames, templateNames }) {
   const overviewRef = useRef(null);
   const runsRef = useRef(null);
@@ -105,10 +106,10 @@ export default function RuleDetail({ rule, schema, canManage, api, onEdit, onCha
   }, [onDenied]);
 
   useEffect(() => () => commandController.current?.abort(), []);
-  const openRun = useCallback(id => {
+  function openRun(id) {
     setRunId(id);
     runsRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
-  }, []);
+  }
 
   function prepare(kind, retryBody) {
     if (!canManage || busy || pending) return;
@@ -159,7 +160,7 @@ export default function RuleDetail({ rule, schema, canManage, api, onEdit, onCha
   }
 
   if (denied) return <p role="alert" className="rs7-error">You no longer have access to this rule.</p>;
-  const sections = ['Overview', ...(children && canManage ? ['Automation'] : []), 'Runs', 'Change history'];
+  const sections = ['Overview', ...(schema.automaticDispatch && canManage ? ['Automation'] : []), 'Runs', 'Change history'];
   const commands = allowedCommands(rule);
   const primary = commands.includes('publish') ? 'publish' : commands.includes('activate') ? 'activate' : commands.includes('run') ? 'run' : null;
   const published = rule.published;
@@ -207,8 +208,9 @@ export default function RuleDetail({ rule, schema, canManage, api, onEdit, onCha
       <VersionOverview rule={rule} schema={schema} sellerNames={sellerNames} templateNames={templateNames}
         api={api} onDenied={clearPrivate}/>
     </div>
-    {children && canManage && <div className="rs8-section" ref={automationRef} aria-label="Automation section">
-      {typeof children === 'function' ? children(openRun) : children}
+    {schema.automaticDispatch && canManage && <div className="rs8-section" ref={automationRef} aria-label="Automation section">
+      <RuleTrigger rule={rule} schema={schema} api={api} canSchedule={canSchedule}
+        onAccessDenied={clearPrivate} onOpenRun={openRun} onRuleChanged={onChanged}/>
     </div>}
     <div className="rs8-section" ref={runsRef} aria-label="Runs section">
       {runId ? <RunResult key={runId} rule={rule} runId={runId} schema={schema} api={api}

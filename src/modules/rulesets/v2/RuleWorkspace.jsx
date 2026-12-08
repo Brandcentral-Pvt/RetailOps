@@ -9,7 +9,6 @@ import { RULE_STARTERS, starterForQuery, starterQuery } from './ruleExperience.m
 import LegacyMigrationWorkspace from './LegacyMigrationWorkspace';
 import RuleDetail from './RuleDetail';
 import RuleEditor from './RuleEditor';
-import RuleTrigger from './RuleTrigger';
 import '../../../styles/rulesets-v2.css';
 import '../../../styles/rulesets-v2-workspace.css';
 import '../../../styles/rulesets-v2-experience.css';
@@ -91,16 +90,17 @@ function RuleIndex({ list, loading, error, page, search, onSearch, status, onSta
     {!error && loading && <p role="status" className="rs8-index-message">Loading saved rules…</p>}
     {!error && !loading && <div className="rs8-index-scroll">
       {rules.length ? <ul className="rs8-rule-list">
-        {rules.map(rule => <li key={rule.id} className={selectedId === rule.id ? 'rs8-rule-selected' : ''}>
+        {rules.map(rule => <li key={rule.id} className={'rs16-rule-card' + (selectedId === rule.id ? ' rs8-rule-selected' : '')}>
           <Link to={'?rule=' + encodeURIComponent(rule.id)}
-            aria-label={rule.name} aria-current={selectedId === rule.id ? 'page' : undefined}
+            aria-current={selectedId === rule.id ? 'page' : undefined}
             onClick={event => {
               if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
               event.preventDefault(); onOpen(rule.id);
             }}
             className="rs8-rule-link rs16-rule-entry">
             <div className="rs16-entry-title"><span>{rule.name}</span><ChevronRight size={15} aria-hidden="true"/></div>
-            <div className="rs8-rule-meta">
+          </Link>
+          <div className="rs8-rule-meta">
               <span className={'rs7-status rs7-status-' + rule.state.toLowerCase()}>{statusLabel(rule.state)}</span>
               <span>{actionName(rule.action)}</span>
             </div>
@@ -112,7 +112,6 @@ function RuleIndex({ list, loading, error, page, search, onSearch, status, onSta
               <span>{ruleTime(rule.updatedAtUtc)}</span></div>
             {rule.needsPublication && rule.publishedVersion != null &&
               <p className="rs8-pending-publication">Draft v{rule.draftVersion} needs publication</p>}
-          </Link>
         </li>)}
       </ul> : <div className="rs8-empty"><ClipboardList size={24} aria-hidden="true"/>
         <strong>No rules found</strong>
@@ -142,12 +141,13 @@ function WorkspaceHome({ schema, canManage, onCreateAction }) {
       <div className="rs16-starters">
         {RULE_STARTERS.filter(item => schema.actions.includes(item.action)).map(item => {
           const Icon = starterIcons[item.action];
-          return <button type="button" key={item.action} aria-label={item.label}
-            className="rs16-starter" onClick={() => onCreateAction(item.action)}>
+          return <div key={item.action} className="rs16-starter">
             <Icon size={20} aria-hidden="true"/>
-            <span><strong>{item.label}</strong><small>{item.description}</small></span>
+            <div className="rs18-starter-copy"><button type="button" aria-describedby={'rs18-start-'+item.action}
+              onClick={() => onCreateAction(item.action)}><strong>{item.label}</strong></button>
+              <small id={'rs18-start-'+item.action}>{item.description}</small></div>
             <ChevronRight size={16} aria-hidden="true"/>
-          </button>;
+          </div>;
         })}
       </div>
       <p className="rs16-home-note">A draft does not create tasks or alerts. Preview and publish it before activation.</p>
@@ -188,11 +188,7 @@ function RulePanel({ id, mode, schema, detail, loading, error, refresh, onSaved,
   return <div className="rs8-work-area">
     {error && <p className="rs7-note" role="status">Current rule information could not be refreshed. Retry before changing this rule.</p>}
     <RuleDetail key={id} rule={detail} schema={schema} api={api} canManage={canManage}
-      onEdit={onEdit} onChanged={onChanged} onDenied={onDenied}>
-      {onOpenRun => <RuleTrigger rule={detail} schema={schema} api={api}
-        canSchedule={hasPermission('tasks_manage')} onAccessDenied={onDenied}
-        onOpenRun={onOpenRun} onRuleChanged={onChanged}/>}
-    </RuleDetail>
+      onEdit={onEdit} onChanged={onChanged} onDenied={onDenied} canSchedule={hasPermission('tasks_manage')}/>
   </div>;
 }
 
@@ -216,12 +212,9 @@ function UnifiedWorkspace({ hasPermission }) {
   const [sort, setSort] = useState('RECENT');
   const [delayedSearch, setDelayedSearch] = useState('');
   const [schema, setSchema] = useState(null);
-  const [list, setList] = useState(null);
-  const [detail, setDetail] = useState(null);
-  const [indexError, setIndexError] = useState(null);
-  const [detailError, setDetailError] = useState(null);
-  const [loadingList, setLoadingList] = useState(true);
-  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [listResult, setListResult] = useState(null);
+  const [detailResult, setDetailResult] = useState(null);
+  const [schemaError, setSchemaError] = useState(null);
   const [refresh, setRefresh] = useState(0);
   const [dirty, setDirty] = useState(false);
   const [denied, setDenied] = useState(false);
@@ -230,11 +223,19 @@ function UnifiedWorkspace({ hasPermission }) {
   const editingIdentity = useRef(null);
   const readAllowed = hasPermission('rules_view') && hasPermission('asinmanager_view');
   const canManage = Boolean(schema?.automaticDispatch) && hasPermission('rules_manage');
+  const listKey=JSON.stringify([page,delayedSearch,status,source,action,sort,refresh]);
+  const detailIdentity=JSON.stringify([ruleId,mode]);
+  const detailKey=JSON.stringify([detailIdentity,refresh]);
+  const list=listResult?.key===listKey?listResult.data:null;
+  const indexError=listResult?.key===listKey?listResult.error:null;
+  const loadingList=listResult?.key!==listKey;
+  const currentDetail=detailResult?.identity===detailIdentity?detailResult.data:null;
+  const detailError=detailResult?.key===detailKey?detailResult.error:null;
+  const loadingDetail=Boolean(ruleId)&&detailResult?.key!==detailKey;
   const deny = useCallback(() => {
-    setSchema(null); setList(null); setDetail(null);
-    setIndexError(new Error('Your rule access has changed. Refresh your access permissions.'));
+    setSchema(null);setListResult(null);setDetailResult(null);setSchemaError(null);
     editingSnapshot.current = null;setLeaveTo(null);
-    setDetailError(null); setDirty(false);setDenied(true);
+    setDirty(false);setDenied(true);
   },[]);
   const reload = useCallback(() => setRefresh(n => n + 1),[]);
 
@@ -248,10 +249,10 @@ function UnifiedWorkspace({ hasPermission }) {
     if (!readAllowed || denied) return;
     const controller = new AbortController();
     api.schema({ signal: controller.signal }).then(result => {
-      if (!controller.signal.aborted) setSchema(result);
+      if (!controller.signal.aborted) {setSchema(result);setSchemaError(null);}
     }).catch(error => {
       if (!controller.signal.aborted) {
-        if ([401,403].includes(error.status)) deny(); else setIndexError(error);
+        if ([401,403].includes(error.status)) deny(); else setSchemaError(error);
       }
     });
     return () => controller.abort();
@@ -260,14 +261,13 @@ function UnifiedWorkspace({ hasPermission }) {
   useEffect(() => {
     if (!readAllowed || denied) return;
     const controller = new AbortController();
-    setLoadingList(true);setIndexError(null);setList(null);
     api.list({ page, limit: PAGE_SIZE, search: delayedSearch, state: status, source, action, sort }, { signal: controller.signal })
-      .then(result => { if (!controller.signal.aborted) setList(result); })
+      .then(data => { if (!controller.signal.aborted) setListResult({key:listKey,data,error:null}); })
       .catch(error => { if (!controller.signal.aborted) {
-        if ([401,403].includes(error.status)) deny(); else setIndexError(error);
-      } }).finally(() => { if (!controller.signal.aborted) setLoadingList(false); });
+        if ([401,403].includes(error.status)) deny(); else setListResult({key:listKey,data:null,error});
+      } });
     return () => controller.abort();
-  }, [readAllowed, denied, page, delayedSearch, status, source, action, sort, refresh, deny]);
+  }, [readAllowed, denied, page, delayedSearch, status, source, action, sort, listKey, deny]);
 
   useEffect(() => {
     const identity = mode === 'edit' ? ruleId : null;
@@ -275,9 +275,8 @@ function UnifiedWorkspace({ hasPermission }) {
     editingIdentity.current = identity;
   }, [ruleId, mode]);
   useEffect(() => {
-    if (!readAllowed || denied || !ruleId || mode === 'archive' || mode === 'new') {setDetail(null);return;}
+    if (!readAllowed || denied || !ruleId || mode === 'archive' || mode === 'new') return;
     const controller = new AbortController();
-    setLoadingDetail(true);setDetailError(null);
     // Preserve the mounted rule work panel during background revalidation.
     // Remounting RuleDetail on every focus destroyed open trigger approvals.
     // A different rule ID is masked by currentDetail below.
@@ -290,13 +289,15 @@ function UnifiedWorkspace({ hasPermission }) {
           if (controller.signal.aborted) return;
         }
         editingSnapshot.current ??= result;
-        setDetail(editingSnapshot.current);
-      } else setDetail(result);
+        setDetailResult({key:detailKey,identity:detailIdentity,data:editingSnapshot.current,error:null});
+      } else setDetailResult({key:detailKey,identity:detailIdentity,data:result,error:null});
     }).catch(error => { if (!controller.signal.aborted) {
-      if ([401,403].includes(error.status)) deny(); else setDetailError(error);
-    } }).finally(() => { if (!controller.signal.aborted) setLoadingDetail(false); });
+      if ([401,403].includes(error.status)) deny();
+      else setDetailResult(previous=>({key:detailKey,identity:detailIdentity,
+        data:previous?.identity===detailIdentity?previous.data:null,error}));
+    } });
     return () => controller.abort();
-  }, [readAllowed, denied, ruleId, mode, refresh, deny]);
+  }, [readAllowed, denied, ruleId, mode, detailKey, detailIdentity, deny]);
 
   useEffect(() => {
     if (!readAllowed || denied) return;
@@ -341,9 +342,8 @@ function UnifiedWorkspace({ hasPermission }) {
   const edit = () => navigate(ruleId ? { rule: ruleId, mode: 'edit' } : { mode: 'new' });
   const done = result => {
     editingSnapshot.current = null;setDirty(false);setLeaveTo(null);
-    setDetail(null);setParams({ rule: result.id });reload();
+    setDetailResult(null);setParams({ rule: result.id });reload();
   };
-  const currentDetail = detail?.id === ruleId ? detail : null;
   const selectStatus = value => {setStatus(value);setPage(1);};
   const clearFilters = () => {setSearch('');setDelayedSearch('');setStatus('ALL');setSource('ALL');setAction('ALL');setSort('RECENT');setPage(1);};
   if (denied) return <section className="rs7-workspace rs8-workspace" role="alert">
@@ -370,6 +370,7 @@ function UnifiedWorkspace({ hasPermission }) {
       <button type="button" onClick={() => setLeaveTo(null)}>Keep editing</button>
       <button type="button" onClick={() => applyNavigation(leaveTo)}>Discard changes</button>
     </div>}
+    {schemaError && <p className="rs7-error" role="alert">Could not refresh workspace permissions. <button type="button" onClick={reload}>Retry permissions</button></p>}
     <RuleSummary summary={list?.summary} status={status} onStatus={selectStatus} loading={loadingList}/>
     <div className="rs8-layout">
       <RuleIndex list={list} loading={loadingList} error={indexError} page={page} search={search}

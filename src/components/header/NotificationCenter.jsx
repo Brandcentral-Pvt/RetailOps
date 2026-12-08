@@ -95,7 +95,6 @@ function NotificationCenter({ loading = false }) {
   const [hasMore, setHasMore] = useState(true);
   const [serverUnreadCount, setServerUnreadCount] = useState(0);
   const fetchingRef = useRef(false);
-  const searchQuery = useRef('');
 
   const unreadCount = serverUnreadCount;
 
@@ -130,10 +129,9 @@ function NotificationCenter({ loading = false }) {
   }, []);
 
   useEffect(() => {
-    if (notifOpen) {
-      fetchNotifications(1, false);
-      setPage(1);
-    }
+    if (!notifOpen) return;
+    const timer=setTimeout(()=>{setPage(1);void fetchNotifications(1,false);},0);
+    return ()=>clearTimeout(timer);
   }, [notifOpen, fetchNotifications]);
 
   useEffect(() => {
