@@ -1,4 +1,4 @@
-import {workspacePath,responsePayload} from './workspaceTransport.mjs';
+import {workspacePath,responsePayload,withReadDeadline} from './workspaceTransport.mjs';
 const API_BASE = import.meta.env?.VITE_API_URL || '/api';
 
 const authHeaders = () => {
@@ -6,20 +6,19 @@ const authHeaders = () => {
   return token ? { Authorization: `Bearer ${token}` } : {};
 };
 
-async function call(path, { method = 'GET', body, signal } = {}) {
-  const res = await fetch(`${API_BASE}${workspacePath(path)}`, {
-    method,
-    cache: 'no-store',
-    headers: {
-      ...(body ? { 'Content-Type': 'application/json' } : {}),
-      ...authHeaders(),
-    },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-    ...(signal ? { signal } : {}),
-  });
-  let payload;
-  try { payload = await res.json(); } catch { payload = null; }
-  return responsePayload(path,res,payload);
+async function call(path, { method = 'GET', body, signal, readTimeoutMs } = {}) {
+  const request=async scopedSignal=>{
+    const res = await fetch(`${API_BASE}${workspacePath(path)}`, {
+      method,cache:'no-store',
+      headers:{...(body?{'Content-Type':'application/json'}:{}),...authHeaders()},
+      ...(body?{body:JSON.stringify(body)}:{}),
+      ...(scopedSignal?{signal:scopedSignal}:{}),
+    });
+    let payload;
+    try{payload=await res.json();}catch(err){if(scopedSignal?.aborted)throw scopedSignal.reason||err;payload=null;}
+    return responsePayload(path,res,payload);
+  };
+  return method==='GET'&&readTimeoutMs?withReadDeadline(request,{signal,timeoutMs:readTimeoutMs}):request(signal);
 }
 
 async function callForm(path, formData, { signal } = {}) {
@@ -104,9 +103,9 @@ function importForm(file, fields = {}) {
   return form;
 }
 const tasksApi = {
-  r27Overview: (filters={},options={})=>call(withQuery('/tasks-workspace/r27/overview',filters),options),
+  r27Overview: (filters={},options={})=>call(withQuery('/tasks-workspace/r27/overview',filters),{...options,readTimeoutMs:25000}),
   r27Export: (filters={},options={})=>call(withQuery('/tasks-workspace/r27/export',filters),options),
-  r26Alerts: (filters={},options={})=>call(withQuery('/tasks-workspace/r26/alerts',filters),options),
+  r26Alerts: (filters={},options={})=>call(withQuery('/tasks-workspace/r26/alerts',filters),{...options,readTimeoutMs:25000}),
   r26Read: (id,body)=>call('/tasks-workspace/r26/alerts/'+encodeURIComponent(id)+'/read',{method:'POST',body}),
   taskInventory: (id,params,options={}) => call(withQuery('/inventory/task-context/'+encodeURIComponent(id),params),options),
   taskDetail: (id,mode='employee',options={}) => call(withQuery('/tasks-workspace/detail/tasks/'+encodeURIComponent(id),{mode}),options),
@@ -137,8 +136,8 @@ const tasksApi = {
   r15Status: (options={}) => call('/pems/r15/cutover/status',options),
   r15Archive: (filters={},options={}) => call(withQuery('/pems/r15/cutover/archive',filters),options),
   // R14 canonical workload, action queue and release readiness.
-  r14Status: (options={}) => call('/tasks-workspace/r14/operations/status',options),
-  r14Overview: (filters={},options={}) => call(withQuery('/tasks-workspace/r14/operations/overview',filters),options),
+  r14Status: (options={}) => call('/tasks-workspace/r14/operations/status',{...options,readTimeoutMs:20000}),
+  r14Overview: (filters={},options={}) => call(withQuery('/tasks-workspace/r14/operations/overview',filters),{...options,readTimeoutMs:25000}),
   r14Export: (filters={},options={}) => call(withQuery('/tasks-workspace/r14/operations/export',filters),options),
   // R13 DLY-0012 report variants, wallet evidence and approved share packages.
   r13Status: (options={}) => call('/tasks-workspace/r13/reports/status',options),
