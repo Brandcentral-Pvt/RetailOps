@@ -39,6 +39,7 @@ function makeOperations({sql,db,authorize,allowedSources,dispatchEnabled}) {
             WHEN b.PlanFailureCode IS NOT NULL THEN 'PLANNING_ERROR' ELSE 'APPROVED' END automationState,
           CASE WHEN b.RuleVersion=r.PublishedVersion THEN b.Kind END triggerKind,
           CASE WHEN b.RuleVersion=r.PublishedVersion AND b.Enabled=1 AND r.State='ACTIVE' AND b.ActivationRevision=act.revision
+            AND @dispatch=1 AND b.PlanFailureCode IS NULL
             THEN CONVERT(varchar(23),occ.nextAt,126)+'Z' END nextAtUtc,
           CASE WHEN b.RuleVersion=r.PublishedVersion THEN b.PlanFailureCode END planningFailureCode,
           lr.Id lastRunId,lr.Status lastRunStatus,lr.FailureCode lastFailureCode,
@@ -84,4 +85,4 @@ function makeOperations({sql,db,authorize,allowedSources,dispatchEnabled}) {
     });
   };
 }
-module.exports={makeOperations};
+module.exports={makeOperations,permitted};

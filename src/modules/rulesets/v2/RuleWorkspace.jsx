@@ -231,7 +231,7 @@ function UnifiedWorkspace({ hasPermission }) {
   const list=listResult?.key===listKey?listResult.data:null;
   const indexError=listResult?.key===listKey?listResult.error:null;
   const loadingList=listResult?.key!==listKey;
-  const currentDetail=detailResult?.identity===detailIdentity?detailResult.data:null;
+  const currentDetail=detailResult?.identity===detailIdentity&&detailResult.data?.id===ruleId?detailResult.data:null;
   const detailError=detailResult?.key===detailKey?detailResult.error:null;
   const loadingDetail=Boolean(ruleId)&&detailResult?.key!==detailKey;
   const deny = useCallback(() => {
