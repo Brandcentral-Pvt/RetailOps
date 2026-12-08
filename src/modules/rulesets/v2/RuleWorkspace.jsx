@@ -85,7 +85,7 @@ function RulePanel({ id, mode, schema, detail, loading, error, refresh, onSaved,
     allowed={canManage && hasPermission('asinmanager_view')} legacyId={legacyId} page={page}/>;
   if (!schema) return <p role="status" className="rs8-loading">Loading workspace permissions…</p>;
   if (editing && !canEdit) return <section className="rs7-section" role="alert">
-    <h2>Rule editor unavailable</h2><p>Your current permissions do not allow you to create or change this rule.</p>
+    <h2>Rule access unavailable</h2><p>Your current permissions do not allow you to create or change this rule.</p>
   </section>;
   if (mode === 'new') return <div className="rs8-work-area"><h2 className="rs8-editor-title">Create rule</h2><RuleEditor key="new" schema={schema}
     detail={null} api={api} taskAction={taskAction} onDirtyChange={onDirtyChange}
@@ -127,6 +127,10 @@ function UnifiedWorkspace({ hasPermission }) {
       : params.get('mode') === 'edit' && ruleId ? 'edit' : 'detail';
   const taskAction = mode === 'new' && params.get('action') === 'create-tasks';
   const [page, setPage] = useState(() => normalizePage(params.get('page')));
+  const archivePage = params.get('page');
+  useEffect(() => {
+    if (archivePage !== null) setPage(normalizePage(archivePage));
+  }, [archivePage]);
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('ALL');
   const [delayedSearch, setDelayedSearch] = useState('');
@@ -190,7 +194,9 @@ function UnifiedWorkspace({ hasPermission }) {
     if (!readAllowed || denied || !ruleId || mode === 'archive' || mode === 'new') {setDetail(null);return;}
     const controller = new AbortController();
     setLoadingDetail(true);setDetailError(null);
-    if (mode !== 'edit') setDetail(null);
+    // Preserve the mounted rule work panel during background revalidation.
+    // Remounting RuleDetail on every focus destroyed open trigger approvals.
+    // A different rule ID is masked by currentDetail below.
     api.detail(ruleId, { signal: controller.signal }).then(async result => {
       if (controller.signal.aborted) return;
       if (mode === 'edit') {
@@ -226,6 +232,7 @@ function UnifiedWorkspace({ hasPermission }) {
     editingSnapshot.current = null;setDirty(false);setLeaveTo(null);
     setDetail(null);setParams({ rule: result.id });reload();
   };
+  const currentDetail = detail?.id === ruleId ? detail : null;
   if (denied) return <section className="rs7-workspace rs8-workspace" role="alert">
     <h1>Rule access unavailable</h1>
     <p>Your permission to view or manage this rule has changed. Private previews and rule details were cleared.</p>
@@ -259,7 +266,7 @@ function UnifiedWorkspace({ hasPermission }) {
         selectedId={ruleId} onOpen={openRule} onPage={setPage} onRetry={reload}
         canManage={canManage} onCreate={newRule} onArchive={archive}/>
       <section className="rs8-canvas" aria-label="Rule workspace">
-        <RulePanel id={ruleId} mode={mode} schema={schema} detail={detail}
+        <RulePanel id={ruleId} mode={mode} schema={schema} detail={currentDetail}
           error={detailError} loading={loadingDetail} refresh={reload} onSaved={done}
           onCancel={() => navigate(ruleId ? {rule: ruleId} : {})}
           onEdit={edit} onChanged={reload} onDenied={deny} onDirtyChange={setDirty}
