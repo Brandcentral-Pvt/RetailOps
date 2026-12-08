@@ -450,7 +450,7 @@ test('publish, activate and run require confirmation and a failed acknowledgemen
   await page.keyboard.press('Escape');
   await expect(modal).not.toBeVisible();
   await button(page,'Change history').click();
-  await button(page,'View version 1').click();
+  await page.getByRole('table',{name:'Changes to this rule'}).getByRole('button',{name:'View version 1'}).click();
   await expect(page.getByRole('region',{name:'Saved version 1'})).toContainText(fixtureName);
   await button(page,'Pause rule').click();
   await button(page,'Confirm pause').click();
