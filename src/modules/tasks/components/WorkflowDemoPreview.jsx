@@ -40,6 +40,7 @@ export default function WorkflowDemoPreview({profile,liveUrl}){
    <Card size="small" className="workflow-demo-header">
      <Typography.Text type="secondary">{profile.sourceTaskId} · {profile.priority} · Sample task</Typography.Text>
      <h1>{profile.title}</h1><p>{demo.brief}</p>
+     <details className="workflow-demo-practice"><summary>How to work through this sample</summary><ol>{demo.areas.map(area=><li key={area.title}><strong>{area.title}:</strong> {area.instructions}</li>)}</ol></details>
      <div className="workflow-demo-session-meta"><span>Employee: <strong>Demo Brand Manager</strong></span><span>Reviewer: <strong>Demo Supervisor</strong></span><Tag>Employee work preview</Tag></div>
    </Card>
    <DemoSession key={profile.key+':'+session} profile={profile} onBack={back}/>

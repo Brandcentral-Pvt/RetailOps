@@ -40,6 +40,14 @@ export function makeWorkflowDemoApi(profileKey){
  function append(id,event){if(!history.has(id))history.set(id,[]);history.get(id).push({id:nextId(),actorId:'Demo Brand Manager',recordedAtUtc:now(),createdAtUtc:now(),...copy(event)});}
  const events=id=>history.get(id)||[];
  const methods=Object.create(null);
+ // Any shared seller picker mounted inside a specialist work area also
+ // receives only the sample seller directory, never production accounts.
+ methods.getSellers=(filter={})=>{
+   const q=String(filter.search||'').trim().toLowerCase();
+   const rows=state.portfolio.filter(s=>[s.Id,s.Name].some(value=>String(value).toLowerCase().includes(q)));
+   const p=paged(rows,filter);
+   return ok({sellers:p.rows,pagination:p.pagination});
+ };
  methods[prefix+'Task']=(id,filters={})=>{
    guard(id);
    const result=copy(state);
@@ -190,10 +198,11 @@ export function makeWorkflowDemoApi(profileKey){
  }
  // Never return a live method when a specialist adds a new capability.
  const transport=Object.freeze(Object.fromEntries(Object.entries(methods).map(([key,fn])=>[key,async(...args)=>fn(...args)])));
+ const unavailable=async()=>{throw refuse();};
  return new Proxy(transport,{
    get(target,key){
      if(typeof key!=='string'||key==='then')return undefined;
-     if(!Object.hasOwn(target,key))return async()=>{throw refuse();};
+     if(!Object.hasOwn(target,key))return unavailable;
      return target[key];
    }
  });
