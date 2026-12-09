@@ -16,7 +16,7 @@ function makeRouter({svc=require('../../services/tasks/r18ScheduleService'),auth
  router.post('/plans/preview',view,manage,run((req,actorId)=>{const b=body(req,['input']);return svc.preview({actorId,...b});}));
  router.get('/plans',view,manage,run((req,actorId)=>{const q=query(req,['page','limit']);return svc.list({actorId,page:q.page===undefined?1:boundedPage(q.page,100000),limit:q.limit===undefined?25:boundedPage(q.limit,100)});}));
  router.post('/plans',view,manage,run((req,actorId)=>{const b=body(req,['requestId','expectedRevision','input','previewHash']);return svc.create({actorId,...b});}));
- router.get('/plans/:planId',view,manage,run((req,actorId)=>{query(req);return svc.detail({actorId,planId:req.params.planId});}));
+ router.get('/plans/:planId',view,manage,run((req,actorId)=>{const q=query(req,['page','limit']);return svc.detail({actorId,planId:req.params.planId,...(q.page!==undefined&&{page:boundedPage(q.page,100000)}),...(q.limit!==undefined&&{limit:boundedPage(q.limit,100)})});}));
  router.post('/plans/:planId/stop',view,manage,run((req,actorId)=>{const b=body(req,['requestId','expectedRevision','reason']);return svc.stop({actorId,planId:req.params.planId,...b});}));
  return router;
 }
