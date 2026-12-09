@@ -328,7 +328,7 @@ function makeDispatchStore(sql, { getCalendar } = {}) {
       SELECT COUNT_BIG(*) total ${from};
       SELECT o.Id id,o.Generation generation,b.Kind kind,o.Status status,o.Attempts attempts,o.FailureCode failureCode,
         o.RunId runId,CONVERT(varchar(10),o.LocalDate,23) localDate,o.EventId eventId,${utc('o.AtUtc')} atUtc,
-        ${utc('o.AvailableAtUtc')} availableAtUtc,CAST(CASE WHEN ${eligibleRetry} THEN 1 ELSE 0 END AS bit) retryEligible
+        ${utc('o.AvailableAtUtc')} availableAtUtc,CAST(CASE WHEN ${eligibleRetry} AND o.AvailableAtUtc>SYSUTCDATETIME() THEN 1 ELSE 0 END AS bit) retryEligible
         ${from} ORDER BY o.AtUtc DESC,o.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`);
     return { occurrences: r.recordsets[1], pagination: { page, limit, total: Number(r.recordsets[0][0].total) } };
   }
