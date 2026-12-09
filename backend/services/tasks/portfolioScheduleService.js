@@ -35,8 +35,8 @@ async function assertNoPortfolioOverlap(tx,sql,profileKey){
   "SELECT TOP(1) Id FROM dbo.PemsR18PortfolioRules WITH(UPDLOCK,HOLDLOCK) WHERE ProfileKey=@profile AND State='ACTIVE'")).recordset[0];
  if(row)throw conflict('An all-seller rule already covers this workflow. Review or stop it before approving another recurring plan.');
 }
-function makePortfolioSchedules({db,sql,security,access,administrator,readVersion,readCalendar,activeProfile,adapter,runtime,clock}){
- async function gate(tx){if(!await ready(tx))throw error('TASKS_R18_PORTFOLIO_SCHEMA_UNAVAILABLE','All-seller workflow migration is unavailable.',503);}
+function makePortfolioSchedules({db,sql,security,access,administrator,readVersion,readCalendar,activeProfile,adapter,runtime,clock,schema}){
+ async function gate(tx){if(!await ready(tx))throw error('TASKS_R18_PORTFOLIO_SCHEMA_UNAVAILABLE','All-seller workflow migration is unavailable.',503);await schema(tx);}
  async function manager(tx,actorId){
   const user=await administrator(tx,actorId);
   for(const key of ['rules_view','rules_manage','asinmanager_view'])assertCapability(user,key);
@@ -219,7 +219,11 @@ function makePortfolioSchedules({db,sql,security,access,administrator,readVersio
   }
   const {config,user,v,calendar}=current;
   let next;
-  try{next=policy.forecast(config,v.definition,calendar,now,row.NextDate).slots[0];}catch(e){
+  try{
+   const approved=policy.forecast(config,v.definition,calendar,new Date(row.NextAtUtc)).slots[0];
+   if(approved.localDate!==row.NextDate||approved.atUtc!==iso(row.NextAtUtc)||approved.dueAtUtc!==iso(row.NextDueAtUtc))throw conflict('Stored next occurrence differs from the approved calendar.');
+   next=policy.forecast(config,v.definition,calendar,now,row.NextDate).slots[0];
+  }catch(e){
    if(!known(e))throw e;
    await tx.request().input('id',sql.VarChar(50),row.Id).input('now',sql.DateTime2(3),now).input('code',sql.VarChar(100),diagnostic(e)).query('UPDATE dbo.PemsR18PortfolioRules SET Diagnostic=@code,LastAttemptUtc=@now WHERE Id=@id');
    return {processed:true,blocked:true};
@@ -234,7 +238,7 @@ function makePortfolioSchedules({db,sql,security,access,administrator,readVersio
    // saved seller list. New sellers participate in their next due run.
    const q=tx.request().input('run',sql.VarChar(50),runId).input('now',sql.DateTime2(3),now);
    const where=security.bindScope(q,sql,user,{marketplace:'amazon.in',status:'Active'},'s');
-   await q.query("INSERT dbo.PemsR18PortfolioWork(RunId,SellerId,SellerName,State,NextAttemptAtUtc) SELECT @run,s.Id,s.Name,'PENDING',@now FROM dbo.Sellers s WITH(HOLDLOCK) "+where);
+   await q.query("INSERT dbo.PemsR18PortfolioWork(RunId,SellerId,SellerName,State,NextAttemptAtUtc) SELECT @run,s.Id,LEFT(COALESCE(s.Name,s.Id),200),'PENDING',@now FROM dbo.Sellers s WITH(HOLDLOCK) "+where);
    await finishIfDone(tx,runId);
   }
   await tx.request().input('id',sql.VarChar(50),row.Id).input('date',sql.VarChar(10),next.localDate).input('at',sql.DateTime2(3),new Date(next.atUtc)).input('due',sql.DateTime2(3),new Date(next.dueAtUtc)).input('now',sql.DateTime2(3),now)
@@ -261,8 +265,9 @@ function makePortfolioSchedules({db,sql,security,access,administrator,readVersio
    LEFT JOIN dbo.SellerTaskOwners o ON o.SellerId=x.SellerId WHERE x.RunId=@run AND x.State='PENDING' AND x.NextAttemptAtUtc<=@now
    ORDER BY o.AssigneeId,o.ReviewerId,x.SellerId;`)).recordset;
   if(!candidates.length){await finishIfDone(tx,run.Id);return {processed:false};}
+  setAttempt({ruleId:row.Id,runId:run.Id,sellers:candidates.map(x=>x.sellerId)});
   const eligible=[],cache={actors:new Map()},limit=policy.batchLimit(v.profile.profileKey);
-  const rp=await reportPolicy(tx,v);
+  let rp;try{rp=await reportPolicy(tx,v);}catch(e){if(!known(e))throw e;await blockRun(tx,run.Id,diagnostic(e));return {processed:true,blocked:true};}
   for(const {sellerId} of candidates){
    let result;
    try{
@@ -305,6 +310,7 @@ function makePortfolioSchedules({db,sql,security,access,administrator,readVersio
   try{return await db.transaction(async tx=>{
    attempted=null;
    if(!await ready(tx))return {processed:false};
+   await schema(tx);
    const state=await runtime.currentState({transaction:tx,force:true});if(state.mode!=='OPEN')return {processed:false};
    const now=clock();
    // Existing pending work is drained in bounded batches before planning more.
