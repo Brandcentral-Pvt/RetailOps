@@ -1860,6 +1860,17 @@
   },
   {
     "method": "post",
+    "path": "/r18/schedules/plans/:planId/failures/:runId/:sellerId/actions",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r18ScheduleService",
+    "operation": "failureAction",
+    "kind": "command"
+  },
+  {
+    "method": "post",
     "path": "/r18/schedules/plans/:planId/stop",
     "permission": [
       "tasks_view",
