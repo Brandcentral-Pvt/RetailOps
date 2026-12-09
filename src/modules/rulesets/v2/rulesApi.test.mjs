@@ -59,3 +59,14 @@ test('legacy review and cutover use separate commands tied to the same rule and 
   assert.ok(calls.slice(0,2).every(c=>c.signal instanceof AbortSignal&&!c.signal.aborted));
   assert.ok(calls.slice(2).every(c=>c.signal===signal));
 });
+
+test('combined template picker sends the selected source while ordinary options are unchanged',async()=>{
+  const calls=[];
+  const api=makeRulesApi({fetcher:async url=>{calls.push(url);return Response.json({success:true,data:{templates:[]}});}});
+  await api.templates({source:'CATALOG_GMS',ids:['v1'],limit:100});
+  await api.sellers({source:'CATALOG_GMS'});
+  assert.deepEqual(calls,[
+    '/api/rulesets-v2/options/templates?ids=v1&page=1&limit=100&source=CATALOG_GMS',
+    '/api/rulesets-v2/options/sellers?page=1&limit=25'
+  ]);
+});
