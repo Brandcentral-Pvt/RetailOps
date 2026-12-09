@@ -177,7 +177,10 @@ export function RunResult({ rule, runId, schema, api, onDenied, onBack, canManag
       {run.status === 'SUCCEEDED' && <>
         {run.metadata?.taskImpact&&<p className="rs7-note">{run.metadata.taskImpact.newItems} matched items assigned to {run.metadata.taskImpact.createdTasks} new tasks; {run.metadata.taskImpact.reusedItems} matched items linked to {run.metadata.taskImpact.reusedTasks} existing tasks.</p>}
         {run.metadata?.evaluationScope==='BUY_BOX_LOSSES_AND_OPEN_INCIDENTS' && <p className="rs7-note">Counts cover recorded competing offers and previously opened Buy Box incidents, not the entire seller catalog.</p>}
-        {run.metadata?.alert && <p className="rs7-note">{run.metadata.alert.status==='CREATED'?'In-app alert created for the authorized run owner.':'No alert was created because no products matched.'}</p>}
+        {run.metadata?.alert && <section aria-label="Alert delivery" className="rs7-section"><h4>Alert delivery</h4>
+          <p>{({CREATED:'In-app alert created for the authorized run owner.',NO_MATCH:'No alert was created because no products matched.',BELOW_THRESHOLD:'Manager alert suppressed: matching products were below the approved threshold.',COOLDOWN:'Manager alert suppressed: notification cooldown is active.'})[run.metadata.alert.status]||'Review the committed alert delivery status.'}</p>
+          {run.metadata.alert.severity&&<dl className="rs7-facts"><dt>Severity</dt><dd>{run.metadata.alert.severity}</dd><dt>Minimum matches</dt><dd>{run.metadata.alert.minimumMatches}</dd><dt>Cooldown</dt><dd>{run.metadata.alert.cooldownMinutes} minutes</dd><dt>Employee notifications</dt><dd>{run.metadata.alert.taskAssigneeNotifications}</dd><dt>Supervisor notifications</dt><dd>{run.metadata.alert.taskReviewerNotifications}</dd></dl>}
+        </section>}
         <dl className="rs7-totals">{[['Products checked', run.evaluated], ['Matched', run.matched], ['No match', run.unmatched], ['Insufficient data', run.unknown]]
           .map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
         {source && <p className="rs7-note">{source.label}{run.metadata?.endDate ? ' · ' + run.metadata.startDate + ' to ' + run.metadata.endDate
