@@ -24,10 +24,14 @@ const v2run=fn=>async(req,res)=>{
       ...(status!==500&&typeof e.code==='string'&&/^(RULES|TASKS)_[A-Z0-9_]+$/.test(e.code)&&{code:e.code})});
   }
 };
+function assertAllSellerTask(config){
+ if(config?.action==='CREATE_TASK'&&(config.sellerScope!=='ALL_ASSIGNED'||Object.hasOwn(config,'sellerIds')))throw require('../services/rulesV2/contract').invalid('Automatic task rules must cover all assigned sellers. Seller ownership is resolved at run time.');
+ return config;
+}
 router.get('/rulesets-v2/schema',authenticate,requirePermission('rules_view'),v2run((req,actorId)=>v2.schema({actorId})));
 router.post('/rulesets-v2/preview',authenticate,requirePermission('rules_view'),v2run((req,actorId)=>{
  const q=req.query||{};if(Object.keys(q).some(key=>key!=='coverage'))throw require('../services/rulesV2/contract').invalid('Unsupported preview option.');
- return v2.preview({actorId,input:req.body,coverage:q.coverage??'sample'});
+ return v2.preview({actorId,input:assertAllSellerTask(req.body),coverage:q.coverage??'sample'});
 }));
 
 const v2view=requirePermission('rules_view'),v2manage=requirePermission('rules_manage');
@@ -87,9 +91,9 @@ router.post('/rulesets-v2/rules/:id/trigger/stop', authenticate, v2view, v2manag
   v2.stopDispatch({ actorId, ruleId: req.params.id, input: req.body })));
 router.get('/rulesets-v2/rules/:id/trigger/occurrences', authenticate, v2view, v2manage, v2run((req, actorId) =>
   v2.listDispatch({ actorId, ruleId: req.params.id, ...v2page(req) })));
-router.post('/rulesets-v2/rules',authenticate,v2view,v2manage,v2run((req,actorId)=>v2.mutate({actorId,kind:'CREATE',input:req.body})));
+router.post('/rulesets-v2/rules',authenticate,v2view,v2manage,v2run((req,actorId)=>{assertAllSellerTask(req.body?.config);return v2.mutate({actorId,kind:'CREATE',input:req.body});}));
 for(const [suffix,kind] of [['draft','SAVE'],['publish','PUBLISH'],['activate','ACTIVATE'],['pause','PAUSE']]){
- router.post('/rulesets-v2/rules/:id/'+suffix,authenticate,v2view,v2manage,v2run((req,actorId)=>v2.mutate({actorId,ruleId:req.params.id,kind,input:req.body})));
+ router.post('/rulesets-v2/rules/:id/'+suffix,authenticate,v2view,v2manage,v2run((req,actorId)=>{if(kind==='SAVE')assertAllSellerTask(req.body?.config);return v2.mutate({actorId,ruleId:req.params.id,kind,input:req.body});}));
 }
 
 // Legacy Rulesets writer is permanently retired. V2 owns all new rule writes,
