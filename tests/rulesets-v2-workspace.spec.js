@@ -88,7 +88,19 @@ async function mockApi(page, {manager=true, draft=false}={}) {
       return respond({...run,sample:[product],...state.previewCounts,
         ...(body.action==='CREATE_TASK' && {taskRouting:{ready:sellers.every(row=>row.status==='READY'), sellers}})});
     }
-    if(path==='/api/rulesets-v2/operations')return respond({dispatchEnabled:true,summary:{total:1,approved:0,attention:1,manual:0,stopped:0},rules:[{id:state.rule.id,name:state.rule.name,ruleState:'ACTIVE',source:'AMAZON_CATALOG',automationState:'APPROVAL_REQUIRED',lastRunStatus:'FAILED',lastFailureCode:'RULES_PORTFOLIO_LIMIT'}],pagination:{page:1,limit:25,total:1}});
+    if(path==='/api/rulesets-v2/operations'){
+      const enabled=state.binding?.enabled===true, active=state.rule.state==='ACTIVE';
+      const automationState=state.binding?(enabled?(active?'APPROVED':'APPROVAL_REQUIRED'):'STOPPED'):'APPROVAL_REQUIRED';
+      const rule={id:state.rule.id,name:state.rule.name,ruleState:state.rule.state,revision:state.rule.revision,draftVersion:state.rule.draftVersion,version:state.rule.publishedVersion,
+        source:'AMAZON_CATALOG',automationState,stopGeneration:enabled?state.binding.generation:null,triggerKind:state.binding?.config.kind,
+        cadence:state.binding?.config.frequency,localTime:state.binding?.config.localTime,legacyEndDate:state.binding?.config.endDate??null,
+        lastRunId:run.id,lastRunStatus:'FAILED',lastFailureCode:'RULES_PORTFOLIO_LIMIT',lastAttempts:1,lastRetryable:false};
+      const summary={total:1,approved:automationState==='APPROVED'?1:0,attention:1,manual:0,stopped:automationState==='STOPPED'?1:0,active:active?1:0,paused:active?0:1,
+        scheduled:automationState==='APPROVED'&&rule.triggerKind==='SCHEDULE'?1:0,postSync:0,running:0,due:0,failed:1};
+      const search=url.searchParams.get('search')||'',filter=url.searchParams.get('state')||'ALL';
+      const matches=rule.name.toLowerCase().includes(search.toLowerCase())&&(['ALL','ATTENTION','FAILED'].includes(filter)||filter===rule.ruleState||filter===automationState);
+      return respond({dispatchEnabled:true,summary,rules:matches?[rule]:[],pagination:{page:1,limit:25,total:matches?1:0}});
+    }
     if (path===rulesPath && method==='GET') return respond(paged('rules',[state.rule]));
     if (path===rulesPath && method==='POST') {
       if (state.failCreate) {state.failCreate=false;return respond(null,503);}
@@ -758,4 +770,47 @@ test('automation overview stays in the unified workspace and opens the authorize
   await expect.poll(()=>requests(state,'/operations','GET').at(-1).query.state).toBe('ATTENTION');
   await overview.getByRole('button',{name:fixtureName,exact:true}).click();
   await expect(page.getByRole('heading',{name:fixtureName,exact:true})).toBeVisible();
+});
+
+test('automation control center searches, pauses, activates and stops only the reviewed generation',async({page})=>{
+  const state=await mockApi(page);
+  state.binding={enabled:true,generation:3,version:1,config:{kind:'SCHEDULE',frequency:'DAILY',localTime:'10:00'}};
+  await page.goto('/rule-sets?view=operations');
+  const overview=page.getByRole('region',{name:'Automation overview',exact:true});
+  await expect(overview.getByRole('heading',{name:'Automation Control Center'})).toBeVisible();
+  await expect(overview.getByText('Runs until stopped',{exact:false})).toBeVisible();
+  await overview.getByLabel('Search automation rules').fill('not-a-match');
+  await overview.getByRole('button',{name:'Search',exact:true}).click();
+  await expect(overview.getByText('No rules match this overview filter.')).toBeVisible();
+  expect(requests(state,'/operations','GET').at(-1).query.search).toBe('not-a-match');
+  await overview.getByRole('button',{name:'Clear filters'}).click();
+  await overview.getByRole('button',{name:'Pause rule',exact:true}).click();
+  const pause=overview.getByRole('group',{name:'Pause rule confirmation'});
+  await expect(pause).toBeVisible();expect(requests(state,'/pause','POST')).toHaveLength(0);
+  await pause.getByRole('button',{name:'Confirm pause rule'}).click();
+  await expect(overview.getByText('Rule paused. Automatic runs need fresh approval after reactivation.')).toBeVisible();
+  expect(requests(state,'/pause','POST').at(-1).body.expectedRevision).toBe(3);
+  await overview.getByRole('button',{name:'Activate rule',exact:true}).click();
+  await overview.getByRole('button',{name:'Confirm activate rule'}).click();
+  await expect(overview.getByText('Rule activated. Review and approve its automatic trigger separately.')).toBeVisible();
+  expect(requests(state,'/activate','POST').at(-1).body.expectedRevision).toBe(4);
+  expect(requests(state,'/trigger','PUT')).toHaveLength(0);
+  await overview.getByRole('button',{name:'Stop trigger',exact:true}).click();
+  const stop=overview.getByRole('group',{name:'Stop trigger confirmation'});
+  expect(requests(state,'/trigger/stop','POST')).toHaveLength(0);
+  await stop.getByRole('button',{name:'Confirm stop trigger'}).click();
+  await expect(overview.getByText('Automatic runs stopped. Manual execution remains available for an active rule.')).toBeVisible();
+  expect(requests(state,'/trigger/stop','POST').at(-1).body).toEqual({expectedGeneration:3});
+  await expect(overview.getByRole('button',{name:'Stop trigger',exact:true})).toHaveCount(0);
+  expect(requests(state,'/runs','POST')).toHaveLength(0);
+  await overview.getByRole('button',{name:'Inspect latest run',exact:true}).click();
+  await expect.poll(()=>new URL(page.url()).searchParams.get('run')).toBe(run.id);
+  await expect.poll(()=>requests(state,'/runs/'+run.id,'GET').length).toBeGreaterThan(0);
+});
+
+test('automation control center fails closed when management permission is unavailable',async({page})=>{
+  const state=await mockApi(page,{manager:false});
+  await page.goto('/rule-sets?view=operations');
+  await expect(page.getByText('Rule management access is required for the automation overview.')).toBeVisible();
+  expect(requests(state,'/operations','GET')).toHaveLength(0);
 });
