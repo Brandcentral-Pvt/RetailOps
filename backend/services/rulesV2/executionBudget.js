@@ -35,7 +35,9 @@ async function withExecutionBudget(tx,work,{timeoutMs=LIMIT_MS,clock=()=>perform
         return req;
       };
     }
-    const result=await work(check);
+    // Preserve the transaction object (including its request factory and
+    // identity used by task admission). The deadline checker is supplemental.
+    const result=await work(tx,check);
     check();
     return result;
   }finally{

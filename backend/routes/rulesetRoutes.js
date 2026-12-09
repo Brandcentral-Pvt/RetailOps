@@ -1,11 +1,29 @@
 const express = require('express');
 const router = express.Router();
+const logger=require('../utils/logger');
 
 const { authenticate, requirePermission } = require('../middleware/auth');
 
 // V2 lifecycle is isolated from legacy execution until cutover.
 const v2=require('../services/rulesV2/service').makeService({...require('../database/db'),resolveAccessProfile:require('../services/accessProfileService').resolveAccessProfile});
-const v2run=fn=>async(req,res)=>{try{res.set('Cache-Control','private, no-store');return res.json({success:true,data:await fn(req,req.user.Id||req.user._id,res)});}catch(e){const status=[400,401,403,404,409,503].includes(e.status)?e.status:500;return res.status(status).json({success:false,error:status===500?'Rule operation unavailable.':e.message,...(status!==500&&typeof e.code==='string'&&/^(RULES|TASKS)_[A-Z0-9_]+$/.test(e.code)&&{code:e.code})});}};
+const v2run=fn=>async(req,res)=>{
+  try{
+    res.set('Cache-Control','private, no-store');
+    return res.json({success:true,data:await fn(req,req.user.Id||req.user._id,res)});
+  }catch(e){
+    const status=[400,401,403,404,409,503].includes(e.status)?e.status:500;
+    if(status>=500){
+      // Log the failing code location for operational diagnosis, without
+      // SQL text, connection details, submitted conditions or credentials.
+      const code=typeof e.code==='string'&&/^[A-Z0-9_]{1,80}$/.test(e.code)?e.code:'RULES_OPERATION_UNAVAILABLE';
+      const frames=String(e.stack||'').split('\n').filter(line=>/^\s+at\s/.test(line)).slice(0,6);
+      logger.error('Rulesets request failed',{method:req.method,route:req.route?.path,status,code,
+        sqlNumber:Number.isInteger(e.number)?e.number:undefined,frames});
+    }
+    return res.status(status).json({success:false,error:status===500?'Rule operation unavailable.':e.message,
+      ...(status!==500&&typeof e.code==='string'&&/^(RULES|TASKS)_[A-Z0-9_]+$/.test(e.code)&&{code:e.code})});
+  }
+};
 router.get('/rulesets-v2/schema',authenticate,requirePermission('rules_view'),v2run((req,actorId)=>v2.schema({actorId})));
 router.post('/rulesets-v2/preview',authenticate,requirePermission('rules_view'),v2run((req,actorId)=>{
  const q=req.query||{};if(Object.keys(q).some(key=>key!=='coverage'))throw require('../services/rulesV2/contract').invalid('Unsupported preview option.');
