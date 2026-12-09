@@ -63,8 +63,8 @@ function makeOperations({sql,db,authorize,allowedSources,dispatchEnabled}) {
               AND NOT EXISTS(SELECT 1 FROM OPENJSON(rr.MetadataJson,'$.scopeSellerIds') j WHERE NOT EXISTS(
                 SELECT 1 FROM dbo.Sellers s WHERE s.Id=j.value COLLATE DATABASE_DEFAULT AND ${marketplaceSql('s')}='amazon.in'))))
           ORDER BY rr.CreatedAtUtc DESC,rr.Id) lr
-        OUTER APPLY(SELECT COUNT(DISTINCT CASE WHEN ti.OpenedByRunId=lr.Id THEN ti.TaskId END) created,
-          COUNT(DISTINCT CASE WHEN ti.OpenedByRunId<>lr.Id THEN ti.TaskId END) reused
+         OUTER APPLY(SELECT COUNT(DISTINCT CASE WHEN ti.OpenedByRunId=a.RunId THEN ti.TaskId END) created,
+           COUNT(DISTINCT CASE WHEN ti.OpenedByRunId<>a.RunId THEN ti.TaskId END) reused
           FROM dbo.RulesV2RunActions a JOIN dbo.RulesV2TaskIncidents ti ON ti.Id=a.IncidentId
           WHERE a.RunId=lr.Id AND a.ActionKind='CREATE_TASK') taskCounts
         WHERE ${permitted('v.ConfigJson')} AND (r.PublishedVersion IS NULL OR (${permitted('p.ConfigJson')}));

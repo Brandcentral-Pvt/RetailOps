@@ -15,8 +15,9 @@ const applyTaskIncidentsSql = `
   INSERT @links(SellerId,CatalogId,TaskId)
     SELECT sellerId,catalogId,taskId FROM OPENJSON(@newTaskLinks)
       WITH (sellerId nvarchar(max),catalogId nvarchar(max),taskId nvarchar(max));
-  IF EXISTS(SELECT 1 FROM @links l WHERE NOT EXISTS(SELECT 1 FROM @itemsToSave i
-     WHERE i.SellerId=l.SellerId AND i.CatalogId=l.CatalogId AND i.Verdict='MATCHED' AND i.ActionKind='CREATE_TASK'))
+  IF EXISTS(SELECT 1 FROM @links l LEFT HASH JOIN @itemsToSave i
+     ON i.SellerId=l.SellerId AND i.CatalogId=l.CatalogId AND i.Verdict='MATCHED' AND i.ActionKind='CREATE_TASK'
+     WHERE i.CatalogId IS NULL)
     THROW 54035, 'Unexpected catalog item in task admission.',1;
   UPDATE ti SET ClosedByRunId=@id
     FROM dbo.RulesV2TaskIncidents ti JOIN @itemsToSave i ON i.CatalogId=ti.CatalogId AND i.SellerId=ti.SellerId

@@ -4,7 +4,7 @@ const r25Scope=require('./r25Scope');
 const {requireSharedMinimum}=require('./evidenceStorage');
 const {assertAssignmentRouting,assertCurrentOwner}=require('./assignmentRouting');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
-const {scopedMatch,taskError}=require('./ruleTaskScope');
+const {taskError}=require('./ruleTaskScope');
 
 const { createHash,randomUUID } = require('node:crypto');
 const policy=require('./r5BuyBoxPolicy');
@@ -289,7 +289,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
     const candidates=(await tx.request().input('task',sql.VarChar(50),row.Id).query(`
       SELECT TOP(2501) a.Id catalogId,a.SellerId sellerId,a.AsinCode asin,a.Brand brand,
         LEFT(CONVERT(nvarchar(max),a.AvailabilityStatus),200) availabilityStatus,TRY_CONVERT(decimal(18,2),a.CurrentPrice) currentPrice,
-          ${affected.uploadedPriceSql(catalogSchema,'a')} channelPrice,TRY_CONVERT(int,a.StockLevel) stockLevel,LEFT(CONVERT(nvarchar(max),a.Availability),200) availability
+           ${affected.uploadedPriceSql(catalogSchema,'a')} channelPrice,TRY_CONVERT(int,a.StockLevel) stockLevel,LEFT(CONVERT(nvarchar(max),a.Availability),200) availability
       FROM dbo.Asins a JOIN dbo.PemsTaskBrands b ON b.SellerId=a.SellerId
         AND b.TaskInstanceId=@task
       JOIN dbo.Sellers s ON s.Id=b.SellerId
@@ -340,23 +340,28 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       const catalog=[];
       // A seller's approved merchants apply only to its own catalog items, including
       // when several sellers share one employee task. Manual monitoring uses its usual portfolio.
-      const scopes=rulePins?sellerIds.map(id=>[id]):config.catalogMonitoring?[]:[sellerIds];
+       const scopes=rulePins?require('../rulesV2/buyBoxPortfolio').merchantGroups(sellerIds,{mappings:mapping}).map(g=>g.sellerIds):config.catalogMonitoring?[]:[sellerIds];
       for(const sellersToRead of scopes){
         const request=tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(sellersToRead));
-        if(rulePins)request.input('ruleItems',sql.NVarChar(sql.MAX),JSON.stringify(rulePins.filter(item=>item.sellerId===sellersToRead[0])));
+         if(rulePins)request.input('ruleItems',sql.NVarChar(sql.MAX),JSON.stringify(rulePins.filter(item=>sellersToRead.includes(item.sellerId))));
         const rows=(await require('../rulesV2/runDiagnostics').measure('r5CatalogSelection',()=>request.query(`
         SELECT a.Id catalogId,a.SellerId sellerId,a.AsinCode asin,
           a.Brand brand, s.Marketplace marketplace,
-          LEFT(CONVERT(nvarchar(max),a.AvailabilityStatus),200) availabilityStatus,TRY_CONVERT(decimal(18,2),a.CurrentPrice) currentPrice,
-          ${affected.uploadedPriceSql(catalogSchema,'a')} channelPrice,TRY_CONVERT(int,a.StockLevel) stockLevel,LEFT(CONVERT(nvarchar(max),a.Availability),200) availability
+           LEFT(CONVERT(nvarchar(max),a.AvailabilityStatus),200) availabilityStatus,TRY_CONVERT(decimal(18,2),a.CurrentPrice) currentPrice,
+           ${affected.uploadedPriceSql(catalogSchema,'a')} channelPrice,TRY_CONVERT(int,a.StockLevel) stockLevel,LEFT(CONVERT(nvarchar(max),a.Availability),200) availability
+           ${rulePins?`,a.SoldBy ${catalogSchema.FeaturedOfferMerchantId!=null?',a.FeaturedOfferMerchantId':''} ${catalogSchema.BuyBoxes!=null?',a.BuyBoxes':''} INTO #r5RulePins`:''}
         FROM dbo.Asins a JOIN dbo.Sellers s ON s.Id=a.SellerId
-        JOIN OPENJSON(@ids) j ON j.value=a.SellerId
+         ${rulePins?`JOIN OPENJSON(@ruleItems) WITH(catalogId varchar(50), sellerId varchar(50), asin nvarchar(100)) pin
+            ON a.Id=pin.catalogId COLLATE DATABASE_DEFAULT AND a.Id=pin.catalogId COLLATE Latin1_General_100_BIN2
+            AND a.SellerId=pin.sellerId COLLATE Latin1_General_100_BIN2 AND a.AsinCode=pin.asin COLLATE Latin1_General_100_BIN2`
+           :'JOIN OPENJSON(@ids) j ON j.value=a.SellerId'}
         WHERE a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0
           AND ${affected.indiaCatalogSql(catalogSchema,'a','s')}
           AND LEN(a.AsinCode)=10 AND a.AsinCode NOT LIKE '%[^A-Z0-9]%'
-          ${rulePins?'AND '+scopedMatch:''}
-          ${rulePins?'AND ('+affected.catalogOfferWinSql(catalogSchema,'a',mapping.get(sellersToRead[0])||[])+')=0':''}
-        ORDER BY a.SellerId,a.Id;`))).recordset;
+         ${rulePins?`OPTION(RECOMPILE);
+           SELECT catalogId,sellerId,asin,brand,marketplace,availabilityStatus,currentPrice,channelPrice,stockLevel,availability
+           FROM #r5RulePins a WHERE (${affected.catalogOfferWinSql(catalogSchema,'a',mapping.get(sellersToRead[0])||[])})=0
+           ORDER BY sellerId,catalogId; DROP TABLE #r5RulePins;`:'ORDER BY a.SellerId,a.Id;'}`))).recordset;
         for(const item of rows)catalog.push(item);
       }
       if(rulePins && catalog.length!==rulePins.length)throw taskError('RULES_TASK_SCOPE_CHANGED','Each matched ASIN must be eligible and have a recorded competing Buy Box owner.');

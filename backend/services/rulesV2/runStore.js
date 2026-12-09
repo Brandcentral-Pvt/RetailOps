@@ -116,27 +116,34 @@ function makeRunStore(sql) {
     return Number(result.recordset[0].settled);
   }
 
-  function complete(tx, runId, token, outcome) {
+  async function complete(tx, runId, token, outcome) {
     const { items, metadata } = outcome;
     const createsTasks = Object.hasOwn(outcome, 'newTaskLinks');
     const actionKind = createsTasks ? 'CREATE_TASK' : outcome.alertOnly === true ? 'SEND_ALERT' : 'REPORT';
-    const request = run(tx, runId).input('token', sql.VarChar(50), token);
-    if (createsTasks) request.input('newTaskLinks', sql.NVarChar(sql.MAX), JSON.stringify(outcome.newTaskLinks));
+    const request = () => run(tx, runId).input('token', sql.VarChar(50), token);
+    const links=new Map((outcome.newTaskLinks||[]).map(l=>[l.catalogId,l]));
+    if(createsTasks && links.size!==outcome.newTaskLinks.length)throw new Error('Duplicate new task link.');
     // The owning transaction rolls back results, receipts and summary together. A
     // worker overtaken by another lease never inserts, even if it finishes later.
-    return firstRun(request.input('items', sql.NVarChar(sql.MAX), JSON.stringify(items))
-      .input('metadata', sql.NVarChar(sql.MAX), JSON.stringify(metadata)), `${changed}
-      IF EXISTS(SELECT 1 FROM dbo.RulesV2Runs WITH(UPDLOCK,HOLDLOCK)
-          WHERE Id=@id AND Status='RUNNING' AND LeaseToken=@token) BEGIN
+    const owner=await request().query(`SELECT Id FROM dbo.RulesV2Runs WITH(UPDLOCK,HOLDLOCK)
+          WHERE Id=@id AND Status='RUNNING' AND LeaseToken=@token;`);
+    if(!owner.recordset.length)return null;
+    // Fire the existing item, action and incident integrity triggers on bounded
+    // sets. Every chunk uses the same fenced transaction, including the summary.
+    for(let offset=0;offset<items.length;offset+=200){
+      const batch=items.slice(offset,offset+200),q=request().input('offset',sql.Int,offset).input('items',sql.NVarChar(sql.MAX),JSON.stringify(batch));
+      if(createsTasks){const batchLinks=[];for(const item of batch){const link=links.get(item.catalogId);if(link){batchLinks.push(link);links.delete(item.catalogId);}}
+        q.input('newTaskLinks',sql.NVarChar(sql.MAX),JSON.stringify(batchLinks));}
+      await q.query(`
         DECLARE @itemsToSave TABLE(
-          Ordinal int PRIMARY KEY,CatalogId varchar(50) NOT NULL,SellerId varchar(50) NOT NULL,
+          Ordinal int PRIMARY KEY,CatalogId varchar(50) NOT NULL UNIQUE,SellerId varchar(50) NOT NULL,
           Asin nvarchar(100),Sku nvarchar(255),Verdict varchar(10) NOT NULL,EvidenceJson nvarchar(max) NOT NULL,
           ActionKind varchar(12),
           CHECK ((Verdict='MATCHED' AND ActionKind IS NOT NULL AND ActionKind='${actionKind}')
             OR (Verdict IN ('UNMATCHED','UNKNOWN') AND ActionKind IS NULL))
         );
         INSERT @itemsToSave(Ordinal,CatalogId,SellerId,Asin,Sku,Verdict,EvidenceJson,ActionKind)
-          SELECT CONVERT(int,j.[key])+1,i.catalogId,i.sellerId,i.asin,i.sku,i.verdict,i.evidence,i.[action]
+           SELECT @offset+CONVERT(int,j.[key])+1,i.catalogId,i.sellerId,i.asin,i.sku,i.verdict,i.evidence,i.[action]
           FROM OPENJSON(@items) j CROSS APPLY OPENJSON(j.value) WITH (
             catalogId nvarchar(max),sellerId nvarchar(max),asin nvarchar(max),sku nvarchar(max),
             verdict nvarchar(max),evidence nvarchar(max) AS JSON,[action] nvarchar(max)
@@ -144,14 +151,16 @@ function makeRunStore(sql) {
         INSERT dbo.RulesV2RunItems(RunId,Ordinal,CatalogId,SellerId,Asin,Sku,Verdict,EvidenceJson)
           SELECT @id,Ordinal,CatalogId,SellerId,Asin,Sku,Verdict,EvidenceJson FROM @itemsToSave;
         ${createsTasks ? applyTaskIncidentsSql : `INSERT dbo.RulesV2RunActions(RunId,CatalogId,ActionKind)
-          SELECT @id,CatalogId,ActionKind FROM @itemsToSave WHERE ActionKind IS NOT NULL;`}
+          SELECT @id,CatalogId,ActionKind FROM @itemsToSave WHERE ActionKind IS NOT NULL;`}`);
+    }
+    if(links.size)throw new Error('Unexpected new task link.');
+    return firstRun(request().input('metadata',sql.NVarChar(sql.MAX),JSON.stringify(metadata)),`${changed}
         UPDATE dbo.RulesV2Runs SET Status='SUCCEEDED',LeaseToken=NULL,LeaseUntilUtc=NULL,CompletedAtUtc=SYSUTCDATETIME(),
           MetadataJson=@metadata,Evaluated=counts.total,Matched=counts.matched,Unmatched=counts.unmatched,UnknownCount=counts.unknownCount
         OUTPUT inserted.Id INTO @changed
         FROM dbo.RulesV2Runs CROSS JOIN (SELECT COUNT(*) total,COUNT(CASE WHEN Verdict='MATCHED' THEN 1 END) matched,
           COUNT(CASE WHEN Verdict='UNMATCHED' THEN 1 END) unmatched,COUNT(CASE WHEN Verdict='UNKNOWN' THEN 1 END) unknownCount
-          FROM @itemsToSave) counts WHERE Id=@id;
-      END;
+           FROM dbo.RulesV2RunItems WHERE RunId=@id) counts WHERE Id=@id AND Status='RUNNING' AND LeaseToken=@token;
       ${changedRow}`);
   }
 

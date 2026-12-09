@@ -83,18 +83,28 @@ async function selectCandidates(tx,sql,{sellerIds,buyBox,ruleId,columns,from,whe
     const take=limit-rows.length;
     if(take<=0)break;
     const win=affected.catalogOfferWinSql(buyBox.schema,'a',group.merchantIds);
-    const request=tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(group.sellerIds));
     const tracked=ruleId ? ` OR EXISTS (SELECT 1 FROM dbo.RulesV2TaskIncidents ti
       WHERE ti.RuleId=@ruleId AND ti.SellerId=a.SellerId AND ti.CatalogId=a.Id AND ti.ClosedByRunId IS NULL)` : '';
-    if(ruleId)request.input('ruleId',sql.VarChar(50),ruleId);
-    const {recordset}=await require('./runDiagnostics').measure('buyBoxCandidates',()=>request.query(`
-      SELECT TOP (${take}) ${columns.join(', ')},
-        CASE offer.win WHEN 1 THEN 'WON' WHEN 0 THEN 'LOST' ELSE 'UNKNOWN' END AS buyBox
-      ${from} CROSS APPLY (VALUES (${win})) offer(win)
-       ${where} AND (offer.win=0${tracked}) ORDER BY a.SellerId,a.Id;`));
-    rows.push(...recordset);
+    // Keyset pages bound transient storage even for mostly healthy portfolios.
+    // Materialize ownership once: SQL Server can inline an APPLY expression
+    // into every verdict and predicate (including its legacy JSON subqueries).
+    let after=null;
+    do {
+      const request=tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(group.sellerIds));
+      if(ruleId)request.input('ruleId',sql.VarChar(50),ruleId);
+      if(after)request.input('seller',sql.VarChar(50),after.sellerId).input('catalog',sql.VarChar(50),after.catalogId);
+      const {recordsets}=await require('./runDiagnostics').measure('buyBoxCandidates',()=>request.query(`
+        DECLARE @page TABLE(sellerId varchar(50),catalogId varchar(50) PRIMARY KEY,win int);
+        INSERT @page SELECT TOP(2048) a.SellerId,a.Id,${win} ${from} ${where}
+          ${after?'AND (a.SellerId>@seller OR (a.SellerId=@seller AND a.Id>@catalog))':''} ORDER BY a.SellerId,a.Id;
+        SELECT TOP (${limit-rows.length}) ${columns.join(', ')},CASE p.win WHEN 1 THEN 'WON' WHEN 0 THEN 'LOST' ELSE 'UNKNOWN' END buyBox
+          ${from} JOIN @page p ON p.catalogId=a.Id AND p.sellerId=a.SellerId
+          WHERE (p.win=0${tracked}) ORDER BY a.SellerId,a.Id;
+        IF (SELECT COUNT(*) FROM @page)=2048 SELECT TOP(1) sellerId,catalogId FROM @page ORDER BY sellerId DESC,catalogId DESC;`));
+      rows.push(...recordsets[0]);after=recordsets[1]?.[0];
+    }while(after && rows.length<limit);
   }
   return rows;
 }
 
-module.exports = { applyMerchantPolicy, selectedMerchantPolicy, offerStates, selectCandidates };
+module.exports = { applyMerchantPolicy, selectedMerchantPolicy, offerStates, selectCandidates, merchantGroups };
