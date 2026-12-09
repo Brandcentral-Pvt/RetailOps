@@ -95,3 +95,11 @@ test('OOS escalation queue receives only server authenticated reviewer or manage
  mockActor.value=null;
  expect((await supertest(app).get(prefix+'/escalations')).status).toBe(401);
 });
+
+test('routine monitoring note is forwarded from the authenticated executor only',async()=>{
+ const command={requestId:'routine-report',expectedRevision:3,action:'SUBMIT',monitoringNote:'Follow up on unlinked inventory signals.'};
+ expect((await supertest(app).post(prefix+'/tasks/task1/commands').send(command)).status).toBe(200);
+ expect(svc.command).toHaveBeenCalledWith({actorId:'worker',taskId:'task1',...command});
+ mockActor.value={Id:'reviewer',permissions:['tasks_view','tasks_approve']};
+ expect((await supertest(app).post(prefix+'/tasks/task1/commands').send(command)).status).toBe(403);
+});
