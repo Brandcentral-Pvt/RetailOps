@@ -632,6 +632,9 @@ async function verifyOngoingWorkflow({deps,draft,calendar,query,permissions}){
   let detail=await schedules.detail({...manager,planId:plan.id});
   assert.equal(detail.pagination.total,45);assert.equal(detail.plannedThrough,addDays(startDate,44));
   await assert.rejects(schedules.preview({...manager,input}),{status:409});
+  time=new Date(preview.slots[0].atUtc);
+  const due=await schedules.runOnce();
+  assert.equal(due.state,'DEFERRED');assert.equal(due.reason,'OPEN_WORK_ALREADY_ASSIGNED');
   time=new Date(time.getTime()+30*86400000);
   const renewed=await schedules.refreshOngoing();
   assert.equal(renewed.planId,plan.id);assert.equal(renewed.planningFailureCode,null);
