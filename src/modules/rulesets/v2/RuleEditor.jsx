@@ -5,7 +5,7 @@ import MetricCatalog from './MetricCatalog';
 import RuleOptionPicker from './RuleOptionPicker';
 import {GroupedAssignments, TaskAssignmentPreview} from './RuleTaskAssignments';
 import RuleSellerSelect from './RuleSellerSelect';
-import {buildConfig, dateLimits, initialForm, sourceOptions, addMetricCondition} from './ruleEditorModel.mjs';
+import {buildConfig, dateLimits, initialForm, sourceOptions, addMetricCondition, requiresAllAssigned} from './ruleEditorModel.mjs';
 import {revalidateWhenVisible} from './revalidateWhenVisible.mjs';
 import {conditionStats} from './ruleExperience.mjs';
 
@@ -57,6 +57,7 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
   const [form,setForm] = useState(() => {
     const initial = initialForm(schema,detail?.draft.config);
     if (!detail && schema.actions.includes(initialAction)) initial.action = initialAction;
+    if(initial.action==='CREATE_TASK'&&requiresAllAssigned(schema)){initial.sellerScope='ALL_ASSIGNED';initial.sellerIds=[];}
     return initial;
   });
   const [preview,setPreview] = useState(null);
@@ -195,7 +196,8 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
   const selectedTemplate = form.templateVersionId ? [form.templateVersionId] : [];
   const selectedBaseline = form.baselineVersionId ? [form.baselineVersionId] : [];
   const stats = conditionStats(form.condition);
-  const allAssigned = form.action === 'CREATE_TASK' && form.sellerScope === 'ALL_ASSIGNED';
+  const fixedPortfolio = form.action==='CREATE_TASK'&&requiresAllAssigned(schema);
+  const allAssigned = form.action === 'CREATE_TASK' && (fixedPortfolio||form.sellerScope === 'ALL_ASSIGNED');
   let ready = false;
   try { buildConfig(form,schema); ready = true; } catch { /* Validation messages are shown on preview or save. */ }
   const jump = key => {
@@ -241,12 +243,12 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
         {source.componentSources && <p className="rs7-note"><strong>Combined data:</strong> Conditions use the same catalog product. Catalog and listing analysis use current stored observations; report dates apply only to windowed or snapshot data. {source.actions?.includes('CREATE_TASK')?' Supports reports and compatible approved task workflows.':' Combined rules currently record matches only.'}</p>}
         {!source.componentSources && form.action !== 'REPORT' && schema.sources.some(item => item.componentSources && !item.actions?.includes(form.action)) && <p className="rs7-note">Only data sources compatible with the chosen action are shown.</p>}
         {source.description && <details className="rs7-source-help"><summary>About this data</summary><p>{source.description}</p></details>}
-        {form.action === 'CREATE_TASK' && <label>Seller scope<select value={form.sellerScope}
+        {form.action === 'CREATE_TASK' && !fixedPortfolio && <label>Seller scope<select value={form.sellerScope}
           onChange={event=>change({sellerScope:event.target.value})}>
           <option value="ALL_ASSIGNED">All assigned sellers</option><option value="SELECTED">Selected sellers</option>
         </select></label>}
-        {form.action === 'CREATE_TASK' && form.sellerScope === 'ALL_ASSIGNED'
-          ? <p>Each run uses current seller ownership. All brands on an assigned seller account belong to its employee.</p>
+        {allAssigned
+          ? <><div className="rs16-action-summary"><strong>All assigned sellers</strong><span>Automatically resolved at each run</span></div><p>Every active supported seller account is considered. Tasks route to its current eligible owner and supervisor; sellers with missing routing are reported separately.</p>{fixedPortfolio&&detail?.draft.config.action==='CREATE_TASK'&&!detail.draft.config.sellerScope&&<p className="rs7-note">Saving this draft converts the old selected scope to all assigned sellers. The existing published rule and trigger are unchanged until you publish and approve the new version.</p>}</>
           : <RuleSellerSelect api={api} ids={form.sellerIds} disabled={pending === 'save' || retry || stale}
             maxCount={schema.limits?.sellers ?? 100} onChange={ids=>change({sellerIds:ids})} onDenied={accessError}/>}
         {source.temporal === 'window' && <div className="rs7-grid">
