@@ -134,6 +134,44 @@ test('SQL Server report windows isolate sellers, reject partial data and preserv
     assert.equal(advertising.get('PARTIAL').adsCtrPct, null);
     assert.equal(advertising.get('DUP').adsSales, null, 'precision loss cannot silently change a comparison');
     assert.equal(advertising.has('MISSING'), false);
+
+    // Exercise the actual combined portfolio evaluator and both production
+    // report adapters on the same disposable SQL Server transaction.
+    await tx.request().batch(`
+      CREATE TABLE #comboCatalog(Id varchar(30),SellerId varchar(50),AsinCode varchar(20),Sku varchar(50),
+        StockLevel int,Marketplace varchar(40),Status varchar(20),SellerPauseOwned bit);
+      CREATE TABLE #comboSellers(Id varchar(50),Name nvarchar(100),Marketplace varchar(40),IsActive bit);
+      INSERT #comboSellers VALUES('S1','Selected seller','amazon.in',1),('OTHER','Other seller','amazon.in',1);
+      INSERT #comboCatalog SELECT catalogId,sellerId,asin,catalogId,CASE WHEN catalogId='A2' THEN 5 ELSE 0 END,'amazon.in','Active',0 FROM #eligible;
+      INSERT #comboCatalog VALUES('OUTSIDE','OTHER','B000000002','OUTSIDE',0,'amazon.in','Active',0);
+    `);
+    const scopedTx={request(){
+      const request=tx.request();
+      return {
+        input(...args){request.input(...args);return this;},
+        query(statement){return request.query(statement.replaceAll('dbo.Asins','#comboCatalog')
+          .replaceAll('dbo.Sellers','#comboSellers').replaceAll('dbo.GmsDailyPerformance','#gms')
+          .replaceAll('dbo.AdsProductDailyFacts','#ads'));}
+      };
+    }};
+    const {normalize}=require('../services/rulesV2/contract');
+    const {preview,evaluateRun}=require('../services/rulesV2/catalog');
+    for(const [source,field] of [['CATALOG_GMS','gmsOrderedUnits'],['CATALOG_ADS','adsSpend']]){
+      const config=normalize({name:'Stock and performance',source,sellerIds:['S1'],action:'REPORT',
+        window:{days:2,endDate:'2024-03-01'},condition:{mode:'ALL',children:[
+          {field:'stock',operator:'eq',value:0},{field,operator:'gt',value:0}]}});
+      const now=Date.parse('2024-03-02T12:00:00Z');
+      const outcome=await evaluateRun(scopedTx,sql,config,now);
+      const sample=await preview(scopedTx,sql,config,now,undefined,'full');
+      assert.equal(outcome.evaluated,7);
+      assert.equal(outcome.matched,1);
+      assert.equal(outcome.items.find(row=>row.catalogId==='A1').verdict,'MATCHED');
+      assert.equal(outcome.items.find(row=>row.catalogId==='A2').verdict,'UNMATCHED');
+      assert.equal(outcome.items.find(row=>row.catalogId==='MISSING').verdict,'UNKNOWN');
+      assert.ok(outcome.items.every(row=>row.sellerId==='S1'));
+      assert.deepEqual(sample.sample.map(row=>row.catalogId),['A1']);
+      for(const key of ['evaluated','matched','unmatched','unknown'])assert.equal(sample[key],outcome[key]);
+    }
   } finally {
     try { await tx.rollback(); } finally { await pool.close(); }
   }
