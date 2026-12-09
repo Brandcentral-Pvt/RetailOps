@@ -171,23 +171,34 @@ function makeCreation(deps){
   return {id:r.Id,timeZone:d.timeZone,definition:d};
  }
  async function create({actorId,requestId,expectedRevision,mode,versionId=null,sellerIds:ids,teamId=null,assigneeId,reviewerId,dueAtUtc,custom=null,extras={}}){
+  let creationStage='VALIDATE_REQUEST',creationProfile=null;
+  try{
   assertAdmissionContext(null,requestId);
   const command=contracts.command({requestId,expectedRevision});if(expectedRevision!==0)throw invalid('New tasks start at revision zero.');
   if(!['TEMPLATE','CUSTOM'].includes(mode)||mode==='TEMPLATE'&&(!versionId||custom!==null)||mode==='CUSTOM'&&(versionId!==null||!custom))throw invalid('Choose template or custom task creation.');
   if(teamId){contracts.id(teamId);if(!Array.isArray(ids)||ids.length)throw invalid('Internal tasks require a team without sellers.');}else ids=sellerIds(ids);assigneeId=contracts.id(assigneeId);reviewerId=contracts.id(reviewerId);dueAtUtc=contracts.utc(dueAtUtc);
-  return db.transaction(async tx=>{
+  creationStage='CHECK_RUNTIME';
+  return await db.transaction(async tx=>{
+   creationStage='CHECK_RUNTIME';creationProfile=null;
    const u=await manager(tx,actorId);await runtime.assertAllowed('admit',{transaction:tx,force:true});
+   creationStage='CHECK_TEMPLATE';
    const v=mode==='TEMPLATE'?await version(tx,versionId):null,p=v?.profile||profileFor('MANAGEMENT_REQUEST');
+   creationProfile=p.profileKey;
+   creationStage='CHECK_ASSIGNMENT';
    if(teamId&&p.phase!=='R4')throw invalid('Only general tasks use an internal team.');
    const routes=teamId?await r25Scope.teamCandidates(tx,sql,access,u,teamId,v?.definition):await candidateRoutes(tx,sql,access,u,ids,p,v?.definition);
    if(!routes.routes.some(r=>r.assigneeId===assigneeId&&r.reviewerId===reviewerId))throw forbidden();
+   creationStage='CHECK_WORKFLOW_DETAILS';
    if(mode==='CUSTOM')own(extras,[],'custom workflow details');else extrasFor(p,extras);
    const payload={mode,versionId,sellerIds:ids,...(teamId?{teamId}:{}),assigneeId,reviewerId,dueAtUtc,custom,extras};
+   creationStage='CHECK_REQUEST_RECEIPT';
    const receipt=await db.receipt(tx,'R23_CREATE',u.Id,u.Id,command,payload);
    if(receipt.replay)return receipt.replay;
+   creationStage='CHECK_DUE_DATE';
    if(Date.parse(dueAtUtc)<=Date.now())throw invalid('Choose a future due date and time.');
    const context=issueManual(tx,requestId,mode==='CUSTOM'?'CUSTOM':'MANUAL');
    if(mode==='CUSTOM'){
+    creationStage='PREPARE_CUSTOM_TEMPLATE';
     if(env.TASKS_TEMPLATE_STUDIO_ENABLED==='false')throw conflict('Task authoring is disabled.');
     if(env.TASKS_R4_CALENDAR_ENABLED!=='true')throw conflict('Business calendar access is disabled.');
     const calendar=await getCalendar(tx,custom.calendarId);
@@ -196,12 +207,18 @@ function makeCreation(deps){
     await engine(p).publish({actorId:u.Id,templateId:draft.templateId,versionId:draft.id,requestId,expectedRevision:0},context);
     versionId=draft.id;extras=prepared.extras;
    }
+   creationStage='ADMIT_WORKFLOW';
    const created=await engine(p).assign({actorId:u.Id,versionId,requestId,expectedRevision:0,assigneeId,reviewerId,sellerIds:ids,...(teamId?{teamId}:{}),dueAtUtc,...extras},context);
    if(!created?.id||created.status!=='ASSIGNED')throw conflict('Assignment did not create an executable task.');
+   creationStage='RECORD_CREATION';
    const result={id:created.id,versionId,profileKey:p.profileKey,assigneeId,reviewerId,status:created.status,revision:created.revision};
    await db.audit(tx,{kind:'R23_CREATE',resourceId:created.id,taskId:created.id,actorId:u.Id,action:'MANUAL_TASK_CREATED',details:{mode,versionId,assigneeId,reviewerId,sellerIds:ids,...(teamId?{teamId}:{})}});
    return db.putReceipt(tx,'R23_CREATE',u.Id,u.Id,command,receipt.payloadHash,result);
   });
+  }catch(err){
+   if(err instanceof Error){err.creationStage=creationStage;err.creationProfile=creationProfile;}
+   throw err;
+  }
  }
  const ruleAdmission=require('./ruleAdmission').makeRuleAdmission({sql,manager,version,getCalendar,runtime,engine,
   routes:(tx,user,ids,profile,definition,options)=>candidateRoutes(tx,sql,access,user,ids,profile,definition,options)});

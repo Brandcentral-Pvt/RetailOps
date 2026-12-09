@@ -9,18 +9,24 @@ function validatePins(catalog,existing=0){
    throw conflict('Ambiguous catalog mapping for an open OOS incident. Reconcile catalog first.');
 }
 function summarize(rows,sample,at,fieldsComplete){
- const sellers=rows.map(r=>({
+ // mssql recordsets have non-enumerable columns metadata. Never pass raw
+ // recordsets into the strict canonical JSON audit or immutable snapshot.
+ const sellers=Array.from(rows,r=>({
    sellerId:r.sellerId,sellerName:r.sellerName||r.sellerId,eligible:Number(r.eligible||0),reportedOos:Number(r.reportedOos||0),
    unresolved:Number(r.unresolved||0),unlinkedOos:Number(r.unlinkedOos||0),
    openIncidents:Number(r.openIncidents||0),assignedHere:Number(r.assignedHere||0),
    assignedElsewhere:Number(r.assignedElsewhere||0),unassignedIncidents:Number(r.unassignedIncidents||0)
  }));
+ const observations=Array.from(sample,r=>({catalogId:r.catalogId,sellerId:r.sellerId,asin:r.asin,
+   quantity:r.quantity==null?null:Number(r.quantity),availability:r.availability??null,
+   availabilityStatus:r.availabilityStatus??null,observedAtUtc:r.observedAtUtc??null,
+   stockState:r.stockState,hasOpenIncident:Boolean(r.hasOpenIncident)}));
  const counts=['eligible','reportedOos','unresolved','unlinkedOos','openIncidents','assignedHere','assignedElsewhere','unassignedIncidents'];
  const totals=Object.fromEntries(counts.map(k=>[k,sellers.reduce((n,r)=>n+r[k],0)]));
  const requiresNote=!fieldsComplete||!sellers.length||sellers.some(r=>!r.eligible||r.unresolved>0||r.unlinkedOos>0||r.unassignedIncidents>0);
  const state=requiresNote?'FOLLOW_UP_REQUIRED':totals.openIncidents||totals.reportedOos?'INCIDENTS_REPORTED':'NO_REPORTED_ISSUES';
  return {schemaVersion:1,capturedAtUtc:at,source:'RETAILOPS_STORED_CATALOG',sourceFieldsComplete:fieldsComplete,
-   state,requiresNote,totals,sellers,sample,sampleLimit:MAX_SAMPLE,
+   state,requiresNote,totals,sellers,sample:observations,sampleLimit:MAX_SAMPLE,
    liveProviderCertified:false};
 }
 
