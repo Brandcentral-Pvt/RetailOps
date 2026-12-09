@@ -309,6 +309,7 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
       if(!pinnedPolicy)throw conflict('R6 OOS source policy was not published.');
       const config=source.policy(JSON.parse(pinnedPolicy.ConfigJson));
       if(source.hash(config)!==pinnedPolicy.ConfigHash)throw conflict('OOS source policy hash changed.');
+      if(rulePins&&config.marketplace!=='amazon.in')throw forbidden();
       const receipt=await db.receipt(tx,'R6_ASSIGN',v.TemplateId,manager.Id,cmd,
         {versionId,assigneeId,reviewerId,sellerIds,dueAtUtc:utc,...(onlyAffected?{onlyAffected:true}:{}),...(rulePins&&{rulePins})});
       const assignee=await current(tx,assigneeId),reviewer=await current(tx,reviewerId);
