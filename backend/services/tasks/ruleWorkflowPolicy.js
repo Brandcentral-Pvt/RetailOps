@@ -28,7 +28,7 @@ function workflowMatrix(source){
   const eligible=profilesForSource(source);
   return require('./profileRegistry').PROFILE_LIST.map(p=>({
     profileKey:p.profileKey,label:p.name.split('\n')[0],eligible:eligible.includes(p.profileKey),
-    reason:eligible.includes(p.profileKey)?null:blocked[p.profileKey]||'Choose a compatible rule data source for this specialist workflow.',
+    reason:eligible.includes(p.profileKey)?null:blocked[p.profileKey]?blocked[p.profileKey]+' Use Recurring workflows.':'Choose a compatible rule data source for this specialist workflow.',
   }));
 }
 function assertProfile(config,prepared){
