@@ -16,7 +16,9 @@ const run=fn=>async(req,res)=>{
    // Log typed validation failures alongside the existing request context.
    // Do not log the submitted body, seller/user IDs, SQL text or credentials.
    const code=known&&/^TASK[A-Z0-9_]{1,100}$/.test(e.code)?e.code:'TASKS_R23_UNAVAILABLE';
-   const frames=String(cause?.stack||'').split('\n').filter(line=>/^\\s+at\\s/.test(line)).map(line=>line.trim().match(/(?:services[\\\\/]tasks|routes[\\\\/]pems)[\\\\/]([A-Za-z0-9_.-]+):([0-9]+):([0-9]+)/)).filter(Boolean).slice(0,3).map(m=>m[1]+':'+m[2]+':'+m[3]);
+   const frames=String(cause?.stack||'').split('\n')
+    .map(line=>line.replace(/\\/g,'/').match(/(?:services\/tasks|routes\/pems)\/([A-Za-z0-9_.-]+):(\d+):(\d+)/))
+    .filter(Boolean).slice(0,3).map(m=>m[1]+':'+m[2]+':'+m[3]);
    logger.warn('R23 task creation rejected',{status,code,stage:cause?.creationStage||'HTTP_VALIDATION',profile:cause?.creationProfile||undefined,
     reason:known&&[400,409].includes(status)?String(e.message).slice(0,300):undefined,frames});
   }
