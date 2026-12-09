@@ -408,6 +408,14 @@ async function verifyCombinedTasks({rules,query,draft,activeRule,tasks,permissio
     INSERT dbo.DailyInventorySnapshots VALUES(1,'s1','2024-03-01',1,'2024-03-01T10:00:00');
     INSERT dbo.DailyInventoryRows SELECT 1,AsinCode,Sku,'MATCHED',0,8 FROM dbo.Asins WHERE Id='a1';
   `);
+  await query(`
+    IF COL_LENGTH('dbo.Asins','LQSGrade') IS NULL ALTER TABLE dbo.Asins ADD LQSGrade varchar(2);
+    IF COL_LENGTH('dbo.Asins','TitleScore') IS NULL ALTER TABLE dbo.Asins ADD TitleScore int;
+    IF COL_LENGTH('dbo.Asins','BulletScore') IS NULL ALTER TABLE dbo.Asins ADD BulletScore int;
+    IF COL_LENGTH('dbo.Asins','ImageScore') IS NULL ALTER TABLE dbo.Asins ADD ImageScore int;
+    IF COL_LENGTH('dbo.Asins','DescriptionScore') IS NULL ALTER TABLE dbo.Asins ADD DescriptionScore int;`);
+  await query(`UPDATE dbo.Asins SET LQS=60,LQSGrade='C',TitleScore=100,BulletScore=100,ImageScore=20,DescriptionScore=0 WHERE Id='a1';
+    INSERT dbo.GmsDailyPerformance([Date],Asin,SellerId,StoreCode,OrderedUnits) VALUES('2024-02-29','B000000001','s1','IN',4);`);
   const execute=(ruleId,requestId)=>rules.execute({...manager,ruleId,input:{requestId,expectedRevision:3,expectedVersion:1}});
   const linked=async(ruleId,runId)=>(await rules.getRunItems({...manager,ruleId,runId,limit:100})).items.filter(i=>i.taskId);
   const taskCount=async()=>(await tasks()).length;
@@ -418,13 +426,16 @@ async function verifyCombinedTasks({rules,query,draft,activeRule,tasks,permissio
   await assert.rejects(rules.listOptions({...manager,kind:'templates',query:{source:'NOT_A_SOURCE'}}),{status:400});
 
   let gmsRule,gmsFirst;
-  for(const [source,field,temporal] of [
+  for(const [source,field,temporal,extra=[]] of [
     ['CATALOG_GMS','gmsOrderedUnits',{window:{days:1,endDate:date}}],
     ['CATALOG_ADS','adsSpend',{window:{days:1,endDate:date}}],
-    ['CATALOG_INVENTORY','vcQuantity',{snapshot:{maxAgeDays:0,asOfDate:date}}]
+    ['CATALOG_INVENTORY','vcQuantity',{snapshot:{maxAgeDays:0,asOfDate:date}}],
+    ['CATALOG_GMS_ADS','adsSpend',{window:{days:1,endDate:date}},[{field:'gmsOrderedUnits',operator:'gt',valueField:'gmsOrderedUnitsPrevious'}]],
+    ['CATALOG_QUALITY','qualityScore',{}],
+    ['CATALOG_INVENTORY_QUALITY','qualityScore',{snapshot:{maxAgeDays:0,asOfDate:date}},[{field:'brandQuantity',operator:'ne',valueField:'vcQuantity'}]]
   ]){
     const input={name:'RS19.2 '+source,source,sellerIds:['s1','s2'],action:'CREATE_TASK',
-      task:{templateVersionId:draft.id},condition:condition(field),...temporal};
+      task:{templateVersionId:draft.id},condition:{mode:'ALL',children:[...condition(field).children,...extra]},...temporal};
     const before=await taskCount();
     const preview=await rules.preview({...manager,input,coverage:'full'});
     assert.equal(preview.matched,1);
@@ -436,6 +447,14 @@ async function verifyCombinedTasks({rules,query,draft,activeRule,tasks,permissio
     assert.equal(first.status,'SUCCEEDED',first.failureCode);
     assert.deepEqual(first.metadata.taskImpact,{createdTasks:1,reusedTasks:0,newItems:1,reusedItems:0});
     const pins=await linked(ruleId,first.id);
+    if(source==='CATALOG_GMS_ADS'){
+      assert.deepEqual(first.metadata.componentSources,['AMAZON_CATALOG','GMS_SALES','AMAZON_ADS']);
+      assert.deepEqual(pins[0].evidence,{stock:0,adsSpend:100,gmsOrderedUnits:12,gmsOrderedUnitsPrevious:4});
+    }
+    if(source==='CATALOG_INVENTORY_QUALITY'){
+      assert.deepEqual(first.metadata.componentSources,['AMAZON_CATALOG','PUBLISHED_INVENTORY','LISTING_QUALITY']);
+      assert.deepEqual(pins[0].evidence,{stock:0,qualityScore:60,brandQuantity:0,vcQuantity:8});
+    }
     assert.equal(pins.length,1);
     assert.deepEqual([pins[0].sellerId,pins[0].catalogId,pins[0].taskDisposition],['s1','a1','CREATED']);
     const assigned=await workspace.detail({actorId:'worker',taskId:pins[0].taskId,mode:'employee'});
@@ -491,8 +510,12 @@ async function verifyCombinedTasks({rules,query,draft,activeRule,tasks,permissio
   assert.equal(Object.hasOwn(binding.config,'endDate'),false);
   try{
     await rules.tick();
-    const occurrence=(await rules.listDispatch(target)).occurrences.find(o=>o.status==='SUCCEEDED');
-    assert.ok(occurrence,'approved cross-source schedule must complete');
+    // Rolling schedules materialize 45 slots; descending history defaults to
+    // 25 per page, so the due (oldest) occurrence is not on its first page.
+    const history=await rules.listDispatch({...target,limit:100});
+    assert.equal(history.pagination.total,45);
+    const occurrence=history.occurrences.find(o=>o.status==='SUCCEEDED');
+    assert.ok(occurrence,'approved cross-source schedule must complete: '+JSON.stringify(history.occurrences.map(o=>[o.status,o.failureCode])));
     const run=await rules.getRun({...target,runId:occurrence.runId});
     assert.deepEqual(run.metadata.taskImpact,{createdTasks:1,reusedTasks:0,newItems:2,reusedItems:0});
     const pins=await linked(groupedId,run.id);

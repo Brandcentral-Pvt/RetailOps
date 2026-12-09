@@ -58,3 +58,8 @@ test('run history distinguishes an expired lease from a verified failure',()=>{
  assert.equal(manualRetry({...run,requestId:undefined}),null);
  assert.deepEqual(manualRetry(run),{requestId:'manual_1',expectedRevision:3,expectedVersion:2});
 });
+
+test('saved condition labels identify both compared metrics rather than an undefined fixed value',()=>{
+  const fields={units:{label:'Current ordered units'},previous:{label:'Previous ordered units'}};
+  assert.equal(conditionLabel({field:'units',operator:'gt',valueField:'previous'},fields),'Current ordered units is greater than Previous ordered units');
+});

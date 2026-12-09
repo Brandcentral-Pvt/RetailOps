@@ -84,10 +84,10 @@ test('source contracts reject mixed fields, invalid windows and unpinned pricing
 
 test('schema lists only authorized data sources and keeps SQL private', async () => {
   const limited = await serviceFixture().service.schema({ actorId: 'u' });
-  assert.deepEqual(limited.sources.map(s => s.key), ['AMAZON_CATALOG', 'LISTING_QUALITY']);
+  assert.deepEqual(limited.sources.map(s => s.key), ['AMAZON_CATALOG', 'LISTING_QUALITY', 'CATALOG_QUALITY']);
   const admin = await serviceFixture({ permissions: ['*'] }).service.schema({ actorId: 'u' });
-  assert.equal(admin.sources.length, 9);
-  assert.equal(new Set(sources.map(source => source.key)).size, 9);
+  assert.equal(admin.sources.length, 12);
+  assert.equal(new Set(sources.map(source => source.key)).size, 12);
   assert.equal(admin.sources.some(s => 'query' in s), false);
   assert.deepEqual(admin.sources.find(s => s.key === gms.source).window.days, [1, 90]);
   for (const source of sources) assert.ok(Object.keys(source.fields).length);
@@ -216,7 +216,9 @@ test('combined report and task sources require each component grant and keep exi
     assert.deepEqual(combined.actions,['REPORT','CREATE_TASK']);
     assert.deepEqual(combined.taskProfiles,['MANAGEMENT_REQUEST']);
     assert.equal(Object.hasOwn(combined,'query'),false);
-    assert.equal(available.sources.filter(s=>s.componentSources).length,1);
+    assert.ok(available.sources.some(s=>s.key==='CATALOG_QUALITY'));
+    assert.equal(available.sources.some(s=>s.key==='CATALOG_GMS_ADS'),false);
+    assert.equal(available.sources.some(s=>s.key==='CATALOG_INVENTORY_QUALITY'),permission==='inventoryreport_view');
     const cfg=normalize(input);
     assert.deepEqual(decode({ConfigJson:JSON.stringify(cfg),Name:cfg.name,ConfigHash:hash(cfg)}),cfg);
     const result=await permitted.service.preview({actorId:'u',input,coverage:'full'});
@@ -235,4 +237,41 @@ test('combined report and task sources require each component grant and keep exi
     assert.throws(()=>normalize({...input,action:'SEND_ALERT'}),{status:400});
     assert.throws(()=>normalize({...input,componentSources:['AMAZON_CATALOG',component]}),{status:400});
   }
+});
+
+test('three-source contracts require the union of component grants and disclose no SQL',async()=>{
+  const config={...stock,source:'CATALOG_GMS_ADS',sellerIds:['s1'],window:{days:7},condition:{mode:'ALL',children:[
+    stock.condition,{field:'gmsOrderedUnits',operator:'gt',valueField:'gmsOrderedUnitsPrevious'},
+    {field:'adsSpend',operator:'gt',value:0}
+  ]}};
+  for(const missing of ['gms_tracker_view','adsreport_view']){
+    const permissions=[...grants,'gms_tracker_view','adsreport_view'].filter(p=>p!==missing);
+    const fixture=serviceFixture({permissions});
+    assert.equal((await fixture.service.schema({actorId:'u'})).sources.some(s=>s.key===config.source),false);
+    await assert.rejects(fixture.service.preview({actorId:'u',input:config}),{status:403});
+    assert.equal(fixture.queries.some(q=>/SELECT TOP \((500|50001)\)/.test(q.statement)),false);
+  }
+  const available=await serviceFixture({permissions:[...grants,'gms_tracker_view','adsreport_view']}).service.schema({actorId:'u'});
+  const combined=available.sources.find(s=>s.key===config.source);
+  assert.deepEqual(combined.componentSources,['AMAZON_CATALOG','GMS_SALES','AMAZON_ADS']);
+  assert.deepEqual(combined.fields.gmsOrderedUnits.compareWith,['gmsOrderedUnitsPrevious']);
+  assert.equal(Object.hasOwn(combined,'query'),false);
+  const normalized=normalize(config);
+  assert.deepEqual(decode({ConfigJson:JSON.stringify(normalized),Name:normalized.name,ConfigHash:hash(normalized)}),normalized);
+  for(const condition of [
+    {field:'gmsOrderedUnits',operator:'gt',valueField:'adsSpend'},
+    {field:'gmsOrderedUnits',operator:'gt',valueField:'gmsOrderedUnits'},
+    {field:'gmsOrderedUnits',operator:'between',valueField:'gmsOrderedUnitsPrevious'},
+    {field:'gmsOrderedUnits',operator:'missing',valueField:'gmsOrderedUnitsPrevious'},
+    {field:'gmsOrderedUnits',operator:'gt',valueField:'gmsOrderedUnitsPrevious',value:0},
+    {field:'gmsOrderedUnits',operator:'gt',valueField:'gmsOrderedUnitsPrevious',value2:1},
+    {field:'gmsOrderedUnits',operator:'gt',valueField:'__proto__'}
+  ])assert.throws(()=>normalize({...config,condition}),{status:400});
+  const quality=normalize({...stock,source:'CATALOG_QUALITY',condition:{field:'qualityScore',operator:'lt',value:70}});
+  assert.equal(Object.hasOwn(quality,'window'),false);
+  assert.equal(Object.hasOwn(quality,'snapshot'),false);
+  const inventoryQuality=normalize({...stock,source:'CATALOG_INVENTORY_QUALITY',snapshot:{maxAgeDays:1},
+    condition:{mode:'ALL',children:[{field:'brandQuantity',operator:'ne',valueField:'vcQuantity'},{field:'qualityScore',operator:'lt',value:70}]}});
+  assert.deepEqual(inventoryQuality.snapshot,{maxAgeDays:1});
+  assert.throws(()=>normalize({...inventoryQuality,window:{days:7}}),{status:400});
 });

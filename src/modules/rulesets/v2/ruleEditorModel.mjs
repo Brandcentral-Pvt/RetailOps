@@ -5,6 +5,12 @@ export const operatorNames = {
 };
 
 export const presenceOperator = operator => operator === 'missing' || operator === 'present';
+const metricOperators = new Set(['eq','ne','gt','gte','lt','lte']);
+export function metricTargets(fields, field, operator) {
+  if (!Object.hasOwn(fields,field) || fields[field].type!=='number' || !metricOperators.has(operator)) return [];
+  const choices=fields[field].compareWith;
+  return Array.isArray(choices)?choices.filter(key=>key!==field&&Object.hasOwn(fields,key)&&fields[key].type==='number'):[];
+}
 const DAY = 86400000;
 const FIRST_DAY = Date.parse('0001-01-01T00:00:00Z');
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,50}$/.test(value) && !/^all$/i.test(value);
@@ -15,7 +21,8 @@ let nextKey = 0;
 export function conditionRow(raw = {}) {
   const rowKey = ++nextKey;
   if (raw.children) return { rowKey, mode: raw.mode, children: raw.children.map(conditionRow) };
-  return { rowKey, field: raw.field || '', operator: raw.operator || '', value: raw.value ?? '', value2: raw.value2 ?? '' };
+  return { rowKey, field: raw.field || '', operator: raw.operator || '', value: raw.value ?? '', value2: raw.value2 ?? '',
+    valueMode: raw.valueMode==='FIELD'||typeof raw.valueField==='string'&&raw.valueField?'FIELD':'VALUE', valueField:raw.valueField||'' };
 }
 
 export function sourceOptions(source) {
@@ -82,6 +89,10 @@ export function buildConfig(form, schema, now = Date.now()) {
     const field = Object.hasOwn(source.fields, node.field) && source.fields[node.field];
     if (!field || !schema.operators[field.type]?.includes(node.operator)) throw new Error('Choose a field and a comparison for each condition.');
     const out = { field: node.field, operator: node.operator };
+    if (node.valueMode === 'FIELD') {
+      if (!metricTargets(source.fields,node.field,node.operator).includes(node.valueField)) throw new Error('Choose a compatible comparison metric.');
+      return {...out,valueField:node.valueField};
+    }
     if (presenceOperator(node.operator)) return out;
     if (field.type === 'number') {
       out.value = numberInput(node.value, field.label);
@@ -134,7 +145,7 @@ export function buildConfig(form, schema, now = Date.now()) {
 }
 
 export function addMetricCondition(node,field,operator) {
-  const selected={field,operator,value:'',value2:''};
+  const selected={field,operator,value:'',value2:'',valueMode:'VALUE',valueField:''};
   if(!node.children&&!node.field)return {...node,...selected};
   if(node.children){
     const index=node.children.findIndex(child=>!child.children&&!child.field);

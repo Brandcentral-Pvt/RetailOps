@@ -13,7 +13,7 @@ const counts = [['evaluated','Checked'],['matched','Matched'],['unmatched','Did 
 const actionLabel = { REPORT: 'Record matching products', CREATE_TASK: 'Create employee tasks', SEND_ALERT: 'Send in-app alert' };
 
 function evidenceFields(node) {
-  return node.children ? node.children.flatMap(evidenceFields) : [node.field];
+  return node.children ? node.children.flatMap(evidenceFields) : [node.field,...(node.valueField?[node.valueField]:[])];
 }
 
 export function RulePreviewResults({result,config,source}) {
@@ -236,7 +236,7 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
             {compatibleSources.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
           </select></label>
         </div>
-        {source.componentSources && <p className="rs7-note"><strong>Combined data:</strong> Conditions use the same catalog product. The catalog is current; report dates apply only to the secondary data. {source.actions?.includes('CREATE_TASK')?' Supports reports and approved management tasks.':' Combined rules currently record matches only.'}</p>}
+        {source.componentSources && <p className="rs7-note"><strong>Combined data:</strong> Conditions use the same catalog product. Catalog and listing analysis use current stored observations; report dates apply only to windowed or snapshot data. {source.actions?.includes('CREATE_TASK')?' Supports reports and approved management tasks.':' Combined rules currently record matches only.'}</p>}
         {!source.componentSources && form.action !== 'REPORT' && schema.sources.some(item => item.componentSources && !item.actions?.includes(form.action)) && <p className="rs7-note">Only data sources compatible with the chosen action are shown.</p>}
         {source.description && <details className="rs7-source-help"><summary>About this data</summary><p>{source.description}</p></details>}
         {form.action === 'CREATE_TASK' && <label>Seller scope<select value={form.sellerScope}

@@ -1,8 +1,8 @@
 'use strict';
 
 const fields = {
-  brandQuantity: { type: 'number', label: 'Brand Central recorded units' },
-  vcQuantity: { type: 'number', label: 'Vendor Central available units' },
+  brandQuantity: { type: 'number', label: 'Brand Central recorded units', compareWith: ['vcQuantity'] },
+  vcQuantity: { type: 'number', label: 'Vendor Central available units', compareWith: ['brandQuantity'] },
   matchStatus: {
     type: 'enum', label: 'Inventory reconciliation',
     values: ['MATCHED', 'QUANTITY_DIFF', 'BRAND_ONLY', 'VC_ONLY', 'IDENTITY_CONFLICT'],
