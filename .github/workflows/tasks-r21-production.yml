@@ -5,6 +5,10 @@ on:
     paths:
       - 'backend/**'
       - 'src/modules/tasks/**'
+      - 'src/modules/rulesets/v2/**'
+      - 'tests/tasks-r19-clean-workspace.spec.js'
+      - 'scripts/task-ui-boundary.mjs'
+      - 'vite.config.js'
       - 'src/App.jsx'
       - 'scripts/task-release-manifest*'
       - 'scripts/verify-clean-task-bundle.mjs'
