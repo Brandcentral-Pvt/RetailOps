@@ -912,3 +912,48 @@ test('RS19.2 combined task builder uses current ownership and source-filtered te
   expect(saved).not.toHaveProperty('sellerIds');
   expect(requests(state,'/preview','POST').at(-1).body).toEqual(saved);
 });
+
+test('RS19.3 triple-source rules preview and save approved metric comparisons',async({page})=>{
+  const state=await mockApi(page);
+  const combined={key:'CATALOG_GMS_ADS',label:'Catalog + GMS sales + Amazon Ads',temporal:'window',marketplace:'amazon.in',
+    componentSources:['AMAZON_CATALOG','GMS_SALES','AMAZON_ADS'],actions:['REPORT','CREATE_TASK'],taskProfiles:['MANAGEMENT_REQUEST'],
+    fields:{stock:{type:'number',label:'Catalog: Recorded stock'},
+      gmsOrderedUnits:{type:'number',label:'GMS: Ordered units',compareWith:['gmsOrderedUnitsPrevious']},
+      gmsOrderedUnitsPrevious:{type:'number',label:'GMS: Previous ordered units',compareWith:['gmsOrderedUnits']},
+      adsSpend:{type:'number',label:'Ads: Spend'}}};
+  await page.route('**/api/rulesets-v2/schema',route=>route.fulfill({json:{success:true,data:{...schema,sources:[...schema.sources,combined],operators:{...schema.operators,number:[...new Set([...schema.operators.number,'gt'])]}}}}));
+  state.previewCounts={sample:[{...product,gmsOrderedUnits:12,gmsOrderedUnitsPrevious:4,adsSpend:150}]};
+  await page.goto('/rule-sets?mode=new');
+  await page.getByLabel('Rule name').fill('Stock, sales trend and ads report');
+  await page.getByLabel('Data source',{exact:true}).selectOption(combined.key);
+  const sellers=page.getByRole('combobox',{name:'Sellers',exact:true});
+  await sellers.fill('Delhi');
+  await page.getByRole('option',{name:/Delhi Retail/}).click();
+  await sellers.press('Escape');
+  await page.getByLabel('Condition field').selectOption('stock');
+  await page.getByLabel('Condition value').fill('0');
+  await button(page,'Add condition').click();
+  const second=page.getByRole('group',{name:'Condition 2',exact:true});
+  await second.getByLabel('Condition field').selectOption('gmsOrderedUnits');
+  await second.getByLabel('Comparison',{exact:true}).selectOption('gt');
+  await second.getByLabel('Compare with',{exact:true}).selectOption('FIELD');
+  await expect(second.getByLabel('Comparison metric').locator('option')).toHaveCount(2);
+  await second.getByLabel('Comparison metric').selectOption('gmsOrderedUnitsPrevious');
+  await button(page,'Add condition').click();
+  const third=page.getByRole('group',{name:'Condition 3',exact:true});
+  await third.getByLabel('Condition field').selectOption('adsSpend');
+  await third.getByLabel('Comparison',{exact:true}).selectOption('gt');
+  await third.getByLabel('Condition value').fill('100');
+  await button(page,'Preview matches').click();
+  const preview=page.getByRole('region',{name:'Preview results'});
+  await expect(preview.getByText(/GMS: Previous ordered units/)).toBeVisible();
+  await expect(preview.getByText(/Ads: Spend/)).toBeVisible();
+  const body=requests(state,'/preview','POST').at(-1).body;
+  expect(body).toMatchObject({source:combined.key,action:'REPORT',sellerIds:['seller-1'],window:{days:7},
+    condition:{mode:'ALL',children:[{field:'stock',operator:'eq',value:0},
+      {field:'gmsOrderedUnits',operator:'gt',valueField:'gmsOrderedUnitsPrevious'},{field:'adsSpend',operator:'gt',value:100}]}});
+  expect(body.condition.children[1]).not.toHaveProperty('value');
+  await button(page,'Save draft').click();
+  await expect(page.getByRole('heading',{name:'Stock, sales trend and ads report'})).toBeVisible();
+  expect(requests(state,'/rules','POST').at(-1).body.config).toEqual(body);
+});
