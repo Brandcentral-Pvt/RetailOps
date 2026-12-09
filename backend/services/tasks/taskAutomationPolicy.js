@@ -35,10 +35,14 @@ async function hasOpenWork(tx,sql,{profileKey,sellerIds,teamId}){
 // Named rules and ordinary recurring plans share dates and the same writer.
 // The database's template/employee/day unique constraint remains the final
 // admission fence; this additional check catches cross-version/owner overlaps.
-async function assertNoRuleOverlap(tx,sql,{profileKey,config,slots}){
+async function assertNoRuleOverlap(tx,sql,{profileKey,config,slots,planId=null}){
  const dates=slots.map(s=>s.localDate);
  const q=tx.request().input('profile',sql.VarChar(50),profileKey).input('named',sql.Bit,!!config.taskRule)
-  .input('dates',sql.NVarChar(sql.MAX),JSON.stringify(dates));
+  .input('dates',sql.NVarChar(sql.MAX),JSON.stringify(dates))
+  .input('self',sql.VarChar(50),planId)
+  .input('ongoing',sql.Bit,!config.endDate&&!!config.taskRule)
+  .input('start',sql.VarChar(10),dates[0]||config.startDate||null)
+  .input('end',sql.VarChar(10),config.endDate||null);
  let scope;
  if(config.teamId){
   q.input('team',sql.VarChar(50),config.teamId);
@@ -47,7 +51,12 @@ async function assertNoRuleOverlap(tx,sql,{profileKey,config,slots}){
   q.input('sellers',sql.NVarChar(sql.MAX),JSON.stringify(config.sellerIds));
   scope="EXISTS(SELECT 1 FROM OPENJSON(p.ConfigJson,'$.sellerIds') old JOIN OPENJSON(@sellers) chosen ON old.value COLLATE DATABASE_DEFAULT=chosen.value COLLATE DATABASE_DEFAULT)";
  }
- const found=(await q.query("SELECT TOP(1) 1 present FROM dbo.PemsR18SchedulePlans p WITH(UPDLOCK,HOLDLOCK) JOIN dbo.PemsR18ScheduleSlots s WITH(HOLDLOCK) ON s.PlanId=p.Id JOIN OPENJSON(@dates) d ON d.value COLLATE DATABASE_DEFAULT=CONVERT(char(10),s.LocalDate,23) COLLATE DATABASE_DEFAULT WHERE p.ProfileKey=@profile AND (@named=1 OR JSON_QUERY(p.ConfigJson,'$.taskRule') IS NOT NULL) AND "+scope+";")).recordset;
+ const found=(await q.query("SELECT TOP(1) 1 present FROM dbo.PemsR18SchedulePlans p WITH(UPDLOCK,HOLDLOCK) "+
+  "WHERE p.ProfileKey=@profile AND (@self IS NULL OR p.Id<>@self) AND (@named=1 OR JSON_QUERY(p.ConfigJson,'$.taskRule') IS NOT NULL) AND "+scope+
+  " AND (EXISTS(SELECT 1 FROM dbo.PemsR18ScheduleSlots s WITH(HOLDLOCK) JOIN OPENJSON(@dates) d ON d.value COLLATE DATABASE_DEFAULT=CONVERT(char(10),s.LocalDate,23) COLLATE DATABASE_DEFAULT WHERE s.PlanId=p.Id) "+
+  "OR (@ongoing=1 AND (EXISTS(SELECT 1 FROM dbo.PemsR18ScheduleSlots s WITH(HOLDLOCK) WHERE s.PlanId=p.Id AND s.LocalDate>=CONVERT(date,@start,23)) "+
+  "OR (p.State='ACTIVE' AND JSON_VALUE(p.ConfigJson,'$.endDate') IS NULL AND JSON_QUERY(p.ConfigJson,'$.taskRule') IS NOT NULL))) "+
+  "OR (@ongoing=0 AND p.State='ACTIVE' AND JSON_VALUE(p.ConfigJson,'$.endDate') IS NULL AND JSON_QUERY(p.ConfigJson,'$.taskRule') IS NOT NULL AND JSON_VALUE(p.ConfigJson,'$.startDate')<=@end));")).recordset;
  if(found.length)throw conflict('An existing task rule or schedule already covers this workflow, scope and date. Choose a non-overlapping period; existing history is preserved.');
 }
 async function assertAspSource(tx,sql,config,now){
