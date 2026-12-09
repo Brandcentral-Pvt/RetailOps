@@ -31,6 +31,7 @@ export function sourceOptions(source) {
 }
 
 export const requiresAllAssigned = schema => schema.taskAction?.sellerScopes?.length===1&&schema.taskAction.sellerScopes[0]==='ALL_ASSIGNED';
+export const requiresAllAlertSellers = schema=>schema.alertAction?.sellerScopes?.length===1&&schema.alertAction.sellerScopes[0]==='ALL_ASSIGNED';
 export function initialForm(schema, config) {
   return {
     ...sourceOptions(config?.source ?? schema.sources[0]?.key ?? ''),
@@ -38,6 +39,8 @@ export function initialForm(schema, config) {
     sellerScope: config ? (config.sellerScope ?? 'SELECTED') : 'ALL_ASSIGNED',
     action: config?.action || 'REPORT', templateVersionId: config?.task?.templateVersionId ?? '',
     notifyOnMatch: config?.task?.notifyOnMatch === true,
+    alertSeverity: config?.alert?.severity??'WARNING', alertMinimumMatches: config?.alert?.minimumMatches??1,
+    alertCooldownMinutes: config?.alert?.cooldownMinutes??60, notifyTaskTeam:config?.alert?.notifyTaskTeam===true,
     ...(config?.condition ? { condition: conditionRow(config.condition) } : {}),
     ...(config?.window ? { days: config.window.days, endDate: config.window.endDate ?? '' } : {}),
     ...(config?.snapshot ? { maxAgeDays: config.snapshot.maxAgeDays, asOfDate: config.snapshot.asOfDate ?? '' } : {}),
@@ -73,7 +76,8 @@ export function buildConfig(form, schema, now = Date.now()) {
   const name = form.name.trim();
   if (!name || name.length > 120 || /[\u0000-\u001f]/.test(name)) throw new Error('Enter a rule name of 1 to 120 characters.');
   const limit = schema.limits?.sellers ?? 100;
-  const allAssigned = form.action === 'CREATE_TASK' && (requiresAllAssigned(schema)||form.sellerScope === 'ALL_ASSIGNED');
+  const allAssigned = (form.action === 'CREATE_TASK' && (requiresAllAssigned(schema)||form.sellerScope === 'ALL_ASSIGNED')) ||
+    (form.action==='SEND_ALERT'&&requiresAllAlertSellers(schema));
   if (!allAssigned && (!form.sellerIds.length || form.sellerIds.length > limit || new Set(form.sellerIds).size !== form.sellerIds.length)) {
     throw new Error('Select between 1 and ' + limit + ' sellers.');
   }
@@ -141,6 +145,13 @@ export function buildConfig(form, schema, now = Date.now()) {
     if (!validId(form.templateVersionId)) throw new Error('Choose a published task template.');
     config.task = { templateVersionId: form.templateVersionId,
       ...(form.notifyOnMatch === true && { notifyOnMatch:true }) };
+  }
+  if(schema.alertAction?.policy&&(config.action==='SEND_ALERT'||config.task?.notifyOnMatch)){
+    if(!schema.alertAction.policy.severities.includes(form.alertSeverity))throw Error('Choose an alert severity.');
+    config.alert={severity:form.alertSeverity,
+      minimumMatches:dayCount(form.alertMinimumMatches,1,50000,'minimum matching products'),
+      cooldownMinutes:dayCount(form.alertCooldownMinutes,0,10080,'notification cooldown'),
+      ...(config.action==='CREATE_TASK'&&form.notifyTaskTeam&&{notifyTaskTeam:true})};
   }
   return config;
 }
