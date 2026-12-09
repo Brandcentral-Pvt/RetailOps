@@ -1,19 +1,37 @@
-# RS22.2 / RS22.3: Recurring seller failure management
+# RS22: Automation failure management
 
-## Operator workflow
+All remaining RS22 implementation and acceptance cases are consolidated in PR #487. RS22.1 originated in merged PR #486; this release extends it.
 
-Rulesets > Recurring workflows > Seller failure queue lists blocked seller receipts and pending retries across the native all-seller profiles. Search by seller, rule name or diagnostic; filter by workflow and outcome. Deferred outcomes have a separate filter because an existing open task or absence of OOS incidents is not necessarily a failure. Counts are receipt counts, not unique sellers or open incidents. Inspect the original occurrence and its filtered seller outcomes. Historical receipts remain immutable.
+## Manager workflow
 
-The manager endpoint rechecks current unrestricted seller access, rule/task permissions and workflow source permissions. Seller rows are limited to sellers currently in Amazon India. Performance source grants are checked against the saved policy. The original approval and historical counts are not rewritten.
+- Rulesets > Automation overview: execution failures, missed deadlines, pending retries, partial seller coverage, original occurrence history, retry action, escalation delivery and immutable manager review.
+- Automation overview > Product seller issues: searchable, server-paged seller omissions actually recorded in successful product-rule runs of the currently published version. Run-wide failures without seller evidence stay in occurrence history. No guessed seller attribution.
+- Rulesets > Recurring workflows > Seller failure queue: server-paged native seller receipts for all fourteen registered workflow profiles. Filter by workflow, status, seller, rule name or diagnostic. Deferred outcomes are separate from failed work. Inspect the original occurrence and filtered seller history.
 
-## Escalations
+Counts represent recorded receipts, not unique sellers, current open incidents or completed work. Current source, seller and task permissions apply. Product issue reads also require the whole historical run seller scope to remain authorized. Native manager actions recheck exact run, seller, attempts, revision, current access and receipt identity.
 
-Migration 161 creates an append-only terminal delivery ledger. New transitions to BLOCKED enqueue the exact affected seller receipt in the same transaction. The existing R18 worker processes a bounded batch after native dispatch, in separate delivery transactions. It rechecks runtime, approval, calendar, current seller scope, and the unique eligible employee/supervisor route. Only the currently eligible supervisor receives a private generic inbox message; no seller, ASIN, financial evidence or unrestricted manager link is copied into that message. If no route can be safely resolved, a manager-review outcome is recorded rather than inventing a recipient.
+## Recovery and resolution
 
-One notification per occurrence and supervisor is enforced by a unique filtered index and deterministic identity. Other affected seller receipts for the same supervisor are coalesced. Inbox dismissal never permits duplicate delivery. Delivery and receipt commit together; a failed notification write leaves delivery pending. Previously blocked historical receipts are not backfilled. Deferred work is not escalated automatically.
+- RETRY_NOW advances eligibility for an existing pending retry. It never resets attempt counters, extends the approved window, or starts a duplicate occurrence.
+- RECOVER uses the original native workflow, current eligible seller owner and supervisor, canonical assignment adapter, original deadline and exact seller scope. It is permitted only within the current approved admission window and before a newer occurrence exists, with no open conflicting work. One successful recovery can be recorded per blocked seller receipt.
+- LINK_TASK associates an authorized canonical task for the same seller and workflow, from the original or a later occurrence. It does not mark it completed or verified.
+- REVIEWED records manager identity, timestamp and reason. It does not change the underlying failed execution or task status. Original seller and occurrence receipts are never reopened.
+- Product terminal failures are reviewed and recovered by correcting the underlying issue and explicitly running or scheduling the current approved rule. Existing task incident idempotency continues to apply.
 
-## Release
+## Private escalation
 
-Apply migration 161 through the normal migration process and deploy matching backend and frontend code. Existing R18 scheduling flags and runtime gates still apply; no new worker process or flag is needed. No task receipt, schedule approval, retry budget, task assignment or reviewer decision is reset. Confirm the migration, escalation readiness, private inbox routing, and both native and product Rulesets regression suites before release.
+Migration 161 captures newly blocked native seller receipts transactionally. The existing R18 worker checks the current approval, runtime, calendar, source permissions and unique eligible seller owner/supervisor route, then delivers a generic private notification. One delivery per supervisor/occurrence; additional seller receipts coalesce. Missing or ambiguous routing becomes manager review.
 
-The current implementation does not reopen terminal seller work, create recovery tasks, implement external notifications, or provide automatic recovery for a failed seller outside its approved admission window. Those require a separately reviewed idempotent recovery contract. Escalation outcomes and seller history are inspectable, but a comprehensive operator resolution/acknowledgement audit remains a follow-up. Full SQL Server and Playwright validation is required.
+Migration 162 captures newly settled product automatic failures, missed deadlines and completed runs with recorded seller coverage exceptions. The existing product dispatch worker notifies the still-authorized original approving manager. A run-wide failure does not imply any particular seller or supervisor. If approval/access changed, it records manager review instead. No historical backfill or external notification channels.
+
+Notification delivery and its immutable receipt commit together in a separate delivery transaction. Inbox dismissal does not permit another delivery. Migration 162 also records immutable seller recovery actions and product retry/review audit entries.
+
+## Release and acceptance
+
+Required: normal migration application for `161_tasks_r18_failure_escalations.js` and `162_automation_failure_resolution.js`, matching backend/frontend deployment, existing R18 and Rulesets automation flags, current runtime/permissions. No additional process, bootstrap or feature flag.
+
+The new SQL integration cases exercise queue scope, revoked actors, retry identity, recovery/link/review, duplicate protection, private escalation and inbox dismissal. Browser acceptance covers both history paths, filtering, and manager review controls. R17 endpoint matrix includes the new native endpoints. The focused unit suite is included in the Rulesets regression glob.
+
+Before merge, require current-head Rulesets V2 lifecycle and workspace, Tasks R17, R19, R20, R21 and main CI; resolve confirmed failures without disabling tests or broadening permissions. Then apply migrations in staging, verify both ledger readiness checks, use reviewed test sellers to confirm retry, native recovery and private notifications, confirm no duplicate tasks after replay, and inspect the actual production deployment after approval. Do not claim live provider recovery or production certification from mocked tests. No migration or production action has been run from this development session.
+
+Safety boundary: terminal receipt identities and original approvals remain immutable. A late native failure is reviewed or linked to an authorized canonical assignment; it is never silently rescheduled. Product coverage exceptions are attributed only where evidence exists.
