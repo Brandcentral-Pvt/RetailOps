@@ -285,7 +285,7 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
   }
   async function assign({actorId,requestId,expectedRevision,versionId,assigneeId,reviewerId,sellerIds,dueAtUtc,onlyAffected=false}, scheduled=null){
     assertAdmissionContext(scheduled,requestId,sellerIds);
-    if(onlyAffected!==false&&(onlyAffected!==true||!scheduled||scheduled.kind!==undefined))
+    if(onlyAffected!==false&&(onlyAffected!==true||!scheduled||(scheduled.kind!==undefined&&scheduled.kind!=='PORTFOLIO')))
       throw invalid('Affected-only admission requires an approved internal schedule.');
     const rulePins=scheduled?.kind==='RULE'?scheduled.catalog:null;
     const affected=onlyAffected||Boolean(rulePins);
