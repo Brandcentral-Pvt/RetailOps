@@ -363,7 +363,7 @@ function startWorker({logger=require('../../utils/logger'),intervalMs=60000}={})
  async function tick(){
   if(active||!enabled())return;
   active=true;
-  try{for(let i=0;i<5;i++){const result=await service().refreshOngoing();if(!result.processed)break;}for(let i=0;i<10;i++){const result=await service().runOnce();if(!result.processed)break;}}
+  try{try{for(let i=0;i<5;i++){const result=await service().refreshOngoing();if(!result.processed)break;}}catch(e){logger.error('R18 rolling planning unavailable',{code:diagnostic(e)});}for(let i=0;i<10;i++){const result=await service().runOnce();if(!result.processed)break;}}
   catch(e){logger.error('R18 recurring dispatch unavailable',{code:diagnostic(e)});}
   finally{active=false;}
  }
