@@ -60,7 +60,7 @@ function makeSchedules(deps){
   if(row?.ready!==1)throw error('TASKS_R18_SCHEMA_UNAVAILABLE','Schedule schema or guards unavailable.',503);
  }
  async function rollingReady(tx){
-  const row=(await tx.request().query("SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.SchemaMigrations WHERE Name='158_tasks_r18_ongoing_rules.js') AND OBJECT_ID('dbo.PemsR18SchedulePlanning','U') IS NOT NULL THEN 1 ELSE 0 END ready")).recordset[0];
+  const row=(await tx.request().query("SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.SchemaMigrations WHERE Name='158_tasks_r18_ongoing_rules.js') AND OBJECT_ID('dbo.PemsR18SchedulePlanning','U') IS NOT NULL AND EXISTS(SELECT 1 FROM sys.triggers WHERE parent_id=OBJECT_ID('dbo.PemsR18SchedulePlanning') AND name='TR_R18SchedulePlanning' AND is_disabled=0) THEN 1 ELSE 0 END ready")).recordset[0];
   return row?.ready===1;
  }
  async function administrator(tx,actorId){
