@@ -591,7 +591,7 @@ test('first task page defers heavy follow-up and verification projections until 
  expect(s.calls.filter(c=>c.p===overview).at(-1).query.section).toBe('queue');
  await root.getByRole('tab',{name:'Verification & readiness',exact:true}).click();
  const verificationPanel=root.getByRole('tabpanel',{name:'Verification & readiness',exact:true});
- const retryRow=verificationPanel.getByRole('row').filter({has:verificationPanel.getByText('RETRY',{exact:true})});
+ const retryRow=verificationPanel.getByRole('row').filter({has:page.getByText('RETRY',{exact:true})});
  await expect(retryRow).toHaveCount(1);
  await expect(retryRow).toContainText('R5');
  await expect(retryRow).toBeVisible();
