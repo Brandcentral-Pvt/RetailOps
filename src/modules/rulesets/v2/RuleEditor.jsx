@@ -5,7 +5,7 @@ import MetricCatalog from './MetricCatalog';
 import RuleOptionPicker from './RuleOptionPicker';
 import {GroupedAssignments, TaskAssignmentPreview} from './RuleTaskAssignments';
 import RuleSellerSelect from './RuleSellerSelect';
-import {buildConfig, dateLimits, initialForm, sourceOptions, addMetricCondition, requiresAllAssigned} from './ruleEditorModel.mjs';
+import {buildConfig, dateLimits, initialForm, sourceOptions, addMetricCondition, requiresAllAssigned, requiresAllAlertSellers} from './ruleEditorModel.mjs';
 import {revalidateWhenVisible} from './revalidateWhenVisible.mjs';
 import {conditionStats} from './ruleExperience.mjs';
 
@@ -34,7 +34,8 @@ export function RulePreviewResults({result,config,source}) {
     {result.evaluationScope==='BUY_BOX_LOSSES' && <p className="rs7-note">Buy Box preview checks recorded competing offers only. Owned or unknown offers are not new recovery tasks. Execution also rechecks previously opened incidents.</p>}
     {result.previewCoverage==='full' && <p className="rs7-note">Complete candidate evaluation. Counts include the full evaluated scope; the product table shows up to {result.sampleLimit} matching records. Preview creates no tasks or alerts.</p>}
     {result.previewMayBePartial && <p className="rs7-note">Preview checks up to {result.previewLimit} candidate records. The displayed counts and seller matches are a sample, not the full portfolio total. Use Full preview for exact candidate counts.</p>}
-    {(config.action==='SEND_ALERT'||config.task?.notifyOnMatch) && <p className="rs7-note">Preview never sends an alert. A successful matching run sends one in-app notification to its authorized runner.</p>}
+    {(config.action==='SEND_ALERT'||config.task?.notifyOnMatch) && <p className="rs7-note">Preview never sends an alert. {config.alert?'Delivery depends on the configured minimum matches and cooldown. Team notifications concern newly assigned tasks only.':'A successful matching run sends one in-app notification to its authorized runner.'}</p>}
+    {result.alertScope&&<p className="rs7-note">Current alert scope: {result.alertScope.sellerCount} active sellers.</p>}
     <dl className="rs7-counts">{counts.map(([key,name]) => <div key={key}><dt>{name}</dt><dd>{result[key]}</dd></div>)}</dl>
     {grouped ? <GroupedAssignments routing={result.taskRouting} sample={result.sample} renderProducts={products}/> : <>
       {result.sample.length > 0 ? <><p>Showing {result.sample.length} of {result.matched} matching products.</p>{products(result.sample)}</>
@@ -57,7 +58,7 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
   const [form,setForm] = useState(() => {
     const initial = initialForm(schema,detail?.draft.config);
     if (!detail && schema.actions.includes(initialAction)) initial.action = initialAction;
-    if(initial.action==='CREATE_TASK'&&requiresAllAssigned(schema)){initial.sellerScope='ALL_ASSIGNED';initial.sellerIds=[];}
+    if(initial.action==='CREATE_TASK'&&requiresAllAssigned(schema)||initial.action==='SEND_ALERT'&&requiresAllAlertSellers(schema)){initial.sellerScope='ALL_ASSIGNED';initial.sellerIds=[];}
     return initial;
   });
   const [preview,setPreview] = useState(null);
@@ -197,8 +198,8 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
   const selectedTemplate = form.templateVersionId ? [form.templateVersionId] : [];
   const selectedBaseline = form.baselineVersionId ? [form.baselineVersionId] : [];
   const stats = conditionStats(form.condition);
-  const fixedPortfolio = form.action==='CREATE_TASK'&&requiresAllAssigned(schema);
-  const allAssigned = form.action === 'CREATE_TASK' && (fixedPortfolio||form.sellerScope === 'ALL_ASSIGNED');
+  const fixedPortfolio = form.action==='CREATE_TASK'&&requiresAllAssigned(schema)||form.action==='SEND_ALERT'&&requiresAllAlertSellers(schema);
+  const allAssigned = fixedPortfolio||form.action==='CREATE_TASK'&&form.sellerScope==='ALL_ASSIGNED';
   let ready = false;
   try { buildConfig(form,schema); ready = true; } catch { /* Validation messages are shown on preview or save. */ }
   const jump = key => {
@@ -249,7 +250,7 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
           <option value="ALL_ASSIGNED">All assigned sellers</option><option value="SELECTED">Selected sellers</option>
         </select></label>}
         {allAssigned
-          ? <><div className="rs16-action-summary"><strong>All assigned sellers</strong><span>Automatically resolved at each run</span></div><p>Every active supported seller account is considered. Tasks route to its current eligible owner and supervisor; sellers with missing routing are reported separately.</p>{fixedPortfolio&&detail?.draft.config.action==='CREATE_TASK'&&!detail.draft.config.sellerScope&&<p className="rs7-note">Saving this draft converts the old selected scope to all assigned sellers. The existing published rule and trigger are unchanged until you publish and approve the new version.</p>}</>
+          ? <><div className="rs16-action-summary"><strong>All assigned sellers</strong><span>Automatically resolved at each run</span></div><p>Every active supported seller account is considered. {form.action==='CREATE_TASK'?'Tasks route to its current eligible owner and supervisor; sellers with missing routing are reported separately.':'Alert-only evaluation does not require a task owner and never creates tasks.'}</p>{fixedPortfolio&&detail?.draft.config.action===form.action&&!detail.draft.config.sellerScope&&<p className="rs7-note">Saving this draft converts the old selected scope to all assigned sellers. The existing published rule and trigger are unchanged until you publish and approve the new version.</p>}</>
           : <RuleSellerSelect api={api} ids={form.sellerIds} disabled={pending === 'save' || retry || stale}
             maxCount={schema.limits?.sellers ?? 100} onChange={ids=>change({sellerIds:ids})} onDenied={accessError}/>}
         {source.temporal === 'window' && <div className="rs7-grid">
@@ -295,7 +296,18 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
           {schema.alertAction && <label className="rs15-alert-option"><input type="checkbox" checked={form.notifyOnMatch}
             onChange={event=>change({notifyOnMatch:event.target.checked})}/> Also send an in-app alert to the run owner</label>}
         </>}
-        {form.action==='SEND_ALERT' && <p>Send one in-app notification per successful matching run to the authorized manual runner or schedule approver. No alert is sent when there are no matches.</p>}
+        {form.action==='SEND_ALERT' && !schema.alertAction?.policy && <p>Send one in-app notification per successful matching run to the authorized manual runner or schedule approver. No alert is sent when there are no matches.</p>}
+        {schema.alertAction?.policy&&(form.action==='SEND_ALERT'||form.action==='CREATE_TASK'&&form.notifyOnMatch)&&<div className="rs7-section">
+          <h4>Alert settings</h4><div className="rs7-grid">
+            <label>Alert severity<select value={form.alertSeverity} onChange={e=>change({alertSeverity:e.target.value})}>
+              {schema.alertAction.policy.severities.map(level=><option key={level} value={level}>{level==='INFO'?'Information':level==='WARNING'?'Warning':'Critical'}</option>)}
+            </select></label>
+            <label>Minimum matching products<input type="number" min="1" max="50000" step="1" value={form.alertMinimumMatches} onChange={e=>change({alertMinimumMatches:e.target.value})}/></label>
+            <label>Notification cooldown (minutes)<input type="number" min="0" max="10080" step="1" value={form.alertCooldownMinutes} onChange={e=>change({alertCooldownMinutes:e.target.value})}/><small>0 allows one manager alert per matching run. Otherwise, repeated manager alerts are suppressed during this period.</small></label>
+          </div>
+          {form.action==='CREATE_TASK'&&<label className="rs15-alert-option"><input type="checkbox" checked={form.notifyTaskTeam} onChange={e=>change({notifyTaskTeam:e.target.checked})}/> Notify assigned employees and supervisors about newly created tasks</label>}
+          <p className="rs7-note">The manager alert goes to the authorized runner or schedule approver. Team assignment notifications are grouped per person and role and are independent of the manager threshold and cooldown. No alert is sent before a successful commit.</p>
+        </div>}
       </section>
     </fieldset>
     {error && <p ref={errorRef} tabIndex={-1} role="alert" className="rs7-error">{error}</p>}
