@@ -710,7 +710,7 @@ async function verifyAllSellerWorkflow({deps,draft,calendar,query,rules,priceVer
  assert.equal((await schedules.detail({...manager,planId:plan.id})).state,'STOPPED');
 }
 
-async function verifyAdvancedAlerts({rules,draft,query,pool,sql,activeRule}){
+async function verifyAdvancedAlerts({rules,draft,query,pool,sql,activeRule,schedule}){
   const actorId='admin';
   const make=async(config,suffix)=>{
     const created=await rules.mutate({actorId,kind:'CREATE',authoring:true,input:{requestId:'rs21-create-'+suffix,expectedRevision:0,config}});
@@ -791,6 +791,18 @@ async function verifyAdvancedAlerts({rules,draft,query,pool,sql,activeRule}){
   assert.equal(replay.metadata.alert.taskAssigneeNotifications,0);
   assert.equal(replay.metadata.alert.taskReviewerNotifications,0);
   assert.equal((await receipts(replay.id)).length,1);
+  const scheduledId=await make({...config,name:'Ongoing portfolio alert',alert:{...config.alert,cooldownMinutes:0}},'scheduled');
+  const trigger={...schedule.trigger};delete trigger.endDate;
+  const target={actorId,ruleId:scheduledId};
+  const binding=await schedule.scheduler.setDispatch({...target,input:{expectedRevision:3,expectedVersion:1,expectedGeneration:0,trigger}});
+  try{
+    assert.equal(Object.hasOwn(binding.config,'endDate'),false);
+    await rules.tick();
+    const occurrence=(await rules.listDispatch({...target,limit:100})).occurrences.find(o=>o.status==='SUCCEEDED');
+    assert.ok(occurrence,'ongoing all-seller alert must execute through the existing dispatcher');
+    const scheduled=await rules.getRun({...target,runId:occurrence.runId});
+    assert.equal(scheduled.metadata.alert.status,'CREATED');assert.ok(scheduled.metadata.scopeSellerIds.includes('rs201-unowned'));
+  }finally{await rules.stopDispatch({...target,input:{expectedGeneration:binding.generation}});}
   // Failure after delivery insertion must roll back BOTH inbox and ledger.
   const rollbackId=await make({...config,name:'Rollback alert',alert:{...config.alert,cooldownMinutes:0}},'rollback');
   await query("CREATE TRIGGER dbo.TR_TestAdvancedAlertRollback ON dbo.RulesV2RunItems AFTER INSERT AS THROW 54158,'Test advanced alert rollback',1;");
@@ -1031,7 +1043,7 @@ test('manual and scheduled rules create exact catalog tasks for selected sellers
       await verifySpecialistRules({rules,deps,studio,calendar,priceVersion,activeRule,query,pool,sql,workspace});
       await verifyOngoingWorkflow({deps,draft,calendar,query,permissions});
       await verifyAllSellerWorkflow({deps,draft,calendar,query,rules,priceVersion});
-      await verifyAdvancedAlerts({rules,draft,query,pool,sql,activeRule});
+      await verifyAdvancedAlerts({rules,draft,query,pool,sql,activeRule,schedule});
     }
     if(process.env.RULES_LARGE_SQL_SMOKE==='1'){
       const executionPool=await new sql.ConnectionPool({...config,database,requestTimeout:25000,pool:{min:0,max:2,acquireTimeoutMillis:5000}}).connect();
