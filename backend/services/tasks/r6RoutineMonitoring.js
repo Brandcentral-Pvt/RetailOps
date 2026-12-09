@@ -10,7 +10,7 @@ function validatePins(catalog,existing=0){
 }
 function summarize(rows,sample,at,fieldsComplete){
  const sellers=rows.map(r=>({
-   sellerId:r.sellerId,eligible:Number(r.eligible||0),reportedOos:Number(r.reportedOos||0),
+   sellerId:r.sellerId,sellerName:r.sellerName||r.sellerId,eligible:Number(r.eligible||0),reportedOos:Number(r.reportedOos||0),
    unresolved:Number(r.unresolved||0),unlinkedOos:Number(r.unlinkedOos||0),
    openIncidents:Number(r.openIncidents||0),assignedHere:Number(r.assignedHere||0),
    assignedElsewhere:Number(r.assignedElsewhere||0),unassignedIncidents:Number(r.unassignedIncidents||0)
@@ -64,7 +64,7 @@ async function capture(tx,sql,taskId,sellerIds,config){
        ELSE 'UNKNOWN' END stockState,
      CAST(CASE WHEN EXISTS(SELECT 1 FROM #R6Open o WHERE o.sellerId=a.SellerId AND o.asin COLLATE DATABASE_DEFAULT=a.AsinCode) THEN 1 ELSE 0 END AS bit) hasOpenIncident
    INTO #R6Stock
-   FROM dbo.Asins a JOIN #R6Scope scope ON scope.sellerId=a.SellerId
+   FROM dbo.Asins a JOIN #R6Scope sc ON sc.sellerId=a.SellerId
    JOIN dbo.Sellers s ON s.Id=a.SellerId AND s.IsActive=1 AND LOWER(LTRIM(RTRIM(s.Marketplace)))=@market
    CROSS APPLY(VALUES(${quantity},${availability},${status},${observed})) raw(quantity,availability,availabilityStatus,observed)
    CROSS APPLY(VALUES(
@@ -74,11 +74,11 @@ async function capture(tx,sql,taskId,sellerIds,config){
    WHERE a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0 AND LEN(a.AsinCode)=10
      AND a.AsinCode COLLATE Latin1_General_100_BIN2 NOT LIKE '%[^A-Z0-9]%' ${market};
 
-   SELECT s.sellerId,COALESCE(c.eligible,0) eligible,COALESCE(c.reportedOos,0) reportedOos,
+   SELECT s.sellerId,COALESCE(owner.Name,s.sellerId) sellerName,COALESCE(c.eligible,0) eligible,COALESCE(c.reportedOos,0) reportedOos,
      COALESCE(c.unresolved,0) unresolved,COALESCE(c.unlinkedOos,0) unlinkedOos,
      COALESCE(o.openIncidents,0) openIncidents,COALESCE(o.assignedHere,0) assignedHere,
      COALESCE(o.assignedElsewhere,0) assignedElsewhere,COALESCE(o.unassignedIncidents,0) unassignedIncidents
-   FROM #R6Scope s
+   FROM #R6Scope s LEFT JOIN dbo.Sellers owner ON owner.Id=s.sellerId
    LEFT JOIN (SELECT sellerId,COUNT_BIG(*) eligible,
      SUM(CONVERT(bigint,CASE WHEN stockState='REPORTED_OOS' THEN 1 ELSE 0 END)) reportedOos,
      SUM(CONVERT(bigint,CASE WHEN stockState NOT IN('REPORTED_OOS','REPORTED_AVAILABLE') THEN 1 ELSE 0 END)) unresolved,
