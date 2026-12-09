@@ -809,6 +809,18 @@ async function verifyAllSellerWorkflow({deps,draft,calendar,query,rules,priceVer
  time=new Date(p.slots[2].atUtc);
  assert.equal((await schedules.runPortfolioOnce()).processed,false);
  assert.equal((await schedules.detail({...manager,planId:plan.id})).state,'STOPPED');
+ // The product-rule queue uses the actual committed skipped-seller evidence,
+ // not a guessed seller attached to a run-wide failure.
+ const productRule=await rules.mutate({...manager,kind:'CREATE',authoring:true,input:{requestId:'rs22-product-coverage',expectedRevision:0,config:{...product,sellerScope:'ALL_ASSIGNED'}}});
+ await rules.mutate({...manager,ruleId:productRule.id,kind:'PUBLISH',input:{requestId:'rs22-product-publish',expectedRevision:1}});
+ await rules.mutate({...manager,ruleId:productRule.id,kind:'ACTIVATE',input:{requestId:'rs22-product-activate',expectedRevision:2}});
+ const productRun=await rules.execute({...manager,ruleId:productRule.id,input:{requestId:'rs22-product-run',expectedRevision:3,expectedVersion:1}});
+ assert.equal(productRun.status,'SUCCEEDED',productRun.failureCode);
+ assert.ok(productRun.metadata.taskRouting.skippedSellers.some(x=>x.sellerId==='rs201-unowned'));
+ const productIssues=await rules.sellerFailures({...manager,search:'Unowned seller'});
+ assert.ok(productIssues.issues.some(x=>x.sellerId==='rs201-unowned'&&x.runId===productRun.id));
+ assert.equal((await rules.sellerFailures({actorId:'reader',search:'Unowned seller'})).pagination.total,0);
+ await assert.rejects(rules.sellerFailures({...manager,search:['invalid']}),{status:400});
 }
 
 async function verifyAdvancedAlerts({rules,draft,query,pool,sql,activeRule,schedule}){
