@@ -14,9 +14,11 @@ async function inspect(pool,sql,ruleId,from,to){
     SET DEADLOCK_PRIORITY LOW; SET LOCK_TIMEOUT 2000;
     SELECT TOP(101) r.Status status,r.Id runId,r.Matched matched,r.Attempts attempts,r.FailureCode failureCode,
       r.Evaluated evaluated,stored.items,actions.links,actions.created,actions.reused,actions.newItems,
+      CASE WHEN r.RequestId LIKE 'rs06.%' THEN 1 ELSE 0 END automatic,linked.Status occurrenceStatus,
       JSON_QUERY(r.MetadataJson,'$.taskImpact') impact,
       (SELECT COUNT(*) FROM OPENJSON(r.MetadataJson,'$.taskRouting.skippedSellers')) skipped
     FROM dbo.RulesV2Runs r JOIN dbo.RulesV2Versions v ON v.RuleId=r.RuleId AND v.Version=r.RuleVersion
+    LEFT JOIN dbo.RulesV2Occurrences linked ON linked.RequestId=r.RequestId AND linked.RunId=r.Id
     CROSS APPLY(SELECT COUNT(*) items FROM dbo.RulesV2RunItems i WHERE i.RunId=r.Id) stored
     CROSS APPLY(SELECT COUNT(*) links,COUNT(DISTINCT CASE WHEN ti.OpenedByRunId=a.RunId THEN ti.TaskId END) created,
       COUNT(DISTINCT CASE WHEN ti.OpenedByRunId<>a.RunId THEN ti.TaskId END) reused,
@@ -25,12 +27,14 @@ async function inspect(pool,sql,ruleId,from,to){
     WHERE r.RuleId=@rule AND r.CreatedAtUtc>=@from AND r.CreatedAtUtc<@to AND JSON_VALUE(v.ConfigJson,'$.action')='CREATE_TASK'
     ORDER BY r.CreatedAtUtc,r.Id;
     SELECT o.Status status,COUNT(*) total FROM dbo.RulesV2Occurrences o JOIN dbo.RulesV2Bindings b ON b.Id=o.BindingId
-    WHERE b.RuleId=@rule AND o.AtUtc>=@from AND o.AtUtc<@to GROUP BY o.Status;`);
+    LEFT JOIN dbo.RulesV2Runs attached ON attached.Id=o.RunId
+    WHERE b.RuleId=@rule AND ((o.AtUtc>=@from AND o.AtUtc<@to) OR (attached.CreatedAtUtc>=@from AND attached.CreatedAtUtc<@to)) GROUP BY o.Status;`);
   const [runs,occurrences]=r.recordsets,reasons=[];
   if(!runs.length || runs.length>100)reasons.push(runs.length?'NARROW_WINDOW':'NO_TASK_RUNS');
   for(const row of runs){
     const i=JSON.parse(row.impact||'null');delete row.impact;
     if(row.status!=='SUCCEEDED'||row.attempts!==1)reasons.push('RUN_NEEDS_REVIEW');
+    if(row.automatic && row.occurrenceStatus!=='SUCCEEDED')reasons.push('OCCURRENCES_NEED_REVIEW');
     if(row.items!==row.evaluated||row.links!==row.matched||!i||i.newItems!==row.newItems||i.reusedItems!==row.links-row.newItems||i.createdTasks!==row.created||i.reusedTasks!==row.reused)reasons.push('RECEIPTS_NEED_REVIEW');
     if(row.skipped)reasons.push('COVERAGE_NEEDS_REVIEW');
   }
