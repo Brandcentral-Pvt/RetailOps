@@ -10,7 +10,7 @@ import {useSearchParams,useNavigate} from 'react-router-dom';
 import {useAuth} from '../../../contexts/AuthContext';
 import dayjs from 'dayjs';
 import {useDateRange} from '../../../contexts/DateRangeContext';
-import tasksApi from '../services/tasksApi';
+import {useWorkflowApi} from '../components/workflowApiContext';
 import './dfR9.css';
 const {TextArea}=Input;
 const modes=['employee','review','management'];
@@ -59,6 +59,7 @@ const Field=({label,value,onChange,rows=0,type='text',placeholder='',
 const versioned=(task,payload)=>({expectedRevision:task.revision,...payload});
 
 function ManagerSetup({onOpen,denied}){
+ const tasksApi=useWorkflowApi();
  const [versions,setVersions]=useState([]),[chosen,setChosen]=useState(''),[definition,setDefinition]=useState(null),[people,setPeople]=useState([]),[sellers,setSellers]=useState([]),[tasks,setTasks]=useState([]),[pinned,setPinned]=useState(null),[error,setError]=useState('');
  const [policy,setPolicy]=useState({currency:'INR',rankMetric:'',cohortPercent:'',declinePercent:'',ratingThreshold:4,maxCatalogAgeMinutes:'',maxRangeDays:'',maxCatalogItems:'',includeAds:null,includeTargets:null,allowMissingTarget:null,manualChecks:[],fallbackQueue:''});
  const [assignment,setAssignment]=useState({assigneeId:'',sellerIds:[],dueAt:''});
@@ -117,6 +118,7 @@ function CapturedDetail({item}){
  </div>;
 }
 function DecisionDrawer({task,snapshot,config,item,readonly,onClose,onDone,denied}){
+ const tasksApi=useWorkflowApi();
  const r=item.data,d=item.decision?.data;
  const [kind,setKind]=useState(d?.disposition||'FOLLOW_UP'),[note,setNote]=useState(d?.note||''),[owner,setOwner]=useState(d?.ownerId||task.assignedTo||''),[due,setDue]=useState(localTime(d?.dueAtUtc)),[next,setNext]=useState(d?.nextAction||''),[link,setLink]=useState(d?.linkedIssue?d.linkedIssue.kind+':'+d.linkedIssue.id:'');
  const [checks,setChecks]=useState((r.kind==='CATALOG'?config.manualChecks:[]).map(category=>{const x=d?.manualChecks?.find(c=>c.category===category);return {category,state:x?.state||'UNKNOWN',note:x?.note||'',sourceReceipt:x?.sourceReceipt||'',observedAt:localTime(x?.observedAtUtc)};}));
@@ -145,6 +147,7 @@ function DecisionDrawer({task,snapshot,config,item,readonly,onClose,onDone,denie
  </div></Drawer>;
 }
 function RawTaskBoard({id,mode,denied,onBack}){
+ const tasksApi=useWorkflowApi();
  const globalRange=useDateRange();
  const {hasPermission}=useAuth();
  const [period,setPeriod]=useState({startDate:dateValue(globalRange.startDate),endDate:dateValue(globalRange.endDate)});
@@ -219,6 +222,7 @@ export function TaskDetailWork({taskId,mode,onBack,onDenied,profileKey}){
 }
 
 export default function PerformanceR12Page(){
+ const tasksApi=useWorkflowApi();
  const {user,hasPermission}=useAuth(),[params,setParams]=useSearchParams(),navigate=useNavigate();
  const mode=modes.includes(params.get('mode'))?params.get('mode'):'employee';
  const selected=params.get('task')||'';

@@ -1,4 +1,4 @@
-import React,{lazy,Suspense,useCallback,useEffect,useMemo,useRef,useState} from 'react';
+import React,{Suspense,useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {Alert,Button,Card,Empty,Input,Modal,Progress,Select,Skeleton,Space,Spin,Tag,Typography} from 'antd';
 import {ArrowDown,ArrowLeft,ArrowRight,ClipboardList,RefreshCw,Save,Search} from 'lucide-react';
 import {TaskDetailContext,useTaskDetail,useTaskDetailLock} from './taskDetailContext';
@@ -12,19 +12,7 @@ import TaskEvidencePanel from './TaskEvidencePanel';
 import TaskAssignmentPanel from './TaskAssignmentPanel';
 import TaskInventoryPanel from './TaskInventoryPanel';
 import RuleTaskProducts from './RuleTaskProducts';
-const adapter=loader=>lazy(()=>loader().then(m=>({default:m.TaskDetailWork})));
-const management=adapter(()=>import('../pages/ManagementR4Page'));
-const coordination=adapter(()=>import('../pages/CoordinationR8Page'));
-const listing=adapter(()=>import('../pages/ListingR11Page'));
-const performance=adapter(()=>import('../pages/PerformanceR12Page'));
-const reports=adapter(()=>import('../pages/ReportsR13Page'));
-const WORK=Object.freeze({
- MANAGEMENT_REQUEST:management,BUY_BOX_RECOVERY:adapter(()=>import('../pages/BuyBoxR5Page')),
- OOS_REPLENISHMENT:adapter(()=>import('../pages/OosR6Page')),ASP_RECONCILIATION:adapter(()=>import('../pages/AspR7Page')),
- SUPPORT_CASES:coordination,SELLER_COMMUNICATION:coordination,DF_ORDER_OPERATIONS:adapter(()=>import('../pages/DfR9Page')),
- PO_LIFECYCLE:adapter(()=>import('../pages/PoR10Page')),LISTING_MANUAL:listing,LISTING_BULK:listing,
- TOP_ASIN_MONITORING:performance,GMS_ANALYSIS:performance,ADS_WALLET_REPORT:reports,GMS_DAILY_REPORT:reports
-});
+import {TASK_WORK_RENDERERS as WORK} from './taskWorkRenderers';
 const modeValue=m=>m==='manager'?'management':m;
 const statusLabel=s=>activityStatus[s]?.label||'Not started';
 const statusTag=s=><Tag color={activityStatus[s]?.color||'default'}>{statusLabel(s)}</Tag>;

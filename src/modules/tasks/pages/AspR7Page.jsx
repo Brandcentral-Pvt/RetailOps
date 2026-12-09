@@ -6,7 +6,7 @@ import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelec
 import {useSearchParams,useNavigate} from 'react-router-dom';
 import {useAuth} from '../../../contexts/AuthContext';
 import {ArrowLeft,RefreshCw,Scale} from 'lucide-react';
-import tasksApi from '../services/tasksApi';
+import {useWorkflowApi} from '../components/workflowApiContext';
 import './aspR7.css';
 const {TextArea}=Input;
 const uid=()=>globalThis.crypto?.randomUUID?.().replaceAll('-','').slice(0,24)||
@@ -42,6 +42,7 @@ const TextField=({name,value,onChange,rows=0,type='text',placeholder='',maxLengt
      onChange={e=>onChange(e.target.value)}/>}
  </label>;
 function SourceForm({item,task,handoff,sources=[],onClose,onDone,denied}){
+ const tasksApi=useWorkflowApi();
  const [f,setF]=useState({price:'',source:'',provenance:'REPORT',
    taxBasis:'',unitBasis:'',observedAt:'',receiptId:'',note:''});
  const cmd=useCommand(async()=>{await onDone();onClose();},denied);
@@ -100,6 +101,7 @@ function SourceForm({item,task,handoff,sources=[],onClose,onDone,denied}){
  </Drawer>;
 }
 function RawWorkbench({taskId,mode,onBack,denied}){
+ const tasksApi=useWorkflowApi();
  const [data,setData]=useState(null),[error,setError]=useState(''),[loading,setLoading]=useState(true),
    [page,setPage]=useState(1),[seller,setSeller]=useState(''),
    [selected,setSelected]=useState(null),[recheck,setRecheck]=useState(null),
@@ -298,6 +300,7 @@ function RawWorkbench({taskId,mode,onBack,denied}){
 }
 
 function ManagerSetup({onOpen,denied}){
+ const tasksApi=useWorkflowApi();
  const [versions,setVersions]=useState([]),[chosen,setChosen]=useState(''),
    [people,setPeople]=useState([]),[sellers,setSellers]=useState([]),
    [tasks,setTasks]=useState([]),[published,setPublished]=useState(null),
@@ -467,6 +470,7 @@ export function TaskDetailWork({taskId,mode,onBack,onDenied}){
 }
 
 export default function AspR7Page(){
+ const tasksApi=useWorkflowApi();
  const {user,hasPermission}=useAuth();
  const [params,setParams]=useSearchParams(),navigate=useNavigate();
  const [mode,setMode]=useState(scopes.includes(params.get('mode'))?params.get('mode'):'employee');

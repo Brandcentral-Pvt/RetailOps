@@ -7,7 +7,7 @@ import {Alert,Button,Empty,Input,Select,Spin,Upload} from 'antd';
 import {TaskCard as Card,TaskSellerSelect} from '../components/TaskWorkspaceUi';
 import { ChevronLeft, ChevronRight, ClipboardList, FilePlus2, LockKeyhole, RefreshCw, Send, ShieldCheck, Users } from 'lucide-react';
 import { useAuth } from '../../../contexts/AuthContext';
-import tasksApi from '../services/tasksApi';
+import {useWorkflowApi} from '../components/workflowApiContext';
 import ManagementHandoffs, { ManagementHandoffInbox } from '../components/ManagementR4Handoffs';
 import BusinessR4Calendars from '../components/BusinessR4Calendars';
 import './managementR4.css';
@@ -60,6 +60,7 @@ function parseOutput(task, raw) {
   return raw === '' ? null : {value:raw};
 }
 function RawTaskDetail({ detail, role, onRefresh, onDenied, onBack }) {
+ const tasksApi=useWorkflowApi();
   const task = detail.task;
   const [raw, setRaw] = useState(task.output?.value === undefined ? '' : String(task.output.value));
   const [blocker, setBlocker] = useState(task.blocker || '');
@@ -175,6 +176,7 @@ function RawTaskDetail({ detail, role, onRefresh, onDenied, onBack }) {
 }
 
 function ManagerTools({ onAssigned, onOpenTask, denied }) {
+ const tasksApi=useWorkflowApi();
   const [versions,setVersions]=useState([]),[users,setUsers]=useState([]),[sellers,setSellers]=useState([]),[managed,setManaged]=useState([]);
   const [form,setForm]=useState(initial),[loading,setLoading]=useState(true);
   const [error,setError]=useState(null),[notice,setNotice]=useState(null),[busy,setBusy]=useState(false);
@@ -290,6 +292,7 @@ function TaskDetail(props){
  return <TaskDetailEntry taskId={props.detail.task.id} mode={props.role} onBack={props.onBack} onDenied={props.onDenied} render={(onBack,onDenied)=><RawTaskDetail {...props} onBack={onBack} onDenied={onDenied}/>}/>;
 }
 export function TaskDetailWork({taskId,mode,onBack,onDenied}){
+ const tasksApi=useWorkflowApi();
  const [detail,setDetail]=useState(null),[error,setError]=useState(''),[loading,setLoading]=useState(true);
  const refresh=useCallback(async()=>{
   setLoading(true);
@@ -303,6 +306,7 @@ export function TaskDetailWork({taskId,mode,onBack,onDenied}){
 }
 
 export default function ManagementR4Page() {
+ const tasksApi=useWorkflowApi();
   const { user, hasPermission }=useAuth();
   const [params,setParams]=useSearchParams();
   const [state,setState]=useState('loading'),[failure,setFailure]=useState(null);

@@ -6,7 +6,7 @@ import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelec
 import {useSearchParams,useNavigate} from 'react-router-dom';
 import {useAuth} from '../../../contexts/AuthContext';
 import {ArrowLeft,RefreshCw,Truck,ClipboardCheck,PackageCheck} from 'lucide-react';
-import tasksApi from '../services/tasksApi';
+import {useWorkflowApi} from '../components/workflowApiContext';
 import './dfR9.css';
 const {TextArea}=Input;
 const modes=['employee','review','management'];
@@ -67,6 +67,7 @@ const Field=({label,value,onChange,rows=0,type='text',placeholder='',
 </label>;
 const versioned=(task,payload)=>({expectedRevision:task.revision,...payload});
 function SourceImport({task,onClose,onDone,denied}){
+ const tasksApi=useWorkflowApi();
  const [raw,setRaw]=useState(''),[error,setError]=useState('');
  const command=useCommand(async()=>{await onDone();onClose();},denied);
  const submit=()=>{
@@ -100,6 +101,7 @@ function SourceImport({task,onClose,onDone,denied}){
  </Drawer>;
 }
 function Timeline({task,item,onClose,denied}){
+ const tasksApi=useWorkflowApi();
  const [timeline,setTimeline]=useState(null),[error,setError]=useState(''),[loading,setLoading]=useState(true);
  const refresh=useCallback(async()=>{
    setLoading(true);
@@ -138,6 +140,7 @@ function Timeline({task,item,onClose,denied}){
 }
 
 function StageDrawer({task,item,config,manifests,onClose,onDone,denied}){
+ const tasksApi=useWorkflowApi();
  const [form,setForm]=useState({eventType:'',occurredAt:'',sourceProvenance:'',
    externalReceipt:'',staffKind:'EMPLOYEE',performedBy:'',manifestId:'',
    note:'',nextAction:'',nextFollowUp:''});
@@ -225,6 +228,7 @@ function StageDrawer({task,item,config,manifests,onClose,onDone,denied}){
  </Drawer>;
 }
 function ManifestDrawer({task,items,onClose,onDone,denied}){
+ const tasksApi=useWorkflowApi();
  const [f,setF]=useState({sellerId:'',sourceAccountId:'',warehouseId:'',
    carrier:'',externalManifestId:'',method:'MANUAL_SCAN',
    externalReceipt:'',recordedAt:''});
@@ -278,6 +282,7 @@ function ManifestDrawer({task,items,onClose,onDone,denied}){
  </Drawer>;
 }
 function ManifestClosure({task,manifest,onClose,onDone,denied}){
+ const tasksApi=useWorkflowApi();
  const [f,setF]=useState({externalReceipt:'',occurredAt:'',note:''});
  const cmd=useCommand(async()=>{await onDone();onClose();},denied);
  const send=()=>cmd.run('manifestClose',versioned(task,{
@@ -304,6 +309,7 @@ function ManifestClosure({task,manifest,onClose,onDone,denied}){
 }
 
 function LabelBatchDrawer({task,items,config,onClose,onDone,denied}){
+ const tasksApi=useWorkflowApi();
  const [batchRef,setBatchRef]=useState(''),[recordedAt,setRecordedAt]=useState(''),
    [selected,setSelected]=useState([]),[values,setValues]=useState({});
  const cmd=useCommand(async()=>{await onDone();onClose();},denied);
@@ -405,6 +411,7 @@ function LabelBatchDrawer({task,items,config,onClose,onDone,denied}){
  </Drawer>;
 }
 function BatchDetailsDrawer({task,batch,onClose,denied}){
+ const tasksApi=useWorkflowApi();
  const [details,setDetails]=useState(null),[loading,setLoading]=useState(true),
    [error,setError]=useState('');
  useEffect(()=>{
@@ -445,6 +452,7 @@ function BatchDetailsDrawer({task,batch,onClose,denied}){
 }
 
 function RawTaskFrame({taskId,mode,onBack,denied}){
+ const tasksApi=useWorkflowApi();
  const [data,setData]=useState(null),[loading,setLoading]=useState(true),
    [error,setError]=useState(''),[page,setPage]=useState(1),[seller,setSeller]=useState(''),
    [importing,setImporting]=useState(false),[stageItem,setStageItem]=useState(null),
@@ -667,6 +675,7 @@ function RawTaskFrame({taskId,mode,onBack,denied}){
 }
 
 function ManagerSetup({onOpen,denied}){
+ const tasksApi=useWorkflowApi();
  const [versions,setVersions]=useState([]),[chosen,setChosen]=useState(''),
    [definition,setDefinition]=useState(null),[pinned,setPinned]=useState(null),
    [people,setPeople]=useState([]),[sellers,setSellers]=useState([]),
@@ -850,6 +859,7 @@ export function TaskDetailWork({taskId,mode,onBack,onDenied}){
 }
 
 export default function DfR9Page(){
+ const tasksApi=useWorkflowApi();
  const {user,hasPermission}=useAuth(),[params,setParams]=useSearchParams(),
    navigate=useNavigate();
  const [mode,setMode]=useState(modes.includes(params.get('mode'))?

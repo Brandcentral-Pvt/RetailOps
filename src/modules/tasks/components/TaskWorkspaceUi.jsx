@@ -1,7 +1,7 @@
 import React,{useEffect,useId,useMemo,useState} from 'react';
 import {Alert,Button,Card as AntCard,Drawer as AntDrawer,Empty,Grid,Select as AntSelect,Space,Table as AntTable,Typography} from 'antd';
 import {ChevronLeft,ChevronRight} from 'lucide-react';
-import tasksApi from '../services/tasksApi';
+import {useWorkflowApi,useWorkflowDemo} from './workflowApiContext';
 import './taskWorkspaceUi.css';
 import {useTaskDetail,useTaskDetailLock} from './taskDetailContext';
 
@@ -38,10 +38,12 @@ export function TaskTable({columns=[],scroll,className,locale,pagination,...prop
 
 export function TaskDrawer({rootClassName,styles,keyboard,children,width,locked=false,closable,onClose,...props}){
  const nested=Boolean(useTaskDetail());
+ const demo=useWorkflowDemo();
  useTaskDetailLock(props.open===true,'drawer');
  return <AntDrawer {...props} width={width||'min(720px, 100vw)'} rootClassName={append(rootClassName,nested?'r19-drawer r19-drawer--nested':'r19-drawer')}
   maskClosable={false} keyboard={!locked&&keyboard!==false} closable={locked?false:closable} onClose={locked?undefined:onClose}
   styles={{...styles,body:{...styles?.body,minWidth:0,overflowY:'auto',overscrollBehavior:'contain'}}}>
+  {demo&&<Alert className="workflow-demo-drawer-notice" type="info" showIcon message="Demo data only" description="Inspect or practice with synthetic records. No live task is modified." style={{marginBottom:12}}/>}
   {locked&&<Alert className="r19-drawer-lock" type="warning" showIcon message="Command confirmation required" description="Resolve or retry the original command before closing this action."/>}
   {children}
  </AntDrawer>;
@@ -64,7 +66,9 @@ export function mergeTaskSellers(previous,rows,mapper){
  return [...next.values()];
 }
 
-function RemoteSellerSelect({options=[],value,onChange,onRecords,onDenied,allowIds,marketplace='amazon.in',maxCount,disabled,mode='multiple',loadSellers=tasksApi.getSellers,...props}){
+function RemoteSellerSelect({options=[],value,onChange,onRecords,onDenied,allowIds,marketplace='amazon.in',maxCount,disabled,mode='multiple',loadSellers:providedLoader,...props}){
+ const scopedApi=useWorkflowApi(),demo=useWorkflowDemo();
+ const loadSellers=demo?scopedApi.getSellers:providedLoader||scopedApi.getSellers;
  const [open,setOpen]=useState(false),[search,setSearch]=useState(''),[page,setPage]=useState(1),[attempt,setAttempt]=useState(0);
  const [result,setResult]=useState(null);
  const [labelCache,setLabelCache]=useState(()=>new Map());
