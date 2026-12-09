@@ -38,15 +38,43 @@ function useRead(request, onDenied, revision = 0) {
 }
 
 function Occurrences({ api, ruleId, generation, onAccessDenied, onOpenRun }) {
-  const [page, setPage] = useState(1);
-  const [retry, setRetry] = useState(0);
-  const request = useCallback(options => api.occurrences(ruleId, page, PAGE_SIZE, options), [api, ruleId, page]);
+  const [page, setPage] = useState(1),[state,setState]=useState('ALL');
+  const [retry, setRetry] = useState(0),[confirmation,setConfirmation]=useState(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState('');
+  const mutation=useRef(null);
+  useEffect(()=>()=>mutation.current?.abort(),[]);
+  const request = useCallback(options => api.occurrences(ruleId, page, PAGE_SIZE, {...options,state}), [api, ruleId, page,state]);
   const read = useRead(request, onAccessDenied, retry);
   const rows = read.data?.occurrences;
   const total = read.data?.pagination.total || 0;
   const changed = rows?.some(row => row.generation !== generation);
+  const canRetry=row=>read.data?.retryAllowed===true&&row.retryEligible===true&&row.generation===generation;
+  async function commitRetry(){
+    const row=confirmation;
+    if(!row||mutation.current||changed||!rows?.some(current=>current.id===row.id&&current.attempts===row.attempts&&canRetry(current)))return;
+    const controller=new AbortController();mutation.current=controller;setBusy(true);setNotice('');
+    try{
+      await api.retryOccurrence(ruleId,row.id,{expectedGeneration:generation,expectedAttempts:row.attempts},{signal:controller.signal});
+      if(!controller.signal.aborted)setNotice('Original occurrence queued for the next available worker. No extra attempt or task was created.');
+    }catch(e){
+      if(controller.signal.aborted)return;
+      if([401,403].includes(e.status)){onAccessDenied?.(e);return;}
+      setNotice([400,404,409].includes(e.status)?'Retry is no longer eligible. Review the current history.':'Retry outcome could not be confirmed. Check the saved occurrence before another action.');
+    }finally{
+      if(!controller.signal.aborted){setBusy(false);setConfirmation(null);setRetry(n=>n+1);}
+      if(mutation.current===controller)mutation.current=null;
+    }
+  }
   return <section aria-label="Automatic run history">
     <h4>Automatic run history</h4>
+    <div className="rs7-actions"><label className="rs7-field">Occurrence status<select value={state} disabled={busy||Boolean(confirmation)} onChange={e=>{setState(e.target.value);setPage(1);setNotice('');}}>
+      <option value="ALL">All occurrences</option><option value="ATTENTION">Failed, missed and pending retries</option>
+    </select></label><button type="button" disabled={busy} onClick={()=>{setConfirmation(null);setRetry(n=>n+1);}}>Refresh history</button></div>
+    {notice&&<p role="status">{notice}</p>}
+    {confirmation&&<div className="rs7-confirm" role="group" aria-label="Confirm occurrence retry">
+      <h4>Bring forward this retry?</h4><p>Reuse the approved occurrence and remaining attempt budget. Existing tasks, deadlines and permissions stay unchanged.</p>
+      <div className="rs7-actions"><button type="button" disabled={busy||changed||!rows?.some(row=>row.id===confirmation.id&&row.attempts===confirmation.attempts&&canRetry(row))} onClick={commitRetry}>{busy?'Queuing…':'Confirm retry'}</button>
+      <button type="button" disabled={busy} onClick={()=>setConfirmation(null)}>Cancel</button></div>
+    </div>}
     {read.error && <p role="alert" className="rs7-error">{read.error.message} <button type="button"
       onClick={() => setRetry(n => n + 1)}>Reload history</button></p>}
     {changed && <p role="status">The trigger has changed. Refresh automatic runs to see its current history.</p>}
@@ -57,15 +85,17 @@ function Occurrences({ api, ruleId, generation, onAccessDenied, onOpenRun }) {
       <tbody>{rows.map(row => <tr key={row.id}>
         <td><time dateTime={row.atUtc}>{dateFormat.format(new Date(row.atUtc))}</time>
           {row.eventId && <small className="rs7-meta">Seller sync {row.eventId}</small>}</td>
-        <td><span className={'rs16-tag rs16-tag-'+(row.status==='SUCCEEDED'?'success':['FAILED','MISSED'].includes(row.status)?'warning':row.status==='RUNNING'?'info':'neutral')}>{statusLabel[row.status] || row.status}</span>{row.failureCode && <small className="rs7-meta">{occurrenceReason(row.failureCode)}</small>}</td>
+        <td><span className={'rs16-tag rs16-tag-'+(row.status==='SUCCEEDED'?'success':['FAILED','MISSED'].includes(row.status)||row.status==='PENDING'&&row.attempts>0?'warning':row.status==='RUNNING'?'info':'neutral')}>{row.status==='PENDING'&&row.attempts>0?'Retry pending':statusLabel[row.status] || row.status}</span>{row.failureCode && <small className="rs7-meta">{occurrenceReason(row.failureCode)}</small>}
+          {row.status==='PENDING'&&row.attempts>0&&Number.isFinite(Date.parse(row.availableAtUtc))&&<small className="rs7-meta">Eligible from {dateFormat.format(new Date(row.availableAtUtc))}</small>}</td>
         <td>{row.attempts}</td>
-        <td>{row.runId ? (onOpenRun ? <button type="button" onClick={() => onOpenRun(row.runId)}>View run</button> : row.runId) : 'No run'}</td>
+        <td>{row.runId ? (onOpenRun ? <button type="button" onClick={() => onOpenRun(row.runId)}>View run</button> : row.runId) : 'No run'}
+          {canRetry(row)&&<button type="button" disabled={busy||Boolean(confirmation)} onClick={()=>{setConfirmation(row);setNotice('');}}>Retry now</button>}</td>
       </tr>)}</tbody>
-    </table></div> : <p>No occurrences recorded for this trigger.</p>)}
+    </table></div> : <p>{state==='ATTENTION'?'No failed, missed or pending retry occurrences for this trigger.':'No occurrences recorded for this trigger.'}</p>)}
     {rows && !changed && total > PAGE_SIZE && <div className="rs7-actions" aria-label="Automatic history pages">
-      <button type="button" disabled={page === 1} onClick={() => setPage(p => p-1)}>Previous</button>
+      <button type="button" disabled={busy||Boolean(confirmation)||page === 1} onClick={() => setPage(p => p-1)}>Previous</button>
       <span>Page {page} of {Math.ceil(total / PAGE_SIZE)}</span>
-      <button type="button" disabled={page * PAGE_SIZE >= total} onClick={() => setPage(p => p+1)}>Next</button>
+      <button type="button" disabled={busy||Boolean(confirmation)||page * PAGE_SIZE >= total} onClick={() => setPage(p => p+1)}>Next</button>
     </div>}
   </section>;
 }
