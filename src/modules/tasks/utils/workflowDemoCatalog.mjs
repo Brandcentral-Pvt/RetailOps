@@ -23,7 +23,7 @@ const byKey=new Map(demoProfiles.map(p=>[p.key,p]));
 export const demoProfile=key=>byKey.get(key)||null;
 export const demoDirectoryUrl='/tasks/operations?view=workflows';
 export function allowedDemo(profile,hasPermission){
- return Boolean(profile&&hasPermission('tasks_view')&&profile.permissions.every(hasPermission));
+ return Boolean(profile&&hasPermission('tasks_view')&&profile.permissions.every(permission=>hasPermission(permission)));
 }
 export function demoMode(profile,mode,hasPermission){
  const normal=mode==='manager'?'management':mode;

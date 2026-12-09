@@ -5,7 +5,7 @@ const roots = [
  'pages/RecurringTasksPage.jsx','pages/ManagementR4Page.jsx','pages/BuyBoxR5Page.jsx',
  'pages/OosR6Page.jsx','pages/AspR7Page.jsx','pages/CoordinationR8Page.jsx','pages/DfR9Page.jsx',
  'pages/PoR10Page.jsx','pages/ListingR11Page.jsx','pages/PerformanceR12Page.jsx','pages/ReportsR13Page.jsx',
- 'components/TasksModuleLayout.jsx','components/TaskDetailModal.jsx','services/tasksApi.js'
+ 'components/TasksModuleLayout.jsx','components/TaskDetailModal.jsx','components/WorkflowWorkspacePreview.jsx','components/WorkflowDemoPreview.jsx','services/tasksApi.js'
 ];
 const reviewed = new Set([
  ...roots,
@@ -22,7 +22,7 @@ const reviewed = new Set([
  ].map(name=>'components/canonical/'+name+'.jsx'),
  ...[
  'buyBoxR5Entry','cleanTaskOperations','createTaskModal','managementR4Entry','taskAssignmentPanel',
- 'taskAttentionInbox','taskDetailModal','taskEvidencePanel','taskProductivity','taskWorkspaceUi'
+ 'taskAttentionInbox','taskDetailModal','taskEvidencePanel','taskProductivity','taskWorkspaceUi','workflowDemo'
  ].map(name=>'components/'+name+'.css'),
  'components/canonical/canonicalStudio.css','components/taskDetailContext.js',
  ...['aspR7','coordinationR8','dfR9','managementR4','oosR6','r5BuyBox','recurringTasks'].map(name=>'pages/'+name+'.css'),
@@ -30,7 +30,7 @@ const reviewed = new Set([
  'hooks/templateNavigationGuard.js','hooks/useUnsavedTemplate.js',
  'constants/index.js','constants/workflowStatuses.js',
  ...['canonicalStudio','cleanWorkspace','exportUtils','rbac','taskHealth','taskNavigation','templateNavigation','templateValidation'].map(name=>'utils/'+name+'.js'),
- ...['r4WorkflowStarter','simpleTemplateSettings','retiredNavigation','taskActivityAreas','workflowWorkspace'].map(name=>'utils/'+name+'.mjs')
+ ...['r4WorkflowStarter','simpleTemplateSettings','retiredNavigation','taskActivityAreas','workflowWorkspace','workflowDemoCatalog','workflowDemoFixtures'].map(name=>'utils/'+name+'.mjs')
 ]);
 export function taskSource(id) {
  const clean=String(id).replaceAll('\\','/').split('?')[0];

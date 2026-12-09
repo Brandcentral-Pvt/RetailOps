@@ -70,6 +70,7 @@ import { taskLanding, taskRedirect } from './modules/tasks/utils/taskNavigation'
 const TaskTemplatesPage = lazy(() => import('./modules/tasks/pages/CleanTasksWorkspace').then(module=>({default:module.CleanTemplates})));
 const RecurringTasksPage = lazy(() => import('./modules/tasks/pages/RecurringTasksPage'));
 const MyDayPage = lazy(() => import('./modules/tasks/pages/CleanTasksWorkspace').then(module=>({default:module.CleanMyDay})));
+const WorkflowWorkspacePreview = lazy(() => import('./modules/tasks/components/WorkflowWorkspacePreview'));
 const ManagementR4Page = lazy(() => import('./modules/tasks/pages/ManagementR4Page'));
 const BuyBoxR5Page = lazy(() => import('./modules/tasks/pages/BuyBoxR5Page'));
 const OosR6Page = lazy(() => import('./modules/tasks/pages/OosR6Page'));
@@ -222,17 +223,17 @@ function AppRoutes() {
                   <Route element={<ProtectedRoute routePath="/tasks"><TasksModuleLayout /></ProtectedRoute>}>
                     <Route path="/tasks" element={<TaskRedirect />} />
                     <Route path="/tasks/my-day" element={<ProtectedRoute routePath="/tasks/my-day"><ErrorBoundary><MyDayPage /></ErrorBoundary></ProtectedRoute>} />
-                    <Route path="/tasks/management" element={<ProtectedRoute routePath="/tasks/management"><ErrorBoundary><ManagementR4Page /></ErrorBoundary></ProtectedRoute>} />
-                    <Route path="/tasks/buy-box" element={<ProtectedRoute routePath="/tasks/buy-box"><ErrorBoundary><BuyBoxR5Page /></ErrorBoundary></ProtectedRoute>} />
-                    <Route path="/tasks/oos-replenishment" element={<ProtectedRoute routePath="/tasks/oos-replenishment"><ErrorBoundary><OosR6Page /></ErrorBoundary></ProtectedRoute>} />
-                    <Route path="/tasks/asp" element={<ProtectedRoute routePath="/tasks/asp"><ErrorBoundary><AspR7Page /></ErrorBoundary></ProtectedRoute>} />
-                    <Route path="/tasks/support-cases" element={<ProtectedRoute routePath="/tasks/support-cases"><ErrorBoundary><CoordinationR8Page profileKey="SUPPORT_CASES" /></ErrorBoundary></ProtectedRoute>} />
-                    <Route path="/tasks/seller-communications" element={<ProtectedRoute routePath="/tasks/seller-communications"><ErrorBoundary><CoordinationR8Page profileKey="SELLER_COMMUNICATION" /></ErrorBoundary></ProtectedRoute>} />
-                    <Route path="/tasks/df-orders" element={<ProtectedRoute routePath="/tasks/df-orders"><ErrorBoundary><DfR9Page /></ErrorBoundary></ProtectedRoute>} />
-                    <Route path="/tasks/purchase-orders" element={<ProtectedRoute routePath="/tasks/purchase-orders"><ErrorBoundary><PoR10Page /></ErrorBoundary></ProtectedRoute>} />
-                    <Route path="/tasks/listing-optimization" element={<ProtectedRoute routePath="/tasks/listing-optimization"><ErrorBoundary><ListingR11Page /></ErrorBoundary></ProtectedRoute>} />
-                    <Route path="/tasks/performance-monitoring" element={<ProtectedRoute routePath="/tasks/performance-monitoring"><ErrorBoundary><PerformanceR12Page /></ErrorBoundary></ProtectedRoute>} />
-                    <Route path="/tasks/daily-business-reports" element={<ProtectedRoute routePath="/tasks/daily-business-reports"><ErrorBoundary><ReportsR13Page /></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/management" element={<ProtectedRoute routePath="/tasks/management"><ErrorBoundary><WorkflowWorkspacePreview><ManagementR4Page /></WorkflowWorkspacePreview></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/buy-box" element={<ProtectedRoute routePath="/tasks/buy-box"><ErrorBoundary><WorkflowWorkspacePreview><BuyBoxR5Page /></WorkflowWorkspacePreview></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/oos-replenishment" element={<ProtectedRoute routePath="/tasks/oos-replenishment"><ErrorBoundary><WorkflowWorkspacePreview><OosR6Page /></WorkflowWorkspacePreview></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/asp" element={<ProtectedRoute routePath="/tasks/asp"><ErrorBoundary><WorkflowWorkspacePreview><AspR7Page /></WorkflowWorkspacePreview></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/support-cases" element={<ProtectedRoute routePath="/tasks/support-cases"><ErrorBoundary><WorkflowWorkspacePreview><CoordinationR8Page profileKey="SUPPORT_CASES" /></WorkflowWorkspacePreview></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/seller-communications" element={<ProtectedRoute routePath="/tasks/seller-communications"><ErrorBoundary><WorkflowWorkspacePreview><CoordinationR8Page profileKey="SELLER_COMMUNICATION" /></WorkflowWorkspacePreview></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/df-orders" element={<ProtectedRoute routePath="/tasks/df-orders"><ErrorBoundary><WorkflowWorkspacePreview><DfR9Page /></WorkflowWorkspacePreview></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/purchase-orders" element={<ProtectedRoute routePath="/tasks/purchase-orders"><ErrorBoundary><WorkflowWorkspacePreview><PoR10Page /></WorkflowWorkspacePreview></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/listing-optimization" element={<ProtectedRoute routePath="/tasks/listing-optimization"><ErrorBoundary><WorkflowWorkspacePreview><ListingR11Page /></WorkflowWorkspacePreview></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/performance-monitoring" element={<ProtectedRoute routePath="/tasks/performance-monitoring"><ErrorBoundary><WorkflowWorkspacePreview><PerformanceR12Page /></WorkflowWorkspacePreview></ErrorBoundary></ProtectedRoute>} />
+                    <Route path="/tasks/daily-business-reports" element={<ProtectedRoute routePath="/tasks/daily-business-reports"><ErrorBoundary><WorkflowWorkspacePreview><ReportsR13Page /></WorkflowWorkspacePreview></ErrorBoundary></ProtectedRoute>} />
                     <Route path="/tasks/templates" element={<ProtectedRoute routePath="/tasks/templates"><TaskTemplatesPage /></ProtectedRoute>} />
                     <Route path="/tasks/schedules" element={<ProtectedRoute routePath="/tasks/schedules"><ErrorBoundary><RecurringTasksPage /></ErrorBoundary></ProtectedRoute>} />
                     <Route path="/tasks/templates/:id" element={<ProtectedRoute routePath="/tasks/templates/:id"><TemplateDetailPage /></ProtectedRoute>} />
