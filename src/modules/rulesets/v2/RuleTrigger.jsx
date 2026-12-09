@@ -37,8 +37,8 @@ function useRead(request, onDenied, revision = 0) {
   return request && result?.request === request && result.revision === revision ? result : {};
 }
 
-function Occurrences({ api, ruleId, generation, onAccessDenied, onOpenRun }) {
-  const [page, setPage] = useState(1),[state,setState]=useState('ALL');
+function Occurrences({ api, ruleId, generation, onAccessDenied, onOpenRun, initialState='ALL' }) {
+  const [page, setPage] = useState(1),[state,setState]=useState(initialState);
   const [retry, setRetry] = useState(0),[confirmation,setConfirmation]=useState(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState('');
   const mutation=useRef(null);
   useEffect(()=>()=>mutation.current?.abort(),[]);
@@ -193,7 +193,7 @@ function TriggerForm({ api, rule, binding, canSchedule, canUseSync, onReview, on
   </form>;
 }
 
-function TriggerPanel({ rule, schema, api, onAccessDenied, onRuleChanged, canSchedule, onOpenRun }) {
+function TriggerPanel({ rule, schema, api, onAccessDenied, onRuleChanged, canSchedule, onOpenRun, initialState }) {
   const capabilities = schema.automaticDispatch;
   const schedule = canSchedule && capabilities.kinds.includes('SCHEDULE');
   const sync = supportsSellerSync(rule, capabilities);
@@ -314,7 +314,7 @@ function TriggerPanel({ rule, schema, api, onAccessDenied, onRuleChanged, canSch
           <button type="button" disabled={busy} onClick={() => setConfirmation(null)}>{editing ? 'Back to settings' : 'Cancel'}</button></div>
       </div>}
       {binding?.enabled && <Occurrences key={binding.generation + '/' + refresh} api={api} ruleId={rule.id}
-        generation={binding.generation} onAccessDenied={onAccessDenied} onOpenRun={onOpenRun}/>}
+        generation={binding.generation} onAccessDenied={onAccessDenied} onOpenRun={onOpenRun} initialState={initialState}/> }
     </>}
   </section>;
 }
