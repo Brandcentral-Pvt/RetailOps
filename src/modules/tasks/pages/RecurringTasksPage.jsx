@@ -189,7 +189,7 @@ function ScheduleEditor({onDone,onClose,onRevoked,initialVersion=null,rulesMode=
 }
 
 function Schedules({initialVersion=null,rulesMode=false}){
- const {setPageMeta}=useHeader(),[status,setStatus]=useState(null),[plans,setPlans]=useState([]),[page,setPage]=useState(1),[total,setTotal]=useState(0),[attempt,setAttempt]=useState(0),[loading,setLoading]=useState(true),[error,setError]=useState(''),[denied,setDenied]=useState(false),[creating,setCreating]=useState(Boolean(initialVersion)),[selected,setSelected]=useState(null),[detail,setDetail]=useState(null),[historyPage,setHistoryPage]=useState(1),[workRunId,setWorkRunId]=useState(null),[workPage,setWorkPage]=useState(1),[previousPlans,setPreviousPlans]=useState(false),[stopReason,setStopReason]=useState(''),[pendingStop,setPendingStop]=useState(null),[busy,setBusy]=useState(false);
+ const {setPageMeta}=useHeader(),[status,setStatus]=useState(null),[plans,setPlans]=useState([]),[page,setPage]=useState(1),[total,setTotal]=useState(0),[attempt,setAttempt]=useState(0),[loading,setLoading]=useState(true),[error,setError]=useState(''),[denied,setDenied]=useState(false),[creating,setCreating]=useState(Boolean(initialVersion)),[selected,setSelected]=useState(null),[detail,setDetail]=useState(null),[historyPage,setHistoryPage]=useState(1),[workRunId,setWorkRunId]=useState(null),[workPage,setWorkPage]=useState(1),[workState,setWorkState]=useState('ALL'),[previousPlans,setPreviousPlans]=useState(false),[stopReason,setStopReason]=useState(''),[pendingStop,setPendingStop]=useState(null),[busy,setBusy]=useState(false);
  const stopLock=useRef(false);
  const deny=useCallback(()=>{setDenied(true);setPlans([]);setStatus(null);setDetail(null);setSelected(null);setCreating(false);setPendingStop(null);setError('Your current task management access is unavailable.');},[]);
  const fail=useCallback(e=>{if(revoked(e))deny();else setError(e.message||'Schedule operation failed.');},[deny]);
@@ -201,8 +201,8 @@ function Schedules({initialVersion=null,rulesMode=false}){
   }catch(e){if(live&&!c.signal.aborted){setStatus(null);setPlans([]);setTotal(0);fail(e);}}finally{if(live)setLoading(false);}})();return()=>{live=false;c.abort();};
  },[page,attempt,denied,fail,rulesMode,previousPlans]);
  useEffect(()=>{if(!selected||denied)return;let live=true;const c=new AbortController();setDetail(null);
-  tasksApi.r18Detail(selected,{signal:c.signal,...(historyPage>1&&{page:historyPage}),...(workRunId&&{runId:workRunId}),...(workPage>1&&{workPage})}).then(r=>{if(live)setDetail(r.data);}).catch(e=>{if(live&&!c.signal.aborted)fail(e);});return()=>{live=false;c.abort();};
- },[selected,attempt,denied,fail,historyPage,workRunId,workPage]);
+  tasksApi.r18Detail(selected,{signal:c.signal,...(historyPage>1&&{page:historyPage}),...(workRunId&&{runId:workRunId}),...(workPage>1&&{workPage}),...(workState!=='ALL'&&{workState})}).then(r=>{if(live)setDetail(r.data);}).catch(e=>{if(live&&!c.signal.aborted)fail(e);});return()=>{live=false;c.abort();};
+ },[selected,attempt,denied,fail,historyPage,workRunId,workPage,workState]);
  async function stop(){
   if(stopLock.current||!detail||(!pendingStop&&stopReason.trim().length<5))return;
   const command=pendingStop||{requestId:requestId('schedule_stop'),expectedRevision:detail.revision,reason:stopReason};
@@ -224,7 +224,7 @@ function Schedules({initialVersion=null,rulesMode=false}){
     {status?.enabled&&(!rulesMode||previousPlans||status.portfolioSupported)&&<><Table rowKey="id" loading={loading} size="middle" dataSource={plans} scroll={{x:1150}} pagination={false} locale={{emptyText:<Empty description="No approved schedules"/>}} columns={[
      {title:rulesMode?'Rule / workflow':'Workflow',width:230,render:(_,r)=><div><Typography.Text strong>{r.ruleName||human(r.profileKey)}</Typography.Text>{r.ruleName&&<div><Typography.Text type="secondary">{human(r.profileKey)}</Typography.Text></div>}</div>},...(rulesMode?[{title:'Create task when',width:220,render:(_,r)=>triggerNames[r.ruleTrigger]||'Every scheduled run'}]:[]),{title:'Employee / reviewer',width:180,render:(_,r)=><div><Typography.Text strong>{r.sellerScope==='ALL_ASSIGNED'?'Current seller owner':r.assigneeName||'Name unavailable'}</Typography.Text><div><Typography.Text type="secondary">{r.sellerScope==='ALL_ASSIGNED'?'Current supervisor':r.reviewerName||'Name unavailable'}</Typography.Text></div></div>},{title:'State',render:(_,r)=><div><State value={r.state}/>{r.planningFailureCode&&<div><Typography.Text type="danger">Planning needs review</Typography.Text></div>}{rulesMode&&<div><Typography.Text type="secondary">{r.endDate?'Ends '+r.endDate:r.sellerScope==='ALL_ASSIGNED'||r.plannedThrough?'Until stopped':'Review schedule'}</Typography.Text></div>}</div>,width:160},
      {title:'Pending',dataIndex:'pending',width:85},{title:'Assigned',dataIndex:'linked',width:90},{title:'Blocked',dataIndex:'blocked',width:85},{title:'Missed / deferred',render:(_,r)=>(r.missed||0)+' / '+(r.deferred||0),width:130},
-     {title:'Next run (IST)',dataIndex:'nextAtUtc',render:dateTime,width:185},{title:'Details',render:(_,r)=><Button size="small" onClick={()=>{setSelected(r.id);setHistoryPage(1);setWorkRunId(null);setWorkPage(1);setStopReason('');setPendingStop(null);}}>Open</Button>,width:90}
+     {title:'Next run (IST)',dataIndex:'nextAtUtc',render:dateTime,width:185},{title:'Details',render:(_,r)=><Button size="small" onClick={()=>{setSelected(r.id);setWorkState('ALL');setHistoryPage(1);setWorkRunId(null);setWorkPage(1);setStopReason('');setPendingStop(null);}}>Open</Button>,width:90}
     ]}/>
     <Pagination current={page} pageSize={pageSize} total={total} showSizeChanger={false} onChange={setPage}/></>}
    </div>
@@ -247,7 +247,8 @@ function Schedules({initialVersion=null,rulesMode=false}){
        {title:'Action',render:(_,r)=><Button size="small" disabled={detail.workRunId===r.id||busy||Boolean(pendingStop)} onClick={()=>{setWorkRunId(r.id);setWorkPage(1);}}>Seller results</Button>}
       ]}/>
       {detail.workRunId&&<><Typography.Text strong>Seller results for {detail.slots.find(r=>r.id===detail.workRunId)?.localDate||'selected occurrence'}</Typography.Text>
-       <Table rowKey="sellerId" size="small" dataSource={detail.work||[]} scroll={{x:850}} pagination={false} columns={[
+       <Field label="Seller result status"><Select value={workState} onChange={value=>{setWorkState(value);setWorkPage(1);}} options={['ALL','BLOCKED','DEFERRED','PENDING','ASSIGNED'].map(value=>({value,label:value==='ALL'?'All seller results':human(value)}))}/></Field>
+        <Table rowKey="sellerId" size="small" dataSource={detail.work||[]} scroll={{x:850}} pagination={false} columns={[
         {title:'Seller',dataIndex:'sellerName'},{title:'Status',dataIndex:'state',render:v=><State value={v}/>},
         {title:'Employee',dataIndex:'assigneeName'},{title:'Reviewer',dataIndex:'reviewerName'},
         {title:'Diagnostic',dataIndex:'diagnostic',render:v=>human(v)||'None'},{title:'Task ID',dataIndex:'taskId'}
