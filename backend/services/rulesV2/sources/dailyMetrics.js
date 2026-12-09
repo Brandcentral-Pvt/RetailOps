@@ -13,8 +13,8 @@ function dailyMetrics({ prefix, facts, totals, ratios = {} }) {
 
   for (const [name, label] of measures) {
     const key = prefix + name;
-    fields[key] = { type: 'number', label };
-    fields[key + 'Previous'] = { type: 'number', label: label + ', previous period' };
+    fields[key] = { type: 'number', label, compareWith: [key + 'Previous'] };
+    fields[key + 'Previous'] = { type: 'number', label: label + ', previous period', compareWith: [key] };
     fields[key + 'ChangePct'] = { type: 'number', label: label + ', change from previous period (%)' };
     pivot.push(
       `MAX(CASE WHEN currentPeriod = 1 THEN [${name}] END) AS [${key}]`,
