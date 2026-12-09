@@ -74,6 +74,8 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
   const previewRef = useRef(null);
   const errorRef = useRef(null);
   const source = schema.sources.find(item => item.key === form.source);
+  const compatibleSources = schema.sources.filter(item => !item.actions || item.actions.includes(form.action));
+  const compatibleActions = schema.actions.filter(action => !source?.actions || source.actions.includes(action));
   const dates = dateLimits();
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; scope.current?.abort(); }; }, []);
   useEffect(() => {
@@ -111,13 +113,17 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
     setForm(current => ({ ...current,...changes }));
   }
   function switchSource(key) {
+    if (!compatibleSources.some(item => item.key === key)) {
+      setError('Choose Record matching products to use combined sources.'); return;
+    }
     const {condition,days,endDate,maxAgeDays,asOfDate,baselineVersionId} = form;
     sourceDrafts.current.set(form.source,{source:form.source,condition,days,endDate,maxAgeDays,asOfDate,baselineVersionId});
     change(sourceDrafts.current.get(key) || sourceOptions(key));
   }
   function chooseMetric(key,field) {
     try {
-      const selected=schema.sources.find(item=>item.key===key);
+      const selected=compatibleSources.find(item=>item.key===key);
+      if(!selected) throw new Error('Choose Record matching products to use combined sources.');
       const previous=key===form.source?{condition:form.condition}:sourceDrafts.current.get(key)||sourceOptions(key);
       const condition=addMetricCondition(previous.condition,field,schema.operators[selected.fields[field].type][0]);
       if(key!==form.source){
@@ -215,7 +221,7 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
           <label>Rule name<input maxLength={120} value={form.name} onChange={e=>change({name:e.target.value})}
             placeholder="e.g. Products with a lost Buy Box"/></label>
           <label><span id="rs7-action-label">Action</span><select aria-labelledby="rs7-action-label" value={form.action} onChange={e=>change({action:e.target.value})}>
-            {schema.actions.map(action => <option key={action} value={action}>{actionLabel[action] || action}</option>)}
+            {compatibleActions.map(action => <option key={action} value={action}>{actionLabel[action] || action}</option>)}
           </select></label>
         </div>
       </section>
@@ -223,9 +229,11 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
         <BuilderHeading number="02" title="Data and sellers" description="Select the authorized source, seller scope and reporting period."/>
         <div className="rs7-grid">
           <label>Data source<select value={form.source} onChange={e=>switchSource(e.target.value)}>
-            {schema.sources.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
+            {compatibleSources.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
           </select></label>
         </div>
+        {source.componentSources && <p className="rs7-note"><strong>Combined data:</strong> Conditions use the same catalog product. The catalog is current; report dates apply only to the secondary data. Combined rules currently record matches only.</p>}
+        {!source.componentSources && form.action !== 'REPORT' && schema.sources.some(item => item.componentSources) && <p className="rs7-note">Choose Record matching products to use combined data sources.</p>}
         {source.description && <details className="rs7-source-help"><summary>About this data</summary><p>{source.description}</p></details>}
         {form.action === 'CREATE_TASK' && <label>Seller scope<select value={form.sellerScope}
           onChange={event=>change({sellerScope:event.target.value})}>
@@ -251,7 +259,7 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
       </section>
       <section className="rs7-section rs16-builder-section rs19-condition-step rs19-criteria" ref={node=>{sections.current.conditions=node;}} tabIndex={-1}>
         <BuilderHeading number="IF" title="Conditions" description="Choose metrics and compare values. Combine conditions with AND/OR groups."/>
-        <MetricCatalog sources={schema.sources} currentSource={form.source} onChoose={chooseMetric}/>
+        <MetricCatalog sources={compatibleSources} currentSource={form.source} onChoose={chooseMetric}/>
         <ConditionEditor condition={form.condition} fields={source.fields} operators={schema.operators} onChange={condition=>change({condition})}/>
       </section>
       <section className="rs7-section rs16-builder-section rs19-condition-step" ref={node=>{sections.current.action=node;}} tabIndex={-1}>
