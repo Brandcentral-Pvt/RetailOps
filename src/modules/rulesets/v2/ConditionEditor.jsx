@@ -22,11 +22,11 @@ function Comparison({row, fields, operators, onChange}) {
     onChange({...row,operator,value2:'',valueMode:keepMetric?'FIELD':'VALUE',valueField:keepMetric?row.valueField:''});
   }
   return <div className="rs7-condition-fields">
-    <label>Condition field<select value={row.field} onChange={e => chooseField(e.target.value)}>
+    <label>Condition field<select aria-label="Condition field" value={row.field} onChange={e => chooseField(e.target.value)}>
       <option value="">Choose a field</option>
       {Object.entries(fields).map(([key, item]) => <option key={key} value={key}>{item.label}</option>)}
     </select></label>
-    <label>Comparison<select value={row.operator} disabled={!field} onChange={e => chooseOperator(e.target.value)}>
+    <label>Comparison<select aria-label="Comparison" value={row.operator} disabled={!field} onChange={e => chooseOperator(e.target.value)}>
       {!field && <option value="">Choose a field first</option>}
       {choices.map(key => <option key={key} value={key}>{operatorNames[key] || key}</option>)}
     </select></label>
