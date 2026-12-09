@@ -957,3 +957,26 @@ test('RS19.3 triple-source rules preview and save approved metric comparisons',a
   await expect(page.getByRole('heading',{name:'Stock, sales trend and ads report'})).toBeVisible();
   expect(requests(state,'/rules','POST').at(-1).body.config).toEqual(body);
 });
+
+test('RS20 all-seller authoring removes seller selection and saves only dynamic scope',async({page})=>{
+ const state=await mockApi(page);
+ await page.route('**/api/rulesets-v2/schema',route=>route.fulfill({json:{success:true,data:{...schema,taskAction:{sellerScopes:['ALL_ASSIGNED']}}}}));
+ await page.goto('/rule-sets?mode=new&action=create-tasks');
+ await expect(page.getByLabel('Action',{exact:true})).toHaveValue('CREATE_TASK');
+ await expect(page.getByText('All assigned sellers',{exact:true})).toBeVisible();
+ await expect(page.getByLabel('Seller scope',{exact:true})).toHaveCount(0);
+ await expect(page.getByRole('combobox',{name:'Sellers',exact:true})).toHaveCount(0);
+ await page.getByLabel('Rule name').fill('Entire seller portfolio');
+ await page.getByLabel('Condition field').selectOption('stock');
+ await page.getByLabel('Condition value').fill('0');
+ await page.getByRole('button',{name:'Choose task template'}).click();
+ await page.getByRole('radio',{name:'Restock check (version 2)'}).click();
+ await expect.poll(()=>requests(state,'/options/templates','GET').some(c=>c.query.scope==='ALL_ASSIGNED')).toBe(true);
+ await page.getByRole('button',{name:'Preview matches'}).click();
+ await expect(page.getByRole('region',{name:'Preview results'})).toBeVisible();
+ await page.getByRole('button',{name:'Save draft'}).click();
+ await expect(page.getByRole('heading',{name:'Entire seller portfolio'})).toBeVisible();
+ const saved=requests(state,'/rules','POST').at(-1).body.config;
+ expect(saved.sellerScope).toBe('ALL_ASSIGNED');expect(saved).not.toHaveProperty('sellerIds');
+ expect(requests(state,'/preview','POST').at(-1).body).toEqual(saved);
+});
