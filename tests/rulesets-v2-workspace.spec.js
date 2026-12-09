@@ -1012,3 +1012,20 @@ test('RS21 alert editor has no seller or recipient picker and saves severity, th
   expect(saved).not.toHaveProperty('sellerIds');expect(saved).not.toHaveProperty('task');
   expect(requests(state,'/preview','POST').at(-1).body).toEqual(saved);
 });
+
+test('RS21 Notification Center shows unread alerts before opening and links to exact authorized work',async({page})=>{
+ await mockApi(page);
+ await page.route('**/api/notifications/unread-count',route=>route.fulfill({json:{success:true,unreadCount:2}}));
+ await page.route('**/api/notifications?*',route=>route.fulfill({json:{success:true,unreadCount:2,pagination:{page:1,limit:30,total:2,pages:1},data:[
+  {Id:'run-1',Type:'RULESET_CRITICAL',ReferenceModel:'RulesetV2',ReferenceId:'rule-1',Message:'A Rulesets alert reached its configured match threshold.',IsRead:0,CreatedAt:'2026-12-02T05:00:00Z'},
+  {Id:'task-alert-1',Type:'RULESET_TASK_ASSIGNED',ReferenceModel:'RulesetTaskV2',ReferenceId:'run-2',Message:'New automated work has been assigned.',IsRead:0,CreatedAt:'2026-12-02T05:00:00Z'}
+ ]}}));
+ await page.goto('/rule-sets');
+ const bell=page.getByRole('button',{name:'Notifications, 2 unread',exact:true});
+ await expect(bell).toBeVisible();
+ await bell.click();
+ await expect(page.getByText('Critical ruleset alert',{exact:true})).toBeVisible();
+ await expect(page.getByRole('link',{name:'Open run results'})).toHaveAttribute('href','/rule-sets?rule=rule-1&run=run-1');
+ await expect(page.getByRole('link',{name:'Open My Day',exact:true})).toHaveAttribute('href','/tasks/my-day');
+ await expect(page.getByRole('button',{name:'Refresh notifications'})).toBeVisible();
+});
