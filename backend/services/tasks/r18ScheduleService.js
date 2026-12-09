@@ -361,7 +361,7 @@ function makeSchedules(deps){
    });
   }
  }
- return {status,preview,create,list,detail,stop,runOnce,refreshOngoing,runPortfolioOnce:portfolio.runOnce};
+ return {status,preview,create,list,detail,stop,runOnce,refreshOngoing,runPortfolioOnce:portfolio.runOnce,failures:portfolio.failures};
 }
 let live;
 function service(){
@@ -381,5 +381,5 @@ function startWorker({logger=require('../../utils/logger'),intervalMs=60000}={})
  timer=setInterval(()=>void tick(),intervalMs);timer.unref?.();void tick();return true;
 }
 function stopWorker(){if(timer)clearInterval(timer);timer=null;}
-const METHODS=['status','preview','create','list','detail','stop','runOnce'];
+const METHODS=['status','preview','create','list','detail','stop','runOnce','failures'];
 module.exports={enabled,makeSchedules,startWorker,stopWorker,...Object.fromEntries(METHODS.map(method=>[method,args=>service()[method](args)]))};
