@@ -567,6 +567,11 @@ test('manual and scheduled rules create exact catalog tasks for selected sellers
     const schedule = await verifyAutomaticDispatch({ rules, sql, pool, deps, activeRule, tasks, permissions, calendars, multi });
     const buyBoxDefinition = await verifyBuyBoxRuleRouting({ rules, studio, deps, calendar, query, activeRule, pool });
     await verifyEmployeeGroups({ rules, deps, studio, draft, buyBoxDefinition, schedule, permissions, query, activeRule });
+    if(process.env.RULES_LARGE_SQL_SMOKE==='1'){
+      const executionPool=await new sql.ConnectionPool({...config,database,requestTimeout:25000,pool:{min:0,max:2,acquireTimeoutMillis:5000}}).connect();
+      try{await require('./rulesLargeWorkload.cjs')({rules:require('../services/rulesV2/service').makeService({...deps,getRulesExecutionPool:async()=>executionPool}),
+        deps,studio,buyBoxDefinition,query,activeRule,workspaceRead:()=>workspace.detail(taskView)});}finally{await executionPool.close();}
+    }
   } finally {
     for (const flag of flags) {
       if (previous[flag] === undefined) delete process.env[flag];
