@@ -33,10 +33,20 @@ function optionsQuery(query = {}) {
 function makeEditorOptions({ db, sql, authorize, taskAdmission }) {
   return async function listOptions({ actorId, kind, query }) {
     if (!['sellers', 'templates', 'baselines'].includes(kind)) throw invalid('Unknown option list.');
-    const options = optionsQuery(query);
+    const {source,...filters}=query||{};
+    if(source!==undefined && (kind!=='templates'||typeof source!=='string'||!byKey.has(source))) throw invalid('Unsupported option source.');
+    const options = optionsQuery(filters);
     return db.transaction(async tx => {
       const user = await authorize(tx, actorId, false);
-      if (kind === 'templates') return taskAdmission.listTemplates(tx, { actorId: user.Id, ...options });
+      if (kind === 'templates') {
+        const selected=source===undefined?null:byKey.get(source);
+        if(selected) {
+          for(const capability of selected.capabilities) assertCapability(user,capability);
+          if(selected.actions&&!selected.actions.includes('CREATE_TASK')) throw invalid('This source does not support employee tasks.');
+        }
+        return taskAdmission.listTemplates(tx, { actorId: user.Id, ...options,
+          ...(selected?.taskProfiles && {profileKeys:selected.taskProfiles}) });
+      }
 
       const request = tx.request()
         .input('ids', sql.NVarChar(sql.MAX), options.ids === null ? null : JSON.stringify(options.ids))
