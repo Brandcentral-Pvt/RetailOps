@@ -50,13 +50,13 @@ function catalogWith(key, label, ...secondary) {
   return {
     key, label, temporal: periods[0] || 'current', fields,
     componentSources: [catalog.key, ...secondary.map(source => source.key)],
-    actions: ['REPORT','CREATE_TASK'], taskProfiles: ['MANAGEMENT_REQUEST'],
+    actions: ['REPORT','CREATE_TASK'], taskProfiles: require('../../tasks/ruleWorkflowPolicy').profilesForSource(key),
     capabilities: [...new Set([catalog, ...secondary].flatMap(source => source.capabilities))],
     description: 'Combine current stored catalog observations with ' + secondary.map(source => source.label).join(' and ') +
       ' on the same eligible catalog rows. Current observations are not historical or live-certified. ' +
       (periods[0] === 'window' && secondary.filter(source => source.temporal === 'window').length > 1
         ? 'All windowed reports use the same completed India reporting days and preceding equal period. ' : '') +
-      'Supports reports and approved seller-scoped management tasks. ' + secondary.map(source => source.description).join(' '),
+      'Supports reports and compatible approved seller-scoped task workflows. ' + secondary.map(source => source.description).join(' '),
   };
 }
 
@@ -69,9 +69,11 @@ const sources = [catalog, inventory, gms, require('./pricing'), ads, quality,
   catalogWith('CATALOG_QUALITY', 'Catalog + listing quality', quality),
   catalogWith('CATALOG_INVENTORY_QUALITY', 'Catalog + inventory + listing quality', inventory, quality)];
 const byKey = new Map(sources.map(source => [source.key, source]));
-function publicSource({ key, label, fields, temporal, description, componentSources, actions, taskProfiles }) {
+const workflow=require('../../tasks/ruleWorkflowPolicy');
+function publicSource({ key, label, fields, temporal, description, componentSources, actions }) {
   const schema = { key, label, fields, temporal, description, marketplace: 'amazon.in' };
-  if (componentSources) { schema.componentSources = [...componentSources]; schema.actions = [...actions]; schema.taskProfiles = [...taskProfiles]; }
+  schema.taskProfiles=workflow.profilesForSource(key);
+  if (componentSources) { schema.componentSources = [...componentSources]; schema.actions = [...actions]; }
   if (temporal === 'window') schema.window = { days: [1, 90], endDate: 'optional inclusive completed India business date', comparison: 'previous equal period' };
   if (temporal === 'snapshot') schema.snapshot = { maxAgeDays: [0, 365], asOfDate: 'optional inclusive India business date' };
   if (key === 'ACCOUNTING_PRICING') schema.baselineVersionId = 'required R7 template version ID';

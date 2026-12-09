@@ -52,7 +52,7 @@ function makeRuleAdmission({ sql, manager, version, getCalendar, runtime, routes
     }
     const { row, definition, profile } = target;
     if (!PROFILES.includes(profile.profileKey) || internal(definition.policy)) {
-      throw unavailable('Choose a published seller-scoped management request or Buy Box recovery template.');
+      throw unavailable('Choose a published seller-scoped workflow compatible with product-based rules.');
     }
     if (!profile.permissions.every(permission => grant(user, permission))) throw forbidden();
     const calendarId = definition.policy.schedule.calendarId;
@@ -60,6 +60,23 @@ function makeRuleAdmission({ sql, manager, version, getCalendar, runtime, routes
     const calendar = await getCalendar(tx, calendarId);
     if (definition.policy.schedule.timeZone !== calendar.timeZone) {
       throw unavailable('The published template and its working calendar use different time zones.');
+    }
+    // The specialist policy is a separate immutable publication. Verify it
+    // before presenting a route or accepting a new rule version.
+    const specialist={
+      OOS_REPLENISHMENT:['PemsR6OosPolicies','r6OosPolicy','hash'],
+      ASP_RECONCILIATION:['PemsR7AspPolicies','r7AspPolicy','hex'],
+      LISTING_MANUAL:['PemsR11ListingPolicies','r11ListingPolicy','hash'],
+      LISTING_BULK:['PemsR11ListingPolicies','r11ListingPolicy','hash'],
+    }[profile.profileKey];
+    if(specialist){
+      const [table,module,hash]=specialist;
+      const saved=(await tx.request().input('version',sql.VarChar(50),versionId).query(
+        'SELECT ConfigJson,ConfigHash FROM dbo.'+table+' WITH(HOLDLOCK) WHERE VersionId=@version')).recordset[0];
+      const policy=require('./'+module);let parsed;
+      try{parsed=policy.policy(JSON.parse(saved.ConfigJson));}catch{throw unavailable('The reviewed specialist workflow policy is unavailable.');}
+      if(policy[hash](parsed)!==saved.ConfigHash)throw unavailable('The reviewed specialist policy integrity check failed.');
+      if(profile.profileKey==='OOS_REPLENISHMENT'&&parsed.marketplace!=='amazon.in')throw unavailable('Product rules currently support Amazon India OOS policies only.');
     }
     const extras = profile.profileKey === 'MANAGEMENT_REQUEST' ? managementDetails(definition) : {};
     const key = Object.freeze({ templateId: row.TemplateId, versionId: row.Id, profileKey: profile.profileKey });
@@ -126,6 +143,18 @@ function makeRuleAdmission({ sql, manager, version, getCalendar, runtime, routes
     const { assigneeId, reviewerId } = pair;
     const atUtc = await occurrence(tx, sql, row.TemplateId, assigneeId, clock());
     const context = issueRule(tx, { ruleId, runId, versionId, sellerId, sellerIds, items }, atUtc);
+    if(['ASP_RECONCILIATION','LISTING_MANUAL','LISTING_BULK'].includes(profile.profileKey)){
+      const overlap=(await tx.request().input('profile',sql.VarChar(50),profile.profileKey)
+        .input('pins',sql.NVarChar(sql.MAX),JSON.stringify(context.catalog)).query(`
+        SELECT TOP(1) 1 present FROM dbo.PemsTaskCatalogItems p WITH(UPDLOCK,HOLDLOCK)
+        JOIN dbo.PemsTaskInstances t WITH(HOLDLOCK) ON t.Id=p.TaskInstanceId
+        JOIN dbo.PemsTaskTemplateVersions v ON v.Id=t.ReplacementVersionId
+        JOIN OPENJSON(@pins) WITH(catalogId varchar(50),sellerId varchar(50),asin nvarchar(100)) j
+          ON j.catalogId COLLATE DATABASE_DEFAULT=p.CatalogId COLLATE DATABASE_DEFAULT AND j.sellerId COLLATE DATABASE_DEFAULT=p.SellerId COLLATE DATABASE_DEFAULT
+          AND j.asin COLLATE Latin1_General_100_BIN2=p.AsinCode COLLATE Latin1_General_100_BIN2
+        WHERE p.Marketplace='amazon.in' AND v.ProfileKey=@profile AND t.Status IN('ASSIGNED','ACCEPTED','IN_PROGRESS','SUBMITTED','UNDER_REVIEW','REWORK','REJECTED');`)).recordset;
+      if(overlap.length)throw taskError('RULES_TASK_SCOPE_CHANGED','A matched product already has open work in this specialist workflow. Review the existing assignment.');
+    }
     const dueAtUtc = workingDeadline(atUtc, calendar, definition.policy.deadlines.workingMinutes);
     const created = await engine(profile).assign({ actorId, requestId: context.requestId, expectedRevision: 0,
       versionId, assigneeId, reviewerId, sellerIds: selected, dueAtUtc, ...extras }, context);

@@ -5,6 +5,7 @@ const { pagination } = require('../tasks/corePersistence');
 const { assertCapability } = require('../tasks/currentAccess');
 const { bindScope } = require('../sellerSecurity');
 const { byKey } = require('./sources/registry');
+const workflow=require('../tasks/ruleWorkflowPolicy');
 
 function pageNumber(value, fallback) {
   if (value === undefined) return fallback;
@@ -33,7 +34,9 @@ function optionsQuery(query = {}) {
 function makeEditorOptions({ db, sql, authorize, taskAdmission }) {
   return async function listOptions({ actorId, kind, query }) {
     if (!['sellers', 'templates', 'baselines'].includes(kind)) throw invalid('Unknown option list.');
-    const {source,...filters}=query||{};
+    const {source,baselineVersionId,...filters}=query||{};
+    if(baselineVersionId!==undefined && (kind!=='templates'||source!=='ACCOUNTING_PRICING'))throw invalid('Unsupported pricing template filter.');
+    if(baselineVersionId!==undefined)id(baselineVersionId);
     if(source!==undefined && (kind!=='templates'||typeof source!=='string'||!byKey.has(source))) throw invalid('Unsupported option source.');
     const options = optionsQuery(filters);
     return db.transaction(async tx => {
@@ -45,7 +48,7 @@ function makeEditorOptions({ db, sql, authorize, taskAdmission }) {
           if(selected.actions&&!selected.actions.includes('CREATE_TASK')) throw invalid('This source does not support employee tasks.');
         }
         return taskAdmission.listTemplates(tx, { actorId: user.Id, ...options,
-          ...(selected?.taskProfiles && {profileKeys:selected.taskProfiles}) });
+          ...(selected && {profileKeys:workflow.profilesForSource(selected.key), ...(selected.key==='ACCOUNTING_PRICING'&&{baselineVersionId:baselineVersionId??null})}) });
       }
 
       const request = tx.request()

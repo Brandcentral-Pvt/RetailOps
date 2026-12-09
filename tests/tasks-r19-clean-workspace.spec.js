@@ -546,7 +546,7 @@ test('R37 Rulesets uses canonical published task templates and exact seller rout
       assignee:{id:'worker',name:'Account owner'},reviewer:{id:'reviewer',name:'Team lead'}}]}});
   return send(null,404);
  });
- await page.goto('/rule-sets?view=task-automation');
+ await page.goto('/rule-sets');
  await expect(page.getByRole('heading',{name:'Rulesets',exact:true})).toBeVisible();
  await expect(page.getByRole('heading',{name:'Task automation rules',exact:true})).toHaveCount(0);
  await page.getByRole('button',{name:'Create task rule',exact:true}).click();
@@ -569,6 +569,12 @@ test('R37 Rulesets uses canonical published task templates and exact seller rout
  expect(calls.find(c=>c.p.endsWith('/preview')).body).toMatchObject({action:'CREATE_TASK',sellerIds:['s1'],task:{templateVersionId:'bb-v1'}});
  expect(calls.filter(c=>c.method==='POST').every(c=>c.p.endsWith('/preview'))).toBe(true);
  expect(s.calls.some(c=>c.p==='/api/rulesets'||c.p==='/api/tasks-workspace/r18/schedules/plans')).toBe(false);
+ await page.route('**/api/tasks-workspace/r18/schedules/status',route=>route.fulfill({json:{success:true,data:{enabled:true,automaticAdmission:true,ongoingSupported:true,runtimeMode:'OPEN'}}}));
+ await page.goto('/rule-sets?view=task-automation');
+ await expect(page.getByRole('button',{name:'Recurring workflows',exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Create recurring workflow',exact:true})).toBeVisible();
+ await expect(page.getByRole('region',{name:'Rule directory',exact:true})).toHaveCount(0);
+ await expect.poll(()=>s.calls.some(c=>c.p==='/api/tasks-workspace/r18/schedules/plans')).toBe(true);
  await page.route('**/api/rulesets-v2/schema',route=>route.fulfill({json:{success:true,data:{...schema,actions:['REPORT']}}}));
  await page.goto('/rule-sets?mode=new&action=create-tasks');
  await expect(page.getByRole('heading',{name:'Rule access unavailable'})).toBeVisible();

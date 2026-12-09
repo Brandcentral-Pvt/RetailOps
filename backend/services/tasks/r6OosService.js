@@ -4,7 +4,8 @@ const monitoring=require('./r6RoutineMonitoring');
 const routingPolicy=require('./r25RoutingPolicy');
 const r25Scope=require('./r25Scope');
 const {requireSharedMinimum}=require('./evidenceStorage');
-const {assertAssignmentRouting}=require('./assignmentRouting');
+const {assertAssignmentRouting,assertCurrentOwner}=require('./assignmentRouting');
+const {exactCandidates}=require('./ruleTaskScope');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
 
 // R6.2 DLY-004: canonical manual admission, employee investigation and review.
@@ -120,6 +121,7 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
       "SELECT i.Id,i.TemplateId,i.Title,i.Status,i.ReviewStatus,i.AssignedTo,i.ReviewerId,"+
       "i.ReplacementRevision,i.ReplacementVersionId,i.DueDate,i.Priority,"+
       "JSON_VALUE(i.ViewDefinitionSnapshot,'$.oosMonitoringMode') monitoringMode,"+
+      "JSON_VALUE(i.ViewDefinitionSnapshot,'$.ruleScope') ruleScope,"+
       "p.ConfigJson,p.ConfigHash FROM dbo.PemsTaskInstances i WITH(UPDLOCK,HOLDLOCK) "+
       "JOIN dbo.PemsR6OosPolicies p ON p.VersionId=i.ReplacementVersionId WHERE i.Id=@task"
     )).recordset[0];
@@ -136,6 +138,7 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
     if(mode==='review'&&(user.Id!==row.ReviewerId||user.Id===row.AssignedTo))throw forbidden();
     assertTask(user,row,sellers,mode,dependencies);
     if(mode==='execute')access.assertPortfolio(user,sellers,{active:true});
+    if(row.ruleScope==='true'&&(mode!=='view'||!(security.globalUser(user)&&grant(user,'tasks_manage'))))await assertCurrentOwner(tx,sql,row.AssignedTo,sellers);
     return {user,row,sellers};
   }
   async function advance(tx,row,actorId,to,action,details={}){
@@ -284,6 +287,8 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
     assertAdmissionContext(scheduled,requestId,sellerIds);
     if(onlyAffected!==false&&(onlyAffected!==true||!scheduled||scheduled.kind!==undefined))
       throw invalid('Affected-only admission requires an approved internal schedule.');
+    const rulePins=scheduled?.kind==='RULE'?scheduled.catalog:null;
+    const affected=onlyAffected||Boolean(rulePins);
     const cmd=contracts.command({requestId,expectedRevision});
     if(expectedRevision!==0)throw conflict('New OOS assignments begin at revision zero.');
     versionId=contracts.id(versionId);assigneeId=contracts.id(assigneeId);
@@ -304,8 +309,9 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
       if(!pinnedPolicy)throw conflict('R6 OOS source policy was not published.');
       const config=source.policy(JSON.parse(pinnedPolicy.ConfigJson));
       if(source.hash(config)!==pinnedPolicy.ConfigHash)throw conflict('OOS source policy hash changed.');
+      if(rulePins&&config.marketplace!=='amazon.in')throw forbidden();
       const receipt=await db.receipt(tx,'R6_ASSIGN',v.TemplateId,manager.Id,cmd,
-        {versionId,assigneeId,reviewerId,sellerIds,dueAtUtc:utc,...(onlyAffected?{onlyAffected:true}:{})});
+        {versionId,assigneeId,reviewerId,sellerIds,dueAtUtc:utc,...(onlyAffected?{onlyAffected:true}:{}),...(rulePins&&{rulePins})});
       const assignee=await current(tx,assigneeId),reviewer=await current(tx,reviewerId);
       assertCapability(assignee,'tasks_execute');assertCapability(reviewer,'tasks_approve');
       const sellers=(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(sellerIds)).query(
@@ -320,14 +326,15 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
       if(receipt.replay)return receipt.replay;
       // Routine monitoring is assigned before examining inventory. Only the
       // approved affected-only scheduler requires a nonempty incident scope.
-      const catalog=onlyAffected?await openIncidentCatalog(tx,sql,sellerIds,config.marketplace,201):[];
-      if(onlyAffected&&(!catalog.length||sellerIds.some(id=>!catalog.some(item=>item.sellerId===id))))
+      const catalog=affected?await openIncidentCatalog(tx,sql,sellerIds,config.marketplace,201,rulePins):[];
+      if(rulePins)exactCandidates(rulePins,catalog);
+      if(affected&&(!catalog.length||sellerIds.some(id=>!catalog.some(item=>item.sellerId===id))))
         throw invalid('No eligible unassigned open OOS incidents in every selected recovery seller.');
       monitoring.validatePins(catalog);
       const taskId=generateId(),now=scheduled?new Date(scheduled.atUtc):new Date();
       const view=JSON.stringify({r4Renderer:'OOS_REPLENISHMENT_V1',schemaVersion:1,
         versionId:v.Id,profileKey:'OOS_REPLENISHMENT',sourcePolicyHash:pinnedPolicy.ConfigHash,
-        oosMonitoringMode:onlyAffected?'AFFECTED_ONLY':'ROUTINE'});
+        oosMonitoringMode:affected?'AFFECTED_ONLY':'ROUTINE',...(rulePins&&{ruleScope:true}),...(scheduled?.employeeGrouped&&{employeeGrouped:true})});
       await tx.request().input('tid',sql.VarChar(50),v.TemplateId)
         .input('version',sql.VarChar(50),v.Id).input('actor',sql.VarChar(50),manager.Id).query(
         "INSERT dbo.PemsR4AdmissionGrants(TransactionId,TemplateId,VersionId,GrantedBy) "+
@@ -381,7 +388,7 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
         'DELETE dbo.PemsR4AdmissionGrants WHERE TransactionId=CURRENT_TRANSACTION_ID()'
       );
       return db.putReceipt(tx,'R6_ASSIGN',v.TemplateId,manager.Id,cmd,receipt.payloadHash,
-        {id:taskId,status:'ASSIGNED',versionId:v.Id,revision,itemCount:catalog.length,monitoringMode:onlyAffected?'AFFECTED_ONLY':'ROUTINE'});
+        {id:taskId,status:'ASSIGNED',versionId:v.Id,revision,itemCount:catalog.length,monitoringMode:affected?'AFFECTED_ONLY':'ROUTINE'});
     }, scheduled?.tx);
   }
   async function list({actorId,mode='employee',page=1,limit=25}){

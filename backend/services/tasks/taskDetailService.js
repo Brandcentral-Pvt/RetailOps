@@ -66,7 +66,7 @@ function makeTaskDetails({sql,getPool,resolveAccessProfile,security,explicitSell
   try{d=contracts.definition(JSON.parse(row.DefinitionJson));snapshot=JSON.parse(row.ViewDefinitionSnapshot);}catch{throw conflict('Saved task template could not be read.');}
   if(d.hash!==row.DefinitionHash||d.value.profileKey!==profile.profileKey||snapshot?.r4Renderer!==profile.renderer||snapshot.versionId!==row.ReplacementVersionId||snapshot.profileKey!==profile.profileKey)throw conflict('Task does not match its saved template.');
   const employeeGrouped=snapshot.ruleScope===true&&(snapshot.employeeGrouped===true || portfolio.length>1);
-  if(profile.phase==='R5'&&employeeGrouped&&mode!=='management') {
+  if(snapshot.ruleScope===true&&['R5','R6','R7','R11'].includes(profile.phase)&&mode!=='management') {
    await assertCurrentOwner(tx,sql,row.AssignedTo,portfolio);
   }
   // R12 can optionally include ads and targets even for a basic profile.

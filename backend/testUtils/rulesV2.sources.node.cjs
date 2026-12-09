@@ -171,7 +171,8 @@ test('rule action discovery and previews respect both Tasks grants', async () =>
   }
   const schema = await serviceFixture({ permissions: ['*'] }).service.schema({ actorId: 'u' });
   assert.deepEqual(schema.actions, ['REPORT', 'CREATE_TASK','SEND_ALERT']);
-  assert.deepEqual(schema.taskAction.profiles, ['MANAGEMENT_REQUEST', 'BUY_BOX_RECOVERY']);
+  assert.deepEqual(schema.taskAction.profiles, ['MANAGEMENT_REQUEST','BUY_BOX_RECOVERY','OOS_REPLENISHMENT','ASP_RECONCILIATION','LISTING_MANUAL','LISTING_BULK']);
+  assert.ok(schema.taskAction.workflowCompatibility.every(s=>s.profiles.length===14));
   assert.equal(schema.taskAction.maxItemsPerTask, 200);
 });
 
@@ -214,7 +215,7 @@ test('combined report and task sources require each component grant and keep exi
     const combined=available.sources.find(s=>s.key===source);
     assert.deepEqual(combined.componentSources,['AMAZON_CATALOG',component]);
     assert.deepEqual(combined.actions,['REPORT','CREATE_TASK']);
-    assert.deepEqual(combined.taskProfiles,['MANAGEMENT_REQUEST']);
+    assert.deepEqual(combined.taskProfiles,source==='CATALOG_INVENTORY'?['MANAGEMENT_REQUEST','OOS_REPLENISHMENT']:['MANAGEMENT_REQUEST']);
     assert.equal(Object.hasOwn(combined,'query'),false);
     assert.ok(available.sources.some(s=>s.key==='CATALOG_QUALITY'));
     assert.equal(available.sources.some(s=>s.key==='CATALOG_GMS_ADS'),false);

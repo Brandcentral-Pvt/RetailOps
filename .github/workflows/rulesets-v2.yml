@@ -21,6 +21,15 @@ on:
       - 'backend/services/tasks/assignmentRouting.js'
       - 'backend/services/tasks/r23CreationService.js'
       - 'backend/services/tasks/r18AdmissionContext.js'
+      - 'backend/services/tasks/r18SchedulePolicy.js'
+      - 'backend/services/tasks/r18ScheduleService.js'
+      - 'backend/services/tasks/taskAutomationPolicy.js'
+      - 'backend/services/tasks/r6AssignmentSources.js'
+      - 'backend/services/tasks/r6OosService.js'
+      - 'backend/services/tasks/r7AspService.js'
+      - 'backend/services/tasks/r11ListingService.js'
+      - 'backend/routes/pems/r18ScheduleRoutes.js'
+      - 'backend/testUtils/r18SchedulePolicy.node.cjs'
       - 'backend/services/tasks/r5AffectedItems.js'
       - 'backend/services/tasks/r5BulkWorkbook.js'
       - 'backend/services/tasks/r5BuyBoxService.js'
@@ -38,6 +47,7 @@ on:
       - 'backend/migrations/155_rules_v2_ongoing_dispatch.js'
       - 'backend/migrations/156_rules_v2_alert_actions.js'
       - 'backend/migrations/157_rules_v2_run_capacity.js'
+      - 'backend/migrations/158_tasks_r18_ongoing_rules.js'
       - 'backend/controllers/notificationController.js'
       - 'src/components/header/NotificationCenter.jsx'
       - 'backend/controllers/sellerController.js'
@@ -62,6 +72,7 @@ on:
       - 'tests/rulesets-v2-migration.spec.js'
       - 'tests/rule-sets.spec.js'
       - 'tests/tasks-r19-clean-workspace.spec.js'
+      - 'tests/sellers-phase3.spec.js'
       - '.github/workflows/rulesets-v2.yml'
   workflow_dispatch:
 permissions:
@@ -89,7 +100,7 @@ jobs:
           node-version: '22'
       - run: npm ci --no-audit --no-fund
         working-directory: backend
-      - run: node --test backend/testUtils/rulesV2*.cjs backend/testUtils/sellersPhase6.live.node.cjs backend/testUtils/sellersPhase6.live.sql.node.cjs
+      - run: node --test backend/testUtils/rulesV2*.cjs backend/testUtils/r18SchedulePolicy.node.cjs backend/testUtils/sellersPhase6.live.node.cjs backend/testUtils/sellersPhase6.live.sql.node.cjs
         env:
           ADS_SQL_SMOKE: '1'
           ADS_TEST_SQL_PASSWORD: 'RulesDisposable#2026!'

@@ -51,6 +51,7 @@ async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields, pr
   const combined = Array.isArray(adapter.componentSources);
   const hasCatalog = isCatalog || combined;
   const evidenceAdapters = combined ? adapter.componentSources.filter(key => key !== catalog.key).map(key => byKey.get(key)) : isCatalog ? [] : [adapter];
+  const pinPricing=config.source==='ACCOUNTING_PRICING'&&config.action==='CREATE_TASK'&&config.task?.templateVersionId===config.baselineVersionId;
   if (adapter.actions && !adapter.actions.includes(config.action)) {
     throw Object.assign(new Error('Choose a supported action for this combined source (report or employee task).'), {status:400,code:'RULES_INVALID'});
   }
@@ -115,6 +116,7 @@ async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields, pr
       if (!row || seen.has(record.catalogId)) throw integrityError();
       seen.add(record.catalogId);
       for (const field of fields) row[field] = record[field] ?? null;
+      if(pinPricing)row.approvedBaselineId=record.approvedBaselineId??null;
     }
     for (const row of rows) {
       if (!seen.has(row.catalogId)) for (const field of fields) row[field] = null;
@@ -124,6 +126,9 @@ async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields, pr
   for (const row of rows) {
     if (config.buyBox && !['WON','LOST','UNKNOWN'].includes(row.buyBox)) throw integrityError();
     let result = evaluate(config.condition, row, adapter.fields);
+    // A specialist price task must have real approved-price evidence, even
+    // when an OR condition or an explicit missing-value condition matches.
+    if(pinPricing&&result===true&&!row.approvedBaselineId)result=null;
     // A recovery template also requires a recorded competing offer. Preserve
     // unknown ownership so a missing observation cannot clear an open incident.
     if (config.buyBox && row.buyBox === 'WON') result = false;
@@ -162,6 +167,10 @@ async function evaluateRun(tx, sql, config, now = Date.now()) {
   const items = [];
   const summary = await evaluatePortfolio(tx, sql, config, now, (row, verdict) => {
     const evidence = config.buyBox ? { buyBox: row.buyBox } : {};
+    if(config.source==='ACCOUNTING_PRICING'&&config.action==='CREATE_TASK'&&config.task?.templateVersionId===config.baselineVersionId){
+      evidence.approvedBaselineId=row.approvedBaselineId??null;
+      if(verdict==='MATCHED')id(evidence.approvedBaselineId);
+    }
     for (const field of fields) {
       const value = row[field] ?? null;
       // Refuse values JSON cannot represent faithfully in the durable evidence.

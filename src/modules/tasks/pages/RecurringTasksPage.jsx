@@ -70,7 +70,7 @@ function ScheduleEditor({onDone,onClose,onRevoked,initialVersion=null,rulesMode=
    if(!selected||selected.id!==version.id||selected.templateId!==version.templateId)throw Error('Choose a published reusable execution version.');
    if(!d?.policy?.schedule?.calendarId)throw Error('Published execution policy has no business calendar.');
    const cal=await tasksApi.r4Calendar(d.policy.schedule.calendarId);
-   if(live){setDefinition(d);setCalendar(cal.data);setDraft(old=>({...old,...(d.profileKey==='MANAGEMENT_REQUEST'?{extras:managementDefaults(selected)}:{}),...(rulesMode?{ruleName:d.name,ruleTrigger:d.profileKey==='OOS_REPLENISHMENT'?'OPEN_OOS':'SCHEDULED',frequency:d.profileKey==='PO_LIFECYCLE'?'TWICE_WEEKLY':'DAILY',weekdays:d.profileKey==='PO_LIFECYCLE'?[1,4]:[],localTime:cal.data.definition.startLocal,missedRun:'SKIP',graceMinutes:60,reason:'Reviewed automatic task rule',...nextDates(cal.data.definition.timeZone)}:{})}));}
+   if(live){setDefinition(d);setCalendar(cal.data);setDraft(old=>({...old,...(d.profileKey==='MANAGEMENT_REQUEST'?{extras:managementDefaults(selected)}:{}),...(rulesMode?{ruleName:d.name,ruleTrigger:d.profileKey==='OOS_REPLENISHMENT'?'OPEN_OOS':'NO_OPEN_TASK',frequency:d.profileKey==='PO_LIFECYCLE'?'TWICE_WEEKLY':'DAILY',weekdays:d.profileKey==='PO_LIFECYCLE'?[1,4]:[],localTime:cal.data.definition.startLocal,missedRun:'SKIP',graceMinutes:60,reason:'Reviewed automatic task rule',...nextDates(cal.data.definition.timeZone)}:{})}));}
   }catch(e){if(live&&!c.signal.aborted)fail(e);}finally{if(live)setLoading(false);}})();
   return()=>{live=false;c.abort();};
  },[version,fail,retry,rulesMode]);
@@ -92,10 +92,10 @@ function ScheduleEditor({onDone,onClose,onRevoked,initialVersion=null,rulesMode=
  const eligibleRoutes=routes?.key===routingKey?routes.rows:[],selectedRoute=eligibleRoutes.find(r=>r.assigneeId===draft.assigneeId&&r.reviewerId===draft.reviewerId);
  const workers=[...new Map(eligibleRoutes.map(r=>[r.assigneeId,{value:r.assigneeId,label:r.assigneeName}])).values()],supervisors=eligibleRoutes.filter(r=>r.assigneeId===draft.assigneeId).map(r=>({value:r.reviewerId,label:r.reviewerName}));
  const extrasReady=!management||(draft.extras.objective.trim().length>=8&&draft.extras.successCriteria.trim().length>=8&&draft.extras.deliverableLabel.trim().length>=5&&Number.isInteger(draft.extras.minimumEvidence)&&draft.extras.minimumEvidence>=(definition?.policy?.evidence?.minimumCount||0)&&draft.extras.minimumEvidence<=5);
- const canPreview=Boolean((!rulesMode||draft.ruleName.trim().length>=3)&&extrasReady&&definition&&calendar&&selectedRoute&&!routingBusy&&draft.assigneeId&&(internal?draft.teamId:draft.sellerIds.length)&&draft.frequency&&draft.localTime&&draft.missedRun&&draft.startDate&&draft.endDate&&draft.graceMinutes&&draft.reason.trim().length>=5);
+ const canPreview=Boolean((!rulesMode||draft.ruleName.trim().length>=3)&&extrasReady&&definition&&calendar&&selectedRoute&&!routingBusy&&draft.assigneeId&&(internal?draft.teamId:draft.sellerIds.length)&&draft.frequency&&draft.localTime&&draft.missedRun&&draft.startDate&&(rulesMode||draft.endDate)&&draft.graceMinutes&&draft.reason.trim().length>=5);
  function input(){
   const extras=management?draft.extras:report?{brandConfigs:draft.sellerIds.map(sellerId=>({sellerId,walletAccountRef:ads?brand[sellerId]?.walletAccountRef||null:null,walletThresholdMinor:ads?brand[sellerId]?.walletThresholdMinor??null:null,destinationId:brand[sellerId]?.destinationId||null}))}:{};
-  return {versionId:version.id,assigneeId:draft.assigneeId,reviewerId:selectedRoute.reviewerId,sellerIds:internal?[]:draft.sellerIds,...(internal?{teamId:draft.teamId}:{}),calendarId:calendar.id,calendarRevision:calendar.revision,frequency:draft.frequency,localTime:draft.localTime,weekdays:['WEEKLY','TWICE_WEEKLY'].includes(draft.frequency)?draft.weekdays:null,monthDay:draft.frequency==='MONTHLY'?draft.monthDay:null,missedRun:draft.missedRun,startDate:draft.startDate,endDate:draft.endDate,graceMinutes:draft.graceMinutes,reason:draft.reason,extras,...(rulesMode?{taskRule:{name:draft.ruleName.trim(),trigger:draft.ruleTrigger}}:{})};
+  return {versionId:version.id,assigneeId:draft.assigneeId,reviewerId:selectedRoute.reviewerId,sellerIds:internal?[]:draft.sellerIds,...(internal?{teamId:draft.teamId}:{}),calendarId:calendar.id,calendarRevision:calendar.revision,frequency:draft.frequency,localTime:draft.localTime,weekdays:['WEEKLY','TWICE_WEEKLY'].includes(draft.frequency)?draft.weekdays:null,monthDay:draft.frequency==='MONTHLY'?draft.monthDay:null,missedRun:draft.missedRun,startDate:draft.startDate,...(!rulesMode&&{endDate:draft.endDate}),graceMinutes:draft.graceMinutes,reason:draft.reason,extras,...(rulesMode?{taskRule:{name:draft.ruleName.trim(),trigger:draft.ruleTrigger}}:{})};
  }
  async function review(){if(lock.current||!canPreview)return;lock.current=true;setBusy(true);setError('');setPreview(null);try{const r=await tasksApi.r18Preview(input());setPreview(r.data);}catch(e){fail(e);}finally{lock.current=false;setBusy(false);}}
  async function activate(){
@@ -106,7 +106,7 @@ function ScheduleEditor({onDone,onClose,onRevoked,initialVersion=null,rulesMode=
   finally{lock.current=false;setBusy(false);}
  }
  return <div className="r18-stack">
-  <Alert type="info" showIcon message={rulesMode?'Automatic rules create tasks from published templates.':'Recurring admission is separate from the published execution definition.'} description="Choose a published workflow and its approved calendar. Each approved local day creates at most one specialist task per template and employee. Enrollment covers at most 90 days; missed or closed dates are not automatically replayed."/>
+  <Alert type="info" showIcon message={rulesMode?'Automatic rules create tasks from published templates.':'Recurring admission is separate from the published execution definition.'} description={rulesMode?'Choose a published workflow and approved calendar. New named rules continue until stopped; only the next 45 days are materialized at once. Missed and closed dates are not replayed.':'Choose a published workflow and its approved calendar. Each approved local day creates at most one specialist task per template and employee. Enrollment covers at most 90 days; missed or closed dates are not automatically replayed.'}/>
   {error&&<Alert type="error" showIcon message={error} action={!pending&&<Button size="small" onClick={()=>setRetry(v=>v+1)}>Reload choices</Button>}/>}
   <fieldset disabled={disabled} className="r18-fieldset">
    <Field label={rulesMode?'Task template':'Published execution version'}><Select disabled={disabled||Boolean(initialVersion)} value={version?.id} placeholder="Choose a published specialist template" options={[...(version&&!versions.some(v=>v.id===version.id)?[version]:[]),...versions].map(v=>({value:v.id,label:v.id===version?.id&&definition?definition.name+' / '+human(definition.profileKey):v.name+' / '+human(v.profileKey)+(v.version?' / v'+v.version:'')}))} onChange={id=>setVersion(versions.find(v=>v.id===id)||version)}/></Field>
@@ -133,9 +133,9 @@ function ScheduleEditor({onDone,onClose,onRevoked,initialVersion=null,rulesMode=
      <Field label="Cadence"><Select disabled={disabled} value={draft.frequency||undefined} options={choices(['DAILY','WEEKLY','TWICE_WEEKLY','MONTHLY'])} onChange={v=>change('frequency',v)}/></Field>
      <Field label="Local run time"><Input disabled={disabled} type="time" value={draft.localTime} onChange={e=>change('localTime',e.target.value)}/></Field>
      {['WEEKLY','TWICE_WEEKLY'].includes(draft.frequency)&&<Field label="ISO working weekdays"><Select disabled={disabled} mode="multiple" maxCount={draft.frequency==='WEEKLY'?1:2} value={draft.weekdays} options={['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'].map((label,i)=>({label,value:i+1}))} onChange={v=>change('weekdays',v)}/></Field>}
-     {draft.frequency==='MONTHLY'&&<Field label="Day of month"><InputNumber disabled={disabled} min={1} max={31} precision={0} value={draft.monthDay} onChange={v=>change('monthDay',v)}/></Field>}
+     {draft.frequency==='MONTHLY'&&<Field label="Day of month"><InputNumber disabled={disabled} min={1} max={rulesMode?28:31} precision={0} value={draft.monthDay} onChange={v=>change('monthDay',v)}/></Field>}
      <Field label="Start date"><Input disabled={disabled} type="date" value={draft.startDate} onChange={e=>change('startDate',e.target.value)}/></Field>
-     <Field label="End date"><Input disabled={disabled} type="date" value={draft.endDate} onChange={e=>change('endDate',e.target.value)}/></Field>
+     {rulesMode?<Typography.Text type="secondary">Runs until stopped by an authorized manager.</Typography.Text>:<Field label="End date"><Input disabled={disabled} type="date" value={draft.endDate} onChange={e=>change('endDate',e.target.value)}/></Field>}
      {!rulesMode&&<><Field label="Missed-run policy"><Select disabled={disabled} value={draft.missedRun||undefined} options={choices(['SKIP','DEFER','MANUAL_REPLAY'])} onChange={v=>change('missedRun',v)}/></Field>
      <Field label="Allowed admission delay (minutes)"><InputNumber disabled={disabled} min={1} max={1440} precision={0} value={draft.graceMinutes} onChange={v=>change('graceMinutes',v)}/></Field></>}
     </div>
@@ -165,7 +165,7 @@ function ScheduleEditor({onDone,onClose,onRevoked,initialVersion=null,rulesMode=
 }
 
 function Schedules({initialVersion=null,rulesMode=false}){
- const {setPageMeta}=useHeader(),[status,setStatus]=useState(null),[plans,setPlans]=useState([]),[page,setPage]=useState(1),[total,setTotal]=useState(0),[attempt,setAttempt]=useState(0),[loading,setLoading]=useState(true),[error,setError]=useState(''),[denied,setDenied]=useState(false),[creating,setCreating]=useState(Boolean(initialVersion)),[selected,setSelected]=useState(null),[detail,setDetail]=useState(null),[stopReason,setStopReason]=useState(''),[pendingStop,setPendingStop]=useState(null),[busy,setBusy]=useState(false);
+ const {setPageMeta}=useHeader(),[status,setStatus]=useState(null),[plans,setPlans]=useState([]),[page,setPage]=useState(1),[total,setTotal]=useState(0),[attempt,setAttempt]=useState(0),[loading,setLoading]=useState(true),[error,setError]=useState(''),[denied,setDenied]=useState(false),[creating,setCreating]=useState(Boolean(initialVersion)),[selected,setSelected]=useState(null),[detail,setDetail]=useState(null),[historyPage,setHistoryPage]=useState(1),[stopReason,setStopReason]=useState(''),[pendingStop,setPendingStop]=useState(null),[busy,setBusy]=useState(false);
  const stopLock=useRef(false);
  const deny=useCallback(()=>{setDenied(true);setPlans([]);setStatus(null);setDetail(null);setSelected(null);setCreating(false);setPendingStop(null);setError('Your current task management access is unavailable.');},[]);
  const fail=useCallback(e=>{if(revoked(e))deny();else setError(e.message||'Schedule operation failed.');},[deny]);
@@ -177,8 +177,8 @@ function Schedules({initialVersion=null,rulesMode=false}){
   }catch(e){if(live&&!c.signal.aborted){setStatus(null);setPlans([]);setTotal(0);fail(e);}}finally{if(live)setLoading(false);}})();return()=>{live=false;c.abort();};
  },[page,attempt,denied,fail]);
  useEffect(()=>{if(!selected||denied)return;let live=true;const c=new AbortController();setDetail(null);
-  tasksApi.r18Detail(selected,{signal:c.signal}).then(r=>{if(live)setDetail(r.data);}).catch(e=>{if(live&&!c.signal.aborted)fail(e);});return()=>{live=false;c.abort();};
- },[selected,attempt,denied,fail]);
+  tasksApi.r18Detail(selected,{signal:c.signal,...(historyPage>1&&{page:historyPage})}).then(r=>{if(live)setDetail(r.data);}).catch(e=>{if(live&&!c.signal.aborted)fail(e);});return()=>{live=false;c.abort();};
+ },[selected,attempt,denied,fail,historyPage]);
  async function stop(){
   if(stopLock.current||!detail||(!pendingStop&&stopReason.trim().length<5))return;
   const command=pendingStop||{requestId:requestId('schedule_stop'),expectedRevision:detail.revision,reason:stopReason};
@@ -188,16 +188,17 @@ function Schedules({initialVersion=null,rulesMode=false}){
  }
  if(denied)return <Alert type="error" showIcon message={error} action={<Button onClick={()=>{setDenied(false);setAttempt(v=>v+1);}}>Recheck access</Button>}/>;
  return <div className="r18-page">
-  <Card className="r18-card" title={<Space><CalendarClock size={18}/>{rulesMode?'Automatic task rules':'Recurring schedules'}</Space>} extra={<Space><Button icon={<RefreshCw size={15}/>} loading={loading} onClick={()=>setAttempt(v=>v+1)}>Refresh</Button><Button type="primary" icon={<Plus size={15}/>} disabled={!status?.enabled||!status?.automaticAdmission||loading} onClick={()=>setCreating(true)}>{rulesMode?'Create task rule':'New schedule'}</Button></Space>}>
+  <Card className="r18-card" title={<Space><CalendarClock size={18}/>{rulesMode?'Automatic task rules':'Recurring schedules'}</Space>} extra={<Space><Button icon={<RefreshCw size={15}/>} loading={loading} onClick={()=>setAttempt(v=>v+1)}>Refresh</Button><Button type="primary" icon={<Plus size={15}/>} disabled={!status?.enabled||!status?.automaticAdmission||loading||rulesMode&&!status?.ongoingSupported} onClick={()=>setCreating(true)}>{rulesMode?'Create recurring workflow':'New schedule'}</Button></Space>}>
    <div className="r18-stack">
     {error&&<Alert type="error" showIcon message={error}/>}
     {status&&!status.enabled&&<Alert type="warning" showIcon message="Recurring admission is disabled" description="Automatic task creation is paused. Existing schedules are retained but are not loaded while scheduling is disabled."/>}
+    {rulesMode&&status?.enabled&&!status.ongoingSupported&&<Alert type="warning" showIcon message="Continuous workflow planning storage unavailable" description="Deploy the RS20 migration before approving a new ongoing workflow."/>}
     {status?.enabled&&!status.automaticAdmission&&<Alert type="warning" showIcon message={'Runtime '+human(status.runtimeMode)} description="New admissions are paused. Existing records are retained."/>}
     <Typography.Text type="secondary">A linked occurrence means an assignment was created, not that work was approved or independently verified. Blocked and missed slots require manager review.</Typography.Text>
     {status?.enabled&&<><Table rowKey="id" loading={loading} size="middle" dataSource={plans} scroll={{x:1150}} pagination={false} locale={{emptyText:<Empty description="No approved schedules"/>}} columns={[
-     {title:rulesMode?'Rule / workflow':'Workflow',width:230,render:(_,r)=><div><Typography.Text strong>{r.ruleName||human(r.profileKey)}</Typography.Text>{r.ruleName&&<div><Typography.Text type="secondary">{human(r.profileKey)}</Typography.Text></div>}</div>},...(rulesMode?[{title:'Create task when',width:220,render:(_,r)=>triggerNames[r.ruleTrigger]||'Every scheduled run'}]:[]),{title:'Employee / reviewer',width:180,render:(_,r)=><div><Typography.Text strong>{r.assigneeName||'Name unavailable'}</Typography.Text><div><Typography.Text type="secondary">{r.reviewerName||'Name unavailable'}</Typography.Text></div></div>},{title:'State',dataIndex:'state',render:v=><State value={v}/>,width:105},
+     {title:rulesMode?'Rule / workflow':'Workflow',width:230,render:(_,r)=><div><Typography.Text strong>{r.ruleName||human(r.profileKey)}</Typography.Text>{r.ruleName&&<div><Typography.Text type="secondary">{human(r.profileKey)}</Typography.Text></div>}</div>},...(rulesMode?[{title:'Create task when',width:220,render:(_,r)=>triggerNames[r.ruleTrigger]||'Every scheduled run'}]:[]),{title:'Employee / reviewer',width:180,render:(_,r)=><div><Typography.Text strong>{r.assigneeName||'Name unavailable'}</Typography.Text><div><Typography.Text type="secondary">{r.reviewerName||'Name unavailable'}</Typography.Text></div></div>},{title:'State',render:(_,r)=><div><State value={r.state}/>{r.planningFailureCode&&<div><Typography.Text type="danger">Planning needs review</Typography.Text></div>}{rulesMode&&<div><Typography.Text type="secondary">{r.endDate?'Ends '+r.endDate:r.plannedThrough?'Until stopped':'Review schedule'}</Typography.Text></div>}</div>,width:160},
      {title:'Pending',dataIndex:'pending',width:85},{title:'Assigned',dataIndex:'linked',width:90},{title:'Blocked',dataIndex:'blocked',width:85},{title:'Missed / deferred',render:(_,r)=>(r.missed||0)+' / '+(r.deferred||0),width:130},
-     {title:'Next run (IST)',dataIndex:'nextAtUtc',render:dateTime,width:185},{title:'Details',render:(_,r)=><Button size="small" onClick={()=>{setSelected(r.id);setStopReason('');setPendingStop(null);}}>Open</Button>,width:90}
+     {title:'Next run (IST)',dataIndex:'nextAtUtc',render:dateTime,width:185},{title:'Details',render:(_,r)=><Button size="small" onClick={()=>{setSelected(r.id);setHistoryPage(1);setStopReason('');setPendingStop(null);}}>Open</Button>,width:90}
     ]}/>
     <Pagination current={page} pageSize={pageSize} total={total} showSizeChanger={false} onChange={setPage}/></>}
    </div>
@@ -208,8 +209,11 @@ function Schedules({initialVersion=null,rulesMode=false}){
     <Space wrap><State value={detail.state}/><Typography.Text strong>{human(detail.profileKey)}</Typography.Text><Typography.Text>{human(detail.config.frequency)} / {detail.config.localTime}</Typography.Text></Space>
     {rulesMode&&<Typography.Text>Rule: {detail.config.taskRule?.name||human(detail.profileKey)}. Trigger: {triggerName(detail.config.taskRule,detail.config.extras)}</Typography.Text>}
     <Typography.Text>Approved calendar revision {detail.config.calendarRevision}</Typography.Text>
-    <Typography.Text>{detail.config.startDate} to {detail.config.endDate}. Approval reason: {detail.config.reason}</Typography.Text>
+    <Typography.Text>{detail.config.startDate} {detail.config.endDate?'to '+detail.config.endDate:'until stopped'}. Approval reason: {detail.config.reason}</Typography.Text>
+    {detail.planningFailureCode&&<Alert type="warning" showIcon message="Rolling planning needs review" description={detail.planningFailureCode}/>}
+    {detail.plannedThrough&&<Typography.Text>Occurrences planned through {detail.plannedThrough}.</Typography.Text>}
     <Table rowKey="id" size="small" dataSource={detail.slots} columns={slotColumns} scroll={{x:1070}} pagination={{pageSize:10}}/>
+    {detail.pagination?.total>detail.pagination?.limit&&<Pagination current={historyPage} total={detail.pagination.total} pageSize={detail.pagination.limit} showSizeChanger={false} onChange={setHistoryPage}/>}
     {(detail.state==='ACTIVE'||pendingStop)&&<><Alert type="warning" showIcon message="Stopping a plan defers its pending occurrences. Assigned tasks and audit history remain intact."/><Field label="Stop reason"><Input.TextArea disabled={Boolean(pendingStop)||busy} value={stopReason} maxLength={1000} onChange={e=>setStopReason(e.target.value)}/></Field><Button danger loading={busy} disabled={!pendingStop&&(detail.state!=='ACTIVE'||stopReason.trim().length<5)} onClick={stop}>{pendingStop?'Retry same stop command':'Stop future assignments'}</Button></>}
     {detail.stopReason&&<Typography.Text>Stopped: {detail.stopReason}</Typography.Text>}
     {pendingStop&&<Alert type="warning" showIcon message="Stop outcome not confirmed. Retry the same command."/>}

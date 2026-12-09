@@ -2,7 +2,7 @@
 
 const { grant } = require('../tasks/currentAccess');
 const {measure}=require('./runDiagnostics');
-const {byKey}=require('./sources/registry');
+const workflow=require('../tasks/ruleWorkflowPolicy');
 
 const { MAX_ITEMS: BATCH_SIZE, MAX_SELLERS, PROFILES } = require('../tasks/ruleTaskScope');
 function canManageRuleTasks(user) {
@@ -23,11 +23,11 @@ function countAssignmentChange(changes, { taskId, sellerId }) {
 
 // Items arrive in durable run order. A seller can span two tasks when its
 // items fill a batch, and each task carries only sellers with an actual pin.
-function* taskBatches(groups) {
+function* taskBatches(groups,limits={items:BATCH_SIZE,sellers:MAX_SELLERS}) {
   let sellerIds = [], items = [];
   for (const [sellerId, matches] of groups) {
     for (const match of matches) {
-      if (items.length === BATCH_SIZE || (sellerIds.at(-1) !== sellerId && sellerIds.length === MAX_SELLERS)) {
+      if (items.length === limits.items || (sellerIds.at(-1) !== sellerId && sellerIds.length === limits.sellers)) {
         yield { sellerIds, items };
         sellerIds = [];
         items = [];
@@ -45,11 +45,7 @@ function makeRuleTasks({ admission, incidents }) {
     if (config.action !== 'CREATE_TASK') return;
     await incidents.ready(tx);
     const prepared=await admission.prepare(tx, actorId, config.task.templateVersionId);
-    const allowed=byKey.get(config.source)?.taskProfiles;
-    if(allowed && !allowed.includes(prepared.profileKey)) {
-      throw Object.assign(new Error('Combined task rules require a published seller-scoped management request template.'),
-        {status:409,code:'RULES_TASK_TEMPLATE_UNAVAILABLE'});
-    }
+    if(config.source)workflow.assertProfile(config,prepared);
     return prepared;
   }
 
@@ -77,8 +73,13 @@ function makeRuleTasks({ admission, incidents }) {
     if (grouped && (!plan || plan.tx !== tx || plan.actorId !== actorId || plan.versionId !== config.task.templateVersionId ||
         items.some(item => !evaluated.has(item.sellerId) || !plan.pairs.has(item.sellerId)))) throw inconsistent();
     const prepared = grouped ? routingPlan.prepared : await prepare(tx, actorId, config);
+    if(config.source)workflow.assertProfile(config,prepared);
     await incidents.assertOrdered(tx, run.ruleId, run.id);
-    const active = await measure('incidentLookup',()=>incidents.existing(tx, run.ruleId, items, { includeAssignment: grouped }));
+    const specialist=['OOS_REPLENISHMENT','ASP_RECONCILIATION','LISTING_MANUAL','LISTING_BULK'].includes(prepared.profileKey);
+    const active = await measure('incidentLookup',()=>incidents.existing(tx, run.ruleId, items, { includeAssignment: grouped,...(specialist&&{includeTemplate:true}) }));
+    if(specialist&&active.some(item=>item.templateVersionId!==config.task.templateVersionId))throw Object.assign(
+      new Error('An open matched-product incident belongs to a different workflow version. Review existing work before changing the rule template.'),
+      {status:409,code:'RULES_TASK_TEMPLATE_UNAVAILABLE'});
     const changes = new Map();
     const known = new Map(active.map(item => [item.catalogId, item]));
     const groups = new Map();
@@ -108,7 +109,7 @@ function makeRuleTasks({ admission, incidents }) {
     }
     const newTaskLinks = [];
     for (const sellers of byRoute.values()) {
-      for (const { sellerIds, items: batch } of taskBatches(sellers)) {
+      for (const { sellerIds, items: batch } of taskBatches(sellers,workflow.batchLimits(prepared.profileKey))) {
         const task = await measure('admitBatch',()=>admission.admit(tx, { actorId, ruleId: run.ruleId, runId: run.id,
           versionId: config.task.templateVersionId, ...(grouped ? {sellerIds} : {sellerId: sellerIds[0]}), items: batch, prepared }));
         if (!task?.id) throw inconsistent();

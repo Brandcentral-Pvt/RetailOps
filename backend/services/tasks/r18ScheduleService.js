@@ -59,6 +59,10 @@ function makeSchedules(deps){
    "THEN 1 ELSE 0 END ready")).recordset[0];
   if(row?.ready!==1)throw error('TASKS_R18_SCHEMA_UNAVAILABLE','Schedule schema or guards unavailable.',503);
  }
+ async function rollingReady(tx){
+  const row=(await tx.request().query("SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.SchemaMigrations WHERE Name='158_tasks_r18_ongoing_rules.js') AND OBJECT_ID('dbo.PemsR18SchedulePlanning','U') IS NOT NULL AND EXISTS(SELECT 1 FROM sys.triggers WHERE parent_id=OBJECT_ID('dbo.PemsR18SchedulePlanning') AND name='TR_R18SchedulePlanning' AND is_disabled=0) THEN 1 ELSE 0 END ready")).recordset[0];
+  return row?.ready===1;
+ }
  async function administrator(tx,actorId){
   const user=await access.administrator(tx,actorId);assertCapability(user,'tasks_view');return user;
  }
@@ -110,12 +114,13 @@ function makeSchedules(deps){
   activeProfile(v.profile);
   const p=rules.normalizedInput(input,v.profile.profileKey);
   automation.assertRuleManager(manager,p);
+  if(!p.endDate&&!await rollingReady(tx))throw conflict('Continuous task workflow planning storage is unavailable.');
   const calendar=await readCalendar(tx,p.calendarId,p.calendarRevision);
   const result=rules.buildPlan({input:p,definition:v.definition,templateId:v.row.TemplateId,calendar,now:clock()});
   await peopleAndSellers(tx,manager,p,v.profile);
   if(p.taskRule&&v.profile.phase==='R7')await automation.assertAspSource(tx,sql,p,clock());
   await automation.assertNoRuleOverlap(tx,sql,{profileKey:v.profile.profileKey,config:result.config,slots:result.slots});
-  const identity={templateId:v.row.TemplateId,profileKey:v.profile.profileKey,definitionHash:v.row.DefinitionHash,calendarHash:calendar.hash,config:result.config,slots:result.slots};
+  const identity={templateId:v.row.TemplateId,profileKey:v.profile.profileKey,definitionHash:v.row.DefinitionHash,calendarHash:calendar.hash,config:result.config,slots:result.slots,...(result.plannedThrough&&{plannedThrough:result.plannedThrough})};
   return {...identity,previewHash:contracts.hash(identity)};
  }
  async function status({actorId}){
@@ -124,7 +129,7 @@ function makeSchedules(deps){
    if(!isEnabled())return {enabled:false,automaticAdmission:false,liveProviderCertified:false};
    await schema(tx);
    const control=await runtime.currentState({transaction:tx,force:true});
-   return {enabled:true,automaticAdmission:control.mode==='OPEN',runtimeMode:control.mode,epoch:control.epoch,liveProviderCertified:false,profiles:profiles.map(p=>({profileKey:p.profileKey,label:p.label,enabled:env[p.flag]==='true'}))};
+   return {enabled:true,automaticAdmission:control.mode==='OPEN',ongoingSupported:await rollingReady(tx),runtimeMode:control.mode,epoch:control.epoch,liveProviderCertified:false,profiles:profiles.map(p=>({profileKey:p.profileKey,label:p.label,enabled:env[p.flag]==='true'}))};
   });
  }
  async function preview({actorId,input}){
@@ -157,19 +162,24 @@ function makeSchedules(deps){
     .input('epoch',sql.Int,state.epoch).input('actor',sql.VarChar(50),manager.Id).query(
      "INSERT dbo.PemsR18SchedulePlans(Id,TemplateId,ProfileKey,VersionId,AssigneeId,ReviewerId,CalendarId,CalendarRevision,ConfigJson,ConfigHash,CalendarHash,DefinitionHash,RuntimeEpoch,State,Revision,CreatedBy) "+
      "VALUES(@id,@tid,@profile,@version,@assignee,@reviewer,@calendar,@calRev,@config,@hash,@calHash,@defHash,@epoch,'ACTIVE',0,@actor)");
-   for(const slot of planned.slots){
+   await putSlots(tx,planId,planned.templateId,p.assigneeId,planned.slots);
+   if(planned.plannedThrough)await tx.request().input('plan',sql.VarChar(50),planId).input('through',sql.VarChar(10),planned.plannedThrough)
+    .input('now',sql.DateTime2(3),clock()).query("INSERT dbo.PemsR18SchedulePlanning(PlanId,PlannedThrough,LastAttemptUtc) VALUES(@plan,CONVERT(date,@through,23),@now)");
+   await db.audit(tx,{kind:'R18_PLAN',resourceId:planId,actorId:manager.Id,action:'R18_SCHEDULE_CREATED',details:{profileKey:planned.profileKey,configHash:hash,previewHash,slotCount:planned.slots.length,epoch:state.epoch}});
+   return db.putReceipt(tx,'R18_PLAN_CREATE','global',manager.Id,cmd,receipt.payloadHash,{id:planId,revision:0,slotCount:planned.slots.length,profileKey:planned.profileKey,state:'ACTIVE'});
+  });
+ }
+ async function putSlots(tx,planId,templateId,assigneeId,slots){
+   for(const slot of slots){
     // Unique identity spans all versions and all plans for this template/employee/day.
     await tx.request().input('id',sql.VarChar(50),generateId()).input('plan',sql.VarChar(50),planId)
-     .input('template',sql.VarChar(50),planned.templateId).input('assignee',sql.VarChar(50),p.assigneeId)
+     .input('template',sql.VarChar(50),templateId).input('assignee',sql.VarChar(50),assigneeId)
      .input('date',sql.VarChar(10),slot.localDate).input('at',sql.DateTime2(3),new Date(slot.atUtc))
      .input('due',sql.DateTime2(3),new Date(slot.dueAtUtc)).input('request',sql.VarChar(50),slot.requestId)
      .input('state',sql.VarChar(12),slot.state).input('reason',sql.VarChar(100),slot.reason).query(
       "INSERT dbo.PemsR18ScheduleSlots(Id,PlanId,TemplateId,AssigneeId,LocalDate,ScheduledAtUtc,DueAtUtc,RequestId,State,NextAttemptAtUtc,Diagnostic) "+
       "VALUES(@id,@plan,@template,@assignee,CONVERT(date,@date,23),@at,@due,@request,@state,@at,@reason)");
    }
-   await db.audit(tx,{kind:'R18_PLAN',resourceId:planId,actorId:manager.Id,action:'R18_SCHEDULE_CREATED',details:{profileKey:planned.profileKey,configHash:hash,previewHash,slotCount:planned.slots.length,epoch:state.epoch}});
-   return db.putReceipt(tx,'R18_PLAN_CREATE','global',manager.Id,cmd,receipt.payloadHash,{id:planId,revision:0,slotCount:planned.slots.length,profileKey:planned.profileKey,state:'ACTIVE'});
-  });
  }
  function checkedPlan(row){
   if(!row)throw missing('Schedule not found.');
@@ -181,25 +191,30 @@ function makeSchedules(deps){
   const p=pagination(page,limit);
   return db.transaction(async tx=>{
    await administrator(tx,actorId);await schema(tx);
+   const rolling=await rollingReady(tx);
    const result=await tx.request().input('skip',sql.Int,p.skip).input('take',sql.Int,p.limit).query(
     "SELECT COUNT_BIG(*) total FROM dbo.PemsR18SchedulePlans;"+
     "SELECT p.Id id,p.ProfileKey profileKey,p.TemplateId templateId,p.VersionId versionId,p.AssigneeId assigneeId,p.ReviewerId reviewerId,p.State state,p.Revision revision,p.CreatedAtUtc createdAtUtc,"+
     "MAX(JSON_VALUE(p.ConfigJson,'$.taskRule.name')) ruleName,MAX(JSON_VALUE(p.ConfigJson,'$.taskRule.trigger')) ruleTrigger,MAX(JSON_VALUE(p.ConfigJson,'$.extras.onlyAffected')) onlyAffected,"+
+    "MAX(JSON_VALUE(p.ConfigJson,'$.endDate')) endDate,"+(rolling?"MAX(CONVERT(char(10),q.PlannedThrough,23)) plannedThrough,MAX(q.FailureCode) planningFailureCode,":"")+
     "MAX(NULLIF(LTRIM(RTRIM(CONCAT(w.FirstName,' ',w.LastName))),'')) assigneeName,MAX(NULLIF(LTRIM(RTRIM(CONCAT(r.FirstName,' ',r.LastName))),'')) reviewerName,"+
     "COUNT(s.Id) slotCount,SUM(CASE WHEN s.State='PENDING' THEN 1 ELSE 0 END) pending,SUM(CASE WHEN s.State='LINKED' THEN 1 ELSE 0 END) linked,SUM(CASE WHEN s.State='BLOCKED' THEN 1 ELSE 0 END) blocked,"+
     "SUM(CASE WHEN s.State='MISSED' THEN 1 ELSE 0 END) missed,SUM(CASE WHEN s.State='DEFERRED' THEN 1 ELSE 0 END) deferred,MIN(CASE WHEN s.State='PENDING' THEN s.ScheduledAtUtc END) nextAtUtc "+
-    "FROM dbo.PemsR18SchedulePlans p LEFT JOIN dbo.PemsR18ScheduleSlots s ON s.PlanId=p.Id LEFT JOIN dbo.Users w ON w.Id=p.AssigneeId LEFT JOIN dbo.Users r ON r.Id=p.ReviewerId GROUP BY p.Id,p.ProfileKey,p.TemplateId,p.VersionId,p.AssigneeId,p.ReviewerId,p.State,p.Revision,p.CreatedAtUtc ORDER BY p.CreatedAtUtc DESC,p.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;");
+    "FROM dbo.PemsR18SchedulePlans p LEFT JOIN dbo.PemsR18ScheduleSlots s ON s.PlanId=p.Id LEFT JOIN dbo.Users w ON w.Id=p.AssigneeId LEFT JOIN dbo.Users r ON r.Id=p.ReviewerId "+(rolling?"LEFT JOIN dbo.PemsR18SchedulePlanning q ON q.PlanId=p.Id ":"")+"GROUP BY p.Id,p.ProfileKey,p.TemplateId,p.VersionId,p.AssigneeId,p.ReviewerId,p.State,p.Revision,p.CreatedAtUtc ORDER BY p.CreatedAtUtc DESC,p.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;");
    return {plans:result.recordsets[1].map(({onlyAffected,ruleTrigger,...row})=>({...row,ruleTrigger:ruleTrigger||(onlyAffected==='true'?'OPEN_OOS':'SCHEDULED')})),pagination:{page,limit,total:Number(result.recordsets[0][0].total)}};
   });
  }
- async function detail({actorId,planId}){
+ async function detail({actorId,planId,page=1,limit=90}){
+  const bounds=pagination(page,limit);
   return db.transaction(async tx=>{
    await administrator(tx,actorId);await schema(tx);
    const row=(await tx.request().input('id',sql.VarChar(50),contracts.id(planId)).query("SELECT * FROM dbo.PemsR18SchedulePlans WHERE Id=@id")).recordset[0];
    const config=checkedPlan(row);
-   const slots=(await tx.request().input('id',sql.VarChar(50),planId).query(
-    "SELECT Id id,CONVERT(char(10),LocalDate,23) localDate,ScheduledAtUtc atUtc,DueAtUtc dueAtUtc,State state,AttemptCount attempts,Diagnostic diagnostic,TaskInstanceId taskId FROM dbo.PemsR18ScheduleSlots WHERE PlanId=@id ORDER BY LocalDate,Id")).recordset;
-   return {id:planId,profileKey:row.ProfileKey,templateId:row.TemplateId,state:row.State,revision:row.Revision,config,slots,createdBy:row.CreatedBy,stoppedBy:row.StoppedBy,stopReason:row.StopReason};
+   const result=await tx.request().input('id',sql.VarChar(50),planId).input('skip',sql.Int,bounds.skip).input('take',sql.Int,bounds.limit).query(
+    "SELECT COUNT_BIG(*) total FROM dbo.PemsR18ScheduleSlots WHERE PlanId=@id;"+
+    "SELECT Id id,CONVERT(char(10),LocalDate,23) localDate,ScheduledAtUtc atUtc,DueAtUtc dueAtUtc,State state,AttemptCount attempts,Diagnostic diagnostic,TaskInstanceId taskId FROM dbo.PemsR18ScheduleSlots WHERE PlanId=@id ORDER BY LocalDate "+(config.endDate?"ASC":"DESC")+",Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;");
+   const planning=!config.endDate&&await rollingReady(tx)?(await tx.request().input('id',sql.VarChar(50),planId).query("SELECT CONVERT(char(10),PlannedThrough,23) plannedThrough,FailureCode planningFailureCode FROM dbo.PemsR18SchedulePlanning WHERE PlanId=@id")).recordset[0]:null;
+   return {id:planId,profileKey:row.ProfileKey,templateId:row.TemplateId,state:row.State,revision:row.Revision,config,slots:result.recordsets[1],pagination:{page,limit,total:Number(result.recordsets[0][0].total)},...(planning||{}),createdBy:row.CreatedBy,stoppedBy:row.StoppedBy,stopReason:row.StopReason};
   });
  }
  async function stop({actorId,planId,requestId,expectedRevision,reason}){
@@ -222,6 +237,47 @@ function makeSchedules(deps){
    "UPDATE dbo.PemsR18ScheduleSlots SET State=@state,Diagnostic=@reason,TaskInstanceId=@task,AttemptCount=AttemptCount+@inc,UpdatedAtUtc=SYSUTCDATETIME() WHERE Id=@id AND State='PENDING';IF @@ROWCOUNT<>1 THROW 53901,'Schedule occurrence changed.',1;");
   await db.audit(tx,{kind:'R18_SLOT',resourceId:row.Id,taskId,actorId:'SYSTEM_R18',action:'R18_SLOT_'+state,details:{planId:row.PlanId,reason}});
   return {processed:true,slotId:row.Id,state,taskId,reason};
+ }
+ // Renew one eligible rolling plan in a bounded transaction. Persist failures
+ // and rotate attempts, so a revoked actor or changed calendar cannot starve
+ // the other plans. No work is assigned during planning.
+ async function refreshOngoing(){
+  if(!isEnabled())return {processed:false,disabled:true};
+  return db.transaction(async tx=>{
+   await schema(tx);
+   if(!await rollingReady(tx))return {processed:false};
+   const state=await runtime.currentState({transaction:tx,force:true});
+   if(state.mode!=='OPEN')return {processed:false};
+   const now=clock();
+   const candidate=(await tx.request().input('now',sql.DateTime2(3),now).input('epoch',sql.Int,state.epoch).query(
+    "SELECT TOP(1) p.*,CONVERT(char(10),q.PlannedThrough,23) ThroughDate FROM dbo.PemsR18SchedulePlans p WITH(UPDLOCK,HOLDLOCK) "+
+    "JOIN dbo.PemsR18SchedulePlanning q WITH(UPDLOCK,HOLDLOCK) ON q.PlanId=p.Id "+
+    "WHERE p.State='ACTIVE' AND p.RuntimeEpoch=@epoch AND q.PlannedThrough<DATEADD(day,21,CONVERT(date,@now)) AND q.LastAttemptUtc<=DATEADD(minute,-10,@now) "+
+    "ORDER BY q.LastAttemptUtc,p.Id;")).recordset[0];
+   if(!candidate)return {processed:false};
+   let failure=null,planned;
+   try{
+    const p=checkedPlan(candidate);
+    if(p.endDate||!p.taskRule)throw conflict('Continuous planning requires an ongoing named rule.');
+    const manager=await administrator(tx,candidate.CreatedBy);automation.assertRuleManager(manager,p);
+    const v=await readVersion(tx,candidate.VersionId);activeProfile(v.profile);
+    if(v.row.TemplateId!==candidate.TemplateId||v.row.ProfileKey!==candidate.ProfileKey||v.row.DefinitionHash!==candidate.DefinitionHash)throw conflict('Execution version changed.');
+    const calendar=await readCalendar(tx,candidate.CalendarId,candidate.CalendarRevision);
+    if(calendar.hash!==candidate.CalendarHash)throw conflict('Calendar approval changed.');
+    await peopleAndSellers(tx,manager,p,v.profile);
+    const rangeStart=[rules.addDays(candidate.ThroughDate,1),rules.localDate(now,calendar.definition.timeZone)].sort().at(-1);
+    planned=rules.buildPlan({input:p,definition:v.definition,templateId:candidate.TemplateId,calendar,now,rangeStart});
+    await automation.assertNoRuleOverlap(tx,sql,{profileKey:candidate.ProfileKey,config:p,slots:planned.slots,planId:candidate.Id});
+   }catch(e){
+    if(![400,401,403,404,409,410].includes(e.status))throw e;
+    failure=diagnostic(e);
+   }
+   if(!failure)await putSlots(tx,candidate.Id,candidate.TemplateId,candidate.AssigneeId,planned.slots);
+   await tx.request().input('plan',sql.VarChar(50),candidate.Id).input('now',sql.DateTime2(3),now)
+    .input('failure',sql.VarChar(100),failure).input('through',sql.VarChar(10),failure?candidate.ThroughDate:planned.plannedThrough).query(
+     "UPDATE dbo.PemsR18SchedulePlanning SET LastAttemptUtc=@now,FailureCode=@failure,PlannedThrough=CONVERT(date,@through,23) WHERE PlanId=@plan;");
+   return {processed:true,planId:candidate.Id,planningFailureCode:failure,plannedThrough:failure?candidate.ThroughDate:planned.plannedThrough};
+  });
  }
  async function runOnce(){
   if(!isEnabled())return {processed:false,disabled:true};
@@ -294,7 +350,7 @@ function makeSchedules(deps){
    });
   }
  }
- return {status,preview,create,list,detail,stop,runOnce};
+ return {status,preview,create,list,detail,stop,runOnce,refreshOngoing};
 }
 let live;
 function service(){
@@ -307,7 +363,7 @@ function startWorker({logger=require('../../utils/logger'),intervalMs=60000}={})
  async function tick(){
   if(active||!enabled())return;
   active=true;
-  try{for(let i=0;i<10;i++){const result=await service().runOnce();if(!result.processed)break;}}
+  try{try{for(let i=0;i<5;i++){const result=await service().refreshOngoing();if(!result.processed)break;}}catch(e){logger.error('R18 rolling planning unavailable',{code:diagnostic(e)});}for(let i=0;i<10;i++){const result=await service().runOnce();if(!result.processed)break;}}
   catch(e){logger.error('R18 recurring dispatch unavailable',{code:diagnostic(e)});}
   finally{active=false;}
  }

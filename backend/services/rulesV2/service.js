@@ -9,6 +9,7 @@ const { makeAccess, assertCapability, grant } = require('../tasks/currentAccess'
 const { makePersistence, makeTaskReadPersistence } = require('../tasks/corePersistence');
 const security = require('../sellerSecurity');
 const { explicitSeller } = require('../adsCanonicalScope');
+const workflow=require('../tasks/ruleWorkflowPolicy');
 
 function accessibleSources(user) {
   return sources.filter(source => source.capabilities.every(capability => grant(user, capability)));
@@ -53,7 +54,7 @@ function makeService({ sql, getPool, getRulesExecutionPool, getTaskWorkspaceRead
         ...(canReadAlerts && { alertAction: { channel:'IN_APP', recipient:'RUN_ACTOR', frequency:'PER_MATCHING_RUN' } }),
         ...(canDispatch ? { automaticDispatch: { enabled: dispatchEnabled(), kinds: ['SCHEDULE','POST_SYNC'],
           postSyncSource: 'AMAZON_CATALOG', postSyncSellerLimit: 1, maxCalendarDays: 90 } } : {}),
-        ...(canConfigure ? { taskAction: { templateVersionId: 'required', profiles: PROFILES, maxItemsPerTask: BATCH_SIZE, sellerScopes: ['SELECTED', 'ALL_ASSIGNED'] } } : {}),
+        ...(canConfigure ? { taskAction: { templateVersionId: 'required', profiles: PROFILES, workflowCompatibility: available.map(source=>({source:source.key,profiles:workflow.workflowMatrix(source.key)})), maxItemsPerTask: BATCH_SIZE, sellerScopes: ['SELECTED', 'ALL_ASSIGNED'] } } : {}),
         limits: { sellers: 100, rows: catalog.MAX, sample: catalog.SAMPLE } };
     });
   }
