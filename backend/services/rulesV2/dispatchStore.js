@@ -5,11 +5,20 @@ const { dispatchRequestId, buildSlots } = require('./dispatchPolicy');
 const { pagination } = require('../tasks/corePersistence');
 
 const MAX_CLAIMS = 6;
+const { MAX_ATTEMPTS } = require('./runStore');
 const LEASE_SECONDS = 180;
 const stale = () => Object.assign(new Error('The automatic rule binding or lease has changed.'),
   { status: 409, code: 'RULES_DISPATCH_SUPERSEDED' });
 const conflict = () => Object.assign(new Error('Automatic rule settings have changed. Reload the binding.'),
   { status: 409, code: 'RULES_DISPATCH_CONFLICT' });
+// A manager may only accelerate an already pending retry. Never reopen a
+// terminal occurrence, extend its deadline, reset attempts, or replace its identity.
+const attention = "(o.Status='FAILED' OR (o.Status='MISSED' AND o.FailureCode='RULES_SCHEDULE_MISSED') OR (o.Status='PENDING' AND o.Attempts>0))";
+const eligibleRetry = `b.Enabled=1 AND o.Status='PENDING' AND o.Attempts BETWEEN 1 AND ${MAX_CLAIMS-1}
+  AND o.FailureCode IS NOT NULL AND (o.RunId IS NOT NULL OR o.DeadlineUtc IS NULL OR o.DeadlineUtc>=SYSUTCDATETIME())
+  AND (o.RunId IS NULL OR EXISTS(SELECT 1 FROM dbo.RulesV2Runs r WHERE r.Id=o.RunId
+    AND r.RuleId=b.RuleId AND r.RuleVersion=b.RuleVersion AND r.ActorId=b.ActorId
+    AND r.RequestId=o.RequestId AND r.Status='FAILED' AND r.Retryable=1 AND r.Attempts<${MAX_ATTEMPTS}))`;
 const utc = column => `CONVERT(varchar(23),${column},126)+'Z'`;
 const columns = `Id id,RuleId ruleId,Generation generation,ActorId actorId,RuleVersion version,
   ActivationRevision activationRevision,ConfigJson config,SourceKey source,Enabled enabled,${utc('UpdatedAtUtc')} updatedAtUtc,
@@ -295,18 +304,35 @@ function makeDispatchStore(sql, { getCalendar } = {}) {
     return r.recordset[0].updated === 1;
   }
 
-  async function listOccurrences(tx, ruleId, page = 1, limit = 25) {
+  async function expediteRetry(tx, {ruleId, occurrenceId, expectedGeneration, expectedAttempts}) {
+    const r = await forRule(tx,ruleId).input('id',sql.UniqueIdentifier,occurrenceId)
+      .input('generation',sql.Int,expectedGeneration).input('attempts',sql.Int,expectedAttempts).query(`
+      DECLARE @now datetime2(3)=SYSUTCDATETIME();
+      DECLARE @changed TABLE(id uniqueidentifier,availableAtUtc datetime2(3));
+      UPDATE o SET AvailableAtUtc=CASE WHEN o.AvailableAtUtc>@now THEN @now ELSE o.AvailableAtUtc END
+        OUTPUT inserted.Id,inserted.AvailableAtUtc INTO @changed
+      FROM dbo.RulesV2Occurrences o WITH(UPDLOCK,HOLDLOCK)
+      JOIN dbo.RulesV2Bindings b ON b.Id=o.BindingId AND b.Generation=o.Generation
+      WHERE b.RuleId=@rule AND o.Id=@id AND o.Generation=@generation AND o.Attempts=@attempts
+        AND ${eligibleRetry};
+      SELECT id,${utc('availableAtUtc')} availableAtUtc FROM @changed;`);
+    if(!r.recordset.length)throw conflict();
+    return {occurrenceId:r.recordset[0].id,availableAtUtc:r.recordset[0].availableAtUtc,queued:true};
+  }
+
+  async function listOccurrences(tx, ruleId, page = 1, limit = 25, state = 'ALL') {
     const { skip } = pagination(page, limit);
     const from = `FROM dbo.RulesV2Occurrences o JOIN dbo.RulesV2Bindings b ON b.Id=o.BindingId
-      AND b.Generation=o.Generation WHERE b.RuleId=@rule`;
+      AND b.Generation=o.Generation WHERE b.RuleId=@rule${state==='ATTENTION'?' AND '+attention:''}`;
     const r = await forRule(tx, ruleId).input('skip', sql.Int, skip).input('take', sql.Int, limit).query(`
       SELECT COUNT_BIG(*) total ${from};
       SELECT o.Id id,o.Generation generation,b.Kind kind,o.Status status,o.Attempts attempts,o.FailureCode failureCode,
-        o.RunId runId,CONVERT(varchar(10),o.LocalDate,23) localDate,o.EventId eventId,${utc('o.AtUtc')} atUtc
+        o.RunId runId,CONVERT(varchar(10),o.LocalDate,23) localDate,o.EventId eventId,${utc('o.AtUtc')} atUtc,
+        ${utc('o.AvailableAtUtc')} availableAtUtc,CAST(CASE WHEN ${eligibleRetry} THEN 1 ELSE 0 END AS bit) retryEligible
         ${from} ORDER BY o.AtUtc DESC,o.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`);
     return { occurrences: r.recordsets[1], pagination: { page, limit, total: Number(r.recordsets[0][0].total) } };
   }
-  return { get, put, stop, enqueueSync, claim, fence, attachRun, finish, listOccurrences };
+  return { get, put, stop, enqueueSync, claim, fence, attachRun, finish, listOccurrences, expediteRetry };
 }
 
-module.exports = { makeDispatchStore, MAX_CLAIMS, LEASE_SECONDS };
+module.exports = { makeDispatchStore, MAX_CLAIMS, LEASE_SECONDS, attention };
