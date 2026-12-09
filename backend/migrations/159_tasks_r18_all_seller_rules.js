@@ -51,7 +51,7 @@ async function up(pool,sql){
  SELECT @mode=Mode,@epoch=Epoch FROM dbo.TasksRuntimeControl WITH(HOLDLOCK) WHERE ControlId=1;
  IF @mode IS NULL OR @mode='RETIRED' THROW 52002,'Task runtime unavailable.',1;
  IF EXISTS(SELECT 1 FROM inserted i LEFT JOIN deleted d ON d.Id=i.Id WHERE d.Id IS NULL AND
-    (@mode<>'OPEN' OR i.RuntimeEpoch<>@epoch OR i.State<>'ACTIVE' OR JSON_VALUE(i.ConfigJson,'$.sellerScope')<>'ALL_ASSIGNED'))
+    (@mode<>'OPEN' OR i.RuntimeEpoch<>@epoch OR i.State<>'ACTIVE' OR ISNULL(JSON_VALUE(i.ConfigJson,'$.sellerScope'),'')<>'ALL_ASSIGNED'))
    THROW 53901,'Portfolio approval unavailable.',1;
  IF EXISTS(SELECT 1 FROM inserted i JOIN deleted d ON d.Id=i.Id WHERE d.State<>'ACTIVE' OR
     i.TemplateId<>d.TemplateId OR i.VersionId<>d.VersionId OR i.ProfileKey<>d.ProfileKey OR i.CalendarId<>d.CalendarId
@@ -66,6 +66,14 @@ async function up(pool,sql){
  await tx.request().query(`CREATE OR ALTER TRIGGER dbo.TR_R18PortfolioRun ON dbo.PemsR18PortfolioRuns AFTER INSERT,UPDATE,DELETE AS
  BEGIN SET NOCOUNT ON;
  IF EXISTS(SELECT 1 FROM deleted d LEFT JOIN inserted i ON i.Id=d.Id WHERE i.Id IS NULL) THROW 53901,'Portfolio run history cannot be deleted.',1;
+ DECLARE @mode varchar(12),@epoch int;
+ SELECT @mode=Mode,@epoch=Epoch FROM dbo.TasksRuntimeControl WITH(HOLDLOCK) WHERE ControlId=1;
+ IF EXISTS(SELECT 1 FROM inserted i LEFT JOIN deleted d ON d.Id=i.Id JOIN dbo.PemsR18PortfolioRules p ON p.Id=i.RuleId
+   WHERE d.Id IS NULL AND (@mode IS NULL OR @mode<>'OPEN' OR p.State<>'ACTIVE' OR p.RuntimeEpoch<>@epoch OR i.State NOT IN('RUNNING','MISSED')
+    OR i.LocalDate<>p.NextLocalDate OR i.AtUtc<>p.NextAtUtc OR i.DueAtUtc<>p.NextDueAtUtc))
+   THROW 53901,'Portfolio run must match the next approved occurrence.',1;
+ IF EXISTS(SELECT 1 FROM inserted i JOIN deleted d ON i.Id=d.Id WHERE i.State<>'RUNNING' AND EXISTS(SELECT 1 FROM dbo.PemsR18PortfolioWork w WHERE w.RunId=i.Id AND w.State='PENDING'))
+   THROW 53901,'Portfolio run cannot finish with pending seller work.',1;
  IF EXISTS(SELECT 1 FROM inserted i JOIN deleted d ON i.Id=d.Id WHERE d.State<>'RUNNING' OR i.State='RUNNING' OR i.RuleId<>d.RuleId OR i.LocalDate<>d.LocalDate OR i.AtUtc<>d.AtUtc OR i.DueAtUtc<>d.DueAtUtc OR i.CreatedAtUtc<>d.CreatedAtUtc)
   THROW 53901,'Portfolio run identity is immutable.',1;
  END;`);
@@ -80,8 +88,9 @@ async function up(pool,sql){
   JOIN dbo.PemsR18PortfolioRuns r ON r.Id=i.RunId WHERE d.RunId IS NULL AND (i.State<>'PENDING' OR r.State<>'RUNNING'))
   THROW 53901,'Portfolio work must start pending.',1;
  IF EXISTS(SELECT 1 FROM inserted i JOIN dbo.PemsR18PortfolioRuns r ON r.Id=i.RunId JOIN dbo.PemsR18PortfolioRules p ON p.Id=r.RuleId
-  WHERE i.State='ASSIGNED' AND NOT EXISTS(SELECT 1 FROM dbo.PemsTaskInstances t JOIN dbo.PemsTaskBrands b ON b.TaskInstanceId=t.Id
-   WHERE t.Id=i.TaskId AND b.SellerId=i.SellerId AND t.ReplacementVersionId=p.VersionId AND t.AssignedTo=i.AssigneeId AND t.ReviewerId=i.ReviewerId))
+  WHERE i.State='ASSIGNED' AND (r.State<>'RUNNING' OR p.State<>'ACTIVE' OR NOT EXISTS(SELECT 1 FROM dbo.PemsTaskInstances t JOIN dbo.PemsTaskBrands b ON b.TaskInstanceId=t.Id
+   JOIN dbo.PemsTaskOccurrenceIdentities o ON o.TaskInstanceId=t.Id AND o.TemplateId=p.TemplateId AND o.VersionId=p.VersionId AND o.OccurrenceKey LIKE 'portfolio:%'
+   WHERE t.Id=i.TaskId AND b.SellerId=i.SellerId AND t.ReplacementVersionId=p.VersionId AND t.AssignedTo=i.AssigneeId AND t.ReviewerId=i.ReviewerId)))
   THROW 53901,'Portfolio task receipt must match the native task and seller.',1;
  END;`);
  await tx.commit();
