@@ -8,7 +8,7 @@ const { marketplaceSql } = require('../sellerSecurity');
 const MAX_ITEMS = 200;
 const MAX_SELLERS = 20;
 const PREFIX = 'rs05_';
-const PROFILES = Object.freeze(['MANAGEMENT_REQUEST', 'BUY_BOX_RECOVERY']);
+const PROFILES = require('./ruleWorkflowPolicy').supported;
 
 function taskError(code, message) { return Object.assign(new Error(message), { status: 409, code }); }
 
@@ -31,7 +31,8 @@ function ruleScope({ ruleId, runId, versionId, sellerId, sellerIds, items }) {
     }
     const catalogId = id(item.catalogId);
     keys.add(catalogId);
-    return Object.freeze({ catalogId, sellerId: item.sellerId, asin: item.asin });
+    const baselineId=item.evidence?.approvedBaselineId;
+    return Object.freeze({ catalogId, sellerId: item.sellerId, asin: item.asin, ...(baselineId!=null&&{approvedBaselineId:id(baselineId)}) });
   });
   catalog.sort((a,b) => a.catalogId < b.catalogId ? -1 : a.catalogId > b.catalogId ? 1 : 0);
   if (new Set(catalog.map(item => item.sellerId)).size !== scope.length) {
@@ -63,6 +64,20 @@ async function pinManagementCatalog(tx, sql, taskId, catalog) {
   if (result.recordset[0].pinned !== catalog.length) throw taskError('RULES_TASK_SCOPE_CHANGED','The matched catalog has changed before task creation.');
 }
 
+// Specialist candidates must exactly match the rule batch. Missing, changed,
+// duplicated or already-owned native evidence is not a valid assignment.
+function exactCandidates(pins, candidates, {baseline=false}={}) {
+  const expected=new Map(pins.map(p=>[p.catalogId,p]));
+  if(expected.size!==pins.length||candidates.length!==pins.length)throw taskError('RULES_TASK_SCOPE_CHANGED','The matched products no longer have an exact eligible workflow record.');
+  for(const candidate of candidates){
+    const pin=expected.get(candidate.catalogId);
+    if(!pin||pin.sellerId!==candidate.sellerId||pin.asin!==candidate.asin||
+      (baseline&&(!pin.approvedBaselineId||pin.approvedBaselineId!==candidate.baselineId)))throw taskError('RULES_TASK_SCOPE_CHANGED','A matched product or its approved baseline changed before assignment.');
+    expected.delete(candidate.catalogId);
+  }
+  if(expected.size)throw taskError('RULES_TASK_SCOPE_CHANGED','The matched workflow scope is incomplete.');
+  return candidates;
+}
 function routeStatus(candidates) {
   if (!candidates.length) return 'UNAVAILABLE';
   return candidates.length === 1 ? 'READY' : 'AMBIGUOUS';
@@ -75,4 +90,4 @@ function oneRoute(candidates) {
   return candidates[0];
 }
 
-module.exports = { taskError, MAX_ITEMS, MAX_SELLERS, PREFIX, PROFILES, ruleScope, scopedMatch, pinManagementCatalog, oneRoute, routeStatus };
+module.exports = { taskError, MAX_ITEMS, MAX_SELLERS, PREFIX, PROFILES, ruleScope, scopedMatch, pinManagementCatalog, exactCandidates, oneRoute, routeStatus };
