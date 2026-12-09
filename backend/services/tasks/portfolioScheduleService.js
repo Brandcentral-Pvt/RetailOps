@@ -6,6 +6,7 @@ const {randomUUID}=require('node:crypto');
 const contracts=require('./canonicalContracts');
 const policy=require('./portfolioSchedulePolicy');
 const automation=require('./taskAutomationPolicy');
+const escalations=require('./portfolioScheduleEscalations');
 const {candidateRoutes}=require('./assignmentRouting');
 const {issuePortfolio}=require('./r18AdmissionContext');
 const {managementDetails}=require('./ruleAdmission');
@@ -201,11 +202,15 @@ function makePortfolioSchedules({db,sql,security,access,administrator,readVersio
     FROM dbo.PemsR18PortfolioWork x JOIN OPENJSON(@ids) j ON j.value COLLATE DATABASE_DEFAULT=x.SellerId WHERE x.RunId=@run AND x.State='PENDING';
     SELECT @@ROWCOUNT n;`)).recordset[0];
   if(Number(result.n)!==sellers.length)throw conflict('All-seller work changed during dispatch.');
+  if(state==='BLOCKED')await escalations.enqueue(tx,sql,runId,sellers);
  }
  async function blockRun(tx,runId,code,state='BLOCKED'){
-  await tx.request().input('run',sql.VarChar(50),runId).input('code',sql.VarChar(100),code).input('state',sql.VarChar(12),state).query(`
-   UPDATE dbo.PemsR18PortfolioWork SET State='BLOCKED',Diagnostic=@code WHERE RunId=@run AND State='PENDING';
-   UPDATE dbo.PemsR18PortfolioRuns SET State=@state,Diagnostic=@code,CompletedAtUtc=SYSUTCDATETIME() WHERE Id=@run AND State='RUNNING';`);
+  const changed=(await tx.request().input('run',sql.VarChar(50),runId).input('code',sql.VarChar(100),code).input('state',sql.VarChar(12),state).query(`
+   DECLARE @blocked TABLE(sellerId varchar(50));
+   UPDATE dbo.PemsR18PortfolioWork SET State='BLOCKED',Diagnostic=@code OUTPUT inserted.SellerId INTO @blocked WHERE RunId=@run AND State='PENDING';
+   UPDATE dbo.PemsR18PortfolioRuns SET State=@state,Diagnostic=@code,CompletedAtUtc=SYSUTCDATETIME() WHERE Id=@run AND State='RUNNING';
+   SELECT sellerId FROM @blocked;`)).recordset;
+  await escalations.enqueue(tx,sql,runId,changed.map(x=>x.sellerId));
  }
  async function recheck(tx,row){
   const config=checked(row),user=await manager(tx,row.CreatedBy);
@@ -336,20 +341,41 @@ function makePortfolioSchedules({db,sql,security,access,administrator,readVersio
    return db.transaction(async tx=>{
     const row=await readRule(tx,a.ruleId),state=await runtime.currentState({transaction:tx,force:true});
     if(row?.State!=='ACTIVE'||state.mode!=='OPEN'||row.RuntimeEpoch!==state.epoch)return {processed:false};
-    const result=(await tx.request().input('run',sql.VarChar(50),a.runId).input('ids',sql.NVarChar(sql.MAX),JSON.stringify(a.sellers))
+    const result=await tx.request().input('run',sql.VarChar(50),a.runId).input('ids',sql.NVarChar(sql.MAX),JSON.stringify(a.sellers))
      .input('terminal',sql.Bit,known(normalized)).input('code',sql.VarChar(100),diagnostic(normalized)).input('next',sql.DateTime2(3),new Date(clock().getTime()+60000)).query(`
+     DECLARE @changed TABLE(sellerId varchar(50),state varchar(12));
      UPDATE x SET AttemptCount=AttemptCount+1,State=CASE WHEN @terminal=1 OR AttemptCount>=2 THEN 'BLOCKED' ELSE 'PENDING' END,Diagnostic=@code,NextAttemptAtUtc=@next
+     OUTPUT inserted.SellerId,inserted.State INTO @changed
      FROM dbo.PemsR18PortfolioWork x JOIN OPENJSON(@ids) j ON j.value COLLATE DATABASE_DEFAULT=x.SellerId
-     WHERE x.RunId=@run AND x.State='PENDING';SELECT @@ROWCOUNT n;`)).recordset[0];
+     WHERE x.RunId=@run AND x.State='PENDING';SELECT @@ROWCOUNT n;SELECT sellerId FROM @changed WHERE state='BLOCKED';`);
+    await escalations.enqueue(tx,sql,a.runId,result.recordsets[1].map(x=>x.sellerId));
     await finishIfDone(tx,a.runId);
-    return {processed:Number(result.n)>0,diagnostic:diagnostic(normalized)};
+    return {processed:Number(result.recordsets[0][0].n)>0,diagnostic:diagnostic(normalized)};
    });
   }
+ }
+ async function escalateOnce(){
+  return db.transaction(async tx=>{
+   if(!await ready(tx))return {processed:false};
+   await schema(tx);
+   const state=await runtime.currentState({transaction:tx,force:true});
+   if(state.mode!=='OPEN')return {processed:false};
+   return escalations.processOne(tx,sql,async receipt=>{
+    const row=await readRule(tx,receipt.ruleId);
+    if(!row||row.State!=='ACTIVE'||row.RuntimeEpoch!==state.epoch)return {reason:'RULE_NOT_CURRENT'};
+    try{
+     const {user,v}=await recheck(tx,row);
+     const result=await candidateRoutes(tx,sql,access,user,[receipt.sellerId],v.profile,v.definition,{ruleTask:true,rulePreview:{actors:new Map()}});
+     if(result.routes.length!==1)return {reason:result.routes.length?'OWNER_AMBIGUOUS':'NO_AUTHORIZED_SUPERVISOR'};
+     return {recipientId:result.routes[0].reviewerId};
+    }catch(e){if(!known(e))throw e;return {reason:'APPROVAL_OR_SELLER_ACCESS_CHANGED'};}
+   });
+  });
  }
  async function failures({actorId,...input}){
   return db.transaction(async tx=>{await gate(tx);const user=await manager(tx,actorId);
    return require('./portfolioScheduleFailures').listFailures(tx,sql,security,user,input);});
  }
- return {preview,create,list,detail,stop,runOnce,failures};
+ return {preview,create,list,detail,stop,runOnce,failures,escalateOnce};
 }
 module.exports={ready,isPortfolioId,assertNoPortfolioOverlap,makePortfolioSchedules};
