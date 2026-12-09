@@ -1,0 +1,27 @@
+# RS20 - Universal task workflow integration
+
+One release branch and PR covers the six RS20 increments: source/workflow compatibility, native task admission, routing/evidence, ongoing specialist recurrence, duplicate and permission safeguards, and regression acceptance.
+
+## Two execution contracts, one Rulesets workspace
+
+The product-rule engine operates on authorized seller/catalog identities. It now supports six native workflow profiles:
+- MANAGEMENT_REQUEST and BUY_BOX_RECOVERY: existing rule contracts remain unchanged, including historical single-source Buy Box eligibility and its merchant/recorded-loss checks.
+- OOS_REPLENISHMENT: catalog or compatible inventory rules pin exact eligible existing open Amazon India OOS incidents. Missing, ambiguous or already-owned native incidents block new assignment; no legacy incident or verified stock result is invented.
+- ASP_RECONCILIATION: Accounting Central pricing rules must select the identical published ASP template and baseline version. Exact baseline row identity is carried into the native assignment; newer or mismatched baseline evidence blocks assignment. Stored rule evidence is not an independent price recheck.
+- LISTING_MANUAL and LISTING_BULK: catalog/quality combinations create native listing tasks with at most ten matched products for one seller per batch. Original catalog, ASIN and SKU identity constrain subsequent selection and diff creation. Every pinned product needs a documented active row before submission; no external listing update or processing receipt is fabricated. Rule task creation and lineage commit together using the caller transaction.
+
+All twelve sources expose a source-specific compatibility matrix for all fourteen profiles. The template picker filters enabled published seller-scoped versions before pagination, and server preparation independently checks the source/profile, reviewed specialist policy, approved business calendar and ASP baseline. Current seller owner and independent supervisor routing, atomic receipts, per-rule incident reuse and role checks remain authoritative. New ASP/listing admission also refuses overlapping active pins of the same native profile. Product rule batches must not silently reuse open work pinned to a different specialist template.
+
+Eight other profiles require distinct business or seller-level inputs: TOP_ASIN_MONITORING, DF_ORDER_OPERATIONS, PO_LIFECYCLE, SUPPORT_CASES, SELLER_COMMUNICATION, GMS_ANALYSIS, ADS_WALLET_REPORT and GMS_DAILY_REPORT. These are accessible through Recurring workflows within the same Rulesets canvas, using the existing native R18 scheduler and their actual workflow services. They do not accept arbitrary ASIN predicates; approved report accounts, recipient configuration and financial grants remain mandatory where relevant. Native recurring plans retain their reviewed employee/supervisor pair and block if that assignment becomes invalid. Product rules with ALL_ASSIGNED continue resolving ownership at execution.
+
+## Continuous recurring workflows
+
+New named native workflow approvals omit endDate. The existing R18 worker materializes a bounded 45-day horizon and extends it before exhaustion. Ordinary finite schedule plans and historical finite named approvals retain their original serialized definition/hash and dates. New ongoing plans default to NO_OPEN_TASK (OPEN_OOS for OOS recovery); managers can review other supported recurrence conditions. Ongoing plans use SKIP and monthly days 1-28. No historical missed work is automatically replayed after downtime.
+
+Migration 158 adds PemsR18SchedulePlanning, a separate guarded planning progress ledger. Replanning checks current runtime epoch, manager grants, immutable version, calendar revision, current seller/employee/supervisor relationships and scope overlap. Last attempt and sanitized failure code are durable; failed plans cannot starve due dispatch. Stopping an active plan stops renewal and defers pending occurrences without deleting tasks/history. History reads are paginated. No additional worker or environment flag is introduced.
+
+## Validation and deployment
+
+35 focused JavaScript checks ran against committed pure modules in V8 (168 compatibility decisions across 12 sources x 14 profiles, exact native candidates and rolling calendar logic for all 14 profiles). Node crypto/access/persistence helpers were stubbed. Backend syntax checks, full Node, disposable SQL Server, browser and main CI are distinct release gates. Added SQL coverage for OOS/ASP/manual/bulk native rule assignment and receipt reuse, mismatched SKU, missing incident, ongoing renewal, revocation and stopping. Existing R18 per-profile SQL suites remain authoritative for individual workflow execution. Corrected the prior seller-owner browser test to visit the built /sellers route when using production preview; its HTML fixture is a development-only entrypoint. No production data, tasks, templates, flags or approvals were modified.
+
+Apply migration 158 through the normal backend migration runner, deploy matching frontend and backend releases, and ensure the existing approved R18 and Rulesets dispatch flags/workers are enabled only as appropriate. Do not activate a production plan just by deploying. Before rolling back to code that requires an end date, stop/reconcile new ongoing native plans; old workers cannot deserialize their approvals. Full CI and live workload/provider acceptance must pass before broad rollout.
