@@ -139,8 +139,9 @@ function makePortfolioSchedules({db,sql,security,access,administrator,readVersio
    return {plans:result.recordsets[1].map(row=>({...row,sellerScope:policy.SCOPE,nextAtUtc:row.state==='ACTIVE'?row.nextAtUtc:null})),pagination:{page,limit,total:Number(result.recordsets[0][0].total)}};
   });
  }
- async function detail({actorId,planId,page=1,limit=25,runId,workPage=1}){
+ async function detail({actorId,planId,page=1,limit=25,runId,workPage=1,workState='ALL'}){
   const p=pagination(page,limit),w=pagination(workPage,50);
+  if(!['ALL','BLOCKED','DEFERRED','PENDING','ASSIGNED'].includes(workState))throw invalid('Unsupported seller result filter.');
   return db.transaction(async tx=>{
    await gate(tx);await manager(tx,actorId);const row=await readRule(tx,planId),config=checked(row);
    const result=await tx.request().input('id',sql.VarChar(50),planId).input('skip',sql.Int,p.skip).input('take',sql.Int,p.limit).query(`
@@ -157,17 +158,17 @@ function makePortfolioSchedules({db,sql,security,access,administrator,readVersio
    if(target){
     const exists=(await tx.request().input('rule',sql.VarChar(50),planId).input('run',sql.VarChar(50),target).query('SELECT Id FROM dbo.PemsR18PortfolioRuns WHERE Id=@run AND RuleId=@rule')).recordset[0];
     if(!exists)throw missing('All-seller occurrence not found.');
-    const records=await tx.request().input('run',sql.VarChar(50),target).input('skip',sql.Int,w.skip).input('take',sql.Int,w.limit).query(`
-     SELECT COUNT_BIG(*) total FROM dbo.PemsR18PortfolioWork WHERE RunId=@run;
+    const records=await tx.request().input('run',sql.VarChar(50),target).input('skip',sql.Int,w.skip).input('take',sql.Int,w.limit).input('state',sql.VarChar(12),workState).query(`
+     SELECT COUNT_BIG(*) total FROM dbo.PemsR18PortfolioWork WHERE RunId=@run AND (@state='ALL' OR State=@state);
      SELECT x.SellerId sellerId,x.SellerName sellerName,x.State state,x.Diagnostic diagnostic,x.TaskId taskId,
        NULLIF(LTRIM(RTRIM(CONCAT(a.FirstName,' ',a.LastName))),'') assigneeName,
        NULLIF(LTRIM(RTRIM(CONCAT(r.FirstName,' ',r.LastName))),'') reviewerName
      FROM dbo.PemsR18PortfolioWork x LEFT JOIN dbo.Users a ON a.Id=x.AssigneeId LEFT JOIN dbo.Users r ON r.Id=x.ReviewerId
-     WHERE x.RunId=@run ORDER BY CASE x.State WHEN 'BLOCKED' THEN 0 WHEN 'PENDING' THEN 1 ELSE 2 END,x.SellerName,x.SellerId
+     WHERE x.RunId=@run AND (@state='ALL' OR x.State=@state) ORDER BY CASE x.State WHEN 'BLOCKED' THEN 0 WHEN 'PENDING' THEN 1 ELSE 2 END,x.SellerName,x.SellerId
      OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`);
     work=records.recordsets[1];total=Number(records.recordsets[0][0].total);
    }
-   return {id:row.Id,profileKey:row.ProfileKey,state:row.State,revision:row.Revision,sellerScope:policy.SCOPE,config,slots:result.recordsets[1],pagination:{page,limit,total:Number(result.recordsets[0][0].total)},workRunId:target,work,workPagination:{page:workPage,limit:50,total},planningFailureCode:row.Diagnostic,stopReason:row.StopReason};
+   return {id:row.Id,profileKey:row.ProfileKey,state:row.State,revision:row.Revision,sellerScope:policy.SCOPE,config,slots:result.recordsets[1],pagination:{page,limit,total:Number(result.recordsets[0][0].total)},workRunId:target,work,workState,workPagination:{page:workPage,limit:50,total},planningFailureCode:row.Diagnostic,stopReason:row.StopReason};
   });
  }
  async function stop({actorId,planId,requestId,expectedRevision,reason}){
