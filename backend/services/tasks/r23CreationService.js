@@ -91,7 +91,7 @@ function makeCreation(deps){
   }
   return {row,definition,profile};
  }
- async function listInTransaction(tx, { actorId, page = 1, limit = 25, search = '', ids = null, profileKeys = null }, forRules = false) {
+ async function listInTransaction(tx, { actorId, page = 1, limit = 25, search = '', ids = null, profileKeys = null, baselineVersionId = undefined }, forRules = false) {
   const { skip } = pagination(page, limit);
   if (typeof search !== 'string' || search.length > 100) throw invalid('Invalid template search.');
   const user = await manager(tx, actorId);
@@ -117,6 +117,10 @@ function makeCreation(deps){
       AND (@search = '' OR CHARINDEX(@search, t.Name) > 0 OR CHARINDEX(@search, JSON_VALUE(v.DefinitionJson, '$.name')) > 0)`;
   if (forRules) {
     request.input('ids', sql.NVarChar(sql.MAX), ids === null ? null : JSON.stringify(ids));
+    if(baselineVersionId!==undefined) {
+      request.input('ruleBaseline',sql.VarChar(50),baselineVersionId);
+      from += " AND (v.ProfileKey<>'ASP_RECONCILIATION' OR v.Id=@ruleBaseline)";
+    }
     // Rule admission requires seller routing, a calendar in the template's zone, and R4 form limits.
     // Apply these conditions before counting and paging the general creation catalog.
     from += ` AND JSON_VALUE(v.DefinitionJson, '$.policy.assignment.strategy') IN ('SELLER_OWNER', 'EXPLICIT')
