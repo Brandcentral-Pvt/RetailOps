@@ -16,7 +16,7 @@ function makePreflight({readDb,authorize,loadRule,portfolio,ready,admissionState
     await check('Catalog scope','Rule manager: check source, dates and active sellers.',()=>portfolio(tx,user,config,true));
     await check('Run storage','Database operator: verify Rulesets migrations and integrity guards.',()=>ready(tx));
     await check('Task intake','Tasks operator: inspect the runtime control and admission mode.',()=>admissionState(tx));
-    if(config.task.notifyOnMatch)await check('Notification storage','Database operator: verify in-app notification readiness.',()=>alertReady(tx));
+    if(config.task.notifyOnMatch)await check('Notification storage','Database operator: verify in-app notification readiness.',()=>alertReady(tx,config));
     if(config.sellerScope==='ALL_ASSIGNED'){
       const plan=await check('Template and routing','Task manager: check the published workflow, calendar, and merchant policy.',()=>planAssigned(tx,user,config));
       if(plan.ok){const {routes,skippedSellers}=plan.value;if(!routes.length)add('Seller routing','BLOCKED','No eligible sellers. Use routing preview to inspect skipped sellers.');
