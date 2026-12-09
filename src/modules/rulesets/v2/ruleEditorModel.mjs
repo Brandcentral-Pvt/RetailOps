@@ -30,6 +30,7 @@ export function sourceOptions(source) {
     days: '7', endDate: '', maxAgeDays: '7', asOfDate: '', baselineVersionId: '' };
 }
 
+export const requiresAllAssigned = schema => schema.taskAction?.sellerScopes?.length===1&&schema.taskAction.sellerScopes[0]==='ALL_ASSIGNED';
 export function initialForm(schema, config) {
   return {
     ...sourceOptions(config?.source ?? schema.sources[0]?.key ?? ''),
@@ -72,7 +73,7 @@ export function buildConfig(form, schema, now = Date.now()) {
   const name = form.name.trim();
   if (!name || name.length > 120 || /[\u0000-\u001f]/.test(name)) throw new Error('Enter a rule name of 1 to 120 characters.');
   const limit = schema.limits?.sellers ?? 100;
-  const allAssigned = form.action === 'CREATE_TASK' && form.sellerScope === 'ALL_ASSIGNED';
+  const allAssigned = form.action === 'CREATE_TASK' && (requiresAllAssigned(schema)||form.sellerScope === 'ALL_ASSIGNED');
   if (!allAssigned && (!form.sellerIds.length || form.sellerIds.length > limit || new Set(form.sellerIds).size !== form.sellerIds.length)) {
     throw new Error('Select between 1 and ' + limit + ' sellers.');
   }
