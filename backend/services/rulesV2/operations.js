@@ -4,9 +4,10 @@ const {pagination}=require('../tasks/corePersistence');
 const {canManageRuleTasks}=require('./ruleTasks');
 const {marketplaceSql}=require('../sellerSecurity');
 const {invalid}=require('./contract');
+const {attention:occurrenceAttention}=require('./dispatchStore');
 
-const FILTERS=['ALL','APPROVED','ATTENTION','MANUAL','STOPPED','ACTIVE','PAUSED','SCHEDULED','POST_SYNC','RUNNING','DUE','FAILED'];
-const attention="(automationState IN('APPROVAL_REQUIRED','DISPATCH_DISABLED','PLANNING_ERROR') OR lastRunStatus='FAILED' OR lastLeaseExpired=1)";
+const FILTERS=['ALL','APPROVED','ATTENTION','MANUAL','STOPPED','ACTIVE','PAUSED','SCHEDULED','POST_SYNC','RUNNING','DUE','FAILED','ISSUES'];
+const attention="(automationState IN('APPROVAL_REQUIRED','DISPATCH_DISABLED','PLANNING_ERROR') OR lastRunStatus='FAILED' OR lastLeaseExpired=1 OR failureOccurrenceId IS NOT NULL)";
 const running="(lastRunStatus='RUNNING' AND lastLeaseExpired=0)";
 const due="(automationState='APPROVED' AND nextAttemptAtUtc<=@nowText)";
 const matching=`(@state='ALL' OR automationState=@state OR (@state='ATTENTION' AND ${attention})
@@ -14,7 +15,7 @@ const matching=`(@state='ALL' OR automationState=@state OR (@state='ATTENTION' A
   OR (@state='SCHEDULED' AND automationState='APPROVED' AND triggerKind='SCHEDULE')
   OR (@state='POST_SYNC' AND automationState='APPROVED' AND triggerKind='POST_SYNC')
   OR (@state='RUNNING' AND ${running}) OR (@state='DUE' AND ${due})
-  OR (@state='FAILED' AND lastRunStatus='FAILED'))
+  OR (@state='FAILED' AND lastRunStatus='FAILED') OR (@state='ISSUES' AND failureOccurrenceId IS NOT NULL))
   AND (@search=N'' OR CHARINDEX(@search,name)>0)`;
 
 // Only current authorized draft/publication definitions and their current
@@ -64,6 +65,8 @@ function makeOperations({sql,db,authorize,allowedSources,dispatchEnabled}) {
             AND @dispatch=1 AND b.PlanFailureCode IS NULL
             THEN CONVERT(varchar(23),occ.nextAttemptAt,126)+'Z' END nextAttemptAtUtc,
           CASE WHEN b.RuleVersion=r.PublishedVersion THEN b.PlanFailureCode END planningFailureCode,
+          issue.id failureOccurrenceId,issue.status failureOccurrenceStatus,issue.code failureOccurrenceCode,
+          issue.attempts failureOccurrenceAttempts,issue.atUtc failureOccurrenceAtUtc,issue.availableAtUtc failureOccurrenceRetryAtUtc,
            lr.Id lastRunId,lr.Status lastRunStatus,lr.FailureCode lastFailureCode,lr.Attempts lastAttempts,lr.Retryable lastRetryable,
            CASE WHEN CHARINDEX('.',lr.RequestId)>0 THEN 'AUTOMATIC' ELSE 'MANUAL' END lastOrigin,
           CAST(CASE WHEN lr.Status='RUNNING' AND lr.LeaseUntilUtc<=SYSUTCDATETIME() THEN 1 ELSE 0 END AS bit) lastLeaseExpired,
@@ -81,6 +84,11 @@ function makeOperations({sql,db,authorize,allowedSources,dispatchEnabled}) {
         OUTER APPLY(SELECT MAX(a.Revision) revision FROM dbo.RulesV2Audit a WHERE a.RuleId=r.Id AND a.Event='ACTIVATE') act
         OUTER APPLY(SELECT MIN(o.AtUtc) nextAt,MIN(CASE WHEN o.AvailableAtUtc>o.AtUtc THEN o.AvailableAtUtc ELSE o.AtUtc END) nextAttemptAt FROM dbo.RulesV2Occurrences o
           WHERE o.BindingId=b.Id AND o.Generation=b.Generation AND o.Status='PENDING') occ
+        OUTER APPLY(SELECT TOP(1) o.Id id,o.Status status,o.FailureCode code,o.Attempts attempts,
+          CONVERT(varchar(23),o.AtUtc,126)+'Z' atUtc,CONVERT(varchar(23),o.AvailableAtUtc,126)+'Z' availableAtUtc
+          FROM dbo.RulesV2Occurrences o WHERE o.BindingId=b.Id AND o.Generation=b.Generation
+            AND b.RuleVersion=r.PublishedVersion AND ${occurrenceAttention}
+          ORDER BY CASE WHEN o.Status='PENDING' THEN 0 ELSE 1 END,o.AtUtc DESC,o.Id) issue
         OUTER APPLY(SELECT TOP(1) rr.* FROM dbo.RulesV2Runs rr
           WHERE rr.RuleId=r.Id AND rr.RuleVersion=r.PublishedVersion
           AND (JSON_VALUE(p.ConfigJson,'$.sellerScope')<>'ALL_ASSIGNED' OR JSON_VALUE(p.ConfigJson,'$.sellerScope') IS NULL
@@ -104,7 +112,8 @@ function makeOperations({sql,db,authorize,allowedSources,dispatchEnabled}) {
           COUNT_BIG(CASE WHEN automationState='APPROVED' AND triggerKind='POST_SYNC' THEN 1 END) postSync,
           COUNT_BIG(CASE WHEN ${running} THEN 1 END) running,
           COUNT_BIG(CASE WHEN ${due} THEN 1 END) due,
-          COUNT_BIG(CASE WHEN lastRunStatus='FAILED' THEN 1 END) failed
+          COUNT_BIG(CASE WHEN lastRunStatus='FAILED' THEN 1 END) failed,
+          COUNT_BIG(CASE WHEN failureOccurrenceId IS NOT NULL THEN 1 END) occurrenceIssues
         FROM #RulesOps;
         SELECT COUNT_BIG(*) total FROM #RulesOps WHERE ${matching};
         SELECT * FROM #RulesOps WHERE ${matching}
@@ -112,7 +121,7 @@ function makeOperations({sql,db,authorize,allowedSources,dispatchEnabled}) {
           name,id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;
         DROP TABLE #RulesOps;`);
       const summary=Object.fromEntries(Object.entries(result.recordsets[0][0]).map(([key,value])=>[key,Number(value)]));
-      return {contractVersion:2,summary,dispatchEnabled:enabled,rules:result.recordsets[2],pagination:{page,limit,total:Number(result.recordsets[1][0].total)}};
+      return {contractVersion:3,summary,dispatchEnabled:enabled,rules:result.recordsets[2],pagination:{page,limit,total:Number(result.recordsets[1][0].total)}};
     });
   };
 }
