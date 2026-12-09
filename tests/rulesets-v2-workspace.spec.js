@@ -99,7 +99,7 @@ async function mockApi(page, {manager=true, draft=false}={}) {
         scheduled:automationState==='APPROVED'&&rule.triggerKind==='SCHEDULE'?1:0,postSync:0,running:0,due:0,failed:1};
       const search=url.searchParams.get('search')||'',filter=url.searchParams.get('state')||'ALL';
       const matches=rule.name.toLowerCase().includes(search.toLowerCase())&&(['ALL','ATTENTION','FAILED'].includes(filter)||filter===rule.ruleState||filter===automationState);
-      return respond({dispatchEnabled:true,summary,rules:matches?[rule]:[],pagination:{page:1,limit:25,total:matches?1:0}});
+      return respond({contractVersion:2,dispatchEnabled:true,summary,rules:matches?[rule]:[],pagination:{page:1,limit:25,total:matches?1:0}});
     }
     if (path===rulesPath && method==='GET') return respond(paged('rules',[state.rule]));
     if (path===rulesPath && method==='POST') {
@@ -765,7 +765,10 @@ test('automation overview stays in the unified workspace and opens the authorize
   await page.getByRole('button',{name:'Automation overview',exact:true}).click();
   const overview=page.getByRole('region',{name:'Automation overview',exact:true});
   await expect(overview).toContainText('Approval required');
-  await expect(overview).toContainText('50,000 candidate-row');
+  await overview.getByText('Failure details',{exact:true}).click();
+  await expect(overview.getByText(/50,000 candidate-row/)).toBeVisible();
+  await expect(page.getByRole('region',{name:'Rule directory',exact:true})).toHaveCount(0);
+  await expect(page.getByRole('region',{name:'Ruleset inventory summary'})).toHaveCount(0);
   await overview.getByRole('button',{name:/Needs attention/}).click();
   await expect.poll(()=>requests(state,'/operations','GET').at(-1).query.state).toBe('ATTENTION');
   await overview.getByRole('button',{name:fixtureName,exact:true}).click();
@@ -784,17 +787,20 @@ test('automation control center searches, pauses, activates and stops only the r
   await expect(overview.getByText('No rules match this overview filter.')).toBeVisible();
   expect(requests(state,'/operations','GET').at(-1).query.search).toBe('not-a-match');
   await overview.getByRole('button',{name:'Clear filters'}).click();
+  await overview.locator('summary[aria-label="More actions for '+fixtureName+'"]').click();
   await overview.getByRole('button',{name:'Pause rule',exact:true}).click();
   const pause=overview.getByRole('group',{name:'Pause rule confirmation'});
   await expect(pause).toBeVisible();expect(requests(state,'/pause','POST')).toHaveLength(0);
   await pause.getByRole('button',{name:'Confirm pause rule'}).click();
   await expect(overview.getByText('Rule paused. Automatic runs need fresh approval after reactivation.')).toBeVisible();
   expect(requests(state,'/pause','POST').at(-1).body.expectedRevision).toBe(3);
+  await overview.locator('summary[aria-label="More actions for '+fixtureName+'"]').click();
   await overview.getByRole('button',{name:'Activate rule',exact:true}).click();
   await overview.getByRole('button',{name:'Confirm activate rule'}).click();
   await expect(overview.getByText('Rule activated. Review and approve its automatic trigger separately.')).toBeVisible();
   expect(requests(state,'/activate','POST').at(-1).body.expectedRevision).toBe(4);
   expect(requests(state,'/trigger','PUT')).toHaveLength(0);
+  await overview.locator('summary[aria-label="More actions for '+fixtureName+'"]').click();
   await overview.getByRole('button',{name:'Stop trigger',exact:true}).click();
   const stop=overview.getByRole('group',{name:'Stop trigger confirmation'});
   expect(requests(state,'/trigger/stop','POST')).toHaveLength(0);
@@ -813,4 +819,26 @@ test('automation control center fails closed when management permission is unava
   await page.goto('/rule-sets?view=operations');
   await expect(page.getByText('Rule management access is required for the automation overview.')).toBeVisible();
   expect(requests(state,'/operations','GET')).toHaveLength(0);
+});
+
+test('older automation API response remains readable without guessed totals or mutation controls',async({page})=>{
+  const state=await mockApi(page);
+  await page.route('**/api/rulesets-v2/operations?*',route=>route.fulfill({json:{success:true,data:{
+    dispatchEnabled:true,summary:{total:1,approved:1,attention:0,manual:0,stopped:0},
+    rules:[{id:initialRule.id,name:fixtureName,ruleState:'ACTIVE',source:'AMAZON_CATALOG',version:1,
+      automationState:'APPROVED',triggerKind:'SCHEDULE',lastRunStatus:'SUCCEEDED',lastRunId:run.id,lastMatched:3}],
+    pagination:{page:1,limit:25,total:1}
+  }}}));
+  await page.goto('/rule-sets?view=operations');
+  const overview=page.getByRole('region',{name:'Automation overview',exact:true});
+  await expect(overview.getByRole('alert')).toContainText('Automation API update required');
+  await expect(overview.getByRole('button',{name:fixtureName,exact:true})).toBeVisible();
+  await expect(overview.getByRole('button',{name:'Manage trigger',exact:true})).toBeVisible();
+  await expect(overview.getByRole('button',{name:'Pause rule',exact:true})).toHaveCount(0);
+  await expect(overview.getByRole('button',{name:'Stop trigger',exact:true})).toHaveCount(0);
+  await expect(overview.getByLabel('Search automation rules')).toBeDisabled();
+  await expect(overview.getByText('Runs until stopped',{exact:true})).toHaveCount(0);
+  await expect(overview.getByText('Unavailable',{exact:true})).toHaveCount(0);
+  expect(requests(state,'/pause','POST')).toHaveLength(0);
+  expect(requests(state,'/trigger/stop','POST')).toHaveLength(0);
 });
