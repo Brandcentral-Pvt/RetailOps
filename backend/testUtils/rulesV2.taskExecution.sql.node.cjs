@@ -491,7 +491,11 @@ test('manual and scheduled rules create exact catalog tasks for selected sellers
     }
     const opened = await linkedItem(first.id);
     assert.deepEqual([opened.taskId, opened.taskDisposition], [assigned[0].Id, 'CREATED']);
+    const directory=await rules.list({actorId:'admin',limit:100});
+    const directoryRow=directory.rules.find(row=>row.id===ruleId);
+    assert.equal(directoryRow.sellerScope,'SELECTED');assert.equal(directoryRow.sellerCount,1);
     const ops=await rules.operations({actorId:'admin',limit:100});
+    assert.equal(ops.contractVersion,2);
     const taskRule=ops.rules.find(row=>row.id===ruleId);
     assert.deepEqual([taskRule.automationState,taskRule.lastRunStatus,taskRule.lastMatched,taskRule.lastCreatedTasks,taskRule.lastReusedTasks],
       ['MANUAL','SUCCEEDED',1,1,0]);

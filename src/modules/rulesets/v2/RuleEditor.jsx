@@ -249,13 +249,13 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
           noun="baseline" collection="baselines" load={api.baselines} selected={selectedBaseline}
           onChange={ids=>change({baselineVersionId:ids[0] || ''})} onDenied={optionAccessError}/>}
       </section>
-      <section className="rs7-section rs16-builder-section" ref={node=>{sections.current.conditions=node;}} tabIndex={-1}>
-        <BuilderHeading number="03" title="Conditions" description="Choose metrics, comparisons and AND/OR groups. Browse the metric library to find the right field."/>
+      <section className="rs7-section rs16-builder-section rs19-condition-step rs19-criteria" ref={node=>{sections.current.conditions=node;}} tabIndex={-1}>
+        <BuilderHeading number="IF" title="Conditions" description="Choose metrics and compare values. Combine conditions with AND/OR groups."/>
         <MetricCatalog sources={schema.sources} currentSource={form.source} onChoose={chooseMetric}/>
         <ConditionEditor condition={form.condition} fields={source.fields} operators={schema.operators} onChange={condition=>change({condition})}/>
       </section>
-      <section className="rs7-section rs16-builder-section" ref={node=>{sections.current.action=node;}} tabIndex={-1}>
-        <BuilderHeading number="04" title="When products match" description="Review the selected action and any required settings."/>
+      <section className="rs7-section rs16-builder-section rs19-condition-step" ref={node=>{sections.current.action=node;}} tabIndex={-1}>
+        <BuilderHeading number="THEN" title="When products match" description="Choose what RetailOps does when the criteria match."/>
         <div className="rs16-action-summary"><strong>{actionLabel[form.action]}</strong><span>Runs against the published rule version</span></div>
         {form.action === 'REPORT' && <p>Matching products are recorded in run history. No employee tasks or notifications are created.</p>}
         {form.action === 'CREATE_TASK' && <>

@@ -1,10 +1,13 @@
 import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {useRead} from './useRuleDetailRead';
 import {failureLabel,ruleTime,statusLabel} from './ruleDetailModel.mjs';
+import {operationsContractCurrent} from './operationsViewModel.mjs';
 
 const PAGE_SIZE=25;
 const states={MANUAL:'Manual only',STOPPED:'Stopped',APPROVED:'Trigger approved',APPROVAL_REQUIRED:'Approval required',DISPATCH_DISABLED:'Dispatch disabled',PLANNING_ERROR:'Planning needs review'};
 const filters=[['ALL','total','All rules'],['ACTIVE','active','Active rules'],['SCHEDULED','scheduled','Scheduled rules'],['RUNNING','running','Running now'],['DUE','due','Due for attempt'],['ATTENTION','attention','Needs attention'],['PAUSED','paused','Paused rules'],['POST_SYNC','postSync','After seller sync'],['APPROVED','approved','Approved triggers'],['FAILED','failed','Latest run failed'],['MANUAL','manual','Manual only'],['STOPPED','stopped','Stopped triggers']];
+const primaryFilters=new Set(['ALL','APPROVED','ATTENTION','STOPPED']);
+const legacyFilters=new Set(['ALL','APPROVED','ATTENTION','MANUAL','STOPPED']);
 const cadence={DAILY:'Daily',WEEKLY:'Weekly',TWICE_WEEKLY:'Twice weekly',MONTHLY:'Monthly'};
 const commands={
   pause:{label:'Pause rule',success:'Rule paused. Automatic runs need fresh approval after reactivation.',description:'Pause manual and automatic execution for this rule. Previously committed tasks and runs are retained.'},
@@ -14,18 +17,20 @@ const commands={
 const validRevision=value=>Number.isSafeInteger(value)&&value>0&&value<2147483647;
 const canActivate=rule=>rule.ruleState==='PAUSED'&&validRevision(rule.revision)&&validRevision(rule.version)&&rule.draftVersion===rule.version;
 
-export default function RuleOperations({api,schema,onDenied,onOpen,onChanged}) {
+export default function RuleOperations({api,schema,onDenied,onOpen,onChanged,refreshToken=0}) {
   const [filter,setFilter]=useState('ALL'),[page,setPage]=useState(1);
   const [search,setSearch]=useState(''),[query,setQuery]=useState('');
   const [pending,setPending]=useState(null),[busy,setBusy]=useState(false),[uncertain,setUncertain]=useState(false),[notice,setNotice]=useState('');
   const controller=useRef(null);
   useEffect(()=>()=>controller.current?.abort(),[]);
   const request=useCallback(options=>api.operations({page,limit:PAGE_SIZE,state:filter,...(query?{search:query}:{})},options),[api,page,filter,query]);
-  const result=useRead(JSON.stringify([page,filter,query]),request,onDenied);
+  const result=useRead(JSON.stringify([page,filter,query,refreshToken]),request,onDenied);
   const data=result.data,locked=Boolean(pending)||busy;
-  function refresh() {result.reload();onChanged?.();}
+  const current=operationsContractCurrent(data),legacy=Boolean(data)&&!current;
+  const available=filters.filter(([key])=>!legacy||legacyFilters.has(key));
+  function refresh() {if(onChanged)onChanged();else result.reload();}
   function prepare(rule,kind) {
-    if(locked||!data||!schema?.automaticDispatch)return;
+    if(locked||!current||!schema?.automaticDispatch)return;
     if(kind==='stop'?!validRevision(rule.stopGeneration):kind==='pause'?(rule.ruleState!=='ACTIVE'||!validRevision(rule.revision)):!canActivate(rule))return;
     const body=kind==='stop'?{expectedGeneration:rule.stopGeneration}:{requestId:crypto.randomUUID(),expectedRevision:rule.revision};
     setPending({id:rule.id,name:rule.name,kind,body});setUncertain(false);setNotice('');
@@ -57,8 +62,8 @@ export default function RuleOperations({api,schema,onDenied,onOpen,onChanged}) {
   }
   function inspectInstead(){setPending(null);setUncertain(false);setNotice('Request was not repeated. Review current saved state before issuing new work.');refresh();}
   return <section className="rs8-work-area" aria-label="Automation overview">
-    <div className="rs7-section-head"><div><h2>Automation Control Center</h2><p className="rs7-note">Manage automation from the existing Rulesets workspace.</p></div><button type="button" disabled={locked} onClick={result.reload}>Refresh overview</button></div>
-    <p className="rs7-note">Counts cover all currently authorized rules, not just this page or search. Running, failures, matches and new/reused tasks describe the latest visible run of the current published version. Counts may overlap.</p>
+    <div className="rs7-section-head rs19-ops-heading"><h2>Automation Control Center</h2><button type="button" disabled={locked} onClick={result.reload}>Refresh overview</button></div>
+    {legacy&&<div className="rs19-contract-warning" role="alert"><strong>Automation API update required</strong><p>This response lacks the current overview fields. Only supported filters and read-only row information are shown. Redeploy/restart the API workers from the same release as the web application, then refresh. Open a rule for authorized controls.</p></div>}
     {notice&&<p role="status" className="rs7-note">{notice}</p>}
     {pending&&<div className="rs7-confirm" role="group" aria-label={commands[pending.kind].label+' confirmation'}>
       <h3>{commands[pending.kind].label}: {pending.name}</h3><p>{commands[pending.kind].description}</p>
@@ -67,39 +72,39 @@ export default function RuleOperations({api,schema,onDenied,onOpen,onChanged}) {
     </div>}
     {result.error&&<p role="alert" className="rs7-error">{result.error} <button type="button" disabled={locked} onClick={result.reload}>Retry overview</button></p>}
     {!data&&!result.error&&<p role="status">Loading automation overview…</p>}
-    <form className="rs7-actions rs18-control-search" onSubmit={e=>{e.preventDefault();if(!locked){setQuery(search.trim());setPage(1);}}}>
-      <label className="rs7-field">Search automation rules<input value={search} maxLength={100} disabled={locked} onChange={e=>setSearch(e.target.value)}/></label>
-      <button type="submit" disabled={locked}>Search</button><button type="button" disabled={locked} onClick={()=>{setSearch('');setQuery('');setFilter('ALL');setPage(1);}}>Clear filters</button>
+    <form className="rs19-operations-toolbar" onSubmit={e=>{e.preventDefault();if(!locked&&current){setQuery(search.trim());setPage(1);}}}>
+      <label className="rs7-field">Search automation rules<input type="search" placeholder="Search by ruleset name" value={search} maxLength={100} disabled={locked||!current} onChange={e=>setSearch(e.target.value)}/></label>
+      <button type="submit" disabled={locked||!current}>Search</button>
+      <label className="rs7-field">Automation status<select aria-label="Automation status" value={filter} disabled={locked||!data} onChange={e=>{setFilter(e.target.value);setPage(1);}}>{available.map(([value,,label])=><option key={value} value={value}>{label}</option>)}</select></label>
+      <button type="button" disabled={locked} onClick={()=>{setSearch('');setQuery('');setFilter('ALL');setPage(1);}}>Clear filters</button>
     </form>
     {data&&<>
       {!data.dispatchEnabled&&<p className="rs7-note">Automatic dispatch is disabled. Approved definitions do not execute automatically.</p>}
-      <div className="rs18-ops-totals">
-        {filters.map(([value,key,label])=><button type="button" key={value} aria-pressed={filter===value} disabled={locked}
-          onClick={()=>{setFilter(value);setPage(1);}}><span>{label}</span><strong>{Number.isFinite(data.summary[key])?data.summary[key]:'Unavailable'}</strong></button>)}
+      <div className="rs19-filter-strip" aria-label="Automation portfolio filters">
+        {available.filter(([value,key])=>primaryFilters.has(value)&&Number.isFinite(data.summary?.[key])).map(([value,key,label])=><button type="button" key={value} aria-pressed={filter===value} disabled={locked}
+          onClick={()=>{setFilter(value);setPage(1);}}>{label}<strong>{data.summary[key]}</strong></button>)}
+        {current&&<span className="rs19-health-counts">{data.summary.running} running · {data.summary.due} due · {data.summary.failed} latest runs failed</span>}
       </div>
-      {data.rules.length?<div className="rs7-table-wrap" tabIndex={0} role="region" aria-label="Automation monitoring table"><table className="rs7-table" aria-label="Rule operations">
-        <thead><tr><th scope="col">Rule</th><th scope="col">Automation</th><th scope="col">Next pending attempt</th><th scope="col">Latest run</th><th scope="col">Matches / tasks</th><th scope="col">Controls</th></tr></thead>
+      {data.rules.length?<div className="rs7-table-wrap rs19-table-scroll" tabIndex={0} role="region" aria-label="Automation monitoring table"><table className="rs7-table rs19-table rs19-operations-table" aria-label="Rule operations">
+        <thead><tr><th scope="col">Ruleset name</th><th scope="col">Status</th><th scope="col">Schedule</th><th scope="col">Next run</th><th scope="col">Latest result</th><th scope="col">Matches / tasks</th><th scope="col">Actions</th></tr></thead>
         <tbody>{data.rules.map(rule=><tr key={rule.id}>
           <td><button type="button" className="rs7-link" disabled={locked} onClick={()=>onOpen(rule.id)}>{rule.name}</button>
             <span className="rs7-meta">{schema.sources.find(source=>source.key===rule.source)?.label||'Source unavailable'} · {statusLabel(rule.ruleState)}{rule.version?' · v'+rule.version:''}</span></td>
-          <td>{states[rule.automationState]||'Unavailable'}{rule.planningFailureCode&&<small className="rs7-meta">{rule.planningFailureCode}</small>}
-            {rule.triggerKind==='SCHEDULE'&&<small className="rs7-meta">{cadence[rule.cadence]||'Schedule'}{rule.localTime?' · '+rule.localTime+' (calendar time)':''} · {rule.legacyEndDate?'Existing end date '+rule.legacyEndDate:'Runs until stopped'}</small>}
-            {rule.triggerKind==='POST_SYNC'&&<small className="rs7-meta">After seller catalog sync</small>}</td>
+          <td><span className={'rs16-tag rs16-tag-'+(rule.automationState==='APPROVED'?'success':rule.automationState==='STOPPED'||rule.automationState==='MANUAL'?'neutral':'warning')}>{states[rule.automationState]||'Unknown'}</span>{rule.planningFailureCode&&<small className="rs7-meta">{rule.planningFailureCode}</small>}</td>
+          <td>{rule.triggerKind==='SCHEDULE'?<><strong>{cadence[rule.cadence]||'Schedule'}</strong><small className="rs7-meta">{rule.localTime?rule.localTime+' (calendar time) · ':''}{current?(rule.legacyEndDate?'Ends '+rule.legacyEndDate:'Runs until stopped'):'Review schedule'}</small></>:rule.triggerKind==='POST_SYNC'?'After seller catalog sync':'Manual / not configured'}</td>
           <td>{rule.nextAttemptAtUtc?ruleTime(rule.nextAttemptAtUtc):rule.nextAtUtc?ruleTime(rule.nextAtUtc):rule.automationState==='APPROVED'&&rule.triggerKind==='POST_SYNC'?'After seller sync':'Not scheduled'}
             {rule.nextAtUtc&&rule.nextAttemptAtUtc&&rule.nextAtUtc!==rule.nextAttemptAtUtc&&<small className="rs7-meta">Originally scheduled {ruleTime(rule.nextAtUtc)}</small>}</td>
-          <td>{rule.lastLeaseExpired?'Recovery required':rule.lastRunStatus?statusLabel(rule.lastRunStatus):'No run'}{rule.lastRunAtUtc&&<small className="rs7-meta">{ruleTime(rule.lastRunAtUtc)}</small>}
-             {rule.lastFailureCode&&<small className="rs7-meta">{failureLabel(rule.lastFailureCode)}</small>}
-             {rule.lastRunStatus==='FAILED'&&<small className="rs7-meta">Attempt {rule.lastAttempts??'unavailable'}. {rule.lastRetryable
-               ?rule.lastOrigin==='AUTOMATIC'?'Check the occurrence for its retry state.':'Open the original run to check retry eligibility.'
-               :'Terminal: no further attempt for this run. Review the cause before starting new work.'}</small>}
+          <td><span className={'rs16-tag rs16-tag-'+(rule.lastLeaseExpired||rule.lastRunStatus==='FAILED'?'warning':rule.lastRunStatus==='SUCCEEDED'?'success':rule.lastRunStatus==='RUNNING'?'info':'neutral')}>{rule.lastLeaseExpired?'Recovery required':rule.lastRunStatus?statusLabel(rule.lastRunStatus):'No run'}</span>{rule.lastRunAtUtc&&<small className="rs7-meta">{ruleTime(rule.lastRunAtUtc)}</small>}
+             {rule.lastFailureCode&&<details className="rs19-diagnostics"><summary>Failure details</summary><p>{failureLabel(rule.lastFailureCode)}</p>{rule.lastAttempts!=null&&<small>Attempt {rule.lastAttempts}. {rule.lastRetryable?'Inspect original run for retry eligibility.':'No further attempt for this run.'}</small>}</details>}
              {rule.lastRunId&&<button type="button" className="rs7-link" disabled={locked} onClick={()=>onOpen(rule.id,{runId:rule.lastRunId})}>Inspect latest run</button>}</td>
-          <td>{rule.lastMatched==null?'Unavailable':rule.lastMatched+' matches'}
+          <td>{rule.lastMatched==null?'No result':rule.lastMatched+' matches'}
             {rule.lastCreatedTasks!=null&&<small className="rs7-meta">{rule.lastCreatedTasks} new · {rule.lastReusedTasks} reused tasks</small>}</td>
-          <td><div className="rs18-row-controls">
-            {rule.ruleState==='ACTIVE'&&validRevision(rule.revision)&&<button type="button" disabled={locked} onClick={()=>prepare(rule,'pause')}>Pause rule</button>}
-            {canActivate(rule)&&<button type="button" disabled={locked} onClick={()=>prepare(rule,'activate')}>Activate rule</button>}
-            {validRevision(rule.stopGeneration)&&<button type="button" disabled={locked} onClick={()=>prepare(rule,'stop')}>Stop trigger</button>}
-            <button type="button" disabled={locked} onClick={()=>onOpen(rule.id,{section:'automation'})}>{['STOPPED','APPROVAL_REQUIRED'].includes(rule.automationState)?'Review to resume':'Manage trigger'}</button>
+          <td><div className="rs19-row-actions"><button type="button" disabled={locked} onClick={()=>onOpen(rule.id,{section:'automation'})}>{['STOPPED','APPROVAL_REQUIRED'].includes(rule.automationState)?'Review to resume':'Manage trigger'}</button>
+            {current&&(rule.ruleState==='ACTIVE'||canActivate(rule)||validRevision(rule.stopGeneration))&&<details className="rs19-row-menu"><summary aria-label={'More actions for '+rule.name}>More</summary><div>
+              {rule.ruleState==='ACTIVE'&&validRevision(rule.revision)&&<button type="button" disabled={locked} onClick={()=>prepare(rule,'pause')}>Pause rule</button>}
+              {canActivate(rule)&&<button type="button" disabled={locked} onClick={()=>prepare(rule,'activate')}>Activate rule</button>}
+              {validRevision(rule.stopGeneration)&&<button type="button" disabled={locked} onClick={()=>prepare(rule,'stop')}>Stop trigger</button>}
+            </div></details>}
           </div></td>
         </tr>)}</tbody></table></div>:<p>No rules match this overview filter.</p>}
       {data.pagination.total>PAGE_SIZE&&<nav className="rs7-pagination" aria-label="Automation overview pages">
@@ -107,6 +112,7 @@ export default function RuleOperations({api,schema,onDenied,onOpen,onChanged}) {
         <span>{page} of {Math.ceil(data.pagination.total/PAGE_SIZE)}</span>
         <button type="button" disabled={locked||page*PAGE_SIZE>=data.pagination.total} onClick={()=>setPage(p=>p+1)}>Next</button>
       </nav>}
+      <p className="rs19-table-note">Counts are for authorized rules across all pages. Results and task counts refer to the latest visible run of the current published version.</p>
       {!data.rules.length&&page>1&&<button type="button" disabled={locked} onClick={()=>setPage(1)}>Return to first page</button>}
     </>}
   </section>;
