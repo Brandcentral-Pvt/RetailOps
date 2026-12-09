@@ -89,8 +89,13 @@ router.put('/rulesets-v2/rules/:id/trigger', authenticate, v2view, v2manage, v2r
   v2.setDispatch({ actorId, ruleId: req.params.id, input: req.body })));
 router.post('/rulesets-v2/rules/:id/trigger/stop', authenticate, v2view, v2manage, v2run((req, actorId) =>
   v2.stopDispatch({ actorId, ruleId: req.params.id, input: req.body })));
-router.get('/rulesets-v2/rules/:id/trigger/occurrences', authenticate, v2view, v2manage, v2run((req, actorId) =>
-  v2.listDispatch({ actorId, ruleId: req.params.id, ...v2page(req) })));
+router.get('/rulesets-v2/rules/:id/trigger/occurrences', authenticate, v2view, v2manage, v2run((req, actorId) => {
+  const q=req.query||{};
+  if(Object.keys(q).some(key=>!['page','limit','state'].includes(key)))throw require('../services/rulesV2/contract').invalid('Unsupported automatic run filter.');
+  return v2.listDispatch({actorId,ruleId:req.params.id,...v2page({query:{page:q.page,limit:q.limit}}),state:q.state??'ALL'});
+}));
+router.post('/rulesets-v2/rules/:id/trigger/occurrences/:occurrenceId/retry',authenticate,v2view,v2manage,v2run((req,actorId)=>
+  v2.retryDispatch({actorId,ruleId:req.params.id,occurrenceId:req.params.occurrenceId,input:req.body})));
 router.post('/rulesets-v2/rules',authenticate,v2view,v2manage,v2run((req,actorId)=>{assertAllSellerTask(req.body?.config);return v2.mutate({actorId,kind:'CREATE',input:req.body,authoring:true});}));
 for(const [suffix,kind] of [['draft','SAVE'],['publish','PUBLISH'],['activate','ACTIVATE'],['pause','PAUSE']]){
  router.post('/rulesets-v2/rules/:id/'+suffix,authenticate,v2view,v2manage,v2run((req,actorId)=>{if(kind==='SAVE')assertAllSellerTask(req.body?.config);return v2.mutate({actorId,ruleId:req.params.id,kind,input:req.body,authoring:kind==='SAVE'});}));
