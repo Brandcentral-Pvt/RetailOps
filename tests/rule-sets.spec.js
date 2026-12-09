@@ -43,7 +43,7 @@ async function mockRules(page) {
         &&(source==='ALL'||source===item.published.config.source)
         &&(action==='ALL'||action===item.published.config.action)&&item.name.toLowerCase().includes(search));
       return send({rules:rows.map(({draft:_draft,published,...item})=>({...item,action:published.config.action,
-        source:published.config.source,needsPublication:false})),
+        source:published.config.source,sellerScope:'SELECTED',sellerCount:1,needsPublication:false})),
         summary:{total:1,active:1,paused:0,draft:0,needsPublication:0},
         pagination:{page:1,limit:25,total:rows.length}});
     }
@@ -69,7 +69,9 @@ test('one workspace keeps rule list, overview, preview, automation, runs and his
   await expect(page.getByRole('heading',{name:'Rulesets',exact:true})).toBeVisible();
   await expect(page.getByRole('region',{name:'Rule directory'})).toBeVisible();
   await expect(page.getByRole('region',{name:'Rule workspace',exact:true})).toBeVisible();
-  await expect(page.getByRole('link',{name:'Inventory follow-up'})).toBeVisible();
+  const table=page.getByRole('table',{name:'Saved rules',exact:true});
+  await expect(table.getByRole('link',{name:'Inventory follow-up'})).toBeVisible();
+  await expect(table.getByRole('row').filter({hasText:'Inventory follow-up'})).toContainText('1 selected');
   await expect(page.getByRole('link',{name:'Legacy ASIN rules'})).toHaveCount(0);
   await expect(page.getByRole('link',{name:'Automatic task rules'})).toHaveCount(0);
   await page.getByRole('link',{name:'Inventory follow-up'}).click();
@@ -154,4 +156,18 @@ test('inventory totals are actionable and advanced filters apply on the server',
   await expect(page.getByText('No rules found')).toBeVisible();
   await page.getByRole('button',{name:'Clear filters'}).click();
   await expect(page.getByRole('link',{name:'Inventory follow-up'})).toBeVisible();
+});
+
+test('focused editor can hide and restore its saved-rule directory without losing the draft',async({page})=>{
+  await mockRules(page);
+  await page.goto('/rule-sets?rule=r-stock&mode=edit');
+  const name=page.getByLabel('Rule name');
+  await expect(name).toHaveValue('Inventory follow-up');
+  await name.fill('Draft still in progress');
+  await page.getByRole('button',{name:'Hide rule directory'}).click();
+  await expect(page.getByRole('region',{name:'Rule directory'})).toHaveCount(0);
+  await expect(name).toHaveValue('Draft still in progress');
+  await page.getByRole('button',{name:'Show rule directory'}).click();
+  await expect(page.getByRole('region',{name:'Rule directory'})).toBeVisible();
+  await expect(name).toHaveValue('Draft still in progress');
 });
