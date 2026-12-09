@@ -51,8 +51,8 @@ function makePortfolioSchedules({db,sql,security,access,administrator,readVersio
  }
  async function noLegacyOverlap(tx,profileKey,startDate){
   const found=(await tx.request().input('profile',sql.VarChar(50),profileKey).input('start',sql.VarChar(10),startDate).query(
-   "SELECT TOP(1) p.Id FROM dbo.PemsR18SchedulePlans p WITH(UPDLOCK,HOLDLOCK) WHERE p.ProfileKey=@profile AND p.State='ACTIVE' AND JSON_QUERY(p.ConfigJson,'$.sellerIds') IS NOT NULL AND JSON_VALUE(p.ConfigJson,'$.teamId') IS NULL "+
-   "AND (JSON_VALUE(p.ConfigJson,'$.endDate') IS NULL OR EXISTS(SELECT 1 FROM dbo.PemsR18ScheduleSlots s WITH(HOLDLOCK) WHERE s.PlanId=p.Id AND s.LocalDate>=CONVERT(date,@start,23)))")).recordset[0];
+   "SELECT TOP(1) p.Id FROM dbo.PemsR18SchedulePlans p WITH(UPDLOCK,HOLDLOCK) WHERE p.ProfileKey=@profile AND JSON_QUERY(p.ConfigJson,'$.sellerIds') IS NOT NULL AND JSON_VALUE(p.ConfigJson,'$.teamId') IS NULL "+
+   "AND ((p.State='ACTIVE' AND (JSON_VALUE(p.ConfigJson,'$.endDate') IS NULL OR EXISTS(SELECT 1 FROM dbo.PemsR18ScheduleSlots s WITH(HOLDLOCK) WHERE s.PlanId=p.Id AND s.LocalDate>=CONVERT(date,@start,23)))) OR EXISTS(SELECT 1 FROM dbo.PemsR18ScheduleSlots s WITH(HOLDLOCK) WHERE s.PlanId=p.Id AND s.LocalDate>=CONVERT(date,@start,23) AND s.State='LINKED'))")).recordset[0];
   if(found)throw conflict('Stop overlapping existing seller-selected recurring plans for this workflow before approving its all-seller rule.');
  }
  async function versionAndCalendar(tx,user,input){
@@ -76,6 +76,8 @@ function makePortfolioSchedules({db,sql,security,access,administrator,readVersio
   const projected=policy.forecast(config,v.definition,calendar,clock());
   await assertNoPortfolioOverlap(tx,sql,v.profile.profileKey);
   await noLegacyOverlap(tx,v.profile.profileKey,projected.slots[0].localDate);
+  const prior=(await tx.request().input('profile',sql.VarChar(50),v.profile.profileKey).input('date',sql.VarChar(10),projected.slots[0].localDate).query("SELECT TOP(1) r.Id FROM dbo.PemsR18PortfolioRuns r WITH(HOLDLOCK) JOIN dbo.PemsR18PortfolioRules p ON p.Id=r.RuleId WHERE p.ProfileKey=@profile AND r.LocalDate>=CONVERT(date,@date,23)")).recordset[0];
+  if(prior)throw conflict('This workflow already has execution history on the proposed start date. Choose a later start date.');
   const rows=await portfolio(tx,user),ids=new Set(rows.map(s=>s.Id));
   if((config.reportSettings||[]).some(s=>!ids.has(s.sellerId)))throw forbidden();
   const rp=await reportPolicy(tx,v);
@@ -262,7 +264,7 @@ function makePortfolioSchedules({db,sql,security,access,administrator,readVersio
   }
   const candidates=(await tx.request().input('run',sql.VarChar(50),run.Id).input('now',sql.DateTime2(3),now).query(`
    SELECT TOP(20) x.SellerId sellerId FROM dbo.PemsR18PortfolioWork x WITH(UPDLOCK,HOLDLOCK)
-   LEFT JOIN dbo.SellerTaskOwners o ON o.SellerId=x.SellerId WHERE x.RunId=@run AND x.State='PENDING' AND x.NextAttemptAtUtc<=@now
+   LEFT JOIN dbo.SellerTaskOwners o ON o.SellerId COLLATE DATABASE_DEFAULT=x.SellerId COLLATE DATABASE_DEFAULT WHERE x.RunId=@run AND x.State='PENDING' AND x.NextAttemptAtUtc<=@now
    ORDER BY o.AssigneeId,o.ReviewerId,x.SellerId;`)).recordset;
   if(!candidates.length){await finishIfDone(tx,run.Id);return {processed:false};}
   setAttempt({ruleId:row.Id,runId:run.Id,sellers:candidates.map(x=>x.sellerId)});
