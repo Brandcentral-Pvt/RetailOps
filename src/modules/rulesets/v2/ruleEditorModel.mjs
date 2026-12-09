@@ -99,7 +99,7 @@ export function buildConfig(form, schema, now = Date.now()) {
     return out;
   }
   if (!schema.actions.includes(form.action)) throw new Error('Choose an available action.');
-  if (source.actions && !source.actions.includes(form.action)) throw new Error('Combined sources currently support report rules only.');
+  if (source.actions && !source.actions.includes(form.action)) throw new Error('Choose an action supported by the selected source.');
   const config = { name, source: source.key, ...(allAssigned ? { sellerScope:'ALL_ASSIGNED' } : { sellerIds: [...form.sellerIds].sort() }),
     condition: encode(form.condition, 0), action: form.action };
   const { today, yesterday } = dateLimits(now);
