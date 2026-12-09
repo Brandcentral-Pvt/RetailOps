@@ -196,3 +196,17 @@ test('portfolio-only schema never serializes selected sellers for a new task dra
  assert.equal(Object.hasOwn(saved,'sellerIds'),false);
  assert.deepEqual(buildConfig(form(),available,now),existing);
 });
+
+test('advanced alerts always cover all sellers and round-trip typed delivery settings',()=>{
+ const available={...schema,alertAction:{sellerScopes:['ALL_ASSIGNED'],policy:{severities:['INFO','WARNING','CRITICAL'],minimumMatches:[1,50000],cooldownMinutes:[0,10080]}}};
+ const model=form({action:'SEND_ALERT',alertSeverity:'CRITICAL',alertMinimumMatches:'3',alertCooldownMinutes:'90'});
+ const config=buildConfig(model,available,now);
+ assert.equal(config.sellerScope,'ALL_ASSIGNED');assert.equal(Object.hasOwn(config,'sellerIds'),false);
+ assert.deepEqual(config.alert,{severity:'CRITICAL',minimumMatches:3,cooldownMinutes:90});
+ assert.deepEqual(buildConfig(initialForm(available,config),available,now),config);
+ for(const patch of [{alertSeverity:'INVALID'},{alertMinimumMatches:'0'},{alertMinimumMatches:'1.5'},{alertCooldownMinutes:'10081'},{alertCooldownMinutes:''}])assert.throws(()=>buildConfig({...model,...patch},available,now));
+ const task=buildConfig({...model,action:'CREATE_TASK',templateVersionId:'v1',notifyOnMatch:true,notifyTaskTeam:true},available,now);
+ assert.equal(task.alert.notifyTaskTeam,true);
+ assert.equal(Object.hasOwn(buildConfig({...model,action:'CREATE_TASK',templateVersionId:'v1',notifyOnMatch:false,notifyTaskTeam:true},available,now),'alert'),false);
+ assert.equal(Object.hasOwn(buildConfig({...model,notifyTaskTeam:true},available,now).alert,'notifyTaskTeam'),false);
+});
