@@ -125,7 +125,7 @@ export default function RuleDetail({ rule, schema, canManage, api, onEdit, onCha
 
   useEffect(() => () => commandController.current?.abort(), []);
   useEffect(() => {
-    const target=initialRunId?runsRef.current:initialSection==='automation'?automationRef.current:null;
+    const target=initialRunId?runsRef.current:['automation','automation-issues'].includes(initialSection)?automationRef.current:null;
     target?.scrollIntoView({block:'start'});
   }, [initialRunId,initialSection]);
   function openRun(id) {
@@ -235,7 +235,7 @@ export default function RuleDetail({ rule, schema, canManage, api, onEdit, onCha
       {canManage&&published?.config.action==='CREATE_TASK'&&<TaskPreflight key={rule.id+':'+rule.revision} id={rule.id} api={api} onDenied={clearPrivate}/>}
     </div>
     {schema.automaticDispatch && canManage && <div className="rs8-section" ref={automationRef} aria-label="Automation section">
-      <RuleTrigger rule={rule} schema={schema} api={api} canSchedule={canSchedule}
+      <RuleTrigger rule={rule} schema={schema} api={api} canSchedule={canSchedule} initialState={initialSection==='automation-issues'?'ATTENTION':'ALL'}
         onAccessDenied={clearPrivate} onOpenRun={openRun} onRuleChanged={onChanged}/>
     </div>}
     <div className="rs8-section" ref={runsRef} aria-label="Runs section">
