@@ -491,8 +491,12 @@ async function verifyCombinedTasks({rules,query,draft,activeRule,tasks,permissio
   assert.equal(Object.hasOwn(binding.config,'endDate'),false);
   try{
     await rules.tick();
-    const occurrence=(await rules.listDispatch(target)).occurrences.find(o=>o.status==='SUCCEEDED');
-    assert.ok(occurrence,'approved cross-source schedule must complete');
+    // Rolling schedules materialize 45 slots; descending history defaults to
+    // 25 per page, so the due (oldest) occurrence is not on its first page.
+    const history=await rules.listDispatch({...target,limit:100});
+    assert.equal(history.pagination.total,45);
+    const occurrence=history.occurrences.find(o=>o.status==='SUCCEEDED');
+    assert.ok(occurrence,'approved cross-source schedule must complete: '+JSON.stringify(history.occurrences.map(o=>[o.status,o.failureCode])));
     const run=await rules.getRun({...target,runId:occurrence.runId});
     assert.deepEqual(run.metadata.taskImpact,{createdTasks:1,reusedTasks:0,newItems:2,reusedItems:0});
     const pins=await linked(groupedId,run.id);
