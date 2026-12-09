@@ -2,11 +2,12 @@ import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {useRead} from './useRuleDetailRead';
 import {failureLabel,ruleTime,statusLabel} from './ruleDetailModel.mjs';
 import {operationsContractCurrent} from './operationsViewModel.mjs';
+import {occurrenceReason} from './ruleTriggerModel.mjs';
 
 const PAGE_SIZE=25;
 const states={MANUAL:'Manual only',STOPPED:'Stopped',APPROVED:'Trigger approved',APPROVAL_REQUIRED:'Approval required',DISPATCH_DISABLED:'Dispatch disabled',PLANNING_ERROR:'Planning needs review'};
-const filters=[['ALL','total','All rules'],['ACTIVE','active','Active rules'],['SCHEDULED','scheduled','Scheduled rules'],['RUNNING','running','Running now'],['DUE','due','Due for attempt'],['ATTENTION','attention','Needs attention'],['PAUSED','paused','Paused rules'],['POST_SYNC','postSync','After seller sync'],['APPROVED','approved','Approved triggers'],['FAILED','failed','Latest run failed'],['MANUAL','manual','Manual only'],['STOPPED','stopped','Stopped triggers']];
-const primaryFilters=new Set(['ALL','APPROVED','ATTENTION','STOPPED']);
+const filters=[['ALL','total','All rules'],['ACTIVE','active','Active rules'],['SCHEDULED','scheduled','Scheduled rules'],['RUNNING','running','Running now'],['DUE','due','Due for attempt'],['ATTENTION','attention','Needs attention'],['PAUSED','paused','Paused rules'],['POST_SYNC','postSync','After seller sync'],['APPROVED','approved','Approved triggers'],['FAILED','failed','Latest run failed'],['ISSUES','occurrenceIssues','Automatic execution issues'],['MANUAL','manual','Manual only'],['STOPPED','stopped','Stopped triggers']];
+const primaryFilters=new Set(['ALL','APPROVED','ATTENTION','ISSUES','STOPPED']);
 const legacyFilters=new Set(['ALL','APPROVED','ATTENTION','MANUAL','STOPPED']);
 const cadence={DAILY:'Daily',WEEKLY:'Weekly',TWICE_WEEKLY:'Twice weekly',MONTHLY:'Monthly'};
 const commands={
@@ -27,7 +28,7 @@ export default function RuleOperations({api,schema,onDenied,onOpen,onChanged,ref
   const result=useRead(JSON.stringify([page,filter,query,refreshToken]),request,onDenied);
   const data=result.data,locked=Boolean(pending)||busy;
   const current=operationsContractCurrent(data),legacy=Boolean(data)&&!current;
-  const available=filters.filter(([key])=>!legacy||legacyFilters.has(key));
+  const available=filters.filter(([key])=>(!legacy||legacyFilters.has(key))&&(key!=='ISSUES'||Number.isSafeInteger(data?.summary?.occurrenceIssues)));
   function refresh() {if(onChanged)onChanged();else result.reload();}
   function prepare(rule,kind) {
     if(locked||!current||!schema?.automaticDispatch)return;
@@ -96,6 +97,7 @@ export default function RuleOperations({api,schema,onDenied,onOpen,onChanged,ref
             {rule.nextAtUtc&&rule.nextAttemptAtUtc&&rule.nextAtUtc!==rule.nextAttemptAtUtc&&<small className="rs7-meta">Originally scheduled {ruleTime(rule.nextAtUtc)}</small>}</td>
           <td><span className={'rs16-tag rs16-tag-'+(rule.lastLeaseExpired||rule.lastRunStatus==='FAILED'?'warning':rule.lastRunStatus==='SUCCEEDED'?'success':rule.lastRunStatus==='RUNNING'?'info':'neutral')}>{rule.lastLeaseExpired?'Recovery required':rule.lastRunStatus?statusLabel(rule.lastRunStatus):'No run'}</span>{rule.lastRunAtUtc&&<small className="rs7-meta">{ruleTime(rule.lastRunAtUtc)}</small>}
              {rule.lastFailureCode&&<details className="rs19-diagnostics"><summary>Failure details</summary><p>{failureLabel(rule.lastFailureCode)}</p>{rule.lastAttempts!=null&&<small>Attempt {rule.lastAttempts}. {rule.lastRetryable?'Inspect original run for retry eligibility.':'No further attempt for this run.'}</small>}</details>}
+             {rule.failureOccurrenceId&&<details className="rs19-diagnostics"><summary>Automatic execution issue</summary><p>{rule.failureOccurrenceStatus==='PENDING'?'Retry pending':statusLabel(rule.failureOccurrenceStatus)}: {occurrenceReason(rule.failureOccurrenceCode)||'Inspect the original occurrence'}</p><small>Attempt {rule.failureOccurrenceAttempts} · {ruleTime(rule.failureOccurrenceAtUtc)}</small>{rule.failureOccurrenceStatus==='PENDING'&&<small className="rs7-meta">Eligible from {ruleTime(rule.failureOccurrenceRetryAtUtc)}</small>}<button type="button" className="rs7-link" disabled={locked} onClick={()=>onOpen(rule.id,{section:'automation',occurrenceState:'ATTENTION'})}>Inspect automatic history</button></details>}
              {rule.lastRunId&&<button type="button" className="rs7-link" disabled={locked} onClick={()=>onOpen(rule.id,{runId:rule.lastRunId})}>Inspect latest run</button>}</td>
           <td>{rule.lastMatched==null?'No result':rule.lastMatched+' matches'}
             {rule.lastCreatedTasks!=null&&<small className="rs7-meta">{rule.lastCreatedTasks} new · {rule.lastReusedTasks} reused tasks</small>}
@@ -113,7 +115,7 @@ export default function RuleOperations({api,schema,onDenied,onOpen,onChanged,ref
         <span>{page} of {Math.ceil(data.pagination.total/PAGE_SIZE)}</span>
         <button type="button" disabled={locked||page*PAGE_SIZE>=data.pagination.total} onClick={()=>setPage(p=>p+1)}>Next</button>
       </nav>}
-      <p className="rs19-table-note">Counts are for authorized rules across all pages. Results and task counts refer to the latest visible run of the current published version.</p>
+      <p className="rs19-table-note">Counts are for authorized rules across all pages. Results and task counts refer to the latest visible run of the current published version. Automatic execution issues include pending retries and recorded failures or missed deadlines within the current trigger generation; earlier failures remain visible even after later successful runs.</p>
       {!data.rules.length&&page>1&&<button type="button" disabled={locked} onClick={()=>setPage(1)}>Return to first page</button>}
     </>}
   </section>;
