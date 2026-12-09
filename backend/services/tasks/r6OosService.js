@@ -494,7 +494,7 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
       return {task:{id:row.Id,title:row.Title,status:row.Status,reviewStatus:row.ReviewStatus,
           revision:row.ReplacementRevision,assignedTo:row.AssignedTo,reviewerId:row.ReviewerId,
           dueAtUtc:row.DueDate,versionId:row.ReplacementVersionId},
-        sellers:sellers.map(s=>({id:s.Id,name:s.Name||s.Id,marketplace:s.Marketplace})),items,
+        sellers:sellers.map(s=>({id:s.Id,name:report?.sellers.find(r=>r.sellerId===s.Id)?.sellerName||s.Name||s.Id,marketplace:s.Marketplace})),items,
         monitoringMode:row.monitoringMode||'AFFECTED_ONLY',monitoring:report,monitoringNote,
         pagination:{page,limit,total:Number(count)},submitted,reviews,escalations,
         verification:{enabled:verificationEnabled(),liveProviderCertified:false,
@@ -590,7 +590,7 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
           snapshot=monitoring.seal(items,report,monitoringNote);
         }else if(monitoringNote!==undefined)throw invalid('Monitoring notes apply to routine monitoring tasks only.');
         const encoded=JSON.stringify(snapshot);
-        if(Buffer.byteLength(encoded,'utf8')>524288)throw invalid('OOS submission snapshot exceeds the supported size.');
+        if(Buffer.byteLength(encoded,'utf16le')>524288)throw invalid('OOS submission snapshot exceeds the supported size.');
         next=await advance(tx,row,user.Id,'SUBMITTED','SUBMITTED',{items:items.length,notRecovered:true});
         submissionId=generateId();
         await tx.request().input('id',sql.VarChar(50),submissionId)
@@ -602,7 +602,7 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
           "SnapshotJson,SnapshotHash,SubmittedBy) "+
           "VALUES(@id,@task,@version,@rev,@snapshot,@hash,@actor)"
         );
-        if(verificationEnabled()){
+        if(verificationEnabled()&&items.length){
           await verificationSchema(tx);
           const mode=await runtime.currentState({transaction:tx,force:true});
           const interval=row.config.followUpMinutes,deadline=row.config.escalationAfterMinutes;

@@ -57,7 +57,7 @@ async function capture(tx,sql,taskId,sellerIds,config){
    SELECT a.Id catalogId,a.SellerId sellerId,a.AsinCode asin,raw.quantity,raw.availability,raw.availabilityStatus,
      CONVERT(varchar(23),raw.observed,126)+'Z' observedAtUtc,
      CASE WHEN raw.observed IS NULL OR raw.observed>@at OR raw.observed<DATEADD(minute,-@age,@at) THEN 'STALE_OR_MISSING'
-       WHEN (raw.quantity=0 AND signs.available=1) OR (raw.quantity>0 AND signs.unavailable=1)
+       WHEN raw.quantity<0 OR (raw.quantity=0 AND signs.available=1) OR (raw.quantity>0 AND signs.unavailable=1)
          OR (signs.available=1 AND signs.unavailable=1) THEN 'CONFLICT'
        WHEN signs.unavailable=1 OR raw.quantity=0 THEN 'REPORTED_OOS'
        WHEN signs.available=1 AND raw.quantity>0 THEN 'REPORTED_AVAILABLE'
