@@ -69,6 +69,8 @@ function makeOperations({sql,db,authorize,allowedSources,dispatchEnabled}) {
           CAST(CASE WHEN lr.Status='RUNNING' AND lr.LeaseUntilUtc<=SYSUTCDATETIME() THEN 1 ELSE 0 END AS bit) lastLeaseExpired,
           CONVERT(varchar(23),lr.CreatedAtUtc,126)+'Z' lastRunAtUtc,
           CASE WHEN lr.Status='SUCCEEDED' THEN lr.Matched END lastMatched,
+          CASE WHEN lr.Status='SUCCEEDED' THEN JSON_VALUE(lr.MetadataJson,'$.alert.status') END lastAlertStatus,
+          CASE WHEN lr.Status='SUCCEEDED' THEN JSON_VALUE(lr.MetadataJson,'$.alert.severity') END lastAlertSeverity,
           CASE WHEN lr.Status='SUCCEEDED' AND JSON_VALUE(p.ConfigJson,'$.action')='CREATE_TASK' THEN taskCounts.created END lastCreatedTasks,
           CASE WHEN lr.Status='SUCCEEDED' AND JSON_VALUE(p.ConfigJson,'$.action')='CREATE_TASK' THEN taskCounts.reused END lastReusedTasks
         INTO #RulesOps
