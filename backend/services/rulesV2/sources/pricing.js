@@ -19,7 +19,7 @@ const query = `
          DATEADD(minute, -330, DATEADD(day, -@maxAgeDays, CONVERT(datetime2, @asOfDate))) AS oldestUtc,
          SYSUTCDATETIME() AS nowUtc
 )
-SELECT e.catalogId,
+SELECT e.catalogId,b.Id AS approvedBaselineId,
        CONVERT(decimal(12,0), b.ApprovedPaise) AS approvedPaise,
        b.Currency AS currency, b.TaxBasis AS taxBasis, b.UnitBasis AS unitBasis,
        b.ApprovedVersion AS approvedVersion,
