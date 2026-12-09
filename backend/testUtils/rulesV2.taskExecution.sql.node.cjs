@@ -701,6 +701,18 @@ async function verifyAllSellerWorkflow({deps,draft,calendar,query,rules,priceVer
  assert.equal(work['rs201-new'].state,'ASSIGNED');assert.equal(work['rs201-new'].taskId,work.s3.taskId);
  assert.equal(work['rs201-unowned'].state,'BLOCKED');assert.equal(work['rs201-unowned'].taskId,null);
  assert.ok(!work.paused&&!work.ajio);
+ const blocked=await schedules.detail({...manager,planId:plan.id,runId:first.id,workState:'BLOCKED'});
+ assert.equal(blocked.workState,'BLOCKED');
+ assert.ok(blocked.work.every(row=>row.state==='BLOCKED'));
+ assert.ok(blocked.work.some(row=>row.sellerId==='rs201-unowned'&&row.taskId===null));
+ assert.equal(blocked.workPagination.total,first.blocked);
+ const assignedOnly=await schedules.detail({...manager,planId:plan.id,runId:first.id,workState:'ASSIGNED'});
+ assert.equal(assignedOnly.workPagination.total,first.assigned);
+ assert.ok(assignedOnly.work.every(row=>row.state==='ASSIGNED'));
+ const pendingOnly=await schedules.detail({...manager,planId:plan.id,runId:first.id,workState:'PENDING'});
+ assert.equal(pendingOnly.workPagination.total,0);
+ await assert.rejects(schedules.detail({...manager,planId:plan.id,workState:'INVALID'}),{status:400});
+
  assert.equal((await schedules.runPortfolioOnce()).processed,false);
  // Current ownership changes between occurrences, never between approvals.
  await query("DELETE dbo.UserSellers WHERE UserId='peer' AND SellerId='rs201-new';INSERT dbo.UserSellers VALUES('worker','rs201-new')");
