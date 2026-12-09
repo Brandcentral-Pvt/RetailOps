@@ -195,7 +195,7 @@ const catalog = page => page.getByRole('dialog', { name: /^Catalog:/ });
 const form = page => page.getByTestId('seller-form');
 
 async function openWorkspace(page) {
-  await page.goto('/tests/fixtures/sellers-phase3.html');
+  await page.goto(process.env.PLAYWRIGHT_PRODUCTION_PREVIEW==='true'?'/sellers':'/tests/fixtures/sellers-phase3.html');
   await expect(page.getByPlaceholder('Search storefronts...')).toBeVisible({ timeout: 20_000 });
   await expect(sellerRows(page).first()).toContainText(sellerName(1));
 }
