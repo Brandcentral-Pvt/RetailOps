@@ -316,6 +316,30 @@ async function verifyAutomaticDispatch({ rules, sql, pool, deps, activeRule, tas
   assert.equal(hiddenIssues.rules.some(row=>row.id===target.ruleId),false);
   await assert.rejects(rules.retryDispatch({...target,occurrenceId:denied.id,input:{expectedGeneration:1,expectedAttempts:denied.attempts}}),{status:409});
 
+  // Expedite the exact pending automatic occurrence with an audit receipt.
+  await sync('s1','rs22-temporary-failure');
+  const retryClaim=await db.transaction(tx=>store.claim(tx));
+  assert.equal(retryClaim.ruleId,target.ruleId);
+  await db.transaction(tx=>store.finish(tx,retryClaim,{status:'RETRY',failureCode:'RULES_TEMPORARILY_UNAVAILABLE',delaySeconds:3600}));
+  const retryInput={expectedGeneration:1,expectedAttempts:retryClaim.attempts};
+  await assert.rejects(rules.retryDispatch({...target,actorId:'reader',occurrenceId:retryClaim.id,input:retryInput}),{status:403});
+  const queued=await rules.retryDispatch({...target,occurrenceId:retryClaim.id,input:retryInput});
+  assert.equal(queued.queued,true);
+  const audit=(await rules.listDispatch({...target,state:'ATTENTION'})).occurrences.find(row=>row.id===retryClaim.id);
+  assert.equal(audit.actions[0].action,'RETRY_NOW');
+  assert.equal(audit.actions[0].actorId,'admin');
+  assert.equal((await rules.tick()).processed,1);
+  assert.equal((await rules.listDispatch(target)).occurrences.find(row=>row.id===retryClaim.id).status,'SUCCEEDED');
+  await sync('s1','rs22-terminal-failure');
+  const failClaim=await db.transaction(tx=>store.claim(tx));
+  await db.transaction(tx=>store.finish(tx,failClaim,{status:'FAILED',failureCode:'RULES_DISPATCH_INELIGIBLE'}));
+  assert.equal((await rules.escalateOnce()).status,'DELIVERED');
+  const deliveredNotice=(await pool.request().input('rule',sql.VarChar(50),target.ruleId).query("SELECT Id,RecipientId,Message FROM dbo.Notifications WHERE ReferenceModel='RulesetFailure' AND ReferenceId=@rule")).recordset;
+  assert.equal(deliveredNotice.length,1);assert.equal(deliveredNotice[0].RecipientId,'admin');
+  await pool.request().input('id',sql.VarChar(50),deliveredNotice[0].Id).query('DELETE dbo.Notifications WHERE Id=@id');
+  assert.equal((await rules.escalateOnce()).processed,false);
+  assert.equal((await rules.listDispatch(target)).occurrences.find(row=>row.id===failClaim.id).escalationStatus,'DELIVERED');
+
   // Enroll just before a known slot, then let the worker use the real SQL clock.
   // This exercises late admission inside grace without changing persisted rows or sleeping.
   const utcCalendar = await calendars.create({ actorId: 'admin', requestId: 'dispatch-calendar', expectedRevision: 0,
