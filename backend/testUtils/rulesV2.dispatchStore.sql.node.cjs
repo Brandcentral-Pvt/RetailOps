@@ -83,6 +83,37 @@ test('RS06 SQL queue fences concurrent workers, replays committed syncs, and clo
     assert.equal(await event('sync'),false);
     assert.equal(await next(),null);
 
+    await event('temporary-failure');
+    const originalRetry=await next();
+    const failedRun=await bindRun(originalRetry);
+    await tx(t=>canonical.endFailure(t,failedRun.id,failedRun.token,{code:'RULES_TEMPORARILY_UNAVAILABLE',retryable:true}));
+    await tx(t=>store.finish(t,originalRetry,{status:'RETRY',runId:failedRun.id,failureCode:'RULES_TEMPORARILY_UNAVAILABLE',delaySeconds:3600}));
+    const retryHistory=await tx(t=>store.listOccurrences(t,'r',1,100,'ATTENTION'));
+    assert.equal(retryHistory.pagination.total,1);
+    assert.equal(retryHistory.occurrences[0].retryEligible,true);
+    assert.equal(await next(),null);
+    const retryCommand={ruleId:'r',occurrenceId:originalRetry.id,expectedGeneration:1,expectedAttempts:1};
+    await assert.rejects(tx(t=>store.expediteRetry(t,{...retryCommand,expectedAttempts:2})),{code:'RULES_DISPATCH_CONFLICT'});
+    await assert.rejects(tx(t=>store.expediteRetry(t,{...retryCommand,expectedGeneration:2})),{code:'RULES_DISPATCH_CONFLICT'});
+    const expedited=await tx(t=>store.expediteRetry(t,retryCommand));
+    assert.equal(expedited.queued,true);
+    assert.equal((await tx(t=>store.expediteRetry(t,retryCommand))).availableAtUtc,expedited.availableAtUtc);
+    const same=await next();
+    assert.equal(same.id,originalRetry.id);
+    assert.equal(same.requestId,originalRetry.requestId);
+    assert.equal(same.runId,failedRun.id);
+    assert.equal(same.attempts,2);
+    await assert.rejects(tx(t=>store.expediteRetry(t,retryCommand)),{code:'RULES_DISPATCH_CONFLICT'});
+    await tx(async t=>{
+      await store.fence(t,same);
+      const reclaimed=await canonical.reclaim(t,failedRun.id,randomUUID());
+      assert.equal(reclaimed.attempts,2);
+      await canonical.complete(t,reclaimed.id,reclaimed.token,{metadata:{source:'STORED_CATALOG'},items:[]});
+      assert.equal(await store.finish(t,same,{status:'SUCCEEDED',runId:reclaimed.id}),true);
+    });
+    assert.equal((await tx(t=>store.listOccurrences(t,'r',1,100,'ATTENTION'))).pagination.total,0);
+    await assert.rejects(tx(t=>store.expediteRetry(t,retryCommand)),{code:'RULES_DISPATCH_CONFLICT'});
+
     await event('crash-after-attach');
     const interrupted = await next();
     const abandoned = await bindRun(interrupted);
