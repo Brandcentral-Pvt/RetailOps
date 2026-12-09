@@ -31,10 +31,10 @@ function makeRepository({sql,db,authorize,portfolio,allowedSources}){
   await req(tx,id).input('version',sql.Int,n).input('name',sql.NVarChar(120),config.name).input('config',sql.NVarChar(sql.MAX),JSON.stringify(config)).input('hash',sql.Char(64),l.hash(config)).input('actor',sql.VarChar(50),actor).query('INSERT dbo.RulesV2Versions(RuleId,Version,Name,ConfigJson,ConfigHash,CreatedBy) VALUES(@id,@version,@name,@config,@hash,@actor)');
  }
  function mutate(args){return db.transaction(tx=>mutateInTransaction(tx,args));}
- async function mutateInTransaction(tx,{actorId,ruleId,kind,input}){
+ async function mutateInTransaction(tx,{actorId,ruleId,kind,input,authoring=false}){
   const cmd=l.command(input,kind),digest=l.hash({kind,ruleId:ruleId??null,...cmd});
    const user=await authorize(tx,actorId,true);await ready(tx);
-   if(cmd.config)await portfolio(tx,user,cmd.config,true);
+   if(cmd.config)await portfolio(tx,user,cmd.config,true,{authoring});
    const prior=(await tx.request().input('actor',sql.VarChar(50),user.Id).input('request',sql.VarChar(50),cmd.requestId).query('SELECT * FROM dbo.RulesV2Receipts WITH(UPDLOCK,HOLDLOCK) WHERE ActorId=@actor AND RequestId=@request')).recordset[0];
    if(prior){if(prior.PayloadHash!==digest)throw l.conflict('Request identity already used for another operation.');await load(tx,user,prior.RuleId);return {...JSON.parse(prior.ResultJson),replayed:true};}
    let id=ruleId,next;
