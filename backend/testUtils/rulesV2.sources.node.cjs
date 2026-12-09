@@ -34,6 +34,7 @@ function serviceFixture({ permissions = grants, role = 'admin', sellers = [selle
           queries.push({ statement, parameters });
           if (statement.includes('FROM dbo.Users U')) return { recordset: [identity] };
           if (statement.includes('s.IsActive FROM dbo.Sellers s WITH')) return { recordset: sellers };
+          if (statement.includes('SELECT s.Id FROM dbo.Sellers s WITH')) return {recordset:sellers.filter(s=>s.IsActive&&s.Marketplace==='amazon.in').map(s=>({Id:s.Id}))};
           const top = statement.match(/SELECT TOP \((\d+)\)/)?.[1];
           if (top && [500,50001].includes(Number(top))) {
             return {recordset:rows.slice(0,Number(top)).map(row=>({...row}))};
@@ -215,7 +216,7 @@ test('combined report and task sources require each component grant and keep exi
     const available=await permitted.service.schema({actorId:'u'});
     const combined=available.sources.find(s=>s.key===source);
     assert.deepEqual(combined.componentSources,['AMAZON_CATALOG',component]);
-    assert.deepEqual(combined.actions,['REPORT','CREATE_TASK']);
+    assert.deepEqual(combined.actions,['REPORT','CREATE_TASK','SEND_ALERT']);
     assert.deepEqual(combined.taskProfiles,source==='CATALOG_INVENTORY'?['MANAGEMENT_REQUEST','OOS_REPLENISHMENT']:['MANAGEMENT_REQUEST']);
     assert.equal(Object.hasOwn(combined,'query'),false);
     assert.ok(available.sources.some(s=>s.key==='CATALOG_QUALITY'));
@@ -236,7 +237,7 @@ test('combined report and task sources require each component grant and keep exi
     await assert.rejects(noSource.service.preview({actorId:'u',input:task}),{status:403});
     await assert.rejects(noSource.service.listOptions({actorId:'u',kind:'templates',query:{source}}),{status:403});
     assert.equal(noSource.queries.some(q=>/SELECT TOP \((500|50001)\)/.test(q.statement)),false);
-    assert.throws(()=>normalize({...input,action:'SEND_ALERT'}),{status:400});
+    assert.equal(normalize({...input,action:'SEND_ALERT'}).action,'SEND_ALERT');
     assert.throws(()=>normalize({...input,componentSources:['AMAZON_CATALOG',component]}),{status:400});
   }
 });
@@ -276,4 +277,39 @@ test('three-source contracts require the union of component grants and disclose 
     condition:{mode:'ALL',children:[{field:'brandQuantity',operator:'ne',valueField:'vcQuantity'},{field:'qualityScore',operator:'lt',value:70}]}});
   assert.deepEqual(inventoryQuality.snapshot,{maxAgeDays:1});
   assert.throws(()=>normalize({...inventoryQuality,window:{days:7}}),{status:400});
+});
+
+test('advanced alert definitions remain versioned, typed and free of arbitrary recipients',()=>{
+ const {sellerIds,...base}=stock;
+ const alert={severity:'CRITICAL',minimumMatches:2,cooldownMinutes:60};
+ const config=normalize({...base,action:'SEND_ALERT',sellerScope:'ALL_ASSIGNED',alert});
+ assert.deepEqual(config.alert,alert);
+ assert.equal(Object.hasOwn(config,'sellerIds'),false);
+ assert.deepEqual(decode({ConfigJson:JSON.stringify(config),Name:config.name,ConfigHash:hash(config)}),config);
+ for(const bad of [
+  {...alert,severity:'URGENT'},{...alert,minimumMatches:0},{...alert,minimumMatches:50001},{...alert,cooldownMinutes:-1},
+  {...alert,cooldownMinutes:10081},{...alert,recipientId:'worker'},{...alert,notifyTaskTeam:true},{...alert,message:'custom'},
+  {...alert,minimumMatches:'2'}
+ ])assert.throws(()=>normalize({...config,alert:bad}),{status:400});
+ assert.throws(()=>normalize({...config,action:'REPORT'}),{status:400});
+ assert.throws(()=>normalize({...config,sellerIds:['s1']}),{status:400});
+ const task={...config,action:'CREATE_TASK',task:{templateVersionId:'v1',notifyOnMatch:true},alert:{...alert,notifyTaskTeam:true}};
+ assert.deepEqual(normalize(task).alert,task.alert);
+ assert.throws(()=>normalize({...task,task:{templateVersionId:'v1'}}),{status:400});
+ const legacy=normalize({...stock,action:'SEND_ALERT'});
+ assert.equal(Object.hasOwn(legacy,'alert'),false);
+});
+test('all-seller standalone alert preview checks every supported seller without task admission',async()=>{
+ const {sellerIds,...base}=stock;
+ const input={...base,sellerScope:'ALL_ASSIGNED',action:'SEND_ALERT',source:'CATALOG_GMS',window:{days:7},
+  condition:{mode:'ALL',children:[stock.condition,{field:'gmsOrderedUnits',operator:'gt',value:0}]},
+  alert:{severity:'WARNING',minimumMatches:1,cooldownMinutes:60}};
+ const fixture=serviceFixture({permissions:[...grants,'rules_manage','gms_tracker_view'],sellers:[seller,{Id:'s2',Marketplace:'amazon.in',IsActive:true},{Id:'paused',Marketplace:'amazon.in',IsActive:false},{Id:'other',Marketplace:'ajio',IsActive:true}],
+  rows:[{catalogId:'c1',sellerId:'s1',stock:0},{catalogId:'c2',sellerId:'s2',stock:0}],evidence:[{catalogId:'c1',gmsOrderedUnits:1},{catalogId:'c2',gmsOrderedUnits:2}]});
+ const result=await fixture.service.preview({actorId:'u',input,coverage:'full',authoring:true});
+ assert.equal(result.matched,2);assert.deepEqual(result.alertScope,{sellerCount:2});
+ assert.equal(Object.hasOwn(result,'taskRouting'),false);
+ assert.equal(fixture.queries.some(q=>q.statement.includes('PemsTaskTemplateVersions')),false);
+ assert.ok(fixture.queries.some(q=>q.parameters.ids==='["s1","s2"]'));
+ await assert.rejects(serviceFixture({permissions:[...grants,'rules_manage']}).service.preview({actorId:'u',input}),{status:403});
 });

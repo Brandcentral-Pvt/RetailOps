@@ -21,7 +21,7 @@ const names = [
   '141_tasks_activity_updates', '142_tasks_guided_results', '143_tasks_private_evidence',
   '144_tasks_scope_routing', '145_tasks_attention', '149_rules_v2_lifecycle', '150_rules_v2_execution',
   '151_rules_v2_tasks', '152_rules_v2_dispatch', '153_rules_v2_legacy_cutover',
-  '154_seller_task_owner','155_rules_v2_ongoing_dispatch','156_rules_v2_alert_actions','157_rules_v2_run_capacity','158_tasks_r18_ongoing_rules','159_tasks_r18_all_seller_rules',
+  '154_seller_task_owner','155_rules_v2_ongoing_dispatch','156_rules_v2_alert_actions','157_rules_v2_run_capacity','158_tasks_r18_ongoing_rules','159_tasks_r18_all_seller_rules','160_rules_v2_advanced_alerts',
 ];
 
 function definition(calendarId) {
@@ -710,6 +710,108 @@ async function verifyAllSellerWorkflow({deps,draft,calendar,query,rules,priceVer
  assert.equal((await schedules.detail({...manager,planId:plan.id})).state,'STOPPED');
 }
 
+async function verifyAdvancedAlerts({rules,draft,query,pool,sql,activeRule,schedule}){
+  const actorId='admin';
+  const make=async(config,suffix)=>{
+    const created=await rules.mutate({actorId,kind:'CREATE',authoring:true,input:{requestId:'rs21-create-'+suffix,expectedRevision:0,config}});
+    for(const [kind,expectedRevision] of [['PUBLISH',1],['ACTIVATE',2]])await rules.mutate({actorId,ruleId:created.id,kind,
+      input:{requestId:'rs21-'+suffix+'-'+kind,expectedRevision}});
+    return created.id;
+  };
+  const execute=(ruleId,requestId)=>rules.execute({actorId,ruleId,input:{requestId,expectedRevision:3,expectedVersion:1}});
+  const receipts=async(runId)=>(await pool.request().input('id',sql.VarChar(50),runId).query(
+    'SELECT RecipientId recipientId,RecipientKind kind,Status status,NotificationId notificationId FROM dbo.RulesV2AlertDeliveries WHERE RunId=@id ORDER BY RecipientKind,RecipientId')).recordset;
+  const inbox=async(id)=>(await pool.request().input('id',sql.VarChar(50),id).query(
+    'SELECT Id,RecipientId,Type,ReferenceModel,ReferenceId,Message FROM dbo.Notifications WHERE Id=@id')).recordset[0];
+  const count=async()=>(await query('SELECT COUNT(*) n FROM dbo.PemsTaskInstances')).recordset[0].n;
+  const before=await count();
+  // This active seller has no owner. Alert-only rules still evaluate it.
+  await query("INSERT dbo.Asins(Id,SellerId,AsinCode,Sku,Brand,Status,SellerPauseOwned,StockLevel) VALUES('rs21-unowned-product','rs201-unowned','B000000099','rs21-sku','Brand','Active',0,0);INSERT dbo.GmsDailyPerformance([Date],Asin,SellerId,StoreCode,OrderedUnits) VALUES('2024-03-01','B000000099','rs201-unowned','IN',7)");
+  const config={name:'RS21 portfolio demand alert',source:'CATALOG_GMS',sellerScope:'ALL_ASSIGNED',action:'SEND_ALERT',
+    window:{days:1,endDate:'2024-03-01'},condition:{mode:'ALL',children:[
+      {field:'stock',operator:'eq',value:0},{field:'gmsOrderedUnits',operator:'gt',value:0}]},
+    alert:{severity:'CRITICAL',minimumMatches:1,cooldownMinutes:60}};
+  const preview=await rules.preview({actorId,input:config,coverage:'full',authoring:true});
+  assert.ok(preview.sample.some(row=>row.sellerId==='rs201-unowned'));
+  assert.equal(Object.hasOwn(preview,'taskRouting'),false);
+  const id=await make(config,'portfolio');
+  const first=await execute(id,'rs21-alert-first');
+  assert.equal(first.status,'SUCCEEDED',first.failureCode);
+  assert.equal(first.metadata.alert.status,'CREATED');
+  assert.ok(first.metadata.scopeSellerIds.includes('rs201-unowned'));
+  assert.equal(first.metadata.alert.severity,'CRITICAL');
+  assert.deepEqual(await receipts(first.id),[{recipientId:'admin',kind:'RUN_ACTOR',status:'CREATED',notificationId:first.id}]);
+  const notice=await inbox(first.id);
+  assert.equal(notice.Type,'RULESET_CRITICAL');assert.equal(notice.ReferenceId,id);
+  assert.equal(notice.RecipientId,'admin');
+  assert.ok(!notice.Message.includes('B000000099'));
+  assert.equal((await execute(id,'rs21-alert-first')).id,first.id);
+  assert.equal(await count(),before);
+  // Dismissal does not erase the cooldown history or allow another alert.
+  await pool.request().input('id',sql.VarChar(50),first.id).query('DELETE dbo.Notifications WHERE Id=@id');
+  const again=await execute(id,'rs21-alert-repeat');
+  assert.equal(again.status,'SUCCEEDED',again.failureCode);
+  assert.equal(again.metadata.alert.status,'COOLDOWN');
+  assert.deepEqual(await receipts(again.id),[{recipientId:'admin',kind:'RUN_ACTOR',status:'COOLDOWN',notificationId:null}]);
+  assert.equal(await inbox(again.id),undefined);
+  await assert.rejects(pool.request().input('id',sql.VarChar(50),first.id).query("UPDATE dbo.RulesV2AlertDeliveries SET Status='NO_MATCH',NotificationId=NULL WHERE RunId=@id"));
+  const belowId=await make({...config,name:'High threshold',alert:{...config.alert,minimumMatches:50000,cooldownMinutes:0}},'threshold');
+  const below=await execute(belowId,'rs21-below');
+  assert.equal(below.status,'SUCCEEDED',below.failureCode);
+  assert.equal(below.metadata.alert.status,'BELOW_THRESHOLD');
+  assert.equal(await inbox(below.id),undefined);
+  const noId=await make({...config,name:'No matches',condition:{field:'stock',operator:'eq',value:123456}},'none');
+  const none=await execute(noId,'rs21-none');
+  assert.equal(none.status,'SUCCEEDED',none.failureCode);assert.equal(none.metadata.alert.status,'NO_MATCH');
+  assert.equal((await receipts(none.id))[0].status,'NO_MATCH');
+  // New tasks notify actual assigned users, not a user selected in the rule.
+  // A high manager threshold must not hide new work from the task team.
+  const taskId=await activeRule(null,'rs21-team',{sellerScope:'ALL_ASSIGNED',task:{templateVersionId:draft.id,notifyOnMatch:true},
+    alert:{severity:'WARNING',minimumMatches:50000,cooldownMinutes:60,notifyTaskTeam:true}});
+  const taskRun=await execute(taskId,'rs21-task-first');
+  assert.equal(taskRun.status,'SUCCEEDED',taskRun.failureCode);
+  assert.equal(taskRun.metadata.alert.status,'BELOW_THRESHOLD');
+  const items=(await rules.getRunItems({actorId,ruleId:taskId,runId:taskRun.id,limit:100})).items.filter(x=>x.taskDisposition==='CREATED');
+  assert.ok(items.length>0);
+  const taskRows=(await pool.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify([...new Set(items.map(x=>x.taskId))])).query(
+    'SELECT AssignedTo,ReviewerId FROM dbo.PemsTaskInstances WHERE Id IN(SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@ids))')).recordset;
+  const expected=new Set(taskRows.flatMap(t=>['TASK_ASSIGNEE:'+t.AssignedTo,'TASK_REVIEWER:'+t.ReviewerId]));
+  const delivered=(await receipts(taskRun.id)).filter(x=>x.kind!=='RUN_ACTOR');
+  assert.deepEqual(new Set(delivered.map(x=>x.kind+':'+x.recipientId)),expected);
+  assert.equal(delivered.length,expected.size);
+  assert.equal(taskRun.metadata.alert.taskAssigneeNotifications,new Set(taskRows.map(x=>x.AssignedTo)).size);
+  assert.equal(taskRun.metadata.alert.taskReviewerNotifications,new Set(taskRows.map(x=>x.ReviewerId)).size);
+  for(const row of delivered){
+    const n=await inbox(row.notificationId);
+    assert.equal(n.RecipientId,row.recipientId);assert.equal(n.ReferenceModel,'RulesetTaskV2');assert.equal(n.ReferenceId,taskRun.id);
+    assert.equal(n.Type,row.kind==='TASK_ASSIGNEE'?'RULESET_TASK_ASSIGNED':'RULESET_TASK_REVIEWER');
+  }
+  const replay=await execute(taskId,'rs21-task-repeat');
+  assert.equal(replay.status,'SUCCEEDED',replay.failureCode);
+  assert.equal(replay.metadata.alert.taskAssigneeNotifications,0);
+  assert.equal(replay.metadata.alert.taskReviewerNotifications,0);
+  assert.equal((await receipts(replay.id)).length,1);
+  const scheduledId=await make({...config,name:'Ongoing portfolio alert',alert:{...config.alert,cooldownMinutes:0}},'scheduled');
+  const trigger={...schedule.trigger};delete trigger.endDate;
+  const target={actorId,ruleId:scheduledId};
+  const binding=await schedule.scheduler.setDispatch({...target,input:{expectedRevision:3,expectedVersion:1,expectedGeneration:0,trigger}});
+  try{
+    assert.equal(Object.hasOwn(binding.config,'endDate'),false);
+    await rules.tick();
+    const occurrence=(await rules.listDispatch({...target,limit:100})).occurrences.find(o=>o.status==='SUCCEEDED');
+    assert.ok(occurrence,'ongoing all-seller alert must execute through the existing dispatcher');
+    const scheduled=await rules.getRun({...target,runId:occurrence.runId});
+    assert.equal(scheduled.metadata.alert.status,'CREATED');assert.ok(scheduled.metadata.scopeSellerIds.includes('rs201-unowned'));
+  }finally{await rules.stopDispatch({...target,input:{expectedGeneration:binding.generation}});}
+  // Failure after delivery insertion must roll back BOTH inbox and ledger.
+  const rollbackId=await make({...config,name:'Rollback alert',alert:{...config.alert,cooldownMinutes:0}},'rollback');
+  await query("CREATE TRIGGER dbo.TR_TestAdvancedAlertRollback ON dbo.RulesV2RunItems AFTER INSERT AS THROW 54158,'Test advanced alert rollback',1;");
+  try{
+    const failed=await execute(rollbackId,'rs21-rollback');
+    assert.equal(failed.status,'FAILED');assert.deepEqual(await receipts(failed.id),[]);assert.equal(await inbox(failed.id),undefined);
+  }finally{await query('DROP TRIGGER dbo.TR_TestAdvancedAlertRollback');}
+}
+
 test('manual and scheduled rules create exact catalog tasks for selected sellers and current employee groups', {
   skip: process.env.ADS_SQL_SMOKE !== '1', timeout: 240000,
 }, async () => {
@@ -941,6 +1043,7 @@ test('manual and scheduled rules create exact catalog tasks for selected sellers
       await verifySpecialistRules({rules,deps,studio,calendar,priceVersion,activeRule,query,pool,sql,workspace});
       await verifyOngoingWorkflow({deps,draft,calendar,query,permissions});
       await verifyAllSellerWorkflow({deps,draft,calendar,query,rules,priceVersion});
+      await verifyAdvancedAlerts({rules,draft,query,pool,sql,activeRule,schedule});
     }
     if(process.env.RULES_LARGE_SQL_SMOKE==='1'){
       const executionPool=await new sql.ConnectionPool({...config,database,requestTimeout:25000,pool:{min:0,max:2,acquireTimeoutMillis:5000}}).connect();

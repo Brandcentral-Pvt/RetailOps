@@ -53,7 +53,7 @@ async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields, pr
   const evidenceAdapters = combined ? adapter.componentSources.filter(key => key !== catalog.key).map(key => byKey.get(key)) : isCatalog ? [] : [adapter];
   const pinPricing=config.source==='ACCOUNTING_PRICING'&&config.action==='CREATE_TASK'&&config.task?.templateVersionId===config.baselineVersionId;
   if (adapter.actions && !adapter.actions.includes(config.action)) {
-    throw Object.assign(new Error('Choose a supported action for this combined source (report or employee task).'), {status:400,code:'RULES_INVALID'});
+    throw Object.assign(new Error('Choose a supported action for this combined source.'), {status:400,code:'RULES_INVALID'});
   }
   if (combined && config.buyBox) {
     throw Object.assign(new Error('Combined task rules require an approved management request template.'), {status:400,code:'RULES_INVALID'});
@@ -79,7 +79,7 @@ async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields, pr
       SELECT TOP (${limit}) ${columns.join(', ')}
       ${scope} ORDER BY a.SellerId, a.Id;`)).recordset;
   if (!sampledPreview && rows.length > MAX) throw Object.assign(new Error(
-    'The rule exceeds the 50,000 candidate-row limit. Split the seller selection before running it.'),
+    config.sellerScope==='ALL_ASSIGNED'?'The rule exceeds the 50,000 candidate-row limit. Review portfolio processing capacity; all-seller scope must not be narrowed silently.':'The rule exceeds the 50,000 candidate-row limit. Split the seller selection before running it.'),
     {status:400,code:'RULES_PORTFOLIO_LIMIT',limit:MAX});
   const byId = new Map();
   for (const row of rows) {

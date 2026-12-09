@@ -1403,6 +1403,7 @@ const api = {
     },
   },
   notificationApi: {
+    getUnreadCount: () => api.get('/notifications/unread-count'),
     getNotifications: async (params = {}) => {
       return api.get('/notifications', params);
     },

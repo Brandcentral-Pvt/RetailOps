@@ -25,7 +25,7 @@ const v2run=fn=>async(req,res)=>{
   }
 };
 function assertAllSellerTask(config){
- if(config?.action==='CREATE_TASK'&&(config.sellerScope!=='ALL_ASSIGNED'||Object.hasOwn(config,'sellerIds')))throw require('../services/rulesV2/contract').invalid('Automatic task rules must cover all assigned sellers. Seller ownership is resolved at run time.');
+ if(['CREATE_TASK','SEND_ALERT'].includes(config?.action)&&(config.sellerScope!=='ALL_ASSIGNED'||Object.hasOwn(config,'sellerIds')))throw require('../services/rulesV2/contract').invalid('Automatic task and alert rules must cover all assigned sellers. Seller scope is resolved at run time.');
  return config;
 }
 router.get('/rulesets-v2/schema',authenticate,requirePermission('rules_view'),v2run((req,actorId)=>v2.schema({actorId})));

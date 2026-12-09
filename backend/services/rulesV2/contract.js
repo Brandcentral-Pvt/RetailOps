@@ -8,7 +8,7 @@ const operators = Object.freeze({
   number: ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'between', 'missing', 'present'],
   enum: ['eq', 'ne'],
 });
-const { actions, taskOptions } = require('./actions');
+const { actions, taskOptions, alertOptions } = require('./actions');
 const metricOperators = new Set(['eq','ne','gt','gte','lt','lte']);
 function metricPair(fields, left, right, operator) {
   return typeof right === 'string' && right !== left && metricOperators.has(operator) &&
@@ -85,12 +85,13 @@ function condition(node, fields, depth, state) {
 function normalize(raw) {
   const source = byKey.get(raw?.source);
   if (!source || !actions.includes(raw.action)) throw invalid('Unsupported source or action.');
-  if (source.actions && !source.actions.includes(raw.action)) throw invalid('Choose a supported action for this combined source (report or employee task).');
+  if (source.actions && !source.actions.includes(raw.action)) throw invalid('Choose a supported action for this combined source.');
   const keys = ['name', 'source', 'condition', 'action'];
   if (source.temporal === 'window') keys.push('window');
   if (source.temporal === 'snapshot') keys.push('snapshot');
   if (source.key === 'ACCOUNTING_PRICING') keys.push('baselineVersionId');
-  if (raw.action === 'CREATE_TASK') keys.push('task', 'sellerScope');
+  if (raw.action === 'CREATE_TASK') keys.push('task', 'sellerScope', 'alert');
+  if (raw.action === 'SEND_ALERT') keys.push('sellerScope','alert');
   // sellerIds is optional when sellerScope is ALL_ASSIGNED (backward-compatible configs)
   if (!Object.hasOwn(raw, 'sellerScope')) keys.push('sellerIds');
   exact(raw, keys);
@@ -106,7 +107,7 @@ function normalize(raw) {
   }
   // Explicit seller rules keep the original serialized property order and version hash.
   return { name: text(raw.name, 120), source: raw.source, ...scope,
-    condition: condition(raw.condition, source.fields, 0, { count: 0 }), action: raw.action, ...options(source, raw, id, exact), ...taskOptions(raw.action, raw.task, id) };
+    condition: condition(raw.condition, source.fields, 0, { count: 0 }), action: raw.action, ...options(source, raw, id, exact), ...taskOptions(raw.action, raw.task, id), ...alertOptions(raw.action,raw.task,raw.alert) };
 }
 
 function evaluate(node, row, fields = catalog.fields) {
