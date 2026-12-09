@@ -1,16 +1,16 @@
 # Task workflow demo work areas
 
-## Access
-Open Tasks / Operations Center / Workflows and select **Preview work area** on an authorized workflow card. Each specialist workspace also exposes preview links before a task is opened. Shared routes expose their exact profile variants separately. The back link returns to `/tasks/operations?view=workflows`.
+Open Tasks / Operations Center / Workflows and choose **Preview work area**. All fourteen canonical profiles now mount the exact specialist TaskDetailWork renderer used by production task details, through the shared taskWorkRenderers registry. The generic sample table from the first demo release is no longer rendered.
 
-## Scope
-All fourteen canonical profiles have distinct synthetic work-area examples. The preview uses the existing task-detail visual vocabulary and shared task table. It demonstrates workflow-specific records, status counts, search, filters, record inspection, sample action/evidence, and independent-review expectations. It is an illustrative read-only preview, not the live specialist task renderer or a simulated provider connection.
+The existing filters, table columns, selection, action buttons, details, forms, tabs, and specialist work controls are supplied by the existing live components. Synthetic API response fixtures cover Buy Box, stock, ASP, support, seller communication, DF, PO, management, manual/bulk listing, Top ASIN, GMS analysis and both reports. The employee-work scenario is already in progress so users can see how they would perform the work. The review guidance describes what an independent reviewer checks.
 
-- Demo identifiers are not real ASINs, seller IDs, order IDs or task IDs. Financial figures and evidence are invented.
-- No task, evidence, rule, assignment, report, order, case or marketplace request is created by the preview. The live workspace is not mounted while a valid demo route is open.
-- The existing workflow directory is server scoped. Direct preview URLs additionally respect current client task and source permissions and exact workspace/profile identity. Mixed preview/live task query parameters and ambiguous preview keys fail closed. Actual live task access continues to be authorized by the existing backend.
-- Data and interactions are browser-local, with no persisted demo records and no background polling initiated by the demo. The fixture module is lazy-loaded only for previews. A disabled live workflow can still be explored as a demo; this does not imply release readiness.
-- Opening the real workspace uses the existing permission-checked route. No production task services or database schema are changed.
+## Isolation
+- A preview is a separate component branch and never mounts the actual specialist assignment page or a live task detail loader. The current route still rejects an invalid profile, a mixed live task ID or a missing grant.
+- The scoped WorkflowApiContext supplies a browser-local transport. In ordinary live work it supplies the existing production transport. All specialist components and their nested work drawers use the scope. No global fetch interception, shared API mutation, fake authentication, backend demo task or database seed is used.
+- The demo transport accepts only its exact sample task ID. Unknown methods fail closed and never fall back to the network. Actual submission, approval, capture, evidence upload, real provider verification and delivery are intentionally unavailable.
+- Supported work-note, resolution, ASP, inventory, conversation, selected shipment/PO milestones, listing follow-up/processing, report composition and wallet-observation updates affect only the current memory session. Reset or close discards them. A synthetic observation is not a certified outcome.
+- Buy Box search, all filter controls, checkboxes and local CSV/JSON/XLSX downloads use the same demo population. The workbook is clearly marked demo-only and bulk apply is not simulated.
+- Demo details suppress external Amazon/Inventory links. Drawers carry a demo warning. Do not input real customer/seller records. The shared task table keeps current responsive behavior.
 
-## Validation
-Native tests compare all profile keys, routes, priorities and ordinary source permissions with the canonical backend registry and validate every fixture row. Browser tests cover all fourteen exact variants, directory navigation, local filtering and inspection, invalid or restricted direct URLs, disabled workspace previews, and absence of specialist requests or task mutations in demo mode. Run `npm run test:tasks-consolidation` and the existing Tasks R19 clean UI acceptance workflow before merging.
+## Release
+No migrations or environment changes. Run the native workflowDemo tests and existing Tasks R19 Playwright acceptance, which now asserts the actual specialist controls, local Buy Box resolution and export, reset, restricted URLs and absence of specialist API requests. Full live work behavior continues to be covered by the existing specialist regression suites.

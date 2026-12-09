@@ -7,7 +7,6 @@ const refuse=(message='This action is not available in demo mode. No live operat
 const now=()=>new Date().toISOString();
 const copy=value=>structuredClone(value);
 const ok=data=>({success:true,data:copy(data)});
-const present=(v,fallback='')=>v??fallback;
 const mapFilter=(value,expected)=>!expected||(expected==='NOT_RECORDED'?!value:value===expected);
 function buyBoxFilter(items,filters={}){
  const {sellerId,search,outcome,cause,disposition,proofStatus,stock,actionRequired}=filters;
@@ -190,11 +189,12 @@ export function makeWorkflowDemoApi(profileKey){
    methods.r4HandoffPeople=id=>{guard(id);return ok({people:[{id:'demo-supervisor',name:'Demo Supervisor',role:'Supervisor'}]});};
  }
  // Never return a live method when a specialist adds a new capability.
- return new Proxy(Object.freeze(methods),{
+ const transport=Object.freeze(Object.fromEntries(Object.entries(methods).map(([key,fn])=>[key,async(...args)=>fn(...args)])));
+ return new Proxy(transport,{
    get(target,key){
      if(typeof key!=='string'||key==='then')return undefined;
      if(!Object.hasOwn(target,key))return async()=>{throw refuse();};
-     return async(...args)=>target[key](...args);
+     return target[key];
    }
  });
 }
