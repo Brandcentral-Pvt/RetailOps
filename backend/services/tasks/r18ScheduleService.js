@@ -4,6 +4,7 @@ const contracts=require('./canonicalContracts');
 const planner=require('./r4CalendarPlanner');
 const rules=require('./r18SchedulePolicy');
 const automation=require('./taskAutomationPolicy');
+const portfolioRules=require('./portfolioScheduleService');
 const {issue,requestIdentity}=require('./r18AdmissionContext');
 const {assertAssignmentRouting}=require('./assignmentRouting');
 const r25Scope=require('./r25Scope');
@@ -46,6 +47,7 @@ function makeSchedules(deps){
   if(!p)throw invalid('Unknown workflow profile.');
   return p;
  }
+ const portfolio=portfolioRules.makePortfolioSchedules({db,sql,security,access,administrator,readVersion,readCalendar,activeProfile,adapter,runtime,clock});
  function activeProfile(profile){if(env[profile.flag]!=='true')throw conflict('Specialist workflow is disabled.');}
  function gate(){if(!isEnabled())throw error('TASKS_R18_DISABLED','Recurring dispatch is disabled.',409);}
  async function schema(tx){
@@ -119,6 +121,7 @@ function makeSchedules(deps){
   const result=rules.buildPlan({input:p,definition:v.definition,templateId:v.row.TemplateId,calendar,now:clock()});
   await peopleAndSellers(tx,manager,p,v.profile);
   if(p.taskRule&&v.profile.phase==='R7')await automation.assertAspSource(tx,sql,p,clock());
+  if(!p.teamId)await portfolioRules.assertNoPortfolioOverlap(tx,sql,v.profile.profileKey);
   await automation.assertNoRuleOverlap(tx,sql,{profileKey:v.profile.profileKey,config:result.config,slots:result.slots});
   const identity={templateId:v.row.TemplateId,profileKey:v.profile.profileKey,definitionHash:v.row.DefinitionHash,calendarHash:calendar.hash,config:result.config,slots:result.slots,...(result.plannedThrough&&{plannedThrough:result.plannedThrough})};
   return {...identity,previewHash:contracts.hash(identity)};
@@ -129,15 +132,17 @@ function makeSchedules(deps){
    if(!isEnabled())return {enabled:false,automaticAdmission:false,liveProviderCertified:false};
    await schema(tx);
    const control=await runtime.currentState({transaction:tx,force:true});
-   return {enabled:true,automaticAdmission:control.mode==='OPEN',ongoingSupported:await rollingReady(tx),runtimeMode:control.mode,epoch:control.epoch,liveProviderCertified:false,profiles:profiles.map(p=>({profileKey:p.profileKey,label:p.label,enabled:env[p.flag]==='true'}))};
+   return {enabled:true,automaticAdmission:control.mode==='OPEN',ongoingSupported:await rollingReady(tx),portfolioSupported:await portfolioRules.ready(tx),runtimeMode:control.mode,epoch:control.epoch,liveProviderCertified:false,profiles:profiles.map(p=>({profileKey:p.profileKey,label:p.label,enabled:env[p.flag]==='true'}))};
   });
  }
  async function preview({actorId,input}){
   gate();
+  if(input?.sellerScope==='ALL_ASSIGNED')return portfolio.preview({actorId,input});
   return db.transaction(async tx=>{await schema(tx);const manager=await administrator(tx,actorId);return prepare(tx,manager,input);});
  }
  async function create({actorId,requestId,expectedRevision,input,previewHash}){
   gate();
+  if(input?.sellerScope==='ALL_ASSIGNED')return portfolio.create({actorId,requestId,expectedRevision,input,previewHash});
   const cmd=contracts.command({requestId,expectedRevision});
   if(expectedRevision!==0||typeof previewHash!=='string'||!/^[a-f0-9]{64}$/.test(previewHash))throw invalid('Exact schedule preview and new command revision required.');
   return db.transaction(async tx=>{
@@ -187,7 +192,9 @@ function makeSchedules(deps){
   if(contracts.hash(p)!==row.ConfigHash||p.versionId!==row.VersionId||p.assigneeId!==row.AssigneeId||p.reviewerId!==row.ReviewerId||p.calendarId!==row.CalendarId||p.calendarRevision!==row.CalendarRevision)throw conflict('Schedule approval integrity check failed.');
   return p;
  }
- async function list({actorId,page=1,limit=25}){
+ async function list({actorId,page=1,limit=25,scope}){
+  if(scope==='ALL_ASSIGNED')return portfolio.list({actorId,page,limit});
+  if(scope!==undefined)throw invalid('Unsupported recurring workflow scope.');
   const p=pagination(page,limit);
   return db.transaction(async tx=>{
    await administrator(tx,actorId);await schema(tx);
@@ -204,7 +211,10 @@ function makeSchedules(deps){
    return {plans:result.recordsets[1].map(({onlyAffected,ruleTrigger,...row})=>({...row,ruleTrigger:ruleTrigger||(onlyAffected==='true'?'OPEN_OOS':'SCHEDULED')})),pagination:{page,limit,total:Number(result.recordsets[0][0].total)}};
   });
  }
- async function detail({actorId,planId,page=1,limit=90}){
+ async function detail({actorId,planId,page=1,limit,runId,workPage}){
+  if(portfolioRules.isPortfolioId(planId))return portfolio.detail({actorId,planId,page,limit:limit??25,runId,workPage});
+  if(runId!==undefined||workPage!==undefined)throw invalid('Seller receipts are only available on all-seller workflows.');
+  limit=limit??90;
   const bounds=pagination(page,limit);
   return db.transaction(async tx=>{
    await administrator(tx,actorId);await schema(tx);
@@ -218,6 +228,7 @@ function makeSchedules(deps){
   });
  }
  async function stop({actorId,planId,requestId,expectedRevision,reason}){
+  if(portfolioRules.isPortfolioId(planId))return portfolio.stop({actorId,planId,requestId,expectedRevision,reason});
   const cmd=contracts.command({requestId,expectedRevision});planId=contracts.id(planId);reason=boundedText(reason,'schedule stop reason',{min:5,max:1000});
   return db.transaction(async tx=>{
    await schema(tx);await runtime.assertAllowed('write',{transaction:tx,force:true});const manager=await administrator(tx,actorId);
@@ -350,7 +361,7 @@ function makeSchedules(deps){
    });
   }
  }
- return {status,preview,create,list,detail,stop,runOnce,refreshOngoing};
+ return {status,preview,create,list,detail,stop,runOnce,refreshOngoing,runPortfolioOnce:portfolio.runOnce};
 }
 let live;
 function service(){
@@ -363,7 +374,7 @@ function startWorker({logger=require('../../utils/logger'),intervalMs=60000}={})
  async function tick(){
   if(active||!enabled())return;
   active=true;
-  try{try{for(let i=0;i<5;i++){const result=await service().refreshOngoing();if(!result.processed)break;}}catch(e){logger.error('R18 rolling planning unavailable',{code:diagnostic(e)});}for(let i=0;i<10;i++){const result=await service().runOnce();if(!result.processed)break;}}
+  try{try{for(let i=0;i<5;i++){const result=await service().refreshOngoing();if(!result.processed)break;}}catch(e){logger.error('R18 rolling planning unavailable',{code:diagnostic(e)});}for(let i=0;i<10;i++){const result=await service().runOnce();if(!result.processed)break;}try{for(let i=0;i<30;i++){const result=await service().runPortfolioOnce();if(!result.processed)break;}}catch(e){logger.error('R18 all-seller dispatch unavailable',{code:diagnostic(e)});}}
   catch(e){logger.error('R18 recurring dispatch unavailable',{code:diagnostic(e)});}
   finally{active=false;}
  }
