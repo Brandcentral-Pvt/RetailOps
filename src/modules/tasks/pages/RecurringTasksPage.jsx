@@ -213,7 +213,7 @@ function SellerFailureQueue({onDenied,onInspect,refresh,disabled}){
    {title:'Occurrence',dataIndex:'localDate',width:120},{title:'Status',render:(_,r)=><State value={r.state==='PENDING'?'RETRY':r.state}/>,width:110},
    {title:'Reason',dataIndex:'diagnostic',render:v=>human(v)||'No diagnostic recorded',width:220},{title:'Attempts',dataIndex:'attempts',width:85},
    {title:'Next retry (IST)',dataIndex:'nextAttemptAtUtc',render:dateTime,width:185},
-   {title:'Escalation',render:(_,r)=><>{r.escalationStatus?human(r.escalationStatus):'Not recorded'}{r.escalationReason&&<div><Typography.Text type="secondary">{human(r.escalationReason)}</Typography.Text></div>}</>,width:200}
+   {title:'Escalation',render:(_,r)=><>{r.escalationStatus?human(r.escalationStatus):'Not recorded'}{r.escalationReason&&<div><Typography.Text type="secondary">{human(r.escalationReason)}</Typography.Text></div>}</>,width:200},
    {title:'Action',render:(_,r)=><Button size="small" disabled={disabled} onClick={()=>onInspect(r)}>Inspect occurrence</Button>,width:135}
   ]}/>
   {data&&<Pagination current={page} pageSize={25} total={data.pagination.total} showSizeChanger={false} onChange={setPage}/>}
