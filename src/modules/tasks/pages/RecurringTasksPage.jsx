@@ -206,12 +206,14 @@ function SellerFailureQueue({onDenied,onInspect,refresh,disabled}){
    <Field label="Workflow"><Select aria-label="Failure workflow" style={{minWidth:180}} value={profile} onChange={v=>{setProfile(v);setPage(1);}} options={[{value:'ALL',label:'All workflows'},...(data?.profiles||result?.data?.profiles||[]).map(p=>({value:p.key,label:p.label}))]}/></Field>
    <Field label="Search seller or reason"><Input.Search aria-label="Search seller failures" value={search} maxLength={120} onChange={e=>setSearch(e.target.value)} onSearch={v=>{setQuery(v.trim());setPage(1);}} enterButton="Search"/></Field></Space>
   {error&&<Alert type="error" showIcon message={error}/>}
+  {data&&data.escalationsSupported===false&&<Alert type="warning" showIcon message="Escalation storage unavailable. Review blocked sellers manually."/>}
   {data&&<Typography.Text>{data.summary.blocked} blocked · {data.summary.retry} awaiting retry · {data.summary.deferred} deferred</Typography.Text>}
   <Table rowKey={r=>r.runId+':'+r.sellerId} loading={!data&&!error} size="small" pagination={false} scroll={{x:1180}} dataSource={data?.failures||[]} locale={{emptyText:<Empty description="No seller receipts match these filters"/>}} columns={[
    {title:'Seller',dataIndex:'sellerName',width:180},{title:'Workflow',render:(_,r)=><>{r.ruleName||human(r.profileKey)}<div><Typography.Text type="secondary">{human(r.profileKey)}</Typography.Text></div></>,width:230},
    {title:'Occurrence',dataIndex:'localDate',width:120},{title:'Status',render:(_,r)=><State value={r.state==='PENDING'?'RETRY':r.state}/>,width:110},
    {title:'Reason',dataIndex:'diagnostic',render:v=>human(v)||'No diagnostic recorded',width:220},{title:'Attempts',dataIndex:'attempts',width:85},
    {title:'Next retry (IST)',dataIndex:'nextAttemptAtUtc',render:dateTime,width:185},
+   {title:'Escalation',render:(_,r)=><>{r.escalationStatus?human(r.escalationStatus):'Not recorded'}{r.escalationReason&&<div><Typography.Text type="secondary">{human(r.escalationReason)}</Typography.Text></div>}</>,width:200}
    {title:'Action',render:(_,r)=><Button size="small" disabled={disabled} onClick={()=>onInspect(r)}>Inspect occurrence</Button>,width:135}
   ]}/>
   {data&&<Pagination current={page} pageSize={25} total={data.pagination.total} showSizeChanger={false} onChange={setPage}/>}
