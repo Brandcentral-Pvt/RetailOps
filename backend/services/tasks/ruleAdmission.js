@@ -143,6 +143,18 @@ function makeRuleAdmission({ sql, manager, version, getCalendar, runtime, routes
     const { assigneeId, reviewerId } = pair;
     const atUtc = await occurrence(tx, sql, row.TemplateId, assigneeId, clock());
     const context = issueRule(tx, { ruleId, runId, versionId, sellerId, sellerIds, items }, atUtc);
+    if(['ASP_RECONCILIATION','LISTING_MANUAL','LISTING_BULK'].includes(profile.profileKey)){
+      const overlap=(await tx.request().input('profile',sql.VarChar(50),profile.profileKey)
+        .input('pins',sql.NVarChar(sql.MAX),JSON.stringify(context.catalog)).query(`
+        SELECT TOP(1) 1 present FROM dbo.PemsTaskCatalogItems p WITH(UPDLOCK,HOLDLOCK)
+        JOIN dbo.PemsTaskInstances t WITH(HOLDLOCK) ON t.Id=p.TaskInstanceId
+        JOIN dbo.PemsTaskTemplateVersions v ON v.Id=t.ReplacementVersionId
+        JOIN OPENJSON(@pins) WITH(catalogId varchar(50),sellerId varchar(50),asin nvarchar(100)) j
+          ON j.catalogId COLLATE DATABASE_DEFAULT=p.CatalogId COLLATE DATABASE_DEFAULT AND j.sellerId COLLATE DATABASE_DEFAULT=p.SellerId COLLATE DATABASE_DEFAULT
+          AND j.asin COLLATE Latin1_General_100_BIN2=p.AsinCode COLLATE Latin1_General_100_BIN2
+        WHERE p.Marketplace='amazon.in' AND v.ProfileKey=@profile AND t.Status IN('ASSIGNED','ACCEPTED','IN_PROGRESS','SUBMITTED','UNDER_REVIEW','REWORK','REJECTED');`)).recordset;
+      if(overlap.length)throw taskError('RULES_TASK_SCOPE_CHANGED','A matched product already has open work in this specialist workflow. Review the existing assignment.');
+    }
     const dueAtUtc = workingDeadline(atUtc, calendar, definition.policy.deadlines.workingMinutes);
     const created = await engine(profile).assign({ actorId, requestId: context.requestId, expectedRevision: 0,
       versionId, assigneeId, reviewerId, sellerIds: selected, dueAtUtc, ...extras }, context);
