@@ -161,8 +161,7 @@ function NotificationCenterBody({ loading = false }) {
     const handleNewNotification = (data) => {
       const n = data.notification || data;
       const recipientId = n.recipient || n.RecipientId;
-      if (recipientId && recipientId !== currentUserId) return;
-      if((n.referenceModel||n.ReferenceModel)==='RulesetTaskV2'&&!recipientId)return;
+      if (!recipientId || recipientId !== currentUserId) return;
       countGeneration.current++;
 
       const mapped = {
@@ -183,10 +182,8 @@ function NotificationCenterBody({ loading = false }) {
       });
       if (data.unreadCount != null) {
         setServerUnreadCount(data.unreadCount);
-      } else {
-        // No authoritative count was provided. The bounded count refresh will
-        // reconcile this event without double-counting duplicate socket messages.
       }
+      // Without an authoritative count, polling reconciles the event without double-counting duplicates.
     };
 
     socket.on('new-notification', handleNewNotification);
