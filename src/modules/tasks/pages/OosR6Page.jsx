@@ -7,7 +7,7 @@ import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelec
 import {useAuth} from '../../../contexts/AuthContext';
 import {useSearchParams,useNavigate} from 'react-router-dom';
 import {ArrowLeft,RefreshCw,PackageSearch,ShieldCheck} from 'lucide-react';
-import tasksApi from '../services/tasksApi';
+import {useWorkflowApi,useWorkflowDemo} from '../components/workflowApiContext';
 const R6LegacyReconciliation=React.lazy(()=>import('../components/R6LegacyReconciliation'));
 import './oosR6.css';
 
@@ -51,6 +51,7 @@ const Status=({value})=><Tag color={
   ['SUBMITTED','PENDING','RETRY','LEASED'].includes(value)?'blue':
   ['REWORK','ESCALATED'].includes(value)?'orange':value==='OPEN'?'red':'default'}>{pretty(value)}</Tag>;
 function EscalationInbox({mode,onOpen,onDenied}){
+ const tasksApi=useWorkflowApi();
   const [items,setItems]=useState([]),[loading,setLoading]=useState(true),[error,setError]=useState('');
   const refresh=useCallback(async()=>{
     setLoading(true);
@@ -79,6 +80,7 @@ function EscalationInbox({mode,onOpen,onDenied}){
   </Card>;
 }
 function ActionDrawer({item,task,onClose,onSaved,onDenied}){
+ const tasksApi=useWorkflowApi();
   const [form,setForm]=useState({disposition:'INVESTIGATING',sourceKey:'MANUAL',
     note:'',externalReceipt:'',etaDate:'',followUpDate:''});
   const commands=useCommand(async()=>{await onSaved();onClose();},onDenied);
@@ -124,6 +126,8 @@ function ActionDrawer({item,task,onClose,onSaved,onDenied}){
   </Drawer>;
 }
 function RawTaskFrame({taskId,mode,onBack,onDenied}){
+ const tasksApi=useWorkflowApi();
+ const demo=useWorkflowDemo();
   const [detail,setDetail]=useState(null),[loading,setLoading]=useState(false),
     [error,setError]=useState(''),[selected,setSelected]=useState(null),
     [page,setPage]=useState(1),[seller,setSeller]=useState(''),[feedback,setFeedback]=useState('');
@@ -137,9 +141,10 @@ function RawTaskFrame({taskId,mode,onBack,onDenied}){
   },[taskId,page,seller,onDenied]);
   useEffect(()=>{void load();},[load]);
   useEffect(()=>{
+    if(demo)return;
     const timer=setInterval(()=>{if(document.visibilityState==='visible')void load();},45000);
     return()=>clearInterval(timer);
-  },[load]);
+  },[load,demo]);
   const commands=useCommand(async()=>{setSelected(null);await load();},onDenied);
   const task=detail?.task;
   const canWork=mode==='employee'&&
@@ -250,6 +255,7 @@ function RawTaskFrame({taskId,mode,onBack,onDenied}){
   </div>;
 }
 function ManagerSetup({onOpen,onDenied}){
+ const tasksApi=useWorkflowApi();
   const [versions,setVersions]=useState([]),[selected,setSelected]=useState(''),
     [definition,setDefinition]=useState(null),[published,setPublished]=useState(null),
     [users,setUsers]=useState([]),[sellers,setSellers]=useState([]),[work,setWork]=useState([]),
@@ -401,6 +407,7 @@ export function TaskDetailWork({taskId,mode,onBack,onDenied,profileKey}){
 }
 
 export default function OosR6Page(){
+ const tasksApi=useWorkflowApi();
   const {user,hasPermission}=useAuth();
   const [params,setParams]=useSearchParams(),navigate=useNavigate();
   const [state,setState]=useState('loading'),[error,setError]=useState(''),

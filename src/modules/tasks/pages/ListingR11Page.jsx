@@ -5,7 +5,7 @@ import {Alert,Button,Checkbox,Empty,Input,Select,Spin,Tag,Typography} from 'antd
 import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelect} from '../components/TaskWorkspaceUi';
 import {useSearchParams,useNavigate} from 'react-router-dom';
 import {useAuth} from '../../../contexts/AuthContext';
-import tasksApi from '../services/tasksApi';
+import {useWorkflowApi} from '../components/workflowApiContext';
 import './dfR9.css';
 const {TextArea}=Input;
 const modes=['employee','review','management'];
@@ -68,6 +68,7 @@ function exportErrors(a){
  download('listing-correction-'+a.id.slice(0,8)+'.csv',rows.map(r=>r.map(csvCell).join(',')).join('\r\n'));
 }
 function ManagerSetup({onOpen,denied}){
+ const tasksApi=useWorkflowApi();
  const [versions,setVersions]=useState([]),[chosen,setChosen]=useState(''),[definition,setDefinition]=useState(null),[people,setPeople]=useState([]),[sellers,setSellers]=useState([]),[tasks,setTasks]=useState([]),[pinned,setPinned]=useState(null),[error,setError]=useState('');
  const [policy,setPolicy]=useState({allowedFields:[],clearableFields:[],recheckMinutes:'',deadlineMinutes:'',maxRows:'',maxSourceAgeMinutes:'',fallbackQueue:''});
  const [assignment,setAssignment]=useState({assigneeId:'',sellerIds:[],dueAt:''});
@@ -98,6 +99,7 @@ function ManagerSetup({onOpen,denied}){
  <Card title="Existing listing assignments">{tasks.length?tasks.map(t=><Button key={t.id} block onClick={()=>onOpen(t.id)}>{t.title} | {display(t.status)}</Button>):<Empty description="No listing assignments"/>}</Card></div>;
 }
 function BatchEditor({task,config,portfolio,correction,onClose,onDone,denied}){
+ const tasksApi=useWorkflowApi();
  const original=correction?.original,old=correction?.row;
  const [seller,setSeller]=useState(old?.sellerId||''),[search,setSearch]=useState(''),[catalog,setCatalog]=useState([]),[item,setItem]=useState(old||null),[page,setPage]=useState(1),[more,setMore]=useState(false);
  const [f,setF]=useState({sourceAccountId:old?.sourceAccountId||'',sourceReceipt:'',observed:'',rationale:'',raw:'',filename:'',rowNumbers:old?String(old.rowNo):''});
@@ -138,6 +140,7 @@ function BatchEditor({task,config,portfolio,correction,onClose,onDone,denied}){
 }
 
 function EvidenceDrawer({task,attempt:a,row,onClose,onDone,denied}){
+ const tasksApi=useWorkflowApi();
  const p=row?a.progress.rows[row.rowNo-1]:null;
  const [f,setF]=useState({kind:row?'':'SUBMITTED_EXTERNAL',receipt:'',time:'',outcome:'',owner:'',due:'',next:'',parentReceipt:'',parentTime:'',parentPresent:false});
  const [errors,setErrors]=useState([{field:'',reason:'',correction:''}]),[observed,setObserved]=useState({});
@@ -169,6 +172,7 @@ function EvidenceDrawer({task,attempt:a,row,onClose,onDone,denied}){
 }
 
 function ReportDrawer({task,attempt,onClose,onDone,denied}){
+ const tasksApi=useWorkflowApi();
  const [f,setF]=useState({sourceText:'',reportReceipt:'',submissionReceipt:attempt.events.find(e=>e.evidence.kind==='SUBMITTED_EXTERNAL')?.evidence.externalReceipt||'',time:''}),[error,setError]=useState('');
  const set=(k,v)=>setF(x=>({...x,[k]:v}));
  const cmd=useCommand(async()=>{await onDone();onClose();},denied);
@@ -187,6 +191,7 @@ function ReportDrawer({task,attempt,onClose,onDone,denied}){
  </div></Drawer>;
 }
 function BatchCard({task,attempt:a,mode,readonly=false,superseded,onCorrect,onDone,denied}){
+ const tasksApi=useWorkflowApi();
  const [evidence,setEvidence]=useState(null),[diff,setDiff]=useState(null),[feedback,setFeedback]=useState(''),[onlyFailed,setOnlyFailed]=useState(false),[error,setError]=useState(''),[reportOpen,setReportOpen]=useState(false);
  const cmd=useCommand(async()=>{await onDone?.();},denied);
  const writable=!readonly&&mode==='employee'&&task.status==='IN_PROGRESS',reviewer=!readonly&&mode==='review'&&task.status==='IN_PROGRESS';
@@ -221,6 +226,7 @@ function BatchCard({task,attempt:a,mode,readonly=false,superseded,onCorrect,onDo
  </div></Card>;
 }
 function RawTaskBoard({id,mode,denied,onBack}){
+ const tasksApi=useWorkflowApi();
  const [data,setData]=useState(null),[err,setErr]=useState(''),[editor,setEditor]=useState(null),[sealed,setSealed]=useState(null),[feedback,setFeedback]=useState('');
  const refresh=useCallback(async()=>{try{const r=await tasksApi.r11Task(id);setData(r.data);setErr('');if(mode==='review'&&['SUBMITTED','APPROVED'].includes(r.data.task.status)){const s=await tasksApi.r11Submission(id);setSealed(s.data);}else setSealed(null);}catch(e){if([401,403].includes(e?.status)){setData(null);setSealed(null);denied();}else setErr(e.message);}},[id,mode,denied]);
  useEffect(()=>{setData(null);setSealed(null);void refresh();},[refresh]);
@@ -249,6 +255,7 @@ export function TaskDetailWork({taskId,mode,onBack,onDenied}){
 }
 
 export default function ListingR11Page(){
+ const tasksApi=useWorkflowApi();
  const {user,hasPermission}=useAuth(),[params,setParams]=useSearchParams(),navigate=useNavigate();
  const mode=modes.includes(params.get('mode'))?params.get('mode'):'employee';
  const selected=params.get('task')||'';

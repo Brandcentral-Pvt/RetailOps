@@ -8,7 +8,8 @@ import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card} from '../compo
 import {useAuth} from '../../../contexts/AuthContext';
 import {useNavigate,useSearchParams} from 'react-router-dom';
 import {ArrowLeft,CheckCircle2,ClipboardList,RefreshCw,ShieldCheck,AlertTriangle,Search,Settings2,Download,Upload} from 'lucide-react';
-import tasksApi,{affectedExportBlob} from '../services/tasksApi';
+import {affectedExportBlob} from '../services/tasksApi';
+import {useWorkflowApi,useWorkflowDemo} from '../components/workflowApiContext';
 import './r5BuyBox.css';
 
 const {TextArea}=Input;
@@ -75,6 +76,8 @@ function StatePill({state}){
   return <Tag color={color}>{String(state||'UNKNOWN').replaceAll('_',' ')}</Tag>;
 }
 function ItemPanel({record,detail,onClose,onChange,onDenied,canExecute}){
+ const tasksApi=useWorkflowApi();
+ const demo=useWorkflowDemo();
   const [history,setHistory]=useState(null),[error,setError]=useState(null);
   const [form,setForm]=useState(()=>record?{reason:CAUSES.includes(record.suspectedCause)?record.suspectedCause:'UNKNOWN',evidenceLevel:LEVELS.includes(record.evidenceLevel)?record.evidenceLevel:'SUSPECTED',disposition:ACTIONS.includes(record.disposition)?record.disposition:'INVESTIGATING',note:record.note||record.remarks||'',caseReference:record.caseReference||''}:emptyAction);
   const commands=useCommands({onDenied,onDone:async()=>{setForm(emptyAction);await onChange?.();onClose?.();}});
@@ -107,7 +110,7 @@ function ItemPanel({record,detail,onClose,onChange,onDenied,canExecute}){
           <div className="r5-row">
             {record.category&&<Tag>{record.category}</Tag>}
             {record.subCategory&&record.subCategory!==record.category&&<Tag>{record.subCategory}</Tag>}
-            {record.asin&&<Button size="small" href={'https://www.amazon.in/dp/'+encodeURIComponent(record.asin)} target="_blank" rel="noopener noreferrer">Open on Amazon</Button>}
+            {!demo&&record.asin&&<Button size="small" href={'https://www.amazon.in/dp/'+encodeURIComponent(record.asin)} target="_blank" rel="noopener noreferrer">Open on Amazon</Button>}
           </div>
         </div>
       </div>
@@ -182,6 +185,8 @@ function Summary({summary,businessOutcome}){
       Verified recovery counts all pinned items with trusted task proof, including items outside the current affected list.</p></>;
 }
 function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
+ const tasksApi=useWorkflowApi();
+ const demo=useWorkflowDemo();
   const {hasPermission}=useAuth();
   const [detail,setDetail]=useState(null),[loading,setLoading]=useState(true);
   const [error,setError]=useState(null),[selectedId,setSelectedId]=useState(null);
@@ -210,9 +215,10 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
   useEffect(()=>{load();return()=>{readRef.current?.abort();};},[load]);
   useEffect(()=>()=>{exportRef.current?.abort();},[]);
   useEffect(()=>{
+    if(demo)return;
     const timer=setInterval(()=>{if(document.visibilityState==='visible')load();},30000);
     return()=>clearInterval(timer);
-  },[load]);
+  },[load,demo]);
   const current=loadedKey===requestKey;
   const showHistory=['VERIFIED','EXCLUDED'].includes(filters.outcome)||['VERIFIED','NOT_REQUIRED'].includes(filters.proofStatus);
   const historyHint='Select a Verified or Excluded outcome, or Verified or Not required recovery proof, to include historical items.';
@@ -244,7 +250,7 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
       if(isRevoked(e)){bulkRequest.current=null;setBulkFile(null);deny();}else if(uncertain(e)||e.status===408){setBulkError('Upload result is uncertain. Retry the same workbook.');}else{bulkRequest.current=null;setBulkError(e.message||'Bulk update failed.');await load();}
     }finally{setBulkLoading(false);}
   };
-  const task=detail?.task,canWork=hasPermission('tasks_execute')&&mode==='employee'&&['ASSIGNED','ACCEPTED','IN_PROGRESS','REWORK'].includes(task?.status);
+  const task=detail?.task,canWork=(demo||hasPermission('tasks_execute'))&&mode==='employee'&&['ASSIGNED','ACCEPTED','IN_PROGRESS','REWORK'].includes(task?.status);
   const canReview=mode==='review'&&task?.status==='SUBMITTED'&&Boolean(detail?.submitted);
   const taskCommand=action=>commands.send('task:'+action,{expectedRevision:task.revision,action},
     body=>tasksApi.r5Command(id,body));
@@ -328,7 +334,7 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
         <div className="r5-row r5-row--between"><div><h3>{showHistory?'Pinned ASIN history':'Affected ASINs'}</h3><p>{showHistory
           ?'These filters include historical task records, including ASINs currently owned by a tracked vendor.'
           :`Current catalog ownership determines which pinned ASINs appear here.${current && detail.items.length ? ' '+historyHint : ''}`}</p></div><Typography.Text type="secondary">{current?String(detail.pagination?.total??0)+' matching ASINs':'Loading matching ASINs'}</Typography.Text></div>
-        <p className="r5-muted">Brand Central and VC quantities come from the latest published Inventory report for each seller. The report date and revision identify its source. Catalog stock, price and availability fall back to their opening values when the catalog lacks a value. {hasPermission('inventoryreport_view')&&<a href="/inventory">Open Inventory</a>}</p>
+        <p className="r5-muted">Brand Central and VC quantities come from the latest published Inventory report for each seller. The report date and revision identify its source. Catalog stock, price and availability fall back to their opening values when the catalog lacks a value. {!demo&&hasPermission('inventoryreport_view')&&<a href="/inventory">Open Inventory</a>}</p>
         <div className="r5-filter-grid">
           <label className="r5-field"><span>Search ASINs</span><Input.Search type="search" aria-label="Search affected ASINs" maxLength={120} allowClear value={searchText} disabled={exporting} placeholder="ASIN, SKU, seller, brand" onChange={e=>{setSearchText(e.target.value);if(!e.target.value)changeFilter('search','');}} onSearch={v=>changeFilter('search',v.trim())}/></label>
           <label className="r5-field"><span>Seller</span><Select aria-label="Filter seller" disabled={exporting} value={filters.sellerId} onChange={v=>changeFilter('sellerId',v)} options={[{value:'',label:'All assigned sellers'},...detail.sellers.map(s=>({value:s.id,label:s.name||'Seller name unavailable'}))]}/></label>
@@ -367,6 +373,7 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
   </section>;
 }
 function ManagerSetup({onDenied,onOpen}){
+ const tasksApi=useWorkflowApi();
   const [versions,setVersions]=useState([]),[work,setWork]=useState([]),[selected,setSelected]=useState('');
   const [policyState,setPolicyState]=useState(null),[error,setError]=useState(null),[loading,setLoading]=useState(true);
   const [notice,setNotice]=useState(null),[assignOpen,setAssignOpen]=useState(false);
@@ -453,6 +460,7 @@ export function TaskDetailWork({taskId,mode,onBack,onDenied}){
 }
 
 export default function BuyBoxR5Page(){
+ const tasksApi=useWorkflowApi();
   const {user,hasPermission}=useAuth();
   const navigate=useNavigate(),[params,setParams]=useSearchParams();
   const [state,setState]=useState('loading'),[error,setError]=useState(null);
