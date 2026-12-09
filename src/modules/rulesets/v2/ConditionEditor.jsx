@@ -1,5 +1,5 @@
 import React from 'react';
-import {conditionRow, operatorNames, presenceOperator, sizeOf} from './ruleEditorModel.mjs';
+import {conditionRow, operatorNames, presenceOperator, sizeOf, metricTargets} from './ruleEditorModel.mjs';
 
 const enumLabels = {
   WON: 'Won', LOST: 'Lost', UNKNOWN: 'Unknown', MATCHED: 'Matched',
@@ -11,21 +11,34 @@ const enumLabels = {
 function Comparison({row, fields, operators, onChange}) {
   const field = fields[row.field];
   const choices = field ? operators[field.type] : [];
+  const targets = metricTargets(fields,row.field,row.operator);
+  const compareMetric = row.valueMode==='FIELD';
   function chooseField(name) {
     const first = name ? operators[fields[name].type][0] : '';
-    onChange({ ...row, field: name, operator: first, value: '', value2: '' });
+    onChange({ ...row, field: name, operator: first, value: '', value2: '', valueMode:'VALUE', valueField:'' });
+  }
+  function chooseOperator(operator) {
+    const keepMetric=compareMetric&&metricTargets(fields,row.field,operator).includes(row.valueField);
+    onChange({...row,operator,value2:'',valueMode:keepMetric?'FIELD':'VALUE',valueField:keepMetric?row.valueField:''});
   }
   return <div className="rs7-condition-fields">
     <label>Condition field<select value={row.field} onChange={e => chooseField(e.target.value)}>
       <option value="">Choose a field</option>
       {Object.entries(fields).map(([key, item]) => <option key={key} value={key}>{item.label}</option>)}
     </select></label>
-    <label>Comparison<select value={row.operator} disabled={!field} onChange={e => onChange({ ...row, operator: e.target.value, value2: '' })}>
+    <label>Comparison<select value={row.operator} disabled={!field} onChange={e => chooseOperator(e.target.value)}>
       {!field && <option value="">Choose a field first</option>}
       {choices.map(key => <option key={key} value={key}>{operatorNames[key] || key}</option>)}
     </select></label>
     {field && !presenceOperator(row.operator) && <>
-      <label>{row.operator === 'between' ? 'Lower limit' : 'Condition value'}
+      {targets.length>0&&<label>Compare with<select aria-label="Compare with" value={compareMetric?'FIELD':'VALUE'}
+        onChange={e=>onChange({...row,valueMode:e.target.value,value:'',value2:'',valueField:''})}>
+        <option value="VALUE">Fixed value</option><option value="FIELD">Another metric</option>
+      </select></label>}
+      {compareMetric?<label>Comparison metric<select aria-label="Comparison metric" value={row.valueField}
+        onChange={e=>onChange({...row,valueField:e.target.value})}>
+        <option value="">Choose a metric</option>{targets.map(key=><option key={key} value={key}>{fields[key].label}</option>)}
+      </select></label>:<label>{row.operator === 'between' ? 'Lower limit' : 'Condition value'}
         {field.type === 'enum' ? <select value={row.value} onChange={e => onChange({ ...row, value: e.target.value })}>
             <option value="">Choose a value</option>
             {field.values.map(value => <option key={value} value={value}>{enumLabels[value] || value}</option>)}
@@ -33,8 +46,8 @@ function Comparison({row, fields, operators, onChange}) {
           <input type={field.type === 'number' ? 'number' : 'text'} step={field.type === 'number' ? 'any' : undefined}
             maxLength={field.type === 'text' ? 200 : undefined} value={row.value}
             onChange={e => onChange({ ...row, value: e.target.value })}/>}
-      </label>
-      {row.operator === 'between' && <label>Upper limit<input type="number" step="any" value={row.value2}
+      </label>}
+      {!compareMetric&&row.operator === 'between' && <label>Upper limit<input type="number" step="any" value={row.value2}
         onChange={e => onChange({ ...row, value2: e.target.value })}/></label>}
     </>}
   </div>;
