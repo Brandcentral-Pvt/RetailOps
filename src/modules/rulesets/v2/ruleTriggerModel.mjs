@@ -99,7 +99,7 @@ const REASONS = {
   CALENDAR_CLOSED: 'Calendar holiday', NONWORKING_DAY: 'Nonworking day',
   SKIP_PAST_DUE: 'Scheduled time passed before approval', RULES_SCHEDULE_MISSED: 'Late-start allowance expired',
   RULES_DISPATCH_SUPERSEDED: 'The approved rule or trigger changed', RULES_DISPATCH_CALENDAR_CHANGED: 'The calendar changed',
-  RULES_ACCESS_REVOKED: 'The approving manager lost access', RULES_DISPATCH_EXHAUSTED: 'Retry limit reached',
+  RULES_ACCESS_REVOKED: 'The approving manager lost access', RULES_DISPATCH_EXHAUSTED: 'Retry limit reached', RULES_SELLER_COVERAGE_EXCEPTIONS:'Some sellers could not be evaluated or assigned. Review the recorded seller coverage.',
   RULES_TASK_ROUTE_UNAVAILABLE: 'No eligible employee and supervisor', RULES_TASK_ROUTE_AMBIGUOUS: 'Multiple assignment routes qualify',
 };
 export const occurrenceReason = code => REASONS[code] || (code ? code.replace(/^RULES_/, '').replaceAll('_', ' ').toLowerCase() : '');
