@@ -9,6 +9,13 @@ const operators = Object.freeze({
   enum: ['eq', 'ne'],
 });
 const { actions, taskOptions } = require('./actions');
+const metricOperators = new Set(['eq','ne','gt','gte','lt','lte']);
+function metricPair(fields, left, right, operator) {
+  return typeof right === 'string' && right !== left && metricOperators.has(operator) &&
+    Object.hasOwn(fields, left) && Object.hasOwn(fields, right) &&
+    fields[left].type === 'number' && fields[right].type === 'number' &&
+    Array.isArray(fields[left].compareWith) && fields[left].compareWith.includes(right);
+}
 
 function exact(object, keys) {
   if (!object || typeof object !== 'object' || Array.isArray(object) || Object.keys(object).some(k => !keys.includes(k))) {
@@ -52,11 +59,17 @@ function condition(node, fields, depth, state) {
     return { mode: node.mode, children: node.children.map(child => condition(child, fields, depth + 1, state)) };
   }
 
-  exact(node, ['field', 'operator', 'value', 'value2']);
+  exact(node, ['field', 'operator', 'value', 'value2', 'valueField']);
   if (typeof node.field !== 'string' || !Object.hasOwn(fields, node.field)) throw invalid('Unsupported data field.');
   const field = fields[node.field];
   if (!operators[field.type].includes(node.operator)) throw invalid('Unsupported condition operator.');
   const result = { field: node.field, operator: node.operator };
+  if (Object.hasOwn(node, 'valueField')) {
+    if (Object.hasOwn(node, 'value') || Object.hasOwn(node, 'value2') || !metricPair(fields,node.field,node.valueField,node.operator)) {
+      throw invalid('Choose a compatible numeric comparison metric without a fixed value.');
+    }
+    return {...result, valueField:node.valueField};
+  }
   if (['missing', 'present'].includes(node.operator)) {
     if (Object.hasOwn(node, 'value') || Object.hasOwn(node, 'value2')) throw invalid('Presence conditions take no values.');
     return result;
@@ -111,7 +124,12 @@ function evaluate(node, row, fields = catalog.fields) {
   if (node.field === 'buyBox' && value === 'UNKNOWN' && node.value !== 'UNKNOWN') return null;
   if (field.type === 'number' && (typeof value !== 'number' || !Number.isFinite(value))) return null;
   const actual = field.type === 'text' ? String(value).toLowerCase() : value;
-  const expected = field.type === 'text' ? node.value.toLowerCase() : node.value;
+  let expected;
+  if (Object.hasOwn(node, 'valueField')) {
+    if (!metricPair(fields,node.field,node.valueField,node.operator)) return null;
+    expected = row[node.valueField];
+    if (typeof expected !== 'number' || !Number.isFinite(expected)) return null;
+  } else expected = field.type === 'text' ? node.value.toLowerCase() : node.value;
   switch (node.operator) {
     case 'eq': return actual === expected;
     case 'ne': return actual !== expected;
