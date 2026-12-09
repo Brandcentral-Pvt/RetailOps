@@ -4,7 +4,7 @@ const contract = require('./contract');
 const catalog = require('./catalog');
 const { sources, byKey, publicSource } = require('./sources/registry');
 const { resolveDates } = require('./sourceDates');
-const { sendsAlert } = require('./actions');
+const { sendsAlert, alertLimits } = require('./actions');
 const { makeAccess, assertCapability, grant } = require('../tasks/currentAccess');
 const { makePersistence, makeTaskReadPersistence } = require('../tasks/corePersistence');
 const security = require('../sellerSecurity');
@@ -51,7 +51,7 @@ function makeService({ sql, getPool, getRulesExecutionPool, getTaskWorkspaceRead
       const canReadAlerts = security.globalUser(user) && security.marketScope(user) === null && grant(user, 'asinmanager_view');
       return { sources: available.map(publicSource), operators: contract.operators,
         actions: canConfigure ? contract.actions : canReadAlerts ? ['REPORT','SEND_ALERT'] : ['REPORT'],
-        ...(canReadAlerts && { alertAction: { channel:'IN_APP', recipient:'RUN_ACTOR', frequency:'PER_MATCHING_RUN' } }),
+        ...(canReadAlerts && { alertAction: { channel:'IN_APP', recipient:'RUN_ACTOR', frequency:'PER_MATCHING_RUN', sellerScopes:['ALL_ASSIGNED'], policy:alertLimits } }),
         ...(canDispatch ? { automaticDispatch: { enabled: dispatchEnabled(), kinds: ['SCHEDULE','POST_SYNC'],
           postSyncSource: 'AMAZON_CATALOG', postSyncSellerLimit: 1, maxCalendarDays: 90 } } : {}),
         ...(canConfigure ? { taskAction: { templateVersionId: 'required', profiles: PROFILES, workflowCompatibility: available.map(source=>({source:source.key,profiles:workflow.workflowMatrix(source.key)})), maxItemsPerTask: BATCH_SIZE, sellerScopes: ['ALL_ASSIGNED'] } } : {}),
@@ -79,19 +79,23 @@ function makeService({ sql, getPool, getRulesExecutionPool, getTaskWorkspaceRead
 
   async function definitionPortfolio(tx, user, config, active, {authoring=false}={}) {
     await portfolio(tx, user, config, active);
-    if (active && sendsAlert(config)) await ruleAlerts.ready(tx);
+    if (active && sendsAlert(config)) await ruleAlerts.ready(tx,config);
+    if(active&&authoring&&config.action==='SEND_ALERT'&&config.sellerScope!=='ALL_ASSIGNED')throw contract.invalid('New alert rules apply to all assigned sellers.');
     if (active && config.action === 'CREATE_TASK') {
       if(authoring&&config.sellerScope!=='ALL_ASSIGNED')throw contract.invalid('Automatic task rules apply to all assigned sellers.');
       return ruleTasks.prepare(tx, user.Id, config,{requireSellerOwner:authoring});
     }
   }
 
-  async function planAssigned(tx, user, config, {authoring=false}={}) {
+  async function assignedSellerIds(tx,user){
     assertCapability(user, 'rules_manage');
     const request = tx.request();
     const where = security.bindScope(request, sql, user, { marketplace: 'amazon.in', status: 'Active' }, 's');
     const { recordset } = await request.query(`SELECT s.Id FROM dbo.Sellers s WITH(HOLDLOCK) ${where} ORDER BY s.Id`);
-    const sellerIds = recordset.map(row => row.Id);
+    return recordset.map(row => row.Id);
+  }
+  async function planAssigned(tx, user, config, {authoring=false}={}) {
+    const sellerIds = await assignedSellerIds(tx,user);
     let plan = await ruleTasks.planAssigned(tx, { actorId: user.Id, config: { ...config, sellerIds },requireSellerOwner:authoring });
     if (plan.prepared.profileKey === 'BUY_BOX_RECOVERY') plan = await require('./buyBoxPortfolio').applyMerchantPolicy(tx, sql, plan);
     return { ...plan, scopeSellerIds: sellerIds };
@@ -106,10 +110,14 @@ function makeService({ sql, getPool, getRulesExecutionPool, getTaskWorkspaceRead
   async function preview({ actorId, input, coverage='sample',authoring=false }) {
     if (!['sample','full'].includes(coverage)) throw contract.invalid('Choose sample or full preview.');
     const config = contract.normalize(input);
-    if(authoring&&config.action==='CREATE_TASK'&&config.sellerScope!=='ALL_ASSIGNED')throw contract.invalid('Automatic task rules apply to all assigned sellers.');
+    if(authoring&&['CREATE_TASK','SEND_ALERT'].includes(config.action)&&config.sellerScope!=='ALL_ASSIGNED')throw contract.invalid('Automatic task and alert rules apply to all assigned sellers.');
     return db.transaction(async tx => {
       const user = await authorize(tx, actorId, false);
       await portfolio(tx, user, config, true);
+      if(config.action==='SEND_ALERT'&&config.sellerScope==='ALL_ASSIGNED'){
+        const sellerIds=await assignedSellerIds(tx,user);
+        return {...await catalog.preview(tx,sql,{...config,sellerIds},Date.now(),undefined,coverage),alertScope:{sellerCount:sellerIds.length}};
+      }
       if (config.sellerScope === 'ALL_ASSIGNED') {
         const plan = await planAssigned(tx, user, config,{authoring});
         const matches = new Map();
@@ -147,7 +155,7 @@ function makeService({ sql, getPool, getRulesExecutionPool, getTaskWorkspaceRead
   const { fence, ...dispatch } = require('./dispatchService').makeDispatchService({ db, store: dispatchStore,
     authorize, loadRule: loadExecutionRule, loadVersion, portfolio, definitionPortfolio,
     getCalendar: calendars.getForRule, enabled: dispatchEnabled, clock: dispatchClock });
-  const { executeAutomatic, ...execution } = require('./execution').makeExecution({ sql, db, executionDb, readDb, boundedSql:Boolean(getRulesExecutionPool), authorize, portfolio, planAssigned, selectedBuyBox, allowedSources,
+  const { executeAutomatic, ...execution } = require('./execution').makeExecution({ sql, db, executionDb, readDb, boundedSql:Boolean(getRulesExecutionPool), authorize, portfolio, planAssigned, assignedSellerIds, selectedBuyBox, allowedSources,
     loadRule: loadExecutionRule, loadVersion, store: require('./runStore').makeRunStore(sql),
     evaluateRun: catalog.evaluateRun, ruleTasks, ruleAlerts, automatic: { fence, attachRun: dispatchStore.attachRun, finish: dispatchStore.finish } });
   const tick = require('./automaticRuntime').makeTick({ db, store: dispatchStore, execute: executeAutomatic, enabled: dispatchEnabled });
