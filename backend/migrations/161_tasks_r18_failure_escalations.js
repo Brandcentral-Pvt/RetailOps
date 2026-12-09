@@ -33,6 +33,10 @@ async function up(pool,sql){
  LEFT JOIN deleted d ON d.RunId=i.RunId AND d.SellerId=i.SellerId
  WHERE w.State<>'BLOCKED' OR (d.RunId IS NULL AND i.Status<>'PENDING'))
  THROW 54161,'Only blocked seller receipts can enter escalation.',1;
+ IF EXISTS(SELECT 1 FROM inserted i WHERE i.Status='DELIVERED' AND NOT EXISTS(
+ SELECT 1 FROM dbo.Notifications n WHERE n.Id=i.NotificationId AND n.RecipientId=i.RecipientId
+ AND n.ReferenceModel='TaskAutomationFailure' AND n.ReferenceId=i.RunId AND n.Type='TASK_AUTOMATION_FAILURE'))
+ THROW 54161,'Delivered escalation must match its private inbox notification.',1;
  IF EXISTS(SELECT 1 FROM inserted i WHERE i.Status='COALESCED' AND NOT EXISTS(
  SELECT 1 FROM dbo.PemsR18FailureEscalations x WHERE x.RunId=i.RunId AND x.RecipientId=i.RecipientId
  AND x.NotificationId=i.NotificationId AND x.Status='DELIVERED'))
