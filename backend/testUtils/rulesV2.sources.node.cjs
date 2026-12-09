@@ -174,6 +174,7 @@ test('rule action discovery and previews respect both Tasks grants', async () =>
   assert.deepEqual(schema.taskAction.profiles, ['MANAGEMENT_REQUEST','BUY_BOX_RECOVERY','OOS_REPLENISHMENT','ASP_RECONCILIATION','LISTING_MANUAL','LISTING_BULK']);
   assert.ok(schema.taskAction.workflowCompatibility.every(s=>s.profiles.length===14));
   assert.equal(schema.taskAction.maxItemsPerTask, 200);
+  assert.deepEqual(schema.taskAction.sellerScopes,['ALL_ASSIGNED']);
 });
 
 test('custom alert definitions and optional task alerts reject arbitrary delivery data',()=>{
