@@ -20,6 +20,7 @@ export function conditionLabel(condition, fields = {}) {
   const label = fields[condition.field]?.label || condition.field;
   const op = operatorLabels[condition.operator] || condition.operator;
   if (['present', 'missing'].includes(condition.operator)) return label + ' ' + op;
+  if (condition.valueField) return label + ' ' + op + ' ' + (fields[condition.valueField]?.label || condition.valueField);
   return label + ' ' + op + ' ' + condition.value + (condition.operator === 'between' ? ' and ' + condition.value2 : '');
 }
 
