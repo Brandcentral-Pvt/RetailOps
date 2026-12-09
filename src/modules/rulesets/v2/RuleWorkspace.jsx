@@ -39,7 +39,7 @@ function RuleSummary({summary, status, onStatus, loading}) {
       disabled={!summary} onClick={() => onStatus(value)}>
       <span>{label}</span><strong>{summary && Number.isFinite(summary[key]) ? summary[key].toLocaleString('en-IN') : '…'}</strong>
     </button>)}
-    <p>Authorized rule inventory · Select a total to filter the directory. Needs publication includes new drafts and unpublished edits.</p>
+    <p>Counts across authorized rules.</p>
   </section>;
 }
 
@@ -150,7 +150,7 @@ const starterIcons = { REPORT: FileText, CREATE_TASK: ClipboardList, SEND_ALERT:
 
 function WorkspaceHome({ schema, canManage, onCreateAction }) {
   return <section className="rs19-quick-start" aria-label="Rule workspace start">
-    <div><h2>Quick create</h2><p>Choose an action to start a new draft.</p></div>
+    {canManage&&<div><h2>Quick create</h2><p>Choose an action to start a new draft.</p></div>}
     {canManage && <>
       <div className="rs16-starters rs19-starters">
         {RULE_STARTERS.filter(item => schema.actions.includes(item.action)).map(item => {
