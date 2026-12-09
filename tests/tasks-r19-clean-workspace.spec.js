@@ -1,4 +1,6 @@
 import {test,expect} from '@playwright/test';
+import {demoProfiles,workflowDemoUrl} from '../src/modules/tasks/utils/workflowDemoCatalog.mjs';
+import {workflowDemo} from '../src/modules/tasks/utils/workflowDemoFixtures.mjs';
 const source=[
  ['TOP_ASIN_MONITORING','DLY-001','R12','performance-monitoring'],['BUY_BOX_RECOVERY','DLY-002','R5','buy-box'],['ASP_RECONCILIATION','DLY-003','R7','asp'],['OOS_REPLENISHMENT','DLY-004','R6','oos-replenishment'],['DF_ORDER_OPERATIONS','DLY-005','R9','df-orders'],['PO_LIFECYCLE','DLY-006','R10','purchase-orders'],['SUPPORT_CASES','DLY-007','R8','support-cases'],['SELLER_COMMUNICATION','DLY-008','R8','seller-communications'],['MANAGEMENT_REQUEST','DLY-009','R4','management'],['LISTING_MANUAL','DLY-0010A','R11','listing-optimization'],['GMS_ANALYSIS','DLY-0011','R12','performance-monitoring'],['ADS_WALLET_REPORT','DLY-0012','R13','daily-business-reports'],['GMS_DAILY_REPORT','DLY-0012','R13','daily-business-reports'],['LISTING_BULK','DLY-0010B','R11','listing-optimization']
 ];
@@ -20,8 +22,8 @@ const require=createRequire(import.meta.url);
 const {PROFILE_LIST}=require('../backend/services/tasks/profileRegistry.js');
 // The rebuilt Tasks workspace is the only app entry, with or without a build flag.
 
-async function mock(page,{mode='management',enabled=true,ruleAccess=false}={}){
- const actor=ruleAccess?{...users[mode],permissions:[...users[mode].permissions,'rules_view','rules_manage']}:users[mode];
+async function mock(page,{mode='management',enabled=true,ruleAccess=false,permissionList=null}={}){
+ const actor={...users[mode],permissions:permissionList||(ruleAccess?[...users[mode].permissions,'rules_view','rules_manage']:users[mode].permissions)};
  const s={calls:[],revoked:false,stops:[],stopped:false};
  const version={id:'r4-v',templateId:'r4-template',name:'Reviewed management SOP',version:1,status:'PUBLISHED',profileKey:'MANAGEMENT_REQUEST',priority:'P2',revision:1,readiness:{policyComplete:true,missingPolicy:[]}};
  const plan={id:'plan-1',profileKey:'MANAGEMENT_REQUEST',assigneeId:'worker',state:'ACTIVE',revision:1,pending:1,linked:0,blocked:0,missed:0,deferred:0,nextAtUtc:'2026-12-04T06:00:00Z'};
@@ -602,4 +604,71 @@ test('busy task reads show an actionable error and retry successfully',async({pa
  await expect(root.getByText('Task data is busy with another operation. Please refresh shortly.',{exact:true})).toBeVisible();
  await root.getByRole('button',{name:'Retry',exact:true}).click();
  await expect(root.getByText('Private scoped task 0',{exact:true})).toBeVisible();
+});
+
+const specialistCalls=s=>s.calls.filter(c=>/^\/api\/(tasks-workspace|pems)\/r(4|5|6|7|8|9|10|11|12|13)\//.test(c.p));
+test('workflow directory exposes one exact demo entry per authorized profile and returns to Workflows',async({page})=>{
+ const s=await mock(page,{mode:'management'});
+ await page.goto('/tasks/operations?view=workflows');
+ const panel=page.getByRole('tabpanel',{name:'Workflows',exact:true});
+ const links=panel.getByRole('link',{name:/^Preview work area:/});
+ await expect(links).toHaveCount(14);
+ expect((await links.evaluateAll(nodes=>nodes.map(node=>node.getAttribute('href')))).sort())
+   .toEqual(demoProfiles.map(p=>workflowDemoUrl(p.key,'management')).sort());
+ await panel.getByRole('link',{name:/Preview work area: BUY BOX RECOVERY/i}).click();
+ const preview=page.getByTestId('workflow-demo-preview');
+ await expect(preview.getByRole('heading',{name:'Buy Box monitoring and recovery',exact:true})).toBeVisible();
+ await expect(preview.getByText('DEMO DATA',{exact:true})).toBeVisible();
+ await expect(preview.getByText('Demo Competitor A',{exact:true})).toHaveCount(2);
+ await preview.getByRole('textbox',{name:'Search sample records'}).fill('DEMO-ASIN-02');
+ await expect(preview.getByText('DEMO-ASIN-01',{exact:true})).toHaveCount(0);
+ await expect(preview.getByText('1 of 3 synthetic records',{exact:true})).toBeVisible();
+ await preview.getByRole('button',{name:'Inspect sample 2',exact:true}).click();
+ await expect(preview.getByText('Example evidence',{exact:true})).toBeVisible();
+ await expect(preview.getByText('Sample stock report and seller follow-up.',{exact:true})).toBeVisible();
+ await preview.getByRole('button',{name:'Reset preview filters'}).click();
+ await expect(preview.getByText('3 of 3 synthetic records',{exact:true})).toBeVisible();
+ expect(specialistCalls(s)).toHaveLength(0);
+ expect(s.calls.filter(c=>c.p.startsWith('/api/tasks-workspace/')&&c.method!=='GET')).toHaveLength(0);
+ await preview.getByRole('link',{name:'Workflow directory',exact:true}).click();
+ await expect(page.getByRole('tab',{name:'Workflows',exact:true})).toHaveAttribute('aria-selected','true');
+ await expect(page.getByRole('link',{name:/^Preview work area:/})).toHaveCount(14);
+});
+for(const profile of demoProfiles){
+ test('synthetic work area: '+profile.key+' uses exact variant and makes no specialist calls',async({page})=>{
+   const s=await mock(page,{mode:'employee'});
+   await page.goto(workflowDemoUrl(profile.key,'employee'));
+   const preview=page.getByTestId('workflow-demo-preview');
+   const fixture=workflowDemo(profile.key);
+   await expect(preview.getByRole('heading',{name:profile.title,exact:true})).toBeVisible();
+   await expect(preview.getByText(fixture.areas[0].columns[0],{exact:true}).first()).toBeVisible();
+   await expect(preview.getByRole('button',{name:'Inspect sample 1',exact:true})).toBeVisible();
+   await preview.getByRole('button',{name:'Inspect sample 1',exact:true}).click();
+   await expect(preview.getByText(fixture.areas[0].rows[0].evidence,{exact:true})).toBeVisible();
+   const activities=preview.getByRole('navigation',{name:'Preview work areas'});
+   await expect(activities.getByRole('button')).toHaveCount(fixture.areas.length);
+   await activities.getByRole('button').nth(1).click();
+   await expect(preview.getByRole('button',{name:'Inspect sample 1',exact:true})).toBeVisible();
+   await expect(preview.getByText('Example evidence',{exact:true})).toHaveCount(0);
+   expect(specialistCalls(s)).toHaveLength(0);
+   expect(s.calls.filter(c=>c.p.startsWith('/api/tasks-workspace/')&&c.method!=='GET')).toHaveLength(0);
+ });
+}
+test('shared live workspace provides separate manual and bulk demo variants even when disabled',async({page})=>{
+ await mock(page,{mode:'employee'});
+ await page.goto('/tasks/listing-optimization?mode=employee');
+ const entry=page.getByRole('region',{name:'Workflow previews'});
+ await expect(entry.getByRole('link',{name:'Preview Manual listing optimization',exact:true})).toBeVisible();
+ await expect(entry.getByRole('link',{name:'Preview Bulk listing optimization',exact:true})).toBeVisible();
+ await entry.getByRole('link',{name:'Preview Bulk listing optimization',exact:true}).click();
+ await expect(page.getByTestId('workflow-demo-preview').getByRole('heading',{name:'Bulk listing optimization',exact:true})).toBeVisible();
+});
+test('preview URL rejects restricted profiles, wrong workspace keys, and mixed live task identity',async({page})=>{
+ const s=await mock(page,{mode:'employee',permissionList:['tasks_view','tasks_execute']});
+ for(const url of [workflowDemoUrl('ADS_WALLET_REPORT'),'/tasks/buy-box?preview=LISTING_MANUAL','/tasks/buy-box?preview=BUY_BOX_RECOVERY&task=private-task','/tasks/buy-box?preview=BUY_BOX_RECOVERY&preview=BUY_BOX_RECOVERY']){
+   await page.goto(url);
+   await expect(page.getByText('Workflow preview unavailable',{exact:true})).toBeVisible();
+   await expect(page.getByTestId('workflow-demo-preview')).toHaveCount(0);
+ }
+ expect(specialistCalls(s)).toHaveLength(0);
 });
