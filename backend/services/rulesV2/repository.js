@@ -94,7 +94,7 @@ function makeRepository({sql,db,authorize,portfolio,allowedSources}){
       ${visible};
       SELECT COUNT_BIG(*) total ${filtered};
       SELECT r.*,v.Name,p.Name PublishedName,${currentAction} RuleAction,${currentSource} RuleSource,
-        COALESCE(JSON_VALUE(p.ConfigJson,'$.sellerScope'),JSON_VALUE(v.ConfigJson,'$.sellerScope'),'SELECTED') RuleSellerScope,
+        COALESCE(JSON_VALUE(COALESCE(p.ConfigJson,v.ConfigJson),'$.sellerScope'),'SELECTED') RuleSellerScope,
         (SELECT COUNT(*) FROM OPENJSON(COALESCE(p.ConfigJson,v.ConfigJson),'$.sellerIds')) RuleSellerCount ${filtered}
       ORDER BY ${orders[sort]} OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`);
    const summary=Object.fromEntries(Object.entries(result.recordsets[0][0]).map(([key,value])=>[key,Number(value)]));
