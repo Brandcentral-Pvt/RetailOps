@@ -144,7 +144,15 @@ function makePortfolioSchedules({db,sql,security,access,administrator,readVersio
   const p=pagination(page,limit),w=pagination(workPage,50);
   if(!['ALL','BLOCKED','DEFERRED','PENDING','ASSIGNED'].includes(workState))throw invalid('Unsupported seller result filter.');
   return db.transaction(async tx=>{
-   await gate(tx);await manager(tx,actorId);const row=await readRule(tx,planId),config=checked(row);
+   await gate(tx);const user=await manager(tx,actorId);const row=await readRule(tx,planId),config=checked(row);
+   const profile=require('./r14OperationsPolicy').profiles.find(p=>p.profileKey===row.ProfileKey);
+   if(!profile||!profile.permissions.every(k=>grant(user,k)))throw forbidden();
+   if(profile.phase==='R12'){
+    const saved=(await tx.request().input('version',sql.VarChar(50),row.VersionId).query('SELECT ConfigJson,ConfigHash FROM dbo.PemsR12PerformancePolicies WHERE VersionId=@version')).recordset[0];
+    const performance=require('./r12PerformancePolicy');
+    let cfg;try{cfg=performance.policy(JSON.parse(saved.ConfigJson));}catch{throw forbidden();}
+    if(performance.hash(cfg)!==saved.ConfigHash||cfg.includeAds&&!grant(user,'adsreport_view')||cfg.includeTargets&&!grant(user,'targets_view'))throw forbidden();
+   }
    const result=await tx.request().input('id',sql.VarChar(50),planId).input('skip',sql.Int,p.skip).input('take',sql.Int,p.limit).query(`
     SELECT COUNT_BIG(*) total FROM dbo.PemsR18PortfolioRuns WHERE RuleId=@id;
     SELECT r.Id id,CONVERT(char(10),r.LocalDate,23) localDate,r.AtUtc atUtc,r.DueAtUtc dueAtUtc,r.State state,r.Diagnostic diagnostic,
@@ -159,13 +167,16 @@ function makePortfolioSchedules({db,sql,security,access,administrator,readVersio
    if(target){
     const exists=(await tx.request().input('rule',sql.VarChar(50),planId).input('run',sql.VarChar(50),target).query('SELECT Id FROM dbo.PemsR18PortfolioRuns WHERE Id=@run AND RuleId=@rule')).recordset[0];
     if(!exists)throw missing('All-seller occurrence not found.');
-    const records=await tx.request().input('run',sql.VarChar(50),target).input('skip',sql.Int,w.skip).input('take',sql.Int,w.limit).input('state',sql.VarChar(12),workState).query(`
-     SELECT COUNT_BIG(*) total FROM dbo.PemsR18PortfolioWork WHERE RunId=@run AND (@state='ALL' OR State=@state);
+    const request=tx.request().input('run',sql.VarChar(50),target).input('skip',sql.Int,w.skip).input('take',sql.Int,w.limit).input('state',sql.VarChar(12),workState);
+    const scope=security.bindScope(request,sql,user,{marketplace:'amazon.in'},'s');
+    const filter=scope+" AND x.RunId=@run AND (@state='ALL' OR x.State=@state)";
+    const records=await request.query(`
+     SELECT COUNT_BIG(*) total FROM dbo.PemsR18PortfolioWork x JOIN dbo.Sellers s ON s.Id=x.SellerId ${filter};
      SELECT x.SellerId sellerId,x.SellerName sellerName,x.State state,x.Diagnostic diagnostic,x.TaskId taskId,x.AttemptCount attempts,CASE WHEN x.State='PENDING' THEN CONVERT(varchar(23),x.NextAttemptAtUtc,126)+'Z' END nextAttemptAtUtc,
        NULLIF(LTRIM(RTRIM(CONCAT(a.FirstName,' ',a.LastName))),'') assigneeName,
        NULLIF(LTRIM(RTRIM(CONCAT(r.FirstName,' ',r.LastName))),'') reviewerName
-     FROM dbo.PemsR18PortfolioWork x LEFT JOIN dbo.Users a ON a.Id=x.AssigneeId LEFT JOIN dbo.Users r ON r.Id=x.ReviewerId
-     WHERE x.RunId=@run AND (@state='ALL' OR x.State=@state) ORDER BY CASE x.State WHEN 'BLOCKED' THEN 0 WHEN 'PENDING' THEN 1 ELSE 2 END,x.SellerName,x.SellerId
+     FROM dbo.PemsR18PortfolioWork x JOIN dbo.Sellers s ON s.Id=x.SellerId LEFT JOIN dbo.Users a ON a.Id=x.AssigneeId LEFT JOIN dbo.Users r ON r.Id=x.ReviewerId
+     ${filter} ORDER BY CASE x.State WHEN 'BLOCKED' THEN 0 WHEN 'PENDING' THEN 1 ELSE 2 END,x.SellerName,x.SellerId
      OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`);
     work=records.recordsets[1];total=Number(records.recordsets[0][0].total);
    }
