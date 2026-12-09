@@ -97,9 +97,15 @@ async function mockApi(page, {manager=true, draft=false}={}) {
         lastRunId:run.id,lastRunStatus:'FAILED',lastFailureCode:'RULES_PORTFOLIO_LIMIT',lastAttempts:1,lastRetryable:false};
       const summary={total:1,approved:automationState==='APPROVED'?1:0,attention:1,manual:0,stopped:automationState==='STOPPED'?1:0,active:active?1:0,paused:active?0:1,
         scheduled:automationState==='APPROVED'&&rule.triggerKind==='SCHEDULE'?1:0,postSync:0,running:0,due:0,failed:1};
+      if(state.rs22){
+        Object.assign(rule,{failureOccurrenceId:state.rs22.id,failureOccurrenceStatus:state.rs22.status,
+          failureOccurrenceCode:state.rs22.failureCode,failureOccurrenceAttempts:state.rs22.attempts,
+          failureOccurrenceAtUtc:state.rs22.atUtc,failureOccurrenceRetryAtUtc:state.rs22.availableAtUtc});
+        summary.occurrenceIssues=1;
+      }
       const search=url.searchParams.get('search')||'',filter=url.searchParams.get('state')||'ALL';
-      const matches=rule.name.toLowerCase().includes(search.toLowerCase())&&(['ALL','ATTENTION','FAILED'].includes(filter)||filter===rule.ruleState||filter===automationState);
-      return respond({contractVersion:2,dispatchEnabled:true,summary,rules:matches?[rule]:[],pagination:{page:1,limit:25,total:matches?1:0}});
+      const matches=rule.name.toLowerCase().includes(search.toLowerCase())&&(['ALL','ATTENTION','FAILED'].includes(filter)||filter==='ISSUES'&&Boolean(state.rs22)||filter===rule.ruleState||filter===automationState);
+      return respond({contractVersion:state.rs22?3:2,dispatchEnabled:true,summary,rules:matches?[rule]:[],pagination:{page:1,limit:25,total:matches?1:0}});
     }
     if (path===rulesPath && method==='GET') return respond(paged('rules',[state.rule]));
     if (path===rulesPath && method==='POST') {
@@ -145,6 +151,16 @@ async function mockApi(page, {manager=true, draft=false}={}) {
         if (body.expectedGeneration!==state.binding?.generation) return respond(null,409);
         state.binding={...state.binding,enabled:false,generation:state.binding.generation+1};
         return respond(state.binding);
+      }
+      if(suffix==='/trigger/occurrences'&&state.rs22){
+        const rows=[state.rs22,{...state.rs22,id:'22222222-3333-4444-8555-666666666666',status:'FAILED',
+          failureCode:'RULES_DISPATCH_EXHAUSTED',attempts:6,retryEligible:false}];
+        return respond({...paged('occurrences',state.binding?.enabled?rows:[]),retryAllowed:state.binding?.enabled===true});
+      }
+      if(state.rs22&&suffix==='/trigger/occurrences/'+state.rs22.id+'/retry'&&method==='POST'){
+        if(body.expectedGeneration!==state.binding.generation||body.expectedAttempts!==state.rs22.attempts||!state.rs22.retryEligible)return respond(null,409);
+        state.rs22={...state.rs22,availableAtUtc:run.createdAtUtc,retryEligible:false};
+        return respond({queued:true,occurrenceId:state.rs22.id,availableAtUtc:state.rs22.availableAtUtc});
       }
       if (suffix==='/trigger/occurrences') return respond(paged('occurrences',state.binding?.enabled ? [{
         id:'occ-1',atUtc:run.createdAtUtc,runId:run.id,attempts:1,status:'SUCCEEDED',generation:state.binding.generation,
@@ -1028,4 +1044,34 @@ test('RS21 Notification Center shows unread alerts before opening and links to e
  await expect(page.getByRole('link',{name:'Open run results'})).toHaveAttribute('href','/rule-sets?rule=rule-1&run=run-1');
  await expect(page.getByRole('link',{name:'Open My Day',exact:true})).toHaveAttribute('href','/tasks/my-day');
  await expect(page.getByRole('button',{name:'Refresh notifications'})).toBeVisible();
+});
+
+test('RS22 issue overview opens filtered history and only queues the same eligible occurrence',async({page})=>{
+  const state=await mockApi(page);
+  state.binding={enabled:true,generation:2,version:1,config:{kind:'POST_SYNC'}};
+  state.rs22={id:'11111111-2222-4333-8444-555555555555',generation:2,status:'PENDING',attempts:1,
+    atUtc:run.createdAtUtc,availableAtUtc:'2026-12-02T05:05:00Z',failureCode:'RULES_TEMPORARILY_UNAVAILABLE',runId:null,retryEligible:true};
+  await page.goto('/rule-sets?view=operations');
+  const overview=page.getByRole('region',{name:'Automation overview'});
+  await overview.getByRole('combobox',{name:'Automation status'}).selectOption('ISSUES');
+  await expect.poll(()=>state.calls.some(call=>call.path.endsWith('/operations')&&call.query.state==='ISSUES')).toBe(true);
+  await overview.getByText('Automatic execution issue',{exact:true}).click();
+  await button(page,'Inspect automatic history').click();
+  await expect(page).toHaveURL(/section=automation-issues/);
+  const history=page.getByRole('region',{name:'Automatic run history'});
+  await expect(history.getByLabel('Occurrence status')).toHaveValue('ATTENTION');
+  await expect.poll(()=>requests(state,'/trigger/occurrences','GET').some(call=>call.query.state==='ATTENTION')).toBe(true);
+  await expect(history.getByText('Retry pending',{exact:true})).toBeVisible();
+  await expect(history.getByRole('button',{name:'Retry now',exact:true})).toHaveCount(1);
+  await history.getByRole('button',{name:'Retry now',exact:true}).click();
+  await expect(history.getByRole('group',{name:'Confirm occurrence retry'})).toBeVisible();
+  expect(requests(state,'/retry','POST')).toHaveLength(0);
+  await button(page,'Confirm retry').click();
+  await expect(history.getByText('Original occurrence queued for the next available worker. No extra attempt or task was created.')).toBeVisible();
+  await expect(history.getByRole('button',{name:'Retry now',exact:true})).toHaveCount(0);
+  const writes=requests(state,'/retry','POST');
+  expect(writes).toHaveLength(1);
+  expect(writes[0].path).toContain('/trigger/occurrences/11111111-2222-4333-8444-555555555555/retry');
+  expect(writes[0].body).toEqual({expectedGeneration:2,expectedAttempts:1});
+  expect(requests(state,'/runs','POST')).toHaveLength(0);
 });

@@ -69,3 +69,43 @@ test('trigger approval pins the active version, rejects multi-seller syncs and c
   await assert.rejects(svc.listDispatch(p), { status: 403 });
   assert.equal(listed, 0);
 });
+
+test('retry acceleration requires a current approval and both managers to retain grants',async()=>{
+  const occurrenceId='11111111-2222-4333-8444-555555555555';
+  const target={actorId:'manager',ruleId:'r',occurrenceId,input:{expectedGeneration:2,expectedAttempts:1}};
+  const rule={r:{State:'ACTIVE',Revision:5,LastActivationRevision:4},published:{version:1,config:{source:'AMAZON_CATALOG',sellerIds:['s1']}}};
+  const binding={id:'binding',generation:2,actorId:'approver',enabled:true,version:1,activationRevision:4,config:{kind:'SCHEDULE',calendarId:'calendar',calendarRevision:1}};
+  let dispatchEnabled=true,calendarRevision=1,denied=null,called=0;
+  const actors=[];
+  const service=makeDispatchService({
+    db:{transaction:fn=>fn({})},enabled:()=>dispatchEnabled,
+    authorize:async(_tx,id,write)=>{assert.equal(write,true);if(id===denied)throw error('DENIED',403);return {Id:id};},
+    loadRule:async()=>rule,portfolio:async(_tx,user)=>{actors.push(user.Id);},
+    getCalendar:async()=>({revision:calendarRevision}),
+    store:{get:async()=>binding,listOccurrences:async()=>({occurrences:[]}),expediteRetry:async(_tx,args)=>{called++;assert.deepEqual(args,{ruleId:'r',occurrenceId,expectedGeneration:2,expectedAttempts:1});return {queued:true};}}
+  });
+  assert.equal((await service.listDispatch({actorId:'manager',ruleId:'r'})).retryAllowed,true);
+  for(const patch of [{expectedGeneration:1},{expectedAttempts:0},{expectedAttempts:6},{requestId:'new-run'},{actorId:'other'}]){
+    await assert.rejects(service.retryDispatch({...target,input:{...target.input,...patch}}));
+  }
+  await assert.rejects(service.retryDispatch({...target,occurrenceId:'not-a-uuid'}),{status:400});
+  denied='manager';await assert.rejects(service.retryDispatch(target),{status:403});
+  denied='approver';await assert.rejects(service.retryDispatch(target),{status:403});
+  denied=null;
+  dispatchEnabled=false;await assert.rejects(service.retryDispatch(target),{code:'RULES_DISPATCH_DISABLED'});
+  dispatchEnabled=true;
+  binding.enabled=false;await assert.rejects(service.retryDispatch(target),{code:'RULES_DISPATCH_SUPERSEDED'});
+  binding.enabled=true;
+  rule.r.State='PAUSED';await assert.rejects(service.retryDispatch(target),{code:'RULES_DISPATCH_SUPERSEDED'});
+  rule.r.State='ACTIVE';
+  rule.r.LastActivationRevision=5;await assert.rejects(service.retryDispatch(target),{code:'RULES_DISPATCH_SUPERSEDED'});
+  rule.r.LastActivationRevision=4;
+  calendarRevision=2;await assert.rejects(service.retryDispatch(target),{code:'RULES_DISPATCH_CALENDAR_CHANGED'});
+  calendarRevision=1;
+  assert.equal(called,0);
+  actors.length=0;
+  assert.equal((await service.retryDispatch(target)).queued,true);
+  assert.deepEqual(actors,['manager','approver']);
+  assert.equal(called,1);
+  await assert.rejects(service.listDispatch({actorId:'manager',ruleId:'r',state:'RUNNING'}),{status:400});
+});

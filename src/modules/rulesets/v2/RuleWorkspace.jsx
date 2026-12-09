@@ -361,7 +361,7 @@ function UnifiedWorkspace({ hasPermission }) {
     if (dirty) { setLeaveTo(target); return; }
     applyNavigation(target);
   }, [dirty, applyNavigation]);
-  const openRule = (id,options={}) => navigate({ rule:id,...(options.runId?{run:options.runId}:{}),...(options.section==='automation'?{section:'automation'}:{}) });
+  const openRule = (id,options={}) => navigate({ rule:id,...(options.runId?{run:options.runId}:{}),...(['automation','automation-issues'].includes(options.section)?{section:options.section}:{}) });
   const newRule = () => navigate({ mode: 'new' });
   const createAction = action => navigate(starterQuery(action));
   const archive = () => navigate({ view: 'legacy-migration' });

@@ -18,7 +18,7 @@ function failureOutcome(error) {
 }
 
 function runOutcome(run) {
-  if (run.status === 'RUNNING') return { status: 'RETRY', runId: run.id, delaySeconds: LEASE_SECONDS + 5 };
+  if (run.status === 'RUNNING') return { status: 'RETRY', runId: run.id, failureCode:'RULES_RUN_ALREADY_RUNNING', delaySeconds: LEASE_SECONDS + 5 };
   if (run.status === 'SUCCEEDED') return { status: 'SUCCEEDED', runId: run.id };
   return { status: run.retryable ? 'RETRY' : 'FAILED', runId: run.id, failureCode: run.failureCode };
 }

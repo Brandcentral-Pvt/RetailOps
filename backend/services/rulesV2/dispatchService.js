@@ -76,11 +76,43 @@ function makeDispatchService({ db, store, authorize, loadRule, loadVersion, port
     });
   }
 
-  async function listDispatch({ actorId, ruleId, page = 1, limit = 25 }) {
+  const approvalCurrent = (binding, rule) => Boolean(binding?.enabled && rule.r.State==='ACTIVE' &&
+    rule.published?.version===binding.version && rule.r.LastActivationRevision===binding.activationRevision);
+
+  async function listDispatch({ actorId, ruleId, page = 1, limit = 25, state = 'ALL' }) {
     pagination(page, limit);
+    if(!['ALL','ATTENTION'].includes(state))throw invalid('Unsupported automatic run filter.');
     return db.transaction(async tx => {
-      await context(tx, actorId, ruleId, false);
-      return store.listOccurrences(tx, ruleId, page, limit);
+      const {rule,binding}=await context(tx, actorId, ruleId, false);
+      const result=await store.listOccurrences(tx, ruleId, page, limit, state);
+      return {...result,retryAllowed:enabled()&&approvalCurrent(binding,rule)};
+    });
+  }
+
+  async function retryDispatch({actorId,ruleId,occurrenceId,input}) {
+    if(typeof occurrenceId!=='string'||! /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(occurrenceId)||
+      !input||typeof input!=='object'||Array.isArray(input)||
+      Object.keys(input).some(key=>!['expectedGeneration','expectedAttempts'].includes(key))||
+      !Number.isSafeInteger(input.expectedGeneration)||input.expectedGeneration<1||input.expectedGeneration>=2147483647||
+      !Number.isSafeInteger(input.expectedAttempts)||input.expectedAttempts<1||input.expectedAttempts>=require('./dispatchStore').MAX_CLAIMS)
+      throw invalid('Select an existing pending retry and its current generation and attempt.');
+    return db.transaction(async tx=>{
+      const {user,rule}=await context(tx,actorId,ruleId,true);
+      const binding=await store.get(tx,ruleId,true);
+      if(!enabled())throw dispatchError('RULES_DISPATCH_DISABLED','Automatic rule execution is disabled.',503);
+      if(!approvalCurrent(binding,rule)||binding.generation!==input.expectedGeneration)throw stale();
+      // Both the requesting manager and the original approving manager must
+      // retain current source and task grants. Execution still uses the pinned
+      // approval and revalidates all admission and marketplace fences.
+      await portfolio(tx,user,rule.published.config,true);
+      const approver=binding.actorId===user.Id?user:await authorize(tx,binding.actorId,true);
+      await portfolio(tx,approver,rule.published.config,true);
+      if(binding.config.kind==='SCHEDULE'){
+        const calendar=await getCalendar(tx,binding.actorId,binding.config.calendarId);
+        if(calendar.revision!==binding.config.calendarRevision)
+          throw dispatchError('RULES_DISPATCH_CALENDAR_CHANGED','Approve the trigger against the new calendar revision.');
+      }
+      return store.expediteRetry(tx,{ruleId,occurrenceId,expectedGeneration:input.expectedGeneration,expectedAttempts:input.expectedAttempts});
     });
   }
 
@@ -96,7 +128,7 @@ function makeDispatchService({ db, store, authorize, loadRule, loadVersion, port
       }
     }
   }
-  return { getDispatch, setDispatch, stopDispatch, listDispatch, fence };
+  return { getDispatch, setDispatch, stopDispatch, listDispatch, retryDispatch, fence };
 }
 
 module.exports = { makeDispatchService };

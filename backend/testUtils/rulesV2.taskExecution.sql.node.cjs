@@ -299,6 +299,15 @@ async function verifyAutomaticDispatch({ rules, sql, pool, deps, activeRule, tas
   const denied = (await rules.listDispatch(target)).occurrences.find(row => row.status === 'FAILED');
   assert.ok(denied, 'a revoked approver cannot admit work');
   assert.equal((await rules.listRuns(target)).pagination.total, 2);
+  const issueHistory=await rules.listDispatch({...target,state:'ATTENTION'});
+  assert.deepEqual(issueHistory.occurrences.map(row=>row.id),[denied.id]);
+  assert.equal(denied.retryEligible,false);
+  const issueOverview=await rules.operations({actorId:'admin',state:'ISSUES',limit:100});
+  assert.ok(issueOverview.rules.some(row=>row.id===target.ruleId&&row.failureOccurrenceId===denied.id));
+  assert.ok(issueOverview.summary.occurrenceIssues>=1);
+  const hiddenIssues=await rules.operations({actorId:'reader',state:'ISSUES',limit:100});
+  assert.equal(hiddenIssues.rules.some(row=>row.id===target.ruleId),false);
+  await assert.rejects(rules.retryDispatch({...target,occurrenceId:denied.id,input:{expectedGeneration:1,expectedAttempts:denied.attempts}}),{status:409});
 
   // Enroll just before a known slot, then let the worker use the real SQL clock.
   // This exercises late admission inside grace without changing persisted rows or sleeping.
@@ -931,7 +940,7 @@ test('manual and scheduled rules create exact catalog tasks for selected sellers
     const directoryRow=directory.rules.find(row=>row.id===ruleId);
     assert.equal(directoryRow.sellerScope,'SELECTED');assert.equal(directoryRow.sellerCount,1);
     const ops=await rules.operations({actorId:'admin',limit:100});
-    assert.equal(ops.contractVersion,2);
+    assert.equal(ops.contractVersion,3);
     const taskRule=ops.rules.find(row=>row.id===ruleId);
     assert.deepEqual([taskRule.automationState,taskRule.lastRunStatus,taskRule.lastMatched,taskRule.lastCreatedTasks,taskRule.lastReusedTasks],
       ['MANUAL','SUCCEEDED',1,1,0]);
