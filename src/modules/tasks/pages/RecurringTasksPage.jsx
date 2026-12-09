@@ -188,8 +188,38 @@ function ScheduleEditor({onDone,onClose,onRevoked,initialVersion=null,rulesMode=
  </div>;
 }
 
+function SellerFailureQueue({onDenied,onInspect,refresh,disabled}){
+ const [state,setState]=useState('ALL'),[profile,setProfile]=useState('ALL'),[search,setSearch]=useState(''),[query,setQuery]=useState(''),[page,setPage]=useState(1);
+ const [result,setResult]=useState(null),[error,setError]=useState('');
+ const key=JSON.stringify([state,profile,query,page,refresh]);
+ const data=result?.key===key?result.data:null;
+ useEffect(()=>{let live=true;const c=new AbortController();setError('');
+  tasksApi.r18Failures({state,profile,search:query,page,limit:25},{signal:c.signal}).then(r=>{
+   if(live){if(!Array.isArray(r.data?.failures)||!r.data.pagination||!r.data.summary)throw Error('Current seller failure API unavailable.');setResult({key,data:r.data});}
+  }).catch(e=>{if(live&&!c.signal.aborted){setResult(null);if(revoked(e))onDenied();else setError(e.message||'Seller failure queue unavailable.');}});
+  return()=>{live=false;c.abort();};
+ },[key,state,profile,query,page,onDenied]);
+ return <section aria-label="Seller failure queue" className="r18-stack">
+  <Typography.Title level={5}>Seller failure queue</Typography.Title>
+  <Typography.Text type="secondary">Historical blocked seller receipts and pending retries across current authorized Amazon India workflows. Deferred work is shown separately and does not imply failure.</Typography.Text>
+  <Space wrap><Field label="Failure status"><Select aria-label="Failure status" value={state} onChange={v=>{setState(v);setPage(1);}} options={[{value:'ALL',label:'Blocked and retries'},{value:'BLOCKED',label:'Blocked'},{value:'RETRY',label:'Pending retry'},{value:'DEFERRED',label:'Deferred'}]}/></Field>
+   <Field label="Workflow"><Select aria-label="Failure workflow" style={{minWidth:180}} value={profile} onChange={v=>{setProfile(v);setPage(1);}} options={[{value:'ALL',label:'All workflows'},...(data?.profiles||result?.data?.profiles||[]).map(p=>({value:p.key,label:p.label}))]}/></Field>
+   <Field label="Search seller or reason"><Input.Search aria-label="Search seller failures" value={search} maxLength={120} onChange={e=>setSearch(e.target.value)} onSearch={v=>{setQuery(v.trim());setPage(1);}} enterButton="Search"/></Field></Space>
+  {error&&<Alert type="error" showIcon message={error}/>}
+  {data&&<Typography.Text>{data.summary.blocked} blocked · {data.summary.retry} awaiting retry · {data.summary.deferred} deferred</Typography.Text>}
+  <Table rowKey={r=>r.runId+':'+r.sellerId} loading={!data&&!error} size="small" pagination={false} scroll={{x:1180}} dataSource={data?.failures||[]} locale={{emptyText:<Empty description="No seller receipts match these filters"/>}} columns={[
+   {title:'Seller',dataIndex:'sellerName',width:180},{title:'Workflow',render:(_,r)=><>{r.ruleName||human(r.profileKey)}<div><Typography.Text type="secondary">{human(r.profileKey)}</Typography.Text></div></>,width:230},
+   {title:'Occurrence',dataIndex:'localDate',width:120},{title:'Status',render:(_,r)=><State value={r.state==='PENDING'?'RETRY':r.state}/>,width:110},
+   {title:'Reason',dataIndex:'diagnostic',render:v=>human(v)||'No diagnostic recorded',width:220},{title:'Attempts',dataIndex:'attempts',width:85},
+   {title:'Next retry (IST)',dataIndex:'nextAttemptAtUtc',render:dateTime,width:185},
+   {title:'Action',render:(_,r)=><Button size="small" disabled={disabled} onClick={()=>onInspect(r)}>Inspect occurrence</Button>,width:135}
+  ]}/>
+  {data&&<Pagination current={page} pageSize={25} total={data.pagination.total} showSizeChanger={false} onChange={setPage}/>}
+ </section>;
+}
+
 function Schedules({initialVersion=null,rulesMode=false}){
- const {setPageMeta}=useHeader(),[status,setStatus]=useState(null),[plans,setPlans]=useState([]),[page,setPage]=useState(1),[total,setTotal]=useState(0),[attempt,setAttempt]=useState(0),[loading,setLoading]=useState(true),[error,setError]=useState(''),[denied,setDenied]=useState(false),[creating,setCreating]=useState(Boolean(initialVersion)),[selected,setSelected]=useState(null),[detail,setDetail]=useState(null),[historyPage,setHistoryPage]=useState(1),[workRunId,setWorkRunId]=useState(null),[workPage,setWorkPage]=useState(1),[workState,setWorkState]=useState('ALL'),[previousPlans,setPreviousPlans]=useState(false),[stopReason,setStopReason]=useState(''),[pendingStop,setPendingStop]=useState(null),[busy,setBusy]=useState(false);
+ const {setPageMeta}=useHeader(),[status,setStatus]=useState(null),[plans,setPlans]=useState([]),[page,setPage]=useState(1),[total,setTotal]=useState(0),[attempt,setAttempt]=useState(0),[loading,setLoading]=useState(true),[error,setError]=useState(''),[denied,setDenied]=useState(false),[creating,setCreating]=useState(Boolean(initialVersion)),[selected,setSelected]=useState(null),[detail,setDetail]=useState(null),[historyPage,setHistoryPage]=useState(1),[workRunId,setWorkRunId]=useState(null),[workPage,setWorkPage]=useState(1),[workState,setWorkState]=useState('ALL'),[previousPlans,setPreviousPlans]=useState(false),[failureView,setFailureView]=useState(false),[stopReason,setStopReason]=useState(''),[pendingStop,setPendingStop]=useState(null),[busy,setBusy]=useState(false);
  const stopLock=useRef(false);
  const deny=useCallback(()=>{setDenied(true);setPlans([]);setStatus(null);setDetail(null);setSelected(null);setCreating(false);setPendingStop(null);setError('Your current task management access is unavailable.');},[]);
  const fail=useCallback(e=>{if(revoked(e))deny();else setError(e.message||'Schedule operation failed.');},[deny]);
@@ -217,11 +247,12 @@ function Schedules({initialVersion=null,rulesMode=false}){
     {error&&<Alert type="error" showIcon message={error}/>}
     {status&&!status.enabled&&<Alert type="warning" showIcon message="Recurring admission is disabled" description="Automatic task creation is paused. Existing schedules are retained but are not loaded while scheduling is disabled."/>}
     {rulesMode&&status?.enabled&&!status.portfolioSupported&&<Alert type="warning" showIcon message="All-seller workflow planning unavailable" description="Deploy migration 159 and restart the API workers before approving a new workflow."/>}
-    {rulesMode&&<Space wrap><Button type={!previousPlans?'primary':'default'} onClick={()=>{setPage(1);setPreviousPlans(false);}}>All-seller workflows</Button><Button type={previousPlans?'primary':'default'} onClick={()=>{setPage(1);setPreviousPlans(true);}}>Previous approved schedules</Button></Space>}
+    {rulesMode&&<Space wrap><Button type={!previousPlans&&!failureView?'primary':'default'} onClick={()=>{setPage(1);setPreviousPlans(false);setFailureView(false);}}>All-seller workflows</Button><Button type={previousPlans?'primary':'default'} onClick={()=>{setPage(1);setPreviousPlans(true);setFailureView(false);}}>Previous approved schedules</Button><Button type={failureView?'primary':'default'} disabled={!status?.enabled||!status?.portfolioSupported} onClick={()=>{setPreviousPlans(false);setFailureView(true);}}>Seller failure queue</Button></Space>}
     {rulesMode&&previousPlans&&<Typography.Text type="secondary">Historical selected-seller approvals are not widened automatically. Stop overlapping plans before approving an all-seller workflow for that profile.</Typography.Text>}
     {status?.enabled&&!status.automaticAdmission&&<Alert type="warning" showIcon message={'Runtime '+human(status.runtimeMode)} description="New admissions are paused. Existing records are retained."/>}
     <Typography.Text type="secondary">A linked occurrence means an assignment was created, not that work was approved or independently verified. Blocked and missed slots require manager review.</Typography.Text>
-    {status?.enabled&&(!rulesMode||previousPlans||status.portfolioSupported)&&<><Table rowKey="id" loading={loading} size="middle" dataSource={plans} scroll={{x:1150}} pagination={false} locale={{emptyText:<Empty description="No approved schedules"/>}} columns={[
+    {rulesMode&&failureView&&status?.enabled&&status.portfolioSupported&&<SellerFailureQueue onDenied={deny} refresh={attempt} disabled={busy||Boolean(pendingStop)} onInspect={r=>{setSelected(r.planId);setHistoryPage(1);setWorkRunId(r.runId);setWorkPage(1);setWorkState(r.state);setPendingStop(null);setStopReason('');}}/>}
+    {!failureView&&status?.enabled&&(!rulesMode||previousPlans||status.portfolioSupported)&&<><Table rowKey="id" loading={loading} size="middle" dataSource={plans} scroll={{x:1150}} pagination={false} locale={{emptyText:<Empty description="No approved schedules"/>}} columns={[
      {title:rulesMode?'Rule / workflow':'Workflow',width:230,render:(_,r)=><div><Typography.Text strong>{r.ruleName||human(r.profileKey)}</Typography.Text>{r.ruleName&&<div><Typography.Text type="secondary">{human(r.profileKey)}</Typography.Text></div>}</div>},...(rulesMode?[{title:'Create task when',width:220,render:(_,r)=>triggerNames[r.ruleTrigger]||'Every scheduled run'}]:[]),{title:'Employee / reviewer',width:180,render:(_,r)=><div><Typography.Text strong>{r.sellerScope==='ALL_ASSIGNED'?'Current seller owner':r.assigneeName||'Name unavailable'}</Typography.Text><div><Typography.Text type="secondary">{r.sellerScope==='ALL_ASSIGNED'?'Current supervisor':r.reviewerName||'Name unavailable'}</Typography.Text></div></div>},{title:'State',render:(_,r)=><div><State value={r.state}/>{r.planningFailureCode&&<div><Typography.Text type="danger">Planning needs review</Typography.Text></div>}{rulesMode&&<div><Typography.Text type="secondary">{r.endDate?'Ends '+r.endDate:r.sellerScope==='ALL_ASSIGNED'||r.plannedThrough?'Until stopped':'Review schedule'}</Typography.Text></div>}</div>,width:160},
      {title:'Pending',dataIndex:'pending',width:85},{title:'Assigned',dataIndex:'linked',width:90},{title:'Blocked',dataIndex:'blocked',width:85},{title:'Missed / deferred',render:(_,r)=>(r.missed||0)+' / '+(r.deferred||0),width:130},
      {title:'Next run (IST)',dataIndex:'nextAtUtc',render:dateTime,width:185},{title:'Details',render:(_,r)=><Button size="small" onClick={()=>{setSelected(r.id);setWorkState('ALL');setHistoryPage(1);setWorkRunId(null);setWorkPage(1);setStopReason('');setPendingStop(null);}}>Open</Button>,width:90}
@@ -251,7 +282,7 @@ function Schedules({initialVersion=null,rulesMode=false}){
         <Table rowKey="sellerId" size="small" dataSource={detail.work||[]} scroll={{x:850}} pagination={false} columns={[
         {title:'Seller',dataIndex:'sellerName'},{title:'Status',dataIndex:'state',render:v=><State value={v}/>},
         {title:'Employee',dataIndex:'assigneeName'},{title:'Reviewer',dataIndex:'reviewerName'},
-        {title:'Diagnostic',dataIndex:'diagnostic',render:v=>human(v)||'None'},{title:'Task ID',dataIndex:'taskId'}
+        {title:'Diagnostic',dataIndex:'diagnostic',render:v=>human(v)||'None'},{title:'Attempts',dataIndex:'attempts'},{title:'Next retry (IST)',dataIndex:'nextAttemptAtUtc',render:dateTime},{title:'Task ID',dataIndex:'taskId'}
        ]}/>
        <Pagination current={workPage} pageSize={50} total={detail.workPagination?.total||0} showSizeChanger={false} onChange={setWorkPage}/>
       </>}
