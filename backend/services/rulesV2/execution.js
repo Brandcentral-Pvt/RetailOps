@@ -8,6 +8,7 @@ const { canManageRuleTasks } = require('./ruleTasks');
 const { pagination } = require('../tasks/corePersistence');
 const { sendsAlert } = require('./actions');
 const { withExecutionBudget } = require('./executionBudget');
+const {trace,measure}=require('./runDiagnostics');
 const activeRun=()=>Object.assign(new Error('This rule already has a running execution. Open its run history and recover the original run before starting another.'),{status:503,code:'RULES_RUN_ALREADY_RUNNING'});
 
 const missing = () => Object.assign(new Error('Run not found.'), { status: 404 });
@@ -153,7 +154,7 @@ function makeExecution({ sql, db, executionDb=db, readDb=db, boundedSql=false, a
     const buyBox = routingPlan ? routingPlan.buyBox : await selectedBuyBox(tx,user,version.config);
     const config = { ...version.config, ...(routingPlan && {sellerIds:routingPlan.sellerIds}), ...(buyBox && {buyBox,ruleId:rule.r.Id}) };
     logStage(runId,ruleId,'EVALUATE_PRODUCTS',{sellers:config.sellerIds.length});
-    const outcome = await evaluateRun(tx, sql, config, run.admittedAtMs);
+    const outcome = await measure('evaluate',()=>evaluateRun(tx, sql, config, run.admittedAtMs));
     logStage(runId,ruleId,'EVALUATED',{evaluated:outcome.evaluated,matched:outcome.matched,unknown:outcome.unknown});
     if (routingPlan) {
       outcome.metadata.scopeSellerIds = routingPlan.scopeSellerIds;
@@ -183,7 +184,7 @@ function makeExecution({ sql, db, executionDb=db, readDb=db, boundedSql=false, a
       if (config.action === 'SEND_ALERT') outcome.alertOnly = true;
     }
     logStage(runId,ruleId,'PERSIST_RESULTS');
-    const completed = await store.complete(tx, run.id, token, outcome);
+    const completed = await measure('persistResults',()=>store.complete(tx, run.id, token, outcome));
     if (!completed) throw corrupt();
     if (occurrence && !await automatic.finish(tx, occurrence, { status: 'SUCCEEDED', runId: run.id })) throw corrupt();
     return completed;
@@ -220,15 +221,15 @@ function makeExecution({ sql, db, executionDb=db, readDb=db, boundedSql=false, a
 
   async function runCommand(actorId, ruleId, cmd, occurrence) {
     id(ruleId);
-    const { run, token, replayed } = await executionTransaction(async tx => {
+    const { run, token, replayed } = await trace(logger,{ruleId,phase:'claim'},()=>executionTransaction(async tx => {
       const result = await claim(tx, actorId, ruleId, cmd, occurrence);
       if (occurrence) await automatic.attachRun(tx, occurrence, result.run.id);
       return result;
-    });
+    }));
     if (!token) return { ...publicRun(run, run.actorId), replayed };
 
     try {
-      const result = await executionTransaction(tx => perform(tx, actorId, ruleId, run.id, token, occurrence));
+      const result = await trace(logger,{ruleId,runId:run.id,attempt:run.attempts,phase:'execute'},()=>executionTransaction(tx => perform(tx, actorId, ruleId, run.id, token, occurrence)));
       logStage(run.id,ruleId,'COMMITTED',{status:result.status,matched:result.matched});
       return { ...publicRun(result, run.actorId), replayed };
     } catch (error) {

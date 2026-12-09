@@ -1,6 +1,7 @@
 'use strict';
 
 const { grant } = require('../tasks/currentAccess');
+const {measure}=require('./runDiagnostics');
 
 const { MAX_ITEMS: BATCH_SIZE, MAX_SELLERS, PROFILES } = require('../tasks/ruleTaskScope');
 function canManageRuleTasks(user) {
@@ -48,9 +49,9 @@ function makeRuleTasks({ admission, incidents }) {
   async function planAssigned(tx, { actorId, config }) {
     if (config.action !== 'CREATE_TASK' || config.sellerScope !== 'ALL_ASSIGNED') throw inconsistent();
     const prepared = await prepare(tx, actorId, config);
-    const { sellers } = await admission.planRouting(tx, {
+    const { sellers } = await measure('routing',()=>admission.planRouting(tx, {
       actorId, versionId: config.task.templateVersionId, sellerIds: config.sellerIds, prepared,
-    });
+    }));
     if (sellers.length !== config.sellerIds.length || sellers.some((row,i) => row.sellerId !== config.sellerIds[i])) throw inconsistent();
     const routes = sellers.filter(row => row.status === 'READY');
     const skippedSellers = sellers.filter(row => row.status !== 'READY').map(({ sellerId, sellerName, status, reason }) =>
@@ -70,7 +71,7 @@ function makeRuleTasks({ admission, incidents }) {
         items.some(item => !evaluated.has(item.sellerId) || !plan.pairs.has(item.sellerId)))) throw inconsistent();
     const prepared = grouped ? routingPlan.prepared : await prepare(tx, actorId, config);
     await incidents.assertOrdered(tx, run.ruleId, run.id);
-    const active = await incidents.existing(tx, run.ruleId, items, { includeAssignment: grouped });
+    const active = await measure('incidentLookup',()=>incidents.existing(tx, run.ruleId, items, { includeAssignment: grouped }));
     const changes = new Map();
     const known = new Map(active.map(item => [item.catalogId, item]));
     const groups = new Map();
@@ -101,8 +102,8 @@ function makeRuleTasks({ admission, incidents }) {
     const newTaskLinks = [];
     for (const sellers of byRoute.values()) {
       for (const { sellerIds, items: batch } of taskBatches(sellers)) {
-        const task = await admission.admit(tx, { actorId, ruleId: run.ruleId, runId: run.id,
-          versionId: config.task.templateVersionId, ...(grouped ? {sellerIds} : {sellerId: sellerIds[0]}), items: batch, prepared });
+        const task = await measure('admitBatch',()=>admission.admit(tx, { actorId, ruleId: run.ruleId, runId: run.id,
+          versionId: config.task.templateVersionId, ...(grouped ? {sellerIds} : {sellerId: sellerIds[0]}), items: batch, prepared }));
         if (!task?.id) throw inconsistent();
         for (const { sellerId, catalogId } of batch) newTaskLinks.push({ sellerId, catalogId, taskId: task.id });
       }

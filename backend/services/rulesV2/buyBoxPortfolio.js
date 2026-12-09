@@ -87,11 +87,11 @@ async function selectCandidates(tx,sql,{sellerIds,buyBox,ruleId,columns,from,whe
     const tracked=ruleId ? ` OR EXISTS (SELECT 1 FROM dbo.RulesV2TaskIncidents ti
       WHERE ti.RuleId=@ruleId AND ti.SellerId=a.SellerId AND ti.CatalogId=a.Id AND ti.ClosedByRunId IS NULL)` : '';
     if(ruleId)request.input('ruleId',sql.VarChar(50),ruleId);
-    const {recordset}=await request.query(`
+    const {recordset}=await require('./runDiagnostics').measure('buyBoxCandidates',()=>request.query(`
       SELECT TOP (${take}) ${columns.join(', ')},
         CASE offer.win WHEN 1 THEN 'WON' WHEN 0 THEN 'LOST' ELSE 'UNKNOWN' END AS buyBox
       ${from} CROSS APPLY (VALUES (${win})) offer(win)
-      ${where} AND (offer.win=0${tracked}) ORDER BY a.SellerId,a.Id;`);
+       ${where} AND (offer.win=0${tracked}) ORDER BY a.SellerId,a.Id;`));
     rows.push(...recordset);
   }
   return rows;
