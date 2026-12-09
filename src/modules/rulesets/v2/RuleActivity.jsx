@@ -175,6 +175,7 @@ export function RunResult({ rule, runId, schema, api, onDenied, onBack, canManag
       <RunSellerCoverage routing={run.metadata?.taskRouting} api={api} onDenied={onDenied}
         canReview={canManage && schema.actions.includes('CREATE_TASK')}/>
       {run.status === 'SUCCEEDED' && <>
+        {run.metadata?.taskImpact&&<p className="rs7-note">{run.metadata.taskImpact.newItems} matched items assigned to {run.metadata.taskImpact.createdTasks} new tasks; {run.metadata.taskImpact.reusedItems} matched items linked to {run.metadata.taskImpact.reusedTasks} existing tasks.</p>}
         {run.metadata?.evaluationScope==='BUY_BOX_LOSSES_AND_OPEN_INCIDENTS' && <p className="rs7-note">Counts cover recorded competing offers and previously opened Buy Box incidents, not the entire seller catalog.</p>}
         {run.metadata?.alert && <p className="rs7-note">{run.metadata.alert.status==='CREATED'?'In-app alert created for the authorized run owner.':'No alert was created because no products matched.'}</p>}
         <dl className="rs7-totals">{[['Products checked', run.evaluated], ['Matched', run.matched], ['No match', run.unmatched], ['Insufficient data', run.unknown]]

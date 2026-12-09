@@ -163,10 +163,12 @@ function makeExecution({ sql, db, executionDb=db, readDb=db, boundedSql=false, a
     if (config.action === 'CREATE_TASK') {
       logStage(runId,ruleId,'ASSIGN_TASKS',{matched:outcome.matched});
       try {
-        const { newTaskLinks, assignmentChanges } = await ruleTasks.apply(tx, {
+        const { newTaskLinks, assignmentChanges, taskImpact } = await ruleTasks.apply(tx, {
           actorId: user.Id, run, config, items: outcome.items, routingPlan,
         });
         outcome.newTaskLinks = newTaskLinks;
+        if(taskImpact.newItems+taskImpact.reusedItems!==outcome.matched)throw corrupt();
+        outcome.metadata.taskImpact=taskImpact;
         logStage(runId,ruleId,'TASKS_PREPARED',{taskCount:new Set(newTaskLinks.map(link=>link.taskId)).size});
         if (routingPlan) outcome.metadata.taskRouting.assignmentChanges = assignmentChanges;
       } catch (cause) {
