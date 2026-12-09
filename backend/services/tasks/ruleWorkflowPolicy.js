@@ -17,6 +17,7 @@ const listingSources=new Set(['AMAZON_CATALOG','LISTING_QUALITY','CATALOG_QUALIT
 const oosSources=new Set(['AMAZON_CATALOG','PUBLISHED_INVENTORY','CATALOG_INVENTORY','CATALOG_INVENTORY_QUALITY']);
 const combinations=new Set(['CATALOG_INVENTORY','CATALOG_GMS','CATALOG_ADS','CATALOG_GMS_ADS','CATALOG_QUALITY','CATALOG_INVENTORY_QUALITY']);
 function profilesForSource(source){
+  if(!['AMAZON_CATALOG','PUBLISHED_INVENTORY','GMS_SALES','ACCOUNTING_PRICING','AMAZON_ADS','LISTING_QUALITY'].includes(source)&&!combinations.has(source))return [];
   // Preserve historical single-source Buy Box eligibility; its separate
   // merchant filter and native recovery admission remain authoritative.
   return ['MANAGEMENT_REQUEST',...(!combinations.has(source)?['BUY_BOX_RECOVERY']:[]),
