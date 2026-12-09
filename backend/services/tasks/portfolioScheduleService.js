@@ -7,6 +7,7 @@ const contracts=require('./canonicalContracts');
 const policy=require('./portfolioSchedulePolicy');
 const automation=require('./taskAutomationPolicy');
 const escalations=require('./portfolioScheduleEscalations');
+const resolution=require('./portfolioScheduleResolution');
 const {candidateRoutes}=require('./assignmentRouting');
 const {issuePortfolio}=require('./r18AdmissionContext');
 const {managementDetails}=require('./ruleAdmission');
@@ -140,11 +141,7 @@ function makePortfolioSchedules({db,sql,security,access,administrator,readVersio
    return {plans:result.recordsets[1].map(row=>({...row,sellerScope:policy.SCOPE,nextAtUtc:row.state==='ACTIVE'?row.nextAtUtc:null})),pagination:{page,limit,total:Number(result.recordsets[0][0].total)}};
   });
  }
- async function detail({actorId,planId,page=1,limit=25,runId,workPage=1,workState='ALL'}){
-  const p=pagination(page,limit),w=pagination(workPage,50);
-  if(!['ALL','BLOCKED','DEFERRED','PENDING','ASSIGNED'].includes(workState))throw invalid('Unsupported seller result filter.');
-  return db.transaction(async tx=>{
-   await gate(tx);const user=await manager(tx,actorId);const row=await readRule(tx,planId),config=checked(row);
+ async function authorizeHistory(tx,user,row){
    const profile=require('./r14OperationsPolicy').profiles.find(p=>p.profileKey===row.ProfileKey);
    if(!profile||!profile.permissions.every(k=>grant(user,k)))throw forbidden();
    if(profile.phase==='R12'){
@@ -153,6 +150,13 @@ function makePortfolioSchedules({db,sql,security,access,administrator,readVersio
     let cfg;try{cfg=performance.policy(JSON.parse(saved.ConfigJson));}catch{throw forbidden();}
     if(performance.hash(cfg)!==saved.ConfigHash||cfg.includeAds&&!grant(user,'adsreport_view')||cfg.includeTargets&&!grant(user,'targets_view'))throw forbidden();
    }
+ }
+ async function detail({actorId,planId,page=1,limit=25,runId,workPage=1,workState='ALL'}){
+  const p=pagination(page,limit),w=pagination(workPage,50);
+  if(!['ALL','BLOCKED','DEFERRED','PENDING','ASSIGNED'].includes(workState))throw invalid('Unsupported seller result filter.');
+  return db.transaction(async tx=>{
+   await gate(tx);const user=await manager(tx,actorId);const row=await readRule(tx,planId),config=checked(row);
+   await authorizeHistory(tx,user,row);
    const result=await tx.request().input('id',sql.VarChar(50),planId).input('skip',sql.Int,p.skip).input('take',sql.Int,p.limit).query(`
     SELECT COUNT_BIG(*) total FROM dbo.PemsR18PortfolioRuns WHERE RuleId=@id;
     SELECT r.Id id,CONVERT(char(10),r.LocalDate,23) localDate,r.AtUtc atUtc,r.DueAtUtc dueAtUtc,r.State state,r.Diagnostic diagnostic,
@@ -279,9 +283,10 @@ function makePortfolioSchedules({db,sql,security,access,administrator,readVersio
   if(now.getTime()>Date.parse(iso(run.AtUtc))+config.graceMinutes*60000||now.getTime()>=Date.parse(iso(run.DueAtUtc))){
    await blockRun(tx,run.Id,'ADMISSION_WINDOW_EXPIRED');return {processed:true,blocked:true};
   }
+  const hasResolution=await resolution.ready(tx,sql);
   const candidates=(await tx.request().input('run',sql.VarChar(50),run.Id).input('now',sql.DateTime2(3),now).query(`
    SELECT TOP(20) x.SellerId sellerId FROM dbo.PemsR18PortfolioWork x WITH(UPDLOCK,HOLDLOCK)
-   LEFT JOIN dbo.SellerTaskOwners o ON o.SellerId COLLATE DATABASE_DEFAULT=x.SellerId COLLATE DATABASE_DEFAULT WHERE x.RunId=@run AND x.State='PENDING' AND x.NextAttemptAtUtc<=@now
+   LEFT JOIN dbo.SellerTaskOwners o ON o.SellerId COLLATE DATABASE_DEFAULT=x.SellerId COLLATE DATABASE_DEFAULT WHERE x.RunId=@run AND x.State='PENDING' AND ${resolution.retryDue('x',hasResolution)}
    ORDER BY o.AssigneeId,o.ReviewerId,x.SellerId;`)).recordset;
   if(!candidates.length){await finishIfDone(tx,run.Id);return {processed:false};}
   setAttempt({ruleId:row.Id,runId:run.Id,sellers:candidates.map(x=>x.sellerId)});
@@ -332,11 +337,12 @@ function makePortfolioSchedules({db,sql,security,access,administrator,readVersio
    await schema(tx);
    const state=await runtime.currentState({transaction:tx,force:true});if(state.mode!=='OPEN')return {processed:false};
    const now=clock();
+   const hasResolution=await resolution.ready(tx,sql);
    // Existing pending work is drained in bounded batches before planning more.
    const run=(await tx.request().input('now',sql.DateTime2(3),now).input('epoch',sql.Int,state.epoch).query(`
     SELECT TOP(1) r.*,CONVERT(char(10),r.LocalDate,23) LocalDateText FROM dbo.PemsR18PortfolioRuns r WITH(UPDLOCK,HOLDLOCK)
     JOIN dbo.PemsR18PortfolioRules p WITH(UPDLOCK,HOLDLOCK) ON p.Id=r.RuleId AND p.State='ACTIVE' AND p.RuntimeEpoch=@epoch
-    WHERE r.State='RUNNING' AND EXISTS(SELECT 1 FROM dbo.PemsR18PortfolioWork x WHERE x.RunId=r.Id AND x.State='PENDING' AND x.NextAttemptAtUtc<=@now)
+    WHERE r.State='RUNNING' AND EXISTS(SELECT 1 FROM dbo.PemsR18PortfolioWork x WHERE x.RunId=r.Id AND x.State='PENDING' AND ${resolution.retryDue('x',hasResolution)})
     ORDER BY r.AtUtc,r.Id;`)).recordset[0];
    if(run){const row=await readRule(tx,run.RuleId);return workOnce(tx,row,run,state,now,a=>{attempted=a;});}
    const row=(await tx.request().input('now',sql.DateTime2(3),now).input('epoch',sql.Int,state.epoch).query(`
@@ -383,10 +389,90 @@ function makePortfolioSchedules({db,sql,security,access,administrator,readVersio
    });
   });
  }
+ async function failureAction({actorId,planId,runId,sellerId,...input}){
+  const cmd=resolution.command(input);
+  for(const value of [planId,runId,sellerId])contracts.id(value);
+  return db.transaction(async tx=>{
+   await gate(tx);await resolution.requireReady(tx,sql);
+   const user=await manager(tx,actorId);
+   const row=await readRule(tx,planId);const config=checked(row);
+   await authorizeHistory(tx,user,row);
+   const state=await runtime.assertAllowed('write',{transaction:tx,force:true});
+   const q=tx.request().input('plan',sql.VarChar(50),planId).input('run',sql.VarChar(50),runId).input('seller',sql.VarChar(50),sellerId);
+   const scope=security.bindScope(q,sql,user,{marketplace:'amazon.in'},'s');
+   const work=(await q.query(`
+    SELECT x.*,r.State RunState,r.AtUtc,r.DueAtUtc,CONVERT(char(10),r.LocalDate,23) LocalDateText,s.Id,s.Name,s.IsActive,s.Marketplace
+    FROM dbo.PemsR18PortfolioWork x WITH(UPDLOCK,HOLDLOCK)
+    JOIN dbo.PemsR18PortfolioRuns r WITH(UPDLOCK,HOLDLOCK) ON r.Id=x.RunId
+    JOIN dbo.Sellers s WITH(HOLDLOCK) ON s.Id=x.SellerId
+    ${scope} AND r.RuleId=@plan AND r.Id=@run AND x.SellerId=@seller;`)).recordset[0];
+   if(!work)throw missing('Authorized seller failure not found.');
+   access.assertPortfolio(user,[{Id:work.Id,Name:work.Name,Marketplace:work.Marketplace,IsActive:work.IsActive}]);
+   const payload={sellerId,action:cmd.action,expectedAttempts:cmd.expectedAttempts,reason:cmd.reason,...(cmd.taskId&&{taskId:cmd.taskId})};
+   const receipt=await db.receipt(tx,'R18_FAILURE_ACTION',runId,user.Id,cmd,payload);
+   if(receipt.replay){
+    if(receipt.replay.taskId)access.assertPortfolio(user,await access.taskPortfolio(tx,receipt.replay.taskId));
+    return receipt.replay;
+   }
+   if(row.Revision!==cmd.expectedRevision)throw conflict('Workflow approval changed. Refresh the failure queue.');
+   const now=clock(),history=await resolution.actions(tx,sql,runId,sellerId);
+   resolution.checkAction(work,cmd,history,now);
+   let taskId=null,action=cmd.action;
+   if(cmd.action==='LINK_TASK'){
+    // This links an existing canonical assignment, not a claim of completion
+    // or marketplace recovery. Do not accept a task for another seller/profile.
+    const task=(await tx.request().input('id',sql.VarChar(50),cmd.taskId).input('profile',sql.VarChar(50),row.ProfileKey)
+     .input('seller',sql.VarChar(50),sellerId).input('at',sql.DateTime2(3),work.AtUtc).query(`
+     SELECT t.Id FROM dbo.PemsTaskInstances t WITH(HOLDLOCK)
+     JOIN dbo.PemsTaskTemplateVersions v ON v.Id=t.ReplacementVersionId AND v.TemplateId=t.TemplateId
+     JOIN dbo.PemsTaskBrands b ON b.TaskInstanceId=t.Id AND b.SellerId=@seller
+     WHERE t.Id=@id AND v.ProfileKey=@profile AND v.ContractSchemaVersion=1
+       AND t.ReplacementOccurrenceUtc>=@at AND t.Status<>'CANCELLED';`)).recordset[0];
+    if(!task)throw conflict('Select a current canonical task for the same seller and workflow, created for this or a later occurrence.');
+    access.assertPortfolio(user,await access.taskPortfolio(tx,task.Id));
+    taskId=task.Id;action='LINKED_TASK';
+   }else if(cmd.action!=='REVIEWED'){
+    await runtime.assertAllowed('admit',{transaction:tx,force:true});
+    if(row.State!=='ACTIVE'||row.RuntimeEpoch!==state.epoch||!work.IsActive||!resolution.withinWindow(work,config,now))throw conflict('The original admission window or approval is no longer current. Review or link a new authorized task instead.');
+    const current=await recheck(tx,row),{v}=current;
+    if(!v.profile.permissions.every(k=>grant(user,k)))throw forbidden();
+    const newer=(await tx.request().input('plan',sql.VarChar(50),planId).input('at',sql.DateTime2(3),work.AtUtc)
+     .query('SELECT TOP(1) Id FROM dbo.PemsR18PortfolioRuns WITH(UPDLOCK,HOLDLOCK) WHERE RuleId=@plan AND AtUtc>@at;')).recordset[0];
+    if(newer)throw conflict('A newer occurrence already exists. Review its seller results instead.');
+    if(cmd.action==='RETRY_NOW'){
+     if(work.RunState!=='RUNNING')throw conflict('The original occurrence is no longer running.');
+    }else{
+     if(!['RUNNING','COMPLETE','BLOCKED'].includes(work.RunState))throw conflict('This occurrence cannot admit recovery work.');
+     // The same native adapter, pinned template and seller-only context are
+     // reused. A terminal receipt never returns to PENDING. The new task and
+     // immutable action commit together, even if the HTTP response is lost.
+     const routes=await candidateRoutes(tx,sql,access,current.user,[sellerId],v.profile,v.definition,{ruleTask:true,rulePreview:{actors:new Map()}});
+     if(routes.routes.length!==1)throw conflict('Resolve the seller owner and direct supervisor before recovery.');
+     if(await automation.hasOpenWork(tx,sql,{profileKey:v.profile.profileKey,sellerIds:[sellerId]}))throw conflict('This seller already has open work for the workflow. Link or review the existing task.');
+     if(v.profile.profileKey==='OOS_REPLENISHMENT'){
+      const open=await openIncidentCatalog(tx,sql,[sellerId],'amazon.in',201);
+      if(!open.length||open.length>200)throw conflict('Review current unassigned inventory incidents before recovery.');
+     }
+     if(v.profile.profileKey==='ASP_RECONCILIATION')await automation.assertAspSource(tx,sql,{versionId:v.row.Id,sellerIds:[sellerId]},now);
+     const rp=await reportPolicy(tx,v),brand=rp?policy.reportConfig(config,sellerId,v.profile.profileKey):null;
+     if(rp&&(!brand||(rp.distributionRequired&&!brand.destinationId)))throw conflict('Approved seller report settings are unavailable.');
+     const pair=routes.routes[0],atUtc=await freeInstant(tx,v.row.TemplateId,pair.assigneeId,now);
+     const context=issuePortfolio(tx,{runId,assigneeId:pair.assigneeId,reviewerId:pair.reviewerId,sellerIds:[sellerId],atUtc});
+     const extra=v.profile.phase==='R4'?managementDetails(v.definition):v.profile.phase==='R6'?{onlyAffected:true}:v.profile.phase==='R13'?{reportDate:work.LocalDateText,brandConfigs:[brand]}:{};
+     const task=await adapter(v.profile).assign({actorId:current.user.Id,requestId:context.requestId,expectedRevision:0,versionId:v.row.Id,assigneeId:pair.assigneeId,reviewerId:pair.reviewerId,sellerIds:[sellerId],dueAtUtc:iso(work.DueAtUtc),...extra},context);
+     if(!task?.id||task.status!=='ASSIGNED'||task.replayed)throw conflict('Recovery did not create the exact canonical assignment.');
+     taskId=task.id;action='RECOVERED';
+    }
+   }
+   await resolution.append(tx,sql,{runId,sellerId,attempts:work.AttemptCount,actorId:user.Id,requestId:cmd.requestId,action,reason:cmd.reason,taskId});
+   await db.audit(tx,{kind:'R18_FAILURE',resourceId:runId,taskId,actorId:user.Id,action:'R18_FAILURE_'+action,details:{planId,sellerId,attempts:work.AttemptCount,reason:cmd.reason}});
+   return db.putReceipt(tx,'R18_FAILURE_ACTION',runId,user.Id,cmd,receipt.payloadHash,{planId,runId,sellerId,action,taskId});
+  });
+ }
  async function failures({actorId,...input}){
   return db.transaction(async tx=>{await gate(tx);const user=await manager(tx,actorId);
    return require('./portfolioScheduleFailures').listFailures(tx,sql,security,user,input);});
  }
- return {preview,create,list,detail,stop,runOnce,failures,escalateOnce};
+ return {preview,create,list,detail,stop,runOnce,failures,escalateOnce,failureAction};
 }
 module.exports={ready,isPortfolioId,assertNoPortfolioOverlap,makePortfolioSchedules};
