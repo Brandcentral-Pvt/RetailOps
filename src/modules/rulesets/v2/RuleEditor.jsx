@@ -80,7 +80,8 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
   const templateSource=source?.taskProfiles?source.key:undefined;
   const workflowMatrix=schema.taskAction?.workflowCompatibility?.find(item=>item.source===form.source)?.profiles;
   const baselineFilter=templateSource==='ACCOUNTING_PRICING'?form.baselineVersionId:undefined;
-  const loadTemplates=useCallback(options=>api.templates({...options,source:templateSource,baselineVersionId:baselineFilter}),[api,templateSource,baselineFilter]);
+  const portfolioOnly=requiresAllAssigned(schema);
+  const loadTemplates=useCallback(options=>api.templates({...options,source:templateSource,baselineVersionId:baselineFilter,...(portfolioOnly&&{scope:'ALL_ASSIGNED'})}),[api,templateSource,baselineFilter,portfolioOnly]);
   const dates = dateLimits();
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; scope.current?.abort(); }; }, []);
   useEffect(() => {
@@ -289,6 +290,7 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
             {source.taskProfiles?.includes('ASP_RECONCILIATION')&&<p>ASP must use the same approved template version as the pricing baseline.</p>}
             {source.taskProfiles?.includes('LISTING_MANUAL')&&<p>Listing tasks pin matched products and require documented rows for each item. Assignments contain up to 10 products for one seller.</p>}
           </details>:source.componentSources&&source.taskProfiles&&<p>Choose a published seller-scoped template supported by this source.</p>}
+          {portfolioOnly&&<p>Only published seller-owner templates with supervisor review are eligible. Fixed-employee templates cannot cover every seller.</p>}
           <p>Preview matches to see who can work on and review tasks for each seller.</p>
           {schema.alertAction && <label className="rs15-alert-option"><input type="checkbox" checked={form.notifyOnMatch}
             onChange={event=>change({notifyOnMatch:event.target.checked})}/> Also send an in-app alert to the run owner</label>}
