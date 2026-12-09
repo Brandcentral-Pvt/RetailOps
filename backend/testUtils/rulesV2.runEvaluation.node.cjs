@@ -173,8 +173,10 @@ test('combined sources preserve catalog and secondary evidence on the same pinne
   assert.deepEqual(taskRun.items.map(i=>i.evidence),run.items.map(i=>i.evidence));
   const noIO=transaction(rows,evidence);
   await assert.rejects(evaluateRun(noIO,sql,{...taskConfig,buyBox:{}},fixedTime),{status:400});
-  await assert.rejects(evaluateRun(noIO,sql,{...config,action:'SEND_ALERT'},fixedTime),{status:400});
   assert.equal(noIO.calls.length,0);
+  const alert=await evaluateRun(transaction(rows,evidence),sql,{...config,action:'SEND_ALERT'},fixedTime);
+  assert.equal(alert.items[0].action,'SEND_ALERT');
+  assert.deepEqual(alert.items.map(i=>i.verdict),run.items.map(i=>i.verdict));
 });
 
 test('three-source conditions retain both compared metrics, source evidence and three-valued verdicts',async()=>{
