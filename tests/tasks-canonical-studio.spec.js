@@ -147,9 +147,22 @@ const chooseSection = async (page, name) => {
   await editor(page).locator('.cts-simple-tabs').getByRole('button',{name:new RegExp('^'+work)}).click();
 };
 const choosePerson=async(page,label,name)=>{
-  await page.getByRole('combobox',{name:label,exact:true}).click();
-  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({hasText:name}).click();
-  await page.keyboard.press('Escape');
+  const combo=page.getByRole('combobox',{name:label,exact:true});
+  await combo.click();
+  await expect(combo).toHaveAttribute('aria-expanded','true');
+  await expect(combo).toHaveAttribute('aria-controls',/\S+/);
+  const listId=await combo.getAttribute('aria-controls');
+  // Ant Design portals can retain a closing popup during animation.
+  // Find the popup owned by this combobox, not every visible option.
+  const popup=page.locator('.ant-select-dropdown:visible').filter({
+    has:page.locator('[id='+JSON.stringify(listId)+']')
+  });
+  await expect(popup).toHaveCount(1);
+  const option=popup.locator('.ant-select-item-option').and(popup.getByTitle(name,{exact:true}));
+  await expect(option).toBeEnabled();
+  await option.click();
+  if(await combo.getAttribute('aria-expanded')==='true')await combo.press('Escape');
+  await expect(combo).toHaveAttribute('aria-expanded','false');
 };
 const uploadFixture = async page => {
   await page.getByRole('button', { name: 'Import workbook', exact: true }).click();
