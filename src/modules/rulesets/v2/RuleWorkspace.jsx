@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { ArrowUpRight, Bell, ChevronRight, ClipboardList, FileText, Plus, RefreshCw, Search, ShieldCheck, SlidersHorizontal } from 'lucide-react';
+import { ArrowUpRight, Bell, ChevronRight, ClipboardList, FileText, Plus, RefreshCw, Search, SlidersHorizontal } from 'lucide-react';
 import { useAuth } from '../../../contexts/AuthContext';
 import { rulesApi as api } from './rulesApi.mjs';
 import { revalidateWhenVisible } from './revalidateWhenVisible.mjs';
@@ -45,12 +45,12 @@ function RuleSummary({summary, status, onStatus, loading}) {
 
 function RuleIndex({ list, loading, error, page, search, onSearch, status, onStatus,
   source, action, sort, onSource, onAction, onSort, onReset, sources, actions,
-  selectedId, onOpen, onPage, onRetry, canManage, onCreate, onArchive }) {
+  selectedId, onOpen, onPage, onRetry, canManage, onCreate, onArchive, fullWidth=false, onEditRule }) {
   const rules = list?.rules || [];
   const total = list?.pagination?.total ?? 0;
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const filtered = Boolean(search || status !== 'ALL' || source !== 'ALL' || action !== 'ALL');
-  return <section className="rs8-index" aria-label="Rule directory">
+  return <section className={'rs8-index'+(fullWidth?' rs19-directory-table':'')} aria-label="Rule directory">
     <div className="rs8-index-header">
       <div><h2>Saved rules</h2><p>{loading ? 'Updating…' : total.toLocaleString() + (filtered ? ' matching' : ' total')}</p></div>
       {canManage && <button type="button" onClick={onCreate} className="rs8-add" aria-label="Add rule"><Plus size={18}/></button>}
@@ -90,7 +90,23 @@ function RuleIndex({ list, loading, error, page, search, onSearch, status, onSta
       <button type="button" onClick={onRetry}>Retry rule list</button></div>}
     {!error && loading && <p role="status" className="rs8-index-message">Loading saved rules…</p>}
     {!error && !loading && <div className="rs8-index-scroll">
-      {rules.length ? <ul className="rs8-rule-list">
+      {rules.length ? fullWidth ? <div className="rs7-table-wrap rs19-table-scroll" role="region" aria-label="Saved rules table" tabIndex={0}>
+        <table className="rs7-table rs19-table" aria-label="Saved rules">
+          <thead><tr><th scope="col">Ruleset name</th><th scope="col">Status</th><th scope="col">Action</th><th scope="col">Data source</th><th scope="col">Seller scope</th><th scope="col">Version</th><th scope="col">Last updated</th><th scope="col">Actions</th></tr></thead>
+          <tbody>{rules.map(rule=><tr key={rule.id}>
+            <td><Link className="rs19-rule-name" to={'?rule='+encodeURIComponent(rule.id)}
+              onClick={event=>{if(event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;event.preventDefault();onOpen(rule.id);}}>{rule.name}</Link>
+              {rule.publishedName&&rule.publishedName!==rule.name&&<small className="rs7-meta">Published: {rule.publishedName}</small>}</td>
+            <td><span className={'rs7-status rs7-status-'+rule.state.toLowerCase()}>{statusLabel(rule.state)}</span></td>
+            <td>{actionName(rule.action)}</td><td>{sourceName(sources,rule.source)}</td>
+            <td>{rule.sellerScope==='ALL_ASSIGNED'?'All assigned sellers':Number.isSafeInteger(rule.sellerCount)?rule.sellerCount+' selected':'View scope'}</td>
+            <td>{rule.publishedVersion?'v'+rule.publishedVersion:'Draft v'+rule.draftVersion}{rule.needsPublication&&<small className="rs7-meta rs19-pending">Needs publication</small>}</td>
+            <td className="rs19-time">{ruleTime(rule.updatedAtUtc)}</td>
+            <td><div className="rs19-inline-actions"><button type="button" aria-label={'Open '+rule.name} onClick={()=>onOpen(rule.id)}>Open</button>
+              {canManage&&<button type="button" aria-label={'Edit '+rule.name} onClick={()=>onEditRule(rule.id)}>Edit</button>}</div></td>
+          </tr>)}</tbody>
+        </table>
+      </div> : <ul className="rs8-rule-list">
         {rules.map(rule => <li key={rule.id} className={'rs16-rule-card' + (selectedId === rule.id ? ' rs8-rule-selected' : '')}>
           <Link to={'?rule=' + encodeURIComponent(rule.id)}
             aria-current={selectedId === rule.id ? 'page' : undefined}
@@ -133,13 +149,10 @@ function RuleIndex({ list, loading, error, page, search, onSearch, status, onSta
 const starterIcons = { REPORT: FileText, CREATE_TASK: ClipboardList, SEND_ALERT: Bell };
 
 function WorkspaceHome({ schema, canManage, onCreateAction }) {
-  return <section className="rs8-welcome rs16-home" aria-label="Rule workspace start">
-    <div className="rs8-welcome-icon"><ShieldCheck size={27} aria-hidden="true"/></div>
-    <h2>Automation workspace</h2>
-    <p>Select a saved rule to manage its conditions, schedule and execution history in this window.</p>
+  return <section className="rs19-quick-start" aria-label="Rule workspace start">
+    <div><h2>Quick create</h2><p>Choose an action to start a new draft.</p></div>
     {canManage && <>
-      <h3>Start a new rule</h3>
-      <div className="rs16-starters">
+      <div className="rs16-starters rs19-starters">
         {RULE_STARTERS.filter(item => schema.actions.includes(item.action)).map(item => {
           const Icon = starterIcons[item.action];
           return <div key={item.action} className="rs16-starter">
@@ -151,21 +164,21 @@ function WorkspaceHome({ schema, canManage, onCreateAction }) {
           </div>;
         })}
       </div>
-      <p className="rs16-home-note">A draft does not create tasks or alerts. Preview and publish it before activation.</p>
+
     </>}
     {!canManage && <p className="rs16-home-note">You have read-only access to the authorized rule definitions.</p>}
   </section>;
 }
 
 function RulePanel({ id, mode, schema, detail, loading, error, refresh, onSaved, onCancel, onEdit,
-  onChanged, onDenied, onDirtyChange, hasPermission, initialAction, editorSession, onCreateAction, onOpenRule, legacyId, page, onArchive, initialRunId, initialSection }) {
+  onChanged, onDenied, onDirtyChange, hasPermission, initialAction, editorSession, onCreateAction, onOpenRule, legacyId, page, onArchive, initialRunId, initialSection, refreshToken }) {
   const canManage = Boolean(schema?.automaticDispatch) && hasPermission('rules_manage');
   const editing = mode === 'new' || mode === 'edit';
   const canEdit = canManage && (mode !== 'new' || schema.actions.includes(initialAction));
   if (mode === 'archive') return <LegacyMigrationWorkspace key={legacyId || 'list'} api={api}
     allowed={canManage && hasPermission('asinmanager_view')} legacyId={legacyId} page={page}/>;
   if (!schema) return <p role="status" className="rs8-loading">Loading workspace permissions…</p>;
-  if(mode==='operations')return canManage?<RuleOperations api={api} schema={schema} onDenied={onDenied} onOpen={onOpenRule} onChanged={onChanged}/>:<p role="alert">Rule management access is required for the automation overview.</p>;
+  if(mode==='operations')return canManage?<RuleOperations api={api} schema={schema} onDenied={onDenied} onOpen={onOpenRule} onChanged={onChanged} refreshToken={refreshToken}/>:<p role="alert">Rule management access is required for the automation overview.</p>;
   if (editing && !canEdit) return <section className="rs7-section" role="alert">
     <h2>Rule access unavailable</h2><p>Your current permissions do not allow you to create or change this rule.</p>
   </section>;
@@ -203,6 +216,7 @@ function UnifiedWorkspace({ hasPermission }) {
       : params.get('mode') === 'edit' && ruleId ? 'edit' : 'detail';
   const initialAction = starterForQuery(params.get('action'));
   const [page, setPage] = useState(1);
+  const [directoryVisible,setDirectoryVisible]=useState(true);
   const archivePage = normalizePage(params.get('page'));
   const [editorSession, setEditorSession] = useState(0);
   const panelRef = useRef(null);
@@ -226,6 +240,9 @@ function UnifiedWorkspace({ hasPermission }) {
   const editingIdentity = useRef(null);
   const readAllowed = hasPermission('rules_view') && hasPermission('asinmanager_view');
   const canManage = Boolean(schema?.automaticDispatch) && hasPermission('rules_manage');
+  const listMode=mode==='detail'&&!ruleId;
+  const operationsMode=mode==='operations';
+  const showDirectory=!operationsMode&&(listMode||directoryVisible);
   const listKey=JSON.stringify([page,delayedSearch,status,source,action,sort,refresh]);
   const detailIdentity=JSON.stringify([ruleId,mode]);
   const detailKey=JSON.stringify([detailIdentity,refresh]);
@@ -262,7 +279,7 @@ function UnifiedWorkspace({ hasPermission }) {
   }, [readAllowed, denied, refresh, deny]);
 
   useEffect(() => {
-    if (!readAllowed || denied) return;
+    if (!readAllowed || denied || !showDirectory) return;
     const controller = new AbortController();
     api.list({ page, limit: PAGE_SIZE, search: delayedSearch, state: status, source, action, sort }, { signal: controller.signal })
       .then(data => { if (!controller.signal.aborted) setListResult({key:listKey,data,error:null}); })
@@ -270,7 +287,7 @@ function UnifiedWorkspace({ hasPermission }) {
         if ([401,403].includes(error.status)) deny(); else setListResult({key:listKey,data:null,error});
       } });
     return () => controller.abort();
-  }, [readAllowed, denied, page, delayedSearch, status, source, action, sort, listKey, deny]);
+  }, [readAllowed, denied, showDirectory, page, delayedSearch, status, source, action, sort, listKey, deny]);
 
   useEffect(() => {
     const identity = mode === 'edit' ? ruleId : null;
@@ -359,39 +376,43 @@ function UnifiedWorkspace({ hasPermission }) {
   </section>;
 
   return <div className="rs7-workspace rs8-workspace" data-testid="unified-rulesets">
-    <header className="rs8-topbar">
-      <div><span className="rs8-eyebrow">Retail operations</span><h1>Rulesets</h1>
-        <p>Build product rules, automate employee tasks and alerts, and review execution.</p></div>
+    <header className="rs8-topbar rs19-header">
+      <div><h1>Rulesets</h1><p>Manage product rules and automation.</p></div>
       <div className="rs8-top-actions">
         <button type="button" onClick={reload} aria-label="Refresh rules"><RefreshCw size={16}/> Refresh</button>
         {schema && !canManage && <span className="rs16-view-only">View only</span>}
-        {canManage && <button type="button" onClick={()=>navigate({view:'operations'})}>Automation overview</button>}
         {canManage && <button type="button" className="rs7-primary" onClick={newRule}><Plus size={16} aria-hidden="true"/> Create rule</button>}
       </div>
     </header>
+    <nav className="rs19-workspace-nav" aria-label="Rulesets views">
+      <button type="button" aria-current={listMode?'page':undefined} onClick={()=>navigate({})}>Rulesets list</button>
+      {canManage&&<button type="button" aria-current={operationsMode?'page':undefined} onClick={()=>navigate({view:'operations'})}>Automation overview</button>}
+      {canManage&&<button type="button" aria-current={mode==='archive'?'page':undefined} onClick={archive}>Archived rules</button>}
+      {!listMode&&!operationsMode&&<button type="button" className="rs19-directory-toggle" aria-pressed={directoryVisible} onClick={()=>setDirectoryVisible(v=>!v)}>{directoryVisible?'Hide rule directory':'Show rule directory'}</button>}
+    </nav>
     {leaveTo && <div className="rs8-leave" role="group" aria-label="Unsaved changes" ref={leaveRef} tabIndex={-1}>
       <strong>Discard unsaved changes?</strong><span>Your rule edits have not been saved.</span>
       <button type="button" onClick={() => setLeaveTo(null)}>Keep editing</button>
       <button type="button" onClick={() => applyNavigation(leaveTo)}>Discard changes</button>
     </div>}
     {schemaError && <p className="rs7-error" role="alert">Could not refresh workspace permissions. <button type="button" onClick={reload}>Retry permissions</button></p>}
-    <RuleSummary summary={list?.summary} status={status} onStatus={selectStatus} loading={loadingList}/>
-    <div className="rs8-layout">
-      <RuleIndex list={list} loading={loadingList} error={indexError} page={page} search={search}
+    {listMode&&<RuleSummary summary={list?.summary} status={status} onStatus={selectStatus} loading={loadingList}/>}
+    <div className={'rs8-layout'+(listMode||!showDirectory?' rs19-full-layout':' rs19-detail-layout')}>
+      {showDirectory&&<RuleIndex fullWidth={listMode} onEditRule={id=>navigate({rule:id,mode:'edit'})} list={list} loading={loadingList} error={indexError} page={page} search={search}
         onSearch={setSearch} status={status} onStatus={selectStatus}
         sources={schema?.sources || []} actions={schema?.actions || []}
         source={source} action={action} sort={sort} onSource={value => {setSource(value);setPage(1);}}
         onAction={value => {setAction(value);setPage(1);}} onSort={value => {setSort(value);setPage(1);}} onReset={clearFilters}
         selectedId={ruleId} onOpen={openRule} onPage={setPage} onRetry={reload}
-        canManage={canManage} onCreate={newRule} onArchive={archive}/>
-      <section className="rs8-canvas" aria-label="Rule workspace" ref={panelRef} tabIndex={-1}>
+        canManage={canManage} onCreate={newRule} onArchive={archive}/>}
+      <section className={'rs8-canvas'+(listMode?' rs19-home-canvas':'')+(operationsMode?' rs19-operations-canvas':'')} aria-label="Rule workspace" ref={panelRef} tabIndex={-1}>
         <RulePanel id={ruleId} mode={mode} schema={schema} detail={currentDetail}
           error={detailError} loading={loadingDetail} refresh={reload} onSaved={done}
           onCancel={() => navigate(ruleId ? {rule: ruleId} : {})}
           onEdit={edit} onChanged={reload} onDenied={deny} onDirtyChange={setDirty}
           hasPermission={hasPermission} initialAction={initialAction} editorSession={editorSession}
           onCreateAction={createAction} onOpenRule={openRule} legacyId={params.get('legacy')} page={archivePage}
-          initialRunId={params.get('run')} initialSection={params.get('section')}
+          initialRunId={params.get('run')} initialSection={params.get('section')} refreshToken={refresh}
           onArchive={id => navigate({view: 'legacy-migration', legacy: id})}/>
       </section>
     </div>
