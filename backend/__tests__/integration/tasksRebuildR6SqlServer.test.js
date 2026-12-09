@@ -4,6 +4,7 @@ const crypto=require('node:crypto'),fs=require('node:fs'),path=require('node:pat
 const sql=require('mssql');
 const core=require('../../services/tasks/coreService');
 const r6=require('../../services/tasks/r6OosService');
+const {makeCreation}=require('../../services/tasks/r23CreationService');
 const verifier=require('../../services/tasks/r6VerificationWorker');
 const reconciliation=require('../../services/tasks/r6LegacyReconciliationService');
 const r4=require('../../services/tasks/managementR4');
@@ -489,8 +490,18 @@ suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
  });
  test('clean routine monitoring creates, starts, submits and reviews without creating an incident or verification job',async()=>{
    await query("UPDATE dbo.Asins SET StockLevel=5,Availability='InStock',AvailabilityStatus='in stock',LastScrapedAt=SYSUTCDATETIME() WHERE Id='a7'");
-   const assigned=await service.assign({actorId:'admin',requestId:'routine-clean',expectedRevision:0,versionId:version.id,assigneeId:'worker',reviewerId:'reviewer',sellerIds:['s3'],dueAtUtc:future(120)});
-   expect(assigned.itemCount).toBe(0);
+   // Exercise the exact central R23 Create Task service, not only the R6
+   // specialist endpoint. Same transaction, routing and immutable receipts.
+   const creation=makeCreation(deps());
+   const body={actorId:'admin',requestId:'routine-clean',expectedRevision:0,mode:'TEMPLATE',versionId:version.id,
+     assigneeId:'worker',reviewerId:'reviewer',sellerIds:['s3'],dueAtUtc:future(120),custom:null,extras:{}};
+   const routes=await creation.routing({actorId:'admin',sellerIds:['s3'],versionId:version.id});
+   expect(routes.routes).toEqual(expect.arrayContaining([expect.objectContaining({assigneeId:'worker',reviewerId:'reviewer'})]));
+   const assigned=await creation.create(body);
+   expect(assigned).toMatchObject({profileKey:'OOS_REPLENISHMENT',status:'ASSIGNED',assigneeId:'worker',reviewerId:'reviewer'});
+   expect(await creation.create(body)).toMatchObject({id:assigned.id,replayed:true});
+   const before=await service.detail({actorId:'worker',taskId:assigned.id});
+   expect(before.monitoringMode).toBe('ROUTINE');expect(before.items).toHaveLength(0);expect(before.monitoring).toBeNull();
    let rev=(await service.command(command('ACCEPT',assigned.revision,assigned.id))).revision;
    rev=(await service.command(command('START',rev,assigned.id))).revision;
    const work=await service.detail({actorId:'worker',taskId:assigned.id});
@@ -517,6 +528,19 @@ suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
    expect(submitted.jobCount).toBe(0);
    expect((await service.detail({actorId:'reviewer',taskId:assigned.id})).monitoringNote).toMatch(/Confirm zero stock/);
    expect((await rows("SELECT COUNT(*) n FROM dbo.OosIncidents WHERE SellerId='s3'"))[0].n).toBe(0);
+ });
+ test('R23 template assignment retains mixed authorized seller scope without requiring incidents for each seller',async()=>{
+   const creation=makeCreation(deps());
+   const body={actorId:'admin',requestId:'routine-mixed-portfolio',expectedRevision:0,mode:'TEMPLATE',versionId:version.id,
+     assigneeId:'worker',reviewerId:'reviewer',sellerIds:['s1','s3'],dueAtUtc:future(120),custom:null,extras:{}};
+   const assigned=await creation.create(body);
+   const work=await service.detail({actorId:'worker',taskId:assigned.id});
+   expect(work.sellers.map(s=>s.id).sort()).toEqual(['s1','s3']);
+   expect(work.items).toHaveLength(0);
+   expect(work.monitoringMode).toBe('ROUTINE');
+   await expect(creation.create({...body,requestId:'routine-forbidden',sellerIds:['s2']})).rejects.toHaveProperty('status',403);
+   await expect(creation.create({...body,requestId:'routine-affected-bypass',extras:{onlyAffected:true}})).rejects.toHaveProperty('status',400);
+   await expect(creation.create({...body,requestId:'routine-past-due',dueAtUtc:new Date(Date.now()-60000).toISOString()})).rejects.toHaveProperty('status',400);
  });
  test('feature disabled keeps legacy OOS incidents and prior review history intact',async()=>{
   process.env.TASKS_R6_OOS_ENABLED='false';

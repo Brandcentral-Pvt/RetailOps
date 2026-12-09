@@ -28,3 +28,20 @@ test('incidents assigned elsewhere remain reported without duplicate task pins',
  assert.throws(()=>validatePins([{incidentId:'i',catalogId:'a'},{incidentId:'j',catalogId:'a'}]),{status:409});
  assert.throws(()=>validatePins([{incidentId:'i',catalogId:'a'}],200),{status:400});
 });
+
+test('SQL recordset metadata cannot enter the canonical monitoring audit or sealed report',()=>{
+ const {canonical}=require('../services/tasks/canonicalContracts');
+ const sqlRows=[row];
+ const sample=[{catalogId:'a1',sellerId:'s1',asin:'B000000001',quantity:0,availability:'outofstock',availabilityStatus:'out of stock',
+ observedAtUtc:at,stockState:'REPORTED_OOS',hasOpenIncident:false}];
+ Object.defineProperty(sqlRows,'columns',{value:{sellerId:{type:'varchar'}},enumerable:false});
+ Object.defineProperty(sample,'columns',{value:{quantity:{type:'int'}},enumerable:false});
+ assert.throws(()=>canonical({sample}),{status:400});
+ const report=summarize(sqlRows,sample,at,true);
+ assert.doesNotThrow(()=>canonical({revision:3,monitoring:report}));
+ assert.deepEqual(report.sample,[sample[0]]);
+ assert.equal(Object.hasOwn(report.sample,'columns'),false);
+ const empty=[];
+ Object.defineProperty(empty,'columns',{value:{},enumerable:false});
+ assert.doesNotThrow(()=>canonical({monitoring:summarize(sqlRows,empty,at,true)}));
+});
