@@ -29,7 +29,10 @@ export default function RuleOperations({api,schema,onDenied,onOpen}) {
           <td>{states[rule.automationState]||'Unavailable'}{rule.planningFailureCode&&<small className="rs7-meta">{rule.planningFailureCode}</small>}</td>
           <td>{rule.nextAtUtc?ruleTime(rule.nextAtUtc):rule.automationState==='APPROVED'&&rule.triggerKind==='POST_SYNC'?'After seller sync':'Not scheduled'}</td>
           <td>{rule.lastLeaseExpired?'Recovery required':rule.lastRunStatus?statusLabel(rule.lastRunStatus):'No run'}{rule.lastRunAtUtc&&<small className="rs7-meta">{ruleTime(rule.lastRunAtUtc)}</small>}
-            {rule.lastFailureCode&&<small className="rs7-meta">{failureLabel(rule.lastFailureCode)}</small>}</td>
+             {rule.lastFailureCode&&<small className="rs7-meta">{failureLabel(rule.lastFailureCode)}</small>}
+             {rule.lastRunStatus==='FAILED'&&<small className="rs7-meta">Attempt {rule.lastAttempts}. {rule.lastRetryable
+               ?rule.lastOrigin==='AUTOMATIC'?'Check the occurrence for its retry state.':'Open the original run to check retry eligibility.'
+               :'Terminal: no further attempt for this run. Review the cause before starting new work.'}</small>}</td>
           <td>{rule.lastMatched==null?'Unavailable':rule.lastMatched+' matches'}
             {rule.lastCreatedTasks!=null&&<small className="rs7-meta">{rule.lastCreatedTasks} new · {rule.lastReusedTasks} reused tasks</small>}</td>
         </tr>)}</tbody></table></div>:<p>No rules match this overview filter.</p>}

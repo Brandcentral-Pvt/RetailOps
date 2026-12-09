@@ -1,8 +1,10 @@
 'use strict';
 
 const { LEASE_SECONDS } = require('./runStore');
+const {repairCode,delay}=require('./retryPolicy');
 
 function failureOutcome(error) {
+  const code=repairCode(error);if(code)return {status:'FAILED',failureCode:code};
   if (error.number === 1205) return { status: 'RETRY', failureCode: 'RULES_TEMPORARILY_UNAVAILABLE' };
   if(error.code==='RULES_RUN_ALREADY_RUNNING')return {status:'RETRY',failureCode:error.code,delaySeconds:LEASE_SECONDS+5};
   if(error.code==='RULES_RUN_TIMEOUT')return {status:'RETRY',failureCode:error.code};
@@ -21,7 +23,7 @@ function runOutcome(run) {
   return { status: run.retryable ? 'RETRY' : 'FAILED', runId: run.id, failureCode: run.failureCode };
 }
 
-function makeTick({ db, store, execute, enabled }) {
+function makeTick({ db, store, execute, enabled, logger=console,random=Math.random }) {
   return async function tick() {
     let processed = 0;
     while (processed < 5 && enabled()) {
@@ -39,7 +41,11 @@ function makeTick({ db, store, execute, enabled }) {
         }
         outcome = failureOutcome(error);
       }
-      await db.transaction(tx => store.finish(tx, occurrence, outcome));
+      if(outcome.status==='RETRY' && outcome.delaySeconds===undefined)outcome.delaySeconds=delay(occurrence.attempts,random);
+      const updated=await db.transaction(tx => store.finish(tx, occurrence, outcome));
+      if(updated && (outcome.status==='FAILED'||(outcome.status==='RETRY'&&occurrence.attempts>=require('./dispatchStore').MAX_CLAIMS)))
+        logger.warn?.('Rulesets operator attention',{key:occurrence.id,ruleId:occurrence.ruleId,attempts:occurrence.attempts,
+          failureCode:outcome.status==='RETRY'?'RULES_DISPATCH_EXHAUSTED':outcome.failureCode});
       processed++;
     }
     return { processed };

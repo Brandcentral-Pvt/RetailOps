@@ -45,6 +45,8 @@ function checkActive(rule, revision, version, hash) {
 }
 
 function classifyFailure(error) {
+  const repair=require('./retryPolicy').repairCode(error);
+  if(repair)return {code:repair,retryable:false};
   if (error.status === 401 || error.status === 403) return { code: 'RULES_ACCESS_REVOKED', retryable: false };
   if (error.code === 'RULES_RUN_INELIGIBLE') return { code: error.code, retryable: false };
   if (error.code === 'RULES_INTEGRITY' || error.code === 'RULES_SOURCE_INTEGRITY') {
@@ -243,7 +245,9 @@ function makeExecution({ sql, db, executionDb=db, readDb=db, boundedSql=false, a
         errorCode:typeof error.code==='string' && /^[A-Z0-9_]{1,80}$/.test(error.code)?error.code:undefined,
         sqlNumber:Number.isSafeInteger(error.number)?error.number:undefined,
         limit:Number.isSafeInteger(error.limit)?error.limit:undefined});
-      await executionTransaction(tx => store.endFailure(tx, run.id, token, failure));
+      const ended=await executionTransaction(tx => store.endFailure(tx, run.id, token, failure));
+      if(!occurrence && ended?.status==='FAILED' && !ended.retryable)
+        logger.warn?.('Rulesets operator attention',{key:run.id,ruleId,attempts:ended.attempts,failureCode:failure.code});
       if ([401, 403, 404].includes(error.status)) throw error;
       const result = await read({ actorId, ruleId, runId: run.id }, false);
       return { ...result, replayed };

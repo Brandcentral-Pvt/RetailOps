@@ -42,7 +42,8 @@ function makeOperations({sql,db,authorize,allowedSources,dispatchEnabled}) {
             AND @dispatch=1 AND b.PlanFailureCode IS NULL
             THEN CONVERT(varchar(23),occ.nextAt,126)+'Z' END nextAtUtc,
           CASE WHEN b.RuleVersion=r.PublishedVersion THEN b.PlanFailureCode END planningFailureCode,
-          lr.Id lastRunId,lr.Status lastRunStatus,lr.FailureCode lastFailureCode,
+           lr.Id lastRunId,lr.Status lastRunStatus,lr.FailureCode lastFailureCode,lr.Attempts lastAttempts,lr.Retryable lastRetryable,
+           CASE WHEN CHARINDEX('.',lr.RequestId)>0 THEN 'AUTOMATIC' ELSE 'MANUAL' END lastOrigin,
           CAST(CASE WHEN lr.Status='RUNNING' AND lr.LeaseUntilUtc<=SYSUTCDATETIME() THEN 1 ELSE 0 END AS bit) lastLeaseExpired,
           CONVERT(varchar(23),lr.CreatedAtUtc,126)+'Z' lastRunAtUtc,
           CASE WHEN lr.Status='SUCCEEDED' THEN lr.Matched END lastMatched,
@@ -63,8 +64,8 @@ function makeOperations({sql,db,authorize,allowedSources,dispatchEnabled}) {
               AND NOT EXISTS(SELECT 1 FROM OPENJSON(rr.MetadataJson,'$.scopeSellerIds') j WHERE NOT EXISTS(
                 SELECT 1 FROM dbo.Sellers s WHERE s.Id=j.value COLLATE DATABASE_DEFAULT AND ${marketplaceSql('s')}='amazon.in'))))
           ORDER BY rr.CreatedAtUtc DESC,rr.Id) lr
-        OUTER APPLY(SELECT COUNT(DISTINCT CASE WHEN ti.OpenedByRunId=lr.Id THEN ti.TaskId END) created,
-          COUNT(DISTINCT CASE WHEN ti.OpenedByRunId<>lr.Id THEN ti.TaskId END) reused
+         OUTER APPLY(SELECT COUNT(DISTINCT CASE WHEN ti.OpenedByRunId=a.RunId THEN ti.TaskId END) created,
+           COUNT(DISTINCT CASE WHEN ti.OpenedByRunId<>a.RunId THEN ti.TaskId END) reused
           FROM dbo.RulesV2RunActions a JOIN dbo.RulesV2TaskIncidents ti ON ti.Id=a.IncidentId
           WHERE a.RunId=lr.Id AND a.ActionKind='CREATE_TASK') taskCounts
         WHERE ${permitted('v.ConfigJson')} AND (r.PublishedVersion IS NULL OR (${permitted('p.ConfigJson')}));
