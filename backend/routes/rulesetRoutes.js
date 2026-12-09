@@ -61,6 +61,7 @@ router.get('/rulesets-v2/operations',authenticate,v2view,v2manage,v2run((req,act
 }));
 router.get('/rulesets-v2/rules',authenticate,v2view,v2run((req,actorId)=>v2.list({actorId,...v2listPage(req)})));
 router.get('/rulesets-v2/rules/:id',authenticate,v2view,v2run((req,actorId)=>v2.detail({actorId,ruleId:req.params.id})));
+router.get('/rulesets-v2/rules/:id/task-preflight',authenticate,v2view,v2manage,v2run((req,actorId)=>v2.preflight({actorId,ruleId:req.params.id})));
 router.get('/rulesets-v2/rules/:id/history',authenticate,v2view,v2run((req,actorId)=>v2.history({actorId,ruleId:req.params.id,...v2page(req)})));
 router.get('/rulesets-v2/rules/:id/versions/:version',authenticate,v2view,v2run((req,actorId)=>v2.getVersion({actorId,ruleId:req.params.id,versionNumber:/^[1-9]\d{0,9}$/.test(req.params.version)?Number(req.params.version):NaN})));
 router.post('/rulesets-v2/rules/:id/runs', authenticate, v2view, v2manage, v2run(async (req, actorId, res) => {

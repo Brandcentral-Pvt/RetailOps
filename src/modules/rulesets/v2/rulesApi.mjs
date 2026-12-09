@@ -45,6 +45,7 @@ export function makeRulesApi({ baseUrl = '/api', fetcher = (...args) => fetch(..
     compareLegacy: (id, body, options) => post(legacy + '/' + encode(id) + '/compare', body, options),
     migrateLegacy: (id, reviewId, options) => post(legacy + '/' + encode(id) + '/apply', { reviewId, confirm: true }, options),
     detail: (id, options) => request(rulePath(id), options),
+    taskPreflight: (id, options) => request(rulePath(id)+'/task-preflight', options),
     sellers: optionsFor('sellers'), templates: optionsFor('templates'), baselines: optionsFor('baselines'),
     preview: (config, options={}) => post(withQuery(root + '/preview',{coverage:options.coverage==='full'?'full':undefined}), config, options),
     create: (body, options) => post(rules, body, options),
