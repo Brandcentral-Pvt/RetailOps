@@ -249,9 +249,14 @@ async function verifyAutomaticDispatch({ rules, sql, pool, deps, activeRule, tas
   assert.equal(first.status, 'SUCCEEDED');
   const run = await rules.getRun({ ...target, runId: first.runId });
   assert.equal(run.status, 'SUCCEEDED');
-  assert.match(run.requestId, /^rs06\.[a-f0-9]{40}$/);
+  // Automatic receipt identities remain internal; the public run cannot
+  // be replayed as a manual request. Verify the actual persisted identity.
+  assert.equal(run.requestId,undefined);
+  const receipt=(await pool.request().input('run',sql.VarChar(50),run.id)
+    .query('SELECT RequestId FROM dbo.RulesV2Runs WHERE Id=@run')).recordset[0].RequestId;
+  assert.match(receipt,/^rs06\.[a-f0-9]{40}$/);
   await assert.rejects(rules.execute({ ...target, input: {
-    expectedVersion: 1, expectedRevision: 3, requestId: run.requestId,
+    expectedVersion: 1, expectedRevision: 3, requestId: receipt,
   } }), { status: 400 });
   const initialItems = await rules.getRunItems({ ...target, runId: first.runId });
   const assigned = initialItems.items.find(row => row.catalogId === 'a1');
@@ -405,7 +410,8 @@ test('manual and scheduled rules create exact catalog tasks for selected sellers
       worker: ['tasks_view','tasks_execute','asinmanager_view'], peer: ['tasks_view','tasks_execute','asinmanager_view'],
       reviewer: ['tasks_view','tasks_approve','asinmanager_view'],
     };
-    const deps = { sql, getPool: async () => pool, security: require('../services/sellerSecurity'),
+    const deps = { sql, getPool: async () => pool, getRulesExecutionPool: async () => pool,
+      security: require('../services/sellerSecurity'),
       explicitSeller: require('../services/adsCanonicalScope').explicitSeller,
       resolveAccessProfile: async (row, tx) => ({ permissions: permissions[row.Id], role: { Name: row.RoleName },
         assignedSellers: (await (tx || pool).request().input('user',sql.VarChar(50),row.Id)

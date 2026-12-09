@@ -41,6 +41,8 @@ test('RS04 SQL service, concurrent admission, evidence, lease fencing, rollback 
     const store = require('../services/rulesV2/runStore').makeRunStore(sql);
     await db.transaction(tx => store.ready(tx));
     const service = require('../services/rulesV2/service').makeService({ sql, getPool: async () => pool,
+      // Exercise the production bounded execution path with a real SQL transaction.
+      getRulesExecutionPool: async () => pool,
       resolveAccessProfile: async () => ({ permissions: ['*'], role: { Name: 'admin' } }) });
     const config = { name: 'Zero stock', source: 'AMAZON_CATALOG', sellerIds: ['s1'],
       condition: { field: 'stock', operator: 'eq', value: 0 }, action: 'REPORT' };

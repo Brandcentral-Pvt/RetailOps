@@ -4,6 +4,8 @@ const { LEASE_SECONDS } = require('./runStore');
 
 function failureOutcome(error) {
   if (error.number === 1205) return { status: 'RETRY', failureCode: 'RULES_TEMPORARILY_UNAVAILABLE' };
+  if(error.code==='RULES_RUN_ALREADY_RUNNING')return {status:'RETRY',failureCode:error.code,delaySeconds:LEASE_SECONDS+5};
+  if(error.code==='RULES_RUN_TIMEOUT')return {status:'RETRY',failureCode:error.code};
   if (error.code === 'RULES_SCHEDULE_MISSED') return { status: 'MISSED', failureCode: error.code };
   if (error.code === 'RULES_DISPATCH_SUPERSEDED' || error.code === 'RULES_DISPATCH_CALENDAR_CHANGED') {
     return { status: 'SKIPPED', failureCode: error.code };
