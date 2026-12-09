@@ -65,7 +65,7 @@ function makeTaskIncidents(sql) {
     });
   }
 
-  async function existing(tx, ruleId, items, { includeAssignment = false } = {}) {
+  async function existing(tx, ruleId, items, { includeAssignment = false, includeTemplate = false } = {}) {
     const decisive = items.filter(i => i.verdict !== 'UNKNOWN')
       .map(({ sellerId, catalogId, asin, verdict }) => ({ sellerId, catalogId, asin, verdict }));
     if (!decisive.length) return [];
@@ -73,18 +73,19 @@ function makeTaskIncidents(sql) {
       .input('decisive', sql.NVarChar(sql.MAX), JSON.stringify(decisive)).query(`
         SELECT i.SellerId sellerId,i.CatalogId catalogId,i.TaskId taskId,i.Id incidentId,
           ${includeAssignment ? 'task.AssignedTo assigneeId,task.ReviewerId reviewerId,' : ''}
+          ${includeTemplate ? 'task.ReplacementVersionId templateVersionId,' : ''}
           m.verdict,CAST(CASE WHEN opened.Asin COLLATE Latin1_General_100_BIN2=m.asin THEN 1 ELSE 0 END AS bit) sameAsin
         FROM OPENJSON(@decisive) WITH(sellerId varchar(50),catalogId varchar(50),asin nvarchar(100),verdict varchar(10)) m
         JOIN dbo.RulesV2TaskIncidents i WITH(UPDLOCK,HOLDLOCK)
           ON i.RuleId=@rule AND i.SellerId=m.sellerId AND i.CatalogId=m.catalogId AND i.ClosedByRunId IS NULL
         JOIN dbo.RulesV2RunItems opened ON opened.RunId=i.OpenedByRunId AND opened.CatalogId=i.CatalogId
-        ${includeAssignment ? 'LEFT JOIN dbo.PemsTaskInstances task WITH(HOLDLOCK) ON task.Id=i.TaskId' : ''};`);
+        ${includeAssignment||includeTemplate ? 'LEFT JOIN dbo.PemsTaskInstances task WITH(HOLDLOCK) ON task.Id=i.TaskId' : ''};`);
     if (result.recordset.some(row => !row.sameAsin)) throw Object.assign(new Error('An open rule task belongs to a different ASIN for this catalog record.'), {
       status: 409, code: 'RULES_TASK_IDENTITY_CHANGED',
     });
     return result.recordset.filter(row => row.verdict === 'MATCHED')
-      .map(({ sellerId, catalogId, taskId, incidentId, assigneeId, reviewerId }) => ({
-        sellerId, catalogId, taskId, incidentId, ...(includeAssignment && { assigneeId, reviewerId }),
+      .map(({ sellerId, catalogId, taskId, incidentId, assigneeId, reviewerId, templateVersionId }) => ({
+        sellerId, catalogId, taskId, incidentId, ...(includeAssignment && { assigneeId, reviewerId }),...(includeTemplate&&{templateVersionId}),
       }));
   }
 
