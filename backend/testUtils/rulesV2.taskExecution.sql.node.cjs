@@ -224,10 +224,8 @@ async function verifyBuyBoxRuleRouting({ rules, studio, deps, calendar, query, a
   assert.equal(options.pagination.total,0);
   const incompatible={...input,source:'CATALOG_GMS',window:{days:1}};
   await assert.rejects(rules.preview({actorId:'admin',input:incompatible}),{code:'RULES_TASK_TEMPLATE_UNAVAILABLE'});
-  const incompatibleRule=await rules.mutate({actorId:'admin',kind:'CREATE',input:{
-    requestId:'rs192-bad-template',expectedRevision:0,config:incompatible}});
-  await assert.rejects(rules.mutate({actorId:'admin',ruleId:incompatibleRule.id,kind:'PUBLISH',
-    input:{requestId:'rs192-bad-publish',expectedRevision:1}}),{code:'RULES_TASK_TEMPLATE_UNAVAILABLE'});
+  await assert.rejects(rules.mutate({actorId:'admin',kind:'CREATE',input:{
+    requestId:'rs192-bad-template',expectedRevision:0,config:incompatible}}),{code:'RULES_TASK_TEMPLATE_UNAVAILABLE'});
   return template;
 }
 
