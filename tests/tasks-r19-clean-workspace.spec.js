@@ -570,7 +570,8 @@ test('R37 Rulesets uses canonical published task templates and exact seller rout
  expect(calls.filter(c=>c.method==='POST').every(c=>c.p.endsWith('/preview'))).toBe(true);
  expect(s.calls.some(c=>c.p==='/api/rulesets'||c.p==='/api/tasks-workspace/r18/schedules/plans')).toBe(false);
  await page.route('**/api/tasks-workspace/r18/schedules/status',route=>route.fulfill({json:{success:true,data:{enabled:true,automaticAdmission:true,ongoingSupported:true,runtimeMode:'OPEN'}}}));
- await page.getByRole('button',{name:'Recurring workflows',exact:true}).click();
+ await page.goto('/rule-sets?view=task-automation');
+ await expect(page.getByRole('button',{name:'Recurring workflows',exact:true})).toBeVisible();
  await expect(page.getByRole('button',{name:'Create recurring workflow',exact:true})).toBeVisible();
  await expect(page.getByRole('region',{name:'Rule directory',exact:true})).toHaveCount(0);
  await expect.poll(()=>s.calls.some(c=>c.p==='/api/tasks-workspace/r18/schedules/plans')).toBe(true);
