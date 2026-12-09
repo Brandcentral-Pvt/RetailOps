@@ -160,7 +160,7 @@ function makePortfolioSchedules({db,sql,security,access,administrator,readVersio
     if(!exists)throw missing('All-seller occurrence not found.');
     const records=await tx.request().input('run',sql.VarChar(50),target).input('skip',sql.Int,w.skip).input('take',sql.Int,w.limit).input('state',sql.VarChar(12),workState).query(`
      SELECT COUNT_BIG(*) total FROM dbo.PemsR18PortfolioWork WHERE RunId=@run AND (@state='ALL' OR State=@state);
-     SELECT x.SellerId sellerId,x.SellerName sellerName,x.State state,x.Diagnostic diagnostic,x.TaskId taskId,
+     SELECT x.SellerId sellerId,x.SellerName sellerName,x.State state,x.Diagnostic diagnostic,x.TaskId taskId,x.AttemptCount attempts,CASE WHEN x.State='PENDING' THEN CONVERT(varchar(23),x.NextAttemptAtUtc,126)+'Z' END nextAttemptAtUtc,
        NULLIF(LTRIM(RTRIM(CONCAT(a.FirstName,' ',a.LastName))),'') assigneeName,
        NULLIF(LTRIM(RTRIM(CONCAT(r.FirstName,' ',r.LastName))),'') reviewerName
      FROM dbo.PemsR18PortfolioWork x LEFT JOIN dbo.Users a ON a.Id=x.AssigneeId LEFT JOIN dbo.Users r ON r.Id=x.ReviewerId
@@ -346,6 +346,10 @@ function makePortfolioSchedules({db,sql,security,access,administrator,readVersio
    });
   }
  }
- return {preview,create,list,detail,stop,runOnce};
+ async function failures({actorId,...input}){
+  return db.transaction(async tx=>{await gate(tx);const user=await manager(tx,actorId);
+   return require('./portfolioScheduleFailures').listFailures(tx,sql,security,user,input);});
+ }
+ return {preview,create,list,detail,stop,runOnce,failures};
 }
 module.exports={ready,isPortfolioId,assertNoPortfolioOverlap,makePortfolioSchedules};
