@@ -93,7 +93,7 @@ function listing(key){
  before:{title:x.productTitle},changes:{title:{operation:'SET',value:'Demo '+x.productTitle+' regular fit'}},sourceReceipt:'DEMO-LISTING-SNAPSHOT',
  observedAtUtc:date(-30),rationale:'Example: clarify product title using approved specifications.'}));
  d.batches=[{id:'demo-listing-batch',batch:{profile:key,rows,sourceHash:demoHash,correctionOf:null,correctionRows:[]},
- progress:{approval:bulk?'APPROVED':'DRAFT',diffHash:demoHash,submittedAtUtc:bulk?date(-20):null,recheckAtUtc:date(20),deadlineAtUtc:date(120),
+ progress:{approval:'APPROVED',diffHash:demoHash,submittedAtUtc:bulk?date(-20):null,recheckAtUtc:date(20),deadlineAtUtc:date(120),
  rows:rows.map((x,i)=>({rowNo:x.rowNo,processing:bulk?['ACCEPTED','REJECTED','PENDING'][i]:'PENDING',verification:'UNKNOWN',mismatches:[],fieldErrors:i===1?[{field:'title',reason:'Demo processing rejection'}]:[],followup:null}))},events:[],reports:[]}];
  d.disposition={active:d.batches[0].progress.rows,complete:false};return d;
 }
@@ -130,7 +130,7 @@ function reports(key){
  return {brand:b,source:{id:'demo-source-'+i,brandId:b.id,sellerId:s.id,hash:demoHash,data:{sellerId:s.id,sellerName:s.name,capturedAtUtc:date(-20),reportDate:d.reportDate,performancePeriod:period,
  ...(ads?{ads:{source:'CANONICAL_DAILY_ADS',status:'OBSERVED_DAYS_COMPLETE',totals:{spend:i?1500:2000,sales:i?4500:10000,totalSales:n,orders:i?9:20},
  ratios:{acos:{value:i?33.3:20},tacos:{value:i?25:16.7},roas:{value:i?3:5}}},sales:sales(n)}:
- {periods:{yesterday:sales(n),last7:sales(n*7,{from:day(-7),to:day(-1),days:7}),mtd:sales(n*10,{from:day(-10),to:day(-1),days:10})},target:{status:'COMPARABLE',actual:n*10,target:300000,achievementPct:n/3000}}),
+ {periods:{yesterday:sales(n),last7:sales(n*7,{from:day(-7),to:day(-1),days:7}),mtd:sales(n*10,{from:day(-10),to:day(-1),days:10})},target:{status:'COMPARABLE',actual:n*10,target:300000,achievementPct:n/300}}),
  issueRefs:[]}},wallet:{balanceMinor:i?30000:800000,balanceObservedAtUtc:date(-60),thresholdMinor:50000,status:i?'LOW_BALANCE':'OBSERVED_BALANCE'},
  walletEvents:[],narrative:null,narrativeCurrent:false,readiness:{ready:false,status:'BLOCKED',exceptions:ads&&i?['LOW_BALANCE']:[]},deliveryState:'NOT_ATTEMPTED',delivery:[]};
  });

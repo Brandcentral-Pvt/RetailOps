@@ -8,8 +8,8 @@ import './workflowDemo.css';
 
 const WorkflowDemoPreview=lazy(()=>import('./WorkflowDemoPreview'));
 
-// The preview branch never mounts the specialist live workspace. Even a
-// bookmarked preview with a live task ID cannot send that ID to the renderer.
+// The preview branch mounts only the shared work renderer with an isolated
+// demo API. Never mount a live task assignment route alongside the demo.
 export default function WorkflowWorkspacePreview({children}){
  const {hasPermission}=useAuth();
  const location=useLocation(),[params]=useSearchParams();

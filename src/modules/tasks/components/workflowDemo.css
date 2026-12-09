@@ -26,3 +26,5 @@
 .workflow-demo-area h4{font-size:13px;margin:14px 0 6px}.workflow-demo-area p{line-height:1.6}
 .workflow-demo-foot{display:flex;align-items:center;gap:7px;color:var(--ant-color-text-secondary,#64748b);font-size:12px}
 @media(max-width:800px){.workflow-demo{padding:6px}.workflow-demo-entry{margin:6px 4px}.workflow-demo-filters{grid-template-columns:minmax(0,1fr)}.workflow-demo-layout .td-activities{max-height:none}.workflow-demo-layout .td-activity-list{max-height:240px}}
+
+.workflow-demo-live-renderer{min-width:0;max-width:100%;width:100%;overflow:visible}.workflow-demo-live-renderer>*{min-width:0;max-width:100%}.workflow-demo-session-meta{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:12px;margin-top:12px}.workflow-demo-header .ant-card-body{min-width:0}
