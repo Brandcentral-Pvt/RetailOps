@@ -61,7 +61,8 @@ export function makeRulesApi({ baseUrl = '/api', fetcher = (...args) => fetch(..
     getTrigger: (id, options) => request(rulePath(id) + '/trigger', options),
     setTrigger: (id, body, options) => request(rulePath(id) + '/trigger', { ...options, method: 'PUT', body }),
     stopTrigger: (id, body, options) => post(rulePath(id) + '/trigger/stop', body, options),
-    occurrences: (id, number, limit, options) => page(rulePath(id) + '/trigger/occurrences', { page: number, limit }, options),
+    occurrences: (id, number, limit, options={}) => page(rulePath(id) + '/trigger/occurrences', { page: number, limit, state:options.state==='ATTENTION'?'ATTENTION':undefined }, options),
+    retryOccurrence: (id,occurrenceId,body,options) => post(rulePath(id)+'/trigger/occurrences/'+encode(occurrenceId)+'/retry',body,options),
     calendars: (number, limit, options) => page(calendars, { page: number, limit }, options),
     calendar: (id, options) => request(calendars + '/' + encode(id), options),
   };
