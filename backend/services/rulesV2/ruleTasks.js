@@ -109,7 +109,9 @@ function makeRuleTasks({ admission, incidents }) {
       }
     }
     // Even an empty list is significant: a definite nonmatch can close an earlier incident.
-    return { newTaskLinks, ...(grouped && { assignmentChanges: [...changes.values()] }) };
+    return { newTaskLinks,taskImpact:{createdTasks:new Set(newTaskLinks.map(l=>l.taskId)).size,
+      reusedTasks:new Set(active.map(l=>l.taskId)).size,newItems:newTaskLinks.length,reusedItems:active.length},
+      ...(grouped && { assignmentChanges: [...changes.values()] }) };
   }
   return { prepare, planAssigned, apply };
 }

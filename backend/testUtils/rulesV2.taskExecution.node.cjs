@@ -80,6 +80,7 @@ test('run tasks group only new matching catalog identities by seller and bounded
   const batches = f.calls.filter(c => c?.items);
   assert.deepEqual(batches.map(b => b.items.length).sort((a, b) => a - b), [1, 1, 200]);
   assert.equal(output.newTaskLinks.length, newItems.length);
+  assert.deepEqual(output.taskImpact,{createdTasks:3,reusedTasks:1,newItems:202,reusedItems:1});
   assert.equal(new Set(output.newTaskLinks.map(l => l.catalogId)).size, newItems.length);
   for (const row of newItems) {
     const link = output.newTaskLinks.find(l => l.catalogId === row.catalogId);
@@ -92,7 +93,7 @@ test('a repeat match and observations without new matches require no new admissi
   const f = fixture([{ catalogId: 'a', sellerId: 'seller-a', taskId: 'prior', incidentId: 'active' }]);
   const result = await f.apply([item('seller-a', 'a'), item('seller-b', 'b', 'UNKNOWN'),
     item('seller-a', 'c', 'UNMATCHED')]);
-  assert.deepEqual(result, {newTaskLinks: []});
+  assert.deepEqual(result, {newTaskLinks: [],taskImpact:{createdTasks:0,reusedTasks:1,newItems:0,reusedItems:1}});
   assert.equal(f.calls.includes('admit'), false);
 });
 
