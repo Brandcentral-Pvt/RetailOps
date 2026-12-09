@@ -842,3 +842,36 @@ test('older automation API response remains readable without guessed totals or m
   expect(requests(state,'/pause','POST')).toHaveLength(0);
   expect(requests(state,'/trigger/stop','POST')).toHaveLength(0);
 });
+
+test('RS19 combined source builder preserves both criteria in one read-only preview',async({page})=>{
+  const state=await mockApi(page);
+  const combined={key:'CATALOG_GMS',label:'Catalog + GMS sales',temporal:'window',marketplace:'amazon.in',
+    componentSources:['AMAZON_CATALOG','GMS_SALES'],actions:['REPORT'],
+    fields:{stock:{type:'number',label:'Catalog: Recorded stock'},gmsOrderedUnits:{type:'number',label:'GMS sales: Ordered units'}}};
+  await page.route('**/api/rulesets-v2/schema',route=>route.fulfill({json:{success:true,data:{...schema,sources:[...schema.sources,combined]}}}));
+  state.previewCounts={sample:[{...product,gmsOrderedUnits:12}]};
+  await page.goto('/rule-sets?mode=new');
+  await page.getByLabel('Rule name').fill('Stock and demand report');
+  await page.getByLabel('Data source',{exact:true}).selectOption(combined.key);
+  await expect(page.getByText(/Combined data:/)).toBeVisible();
+  await expect(page.getByLabel('Action',{exact:true}).locator('option')).toHaveCount(1);
+  await expect(page.getByLabel('Action',{exact:true})).toHaveValue('REPORT');
+  const sellers=page.getByRole('combobox',{name:'Sellers',exact:true});
+  await sellers.fill('Delhi');
+  await page.getByRole('option',{name:/Delhi Retail/}).click();
+  await sellers.press('Escape');
+  await page.getByLabel('Reporting window (days)').fill('7');
+  await page.getByLabel('Condition field').selectOption('stock');
+  await page.getByLabel('Condition value').fill('0');
+  await button(page,'Add condition').click();
+  await page.getByLabel('Condition field').nth(1).selectOption('gmsOrderedUnits');
+  await page.getByLabel('Condition value').nth(1).fill('12');
+  await button(page,'Preview matches').click();
+  const preview=page.getByRole('region',{name:'Preview results'});
+  await expect(preview.getByText(/Catalog: Recorded stock/)).toBeVisible();
+  await expect(preview.getByText(/GMS sales: Ordered units/)).toBeVisible();
+  const request=requests(state,'/preview','POST').at(-1);
+  expect(request.body).toMatchObject({source:'CATALOG_GMS',action:'REPORT',sellerIds:['seller-1'],window:{days:7},
+    condition:{mode:'ALL',children:[{field:'stock',operator:'eq',value:0},{field:'gmsOrderedUnits',operator:'eq',value:12}]}});
+  expect(requests(state,'/rules','POST')).toHaveLength(0);
+});
