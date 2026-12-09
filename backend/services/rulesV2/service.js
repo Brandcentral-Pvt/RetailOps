@@ -106,6 +106,7 @@ function makeService({ sql, getPool, getRulesExecutionPool, getTaskWorkspaceRead
   async function preview({ actorId, input, coverage='sample',authoring=false }) {
     if (!['sample','full'].includes(coverage)) throw contract.invalid('Choose sample or full preview.');
     const config = contract.normalize(input);
+    if(authoring&&config.action==='CREATE_TASK'&&config.sellerScope!=='ALL_ASSIGNED')throw contract.invalid('Automatic task rules apply to all assigned sellers.');
     return db.transaction(async tx => {
       const user = await authorize(tx, actorId, false);
       await portfolio(tx, user, config, true);
