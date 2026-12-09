@@ -132,7 +132,7 @@ function makeSchedules(deps){
    if(!isEnabled())return {enabled:false,automaticAdmission:false,liveProviderCertified:false};
    await schema(tx);
    const control=await runtime.currentState({transaction:tx,force:true});
-   return {enabled:true,automaticAdmission:control.mode==='OPEN',ongoingSupported:await rollingReady(tx),portfolioSupported:await portfolioRules.ready(tx),escalationsSupported:await require('./portfolioScheduleEscalations').ready(tx,sql),runtimeMode:control.mode,epoch:control.epoch,liveProviderCertified:false,profiles:profiles.map(p=>({profileKey:p.profileKey,label:p.label,enabled:env[p.flag]==='true'}))};
+   return {enabled:true,automaticAdmission:control.mode==='OPEN',ongoingSupported:await rollingReady(tx),portfolioSupported:await portfolioRules.ready(tx),escalationsSupported:await require('./portfolioScheduleEscalations').ready(tx,sql),resolutionSupported:await require('./portfolioScheduleResolution').ready(tx,sql),runtimeMode:control.mode,epoch:control.epoch,liveProviderCertified:false,profiles:profiles.map(p=>({profileKey:p.profileKey,label:p.label,enabled:env[p.flag]==='true'}))};
   });
  }
  async function preview({actorId,input}){
@@ -361,7 +361,7 @@ function makeSchedules(deps){
    });
   }
  }
- return {status,preview,create,list,detail,stop,runOnce,refreshOngoing,runPortfolioOnce:portfolio.runOnce,failures:portfolio.failures,escalatePortfolioOnce:portfolio.escalateOnce};
+ return {status,preview,create,list,detail,stop,runOnce,refreshOngoing,runPortfolioOnce:portfolio.runOnce,failures:portfolio.failures,escalatePortfolioOnce:portfolio.escalateOnce,failureAction:async args=>{if(['RETRY_NOW','RECOVER'].includes(args.action))gate();return portfolio.failureAction(args);}};
 }
 let live;
 function service(){
@@ -381,5 +381,5 @@ function startWorker({logger=require('../../utils/logger'),intervalMs=60000}={})
  timer=setInterval(()=>void tick(),intervalMs);timer.unref?.();void tick();return true;
 }
 function stopWorker(){if(timer)clearInterval(timer);timer=null;}
-const METHODS=['status','preview','create','list','detail','stop','runOnce','failures'];
+const METHODS=['status','preview','create','list','detail','stop','runOnce','failures','failureAction'];
 module.exports={enabled,makeSchedules,startWorker,stopWorker,...Object.fromEntries(METHODS.map(method=>[method,args=>service()[method](args)]))};
