@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowUpRight, Bell, ChevronRight, ClipboardList, FileText, Plus, RefreshCw, Search, SlidersHorizontal } from 'lucide-react';
 import { useAuth } from '../../../contexts/AuthContext';
@@ -10,10 +10,13 @@ import LegacyMigrationWorkspace from './LegacyMigrationWorkspace';
 import RuleDetail from './RuleDetail';
 import RuleEditor from './RuleEditor';
 import RuleOperations from './RuleOperations';
-import {TaskAutomationRules} from '../../tasks/pages/RecurringTasksPage';
+
 import '../../../styles/rulesets-v2.css';
 import '../../../styles/rulesets-v2-workspace.css';
 import '../../../styles/rulesets-v2-experience.css';
+
+// Keep recurring workflows on the same lazy entry as the Tasks schedules route.
+const TaskAutomationRules = lazy(() => import('../../tasks/pages/RecurringTasksPage').then(module => ({ default: module.TaskAutomationRules })));
 
 const PAGE_SIZE = 25;
 const STATUSES = [
@@ -179,7 +182,7 @@ function RulePanel({ id, mode, schema, detail, loading, error, refresh, onSaved,
   if (mode === 'archive') return <LegacyMigrationWorkspace key={legacyId || 'list'} api={api}
     allowed={canManage && hasPermission('asinmanager_view')} legacyId={legacyId} page={page}/>;
   if (!schema) return <p role="status" className="rs8-loading">Loading workspace permissions…</p>;
-  if(mode==='task-automation')return canManage&&hasPermission('tasks_view')&&hasPermission('tasks_manage')?<TaskAutomationRules/>:<p role="alert">Rule and task management access is required for recurring workflows.</p>;
+  if(mode==='task-automation')return canManage&&hasPermission('tasks_view')&&hasPermission('tasks_manage')?<Suspense fallback={<p role="status">Loading recurring workflows…</p>}><TaskAutomationRules/></Suspense>:<p role="alert">Rule and task management access is required for recurring workflows.</p>;
   if(mode==='operations')return canManage?<RuleOperations api={api} schema={schema} onDenied={onDenied} onOpen={onOpenRule} onChanged={onChanged} refreshToken={refreshToken}/>:<p role="alert">Rule management access is required for the automation overview.</p>;
   if (editing && !canEdit) return <section className="rs7-section" role="alert">
     <h2>Rule access unavailable</h2><p>Your current permissions do not allow you to create or change this rule.</p>
