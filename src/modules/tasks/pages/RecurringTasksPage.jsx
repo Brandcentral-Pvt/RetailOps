@@ -230,9 +230,9 @@ function SellerFailureQueue({onDenied,onInspect,refresh,disabled,onChanged,onMut
  return <section aria-label="Seller failure queue" className="r18-stack">
   <Typography.Title level={5}>Seller failure queue</Typography.Title>
   <Typography.Text type="secondary">Historical blocked seller receipts and pending retries across current authorized Amazon India workflows. Deferred work is shown separately and does not imply failure.</Typography.Text>
-  <Space wrap><Field label="Failure status"><Select aria-label="Failure status" value={state} onChange={v=>{setState(v);setPage(1);}} options={[{value:'ALL',label:'Blocked and retries'},{value:'BLOCKED',label:'Blocked'},{value:'RETRY',label:'Pending retry'},{value:'DEFERRED',label:'Deferred'}]}/></Field>
-   <Field label="Workflow"><Select aria-label="Failure workflow" style={{minWidth:180}} value={profile} onChange={v=>{setProfile(v);setPage(1);}} options={[{value:'ALL',label:'All workflows'},...(data?.profiles||result?.data?.profiles||[]).map(p=>({value:p.key,label:p.label}))]}/></Field>
-   <Field label="Search seller or reason"><Input.Search aria-label="Search seller failures" value={search} maxLength={120} onChange={e=>setSearch(e.target.value)} onSearch={v=>{setQuery(v.trim());setPage(1);}} enterButton="Search"/></Field></Space>
+  <Space wrap><Field label="Failure status"><Select aria-label="Failure status" value={state} disabled={busy||Boolean(command)} onChange={v=>{setState(v);setPage(1);}} options={[{value:'ALL',label:'Blocked and retries'},{value:'BLOCKED',label:'Blocked'},{value:'RETRY',label:'Pending retry'},{value:'DEFERRED',label:'Deferred'}]}/></Field>
+   <Field label="Workflow"><Select aria-label="Failure workflow" style={{minWidth:180}} value={profile} disabled={busy||Boolean(command)} onChange={v=>{setProfile(v);setPage(1);}} options={[{value:'ALL',label:'All workflows'},...(data?.profiles||result?.data?.profiles||[]).map(p=>({value:p.key,label:p.label}))]}/></Field>
+   <Field label="Search seller or reason"><Input.Search aria-label="Search seller failures" value={search} maxLength={120} disabled={busy||Boolean(command)} onChange={e=>setSearch(e.target.value)} onSearch={v=>{setQuery(v.trim());setPage(1);}} enterButton="Search"/></Field></Space>
   {error&&<Alert type="error" showIcon message={error}/>}
   {notice&&<Alert type={uncertainAction?'warning':'info'} showIcon message={notice}/>}
   {command&&<Card size="small" title="Review seller failure action"><div className="r18-stack" role="group" aria-label="Confirm seller failure action">
@@ -259,7 +259,7 @@ function SellerFailureQueue({onDenied,onInspect,refresh,disabled,onChanged,onMut
     {can.link&&<Button size="small" disabled={locked} onClick={()=>prepare(r,'LINK_TASK')}>Link resolution task</Button>}
    </>}</Space>;},width:270}
   ]}/>
-  {data&&<Pagination current={page} pageSize={25} total={data.pagination.total} showSizeChanger={false} onChange={setPage}/>}
+  {data&&<Pagination current={page} pageSize={25} total={data.pagination.total} showSizeChanger={false} disabled={busy||Boolean(command)} onChange={setPage}/>}
  </section>;
 }
 
