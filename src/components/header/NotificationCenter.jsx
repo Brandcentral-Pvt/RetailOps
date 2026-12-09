@@ -52,6 +52,7 @@ const typeStyles = {
 const mapTypeToDisplay = (type, message, referenceModel) => {
   if (referenceModel === 'RulesetV2') return {type:type==='RULESET_CRITICAL'?'error':type==='RULESET_WARNING'?'warning':'RULE_TRIGGERED',category:'alert'};
   if (referenceModel === 'RulesetTaskV2') return {type:'RULE_TRIGGERED',category:'alert'};
+  if (referenceModel === 'TaskAutomationFailure') return {type:'warning',category:'alert'};
   const t = (type || '').toUpperCase();
   if (t.includes('LIVE_SYNC')) {
     if (message && message.includes('failed')) return { type: 'warning', category: 'alert' };
@@ -366,7 +367,7 @@ title={
                             lineHeight: 1.35,
                             marginBottom: 3,
                           }}>
-                            {notif.referenceModel==='RulesetV2'?(notif.type==='RULESET_CRITICAL'?'Critical ruleset alert':notif.type==='RULESET_WARNING'?'Ruleset warning':'Ruleset alert'):notif.referenceModel==='RulesetTaskV2'?(notif.type==='RULESET_TASK_REVIEWER'?'Automated review assignment':'New automated tasks'):notif.type?.replace(/_/g,' ')||'Notification'}
+                            {notif.referenceModel==='RulesetV2'?(notif.type==='RULESET_CRITICAL'?'Critical ruleset alert':notif.type==='RULESET_WARNING'?'Ruleset warning':'Ruleset alert'):notif.referenceModel==='RulesetTaskV2'?(notif.type==='RULESET_TASK_REVIEWER'?'Automated review assignment':'New automated tasks'):notif.referenceModel==='TaskAutomationFailure'?'Automated assignment needs attention':notif.type?.replace(/_/g,' ')||'Notification'}
                           </div>
                           <div className="notif-item-message" style={{
                             fontSize: 12,
