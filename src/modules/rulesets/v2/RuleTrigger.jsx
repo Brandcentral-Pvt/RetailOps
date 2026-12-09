@@ -48,7 +48,7 @@ function Occurrences({ api, ruleId, generation, onAccessDenied, onOpenRun, initi
   const total = read.data?.pagination.total || 0;
   const changed = rows?.some(row => row.generation !== generation);
   const canRetry=row=>read.data?.retryAllowed===true&&read.data?.auditSupported!==false&&row.retryEligible===true&&row.generation===generation;
-  const canReview=row=>read.data?.auditSupported===true&&row.generation===generation&&(['FAILED','MISSED'].includes(row.status)||row.partialFailure)&&!(row.actions||[]).some(a=>a.action==='REVIEWED');
+  const canReview=row=>read.data?.auditSupported===true&&row.generation===generation&&(row.status==='FAILED'||row.status==='MISSED'&&row.failureCode==='RULES_SCHEDULE_MISSED'||row.partialFailure)&&!(row.actions||[]).some(a=>a.action==='REVIEWED');
   async function commitRetry(){
     const row=confirmation;
     if(!row||mutation.current||changed||!rows?.some(current=>current.id===row.id&&current.attempts===row.attempts&&canRetry(current)))return;
@@ -103,6 +103,7 @@ function Occurrences({ api, ruleId, generation, onAccessDenied, onOpenRun, initi
         <td><time dateTime={row.atUtc}>{dateFormat.format(new Date(row.atUtc))}</time>
           {row.eventId && <small className="rs7-meta">Seller sync {row.eventId}</small>}</td>
         <td><span className={'rs16-tag rs16-tag-'+(row.status==='SUCCEEDED'&&!row.partialFailure?'success':['FAILED','MISSED'].includes(row.status)||row.status==='PENDING'&&row.attempts>0?'warning':row.status==='RUNNING'?'info':'neutral')}>{row.status==='PENDING'&&row.attempts>0?'Retry pending':row.partialFailure?'Coverage exceptions':statusLabel[row.status] || row.status}</span>{row.failureCode && <small className="rs7-meta">{occurrenceReason(row.failureCode)}</small>}
+          {(row.status==='FAILED'||row.partialFailure)&&<small className="rs7-meta">After correcting the cause, review and run the current approved rule from Overview. Terminal history is never reopened.</small>}
           {row.status==='PENDING'&&row.attempts>0&&Number.isFinite(Date.parse(row.availableAtUtc))&&<small className="rs7-meta">Eligible from {dateFormat.format(new Date(row.availableAtUtc))}</small>}</td>
         <td>{row.attempts}</td>
         <td>{row.runId ? (onOpenRun ? <button type="button" onClick={() => onOpenRun(row.runId)}>View run</button> : row.runId) : 'No run'}
