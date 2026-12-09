@@ -31,6 +31,7 @@ async function up(pool,sql){
   RunId varchar(50) NOT NULL REFERENCES dbo.PemsR18PortfolioRuns(Id),SellerId varchar(50) NOT NULL,
   SellerName nvarchar(200) NOT NULL,State varchar(12) NOT NULL CHECK(State IN('PENDING','ASSIGNED','DEFERRED','BLOCKED')),
   Diagnostic varchar(100) NULL,TaskId varchar(50) NULL REFERENCES dbo.PemsTaskInstances(Id),
+  AttemptCount int NOT NULL DEFAULT 0 CHECK(AttemptCount BETWEEN 0 AND 3),NextAttemptAtUtc datetime2(3) NOT NULL DEFAULT SYSUTCDATETIME(),
   AssigneeId varchar(50) NULL,ReviewerId varchar(50) NULL,
   PRIMARY KEY(RunId,SellerId),
   CHECK((State='ASSIGNED' AND TaskId IS NOT NULL AND AssigneeId IS NOT NULL AND ReviewerId IS NOT NULL AND AssigneeId<>ReviewerId)
@@ -40,7 +41,7 @@ async function up(pool,sql){
  IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.PemsR18PortfolioRules') AND name='IX_R18PortfolioDue')
   CREATE INDEX IX_R18PortfolioDue ON dbo.PemsR18PortfolioRules(State,NextAtUtc,Id);
  IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.PemsR18PortfolioWork') AND name='IX_R18PortfolioWorkPending')
-  CREATE INDEX IX_R18PortfolioWorkPending ON dbo.PemsR18PortfolioWork(State,RunId,SellerId);
+  CREATE INDEX IX_R18PortfolioWorkPending ON dbo.PemsR18PortfolioWork(State,NextAttemptAtUtc,RunId,SellerId);
  `);
  await tx.request().query(`CREATE OR ALTER TRIGGER dbo.TR_R18PortfolioRule ON dbo.PemsR18PortfolioRules AFTER INSERT,UPDATE,DELETE AS
  BEGIN SET NOCOUNT ON;
@@ -73,7 +74,7 @@ async function up(pool,sql){
  IF EXISTS(SELECT 1 FROM deleted d LEFT JOIN inserted i ON i.RunId=d.RunId AND i.SellerId=d.SellerId WHERE i.RunId IS NULL)
   THROW 53901,'Portfolio seller receipts cannot be deleted.',1;
  IF EXISTS(SELECT 1 FROM inserted i JOIN deleted d ON i.RunId=d.RunId AND i.SellerId=d.SellerId
-  WHERE d.State<>'PENDING' OR i.State='PENDING' OR i.SellerName<>d.SellerName)
+  WHERE d.State<>'PENDING' OR i.SellerName COLLATE Latin1_General_100_BIN2<>d.SellerName COLLATE Latin1_General_100_BIN2 OR i.AttemptCount<d.AttemptCount OR i.AttemptCount>d.AttemptCount+1 OR (i.State='PENDING' AND i.AttemptCount<>d.AttemptCount+1))
   THROW 53901,'Portfolio seller receipts are immutable after disposition.',1;
  IF EXISTS(SELECT 1 FROM inserted i LEFT JOIN deleted d ON i.RunId=d.RunId AND i.SellerId=d.SellerId
   JOIN dbo.PemsR18PortfolioRuns r ON r.Id=i.RunId WHERE d.RunId IS NULL AND (i.State<>'PENDING' OR r.State<>'RUNNING'))
