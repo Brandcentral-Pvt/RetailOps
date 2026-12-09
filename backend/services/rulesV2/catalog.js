@@ -38,6 +38,7 @@ function conditionFields(condition, fields = new Set()) {
     for (const child of condition.children) conditionFields(child, fields);
   } else {
     fields.add(condition.field);
+    if (condition.valueField) fields.add(condition.valueField);
   }
   return fields;
 }
@@ -47,12 +48,13 @@ async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields, pr
   const dates = resolveDates(config, now);
   const request = () => tx.request().input('ids', sql.NVarChar(sql.MAX), JSON.stringify(config.sellerIds));
   const isCatalog = adapter === catalog;
-  const hasCatalog = isCatalog || Boolean(adapter.catalogAnd);
-  const evidenceAdapter = adapter.catalogAnd ? byKey.get(adapter.catalogAnd) : adapter;
+  const combined = Array.isArray(adapter.componentSources);
+  const hasCatalog = isCatalog || combined;
+  const evidenceAdapters = combined ? adapter.componentSources.filter(key => key !== catalog.key).map(key => byKey.get(key)) : isCatalog ? [] : [adapter];
   if (adapter.actions && !adapter.actions.includes(config.action)) {
     throw Object.assign(new Error('Choose a supported action for this combined source (report or employee task).'), {status:400,code:'RULES_INVALID'});
   }
-  if (adapter.catalogAnd && config.buyBox) {
+  if (combined && config.buyBox) {
     throw Object.assign(new Error('Combined task rules require an approved management request template.'), {status:400,code:'RULES_INVALID'});
   }
   // The preview sample shows all catalog fields. A persisted run only needs its
@@ -64,7 +66,7 @@ async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields, pr
       if (!requiredFields || requiredFields.has(field)) columns.push(expression + ' AS ' + field);
     }
   }
-  // Both reads run in the caller's serializable transaction. Check the portfolio limit
+  // All reads run in the caller's serializable transaction. Check the portfolio limit
   // before asking the source to aggregate any facts or build the preview sample.
   // In preview mode only a bounded sample is loaded so the UI stays responsive.
   const sampledPreview=preview&&coverage==='sample';
@@ -86,12 +88,12 @@ async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields, pr
     }
     byId.set(row.catalogId, row);
   }
-  if (!isCatalog && rows.length) {
+  for (const evidenceAdapter of rows.length ? evidenceAdapters : []) {
     // Non-catalog adapters must evaluate the same pinned catalog rows, even
     // when a preview samples only the first 500 products in a larger portfolio.
     const query = request().input('catalogIds', sql.NVarChar(sql.MAX), JSON.stringify(rows.map(row=>row.catalogId)));
     const declarations = [];
-    const boundDates = config.window ? { ...dates, asOfDate: dates.endDate } : dates;
+    const boundDates = evidenceAdapter.temporal === 'current' ? {} : config.window ? { ...dates, asOfDate: dates.endDate } : dates;
     for (const [key, value] of Object.entries(boundDates)) {
       if (key === 'maxAgeDays') {
         query.input(key, sql.Int, value);
@@ -135,7 +137,7 @@ async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields, pr
     evaluated: rows.length, matched, unmatched: rows.length - matched - unknown, unknown,
     metadata: { source: isCatalog ? 'STORED_CATALOG' : adapter.key,
       liveProof: false, temporal: adapter.temporal, timeZone: 'Asia/Kolkata', ...dates,
-      ...(adapter.catalogAnd && {componentSources:['AMAZON_CATALOG',adapter.catalogAnd],catalogObservation:'CURRENT_STORED'}),
+      ...(combined && {componentSources:[...adapter.componentSources],catalogObservation:'CURRENT_STORED'}),
       ...(config.buyBox && {evaluationScope:preview?'BUY_BOX_LOSSES':'BUY_BOX_LOSSES_AND_OPEN_INCIDENTS'}) },
   };
 }
