@@ -21,7 +21,7 @@ const names = [
   '141_tasks_activity_updates', '142_tasks_guided_results', '143_tasks_private_evidence',
   '144_tasks_scope_routing', '145_tasks_attention', '149_rules_v2_lifecycle', '150_rules_v2_execution',
   '151_rules_v2_tasks', '152_rules_v2_dispatch', '153_rules_v2_legacy_cutover',
-  '154_seller_task_owner','155_rules_v2_ongoing_dispatch','156_rules_v2_alert_actions','157_rules_v2_run_capacity','158_tasks_r18_ongoing_rules','159_tasks_r18_all_seller_rules','160_rules_v2_advanced_alerts',
+  '154_seller_task_owner','155_rules_v2_ongoing_dispatch','156_rules_v2_alert_actions','157_rules_v2_run_capacity','158_tasks_r18_ongoing_rules','159_tasks_r18_all_seller_rules','160_rules_v2_advanced_alerts','161_tasks_r18_failure_escalations',
 ];
 
 function definition(calendarId) {
@@ -688,14 +688,14 @@ async function verifyAllSellerWorkflow({deps,draft,calendar,query,rules,priceVer
  assert.ok((await schedules.list({...manager,scope:'ALL_ASSIGNED'})).plans.some(r=>r.id===plan.id));
  await assert.rejects(schedules.preview({...manager,input}),{status:409});
  // Added AFTER approval: no selection or reapproval is needed.
- await query("INSERT dbo.Sellers VALUES('rs201-new','New seller','amazon.in',1),('rs201-unowned','Unowned seller','amazon.in',1);INSERT dbo.UserSellers VALUES('peer','rs201-new')");
+ await query("INSERT dbo.Sellers VALUES('rs201-new','New seller','amazon.in',1),('rs201-unowned','Unowned seller','amazon.in',1),('rs22-delivery-a','Escalation seller A','amazon.in',1),('rs22-delivery-b','Escalation seller B','amazon.in',1);INSERT dbo.UserSellers VALUES('peer','rs201-new')");
  time=new Date(p.slots[0].atUtc);
  assert.equal((await schedules.runPortfolioOnce()).planned,true);
  for(let i=0;i<40;i++){const x=await schedules.runPortfolioOnce();if(!x.processed)break;}
  let detail=await schedules.detail({...manager,planId:plan.id});
  const first=detail.slots[0];
  assert.equal(first.state,'COMPLETE');
- assert.equal(detail.workPagination.total,p.sellerCount+2);
+ assert.equal(detail.workPagination.total,p.sellerCount+4);
  const work=Object.fromEntries(detail.work.map(s=>[s.sellerId,s]));
  assert.equal(work.s1.state,'ASSIGNED');assert.equal(work.s2.state,'ASSIGNED');assert.equal(work.s1.taskId,work.s2.taskId);
  assert.equal(work['rs201-new'].state,'ASSIGNED');assert.equal(work['rs201-new'].taskId,work.s3.taskId);
@@ -712,6 +712,39 @@ async function verifyAllSellerWorkflow({deps,draft,calendar,query,rules,priceVer
  const pendingOnly=await schedules.detail({...manager,planId:plan.id,runId:first.id,workState:'PENDING'});
  assert.equal(pendingOnly.workPagination.total,0);
  await assert.rejects(schedules.detail({...manager,planId:plan.id,workState:'INVALID'}),{status:400});
+ const issueQuery={...manager,profile:'MANAGEMENT_REQUEST',state:'BLOCKED',search:'Unowned seller'};
+ const queue=await schedules.failures(issueQuery);
+ assert.equal(queue.escalationsSupported,true);
+ assert.equal(queue.pagination.total,1);
+ assert.equal(queue.failures[0].sellerId,'rs201-unowned');
+ assert.equal(queue.failures[0].runId,first.id);
+ assert.equal(queue.failures[0].escalationStatus,'PENDING');
+ assert.equal((await schedules.failures({...issueQuery,state:'RETRY'})).pagination.total,0);
+ await assert.rejects(schedules.failures({...issueQuery,actorId:'worker'}),{status:403});
+ await assert.rejects(schedules.failures({...issueQuery,state:'INVALID'}),{status:400});
+ await assert.rejects(schedules.failures({...issueQuery,search:['bad']}),{status:400});
+ await query("UPDATE dbo.Sellers SET Marketplace='ajio' WHERE Id='rs201-unowned'");
+ assert.equal((await schedules.failures(issueQuery)).pagination.total,0);
+ await query("UPDATE dbo.Sellers SET Marketplace='amazon.in' WHERE Id='rs201-unowned'");
+ // Resolve two seller mappings after immutable failure receipts were recorded,
+ // but before escalation is delivered. A fresh supervisor route is required.
+ await query("INSERT dbo.UserSellers VALUES('worker','rs22-delivery-a'),('worker','rs22-delivery-b')");
+ for(let i=0;i<50;i++){const e=await schedules.escalatePortfolioOnce();if(!e.processed)break;}
+ const delivered=await schedules.failures({...manager,profile:'MANAGEMENT_REQUEST',state:'BLOCKED',search:'Escalation seller'});
+ assert.equal(delivered.pagination.total,2);
+ assert.deepEqual(delivered.failures.map(x=>x.escalationStatus).sort(),['COALESCED','DELIVERED']);
+ assert.equal((await schedules.failures(issueQuery)).failures[0].escalationStatus,'MANAGER_REVIEW');
+ const notifications=async()=>(await query("SELECT Id,RecipientId,Message FROM dbo.Notifications WHERE ReferenceModel='TaskAutomationFailure' AND ReferenceId='"+first.id+"'")).recordset;
+ const notices=await notifications();
+ assert.equal(notices.length,1);assert.equal(notices[0].RecipientId,'reviewer');
+ assert.ok(!/Escalation seller|rs22-delivery|Unowned seller/.test(notices[0].Message));
+ // Dismissing an inbox message does not erase its immutable delivery receipt.
+ await query("DELETE dbo.Notifications WHERE Id='"+notices[0].Id+"'");
+ assert.equal((await schedules.escalatePortfolioOnce()).processed,false);
+ assert.equal((await notifications()).length,0);
+ const retained=await schedules.detail({...manager,planId:plan.id,runId:first.id,workState:'BLOCKED'});
+ assert.ok(retained.work.some(x=>x.sellerId==='rs22-delivery-a'&&x.taskId===null));
+
 
  assert.equal((await schedules.runPortfolioOnce()).processed,false);
  // Current ownership changes between occurrences, never between approvals.
