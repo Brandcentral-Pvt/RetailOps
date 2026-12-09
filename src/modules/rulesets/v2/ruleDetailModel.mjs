@@ -48,6 +48,9 @@ const time = new Intl.DateTimeFormat('en-IN', { year: 'numeric', month: 'short',
 export const ruleTime = value => value && Number.isFinite(Date.parse(value)) ? time.format(new Date(value)) : 'Unavailable';
 
 const failures = {
+  RULES_STORAGE_REPAIR_REQUIRED: 'Ask the database operator to check migrations and integrity guards before a new run.',
+  RULES_DATABASE_LOGIN_REJECTED: 'The database login needs operator attention.',
+  RULES_TASKS_RETIRED: 'Task writes are retired. Check the task runtime with its operator.',
   RULES_INVALID_INPUT: 'The source could not evaluate this rule configuration. Check the published source, conditions and reporting period.',
   RULES_PORTFOLIO_LIMIT: 'This rule exceeds the 50,000 candidate-row safety limit. Edit the rule to use smaller seller selections, publish and activate it, then start a new run.',
   RULES_TASK_MERCHANT_MAPPING_MISSING: 'One or more selected sellers lack approved merchant IDs in the Buy Box template. Update and publish the task template before running again.',

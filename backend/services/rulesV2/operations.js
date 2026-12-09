@@ -42,7 +42,8 @@ function makeOperations({sql,db,authorize,allowedSources,dispatchEnabled}) {
             AND @dispatch=1 AND b.PlanFailureCode IS NULL
             THEN CONVERT(varchar(23),occ.nextAt,126)+'Z' END nextAtUtc,
           CASE WHEN b.RuleVersion=r.PublishedVersion THEN b.PlanFailureCode END planningFailureCode,
-          lr.Id lastRunId,lr.Status lastRunStatus,lr.FailureCode lastFailureCode,
+           lr.Id lastRunId,lr.Status lastRunStatus,lr.FailureCode lastFailureCode,lr.Attempts lastAttempts,lr.Retryable lastRetryable,
+           CASE WHEN CHARINDEX('.',lr.RequestId)>0 THEN 'AUTOMATIC' ELSE 'MANUAL' END lastOrigin,
           CAST(CASE WHEN lr.Status='RUNNING' AND lr.LeaseUntilUtc<=SYSUTCDATETIME() THEN 1 ELSE 0 END AS bit) lastLeaseExpired,
           CONVERT(varchar(23),lr.CreatedAtUtc,126)+'Z' lastRunAtUtc,
           CASE WHEN lr.Status='SUCCEEDED' THEN lr.Matched END lastMatched,
