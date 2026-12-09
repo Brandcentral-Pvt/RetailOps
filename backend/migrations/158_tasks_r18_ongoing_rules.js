@@ -13,5 +13,22 @@ async function up(pool){
  IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.PemsR18SchedulePlanning') AND name='IX_R18PlanningDue')
  CREATE INDEX IX_R18PlanningDue ON dbo.PemsR18SchedulePlanning(LastAttemptUtc,PlannedThrough,PlanId);
  `);
+ await pool.request().query(`CREATE OR ALTER TRIGGER dbo.TR_R18SchedulePlanning ON dbo.PemsR18SchedulePlanning AFTER INSERT,UPDATE,DELETE AS
+ BEGIN SET NOCOUNT ON;
+ DECLARE @mode varchar(12),@epoch int;
+ SELECT @mode=Mode,@epoch=Epoch FROM dbo.TasksRuntimeControl WITH(HOLDLOCK) WHERE ControlId=1;
+ IF @mode IS NULL OR @mode<>'OPEN' THROW 52001,'Continuous workflow planning unavailable.',1;
+ IF EXISTS(SELECT 1 FROM deleted d LEFT JOIN inserted i ON i.PlanId=d.PlanId WHERE i.PlanId IS NULL)
+   THROW 53901,'Continuous workflow planning history cannot be removed.',1;
+ IF EXISTS(SELECT 1 FROM inserted i JOIN dbo.PemsR18SchedulePlans p ON p.Id=i.PlanId
+   WHERE p.State<>'ACTIVE' OR p.RuntimeEpoch<>@epoch OR JSON_QUERY(p.ConfigJson,'$.taskRule') IS NULL
+     OR JSON_VALUE(p.ConfigJson,'$.endDate') IS NOT NULL OR TRY_CONVERT(date,JSON_VALUE(p.ConfigJson,'$.startDate'),23) IS NULL
+     OR i.PlannedThrough<TRY_CONVERT(date,JSON_VALUE(p.ConfigJson,'$.startDate'),23))
+   THROW 53901,'Planning requires an active ongoing approved schedule.',1;
+ IF EXISTS(SELECT 1 FROM inserted i JOIN deleted d ON i.PlanId=d.PlanId
+   WHERE i.LastAttemptUtc<=d.LastAttemptUtc OR i.PlannedThrough<d.PlannedThrough
+     OR (i.FailureCode IS NOT NULL AND i.PlannedThrough<>d.PlannedThrough))
+   THROW 53901,'Planning progress must be monotonic and failures cannot advance it.',1;
+ END;`);
 }
 module.exports={up,MIGRATION};
