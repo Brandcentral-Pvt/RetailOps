@@ -50,13 +50,13 @@ function catalogWith(key, label, ...secondary) {
   return {
     key, label, temporal: periods[0] || 'current', fields,
     componentSources: [catalog.key, ...secondary.map(source => source.key)],
-    actions: ['REPORT','CREATE_TASK'], taskProfiles: require('../../tasks/ruleWorkflowPolicy').profilesForSource(key),
+    actions: ['REPORT','CREATE_TASK','SEND_ALERT'], taskProfiles: require('../../tasks/ruleWorkflowPolicy').profilesForSource(key),
     capabilities: [...new Set([catalog, ...secondary].flatMap(source => source.capabilities))],
     description: 'Combine current stored catalog observations with ' + secondary.map(source => source.label).join(' and ') +
       ' on the same eligible catalog rows. Current observations are not historical or live-certified. ' +
       (periods[0] === 'window' && secondary.filter(source => source.temporal === 'window').length > 1
         ? 'All windowed reports use the same completed India reporting days and preceding equal period. ' : '') +
-      'Supports reports and compatible approved seller-scoped task workflows. ' + secondary.map(source => source.description).join(' '),
+      'Supports reports, in-app alerts and compatible approved seller-scoped task workflows. ' + secondary.map(source => source.description).join(' '),
   };
 }
 
