@@ -125,7 +125,7 @@ const tasksApi = {
   r23Create: body => call('/tasks-workspace/r23/create',{method:'POST',body}),
   r18Status: (options={}) => call('/tasks-workspace/r18/schedules/status',options),
   r18Plans: (filters={},options={}) => call(withQuery('/tasks-workspace/r18/schedules/plans',filters),options),
-  r18Detail: (id,options={}) => call('/tasks-workspace/r18/schedules/plans/'+encodeURIComponent(id),options),
+  r18Detail: (id,options={}) => {const {page,limit,...request}=options;return call(withQuery('/tasks-workspace/r18/schedules/plans/'+encodeURIComponent(id),{...(page!==undefined&&{page}),...(limit!==undefined&&{limit})}),request);},
   r18Preview: (input,options={}) => call('/tasks-workspace/r18/schedules/plans/preview',{...options,method:'POST',body:{input}}),
   r18Create: body => call('/tasks-workspace/r18/schedules/plans',{method:'POST',body}),
   r18Stop: (id,body) => call('/tasks-workspace/r18/schedules/plans/'+encodeURIComponent(id)+'/stop',{method:'POST',body}),
