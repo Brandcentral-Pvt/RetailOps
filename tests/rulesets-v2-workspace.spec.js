@@ -980,3 +980,35 @@ test('RS20 all-seller authoring removes seller selection and saves only dynamic 
  expect(saved.sellerScope).toBe('ALL_ASSIGNED');expect(saved).not.toHaveProperty('sellerIds');
  expect(requests(state,'/preview','POST').at(-1).body).toEqual(saved);
 });
+
+test('RS21 alert editor has no seller or recipient picker and saves severity, threshold and cooldown',async({page})=>{
+  const state=await mockApi(page);
+  const source={key:'CATALOG_GMS',label:'Catalog + GMS sales',temporal:'window',
+    componentSources:['AMAZON_CATALOG','GMS_SALES'],actions:['REPORT','CREATE_TASK','SEND_ALERT'],
+    fields:{stock:{type:'number',label:'Catalog: Stock'},gmsOrderedUnits:{type:'number',label:'GMS ordered units'}}};
+  const advanced={...schema,sources:[...schema.sources,source],alertAction:{...schema.alertAction,
+    sellerScopes:['ALL_ASSIGNED'],policy:{severities:['INFO','WARNING','CRITICAL'],minimumMatches:[1,50000],cooldownMinutes:[0,10080]}}};
+  await page.route('**/api/rulesets-v2/schema',route=>route.fulfill({json:{success:true,data:advanced}}));
+  state.previewCounts={alertScope:{sellerCount:6},taskRouting:undefined};
+  await page.goto('/rule-sets?mode=new');
+  await page.getByLabel('Rule name').fill('Portfolio demand alerts');
+  await page.getByLabel('Action',{exact:true}).selectOption('SEND_ALERT');
+  await page.getByLabel('Data source',{exact:true}).selectOption(source.key);
+  await expect(page.getByText('All assigned sellers',{exact:true})).toBeVisible();
+  await expect(page.getByRole('combobox',{name:'Sellers',exact:true})).toHaveCount(0);
+  await page.getByLabel('Condition field').selectOption('stock');
+  await page.getByLabel('Condition value').fill('0');
+  await page.getByLabel('Alert severity').selectOption('CRITICAL');
+  await page.getByLabel('Minimum matching products').fill('3');
+  await page.getByLabel('Notification cooldown (minutes)').fill('120');
+  await button(page,'Preview matches').click();
+  await expect(page.getByText('Current alert scope: 6 active sellers.')).toBeVisible();
+  await expect(page.getByText(/Preview never sends an alert/)).toBeVisible();
+  await button(page,'Save draft').click();
+  await expect(page.getByRole('heading',{name:'Portfolio demand alerts'})).toBeVisible();
+  const saved=requests(state,'/rules','POST').at(-1).body.config;
+  expect(saved).toMatchObject({source:source.key,sellerScope:'ALL_ASSIGNED',action:'SEND_ALERT',
+    alert:{severity:'CRITICAL',minimumMatches:3,cooldownMinutes:120}});
+  expect(saved).not.toHaveProperty('sellerIds');expect(saved).not.toHaveProperty('task');
+  expect(requests(state,'/preview','POST').at(-1).body).toEqual(saved);
+});
