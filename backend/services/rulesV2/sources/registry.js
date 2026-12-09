@@ -33,7 +33,8 @@ const ads = require('./ads');
 
 // A combined source is a server-owned allowlisted contract, not a user
 // supplied join. Every component grant is required for discovery and reads.
-// Restrict initial release to recorded reports; task admission is a separate gate.
+// Combined task rules use the existing management workflow. Specialized recovery
+// templates require separate source-specific admission acceptance.
 function catalogWith(key, label, secondary) {
   if (Object.keys(secondary.fields).some(field => Object.hasOwn(catalog.fields, field))) {
     throw Error('Combined rule source field collision: ' + key);
@@ -44,11 +45,11 @@ function catalogWith(key, label, secondary) {
   ]);
   return {
     key, label, temporal: secondary.temporal, fields,
-    catalogAnd: secondary.key, actions: ['REPORT'],
+    catalogAnd: secondary.key, actions: ['REPORT','CREATE_TASK'], taskProfiles: ['MANAGEMENT_REQUEST'],
     capabilities: [...new Set([...catalog.capabilities, ...secondary.capabilities])],
     description: 'Combine current stored catalog observations with ' + secondary.label +
       ' on the same eligible catalog rows. Catalog observations are current, not historical or live-certified. ' +
-      'This combined source records matching products only. ' + secondary.description,
+      'Supports reports and approved seller-scoped management tasks. ' + secondary.description,
   };
 }
 
@@ -57,9 +58,9 @@ const sources = [catalog, inventory, gms, require('./pricing'), ads, require('./
   catalogWith('CATALOG_GMS', 'Catalog + GMS sales', gms),
   catalogWith('CATALOG_ADS', 'Catalog + Amazon Ads', ads)];
 const byKey = new Map(sources.map(source => [source.key, source]));
-function publicSource({ key, label, fields, temporal, description, catalogAnd, actions }) {
+function publicSource({ key, label, fields, temporal, description, catalogAnd, actions, taskProfiles }) {
   const schema = { key, label, fields, temporal, description, marketplace: 'amazon.in' };
-  if (catalogAnd) { schema.componentSources = ['AMAZON_CATALOG', catalogAnd]; schema.actions = [...actions]; }
+  if (catalogAnd) { schema.componentSources = ['AMAZON_CATALOG', catalogAnd]; schema.actions = [...actions]; schema.taskProfiles = [...taskProfiles]; }
   if (temporal === 'window') schema.window = { days: [1, 90], endDate: 'optional inclusive completed India business date', comparison: 'previous equal period' };
   if (temporal === 'snapshot') schema.snapshot = { maxAgeDays: [0, 365], asOfDate: 'optional inclusive India business date' };
   if (key === 'ACCOUNTING_PRICING') schema.baselineVersionId = 'required R7 template version ID';
