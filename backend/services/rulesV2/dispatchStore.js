@@ -5,6 +5,7 @@ const { dispatchRequestId, buildSlots } = require('./dispatchPolicy');
 const { pagination } = require('../tasks/corePersistence');
 
 const MAX_CLAIMS = 6;
+const failures=require('./failureManagement');
 const { MAX_ATTEMPTS } = require('./runStore');
 const LEASE_SECONDS = 180;
 const stale = () => Object.assign(new Error('The automatic rule binding or lease has changed.'),
@@ -13,7 +14,7 @@ const conflict = () => Object.assign(new Error('Automatic rule settings have cha
   { status: 409, code: 'RULES_DISPATCH_CONFLICT' });
 // A manager may only accelerate an already pending retry. Never reopen a
 // terminal occurrence, extend its deadline, reset attempts, or replace its identity.
-const attention = "(o.Status='FAILED' OR (o.Status='MISSED' AND o.FailureCode='RULES_SCHEDULE_MISSED') OR (o.Status='PENDING' AND o.Attempts>0))";
+const attention = `(${failures.terminal('o')} OR (o.Status='PENDING' AND o.Attempts>0))`;
 const eligibleRetry = `b.Enabled=1 AND o.Status='PENDING' AND o.Attempts BETWEEN 1 AND ${MAX_CLAIMS-1}
   AND o.FailureCode IS NOT NULL AND (o.RunId IS NOT NULL OR o.DeadlineUtc IS NULL OR o.DeadlineUtc>=SYSUTCDATETIME())
   AND (o.RunId IS NULL OR EXISTS(SELECT 1 FROM dbo.RulesV2Runs r WHERE r.Id=o.RunId
@@ -304,7 +305,8 @@ function makeDispatchStore(sql, { getCalendar } = {}) {
     return r.recordset[0].updated === 1;
   }
 
-  async function expediteRetry(tx, {ruleId, occurrenceId, expectedGeneration, expectedAttempts}) {
+  async function expediteRetry(tx, {ruleId, occurrenceId, expectedGeneration, expectedAttempts},actorId) {
+    if(actorId&&!await failures.ready(tx,sql))throw failures.unavailable();
     const r = await forRule(tx,ruleId).input('id',sql.UniqueIdentifier,occurrenceId)
       .input('generation',sql.Int,expectedGeneration).input('attempts',sql.Int,expectedAttempts).query(`
       DECLARE @now datetime2(3)=SYSUTCDATETIME();
@@ -317,10 +319,18 @@ function makeDispatchStore(sql, { getCalendar } = {}) {
         AND ${eligibleRetry};
       SELECT id,${utc('availableAtUtc')} availableAtUtc FROM @changed;`);
     if(!r.recordset.length)throw conflict();
+    if(actorId)await failures.recordAction(tx,sql,{occurrenceId,generation:expectedGeneration,attempts:expectedAttempts,actorId,action:'RETRY_NOW'});
     return {occurrenceId:r.recordset[0].id,availableAtUtc:r.recordset[0].availableAtUtc,queued:true};
   }
 
+  async function reviewFailure(tx,{ruleId,occurrenceId,expectedGeneration,expectedAttempts,actorId,reason}){
+    const r=await forRule(tx,ruleId).input('id',sql.UniqueIdentifier,occurrenceId).input('generation',sql.Int,expectedGeneration).input('attempts',sql.Int,expectedAttempts).query(`SELECT o.Id FROM dbo.RulesV2Occurrences o WITH(UPDLOCK,HOLDLOCK) JOIN dbo.RulesV2Bindings b ON b.Id=o.BindingId AND b.Generation=o.Generation WHERE b.RuleId=@rule AND o.Id=@id AND o.Generation=@generation AND o.Attempts=@attempts AND ${failures.terminal('o')};`);
+    if(!r.recordset.length)throw conflict();
+    return {occurrenceId,reviewed:true,...await failures.recordAction(tx,sql,{occurrenceId,generation:expectedGeneration,attempts:expectedAttempts,actorId,action:'REVIEWED',reason})};
+  }
+
   async function listOccurrences(tx, ruleId, page = 1, limit = 25, state = 'ALL') {
+    const auditSupported=await failures.ready(tx,sql);
     const { skip } = pagination(page, limit);
     const from = `FROM dbo.RulesV2Occurrences o JOIN dbo.RulesV2Bindings b ON b.Id=o.BindingId
       AND b.Generation=o.Generation WHERE b.RuleId=@rule${state==='ATTENTION'?' AND '+attention:''}`;
@@ -328,11 +338,13 @@ function makeDispatchStore(sql, { getCalendar } = {}) {
       SELECT COUNT_BIG(*) total ${from};
       SELECT o.Id id,o.Generation generation,b.Kind kind,o.Status status,o.Attempts attempts,o.FailureCode failureCode,
         o.RunId runId,CONVERT(varchar(10),o.LocalDate,23) localDate,o.EventId eventId,${utc('o.AtUtc')} atUtc,
-        ${utc('o.AvailableAtUtc')} availableAtUtc,CAST(CASE WHEN ${eligibleRetry} AND o.AvailableAtUtc>SYSUTCDATETIME() THEN 1 ELSE 0 END AS bit) retryEligible
+        ${utc('o.AvailableAtUtc')} availableAtUtc,CAST(CASE WHEN ${eligibleRetry} AND o.AvailableAtUtc>SYSUTCDATETIME() THEN 1 ELSE 0 END AS bit) retryEligible,
+        CAST(CASE WHEN ${failures.partial('o')} THEN 1 ELSE 0 END AS bit) partialFailure,
+        ${failures.historySql('o',auditSupported)}
         ${from} ORDER BY o.AtUtc DESC,o.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`);
-    return { occurrences: r.recordsets[1], pagination: { page, limit, total: Number(r.recordsets[0][0].total) } };
+    return { auditSupported,occurrences: r.recordsets[1].map(({actionHistory,...row})=>({...row,actions:actionHistory?JSON.parse(actionHistory):[]})), pagination: { page, limit, total: Number(r.recordsets[0][0].total) } };
   }
-  return { get, put, stop, enqueueSync, claim, fence, attachRun, finish, listOccurrences, expediteRetry };
+  return { get, put, stop, enqueueSync, claim, fence, attachRun, finish, listOccurrences, expediteRetry,reviewFailure };
 }
 
 module.exports = { makeDispatchStore, MAX_CLAIMS, LEASE_SECONDS, attention };
