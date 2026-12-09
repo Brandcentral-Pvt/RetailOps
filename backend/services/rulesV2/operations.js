@@ -110,7 +110,7 @@ function makeOperations({sql,db,authorize,allowedSources,dispatchEnabled}) {
           name,id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;
         DROP TABLE #RulesOps;`);
       const summary=Object.fromEntries(Object.entries(result.recordsets[0][0]).map(([key,value])=>[key,Number(value)]));
-      return {summary,dispatchEnabled:enabled,rules:result.recordsets[2],pagination:{page,limit,total:Number(result.recordsets[1][0].total)}};
+      return {contractVersion:2,summary,dispatchEnabled:enabled,rules:result.recordsets[2],pagination:{page,limit,total:Number(result.recordsets[1][0].total)}};
     });
   };
 }
