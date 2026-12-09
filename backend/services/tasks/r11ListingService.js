@@ -353,7 +353,7 @@ function makeListingR11({sql,getPool,resolveAccessProfile,security,explicitSelle
        "WHEN EXISTS(SELECT 1 FROM dbo.Asins c WHERE c.SellerId=a.SellerId AND c.ParentAsin=a.AsinCode AND c.AsinCode<>a.AsinCode AND c.Status='Active' AND ISNULL(c.SellerPauseOwned,0)=0) THEN 'PARENT' ELSE 'STANDALONE' END parentage,"+
        "(SELECT CASE WHEN COUNT(*)=1 THEN MAX(p.Sku) END FROM dbo.Asins p WHERE p.SellerId=a.SellerId AND p.AsinCode=a.ParentAsin AND p.Status='Active' AND ISNULL(p.SellerPauseOwned,0)=0) parentSku "+
        "FROM dbo.Asins a WHERE a.SellerId=@seller AND a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0 AND NULLIF(a.Sku,'') IS NOT NULL "+
-       (state.row.ruleScope==='true'?"AND EXISTS(SELECT 1 FROM dbo.PemsTaskCatalogItems pin WHERE pin.TaskInstanceId=@task AND pin.SellerId=a.SellerId AND pin.CatalogId=a.Id AND pin.AsinCode=a.AsinCode) ":'')+
+       (state.row.ruleScope==='true'?"AND EXISTS(SELECT 1 FROM dbo.PemsTaskCatalogItems pin WHERE pin.TaskInstanceId=@task AND pin.SellerId=a.SellerId AND pin.CatalogId=a.Id AND pin.AsinCode COLLATE Latin1_General_100_BIN2=a.AsinCode COLLATE Latin1_General_100_BIN2 AND EXISTS(SELECT 1 FROM dbo.RulesV2TaskIncidents link JOIN dbo.RulesV2RunItems original ON original.RunId=link.OpenedByRunId AND original.CatalogId=link.CatalogId AND original.SellerId=link.SellerId WHERE link.TaskId=@task AND link.CatalogId=pin.CatalogId AND original.Sku COLLATE Latin1_General_100_BIN2=a.Sku COLLATE Latin1_General_100_BIN2)) ":'')+
        "AND (@query='' OR CHARINDEX(@query,a.AsinCode)>0 OR CHARINDEX(@query,a.Sku)>0) ORDER BY a.AsinCode,a.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY")).recordset;
      return {items:rows.map(r=>({...r,sellerId:seller.Id,marketplace:security.market(seller.Marketplace),parentAsin:r.parentage==='CHILD'?r.parentAsin:null,parentSku:r.parentage==='CHILD'?r.parentSku:null,relationshipType:r.parentage==='CHILD'?'variation':''})),pagination:{page:p.page,limit:p.limit,hasMore:rows.length===p.limit}};
    });
@@ -366,8 +366,8 @@ function makeListingR11({sql,getPool,resolveAccessProfile,security,explicitSelle
    if(!a||a.AsinCode!==r.asin||a.Sku!==r.sku)throw invalid('Catalog, ASIN or exact SKU mismatch on row '+r.rowNo+'.');
    if(state.row.ruleScope==='true'){
      const pin=(await tx.request().input('task',sql.VarChar(50),state.row.Id).input('id',sql.VarChar(50),r.catalogId).query(
-       'SELECT SellerId,AsinCode FROM dbo.PemsTaskCatalogItems WHERE TaskInstanceId=@task AND CatalogId=@id')).recordset[0];
-     if(!pin||pin.SellerId!==r.sellerId||pin.AsinCode!==r.asin)throw forbidden();
+       'SELECT pin.SellerId,pin.AsinCode,original.Sku FROM dbo.PemsTaskCatalogItems pin JOIN dbo.RulesV2TaskIncidents link ON link.TaskId=pin.TaskInstanceId AND link.CatalogId=pin.CatalogId AND link.SellerId=pin.SellerId JOIN dbo.RulesV2RunItems original ON original.RunId=link.OpenedByRunId AND original.CatalogId=link.CatalogId AND original.SellerId=link.SellerId WHERE pin.TaskInstanceId=@task AND pin.CatalogId=@id')).recordset[0];
+     if(!pin||pin.SellerId!==r.sellerId||pin.AsinCode!==r.asin||pin.Sku!==r.sku)throw forbidden();
    }
    const parent=a.ParentAsin&&a.ParentAsin!==a.AsinCode?a.ParentAsin:null;
    if(r.parentage==='CHILD'){
