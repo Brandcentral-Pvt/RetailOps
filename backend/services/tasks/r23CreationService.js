@@ -121,6 +121,9 @@ function makeCreation(deps){
       request.input('ruleBaseline',sql.VarChar(50),baselineVersionId);
       from += " AND (v.ProfileKey<>'ASP_RECONCILIATION' OR v.Id=@ruleBaseline)";
     }
+    if(keys.includes('OOS_REPLENISHMENT'))from += " AND (v.ProfileKey<>'OOS_REPLENISHMENT' OR EXISTS(SELECT 1 FROM dbo.PemsR6OosPolicies o WHERE o.VersionId=v.Id AND JSON_VALUE(o.ConfigJson,'$.marketplace')='amazon.in'))";
+    if(keys.includes('ASP_RECONCILIATION'))from += " AND (v.ProfileKey<>'ASP_RECONCILIATION' OR EXISTS(SELECT 1 FROM dbo.PemsR7AspPolicies a WHERE a.VersionId=v.Id))";
+    if(keys.some(key=>['LISTING_MANUAL','LISTING_BULK'].includes(key)))from += " AND (v.ProfileKey NOT IN('LISTING_MANUAL','LISTING_BULK') OR EXISTS(SELECT 1 FROM dbo.PemsR11ListingPolicies l WHERE l.VersionId=v.Id))";
     // Rule admission requires seller routing, a calendar in the template's zone, and R4 form limits.
     // Apply these conditions before counting and paging the general creation catalog.
     from += ` AND JSON_VALUE(v.DefinitionJson, '$.policy.assignment.strategy') IN ('SELLER_OWNER', 'EXPLICIT')
