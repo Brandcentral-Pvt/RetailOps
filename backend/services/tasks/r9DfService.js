@@ -333,8 +333,8 @@ function makeDfR9({sql,getPool,resolveAccessProfile,security,explicitSeller,
      return db.putReceipt(tx,'R9_ASSIGN',v.TemplateId,manager.Id,cmd,receipt.payloadHash,{
        id:taskId,status:'ASSIGNED',profileKey:d.profileKey,versionId:v.Id,revision,
        sellers:chosen.length
-     }, scheduled?.tx);
-   });
+     });
+   }, scheduled?.tx);
  }
 
  async function importOrders({actorId,taskId,requestId,expectedRevision,orders}){
