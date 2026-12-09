@@ -66,6 +66,23 @@ function SavedPreview({ version, source, api, onDenied }) {
   </>;
 }
 
+function TaskPreflight({id,api,onDenied}) {
+  const [result,setResult]=useState(null),[busy,setBusy]=useState(false),ref=useRef(null);
+  useEffect(()=>()=>ref.current?.abort(),[]);
+  async function check(){
+    if(ref.current)return;
+    const controller=new AbortController();ref.current=controller;setBusy(true);setResult(null);
+    try{const data=await api.taskPreflight(id,{signal:controller.signal});if(!controller.signal.aborted)setResult(data);}
+    catch(e){if(!controller.signal.aborted){if([401,403].includes(e.status))onDenied(e);else setResult({error:'Readiness unavailable. Refresh and check again.'});}}
+    finally{if(!controller.signal.aborted){ref.current=null;setBusy(false);}}
+  }
+  return <section aria-label="Task creation readiness"><h3>Can this rule create tasks?</h3>
+    <button type="button" disabled={busy} onClick={check}>{busy?'Checking…':'Check published rule'}</button>
+    {result&&<div role="status"><p>{result.error||(result.eligible?'Published rule passed the blocking checks.':'Task creation is blocked.')}</p>
+      {result.checks?.map(c=><p key={c.area+':'+c.action}><strong>{c.area}</strong>: {c.action}</p>)}</div>}
+    <p>Use full preview to check product coverage and the candidate limit. A match may reuse an existing task; sample counts are not task counts. Permissions and routing are checked again at execution.</p></section>;
+}
+
 function VersionOverview({ rule, schema, sellerNames, templateNames, api, onDenied }) {
   const [selection, setSelection] = useState('draft');
   const hasSeparate = rule.published && rule.published.version !== rule.draft.version;
@@ -211,6 +228,7 @@ export default function RuleDetail({ rule, schema, canManage, api, onEdit, onCha
     <div className="rs8-section" ref={overviewRef} aria-label="Overview section">
       <VersionOverview rule={rule} schema={schema} sellerNames={sellerNames} templateNames={templateNames}
         api={api} onDenied={clearPrivate}/>
+      {canManage&&published?.config.action==='CREATE_TASK'&&<TaskPreflight key={rule.id+':'+rule.revision} id={rule.id} api={api} onDenied={clearPrivate}/>}
     </div>
     {schema.automaticDispatch && canManage && <div className="rs8-section" ref={automationRef} aria-label="Automation section">
       <RuleTrigger rule={rule} schema={schema} api={api} canSchedule={canSchedule}

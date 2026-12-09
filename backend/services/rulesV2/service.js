@@ -149,6 +149,10 @@ function makeService({ sql, getPool, getRulesExecutionPool, getTaskWorkspaceRead
   const listOptions = require('./editorOptions').makeEditorOptions({ db, sql, authorize, taskAdmission: admission });
   const migration = require('./legacyMigration').makeLegacyMigration({ sql, db, authorize,
     portfolio: definitionPortfolio, mutateInTransaction });
-  return { schema, preview, listOptions, operations, ...migration, ...repository, ...execution, ...dispatch, tick };
+  const preflight=require('./taskPreflight').makePreflight({readDb,authorize,loadRule:loadExecutionRule,portfolio,
+    ready:require('./runStore').makeRunStore(sql).ready,admissionState:tx=>require('../taskRuntimeControl').assertAllowed('admit',{transaction:tx,force:true}),
+    prepare:ruleTasks.prepare,selectedRouting:admission.previewRouting,selectedBuyBox,planAssigned,alertReady:ruleAlerts.ready,
+    dispatchEnabled,binding:dispatchStore.get,calendar:calendars.getForRule});
+  return { schema, preview, listOptions, operations,preflight, ...migration, ...repository, ...execution, ...dispatch, tick };
 }
 module.exports = { makeService };
