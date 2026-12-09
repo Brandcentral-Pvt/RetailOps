@@ -16,11 +16,12 @@ const names = [
   '121_tasks_canonical_contracts', '122_tasks_workbook_import', '123_tasks_r4_management',
   '124_tasks_business_calendars', '125_tasks_r5_buy_box_recovery', '126_tasks_r6_oos_replenishment',
   '127_tasks_r6_oos_verification', '128_tasks_r6_legacy_reconciliation', '129_tasks_r7_asp_reconciliation',
+  '130_tasks_r8_cases_communications','131_tasks_r9_df_order_operations','132_tasks_r10_po_lifecycle','133_tasks_r11_listing_optimization',
   '134_buybox_enhancements', '139_tasks_r18_recurring_dispatch', '140_tasks_r18_schedule_collation_repair',
   '141_tasks_activity_updates', '142_tasks_guided_results', '143_tasks_private_evidence',
   '144_tasks_scope_routing', '145_tasks_attention', '149_rules_v2_lifecycle', '150_rules_v2_execution',
   '151_rules_v2_tasks', '152_rules_v2_dispatch', '153_rules_v2_legacy_cutover',
-  '154_seller_task_owner','155_rules_v2_ongoing_dispatch','156_rules_v2_alert_actions','157_rules_v2_run_capacity',
+  '154_seller_task_owner','155_rules_v2_ongoing_dispatch','156_rules_v2_alert_actions','157_rules_v2_run_capacity','158_tasks_r18_ongoing_rules',
 ];
 
 function definition(calendarId) {
@@ -102,7 +103,7 @@ async function verifyEditorOptions({ rules, deps, studio, management, calendar, 
   assert.equal((await options('baselines', { ids: priceVersion.id })).pagination.total, 0);
   await asp.importBaseline({ actorId: 'admin', versionId: priceVersion.id, requestId: 'rs07-price-import', expectedRevision: 0,
     rows: [{ sellerId: 's1', marketplace: 'amazon.in', catalogId: 'a1', asin: 'B000000001', price: '19.99',
-      currency: 'INR', taxBasis: 'INCLUSIVE', unitBasis: 'EACH', effectiveAtUtc: '2026-01-01T00:00:00.000Z',
+      currency: 'INR', taxBasis: 'INCLUSIVE', unitBasis: 'EACH', effectiveAtUtc: new Date(Date.now()-86400000).toISOString(),
       approvedVersion: 'approved-price', accountingReceipt: 'approved-accounting-receipt', documentHash: 'a'.repeat(64) }] });
   const baselines = await options('baselines', { search: 'INR' });
   assert.deepEqual(baselines.baselines, [{ id: priceVersion.id, name: priceDefinition.name, version: 1 }]);
@@ -110,6 +111,7 @@ async function verifyEditorOptions({ rules, deps, studio, management, calendar, 
   await query("UPDATE dbo.Sellers SET IsActive=0 WHERE Id='s1'");
   try { assert.equal((await options('baselines', { ids: priceVersion.id })).pagination.total, 0); }
   finally { await query("UPDATE dbo.Sellers SET IsActive=1 WHERE Id='s1'"); }
+  return priceVersion;
 }
 
 async function verifyRoutingPreview({ rules, config, query, permissions }) {
@@ -529,6 +531,127 @@ async function verifyCombinedTasks({rules,query,draft,activeRule,tasks,permissio
   }finally{await rules.stopDispatch({...target,input:{expectedGeneration:binding.generation}});}
 }
 
+async function verifySpecialistRules({rules,deps,studio,calendar,priceVersion,activeRule,query,pool,sql,workspace}){
+  const actorId='admin',manager={actorId};
+  const oos=require('../services/tasks/r6OosService').makeOosR6(deps);
+  const listing=require('../services/tasks/r11ListingService').makeListingR11(deps);
+  const makeDefinition=profileKey=>{
+    const d=definition(calendar.id);d.profileKey=profileKey;d.name='RS20 '+profileKey;
+    d.policy.assignment={strategy:'EXPLICIT',assigneeIds:['worker'],ownerId:'admin'};
+    d.policy.review={mode:'HUMAN',reviewerId:'reviewer',fallbackQueue:profileKey==='OOS_REPLENISHMENT'?'OPERATIONS_ESCALATION':'CATALOG_REVIEW'};
+    d.policy.escalation={ownerId:'admin',fallbackQueue:d.policy.review.fallbackQueue,afterMinutes:180};
+    d.policy.completion.mode='MONITORING_DISPOSITION';
+    d.policy.sources=profileKey==='OOS_REPLENISHMENT'?{mode:'IMPORTED',allowedSourceKeys:['RETAILOPS','BRAND_CENTRAL','VENDOR_CENTRAL'],maxAgeMinutes:90,minimumCoveragePct:0}:{mode:'MANUAL',allowedSourceKeys:['MANUAL_PORTAL','EXTERNAL_FILE'],maxAgeMinutes:1440,minimumCoveragePct:0};
+    d.policy.evidence={requiredKinds:[profileKey==='OOS_REPLENISHMENT'?'MANUAL_ATTESTATION':'EXTERNAL_RECEIPT'],minimumCount:0};
+    d.activities[0].outputKind=profileKey==='OOS_REPLENISHMENT'?'TEXT':'CONTENT_CHANGE';
+    return d;
+  };
+  const publish=async(profileKey)=>{
+    const version=await studio.createDraft({...manager,requestId:'rs20-draft-'+profileKey,expectedRevision:0,definition:makeDefinition(profileKey)});
+    const command={...manager,requestId:'rs20-pub-'+profileKey,expectedRevision:0,versionId:version.id};
+    if(profileKey==='OOS_REPLENISHMENT')await oos.publish({...command,verification:{marketplace:'amazon.in',sourcePriority:['RETAILOPS','BRAND_CENTRAL','VENDOR_CENTRAL'],maxAgeMinutesBySource:{RETAILOPS:30,BRAND_CENTRAL:60,VENDOR_CENTRAL:90},recoveryBasis:'BOTH',minimumQuantity:1,followUpMinutes:60,escalationAfterMinutes:180}});
+    else await listing.publish({...command,processing:{allowedFields:['title','description'],clearableFields:['description'],recheckMinutes:20,deadlineMinutes:120,maxRows:20,maxSourceAgeMinutes:1440,fallbackQueue:'CATALOG_REVIEW',schemaVersion:'RETAILOPS_LISTING_DIFF_CSV_V1'}});
+    return version;
+  };
+  await query("INSERT dbo.OosIncidents(Id,SellerId,Channel,AsinCode,EpisodeKey,Status) VALUES('rs20-oos-a1','s1','amazon.in','B000000001','ongoing','OPEN'),('rs20-oos-positive','s1','amazon.in','B000000002','ongoing','OPEN')");
+  const oosVersion=await publish('OOS_REPLENISHMENT');
+  const manualVersion=await publish('LISTING_MANUAL'),bulkVersion=await publish('LISTING_BULK');
+  const options=(source,extra={})=>rules.listOptions({...manager,kind:'templates',query:{source,limit:'100',...extra}});
+  assert.ok((await options('CATALOG_INVENTORY')).templates.some(t=>t.id===oosVersion.id));
+  assert.ok(!(await options('CATALOG_GMS_ADS')).templates.some(t=>t.id===oosVersion.id));
+  assert.ok(!(await options('ACCOUNTING_PRICING')).templates.some(t=>t.id===priceVersion.id));
+  assert.ok((await options('ACCOUNTING_PRICING',{baselineVersionId:priceVersion.id})).templates.some(t=>t.id===priceVersion.id));
+  assert.ok((await options('CATALOG_QUALITY')).templates.some(t=>t.id===bulkVersion.id));
+  const baseCondition={field:'asin',operator:'eq',value:'B000000001'};
+  const cases=[
+    {profile:'OOS_REPLENISHMENT',version:oosVersion,source:'CATALOG_INVENTORY',snapshot:{maxAgeDays:0,asOfDate:'2024-03-01'},condition:{mode:'ALL',children:[baseCondition,{field:'vcQuantity',operator:'gt',value:0}]}},
+    {profile:'ASP_RECONCILIATION',version:priceVersion,source:'ACCOUNTING_PRICING',snapshot:{maxAgeDays:3},baselineVersionId:priceVersion.id,condition:{field:'approvedPaise',operator:'gt',value:0}},
+    {profile:'LISTING_MANUAL',version:manualVersion,source:'CATALOG_QUALITY',condition:{mode:'ALL',children:[baseCondition,{field:'qualityScore',operator:'lt',value:70}]}},
+    {profile:'LISTING_BULK',version:bulkVersion,source:'CATALOG_QUALITY',condition:baseCondition},
+  ];
+  for(const {profile,version,...params} of cases){
+    const input={name:'RS20 '+profile,action:'CREATE_TASK',sellerIds:['s1'],task:{templateVersionId:version.id},...params};
+    const preview=await rules.preview({...manager,input,coverage:'full'});
+    assert.equal(preview.matched,1);
+    assert.equal(preview.sample[0].catalogId,'a1');
+    assert.ok(preview.taskRouting.ready);
+    const ruleId=await activeRule(['s1'],'rs20-'+profile,input);
+    const execute=requestId=>rules.execute({...manager,ruleId,input:{requestId,expectedRevision:3,expectedVersion:1}});
+    const first=await execute('rs20-first-'+profile);
+    assert.equal(first.status,'SUCCEEDED',first.failureCode);
+    const pins=(await rules.getRunItems({...manager,ruleId,runId:first.id})).items.filter(i=>i.taskId);
+    assert.equal(pins.length,1);assert.equal(pins[0].catalogId,'a1');
+    const taskId=pins[0].taskId;
+    const task=await workspace.detail({actorId:'worker',taskId,mode:'employee'});
+    assert.equal(task.task.profileKey,profile);assert.equal(task.task.reviewerId,'reviewer');
+    assert.deepEqual(task.ruleItems.map(p=>p.catalogId),['a1']);
+    await assert.rejects(workspace.detail({actorId:'peer',taskId,mode:'employee'}),{status:403});
+    if(profile==='OOS_REPLENISHMENT'){
+      const rows=(await pool.request().input('task',sql.VarChar(50),taskId).query('SELECT CatalogId,LegacyIncidentId FROM dbo.PemsR6OosItems WHERE TaskInstanceId=@task')).recordset;
+      assert.deepEqual(rows,[{CatalogId:'a1',LegacyIncidentId:'rs20-oos-a1'}]);
+    }
+    if(profile==='ASP_RECONCILIATION'){
+      const rows=(await pool.request().input('task',sql.VarChar(50),taskId).query('SELECT CatalogId,BaselineId FROM dbo.PemsR7AspItems WHERE TaskInstanceId=@task')).recordset;
+      assert.deepEqual(rows,[{CatalogId:'a1',BaselineId:pins[0].evidence.approvedBaselineId}]);
+    }
+    if(profile.startsWith('LISTING_')){
+      const catalog=await listing.catalog({actorId:'worker',taskId,sellerId:'s1'});
+      assert.deepEqual(catalog.items.map(p=>p.catalogId),['a1']);
+      assert.deepEqual((await listing.catalog({actorId:'worker',taskId,sellerId:'s1',search:'stocked'})).items,[]);
+      await query("UPDATE dbo.Asins SET Sku='rs20-changed' WHERE Id='a1'");
+      try{assert.deepEqual((await listing.catalog({actorId:'worker',taskId,sellerId:'s1'})).items,[]);}
+      finally{await query("UPDATE dbo.Asins SET Sku='revised-sku' WHERE Id='a1'");}
+    }
+    const again=await execute('rs20-repeat-'+profile);
+    assert.equal(again.status,'SUCCEEDED',again.failureCode);
+    const repeat=(await rules.getRunItems({...manager,ruleId,runId:again.id})).items.filter(i=>i.taskId);
+    assert.equal(repeat[0].taskId,taskId);assert.equal(repeat[0].taskDisposition,'REUSED');
+  }
+  const bad={name:'RS20 missing incident',source:'AMAZON_CATALOG',sellerIds:['s1'],action:'CREATE_TASK',task:{templateVersionId:oosVersion.id},condition:{field:'asin',operator:'eq',value:'B000000003'}};
+  const ruleId=await activeRule(['s1'],'rs20-no-oos',bad);
+  const failed=await rules.execute({...manager,ruleId,input:{requestId:'rs20-no-oos-run',expectedRevision:3,expectedVersion:1}});
+  assert.equal(failed.status,'FAILED');assert.equal((await rules.getRunItems({...manager,ruleId,runId:failed.id})).pagination.total,0);
+}
+
+async function verifyOngoingWorkflow({deps,draft,calendar,query,permissions}){
+  const {makeSchedules}=require('../services/tasks/r18ScheduleService');
+  const {localDate,addDays}=require('../services/tasks/r18SchedulePolicy');
+  let time=new Date();
+  const schedules=makeSchedules({...deps,clock:()=>time,isEnabled:()=>true});
+  const manager={actorId:'admin'};
+  const startDate=addDays(localDate(time,'Asia/Kolkata'),1);
+  const input={versionId:draft.id,assigneeId:'worker',reviewerId:'reviewer',sellerIds:['s1'],
+    calendarId:calendar.id,calendarRevision:calendar.revision,frequency:'DAILY',localTime:'10:00',weekdays:null,monthDay:null,
+    missedRun:'SKIP',startDate,graceMinutes:30,reason:'Reviewed ongoing workload',
+    extras:{category:'GENERAL',objective:'Check assigned products for exceptions',successCriteria:'Record and review results',deliverableKind:'TEXT',deliverableLabel:'Work summary',minimumEvidence:0},
+    taskRule:{name:'RS20 ongoing workflow',trigger:'NO_OPEN_TASK'}};
+  assert.equal((await schedules.status(manager)).ongoingSupported,true);
+  const preview=await schedules.preview({...manager,input});
+  assert.equal(preview.slots.length,45);assert.equal(Object.hasOwn(preview.config,'endDate'),false);
+  const plan=await schedules.create({...manager,requestId:'rs20-rolling-plan',expectedRevision:0,input:preview.config,previewHash:preview.previewHash});
+  let detail=await schedules.detail({...manager,planId:plan.id});
+  assert.equal(detail.pagination.total,45);assert.equal(detail.plannedThrough,addDays(startDate,44));
+  await assert.rejects(schedules.preview({...manager,input}),{status:409});
+  time=new Date(time.getTime()+30*86400000);
+  const renewed=await schedules.refreshOngoing();
+  assert.equal(renewed.planId,plan.id);assert.equal(renewed.planningFailureCode,null);
+  detail=await schedules.detail({...manager,planId:plan.id,page:2,limit:45});
+  assert.equal(detail.pagination.total,90);assert.equal(detail.slots.length,45);
+  assert.equal(detail.plannedThrough,addDays(startDate,89));
+  assert.equal((await schedules.refreshOngoing()).processed,false);
+  time=new Date(time.getTime()+45*86400000);
+  const old=permissions.admin;permissions.admin=['tasks_view','tasks_manage'];
+  try{
+    const blocked=await schedules.refreshOngoing();
+    assert.equal(blocked.planId,plan.id);assert.ok(blocked.planningFailureCode);
+  }finally{permissions.admin=old;}
+  assert.equal((await schedules.detail({...manager,planId:plan.id})).pagination.total,90);
+  await schedules.stop({...manager,planId:plan.id,requestId:'rs20-rolling-stop',expectedRevision:0,reason:'Stop future workflow assignments'});
+  assert.equal((await schedules.refreshOngoing()).processed,false);
+  assert.equal((await schedules.detail({...manager,planId:plan.id})).state,'STOPPED');
+  assert.equal((await query("SELECT COUNT(*) n FROM dbo.PemsTaskOccurrenceIdentities WHERE OccurrenceKey LIKE 'schedule:%'")).recordset[0].n,0);
+}
+
 test('manual and scheduled rules create exact catalog tasks for selected sellers and current employee groups', {
   skip: process.env.ADS_SQL_SMOKE !== '1', timeout: 240000,
 }, async () => {
@@ -537,7 +660,7 @@ test('manual and scheduled rules create exact catalog tasks for selected sellers
   const config = { server: '127.0.0.1', user: 'sa', password: process.env.ADS_TEST_SQL_PASSWORD,
     requestTimeout: 90000, options: { encrypt: false, trustServerCertificate: true } };
   const flags = ['TASKS_R4_MANAGEMENT_ENABLED', 'TASKS_R4_CALENDAR_ENABLED', 'TASKS_R5_BUY_BOX_ENABLED',
-    'TASKS_TEMPLATE_STUDIO_ENABLED', 'TASKS_RUNTIME_CONTROL_ENABLED', 'TASKS_R7_ASP_ENABLED', 'AUTOMATION_ENABLED', 'RULES_V2_DISPATCH_ENABLED'];
+    'TASKS_TEMPLATE_STUDIO_ENABLED', 'TASKS_RUNTIME_CONTROL_ENABLED', 'TASKS_R7_ASP_ENABLED','TASKS_R6_OOS_ENABLED','TASKS_R11_LISTING_ENABLED','TASKS_R18_RECURRENCE_ENABLED', 'AUTOMATION_ENABLED', 'RULES_V2_DISPATCH_ENABLED'];
   const previous = Object.fromEntries(flags.map(f => [f, process.env[f]]));
   const admin = await new sql.ConnectionPool(config).connect();
   let pool, databaseCreated = false;
@@ -557,7 +680,7 @@ test('manual and scheduled rules create exact catalog tasks for selected sellers
     // R6 retains the production legacy OOS table as a migration prerequisite.
     await query(`CREATE TABLE dbo.OosIncidents(Id varchar(50) PRIMARY KEY, SellerId varchar(50),
       Channel varchar(30), AsinCode varchar(50), EpisodeKey varchar(100), Status varchar(20));`);
-    await query(`ALTER TABLE dbo.Asins ADD Sku nvarchar(100), Marketplace varchar(50), StockLevel int,
+    await query(`ALTER TABLE dbo.Asins ADD Sku nvarchar(100), ParentAsin nvarchar(100), Marketplace varchar(50), StockLevel int,
       Category nvarchar(100),Title nvarchar(500),CurrentPrice decimal(18,2),UploadedPrice decimal(18,2),
       Rating decimal(5,2),ReviewCount int,LQS int,BSR int,AvailabilityStatus nvarchar(100),
       FeaturedOfferMerchantId varchar(50),SoldBy nvarchar(200),LastScrapedAt datetime2,Availability nvarchar(200),BuyBoxWin bit;
@@ -600,7 +723,7 @@ test('manual and scheduled rules create exact catalog tasks for selected sellers
     await management.publish({ actorId: 'admin', requestId: 'publish-template', templateId: draft.templateId,
       versionId: draft.id, expectedRevision: 0 });
 
-    await verifyEditorOptions({ rules, deps, studio, management, calendar, draft, query, permissions });
+    const priceVersion=await verifyEditorOptions({ rules, deps, studio, management, calendar, draft, query, permissions });
     await verifyLegacyMigration({ rules, draft, sql, pool, permissions });
 
     async function activeRule(sellerIds, suffix, overrides = {}) {
@@ -755,7 +878,11 @@ test('manual and scheduled rules create exact catalog tasks for selected sellers
     const schedule = await verifyAutomaticDispatch({ rules, sql, pool, deps, activeRule, tasks, permissions, calendars, multi });
     const buyBoxDefinition = await verifyBuyBoxRuleRouting({ rules, studio, deps, calendar, query, activeRule, pool });
     await verifyEmployeeGroups({ rules, deps, studio, draft, buyBoxDefinition, schedule, permissions, query, activeRule });
-    if(process.env.RULES_LARGE_SQL_SMOKE!=='1')await verifyCombinedTasks({rules,query,draft,activeRule,tasks,permissions,schedule,workspace,pool,sql});
+    if(process.env.RULES_LARGE_SQL_SMOKE!=='1'){
+      await verifyCombinedTasks({rules,query,draft,activeRule,tasks,permissions,schedule,workspace,pool,sql});
+      await verifySpecialistRules({rules,deps,studio,calendar,priceVersion,activeRule,query,pool,sql,workspace});
+      await verifyOngoingWorkflow({deps,draft,calendar,query,permissions});
+    }
     if(process.env.RULES_LARGE_SQL_SMOKE==='1'){
       const executionPool=await new sql.ConnectionPool({...config,database,requestTimeout:25000,pool:{min:0,max:2,acquireTimeoutMillis:5000}}).connect();
       try{await require('./rulesLargeWorkload.cjs')({rules:require('../services/rulesV2/service').makeService({...deps,getRulesExecutionPool:async()=>executionPool}),
