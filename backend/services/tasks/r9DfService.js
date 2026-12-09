@@ -227,7 +227,7 @@ function makeDfR9({sql,getPool,resolveAccessProfile,security,explicitSeller,
  }
  async function assign({actorId,versionId,requestId,expectedRevision,
    assigneeId,reviewerId,sellerIds:chosen,dueAtUtc}, scheduled=null){
-    assertAdmissionContext(scheduled,requestId);
+    assertAdmissionContext(scheduled,requestId,chosen);
    const cmd=contracts.command({requestId,expectedRevision});
    if(expectedRevision!==0)throw invalid('New case or seller inbox assignments start at revision zero.');
    versionId=contracts.id(versionId);
