@@ -98,7 +98,8 @@ export default function RuleOperations({api,schema,onDenied,onOpen,onChanged,ref
              {rule.lastFailureCode&&<details className="rs19-diagnostics"><summary>Failure details</summary><p>{failureLabel(rule.lastFailureCode)}</p>{rule.lastAttempts!=null&&<small>Attempt {rule.lastAttempts}. {rule.lastRetryable?'Inspect original run for retry eligibility.':'No further attempt for this run.'}</small>}</details>}
              {rule.lastRunId&&<button type="button" className="rs7-link" disabled={locked} onClick={()=>onOpen(rule.id,{runId:rule.lastRunId})}>Inspect latest run</button>}</td>
           <td>{rule.lastMatched==null?'No result':rule.lastMatched+' matches'}
-            {rule.lastCreatedTasks!=null&&<small className="rs7-meta">{rule.lastCreatedTasks} new · {rule.lastReusedTasks} reused tasks</small>}</td>
+            {rule.lastCreatedTasks!=null&&<small className="rs7-meta">{rule.lastCreatedTasks} new · {rule.lastReusedTasks} reused tasks</small>}
+            {rule.lastAlertStatus&&<small className="rs7-meta">Alert: {({CREATED:'Delivered',NO_MATCH:'No matches',BELOW_THRESHOLD:'Below threshold',COOLDOWN:'Cooldown'})[rule.lastAlertStatus]||'Review results'}{rule.lastAlertSeverity?' · '+rule.lastAlertSeverity.toLowerCase():''}</small>}</td>
           <td><div className="rs19-row-actions"><button type="button" disabled={locked} onClick={()=>onOpen(rule.id,{section:'automation'})}>{['STOPPED','APPROVAL_REQUIRED'].includes(rule.automationState)?'Review to resume':'Manage trigger'}</button>
             {current&&(rule.ruleState==='ACTIVE'||canActivate(rule)||validRevision(rule.stopGeneration))&&<details className="rs19-row-menu"><summary aria-label={'More actions for '+rule.name}>More</summary><div>
               {rule.ruleState==='ACTIVE'&&validRevision(rule.revision)&&<button type="button" disabled={locked} onClick={()=>prepare(rule,'pause')}>Pause rule</button>}
