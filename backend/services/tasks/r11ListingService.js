@@ -333,8 +333,8 @@ function makeListingR11({sql,getPool,resolveAccessProfile,security,explicitSelle
      return db.putReceipt(tx,'R11_ASSIGN',v.TemplateId,manager.Id,cmd,receipt.payloadHash,{
        id:taskId,status:'ASSIGNED',profileKey:d.profileKey,versionId:v.Id,revision,
        sellers:chosen.length
-     }, scheduled?.tx);
-   });
+     });
+   }, scheduled?.tx);
  }
 
 
