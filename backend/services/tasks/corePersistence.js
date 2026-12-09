@@ -37,19 +37,19 @@ function normalizeError(err) {
   return err;
 }
 
-function makePersistence({ sql, getPool, generateId, maxAttempts = 3 }) {
+function makePersistence({ sql, getPool, generateId, maxAttempts = 3, observe = (_name,work)=>work() }) {
   async function transaction(work) {
     let pool;
-    try { pool=await getPool(); } catch(err) { throw normalizeError(err); }
+    try { pool=await observe('poolConnect',()=>getPool()); } catch(err) { throw normalizeError(err); }
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       const tx = new sql.Transaction(pool);
       let stage='begin';
       try {
-        await tx.begin(sql.ISOLATION_LEVEL.SERIALIZABLE);
+        await observe('acquireAndBegin',()=>tx.begin(sql.ISOLATION_LEVEL.SERIALIZABLE));
         stage='work';
         const result=await work(tx);
         stage='commit';
-        await tx.commit();
+        await observe('commit',()=>tx.commit());
         return result;
       } catch (err) {
         if(stage!=='begin')await tx.rollback().catch(() => {});

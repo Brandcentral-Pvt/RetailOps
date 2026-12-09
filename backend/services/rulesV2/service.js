@@ -21,7 +21,7 @@ function makeService({ sql, getPool, getRulesExecutionPool, getTaskWorkspaceRead
   const ruleTasks = makeRuleTasks({ incidents: require('./taskIncidents').makeTaskIncidents(sql), admission });
   const ruleAlerts = require('./ruleAlerts').makeRuleAlerts(sql);
   const db = makePersistence({ sql, getPool, generateId: () => require('node:crypto').randomUUID() });
-  const executionDb = getRulesExecutionPool ? makePersistence({sql,getPool:getRulesExecutionPool,maxAttempts:1}) : db;
+  const executionDb = getRulesExecutionPool ? makePersistence({sql,getPool:getRulesExecutionPool,maxAttempts:1,observe:require('./runDiagnostics').measure}) : db;
   const readDb = getTaskWorkspaceReadPool ? makeTaskReadPersistence({sql,getPool,getTaskWorkspaceReadPool}) : db;
 
   async function authorize(tx, actorId, write) {

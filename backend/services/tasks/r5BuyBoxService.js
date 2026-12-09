@@ -344,7 +344,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
       for(const sellersToRead of scopes){
         const request=tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(sellersToRead));
         if(rulePins)request.input('ruleItems',sql.NVarChar(sql.MAX),JSON.stringify(rulePins.filter(item=>item.sellerId===sellersToRead[0])));
-        const rows=(await request.query(`
+        const rows=(await require('../rulesV2/runDiagnostics').measure('r5CatalogSelection',()=>request.query(`
         SELECT a.Id catalogId,a.SellerId sellerId,a.AsinCode asin,
           a.Brand brand, s.Marketplace marketplace,
           LEFT(CONVERT(nvarchar(max),a.AvailabilityStatus),200) availabilityStatus,TRY_CONVERT(decimal(18,2),a.CurrentPrice) currentPrice,
@@ -356,7 +356,7 @@ function makeBuyBoxR5({sql,getPool,resolveAccessProfile,security,explicitSeller,
           AND LEN(a.AsinCode)=10 AND a.AsinCode NOT LIKE '%[^A-Z0-9]%'
           ${rulePins?'AND '+scopedMatch:''}
           ${rulePins?'AND ('+affected.catalogOfferWinSql(catalogSchema,'a',mapping.get(sellersToRead[0])||[])+')=0':''}
-        ORDER BY a.SellerId,a.Id;`)).recordset;
+        ORDER BY a.SellerId,a.Id;`))).recordset;
         for(const item of rows)catalog.push(item);
       }
       if(rulePins && catalog.length!==rulePins.length)throw taskError('RULES_TASK_SCOPE_CHANGED','Each matched ASIN must be eligible and have a recorded competing Buy Box owner.');
