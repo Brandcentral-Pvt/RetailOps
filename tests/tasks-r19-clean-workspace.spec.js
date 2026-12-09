@@ -335,6 +335,44 @@ test('R23 creation modal resolves seller owner and supervisor and retries the ex
  await expect(page.getByText('Task created',{exact:true})).toBeVisible();
 });
 
+
+test('R23 routine OOS creation sends only seller scope and displays a definitive admission rejection',async({page})=>{
+ await mock(page);
+ const template={id:'r6-v',templateId:'r6-template',name:'Routine OOS monitoring',version:1,profileKey:'OOS_REPLENISHMENT',scope:'SELLER',dynamicRouting:true,priority:'P2',description:'Monitor current inventory.',criteria:'Record inventory results.',minimumEvidence:0,activities:2};
+ const reply=(route,data)=>route.fulfill({json:{success:true,data}});
+ await page.route('**/api/tasks-workspace/r23/templates?*',route=>reply(route,{templates:[template],pagination:{page:1,limit:25,total:1}}));
+ await page.route('**/api/tasks-workspace/r23/routing?*',route=>reply(route,{sellers:[{id:'s1',name:'First page seller'}],routes:[{assigneeId:'worker',assigneeName:'Assigned employee',reviewerId:'reviewer',reviewerName:'Direct supervisor'}]}));
+ const commands=[];
+ await page.route('**/api/tasks-workspace/r23/create',route=>{
+  commands.push(route.request().postDataJSON());
+  if(commands.length===1)return route.fulfill({status:400,json:{success:false,code:'TASKS_INVALID',error:'Choose a future due date and time.'}});
+  return reply(route,{id:'created-oos-task',versionId:template.id,profileKey:template.profileKey,assigneeId:'worker',reviewerId:'reviewer',status:'ASSIGNED',revision:0});
+ });
+ await page.goto('/tasks/operations');
+ await page.getByRole('button',{name:'Create task',exact:true}).click();
+ const modal=page.getByRole('dialog',{name:'Create task'});
+ await modal.getByRole('combobox').nth(0).click();await page.getByText('Routine OOS monitoring (v1)',{exact:true}).click();
+ await modal.getByRole('combobox').nth(1).click();await page.getByText('First page seller (s1)',{exact:true}).click();
+ await modal.getByRole('combobox').nth(1).press('Escape');
+ await expect(modal.getByText('Direct supervisor',{exact:true})).toBeVisible();
+ const due=modal.locator('input[type="datetime-local"]');
+ await due.fill(new Date(Date.now()+86400000).toISOString().slice(0,16));
+ await modal.getByTestId('r23-create-submit').click();
+ await expect(modal.getByText('Choose a future due date and time.',{exact:true})).toBeVisible();
+ await expect(modal.getByText('Creation result not confirmed',{exact:true})).toHaveCount(0);
+ await expect(modal.getByTestId('r23-create-submit')).toHaveAccessibleName('Create task');
+ expect(commands).toHaveLength(1);
+ expect(commands[0]).toMatchObject({mode:'TEMPLATE',versionId:'r6-v',sellerIds:['s1'],assigneeId:'worker',reviewerId:'reviewer',custom:null,expectedRevision:0});
+ expect(commands[0].extras).toEqual({});
+ await due.fill(new Date(Date.now()+172800000).toISOString().slice(0,16));
+ await modal.getByTestId('r23-create-submit').click();
+ await expect(modal).toHaveCount(0);
+ expect(commands).toHaveLength(2);
+ expect(commands[1].requestId).not.toBe(commands[0].requestId);
+ expect(commands[1]).toEqual({...commands[0],requestId:commands[1].requestId,dueAtUtc:commands[1].dueAtUtc});
+ expect(commands[1].dueAtUtc).not.toBe(commands[0].dueAtUtc);
+});
+
 const r24Reply=(route,data,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify({success:status===200,data,error:status===503?'Upload outcome unconfirmed':status===403?'Access revoked':undefined})});
 function r24Task(mode){
  const task={id:'task-1',profileKey:'BUY_BOX_RECOVERY',title:'Private scoped task 1',priority:'P2',status:mode==='review'?'SUBMITTED':'IN_PROGRESS',revision:3,dueAtUtc:'2026-12-04T12:00:00Z',assignedTo:'worker',reviewerId:'reviewer',versionId:'r5-v'};
@@ -584,7 +622,8 @@ test('first task page defers heavy follow-up and verification projections until 
  await expect(root.getByText('Approved artifact delivery',{exact:true})).toBeVisible();
  expect(s.calls.filter(c=>c.p===overview).at(-1).query.section).toBe('queue');
  await root.getByRole('tab',{name:'Verification & readiness',exact:true}).click();
- await expect(root.getByText('Retry',{exact:true}).first()).toBeVisible();
+ const verificationPanel=root.getByRole('tabpanel',{name:'Verification & readiness',exact:true});
+ await expect(verificationPanel.getByRole('row').filter({has:verificationPanel.getByText('RETRY',{exact:true})})).toContainText('R5');
  expect(s.calls.filter(c=>c.p===overview).at(-1).query.section).toBe('verification');
  await root.getByRole('tab',{name:'Worklist',exact:true}).click();
  await expect(root.getByText('Private scoped task 0',{exact:true})).toBeVisible();
