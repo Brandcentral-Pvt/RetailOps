@@ -5,6 +5,7 @@ const {canManageRuleTasks}=require('./ruleTasks');
 const {marketplaceSql}=require('../sellerSecurity');
 const {invalid}=require('./contract');
 const {attention:occurrenceAttention}=require('./dispatchStore');
+const {partial}=require('./failureManagement');
 
 const FILTERS=['ALL','APPROVED','ATTENTION','MANUAL','STOPPED','ACTIVE','PAUSED','SCHEDULED','POST_SYNC','RUNNING','DUE','FAILED','ISSUES'];
 const attention="(automationState IN('APPROVAL_REQUIRED','DISPATCH_DISABLED','PLANNING_ERROR') OR lastRunStatus='FAILED' OR lastLeaseExpired=1 OR failureOccurrenceId IS NOT NULL)";
@@ -84,7 +85,7 @@ function makeOperations({sql,db,authorize,allowedSources,dispatchEnabled}) {
         OUTER APPLY(SELECT MAX(a.Revision) revision FROM dbo.RulesV2Audit a WHERE a.RuleId=r.Id AND a.Event='ACTIVATE') act
         OUTER APPLY(SELECT MIN(o.AtUtc) nextAt,MIN(CASE WHEN o.AvailableAtUtc>o.AtUtc THEN o.AvailableAtUtc ELSE o.AtUtc END) nextAttemptAt FROM dbo.RulesV2Occurrences o
           WHERE o.BindingId=b.Id AND o.Generation=b.Generation AND o.Status='PENDING') occ
-        OUTER APPLY(SELECT TOP(1) o.Id id,o.Status status,o.FailureCode code,o.Attempts attempts,
+        OUTER APPLY(SELECT TOP(1) o.Id id,CASE WHEN ${partial('o')} THEN 'PARTIAL' ELSE o.Status END status,CASE WHEN ${partial('o')} THEN 'RULES_SELLER_COVERAGE_EXCEPTIONS' ELSE o.FailureCode END code,o.Attempts attempts,
           CONVERT(varchar(23),o.AtUtc,126)+'Z' atUtc,CONVERT(varchar(23),o.AvailableAtUtc,126)+'Z' availableAtUtc
           FROM dbo.RulesV2Occurrences o WHERE o.BindingId=b.Id AND o.Generation=b.Generation
             AND b.RuleVersion=r.PublishedVersion AND ${occurrenceAttention}
