@@ -176,3 +176,71 @@ test('combined sources preserve catalog and secondary evidence on the same pinne
   await assert.rejects(evaluateRun(noIO,sql,{...config,action:'SEND_ALERT'},fixedTime),{status:400});
   assert.equal(noIO.calls.length,0);
 });
+
+test('three-source conditions retain both compared metrics, source evidence and three-valued verdicts',async()=>{
+  const condition={mode:'ALL',children:[{field:'stock',operator:'eq',value:0},
+    {field:'gmsOrderedUnits',operator:'gt',valueField:'gmsOrderedUnitsPrevious'},
+    {field:'adsSpend',operator:'gt',value:0}]};
+  const config=normalize({name:'Stock, sales trend and ads',source:'CATALOG_GMS_ADS',sellerIds:['s1'],action:'CREATE_TASK',
+    task:{templateVersionId:'management-v1'},window:{days:2},condition});
+  const rows=[catalogRow(1),catalogRow(2),catalogRow(3),{...catalogRow(4),stock:5}];
+  const gms=[{catalogId:'c00001',gmsOrderedUnits:9,gmsOrderedUnitsPrevious:3},
+    {catalogId:'c00002',gmsOrderedUnits:3,gmsOrderedUnitsPrevious:3},
+    {catalogId:'c00003',gmsOrderedUnits:9,gmsOrderedUnitsPrevious:null}];
+  const ads=[{catalogId:'c00001',adsSpend:5},{catalogId:'c00002',adsSpend:5},{catalogId:'c00003',adsSpend:5}];
+  function fixture(gmsRows=gms,adsRows=ads){
+    const base=transaction(rows);
+    return {...base,request(){
+      const request=base.request();
+      return {...request,async query(statement){
+        if(statement.includes('dbo.GmsDailyPerformance')){
+          const result=await request.query(statement);return {...result,recordset:gmsRows};
+        }
+        if(statement.includes('dbo.AdsProductDailyFacts')){
+          const result=await request.query(statement);return {...result,recordset:adsRows};
+        }
+        return request.query(statement);
+      }};
+    }};
+  }
+  const tx=fixture();
+  const run=await evaluateRun(tx,sql,config,fixedTime);
+  assert.deepEqual(run.metadata.componentSources,['AMAZON_CATALOG','GMS_SALES','AMAZON_ADS']);
+  assert.deepEqual(run.items.map(i=>[i.verdict,i.action]),[['MATCHED','CREATE_TASK'],['UNMATCHED',null],['UNKNOWN',null],['UNMATCHED',null]]);
+  assert.deepEqual(run.items[0].evidence,{stock:0,gmsOrderedUnits:9,gmsOrderedUnitsPrevious:3,adsSpend:5});
+  assert.deepEqual(run.items[2].evidence,{stock:0,gmsOrderedUnits:9,gmsOrderedUnitsPrevious:null,adsSpend:5});
+  assert.equal(tx.calls.length,3);
+  assert.deepEqual(tx.calls[1].params,tx.calls[2].params);
+  const sample=await preview(fixture(),sql,config,fixedTime,undefined,'full');
+  assert.deepEqual(sample.sample.map(i=>i.catalogId),['c00001']);
+  assert.equal(sample.sample[0].gmsOrderedUnitsPrevious,3);
+  for(const key of ['evaluated','matched','unmatched','unknown'])assert.equal(sample[key],run[key]);
+  await assert.rejects(evaluateRun(fixture(gms,[ads[0],ads[0]]),sql,config,fixedTime),{code:'RULES_SOURCE_INTEGRITY'});
+  await assert.rejects(evaluateRun(fixture([{catalogId:'outside'}]),sql,config,fixedTime),{code:'RULES_SOURCE_INTEGRITY'});
+});
+
+test('current listing analysis and published inventory use distinct evidence reads and only the snapshot gets date parameters',async()=>{
+  const config=normalize({name:'Inventory and quality',source:'CATALOG_INVENTORY_QUALITY',sellerIds:['s1'],
+    action:'REPORT',snapshot:{maxAgeDays:1,asOfDate:'2024-03-01'},
+    condition:{mode:'ALL',children:[{field:'brandQuantity',operator:'ne',valueField:'vcQuantity'},{field:'qualityScore',operator:'lt',value:70}]}});
+  const rows=[catalogRow(1),catalogRow(2),catalogRow(3)];
+  const inventory=[{catalogId:'c00001',brandQuantity:0,vcQuantity:8},{catalogId:'c00002',brandQuantity:4,vcQuantity:4}];
+  const quality=[{catalogId:'c00001',qualityScore:60},{catalogId:'c00002',qualityScore:60},{catalogId:'c00003',qualityScore:60}];
+  const base=transaction(rows);
+  const tx={...base,request(){
+    const request=base.request();
+    return {...request,async query(statement){
+      const result=await request.query(statement);
+      return statement.includes('dbo.DailyInventorySnapshots')?{recordset:inventory}:
+        statement.includes('a.TitleScore')?{recordset:quality}:result;
+    }};
+  }};
+  const run=await evaluateRun(tx,sql,config,fixedTime);
+  assert.deepEqual(run.items.map(i=>i.verdict),['MATCHED','UNMATCHED','UNKNOWN']);
+  assert.deepEqual(run.items[0].evidence,{brandQuantity:0,vcQuantity:8,qualityScore:60});
+  assert.equal(base.calls[1].params.asOfDateIso,'2024-03-01');
+  assert.equal(base.calls[1].params.maxAgeDays,1);
+  assert.equal(Object.hasOwn(base.calls[2].params,'asOfDateIso'),false);
+  assert.equal(Object.hasOwn(base.calls[2].params,'maxAgeDays'),false);
+  assert.deepEqual(run.metadata.componentSources,['AMAZON_CATALOG','PUBLISHED_INVENTORY','LISTING_QUALITY']);
+});
