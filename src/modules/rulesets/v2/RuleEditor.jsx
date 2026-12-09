@@ -77,7 +77,9 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
   const compatibleSources = schema.sources.filter(item => !item.actions || item.actions.includes(form.action));
   const compatibleActions = schema.actions.filter(action => !source?.actions || source.actions.includes(action));
   const templateSource=source?.taskProfiles?source.key:undefined;
-  const loadTemplates=useCallback(options=>api.templates({...options,source:templateSource}),[api,templateSource]);
+  const workflowMatrix=schema.taskAction?.workflowCompatibility?.find(item=>item.source===form.source)?.profiles;
+  const baselineFilter=templateSource==='ACCOUNTING_PRICING'?form.baselineVersionId:undefined;
+  const loadTemplates=useCallback(options=>api.templates({...options,source:templateSource,baselineVersionId:baselineFilter}),[api,templateSource,baselineFilter]);
   const dates = dateLimits();
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; scope.current?.abort(); }; }, []);
   useEffect(() => {
@@ -121,7 +123,7 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
     }
     const {condition,days,endDate,maxAgeDays,asOfDate,baselineVersionId} = form;
     sourceDrafts.current.set(form.source,{source:form.source,condition,days,endDate,maxAgeDays,asOfDate,baselineVersionId});
-    const resetTemplate=selected.taskProfiles&&!source?.taskProfiles;
+    const resetTemplate=key!==form.source&&(schema.taskAction?.workflowCompatibility||selected.taskProfiles&&!source?.taskProfiles);
     change({...sourceDrafts.current.get(key)||sourceOptions(key),...(resetTemplate&&{templateVersionId:''})});
   }
   function chooseMetric(key,field) {
@@ -134,7 +136,7 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
         const {condition,days,endDate,maxAgeDays,asOfDate,baselineVersionId}=form;
         sourceDrafts.current.set(form.source,{source:form.source,condition,days,endDate,maxAgeDays,asOfDate,baselineVersionId});
       }
-      change({...previous,condition,...(selected.taskProfiles&&!source?.taskProfiles&&{templateVersionId:''})});
+      change({...previous,condition,...(key!==form.source&&(schema.taskAction?.workflowCompatibility||selected.taskProfiles&&!source?.taskProfiles)&&{templateVersionId:''})});
     }catch(err){setError(err.message);}
   }
   async function checkMatches(coverage='sample') {
@@ -236,7 +238,7 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
             {compatibleSources.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
           </select></label>
         </div>
-        {source.componentSources && <p className="rs7-note"><strong>Combined data:</strong> Conditions use the same catalog product. Catalog and listing analysis use current stored observations; report dates apply only to windowed or snapshot data. {source.actions?.includes('CREATE_TASK')?' Supports reports and approved management tasks.':' Combined rules currently record matches only.'}</p>}
+        {source.componentSources && <p className="rs7-note"><strong>Combined data:</strong> Conditions use the same catalog product. Catalog and listing analysis use current stored observations; report dates apply only to windowed or snapshot data. {source.actions?.includes('CREATE_TASK')?' Supports reports and compatible approved task workflows.':' Combined rules currently record matches only.'}</p>}
         {!source.componentSources && form.action !== 'REPORT' && schema.sources.some(item => item.componentSources && !item.actions?.includes(form.action)) && <p className="rs7-note">Only data sources compatible with the chosen action are shown.</p>}
         {source.description && <details className="rs7-source-help"><summary>About this data</summary><p>{source.description}</p></details>}
         {form.action === 'CREATE_TASK' && <label>Seller scope<select value={form.sellerScope}
@@ -259,7 +261,7 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
         </div>}
         {source.key === 'ACCOUNTING_PRICING' && <RuleOptionPicker label="Pricing baseline" choose="Choose pricing baseline"
           noun="baseline" collection="baselines" load={api.baselines} selected={selectedBaseline}
-          onChange={ids=>change({baselineVersionId:ids[0] || ''})} onDenied={optionAccessError}/>}
+          onChange={ids=>change({baselineVersionId:ids[0] || '',...(workflowMatrix&&{templateVersionId:''})})} onDenied={optionAccessError}/>}
       </section>
       <section className="rs7-section rs16-builder-section rs19-condition-step rs19-criteria" ref={node=>{sections.current.conditions=node;}} tabIndex={-1}>
         <BuilderHeading number="IF" title="Conditions" description="Choose metrics and compare values. Combine conditions with AND/OR groups."/>
@@ -271,9 +273,20 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
         <div className="rs16-action-summary"><strong>{actionLabel[form.action]}</strong><span>Runs against the published rule version</span></div>
         {form.action === 'REPORT' && <p>Matching products are recorded in run history. No employee tasks or notifications are created.</p>}
         {form.action === 'CREATE_TASK' && <>
-          <RuleOptionPicker key={templateSource||'all-task-templates'} label="Task template" choose="Choose task template" noun="template" collection="templates"
+          <RuleOptionPicker key={(templateSource||'all-task-templates')+':'+(baselineFilter||'')} label="Task template" choose="Choose task template" noun="template" collection="templates"
             load={loadTemplates} selected={selectedTemplate} onChange={ids=>change({templateVersionId:ids[0] || ''})} onDenied={optionAccessError}/>
-          {source.taskProfiles&&<p>Combined sources use published seller-scoped management request templates. Specialized recovery workflows are not available for this source yet.</p>}
+          {workflowMatrix?<details className="rs7-source-help">
+            <summary>Workflow compatibility ({workflowMatrix.filter(item=>item.eligible).length} compatible profiles)</summary>
+            <p>Only compatible, enabled and published seller-scoped templates appear in the picker. A compatible profile is not a live readiness certificate.</p>
+            <div className="rs7-table-wrap" tabIndex={0} role="region" aria-label="Workflow compatibility">
+              <table className="rs7-table"><thead><tr><th scope="col">Workflow</th><th scope="col">Product rule compatibility</th></tr></thead>
+                <tbody>{workflowMatrix.map(item=><tr key={item.profileKey}><th scope="row">{item.label}</th><td>{item.eligible?'Compatible':item.reason}</td></tr>)}</tbody>
+              </table>
+            </div>
+            {source.taskProfiles?.includes('OOS_REPLENISHMENT')&&<p>OOS recovery needs existing eligible open incidents for the matched products.</p>}
+            {source.taskProfiles?.includes('ASP_RECONCILIATION')&&<p>ASP must use the same approved template version as the pricing baseline.</p>}
+            {source.taskProfiles?.includes('LISTING_MANUAL')&&<p>Listing tasks pin matched products and require documented rows for each item. Assignments contain up to 10 products for one seller.</p>}
+          </details>:source.componentSources&&source.taskProfiles&&<p>Choose a published seller-scoped template supported by this source.</p>}
           <p>Preview matches to see who can work on and review tasks for each seller.</p>
           {schema.alertAction && <label className="rs15-alert-option"><input type="checkbox" checked={form.notifyOnMatch}
             onChange={event=>change({notifyOnMatch:event.target.checked})}/> Also send an in-app alert to the run owner</label>}
