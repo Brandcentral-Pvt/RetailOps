@@ -75,7 +75,11 @@ function makeRuleTasks({ admission, incidents }) {
     const prepared = grouped ? routingPlan.prepared : await prepare(tx, actorId, config);
     if(config.source)workflow.assertProfile(config,prepared);
     await incidents.assertOrdered(tx, run.ruleId, run.id);
-    const active = await measure('incidentLookup',()=>incidents.existing(tx, run.ruleId, items, { includeAssignment: grouped }));
+    const specialist=['OOS_REPLENISHMENT','ASP_RECONCILIATION','LISTING_MANUAL','LISTING_BULK'].includes(prepared.profileKey);
+    const active = await measure('incidentLookup',()=>incidents.existing(tx, run.ruleId, items, { includeAssignment: grouped,...(specialist&&{includeTemplate:true}) }));
+    if(specialist&&active.some(item=>item.templateVersionId!==config.task.templateVersionId))throw Object.assign(
+      new Error('An open matched-product incident belongs to a different workflow version. Review existing work before changing the rule template.'),
+      {status:409,code:'RULES_TASK_TEMPLATE_UNAVAILABLE'});
     const changes = new Map();
     const known = new Map(active.map(item => [item.catalogId, item]));
     const groups = new Map();
