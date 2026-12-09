@@ -158,14 +158,14 @@ function WorkspaceHome({ schema, canManage, onCreateAction }) {
 }
 
 function RulePanel({ id, mode, schema, detail, loading, error, refresh, onSaved, onCancel, onEdit,
-  onChanged, onDenied, onDirtyChange, hasPermission, initialAction, editorSession, onCreateAction, onOpenRule, legacyId, page, onArchive }) {
+  onChanged, onDenied, onDirtyChange, hasPermission, initialAction, editorSession, onCreateAction, onOpenRule, legacyId, page, onArchive, initialRunId, initialSection }) {
   const canManage = Boolean(schema?.automaticDispatch) && hasPermission('rules_manage');
   const editing = mode === 'new' || mode === 'edit';
   const canEdit = canManage && (mode !== 'new' || schema.actions.includes(initialAction));
   if (mode === 'archive') return <LegacyMigrationWorkspace key={legacyId || 'list'} api={api}
     allowed={canManage && hasPermission('asinmanager_view')} legacyId={legacyId} page={page}/>;
   if (!schema) return <p role="status" className="rs8-loading">Loading workspace permissions…</p>;
-  if(mode==='operations')return canManage?<RuleOperations api={api} schema={schema} onDenied={onDenied} onOpen={onOpenRule}/>:<p role="alert">Rule management access is required for the automation overview.</p>;
+  if(mode==='operations')return canManage?<RuleOperations api={api} schema={schema} onDenied={onDenied} onOpen={onOpenRule} onChanged={onChanged}/>:<p role="alert">Rule management access is required for the automation overview.</p>;
   if (editing && !canEdit) return <section className="rs7-section" role="alert">
     <h2>Rule access unavailable</h2><p>Your current permissions do not allow you to create or change this rule.</p>
   </section>;
@@ -189,7 +189,8 @@ function RulePanel({ id, mode, schema, detail, loading, error, refresh, onSaved,
   </div>;
   return <div className="rs8-work-area">
     {error && <p className="rs7-note" role="status">Current rule information could not be refreshed. Retry before changing this rule.</p>}
-    <RuleDetail key={id} rule={detail} schema={schema} api={api} canManage={canManage}
+    <RuleDetail key={id+':'+(initialRunId||'')+':'+(initialSection||'')} rule={detail} schema={schema} api={api} canManage={canManage}
+      initialRunId={initialRunId} initialSection={initialSection}
       onEdit={onEdit} onChanged={onChanged} onDenied={onDenied} canSchedule={hasPermission('tasks_manage')}/>
   </div>;
 }
@@ -337,7 +338,7 @@ function UnifiedWorkspace({ hasPermission }) {
     if (dirty) { setLeaveTo(target); return; }
     applyNavigation(target);
   }, [dirty, applyNavigation]);
-  const openRule = id => navigate({ rule: id });
+  const openRule = (id,options={}) => navigate({ rule:id,...(options.runId?{run:options.runId}:{}),...(options.section==='automation'?{section:'automation'}:{}) });
   const newRule = () => navigate({ mode: 'new' });
   const createAction = action => navigate(starterQuery(action));
   const archive = () => navigate({ view: 'legacy-migration' });
@@ -390,6 +391,7 @@ function UnifiedWorkspace({ hasPermission }) {
           onEdit={edit} onChanged={reload} onDenied={deny} onDirtyChange={setDirty}
           hasPermission={hasPermission} initialAction={initialAction} editorSession={editorSession}
           onCreateAction={createAction} onOpenRule={openRule} legacyId={params.get('legacy')} page={archivePage}
+          initialRunId={params.get('run')} initialSection={params.get('section')}
           onArchive={id => navigate({view: 'legacy-migration', legacy: id})}/>
       </section>
     </div>

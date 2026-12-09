@@ -236,6 +236,11 @@ async function verifyAutomaticDispatch({ rules, sql, pool, deps, activeRule, tas
   const approval = await rules.setDispatch({ ...target, input: postSync });
   assert.equal(approval.generation, 1);
   assert.equal((await rules.getDispatch(target)).binding.enabled, true);
+  const syncOps=await rules.operations({actorId:'admin',state:'POST_SYNC',limit:100});
+  const syncRow=syncOps.rules.find(row=>row.id===target.ruleId);
+  assert.ok(syncRow);assert.equal(syncRow.stopGeneration,1);assert.equal(syncRow.triggerKind,'POST_SYNC');
+  assert.equal(syncRow.revision,3);assert.equal(syncRow.draftVersion,1);
+  assert.ok(syncOps.summary.postSync>=1);
   await sync('s2', 'other-seller');
   assert.equal((await rules.tick()).processed, 0);
 
@@ -302,6 +307,14 @@ async function verifyAutomaticDispatch({ rules, sql, pool, deps, activeRule, tas
     graceMinutes: 60, missedRun: 'SKIP' };
   const configured = await scheduler.setDispatch({ ...target, input: { ...postSync, expectedGeneration: 1, trigger } });
   assert.equal(configured.generation, 2);
+  const scheduledOps=await rules.operations({actorId:'admin',state:'SCHEDULED',limit:100});
+  const scheduledRow=scheduledOps.rules.find(row=>row.id===target.ruleId);
+  assert.ok(scheduledRow);assert.equal(scheduledRow.stopGeneration,2);assert.equal(scheduledRow.cadence,'DAILY');
+  assert.equal(scheduledRow.legacyEndDate,nextDate);assert.ok(scheduledRow.nextAttemptAtUtc);
+  assert.ok(scheduledOps.summary.scheduled>=1);
+  const dueOps=await rules.operations({actorId:'admin',state:'DUE',limit:100});
+  assert.ok(dueOps.rules.some(row=>row.id===target.ruleId));
+  assert.ok(dueOps.summary.due>=1);
   await assert.rejects(rules.stopDispatch({ ...target, input: { expectedGeneration: 1 } }), { status: 409 });
   const pending = await rules.listDispatch(target);
   assert.equal(pending.pagination.total, 2, 'history is scoped to the newly approved generation');
@@ -312,6 +325,10 @@ async function verifyAutomaticDispatch({ rules, sql, pool, deps, activeRule, tas
   assert.equal((await tasks()).length, count + 1);
   const stopped = await rules.stopDispatch({ ...target, input: { expectedGeneration: 2 } });
   assert.equal(stopped.enabled, false);
+  const stoppedOps=await rules.operations({actorId:'admin',state:'STOPPED',limit:100});
+  const stoppedRow=stoppedOps.rules.find(row=>row.id===target.ruleId);
+  assert.ok(stoppedRow);assert.equal(stoppedRow.stopGeneration,null);assert.equal(stoppedRow.nextAttemptAtUtc,null);
+  assert.equal(stoppedRow.ruleState,'ACTIVE');
   const remaining = await pool.request().input('id', sql.UniqueIdentifier, configured.id).query(
     'SELECT Status status FROM dbo.RulesV2Occurrences WHERE BindingId=@id AND Generation=2');
   assert.deepEqual(remaining.recordset.map(row => row.status).sort(), ['SKIPPED','SUCCEEDED']);
@@ -327,6 +344,8 @@ async function verifyAutomaticDispatch({ rules, sql, pool, deps, activeRule, tas
     expectedGeneration: 3, trigger: ongoing } });
   assert.equal(continuous.generation,4);
   assert.equal(Object.hasOwn(continuous.config,'endDate'),false);
+  const ongoingRow=(await rules.operations({actorId:'admin',state:'SCHEDULED',limit:100})).rules.find(row=>row.id===target.ruleId);
+  assert.ok(ongoingRow);assert.equal(ongoingRow.legacyEndDate,null);assert.equal(ongoingRow.stopGeneration,4);
   const totals = async () => (await pool.request().input('id',sql.UniqueIdentifier,continuous.id)
     .input('gen',sql.Int,continuous.generation).query(`
       SELECT COUNT_BIG(*) total,COUNT(DISTINCT LocalDate) distinctDays
@@ -478,6 +497,16 @@ test('manual and scheduled rules create exact catalog tasks for selected sellers
       ['MANUAL','SUCCEEDED',1,1,0]);
     const readerOps=await rules.operations({actorId:'reader',limit:100});
     assert.equal(readerOps.rules.some(row=>row.id===ruleId),false);
+    const searchOps=await rules.operations({actorId:'admin',search:taskRule.name,state:'ACTIVE',limit:100});
+    assert.ok(searchOps.rules.some(row=>row.id===ruleId));assert.equal(searchOps.summary.total,ops.summary.total);
+    assert.ok(searchOps.summary.active>=1);
+    const hiddenSearch=await rules.operations({actorId:'reader',search:taskRule.name,limit:100});
+    assert.equal(hiddenSearch.rules.some(row=>row.id===ruleId),false);
+    const missingSearch=await rules.operations({actorId:'admin',search:'__no_rs18_match__',limit:100});
+    assert.equal(missingSearch.pagination.total,0);assert.deepEqual(missingSearch.rules,[]);
+    assert.equal(missingSearch.summary.total,ops.summary.total);
+    await assert.rejects(rules.operations({actorId:'admin',search:'x'.repeat(101)}),{status:400});
+    await assert.rejects(rules.operations({actorId:'admin',search:['a','b']}),{status:400});
     await assert.rejects(rules.operations({actorId:'worker'}),{status:403});
     await assert.rejects(rules.operations({actorId:'admin',state:'INVALID'}),{status:400});
     const taskCsv=await rules.exportRun({actorId:'admin',ruleId,runId:first.id,selection:'MATCHED'});
@@ -555,6 +584,8 @@ test('manual and scheduled rules create exact catalog tasks for selected sellers
     assert.equal(failed.status, 'FAILED');
     const attention=await rules.operations({actorId:'admin',state:'ATTENTION',limit:100});
     assert.ok(attention.rules.some(row=>row.id===multi&&row.lastRunStatus==='FAILED'));
+    const failedOps=await rules.operations({actorId:'admin',state:'FAILED',limit:100});
+    assert.ok(failedOps.rules.some(row=>row.id===multi&&row.lastRunId===failed.id));assert.ok(failedOps.summary.failed>=1);
     await assert.rejects(rules.exportRun({actorId:'admin',ruleId:multi,runId:failed.id}),{status:409});
     assert.equal((await tasks()).length, 2, 'failed second seller rolls back the task for the first seller');
     const failedItems = await rules.getRunItems({ actorId: 'admin', ruleId: multi, runId: failed.id });

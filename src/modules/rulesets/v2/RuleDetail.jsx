@@ -103,12 +103,12 @@ function VersionOverview({ rule, schema, sellerNames, templateNames, api, onDeni
 }
 
 export default function RuleDetail({ rule, schema, canManage, api, onEdit, onChanged, onDenied, canSchedule,
-  sellerNames, templateNames }) {
+  sellerNames, templateNames, initialRunId=null, initialSection=null }) {
   const overviewRef = useRef(null);
   const runsRef = useRef(null);
   const historyRef = useRef(null);
   const automationRef = useRef(null);
-  const [runId, setRunId] = useState(null);
+  const [runId, setRunId] = useState(initialRunId);
   const [serial, setSerial] = useState(0);
   const [pending, setPending] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -124,6 +124,10 @@ export default function RuleDetail({ rule, schema, canManage, api, onEdit, onCha
   }, [onDenied]);
 
   useEffect(() => () => commandController.current?.abort(), []);
+  useEffect(() => {
+    const target=initialRunId?runsRef.current:initialSection==='automation'?automationRef.current:null;
+    target?.scrollIntoView({block:'start'});
+  }, [initialRunId,initialSection]);
   function openRun(id) {
     setRunId(id);
     runsRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
