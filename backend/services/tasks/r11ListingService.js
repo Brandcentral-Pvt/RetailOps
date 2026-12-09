@@ -2,7 +2,8 @@
 const routingPolicy=require('./r25RoutingPolicy');
 const r25Scope=require('./r25Scope');
 const {requireSharedMinimum}=require('./evidenceStorage');
-const {assertAssignmentRouting}=require('./assignmentRouting');
+const {assertAssignmentRouting,assertCurrentOwner}=require('./assignmentRouting');
+const {pinManagementCatalog,scopedMatch}=require('./ruleTaskScope');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
 // DLY-0010A/B source-backed listing optimization.
 const {randomUUID}=require('node:crypto');
@@ -98,7 +99,7 @@ function makeListingR11({sql,getPool,resolveAccessProfile,security,explicitSelle
  async function task(tx,taskId){
    const row=(await tx.request().input('task',sql.VarChar(50),contracts.id(taskId)).query(
      "SELECT t.Id,t.TemplateId,t.Title,t.Status,t.ReviewStatus,t.ReplacementRevision,"+
-     "t.ReplacementVersionId,t.AssignedTo,t.ReviewerId,t.Priority,t.DueDate,v.ProfileKey "+
+     "t.ReplacementVersionId,t.AssignedTo,t.ReviewerId,t.Priority,t.DueDate,v.ProfileKey,JSON_VALUE(t.ViewDefinitionSnapshot,'$.ruleScope') ruleScope "+
      "FROM dbo.PemsTaskInstances t WITH(UPDLOCK,HOLDLOCK) "+
      "JOIN dbo.PemsR11ListingPolicies p ON p.VersionId=t.ReplacementVersionId JOIN dbo.PemsTaskTemplateVersions v ON v.Id=t.ReplacementVersionId WHERE t.Id=@task"
    )).recordset[0];
@@ -113,6 +114,7 @@ function makeListingR11({sql,getPool,resolveAccessProfile,security,explicitSelle
      throw forbidden();
    assertTask(user,row,portfolio,mode,deps);
    if(mode!=='view')access.assertPortfolio(user,portfolio,{active:true});
+   if(row.ruleScope==='true'&&(mode!=='view'||!(security.globalUser(user)&&grant(user,'tasks_manage'))))await assertCurrentOwner(tx,sql,row.AssignedTo,portfolio);
    return {user,row,portfolio,...await pinnedPolicy(tx,row.ReplacementVersionId)};
  }
  function sellerScope(state,sellerId,marketplace){
@@ -217,7 +219,8 @@ function makeListingR11({sql,getPool,resolveAccessProfile,security,explicitSelle
  }
  async function assign({actorId,versionId,requestId,expectedRevision,
    assigneeId,reviewerId,sellerIds:chosen,dueAtUtc}, scheduled=null){
-    assertAdmissionContext(scheduled,requestId);
+    assertAdmissionContext(scheduled,requestId,chosen);
+   const rulePins=scheduled?.kind==='RULE'?scheduled.catalog:null;
    const cmd=contracts.command({requestId,expectedRevision});
    if(expectedRevision!==0)throw invalid('New Listing assignments start at revision zero.');
    versionId=contracts.id(versionId);
@@ -237,7 +240,7 @@ function makeListingR11({sql,getPool,resolveAccessProfile,security,explicitSelle
        throw conflict('Employee, reviewer and cadence differ from published Listing order version.');
      const {policyHash}=await pinnedPolicy(tx,v.Id);
      const receipt=await db.receipt(tx,'R11_ASSIGN',v.TemplateId,manager.Id,cmd,{
-       versionId,assigneeId,reviewerId,sellerIds:chosen,dueAtUtc:due});
+       versionId,assigneeId,reviewerId,sellerIds:chosen,dueAtUtc:due,...(rulePins&&{rulePins})});
      const worker=await actor(tx,assigneeId),reviewer=await actor(tx,reviewerId);
      assertCapability(worker,'tasks_execute');assertCapability(reviewer,'tasks_approve');
      const sellers=(await tx.request().input('ids',sql.NVarChar(sql.MAX),
@@ -251,12 +254,18 @@ function makeListingR11({sql,getPool,resolveAccessProfile,security,explicitSelle
        access.assertPortfolio(actor,sellers,{active:true});
      await assertAssignmentRouting(tx,sql,assigneeId,reviewerId,chosen);
       if(receipt.replay)return receipt.replay;
+     if(rulePins){
+       if(chosen.length!==1||rulePins.length>10)throw invalid('A rule listing assignment is limited to 10 matched products for one seller.');
+       const valid=(await tx.request().input('ruleItems',sql.NVarChar(sql.MAX),JSON.stringify(rulePins)).query(
+         "SELECT COUNT(*) n FROM dbo.Asins a WITH(HOLDLOCK) WHERE a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0 AND NULLIF(LTRIM(RTRIM(a.Sku)),'') IS NOT NULL AND "+scopedMatch)).recordset[0];
+       if(Number(valid.n)!==rulePins.length)throw invalid('Every matched listing needs an exact current SKU.');
+     }
      // Manual occurrence identity uses actual admission wall time rather than
      // a frozen verification/test clock. SQL requires a unique occurrence
      // per template, millisecond and assignee, even for repeated manual work.
      const taskId=generateId(),at=scheduled?new Date(scheduled.atUtc):new Date();
      const view=JSON.stringify({r4Renderer:d.profileKey==='LISTING_MANUAL'?'LISTING_CHANGE_V1':'LISTING_BATCH_V1',schemaVersion:1,
-       versionId:v.Id,profileKey:d.profileKey,policyHash:policyHash});
+       versionId:v.Id,profileKey:d.profileKey,policyHash:policyHash,...(rulePins&&{ruleScope:true}),...(scheduled?.employeeGrouped&&{employeeGrouped:true})});
      await tx.request().input('template',sql.VarChar(50),v.TemplateId)
        .input('version',sql.VarChar(50),v.Id)
        .input('actor',sql.VarChar(50),manager.Id).query(
@@ -298,6 +307,7 @@ function makeListingR11({sql,getPool,resolveAccessProfile,security,explicitSelle
          "VALUES(@id,@task,@seller,@name,@pos,@market)"
        );
      }
+     if(rulePins)await pinManagementCatalog(tx,sql,taskId,rulePins);
      const revision=await advance(tx,{
        Id:taskId,Status:'DRAFT',ReplacementRevision:0,
        AssignedTo:assigneeId,ReviewerId:reviewerId
@@ -336,13 +346,14 @@ function makeListingR11({sql,getPool,resolveAccessProfile,security,explicitSelle
      const state=await authorized(tx,actorId,taskId,'view');
      const seller=state.portfolio.find(x=>x.Id===contracts.id(sellerId));if(!seller)throw forbidden();
      sellerScope(state,seller.Id,seller.Marketplace);
-     const rows=(await tx.request().input('seller',sql.VarChar(50),seller.Id).input('query',sql.NVarChar(100),search.trim())
+     const rows=(await tx.request().input('seller',sql.VarChar(50),seller.Id).input('query',sql.NVarChar(100),search.trim()).input('task',sql.VarChar(50),state.row.Id)
        .input('skip',sql.Int,p.skip).input('take',sql.Int,p.limit).query(
        "SELECT a.Id catalogId,a.AsinCode asin,a.Sku sku,a.ParentAsin parentAsin,"+
        "CASE WHEN a.ParentAsin IS NOT NULL AND a.ParentAsin<>'' AND a.ParentAsin<>a.AsinCode THEN 'CHILD' "+
        "WHEN EXISTS(SELECT 1 FROM dbo.Asins c WHERE c.SellerId=a.SellerId AND c.ParentAsin=a.AsinCode AND c.AsinCode<>a.AsinCode AND c.Status='Active' AND ISNULL(c.SellerPauseOwned,0)=0) THEN 'PARENT' ELSE 'STANDALONE' END parentage,"+
        "(SELECT CASE WHEN COUNT(*)=1 THEN MAX(p.Sku) END FROM dbo.Asins p WHERE p.SellerId=a.SellerId AND p.AsinCode=a.ParentAsin AND p.Status='Active' AND ISNULL(p.SellerPauseOwned,0)=0) parentSku "+
        "FROM dbo.Asins a WHERE a.SellerId=@seller AND a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0 AND NULLIF(a.Sku,'') IS NOT NULL "+
+       (state.row.ruleScope==='true'?"AND EXISTS(SELECT 1 FROM dbo.PemsTaskCatalogItems pin WHERE pin.TaskInstanceId=@task AND pin.SellerId=a.SellerId AND pin.CatalogId=a.Id AND pin.AsinCode=a.AsinCode) ":'')+
        "AND (@query='' OR CHARINDEX(@query,a.AsinCode)>0 OR CHARINDEX(@query,a.Sku)>0) ORDER BY a.AsinCode,a.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY")).recordset;
      return {items:rows.map(r=>({...r,sellerId:seller.Id,marketplace:security.market(seller.Marketplace),parentAsin:r.parentage==='CHILD'?r.parentAsin:null,parentSku:r.parentage==='CHILD'?r.parentSku:null,relationshipType:r.parentage==='CHILD'?'variation':''})),pagination:{page:p.page,limit:p.limit,hasMore:rows.length===p.limit}};
    });
@@ -353,6 +364,11 @@ function makeListingR11({sql,getPool,resolveAccessProfile,security,explicitSelle
    const a=(await tx.request().input('id',sql.VarChar(50),r.catalogId).input('seller',sql.VarChar(50),r.sellerId)
      .query("SELECT Id,SellerId,AsinCode,Sku,ParentAsin FROM dbo.Asins WITH(HOLDLOCK) WHERE Id=@id AND SellerId=@seller AND Status='Active' AND ISNULL(SellerPauseOwned,0)=0")).recordset[0];
    if(!a||a.AsinCode!==r.asin||a.Sku!==r.sku)throw invalid('Catalog, ASIN or exact SKU mismatch on row '+r.rowNo+'.');
+   if(state.row.ruleScope==='true'){
+     const pin=(await tx.request().input('task',sql.VarChar(50),state.row.Id).input('id',sql.VarChar(50),r.catalogId).query(
+       'SELECT SellerId,AsinCode FROM dbo.PemsTaskCatalogItems WHERE TaskInstanceId=@task AND CatalogId=@id')).recordset[0];
+     if(!pin||pin.SellerId!==r.sellerId||pin.AsinCode!==r.asin)throw forbidden();
+   }
    const parent=a.ParentAsin&&a.ParentAsin!==a.AsinCode?a.ParentAsin:null;
    if(r.parentage==='CHILD'){
      if(parent!==r.parentAsin)throw invalid('Current catalog parent mismatch on row '+r.rowNo+'.');
@@ -497,7 +513,8 @@ function makeListingR11({sql,getPool,resolveAccessProfile,security,explicitSelle
  }
  async function workspace({actorId,taskId}){
    return transaction(null,async tx=>{const state=await authorized(tx,actorId,taskId,'view'),{row,portfolio,config}=state,all=await batches(tx,state);
-     return {task:{id:row.Id,title:row.Title,status:row.Status,profileKey:row.ProfileKey,revision:row.ReplacementRevision,assignedTo:row.AssignedTo,reviewerId:row.ReviewerId,dueAtUtc:row.DueDate},portfolio,config,batches:all,disposition:listing.disposition(all,now()),marketplaceWriteInstalled:false};});
+     const ruleItems=row.ruleScope==='true'?(await tx.request().input('task',sql.VarChar(50),row.Id).query('SELECT CatalogId catalogId,SellerId sellerId,AsinCode asin FROM dbo.PemsTaskCatalogItems WHERE TaskInstanceId=@task ORDER BY CatalogId')).recordset:null;
+     return {...(ruleItems&&{ruleItems}),task:{id:row.Id,title:row.Title,status:row.Status,profileKey:row.ProfileKey,revision:row.ReplacementRevision,assignedTo:row.AssignedTo,reviewerId:row.ReviewerId,dueAtUtc:row.DueDate},portfolio,config,batches:all,disposition:listing.disposition(all,now()),marketplaceWriteInstalled:false};});
  }
  async function sourceFile({actorId,taskId,batchId}){
    return transaction(null,async tx=>{const state=await authorized(tx,actorId,taskId,'view');
@@ -518,6 +535,11 @@ function makeListingR11({sql,getPool,resolveAccessProfile,security,explicitSelle
      if(action==='SUBMIT'){
         await requireSharedMinimum(tx,sql,row);
        const all=await batches(tx,state),disposition=listing.disposition(all,now());if(!disposition.complete)throw invalid('Every active row needs matching later observation or accountable future followup.');
+       if(row.ruleScope==='true'){
+         const pins=(await tx.request().input('task',sql.VarChar(50),row.Id).query('SELECT CatalogId catalogId,SellerId sellerId,AsinCode asin FROM dbo.PemsTaskCatalogItems WHERE TaskInstanceId=@task')).recordset;
+         const active=disposition.active.map(item=>all.find(batch=>batch.id===item.batchId)?.batch.rows.find(r=>r.rowNo===item.rowNo));
+         if(!pins.length||pins.some(pin=>!active.some(r=>r&&r.catalogId===pin.catalogId&&r.sellerId===pin.sellerId&&r.asin===pin.asin)))throw invalid('Every matched product requires a documented listing row before submission.');
+       }
        const last=(await tx.request().input('task',sql.VarChar(50),row.Id).query("SELECT TOP(1) TaskRevision FROM dbo.PemsR11Reviews WHERE TaskInstanceId=@task AND Decision='RETURN_REWORK' ORDER BY TaskRevision DESC")).recordset[0];
        if(last&&!all.some(b=>b.revision>last.TaskRevision||b.events.some(e=>e.revision>last.TaskRevision)))throw conflict('Rework requires new attributable evidence.');
        snapshot={batches:all,disposition};if(Buffer.byteLength(JSON.stringify(snapshot),'utf16le')>524288)throw invalid('Review snapshot too large; split assignment.');
