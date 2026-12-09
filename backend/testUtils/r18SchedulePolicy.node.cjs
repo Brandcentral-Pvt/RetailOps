@@ -114,3 +114,24 @@ test('R37 conditions use exact scope and defer when open work or duplicate rule 
  await assert.rejects(assertAspSource(fixture([{sellerId:'s1',n:201}]).tx,sql,{versionId:'v1',sellerIds:['s1']},new Date()),{status:409});
  await assert.doesNotReject(assertAspSource(fixture([{sellerId:'s1',n:1}]).tx,sql,{versionId:'v1',sellerIds:['s1']},new Date()));
 });
+
+test('RS20 ongoing named workflow approvals have no end date and plan rolling windows for every profile',()=>{
+ for(const profile of profiles){
+   const cfg=input(profile.profileKey);
+   delete cfg.endDate;
+   cfg.taskRule={name:'Reviewed ongoing work',trigger:profile.profileKey==='OOS_REPLENISHMENT'?'OPEN_OOS':'NO_OPEN_TASK'};
+   const args={input:cfg,definition:definition(profile.profileKey),templateId:'template',calendar,now:new Date('2026-12-04T00:00:00Z')};
+   const initial=rules.buildPlan(args);
+   assert.equal(Object.hasOwn(initial.config,'endDate'),false);
+   assert.equal(initial.plannedThrough,'2027-01-17');
+   assert.equal(initial.slots.length,45);
+   const renewal=rules.buildPlan({...args,rangeStart:'2027-01-18',now:new Date('2027-01-01T00:00:00Z')});
+   assert.equal(renewal.slots[0].localDate,'2027-01-18');
+   assert.equal(renewal.plannedThrough,'2027-03-03');
+   assert.deepEqual(renewal.config,initial.config);
+   assert.equal(new Set([...initial.slots,...renewal.slots].map(s=>s.requestId)).size,90);
+   assert.throws(()=>rules.buildPlan({...args,input:{...cfg,frequency:'MONTHLY',monthDay:31}}));
+   assert.throws(()=>rules.buildPlan({...args,input:{...cfg,missedRun:'MANUAL_REPLAY'}}));
+ }
+ const legacy=build('BUY_BOX_RECOVERY');assert.equal(legacy.config.endDate,'2026-12-08');assert.equal(Object.hasOwn(legacy,'plannedThrough'),false);
+});
