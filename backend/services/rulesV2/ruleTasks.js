@@ -2,6 +2,7 @@
 
 const { grant } = require('../tasks/currentAccess');
 const {measure}=require('./runDiagnostics');
+const {byKey}=require('./sources/registry');
 
 const { MAX_ITEMS: BATCH_SIZE, MAX_SELLERS, PROFILES } = require('../tasks/ruleTaskScope');
 function canManageRuleTasks(user) {
@@ -43,7 +44,13 @@ function makeRuleTasks({ admission, incidents }) {
   async function prepare(tx, actorId, config) {
     if (config.action !== 'CREATE_TASK') return;
     await incidents.ready(tx);
-    return admission.prepare(tx, actorId, config.task.templateVersionId);
+    const prepared=await admission.prepare(tx, actorId, config.task.templateVersionId);
+    const allowed=byKey.get(config.source)?.taskProfiles;
+    if(allowed && !allowed.includes(prepared.profileKey)) {
+      throw Object.assign(new Error('Combined task rules require a published seller-scoped management request template.'),
+        {status:409,code:'RULES_TASK_TEMPLATE_UNAVAILABLE'});
+    }
+    return prepared;
   }
 
   async function planAssigned(tx, { actorId, config }) {

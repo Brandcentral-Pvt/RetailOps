@@ -50,7 +50,10 @@ async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields, pr
   const hasCatalog = isCatalog || Boolean(adapter.catalogAnd);
   const evidenceAdapter = adapter.catalogAnd ? byKey.get(adapter.catalogAnd) : adapter;
   if (adapter.actions && !adapter.actions.includes(config.action)) {
-    throw Object.assign(new Error('This combined source currently supports report rules only.'), {status:400,code:'RULES_INVALID'});
+    throw Object.assign(new Error('Choose a supported action for this combined source (report or employee task).'), {status:400,code:'RULES_INVALID'});
+  }
+  if (adapter.catalogAnd && config.buyBox) {
+    throw Object.assign(new Error('Combined task rules require an approved management request template.'), {status:400,code:'RULES_INVALID'});
   }
   // The preview sample shows all catalog fields. A persisted run only needs its
   // condition fields, so a stock-only run can skip reading titles or classifying ownership.

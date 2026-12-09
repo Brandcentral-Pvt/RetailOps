@@ -167,7 +167,12 @@ test('combined sources preserve catalog and secondary evidence on the same pinne
   assert.deepEqual(any.items.map(row=>row.verdict),['MATCHED','MATCHED','MATCHED','UNKNOWN']);
   await assert.rejects(evaluateRun(transaction(rows,[evidence[0],evidence[0]]),sql,config,fixedTime),{code:'RULES_SOURCE_INTEGRITY'});
   await assert.rejects(evaluateRun(transaction(rows,[{catalogId:'foreign',gmsOrderedUnits:8}]),sql,config,fixedTime),{code:'RULES_SOURCE_INTEGRITY'});
+  const taskConfig=normalize({...config,action:'CREATE_TASK',task:{templateVersionId:'v1'}});
+  const taskRun=await evaluateRun(transaction(rows,evidence),sql,taskConfig,fixedTime);
+  assert.deepEqual(taskRun.items.map(i=>[i.verdict,i.action]),[['MATCHED','CREATE_TASK'],['UNMATCHED',null],['UNKNOWN',null],['UNMATCHED',null]]);
+  assert.deepEqual(taskRun.items.map(i=>i.evidence),run.items.map(i=>i.evidence));
   const noIO=transaction(rows,evidence);
+  await assert.rejects(evaluateRun(noIO,sql,{...taskConfig,buyBox:{}},fixedTime),{status:400});
   await assert.rejects(evaluateRun(noIO,sql,{...config,action:'SEND_ALERT'},fixedTime),{status:400});
   assert.equal(noIO.calls.length,0);
 });

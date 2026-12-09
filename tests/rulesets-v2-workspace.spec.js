@@ -875,3 +875,40 @@ test('RS19 combined source builder preserves both criteria in one read-only prev
     condition:{mode:'ALL',children:[{field:'stock',operator:'eq',value:0},{field:'gmsOrderedUnits',operator:'eq',value:12}]}});
   expect(requests(state,'/rules','POST')).toHaveLength(0);
 });
+
+test('RS19.2 combined task builder uses current ownership and source-filtered templates',async({page})=>{
+  const state=await mockApi(page);
+  const combined={key:'CATALOG_GMS',label:'Catalog + GMS sales',temporal:'window',marketplace:'amazon.in',
+    componentSources:['AMAZON_CATALOG','GMS_SALES'],actions:['REPORT','CREATE_TASK'],taskProfiles:['MANAGEMENT_REQUEST'],
+    fields:{stock:{type:'number',label:'Catalog: Recorded stock'},gmsOrderedUnits:{type:'number',label:'GMS sales: Ordered units'}}};
+  await page.route('**/api/rulesets-v2/schema',route=>route.fulfill({json:{success:true,data:{...schema,sources:[...schema.sources,combined]}}}));
+  state.previewCounts={sample:[{...product,gmsOrderedUnits:12}]};
+  await page.goto('/rule-sets?mode=new&action=create-tasks');
+  await page.getByLabel('Rule name').fill('Stock and sales task');
+  await expect(page.getByLabel('Action',{exact:true})).toHaveValue('CREATE_TASK');
+  await page.getByLabel('Data source',{exact:true}).selectOption(combined.key);
+  await expect(page.getByLabel('Action',{exact:true}).locator('option')).toHaveCount(2);
+  await expect(page.getByLabel('Seller scope')).toHaveValue('ALL_ASSIGNED');
+  await page.getByLabel('Reporting window (days)').fill('7');
+  await page.getByLabel('Condition field').selectOption('stock');
+  await page.getByLabel('Condition value').fill('0');
+  await button(page,'Add condition').click();
+  await page.getByLabel('Condition field').nth(1).selectOption('gmsOrderedUnits');
+  await page.getByLabel('Condition value').nth(1).fill('12');
+  await button(page,'Choose task template').click();
+  await page.getByRole('radio',{name:'Restock check (version 2)'}).click();
+  await expect.poll(()=>requests(state,'/options/templates','GET').at(-1)?.query.source).toBe('CATALOG_GMS');
+  await button(page,'Preview matches').click();
+  const assignments=page.getByRole('region',{name:'Task assignments'});
+  await expect(assignments).toContainText('Asha Patel');
+  await expect(assignments).toContainText('Mira Shah');
+  expect(requests(state,'/rules','POST')).toHaveLength(0);
+  await button(page,'Save draft').click();
+  await expect(page.getByRole('heading',{name:'Stock and sales task'})).toBeVisible();
+  const saved=requests(state,'/rules','POST').at(-1).body.config;
+  expect(saved).toMatchObject({source:'CATALOG_GMS',action:'CREATE_TASK',sellerScope:'ALL_ASSIGNED',
+    window:{days:7},task:{templateVersionId:'template-v2'},condition:{mode:'ALL',children:[
+      {field:'stock',operator:'eq',value:0},{field:'gmsOrderedUnits',operator:'eq',value:12}]}});
+  expect(saved).not.toHaveProperty('sellerIds');
+  expect(requests(state,'/preview','POST').at(-1).body).toEqual(saved);
+});

@@ -91,13 +91,13 @@ function makeCreation(deps){
   }
   return {row,definition,profile};
  }
- async function listInTransaction(tx, { actorId, page = 1, limit = 25, search = '', ids = null }, forRules = false) {
+ async function listInTransaction(tx, { actorId, page = 1, limit = 25, search = '', ids = null, profileKeys = null }, forRules = false) {
   const { skip } = pagination(page, limit);
   if (typeof search !== 'string' || search.length > 100) throw invalid('Invalid template search.');
   const user = await manager(tx, actorId);
   const keys = profiles.filter(profile =>
     env[profile.flag] === 'true' && profile.permissions.every(key => grant(user, key))
-    && (!forRules || ruleProfiles.includes(profile.profileKey))).map(profile => profile.profileKey);
+    && (!forRules || (ruleProfiles.includes(profile.profileKey) && (profileKeys===null || profileKeys.includes(profile.profileKey))))).map(profile => profile.profileKey);
   const request = tx.request()
     .input('profiles', sql.NVarChar(sql.MAX), JSON.stringify(keys))
     .input('search', sql.NVarChar(100), search.trim())

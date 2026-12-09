@@ -154,7 +154,20 @@ test('combined reporting source encodes catalog and secondary criteria without e
   const result=buildConfig(model,available,now);
   assert.deepEqual(result,{...existing,source:combined.key,condition,window:{days:7}});
   assert.deepEqual(buildConfig(initialForm(available,result),available,now),result);
-  assert.throws(()=>buildConfig({...model,action:'CREATE_TASK',sellerScope:'SELECTED',templateVersionId:'v1'},available,now),/report rules only/);
-  assert.throws(()=>buildConfig({...model,action:'SEND_ALERT'},available,now),/report rules only/);
+  assert.throws(()=>buildConfig({...model,action:'CREATE_TASK',sellerScope:'SELECTED',templateVersionId:'v1'},available,now),/action supported by the selected source/);
+  assert.throws(()=>buildConfig({...model,action:'SEND_ALERT'},available,now),/action supported by the selected source/);
   assert.throws(()=>buildConfig(model,schema,now),/available data source/);
+});
+
+test('combined task configuration preserves exact criteria and dynamic seller ownership',()=>{
+  const combined={key:'CATALOG_GMS',temporal:'window',componentSources:['AMAZON_CATALOG','GMS_SALES'],actions:['REPORT','CREATE_TASK'],taskProfiles:['MANAGEMENT_REQUEST'],fields:{stock:schema.sources[0].fields.stock,units:schema.sources[1].fields.units}};
+  const available={...schema,sources:[...schema.sources,combined]};
+  const condition={mode:'ALL',children:[leaf,{field:'units',operator:'present'}]};
+  const model=form({source:combined.key,condition:conditionRow(condition),days:'7',action:'CREATE_TASK',sellerScope:'ALL_ASSIGNED',templateVersionId:'v1'});
+  const result=buildConfig(model,available,now);
+  assert.equal(result.sellerScope,'ALL_ASSIGNED');assert.equal(Object.hasOwn(result,'sellerIds'),false);
+  assert.deepEqual(result.condition,condition);assert.deepEqual(result.task,{templateVersionId:'v1'});
+  assert.deepEqual(buildConfig(initialForm(available,result),available,now),result);
+  assert.deepEqual(buildConfig({...model,sellerScope:'SELECTED'},available,now).sellerIds,['A','B']);
+  assert.throws(()=>buildConfig({...model,action:'SEND_ALERT'},available,now),/action supported/);
 });

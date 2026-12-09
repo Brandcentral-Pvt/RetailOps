@@ -219,6 +219,13 @@ async function verifyBuyBoxRuleRouting({ rules, studio, deps, calendar, query, a
   const row = (await pool.request().input('task', deps.sql.VarChar(50), linked[0].taskId)
     .query('SELECT AssignedTo, ReviewerId, Status FROM dbo.PemsTaskInstances WHERE Id=@task')).recordset[0];
   assert.deepEqual(row, { AssignedTo: route.assignee.id, ReviewerId: route.reviewer.id, Status: 'ASSIGNED' });
+  // Cross-source rules must not pick or execute a specialist recovery template.
+  const options=await rules.listOptions({actorId:'admin',kind:'templates',query:{source:'CATALOG_GMS',ids:draft.id}});
+  assert.equal(options.pagination.total,0);
+  const incompatible={...input,source:'CATALOG_GMS',window:{days:1}};
+  await assert.rejects(rules.preview({actorId:'admin',input:incompatible}),{code:'RULES_TASK_TEMPLATE_UNAVAILABLE'});
+  await assert.rejects(rules.mutate({actorId:'admin',kind:'CREATE',input:{
+    requestId:'rs192-bad-template',expectedRevision:0,config:incompatible}}),{code:'RULES_TASK_TEMPLATE_UNAVAILABLE'});
   return template;
 }
 
@@ -374,6 +381,129 @@ async function verifyAutomaticDispatch({ rules, sql, pool, deps, activeRule, tas
   await rules.tick();
   assert.deepEqual(await totals(),replenished,'stopped triggers cannot create new occurrences');
   return { scheduler, trigger };
+}
+
+async function verifyCombinedTasks({rules,query,draft,activeRule,tasks,permissions,schedule,workspace,pool,sql}) {
+  const manager={actorId:'admin'};
+  const condition=field=>({mode:'ALL',children:[
+    {field:'stock',operator:'eq',value:0},{field,operator:'gt',value:0}
+  ]});
+  const date='2024-03-01';
+  // Source tables are disposable fixtures, shaped for the production adapters.
+  await query(`
+    CREATE TABLE dbo.GmsDailyPerformance([Date] datetime2,Asin varchar(20),SellerId varchar(50),StoreCode varchar(20),
+      OrderedRevenue decimal(18,2),OrderedUnits int,ShippedRevenue decimal(18,2),ShippedCOGS decimal(18,2),
+      ShippedUnits int,CustomerReturns int);
+    CREATE TABLE dbo.AdsProductDailyFacts([Date] date,Asin varchar(10),SellerId varchar(50),ReportType varchar(20),
+      Marketplace nvarchar(50),Currency char(3),AdSpend decimal(28,10),AdSales decimal(28,10),
+      TotalSales decimal(28,10),Orders bigint,Conversions bigint,Clicks bigint,Impressions bigint);
+    CREATE TABLE dbo.DailyInventorySnapshots(Id int,SellerId varchar(50),ReportDate date,Revision int,PublishedAtUtc datetime2);
+    CREATE TABLE dbo.DailyInventoryRows(SnapshotId int,Asin nvarchar(100),Sku nvarchar(255),
+      MatchStatus varchar(24),BrandQuantity int,VcQuantity int);
+    UPDATE dbo.Asins SET StockLevel=0 WHERE Id IN ('a1','a2');
+    INSERT dbo.GmsDailyPerformance([Date],Asin,SellerId,StoreCode,OrderedUnits)
+      VALUES ('2024-03-01','B000000001','s1','IN',12),('2024-03-01','B000000001','s2','IN',0);
+    INSERT dbo.AdsProductDailyFacts([Date],Asin,SellerId,ReportType,Marketplace,Currency,AdSpend)
+      VALUES ('2024-03-01','B000000001','s1','daily','amazon.in','INR',100),('2024-03-01','B000000001','s2','daily','amazon.in','INR',0);
+    INSERT dbo.DailyInventorySnapshots VALUES(1,'s1','2024-03-01',1,'2024-03-01T10:00:00');
+    INSERT dbo.DailyInventoryRows SELECT 1,AsinCode,Sku,'MATCHED',0,8 FROM dbo.Asins WHERE Id='a1';
+  `);
+  const execute=(ruleId,requestId)=>rules.execute({...manager,ruleId,input:{requestId,expectedRevision:3,expectedVersion:1}});
+  const linked=async(ruleId,runId)=>(await rules.getRunItems({...manager,ruleId,runId,limit:100})).items.filter(i=>i.taskId);
+  const taskCount=async()=>(await tasks()).length;
+  const templateOptions=await rules.listOptions({...manager,kind:'templates',query:{source:'CATALOG_GMS',limit:'100'}});
+  assert.ok(templateOptions.templates.some(t=>t.id===draft.id));
+  assert.ok(templateOptions.templates.every(t=>t.profileKey==='MANAGEMENT_REQUEST'));
+  await assert.rejects(rules.listOptions({...manager,kind:'sellers',query:{source:'CATALOG_GMS'}}),{status:400});
+  await assert.rejects(rules.listOptions({...manager,kind:'templates',query:{source:'NOT_A_SOURCE'}}),{status:400});
+
+  let gmsRule,gmsFirst;
+  for(const [source,field,temporal] of [
+    ['CATALOG_GMS','gmsOrderedUnits',{window:{days:1,endDate:date}}],
+    ['CATALOG_ADS','adsSpend',{window:{days:1,endDate:date}}],
+    ['CATALOG_INVENTORY','vcQuantity',{snapshot:{maxAgeDays:0,asOfDate:date}}]
+  ]){
+    const input={name:'RS19.2 '+source,source,sellerIds:['s1','s2'],action:'CREATE_TASK',
+      task:{templateVersionId:draft.id},condition:condition(field),...temporal};
+    const before=await taskCount();
+    const preview=await rules.preview({...manager,input,coverage:'full'});
+    assert.equal(preview.matched,1);
+    assert.deepEqual(preview.sample.map(i=>[i.sellerId,i.catalogId]),[['s1','a1']]);
+    assert.ok(preview.taskRouting.ready);
+    assert.equal(await taskCount(),before);
+    const ruleId=await activeRule(['s1','s2'],'rs192-'+source,input);
+    const first=await execute(ruleId,'rs192-first-'+source);
+    assert.equal(first.status,'SUCCEEDED',first.failureCode);
+    assert.deepEqual(first.metadata.taskImpact,{createdTasks:1,reusedTasks:0,newItems:1,reusedItems:0});
+    const pins=await linked(ruleId,first.id);
+    assert.equal(pins.length,1);
+    assert.deepEqual([pins[0].sellerId,pins[0].catalogId,pins[0].taskDisposition],['s1','a1','CREATED']);
+    const assigned=await workspace.detail({actorId:'worker',taskId:pins[0].taskId,mode:'employee'});
+    assert.equal(assigned.task.reviewerId,'reviewer');
+    assert.deepEqual(assigned.ruleItems.map(i=>i.catalogId),['a1']);
+    assert.equal(Object.hasOwn(assigned.ruleItems[0],'evidence'),false);
+    await assert.rejects(workspace.detail({actorId:'peer',taskId:pins[0].taskId,mode:'employee'}),{status:403});
+    const repeated=await execute(ruleId,'rs192-repeat-'+source);
+    assert.equal(repeated.status,'SUCCEEDED',repeated.failureCode);
+    assert.equal((await linked(ruleId,repeated.id))[0].taskId,pins[0].taskId);
+    assert.equal((await linked(ruleId,repeated.id))[0].taskDisposition,'REUSED');
+    assert.equal(await taskCount(),before+1);
+    assert.equal((await execute(ruleId,'rs192-first-'+source)).id,first.id);
+    if(source==='CATALOG_GMS'){gmsRule=ruleId;gmsFirst=pins[0].taskId;}
+  }
+  // A missing report is unknown, not recovery. A definite nonmatch ends
+  // the rule incident, and a later match can open a new task.
+  await query("DELETE dbo.GmsDailyPerformance WHERE SellerId='s1'");
+  const unknown=await execute(gmsRule,'rs192-gms-unknown');
+  assert.equal(unknown.status,'SUCCEEDED',unknown.failureCode);
+  assert.equal((await linked(gmsRule,unknown.id)).length,0);
+  assert.equal((await rules.getRunItems({...manager,ruleId:gmsRule,runId:unknown.id})).items.find(i=>i.catalogId==='a1').verdict,'UNKNOWN');
+  await query("INSERT dbo.GmsDailyPerformance([Date],Asin,SellerId,StoreCode,OrderedUnits) VALUES('2024-03-01','B000000001','s1','IN',12)");
+  const restored=await execute(gmsRule,'rs192-gms-restored');
+  assert.equal((await linked(gmsRule,restored.id))[0].taskId,gmsFirst);
+  await query("UPDATE dbo.GmsDailyPerformance SET OrderedUnits=0 WHERE SellerId='s1'");
+  const noMatch=await execute(gmsRule,'rs192-gms-resolved');
+  assert.equal(noMatch.status,'SUCCEEDED',noMatch.failureCode);assert.equal(noMatch.matched,0);
+  await query("UPDATE dbo.GmsDailyPerformance SET OrderedUnits=12");
+  const renewed=await execute(gmsRule,'rs192-gms-renewed');
+  assert.notEqual((await linked(gmsRule,renewed.id))[0].taskId,gmsFirst);
+  const original=permissions.reader;
+  permissions.reader=['rules_view','rules_manage','asinmanager_view','tasks_view','tasks_manage'];
+  try{
+    await assert.rejects(rules.detail({actorId:'reader',ruleId:gmsRule}),{status:403});
+    await assert.rejects(rules.getRunItems({actorId:'reader',ruleId:gmsRule,runId:restored.id}),{status:403});
+    await assert.rejects(rules.listOptions({actorId:'reader',kind:'templates',query:{source:'CATALOG_GMS'}}),{status:403});
+    assert.equal((await rules.list({actorId:'reader',source:'CATALOG_GMS'})).pagination.total,0);
+  }finally{permissions.reader=original;}
+
+  const groupedId=await activeRule(null,'rs192-scheduled',{source:'CATALOG_GMS',sellerScope:'ALL_ASSIGNED',
+    window:{days:1,endDate:date},condition:condition('gmsOrderedUnits')});
+  const target={...manager,ruleId:groupedId};
+  const saved=(await rules.detail(target)).published.config;
+  const grouped=await rules.preview({...manager,input:saved,coverage:'full'});
+  assert.equal(grouped.matched,2);
+  const before=await taskCount();
+  assert.equal(grouped.taskRouting.groups.find(g=>g.assignee.id==='worker').matched,2);
+  const dispatch={expectedRevision:3,expectedVersion:1,expectedGeneration:0};
+  await assert.rejects(rules.setDispatch({...target,input:{...dispatch,trigger:{kind:'POST_SYNC'}}}),{status:400});
+  const ongoing={...schedule.trigger};delete ongoing.endDate;
+  const binding=await schedule.scheduler.setDispatch({...target,input:{...dispatch,trigger:ongoing}});
+  assert.equal(Object.hasOwn(binding.config,'endDate'),false);
+  try{
+    await rules.tick();
+    const occurrence=(await rules.listDispatch(target)).occurrences.find(o=>o.status==='SUCCEEDED');
+    assert.ok(occurrence,'approved cross-source schedule must complete');
+    const run=await rules.getRun({...target,runId:occurrence.runId});
+    assert.deepEqual(run.metadata.taskImpact,{createdTasks:1,reusedTasks:0,newItems:2,reusedItems:0});
+    const pins=await linked(groupedId,run.id);
+    assert.deepEqual(pins.map(i=>i.catalogId).sort(),['a1','a2']);
+    assert.equal(new Set(pins.map(i=>i.taskId)).size,1);
+    const task=(await pool.request().input('id',sql.VarChar(50),pins[0].taskId)
+      .query('SELECT AssignedTo,ReviewerId,Status FROM dbo.PemsTaskInstances WHERE Id=@id')).recordset[0];
+    assert.deepEqual(task,{AssignedTo:'worker',ReviewerId:'reviewer',Status:'ASSIGNED'});
+    await rules.tick();
+    assert.equal(await taskCount(),before+1);
+  }finally{await rules.stopDispatch({...target,input:{expectedGeneration:binding.generation}});}
 }
 
 test('manual and scheduled rules create exact catalog tasks for selected sellers and current employee groups', {
@@ -602,6 +732,7 @@ test('manual and scheduled rules create exact catalog tasks for selected sellers
     const schedule = await verifyAutomaticDispatch({ rules, sql, pool, deps, activeRule, tasks, permissions, calendars, multi });
     const buyBoxDefinition = await verifyBuyBoxRuleRouting({ rules, studio, deps, calendar, query, activeRule, pool });
     await verifyEmployeeGroups({ rules, deps, studio, draft, buyBoxDefinition, schedule, permissions, query, activeRule });
+    if(process.env.RULES_LARGE_SQL_SMOKE!=='1')await verifyCombinedTasks({rules,query,draft,activeRule,tasks,permissions,schedule,workspace,pool,sql});
     if(process.env.RULES_LARGE_SQL_SMOKE==='1'){
       const executionPool=await new sql.ConnectionPool({...config,database,requestTimeout:25000,pool:{min:0,max:2,acquireTimeoutMillis:5000}}).connect();
       try{await require('./rulesLargeWorkload.cjs')({rules:require('../services/rulesV2/service').makeService({...deps,getRulesExecutionPool:async()=>executionPool}),

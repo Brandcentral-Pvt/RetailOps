@@ -166,3 +166,22 @@ test('changed open assignments are counted separately per original task and sell
   assert.deepEqual(result.newTaskLinks.map(l=>l.catalogId),['new']);
   assert.equal(suite.calls.filter(c=>c==='admit').length,1);
 });
+
+test('combined task template admission cannot bypass the management workflow gate',async()=>{
+  const calls=[];
+  const tx={};
+  let profileKey='BUY_BOX_RECOVERY';
+  const tasks=makeRuleTasks({
+    admission:{async prepare(){calls.push('prepare');return {profileKey};},async admit(){assert.fail('Unsupported template must not reach admission.');}},
+    incidents:{async ready(){calls.push('ready');}},
+  });
+  const combined={...config,source:'CATALOG_GMS'};
+  await assert.rejects(tasks.prepare(tx,actorId,combined),{status:409,code:'RULES_TASK_TEMPLATE_UNAVAILABLE'});
+  await assert.rejects(tasks.apply(tx,{actorId,run,config:combined,items:[item('seller-a','a')]}),{code:'RULES_TASK_TEMPLATE_UNAVAILABLE'});
+  await assert.rejects(tasks.planAssigned(tx,{actorId,config:{...combined,sellerScope:'ALL_ASSIGNED'}}),{code:'RULES_TASK_TEMPLATE_UNAVAILABLE'});
+  profileKey='MANAGEMENT_REQUEST';
+  assert.equal((await tasks.prepare(tx,actorId,combined)).profileKey,'MANAGEMENT_REQUEST');
+  profileKey='BUY_BOX_RECOVERY';
+  assert.equal((await tasks.prepare(tx,actorId,{...config,source:'AMAZON_CATALOG'})).profileKey,'BUY_BOX_RECOVERY');
+  assert.equal(calls.filter(c=>c==='prepare').length,5);
+});
