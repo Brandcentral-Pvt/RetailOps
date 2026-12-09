@@ -52,7 +52,7 @@ function makeRuleAdmission({ sql, manager, version, getCalendar, runtime, routes
     }
     const { row, definition, profile } = target;
     if (!PROFILES.includes(profile.profileKey) || internal(definition.policy)) {
-      throw unavailable('Choose a published seller-scoped management request or Buy Box recovery template.');
+      throw unavailable('Choose a published seller-scoped workflow compatible with product-based rules.');
     }
     if (!profile.permissions.every(permission => grant(user, permission))) throw forbidden();
     const calendarId = definition.policy.schedule.calendarId;
@@ -60,6 +60,23 @@ function makeRuleAdmission({ sql, manager, version, getCalendar, runtime, routes
     const calendar = await getCalendar(tx, calendarId);
     if (definition.policy.schedule.timeZone !== calendar.timeZone) {
       throw unavailable('The published template and its working calendar use different time zones.');
+    }
+    // The specialist policy is a separate immutable publication. Verify it
+    // before presenting a route or accepting a new rule version.
+    const specialist={
+      OOS_REPLENISHMENT:['PemsR6OosPolicies','r6OosPolicy','hash'],
+      ASP_RECONCILIATION:['PemsR7AspPolicies','r7AspPolicy','hex'],
+      LISTING_MANUAL:['PemsR11ListingPolicies','r11ListingPolicy','hash'],
+      LISTING_BULK:['PemsR11ListingPolicies','r11ListingPolicy','hash'],
+    }[profile.profileKey];
+    if(specialist){
+      const [table,module,hash]=specialist;
+      const saved=(await tx.request().input('version',sql.VarChar(50),versionId).query(
+        'SELECT ConfigJson,ConfigHash FROM dbo.'+table+' WITH(HOLDLOCK) WHERE VersionId=@version')).recordset[0];
+      const policy=require('./'+module);let parsed;
+      try{parsed=policy.policy(JSON.parse(saved.ConfigJson));}catch{throw unavailable('The reviewed specialist workflow policy is unavailable.');}
+      if(policy[hash](parsed)!==saved.ConfigHash)throw unavailable('The reviewed specialist policy integrity check failed.');
+      if(profile.profileKey==='OOS_REPLENISHMENT'&&parsed.marketplace!=='amazon.in')throw unavailable('Product rules currently support Amazon India OOS policies only.');
     }
     const extras = profile.profileKey === 'MANAGEMENT_REQUEST' ? managementDetails(definition) : {};
     const key = Object.freeze({ templateId: row.TemplateId, versionId: row.Id, profileKey: profile.profileKey });
