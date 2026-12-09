@@ -1838,6 +1838,17 @@
   },
   {
     "method": "get",
+    "path": "/r18/schedules/failures",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r18ScheduleService",
+    "operation": "failures",
+    "kind": "read"
+  },
+  {
+    "method": "get",
     "path": "/r18/schedules/plans/:planId",
     "permission": [
       "tasks_view",
