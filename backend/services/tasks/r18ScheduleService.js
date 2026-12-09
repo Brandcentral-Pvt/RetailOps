@@ -211,9 +211,9 @@ function makeSchedules(deps){
    return {plans:result.recordsets[1].map(({onlyAffected,ruleTrigger,...row})=>({...row,ruleTrigger:ruleTrigger||(onlyAffected==='true'?'OPEN_OOS':'SCHEDULED')})),pagination:{page,limit,total:Number(result.recordsets[0][0].total)}};
   });
  }
- async function detail({actorId,planId,page=1,limit,runId,workPage}){
-  if(portfolioRules.isPortfolioId(planId))return portfolio.detail({actorId,planId,page,limit:limit??25,runId,workPage});
-  if(runId!==undefined||workPage!==undefined)throw invalid('Seller receipts are only available on all-seller workflows.');
+ async function detail({actorId,planId,page=1,limit,runId,workPage,workState}){
+  if(portfolioRules.isPortfolioId(planId))return portfolio.detail({actorId,planId,page,limit:limit??25,runId,workPage,workState});
+  if(runId!==undefined||workPage!==undefined||workState!==undefined)throw invalid('Seller receipts are only available on all-seller workflows.');
   limit=limit??90;
   const bounds=pagination(page,limit);
   return db.transaction(async tx=>{
