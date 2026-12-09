@@ -69,7 +69,7 @@ function classifyFailure(error) {
   return { code: 'RULES_EXECUTION_ERROR', retryable: false };
 }
 
-function makeExecution({ sql, db, executionDb=db, readDb=db, boundedSql=false, authorize, portfolio, planAssigned, selectedBuyBox = async()=>null, allowedSources, loadRule, loadVersion, store, evaluateRun, ruleTasks, ruleAlerts, automatic, generateId = randomUUID, logger=console, budget=withExecutionBudget }) {
+function makeExecution({ sql, db, executionDb=db, readDb=db, boundedSql=false, authorize, portfolio, planAssigned, assignedSellerIds, selectedBuyBox = async()=>null, allowedSources, loadRule, loadVersion, store, evaluateRun, ruleTasks, ruleAlerts, automatic, generateId = randomUUID, logger=console, budget=withExecutionBudget }) {
   function executionTransaction(work){
     return executionDb.transaction(async tx=>{
       if(boundedSql)await tx.request().query('SET LOCK_TIMEOUT 5000;');
@@ -152,12 +152,15 @@ function makeExecution({ sql, db, executionDb=db, readDb=db, boundedSql=false, a
     checkActive(rule, run.revision, run.version, run.configHash);
     await portfolio(tx, user, version.config, true);
     if (!Number.isSafeInteger(run.admittedAtMs)) throw corrupt();
-    const routingPlan = version.config.sellerScope === 'ALL_ASSIGNED' ? await planAssigned(tx, user, version.config) : null;
+    const dynamic=version.config.sellerScope==='ALL_ASSIGNED';
+    const routingPlan = dynamic&&version.config.action==='CREATE_TASK' ? await planAssigned(tx, user, version.config) : null;
+    const alertSellerIds=dynamic&&version.config.action==='SEND_ALERT'?await assignedSellerIds(tx,user):null;
     const buyBox = routingPlan ? routingPlan.buyBox : await selectedBuyBox(tx,user,version.config);
-    const config = { ...version.config, ...(routingPlan && {sellerIds:routingPlan.sellerIds}), ...(buyBox && {buyBox,ruleId:rule.r.Id}) };
+    const config = { ...version.config, ...(routingPlan && {sellerIds:routingPlan.sellerIds}), ...(alertSellerIds&&{sellerIds:alertSellerIds}), ...(buyBox && {buyBox,ruleId:rule.r.Id}) };
     logStage(runId,ruleId,'EVALUATE_PRODUCTS',{sellers:config.sellerIds.length});
     const outcome = await measure('evaluate',()=>evaluateRun(tx, sql, config, run.admittedAtMs));
     logStage(runId,ruleId,'EVALUATED',{evaluated:outcome.evaluated,matched:outcome.matched,unknown:outcome.unknown});
+    if(alertSellerIds)outcome.metadata.scopeSellerIds=alertSellerIds;
     if (routingPlan) {
       outcome.metadata.scopeSellerIds = routingPlan.scopeSellerIds;
       outcome.metadata.taskRouting = { selectedSellerCount: routingPlan.scopeSellerIds.length,
@@ -184,7 +187,7 @@ function makeExecution({ sql, db, executionDb=db, readDb=db, boundedSql=false, a
       }
     }
     if (sendsAlert(config)) {
-      outcome.metadata.alert = await ruleAlerts.deliver(tx, {user,run,config,matched:outcome.matched});
+      outcome.metadata.alert = await ruleAlerts.deliver(tx, {user,run,config,matched:outcome.matched,newTaskLinks:outcome.newTaskLinks||[]});
       if (config.action === 'SEND_ALERT') outcome.alertOnly = true;
     }
     logStage(runId,ruleId,'PERSIST_RESULTS');
