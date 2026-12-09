@@ -1,9 +1,10 @@
 'use strict';
 // Shared admission query. Call only after checking current authority and the complete approved seller scope in the same transaction.
-async function openIncidentCatalog(tx,sql,sellerIds,marketplace){
+async function openIncidentCatalog(tx,sql,sellerIds,marketplace,limit=null){
+  if(limit!==null&&limit!==201)throw Error('Unsupported OOS incident query limit');
   return (await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(sellerIds))
         .input('market',sql.VarChar(50),marketplace).query(
-        "SELECT old.Id incidentId,a.Id catalogId,a.SellerId sellerId,"+
+        "SELECT "+(limit===201?"TOP(201) ":"")+"old.Id incidentId,a.Id catalogId,a.SellerId sellerId,"+
         "a.AsinCode asin,a.Brand brand,s.Marketplace marketplace "+
         "FROM dbo.OosIncidents old WITH(HOLDLOCK) "+
         "JOIN dbo.Sellers s ON s.Id=old.SellerId AND s.Marketplace=old.Channel "+

@@ -270,7 +270,7 @@ function makeSchedules(deps){
      // Never manufacture an empty recovery task or infer a recovered ASIN.
      const {openIncidentCatalog,affectedSellerIds}=require('./r6AssignmentSources');
      const catalog=await openIncidentCatalog(tx,sql,p.sellerIds,'amazon.in');
-     selectedSellers=affectedSellerIds(p.sellerIds,catalog);extra={};
+     selectedSellers=affectedSellerIds(p.sellerIds,catalog);extra={onlyAffected:true};
      if(!selectedSellers.length)return settle(tx,slot,'DEFERRED','NO_NEW_OPEN_OOS_INCIDENTS');
     }
     const result=await adapter(v.profile).assign({actorId:manager.Id,versionId:plan.VersionId,requestId:slot.RequestId,expectedRevision:0,assigneeId:p.assigneeId,reviewerId:p.reviewerId,sellerIds:selectedSellers,...(p.teamId?{teamId:p.teamId}:{}),dueAtUtc,...extra},issue(tx,identity));

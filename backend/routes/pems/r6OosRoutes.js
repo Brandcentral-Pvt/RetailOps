@@ -72,7 +72,7 @@ router.post('/tasks/:taskId/actions',view,execute,run((req,actorId)=>{
   return service.recordAction({actorId,taskId:req.params.taskId,...body});
 }));
 router.post('/tasks/:taskId/commands',view,execute,run((req,actorId)=>{
-  const body=strict(req.body,['requestId','expectedRevision','action']);
+  const body=strict(req.body,['requestId','expectedRevision','action','monitoringNote']);
   return service.command({actorId,taskId:req.params.taskId,...body});
 }));
 router.post('/tasks/:taskId/reviews',view,approve,run((req,actorId)=>{
