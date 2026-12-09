@@ -53,7 +53,7 @@ async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields, pr
   const evidenceAdapters = combined ? adapter.componentSources.filter(key => key !== catalog.key).map(key => byKey.get(key)) : isCatalog ? [] : [adapter];
   const pinPricing=config.source==='ACCOUNTING_PRICING'&&config.action==='CREATE_TASK'&&config.task?.templateVersionId===config.baselineVersionId;
   if (adapter.actions && !adapter.actions.includes(config.action)) {
-    throw Object.assign(new Error('Choose a supported action for this combined source (report or employee task).'), {status:400,code:'RULES_INVALID'});
+    throw Object.assign(new Error('Choose a supported action for this combined source.'), {status:400,code:'RULES_INVALID'});
   }
   if (combined && config.buyBox) {
     throw Object.assign(new Error('Combined task rules require an approved management request template.'), {status:400,code:'RULES_INVALID'});
