@@ -18,3 +18,8 @@ test('active API exposes current task operations, not retired mutation or report
  for(const method of ['r23Create','r25Change','taskDetail','uploadTaskEvidence','r18Create','canonicalCreateDraft','r4Review','r5Review','r6Review','r7Review','r8Review','r9Review','r10Review','r11Review','r12Review','r13Review','r27Overview','r15Archive'])assert.equal(typeof tasksApi[method],'function',method);
  for(const method of ['createInstance','deleteTemplate','transitionStatus','bulkTransition','studioPublish','employeeWorkspaceCommand','oversightTasks','reviewDecision','generateRoutineToday','getDashboardSummary'])assert.equal(Object.hasOwn(tasksApi,method),false,method);
 });
+
+test('demo work area is reviewed UI, separate from retired task execution',()=>{
+ const modules=['components/WorkflowWorkspacePreview.jsx','components/WorkflowDemoPreview.jsx','components/workflowDemo.css','utils/workflowDemoCatalog.mjs','utils/workflowDemoFixtures.mjs'];
+ assert.deepEqual(assertTaskUiGraph(modules.map(p=>'src/modules/tasks/'+p),{requireRoots:false}),modules.toSorted());
+});
