@@ -2,6 +2,7 @@
 const {profiles}=require('./r14OperationsPolicy');
 const {grant}=require('./currentAccess');
 const {pagination,invalid}=require('./corePersistence');
+const escalations=require('./portfolioScheduleEscalations');
 const STATES=['ALL','BLOCKED','RETRY','DEFERRED'];
 const blocked="x.State='BLOCKED'",retry="x.State='PENDING' AND x.AttemptCount>0",deferred="x.State='DEFERRED'";
 const eligibleProfiles=user=>profiles.filter(p=>p.permissions.every(k=>grant(user,k))).map(p=>p.profileKey);
@@ -17,17 +18,18 @@ async function listFailures(tx,sql,security,user,input){
   .input('profile',sql.VarChar(50),profile).input('state',sql.VarChar(12),state)
   .input('search',sql.NVarChar(120),search).input('skip',sql.Int,skip).input('take',sql.Int,limit);
  const where=security.bindScope(scope,sql,user,{marketplace:'amazon.in'},'s');
+ const hasEscalations=await escalations.ready(tx,sql);
+ const performance=(await tx.request().query("SELECT CASE WHEN OBJECT_ID('dbo.PemsR12PerformancePolicies','U') IS NOT NULL THEN 1 ELSE 0 END ready;")).recordset[0]?.ready===1;
  // Use the current seller and profile grants, not old assignment snapshots.
  // Performance policies can require additional Ads/Targets capabilities.
  const from=`FROM dbo.PemsR18PortfolioWork x
   JOIN dbo.PemsR18PortfolioRuns r ON r.Id=x.RunId JOIN dbo.PemsR18PortfolioRules p ON p.Id=r.RuleId
   JOIN dbo.Sellers s ON s.Id=x.SellerId
-  LEFT JOIN dbo.PemsR12PerformancePolicies pp ON pp.VersionId=p.VersionId
+  ${performance?'LEFT JOIN dbo.PemsR12PerformancePolicies pp ON pp.VersionId=p.VersionId':''}
+  ${hasEscalations?'LEFT JOIN dbo.PemsR18FailureEscalations e ON e.RunId=x.RunId AND e.SellerId=x.SellerId':''}
   ${where} AND p.ProfileKey IN(SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@allowed))
   AND (p.ProfileKey NOT IN('TOP_ASIN_MONITORING','GMS_ANALYSIS') OR
-   (pp.VersionId IS NOT NULL AND ISJSON(pp.ConfigJson)=1
-    AND (@ads=1 OR JSON_VALUE(pp.ConfigJson,'$.includeAds')='false')
-    AND (@targets=1 OR JSON_VALUE(pp.ConfigJson,'$.includeTargets')='false')))
+   ${performance?"(pp.VersionId IS NOT NULL AND ISJSON(pp.ConfigJson)=1 AND (@ads=1 OR JSON_VALUE(pp.ConfigJson,'$.includeAds')='false') AND (@targets=1 OR JSON_VALUE(pp.ConfigJson,'$.includeTargets')='false'))":"1=0"})
   AND (@profile='ALL' OR p.ProfileKey=@profile)
   AND (@search=N'' OR CHARINDEX(@search,s.Name)>0 OR CHARINDEX(@search,JSON_VALUE(p.ConfigJson,'$.taskRule.name'))>0
    OR CHARINDEX(@search,x.Diagnostic)>0)`;
@@ -41,12 +43,13 @@ async function listFailures(tx,sql,security,user,input){
   r.Id runId,r.State runState,CONVERT(char(10),r.LocalDate,23) localDate,
   CONVERT(varchar(23),r.AtUtc,126)+'Z' atUtc,CONVERT(varchar(23),r.DueAtUtc,126)+'Z' dueAtUtc,
   x.SellerId sellerId,s.Name sellerName,x.State state,x.Diagnostic diagnostic,x.AttemptCount attempts,
-  CASE WHEN x.State='PENDING' THEN CONVERT(varchar(23),x.NextAttemptAtUtc,126)+'Z' END nextAttemptAtUtc
+  CASE WHEN x.State='PENDING' THEN CONVERT(varchar(23),x.NextAttemptAtUtc,126)+'Z' END nextAttemptAtUtc,
+  ${hasEscalations?"e.Status escalationStatus,e.Reason escalationReason,CONVERT(varchar(23),e.SettledAtUtc,126)+'Z' escalatedAtUtc":"CAST(NULL AS varchar(16)) escalationStatus,CAST(NULL AS varchar(100)) escalationReason,CAST(NULL AS varchar(24)) escalatedAtUtc"}
  ${from} ${match}
  ORDER BY CASE WHEN x.State='PENDING' THEN 0 WHEN x.State='BLOCKED' THEN 1 ELSE 2 END,
   r.AtUtc DESC,r.Id,x.SellerId OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`);
  const summary=Object.fromEntries(Object.entries(result.recordsets[0][0]).map(([key,n])=>[key,Number(n)]));
- return {summary,failures:result.recordsets[2],profiles:profiles.filter(p=>eligibleProfiles(user).includes(p.profileKey)).map(p=>({key:p.profileKey,label:p.label})),
+ return {summary,escalationsSupported:hasEscalations,failures:result.recordsets[2],profiles:profiles.filter(p=>eligibleProfiles(user).includes(p.profileKey)).map(p=>({key:p.profileKey,label:p.label})),
   pagination:{page,limit,total:Number(result.recordsets[1][0].total)}};
 }
 module.exports={filters,eligibleProfiles,listFailures};
