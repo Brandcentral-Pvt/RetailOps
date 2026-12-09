@@ -196,7 +196,7 @@ test('extra daily metrics expose validated period totals and their comparison fi
   }
 });
 
-test('combined report sources require each component grant and keep existing sources independent',async()=>{
+test('combined report and task sources require each component grant and keep existing sources independent',async()=>{
   const cases=[
     ['CATALOG_INVENTORY','PUBLISHED_INVENTORY','inventoryreport_view',{snapshot:{maxAgeDays:1}},'brandQuantity'],
     ['CATALOG_GMS','GMS_SALES','gms_tracker_view',{window:{days:7}},'gmsOrderedUnits'],
@@ -213,7 +213,8 @@ test('combined report sources require each component grant and keep existing sou
     const available=await permitted.service.schema({actorId:'u'});
     const combined=available.sources.find(s=>s.key===source);
     assert.deepEqual(combined.componentSources,['AMAZON_CATALOG',component]);
-    assert.deepEqual(combined.actions,['REPORT']);
+    assert.deepEqual(combined.actions,['REPORT','CREATE_TASK']);
+    assert.deepEqual(combined.taskProfiles,['MANAGEMENT_REQUEST']);
     assert.equal(Object.hasOwn(combined,'query'),false);
     assert.equal(available.sources.filter(s=>s.componentSources).length,1);
     const cfg=normalize(input);
@@ -222,9 +223,16 @@ test('combined report sources require each component grant and keep existing sou
     assert.equal(result.matched,1);
     assert.deepEqual(result.componentSources,['AMAZON_CATALOG',component]);
     assert.equal(result.catalogObservation,'CURRENT_STORED');
-    for(const action of ['CREATE_TASK','SEND_ALERT']){
-      assert.throws(()=>normalize({...input,action,...(action==='CREATE_TASK'?{task:{templateVersionId:'v1'}}:{})}),{status:400});
-    }
+    const task=normalize({...input,action:'CREATE_TASK',task:{templateVersionId:'v1'}});
+    assert.equal(task.action,'CREATE_TASK');
+    const {sellerIds,...dynamic}=task;
+    assert.deepEqual(normalize({...dynamic,sellerScope:'ALL_ASSIGNED'}).sellerScope,'ALL_ASSIGNED');
+    await assert.rejects(permitted.service.preview({actorId:'u',input:task}),{status:403});
+    const noSource=serviceFixture({permissions:[...grants,'rules_manage','tasks_view','tasks_manage']});
+    await assert.rejects(noSource.service.preview({actorId:'u',input:task}),{status:403});
+    await assert.rejects(noSource.service.listOptions({actorId:'u',kind:'templates',query:{source}}),{status:403});
+    assert.equal(noSource.queries.some(q=>/SELECT TOP \((500|50001)\)/.test(q.statement)),false);
+    assert.throws(()=>normalize({...input,action:'SEND_ALERT'}),{status:400});
     assert.throws(()=>normalize({...input,componentSources:['AMAZON_CATALOG',component]}),{status:400});
   }
 });
