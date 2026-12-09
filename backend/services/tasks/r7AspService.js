@@ -290,7 +290,7 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
  }
  async function assign({actorId,versionId,requestId,expectedRevision,
    assigneeId,reviewerId,sellerIds:chosen,dueAtUtc}, scheduled=null){
-    assertAdmissionContext(scheduled,requestId);
+    assertAdmissionContext(scheduled,requestId,chosen);
    const rulePins=scheduled?.kind==='RULE'?scheduled.catalog:null;
    const cmd=contracts.command({requestId,expectedRevision});
    if(expectedRevision!==0)throw invalid('New R7 assignment starts at revision zero.');
