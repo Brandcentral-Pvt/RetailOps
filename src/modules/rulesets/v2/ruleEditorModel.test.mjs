@@ -171,3 +171,19 @@ test('combined task configuration preserves exact criteria and dynamic seller ow
   assert.deepEqual(buildConfig({...model,sellerScope:'SELECTED'},available,now).sellerIds,['A','B']);
   assert.throws(()=>buildConfig({...model,action:'SEND_ALERT'},available,now),/action supported/);
 });
+
+test('metric operand mode round trips without leaking UI-only fields or fixed thresholds',()=>{
+  const units={type:'number',label:'Current units',compareWith:['unitsPrevious']};
+  const previous={type:'number',label:'Previous units',compareWith:['units']};
+  const source={key:'CATALOG_GMS_ADS',temporal:'window',actions:['REPORT','CREATE_TASK'],fields:{stock:schema.sources[0].fields.stock,units,unitsPrevious:previous,spend:{type:'number',label:'Spend'}}};
+  const available={...schema,sources:[...schema.sources,source],operators:{...schema.operators,number:[...schema.operators.number,'gt','ne']}};
+  const condition={mode:'ALL',children:[leaf,{field:'units',operator:'gt',valueField:'unitsPrevious'},{field:'spend',operator:'gt',value:100}]};
+  const model=form({source:source.key,condition:conditionRow(condition),days:'7'});
+  const cfg=buildConfig(model,available,now);
+  assert.deepEqual(cfg.condition,condition);
+  assert.deepEqual(buildConfig(initialForm(available,cfg),available,now),cfg);
+  for(const invalid of ['spend','units','__proto__',''])assert.throws(()=>buildConfig({...model,condition:conditionRow({field:'units',operator:'gt',valueMode:'FIELD',valueField:invalid})},available,now),/compatible comparison metric/);
+  assert.throws(()=>buildConfig({...model,condition:conditionRow({field:'units',operator:'between',valueField:'unitsPrevious'})},available,now),/compatible comparison metric/);
+  const fixed=buildConfig({...model,condition:conditionRow({field:'units',operator:'gt',value:0})},available,now);
+  assert.deepEqual(fixed.condition,{field:'units',operator:'gt',value:0});
+});
