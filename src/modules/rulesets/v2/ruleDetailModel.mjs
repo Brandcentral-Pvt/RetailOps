@@ -66,7 +66,13 @@ const failures = {
   RULES_TASK_SUPERSEDED: 'A more recent run has already checked these products.',
   RULES_TASK_SCOPE_CHANGED: 'The seller or affected products changed during assignment.',
   RULES_TASK_IDENTITY_CHANGED: 'A catalog record now points to a different ASIN.',
-  RULES_TEMPORARILY_UNAVAILABLE: 'The source or database was temporarily unavailable.',
+  RULES_TEMPORARILY_UNAVAILABLE: 'The source or database was temporarily unavailable. Check the execution logs for the failed stage and retry the original run.',
+  RULES_DATABASE_DEADLOCK: 'Concurrent database work conflicted with this execution. No partial result was committed. Retry the original run.',
+  RULES_DATABASE_LOCK_TIMEOUT: 'Another database transaction blocked the rule. Retry the original run after the blocking operation completes.',
+  RULES_QUERY_TIMEOUT: 'A database query exceeded its execution timeout. Check the failed stage and query performance before retrying.',
+  RULES_DATABASE_CONNECTION_UNAVAILABLE: 'The database connection became unavailable. Check SQL connectivity and retry this run.',
+  RULES_SCHEMA_UNAVAILABLE: 'Required Rulesets or Tasks database tables or guards could not be verified. Check deployment readiness before retrying.',
+  RULES_TASK_RUNTIME_UNAVAILABLE: 'Task runtime controls could not be verified. Check the task database and runtime status before retrying.',
   RULES_EVIDENCE_INTEGRITY: 'The stored source data could not be verified.',
 };
 export const failureLabel = code => Object.hasOwn(failures, code) ? failures[code] : 'The rule could not finish.';

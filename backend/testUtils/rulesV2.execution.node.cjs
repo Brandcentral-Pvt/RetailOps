@@ -402,3 +402,20 @@ test('execution timeout is persisted as retryable and contains no partial eviden
   f.control.rejectEvaluation=null;
   const retried=await f.execute();assert.equal(retried.id,run.id);assert.equal(retried.status,'SUCCEEDED');
 });
+
+test('wrapped SQL lock and query failures keep distinct durable retry codes',async()=>{
+  for(const [cause,expected] of [
+    [{number:1222},'RULES_DATABASE_LOCK_TIMEOUT'],
+    [{number:1205},'RULES_DATABASE_DEADLOCK'],
+    [{code:'ETIMEOUT'},'RULES_QUERY_TIMEOUT'],
+    [{code:'ESOCKET'},'RULES_DATABASE_CONNECTION_UNAVAILABLE']
+  ]){
+    const f=fixture();
+    f.control.rejectEvaluation=Object.assign(failure(503,'TASKS_DATABASE_UNAVAILABLE'),{cause});
+    const result=await f.execute();
+    assert.equal(result.status,'FAILED');
+    assert.equal(result.failureCode,expected);
+    assert.equal(result.retryable,true);
+    assert.equal(f.state().items.size,0);
+  }
+});
