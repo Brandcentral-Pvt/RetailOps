@@ -1,4 +1,4 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import '../../../styles/rulesets-v2-editor.css';
 import ConditionEditor from './ConditionEditor';
 import MetricCatalog from './MetricCatalog';
@@ -76,6 +76,8 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
   const source = schema.sources.find(item => item.key === form.source);
   const compatibleSources = schema.sources.filter(item => !item.actions || item.actions.includes(form.action));
   const compatibleActions = schema.actions.filter(action => !source?.actions || source.actions.includes(action));
+  const templateSource=source?.taskProfiles?source.key:undefined;
+  const loadTemplates=useCallback(options=>api.templates({...options,source:templateSource}),[api,templateSource]);
   const dates = dateLimits();
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; scope.current?.abort(); }; }, []);
   useEffect(() => {
@@ -113,24 +115,26 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
     setForm(current => ({ ...current,...changes }));
   }
   function switchSource(key) {
-    if (!compatibleSources.some(item => item.key === key)) {
-      setError('Choose Record matching products to use combined sources.'); return;
+    const selected=compatibleSources.find(item=>item.key===key);
+    if (!selected) {
+      setError('Choose an action supported by that data source.'); return;
     }
     const {condition,days,endDate,maxAgeDays,asOfDate,baselineVersionId} = form;
     sourceDrafts.current.set(form.source,{source:form.source,condition,days,endDate,maxAgeDays,asOfDate,baselineVersionId});
-    change(sourceDrafts.current.get(key) || sourceOptions(key));
+    const resetTemplate=selected.taskProfiles&&!source?.taskProfiles;
+    change({...sourceDrafts.current.get(key)||sourceOptions(key),...(resetTemplate&&{templateVersionId:''})});
   }
   function chooseMetric(key,field) {
     try {
       const selected=compatibleSources.find(item=>item.key===key);
-      if(!selected) throw new Error('Choose Record matching products to use combined sources.');
+      if(!selected) throw new Error('Choose an action supported by that data source.');
       const previous=key===form.source?{condition:form.condition}:sourceDrafts.current.get(key)||sourceOptions(key);
       const condition=addMetricCondition(previous.condition,field,schema.operators[selected.fields[field].type][0]);
       if(key!==form.source){
         const {condition,days,endDate,maxAgeDays,asOfDate,baselineVersionId}=form;
         sourceDrafts.current.set(form.source,{source:form.source,condition,days,endDate,maxAgeDays,asOfDate,baselineVersionId});
       }
-      change({...previous,condition});
+      change({...previous,condition,...(selected.taskProfiles&&!source?.taskProfiles&&{templateVersionId:''})});
     }catch(err){setError(err.message);}
   }
   async function checkMatches(coverage='sample') {
@@ -182,7 +186,7 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
     }
     if (mounted.current) { write.current = null; setRetry(false); onDirtyChange?.(false); onSaved(result); }
   }
-  if (denied || !source || !schema.actions.includes(form.action)) {
+  if (denied || !source || !compatibleActions.includes(form.action)) {
     return <section className="rs7-section"><p role="alert">Access to this rule has changed.</p>
       <button type="button" onClick={onCancel}>Back to rules</button></section>;
   }
@@ -228,12 +232,12 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
       <section className="rs7-section rs16-builder-section" ref={node=>{sections.current.scope=node;}} tabIndex={-1}>
         <BuilderHeading number="02" title="Data and sellers" description="Select the authorized source, seller scope and reporting period."/>
         <div className="rs7-grid">
-          <label>Data source<select value={form.source} onChange={e=>switchSource(e.target.value)}>
+          <label>Data source<select aria-label="Data source" value={form.source} onChange={e=>switchSource(e.target.value)}>
             {compatibleSources.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
           </select></label>
         </div>
-        {source.componentSources && <p className="rs7-note"><strong>Combined data:</strong> Conditions use the same catalog product. The catalog is current; report dates apply only to the secondary data. Combined rules currently record matches only.</p>}
-        {!source.componentSources && form.action !== 'REPORT' && schema.sources.some(item => item.componentSources) && <p className="rs7-note">Choose Record matching products to use combined data sources.</p>}
+        {source.componentSources && <p className="rs7-note"><strong>Combined data:</strong> Conditions use the same catalog product. The catalog is current; report dates apply only to the secondary data. {source.actions?.includes('CREATE_TASK')?' Supports reports and approved management tasks.':' Combined rules currently record matches only.'}</p>}
+        {!source.componentSources && form.action !== 'REPORT' && schema.sources.some(item => item.componentSources && !item.actions?.includes(form.action)) && <p className="rs7-note">Only data sources compatible with the chosen action are shown.</p>}
         {source.description && <details className="rs7-source-help"><summary>About this data</summary><p>{source.description}</p></details>}
         {form.action === 'CREATE_TASK' && <label>Seller scope<select value={form.sellerScope}
           onChange={event=>change({sellerScope:event.target.value})}>
@@ -267,8 +271,9 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
         <div className="rs16-action-summary"><strong>{actionLabel[form.action]}</strong><span>Runs against the published rule version</span></div>
         {form.action === 'REPORT' && <p>Matching products are recorded in run history. No employee tasks or notifications are created.</p>}
         {form.action === 'CREATE_TASK' && <>
-          <RuleOptionPicker label="Task template" choose="Choose task template" noun="template" collection="templates"
-            load={api.templates} selected={selectedTemplate} onChange={ids=>change({templateVersionId:ids[0] || ''})} onDenied={optionAccessError}/>
+          <RuleOptionPicker key={templateSource||'all-task-templates'} label="Task template" choose="Choose task template" noun="template" collection="templates"
+            load={loadTemplates} selected={selectedTemplate} onChange={ids=>change({templateVersionId:ids[0] || ''})} onDenied={optionAccessError}/>
+          {source.taskProfiles&&<p>Combined sources use published seller-scoped management request templates. Specialized recovery workflows are not available for this source yet.</p>}
           <p>Preview matches to see who can work on and review tasks for each seller.</p>
           {schema.alertAction && <label className="rs15-alert-option"><input type="checkbox" checked={form.notifyOnMatch}
             onChange={event=>change({notifyOnMatch:event.target.checked})}/> Also send an in-app alert to the run owner</label>}
