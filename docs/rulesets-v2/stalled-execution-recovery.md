@@ -1,5 +1,7 @@
 # Rulesets stalled execution recovery
 
+For a reported run, [reconcile committed tasks and retry state](run-reconciliation.md) before taking recovery action.
+
 The run history records a durable claim before the transaction creates tasks and stores evidence. Nothing is visible until the final transaction commits. A RUNNING row alone is not a live heartbeat. Existing manual claims have a 120-second lease and three attempts; interrupted processes previously left claims indefinitely until an explicit replay.
 
 - Rule claims and execution use a dedicated primary SQL pool (two connections per API process, 25-second query timeout, 5-second lock wait). A 95-second cooperative execution budget cancels an active request and waits for SQL settlement before rollback; it never races or misreports commit acknowledgement. Task writes remain atomic.
