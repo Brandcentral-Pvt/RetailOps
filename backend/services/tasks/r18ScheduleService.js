@@ -47,7 +47,7 @@ function makeSchedules(deps){
   if(!p)throw invalid('Unknown workflow profile.');
   return p;
  }
- const portfolio=portfolioRules.makePortfolioSchedules({db,sql,security,access,administrator,readVersion,readCalendar,activeProfile,adapter,runtime,clock});
+ const portfolio=portfolioRules.makePortfolioSchedules({db,sql,security,access,administrator,readVersion,readCalendar,activeProfile,adapter,runtime,clock,schema});
  function activeProfile(profile){if(env[profile.flag]!=='true')throw conflict('Specialist workflow is disabled.');}
  function gate(){if(!isEnabled())throw error('TASKS_R18_DISABLED','Recurring dispatch is disabled.',409);}
  async function schema(tx){
