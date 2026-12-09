@@ -72,6 +72,7 @@ function condition(node, fields, depth, state) {
 function normalize(raw) {
   const source = byKey.get(raw?.source);
   if (!source || !actions.includes(raw.action)) throw invalid('Unsupported source or action.');
+  if (source.actions && !source.actions.includes(raw.action)) throw invalid('This combined source currently supports report rules only.');
   const keys = ['name', 'source', 'condition', 'action'];
   if (source.temporal === 'window') keys.push('window');
   if (source.temporal === 'snapshot') keys.push('snapshot');

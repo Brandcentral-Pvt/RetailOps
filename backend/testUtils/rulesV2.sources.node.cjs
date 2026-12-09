@@ -86,8 +86,8 @@ test('schema lists only authorized data sources and keeps SQL private', async ()
   const limited = await serviceFixture().service.schema({ actorId: 'u' });
   assert.deepEqual(limited.sources.map(s => s.key), ['AMAZON_CATALOG', 'LISTING_QUALITY']);
   const admin = await serviceFixture({ permissions: ['*'] }).service.schema({ actorId: 'u' });
-  assert.equal(admin.sources.length, 6);
-  assert.equal(new Set(sources.map(source => source.key)).size, 6);
+  assert.equal(admin.sources.length, 9);
+  assert.equal(new Set(sources.map(source => source.key)).size, 9);
   assert.equal(admin.sources.some(s => 'query' in s), false);
   assert.deepEqual(admin.sources.find(s => s.key === gms.source).window.days, [1, 90]);
   for (const source of sources) assert.ok(Object.keys(source.fields).length);
@@ -193,5 +193,38 @@ test('extra daily metrics expose validated period totals and their comparison fi
     assert.equal(byKey.get(source).fields[field].type,'number');
     assert.equal(normalize({...stock,action:'SEND_ALERT',source,window:{days:7},
       condition:{field,operator:'gt',value:5}}).condition.field,field);
+  }
+});
+
+test('combined report sources require each component grant and keep existing sources independent',async()=>{
+  const cases=[
+    ['CATALOG_INVENTORY','PUBLISHED_INVENTORY','inventoryreport_view',{snapshot:{maxAgeDays:1}},'brandQuantity'],
+    ['CATALOG_GMS','GMS_SALES','gms_tracker_view',{window:{days:7}},'gmsOrderedUnits'],
+    ['CATALOG_ADS','AMAZON_ADS','adsreport_view',{window:{days:7}},'adsSpend']
+  ];
+  for(const [source,component,permission,dates,field] of cases){
+    const input={...stock,source,sellerIds:['s1'],...dates,condition:{mode:'ALL',children:[stock.condition,{field,operator:'gt',value:0}]}};
+    const denied=serviceFixture();
+    const before=await denied.service.schema({actorId:'u'});
+    assert.equal(before.sources.some(s=>s.key===source),false);
+    await assert.rejects(denied.service.preview({actorId:'u',input}),{status:403});
+    assert.equal(denied.queries.some(q=>/SELECT TOP \((500|50001)\)/.test(q.statement)),false);
+    const permitted=serviceFixture({permissions:[...grants,permission],rows:[{catalogId:'c1',sellerId:'s1',asin:'B000000001',sku:'sku1',stock:0}],evidence:[{catalogId:'c1',[field]:2}]});
+    const available=await permitted.service.schema({actorId:'u'});
+    const combined=available.sources.find(s=>s.key===source);
+    assert.deepEqual(combined.componentSources,['AMAZON_CATALOG',component]);
+    assert.deepEqual(combined.actions,['REPORT']);
+    assert.equal(Object.hasOwn(combined,'query'),false);
+    assert.equal(available.sources.filter(s=>s.componentSources).length,1);
+    const cfg=normalize(input);
+    assert.deepEqual(decode({ConfigJson:JSON.stringify(cfg),Name:cfg.name,ConfigHash:hash(cfg)}),cfg);
+    const result=await permitted.service.preview({actorId:'u',input,coverage:'full'});
+    assert.equal(result.matched,1);
+    assert.deepEqual(result.componentSources,['AMAZON_CATALOG',component]);
+    assert.equal(result.catalogObservation,'CURRENT_STORED');
+    for(const action of ['CREATE_TASK','SEND_ALERT']){
+      assert.throws(()=>normalize({...input,action,...(action==='CREATE_TASK'?{task:{templateVersionId:'v1'}}:{})}),{status:400});
+    }
+    assert.throws(()=>normalize({...input,componentSources:['AMAZON_CATALOG',component]}),{status:400});
   }
 });

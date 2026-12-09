@@ -20,7 +20,7 @@ export default function MetricCatalog({sources,currentSource,onChoose}) {
     </div>
     <div className="rs16-metric-caption"><span>{groups.reduce((total,group)=>total+group.fields.length,0)} matching metrics</span>
       {(search||sourceFilter!=='ALL')&&<button type="button" className="rs7-link" onClick={()=>{setSearch('');setSourceFilter('ALL');}}>Clear metric filters</button>}</div>
-    <p>One source per rule. Changing source retains the previous source draft while this editor is open.</p>
+    <p>Select a single or combined data source. Changing source retains the previous source draft while this editor is open.</p>
     <div className="rs15-metric-list" role="region" aria-label="Available rule metrics" tabIndex={0}>
       {groups.length?groups.map(({source,fields})=><section key={source.key}>
         <h4>{source.label}{currentSource===source.key?' (selected)':''}<span>{fields.length}</span></h4>

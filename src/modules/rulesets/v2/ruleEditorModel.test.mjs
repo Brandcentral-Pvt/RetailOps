@@ -144,3 +144,17 @@ test('choosing metrics fills empty rows and preserves configured conditions',()=
   assert.deepEqual(second.children.map(child=>child.field),['stock','brand']);
   assert.equal(empty.children[0].field,'');
 });
+
+test('combined reporting source encodes catalog and secondary criteria without enabling side effects',()=>{
+  const combined={key:'CATALOG_GMS',temporal:'window',componentSources:['AMAZON_CATALOG','GMS_SALES'],actions:['REPORT'],
+    fields:{stock:schema.sources[0].fields.stock,units:schema.sources[1].fields.units}};
+  const available={...schema,sources:[...schema.sources,combined]};
+  const condition={mode:'ALL',children:[leaf,{field:'units',operator:'present'}]};
+  const model=form({source:combined.key,condition:conditionRow(condition),days:'7'});
+  const result=buildConfig(model,available,now);
+  assert.deepEqual(result,{...existing,source:combined.key,condition,window:{days:7}});
+  assert.deepEqual(buildConfig(initialForm(available,result),available,now),result);
+  assert.throws(()=>buildConfig({...model,action:'CREATE_TASK',sellerScope:'SELECTED',templateVersionId:'v1'},available,now),/report rules only/);
+  assert.throws(()=>buildConfig({...model,action:'SEND_ALERT'},available,now),/report rules only/);
+  assert.throws(()=>buildConfig(model,schema,now),/available data source/);
+});

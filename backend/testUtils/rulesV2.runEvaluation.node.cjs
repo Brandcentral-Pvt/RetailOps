@@ -141,3 +141,33 @@ test('full preview evaluates beyond the quick sample and keeps exact per-seller 
   assert.equal(tx.calls.length,1);
   await assert.rejects(preview(transaction(Array.from({length:MAX+1},(_,i)=>catalogRow(i))),sql,stock,fixedTime,undefined,'full'),{code:'RULES_PORTFOLIO_LIMIT'});
 });
+
+test('combined sources preserve catalog and secondary evidence on the same pinned product',async()=>{
+  const config=normalize({name:'Stock with demand',source:'CATALOG_GMS',sellerIds:['s1'],action:'REPORT',window:{days:2},
+    condition:{mode:'ALL',children:[{field:'stock',operator:'eq',value:0},{field:'gmsOrderedUnits',operator:'gt',value:0}]}});
+  const rows=[catalogRow(1),catalogRow(2),catalogRow(3),{...catalogRow(4),stock:5}];
+  const evidence=[{catalogId:'c00002',gmsOrderedUnits:0},{catalogId:'c00001',gmsOrderedUnits:7}];
+  const tx=transaction(rows,evidence);
+  const run=await evaluateRun(tx,sql,config,fixedTime);
+  assert.deepEqual(run.items.map(i=>[i.verdict,i.evidence]),[
+    ['MATCHED',{stock:0,gmsOrderedUnits:7}],['UNMATCHED',{stock:0,gmsOrderedUnits:0}],
+    ['UNKNOWN',{stock:0,gmsOrderedUnits:null}],['UNMATCHED',{stock:5,gmsOrderedUnits:null}]]);
+  assert.equal(run.items[0].action,'REPORT');
+  assert.deepEqual(run.metadata.componentSources,['AMAZON_CATALOG','GMS_SALES']);
+  assert.equal(run.metadata.catalogObservation,'CURRENT_STORED');
+  assert.equal(run.metadata.liveProof,false);
+  assert.equal(tx.calls.length,2);
+  assert.match(tx.calls[0].statement,/AS stock/);
+  assert.doesNotMatch(tx.calls[0].statement,/AS buyBox/);
+  assert.deepEqual(JSON.parse(tx.calls[1].params.catalogIds),rows.map(row=>row.catalogId));
+  const p=await preview(transaction(rows,evidence),sql,config,fixedTime,undefined,'full');
+  for(const key of ['evaluated','matched','unmatched','unknown'])assert.equal(p[key],run[key]);
+  assert.deepEqual(p.sample.map(row=>row.catalogId),['c00001']);
+  const any=await evaluateRun(transaction(rows,evidence),sql,{...config,condition:{...config.condition,mode:'ANY'}},fixedTime);
+  assert.deepEqual(any.items.map(row=>row.verdict),['MATCHED','MATCHED','MATCHED','UNKNOWN']);
+  await assert.rejects(evaluateRun(transaction(rows,[evidence[0],evidence[0]]),sql,config,fixedTime),{code:'RULES_SOURCE_INTEGRITY'});
+  await assert.rejects(evaluateRun(transaction(rows,[{catalogId:'foreign',gmsOrderedUnits:8}]),sql,config,fixedTime),{code:'RULES_SOURCE_INTEGRITY'});
+  const noIO=transaction(rows,evidence);
+  await assert.rejects(evaluateRun(noIO,sql,{...config,action:'SEND_ALERT'},fixedTime),{status:400});
+  assert.equal(noIO.calls.length,0);
+});

@@ -47,10 +47,15 @@ async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields, pr
   const dates = resolveDates(config, now);
   const request = () => tx.request().input('ids', sql.NVarChar(sql.MAX), JSON.stringify(config.sellerIds));
   const isCatalog = adapter === catalog;
+  const hasCatalog = isCatalog || Boolean(adapter.catalogAnd);
+  const evidenceAdapter = adapter.catalogAnd ? byKey.get(adapter.catalogAnd) : adapter;
+  if (adapter.actions && !adapter.actions.includes(config.action)) {
+    throw Object.assign(new Error('This combined source currently supports report rules only.'), {status:400,code:'RULES_INVALID'});
+  }
   // The preview sample shows all catalog fields. A persisted run only needs its
   // condition fields, so a stock-only run can skip reading titles or classifying ownership.
   const columns = [identity];
-  if (isCatalog) {
+  if (hasCatalog) {
     for (const [field, expression] of Object.entries(catalogColumns)) {
       if (field === 'buyBox' && config.buyBox) continue;
       if (!requiredFields || requiredFields.has(field)) columns.push(expression + ' AS ' + field);
@@ -97,9 +102,9 @@ async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields, pr
     if (config.baselineVersionId) query.input('baselineVersionId', sql.VarChar(50), config.baselineVersionId);
     const evidence = await query.query(`${declarations.join('\n')}
 ;WITH eligible AS (SELECT ${identity} ${scope}
-      AND a.Id IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@catalogIds)))\n${adapter.query}`);
+      AND a.Id IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@catalogIds)))\n${evidenceAdapter.query}`);
     const seen = new Set();
-    const fields = Object.keys(adapter.fields);
+    const fields = Object.keys(evidenceAdapter.fields);
     for (const record of evidence.recordset) {
       const row = byId.get(record.catalogId);
       if (!row || seen.has(record.catalogId)) throw integrityError();
@@ -127,6 +132,7 @@ async function evaluatePortfolio(tx, sql, config, now, visit, requiredFields, pr
     evaluated: rows.length, matched, unmatched: rows.length - matched - unknown, unknown,
     metadata: { source: isCatalog ? 'STORED_CATALOG' : adapter.key,
       liveProof: false, temporal: adapter.temporal, timeZone: 'Asia/Kolkata', ...dates,
+      ...(adapter.catalogAnd && {componentSources:['AMAZON_CATALOG',adapter.catalogAnd],catalogObservation:'CURRENT_STORED'}),
       ...(config.buyBox && {evaluationScope:preview?'BUY_BOX_LOSSES':'BUY_BOX_LOSSES_AND_OPEN_INCIDENTS'}) },
   };
 }

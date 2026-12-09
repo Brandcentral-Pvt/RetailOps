@@ -14,7 +14,7 @@ test('RS02 SQL lifecycle, exact retry, stale revisions and immutable history',{s
   const migration=require('../migrations/149_rules_v2_lifecycle');await migration.up(pool);await migration.up(pool);
   const {makePersistence}=require('../services/tasks/corePersistence');
   const db=makePersistence({sql,getPool:async()=>pool});
-  const repo=require('../services/rulesV2/repository').makeRepository({sql,db,authorize:async(_tx,id,write)=>{if(id==='outsider'||(write&&id==='reader'))throw Object.assign(Error('Forbidden'),{status:403});return {Id:id,permissions:id==='admin'?['tasks_view','tasks_manage']:[]};},portfolio:async()=>{},allowedSources:user=>user.Id==='reader'?['AMAZON_CATALOG']:['AMAZON_CATALOG','GMS_SALES']});
+  const repo=require('../services/rulesV2/repository').makeRepository({sql,db,authorize:async(_tx,id,write)=>{if(id==='outsider'||(write&&id==='reader'))throw Object.assign(Error('Forbidden'),{status:403});return {Id:id,permissions:id==='admin'?['tasks_view','tasks_manage']:[]};},portfolio:async()=>{},allowedSources:user=>user.Id==='reader'?['AMAZON_CATALOG']:['AMAZON_CATALOG','GMS_SALES','CATALOG_GMS']});
   const config={name:'Stock rule',source:'AMAZON_CATALOG',sellerIds:['s1'],condition:{field:'stock',operator:'eq',value:0},action:'REPORT'};
   const create={actorId:'admin',kind:'CREATE',input:{requestId:'create',expectedRevision:0,config}};
   const initial=await repo.mutate(create);
@@ -78,6 +78,14 @@ test('RS02 SQL lifecycle, exact retry, stale revisions and immutable history',{s
   await pool.request().query("UPDATE dbo.Sellers SET Marketplace='amazon.in' WHERE Id='s1'");
   await assert.rejects(repo.list({actorId:'outsider'}),{status:403});
   await assert.rejects(repo.detail({actorId:'outsider',ruleId:initial.id}),{status:403});
+  const combined={...sales,name:'Restricted combined report',source:'CATALOG_GMS',condition:{mode:'ALL',children:[config.condition,sales.condition]}};
+  const combination=await repo.mutate({actorId:'admin',kind:'CREATE',input:{requestId:'rs19-combined',expectedRevision:0,config:combined}});
+  const combinedList=await repo.list({actorId:'admin',source:'CATALOG_GMS'});
+  assert.equal(combinedList.pagination.total,1);
+  assert.equal(combinedList.rules[0].id,combination.id);
+  assert.deepEqual((await repo.detail({actorId:'admin',ruleId:combination.id})).draft.config,combined);
+  assert.equal((await repo.list({actorId:'reader',source:'CATALOG_GMS'})).pagination.total,0);
+  assert.equal((await repo.list({actorId:'reader'})).summary.total,2);
   await assert.rejects(pool.request().query("UPDATE dbo.RulesV2Versions SET Name='tampered'"));
   await assert.rejects(pool.request().query('DELETE FROM dbo.RulesV2Audit'));
  }finally{if(pool)await pool.close();if(admin){await admin.request().query('ALTER DATABASE ['+database+'] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE ['+database+']');await admin.close();}}
