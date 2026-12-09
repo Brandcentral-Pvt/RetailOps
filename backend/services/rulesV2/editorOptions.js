@@ -34,7 +34,8 @@ function optionsQuery(query = {}) {
 function makeEditorOptions({ db, sql, authorize, taskAdmission }) {
   return async function listOptions({ actorId, kind, query }) {
     if (!['sellers', 'templates', 'baselines'].includes(kind)) throw invalid('Unknown option list.');
-    const {source,baselineVersionId,...filters}=query||{};
+    const {source,baselineVersionId,scope,...filters}=query||{};
+    if(scope!==undefined&&(kind!=='templates'||scope!=='ALL_ASSIGNED'))throw invalid('Unsupported automation template scope.');
     if(baselineVersionId!==undefined && (kind!=='templates'||source!=='ACCOUNTING_PRICING'))throw invalid('Unsupported pricing template filter.');
     if(baselineVersionId!==undefined)id(baselineVersionId);
     if(source!==undefined && (kind!=='templates'||typeof source!=='string'||!byKey.has(source))) throw invalid('Unsupported option source.');
@@ -47,7 +48,7 @@ function makeEditorOptions({ db, sql, authorize, taskAdmission }) {
           for(const capability of selected.capabilities) assertCapability(user,capability);
           if(selected.actions&&!selected.actions.includes('CREATE_TASK')) throw invalid('This source does not support employee tasks.');
         }
-        return taskAdmission.listTemplates(tx, { actorId: user.Id, ...options,
+        return taskAdmission.listTemplates(tx, { actorId: user.Id, ...options,...(scope&&{scope}),
           ...(selected && {profileKeys:workflow.profilesForSource(selected.key), ...(selected.key==='ACCOUNTING_PRICING'&&{baselineVersionId:baselineVersionId??null})}) });
       }
 

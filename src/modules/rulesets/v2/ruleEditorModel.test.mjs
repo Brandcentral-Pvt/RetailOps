@@ -187,3 +187,12 @@ test('metric operand mode round trips without leaking UI-only fields or fixed th
   const fixed=buildConfig({...model,condition:conditionRow({field:'units',operator:'gt',value:0})},available,now);
   assert.deepEqual(fixed.condition,{field:'units',operator:'gt',value:0});
 });
+
+test('portfolio-only schema never serializes selected sellers for a new task draft',()=>{
+ const available={...schema,taskAction:{sellerScopes:['ALL_ASSIGNED']}};
+ const model=form({action:'CREATE_TASK',sellerScope:'SELECTED',sellerIds:['A'],templateVersionId:'v1'});
+ const saved=buildConfig(model,available,now);
+ assert.equal(saved.sellerScope,'ALL_ASSIGNED');
+ assert.equal(Object.hasOwn(saved,'sellerIds'),false);
+ assert.deepEqual(buildConfig(form(),available,now),existing);
+});

@@ -41,17 +41,17 @@ function* taskBatches(groups,limits={items:BATCH_SIZE,sellers:MAX_SELLERS}) {
 
 function makeRuleTasks({ admission, incidents }) {
   const plans = new WeakMap();
-  async function prepare(tx, actorId, config) {
+  async function prepare(tx, actorId, config, options) {
     if (config.action !== 'CREATE_TASK') return;
     await incidents.ready(tx);
-    const prepared=await admission.prepare(tx, actorId, config.task.templateVersionId);
+    const prepared=await admission.prepare(tx, actorId, config.task.templateVersionId,options);
     if(config.source)workflow.assertProfile(config,prepared);
     return prepared;
   }
 
-  async function planAssigned(tx, { actorId, config }) {
+  async function planAssigned(tx, { actorId, config, requireSellerOwner=false }) {
     if (config.action !== 'CREATE_TASK' || config.sellerScope !== 'ALL_ASSIGNED') throw inconsistent();
-    const prepared = await prepare(tx, actorId, config);
+    const prepared = await prepare(tx, actorId, config, {requireSellerOwner});
     const { sellers } = await measure('routing',()=>admission.planRouting(tx, {
       actorId, versionId: config.task.templateVersionId, sellerIds: config.sellerIds, prepared,
     }));

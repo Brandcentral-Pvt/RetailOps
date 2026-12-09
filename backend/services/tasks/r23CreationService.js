@@ -91,10 +91,12 @@ function makeCreation(deps){
   }
   return {row,definition,profile};
  }
- async function listInTransaction(tx, { actorId, page = 1, limit = 25, search = '', ids = null, profileKeys = null, baselineVersionId = undefined }, forRules = false) {
+ async function listInTransaction(tx, { actorId, page = 1, limit = 25, search = '', ids = null, profileKeys = null, baselineVersionId = undefined, scope = undefined }, forRules = false) {
   const { skip } = pagination(page, limit);
   if (typeof search !== 'string' || search.length > 100) throw invalid('Invalid template search.');
   const user = await manager(tx, actorId);
+  if(scope!==undefined&&scope!=='ALL_ASSIGNED')throw invalid('Unsupported workflow template scope.');
+  if(scope==='ALL_ASSIGNED'){assertCapability(user,'rules_view');assertCapability(user,'rules_manage');}
   const keys = profiles.filter(profile =>
     env[profile.flag] === 'true' && profile.permissions.every(key => grant(user, key))
     && (!forRules || (ruleProfiles.includes(profile.profileKey) && (profileKeys===null || profileKeys.includes(profile.profileKey))))).map(profile => profile.profileKey);
@@ -115,6 +117,7 @@ function makeCreation(deps){
         OR JSON_VALUE(v.DefinitionJson, '$.policy.review.routing') = 'SUPERVISOR')
       AND v.ProfileKey IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@profiles))
       AND (@search = '' OR CHARINDEX(@search, t.Name) > 0 OR CHARINDEX(@search, JSON_VALUE(v.DefinitionJson, '$.name')) > 0)`;
+  if(scope==='ALL_ASSIGNED')from += " AND JSON_VALUE(v.DefinitionJson,'$.policy.assignment.strategy')='SELLER_OWNER' AND JSON_VALUE(v.DefinitionJson,'$.policy.review.routing')='SUPERVISOR' AND EXISTS(SELECT 1 FROM dbo.PemsTaskBusinessCalendars c WHERE c.Id=JSON_VALUE(v.DefinitionJson,'$.policy.schedule.calendarId') COLLATE Latin1_General_100_BIN2 AND JSON_VALUE(c.DefinitionJson,'$.timeZone')=JSON_VALUE(v.DefinitionJson,'$.policy.schedule.timeZone') COLLATE Latin1_General_100_BIN2)";
   if (forRules) {
     request.input('ids', sql.NVarChar(sql.MAX), ids === null ? null : JSON.stringify(ids));
     if(baselineVersionId!==undefined) {

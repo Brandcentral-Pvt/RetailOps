@@ -27,6 +27,13 @@ function issueRule(tx,scope,atUtc){
  const context=Object.freeze({tx,kind:'RULE',requestId,atUtc,occurrenceKey:'rule:'+requestId,catalog,sellerIds,employeeGrouped:scope.sellerIds!==undefined});
  issued.add(context);return context;
 }
+function issuePortfolio(tx,{runId,assigneeId,reviewerId,sellerIds,atUtc}){
+ if(!tx||typeof tx.request!=='function'||!Array.isArray(sellerIds)||!sellerIds.length||sellerIds.length>20||new Set(sellerIds).size!==sellerIds.length)throw invalid('Exact internal portfolio batch required.');
+ const scope=Object.freeze([...sellerIds].sort());
+ const requestId=PREFIX+createHash('sha256').update(JSON.stringify([runId,assigneeId,reviewerId,scope])).digest('hex').slice(0,40);
+ const context=Object.freeze({tx,kind:'PORTFOLIO',atUtc,requestId,occurrenceKey:'portfolio:'+requestId,sellerIds:scope,employeeGrouped:true});
+ issued.add(context);return context;
+}
 function assertAdmissionContext(context,requestId,sellerIds){
  if(context===null||context===undefined){
   if(typeof requestId==='string'&&requestId.startsWith(PREFIX))throw invalid('This request identity is reserved for recurring dispatch.');
@@ -34,9 +41,9 @@ function assertAdmissionContext(context,requestId,sellerIds){
   return;
  }
  if(!issued.has(context)||context.requestId!==requestId)throw invalid('Invalid internal recurrence admission.');
- if(context.kind==='RULE' && sellerIds!==undefined && (!Array.isArray(sellerIds) ||
+ if(['RULE','PORTFOLIO'].includes(context.kind) && sellerIds!==undefined && (!Array.isArray(sellerIds) ||
     sellerIds.length!==context.sellerIds.length || [...sellerIds].sort().some((id,i)=>id!==context.sellerIds[i]))) {
    throw invalid('Rule assignment sellers must match the pinned catalog.');
  }
 }
-module.exports={issue,issueManual,issueRule,assertAdmissionContext,requestIdentity};
+module.exports={issue,issueManual,issueRule,issuePortfolio,assertAdmissionContext,requestIdentity};

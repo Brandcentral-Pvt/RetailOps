@@ -40,6 +40,7 @@ test('SQL picks an effective in-scope price available by the India cutoff', {
           ('p1','{"baselineSource":"ACCOUNTING_CENTRAL","currency":"INR","taxBasis":"INCLUSIVE","unitBasis":"EACH"}'),
           ('p2','{"baselineSource":"ACCOUNTING_CENTRAL","currency":"INR","taxBasis":"INCLUSIVE","unitBasis":"EACH"}');
         CREATE TABLE #prices (
+          Id int IDENTITY(1,1) PRIMARY KEY,
           VersionId varchar(50), SellerId varchar(50), CatalogId varchar(50), AsinCode nvarchar(100),
           Marketplace varchar(50), EffectiveAtUtc datetime2, CreatedAtUtc datetime2,
           ApprovedPaise bigint, Currency varchar(3), TaxBasis varchar(12), UnitBasis varchar(8),
@@ -66,6 +67,7 @@ test('SQL picks an effective in-scope price available by the India cutoff', {
     assert.deepEqual(result.recordset.map(row => [row.catalogId, row.approvedPaise, row.approvedVersion]), [
       ['c1', 0, 'approved'], ['c3', 999999999999, 'inclusive boundary'],
     ]);
+    assert.deepEqual(result.recordset.map(row=>row.approvedBaselineId),[2,10]);
     assert.equal(result.recordset[0].effectiveOn, '2020-01-10');
     assert.equal(result.recordset[1].effectiveOn, '2020-01-08');
     assert.equal(result.recordset[1].importedOn, '2020-01-07');

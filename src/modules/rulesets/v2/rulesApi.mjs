@@ -33,8 +33,8 @@ export function makeRulesApi({ baseUrl = '/api', fetcher = (...args) => fetch(..
   }
   const post = (path, body, options) => request(path, { ...options, method: 'POST', body });
   const page = (path, params, options) => request(withQuery(path, params), options);
-  const optionsFor = kind => ({ signal, ids, search, page: number = 1, limit = 25, source, baselineVersionId } = {}) =>
-    page(root + '/options/' + kind, { ids, search, page: number, limit, ...(kind==='templates'&&source!==undefined&&{source}), ...(kind==='templates'&&source==='ACCOUNTING_PRICING'&&baselineVersionId&&{baselineVersionId}) }, { signal });
+  const optionsFor = kind => ({ signal, ids, search, page: number = 1, limit = 25, source, baselineVersionId, scope } = {}) =>
+    page(root + '/options/' + kind, { ids, search, page: number, limit, ...(kind==='templates'&&source!==undefined&&{source}),...(kind==='templates'&&scope&&{scope}), ...(kind==='templates'&&source==='ACCOUNTING_PRICING'&&baselineVersionId&&{baselineVersionId}) }, { signal });
   return {
     schema: options => request(root + '/schema', options),
     list: (params, options) => page(rules, params, options),

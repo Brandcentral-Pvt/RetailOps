@@ -21,7 +21,7 @@ const names = [
   '141_tasks_activity_updates', '142_tasks_guided_results', '143_tasks_private_evidence',
   '144_tasks_scope_routing', '145_tasks_attention', '149_rules_v2_lifecycle', '150_rules_v2_execution',
   '151_rules_v2_tasks', '152_rules_v2_dispatch', '153_rules_v2_legacy_cutover',
-  '154_seller_task_owner','155_rules_v2_ongoing_dispatch','156_rules_v2_alert_actions','157_rules_v2_run_capacity','158_tasks_r18_ongoing_rules',
+  '154_seller_task_owner','155_rules_v2_ongoing_dispatch','156_rules_v2_alert_actions','157_rules_v2_run_capacity','158_tasks_r18_ongoing_rules','159_tasks_r18_all_seller_rules',
 ];
 
 function definition(calendarId) {
@@ -655,6 +655,61 @@ async function verifyOngoingWorkflow({deps,draft,calendar,query,permissions}){
   assert.equal((await query("SELECT COUNT(*) n FROM dbo.PemsTaskOccurrenceIdentities WHERE OccurrenceKey LIKE 'schedule:%'")).recordset[0].n,0);
 }
 
+async function verifyAllSellerWorkflow({deps,draft,calendar,query,rules,priceVersion}){
+ const {makeSchedules}=require('../services/tasks/r18ScheduleService');
+ const {localDate,addDays}=require('../services/tasks/r18SchedulePolicy');
+ let time=new Date();
+ const schedules=makeSchedules({...deps,clock:()=>time,isEnabled:()=>true});
+ const manager={actorId:'admin'};
+ const input={sellerScope:'ALL_ASSIGNED',versionId:draft.id,calendarId:calendar.id,calendarRevision:calendar.revision,
+   frequency:'DAILY',localTime:'10:00',weekdays:null,monthDay:null,startDate:addDays(localDate(time,'Asia/Kolkata'),1),
+   graceMinutes:60,reason:'Reviewed all seller workflow',taskRule:{name:'All seller management workflow',trigger:'SCHEDULED'}};
+ assert.equal((await schedules.status(manager)).portfolioSupported,true);
+ const product={name:'All-seller authoring',source:'AMAZON_CATALOG',action:'CREATE_TASK',condition:{field:'stock',operator:'eq',value:0},task:{templateVersionId:draft.id}};
+ await assert.rejects(rules.mutate({...manager,kind:'CREATE',authoring:true,input:{requestId:'rs201-selected-denied',expectedRevision:0,config:{...product,sellerIds:['s1']}}}),{status:400});
+ await assert.rejects(rules.preview({...manager,authoring:true,input:{...product,source:'ACCOUNTING_PRICING',sellerScope:'ALL_ASSIGNED',baselineVersionId:priceVersion.id,snapshot:{maxAgeDays:3},condition:{field:'approvedPaise',operator:'gt',value:0},task:{templateVersionId:priceVersion.id}}}),{code:'RULES_TASK_TEMPLATE_UNAVAILABLE'});
+ const filtered=await rules.listOptions({...manager,kind:'templates',query:{scope:'ALL_ASSIGNED',source:'ACCOUNTING_PRICING',baselineVersionId:priceVersion.id}});
+ assert.ok(!filtered.templates.some(t=>t.id===priceVersion.id));
+ const p=await schedules.preview({...manager,input});
+ assert.equal(p.sellerScope,'ALL_ASSIGNED');assert.equal(Object.hasOwn(p.config,'sellerIds'),false);assert.equal(Object.hasOwn(p.config,'assigneeId'),false);
+ await assert.rejects(schedules.preview({...manager,input:{...input,sellerIds:['s1']}}),{status:400});
+ await assert.rejects(schedules.preview({actorId:'worker',input}),{status:403});
+ const plan=await schedules.create({...manager,input:p.config,previewHash:p.previewHash,requestId:'rs201-all-seller',expectedRevision:0});
+ assert.equal((await schedules.create({...manager,input:p.config,previewHash:p.previewHash,requestId:'rs201-all-seller',expectedRevision:0})).id,plan.id);
+ assert.ok((await schedules.list({...manager,scope:'ALL_ASSIGNED'})).plans.some(r=>r.id===plan.id));
+ await assert.rejects(schedules.preview({...manager,input}),{status:409});
+ // Added AFTER approval: no selection or reapproval is needed.
+ await query("INSERT dbo.Sellers VALUES('rs201-new','New seller','amazon.in',1),('rs201-unowned','Unowned seller','amazon.in',1);INSERT dbo.UserSellers VALUES('peer','rs201-new')");
+ time=new Date(p.slots[0].atUtc);
+ assert.equal((await schedules.runPortfolioOnce()).planned,true);
+ for(let i=0;i<40;i++){const x=await schedules.runPortfolioOnce();if(!x.processed)break;}
+ let detail=await schedules.detail({...manager,planId:plan.id});
+ const first=detail.slots[0];
+ assert.equal(first.state,'COMPLETE');
+ assert.equal(detail.workPagination.total,p.sellerCount+2);
+ const work=Object.fromEntries(detail.work.map(s=>[s.sellerId,s]));
+ assert.equal(work.s1.state,'ASSIGNED');assert.equal(work.s2.state,'ASSIGNED');assert.equal(work.s1.taskId,work.s2.taskId);
+ assert.equal(work['rs201-new'].state,'ASSIGNED');assert.equal(work['rs201-new'].taskId,work.s3.taskId);
+ assert.equal(work['rs201-unowned'].state,'BLOCKED');assert.equal(work['rs201-unowned'].taskId,null);
+ assert.ok(!work.paused&&!work.ajio);
+ assert.equal((await schedules.runPortfolioOnce()).processed,false);
+ // Current ownership changes between occurrences, never between approvals.
+ await query("DELETE dbo.UserSellers WHERE UserId='peer' AND SellerId='rs201-new';INSERT dbo.UserSellers VALUES('worker','rs201-new')");
+ time=new Date(p.slots[1].atUtc);
+ assert.equal((await schedules.runPortfolioOnce()).planned,true);
+ for(let i=0;i<40;i++){const x=await schedules.runPortfolioOnce();if(!x.processed)break;}
+ detail=await schedules.detail({...manager,planId:plan.id});
+ assert.equal(detail.slots.length,2);
+ const second=Object.fromEntries(detail.work.map(s=>[s.sellerId,s]));
+ assert.equal(second['rs201-new'].taskId,second.s1.taskId);
+ assert.notEqual(second['rs201-new'].taskId,work['rs201-new'].taskId);
+ assert.equal((await schedules.detail({...manager,planId:plan.id,runId:first.id})).work.find(s=>s.sellerId==='rs201-new').taskId,work['rs201-new'].taskId);
+ await schedules.stop({...manager,planId:plan.id,requestId:'rs201-stop',expectedRevision:0,reason:'Stop all seller workflow'});
+ time=new Date(p.slots[2].atUtc);
+ assert.equal((await schedules.runPortfolioOnce()).processed,false);
+ assert.equal((await schedules.detail({...manager,planId:plan.id})).state,'STOPPED');
+}
+
 test('manual and scheduled rules create exact catalog tasks for selected sellers and current employee groups', {
   skip: process.env.ADS_SQL_SMOKE !== '1', timeout: 240000,
 }, async () => {
@@ -885,6 +940,7 @@ test('manual and scheduled rules create exact catalog tasks for selected sellers
       await verifyCombinedTasks({rules,query,draft,activeRule,tasks,permissions,schedule,workspace,pool,sql});
       await verifySpecialistRules({rules,deps,studio,calendar,priceVersion,activeRule,query,pool,sql,workspace});
       await verifyOngoingWorkflow({deps,draft,calendar,query,permissions});
+      await verifyAllSellerWorkflow({deps,draft,calendar,query,rules,priceVersion});
     }
     if(process.env.RULES_LARGE_SQL_SMOKE==='1'){
       const executionPool=await new sql.ConnectionPool({...config,database,requestTimeout:25000,pool:{min:0,max:2,acquireTimeoutMillis:5000}}).connect();

@@ -24,7 +24,7 @@ const run=fn=>async(req,res)=>{
   }
   return res.status(status).json({success:false,code:known?e.code:'TASKS_R23_UNAVAILABLE',error:status===500?'Task creation is unavailable.':e.message});}
 };
-router.get('/templates',view,manage,run((req,actorId)=>{const q=allowed(req.query||{},['page','limit','search']);return svc.list({actorId,page:q.page?boundedPage(q.page,100000):1,limit:q.limit?boundedPage(q.limit,100):25,search:q.search||''});}));
+router.get('/templates',view,manage,run((req,actorId)=>{const q=allowed(req.query||{},['page','limit','search','scope']);return svc.list({actorId,page:q.page?boundedPage(q.page,100000):1,limit:q.limit?boundedPage(q.limit,100):25,search:q.search||'',...(q.scope!==undefined&&{scope:q.scope})});}));
 router.get('/routing',view,manage,run((req,actorId)=>{const q=allowed(req.query||{},['sellerIds','versionId','teamId']);return svc.routing({actorId,sellerIds:q.sellerIds,versionId:q.versionId||null,teamId:q.teamId||null});}));
 router.post('/create',view,manage,run((req,actorId)=>{const b=allowed(req.body,['requestId','expectedRevision','mode','versionId','sellerIds','teamId','assigneeId','reviewerId','dueAtUtc','custom','extras']);return svc.create({actorId,...b});}));
 module.exports=router;

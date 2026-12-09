@@ -42,7 +42,7 @@ async function occurrence(tx, sql, templateId, assigneeId, current) {
 function makeRuleAdmission({ sql, manager, version, getCalendar, runtime, routes, engine, clock = () => new Date() }) {
   const preparedVersions = new WeakMap();
 
-  async function prepare(tx, actorId, versionId) {
+  async function prepare(tx, actorId, versionId, {requireSellerOwner=false}={}) {
     id(versionId);
     const user = await manager(tx, actorId);
     let target;
@@ -54,6 +54,7 @@ function makeRuleAdmission({ sql, manager, version, getCalendar, runtime, routes
     if (!PROFILES.includes(profile.profileKey) || internal(definition.policy)) {
       throw unavailable('Choose a published seller-scoped workflow compatible with product-based rules.');
     }
+    if(requireSellerOwner&&(definition.policy.assignment?.strategy!=='SELLER_OWNER'||definition.policy.review?.routing!=='SUPERVISOR'))throw unavailable('Publish a seller-owner template with supervisor review for all-seller automation.');
     if (!profile.permissions.every(permission => grant(user, permission))) throw forbidden();
     const calendarId = definition.policy.schedule.calendarId;
     if (!calendarId) throw unavailable('The published template needs a business calendar for its deadline.');

@@ -224,7 +224,7 @@ function makePerformanceR12({sql,getPool,resolveAccessProfile,security,explicitS
  }
  async function assign({actorId,versionId,requestId,expectedRevision,
    assigneeId,reviewerId,sellerIds:chosen,dueAtUtc}, scheduled=null){
-    assertAdmissionContext(scheduled,requestId);
+    assertAdmissionContext(scheduled,requestId,chosen);
    const cmd=contracts.command({requestId,expectedRevision});
    if(expectedRevision!==0)throw invalid('New Performance assignments start at revision zero.');
    versionId=contracts.id(versionId);
@@ -330,8 +330,8 @@ function makePerformanceR12({sql,getPool,resolveAccessProfile,security,explicitS
      return db.putReceipt(tx,'R12_ASSIGN',v.TemplateId,manager.Id,cmd,receipt.payloadHash,{
        id:taskId,status:'ASSIGNED',profileKey:d.profileKey,versionId:v.Id,revision,
        sellers:chosen.length
-     }, scheduled?.tx);
-   });
+     });
+   }, scheduled?.tx);
  }
 
 

@@ -54,7 +54,7 @@ function makeService({ sql, getPool, getRulesExecutionPool, getTaskWorkspaceRead
         ...(canReadAlerts && { alertAction: { channel:'IN_APP', recipient:'RUN_ACTOR', frequency:'PER_MATCHING_RUN' } }),
         ...(canDispatch ? { automaticDispatch: { enabled: dispatchEnabled(), kinds: ['SCHEDULE','POST_SYNC'],
           postSyncSource: 'AMAZON_CATALOG', postSyncSellerLimit: 1, maxCalendarDays: 90 } } : {}),
-        ...(canConfigure ? { taskAction: { templateVersionId: 'required', profiles: PROFILES, workflowCompatibility: available.map(source=>({source:source.key,profiles:workflow.workflowMatrix(source.key)})), maxItemsPerTask: BATCH_SIZE, sellerScopes: ['SELECTED', 'ALL_ASSIGNED'] } } : {}),
+        ...(canConfigure ? { taskAction: { templateVersionId: 'required', profiles: PROFILES, workflowCompatibility: available.map(source=>({source:source.key,profiles:workflow.workflowMatrix(source.key)})), maxItemsPerTask: BATCH_SIZE, sellerScopes: ['ALL_ASSIGNED'] } } : {}),
         limits: { sellers: 100, rows: catalog.MAX, sample: catalog.SAMPLE } };
     });
   }
@@ -77,19 +77,22 @@ function makeService({ sql, getPool, getRulesExecutionPool, getTaskWorkspaceRead
     access.assertPortfolio(user, sellers, { active });
   }
 
-  async function definitionPortfolio(tx, user, config, active) {
+  async function definitionPortfolio(tx, user, config, active, {authoring=false}={}) {
     await portfolio(tx, user, config, active);
     if (active && sendsAlert(config)) await ruleAlerts.ready(tx);
-    if (active && config.action === 'CREATE_TASK') return ruleTasks.prepare(tx, user.Id, config);
+    if (active && config.action === 'CREATE_TASK') {
+      if(authoring&&config.sellerScope!=='ALL_ASSIGNED')throw contract.invalid('Automatic task rules apply to all assigned sellers.');
+      return ruleTasks.prepare(tx, user.Id, config,{requireSellerOwner:authoring});
+    }
   }
 
-  async function planAssigned(tx, user, config) {
+  async function planAssigned(tx, user, config, {authoring=false}={}) {
     assertCapability(user, 'rules_manage');
     const request = tx.request();
     const where = security.bindScope(request, sql, user, { marketplace: 'amazon.in', status: 'Active' }, 's');
     const { recordset } = await request.query(`SELECT s.Id FROM dbo.Sellers s WITH(HOLDLOCK) ${where} ORDER BY s.Id`);
     const sellerIds = recordset.map(row => row.Id);
-    let plan = await ruleTasks.planAssigned(tx, { actorId: user.Id, config: { ...config, sellerIds } });
+    let plan = await ruleTasks.planAssigned(tx, { actorId: user.Id, config: { ...config, sellerIds },requireSellerOwner:authoring });
     if (plan.prepared.profileKey === 'BUY_BOX_RECOVERY') plan = await require('./buyBoxPortfolio').applyMerchantPolicy(tx, sql, plan);
     return { ...plan, scopeSellerIds: sellerIds };
   }
@@ -100,14 +103,15 @@ function makeService({ sql, getPool, getRulesExecutionPool, getTaskWorkspaceRead
     return require('./buyBoxPortfolio').selectedMerchantPolicy(tx,sql,version,config.sellerIds);
   }
 
-  async function preview({ actorId, input, coverage='sample' }) {
+  async function preview({ actorId, input, coverage='sample',authoring=false }) {
     if (!['sample','full'].includes(coverage)) throw contract.invalid('Choose sample or full preview.');
     const config = contract.normalize(input);
+    if(authoring&&config.action==='CREATE_TASK'&&config.sellerScope!=='ALL_ASSIGNED')throw contract.invalid('Automatic task rules apply to all assigned sellers.');
     return db.transaction(async tx => {
       const user = await authorize(tx, actorId, false);
       await portfolio(tx, user, config, true);
       if (config.sellerScope === 'ALL_ASSIGNED') {
-        const plan = await planAssigned(tx, user, config);
+        const plan = await planAssigned(tx, user, config,{authoring});
         const matches = new Map();
         const result = await catalog.preview(tx, sql, { ...config, sellerIds: plan.sellerIds, buyBox: plan.buyBox }, Date.now(), matches, coverage);
         const groups = new Map();

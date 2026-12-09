@@ -217,7 +217,7 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
  }
  async function assign({actorId,versionId,requestId,expectedRevision,
    assigneeId,reviewerId,sellerIds:chosen,dueAtUtc}, scheduled=null){
-    assertAdmissionContext(scheduled,requestId);
+    assertAdmissionContext(scheduled,requestId,chosen);
    const cmd=contracts.command({requestId,expectedRevision});
    if(expectedRevision!==0)throw invalid('New PO assignments start at revision zero.');
    versionId=contracts.id(versionId);
@@ -323,8 +323,8 @@ function makePoR10({sql,getPool,resolveAccessProfile,security,explicitSeller,
      return db.putReceipt(tx,'R10_ASSIGN',v.TemplateId,manager.Id,cmd,receipt.payloadHash,{
        id:taskId,status:'ASSIGNED',profileKey:d.profileKey,versionId:v.Id,revision,
        sellers:chosen.length
-     }, scheduled?.tx);
-   });
+     });
+   }, scheduled?.tx);
  }
 
 
