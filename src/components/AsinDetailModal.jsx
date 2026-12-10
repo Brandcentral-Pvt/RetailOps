@@ -659,7 +659,7 @@ const AsinDetailModal = ({ asin, isOpen, onClose }) => {
                   try {
                     const parsed = JSON.parse(asin.bulletPointsText);
                     if (Array.isArray(parsed) && parsed.length > 0) return parsed.filter(b => typeof b === 'string' && b.trim().length > 0);
-                  } catch (e) { }
+                  } catch { /* Best-effort optional browser data may be unavailable. */ }
                   if (asin.bulletPointsText.includes('<li') || asin.bulletPointsText.includes('<span')) {
                     const tempDiv = document.createElement('div');
                     tempDiv.innerHTML = asin.bulletPointsText;

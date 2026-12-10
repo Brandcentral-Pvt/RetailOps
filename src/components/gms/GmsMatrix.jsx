@@ -2,7 +2,7 @@ import React,{useMemo,useState,useEffect,useRef} from 'react';
 import {Button,Card,Checkbox,Drawer,Empty,Flex,Grid,Popover,Segmented,Select,Space,Table,Tag,Tooltip,Typography} from 'antd';
 import {InfoCircleOutlined,LeftOutlined,RightOutlined,SettingOutlined} from '@ant-design/icons';
 import dayjs from 'dayjs';
-import {METRICS,metricValue,changeLabel,changeTone,formatMoney,formatCount,isKnown,matrixPeriods,monthKeys,visibleMonth} from './gmsPresentation.mjs';
+import { METRICS, metricValue, changeLabel, changeTone, formatCount, isKnown, matrixPeriods, monthKeys, visibleMonth } from './gmsPresentation.mjs';
 
 const {Text}=Typography;
 const defaultMetrics=['orderedRevenue','orderedUnits','shippedRevenue','profit','customerReturns','returnRatio'];

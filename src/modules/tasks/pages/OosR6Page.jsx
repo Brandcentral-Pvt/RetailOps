@@ -1,6 +1,6 @@
 import {TaskDetailEntry} from '../components/TaskDetailModal';
 import {useTaskDetail,useTaskDetailLock} from '../components/taskDetailContext';
-import {cleanTasksWorkspace} from '../utils/cleanWorkspace';
+import '../utils/cleanWorkspace';
 import React,{useCallback,useEffect,useState} from 'react';
 import {Alert,Button,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
 import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelect} from '../components/TaskWorkspaceUi';

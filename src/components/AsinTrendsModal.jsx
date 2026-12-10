@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import Chart from 'react-apexcharts';
 import { X, TrendingUp, TrendingDown, IndianRupee, Star, Award, Activity, BarChart3, Clock, LayoutGrid, PlayCircle } from 'lucide-react';
 import { createPortal } from 'react-dom';

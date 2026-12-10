@@ -61,7 +61,7 @@ const BulkTagsModal = ({ isOpen, onClose, selectedAsins = [], onComplete }) => {
           if (asin.tags && Array.isArray(asin.tags)) tags = asin.tags;
           else if (asin.Tags && typeof asin.Tags === 'string') tags = JSON.parse(asin.Tags);
           else if (asin.Tags && Array.isArray(asin.Tags)) tags = asin.Tags;
-        } catch (e) {}
+        } catch { /* Best-effort optional browser data may be unavailable. */ }
         tags.forEach(t => allTags.add(t));
       });
       setExistingTags([...allTags].sort());

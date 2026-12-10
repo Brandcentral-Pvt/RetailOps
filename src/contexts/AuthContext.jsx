@@ -60,7 +60,7 @@ export const AuthProvider = ({ children }) => {
                     setUser(null);
                     setSessionError('RetailOps could not verify your session. Retry when the service is available.');
                 }
-            }catch(error){
+            }catch{
                 if(!controller.signal.aborted){
                     setUser(null);
                     setSessionError('RetailOps could not verify your session. Please retry.');

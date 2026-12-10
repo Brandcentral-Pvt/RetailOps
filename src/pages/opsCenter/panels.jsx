@@ -1,10 +1,6 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import { DollarOutlined, ShoppingOutlined, FundOutlined, WalletOutlined, PercentageOutlined, RiseOutlined, AimOutlined, FunnelPlotOutlined, ArrowRightOutlined } from '@ant-design/icons';
-import {
-    Panel, Tile, MiniState, Chip, SegmentedBar, Segmented, Delta, ShareBar, Tip, useNow,
-    fmtINR, fmtINRFull, fmtNum, fmtNumFull, fmtPct, pctDelta, pointDelta, timeAgo,
-    OPS_COLOR, TASK_STATUS_COLORS, PIPELINE_COLORS, PRIORITY_CHIP,
-} from './primitives';
+import { Panel, Tile, MiniState, Chip, SegmentedBar, Segmented, Delta, ShareBar, Tip, useNow, fmtINR, fmtINRFull, fmtNum, fmtNumFull, fmtPct, timeAgo, OPS_COLOR, TASK_STATUS_COLORS, PIPELINE_COLORS, PRIORITY_CHIP } from './primitives';
 import { Sparkline, Ring } from './charts';
 import { AreaTrendChart } from './AreaTrendChart';
 

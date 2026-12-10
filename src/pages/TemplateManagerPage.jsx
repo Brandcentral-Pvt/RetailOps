@@ -127,7 +127,7 @@ const TemplateManagerPage = () => {
             await fetchTemplates(false);
             setShowTaskModal(false);
             messageApi.success(`Task template ${currentTaskTemplate ? 'updated' : 'created'} successfully`);
-        } catch (error) {
+        } catch {
             messageApi.error('Failed to save task template.');
         } finally {
             setIsSubmitting(false);
@@ -147,7 +147,7 @@ const TemplateManagerPage = () => {
                     await db.deleteTemplate(id);
                     await fetchTemplates(false);
                     messageApi.success('Task template deleted successfully');
-                } catch (error) {
+                } catch {
                     messageApi.error('Failed to delete task template.');
                 }
             }
@@ -181,7 +181,7 @@ const TemplateManagerPage = () => {
             await fetchTemplates(false);
             setShowGoalModal(false);
             messageApi.success(`Goal roadmap ${currentGoalTemplate ? 'updated' : 'published'} successfully`);
-        } catch (error) {
+        } catch {
             messageApi.error('Failed to save goal template.');
         } finally {
             setIsSubmitting(false);
@@ -201,7 +201,7 @@ const TemplateManagerPage = () => {
                     await db.deleteGoalTemplate(id);
                     await fetchTemplates(false);
                     messageApi.success('Goal template deleted successfully');
-                } catch (error) {
+                } catch {
                     messageApi.error('Failed to delete goal template.');
                 }
             }
@@ -263,7 +263,7 @@ const TemplateManagerPage = () => {
             setAiSuggestions(null);
             setAiPrompt('');
             messageApi.success('AI Generated templates adopted successfully');
-        } catch (error) {
+        } catch {
             messageApi.error('Failed to adopt AI suggestions.');
         } finally {
             setIsSubmitting(false);

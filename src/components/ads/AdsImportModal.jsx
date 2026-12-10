@@ -48,7 +48,7 @@ export default function AdsImportModal({isOpen,initialTab='upload',onClose,onCom
     if(controller.signal.aborted)return;
     const next=r.data?.data;
     if(next?.id===job.id){setJob(next);notifyComplete(next);if(!activeJob(next.status))return;}
-   }catch(e){if(controller.signal.aborted)return;}
+   }catch{if(controller.signal.aborted)return;}
    if(!controller.signal.aborted)timer=setTimeout(tick,2500);
   };
   timer=setTimeout(tick,1500);

@@ -2,23 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import DatePicker from 'react-datepicker';
 import "react-datepicker/dist/react-datepicker.css";
 import { ChevronLeft, ChevronRight, ChevronDown, Calendar } from 'lucide-react';
-import {
-    format,
-    subDays,
-    startOfDay,
-    endOfDay,
-    startOfWeek,
-    endOfWeek,
-    subWeeks,
-    startOfMonth,
-    endOfMonth,
-    subMonths,
-    addMonths,
-    getYear,
-    getMonth,
-    eachYearOfInterval,
-    eachMonthOfInterval
-} from 'date-fns';
+import { format, subDays, startOfDay, endOfDay, startOfWeek, endOfWeek, subWeeks, startOfMonth, endOfMonth, subMonths, addMonths, getYear, eachYearOfInterval, eachMonthOfInterval } from 'date-fns';
 import '../components/common/DateRangePicker.css';
 
 // Custom Header Component with Unified Navigation

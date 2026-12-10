@@ -106,7 +106,7 @@ const EditTagsModal = ({ isOpen, onClose, asin, onUpdate }) => {
         } else if (asin.Tags && Array.isArray(asin.Tags)) {
           currentTags = asin.Tags;
         }
-      } catch (e) {
+      } catch {
         currentTags = [];
       }
       setTags(currentTags);

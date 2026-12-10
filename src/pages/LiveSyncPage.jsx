@@ -85,7 +85,7 @@ export default function LiveSyncPage() {
         message.error(res.error || 'Failed to start sync');
         setSyncRunning(false);
       }
-    } catch (err) { message.error('Failed to start sync'); setSyncRunning(false); }
+    } catch { message.error('Failed to start sync'); setSyncRunning(false); }
   };
 
   const pollSyncStatus = useCallback(async (runId) => {
@@ -141,7 +141,7 @@ export default function LiveSyncPage() {
       }).then(r => r.json());
       if (res.success) message.success('Sync triggered for seller');
       else message.error(res.error || 'Sync failed');
-    } catch (err) { message.error('Sync failed'); }
+    } catch { message.error('Sync failed'); }
   };
 
   // ── Inspector: Fetch ──
@@ -157,7 +157,7 @@ export default function LiveSyncPage() {
       }).then(r => r.json());
       if (res.success) { setInspectorResults(res.data || []); message.success(`Fetched data for ${res.total} ASINs`); }
       else message.error(res.error || 'Failed');
-    } catch (err) { message.error('Failed to fetch live data'); }
+    } catch { message.error('Failed to fetch live data'); }
     finally { setInspectorLoading(false); }
   };
 
