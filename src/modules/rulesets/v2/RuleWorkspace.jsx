@@ -10,6 +10,7 @@ import LegacyMigrationWorkspace from './LegacyMigrationWorkspace';
 import RuleDetail from './RuleDetail';
 import RuleEditor from './RuleEditor';
 import RuleOperations from './RuleOperations';
+import AutomationMonitoring from './AutomationMonitoring';
 
 import '../../../styles/rulesets-v2.css';
 import '../../../styles/rulesets-v2-workspace.css';
@@ -175,7 +176,7 @@ function WorkspaceHome({ schema, canManage, onCreateAction }) {
 }
 
 function RulePanel({ id, mode, schema, detail, loading, error, refresh, onSaved, onCancel, onEdit,
-  onChanged, onDenied, onDirtyChange, hasPermission, initialAction, editorSession, onCreateAction, onOpenRule, legacyId, page, onArchive, initialRunId, initialSection, refreshToken }) {
+  onChanged, onDenied, onDirtyChange, hasPermission, initialAction, editorSession, onCreateAction, onOpenRule, legacyId, page, onArchive, initialRunId, initialSection, refreshToken,onOpenNative }) {
   const canManage = Boolean(schema?.automaticDispatch) && hasPermission('rules_manage');
   const editing = mode === 'new' || mode === 'edit';
   const canEdit = canManage && (mode !== 'new' || schema.actions.includes(initialAction));
@@ -183,6 +184,7 @@ function RulePanel({ id, mode, schema, detail, loading, error, refresh, onSaved,
     allowed={canManage && hasPermission('asinmanager_view')} legacyId={legacyId} page={page}/>;
   if (!schema) return <p role="status" className="rs8-loading">Loading workspace permissions…</p>;
   if(mode==='task-automation')return canManage&&hasPermission('tasks_view')&&hasPermission('tasks_manage')?<Suspense fallback={<p role="status">Loading recurring workflows…</p>}><TaskAutomationRules/></Suspense>:<p role="alert">Rule and task management access is required for recurring workflows.</p>;
+  if(mode==='monitoring')return canManage?<AutomationMonitoring api={api} onDenied={onDenied} onOpen={onOpenRule} onOpenNative={onOpenNative} canManageTasks={hasPermission('tasks_view')&&hasPermission('tasks_manage')} refreshToken={refreshToken}/>:<p role="alert">Rule management access is required for monitoring.</p>;
   if(mode==='operations')return canManage?<RuleOperations api={api} schema={schema} onDenied={onDenied} onOpen={onOpenRule} onChanged={onChanged} refreshToken={refreshToken}/>:<p role="alert">Rule management access is required for the automation overview.</p>;
   if (editing && !canEdit) return <section className="rs7-section" role="alert">
     <h2>Rule access unavailable</h2><p>Your current permissions do not allow you to create or change this rule.</p>
@@ -216,7 +218,7 @@ function RulePanel({ id, mode, schema, detail, loading, error, refresh, onSaved,
 function UnifiedWorkspace({ hasPermission }) {
   const [params, setParams] = useSearchParams();
   const ruleId = params.get('rule') || null;
-  const mode = params.get('view') === 'task-automation' ? 'task-automation' : params.get('view') === 'operations' ? 'operations' : params.get('view') === 'legacy-migration' || params.has('legacy') ? 'archive'
+  const mode = params.get('view') === 'task-automation' ? 'task-automation' : params.get('view') === 'operations' ? 'operations' : params.get('view') === 'monitoring' ? 'monitoring' : params.get('view') === 'legacy-migration' || params.has('legacy') ? 'archive'
     : params.get('mode') === 'new' ? 'new'
       : params.get('mode') === 'edit' && ruleId ? 'edit' : 'detail';
   const initialAction = starterForQuery(params.get('action'));
@@ -247,7 +249,7 @@ function UnifiedWorkspace({ hasPermission }) {
   const canManage = Boolean(schema?.automaticDispatch) && hasPermission('rules_manage');
   const listMode=mode==='detail'&&!ruleId;
   const recurringMode=mode==='task-automation';
-  const operationsMode=mode==='operations'||recurringMode;
+  const operationsMode=mode==='operations'||mode==='monitoring'||recurringMode;
   const showDirectory=!operationsMode&&(listMode||directoryVisible);
   const listKey=JSON.stringify([page,delayedSearch,status,source,action,sort,refresh]);
   const detailIdentity=JSON.stringify([ruleId,mode]);
@@ -301,7 +303,7 @@ function UnifiedWorkspace({ hasPermission }) {
     editingIdentity.current = identity;
   }, [ruleId, mode]);
   useEffect(() => {
-    if (!readAllowed || denied || !ruleId || mode === 'archive' || mode === 'new' || (mode==='operations'||mode==='task-automation')) return;
+    if (!readAllowed || denied || !ruleId || mode === 'archive' || mode === 'new' || (mode==='operations'||mode==='monitoring'||mode==='task-automation')) return;
     const controller = new AbortController();
     // Preserve the mounted rule work panel during background revalidation.
     // Remounting RuleDetail on every focus destroyed open trigger approvals.
@@ -393,6 +395,7 @@ function UnifiedWorkspace({ hasPermission }) {
     <nav className="rs19-workspace-nav" aria-label="Rulesets views">
       <button type="button" aria-current={listMode?'page':undefined} onClick={()=>navigate({})}>Rulesets list</button>
       {canManage&&<button type="button" aria-current={mode==='operations'?'page':undefined} onClick={()=>navigate({view:'operations'})}>Automation overview</button>}
+      {canManage&&<button type="button" aria-current={mode==='monitoring'?'page':undefined} onClick={()=>navigate({view:'monitoring'})}>Performance dashboard</button>}
       {canManage&&hasPermission('tasks_view')&&hasPermission('tasks_manage')&&<button type="button" aria-current={recurringMode?'page':undefined} onClick={()=>navigate({view:'task-automation'})}>Recurring workflows</button>}
       {canManage&&<button type="button" aria-current={mode==='archive'?'page':undefined} onClick={archive}>Archived rules</button>}
       {!listMode&&!operationsMode&&<button type="button" className="rs19-directory-toggle" aria-pressed={directoryVisible} onClick={()=>setDirectoryVisible(v=>!v)}>{directoryVisible?'Hide rule directory':'Show rule directory'}</button>}
@@ -418,7 +421,7 @@ function UnifiedWorkspace({ hasPermission }) {
           onCancel={() => navigate(ruleId ? {rule: ruleId} : {})}
           onEdit={edit} onChanged={reload} onDenied={deny} onDirtyChange={setDirty}
           hasPermission={hasPermission} initialAction={initialAction} editorSession={editorSession}
-          onCreateAction={createAction} onOpenRule={openRule} legacyId={params.get('legacy')} page={archivePage}
+          onCreateAction={createAction} onOpenRule={openRule} onOpenNative={(plan,run)=>navigate({view:'task-automation',plan,...(run?{occurrence:run}:{})})} legacyId={params.get('legacy')} page={archivePage}
           initialRunId={params.get('run')} initialSection={params.get('section')} refreshToken={refresh}
           onArchive={id => navigate({view: 'legacy-migration', legacy: id})}/>
       </section>
