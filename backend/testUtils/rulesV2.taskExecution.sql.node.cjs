@@ -823,7 +823,7 @@ async function verifyAllSellerWorkflow({deps,draft,calendar,query,rules,priceVer
  const nativeRuns=await monitoredRules.monitoring({...nativeInput,section:'RUNS'});
  assert.ok(nativeRuns.rows.some(row=>row.runId===first.id&&row.outcome==='PARTIAL'));
  const nativeSellers=await monitoredRules.monitoring({...nativeInput,section:'SELLERS',search:'Unowned seller'});
- assert.equal(nativeSellers.rows.find(row=>row.sellerId==='rs201-unowned').blocked,1);
+ assert.equal(Number(nativeSellers.rows.find(row=>row.sellerId==='rs201-unowned').blocked),1);
  const nativeAudit=await monitoredRules.monitoring({...nativeInput,section:'AUDIT'});
  assert.ok(nativeAudit.rows.some(row=>row.runId===first.id&&row.action==='RECOVERED'));
  assert.ok(nativeAudit.rows.some(row=>row.runId===first.id&&row.action==='ESCALATION_MANAGER_REVIEW'));
