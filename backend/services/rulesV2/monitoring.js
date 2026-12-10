@@ -14,7 +14,7 @@ const {ready:escalationReady}=require('../tasks/portfolioScheduleEscalations');
 const forbidden=()=>Object.assign(Error('Automation monitoring access denied.'),{status:403,code:'RULES_MONITORING_FORBIDDEN'});
 const unavailable=()=>Object.assign(Error('Recurring workflow monitoring storage unavailable.'),{status:503,code:'RULES_MONITORING_UNAVAILABLE'});
 const ENGINES=['PRODUCT','NATIVE'];
-const SECTIONS=['RULES','SELLERS','TEAM','UPCOMING','AUDIT'];
+const SECTIONS=['RULES','RUNS','SELLERS','TEAM','UPCOMING','AUDIT'];
 function filters({engine='PRODUCT',section='RULES',days=7,page=1,limit=25,search=''}={}){
  const bounds=pagination(page,limit);
  if(!ENGINES.includes(engine)||!SECTIONS.includes(section)||![7,30,90].includes(days)||typeof search!=='string'||search.length>100)throw invalid('Invalid monitoring filter.');
@@ -129,6 +129,13 @@ function tableSql(section,engine,flags){
  WHERE @search=N'' OR CHARINDEX(@search,m.name)>0 OR CHARINDEX(@search,m.source)>0;
  SELECT COUNT_BIG(*) total FROM #MTable;
  SELECT * FROM #MTable ORDER BY failed+partial+missed DESC,name,ruleId OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`;
+ if(section==='RUNS')return `
+ SELECT r.ruleId,m.name,m.source,r.runId,r.occurrenceId,CONVERT(varchar(23),r.atUtc,126)+'Z' atUtc,
+ r.outcome,r.attempts,r.evaluated,r.matched,r.[unknown]
+ INTO #MTable FROM #MRuns r JOIN #MRules m ON m.id=r.ruleId
+ WHERE @search=N'' OR CHARINDEX(@search,m.name)>0 OR CHARINDEX(@search,r.outcome)>0 OR CHARINDEX(@search,m.source)>0;
+ SELECT COUNT_BIG(*) total FROM #MTable;
+ SELECT * FROM #MTable ORDER BY atUtc DESC,ruleId,occurrenceId OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`;
  if(section==='SELLERS')return `
  SELECT x.sellerId,s.Name sellerName,COUNT_BIG(DISTINCT x.runId) observations,SUM(x.evaluated) evaluated,SUM(x.matched) matched,SUM(x.[unknown]) [unknown],
  SUM(x.blocked) blocked,SUM(x.assigned) assigned,SUM(x.deferred) deferred,SUM(x.pending) pending
@@ -137,13 +144,13 @@ function tableSql(section,engine,flags){
  SELECT COUNT_BIG(*) total FROM #MTable;
  SELECT * FROM #MTable ORDER BY blocked DESC,sellerName,sellerId OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`;
  if(section==='TEAM')return `
- SELECT x.personId,x.role,COALESCE(NULLIF(LTRIM(RTRIM(CONCAT(u.FirstName,' ',u.LastName))),''),'Name unavailable') personName,${taskCounts}
- INTO #MTable FROM (SELECT assigneeId personId,'EMPLOYEE' role,status,overdue FROM #MTasks
+ SELECT x.personId,x.[role],COALESCE(NULLIF(LTRIM(RTRIM(CONCAT(u.FirstName,' ',u.LastName))),''),'Name unavailable') personName,${taskCounts}
+ INTO #MTable FROM (SELECT assigneeId personId,'EMPLOYEE' [role],status,overdue FROM #MTasks
  UNION ALL SELECT reviewerId,'SUPERVISOR',status,overdue FROM #MTasks) x LEFT JOIN dbo.Users u ON u.Id=x.personId
  WHERE x.personId IS NOT NULL AND (@search=N'' OR CHARINDEX(@search,CONCAT(u.FirstName,' ',u.LastName))>0)
- GROUP BY x.personId,x.role,u.FirstName,u.LastName;
+ GROUP BY x.personId,x.[role],u.FirstName,u.LastName;
  SELECT COUNT_BIG(*) total FROM #MTable;
- SELECT * FROM #MTable ORDER BY overdue DESC,personName,role,personId OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`;
+ SELECT * FROM #MTable ORDER BY overdue DESC,personName,[role],personId OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`;
  if(section==='UPCOMING')return `
  SELECT COUNT_BIG(*) total FROM #MUpcoming WHERE @search=N'' OR CHARINDEX(@search,name)>0;
  SELECT * FROM #MUpcoming WHERE @search=N'' OR CHARINDEX(@search,name)>0 ORDER BY nextAttemptAtUtc,ruleId OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`;
@@ -205,7 +212,7 @@ function makeMonitoring({sql,db,authorize,allowedSources,dispatchEnabled,nativeE
     asOfUtc:meta[0].asOfUtc,fromUtc:meta[0].fromUtc,
     summary:{rules:Number(meta[0].rules),readyRules:Number(meta[0].readyRules),upcomingRules:Number(meta[0].upcomingRules),...numberMap(execution[0])},
     tasks:tasks?numberMap(taskMetrics[0]):null,trend:trend.map(({day,...counts})=>({day,...numberMap(counts)})),
-    rows,pagination:{page:f.page,limit:f.limit,total:Number(total[0].total)}};
+    rows:tasks?rows:rows.map(({generated,approved,completed,overdue,...row})=>row),pagination:{page:f.page,limit:f.limit,total:Number(total[0].total)}};
   });
  };
 }
