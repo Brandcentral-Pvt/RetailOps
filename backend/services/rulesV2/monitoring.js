@@ -154,15 +154,22 @@ function tableSql(section,engine,flags){
  if(section==='UPCOMING')return `
  SELECT COUNT_BIG(*) total FROM #MUpcoming WHERE @search=N'' OR CHARINDEX(@search,name)>0;
  SELECT * FROM #MUpcoming WHERE @search=N'' OR CHARINDEX(@search,name)>0 ORDER BY nextAttemptAtUtc,ruleId OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`;
- const rows=engine==='PRODUCT'?(flags.audit?`
+ const lifecycle=engine==='PRODUCT'?`
+ SELECT a.RuleId ruleId,CAST(NULL AS varchar(50)) runId,CAST(NULL AS varchar(50)) occurrenceId,
+ CAST(NULL AS varchar(50)) sellerId,a.ActorId actorId,a.Event action,a.CreatedAtUtc eventAt
+ FROM dbo.RulesV2Audit a JOIN #MRules m ON m.id=a.RuleId WHERE a.CreatedAtUtc>=@from AND a.CreatedAtUtc<=@now`:`
+ SELECT a.ResourceId ruleId,CAST(NULL AS varchar(50)) runId,CAST(NULL AS varchar(50)) occurrenceId,
+ CAST(NULL AS varchar(50)) sellerId,a.ActorId actorId,a.Action action,a.CreatedAtUtc eventAt
+ FROM dbo.PemsTaskCoreAudit a JOIN #MRules m ON m.id=a.ResourceId WHERE a.ResourceKind='R18_PLAN' AND a.CreatedAtUtc>=@from AND a.CreatedAtUtc<=@now`;
+ const extra=engine==='PRODUCT'?(flags.audit?`
  SELECT r.ruleId,r.runId,r.occurrenceId,CAST(NULL AS varchar(50)) sellerId,a.ActorId actorId,a.Action action,
- a.CreatedAtUtc eventAt,a.Reason reason FROM #MRuns r JOIN dbo.RulesV2FailureActions a ON a.OccurrenceId=TRY_CONVERT(uniqueidentifier,r.occurrenceId)
- UNION ALL SELECT r.ruleId,r.runId,r.occurrenceId,NULL,n.ApproverId,CONCAT('ESCALATION_',n.Status),COALESCE(n.SettledAtUtc,n.CreatedAtUtc),n.Reason
+ a.CreatedAtUtc eventAt FROM #MRuns r JOIN dbo.RulesV2FailureActions a ON a.OccurrenceId=TRY_CONVERT(uniqueidentifier,r.occurrenceId)
+ UNION ALL SELECT r.ruleId,r.runId,r.occurrenceId,NULL,CAST(NULL AS varchar(50)),CONCAT('ESCALATION_',n.Status),COALESCE(n.SettledAtUtc,n.CreatedAtUtc)
  FROM #MRuns r JOIN dbo.RulesV2FailureNotices n ON n.OccurrenceId=TRY_CONVERT(uniqueidentifier,r.occurrenceId)`:null):
- [flags.recovery?`SELECT r.ruleId,r.runId,r.occurrenceId,a.SellerId sellerId,a.ActorId actorId,a.Action action,a.CreatedAtUtc eventAt,a.Reason reason
- FROM #MRuns r JOIN dbo.PemsR18FailureActions a ON a.RunId=r.runId`:null,flags.escalation?`SELECT r.ruleId,r.runId,r.occurrenceId,e.SellerId,CAST(NULL AS varchar(50)),CONCAT('ESCALATION_',e.Status),COALESCE(e.SettledAtUtc,e.CreatedAtUtc),e.Reason
+ [flags.recovery?`SELECT r.ruleId,r.runId,r.occurrenceId,a.SellerId sellerId,a.ActorId actorId,a.Action action,a.CreatedAtUtc eventAt
+ FROM #MRuns r JOIN dbo.PemsR18FailureActions a ON a.RunId=r.runId`:null,flags.escalation?`SELECT r.ruleId,r.runId,r.occurrenceId,e.SellerId,CAST(NULL AS varchar(50)),CONCAT('ESCALATION_',e.Status),COALESCE(e.SettledAtUtc,e.CreatedAtUtc)
  FROM #MRuns r JOIN dbo.PemsR18FailureEscalations e ON e.RunId=r.runId`:null].filter(Boolean).join(' UNION ALL ');
- if(!rows)return "SELECT CAST(0 AS bigint) total;SELECT CAST(NULL AS varchar(50)) ruleId WHERE 1=0;";
+ const rows=[lifecycle,extra].filter(Boolean).join(' UNION ALL ');
  // Search and page the audit events, without exposing recipient IDs or task evidence.
  return `
  SELECT a.ruleId,m.name,a.runId,a.occurrenceId,a.sellerId,s.Name sellerName,a.actorId,
