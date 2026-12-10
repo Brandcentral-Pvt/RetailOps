@@ -377,4 +377,14 @@ suite('R8 source-qualified support cases and seller response clocks on real SQL 
    expect((await rows('SELECT COUNT(*) n FROM dbo.PemsR8Cases'))[0].n).toBe(1);
    expect((await rows('SELECT COUNT(*) n FROM dbo.PemsR8Conversations'))[0].n).toBe(1);
  });
+ test('RS24 SUPPORT_CASES: published seller-owner workflow creates one canonical recurring assignment with exact seller and supervisor scope',async()=>{
+   const {acceptPortfolio}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
+   await acceptPortfolio({deps:deps(),studio,definition:definition('SUPPORT_CASES'),publish:body=>svc.publish({...body,configuration:config('SUPPORT_CASES')})});
+ });
+
+ test('RS24 SELLER_COMMUNICATION: published seller-owner workflow creates one canonical recurring assignment with exact seller and supervisor scope',async()=>{
+   const {acceptPortfolio}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
+   await acceptPortfolio({deps:deps(),studio,definition:definition('SELLER_COMMUNICATION'),publish:body=>svc.publish({...body,configuration:config('SELLER_COMMUNICATION')})});
+ });
+
 });

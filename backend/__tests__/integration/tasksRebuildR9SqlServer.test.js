@@ -364,4 +364,9 @@ suite('R9 source-backed DF shipment and manifest lifecycle on real SQL Server',(
    expect((await rows('SELECT COUNT(*) n FROM dbo.PemsR9Submissions'))[0].n).toBe(1);
    expect((await rows('SELECT COUNT(*) n FROM dbo.PemsR9Reviews'))[0].n).toBe(1);
  });
+ test('RS24 DF_ORDER_OPERATIONS: published seller-owner workflow creates one canonical recurring assignment with exact seller and supervisor scope',async()=>{
+   const {acceptPortfolio}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
+   await acceptPortfolio({deps:deps(),studio,definition:definition(),publish:body=>svc.publish({...body,processing:processing()})});
+ });
+
 });

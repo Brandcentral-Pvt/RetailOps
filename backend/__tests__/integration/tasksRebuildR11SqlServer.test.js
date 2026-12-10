@@ -159,4 +159,14 @@ suite('R11 manual and bulk listing evidence on disposable SQL Server',()=>{
    const state=await svc.workspace({actorId:'worker',taskId:task.id});expect(state.disposition.complete).toBe(true);expect(state.disposition.active[1].verification).toBe('UNKNOWN');
    const sealed=await svc.command(cmd(task,'SUBMIT'));expect(sealed.status).toBe('SUBMITTED');
  });
+ test('RS24 LISTING_MANUAL: published seller-owner workflow creates one canonical recurring assignment with exact seller and supervisor scope',async()=>{
+   const {acceptPortfolio}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
+   await acceptPortfolio({deps:deps(),studio,definition:definition('LISTING_MANUAL'),publish:body=>svc.publish({...body,processing:processing()})});
+ });
+
+ test('RS24 LISTING_BULK: published seller-owner workflow creates one canonical recurring assignment with exact seller and supervisor scope',async()=>{
+   const {acceptPortfolio}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
+   await acceptPortfolio({deps:deps(),studio,definition:definition('LISTING_BULK'),publish:body=>svc.publish({...body,processing:processing()})});
+ });
+
 });

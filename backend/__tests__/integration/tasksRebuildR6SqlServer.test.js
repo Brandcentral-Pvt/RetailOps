@@ -550,4 +550,9 @@ suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
   }finally{process.env.TASKS_R6_OOS_ENABLED='true';}
   expect((await rows("SELECT Id FROM dbo.OosIncidents WHERE Id='oos-old-1'"))).toHaveLength(1);
  });
+ test('RS24 OOS_REPLENISHMENT: published seller-owner workflow creates one canonical recurring assignment with exact seller and supervisor scope',async()=>{
+   const {acceptPortfolio}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
+   await acceptPortfolio({deps:deps(),studio,definition:definition(),publish:body=>service.publish({...body,verification:policyInput()}),prepare:async({q})=>{await q("INSERT dbo.Asins(Id,SellerId,AsinCode,Brand,Status,SellerPauseOwned,StockLevel,Availability,AvailabilityStatus,LastScrapedAt) VALUES('rs24-oos-asin','s1','B0RS240001','RS24','Active',0,0,'OutOfStock','out of stock',SYSUTCDATETIME()); INSERT dbo.OosIncidents(Id,SellerId,Channel,AsinCode,EpisodeKey,Status,CommunicationStatus) VALUES('rs24-oos-incident','s1','amazon.in','B0RS240001','ongoing','OPEN','PENDING')");}});
+ });
+
 });

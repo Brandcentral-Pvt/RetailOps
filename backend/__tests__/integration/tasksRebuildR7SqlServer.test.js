@@ -305,4 +305,9 @@ suite('R7 approved-price source and immutable dispute lifecycle on real SQL Serv
    expect((await rows("SELECT COUNT(*) n FROM dbo.PemsR7ApprovedBaselines"))[0].n).toBe(1);
    expect((await rows("SELECT COUNT(*) n FROM dbo.PemsR7ReviewRows"))[0].n).toBe(1);
  });
+ test('RS24 ASP_RECONCILIATION: published seller-owner workflow creates one canonical recurring assignment with exact seller and supervisor scope',async()=>{
+   const {acceptPortfolio}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
+   await acceptPortfolio({deps:deps(),studio,definition:definition(),publish:body=>service.publish({...body,pricing:pricing()}),prepare:async({versionId,requestId})=>{await service.importBaseline({actorId:'admin',versionId,requestId:requestId(),expectedRevision:0,rows:[{...baseline(),approvedVersion:'RS24-AC',accountingReceipt:'rs24-accounting-approval'}]});}});
+ });
+
 });
