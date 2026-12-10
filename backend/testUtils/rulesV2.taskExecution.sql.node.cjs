@@ -289,6 +289,25 @@ async function verifyAutomaticDispatch({ rules, sql, pool, deps, activeRule, tas
   const repeated = nextItems.items.find(row => row.catalogId === 'a1');
   assert.deepEqual([repeated.taskDisposition, repeated.taskId], ['REUSED', assigned.taskId]);
   assert.equal((await tasks()).length, count + 1);
+  const monitor=await rules.monitoring({actorId:'admin',engine:'PRODUCT',days:7,section:'RULES',limit:100});
+  const monitored=monitor.rows.find(row=>row.ruleId===target.ruleId);
+  assert.ok(monitored,'RS23 authorized product rule visible');
+  assert.deepEqual([Number(monitored.total),Number(monitored.succeeded),Number(monitored.generated)],[2,2,1],'reused task counted only once');
+  assert.equal(monitor.trend.reduce((n,row)=>n+row.total,0),monitor.summary.total);
+  const executions=await rules.monitoring({actorId:'admin',section:'RUNS',limit:100});
+  assert.ok(executions.rows.some(row=>row.ruleId===target.ruleId&&row.runId===first.runId));
+  const sellers=await rules.monitoring({actorId:'admin',section:'SELLERS',limit:100});
+  assert.ok(sellers.rows.some(row=>row.sellerId==='s1'&&Number(row.observations)>=2));
+  const team=await rules.monitoring({actorId:'admin',section:'TEAM',limit:100});
+  assert.ok(team.rows.some(row=>row.personId==='worker'&&row.role==='EMPLOYEE'&&Number(row.generated)>=1));
+  assert.ok(team.rows.some(row=>row.personId==='reviewer'&&row.role==='SUPERVISOR'));
+  const redacted=await rules.monitoring({actorId:'reader',section:'RULES',limit:100});
+  assert.equal(redacted.tasks,null);
+  assert.ok(!redacted.rows.some(row=>row.ruleId===target.ruleId));
+  assert.ok(redacted.rows.every(row=>!Object.hasOwn(row,'generated')));
+  await assert.rejects(rules.monitoring({actorId:'reader',section:'TEAM'}),{status:403});
+  await assert.rejects(rules.monitoring({actorId:'worker'}),{status:403});
+  await assert.rejects(rules.monitoring({actorId:'admin',days:365}),{status:400});
 
   await sync('s1', 'after-revocation');
   const original = permissions.admin;
@@ -309,6 +328,10 @@ async function verifyAutomaticDispatch({ rules, sql, pool, deps, activeRule, tas
   await assert.rejects(rules.reviewFailure({...review,actorId:'reader'}),{status:403});
   await assert.rejects(rules.reviewFailure({...review,input:{...review.input,reason:'Different review reason'}}),{status:409});
   assert.equal((await rules.listDispatch({...target,state:'ATTENTION'})).occurrences.find(row=>row.id===denied.id).actions[0].action,'REVIEWED');
+  const auditMonitor=await rules.monitoring({actorId:'admin',section:'AUDIT',limit:100});
+  assert.equal(auditMonitor.auditAvailable,true);
+  assert.ok(auditMonitor.rows.some(row=>row.ruleId===target.ruleId&&row.action==='REVIEWED'));
+  assert.ok(auditMonitor.rows.some(row=>row.ruleId===target.ruleId&&row.action==='ESCALATION_MANAGER_REVIEW'));
   const issueOverview=await rules.operations({actorId:'admin',state:'ISSUES',limit:100});
   assert.ok(issueOverview.rules.some(row=>row.id===target.ruleId&&row.failureOccurrenceId===denied.id));
   assert.ok(issueOverview.summary.occurrenceIssues>=1);
@@ -364,6 +387,8 @@ async function verifyAutomaticDispatch({ rules, sql, pool, deps, activeRule, tas
   const dueOps=await rules.operations({actorId:'admin',state:'DUE',limit:100});
   assert.ok(dueOps.rules.some(row=>row.id===target.ruleId));
   assert.ok(dueOps.summary.due>=1);
+  const upcomingMonitor=await rules.monitoring({actorId:'admin',section:'UPCOMING',limit:100});
+  assert.ok(upcomingMonitor.rows.some(row=>row.ruleId===target.ruleId&&row.kind==='SCHEDULE'));
   await assert.rejects(rules.stopDispatch({ ...target, input: { expectedGeneration: 1 } }), { status: 409 });
   const pending = await rules.listDispatch(target);
   assert.equal(pending.pagination.total, 2, 'history is scoped to the newly approved generation');
@@ -788,6 +813,21 @@ async function verifyAllSellerWorkflow({deps,draft,calendar,query,rules,priceVer
  await assert.rejects(schedules.failureAction({...recover,sellerId:'rs22-delivery-b',requestId:'rs22-link-wrong',action:'LINK_TASK',taskId:recovery.taskId}),{status:409});
  const retained=await schedules.detail({...manager,planId:plan.id,runId:first.id,workState:'BLOCKED'});
  assert.ok(retained.work.some(x=>x.sellerId==='rs22-delivery-a'&&x.taskId===null));
+ const monitoredRules=require('../services/rulesV2/service').makeService({...deps,monitoringClock:()=>time});
+ const nativeInput={...manager,engine:'NATIVE',days:7,limit:100};
+ const nativeMonitor=await monitoredRules.monitoring({...nativeInput,section:'RULES'});
+ const nativeRule=nativeMonitor.rows.find(row=>row.ruleId===plan.id);
+ const expectedTasks=new Set([...Object.values(work).map(row=>row.taskId).filter(Boolean),recovery.taskId]).size;
+ assert.ok(nativeRule);
+ assert.deepEqual([Number(nativeRule.total),Number(nativeRule.partial),Number(nativeRule.generated)],[1,1,expectedTasks]);
+ const nativeRuns=await monitoredRules.monitoring({...nativeInput,section:'RUNS'});
+ assert.ok(nativeRuns.rows.some(row=>row.runId===first.id&&row.outcome==='PARTIAL'));
+ const nativeSellers=await monitoredRules.monitoring({...nativeInput,section:'SELLERS',search:'Unowned seller'});
+ assert.equal(nativeSellers.rows.find(row=>row.sellerId==='rs201-unowned').blocked,1);
+ const nativeAudit=await monitoredRules.monitoring({...nativeInput,section:'AUDIT'});
+ assert.ok(nativeAudit.rows.some(row=>row.runId===first.id&&row.action==='RECOVERED'));
+ assert.ok(nativeAudit.rows.some(row=>row.runId===first.id&&row.action==='ESCALATION_MANAGER_REVIEW'));
+ await assert.rejects(monitoredRules.monitoring({...nativeInput,actorId:'reader'}),{status:403});
 
 
  assert.equal((await schedules.runPortfolioOnce()).processed,false);
