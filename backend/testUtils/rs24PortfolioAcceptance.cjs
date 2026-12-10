@@ -108,6 +108,28 @@ async function acceptPortfolio({deps,studio,definition,publish,prepare,reportSet
    assert.deepEqual(brands.map(s=>s.SellerId),assigned.filter(s=>s.taskId===taskId).map(s=>s.sellerId).sort());
    if(taskId===work.taskId)assert.deepEqual([task.AssignedTo,task.ReviewerId],['worker','reviewer']);
   }
+  // Drive the actual generated assignment through the specialist execution API,
+  // never through a substitute fixture task or a legacy operational endpoint.
+  const profileMeta=require('../services/tasks/r14OperationsPolicy').profiles.find(p=>p.profileKey===profile);
+  const factories={
+   R5:['r5BuyBoxService','makeBuyBoxR5'],R6:['r6OosService','makeOosR6'],R7:['r7AspService','makeAspR7'],
+   R8:['r8CasesCommunicationsService','makeR8'],R9:['r9DfService','makeDfR9'],
+   R10:['r10PoService','makePoR10'],R11:['r11ListingService','makeListingR11'],
+   R12:['r12PerformanceService','makePerformanceR12'],R13:['r13ReportService','makeReportR13']
+  };
+  const [file,factory]=factories[profileMeta.phase];
+  const executor=require('../services/tasks/'+file)[factory](scoped);
+  const taskRow=(await rows('SELECT ReplacementRevision FROM dbo.PemsTaskInstances WHERE Id=@id',{id:work.taskId}))[0];
+  const accept={actorId:'worker',taskId:work.taskId,requestId:requestId(),expectedRevision:taskRow.ReplacementRevision,action:'ACCEPT'};
+  await assert.rejects(executor.command({...accept,actorId:'reviewer'}),{status:403});
+  const accepted=await executor.command(accept);
+  assert.equal(accepted.status,'ACCEPTED');
+  assert.equal((await executor.command(accept)).revision,accepted.revision);
+  const start={...accept,requestId:requestId(),expectedRevision:accepted.revision,action:'START'};
+  const started=await executor.command(start);
+  assert.equal(started.status,'IN_PROGRESS');
+  assert.equal((await executor.command(start)).revision,started.revision);
+  assert.equal((await rows('SELECT Status FROM dbo.PemsTaskInstances WHERE Id=@id',{id:work.taskId}))[0].Status,'IN_PROGRESS');
   await assert.rejects(schedules.detail({actorId:'worker',planId:plan.id}),{status:403});
   assert.equal((await schedules.runPortfolioOnce()).processed,false);
   const stopped=await schedules.stop({...manager,planId:plan.id,requestId:requestId(),expectedRevision:0,reason:'Finish RS24 specialist acceptance'});
