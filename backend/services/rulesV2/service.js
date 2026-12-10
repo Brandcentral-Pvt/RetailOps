@@ -15,7 +15,7 @@ function accessibleSources(user) {
   return sources.filter(source => source.capabilities.every(capability => grant(user, capability)));
 }
 
-function makeService({ sql, getPool, getRulesExecutionPool, getTaskWorkspaceReadPool, resolveAccessProfile, dispatchClock }) {
+function makeService({ sql, getPool, getRulesExecutionPool, getTaskWorkspaceReadPool, resolveAccessProfile, dispatchClock,monitoringClock }) {
   const access = makeAccess({ sql, resolveAccessProfile, security, explicitSeller, id: contract.id });
   const { makeRuleTasks, canManageRuleTasks, PROFILES, BATCH_SIZE } = require('./ruleTasks');
   const admission = require('./taskAdmission').makeTaskAdmission({ sql, getPool, security, explicitSeller, resolveAccessProfile });
@@ -151,7 +151,7 @@ function makeService({ sql, getPool, getRulesExecutionPool, getTaskWorkspaceRead
   const { dispatchEnabled } = require('./automaticWorker');
   const operations=require('./operations').makeOperations({sql,db,authorize,allowedSources,dispatchEnabled});
   const sellerFailures=require('./sellerFailures').makeSellerFailures({sql,db,authorize,allowedSources});
-  const monitoring=require('./monitoring').makeMonitoring({sql,db:readDb,authorize,allowedSources,dispatchEnabled,nativeEnabled:require('../tasks/r18ScheduleService').enabled});
+  const monitoring=require('./monitoring').makeMonitoring({sql,db:readDb,authorize,allowedSources,dispatchEnabled,nativeEnabled:require('../tasks/r18ScheduleService').enabled,clock:monitoringClock});
   const calendars = require('../tasks/r4BusinessCalendars').makeBusinessCalendars({ sql, getPool, resolveAccessProfile, security, explicitSeller });
   const dispatchStore = require('./dispatchStore').makeDispatchStore(sql, { getCalendar: calendars.getForRule });
   const { fence, ...dispatch } = require('./dispatchService').makeDispatchService({ db, store: dispatchStore,
