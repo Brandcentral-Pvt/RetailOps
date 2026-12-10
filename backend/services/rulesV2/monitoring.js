@@ -198,6 +198,7 @@ function makeMonitoring({sql,db,authorize,allowedSources,dispatchEnabled,nativeE
     .input('ads',sql.Bit,grant(user,'adsreport_view')).input('targets',sql.Bit,grant(user,'targets_view')).input('enabled',sql.Bit,enabled)
     .input('clock',sql.VarChar(24),clock?clock().toISOString():null).input('days',sql.Int,f.days).input('search',sql.NVarChar(100),f.search).input('skip',sql.Int,f.skip).input('take',sql.Int,f.limit).query(`
     SET LOCK_TIMEOUT 4000;
+    DROP TABLE IF EXISTS #MTable,#MSeller,#MTasks,#MTaskLinks,#MUpcoming,#MRuns,#MRules;
     DECLARE @now datetime2(3)=COALESCE(TRY_CONVERT(datetime2(3),@clock,127),SYSUTCDATETIME()),@from datetime2(3);
     SET @from=DATEADD(minute,-330,CONVERT(datetime2(3),DATEADD(day,1-@days,CONVERT(date,DATEADD(minute,330,@now)))));
     ${native?nativeRules(performance):productRules}
@@ -211,6 +212,7 @@ function makeMonitoring({sql,db,authorize,allowedSources,dispatchEnabled,nativeE
     SELECT CONVERT(char(10),DATEADD(minute,330,atUtc),23) day,${counts}
      FROM #MRuns GROUP BY CONVERT(char(10),DATEADD(minute,330,atUtc),23) ORDER BY day;
     ${tableSql(f.section,f.engine,flags)}
+    DROP TABLE IF EXISTS #MTable,#MSeller,#MTasks,#MTaskLinks,#MUpcoming,#MRuns,#MRules;
     `);
    const [meta,execution,taskMetrics,trend,total,rows]=result.recordsets;
    const numberMap=x=>Object.fromEntries(Object.entries(x).map(([k,v])=>[k,Number(v)]));
