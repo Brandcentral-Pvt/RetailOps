@@ -433,7 +433,7 @@ function ManagerSetup({onOpen,onDenied}){
 function TaskFrame(props){
  return <TaskDetailEntry taskId={props.taskId} mode={props.mode} onBack={props.onBack} onDenied={props.onDenied} render={(onBack,onDenied)=><RawTaskFrame {...props} onBack={onBack} onDenied={onDenied}/>}/>;
 }
-export function TaskDetailWork({taskId,mode,onBack,onDenied,profileKey}){
+export function TaskDetailWork({taskId,mode,onBack,onDenied}){
  return <RawTaskFrame taskId={taskId} mode={mode} onBack={onBack} onDenied={onDenied}/>;
 }
 

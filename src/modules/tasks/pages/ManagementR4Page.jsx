@@ -359,7 +359,7 @@ export default function ManagementR4Page() {
     let active=true;
     tasksApi.r4CalendarStatus().then(result=>{
       if(active)setCalendarEnabled(result.data.enabled===true);
-    }).catch(error=>{
+    }).catch(()=>{
       if(!active)return;
       // Scoped operations managers can still use existing R4 work even if
       // they cannot author global calendar policy.

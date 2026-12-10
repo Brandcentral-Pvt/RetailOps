@@ -10,7 +10,6 @@ const at = (h, m = 0, dayOffset = 0) => new Date(2026, 8, 30 + dayOffset, h, m, 
 let n = 0;
 const task = (o = {}) => ({ Id: `t${++n}`, Title: 'Task', Priority: 'MEDIUM', Status: 'ASSIGNED', EstimatedMinutes: 60, SubTaskTotal: 0, SubTaskDone: 0, DueDate: null, ...o });
 const due = (h, m = 0, dayOffset = 0) => new Date(2026, 8, 30 + dayOffset, h, m).toISOString();
-const ids = (list) => list.map(e => e.task.Id);
 
 test('work windows exclude lunch and handle custom hours', () => {
   const w = workWindows(at(9), DEFAULT_WORKDAY);

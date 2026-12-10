@@ -11,7 +11,7 @@ const { Text } = Typography;
  * Each checklist item can be toggled independently
  * V2: Uses outputValue prop
  */
-export default function ChecklistRenderer({ activity, task, onOutputChange, readOnly, isV2, v2Workflow, outputValue, outputRevision }) {
+export default function ChecklistRenderer({ activity, onOutputChange, readOnly, outputValue }) {
   const { hasPermission } = useAuth();
   const canEdit = !readOnly && hasPermission('tasks_execute');
   

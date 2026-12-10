@@ -58,7 +58,6 @@ const versioned=(task,payload)=>({expectedRevision:task.revision,...payload});
 const profiles=['ADS_WALLET_REPORT','GMS_DAILY_REPORT'];
 const CATEGORIES=['WALLET','ADS','GMS','TARGET','PO','INSTOCK','OOS','BUY_BOX','PRICE','PROMOTION','LISTING','SEASONAL','OTHER'];
 const HEADERS=['sellerId','sourceAccountId','date','currency','adSpend','adSales','totalSales','sourceReceipt'];
-const value=x=>x==null?'Unknown':String(x);
 const num=x=>x==null?'Unknown':Number.isFinite(Number(x))?Number(x).toLocaleString('en-IN',{maximumFractionDigits:2}):String(x);
 const money=x=>x==null?'Unknown':'₹'+num(x);
 const pct=x=>x==null?'Not comparable':num(x)+'%';
@@ -236,7 +235,7 @@ function RawTaskBoard({id,mode,denied,onBack}){
 function TaskBoard(props){
  return <TaskDetailEntry taskId={props.id} mode={props.mode} onBack={props.onBack} onDenied={props.denied} render={(onBack,onDenied)=><RawTaskBoard {...props} onBack={onBack} denied={onDenied}/>}/>;
 }
-export function TaskDetailWork({taskId,mode,onBack,onDenied,profileKey}){
+export function TaskDetailWork({taskId,mode,onBack,onDenied}){
  return <RawTaskBoard id={taskId} mode={mode} onBack={onBack} denied={onDenied}/>;
 }
 

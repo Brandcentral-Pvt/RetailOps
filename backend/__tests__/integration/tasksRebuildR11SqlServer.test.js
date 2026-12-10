@@ -159,14 +159,60 @@ suite('R11 manual and bulk listing evidence on disposable SQL Server',()=>{
    const state=await svc.workspace({actorId:'worker',taskId:task.id});expect(state.disposition.complete).toBe(true);expect(state.disposition.active[1].verification).toBe('UNKNOWN');
    const sealed=await svc.command(cmd(task,'SUBMIT'));expect(sealed.status).toBe('SUBMITTED');
  });
+ // The scheduler supplies the actual task ID and a controlled disposable SQL clock.
+ // These are synthetic source records, not live marketplace verification.
+ const recurringListingLifecycle=profile=>async({executor,taskId,revision,requestId,now,advanceMinutes,rows:readRows})=>{
+   let rev=revision;
+   const args=(actorId='worker')=>({actorId,taskId,requestId:requestId(),expectedRevision:rev});
+   const command=async action=>{const body={...args(),action};const result=await executor.command(body);rev=result.revision;expect((await executor.command(body)).revision).toBe(rev);return result;};
+   const source=row({observedAtUtc:new Date(now().getTime()-60000).toISOString(),sourceReceipt:'rs24-disposable-listing-source'});
+   const input=profile==='LISTING_BULK'?{schemaVersion:policy.schema,sourceText:csv([source])}:{schemaVersion:policy.schema,rows:[source]};
+   const batch=await executor.createBatch({...args(),input});rev=batch.revision;
+   const record=async(evidence,reviewOnly=false,actorId=reviewOnly?'reviewer':'worker')=>{
+     const result=await executor.recordEvent({...args(actorId),batchId:batch.batchId,evidence,reviewOnly});
+     rev=result.revision;return result;
+   };
+   await expect(record({kind:'APPROVE_DIFF',snapshotHash:batch.diffHash},true,'worker')).rejects.toHaveProperty('status',403);
+   await record({kind:'APPROVE_DIFF',snapshotHash:batch.diffHash},true);
+   advanceMinutes(1);
+   await record({kind:'SUBMITTED_EXTERNAL',snapshotHash:batch.diffHash,externalReceipt:'rs24-fixture-upload',occurredAtUtc:now().toISOString()});
+   if(profile==='LISTING_BULK'){
+     advanceMinutes(1);
+     await record({kind:'PROCESSING_RESULT',rowNo:1,outcome:'ACCEPTED',externalReceipt:'rs24-fixture-processing',occurredAtUtc:now().toISOString()});
+   }
+   await expect(executor.command({...args(),action:'SUBMIT'})).rejects.toHaveProperty('status',400);
+   advanceMinutes(25);
+   await record({kind:'FOLLOW_UP',rowNo:1,ownerId:'worker',nextAction:'Obtain later source observation',externalReceipt:'rs24-fixture-followup',occurredAtUtc:now().toISOString(),dueAtUtc:new Date(now().getTime()+60*60000).toISOString()});
+   const first=await command('SUBMIT');expect(first.status).toBe('SUBMITTED');
+   const sealed=await executor.sealedSubmission({actorId:'reviewer',taskId});
+   expect(sealed.disposition.active[0].verification).toBe('UNKNOWN');
+   const rework={...args('reviewer'),submissionId:first.submissionId,decision:'RETURN_REWORK',feedback:'Record the later observed selected listing field'};
+   await expect(executor.review({...rework,actorId:'worker'})).rejects.toHaveProperty('status',403);
+   const returned=await executor.review(rework);rev=returned.revision;expect(returned.status).toBe('REWORK');
+   expect((await executor.review(rework)).revision).toBe(rev);
+   expect((await command('RESTART_REWORK')).status).toBe('IN_PROGRESS');
+   await expect(executor.command({...args(),action:'SUBMIT'})).rejects.toHaveProperty('status',409);
+   advanceMinutes(1);
+   await record({kind:'OBSERVE',rowNo:1,externalReceipt:'rs24-fixture-observed',occurredAtUtc:now().toISOString(),observed:{title:'New title'}});
+   const second=await command('SUBMIT');expect(second.status).toBe('SUBMITTED');expect(second.submissionId).not.toBe(first.submissionId);
+   await expect(executor.review({...args('reviewer'),submissionId:first.submissionId,decision:'APPROVE_WORK'})).rejects.toHaveProperty('status',409);
+   const approval={...args('reviewer'),submissionId:second.submissionId,decision:'APPROVE_WORK'};
+   const approved=await executor.review(approval);
+   expect(approved).toMatchObject({status:'APPROVED',workApproved:true,independentlyVerified:false});
+   expect((await executor.review(approval)).reviewId).toBe(approved.reviewId);
+   const submissions=await readRows('SELECT Id,SnapshotHash FROM dbo.PemsR11Submissions WHERE TaskInstanceId=@id',{id:taskId});
+   expect(submissions).toHaveLength(2);
+   expect(submissions.find(s=>s.Id===first.submissionId).SnapshotHash).toBe(sealed.submission.snapshotHash);
+   expect((await readRows('SELECT ReviewerId,Decision FROM dbo.PemsR11Reviews WHERE TaskInstanceId=@id ORDER BY TaskRevision',{id:taskId}))).toEqual([{ReviewerId:'reviewer',Decision:'RETURN_REWORK'},{ReviewerId:'reviewer',Decision:'APPROVE_WORK'}]);
+ };
  test('RS24 LISTING_MANUAL: published seller-owner workflow creates one canonical recurring assignment with exact seller and supervisor scope',async()=>{
    const {acceptPortfolio}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
-   await acceptPortfolio({deps:deps(),studio,definition:definition('LISTING_MANUAL'),publish:body=>svc.publish({...body,processing:processing()})});
+   await acceptPortfolio({deps:deps(),studio,definition:definition('LISTING_MANUAL'),publish:body=>svc.publish({...body,processing:processing()}),exerciseLifecycle:recurringListingLifecycle('LISTING_MANUAL')});
  });
 
  test('RS24 LISTING_BULK: published seller-owner workflow creates one canonical recurring assignment with exact seller and supervisor scope',async()=>{
    const {acceptPortfolio}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
-   await acceptPortfolio({deps:deps(),studio,definition:definition('LISTING_BULK'),publish:body=>svc.publish({...body,processing:processing()})});
+   await acceptPortfolio({deps:deps(),studio,definition:definition('LISTING_BULK'),publish:body=>svc.publish({...body,processing:processing()}),exerciseLifecycle:recurringListingLifecycle('LISTING_BULK')});
  });
 
 });

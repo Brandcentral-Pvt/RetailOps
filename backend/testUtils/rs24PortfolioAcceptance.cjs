@@ -14,7 +14,7 @@ const migrations=[
  '144_tasks_scope_routing','154_seller_task_owner','158_tasks_r18_ongoing_rules','159_tasks_r18_all_seller_rules'
 ];
 const requestId=()=> 'rs24-'+randomUUID().replaceAll('-','');
-async function acceptPortfolio({deps,studio,definition,publish,prepare,reportSettings}){
+async function acceptPortfolio({deps,studio,definition,publish,prepare,reportSettings,exerciseLifecycle}){
  const {sql}=deps,pool=await deps.getPool();
  const q=(statement,params={})=>{const req=pool.request();for(const [name,value] of Object.entries(params))req.input(name,value);return req.query(statement);};
  const rows=async(statement,params)=>(await q(statement,params)).recordset;
@@ -130,6 +130,7 @@ async function acceptPortfolio({deps,studio,definition,publish,prepare,reportSet
   assert.equal(started.status,'IN_PROGRESS');
   assert.equal((await executor.command(start)).revision,started.revision);
   assert.equal((await rows('SELECT Status FROM dbo.PemsTaskInstances WHERE Id=@id',{id:work.taskId}))[0].Status,'IN_PROGRESS');
+  if(exerciseLifecycle)await exerciseLifecycle({executor,taskId:work.taskId,revision:started.revision,requestId,now:()=>new Date(time),advanceMinutes:minutes=>{time=new Date(time.getTime()+minutes*60000);},rows});
   await assert.rejects(schedules.detail({actorId:'worker',planId:plan.id}),{status:403});
   assert.equal((await schedules.runPortfolioOnce()).processed,false);
   const stopped=await schedules.stop({...manager,planId:plan.id,requestId:requestId(),expectedRevision:0,reason:'Finish RS24 specialist acceptance'});
