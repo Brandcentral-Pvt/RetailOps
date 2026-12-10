@@ -154,8 +154,13 @@ async function mockApi(page, {manager=true, draft=false}={}) {
       }
       if(suffix==='/trigger/occurrences'&&state.rs22){
         const rows=[state.rs22,{...state.rs22,id:'22222222-3333-4444-8555-666666666666',status:'FAILED',
-          failureCode:'RULES_DISPATCH_EXHAUSTED',attempts:6,retryEligible:false}];
-        return respond({...paged('occurrences',state.binding?.enabled?rows:[]),retryAllowed:state.binding?.enabled===true});
+          failureCode:'RULES_DISPATCH_EXHAUSTED',attempts:6,retryEligible:false,actions:[],escalationStatus:null}];
+        return respond({...paged('occurrences',state.binding?.enabled?rows:[]),retryAllowed:state.binding?.enabled===true,auditSupported:true});
+      }
+      if(state.rs22&&suffix==='/trigger/occurrences/'+state.rs22.id+'/review'&&method==='POST'){
+        if(body.expectedGeneration!==state.binding.generation||body.expectedAttempts!==state.rs22.attempts||state.rs22.status!=='FAILED')return respond(null,409);
+        state.rs22={...state.rs22,actions:[{action:'REVIEWED',attempts:state.rs22.attempts,actorId:'author',reason:body.reason,createdAtUtc:run.createdAtUtc}]};
+        return respond({reviewed:true,occurrenceId:state.rs22.id});
       }
       if(state.rs22&&suffix==='/trigger/occurrences/'+state.rs22.id+'/retry'&&method==='POST'){
         if(body.expectedGeneration!==state.binding.generation||body.expectedAttempts!==state.rs22.attempts||!state.rs22.retryEligible)return respond(null,409);
@@ -1073,5 +1078,24 @@ test('RS22 issue overview opens filtered history and only queues the same eligib
   expect(writes).toHaveLength(1);
   expect(writes[0].path).toContain('/trigger/occurrences/11111111-2222-4333-8444-555555555555/retry');
   expect(writes[0].body).toEqual({expectedGeneration:2,expectedAttempts:1});
+  expect(requests(state,'/runs','POST')).toHaveLength(0);
+});
+
+test('RS22 terminal product failure records an immutable review without starting a run',async({page})=>{
+  const state=await mockApi(page);
+  state.binding={enabled:true,generation:2,version:1,config:{kind:'POST_SYNC'}};
+  state.rs22={id:'11111111-2222-4333-8444-555555555555',generation:2,status:'FAILED',attempts:6,
+    atUtc:run.createdAtUtc,failureCode:'RULES_DISPATCH_EXHAUSTED',runId:null,retryEligible:false,escalationStatus:'DELIVERED'};
+  await page.goto('/rule-sets?rule=rule-1&section=automation-issues');
+  const history=page.getByRole('region',{name:'Automatic run history'});
+  const row=history.getByRole('row').filter({hasText:'Escalation: DELIVERED'});
+  await expect(row).toHaveCount(1);
+  await row.first().getByRole('button',{name:'Record review',exact:true}).click();
+  const confirmation=history.getByRole('group',{name:'Confirm failure review'});
+  await confirmation.getByLabel('Review reason').fill('Corrected owner mapping and reviewed failure');
+  await confirmation.getByRole('button',{name:'Confirm review',exact:true}).click();
+  await expect(history.getByText('Manager review recorded. The original execution outcome is unchanged.')).toBeVisible();
+  await expect(history.getByText('Failure action history',{exact:true})).toBeVisible();
+  expect(requests(state,'/review','POST')).toHaveLength(1);
   expect(requests(state,'/runs','POST')).toHaveLength(0);
 });

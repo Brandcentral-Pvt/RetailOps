@@ -18,8 +18,31 @@ const commands={
 const validRevision=value=>Number.isSafeInteger(value)&&value>0&&value<2147483647;
 const canActivate=rule=>rule.ruleState==='PAUSED'&&validRevision(rule.revision)&&validRevision(rule.version)&&rule.draftVersion===rule.version;
 
+function ProductSellerIssues({api,onDenied,onOpen,refreshToken}){
+ const [page,setPage]=useState(1),[search,setSearch]=useState(''),[query,setQuery]=useState('');
+ const request=useCallback(options=>api.sellerIssues({page,limit:PAGE_SIZE,search:query},options),[api,page,query]);
+ const result=useRead(JSON.stringify([page,query,refreshToken]),request,onDenied),data=result.data;
+ return <section aria-label="Product seller coverage issues">
+  <h3>Product seller coverage issues</h3>
+  <p className="rs7-note">Only recorded seller omissions from completed rule evaluations. Execution failures without seller evidence remain in automatic run history. These are historical observations, not an assertion that the seller is still blocked.</p>
+  <form className="rs19-operations-toolbar" onSubmit={event=>{event.preventDefault();setQuery(search.trim());setPage(1);}}>
+   <label className="rs7-field">Search seller, rule or reason<input type="search" maxLength={100} value={search} onChange={e=>setSearch(e.target.value)}/></label><button type="submit">Search</button><button type="button" onClick={result.reload}>Refresh seller issues</button>
+  </form>
+  {result.error&&<p role="alert" className="rs7-error">{result.error}</p>}
+  {!data&&!result.error&&<p role="status">Loading seller issues…</p>}
+  {data&&(!Array.isArray(data.issues)||!data.pagination?<p role="alert">Current product seller issue API unavailable.</p>:<>
+    <p>{data.pagination.total} recorded seller coverage exceptions</p>
+    {data.issues.length?<div className="rs7-table-wrap" tabIndex={0} role="region" aria-label="Product seller issues table"><table className="rs7-table">
+    <thead><tr><th scope="col">Seller</th><th scope="col">Rule / version</th><th scope="col">Run time</th><th scope="col">Reason</th><th scope="col">Escalation</th><th scope="col">Action</th></tr></thead>
+    <tbody>{data.issues.map(row=><tr key={row.runId+':'+row.sellerId}><td>{row.sellerName}</td><td>{row.ruleName} · v{row.version}</td><td>{ruleTime(row.createdAtUtc)}</td><td>{(row.reason||row.status||'Not recorded').replaceAll('_',' ')}</td><td>{row.escalationStatus?.replaceAll('_',' ')||'Not recorded'}{row.escalationReason&&<small className="rs7-meta">{row.escalationReason.replaceAll('_',' ')}</small>}</td><td><button type="button" onClick={()=>onOpen(row.ruleId,{runId:row.runId})}>Inspect seller results</button></td></tr>)}</tbody>
+    </table></div>:<p>No recorded seller coverage exceptions match the current filter.</p>}
+    {data.pagination.total>PAGE_SIZE&&<nav className="rs7-pagination" aria-label="Seller issue pages"><button type="button" disabled={page===1} onClick={()=>setPage(p=>p-1)}>Previous</button><span>{page} of {Math.ceil(data.pagination.total/PAGE_SIZE)}</span><button type="button" disabled={page*PAGE_SIZE>=data.pagination.total} onClick={()=>setPage(p=>p+1)}>Next</button></nav>}
+  </>)}
+ </section>;
+}
+
 export default function RuleOperations({api,schema,onDenied,onOpen,onChanged,refreshToken=0}) {
-  const [filter,setFilter]=useState('ALL'),[page,setPage]=useState(1);
+  const [filter,setFilter]=useState('ALL'),[page,setPage]=useState(1),[sellerView,setSellerView]=useState(false);
   const [search,setSearch]=useState(''),[query,setQuery]=useState('');
   const [pending,setPending]=useState(null),[busy,setBusy]=useState(false),[uncertain,setUncertain]=useState(false),[notice,setNotice]=useState('');
   const controller=useRef(null);
@@ -64,6 +87,8 @@ export default function RuleOperations({api,schema,onDenied,onOpen,onChanged,ref
   function inspectInstead(){setPending(null);setUncertain(false);setNotice('Request was not repeated. Review current saved state before issuing new work.');refresh();}
   return <section className="rs8-work-area" aria-label="Automation overview">
     <div className="rs7-section-head rs19-ops-heading"><h2>Automation Control Center</h2><button type="button" disabled={locked} onClick={result.reload}>Refresh overview</button></div>
+    <div className="rs7-actions"><button type="button" aria-pressed={!sellerView} disabled={locked} onClick={()=>setSellerView(false)}>Rule execution overview</button><button type="button" aria-pressed={sellerView} disabled={locked} onClick={()=>setSellerView(true)}>Product seller issues</button></div>
+    {sellerView?<ProductSellerIssues api={api} onDenied={onDenied} onOpen={onOpen} refreshToken={refreshToken}/>:<>
     {legacy&&<div className="rs19-contract-warning" role="alert"><strong>Automation API update required</strong><p>This response lacks the current overview fields. Only supported filters and read-only row information are shown. Redeploy/restart the API workers from the same release as the web application, then refresh. Open a rule for authorized controls.</p></div>}
     {notice&&<p role="status" className="rs7-note">{notice}</p>}
     {pending&&<div className="rs7-confirm" role="group" aria-label={commands[pending.kind].label+' confirmation'}>
@@ -117,6 +142,7 @@ export default function RuleOperations({api,schema,onDenied,onOpen,onChanged,ref
       </nav>}
       <p className="rs19-table-note">Counts are for authorized rules across all pages. Results and task counts refer to the latest visible run of the current published version. Automatic execution issues include pending retries and recorded failures or missed deadlines within the current trigger generation; earlier failures remain visible even after later successful runs.</p>
       {!data.rules.length&&page>1&&<button type="button" disabled={locked} onClick={()=>setPage(1)}>Return to first page</button>}
+    </>}
     </>}
   </section>;
 }

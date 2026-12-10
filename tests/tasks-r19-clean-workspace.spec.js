@@ -702,3 +702,64 @@ test('preview URL rejects restricted profiles, wrong workspace keys, and mixed l
  }
  expect(specialistCalls(s)).toHaveLength(0);
 });
+
+test('R37 Rulesets RS22 seller failure queue filters and opens the original occurrence',async({page})=>{
+ await mock(page,{ruleAccess:true});
+ const calls=[];
+ const schema={sources:[{key:'AMAZON_CATALOG',label:'Amazon catalog',fields:{}}],actions:['REPORT'],operators:{},limits:{sellers:100,rows:50000,sample:100},automaticDispatch:{enabled:true,kinds:['SCHEDULE']}};
+ await page.route('**/api/rulesets-v2/**',route=>route.fulfill({json:{success:true,data:new URL(route.request().url()).pathname.endsWith('/schema')?schema:{rules:[],pagination:{page:1,limit:25,total:0},summary:{total:0,active:0,paused:0,draft:0,needsPublication:0}}}}));
+ const seller={sellerId:'s1',sellerName:'Blocked seller fixture',state:'BLOCKED',diagnostic:'OWNER_AMBIGUOUS',attempts:0,escalationStatus:'MANAGER_REVIEW',escalationReason:'NO_AUTHORIZED_SUPERVISOR'};
+ const occurrence={id:'occ-original',localDate:'2026-12-08',state:'COMPLETE',blocked:1,assigned:0,pending:0,deferred:0,tasks:0};
+ const rule={id:'pa_fixture',profileKey:'MANAGEMENT_REQUEST',ruleName:'Daily operations',sellerScope:'ALL_ASSIGNED',state:'STOPPED',revision:1};
+ let denied=false,actions=[];
+ await page.route('**/api/tasks-workspace/r18/schedules/**',route=>{
+  const url=new URL(route.request().url()),path=url.pathname,query=Object.fromEntries(url.searchParams);calls.push({path,query,method:route.request().method(),body:route.request().postData()?route.request().postDataJSON():null});
+  const send=(data,status=200)=>route.fulfill({status,json:{success:status<400,data,...(status===403&&{error:'Current access denied',code:'TASKS_CORE_FORBIDDEN'})}});
+  if(path.endsWith('/status'))return send({enabled:true,automaticAdmission:true,portfolioSupported:true,escalationsSupported:true,runtimeMode:'OPEN'});
+  if(path.endsWith('/plans'))return send({plans:[rule],pagination:{page:1,limit:25,total:1}});
+  if(path.endsWith('/actions')&&route.request().method()==='POST'){
+   if(denied)return send(null,403);
+   const body=route.request().postDataJSON();actions=[{action:'REVIEWED',attempts:0,reason:body.reason,actorId:'manager',createdAtUtc:'2026-12-09T05:00:00Z'}];
+   return send({action:'REVIEWED',runId:occurrence.id,sellerId:seller.sellerId,taskId:null});
+  }
+  if(path.endsWith('/failures')){
+   if(denied)return send(null,403);
+   return send({escalationsSupported:true,resolutionSupported:true,summary:{blocked:1,retry:0,deferred:0},profiles:[{key:'MANAGEMENT_REQUEST',label:'Priority Based Tasks'}],
+    failures:query.state==='RETRY'?[]:[{...seller,actions,planRevision:rule.revision,planId:rule.id,runId:occurrence.id,profileKey:rule.profileKey,ruleName:rule.ruleName,localDate:occurrence.localDate}],
+    pagination:{page:1,limit:25,total:query.state==='RETRY'?0:1}});
+  }
+  if(path.endsWith('/plans/'+rule.id))return send({...rule,config:{frequency:'DAILY',localTime:'10:00',calendarRevision:1,startDate:'2026-12-01',reason:'Reviewed fixture'},slots:[occurrence],
+   pagination:{page:1,limit:25,total:1},workRunId:occurrence.id,work:[seller],workState:query.workState||'ALL',workPagination:{page:1,limit:50,total:1}});
+  return send(null,404);
+ });
+ await page.goto('/rule-sets?view=task-automation');
+ await page.getByRole('button',{name:'Seller failure queue',exact:true}).click();
+ const queue=page.getByRole('region',{name:'Seller failure queue',exact:true});
+ await expect(queue.getByText(seller.sellerName,{exact:true})).toBeVisible();
+ await expect(queue.getByText('MANAGER REVIEW',{exact:true})).toBeVisible();
+ await expect(queue.getByRole('button',{name:'Recover seller',exact:true})).toHaveCount(0);
+ await queue.getByRole('button',{name:'Record review',exact:true}).click();
+ const confirmation=queue.getByRole('group',{name:'Confirm seller failure action'});
+ await expect(confirmation).toBeVisible();
+ expect(calls.filter(c=>c.path.endsWith('/actions'))).toHaveLength(0);
+ await confirmation.getByRole('textbox',{name:'Failure action reason'}).fill('Owner mapping requires management review');
+ await confirmation.getByRole('button',{name:'Confirm failure action',exact:true}).click();
+ await expect(queue.getByText('Manager review recorded.',{exact:true})).toBeVisible();
+ await expect(queue.getByRole('button',{name:'Record review',exact:true})).toHaveCount(0);
+ expect(calls.find(c=>c.path.endsWith('/actions')).body).toMatchObject({expectedRevision:1,expectedAttempts:0,action:'REVIEWED',reason:'Owner mapping requires management review'});
+ await queue.getByText('1 recorded action(s)',{exact:true}).click();
+ await expect(queue.getByText('Owner mapping requires management review',{exact:true})).toBeVisible();
+ await queue.getByRole('button',{name:'Inspect occurrence',exact:true}).click();
+ await expect.poll(()=>calls.some(c=>c.path.endsWith('/plans/'+rule.id)&&c.query.runId===occurrence.id&&c.query.workState==='BLOCKED')).toBe(true);
+ const drawer=page.getByRole('dialog',{name:'Task rule history'});
+ await expect(drawer.getByText(seller.sellerName,{exact:true})).toBeVisible();
+ await drawer.getByRole('button',{name:'Close',exact:true}).click();
+ const status=queue.getByRole('combobox',{name:'Failure status'});
+ await status.click();await page.getByRole('option',{name:'Pending retry',exact:true}).click();
+ await expect.poll(()=>calls.some(c=>c.path.endsWith('/failures')&&c.query.state==='RETRY')).toBe(true);
+ await expect(queue.getByText(seller.sellerName,{exact:true})).toHaveCount(0);
+ denied=true;
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(page.getByText('Your current task management access is unavailable.',{exact:true})).toBeVisible();
+ await expect(page.getByText(seller.sellerName,{exact:true})).toHaveCount(0);
+});

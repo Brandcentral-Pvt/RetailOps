@@ -150,6 +150,7 @@ function makeService({ sql, getPool, getRulesExecutionPool, getTaskWorkspaceRead
     .makeRepository({ sql, db, authorize, portfolio: definitionPortfolio, allowedSources });
   const { dispatchEnabled } = require('./automaticWorker');
   const operations=require('./operations').makeOperations({sql,db,authorize,allowedSources,dispatchEnabled});
+  const sellerFailures=require('./sellerFailures').makeSellerFailures({sql,db,authorize,allowedSources});
   const calendars = require('../tasks/r4BusinessCalendars').makeBusinessCalendars({ sql, getPool, resolveAccessProfile, security, explicitSeller });
   const dispatchStore = require('./dispatchStore').makeDispatchStore(sql, { getCalendar: calendars.getForRule });
   const { fence, ...dispatch } = require('./dispatchService').makeDispatchService({ db, store: dispatchStore,
@@ -158,7 +159,33 @@ function makeService({ sql, getPool, getRulesExecutionPool, getTaskWorkspaceRead
   const { executeAutomatic, ...execution } = require('./execution').makeExecution({ sql, db, executionDb, readDb, boundedSql:Boolean(getRulesExecutionPool), authorize, portfolio, planAssigned, assignedSellerIds, selectedBuyBox, allowedSources,
     loadRule: loadExecutionRule, loadVersion, store: require('./runStore').makeRunStore(sql),
     evaluateRun: catalog.evaluateRun, ruleTasks, ruleAlerts, automatic: { fence, attachRun: dispatchStore.attachRun, finish: dispatchStore.finish } });
-  const tick = require('./automaticRuntime').makeTick({ db, store: dispatchStore, execute: executeAutomatic, enabled: dispatchEnabled });
+  const executeTick = require('./automaticRuntime').makeTick({ db, store: dispatchStore, execute: executeAutomatic, enabled: dispatchEnabled });
+  async function escalateOnce(){
+    if(!dispatchEnabled())return {processed:false};
+    return db.transaction(tx=>require('./failureManagement').processOne(tx,sql,async receipt=>{
+      try{
+        const user=await authorize(tx,receipt.actorId,true);
+        const rule=await loadExecutionRule(tx,user,receipt.ruleId,false,true);
+        const binding=await dispatchStore.get(tx,receipt.ruleId,true);
+        if(!binding?.enabled||binding.generation!==receipt.generation||binding.version!==receipt.version||
+          binding.actorId!==receipt.actorId||rule.r.State!=='ACTIVE'||rule.r.LastActivationRevision!==binding.activationRevision||
+          rule.published?.version!==receipt.version)return {reason:'APPROVAL_CHANGED'};
+        await portfolio(tx,user,rule.published.config,false);
+        if(binding.config.kind==='SCHEDULE'){
+          const calendar=await calendars.getForRule(tx,user.Id,binding.config.calendarId);
+          if(calendar.revision!==binding.config.calendarRevision)return {reason:'CALENDAR_CHANGED'};
+        }
+        return {allowed:true};
+      }catch(e){if([400,401,403,404,409,410].includes(e.status))return {reason:'APPROVER_ACCESS_OR_CONFIG_CHANGED'};throw e;}
+    }));
+  }
+  async function tick(){
+    // Dispatch outcomes stay committed even if inbox delivery is temporarily unavailable.
+    const result=await executeTick();
+    try{for(let i=0;i<10&&dispatchEnabled();i++){if(!(await escalateOnce()).processed)break;}}
+    catch(e){console.warn('Rulesets failure escalation unavailable',{code:e.code||'RULES_FAILURE_ESCALATION_UNAVAILABLE'});}
+    return result;
+  }
   const listOptions = require('./editorOptions').makeEditorOptions({ db, sql, authorize, taskAdmission: admission });
   const migration = require('./legacyMigration').makeLegacyMigration({ sql, db, authorize,
     portfolio: definitionPortfolio, mutateInTransaction });
@@ -166,6 +193,6 @@ function makeService({ sql, getPool, getRulesExecutionPool, getTaskWorkspaceRead
     ready:require('./runStore').makeRunStore(sql).ready,admissionState:tx=>require('../taskRuntimeControl').assertAllowed('admit',{transaction:tx,force:true}),
     prepare:ruleTasks.prepare,selectedRouting:admission.previewRouting,selectedBuyBox,planAssigned,alertReady:ruleAlerts.ready,
     dispatchEnabled,binding:dispatchStore.get,calendar:calendars.getForRule});
-  return { schema, preview, listOptions, operations,preflight, ...migration, ...repository, ...execution, ...dispatch, tick };
+  return { schema, preview, listOptions, operations,sellerFailures,preflight, ...migration, ...repository, ...execution, ...dispatch, tick,escalateOnce };
 }
 module.exports = { makeService };

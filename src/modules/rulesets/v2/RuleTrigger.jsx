@@ -39,7 +39,7 @@ function useRead(request, onDenied, revision = 0) {
 
 function Occurrences({ api, ruleId, generation, onAccessDenied, onOpenRun, initialState='ALL' }) {
   const [page, setPage] = useState(1),[state,setState]=useState(initialState);
-  const [retry, setRetry] = useState(0),[confirmation,setConfirmation]=useState(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState('');
+  const [retry, setRetry] = useState(0),[confirmation,setConfirmation]=useState(null),[busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[review,setReview]=useState(null),[reviewReason,setReviewReason]=useState(''),[reviewUncertain,setReviewUncertain]=useState(false);
   const mutation=useRef(null);
   useEffect(()=>()=>mutation.current?.abort(),[]);
   const request = useCallback(options => api.occurrences(ruleId, page, PAGE_SIZE, {...options,state}), [api, ruleId, page,state]);
@@ -47,7 +47,8 @@ function Occurrences({ api, ruleId, generation, onAccessDenied, onOpenRun, initi
   const rows = read.data?.occurrences;
   const total = read.data?.pagination.total || 0;
   const changed = rows?.some(row => row.generation !== generation);
-  const canRetry=row=>read.data?.retryAllowed===true&&row.retryEligible===true&&row.generation===generation;
+  const canRetry=row=>read.data?.retryAllowed===true&&read.data?.auditSupported!==false&&row.retryEligible===true&&row.generation===generation;
+  const canReview=row=>read.data?.auditSupported===true&&row.generation===generation&&(row.status==='FAILED'||row.status==='MISSED'&&row.failureCode==='RULES_SCHEDULE_MISSED'||row.partialFailure)&&!(row.actions||[]).some(a=>a.action==='REVIEWED');
   async function commitRetry(){
     const row=confirmation;
     if(!row||mutation.current||changed||!rows?.some(current=>current.id===row.id&&current.attempts===row.attempts&&canRetry(current)))return;
@@ -64,12 +65,28 @@ function Occurrences({ api, ruleId, generation, onAccessDenied, onOpenRun, initi
       if(mutation.current===controller)mutation.current=null;
     }
   }
+  async function commitReview(){
+    if(!review||mutation.current||changed||reviewReason.trim().length<5)return;
+    const controller=new AbortController();mutation.current=controller;setBusy(true);setNotice('');
+    try{
+      await api.reviewOccurrence(ruleId,review.id,{expectedGeneration:generation,expectedAttempts:review.attempts,reason:reviewReason},{signal:controller.signal});
+      if(controller.signal.aborted)return;
+      setNotice('Manager review recorded. The original execution outcome is unchanged.');setReview(null);setReviewReason('');setReviewUncertain(false);setRetry(n=>n+1);
+    }catch(e){
+      if(controller.signal.aborted)return;
+      if([401,403].includes(e.status)){onAccessDenied?.(e);return;}
+      if(!e.status||e.status>=500){setReviewUncertain(true);setNotice('Review outcome unconfirmed. Retry the same review or inspect saved history.');}
+      else{setReview(null);setReviewUncertain(false);setNotice(e.message||'Review is no longer eligible.');setRetry(n=>n+1);}
+    }finally{if(mutation.current===controller)mutation.current=null;if(!controller.signal.aborted)setBusy(false);}
+  }
   return <section aria-label="Automatic run history">
     <h4>Automatic run history</h4>
-    <div className="rs7-actions"><label className="rs7-field">Occurrence status<select value={state} disabled={busy||Boolean(confirmation)} onChange={e=>{setState(e.target.value);setPage(1);setNotice('');}}>
-      <option value="ALL">All occurrences</option><option value="ATTENTION">Failed, missed and pending retries</option>
-    </select></label><button type="button" disabled={busy} onClick={()=>{setConfirmation(null);setRetry(n=>n+1);}}>Refresh history</button></div>
+    <div className="rs7-actions"><label className="rs7-field">Occurrence status<select value={state} disabled={busy||Boolean(confirmation)||Boolean(review)} onChange={e=>{setState(e.target.value);setPage(1);setNotice('');}}>
+      <option value="ALL">All occurrences</option><option value="ATTENTION">Failures, coverage exceptions and retries</option>
+    </select></label><button type="button" disabled={busy||Boolean(review)} onClick={()=>{setConfirmation(null);setRetry(n=>n+1);}}>Refresh history</button></div>
     {notice&&<p role="status">{notice}</p>}
+    {read.data?.auditSupported===false&&<p role="alert">Failure audit storage unavailable. Deploy migration 162 before retry or review actions.</p>}
+    {review&&<div className="rs7-confirm" role="group" aria-label="Confirm failure review"><h4>Record manager review</h4><p>This records your review, not a successful execution or completed task.</p><label className="rs7-field">Review reason<textarea value={reviewReason} maxLength={1000} disabled={busy||reviewUncertain} onChange={e=>setReviewReason(e.target.value)}/></label><div className="rs7-actions"><button type="button" disabled={busy||reviewReason.trim().length<5} onClick={commitReview}>{busy?'Saving…':reviewUncertain?'Retry same review':'Confirm review'}</button><button type="button" disabled={busy} onClick={()=>{setReview(null);setReviewReason('');setReviewUncertain(false);setRetry(n=>n+1);}}>Inspect history</button></div></div>}
     {confirmation&&<div className="rs7-confirm" role="group" aria-label="Confirm occurrence retry">
       <h4>Bring forward this retry?</h4><p>Reuse the approved occurrence and remaining attempt budget. Existing tasks, deadlines and permissions stay unchanged.</p>
       <div className="rs7-actions"><button type="button" disabled={busy||changed||!rows?.some(row=>row.id===confirmation.id&&row.attempts===confirmation.attempts&&canRetry(row))} onClick={commitRetry}>{busy?'Queuing…':'Confirm retry'}</button>
@@ -85,17 +102,21 @@ function Occurrences({ api, ruleId, generation, onAccessDenied, onOpenRun, initi
       <tbody>{rows.map(row => <tr key={row.id}>
         <td><time dateTime={row.atUtc}>{dateFormat.format(new Date(row.atUtc))}</time>
           {row.eventId && <small className="rs7-meta">Seller sync {row.eventId}</small>}</td>
-        <td><span className={'rs16-tag rs16-tag-'+(row.status==='SUCCEEDED'?'success':['FAILED','MISSED'].includes(row.status)||row.status==='PENDING'&&row.attempts>0?'warning':row.status==='RUNNING'?'info':'neutral')}>{row.status==='PENDING'&&row.attempts>0?'Retry pending':statusLabel[row.status] || row.status}</span>{row.failureCode && <small className="rs7-meta">{occurrenceReason(row.failureCode)}</small>}
+        <td><span className={'rs16-tag rs16-tag-'+(row.status==='SUCCEEDED'&&!row.partialFailure?'success':['FAILED','MISSED'].includes(row.status)||row.status==='PENDING'&&row.attempts>0?'warning':row.status==='RUNNING'?'info':'neutral')}>{row.status==='PENDING'&&row.attempts>0?'Retry pending':row.partialFailure?'Coverage exceptions':statusLabel[row.status] || row.status}</span>{row.failureCode && <small className="rs7-meta">{occurrenceReason(row.failureCode)}</small>}
+          {(row.status==='FAILED'||row.partialFailure)&&<small className="rs7-meta">After correcting the cause, review and run the current approved rule from Overview. Terminal history is never reopened.</small>}
           {row.status==='PENDING'&&row.attempts>0&&Number.isFinite(Date.parse(row.availableAtUtc))&&<small className="rs7-meta">Eligible from {dateFormat.format(new Date(row.availableAtUtc))}</small>}</td>
         <td>{row.attempts}</td>
         <td>{row.runId ? (onOpenRun ? <button type="button" onClick={() => onOpenRun(row.runId)}>View run</button> : row.runId) : 'No run'}
-          {canRetry(row)&&<button type="button" disabled={busy||Boolean(confirmation)} onClick={()=>{setConfirmation(row);setNotice('');}}>Retry now</button>}</td>
+          {canRetry(row)&&<button type="button" disabled={busy||Boolean(confirmation)||Boolean(review)} onClick={()=>{setConfirmation(row);setNotice('');}}>Retry now</button>}
+          {canReview(row)&&<button type="button" disabled={busy||Boolean(confirmation)||Boolean(review)} onClick={()=>{setReview(row);setReviewReason('');setReviewUncertain(false);setNotice('');}}>Record review</button>}
+          {row.escalationStatus&&<small className="rs7-meta">Escalation: {row.escalationStatus.replaceAll('_',' ')}{row.escalationReason?' · '+row.escalationReason.replaceAll('_',' '):''}</small>}
+          {(row.actions||[]).length>0&&<details><summary>Failure action history</summary>{row.actions.map(a=><div key={a.action+':'+a.attempts}><strong>{a.action.replaceAll('_',' ')}</strong><small className="rs7-meta">{a.actorId} · {dateFormat.format(new Date(a.createdAtUtc))}</small>{a.reason&&<p>{a.reason}</p>}</div>)}</details>}</td>
       </tr>)}</tbody>
-    </table></div> : <p>{state==='ATTENTION'?'No failed, missed or pending retry occurrences for this trigger.':'No occurrences recorded for this trigger.'}</p>)}
+    </table></div> : <p>{state==='ATTENTION'?'No failed, missed, partial or pending retry occurrences for this trigger.':'No occurrences recorded for this trigger.'}</p>)}
     {rows && !changed && total > PAGE_SIZE && <div className="rs7-actions" aria-label="Automatic history pages">
-      <button type="button" disabled={busy||Boolean(confirmation)||page === 1} onClick={() => setPage(p => p-1)}>Previous</button>
+      <button type="button" disabled={busy||Boolean(confirmation)||Boolean(review)||page === 1} onClick={() => setPage(p => p-1)}>Previous</button>
       <span>Page {page} of {Math.ceil(total / PAGE_SIZE)}</span>
-      <button type="button" disabled={busy||Boolean(confirmation)||page * PAGE_SIZE >= total} onClick={() => setPage(p => p+1)}>Next</button>
+      <button type="button" disabled={busy||Boolean(confirmation)||Boolean(review)||page * PAGE_SIZE >= total} onClick={() => setPage(p => p+1)}>Next</button>
     </div>}
   </section>;
 }

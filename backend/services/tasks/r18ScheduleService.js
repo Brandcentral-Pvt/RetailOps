@@ -132,7 +132,7 @@ function makeSchedules(deps){
    if(!isEnabled())return {enabled:false,automaticAdmission:false,liveProviderCertified:false};
    await schema(tx);
    const control=await runtime.currentState({transaction:tx,force:true});
-   return {enabled:true,automaticAdmission:control.mode==='OPEN',ongoingSupported:await rollingReady(tx),portfolioSupported:await portfolioRules.ready(tx),runtimeMode:control.mode,epoch:control.epoch,liveProviderCertified:false,profiles:profiles.map(p=>({profileKey:p.profileKey,label:p.label,enabled:env[p.flag]==='true'}))};
+   return {enabled:true,automaticAdmission:control.mode==='OPEN',ongoingSupported:await rollingReady(tx),portfolioSupported:await portfolioRules.ready(tx),escalationsSupported:await require('./portfolioScheduleEscalations').ready(tx,sql),resolutionSupported:await require('./portfolioScheduleResolution').ready(tx,sql),runtimeMode:control.mode,epoch:control.epoch,liveProviderCertified:false,profiles:profiles.map(p=>({profileKey:p.profileKey,label:p.label,enabled:env[p.flag]==='true'}))};
   });
  }
  async function preview({actorId,input}){
@@ -211,9 +211,9 @@ function makeSchedules(deps){
    return {plans:result.recordsets[1].map(({onlyAffected,ruleTrigger,...row})=>({...row,ruleTrigger:ruleTrigger||(onlyAffected==='true'?'OPEN_OOS':'SCHEDULED')})),pagination:{page,limit,total:Number(result.recordsets[0][0].total)}};
   });
  }
- async function detail({actorId,planId,page=1,limit,runId,workPage}){
-  if(portfolioRules.isPortfolioId(planId))return portfolio.detail({actorId,planId,page,limit:limit??25,runId,workPage});
-  if(runId!==undefined||workPage!==undefined)throw invalid('Seller receipts are only available on all-seller workflows.');
+ async function detail({actorId,planId,page=1,limit,runId,workPage,workState}){
+  if(portfolioRules.isPortfolioId(planId))return portfolio.detail({actorId,planId,page,limit:limit??25,runId,workPage,workState});
+  if(runId!==undefined||workPage!==undefined||workState!==undefined)throw invalid('Seller receipts are only available on all-seller workflows.');
   limit=limit??90;
   const bounds=pagination(page,limit);
   return db.transaction(async tx=>{
@@ -361,7 +361,7 @@ function makeSchedules(deps){
    });
   }
  }
- return {status,preview,create,list,detail,stop,runOnce,refreshOngoing,runPortfolioOnce:portfolio.runOnce};
+ return {status,preview,create,list,detail,stop,runOnce,refreshOngoing,runPortfolioOnce:portfolio.runOnce,failures:portfolio.failures,escalatePortfolioOnce:portfolio.escalateOnce,failureAction:async args=>{if(['RETRY_NOW','RECOVER'].includes(args.action))gate();return portfolio.failureAction(args);}};
 }
 let live;
 function service(){
@@ -374,12 +374,12 @@ function startWorker({logger=require('../../utils/logger'),intervalMs=60000}={})
  async function tick(){
   if(active||!enabled())return;
   active=true;
-  try{try{for(let i=0;i<5;i++){const result=await service().refreshOngoing();if(!result.processed)break;}}catch(e){logger.error('R18 rolling planning unavailable',{code:diagnostic(e)});}for(let i=0;i<10;i++){const result=await service().runOnce();if(!result.processed)break;}try{for(let i=0;i<30;i++){const result=await service().runPortfolioOnce();if(!result.processed)break;}}catch(e){logger.error('R18 all-seller dispatch unavailable',{code:diagnostic(e)});}}
+  try{try{for(let i=0;i<5;i++){const result=await service().refreshOngoing();if(!result.processed)break;}}catch(e){logger.error('R18 rolling planning unavailable',{code:diagnostic(e)});}for(let i=0;i<10;i++){const result=await service().runOnce();if(!result.processed)break;}try{for(let i=0;i<30;i++){const result=await service().runPortfolioOnce();if(!result.processed)break;}}catch(e){logger.error('R18 all-seller dispatch unavailable',{code:diagnostic(e)});}try{for(let i=0;i<20;i++){const result=await service().escalatePortfolioOnce();if(!result.processed)break;}}catch(e){logger.error('R18 failure escalation unavailable',{code:diagnostic(e)});}}
   catch(e){logger.error('R18 recurring dispatch unavailable',{code:diagnostic(e)});}
   finally{active=false;}
  }
  timer=setInterval(()=>void tick(),intervalMs);timer.unref?.();void tick();return true;
 }
 function stopWorker(){if(timer)clearInterval(timer);timer=null;}
-const METHODS=['status','preview','create','list','detail','stop','runOnce'];
+const METHODS=['status','preview','create','list','detail','stop','runOnce','failures','failureAction'];
 module.exports={enabled,makeSchedules,startWorker,stopWorker,...Object.fromEntries(METHODS.map(method=>[method,args=>service()[method](args)]))};

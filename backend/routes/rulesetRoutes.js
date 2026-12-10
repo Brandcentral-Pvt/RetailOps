@@ -59,6 +59,10 @@ router.post('/rulesets-v2/legacy/:id/apply', authenticate, v2view, v2manage, v2r
   v2.applyLegacyMapping({ actorId, legacyId: req.params.id, input: req.body })));
 router.get('/rulesets-v2/options/:kind', authenticate, v2view, v2run((req, actorId) =>
   v2.listOptions({ actorId, kind: req.params.kind, query: req.query })));
+router.get('/rulesets-v2/operations/seller-issues',authenticate,v2view,v2manage,v2run((req,actorId)=>{
+ const q=req.query||{};if(Object.keys(q).some(k=>!['page','limit','search'].includes(k)))throw require('../services/rulesV2/contract').invalid('Unsupported seller issue filter.');
+ return v2.sellerFailures({actorId,...v2page({query:{page:q.page,limit:q.limit}}),search:q.search??''});
+}));
 router.get('/rulesets-v2/operations',authenticate,v2view,v2manage,v2run((req,actorId)=>{
  const q=req.query||{};if(Object.keys(q).some(key=>!['page','limit','state','search'].includes(key)))throw require('../services/rulesV2/contract').invalid('Unsupported operations filter.');
  return v2.operations({actorId,...v2page({query:{page:q.page,limit:q.limit}}),state:q.state??'ALL',search:q.search??''});
@@ -96,6 +100,8 @@ router.get('/rulesets-v2/rules/:id/trigger/occurrences', authenticate, v2view, v
 }));
 router.post('/rulesets-v2/rules/:id/trigger/occurrences/:occurrenceId/retry',authenticate,v2view,v2manage,v2run((req,actorId)=>
   v2.retryDispatch({actorId,ruleId:req.params.id,occurrenceId:req.params.occurrenceId,input:req.body})));
+router.post('/rulesets-v2/rules/:id/trigger/occurrences/:occurrenceId/review',authenticate,v2view,v2manage,v2run((req,actorId)=>
+  v2.reviewFailure({actorId,ruleId:req.params.id,occurrenceId:req.params.occurrenceId,input:req.body})));
 router.post('/rulesets-v2/rules',authenticate,v2view,v2manage,v2run((req,actorId)=>{assertAllSellerTask(req.body?.config);return v2.mutate({actorId,kind:'CREATE',input:req.body,authoring:true});}));
 for(const [suffix,kind] of [['draft','SAVE'],['publish','PUBLISH'],['activate','ACTIVATE'],['pause','PAUSE']]){
  router.post('/rulesets-v2/rules/:id/'+suffix,authenticate,v2view,v2manage,v2run((req,actorId)=>{if(kind==='SAVE')assertAllSellerTask(req.body?.config);return v2.mutate({actorId,ruleId:req.params.id,kind,input:req.body,authoring:kind==='SAVE'});}));

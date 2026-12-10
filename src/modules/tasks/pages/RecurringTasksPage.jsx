@@ -188,10 +188,85 @@ function ScheduleEditor({onDone,onClose,onRevoked,initialVersion=null,rulesMode=
  </div>;
 }
 
+function SellerFailureQueue({onDenied,onInspect,refresh,disabled,onChanged,onMutation}){
+ const [state,setState]=useState('ALL'),[profile,setProfile]=useState('ALL'),[search,setSearch]=useState(''),[query,setQuery]=useState(''),[page,setPage]=useState(1);
+ const [result,setResult]=useState(null),[error,setError]=useState(''),[command,setCommand]=useState(null),[busy,setBusy]=useState(false),[uncertainAction,setUncertainAction]=useState(false),[notice,setNotice]=useState('');
+ const actionLock=useRef(null);
+ useEffect(()=>()=>actionLock.current?.abort(),[]);
+ const key=JSON.stringify([state,profile,query,page,refresh]);
+ const data=result?.key===key?result.data:null;
+ useEffect(()=>{let live=true;const c=new AbortController();setError('');
+  tasksApi.r18Failures({state,profile,search:query,page,limit:25},{signal:c.signal}).then(r=>{
+   if(live){if(!Array.isArray(r.data?.failures)||!r.data.pagination||!r.data.summary)throw Error('Current seller failure API unavailable.');setResult({key,data:r.data});}
+  }).catch(e=>{if(live&&!c.signal.aborted){setResult(null);if(revoked(e))onDenied();else setError(e.message||'Seller failure queue unavailable.');}});
+  return()=>{live=false;c.abort();};
+ },[key,state,profile,query,page,onDenied]);
+ function prepare(row,action){
+  if(command||busy||disabled||!data?.resolutionSupported)return;
+  setCommand({row,body:{requestId:requestId('failure_action'),expectedRevision:row.planRevision,expectedAttempts:row.attempts,action,reason:'',...(action==='LINK_TASK'&&{taskId:''})}});setNotice('');setUncertainAction(false);onMutation?.(true);
+ }
+ function cancel(){if(!busy){setCommand(null);setUncertainAction(false);onMutation?.(false);}}
+ async function commit(){
+  if(!command||actionLock.current||command.body.reason.trim().length<5||command.body.action==='LINK_TASK'&&!command.body.taskId.trim())return;
+  const c=new AbortController();actionLock.current=c;setBusy(true);setNotice('');
+  try{
+   const r=await tasksApi.r18FailureAction(command.row.planId,command.row.runId,command.row.sellerId,command.body,{signal:c.signal});
+   if(c.signal.aborted)return;
+   if(!r.data?.action)throw Error('Action receipt unavailable.');
+   setNotice(r.data.action==='RECOVERED'?'Recovery task assigned. Review its actual task status.':r.data.action==='RETRY_NOW'?'Original seller retry queued.':r.data.action==='LINKED_TASK'?'Canonical task linked. Completion has not been inferred.':'Manager review recorded.');
+   setCommand(null);setUncertainAction(false);onMutation?.(false);onChanged?.();
+  }catch(e){
+   if(c.signal.aborted)return;
+   if(revoked(e)){onDenied();return;}
+   if(uncertain(e)||!e.status){setUncertainAction(true);setNotice('Outcome not confirmed. Retry the identical command or inspect saved history.');}
+   else{setCommand(null);setUncertainAction(false);onMutation?.(false);setNotice(e.message||'Action is no longer eligible.');onChanged?.();}
+  }finally{if(actionLock.current===c)actionLock.current=null;if(!c.signal.aborted)setBusy(false);}
+ }
+ function available(row){
+  const history=row.actions||[],linked=history.some(a=>a.taskId),reviewed=history.some(a=>a.action==='REVIEWED');
+  return {retry:row.state==='PENDING'&&row.runState==='RUNNING'&&row.currentWindow&&row.attempts>0&&row.attempts<3&&Date.parse(row.nextAttemptAtUtc)>Date.now()&&!history.some(a=>a.action==='RETRY_NOW'&&a.attempts===row.attempts),
+   recover:row.state==='BLOCKED'&&row.currentWindow&&!linked,review:row.state==='BLOCKED'&&!reviewed,link:row.state==='BLOCKED'&&!linked};
+ }
+ return <section aria-label="Seller failure queue" className="r18-stack">
+  <Typography.Title level={5}>Seller failure queue</Typography.Title>
+  <Typography.Text type="secondary">Historical blocked seller receipts and pending retries across current authorized Amazon India workflows. Deferred work is shown separately and does not imply failure.</Typography.Text>
+  <Space wrap><Field label="Failure status"><Select aria-label="Failure status" value={state} disabled={busy||Boolean(command)} onChange={v=>{setState(v);setPage(1);}} options={[{value:'ALL',label:'Blocked and retries'},{value:'BLOCKED',label:'Blocked'},{value:'RETRY',label:'Pending retry'},{value:'DEFERRED',label:'Deferred'}]}/></Field>
+   <Field label="Workflow"><Select aria-label="Failure workflow" style={{minWidth:180}} value={profile} disabled={busy||Boolean(command)} onChange={v=>{setProfile(v);setPage(1);}} options={[{value:'ALL',label:'All workflows'},...(data?.profiles||result?.data?.profiles||[]).map(p=>({value:p.key,label:p.label}))]}/></Field>
+   <Field label="Search seller or reason"><Input.Search aria-label="Search seller failures" value={search} maxLength={120} disabled={busy||Boolean(command)} onChange={e=>setSearch(e.target.value)} onSearch={v=>{setQuery(v.trim());setPage(1);}} enterButton="Search"/></Field></Space>
+  {error&&<Alert type="error" showIcon message={error}/>}
+  {notice&&<Alert type={uncertainAction?'warning':'info'} showIcon message={notice}/>}
+  {command&&<Card size="small" title="Review seller failure action"><div className="r18-stack" role="group" aria-label="Confirm seller failure action">
+   <Typography.Text strong>{command.row.sellerName} / {human(command.body.action)}</Typography.Text>
+   <Typography.Text type="secondary">{command.body.action==='RECOVER'?'Create one canonical recovery assignment within the original approved window. The blocked receipt stays unchanged.':command.body.action==='RETRY_NOW'?'Bring forward the original retry without resetting its attempts.':command.body.action==='LINK_TASK'?'Link an existing task for the same seller and workflow. A link does not prove completion.':'Record that a manager inspected this failure. This is not task completion.'}</Typography.Text>
+   <Field label="Action reason"><Input.TextArea aria-label="Failure action reason" value={command.body.reason} maxLength={1000} disabled={busy||uncertainAction} onChange={e=>setCommand(old=>({...old,body:{...old.body,reason:e.target.value}}))}/></Field>
+   {command.body.action==='LINK_TASK'&&<Field label="Canonical task ID"><Input aria-label="Canonical task ID" value={command.body.taskId} maxLength={50} disabled={busy||uncertainAction} onChange={e=>setCommand(old=>({...old,body:{...old.body,taskId:e.target.value.trim()}}))}/></Field>}
+   <Space wrap><Button type="primary" loading={busy} disabled={command.body.reason.trim().length<5||command.body.action==='LINK_TASK'&&!command.body.taskId.trim()} onClick={commit}>{uncertainAction?'Retry same failure action':'Confirm failure action'}</Button><Button disabled={busy} onClick={()=>{cancel();if(uncertainAction)onChanged?.();}}>{uncertainAction?'Inspect saved history':'Cancel'}</Button></Space>
+  </div></Card>}
+  {data&&data.resolutionSupported===false&&<Alert type="warning" showIcon message="Recovery audit storage unavailable. Deploy migration 162."/>}
+  {data&&data.escalationsSupported===false&&<Alert type="warning" showIcon message="Escalation storage unavailable. Review blocked sellers manually."/>}
+  {data&&<Typography.Text>{data.summary.blocked} blocked · {data.summary.retry} awaiting retry · {data.summary.deferred} deferred</Typography.Text>}
+  <Table rowKey={r=>r.runId+':'+r.sellerId} loading={!data&&!error} size="small" pagination={false} scroll={{x:1180}} dataSource={data?.failures||[]} locale={{emptyText:<Empty description="No seller receipts match these filters"/>}} columns={[
+   {title:'Seller',dataIndex:'sellerName',width:180},{title:'Workflow',render:(_,r)=><>{r.ruleName||human(r.profileKey)}<div><Typography.Text type="secondary">{human(r.profileKey)}</Typography.Text></div></>,width:230},
+   {title:'Occurrence',dataIndex:'localDate',width:120},{title:'Status',render:(_,r)=><State value={r.state==='PENDING'?'RETRY':r.state}/>,width:110},
+   {title:'Reason',dataIndex:'diagnostic',render:v=>human(v)||'No diagnostic recorded',width:220},{title:'Attempts',dataIndex:'attempts',width:85},
+   {title:'Next retry (IST)',dataIndex:'nextAttemptAtUtc',render:dateTime,width:185},
+   {title:'Escalation',render:(_,r)=><>{r.escalationStatus?human(r.escalationStatus):'Not recorded'}{r.escalationReason&&<div><Typography.Text type="secondary">{human(r.escalationReason)}</Typography.Text></div>}</>,width:200},
+   {title:'Resolution history',render:(_,r)=>(r.actions||[]).length?<details><summary>{r.actions.length} recorded action(s)</summary>{r.actions.map(a=><div key={a.action+':'+a.attempts}><Typography.Text strong>{human(a.action)}</Typography.Text><div>{a.reason}</div><Typography.Text type="secondary">{a.actorId} · {dateTime(a.createdAtUtc)}{a.taskId?' · Task '+a.taskId:''}</Typography.Text></div>)}</details>:'Not reviewed',width:210},
+   {title:'Action',render:(_,r)=>{const can=available(r),locked=disabled||busy||Boolean(command);return <Space wrap><Button size="small" disabled={locked} onClick={()=>onInspect(r)}>Inspect occurrence</Button>{data?.resolutionSupported&&<>
+    {can.retry&&<Button size="small" disabled={locked} onClick={()=>prepare(r,'RETRY_NOW')}>Retry seller now</Button>}
+    {can.recover&&<Button size="small" disabled={locked} onClick={()=>prepare(r,'RECOVER')}>Recover seller</Button>}
+    {can.review&&<Button size="small" disabled={locked} onClick={()=>prepare(r,'REVIEWED')}>Record review</Button>}
+    {can.link&&<Button size="small" disabled={locked} onClick={()=>prepare(r,'LINK_TASK')}>Link resolution task</Button>}
+   </>}</Space>;},width:270}
+  ]}/>
+  {data&&<Pagination current={page} pageSize={25} total={data.pagination.total} showSizeChanger={false} disabled={busy||Boolean(command)} onChange={setPage}/>}
+ </section>;
+}
+
 function Schedules({initialVersion=null,rulesMode=false}){
- const {setPageMeta}=useHeader(),[status,setStatus]=useState(null),[plans,setPlans]=useState([]),[page,setPage]=useState(1),[total,setTotal]=useState(0),[attempt,setAttempt]=useState(0),[loading,setLoading]=useState(true),[error,setError]=useState(''),[denied,setDenied]=useState(false),[creating,setCreating]=useState(Boolean(initialVersion)),[selected,setSelected]=useState(null),[detail,setDetail]=useState(null),[historyPage,setHistoryPage]=useState(1),[workRunId,setWorkRunId]=useState(null),[workPage,setWorkPage]=useState(1),[previousPlans,setPreviousPlans]=useState(false),[stopReason,setStopReason]=useState(''),[pendingStop,setPendingStop]=useState(null),[busy,setBusy]=useState(false);
+ const {setPageMeta}=useHeader(),[status,setStatus]=useState(null),[plans,setPlans]=useState([]),[page,setPage]=useState(1),[total,setTotal]=useState(0),[attempt,setAttempt]=useState(0),[loading,setLoading]=useState(true),[error,setError]=useState(''),[denied,setDenied]=useState(false),[creating,setCreating]=useState(Boolean(initialVersion)),[selected,setSelected]=useState(null),[detail,setDetail]=useState(null),[historyPage,setHistoryPage]=useState(1),[workRunId,setWorkRunId]=useState(null),[workPage,setWorkPage]=useState(1),[workState,setWorkState]=useState('ALL'),[previousPlans,setPreviousPlans]=useState(false),[failureView,setFailureView]=useState(false),[failureMutation,setFailureMutation]=useState(false),[stopReason,setStopReason]=useState(''),[pendingStop,setPendingStop]=useState(null),[busy,setBusy]=useState(false);
  const stopLock=useRef(false);
- const deny=useCallback(()=>{setDenied(true);setPlans([]);setStatus(null);setDetail(null);setSelected(null);setCreating(false);setPendingStop(null);setError('Your current task management access is unavailable.');},[]);
+ const deny=useCallback(()=>{setDenied(true);setPlans([]);setStatus(null);setDetail(null);setSelected(null);setCreating(false);setPendingStop(null);setFailureMutation(false);setError('Your current task management access is unavailable.');},[]);
  const fail=useCallback(e=>{if(revoked(e))deny();else setError(e.message||'Schedule operation failed.');},[deny]);
  useEffect(()=>{if(rulesMode)return;setPageMeta({title:'Recurring schedules',subtitle:'Approved calendar-based specialist assignments',breadcrumbs:[{label:'Workspace'},{label:'Tasks'},{label:'Schedules'}]});},[setPageMeta,rulesMode]);
  useEffect(()=>{if(denied)return;let live=true;const c=new AbortController();setLoading(true);setError('');
@@ -201,8 +276,8 @@ function Schedules({initialVersion=null,rulesMode=false}){
   }catch(e){if(live&&!c.signal.aborted){setStatus(null);setPlans([]);setTotal(0);fail(e);}}finally{if(live)setLoading(false);}})();return()=>{live=false;c.abort();};
  },[page,attempt,denied,fail,rulesMode,previousPlans]);
  useEffect(()=>{if(!selected||denied)return;let live=true;const c=new AbortController();setDetail(null);
-  tasksApi.r18Detail(selected,{signal:c.signal,...(historyPage>1&&{page:historyPage}),...(workRunId&&{runId:workRunId}),...(workPage>1&&{workPage})}).then(r=>{if(live)setDetail(r.data);}).catch(e=>{if(live&&!c.signal.aborted)fail(e);});return()=>{live=false;c.abort();};
- },[selected,attempt,denied,fail,historyPage,workRunId,workPage]);
+  tasksApi.r18Detail(selected,{signal:c.signal,...(historyPage>1&&{page:historyPage}),...(workRunId&&{runId:workRunId}),...(workPage>1&&{workPage}),...(workState!=='ALL'&&{workState})}).then(r=>{if(live)setDetail(r.data);}).catch(e=>{if(live&&!c.signal.aborted)fail(e);});return()=>{live=false;c.abort();};
+ },[selected,attempt,denied,fail,historyPage,workRunId,workPage,workState]);
  async function stop(){
   if(stopLock.current||!detail||(!pendingStop&&stopReason.trim().length<5))return;
   const command=pendingStop||{requestId:requestId('schedule_stop'),expectedRevision:detail.revision,reason:stopReason};
@@ -212,19 +287,20 @@ function Schedules({initialVersion=null,rulesMode=false}){
  }
  if(denied)return <Alert type="error" showIcon message={error} action={<Button onClick={()=>{setDenied(false);setAttempt(v=>v+1);}}>Recheck access</Button>}/>;
  return <div className="r18-page">
-  <Card className="r18-card" title={<Space><CalendarClock size={18}/>{rulesMode?'Automatic task rules':'Recurring schedules'}</Space>} extra={<Space><Button icon={<RefreshCw size={15}/>} loading={loading} onClick={()=>setAttempt(v=>v+1)}>Refresh</Button><Button type="primary" icon={<Plus size={15}/>} disabled={!status?.enabled||!status?.automaticAdmission||loading||rulesMode&&(!status?.portfolioSupported||previousPlans)} onClick={()=>setCreating(true)}>{rulesMode?'Create recurring workflow':'New schedule'}</Button></Space>}>
+  <Card className="r18-card" title={<Space><CalendarClock size={18}/>{rulesMode?'Automatic task rules':'Recurring schedules'}</Space>} extra={<Space><Button icon={<RefreshCw size={15}/>} loading={loading} disabled={failureMutation} onClick={()=>setAttempt(v=>v+1)}>Refresh</Button><Button type="primary" icon={<Plus size={15}/>} disabled={failureMutation||!status?.enabled||!status?.automaticAdmission||loading||rulesMode&&(!status?.portfolioSupported||previousPlans)} onClick={()=>setCreating(true)}>{rulesMode?'Create recurring workflow':'New schedule'}</Button></Space>}>
    <div className="r18-stack">
     {error&&<Alert type="error" showIcon message={error}/>}
     {status&&!status.enabled&&<Alert type="warning" showIcon message="Recurring admission is disabled" description="Automatic task creation is paused. Existing schedules are retained but are not loaded while scheduling is disabled."/>}
     {rulesMode&&status?.enabled&&!status.portfolioSupported&&<Alert type="warning" showIcon message="All-seller workflow planning unavailable" description="Deploy migration 159 and restart the API workers before approving a new workflow."/>}
-    {rulesMode&&<Space wrap><Button type={!previousPlans?'primary':'default'} onClick={()=>{setPage(1);setPreviousPlans(false);}}>All-seller workflows</Button><Button type={previousPlans?'primary':'default'} onClick={()=>{setPage(1);setPreviousPlans(true);}}>Previous approved schedules</Button></Space>}
+    {rulesMode&&<Space wrap><Button type={!previousPlans&&!failureView?'primary':'default'} disabled={failureMutation} onClick={()=>{setPage(1);setPreviousPlans(false);setFailureView(false);}}>All-seller workflows</Button><Button type={previousPlans?'primary':'default'} disabled={failureMutation} onClick={()=>{setPage(1);setPreviousPlans(true);setFailureView(false);}}>Previous approved schedules</Button><Button type={failureView?'primary':'default'} disabled={failureMutation||!status?.enabled||!status?.portfolioSupported} onClick={()=>{setPreviousPlans(false);setFailureView(true);}}>Seller failure queue</Button></Space>}
     {rulesMode&&previousPlans&&<Typography.Text type="secondary">Historical selected-seller approvals are not widened automatically. Stop overlapping plans before approving an all-seller workflow for that profile.</Typography.Text>}
     {status?.enabled&&!status.automaticAdmission&&<Alert type="warning" showIcon message={'Runtime '+human(status.runtimeMode)} description="New admissions are paused. Existing records are retained."/>}
     <Typography.Text type="secondary">A linked occurrence means an assignment was created, not that work was approved or independently verified. Blocked and missed slots require manager review.</Typography.Text>
-    {status?.enabled&&(!rulesMode||previousPlans||status.portfolioSupported)&&<><Table rowKey="id" loading={loading} size="middle" dataSource={plans} scroll={{x:1150}} pagination={false} locale={{emptyText:<Empty description="No approved schedules"/>}} columns={[
+    {rulesMode&&failureView&&status?.enabled&&status.portfolioSupported&&<SellerFailureQueue onDenied={deny} refresh={attempt} disabled={busy||Boolean(pendingStop)} onChanged={()=>setAttempt(v=>v+1)} onMutation={setFailureMutation} onInspect={r=>{setSelected(r.planId);setHistoryPage(1);setWorkRunId(r.runId);setWorkPage(1);setWorkState(r.state);setPendingStop(null);setStopReason('');}}/>}
+    {!failureView&&status?.enabled&&(!rulesMode||previousPlans||status.portfolioSupported)&&<><Table rowKey="id" loading={loading} size="middle" dataSource={plans} scroll={{x:1150}} pagination={false} locale={{emptyText:<Empty description="No approved schedules"/>}} columns={[
      {title:rulesMode?'Rule / workflow':'Workflow',width:230,render:(_,r)=><div><Typography.Text strong>{r.ruleName||human(r.profileKey)}</Typography.Text>{r.ruleName&&<div><Typography.Text type="secondary">{human(r.profileKey)}</Typography.Text></div>}</div>},...(rulesMode?[{title:'Create task when',width:220,render:(_,r)=>triggerNames[r.ruleTrigger]||'Every scheduled run'}]:[]),{title:'Employee / reviewer',width:180,render:(_,r)=><div><Typography.Text strong>{r.sellerScope==='ALL_ASSIGNED'?'Current seller owner':r.assigneeName||'Name unavailable'}</Typography.Text><div><Typography.Text type="secondary">{r.sellerScope==='ALL_ASSIGNED'?'Current supervisor':r.reviewerName||'Name unavailable'}</Typography.Text></div></div>},{title:'State',render:(_,r)=><div><State value={r.state}/>{r.planningFailureCode&&<div><Typography.Text type="danger">Planning needs review</Typography.Text></div>}{rulesMode&&<div><Typography.Text type="secondary">{r.endDate?'Ends '+r.endDate:r.sellerScope==='ALL_ASSIGNED'||r.plannedThrough?'Until stopped':'Review schedule'}</Typography.Text></div>}</div>,width:160},
      {title:'Pending',dataIndex:'pending',width:85},{title:'Assigned',dataIndex:'linked',width:90},{title:'Blocked',dataIndex:'blocked',width:85},{title:'Missed / deferred',render:(_,r)=>(r.missed||0)+' / '+(r.deferred||0),width:130},
-     {title:'Next run (IST)',dataIndex:'nextAtUtc',render:dateTime,width:185},{title:'Details',render:(_,r)=><Button size="small" onClick={()=>{setSelected(r.id);setHistoryPage(1);setWorkRunId(null);setWorkPage(1);setStopReason('');setPendingStop(null);}}>Open</Button>,width:90}
+     {title:'Next run (IST)',dataIndex:'nextAtUtc',render:dateTime,width:185},{title:'Details',render:(_,r)=><Button size="small" onClick={()=>{setSelected(r.id);setWorkState('ALL');setHistoryPage(1);setWorkRunId(null);setWorkPage(1);setStopReason('');setPendingStop(null);}}>Open</Button>,width:90}
     ]}/>
     <Pagination current={page} pageSize={pageSize} total={total} showSizeChanger={false} onChange={setPage}/></>}
    </div>
@@ -247,10 +323,11 @@ function Schedules({initialVersion=null,rulesMode=false}){
        {title:'Action',render:(_,r)=><Button size="small" disabled={detail.workRunId===r.id||busy||Boolean(pendingStop)} onClick={()=>{setWorkRunId(r.id);setWorkPage(1);}}>Seller results</Button>}
       ]}/>
       {detail.workRunId&&<><Typography.Text strong>Seller results for {detail.slots.find(r=>r.id===detail.workRunId)?.localDate||'selected occurrence'}</Typography.Text>
-       <Table rowKey="sellerId" size="small" dataSource={detail.work||[]} scroll={{x:850}} pagination={false} columns={[
+       <Field label="Seller result status"><Select value={workState} onChange={value=>{setWorkState(value);setWorkPage(1);}} options={['ALL','BLOCKED','DEFERRED','PENDING','ASSIGNED'].map(value=>({value,label:value==='ALL'?'All seller results':human(value)}))}/></Field>
+        <Table rowKey="sellerId" size="small" dataSource={detail.work||[]} scroll={{x:850}} pagination={false} columns={[
         {title:'Seller',dataIndex:'sellerName'},{title:'Status',dataIndex:'state',render:v=><State value={v}/>},
         {title:'Employee',dataIndex:'assigneeName'},{title:'Reviewer',dataIndex:'reviewerName'},
-        {title:'Diagnostic',dataIndex:'diagnostic',render:v=>human(v)||'None'},{title:'Task ID',dataIndex:'taskId'}
+        {title:'Diagnostic',dataIndex:'diagnostic',render:v=>human(v)||'None'},{title:'Attempts',dataIndex:'attempts'},{title:'Next retry (IST)',dataIndex:'nextAttemptAtUtc',render:dateTime},{title:'Task ID',dataIndex:'taskId'}
        ]}/>
        <Pagination current={workPage} pageSize={50} total={detail.workPagination?.total||0} showSizeChanger={false} onChange={setWorkPage}/>
       </>}

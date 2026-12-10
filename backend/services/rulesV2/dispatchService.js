@@ -112,10 +112,25 @@ function makeDispatchService({ db, store, authorize, loadRule, loadVersion, port
         if(calendar.revision!==binding.config.calendarRevision)
           throw dispatchError('RULES_DISPATCH_CALENDAR_CHANGED','Approve the trigger against the new calendar revision.');
       }
-      return store.expediteRetry(tx,{ruleId,occurrenceId,expectedGeneration:input.expectedGeneration,expectedAttempts:input.expectedAttempts});
+      return store.expediteRetry(tx,{ruleId,occurrenceId,expectedGeneration:input.expectedGeneration,expectedAttempts:input.expectedAttempts},user.Id);
     });
   }
 
+  async function reviewFailure({actorId,ruleId,occurrenceId,input}){
+    if(typeof occurrenceId!=='string'||! /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(occurrenceId)||
+      !input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(k=>!['expectedGeneration','expectedAttempts','reason'].includes(k))||
+      !Number.isSafeInteger(input.expectedGeneration)||input.expectedGeneration<1||input.expectedGeneration>=2147483647||
+      !Number.isSafeInteger(input.expectedAttempts)||input.expectedAttempts<0||input.expectedAttempts>require('./dispatchStore').MAX_CLAIMS||
+      typeof input.reason!=='string'||input.reason.trim().length<5||input.reason.length>1000||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(input.reason))throw invalid('Review the exact failed occurrence and provide a reason.');
+    return db.transaction(async tx=>{
+      const {user,rule}=await context(tx,actorId,ruleId,true);
+      const binding=await store.get(tx,ruleId,true);
+      if(!binding||binding.generation!==input.expectedGeneration)throw stale();
+      const version=binding.version===rule.published?.version?rule.published:await loadVersion(tx,ruleId,binding.version);
+      await portfolio(tx,user,version.config,false);
+      return store.reviewFailure(tx,{ruleId,occurrenceId,expectedGeneration:input.expectedGeneration,expectedAttempts:input.expectedAttempts,actorId:user.Id,reason:input.reason.trim()});
+    });
+  }
   async function fence(tx, occurrence, rule) {
     if (!enabled()) throw dispatchError('RULES_DISPATCH_DISABLED', 'Automatic rule execution is disabled.', 503);
     const binding = await store.fence(tx, occurrence);
@@ -128,7 +143,7 @@ function makeDispatchService({ db, store, authorize, loadRule, loadVersion, port
       }
     }
   }
-  return { getDispatch, setDispatch, stopDispatch, listDispatch, retryDispatch, fence };
+  return { getDispatch, setDispatch, stopDispatch, listDispatch, retryDispatch, reviewFailure,fence };
 }
 
 module.exports = { makeDispatchService };
