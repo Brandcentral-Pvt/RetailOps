@@ -167,7 +167,7 @@ function tableSql(section,engine,flags){
  SELECT ruleId,name,runId,occurrenceId,sellerId,sellerName,actorName,action,CONVERT(varchar(23),eventAt,126)+'Z' eventAtUtc
  FROM #MTable ORDER BY eventAt DESC,ruleId,occurrenceId,sellerId,action OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`;
 }
-function makeMonitoring({sql,db,authorize,allowedSources,dispatchEnabled,nativeEnabled}){
+function makeMonitoring({sql,db,authorize,allowedSources,dispatchEnabled,nativeEnabled,clock}){
  return async function monitoring({actorId,...input}){
   const f=filters(input);
   return db.transaction(async tx=>{
@@ -182,9 +182,9 @@ function makeMonitoring({sql,db,authorize,allowedSources,dispatchEnabled,nativeE
    const result=await tx.request().input('allowed',sql.NVarChar(sql.MAX),JSON.stringify(allowedSources(user)))
     .input('profiles',sql.NVarChar(sql.MAX),JSON.stringify(eligibleProfiles(user))).input('allowTasks',sql.Bit,tasks)
     .input('ads',sql.Bit,grant(user,'adsreport_view')).input('targets',sql.Bit,grant(user,'targets_view')).input('enabled',sql.Bit,enabled)
-    .input('days',sql.Int,f.days).input('search',sql.NVarChar(100),f.search).input('skip',sql.Int,f.skip).input('take',sql.Int,f.limit).query(`
+    .input('clock',sql.VarChar(24),clock?clock().toISOString():null).input('days',sql.Int,f.days).input('search',sql.NVarChar(100),f.search).input('skip',sql.Int,f.skip).input('take',sql.Int,f.limit).query(`
     SET LOCK_TIMEOUT 4000;
-    DECLARE @now datetime2(3)=SYSUTCDATETIME(),@from datetime2(3);
+    DECLARE @now datetime2(3)=COALESCE(TRY_CONVERT(datetime2(3),@clock,127),SYSUTCDATETIME()),@from datetime2(3);
     SET @from=DATEADD(minute,-330,CONVERT(datetime2(3),DATEADD(day,1-@days,CONVERT(date,DATEADD(minute,330,@now)))));
     ${native?nativeRules(performance):productRules}
     ${tasks?taskSql(f.engine,flags.recovery):emptyTasks}
