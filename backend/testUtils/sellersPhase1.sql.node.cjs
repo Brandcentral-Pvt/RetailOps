@@ -16,9 +16,9 @@ test('Seller Phase 1 SQL: scoped reads, redaction, transactional rollback, pause
    VALUES('s1','Alpha','contact@example.invalid','amazon.in','merchant1',1,1,'fixture-client','fixture-secret','private-json','private-settings','2026-11-30'),
    ('s2','Beta','foreign@example.invalid','ajio','merchant2',1,0,NULL,NULL,NULL,NULL,NULL),('s3','Gamma',NULL,'amazon.in','merchant3',0,0,NULL,NULL,NULL,NULL,NULL);
   CREATE TABLE dbo.Roles(Id varchar(50) PRIMARY KEY,Name nvarchar(50));
-  INSERT dbo.Roles VALUES('r1','brand_manager'),('r2','seller_client');
+  INSERT dbo.Roles VALUES('r1','brand_manager'),('r2','seller_client'),('r3','admin');
   CREATE TABLE dbo.Users(Id varchar(50) PRIMARY KEY,FirstName nvarchar(100),LastName nvarchar(100),Email nvarchar(255),RoleId varchar(50),IsActive bit);
-  INSERT dbo.Users VALUES('m1','One','Manager','m1@example.invalid','r1',1),('m2','Two','Manager','m2@example.invalid','r1',1),('m3','Inactive','Manager',NULL,'r1',0),('c1','Client','User',NULL,'r2',1);
+  INSERT dbo.Users VALUES('admin','Test','Administrator','admin@example.invalid','r3',1),('m1','One','Manager','m1@example.invalid','r1',1),('m2','Two','Manager','m2@example.invalid','r1',1),('m3','Inactive','Manager',NULL,'r1',0),('c1','Client','User',NULL,'r2',1);
   CREATE TABLE dbo.UserSellers(UserId varchar(50) NOT NULL,SellerId varchar(50) NOT NULL,PRIMARY KEY(UserId,SellerId),FOREIGN KEY(UserId) REFERENCES dbo.Users(Id),FOREIGN KEY(SellerId) REFERENCES dbo.Sellers(Id));
   CREATE TABLE dbo.UserSupervisors(UserId varchar(50) NOT NULL,SupervisorId varchar(50) NOT NULL,PRIMARY KEY(UserId,SupervisorId));
   INSERT dbo.UserSupervisors VALUES('m2','c1');
@@ -82,7 +82,9 @@ test('Seller Phase 1 SQL: scoped reads, redaction, transactional rollback, pause
    const mappings=(await pool.request().query("SELECT UserId FROM dbo.UserSellers WHERE SellerId='s1' ORDER BY UserId")).recordset.map(r=>r.UserId);
    assert.deepEqual(mappings,['c1','m2']);
    const taskOwners=check(await invoke('getTaskOwnerOptions',adminUser)).data;
-   assert.equal(taskOwners.current,null);
+   // Automatic ownership is recorded only when the new membership has one direct supervisor pair.
+   assert.deepEqual(taskOwners.current,{assigneeId:'m2',reviewerId:'c1'});
+   assert.equal((await pool.request().query("SELECT UpdatedBy FROM dbo.SellerTaskOwners WHERE SellerId='s1'")).recordset[0].UpdatedBy,'admin');
    assert.deepEqual(taskOwners.options.map(pair=>[pair.assigneeId,pair.reviewerId]),[['m2','c1']]);
    check(await invoke('getTaskOwnerOptions',user),403);
    check(await invoke('updateSeller',adminUser,{body:{taskRouting:{assigneeId:'m1',reviewerId:'c1'}}}),409);

@@ -65,7 +65,7 @@ export default function SellerTable({ sellers, loading, error, total, page, limi
           <span className={styles.sellerAvatar} aria-hidden="true">{seller.name?.slice(0, 2).toUpperCase() || 'SE'}</span>
           <div className={styles.identityText}>
             <div className={styles.nameLine}>
-              <Tooltip title={seller.name}><button type="button" className={styles.sellerName} aria-label={`Open ${seller.name}`} onClick={() => onOpen(seller)}>{seller.name}</button></Tooltip>
+              {mobile ? <button type="button" title={seller.name} className={styles.sellerName} aria-label={`Open ${seller.name}`} onClick={() => onOpen(seller)}>{seller.name}</button> : <Tooltip title={seller.name}><button type="button" className={styles.sellerName} aria-label={`Open ${seller.name}`} onClick={() => onOpen(seller)}>{seller.name}</button></Tooltip>}
               {seller.isPriority && <Star size={13} className={styles.priorityIcon} aria-label="Priority seller" />}
             </div>
             <span className={styles.sellerId} title={seller.sellerId || undefined}>{seller.sellerId || 'No external ID recorded'}</span>
