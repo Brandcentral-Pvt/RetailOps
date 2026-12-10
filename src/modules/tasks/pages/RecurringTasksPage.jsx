@@ -250,7 +250,7 @@ function SellerFailureQueue({onDenied,onInspect,refresh,disabled,onChanged,onMut
    {title:'Occurrence',dataIndex:'localDate',width:120},{title:'Status',render:(_,r)=><State value={r.state==='PENDING'?'RETRY':r.state}/>,width:110},
    {title:'Reason',dataIndex:'diagnostic',render:v=>human(v)||'No diagnostic recorded',width:220},{title:'Attempts',dataIndex:'attempts',width:85},
    {title:'Next retry (IST)',dataIndex:'nextAttemptAtUtc',render:dateTime,width:185},
-   {title:'Escalation',render:(_,r)=><>{r.escalationStatus?human(r.escalationStatus):'Not recorded'}{r.escalationReason&&<div><Typography.Text type="secondary">{human(r.escalationReason)}</Typography.Text></div>}</>,width:200},
+   {title:'Escalation',render:(_,r)=><><span>{r.escalationStatus?human(r.escalationStatus):'Not recorded'}</span>{r.escalationReason&&<div><Typography.Text type="secondary">{human(r.escalationReason)}</Typography.Text></div>}</>,width:200},
    {title:'Resolution history',render:(_,r)=>(r.actions||[]).length?<details><summary>{r.actions.length} recorded action(s)</summary>{r.actions.map(a=><div key={a.action+':'+a.attempts}><Typography.Text strong>{human(a.action)}</Typography.Text><div>{a.reason}</div><Typography.Text type="secondary">{a.actorId} · {dateTime(a.createdAtUtc)}{a.taskId?' · Task '+a.taskId:''}</Typography.Text></div>)}</details>:'Not reviewed',width:210},
    {title:'Action',render:(_,r)=>{const can=available(r),locked=disabled||busy||Boolean(command);return <Space wrap><Button size="small" disabled={locked} onClick={()=>onInspect(r)}>Inspect occurrence</Button>{data?.resolutionSupported&&<>
     {can.retry&&<Button size="small" disabled={locked} onClick={()=>prepare(r,'RETRY_NOW')}>Retry seller now</Button>}
