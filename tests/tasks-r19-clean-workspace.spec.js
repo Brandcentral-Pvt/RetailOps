@@ -755,7 +755,10 @@ test('R37 Rulesets RS22 seller failure queue filters and opens the original occu
  await expect(drawer.getByText(seller.sellerName,{exact:true})).toBeVisible();
  await drawer.getByRole('button',{name:'Close',exact:true}).click();
  const status=queue.getByRole('combobox',{name:'Failure status'});
- await status.click();await page.getByRole('option',{name:'Pending retry',exact:true}).click();
+ await expect(drawer).toBeHidden();
+ await expect(status).toBeEnabled();
+ await status.selectOption({label:'Pending retry'});
+ await expect(status).toHaveValue('RETRY');
  await expect.poll(()=>calls.some(c=>c.path.endsWith('/failures')&&c.query.state==='RETRY')).toBe(true);
  await expect(queue.getByText(seller.sellerName,{exact:true})).toHaveCount(0);
  denied=true;
