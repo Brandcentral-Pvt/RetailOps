@@ -4,7 +4,8 @@ const migration='162_automation_failure_resolution.js';
 const unavailable=()=>Object.assign(Error('Rule failure audit storage unavailable. Deploy migration 162.'),{status:503,code:'RULES_FAILURE_SCHEMA_UNAVAILABLE'});
 async function ready(tx,sql){
  const r=(await tx.request().input('migration',sql.NVarChar(200),migration).query(`
- SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.SchemaMigrations WHERE Name=@migration)
+ IF OBJECT_ID('dbo.SchemaMigrations','U') IS NULL SELECT 0 ready;
+ ELSE SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.SchemaMigrations WHERE Name=@migration)
  AND OBJECT_ID('dbo.RulesV2FailureActions','U') IS NOT NULL
  AND OBJECT_ID('dbo.RulesV2FailureNotices','U') IS NOT NULL
  AND (SELECT COUNT(*) FROM sys.triggers WHERE is_disabled=0 AND

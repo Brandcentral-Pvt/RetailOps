@@ -88,6 +88,22 @@ async function mockApi(page, {manager=true, draft=false}={}) {
       return respond({...run,sample:[product],...state.previewCounts,
         ...(body.action==='CREATE_TASK' && {taskRouting:{ready:sellers.every(row=>row.status==='READY'), sellers}})});
     }
+    if(path==='/api/rulesets-v2/operations/monitoring'){
+      if(!manager)return respond(null,403);
+      const engine=url.searchParams.get('engine')||'PRODUCT',section=url.searchParams.get('section')||'RULES',days=Number(url.searchParams.get('days')||7);
+      const summary={rules:1,readyRules:1,upcomingRules:1,total:2,succeeded:1,partial:1,failed:0,missed:0,skipped:0,running:0,pending:0,evaluated:3,matched:1,unknown:1};
+      const metrics={generated:1,approved:0,completed:0,awaitingReview:0,overdue:1};
+      const native=engine==='NATIVE',ruleId=native?'pa_123456789012345678901234':state.rule.id;
+      const rows=section==='RULES'?[{ruleId,name:native?'Daily native fixture':fixtureName,source:native?'MANAGEMENT_REQUEST':'AMAZON_CATALOG',state:'ACTIVE',ready:true,...summary,...metrics}]:
+        section==='RUNS'?[{ruleId,name:fixtureName,source:'AMAZON_CATALOG',runId:run.id,occurrenceId:'occ-monitor',atUtc:run.createdAtUtc,outcome:'PARTIAL',attempts:1,evaluated:3,matched:1,unknown:1}]:
+        section==='SELLERS'?[{sellerId:'seller-1',sellerName:native?'Native seller fixture':'Product seller fixture',observations:2,evaluated:3,matched:1,unknown:1,blocked:1,assigned:1,deferred:0,pending:0}]:
+        section==='TEAM'?[{personId:'employee-1',role:'EMPLOYEE',personName:'Asha Patel',...metrics}]:
+        section==='UPCOMING'?[{ruleId,name:fixtureName,source:'AMAZON_CATALOG',kind:'SCHEDULE',atUtc:'2026-12-10T05:00:00Z',nextAttemptAtUtc:'2026-12-10T05:00:00Z',attempts:0}]:
+        [{ruleId,name:fixtureName,runId:run.id,occurrenceId:'occ-monitor',sellerName:'Delhi Retail',actorName:'Rule Operator',action:'REVIEWED',eventAtUtc:run.createdAtUtc}];
+      return respond({contractVersion:1,engine,section,days,enabled:true,taskMetricsAvailable:true,auditAvailable:true,
+        asOfUtc:'2026-12-09T05:00:00Z',fromUtc:new Date(Date.parse('2026-12-09T00:00:00+05:30')-(days-1)*86400000).toISOString(),summary,tasks:metrics,
+        trend:[{day:'2026-12-09',...summary}],...paged('rows',rows)});
+    }
     if(path==='/api/rulesets-v2/operations'){
       const enabled=state.binding?.enabled===true, active=state.rule.state==='ACTIVE';
       const automationState=state.binding?(enabled?(active?'APPROVED':'APPROVAL_REQUIRED'):'STOPPED'):'APPROVAL_REQUIRED';
@@ -1098,4 +1114,42 @@ test('RS22 terminal product failure records an immutable review without starting
   await expect(history.getByText('Failure action history',{exact:true})).toBeVisible();
   expect(requests(state,'/review','POST')).toHaveLength(1);
   expect(requests(state,'/runs','POST')).toHaveLength(0);
+});
+
+test('RS23 performance dashboard changes period and engine, uses exact history, and clears data on revocation',async({page})=>{
+  const state=await mockApi(page);
+  await page.goto('/rule-sets?view=monitoring');
+  const dashboard=page.getByRole('region',{name:'Automation performance dashboard'});
+  await expect(dashboard.getByRole('heading',{name:'Automation performance dashboard'})).toBeVisible();
+  const breakdown=dashboard.getByRole('region',{name:'Automation monitoring breakdown'});
+  await expect(breakdown.getByText(fixtureName,{exact:true})).toBeVisible();
+  await expect(dashboard.getByRole('region',{name:'Daily automation execution trend'})).toBeVisible();
+  await dashboard.getByLabel('Monitoring period').selectOption('30');
+  await expect.poll(()=>state.calls.some(c=>c.path.endsWith('/operations/monitoring')&&c.query.days==='30')).toBe(true);
+  await button(dashboard,'Seller performance').click();
+  await expect(breakdown.getByText('Product seller fixture',{exact:true})).toBeVisible();
+  await button(dashboard,'Recurring workflows').click();
+  await expect(breakdown.getByText('Native seller fixture',{exact:true})).toBeVisible();
+  await expect(breakdown.getByText('Product seller fixture',{exact:true})).toHaveCount(0);
+  await button(dashboard,'Employee / supervisor workload').click();
+  await expect(breakdown.getByText('Asha Patel',{exact:true})).toBeVisible();
+  await button(dashboard,'Product rules').click();
+  await button(dashboard,'Execution history').click();
+  await expect(breakdown.getByText('PARTIAL',{exact:true})).toBeVisible();
+  await button(breakdown,'Open history').click();
+  await expect(page).toHaveURL(/rule=rule-1.*run=run-1/);
+  await page.goto('/rule-sets?view=monitoring');
+  await expect(breakdown.getByText(fixtureName,{exact:true})).toBeVisible();
+  state.deny=true;
+  await button(dashboard,'Refresh dashboard').click();
+  await expect(page.getByRole('heading',{name:'Rule access unavailable'})).toBeVisible();
+  await expect(page.getByText(fixtureName,{exact:true})).toHaveCount(0);
+  expect(state.calls.filter(c=>c.path.endsWith('/operations/monitoring')).every(c=>c.method==='GET')).toBe(true);
+});
+
+test('RS23 read-only actor cannot load monitoring even through a direct URL',async({page})=>{
+  const state=await mockApi(page,{manager:false});
+  await page.goto('/rule-sets?view=monitoring');
+  await expect(page.getByText('Rule management access is required for monitoring.',{exact:true})).toBeVisible();
+  expect(state.calls.some(c=>c.path.endsWith('/operations/monitoring'))).toBe(false);
 });
