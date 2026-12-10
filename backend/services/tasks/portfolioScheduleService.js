@@ -285,14 +285,16 @@ function makePortfolioSchedules({db,sql,security,access,administrator,readVersio
   }
   const hasResolution=await resolution.ready(tx,sql);
   const candidates=(await tx.request().input('run',sql.VarChar(50),run.Id).input('now',sql.DateTime2(3),now).query(`
-   SELECT TOP(20) x.SellerId sellerId FROM dbo.PemsR18PortfolioWork x WITH(UPDLOCK,HOLDLOCK)
+   SELECT TOP(20) x.SellerId sellerId,x.AttemptCount attempts FROM dbo.PemsR18PortfolioWork x WITH(UPDLOCK,HOLDLOCK)
    LEFT JOIN dbo.SellerTaskOwners o ON o.SellerId COLLATE DATABASE_DEFAULT=x.SellerId COLLATE DATABASE_DEFAULT WHERE x.RunId=@run AND x.State='PENDING' AND ${resolution.retryDue('x',hasResolution)}
    ORDER BY o.AssigneeId,o.ReviewerId,x.SellerId;`)).recordset;
   if(!candidates.length){await finishIfDone(tx,run.Id);return {processed:false};}
-  setAttempt({ruleId:row.Id,runId:run.Id,sellers:candidates.map(x=>x.sellerId)});
+  // Do not charge untouched sellers when a single candidate fails before admission.
+  setAttempt(null);
   const eligible=[],cache={actors:new Map()},limit=policy.batchLimit(v.profile.profileKey);
   let rp;try{rp=await reportPolicy(tx,v);}catch(e){if(!known(e))throw e;await blockRun(tx,run.Id,diagnostic(e));return {processed:true,blocked:true};}
-  for(const {sellerId} of candidates){
+  for(const {sellerId,attempts} of candidates){
+   setAttempt({ruleId:row.Id,runId:run.Id,sellers:[{sellerId,attempts}]});
    let result;
    try{
     result=await candidateRoutes(tx,sql,access,user,[sellerId],v.profile,v.definition,{ruleTask:true,rulePreview:cache});
@@ -314,12 +316,12 @@ function makePortfolioSchedules({db,sql,security,access,administrator,readVersio
    const brand=rp?policy.reportConfig(config,sellerId,v.profile.profileKey):null;
    if(rp&&(!brand||(rp.distributionRequired&&!brand.destinationId))){await disposition(tx,run.Id,[sellerId],'BLOCKED','REPORT_SETTINGS_REQUIRED');continue;}
    if(!eligible.length||eligible[0].pair.assigneeId===pair.assigneeId&&eligible[0].pair.reviewerId===pair.reviewerId){
-    eligible.push({sellerId,pair,brand});if(eligible.length>=limit)break;
+    eligible.push({sellerId,pair,brand,attempts});if(eligible.length>=limit)break;
    }
   }
   if(!eligible.length){await finishIfDone(tx,run.Id);return {processed:true};}
   const sellers=eligible.map(x=>x.sellerId).sort(),pair=eligible[0].pair;
-  setAttempt({ruleId:row.Id,runId:run.Id,sellers});
+  setAttempt({ruleId:row.Id,runId:run.Id,sellers:eligible.map(({sellerId,attempts})=>({sellerId,attempts}))});
   const atUtc=await freeInstant(tx,v.row.TemplateId,pair.assigneeId,now);
   const context=issuePortfolio(tx,{runId:run.Id,assigneeId:pair.assigneeId,reviewerId:pair.reviewerId,sellerIds:sellers,atUtc});
   const extra=v.profile.phase==='R4'?managementDetails(v.definition):v.profile.phase==='R6'?{onlyAffected:true}:v.profile.phase==='R13'?{reportDate:run.LocalDateText,brandConfigs:eligible.map(x=>x.brand)}:{};
@@ -363,8 +365,9 @@ function makePortfolioSchedules({db,sql,security,access,administrator,readVersio
      DECLARE @changed TABLE(sellerId varchar(50),state varchar(12));
      UPDATE x SET AttemptCount=AttemptCount+1,State=CASE WHEN @terminal=1 OR AttemptCount>=2 THEN 'BLOCKED' ELSE 'PENDING' END,Diagnostic=@code,NextAttemptAtUtc=@next
      OUTPUT inserted.SellerId,inserted.State INTO @changed
-     FROM dbo.PemsR18PortfolioWork x JOIN OPENJSON(@ids) j ON j.value COLLATE DATABASE_DEFAULT=x.SellerId
-     WHERE x.RunId=@run AND x.State='PENDING';SELECT @@ROWCOUNT n;SELECT sellerId FROM @changed WHERE state='BLOCKED';`);
+     FROM dbo.PemsR18PortfolioWork x JOIN OPENJSON(@ids) WITH(sellerId varchar(50),attempts int) j
+      ON j.sellerId COLLATE DATABASE_DEFAULT=x.SellerId AND j.attempts=x.AttemptCount
+     WHERE x.RunId=@run AND x.State='PENDING' AND x.AttemptCount<3;SELECT @@ROWCOUNT n;SELECT sellerId FROM @changed WHERE state='BLOCKED';`);
     await escalations.enqueue(tx,sql,a.runId,result.recordsets[1].map(x=>x.sellerId));
     await finishIfDone(tx,a.runId);
     return {processed:Number(result.recordsets[0][0].n)>0,diagnostic:diagnostic(normalized)};
