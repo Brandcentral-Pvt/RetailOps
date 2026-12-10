@@ -71,7 +71,7 @@ jobs:
         run: npx playwright test tests/tasks-rebuild-r6-continuity.spec.js
       - name: Keep screenshots and traces for reviewer
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tasks-r6-continuity-browser
           path: test-results/

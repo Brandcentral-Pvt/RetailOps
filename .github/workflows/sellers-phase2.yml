@@ -205,7 +205,7 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - name: Verify seller data engine, responsive workspace and shared sync callers
         run: npx playwright test tests/featured-offer-page.spec.js tests/sellers-phase2.spec.js tests/sellers-phase3.spec.js tests/sellers-phase4.spec.js tests/sellers-phase5.spec.js tests/sellers-phase6.spec.js tests/asin-manager-phase6-sync.spec.js tests/scraper-phase6-status.spec.js --max-failures=3
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: sellers-workspace-playwright-results

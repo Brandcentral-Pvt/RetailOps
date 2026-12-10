@@ -63,7 +63,7 @@ jobs:
         run: |
           set -o pipefail
           npm test -- --runInBand __tests__/integration/tasksRebuildR4SqlServer.test.js __tests__/integration/tasksRebuildR14SqlServer.test.js __tests__/integration/tasksRebuildR15SqlServer.test.js 2>&1 | tee r21-sql-acceptance.log
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: r21-sql-acceptance
@@ -90,13 +90,13 @@ jobs:
       - run: node scripts/task-release-manifest.mjs verify dist
       - run: npx playwright install --with-deps chromium
       - run: npx playwright test tests/tasks-r19-clean-workspace.spec.js
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: r21-clean-artifact-${{ github.event.pull_request.head.sha || github.sha }}
           path: dist/
           include-hidden-files: true
           retention-days: 14
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: r21-browser-failure
