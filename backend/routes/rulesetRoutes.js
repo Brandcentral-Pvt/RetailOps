@@ -59,6 +59,11 @@ router.post('/rulesets-v2/legacy/:id/apply', authenticate, v2view, v2manage, v2r
   v2.applyLegacyMapping({ actorId, legacyId: req.params.id, input: req.body })));
 router.get('/rulesets-v2/options/:kind', authenticate, v2view, v2run((req, actorId) =>
   v2.listOptions({ actorId, kind: req.params.kind, query: req.query })));
+router.get('/rulesets-v2/operations/monitoring',authenticate,v2view,v2manage,v2run((req,actorId)=>{
+ const q=req.query||{};if(Object.keys(q).some(k=>!['page','limit','search','engine','section','days'].includes(k)))throw require('../services/rulesV2/contract').invalid('Unsupported monitoring filter.');
+ if(q.days!==undefined&&!['7','30','90'].includes(q.days))throw require('../services/rulesV2/contract').invalid('Choose a supported monitoring period.');
+ return v2.monitoring({actorId,...v2page({query:{page:q.page,limit:q.limit}}),search:q.search??'',engine:q.engine??'PRODUCT',section:q.section??'RULES',days:q.days===undefined?7:Number(q.days)});
+}));
 router.get('/rulesets-v2/operations/seller-issues',authenticate,v2view,v2manage,v2run((req,actorId)=>{
  const q=req.query||{};if(Object.keys(q).some(k=>!['page','limit','search'].includes(k)))throw require('../services/rulesV2/contract').invalid('Unsupported seller issue filter.');
  return v2.sellerFailures({actorId,...v2page({query:{page:q.page,limit:q.limit}}),search:q.search??''});
