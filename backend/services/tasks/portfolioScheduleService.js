@@ -20,6 +20,22 @@ const isPortfolioId=id=>typeof id==='string'&&/^pa_[a-f0-9]{24}$/.test(id);
 const known=e=>[400,401,403,404,409,410].includes(e?.status);
 const diagnostic=e=>typeof e?.code==='string'&&/^[A-Z0-9_]{1,100}$/.test(e.code)?e.code:'PORTFOLIO_WORKFLOW_UNAVAILABLE';
 
+// Retry bookkeeping runs only after the failed admission transaction rolled back.
+// A competing worker may already have consumed the same attempt or settled the seller.
+async function recordFailedAttempts(tx,sql,{ruleId,runId,sellers,terminal,code,next}){
+ const result=await tx.request().input('rule',sql.VarChar(50),ruleId).input('run',sql.VarChar(50),runId).input('ids',sql.NVarChar(sql.MAX),JSON.stringify(sellers))
+  .input('terminal',sql.Bit,terminal).input('code',sql.VarChar(100),code).input('next',sql.DateTime2(3),next).query(`
+  DECLARE @changed TABLE(sellerId varchar(50),state varchar(12));
+  UPDATE x SET AttemptCount=AttemptCount+1,State=CASE WHEN @terminal=1 OR AttemptCount>=2 THEN 'BLOCKED' ELSE 'PENDING' END,Diagnostic=@code,NextAttemptAtUtc=@next
+  OUTPUT inserted.SellerId,inserted.State INTO @changed
+  FROM dbo.PemsR18PortfolioWork x JOIN OPENJSON(@ids) WITH(sellerId varchar(50),attempts int) j
+   ON j.sellerId COLLATE DATABASE_DEFAULT=x.SellerId AND j.attempts=x.AttemptCount
+  JOIN dbo.PemsR18PortfolioRuns r ON r.Id=x.RunId AND r.RuleId=@rule AND r.State='RUNNING'
+  WHERE x.RunId=@run AND x.State='PENDING' AND x.AttemptCount<3;
+  SELECT COUNT(*) n FROM @changed;SELECT sellerId FROM @changed WHERE state='BLOCKED';`);
+ return {count:Number(result.recordsets[0][0].n),blocked:result.recordsets[1].map(x=>x.sellerId)};
+}
+
 async function ready(tx){
  const r=(await tx.request().query(`
  SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.SchemaMigrations WHERE Name='159_tasks_r18_all_seller_rules.js')
@@ -360,17 +376,10 @@ function makePortfolioSchedules({db,sql,security,access,administrator,readVersio
    return db.transaction(async tx=>{
     const row=await readRule(tx,a.ruleId),state=await runtime.currentState({transaction:tx,force:true});
     if(row?.State!=='ACTIVE'||state.mode!=='OPEN'||row.RuntimeEpoch!==state.epoch)return {processed:false};
-    const result=await tx.request().input('run',sql.VarChar(50),a.runId).input('ids',sql.NVarChar(sql.MAX),JSON.stringify(a.sellers))
-     .input('terminal',sql.Bit,known(normalized)).input('code',sql.VarChar(100),diagnostic(normalized)).input('next',sql.DateTime2(3),new Date(clock().getTime()+60000)).query(`
-     DECLARE @changed TABLE(sellerId varchar(50),state varchar(12));
-     UPDATE x SET AttemptCount=AttemptCount+1,State=CASE WHEN @terminal=1 OR AttemptCount>=2 THEN 'BLOCKED' ELSE 'PENDING' END,Diagnostic=@code,NextAttemptAtUtc=@next
-     OUTPUT inserted.SellerId,inserted.State INTO @changed
-     FROM dbo.PemsR18PortfolioWork x JOIN OPENJSON(@ids) WITH(sellerId varchar(50),attempts int) j
-      ON j.sellerId COLLATE DATABASE_DEFAULT=x.SellerId AND j.attempts=x.AttemptCount
-     WHERE x.RunId=@run AND x.State='PENDING' AND x.AttemptCount<3;SELECT @@ROWCOUNT n;SELECT sellerId FROM @changed WHERE state='BLOCKED';`);
-    await escalations.enqueue(tx,sql,a.runId,result.recordsets[1].map(x=>x.sellerId));
+    const result=await recordFailedAttempts(tx,sql,{...a,terminal:known(normalized),code:diagnostic(normalized),next:new Date(clock().getTime()+60000)});
+    await escalations.enqueue(tx,sql,a.runId,result.blocked);
     await finishIfDone(tx,a.runId);
-    return {processed:Number(result.recordsets[0][0].n)>0,diagnostic:diagnostic(normalized)};
+    return {processed:result.count>0,diagnostic:diagnostic(normalized)};
    });
   }
  }
@@ -478,4 +487,4 @@ function makePortfolioSchedules({db,sql,security,access,administrator,readVersio
  }
  return {preview,create,list,detail,stop,runOnce,failures,escalateOnce,failureAction};
 }
-module.exports={ready,isPortfolioId,assertNoPortfolioOverlap,makePortfolioSchedules};
+module.exports={ready,isPortfolioId,assertNoPortfolioOverlap,makePortfolioSchedules,recordFailedAttempts};
