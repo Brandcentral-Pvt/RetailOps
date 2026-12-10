@@ -263,8 +263,8 @@ function SellerFailureQueue({onDenied,onInspect,refresh,disabled,onChanged,onMut
  </section>;
 }
 
-function Schedules({initialVersion=null,rulesMode=false}){
- const {setPageMeta}=useHeader(),[status,setStatus]=useState(null),[plans,setPlans]=useState([]),[page,setPage]=useState(1),[total,setTotal]=useState(0),[attempt,setAttempt]=useState(0),[loading,setLoading]=useState(true),[error,setError]=useState(''),[denied,setDenied]=useState(false),[creating,setCreating]=useState(Boolean(initialVersion)),[selected,setSelected]=useState(null),[detail,setDetail]=useState(null),[historyPage,setHistoryPage]=useState(1),[workRunId,setWorkRunId]=useState(null),[workPage,setWorkPage]=useState(1),[workState,setWorkState]=useState('ALL'),[previousPlans,setPreviousPlans]=useState(false),[failureView,setFailureView]=useState(false),[failureMutation,setFailureMutation]=useState(false),[stopReason,setStopReason]=useState(''),[pendingStop,setPendingStop]=useState(null),[busy,setBusy]=useState(false);
+function Schedules({initialVersion=null,rulesMode=false,initialPlan=null,initialOccurrence=null}){
+ const {setPageMeta}=useHeader(),[status,setStatus]=useState(null),[plans,setPlans]=useState([]),[page,setPage]=useState(1),[total,setTotal]=useState(0),[attempt,setAttempt]=useState(0),[loading,setLoading]=useState(true),[error,setError]=useState(''),[denied,setDenied]=useState(false),[creating,setCreating]=useState(Boolean(initialVersion)),[selected,setSelected]=useState(initialPlan),[detail,setDetail]=useState(null),[historyPage,setHistoryPage]=useState(1),[workRunId,setWorkRunId]=useState(initialOccurrence),[workPage,setWorkPage]=useState(1),[workState,setWorkState]=useState('ALL'),[previousPlans,setPreviousPlans]=useState(false),[failureView,setFailureView]=useState(false),[failureMutation,setFailureMutation]=useState(false),[stopReason,setStopReason]=useState(''),[pendingStop,setPendingStop]=useState(null),[busy,setBusy]=useState(false);
  const stopLock=useRef(false);
  const deny=useCallback(()=>{setDenied(true);setPlans([]);setStatus(null);setDetail(null);setSelected(null);setCreating(false);setPendingStop(null);setFailureMutation(false);setError('Your current task management access is unavailable.');},[]);
  const fail=useCallback(e=>{if(revoked(e))deny();else setError(e.message||'Schedule operation failed.');},[deny]);
@@ -341,9 +341,11 @@ function Schedules({initialVersion=null,rulesMode=false}){
  </div>;
 }
 export function TaskAutomationRules(){
- const {user,hasPermission}=useAuth();
+ const {user,hasPermission}=useAuth();const [params]=useSearchParams();
+ const raw=params.get('plan'),initialPlan=raw&&/^pa_[a-f0-9]{24}$/.test(raw)?raw:null;
+ const occurrence=params.get('occurrence'),initialOccurrence=initialPlan&&occurrence&&/^[a-zA-Z0-9_-]{1,50}$/.test(occurrence)?occurrence:null;
  if(!['rules_view','rules_manage','tasks_view','tasks_manage'].every(hasPermission))return <Alert type="error" showIcon message="Current rule and task management permissions required."/>;
- return <Schedules key={String(user?.Id||user?.id||user?._id||'unknown')+':rules'} rulesMode/>;
+ return <Schedules key={String(user?.Id||user?.id||user?._id||'unknown')+':rules:'+String(initialPlan)+':'+String(initialOccurrence)} rulesMode initialPlan={initialPlan} initialOccurrence={initialOccurrence}/>;
 }
 export default function RecurringTasksPage(){
  const {user,hasPermission}=useAuth();const identity=user?.id||user?.Id||user?._id||'unknown';
