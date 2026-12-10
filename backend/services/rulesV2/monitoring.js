@@ -38,8 +38,8 @@ const productRules=`
  WHERE ${permitted('v.ConfigJson')} AND ${permitted('p.ConfigJson')};
  SELECT CONVERT(varchar(50),o.Id) occurrenceId,m.id ruleId,o.RunId runId,o.AtUtc atUtc,
  CASE WHEN ${partial('o')} THEN 'PARTIAL' ELSE o.Status END outcome,
- o.Attempts attempts,CAST(COALESCE(rr.Evaluated,0) AS bigint) evaluated,CAST(COALESCE(rr.Matched,0) AS bigint) matched,
- CAST(COALESCE(rr.UnknownCount,0) AS bigint) unknown
+ o.Attempts attempts,CAST(CASE WHEN o.Status='SUCCEEDED' THEN COALESCE(rr.Evaluated,0) ELSE 0 END AS bigint) evaluated,CAST(CASE WHEN o.Status='SUCCEEDED' THEN COALESCE(rr.Matched,0) ELSE 0 END AS bigint) matched,
+ CAST(CASE WHEN o.Status='SUCCEEDED' THEN COALESCE(rr.UnknownCount,0) ELSE 0 END AS bigint) [unknown]
  INTO #MRuns FROM #MRules m JOIN dbo.RulesV2Occurrences o ON o.BindingId=m.bindingId AND o.Generation=m.generation
  JOIN dbo.RulesV2Versions p ON p.RuleId=m.id AND p.Version=m.version
  LEFT JOIN dbo.RulesV2Runs rr ON rr.Id=o.RunId
@@ -66,7 +66,7 @@ function nativeRules(performance){
  SELECT r.Id occurrenceId,r.RuleId ruleId,r.Id runId,r.AtUtc atUtc,
  CASE r.State WHEN 'COMPLETE' THEN CASE WHEN EXISTS(SELECT 1 FROM dbo.PemsR18PortfolioWork x WHERE x.RunId=r.Id AND x.State='BLOCKED') THEN 'PARTIAL' ELSE 'SUCCEEDED' END
  WHEN 'BLOCKED' THEN 'FAILED' WHEN 'STOPPED' THEN 'SKIPPED' ELSE r.State END outcome,
- CAST(NULL AS int) attempts,CAST(0 AS bigint) evaluated,CAST(0 AS bigint) matched,CAST(0 AS bigint) unknown
+ CAST(NULL AS int) attempts,CAST(0 AS bigint) evaluated,CAST(0 AS bigint) matched,CAST(0 AS bigint) [unknown]
  INTO #MRuns FROM dbo.PemsR18PortfolioRuns r JOIN #MRules m ON m.id=r.RuleId
  WHERE r.AtUtc>=@from AND r.AtUtc<=@now AND NOT EXISTS(SELECT 1 FROM dbo.PemsR18PortfolioWork x WHERE x.RunId=r.Id AND NOT ${visibleSeller('x.SellerId')});
  SELECT id ruleId,name,source,state,ready,'SCHEDULE' kind,CAST(NULL AS varchar(50)) occurrenceId,
@@ -76,7 +76,7 @@ function nativeRules(performance){
 }
 const productSeller=`
  SELECT r.runId,r.ruleId,i.SellerId sellerId,COUNT_BIG(*) evaluated,
- COUNT_BIG(CASE WHEN i.Verdict='MATCHED' THEN 1 END) matched,COUNT_BIG(CASE WHEN i.Verdict='UNKNOWN' THEN 1 END) unknown,
+ COUNT_BIG(CASE WHEN i.Verdict='MATCHED' THEN 1 END) matched,COUNT_BIG(CASE WHEN i.Verdict='UNKNOWN' THEN 1 END) [unknown],
  CAST(0 AS bigint) blocked,CAST(0 AS bigint) assigned,CAST(0 AS bigint) deferred,CAST(0 AS bigint) pending
  INTO #MSeller FROM #MRuns r JOIN dbo.RulesV2RunItems i ON i.RunId=r.runId
  WHERE r.outcome IN('SUCCEEDED','PARTIAL') AND ${visibleSeller('i.SellerId')}
@@ -87,7 +87,7 @@ const productSeller=`
  WHERE r.outcome='PARTIAL' AND ${visibleSeller('j.sellerId COLLATE DATABASE_DEFAULT')};
 `;
 const nativeSeller=`
- SELECT r.runId,r.ruleId,x.SellerId sellerId,CAST(0 AS bigint) evaluated,CAST(0 AS bigint) matched,CAST(0 AS bigint) unknown,
+ SELECT r.runId,r.ruleId,x.SellerId sellerId,CAST(0 AS bigint) evaluated,CAST(0 AS bigint) matched,CAST(0 AS bigint) [unknown],
  CAST(CASE WHEN x.State='BLOCKED' THEN 1 ELSE 0 END AS bigint) blocked,
  CAST(CASE WHEN x.State='ASSIGNED' THEN 1 ELSE 0 END AS bigint) assigned,
  CAST(CASE WHEN x.State='DEFERRED' THEN 1 ELSE 0 END AS bigint) deferred,
@@ -130,7 +130,7 @@ function tableSql(section,engine,flags){
  SELECT COUNT_BIG(*) total FROM #MTable;
  SELECT * FROM #MTable ORDER BY failed+partial+missed DESC,name,ruleId OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`;
  if(section==='SELLERS')return `
- SELECT x.sellerId,s.Name sellerName,COUNT_BIG(DISTINCT x.runId) observations,SUM(x.evaluated) evaluated,SUM(x.matched) matched,SUM(x.unknown) unknown,
+ SELECT x.sellerId,s.Name sellerName,COUNT_BIG(DISTINCT x.runId) observations,SUM(x.evaluated) evaluated,SUM(x.matched) matched,SUM(x.[unknown]) [unknown],
  SUM(x.blocked) blocked,SUM(x.assigned) assigned,SUM(x.deferred) deferred,SUM(x.pending) pending
  INTO #MTable FROM #MSeller x JOIN dbo.Sellers s ON s.Id=x.sellerId
  WHERE @search=N'' OR CHARINDEX(@search,s.Name)>0 GROUP BY x.sellerId,s.Name;
@@ -192,7 +192,7 @@ function makeMonitoring({sql,db,authorize,allowedSources,dispatchEnabled,nativeE
     SELECT CONVERT(varchar(23),@now,126)+'Z' asOfUtc,CONVERT(varchar(23),@from,126)+'Z' fromUtc,
      (SELECT COUNT_BIG(*) FROM #MRules) rules,(SELECT COUNT_BIG(*) FROM #MRules WHERE ready=1) readyRules,
      (SELECT COUNT_BIG(*) FROM #MUpcoming) upcomingRules;
-    SELECT ${counts},COALESCE(SUM(evaluated),0) evaluated,COALESCE(SUM(matched),0) matched,COALESCE(SUM(unknown),0) unknown FROM #MRuns;
+    SELECT ${counts},COALESCE(SUM(evaluated),0) evaluated,COALESCE(SUM(matched),0) matched,COALESCE(SUM([unknown]),0) [unknown] FROM #MRuns;
     SELECT ${taskCounts} FROM #MTasks;
     SELECT CONVERT(char(10),DATEADD(minute,330,atUtc),23) day,${counts}
      FROM #MRuns GROUP BY CONVERT(char(10),DATEADD(minute,330,atUtc),23) ORDER BY day;
