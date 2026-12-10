@@ -859,3 +859,44 @@ test('RS24 management review replays the exact committed rework command and reta
  await expect(panel.getByRole('button',{name:'Approve submitted work'})).toHaveCount(0);
  expect(state.reviews).toHaveLength(1);
 });
+
+test('RS24 Buy Box review retries the original command after an approved revision replaces the review panel',async({page})=>{
+ await mock(page,{mode:'review'});
+ let task={...r24Task('review').task,verificationProviderEnabled:false};
+ const commands=[],reviews=[];
+ let submission={id:'sealed-buybox-1',revision:3};
+ const send=(r,data,status=200)=>r.fulfill({status,json:{success:status===200,data,error:status===503?'Response unconfirmed':undefined}});
+ await page.route('**/api/tasks-workspace/detail/tasks/task-1?*',r=>send(r,{...r24Task('review'),task,workflowAvailable:true}));
+ await page.route('**/api/tasks-workspace/detail/tasks/task-1/evidence?*',r=>send(r,r24Files('review')));
+ await page.route('**/api/tasks-workspace/r5/buy-box/tasks/task-1?*',r=>send(r,{
+   task,sellers:[{id:'s1',name:'Seller 1'}],summary:{total:0,openItems:0,verified:0,escalated:0,excluded:0,historicalVerifiedRecovery:0},
+   items:[],pagination:{total:0,page:1,limit:50},businessOutcome:'AWAITING_VERIFICATION',submitted:submission,reviews,escalations:[]
+ }));
+ await page.route('**/api/tasks-workspace/r5/buy-box/tasks/task-1/reviews',r=>{
+   const body=r.request().postDataJSON();
+   commands.push(body);
+   if(commands.length===1){
+     expect(body).toMatchObject({expectedRevision:3,submissionId:'sealed-buybox-1',decision:'APPROVE_WORK'});
+     task={...task,status:'APPROVED',revision:4};
+     reviews.push({id:'review-1',decision:'APPROVE_WORK',feedback:body.feedback,createdAtUtc:'2026-12-04T08:00:00Z'});
+     // Simulate a newer view where the prior submission is no longer available to the review controls.
+     submission=null;
+     return send(r,null,503);
+   }
+   expect(body).toEqual(commands[0]);
+   return send(r,{taskId:task.id,revision:4,status:'APPROVED',decision:'APPROVE_WORK',replayed:true,businessOutcome:'UNCHANGED_REQUIRES_SYSTEM_PROOF'});
+ });
+ await page.goto('/tasks/reviews');
+ await page.getByRole('row').filter({has:page.getByText('Private scoped task 1',{exact:true})}).getByRole('link',{name:'Review',exact:true}).click();
+ const frame=page.getByTestId('r5-task-frame');
+ await frame.getByRole('button',{name:'Accept submitted work',exact:true}).click();
+ await expect(frame.getByRole('button',{name:'Retry same command',exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Refresh task',exact:true}).click();
+ await expect(frame.getByRole('button',{name:'Accept submitted work',exact:true})).toHaveCount(0);
+ await frame.getByRole('button',{name:'Retry same command',exact:true}).click();
+ await expect(frame.getByRole('button',{name:'Retry same command',exact:true})).toHaveCount(0);
+ await expect(frame.getByText('APPROVE WORK',{exact:true})).toBeVisible();
+ await expect(frame.getByText('AWAITING VERIFICATION',{exact:true})).toBeVisible();
+ expect(commands).toHaveLength(2);
+ expect(reviews).toHaveLength(1);
+});
