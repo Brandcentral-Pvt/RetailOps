@@ -787,3 +787,75 @@ test('R37 Rulesets RS22 seller failure queue filters and opens the original occu
  await expect(page.getByText('Your current task management access is unavailable.',{exact:true})).toBeVisible();
  await expect(page.getByText(seller.sellerName,{exact:true})).toHaveCount(0);
 });
+
+async function rs24ManagementTask(page,mode){
+ await mock(page,{mode});
+ const state={
+  task:{id:'task-8',profileKey:'MANAGEMENT_REQUEST',title:'Private scoped task 8',priority:'P2',category:'GENERAL',
+   status:mode==='review'?'SUBMITTED':'IN_PROGRESS',revision:3,versionId:'r4-v',assignedTo:'worker',reviewerId:'reviewer',
+   deliverableKind:'TEXT',deliverableLabel:'Work summary',objective:'Record the checked inventory status',
+   acceptanceCriteria:'Provide the actual observed inventory result',dueAtUtc:'2026-12-04T12:00:00Z',
+   output:{value:'Saved inventory result'},blocker:null,minimumEvidence:0,scope:{id:'team1',name:'Operations team'}},
+  submissions:[{id:'sealed-1',revision:3,output:{value:'SEALED MANAGEMENT RESULT'},submittedAtUtc:'2026-12-03T12:00:00Z',hash:'a'.repeat(64)}],
+  reviews:[],events:[],calls:[],denied:false,loseFirst:false
+ };
+ const reply=(r,data,status=200)=>r.fulfill({status,json:{success:status===200,data,error:status===403?'Current permission revoked':status===503?'Command outcome uncertain':undefined}});
+ await page.route('**/api/tasks-workspace/detail/tasks/task-8?*',r=>state.denied?reply(r,null,403):reply(r,{
+  task:{...state.task},mode,scope:state.task.scope,sellers:[],activities:[],workflowAvailable:true,canUpdate:false,
+  template:{id:'r4-template',versionId:'r4-v',version:1,sourceTaskId:'DLY-009',name:'Management SOP'}
+ }));
+ await page.route('**/api/tasks-workspace/detail/tasks/task-8/evidence?*',r=>reply(r,{
+  ...r24Files(mode),taskId:'task-8',taskRevision:state.task.revision,requirements:{sharedMinimum:0,sharedCount:0,requiredFiles:0,combinedCount:0}
+ }));
+ await page.route('**/api/tasks-workspace/r4/tasks/task-8',r=>state.denied?reply(r,null,403):reply(r,{
+  task:state.task,sellers:[],submissions:state.submissions,reviews:state.reviews,events:state.events,evidence:[]
+ }));
+ await page.route('**/api/tasks-workspace/r4/tasks/task-8/reviews',r=>{
+  const b=r.request().postDataJSON();
+  const prior=state.calls.find(x=>x.requestId===b.requestId);
+  state.calls.push(b);
+  if(prior)return reply(r,{taskId:'task-8',status:state.task.status,revision:state.task.revision,replayed:true});
+  expect(b.expectedRevision).toBe(state.task.revision);
+  expect(b.submissionId).toBe('sealed-1');
+  state.task={...state.task,status:b.decision==='REWORK'?'REWORK':'APPROVED',revision:state.task.revision+1};
+  state.reviews.unshift({id:'review-1',decision:b.decision,feedback:b.feedback,reviewedAtUtc:'2026-12-04T08:00:00Z'});
+  return state.loseFirst?reply(r,null,503):reply(r,{taskId:'task-8',status:state.task.status,revision:state.task.revision});
+ });
+ await page.goto(mode==='review'?'/tasks/reviews':'/tasks/my-day');
+ await page.getByRole('row').filter({has:page.getByText('Private scoped task 8',{exact:true})}).getByRole('link',{name:mode==='review'?'Review':'Open',exact:true}).click();
+ const panel=page.getByTestId('r4-detail');
+ await expect(panel.getByText('SEALED MANAGEMENT RESULT',{exact:true})).toBeVisible();
+ return {state,panel};
+}
+test('RS24 management reconnect preserves unsaved employee input and requires current revision',async({page})=>{
+ const {state,panel}=await rs24ManagementTask(page,'employee');
+ const input=panel.getByPlaceholder('Record the actual deliverable or work result');
+ await input.fill('Unsaved employee correction');
+ state.task={...state.task,revision:4,output:{value:'New server inventory result'}};
+ await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+ await expect(panel.getByText('Task revision changed. Review the current record before saving or deciding.')).toBeVisible();
+ await expect(input).toHaveValue('Unsaved employee correction');
+ page.once('dialog',d=>d.dismiss());
+ await panel.getByRole('button',{name:'Load latest revision'}).click();
+ await expect(input).toHaveValue('Unsaved employee correction');
+ page.once('dialog',d=>d.accept());
+ await panel.getByRole('button',{name:'Load latest revision'}).click();
+ await expect(input).toHaveValue('New server inventory result');
+ await expect(panel.getByText('Task revision changed. Review the current record before saving or deciding.')).toHaveCount(0);
+ expect(state.calls).toHaveLength(0);
+});
+test('RS24 management review replays the exact committed rework command and retains sealed history',async({page})=>{
+ const {state,panel}=await rs24ManagementTask(page,'review');
+ state.loseFirst=true;
+ await panel.getByPlaceholder('Feedback for correction (required for rework)').fill('Include the revised inventory evidence');
+ await panel.getByRole('button',{name:'Return for rework'}).click();
+ await expect(panel.getByRole('button',{name:'Retry command'})).toBeVisible();
+ await panel.getByRole('button',{name:'Retry command'}).click();
+ await expect(panel.getByText('Include the revised inventory evidence',{exact:false})).toBeVisible();
+ expect(state.calls).toHaveLength(2);
+ expect(state.calls[0]).toEqual(state.calls[1]);
+ expect(state.calls[0]).toMatchObject({decision:'REWORK',submissionId:'sealed-1',expectedRevision:3});
+ await expect(panel.getByText('SEALED MANAGEMENT RESULT',{exact:true})).toBeVisible();
+ await expect(panel.getByRole('button',{name:'Approve submitted work'})).toHaveCount(0);
+ expect(state.reviews).toHaveLength(1);
+});
