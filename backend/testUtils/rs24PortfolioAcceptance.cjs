@@ -42,7 +42,8 @@ async function acceptPortfolio({deps,studio,definition,publish,prepare,reportSet
    name:'RS24 specialist acceptance calendar',timeZone:'Asia/Kolkata',workingDays:[1,2,3,4,5,6,7],
    startLocal:'09:00',endLocal:'18:00',closedDates:[]
   }});
-  const d=structuredClone(definition),profile=d.profileKey;
+  // JSON is the actual API input contract and creates objects in the Jest VM realm.
+  const d=JSON.parse(JSON.stringify(definition)),profile=d.profileKey;
   d.name='RS24 '+profile;
   d.policy.assignment={strategy:'SELLER_OWNER',ownerId:'admin',assigneeIds:null};
   delete d.policy.review.reviewerId;
