@@ -388,6 +388,27 @@ test('R24 reviewer downloads sealed evidence and loses access after revocation',
  await expect(page.getByText(file.name,{exact:true})).toHaveCount(0);
 });
 
+test('RS24 canonical task reconnect rechecks authorization and clears private evidence',async({page})=>{
+ await mock(page,{mode:'employee'});
+ let revoked=false,reads=0;
+ await page.route('**/api/tasks-workspace/detail/tasks/task-1?*',route=>{
+  reads++;
+  return revoked?r24Reply(route,null,403):r24Reply(route,r24Task('employee'));
+ });
+ const file={id:'file-1',name:'Private reconnect proof.csv',mime:'text/csv',size:12,activityKey:'ROW_21',createdAtUtc:'2026-12-04T08:00:00Z',sealedRevision:3,canWithdraw:false};
+ await page.route('**/api/tasks-workspace/detail/tasks/task-1/evidence?*',route=>r24Reply(route,r24Files('employee',[file])));
+ await page.goto('/tasks/my-day');
+ await page.getByRole('row').filter({has:page.getByText('Private scoped task 1',{exact:true})}).getByRole('link',{name:'Open',exact:true}).click();
+ const dialog=page.getByRole('dialog');
+ await expect(dialog.getByText(file.name,{exact:true})).toBeVisible();
+ const before=reads;revoked=true;
+ await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+ await expect.poll(()=>reads).toBeGreaterThan(before);
+ await expect(dialog.getByText('You no longer have access to this task.')).toBeVisible();
+ await expect(dialog.getByText(file.name,{exact:true})).toHaveCount(0);
+ await expect(dialog.getByText('Attach the source report.',{exact:true})).toHaveCount(0);
+});
+
 test('R25 internal template selects team and resolves current supervisor without a seller',async({page})=>{
  await mock(page);
  const template={id:'team-v',templateId:'team-template',name:'Internal operations',version:1,profileKey:'MANAGEMENT_REQUEST',scope:'TEAM',dynamicRouting:true,priority:'P2',description:'Inspect internal operations records.',criteria:'Record the verified work result.',minimumEvidence:0,activities:1};
