@@ -78,6 +78,7 @@ const policies={
       "settings_manage"
     ]
   },
+  "/settings/backups": { "all": ["settings_manage"] },
   "/api-keys": {
     "all": [
       "apikeys_manage"

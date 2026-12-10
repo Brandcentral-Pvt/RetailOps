@@ -1225,6 +1225,9 @@ export const revenueApi = {
 
 // Settings API
 export const settingsApi = {
+  getBackupMonitor: async signal => handleResponse(await fetch(`${API_BASE}/settings/backup-monitor`, {
+    credentials: 'include', headers: getAuthHeader(), cache: 'no-store', signal,
+  }), 'Could not load backup monitoring'),
   getAll: async (group) => {
     const query = group ? `?group=${group}` : '';
     const res = await fetch(`${API_BASE}/settings${query}`, {

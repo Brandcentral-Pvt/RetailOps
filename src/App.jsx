@@ -48,6 +48,7 @@ const AdsIntelligencePage = lazy(() => import('./pages/ads/AdsManagerPage'));
 const GmsTrackerPage = lazy(() => import('./pages/GmsTrackerPage'));
 const SellerAsinTrackerPage = lazy(() => import('./pages/SellerAsinTrackerPage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
+const BackupMonitorPage = lazy(() => import('./pages/BackupMonitorPage'));
 const UsersPage = lazy(() => import('./pages/UsersPage'));
 const ScrapeTasksPage = lazy(() => import('./pages/ScrapeTasksPage'));
 const ScraperDashboardPage = lazy(() => import('./pages/ScraperDashboardPage'));
@@ -193,6 +194,7 @@ function AppRoutes() {
                   <Route path="/roles" element={<ProtectedRoute routePath="/roles"><RolesPage /></ProtectedRoute>} />
                   <Route path="/team-management" element={<ProtectedRoute routePath="/team-management"><TeamManagementPage /></ProtectedRoute>} />
                   <Route path="/settings" element={<ProtectedRoute routePath="/settings"><SettingsPage /></ProtectedRoute>} />
+                  <Route path="/settings/backups" element={<ProtectedRoute routePath="/settings/backups"><BackupMonitorPage /></ProtectedRoute>} />
                   <Route path="/api-keys" element={<ProtectedRoute routePath="/api-keys"><ApiKeysPage /></ProtectedRoute>} />
                   <Route path="/file-manager" element={<ProtectedRoute routePath="/file-manager"><FileManagerPage /></ProtectedRoute>} />
                   <Route path="/upload-export" element={<ProtectedRoute routePath="/upload-export"><UploadExport /></ProtectedRoute>} />

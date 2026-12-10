@@ -337,6 +337,9 @@ const SettingsPage = () => {
 
 
             <Row gutter={[20, 0]}>
+                <Col span={24}><SectionCard icon={Clock} title="Database backups" extra={<Button href="/settings/backups">Open backup monitor</Button>}>
+                    View weekly backup progress, verified Drive uploads, and failures.
+                </SectionCard></Col>
                 {/* LEFT COLUMN */}
                 <Col xs={24} lg={16}>
                     {canCheckScraper && <SectionCard icon={Cloud} iconColor="#1d4ed8" title="Playwright scraper">

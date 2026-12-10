@@ -437,28 +437,8 @@ class SchedulerService {
             logger.info('ℹ️ Repair task skipped (Refactoring in progress)');
         }, cronOptions);
 
-        // 4. Automated Weekly Database Backup (Every Sunday at 00:00)
-        if (this.jobs.weeklyBackup) {
-            this.jobs.weeklyBackup.stop();
-        }
-        this.jobs.weeklyBackup = cron.schedule('0 0 * * 0', async () => {
-            logger.info('🕒 [Cron] Starting Automated Weekly Database Backup...');
-            try {
-                const { execFile } = require('child_process');
-                const path = require('path');
-                const backupScript = path.join(__dirname, '../backup_db.cjs');
-                execFile('node', [backupScript], (error, stdout, stderr) => {
-                    if (error) {
-                        logger.error('Weekly backup failed:', error.message);
-                        return;
-                    }
-                    logger.info('Weekly database backup completed successfully.');
-                });
-            } catch (err) {
-                logger.error('Error executing weekly backup:', err.message);
-            }
-        }, cronOptions);
-        logger.info(`🕒 Database Weekly Backup scheduled (Sundays at 00:00) in ${automationTimezone}`);
+        // Weekly SQL backup, Drive verification and cleanup are one host cron job,
+        // independent of application automation settings and PM2 worker count.
 
         this.jobs.ageTagRefresh = cron.schedule('0 2 * * *', async () => {
             logger.info('Cron triggering age tag refresh');
