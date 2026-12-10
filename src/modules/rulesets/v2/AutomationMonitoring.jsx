@@ -7,7 +7,7 @@ const PAGE_SIZE=25;
 const number=value=>Number.isFinite(Number(value))&&value!==null&&value!==undefined?Number(value).toLocaleString('en-IN'):'Unavailable';
 const human=value=>typeof value==='string'?value.replaceAll('_',' '):'Unavailable';
 const outcomeColumns=[['succeeded','Successful','success'],['partial','Partial','partial'],['failed','Failed','failed'],['missed','Missed','missed'],['skipped','Skipped','skipped'],['running','Running','running'],['pending','Pending','pending']];
-const sections=[['RULES','Rule performance'],['SELLERS','Seller performance'],['TEAM','Employee / supervisor workload'],['UPCOMING','Upcoming executions'],['AUDIT','Failure audit history']];
+const sections=[['RULES','Rule performance'],['RUNS','Execution history'],['SELLERS','Seller performance'],['TEAM','Employee / supervisor workload'],['UPCOMING','Upcoming executions'],['AUDIT','Lifecycle and failure audit']];
 const utcDay=value=>new Date(Date.parse(value)+330*60000).toISOString().slice(0,10);
 function trendDays(data){
  if(!Number.isFinite(Date.parse(data.fromUtc))||!Number.isFinite(Date.parse(data.asOfUtc)))return [];
@@ -36,6 +36,7 @@ function Trend({data}){
 const col=(key,label,render=number)=>({key,label,render});
 function columns(engine,section,tasks){
  if(section==='RULES')return [col('name','Rule / workflow',v=>v||'Name unavailable'),col('source','Source / workflow',human),col('state','Rule state',human),col('ready','Config. ready',v=>v?'Yes':'No'),col('total','Due occurrences'),...outcomeColumns.map(([key,label])=>col(key,label)),...(tasks?[col('generated','Generated tasks'),col('approved','Approved'),col('completed','Completed'),col('overdue','Overdue')]:[])];
+ if(section==='RUNS')return [col('name','Rule / workflow',v=>v||'Name unavailable'),col('source','Source / workflow',human),col('atUtc','Occurrence time',ruleTime),col('outcome','Outcome',human),col('attempts','Attempts',v=>v==null?'Not applicable':number(v)),...(engine==='PRODUCT'?[col('evaluated','Evaluated items'),col('matched','Matches'),col('unknown','Unknown items')]:[])];
  if(section==='SELLERS')return [col('sellerName','Seller',v=>v||'Name unavailable'),col('observations','Observed occurrences'),...(engine==='PRODUCT'?[col('evaluated','Evaluated items'),col('matched','Matches'),col('unknown','Unknown items'),col('blocked','Coverage exceptions')]:[col('assigned','Assigned receipts'),col('blocked','Blocked receipts'),col('deferred','Deferred receipts'),col('pending','Pending receipts')])];
  if(section==='TEAM')return [col('personName','Current employee / supervisor',v=>v||'Name unavailable'),col('role','Role',human),col('generated','Cohort tasks'),col('approved','Approved'),col('completed','Completed'),col('awaitingReview','Awaiting review'),col('overdue','Overdue')];
  if(section==='UPCOMING')return [col('name','Rule / workflow',v=>v||'Name unavailable'),col('source','Source / workflow',human),col('kind','Trigger',human),col('atUtc','Scheduled / event time',ruleTime),col('nextAttemptAtUtc','Next eligible time',ruleTime),col('attempts','Attempts',v=>v===null?'Not applicable':number(v))];
@@ -52,7 +53,7 @@ export default function AutomationMonitoring({api,onDenied,onOpen,onOpenNative,c
  const data=valid(result.data,actualEngine,actualSection,days)?result.data:null;
  function reset(next){next();setPage(1);setSearch('');setQuery('');}
  const cols=columns(actualEngine,actualSection,data?.taskMetricsAvailable);
- const drill=['RULES','UPCOMING','AUDIT'].includes(actualSection);
+ const drill=['RULES','RUNS','UPCOMING','AUDIT'].includes(actualSection);
  const keyFor=(row,i)=>[row.ruleId,row.sellerId,row.personId,row.role,row.occurrenceId,row.action,row.eventAtUtc,i].join(':');
  return <section className="rs8-work-area rs23-monitor" aria-label="Automation performance dashboard">
   <div className="rs7-section-head"><div><h2>Automation performance dashboard</h2><p className="rs7-note">Monitor authorized execution receipts and their generated tasks. No execution or assignment changes are made here.</p></div><button type="button" onClick={result.reload}>Refresh dashboard</button></div>
@@ -78,9 +79,10 @@ export default function AutomationMonitoring({api,onDenied,onOpen,onOpenNative,c
   {data&&<>
    {actualSection==='TEAM'&&<p className="rs7-note">Current assignment and reviewer workload for the generated task cohort, not individual historical productivity or quality scores.</p>}
    {actualSection==='SELLERS'&&<p className="rs7-note">Observed seller results only. Run-wide failures without seller evidence are excluded; a seller with no recorded rows is not assumed to have succeeded.</p>}
-   {actualSection==='UPCOMING'&&<p className="rs7-note">Next eligible stored occurrence per configuration-ready rule, including due retries. Event-triggered rules without a queued occurrence have no predicted time.</p>}
+   {actualSection==='RUNS'&&<p className="rs7-note">Stored execution outcomes for occurrences due within the selected period. Open the corresponding run or recurring occurrence for its authorized evidence.</p>}
+   {actualSection==='UPCOMING'&&<p className="rs7-note">Next planned execution per configuration-ready rule, including due product-rule retries. Native workflows show the stored next planning time. Event-triggered rules without a queued occurrence have no predicted time.</p>}
    {actualSection==='AUDIT'&&!data.auditAvailable&&<p role="alert" className="rs7-error">Some failure audit storage is unavailable. Review the deployed migrations before relying on this history.</p>}
-   {actualSection==='AUDIT'&&<p className="rs7-note">Recorded failure actions and escalation outcomes for occurrences within the selected window. Open original history for reasons and task links.</p>}
+   {actualSection==='AUDIT'&&<p className="rs7-note">Lifecycle events in the selected period, plus failure actions and escalation outcomes for due occurrences in that period. Open original history for reasons and task links.</p>}
    <div className="rs7-table-wrap" tabIndex={0} role="region" aria-label="Automation monitoring breakdown"><table className="rs7-table"><thead><tr>{cols.map(c=><th key={c.key} scope="col">{c.label}</th>)}{drill&&<th scope="col">Inspect</th>}</tr></thead><tbody>{data.rows.map((row,i)=><tr key={keyFor(row,i)}>{cols.map(c=><td key={c.key}>{c.render(row[c.key])}</td>)}{drill&&<td><button type="button" className="rs7-link" onClick={()=>actualEngine==='NATIVE'?onOpenNative(row.ruleId,row.runId):onOpen(row.ruleId,row.runId?{runId:row.runId}:{section:actualSection==='AUDIT'?'automation-issues':'automation'})}>Open history</button></td>}</tr>)}</tbody></table></div>
    {!data.rows.length&&<p>No recorded rows match this breakdown.</p>}
    <div className="rs7-actions"><span>{number(data.pagination.total)} rows</span>{page>1&&<button type="button" onClick={()=>setPage(p=>p-1)}>Previous</button>}<span>Page {page} of {Math.max(1,Math.ceil(data.pagination.total/PAGE_SIZE))}</span><button type="button" disabled={page*PAGE_SIZE>=data.pagination.total} onClick={()=>setPage(p=>p+1)}>Next</button></div>
