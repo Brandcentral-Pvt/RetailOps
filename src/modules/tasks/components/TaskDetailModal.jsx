@@ -121,7 +121,7 @@ function Content({taskId,mode,onClose,onChanged}){
   if(kinds.includes('draft')&&!window.confirm('Close without saving the current changes?'))return;
   onClose();
  },[onClose]);
- const context=useMemo(()=>({registerLock,changed,close,sharedEvidencePanel:true,guidedReady:data?.activityExecution==='GUIDED_V1'?(data.activityProgress?.ready===true&&!loading&&!error):undefined}),[registerLock,changed,close,data,loading,error]);
+ const context=useMemo(()=>({registerLock,changed,close,sharedEvidencePanel:true,taskRevision:data?.task?.revision,guidedReady:data?.activityExecution==='GUIDED_V1'?(data.activityProgress?.ready===true&&!loading&&!error):undefined}),[registerLock,changed,close,data,loading,error]);
  const blocking=locks.includes('command')||locks.includes('drawer')||locks.includes('activity-command')||locks.includes('evidence-command')||locks.includes('routing-command');
  const choose=key=>{if(blocking)return;if(locks.includes('draft')&&!window.confirm('Switch activity without saving current changes?'))return;setSelected(key);};
  const focusWork=section=>{
