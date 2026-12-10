@@ -1,6 +1,6 @@
 import {TaskDetailEntry} from '../components/TaskDetailModal';
 import {useTaskDetail,useTaskDetailLock} from '../components/taskDetailContext';
-import {cleanTasksWorkspace} from '../utils/cleanWorkspace';
+import '../utils/cleanWorkspace';
 import React,{useCallback,useEffect,useState} from 'react';
 import {Alert,Button,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
 import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelect} from '../components/TaskWorkspaceUi';
@@ -433,7 +433,7 @@ function ManagerSetup({onOpen,onDenied}){
 function TaskFrame(props){
  return <TaskDetailEntry taskId={props.taskId} mode={props.mode} onBack={props.onBack} onDenied={props.onDenied} render={(onBack,onDenied)=><RawTaskFrame {...props} onBack={onBack} onDenied={onDenied}/>}/>;
 }
-export function TaskDetailWork({taskId,mode,onBack,onDenied,profileKey}){
+export function TaskDetailWork({taskId,mode,onBack,onDenied}){
  return <RawTaskFrame taskId={taskId} mode={mode} onBack={onBack} onDenied={onDenied}/>;
 }
 

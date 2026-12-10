@@ -66,7 +66,7 @@ export default function WebhookSettingsPage() {
       setWebhooks(wRes?.data || []);
       setEvents(eRes?.data || []);
       setLogs(lRes?.data || []);
-    } catch (e) {
+    } catch {
       show('Failed to load webhook settings', 'error');
     } finally {
       setLoading(false);

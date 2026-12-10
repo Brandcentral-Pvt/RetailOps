@@ -167,4 +167,9 @@ suite('R10 PO lifecycle on disposable SQL Server',()=>{
    expect(approved.status).toBe('APPROVED');expect(approved.invoiceVerified).toBe(false);
    await expect(query("UPDATE dbo.PemsR10Submissions SET SnapshotHash=REPLICATE('0',64)")).rejects.toThrow();
  });
+ test('RS24 PO_LIFECYCLE: published seller-owner workflow creates one canonical recurring assignment with exact seller and supervisor scope',async()=>{
+   const {acceptPortfolio}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
+   await acceptPortfolio({deps:deps(),studio,definition:definition(),publish:body=>svc.publish({...body,processing:processing()})});
+ });
+
 });

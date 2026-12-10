@@ -44,28 +44,33 @@ function saveAffectedFile(data){
  const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=data.fileName;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 const emptyAction={reason:'UNKNOWN',evidenceLevel:'SUSPECTED',disposition:'INVESTIGATING',note:'',caseReference:''};
-function useCommands({onDone,onDenied}={}){
+function useCommands({onDone,onDenied,onConflict}={}){
   const [pending,setPending]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(null);
- const taskDetail=useTaskDetail();useTaskDetailLock(busy||Boolean(pending));
-  const send=async(name,input,handler)=>{
-    if(busy)return;
-    const body=pending?.name===name?pending.body:{requestId:exactId(),...input};
-    setPending({name,body});setError(null);setBusy(true);
+  const lock=useRef(false),saved=useRef(null);
+  const taskDetail=useTaskDetail();useTaskDetailLock(busy||Boolean(pending));
+  const execute=async command=>{
+    if(lock.current)return;
+    lock.current=true;saved.current=command;setPending(command);setError(null);setBusy(true);
     try{
-      const value=await handler(body);
-      setPending(null);
+      const value=await command.handler(command.body);
+      saved.current=null;setPending(null);
       await onDone?.(value?.data);taskDetail?.changed();
     }catch(err){
-      if(isRevoked(err)){setPending(null);onDenied?.();}
-      else if(uncertain(err))setError('The server result is uncertain. Retry the exact same command.');
-      else{setPending(null);setError(err.message);}
-    }finally{setBusy(false);}
+      if(isRevoked(err)){saved.current=null;setPending(null);onDenied?.();}
+      else if(uncertain(err)||err.status===408)setError('The server result is uncertain. Retry the exact same command.');
+      else{saved.current=null;setPending(null);setError(err.message);if(err.status===409)await onConflict?.();}
+    }finally{lock.current=false;setBusy(false);}
   };
-  return {send,pending,busy,error};
+  const send=(name,input,handler)=>{
+    if(lock.current||saved.current)return;
+    return execute({name,body:{requestId:exactId(),...input},handler});
+  };
+  const retry=()=>saved.current?execute(saved.current):undefined;
+  return {send,retry,pending,busy,error};
 }
-function CommandNotice({commands,onRetry}){
+function CommandNotice({commands}){
   return <>{commands.error&&<Alert type="error" showIcon message={commands.error}
-    action={commands.pending&&<Button size="small" onClick={onRetry}>Retry same command</Button>}
+    action={commands.pending&&<Button size="small" loading={commands.busy} onClick={commands.retry}>Retry same command</Button>}
     style={{marginBottom:12}}/>}
     {commands.pending&&<p className="r5-muted">A command is awaiting a definite result. Do not issue another request until it is resolved.</p>}</>;
 }
@@ -156,7 +161,7 @@ function ItemPanel({record,detail,onClose,onChange,onDenied,canExecute}){
               placeholder="Explain the cause or action taken. If cause cannot be identified, state why (min 5 chars)."
               onChange={e=>set('note',e.target.value)}/></label>
         </div>
-        <CommandNotice commands={commands} onRetry={execute}/>
+        <CommandNotice commands={commands}/>
         <Button type="primary" loading={commands.busy} disabled={commands.pending||form.note.trim().length<5
           ||(form.evidenceLevel==='EXTERNALLY_CONFIRMED'&&!form.caseReference.trim())}
           onClick={execute}>Save item action</Button>
@@ -192,12 +197,15 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
   const [error,setError]=useState(null),[selectedId,setSelectedId]=useState(null);
   const [filters,setFilters]=useState(emptyFilters),[searchText,setSearchText]=useState(''),[page,setPage]=useState(1),[limit,setLimit]=useState(50);
   const [checked,setChecked]=useState([]),[format,setFormat]=useState('xlsx'),[exporting,setExporting]=useState(false),[exportError,setExportError]=useState('');
-  const bulkRequest=useRef(null);
+  const bulkRequest=useRef(null),[bulkPending,setBulkPending]=useState(false);
+  const taskDetail=useTaskDetail(),canonicalRevision=taskDetail?.taskRevision;
+  useTaskDetailLock(bulkPending,'command');
   const [bulkFile,setBulkFile]=useState(null),[bulkLoading,setBulkLoading]=useState(false),[bulkResult,setBulkResult]=useState(null),[bulkError,setBulkError]=useState('');
-  const [feedback,setFeedback]=useState(''),[loadedKey,setLoadedKey]=useState(null);
+  const [feedback,setFeedback]=useState(''),[loadedKey,setLoadedKey]=useState(null),[reviewBase,setReviewBase]=useState(null);
+  useTaskDetailLock(Boolean(feedback.trim()),'draft');
   const requestKey=JSON.stringify([id,page,limit,filters]),readRef=useRef(null),exportRef=useRef(null),sequence=useRef(0);
   const deny=useCallback(()=>{sequence.current++;readRef.current?.abort();exportRef.current?.abort();setDetail(null);setLoadedKey(null);setChecked([]);setSelectedId(null);setExporting(false);onDenied();},[onDenied]);
-  const commands=useCommands({onDenied:deny,onDone:async()=>{await load();setSelectedId(null);}});
+  const commands=useCommands({onDenied:deny,onDone:async()=>{await load();setSelectedId(null);setFeedback('');setReviewBase(null);},onConflict:async()=>{await load();taskDetail?.changed();}});
   const load=useCallback(async()=>{
     readRef.current?.abort();
     const controller=new AbortController(),seq=++sequence.current;readRef.current=controller;
@@ -212,7 +220,7 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
       if(isRevoked(e))deny();else{setLoadedKey(null);setError(e.message);}
     }finally{if(!controller.signal.aborted&&seq===sequence.current)setLoading(false);}
   },[id,page,limit,filters,requestKey,deny]);
-  useEffect(()=>{load();return()=>{readRef.current?.abort();};},[load]);
+  useEffect(()=>{const timer=setTimeout(()=>{void load();},0);return()=>{clearTimeout(timer);readRef.current?.abort();};},[load,canonicalRevision]);
   useEffect(()=>()=>{exportRef.current?.abort();},[]);
   useEffect(()=>{
     if(demo)return;
@@ -237,21 +245,23 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
   const handleBulkUpload=async()=>{
     if(!bulkFile||bulkLoading||!current||commands.pending)return;
     const request=bulkRequest.current||{file:bulkFile,id:exactId(),revision:detail.task.revision};
-    bulkRequest.current=request;
+    bulkRequest.current=request;setBulkPending(true);
     const formData=new FormData();formData.append('bulkFile',request.file);
     formData.append('requestId',request.id);
     formData.append('expectedRevision',String(request.revision));
     setBulkLoading(true);setBulkError('');setBulkResult(null);
     try{
       const result=await tasksApi.r5BulkUpdate(id,formData);
-      setBulkResult(result.data);bulkRequest.current=null;setBulkFile(null);
+      setBulkResult(result.data);bulkRequest.current=null;setBulkPending(false);setBulkFile(null);
       await load();
     }catch(e){
-      if(isRevoked(e)){bulkRequest.current=null;setBulkFile(null);deny();}else if(uncertain(e)||e.status===408){setBulkError('Upload result is uncertain. Retry the same workbook.');}else{bulkRequest.current=null;setBulkError(e.message||'Bulk update failed.');await load();}
+      if(isRevoked(e)){bulkRequest.current=null;setBulkPending(false);setBulkFile(null);deny();}else if(uncertain(e)||e.status===408){setBulkError('Upload result is uncertain. Retry the same workbook.');}else{bulkRequest.current=null;setBulkPending(false);setBulkError(e.message||'Bulk update failed.');await load();}
     }finally{setBulkLoading(false);}
   };
   const task=detail?.task,canWork=(demo||hasPermission('tasks_execute'))&&mode==='employee'&&['ASSIGNED','ACCEPTED','IN_PROGRESS','REWORK'].includes(task?.status);
   const canReview=mode==='review'&&task?.status==='SUBMITTED'&&Boolean(detail?.submitted);
+  const revisionStale=Boolean(task&&Number.isInteger(canonicalRevision)&&canonicalRevision>task.revision);
+  const reviewStale=Boolean(feedback.trim()&&reviewBase!==null&&reviewBase!==task?.revision);
   const taskCommand=action=>commands.send('task:'+action,{expectedRevision:task.revision,action},
     body=>tasksApi.r5Command(id,body));
   const review=decision=>commands.send('review:'+decision,{
@@ -307,25 +317,25 @@ function RawBuyBoxTaskFrame({id,mode,onBack,onDenied}){
         {canWork&&task.status==='REWORK'&&<Button onClick={()=>taskCommand('RESTART_REWORK')}
           disabled={!!commands.pending} loading={commands.busy}>Start corrected investigation</Button>}
         {canWork&&task.status==='IN_PROGRESS'&&<Button type="primary" icon={<ShieldCheck size={14}/>}
-          disabled={!!commands.pending||bulkLoading||!!bulkRequest.current||!current||loading||Number(detail.summary?.needsAction)>0} loading={commands.busy}
+          disabled={!!commands.pending||bulkLoading||bulkPending||!current||loading||Number(detail.summary?.needsAction)>0} loading={commands.busy}
           onClick={()=>taskCommand('SUBMIT')}>Submit and schedule verification</Button>}
       </div>
       {canReview&&<div className="r5-review-panel"><h3>Independent human work review</h3>
         <p>Approval accepts the employee's investigation. It does not certify Buy Box recovery.</p>
-        <TextArea rows={2} maxLength={2000} value={feedback} onChange={e=>setFeedback(e.target.value)}
+        <TextArea rows={2} maxLength={2000} value={feedback} disabled={commands.busy||Boolean(commands.pending)} onChange={e=>{setFeedback(e.target.value);if(reviewBase===null||!feedback.trim())setReviewBase(task.revision);}}
           placeholder="Required feedback when returning for rework"/>
-        <div className="r5-row"><Button type="primary" disabled={!!commands.pending}
+        {(reviewStale||revisionStale)&&<Alert type="warning" showIcon message="Review the current submitted revision before deciding." action={<Button size="small" disabled={revisionStale||loading||Boolean(commands.pending)} onClick={()=>setReviewBase(task.revision)}>Use current revision</Button>}/>}
+        <div className="r5-row"><Button type="primary" disabled={!!commands.pending||reviewStale||revisionStale||loading||!current}
           loading={commands.busy} onClick={()=>review('APPROVE_WORK')}>Accept submitted work</Button>
-          <Button disabled={!!commands.pending||feedback.trim().length<5} loading={commands.busy}
+          <Button disabled={!!commands.pending||feedback.trim().length<5||reviewStale||revisionStale||loading||!current} loading={commands.busy}
           onClick={()=>review('RETURN_REWORK')}>Request corrected work</Button></div></div>}
       {canWork&&task.status==='IN_PROGRESS'&&Number(detail.summary?.needsAction)>0&&<Alert type="warning" showIcon message={`${detail.summary.needsAction} affected ASIN(s) need a saved resolution action before submission.`} action={<Button size="small" onClick={()=>{setFilters({...emptyFilters(),actionRequired:'YES'});setSearchText('');setPage(1);setChecked([]);setSelectedId(null);}}>Show pending actions</Button>}/>}
-      <CommandNotice commands={commands} onRetry={()=>commands.pending?.name.startsWith('review:')
-        ?review(commands.pending.name.slice(7)):taskCommand(commands.pending.name.slice(5))}/>
+      <CommandNotice commands={commands}/>
       {canWork&&task.status==='IN_PROGRESS'&&<section className="r5-workbook" aria-label="Bulk resolution workbook">
         <header className="r5-workbook-header"><div><h3>Bulk resolution workbook</h3><p>Resolve multiple ASINs in Excel instead of opening each item.</p></div><Tag color={Number(detail.summary?.needsAction)>0?'orange':'green'}>{detail.summary?.needsAction??0} actions remaining</Tag></header>
         <div className="r5-workbook-grid">
           <div className="r5-workbook-step"><span className="r5-step-number">1</span><div><h4>Download Excel</h4><p>Includes affected data, resolution template and instructions. Uses current filters.</p><div className="r5-row"><Button icon={<Download size={15}/>} disabled={!current||loading||exporting||!detail.pagination?.total} onClick={()=>download(false,true)}>Download resolution workbook</Button><Button disabled={!current||loading||exporting||!checked.length} onClick={()=>download(true,true)}>Selected ({checked.length})</Button></div></div></div>
-          <div className="r5-workbook-step"><span className="r5-step-number">2</span><div><h4>Complete and upload</h4><p>Fill the Resolution Template tab. Keep IDs unchanged. Blank rows are skipped.</p><label className="r5-file-picker"><Upload size={18}/><span>{bulkFile?bulkFile.name:'Choose completed workbook'}<small>Excel or CSV · Up to 20 MB</small></span><input aria-label="Choose completed workbook" type="file" accept=".xlsx,.xls,.csv" key={bulkResult?.revision??'initial'} onChange={e=>{bulkRequest.current=null;setBulkFile(e.target.files?.[0]||null);}} disabled={bulkLoading||!!bulkRequest.current}/></label><Button type="primary" icon={<Upload size={14}/>} loading={bulkLoading} disabled={!bulkFile||bulkLoading||!current||!!commands.pending} onClick={handleBulkUpload}>{bulkRequest.current?'Retry same workbook':'Apply resolution workbook'}</Button></div></div>
+          <div className="r5-workbook-step"><span className="r5-step-number">2</span><div><h4>Complete and upload</h4><p>Fill the Resolution Template tab. Keep IDs unchanged. Blank rows are skipped.</p><label className="r5-file-picker"><Upload size={18}/><span>{bulkFile?bulkFile.name:'Choose completed workbook'}<small>Excel or CSV · Up to 20 MB</small></span><input aria-label="Choose completed workbook" type="file" accept=".xlsx,.xls,.csv" key={bulkResult?.revision??'initial'} onChange={e=>{bulkRequest.current=null;setBulkPending(false);setBulkFile(e.target.files?.[0]||null);}} disabled={bulkLoading||bulkPending}/></label><Button type="primary" icon={<Upload size={14}/>} loading={bulkLoading} disabled={!bulkFile||bulkLoading||!current||!!commands.pending} onClick={handleBulkUpload}>{bulkPending?'Retry same workbook':'Apply resolution workbook'}</Button></div></div>
         </div>
         {bulkError&&<Alert type="error" showIcon message={bulkError}/>}
         {bulkResult&&<div className="r5-workbook-result" role="status"><Alert type={bulkResult.errorCount?'warning':'success'} showIcon message={`Workbook processed: ${bulkResult.updatedCount} updated, ${bulkResult.skippedCount} skipped, ${bulkResult.errorCount} errors. ${bulkResult.remainingActions} actions remaining.`}/>{bulkResult.errors?.length>0&&<details><summary>View row errors ({bulkResult.errors.length})</summary><ul>{bulkResult.errors.map((e,i)=><li key={i}>Row {e.row}: {e.asin||''} {e.error}</li>)}</ul></details>}</div>}
@@ -440,7 +450,7 @@ function ManagerSetup({onDenied,onOpen}){
         </section>}
       </>}
     </section>
-    <CommandNotice commands={commands} onRetry={publish}/>
+    <CommandNotice commands={commands}/>
     {error&&<Alert type="error" showIcon message={error}/>}
     {notice&&<Alert type="success" showIcon message={notice}/>}
     <section className="r5-section"><h3>Assigned monitoring tasks</h3>

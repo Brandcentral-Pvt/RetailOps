@@ -270,12 +270,16 @@ for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 800 
         return rect.left >= cell.left && rect.right <= cell.right && rect.top >= cell.top && rect.bottom <= cell.bottom;
       })).toBe(true);
     }
-    await identity.getByRole('button', { name: `Open ${seller.name}`, exact: true }).click({ trial: true });
+    const sellerButton = identity.getByRole('button', { name: `Open ${seller.name}`, exact: true });
+    if (viewport.width < 768) await expect(sellerButton).toHaveAttribute('title', seller.name);
+    await sellerButton.click({ trial: true });
     const retry = status.getByRole('button', { name: 'Retry live sync', exact: true });
     await expect(retry).toHaveCount(1); await expect(retry).toBeInViewport({ ratio: 1 });
     await retry.click({ trial: true });
     // Clear the intentional name hover before inspecting the header beneath its tooltip.
     await page.mouse.move(2, 2);
+    // The fixture uses a controlled clock; allow the real desktop tooltip exit transition to finish.
+    await page.clock.runFor(500);
     await expect(page.getByRole('tooltip').filter({ hasText: seller.name })).toBeHidden();
     const bounds = await status.evaluate(node => { const rect = node.getBoundingClientRect(); return { width: node.clientWidth, scroll: node.scrollWidth, height: rect.height }; });
     expect(bounds.scroll).toBeLessThanOrEqual(bounds.width + 1); expect(bounds.height).toBeGreaterThan(0);

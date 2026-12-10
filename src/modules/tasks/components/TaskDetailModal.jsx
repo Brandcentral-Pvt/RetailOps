@@ -13,6 +13,7 @@ import TaskAssignmentPanel from './TaskAssignmentPanel';
 import TaskInventoryPanel from './TaskInventoryPanel';
 import RuleTaskProducts from './RuleTaskProducts';
 import {TASK_WORK_RENDERERS as WORK} from './taskWorkRenderers';
+import {EVENT_BUS} from '../../../store/eventBus';
 const modeValue=m=>m==='manager'?'management':m;
 const statusLabel=s=>activityStatus[s]?.label||'Not started';
 const statusTag=s=><Tag color={activityStatus[s]?.color||'default'}>{statusLabel(s)}</Tag>;
@@ -34,11 +35,10 @@ function ActivityEditor({activity,model,onSave,onDenied,onRefresh,focusWork,stal
  const dirty=form.status!==saved.form.status||form.note!==saved.form.note||form.result!==saved.form.result;
  useTaskDetailLock(Boolean(pending)||busy,'activity-command');useTaskDetailLock(dirty&&!pending,'draft');
  useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
- useEffect(()=>{
-  const rev=revOf(activity);
-  if(rev===saved.revision||dirty||pending)return;
-  const value=newForm(activity);setSaved({form:value,revision:rev});setForm(value);
- },[activity,dirty,pending,saved.revision]);
+ // Update a clean local editor during reconciliation, not in a cascading effect.
+ if(revOf(activity)!==saved.revision&&!dirty&&!pending&&!busy){
+  const value=newForm(activity);setSaved({form:value,revision:revOf(activity)});setForm(value);
+ }
  const changed=revOf(activity)!==saved.revision;
  const noteRequired=['DONE','BLOCKED','SKIPPED'].includes(form.status);
  const canSave=Boolean(model.canUpdate&&!stale&&!changed&&!locked&&dirty&&(!noteRequired||form.note.trim().length>=5)&&(!guided||form.status!=='DONE'||(form.result!==null&&!(activity.waitingFor?.length))));
@@ -92,9 +92,27 @@ function Content({taskId,mode,onClose,onChanged}){
    if(r?.task?.id!==taskId||r.mode!==mode||!Array.isArray(r.activities)||!Array.isArray(r.sellers)||!r.template?.versionId||!Object.hasOwn(WORK,r.task.profileKey))throw Error('The saved template is unavailable.');
    setData(r);setSelected(old=>r.activities.some(a=>a.key===old)?old:r.activities.find(a=>!['DONE','SKIPPED'].includes(a.update?.status))?.key||r.activities[0]?.key||null);
   }catch(e){if(n!==sequence.current||c.signal.aborted)return;if(denied(e)){clearPrivate();return;}if([404,410].includes(e?.status))setData(null);setError(e.message||'Task details unavailable.');}
-  finally{if(n===sequence.current&&!c.signal.aborted)setLoading(false);}
+  finally{if(controller.current===c)controller.current=null;if(n===sequence.current&&!c.signal.aborted)setLoading(false);}
  },[taskId,mode,clearPrivate]);
- useEffect(()=>{alive.current=true;void load();const timer=setInterval(()=>{if(document.visibilityState==='visible')void load();},45000);return()=>{alive.current=false;sequence.current++;controller.current?.abort();clearInterval(timer);};},[load]);
+ useEffect(()=>{
+  alive.current=true;
+  // Reconnect and visibility are only invalidation hints. Every refresh goes
+  // through the same scoped, revision-fenced canonical API; no event payload
+  // is trusted as task data or authorization.
+  const reconcile=()=>{if(document.visibilityState==='visible'&&!controller.current&&!accessRevoked.current)void load();};
+  const initial=setTimeout(reconcile,0);
+  const timer=setInterval(reconcile,45000);
+  window.addEventListener('online',reconcile);
+  document.addEventListener('visibilitychange',reconcile);
+  EVENT_BUS.on('realtime:connected',reconcile);
+  return()=>{
+   alive.current=false;sequence.current++;controller.current?.abort();controller.current=null;
+   clearTimeout(initial);clearInterval(timer);
+   window.removeEventListener('online',reconcile);
+   document.removeEventListener('visibilitychange',reconcile);
+   EVENT_BUS.off('realtime:connected',reconcile);
+  };
+ },[load]);
  const changed=useCallback(()=>{if(alive.current)void load();onChanged?.();},[load,onChanged]);
  const close=useCallback(()=>{
   const kinds=[...ref.current.values()];
@@ -102,7 +120,7 @@ function Content({taskId,mode,onClose,onChanged}){
   if(kinds.includes('draft')&&!window.confirm('Close without saving the current changes?'))return;
   onClose();
  },[onClose]);
- const context=useMemo(()=>({registerLock,changed,close,sharedEvidencePanel:true,guidedReady:data?.activityExecution==='GUIDED_V1'?(data.activityProgress?.ready===true&&!loading&&!error):undefined}),[registerLock,changed,close,data,loading,error]);
+ const context=useMemo(()=>({registerLock,changed,close,sharedEvidencePanel:true,taskRevision:data?.task?.revision,guidedReady:data?.activityExecution==='GUIDED_V1'?(data.activityProgress?.ready===true&&!loading&&!error):undefined}),[registerLock,changed,close,data,loading,error]);
  const blocking=locks.includes('command')||locks.includes('drawer')||locks.includes('activity-command')||locks.includes('evidence-command')||locks.includes('routing-command');
  const choose=key=>{if(blocking)return;if(locks.includes('draft')&&!window.confirm('Switch activity without saving current changes?'))return;setSelected(key);};
  const focusWork=section=>{

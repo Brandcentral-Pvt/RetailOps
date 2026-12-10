@@ -1,6 +1,6 @@
 import React, { memo } from 'react';
 import { Tooltip } from 'antd';
-import { format, isToday, isTomorrow, isYesterday, differenceInDays } from 'date-fns';
+import { format, isToday, isTomorrow, differenceInDays } from 'date-fns';
 import { User, CheckCircle2, Clock, AlertTriangle, ListTodo, PlayCircle, Flag, Calendar, Zap } from 'lucide-react';
 
 const formatDueDate = (date) => {

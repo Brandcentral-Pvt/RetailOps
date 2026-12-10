@@ -217,7 +217,7 @@ function RawTaskBoard({id,mode,denied,onBack}){
 function TaskBoard(props){
  return <TaskDetailEntry taskId={props.id} mode={props.mode} onBack={props.onBack} onDenied={props.denied} render={(onBack,onDenied)=><RawTaskBoard {...props} onBack={onBack} denied={onDenied}/>}/>;
 }
-export function TaskDetailWork({taskId,mode,onBack,onDenied,profileKey}){
+export function TaskDetailWork({taskId,mode,onBack,onDenied}){
  return <RawTaskBoard id={taskId} mode={mode} onBack={onBack} denied={onDenied}/>;
 }
 

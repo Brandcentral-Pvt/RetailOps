@@ -340,7 +340,7 @@ const tasksApi = {
   r5Review: (taskId,body) => call('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/reviews',{method:'POST',body}),
   r4Status: (options = {}) => call('/tasks-workspace/r4/status', options),
   r4Tasks: (mode = 'employee', page = 1, limit = 25) => call(withQuery('/tasks-workspace/r4/tasks', { mode, page, limit })),
-  r4Task: taskId => call('/tasks-workspace/r4/tasks/' + encodeURIComponent(taskId)),
+  r4Task: (taskId,options={}) => call('/tasks-workspace/r4/tasks/' + encodeURIComponent(taskId),options),
   r4Publish: (templateId, versionId, body) => call('/tasks-workspace/r4/templates/' + encodeURIComponent(templateId) + '/versions/' + encodeURIComponent(versionId) + '/publish', { method: 'POST', body }),
   r4Assign: body => call('/tasks-workspace/r4/assignments', { method: 'POST', body }),
   r4Command: (taskId, body) => call('/tasks-workspace/r4/tasks/' + encodeURIComponent(taskId) + '/commands', { method: 'POST', body }),

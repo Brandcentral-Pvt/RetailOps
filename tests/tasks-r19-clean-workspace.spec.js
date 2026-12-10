@@ -388,6 +388,27 @@ test('R24 reviewer downloads sealed evidence and loses access after revocation',
  await expect(page.getByText(file.name,{exact:true})).toHaveCount(0);
 });
 
+test('RS24 canonical task reconnect rechecks authorization and clears private evidence',async({page})=>{
+ await mock(page,{mode:'employee'});
+ let revoked=false,reads=0;
+ await page.route('**/api/tasks-workspace/detail/tasks/task-1?*',route=>{
+  reads++;
+  return revoked?r24Reply(route,null,403):r24Reply(route,r24Task('employee'));
+ });
+ const file={id:'file-1',name:'Private reconnect proof.csv',mime:'text/csv',size:12,activityKey:'ROW_21',createdAtUtc:'2026-12-04T08:00:00Z',sealedRevision:3,canWithdraw:false};
+ await page.route('**/api/tasks-workspace/detail/tasks/task-1/evidence?*',route=>r24Reply(route,r24Files('employee',[file])));
+ await page.goto('/tasks/my-day');
+ await page.getByRole('row').filter({has:page.getByText('Private scoped task 1',{exact:true})}).getByRole('link',{name:'Open',exact:true}).click();
+ const dialog=page.getByRole('dialog');
+ await expect(dialog.getByText(file.name,{exact:true})).toBeVisible();
+ const before=reads;revoked=true;
+ await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+ await expect.poll(()=>reads).toBeGreaterThan(before);
+ await expect(dialog.getByText('You no longer have access to this task.')).toBeVisible();
+ await expect(dialog.getByText(file.name,{exact:true})).toHaveCount(0);
+ await expect(dialog.getByText('Attach the source report.',{exact:true})).toHaveCount(0);
+});
+
 test('R25 internal template selects team and resolves current supervisor without a seller',async({page})=>{
  await mock(page);
  const template={id:'team-v',templateId:'team-template',name:'Internal operations',version:1,profileKey:'MANAGEMENT_REQUEST',scope:'TEAM',dynamicRouting:true,priority:'P2',description:'Inspect internal operations records.',criteria:'Record the verified work result.',minimumEvidence:0,activities:1};
@@ -755,11 +776,127 @@ test('R37 Rulesets RS22 seller failure queue filters and opens the original occu
  await expect(drawer.getByText(seller.sellerName,{exact:true})).toBeVisible();
  await drawer.getByRole('button',{name:'Close',exact:true}).click();
  const status=queue.getByRole('combobox',{name:'Failure status'});
- await status.click();await page.getByRole('option',{name:'Pending retry',exact:true}).click();
+ await expect(drawer).toBeHidden();
+ await expect(status).toBeEnabled();
+ await status.selectOption({label:'Pending retry'});
+ await expect(status).toHaveValue('RETRY');
  await expect.poll(()=>calls.some(c=>c.path.endsWith('/failures')&&c.query.state==='RETRY')).toBe(true);
  await expect(queue.getByText(seller.sellerName,{exact:true})).toHaveCount(0);
  denied=true;
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
  await expect(page.getByText('Your current task management access is unavailable.',{exact:true})).toBeVisible();
  await expect(page.getByText(seller.sellerName,{exact:true})).toHaveCount(0);
+});
+
+async function rs24ManagementTask(page,mode){
+ await mock(page,{mode});
+ const state={
+  task:{id:'task-8',profileKey:'MANAGEMENT_REQUEST',title:'Private scoped task 8',priority:'P2',category:'GENERAL',
+   status:mode==='review'?'SUBMITTED':'IN_PROGRESS',revision:3,versionId:'r4-v',assignedTo:'worker',reviewerId:'reviewer',
+   deliverableKind:'TEXT',deliverableLabel:'Work summary',objective:'Record the checked inventory status',
+   acceptanceCriteria:'Provide the actual observed inventory result',dueAtUtc:'2026-12-04T12:00:00Z',
+   output:{value:'Saved inventory result'},blocker:null,minimumEvidence:0,scope:{id:'team1',name:'Operations team'}},
+  submissions:[{id:'sealed-1',revision:3,output:{value:'SEALED MANAGEMENT RESULT'},submittedAtUtc:'2026-12-03T12:00:00Z',hash:'a'.repeat(64)}],
+  reviews:[],events:[],calls:[],denied:false,loseFirst:false
+ };
+ const reply=(r,data,status=200)=>r.fulfill({status,json:{success:status===200,data,error:status===403?'Current permission revoked':status===503?'Command outcome uncertain':undefined}});
+ await page.route('**/api/tasks-workspace/detail/tasks/task-8?*',r=>state.denied?reply(r,null,403):reply(r,{
+  task:{...state.task},mode,scope:state.task.scope,sellers:[],activities:[],workflowAvailable:true,canUpdate:false,
+  template:{id:'r4-template',versionId:'r4-v',version:1,sourceTaskId:'DLY-009',name:'Management SOP'}
+ }));
+ await page.route('**/api/tasks-workspace/detail/tasks/task-8/evidence?*',r=>reply(r,{
+  ...r24Files(mode),taskId:'task-8',taskRevision:state.task.revision,requirements:{sharedMinimum:0,sharedCount:0,requiredFiles:0,combinedCount:0}
+ }));
+ await page.route('**/api/tasks-workspace/r4/tasks/task-8',r=>state.denied?reply(r,null,403):reply(r,{
+  task:state.task,sellers:[],submissions:state.submissions,reviews:state.reviews,events:state.events,evidence:[]
+ }));
+ await page.route('**/api/tasks-workspace/r4/tasks/task-8/reviews',r=>{
+  const b=r.request().postDataJSON();
+  const prior=state.calls.find(x=>x.requestId===b.requestId);
+  state.calls.push(b);
+  if(prior)return reply(r,{taskId:'task-8',status:state.task.status,revision:state.task.revision,replayed:true});
+  expect(b.expectedRevision).toBe(state.task.revision);
+  expect(b.submissionId).toBe('sealed-1');
+  state.task={...state.task,status:b.decision==='REWORK'?'REWORK':'APPROVED',revision:state.task.revision+1};
+  state.reviews.unshift({id:'review-1',decision:b.decision,feedback:b.feedback,reviewedAtUtc:'2026-12-04T08:00:00Z'});
+  return state.loseFirst?reply(r,null,503):reply(r,{taskId:'task-8',status:state.task.status,revision:state.task.revision});
+ });
+ await page.goto(mode==='review'?'/tasks/reviews':'/tasks/my-day');
+ await page.getByRole('row').filter({has:page.getByText('Private scoped task 8',{exact:true})}).getByRole('link',{name:mode==='review'?'Review':'Open',exact:true}).click();
+ const panel=page.getByTestId('r4-detail');
+ await expect(panel.getByText('SEALED MANAGEMENT RESULT',{exact:true})).toBeVisible();
+ return {state,panel};
+}
+test('RS24 management reconnect preserves unsaved employee input and requires current revision',async({page})=>{
+ const {state,panel}=await rs24ManagementTask(page,'employee');
+ const input=panel.getByPlaceholder('Record the actual deliverable or work result');
+ await input.fill('Unsaved employee correction');
+ state.task={...state.task,revision:4,output:{value:'New server inventory result'}};
+ await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+ await expect(panel.getByText('Task revision changed. Review the current record before saving or deciding.')).toBeVisible();
+ await expect(input).toHaveValue('Unsaved employee correction');
+ page.once('dialog',d=>d.dismiss());
+ await panel.getByRole('button',{name:'Load latest revision'}).click();
+ await expect(input).toHaveValue('Unsaved employee correction');
+ page.once('dialog',d=>d.accept());
+ await panel.getByRole('button',{name:'Load latest revision'}).click();
+ await expect(input).toHaveValue('New server inventory result');
+ await expect(panel.getByText('Task revision changed. Review the current record before saving or deciding.')).toHaveCount(0);
+ expect(state.calls).toHaveLength(0);
+});
+test('RS24 management review replays the exact committed rework command and retains sealed history',async({page})=>{
+ const {state,panel}=await rs24ManagementTask(page,'review');
+ state.loseFirst=true;
+ await panel.getByPlaceholder('Feedback for correction (required for rework)').fill('Include the revised inventory evidence');
+ await panel.getByRole('button',{name:'Return for rework'}).click();
+ await expect(panel.getByRole('button',{name:'Retry command'})).toBeVisible();
+ await panel.getByRole('button',{name:'Retry command'}).click();
+ await expect(panel.getByText('Include the revised inventory evidence',{exact:false})).toBeVisible();
+ expect(state.calls).toHaveLength(2);
+ expect(state.calls[0]).toEqual(state.calls[1]);
+ expect(state.calls[0]).toMatchObject({decision:'REWORK',submissionId:'sealed-1',expectedRevision:3});
+ await expect(panel.getByText('SEALED MANAGEMENT RESULT',{exact:true})).toBeVisible();
+ await expect(panel.getByRole('button',{name:'Approve submitted work'})).toHaveCount(0);
+ expect(state.reviews).toHaveLength(1);
+});
+
+test('RS24 Buy Box review retries the original command after an approved revision replaces the review panel',async({page})=>{
+ await mock(page,{mode:'review'});
+ let task={...r24Task('review').task,verificationProviderEnabled:false};
+ const commands=[],reviews=[];
+ let submission={id:'sealed-buybox-1',revision:3};
+ const send=(r,data,status=200)=>r.fulfill({status,json:{success:status===200,data,error:status===503?'Response unconfirmed':undefined}});
+ await page.route('**/api/tasks-workspace/detail/tasks/task-1?*',r=>send(r,{...r24Task('review'),task,workflowAvailable:true}));
+ await page.route('**/api/tasks-workspace/detail/tasks/task-1/evidence?*',r=>send(r,r24Files('review')));
+ await page.route('**/api/tasks-workspace/r5/buy-box/tasks/task-1?*',r=>send(r,{
+   task,sellers:[{id:'s1',name:'Seller 1'}],summary:{total:0,openItems:0,verified:0,escalated:0,excluded:0,historicalVerifiedRecovery:0},
+   items:[],pagination:{total:0,page:1,limit:50},businessOutcome:'AWAITING_VERIFICATION',submitted:submission,reviews,escalations:[]
+ }));
+ await page.route('**/api/tasks-workspace/r5/buy-box/tasks/task-1/reviews',r=>{
+   const body=r.request().postDataJSON();
+   commands.push(body);
+   if(commands.length===1){
+     expect(body).toMatchObject({expectedRevision:3,submissionId:'sealed-buybox-1',decision:'APPROVE_WORK'});
+     task={...task,status:'APPROVED',revision:4};
+     reviews.push({id:'review-1',decision:'APPROVE_WORK',feedback:body.feedback,createdAtUtc:'2026-12-04T08:00:00Z'});
+     // Simulate a newer view where the prior submission is no longer available to the review controls.
+     submission=null;
+     return send(r,null,503);
+   }
+   expect(body).toEqual(commands[0]);
+   return send(r,{taskId:task.id,revision:4,status:'APPROVED',decision:'APPROVE_WORK',replayed:true,businessOutcome:'UNCHANGED_REQUIRES_SYSTEM_PROOF'});
+ });
+ await page.goto('/tasks/reviews');
+ await page.getByRole('row').filter({has:page.getByText('Private scoped task 1',{exact:true})}).getByRole('link',{name:'Review',exact:true}).click();
+ const frame=page.getByTestId('r5-task-frame');
+ await frame.getByRole('button',{name:'Accept submitted work',exact:true}).click();
+ await expect(frame.getByRole('button',{name:'Retry same command',exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Refresh task',exact:true}).click();
+ await expect(frame.getByRole('button',{name:'Accept submitted work',exact:true})).toHaveCount(0);
+ await frame.getByRole('button',{name:'Retry same command',exact:true}).click();
+ await expect(frame.getByRole('button',{name:'Retry same command',exact:true})).toHaveCount(0);
+ await expect(frame.getByText('APPROVE WORK',{exact:true})).toBeVisible();
+ await expect(frame.getByText('AWAITING VERIFICATION',{exact:true})).toBeVisible();
+ expect(commands).toHaveLength(2);
+ expect(reviews).toHaveLength(1);
 });

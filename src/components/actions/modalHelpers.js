@@ -1,4 +1,4 @@
-import dayjs from 'dayjs';
+import 'dayjs';
 
 export const TASK_TYPES = [
   { value: 'A+_CONTENT', label: 'A+ Content' },

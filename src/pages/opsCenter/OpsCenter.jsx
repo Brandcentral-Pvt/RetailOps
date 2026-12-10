@@ -112,7 +112,7 @@ const ScopedOpsCenter = () => {
             const result = describeGlobalScrape(await marketSyncApi.syncAll());
             message[result.warning ? 'warning' : 'info'](result.message);
             await refresh();
-        } catch(error) {
+        } catch {
             message.error('Could not confirm the sync request. Check the pipeline before retrying.');
         } finally {
             setSyncing(false);

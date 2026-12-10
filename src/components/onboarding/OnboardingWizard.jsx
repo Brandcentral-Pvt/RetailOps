@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Store, ShoppingCart, BarChart3, Settings, Zap, ArrowRight, ArrowLeft, Check, X } from 'lucide-react';
 import api, { sellerApi, asinApi } from '../../services/api';

@@ -770,5 +770,10 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
       await query("INSERT dbo.UserSellers(UserId,SellerId) VALUES('worker','s2')");
     }
   });
+ test('RS24 BUY_BOX_RECOVERY: published seller-owner workflow creates one canonical recurring assignment with exact seller and supervisor scope',async()=>{
+   const {acceptPortfolio}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
+   await acceptPortfolio({deps:deps(),studio,definition:definition(),publish:body=>svc.publish({...body,verification:config()})});
+ });
+
 });
 

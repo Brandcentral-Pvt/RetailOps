@@ -1,4 +1,4 @@
-import { fmtINR, fmtPct, pctDelta, pointDelta } from './primitives';
+import { fmtINR, fmtPct, pctDelta } from './primitives';
 
 /**
  * Rule-based insights computed from the dashboard payload. Every insight is

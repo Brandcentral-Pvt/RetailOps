@@ -47,7 +47,7 @@ export const normalizeDateStr = (dateInput) => {
   }
   try {
     return new Date(dateInput).toISOString().split('T')[0];
-  } catch (e) {
+  } catch {
     return '';
   }
 };
@@ -83,7 +83,7 @@ export const getReviewTrendStatus = (asin) => {
   let history = [];
   try {
     history = asin.History ? (typeof asin.History === 'string' ? JSON.parse(asin.History) : asin.History) : [];
-  } catch (e) {
+  } catch {
     history = [];
   }
 

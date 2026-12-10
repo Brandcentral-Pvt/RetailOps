@@ -50,7 +50,7 @@ export default function LiveDataInspectorPage() {
       } else {
         message.error(res.error || 'Failed to fetch data');
       }
-    } catch (err) {
+    } catch {
       message.error('Failed to fetch live data');
     } finally { setLoading(false); }
   };

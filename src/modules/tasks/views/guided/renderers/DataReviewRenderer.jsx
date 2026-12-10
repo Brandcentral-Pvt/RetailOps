@@ -11,7 +11,7 @@ const { Text } = Typography;
  * Displays data from a source for review/confirmation
  * V2: Uses outputValue prop
  */
-export default function DataReviewRenderer({ activity, task, onOutputChange, readOnly, isV2, v2Workflow, outputValue, outputRevision }) {
+export default function DataReviewRenderer({ activity, task, onOutputChange, readOnly, outputValue }) {
   const { hasPermission, isAdmin, isGlobalUser } = useAuth();
   const canEdit = !readOnly && (isAdmin || isGlobalUser || hasPermission('tasks_execute'));
   

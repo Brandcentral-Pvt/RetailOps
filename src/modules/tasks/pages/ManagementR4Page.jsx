@@ -1,7 +1,7 @@
 import {TaskDetailEntry} from '../components/TaskDetailModal';
 import {useTaskDetail,useTaskDetailLock} from '../components/taskDetailContext';
 import {cleanTasksWorkspace} from '../utils/cleanWorkspace';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {Alert,Button,Empty,Input,Select,Spin,Upload} from 'antd';
 import {TaskCard as Card,TaskSellerSelect} from '../components/TaskWorkspaceUi';
@@ -62,37 +62,52 @@ function parseOutput(task, raw) {
 function RawTaskDetail({ detail, role, onRefresh, onDenied, onBack }) {
  const tasksApi=useWorkflowApi();
   const task = detail.task;
-  const [raw, setRaw] = useState(task.output?.value === undefined ? '' : String(task.output.value));
-  const [blocker, setBlocker] = useState(task.blocker || '');
-  const [note, setNote] = useState('');
+  const snapshot = {revision:task.revision,raw:task.output?.value===undefined?'':String(task.output.value),blocker:task.blocker||''};
+  const [base,setBase]=useState(snapshot);
+  const [raw,setRaw]=useState(snapshot.raw);
+  const [blocker,setBlocker]=useState(snapshot.blocker);
+  const [note,setNote]=useState('');
   const [busy, setBusy] = useState(false), [error, setError] = useState(null), [pending, setPending] = useState(null);
   const [file, setFile] = useState(null);
-  const dirty = (raw !== (task.output?.value === undefined ? '' : String(task.output.value))) || blocker !== (task.blocker || '');
+  const commandLock=useRef(false);
+  const dirty=raw!==base.raw||blocker!==base.blocker||Boolean(note.trim())||Boolean(file);
+  const revisionChanged=task.revision!==base.revision;
   const taskDetail=useTaskDetail();useTaskDetailLock(busy||Boolean(pending));useTaskDetailLock(dirty,'draft');
-  useEffect(() => {
-    setRaw(task.output?.value === undefined ? '' : String(task.output.value));
-    setBlocker(task.blocker || '');
-  }, [task.id, task.revision, task.output, task.blocker]);
+  const stale=revisionChanged||taskDetail?.taskRevision>task.revision;
+  // A server refresh may replace a clean form, never unsaved evidence or feedback.
+  if(revisionChanged&&!dirty&&!pending&&!busy){
+    setBase(snapshot);setRaw(snapshot.raw);setBlocker(snapshot.blocker);
+  }
+  function loadLatest(){
+    if(pending||busy)return;
+    if(dirty&&!window.confirm('Discard unsaved work and load the current task revision?'))return;
+    setBase(snapshot);setRaw(snapshot.raw);setBlocker(snapshot.blocker);setNote('');setFile(null);setError(null);
+  }
   useEffect(() => {
     const stop = event => { if (dirty || pending) {event.preventDefault(); event.returnValue = ''; } };
     window.addEventListener('beforeunload', stop); return () => window.removeEventListener('beforeunload', stop);
   }, [dirty, pending]);
   async function apply(type, inputs) {
-    if (busy) return;
-    const body = pending?.type === type ? pending.body : { requestId: nextId(), expectedRevision: task.revision, ...inputs };
+    if(commandLock.current||busy||(!pending&&stale)||pending&&pending.type!==type)return;
+    commandLock.current=true;
+    const body = pending?.type === type ? pending.body : { requestId: nextId(), expectedRevision: base.revision, ...inputs };
     setPending({ type, body });
     setBusy(true);setError(null);
     try {
       const result=type==='review' ? await tasksApi.r4Review(task.id,body)
         : type==='evidence' ? await tasksApi.r4Evidence(task.id,body)
         : await tasksApi.r4Command(task.id,body);
-      setPending(null); setFile(null); setNote('');
-      await onRefresh(result.data?.revision);taskDetail?.changed();
+      setPending(null);setFile(null);setNote('');
+      // After a confirmed command, explicitly accept the returned server revision.
+      // A failed read does not authorize another command against the old snapshot.
+      const updated=await onRefresh(result.data?.revision);
+      if(updated?.task){const t=updated.task;const value=t.output?.value===undefined?'':String(t.output.value);setBase({revision:t.revision,raw:value,blocker:t.blocker||''});setRaw(value);setBlocker(t.blocker||'');}
+      taskDetail?.changed();
     }catch(failure){
       if(commandFailedAccess(failure)){setPending(null);onDenied();}
       else if(uncertain(failure))setError('The server result is uncertain. Retry the exact command without editing it.');
-      else {setPending(null);setError(failure.message);}
-    }finally{setBusy(false);}
+      else {setPending(null);setError(failure.message);if(failure.status===409)void onRefresh();}
+    }finally{commandLock.current=false;setBusy(false);}
   }
   function execute(action) { apply('command',{action,output:parseOutput(task,raw),blocker:blocker.trim() || null}); }
   function decide(decision) {
@@ -130,7 +145,8 @@ function RawTaskDetail({ detail, role, onRefresh, onDenied, onBack }) {
       <p className="r4-muted">{task.scope?'Internal team: '+task.scope.name:'Seller scope: '+detail.sellers.map(s=>s.id).join(', ')}</p></section>
     {error && <Alert type="error" message={error} showIcon style={{marginBottom:14}} action={pending && <Button size="small" onClick={()=>apply(pending.type,pending.body)}>Retry command</Button>} />}
     {pending && <Alert type="warning" style={{marginBottom:14}} message="A command is awaiting confirmation. Do not start another command until its result is known." showIcon />}
-    {canWork && <section data-task-section="items" className="r4-section"><h3>Work and deliverable</h3>
+    {stale&&!pending&&<Alert type="warning" showIcon message="Task revision changed. Review the current record before saving or deciding." action={<Button size="small" disabled={busy||taskDetail?.taskRevision>task.revision} onClick={loadLatest}>Load latest revision</Button>}/>}
+    {canWork && <section inert={stale&&!pending?true:undefined} data-task-section="items" className="r4-section"><h3>Work and deliverable</h3>
       {task.status==='ASSIGNED' ? <Button type="primary" loading={busy} disabled={!!pending} onClick={()=>execute('ACCEPT')}>Accept assignment</Button>
         : task.status==='ACCEPTED'? <Button type="primary" loading={busy} disabled={!!pending} onClick={()=>execute('START')}>Start work</Button>
         : task.status==='REWORK'? <><Alert type="warning" message={detail.reviews?.[0]?.feedback||'Corrections requested'} style={{marginBottom:12}} />
@@ -147,7 +163,7 @@ function RawTaskDetail({ detail, role, onRefresh, onDenied, onBack }) {
               accept=".pdf,.jpg,.jpeg,.png"><Button disabled={!!pending||busy} icon={<FilePlus2 size={14} />}>Choose file</Button></Upload>
             {file && <span>{file.name} <Button size="small" loading={busy} disabled={!!pending} onClick={attach}>Attach evidence</Button></span>}</div>}</>}
     </section>}
-    {canReview && <section data-task-section="review" className="r4-section"><h3>Independent review</h3><p>Inspect the sealed employee submission and attachments before deciding.</p>
+    {canReview && <section inert={stale&&!pending?true:undefined} data-task-section="review" className="r4-section"><h3>Independent review</h3><p>Inspect the sealed employee submission and attachments before deciding.</p>
       <TextArea rows={3} value={note} onChange={e=>setNote(e.target.value)} disabled={busy||!!pending}
         placeholder="Feedback for correction (required for rework)" maxLength={2000} />
       <div className="r4-row" style={{marginTop:12}}><Button type="primary" loading={busy} disabled={!!pending} onClick={()=>decide('APPROVE')} icon={<ShieldCheck size={14} />}>Approve submitted work</Button>
@@ -292,17 +308,31 @@ function TaskDetail(props){
  return <TaskDetailEntry taskId={props.detail.task.id} mode={props.role} onBack={props.onBack} onDenied={props.onDenied} render={(onBack,onDenied)=><RawTaskDetail {...props} onBack={onBack} onDenied={onDenied}/>}/>;
 }
 export function TaskDetailWork({taskId,mode,onBack,onDenied}){
- const tasksApi=useWorkflowApi();
- const [detail,setDetail]=useState(null),[error,setError]=useState(''),[loading,setLoading]=useState(true);
- const refresh=useCallback(async()=>{
-  setLoading(true);
-  try{const r=await tasksApi.r4Task(taskId);if(r.data?.task?.id!==taskId)throw Error('Task not found.');setDetail(r.data);setError('');}
-  catch(e){if(commandFailedAccess(e)){setDetail(null);onDenied();}else setError(e.message||'Task work unavailable.');}
-  finally{setLoading(false);}
- },[taskId,onDenied]);
- useEffect(()=>{void refresh();},[refresh]);
- if(!detail)return error?<Alert showIcon type="error" message={error} action={<Button onClick={refresh}>Retry</Button>}/>:<Spin/>;
- return <>{error&&<Alert type="error" message={error}/>}<RawTaskDetail detail={detail} role={mode==='management'?'manager':mode} onRefresh={refresh} onDenied={onDenied} onBack={onBack}/></>;
+ const tasksApi=useWorkflowApi(),taskDetail=useTaskDetail();
+ const revision=taskDetail?.taskRevision;
+ const [detail,setDetail]=useState(null),[error,setError]=useState('');
+ const sequence=useRef(0),controller=useRef(null),revoked=useRef(false);
+ const refresh=useCallback(async(minRevision)=>{
+  if(revoked.current)return null;
+  const n=++sequence.current;controller.current?.abort();const request=new AbortController();controller.current=request;
+  try{
+   const r=await tasksApi.r4Task(taskId,{signal:request.signal});
+   if(request.signal.aborted||n!==sequence.current)return null;
+   if(r.data?.task?.id!==taskId||!Number.isInteger(r.data.task.revision)||Number.isInteger(minRevision)&&r.data.task.revision<minRevision)throw Error('Current management task revision unavailable.');
+   setDetail(r.data);setError('');return r.data;
+  }catch(e){
+   if(request.signal.aborted||n!==sequence.current)return null;
+   if(commandFailedAccess(e)||[404,410].includes(e?.status)){revoked.current=true;sequence.current++;setDetail(null);onDenied();}
+   else setError(e.message||'Task work unavailable.');
+   return null;
+  }finally{if(controller.current===request)controller.current=null;}
+ },[taskId,tasksApi,onDenied]);
+ useEffect(()=>{
+  const timer=setTimeout(()=>{void refresh(revision);},0);
+  return()=>{clearTimeout(timer);sequence.current++;controller.current?.abort();controller.current=null;};
+ },[refresh,revision]);
+ if(!detail)return error?<Alert showIcon type="error" message={error} action={<Button onClick={()=>refresh(revision)}>Retry</Button>}/>:<Spin/>;
+ return <>{error&&<Alert type="error" message={error}/>}<div inert={error?true:undefined}><RawTaskDetail detail={detail} role={mode==='management'?'manager':mode} onRefresh={refresh} onDenied={onDenied} onBack={onBack}/></div>{error&&<Button onClick={()=>refresh(revision)}>Retry work refresh</Button>}</>;
 }
 
 export default function ManagementR4Page() {
@@ -329,7 +359,7 @@ export default function ManagementR4Page() {
     let active=true;
     tasksApi.r4CalendarStatus().then(result=>{
       if(active)setCalendarEnabled(result.data.enabled===true);
-    }).catch(error=>{
+    }).catch(()=>{
       if(!active)return;
       // Scoped operations managers can still use existing R4 work even if
       // they cannot author global calendar policy.

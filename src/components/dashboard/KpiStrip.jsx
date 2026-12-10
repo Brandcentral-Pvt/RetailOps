@@ -1,4 +1,4 @@
-import React, { memo } from 'react';
+import React, { memo, useId } from 'react';
 import { Card, Tooltip } from 'antd';
 import {
     TrendingUp, TrendingDown, ArrowUpRight, ArrowDownRight,
@@ -28,6 +28,7 @@ const computeTrend = (series = []) => {
 // PREMIUM SPARKLINE COMPONENT
 // ═══════════════════════════════════════════════════════════════
 const PremiumSparkline = memo(({ data = [0], color = 'var(--color-info-blue, #0288D1)', height = 36 }) => {
+    const gradientId = useId();
     const width = 200;
     const chartData = data.length > 0 ? data : [0];
     const max = Math.max(...chartData);
@@ -54,7 +55,6 @@ const PremiumSparkline = memo(({ data = [0], color = 'var(--color-info-blue, #02
     }
 
     const fillPath = `${path} L ${width} ${height} L 0 ${height} Z`;
-    const gradientId = `spark-grad-${color.replace('#', '')}-${Math.random().toString(36).substr(2, 5)}`;
 
     // Last point for end indicator
     const lastPoint = points[points.length - 1];

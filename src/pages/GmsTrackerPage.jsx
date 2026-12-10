@@ -114,7 +114,7 @@ function GmsTrackerWorkspace({initialSellerId}){
         if(!result?.success||!Array.isArray(result.data?.sellers)||!Array.isArray(result.data?.managers))
           throw new Error('Invalid report filter response');
         data={userKey,sellers:result.data.sellers,managers:result.data.managers,sellerOK:true,managerOK:true,error:''};
-      }catch(err){
+      }catch{
         data={userKey,sellers:[],managers:[],sellerOK:false,managerOK:false,error:'Filter options could not load. Refresh to retry.'};
       }
       if(!mounted.current||controller.signal.aborted||directoryRequest.current!==entry)return null;

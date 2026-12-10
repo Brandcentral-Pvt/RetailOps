@@ -11,7 +11,7 @@ const { Text } = Typography;
  * Interactive table with inline editing, row actions, and bulk operations
  * V2: Uses outputValue prop
  */
-export default function TableReviewRenderer({ activity, task, onOutputChange, readOnly, isV2, v2Workflow, outputValue, outputRevision }) {
+export default function TableReviewRenderer({ activity, task, onOutputChange, readOnly }) {
   const { hasPermission, isAdmin, isGlobalUser } = useAuth();
   const canEdit = !readOnly && (isAdmin || isGlobalUser || hasPermission('tasks_execute'));
   const canManage = isAdmin || isGlobalUser || hasPermission('tasks_manage');

@@ -25,7 +25,7 @@ import {
   Target
 } from 'lucide-react';
 import DataTable from '../components/DataTable';
-import api, { asinApi, sellerApi } from '../services/api';
+import api from '../services/api';
 import { X } from 'lucide-react';
 import { useDateRange } from '../contexts/DateRangeContext';
 import { format } from 'date-fns';

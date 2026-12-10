@@ -747,6 +747,20 @@ async function verifyAllSellerWorkflow({deps,draft,calendar,query,rules,priceVer
  await query("INSERT dbo.Sellers VALUES('rs201-new','New seller','amazon.in',1),('rs201-unowned','Unowned seller','amazon.in',1),('rs22-delivery-a','Escalation seller A','amazon.in',1),('rs22-delivery-b','Escalation seller B','amazon.in',1);INSERT dbo.UserSellers VALUES('peer','rs201-new')");
  time=new Date(p.slots[0].atUtc);
  assert.equal((await schedules.runPortfolioOnce()).planned,true);
+ // Two workers observed attempt zero. The stale failure must not charge attempt one,
+ // another seller, or a different occurrence after the first result is committed.
+ const pendingRun=(await schedules.detail({...manager,planId:plan.id})).slots[0];
+ const {recordFailedAttempts}=require('../services/tasks/portfolioScheduleService');
+ const persistence=require('../services/tasks/corePersistence').makePersistence(deps);
+ const failed={ruleId:plan.id,runId:pendingRun.id,sellers:[{sellerId:'s1',attempts:0}],
+   terminal:false,code:'RS24_RETRY_TEST',next:time};
+ const retry=await persistence.transaction(tx=>recordFailedAttempts(tx,deps.sql,failed));
+ assert.deepEqual(retry,{count:1,blocked:[]});
+ assert.deepEqual(await persistence.transaction(tx=>recordFailedAttempts(tx,deps.sql,failed)),{count:0,blocked:[]});
+ assert.deepEqual(await persistence.transaction(tx=>recordFailedAttempts(tx,deps.sql,{...failed,ruleId:'wrong-rule',sellers:[{sellerId:'s1',attempts:1}]})),{count:0,blocked:[]});
+ const retryState=(await query("SELECT SellerId,AttemptCount FROM dbo.PemsR18PortfolioWork WHERE RunId='"+pendingRun.id+"'")).recordset;
+ assert.equal(retryState.find(x=>x.SellerId==='s1').AttemptCount,1);
+ assert.ok(retryState.filter(x=>x.SellerId!=='s1').every(x=>x.AttemptCount===0));
  for(let i=0;i<40;i++){const x=await schedules.runPortfolioOnce();if(!x.processed)break;}
  let detail=await schedules.detail({...manager,planId:plan.id});
  const first=detail.slots[0];

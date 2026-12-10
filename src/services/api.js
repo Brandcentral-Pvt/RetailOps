@@ -23,7 +23,7 @@ const handleResponse = async (res, defaultErrorMsg = 'Request failed') => {
       const text = await res.text();
       errorMsg = text ? (text.length > 150 ? text.substring(0, 150) + '...' : text) : `HTTP Error ${res.status}: ${res.statusText}`;
     }
-  } catch (e) {
+  } catch {
     errorMsg = `HTTP Error ${res.status}: ${res.statusText}`;
   }
   // Preserve the HTTP status on the error so callers can distinguish
@@ -1036,7 +1036,7 @@ export const asinApi = {
       try {
         const error = await res.json();
         errorMessage = error.error || error.message || errorMessage;
-      } catch (e) {
+      } catch {
         // Not a JSON response
         errorMessage = `Server error (${res.status})`;
       }
@@ -1879,7 +1879,7 @@ export const gmsApi = {
       xhr.onload = () => {
         let data;
         try { data = JSON.parse(xhr.responseText); }
-        catch (_) { reject(new Error('Invalid response from import server')); return; }
+        catch { reject(new Error('Invalid response from import server')); return; }
         if (xhr.status >= 200 && xhr.status < 300 && data.success && data.data?.id) resolve(data);
         else reject(new Error(data.message || 'Report validation failed'));
       };
