@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useState, useRef } from 'react';
 import {Download} from 'lucide-react';
 import {useHeader} from '../../contexts/HeaderContext';
 import {useAuth} from '../../contexts/AuthContext';
@@ -15,14 +15,15 @@ const DownloadDrawer=()=>{
  const principal=JSON.stringify([user?.Id||user?.id||user?._id,user?.role?.name,user?.assignedSellers,permissions]);
  const [notice,setNotice]=useState({principal:null,ready:false});
  const seen=useRef(new Set());
- const openRef=useRef(downloadOpen);openRef.current=downloadOpen;
+ const openRef=useRef(downloadOpen);
+ useLayoutEffect(()=>{openRef.current=downloadOpen;},[downloadOpen]);
  const [revision,setRevision]=useState(0);
  useEffect(()=>{
   const onExport=()=>{setDownloadOpen(true);setRevision(v=>v+1);};
   window.addEventListener('export-started',onExport);
   return ()=>window.removeEventListener('export-started',onExport);
  },[setDownloadOpen]);
- useEffect(()=>{seen.current=new Set();setNotice({principal,ready:false});},[principal]);
+ useEffect(()=>{seen.current=new Set();},[principal]);
  useEffect(()=>{
   if(!user)return;
   let stopped=false,timer,controller;

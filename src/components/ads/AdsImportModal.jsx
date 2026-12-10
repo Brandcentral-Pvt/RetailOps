@@ -1,5 +1,5 @@
 import {adsCount,adsMoney} from '../../pages/ads/adsNumberFormat.mjs';
-import React,{useEffect,useRef,useState} from 'react';
+import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {Alert,Button,Card,Col,Descriptions,Input,Modal,Progress,Row,Select,Space,Table,Tabs,Tag,Upload} from 'antd';
 import {InboxOutlined,DownloadOutlined,ReloadOutlined} from '@ant-design/icons';
 import {apiClient} from '../../lib/api-client';
@@ -31,7 +31,7 @@ export default function AdsImportModal({isOpen,initialTab='upload',onClose,onCom
  const [busy,setBusy]=useState(null),[error,setError]=useState(null),[uploadPct,setUploadPct]=useState(0);
  const summary=job?.summary||{};
  const completedCallback=useRef(onComplete),notified=useRef(new Set());
- completedCallback.current=onComplete;
+ useLayoutEffect(()=>{completedCallback.current=onComplete;},[onComplete]);
  const notifyComplete=next=>{
   if(next?.status==='COMPLETED'&&next.result?.persisted&&!notified.current.has(next.id)){
    notified.current.add(next.id);completedCallback.current?.(next.result);

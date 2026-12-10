@@ -35,11 +35,10 @@ function ActivityEditor({activity,model,onSave,onDenied,onRefresh,focusWork,stal
  const dirty=form.status!==saved.form.status||form.note!==saved.form.note||form.result!==saved.form.result;
  useTaskDetailLock(Boolean(pending)||busy,'activity-command');useTaskDetailLock(dirty&&!pending,'draft');
  useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
- useEffect(()=>{
-  const rev=revOf(activity);
-  if(rev===saved.revision||dirty||pending)return;
-  const value=newForm(activity);setSaved({form:value,revision:rev});setForm(value);
- },[activity,dirty,pending,saved.revision]);
+ // Update a clean local editor during reconciliation, not in a cascading effect.
+ if(revOf(activity)!==saved.revision&&!dirty&&!pending&&!busy){
+  const value=newForm(activity);setSaved({form:value,revision:revOf(activity)});setForm(value);
+ }
  const changed=revOf(activity)!==saved.revision;
  const noteRequired=['DONE','BLOCKED','SKIPPED'].includes(form.status);
  const canSave=Boolean(model.canUpdate&&!stale&&!changed&&!locked&&dirty&&(!noteRequired||form.note.trim().length>=5)&&(!guided||form.status!=='DONE'||(form.result!==null&&!(activity.waitingFor?.length))));
