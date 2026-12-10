@@ -151,6 +151,7 @@ function makeService({ sql, getPool, getRulesExecutionPool, getTaskWorkspaceRead
   const { dispatchEnabled } = require('./automaticWorker');
   const operations=require('./operations').makeOperations({sql,db,authorize,allowedSources,dispatchEnabled});
   const sellerFailures=require('./sellerFailures').makeSellerFailures({sql,db,authorize,allowedSources});
+  const monitoring=require('./monitoring').makeMonitoring({sql,db:readDb,authorize,allowedSources,dispatchEnabled,nativeEnabled:require('../tasks/r18ScheduleService').enabled});
   const calendars = require('../tasks/r4BusinessCalendars').makeBusinessCalendars({ sql, getPool, resolveAccessProfile, security, explicitSeller });
   const dispatchStore = require('./dispatchStore').makeDispatchStore(sql, { getCalendar: calendars.getForRule });
   const { fence, ...dispatch } = require('./dispatchService').makeDispatchService({ db, store: dispatchStore,
@@ -193,6 +194,6 @@ function makeService({ sql, getPool, getRulesExecutionPool, getTaskWorkspaceRead
     ready:require('./runStore').makeRunStore(sql).ready,admissionState:tx=>require('../taskRuntimeControl').assertAllowed('admit',{transaction:tx,force:true}),
     prepare:ruleTasks.prepare,selectedRouting:admission.previewRouting,selectedBuyBox,planAssigned,alertReady:ruleAlerts.ready,
     dispatchEnabled,binding:dispatchStore.get,calendar:calendars.getForRule});
-  return { schema, preview, listOptions, operations,sellerFailures,preflight, ...migration, ...repository, ...execution, ...dispatch, tick,escalateOnce };
+  return { schema, preview, listOptions, operations,sellerFailures,monitoring,preflight, ...migration, ...repository, ...execution, ...dispatch, tick,escalateOnce };
 }
 module.exports = { makeService };
