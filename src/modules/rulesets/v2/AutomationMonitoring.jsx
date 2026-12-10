@@ -1,4 +1,4 @@
-import React,{useCallback,useMemo,useState} from 'react';
+import React,{useCallback,useState} from 'react';
 import {useRead} from './useRuleDetailRead';
 import {ruleTime} from './ruleDetailModel.mjs';
 import './automationMonitoring.css';
@@ -19,7 +19,7 @@ function trendDays(data){
  return result;
 }
 function Trend({data}){
- const days=useMemo(()=>trendDays(data),[data]),max=Math.max(1,...days.map(d=>Number(d.total)||0));
+ const days=trendDays(data),max=Math.max(1,...days.map(d=>Number(d.total)||0));
  return <section className="rs23-panel" aria-label="Daily automation execution trend">
   <h3>Daily execution outcomes (IST)</h3>
   <div className="rs23-legend">{outcomeColumns.map(([key,label,color])=><span key={key}><i className={'rs23-bar-'+color}/>{label}</span>)}</div>
