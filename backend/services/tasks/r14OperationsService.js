@@ -5,10 +5,11 @@ const policy=require('./r14OperationsPolicy');
 const productivity=require('./r27ProductivityPolicy');
 const productivitySources=require('./r27ProductivitySources');
 const {makeAccess,grant,assertCapability}=require('./currentAccess');
-const {makePersistence,invalid,forbidden,error}=require('./corePersistence');
+const {makeTaskReadPersistence,invalid,forbidden,error}=require('./corePersistence');
 const {makeControl}=require('../taskRuntimeControl');
 const {randomUUID}=require('node:crypto');
-const enabled=()=>process.env.TASKS_R14_OPERATIONS_ENABLED==='true';
+const {operationsEnabled,operationsPauseReason}=require('./workspaceAvailability');
+const enabled=()=>operationsEnabled(process.env);
 const uuid=()=>randomUUID().replace(/-/g,'').slice(0,24);
 const number=v=>Number(v??0);
 const terminal="('APPROVED','CANCELLED','COMPLETED','RETIRED')";
@@ -16,8 +17,8 @@ const activeJobs="('PENDING','LEASED','RETRY','ESCALATED')";
 const bucketSql="(@bucket='ALL' OR (@bucket='OPEN' AND Status NOT IN"+terminal+") OR (@bucket='REVIEW' AND Status='SUBMITTED') OR (@bucket='APPROVED' AND Status='APPROVED') OR (@bucket='OVERDUE' AND Overdue=1) OR (@bucket='REWORK' AND Status='REWORK') OR (@bucket='CANCELLED' AND Status='CANCELLED'))";
 // No provider credentials, external thread/account IDs, private evidence or
 // narrative bodies are returned by this cross-profile console.
-function makeOperationsR14({sql,getPool,resolveAccessProfile,security,explicitSeller,control,clock=()=>new Date(),isEnabled=enabled,env=process.env}){
- const db=makePersistence({sql,getPool,generateId:uuid});
+function makeOperationsR14({sql,getPool,getTaskWorkspaceReadPool,resolveAccessProfile,security,explicitSeller,control,clock=()=>new Date(),env=process.env,isEnabled=()=>operationsEnabled(env)}){
+ const db=makeTaskReadPersistence({sql,getPool,getTaskWorkspaceReadPool,generateId:uuid});
  const access=makeAccess({sql,resolveAccessProfile,security,explicitSeller,id:contracts.id});
  const runtime=control||makeControl({sql,getPool,isEnabled:()=>true});
  async function current(tx,actorId){const user=await access.actor(tx,actorId);assertCapability(user,'tasks_view');return user;}
@@ -30,7 +31,7 @@ function makeOperationsR14({sql,getPool,resolveAccessProfile,security,explicitSe
    return db.transaction(async tx=>{
      const user=await current(tx,actorId);
      const cutover=await require('../legacyTaskAdmission').current(tx);
-     if(!isEnabled())return {enabled:false,legacyMode:cutover.mode};
+     if(!isEnabled())return {enabled:false,reason:operationsPauseReason(env),legacyMode:cutover.mode};
      await schema(tx);
      const state=await runtime.currentState({transaction:tx,force:true});
      return {enabled:true,legacyMode:cutover.mode,runtimeMode:state.mode,canManage:grant(user,'tasks_manage')&&security.globalUser(user),canReview:grant(user,'tasks_approve')};
@@ -90,9 +91,25 @@ function makeOperationsR14({sql,getPool,resolveAccessProfile,security,explicitSe
      "CREATE UNIQUE CLUSTERED INDEX IX_R14Selected ON #R14Selected(Id);";
    return {p,base};
  }
- const taskProjection="Id id,ProfileKey profileKey,Title title,Priority priority,Status status,AssignedTo assignedTo,ReviewerId reviewerId,DueDate dueAtUtc,ReplacementRevision revision,SellerCount sellerCount,Overdue overdue";
- const taskOrder=" ORDER BY Overdue DESC,CASE Priority WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 WHEN 'P3' THEN 3 WHEN 'P4' THEN 4 ELSE 5 END,CASE WHEN DueDate IS NULL THEN 1 ELSE 0 END,DueDate,Id";
- const actionSql=`
+ // Resolve display metadata only AFTER whole-portfolio authorization and
+ // pagination. Join the current assignee/reviewer IDs, not stale snapshots.
+ // Single-seller names come from the scoped seller, never from an ASIN brand.
+ const taskOrder=" ORDER BY t.Overdue DESC,CASE t.Priority WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 WHEN 'P3' THEN 3 WHEN 'P4' THEN 4 ELSE 5 END,CASE WHEN t.DueDate IS NULL THEN 1 ELSE 0 END,t.DueDate,t.Id";
+ function worklistPage(internalReady){
+   return ";WITH workPage AS (SELECT t.* FROM #R14Selected t"+taskOrder+" OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY) "+
+     "SELECT t.Id id,t.ProfileKey profileKey,t.Title title,t.Priority priority,t.Status status,t.AssignedTo assignedTo,t.ReviewerId reviewerId,t.DueDate dueAtUtc,t.ReplacementRevision revision,t.SellerCount sellerCount,t.Overdue overdue,"+
+     "NULLIF(LTRIM(RTRIM(CONCAT(LTRIM(RTRIM(w.FirstName)),' ',LTRIM(RTRIM(w.LastName))))),'') assigneeName,"+
+     "NULLIF(LTRIM(RTRIM(CONCAT(LTRIM(RTRIM(r.FirstName)),' ',LTRIM(RTRIM(r.LastName))))),'') reviewerName,"+
+     "CASE WHEN s.Id IS NOT NULL THEN COALESCE(NULLIF(LTRIM(RTRIM(s.Name)),''),NULLIF(LTRIM(RTRIM(b.SellerName)),'')) END sellerName,"+
+     (internalReady?"COALESCE(NULLIF(LTRIM(RTRIM(tm.Name)),''),NULLIF(LTRIM(RTRIM(i.TeamName)),'')) teamName ":"CAST(NULL AS nvarchar(200)) teamName ")+
+     "FROM workPage t LEFT JOIN dbo.Users w ON w.Id=t.AssignedTo LEFT JOIN dbo.Users r ON r.Id=t.ReviewerId "+
+     "LEFT JOIN dbo.PemsTaskBrands b ON b.TaskInstanceId=t.Id AND t.SellerCount=1 "+
+     "LEFT JOIN #R14Allowed a ON a.Id=b.SellerId AND a.MarketNormalized=b.MarketplaceSnapshot "+
+     "LEFT JOIN dbo.Sellers s ON s.Id=a.Id "+
+     (internalReady?"LEFT JOIN dbo.PemsTaskInternalScopes i ON i.TaskId=t.Id AND t.SellerCount=0 LEFT JOIN dbo.Teams tm ON tm.Id=i.TeamId ":"")+
+     taskOrder+";";
+ }
+ const followupSql=`
  CREATE TABLE #R14Actions(ActionKey nvarchar(160) COLLATE DATABASE_DEFAULT NOT NULL,Kind varchar(30) COLLATE DATABASE_DEFAULT NOT NULL,TaskId varchar(50) COLLATE DATABASE_DEFAULT NOT NULL,SellerId varchar(50) COLLATE DATABASE_DEFAULT NULL,OwnerId varchar(50) COLLATE DATABASE_DEFAULT NULL,DueAt datetime2(3) NULL,State varchar(60) COLLATE DATABASE_DEFAULT NOT NULL,SourceLabel nvarchar(150) COLLATE DATABASE_DEFAULT NOT NULL);
  INSERT #R14Actions
  SELECT 'HANDOFF:'+h.Id,'HANDOFF',t.Id,NULL,h.OwnerId,h.DueAtUtc,h.State,'Recorded task handoff'
@@ -143,12 +160,16 @@ function makeOperationsR14({sql,getPool,resolveAccessProfile,security,explicitSe
  OUTER APPLY(SELECT TOP(1) Kind FROM dbo.PemsR13DeliveryEvents e WHERE e.ArtifactId=a.Id ORDER BY e.SequenceNumber DESC) e
  WHERE t.Status='APPROVED' AND b.DestinationId IS NOT NULL AND ISNULL(e.Kind,'')<>'CONFIRMED_MANUAL'
  AND NOT EXISTS(SELECT 1 FROM dbo.PemsR13Assignments a JOIN dbo.PemsTaskInstances newer ON newer.Id=a.TaskInstanceId WHERE a.CorrectionOfTaskId=t.Id AND newer.Status='APPROVED');
+ `;
+ const verificationSql=`
  SELECT j.Id,j.TaskInstanceId,j.State,j.RuntimeEpoch,j.NextAttemptAtUtc,j.DeadlineAtUtc,j.LeaseUntilUtc,CAST('R5' AS varchar(2)) Phase INTO #R14Jobs
  FROM #R14Selected t JOIN dbo.PemsR5VerificationJobs j ON j.TaskInstanceId=t.Id WHERE t.ProfileKey='BUY_BOX_RECOVERY' AND t.Status IN('SUBMITTED','APPROVED')
  AND j.SubmissionId=(SELECT TOP(1) s.Id FROM dbo.PemsR5BuyBoxSubmissions s WHERE s.TaskInstanceId=t.Id ORDER BY s.TaskRevision DESC)
  UNION ALL SELECT j.Id,j.TaskInstanceId,j.State,j.RuntimeEpoch,j.NextAttemptAtUtc,j.DeadlineAtUtc,j.LeaseUntilUtc,'R6'
  FROM #R14Selected t JOIN dbo.PemsR6VerificationJobs j ON j.TaskInstanceId=t.Id WHERE t.ProfileKey='OOS_REPLENISHMENT' AND t.Status IN('SUBMITTED','APPROVED')
  AND j.SubmissionId=(SELECT TOP(1) s.Id FROM dbo.PemsR6OosSubmissions s WHERE s.TaskInstanceId=t.Id ORDER BY s.TaskRevision DESC);
+ `;
+ const actionSql=followupSql+verificationSql+`
  INSERT #R14Actions
  SELECT CONCAT('VERIFICATION:',j.Phase,':',j.Id),'VERIFICATION',t.Id,NULL,t.AssignedTo,j.DeadlineAtUtc,
  CASE WHEN j.RuntimeEpoch<>@epoch AND j.State IN('PENDING','LEASED','RETRY') THEN 'STALE_RUNTIME_EPOCH' WHEN j.State='LEASED' AND j.LeaseUntilUtc<=@now THEN 'LEASE_EXPIRED' ELSE j.State END,'Verification job (not business recovery)'
@@ -162,6 +183,9 @@ function makeOperationsR14({sql,getPool,resolveAccessProfile,security,explicitSe
  async function read({actorId,...raw},exporting=false){
    if(!isEnabled())throw error('TASKS_R14_DISABLED','Operational console is not enabled.',409);
    const f=policy.viewInput(raw);
+   const section=f.section||'all';
+   const includeQueue=!exporting&&['all','queue'].includes(section);
+   const includeVerification=!exporting&&['all','verification'].includes(section);
    return db.transaction(async tx=>{
      const user=await current(tx,actorId);policy.viewMode(user,f.mode,security);
      // Export is a management capability. The file contains task metadata
@@ -174,23 +198,24 @@ function makeOperationsR14({sql,getPool,resolveAccessProfile,security,explicitSe
      const {p,base}=scopeRequest(tx,user,f,now,state.epoch,exporting,internalReady);
      const counts="SELECT COUNT_BIG(*) total,COUNT_BIG(CASE WHEN Status NOT IN"+terminal+" THEN 1 END) openCount,COUNT_BIG(CASE WHEN Status='SUBMITTED' THEN 1 END) awaitingReview,COUNT_BIG(CASE WHEN Status='APPROVED' THEN 1 END) approved,COUNT_BIG(CASE WHEN Overdue=1 THEN 1 END) overdue,COUNT_BIG(CASE WHEN Status='REWORK' THEN 1 END) rework,COUNT_BIG(CASE WHEN Status NOT IN"+terminal+" AND (ReviewerId IS NULL OR ReviewerId=AssignedTo) THEN 1 END) routingRequired FROM #R14Scope;";
      const result=await p.query(base+counts+"SELECT ProfileKey profileKey,COUNT_BIG(*) total,COUNT_BIG(CASE WHEN Status NOT IN"+terminal+" THEN 1 END) openCount,COUNT_BIG(CASE WHEN Status='SUBMITTED' THEN 1 END) awaitingReview,COUNT_BIG(CASE WHEN Status='APPROVED' THEN 1 END) approved,COUNT_BIG(CASE WHEN Overdue=1 THEN 1 END) overdue FROM #R14Scope GROUP BY ProfileKey;"+
-       "SELECT COUNT_BIG(*) total FROM #R14Selected;SELECT "+taskProjection+" FROM #R14Selected"+taskOrder+" OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;"+
-       (exporting?'':actionSql+
+       "SELECT COUNT_BIG(*) total FROM #R14Selected;"+worklistPage(internalReady)+
+       (includeQueue?actionSql:includeVerification?verificationSql:'')+(includeQueue?
        "SELECT COUNT_BIG(*) total,COUNT_BIG(CASE WHEN DueAt<@now THEN 1 END) overdue,COUNT_BIG(CASE WHEN OwnerId IS NULL THEN 1 END) unowned FROM #R14Queue WHERE @queue='ALL' OR Kind=@queue;"+
        "SELECT Kind kind,COUNT_BIG(*) total,COUNT_BIG(CASE WHEN DueAt<@now THEN 1 END) overdue FROM #R14Queue GROUP BY Kind;"+
-       "SELECT q.ActionKey id,q.Kind kind,q.TaskId taskId,t.ProfileKey profileKey,q.SellerId sellerId,q.OwnerId ownerId,q.DueAt dueAtUtc,q.State state,q.SourceLabel label,CAST(CASE WHEN q.DueAt<@now THEN 1 ELSE 0 END AS bit) overdue FROM #R14Queue q JOIN #R14Selected t ON t.Id=q.TaskId WHERE @queue='ALL' OR q.Kind=@queue ORDER BY CASE WHEN q.DueAt<@now THEN 0 ELSE 1 END,CASE WHEN q.DueAt IS NULL THEN 1 ELSE 0 END,q.DueAt,q.ActionKey OFFSET @actionSkip ROWS FETCH NEXT @actionTake ROWS ONLY;"+
-       "SELECT Phase phase,State state,COUNT_BIG(*) total,COUNT_BIG(CASE WHEN State='LEASED' AND LeaseUntilUtc<=@now THEN 1 END) expiredLeases,COUNT_BIG(CASE WHEN State IN('PENDING','LEASED','RETRY') AND RuntimeEpoch<>@epoch THEN 1 END) staleEpoch,COUNT_BIG(CASE WHEN State IN('PENDING','RETRY') AND NextAttemptAtUtc<=@now THEN 1 END) dueJobs FROM #R14Jobs GROUP BY Phase,State;")+
-       "DROP TABLE #R14Selected;DROP TABLE #R14Scope;DROP TABLE #R14Allowed;"+(exporting?'':"DROP TABLE #R14Queue;DROP TABLE #R14Jobs;DROP TABLE #R14Actions;"));
+       "SELECT q.ActionKey id,q.Kind kind,q.TaskId taskId,t.ProfileKey profileKey,q.SellerId sellerId,q.OwnerId ownerId,q.DueAt dueAtUtc,q.State state,q.SourceLabel label,CAST(CASE WHEN q.DueAt<@now THEN 1 ELSE 0 END AS bit) overdue FROM #R14Queue q JOIN #R14Selected t ON t.Id=q.TaskId WHERE @queue='ALL' OR q.Kind=@queue ORDER BY CASE WHEN q.DueAt<@now THEN 0 ELSE 1 END,CASE WHEN q.DueAt IS NULL THEN 1 ELSE 0 END,q.DueAt,q.ActionKey OFFSET @actionSkip ROWS FETCH NEXT @actionTake ROWS ONLY;":'')+
+       (includeVerification?"SELECT Phase phase,State state,COUNT_BIG(*) total,COUNT_BIG(CASE WHEN State='LEASED' AND LeaseUntilUtc<=@now THEN 1 END) expiredLeases,COUNT_BIG(CASE WHEN State IN('PENDING','LEASED','RETRY') AND RuntimeEpoch<>@epoch THEN 1 END) staleEpoch,COUNT_BIG(CASE WHEN State IN('PENDING','RETRY') AND NextAttemptAtUtc<=@now THEN 1 END) dueJobs FROM #R14Jobs GROUP BY Phase,State;":'')+
+       "DROP TABLE #R14Selected;DROP TABLE #R14Scope;DROP TABLE #R14Allowed;"+(includeQueue?"DROP TABLE #R14Queue;DROP TABLE #R14Actions;":'')+((includeQueue||includeVerification)?"DROP TABLE #R14Jobs;":''));
      const sets=result.recordsets||[];
-     if(sets.length!==(exporting?4:8))throw error('TASKS_R14_READ_UNAVAILABLE','Operational source query returned incomplete results.',503);
+     if(sets.length!==4+(includeQueue?3:0)+(includeVerification?1:0))throw error('TASKS_R14_READ_UNAVAILABLE','Operational source query returned incomplete results.',503);
      const rowShape=r=>{const p=policy.profiles.find(x=>x.profileKey===r.profileKey);const h=health.find(x=>x.profileKey===r.profileKey);return {...r,sellerCount:number(r.sellerCount),overdue:!!r.overdue,link:h?.enabled&&h.schemaReady?policy.route(p,f.mode,r.id):null};};
      const rows=sets[3].map(rowShape);
      if(exporting){if(number(sets[2][0]?.total)>5000)throw invalid('Export exceeds 5000 tasks; narrow the scoped filters.');return {fileName:'retailops-canonical-task-workload-'+now.toISOString().slice(0,10)+'.csv',csv:policy.csv(rows),count:rows.length,asOfUtc:now.toISOString()};}
      const counters=x=>Object.fromEntries(Object.entries(x||{}).map(([k,v])=>[k,number(v)]));
      const profiles=health.map(h=>{const stats=sets[1].find(x=>x.profileKey===h.profileKey),{profileKey,...rest}=stats||{};return {...h,counts:{total:0,openCount:0,awaitingReview:0,approved:0,overdue:0,...counters(rest)},link:h.enabled&&h.schemaReady?policy.route(policy.profiles.find(p=>p.profileKey===h.profileKey),f.mode):null};});
-     return {asOfUtc:now.toISOString(),runtime:{mode:state.mode,epoch:state.epoch},mode:f.mode,profiles,counts:counters(sets[0][0]),rows,pagination:{page:f.page,limit:f.limit,total:number(sets[2][0]?.total)},
-       actions:sets[6].map(r=>({...r,overdue:!!r.overdue,link:profiles.find(p=>p.profileKey===r.profileKey)?.link?policy.route(policy.profiles.find(p=>p.profileKey===r.profileKey),f.mode,r.taskId):null})),
-       actionCounts:counters(sets[4][0]),actionGroups:sets[5].map(({kind,...x})=>({kind,...counters(x)})),actionPagination:{page:f.actionPage,limit:f.actionLimit,total:number(sets[4][0]?.total)},verification:sets[7].map(({phase,state,...x})=>({phase,state,...counters(x)})),
+     return {asOfUtc:now.toISOString(),runtime:{mode:state.mode,epoch:state.epoch},mode:f.mode,section,profiles,counts:counters(sets[0][0]),rows,pagination:{page:f.page,limit:f.limit,total:number(sets[2][0]?.total)},
+       actions:includeQueue?sets[6].map(r=>({...r,overdue:!!r.overdue,link:profiles.find(p=>p.profileKey===r.profileKey)?.link?policy.route(policy.profiles.find(p=>p.profileKey===r.profileKey),f.mode,r.taskId):null})):null,
+       actionCounts:includeQueue?counters(sets[4][0]):null,actionGroups:includeQueue?sets[5].map(({kind,...x})=>({kind,...counters(x)})):null,actionPagination:includeQueue?{page:f.actionPage,limit:f.actionLimit,total:number(sets[4][0]?.total)}:null,
+       verification:includeVerification?sets[includeQueue?7:4].map(({phase,state,...x})=>({phase,state,...counters(x)})):null,
        semantics:{humanApprovalIsNotBusinessRecovery:true,actionQueue:'Recorded follow-ups and current verification/delivery states, not proof of unresolved external outcome. Specialist workflows own updates.',coverage:'Canonical profile-bound occurrences only; inactive or unauthorized portfolios are excluded as a whole. Legacy totals are separate.',health:'Schema/flag indicators only, not live provider certification.'}};
    });
  }

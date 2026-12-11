@@ -5,9 +5,9 @@ const { normalizeRoleName } = require('../utils/roleUtils');
 
 const MANAGER_ROLES = new Set(['brand_manager', 'manager', 'operational_manager', 'admin', 'super_admin', 'developer']);
 const managerRole = row => MANAGER_ROLES.has(normalizeRoleName(row.RoleName));
-const SELECT_COLUMNS = `S.Id,S.Name,S.Email,S.Marketplace,S.SellerId,S.OctoparseId,
+const SELECT_COLUMNS = `S.Id,S.Name,S.Email,S.Marketplace,S.SellerId,
  S.IsActive,S.IsPriority,S.[Plan],S.ScrapeLimit,S.CreatedAt,S.UpdatedAt,
- S.LastScrapedAt,S.LiveSyncEnabled,
+ S.LastScrapedAt,S.LastSyncAt,S.LiveSyncEnabled,
  CASE WHEN NULLIF(S.LiveSyncClientId,'') IS NOT NULL
  AND NULLIF(S.LiveSyncClientSecret,'') IS NOT NULL THEN 1 ELSE 0 END AS LiveSyncConfigured`;
 
@@ -20,6 +20,7 @@ const SORTS = Object.freeze({
   totalAsins: 'ISNULL(C.totalAsins,0)',
   activeAsins: 'ISNULL(C.activeAsins,0)',
   lastScraped: 'S.LastScrapedAt',
+  lastSyncAt: 'COALESCE(S.LastSyncAt,S.LastScrapedAt)',
   createdAt: 'S.CreatedAt',
 });
 
@@ -107,7 +108,7 @@ async function getSellers({ pool, sql, user, filters, session }) {
   request.input('requestedPage', sql.Int, filters.page).input('pageSize', sql.Int, filters.limit);
   const inventorySort = filters.sortBy === 'totalAsins' || filters.sortBy === 'activeAsins';
   const expression = SORTS[filters.sortBy];
-  const nullsLast = ['lastScraped', 'createdAt'].includes(filters.sortBy)
+  const nullsLast = ['lastScraped', 'lastSyncAt', 'createdAt'].includes(filters.sortBy)
     ? `CASE WHEN ${expression} IS NULL THEN 1 ELSE 0 END,` : '';
   const order = `${nullsLast}${expression} ${filters.sortOrder === 'desc' ? 'DESC' : 'ASC'},S.Id ASC`;
   const countAsins = source => `
@@ -125,7 +126,7 @@ async function getSellers({ pool, sql, user, filters, session }) {
   const result = await session.query(request, `
     SET NOCOUNT ON;
     SELECT S.Id,S.Name,${security.marketplaceSql()} AS Marketplace,
-      S.IsActive,S.LastScrapedAt,S.CreatedAt
+      S.IsActive,S.LastScrapedAt,S.LastSyncAt,S.CreatedAt
     INTO #SellerReadScope FROM dbo.Sellers S ${where};
     CREATE UNIQUE CLUSTERED INDEX IX_SellerReadScope ON #SellerReadScope(Id);
     DECLARE @total bigint=(SELECT COUNT_BIG(*) FROM #SellerReadScope);

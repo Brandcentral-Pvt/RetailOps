@@ -60,7 +60,7 @@ jest.mock('../../services/asinCompletenessService', () => ({
 // The durable status controller does not execute the older market scraper.
 // Isolate that unused dependency instead of loading its DOM/browser runtime.
 jest.mock('../../services/marketDataSyncService', () => ({}));
-jest.mock('../../services/playwrightScraperService', () => ({ scrapeAsin: async () => ({}) }));
+jest.mock('../../services/playwrightScraperRunner', () => ({}));
 jest.mock('../../services/listingQualityService', () => ({ recalculateForAsins: async () => {} }));
 jest.mock('../../services/rulesetEngineService', () => ({ evaluateForAsins: async () => {} }));
 jest.mock('../../services/SystemLogService', () => ({ log: async () => {} }));
@@ -185,7 +185,7 @@ describe('per-seller live sync status: authoritative run lookup', () => {
     test('passes the exact runId to durable status and ignores local activity and SystemLogs', async () => {
         mockState.pool = makeFakePool([
             { match: /FROM SystemLogs/i, rows: [{ CreatedAt: '2026-10-20', Metadata: '{"successCount":99}' }] },
-            { match: /FROM dbo.Asins/i, rows: [{ lastOcto: null }] },
+            { match: /JOIN dbo.ScrapeJobHistory/i, rows: [] },
         ]);
         const snapshot = {
             sellerId: 'S1', runId: 'live-exact', status: 'INTERRUPTED', terminal: true,
@@ -203,7 +203,7 @@ describe('per-seller live sync status: authoritative run lookup', () => {
             expect(spy).toHaveBeenCalledWith('S1', 'live-exact');
             expect(mockState.pool.callWhere(/FROM SystemLogs/i)).toBeNull();
             expect(payload.liveSync).toEqual(snapshot);
-            expect(payload.octoparseSync.nextRun).toBeNull();
+            expect(payload.scraperSync).toBeNull();
         } finally { spy.mockRestore(); }
     });
 });

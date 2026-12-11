@@ -4,6 +4,7 @@ const {grant}=require('./currentAccess');
 const {id}=require('./canonicalContracts');
 const scope=require('./r25Scope');
 const routing=require('./r25RoutingPolicy');
+const {sellerDiagnostics}=require('./routingDiagnostics');
 const DENIED=new Set(['TASK_FOUNDATION_FORBIDDEN','TASKS_CORE_FORBIDDEN']);
 function sellerIds(input){
  if(!Array.isArray(input)||input.length<1||input.length>20||new Set(input).size!==input.length)throw invalid('Choose one to twenty distinct sellers.');
@@ -35,7 +36,7 @@ async function assertCurrentOwner(tx,sql,assigneeId,sellers){
 function eligible(user,permission,profile){
  return grant(user,'tasks_view')&&grant(user,permission)&&profile.permissions.every(k=>grant(user,k));
 }
-async function candidateRoutes(tx,sql,access,manager,sellers,profile,definition=null){
+async function candidateRoutes(tx,sql,access,manager,sellers,profile,definition=null,{diagnose=false,rulePreview=null,ruleTask=false}={}){
  const selected=sellerIds(sellers);
  const rows=(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(selected)).query(
   "SELECT s.Id,s.Name,s.Marketplace,s.IsActive FROM dbo.Sellers s WITH(HOLDLOCK) JOIN OPENJSON(@ids) j ON s.Id=j.value COLLATE DATABASE_DEFAULT ORDER BY s.Id;")).recordset;
@@ -43,18 +44,31 @@ async function candidateRoutes(tx,sql,access,manager,sellers,profile,definition=
  access.assertPortfolio(manager,rows,{active:true});
  if(!profile.permissions.every(k=>grant(manager,k)))throw forbidden();
  if(definition&&routing.internal(definition.policy))throw invalid('Choose an internal team instead of a seller.');
+ // Rules-driven work may use an explicitly approved primary owner/reviewer for
+ // this seller. General seller memberships remain access grants, not ownership.
+ if(ruleTask&&selected.length!==1)throw invalid('A rule must resolve each seller independently.');
+ const taskOwner=ruleTask?(await tx.request().input('taskSeller',sql.VarChar(50),selected[0]).query(
+  'SELECT AssigneeId,ReviewerId FROM dbo.SellerTaskOwners WITH(HOLDLOCK) WHERE SellerId=@taskSeller;')).recordset[0]:null;
  const pinned=definition&&!routing.dynamic(definition.policy)?{workers:definition.policy.assignment?.assigneeIds||[],reviewer:definition.policy.review?.reviewerId}:null;
  const candidates=(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(selected)).input('count',sql.Int,selected.length)
   .input('pinned',sql.Bit,!!pinned).input('workers',sql.NVarChar(sql.MAX),JSON.stringify(pinned?.workers||[]))
-  .input('reviewer',sql.VarChar(50),pinned?.reviewer||null).query(
+  .input('reviewer',sql.VarChar(50),pinned?.reviewer||null)
+  .input('taskOwner',sql.VarChar(50),taskOwner?.AssigneeId||null)
+  .input('taskReviewer',sql.VarChar(50),taskOwner?.ReviewerId||null).query(
    "WITH owners AS(SELECT us.UserId FROM dbo.UserSellers us WITH(HOLDLOCK) JOIN OPENJSON(@ids) j ON us.SellerId=j.value COLLATE DATABASE_DEFAULT "+
    "WHERE @pinned=0 OR EXISTS(SELECT 1 FROM OPENJSON(@workers) w WHERE w.value COLLATE DATABASE_DEFAULT=us.UserId) GROUP BY us.UserId HAVING COUNT(DISTINCT us.SellerId)=@count) "+
    "SELECT DISTINCT TOP(201) o.UserId assigneeId,sp.SupervisorId reviewerId,u.FirstName firstName,u.LastName lastName,r.FirstName reviewerFirst,r.LastName reviewerLast "+
    "FROM owners o JOIN dbo.UserSupervisors sp WITH(HOLDLOCK) ON sp.UserId=o.UserId JOIN dbo.Users u WITH(HOLDLOCK) ON u.Id=o.UserId "+
    "JOIN dbo.Users r WITH(HOLDLOCK) ON r.Id=sp.SupervisorId WHERE o.UserId<>sp.SupervisorId AND u.IsActive=1 AND r.IsActive=1 "+
-   "AND (@pinned=0 OR sp.SupervisorId=@reviewer) ORDER BY assigneeId,reviewerId;")).recordset;
- if(candidates.length>200)throw conflict('Too many matching people. Choose a smaller seller scope.');
- const users=new Map(),routes=[];
+   "AND (@pinned=0 OR sp.SupervisorId=@reviewer) "+
+   "AND (@taskOwner IS NULL OR (o.UserId=@taskOwner AND sp.SupervisorId=@taskReviewer)) "+
+   "ORDER BY assigneeId,reviewerId;")).recordset;
+ const sellerNames=rows.map(r=>({id:r.Id,name:r.Name}));
+ if(candidates.length>200){
+  if(rulePreview)return {sellers:sellerNames,routes:[],reason:'CANDIDATE_LIMIT'};
+  throw conflict('Too many matching people. Choose a smaller seller scope.');
+ }
+ const users=rulePreview?.actors || new Map(),routes=[];
  async function current(person){
   if(!users.has(person)){
    try{users.set(person,await access.actor(tx,person));}
@@ -71,7 +85,11 @@ async function candidateRoutes(tx,sql,access,manager,sellers,profile,definition=
   catch(e){if(!DENIED.has(e.code)&&e.status!==409)throw e;continue;}
   routes.push({assigneeId:c.assigneeId,assigneeName:[c.firstName,c.lastName].filter(Boolean).join(' ')||c.assigneeId,
    reviewerId:c.reviewerId,reviewerName:[c.reviewerFirst,c.reviewerLast].filter(Boolean).join(' ')||c.reviewerId});
+  if(rulePreview&&routes.length===2)break;
  }
- return {sellers:rows.map(r=>({id:r.Id,name:r.Name})),routes};
+ const result={sellers:sellerNames,routes};
+ if(ruleTask&&taskOwner&&!routes.length)result.reason='TASK_OWNER_UNAVAILABLE';
+ if(diagnose&&!routes.length)result.diagnostics=await sellerDiagnostics({tx,sql,access,portfolio:rows,permissions:profile.permissions,pinned,assertAvailable:ids=>scope.assertAvailable(tx,sql,ids)});
+ return result;
 }
 module.exports={sellerIds,assertAssignmentRouting,assertCurrentOwner,candidateRoutes};

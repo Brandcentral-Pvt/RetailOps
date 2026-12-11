@@ -10,3 +10,30 @@ export function responsePayload(path,response,payload){
   if(canonical&&(!payload||payload.success!==true||!Object.hasOwn(payload,'data'))){const error=new Error('Invalid task API response.');error.status=502;error.code='TASKS_INVALID_RESPONSE';throw error;}
   return payload;
 }
+
+// Bound interactive reads, including response body parsing. Navigation
+// cancellation differs from timeout, which must leave the loading state.
+export async function withReadDeadline(work,{signal,timeoutMs=25000,timeoutError}={}){
+  if(signal?.aborted)throw signal.reason??new Error('Request cancelled.');
+  const controller=new AbortController();
+  const cancel=()=>controller.abort(signal?.reason);
+  signal?.addEventListener('abort',cancel,{once:true});
+  const timer=setTimeout(()=>controller.abort(timeoutError?timeoutError():Object.assign(new Error(
+    'Task data is taking too long to load. Another operation may be using the database. Please retry.'),{status:503,code:'TASKS_READ_TIMEOUT'})),timeoutMs);
+  let onAbort;
+  try{
+    const cancelled=new Promise((_,reject)=>{
+      onAbort=()=>reject(controller.signal.reason);
+      controller.signal.addEventListener('abort',onAbort,{once:true});
+      if(controller.signal.aborted)onAbort();
+    });
+    return await Promise.race([cancelled,Promise.resolve().then(()=>{
+      if(controller.signal.aborted)throw controller.signal.reason;
+      return work(controller.signal);
+    })]);
+  }finally{
+    clearTimeout(timer);
+    signal?.removeEventListener('abort',cancel);
+    controller.signal.removeEventListener('abort',onAbort);
+  }
+}

@@ -2,7 +2,7 @@ import React,{useCallback,useEffect,useState} from 'react';
 import {Alert,Button,Card,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
 import {TaskDrawer as Drawer,TaskTable as Table} from './TaskWorkspaceUi';
 import {ClipboardCheck,RefreshCw} from 'lucide-react';
-import tasksApi from '../services/tasksApi';
+import {useWorkflowApi} from './workflowApiContext';
 
 const {TextArea}=Input;
 const captions={
@@ -16,6 +16,7 @@ const requestId=()=>globalThis.crypto?.randomUUID?.().replaceAll('-','').slice(0
   'r6recon'+Date.now()+Math.random().toString(36).slice(2);
 
 export default function R6LegacyReconciliation({taskId,taskRevision,canReview=false,onDenied}){
+ const tasksApi=useWorkflowApi();
   const [active,setActive]=useState(false),[ready,setReady]=useState(false),
     [loading,setLoading]=useState(true),[error,setError]=useState(''),
     [result,setResult]=useState(null),[page,setPage]=useState(1),

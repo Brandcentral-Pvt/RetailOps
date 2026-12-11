@@ -1,4 +1,5 @@
-const { sql, getPool, generateId } = require('../database/db');
+const { sql, getPool, generateId, withTransaction } = require('../database/db');
+const { lockWritableLegacyRule, legacyWriteFailure } = require('../services/rulesV2/legacyWriterGuard');
 
 const normalizeRuleset = (r) => {
     if (!r) return null;
@@ -9,6 +10,7 @@ const normalizeRuleset = (r) => {
     return {
         _id: r.Id,
         id: r.Id,
+        isMigrated: Boolean(r.IsMigrated),
         name: r.Name,
         description: r.Description,
         rules: (() => {
@@ -69,8 +71,9 @@ exports.getRulesets = async (req, res) => {
         const pool = await getPool();
         const result = await pool.request()
             .query(`
-                SELECT r.*, u.FirstName + ' ' + u.LastName as CreatedByName
+                SELECT r.*, CAST(CASE WHEN m.LegacyRuleId IS NULL THEN 0 ELSE 1 END AS bit) AS IsMigrated, u.FirstName + ' ' + u.LastName as CreatedByName
                 FROM Rulesets r
+                LEFT JOIN dbo.RulesV2LegacyCutovers m ON m.LegacyRuleId = r.Id COLLATE Latin1_General_100_BIN2
                 LEFT JOIN Users u ON r.CreatedBy = u.Id
                 ORDER BY r.UpdatedAt DESC
             `);
@@ -82,32 +85,29 @@ exports.getRulesets = async (req, res) => {
     }
 };
 
-/**
- * GET /api/rulesets/stats — lightweight summary for dashboard widget
- */
+async function readRulesetStats(pool) {
+    const result = await pool.request().query(`
+        DECLARE @now datetime2 = dbo.GetEnvDate();
+        SELECT
+            COUNT(*) AS total,
+            COUNT(CASE WHEN m.LegacyRuleId IS NULL AND r.IsActive = 1 THEN 1 END) AS active,
+            COUNT(CASE WHEN m.LegacyRuleId IS NULL AND r.IsAutomated = 1 THEN 1 END) AS autoRun,
+            COUNT(CASE WHEN m.LegacyRuleId IS NULL AND r.IsActive = 0 THEN 1 END) AS paused,
+            COUNT(m.LegacyRuleId) AS retired,
+            (SELECT COUNT(*) FROM dbo.RulesetExecutionLogs
+             WHERE ExecutedAt >= DATEADD(HOUR, -24, @now) AND ExecutedAt <= @now) AS runs24h
+        FROM dbo.Rulesets r
+        LEFT JOIN dbo.RulesV2LegacyCutovers m ON m.LegacyRuleId = r.Id COLLATE Latin1_General_100_BIN2
+    `);
+    return result.recordset[0];
+}
+
+exports.readRulesetStats = readRulesetStats;
+
 exports.getRulesetStats = async (req, res) => {
     try {
-        const pool = await getPool();
-        const result = await pool.request().query(`
-            SELECT
-                COUNT(*) AS total,
-                SUM(CASE WHEN IsActive = 1 THEN 1 ELSE 0 END) AS active,
-                SUM(CASE WHEN IsAutomated = 1 THEN 1 ELSE 0 END) AS autoRun,
-                SUM(CASE WHEN IsActive = 0 THEN 1 ELSE 0 END) AS paused,
-                SUM(CASE WHEN LastRunAt >= DATEADD(HOUR, -24, dbo.GetEnvDate()) THEN ISNULL(TotalRunCount, 0) ELSE 0 END) AS runs24h
-            FROM Rulesets
-        `);
-        const row = result.recordset[0] || {};
-        res.json({
-            success: true,
-            data: {
-                total: row.total || 0,
-                active: row.active || 0,
-                autoRun: row.autoRun || 0,
-                paused: row.paused || 0,
-                runs24h: row.runs24h || 0,
-            }
-        });
+        const stats = await readRulesetStats(await getPool());
+        res.json({ success: true, data: stats });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }
@@ -230,7 +230,7 @@ exports.updateRuleset = async (req, res) => {
         const ruleset = normalizeRuleset(r);
         res.json({ success: true, data: ruleset });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        return legacyWriteFailure(res, error);
     }
 };
 
@@ -248,7 +248,7 @@ exports.deleteRuleset = async (req, res) => {
 
         res.json({ success: true, message: 'Ruleset deleted' });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        return legacyWriteFailure(res, error);
     }
 };
 
@@ -272,7 +272,7 @@ exports.executeRuleset = async (req, res) => {
             data: result
         });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        return legacyWriteFailure(res, error);
     }
 };
 
@@ -363,8 +363,9 @@ exports.getRulesetById = async (req, res) => {
         const result = await pool.request()
             .input('id', sql.VarChar, req.params.id)
             .query(`
-                SELECT r.*, u.FirstName + ' ' + u.LastName as CreatedByName
+                SELECT r.*, CAST(CASE WHEN m.LegacyRuleId IS NULL THEN 0 ELSE 1 END AS bit) AS IsMigrated, u.FirstName + ' ' + u.LastName as CreatedByName
                 FROM Rulesets r
+                LEFT JOIN dbo.RulesV2LegacyCutovers m ON m.LegacyRuleId = r.Id COLLATE Latin1_General_100_BIN2
                 LEFT JOIN Users u ON r.CreatedBy = u.Id
                 WHERE r.Id = @id
             `);
@@ -404,7 +405,7 @@ exports.toggleRuleset = async (req, res) => {
 
         res.json({ success: true, data: normalizeRuleset(r) });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        return legacyWriteFailure(res, error);
     }
 };
 
@@ -437,62 +438,62 @@ exports.duplicateRuleset = async (req, res) => {
     try {
         const { id } = req.params;
         const userId = req.user.Id || req.user._id;
-        const pool = await getPool();
+        const r = await withTransaction(async tx => {
+            await lockWritableLegacyRule(tx, sql, id);
+            const getResult = await tx.request()
+                .input('id', sql.VarChar, id)
+                .query("SELECT r.*, u.FirstName + ' ' + u.LastName as CreatedByName FROM Rulesets r LEFT JOIN Users u ON r.CreatedBy = u.Id WHERE r.Id = @id");
 
-        const getResult = await pool.request()
-            .input('id', sql.VarChar, id)
-            .query("SELECT r.*, u.FirstName + ' ' + u.LastName as CreatedByName FROM Rulesets r LEFT JOIN Users u ON r.CreatedBy = u.Id WHERE r.Id = @id");
+            if (getResult.recordset.length === 0) {
+                throw Object.assign(new Error('Ruleset not found.'), { status: 404 });
+            }
 
-        if (getResult.recordset.length === 0) {
-            return res.status(404).json({ success: false, message: 'Ruleset not found' });
-        }
+            const orig = getResult.recordset[0];
+            const newId = generateId();
 
-        const orig = getResult.recordset[0];
-        const newId = generateId();
+            await tx.request()
+                .input('Id', sql.VarChar, newId)
+                .input('Name', sql.NVarChar, `${orig.Name} (Copy)`)
+                .input('Description', sql.NVarChar, orig.Description || '')
+                .input('Rules', sql.NVarChar, orig.Rules)
+                .input('Conditions', sql.NVarChar, orig.Conditions)
+                .input('Actions', sql.NVarChar, orig.Actions)
+                .input('CreatedBy', sql.VarChar, userId)
+                .input('IsActive', sql.Bit, 1)
+                .input('Type', sql.VarChar, orig.Type)
+                .input('SellerId', sql.VarChar, orig.SellerId)
+                .input('UsingDataFrom', sql.VarChar, orig.UsingDataFrom)
+                .input('ExcludeDays', sql.VarChar, orig.ExcludeDays)
+                .input('IsAutomated', sql.Bit, 0)
+                .input('RunFrequency', sql.VarChar, orig.RunFrequency)
+                .input('RunTime', sql.VarChar, orig.RunTime)
+                .input('Scope', sql.NVarChar, orig.Scope)
+                .input('ConflictResolution', sql.VarChar, orig.ConflictResolution)
+                .input('EmailOnRun', sql.Bit, orig.EmailOnRun)
+                .input('EmailOnAction', sql.Bit, orig.EmailOnAction)
+                .input('EmailAddress', sql.NVarChar, orig.EmailAddress)
+                .query(`
+                    INSERT INTO Rulesets (
+                        Id, Name, Description, Rules, Conditions, Actions, CreatedBy, IsActive, CreatedAt, UpdatedAt,
+                        Type, SellerId, UsingDataFrom, ExcludeDays, IsAutomated, RunFrequency, RunTime, Scope,
+                        ConflictResolution, EmailOnRun, EmailOnAction, EmailAddress
+                    )
+                    VALUES (
+                        @Id, @Name, @Description, @Rules, @Conditions, @Actions, @CreatedBy, @IsActive, dbo.GetEnvDate(), dbo.GetEnvDate(),
+                        @Type, @SellerId, @UsingDataFrom, @ExcludeDays, @IsAutomated, @RunFrequency, @RunTime, @Scope,
+                        @ConflictResolution, @EmailOnRun, @EmailOnAction, @EmailAddress
+                    )
+                `);
 
-        await pool.request()
-            .input('Id', sql.VarChar, newId)
-            .input('Name', sql.NVarChar, `${orig.Name} (Copy)`)
-            .input('Description', sql.NVarChar, orig.Description || '')
-            .input('Rules', sql.NVarChar, orig.Rules)
-            .input('Conditions', sql.NVarChar, orig.Conditions)
-            .input('Actions', sql.NVarChar, orig.Actions)
-            .input('CreatedBy', sql.VarChar, userId)
-            .input('IsActive', sql.Bit, 1)
-            .input('Type', sql.VarChar, orig.Type)
-            .input('SellerId', sql.VarChar, orig.SellerId)
-            .input('UsingDataFrom', sql.VarChar, orig.UsingDataFrom)
-            .input('ExcludeDays', sql.VarChar, orig.ExcludeDays)
-            .input('IsAutomated', sql.Bit, 0)
-            .input('RunFrequency', sql.VarChar, orig.RunFrequency)
-            .input('RunTime', sql.VarChar, orig.RunTime)
-            .input('Scope', sql.NVarChar, orig.Scope)
-            .input('ConflictResolution', sql.VarChar, orig.ConflictResolution)
-            .input('EmailOnRun', sql.Bit, orig.EmailOnRun)
-            .input('EmailOnAction', sql.Bit, orig.EmailOnAction)
-            .input('EmailAddress', sql.NVarChar, orig.EmailAddress)
-            .query(`
-                INSERT INTO Rulesets (
-                    Id, Name, Description, Rules, Conditions, Actions, CreatedBy, IsActive, CreatedAt, UpdatedAt,
-                    Type, SellerId, UsingDataFrom, ExcludeDays, IsAutomated, RunFrequency, RunTime, Scope,
-                    ConflictResolution, EmailOnRun, EmailOnAction, EmailAddress
-                )
-                VALUES (
-                    @Id, @Name, @Description, @Rules, @Conditions, @Actions, @CreatedBy, @IsActive, dbo.GetEnvDate(), dbo.GetEnvDate(),
-                    @Type, @SellerId, @UsingDataFrom, @ExcludeDays, @IsAutomated, @RunFrequency, @RunTime, @Scope,
-                    @ConflictResolution, @EmailOnRun, @EmailOnAction, @EmailAddress
-                )
-            `);
-
-        const newResult = await pool.request()
-            .input('newId', sql.VarChar, newId)
-            .query("SELECT r.*, u.FirstName + ' ' + u.LastName as CreatedByName FROM Rulesets r LEFT JOIN Users u ON r.CreatedBy = u.Id WHERE r.Id = @newId");
-
-        const r = newResult.recordset[0];
+            const newResult = await tx.request()
+                .input('newId', sql.VarChar, newId)
+                .query("SELECT r.*, u.FirstName + ' ' + u.LastName as CreatedByName FROM Rulesets r LEFT JOIN Users u ON r.CreatedBy = u.Id WHERE r.Id = @newId");
+            return newResult.recordset[0];
+        });
         const duplicatedRuleset = normalizeRuleset(r);
 
         res.status(201).json({ success: true, data: duplicatedRuleset });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        return legacyWriteFailure(res, error);
     }
 };

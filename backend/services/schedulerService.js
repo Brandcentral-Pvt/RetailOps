@@ -1,6 +1,7 @@
 const cron = require('node-cron');
 const { sql, getPool, generateId, executeWithRetry } = require('../database/db');
-const MarketSyncService = require('./marketDataSyncService');
+const { admitSellerScrape } = require('./sellerScrapeAdmission');
+const { market, marketplaceSql } = require('./sellerSecurity');
 const { syncSellerFromKeepaInternal } = require('../controllers/sellerAsinTrackerController');
 const AutoTagService = require('./autoTagService');
 const logger = require('../utils/logger').service('scheduler');
@@ -53,9 +54,6 @@ class SchedulerService {
             await this.scheduleJobs();
             logger.info('✅ Background tasks successfully initialized.');
             
-            // Check completed tasks and recover status on startup
-            await this.runOctoparseTaskRecovery().catch(err => logger.error('Recovery failed:', err.message));
-            
             // Resume any interrupted active scheduled runs
             await this.resumeInterruptedRuns().catch(err => logger.error('Resume failed:', err.message));
 
@@ -69,27 +67,14 @@ class SchedulerService {
     }
 
     async scheduleJobs() {
-        // Stop existing jobs if they exist to prevent duplicates on reschedule
-        if (this.jobs.enterprisePipeline) {
-            this.jobs.enterprisePipeline.stop();
-            delete this.jobs.enterprisePipeline;
-        }
-        if (this.jobs.enterpriseAjioPipeline) {
-            this.jobs.enterpriseAjioPipeline.stop();
-            delete this.jobs.enterpriseAjioPipeline;
-        }
-        if (this.jobs.integrityRepair) {
-            this.jobs.integrityRepair.stop();
-            delete this.jobs.integrityRepair;
-        }
-        if (this.jobs.weeklyBackup) {
-            this.jobs.weeklyBackup.stop();
-            delete this.jobs.weeklyBackup;
-        }
-        if (this.jobs.ageTagRefresh) {
-            this.jobs.ageTagRefresh.stop();
-            delete this.jobs.ageTagRefresh;
-        }
+        this.scheduleUpdate = (this.scheduleUpdate || Promise.resolve())
+            .catch(() => {}).then(() => this._replaceSchedules());
+        return this.scheduleUpdate;
+    }
+
+    async _replaceSchedules() {
+        for (const job of Object.values(this.jobs)) job.stop();
+        this.jobs = {};
 
         let scheduleTime = '00:00';
         let ajioScheduleTime = '00:00';
@@ -163,7 +148,9 @@ class SchedulerService {
 
             this.jobs.enterprisePipeline = cron.schedule(amazonCronExpr, async () => {
                 logger.info(`Cron triggering Amazon pipeline`);
-                await queueService.add(QUEUES.PIPELINE_RUN, { marketplace: 'amazon', options: {} });
+                await queueService.add(QUEUES.PIPELINE_RUN, { marketplace: 'amazon', options: {} }, {
+                    jobId: 'scheduled-amazon-' + Math.floor(Date.now() / 60000),
+                });
             }, cronOptions);
             logger.info(`Amazon Enterprise Pipeline scheduled at ${scheduleTime} in ${automationTimezone}`);
         } else {
@@ -179,7 +166,9 @@ class SchedulerService {
 
             this.jobs.enterpriseAjioPipeline = cron.schedule(ajioCronExpr, async () => {
                 logger.info(`Cron triggering Ajio pipeline`);
-                await queueService.add(QUEUES.PIPELINE_RUN, { marketplace: 'ajio', options: {} });
+                await queueService.add(QUEUES.PIPELINE_RUN, { marketplace: 'ajio', options: {} }, {
+                    jobId: 'scheduled-ajio-' + Math.floor(Date.now() / 60000),
+                });
             }, cronOptions);
             logger.info(`Ajio Enterprise Pipeline scheduled at ${ajioScheduleTime} in ${automationTimezone}`);
         } else {
@@ -207,12 +196,12 @@ class SchedulerService {
         }
 
         // ── Playwright Scraper Sync (at same time as live sync: 00:05) ──
-        const scraperEnabled = process.env.SCRAPER_CRON_ENABLED !== 'false';
+        const scraperEnabled = process.env.SCRAPER_CRON_ENABLED === undefined ? !amazonEnabled : process.env.SCRAPER_CRON_ENABLED !== 'false';
         const scraperTime = process.env.SCRAPER_CRON_TIME || liveSyncTime || '00:05';
         
         logger.info(`Scraper Sync schedule: ${scraperTime} (enabled: ${scraperEnabled})`);
         
-        if (scraperEnabled) {
+        if (scraperEnabled && !(amazonEnabled && scraperTime === scheduleTime)) {
             let scraperCronExpr = '5 0 * * *';
             if (scraperTime && scraperTime.includes(':')) {
                 const [hour, minute] = scraperTime.split(':');
@@ -220,10 +209,7 @@ class SchedulerService {
             }
             
             this.jobs.playwrightScraperSync = cron.schedule(scraperCronExpr, async () => {
-                // Whole sweep is exclusive: only ONE instance runs it. The lock TTL
-                // (12h) exceeds the longest possible day-1 sweep (every seller needs
-                // completion passes) so two instances can never overlap a sweep.
-                await this._runExclusive('cron:playwrightScraperSync', 12 * 60 * 60 * 1000, async () => {
+                await this._withScrapeLock('amazon', async () => {
                 logger.info('Cron triggering Playwright Scraper Sync');
                 try {
                     const scraperRunner = require('./playwrightScraperRunner');
@@ -235,7 +221,7 @@ class SchedulerService {
                     // Worst-first: sellers with the most incomplete ASINs go first,
                     // so a shortened run still fixes the biggest gaps.
                     const sellersResult = await pool.request()
-                        .query("SELECT Id FROM Sellers WHERE IsActive = 1 AND LOWER(Marketplace) = 'amazon.in'");
+                        .query("SELECT Id FROM Sellers s WHERE s.IsActive = 1 AND "+marketplaceSql('s')+"='amazon.in'");
                     const sellerIds = sellersResult.recordset.map(s => s.Id);
                     const ordered = await asinCompletenessService.getSellersOrderedByIncompleteness({ marketplace: 'amazon.in' });
                     const orderedMap = new Map(ordered.map(s => [s.id, s]));
@@ -388,26 +374,26 @@ class SchedulerService {
         }
 
         // ── Ajio Playwright Scraper Sync (at same time) ──
-        const ajioScraperEnabled = process.env.AJIO_SCRAPER_CRON_ENABLED !== 'false';
+        const ajioScraperEnabled = process.env.AJIO_SCRAPER_CRON_ENABLED === undefined ? !ajioEnabled : process.env.AJIO_SCRAPER_CRON_ENABLED !== 'false';
         const ajioScraperTime = process.env.AJIO_SCRAPER_CRON_TIME || scraperTime || '00:05';
         
         logger.info(`Ajio Scraper Sync schedule: ${ajioScraperTime} (enabled: ${ajioScraperEnabled})`);
         
-        if (ajioScraperEnabled) {
+        if (ajioScraperEnabled && !(ajioEnabled && ajioScraperTime === ajioScheduleTime)) {
             let ajioScraperCronExpr = '5 0 * * *';
             if (ajioScraperTime && ajioScraperTime.includes(':')) {
                 const [hour, minute] = ajioScraperTime.split(':');
                 ajioScraperCronExpr = `${parseInt(minute, 10)} ${parseInt(hour, 10)} * * *`;
             }
             
-            this.jobs.ajioScraperSync = cron.schedule(ajioScraperCronExpr, async () => {
+            this.jobs.ajioScraperSync = cron.schedule(ajioScraperCronExpr, () => this._withScrapeLock('ajio', async () => {
                 logger.info('Cron triggering Ajio Playwright Scraper Sync');
                 try {
                     const ajioScraperService = require('./ajioScraperService');
                     const maxProductsPerSeller = parseInt(process.env.AJIO_SCRAPER_CRON_MAX_PRODUCTS_PER_SELLER || '10000', 10);
                     const pool = await getPool();
                     const sellersResult = await pool.request()
-                        .query("SELECT Id FROM Sellers WHERE IsActive = 1 AND LOWER(Marketplace) = 'ajio'");
+                        .query("SELECT Id FROM Sellers s WHERE s.IsActive = 1 AND "+marketplaceSql('s')+"='ajio'");
                     const sellerIds = sellersResult.recordset.map(s => s.Id);
                     
                     for (const sellerId of sellerIds) {
@@ -425,7 +411,7 @@ class SchedulerService {
                 } catch (err) {
                     logger.error('Ajio Playwright Scraper Sync cron failed:', err.message);
                 }
-            }, cronOptions);
+            }), cronOptions);
             logger.info(`Ajio Playwright Scraper Sync scheduled at ${ajioScraperTime} in ${automationTimezone}`);
         } else {
             logger.info('🛑 [Scheduler] Ajio Playwright Scraper Sync is DISABLED.');
@@ -437,6 +423,7 @@ class SchedulerService {
             try {
                 const scraperRunner = require('./playwrightScraperRunner');
                 const { resumed } = await scraperRunner.resumeInterruptedJobs();
+                await this.resumeInterruptedRuns();
                 if (resumed) logger.info(`[SCRAPER] Safety-net resume reattached ${resumed} job(s)`);
             } catch (err) {
                 logger.error('[SCRAPER] Safety-net resume failed:', err.message);
@@ -450,28 +437,8 @@ class SchedulerService {
             logger.info('ℹ️ Repair task skipped (Refactoring in progress)');
         }, cronOptions);
 
-        // 4. Automated Weekly Database Backup (Every Sunday at 00:00)
-        if (this.jobs.weeklyBackup) {
-            this.jobs.weeklyBackup.stop();
-        }
-        this.jobs.weeklyBackup = cron.schedule('0 0 * * 0', async () => {
-            logger.info('🕒 [Cron] Starting Automated Weekly Database Backup...');
-            try {
-                const { execFile } = require('child_process');
-                const path = require('path');
-                const backupScript = path.join(__dirname, '../backup_db.cjs');
-                execFile('node', [backupScript], (error, stdout, stderr) => {
-                    if (error) {
-                        logger.error('Weekly backup failed:', error.message);
-                        return;
-                    }
-                    logger.info('Weekly database backup completed successfully.');
-                });
-            } catch (err) {
-                logger.error('Error executing weekly backup:', err.message);
-            }
-        }, cronOptions);
-        logger.info(`🕒 Database Weekly Backup scheduled (Sundays at 00:00) in ${automationTimezone}`);
+        // Weekly SQL backup, Drive verification and cleanup are one host cron job,
+        // independent of application automation settings and PM2 worker count.
 
         this.jobs.ageTagRefresh = cron.schedule('0 2 * * *', async () => {
             logger.info('Cron triggering age tag refresh');
@@ -548,116 +515,38 @@ class SchedulerService {
         await this.scheduleJobs();
     }
 
-    async runOctoparseTaskRecovery() {
-        logger.info('🔄 [RECOVERY] Starting Octoparse task status check on startup...');
-        
+    // The transaction holds only an application lock. All catalog writes and job
+    // admissions use their normal connections. SQL releases the lock on disconnect.
+    async _withScrapeLock(marketplace, work) {
+        const tx = new sql.Transaction(await getPool());
+        await tx.begin();
         try {
-            const pool = await getPool();
-            const sellersResult = await executeWithRetry(async () => {
-                return await pool.request()
-                    .query("SELECT * FROM Sellers WHERE IsActive = 1 AND OctoparseId IS NOT NULL AND OctoparseId != ''");
-            });
-            const sellers = sellersResult.recordset;
-
-            logger.info(`🔄 [RECOVERY] Found ${sellers.length} sellers - running with concurrency limit...`);
-            
-            const CONCURRENCY_LIMIT = 3;
-            const results = [];
-            
-            for (let i = 0; i < sellers.length; i += CONCURRENCY_LIMIT) {
-                const batch = sellers.slice(i, i + CONCURRENCY_LIMIT);
-                
-                const batchResults = await Promise.all(batch.map(async (seller) => {
-                    try {
-                        const taskId = seller.OctoparseId;
-                        // logger.info(`🔄 [RECOVERY] Checking task ${taskId} for seller ${seller.Name}...`);
-                        
-                        const status = await MarketSyncService.getStatus(taskId);
-                    
-                        if (!status) {
-                            logger.info(`⚠️ [RECOVERY] Could not get status for task ${taskId}`);
-                            return { seller, success: false, reason: 'No status' };
-                        }
-
-                        const normalized = MarketSyncService.normalizeStatus(status);
-                        // Octoparse status can be numbers (1: Running, 0: Stopped)
-                        if (normalized === 'COMPLETED' || normalized === 'STOPPED' || normalized === 'IDLE') {
-                            logger.info(`📥 [RECOVERY] Fetching data for completed/idle task ${taskId}...`);
-                            
-                            const rawData = await MarketSyncService.retrieveResults(taskId);
-                            if (rawData && rawData.length > 0) {
-                                const processedCount = await MarketSyncService.processBatchResults(seller.Id, rawData);
-                                const updated = processedCount?.updatedCount !== undefined ? processedCount.updatedCount : 0;
-                                logger.info(`✅ [RECOVERY] Saved ${updated} ASINs for seller ${seller.Name}`);
-                                
-                                // Clean up the task data so it doesn't get extracted again
-                                await MarketSyncService.clearTaskData(taskId).catch(() => {});
-                                
-                                return { seller, success: true, count: updated };
-                            }
-                        }
-                        return { seller, success: true, status: normalized };
-                    } catch (err) {
-                        logger.error(`❌ [RECOVERY] Failed to check task for seller ${seller.Name}:`, err.message);
-                        return { seller, success: false, error: err.message };
-                    }
-                }));
-                
-                results.push(...batchResults);
-            }
-            
-            logger.info(`✅ [RECOVERY] Initial check completed: ${results.filter(r => r.success).length}/${sellers.length} sellers`);
-        } catch (error) {
-            logger.error('❌ [RECOVERY] Critical error:', error.message);
+            const result = await tx.request().input('resource', sql.NVarChar(255), 'RetailOps:scheduled-scrape:' + marketplace).query(`
+                DECLARE @rc int;
+                EXEC @rc=sys.sp_getapplock @Resource=@resource,@LockMode='Exclusive',@LockOwner='Transaction',@LockTimeout=0;
+                SELECT @rc result;`);
+            if (result.recordset[0].result === -1) return { success: false, skipped: true, reason: 'marketplace_busy' };
+            if (result.recordset[0].result < 0) throw new Error('Could not acquire the scheduled scrape lock.');
+            return await work();
+        } finally {
+            await tx.rollback();
         }
     }
 
     async resumeInterruptedRuns() {
-        try {
-            logger.info('🔄 [RESUME] Checking for interrupted scheduled runs...');
-            const pool = await getPool();
-            const activeRunsResult = await executeWithRetry(async () => {
-                return await pool.request()
-                    .query("SELECT TOP 1 * FROM ScheduledRuns WHERE Status = 'RUNNING' ORDER BY StartTime DESC");
-            });
-            
-            const activeRun = activeRunsResult.recordset[0];
-            if (!activeRun) {
-                logger.info('ℹ️ [RESUME] No interrupted scheduled runs to resume.');
-                return;
-            }
-
-            logger.info(`🏢 [RESUME] Found interrupted scheduled run: ${activeRun.Id} (Started at: ${activeRun.StartTime})`);
-            
-            let details = [];
-            if (activeRun.Details) {
-                try {
-                    details = JSON.parse(activeRun.Details);
-                } catch (e) {
-                    details = activeRun.Details;
-                }
-            }
-
-            // Determine marketplace from details if possible, default to amazon
-            let marketplace = 'amazon';
-            if (details.length > 0) {
-                const firstSellerId = details[0].sellerId;
-                const sellerRes = await pool.request()
-                    .input('id', sql.VarChar, firstSellerId)
-                    .query("SELECT Marketplace FROM Sellers WHERE Id = @id");
-                const mkt = sellerRes.recordset[0]?.Marketplace?.toLowerCase();
-                if (mkt === 'ajio') marketplace = 'ajio';
-            }
-
-            logger.info(`🏢 [RESUME] Resuming ${marketplace} pipeline for run ${activeRun.Id} in background...`);
-            
-            // Resume the pipeline in the background
-            this.runEnterprisePipeline(marketplace, { resumeRunId: activeRun.Id, existingDetails: details }).catch(err => {
-                logger.error(`❌ Interrupted pipeline resume failed in background:`, err.message);
-            });
-
-        } catch (err) {
-            logger.error('❌ [RESUME] Error in resumeInterruptedRuns:', err.message);
+        const pool = await getPool();
+        const { recordset } = await pool.request().query(`
+            SELECT r.Id,COALESCE(JSON_VALUE(j.payload,'$[0].marketplace'),s.Marketplace) marketplace
+            FROM dbo.ScheduledRuns r
+            CROSS APPLY(SELECT CASE WHEN ISJSON(r.Details)=1 THEN r.Details ELSE '[]' END payload) j
+            LEFT JOIN dbo.Sellers s ON s.Id=JSON_VALUE(j.payload,'$[0].sellerId')
+            WHERE r.Status='RUNNING' ORDER BY r.StartTime,r.Id;`);
+        for (const marketplace of ['amazon', 'ajio']) {
+            const runs = recordset.filter(r => market(r.marketplace) === market(marketplace));
+            if (!runs.length) continue;
+            this._withScrapeLock(marketplace, async () => {
+                for (const run of runs) await this._executeEnterpriseRun(marketplace, run.Id);
+            }).catch(error => logger.error('Interrupted ' + marketplace + ' run could not resume:', error.message));
         }
     }
 
@@ -774,370 +663,142 @@ class SchedulerService {
     }
 
     async updateRunDetails(runId, details, status = 'RUNNING', isEnd = false) {
-        try {
-            const pool = await getPool();
-            const detailsJson = JSON.stringify(details);
-            const request = pool.request()
-                .input('id', sql.VarChar, runId)
-                .input('status', sql.VarChar, status)
-                .input('details', sql.NVarChar, detailsJson);
-            
-            if (isEnd) {
-                await executeWithRetry(async () => {
-                    await request.query(`
-                        UPDATE ScheduledRuns 
-                        SET Status = @status, Details = @details, EndTime = dbo.GetEnvDate(), UpdatedAt = dbo.GetEnvDate()
-                        WHERE Id = @id
-                    `);
-                });
-            } else {
-                await executeWithRetry(async () => {
-                    await request.query(`
-                        UPDATE ScheduledRuns 
-                        SET Status = @status, Details = @details, UpdatedAt = dbo.GetEnvDate()
-                        WHERE Id = @id
-                    `);
-                });
-            }
-        } catch (err) {
-            logger.error(`❌ Failed to update ScheduledRuns details for run ${runId}:`, err.message);
-        }
+        const pool = await getPool();
+        await executeWithRetry(() => pool.request()
+            .input('id', sql.VarChar, runId).input('status', sql.VarChar, status)
+            .input('details', sql.NVarChar(sql.MAX), JSON.stringify(details)).input('finished', sql.Bit, isEnd)
+            .query(`UPDATE dbo.ScheduledRuns SET Status=@status,Details=@details,UpdatedAt=dbo.GetEnvDate(),
+                    EndTime=CASE WHEN @finished=1 THEN dbo.GetEnvDate() ELSE EndTime END WHERE Id=@id;`));
     }
 
     async runEnterprisePipeline(marketplace = 'amazon', options = {}) {
-        options = options || {};
-        const isAjio = marketplace === 'ajio';
-        const isResuming = !!options.resumeRunId;
-        const runId = isResuming ? options.resumeRunId : generateId();
-        const details = isResuming ? (options.existingDetails || []) : [];
-        const startTime = new Date();
-
-        logger.info(`🏢 [ENTERPRISE] ${isResuming ? 'Resuming' : 'Starting'} full ${marketplace} automation pipeline (Dynamic worker pool with concurrency limit)...`);
-
-        try {
-            const pool = await getPool();
-
-            if (!isResuming) {
-                // Insert initial run record
-                await executeWithRetry(async () => {
-                    await pool.request()
-                        .input('id', sql.VarChar, runId)
-                        .input('startTime', sql.DateTime2, startTime)
-                        .input('status', sql.VarChar, 'RUNNING')
-                        .input('details', sql.NVarChar, JSON.stringify([]))
-                        .query(`
-                            INSERT INTO ScheduledRuns (Id, StartTime, Status, Details, CreatedAt, UpdatedAt)
-                            VALUES (@id, @startTime, @status, @details, dbo.GetEnvDate(), dbo.GetEnvDate())
-                        `);
-                });
-
-                // 1. FIRST: Stop all active tasks to ensure a fresh state
-                logger.info(`🏢 [ENTERPRISE] Phase 1: Stopping all active Octoparse ${marketplace} tasks...`);
-                await MarketSyncService.stopAllActiveTasks(marketplace);
-                await new Promise(r => setTimeout(r, 15000)); // Allow time for stop commands to propagate
-            } else {
-                logger.info(`🏢 [ENTERPRISE] Phase 1 (Resuming): Skipping stop commands to preserve running tasks.`);
-            }
-
-            const queryStr = isAjio
-                ? "SELECT * FROM Sellers WHERE IsActive = 1 AND OctoparseId IS NOT NULL AND OctoparseId != '' AND LOWER(Marketplace) = 'ajio'"
-                : "SELECT * FROM Sellers WHERE IsActive = 1 AND OctoparseId IS NOT NULL AND OctoparseId != '' AND (Marketplace IS NULL OR LOWER(Marketplace) != 'ajio')";
-            const sellersResult = await executeWithRetry(async () => {
-                return await pool.request().query(queryStr);
-            });
-            const sellers = sellersResult.recordset;
-
-            if (sellers.length === 0) {
-                if (!isResuming) {
-                    await this.updateRunDetails(runId, [], 'COMPLETED', true);
-                }
-                return { success: true, totalSellers: 0 };
-            }
-
-            // Populate completed sellers set if resuming
-            let successful = 0;
-            const completedSellers = new Set();
-            details.forEach(d => {
-                if (d.status === 'COMPLETED') {
-                    completedSellers.add(d.sellerId);
-                    successful++;
-                }
-            });
-
-            const pendingSellers = sellers.filter(s => !completedSellers.has(s.Id));
-
-            if (pendingSellers.length === 0) {
-                logger.info(`🏢 [ENTERPRISE] All sellers already completed in run ${runId}. Completing run.`);
-                await this.updateRunDetails(runId, details, 'COMPLETED', true);
-                return { success: true, totalSellers: sellers.length, successful };
-            }
-
-            // Bulk fetch ASIN counts for sorting small -> large
-            const countsResult = await pool.request().query(`
-                SELECT SellerId, COUNT(*) as activeCount 
-                FROM Asins 
-                WHERE Status IS NULL OR Status != 'Inactive'
-                GROUP BY SellerId
-            `);
-            const asinCountMap = {};
-            countsResult.recordset.forEach(row => {
-                asinCountMap[row.SellerId] = row.activeCount;
-            });
-
-            // Sort pending sellers purely by ASIN count (smallest first)
-            pendingSellers.sort((a, b) => {
-                const countA = asinCountMap[a.Id] || 0;
-                const countB = asinCountMap[b.Id] || 0;
-                
-                if (countA !== countB) {
-                    return countA - countB; // smallest first
-                }
-                
-                const nameA = (a.Name || '').toString().trim();
-                const nameB = (b.Name || '').toString().trim();
-                return nameA.localeCompare(nameB, undefined, { numeric: true, sensitivity: 'base' });
-            });
-
-            logger.info(`🏢 [ENTERPRISE] Sorted ${pendingSellers.length} tasks in configured order: small first and large in ends.`);
-
-            let CONCURRENCY_LIMIT = 10;
-            if (!isAjio) {
-                try {
-                    const settingsResult = await pool.request().query("SELECT Value FROM SystemSettings WHERE [Key] = 'AUTOMATION_AJIO_ENABLED'");
-                    if (settingsResult.recordset.length > 0) {
-                        const ajioEnabled = settingsResult.recordset[0].Value === 'true';
-                        if (!ajioEnabled) {
-                            CONCURRENCY_LIMIT = 20; // Reallocate Ajio's 10 workers to Amazon
-                        }
-                    }
-                } catch(e) {}
-            }
-
-            logger.info(`🏢 [ENTERPRISE] Found ${sellers.length} sellers total (${pendingSellers.length} pending). Processing with concurrency limit of ${CONCURRENCY_LIMIT}.`);
-            
-            let currentIndex = 0;
-
-            const runWorker = async () => {
-                while (currentIndex < pendingSellers.length) {
-                    const index = currentIndex++;
-                    const seller = pendingSellers[index];
-                    if (!seller) break;
-
-                    logger.info(`🚀 [ENTERPRISE] Worker starting seller: ${seller.Name} (${index + 1} of ${pendingSellers.length})...`);
-                    await SystemLogService.log({
-                        type: 'AUTOMATION_TASK',
-                        entityType: 'SELLER',
-                        entityId: seller.Id,
-                        entityTitle: seller.Name,
-                        description: `Automation task started for seller ${seller.Name}`
-                    }).catch(() => {});
-
-                    let activeAsinsCount = asinCountMap[seller.Id] || 0;
-
-                    let sellerStat = details.find(d => d.sellerId === seller.Id);
-                    if (!sellerStat) {
-                        sellerStat = {
-                            sellerId: seller.Id,
-                            name: seller.Name,
-                            startTime: new Date(),
-                            endTime: null,
-                            status: 'RUNNING',
-                            asinsCount: activeAsinsCount,
-                            count: 0,
-                            error: null
-                        };
-                        details.push(sellerStat);
-                    } else {
-                        sellerStat.status = 'RUNNING';
-                        sellerStat.error = null;
-                        sellerStat.startTime = new Date();
-                    }
-                    await this.updateRunDetails(runId, details);
-
-                    try {
-                        const taskId = seller.OctoparseId;
-
-                        // Check status of task on Octoparse cloud first
-                        logger.info(`🔍 [ENTERPRISE] Checking status of active task ${taskId} for ${seller.Name}...`);
-                        const status = await MarketSyncService.getStatus(taskId).catch(() => null);
-                        const normalized = MarketSyncService.normalizeStatus(status);
-
-                        let syncResult;
-                        if (normalized === 'RUNNING') {
-                            logger.info(`📡 [ENTERPRISE] Task is already running on Octoparse cloud. Joining active execution...`);
-                            // Poll and ingest results from the already running execution
-                            const count = await MarketSyncService.pollAndAutomate(seller.Id, taskId, { 
-                                fullSync: true,
-                                returnCount: true
-                            });
-                            syncResult = { success: true, count, asinsCount: activeAsinsCount };
-                        } else {
-                            // Clear previous data from Octoparse cloud before starting
-                            logger.info(`🧹 [ENTERPRISE] First run compulsory: Clearing previous data for ${seller.Name}...`);
-                            await MarketSyncService.clearTaskData(taskId).catch(() => {});
-                            
-                            // Trigger sync and await complete scrape + polling
-                            syncResult = await MarketSyncService.syncSellerAsinsToOctoparse(seller.Id, { 
-                                triggerScrape: true,
-                                fullSync: true,
-                                forceReRun: true,
-                                awaitCompletion: true
-                            });
-                        }
-
-                        sellerStat.status = 'COMPLETED';
-                        if (syncResult && typeof syncResult === 'object') {
-                            sellerStat.asinsCount = syncResult.asinsCount || 0;
-                            sellerStat.count = syncResult.count || 0;
-                        }
-                        successful++;
-                        completedSellers.add(seller.Id);
-                        logger.info(`✅ [ENTERPRISE] Successfully completed and exported data for ${seller.Name}!`);
-                        await SystemLogService.log({
-                            type: 'AUTOMATION_TASK',
-                            entityType: 'SELLER',
-                            entityId: seller.Id,
-                            entityTitle: seller.Name,
-                            description: `Automation task completed for seller ${seller.Name}. Records ingested: ${sellerStat.count}`
-                        }).catch(() => {});
-                    } catch (err) {
-                        sellerStat.status = 'FAILED';
-                        sellerStat.error = err.message;
-                        logger.error(`❌ [ENTERPRISE] Failed for ${seller.Name}:`, err.message);
-                        await SystemLogService.log({
-                            type: 'AUTOMATION_TASK',
-                            entityType: 'SELLER',
-                            entityId: seller.Id,
-                            entityTitle: seller.Name,
-                            description: `Automation task failed for seller ${seller.Name}. Error: ${err.message}`
-                        }).catch(() => {});
-                    } finally {
-                        sellerStat.endTime = new Date();
-                        await this.updateRunDetails(runId, details);
-                    }
-
-                    // Stability delay after a worker finishes a task before picking up the next one
-                    if (currentIndex < pendingSellers.length) {
-                        await new Promise(r => setTimeout(r, 2000));
-                    }
-                }
-            };
-
-            // Start up to CONCURRENCY_LIMIT workers in parallel
-            const workers = [];
-            const activeWorkersCount = Math.min(CONCURRENCY_LIMIT, sellers.length);
-            for (let w = 0; w < activeWorkersCount; w++) {
-                workers.push(runWorker());
-                // Stagger starting the workers slightly for Octoparse API rate-limiting stability
-                if (w < activeWorkersCount - 1) {
-                    await new Promise(r => setTimeout(r, 3000));
-                }
-            }
-
-            // Wait for all workers to finish processing the entire queue
-            await Promise.all(workers);
-
-            // After completed, stop all active tasks completely as requested
-            logger.info(`🏢 [ENTERPRISE] Stopping all active ${marketplace} tasks after pipeline completion to prevent concurrency...`);
-            await MarketSyncService.stopAllActiveTasks(marketplace).catch(() => {});
-            
-            // RUN SELF-HEALING IMMEDIATELY AFTER ALL SELLERS ARE PROCESSED
-            logger.info(`🏢 [ENTERPRISE] Phase 2: Running Self-Healing after main pipeline completes...`);
-            await this.runMissingDataRecovery();
-
-            const totalDurationSecs = Math.round((Date.now() - startTime) / 1000);
-            const result = {
-                totalSellers: sellers.length,
-                successful,
-                duration: `${totalDurationSecs}s`
-            };
-
-            logger.info('🏢 [ENTERPRISE] Pipeline fully completed:', result);
-            await this.updateRunDetails(runId, details, 'COMPLETED', true);
-
-            // Create notification for admin
-            try {
-                const adminsResult = await pool.request()
-                    .query("SELECT u.Id FROM Users u JOIN Roles r ON u.RoleId = r.Id WHERE r.Name = 'admin'");
-                
-                const { createNotification } = require('../controllers/notificationController');
-                for (const admin of adminsResult.recordset) {
-                    await createNotification(
-                        admin.Id,
-                        'SYSTEM',
-                        'System',
-                        admin.Id,
-                        `🏢 Scheduled Run Complete: ${result.successful}/${result.totalSellers} sellers synced successfully in ${result.duration}.`
-                    );
-                }
-            } catch (notifErr) {
-                logger.error('Failed to create notification:', notifErr.message);
-            }
-
-            // Pabbly webhook — report.asin_sync_complete
-            WebhookService.fire('report.asin_sync_complete', {
-                runId,
-                marketplace,
-                totalSellers: result.totalSellers,
-                successful: result.successful,
-                duration: result.duration,
-                timestamp: new Date().toISOString(),
-                dashboardUrl: `${process.env.FRONTEND_URL || 'https://data.brandcentral.in'}/scheduled-runs`,
-            });
-
-            return result;
-        } catch (error) {
-            logger.error('🏢 [ENTERPRISE] Pipeline failed:', error.message);
-            await this.updateRunDetails(runId, details, 'FAILED', true);
-            return { success: false, error: error.message };
-        }
+        if (!['amazon','ajio'].includes(marketplace)) throw new Error('Choose Amazon or Ajio for a scheduled run.');
+        return this._withScrapeLock(marketplace, () => this._executeEnterpriseRun(marketplace, options?.resumeRunId));
     }
 
-    /**
-     * Identifies ASINs with missing critical data (Title, Price, Image)
-     * across all active sellers and triggers concurrent scrapes.
-     */
-    async runMissingDataRecovery() {
-        try {
-            logger.info('🔍 [MISSING DATA] Starting concurrent recovery for incomplete ASINs...');
-            const pool = await getPool();
-            const sellersResult = await pool.request().query("SELECT Id, Name FROM Sellers WHERE IsActive = 1 AND LastScrapedAt IS NOT NULL AND OctoparseId IS NOT NULL AND OctoparseId != ''");
-            const sellers = sellersResult.recordset;
-
-            if (sellers.length === 0) return { success: true, count: 0 };
-
-            const CONCURRENCY_LIMIT = 2; // Low concurrency for recovery
-            let totalTriggered = 0;
-            const startTime = Date.now();
-
-            for (let i = 0; i < sellers.length; i += CONCURRENCY_LIMIT) {
-                const batch = sellers.slice(i, i + CONCURRENCY_LIMIT);
-                
-                await Promise.all(batch.map(async (seller) => {
-                    try {
-                        const result = await MarketSyncService.syncSellerAsinsToOctoparse(seller.Id, { 
-                            onlyMissing: true,
-                            triggerScrape: true 
-                        });
-                        if (result) totalTriggered++;
-                    } catch (err) {
-                        logger.error(`❌ [MISSING DATA] Failed for ${seller.Name}:`, err.message);
-                    }
-                }));
-
-                // Delay between batches
-                if (i + CONCURRENCY_LIMIT < sellers.length) {
-                    await new Promise(r => setTimeout(r, 8000));
+    async _executeEnterpriseRun(marketplace, resumeRunId) {
+        const pool = await getPool();
+        const runId = resumeRunId || generateId();
+        let details;
+        const started = Date.now();
+        if (resumeRunId) {
+            const run = (await pool.request().input('id', sql.VarChar, runId)
+                .query("SELECT Details FROM dbo.ScheduledRuns WHERE Id=@id AND Status='RUNNING';")).recordset[0];
+            if (!run) return { skipped: true, reason: 'run_finished' };
+            details = JSON.parse(run.Details);
+            if (!Array.isArray(details)) throw new Error('Invalid scheduled run seller history.');
+        }
+        const sellers = (await pool.request().input('market', sql.VarChar, market(marketplace)).query(`
+            SELECT s.Id,s.Name FROM dbo.Sellers s WHERE s.IsActive=1 AND ${marketplaceSql('s')}=@market
+            ORDER BY s.Name,s.Id;`)).recordset;
+        // Earlier runs recorded sellers only as they started. Preserve that history and
+        // fill the original whole-market workflow before resuming it.
+        if (!details || details.some(d => !d.marketplace)) {
+            details = details || [];
+            const recorded = new Set(details.map(d => d.sellerId));
+            for (const seller of sellers) {
+                if (!recorded.has(seller.Id)) details.push({sellerId:seller.Id,name:seller.Name,marketplace,
+                    status:'PENDING',asinsCount:0,count:0,error:null});
+            }
+            for (const detail of details) detail.marketplace = marketplace;
+        }
+        if (!resumeRunId) {
+            await pool.request().input('id', sql.VarChar, runId).input('details', sql.NVarChar(sql.MAX), JSON.stringify(details))
+                .query(`INSERT dbo.ScheduledRuns(Id,StartTime,EndTime,Status,Details,CreatedAt,UpdatedAt)
+                    VALUES(@id,dbo.GetEnvDate(),CASE WHEN @details='[]' THEN dbo.GetEnvDate() END,
+                        CASE WHEN @details='[]' THEN 'COMPLETED' ELSE 'RUNNING' END,@details,dbo.GetEnvDate(),dbo.GetEnvDate());`);
+        }
+        const active = new Set(sellers.map(seller => seller.Id));
+        // Serialize history writes from the bounded seller workers. Each write sees
+        // the latest progress across the run, including newly admitted native job IDs.
+        let saving = Promise.resolve();
+        const save = () => {
+            saving = saving.then(() => this.updateRunDetails(runId, details));
+            return saving;
+        };
+        const processSeller = async detail => {
+            detail.startTime ||= new Date();
+            detail.error = null;
+            if (!active.has(detail.sellerId)) {
+                Object.assign(detail, {status:'SKIPPED',error:'Seller is no longer eligible.',endTime:new Date()});
+                await save();
+                return;
+            }
+            detail.status = 'RUNNING';
+            await save();
+            try {
+                await this._syncEnterpriseSeller(detail, save);
+            } catch (error) {
+                if (error.resumeRun) throw error;
+                if (error.code === 'seller_sync_empty') {
+                    detail.status = 'COMPLETED';
+                    detail.asinsCount = 0;
+                    detail.count = 0;
+                } else {
+                    detail.status = 'FAILED';
+                    detail.error = error.message;
                 }
             }
-
-            const duration = Math.round((Date.now() - startTime) / 1000);
-            logger.info(`✅ [MISSING DATA] Recovery cycle completed. Triggered ${totalTriggered} sellers in ${duration}s`);
-            
-            return { success: true, triggered: totalTriggered, duration };
+            detail.endTime = new Date();
+            await save();
+        };
+        const pending = details.filter(d => ['PENDING','RUNNING'].includes(d.status));
+        const concurrency = marketplace === 'amazon' ? require('./playwrightScraperRunner').maxConcurrentJobs : 1;
+        let cursor = 0, interrupted;
+        const work = async () => {
+            while (!interrupted && cursor < pending.length) {
+                try { await processSeller(pending[cursor++]); }
+                catch (error) { interrupted = error; }
+            }
+        };
+        await Promise.all(Array.from({length:Math.min(concurrency,pending.length)}, work));
+        if (interrupted) throw interrupted;
+        const successful = details.filter(d => d.status === 'COMPLETED').length;
+        const success = details.length === successful;
+        const result = {runId,marketplace,success,totalSellers:details.length,successful,duration:Math.round((Date.now()-started)/1000)+'s'};
+        await this.updateRunDetails(runId, details, success ? 'COMPLETED' : 'FAILED', true);
+        try {
+            const admins = await pool.request().query("SELECT u.Id FROM dbo.Users u JOIN dbo.Roles r ON u.RoleId=r.Id WHERE r.Name='admin'");
+            const { createNotification } = require('../controllers/notificationController');
+            for (const admin of admins.recordset) await createNotification(admin.Id, 'SYSTEM', 'System', admin.Id,
+                `Scheduled run finished. ${successful}/${details.length} sellers synced in ${result.duration}.`);
         } catch (error) {
-            logger.error('❌ [MISSING DATA] Critical failure:', error.message);
-            return { success: false, error: error.message };
+            logger.error('Failed to create scheduled run notification:', error.message);
+        }
+        WebhookService.fire('report.asin_sync_complete', {...result,timestamp:new Date().toISOString(),
+            dashboardUrl:`${process.env.FRONTEND_URL || 'https://data.brandcentral.in'}/scheduled-runs`});
+        return result;
+    }
+
+    async _syncEnterpriseSeller(detail, saveReceipt) {
+        if (!detail.jobId) {
+            const receipt = await admitSellerScrape(detail.sellerId, null);
+            if (receipt.provider === 'ajio') {
+                const { scraped, failed } = receipt.result;
+                detail.count = scraped;
+                detail.asinsCount = scraped + failed;
+                detail.status = receipt.status === 'IN_PROGRESS' ? 'SKIPPED' : failed ? 'FAILED' : 'COMPLETED';
+                if (detail.status !== 'COMPLETED') detail.error = receipt.status === 'IN_PROGRESS'
+                    ? 'Seller synchronization is already in progress.' : failed + ' products failed.';
+                return;
+            }
+            detail.jobId = receipt.jobId;
+            detail.asinsCount = receipt.total;
+            try { await saveReceipt(); }
+            catch (error) { throw Object.assign(error, { resumeRun:true }); }
+        }
+        const runner = require('./playwrightScraperRunner');
+        for (;;) {
+            try {
+                const final = await runner.waitForJob(detail.jobId, {timeoutMs:60*60*1000});
+                detail.count = final.completedAsins || 0;
+                detail.asinsCount = final.totalAsins ?? detail.asinsCount;
+                detail.status = final.status === 'NOT_FOUND' ? 'FAILED' : final.status;
+                if (detail.status !== 'COMPLETED') detail.error = final.error || 'Scraper job ended with status ' + final.status + '.';
+                return;
+            } catch (error) {
+                if (error.code !== 'SCRAPER_WAIT_TIMEOUT') throw Object.assign(error, { resumeRun:true });
+            }
         }
     }
 
@@ -1181,60 +842,6 @@ class SchedulerService {
         }
     }
 
-    async runOctoparseTrigger() {
-        try {
-            const pool = await getPool();
-            const sellersResult = await pool.request()
-                .query("SELECT * FROM Sellers WHERE IsActive = 1 AND OctoparseId IS NOT NULL AND OctoparseId != ''");
-            const sellers = sellersResult.recordset;
-
-            logger.info(`[Scheduler] 🚀 Starting Nightly Octoparse Sync for ${sellers.length} sellers...`);
-
-            const BATCH_SIZE = 5;
-            for (let i = 0; i < sellers.length; i += BATCH_SIZE) {
-                const batch = sellers.slice(i, i + BATCH_SIZE);
-                await Promise.all(batch.map(async (seller) => {
-                    try {
-                        logger.info(`[Scheduler] 🤖 Launching sync for ${seller.Name}...`);
-                        await MarketSyncService.syncSellerAsinsToOctoparse(seller.Id, { triggerScrape: true });
-                    } catch (err) {
-                        logger.error(`[Scheduler] ❌ Failed to trigger Octoparse for seller ${seller.Name}:`, err.message);
-                    }
-                }));
-                if (i + BATCH_SIZE < sellers.length) await new Promise(resolve => setTimeout(resolve, 5000));
-            }
-        } catch (error) {
-            logger.error('[Scheduler] Critical Octoparse Trigger error:', error.message);
-        }
-    }
-
-    async runOctoparseResultFetch() {
-        try {
-            const pool = await getPool();
-            const sellersResult = await pool.request()
-                .query("SELECT * FROM Sellers WHERE IsActive = 1 AND OctoparseId IS NOT NULL AND OctoparseId != ''");
-            const sellers = sellersResult.recordset;
-
-            for (const seller of sellers) {
-                try {
-                    const rawData = await MarketSyncService.retrieveResults(seller.OctoparseId);
-                    if (rawData && rawData.length > 0) {
-                        const batchResult = await MarketSyncService.processBatchResults(seller.Id, rawData);
-                        const updated = batchResult?.updatedCount !== undefined ? batchResult.updatedCount : (batchResult || 0);
-                        logger.info(`[Scheduler] ✅ Successfully bulk-linked ${updated} results for ${seller.Name}`);
-                        
-                        // Clean up the task data so it doesn't get extracted again
-                        await MarketSyncService.clearTaskData(seller.OctoparseId).catch(() => {});
-                    }
-                } catch (err) {
-                    logger.error(`[Scheduler] ❌ Failed to fetch result for ${seller.Name}:`, err.message);
-                }
-                await new Promise(resolve => setTimeout(resolve, 2000));
-            }
-        } catch (error) {
-            logger.error('[Scheduler] Critical Octoparse Fetch error:', error.message);
-        }
-    }
 
 }
 

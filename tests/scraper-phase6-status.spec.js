@@ -20,7 +20,7 @@ async function openDashboard(page, jobs) {
     const path = new URL(route.request().url()).pathname;
     const send = json => route.fulfill({ status: 200, json });
     if (path === '/api/auth/me') return send({ success: true, data: actor });
-    if (path === '/api/scraper/health') return send({ ready: true, headless: true });
+    if (path === '/api/scraper/health') return send({ success: true, ready: true, browserVersion: 'test-browser', headless: true });
     if (path === '/api/scraper/jobs') return send({ success: true, jobs: state.jobs });
     if (path === '/api/scraper/sellers/summary') return send({ success: true, sellers: [] });
     if (path === '/api/scraper/stats') return send({ success: true, stats: {
@@ -52,6 +52,7 @@ test('partial scraper work counts every recorded outcome and retries its exact j
   await expect(row.locator('.progress-bar')).toHaveClass(/bg-warning/);
   await row.getByTitle('Retry failed ASINs').click();
   await expect.poll(() => state.retries).toEqual(['job-recorded-one']);
+  await expect.poll(() => state.dialogs).toContain('Playwright job job-retry-one is queued for 2 catalog record(s).');
 });
 
 test('cancellation acknowledgement remains stopping until a terminal status is recorded', async ({ page }) => {

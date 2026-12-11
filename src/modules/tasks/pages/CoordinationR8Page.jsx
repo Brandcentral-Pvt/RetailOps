@@ -6,7 +6,7 @@ import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelec
 import {useSearchParams,useNavigate} from 'react-router-dom';
 import {useAuth} from '../../../contexts/AuthContext';
 import {ArrowLeft,RefreshCw,MessagesSquare,ClipboardList} from 'lucide-react';
-import tasksApi from '../services/tasksApi';
+import {useWorkflowApi} from '../components/workflowApiContext';
 import './coordinationR8.css';
 const {TextArea}=Input;
 const PROFILE={
@@ -65,6 +65,7 @@ const Field=({label,value,onChange,rows=0,type='text',placeholder='',maxLength=2
        onChange={e=>onChange(e.target.value)} placeholder={placeholder}/>}
  </label>;
 function NewRecordDrawer({task,profile,sellers,onDone,onClose,denied}){
+ const tasksApi=useWorkflowApi();
  const blank=()=>({
    sellerId:'',provider:'AMAZON',providerAccountId:'',externalCaseId:'',
    category:'OTHER',subject:'',description:'',externalReceipt:'',
@@ -220,6 +221,7 @@ function NewRecordDrawer({task,profile,sellers,onDone,onClose,denied}){
 }
 
 function EventDrawer({item,task,profile,approvedSources,canWrite,onClose,onDone,denied}){
+ const tasksApi=useWorkflowApi();
  const isCase=profile==='SUPPORT_CASES',sourceId=isCase?item.caseId:item.conversationId;
  const [timeline,setTimeline]=useState(null),[loading,setLoading]=useState(true),
    [error,setError]=useState(''),[f,setF]=useState({
@@ -312,6 +314,7 @@ function EventDrawer({item,task,profile,approvedSources,canWrite,onClose,onDone,
 }
 
 function RawTaskFrame({taskId,profile,mode,onBack,denied}){
+ const tasksApi=useWorkflowApi();
  const [data,setData]=useState(null),[error,setError]=useState(''),[loading,setLoading]=useState(true),
    [page,setPage]=useState(1),[seller,setSeller]=useState(''),
    [adding,setAdding]=useState(false),[eventItem,setEventItem]=useState(null),
@@ -474,6 +477,7 @@ function RawTaskFrame({taskId,profile,mode,onBack,denied}){
 }
 
 function ManagerSetup({profile,onOpen,denied}){
+ const tasksApi=useWorkflowApi();
  const [versions,setVersions]=useState([]),[chosen,setChosen]=useState(''),
    [people,setPeople]=useState([]),[sellers,setSellers]=useState([]),
    [tasks,setTasks]=useState([]),[definition,setDefinition]=useState(null),
@@ -631,6 +635,7 @@ export function TaskDetailWork({taskId,mode,onBack,onDenied,profileKey}){
 }
 
 export default function CoordinationR8Page({profileKey='SUPPORT_CASES'}){
+ const tasksApi=useWorkflowApi();
  const profile=PROFILE[profileKey]?profileKey:'SUPPORT_CASES';
  const {user,hasPermission}=useAuth();
  const [params,setParams]=useSearchParams(),navigate=useNavigate();

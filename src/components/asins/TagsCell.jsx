@@ -50,7 +50,7 @@ const TagsCell = ({ asin, onUpdate, onRefresh }) => {
             } else {
                 setTags([]);
             }
-        } catch (e) {
+        } catch {
             setTags([]);
         }
     }, [asin.tags, asin.Tags, asin._id, asin.Id]);

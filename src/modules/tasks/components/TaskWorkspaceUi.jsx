@@ -1,7 +1,7 @@
-import React,{useEffect,useId,useMemo,useRef,useState} from 'react';
+import React,{useEffect,useId,useMemo,useState} from 'react';
 import {Alert,Button,Card as AntCard,Drawer as AntDrawer,Empty,Grid,Select as AntSelect,Space,Table as AntTable,Typography} from 'antd';
 import {ChevronLeft,ChevronRight} from 'lucide-react';
-import tasksApi from '../services/tasksApi';
+import {useWorkflowApi,useWorkflowDemo} from './workflowApiContext';
 import './taskWorkspaceUi.css';
 import {useTaskDetail,useTaskDetailLock} from './taskDetailContext';
 
@@ -38,10 +38,12 @@ export function TaskTable({columns=[],scroll,className,locale,pagination,...prop
 
 export function TaskDrawer({rootClassName,styles,keyboard,children,width,locked=false,closable,onClose,...props}){
  const nested=Boolean(useTaskDetail());
+ const demo=useWorkflowDemo();
  useTaskDetailLock(props.open===true,'drawer');
  return <AntDrawer {...props} width={width||'min(720px, 100vw)'} rootClassName={append(rootClassName,nested?'r19-drawer r19-drawer--nested':'r19-drawer')}
   maskClosable={false} keyboard={!locked&&keyboard!==false} closable={locked?false:closable} onClose={locked?undefined:onClose}
   styles={{...styles,body:{...styles?.body,minWidth:0,overflowY:'auto',overscrollBehavior:'contain'}}}>
+  {demo&&<Alert className="workflow-demo-drawer-notice" type="info" showIcon message="Demo data only" description="Inspect or practice with synthetic records. No live task is modified." style={{marginBottom:12}}/>}
   {locked&&<Alert className="r19-drawer-lock" type="warning" showIcon message="Command confirmation required" description="Resolve or retry the original command before closing this action."/>}
   {children}
  </AntDrawer>;
@@ -64,46 +66,46 @@ export function mergeTaskSellers(previous,rows,mapper){
  return [...next.values()];
 }
 
-function RemoteSellerSelect({options=[],value,onChange,onRecords,onDenied,allowIds,marketplace='amazon.in',maxCount,disabled,mode='multiple',...props}){
+function RemoteSellerSelect({options=[],value,onChange,onRecords,onDenied,allowIds,marketplace='amazon.in',maxCount,disabled,mode='multiple',loadSellers:providedLoader,...props}){
+ const scopedApi=useWorkflowApi(),demo=useWorkflowDemo();
+ const loadSellers=demo?scopedApi.getSellers:providedLoader||scopedApi.getSellers;
  const [open,setOpen]=useState(false),[search,setSearch]=useState(''),[page,setPage]=useState(1),[attempt,setAttempt]=useState(0);
- const [result,setResult]=useState(null),[error,setError]=useState(''),[loading,setLoading]=useState(false);
- const latest=useRef(0);
+ const [result,setResult]=useState(null);
  const [labelCache,setLabelCache]=useState(()=>new Map());
  const id=useId(),limit=50;
  const queryKey=JSON.stringify([search,page,attempt,marketplace]);
  const current=result?.key===queryKey?result:null;
- const selected=Array.isArray(value)?value:value?[value]:[];
+ const loading=open&&!current, error=current?.error;
  const permitted=useMemo(()=>allowIds?new Set(allowIds):null,[allowIds]);
  useEffect(()=>{
   if(!open||disabled||marketplace!=='amazon.in')return;
-  const n=++latest.current,c=new AbortController();
-  setLoading(true);setError('');
+  const c=new AbortController();
   const timer=setTimeout(async()=>{
    try{
-    const r=await tasksApi.getSellers({page,limit,search},{signal:c.signal});
-    if(n!==latest.current||c.signal.aborted)return;
+    const r=await loadSellers({page,limit,search},{signal:c.signal});
+    if(c.signal.aborted)return;
     const rows=r.data?.sellers;
     if(!Array.isArray(rows)||!r.data?.pagination)throw Error('Seller directory did not return a paginated response.');
     setLabelCache(previous=>{const next=new Map(previous);for(const row of rows){const key=row.Id??row.id;if(key)next.set(key,row.Name??row.name??key);}return next;});
-    setResult({key:queryKey,rows,total:r.data.pagination.total,more:r.data.pagination.hasMore});
+    setResult({key:queryKey,rows,total:r.data.pagination.total,more:r.data.pagination.hasMore ?? page*limit<r.data.pagination.total});
    }catch(e){
-    if(n!==latest.current||c.signal.aborted)return;
-    setResult(null);setError(e.message||'Seller directory unavailable.');
-    if([401,403].includes(e?.status)){setLabelCache(new Map());onDenied?.();}
-   }finally{if(n===latest.current&&!c.signal.aborted)setLoading(false);}
+    if(c.signal.aborted)return;
+    setResult({key:queryKey,error:e.message||'Seller directory unavailable.'});
+    if([401,403].includes(e?.status)){setLabelCache(new Map());onDenied?.(e);}
+   }
   },search?250:0);
-  return()=>{latest.current++;clearTimeout(timer);c.abort();};
- },[open,disabled,marketplace,search,page,attempt,queryKey,onDenied]);
+  return()=>{clearTimeout(timer);c.abort();};
+ },[open,disabled,marketplace,search,page,attempt,queryKey,onDenied,loadSellers]);
  const visible=(loading?[]:current?.rows||[]).filter(row=>String(row.Marketplace??row.marketplace).toLowerCase()===marketplace&&(!permitted||permitted.has(row.Id??row.id)));
  // Selected labels survive page changes, but only fresh directory rows are
  // offered for new choices. Server-side assignment still rechecks all scope.
- const optionMap=new Map();
- for(const selectedId of selected){
-  const old=options.find(o=>o.value===selectedId);
-  optionMap.set(selectedId,{value:selectedId,label:labelCache.get(selectedId)||old?.label||selectedId});
- }
- for(const row of visible){const key=row.Id??row.id;if(key)optionMap.set(key,{value:key,label:(row.Name??row.name??key)+' ('+key+')'});}
+ const choices=visible.map(row=>{
+  const key=row.Id??row.id;
+  return {value:key,label:(row.Name??row.name??key)+' ('+key+')'};
+ });
+ const selectionLabel=({value:key,label})=>labelCache.get(key)||options.find(option=>option.value===key)?.label||label||key;
  const change=(ids,option)=>{
+  setSearch('');setPage(1);
   const chosen=Array.isArray(ids)?ids:[ids].filter(Boolean);
   if(onRecords)onRecords(visible.filter(row=>chosen.includes(row.Id??row.id)));
   onChange?.(ids,option);
@@ -118,8 +120,14 @@ function RemoteSellerSelect({options=[],value,onChange,onRecords,onDenied,allowI
  </div>;
  return <AntSelect {...props} id={props.id||id} mode={mode} maxCount={maxCount??20} maxTagCount="responsive"
   disabled={disabled||marketplace!=='amazon.in'} open={open} onOpenChange={next=>{if(next&&!open){setResult(null);setAttempt(v=>v+1);}setOpen(next);}}
-  value={value} options={[...optionMap.values()]} showSearch filterOption={false} searchValue={search}
-  onSearch={v=>{setPage(1);setSearch(v.slice(0,100));}} onChange={change} loading={open&&(loading||!current&&!error)}
+  value={value} options={choices} labelRender={selectionLabel}
+  showSearch={{filterOption:false,searchValue:search,onSearch:v=>{setPage(1);setSearch(v.slice(0,100));}}}
+  onInputKeyDown={event=>{
+   if(!open||loading)return;
+   if(event.key==='PageDown'&&current?.more){event.preventDefault();setPage(p=>p+1);}
+   if(event.key==='PageUp'&&page>1){event.preventDefault();setPage(p=>p-1);}
+  }}
+  onChange={change} loading={loading}
   popupRender={menu=><>{menu}{footer}</>} notFoundContent={error?'Directory unavailable':loading?'Searching sellers':'No eligible sellers on this page'}/>;
 }
 

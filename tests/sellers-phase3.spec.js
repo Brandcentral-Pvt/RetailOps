@@ -120,9 +120,9 @@ async function mockWorkspace(page, options = {}) {
       state.calls.push({ kind: 'options', params: Object.fromEntries(params) });
       return state.failOptions ? send({ success: false, error: 'Manager directory unavailable.' }, 503) : send({ success: true, data: managers });
     }
-    if (path.startsWith('/api/market-sync/sync-all/') && method === 'POST') {
-      state.calls.push({ kind: 'sync', path, method, params: Object.fromEntries(params) });
-      return send({ success: true, message: 'Seller sync started.' });
+    if (path === '/api/scraper/scrape/start' && method === 'POST') {
+      state.calls.push({ kind: 'sync', path, method, body: request.postDataJSON() });
+      return send({ success: true, accepted: true, jobId: 'job-1', status: 'QUEUED', total: 3 });
     }
     if ((path === '/api/sellers' && method === 'POST') || (path.startsWith('/api/sellers/') && method === 'PUT')) {
       const payload = request.postDataJSON();
@@ -195,7 +195,7 @@ const catalog = page => page.getByRole('dialog', { name: /^Catalog:/ });
 const form = page => page.getByTestId('seller-form');
 
 async function openWorkspace(page) {
-  await page.goto('/tests/fixtures/sellers-phase3.html');
+  await page.goto(process.env.PLAYWRIGHT_PRODUCTION_PREVIEW==='true'?'/sellers':'/tests/fixtures/sellers-phase3.html');
   await expect(page.getByPlaceholder('Search storefronts...')).toBeVisible({ timeout: 20_000 });
   await expect(sellerRows(page).first()).toContainText(sellerName(1));
 }
@@ -296,7 +296,7 @@ for (const { width, height, collapsed, navigation } of layouts) {
     await openWorkspace(page);
     await expect(page.getByTestId('global-header')).toBeVisible();
     if (collapsed) {
-      await page.getByTitle('Collapse Sidebar', { exact: true }).click();
+      await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click();
       await page.mouse.move(width - 24, 24);
     }
     if (width >= 992) {
@@ -380,7 +380,7 @@ for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 800 
     await expect(dialog).toBeVisible();
     await assertDialogFits(dialog);
     const types = dialog.getByRole('group', { name: 'Import type', exact: true });
-    await expect(types.getByRole('button')).toHaveCount(5);
+    await expect(types.getByRole('button')).toHaveText(['Catalog Sync', 'Ajio Catalog', 'Tags Import', 'Global Upload']);
     await expect(types.getByRole('button', { name: 'Catalog Sync', exact: true })).toHaveAttribute('aria-pressed', 'true');
     const dimensions = await page.getByTestId('bulk-import-workspace').evaluate(node => ({ width: node.clientWidth, scroll: node.scrollWidth }));
     expect(dimensions.scroll).toBeLessThanOrEqual(dimensions.width + 1);
@@ -454,13 +454,13 @@ test('authorization changes close seller details and discard the former profile 
   } finally { profile.release(); auth.release(); }
 });
 
-test('seller detail synchronization passes the selected seller ID to the existing route', async ({ page }) => {
+test('seller detail synchronization passes the selected seller ID to the Playwright job route', async ({ page }) => {
   const state = await mockWorkspace(page);
   await openWorkspace(page);
   await openDetails(page);
   await details(page).getByRole('button', { name: 'Sync seller', exact: true }).click();
   await expect.poll(() => state.calls.filter(call => call.kind === 'sync')).toEqual([
-    { kind: 'sync', path: '/api/market-sync/sync-all/seller-1', method: 'POST', params: {} },
+    { kind: 'sync', path: '/api/scraper/scrape/start', method: 'POST', body: { sellerId: 'seller-1', asinIds: [], onlyMissing: false } },
   ]);
   expect(state.calls.some(call => call.path?.includes('/undefined'))).toBe(false);
 });
@@ -551,6 +551,28 @@ test('edit preserves immutable identity, reports failed saves and omits credenti
   await dialog.getByRole('button', { name: 'Save changes', exact: true }).click();
   await expect(dialog).not.toBeVisible();
   expect(state.writes).toHaveLength(2);
+});
+
+test('primary task owner can be selected without removing account manager access', async ({page}) => {
+  const state=await mockWorkspace(page,{principal:{...administrator,permissions:[...permissions,'tasks_view','tasks_manage']}});
+  await page.route('**/api/sellers/seller-1/task-routing-options',route=>route.fulfill({json:{
+    success:true,data:{current:null,options:[
+      {assigneeId:'manager-1',assigneeName:'Meera Chandrasekhar',reviewerId:'supervisor-1',reviewerName:'Direct Supervisor'},
+      {assigneeId:'manager-2',assigneeName:'Rohan Shah',reviewerId:'supervisor-1',reviewerName:'Direct Supervisor'}
+    ]},
+  }}));
+  await openWorkspace(page);
+  await openDetails(page);
+  await details(page).getByRole('button',{name:'Edit seller',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:`Edit seller: ${sellerName(1)}`});
+  const owner=dialog.getByRole('combobox',{name:'Primary task owner and reviewer'});
+  await expect(owner).toBeEnabled();
+  await owner.click();
+  await page.getByText('Meera Chandrasekhar · Supervisor: Direct Supervisor',{exact:true}).click();
+  await dialog.getByRole('button',{name:'Save changes',exact:true}).click();
+  await expect(dialog).not.toBeVisible();
+  expect(state.writes[0].payload.taskRouting).toEqual({assigneeId:'manager-1',reviewerId:'supervisor-1'});
+  expect(state.writes[0].payload).not.toHaveProperty('assignedUserIds');
 });
 
 test('manager directory failure is actionable and cannot silently clear an existing assignment', async ({ page }) => {

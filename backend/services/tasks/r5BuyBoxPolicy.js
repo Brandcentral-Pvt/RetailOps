@@ -19,7 +19,9 @@ function integer(value,label,low,high){
 function hash(value){return createHash('sha256').update(JSON.stringify(value)).digest('hex');}
 function policy(input){
   strict(input,['context','maxObservationAgeMinutes','verificationDelayMinutes','retryIntervalMinutes',
-    'deadlineMinutes','maxAttempts','requiredSuccesses','merchantMappings','fallbackQueue'],'Buy Box policy');
+    'deadlineMinutes','maxAttempts','requiredSuccesses','merchantMappings','fallbackQueue','catalogMonitoring'],'Buy Box policy');
+  const catalogMonitoring=input.catalogMonitoring===true;
+  if(input.catalogMonitoring!==undefined&&!catalogMonitoring)throw invalid('Invalid catalog monitoring mode.');
   if(input.context!==CONTEXT)throw invalid('Only a separately verified Amazon India Featured Offer context is supported.');
   const maxObservationAgeMinutes=integer(input.maxObservationAgeMinutes,'maximum observation age',5,1440);
   const verificationDelayMinutes=integer(input.verificationDelayMinutes,'verification delay',5,1440);
@@ -32,7 +34,7 @@ function policy(input){
   if(deadlineMinutes<=verificationDelayMinutes || (requiredSuccesses>1&&
     deadlineMinutes<verificationDelayMinutes+(requiredSuccesses-1)*retryIntervalMinutes))
     throw invalid('Verification deadline must allow the configured delay and successful observations.');
-  if(!Array.isArray(input.merchantMappings)||!input.merchantMappings.length||input.merchantMappings.length>250)
+  if(!Array.isArray(input.merchantMappings)||(!catalogMonitoring&&!input.merchantMappings.length)||input.merchantMappings.length>250||(catalogMonitoring&&input.merchantMappings.length))
     throw invalid('Map each authorized seller to exact merchant identifiers.');
   const seen=new Set(),mappings=[];
   for(const raw of input.merchantMappings){
@@ -49,7 +51,17 @@ function policy(input){
     throw invalid('Configure a named escalation fallback queue.');
   return Object.freeze({context:CONTEXT,maxObservationAgeMinutes,verificationDelayMinutes,retryIntervalMinutes,
     deadlineMinutes,maxAttempts,requiredSuccesses,merchantMappings:mappings.sort((a,b)=>a.sellerId.localeCompare(b.sellerId)),
-    fallbackQueue:input.fallbackQueue});
+    fallbackQueue:input.fallbackQueue,...(catalogMonitoring?{catalogMonitoring:true}:{})});
+}
+// System-managed operating policy for new catalog-monitoring templates. The
+// approved draft supplies source age; the retry budget is an engineering
+// default, not a workbook SLA or a claim that a live provider exists.
+function managedPolicy(definition){
+  const p=definition?.policy;
+  return policy({context:CONTEXT,maxObservationAgeMinutes:p?.sources?.maxAgeMinutes,
+    verificationDelayMinutes:15,retryIntervalMinutes:30,deadlineMinutes:240,
+    maxAttempts:8,requiredSuccesses:2,merchantMappings:[],
+    fallbackQueue:p?.escalation?.fallbackQueue||'OPERATIONS_ESCALATION',catalogMonitoring:true});
 }
 function action(input){
   strict(input,['itemId','reason','evidenceLevel','disposition','note','caseReference'],'Buy Box action');
@@ -79,7 +91,8 @@ function assess({proof,mapping,asOfUtc,submittedAtUtc,policy:p,expected}){
   // A captured crawler receipt without providerObservedAt or merchant identity
   // MUST NOT be promoted to a verified recovered status.
   const result=(decision,reason)=>({decision,reason,verified:decision==='WON'});
-  if(!proof||proof.trust!=='PROVIDER_ATTESTED'||!proof.adapterKey||!proof.providerRequestId)
+  const direct=proof?.trust==='DIRECT_PAGE_OBSERVATION'&&proof.adapterKey==='R5_AMAZON_IN_PAGE'&&p.catalogMonitoring===true;
+  if(!proof||(!direct&&proof.trust!=='PROVIDER_ATTESTED')||!proof.adapterKey||!proof.providerRequestId)
     return result('UNKNOWN','NO_TRUSTED_PROVIDER_PROOF');
   if(!expected||proof.context!==CONTEXT||proof.marketplace!==expected.marketplace
     ||proof.sellerId!==expected.sellerId||proof.catalogId!==expected.catalogId
@@ -91,7 +104,7 @@ function assess({proof,mapping,asOfUtc,submittedAtUtc,policy:p,expected}){
     ||started<submitted||observed>received||received>now+1000||observed>now
     ||now-observed>p.maxObservationAgeMinutes*60000)
     return result('UNKNOWN','STALE_OR_UNVERIFIED_OBSERVATION_TIME');
-  if(proof.kind==='NO_FEATURED_OFFER'&&proof.winnerMerchantId==null)
+  if(!direct&&proof.kind==='NO_FEATURED_OFFER'&&proof.winnerMerchantId==null)
     return result('NO_FEATURED_OFFER','FRESH_EXPLICIT_NO_FEATURED_OFFER');
   if(proof.kind!=='MARKED_WINNER'||!merchant(proof.winnerMerchantId))
     return result('UNKNOWN','MISSING_EXPLICIT_WINNER_OR_MERCHANT');
@@ -101,4 +114,4 @@ function assess({proof,mapping,asOfUtc,submittedAtUtc,policy:p,expected}){
     ?result('WON','PINNED_MERCHANT_EXACT_MATCH')
     :result('LOST','DIFFERENT_VALIDATED_MERCHANT');
 }
-module.exports={CONTEXT,CAUSES,DISPOSITIONS,EVIDENCE_LEVELS,STATES,policy,action,assess,hash,timestamp};
+module.exports={CONTEXT,CAUSES,DISPOSITIONS,EVIDENCE_LEVELS,STATES,policy,managedPolicy,action,assess,hash,timestamp};

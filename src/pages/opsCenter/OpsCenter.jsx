@@ -7,6 +7,7 @@ import { useDateRange } from '../../contexts/DateRangeContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { dashboardPrincipal,canDashboardPermission } from '../../utils/dashboardScope.mjs';
 import { useDashboardData } from '../../hooks/useDashboardData';
+import { describeGlobalScrape } from '../../components/asins/asinSyncAdmission.mjs';
 import { marketSyncApi } from '../../services/api';
 import { Panel, MiniState, useNow } from './primitives';
 import {
@@ -95,7 +96,7 @@ const ScopedOpsCenter = () => {
         if (entry) setFocus(entry[0]);
     }, [chartMode]);
 
-    // ── Sync (real ingestion, not just a reload) ────────────────────────
+    // ── Catalog scrape admission ────────────────────────
     const [syncing, setSyncing] = useState(false);
     const [refreshing,setRefreshing]=useState(false);
     const handleRefresh=useCallback(async()=>{
@@ -108,11 +109,10 @@ const ScopedOpsCenter = () => {
         if (syncing) return;
         setSyncing(true);
         try {
-            const response=await marketSyncApi.ingestAllResults();
-            if(response?.success===false)throw Error(response.error||'Sync request failed');
-            message.success('Sync requested. Check the live pipeline for progress.');
+            const result = describeGlobalScrape(await marketSyncApi.syncAll());
+            message[result.warning ? 'warning' : 'info'](result.message);
             await refresh();
-        } catch(error) {
+        } catch {
             message.error('Could not confirm the sync request. Check the pipeline before retrying.');
         } finally {
             setSyncing(false);

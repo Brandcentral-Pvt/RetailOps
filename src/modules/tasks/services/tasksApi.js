@@ -1,4 +1,4 @@
-import {workspacePath,responsePayload} from './workspaceTransport.mjs';
+import {workspacePath,responsePayload,withReadDeadline} from './workspaceTransport.mjs';
 const API_BASE = import.meta.env?.VITE_API_URL || '/api';
 
 const authHeaders = () => {
@@ -6,20 +6,19 @@ const authHeaders = () => {
   return token ? { Authorization: `Bearer ${token}` } : {};
 };
 
-async function call(path, { method = 'GET', body, signal } = {}) {
-  const res = await fetch(`${API_BASE}${workspacePath(path)}`, {
-    method,
-    cache: 'no-store',
-    headers: {
-      ...(body ? { 'Content-Type': 'application/json' } : {}),
-      ...authHeaders(),
-    },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-    ...(signal ? { signal } : {}),
-  });
-  let payload;
-  try { payload = await res.json(); } catch { payload = null; }
-  return responsePayload(path,res,payload);
+async function call(path, { method = 'GET', body, signal, readTimeoutMs } = {}) {
+  const request=async scopedSignal=>{
+    const res = await fetch(`${API_BASE}${workspacePath(path)}`, {
+      method,cache:'no-store',
+      headers:{...(body?{'Content-Type':'application/json'}:{}),...authHeaders()},
+      ...(body?{body:JSON.stringify(body)}:{}),
+      ...(scopedSignal?{signal:scopedSignal}:{}),
+    });
+    let payload;
+    try{payload=await res.json();}catch(err){if(scopedSignal?.aborted)throw scopedSignal.reason||err;payload=null;}
+    return responsePayload(path,res,payload);
+  };
+  return method==='GET'&&readTimeoutMs?withReadDeadline(request,{signal,timeoutMs:readTimeoutMs}):request(signal);
 }
 
 async function callForm(path, formData, { signal } = {}) {
@@ -78,6 +77,21 @@ function uploadWithProgress(path,form,{signal,onProgress}={}){
 }
 const query = params => new URLSearchParams(Object.entries(params || {}).filter(([, value]) => value !== undefined && value !== null && value !== '')).toString();
 const withQuery = (path, params) => { const q = query(params); return q ? `${path}?${q}` : path; };
+export function affectedExportBlob(file) {
+  if (typeof file?.fileName === 'string' && file.fileName) {
+    if (file.format === 'json' && Array.isArray(file.data)) {
+      return new Blob([JSON.stringify(file.data, null, 2)], { type: 'application/json;charset=utf-8' });
+    }
+    if (file.format === 'csv' && typeof file.data === 'string') {
+      return new Blob(['\uFEFF', file.data], { type: 'text/csv;charset=utf-8' });
+    }
+    if (file.format === 'xlsx' && file.encoding === 'base64' && typeof file.data === 'string') {
+      const bytes = Uint8Array.from(atob(file.data), c => c.charCodeAt(0));
+      return new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    }
+  }
+  throw new Error('The affected ASIN export did not contain a valid file.');
+}
 const corePath = '/tasks-workspace/core';
 const canonicalVersionPath = (templateId, versionId) => `${corePath}/templates/${encodeURIComponent(templateId)}/versions/${encodeURIComponent(versionId)}`;
 function importForm(file, fields = {}) {
@@ -89,10 +103,11 @@ function importForm(file, fields = {}) {
   return form;
 }
 const tasksApi = {
-  r27Overview: (filters={},options={})=>call(withQuery('/tasks-workspace/r27/overview',filters),options),
+  r27Overview: (filters={},options={})=>call(withQuery('/tasks-workspace/r27/overview',filters),{...options,readTimeoutMs:25000}),
   r27Export: (filters={},options={})=>call(withQuery('/tasks-workspace/r27/export',filters),options),
-  r26Alerts: (filters={},options={})=>call(withQuery('/tasks-workspace/r26/alerts',filters),options),
+  r26Alerts: (filters={},options={})=>call(withQuery('/tasks-workspace/r26/alerts',filters),{...options,readTimeoutMs:25000}),
   r26Read: (id,body)=>call('/tasks-workspace/r26/alerts/'+encodeURIComponent(id)+'/read',{method:'POST',body}),
+  taskInventory: (id,params,options={}) => call(withQuery('/inventory/task-context/'+encodeURIComponent(id),params),options),
   taskDetail: (id,mode='employee',options={}) => call(withQuery('/tasks-workspace/detail/tasks/'+encodeURIComponent(id),{mode}),options),
   taskEvidence: (id,mode='employee',options={}) => call(withQuery('/tasks-workspace/detail/tasks/'+encodeURIComponent(id)+'/evidence',{mode}),options),
   uploadTaskEvidence: (id,file,fields,options={}) => uploadWithProgress('/tasks-workspace/detail/tasks/'+encodeURIComponent(id)+'/evidence',importForm(file,fields),options),
@@ -109,8 +124,10 @@ const tasksApi = {
   r23Routing: (sellerIds,versionId=null,options={}) => {const {teamId,...request}=options;return call(withQuery('/tasks-workspace/r23/routing',{...(sellerIds.length?{sellerIds:sellerIds.join(',')}:{}),...(versionId?{versionId}:{}),...(teamId?{teamId}:{})}),request);},
   r23Create: body => call('/tasks-workspace/r23/create',{method:'POST',body}),
   r18Status: (options={}) => call('/tasks-workspace/r18/schedules/status',options),
+  r18FailureAction: (planId,runId,sellerId,body,options={}) => call('/tasks-workspace/r18/schedules/plans/'+encodeURIComponent(planId)+'/failures/'+encodeURIComponent(runId)+'/'+encodeURIComponent(sellerId)+'/actions',{...options,method:'POST',body}),
+  r18Failures: (filters={},options={}) => call(withQuery('/tasks-workspace/r18/schedules/failures',filters),options),
   r18Plans: (filters={},options={}) => call(withQuery('/tasks-workspace/r18/schedules/plans',filters),options),
-  r18Detail: (id,options={}) => call('/tasks-workspace/r18/schedules/plans/'+encodeURIComponent(id),options),
+  r18Detail: (id,options={}) => {const {page,limit,runId,workPage,workState,...request}=options;return call(withQuery('/tasks-workspace/r18/schedules/plans/'+encodeURIComponent(id),{...(page!==undefined&&{page}),...(limit!==undefined&&{limit}),...(runId!==undefined&&{runId}),...(workPage!==undefined&&{workPage}),...(workState!==undefined&&{workState})}),request);},
   r18Preview: (input,options={}) => call('/tasks-workspace/r18/schedules/plans/preview',{...options,method:'POST',body:{input}}),
   r18Create: body => call('/tasks-workspace/r18/schedules/plans',{method:'POST',body}),
   r18Stop: (id,body) => call('/tasks-workspace/r18/schedules/plans/'+encodeURIComponent(id)+'/stop',{method:'POST',body}),
@@ -121,8 +138,8 @@ const tasksApi = {
   r15Status: (options={}) => call('/pems/r15/cutover/status',options),
   r15Archive: (filters={},options={}) => call(withQuery('/pems/r15/cutover/archive',filters),options),
   // R14 canonical workload, action queue and release readiness.
-  r14Status: (options={}) => call('/tasks-workspace/r14/operations/status',options),
-  r14Overview: (filters={},options={}) => call(withQuery('/tasks-workspace/r14/operations/overview',filters),options),
+  r14Status: (options={}) => call('/tasks-workspace/r14/operations/status',{...options,readTimeoutMs:20000}),
+  r14Overview: (filters={},options={}) => call(withQuery('/tasks-workspace/r14/operations/overview',filters),{...options,readTimeoutMs:25000}),
   r14Export: (filters={},options={}) => call(withQuery('/tasks-workspace/r14/operations/export',filters),options),
   // R13 DLY-0012 report variants, wallet evidence and approved share packages.
   r13Status: (options={}) => call('/tasks-workspace/r13/reports/status',options),
@@ -310,7 +327,10 @@ const tasksApi = {
     call(withQuery('/pems/r6/oos/tasks/'+encodeURIComponent(taskId)+'/continuity',filters),options),
   r5Status: (options={}) => call('/tasks-workspace/r5/buy-box/status', options),
   r5Tasks: (mode='employee',page=1,limit=25) => call(withQuery('/tasks-workspace/r5/buy-box/tasks',{mode,page,limit})),
-  r5Task: (taskId,filters={}) => call(withQuery('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId),filters)),
+  r5Task: (taskId,filters={},options={}) => call(withQuery('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId),filters),options),
+  r5Export: (taskId,body,options={}) => call('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/export',{...options,method:'POST',body}),
+  r5ExportWorkspace: (taskId,filters={},options={}) => callDownload(withQuery('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/export',filters),options),
+  r5BulkUpdate: (taskId,formData,options={}) => callForm('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/bulk-update',formData,options),
   r5ItemHistory: (taskId,itemId) => call('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/items/'+encodeURIComponent(itemId)),
   r5Policy: versionId => call('/tasks-workspace/r5/buy-box/templates/'+encodeURIComponent(versionId)+'/policy'),
   r5Publish: (versionId,body) => call('/tasks-workspace/r5/buy-box/templates/'+encodeURIComponent(versionId)+'/publish',{method:'POST',body}),
@@ -320,7 +340,7 @@ const tasksApi = {
   r5Review: (taskId,body) => call('/tasks-workspace/r5/buy-box/tasks/'+encodeURIComponent(taskId)+'/reviews',{method:'POST',body}),
   r4Status: (options = {}) => call('/tasks-workspace/r4/status', options),
   r4Tasks: (mode = 'employee', page = 1, limit = 25) => call(withQuery('/tasks-workspace/r4/tasks', { mode, page, limit })),
-  r4Task: taskId => call('/tasks-workspace/r4/tasks/' + encodeURIComponent(taskId)),
+  r4Task: (taskId,options={}) => call('/tasks-workspace/r4/tasks/' + encodeURIComponent(taskId),options),
   r4Publish: (templateId, versionId, body) => call('/tasks-workspace/r4/templates/' + encodeURIComponent(templateId) + '/versions/' + encodeURIComponent(versionId) + '/publish', { method: 'POST', body }),
   r4Assign: body => call('/tasks-workspace/r4/assignments', { method: 'POST', body }),
   r4Command: (taskId, body) => call('/tasks-workspace/r4/tasks/' + encodeURIComponent(taskId) + '/commands', { method: 'POST', body }),

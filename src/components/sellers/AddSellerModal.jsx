@@ -12,6 +12,7 @@ const MARKET_OPTIONS = [
 ];
 const managerId = manager => typeof manager === 'string' ? manager : manager?._id || manager?.id;
 const managerName = manager => [manager.firstName, manager.lastName].filter(Boolean).join(' ') || 'Assigned manager';
+const routeKey = pair => JSON.stringify([pair.assigneeId,pair.reviewerId]);
 const normaliseMarket = value => ['amazon', 'amazon india', 'amazon_in', 'amazon-in'].includes(String(value).trim().toLowerCase()) ? 'amazon.in' : String(value || '').trim().toLowerCase();
 
 function SellerForm({ onClose, onSave, isGlobalUser, initialData }) {
@@ -20,6 +21,10 @@ function SellerForm({ onClose, onSave, isGlobalUser, initialData }) {
   const [confirm, contextHolder] = Modal.useModal();
   const [options, setOptions] = useState({ loading: true, error: null, managers: [] });
   const [optionsAttempt, setOptionsAttempt] = useState(0);
+  const [routingAttempt,setRoutingAttempt] = useState(0);
+  const [taskRoutes,setTaskRoutes] = useState({loading:true,error:null,options:[],current:null});
+  const [selectedRoute,setSelectedRoute] = useState(null);
+  const [routeDirty,setRouteDirty] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState(null);
   const saving = useRef(false);
@@ -27,6 +32,7 @@ function SellerForm({ onClose, onSave, isGlobalUser, initialData }) {
   const isEdit = Boolean(initialData);
   const grants = user?.permissions || [];
   const hasMarketGrant = MARKET_OPTIONS.some(item => grants.includes(item.permission));
+  const canSetTaskOwner = isEdit && isGlobalUser && (grants.includes('tasks_manage') || grants.includes('*'));
   const marketplaceOptions = MARKET_OPTIONS.filter(item => !hasMarketGrant || grants.includes('*') || grants.includes(item.permission));
   const initialManagers = initialData?.managers || initialData?.assignedUserIds || [];
   const initialValues = {
@@ -55,6 +61,30 @@ function SellerForm({ onClose, onSave, isGlobalUser, initialData }) {
     return () => controller.abort();
   }, [optionsAttempt]);
 
+  useEffect(() => {
+    if (!canSetTaskOwner) return;
+    const controller = new AbortController();
+    sellerApi.getTaskOwnerOptions(initialData._id, {signal:controller.signal}).then(result=>{
+      if(controller.signal.aborted)return;
+      if(!result?.success || !Array.isArray(result.data?.options))throw new Error('Task owner choices are unavailable.');
+      setTaskRoutes({loading:false,error:null,options:result.data.options,current:result.data.current||null});
+      setSelectedRoute(result.data.current ? routeKey(result.data.current) : null);
+      setRouteDirty(false);
+    }).catch(error=>{
+      if(!controller.signal.aborted)setTaskRoutes({loading:false,error:error.message||'Could not load task owner choices.',options:[],current:null});
+    });
+    return ()=>controller.abort();
+  },[canSetTaskOwner,initialData?._id,routingAttempt]);
+
+  const taskRouteChoices = useMemo(()=>{
+    const mapped = taskRoutes.options.map(pair=>({
+      value:routeKey(pair),
+      label:`${pair.assigneeName?.trim()||pair.assigneeId} · Supervisor: ${pair.reviewerName?.trim()||pair.reviewerId}`,
+    }));
+    if(taskRoutes.current&&!mapped.some(item=>item.value===routeKey(taskRoutes.current)))
+      mapped.unshift({value:routeKey(taskRoutes.current),label:'Previous owner or supervisor mapping is no longer valid',disabled:true});
+    return mapped;
+  },[taskRoutes]);
   const managerOptions = useMemo(() => {
     const choices = new Map(options.managers.map(manager => [managerId(manager), { value: managerId(manager), label: managerName(manager) }]));
     for (const manager of initialData?.managers || []) {
@@ -66,7 +96,7 @@ function SellerForm({ onClose, onSave, isGlobalUser, initialData }) {
 
   function requestClose() {
     if (saving.current) return;
-    if (!form.isFieldsTouched()) return onClose();
+    if (!form.isFieldsTouched() && !routeDirty) return onClose();
     confirm.confirm({
       zIndex: 1080, rootClassName: styles.catalogSubdialog,
       title: 'Discard unsaved changes?',
@@ -96,6 +126,12 @@ function SellerForm({ onClose, onSave, isGlobalUser, initialData }) {
         payload.sellerId = values.sellerId.trim();
       }
       if (isGlobalUser && (!isEdit || assignmentsChanged) && !options.loading && !options.error) payload.assignedUserIds = values.assignedUserIds || [];
+      if (routeDirty) {
+        if (taskRoutes.loading || taskRoutes.error) throw new Error('Reload task owner options before saving the task assignment.');
+        const pair=taskRoutes.options.find(item=>routeKey(item)===selectedRoute);
+        if(selectedRoute&&!pair)throw new Error('Select a currently assigned employee and supervisor.');
+        payload.taskRouting=pair?{assigneeId:pair.assigneeId,reviewerId:pair.reviewerId}:null;
+      }
       setSubmitting(true);
       await onSave(payload);
     } catch (error) {
@@ -148,6 +184,20 @@ function SellerForm({ onClose, onSave, isGlobalUser, initialData }) {
               <Form.Item name="assignedUserIds" label="Account managers" extra="Choose the managers responsible for this storefront.">
                 <Select aria-label="Account managers" mode="multiple" options={managerOptions} optionFilterProp="label" showSearch maxTagCount="responsive" loading={options.loading} disabled={submitting || options.loading || Boolean(options.error)} placeholder={options.loading ? 'Loading account managers...' : 'No managers assigned'} />
               </Form.Item>
+              {canSetTaskOwner && <>
+                {taskRoutes.error && <Alert role="alert" type="warning" showIcon title="Task owner options unavailable"
+                  description="Other seller changes can be saved. Retry before changing task ownership."
+                  action={<Button size="small" onClick={()=>{setTaskRoutes(old=>({...old,loading:true,error:null}));setRoutingAttempt(value=>value+1);}}>Retry</Button>}/>}
+                <Form.Item label="Primary task owner and reviewer"
+                  extra="Choose one employee responsible for all brands under this seller and their direct supervisor. This does not remove anyone else's seller access. Rule preview checks their current permissions and availability.">
+                  <Select aria-label="Primary task owner and reviewer" showSearch allowClear optionFilterProp="label"
+                    value={selectedRoute} onChange={value=>{setSelectedRoute(value??null);setRouteDirty(true);}}
+                    loading={taskRoutes.loading} disabled={taskRoutes.loading||Boolean(taskRoutes.error)}
+                    options={taskRouteChoices} placeholder={taskRoutes.loading?'Loading task ownership...':'Select one employee and supervisor'}/>
+                </Form.Item>
+                {!taskRoutes.loading&&!taskRoutes.error&&taskRoutes.options.length===0 &&
+                  <p className={styles.fieldHint}>No direct employee and supervisor combination exists. Check seller access and supervisor mapping in User Management.</p>}
+              </>}
             </>}
           </section>
           <section className={styles.statusSection}>

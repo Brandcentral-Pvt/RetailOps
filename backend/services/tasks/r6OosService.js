@@ -1,8 +1,11 @@
 'use strict';
+const {openIncidentCatalog}=require('./r6AssignmentSources');
+const monitoring=require('./r6RoutineMonitoring');
 const routingPolicy=require('./r25RoutingPolicy');
 const r25Scope=require('./r25Scope');
 const {requireSharedMinimum}=require('./evidenceStorage');
-const {assertAssignmentRouting}=require('./assignmentRouting');
+const {assertAssignmentRouting,assertCurrentOwner}=require('./assignmentRouting');
+const {exactCandidates}=require('./ruleTaskScope');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
 
 // R6.2 DLY-004: canonical manual admission, employee investigation and review.
@@ -117,6 +120,8 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
     const row=(await tx.request().input('task',sql.VarChar(50),contracts.id(taskId)).query(
       "SELECT i.Id,i.TemplateId,i.Title,i.Status,i.ReviewStatus,i.AssignedTo,i.ReviewerId,"+
       "i.ReplacementRevision,i.ReplacementVersionId,i.DueDate,i.Priority,"+
+      "JSON_VALUE(i.ViewDefinitionSnapshot,'$.oosMonitoringMode') monitoringMode,"+
+      "JSON_VALUE(i.ViewDefinitionSnapshot,'$.ruleScope') ruleScope,"+
       "p.ConfigJson,p.ConfigHash FROM dbo.PemsTaskInstances i WITH(UPDLOCK,HOLDLOCK) "+
       "JOIN dbo.PemsR6OosPolicies p ON p.VersionId=i.ReplacementVersionId WHERE i.Id=@task"
     )).recordset[0];
@@ -133,6 +138,7 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
     if(mode==='review'&&(user.Id!==row.ReviewerId||user.Id===row.AssignedTo))throw forbidden();
     assertTask(user,row,sellers,mode,dependencies);
     if(mode==='execute')access.assertPortfolio(user,sellers,{active:true});
+    if(row.ruleScope==='true'&&(mode!=='view'||!(security.globalUser(user)&&grant(user,'tasks_manage'))))await assertCurrentOwner(tx,sql,row.AssignedTo,sellers);
     return {user,row,sellers};
   }
   async function advance(tx,row,actorId,to,action,details={}){
@@ -238,102 +244,8 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
       return {versionId:v.Id,templateId:v.TemplateId,status:v.Status,config,hash:record.ConfigHash};
     });
   }
-  async function assign({actorId,requestId,expectedRevision,versionId,assigneeId,reviewerId,sellerIds,dueAtUtc}, scheduled=null){
-    assertAdmissionContext(scheduled,requestId);
-    const cmd=contracts.command({requestId,expectedRevision});
-    if(expectedRevision!==0)throw conflict('New OOS assignments begin at revision zero.');
-    versionId=contracts.id(versionId);assigneeId=contracts.id(assigneeId);
-    reviewerId=contracts.id(reviewerId);sellerIds=validSellers(sellerIds);
-    const utc=contracts.utc(dueAtUtc);
-    if(new Date(utc)<=new Date())throw invalid('OOS task due time must be in the future.');
-    if(assigneeId===reviewerId)throw invalid('Employee and independent reviewer must differ.');
-    return transaction('admit',async tx=>{
-      const manager=await access.administrator(tx,actorId);
-      const {v,definition:d}=await version(tx,versionId,true);
-      if(v.Status!=='PUBLISHED'||v.IsActive||v.AutoAssign||v.RetiredAt)
-        throw conflict('Only published inactive R6 OOS policies can assign work.');
-      if(!routingPolicy.matches(d.policy,assigneeId,reviewerId))
-        throw conflict('Executor/reviewer differs from published OOS policy.');
-      const pinnedPolicy=(await tx.request().input('id',sql.VarChar(50),v.Id).query(
-        "SELECT ConfigJson,ConfigHash FROM dbo.PemsR6OosPolicies WHERE VersionId=@id"
-      )).recordset[0];
-      if(!pinnedPolicy)throw conflict('R6 OOS source policy was not published.');
-      const config=source.policy(JSON.parse(pinnedPolicy.ConfigJson));
-      if(source.hash(config)!==pinnedPolicy.ConfigHash)throw conflict('OOS source policy hash changed.');
-      const receipt=await db.receipt(tx,'R6_ASSIGN',v.TemplateId,manager.Id,cmd,
-        {versionId,assigneeId,reviewerId,sellerIds,dueAtUtc:utc});
-      const assignee=await current(tx,assigneeId),reviewer=await current(tx,reviewerId);
-      assertCapability(assignee,'tasks_execute');assertCapability(reviewer,'tasks_approve');
-      const sellers=(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(sellerIds)).query(
-        "SELECT s.Id,s.Name,s.Marketplace,s.IsActive FROM dbo.Sellers s "+
-        "JOIN OPENJSON(@ids) j ON j.value=s.Id ORDER BY s.Id"
-      )).recordset;
-      if(sellers.length!==sellerIds.length||
-        sellers.some(s=>!s.IsActive||security.market(s.Marketplace)!==config.marketplace))
-        throw forbidden();
-      for(const who of [manager,assignee,reviewer])access.assertPortfolio(who,sellers,{active:true});
-      await assertAssignmentRouting(tx,sql,assigneeId,reviewerId,sellerIds);
-      if(receipt.replay)return receipt.replay;
-      // Only actual existing open OOS incidents may create an affected-item task.
-      // Never fabricate OOS from UNKNOWN or invent a duplicate incident.
-      const catalog=(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(sellerIds))
-        .input('market',sql.VarChar(50),config.marketplace).query(
-        "SELECT old.Id incidentId,a.Id catalogId,a.SellerId sellerId,"+
-        "a.AsinCode asin,a.Brand brand,s.Marketplace marketplace "+
-        "FROM dbo.OosIncidents old WITH(HOLDLOCK) "+
-        "JOIN dbo.Sellers s ON s.Id=old.SellerId AND s.Marketplace=old.Channel "+
-        "JOIN dbo.Asins a ON a.SellerId=old.SellerId AND a.AsinCode=old.AsinCode "+
-        "JOIN OPENJSON(@ids) j ON j.value=a.SellerId "+
-        "WHERE old.Status='OPEN' AND old.EpisodeKey='ongoing' AND old.Channel=@market "+
-        "AND a.Status='Active' AND ISNULL(a.SellerPauseOwned,0)=0 "+
-        "AND NOT EXISTS(SELECT 1 FROM dbo.PemsR6OosItems existing "+
-        "JOIN dbo.PemsTaskInstances active ON active.Id=existing.TaskInstanceId "+
-        "WHERE existing.LegacyIncidentId=old.Id "+
-        "AND active.Status IN('ASSIGNED','ACCEPTED','IN_PROGRESS','SUBMITTED','UNDER_REVIEW','REWORK')) "+
-        "AND LEN(a.AsinCode)=10 AND a.AsinCode NOT LIKE '%[^A-Z0-9]%' "+
-        "ORDER BY a.SellerId,a.Id,old.Id"
-      )).recordset;
-      if(!catalog.length)throw invalid('No verified existing open OOS incidents in the selected scope.');
-      if(catalog.length>200)throw invalid('More than 200 open OOS items. Split into bounded assignments.');
-      if(new Set(catalog.map(c=>c.incidentId)).size!==catalog.length)
-        throw conflict('Ambiguous catalog mapping for an open OOS incident. Reconcile catalog first.');
-      if(sellerIds.some(id=>!catalog.some(item=>item.sellerId===id)))
-        throw invalid('Every selected seller needs an existing open OOS incident.');
-      const taskId=generateId(),now=scheduled?new Date(scheduled.atUtc):new Date();
-      const view=JSON.stringify({r4Renderer:'OOS_REPLENISHMENT_V1',schemaVersion:1,
-        versionId:v.Id,profileKey:'OOS_REPLENISHMENT',sourcePolicyHash:pinnedPolicy.ConfigHash});
-      await tx.request().input('tid',sql.VarChar(50),v.TemplateId)
-        .input('version',sql.VarChar(50),v.Id).input('actor',sql.VarChar(50),manager.Id).query(
-        "INSERT dbo.PemsR4AdmissionGrants(TransactionId,TemplateId,VersionId,GrantedBy) "+
-        "VALUES(CURRENT_TRANSACTION_ID(),@tid,@version,@actor)"
-      );
-      await tx.request().input('id',sql.VarChar(50),taskId).input('code',sql.VarChar(30),'TASK-'+taskId)
-        .input('template',sql.VarChar(50),v.TemplateId)
-        .input('seller',sql.VarChar(50),sellers.length===1?sellers[0].Id:null)
-        .input('sellerName',sql.NVarChar(200),sellers.length===1?sellers[0].Name:sellers.length+' sellers')
-        .input('worker',sql.VarChar(50),assigneeId).input('reviewer',sql.VarChar(50),reviewerId)
-        .input('due',sql.DateTime2(3),new Date(utc)).input('now',sql.DateTime2(3),now)
-        .input('version',sql.VarChar(50),v.Id).input('view',sql.NVarChar(sql.MAX),view).query(
-        "INSERT dbo.PemsTaskInstances(Id,InstanceCode,TemplateId,SellerId,SellerName,AssignedTo,ReviewerId,"+
-        "Status,ReviewStatus,Frequency,Title,Description,Priority,DueDate,ViewDefinitionSnapshot,"+
-        "ReplacementVersionId,ReplacementOccurrenceUtc,ReplacementOriginalAssigneeId) "+
-        "VALUES(@id,@code,@template,@seller,@sellerName,@worker,@reviewer,'DRAFT','NOT_REVIEWED','ONE_TIME',"+
-        "N'OOS Monitoring & Replenishment',N'Legacy incident investigation; no automatic recovery claim',"+
-        "'P1',@due,@view,@version,@now,@worker)"
-      );
-      await grantWrite(tx,sql,taskId);
-      for(let idx=0;idx<sellers.length;idx++){
-        const seller=sellers[idx];
-        await tx.request().input('id',sql.VarChar(50),generateId())
-          .input('task',sql.VarChar(50),taskId)
-          .input('seller',sql.VarChar(50),seller.Id)
-          .input('name',sql.NVarChar(200),seller.Name)
-          .input('order',sql.Int,idx)
-          .input('market',sql.VarChar(50),config.marketplace).query(
-          "INSERT dbo.PemsTaskBrands(Id,TaskInstanceId,SellerId,SellerName,SortOrder,MarketplaceSnapshot) "+
-          "VALUES(@id,@task,@seller,@name,@order,@market)"
-        );
-      }
+  async function pinCatalog(tx,taskId,catalog){
+    if(!catalog.length)return;
       const inserted=(await tx.request()
         .input('task',sql.VarChar(50),taskId)
         .input('catalog',sql.NVarChar(sql.MAX),JSON.stringify(catalog)).query(
@@ -357,6 +269,105 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
       )).recordset[0];
       if(Number(inserted?.n)!==catalog.length)
         throw conflict('Exact open OOS incident binding changed during assignment.');
+  }
+  async function captureRoutine(tx,row,sellers){
+    const ids=sellers.map(s=>s.Id).sort();
+    const existing=(await tx.request().input('task',sql.VarChar(50),row.Id).query(
+      "SELECT CatalogId catalogId FROM dbo.PemsR6OosItems WHERE TaskInstanceId=@task"
+    )).recordset;
+    // Initial start binds eligible incidents. Rework may add newly opened
+    // cases, but never rebinds a previously pinned catalog identity.
+    const pinned=new Set(existing.map(x=>x.catalogId));
+    const catalog=(await openIncidentCatalog(tx,sql,ids,row.config.marketplace,201)).filter(x=>!pinned.has(x.catalogId));
+    monitoring.validatePins(catalog,existing.length);
+    await pinCatalog(tx,row.Id,catalog);
+    return monitoring.capture(tx,sql,row.Id,ids,row.config);
+  }
+  async function assign({actorId,requestId,expectedRevision,versionId,assigneeId,reviewerId,sellerIds,dueAtUtc,onlyAffected=false}, scheduled=null){
+    assertAdmissionContext(scheduled,requestId,sellerIds);
+    if(onlyAffected!==false&&(onlyAffected!==true||!scheduled||(scheduled.kind!==undefined&&scheduled.kind!=='PORTFOLIO')))
+      throw invalid('Affected-only admission requires an approved internal schedule.');
+    const rulePins=scheduled?.kind==='RULE'?scheduled.catalog:null;
+    const affected=onlyAffected||Boolean(rulePins);
+    const cmd=contracts.command({requestId,expectedRevision});
+    if(expectedRevision!==0)throw conflict('New OOS assignments begin at revision zero.');
+    versionId=contracts.id(versionId);assigneeId=contracts.id(assigneeId);
+    reviewerId=contracts.id(reviewerId);sellerIds=validSellers(sellerIds);
+    const utc=contracts.utc(dueAtUtc);
+    if(new Date(utc)<=new Date())throw invalid('OOS task due time must be in the future.');
+    if(assigneeId===reviewerId)throw invalid('Employee and independent reviewer must differ.');
+    return transaction('admit',async tx=>{
+      const manager=await access.administrator(tx,actorId);
+      const {v,definition:d}=await version(tx,versionId,true);
+      if(v.Status!=='PUBLISHED'||v.IsActive||v.AutoAssign||v.RetiredAt)
+        throw conflict('Only published inactive R6 OOS policies can assign work.');
+      if(!routingPolicy.matches(d.policy,assigneeId,reviewerId))
+        throw conflict('Executor/reviewer differs from published OOS policy.');
+      const pinnedPolicy=(await tx.request().input('id',sql.VarChar(50),v.Id).query(
+        "SELECT ConfigJson,ConfigHash FROM dbo.PemsR6OosPolicies WHERE VersionId=@id"
+      )).recordset[0];
+      if(!pinnedPolicy)throw conflict('R6 OOS source policy was not published.');
+      const config=source.policy(JSON.parse(pinnedPolicy.ConfigJson));
+      if(source.hash(config)!==pinnedPolicy.ConfigHash)throw conflict('OOS source policy hash changed.');
+      if(rulePins&&config.marketplace!=='amazon.in')throw forbidden();
+      const receipt=await db.receipt(tx,'R6_ASSIGN',v.TemplateId,manager.Id,cmd,
+        {versionId,assigneeId,reviewerId,sellerIds,dueAtUtc:utc,...(onlyAffected?{onlyAffected:true}:{}),...(rulePins&&{rulePins})});
+      const assignee=await current(tx,assigneeId),reviewer=await current(tx,reviewerId);
+      assertCapability(assignee,'tasks_execute');assertCapability(reviewer,'tasks_approve');
+      const sellers=(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(sellerIds)).query(
+        "SELECT s.Id,s.Name,s.Marketplace,s.IsActive FROM dbo.Sellers s "+
+        "JOIN OPENJSON(@ids) j ON j.value=s.Id ORDER BY s.Id"
+      )).recordset;
+      if(sellers.length!==sellerIds.length||
+        sellers.some(s=>!s.IsActive||security.market(s.Marketplace)!==config.marketplace))
+        throw forbidden();
+      for(const who of [manager,assignee,reviewer])access.assertPortfolio(who,sellers,{active:true});
+      await assertAssignmentRouting(tx,sql,assigneeId,reviewerId,sellerIds);
+      if(receipt.replay)return receipt.replay;
+      // Routine monitoring is assigned before examining inventory. Only the
+      // approved affected-only scheduler requires a nonempty incident scope.
+      const catalog=affected?await openIncidentCatalog(tx,sql,sellerIds,config.marketplace,201,rulePins):[];
+      if(rulePins)exactCandidates(rulePins,catalog);
+      if(affected&&(!catalog.length||sellerIds.some(id=>!catalog.some(item=>item.sellerId===id))))
+        throw invalid('No eligible unassigned open OOS incidents in every selected recovery seller.');
+      monitoring.validatePins(catalog);
+      const taskId=generateId(),now=scheduled?new Date(scheduled.atUtc):new Date();
+      const view=JSON.stringify({r4Renderer:'OOS_REPLENISHMENT_V1',schemaVersion:1,
+        versionId:v.Id,profileKey:'OOS_REPLENISHMENT',sourcePolicyHash:pinnedPolicy.ConfigHash,
+        oosMonitoringMode:affected?'AFFECTED_ONLY':'ROUTINE',...(rulePins&&{ruleScope:true}),...(scheduled?.employeeGrouped&&{employeeGrouped:true})});
+      await tx.request().input('tid',sql.VarChar(50),v.TemplateId)
+        .input('version',sql.VarChar(50),v.Id).input('actor',sql.VarChar(50),manager.Id).query(
+        "INSERT dbo.PemsR4AdmissionGrants(TransactionId,TemplateId,VersionId,GrantedBy) "+
+        "VALUES(CURRENT_TRANSACTION_ID(),@tid,@version,@actor)"
+      );
+      await tx.request().input('id',sql.VarChar(50),taskId).input('code',sql.VarChar(30),'TASK-'+taskId)
+        .input('template',sql.VarChar(50),v.TemplateId)
+        .input('seller',sql.VarChar(50),sellers.length===1?sellers[0].Id:null)
+        .input('sellerName',sql.NVarChar(200),sellers.length===1?sellers[0].Name:sellers.length+' sellers')
+        .input('worker',sql.VarChar(50),assigneeId).input('reviewer',sql.VarChar(50),reviewerId)
+        .input('due',sql.DateTime2(3),new Date(utc)).input('now',sql.DateTime2(3),now)
+        .input('version',sql.VarChar(50),v.Id).input('view',sql.NVarChar(sql.MAX),view).query(
+        "INSERT dbo.PemsTaskInstances(Id,InstanceCode,TemplateId,SellerId,SellerName,AssignedTo,ReviewerId,"+
+        "Status,ReviewStatus,Frequency,Title,Description,Priority,DueDate,ViewDefinitionSnapshot,"+
+        "ReplacementVersionId,ReplacementOccurrenceUtc,ReplacementOriginalAssigneeId) "+
+        "VALUES(@id,@code,@template,@seller,@sellerName,@worker,@reviewer,'DRAFT','NOT_REVIEWED','ONE_TIME',"+
+        "N'OOS Monitoring & Replenishment',N'Inventory monitoring and incident investigation; no automatic recovery claim',"+
+        "'P1',@due,@view,@version,@now,@worker)"
+      );
+      await grantWrite(tx,sql,taskId);
+      for(let idx=0;idx<sellers.length;idx++){
+        const seller=sellers[idx];
+        await tx.request().input('id',sql.VarChar(50),generateId())
+          .input('task',sql.VarChar(50),taskId)
+          .input('seller',sql.VarChar(50),seller.Id)
+          .input('name',sql.NVarChar(200),seller.Name)
+          .input('order',sql.Int,idx)
+          .input('market',sql.VarChar(50),config.marketplace).query(
+          "INSERT dbo.PemsTaskBrands(Id,TaskInstanceId,SellerId,SellerName,SortOrder,MarketplaceSnapshot) "+
+          "VALUES(@id,@task,@seller,@name,@order,@market)"
+        );
+      }
+      await pinCatalog(tx,taskId,catalog);
       const row={Id:taskId,Status:'DRAFT',ReplacementRevision:0,AssignedTo:assigneeId,ReviewerId:reviewerId};
       const revision=await advance(tx,row,manager.Id,'ASSIGNED','ASSIGNED',
         {versionId:v.Id,items:catalog.length,sellers:sellerIds,policyHash:pinnedPolicy.ConfigHash});
@@ -377,7 +388,7 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
         'DELETE dbo.PemsR4AdmissionGrants WHERE TransactionId=CURRENT_TRANSACTION_ID()'
       );
       return db.putReceipt(tx,'R6_ASSIGN',v.TemplateId,manager.Id,cmd,receipt.payloadHash,
-        {id:taskId,status:'ASSIGNED',versionId:v.Id,revision,itemCount:catalog.length});
+        {id:taskId,status:'ASSIGNED',versionId:v.Id,revision,itemCount:catalog.length,monitoringMode:affected?'AFFECTED_ONLY':'ROUTINE'});
     }, scheduled?.tx);
   }
   async function list({actorId,mode='employee',page=1,limit=25}){
@@ -450,7 +461,7 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
         "ORDER BY i.SellerId,i.AsinCode,i.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY"
       )).recordset;
       const submitted=(await req().query(
-        "SELECT TOP(1) Id id,TaskRevision revision,SubmittedAtUtc submittedAtUtc,SnapshotHash hash "+
+        "SELECT TOP(1) Id id,TaskRevision revision,SubmittedAtUtc submittedAtUtc,SnapshotHash hash,SnapshotJson snapshotJson "+
         "FROM dbo.PemsR6OosSubmissions WHERE TaskInstanceId=@task ORDER BY TaskRevision DESC"
       )).recordset[0]||null;
       const reviews=(await req().query(
@@ -474,6 +485,14 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
           "FROM dbo.PemsR6VerificationEscalations WHERE TaskInstanceId=@task "+
           "ORDER BY CreatedAtUtc DESC"
         )).recordset:[];
+      let report=null,monitoringNote=null;
+      if(row.monitoringMode==='ROUTINE'){
+        if(submitted&&['SUBMITTED','APPROVED'].includes(row.Status)){
+          const sealed=monitoring.readSealed(submitted.snapshotJson,submitted.hash,source.hash);
+          report=sealed.monitoring;monitoringNote=sealed.monitoringNote;
+        }else report=await monitoring.latest(tx,sql,row.Id);
+      }
+      if(submitted)delete submitted.snapshotJson;
       const verified=Number(verificationSummary?.verified||0);
       const all=Number(verificationSummary?.total||0);
       const businessOutcome=verified===0?'NOT_CERTIFIED':
@@ -482,7 +501,8 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
       return {task:{id:row.Id,title:row.Title,status:row.Status,reviewStatus:row.ReviewStatus,
           revision:row.ReplacementRevision,assignedTo:row.AssignedTo,reviewerId:row.ReviewerId,
           dueAtUtc:row.DueDate,versionId:row.ReplacementVersionId},
-        sellers:sellers.map(s=>({id:s.Id,marketplace:s.Marketplace})),items,
+        sellers:sellers.map(s=>({id:s.Id,name:report?.sellers.find(r=>r.sellerId===s.Id)?.sellerName||s.Name||s.Id,marketplace:s.Marketplace})),items,
+        monitoringMode:row.monitoringMode||'AFFECTED_ONLY',monitoring:report,monitoringNote,
         pagination:{page,limit,total:Number(count)},submitted,reviews,escalations,
         verification:{enabled:verificationEnabled(),liveProviderCertified:false,
           summary:verificationSummary},
@@ -524,15 +544,17 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
         {taskId:row.Id,itemId:a.itemId,actionId,status:row.Status,revision});
     });
   }
-  async function command({actorId,taskId,requestId,expectedRevision,action}){
+  async function command({actorId,taskId,requestId,expectedRevision,action,monitoringNote}){
     const cmd=contracts.command({requestId,expectedRevision});
     const moves={ACCEPT:['ASSIGNED','ACCEPTED'],START:['ACCEPTED','IN_PROGRESS'],
       RESTART_REWORK:['REWORK','IN_PROGRESS']};
     if(!Object.hasOwn(moves,action)&&action!=='SUBMIT')
       throw invalid('Unsupported R6 OOS task command.');
+    if(monitoringNote!==undefined&&(action!=='SUBMIT'||typeof monitoringNote!=='string'||monitoringNote.length>2000))
+      throw invalid('Monitoring notes are only accepted with submission (maximum 2000 characters).');
     return transaction(action==='SUBMIT'?'admit':'write',async tx=>{
-      const {user,row}=await authorized(tx,actorId,taskId,'execute');
-      const receipt=await db.receipt(tx,'R6_COMMAND',row.Id,user.Id,cmd,{action});
+      const {user,row,sellers}=await authorized(tx,actorId,taskId,'execute');
+      const receipt=await db.receipt(tx,'R6_COMMAND',row.Id,user.Id,cmd,{action,...(monitoringNote!==undefined?{monitoringNote}:{})});
       if(receipt.replay)return receipt.replay;
       if(row.ReplacementRevision!==expectedRevision)throw conflict('OOS task changed; reload current revision.');
       if(action!=='SUBMIT'&&row.Status!==moves[action][0])
@@ -566,22 +588,28 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
           "WHERE TaskInstanceId=i.TaskInstanceId AND ItemId=i.Id ORDER BY TaskRevision DESC) a "+
           "WHERE i.TaskInstanceId=@task ORDER BY i.SellerId,i.AsinCode,i.Id"
         )).recordset;
-        if(!items.length||items.some(i=>!i.actionId))
-          throw invalid('OOS submissions require real incident identities and attributed actions.');
-        const encoded=JSON.stringify(items);
-        if(Buffer.byteLength(encoded,'utf8')>524288)throw invalid('OOS submission snapshot exceeds the supported size.');
+        const routine=row.monitoringMode==='ROUTINE';
+        if((!routine&&!items.length)||items.some(i=>!i.actionId))
+          throw invalid('OOS recovery submissions require real incident identities and attributed actions.');
+        let snapshot=items;
+        if(routine){
+          const report=await monitoring.latest(tx,sql,row.Id);
+          snapshot=monitoring.seal(items,report,monitoringNote);
+        }else if(monitoringNote!==undefined)throw invalid('Monitoring notes apply to routine monitoring tasks only.');
+        const encoded=JSON.stringify(snapshot);
+        if(Buffer.byteLength(encoded,'utf16le')>524288)throw invalid('OOS submission snapshot exceeds the supported size.');
         next=await advance(tx,row,user.Id,'SUBMITTED','SUBMITTED',{items:items.length,notRecovered:true});
         submissionId=generateId();
         await tx.request().input('id',sql.VarChar(50),submissionId)
           .input('task',sql.VarChar(50),row.Id).input('version',sql.VarChar(50),row.ReplacementVersionId)
           .input('rev',sql.Int,next).input('actor',sql.VarChar(50),user.Id)
           .input('snapshot',sql.NVarChar(sql.MAX),encoded)
-          .input('hash',sql.Char(64),source.hash(items)).query(
+          .input('hash',sql.Char(64),source.hash(snapshot)).query(
           "INSERT dbo.PemsR6OosSubmissions(Id,TaskInstanceId,VersionId,TaskRevision,"+
           "SnapshotJson,SnapshotHash,SubmittedBy) "+
           "VALUES(@id,@task,@version,@rev,@snapshot,@hash,@actor)"
         );
-        if(verificationEnabled()){
+        if(verificationEnabled()&&items.length){
           await verificationSchema(tx);
           const mode=await runtime.currentState({transaction:tx,force:true});
           const interval=row.config.followUpMinutes,deadline=row.config.escalationAfterMinutes;
@@ -614,11 +642,15 @@ function makeOosR6({sql,getPool,resolveAccessProfile,security,explicitSeller,gen
           )).recordset[0];
           jobCount=Number(result?.n)||0;
         }
-      }else next=await advance(tx,row,user.Id,moves[action][1],action);
+      }else{
+        const report=row.monitoringMode==='ROUTINE'&&['START','RESTART_REWORK'].includes(action)
+          ?await captureRoutine(tx,row,sellers):null;
+        next=await advance(tx,row,user.Id,moves[action][1],action,report?{monitoring:report}:{});
+      }
       await revokeWrite(tx,sql,row.Id);
       return db.putReceipt(tx,'R6_COMMAND',row.Id,user.Id,cmd,receipt.payloadHash,{
         taskId:row.Id,status:action==='SUBMIT'?'SUBMITTED':moves[action][1],revision:next,
-        submissionId,jobCount,verificationScheduled:verificationEnabled(),
+        submissionId,jobCount,verificationScheduled:jobCount>0,
         businessOutcome:'NOT_CERTIFIED'
       });
     });

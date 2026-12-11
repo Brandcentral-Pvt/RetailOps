@@ -26,7 +26,7 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci --no-audit --no-fund
-      - run: node --test src/modules/tasks/utils/__tests__/workflowWorkspace.test.mjs
+      - run: node --test src/modules/tasks/utils/__tests__/workflowWorkspace.test.mjs src/modules/tasks/utils/__tests__/workflowDemo.test.mjs
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: npx playwright test tests/tasks-r19-clean-workspace.spec.js

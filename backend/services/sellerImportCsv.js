@@ -14,35 +14,8 @@ class SellerImportError extends AdsScopeError {
 const fail = (code, message) => { throw new SellerImportError(code, message); };
 const issue = (column, code, message) => ({ column, code, message });
 
-// CSV record numbers include the header and remain stable with quoted newlines.
-function* records(text) {
-  let cells = [], value = '', state = 'start', row = 1;
-  const finish = () => { cells.push(value); value = ''; state = 'start'; };
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (state === 'quoted') {
-      if (ch === '"') {
-        if (text[i + 1] === '"') { value += '"'; i++; } else state = 'closed';
-      } else value += ch;
-      continue;
-    }
-    if (ch === ',' || ch === '\r' || ch === '\n') {
-      finish();
-      if (ch !== ',') {
-        if (ch === '\r' && text[i + 1] === '\n') i++;
-        yield { row: row++, cells }; cells = [];
-      }
-      continue;
-    }
-    if (state === 'closed') fail('malformed_csv', `Unexpected text after a closing quote in record ${row}.`);
-    if (ch === '"') {
-      if (state !== 'start') fail('malformed_csv', `Unexpected quote in record ${row}.`);
-      state = 'quoted';
-    } else { value += ch; state = 'plain'; }
-  }
-  if (state === 'quoted') fail('malformed_csv', `Unterminated quoted field in record ${row}.`);
-  if (cells.length || value.length || state !== 'start') { finish(); yield { row, cells }; }
-}
+const { records } = require('./csvRecords');
+
 function parseSellerCsv(input) {
   if (typeof input !== 'string' && !Buffer.isBuffer(input)) fail('invalid_csv', 'Supply the CSV file contents.');
   const bytes = Buffer.isBuffer(input) ? input : Buffer.from(input, 'utf8');
@@ -51,7 +24,7 @@ function parseSellerCsv(input) {
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/^\uFEFF/, ''); }
   catch { fail('invalid_encoding', 'Save the CSV using UTF-8 encoding.'); }
   if (/[\u0000\uFFFD]/.test(text)) fail('invalid_encoding', 'The CSV contains invalid or unsupported characters. Save it using UTF-8.');
-  const iterator = records(text), first = iterator.next().value;
+  const iterator = records(text, fail), first = iterator.next().value;
   if (!first) fail('missing_header', 'The CSV is empty.');
   const columns = {}, fields = [];
   for (const header of first.cells) {

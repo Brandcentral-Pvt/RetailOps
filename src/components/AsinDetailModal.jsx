@@ -1,3 +1,4 @@
+import { buyBoxOwnershipLabel, featuredOffer, matchesFeaturedOffer } from '../utils/buyBoxPresentation.mjs';
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   Package, IndianRupee, Star, Award, Store, Activity, BarChart3,
@@ -418,6 +419,13 @@ const AsinDetailModal = ({ asin, isOpen, onClose }) => {
   };
 
   if (!isOpen || !asin) return null;
+  const offers = Array.isArray(asin.allOffers) && asin.allOffers.length ? asin.allOffers
+    : Array.isArray(asin.buyBoxes) && asin.buyBoxes.length ? asin.buyBoxes : [
+    { seller: asin.soldBy, price: currentData.value },
+    { seller: asin.soldBySec, price: asin.secondAsp },
+  ].filter(offer => offer.seller || offer.price > 0);
+  const winner = featuredOffer(asin);
+
 
   const tabItems = [
     {
@@ -457,7 +465,7 @@ const AsinDetailModal = ({ asin, isOpen, onClose }) => {
                     </Title>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
                       <Text type="secondary" style={{ fontSize: 'var(--font-size-sm)', display: 'flex', alignItems: 'center', gap: 4 }}>
-                        <Store size={13} /> Sold By: <strong style={{ color: C.text }}>{asin.soldBy || 'Amazon.in'}</strong>
+                        <Store size={13} /> Sold By: <strong style={{ color: C.text }}>{asin.soldBy || 'Unknown'}</strong>
                       </Text>
                       <Button
                         type="link"
@@ -493,7 +501,7 @@ const AsinDetailModal = ({ asin, isOpen, onClose }) => {
                       </div>
                     </div>
                     <div style={{ background: C.white, padding: '14px 16px', borderRadius: 10, border: `1px solid ${C.borderLight}` }}>
-                      <Text type="secondary" style={{ fontSize: 10, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Buy Box Info</Text>
+                      <Text type="secondary" style={{ fontSize: 10, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Featured offer</Text>
                       <div style={{ marginTop: 4 }}>
                         <Popover
                           trigger="click"
@@ -501,41 +509,40 @@ const AsinDetailModal = ({ asin, isOpen, onClose }) => {
                           content={
                             <div style={{ minWidth: 240, padding: 4 }}>
                               <Text strong style={{ fontSize: 'var(--font-size-xs)', color: C.textSecondary, textTransform: 'uppercase', display: 'block', borderBottom: `1px solid ${C.borderLight}`, paddingBottom: 8, marginBottom: 8 }}>
-                                Offer Hierarchy Map
+                                Recorded offers
                               </Text>
                               <Space orientation="vertical" size={8} style={{ width: '100%' }}>
-                                {(asin.allOffers && asin.allOffers.length > 0 ? asin.allOffers : [
-                                  { seller: asin.soldBy, price: currentData.value, isBuyBoxWinner: true },
-                                  { seller: asin.soldBySec, price: asin.secondAsp, isBuyBoxWinner: false }
-                                ].filter(o => o.seller || o.price > 0)).map((offer, idx) => (
+                                {offers.length === 0 && <Text type="secondary">No recorded offers</Text>}
+                                {offers.map((offer, idx) => (
                                   <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: C.bg, padding: '8px 12px', borderRadius: "var(--radius-md)" }}>
                                     <div>
                                       <Text strong style={{ fontSize: 'var(--font-size-sm)', color: C.text, display: 'flex', alignItems: 'center', gap: 4 }}>
-                                        {offer.seller || 'Unknown Seller'}
-                                        {offer.isBuyBoxWinner && <Trophy size={11} style={{ color: C.warning }} />}
+                                        {offer.seller || offer.sellerId || offer.merchantId || 'Unknown seller'}
+                                        {matchesFeaturedOffer(offer, winner) && <Trophy size={11} style={{ color: C.warning }} />}
                                       </Text>
-                                      <Text type="secondary" style={{ fontSize: 10, display: 'block' }}>{offer.isBuyBoxWinner ? 'Winner' : 'Secondary Offer'}</Text>
+                                      <Text type="secondary" style={{ fontSize: 10, display: 'block' }}>{matchesFeaturedOffer(offer, winner) ? 'Featured offer' : 'Recorded offer'}</Text>
                                       {offer.delivery && (
                                         <Text type="secondary" style={{ fontSize: 9, display: 'block', color: C.textSecondary, marginTop: 2, maxWidth: 160 }}>
                                           {offer.delivery}
                                         </Text>
                                       )}
                                     </div>
-                                    <Text strong style={{ color: C.primary, fontSize: 'var(--font-size-sm)' }}>₹{offer.price?.toLocaleString()}</Text>
+                                    <Text strong style={{ color: C.primary, fontSize: 'var(--font-size-sm)' }}>{(offer.price ?? offer.priceAmount) != null ? `₹${(offer.price ?? offer.priceAmount).toLocaleString()}` : 'Price unknown'}</Text>
                                   </div>
                                 ))}
                               </Space>
                             </div>
                           }
                         >
-                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer', padding: '2px 8px', borderRadius: 6, border: `1px solid ${C.border}` }}>
+                          <div title={`Tracked seller Buy Box: ${buyBoxOwnershipLabel(asin.buyBoxWin)}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer', padding: '2px 8px', borderRadius: 6, border: `1px solid ${C.border}` }}>
                             <Store size={12} style={{ color: C.textSecondary }} />
-                            <Text strong style={{ fontSize: 'var(--font-size-sm)', color: C.text, maxWidth: 100 }} ellipsis>{asin.soldBy || 'Amazon.in'}</Text>
+                            <Text strong style={{ fontSize: 'var(--font-size-sm)', color: C.text, maxWidth: 100 }} ellipsis>{winner?.seller || winner?.sellerId || winner?.merchantId || 'Unknown'}</Text>
                             {asin.allOffers && asin.allOffers.length > 1 && (
                               <Tag color="error" style={{ border: 'none', fontSize: 9, margin: 0, padding: '0 4px', lineHeight: '16px' }}>+{asin.allOffers.length - 1}</Tag>
                             )}
                           </div>
                         </Popover>
+                        <Text type="secondary" style={{ fontSize: 10 }}>Tracked seller: {buyBoxOwnershipLabel(asin.buyBoxWin)}</Text>
                       </div>
                     </div>
                   </div>
@@ -652,7 +659,7 @@ const AsinDetailModal = ({ asin, isOpen, onClose }) => {
                   try {
                     const parsed = JSON.parse(asin.bulletPointsText);
                     if (Array.isArray(parsed) && parsed.length > 0) return parsed.filter(b => typeof b === 'string' && b.trim().length > 0);
-                  } catch (e) { }
+                  } catch { /* Best-effort optional browser data may be unavailable. */ }
                   if (asin.bulletPointsText.includes('<li') || asin.bulletPointsText.includes('<span')) {
                     const tempDiv = document.createElement('div');
                     tempDiv.innerHTML = asin.bulletPointsText;

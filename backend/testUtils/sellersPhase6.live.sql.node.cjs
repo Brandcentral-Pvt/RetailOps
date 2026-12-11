@@ -46,20 +46,27 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
       INSERT dbo.Permissions VALUES('manage','scraping_manage'),('view','scraping_view');
       CREATE TABLE dbo.RolePermissions(RoleId varchar(50),PermissionId varchar(50),PRIMARY KEY(RoleId,PermissionId));
       INSERT dbo.RolePermissions SELECT r.Id,p.Id FROM dbo.Roles r CROSS JOIN dbo.Permissions p;
-      CREATE TABLE dbo.Sellers(Id varchar(50) PRIMARY KEY,Name nvarchar(255),Marketplace varchar(50),SellerId varchar(50),IsActive bit NOT NULL);
-      INSERT dbo.Sellers VALUES('s1','Selected Seller','amazon.in','M1',1),('s2','Other Seller','amazon.in','M2',1);
+      CREATE TABLE dbo.Sellers(Id varchar(50) PRIMARY KEY,Name nvarchar(255),Marketplace varchar(50),SellerId varchar(50),IsActive bit NOT NULL,LastSyncAt datetime2,LastScrapedAt datetime2);
+      INSERT dbo.Sellers(Id,Name,Marketplace,SellerId,IsActive) VALUES('s1','Selected Seller','amazon.in','M1',1),('s2','Other Seller','amazon.in','M2',1);
       CREATE TABLE dbo.UserSellers(UserId varchar(50),SellerId varchar(50),PRIMARY KEY(UserId,SellerId));
       INSERT dbo.UserSellers VALUES('manager','s1');
       CREATE TABLE dbo.UserBrandManagers(UserId varchar(50),BrandManagerId varchar(50));
       CREATE TABLE dbo.Asins(Id varchar(50) PRIMARY KEY,AsinCode nvarchar(100),SellerId varchar(50),
         Marketplace varchar(50),Status varchar(50),SellerPauseOwned bit NOT NULL DEFAULT 0,UploadedPrice decimal(18,2));
+      CREATE TABLE dbo.ScrapeJobHistory(Id nvarchar(50) PRIMARY KEY,JobType nvarchar(50) NOT NULL DEFAULT 'SCRAPE',
+        Status nvarchar(20) NOT NULL DEFAULT 'QUEUED',TargetType nvarchar(20) NOT NULL DEFAULT 'SELLER',TargetId nvarchar(50),InitiatedBy nvarchar(50),
+        TotalAsins int NOT NULL DEFAULT 0,CompletedAsins int NOT NULL DEFAULT 0,FailedAsins int NOT NULL DEFAULT 0,
+        StartedAt datetime2,FinishedAt datetime2,Error nvarchar(max),CreatedAt datetime2 NOT NULL DEFAULT dbo.GetEnvDate(),UpdatedAt datetime2 NOT NULL DEFAULT dbo.GetEnvDate());
+      CREATE TABLE dbo.ScrapeJobDetails(Id nvarchar(50) PRIMARY KEY,JobId nvarchar(50) NOT NULL,AsinId nvarchar(50) NOT NULL,
+        AsinCode nvarchar(20) NOT NULL,Status nvarchar(20) NOT NULL DEFAULT 'PENDING',Attempts int NOT NULL DEFAULT 0,
+        Error nvarchar(max),ScrapedAt datetime2,CreatedAt datetime2 NOT NULL DEFAULT dbo.GetEnvDate(),UpdatedAt datetime2 NOT NULL DEFAULT dbo.GetEnvDate());
       CREATE TABLE dbo.AsinHistory(AsinId varchar(50),[Date] date,Price decimal(18,2),Mrp decimal(18,2),
         BSR int,SubBSR int,Rating decimal(3,2),ReviewCount int,Source nvarchar(50),PRIMARY KEY(AsinId,[Date]));
     `);
     const textColumns = ['Title','ParentAsin','Category','Brand','SubBSRCategory','ImageUrl','Images','BulletPointsText',
       'SoldBy','SoldBySec','AllOffers','SellerExternalId','CategoryPath','VariantImages','Dimensions','BuyBoxes','DealBadge',
       'DealType','DealAccessType','DealPercentClaimed','Manufacturer','AvailabilityStatus','ScrapeStatus','LastScrapeStatus',
-      'LastSyncSource','ProductDescription','TitleGrade','TitleIssues','TitleRecommendations','TitleDetails','BulletGrade',
+      'LastScrapeError','LastSyncSource','ProductDescription','TitleGrade','TitleIssues','TitleRecommendations','TitleDetails','BulletGrade',
       'BulletIssues','BulletRecommendations','BulletDetails','ImageGrade','ImageIssues','ImageRecommendations','ImageDetails',
       'DescriptionGrade','DescriptionIssues','DescriptionRecommendations','DescriptionDetails','LQSGrade'];
     const integerColumns = ['BSR','SubBSR','ReviewCount','ImagesCount','BulletPoints','DiscountPercentage','VideoCount',
@@ -89,6 +96,8 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
       await assert.rejects(store.admit({ sellerId: 's1', userId: 'manager' }), error => error.code === 'seller_sync_schema_unavailable');
       assert.equal((await pool.request().query('SELECT COUNT(*) AS n FROM dbo.LiveSyncRuns;')).recordset[0].n, 0);
     });
+    await require('../migrations/113_scraper_job_leases').up(pool);
+    await require('../migrations/148_featured_offer_merchant').up(pool);
     await require('../migrations/114_seller_live_sync_runs').up();
     await require('../migrations/114_seller_live_sync_runs').up();
 
@@ -107,7 +116,8 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
       getRemaining: async () => transport.remaining, recordRequest: async () => transport.remaining-- > 0,
       setPolicyFromHeader: () => {}, cooldownAfter429: async () => {},
     });
-    replace('../services/playwrightScraperService', { scrapeAsin: async code => { transport.browserRequests.push(code); return transport.browserHook ? transport.browserHook(code) : null; } });
+    replace('../services/playwrightScraperService', { close: async () => {}, scrapeAsin: async code => { transport.browserRequests.push(code); return transport.browserHook ? transport.browserHook(code) : null; } });
+    replace('../utils/logger', {error() {}, warn() {}, info() {}});
     replace('../services/SystemLogService', { log: async () => {} });
     replace('../controllers/notificationController', { createNotification: async () => {} });
     replace('../services/socketService', { getIo: () => ({ emit: (...args) => transport.emitted.push(args) }) });
@@ -116,7 +126,7 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
       const service = new LiveDataSyncService();
       service._config.maxRetries = 1;
       service._config.retryDelay = 0;
-      service._config.scraperEnrichment = false;
+      service._delay = ms => new Promise(resolve => setTimeout(resolve, Math.min(10, ms)));
       service._config.fallbackToScraperOnTpd = false;
       service._selectBestCred = () => transport.noCredential ? null : 'test-credential';
       service._getCredInfo = () => ({ marketplace: 'amazon.in', partnerTag: 'test-tag' });
@@ -125,18 +135,30 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
         if (transport.hook) await transport.hook(request);
         if (transport.mode === 'fail') throw Object.assign(new Error('PRIVATE_PROVIDER_DETAIL'), { status: 500 });
         if (transport.mode === 'throttle') throw Object.assign(new Error('PRIVATE_PROVIDER_DETAIL'), { status: 429 });
-        const items = request.itemIds.filter(code => transport.mode !== 'missing-second' || code !== codes[1]).map(providerItem);
+        const items = request.itemIds
+          .filter(code => !(['missing-second', 'partial-offer'].includes(transport.mode) && code === codes[1]))
+          .map(code => {
+            const item = providerItem(code);
+            if (transport.mode === 'partial-offer' && code === codes[2]) delete item.offersV2;
+            if (transport.mode === 'name-only') {
+              delete item.images;
+              item.offersV2.listings[0].merchantInfo = { name: 'Cocoblu Retail' };
+            }
+            return item;
+          });
         return { data: { itemsResult: { items } }, response: { headers: {} } };
       } });
       return service;
     }
     async function reset() {
       await pool.request().query(`
+        DELETE dbo.ScrapeJobDetails;
+        DELETE dbo.ScrapeJobHistory;
         DELETE dbo.SellerLiveSyncItems;
         DELETE dbo.LiveSyncSellerDetails;
         DELETE dbo.LiveSyncRuns;
         DELETE dbo.AsinHistory;
-        UPDATE dbo.Sellers SET IsActive=1;
+        UPDATE dbo.Sellers SET IsActive=1,Marketplace='amazon.in',LastSyncAt=NULL,LastScrapedAt='2026-01-01';
         UPDATE dbo.Users SET IsActive=1,ExcludedPermissions=NULL;
         UPDATE dbo.Roles SET IsActive=1;
         IF NOT EXISTS(SELECT 1 FROM dbo.UserSellers WHERE UserId='manager' AND SellerId='s1') INSERT dbo.UserSellers VALUES('manager','s1');
@@ -205,6 +227,58 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
       assert.equal((await pool.request().query('SELECT COUNT(*) AS n FROM dbo.AsinHistory;')).recordset[0].n, 1);
       assert.equal((await store.finish(admitted.run)).status, 'COMPLETED');
       assert.equal(await priceOf('other'), null);
+    });
+
+    await t.test('only an authorized completed run advances the seller timestamp and appends its rule event atomically', async subtest => {
+      await reset();
+      await require('../migrations/149_rules_v2_lifecycle').up(pool);
+      await require('../migrations/150_rules_v2_execution').up(pool);
+      await require('../migrations/152_rules_v2_dispatch').up(pool);
+      const flags = ['AUTOMATION_ENABLED', 'RULES_V2_DISPATCH_ENABLED'];
+      const previous = flags.map(k => process.env[k]);
+      subtest.after(() => flags.forEach((k, i) => {
+        if (previous[i] === undefined) delete process.env[k];
+        else process.env[k] = previous[i];
+      }));
+      flags.forEach(k => { process.env[k] = 'true'; });
+      const service = newService();
+      const start = async () => {
+        const {run} = await store.admit({sellerId: 's1', userId: 'manager', asinCodes: [codes[0]]});
+        await store.claim(run);
+        await service._runContext.run({run}, () => service._updateAsinFromLiveSync('a1','s1',providerItem(codes[0])));
+        return run;
+      };
+      const first = await start();
+      await assert.rejects(store.finish({...first, userId:'admin'}), {code: 'seller_sync_lease_lost'});
+      const events = async () => (await pool.request().query(
+        'SELECT SourceKey,SellerId,EventId FROM dbo.RulesV2SyncEvents;')).recordset;
+      await pool.request().query(`CREATE TRIGGER dbo.FailRuleSyncEvent ON dbo.RulesV2SyncEvents AFTER INSERT AS
+        BEGIN THROW 54701,'Injected rule event failure.',1; END;`);
+      await assert.rejects(store.finish(first));
+      assert.equal((await store.get('s1',first.runId)).status, 'RUNNING');
+      assert.equal((await pool.request().query("SELECT LastSyncAt FROM dbo.Sellers WHERE Id='s1'")).recordset[0].LastSyncAt, null);
+      assert.deepEqual(await events(), []);
+      await pool.request().query('DROP TRIGGER dbo.FailRuleSyncEvent;');
+      assert.equal((await store.finish(first)).status, 'COMPLETED');
+      const expectedEvents = [{ SourceKey: 'AMAZON_CATALOG', SellerId: 's1', EventId: first.runId }];
+      assert.deepEqual(await events(), expectedEvents);
+      const timestamps = async () => (await pool.request().input('id',sql.VarChar(50),first.runId).query(`
+        SELECT (SELECT EndTime FROM dbo.LiveSyncRuns WHERE Id=@id) AS finished,
+          (SELECT LastSyncAt FROM dbo.Sellers WHERE Id='s1') AS synced,
+          (SELECT LastScrapedAt FROM dbo.Sellers WHERE Id='s1') AS scraped,
+          (SELECT LastSyncAt FROM dbo.Sellers WHERE Id='s2') AS other;`)).recordset[0];
+      const expected = await timestamps();
+      assert.ok(expected.synced instanceof Date);
+      assert.equal(expected.synced.getTime(), expected.finished.getTime());
+      assert.equal(expected.scraped.toISOString().slice(0,10), '2026-01-01');
+      assert.equal(expected.other, null);
+      const second = await start();
+      await pool.request().query("DELETE dbo.UserSellers WHERE UserId='manager' AND SellerId='s1';");
+      assert.equal((await store.finish(second)).status, 'CANCELLED');
+      assert.deepEqual(await timestamps(), expected);
+      await assert.rejects(store.finish(first), {code: 'seller_sync_lease_lost'});
+      assert.deepEqual(await timestamps(), expected);
+      assert.deepEqual(await events(), expectedEvents);
     });
 
     await t.test('a zero-row SQL update cannot record success or history', async () => {
@@ -301,6 +375,7 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
     await t.test('pause, revoked assignment and disabled account stop writes after provider completion', async () => {
       for (const [label, mutation] of [
         ['pause', "UPDATE dbo.Sellers SET IsActive=0 WHERE Id='s1';"],
+        ['marketplace', "UPDATE dbo.Sellers SET Marketplace='amazon.com' WHERE Id='s1';"],
         ['assignment', "DELETE dbo.UserSellers WHERE UserId='manager' AND SellerId='s1';"],
         ['account', "UPDATE dbo.Users SET IsActive=0 WHERE Id='manager';"],
         ['permission', "UPDATE dbo.Users SET ExcludedPermissions='[\"scraping_manage\"]' WHERE Id='manager';"],
@@ -328,10 +403,83 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
       for (const id of ['archived','inactive','paused','pause-owned','other']) assert.equal(await priceOf(id), null);
     });
 
+    await t.test('a parent crash after a committed fallback page retries only unresolved records', async () => {
+      await reset();
+      const { run } = await store.admit({ sellerId: 's1', userId: 'manager', asinCodes: codes.slice(0, 2) });
+      await store.claim(run);
+      // Run the durable child independently, without a live parent observer to reconcile its receipt.
+      const { PlaywrightScraperRunner } = require('../services/playwrightScraperRunner');
+      const worker = new PlaywrightScraperRunner({ pool, sql, autoRun: false, provider: {
+        scrapeAsin: async () => ({ title: 'Child captured product', currentPrice: 137, soldBy: 'Observed Merchant' }),
+      } });
+      const child = await worker.startJob({ sellerId: 's1', userId: 'manager', asins: [{ Id: 'a1' }],
+        jobType: 'API_FALLBACK', targetType: 'BULK', parentRunId: run.runId, parentLeaseToken: run.token });
+      assert.equal((await worker.runJob(child.jobId)).status, 'COMPLETED');
+      assert.deepEqual((await store.items(run)).map(item => item.Status), ['COMPLETED', 'PENDING']);
+      await pool.request().input('id', sql.VarChar(50), run.runId)
+        .query('UPDATE dbo.LiveSyncRuns SET LeaseExpiresAt=DATEADD(second,-1,SYSUTCDATETIME()) WHERE Id=@id;');
+      assert.equal((await store.get('s1', run.runId)).status, 'INTERRUPTED');
+      const retry = await newService().syncSellerLiveData('s1', { userId: 'manager', retryRunId: run.runId });
+      assert.deepEqual([retry.status, retry.totalAsins, retry.updatedAsins], ['COMPLETED', 1, 1]);
+      assert.deepEqual(transport.requests, [[codes[1]]]);
+      assert.equal(await priceOf('a1'), 137);
+    });
+
+    await t.test('mixed API batch preserves complete rows and applies the native job only to incomplete catalog IDs', async () => {
+      await reset();
+      transport.mode = 'partial-offer';
+      transport.browserHook = async code => ({
+        title: 'Page title ' + code, currentPrice: 155,
+        soldBy: code === codes[1] ? 'Observed Merchant' : null,
+      });
+      const result = await newService().syncSellerLiveData('s1', { userId: 'manager', asinCodes: codes.slice(0, 3) });
+      assert.deepEqual([result.status, result.updatedAsins, result.failedAsins], ['PARTIAL', 2, 1]);
+      assert.deepEqual([...transport.browserRequests].sort(), codes.slice(1, 3));
+      const { recordset } = await pool.request().query(`
+          SELECT a.Id,a.Title,a.SoldBy,a.BuyBoxWin,a.LastSyncSource
+          FROM dbo.Asins a WHERE a.Id IN ('a1','a2','a3','other') ORDER BY a.Id;`);
+      assert.equal(recordset[0].LastSyncSource, 'LIVE');
+      assert.equal(recordset[1].SoldBy, 'Observed Merchant');
+      assert.equal(recordset[1].LastSyncSource, 'SCRAPER');
+      assert.equal(recordset[2].Title, 'Updated Product ' + codes[2]);
+      assert.equal(recordset[2].BuyBoxWin, null);
+      assert.equal(recordset[3].LastSyncSource, null);
+      const details = await pool.request().query('SELECT AsinId,Status FROM dbo.ScrapeJobDetails ORDER BY AsinId;');
+      assert.deepEqual(details.recordset, [{ AsinId: 'a2', Status: 'COMPLETED' }, { AsinId: 'a3', Status: 'FAILED' }]);
+    });
+
+    await t.test('a name-only API winner is checked on the page and omitted listing content survives', async () => {
+      await reset();
+      transport.mode = 'name-only';
+      await pool.request().query(`
+        UPDATE dbo.Asins SET ImageUrl='main.jpg',Images='["main.jpg","detail.jpg"]',ImagesCount=2,
+          VariantImages='["detail.jpg"]',BulletPoints=1,BulletPointsText='["Original bullet"]',
+          Dimensions='{"width":10}' WHERE Id='a1';`);
+      const observation = () => pool.request().query(`
+        SELECT ImageUrl,Images,ImagesCount,VariantImages,BulletPoints,BulletPointsText,Dimensions,
+          ScrapeStatus,FeaturedOfferMerchantId,BuyBoxWin FROM dbo.Asins WHERE Id='a1';`)
+        .then(result => result.recordset[0]);
+      let pending;
+      transport.browserHook = async () => {
+        pending = await observation();
+        return { title: 'Product', soldBy: 'Cocoblu Retail', merchantId: 'FOREIGNMERCHANT' };
+      };
+      const result = await newService().syncSellerLiveData('s1', { userId: 'manager', asinCodes: [codes[0]] });
+      assert.deepEqual(transport.browserRequests, [codes[0]]);
+      assert.equal(result.status, 'COMPLETED');
+      assert.equal(pending.ScrapeStatus, 'PENDING');
+      const stored = await observation();
+      assert.deepEqual(stored, {
+        ImageUrl: 'main.jpg', Images: '["main.jpg","detail.jpg"]', ImagesCount: 2,
+        VariantImages: '["detail.jpg"]', BulletPoints: 1, BulletPointsText: '["Original bullet"]',
+        Dimensions: '{"width":10}', ScrapeStatus: 'COMPLETED', FeaturedOfferMerchantId: 'FOREIGNMERCHANT', BuyBoxWin: false,
+      });
+    });
+
     await t.test('full fallback counts once and late data cannot write after parent lease invalidation', async () => {
       await reset();
       transport.noCredential = true;
-      transport.browserHook = async () => ({ title: 'Fallback product', currentPrice: 155, mrp: 199, rating: 4, reviewCount: 10, hasAplus: true });
+      transport.browserHook = async () => ({ soldBy: 'Captured Merchant', title: 'Fallback product', currentPrice: 155, mrp: 199, rating: 4, reviewCount: 10, hasAplus: true });
       const successful = newService();
       successful._config.fallbackToScraperOnTpd = true;
       const result = await successful.syncSellerLiveData('s1', { userId: 'manager', asinCodes: [codes[0]] });
@@ -339,11 +487,14 @@ test('Sellers Phase 6 SQL: exact live runs survive workers and fence all catalog
       assert.deepEqual([result.updatedAsins, result.failedAsins, result.pendingAsinsCount], [1, 0, 0]);
       assert.equal(result.pausedReason, null);
       assert.equal(await priceOf('a1'), 155);
+      assert.deepEqual(transport.browserRequests, [codes[0]]);
+      const child = (await pool.request().query('SELECT JobType,ParentLiveRunId FROM dbo.ScrapeJobHistory;')).recordset;
+      assert.deepEqual(child, [{ JobType: 'API_FALLBACK', ParentLiveRunId: result.runId }]);
       await reset();
       transport.noCredential = true;
       transport.browserHook = async () => {
         await pool.request().query("UPDATE dbo.LiveSyncRuns SET LeaseExpiresAt=DATEADD(second,-1,SYSUTCDATETIME()) WHERE SellerScopeId='s1' AND Status='RUNNING';");
-        return { title: 'Late fallback product', currentPrice: 777, rating: 5, reviewCount: 99, hasAplus: true };
+        return { soldBy: 'Captured Merchant', title: 'Late fallback product', currentPrice: 777, rating: 5, reviewCount: 99, hasAplus: true };
       };
       const late = newService();
       late._config.fallbackToScraperOnTpd = true;

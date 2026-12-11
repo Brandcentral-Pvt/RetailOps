@@ -1,3 +1,4 @@
+const { readPageFeaturedOffer } = require('../utils/pageFeaturedOffer');
 const { chromium } = require('playwright');
 
 /**
@@ -15,8 +16,7 @@ class PlaywrightScraperService {
         // Global page cap — bound in the constructor so the adaptive semaphore
         // actually throttles (previously this was read but never assigned, so
         // concurrency was NaN and open pages were effectively unlimited).
-        // Default CPU-aware: 1 page per core (this box also runs the Octoparse
-        // pipeline + live sync), overridable but hard-capped to keep it stable.
+        // The worker shares CPU with live sync. Limit concurrent pages on small hosts.
         const cpuCount = require('os').cpus().length;
         const defaultCap = Math.max(2, cpuCount);
         const rawCap = parseInt(process.env.SCRAPER_BASE_CONCURRENT_PAGES || process.env.SCRAPER_CONCURRENT_PAGES || String(defaultCap), 10);
@@ -66,6 +66,7 @@ class PlaywrightScraperService {
         if (this.browser) return this.browser;
         this.browser = await chromium.launch({
             headless: this.headless,
+            executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
             args: [
                 '--disable-blink-features=AutomationControlled',
                 '--disable-features=IsolateOrigins,site-per-process',
@@ -309,6 +310,31 @@ class PlaywrightScraperService {
      * @returns {Promise<object>} normalized extracted data.
      * @throws {Error} after retries exhausted.
      */
+    // Fresh, isolated product-page observation for the R5 worker. No stored catalog
+    // timestamps, inferred seller names, cached page or generic scrape receipt.
+    async observeFeaturedOffer(asin) {
+        if (!/^[A-Z0-9]{10}$/.test(asin)) throw new Error('INVALID_ASIN');
+        const slot = await this.acquire();
+        let context;
+        try {
+            const startedAtUtc = new Date().toISOString();
+            const browser = await this.getBrowser();
+            context = await browser.newContext({locale:'en-IN',serviceWorkers:'block'});
+            const page = await context.newPage();
+            // Routing disables the browser HTTP cache; do not bypass access challenges.
+            await page.route('**/*',route=>route.continue());
+            const response=await page.goto('https://www.amazon.in/dp/'+asin,{waitUntil:'domcontentloaded',timeout:20000});
+            if(!response||response.status()!==200||response.fromServiceWorker())throw new Error('PAGE_UNAVAILABLE');
+            await page.waitForSelector('#productTitle',{timeout:8000});
+            const offer=await page.evaluate(readPageFeaturedOffer,{asin,strict:true});
+            if(!offer.merchantId)throw new Error('MISSING_MERCHANT_ID');
+            return {asin,merchantId:offer.merchantId,startedAtUtc,observedAtUtc:new Date().toISOString(),source:'AMAZON_IN_PRODUCT_PAGE'};
+        } finally {
+            if(context)await context.close().catch(()=>{});
+            this.release(slot);
+        }
+    }
+
     async scrapeAsin(asin, opts = {}) {
         if (!asin || !/^[A-Z0-9]{10}$/i.test(asin)) {
             throw new Error(`Invalid ASIN: ${asin}`);
@@ -571,18 +597,7 @@ class PlaywrightScraperService {
         }
 
         // SoldBy — buybox merchant
-        let soldBy = '';
-        const merchantSelectors = [
-            '#merchantInfoFeature_feature_div a',
-            '#sellerProfileTriggerId',
-            '#sellerProfileTriggerId2',
-            '#tabular-buybox-widget_feature_div a[href*="/sp?marketplaceID="]',
-        ];
-        for (const sel of merchantSelectors) {
-            const t = await textContent(sel);
-            if (t && t.toLowerCase() !== 'amazon') { soldBy = t; break; }
-        }
-        if (!soldBy && /sold by amazon/i.test(await textContent('#buybox'))) soldBy = 'Amazon';
+        const {soldBy, merchantId} = await page.evaluate(readPageFeaturedOffer, asin);
 
         // Deal badge — prefer the real deal label (Lightning Deal, Deal of the
         // Day, Limited time deal) from the badge container, stripping the live
@@ -682,6 +697,7 @@ class PlaywrightScraperService {
             category,
             availability,
             soldBy,
+            merchantId,
             dealBadge,
             dealPrice,
             savingsAmount,
@@ -788,86 +804,19 @@ class PlaywrightScraperService {
     }
 
     /**
-     * Scrape all ASINs for a given seller.
-     * @param {string} sellerId - Seller ID
-     * @param {object} [opts] - Options: { maxAsins, delayMs, full }
-     * @returns {Promise<{scraped: number, failed: number, errors: string[]}>}
+     * Compatibility entry point for callers waiting on a seller's scrape.
+     * All writes go through the leased job and its seller and catalog checks.
      */
     async scrapeAllSellerAsins(sellerId, opts = {}) {
-        const { sql, getPool } = require('../database/db');
-        const pool = await getPool();
-        
-        const maxAsins = opts.maxAsins || 500;
-        const delayMs = opts.delayMs || 2000;
-        const full = opts.full || false;
-
-        const result = await pool.request()
-            .input('sellerId', sql.VarChar, sellerId)
-            .query(`
-                SELECT TOP (@maxAsins) Id, AsinCode
-                FROM Asins 
-                WHERE SellerId = @sellerId 
-                AND Status IN ('Active', 'Error', 'Scraping')
-                AND AsinCode IS NOT NULL
-                AND AsinCode LIKE 'B0%'
-                ORDER BY 
-                    CASE WHEN LastScrapedAt IS NULL THEN 0 ELSE 1 END,
-                    LastScrapedAt ASC
-            `);
-
-        const asins = result.recordset;
-        const errors = [];
-        let scraped = 0;
-        let failed = 0;
-
-        logger.info(`[Scraper] Starting batch scrape for seller ${sellerId}: ${asins.length} ASINs`);
-
-        for (const asinRecord of asins) {
-            try {
-                const asinCode = asinRecord.AsinCode;
-                await this.scrapeAsin(asinCode, { full });
-                
-                // Update DB with scraped data
-                await pool.request()
-                    .input('asin', sql.NVarChar, asinCode)
-                    .input('scrapedAt', sql.DateTime, new Date())
-                    .query(`
-                        UPDATE Asins SET
-                            LastScrapedAt = @scrapedAt,
-                            ScrapeStatus = 'COMPLETED',
-                            Status = 'Active'
-                        WHERE AsinCode = @asin
-                    `);
-                scraped++;
-                
-                // Rate limiting between ASINs
-                if (delayMs > 0) await new Promise(r => setTimeout(r, delayMs));
-            } catch (err) {
-                failed++;
-                const msg = `ASIN ${asinRecord.AsinCode}: ${err.message}`;
-                errors.push(msg);
-                logger.warn(`[Scraper] Failed ${asinRecord.AsinCode}: ${err.message}`);
-                
-                // Update DB with error
-                try {
-                    await pool.request()
-                        .input('asin', sql.NVarChar, asinRecord.AsinCode)
-                        .input('error', sql.NVarChar, err.message)
-                        .query(`
-                            UPDATE Asins SET
-                                ScrapeStatus = 'FAILED',
-                                LastScrapeError = @error,
-                                Status = 'Error'
-                            WHERE AsinCode = @asin
-                        `);
-                } catch (dbErr) {
-                    logger.error(`[Scraper] DB update failed for ${asinRecord.AsinCode}:`, dbErr.message);
-                }
-            }
-        }
-
-        logger.info(`[Scraper] Completed seller ${sellerId}: ${scraped} scraped, ${failed} failed`);
-        return { scraped, failed, errors };
+        const runner = require('./playwrightScraperRunner');
+        const limit = Number.isSafeInteger(opts.maxAsins) && opts.maxAsins > 0 ? opts.maxAsins : 500;
+        const rows = (await runner.getSellerAsins(sellerId)).slice(0, limit);
+        if (!rows.length) return {scraped: 0, failed: 0, errors: []};
+        const {jobId} = await runner.startJob({sellerId, asins: rows, userId: opts.userId ?? null, targetType: 'BULK'});
+        const result = await runner.waitForJob(jobId);
+        const details = await runner.getJobDetails(jobId);
+        return {scraped: result.completedAsins, failed: result.failedAsins, jobId,
+            errors: details.filter(row => row.Status === 'FAILED').map(row => row.Error || 'Product synchronization failed.')};
     }
 
     /**

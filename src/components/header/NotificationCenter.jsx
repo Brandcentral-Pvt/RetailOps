@@ -1,4 +1,6 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import { Link } from 'react-router-dom';
+import { rulesetDetailUrl } from '../../modules/rulesets/v2/ruleLinks.mjs';
 import { Drawer, Badge, Tabs, Tooltip, Button, Empty, Spin } from 'antd';
 import {
   BellOutlined,
@@ -47,7 +49,10 @@ const typeStyles = {
   RULE_TRIGGERED: { color: '#9C27B0', bg: '#f5f3ff', border: '#ddd6fe' },
 };
 
-const mapTypeToDisplay = (type, message) => {
+const mapTypeToDisplay = (type, message, referenceModel) => {
+  if (referenceModel === 'RulesetV2') return {type:type==='RULESET_CRITICAL'?'error':type==='RULESET_WARNING'?'warning':'RULE_TRIGGERED',category:'alert'};
+  if (referenceModel === 'RulesetTaskV2') return {type:'RULE_TRIGGERED',category:'alert'};
+  if (referenceModel === 'RulesetFailure' || referenceModel === 'TaskAutomationFailure') return {type:'warning',category:'alert'};
   const t = (type || '').toUpperCase();
   if (t.includes('LIVE_SYNC')) {
     if (message && message.includes('failed')) return { type: 'warning', category: 'alert' };
@@ -81,7 +86,7 @@ const mapTypeToDisplay = (type, message) => {
  * Props:
  *   loading - boolean, when true shows skeleton instead of button
  */
-function NotificationCenter({ loading = false }) {
+function NotificationCenterBody({ loading = false }) {
   const { notifOpen, setNotifOpen } = useHeader();
   const socket = useSocket();
   const { user } = useAuth();
@@ -92,13 +97,14 @@ function NotificationCenter({ loading = false }) {
   const [hasMore, setHasMore] = useState(true);
   const [serverUnreadCount, setServerUnreadCount] = useState(0);
   const fetchingRef = useRef(false);
-  const searchQuery = useRef('');
+  const countGeneration=useRef(0);
 
   const unreadCount = serverUnreadCount;
 
   const fetchNotifications = useCallback(async (pageNum = 1, append = false) => {
     if (fetchingRef.current) return;
     fetchingRef.current = true;
+    const generation=++countGeneration.current;
     setDataLoading(true);
     try {
       const res = await api.notificationApi.getNotifications({ page: pageNum, limit: 30 });
@@ -111,11 +117,11 @@ function NotificationCenter({ loading = false }) {
           referenceId: n.ReferenceId,
           read: n.IsRead === 1 || n.IsRead === true,
           timestamp: new Date(n.CreatedAt),
-          category: mapTypeToDisplay(n.Type, n.Message).category,
-          displayType: mapTypeToDisplay(n.Type, n.Message).type,
+          category: mapTypeToDisplay(n.Type, n.Message, n.ReferenceModel).category,
+          displayType: mapTypeToDisplay(n.Type, n.Message, n.ReferenceModel).type,
         }));
-        setNotifications((prev) => (append ? [...prev, ...mapped] : mapped));
-        setServerUnreadCount(res.unreadCount || 0);
+        setNotifications((prev) => (append ? [...prev,...mapped.filter(n=>!prev.some(p=>p.id===n.id))] : mapped));
+        if(generation===countGeneration.current)setServerUnreadCount(res.unreadCount || 0);
         setHasMore(pageNum < (res.pagination?.pages || 1));
       }
     } catch (e) {
@@ -126,11 +132,27 @@ function NotificationCenter({ loading = false }) {
     }
   }, []);
 
+  // Ruleset notifications are committed directly in the execution transaction.
+  // Refresh the count on mount, focus and a bounded interval without requiring
+  // a socket side effect before commit or opening the drawer first.
+  useEffect(()=>{
+    if(!user)return;
+    let live=true,busy=false;
+    const refresh=async()=>{
+      if(!live||busy||fetchingRef.current||document.visibilityState==='hidden')return;
+      busy=true;const generation=countGeneration.current;
+      try{const res=await api.notificationApi.getUnreadCount();if(live&&generation===countGeneration.current&&res.success&&Number.isSafeInteger(res.unreadCount))setServerUnreadCount(res.unreadCount);}catch{/* keep the last confirmed count */}finally{busy=false;}
+    };
+    const initial=setTimeout(()=>void refresh(),0);
+    const timer=setInterval(()=>void refresh(),60000);
+    document.addEventListener('visibilitychange',refresh);window.addEventListener('focus',refresh);
+    return()=>{live=false;clearTimeout(initial);clearInterval(timer);document.removeEventListener('visibilitychange',refresh);window.removeEventListener('focus',refresh);};
+  },[user]);
+
   useEffect(() => {
-    if (notifOpen) {
-      fetchNotifications(1, false);
-      setPage(1);
-    }
+    if (!notifOpen) return;
+    const timer=setTimeout(()=>{setPage(1);void fetchNotifications(1,false);},0);
+    return ()=>clearTimeout(timer);
   }, [notifOpen, fetchNotifications]);
 
   useEffect(() => {
@@ -140,7 +162,8 @@ function NotificationCenter({ loading = false }) {
     const handleNewNotification = (data) => {
       const n = data.notification || data;
       const recipientId = n.recipient || n.RecipientId;
-      if (recipientId && recipientId !== currentUserId) return;
+      if (!recipientId || recipientId !== currentUserId) return;
+      countGeneration.current++;
 
       const mapped = {
         id: n.id || n.Id,
@@ -150,8 +173,8 @@ function NotificationCenter({ loading = false }) {
         referenceId: n.referenceId || n.ReferenceId,
         read: false,
         timestamp: new Date(n.createdAt || n.CreatedAt || Date.now()),
-        category: mapTypeToDisplay(n.type || n.Type, n.message || n.Message).category,
-        displayType: mapTypeToDisplay(n.type || n.Type, n.message || n.Message).type,
+        category: mapTypeToDisplay(n.type || n.Type, n.message || n.Message, n.referenceModel || n.ReferenceModel).category,
+        displayType: mapTypeToDisplay(n.type || n.Type, n.message || n.Message, n.referenceModel || n.ReferenceModel).type,
       };
 
       setNotifications((prev) => {
@@ -160,9 +183,8 @@ function NotificationCenter({ loading = false }) {
       });
       if (data.unreadCount != null) {
         setServerUnreadCount(data.unreadCount);
-      } else {
-        setServerUnreadCount((prev) => prev + 1);
       }
+      // Without an authoritative count, polling reconciles the event without double-counting duplicates.
     };
 
     socket.on('new-notification', handleNewNotification);
@@ -178,9 +200,10 @@ function NotificationCenter({ loading = false }) {
 
   const markAllRead = async () => {
     try {
-      await api.notificationApi.markAllAsRead();
+      ++countGeneration.current;
+      const res=await api.notificationApi.markAllAsRead();
       setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-      setServerUnreadCount(0);
+      setServerUnreadCount(res?.unreadCount??0);
     } catch (e) {
       console.error('Failed to mark all read:', e);
     }
@@ -199,9 +222,10 @@ function NotificationCenter({ loading = false }) {
     const notif = notifications.find((n) => n.id === id);
     if (notif && !notif.read) {
       try {
-        await api.notificationApi.markAsRead(id);
+        ++countGeneration.current;
+        const res=await api.notificationApi.markAsRead(id);
         setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
-        setServerUnreadCount((prev) => Math.max(0, prev - 1));
+        setServerUnreadCount((prev) => res?.unreadCount??Math.max(0, prev - 1));
       } catch (e) {
         console.error('Failed to mark read:', e);
       }
@@ -210,6 +234,7 @@ function NotificationCenter({ loading = false }) {
 
   const deleteOne = async (id) => {
     try {
+      ++countGeneration.current;
       await api.notificationApi.deleteNotification(id);
       setNotifications((prev) => prev.filter((n) => n.id !== id));
       const wasUnread = notifications.find((n) => n.id === id && !n.read);
@@ -257,6 +282,7 @@ title={
               )}
             </div>
             <div className="flex gap-1">
+              <Tooltip title="Refresh notifications"><Button aria-label="Refresh notifications" type="text" size="small" icon={<ReloadOutlined/>} loading={dataLoading} onClick={()=>{setPage(1);void fetchNotifications(1,false);}}/></Tooltip>
               <Tooltip title="Mark all as read">
                 <Button type="text" size="small" icon={<CheckOutlined />} onClick={markAllRead} disabled={unreadCount === 0} style={{ color: '#64748b', padding: '4px 8px' }} />
               </Tooltip>
@@ -341,7 +367,7 @@ title={
                             lineHeight: 1.35,
                             marginBottom: 3,
                           }}>
-                            {notif.type?.replace(/_/g, ' ') || 'Notification'}
+                            {notif.referenceModel==='RulesetV2'?(notif.type==='RULESET_CRITICAL'?'Critical ruleset alert':notif.type==='RULESET_WARNING'?'Ruleset warning':'Ruleset alert'):notif.referenceModel==='RulesetTaskV2'?(notif.type==='RULESET_TASK_REVIEWER'?'Automated review assignment':'New automated tasks'):notif.referenceModel==='RulesetFailure'?'Automatic rule needs attention':notif.referenceModel==='TaskAutomationFailure'?'Automated assignment needs attention':notif.type?.replace(/_/g,' ')||'Notification'}
                           </div>
                           <div className="notif-item-message" style={{
                             fontSize: 12,
@@ -350,6 +376,10 @@ title={
                             marginBottom: 6,
                           }}>
                             {notif.message}
+                            {notif.referenceModel === 'RulesetFailure' && <div><Link to={'/rule-sets?rule='+encodeURIComponent(notif.referenceId)+'&section=automation-issues'} onClick={event=>{event.stopPropagation();void markOne(notif.id);setNotifOpen(false);}}>Inspect rule failure history</Link></div>}
+                            {notif.referenceModel === 'RulesetV2' && <div><Link to={rulesetDetailUrl(notif.referenceId,notif.id)}
+                              onClick={event => {event.stopPropagation();void markOne(notif.id);setNotifOpen(false);}} >Open run results</Link></div>}
+                            {notif.referenceModel==='RulesetTaskV2'&&<div><Link to={notif.type==='RULESET_TASK_REVIEWER'?'/tasks/reviews':'/tasks/my-day'} onClick={event=>{event.stopPropagation();void markOne(notif.id);setNotifOpen(false);}}>{notif.type==='RULESET_TASK_REVIEWER'?'Open review queue':'Open My Day'}</Link></div>}
                           </div>
                           <div className="notif-item-meta flex items-center gap-2">
                             <span className="notif-item-time" style={{
@@ -400,4 +430,8 @@ title={
   );
 }
 
-export default NotificationCenter;
+export default function NotificationCenter(props){
+  const {user}=useAuth();
+  // An account switch must never retain the previous user's personal inbox.
+  return <NotificationCenterBody key={user?.Id||user?._id||user?.id||'signed-out'} {...props}/>;
+}

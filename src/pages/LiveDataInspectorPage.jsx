@@ -1,6 +1,6 @@
 import { Spinner } from "@/components/Spinner";
 import React, { useState, useEffect } from 'react';
-import { Card, Row, Col, Table, Tag, Typography, Space, Spin, Button, Checkbox, Input, Empty, Select, message, Divider } from 'antd';
+import { Alert, Card, Row, Col, Table, Tag, Typography, Space, Spin, Button, Checkbox, Input, Empty, Select, message, Divider } from 'antd';
 import { ReloadOutlined, DownloadOutlined, SearchOutlined, ThunderboltOutlined, TableOutlined } from '@ant-design/icons';
 import * as XLSX from 'xlsx';
 
@@ -17,6 +17,8 @@ export default function LiveDataInspectorPage() {
   const [selectedMetrics, setSelectedMetrics] = useState([]);
   const [asinInput, setAsinInput] = useState('');
   const [results, setResults] = useState([]);
+  const [notFound, setNotFound] = useState([]);
+  const deferred = [...results, ...notFound].filter(row => row.pageLookupStatus);
   const [loading, setLoading] = useState(false);
   const [lastFetch, setLastFetch] = useState(null);
   const [aiEnabled, setAiEnabled] = useState(true);
@@ -42,21 +44,23 @@ export default function LiveDataInspectorPage() {
 
       if (res.success) {
         setResults(res.data || []);
+        setNotFound(res.notFound || []);
         setLastFetch(new Date());
         message.success(`Fetched data for ${res.total} ASINs`);
       } else {
         message.error(res.error || 'Failed to fetch data');
       }
-    } catch (err) {
+    } catch {
       message.error('Failed to fetch live data');
     } finally { setLoading(false); }
   };
 
   const handleExport = () => {
-    if (results.length === 0) { message.warning('No data to export'); return; }
+    if (results.length + notFound.length === 0) { message.warning('No data to export'); return; }
     const wb = XLSX.utils.book_new();
     const ws = XLSX.utils.json_to_sheet(results);
     XLSX.utils.book_append_sheet(wb, ws, 'Live Data');
+    if (notFound.length) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(notFound), 'Not Found');
     XLSX.writeFile(wb, `live_data_${new Date().toISOString().split('T')[0]}.xlsx`);
     message.success('Exported to Excel');
   };
@@ -64,7 +68,7 @@ export default function LiveDataInspectorPage() {
   const columns = [
     { title: 'ASIN', dataIndex: 'asin', key: 'asin', width: 120, render: (v) => <Text code style={{ fontSize: 10 }}>{v}</Text> },
     { title: 'Seller', dataIndex: 'seller', key: 'seller', width: 160 },
-    ...selectedMetrics.map(key => {
+    ...selectedMetrics.filter(key => key !== 'seller').map(key => {
       const m = metrics.find(x => x.key === key);
       const renderValue = (v) => {
         if (v === null || v === undefined) return <Text type="secondary">-</Text>;
@@ -113,11 +117,17 @@ export default function LiveDataInspectorPage() {
           </div>
         </Space>
         <Space>
-          {results.length > 0 && <Button icon={<DownloadOutlined />} onClick={handleExport} size="small">Export ({results.length} rows)</Button>}
+          {results.length + notFound.length > 0 && <Button icon={<DownloadOutlined />} onClick={handleExport} size="small">Export ({results.length + notFound.length} rows)</Button>}
           {lastFetch && <Text style={{ fontSize: 'var(--font-size-xs)', color: '#94a3b8' }}>Last fetch: {lastFetch.toLocaleTimeString()}</Text>}
         </Space>
       </div>
 
+      {deferred.length > 0 && (
+        <Alert type="warning" showIcon style={{ marginBottom: 16 }}
+          message={`Page lookup deferred for ${deferred.length} ASIN${deferred.length === 1 ? '' : 's'}. This fetch reached its page lookup limit.`}
+          action={<Button size="small" onClick={() => setAsinInput(deferred.map(row => row.asin).join('\n'))}>Load deferred ASINs</Button>}
+        />
+      )}
       <Row gutter={[16, 16]}>
         {/* Left: Input */}
         <Col xs={24} md={10}>

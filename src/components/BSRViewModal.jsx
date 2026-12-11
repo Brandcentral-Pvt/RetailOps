@@ -107,7 +107,7 @@ const BSRViewModal = ({ isOpen, onClose, filters = {}, searchQuery = '', sellerI
       if (response.success && response.data)
         return { data: response.data.sellers || [], hasMore: response.data.pagination.page < response.data.pagination.totalPages };
       return { data: [], hasMore: false };
-    } catch (err) { return { data: [], hasMore: false }; }
+    } catch { return { data: [], hasMore: false }; }
   }, []);
 
   const { dateColumns, weekGroups } = useMemo(() => {

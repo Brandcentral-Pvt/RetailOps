@@ -86,7 +86,6 @@ router.get('/upload/ads-imports/:id', authenticate, adsJobPermission, adsJobs.ge
 router.get('/upload/ads-imports/:id/errors', authenticate, adsJobPermission, adsJobs.issues);
 router.post('/upload/ads-imports/:id/confirm', authenticate, adsJobPermission, adsImportLimiter, adsJobs.confirm);
 router.post('/upload/ads-imports/:id/cancel', authenticate, adsJobPermission, adsJobs.cancel);
-router.post('/upload/octoparse', authenticate, upload.single('file'), uploadController.uploadOctoparseData);
 router.get('/upload/upload-stats', authenticate, uploadController.getUploadStats);
 
 // GMS reports use a separate bounded upload; files exist only until validation.

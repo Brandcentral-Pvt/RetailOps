@@ -1,0 +1,64 @@
+name: Shared daily inventory
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/**/dailyInventory*'
+      - 'backend/**/taskInventoryContext*'
+      - 'backend/**/inventoryTaskContext*'
+      - 'backend/**/taskDailyInventory*'
+      - 'backend/migrations/147_daily_inventory.js'
+      - 'backend/services/csvRecords.js'
+      - 'backend/services/sellerImportCsv.js'
+      - 'backend/services/tasks/r5AffectedItems.js'
+      - 'backend/services/tasks/taskDetailService.js'
+      - 'backend/server.js'
+      - 'src/pages/InventoryPage.*'
+      - 'src/pages/PortfolioItemSearch.jsx'
+      - 'src/services/dailyInventoryApi.js'
+      - 'src/modules/tasks/**'
+      - 'tests/*daily-inventory.spec.js'
+      - '.github/workflows/daily-inventory.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contracts-and-sql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: 'Inventory_${{ github.run_id }}_Ci!'
+        ports: ['1433:1433']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --prefix backend --no-audit --no-fund
+      - run: node --test backend/testUtils/dailyInventory.node.cjs backend/testUtils/dailyInventoryWorkbook.node.cjs backend/testUtils/taskInventoryContext.node.cjs backend/testUtils/sellersPhase4.import.contract.node.cjs
+      - name: Test inventory publication, forecasts and task access on SQL Server
+        working-directory: backend
+        env:
+          DAILY_INVENTORY_SQL_SMOKE: '1'
+          PEMS_TEST_SQLSERVER_PASSWORD: 'Inventory_${{ github.run_id }}_Ci!'
+        run: npm test -- --runInBand __tests__/integration/dailyInventorySqlServer.test.js __tests__/integration/taskDailyInventorySqlServer.test.js __tests__/routes/inventoryTaskContextRoutes.test.js __tests__/routes/dailyInventoryRoutes.test.js
+  inventory-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VITE_TASKS_CLEAN_WORKSPACE: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test tests/daily-inventory.spec.js tests/task-daily-inventory.spec.js

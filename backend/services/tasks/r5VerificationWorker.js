@@ -17,7 +17,8 @@ const enabled=()=>process.env.TASKS_R5_BUY_BOX_ENABLED==='true';
 // This reports the actual bundled production wiring, not an environment flag.
 // No trusted adapter is installed in this revision. Future approved adapters
 // must be explicitly passed into startWorker and report their reviewed identity.
-const providerConfiguration=()=>({installed:false,adapterKey:null,reason:'NO_APPROVED_R5_PROVIDER_ADAPTER'});
+const trustedProvider=require('./r5TrustedProvider');
+const providerConfiguration=()=>trustedProvider.configuration();
 const providerEnabled=()=>process.env.TASKS_R5_TRUSTED_PROVIDER_ENABLED==='true';
 const noProvider={async verifyOffer(){return {status:'UNAVAILABLE',diagnostic:'NO_APPROVED_PROVIDER_ADAPTER'};}};
 const bounded=message=>String(message||'VERIFICATION_UNAVAILABLE').replace(/[^A-Z0-9_]/g,'_').slice(0,70);
@@ -146,6 +147,7 @@ function makeVerificationR5({sql,getPool,resolveAccessProfile,security,explicitS
           policy:config,expected:{sellerId:work.SellerId,catalogId:work.CatalogId,
             asinCode:work.AsinCode,marketplace:work.Marketplace}})
         :{decision:'UNKNOWN',reason:accessOkay?'VERIFICATION_DEADLINE_EXPIRED':'CURRENT_SELLER_SCOPE_REVOKED'};
+      if(verdict.reason==='NO_TRUSTED_PROVIDER_PROOF'&&observation?.diagnostic)verdict.reason=bounded(observation.diagnostic);
       // Internal adapter proof has actual time and source request provenance.
       // Untrusted imported observations and manual attestations never enter
       // the trusted-proof ledger nor enable RECOVERED.
@@ -171,11 +173,12 @@ function makeVerificationR5({sql,getPool,resolveAccessProfile,security,explicitS
           .input('merchant',sql.VarChar(50),providerProof.winnerMerchantId||null)
           .input('observed',sql.DateTime2(3),new Date(providerProof.observedAtUtc))
           .input('received',sql.DateTime2(3),now)
-          .input('hash',sql.Char(64),proofPolicy.hash(providerProof)).query(`
+          .input('hash',sql.Char(64),proofPolicy.hash(providerProof))
+          .input('diagnostic',sql.VarChar(50),providerProof.trust==='DIRECT_PAGE_OBSERVATION'?'DIRECT_PAGE_OBSERVATION':'PROVIDER_ATTESTED').query(`
           INSERT dbo.PemsBbxObservations(Id,RunId,RequestId,SellerId,CatalogId,AsinCode,Marketplace,
             ContextKey,Provider,Kind,WinnerMerchantId,Diagnostic,ReceivedAtUtc,ObservedAtUtc,PayloadHash)
           VALUES(@id,@run,@request,@seller,@catalog,@asin,'amazon.in',
-            @context,'R5_TRUSTED_ADAPTER',@kind,@merchant,'PROVIDER_ATTESTED',@received,@observed,@hash);`);
+            @context,'R5_TRUSTED_ADAPTER',@kind,@merchant,@diagnostic,@received,@observed,@hash);`);
         proofId=generateId();
         await tx.request().input('id',sql.VarChar(50),proofId).input('job',sql.VarChar(50),job.Id)
           .input('obs',sql.VarChar(50),observationId).input('adapter',sql.VarChar(50),providerProof.adapterKey)
@@ -299,7 +302,7 @@ function makeVerificationR5({sql,getPool,resolveAccessProfile,security,explicitS
           jobId:job.Id,taskId:context.taskId,itemId:context.itemId,
           sellerId:context.sellerId,marketplace:context.marketplace,
           catalogId:context.catalogId,asinCode:context.asinCode,
-          context:context.config.context,merchantIds:context.merchantIds,
+          context:context.config.context,catalogMonitoring:context.config.catalogMonitoring===true,merchantIds:context.merchantIds,
           submittedAtUtc:new Date(context.submittedAtUtc).toISOString(),
           requestStartedAtUtc:new Date().toISOString()
         });
@@ -315,7 +318,7 @@ let worker,stopped=false,active=false,timer;
 function startWorker({logger=require('../../utils/logger'),intervalMs=60000}={}){
   if(worker||!enabled()||stopped)return false;
   const db=require('../../database/db');
-  worker=makeVerificationR5({...db,resolveAccessProfile:require('../accessProfileService').resolveAccessProfile,
+  worker=makeVerificationR5({...db,provider:trustedProvider.makeProvider(),resolveAccessProfile:require('../accessProfileService').resolveAccessProfile,
     security:require('../sellerSecurity'),explicitSeller:require('../adsCanonicalScope').explicitSeller});
   async function tick(){
     if(active||!enabled())return;

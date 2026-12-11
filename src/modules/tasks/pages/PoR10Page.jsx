@@ -5,7 +5,7 @@ import {Alert,Button,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
 import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelect} from '../components/TaskWorkspaceUi';
 import {useSearchParams,useNavigate} from 'react-router-dom';
 import {useAuth} from '../../../contexts/AuthContext';
-import tasksApi from '../services/tasksApi';
+import {useWorkflowApi} from '../components/workflowApiContext';
 import './dfR9.css';
 const {TextArea}=Input;
 const modes=['employee','review','management'];
@@ -53,6 +53,7 @@ const Field=({label,value,onChange,rows=0,type='text',placeholder='',
 </label>;
 const versioned=(task,payload)=>({expectedRevision:task.revision,...payload});
 function ManagerSetup({onOpen,denied}){
+ const tasksApi=useWorkflowApi();
  const [versions,setVersions]=useState([]),[chosen,setChosen]=useState(''),
    [definition,setDefinition]=useState(null),[pinned,setPinned]=useState(null),
    [people,setPeople]=useState([]),[sellers,setSellers]=useState([]),
@@ -191,6 +192,7 @@ function ManagerSetup({onOpen,denied}){
 const milestones=['IMPORT_PREPARED','IMPORT_ACCEPTED','IMPORT_REJECTED','SELLER_ACCEPTED','PRICE_DISPUTED','PRICE_CORRECTED','QUANTITY_REINSTATED','EXTENSION_REQUESTED','EXTENSION_CONFIRMED','REOPEN_REQUESTED','REOPEN_CONFIRMED','CLOSE_REQUESTED','CLOSE_CONFIRMED','ACCOUNTS_HANDOFF_REQUESTED','ACCOUNTS_HANDOFF_ACCEPTED','INVOICE_RECORDED','EXCEPTION_RAISED','EXCEPTION_RESOLVED'];
 const money=(minor,currency)=>new Intl.NumberFormat(undefined,{style:'currency',currency}).format(minor/100);
 function LineEvidence({task,line,onClose,onDone,denied}){
+ const tasksApi=useWorkflowApi();
  const [f,setF]=useState({kind:'',receipt:'',occurred:'',quantity:'',price:'',owner:'',due:'',nextAction:'',performedBy:''});
  const set=(k,v)=>setF(x=>({...x,[k]:v}));
  const cmd=useCommand(async()=>{await onDone();onClose();},denied);
@@ -226,6 +228,7 @@ function LineEvidence({task,line,onClose,onDone,denied}){
 }
 
 function FollowupBoard({task,followups,mode,batches,portfolio,lines,onDone,denied,readOnly=false}){
+ const tasksApi=useWorkflowApi();
  const [form,setForm]=useState(null);
  const [error,setError]=useState('');
  const cmd=useCommand(async()=>{await onDone?.();setForm(null);},denied);
@@ -284,6 +287,7 @@ function FollowupBoard({task,followups,mode,batches,portfolio,lines,onDone,denie
  </Card>;
 }
 function RawTaskBoard({id,mode,denied,onBack}){
+ const tasksApi=useWorkflowApi();
  const [data,setData]=useState(null),[err,setErr]=useState(''),[page,setPage]=useState(1),[seller,setSeller]=useState(''),[line,setLine]=useState(null),[raw,setRaw]=useState(''),[importOpen,setImportOpen]=useState(false),[sealed,setSealed]=useState(null),[feedback,setFeedback]=useState('');
  const refresh=useCallback(async()=>{
    try{const r=await tasksApi.r10Task(id,{page,limit:50,...(seller?{sellerId:seller}:{})});setData(r.data);setErr('');
@@ -324,11 +328,12 @@ function RawTaskBoard({id,mode,denied,onBack}){
 function TaskBoard(props){
  return <TaskDetailEntry taskId={props.id} mode={props.mode} onBack={props.onBack} onDenied={props.denied} render={(onBack,onDenied)=><RawTaskBoard {...props} onBack={onBack} denied={onDenied}/>}/>;
 }
-export function TaskDetailWork({taskId,mode,onBack,onDenied,profileKey}){
+export function TaskDetailWork({taskId,mode,onBack,onDenied}){
  return <RawTaskBoard id={taskId} mode={mode} onBack={onBack} denied={onDenied}/>;
 }
 
 export default function PoR10Page(){
+ const tasksApi=useWorkflowApi();
  const {user,hasPermission}=useAuth(),[params,setParams]=useSearchParams(),navigate=useNavigate();
  const mode=modes.includes(params.get('mode'))?params.get('mode'):'employee';
  const selected=params.get('task')||'';

@@ -3,6 +3,7 @@
 // state, provider credentials or operator evidence. CI is not live certification.
 const {profiles}=require('./r14OperationsPolicy');
 const {makePersistence}=require('./corePersistence');
+const {OPERATIONS_FLAG,operationsEnabled}=require('./workspaceAvailability');
 const MIGRATIONS=Object.freeze([
 '120_tasks_runtime_control.js','121_tasks_canonical_contracts.js','122_tasks_workbook_import.js',
 '123_tasks_r4_management.js','124_tasks_business_calendars.js','125_tasks_r5_buy_box_recovery.js',
@@ -96,7 +97,7 @@ async function inspectQueues({env=process.env,makeRedis}={}){
  finally{redis.disconnect();}
 }
 function featureAssessment(env){
- const missing=FLAGS.filter(f=>env[f]!=='true');
+ const missing=FLAGS.filter(f=>f===OPERATIONS_FLAG?!operationsEnabled(env):env[f]!=='true');
  if(env.TASKS_TEMPLATE_STUDIO_ENABLED==='false')missing.push('TASKS_TEMPLATE_STUDIO_ENABLED');
  return {ready:missing.length===0,missing};
 }

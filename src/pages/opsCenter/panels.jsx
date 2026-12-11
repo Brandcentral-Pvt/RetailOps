@@ -1,10 +1,6 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import { DollarOutlined, ShoppingOutlined, FundOutlined, WalletOutlined, PercentageOutlined, RiseOutlined, AimOutlined, FunnelPlotOutlined, ArrowRightOutlined } from '@ant-design/icons';
-import {
-    Panel, Tile, MiniState, Chip, SegmentedBar, Segmented, Delta, ShareBar, Tip, useNow,
-    fmtINR, fmtINRFull, fmtNum, fmtNumFull, fmtPct, pctDelta, pointDelta, timeAgo,
-    OPS_COLOR, TASK_STATUS_COLORS, PIPELINE_COLORS, PRIORITY_CHIP,
-} from './primitives';
+import { Panel, Tile, MiniState, Chip, SegmentedBar, Segmented, Delta, ShareBar, Tip, useNow, fmtINR, fmtINRFull, fmtNum, fmtNumFull, fmtPct, timeAgo, OPS_COLOR, TASK_STATUS_COLORS, PIPELINE_COLORS, PRIORITY_CHIP } from './primitives';
 import { Sparkline, Ring } from './charts';
 import { AreaTrendChart } from './AreaTrendChart';
 
@@ -635,28 +631,24 @@ export const AlertsPanel = ({ alerts = [], status, onRetry, canOpen=true }) => {
 
 export const PipelinePanel = ({ tasks = [], onRetry, status }) => {
     const [filter, setFilter] = useState(null);
-    const statusOf = (t) => {
-        const s = String(t.status || 'UNKNOWN').toUpperCase();
-        return ['RUNNING','COMPLETED','FAILED','STOPPED','PAUSED'].includes(s)?s:'UNKNOWN';
-    };
-    const count = (s) => tasks.filter((t) => statusOf(t) === s).length;
-    const segments = [
-        { key: 'RUNNING', label: 'Running', value: count('RUNNING'), color: PIPELINE_COLORS.running },
-        { key: 'COMPLETED', label: 'Completed', value: count('COMPLETED'), color: PIPELINE_COLORS.completed },
-        { key: 'FAILED', label: 'Failed', value: count('FAILED'), color: PIPELINE_COLORS.failed },
-        {key:'STOPPED',label:'Stopped',value:count('STOPPED'),color:PIPELINE_COLORS.idle},
-        {key:'PAUSED',label:'Paused',value:count('PAUSED'),color:OPS_COLOR.warn},
-        {key:'UNKNOWN',label:'Status unavailable',value:count('UNKNOWN'),color:OPS_COLOR.slate},
+    const statuses = [
+        ['QUEUED', 'Queued', OPS_COLOR.slate], ['RUNNING', 'Running', PIPELINE_COLORS.running],
+        ['COMPLETED', 'Completed', PIPELINE_COLORS.completed], ['PARTIAL', 'Partial', OPS_COLOR.warn],
+        ['FAILED', 'Failed', PIPELINE_COLORS.failed], ['CANCELLING', 'Stopping', OPS_COLOR.warn],
+        ['CANCELLED', 'Cancelled', PIPELINE_COLORS.idle], ['INTERRUPTED', 'Interrupted', OPS_COLOR.warn],
+        ['SKIPPED', 'Skipped', PIPELINE_COLORS.idle], ['UNKNOWN', 'No recorded status', OPS_COLOR.slate],
     ];
+    const statusOf = task => statuses.some(([key]) => key === task.status) ? task.status : 'UNKNOWN';
+    const segments = statuses.map(([key, label, color]) => ({ key, label, color, value: tasks.filter(t => statusOf(t) === key).length }));
     const top = tasks.filter((t) => !filter || statusOf(t) === filter).slice(0, 4);
     const colorOf = (s) => (s === 'RUNNING' ? PIPELINE_COLORS.running : s === 'COMPLETED' ? PIPELINE_COLORS.completed : s === 'FAILED' ? PIPELINE_COLORS.failed : PIPELINE_COLORS.idle);
 
     return (
-        <Panel id="ops-pipeline" span={6} kicker="Octoparse status" meta={`${tasks.length} configured seller tasks · remote observation`}>
+        <Panel id="ops-pipeline" span={6} kicker="Playwright scraper" meta={`Latest recorded job · ${tasks.length} Amazon sellers`}>
             {status==='loading'?<MiniState tone="loading" title="Loading pipeline" />:status === 'error' ? (
                 <MiniState tone="error" title="Pipeline unavailable" note="Sync status could not be loaded." onRetry={onRetry} />
             ) : tasks.length === 0 ? (
-                <MiniState tone="empty" title="No configured Octoparse tasks" note="Recorded live API and in-house scraper outcomes appear separately." />
+                <MiniState tone="empty" title="No Amazon sellers" note="No seller summaries are available in this scope." />
             ) : (
                 <>
                     <SegmentedBar segments={segments} onSelect={setFilter} selected={filter} />
@@ -670,8 +662,8 @@ export const PipelinePanel = ({ tasks = [], onRetry, status }) => {
                                     <div className="ops-item__body">
                                         <div className="ops-item__title">{t.sellerName || t.sellerId || 'Seller sync'}</div>
                                         <div className="ops-item__sub">
-                                            {t.type ? String(t.type) : 'marketplace sync'}
-                                            {t.updatedAt || t.completedAt || t.startedAt ? ` · ${timeAgo(t.updatedAt || t.completedAt || t.startedAt)}` : ''}
+                                            {t.jobId ? `Job ${t.jobId}` : 'No recorded job'}
+                                            {t.lastSync ? ` · ${timeAgo(t.lastSync)}` : ''}
                                         </div>
                                     </div>
                                     <span className="ops-item__time" style={{ color: s === 'FAILED' ? OPS_COLOR.neg : undefined }}>{s==='UNKNOWN'?'Unavailable':s}</span>

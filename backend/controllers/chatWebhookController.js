@@ -37,7 +37,7 @@ exports.handleCometChatWebhook = async (req, res) => {
             // Check Sellers
             const sellerResult = await pool.request()
                 .input('uid', sql.VarChar, senderUid)
-                .query("SELECT Id, Name FROM Sellers WHERE Id = @uid OR OctoparseId = @uid");
+                .query("SELECT Id, Name FROM Sellers WHERE Id = @uid");
             
             if (sellerResult.recordset.length > 0) {
                 sender = sellerResult.recordset[0];

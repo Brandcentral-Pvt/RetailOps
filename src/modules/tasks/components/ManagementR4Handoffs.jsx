@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Button, Empty, Input, Select, Spin, Alert } from 'antd';
 import { ArrowRightLeft, PlusCircle, RefreshCw } from 'lucide-react';
 import { useAuth } from '../../../contexts/AuthContext';
-import tasksApi from '../services/tasksApi';
+import {useWorkflowApi} from './workflowApiContext';
 
 const { TextArea }=Input;
 const newId=()=>globalThis.crypto?.randomUUID?.().replace(/-/g,'').slice(0,24)
@@ -35,6 +35,7 @@ function useHandoffCommands({onUpdated,onDenied}){
 }
 
 function Actions({handoff,onUpdated,onDenied}){
+ const tasksApi=useWorkflowApi();
   const {user}=useAuth(),me=user?.Id||user?.id||user?._id;
   const [details,setDetails]=useState({result:'',reason:'',nextAction:'',dueAtLocal:''});
   const command=useHandoffCommands({onUpdated,onDenied});
@@ -99,6 +100,7 @@ function HandoffCard({handoff,onUpdated,onDenied,inbox=false}){
 }
 
 export default function ManagementHandoffs({taskId,status,onDenied,onUpdated,canCreate=false}){
+ const tasksApi=useWorkflowApi();
   const [rows,setRows]=useState([]),[people,setPeople]=useState([]),[loading,setLoading]=useState(true);
   const [error,setError]=useState(''),[editing,setEditing]=useState(false),[form,setForm]=useState(initial);
   const {user}=useAuth(),me=user?.Id||user?.id||user?._id;
@@ -185,6 +187,7 @@ export default function ManagementHandoffs({taskId,status,onDenied,onUpdated,can
 }
 
 export function ManagementHandoffInbox({onDenied}){
+ const tasksApi=useWorkflowApi();
   const [data,setData]=useState([]),[loading,setLoading]=useState(true),[error,setError]=useState('');
   const refresh=useCallback(async()=>{
     setLoading(true);

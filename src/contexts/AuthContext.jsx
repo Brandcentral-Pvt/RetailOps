@@ -1,5 +1,6 @@
 // contexts/AuthContext.jsx
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import {hasEffectivePermission,hasAnyEffectivePermission} from '../navigation/effectivePermissions.mjs';
 import { authApi } from '../services/api';
 import { AuthRequestError, safeAuthError } from '../services/authRequest';
 import { restoreSession } from '../services/sessionRestore.mjs';
@@ -29,7 +30,7 @@ export const AuthProvider = ({ children }) => {
         firstName: raw.firstName || raw.FirstName,
         lastName: raw.lastName || raw.LastName,
         fullName: raw.fullName || `${raw.firstName || raw.FirstName || ''} ${raw.lastName || raw.LastName || ''}`.trim(),
-        role: typeof raw.role === 'object'
+        role: raw.role && typeof raw.role === 'object'
             ? {
                 ...raw.role,
                 name: raw.role.name || raw.role.Name,
@@ -59,7 +60,7 @@ export const AuthProvider = ({ children }) => {
                     setUser(null);
                     setSessionError('RetailOps could not verify your session. Retry when the service is available.');
                 }
-            }catch(error){
+            }catch{
                 if(!controller.signal.aborted){
                     setUser(null);
                     setSessionError('RetailOps could not verify your session. Please retry.');
@@ -110,7 +111,7 @@ export const AuthProvider = ({ children }) => {
 
             const { user: rawUser } = result.data;
             let normalized = normalizeUser(rawUser);
-            if (normalized.permissions && normalized.permissions.length > 0) {
+            if (Array.isArray(normalized.permissions)) {
                 setUser(normalized);
                 localStorage.setItem('user', JSON.stringify(normalized));
             } else {
@@ -167,47 +168,11 @@ export const AuthProvider = ({ children }) => {
         localStorage.setItem('user', JSON.stringify(normalized));
     };
 
-    const hasPermission = (permissionName) => {
-        if (!user) return false;
-        const roleName = (user.role?.name || user.role || '').toString().toLowerCase();
-        const isRoleAdmin = roleName === 'admin' || roleName === 'super_admin' || roleName === 'super admin' || roleName === 'supert admin' || roleName.includes('super') || roleName.includes('supert');
-        if (isRoleAdmin) return true;
-        
-        // Priority 1: Check database/profile explicit permissions
-        if (user.permissions && Array.isArray(user.permissions)) {
-            if (user.permissions.includes(permissionName)) {
-                return true;
-            }
-        }
+    // The backend resolves grants and exclusions. Empty or missing grants never
+    // fall back to an administrator or operational-manager role name.
+    const hasPermission = useCallback(permissionName => hasEffectivePermission(user,permissionName),[user]);
+    const hasAnyPermission = useCallback(permissions => hasAnyEffectivePermission(user,permissions),[user]);
 
-        // Priority 2: Fall back to hardcoded default roles for operational manager
-        if (roleName === 'operational_manager') {
-            const excludedPermissions = [
-                'settings_manage',
-                'users_view',
-                'users_manage',
-                'roles_view',
-                'roles_manage',
-                'apikeys_manage'
-            ];
-            if (excludedPermissions.includes(permissionName)) {
-                return false;
-            }
-            return true;
-        }
-        if (!user.role?.permissions) return false;
-        return user.role.permissions.some(p => p.name === permissionName);
-    };
-
-    const hasAnyPermission = (permissionNames) => {
-        if (!user || !user.role) return false;
-        const roleName = (user.role?.name || user.role || '').toString().toLowerCase();
-        const isRoleAdmin = roleName === 'admin' || roleName === 'super_admin' || roleName === 'super admin' || roleName === 'supert admin' || roleName.includes('super') || roleName.includes('supert');
-        if (isRoleAdmin) return true;
-        return permissionNames.some(name => hasPermission(name));
-    };
-
-    // ----- Complete Login (after OTP verification) -----
     const completeLogin = async (loginData) => {
         try {
             const { user: rawUser } = loginData.data || loginData;
@@ -226,7 +191,7 @@ export const AuthProvider = ({ children }) => {
             // Tokens are now handled by httpOnly cookies
 
             // Fetch permissions if missing
-            if (!normalized.permissions || normalized.permissions.length === 0) {
+            if (!Array.isArray(normalized.permissions)) {
                 try {
                     const meRes = await fetch(`${import.meta.env.VITE_API_URL || '/api'}/auth/me`, {
                         credentials: 'include',

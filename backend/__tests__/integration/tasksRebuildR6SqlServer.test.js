@@ -4,6 +4,7 @@ const crypto=require('node:crypto'),fs=require('node:fs'),path=require('node:pat
 const sql=require('mssql');
 const core=require('../../services/tasks/coreService');
 const r6=require('../../services/tasks/r6OosService');
+const {makeCreation}=require('../../services/tasks/r23CreationService');
 const verifier=require('../../services/tasks/r6VerificationWorker');
 const reconciliation=require('../../services/tasks/r6LegacyReconciliationService');
 const r4=require('../../services/tasks/managementR4');
@@ -31,7 +32,7 @@ const security={
  assertMarket:(_actor,market)=>{if(market!=='amazon.in')throw Error('Marketplace denied');}
 };
 const explicitSeller=(actor,seller)=>{
- if(actor.Id!=='admin'&&actor.Id!=='reviewer'&&!(actor.Id==='worker'&&seller==='s1'))
+ if(actor.Id!=='admin'&&actor.Id!=='reviewer'&&!(actor.Id==='worker'&&['s1','s3'].includes(seller)))
    throw Error('Seller denied');
 };
 const policyInput=()=>({
@@ -123,7 +124,9 @@ suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
     "RawQuantity decimal(18,4) NULL,RawAvailability nvarchar(500) NULL,"+
     "RawStatus nvarchar(100) NULL,IsValid bit NOT NULL DEFAULT 1,"+
     "CreatedAt datetime2(3) NOT NULL DEFAULT SYSUTCDATETIME())");
-  await query("UPDATE dbo.Asins SET AsinCode='B000000001' WHERE Id='a1'");
+  await query("ALTER TABLE dbo.Asins ADD StockLevel int NULL,Availability varchar(40) NULL,AvailabilityStatus nvarchar(200) NULL,LastScrapedAt datetime2(3) NULL");
+  await query("UPDATE dbo.Asins SET AsinCode='B000000001',StockLevel=10,Availability='InStock',AvailabilityStatus='in stock',LastScrapedAt=SYSUTCDATETIME() WHERE Id='a1'");
+  await query("INSERT dbo.Sellers VALUES('s3','Routine monitoring seller','amazon.in',1); INSERT dbo.UserSellers VALUES('worker','s3'); INSERT dbo.Asins(Id,SellerId,AsinCode,Brand,Status,SellerPauseOwned,StockLevel,Availability,AvailabilityStatus,LastScrapedAt) VALUES('a7','s3','B000000007','Routine brand','Active',0,5,'InStock','in stock',SYSUTCDATETIME())");
   await query("INSERT dbo.OosIncidents(Id,SellerId,Channel,AsinCode,EpisodeKey,Status,CommunicationStatus) "+
     "VALUES('oos-old-1','s1','amazon.in','B000000001','ongoing','OPEN','PENDING')");
   for(const migration of migrations){
@@ -201,27 +204,39 @@ suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
   await expect(query("UPDATE dbo.PemsR6OosPolicies SET ConfigHash=REPLICATE('f',64)"))
     .rejects.toThrow();
  });
- test('seller-scoped manual assignment pins exactly an existing current open OOS incident',async()=>{
+ test('seller-scoped routine assignment defers exact incident pinning until work starts',async()=>{
   const args={actorId:'admin',requestId:'r6-assign',expectedRevision:0,
     versionId:version.id,assigneeId:'worker',reviewerId:'reviewer',
     sellerIds:['s1'],dueAtUtc:future(180)};
   const assigned=await service.assign(args);
   taskId=assigned.id;revision=assigned.revision;
-  expect(assigned.itemCount).toBe(1);
+  expect(assigned.itemCount).toBe(0);
+  expect(assigned.monitoringMode).toBe('ROUTINE');
   expect((await service.assign(args)).replayed).toBe(true);
   const work=await service.detail({actorId:'worker',taskId});
-  itemId=work.items[0].id;
-  expect(work.items[0].incidentId).toBe('oos-old-1');
+  expect(work.items).toHaveLength(0);
+  expect(work.monitoring).toBeNull();
   expect(work.businessOutcome).toBe('NOT_CERTIFIED');
   await expect(service.assign({...args,requestId:'missing',sellerIds:['s2']}))
     .rejects.toHaveProperty('status',403);
-  await expect(service.assign({...args,requestId:'r6-duplicate-active-incident'}))
+  await expect(service.assign({...args,requestId:'r6-invalid-affected-only',onlyAffected:true}))
     .rejects.toHaveProperty('status',400);
   expect((await rows("SELECT COUNT(*) n FROM dbo.OosIncidents"))[0].n).toBe(1);
  });
  test('actions are typed, revision fenced and unavailable after employee revocation',async()=>{
   revision=(await service.command(command('ACCEPT',revision))).revision;
   revision=(await service.command(command('START',revision))).revision;
+  const started=await service.detail({actorId:'worker',taskId});
+  itemId=started.items[0].id;
+  expect(started.items[0].incidentId).toBe('oos-old-1');
+  expect(started.monitoring.totals.assignedHere).toBe(1);
+  expect(started.monitoring.requiresNote).toBe(false);
+  const duplicate=await service.assign({actorId:'admin',requestId:'r6-duplicate-monitoring',expectedRevision:0,versionId:version.id,assigneeId:'worker',reviewerId:'reviewer',sellerIds:['s1'],dueAtUtc:future(180)});
+  const duplicateRev=(await service.command(command('ACCEPT',duplicate.revision,duplicate.id))).revision;
+  await service.command(command('START',duplicateRev,duplicate.id));
+  const other=await service.detail({actorId:'worker',taskId:duplicate.id});
+  expect(other.items).toHaveLength(0);
+  expect(other.monitoring.totals.assignedElsewhere).toBe(1);
   await expect(service.command(command('SUBMIT',revision)))
     .rejects.toHaveProperty('status',400);
   await expect(service.recordAction({actorId:'worker',taskId,requestId:id(),
@@ -266,9 +281,9 @@ suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
     versionId:version.id,assigneeId:'worker',reviewerId:'reviewer',
     sellerIds:['s1'],dueAtUtc:future(180)});
   let rev=second.revision;
-  const item=(await service.detail({actorId:'worker',taskId:second.id})).items[0].id;
   rev=(await service.command(command('ACCEPT',rev,second.id))).revision;
   rev=(await service.command(command('START',rev,second.id))).revision;
+  const item=(await service.detail({actorId:'worker',taskId:second.id})).items[0].id;
   rev=(await service.recordAction({actorId:'worker',taskId:second.id,expectedRevision:rev,
     requestId:id(),item:action(item)})).revision;
   const submitted=await service.command(command('SUBMIT',rev,second.id));
@@ -473,6 +488,60 @@ suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
   const again=await worker.finalize(third,{status:'UNAVAILABLE'});
   expect(again.stale).toBe(true);
  });
+ test('clean routine monitoring creates, starts, submits and reviews without creating an incident or verification job',async()=>{
+   await query("UPDATE dbo.Asins SET StockLevel=5,Availability='InStock',AvailabilityStatus='in stock',LastScrapedAt=SYSUTCDATETIME() WHERE Id='a7'");
+   // Exercise the exact central R23 Create Task service, not only the R6
+   // specialist endpoint. Same transaction, routing and immutable receipts.
+   const creation=makeCreation(deps());
+   const body={actorId:'admin',requestId:'routine-clean',expectedRevision:0,mode:'TEMPLATE',versionId:version.id,
+     assigneeId:'worker',reviewerId:'reviewer',sellerIds:['s3'],dueAtUtc:future(120),custom:null,extras:{}};
+   const routes=await creation.routing({actorId:'admin',sellerIds:['s3'],versionId:version.id});
+   expect(routes.routes).toEqual(expect.arrayContaining([expect.objectContaining({assigneeId:'worker',reviewerId:'reviewer'})]));
+   const assigned=await creation.create(body);
+   expect(assigned).toMatchObject({profileKey:'OOS_REPLENISHMENT',status:'ASSIGNED',assigneeId:'worker',reviewerId:'reviewer'});
+   expect(await creation.create(body)).toMatchObject({id:assigned.id,replayed:true});
+   const before=await service.detail({actorId:'worker',taskId:assigned.id});
+   expect(before.monitoringMode).toBe('ROUTINE');expect(before.items).toHaveLength(0);expect(before.monitoring).toBeNull();
+   let rev=(await service.command(command('ACCEPT',assigned.revision,assigned.id))).revision;
+   rev=(await service.command(command('START',rev,assigned.id))).revision;
+   const work=await service.detail({actorId:'worker',taskId:assigned.id});
+   expect(work.items).toHaveLength(0);
+   expect(work.monitoring).toMatchObject({state:'NO_REPORTED_ISSUES',requiresNote:false,totals:{eligible:1,reportedOos:0,unresolved:0,openIncidents:0}});
+   const submitted=await service.command(command('SUBMIT',rev,assigned.id));
+   expect(submitted).toMatchObject({status:'SUBMITTED',jobCount:0,verificationScheduled:false,businessOutcome:'NOT_CERTIFIED'});
+   const review=await service.detail({actorId:'reviewer',taskId:assigned.id});
+   expect(review.monitoring).toEqual(work.monitoring);
+   expect((await service.review({actorId:'reviewer',taskId:assigned.id,requestId:id(),expectedRevision:submitted.revision,submissionId:submitted.submissionId,decision:'APPROVE_WORK'})).status).toBe('APPROVED');
+   expect((await rows("SELECT COUNT(*) n FROM dbo.OosIncidents WHERE SellerId='s3'"))[0].n).toBe(0);
+ });
+ test('unlinked OOS remains unresolved and requires a follow-up note',async()=>{
+   await query("UPDATE dbo.Asins SET StockLevel=0,Availability='OutOfStock',AvailabilityStatus='out of stock',LastScrapedAt=SYSUTCDATETIME() WHERE Id='a7'");
+   const assigned=await service.assign({actorId:'admin',requestId:'routine-unlinked',expectedRevision:0,versionId:version.id,assigneeId:'worker',reviewerId:'reviewer',sellerIds:['s3'],dueAtUtc:future(120)});
+   let rev=(await service.command(command('ACCEPT',assigned.revision,assigned.id))).revision;
+   rev=(await service.command(command('START',rev,assigned.id))).revision;
+   const work=await service.detail({actorId:'worker',taskId:assigned.id});
+   expect(work.items).toHaveLength(0);
+   expect(work.monitoring).toMatchObject({state:'FOLLOW_UP_REQUIRED',requiresNote:true,totals:{eligible:1,reportedOos:1,unlinkedOos:1}});
+   expect(work.monitoring.sample[0]).toMatchObject({asin:'B000000007',stockState:'REPORTED_OOS',hasOpenIncident:false});
+   await expect(service.command(command('SUBMIT',rev,assigned.id))).rejects.toHaveProperty('status',400);
+   const submitted=await service.command({...command('SUBMIT',rev,assigned.id),monitoringNote:'Confirm zero stock with seller and open an incident through the approved OOS process.'});
+   expect(submitted.jobCount).toBe(0);
+   expect((await service.detail({actorId:'reviewer',taskId:assigned.id})).monitoringNote).toMatch(/Confirm zero stock/);
+   expect((await rows("SELECT COUNT(*) n FROM dbo.OosIncidents WHERE SellerId='s3'"))[0].n).toBe(0);
+ });
+ test('R23 template assignment retains mixed authorized seller scope without requiring incidents for each seller',async()=>{
+   const creation=makeCreation(deps());
+   const body={actorId:'admin',requestId:'routine-mixed-portfolio',expectedRevision:0,mode:'TEMPLATE',versionId:version.id,
+     assigneeId:'worker',reviewerId:'reviewer',sellerIds:['s1','s3'],dueAtUtc:future(120),custom:null,extras:{}};
+   const assigned=await creation.create(body);
+   const work=await service.detail({actorId:'worker',taskId:assigned.id});
+   expect(work.sellers.map(s=>s.id).sort()).toEqual(['s1','s3']);
+   expect(work.items).toHaveLength(0);
+   expect(work.monitoringMode).toBe('ROUTINE');
+   await expect(creation.create({...body,requestId:'routine-forbidden',sellerIds:['s2']})).rejects.toHaveProperty('status',403);
+   await expect(creation.create({...body,requestId:'routine-affected-bypass',extras:{onlyAffected:true}})).rejects.toHaveProperty('status',400);
+   await expect(creation.create({...body,requestId:'routine-past-due',dueAtUtc:new Date(Date.now()-60000).toISOString()})).rejects.toHaveProperty('status',400);
+ });
  test('feature disabled keeps legacy OOS incidents and prior review history intact',async()=>{
   process.env.TASKS_R6_OOS_ENABLED='false';
   try{
@@ -481,4 +550,9 @@ suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
   }finally{process.env.TASKS_R6_OOS_ENABLED='true';}
   expect((await rows("SELECT Id FROM dbo.OosIncidents WHERE Id='oos-old-1'"))).toHaveLength(1);
  });
+ test('RS24 OOS_REPLENISHMENT: published seller-owner workflow creates one canonical recurring assignment with exact seller and supervisor scope',async()=>{
+   const {acceptPortfolio}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
+   await acceptPortfolio({deps:deps(),studio,definition:definition(),publish:body=>service.publish({...body,verification:policyInput()}),prepare:async({q})=>{await q("INSERT dbo.Asins(Id,SellerId,AsinCode,Brand,Status,SellerPauseOwned,StockLevel,Availability,AvailabilityStatus,LastScrapedAt) VALUES('rs24-oos-asin','s1','B0RS240001','RS24','Active',0,0,'OutOfStock','out of stock',SYSUTCDATETIME()); INSERT dbo.OosIncidents(Id,SellerId,Channel,AsinCode,EpisodeKey,Status,CommunicationStatus) VALUES('rs24-oos-incident','s1','amazon.in','B0RS240001','ongoing','OPEN','PENDING')");}});
+ });
+
 });

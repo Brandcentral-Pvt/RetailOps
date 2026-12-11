@@ -1,3 +1,4 @@
+import { buyBoxOwnershipLabel } from '../../../utils/buyBoxPresentation.mjs';
 import {TaskDetailEntry} from '../components/TaskDetailModal';
 import {useTaskDetail,useTaskDetailLock} from '../components/taskDetailContext';
 import {cleanTasksWorkspace} from '../utils/cleanWorkspace';
@@ -9,7 +10,7 @@ import {useSearchParams,useNavigate} from 'react-router-dom';
 import {useAuth} from '../../../contexts/AuthContext';
 import dayjs from 'dayjs';
 import {useDateRange} from '../../../contexts/DateRangeContext';
-import tasksApi from '../services/tasksApi';
+import {useWorkflowApi} from '../components/workflowApiContext';
 import './dfR9.css';
 const {TextArea}=Input;
 const modes=['employee','review','management'];
@@ -58,6 +59,7 @@ const Field=({label,value,onChange,rows=0,type='text',placeholder='',
 const versioned=(task,payload)=>({expectedRevision:task.revision,...payload});
 
 function ManagerSetup({onOpen,denied}){
+ const tasksApi=useWorkflowApi();
  const [versions,setVersions]=useState([]),[chosen,setChosen]=useState(''),[definition,setDefinition]=useState(null),[people,setPeople]=useState([]),[sellers,setSellers]=useState([]),[tasks,setTasks]=useState([]),[pinned,setPinned]=useState(null),[error,setError]=useState('');
  const [policy,setPolicy]=useState({currency:'INR',rankMetric:'',cohortPercent:'',declinePercent:'',ratingThreshold:4,maxCatalogAgeMinutes:'',maxRangeDays:'',maxCatalogItems:'',includeAds:null,includeTargets:null,allowMissingTarget:null,manualChecks:[],fallbackQueue:''});
  const [assignment,setAssignment]=useState({assigneeId:'',sellerIds:[],dueAt:''});
@@ -108,7 +110,7 @@ function CapturedDetail({item}){
  <div><strong>Current ordered revenue</strong><p>{money(g.currentRevenue)} | Units {number(g.currentUnits)}</p>{badge(g.currentCoverage)}<div>{g.currentDays}/{g.expectedDays} observed days</div></div>
  <div><strong>Comparison ordered revenue</strong><p>{money(g.previousRevenue)} | Units {number(g.previousUnits)}</p>{badge(g.previousCoverage)}<div>{g.previousDays}/{g.expectedDays} observed days</div></div>
  <div>Revenue change: {pct(g.revenueChangePct)}</div><div>Units change: {pct(g.unitChangePct)}</div></div>{badge(g.comparisonStatus)}</Card>
- {c&&<Card size="small" title="Catalog database observation"><div className="r9-two"><div>ASIN {c.asin} / SKU {value(c.sku)}<p>{value(c.title)}</p><p>Brand: {value(c.brand)} | Parent: {value(c.parentAsin)}</p></div><div>Rating: {value(c.rating)} / 5<br/>Price: {money(c.currentPrice)}<br/>Availability: {value(c.availability)} / {value(c.availabilityStatus)}<br/>Stock: {value(c.stockLevel)}<br/>Buy Box flag: {value(c.buyBoxWin)} | Price dispute flag: {value(c.priceDispute)}</div></div>{badge(c.freshness)}<p>Database clock: {value(c.observedAtDatabaseClock)} | Age minutes: {value(c.ageMinutes)}</p><Typography.Text type="secondary">Stored catalog signals are observations, not proof of current sellability or Buy Box recovery.</Typography.Text></Card>}
+ {c&&<Card size="small" title="Catalog database observation"><div className="r9-two"><div>ASIN {c.asin} / SKU {value(c.sku)}<p>{value(c.title)}</p><p>Brand: {value(c.brand)} | Parent: {value(c.parentAsin)}</p></div><div>Rating: {value(c.rating)} / 5<br/>Price: {money(c.currentPrice)}<br/>Availability: {value(c.availability)} / {value(c.availabilityStatus)}<br/>Stock: {value(c.stockLevel)}<br/>Tracked seller Buy Box: {buyBoxOwnershipLabel(c.buyBoxWin)} | Price dispute flag: {value(c.priceDispute)}</div></div>{badge(c.freshness)}<p>Database clock: {value(c.observedAtDatabaseClock)} | Age minutes: {value(c.ageMinutes)}</p><Typography.Text type="secondary">Stored catalog signals are observations, not proof of current sellability or Buy Box recovery.</Typography.Text></Card>}
  <Card size="small" title="Canonical Ads daily facts">{badge(a?.status)}{a?.totals&&<div className="r9-two"><div>Ad spend {money(a.totals.spend)}<br/>Ad sales {money(a.totals.sales)}<br/>Ads report total sales {money(a.totals.totalSales)}<br/>Orders {number(a.totals.orders)}</div><div>ACoS {pct(a.ratios?.acos?.value)} ({display(a.ratios?.acos?.status)})<br/>TACoS {pct(a.ratios?.tacos?.value)} ({display(a.ratios?.tacos?.status)})<br/>ROAS {number(a.ratios?.roas?.value)}<br/>Observed days {a.coveredDays}/{a.expectedDays}</div></div>}</Card>
  {r.kind==='SELLER'&&<Card size="small" title="Stored GMS target comparison">{badge(t?.status)}<p>Target {money(t?.target)} | Comparable actual {money(t?.actual)} | Attainment {pct(t?.attainmentPct)}</p><p>{display(t?.basis)} | Target version digest: {value(t?.definitionHash)}</p>{t?.definitions?.length>0&&<details><summary>Exact target definitions and stored breakdowns</summary><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{JSON.stringify({definitions:t.definitions,breakdowns:t.breakdowns,selectedBreakdownIds:t.selectedBreakdownIds},null,2)}</pre></details>}</Card>}
  <Card size="small" title="Flags and existing business references">{r.flags.length?r.flags.map(k=><Tag color="orange" key={k}>{display(k)}</Tag>):<Typography.Text type="secondary">No flags in this selected source contract.</Typography.Text>}
@@ -116,6 +118,7 @@ function CapturedDetail({item}){
  </div>;
 }
 function DecisionDrawer({task,snapshot,config,item,readonly,onClose,onDone,denied}){
+ const tasksApi=useWorkflowApi();
  const r=item.data,d=item.decision?.data;
  const [kind,setKind]=useState(d?.disposition||'FOLLOW_UP'),[note,setNote]=useState(d?.note||''),[owner,setOwner]=useState(d?.ownerId||task.assignedTo||''),[due,setDue]=useState(localTime(d?.dueAtUtc)),[next,setNext]=useState(d?.nextAction||''),[link,setLink]=useState(d?.linkedIssue?d.linkedIssue.kind+':'+d.linkedIssue.id:'');
  const [checks,setChecks]=useState((r.kind==='CATALOG'?config.manualChecks:[]).map(category=>{const x=d?.manualChecks?.find(c=>c.category===category);return {category,state:x?.state||'UNKNOWN',note:x?.note||'',sourceReceipt:x?.sourceReceipt||'',observedAt:localTime(x?.observedAtUtc)};}));
@@ -144,6 +147,7 @@ function DecisionDrawer({task,snapshot,config,item,readonly,onClose,onDone,denie
  </div></Drawer>;
 }
 function RawTaskBoard({id,mode,denied,onBack}){
+ const tasksApi=useWorkflowApi();
  const globalRange=useDateRange();
  const {hasPermission}=useAuth();
  const [period,setPeriod]=useState({startDate:dateValue(globalRange.startDate),endDate:dateValue(globalRange.endDate)});
@@ -213,11 +217,12 @@ function RawTaskBoard({id,mode,denied,onBack}){
 function TaskBoard(props){
  return <TaskDetailEntry taskId={props.id} mode={props.mode} onBack={props.onBack} onDenied={props.denied} render={(onBack,onDenied)=><RawTaskBoard {...props} onBack={onBack} denied={onDenied}/>}/>;
 }
-export function TaskDetailWork({taskId,mode,onBack,onDenied,profileKey}){
+export function TaskDetailWork({taskId,mode,onBack,onDenied}){
  return <RawTaskBoard id={taskId} mode={mode} onBack={onBack} denied={onDenied}/>;
 }
 
 export default function PerformanceR12Page(){
+ const tasksApi=useWorkflowApi();
  const {user,hasPermission}=useAuth(),[params,setParams]=useSearchParams(),navigate=useNavigate();
  const mode=modes.includes(params.get('mode'))?params.get('mode'):'employee';
  const selected=params.get('task')||'';

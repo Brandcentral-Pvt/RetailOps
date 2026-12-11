@@ -8,7 +8,8 @@ import { targetsApi } from '../services/api';
 function useDebouncedCallback(fn, delay) {
     const timer = useRef();
     const fnRef = useRef(fn);
-    fnRef.current = fn;
+    useEffect(() => { fnRef.current = fn; }, [fn]);
+    useEffect(() => () => clearTimeout(timer.current), []);
 
     return useCallback((...args) => {
         clearTimeout(timer.current);

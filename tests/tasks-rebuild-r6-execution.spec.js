@@ -16,9 +16,9 @@ const baseTask=()=>({id:'r6-task',title:'OOS Monitoring & Replenishment',
 const baseItem=()=>({id:'item1',sellerId:'s1',marketplace:'amazon.in',
  asin:'B000000001',incidentId:'old-incident',legacyStatus:'OPEN',
  legacyEtaDate:null,legacyFollowUpDate:null,brand:'Brand A'});
-async function setup(page,role='employee',{enabled=true,reconciliationEnabled=false}={}){
+async function setup(page,role='employee',{enabled=true,reconciliationEnabled=false,routine=false,unresolved=false}={}){
  const actor=actors[role],state={
-  task:baseTask(),item:baseItem(),submitted:null,reviews:[],calls:[],
+  task:baseTask(),item:routine?null:baseItem(),submitted:null,reviews:[],calls:[],monitoring:null,monitoringNote:null,
   verification:null,escalations:[],reconciliationItems:[],reconciliationReviews:[]
  };
  await page.addInitScript(user=>{
@@ -77,7 +77,8 @@ async function setup(page,role='employee',{enabled=true,reconciliationEnabled=fa
   });
   if(p==='/api/tasks-workspace/r6/oos-work/tasks/r6-task'&&method==='GET')return send({
     task:state.task,sellers:[{id:'s1',marketplace:'amazon.in'}],
-    items:[state.item],pagination:{page:1,limit:50,total:1},
+    items:state.item?[state.item]:[],pagination:{page:1,limit:50,total:state.item?1:0},
+    ...(routine?{monitoringMode:'ROUTINE',monitoring:state.monitoring,monitoringNote:state.monitoringNote}:{}),
     submitted:state.submitted,reviews:state.reviews,businessOutcome:'NOT_CERTIFIED',
     verification:state.verification,escalations:state.escalations,
     automatedStockRecoveryAvailable:false
@@ -91,7 +92,15 @@ async function setup(page,role='employee',{enabled=true,reconciliationEnabled=fa
   }
   if(p==='/api/tasks-workspace/r6/oos-work/tasks/r6-task/commands'&&method==='POST'){
     const trans={ACCEPT:'ACCEPTED',START:'IN_PROGRESS',SUBMIT:'SUBMITTED',RESTART_REWORK:'IN_PROGRESS'};
-    if(payload.action==='SUBMIT'&&!state.item.disposition)return send({error:'Action required'},400);
+    if(payload.action==='SUBMIT'&&!routine&&!state.item.disposition)return send({error:'Action required'},400);
+    if(routine&&payload.action==='START'){
+      const totals={eligible:12,reportedOos:0,unresolved:unresolved?2:0,unlinkedOos:0,openIncidents:0,assignedHere:0,assignedElsewhere:0,unassignedIncidents:0};
+      state.monitoring={capturedAtUtc:'2026-12-09T06:30:00Z',state:unresolved?'FOLLOW_UP_REQUIRED':'NO_REPORTED_ISSUES',requiresNote:unresolved,totals,sellers:[{sellerId:'s1',sellerName:'Synthetic seller',...totals}],sample:[],sampleLimit:100};
+    }
+    if(routine&&payload.action==='SUBMIT'){
+      if(!state.monitoring||unresolved&&String(payload.monitoringNote||'').trim().length<8)return send({error:'Follow-up note required'},400);
+      state.monitoringNote=payload.monitoringNote||null;
+    }
     state.task={...state.task,status:trans[payload.action],revision:state.task.revision+1};
     if(payload.action==='SUBMIT')state.submitted={id:'submission1',revision:state.task.revision};
     return send({status:state.task.status,revision:state.task.revision,
@@ -333,4 +342,63 @@ test('R6.4 review UI is not advertised when the reconciliation feature is off',a
   await expect(page.getByTestId('r6-reconciliation')).toHaveCount(0);
   expect(state.calls.filter(c=>c.path.startsWith('/api/pems/r6/reconciliation/')&&c.method==='POST'))
     .toHaveLength(0);
+});
+
+test('employee reads the daily report on an OOS task without uploading inventory or certifying recovery', async ({page}) => {
+ const state = await setup(page, 'employee');
+ await page.route('**/api/tasks-workspace/detail/tasks/r6-task?*', route => route.fulfill({
+  json: {success:true, data:{
+   task:{...state.task,profileKey:'OOS_REPLENISHMENT'},mode:'employee',
+   template:{id:'template-1',versionId:'v6',version:1,sourceTaskId:'DLY-004',name:state.task.title},
+   sellers:[{id:'s1',name:'Assigned seller',marketplace:'amazon.in'}],
+   activities:[],canUpdate:false,workflowAvailable:true,dailyInventoryAvailable:true,
+  }},
+ }));
+ const inventoryReads = [];
+ await page.route('**/api/inventory/task-context/r6-task?*', route => {
+  const req = route.request(), query = new URL(req.url()).searchParams;
+  inventoryReads.push([req.method(),query.get('mode'),query.get('sellerId')]);
+  return route.fulfill({json:{success:true,data:{
+   snapshot:{reportDate:'2026-12-05',revision:2},summary:{taskItemsOnly:true,totalRows:1,quantityDifferences:0,oneSourceRows:1,identityConflicts:0},
+   rows:[{rowNumber:1,asin:'B000000001',sku:'TASK-INV-REF',brandQuantity:0,vcQuantity:null,matchStatus:'BRAND_ONLY'}],
+   sellerId:'s1',page:1,pageSize:25,asOfDate:'2026-12-07',
+  }}});
+ });
+ await page.goto('/tasks/oos-replenishment?mode=employee');
+ await page.getByText('OOS Monitoring & Replenishment',{exact:true}).click();
+ await page.locator('summary').filter({hasText:'Daily inventory'}).click();
+ await expect(page.getByText('Report dated 2026-12-05')).toBeVisible();
+ const row = page.getByRole('row').filter({hasText:'TASK-INV-REF'});
+ await expect(row.getByText('0',{exact:true})).toBeVisible();
+ await expect(row.getByText('Not reported',{exact:true})).toBeVisible();
+ await expect(row.getByText('Brand Central only',{exact:true})).toBeVisible();
+ await expect(page.getByText('Business recovery is not certified')).toBeVisible();
+ expect(inventoryReads).toEqual([['GET','employee','s1']]);
+ expect(state.calls.filter(c=>c.method!=='GET'&&c.path.includes('oos'))).toHaveLength(0);
+});
+
+test('routine OOS monitoring can start and submit a checked scope with zero incident rows',async({page})=>{
+ const s=await setup(page,'employee',{routine:true});
+ await page.goto('/tasks/oos-replenishment?mode=employee&task=r6-task');
+ const work=page.getByTestId('r6-task-frame');
+ await expect(work.getByText('Ready for inventory monitoring',{exact:true})).toBeVisible();
+ await work.getByRole('button',{name:'Accept work',exact:true}).click();
+ await work.getByRole('button',{name:'Start inventory monitoring',exact:true}).click();
+ await expect(work.getByText('No OOS issues reported in the checked catalog',{exact:true})).toBeVisible();
+ await work.getByRole('button',{name:'Submit monitoring report',exact:true}).click();
+ await expect.poll(()=>s.task.status).toBe('SUBMITTED');
+ expect(s.calls.filter(c=>c.path.endsWith('/actions')&&c.method==='POST')).toHaveLength(0);
+});
+test('routine OOS monitoring requires a follow-up note when stored observations are unresolved',async({page})=>{
+ const s=await setup(page,'employee',{routine:true,unresolved:true});
+ await page.goto('/tasks/oos-replenishment?mode=employee&task=r6-task');
+ const work=page.getByTestId('r6-task-frame');
+ await work.getByRole('button',{name:'Accept work',exact:true}).click();
+ await work.getByRole('button',{name:'Start inventory monitoring',exact:true}).click();
+ await expect(work.getByText('Inventory follow-up required',{exact:true})).toBeVisible();
+ const submit=work.getByRole('button',{name:'Submit monitoring report',exact:true});
+ await expect(submit).toBeDisabled();
+ await work.getByRole('textbox',{name:'Monitoring follow-up plan'}).fill('Request a fresh inventory report from the seller.');
+ await submit.click();
+ await expect.poll(()=>s.monitoringNote).toBe('Request a fresh inventory report from the seller.');
 });

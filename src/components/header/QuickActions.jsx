@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { RefreshCw, Wifi, WifiOff } from 'lucide-react';
 import { isConnected, reconnect } from '../../services/realtimeService';
-import { useHeader } from '../../contexts/HeaderContext';
+import '../../contexts/HeaderContext';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
 import { QuickActionSkeleton } from '@/components/ui/skeleton/QuickActionSkeleton';

@@ -28,6 +28,8 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
+      - name: Verify the frontend and backend SheetJS install sources
+        run: node --test scripts/sheetjs-install.test.mjs
       - name: Install
         id: install
         run: npm ci --no-audit --no-fund
@@ -85,7 +87,7 @@ jobs:
           cache-dependency-path: backend/package-lock.json
       - name: Release-gate contracts and shell syntax
         run: |
-          node --test .github/scripts/release-ci-gate.test.cjs backend/testUtils/legacyPemsBootstrap.node.cjs backend/testUtils/nodeSchemaAlign.node.cjs backend/testUtils/r28WorkflowStarter.node.cjs
+          node --test .github/scripts/release-ci-gate.test.cjs backend/testUtils/legacyPemsBootstrap.node.cjs backend/testUtils/nodeSchemaAlign.node.cjs backend/testUtils/r28WorkflowStarter.node.cjs backend/testUtils/rulesV2.node.cjs
           bash -n .github/scripts/production-deploy.sh
           bash -n .github/scripts/ci-docker-startup.sh
       - name: Install
@@ -197,7 +199,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Validate bootstrap foreign-key and index definitions
-        run: node --test backend/testUtils/bootstrapCascadePaths.node.cjs backend/testUtils/dockerHealthcheck.node.cjs backend/testUtils/healthRouteOrder.node.cjs
+        run: node --test backend/testUtils/bootstrapCascadePaths.node.cjs backend/testUtils/dockerHealthcheck.node.cjs backend/testUtils/healthRouteOrder.node.cjs backend/testUtils/cacheHealth.node.cjs
       - name: Start against disposable SQL Server and Redis
         shell: bash
         run: |

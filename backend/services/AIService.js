@@ -125,7 +125,11 @@ class AIService {
     async generateTaskInstructions(action) {
         try {
             const completion = await this.nvidiaOpenAI.chat.completions.create({
+<<<<<<< HEAD
                 model: "minimaxai/minimax-m3.1-flash",
+=======
+                model: "moonshotai/kimi-k3.1-pro",
+>>>>>>> refs/remotes/origin/main
                 messages: [
                     {
                         role: "system",
@@ -162,7 +166,11 @@ class AIService {
     async generateWeeklyTasks(goal) {
         try {
             const completion = await this.nvidiaOpenAI.chat.completions.create({
+<<<<<<< HEAD
                 model: "minimaxai/minimax-m3.1-flash",
+=======
+                model: "moonshotai/kimi-k3.1-pro",
+>>>>>>> refs/remotes/origin/main
                 messages: [
                     {
                         role: "system",

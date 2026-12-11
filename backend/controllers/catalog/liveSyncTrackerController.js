@@ -37,7 +37,7 @@ exports.getOverview = async (req, res) => {
       SELECT
         COUNT(*) as totalAsins,
         SUM(CASE WHEN LastSyncSource = 'LIVE' THEN 1 ELSE 0 END) as liveSynced,
-        SUM(CASE WHEN LastSyncSource = 'OCTOPARSE' THEN 1 ELSE 0 END) as octoparseSynced,
+        SUM(CASE WHEN LastSyncSource = 'SCRAPER' THEN 1 ELSE 0 END) as scraperSynced,
         SUM(CASE WHEN LastSyncSource IS NULL OR LastSyncSource = '' THEN 1 ELSE 0 END) as unsynced,
         SUM(CASE WHEN LastScrapedAt IS NOT NULL THEN 1 ELSE 0 END) as hasLiveSyncDate,
         MAX(LastScrapedAt) as latestLiveSync
@@ -115,7 +115,7 @@ exports.getSellers = async (req, res) => {
         (SELECT MAX(a.LastScrapedAt) FROM Asins a WHERE a.SellerId = s.Id AND a.LastSyncSource = 'LIVE') as SellerLastSync,
         (SELECT COUNT(*) FROM Asins a WHERE a.SellerId = s.Id) as totalAsins,
         (SELECT COUNT(*) FROM Asins a WHERE a.SellerId = s.Id AND a.LastSyncSource = 'LIVE') as liveSyncedAsins,
-        (SELECT COUNT(*) FROM Asins a WHERE a.SellerId = s.Id AND a.LastSyncSource = 'OCTOPARSE') as octoparseAsins,
+        (SELECT COUNT(*) FROM Asins a WHERE a.SellerId = s.Id AND a.LastSyncSource = 'SCRAPER') as scraperAsins,
         (SELECT MAX(a.LastScrapedAt) FROM Asins a WHERE a.SellerId = s.Id) as lastAsinSync,
         (SELECT MAX(a.LastScrapedAt) FROM Asins a WHERE a.SellerId = s.Id AND a.LastSyncSource = 'LIVE') as lastLiveSyncAt
       FROM Sellers s
@@ -167,7 +167,7 @@ exports.getSellerDetail = async (req, res) => {
       SELECT
         COUNT(*) as totalAsins,
         SUM(CASE WHEN LastSyncSource = 'LIVE' THEN 1 ELSE 0 END) as liveSynced,
-        SUM(CASE WHEN LastSyncSource = 'OCTOPARSE' THEN 1 ELSE 0 END) as octoparseSynced,
+        SUM(CASE WHEN LastSyncSource = 'SCRAPER' THEN 1 ELSE 0 END) as scraperSynced,
         SUM(CASE WHEN LastSyncSource IS NULL OR LastSyncSource = '' THEN 1 ELSE 0 END) as unsynced,
         MAX(LastScrapedAt) as lastSync,
         MIN(CASE WHEN LastSyncSource = 'LIVE' THEN LastScrapedAt END) as firstLiveSync

@@ -35,7 +35,7 @@ function SellerActions({ seller, canEdit, canManage, canViewCatalog, canImport, 
     ...(canViewCatalog ? [{ key: 'catalog', label: 'Open catalog', icon: <FolderOpen size={15} />, onClick: () => onCatalog(seller) }] : []),
     ...(canEdit ? [{ key: 'edit', label: 'Edit seller', icon: <Pencil size={15} />, disabled: busy, onClick: () => onEdit(seller) }] : []),
     ...(canImport && ['Amazon.in', 'Ajio'].includes(marketplaceLabel(seller.marketplace)) ? [{ key: 'import', label: 'Import catalog', icon: <Upload size={15} />, disabled: !active || busy, onClick: () => onImport(seller) }] : []),
-    ...(canSync ? [
+    ...(canSync && ['Amazon.in', 'Ajio'].includes(marketplaceLabel(seller.marketplace)) ? [
       { type: 'divider' },
       { key: 'sync', label: syncingIds.has(seller._id) ? 'Sync starting' : 'Sync catalog', icon: <RefreshCw size={15} />, disabled: !active || busy, onClick: () => onSync(seller._id) },
       ...(marketplaceLabel(seller.marketplace) === 'Amazon.in' ? [{ key: 'live', label: liveSyncingIds.has(seller._id) ? 'Live sync in progress' : canRetrySellerSync(liveSyncStatus) ? 'Retry live sync' : 'Live sync', icon: <Zap size={15} />, disabled: !active || busy, onClick: () => onLiveSync(seller._id) }] : []),
@@ -65,7 +65,7 @@ export default function SellerTable({ sellers, loading, error, total, page, limi
           <span className={styles.sellerAvatar} aria-hidden="true">{seller.name?.slice(0, 2).toUpperCase() || 'SE'}</span>
           <div className={styles.identityText}>
             <div className={styles.nameLine}>
-              <Tooltip title={seller.name}><button type="button" className={styles.sellerName} aria-label={`Open ${seller.name}`} onClick={() => onOpen(seller)}>{seller.name}</button></Tooltip>
+              {mobile ? <button type="button" title={seller.name} className={styles.sellerName} aria-label={`Open ${seller.name}`} onClick={() => onOpen(seller)}>{seller.name}</button> : <Tooltip title={seller.name}><button type="button" className={styles.sellerName} aria-label={`Open ${seller.name}`} onClick={() => onOpen(seller)}>{seller.name}</button></Tooltip>}
               {seller.isPriority && <Star size={13} className={styles.priorityIcon} aria-label="Priority seller" />}
             </div>
             <span className={styles.sellerId} title={seller.sellerId || undefined}>{seller.sellerId || 'No external ID recorded'}</span>
@@ -91,9 +91,10 @@ export default function SellerTable({ sellers, loading, error, total, page, limi
       },
     },
     {
-      title: 'LAST SYNC', key: 'lastScraped', dataIndex: 'lastScraped', width: 200, ...sorted('lastScraped'),
+      title: 'LAST SYNC', key: 'lastSyncAt', dataIndex: 'lastSyncAt', width: 200, ...sorted('lastSyncAt'),
       render: (value, seller) => {
-        const record = recordedDate(value);
+        const syncValue = seller.lastSyncAt ?? seller.lastScraped;
+        const record = recordedDate(syncValue);
         return <div className={styles.syncCell}>
           <span>{record.date}</span>
           <small>{syncingIds.has(seller._id) ? 'Requesting catalog sync' : record.time ? `${record.time} recorded` : 'No recorded sync'}</small>
@@ -109,7 +110,7 @@ export default function SellerTable({ sellers, loading, error, total, page, limi
   ];
   const rowSelection = useMemo(() => canSync ? {
     selectedRowKeys: selectedIds, onChange: onSelectionChange, fixed: true, columnWidth: 38,
-    getCheckboxProps: seller => ({ name: seller.name, 'aria-label': `Select ${seller.name}`, disabled: seller.status !== 'Active' || Boolean(seller._saving) }),
+    getCheckboxProps: seller => ({ name: seller.name, 'aria-label': `Select ${seller.name}`, disabled: !['Amazon.in', 'Ajio'].includes(marketplaceLabel(seller.marketplace)) || seller.status !== 'Active' || Boolean(seller._saving) }),
   } : undefined, [canSync, selectedIds, onSelectionChange]);
   const rangeStart = total ? (page - 1) * limit + 1 : 0;
   return <section className={styles.tablePanel} data-testid="seller-table" aria-labelledby="seller-directory-title">

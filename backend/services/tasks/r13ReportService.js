@@ -226,7 +226,7 @@ function makeReportR13({sql,getPool,resolveAccessProfile,security,explicitSeller
  }
  async function assign({actorId,versionId,requestId,expectedRevision,
    assigneeId,reviewerId,sellerIds:chosen,dueAtUtc,reportDate,brandConfigs,correctionOfTaskId=null}, scheduled=null){
-    assertAdmissionContext(scheduled,requestId);
+    assertAdmissionContext(scheduled,requestId,chosen);
    const cmd=contracts.command({requestId,expectedRevision});
    if(expectedRevision!==0)throw invalid('New Report assignments start at revision zero.');
    versionId=contracts.id(versionId);
@@ -337,8 +337,8 @@ function makeReportR13({sql,getPool,resolveAccessProfile,security,explicitSeller
      return db.putReceipt(tx,'R13_ASSIGN',v.TemplateId,manager.Id,cmd,receipt.payloadHash,{
        id:taskId,status:'ASSIGNED',profileKey:d.profileKey,versionId:v.Id,revision,
        sellers:chosen.length,reportDate,correctionOfTaskId
-     }, scheduled?.tx);
-   });
+     });
+   }, scheduled?.tx);
  }
 
 

@@ -6,49 +6,23 @@ const { sql, getPool, generateId } = require('../database/db');
 exports.getNotifications = async (req, res) => {
     try {
         const userId = req.user.Id || req.user._id;
-        const page = parseInt(req.query.page) || 1;
-        const limit = parseInt(req.query.limit) || 20;
+        // A personal inbox is not an administration-wide activity feed.
+        // Read/count/write operations must use the same authenticated recipient.
+        const parse = (value, fallback, max) => {
+            if (value === undefined) return fallback;
+            if (typeof value !== 'string' || !/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) < 1 || Number(value) > max) return null;
+            return Number(value);
+        };
+        const page = parse(req.query.page, 1, 100000), limit = parse(req.query.limit, 20, 100);
+        if (page === null || limit === null || (req.query.unreadOnly !== undefined && !['true','false'].includes(req.query.unreadOnly))) {
+            return res.status(400).json({ success:false, message:'Use a bounded notification page and page size.' });
+        }
         const unreadOnly = req.query.unreadOnly === 'true';
-
         const pool = await getPool();
-
-        // Get user role for RBAC
-        const userResult = await pool.request()
-            .input('userId', sql.VarChar, userId)
-            .query(`SELECT u.RoleId, R.Name as RoleName FROM Users u LEFT JOIN Roles R ON u.RoleId = R.Id WHERE u.Id = @userId`);
-        const user = userResult.recordset[0];
-        const roleName = (user?.RoleName || '').toLowerCase();
-        const isAdminOrOps = ['admin', 'super_admin', 'developer', 'operational_manager'].includes(roleName);
-
         const offset = (page - 1) * limit;
-
-        let whereClause = '';
-        const request = pool.request();
-        request.input('userId', sql.VarChar, userId);
-
-        if (isAdminOrOps) {
-            // Admins and ops managers see ALL notifications
-            whereClause = 'WHERE 1=1';
-        } else if (roleName === 'brand_manager') {
-            // Brand managers see their own + notifications for their assigned sellers
-            request.input('userId', sql.VarChar, userId);
-            whereClause = `WHERE n.RecipientId = @userId
-                OR (n.ReferenceModel = 'Seller' AND n.ReferenceId IN (
-                    SELECT Value FROM STRING_SPLIT(
-                        (SELECT STRING_SEPARATOR = ',' FROM Users WHERE Id = @userId), ','
-                    )
-                ))`;
-            // Simplified: brand managers see own + all seller notifications
-            whereClause = 'WHERE n.RecipientId = @userId OR n.ReferenceModel = \'Seller\'';
-        } else {
-            // Regular users see only their own
-            whereClause = 'WHERE n.RecipientId = @userId';
-        }
-
-        if (unreadOnly) {
-            whereClause += ' AND n.IsRead = 0';
-        }
-
+        let whereClause = 'WHERE n.RecipientId = @userId';
+        const request = pool.request().input('userId', sql.VarChar(50), userId);
+        if (unreadOnly) whereClause += ' AND n.IsRead = 0';
         const countResult = await request
             .query(`SELECT COUNT(*) as total FROM Notifications n ${whereClause}`);
         const total = countResult.recordset[0].total;
@@ -64,7 +38,7 @@ exports.getNotifications = async (req, res) => {
                 FROM Notifications n
                 LEFT JOIN Users u ON n.RecipientId = u.Id
                 ${whereClause}
-                ORDER BY n.CreatedAt DESC
+                ORDER BY n.CreatedAt DESC,n.Id DESC
                 OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY
             `);
 
@@ -211,27 +185,10 @@ exports.getUnreadCount = async (req, res) => {
         const userId = req.user.Id || req.user._id;
         const pool = await getPool();
 
-        const userResult = await pool.request()
-            .input('userId', sql.VarChar, userId)
-            .query(`SELECT R.Name as RoleName FROM Users u LEFT JOIN Roles R ON u.RoleId = R.Id WHERE u.Id = @userId`);
-        const roleName = (userResult.recordset[0]?.RoleName || '').toLowerCase();
-        const isAdminOrOps = ['admin', 'super_admin', 'developer', 'operational_manager'].includes(roleName);
-
-        let query;
-        const request = pool.request();
-        request.input('userId', sql.VarChar, userId);
-
-        if (isAdminOrOps) {
-            query = "SELECT COUNT(*) as count FROM Notifications WHERE IsRead = 0";
-        } else if (roleName === 'brand_manager') {
-            query = "SELECT COUNT(*) as count FROM Notifications WHERE (RecipientId = @userId OR ReferenceModel = 'Seller') AND IsRead = 0";
-        } else {
-            query = "SELECT COUNT(*) as count FROM Notifications WHERE RecipientId = @userId AND IsRead = 0";
-        }
-
-        const result = await request.query(query);
+        const result = await pool.request().input('userId', sql.VarChar(50), userId)
+            .query('SELECT COUNT(*) as count FROM Notifications WHERE RecipientId=@userId AND IsRead=0');
         res.json({ success: true, unreadCount: result.recordset[0].count });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        res.status(500).json({ success: false, message: 'Server error' });
     }
 };

@@ -521,6 +521,17 @@
   },
   {
     "method": "post",
+    "path": "/r5/buy-box/tasks/:taskId/bulk-update",
+    "permission": [
+      "tasks_view",
+      "tasks_execute"
+    ],
+    "service": "r5BuyBoxService",
+    "operation": "bulkUpdateFromSheet",
+    "kind": "multipart"
+  },
+  {
+    "method": "post",
     "path": "/r5/buy-box/tasks/:taskId/commands",
     "permission": [
       "tasks_view",
@@ -540,6 +551,26 @@
     "service": "r5BuyBoxService",
     "operation": "review",
     "kind": "command"
+  },
+  {
+    "method": "get",
+    "path": "/r5/buy-box/tasks/:taskId/export",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r5BuyBoxService",
+    "operation": "exportWorkspace",
+    "kind": "binary"
+  },
+  {
+    "method": "post",
+    "path": "/r5/buy-box/tasks/:taskId/export",
+    "permission": [
+      "tasks_view"
+    ],
+    "service": "r5BuyBoxService",
+    "operation": "exportWorkspace",
+    "kind": "preview"
   },
   {
     "method": "get",
@@ -1807,6 +1838,17 @@
   },
   {
     "method": "get",
+    "path": "/r18/schedules/failures",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r18ScheduleService",
+    "operation": "failures",
+    "kind": "read"
+  },
+  {
+    "method": "get",
     "path": "/r18/schedules/plans/:planId",
     "permission": [
       "tasks_view",
@@ -1815,6 +1857,17 @@
     "service": "r18ScheduleService",
     "operation": "detail",
     "kind": "read"
+  },
+  {
+    "method": "post",
+    "path": "/r18/schedules/plans/:planId/failures/:runId/:sellerId/actions",
+    "permission": [
+      "tasks_view",
+      "tasks_manage"
+    ],
+    "service": "r18ScheduleService",
+    "operation": "failureAction",
+    "kind": "command"
   },
   {
     "method": "post",

@@ -57,3 +57,11 @@ test('seller workload filter is an exact bounded internal identifier',()=>{
  assert.equal(p.viewInput({sellerId:'s1'}).sellerId,'s1');
  for(const sellerId of ['','ALL','s1,s2','s1/s2',[],null])assert.throws(()=>p.viewInput({sellerId}),/identifier/);
 });
+
+test('R36 exports current display names while preserving original workload columns and formula safety',()=>{
+ const out=p.csv([{id:'task1',profileKey:'BUY_BOX_RECOVERY',title:'Buy Box',priority:'P1',status:'ASSIGNED',assignedTo:'worker',reviewerId:'reviewer',sellerCount:1,assigneeName:'Assigned Manager',reviewerName:'Review Supervisor',sellerName:'=unsafe',teamName:null}]);
+ const lines=out.split('\r\n');
+ assert.ok(lines[0].endsWith('"Assignee name","Reviewer name","Seller name","Team name"'));
+ assert.ok(lines[1].includes('"worker","reviewer"'));
+ assert.ok(lines[1].endsWith('"Assigned Manager","Review Supervisor","\'=unsafe",""'));
+});

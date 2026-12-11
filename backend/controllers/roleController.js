@@ -325,7 +325,7 @@ const defaultPermissions = [
   
   // Automation (Page-wise)
   { name: 'scraping_view', displayName: 'Scraper Tasks: View', description: 'View status of data extraction tasks', category: 'Automation', action: 'view' },
-  { name: 'scraping_manage', displayName: 'Scraper Tasks: Manage', description: 'Control Octoparse tasks and sync schedules', category: 'Automation', action: 'manage' },
+  { name: 'scraping_manage', displayName: 'Scraper Tasks: Manage', description: 'Manage in-house scraper jobs and synchronization schedules', category: 'Automation', action: 'manage' },
   
   { name: 'rules_view', displayName: 'Ruleset: View', description: 'View automated rules and alert conditions', category: 'Automation', action: 'view' },
   { name: 'rules_manage', displayName: 'Ruleset: Manage', description: 'Create and edit automated business rules', category: 'Automation', action: 'manage' },

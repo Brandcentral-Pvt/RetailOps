@@ -22,6 +22,7 @@ const routeMeta = {
   '/roles': { title: 'Roles & Permissions', breadcrumbs: [{ label: 'Admin' }, { label: 'Roles' }] },
   '/team-management': { title: 'Team Management', breadcrumbs: [{ label: 'Admin' }, { label: 'Team Management' }] },
   '/settings': { title: 'Settings', breadcrumbs: [{ label: 'Admin' }, { label: 'Settings' }] },
+  '/settings/backups': { title: 'Database backups', breadcrumbs: [{ label: 'Admin' }, { label: 'Settings' }, { label: 'Database backups' }] },
   '/api-keys': { title: 'API Keys', breadcrumbs: [{ label: 'Admin' }, { label: 'API Keys' }] },
   '/file-manager': { title: 'File Manager', breadcrumbs: [{ label: 'Workspace' }, { label: 'File Manager' }] },
   '/upload-export': { title: 'Upload & Export', breadcrumbs: [{ label: 'Workspace' }, { label: 'Upload & Export' }] },

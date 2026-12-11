@@ -15,6 +15,7 @@ const r25Scope=require('./r25Scope');
 const {assertCurrentOwner}=require('./assignmentRouting');
 const attentionPolicy=require('./r26AttentionPolicy');
 const guidedStorage=require('./guidedActivityStorage');
+const inventoryContext=require('./taskInventoryContext');
 const STATES=Object.freeze(['NOT_STARTED','WORKING','DONE','BLOCKED','SKIPPED']);
 const uuid=()=>randomUUID().replace(/-/g,'').slice(0,24);
 function activityUpdate(raw,definition){
@@ -64,6 +65,10 @@ function makeTaskDetails({sql,getPool,resolveAccessProfile,security,explicitSell
   let d,snapshot;
   try{d=contracts.definition(JSON.parse(row.DefinitionJson));snapshot=JSON.parse(row.ViewDefinitionSnapshot);}catch{throw conflict('Saved task template could not be read.');}
   if(d.hash!==row.DefinitionHash||d.value.profileKey!==profile.profileKey||snapshot?.r4Renderer!==profile.renderer||snapshot.versionId!==row.ReplacementVersionId||snapshot.profileKey!==profile.profileKey)throw conflict('Task does not match its saved template.');
+  const employeeGrouped=snapshot.ruleScope===true&&(snapshot.employeeGrouped===true || portfolio.length>1);
+  if(snapshot.ruleScope===true&&['R5','R6','R7','R11'].includes(profile.phase)&&mode!=='management') {
+   await assertCurrentOwner(tx,sql,row.AssignedTo,portfolio);
+  }
   // R12 can optionally include ads and targets even for a basic profile.
   if(profile.phase==='R12'){
    const found=(await tx.request().input('version',sql.VarChar(50),row.ReplacementVersionId).query("SELECT ConfigJson,ConfigHash FROM dbo.PemsR12PerformancePolicies WHERE VersionId=@version")).recordset[0];
@@ -77,7 +82,7 @@ function makeTaskDetails({sql,getPool,resolveAccessProfile,security,explicitSell
    if(!found)throw conflict('Saved reporting settings unavailable.');
   }
   if(['R12','R13'].includes(profile.phase)&&portfolio.some(s=>s.MarketplaceSnapshot!=='amazon.in'))throw forbidden();
-  return {user,row,profile,definition:d.value,portfolio,scope};
+  return {user,row,profile,definition:d.value,portfolio,scope,ruleScoped:snapshot.ruleScope===true,employeeGrouped};
  }
  async function latest(tx,taskId){
   return (await tx.request().input('task',sql.VarChar(50),taskId).query(
@@ -90,11 +95,22 @@ function makeTaskDetails({sql,getPool,resolveAccessProfile,security,explicitSell
    const {row,profile,definition,user,scope}=c,workflowAvailable=env[profile.flag]==='true';
    const state=await runtime.currentState({transaction:tx,force:true});
    const sellers=(await tx.request().input('id',sql.VarChar(50),taskId).query("SELECT b.SellerId id,s.Name name,b.MarketplaceSnapshot marketplace FROM dbo.PemsTaskBrands b JOIN dbo.Sellers s ON s.Id=b.SellerId WHERE b.TaskInstanceId=@id ORDER BY s.Name,b.SellerId")).recordset;
+   // Only assigned identities are shared with the task viewer. The rule's
+   // condition values may require separate inventory, ads or accounting grants.
+   const showSellerBrands = c.employeeGrouped || sellers.length > 1;
+   const ruleItems=c.ruleScoped?(await tx.request().input('id',sql.VarChar(50),taskId).query(`
+     SELECT i.CatalogId catalogId,i.Asin asin,i.Sku sku
+       ${showSellerBrands ? ',i.SellerId sellerId,b.SellerName sellerName,pin.Brand brand' : ''}
+     FROM dbo.RulesV2TaskIncidents link JOIN dbo.RulesV2RunItems i
+       ON i.RunId=link.OpenedByRunId AND i.CatalogId=link.CatalogId AND i.SellerId=link.SellerId
+     ${showSellerBrands ? `JOIN dbo.PemsTaskBrands b ON b.TaskInstanceId=link.TaskId AND b.SellerId=i.SellerId
+       JOIN dbo.PemsTaskCatalogItems pin ON pin.TaskInstanceId=link.TaskId AND pin.SellerId=i.SellerId AND pin.CatalogId=i.CatalogId` : ''}
+     WHERE link.TaskId=@id ORDER BY ${showSellerBrands ? 'b.SellerName,i.SellerId,pin.Brand,' : ''}i.Ordinal;`)).recordset:null;
    const guided=guidedPolicy.guided(definition)?await guidedStorage.read(tx,sql,row,definition):null;
    const activities=guided?definition.activities.map((a,i)=>({...a,...guided.progress.activities[i]})):project(row,definition,await latest(tx,taskId));
    return {task:{id:row.Id,title:row.Title,status:row.Status,priority:row.Priority,dueAtUtc:row.DueDate,assignedTo:row.AssignedTo,assignedToName:[row.AssignedFirstName,row.AssignedLastName].filter(Boolean).join(' ')||null,reviewerId:row.ReviewerId,reviewerName:[row.ReviewerFirstName,row.ReviewerLastName].filter(Boolean).join(' ')||null,revision:row.ReplacementRevision,profileKey:row.ProfileKey},mode,
     template:{id:row.TemplateId,versionId:row.ReplacementVersionId,version:row.VersionNumber,name:definition.name,description:definition.description,sourceTaskId:profile.sourceTaskId,completion:definition.policy.completion?.criteria||null},
-    sellers,scope,activities,workflowAvailable,sla:attentionPolicy.snapshot(row,definition),
+    ...(ruleItems?{ruleItems}:{}),sellers,scope,activities,workflowAvailable,dailyInventoryAvailable:inventoryContext.available(c),sla:attentionPolicy.snapshot(row,definition),
     ...(guided?{activityExecution:guidedPolicy.MODE,activityProgress:{ready:guided.progress.ready,missing:guided.progress.missing,done:guided.progress.done}}:{}),
     canUpdate:workflowAvailable&&state.mode!=='RETIRED'&&mode==='employee'&&row.Status==='IN_PROGRESS'&&grant(user,'tasks_execute'),
     link:policy.route(profile,mode,row.Id),progressMeaning:'EMPLOYEE_REPORTED_ONLY'};
@@ -129,10 +145,17 @@ function makeTaskDetails({sql,getPool,resolveAccessProfile,security,explicitSell
    return db.putReceipt(tx,'ACTIVITY_UPDATE',taskId,user.Id,cmd,receipt.payloadHash,result);
   });
  }
+ async function dailyInventory({actorId,taskId,query}){
+  const filters=inventoryContext.parseQuery(query);
+  return db.transaction(async tx=>{
+   const c=await context(tx,actorId,taskId,filters.mode);
+   return inventoryContext.read(tx,sql,c,filters);
+  });
+ }
  const evidence=makeEvidence({sql,db,context,runtime,generateId,env,scanEvidence,scannerConfigured});
  const assignments=makeAssignmentManagement({sql,db,access,context,runtime,env});
- return {detail,saveActivity,...evidence,...assignments};
+ return {detail,saveActivity,dailyInventory,...evidence,...assignments};
 }
 let live;
 function service(){if(!live){const db=require('../../database/db');live=makeTaskDetails({...db,resolveAccessProfile:require('../accessProfileService').resolveAccessProfile,security:require('../sellerSecurity'),explicitSeller:require('../adsCanonicalScope').explicitSeller});}return live;}
-module.exports={STATES,activityUpdate,project,makeTaskDetails,detail:args=>service().detail(args),saveActivity:args=>service().saveActivity(args),listEvidence:args=>service().listEvidence(args),uploadEvidence:args=>service().uploadEvidence(args),withdrawEvidence:args=>service().withdrawEvidence(args),downloadEvidence:args=>service().downloadEvidence(args),...Object.fromEntries(['teams','options','history','change','availability','setAvailability'].map(k=>[k,args=>service()[k](args)]))};
+module.exports={STATES,activityUpdate,project,makeTaskDetails,detail:args=>service().detail(args),saveActivity:args=>service().saveActivity(args),listEvidence:args=>service().listEvidence(args),uploadEvidence:args=>service().uploadEvidence(args),withdrawEvidence:args=>service().withdrawEvidence(args),downloadEvidence:args=>service().downloadEvidence(args),...Object.fromEntries(['teams','options','history','change','availability','setAvailability','dailyInventory'].map(k=>[k,args=>service()[k](args)]))};

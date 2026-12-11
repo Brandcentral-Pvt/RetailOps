@@ -186,4 +186,14 @@ suite('R12 source-backed performance and Top ASIN monitoring on disposable SQL S
    expect(historical.snapshot.latest).toBe(false);
    await expect(decide(task,captured.snapshotId,[decisionFor(historical.rows[0])])).rejects.toHaveProperty('status',409);
  });
+ test('RS24 TOP_ASIN_MONITORING: published seller-owner workflow creates one canonical recurring assignment with exact seller and supervisor scope',async()=>{
+   const {acceptPortfolio}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
+   await acceptPortfolio({deps:deps(),studio,definition:definition('TOP_ASIN_MONITORING'),publish:body=>svc.publish({...body,processing:processing()})});
+ });
+
+ test('RS24 GMS_ANALYSIS: published seller-owner workflow creates one canonical recurring assignment with exact seller and supervisor scope',async()=>{
+   const {acceptPortfolio}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
+   await acceptPortfolio({deps:deps(),studio,definition:definition('GMS_ANALYSIS'),publish:body=>svc.publish({...body,processing:processing()})});
+ });
+
 });

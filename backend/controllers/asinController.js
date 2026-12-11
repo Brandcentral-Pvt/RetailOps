@@ -1,8 +1,25 @@
 const { isGlobalUserRole } = require('../utils/roleUtils');
 const { sql, getPool, generateId, executeWithRetry } = require('../database/db');
 const { buildInClause } = require('../utils/sqlHelpers');
-const { isBuyBoxWinner } = require('../utils/buyBoxUtils');
-const marketDataSyncService = require('../services/marketDataSyncService');
+const { classifyFeaturedOffer, featuredOfferWinSql } = require('../utils/buyBoxUtils');
+const { currentOffer } = require('../utils/catalogOfferExport');
+const sellerSecurity = require('../services/sellerSecurity');
+const { explicitSeller } = require('../services/adsCanonicalScope');
+const catalogWinSql = featuredOfferWinSql('a', { hasMerchantId: true });
+const catalogWin = row => classifyFeaturedOffer({ merchantId: row.FeaturedOfferMerchantId, soldBy: row.SoldBy });
+const winLabel = value => value == null ? 'Unknown' : value ? 'Yes' : 'No';
+const { admitSellerScrape } = require('../services/sellerScrapeAdmission');
+
+async function queueCatalogChanges(req, sellerId, asinIds) {
+  const actor = req.user?.Id || req.user?._id;
+  if (!actor) return;
+  try { await admitSellerScrape(sellerId, actor, { asinIds, automatic: true }); }
+  catch (error) {
+    if (error.code !== 'seller_sync_empty' && error.code !== 'seller_sync_marketplace') {
+      console.warn('[catalog] Scraper admission failed', error.code || 'scraper_unavailable');
+    }
+  }
+}
 const imageGenerationService = require('../services/imageGenerationService');
 const XLSX = require('xlsx');
 const fs = require('fs');
@@ -175,10 +192,7 @@ exports.getAsins = async (req, res) => {
         if (brand) reqObj.input('brand', sql.NVarChar, brand);
         if (scrapeStatus) reqObj.input('scrapeStatus', sql.NVarChar, scrapeStatus);
         if (hasAplus !== undefined && hasAplus !== '') reqObj.input('hasAplus', sql.Bit, hasAplus === 'true' ? 1 : 0);
-        if (buyBoxWin !== undefined && buyBoxWin !== '') {
-          const ownSellers = ['ETrade Online', 'Cocoblu Retail', 'Clicktech Retail Private Ltd', 'RetailEz'];
-          ownSellers.forEach((s, i) => reqObj.input(`ownSeller${i}`, sql.NVarChar, s));
-        }
+
         if (minPrice) reqObj.input('minPrice', sql.Decimal(18, 2), parseFloat(minPrice));
         if (maxPrice) reqObj.input('maxPrice', sql.Decimal(18, 2), parseFloat(maxPrice));
         if (minBSR) reqObj.input('minBSR', sql.Int, parseInt(minBSR));
@@ -268,14 +282,7 @@ exports.getAsins = async (req, res) => {
     if (scrapeStatus) whereClause += ' AND ScrapeStatus = @scrapeStatus';
     if (hasAplus !== undefined && hasAplus !== '') whereClause += ' AND HasAplus = @hasAplus';
     if (buyBoxWin !== undefined && buyBoxWin !== '') {
-      const ownSellers = ['ETrade Online', 'Cocoblu Retail', 'Clicktech Retail Private Ltd', 'RetailEz'];
-      const sellerChecks = ownSellers.map((s, i) => `a.SoldBy = @ownSeller${i}`).join(' OR ');
-      const jsonSellerChecks = ownSellers.map((s, i) => `JSON_VALUE(a.BuyBoxes, '$[0].seller') = @ownSeller${i}`).join(' OR ');
-      if (buyBoxWin === 'true') {
-        whereClause += ` AND (${sellerChecks} OR (a.SoldBy IS NULL AND (${jsonSellerChecks})))`;
-      } else {
-        whereClause += ` AND NOT (${sellerChecks} OR (a.SoldBy IS NULL AND (${jsonSellerChecks})))`;
-      }
+      whereClause += ` AND ${catalogWinSql} = ${buyBoxWin === 'true' ? 1 : 0}`;
     }
     if (priceDispute !== undefined && priceDispute !== '') {
       if (priceDispute === 'true') {
@@ -722,9 +729,10 @@ exports.getAsins = async (req, res) => {
         // ✅ FIX: If allOffers is empty, build it from legacy fields
         if (allOffers.length === 0) {
             // Primary offer (BuyBox winner)
-            if (a.SoldBy || a.CurrentPrice > 0) {
+            if (catalogWin(a) !== null) {
                 allOffers.push({
-                    seller: a.SoldBy || 'Amazon',
+                    seller: a.SoldBy || null,
+                    sellerId: a.FeaturedOfferMerchantId || null,
                     price: parseFloat(a.CurrentPrice) || 0,
                     isBuyBoxWinner: true
                 });
@@ -835,10 +843,11 @@ exports.getAsins = async (req, res) => {
             // Fee Preview
             feePreview: feePreview,
             
-            // BuyBox (computed dynamically from SoldBy)
-            buyBoxWin: isBuyBoxWinner(a.SoldBy),
-            buyBoxStatus: isBuyBoxWinner(a.SoldBy),
-            buyBoxSellerId: a.BuyBoxSellerId || a.SoldBy || '',
+            // Featured offer ownership
+            featuredOfferMerchantId: a.FeaturedOfferMerchantId || null,
+            buyBoxWin: catalogWin(a),
+            buyBoxStatus: catalogWin(a),
+            buyBoxSellerId: a.FeaturedOfferMerchantId || null,
             
             // Seller Info
             soldBy: a.SoldBy || '',
@@ -1027,9 +1036,10 @@ exports.getAsin = async (req, res) => {
       reviewCount: a.ReviewCount !== null && a.ReviewCount !== undefined ? parseInt(a.ReviewCount) : null,
       lqs: parseFloat(a.LQS) || 0,
       
-      buyBoxWin: isBuyBoxWinner(a.SoldBy),
+      featuredOfferMerchantId: a.FeaturedOfferMerchantId || null,
+      buyBoxWin: catalogWin(a),
       hasAplus: a.HasAplus === 1 || a.HasAplus === true,
-      buyBoxStatus: isBuyBoxWinner(a.SoldBy),
+      buyBoxStatus: catalogWin(a),
       
       soldBy: a.SoldBy || '',
       soldBySec: a.SoldBySec || '',
@@ -1252,12 +1262,12 @@ exports.getAsinStats = async (req, res) => {
           MAX(LQS) as ParentLQS,
           MIN(CASE WHEN BSR > 0 THEN BSR END) as ParentBSR,
           MIN(CASE WHEN CurrentPrice > 0 THEN CurrentPrice END) as ParentPrice,
-          MAX(CASE WHEN BuyBoxWin = 1 THEN 1 ELSE 0 END) as BuyBoxWinStatus,
+          MAX(${catalogWinSql}) as BuyBoxWinStatus,
           MAX(CASE WHEN HasAplus = 1 THEN 1 ELSE 0 END) as HasAplusStatus,
           MAX(CASE WHEN ImagesCount > 0 THEN ImagesCount ELSE 0 END) as ParentImages,
           MAX(CASE WHEN BulletPoints > 0 THEN BulletPoints ELSE 0 END) as ParentBullets,
           MAX(ReviewCount) as ParentReviewCount
-        FROM Asins
+        FROM Asins a
         ${whereClause}
         GROUP BY CASE WHEN ParentAsin IS NOT NULL AND ParentAsin != '' THEN ParentAsin ELSE AsinCode END
       )
@@ -1269,6 +1279,7 @@ exports.getAsinStats = async (req, res) => {
         AVG(CAST(ParentBSR AS FLOAT)) as avgBSR,
         MIN(ParentBSR) as bestBSR,
         SUM(BuyBoxWinStatus) as buyBoxWins,
+        COUNT(BuyBoxWinStatus) as knownBuyBoxParents,
         SUM(HasAplusStatus) as withAplus,
         AVG(CAST(ParentImages AS FLOAT)) as avgImages,
         AVG(CAST(ParentBullets AS FLOAT)) as avgBullets,
@@ -1337,7 +1348,8 @@ exports.getAsinStats = async (req, res) => {
       above35Star: stats.above35Star || 0,
       below35Star: stats.below35Star || 0,
       buyBoxWins: stats.buyBoxWins || 0,
-      buyBoxRate: ((stats.buyBoxWins || 0) / totalParents * 100).toFixed(0),
+      buyBoxRate: stats.knownBuyBoxParents ? ((stats.buyBoxWins || 0) / stats.knownBuyBoxParents * 100).toFixed(0) : null,
+      knownBuyBoxParents: stats.knownBuyBoxParents || 0,
       withAplus: stats.withAplus || 0,
       aplusRate: ((stats.withAplus || 0) / totalParents * 100).toFixed(0),
       bestSellingAsins: bestSellingResult.recordset,
@@ -1430,9 +1442,7 @@ exports.createAsin = async (req, res) => {
 
     await updateSellerAsinCount(seller, req.app.get('io'));
 
-    if (marketDataSyncService.isConfigured()) {
-      marketDataSyncService.syncSellerAsinsToOctoparse(seller, { triggerScrape: true }).catch(console.error);
-    }
+    await queueCatalogChanges(req, seller, [id]);
 
     res.status(201).json({ _id: id, asinCode, seller, status });
   } catch (error) {
@@ -1526,9 +1536,7 @@ exports.updateAsin = async (req, res) => {
 
     if (status && status !== existing.Status) {
       await updateSellerAsinCount(existing.SellerId, req.app.get('io'));
-      if (marketDataSyncService.isConfigured()) {
-        marketDataSyncService.syncSellerAsinsToOctoparse(existing.SellerId, { triggerScrape: true }).catch(console.error);
-      }
+      await queueCatalogChanges(req, existing.SellerId, [id]);
     }
 
     clearAsinStatsCache();
@@ -1645,7 +1653,7 @@ exports.searchAsins = async (req, res) => {
       _id: a.Id,
       asinCode: a.AsinCode,
       seller: { _id: a.SellerId, name: a.sellerName },
-      buyBoxWin: isBuyBoxWinner(a.SoldBy)
+      buyBoxWin: catalogWin(a)
     }));
 
     res.json(asins);
@@ -2160,9 +2168,7 @@ exports.bulkUpdateAsins = async (req, res) => {
       
       for (const sellerId of sellerIds) {
         await updateSellerAsinCount(sellerId, req.app.get('io'));
-        if (updates.status && marketDataSyncService.isConfigured()) {
-          marketDataSyncService.syncSellerAsinsToOctoparse(sellerId, { triggerScrape: true }).catch(console.error);
-        }
+        if (updates.status) await queueCatalogChanges(req, sellerId, ids);
       }
     } catch (err) {
       await transaction.rollback();
@@ -2574,7 +2580,7 @@ exports.exportData = async (req, res) => {
     }
     if (buyBoxWin !== undefined && buyBoxWin !== '') {
       request.input('buyBoxWin', sql.Bit, buyBoxWin === 'true' ? 1 : 0);
-      whereClause += ' AND a.BuyBoxWin = @buyBoxWin';
+      whereClause += ` AND ${catalogWinSql} = @buyBoxWin`;
     }
     if (bsrTrend) {
       request.input('bsrTrend', sql.NVarChar, bsrTrend);
@@ -2632,7 +2638,7 @@ exports.exportData = async (req, res) => {
       lqs: 'LQS',
       cdq: 'Cdq',
       cdqGrade: 'CdqGrade',
-      buyBoxWin: 'BuyBoxStatus',
+      buyBoxWin: 'BuyBoxWin',
       soldBy: 'SoldBy',
       soldBySec: 'SoldBySec',
       allOffers: 'AllOffers',
@@ -2680,7 +2686,9 @@ exports.exportData = async (req, res) => {
         if (col) {
           let value = row[col];
           // Convert booleans (SQL BIT)
-          if (field === 'buyBoxWin' || field === 'hasAplus') {
+          if (field === 'buyBoxWin') {
+            value = winLabel(catalogWin(row));
+          } else if (field === 'hasAplus') {
             value = (value === 1 || value === true || value === 'true') ? 'Yes' : 'No';
           }
           // Special handling for Price Dispute calculation in export
@@ -3129,10 +3137,11 @@ exports.fullExport = async (req, res) => {
     const { sellerId, status, limit: limitParam } = req.query;
     const limit = Math.min(parseInt(limitParam) || 0, 200000);
 
-    let whereClause = 'WHERE a.AsinCode IS NOT NULL';
     const request = pool.request();
+    let whereClause = sellerSecurity.bindScope(request, sql, req.user, {}, 's') + ' AND a.AsinCode IS NOT NULL';
 
     if (sellerId) {
+      explicitSeller(req.user, sellerId);
       request.input('sellerId', sql.VarChar, sellerId);
       whereClause += ' AND a.SellerId = @sellerId';
     }
@@ -3159,8 +3168,9 @@ exports.fullExport = async (req, res) => {
         a.Rating,
         a.ReviewCount,
         a.RatingBreakdown,
-        a.BuyBoxWin,
-        a.BuyBoxStatus,
+        ${catalogWinSql} as BuyBoxWin,
+        a.FeaturedOfferMerchantId,
+        s.Marketplace AS SellerMarketplace,
         a.AvailabilityStatus,
         a.DealBadge,
         a.DealType,
@@ -3177,7 +3187,7 @@ exports.fullExport = async (req, res) => {
         a.AllOffers,
         a.LastSyncSource,
         a.LastScrapedAt as LastLiveSyncAt,
-        a.LastScrapedAt as LastOctoparseSyncAt,
+        a.LastScrapedAt as LastCatalogSyncAt,
         a.Status,
         a.ScrapeStatus
       FROM Asins a
@@ -3188,12 +3198,12 @@ exports.fullExport = async (req, res) => {
 
     // Parse BuyBoxes JSON and build flat export rows
     const rows = result.recordset.map(r => {
-      let buyBoxSeller = '', buyBoxPrice = '', buyBoxMrp = '', buyBoxCondition = '', buyBoxAvailability = '';
+      let buyBoxSeller = r.SoldBy || '', buyBoxPrice = '', buyBoxMrp = '', buyBoxCondition = '', buyBoxAvailability = '';
       try {
         const buyBoxes = typeof r.BuyBoxes === 'string' ? JSON.parse(r.BuyBoxes) : r.BuyBoxes;
-        if (Array.isArray(buyBoxes) && buyBoxes.length > 0) {
-          const bb = buyBoxes[0];
-          buyBoxSeller = bb.seller || '';
+        const bb = currentOffer(buyBoxes, {merchantId: r.FeaturedOfferMerchantId, soldBy: r.SoldBy, marketplace: r.SellerMarketplace});
+        if (bb) {
+          buyBoxSeller = r.SoldBy || bb.seller || '';
           buyBoxPrice = bb.price || bb.priceAmount || '';
           buyBoxMrp = bb.mrp || bb.mrpAmount || '';
           buyBoxCondition = typeof bb.condition === 'object' ? (bb.condition.value || bb.condition.subCondition || '') : (bb.condition || '');
@@ -3216,7 +3226,7 @@ exports.fullExport = async (req, res) => {
         Rating: r.Rating || '',
         ReviewCount: r.ReviewCount || '',
         RatingBreakdown: r.RatingBreakdown || '',
-        BuyBoxWin: r.BuyBoxWin ? 'Yes' : 'No',
+        BuyBoxWin: winLabel(r.BuyBoxWin),
         BuyBoxSeller: buyBoxSeller,
         BuyBoxPrice: buyBoxPrice,
         BuyBoxMrp: buyBoxMrp,
@@ -3236,7 +3246,7 @@ exports.fullExport = async (req, res) => {
         SoldBy: r.SoldBy || '',
         SyncSource: r.LastSyncSource || '',
         LastLiveSync: r.LastLiveSyncAt ? new Date(r.LastLiveSyncAt).toISOString() : '',
-        LastOctoparseSync: r.LastOctoparseSyncAt ? new Date(r.LastOctoparseSyncAt).toISOString() : '',
+        LastCatalogSync: r.LastCatalogSyncAt ? new Date(r.LastCatalogSyncAt).toISOString() : '',
         Status: r.Status || '',
         ScrapeStatus: r.ScrapeStatus || '',
       };
@@ -3252,8 +3262,7 @@ exports.fullExport = async (req, res) => {
     res.setHeader('Content-Disposition', `attachment; filename="asin_full_export_${new Date().toISOString().slice(0,10)}.xlsx"`);
     res.send(buf);
   } catch (error) {
-    console.error('fullExport Error:', error);
-    res.status(500).json({ success: false, error: error.message });
+    sellerSecurity.sendError(res, error);
   }
 };
 
@@ -3296,7 +3305,7 @@ exports.getParentView = async (req, res) => {
           AVG(a.Rating) as avgRating,
           SUM(ISNULL(a.ReviewCount, 0)) as totalReviews,
           AVG(a.LQS) as avgLqs,
-          SUM(CASE WHEN a.BuyBoxWin = 1 THEN 1 ELSE 0 END) as buyboxWins,
+          SUM(CASE WHEN ${catalogWinSql} = 1 THEN 1 ELSE 0 END) as buyboxWins,
           SUM(CASE WHEN a.HasAplus = 1 THEN 1 ELSE 0 END) as withAplus,
           AVG(a.CurrentPrice) as avgPrice,
           MIN(a.BSR) as bestBsr,
@@ -3466,7 +3475,7 @@ exports.getParentChildren = async (req, res) => {
         SELECT
           a.Id, a.AsinCode, a.Title, a.CurrentPrice, a.Mrp, a.BSR,
           a.Rating, a.ReviewCount, a.LQS, a.Status, a.Sku,
-          a.BuyBoxWin, a.HasAplus, a.SoldBy, a.AvailabilityStatus,
+          CAST(${catalogWinSql} AS bit) AS BuyBoxWin, a.FeaturedOfferMerchantId, a.HasAplus, a.SoldBy, a.AvailabilityStatus,
           a.ImagesCount, a.Tags, a.ReleaseDate, a.UpdatedAt,
           s.Name as sellerName
         FROM Asins a

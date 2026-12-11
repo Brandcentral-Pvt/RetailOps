@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Card, Input, Typography, Space, Alert, Button, Select, DatePicker, Form, Tooltip } from 'antd';
 import { ExclamationCircleOutlined, CheckCircleOutlined } from '@ant-design/icons';
 import { useAuth } from '../../../../../contexts/AuthContext';
-import tasksApi from '../../../services/retainedTasksApi';
+import '../../../services/retainedTasksApi';
 
 const { Text } = Typography;
 
@@ -11,7 +11,7 @@ const { Text } = Typography;
  * Supports different field types: text, number, date, select, textarea
  * V2: Uses outputValue prop, supports typed validation from v2Workflow
  */
-export default function FormInputRenderer({ activity, task, onOutputChange, readOnly, isV2, v2Workflow, outputValue, outputRevision }) {
+export default function FormInputRenderer({ activity, onOutputChange, readOnly, isV2, v2Workflow, outputValue }) {
   const { hasPermission } = useAuth();
   const canEdit = !readOnly && hasPermission('tasks_execute');
   

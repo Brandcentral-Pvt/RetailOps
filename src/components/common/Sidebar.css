@@ -215,6 +215,10 @@
 
 /* User Row */
 .user-row {
+  width: calc(100% - 20px);
+  background: transparent;
+  border: 0;
+  text-align: left;
   padding: 8px 12px;
   display: flex;
   align-items: center;
@@ -286,6 +290,7 @@
 
 /* Collapsed states for bottom area */
 .sidebar-sider.ant-layout-sider-collapsed .user-row {
+  width: calc(100% - 8px);
   justify-content: center;
   padding: 8px 0;
   margin: 2px 4px;
@@ -369,3 +374,4 @@
     display: none !important;
   }
 }
+.sidebar-sider :is(.user-row,.sidebar-toggle,.logout-btn):focus-visible{outline:2px solid var(--bc-primary-500,#1565c0);outline-offset:2px}

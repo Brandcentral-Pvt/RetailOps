@@ -6,7 +6,7 @@
 
 const { sql, getPool, generateId } = require('../database/db');
 const { getSellerAsins, getTokenStatus, isValidSellerId } = require('./keepaService');
-const marketDataSyncService = require('./marketDataSyncService');
+const {admitSellerScrape} = require('./sellerScrapeAdmission');
 const { isUsableAsinCode } = require('../utils/asinUtils');
 
 class SellerInventoryTracker {
@@ -119,8 +119,8 @@ class SellerInventoryTracker {
 
                 await this.sendNotifications(seller, addedCount);
 
-                if (marketDataSyncService.isConfigured()) {
-                    marketDataSyncService.syncSellerAsinsToOctoparse(seller.Id, { triggerScrape: true })
+                if (process.env.AUTOMATION_ENABLED !== 'false') {
+                    await admitSellerScrape(seller.Id, null, {asinCodes: newAsins})
                         .catch(err => console.error(err.message));
                 }
             }

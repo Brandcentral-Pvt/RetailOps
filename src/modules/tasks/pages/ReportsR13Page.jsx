@@ -6,7 +6,7 @@ import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelec
 import {useSearchParams,useNavigate} from 'react-router-dom';
 import {useAuth} from '../../../contexts/AuthContext';
 import dayjs from 'dayjs';
-import tasksApi from '../services/tasksApi';
+import {useWorkflowApi} from '../components/workflowApiContext';
 import './dfR9.css';
 const {TextArea}=Input;
 const modes=['employee','review','management'];
@@ -58,7 +58,6 @@ const versioned=(task,payload)=>({expectedRevision:task.revision,...payload});
 const profiles=['ADS_WALLET_REPORT','GMS_DAILY_REPORT'];
 const CATEGORIES=['WALLET','ADS','GMS','TARGET','PO','INSTOCK','OOS','BUY_BOX','PRICE','PROMOTION','LISTING','SEASONAL','OTHER'];
 const HEADERS=['sellerId','sourceAccountId','date','currency','adSpend','adSales','totalSales','sourceReceipt'];
-const value=x=>x==null?'Unknown':String(x);
 const num=x=>x==null?'Unknown':Number.isFinite(Number(x))?Number(x).toLocaleString('en-IN',{maximumFractionDigits:2}):String(x);
 const money=x=>x==null?'Unknown':'₹'+num(x);
 const pct=x=>x==null?'Not comparable':num(x)+'%';
@@ -71,6 +70,7 @@ function download(fileName,content,type='text/html;charset=utf-8'){
 function Bool({label,value,onChange}){return <label className="r9-field">{label}<Select value={value??undefined} options={[{value:true,label:'Yes'},{value:false,label:'No'}]} onChange={onChange}/></label>;}
 const blankPolicy=()=>({lagDays:'',cutoffLocal:'',includeToday:null,adsSource:'',walletMaxAgeMinutes:'',allowIncomplete:null,distributionRequired:null,materialChangePct:'',asinLimit:'',fallbackQueue:''});
 function ManagerSetup({onOpen,denied}){
+ const tasksApi=useWorkflowApi();
  const [versions,setVersions]=useState([]),[chosen,setChosen]=useState(''),[definition,setDefinition]=useState(null),[pinned,setPinned]=useState(null),[people,setPeople]=useState([]),[sellers,setSellers]=useState([]),[tasks,setTasks]=useState([]),[error,setError]=useState('');
  const [policy,setPolicy]=useState(blankPolicy),[assignment,setAssignment]=useState({assigneeId:'',sellerIds:[],dueAt:'',reportDate:'',correctionOfTaskId:''}),[brands,setBrands]=useState({}),[routes,setRoutes]=useState({}),[routeLoading,setRouteLoading]=useState(false);
  const set=(k,v)=>setPolicy(x=>({...x,[k]:v})),setA=(k,v)=>setAssignment(x=>({...x,[k]:v})),setBrand=(id,k,v)=>setBrands(x=>({...x,[id]:{...x[id],[k]:v}}));
@@ -124,6 +124,7 @@ function FinancialPreview({source}){
  </div>;
 }
 function WalletDrawer({task,item,onClose,onDone,denied}){
+ const tasksApi=useWorkflowApi();
  const b=item.brand;
  const [form,setForm]=useState({kind:'BALANCE_OBSERVED',amount:'',at:'',receipt:'',note:'',conversationId:''}),[error,setError]=useState('');
  const set=(k,v)=>setForm(old=>({...old,[k]:v}));
@@ -143,6 +144,7 @@ function WalletDrawer({task,item,onClose,onDone,denied}){
  </div></Drawer>;
 }
 function NarrativeDrawer({task,capture,item,onClose,onDone,denied}){
+ const tasksApi=useWorkflowApi();
  const old=item.narrative?.data,exceptions=item.readiness.exceptions||[],refs=item.source.data.issueRefs||[];
  const [share,setShare]=useState(old?.shareSummary||''),[note,setNote]=useState(old?.internalNote||''),[findings,setFindings]=useState((old?.findings||[]).map(f=>({...f,observed:localTime(f.observedAtUtc)})));
  const [actions,setActions]=useState(()=>{const prev=(old?.actions||[]).map(a=>({...a,due:localTime(a.dueAtUtc),linked:a.linkedIssue?a.linkedIssue.kind+':'+a.linkedIssue.id:''}));return [...prev,...exceptions.filter(flag=>!prev.some(a=>a.flag===flag)).map(flag=>({flag,ownerId:task.assignedTo,due:'',nextAction:'',linked:'',conversationId:''}))];});
@@ -164,6 +166,7 @@ function NarrativeDrawer({task,capture,item,onClose,onDone,denied}){
  </div></Drawer>;
 }
 function DeliveryDrawer({task,item,onClose,onDone,denied}){
+ const tasksApi=useWorkflowApi();
  const last=item.delivery.at(-1),available=!last||last.data.kind==='FAILED'?['ATTEMPTED']:last.data.kind==='ATTEMPTED'?['FAILED','CONFIRMED_MANUAL']:[];
  const [f,setF]=useState({kind:available[0]||'',at:'',receipt:'',note:''});
  const set=(k,v)=>setF(x=>({...x,[k]:v}));const cmd=useCommand(async()=>{await onDone();onClose();},denied);
@@ -177,6 +180,7 @@ function DeliveryDrawer({task,item,onClose,onDone,denied}){
  </div></Drawer>;
 }
 function RawTaskBoard({id,mode,denied,onBack}){
+ const tasksApi=useWorkflowApi();
  const {hasPermission}=useAuth();
  const [data,setData]=useState(null),[error,setError]=useState(''),[loading,setLoading]=useState(false),[history,setHistory]=useState(''),[file,setFile]=useState(null),[editor,setEditor]=useState(null),[feedback,setFeedback]=useState(''),[filter,setFilter]=useState('ALL');
  const seq=useRef(0);
@@ -231,11 +235,12 @@ function RawTaskBoard({id,mode,denied,onBack}){
 function TaskBoard(props){
  return <TaskDetailEntry taskId={props.id} mode={props.mode} onBack={props.onBack} onDenied={props.denied} render={(onBack,onDenied)=><RawTaskBoard {...props} onBack={onBack} denied={onDenied}/>}/>;
 }
-export function TaskDetailWork({taskId,mode,onBack,onDenied,profileKey}){
+export function TaskDetailWork({taskId,mode,onBack,onDenied}){
  return <RawTaskBoard id={taskId} mode={mode} onBack={onBack} denied={onDenied}/>;
 }
 
 export default function ReportsR13Page(){
+ const tasksApi=useWorkflowApi();
  const {user,hasPermission}=useAuth(),[params,setParams]=useSearchParams(),navigate=useNavigate();
  const mode=modes.includes(params.get('mode'))?params.get('mode'):'employee';
  const selected=params.get('task')||'';

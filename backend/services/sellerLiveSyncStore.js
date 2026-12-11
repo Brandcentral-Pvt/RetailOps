@@ -1,7 +1,9 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
+const { market } = require('./sellerSecurity');
 const { assertSyncExecutionAccess, syncError } = require('./sellerSyncExecutionAccess');
+const { dispatchEnabled } = require('./rulesV2/automaticWorker');
 
 const ACTIVE = new Set(['QUEUED', 'RUNNING']);
 const TERMINAL = new Set(['COMPLETED', 'PARTIAL', 'FAILED', 'CANCELLED', 'INTERRUPTED', 'DEFERRED', 'SKIPPED']);
@@ -41,10 +43,12 @@ function safeMessage(code) {
 }
 
 class SellerLiveSyncStore {
-  constructor({ getPool, sql, assertAccess = assertSyncExecutionAccess, leaseSeconds = 120 }) {
+  constructor({ getPool, sql, assertAccess = assertSyncExecutionAccess, leaseSeconds = 120,
+    enqueueRuleSync = (tx, event) => require('./rulesV2/dispatchStore').makeDispatchStore(sql).enqueueSync(tx, event) }) {
     this.getPool = getPool;
     this.sql = sql;
     this.assertAccess = assertAccess;
+    this.enqueueRuleSync = enqueueRuleSync;
     this.leaseSeconds = Math.max(30, Math.min(300, leaseSeconds));
   }
 
@@ -147,7 +151,7 @@ class SellerLiveSyncStore {
         return { reused: true, run: { runId: active.Id, sellerId }, snapshot: await this.snapshot(db, active) };
       }
 
-      const run = { runId: `live-${randomUUID()}`, sellerId, userId, token: randomUUID(), sellerName: seller.Name };
+      const run = { runId: `live-${randomUUID()}`, sellerId, userId, token: randomUUID(), sellerName: seller.Name, marketplace: market(seller.Marketplace) };
       await db.request().input('id', this.sql.VarChar(50), run.runId).input('sellerId', this.sql.VarChar(50), sellerId)
         .input('userId', this.sql.VarChar(50), userId).input('token', this.sql.VarChar(50), run.token)
         .input('ttl', this.sql.Int, this.leaseSeconds).input('count', this.sql.Int, selected.length)
@@ -167,7 +171,12 @@ class SellerLiveSyncStore {
 
   async fence(run, parent = null, { access = true, lock = false } = {}) {
     const db = parent ? this.adapter(parent) : await this.getPool();
-    if (access) await this.assertAccess({ pool: db, sql: this.sql, sellerId: run.sellerId, userId: run.userId, lock });
+    if (access) {
+      const { seller } = await this.assertAccess({ pool: db, sql: this.sql, sellerId: run.sellerId, userId: run.userId, lock });
+      if (run.marketplace !== market(seller.Marketplace)) {
+        throw syncError('seller_sync_access_changed', 'The seller marketplace changed during synchronization.', 409);
+      }
+    }
     const row = (await db.request().input('id', this.sql.VarChar(50), run.runId)
       .input('sellerId', this.sql.VarChar(50), run.sellerId).input('token', this.sql.VarChar(50), run.token)
       .query(`SELECT Id FROM dbo.LiveSyncRuns ${lock ? 'WITH(UPDLOCK,HOLDLOCK)' : ''}
@@ -279,25 +288,43 @@ class SellerLiveSyncStore {
 
   async finish(run, reason = null) {
     return this.transaction(async (tx, db) => {
-      // Access revocation must still allow recording the cancelled result.
-      await this.fence(run, tx, { access: false, lock: true });
+      // Check current access and take the seller lock before the run lock, as catalog commits do.
+      // A revoked actor can still close their owned run as cancelled.
+      let finalReason = reason;
+      try { await this.fence(run, tx, { lock: true }); }
+      catch (error) {
+        if (!ACCESS_ERRORS.has(error.code)) throw error;
+        finalReason = error.code;
+        await this.fence(run, tx, { access: false, lock: true });
+      }
       const row = (await db.request().input('id', this.sql.VarChar(50), run.runId)
         .query('SELECT * FROM dbo.LiveSyncRuns WHERE Id=@id;')).recordset[0];
+      if ((row.ActorUserId ?? null) !== (run.userId ?? null)) {
+        throw syncError('seller_sync_lease_lost', safeMessage('seller_sync_lease_lost'), 409);
+      }
       const current = await this.snapshot(db, row);
       const counts = current.lastResult;
-      const status = terminalStatus(counts, reason);
-      if ((counts.failed || counts.pending) && !reason) reason = 'seller_sync_failed';
+      const status = terminalStatus(counts, finalReason);
+      if ((counts.failed || counts.pending) && !finalReason) finalReason = 'seller_sync_failed';
       await db.request().input('id', this.sql.VarChar(50), run.runId).input('status', this.sql.VarChar(50), status)
         .input('success', this.sql.Int, counts.success).input('failed', this.sql.Int, counts.failed)
         .input('skipped', this.sql.Int, counts.skipped).input('pending', this.sql.Int, counts.pending)
-        .input('reason', this.sql.VarChar(80), reason).input('error', this.sql.NVarChar(this.sql.MAX), safeMessage(reason)).query(`
+        .input('reason', this.sql.VarChar(80), finalReason).input('error', this.sql.NVarChar(this.sql.MAX), safeMessage(finalReason)).query(`
           UPDATE dbo.LiveSyncRuns SET Status=@status,UpdatedAsins=@success,FailedAsins=@failed,SkippedAsins=@skipped,
             DeferredAsins=@pending,ProcessedSellers=1,SuccessfulSellers=CASE WHEN @status='COMPLETED' THEN 1 ELSE 0 END,
             FailedSellers=CASE WHEN @status IN('FAILED','PARTIAL','INTERRUPTED','CANCELLED') THEN 1 ELSE 0 END,
             FailureCode=@reason,ErrorMessage=@error,EndTime=dbo.GetEnvDate(),UpdatedAt=dbo.GetEnvDate(),
             LeaseToken=NULL,LeaseExpiresAt=NULL WHERE Id=@id;
+          IF @status='COMPLETED'
+            UPDATE s SET LastSyncAt=r.EndTime
+            FROM dbo.Sellers s JOIN dbo.LiveSyncRuns r ON r.SellerScopeId=s.Id
+            WHERE r.Id=@id AND (s.LastSyncAt IS NULL OR s.LastSyncAt<r.EndTime);
         `);
-      return { ...current, status, terminal: true, reason, error: safeMessage(reason) };
+      // The durable event and terminal seller status must commit or roll back together.
+      if (status === 'COMPLETED' && !finalReason && run.marketplace === 'amazon.in' && dispatchEnabled()) {
+        await this.enqueueRuleSync(tx, { source: 'AMAZON_CATALOG', sellerId: row.SellerScopeId, eventId: row.Id });
+      }
+      return { ...current, status, terminal: true, reason: finalReason, error: safeMessage(finalReason) };
     });
   }
 }

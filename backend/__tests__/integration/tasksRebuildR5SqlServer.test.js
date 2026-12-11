@@ -17,7 +17,7 @@ const migrationNames=[
  '119_tasks_replacement_review','120_tasks_runtime_control',
  '121_tasks_canonical_contracts','122_tasks_workbook_import',
  '123_tasks_r4_management','124_tasks_business_calendars',
- '125_tasks_r5_buy_box_recovery'
+ '125_tasks_r5_buy_box_recovery','134_buybox_enhancements','146_buybox_inventory_upload','147_daily_inventory'
 ];
 const migrations=migrationNames.map(name=>require('../../migrations/'+name));
 const suite=process.env.TASKS_R5_SQL_SMOKE==='1'?describe:describe.skip;
@@ -120,7 +120,11 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     };
     await query('CREATE FUNCTION dbo.GetEnvDate() RETURNS datetime2 AS BEGIN RETURN GETUTCDATE(); END');
     await query(fs.readFileSync(path.join(__dirname,'../fixtures/tasksReplacementPhase1.sql'),'utf8'));
-    await query("UPDATE dbo.Asins SET AsinCode='B000000001' WHERE Id='a1'");
+    await query("ALTER TABLE dbo.Asins ADD Sku nvarchar(150),Title nvarchar(500),SoldBy nvarchar(255),LastScrapedAt datetime2,AvailabilityStatus nvarchar(200),Availability nvarchar(200),CurrentPrice decimal(18,2),UploadedPrice decimal(18,2),StockLevel int,BuyBoxWin bit NULL,ImageUrl nvarchar(1000),MainImageUrl nvarchar(1000),Images nvarchar(max),Category nvarchar(255),SubBSRCategory nvarchar(255),SubCategory nvarchar(255),PriceType nvarchar(100);");
+    await query("UPDATE dbo.Asins SET AsinCode='B000000001',Sku='SKU-A1',Title='Fixture product',SoldBy='Recorded merchant',LastScrapedAt=SYSUTCDATETIME(),AvailabilityStatus='Unavailable',Availability='Out of stock',CurrentPrice=199.50,UploadedPrice=219.75,StockLevel=0 WHERE Id='a1'; UPDATE dbo.Users SET FirstName='Assigned',LastName='Employee' WHERE Id='worker'; UPDATE dbo.Users SET FirstName='Direct',LastName='Supervisor' WHERE Id='reviewer';");
+    await query(`UPDATE dbo.Asins SET ImageUrl=N'https://example.test/one.jpg',MainImageUrl=N'https://example.test/fallback.jpg',
+      Images=N'["https://example.test/two.jpg"]',Category=N'Apparel',SubBSRCategory=N'Shirts',SubCategory=N'Tops',PriceType=N'Standard' WHERE Id='a1'`);
+    await query("ALTER TABLE dbo.Permissions ADD DisplayName nvarchar(255),Description nvarchar(500),Category nvarchar(100),Action nvarchar(50),CreatedAt datetime2");
     // Older fixtures preserve all historical records to prove additive migration.
     for(const migration of migrations){
       await migration.up(pool,sql);
@@ -238,11 +242,87 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
         SYSUTCDATETIME(),'worker','{"r4Renderer":"BUY_BOX_RECOVERY_V1"}');`,
       {template:version.templateId,version:version.id})).rejects.toThrow();
   });
+  test('R38 affected table and exports share scoped filters and preserve opening snapshots and zero stock',async()=>{
+    await query(`
+      INSERT dbo.PemsR5BuyBoxInventory(Id,TaskInstanceId,SellerId,AsinCode,Source,Quantity)
+      VALUES ('archive',@task,'s1','B000000001','BRAND_CENTRAL',45);
+      INSERT dbo.DailyInventorySnapshots(Id,SellerId,ReportDate,Revision,PublishedBy,BrandHash,VcHash,PreviewHash,SummaryJson)
+      VALUES ('d1','s1','2020-01-01',1,'admin','b','v','p1','{}'),('d2','s1','2020-01-01',2,'admin','b','v','p2','{}'),
+        ('foreign','s2','2020-01-02',1,'admin','b','v','pf','{}');
+      INSERT dbo.DailyInventoryRows(SnapshotId,RowNumber,Asin,Sku,BrandQuantity,VcQuantity,MatchStatus,RowJson)
+      VALUES ('d1',1,'B000000001','SKU-A1',20,5,'QUANTITY_DIFF','{}'),('d2',1,'B000000001','SKU-A1',7,0,'QUANTITY_DIFF','{}'),
+        ('d2',2,'B000000001','sku-a1',40,50,'QUANTITY_DIFF','{}'),('foreign',1,'B000000001','SKU-A1',99,99,'MATCHED','{}');`,{task:taskId});
+    const initial=await svc.workspace({actorId:'worker',taskId,search:'SKU-A1',stock:'OUT_OF_STOCK',proofStatus:'PENDING'});
+    expect(initial.pagination.total).toBe(1);
+    expect(initial.items[0]).toMatchObject({dailyBrandQuantity:7,dailyVcQuantity:0,inventoryReportDate:'2020-01-01',inventoryRevision:2,inventoryMatchStatus:'QUANTITY_DIFF',brandCentralStock:45,vendorCentralStock:null});
+    expect(initial.sellers).toEqual([{id:'s1',marketplace:'amazon.in',name:'One'}]);
+    expect(initial.items[0]).toMatchObject({id:itemId,sellerName:'One',sku:'SKU-A1',currentPrice:199.5,openingCurrentPrice:199.5,stockLevel:0,openingStockLevel:0,availability:'Out of stock',channelPrice:219.75,openingChannelPrice:219.75,proofStatus:'PENDING'});
+    expect(initial.items[0]).toMatchObject({
+      title:'Fixture product',productTitle:'Fixture product',uploadedPrice:219.75,asinCurrentPrice:199.5,brand:'Brand',
+      imageUrl:'https://example.test/one.jpg',images:'["https://example.test/two.jpg"]',
+      category:'Apparel',subCategory:'Shirts',priceType:'Standard'
+    });
+    await query("UPDATE dbo.Asins SET CurrentPrice=0,UploadedPrice=189.25,StockLevel=5,AvailabilityStatus='Available',Availability='In stock' WHERE Id='a1'");
+    try{
+      const view=await svc.workspace({actorId:'worker',taskId,stock:'IN_STOCK',sellerId:'s1'});
+      expect(view.items[0]).toMatchObject({currentPrice:0,channelPrice:189.25,openingChannelPrice:219.75,stockLevel:5,openingCurrentPrice:199.5,openingStockLevel:0,proofStatus:'PENDING'});
+      expect((await svc.workspace({actorId:'worker',taskId,stock:'OUT_OF_STOCK'})).pagination.total).toBe(0);
+      expect((await svc.workspace({actorId:'worker',taskId,search:'not a match'})).items).toEqual([]);
+      await expect(svc.workspace({actorId:'worker',taskId,sellerId:'s2'})).rejects.toHaveProperty('status',400);
+      const exported=await svc.exportWorkspace({actorId:'worker',taskId,format:'json',filters:{stock:'IN_STOCK'},itemIds:[itemId]});
+      expect(exported.count).toBe(1);
+      expect(exported.data[0]).toMatchObject({dailyBrandQuantity:7,dailyVcQuantity:0,inventoryRevision:2});
+      expect(exported.data[0]).toMatchObject({asin:'B000000001',sellerName:'One',currentPrice:0,channelPrice:189.25,openingChannelPrice:219.75,stockLevel:5,openingStockLevel:0,assigneeName:'Assigned Employee',reviewerName:'Direct Supervisor'});
+      const csv=await svc.exportWorkspace({actorId:'worker',taskId,format:'csv',itemIds:[itemId]});
+      expect(csv.data).toContain('"One"');expect(csv.data).toContain('"0"');expect(csv.fileName.endsWith('.csv')).toBe(true);
+      await expect(svc.exportWorkspace({actorId:'worker',taskId,itemIds:[itemId,'foreign-item']})).rejects.toHaveProperty('status',400);
+      await expect(svc.exportWorkspace({actorId:'worker',taskId,filters:{stock:'OUT_OF_STOCK'},itemIds:[itemId]})).rejects.toHaveProperty('status',400);
+      await expect(svc.exportWorkspace({actorId:'other',taskId,itemIds:[itemId]})).rejects.toHaveProperty('status',403);
+      const excel=await svc.exportWorkspace({actorId:'worker',taskId,format:'xlsx',itemIds:[itemId]});
+      const book=require('xlsx').read(excel.data,{type:'base64'});
+      expect(book.SheetNames).toEqual(['Affected ASINs','Resolution Template','Instructions']);
+      expect(require('xlsx').utils.sheet_to_json(book.Sheets['Affected ASINs'])[0]).toMatchObject({'ASIN':'B000000001','Seller':'One','Current catalog price (INR)':0,'Channel price (INR, if available)':189.25,'Opening channel price (INR)':219.75,'Image URL':'https://example.test/one.jpg',Category:'Apparel',Subcategory:'Shirts','Price type':'Standard'});
+      await query("UPDATE dbo.Asins SET CurrentPrice=NULL,StockLevel=NULL,Availability=NULL,AvailabilityStatus=NULL WHERE Id='a1'");
+      expect((await svc.workspace({actorId:'worker',taskId})).items[0]).toMatchObject({
+        currentPrice:199.5,stockLevel:0,availability:'Out of stock',availabilityStatus:'Unavailable',
+        dailyBrandQuantity:7,dailyVcQuantity:0,brandCentralStock:45
+      });
+      await query("UPDATE dbo.Asins SET UploadedPrice=0 WHERE Id='a1'");
+      expect((await svc.workspace({actorId:'worker',taskId})).items[0]).toMatchObject({channelPrice:0,openingChannelPrice:219.75});
+      await query("UPDATE dbo.Asins SET UploadedPrice=NULL,CurrentPrice=249.50 WHERE Id='a1'");
+      expect((await svc.workspace({actorId:'worker',taskId})).items[0]).toMatchObject({currentPrice:249.5,channelPrice:null,openingChannelPrice:219.75});
+    }finally{await query("UPDATE dbo.Asins SET CurrentPrice=199.50,UploadedPrice=219.75,StockLevel=0,AvailabilityStatus='Unavailable',Availability='Out of stock' WHERE Id='a1'");}
+  });
+  test('older catalogs without a team-uploaded price column still show the marketplace and opening prices',async()=>{
+    const renamed=['UploadedPrice','ImageUrl','Images','SubBSRCategory','PriceType'];
+    for(const name of renamed)await query("EXEC sys.sp_rename N'dbo.Asins."+name+"', N'Hidden"+name+"', N'COLUMN'");
+    try{
+      const sourceMissing=await svc.workspace({actorId:'worker',taskId});
+      expect(sourceMissing.items.find(item=>item.id===itemId)).toMatchObject({
+        currentPrice:199.5,asinCurrentPrice:199.5,channelPrice:null,uploadedPrice:null,openingChannelPrice:219.75,
+        imageUrl:'https://example.test/fallback.jpg',images:null,category:'Apparel',subCategory:'Tops',priceType:null
+      });
+      const exported=await svc.exportWorkspace({actorId:'worker',taskId,format:'json',itemIds:[itemId]});
+      expect(exported.data[0]).toMatchObject({currentPrice:199.5,channelPrice:null,openingChannelPrice:219.75});
+    }finally{
+      for(const name of renamed)await query("EXEC sys.sp_rename N'dbo.Asins.Hidden"+name+"', N'"+name+"', N'COLUMN'");
+    }
+  });
   test('employee diagnosis and action cannot claim a winner without provider verification',async()=>{
     revision=(await svc.command(command('ACCEPT',revision))).revision;
     revision=(await svc.command(command('START',revision))).revision;
     await expect(svc.command(command('SUBMIT',revision))).rejects.toHaveProperty('status',400);
-    const act=await svc.action(action(itemId,revision));
+    const XLSX=require('xlsx');
+    const exported=await svc.exportWorkspace({actorId:'worker',taskId,format:'xlsx'});
+    const book=XLSX.read(exported.data,{type:'base64'}),sheet=book.Sheets['Resolution Template'];
+    sheet.K2={t:'s',v:'INVENTORY'};sheet.L2={t:'s',v:'WAITING_SELLER'};sheet.M2={t:'s',v:'Waiting for seller, stock confirmation.'};
+    const request={actorId:'worker',taskId,expectedRevision:revision,requestId:'bulk-resolution-test',fileName:'resolution.xlsx',fileBuffer:XLSX.write(book,{type:'buffer',bookType:'xlsx'})};
+    await expect(svc.bulkUpdateFromSheet({...request,actorId:'other'})).rejects.toHaveProperty('status',403);
+    const act=await svc.bulkUpdateFromSheet(request);
+    expect(act).toMatchObject({updatedCount:1,errorCount:0,remainingActions:0,escalatedCount:0});
+    expect((await svc.bulkUpdateFromSheet(request)).replayed).toBe(true);
+    sheet.M2={t:'s',v:'Revised note after the original submission.'};
+    await expect(svc.bulkUpdateFromSheet({...request,fileBuffer:XLSX.write(book,{type:'buffer',bookType:'xlsx'})})).rejects.toHaveProperty('status',409);
     revision=act.revision;
     expect((await svc.itemHistory({actorId:'worker',taskId,itemId})).opening.diagnostic)
       .toBe('FRESHNESS_NOT_ESTABLISHED');
@@ -289,7 +369,10 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
       }});
       expect(stale.decision).toBe('UNKNOWN');
       expect(stale.state).toBe('ESCALATED');
-      expect((await svc.workspace({actorId:'worker',taskId})).businessOutcome).toBe('ESCALATED');
+      const escalated=await svc.workspace({actorId:'worker',taskId});
+      expect(escalated.businessOutcome).toBe('ESCALATED');
+      expect(escalated.summary).toMatchObject({escalated:1,unavailableRecovery:1,verified:0});
+      expect(escalated.items.find(item=>item.id===itemId)).toMatchObject({outcome:'ESCALATED',proofStatus:'UNAVAILABLE',verifiedProofId:null});
       const esc=await rows('SELECT Reason,FallbackQueue FROM dbo.PemsR5Escalations WHERE TaskInstanceId=@id',{id:taskId});
       expect(esc).toHaveLength(1);
       expect(esc[0].Reason).toBe('VERIFICATION_UNAVAILABLE');
@@ -332,6 +415,28 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
       const view=await svc.workspace({actorId:'worker',taskId:task});
       expect(view.summary.verified).toBe(1);
       expect(view.businessOutcome).toBe('VERIFIED_RESOLVED');
+      // The operational table follows present ownership. The genuine proof, sealed
+      // scope and historical filters continue to describe the original recovery.
+      // Earlier cases exercised a legacy schema without a per-ASIN marketplace.
+      await query("ALTER TABLE dbo.Asins ADD Marketplace nvarchar(50) NULL");
+      await query("UPDATE dbo.Asins SET SoldBy='RetailEZ Pvt Ltd' WHERE Id='a1'");
+      try{
+        const current=await svc.workspace({actorId:'worker',taskId:task});
+        expect(current.items).toHaveLength(0);
+        expect(current.pagination.total).toBe(0);
+        expect(current.summary).toMatchObject({total:0,verifiedRecovery:0,pinnedTotal:1,historicalVerifiedRecovery:1});
+        expect(current.businessOutcome).toBe('VERIFIED_RESOLVED');
+        expect((await svc.exportWorkspace({actorId:'worker',taskId:task,format:'json'})).count).toBe(0);
+        const historical=await svc.workspace({actorId:'worker',taskId:task,outcome:'VERIFIED'});
+        expect(historical.items[0]).toMatchObject({id:item,outcome:'VERIFIED',proofStatus:'VERIFIED'});
+        const exported=await svc.exportWorkspace({actorId:'worker',taskId:task,format:'json',filters:{proofStatus:'VERIFIED'},itemIds:[item]});
+        expect(exported.count).toBe(1);
+        expect(exported.data[0].verifiedProofId).toBe(view.items[0].verifiedProofId);
+        // A foreign current record must not supply metadata to this Indian pin.
+        await query("UPDATE dbo.Asins SET Marketplace='amazon.com',SoldBy='Foreign-only storefront' WHERE Id='a1'");
+        const masked=await svc.exportWorkspace({actorId:'worker',taskId:task,format:'json',filters:{outcome:'VERIFIED'}});
+        expect(masked.data[0]).toMatchObject({id:item,recordedSoldBy:null,sku:null,catalogAvailable:false,verifiedProofId:view.items[0].verifiedProofId});
+      }finally{await query("UPDATE dbo.Asins SET Marketplace=NULL,SoldBy='Recorded merchant' WHERE Id='a1'");}
       expect((await rows('SELECT COUNT(*) n FROM dbo.PemsR5TrustedProofs'))[0].n).toBe(3);
       await expect(query("UPDATE dbo.PemsR5TrustedProofs SET AdapterKey='MANUAL'")).rejects.toThrow();
       expect(submission.status).toBe('SUBMITTED');
@@ -433,4 +538,242 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     const rowsLeft=await rows('SELECT COUNT(*) n FROM dbo.PemsR5BuyBoxSubmissions');
     expect(rowsLeft[0].n).toBe(5);
   });
+  test('managed template publishes without merchant settings and scans only assigned reported or unknown issues at Start',async()=>{
+    // Earlier cases exercise the historical catalog schema without a merchant ID.
+    const featuredOfferMigration=require('../../migrations/148_featured_offer_merchant');
+    await featuredOfferMigration.up(pool,sql);
+    await featuredOfferMigration.up(pool,sql);
+    expect((await rows("SELECT COL_LENGTH('dbo.Asins','FeaturedOfferMerchantId') n"))[0].n).toBe(50);
+    await query("ALTER TABLE dbo.Asins ADD BuyBoxes nvarchar(max) NULL");
+    await query("UPDATE dbo.Asins SET BuyBoxWin=1 WHERE SellerId='s1'");
+    const draft=await studio.createDraft({actorId:'admin',templateId:version.templateId,
+      requestId:'r31-draft',expectedRevision:0,definition:definition()});
+    const publish={actorId:'admin',versionId:draft.id,requestId:'r31-publish',expectedRevision:0};
+    await expect(svc.publish({...publish,actorId:'worker'})).rejects.toHaveProperty('status',403);
+    await expect(svc.publish({...publish,verification:{...config(),merchantMappings:[{sellerId:'s1',merchantIds:['S1']}]}})).rejects.toHaveProperty('status',400);
+    expect((await svc.publish(publish)).status).toBe('PUBLISHED');
+    expect((await svc.publish(publish)).replayed).toBe(true);
+    expect((await svc.publishedPolicy({actorId:'admin',versionId:draft.id})).config)
+      .toMatchObject({catalogMonitoring:true,merchantMappings:[],verificationDelayMinutes:15});
+    const data={actorId:'admin',requestId:'r31-assignment',expectedRevision:0,
+      versionId:draft.id,assigneeId:'worker',reviewerId:'reviewer',sellerIds:['s1'],dueAtUtc:future(180)};
+    const assigned=await svc.assign(data);
+    expect(assigned.itemCount).toBe(0);
+    expect((await svc.workspace({actorId:'worker',taskId:assigned.id})).businessOutcome).toBe('NOT_STARTED');
+    // Changed after assignment, so only the current start-time candidates count.
+    await query("UPDATE dbo.Asins SET BuyBoxWin=1,SoldBy='Cocoblu Retail',FeaturedOfferMerchantId='OTHERSELLER1' WHERE Id='a1'");
+    const ownOffer=JSON.stringify([{isBuyBoxWinner:true,seller:'ETrade Online',sellerId:'A2AL6IVND0I91F'}]);
+    const foreignOffer=JSON.stringify([{isBuyBoxWinner:true,seller:'ETrade Online',sellerId:'OTHERSELLER1'}]);
+    await query("UPDATE dbo.Asins SET BuyBoxes=@own WHERE Id='a1'",{own:ownOffer});
+    await query("UPDATE dbo.Asins SET BuyBoxWin=1,BuyBoxes=@foreign WHERE Id='bulk-1'",{foreign:foreignOffer});
+    await query("UPDATE dbo.Asins SET BuyBoxWin=0,BuyBoxes=@own WHERE Id='bulk-12'",{own:ownOffer});
+    await query("UPDATE dbo.Asins SET BuyBoxWin=1,BuyBoxes='{invalid' WHERE Id='bulk-13'");
+    const owned=[
+      ['A1WYWER0W24N8S','Cocoblu Retail'],['A2AL6IVND0I91F','ETrade Online'],
+      ['AJ6SIZC8YQDZX','Clicktech Retail Private Ltd'],['AXOGFIT0PZZ7G','RetailEZ Pvt Ltd']
+    ];
+    for(const [index,[merchantId,vendor]] of owned.entries()){
+      await query("UPDATE dbo.Asins SET BuyBoxWin=0,FeaturedOfferMerchantId=@merchantId,SoldBy=NULL WHERE Id=@id",
+        {merchantId,id:'bulk-'+(2+index)});
+      await query("UPDATE dbo.Asins SET BuyBoxWin=0,FeaturedOfferMerchantId=NULL,SoldBy=@vendor WHERE Id=@id",
+        {vendor,id:'bulk-'+(6+index)});
+    }
+    await query("UPDATE dbo.Asins SET BuyBoxWin=1,SoldBy='ETrade Online Outlet',Marketplace='Amazon_IN' WHERE Id='bulk-10'");
+    await query("UPDATE dbo.Asins SET BuyBoxWin=0,SoldBy='Foreign-only storefront',Marketplace='amazon.com' WHERE Id='bulk-11'");
+    let rev=(await svc.command(command('ACCEPT',assigned.revision,assigned.id))).revision;
+    const start=command('START',rev,assigned.id);
+    rev=(await svc.command(start)).revision;
+    expect((await svc.command(start)).replayed).toBe(true);
+    const view=await svc.workspace({actorId:'worker',taskId:assigned.id});
+    expect(view.task.catalogMonitoring).toBe(true);
+    expect(view.items.map(i=>i.catalogId).sort()).toEqual(['a1','bulk-1','bulk-10']);
+    expect(view.items.find(i=>i.catalogId==='a1')).toMatchObject({channelPrice:219.75,openingChannelPrice:219.75});
+    expect(view.items.find(i=>i.catalogId==='bulk-1')).toMatchObject({channelPrice:null,openingChannelPrice:null});
+    expect(view.items.every(i=>i.sellerId==='s1'&&i.outcome==='OPEN')).toBe(true);
+    expect((await rows('SELECT MerchantIdsJson FROM dbo.PemsR5BuyBoxItems WHERE TaskInstanceId=@id',{id:assigned.id})).map(x=>JSON.parse(x.MerchantIdsJson))).toEqual(Array.from({length:3},()=>Object.keys(require('../../utils/buyBoxUtils').VENDORS).sort()));
+    await expect(svc.command(command('SUBMIT',rev,assigned.id))).rejects.toHaveProperty('status',400);
+    const stale=view.items.find(i=>i.catalogId==='a1');
+    const staleExport=await svc.exportWorkspace({actorId:'worker',taskId:assigned.id,itemIds:[stale.id],format:'xlsx'});
+    await query("UPDATE dbo.Asins SET FeaturedOfferMerchantId='A1WYWER0W24N8S' WHERE Id='a1'");
+    const current=await svc.workspace({actorId:'worker',taskId:assigned.id,limit:1});
+    expect(current.summary).toMatchObject({pinnedTotal:3,total:2,openItems:2,pendingRecovery:2,verified:0});
+    expect(current.pagination.total).toBe(2);
+    expect(current.summary.needsAction).toBe(2);
+    expect((await svc.workspace({actorId:'worker',taskId:assigned.id,actionRequired:'YES'})).pagination.total).toBe(2);
+    await query("UPDATE dbo.Asins SET Marketplace='amazon.com' WHERE Id='bulk-1'");
+    try{
+      const scoped=await svc.workspace({actorId:'worker',taskId:assigned.id});
+      expect(scoped.items.map(i=>i.catalogId)).toEqual(['bulk-10']);
+      expect(scoped.summary).toMatchObject({total:1,pinnedTotal:3});
+    }finally{await query("UPDATE dbo.Asins SET Marketplace=NULL WHERE Id='bulk-1'");}
+    const exported=await svc.exportWorkspace({actorId:'worker',taskId:assigned.id,format:'json'});
+    expect(exported.data.map(i=>i.catalogId).sort()).toEqual(['bulk-1','bulk-10']);
+    await expect(svc.exportWorkspace({actorId:'worker',taskId:assigned.id,itemIds:[stale.id]})).rejects.toHaveProperty('status',400);
+    await expect(svc.action(action(stale.id,rev,assigned.id))).rejects.toHaveProperty('status',409);
+    const XLSX=require('xlsx'),book=XLSX.read(staleExport.data,{type:'base64'}),sheet=book.Sheets['Resolution Template'];
+    sheet.K2={t:'s',v:'PRICE'};sheet.L2={t:'s',v:'INVESTIGATING'};sheet.M2={t:'s',v:'Checking the captured price.'};
+    const rejected=await svc.bulkUpdateFromSheet({actorId:'worker',taskId:assigned.id,requestId:'now-owned-workbook',
+      expectedRevision:rev,fileName:'resolution.xlsx',fileBuffer:XLSX.write(book,{type:'buffer',bookType:'xlsx'})});
+    expect(rejected).toMatchObject({revision:rev,updatedCount:0,errorCount:1,remainingActions:2});
+    expect(rejected.errors[0]).toMatchObject({row:2,asin:stale.asin,seller:stale.sellerId});
+    expect((await svc.itemHistory({actorId:'worker',taskId:assigned.id,itemId:stale.id})).actions).toHaveLength(0);
+    for(const item of exported.data)rev=(await svc.action(action(item.id,rev,assigned.id))).revision;
+    const sealed=await svc.command(command('SUBMIT',rev,assigned.id));
+    expect(sealed.jobCount).toBe(2);
+    const stored=await rows('SELECT SnapshotJson FROM dbo.PemsR5BuyBoxSubmissions WHERE Id=@id',{id:sealed.submissionId});
+    expect(JSON.parse(stored[0].SnapshotJson).map(i=>i.catalogId).sort()).toEqual(['bulk-1','bulk-10']);
+    expect((await rows('SELECT Outcome,VerifiedProofId FROM dbo.PemsR5BuyBoxItems WHERE Id=@id',{id:stale.id}))[0])
+      .toMatchObject({Outcome:'OPEN',VerifiedProofId:null});
+    await query("UPDATE dbo.Asins SET BuyBoxWin=1,FeaturedOfferMerchantId=NULL,SoldBy='RetailEZ Pvt Ltd' WHERE SellerId='s1'");
+    const after=await svc.workspace({actorId:'worker',taskId:assigned.id});
+    expect(after.businessOutcome).toBe('NO_REPORTED_ISSUES');
+    expect(after.summary).toMatchObject({total:0,pinnedTotal:3,verified:0});
+    expect((await rows('SELECT ItemId FROM dbo.PemsR5VerificationJobs WHERE SubmissionId=@id',{id:sealed.submissionId}))).toHaveLength(2);
+    const clear=await svc.assign({...data,requestId:'r31-no-reported-issues'});
+    let clearRev=(await svc.command(command('ACCEPT',clear.revision,clear.id))).revision;
+    clearRev=(await svc.command(command('START',clearRev,clear.id))).revision;
+    const noIssues=await svc.workspace({actorId:'worker',taskId:clear.id});
+    expect(noIssues.businessOutcome).toBe('NO_REPORTED_ISSUES');
+    expect(noIssues.items).toHaveLength(0);
+    expect((await svc.command(command('SUBMIT',clearRev,clear.id))).jobCount).toBe(0);
+    // A trusted merchant policy pins its monitoring scope. A current catalog vendor
+    // neither needs a loss action nor earns an attested recovery in this mode.
+    const trusted=await svc.assign({...data,versionId:version.id,requestId:'r5-vendor-policy-scope'});
+    expect(trusted.itemCount).toBe(119);
+    const trustedView=await svc.workspace({actorId:'worker',taskId:trusted.id});
+    expect(trustedView.summary).toMatchObject({total:0,pinnedTotal:119,verified:0});
+    expect(trustedView.businessOutcome).toBe('NO_REPORTED_ISSUES');
+    let trustedRev=(await svc.command(command('ACCEPT',trusted.revision,trusted.id))).revision;
+    trustedRev=(await svc.command(command('START',trustedRev,trusted.id))).revision;
+    expect((await svc.command(command('SUBMIT',trustedRev,trusted.id))).jobCount).toBe(0);
+  });
+  test('RS05 Buy Box recovery admits exactly the matched lost offer and preserves that scope at Start',async()=>{
+    const {issueRule}=require('../../services/tasks/r18AdmissionContext');
+    const {makePersistence}=require('../../services/tasks/corePersistence');
+    const db=makePersistence({sql,getPool:async()=>pool});
+    const draft=await studio.createDraft({actorId:'admin',...(version?{templateId:version.templateId}:{}),
+      requestId:'rs05-buybox-template',expectedRevision:0,definition:definition()});
+    await svc.publish({actorId:'admin',versionId:draft.id,requestId:'rs05-buybox-publish',expectedRevision:0});
+    await query(`INSERT dbo.Asins(Id,SellerId,AsinCode,Brand,Status,SellerPauseOwned,SoldBy,BuyBoxWin)
+      VALUES('rs05-selected','s1','B0RS050001',N'Brand','Active',0,N'Other Retailer',0),
+            ('rs05-outside','s1','B0RS050002',N'Brand','Active',0,N'Another Retailer',0),
+            ('rs05-owned','s1','B0RS050003',N'Brand','Active',0,N'Cocoblu Retail',0),
+            ('rs05-unknown','s1','B0RS050004',N'Brand','Active',0,NULL,0)`);
+    const item=(catalogId,asin)=>({verdict:'MATCHED',sellerId:'s1',catalogId,asin});
+    const selected=item('rs05-selected','B0RS050001');
+    const create=(items,versionId=draft.id)=>db.transaction(async tx=>{
+      const context=issueRule(tx,{ruleId:'rule',runId:'run',versionId,sellerId:'s1',items},new Date().toISOString());
+      return svc.assign({actorId:'admin',versionId,assigneeId:'worker',reviewerId:'reviewer',
+        sellerIds:['s1'],dueAtUtc:future(90),expectedRevision:0,requestId:context.requestId},context);
+    });
+    for(const ineligible of [item('rs05-owned','B0RS050003'),item('rs05-unknown','B0RS050004')]){
+      await expect(create([selected,ineligible])).rejects.toMatchObject({code:'RULES_TASK_SCOPE_CHANGED'});
+    }
+    const assigned=await create([selected]);
+    expect(assigned.itemCount).toBe(1);
+    const accepted=await svc.command(command('ACCEPT',assigned.revision,assigned.id));
+    const start=command('START',accepted.revision,assigned.id);
+    await svc.command(start);
+    expect((await svc.command(start)).replayed).toBe(true);
+    const view=await svc.workspace({actorId:'worker',taskId:assigned.id});
+    expect(view.summary.pinnedTotal).toBe(1);
+    expect(view.items.map(i=>i.catalogId)).toEqual(['rs05-selected']);
+    expect((await rows('SELECT MerchantIdsJson FROM dbo.PemsR5BuyBoxItems WHERE TaskInstanceId=@id',{id:assigned.id}))
+      .map(row=>JSON.parse(row.MerchantIdsJson))).toEqual([Object.keys(require('../../utils/buyBoxUtils').VENDORS).sort()]);
+    await require('../../migrations/148_featured_offer_merchant').up(pool,sql);
+    await query("IF COL_LENGTH('dbo.Asins','BuyBoxes') IS NULL ALTER TABLE dbo.Asins ADD BuyBoxes nvarchar(max) NULL");
+    const mapped=await studio.createDraft({actorId:'admin',templateId:draft.templateId,
+      requestId:'rs05-mapped-template',expectedRevision:0,definition:definition()});
+    await svc.publish({actorId:'admin',versionId:mapped.id,requestId:'rs05-mapped-publish',expectedRevision:0,verification:config()});
+    const outside=item('rs05-outside','B0RS050002');
+    await query("UPDATE dbo.Asins SET FeaturedOfferMerchantId='EXACTMERCH1' WHERE Id='rs05-outside'");
+    await expect(create([selected,outside],mapped.id)).rejects.toMatchObject({code:'RULES_TASK_SCOPE_CHANGED'});
+    for(const placeholder of ['UNKNOWN','?']){
+      await query("UPDATE dbo.Asins SET FeaturedOfferMerchantId=@merchant WHERE Id='rs05-outside'",{merchant:placeholder});
+      await expect(create([selected,outside],mapped.id)).rejects.toMatchObject({code:'RULES_TASK_SCOPE_CHANGED'});
+    }
+    await query("UPDATE dbo.Asins SET FeaturedOfferMerchantId=NULL,SoldBy=NULL,BuyBoxes=@boxes WHERE Id='rs05-outside'",
+      {boxes:JSON.stringify([{isBuyBoxWinner:true,sellerId:'EXACTMERCH1'}])});
+    await expect(create([selected,outside],mapped.id)).rejects.toMatchObject({code:'RULES_TASK_SCOPE_CHANGED'});
+    const mappedTask=await create([selected],mapped.id);
+    expect((await rows('SELECT MerchantIdsJson FROM dbo.PemsR5BuyBoxItems WHERE TaskInstanceId=@id',{id:mappedTask.id}))
+      .map(row=>JSON.parse(row.MerchantIdsJson))).toEqual([['EXACTMERCH1']]);
+  });
+  test('grouped rule tasks keep separate exact merchant policies and revoke whole-task access when either seller changes owner',async()=>{
+    const {issueRule}=require('../../services/tasks/r18AdmissionContext');
+    const {makePersistence}=require('../../services/tasks/corePersistence');
+    const db=makePersistence({sql,getPool:async()=>pool});
+    // Preserve inherited read visibility for both sellers even after the direct
+    // employee mapping changes. The task reader must independently check ownership.
+    const groupService=r5.makeBuyBoxR5({...deps(),explicitSeller:(user,id)=>{
+      if(user.Id==='worker'&&['s1','s2'].includes(id))return;
+      explicitSeller(user,id);
+    }});
+    await require('../../migrations/148_featured_offer_merchant').up(pool,sql);
+    await query("IF COL_LENGTH('dbo.Asins','BuyBoxes') IS NULL ALTER TABLE dbo.Asins ADD BuyBoxes nvarchar(max) NULL");
+    const draft=await studio.createDraft({actorId:'admin',...(version?{templateId:version.templateId}:{}),
+      requestId:'grouped-buybox-template',expectedRevision:0,definition:definition()});
+    const approved={...config(),merchantMappings:[
+      {sellerId:'s1',merchantIds:['STOREONE']},{sellerId:'s2',merchantIds:['STORETWO']}]};
+    await groupService.publish({actorId:'admin',versionId:draft.id,requestId:'grouped-buybox-publish',
+      expectedRevision:0,verification:approved});
+    const asin='B0GROUP001';
+    const items=['s1','s2'].map(sellerId=>({verdict:'MATCHED',sellerId,catalogId:'grouped-'+sellerId,asin}));
+    await query(`INSERT dbo.Asins(Id,SellerId,AsinCode,Brand,Status,SellerPauseOwned,FeaturedOfferMerchantId)
+      VALUES('grouped-s1','s1',@asin,N'Brand One','Active',0,'STORETWO'),
+            ('grouped-s2','s2',@asin,N'Brand Two','Active',0,'STORETWO')`,{asin});
+    const create=(matches=items)=>db.transaction(async tx=>{
+      const sellerIds=matches.map(i=>i.sellerId);
+      const context=issueRule(tx,{ruleId:'grouped-rule',runId:'grouped-run',versionId:draft.id,sellerIds,items:matches},
+        new Date().toISOString());
+      return groupService.assign({actorId:'admin',versionId:draft.id,assigneeId:'worker',reviewerId:'reviewer',
+        sellerIds,dueAtUtc:future(90),expectedRevision:0,requestId:context.requestId},context);
+    });
+    await expect(create()).rejects.toMatchObject({code:'RULES_TASK_SCOPE_CHANGED'});
+    // Each account's competing merchant happens to be the other account's own.
+    await query("UPDATE dbo.Asins SET FeaturedOfferMerchantId='STOREONE' WHERE Id='grouped-s2'");
+    const task=await create();
+    const single=await create([items[1]]);
+    const singleRequest={actorId:'worker',taskId:single.id};
+    expect((await groupService.workspace(singleRequest)).summary).toMatchObject({pinnedTotal:1,total:1});
+    const request={actorId:'worker',taskId:task.id};
+    expect(task.itemCount).toBe(2);
+    const pins=await rows("SELECT CatalogId,SellerId,MerchantIdsJson FROM dbo.PemsR5BuyBoxItems WHERE TaskInstanceId=@id ORDER BY SellerId",{id:task.id});
+    expect(pins.map(p=>[p.CatalogId,p.SellerId,JSON.parse(p.MerchantIdsJson)]))
+      .toEqual([['grouped-s1','s1',['STOREONE']],['grouped-s2','s2',['STORETWO']]]);
+    let revision=(await groupService.command(command('ACCEPT',task.revision,task.id))).revision;
+    revision=(await groupService.command(command('START',revision,task.id))).revision;
+    const initial=await groupService.workspace(request);
+    expect(initial.items.map(i=>[i.sellerId,i.asin])).toEqual([['s1',asin],['s2',asin]]);
+    await query("UPDATE dbo.Asins SET FeaturedOfferMerchantId='STORETWO' WHERE Id='grouped-s2'");
+    expect((await groupService.workspace(singleRequest)).summary).toMatchObject({pinnedTotal:1,total:0,verified:0});
+    const changed=await groupService.workspace(request);
+    expect(changed.summary).toMatchObject({pinnedTotal:2,total:1,verified:0});
+    expect(changed.items.map(i=>i.sellerId)).toEqual(['s1']);
+    expect((await groupService.exportWorkspace({...request,format:'json'})).data.map(i=>i.sellerId)).toEqual(['s1']);
+    await expect(groupService.action(action(initial.items[1].id,revision,task.id))).rejects.toHaveProperty('status',409);
+    await query("UPDATE dbo.Asins SET FeaturedOfferMerchantId=NULL,BuyBoxes=@boxes WHERE Id='grouped-s2'",
+      {boxes:JSON.stringify([{isBuyBoxWinner:true,sellerId:'STORETWO'}])});
+    expect((await groupService.workspace(request)).items.map(i=>i.sellerId)).toEqual(['s1']);
+    await query("UPDATE dbo.Asins SET FeaturedOfferMerchantId='A1WYWER0W24N8S' WHERE Id='grouped-s1'");
+    expect((await groupService.workspace(request)).summary).toMatchObject({total:0,pinnedTotal:2,verified:0});
+    expect((await groupService.command(command('SUBMIT',revision,task.id))).jobCount).toBe(0);
+    await query("DELETE dbo.UserSellers WHERE UserId='worker' AND SellerId='s2'");
+    try{
+      await expect(groupService.workspace(singleRequest)).rejects.toHaveProperty('status',403);
+      await expect(groupService.workspace(request)).rejects.toHaveProperty('status',403);
+      await expect(groupService.workspace({...request,actorId:'reviewer'})).rejects.toHaveProperty('status',403);
+      await expect(groupService.exportWorkspace({...request,format:'json'})).rejects.toHaveProperty('status',403);
+      await expect(groupService.itemHistory({...request,itemId:initial.items[0].id})).rejects.toHaveProperty('status',403);
+      expect((await groupService.workspace({...request,actorId:'admin'})).summary.pinnedTotal).toBe(2);
+    }finally{
+      await query("INSERT dbo.UserSellers(UserId,SellerId) VALUES('worker','s2')");
+    }
+  });
+ test('RS24 BUY_BOX_RECOVERY: published seller-owner workflow creates one canonical recurring assignment with exact seller and supervisor scope',async()=>{
+   const {acceptPortfolio}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
+   await acceptPortfolio({deps:deps(),studio,definition:definition(),publish:body=>svc.publish({...body,verification:config()})});
+ });
+
 });
+

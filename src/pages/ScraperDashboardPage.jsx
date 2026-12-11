@@ -2,6 +2,8 @@ import { Spinner } from "@/components/Spinner";
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import KPICard from '../components/KPICard';
 import ProgressBar from '../components/common/ProgressBar';
+import { useAuth } from '../contexts/AuthContext';
+import { describeScrapeReceipt } from '../components/asins/asinSyncAdmission.mjs';
 import { scraperApi } from '../services/api';
 import { 
   Store, 
@@ -21,17 +23,22 @@ import {
 } from 'lucide-react';
 
 const ScraperDashboardPage = () => {
+  const { hasPermission } = useAuth();
+  const canManage = hasPermission('scraping_manage');
   const [health, setHealth] = useState(null);
   const [stats, setStats] = useState(null);
   const [jobs, setJobs] = useState([]);
   const [sellers, setSellers] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [unavailable, setUnavailable] = useState([]);
+  const readVersion = useRef(0);
   const [refreshing, setRefreshing] = useState(false);
   const [actingOn, setActingOn] = useState({}); // jobId -> action
   const [polling, setPolling] = useState(false);
   const pollingInterval = useRef(null);
 
   const loadAll = useCallback(async (showLoader = true) => {
+    const version = ++readVersion.current;
     if (showLoader) setLoading(true);
     else setRefreshing(true);
     try {
@@ -41,15 +48,18 @@ const ScraperDashboardPage = () => {
         scraperApi.getJobs({ limit: 20 }),
         scraperApi.getSellersSummary(),
       ]);
-      if (healthRes.status === 'fulfilled') setHealth(healthRes.value);
-      if (statsRes.status === 'fulfilled') setStats(statsRes.value.stats || null);
-      if (jobsRes.status === 'fulfilled') setJobs(jobsRes.value.jobs || []);
-      if (sellersRes.status === 'fulfilled') setSellers(sellersRes.value.sellers || []);
-    } catch (error) {
-      console.error('Failed to load scraper dashboard:', error);
+      if (version !== readVersion.current) return;
+      const healthData = healthRes.status === 'fulfilled' && healthRes.value?.success === true ? healthRes.value : null;
+      const jobStats = statsRes.status === 'fulfilled' && statsRes.value?.success === true ? statsRes.value.stats : null;
+      const jobRows = jobsRes.status === 'fulfilled' && Array.isArray(jobsRes.value?.jobs) ? jobsRes.value.jobs : null;
+      const sellerRows = sellersRes.status === 'fulfilled' && Array.isArray(sellersRes.value?.sellers) ? sellersRes.value.sellers : null;
+      setHealth(healthData);
+      setStats(jobStats);
+      setJobs(jobRows || []);
+      setSellers(sellerRows || []);
+      setUnavailable([!healthData && 'Browser health', !jobStats && 'Job totals', !jobRows && 'Job history', !sellerRows && 'Seller summaries'].filter(Boolean));
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (version === readVersion.current) { setLoading(false); setRefreshing(false); }
     }
   }, []);
 
@@ -59,6 +69,7 @@ const ScraperDashboardPage = () => {
       loadAll(false);
     }, 15000);
     return () => {
+      readVersion.current++;
       if (pollingInterval.current) clearInterval(pollingInterval.current);
     };
   }, [loadAll]);
@@ -67,7 +78,7 @@ const ScraperDashboardPage = () => {
     setActingOn(prev => ({ ...prev, [seller.sellerId]: 'start' }));
     try {
       const res = await scraperApi.startScrape({ sellerId: seller.sellerId });
-      alert(res.message || `Scrape job started for ${seller.sellerName}`);
+      alert(describeScrapeReceipt(res).message);
       loadAll(false);
     } catch (error) {
       alert('Failed: ' + error.message);
@@ -95,7 +106,7 @@ const ScraperDashboardPage = () => {
     setActingOn(prev => ({ ...prev, [jobId]: 'retry' }));
     try {
       const res = await scraperApi.retryJob(jobId);
-      alert(res.message || 'Job retry started');
+      alert(res.accepted === false && res.count === 0 ? 'There are no eligible records to retry.' : describeScrapeReceipt(res).message);
       loadAll(false);
     } catch (error) {
       alert('Failed: ' + error.message);
@@ -137,14 +148,12 @@ const ScraperDashboardPage = () => {
     return Math.min(100, Math.round((done / job.TotalAsins) * 100));
   };
 
-  const runningJobs = jobs.filter(j => ['RUNNING', 'QUEUED', 'CANCELLING'].includes(j.Status));
-  const totalProcessed = jobs.reduce((acc, j) => acc + (j.CompletedAsins || 0) + (j.FailedAsins || 0), 0);
 
   const kpis = [
-    { title: 'Scraper Ready', value: health?.ready ? (health.headless ? 'Headless' : 'Visible') : 'Offline', icon: 'Server', trend: 0, trendType: health?.ready ? 'up' : 'neutral' },
-    { title: 'Total Jobs', value: (stats?.totalJobs ?? 0).toString(), icon: 'Activity', trend: 0, trendType: 'neutral' },
-    { title: 'ASINs Scraped', value: (stats?.asinsScraped ?? 0).toLocaleString(), icon: 'Package', trend: 0, trendType: 'neutral' },
-    { title: 'Active Jobs', value: (stats?.activeJobs ?? runningJobs.length).toString(), icon: 'Zap', trend: 0, trendType: 'neutral' },
+    { title: 'Scraper Ready', value: health?.ready ? (health.headless ? 'Headless' : 'Visible') : 'Unknown', icon: 'Server', trend: 0, trendType: health?.ready ? 'up' : 'neutral' },
+    { title: 'Total Jobs', value: stats?.totalJobs?.toString() ?? 'Unknown', icon: 'Activity', trend: 0, trendType: 'neutral' },
+    { title: 'ASINs Scraped', value: stats?.asinsScraped?.toLocaleString() ?? 'Unknown', icon: 'Package', trend: 0, trendType: 'neutral' },
+    { title: 'Active Jobs', value: stats?.activeJobs?.toString() ?? 'Unknown', icon: 'Zap', trend: 0, trendType: 'neutral' },
   ];
 
   if (loading) return <Spinner />;
@@ -204,7 +213,7 @@ const ScraperDashboardPage = () => {
       <div className="d-flex justify-content-between align-items-center flex-wrap gap-3 mb-4">
         <div>
           <h4 className="fw-bold mb-1">Playwright Scraper</h4>
-          <p className="text-muted small mb-0">In-house scraper replacing Octoparse — stats, jobs and seller sync.</p>
+          <p className="text-muted small mb-0">Review Playwright jobs, inspect results and start a seller scrape.</p>
         </div>
         <div className="d-flex gap-2">
           <button className="btn btn-white shadow-sm border px-3 d-flex align-items-center gap-2" onClick={() => loadAll(true)} disabled={refreshing}>
@@ -212,11 +221,12 @@ const ScraperDashboardPage = () => {
             Refresh
           </button>
           <span className={`align-self-center small fw-semibold ${health?.ready ? 'text-success' : 'text-danger'}`}>
-            {health?.ready ? `Playwright ${health.browserVersion}` : 'Playwright offline'}
+            {health?.ready ? `Playwright ${health.browserVersion}` : 'Browser readiness unknown'}
           </span>
         </div>
       </div>
 
+      {unavailable.length > 0 && <p role="alert" className="alert alert-warning">Could not load {unavailable.join(', ')}. Refresh to retry.</p>}
       <div className="row g-4 mb-4">
         {kpis.map((kpi, idx) => (
           <div key={idx} className="col-md-3">
@@ -250,7 +260,7 @@ const ScraperDashboardPage = () => {
                   <td colSpan="8" className="text-center py-5">
                     <div className="text-muted opacity-50">
                       <div className="mb-3"><Activity size={48} /></div>
-                      No scrape jobs yet. Use the Sellers section below to start one.
+                      {unavailable.includes('Job history') ? 'Job history could not be loaded.' : 'No recorded jobs.'}
                     </div>
                   </td>
                 </tr>
@@ -280,13 +290,13 @@ const ScraperDashboardPage = () => {
                     <td className="small text-muted">{formatDate(job.StartedAt || job.CreatedAt)}</td>
                     <td className="text-end">
                       <div className="d-flex gap-2 justify-content-end">
-                        {(job.Status === 'RUNNING' || job.Status === 'QUEUED') && (
+                        {canManage && (job.Status === 'RUNNING' || job.Status === 'QUEUED') && (
                           <button className="btn btn-outline-danger" title="Cancel job" disabled={!!actingOn[job.Id]}
                             onClick={() => handleCancelJob(job.Id)}>
                             {actingOn[job.Id] === 'cancel' ? <span className="icon-[svg-spinners--eclipse]" aria-hidden="true"></span> : <XCircle size={16} />}
                           </button>
                         )}
-                        {(['FAILED', 'CANCELLED', 'PARTIAL'].includes(job.Status) && (job.TotalAsins || 0) > (job.CompletedAsins || 0) + (job.SkippedAsins || 0)) && (
+                        {canManage && (['FAILED', 'CANCELLED', 'PARTIAL', 'INTERRUPTED'].includes(job.Status) && (job.TotalAsins || 0) > (job.CompletedAsins || 0) + (job.SkippedAsins || 0)) && (
                           <button className="btn btn-outline-primary" title="Retry failed ASINs" disabled={!!actingOn[job.Id]}
                             onClick={() => handleRetryJob(job.Id)}>
                             {actingOn[job.Id] === 'retry' ? <span className="icon-[svg-spinners--eclipse]" aria-hidden="true"></span> : <RotateCcw size={16} />}
@@ -323,7 +333,7 @@ const ScraperDashboardPage = () => {
                 <tr>
                   <td colSpan="5" className="text-center py-5 text-muted">
                     <div className="mb-3"><Store size={48} className="opacity-50" /></div>
-                    No sellers found.
+                    {unavailable.includes('Seller summaries') ? 'Seller summaries could not be loaded.' : 'No sellers found.'}
                   </td>
                 </tr>
               ) : (
@@ -346,7 +356,7 @@ const ScraperDashboardPage = () => {
                     <td className="text-end">
                       <button className="btn btn-outline-primary btn-sm d-inline-flex align-items-center gap-2" 
                         onClick={() => handleStartScrape(seller)}
-                        disabled={!!actingOn[seller.sellerId]}>
+                        disabled={!canManage || !!actingOn[seller.sellerId]}>
                         {actingOn[seller.sellerId] === 'start' ? <span className="icon-[svg-spinners--eclipse]" aria-hidden="true"></span> : <Play size={14} />}
                         Scrape
                       </button>
@@ -359,18 +369,6 @@ const ScraperDashboardPage = () => {
         </div>
       </div>
 
-      <div className="hint-card d-flex align-items-start gap-3">
-        <div className="icon-box bg-primary-subtle p-2 rounded-3 text-primary">
-          <Info size={20} />
-        </div>
-        <div>
-          <h6 className="fw-bold text-dark mb-1">Why this replaces Octoparse</h6>
-          <p className="text-muted small mb-0">
-            Scraping now runs in-house with Playwright — no Octoparse task IDs needed. Stats and per-ASIN snapshots are
-            stored in the database and streamed live via Socket.IO. Octoparse data remains intact, just no longer driving sync.
-          </p>
-        </div>
-      </div>
     </div>
   );
 };

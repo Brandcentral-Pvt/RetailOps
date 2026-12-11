@@ -1,0 +1,9 @@
+# DLY-004 routine inventory monitoring
+
+A new manual or ordinary scheduled DLY-004 assignment now retains all authorized selected sellers without requiring preexisting OOS incidents. Its source policy, employee/reviewer, seller scope and idempotent receipt remain pinned. The task starts with zero incident rows; accepting and starting captures the stored RetailOps catalog and attaches existing eligible open incidents that are not assigned to another active task. Affected-only schedule dispatch still defers when there is no eligible incident.
+
+The start/rework capture records per-seller active catalog coverage, reported OOS, unresolved or stale/conflicting observations, recorded open incidents, already-assigned incidents and unlinked OOS signals. It is stored in the existing immutable task audit and included in the sealed monitoring submission. Up to 100 flagged catalog rows are displayed as samples; counts cover the checked catalog. Missing source fields, unlinked signals and unmapped incidents are not treated as in-stock or recovered. A follow-up note is mandatory when those gaps remain. This does not fabricate a legacy incident, query live Brand Central or Vendor Central, or certify inventory recovery. Existing incident jobs and independent reviewer controls are preserved.
+
+A completed capture with no incidents and no unresolved observations can be submitted for human work acceptance with zero recovery jobs. No database migration, template republish or new feature flag is required. Old tasks without the monitoring mode retain their original incident-only contract. This is stored-catalog monitoring, not a new provider integration; unlinked inventory signals must be handled through the approved incident creation process.
+
+Validation: run R6 routine monitoring unit tests, real SQL lifecycle, route and browser acceptance, and schedule regression checks before deploying.

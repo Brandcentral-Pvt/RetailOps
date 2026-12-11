@@ -201,4 +201,14 @@ suite('R13 reports and wallet delivery on disposable SQL Server',()=>{
    expect((await svc.workspace({actorId:'worker',taskId:task.id})).distribution.status).toBe('SUPERSEDED');
    expect((await rows("SELECT COUNT(*) n FROM dbo.PemsR13Assignments WHERE ReportDate='2026-11-29'"))[0].n).toBe(3);
  });
+ test('RS24 ADS_WALLET_REPORT: published seller-owner workflow creates one canonical recurring assignment with exact seller and supervisor scope',async()=>{
+   const {acceptPortfolio}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
+   await acceptPortfolio({deps:deps(),studio,definition:definition('ADS_WALLET_REPORT'),publish:body=>svc.publish({...body,processing:processing('ADS_WALLET_REPORT')}),reportSettings:[{sellerId:'s1',destinationId:'group1',walletAccountRef:'account1',walletThresholdMinor:50000}]});
+ });
+
+ test('RS24 GMS_DAILY_REPORT: published seller-owner workflow creates one canonical recurring assignment with exact seller and supervisor scope',async()=>{
+   const {acceptPortfolio}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
+   await acceptPortfolio({deps:deps(),studio,definition:definition('GMS_DAILY_REPORT'),publish:body=>svc.publish({...body,processing:processing('GMS_DAILY_REPORT')}),reportSettings:[{sellerId:'s1',destinationId:'group1'}]});
+ });
+
 });

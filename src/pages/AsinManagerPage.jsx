@@ -1,3 +1,5 @@
+import { isDashboardGlobal } from '../utils/dashboardScope.mjs';
+import { buyBoxOwnershipLabel, featuredOffer } from '../utils/buyBoxPresentation.mjs';
 import { Spinner, LoadingIndicator } from "@/components/Spinner";
 import React, { useState, useEffect, useMemo, useCallback, Suspense, lazy, useRef } from 'react';
 import { Drawer, Button, Input, Select, Space, Typography, Badge, Segmented, Tooltip, Dropdown, Menu, Modal, Form, Tag, message } from 'antd';
@@ -10,8 +12,9 @@ import EmptyState from '../components/common/EmptyState';
 import { LoadError } from '../components/LoadError';
 import { AsinManagerSkeleton } from '../components/ui/PageSkeletons';
 import { db } from '../services/db';
-import { asinApi, marketSyncApi, scraperApi, sellerApi, taskApi, rulesetApi } from '../services/api';
-import { admitAsinLiveSync, admitAsinScrape, retainUnconfirmedSelection } from '../components/asins/asinSyncAdmission.mjs';
+import { asinApi, marketSyncApi, scraperApi, sellerApi, taskApi } from '../services/api';
+import { useNavigate } from 'react-router-dom';
+import { admitAsinLiveSync, admitAsinScrape, describeGlobalScrape, describeScrapeReceipt, retainUnconfirmedSelection } from '../components/asins/asinSyncAdmission.mjs';
 import InfiniteScrollSelect from '../components/common/InfiniteScrollSelect';
 import { useSocket } from '../contexts/SocketContext';
 import {
@@ -111,7 +114,10 @@ function isUnavailableStatus(asin) {
 }
 
 const AsinManagerPage = () => {
+  const navigate = useNavigate();
     const { user, isAdmin, hasPermission } = useAuth();
+  const grants = user?.permissions || [];
+  const canScrapeAll = hasPermission('scraping_manage') && isDashboardGlobal(user) && (grants.includes('*') || !grants.some(p => p.startsWith('marketplace_')));
     const [showDashboard, setShowDashboard] = useState(true);
     const [newAsin, setNewAsin] = useState('');
     const [syncing, setSyncing] = useState(false);
@@ -649,42 +655,10 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
     }
   };
 
-  const handleRunRulesets = async () => {
-    if (selectedIds.size === 0) {
-      message.warning('Please select at least one ASIN');
-      return;
-    }
-
-    const selectedAsinCodes = asins
-      .filter(a => selectedIds.has(a._id || a.Id))
-      .map(a => a.asinCode || a.AsinCode);
-
-    if (selectedAsinCodes.length === 0) {
-      message.warning('No valid ASIN codes found in selection.');
-      return;
-    }
-
-    const confirmed = await new Promise(resolve => {
-      Modal.confirm({ title: 'Confirm', content: `Are you sure you want to run active rulesets on ${selectedAsinCodes.length} selected ASIN(s)?`, onOk: () => resolve(true), onCancel: () => resolve(false) });
-    });
-    if (!confirmed) return;
-
-    setLoading(true);
-    try {
-      const res = await rulesetApi.executeForAsins(selectedAsinCodes);
-      if (res.success) {
-        message.success(`Successfully evaluated active rulesets and generated tasks!`);
-        setSelectedIds(new Set());
-      } else {
-        message.error('Ruleset execution failed: ' + (res.message || 'Unknown error'));
-      }
-    } catch (err) {
-      console.error('Ruleset execution error:', err);
-      message.error('Error running rulesets: ' + err.message);
-    } finally {
-      setLoading(false);
-      setShowActionsDropdown(false);
-    }
+  const openRulesWorkspace = () => {
+    setShowActionsDropdown(false);
+    message.info('Rulesets use their saved seller scope. Preview matches before starting a rule.');
+    navigate('/rule-sets');
   };
 
   const handleOpenTaskModal = () => {
@@ -816,7 +790,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
             Object.entries(p.monthlyGms || {}).map(([k, v]) => [k, v.units || 0])
           ),
           // Placeholder fields to prevent undefined errors in existing columns
-          buyBoxWin: p.buyboxWins > 0 ? 1 : 0,
+          buyBoxWin: p.buyboxWins > 0 ? 1 : null,
           hasAplus: p.withAplus > 0 ? 1 : 0,
           availabilityStatus: '',
           Tags: '[]',
@@ -1191,10 +1165,14 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
   }, [newAsin, loadData, selectedSellerId]);
 
   const handleIndividualScrape = async (asinId) => {
+    if (!hasPermission('scraping_manage')) return;
     try {
       setScrapingIds(prev => new Set(prev).add(asinId));
-      await marketSyncApi.syncAsin(asinId);
-      message.success('Scraping initiated successfully!');
+      const result = await admitAsinScrape({
+        ids: [asinId], rows: asins, startBulkScrape: scraperApi.startBulkScrape,
+      });
+      if (!result.receipts.length) throw new Error(result.errors[0] || 'Scrape request unavailable.');
+      message.info(describeScrapeReceipt(result.receipts[0]).message);
       loadData();
     } catch (err) {
       console.error('Scrape failed:', err);
@@ -1239,27 +1217,28 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
   };
 
   const handleBulkScrape = async () => {
-    const totalCount = stats?.total || asins.length;
-
-    // Quick confirmation for global heavy action
+    const ids = asins.filter(row => !row._isParent && !row._isChildLoading).map(row => row._id || row.Id || row.id).filter(Boolean);
+    if (!hasPermission('scraping_manage') || (!canScrapeAll && !ids.length)) return;
     const confirmed = await new Promise(resolve => {
-      Modal.confirm({ title: 'Confirm', content: `Force-sync and refresh all ${totalCount} ASINs? This starts concurrent Octoparse tasks in the background.`, onOk: () => resolve(true), onCancel: () => resolve(false) });
+      Modal.confirm({
+        title: canScrapeAll ? 'Scrape all eligible sellers?' : 'Scrape this page?',
+        content: canScrapeAll ? 'This submits catalog scrapes for all eligible sellers, including records outside the current filters.' : `Request a catalog scrape for ${ids.length} records shown on this page?`,
+        okText: canScrapeAll ? 'Scrape all sellers' : 'Scrape shown records', onOk: () => resolve(true), onCancel: () => resolve(false),
+      });
     });
     if (!confirmed) return;
-
     try {
       setSyncing(true);
-
-      // 1. Trigger concurrent background scrapes in Octoparse
-      await marketSyncApi.syncAll();
-
-      // 2. Refresh current local database data in UI
-      await loadData(pagination.page);
-
-      message.success(`✅ Success: Sync initiated for all ${totalCount} ASINs. Background scrapes are now running concurrently.`);
-    } catch (err) {
-      console.error('Bulk scrape failed:', err);
-      message.error('❌ Failed to start bulk scraping: ' + err.message);
+      if (canScrapeAll) {
+        const result = describeGlobalScrape(await marketSyncApi.syncAll());
+        message[result.warning ? 'warning' : 'info'](result.message);
+      } else {
+        const result = await admitAsinScrape({ ids, rows: asins, startBulkScrape: scraperApi.startBulkScrape });
+        message[result.unconfirmedIds.length ? 'warning' : 'info'](`Scrape accepted for ${result.acceptedIds.length} of ${ids.length} records. ${result.errors[0] || ''}`.trim());
+      }
+      await loadData(pagination.page, pagination.limit);
+    } catch (error) {
+      message.error(error.message || 'The scrape request could not be verified.');
     } finally {
       setSyncing(false);
     }
@@ -1395,12 +1374,12 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
       setScrapingIds(prev => new Set([...prev, ...selectedAsinIds]));
       const result = await admitAsinScrape({
         ids: selectedAsinIds, rows: asins,
-        startBulkScrape: scraperApi.startBulkScrape, syncAsin: marketSyncApi.syncAsin,
+        startBulkScrape: scraperApi.startBulkScrape,
       });
       setSelectedIds(previous => retainUnconfirmedSelection(previous, result.acceptedIds));
       const accepted = result.acceptedIds.length, unconfirmed = result.unconfirmedIds.length;
       const content = `Sync accepted for ${accepted} of ${selectedAsinIds.length} selected ASINs.`
-        + (unconfirmed ? ` ${unconfirmed} remain selected because acceptance was not confirmed. ${result.errors[0] || ''}` : ' Check recorded progress in the scraper or provider workspace.');
+        + (unconfirmed ? ` ${unconfirmed} remain selected because acceptance was not confirmed. ${result.errors[0] || ''}` : ' Check recorded progress in Scraper jobs.');
       message[unconfirmed ? 'warning' : 'info']({ content, duration: 6 });
       await loadData(pagination.page, pagination.limit);
     } catch (err) {
@@ -2024,11 +2003,11 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                           onClick: () => handleBulkPriceDispute(false)
                         },
                         {
-                          key: 'run-rulesets',
-                          label: 'Run Rulesets on Selected',
+                          key: 'open-rulesets',
+                          label: 'Open Rulesets workspace',
                           icon: <PlayCircle size={14} />,
-                          disabled: selectedIds.size === 0,
-                          onClick: handleRunRulesets
+                          disabled: !hasPermission('rules_view'),
+                          onClick: openRulesWorkspace
                         },
                         {
                           key: 'create-task',
@@ -2077,11 +2056,11 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                 <Button
                   icon={syncing ? <span className="icon-[svg-spinners--eclipse]" style={{ fontSize: 14 }} aria-hidden="true" /> : <RefreshCw size={14} />}
                   onClick={handleBulkScrape}
-                  disabled={syncing}
-                  aria-label="Sync marketplace data"
+                  disabled={syncing || !hasPermission('scraping_manage') || (!canScrapeAll && !asins.length)}
+                  aria-label={canScrapeAll ? 'Scrape all eligible sellers' : 'Scrape catalog records on this page'}
                   className={`${styles.toolbarButton} d-flex align-items-center gap-2 shadow-sm`}
                 >
-                  <span className={styles.btnLabel}>Sync</span>
+                  <span className={styles.btnLabel}>{canScrapeAll ? 'Scrape all sellers' : 'Scrape this page'}</span>
                 </Button>
 
                 <Tooltip title="Live Sync (Amazon Creators API): refresh price, BSR, rating and stock for the ASINs shown">
@@ -3276,23 +3255,24 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                         {isVisible('currentBuybox') && (
                           <td style={{ ...tdStyle, width: '110px', padding: '4px 8px' }}>
                             {(() => {
-                              const buyBoxes = asin.buyBoxes || [];
-                              const winner = buyBoxes.find(b => b.isBuyBoxWinner) || buyBoxes[0];
-                              const seller = winner?.seller || asin.soldBy || null;
-                              const price = winner?.priceAmount || 0;
+                              const winner = featuredOffer(asin);
+                              const ownership = buyBoxOwnershipLabel(asin.buyBoxWin);
+                              const seller = winner?.seller || winner?.sellerId || winner?.merchantId;
+                              const price = winner?.priceAmount ?? winner?.price;
                               const mrp = winner?.mrpAmount || 0;
                               const savings = winner?.savingsAmount || 0;
                               const savingsPct = winner?.savingsPercentage || 0;
                               const condition = winner?.condition?.value || '';
                               const availability = winner?.availability || '';
 
-                              if (!seller && !price) return <span style={{ color: 'var(--text-muted)', fontSize: '10px' }}>-</span>;
+                              if (!winner) return <span style={{ color: 'var(--text-muted)', fontSize: '10px' }}>Featured seller unknown<br />Tracked seller: {ownership}</span>;
 
                               return (
                                 <Tooltip title={
                                   <div style={{ fontSize: 'var(--font-size-xs)' }}>
                                     <div><b>Seller:</b> {seller || 'Unknown'}</div>
-                                    <div><b>Price:</b> ₹{price.toLocaleString()}</div>
+                                    <div><b>Tracked seller:</b> {ownership}</div>
+                                    {price != null && <div><b>Price:</b> ₹{price.toLocaleString()}</div>}
                                     {mrp > 0 && <div><b>MRP:</b> ₹{mrp.toLocaleString()}</div>}
                                     {savings > 0 && <div><b>Savings:</b> ₹{savings.toLocaleString()} ({savingsPct}% OFF)</div>}
                                     {condition && <div><b>Condition:</b> {condition}</div>}
@@ -3304,7 +3284,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                                       {seller || 'Unknown'}
                                     </span>
                                     <span className="fw-bold text-indigo-600" style={{ fontSize: 'var(--font-size-xs)' }}>
-                                      ₹{price.toLocaleString()}
+                                      {price != null ? `₹${price.toLocaleString()}` : 'Price unknown'}
                                     </span>
                                     {savings > 0 && (
                                       <span style={{ fontSize: '8px', color: 'var(--text-success)', fontWeight: 600 }}>
@@ -3710,7 +3690,8 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                                 },
                                 {
                                   key: 'sync',
-                                  label: 'Sync Marketplace',
+                                  label: 'Scrape catalog record',
+                                  disabled: !hasPermission('scraping_manage') || !/^amazon(?:[._ -]|$)/i.test(asin.marketplace || asin.seller?.marketplace || '') || asin._isParent,
                                   icon: <RefreshCw size={14} className="text-emerald-500" />,
                                     onClick: () => handleIndividualScrape(asin._id)
                                 },

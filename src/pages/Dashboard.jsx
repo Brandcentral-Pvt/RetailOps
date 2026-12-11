@@ -1,13 +1,15 @@
 import { Spinner } from "@/components/Spinner";
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { motion } from 'framer-motion';
-import { Alert, Row, Col } from 'antd';
+import { Alert, Row, Col, message } from 'antd';
 import { useNavigate } from 'react-router-dom';
 import { usePageTitle } from '../contexts/PageTitleContext';
 import { useDateRange } from '../contexts/DateRangeContext';
 import { useSocket } from '../contexts/SocketContext';
 import { useDashboardData } from '../hooks/useDashboardData';
 import { useCommandPalette } from '../components/dashboard/CommandPalette';
+import { useAuth } from '../contexts/AuthContext';
+import { describeGlobalScrape } from '../components/asins/asinSyncAdmission.mjs';
 import api, { marketSyncApi } from '../services/api';
 import DashboardErrorBoundary from '../components/dashboard/DashboardErrorBoundary';
 import SectionState from '../components/dashboard/SectionState';
@@ -99,6 +101,7 @@ const Dashboard = () => {
 
     // ✅ Sync button now triggers a real data ingestion pipeline run
     // (previously it only re-fetched the dashboard, never pulling new data).
+    const { hasPermission } = useAuth();
     const [syncing, setSyncing] = useState(false);
 
     // Live progress for the sync run, fed by the scrape socket. Additive only:
@@ -133,22 +136,20 @@ const Dashboard = () => {
 
     const handleSync = useCallback(async () => {
         if (syncing) return;
+        if (!hasPermission('scraping_manage') || !orch.scope?.unrestricted) { await refresh(); return; }
         setSyncing(true);
         setSyncProgress((prev) => ({ ...prev, isRunning: true, status: 'initiating' }));
         try {
-            try {
-                await marketSyncApi.ingestAllResults();
-            } catch {
-                await marketSyncApi.syncAll().catch(() => {});
-            }
-        } catch { /* ingestion failure is non-fatal — still refresh what we have */ }
-        try {
+            const result = describeGlobalScrape(await marketSyncApi.syncAll());
+            message[result.warning ? 'warning' : 'info'](result.message);
             await refresh();
+        } catch (error) {
+            message.error(error.message || 'The scrape request could not be verified.');
         } finally {
             setSyncing(false);
-            setSyncProgress((prev) => ({ ...prev, isRunning: false, status: 'completed' }));
+            setSyncProgress((prev) => ({ ...prev, isRunning: false, status: 'idle' }));
         }
-    }, [syncing, refresh]);
+    }, [syncing, refresh, hasPermission, orch.scope]);
 
     // ✅ Filter consistency: ONE seller/manager-filtered target list shared by
     // the KPI strip and the achievement donut — the donut previously computed

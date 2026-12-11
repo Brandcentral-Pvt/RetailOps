@@ -23,11 +23,13 @@ app.use(root,makeRouter({listSellers:mocks.workspaceDirectory.directory}));app.u
 const permissions=['tasks_view','tasks_manage','tasks_execute','tasks_approve'];
 const command={requestId:'r17-matrix-command',expectedRevision:0};
 const marker={result:'transport-only-fixture'};
+const resolutionFile=Buffer.from('Task ID,Item ID,Seller ID,ASIN\nfixture-id,item-1,seller-1,B000000001');
 function routePath(row){return root+row.path.replace(/:\w+/g,'fixture-id');}
 function send(row,{query='',body,actor=mockActor.value}={}){
  mockActor.value=actor;
  let call=request(app)[row.method](routePath(row)+query);
  if(row.kind==='multipart'){
+  if(row.operation==='bulkUpdateFromSheet')return call.field('requestId',command.requestId).field('expectedRevision','0').attach('bulkFile',resolutionFile,'resolutions.csv');
   if(row.operation==='uploadEvidence')return call.field('requestId',command.requestId).field('expectedRevision','0').attach('file',Buffer.from('fixture evidence'),'fixture.txt');
   call=call.field('profileMappings','[]');
   if(row.operation==='importWorkbook')call=call.field('requestId',command.requestId).field('expectedRevision','0').field('previewHash','a'.repeat(64));
@@ -37,6 +39,7 @@ function send(row,{query='',body,actor=mockActor.value}={}){
  return call;
 }
 function fixture(row){
+ if(row.operation==='exportWorkspace'&&row.method==='post')return {filters:{},format:'csv'};
  if(row.kind==='preview')return row.service==='r18ScheduleService'?{input:{}}:row.operation==='validateDefinition'?{definition:{}}:{policy:{}};
  if(row.operation==='requestHandoff')return {...command,handoff:{}};
  return command;
@@ -51,11 +54,11 @@ beforeEach(()=>{
  mocks.taskDetailService.downloadEvidence.mockResolvedValue({name:'fixture.txt',mime:'text/plain',bytes:Buffer.from('fixture evidence')});
 });
 jest.setTimeout(180000);
-test('195 reviewed method/path identities exactly match the mounted Express route inventory',()=>{
+test('reviewed method/path identities exactly match the mounted Express route inventory without duplicates',()=>{
  const actual=MOUNTS.flatMap(([prefix,name])=>require('../../routes/pems/'+name).stack.filter(layer=>layer.route).flatMap(layer=>Object.keys(layer.route.methods).filter(method=>layer.route.methods[method]).map(method=>method+' /'+prefix+layer.route.path)));
  actual.push('get /sellers');
  expect(actual.sort()).toEqual(inventory.map(row=>row.method+' '+row.path).sort());
- expect(new Set(actual).size).toBe(195);
+ expect(new Set(actual).size).toBe(actual.length);
 });
 test('every endpoint denies unauthenticated and missing-capability callers without reaching any service',async()=>{
  for(const row of inventory){
@@ -86,21 +89,92 @@ test('all versioned JSON writes require a well-formed command receipt and reject
 test('real router handlers dispatch authenticated identity, preserve route IDs and response envelopes',async()=>{
  for(const row of inventory){
   const service=mocks[row.service][row.operation];service.mockClear();
+  const exportDownload=row.kind==='binary'&&row.operation==='exportWorkspace';
+  if(exportDownload)service.mockResolvedValueOnce({format:'csv',data:'ASIN,Seller'});
   const result=await send(row,{body:fixture(row)});
   assertPrivate(result,200,row);expect(service).toHaveBeenCalledTimes(1);
   if(row.service==='workspaceDirectory')expect(service).toHaveBeenCalledWith('matrix-actor');
   else{
    const args=service.mock.calls[0][0];expect(args.actorId).toBe('matrix-actor');
    if(row.kind==='command'){expect(args.requestId).toBe(command.requestId);expect(args.expectedRevision).toBe(0);}
+   if(row.operation==='bulkUpdateFromSheet')expect(args).toEqual({actorId:'matrix-actor',taskId:'fixture-id',
+    ...command,fileName:'resolutions.csv',fileBuffer:resolutionFile});
    for(const match of row.path.matchAll(/:(\w+)/g)){
     const key=match[1];
     if(key==='taskId'&&row.operation==='requestHandoff')expect(args.handoff.taskId).toBe('fixture-id');
     else expect(args[key]).toBe('fixture-id');
    }
   }
-  if(row.kind==='binary'){expect(result.headers['content-disposition']).toContain('attachment;');expect(result.text||result.body.toString()).toBe('fixture evidence');}
+  if(row.kind==='binary'){expect(result.headers['content-disposition']).toContain('attachment;');expect(result.text||result.body.toString()).toBe(exportDownload?'ASIN,Seller':'fixture evidence');}
   else expect(result.body).toEqual({success:true,data:marker});
  }
+});
+test('Buy Box bulk resolutions require a task-bound multipart command and a single supported file',async()=>{
+ const endpoint=root+'/r5/buy-box/tasks/fixture-id/bulk-update';
+ const service=mocks.r5BuyBoxService.bulkUpdateFromSheet;
+ const fields={requestId:command.requestId,expectedRevision:'0'};
+ const upload=(form=fields)=>request(app).post(endpoint).field(form);
+ const wrongType=await request(app).post(endpoint).send(command);
+ expect(wrongType.status).toBe(415);
+ for(const response of [
+  await upload(),
+  await upload({expectedRevision:'0'}).attach('bulkFile',resolutionFile,'resolutions.csv'),
+  await upload({...fields,expectedRevision:'-1'}).attach('bulkFile',resolutionFile,'resolutions.csv'),
+  await upload({...fields,actorId:'another-employee'}).attach('bulkFile',resolutionFile,'resolutions.csv'),
+  await upload().attach('file',resolutionFile,'resolutions.csv'),
+  await upload().attach('bulkFile',resolutionFile,'resolutions.txt'),
+ ]){
+  expect(response.status).toBe(400);
+  expect(response.body.success).toBe(false);
+ }
+ const oversized=await upload().attach('bulkFile',Buffer.alloc(20*1024*1024+1),'resolutions.xlsx');
+ expect(oversized.status).toBe(413);
+ expect(service).not.toHaveBeenCalled();
+ service.mockRejectedValueOnce(Object.assign(new Error('This task is outside your scope.'),{status:403,code:'TASKS_FORBIDDEN'}));
+ const denied=await upload().attach('bulkFile',resolutionFile,'resolutions.csv');
+ expect(denied.status).toBe(403);
+ expect(denied.body).toMatchObject({success:false,code:'TASKS_FORBIDDEN'});
+});
+test('Buy Box GET downloads and selected POST exports keep their distinct HTTP contracts',async()=>{
+ const XLSX=require('xlsx');
+ const {exportFile}=require('../../services/tasks/r5AffectedItems');
+ const exportWorkspace=mocks.r5BuyBoxService.exportWorkspace;
+ const endpoint=root+'/r5/buy-box/tasks/fixture-id/export';
+ const items=[{id:'item-one',asin:'B000000001',sellerName:'Seller One',stockLevel:0}];
+ exportWorkspace.mockImplementation(async options=>exportFile(items,options.format,options.taskId));
+ const filters={sellerId:'seller-1',stock:'OUT_OF_STOCK',search:'Seller One',outcome:'OPEN',cause:'UNKNOWN',disposition:'INVESTIGATING',proofStatus:'PENDING'};
+ const csv=await request(app).get(endpoint).query(filters);
+ expect(csv.status).toBe(200);
+ expect(csv.headers['content-disposition']).toBe('attachment; filename="buybox-fixture-id.csv"');
+ expect(csv.headers['content-type']).toMatch(/^text\/csv/);
+ expect(csv.text).toBe(exportFile(items,'csv','fixture-id').data);
+ expect(exportWorkspace).toHaveBeenCalledWith({actorId:'matrix-actor',taskId:'fixture-id',format:'csv',...filters});
+ const json=await request(app).get(endpoint).query({format:'JSON'});
+ expect(json.status).toBe(200);
+ expect(json.headers['content-disposition']).toBe('attachment; filename="buybox-fixture-id.json"');
+ expect(json.headers['content-type']).toMatch(/^application\/json/);
+ expect(json.body).toEqual(items);
+ const excel=await request(app).get(endpoint).query({format:'xlsx'}).buffer(true).parse((res,done)=>{
+  const chunks=[];
+  res.on('data',chunk=>chunks.push(chunk));
+  res.on('error',done);
+  res.on('end',()=>done(null,Buffer.concat(chunks)));
+ });
+ expect(excel.status).toBe(200);
+ expect(excel.headers['content-disposition']).toBe('attachment; filename="buybox-fixture-id.xlsx"');
+ expect(excel.headers['content-type']).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+ const sheet=XLSX.read(excel.body,{type:'buffer'}).Sheets['Affected ASINs'];
+ expect(XLSX.utils.sheet_to_json(sheet)[0]).toMatchObject({ASIN:'B000000001',Seller:'Seller One','Recorded stock quantity':0});
+ const post=await request(app).post(endpoint).send({format:'json',filters,itemIds:['item-one']});
+ expect(post.status).toBe(200);
+ expect(post.headers['content-disposition']).toBeUndefined();
+ expect(post.body).toEqual({success:true,data:exportFile(items,'json','fixture-id')});
+ expect(exportWorkspace).toHaveBeenLastCalledWith({actorId:'matrix-actor',taskId:'fixture-id',format:'json',filters,itemIds:['item-one']});
+ exportWorkspace.mockRejectedValueOnce(Object.assign(new Error('Outside this task portfolio.'),{status:403,code:'TASKS_FORBIDDEN'}));
+ const denied=await request(app).get(endpoint).query({format:'xlsx'});
+ expect(denied.status).toBe(403);
+ expect(denied.headers['content-disposition']).toBeUndefined();
+ expect(denied.body).toMatchObject({success:false,code:'TASKS_FORBIDDEN'});
 });
 test('scalar paging, URI, malformed JSON, unsupported type, and missing success data fail safely',async()=>{
  for(const query of ['?page=0','?page=100001','?limit=101','?limit=1&limit=2','?page[]=1','?page=1.5']){

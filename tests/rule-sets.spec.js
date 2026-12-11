@@ -1,478 +1,173 @@
 import { test, expect } from '@playwright/test';
 
-// The Automation Rules page had a stylesheet that referenced 15 --bc-* tokens
-// that exist nowhere in the repo, so those declarations were invalid at
-// computed-value time and the page rendered largely unstyled. On top of that
-// the pager lied (getAllRulesets ignores page/limit and returns everything, so
-// page 2 refetched the identical full list), the row-density control was
-// inert, pinned columns were transparent, and a failed load rendered "No
-// rulesets yet — create your first automation rule". These tests lock the
-// fixes down.
-
-const user = {
-  _id: 'u1',
-  Id: 'u1',
-  email: 'lead@example.com',
-  firstName: 'Lead',
-  lastName: 'User',
-  role: { name: 'super_admin' },
-  isAdmin: true,
-  permissions: ['rules_view', 'rules_manage', 'marketplace_amazon', 'marketplace_ajio'],
+// The retired Rulesets UI is intentionally not mounted in the app. These
+// regression checks protect the single V2 workspace and historical redirects.
+const actor = {Id:'rs14-manager',_id:'rs14-manager',firstName:'Rule',lastName:'Manager',
+  role:{name:'admin'},permissions:['rules_view','rules_manage','asinmanager_view','tasks_view','tasks_manage']};
+const rule = {
+  id:'r-stock',name:'Inventory follow-up',revision:3,state:'ACTIVE',draftVersion:1,
+  publishedVersion:1,createdBy:'rs14-manager',updatedAtUtc:'2026-12-08T06:00:00Z',
+  draft:{version:1,config:{name:'Inventory follow-up',source:'AMAZON_CATALOG',sellerIds:['s1'],
+    condition:{field:'stock',operator:'eq',value:0},action:'REPORT'}},
 };
+rule.published = structuredClone(rule.draft);
+const schema = { sources:[{key:'AMAZON_CATALOG',label:'Amazon catalog',temporal:'current',marketplace:'amazon.in',
+  fields:{stock:{type:'number',label:'Available stock'},brand:{type:'text',label:'Brand'}}}],
+  operators:{number:['eq','lt','gt','present'],text:['eq','contains','present']},
+  actions:['REPORT','CREATE_TASK'],
+  limits:{sellers:100,rows:50000,sample:100},
+  automaticDispatch:{enabled:false,kinds:['SCHEDULE','POST_SYNC'],
+    postSyncSource:'AMAZON_CATALOG',postSyncSellerLimit:1,maxCalendarDays:90} };
 
-const now = Date.now();
+async function mockRules(page) {
+  const calls = [];
+  await page.addInitScript(user => {
+    localStorage.setItem('authToken','rs14-workspace');
+    localStorage.setItem('user',JSON.stringify(user));
+    localStorage.setItem('retailops_onboarding_complete','true');
+    sessionStorage.setItem('landing.myday','1');
+  },actor);
+  await page.route('**/socket.io/**',route => route.abort());
+  await page.route('**/api/**',async route => {
+    const request=route.request(),url=new URL(request.url()),path=url.pathname;
+    calls.push({path,method:request.method(),query:Object.fromEntries(url.searchParams)});
+    const send=(value,status=200)=>route.fulfill({status,contentType:'application/json',
+      body:JSON.stringify({success:status<400,data:value})});
+    if(path==='/api/auth/me')return send(actor);
+    if(path==='/api/rulesets-v2/schema')return send(schema);
+    if(path==='/api/rulesets-v2/rules'){
+      const search=(url.searchParams.get('search')||'').toLowerCase();
+      const state=url.searchParams.get('state')||'ALL';
+      const source=url.searchParams.get('source')||'ALL',action=url.searchParams.get('action')||'ALL';
+      const rows=[rule].filter(item=>(state==='ALL'||item.state===state)
+        &&(source==='ALL'||source===item.published.config.source)
+        &&(action==='ALL'||action===item.published.config.action)&&item.name.toLowerCase().includes(search));
+      return send({rules:rows.map(({draft:_draft,published,...item})=>({...item,action:published.config.action,
+        source:published.config.source,sellerScope:'SELECTED',sellerCount:1,needsPublication:false})),
+        summary:{total:1,active:1,paused:0,draft:0,needsPublication:0},
+        pagination:{page:1,limit:25,total:rows.length}});
+    }
+    if(path==='/api/rulesets-v2/rules/r-stock')return send(rule);
+    if(path.endsWith('/trigger'))return send({binding:null,dispatchEnabled:false,ruleApprovalCurrent:false});
+    if(path.endsWith('/runs'))return send({runs:[],pagination:{page:1,limit:25,total:0}});
+    if(path.endsWith('/history'))return send({events:[],pagination:{page:1,limit:25,total:0}});
+    if(path.includes('/options/sellers'))return send({sellers:[{id:'s1',name:'Our seller'}],
+      pagination:{page:1,limit:25,total:1}});
+    if(path.includes('/options/templates'))return send({templates:[],pagination:{page:1,limit:25,total:0}});
+    if(path.includes('/options/baselines'))return send({baselines:[],pagination:{page:1,limit:25,total:0}});
+    if(path==='/api/rulesets-v2/legacy')return send({rules:[],pagination:{page:1,limit:25,total:0}});
+    if(path.startsWith('/api/rulesets-v2/legacy/'))return send({id:'old-rule',status:'BLOCKED',
+      history:[],explanation:'Legacy rules are archived.'});
+    return send({},404);
+  });
+  return calls;
+}
 
-const makeRuleset = (i, overrides = {}) => ({
-  _id: `rs${i}`,
-  id: `rs${i}`,
-  name: `Ruleset ${String(i).padStart(2, '0')}`,
-  description: `Automated rule number ${i}`,
-  rules: JSON.stringify([{ id: `r${i}a` }, { id: `r${i}b` }]),
-  isActive: i % 2 === 1,
-  type: 'ASIN',
-  isAutomated: i % 3 === 0,
-  runFrequency: 'Daily',
-  totalRunCount: i * 2,
-  lastRunAt: new Date(now - i * 3_600_000).toISOString(),
-  lastRunSummary: JSON.stringify({ totalMatched: i * 3 }),
-  ...overrides,
+test('one workspace keeps rule list, overview, preview, automation, runs and history together',async({page})=>{
+  const calls=await mockRules(page);
+  await page.goto('/rule-sets');
+  await expect(page.getByRole('heading',{name:'Rulesets',exact:true})).toBeVisible();
+  await expect(page.getByRole('region',{name:'Rule directory'})).toBeVisible();
+  await expect(page.getByRole('region',{name:'Rule workspace',exact:true})).toBeVisible();
+  const table=page.getByRole('table',{name:'Saved rules',exact:true});
+  await expect(table.getByRole('link',{name:'Inventory follow-up'})).toBeVisible();
+  await expect(table.getByRole('row').filter({hasText:'Inventory follow-up'})).toContainText('1 selected');
+  await expect(page.getByRole('link',{name:'Legacy ASIN rules'})).toHaveCount(0);
+  await expect(page.getByRole('link',{name:'Automatic task rules'})).toHaveCount(0);
+  await page.getByRole('link',{name:'Inventory follow-up'}).click();
+  const right=page.getByRole('region',{name:'Rule workspace',exact:true});
+  await expect(right.getByRole('heading',{name:'Inventory follow-up'})).toBeVisible();
+  await expect(right.getByRole('region',{name:'Rule overview'})).toBeVisible();
+  await expect(right.getByRole('region',{name:'Automatic runs'})).toBeVisible();
+  await expect(right.getByRole('region',{name:'Rule runs'})).toBeVisible();
+  await expect(right.getByRole('region',{name:'Rule change history'})).toBeVisible();
+  await expect(page.getByRole('region',{name:'Rule directory'})).toBeVisible();
+  expect(calls.some(call=>call.path==='/api/rulesets'||call.path==='/api/rulesets-stats')).toBe(false);
 });
 
-// 25 rulesets so page 2 of a 20-per-page pager is genuinely reachable.
-const rulesets = Array.from({ length: 25 }, (_, i) => makeRuleset(i + 1));
-
-const history = [
-  {
-    Id: 'log1',
-    Status: 'SUCCESS',
-    MatchedCount: 12,
-    ActionedCount: 4,
-    TriggeredBy: 'schedule',
-    ExecutedAt: new Date(now - 3_600_000).toISOString(),
-    Summary: JSON.stringify({ executionTimeMs: 1420 }),
-  },
-  {
-    Id: 'log2',
-    Status: 'FAILED',
-    MatchedCount: 0,
-    ActionedCount: 0,
-    TriggeredBy: 'manual',
-    ExecutedAt: new Date(now - 7_200_000).toISOString(),
-    Summary: JSON.stringify({ error: 'upstream timeout' }),
-  },
-];
-
-async function mockApi(page, opts = {}) {
-  const { listStatus = 200, listBody = null, listDelay = 0, calls = {} } = opts;
-
-  await page.route('**/socket.io/**', route => route.abort());
-  await page.addInitScript(u => {
-    localStorage.setItem('authToken', 'test-token');
-    localStorage.setItem('user', JSON.stringify(u));
-  }, user);
-
-  await page.route('**/api/**', route => {
-    const { pathname } = new URL(route.request().url());
-    const method = route.request().method();
-    const json = payload =>
-      route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify(payload),
-      });
-
-    if (pathname.endsWith('/auth/me')) return json({ success: true, data: user });
-    if (pathname.endsWith('/notifications')) return json({ success: true, data: [] });
-
-    if (/\/rulesets\/[^/]+\/history/.test(pathname)) return json({ success: true, data: history });
-
-    if (pathname.endsWith('/rulesets') && method === 'GET') {
-      calls.list = (calls.list || 0) + 1;
-      if (listDelay) return route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
-      if (listStatus !== 200) {
-        return route.fulfill({
-          status: listStatus,
-          contentType: 'application/json',
-          body: JSON.stringify({ success: false, message: 'Ruleset service unavailable' }),
-        });
-      }
-      return json({ success: true, data: listBody || rulesets });
-    }
-
-    if (/\/rulesets\/.+\/toggle/.test(pathname)) return json({ success: true, data: {} });
-    if (/\/rulesets\/.+\/execute/.test(pathname)) return json({ success: true, data: {} });
-    if (/\/rulesets\/.+\/duplicate/.test(pathname)) {
-      return json({ success: true, data: { _id: 'rs-new', id: 'rs-new' } });
-    }
-    if (/\/rulesets\/[^/]+$/.test(pathname) && method === 'DELETE') {
-      calls.delete = (calls.delete || 0) + 1;
-      return json({ success: true });
-    }
-    if (/\/rulesets\/[^/]+$/.test(pathname) && method === 'PATCH') return json({ success: true, data: {} });
-    if (/\/rulesets\/.+/.test(pathname)) {
-      return route.fulfill({
-        status: 200, contentType: 'application/json',
-        body: JSON.stringify({ success: true, data: {} }),
-      });
-    }
-
-    return json({ success: true, data: {} });
-  });
-}
-
-async function gotoRuleSets(page) {
+test('directory searches and filters before pagination using canonical API',async({page})=>{
+  const calls=await mockRules(page);
   await page.goto('/rule-sets');
-  await expect(page.getByRole('heading', { name: 'Automation Rules', level: 2 })).toBeVisible({ timeout: 20000 });
-}
+  await expect(page.getByRole('link',{name:'Inventory follow-up'})).toBeVisible();
+  await page.getByRole('searchbox',{name:'Search saved rules'}).fill('missing');
+  await expect(page.getByText('No rules found')).toBeVisible();
+  await expect.poll(()=>calls.filter(call=>call.path==='/api/rulesets-v2/rules').at(-1)?.query.search).toBe('missing');
+  await page.getByRole('searchbox',{name:'Search saved rules'}).fill('');
+  await page.getByRole('combobox',{name:'Filter rules by status'}).selectOption('PAUSED');
+  await expect.poll(()=>calls.filter(call=>call.path==='/api/rulesets-v2/rules').at(-1)?.query.state).toBe('PAUSED');
+  await expect(page.getByText('No rules found')).toBeVisible();
+  await page.getByRole('combobox',{name:'Filter rules by status'}).selectOption('ACTIVE');
+  await expect(page.getByRole('link',{name:'Inventory follow-up'})).toBeVisible();
+});
 
-// The fixture renders 25 rows, which can outrun the default 5s assertion
-// budget on a cold dev server.
-const SETTLED = { timeout: 20000 };
+test('unsaved edits cannot be discarded by switching to another rule form',async({page})=>{
+  await mockRules(page);
+  await page.goto('/rule-sets?rule=r-stock&mode=edit');
+  const name=page.getByLabel('Rule name');
+  await expect(name).toHaveValue('Inventory follow-up');
+  await name.fill('Unsaved change');
+  await page.getByRole('button',{name:'Create rule',exact:true}).click();
+  await expect(page.getByRole('group',{name:'Unsaved changes'})).toBeVisible();
+  await page.getByRole('button',{name:'Keep editing'}).click();
+  await expect(name).toHaveValue('Unsaved change');
+  await page.getByRole('button',{name:'Create rule',exact:true}).click();
+  await page.getByRole('button',{name:'Discard changes'}).click();
+  await expect(page.getByRole('form',{name:'Create rule'})).toBeVisible();
+  await expect(page.getByRole('group',{name:'Unsaved changes'})).toHaveCount(0);
+});
 
-async function expectFirstRow(page) {
-  await expect(page.getByRole('button', { name: 'Ruleset 01', exact: true })).toBeVisible(SETTLED);
-}
+test('retired new-rule URL opens builder inside the same workspace',async({page})=>{
+  await mockRules(page);
+  await page.goto('/rule-sets/new');
+  await expect(page).toHaveURL(/\/rule-sets\?mode=new/);
+  await expect(page.getByRole('heading',{name:'Create rule',exact:true})).toBeVisible();
+  await expect(page.getByRole('region',{name:'Rule directory'})).toBeVisible();
+  await expect(page.getByRole('form',{name:'Create rule'})).toBeVisible();
+});
 
-test.describe('automation rules', () => {
-  test('every --bc-* token in the stylesheet is actually defined', async ({ page }) => {
-    const pageErrors = [];
-    page.on('pageerror', e => pageErrors.push(e.message));
-    await mockApi(page);
-    await gotoRuleSets(page);
+test('mobile workspace does not leak the retired rules UI or create a second screen',async({page})=>{
+  await mockRules(page);
+  await page.setViewportSize({width:390,height:844});
+  await page.goto('/rule-sets');
+  await expect(page.getByRole('region',{name:'Rule directory'})).toBeVisible();
+  await page.getByRole('link',{name:'Inventory follow-up'}).click();
+  await expect(page.getByRole('region',{name:'Rule workspace',exact:true})).toBeVisible();
+  const sizes=await page.evaluate(()=>({body:document.documentElement.scrollWidth,viewport:window.innerWidth}));
+  expect(sizes.body).toBeLessThanOrEqual(sizes.viewport+1);
+});
 
-    // Ask the browser which of the tokens the sheet uses actually resolve.
-    // An undefined custom property makes the whole declaration invalid at
-    // computed-value time, so the surface silently falls back to inherited.
-    const unresolved = await page.evaluate(() => {
-      // Vite inlines the page CSS, so the rules are located by selector rather
-      // than by stylesheet href.
-      const tokens = new Set();
-      const walk = rules => {
-        for (const rule of rules) {
-          const sel = rule.selectorText || '';
-          if (sel.includes('rulesets')) {
-            for (const prop of rule.style) {
-              for (const m of rule.style.getPropertyValue(prop).matchAll(/var\((--bc-[a-z0-9-]+)/g)) {
-                tokens.add(m[1]);
-              }
-            }
-          }
-          if (rule.cssRules) walk(rule.cssRules);
-        }
-      };
-      for (const sheet of document.styleSheets) {
-        try { walk(sheet.cssRules); } catch { /* cross-origin */ }
-      }
-      if (tokens.size === 0) return { error: 'no .rulesets rules found' };
+test('inventory totals are actionable and advanced filters apply on the server',async({page})=>{
+  const calls=await mockRules(page);
+  await page.goto('/rule-sets');
+  const summary=page.getByRole('region',{name:'Ruleset inventory summary'});
+  await expect(summary.getByRole('button',{name:'Filter rules: Active'})).toContainText('1');
+  await summary.getByRole('button',{name:'Filter rules: Needs publication'}).click();
+  await expect(page.getByText('No rules found')).toBeVisible();
+  await expect(summary.getByRole('button',{name:'Filter rules: All rules'})).toContainText('1');
+  await expect(summary.getByRole('button',{name:'Filter rules: Needs publication'})).toHaveAttribute('aria-pressed','true');
+  await summary.getByRole('button',{name:'Filter rules: All rules'}).click();
+  await expect(page.getByRole('link',{name:'Inventory follow-up'})).toBeVisible();
+  await page.getByText('More filters',{exact:true}).click();
+  await page.getByRole('combobox',{name:'Filter rules by source'}).selectOption('AMAZON_CATALOG');
+  await page.getByRole('combobox',{name:'Filter rules by action'}).selectOption('CREATE_TASK');
+  await page.getByRole('combobox',{name:'Sort rules'}).selectOption('NAME');
+  await expect.poll(()=>calls.filter(call=>call.path==='/api/rulesets-v2/rules').at(-1)?.query).toMatchObject({
+    page:'1',source:'AMAZON_CATALOG',action:'CREATE_TASK',sort:'NAME'});
+  await expect(page.getByText('No rules found')).toBeVisible();
+  await page.getByRole('button',{name:'Clear filters'}).click();
+  await expect(page.getByRole('link',{name:'Inventory follow-up'})).toBeVisible();
+});
 
-      // A token is usable if it resolves against the document root. Setting it
-      // to 'initial' would blank it, so read the inherited value instead.
-      const rootStyle = getComputedStyle(document.documentElement);
-      const missing = [];
-      for (const name of tokens) {
-        if (rootStyle.getPropertyValue(name).trim() === '') missing.push(name);
-      }
-      return { checked: tokens.size, missing };
-    });
-
-    expect(unresolved.error).toBeUndefined();
-    expect(unresolved.checked).toBeGreaterThan(20);
-    expect(unresolved.missing).toEqual([]);
-    expect(pageErrors).toEqual([]);
-  });
-
-  test('pinned columns are opaque so rows do not scroll through them', async ({ page }) => {
-    await mockApi(page);
-    await gotoRuleSets(page);
-    await expectFirstRow(page);
-
-    // The first cell is the frozen Name column and the last is Actions. Both
-    // relied on `background: inherit`, which resolved to the transparent <tr>.
-    const opacity = await page.evaluate(() => {
-      const cells = [...document.querySelectorAll('.rulesets-tablewrap tbody tr.ant-table-row td')];
-      if (cells.length === 0) return null;
-      const row = cells[0].closest('tr');
-      const all = [...row.querySelectorAll('td')];
-      return {
-        first: getComputedStyle(all[0]).backgroundColor,
-        last: getComputedStyle(all[all.length - 1]).backgroundColor,
-      };
-    });
-
-    expect(opacity).not.toBeNull();
-    for (const value of [opacity.first, opacity.last]) {
-      expect(value).not.toBe('rgba(0, 0, 0, 0)');
-      expect(value).not.toBe('transparent');
-    }
-  });
-
-  test('pagination slices the list instead of refetching the same page', async ({ page }) => {
-    const calls = {};
-    await mockApi(page, { calls });
-    await gotoRuleSets(page);
-    await expectFirstRow(page);
-
-    // 25 rulesets at 20 per page => page 1 shows 01..20 and hides 21..25.
-    await expect(page.getByRole('button', { name: 'Ruleset 20', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Ruleset 21', exact: true })).toHaveCount(0);
-
-    const listCallsAfterFirstPage = calls.list;
-    await page.getByTitle('2', { exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Ruleset 21', exact: true })).toBeVisible({ timeout: 10000 });
-
-    // Page 2 must show the remaining five, and must not refetch: the endpoint
-    // ignores page/limit, so a refetch would return the same 25 rows.
-    await expect(page.getByRole('button', { name: 'Ruleset 25', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Ruleset 01', exact: true })).toHaveCount(0);
-    expect(calls.list).toBe(listCallsAfterFirstPage);
-  });
-
-  test('row density control actually changes the table', async ({ page }) => {
-    await mockApi(page);
-    await gotoRuleSets(page);
-    await expectFirstRow(page);
-
-    const table = page.locator('.rulesets-tablewrap');
-    await expect(table).toHaveAttribute('data-density', 'comfortable');
-
-    const heightOf = () => page.evaluate(() => {
-      // Skip antd's hidden measure row; measure a real one.
-      const td = document.querySelector('.rulesets-tablewrap tbody tr.ant-table-row td');
-      return td ? Math.round(td.getBoundingClientRect().height) : 0;
-    });
-
-    const comfortable = await heightOf();
-    const densityBtn = page.getByRole('button', { name: /^Row density/ });
-
-    // The cycle runs compact -> comfortable -> roomy -> compact, so from the
-    // comfortable default one click advances to roomy.
-    const heights = { comfortable };
-    for (const expected of ['roomy', 'compact', 'comfortable']) {
-      await densityBtn.click();
-      await expect(table).toHaveAttribute('data-density', expected);
-      heights[expected] = await heightOf();
-    }
-
-    expect(heights.compact).toBeLessThan(heights.comfortable);
-    expect(heights.roomy).toBeGreaterThan(heights.comfortable);
-    // The control is not merely flipping an attribute: the rendered row box
-    // actually changes size.
-    expect(new Set([heights.compact, heights.comfortable, heights.roomy]).size).toBe(3);
-  });
-
-  test('a failed load shows an error, not a false empty state', async ({ page }) => {
-    await mockApi(page, { listStatus: 500 });
-    await gotoRuleSets(page);
-
-    await expect(page.getByText('Could not load rulesets')).toBeVisible({ timeout: 20000 });
-    // The old code swallowed the error and told the user to create a first
-    // ruleset, which is actively misleading when the list is merely broken.
-    await expect(page.getByText(/No rulesets yet/)).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible();
-  });
-
-  test('a filter with no matches does not offer to create a ruleset', async ({ page }) => {
-    await mockApi(page, { listBody: [makeRuleset(1, { isActive: true })] });
-    await gotoRuleSets(page);
-    await expectFirstRow(page);
-
-    await page.getByLabel('Filter by status').click();
-    await page.getByTitle('Paused').click();
-
-    // One active ruleset, so the Paused filter legitimately matches nothing.
-    await expect(page.getByText('No paused rulesets')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Create First Ruleset' })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Clear filters' }).first()).toBeVisible();
-
-    await page.getByRole('button', { name: 'Clear filters' }).first().click();
-    await expectFirstRow(page);
-  });
-
-  test('a search with no matches reports a search miss, not an empty list', async ({ page }) => {
-    await mockApi(page);
-    await gotoRuleSets(page);
-    await expectFirstRow(page);
-
-    const search = page.getByLabel('Search rulesets');
-    await search.click();
-    await search.pressSequentially('zzzznotathing');
-
-    await expect(page.getByText('No rulesets match your search')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Create First Ruleset' })).toHaveCount(0);
-  });
-
-  test('opening the delete action asks for confirmation and does not delete', async ({ page }) => {
-    const calls = {};
-    await mockApi(page, { calls });
-    await gotoRuleSets(page);
-    await expectFirstRow(page);
-
-    await page.getByRole('button', { name: 'Actions for Ruleset 01' }).click();
-    await page.getByRole('menuitem', { name: 'Delete' }).click();
-
-    // Deleting discards the rules and execution history with no undo, so the
-    // old one-click delete must not reach the API on its own.
-    const dialog = page.getByRole('dialog', { name: 'Delete this ruleset?' });
-    await expect(dialog).toBeVisible();
-    await expect(dialog.getByText('Ruleset 01')).toBeVisible();
-    expect(calls.delete || 0).toBe(0);
-
-    // Backing out must not delete.
-    await page.getByRole('button', { name: 'Cancel' }).click();
-    await expect(dialog).toBeHidden();
-    expect(calls.delete || 0).toBe(0);
-    await expectFirstRow(page);
-  });
-
-  test('confirming the delete removes the ruleset', async ({ page }) => {
-    const calls = {};
-    await mockApi(page, { calls });
-    await gotoRuleSets(page);
-    await expectFirstRow(page);
-
-    await page.getByRole('button', { name: 'Actions for Ruleset 01' }).click();
-    await page.getByRole('menuitem', { name: 'Delete' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Delete this ruleset?' });
-    await expect(dialog).toBeVisible();
-    await dialog.getByRole('button', { name: 'Delete' }).click();
-
-    await expect(page.getByRole('button', { name: 'Ruleset 01', exact: true })).toHaveCount(0, { timeout: 10000 });
-    expect(calls.delete).toBe(1);
-  });
-
-  test('row controls are named and the ruleset name is keyboard operable', async ({ page }) => {
-    await mockApi(page);
-    await gotoRuleSets(page);
-    await expectFirstRow(page);
-
-    // Every interactive control carries an accessible name.
-    await expect(page.getByRole('switch', { name: 'Pause Ruleset 01' })).toBeVisible();
-    await expect(page.getByRole('switch', { name: 'Activate Ruleset 02' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Actions for Ruleset 01' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Column visibility' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Refresh rulesets' })).toBeVisible();
-    await expect(page.getByLabel('Search rulesets')).toBeVisible();
-    await expect(page.getByLabel('Filter by status')).toBeVisible();
-
-    // The name is a real <button>, so it is reachable and activatable by
-    // keyboard. It used to be a <span onClick>, making the page mouse-only.
-    const name = page.getByRole('button', { name: 'Ruleset 01', exact: true });
-    await expect(name).toHaveJSProperty('tagName', 'BUTTON');
-    await name.focus();
-    await page.keyboard.press('Enter');
-    await expect(page).toHaveURL(/\/rule-sets\/rs1$/);
-  });
-
-  test('pausing a failed toggle reverts the optimistic switch', async ({ page }) => {
-    await page.route('**/socket.io/**', route => route.abort());
-    await page.addInitScript(u => {
-      localStorage.setItem('authToken', 'test-token');
-      localStorage.setItem('user', JSON.stringify(u));
-    }, user);
-    await page.route('**/api/**', route => {
-      const { pathname } = new URL(route.request().url());
-      const json = payload => route.fulfill({
-        status: 200, contentType: 'application/json', body: JSON.stringify(payload),
-      });
-      if (pathname.endsWith('/auth/me')) return json({ success: true, data: user });
-      if (pathname.endsWith('/notifications')) return json({ success: true, data: [] });
-      if (/\/rulesets\/.+\/toggle/.test(pathname)) {
-        return route.fulfill({
-          status: 500, contentType: 'application/json',
-          body: JSON.stringify({ success: false, message: 'Toggle rejected' }),
-        });
-      }
-      if (pathname.endsWith('/rulesets')) return json({ success: true, data: rulesets });
-      return json({ success: true, data: {} });
-    });
-
-    await gotoRuleSets(page);
-    const toggle = page.getByRole('switch', { name: 'Pause Ruleset 01' });
-    await expect(toggle).toHaveAttribute('aria-checked', 'true');
-    await toggle.click();
-
-    // The switch must snap back and report the failure rather than leaving the
-    // UI asserting a state the server rejected.
-    await expect(toggle).toHaveAttribute('aria-checked', 'true', { timeout: 10000 });
-    await expect(page.getByText('Toggle rejected')).toBeVisible();
-  });
-
-  test('history drawer names the ruleset and distinguishes failure from success', async ({ page }) => {
-    await mockApi(page);
-    await gotoRuleSets(page);
-    await expectFirstRow(page);
-
-    await page.getByRole('button', { name: 'Actions for Ruleset 01' }).click();
-    await page.getByRole('menuitem', { name: 'Execution History' }).click();
-
-    const drawer = page.getByRole('dialog');
-    await expect(drawer).toBeVisible();
-    await expect(drawer.getByText(/Execution History — Ruleset 01/)).toBeVisible();
-
-    // Pass/fail is conveyed by icon shape and a text label, not colour alone.
-    await expect(drawer.getByText('12 matched · 4 actioned')).toBeVisible();
-    await expect(drawer.getByText('Failed')).toBeVisible();
-  });
-
-  test('structural columns cannot be hidden', async ({ page }) => {
-    await mockApi(page);
-    await gotoRuleSets(page);
-    await expectFirstRow(page);
-
-    await page.getByRole('button', { name: 'Column visibility' }).click();
-    // Hiding Name or Actions would leave rows with no way to open or act on a
-    // ruleset, so those two entries are not selectable.
-    await expect(page.getByRole('menuitem', { name: 'Ruleset Name' })).toBeDisabled();
-    await expect(page.getByRole('menuitem', { name: 'Actions' })).toBeDisabled();
-    await expect(page.getByRole('menuitem', { name: 'Last Run' })).toBeEnabled();
-  });
-
-  test('a stale stored column preference cannot blank the table', async ({ page }) => {
-    await page.route('**/socket.io/**', route => route.abort());
-    await page.addInitScript(() => {
-      localStorage.setItem('authToken', 'test-token');
-      localStorage.setItem('user', JSON.stringify(JSON.parse('null') || '{}'));
-      // Preferences from an older column set reference keys that no longer
-      // exist; those must be ignored rather than hiding everything.
-      localStorage.setItem('rulesets-visible-columns', JSON.stringify({ removedColumn: false, anotherGone: false }));
-      localStorage.setItem('rulesets-table-density', 'nonsense');
-    });
-    await page.route('**/api/**', route => {
-      const { pathname } = new URL(route.request().url());
-      const json = payload => route.fulfill({
-        status: 200, contentType: 'application/json', body: JSON.stringify(payload),
-      });
-      if (pathname.endsWith('/auth/me')) return json({ success: true, data: user });
-      if (pathname.endsWith('/notifications')) return json({ success: true, data: [] });
-      if (pathname.endsWith('/rulesets')) return json({ success: true, data: rulesets });
-      return json({ success: true, data: {} });
-    });
-
-    await gotoRuleSets(page);
-    await expectFirstRow(page);
-    await expect(page.getByRole('button', { name: 'Ruleset 25', exact: true })).toHaveCount(0);
-    // The invalid density value falls back to the default rather than
-    // rendering an unstyled table.
-    await expect(page.locator('.rulesets-tablewrap')).toHaveAttribute('data-density', 'comfortable');
-  });
-
-  const WIDTHS = [1440, 1280, 1024, 768, 390];
-
-  for (const width of WIDTHS) {
-    test(`table stays usable at ${width}px without horizontal page overflow`, async ({ page }) => {
-      await page.setViewportSize({ width, height: 900 });
-      await mockApi(page);
-      await gotoRuleSets(page);
-      await expectFirstRow(page);
-
-      // The old nth-child rules hid whichever column happened to land on
-      // index 4/5/6, which drifted as soon as a user hid any column.
-      await expectFirstRow(page);
-      await expect(page.getByRole('button', { name: /^Row density/ })).toBeVisible();
-
-      const overflow = await page.evaluate(() =>
-        document.documentElement.scrollWidth - document.documentElement.clientWidth);
-      expect(overflow).toBeLessThanOrEqual(1);
-    });
-  }
+test('focused editor can hide and restore its saved-rule directory without losing the draft',async({page})=>{
+  await mockRules(page);
+  await page.goto('/rule-sets?rule=r-stock&mode=edit');
+  const name=page.getByLabel('Rule name');
+  await expect(name).toHaveValue('Inventory follow-up');
+  await name.fill('Draft still in progress');
+  await page.getByRole('button',{name:'Hide rule directory'}).click();
+  await expect(page.getByRole('region',{name:'Rule directory'})).toHaveCount(0);
+  await expect(name).toHaveValue('Draft still in progress');
+  await page.getByRole('button',{name:'Show rule directory'}).click();
+  await expect(page.getByRole('region',{name:'Rule directory'})).toBeVisible();
+  await expect(name).toHaveValue('Draft still in progress');
 });

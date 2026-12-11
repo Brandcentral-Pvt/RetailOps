@@ -41,12 +41,13 @@ function route(p,mode,id=null){
  return exact.path+'?mode='+m+(id?'&task='+encodeURIComponent(id):'');
 }
 function viewInput(x){
- const fields=['mode','profile','bucket','queue','search','sellerId','page','limit','actionPage','actionLimit'];
+ const fields=['mode','profile','bucket','queue','search','sellerId','page','limit','actionPage','actionLimit','section'];
  if(!x||typeof x!=='object'||Array.isArray(x)||Object.keys(x).some(k=>!fields.includes(k)))throw invalid('Unexpected operational filter.');
  const mode=x.mode??'employee',profile=x.profile??'ALL',bucket=x.bucket??'ALL',queue=x.queue??'ALL',search=x.search??'';
  if(!modes.includes(mode)||profile!=='ALL'&&!profiles.some(p=>p.profileKey===profile)||!buckets.includes(bucket)||!queues.includes(queue)||typeof search!=='string'||search.length>120)throw invalid('Invalid operational filter.');
+ if(x.section!==undefined&&!['all','workload','queue','verification'].includes(x.section))throw invalid('Invalid operational section.');
  const integer=(v,d,max)=>{if(v===undefined)return d;if(!Number.isSafeInteger(v)||v<1||v>max)throw invalid('Use bounded page and page size.');return v;};
- return {mode,profile,bucket,queue,search:search.trim(),...(x.sellerId===undefined?{}:{sellerId:id(x.sellerId)}),page:integer(x.page,1,100000),limit:integer(x.limit,25,100),actionPage:integer(x.actionPage,1,100000),actionLimit:integer(x.actionLimit,25,100)};
+ return {mode,profile,bucket,queue,search:search.trim(),...(x.section!==undefined&&{section:x.section}),...(x.sellerId===undefined?{}:{sellerId:id(x.sellerId)}),page:integer(x.page,1,100000),limit:integer(x.limit,25,100),actionPage:integer(x.actionPage,1,100000),actionLimit:integer(x.actionLimit,25,100)};
 }
 function health(p,record,runtime,env=process.env){
  const enabled=env[p.flag]==='true',schemaReady=record?.ready===1||record?.ready===true;
@@ -56,8 +57,8 @@ function health(p,record,runtime,env=process.env){
   automation: p.phase==='R5'||p.phase==='R6'?'PROVIDER_CERTIFICATION_REQUIRED':'NO_NEW_AUTOMATION',path:p.path};
 }
 function csv(rows){
- const headers=['Task ID','Profile','Title','Priority','Status','Assignee ID','Reviewer ID','Due UTC','Seller count','Human approved','Overdue'];
+ const headers=['Task ID','Profile','Title','Priority','Status','Assignee ID','Reviewer ID','Due UTC','Seller count','Human approved','Overdue','Assignee name','Reviewer name','Seller name','Team name'];
  const cell=v=>{let s=String(v??'');if(/^[\s\uFEFF]*[=+\-@]|^[\t\r\n]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"';};
- return [headers,...rows.map(r=>[r.id,r.profileKey,r.title,r.priority,r.status,r.assignedTo,r.reviewerId,r.dueAtUtc??'',r.sellerCount,r.status==='APPROVED'?'Yes':'No',r.overdue?'Yes':'No'])].map(r=>r.map(cell).join(',')).join('\r\n');
+ return [headers,...rows.map(r=>[r.id,r.profileKey,r.title,r.priority,r.status,r.assignedTo,r.reviewerId,r.dueAtUtc??'',r.sellerCount,r.status==='APPROVED'?'Yes':'No',r.overdue?'Yes':'No',r.assigneeName??'',r.reviewerName??'',r.sellerName??'',r.teamName??''])].map(r=>r.map(cell).join(',')).join('\r\n');
 }
 module.exports={profiles,modes,buckets,queues,viewMode,admittedProfiles,route,viewInput,health,csv};

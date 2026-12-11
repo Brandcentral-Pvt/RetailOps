@@ -1,13 +1,13 @@
 import {TaskDetailEntry} from '../components/TaskDetailModal';
 import {useTaskDetail,useTaskDetailLock} from '../components/taskDetailContext';
-import {cleanTasksWorkspace} from '../utils/cleanWorkspace';
+import '../utils/cleanWorkspace';
 import React,{useCallback,useEffect,useState} from 'react';
 import {Alert,Button,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
 import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelect} from '../components/TaskWorkspaceUi';
 import {useAuth} from '../../../contexts/AuthContext';
 import {useSearchParams,useNavigate} from 'react-router-dom';
 import {ArrowLeft,RefreshCw,PackageSearch,ShieldCheck} from 'lucide-react';
-import tasksApi from '../services/tasksApi';
+import {useWorkflowApi,useWorkflowDemo} from '../components/workflowApiContext';
 const R6LegacyReconciliation=React.lazy(()=>import('../components/R6LegacyReconciliation'));
 import './oosR6.css';
 
@@ -51,6 +51,7 @@ const Status=({value})=><Tag color={
   ['SUBMITTED','PENDING','RETRY','LEASED'].includes(value)?'blue':
   ['REWORK','ESCALATED'].includes(value)?'orange':value==='OPEN'?'red':'default'}>{pretty(value)}</Tag>;
 function EscalationInbox({mode,onOpen,onDenied}){
+ const tasksApi=useWorkflowApi();
   const [items,setItems]=useState([]),[loading,setLoading]=useState(true),[error,setError]=useState('');
   const refresh=useCallback(async()=>{
     setLoading(true);
@@ -79,6 +80,7 @@ function EscalationInbox({mode,onOpen,onDenied}){
   </Card>;
 }
 function ActionDrawer({item,task,onClose,onSaved,onDenied}){
+ const tasksApi=useWorkflowApi();
   const [form,setForm]=useState({disposition:'INVESTIGATING',sourceKey:'MANUAL',
     note:'',externalReceipt:'',etaDate:'',followUpDate:''});
   const commands=useCommand(async()=>{await onSaved();onClose();},onDenied);
@@ -123,10 +125,40 @@ function ActionDrawer({item,task,onClose,onSaved,onDenied}){
     </div>}
   </Drawer>;
 }
+function MonitoringReport({report,note,onNote,canEdit,savedNote}){
+ if(!report)return <Alert showIcon type="info" message="Ready for inventory monitoring"
+   description="Accept and start this task. RetailOps checks the assigned sellers' stored catalog and attaches eligible open OOS incidents. A missing incident does not prove stock availability." />;
+ const t=report.totals,noIssues=report.state==='NO_REPORTED_ISSUES';
+ return <Card size="small" title="Inventory monitoring report" data-task-section="monitoring">
+  <Alert showIcon type={report.requiresNote?'warning':noIssues?'success':'info'}
+    message={noIssues?'No OOS issues reported in the checked catalog':report.requiresNote?'Inventory follow-up required':'Open OOS incidents reported'}
+    description="Based on the stored RetailOps catalog and open incident records at capture. This is not a live stock check or certified recovery."/>
+  <p className="r6-muted">Captured {instant(report.capturedAtUtc)} | {report.sellers.length} assigned seller(s)</p>
+  <div className="r6-verification">
+    {[['Active ASINs checked',t.eligible],['Reported OOS',t.reportedOos],['Unknown / stale / conflict',t.unresolved],['Open incidents',t.openIncidents],['Assigned to this task',t.assignedHere],['Assigned elsewhere',t.assignedElsewhere],['OOS without open incident',t.unlinkedOos],['Unassigned incidents',t.unassignedIncidents]].map(([label,value])=><div key={label}><strong>{value}</strong><span>{label}</span></div>)}
+  </div>
+  <Table rowKey="sellerId" size="small" dataSource={report.sellers} pagination={false} scroll={{x:950}}
+    columns={[{title:'Seller',dataIndex:'sellerName',render:(v,r)=>v||r.sellerId},{title:'Checked',dataIndex:'eligible'},{title:'Reported OOS',dataIndex:'reportedOos'},{title:'Unresolved',dataIndex:'unresolved'},{title:'Open incidents',dataIndex:'openIncidents'},{title:'This task',dataIndex:'assignedHere'},{title:'Other tasks',dataIndex:'assignedElsewhere'},{title:'Unassigned',dataIndex:'unassignedIncidents'},{title:'Unlinked OOS',dataIndex:'unlinkedOos'}]}/>
+  {report.sample?.length>0&&<><Typography.Title level={5}>Catalog signals for investigation</Typography.Title>
+    <p className="r6-muted">Up to {report.sampleLimit} sample affected or unresolved records. Counts above include the complete checked scope. Unlinked signals require follow-up; they are not fabricated incidents.</p>
+    <Table rowKey="catalogId" size="small" dataSource={report.sample} pagination={{pageSize:10}} scroll={{x:1050}} columns={[
+      {title:'ASIN',dataIndex:'asin'},{title:'Seller',dataIndex:'sellerId'},{title:'Catalog stock',dataIndex:'quantity',render:v=>v??'Unknown'},
+      {title:'Availability',dataIndex:'availabilityStatus',render:(v,r)=>v||r.availability||'Unknown'},
+      {title:'Observed',dataIndex:'observedAtUtc',render:instant},{title:'Signal',dataIndex:'stockState',render:pretty},
+      {title:'Open incident',dataIndex:'hasOpenIncident',render:v=>v?'Recorded':'Not recorded'}
+    ]}/></>}
+  {canEdit&&<label className="r6-field">{report.requiresNote?'Required follow-up plan for unresolved inventory':'Monitoring notes (optional)'}
+    <TextArea aria-label="Monitoring follow-up plan" rows={3} maxLength={2000} value={note} onChange={e=>onNote(e.target.value)} placeholder="Record source gaps, seller follow-up, unlinked OOS or actions still needed. Do not claim recovery without proof."/>
+  </label>}
+  {!canEdit&&savedNote&&<div><Typography.Text strong>Submitted monitoring notes</Typography.Text><p style={{whiteSpace:'pre-wrap'}}>{savedNote}</p></div>}
+ </Card>;
+}
 function RawTaskFrame({taskId,mode,onBack,onDenied}){
+ const tasksApi=useWorkflowApi();
+ const demo=useWorkflowDemo();
   const [detail,setDetail]=useState(null),[loading,setLoading]=useState(false),
     [error,setError]=useState(''),[selected,setSelected]=useState(null),
-    [page,setPage]=useState(1),[seller,setSeller]=useState(''),[feedback,setFeedback]=useState('');
+    [page,setPage]=useState(1),[seller,setSeller]=useState(''),[feedback,setFeedback]=useState(''),[monitoringNote,setMonitoringNote]=useState('');
   const load=useCallback(async()=>{
     setLoading(true);
     try{
@@ -137,16 +169,18 @@ function RawTaskFrame({taskId,mode,onBack,onDenied}){
   },[taskId,page,seller,onDenied]);
   useEffect(()=>{void load();},[load]);
   useEffect(()=>{
+    if(demo)return;
     const timer=setInterval(()=>{if(document.visibilityState==='visible')void load();},45000);
     return()=>clearInterval(timer);
-  },[load]);
+  },[load,demo]);
   const commands=useCommand(async()=>{setSelected(null);await load();},onDenied);
   const task=detail?.task;
   const canWork=mode==='employee'&&
     ['ASSIGNED','ACCEPTED','IN_PROGRESS','REWORK'].includes(task?.status);
   const canReview=mode==='review'&&task?.status==='SUBMITTED'&&detail?.submitted;
+  const routine=detail?.monitoringMode==='ROUTINE';
   const cmd=action=>commands.execute('command:'+action,
-    {expectedRevision:task.revision,action},body=>tasksApi.r6Command(taskId,body));
+    {expectedRevision:task.revision,action,...(routine&&action==='SUBMIT'?{monitoringNote:monitoringNote.trim()}: {})},body=>tasksApi.r6Command(taskId,body));
   const review=decision=>commands.execute('review:'+decision,
     {expectedRevision:task.revision,submissionId:detail.submitted.id,
       decision,feedback:feedback.trim()||null},body=>tasksApi.r6Review(taskId,body));
@@ -198,14 +232,16 @@ function RawTaskFrame({taskId,mode,onBack,onDenied}){
         <Alert type="info" showIcon
           message="Durable verification is enabled, but no certified live stock adapter is installed"
           description="The worker retries within the approved follow-up policy and escalates unverifiable items instead of inventing recovered stock."/>}
+      {routine&&<MonitoringReport report={detail.monitoring} note={monitoringNote} onNote={setMonitoringNote} canEdit={canWork&&task.status==='IN_PROGRESS'} savedNote={detail.monitoringNote}/>}
       <div className="r6-heading">
         <div className="r6-muted">{detail.pagination?.total||0} pinned open incident(s) | Independent reviewer {task.reviewerId}</div>
         <div data-task-section="actions" className="r6-actions">
           {canWork&&task.status==='ASSIGNED'&&<Button type="primary" onClick={()=>cmd('ACCEPT')}>Accept work</Button>}
-          {canWork&&task.status==='ACCEPTED'&&<Button type="primary" onClick={()=>cmd('START')}>Start investigations</Button>}
+          {canWork&&task.status==='ACCEPTED'&&<Button type="primary" onClick={()=>cmd('START')}>{routine?'Start inventory monitoring':'Start investigations'}</Button>}
           {canWork&&task.status==='REWORK'&&<Button onClick={()=>cmd('RESTART_REWORK')}>Start rework</Button>}
           {canWork&&task.status==='IN_PROGRESS'&&<Button type="primary"
-            onClick={()=>cmd('SUBMIT')}>Submit monitored incidents</Button>}
+            disabled={routine&&(!detail.monitoring||detail.monitoring.requiresNote&&monitoringNote.trim().length<8)}
+            onClick={()=>cmd('SUBMIT')}>{routine?'Submit monitoring report':'Submit monitored incidents'}</Button>}
         </div>
       </div>
       {canReview&&<Card size="small" title="Independent investigation review">
@@ -224,7 +260,7 @@ function RawTaskFrame({taskId,mode,onBack,onDenied}){
       <div data-task-section="items" className="r6-heading"><Typography.Title level={5}>Affected seller ASINs</Typography.Title>
         <Select style={{minWidth:190}} value={seller} onChange={v=>{setSeller(v);setPage(1);}}
           options={[{value:'',label:'All assigned sellers'},
-            ...detail.sellers.map(s=>({value:s.id,label:s.id}))]}/></div>
+            ...detail.sellers.map(s=>({value:s.id,label:s.name||s.id}))]}/></div>
       <Table size="small" rowKey="id" columns={columns} dataSource={detail.items}
         scroll={{x:1440}} pagination={{pageSize:50,current:page,total:detail.pagination?.total||0,
           showSizeChanger:false,onChange:setPage}}/>
@@ -250,6 +286,7 @@ function RawTaskFrame({taskId,mode,onBack,onDenied}){
   </div>;
 }
 function ManagerSetup({onOpen,onDenied}){
+ const tasksApi=useWorkflowApi();
   const [versions,setVersions]=useState([]),[selected,setSelected]=useState(''),
     [definition,setDefinition]=useState(null),[published,setPublished]=useState(null),
     [users,setUsers]=useState([]),[sellers,setSellers]=useState([]),[work,setWork]=useState([]),
@@ -396,11 +433,12 @@ function ManagerSetup({onOpen,onDenied}){
 function TaskFrame(props){
  return <TaskDetailEntry taskId={props.taskId} mode={props.mode} onBack={props.onBack} onDenied={props.onDenied} render={(onBack,onDenied)=><RawTaskFrame {...props} onBack={onBack} onDenied={onDenied}/>}/>;
 }
-export function TaskDetailWork({taskId,mode,onBack,onDenied,profileKey}){
+export function TaskDetailWork({taskId,mode,onBack,onDenied}){
  return <RawTaskFrame taskId={taskId} mode={mode} onBack={onBack} onDenied={onDenied}/>;
 }
 
 export default function OosR6Page(){
+ const tasksApi=useWorkflowApi();
   const {user,hasPermission}=useAuth();
   const [params,setParams]=useSearchParams(),navigate=useNavigate();
   const [state,setState]=useState('loading'),[error,setError]=useState(''),

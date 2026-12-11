@@ -191,7 +191,8 @@ export function useDashboardData(filters: DashboardFilters) {
         enabled:!!principal&&!!scope&&!scope.empty&&canPipeline&&operationsReady,
         queryFn:async({signal})=>{
             const r=await apiClient.get('/market-sync/tasks',{params:{sellerId:filters.sellerId==='all'?undefined:filters.sellerId,managerId:filters.managerId==='all'?undefined:filters.managerId},signal});
-            return r.data?.tasks??[];
+            if (r.data?.success !== true || !Array.isArray(r.data.tasks)) throw Error('Seller scrape status unavailable');
+            return r.data.tasks;
         },
         staleTime:30_000,gcTime:0,placeholderData:undefined,refetchInterval:60_000,refetchIntervalInBackground:false,retry:false,
     });
@@ -267,7 +268,7 @@ export function useDashboardData(filters: DashboardFilters) {
         const pipeCompleted = finalScrapeTasks.filter((t: any) => t.status === 'COMPLETED').length;
         const failed = finalScrapeTasks.filter((t: any) => t.status === 'FAILED').length;
         const idle = finalScrapeTasks.filter((t: any) => 
-            t.status === 'IDLE' || !t.status
+            !t.jobId && t.status === 'UNKNOWN'
         ).length;
 
         // Alerts stats (Filter by manager and seller if mapping exists)

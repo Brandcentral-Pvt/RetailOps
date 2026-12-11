@@ -1,0 +1,166 @@
+name: Rulesets v2 regression
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/services/rulesV2/**'
+      - 'backend/scripts/checkRulesetsReadiness.js'
+      - 'backend/scripts/checkRulesRunCanary.js'
+      - 'backend/testUtils/rulesLargeWorkload.cjs'
+      - 'backend/routes/rulesetRoutes.js'
+      - 'backend/routes/pems/r5BuyBoxRoutes.js'
+      - 'backend/controllers/rulesetController.js'
+      - 'backend/services/rulesetEngineService.js'
+      - 'backend/server.js'
+      - 'backend/services/sellerLiveSyncStore.js'
+      - 'backend/services/tasks/r4BusinessCalendars.js'
+      - 'backend/services/tasks/r4CalendarPlanner.js'
+      - 'backend/testUtils/sellersPhase6.live.node.cjs'
+      - 'backend/testUtils/sellersPhase6.live.sql.node.cjs'
+      - 'backend/services/tasks/rule*.js'
+      - 'backend/services/tasks/assignmentRouting.js'
+      - 'backend/services/tasks/r23CreationService.js'
+      - 'backend/services/tasks/r18AdmissionContext.js'
+      - 'backend/services/tasks/r18SchedulePolicy.js'
+      - 'backend/services/tasks/r18ScheduleService.js'
+      - 'backend/services/tasks/taskAutomationPolicy.js'
+      - 'backend/services/tasks/r6AssignmentSources.js'
+      - 'backend/services/tasks/r6OosService.js'
+      - 'backend/services/tasks/r7AspService.js'
+      - 'backend/services/tasks/r11ListingService.js'
+      - 'backend/routes/pems/r18ScheduleRoutes.js'
+      - 'backend/testUtils/r18SchedulePolicy.node.cjs'
+      - 'backend/services/tasks/r5AffectedItems.js'
+      - 'backend/services/tasks/r5BulkWorkbook.js'
+      - 'backend/services/tasks/r5BuyBoxService.js'
+      - 'backend/services/tasks/managementR4.js'
+      - 'backend/services/tasks/taskDetailService.js'
+      - 'backend/utils/buyBoxUtils.js'
+      - 'backend/__tests__/integration/tasksRebuildR5SqlServer.test.js'
+      - 'backend/__tests__/unit/tasksRebuildR1Producers.test.js'
+      - 'backend/migrations/149_rules_v2_lifecycle.js'
+      - 'backend/migrations/150_rules_v2_execution.js'
+      - 'backend/migrations/151_rules_v2_tasks.js'
+      - 'backend/migrations/152_rules_v2_dispatch.js'
+      - 'backend/migrations/153_rules_v2_legacy_cutover.js'
+      - 'backend/migrations/154_seller_task_owner.js'
+      - 'backend/migrations/155_rules_v2_ongoing_dispatch.js'
+      - 'backend/migrations/156_rules_v2_alert_actions.js'
+      - 'backend/migrations/157_rules_v2_run_capacity.js'
+      - 'backend/migrations/158_tasks_r18_ongoing_rules.js'
+      - 'backend/migrations/159_tasks_r18_all_seller_rules.js'
+      - 'backend/migrations/160_rules_v2_advanced_alerts.js'
+      - 'backend/migrations/161_tasks_r18_failure_escalations.js'
+      - 'backend/services/tasks/portfolioSchedule*.js'
+      - 'backend/routes/pems/r23CreationRoutes.js'
+      - 'backend/services/tasks/r8CasesCommunicationsService.js'
+      - 'backend/services/tasks/r9DfService.js'
+      - 'backend/services/tasks/r10PoService.js'
+      - 'backend/services/tasks/r12PerformanceService.js'
+      - 'backend/services/tasks/r13ReportService.js'
+      - 'backend/controllers/notificationController.js'
+      - 'backend/routes/notificationRoutes.js'
+      - 'src/services/api.js'
+      - 'src/components/header/NotificationCenter.jsx'
+      - 'backend/controllers/sellerController.js'
+      - 'backend/services/sellerSecurity.js'
+      - 'backend/routes/sellerRoutes.js'
+      - 'src/components/sellers/AddSellerModal.jsx'
+      - 'backend/testUtils/rulesV2*.cjs'
+      - 'backend/testUtils/rs08MigrationAcceptance.cjs'
+      - 'backend/testUtils/ruleEmployeeGroups.sql.cjs'
+      - 'src/modules/rulesets/v2/**'
+      - 'src/modules/tasks/components/RuleTaskProducts.jsx'
+      - 'src/modules/tasks/components/TaskDetailModal.jsx'
+      - 'src/modules/tasks/components/TaskWorkspaceUi.jsx'
+      - 'src/modules/tasks/pages/RecurringTasksPage.jsx'
+      - 'src/modules/tasks/services/tasksApi.js'
+      - 'src/pages/RuleSetsPage.jsx'
+      - 'src/pages/RulesetBuilderPage.jsx'
+      - 'src/styles/rulesets.css'
+      - 'src/styles/rulesets-v2*.css'
+      - 'src/styles/rulesets-migration.css'
+      - 'playwright.config.js'
+      - 'tests/rulesets-v2-workspace.spec.js'
+      - 'tests/rulesets-v2-migration.spec.js'
+      - 'tests/rule-sets.spec.js'
+      - 'tests/tasks-r19-clean-workspace.spec.js'
+      - 'tests/sellers-phase3.spec.js'
+      - '.github/workflows/rulesets-v2.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lifecycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: 'RulesDisposable#2026!'
+        options: >-
+          --health-cmd="/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'RulesDisposable#2026!' -C -b -Q 'SELECT 1'"
+          --health-interval=5s --health-timeout=5s --health-retries=30
+        ports:
+          - 1433:1433
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - run: node --test backend/testUtils/rulesV2*.cjs backend/testUtils/r18SchedulePolicy.node.cjs backend/testUtils/sellersPhase6.live.node.cjs backend/testUtils/sellersPhase6.live.sql.node.cjs
+        env:
+          ADS_SQL_SMOKE: '1'
+          ADS_TEST_SQL_PASSWORD: 'RulesDisposable#2026!'
+      - name: Verify legacy task producers under migration and task controls
+        working-directory: backend
+        run: node node_modules/jest/bin/jest.js --runInBand --runTestsByPath __tests__/unit/tasksRebuildR1Producers.test.js
+      - name: Exercise large-run release gates against disposable SQL Server
+        if: github.event_name == 'workflow_dispatch'
+        run: node --test backend/testUtils/rulesV2.taskExecution.sql.node.cjs
+        env:
+          ADS_SQL_SMOKE: '1'
+          ADS_TEST_SQL_PASSWORD: 'RulesDisposable#2026!'
+          RULES_LARGE_SQL_SMOKE: '1'
+          RULES_CANARY_ACCEPTANCE: '1'
+      - name: Verify Buy Box task assignments, uploads and rule-created work on SQL Server
+        working-directory: backend
+        run: node node_modules/jest/bin/jest.js --runInBand --runTestsByPath __tests__/integration/tasksRebuildR5SqlServer.test.js
+        env:
+          TASKS_R5_SQL_SMOKE: '1'
+          PEMS_TEST_SQLSERVER_PASSWORD: 'RulesDisposable#2026!'
+  workspace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CI: 'true'
+      VITE_API_URL: '/api'
+      VITE_TASKS_CLEAN_WORKSPACE: 'true'
+      PLAYWRIGHT_PRODUCTION_PREVIEW: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: node --test src/modules/rulesets/v2/*.test.mjs
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test tests/rulesets-v2-workspace.spec.js tests/rulesets-v2-migration.spec.js tests/rule-sets.spec.js
+      - run: npx playwright test tests/tasks-r19-clean-workspace.spec.js --grep 'R37 Rulesets|template-driven modal preserves worklist context' --output=test-results-task-handoff
+      - run: npx playwright test tests/sellers-phase3.spec.js --grep 'primary task owner' --output=test-results-owner-routing
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rules-workspace-browser-results
+          path: |
+            test-results/
+            test-results-task-handoff/
+            test-results-owner-routing/
+          if-no-files-found: ignore

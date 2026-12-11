@@ -16,7 +16,8 @@ function catalogHarness({ sql, pool, rows, method = 'bulkUploadAllSellers', sell
     xlsx: { readFile: () => ({ SheetNames: ['Catalog'], Sheets: { Catalog: {} } }), utils: { sheet_to_json: () => rows } },
     fs: { existsSync: () => true, unlinkSync: () => { effects.removed++; } },
     '../utils/sqlHelpers': { buildInClause: () => '' },
-    '../utils/buyBoxUtils': { isBuyBoxWinner: () => false },
+    '../utils/buyBoxUtils': require('../utils/buyBoxUtils'),
+    '../services/sellerScrapeAdmission': { admitSellerScrape: async () => ({}) },
     '../services/marketDataSyncService': {},
     '../services/imageGenerationService': {},
     '../services/asinDataParser': {},
@@ -100,7 +101,7 @@ test('Sellers Phase 4 SQL: reviewed onboarding commits atomically and remains ow
         Id varchar(50) PRIMARY KEY, Name nvarchar(255) NOT NULL, Email nvarchar(255), Marketplace nvarchar(50) NOT NULL,
         SellerId nvarchar(100) NOT NULL UNIQUE, OctoparseId nvarchar(100), IsActive bit NOT NULL,
         IsPriority bit, [Plan] nvarchar(500), ScrapeLimit int, CreatedAt datetime2, UpdatedAt datetime2,
-        LastScrapedAt datetime2, LiveSyncEnabled bit, LiveSyncClientId nvarchar(500), LiveSyncClientSecret nvarchar(500),
+        LastScrapedAt datetime2, LastSyncAt datetime2, LiveSyncEnabled bit, LiveSyncClientId nvarchar(500), LiveSyncClientSecret nvarchar(500),
         PartnerTag nvarchar(200), Credentials nvarchar(max), Settings nvarchar(max)
       );
       INSERT dbo.Sellers(Id,Name,Marketplace,SellerId,IsActive,IsPriority,[Plan],ScrapeLimit,LiveSyncEnabled)

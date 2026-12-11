@@ -137,7 +137,7 @@ const PriceViewModal = ({ isOpen, onClose, filters = {}, searchQuery = '', selle
         return { data: response.data.sellers || [], hasMore: response.data.pagination.page < response.data.pagination.totalPages };
       }
       return { data: [], hasMore: false };
-    } catch (err) {
+    } catch {
       return { data: [], hasMore: false };
     }
   }, []);

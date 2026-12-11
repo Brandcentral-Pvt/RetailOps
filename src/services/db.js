@@ -42,7 +42,7 @@ class DatabaseService {
         try {
           const body = await res.json();
           errMsg = body.message || body.error || errMsg;
-        } catch (_) { /* ignore parse errors */ }
+        } catch { /* ignore parse errors */ }
         throw new Error(errMsg);
       }
       return await res.json();

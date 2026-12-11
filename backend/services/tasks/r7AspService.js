@@ -2,7 +2,8 @@
 const routingPolicy=require('./r25RoutingPolicy');
 const r25Scope=require('./r25Scope');
 const {requireSharedMinimum}=require('./evidenceStorage');
-const {assertAssignmentRouting}=require('./assignmentRouting');
+const {assertAssignmentRouting,assertCurrentOwner}=require('./assignmentRouting');
+const {scopedMatch,exactCandidates}=require('./ruleTaskScope');
 const {assertAdmissionContext}=require('./r18AdmissionContext');
 // R7 DLY-003: canonical INR price dispute workflow. No invented prices,
 // external Accounting Central connector, seller message or marketplace write.
@@ -106,7 +107,7 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
  async function task(tx,id){
    const t=(await tx.request().input('id',sql.VarChar(50),contracts.id(id)).query(
      "SELECT i.Id,i.TemplateId,i.Title,i.Status,i.ReviewStatus,i.ReplacementRevision,"+
-     "i.ReplacementVersionId,i.AssignedTo,i.ReviewerId,i.DueDate,i.Priority "+
+     "i.ReplacementVersionId,i.AssignedTo,i.ReviewerId,i.DueDate,i.Priority,JSON_VALUE(i.ViewDefinitionSnapshot,'$.ruleScope') ruleScope "+
      "FROM dbo.PemsTaskInstances i WITH(UPDLOCK,HOLDLOCK) "+
      "JOIN dbo.PemsR7AspPolicies p ON p.VersionId=i.ReplacementVersionId WHERE i.Id=@id"
    )).recordset[0];
@@ -120,6 +121,7 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
    if(mode==='review'&&(user.Id!==row.ReviewerId||user.Id===row.AssignedTo))throw forbidden();
    assertTask(user,row,sellers,mode,deps);
    if(mode!=='view')access.assertPortfolio(user,sellers,{active:true});
+   if(row.ruleScope==='true'&&(mode!=='view'||!(security.globalUser(user)&&grant(user,'tasks_manage'))))await assertCurrentOwner(tx,sql,row.AssignedTo,sellers);
    return {user,row,sellers,...await pinnedPolicy(tx,row.ReplacementVersionId)};
  }
  async function advance(tx,row,actorId,to,action,details={}){
@@ -288,7 +290,8 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
  }
  async function assign({actorId,versionId,requestId,expectedRevision,
    assigneeId,reviewerId,sellerIds:chosen,dueAtUtc}, scheduled=null){
-    assertAdmissionContext(scheduled,requestId);
+    assertAdmissionContext(scheduled,requestId,chosen);
+   const rulePins=scheduled?.kind==='RULE'?scheduled.catalog:null;
    const cmd=contracts.command({requestId,expectedRevision});
    if(expectedRevision!==0)throw invalid('New R7 assignment starts at revision zero.');
    versionId=contracts.id(versionId);assigneeId=contracts.id(assigneeId);
@@ -305,7 +308,7 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
        throw conflict('Executor and reviewer differ from approved ASP template.');
      const {config,policyHash}=await pinnedPolicy(tx,v.Id);
      const receipt=await db.receipt(tx,'R7_ASSIGN',v.TemplateId,manager.Id,cmd,{
-       versionId,assigneeId,reviewerId,sellerIds:chosen,dueAtUtc:due});
+       versionId,assigneeId,reviewerId,sellerIds:chosen,dueAtUtc:due,...(rulePins&&{rulePins})});
      const worker=await current(tx,assigneeId),reviewer=await current(tx,reviewerId);
      assertCapability(worker,'tasks_execute');assertCapability(reviewer,'tasks_approve');
      const sellers=(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(chosen))
@@ -317,9 +320,10 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
       if(receipt.replay)return receipt.replay;
      // Pick exactly one latest effective approved snapshot per seller/catalog,
      // never silently substitute a future price list or a different seller.
-     const candidates=(await tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(chosen))
-       .input('version',sql.VarChar(50),v.Id)
-       .input('now',sql.DateTime2(3),clock()).query(
+     const candidateRequest=tx.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(chosen))
+       .input('version',sql.VarChar(50),v.Id).input('now',sql.DateTime2(3),clock());
+     if(rulePins)candidateRequest.input('ruleItems',sql.NVarChar(sql.MAX),JSON.stringify(rulePins));
+     const candidates=(await candidateRequest.query(
        "WITH latest AS(SELECT b.*,ROW_NUMBER() OVER("+
        "PARTITION BY b.SellerId,b.CatalogId ORDER BY b.EffectiveAtUtc DESC,b.Id DESC) rn "+
        "FROM dbo.PemsR7ApprovedBaselines b WITH(HOLDLOCK) "+
@@ -329,8 +333,9 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
        "b.CatalogId catalogId,b.AsinCode asin,a.Brand brand,b.ApprovedPaise approvedPaise "+
        "FROM latest b JOIN dbo.Asins a ON a.Id=b.CatalogId AND a.SellerId=b.SellerId "+
        "AND a.AsinCode=b.AsinCode WHERE b.rn=1 AND a.Status='Active' "+
-       "AND ISNULL(a.SellerPauseOwned,0)=0 ORDER BY b.SellerId,b.CatalogId"
+       "AND ISNULL(a.SellerPauseOwned,0)=0 "+(rulePins?'AND '+scopedMatch+' ':'')+"ORDER BY b.SellerId,b.CatalogId"
      )).recordset;
+     if(rulePins)exactCandidates(rulePins,candidates,{baseline:true});
      if(!candidates.length)throw invalid('No currently effective approved prices for these sellers.');
      if(candidates.length>200)throw invalid('More than 200 active approved ASINs. Split the assignment.');
      if(chosen.some(id=>!candidates.some(c=>c.sellerId===id)))
@@ -342,7 +347,7 @@ function makeAspR7({sql,getPool,resolveAccessProfile,security,explicitSeller,
        throw conflict('Approved paise cannot be represented safely.');
      const taskId=generateId(),at=scheduled?new Date(scheduled.atUtc):clock();
      const view=JSON.stringify({r4Renderer:'ASP_RECONCILIATION_V1',schemaVersion:1,
-       versionId:v.Id,profileKey:'ASP_RECONCILIATION',policyHash});
+       versionId:v.Id,profileKey:'ASP_RECONCILIATION',policyHash,...(rulePins&&{ruleScope:true}),...(scheduled?.employeeGrouped&&{employeeGrouped:true})});
      await tx.request().input('template',sql.VarChar(50),v.TemplateId)
        .input('version',sql.VarChar(50),v.Id).input('actor',sql.VarChar(50),manager.Id).query(
        "INSERT dbo.PemsR4AdmissionGrants(TransactionId,TemplateId,VersionId,GrantedBy) "+

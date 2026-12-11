@@ -6,7 +6,8 @@ const path = require('path');
 const SocketService = require('../services/socketService');
 const { buildInClause } = require('../utils/sqlHelpers');
 const { resolveAccessProfile } = require('../services/accessProfileService');
-const { exportWindow } = require('../utils/gmsPhase1');
+const { exportWindow, unambiguousSellerSql } = require('../utils/gmsPhase1');
+const sellerSecurity = require('../services/sellerSecurity');
 const { filterSpec, queryFacts, historyWindow } = require('../services/gmsAnalyticsService');
 const { buildCompleteExport,buildDailyExport } = require('../services/gmsCompleteExport');
 const { writeGmsExport,ensureActive } = require('../services/gmsExportWriter');
@@ -133,7 +134,7 @@ const ALL_ASIN_FIELDS = [
     // Sync
     { key: 'lastSyncSource', label: 'Last Sync Source', category: 'Sync' },
     { key: 'lastLiveSyncAt', label: 'Last Live Sync', category: 'Sync' },
-    { key: 'lastOctoparseSyncAt', label: 'Last Octoparse Sync', category: 'Sync' },
+    { key: 'lastScraperSyncAt', label: 'Last Playwright Sync', category: 'Sync' },
     { key: 'lastScrapeStatus', label: 'Last Scrape Status', category: 'Sync' },
     { key: 'lastScrapeError', label: 'Last Scrape Error', category: 'Sync' },
 ];
@@ -205,38 +206,21 @@ exports.startExport = async (req, res) => {
  * Background export processing function
  */
 // Single source of truth for BuyBox own-seller names
-const OWN_SELLERS = ['ETrade Online', 'Cocoblu Retail', 'Clicktech Retail Private Ltd', 'RetailEZ Pvt Ltd'];
+const { featuredOfferWinSql } = require('../utils/buyBoxUtils');
+const { formatBuyBoxes } = require('../utils/catalogOfferExport');
 
 async function processExportJob(downloadId, params, userId) {
     const pool = await getPool();
     let filePath = null; // tracked here so catch block can clean up partial files
-    let user = null;
-
     try {
-        // Fetch user details for RBAC
         const userResult = await pool.request()
             .input('userId', sql.VarChar, userId)
-            .query(`
-                SELECT U.*, R.Name as RoleName 
-                FROM Users U 
-                LEFT JOIN Roles R ON U.RoleId = R.Id 
-                WHERE U.Id = @userId
-            `);
-
-        if (userResult.recordset.length > 0) {
-            const u = userResult.recordset[0];
-            user = {
-                id: u.Id,
-                role: u.RoleName === 'super_admin' ? 'admin' : u.RoleName,
-                assignedSellers: []
-            };
-
-            // Fetch assigned sellers
-            const sellersResult = await pool.request()
-                .input('userId', sql.VarChar, userId)
-                .query('SELECT SellerId FROM UserSellers WHERE UserId = @userId');
-            user.assignedSellers = sellersResult.recordset.map(s => s.SellerId);
-        }
+            .query(`SELECT U.Id, U.RoleId, U.ExtraPermissions, U.ExcludedPermissions, R.Name AS RoleName, R.DisplayName AS RoleDisplayName
+                FROM Users U JOIN Roles R ON R.Id=U.RoleId AND R.IsActive=1
+                WHERE U.Id=@userId AND U.IsActive=1`);
+        if (!userResult.recordset[0]) throw new Error('Export access is no longer available.');
+        const user = await resolveAccessProfile(userResult.recordset[0], pool);
+        if (!sellerSecurity.has(user, 'asinmanager_export')) throw new Error('Export permission is no longer available.');
 
         console.log(`📦 [Export] Starting job ${downloadId} for user ${userId}`);
 
@@ -285,34 +269,8 @@ async function processExportJob(downloadId, params, userId) {
         } = params;
 
         const request = pool.request();
-        let whereClause = 'WHERE 1=1';
-
-        // RBAC / Seller Filtering
-        const roleName = user?.role || '';
-        const isGlobalUser = ['admin', 'super_admin', 'developer', 'operational_manager'].includes(roleName);
-
-        console.log(`🔍 [Export] Debug: roleName=${roleName}, isGlobalUser=${isGlobalUser}, sellerIds=${JSON.stringify(sellerIds)}, allSellers=${allSellers}`);
-
-        if (!isGlobalUser) {
-            const assignedIds = user?.assignedSellers || [];
-            if (assignedIds.length === 0) {
-                whereClause += ' AND 1=0';
-            } else {
-                const inClause = buildInClause(request, 'asgnSeller', assignedIds);
-                whereClause += ` AND a.SellerId IN (${inClause})`;
-            }
-
-            // Further restrict by requested sellers if provided (intersection)
-            if (sellerIds.length > 0) {
-                const allowedSellerIds = sellerIds.filter(id => assignedIds.includes(id));
-                if (allowedSellerIds.length > 0) {
-                    const inClause = buildInClause(request, 'alwdSeller', allowedSellerIds);
-                    whereClause += ` AND a.SellerId IN (${inClause})`;
-                } else {
-                    whereClause += ' AND 1=0'; // Requested sellers not in assigned list
-                }
-            }
-        } else if (!allSellers && sellerIds.length > 0) {
+        let whereClause = sellerSecurity.bindScope(request, sql, user, {}, 's');
+        if (sellerIds.length && (!allSellers || !sellerSecurity.globalUser(user))) {
             const inClause = buildInClause(request, 'reqSeller', sellerIds);
             whereClause += ` AND a.SellerId IN (${inClause})`;
         }
@@ -352,12 +310,8 @@ async function processExportJob(downloadId, params, userId) {
                 whereClause += ' AND a.HasAplus = @hasAplus';
             }
             if (buyBoxWin !== undefined && buyBoxWin !== '' && buyBoxWin !== null) {
-                OWN_SELLERS.forEach((s, i) => request.input(`ownSeller${i}`, sql.NVarChar, s));
-                if (buyBoxWin === true || buyBoxWin === 'true') {
-                    whereClause += ` AND (${OWN_SELLERS.map((s, i) => `a.SoldBy = @ownSeller${i}`).join(' OR ')})`;
-                } else {
-                    whereClause += ` AND (${OWN_SELLERS.map((s, i) => `a.SoldBy != @ownSeller${i}`).join(' AND ')})`;
-                }
+                request.input('ownBuyBox', sql.Bit, buyBoxWin === true || buyBoxWin === 'true');
+                whereClause += ` AND ${featuredOfferWinSql('a', {hasMerchantId: true})} = @ownBuyBox`;
             }
             if (priceDispute !== undefined && priceDispute !== '' && priceDispute !== null) {
                 if (priceDispute === 'true' || priceDispute === true) {
@@ -461,6 +415,8 @@ async function processExportJob(downloadId, params, userId) {
         await updateDownloadStatus(pool, downloadId, 'processing', 20, null, userId);
 
         // BUILD FIELD LIST - Map frontend field keys to actual SQL columns
+        const gmsSum = column => `(SELECT SUM(ISNULL(g.[${column}], 0)) FROM GmsDailyPerformance g
+            WHERE g.Asin=a.AsinCode AND (g.SellerId=a.SellerId OR (g.SellerId IS NULL AND ${unambiguousSellerSql('a')})))`;
         const sqlFieldMapping = {
             'asinCode': 'a.AsinCode',
             'parentAsin': 'a.ParentAsin',
@@ -494,12 +450,12 @@ async function processExportJob(downloadId, params, userId) {
             'aspDifference': 'a.AspDifference',
             'bsr': 'a.BSR',
             'totalOrders': 'ISNULL(op.totalOrders, 0)',
-            'orderedRevenue': '(SELECT SUM(ISNULL(OrderedRevenue, 0)) FROM GmsDailyPerformance WHERE Asin = a.AsinCode)',
-            'orderedUnits': '(SELECT SUM(ISNULL(OrderedUnits, 0)) FROM GmsDailyPerformance WHERE Asin = a.AsinCode)',
-            'shippedRevenue': '(SELECT SUM(ISNULL(ShippedRevenue, 0)) FROM GmsDailyPerformance WHERE Asin = a.AsinCode)',
-            'shippedCogs': '(SELECT SUM(ISNULL(ShippedCOGS, 0)) FROM GmsDailyPerformance WHERE Asin = a.AsinCode)',
-            'shippedUnits': '(SELECT SUM(ISNULL(ShippedUnits, 0)) FROM GmsDailyPerformance WHERE Asin = a.AsinCode)',
-            'customerReturns': '(SELECT SUM(ISNULL(CustomerReturns, 0)) FROM GmsDailyPerformance WHERE Asin = a.AsinCode)',
+            'orderedRevenue': gmsSum('OrderedRevenue'),
+            'orderedUnits': gmsSum('OrderedUnits'),
+            'shippedRevenue': gmsSum('ShippedRevenue'),
+            'shippedCogs': gmsSum('ShippedCOGS'),
+            'shippedUnits': gmsSum('ShippedUnits'),
+            'customerReturns': gmsSum('CustomerReturns'),
             'ads': 'a.Ads',
             'subBsr': 'a.SubBsr',
             'subBSRs': 'a.SubBSRs',
@@ -522,10 +478,10 @@ async function processExportJob(downloadId, params, userId) {
             'descriptionGrade': 'a.DescriptionGrade',
             'cdq': 'a.Cdq',
             'cdqGrade': 'a.CdqGrade',
-            'buyBoxWin': `CASE WHEN a.SoldBy IN (${OWN_SELLERS.map(s => `'${s}'`).join(',')}) THEN 'Yes' WHEN a.SoldBy IS NULL AND a.BuyBoxes IS NOT NULL AND a.BuyBoxes != '[]' THEN (SELECT TOP 1 CASE WHEN JSON_VALUE(a.BuyBoxes, '$[0].isBuyBoxWinner') = 'true' AND JSON_VALUE(a.BuyBoxes, '$[0].seller') IN (${OWN_SELLERS.map(s => `'${s}'`).join(',')}) THEN 'Yes' ELSE 'No' END) ELSE 'No' END`,
-            'buyBoxStatus': 'a.BuyBoxStatus',
-            'buyBoxSellerId': 'a.BuyBoxSellerId',
-            'soldBy': `CASE WHEN a.SoldBy IS NOT NULL THEN a.SoldBy WHEN a.BuyBoxes IS NOT NULL AND a.BuyBoxes != '[]' THEN JSON_VALUE(a.BuyBoxes, '$[0].seller') ELSE '' END`,
+            'buyBoxWin': featuredOfferWinSql('a', {hasMerchantId: true}),
+            'buyBoxStatus': featuredOfferWinSql('a', {hasMerchantId: true}),
+            'buyBoxSellerId': 'a.FeaturedOfferMerchantId',
+            'soldBy': 'a.SoldBy',
             'soldBySec': 'a.SoldBySec',
             'allOffers': 'a.AllOffers',
             'buyBoxes': 'a.BuyBoxes',
@@ -547,6 +503,8 @@ async function processExportJob(downloadId, params, userId) {
             'sellerExternalId': 'a.SellerExternalId',
             'lastSyncSource': 'a.LastSyncSource',
             'lastLiveSyncAt': 'a.LastScrapedAt',
+            'lastScraperSyncAt': "CASE WHEN a.LastSyncSource='SCRAPER' THEN a.LastScrapedAt END",
+            'lastCatalogSyncAt': 'a.LastScrapedAt',
             'lastOctoparseSyncAt': 'a.LastScrapedAt',
             // Date fields removed per request — users don't need them in export
             'lastScraped': null,
@@ -571,6 +529,8 @@ async function processExportJob(downloadId, params, userId) {
             'lossPerReturn': 'a.LossPerReturn',
             'lastSyncSource': 'a.LastSyncSource',
             'lastLiveSyncAt': 'a.LastScrapedAt',
+            'lastScraperSyncAt': "CASE WHEN a.LastSyncSource='SCRAPER' THEN a.LastScrapedAt END",
+            'lastCatalogSyncAt': 'a.LastScrapedAt',
             'lastOctoparseSyncAt': 'a.LastScrapedAt',
             'lastScrapeStatus': 'a.LastScrapeStatus',
             'lastScrapeError': 'a.LastScrapeError',
@@ -597,12 +557,12 @@ async function processExportJob(downloadId, params, userId) {
             'reviewCount': 'a.ReviewCount',
             'ratingBreakdown': 'a.RatingBreakdown',
             'totalOrders': 'ISNULL(op.totalOrders, 0)',
-            'orderedRevenue': '(SELECT SUM(ISNULL(OrderedRevenue, 0)) FROM GmsDailyPerformance WHERE Asin = a.AsinCode)',
-            'orderedUnits': '(SELECT SUM(ISNULL(OrderedUnits, 0)) FROM GmsDailyPerformance WHERE Asin = a.AsinCode)',
-            'shippedRevenue': '(SELECT SUM(ISNULL(ShippedRevenue, 0)) FROM GmsDailyPerformance WHERE Asin = a.AsinCode)',
-            'shippedCogs': '(SELECT SUM(ISNULL(ShippedCOGS, 0)) FROM GmsDailyPerformance WHERE Asin = a.AsinCode)',
-            'shippedUnits': '(SELECT SUM(ISNULL(ShippedUnits, 0)) FROM GmsDailyPerformance WHERE Asin = a.AsinCode)',
-            'customerReturns': '(SELECT SUM(ISNULL(CustomerReturns, 0)) FROM GmsDailyPerformance WHERE Asin = a.AsinCode)',
+            'orderedRevenue': gmsSum('OrderedRevenue'),
+            'orderedUnits': gmsSum('OrderedUnits'),
+            'shippedRevenue': gmsSum('ShippedRevenue'),
+            'shippedCogs': gmsSum('ShippedCOGS'),
+            'shippedUnits': gmsSum('ShippedUnits'),
+            'customerReturns': gmsSum('CustomerReturns'),
             'ads': 'a.Ads',
             'lqs': 'a.LQS',
             'lqsGrade': 'a.LQSGrade',
@@ -617,10 +577,10 @@ async function processExportJob(downloadId, params, userId) {
             'descriptionGrade': 'a.DescriptionGrade',
             'cdq': 'a.Cdq',
             'cdqGrade': 'a.CdqGrade',
-            'buyBoxWin': `CASE WHEN a.SoldBy IN (${OWN_SELLERS.map(s => `'${s}'`).join(',')}) THEN 'Yes' WHEN a.SoldBy IS NULL AND a.BuyBoxes IS NOT NULL AND a.BuyBoxes != '[]' THEN (SELECT TOP 1 CASE WHEN JSON_VALUE(a.BuyBoxes, '$[0].isBuyBoxWinner') = 'true' AND JSON_VALUE(a.BuyBoxes, '$[0].seller') IN (${OWN_SELLERS.map(s => `'${s}'`).join(',')}) THEN 'Yes' ELSE 'No' END) ELSE 'No' END`,
-            'buyBoxStatus': 'a.BuyBoxStatus',
-            'buyBoxSellerId': 'a.BuyBoxSellerId',
-            'soldBy': `CASE WHEN a.SoldBy IS NOT NULL THEN a.SoldBy WHEN a.BuyBoxes IS NOT NULL AND a.BuyBoxes != '[]' THEN JSON_VALUE(a.BuyBoxes, '$[0].seller') ELSE '' END`,
+            'buyBoxWin': featuredOfferWinSql('a', {hasMerchantId: true}),
+            'buyBoxStatus': featuredOfferWinSql('a', {hasMerchantId: true}),
+            'buyBoxSellerId': 'a.FeaturedOfferMerchantId',
+            'soldBy': 'a.SoldBy',
             'soldBySec': 'a.SoldBySec',
             'allOffers': 'a.AllOffers',
             'buyBoxes': 'a.BuyBoxes',
@@ -645,6 +605,8 @@ async function processExportJob(downloadId, params, userId) {
             'sellerExternalId': 'a.SellerExternalId',
             'lastSyncSource': 'a.LastSyncSource',
             'lastLiveSyncAt': 'a.LastScrapedAt',
+            'lastScraperSyncAt': "CASE WHEN a.LastSyncSource='SCRAPER' THEN a.LastScrapedAt END",
+            'lastCatalogSyncAt': 'a.LastScrapedAt',
             'lastOctoparseSyncAt': 'a.LastScrapedAt',
             'lastScrapeStatus': 'a.LastScrapeStatus',
             'lastScrapeError': 'a.LastScrapeError',
@@ -675,7 +637,7 @@ async function processExportJob(downloadId, params, userId) {
             'bulletDetails': 'a.BulletDetails',
             'imageDetails': 'a.ImageDetails',
             'descriptionDetails': 'a.DescriptionDetails',
-            'buyBoxSellerId': 'a.BuyBoxSellerId',
+            'buyBoxSellerId': 'a.FeaturedOfferMerchantId',
             'allOffers': 'a.AllOffers',
             'buyBoxes': 'a.BuyBoxes',
         };
@@ -765,7 +727,7 @@ async function processExportJob(downloadId, params, userId) {
             // Build SELECT columns for history query
             const historySelectCols = historyMetrics.map(m => {
                 if (m.metricKey === 'BuyBoxStatus') {
-                    return `CASE WHEN ah.BuyBoxStatus = 1 THEN 'Yes' ELSE 'No' END as [${m.name}]`;
+                    return `CASE ah.BuyBoxStatus WHEN 1 THEN 'Yes' WHEN 0 THEN 'No' ELSE 'Unknown' END as [${m.name}]`;
                 }
                 return `ah.[${m.metricKey}] as [${m.name}]`;
             }).join(',\n                  ');
@@ -788,10 +750,10 @@ async function processExportJob(downloadId, params, userId) {
             let fromClause = 'FROM Asins a LEFT JOIN Sellers s ON a.SellerId = s.Id';
             if (fields.includes('totalOrders')) {
                 fromClause += ` LEFT JOIN (
-                    SELECT Asin, SUM(ISNULL(Orders, 0) + ISNULL(OrganicOrders, 0)) as totalOrders
+                    SELECT SellerId, Asin, SUM(ISNULL(Orders, 0) + ISNULL(OrganicOrders, 0)) as totalOrders
                     FROM AdsPerformance
-                    GROUP BY Asin
-                ) op ON a.AsinCode = op.Asin`;
+                    GROUP BY SellerId, Asin
+                ) op ON a.AsinCode = op.Asin AND a.SellerId = op.SellerId`;
             }
 
             // Map headers
@@ -799,8 +761,10 @@ async function processExportJob(downloadId, params, userId) {
                 headers.push(labelMapping[f] || f);
             });
 
+            const offerIdentity = fields.includes('buyBoxes')
+                ? ', a.FeaturedOfferMerchantId AS exportMerchantId, a.SoldBy AS exportSoldBy, s.Marketplace AS exportMarketplace' : '';
             selectQuery = `
-                SELECT ${selectColumns}, s.Name as sellerName
+                SELECT ${selectColumns}, s.Name as sellerName${offerIdentity}
                 ${fromClause}
                 ${whereClause}
                 ORDER BY a.AsinCode ASC
@@ -855,7 +819,9 @@ async function processExportJob(downloadId, params, userId) {
 
                 if (field === 'brand' || field === 'Brand') {
                     value = row.sellerName || row.SellerName || row.brand || row.Brand || '';
-                } else                 if (field === 'buyBoxWin' || field === 'hasAplus' || field === 'priceDispute') {
+                } else if ((field === 'buyBoxWin' || field === 'buyBoxStatus') && value == null) {
+                    value = 'Unknown';
+                } else if (field === 'buyBoxWin' || field === 'buyBoxStatus' || field === 'hasAplus' || field === 'priceDispute') {
                     value = (value === 1 || value === true || value === 'true' || value === 'Yes') ? 'Yes' : 'No';
                 } else if (field === 'availabilityStatus') {
                     value = value || 'Available';
@@ -872,7 +838,7 @@ async function processExportJob(downloadId, params, userId) {
                 } else if (field === 'buyBoxes' || field === 'BuyBoxes') {
                     try {
                         const parsed = typeof value === 'string' ? JSON.parse(value || '[]') : (value || []);
-                        value = Array.isArray(parsed) ? parsed.map(b => `${b.seller || 'N/A'}: ₹${b.priceAmount || 0}${b.isBuyBoxWinner ? ' (Winner)' : ''}`).join(' | ') : '';
+                        value = formatBuyBoxes(parsed, {merchantId: row.exportMerchantId, soldBy: row.exportSoldBy, marketplace: row.exportMarketplace});
                     } catch { value = ''; }
                 } else if (field === 'allOffers' || field === 'AllOffers') {
                     try {
