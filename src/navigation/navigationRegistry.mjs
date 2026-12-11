@@ -38,6 +38,11 @@ const policies={
       "keywords_view"
     ]
   },
+  "/amazon-creators-top-sellers": {
+    "all": [
+      "asinmanager_view"
+    ]
+  },
   "/ads-manager": {
     "all": [
       "adsreport_view"
@@ -377,6 +382,14 @@ export const NAVIGATION_ITEMS=Object.freeze([
     "label": "Keyword Research",
     "path": "/keyword-research",
     "icon": "Search",
+    "section": "catalog",
+    "aliases": []
+  },
+  {
+    "key": "amazon-creators-top-sellers",
+    "label": "Amazon Creators Top Sellers",
+    "path": "/amazon-creators-top-sellers",
+    "icon": "Store",
     "section": "catalog",
     "aliases": []
   },
