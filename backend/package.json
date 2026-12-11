@@ -40,7 +40,7 @@
     "multer": "^2.5.0",
     "node-cron": "^4.6.0",
     "node-fetch": "^3.3.2",
-    "nodemailer": "^10.2.1",
+    "nodemailer": "^10.6.3",
     "openai": "^7.43.0",
     "p-limit": "^7.3.3",
     "playwright": "^1.65.1",
