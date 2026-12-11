@@ -95,6 +95,7 @@ const TeamManagementPage = lazy(() => import('./pages/TeamManagementPage'));
 const WebhookSettingsPage = lazy(() => import('./pages/WebhookSettingsPage'));
 const SetupWizardPage = lazy(() => import('./pages/SetupWizardPage'));
 const KeywordResearchPage = lazy(() => import('./pages/keywords/KeywordResearchPage'));
+const AmazonCreatorsTopSellers = lazy(() => import('./pages/AmazonCreatorsTopSellers'));
 // const AIChatPage = lazy(() => import('./pages/AIChatPage')); // Disabled: RetailOps AI
 
 // Layout wrapper — flex row: Sidebar takes its own width, content fills the rest
@@ -183,6 +184,7 @@ function AppRoutes() {
                   <Route path="/ads-report" element={<Navigate to="/ads-manager" replace />} />
                   <Route path="/asin-tracker" element={<ProtectedRoute permission="asinmanager_view"><AsinManagerPage /></ProtectedRoute>} />
                   <Route path="/keyword-research" element={<ProtectedRoute><KeywordResearchPage /></ProtectedRoute>} />
+                  <Route path="/amazon-creators-top-sellers" element={<ProtectedRoute><AmazonCreatorsTopSellers /></ProtectedRoute>} />
                   <Route path="/ads-manager" element={<ProtectedRoute permission="adsreport_view"><AdsIntelligencePage /></ProtectedRoute>} />
                   <Route path="/gms-tracker" element={<ProtectedRoute permission="gms_tracker_view"><GmsTrackerPage /></ProtectedRoute>} />
                   <Route path="/profit-loss" element={<ProtectedRoute permission="pnlreport_view"><ProfitLossPage /></ProtectedRoute>} />

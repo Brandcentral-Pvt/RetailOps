@@ -161,6 +161,16 @@ export function useNavigationItems() {
                     section: 'catalog',
                 }
             ),
+            guard(
+                isAdmin || isGlobalUser || isBrandManager || hasPermission('asinmanager_view'),
+                {
+                    key: 'amazon-creators-top-sellers',
+                    label: 'Amazon Creators Top Sellers',
+                    path: '/amazon-creators-top-sellers',
+                    icon: Store,
+                    section: 'catalog',
+                }
+            ),
         ]);
 
         // SECTION: AUTOMATION & TASKS
