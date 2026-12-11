@@ -1,10 +1,6 @@
 const OpenAI = require('openai');
 
-<<<<<<< HEAD
-const DEFAULT_MODEL = 'minimaxai/minimax-m3.1-flash';
-=======
 const DEFAULT_MODEL = 'moonshotai/kimi-k3.1-pro';
->>>>>>> refs/remotes/origin/main
 const DEFAULT_BASE_URL = 'https://integrate.api.nvidia.com/v1';
 const DEFAULT_TIMEOUT_MS = 60_000;
 const MAX_MAX_TOKENS = 16_384;

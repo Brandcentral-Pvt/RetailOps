@@ -146,11 +146,7 @@ Rules:
             content = await nvidiaAiService.chat([
                 { role: 'system', content: systemPrompt },
                 { role: 'user', content: userPrompt },
-<<<<<<< HEAD
-            ], { model: 'minimaxai/minimax-m3.1-flash', temperature: 0.3, json: true });
-=======
             ], { model: 'moonshotai/kimi-k3.1-pro', temperature: 0.3, json: true });
->>>>>>> refs/remotes/origin/main
         } catch (error) {
             console.error('[KW Analysis] AI inference failed, using fallback analysis:', error.message);
             return this._fallbackAnalysis(seedKeyword, products);

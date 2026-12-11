@@ -1,31 +1,4 @@
-<<<<<<< HEAD
-/**
- * Authorized sellers list for BuyBox winning status.
- * Includes common spelling variations and substrings for robust matching.
- */
-const OWN_SELLERS = [
-    'Cocoblu Retail',
-    'Cocblu Retail',
-    'Cocoblu',
-    'Cocblu',
-    'Cocoblu Retail Private Limited',
-    'Cocblu Retail Private Limited',
-    'Cocoblu Retail India',
-    'Cocblu Retail India',
-    'Cocoblu India',
-    'Clicktech Retail Private Ltd',
-    'Clicktech Retail',
-    'Clicktech India',
-    'RetailEZ Pvt Ltd',
-    'RetailEZ Private Limited',
-    'RetailEZ India',
-    'ETrade Pvt Ltd',
-    'ETrade Private Limited',
-    'ETrade Online'
-];
-=======
 'use strict';
->>>>>>> refs/remotes/origin/main
 
 // Operational catalog ownership. Task recovery has its own dated, seller-scoped evidence rules.
 const VENDORS = Object.freeze({
