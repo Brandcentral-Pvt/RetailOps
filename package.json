@@ -35,7 +35,7 @@
     "@types/dompurify": "^3.2.0",
     "@untitledui/icons": "^0.0.23",
     "@vercel/analytics": "^2.0.1",
-    "@visactor/react-vchart": "^2.1.7",
+    "@visactor/react-vchart": "^2.2.2",
     "@visactor/vchart": "^2.1.7",
     "antd": "^6.7.2",
     "apexcharts": "^8.9.1",
