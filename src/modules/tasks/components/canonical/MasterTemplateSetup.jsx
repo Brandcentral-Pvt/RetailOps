@@ -11,7 +11,7 @@ export default function MasterTemplateSetup({onClose}){
  const active=useRef(true),lock=useRef(false);
  const allowNavigation=useUnsavedTemplate(Boolean(pending),Boolean(pending));
  useEffect(()=>{active.current=true;return()=>{active.current=false;};},[]);
- useEffect(()=>{let live=true;const controller=new AbortController();setBusy(true);setPreview(null);setError('');
+ useEffect(()=>{let live=true;const controller=new AbortController();
   tasksApi.masterTemplatePreview({signal:controller.signal}).then(r=>{if(live)setPreview(r.data);}).catch(e=>{if(live&&!controller.signal.aborted){setError(e.message);if(isAccessLoss(e))setDenied(true);}}).finally(()=>{if(live)setBusy(false);});
   return()=>{live=false;controller.abort();};
  },[attempt]);
@@ -32,7 +32,7 @@ export default function MasterTemplateSetup({onClose}){
  return <section data-testid="master-template-setup" className="r19-stack">
   <div className="cts-breadcrumb"><Button variant="ghost" disabled={busy||Boolean(pending)} onClick={onClose}><ArrowLeft size={15}/>Saved templates</Button></div>
   <SectionHeader title={result?'Templates saved':'Prepare all 14 templates'}>Use the reviewed Daily Operations Master sheet. No need to enter each activity or upload the file again.</SectionHeader>
-  {error&&<Notice title={pending?'Save not confirmed':'Could not prepare templates'} tone="error" action={pending?<Button variant="outline" disabled={busy} onClick={prepare}>Retry the same save</Button>:<Button variant="outline" disabled={busy} onClick={()=>setAttempt(v=>v+1)}><RefreshCw size={14}/>Try again</Button>}>{error}</Notice>}
+  {error&&<Notice title={pending?'Save not confirmed':'Could not prepare templates'} tone="error" action={pending?<Button variant="outline" disabled={busy} onClick={prepare}>Retry the same save</Button>:<Button variant="outline" disabled={busy} onClick={()=>{setBusy(true);setPreview(null);setError('');setAttempt(v=>v+1);}}><RefreshCw size={14}/>Try again</Button>}>{error}</Notice>}
   {result?<><Notice title={result.createdCount+' created, '+result.unchangedCount+' already saved'} tone="success">Saved in the database. Existing tasks and versions have not been changed. These templates need work settings and approval before assignment.</Notice>
    {result.profiles.map(p=><div key={p.profileKey} className="cts-import-result"><CheckCircle2 size={19}/><div><h3>{profileName(p)}</h3><p>{p.activityCount} saved activities · {p.sourceRowCount} sheet rows{p.editedSinceImport?' · Existing edits kept':''}</p></div><Button variant="outline" onClick={()=>allowNavigation(()=>navigate(canonicalLocation(p.templateId,p.versionId)))}>Open template</Button></div>)}
    <Button variant="outline" onClick={onClose}>Back to saved templates</Button></>:preview?<><div className="cts-summary"><div className="cts-summary-item"><strong>{preview.summary.profileCount}</strong><span>templates</span></div><div className="cts-summary-item"><strong>{preview.summary.activityCount}</strong><span>activities</span></div><div className="cts-summary-item"><strong>{preview.summary.rowCount}</strong><span>sheet rows</span></div></div>

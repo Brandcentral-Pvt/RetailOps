@@ -75,44 +75,47 @@ function Dashboard({view,mode,onDenied,sellerId,clearSeller,initialTab}){
  const [filters,setFilters]=useState(()=>initial(view)),[search,setSearch]=useState(''),[tab,setTab]=useState(initialTab||(view==='reports'?'summary':'workload'));
  const [openedTask,setOpenedTask]=useState(null),[createOpen,setCreateOpen]=useState(false),[createdTask,setCreatedTask]=useState(null),[availabilityOpen,setAvailabilityOpen]=useState(false);
  const openTask=(event,id)=>{if(event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;event.preventDefault();setOpenedTask(id);};
- const [stored,setStored]=useState(null),[error,setError]=useState(null),[loading,setLoading]=useState(true),[exporting,setExporting]=useState(false),[exportError,setExportError]=useState('');
+ const [stored,setStored]=useState(null),[error,setError]=useState(null),[loading,setLoading]=useState(true),[exportState,setExportState]=useState(null);
  const sequence=useRef(0),controller=useRef(null),exportController=useRef(null);
  // Fetch expensive follow-up and verification projections only on demand.
  const section=tab==='queue'?'queue':tab==='diagnostics'?'verification':'workload';
  const commonKey=JSON.stringify([mode,sellerId,filters]);
  const key=JSON.stringify([commonKey,section]);
+ if(exportState&&exportState.key!==key)setExportState(null);
+ const exporting=exportState?.key===key&&exportState.busy,exportError=exportState?.key===key?exportState.error:'';
  const current=stored?.commonKey===commonKey?stored.data:null;
  const panelCurrent=stored?.key===key?stored.data:null;
  const requestError=error?.key===key?error.message:null;
  const busy=loading||(!current&&!requestError);
- const refresh=useCallback(async()=>{
-  const n=++sequence.current;controller.current?.abort();const c=new AbortController();controller.current=c;setLoading(true);setError(null);
-  try{
-   const r=await tasksApi.r14Overview({mode,...filters,section,...(sellerId?{sellerId}:{})},{signal:c.signal});
+ const load=useCallback(()=>{
+  const n=++sequence.current;controller.current?.abort();const c=new AbortController();controller.current=c;
+  return tasksApi.r14Overview({mode,...filters,section,...(sellerId?{sellerId}:{})},{signal:c.signal}).then(r=>{
    if(n!==sequence.current||c.signal.aborted)return;
    const d=r.data;
    if(d?.mode!==mode||!Array.isArray(d.rows)||!Array.isArray(d.profiles)||!d.pagination||
       (d.section&&d.section!==section&&d.section!=='all')||
       (section==='queue'&&(!Array.isArray(d.actions)||!d.actionPagination))||
       (section==='verification'&&!Array.isArray(d.verification)))throw Error('Task source returned an invalid scoped overview.');
-   setStored({key,commonKey,data:d});
-  }catch(e){
+   setStored({key,commonKey,data:d});setError(null);
+  }).catch(e=>{
    if(n!==sequence.current||c.signal.aborted)return;
    setStored(null);setError({key,message:e.message||'Current task data unavailable.'});
    if(revoked(e))onDenied();
-  }finally{
+  }).finally(()=>{
    if(controller.current===c)controller.current=null;
    if(n===sequence.current&&!c.signal.aborted)setLoading(false);
-  }
+  });
  },[mode,filters,key,commonKey,section,onDenied,sellerId]);
+ const refresh=useCallback(()=>{setLoading(true);setError(null);return load();},[load]);
+ const cancel=useCallback(()=>{sequence.current++;controller.current?.abort();controller.current=null;exportController.current?.abort();},[]);
  useEffect(()=>{
-  setExportError('');setExporting(false);void refresh();
+  void load();
   // Polling cannot abort and replace an in-flight read.
-  const visible=()=>{if(document.visibilityState==='visible'&&!controller.current)void refresh();};
+  const visible=()=>{if(document.visibilityState==='visible'&&!controller.current)void load();};
   document.addEventListener('visibilitychange',visible);
   const timer=setInterval(visible,90000);
-  return()=>{sequence.current++;controller.current?.abort();controller.current=null;exportController.current?.abort();document.removeEventListener('visibilitychange',visible);clearInterval(timer);};
- },[refresh]);
+  return()=>{cancel();document.removeEventListener('visibilitychange',visible);clearInterval(timer);};
+ },[load,cancel]);
  useEffect(()=>{
   const timer=setTimeout(()=>{const value=search.trim();setFilters(old=>old.search===value?old:{...old,search:value,page:1,actionPage:1});},250);
   return()=>clearTimeout(timer);
@@ -122,10 +125,10 @@ function Dashboard({view,mode,onDenied,sellerId,clearSeller,initialTab}){
  const reset=()=>{setSearch('');setFilters(initial(view));if(sellerId)clearSeller();};
  const exportWorkload=async()=>{
   if(exporting||!current||busy||search.trim()!==filters.search)return;
-  const c=new AbortController();exportController.current=c;setExportError('');setExporting(true);
+  const c=new AbortController();exportController.current=c;setExportState({key,busy:true,error:''});
   try{const r=await tasksApi.r14Export({mode,...filters,...(sellerId?{sellerId}:{})},{signal:c.signal});if(!c.signal.aborted)exportFile(r.data);}
-  catch(e){if(!c.signal.aborted){if(revoked(e)){setStored(null);onDenied();}else setExportError(e.message||'Export unavailable.');}}
-  finally{if(!c.signal.aborted)setExporting(false);}
+  catch(e){if(!c.signal.aborted){if(revoked(e)){setStored(null);onDenied();}else setExportState({key,busy:false,error:e.message||'Export unavailable.'});}}
+  finally{if(!c.signal.aborted)setExportState(old=>old?.key===key?{...old,busy:false}:old);}
  };
  const profiles=stored?.data?.profiles||[],counts=current?.counts||{},queue=panelCurrent?.actionCounts||{};
  const filtersActive=Boolean(sellerId)||filters.profile!=='ALL'||filters.bucket!==initial(view).bucket||filters.queue!=='ALL'||search.trim()!=='';
@@ -212,14 +215,17 @@ export default function CleanTaskOperations({view}){
  const [params,setParams]=useSearchParams();
  const sellerValues=params.getAll('sellerId'),sellerId=sellerValues.length===1&&/^[A-Za-z0-9_-]{1,50}$/.test(sellerValues[0])&&!/^(all|none)$/i.test(sellerValues[0])?sellerValues[0]:null;
  const clearSeller=()=>{const next=new URLSearchParams(params);next.delete('sellerId');setParams(next,{replace:true});};
- const {user,hasPermission}=useAuth(),[attempt,setAttempt]=useState(0),[state,setState]=useState({kind:'loading'});
- const deny=useCallback(()=>setState({kind:'denied'}),[]);
+ const {user,hasPermission}=useAuth(),[attempt,setAttempt]=useState(0),[result,setResult]=useState(null);
+ const allowed=hasPermission('tasks_view'),actorId=user?.Id||user?.id||user?._id||'';
+ const accessKey=JSON.stringify([actorId,allowed,attempt]);
+ const state=!allowed?{kind:'denied'}:result?.key===accessKey?result:{kind:'loading'};
+ const deny=useCallback(()=>setResult({key:accessKey,kind:'denied'}),[accessKey]);
  useEffect(()=>{
-  let live=true;const c=new AbortController();setState({kind:'loading'});
-  if(!hasPermission('tasks_view')){setState({kind:'denied'});return()=>c.abort();}
-  tasksApi.r14Status({signal:c.signal}).then(r=>{if(!live)return;if(typeof r.data?.enabled!=='boolean')throw Error('Task workspace status could not be verified.');setState({kind:r.data.enabled?'ready':'disabled',data:r.data});}).catch(e=>{if(live&&!c.signal.aborted)setState({kind:revoked(e)?'denied':'error',message:e.message});});
+  let live=true;const c=new AbortController();
+  if(!allowed)return()=>c.abort();
+  tasksApi.r14Status({signal:c.signal}).then(r=>{if(!live)return;if(typeof r.data?.enabled!=='boolean')throw Error('Task workspace status could not be verified.');setResult({key:accessKey,kind:r.data.enabled?'ready':'disabled',data:r.data});}).catch(e=>{if(live&&!c.signal.aborted)setResult({key:accessKey,kind:revoked(e)?'denied':'error',message:e.message});});
   return()=>{live=false;c.abort();};
- },[attempt,user?.Id,user?.id,user?._id]); // clean layout remounts on any principal/grant/portfolio change
+ },[accessKey,allowed]); // The clean layout remounts on principal/grant/portfolio changes.
  if(sellerValues.length&&!sellerId)return <Alert type="warning" showIcon message="Cannot open seller tasks" description="Select a valid single seller before loading tasks." action={<Button onClick={clearSeller}>Clear seller filter</Button>}/>;
  if(state.kind==='loading')return <div className="r19-workspace"><Card><div role="status">Checking current task access…</div><Skeleton active paragraph={{rows:4}}/></Card></div>;
  if(state.kind!=='ready')return <div className="r19-workspace"><Alert type={state.kind==='disabled'?'warning':'error'} showIcon message={state.kind==='denied'?'Current operational access unavailable or revoked':state.kind==='disabled'?'Task workspace is unavailable':'Operational console unavailable'} description={state.message||(state.kind==='disabled'?'Task access is paused by the server configuration. Ask your deployment administrator to restore the Tasks workspace, then retry.':undefined)} action={<Button onClick={()=>setAttempt(x=>x+1)}>Retry</Button>}/></div>;

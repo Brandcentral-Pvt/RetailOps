@@ -1,5 +1,5 @@
 import React,{useEffect,useState} from 'react';
-import {Alert,Button,Card,Input,Spin,Table,Tag,Typography} from 'antd';
+import {Alert,Button,Card,Input,Spin,Tag,Typography} from 'antd';
 import {Link,useSearchParams} from 'react-router-dom';
 import {useAuth} from '../../../contexts/AuthContext';
 import tasksApi from '../services/tasksApi';
@@ -7,15 +7,26 @@ import {TaskTable} from '../components/TaskWorkspaceUi';
 import {cleanTasksWorkspace} from '../utils/cleanWorkspace';
 export function useLegacyCutover(){
  const {user}=useAuth(),id=user?.Id||user?.id||user?._id||'';
- const [result,setResult]=useState({id:'',loading:true}),[retry,setRetry]=useState(0);
- useEffect(()=>{let active=true;const c=new AbortController();
- const load=()=>tasksApi.r15Status({signal:c.signal}).then(r=>{if(active){const mode=r.data?.mode;if(!['COMPATIBLE','PAUSED','ARCHIVED'].includes(mode))throw Error('Cutover state is not confirmed.');setResult({id,mode,loading:false});}}).catch(e=>{if(active&&!c.signal.aborted)setResult({id,loading:false,error:e.message});});
- setResult({id,loading:true});void load();
+ const [result,setResult]=useState(null),[retry,setRetry]=useState(0);
+ const key=JSON.stringify([id,retry]);
+ useEffect(()=>{let active=true,current=null;
+ const load=()=>{
+  if(current)return;
+  const c=new AbortController();current=c;
+  return tasksApi.r15Status({signal:c.signal}).then(r=>{
+   if(!active||c.signal.aborted)return;
+   const mode=r.data?.mode;
+   if(!['COMPATIBLE','PAUSED','ARCHIVED'].includes(mode))throw Error('Cutover state is not confirmed.');
+   setResult({key,mode,loading:false});
+  }).catch(e=>{if(active&&!c.signal.aborted)setResult({key,loading:false,error:e.message});})
+   .finally(()=>{if(current===c)current=null;});
+ };
+ void load();
  const visible=()=>{if(document.visibilityState==='visible')void load();};
- document.addEventListener('visibilitychange',visible);const timer=setInterval(visible,60000);
- return()=>{active=false;c.abort();document.removeEventListener('visibilitychange',visible);clearInterval(timer);};
- },[id,retry]);
- return {...(result.id===id?result:{loading:true}),retry:()=>setRetry(v=>v+1)};
+ document.addEventListener('visibilitychange',visible);window.addEventListener('online',visible);const timer=setInterval(visible,60000);
+ return()=>{active=false;current?.abort();document.removeEventListener('visibilitychange',visible);window.removeEventListener('online',visible);clearInterval(timer);};
+ },[key]);
+ return {...(result?.key===key?result:{loading:true}),retry:()=>setRetry(v=>v+1)};
 }
 export function RetainedTemplateBoundary({children}){
  const state=useLegacyCutover();
@@ -27,11 +38,26 @@ export function RetainedTemplateBoundary({children}){
 export default function LegacyArchivePage(){
  const {user}=useAuth(),identity=user?.Id||user?.id||user?._id||'';
  const [params,setParams]=useSearchParams(),taskId=params.get('task')||params.get('id')||null;
- const [search,setSearch]=useState(''),[draft,setDraft]=useState(''),[page,setPage]=useState(1),[limit,setLimit]=useState(25),[data,setData]=useState(null),[error,setError]=useState(''),[attempt,setAttempt]=useState(0);
- useEffect(()=>{let active=true;const c=new AbortController();setData(null);setError('');
- tasksApi.r15Archive(taskId?{taskId}:{page,limit,search},{signal:c.signal}).then(r=>{if(active)setData(r.data);}).catch(e=>{if(active&&!c.signal.aborted){setData(null);setError(e.message);}});
- return()=>{active=false;c.abort();};
- },[identity,taskId,page,limit,search,attempt]);
+ const [search,setSearch]=useState(''),[draft,setDraft]=useState(''),[page,setPage]=useState(1),[limit,setLimit]=useState(25),[result,setResult]=useState(null),[attempt,setAttempt]=useState(0);
+ const key=JSON.stringify([identity,taskId,page,limit,search,attempt]);
+ const data=result?.key===key?result.data:null,error=result?.key===key?result.error:'';
+ useEffect(()=>{let active=true,current=null;
+ const load=()=>{
+  if(current)return;
+  const c=new AbortController();current=c;
+  return tasksApi.r15Archive(taskId?{taskId}:{page,limit,search},{signal:c.signal}).then(r=>{
+   if(!active||c.signal.aborted)return;
+   if(r.data?.readOnly!==true||!Array.isArray(r.data.rows)||!r.data.pagination||
+      (taskId&&(!Array.isArray(r.data.evidence)||!Array.isArray(r.data.reviews)||r.data.rows.some(row=>row.id!==taskId))))throw Error('The server did not confirm the requested historical records.');
+   setResult({key,data:r.data});
+  }).catch(e=>{if(active&&!c.signal.aborted)setResult({key,error:e.message});})
+   .finally(()=>{if(current===c)current=null;});
+ };
+ void load();
+ const visible=()=>{if(document.visibilityState==='visible')void load();};
+ document.addEventListener('visibilitychange',visible);window.addEventListener('online',visible);const timer=setInterval(visible,60000);
+ return()=>{active=false;current?.abort();document.removeEventListener('visibilitychange',visible);window.removeEventListener('online',visible);clearInterval(timer);};
+ },[key,taskId,page,limit,search]);
  const show=id=>{setPage(1);setParams(id?{task:id}:{});};
  return <Card title="Historical task archive" extra={<Link to="/tasks/my-day">Back to Tasks</Link>} style={{margin:cleanTasksWorkspace?10:16}} data-testid="historical-task-archive">
  <Alert type="info" showIcon message="Read-only PEMS history" description="The archive retains original task identifiers, recorded states, evidence metadata and review decisions. Canonical active work stays in its specialist workspace. Historical attachment contents remain subject to their existing authorized retrieval procedures."/>

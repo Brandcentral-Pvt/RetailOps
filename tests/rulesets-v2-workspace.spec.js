@@ -339,9 +339,17 @@ test('managers can identify reused tasks that need their employee or supervisor 
   await expect(changes.locator('summary')).toHaveText('Seller assignments to review (2)');
   await changes.locator('summary').click();
   await expect(changes).toContainText('Their matching items are already attached to the tasks listed below.');
-  await expect(changes.getByText(/Task existing-task-123/)).toHaveText('Delhi Retail · Task existing-task-123 · 2 matches need review');
-  await expect(changes.getByText(/Task existing-task-456/)).toHaveText('Mumbai Retail · Task existing-task-456 · 1 match needs review');
+  await expect(changes.getByRole('listitem').filter({has:page.getByRole('button',{name:'Open task existing-task-123',exact:true})})).toHaveText('Delhi Retail · Task existing-task-123 · 2 matches need review');
+  await expect(changes.getByRole('listitem').filter({has:page.getByRole('button',{name:'Open task existing-task-456',exact:true})})).toHaveText('Mumbai Retail · Task existing-task-456 · 1 match needs review');
   expect(state.calls.filter(call=>call.method!=='GET')).toEqual([]);
+  let requestedMode;
+  await page.route('**/api/tasks-workspace/detail/tasks/existing-task-123?*',route=>{
+    requestedMode=new URL(route.request().url()).searchParams.get('mode');
+    return route.fulfill({status:403,json:{success:false,error:'Current task access denied'}});
+  });
+  await changes.getByRole('button',{name:'Open task existing-task-123',exact:true}).click();
+  await expect(page.getByText('You no longer have access to this task.',{exact:true})).toBeVisible();
+  expect(requestedMode).toBe('management');
 });
 
 test('seller multiselect searches, pages, selects and removes with the keyboard',async({page})=>{

@@ -27,7 +27,7 @@ const reviewed = new Set([
  'components/canonical/canonicalStudio.css','components/taskDetailContext.js','components/workflowApiContext.js','components/taskWorkRenderers.jsx',
  ...['aspR7','coordinationR8','dfR9','managementR4','oosR6','r5BuyBox','recurringTasks'].map(name=>'pages/'+name+'.css'),
  'taskWorkspaceR19.css','services/workspaceTransport.mjs',
- 'hooks/templateNavigationGuard.js','hooks/useUnsavedTemplate.js',
+ 'hooks/templateNavigationGuard.js','hooks/useUnsavedTemplate.js','hooks/useSpecialistTasks.js',
  'constants/index.js','constants/workflowStatuses.js',
  ...['canonicalStudio','cleanWorkspace','exportUtils','rbac','taskHealth','taskNavigation','templateNavigation','templateValidation'].map(name=>'utils/'+name+'.js'),
  ...['r4WorkflowStarter','simpleTemplateSettings','retiredNavigation','taskActivityAreas','workflowWorkspace','workflowDemoCatalog','workflowDemoFixtures','workflowDemoData','workflowDemoApi'].map(name=>'utils/'+name+'.mjs')

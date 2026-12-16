@@ -187,13 +187,24 @@ suite('R12 source-backed performance and Top ASIN monitoring on disposable SQL S
    await expect(decide(task,captured.snapshotId,[decisionFor(historical.rows[0])])).rejects.toHaveProperty('status',409);
  });
  async function generatedMonitoring(context){
-   const {executor,taskId,now}=context;
+   const {executor,taskId,now,rows}=context;
+   // This scheduler uses actual UserSellers memberships. The fixture worker
+   // owns both active Amazon sellers, unlike the earlier manually scoped task.
+   const assigned=(await rows('SELECT SellerId FROM dbo.PemsTaskBrands WHERE TaskInstanceId=@id ORDER BY SellerId',{id:taskId})).map(row=>row.SellerId);
+   expect(assigned).toEqual(['s1','s2']);
    const {exerciseGeneratedLifecycle}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
    const result=await exerciseGeneratedLifecycle(context,async({write,round})=>{
     const captured=await write('capture',{period});
     const view=await executor.workspace({actorId:'worker',taskId,limit:25});
     expect(view.rows.length).toBeGreaterThan(0);
-    expect(view.rows.every(x=>x.data.sellerId==='s1')).toBe(true);
+    expect([...new Set(view.rows.map(x=>x.data.sellerId))].sort()).toEqual(assigned);
+    await expect(executor.workspace({actorId:'worker',taskId,sellerId:'ajio'})).rejects.toHaveProperty('status',403);
+    if(round===1){
+     // Revoking any seller in a grouped task must revoke its entire detail.
+     await query("DELETE dbo.UserSellers WHERE UserId='worker' AND SellerId='s2'");
+     try{await expect(executor.workspace({actorId:'worker',taskId})).rejects.toHaveProperty('status',403);}
+     finally{await query("INSERT dbo.UserSellers VALUES('worker','s2')");}
+    }
     await write('decide',{snapshotId:captured.snapshotId,decisions:view.rows.map(row=>{
      const decision=decisionFor(row);
      return {...decision,note:'Reviewed generated task source evidence, pass '+round,...(decision.dueAtUtc&&{dueAtUtc:new Date(now().getTime()+180*60000).toISOString()})};
