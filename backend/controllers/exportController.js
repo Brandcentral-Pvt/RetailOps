@@ -6,7 +6,7 @@ const path = require('path');
 const SocketService = require('../services/socketService');
 const { buildInClause } = require('../utils/sqlHelpers');
 const { resolveAccessProfile } = require('../services/accessProfileService');
-const { exportWindow, unambiguousSellerSql } = require('../utils/gmsPhase1');
+const { exportWindow } = require('../utils/gmsPhase1');
 const sellerSecurity = require('../services/sellerSecurity');
 const { filterSpec, queryFacts, historyWindow } = require('../services/gmsAnalyticsService');
 const { buildCompleteExport,buildDailyExport } = require('../services/gmsCompleteExport');
@@ -145,6 +145,34 @@ const FIELD_CATEGORIES = [...new Set(ALL_ASIN_FIELDS.map(f => f.category))];
  * Start an export job (background processing)
  * POST /api/export/start
  */
+// Store an immutable admission scope with each new catalog export. Recheck
+// the snapshot before background reads and downloads so revoked access cannot
+// be recovered from a previously generated file.
+const catalogAccess = require('../services/asinCatalogAccess');
+async function catalogExportScope(pool, user, params) {
+    const { strictScope } = require('../services/adsCanonicalScope');
+    if (!sellerSecurity.has(user, 'asinmanager_export')) throw sellerSecurity.deny('Catalog export permission required.');
+    const sellerIds = params.sellerIds ?? [];
+    if (!Array.isArray(sellerIds) || (params.allSellers && sellerIds.length)) throw sellerSecurity.invalid('Invalid seller export selection.');
+    const scope = strictScope(user, sellerIds.length ? sellerIds : undefined);
+    const marketplace = params.marketplace;
+    if (marketplace && (typeof marketplace !== 'string' || !Object.hasOwn(sellerSecurity.MARKETPLACES,sellerSecurity.market(marketplace)))) throw sellerSecurity.invalid('Unsupported marketplace.');
+    const request = pool.request();
+    let where = sellerSecurity.bindScope(request, sql, user, { marketplace: marketplace ? sellerSecurity.market(marketplace) : null }, 's');
+    if (scope.requested.length) {
+        request.input('requested', sql.NVarChar(sql.MAX), JSON.stringify(scope.requested));
+        where += ' AND s.Id IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@requested))';
+    }
+    const rows = (await request.query(`SELECT s.Id, s.Marketplace FROM dbo.Sellers s ${where} ORDER BY s.Id`)).recordset;
+    if (scope.requested.some(id => !rows.some(r => r.Id === id))) throw sellerSecurity.deny('A requested seller is outside the export scope.');
+    if (params.asinIds !== undefined) {
+        const ids = catalogAccess.idsOf(params.asinIds);
+        const selected = (await pool.request().input('ids',sql.NVarChar(sql.MAX),JSON.stringify(ids))
+            .query('SELECT Id,SellerId FROM dbo.Asins WHERE Id IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@ids))')).recordset;
+        if (selected.length !== ids.length || selected.some(row => !rows.some(s => s.Id === row.SellerId))) throw sellerSecurity.deny('A requested ASIN is outside the export scope.');
+    }
+    return JSON.stringify(rows.map(r => [r.Id, sellerSecurity.market(r.Marketplace)]));
+}
 exports.startExport = async (req, res) => {
     try {
         const {
@@ -162,6 +190,8 @@ exports.startExport = async (req, res) => {
         const userId = (req.user?._id || req.user?.id || '').toString();
         const pool = await getPool();
 
+        if (!["csv","xlsx"].includes(format)) throw sellerSecurity.invalid("Unsupported export format.");
+        const params = { ...req.body, catalogScope: await catalogExportScope(pool, req.user, req.body) };
         // Create download record
         const downloadId = generateId();
         const now = new Date();
@@ -177,7 +207,7 @@ exports.startExport = async (req, res) => {
             .input('filePath', sql.NVarChar, filePath)
             .input('format', sql.NVarChar, format)
             .input('status', sql.NVarChar, 'processing')
-            .input('params', sql.NVarChar, JSON.stringify(req.body))
+            .input('params', sql.NVarChar, JSON.stringify(params))
             .query(`
                 INSERT INTO Downloads (Id, UserId, FileName, FilePath, Format, Status, Params, CreatedAt)
                 VALUES (@id, @userId, @fileName, @filePath, @format, @status, @params, dbo.GetEnvDate())
@@ -192,13 +222,13 @@ exports.startExport = async (req, res) => {
         });
 
         // Process export in background
-        processExportJob(downloadId, req.body, userId).catch(err => {
+        processExportJob(downloadId, params, userId).catch(err => {
             console.error(`Export job ${downloadId} failed:`, err.message);
         });
 
     } catch (error) {
         console.error('Start Export Error:', error);
-        res.status(500).json({ success: false, error: error.message });
+        sellerSecurity.sendError(res, error);
     }
 };
 
@@ -220,7 +250,7 @@ async function processExportJob(downloadId, params, userId) {
                 WHERE U.Id=@userId AND U.IsActive=1`);
         if (!userResult.recordset[0]) throw new Error('Export access is no longer available.');
         const user = await resolveAccessProfile(userResult.recordset[0], pool);
-        if (!sellerSecurity.has(user, 'asinmanager_export')) throw new Error('Export permission is no longer available.');
+        if (params.catalogScope !== await catalogExportScope(pool, user, params)) throw sellerSecurity.deny('Catalog export scope changed. Generate a new export.');
 
         console.log(`📦 [Export] Starting job ${downloadId} for user ${userId}`);
 
@@ -269,11 +299,9 @@ async function processExportJob(downloadId, params, userId) {
         } = params;
 
         const request = pool.request();
-        let whereClause = sellerSecurity.bindScope(request, sql, user, {}, 's');
-        if (sellerIds.length && (!allSellers || !sellerSecurity.globalUser(user))) {
-            const inClause = buildInClause(request, 'reqSeller', sellerIds);
-            whereClause += ` AND a.SellerId IN (${inClause})`;
-        }
+        let whereClause = 'WHERE 1=1' + catalogAccess.predicate(request, sql, user, {
+            seller: sellerIds.length ? sellerIds : undefined, marketplace: params.marketplace
+        });
 
         if (asinIds.length > 0) {
             const inClause = buildInClause(request, 'asinId', asinIds);
@@ -416,7 +444,7 @@ async function processExportJob(downloadId, params, userId) {
 
         // BUILD FIELD LIST - Map frontend field keys to actual SQL columns
         const gmsSum = column => `(SELECT SUM(ISNULL(g.[${column}], 0)) FROM GmsDailyPerformance g
-            WHERE g.Asin=a.AsinCode AND (g.SellerId=a.SellerId OR (g.SellerId IS NULL AND ${unambiguousSellerSql('a')})))`;
+            WHERE ${catalogAccess.ownedFact()})`;
         const sqlFieldMapping = {
             'asinCode': 'a.AsinCode',
             'parentAsin': 'a.ParentAsin',
@@ -1208,6 +1236,12 @@ exports.downloadFile = async (req, res) => {
             return res.status(410).json({ success: false, error: 'File has expired' });
         }
 
+        if (String(download.FileName).startsWith('asin_export_')) {
+            const params = typeof download.Params === 'string' ? JSON.parse(download.Params) : download.Params;
+            if (!params?.catalogScope || params.catalogScope !== await catalogExportScope(pool, req.user, params)) {
+                return res.status(403).json({ success: false, error: 'Catalog access changed. Generate a new export.' });
+            }
+        }
         // Never pick a partial/stale file with a substring-matching name.
         let filePath,selected,stat;
         const controller=new AbortController();
@@ -1247,7 +1281,7 @@ exports.downloadFile = async (req, res) => {
 
     } catch (error) {
         console.error('Download File Error:', error);
-        if(!res.headersSent&&!res.destroyed)res.status(500).json({ success: false, error: 'Unable to download this export. Please retry.' });
+        if(!res.headersSent&&!res.destroyed)sellerSecurity.sendError(res, error);
     }
 };
 

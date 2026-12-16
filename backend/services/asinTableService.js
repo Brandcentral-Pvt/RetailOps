@@ -1,4 +1,6 @@
 const { sql, getPool } = require('../database/db');
+const catalogAccess = require('./asinCatalogAccess');
+const security = require('./sellerSecurity');
 const { classifyFeaturedOffer } = require('../utils/buyBoxUtils');
 
 /**
@@ -11,13 +13,14 @@ class AsinTableService {
    */
   async getAsinTableData(filters = {}) {
     const { 
-      sellerId, search, category,
+      sellerId, search, category, user, marketplace,
       page = 1, limit = 50, 
       sortBy = 'CreatedAt', sortOrder = 'DESC' 
     } = filters;
     
     const pageNum = parseInt(page);
-    const limitNum = parseInt(limit);
+    const limitNum = Math.min(Number(limit), 500);
+    if (!Number.isInteger(Number(page)) || !Number.isInteger(Number(limit)) || pageNum < 1 || pageNum > 1000000 || limitNum < 1) throw security.invalid("Invalid catalog pagination.");
     const offset = (pageNum - 1) * limitNum;
 
     try {
@@ -25,6 +28,7 @@ class AsinTableService {
       let whereClause = "WHERE 1=1";
       const request = pool.request();
 
+      whereClause += catalogAccess.predicate(request, sql, user, { seller: sellerId, marketplace, column: "SellerId" });
       if (sellerId) {
         whereClause += " AND SellerId = @sellerId";
         request.input('sellerId', sql.VarChar, sellerId);
@@ -154,7 +158,7 @@ class AsinTableService {
       };
     } catch (error) {
       console.error('[AsinTableService] getAsinTableData error:', error);
-      return { data: [], pagination: { page: pageNum, limit: limitNum, total: 0, totalPages: 0 } };
+      throw error;
     }
   }
 
