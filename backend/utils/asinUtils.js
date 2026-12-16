@@ -25,8 +25,8 @@
  */
 const ASIN_STRICT_REGEX = /^[A-Z0-9]{10}$/;
 
-/** Anything Excel touched has a decimal point and/or an exponent marker. */
-const SCIENTIFIC_REGEX = /[eE]\s*[+-]?\d|\./;
+/** Reject numeric exponent/decimal strings, not valid alphanumeric E-digit ASINs. */
+const SCIENTIFIC_REGEX = /^(?:[+-]?\d+(?:\.\d+)?[eE]\s*[+-]?\d+|[+-]?\d+\.\d+)$/;
 
 /**
  * True when a code arrived in (or is still in) Excel scientific notation.
@@ -81,14 +81,22 @@ const normalizeAsin = (code) => {
 const ASIN_USABLE_SQL = `LTRIM(RTRIM([AsinCode])) <> ''
   AND [AsinCode] NOT LIKE '%E+%'
   AND [AsinCode] NOT LIKE '%.%'
-  AND LEN(LTRIM(RTRIM([AsinCode]))) = 10`;
+  AND LEN(LTRIM(RTRIM([AsinCode]))) = 10
+  AND LTRIM(RTRIM([AsinCode])) COLLATE Latin1_General_100_BIN2 NOT LIKE '%[^A-Z0-9]%'
+  AND NOT (LTRIM(RTRIM([AsinCode])) COLLATE Latin1_General_100_BIN2 NOT LIKE '%[^0-9E]%'
+    AND LTRIM(RTRIM([AsinCode])) LIKE '[0-9]%E%[0-9]'
+    AND LEN(LTRIM(RTRIM([AsinCode]))) - LEN(REPLACE(LTRIM(RTRIM([AsinCode])),'E','')) = 1)`;
 
 /** The same predicate as a parameterised clause, when the column needs an alias. */
 const asinUsableSqlFor = (column) =>
   `LTRIM(RTRIM(${column})) <> ''
    AND ${column} NOT LIKE '%E+%'
    AND ${column} NOT LIKE '%.%'
-   AND LEN(LTRIM(RTRIM(${column}))) = 10`;
+   AND LEN(LTRIM(RTRIM(${column}))) = 10
+   AND LTRIM(RTRIM(${column})) COLLATE Latin1_General_100_BIN2 NOT LIKE '%[^A-Z0-9]%'
+   AND NOT (LTRIM(RTRIM(${column})) COLLATE Latin1_General_100_BIN2 NOT LIKE '%[^0-9E]%'
+     AND LTRIM(RTRIM(${column})) LIKE '[0-9]%E%[0-9]'
+     AND LEN(LTRIM(RTRIM(${column}))) - LEN(REPLACE(LTRIM(RTRIM(${column})),'E','')) = 1)`;
 
 /**
  * Drops unusable codes from a list of rows, returning the kept rows and a count

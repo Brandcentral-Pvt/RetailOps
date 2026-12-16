@@ -9,8 +9,8 @@ const EMPTY_PAGINATION = { page: 1, limit: 25, total: 0, totalPages: 0 };
  * Two things here are load-bearing and easy to break:
  *
  * 1. Stats are scoped aggregates, so they are only refetched when the
- *    seller/marketplace scope changes — not on paging, sorting, searching
- *    or filtering. Paging through results keeps reusing the cached stats.
+ *    seller/marketplace scope changes or the first page is refreshed.
+ *    Later pages can reuse the scoped snapshot briefly.
  *
  * 2. A monotonically increasing token guards against out-of-order responses.
  *    Rapid paging/sorting would otherwise let a slow earlier request
@@ -37,6 +37,7 @@ export function useAsinData({
   const loadTokenRef = useRef(0);
   const lastStatsScopeRef = useRef(null);
   const lastStatsRef = useRef(null);
+  const lastStatsAtRef = useRef(0);
 
   const loadData = useCallback(
     async (page = 1, pageLimit = limit, seller = selectedSeller, marketplace = marketplaceFilter) => {
@@ -45,7 +46,8 @@ export function useAsinData({
 
       const scopedMarketplace = marketplace && marketplace !== 'all' ? marketplace : undefined;
       const statsScope = `${seller || ''}|${scopedMarketplace || ''}`;
-      const needsStats = lastStatsScopeRef.current !== statsScope || !lastStatsRef.current;
+      const needsStats = page===1 || lastStatsScopeRef.current !== statsScope || !lastStatsRef.current || Date.now()-lastStatsAtRef.current>15000;
+      if (lastStatsScopeRef.current !== statsScope) setStats(null);
 
       const statsPromise = needsStats
         ? asinApi
@@ -82,6 +84,7 @@ export function useAsinData({
         setPagination(asinRes?.pagination || { page: 1, limit: pageLimit, total: 0, totalPages: 0 });
         lastStatsScopeRef.current = statsScope;
         lastStatsRef.current = statsRes;
+        if(needsStats) lastStatsAtRef.current=Date.now();
         setStats(statsRes);
         setError(null);
       } catch (err) {
@@ -89,6 +92,8 @@ export function useAsinData({
         console.error('Error fetching ASINs:', err);
         setError(err.message);
         setAsins([]);
+        setGlobalHistoryDates([]); setAvailableMonths([]);
+        setPagination({page:1,limit:pageLimit,total:0,totalPages:0});
       } finally {
         if (token === loadTokenRef.current) setLoading(false);
       }

@@ -219,7 +219,7 @@ const [sortBy, setSortBy] = useState('lastLiveSyncAt');
 const [repairStatus, setRepairStatus] = useState(null);
     const [showExportModal, setShowExportModal] = useState(false);
     const [activeEditAsin, setActiveEditAsin] = useState(null);
-    const isFirstRenderRef = useRef(true);
+
     const [filterPanelOpen, setFilterPanelOpen] = useState(false);
   const {
     visibleColumns,
@@ -282,12 +282,14 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
     manufacturer: '',
     dealAccessType: ''
   });
+  const [viewMode, setViewMode] = useState('asin');
+  const [parentMonths, setParentMonths] = useState([]);
   const {
     asins, setAsins,
     globalHistoryDates,
-    availableMonths, setAvailableMonths,
-    loading, setLoading,
-    error,
+    availableMonths: listMonths,
+    loading: listLoading, setLoading,
+    error: listError,
     stats,
     pagination, setPagination,
     initialLoadComplete,
@@ -301,6 +303,8 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
     sortOrder,
     limit: 25
   });
+
+  const availableMonths = viewMode === "parent" ? parentMonths : listMonths;
 
   useEffect(() => {
     setPageMeta({
@@ -391,8 +395,15 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
   const [tagSearch, setTagSearch] = useState('');
   const [showBulkImportModal, setShowBulkImportModal] = useState(false);
   // Parent view state
-  const [viewMode, setViewMode] = useState('asin'); // 'asin' | 'parent'
   const [parentData, setParentData] = useState([]);
+  const [parentError, setParentError] = useState(null);
+  const [parentLoading, setParentLoading] = useState(false);
+  const loading = viewMode === "parent" ? parentLoading : listLoading;
+  const error = viewMode === "parent" ? parentError : listError;
+  const parentToken = useRef(0);
+  const parentScopeKey = JSON.stringify([selectedSeller, marketplaceFilter, user?.Id || user?._id, appliedSearchQuery, appliedFilters, sortBy, sortOrder, viewMode]);
+  const parentScopeRef = useRef(parentScopeKey);
+  parentScopeRef.current = parentScopeKey;
   const [parentPagination, setParentPagination] = useState({ page: 1, limit: 50, total: 0, totalPages: 0 });
   const {
     expandedParents,
@@ -400,8 +411,9 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
     loadingParents,
     toggleParentExpand,
     collapseAll,
+    invalidateChildren,
     withExpandedChildren
-  } = useParentChildren(JSON.stringify([selectedSeller, marketplaceFilter, user?.Id || user?._id]));
+  } = useParentChildren(parentScopeKey, { ...appliedFilters, search: appliedSearchQuery, marketplace: marketplaceFilter === "all" ? undefined : marketplaceFilter });
   const [filters, setFilters] = useState({
     category: '',
     brand: '',
@@ -741,7 +753,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
     [filteredAsins]
   );
 
-  useEffect(() => { setSelectedIds(new Set()); }, [selectedSeller, marketplaceFilter, viewMode]);
+  useEffect(() => { setSelectedIds(new Set()); }, [selectedSeller, marketplaceFilter, viewMode, appliedFilters, appliedSearchQuery, sortBy, sortOrder, pagination.page]);
 
   const handleToggleSelectAll = useCallback(() => {
     setSelectedIds(prev => {
@@ -755,8 +767,13 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
   // Parent View data loading — transforms parent data into ASIN-shaped rows
   // so the SAME table rendering code works for both views
   const loadParentData = useCallback(async (page = 1, limit = 50) => {
+    const token = ++parentToken.current;
+    const requestedScope = parentScopeRef.current;
+    setParentLoading(true);
+    setParentError(null);
     try {
       const res = await asinApi.getParentView({
+        ...appliedFilters,
         sellerId: selectedSeller,
         marketplace: marketplaceFilter === "all" ? undefined : marketplaceFilter,
         search: appliedSearchQuery,
@@ -765,6 +782,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
         page,
         limit,
       });
+      if (token !== parentToken.current || requestedScope !== parentScopeRef.current) return;
       if (res.success) {
         // Transform parent data into ASIN-shaped rows so the same table works
         const asinShaped = (res.data || []).map(p => ({
@@ -778,6 +796,9 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
           sku: '',
           status: 'Active',
           sellerName: p.sellerName || '',
+          marketplace: p.marketplace || '',
+          lastLiveSyncAt: p.lastLiveSyncAt || null,
+          lastScrapedAt: p.lastLiveSyncAt || null,
           childCount: p.childCount || 0,
           // Map GMS data to standard ASIN fields
           bsr: p.bestBsr || 0,
@@ -787,16 +808,18 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
           currentPrice: p.avgPrice || 0,
           mrp: 0,
           uploadedPrice: 0,
-          totalOrders: 0, // Parent data doesn't have AdsPerformance orders
+          totalOrders: Number(p.totalUnits) || 0,
+          totalGmsRevenue: Number(p.totalRevenue) || 0,
           hasGms: p.hasGms || false,
           hasAds: p.hasAds || false,
-          // GMS data stored separately — NOT in monthlyOrders
-          monthlyGmsRevenue: p.monthlyGms || {},
+          // Revenue and units are distinct GMS measures.
+          monthlyGmsRevenue: Object.fromEntries(Object.entries(p.monthlyGms || {}).map(([k,v]) => [k, v.revenue || 0])),
+          monthlyOrders: Object.fromEntries(Object.entries(p.monthlyGms || {}).map(([k,v]) => [k, v.units || 0])),
           monthlyGmsUnits: Object.fromEntries(
             Object.entries(p.monthlyGms || {}).map(([k, v]) => [k, v.units || 0])
           ),
           // Placeholder fields to prevent undefined errors in existing columns
-          buyBoxWin: p.buyboxWins > 0 ? 1 : null,
+          buyBoxWin: p.buyboxWins > 0 ? 1 : p.knownBuyboxCount > 0 ? 0 : null,
           hasAplus: p.withAplus > 0 ? 1 : 0,
           availabilityStatus: '',
           Tags: '[]',
@@ -840,29 +863,19 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
             Object.keys(a.monthlyOrders).forEach(m => allMonths.add(m));
           }
         });
-        setAvailableMonths([...allMonths].sort());
+        setParentMonths([...allMonths].sort());
         setParentPagination(res.pagination || { page: 1, limit, total: 0, totalPages: 0 });
       }
     } catch (err) {
       console.error('Error fetching parent view:', err);
-      setParentData([]);
+      if (token === parentToken.current && requestedScope === parentScopeRef.current) {
+        setParentData([]); setParentMonths([]); setParentError(err.message);
+        setParentPagination(p => ({...p,page:1,total:0,totalPages:0}));
+      }
     } finally {
-      // noop
+      if (token === parentToken.current && requestedScope === parentScopeRef.current) setParentLoading(false);
     }
-  }, [selectedSeller, marketplaceFilter, appliedSearchQuery, sortBy, sortOrder, setAvailableMonths]);
-
-
-  // Switch view mode and load appropriate data.
-  // On first render skip the list branch — the [loadData, refreshCount] effect
-  // below already performs the initial list load, avoiding a wasted duplicate request.
-  useEffect(() => {
-    if (viewMode === 'parent') {
-      loadParentData(parentPagination.page, parentPagination.limit);
-    } else if (!isFirstRenderRef.current) {
-      loadData(pagination.page, pagination.limit);
-    }
-    isFirstRenderRef.current = false;
-  }, [viewMode]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [selectedSeller, marketplaceFilter, appliedSearchQuery, appliedFilters, sortBy, sortOrder]);
 
   const handleSort = (field) => {
     const nextOrder = sortBy === field && sortOrder === 'desc' ? 'asc' : 'desc';
@@ -932,8 +945,12 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
   const { refreshCount } = useRefresh();
 
   useEffect(() => {
-    loadData();
-  }, [loadData, refreshCount]);
+    if (viewMode === "parent") {
+      setParentData([]); setParentMonths([]); invalidateChildren();
+      loadParentData(1, parentPagination.limit);
+      loadData();
+    } else loadData();
+  }, [viewMode, loadData, loadParentData, refreshCount, invalidateChildren]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Track pending updates for debouncing
   const pendingRefreshRef = useRef(null);
@@ -1152,12 +1169,14 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
       }));
 
       // Call the bulk API method
-      await asinApi.createBulk(asinsPayload);
+      const result = await asinApi.createBulk(asinsPayload);
 
       // Refresh list
       await loadData();
 
-      message.success(`Successfully added ${asinList.length} ASIN(s) to the tracking pool.`);
+      const created = result.createdCount ?? 0;
+      if (created) message.success(`Added ${created} ASIN(s) to the tracking pool.`);
+      if (result.skipped) message.warning(`${result.skipped} skipped: ${result.errors?.slice(0,3).map(r=>r.asin + ": " + r.reason).join("; ") || "Review identifiers."}`);
       setNewAsin('');
       setSelectedSellerId('');
       setShowAddModal(false);
@@ -1517,8 +1536,8 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
     return <Spinner />;
   }
 
-  if (error && !loading && asins.length === 0) {
-    return <LoadError message={error} onRetry={retry} />;
+  if (error && !loading && (viewMode === "parent" ? parentData : asins).length === 0) {
+    return <LoadError message={error} onRetry={viewMode === "parent" ? () => loadParentData(parentPagination.page,parentPagination.limit) : retry} />;
   }
 
   const thStyle = {
@@ -1870,7 +1889,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
               <span className={`${styles.inventoryLabel} text-uppercase d-flex align-items-center gap-1`}>
                 Inventory
                 <span className="bg-light border text-secondary px-1.5 rounded-pill fw-semibold" style={{ fontSize: '10px', lineHeight: '18px' }}>
-                  {pagination.total.toLocaleString()}
+                  {(viewMode === "parent" ? parentPagination.total : pagination.total).toLocaleString()}
                 </span>
                 <button
                   type="button"
@@ -2875,7 +2894,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                                       cursor: 'pointer'
                                     }}
                                   >
-                                    {loadingParents.has(asin.asinCode)
+                                    {loadingParents.has(asin._id)
                                       ? <span className="asin-inline-spinner" aria-hidden="true" />
                                       : expandedParents.has(asin._id)
                                         ? <ChevronDown size={11} strokeWidth={3} />
@@ -2900,6 +2919,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                                   }}
                                 >
                                   {asin.asinCode}
+                                  {asin.catalogIdentityDuplicate && <span className="ms-1 badge bg-warning text-dark" title="Legacy duplicate catalog identifier">Duplicate</span>}
                                 </button>
                               </span>
                               <a
@@ -3185,9 +3205,9 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                               overflow: 'hidden',
                               transition: 'all 0.3s ease'
                             }}>
-                              {(asin.totalOrders || 0) > 0 ? (
+                              {(asin.totalGmsRevenue ?? 0) > 0 ? (
                                 <span className="fw-bold" style={{ fontSize: 'var(--font-size-xs)', color: '#065f46' }}>
-                                  ₹{(asin.totalOrders || 0).toLocaleString('en-IN')}
+                                  ₹{asin.totalGmsRevenue.toLocaleString('en-IN')}
                                 </span>
                               ) : (
                                 <span className="text-zinc-300" style={{ fontSize: '10px' }}>—</span>
