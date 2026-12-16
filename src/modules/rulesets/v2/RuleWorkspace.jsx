@@ -180,8 +180,11 @@ function RulePanel({ id, mode, schema, detail, loading, error, refresh, onSaved,
   const canManage = Boolean(schema?.automaticDispatch) && hasPermission('rules_manage');
   const editing = mode === 'new' || mode === 'edit';
   const canEdit = canManage && (mode !== 'new' || schema.actions.includes(initialAction));
-  if (mode === 'archive') return <LegacyMigrationWorkspace key={legacyId || 'list'} api={api}
-    allowed={canManage && hasPermission('asinmanager_view')} legacyId={legacyId} page={page}/>;
+  if (mode === 'archive') {
+    if (!schema && hasPermission('rules_manage')) return <p role="status" className="rs8-loading">Loading workspace permissions…</p>;
+    return <LegacyMigrationWorkspace key={legacyId || 'list'} api={api}
+      allowed={canManage && hasPermission('asinmanager_view')} legacyId={legacyId} page={page} refreshToken={refreshToken}/>;
+  }
   if (!schema) return <p role="status" className="rs8-loading">Loading workspace permissions…</p>;
   if(mode==='task-automation')return canManage&&hasPermission('tasks_view')&&hasPermission('tasks_manage')?<Suspense fallback={<p role="status">Loading recurring workflows…</p>}><TaskAutomationRules/></Suspense>:<p role="alert">Rule and task management access is required for recurring workflows.</p>;
   if(mode==='monitoring')return canManage?<AutomationMonitoring api={api} onDenied={onDenied} onOpen={onOpenRule} onOpenNative={onOpenNative} canManageTasks={hasPermission('tasks_view')&&hasPermission('tasks_manage')} refreshToken={refreshToken}/>:<p role="alert">Rule management access is required for monitoring.</p>;
@@ -250,7 +253,7 @@ function UnifiedWorkspace({ hasPermission }) {
   const listMode=mode==='detail'&&!ruleId;
   const recurringMode=mode==='task-automation';
   const operationsMode=mode==='operations'||mode==='monitoring'||recurringMode;
-  const showDirectory=!operationsMode&&(listMode||directoryVisible);
+  const showDirectory=mode!=='archive'&&!operationsMode&&(listMode||directoryVisible);
   const listKey=JSON.stringify([page,delayedSearch,status,source,action,sort,refresh]);
   const detailIdentity=JSON.stringify([ruleId,mode]);
   const detailKey=JSON.stringify([detailIdentity,refresh]);
@@ -398,7 +401,7 @@ function UnifiedWorkspace({ hasPermission }) {
       {canManage&&<button type="button" aria-current={mode==='monitoring'?'page':undefined} onClick={()=>navigate({view:'monitoring'})}>Performance dashboard</button>}
       {canManage&&hasPermission('tasks_view')&&hasPermission('tasks_manage')&&<button type="button" aria-current={recurringMode?'page':undefined} onClick={()=>navigate({view:'task-automation'})}>Recurring workflows</button>}
       {canManage&&<button type="button" aria-current={mode==='archive'?'page':undefined} onClick={archive}>Archived rules</button>}
-      {!listMode&&!operationsMode&&<button type="button" className="rs19-directory-toggle" aria-pressed={directoryVisible} onClick={()=>setDirectoryVisible(v=>!v)}>{directoryVisible?'Hide rule directory':'Show rule directory'}</button>}
+      {mode!=='archive'&&!listMode&&!operationsMode&&<button type="button" className="rs19-directory-toggle" aria-pressed={directoryVisible} onClick={()=>setDirectoryVisible(v=>!v)}>{directoryVisible?'Hide rule directory':'Show rule directory'}</button>}
     </nav>
     {leaveTo && <div className="rs8-leave" role="group" aria-label="Unsaved changes" ref={leaveRef} tabIndex={-1}>
       <strong>Discard unsaved changes?</strong><span>Your rule edits have not been saved.</span>

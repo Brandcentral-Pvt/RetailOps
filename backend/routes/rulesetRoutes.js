@@ -47,8 +47,13 @@ const v2listPage=req=>{
  const page=v2page({query:{page:query.page,limit:query.limit}});
  return {...page,search:query.search??'',state:query.state??'ALL',source:query.source??'ALL',action:query.action??'ALL',sort:query.sort??'RECENT'};
 };
-router.get('/rulesets-v2/legacy', authenticate, v2view, v2manage, v2run((req, actorId) =>
-  v2.listLegacyRules({ actorId, ...v2page(req) })));
+router.get('/rulesets-v2/legacy', authenticate, v2view, v2manage, v2run((req, actorId) => {
+  const q=req.query||{};
+  if(Object.keys(q).some(key=>!['page','limit','search','state'].includes(key)))
+    throw require('../services/rulesV2/contract').invalid('Unsupported migration list filter.');
+  return v2.listLegacyRules({ actorId, ...v2page({query:{page:q.page,limit:q.limit}}),
+    search:q.search??'',state:q.state??'ALL' });
+}));
 router.get('/rulesets-v2/legacy/:id/history', authenticate, v2view, v2manage, v2run((req, actorId) =>
   v2.listLegacyHistory({ actorId, legacyId: req.params.id, ...v2page(req) })));
 router.get('/rulesets-v2/legacy/:id', authenticate, v2view, v2manage, v2run((req, actorId) =>

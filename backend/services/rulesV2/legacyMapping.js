@@ -140,7 +140,8 @@ function assess(row, { templateVersionId } = {}) {
     const draft = { name: row.Name, source: 'AMAZON_CATALOG', sellerIds: [sellerId],
       condition: branches.length === 1 ? branches[0] : { mode: 'ANY', children: branches } };
     // Validate field bounds and group depth even before the manager chooses a template.
-    contract.normalize({ ...draft, action: 'REPORT' });
+    const validated = contract.normalize({ ...draft, action: 'REPORT' });
+    result.mappedCondition = validated.condition;
     result.warnings.push('The replacement uses the selected template for assignment, deadlines and repeat matches.',
       'Future runs check active Amazon.in catalog rows. Missing measurements remain unknown.');
     if (row.IsAutomated) result.warnings.push('The old trigger requires a separate review before automatic runs resume.');

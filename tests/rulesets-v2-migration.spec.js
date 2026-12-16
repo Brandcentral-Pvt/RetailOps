@@ -6,7 +6,7 @@ const apiPath = '/api/rulesets-v2/legacy';
 const reviewIdFor = counter => '00000000-0000-4000-8000-' + String(counter).padStart(12, '0');
 const legacy = { id:'old-stock', name:'Stock review for Delhi', sellerId:'s1', sellerName:'Delhi Retail',
   sellerIds:['s1'], isActive:true, isAutomated:true, runFrequency:'Daily', runTime:'08 AM', status:'NEEDS_TEMPLATE',
-  reasons:[], warnings:['The selected template supplies the assignment and deadline.'], legacyActions:['create_task'], targetRuleId:null };
+  reasons:[], warnings:['The selected template supplies the assignment and deadline.'], legacyActions:['create_task'], targetRuleId:null, mappedCondition:{field:'stock',operator:'eq',value:0} };
 const blocked = { ...legacy, id:'old-mail', name:'Email for low stock', status:'BLOCKED', isActive:false, isAutomated:false, reasons:['This rule requests email delivery.'], legacyActions:['send_email'] };
 const schema = { sources:[{ key:'AMAZON_CATALOG', label:'Amazon catalog', fields:{stock:{label:'Stock',type:'number'}} }],
   limits:{sellers:100}, actions:['REPORT','CREATE_TASK'], automaticDispatch:{ enabled:false } };
@@ -38,11 +38,23 @@ async function mock(page, { manager=true }={}) {
     if(path==='/api/rulesets-v2/rules')return send(paged('rules',[]));
     if(path==='/api/rulesets-v2/options/templates')return send(paged('templates',[{id:'version-5',name:'Stock follow-up',version:5}]));
     if(path==='/api/rulesets-v2/options/sellers')return send(paged('sellers',[{id:'s1',name:'Delhi Retail'}]));
-    if(path===apiPath)return send(paged('rules',url.searchParams.get('page')==='2' ? [blocked] : [rule],26));
+    if(path===apiPath){
+      const search=url.searchParams.get('search')||'',filter=url.searchParams.get('state')||'ALL';
+      const summary={total:26,pending:state.cutover?25:26,active:state.cutover?24:25,paused:1,migrated:state.cutover?1:0};
+      if(!search&&filter==='ALL')return send({...paged('rules',url.searchParams.get('page')==='2'?[blocked]:[rule],26),summary});
+      const matches=[rule,blocked].filter(row=>{
+        const migrationState=row.status==='MIGRATED'?'MIGRATED':row.isActive?'ACTIVE':'PAUSED';
+        return (filter==='ALL'||filter===migrationState||filter==='PENDING'&&migrationState!=='MIGRATED')&&
+          [row.name,row.id,row.sellerName,row.sellerId].some(value=>String(value||'').toLowerCase().includes(search.toLowerCase()));
+      });
+      return send({...paged('rules',matches,matches.length),summary});
+    }
     if(path===apiPath+'/old-mail')return send(blocked);
-    if(path===apiPath+'/old-stock/history')return send(paged('history',[
+    if(path===apiPath+'/old-stock/history')return send(paged('history',url.searchParams.get('page')==='2'?[
+      {id:'log2',executedAt:'2026-11-01T10:00:00Z',status:'FAILED',matched:0,actioned:0,trigger:'Automatic'}
+    ]:[
       {id:'log1',executedAt:'2026-12-01T10:00:00Z',status:'SUCCESS',matched:2,actioned:1,trigger:'Manual'}
-    ]));
+    ],26));
     if(path===apiPath+'/old-stock')return send(rule);
     if(path===apiPath+'/old-stock/compare'){
       const data=state.different ? {...comparison,equal:false,legacyOnly:1,v2Only:1,differences:[
@@ -78,6 +90,7 @@ async function chooseTemplate(page){
 }
 async function prepare(page){
   await page.goto(workspace+'&legacy=old-stock');
+  await expect(page.getByRole('heading',{name:'Mapped conditions'})).toBeVisible();
   await chooseTemplate(page);
   await button(page,'Compare both rules').click();
   await expect(page.getByRole('region',{name:'Comparison results'})).toBeVisible();
@@ -234,4 +247,50 @@ test('a viewer cannot open the migration inventory through a direct URL',async({
   await page.goto(workspace+'&legacy=old-stock');
   await expect(page.getByRole('heading',{name:'Migration access unavailable'})).toBeVisible();
   expect(state.calls.some(x=>x.path.startsWith(apiPath))).toBe(false);
+});
+
+
+test('archive uses server-side filters, preserves navigation context and separates the legacy directory',async({page},info)=>{
+  const state=await mock(page);
+  await page.goto(workspace);
+  const archive=page.getByRole('region',{name:'Legacy rule inventory'});
+  await expect(archive.getByRole('link',{name:/All legacy rules/})).toContainText('26');
+  await expect(page.getByRole('region',{name:'Rule directory'})).toHaveCount(0);
+  await link(page,'Next').click();
+  await expect(link(page,blocked.name)).toBeVisible();
+  await archive.getByLabel('Search legacy rules').fill('Email');
+  await archive.getByLabel('Migration status').selectOption('PAUSED');
+  await button(page,'Apply filters').click();
+  await expect(link(page,blocked.name)).toBeVisible();
+  await expect(link(page,legacy.name)).toHaveCount(0);
+  await expect(page).toHaveURL(/legacySearch=Email/);
+  expect(state.calls.some(call=>call.path===apiPath&&call.query.search==='Email'&&call.query.state==='PAUSED'&&call.query.page==='1')).toBe(true);
+  await expect(archive.getByRole('link',{name:/All legacy rules/})).toContainText('26');
+  await link(page,blocked.name).click();
+  await expect(page.getByRole('heading',{name:'Manual review required'})).toBeVisible();
+  await expect(button(page,'Retire legacy rule and create draft')).toHaveCount(0);
+  await link(page,'Legacy rule migration').click();
+  await expect(archive.getByLabel('Search legacy rules')).toHaveValue('Email');
+  await expect(archive.getByLabel('Migration status')).toHaveValue('PAUSED');
+  await link(page,'Clear filters').click();
+  await expect(link(page,legacy.name)).toBeVisible();
+  await checkAccessible(page);
+  await fits(page);
+  await page.locator('.rs8-migration').screenshot({path:info.outputPath('upgraded-archive.png')});
+  expect(state.calls.filter(call=>call.path===apiPath+'/old-stock/apply')).toHaveLength(0);
+});
+
+test('archive history can navigate past the most recent page without enabling execution',async({page})=>{
+  const state=await mock(page);
+  await page.goto(workspace+'&legacy=old-stock');
+  await button(page,'View legacy execution history').click();
+  const history=page.getByRole('region',{name:'Archived execution history'});
+  await expect(history).toContainText('Manual');
+  await button(page,'Next runs').click();
+  await expect(history).toContainText('Automatic');
+  await expect(history).toContainText('FAILED');
+  expect(state.calls.some(call=>call.path===apiPath+'/old-stock/history'&&call.query.page==='2')).toBe(true);
+  await button(page,'Previous runs').click();
+  await expect(history).toContainText('SUCCESS');
+  expect(state.calls.filter(call=>call.method!=='GET'&&call.path.startsWith(apiPath))).toHaveLength(0);
 });

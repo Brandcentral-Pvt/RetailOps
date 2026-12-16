@@ -31,7 +31,7 @@ function sourceHash(rule) {
 const selection = `SELECT r.*, s.Name AS SellerName,
   c.ReviewId AS CutoverReview, c.TargetRuleId AS CutoverTarget, c.AppliedBy AS CutoverActor, c.AppliedAtUtc AS CutoverAtUtc,
   JSON_VALUE(d.ConfigJson,'$.source') AS DraftSource, JSON_VALUE(d.ConfigJson,'$.action') AS DraftAction,
-  t.PublishedVersion AS LiveVersion, JSON_VALUE(p.ConfigJson,'$.source') AS LiveSource, JSON_VALUE(p.ConfigJson,'$.action') AS LiveAction
+  t.State AS TargetState, t.PublishedVersion AS LiveVersion, JSON_VALUE(p.ConfigJson,'$.source') AS LiveSource, JSON_VALUE(p.ConfigJson,'$.action') AS LiveAction
   FROM dbo.Rulesets r LEFT JOIN dbo.Sellers s ON s.Id=r.SellerId COLLATE DATABASE_DEFAULT
   LEFT JOIN dbo.RulesV2LegacyCutovers c ON c.LegacyRuleId=r.Id COLLATE Latin1_General_100_BIN2
   LEFT JOIN dbo.RulesV2Rules t ON t.Id=c.TargetRuleId
@@ -50,12 +50,16 @@ function describe(row, user, detail = false) {
   const targetRuleId = canReadTarget(row,user) ? row.CutoverTarget : null;
   const rule = { id:row.Id, name:row.Name, sellerId:row.SellerId, sellerIds:mapping.sellerIds,
     sellerName:row.SellerName, isActive:Boolean(row.IsActive), isAutomated:Boolean(row.IsAutomated),
-    runFrequency:row.RunFrequency, runTime:row.RunTime, status:row.CutoverTarget ? 'MIGRATED' : mapping.status,
-    reasons:mapping.reasons, warnings:mapping.warnings, legacyActions:mapping.legacyActions, targetRuleId };
+    runFrequency:row.RunFrequency, runTime:row.RunTime, lastRunAt:row.LastRunAt ?? null,
+    totalRunCount:row.TotalRunCount == null ? null : Number(row.TotalRunCount), status:row.CutoverTarget ? 'MIGRATED' : mapping.status,
+    reasons:mapping.reasons, warnings:mapping.warnings, legacyActions:mapping.legacyActions, targetRuleId, targetState:targetRuleId ? row.TargetState : null,
+    migratedAtUtc:row.CutoverAtUtc ?? null };
   if (detail) {
+    rule.definitionFingerprint = sourceHash(row);
     rule.config = mapping.config;
+    rule.mappedCondition = mapping.mappedCondition ?? null;
     rule.cutover = row.CutoverTarget ? { legacyId:row.Id, targetRuleId, appliedBy:row.CutoverActor,
-      appliedAtUtc:row.CutoverAtUtc, reviewId:row.CutoverActor === user.Id ? row.CutoverReview : null } : null;
+      appliedAtUtc:row.CutoverAtUtc, targetState:targetRuleId ? row.TargetState : null, reviewId:row.CutoverActor === user.Id ? row.CutoverReview : null } : null;
   }
   return rule;
 }
@@ -88,15 +92,50 @@ function makeLegacyMigration({ sql, db, authorize, portfolio, mutateInTransactio
     return row;
   }
 
-  function listLegacyRules({ actorId, page=1, limit=25 }) {
+  // Rules with a mandatory seller predicate may not have a Rulesets.SellerId.
+  // Resolve the mapped seller name only for the returned authorized records.
+  async function resolveMappedSellerNames(tx,rules) {
+    const ids = [...new Set(rules.filter(rule=>!rule.sellerName && rule.sellerIds?.length===1).map(rule=>rule.sellerIds[0]))];
+    if (!ids.length) return rules;
+    const result = await tx.request().input('sellerIds',sql.NVarChar(sql.MAX),JSON.stringify(ids)).query(
+      "SELECT Id,Name FROM dbo.Sellers WHERE Id IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@sellerIds))");
+    const names = new Map(result.recordset.map(row=>[row.Id,row.Name]));
+    return rules.map(rule=>rule.sellerName || !names.has(rule.sellerIds?.[0]) ? rule : {...rule,sellerName:names.get(rule.sellerIds[0])});
+  }
+
+  // Global migration managers only. Counts and filtered pages use persisted
+  // cutover markers, never infer retirement from an inactive flag.
+  function listLegacyRules({ actorId, page=1, limit=25, search='', state='ALL' }) {
     const { skip } = pagination(page,limit);
+    if (typeof search !== 'string' || search.length > 100 || /[\u0000-\u001f\u007f]/.test(search))
+      throw invalid('Search must contain at most 100 characters.');
+    if (!['ALL','PENDING','ACTIVE','PAUSED','MIGRATED'].includes(state))
+      throw invalid('Choose a supported migration filter.');
+    const emptySummary = { total:0, pending:0, active:0, paused:0, migrated:0 };
+    const inventory = `FROM dbo.Rulesets r
+      LEFT JOIN dbo.Sellers s ON s.Id=r.SellerId COLLATE DATABASE_DEFAULT
+      LEFT JOIN dbo.RulesV2LegacyCutovers c ON c.LegacyRuleId=r.Id COLLATE Latin1_General_100_BIN2`;
+    const filter = ` WHERE (@search='' OR CHARINDEX(@search,r.Name)>0
+      OR CHARINDEX(@search,r.Id)>0 OR CHARINDEX(@search,s.Name)>0 OR CHARINDEX(@search,r.SellerId)>0)
+      AND (@state='ALL' OR (@state='MIGRATED' AND c.LegacyRuleId IS NOT NULL)
+        OR (c.LegacyRuleId IS NULL AND (@state='PENDING'
+          OR (@state='ACTIVE' AND r.IsActive=1)
+          OR (@state='PAUSED' AND ISNULL(r.IsActive,0)=0))))`;
     return db.transaction(async tx => {
       const { user, present } = await authorizeMigration(tx,actorId);
-      if (!present) return { rules:[], pagination:{page,limit,total:0} };
-      const result = await tx.request().input('skip',sql.Int,skip).input('take',sql.Int,limit).query(
-        'SELECT COUNT_BIG(*) AS total FROM dbo.Rulesets; ' + selection +
-        ' ORDER BY r.Name,r.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;');
-      return { rules:result.recordsets[1].map(row => describe(row,user)), pagination:{ page, limit, total:Number(result.recordsets[0][0].total) } };
+      if (!present) return { rules:[], summary:emptySummary, pagination:{page,limit,total:0} };
+      const result = await tx.request().input('skip',sql.Int,skip).input('take',sql.Int,limit)
+        .input('search',sql.NVarChar(100),search.trim()).input('state',sql.VarChar(12),state).query(`
+        SELECT COUNT_BIG(*) total,
+          COUNT_BIG(CASE WHEN c.LegacyRuleId IS NULL THEN 1 END) pending,
+          COUNT_BIG(CASE WHEN c.LegacyRuleId IS NULL AND r.IsActive=1 THEN 1 END) active,
+          COUNT_BIG(CASE WHEN c.LegacyRuleId IS NULL AND ISNULL(r.IsActive,0)=0 THEN 1 END) paused,
+          COUNT_BIG(CASE WHEN c.LegacyRuleId IS NOT NULL THEN 1 END) migrated ${inventory};
+        SELECT COUNT_BIG(*) AS total ${inventory} ${filter};
+        ${selection} ${filter} ORDER BY r.Name,r.Id OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;`);
+      const summary = Object.fromEntries(Object.keys(emptySummary).map(key=>[key,Number(result.recordsets[0][0][key])]));
+      return { rules:await resolveMappedSellerNames(tx,result.recordsets[2].map(row => describe(row,user))), summary,
+        pagination:{ page, limit, total:Number(result.recordsets[1][0].total) } };
     });
   }
 
@@ -104,7 +143,8 @@ function makeLegacyMigration({ sql, db, authorize, portfolio, mutateInTransactio
     return db.transaction(async tx => {
       const { user, present } = await authorizeMigration(tx,actorId);
       if (!present) throw missing('Legacy rule not found.');
-      return describe(await source(tx,legacyId),user,true);
+      const [rule] = await resolveMappedSellerNames(tx,[describe(await source(tx,legacyId),user,true)]);
+      return rule;
     });
   }
 

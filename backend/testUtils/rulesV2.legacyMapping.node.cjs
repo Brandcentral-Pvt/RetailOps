@@ -17,6 +17,7 @@ test('RS08 maps deployed serialized and double-serialized rules, ignores disable
   const legacy = row(branch([stock]), { isActive: false, action: { actionType: 'flag_review' } });
   legacy.Rules = JSON.stringify(legacy.Rules);
   assert.equal(assess(legacy).status, 'NEEDS_TEMPLATE');
+  assert.deepEqual(assess(legacy).mappedCondition,{field:'stock',operator:'eq',value:0});
   assert.deepEqual(assess(legacy, options).config, {
     name: legacy.Name, source: 'AMAZON_CATALOG', sellerIds: ['s1'],
     condition: { field: 'stock', operator: 'eq', value: 0 },
