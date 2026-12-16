@@ -1,5 +1,6 @@
-import React, {useState} from 'react';
+import React, {lazy,Suspense,useState} from 'react';
 import {useRuleOptionLabels} from './useRuleDetailRead';
+const TaskDetailModal=lazy(()=>import('../../tasks/components/TaskDetailModal'));
 
 function assignmentProblem(seller) {
   if (seller.reason === 'MERCHANT_MAPPING_MISSING') {
@@ -55,6 +56,7 @@ function SkippedSellers({sellers}) {
 
 function ChangedAssignments({changes, api, onDenied}) {
   const [page,setPage] = useState(1);
+  const [taskId,setTaskId]=useState(null);
   const pageSize = 25, pages = Math.ceil(changes.length / pageSize);
   const rows = changes.slice((page-1)*pageSize, page*pageSize);
   const sellers = useRuleOptionLabels(api, 'sellers', rows.map(row => row.sellerId), onDenied);
@@ -62,13 +64,14 @@ function ChangedAssignments({changes, api, onDenied}) {
     <summary>Seller assignments to review ({changes.length})</summary>
     <p>These sellers now have a different employee or supervisor. Their matching items are already attached to the tasks listed below.</p>
     <ul>{rows.map(row => <li key={JSON.stringify([row.taskId,row.sellerId])}>
-      <strong>{sellers.data?.[row.sellerId] || row.sellerId}</strong> · Task {row.taskId} · {row.matched} {row.matched===1?'match needs':'matches need'} review
+      <strong>{sellers.data?.[row.sellerId] || row.sellerId}</strong> · <button type="button" className="rs7-link" title={row.taskId} onClick={()=>setTaskId(row.taskId)}>Open task</button> · {row.matched} {row.matched===1?'match needs':'matches need'} review
     </li>)}</ul>
     {pages > 1 && <nav className="rs7-pagination" aria-label="Assignment review pages">
       <button type="button" disabled={page===1} onClick={()=>setPage(page-1)}>Previous</button>
       <span>Page {page} of {pages}</span>
       <button type="button" disabled={page===pages} onClick={()=>setPage(page+1)}>Next</button>
     </nav>}
+    {taskId&&<Suspense fallback={<p role="status">Opening task…</p>}><TaskDetailModal taskId={taskId} mode="management" onClose={()=>setTaskId(null)}/></Suspense>}
   </details>;
 }
 

@@ -900,3 +900,48 @@ test('RS24 Buy Box review retries the original command after an approved revisio
  expect(commands).toHaveLength(2);
  expect(reviews).toHaveLength(1);
 });
+
+test('R37 Rulesets recurring history retries a failed read and opens only the currently authorized canonical task',async({page})=>{
+ await mock(page,{ruleAccess:true});
+ const planId='pa_0123456789abcdef01234567',runId='occ-rs26';
+ const schema={sources:[{key:'AMAZON_CATALOG',label:'Amazon catalog',fields:{}}],actions:['REPORT'],operators:{},limits:{sellers:100,rows:50000,sample:100},automaticDispatch:{enabled:true,kinds:['SCHEDULE']}};
+ await page.route('**/api/rulesets-v2/**',route=>r24Reply(route,new URL(route.request().url()).pathname.endsWith('/schema')?schema:{rules:[],pagination:{page:1,limit:25,total:0},summary:{total:0,active:0,paused:0,draft:0,needsPublication:0}}));
+ const plan={id:planId,profileKey:'BUY_BOX_RECOVERY',ruleName:'Recurring offer checks',sellerScope:'ALL_ASSIGNED',revision:0,state:'ACTIVE'};
+ const occurrence={id:runId,localDate:'2026-12-08',state:'COMPLETE',assigned:1,tasks:1,blocked:0,pending:0,deferred:0};
+ const seller={sellerId:'s1',sellerName:'Assigned seller fixture',state:'ASSIGNED',assigneeName:'Employee One',reviewerName:'Supervisor One',taskId:'task-1',attempts:1};
+ let historyFailed=true,taskDenied=false;
+ const reads=[];
+ await page.route('**/api/tasks-workspace/r18/schedules/**',route=>{
+  const url=new URL(route.request().url());
+  if(url.pathname.endsWith('/status'))return r24Reply(route,{enabled:true,automaticAdmission:true,portfolioSupported:true,runtimeMode:'OPEN'});
+  if(url.pathname.endsWith('/plans'))return r24Reply(route,{plans:[plan],pagination:{page:1,limit:25,total:1}});
+  if(url.pathname.endsWith('/plans/'+planId)){
+   if(historyFailed){historyFailed=false;return r24Reply(route,null,503);}
+   return r24Reply(route,{...plan,config:{frequency:'DAILY',localTime:'10:00',calendarRevision:1,startDate:'2026-12-01',reason:'Reviewed fixture'},
+    slots:[occurrence],pagination:{page:1,limit:25,total:1},workRunId:runId,work:[seller],workPagination:{page:1,limit:50,total:1}});
+  }
+  return r24Reply(route,null,404);
+ });
+ await page.route('**/api/tasks-workspace/detail/tasks/task-1?*',route=>{
+  reads.push(new URL(route.request().url()).searchParams.get('mode'));
+  return taskDenied?r24Reply(route,null,403):r24Reply(route,r24Task('management'));
+ });
+ await page.route('**/api/tasks-workspace/detail/tasks/task-1/evidence?*',route=>r24Reply(route,r24Files('management')));
+ await page.goto('/rule-sets?view=task-automation');
+ await page.locator('.r18-page').getByRole('button',{name:'Open',exact:true}).click();
+ const history=page.getByRole('dialog',{name:'Task rule history'});
+ await history.getByRole('button',{name:'Retry history',exact:true}).click();
+ await expect(history.getByText(seller.sellerName,{exact:true})).toBeVisible();
+ await expect(history.getByText('Employee One',{exact:true})).toBeVisible();
+ await expect(history.getByText('Supervisor One',{exact:true})).toBeVisible();
+ await history.getByRole('button',{name:'Open task',exact:true}).click();
+ const task=page.getByRole('dialog',{name:/Task details/});
+ await expect(task.getByRole('heading',{name:'Private scoped task 1'})).toBeVisible();
+ await expect(task.getByText('Attach the source report.',{exact:true})).toBeVisible();
+ expect(reads.every(mode=>mode==='management')).toBe(true);
+ taskDenied=true;
+ await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+ await expect(task.getByText('You no longer have access to this task.',{exact:true})).toBeVisible();
+ await expect(task.getByText('Attach the source report.',{exact:true})).toHaveCount(0);
+ await expect(task.getByRole('heading',{name:'Private scoped task 1'})).toHaveCount(0);
+});

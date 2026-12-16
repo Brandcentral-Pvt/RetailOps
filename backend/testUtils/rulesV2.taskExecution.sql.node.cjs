@@ -771,6 +771,35 @@ async function verifyAllSellerWorkflow({deps,draft,calendar,query,rules,priceVer
  assert.equal(work['rs201-new'].state,'ASSIGNED');assert.equal(work['rs201-new'].taskId,work.s3.taskId);
  assert.equal(work['rs201-unowned'].state,'BLOCKED');assert.equal(work['rs201-unowned'].taskId,null);
  assert.ok(!work.paused&&!work.ajio);
+ // Complete the actual generated management assignment, including the
+ // zero-file minimum case that previously allowed unchanged returned work.
+ const execution=require('../services/tasks/managementR4').makeManagementR4(deps);
+ const actualTask=work.s1.taskId;
+ let sequence=0;
+ let revision=(await execution.detail({actorId:'worker',taskId:actualTask})).task.revision;
+ async function lifecycle(action,output){
+  const body={actorId:'worker',taskId:actualTask,requestId:'rs26-management-command-'+(++sequence),expectedRevision:revision,action,...(output&&{output:{value:output}})};
+  const result=await execution.command(body);revision=result.revision;
+  assert.equal((await execution.command(body)).revision,revision);
+  return result;
+ }
+ await lifecycle('ACCEPT');await lifecycle('START');
+ const firstOutput='Recorded checked stock for both assigned sellers';
+ await lifecycle('SAVE',firstOutput);await lifecycle('SUBMIT');
+ const sealed=(await execution.detail({actorId:'reviewer',taskId:actualTask})).submissions[0];
+ const review={actorId:'reviewer',taskId:actualTask,requestId:'rs26-management-return',expectedRevision:revision,submissionId:sealed.id,decision:'REWORK',feedback:'Include the updated stock observations'};
+ await assert.rejects(execution.review({...review,actorId:'worker'}),{status:403});
+ const returned=await execution.review(review);assert.equal(returned.status,'REWORK');revision=returned.revision;
+ assert.equal((await execution.review(review)).revision,revision);
+ await lifecycle('RESTART_REWORK');
+ await assert.rejects(execution.command({actorId:'worker',taskId:actualTask,requestId:'rs26-management-unchanged',expectedRevision:revision,action:'SUBMIT'}),{status:400});
+ await lifecycle('SAVE','Rechecked both sellers: stock observations updated and follow-up recorded');await lifecycle('SUBMIT');
+ const corrected=(await execution.detail({actorId:'reviewer',taskId:actualTask})).submissions[0];
+ assert.notEqual(corrected.id,sealed.id);
+ const approval={...review,requestId:'rs26-management-approve',expectedRevision:revision,submissionId:corrected.id,decision:'APPROVE',feedback:null};
+ await assert.rejects(execution.review({...approval,submissionId:sealed.id}),{status:409});
+ assert.equal((await execution.review(approval)).status,'APPROVED');
+ assert.equal((await execution.detail({actorId:'worker',taskId:actualTask})).task.status,'APPROVED');
  const blocked=await schedules.detail({...manager,planId:plan.id,runId:first.id,workState:'BLOCKED'});
  assert.equal(blocked.workState,'BLOCKED');
  assert.ok(blocked.work.every(row=>row.state==='BLOCKED'));
