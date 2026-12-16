@@ -201,14 +201,44 @@ suite('R13 reports and wallet delivery on disposable SQL Server',()=>{
    expect((await svc.workspace({actorId:'worker',taskId:task.id})).distribution.status).toBe('SUPERSEDED');
    expect((await rows("SELECT COUNT(*) n FROM dbo.PemsR13Assignments WHERE ReportDate='2026-11-29'"))[0].n).toBe(3);
  });
+ async function generatedReport(context,ads){
+   const {executor,taskId,now,advanceMinutes,rows}=context;
+   const {exerciseGeneratedLifecycle}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
+   const [{day}]=await rows('SELECT CONVERT(char(10),DATEADD(day,-1,ReportDate),23) day FROM dbo.PemsR13Assignments WHERE TaskInstanceId=@id',{id:taskId});
+   // Store actual source rows for the dynamically scheduled reporting period.
+   if(!(await rows("SELECT Id FROM dbo.GmsDailyPerformance WHERE SellerId='s1' AND [Date]=@day AND Asin='B000000001'",{day})).length){
+    await query("INSERT dbo.GmsDailyPerformance(Id,Asin,SellerId,[Date],OrderedRevenue,OrderedUnits,ShippedRevenue,CustomerReturns,Brand,StoreCode,ReportProductTitle,ShippedCOGS,ShippedUnits) VALUES(@id,'B000000001','s1',@day,100,2,80,0,'Brand','store1','Item 1',20,1)",{id:uid(),day});
+   }
+   if(ads&&!(await rows("SELECT SellerId FROM dbo.AdsProductDailyFacts WHERE SellerId='s1' AND [Date]=@day",{day})).length){
+    await query("INSERT dbo.AdsProductDailyFacts(SellerId,Marketplace,Currency,ReportType,Asin,[Date],AdSpend,AdSales,TotalSales,Orders,Clicks,Impressions) VALUES('s1','amazon.in','INR','daily','B000000001',@day,10,50,100,1,20,200)",{day});
+   }
+   const future=minutes=>new Date(now().getTime()+minutes*60000).toISOString();
+   const result=await exerciseGeneratedLifecycle(context,async({write,round})=>{
+    if(round===2)advanceMinutes(1);
+    const capture=await write('capture',{rawAds:null});
+    if(ads)await write('recordWallet',{sellerId:'s1',evidence:balance(80000,future(-1),'rs26-wallet-'+round)});
+    const state=await executor.workspace({actorId:'worker',taskId}),item=state.brands[0];
+    expect(state.brands).toHaveLength(1);
+    const input={shareSummary:'Reviewed captured seller report, pass '+round,internalNote:'INTERNAL_RECEIPT_DO_NOT_SHARE',findings:[],
+     actions:item.readiness.exceptions.map(flag=>({flag,ownerId:'worker',dueAtUtc:future(180),nextAction:'Investigate and verify remaining exception',conversationId:['LOW_BALANCE','RECHARGE_UNVERIFIED'].includes(flag)?'group1':null}))};
+    await write('saveNarrative',{sellerId:'s1',captureId:capture.captureId,input});
+    expect((await executor.workspace({actorId:'worker',taskId})).readiness.complete).toBe(true);
+   });
+   expect(result.second.artifactCount).toBe(1);expect(result.second.deliveryConfirmed).toBe(false);
+   expect(result.approved.deliveryConfirmed).toBe(false);
+   const approved=await executor.workspace({actorId:'worker',taskId});
+   expect(approved.distribution.status).toBe('PENDING_DELIVERY');
+   const exported=await executor.exportArtifact({actorId:'worker',taskId,artifactId:approved.brands[0].artifact.id});
+   expect(exported.html).not.toContain('INTERNAL_RECEIPT_DO_NOT_SHARE');
+ }
  test('RS24 ADS_WALLET_REPORT: published seller-owner workflow creates one canonical recurring assignment with exact seller and supervisor scope',async()=>{
    const {acceptPortfolio}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
-   await acceptPortfolio({deps:deps(),studio,definition:definition('ADS_WALLET_REPORT'),publish:body=>svc.publish({...body,processing:processing('ADS_WALLET_REPORT')}),reportSettings:[{sellerId:'s1',destinationId:'group1',walletAccountRef:'account1',walletThresholdMinor:50000}]});
+   await acceptPortfolio({deps:deps(),studio,definition:definition('ADS_WALLET_REPORT'),publish:body=>svc.publish({...body,processing:processing('ADS_WALLET_REPORT')}),reportSettings:[{sellerId:'s1',destinationId:'group1',walletAccountRef:'account1',walletThresholdMinor:50000}],exerciseLifecycle:context=>generatedReport(context,true)});
  });
 
  test('RS24 GMS_DAILY_REPORT: published seller-owner workflow creates one canonical recurring assignment with exact seller and supervisor scope',async()=>{
    const {acceptPortfolio}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
-   await acceptPortfolio({deps:deps(),studio,definition:definition('GMS_DAILY_REPORT'),publish:body=>svc.publish({...body,processing:processing('GMS_DAILY_REPORT')}),reportSettings:[{sellerId:'s1',destinationId:'group1'}]});
+   await acceptPortfolio({deps:deps(),studio,definition:definition('GMS_DAILY_REPORT'),publish:body=>svc.publish({...body,processing:processing('GMS_DAILY_REPORT')}),reportSettings:[{sellerId:'s1',destinationId:'group1'}],exerciseLifecycle:context=>generatedReport(context,false)});
  });
 
 });

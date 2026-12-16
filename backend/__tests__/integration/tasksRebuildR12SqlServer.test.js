@@ -186,14 +186,32 @@ suite('R12 source-backed performance and Top ASIN monitoring on disposable SQL S
    expect(historical.snapshot.latest).toBe(false);
    await expect(decide(task,captured.snapshotId,[decisionFor(historical.rows[0])])).rejects.toHaveProperty('status',409);
  });
+ async function generatedMonitoring(context){
+   const {executor,taskId,now}=context;
+   const {exerciseGeneratedLifecycle}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
+   const result=await exerciseGeneratedLifecycle(context,async({write,round})=>{
+    const captured=await write('capture',{period});
+    const view=await executor.workspace({actorId:'worker',taskId,limit:25});
+    expect(view.rows.length).toBeGreaterThan(0);
+    expect(view.rows.every(x=>x.data.sellerId==='s1')).toBe(true);
+    await write('decide',{snapshotId:captured.snapshotId,decisions:view.rows.map(row=>{
+     const decision=decisionFor(row);
+     return {...decision,note:'Reviewed generated task source evidence, pass '+round,...(decision.dueAtUtc&&{dueAtUtc:new Date(now().getTime()+180*60000).toISOString()})};
+    })});
+   });
+   expect(result.second.businessRecoveryCertified).toBe(false);
+   expect(result.approved.independentlyVerified).toBe(false);
+   const sealed=await executor.workspace({actorId:'reviewer',taskId,sealed:true});
+   expect(sealed.submission.id).toBe(result.second.submissionId);
+ }
  test('RS24 TOP_ASIN_MONITORING: published seller-owner workflow creates one canonical recurring assignment with exact seller and supervisor scope',async()=>{
    const {acceptPortfolio}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
-   await acceptPortfolio({deps:deps(),studio,definition:definition('TOP_ASIN_MONITORING'),publish:body=>svc.publish({...body,processing:processing()})});
+   await acceptPortfolio({deps:deps(),studio,definition:definition('TOP_ASIN_MONITORING'),publish:body=>svc.publish({...body,processing:processing()}),exerciseLifecycle:generatedMonitoring});
  });
 
  test('RS24 GMS_ANALYSIS: published seller-owner workflow creates one canonical recurring assignment with exact seller and supervisor scope',async()=>{
    const {acceptPortfolio}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
-   await acceptPortfolio({deps:deps(),studio,definition:definition('GMS_ANALYSIS'),publish:body=>svc.publish({...body,processing:processing()})});
+   await acceptPortfolio({deps:deps(),studio,definition:definition('GMS_ANALYSIS'),publish:body=>svc.publish({...body,processing:processing()}),exerciseLifecycle:generatedMonitoring});
  });
 
 });

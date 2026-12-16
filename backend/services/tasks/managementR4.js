@@ -511,9 +511,20 @@ function makeManagementR4({ sql, getPool, resolveAccessProfile, security, explic
           ORDER BY Id;`)).recordset;
         const proofCount=await sharedEvidence.r4Count(tx,sql,task,evidence);
         if(proofCount<task.MinimumEvidence)throw invalid('Required evidence for this submission is missing.');
+        const bytes=JSON.stringify(value);
+        // A restart changes lifecycle state, not work evidence. For non-guided
+        // tasks with no mandatory attachments, reject the same returned output
+        // unless new proof was provided. Guided tasks already require fresh
+        // activity results after the returned submission.
+        const returned=(await tx.request().input('tid',sql.VarChar(50),task.Id).query(
+          "SELECT TOP(1) s.OutputHash FROM dbo.PemsR4ManagementReviews r "+
+          "JOIN dbo.PemsR4ManagementSubmissions s ON s.Id=r.SubmissionId AND s.TaskInstanceId=r.TaskInstanceId "+
+          "WHERE r.TaskInstanceId=@tid AND r.Decision='REWORK' ORDER BY s.TaskRevision DESC;"
+        )).recordset[0];
+        if(returned&&!guidedPolicy.guided(definition)&&!proofCount&&returned.OutputHash===hash(bytes))
+          throw invalid('Update the returned work or attach new proof before resubmitting.');
         const legacyEvidenceIds=evidence.map(e=>e.Id);
         revision=await advance(tx,task,'SUBMITTED',user.Id,{action:'SUBMIT',evidenceCount:proofCount});
-        const bytes=JSON.stringify(value);
         await tx.request().input('id',sql.VarChar(50),generateId()).input('tid',sql.VarChar(50),task.Id)
           .input('rev',sql.Int,revision).input('output',sql.NVarChar(sql.MAX),bytes).input('hash',sql.Char(64),hash(bytes))
           .input('evidence',sql.NVarChar(sql.MAX),JSON.stringify(legacyEvidenceIds)).input('actor',sql.VarChar(50),user.Id).query(`

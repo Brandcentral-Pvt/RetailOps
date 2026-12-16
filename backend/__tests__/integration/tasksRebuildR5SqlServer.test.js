@@ -771,8 +771,26 @@ suite('R5 DLY-002 Buy Box recovery with real SQL Server and immutable R1-R4',()=
     }
   });
  test('RS24 BUY_BOX_RECOVERY: published seller-owner workflow creates one canonical recurring assignment with exact seller and supervisor scope',async()=>{
-   const {acceptPortfolio}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
-   await acceptPortfolio({deps:deps(),studio,definition:definition(),publish:body=>svc.publish({...body,verification:config()})});
+   const {acceptPortfolio,exerciseGeneratedLifecycle}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
+   await acceptPortfolio({deps:deps(),studio,definition:definition(),publish:body=>svc.publish({...body,verification:config()}),
+    // Isolate one affected offer in this already disposable specialist fixture.
+    prepare:async({q})=>{
+     await q("UPDATE dbo.Asins SET Status='Inactive' WHERE SellerId='s1' AND Id<>'a1'; UPDATE dbo.Asins SET Status='Active',SellerPauseOwned=0,BuyBoxWin=0,SoldBy='Unrelated competitor',FeaturedOfferMerchantId='OTHERSELLER1',BuyBoxes=NULL WHERE Id='a1'");
+    },
+    exerciseLifecycle:async context=>{
+     const {executor,taskId,rows}=context;
+     const started=await executor.workspace({actorId:'worker',taskId});
+     expect(started.items).toHaveLength(1);
+     expect(started.items[0].catalogId).toBe('a1');
+     const result=await exerciseGeneratedLifecycle(context,async({write,round,first})=>{
+      if(round===2)expect((await rows('SELECT State FROM dbo.PemsR5VerificationJobs WHERE SubmissionId=@id',{id:first.submissionId}))[0].State).toBe('CANCELLED');
+      const evidence=action(started.items[0].id,0,taskId).item;
+      await write('action',{item:{...evidence,note:round===1?'Investigated competitor offer and seller inventory':'Rechecked competitor offer after supervisor requested correction'}});
+     });
+     expect(result.first.jobCount).toBe(1);expect(result.second.jobCount).toBe(1);
+     expect(result.approved.businessOutcome).toBe('UNCHANGED_REQUIRES_SYSTEM_PROOF');
+     expect((await executor.workspace({actorId:'worker',taskId})).summary.verified).toBe(0);
+    }});
  });
 
 });

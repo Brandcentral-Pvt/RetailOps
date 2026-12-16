@@ -365,8 +365,28 @@ suite('R9 source-backed DF shipment and manifest lifecycle on real SQL Server',(
    expect((await rows('SELECT COUNT(*) n FROM dbo.PemsR9Reviews'))[0].n).toBe(1);
  });
  test('RS24 DF_ORDER_OPERATIONS: published seller-owner workflow creates one canonical recurring assignment with exact seller and supervisor scope',async()=>{
-   const {acceptPortfolio}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
-   await acceptPortfolio({deps:deps(),studio,definition:definition(),publish:body=>svc.publish({...body,processing:processing()})});
+   const {acceptPortfolio,exerciseGeneratedLifecycle}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
+   await acceptPortfolio({deps:deps(),studio,definition:definition(),publish:body=>svc.publish({...body,processing:processing()}),
+    exerciseLifecycle:async context=>{
+     const {executor,taskId,now,advanceMinutes}=context;
+     let orderId;
+     const time=minutes=>new Date(now().getTime()+minutes*60000).toISOString();
+     const result=await exerciseGeneratedLifecycle(context,async({write,round})=>{
+      if(round===1){
+       const imported=await write('importOrders',{orders:[{...order('RS26'),observedAtUtc:time(-60),processingDueAtUtc:time(600)}]});
+       expect(imported.registered).toBe(1);orderId=imported.records[0].orderId;
+      }else advanceMinutes(1);
+      await write('stage',{evidence:{
+       orderId,eventType:'EXCEPTION_RECORDED',occurredAtUtc:time(-5),sourceProvenance:'MANUAL_PORTAL',externalReceipt:null,
+       staffKind:'EMPLOYEE',performedBy:'worker',note:'Warehouse shipment source requires follow-up, review '+round,
+       nextAction:'Confirm actual warehouse processing before reporting shipment complete',nextFollowUpAtUtc:time(180)
+      }});
+     });
+     expect(result.second.itemCount).toBe(1);expect(result.second.exceptions).toBe(1);
+     expect(result.second.physicallyDelivered).toBe(false);
+     expect(result.approved.shipmentsDeliveredByReview).toBe(false);
+     expect((await executor.sealedSubmission({actorId:'reviewer',taskId})).rows).toHaveLength(1);
+    }});
  });
 
 });

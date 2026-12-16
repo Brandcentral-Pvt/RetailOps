@@ -147,4 +147,43 @@ async function acceptPortfolio({deps,studio,definition,publish,prepare,reportSet
   else process.env.TASKS_R4_CALENDAR_ENABLED=oldCalendar;
  }
 }
-module.exports={acceptPortfolio};
+// Drive the generated assignment through submission and independent rework.
+ // The profile callback records new actual fixture evidence using its own specialist API.
+async function exerciseGeneratedLifecycle(context, recordEvidence) {
+ const {executor,taskId,requestId,rows}=context;
+ let revision=context.revision;
+ const base=()=>({actorId:'worker',taskId,requestId:requestId(),expectedRevision:revision});
+ const write=async(method,fields)=>{
+  const command={...base(),...fields},result=await executor[method](command);
+  revision=result.revision;
+  const replay=await executor[method](command);
+  assert.equal(replay.revision,revision);
+  return result;
+ };
+ const command=action=>write('command',{action});
+ await recordEvidence({write,base,round:1});
+ const first=await command('SUBMIT');
+ assert.equal(first.status,'SUBMITTED');
+ const review={...base(),submissionId:first.submissionId,decision:'RETURN_REWORK',feedback:'Review the actual source again and record the corrected evidence'};
+ await assert.rejects(executor.review(review),{status:403});
+ const returned=await executor.review({...review,actorId:'reviewer'});
+ assert.equal(returned.status,'REWORK');
+ assert.equal((await executor.review({...review,actorId:'reviewer'})).revision,returned.revision);
+ revision=returned.revision;
+ await command('RESTART_REWORK');
+ await assert.rejects(executor.command({...base(),action:'SUBMIT'}),e=>[400,409].includes(e.status));
+ await recordEvidence({write,base,round:2,first});
+ const second=await command('SUBMIT');
+ assert.equal(second.status,'SUBMITTED');
+ assert.notEqual(first.submissionId,second.submissionId);
+ const approval={...base(),actorId:'reviewer',submissionId:second.submissionId,decision:'APPROVE_WORK'};
+ await assert.rejects(executor.review({...approval,submissionId:first.submissionId}),{status:409});
+ await assert.rejects(executor.review({...approval,actorId:'worker'}),{status:403});
+ const approved=await executor.review(approval);
+ assert.equal(approved.status,'APPROVED');
+ assert.equal((await executor.review(approval)).revision,approved.revision);
+ const [saved]=await rows('SELECT Status,ReplacementRevision,AssignedTo,ReviewerId FROM dbo.PemsTaskInstances WHERE Id=@id',{id:taskId});
+ assert.deepEqual([saved.Status,saved.ReplacementRevision,saved.AssignedTo,saved.ReviewerId],['APPROVED',approved.revision,'worker','reviewer']);
+ return {first,second,approved};
+}
+module.exports={acceptPortfolio,exerciseGeneratedLifecycle};

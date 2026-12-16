@@ -151,7 +151,7 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci --no-audit --no-fund
-      - run: npx eslint src/modules/rulesets/v2 --max-warnings=0
+      - run: npx eslint src/modules/rulesets/v2 src/modules/tasks/pages/RecurringTasksPage.jsx src/modules/tasks/services/tasksApi.js --max-warnings=0
       - run: node --test src/modules/rulesets/v2/*.test.mjs
       - run: npm run build
       - run: npx playwright install --with-deps chromium
