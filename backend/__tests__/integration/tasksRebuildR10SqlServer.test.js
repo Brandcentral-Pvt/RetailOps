@@ -169,7 +169,43 @@ suite('R10 PO lifecycle on disposable SQL Server',()=>{
  });
  test('RS24 PO_LIFECYCLE: published seller-owner workflow creates one canonical recurring assignment with exact seller and supervisor scope',async()=>{
    const {acceptPortfolio}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
-   await acceptPortfolio({deps:deps(),studio,definition:definition(),publish:body=>svc.publish({...body,processing:processing()})});
+   await acceptPortfolio({deps:deps(),studio,definition:definition(),publish:body=>svc.publish({...body,processing:processing()}),
+     exerciseLifecycle:async({executor,taskId,revision,requestId,now,advanceMinutes,rows})=>{
+       let rev=revision;
+       const worker=()=>({actorId:'worker',taskId,requestId:requestId(),expectedRevision:rev});
+       const submit=()=>({...worker(),action:'SUBMIT'});
+       const dateAt=minutes=>new Date(now().getTime()+minutes*60000).toISOString();
+       await expect(executor.command(submit())).rejects.toHaveProperty('status',400);
+       const before=(await rows('SELECT COUNT(*) n FROM dbo.PemsR10Lines'))[0].n;
+       const register={...worker(),action:'CREATE',input:{kind:'MANUAL_PO',sellerId:'s1',marketplace:'amazon.in',ownerId:'worker',sourceAccountId:'acct1',requestReference:'rs24-po-'+uid(),asin:'B000000001',fcCode:'ISK3',quantity:20,occurredAtUtc:dateAt(-5),dueAtUtc:dateAt(120),nextAction:'Follow up on the documented purchase order request',externalReceipt:'rs24-request-'+uid()}};
+       const created=await executor.followupCommand(register);rev=created.revision;
+       expect((await executor.followupCommand(register)).replayed).toBe(true);
+       const first=await executor.command(submit());
+       expect(first).toMatchObject({status:'SUBMITTED',invoiceVerified:false});
+       const review={actorId:'reviewer',taskId,requestId:requestId(),expectedRevision:first.revision,submissionId:first.submissionId,decision:'RETURN_REWORK',feedback:'Document the current response and next accountable PO follow-up.'};
+       await expect(executor.review({...review,actorId:'worker'})).rejects.toHaveProperty('status',403);
+       const returned=await executor.review(review);
+       expect(returned.status).toBe('REWORK');
+       expect((await executor.review(review)).replayed).toBe(true);
+       rev=(await executor.command({...worker(),expectedRevision:returned.revision,action:'RESTART_REWORK'})).revision;
+       await expect(executor.command(submit())).rejects.toHaveProperty('status',409);
+       advanceMinutes(1);
+       const followup={...worker(),action:'EVENT',input:{followupId:created.followupId,evidence:{kind:'FOLLOW_UP',externalReceipt:'rs24-followup-'+uid(),performedBy:'Assigned brand manager',ownerId:'worker',occurredAtUtc:dateAt(-1),dueAtUtc:dateAt(120),nextAction:'Review purchase order status with seller; no invoice received.'}}};
+       rev=(await executor.followupCommand(followup)).revision;
+       expect((await executor.followupCommand(followup)).replayed).toBe(true);
+       const second=await executor.command(submit());
+       expect(second.submissionId).not.toBe(first.submissionId);
+       const approve={actorId:'reviewer',taskId,requestId:requestId(),expectedRevision:second.revision,submissionId:second.submissionId,decision:'APPROVE_WORK'};
+       await expect(executor.review({...approve,requestId:requestId(),submissionId:first.submissionId})).rejects.toHaveProperty('status',409);
+       const approved=await executor.review(approve);
+       expect(approved).toMatchObject({status:'APPROVED',invoiceVerified:false});
+       expect((await executor.review(approve)).replayed).toBe(true);
+       expect((await rows('SELECT COUNT(*) n FROM dbo.PemsR10Lines'))[0].n).toBe(before);
+       const sealed=await executor.sealedSubmission({actorId:'reviewer',taskId});
+       expect(sealed.rows).toHaveLength(0);
+       expect(sealed.followups).toHaveLength(1);
+       expect((await rows('SELECT Id FROM dbo.PemsR10Submissions WHERE TaskInstanceId=@id',{id:taskId}))).toHaveLength(2);
+     }});
  });
 
 });

@@ -7,6 +7,9 @@ on:
       - 'backend/scripts/checkRulesetsReadiness.js'
       - 'backend/scripts/checkRulesRunCanary.js'
       - 'backend/testUtils/rulesLargeWorkload.cjs'
+      - 'backend/testUtils/rs24PortfolioAcceptance.cjs'
+      - 'backend/__tests__/integration/tasksRebuildR6SqlServer.test.js'
+      - 'backend/__tests__/integration/tasksRebuildR7SqlServer.test.js'
       - 'backend/routes/rulesetRoutes.js'
       - 'backend/routes/pems/r5BuyBoxRoutes.js'
       - 'backend/controllers/rulesetController.js'
@@ -121,7 +124,6 @@ jobs:
         working-directory: backend
         run: node node_modules/jest/bin/jest.js --runInBand --runTestsByPath __tests__/unit/tasksRebuildR1Producers.test.js
       - name: Exercise large-run release gates against disposable SQL Server
-        if: github.event_name == 'workflow_dispatch'
         run: node --test backend/testUtils/rulesV2.taskExecution.sql.node.cjs
         env:
           ADS_SQL_SMOKE: '1'
@@ -149,6 +151,7 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci --no-audit --no-fund
+      - run: npx eslint src/modules/rulesets/v2 --max-warnings=0
       - run: node --test src/modules/rulesets/v2/*.test.mjs
       - run: npm run build
       - run: npx playwright install --with-deps chromium

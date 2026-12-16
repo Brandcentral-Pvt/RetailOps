@@ -377,14 +377,62 @@ suite('R8 source-qualified support cases and seller response clocks on real SQL 
    expect((await rows('SELECT COUNT(*) n FROM dbo.PemsR8Cases'))[0].n).toBe(1);
    expect((await rows('SELECT COUNT(*) n FROM dbo.PemsR8Conversations'))[0].n).toBe(1);
  });
+ // Exercise the actual scheduler-created task, not the earlier manually assigned tasks.
+ const recurringLifecycle=profile=>async({executor,taskId,revision,requestId,now,advanceMinutes,rows})=>{
+   const isCase=profile==='SUPPORT_CASES';
+   let rev=revision;
+   const worker=()=>({actorId:'worker',taskId,requestId:requestId(),expectedRevision:rev});
+   const submit=()=>({...worker(),action:'SUBMIT'});
+   const dateAt=minutes=>new Date(now().getTime()+minutes*60000).toISOString();
+   await expect(executor.command(submit())).rejects.toHaveProperty('status',400);
+   const registration=isCase
+     ? {...worker(),caseData:{...caseData(),externalCaseId:'rs24-case-'+id(),externalReceipt:'rs24-support-'+id(),reportedAtUtc:dateAt(-30),nextFollowUpAtUtc:dateAt(300)}}
+     : {...worker(),conversation:{...threadData(),externalThreadId:'rs24-thread-'+id(),sourceReceipt:'rs24-message-'+id(),receivedAtUtc:dateAt(-30),nextFollowUpAtUtc:dateAt(300)}};
+   const register=isCase?executor.createCase:executor.createConversation;
+   const registered=await register(registration);
+   rev=registered.revision;
+   expect((await register(registration)).replayed).toBe(true);
+   const resourceId=isCase?registered.caseId:registered.conversationId;
+   const followup=async note=>{
+     const input={...worker(),event:event('FOLLOWUP_UPDATED',{eventAtUtc:dateAt(-1),nextFollowUpAtUtc:dateAt(300),note})};
+     const result=isCase
+       ?await executor.caseEvent({...input,caseId:resourceId})
+       :await executor.conversationEvent({...input,conversationId:resourceId});
+     rev=result.taskRevision;
+   };
+   await followup('Recorded accountable follow-up for this exact seller scope.');
+   const firstCommand=submit(),first=await executor.command(firstCommand);
+   expect(first).toMatchObject({status:'SUBMITTED',itemCount:1,businessResolved:false,externalDeliveryConfirmed:false});
+   expect((await executor.command(firstCommand)).submissionId).toBe(first.submissionId);
+   const review={actorId:'reviewer',taskId,requestId:requestId(),expectedRevision:first.revision,submissionId:first.submissionId,decision:'RETURN_REWORK',feedback:'Provide a fresh documented seller or provider follow-up.'};
+   await expect(executor.review({...review,actorId:'worker'})).rejects.toHaveProperty('status',403);
+   const returned=await executor.review(review);
+   expect(returned.status).toBe('REWORK');
+   expect((await executor.review(review)).replayed).toBe(true);
+   rev=(await executor.command({...worker(),expectedRevision:returned.revision,action:'RESTART_REWORK'})).revision;
+   await expect(executor.command(submit())).rejects.toHaveProperty('status',400);
+   advanceMinutes(1);
+   await followup('New recorded follow-up after reviewer feedback; external resolution is unverified.');
+   const second=await executor.command(submit());
+   expect(second.submissionId).not.toBe(first.submissionId);
+   const approve={actorId:'reviewer',taskId,requestId:requestId(),expectedRevision:second.revision,submissionId:second.submissionId,decision:'APPROVE_WORK'};
+   await expect(executor.review({...approve,requestId:requestId(),submissionId:first.submissionId})).rejects.toHaveProperty('status',409);
+   const approved=await executor.review(approve);
+   expect(approved).toMatchObject({status:'APPROVED',businessResolved:false,deliveryConfirmed:false});
+   expect((await executor.review(approve)).replayed).toBe(true);
+   expect((await rows('SELECT Id FROM dbo.PemsR8Submissions WHERE TaskInstanceId=@id',{id:taskId}))).toHaveLength(2);
+   const sealed=await executor.sealedSubmission({actorId:'reviewer',taskId});
+   expect(sealed.rows).toHaveLength(1);
+   expect(sealed.rows[0]).toMatchObject({sellerId:'s1',...(isCase?{caseId:resourceId}:{conversationId:resourceId})});
+ };
  test('RS24 SUPPORT_CASES: published seller-owner workflow creates one canonical recurring assignment with exact seller and supervisor scope',async()=>{
    const {acceptPortfolio}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
-   await acceptPortfolio({deps:deps(),studio,definition:definition('SUPPORT_CASES'),publish:body=>svc.publish({...body,configuration:config('SUPPORT_CASES')})});
+   await acceptPortfolio({deps:deps(),studio,definition:definition('SUPPORT_CASES'),publish:body=>svc.publish({...body,configuration:config('SUPPORT_CASES')}),exerciseLifecycle:recurringLifecycle('SUPPORT_CASES')});
  });
 
  test('RS24 SELLER_COMMUNICATION: published seller-owner workflow creates one canonical recurring assignment with exact seller and supervisor scope',async()=>{
    const {acceptPortfolio}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
-   await acceptPortfolio({deps:deps(),studio,definition:definition('SELLER_COMMUNICATION'),publish:body=>svc.publish({...body,configuration:config('SELLER_COMMUNICATION')})});
+   await acceptPortfolio({deps:deps(),studio,definition:definition('SELLER_COMMUNICATION'),publish:body=>svc.publish({...body,configuration:config('SELLER_COMMUNICATION')}),exerciseLifecycle:recurringLifecycle('SELLER_COMMUNICATION')});
  });
 
 });

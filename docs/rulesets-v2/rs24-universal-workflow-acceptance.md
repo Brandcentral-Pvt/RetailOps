@@ -25,6 +25,12 @@ The native all-seller recurring coordinator uses the same canonical specialist p
 
 The new cases publish a dynamic seller-owner template, reject worker approvals and manually selected seller lists, replay the creation receipt, add a seller after approval, execute the real scheduler, validate exact canonical assignment identities and seller groups, reject reviewer execution, replay ACCEPT and START, and verify stopping the rule preserves its history. The test helper refuses non-disposable specialist databases. Existing specialist tests remain responsible for profile-specific evidence, review and rework operations. This is not a claim that every newly automated assignment has already been exercised through every review outcome.
 
+## RS24 continuation: automated-task lifecycle and capacity gates
+
+The OOS, ASP, support case, seller communication and PO native-scheduler cases now exercise the actual generated task through first submission, supervisor rework, new evidence, resubmission and independent approval, in addition to the existing admission checks. They check stale submission rejection and receipt replay; the resulting approvals must not claim marketplace stock recovery, price correction, external case resolution, message delivery or invoice certification. The PO case uses an accountable manual request and verifies that neither recording it nor approving it creates a purchase order. The listing profiles already have dedicated generated-task lifecycle callbacks.
+
+These are regression tests, not certification of provider behavior. Their real SQL results are required before release. The large-run SQL acceptance step is now part of ordinary Rulesets pull-request CI, and the Rulesets frontend has a zero-warning lint gate. Global frontend lint, the remaining generated-task profile lifecycles, retired-route browser assertions, and staged/live source acceptance remain outstanding.
+
 ## Targeted repairs
 
 * Accessible seller failure filters use native select controls. The browser assertion still inspects the actual RETRY filter request.
