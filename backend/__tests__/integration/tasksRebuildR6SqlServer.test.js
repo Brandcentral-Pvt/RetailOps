@@ -552,7 +552,46 @@ suite('R6.2 real SQL Server, preserving R4/R5 and legacy OOS',()=>{
  });
  test('RS24 OOS_REPLENISHMENT: published seller-owner workflow creates one canonical recurring assignment with exact seller and supervisor scope',async()=>{
    const {acceptPortfolio}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
-   await acceptPortfolio({deps:deps(),studio,definition:definition(),publish:body=>service.publish({...body,verification:policyInput()}),prepare:async({q})=>{await q("INSERT dbo.Asins(Id,SellerId,AsinCode,Brand,Status,SellerPauseOwned,StockLevel,Availability,AvailabilityStatus,LastScrapedAt) VALUES('rs24-oos-asin','s1','B0RS240001','RS24','Active',0,0,'OutOfStock','out of stock',SYSUTCDATETIME()); INSERT dbo.OosIncidents(Id,SellerId,Channel,AsinCode,EpisodeKey,Status,CommunicationStatus) VALUES('rs24-oos-incident','s1','amazon.in','B0RS240001','ongoing','OPEN','PENDING')");}});
+   await acceptPortfolio({deps:deps(),studio,definition:definition(),publish:body=>service.publish({...body,verification:policyInput()}),prepare:async({q})=>{await q("INSERT dbo.Asins(Id,SellerId,AsinCode,Brand,Status,SellerPauseOwned,StockLevel,Availability,AvailabilityStatus,LastScrapedAt) VALUES('rs24-oos-asin','s1','B0RS240001','RS24','Active',0,0,'OutOfStock','out of stock',SYSUTCDATETIME()); INSERT dbo.OosIncidents(Id,SellerId,Channel,AsinCode,EpisodeKey,Status,CommunicationStatus) VALUES('rs24-oos-incident','s1','amazon.in','B0RS240001','ongoing','OPEN','PENDING')");},
+     exerciseLifecycle:async({executor,taskId,revision,requestId,now,rows})=>{
+       let rev=revision;
+       const worker=()=>({actorId:'worker',taskId,requestId:requestId(),expectedRevision:rev});
+       const detail=await executor.detail({actorId:'worker',taskId});
+       expect(detail.items.some(item=>item.asin==='B0RS240001')).toBe(true);
+       expect(detail.items).toHaveLength(detail.pagination.total);
+       const submit=()=>({...worker(),action:'SUBMIT',...(detail.monitoringMode==='ROUTINE'?{monitoringNote:'Follow up with the seller; no physical stock recovery is certified.'}:{})});
+       await expect(executor.command(submit())).rejects.toHaveProperty('status',400);
+       const investigate=async note=>{
+         for(const item of detail.items){
+           const body={...worker(),item:{itemId:item.id,disposition:'INVESTIGATING',sourceKey:'MANUAL',note,followUpDate:now().toISOString().slice(0,10)}};
+           const result=await executor.recordAction(body);
+           rev=result.revision;
+           expect((await executor.recordAction(body)).revision).toBe(rev);
+         }
+       };
+       await investigate('Investigate the exact catalog incident and request a seller stock update.');
+       const firstCommand=submit(),first=await executor.command(firstCommand);
+       expect(first).toMatchObject({status:'SUBMITTED',businessOutcome:'NOT_CERTIFIED'});
+       expect((await executor.command(firstCommand)).submissionId).toBe(first.submissionId);
+       const review={actorId:'reviewer',taskId,requestId:requestId(),expectedRevision:first.revision,submissionId:first.submissionId,decision:'RETURN_REWORK',feedback:'Record a current follow-up and supporting seller response.'};
+       await expect(executor.review({...review,actorId:'worker'})).rejects.toHaveProperty('status',403);
+       const returned=await executor.review(review);
+       expect(returned.status).toBe('REWORK');
+       expect((await executor.review(review)).revision).toBe(returned.revision);
+       rev=returned.revision;
+       rev=(await executor.command({...worker(),action:'RESTART_REWORK'})).revision;
+       await expect(executor.command(submit())).rejects.toHaveProperty('status',400);
+       await investigate('New follow-up after reviewer correction; marketplace recovery is still unverified.');
+       const second=await executor.command(submit());
+       expect(second.submissionId).not.toBe(first.submissionId);
+       const approve={actorId:'reviewer',taskId,requestId:requestId(),expectedRevision:second.revision,submissionId:second.submissionId,decision:'APPROVE_WORK'};
+       await expect(executor.review({...approve,requestId:requestId(),submissionId:first.submissionId})).rejects.toHaveProperty('status',409);
+       const accepted=await executor.review(approve);
+       expect(accepted).toMatchObject({status:'APPROVED',businessOutcome:'NOT_CERTIFIED'});
+       expect((await executor.review(approve)).revision).toBe(accepted.revision);
+       expect((await rows('SELECT Status,CommunicationStatus FROM dbo.OosIncidents WHERE Id=@id',{id:'rs24-oos-incident'}))[0]).toMatchObject({Status:'OPEN',CommunicationStatus:'PENDING'});
+       expect((await rows('SELECT Id FROM dbo.PemsR6OosSubmissions WHERE TaskInstanceId=@id',{id:taskId}))).toHaveLength(2);
+     }});
  });
 
 });

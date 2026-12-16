@@ -264,8 +264,8 @@ function UnifiedWorkspace({ hasPermission }) {
     setSchema(null);setListResult(null);setDetailResult(null);setSchemaError(null);
     editingSnapshot.current = null;setLeaveTo(null);
     setDirty(false);setDenied(true);
-  },[]);
-  const reload = useCallback(() => setRefresh(n => n + 1),[]);
+  }, [setSchema, setListResult, setDetailResult, setSchemaError, setLeaveTo, setDirty, setDenied]);
+  const reload = useCallback(() => setRefresh(n => n + 1), [setRefresh]);
 
   // A search always runs against the entire authorized portfolio, not just
   // whichever page happened to be visible in the browser.
@@ -358,11 +358,11 @@ function UnifiedWorkspace({ hasPermission }) {
     if (target.mode === 'new') setEditorSession(value => value + 1);
     editingSnapshot.current = null;
     setDirty(false);setLeaveTo(null);setParams(target);
-  }, [setParams]);
+  }, [setParams, setEditorSession, setDirty, setLeaveTo]);
   const navigate = useCallback(target => {
     if (dirty) { setLeaveTo(target); return; }
     applyNavigation(target);
-  }, [dirty, applyNavigation]);
+  }, [dirty, applyNavigation, setLeaveTo]);
   const openRule = (id,options={}) => navigate({ rule:id,...(options.runId?{run:options.runId}:{}),...(['automation','automation-issues'].includes(options.section)?{section:options.section}:{}) });
   const newRule = () => navigate({ mode: 'new' });
   const createAction = action => navigate(starterQuery(action));

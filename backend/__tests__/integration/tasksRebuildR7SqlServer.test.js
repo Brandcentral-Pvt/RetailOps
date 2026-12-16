@@ -307,7 +307,44 @@ suite('R7 approved-price source and immutable dispute lifecycle on real SQL Serv
  });
  test('RS24 ASP_RECONCILIATION: published seller-owner workflow creates one canonical recurring assignment with exact seller and supervisor scope',async()=>{
    const {acceptPortfolio}=require('../../testUtils/rs24PortfolioAcceptance.cjs');
-   await acceptPortfolio({deps:deps(),studio,definition:definition(),publish:body=>service.publish({...body,pricing:pricing()}),prepare:async({versionId,requestId})=>{await service.importBaseline({actorId:'admin',versionId,requestId:requestId(),expectedRevision:0,rows:[{...baseline(),approvedVersion:'RS24-AC',accountingReceipt:'rs24-accounting-approval'}]});}});
+   await acceptPortfolio({deps:deps(),studio,definition:definition(),publish:body=>service.publish({...body,pricing:pricing()}),prepare:async({versionId,requestId})=>{await service.importBaseline({actorId:'admin',versionId,requestId:requestId(),expectedRevision:0,rows:[{...baseline(),approvedVersion:'RS24-AC',accountingReceipt:'rs24-accounting-approval'}]});},
+     exerciseLifecycle:async({executor,taskId,revision,requestId,now,advanceMinutes,rows})=>{
+       let rev=revision;
+       const worker=()=>({actorId:'worker',taskId,requestId:requestId(),expectedRevision:rev});
+       const work=await executor.workspace({actorId:'worker',taskId});
+       expect(work.items).toMatchObject([{asin:'B000000001',approvedPrice:'100.00'}]);
+       const item=work.items[0];
+       const submit=()=>({...worker(),action:'SUBMIT'});
+       await expect(executor.command(submit())).rejects.toHaveProperty('status',400);
+       const observe=async()=>{
+         const args={...worker(),observation:source('105.01',{itemId:item.id,observedAtUtc:new Date(now().getTime()-30000).toISOString()})};
+         const result=await executor.observe(args);
+         expect(result).toMatchObject({classification:'EXCEPTION',absoluteVariance:'5.01'});
+         rev=result.revision;
+         expect((await executor.observe(args)).replayed).toBe(true);
+       };
+       await observe();
+       const initial=await executor.command(submit());
+       expect(initial).toMatchObject({status:'SUBMITTED',exceptions:1,priceCorrectionVerified:false});
+       const review={actorId:'reviewer',taskId,requestId:requestId(),expectedRevision:initial.revision,submissionId:initial.submissionId,decisions:[{itemId:item.id,decision:'RETURN_REWORK',feedback:'Attach a current observed price source.'}]};
+       await expect(executor.review({...review,actorId:'worker'})).rejects.toHaveProperty('status',403);
+       const returned=await executor.review(review);
+       expect(returned.status).toBe('REWORK');
+       expect((await executor.review(review)).replayed).toBe(true);
+       rev=returned.revision;
+       rev=(await executor.command({...worker(),action:'RESTART_REWORK'})).revision;
+       await expect(executor.command(submit())).rejects.toHaveProperty('status',400);
+       advanceMinutes(1);
+       await observe();
+       const second=await executor.command(submit());
+       expect(second.submissionId).not.toBe(initial.submissionId);
+       const approve={actorId:'reviewer',taskId,requestId:requestId(),expectedRevision:second.revision,submissionId:second.submissionId,decisions:[{itemId:item.id,decision:'APPROVE_DISPUTE',feedback:'Reviewed the updated recorded ASP dispute.'}]};
+       await expect(executor.review({...approve,requestId:requestId(),submissionId:initial.submissionId})).rejects.toHaveProperty('status',409);
+       const reviewResult=await executor.review(approve);
+       expect(reviewResult).toMatchObject({status:'APPROVED',businessCorrectionsVerified:0});
+       expect((await executor.review(approve)).replayed).toBe(true);
+       expect((await rows('SELECT Id FROM dbo.PemsR7Submissions WHERE TaskInstanceId=@id',{id:taskId}))).toHaveLength(2);
+     }});
  });
 
 });

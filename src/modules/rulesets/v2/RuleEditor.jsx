@@ -78,11 +78,12 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
   const source = schema.sources.find(item => item.key === form.source);
   const compatibleSources = schema.sources.filter(item => !item.actions || item.actions.includes(form.action));
   const compatibleActions = schema.actions.filter(action => !source?.actions || source.actions.includes(action));
-  const templateSource=source?.taskProfiles?source.key:undefined;
+  const templateSource=source?.taskProfiles?String(source.key):undefined;
   const workflowMatrix=schema.taskAction?.workflowCompatibility?.find(item=>item.source===form.source)?.profiles;
   const baselineFilter=templateSource==='ACCOUNTING_PRICING'?form.baselineVersionId:undefined;
   const portfolioOnly=requiresAllAssigned(schema);
-  const loadTemplates=useCallback(options=>api.templates({...options,source:templateSource,baselineVersionId:baselineFilter,...(portfolioOnly&&{scope:'ALL_ASSIGNED'})}),[api,templateSource,baselineFilter,portfolioOnly]);
+  const getTemplates=api.templates;
+  const loadTemplates=useCallback(options=>getTemplates({...options,source:templateSource,baselineVersionId:baselineFilter,...(portfolioOnly&&{scope:'ALL_ASSIGNED'})}),[getTemplates,templateSource,baselineFilter,portfolioOnly]);
   const dates = dateLimits();
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; scope.current?.abort(); }; }, []);
   useEffect(() => {
@@ -277,7 +278,7 @@ export default function RuleEditor({schema, detail = null, initialAction = 'REPO
         <div className="rs16-action-summary"><strong>{actionLabel[form.action]}</strong><span>Runs against the published rule version</span></div>
         {form.action === 'REPORT' && <p>Matching products are recorded in run history. No employee tasks or notifications are created.</p>}
         {form.action === 'CREATE_TASK' && <>
-          <RuleOptionPicker key={(templateSource||'all-task-templates')+':'+(baselineFilter||'')} label="Task template" choose="Choose task template" noun="template" collection="templates"
+          <RuleOptionPicker key={JSON.stringify([templateSource,baselineFilter,portfolioOnly])} label="Task template" choose="Choose task template" noun="template" collection="templates"
             load={loadTemplates} selected={selectedTemplate} onChange={ids=>change({templateVersionId:ids[0] || ''})} onDenied={optionAccessError}/>
           {workflowMatrix?<details className="rs7-source-help">
             <summary>Workflow compatibility ({workflowMatrix.filter(item=>item.eligible).length} compatible profiles)</summary>
