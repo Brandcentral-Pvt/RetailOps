@@ -1,7 +1,7 @@
 const { sql, getPool, generateId } = require('../database/db');
 const XLSX = require('xlsx');
-const fs = require('fs');
-const { logTagChange } = require('./tagsHistoryController');
+const catalogAccess = require('../services/asinCatalogAccess');
+const security = require('../services/sellerSecurity');
 
 // Default tags
 const DEFAULT_TAGS = [
@@ -21,11 +21,13 @@ exports.getTags = async (req, res) => {
     try {
         const pool = await getPool();
         
+        const tagRequest = pool.request();
+        const scope = catalogAccess.predicate(tagRequest, sql, req.user, { column: "SellerId", seller: req.query.sellerId, marketplace: req.query.marketplace });
         // Run both queries in parallel
         const [predefinedResult, tagsResult] = await Promise.all([
             pool.request().query('SELECT Name FROM PredefinedTags ORDER BY Category, Name').catch(() => ({ recordset: [] })),
-            pool.request().query(`
-                SELECT Tags FROM Asins WHERE Tags IS NOT NULL AND Tags != '[]' AND Tags != ''
+            tagRequest.query(`
+                SELECT Tags FROM Asins WHERE Tags IS NOT NULL AND Tags != '[]' AND Tags != '' ${scope}
             `)
         ]);
         
@@ -54,7 +56,7 @@ exports.getTags = async (req, res) => {
         });
     } catch (error) {
         console.error('getTags error:', error);
-        res.status(500).json({ success: false, error: error.message });
+        security.sendError(res, error);
     }
 };
 
@@ -63,176 +65,12 @@ exports.getTags = async (req, res) => {
  * PUT /api/asins/:asinId/tags
  */
 exports.updateAsinTags = async (req, res) => {
-    try {
-        const { asinId } = req.params;
-        const { tags } = req.body;
-        const userId = (req.user?.Id || req.user?._id || req.user?.id || '').toString();
-        const firstName = req.user?.FirstName || req.user?.firstName || '';
-        const lastName = req.user?.LastName || req.user?.lastName || '';
-        const email = req.user?.Email || req.user?.email || '';
-        const userName = firstName 
-            ? `${firstName} ${lastName}`.trim() 
-            : (email || 'Unknown User');
-        
-        if (!asinId) {
-            return res.status(400).json({ success: false, error: 'ASIN ID required' });
-        }
-
-        const pool = await getPool();
-
-        // Get current tags BEFORE update
-        const currentResult = await pool.request()
-            .input('id', sql.VarChar, asinId)
-            .query('SELECT Tags FROM Asins WHERE Id = @id');
-
-        if (currentResult.recordset.length === 0) {
-            return res.status(404).json({ success: false, error: 'ASIN not found' });
-        }
-
-        let currentTags = [];
-        try { 
-            currentTags = JSON.parse(currentResult.recordset[0].Tags || '[]'); 
-        } catch { 
-            currentTags = []; 
-        }
-
-        const newTags = Array.isArray(tags) ? tags : [];
-
-        // Only log if tags actually changed
-        const currentSorted = [...currentTags].sort().join(',');
-        const newSorted = [...newTags].sort().join(',');
-        
-        if (currentSorted !== newSorted) {
-            // Save new tags
-            await pool.request()
-                .input('id', sql.VarChar, asinId)
-                .input('tags', sql.NVarChar, JSON.stringify(newTags))
-                .query('UPDATE Asins SET Tags = @tags, UpdatedAt = dbo.GetEnvDate() WHERE Id = @id');
-
-            // Log the change
-            await logTagChange(asinId, currentTags, newTags, userId, userName, 'manual');
-        }
-
-        res.json({ 
-            success: true, 
-            message: 'Tags updated', 
-            tags: newTags,
-            changed: currentSorted !== newSorted
-        });
-    } catch (error) {
-        console.error('updateAsinTags Error:', error);
-        res.status(500).json({ success: false, error: error.message });
-    }
+    req.body = { asinIds: [req.params.asinId], tags: req.body.tags, action: 'replace' };
+    return exports.bulkUpdateTags(req, res);
 };
 
-/**
- * Bulk update tags via CSV with audit logging
- * POST /api/asins/tags/bulk-upload
- */
-exports.bulkUpdateTagsCSV = async (req, res) => {
-    try {
-        if (!req.file) {
-            return res.status(400).json({ success: false, error: 'No file uploaded' });
-        }
-        
-        const sellerId = req.body.sellerId || '';
-        const userId = (req.user?.Id || req.user?._id || req.user?.id || '').toString();
-        const firstName = req.user?.FirstName || req.user?.firstName || '';
-        const lastName = req.user?.LastName || req.user?.lastName || '';
-        const email = req.user?.Email || req.user?.email || '';
-        const userName = firstName 
-            ? `${firstName} ${lastName}`.trim() 
-            : (email || 'Unknown User');
-        
-        const filePath = req.file.path;
-        const workbook = XLSX.readFile(filePath);
-        const sheet = workbook.Sheets[workbook.SheetNames[0]];
-        const data = XLSX.utils.sheet_to_json(sheet);
-        
-        if (data.length === 0) {
-            try { fs.unlinkSync(filePath); } catch (e) {}
-            return res.status(400).json({ success: false, error: 'Empty file' });
-        }
-        
-        const pool = await getPool();
-        let updated = 0;
-        let skipped = 0;
-        const errors = [];
-        
-        for (const row of data) {
-            const asinCode = (row['Child ASIN'] || row['ASIN'] || row['asinCode'] || row['asin'] || '').toString().trim();
-            const tagsStr = (row['Tags'] || row['tags'] || '').toString().trim();
-            
-            if (!asinCode) {
-                skipped++;
-                continue;
-            }
-            
-            const newTags = tagsStr ? tagsStr.split(/[,|;]/).map(t => t.trim()).filter(Boolean) : [];
-            
-            try {
-                // Fetch current ASIN and tags to log diff
-                let selectQuery = 'SELECT Id, Tags FROM Asins WHERE AsinCode = @asinCode';
-                const selectRequest = pool.request().input('asinCode', sql.VarChar, asinCode);
-                
-                if (sellerId) {
-                    selectQuery += ' AND SellerId = @sellerId';
-                    selectRequest.input('sellerId', sql.VarChar, sellerId);
-                }
-                
-                const currentResult = await selectRequest.query(selectQuery);
-                
-                if (currentResult.recordset.length > 0) {
-                    const asin = currentResult.recordset[0];
-                    let currentTags = [];
-                    try { currentTags = JSON.parse(asin.Tags || '[]'); } catch { currentTags = []; }
-                    
-                    const currentSorted = [...currentTags].sort().join(',');
-                    const newSorted = [...newTags].sort().join(',');
-                    
-                    if (currentSorted !== newSorted) {
-                        await pool.request()
-                            .input('id', sql.VarChar, asin.Id)
-                            .input('tags', sql.NVarChar, JSON.stringify(newTags))
-                            .query('UPDATE Asins SET Tags = @tags, UpdatedAt = dbo.GetEnvDate() WHERE Id = @id');
-                        
-                        await logTagChange(asin.Id, currentTags, newTags, userId, userName, 'bulk_upload');
-                        updated++;
-                    } else {
-                        skipped++;
-                    }
-                } else {
-                    skipped++;
-                    errors.push({ asin: asinCode, reason: 'Not found' });
-                }
-            } catch (e) {
-                skipped++;
-                errors.push({ asin: asinCode, reason: e.message });
-            }
-        }
-        
-        try { fs.unlinkSync(filePath); } catch (e) {}
-        
-        res.json({
-            success: true,
-            message: `Processed ${data.length} ASINs: ${updated} updated, ${skipped} skipped`,
-            updated,
-            skipped,
-            errors: errors.slice(0, 10)
-        });
-    } catch (error) {
-        if (req.file && fs.existsSync(req.file.path)) {
-            try { fs.unlinkSync(req.file.path); } catch (e) {}
-        }
-        console.error('bulkUpdateTags error:', error);
-        res.status(500).json({ success: false, error: error.message });
-    }
-};
+exports.bulkUpdateTagsCSV = (req, res) => require('./bulkUploadController').tagsImport(req, res);
 
-/**
- * Download tags template CSV
- * GET /api/asins/tags/template
- */
 exports.downloadTagsTemplate = async (req, res) => {
     try {
         const { sellerId } = req.query;
@@ -251,7 +89,7 @@ exports.downloadTagsTemplate = async (req, res) => {
         `;
         
         const request = pool.request();
-        
+        query += catalogAccess.predicate(request, sql, req.user, { seller: sellerId, marketplace: req.query.marketplace });
         if (sellerId) {
             query += ' AND a.SellerId = @sellerId';
             request.input('sellerId', sql.VarChar, sellerId);
@@ -317,7 +155,7 @@ exports.downloadTagsTemplate = async (req, res) => {
         res.send(buffer);
     } catch (error) {
         console.error('downloadTagsTemplate error:', error);
-        res.status(500).json({ success: false, error: error.message });
+        security.sendError(res, error);
     }
 };
 /**
@@ -348,29 +186,12 @@ exports.bulkUpdateTags = async (req, res) => {
 
     const pool = await getPool();
     
-    const request = pool.request();
-    asinIds.forEach((id, i) => request.input(`asinId${i}`, sql.VarChar, id));
-    const placeholders = asinIds.map((_, i) => `@asinId${i}`).join(',');
-    const asinResult = await request.query(
-      `SELECT Id, AsinCode, Tags FROM Asins WHERE Id IN (${placeholders})`
-    );
-    if (asinResult.recordset.length === 0) {
-      return res.status(404).json({ success: false, error: 'No ASINs found' });
-    }
+    if (!['add','remove','replace'].includes(action) || tags.length > 100 || tags.some(t => typeof t !== 'string' || !t.trim() || t.length > 100)) throw security.invalid('Invalid tag selection.');
+    const result = await catalogAccess.withWrite(pool, sql, async transaction => {
+      const records = await catalogAccess.lockRows(transaction, sql, req.user, asinIds);
+      let updated = 0, skipped = 0;
+      const summary = { total: records.length, updated: 0, skipped: 0 };
 
-    let updated = 0;
-    let skipped = 0;
-    const summary = {
-      total: asinResult.recordset.length,
-      updated: 0,
-      skipped: 0
-    };
-
-    const transaction = new sql.Transaction(pool);
-    await transaction.begin();
-
-    try {
-      const records = asinResult.recordset;
       for (let i = 0; i < records.length; i++) {
         const asin = records[i];
         let currentTags = [];
@@ -430,27 +251,12 @@ exports.bulkUpdateTags = async (req, res) => {
         }
       }
 
-      if (updated > 0) {
-        await transaction.commit();
-      } else {
-        await transaction.rollback();
-      }
-
-      res.json({
-        success: true,
-        message: `Updated ${updated} ASINs (${skipped} unchanged)`,
-        updated,
-        skipped,
-        total: asinResult.recordset.length,
-        summary
-      });
-    } catch (err) {
-      if (transaction) await transaction.rollback().catch(() => {});
-      throw err;
-    }
+      return { success: true, message: `Updated ${updated} ASINs (${skipped} unchanged)`, updated, skipped, total: records.length, summary, tags, changed: updated > 0 };
+    });
+    res.json(result);
   } catch (error) {
     console.error('bulkUpdateTags Error:', error);
-    res.status(500).json({ success: false, error: error.message });
+    security.sendError(res, error);
   }
 };
 
@@ -474,7 +280,7 @@ exports.getPredefinedTags = async (req, res) => {
         });
     } catch (error) {
         console.error('getPredefinedTags error:', error);
-        res.status(500).json({ success: false, error: error.message });
+        security.sendError(res, error);
     }
 };
 
@@ -515,7 +321,7 @@ exports.addPredefinedTag = async (req, res) => {
         });
     } catch (error) {
         console.error('addPredefinedTag error:', error);
-        res.status(500).json({ success: false, error: error.message });
+        security.sendError(res, error);
     }
 };
 
@@ -576,7 +382,7 @@ exports.updatePredefinedTag = async (req, res) => {
         });
     } catch (error) {
         console.error('updatePredefinedTag error:', error);
-        res.status(500).json({ success: false, error: error.message });
+        security.sendError(res, error);
     }
 };
 
@@ -612,6 +418,6 @@ exports.deletePredefinedTag = async (req, res) => {
         });
     } catch (error) {
         console.error('deletePredefinedTag error:', error);
-        res.status(500).json({ success: false, error: error.message });
+        security.sendError(res, error);
     }
 };

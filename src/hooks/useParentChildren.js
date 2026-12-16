@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { asinApi } from '../services/api';
 
 /**
@@ -86,40 +86,49 @@ function normaliseChild(row, parentAsin) {
  * Children are fetched lazily on first expand and then cached for the
  * session, so re-expanding is instant and repeat expansions cost nothing.
  */
-export function useParentChildren() {
+export function useParentChildren(scopeKey) {
+  const currentScope = useRef(scopeKey);
+  currentScope.current = scopeKey;
   const [expandedParents, setExpandedParents] = useState(() => new Set());
   const [childrenByParent, setChildrenByParent] = useState({});
   const [loadingParents, setLoadingParents] = useState(() => new Set());
 
-  const toggleParentExpand = useCallback(async (parentAsin) => {
+  useEffect(() => {
+    setExpandedParents(new Set());
+    setChildrenByParent({});
+    setLoadingParents(new Set());
+  }, [scopeKey]);
+
+  const toggleParentExpand = useCallback(async (parentAsin, sellerId, key = parentAsin) => {
     if (!parentAsin) return;
 
-    const willExpand = !expandedParents.has(parentAsin);
+    const willExpand = !expandedParents.has(key);
 
     setExpandedParents(prev => {
       const next = new Set(prev);
-      if (next.has(parentAsin)) next.delete(parentAsin);
-      else next.add(parentAsin);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
       return next;
     });
 
-    if (!willExpand || childrenByParent[parentAsin]) return;
+    if (!willExpand || childrenByParent[key]) return;
 
-    setLoadingParents(prev => new Set(prev).add(parentAsin));
+    const requestedScope = currentScope.current;
+    setLoadingParents(prev => new Set(prev).add(key));
     try {
-      const res = await asinApi.getParentChildren(parentAsin);
-      if (res.success) {
+      const res = await asinApi.getParentChildren(parentAsin, sellerId);
+      if (res.success && requestedScope === currentScope.current) {
         setChildrenByParent(prev => ({
           ...prev,
-          [parentAsin]: (res.data || []).map(child => normaliseChild(child, parentAsin))
+          [key]: (res.data || []).map(child => normaliseChild(child, parentAsin))
         }));
       }
     } catch (err) {
       console.error('Error fetching parent children:', err);
     } finally {
-      setLoadingParents(prev => {
+      if (requestedScope === currentScope.current) setLoadingParents(prev => {
         const next = new Set(prev);
-        next.delete(parentAsin);
+        next.delete(key);
         return next;
       });
     }
@@ -143,7 +152,7 @@ export function useParentChildren() {
         out.push(row);
         if (!row._isParent) continue;
 
-        const key = row.parentAsin || row.asinCode;
+        const key = row._id;
         if (!expandedParents.has(key)) continue;
 
         if (loadingParents.has(key)) {

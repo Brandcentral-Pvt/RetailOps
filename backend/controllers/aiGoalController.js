@@ -23,7 +23,7 @@ class AIGoalController {
         .query('SELECT TOP 1 SellerId FROM UserSellers WHERE UserId = @userId');
       const sellerId = sellerResult.recordset[0]?.SellerId;
 
-      const preview = await aiGoalService.generatePreview(intent, sellerId);
+      const preview = await aiGoalService.generatePreview(intent, sellerId, req.user);
       return responseHandler.success(res, preview, 'AI Goal preview generated successfully');
     } catch (error) {
       console.error('[AI Goal Controller] Preview Error:', error);

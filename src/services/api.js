@@ -1061,8 +1061,8 @@ export const asinApi = {
     return res.json();
   },
 
-  getParentChildren: async (parentAsin) => {
-    const res = await fetch(`${API_BASE}/asins/parent-view/children/${encodeURIComponent(parentAsin)}`, {
+  getParentChildren: async (parentAsin, sellerId) => {
+    const res = await fetch(`${API_BASE}/asins/parent-view/children/${encodeURIComponent(parentAsin)}${sellerId ? '?sellerId=' + encodeURIComponent(sellerId) : ''}`, {
       headers: { ...getAuthHeader() }
     });
     if (!res.ok) throw new Error('Failed to fetch parent children');

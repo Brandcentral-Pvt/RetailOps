@@ -75,6 +75,8 @@ test('queued catalog CSV uses the effective scope, seller-owned facts and curren
         selected={statement, parameters:this.parameters};
         for (const row of rows) this.emit('row',row);
         this.emit('done');
+      } else if (statement.includes('SELECT s.Id, s.Marketplace FROM dbo.Sellers')) {
+        return {recordset:[{Id:'seller-a',Marketplace:'amazon.in'}]};
       } else if (statement.includes('FROM Users U JOIN Roles R')) {
         assert.match(statement, /R\.IsActive=1/);
         assert.match(statement, /U\.IsActive=1/);
@@ -100,17 +102,17 @@ test('queued catalog CSV uses the effective scope, seller-owned facts and curren
   loaded._compile(fs.readFileSync(filename,'utf8'),filename);
   const run=async()=>{
     const result=new Promise(resolve=>{completion=resolve});
-    await loaded.exports.startExport({body:{allSellers:true,format:'csv',fields:['soldBy','buyBoxes','totalOrders','orderedRevenue']},user:{id:'employee-id'}},
+    await loaded.exports.startExport({body:{allSellers:true,format:'csv',fields:['soldBy','buyBoxes','totalOrders','orderedRevenue']},user:{id:'employee-id',role:{name:'employee'},permissions:['asinmanager_export','marketplace_amazon'],assignedSellers:['seller-a']}},
       {json(data){assert.equal(data.success,true)}, status(){return this}});
     return result;
   };
   assert.equal(await run(),'completed');
   assert.match(selected.statement,/a\.SoldBy AS \[soldBy\]/);
   assert.doesNotMatch(selected.statement,/JSON_VALUE\(a\.BuyBoxes/);
-  assert.match(selected.statement,/s\.Id IN \(SELECT value FROM OPENJSON\(@scopeIds\)/);
-  assert.match(selected.statement,/OPENJSON\(@allowedMarkets\)/);
-  assert.equal(selected.parameters.scopeIds.value,'["seller-a"]');
-  assert.equal(selected.parameters.allowedMarkets.value,'["amazon.in"]');
+  assert.match(selected.statement,/cs\.Id IN \(SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON\(@catalogIds\)/);
+  assert.match(selected.statement,/OPENJSON\(@catalogMarkets\)/);
+  assert.equal(selected.parameters.catalogIds.value,'["seller-a"]');
+  assert.equal(selected.parameters.catalogMarkets.value,'["amazon.in"]');
   assert.match(selected.statement,/a\.SellerId = op\.SellerId/);
   assert.match(selected.statement,/g\.SellerId=a\.SellerId/);
   assert.match(csv,/"","Cocoblu Retail: ₹200"/);
