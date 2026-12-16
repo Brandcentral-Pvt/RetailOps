@@ -28,10 +28,38 @@ async function verifyLegacyMigration({ rules, draft, sql, pool, permissions }) {
   const list = await rules.listLegacyRules({ actorId:'admin', page:1, limit:1 });
   assert.equal(list.rules.length,1);
   assert.equal(list.pagination.total,2);
+  assert.deepEqual(list.summary,{total:2,pending:2,active:2,paused:0,migrated:0});
+  const bySeller=await rules.listLegacyRules({actorId:'admin',search:'One',state:'ACTIVE',limit:1});
+  assert.deepEqual(bySeller.rules.map(row=>row.id),['legacyA']);
+  assert.equal(bySeller.pagination.total,1);
+  assert.deepEqual(bySeller.summary,list.summary);
+  assert.equal(bySeller.rules[0].totalRunCount,1);
+  assert.ok(bySeller.rules[0].lastRunAt);
+  assert.equal((await rules.listLegacyRules({actorId:'admin',search:'%',state:'PENDING'})).pagination.total,0);
+  assert.equal((await rules.listLegacyRules({actorId:'admin',state:'MIGRATED'})).pagination.total,0);
+  await assert.rejects(async()=>rules.listLegacyRules({actorId:'admin',state:'BLOCKED'}),{status:400});
+  await assert.rejects(async()=>rules.listLegacyRules({actorId:'admin',search:'x'.repeat(101)}),{status:400});
+  await assert.rejects(async()=>rules.listLegacyRules({actorId:'admin',search:['Stock','check']}),{status:400});
+
   assert.equal(list.rules[0].status,'NEEDS_TEMPLATE');
   assert.deepEqual(list.rules[0].legacyActions,['create_task']);
   assert.equal((await rules.getLegacyMapping({ ...target, legacyId:'legacyB' })).status,'BLOCKED');
-  assert.equal((await rules.getLegacyMapping(target)).sellerName,'One');
+  // A mandatory seller condition also needs a readable name, but must not
+  // broaden the original scope. Restore the fixture before the core cutover.
+  const inferred=[{...source[0],conditions:[{attribute:'seller',operator:'=',value:'s1'},...source[0].conditions]}];
+  try {
+    await pool.request().input('rules',sql.NVarChar(sql.MAX),JSON.stringify(inferred)).query(
+      "UPDATE dbo.Rulesets SET Rules=@rules,IsActive=0 WHERE Id='legacyB'");
+    const paused=await rules.listLegacyRules({actorId:'admin',state:'PAUSED'});
+    assert.deepEqual(paused.rules.map(row=>[row.id,row.sellerName,row.sellerIds]),[['legacyB','One',['s1']]]);
+    assert.deepEqual(paused.summary,{total:2,pending:2,active:1,paused:1,migrated:0});
+  } finally {
+    await pool.request().input('rules',sql.NVarChar(sql.MAX),JSON.stringify(source)).query(
+      "UPDATE dbo.Rulesets SET Rules=@rules,IsActive=1 WHERE Id='legacyB'");
+  }
+  const sourceDetails=await rules.getLegacyMapping(target);
+  assert.equal(sourceDetails.sellerName,'One');
+  assert.deepEqual(sourceDetails.mappedCondition,{field:'stock',operator:'eq',value:0});
   const archived = await rules.listLegacyHistory(target);
   assert.equal(archived.pagination.total,1);
   assert.deepEqual(archived.history.map(item=>[item.id,item.status,item.matched,item.actioned]),
@@ -87,12 +115,16 @@ async function verifyLegacyMigration({ rules, draft, sql, pool, permissions }) {
       .query("INSERT dbo.RulesV2LegacyCutovers(LegacyRuleId,TargetRuleId,ReviewId,AppliedBy) VALUES('legacyA','test-direct',@review,'admin')"),
     error => [error,...(error.precedingErrors || [])].some(e => e.number === 54080));
   } finally { await direct.rollback().catch(() => {}); }
+  const definitionBeforeRun=(await rules.getLegacyMapping(target)).definitionFingerprint;
   // A completed execution writes UpdatedAt even when every reviewed setting is unchanged.
   await sqlQuery(`INSERT dbo.RulesetExecutionLogs(Id,RulesetId,Summary) VALUES('log2','legacyA','completed execution');
     UPDATE dbo.Rulesets SET LastRunAt=dbo.GetEnvDate(), TotalRunCount=TotalRunCount+1,
     LastRunSummary=N'{"totalMatched":1}', UpdatedAt=DATEADD(second,1,UpdatedAt) WHERE Id='legacyA';
     DELETE dbo.RulesV2LegacyActiveRuns WHERE LegacyRuleId='legacyA'`);
   assert.equal((await compare()).reviewId,current.reviewId);
+  const afterRun=await rules.getLegacyMapping(target);
+  assert.equal(afterRun.totalRunCount,2);
+  assert.equal(afterRun.definitionFingerprint,definitionBeforeRun);
   const taskCount = async () => (await sqlQuery('SELECT COUNT(*) n FROM dbo.PemsTaskInstances')).recordset[0].n;
   const tasksBefore = await taskCount();
   assert.equal((await sqlQuery('SELECT COUNT(*) n FROM dbo.RulesV2Rules')).recordset[0].n,0);
@@ -113,8 +145,23 @@ async function verifyLegacyMigration({ rules, draft, sql, pool, permissions }) {
   const migrated = await rules.getLegacyMapping(target);
   assert.equal(migrated.status,'MIGRATED');
   assert.equal(migrated.targetRuleId,responses[0].targetRuleId);
+  assert.equal(migrated.targetState,'DRAFT');
   assert.deepEqual([migrated.isActive,migrated.isAutomated],[false,false]);
-  assert.equal((await rules.getLegacyMapping({...target,actorId:'reader'})).targetRuleId,null);
+  const privateReplacement=await rules.getLegacyMapping({...target,actorId:'reader'});
+  assert.equal(privateReplacement.targetRuleId,null);
+  assert.equal(privateReplacement.targetState,null);
+  const retired=await rules.listLegacyRules({actorId:'admin',state:'MIGRATED'});
+  assert.deepEqual(retired.rules.map(row=>row.id),['legacyA']);
+  assert.deepEqual(retired.summary,{total:2,pending:1,active:1,paused:0,migrated:1});
+  assert.equal(retired.rules[0].targetState,'DRAFT');
+  const remaining=await rules.listLegacyRules({actorId:'admin',state:'PENDING'});
+  assert.deepEqual(remaining.rules.map(row=>row.id),['legacyB']);
+  assert.equal((await rules.listLegacyRules({actorId:'admin',state:'PAUSED'})).pagination.total,0);
+  const firstRun=await rules.listLegacyHistory({...target,page:1,limit:1});
+  const secondRun=await rules.listLegacyHistory({...target,page:2,limit:1});
+  assert.equal(firstRun.pagination.total,2);
+  assert.deepEqual([firstRun.history[0].id,secondRun.history[0].id],['log2','log1']);
+
   assert.equal((await rules.listLegacyRules({actorId:'admin'})).rules.find(r=>r.id==='legacyA').status,'MIGRATED');
   const { readRulesetStats } = require('../controllers/rulesetController');
   assert.deepEqual(await readRulesetStats(pool), { total:2, active:1, autoRun:0, paused:0, retired:1, runs24h:1 });

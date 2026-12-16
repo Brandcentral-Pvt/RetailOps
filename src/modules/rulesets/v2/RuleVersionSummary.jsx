@@ -2,7 +2,7 @@ import React from 'react';
 import { useRuleOptionLabels } from './useRuleDetailRead';
 import { conditionLabel, named, sourceFor } from './ruleDetailModel.mjs';
 
-function Conditions({ node, fields }) {
+export function Conditions({ node, fields }) {
   if (!Array.isArray(node.children)) return <span>{conditionLabel(node, fields)}</span>;
   return <div className="rs7-condition">
     <strong>{node.mode === 'ALL' ? 'All of these conditions' : 'Any of these conditions'}</strong>
