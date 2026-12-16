@@ -42,9 +42,23 @@ SQL, security, or deployment gates. The old task mutation API is not restored.
 ## Scoped client reads
 Archive, template identity, assignment/team routing, task availability,
 evidence and operational overview reads now associate results or actions with
-the actual requested identity/scope and invalidate obsolete results. Keep the
+the actual requested identity/scope and invalidate obsolete results. Canonical
+Studio people and calendar directories use the same principle; task creation
+now includes coverage for a delayed seller-owner response that arrives after
+a new seller is selected. Keep the
 backend authoritative: the client never grants access based on a cached
 selection. Previously selected private evidence is removed when access fails.
+
+## Specialist template assignment
+Listing, Top ASIN/GMS performance and daily business-report manager pages had
+assumed a non-null EXPLICIT assignee list and pinned reviewer. A published
+SELLER_OWNER or supervisor-routed template cannot be assigned that way. These
+pages now open the exact published version in the canonical template
+workspace for the existing seller-owner/supervisor assignment flow. Explicit
+assignments retain their own controls. Specialist list reads are keyed by
+principal, mode and page, and late report destination lookups cannot replace
+the current seller selections. The new shared read hook is explicitly included
+in the reviewed task bundle allowlist; retired entry points remain prohibited.
 
 ## Release criteria
 Do not merge until all required checks, including actual SQL Server and

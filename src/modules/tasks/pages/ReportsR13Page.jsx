@@ -3,9 +3,10 @@ import {useTaskDetail,useTaskDetailLock} from '../components/taskDetailContext';
 import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {Alert,Button,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
 import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelect,mergeTaskSellers} from '../components/TaskWorkspaceUi';
-import {useSearchParams,useNavigate} from 'react-router-dom';
+import {Link,useSearchParams,useNavigate} from 'react-router-dom';
 import {useAuth} from '../../../contexts/AuthContext';
 import dayjs from 'dayjs';
+import useSpecialistTasks from '../hooks/useSpecialistTasks';
 import {useWorkflowApi} from '../components/workflowApiContext';
 import './dfR9.css';
 const {TextArea}=Input;
@@ -71,15 +72,36 @@ function Bool({label,value,onChange}){return <label className="r9-field">{label}
 const blankPolicy=()=>({lagDays:'',cutoffLocal:'',includeToday:null,adsSource:'',walletMaxAgeMinutes:'',allowIncomplete:null,distributionRequired:null,materialChangePct:'',asinLimit:'',fallbackQueue:''});
 function ManagerSetup({onOpen,denied}){
  const tasksApi=useWorkflowApi();
- const [versions,setVersions]=useState([]),[chosen,setChosen]=useState(''),[definition,setDefinition]=useState(null),[pinned,setPinned]=useState(null),[people,setPeople]=useState([]),[sellers,setSellers]=useState([]),[tasks,setTasks]=useState([]),[error,setError]=useState('');
+ const [versions,setVersions]=useState([]),[chosen,setChosen]=useState(''),[versionDetails,setVersionDetails]=useState(null),[people,setPeople]=useState([]),[sellers,setSellers]=useState([]),[tasks,setTasks]=useState([]),[error,setError]=useState('');
  const [policy,setPolicy]=useState(blankPolicy),[assignment,setAssignment]=useState({assigneeId:'',sellerIds:[],dueAt:'',reportDate:'',correctionOfTaskId:''}),[brands,setBrands]=useState({}),[routes,setRoutes]=useState({}),[routeLoading,setRouteLoading]=useState(false);
  const set=(k,v)=>setPolicy(x=>({...x,[k]:v})),setA=(k,v)=>setAssignment(x=>({...x,[k]:v})),setBrand=(id,k,v)=>setBrands(x=>({...x,[id]:{...x[id],[k]:v}}));
- const refresh=useCallback(async()=>{try{const [vs,ps,ss,ts]=await Promise.all([tasksApi.canonicalVersions({limit:100}),tasksApi.canonicalOptions({limit:100}),tasksApi.taskSellerSeed(),tasksApi.r13Tasks('management')]);setVersions((vs.data?.versions||[]).filter(x=>profiles.includes(x.profileKey)));setPeople(ps.data?.users||[]);const raw=ss.data?.sellers||ss.data?.items||ss.data||[];setSellers(Array.isArray(raw)?raw.filter(s=>(s.Marketplace||s.marketplace)==='amazon.in').map(s=>({id:s.Id||s.id,name:s.Name||s.name})):[]);setTasks(ts.data?.tasks||[]);setError('');}catch(e){if([401,403].includes(e?.status))denied();else setError(e.message);}},[denied]);
+ const refresh=useCallback(()=>Promise.all([tasksApi.canonicalVersions({limit:100}),tasksApi.canonicalOptions({limit:100}),tasksApi.taskSellerSeed(),tasksApi.r13Tasks('management')]).then(([vs,ps,ss,ts])=>{setVersions((vs.data?.versions||[]).filter(x=>profiles.includes(x.profileKey)));setPeople(ps.data?.users||[]);const raw=ss.data?.sellers||ss.data?.items||ss.data||[];setSellers(Array.isArray(raw)?raw.filter(s=>(s.Marketplace||s.marketplace)==='amazon.in').map(s=>({id:s.Id||s.id,name:s.Name||s.name})):[]);setTasks(ts.data?.tasks||[]);setError('');}).catch(e=>{if([401,403].includes(e?.status))denied();else setError(e.message);}),[tasksApi,denied]);
  useEffect(()=>{void refresh();},[refresh]);
  const v=versions.find(x=>x.id===chosen),ads=v?.profileKey==='ADS_WALLET_REPORT';
- useEffect(()=>{let alive=true;setDefinition(null);setPinned(null);if(v)Promise.all([tasksApi.canonicalVersion(v.templateId,v.id),v.status==='PUBLISHED'?tasksApi.r13Policy(v.id):Promise.resolve(null)]).then(([d,p])=>{if(alive){setDefinition(d.data?.definition);setPinned(p?.data?.config||null);}}).catch(e=>{if(alive){if([401,403].includes(e?.status))denied();else setError(e.message);}});return()=>{alive=false;};},[v?.id,v?.status,denied]);
- const changeVersion=id=>{setChosen(id);setPolicy(blankPolicy());setAssignment({assigneeId:'',sellerIds:[],dueAt:'',reportDate:'',correctionOfTaskId:''});setBrands({});setRoutes({});};
- const chooseSellers=async ids=>{setA('sellerIds',ids);setBrands(old=>Object.fromEntries(ids.map(id=>[id,old[id]||{walletAccountRef:'',threshold:'',destinationId:''}])));setRouteLoading(true);try{const data=await Promise.all(ids.map(async id=>[id,(await tasksApi.r13Destinations(id)).data?.destinations||[]]));setRoutes(Object.fromEntries(data));}catch(e){setRoutes({});if([401,403].includes(e?.status))denied();else setError(e.message);}finally{setRouteLoading(false);}};
+ const versionKey=v?JSON.stringify([v.id,v.status,v.revision]):null;
+ const details=versionDetails?.key===versionKey?versionDetails:null,definition=details?.definition,pinned=details?.pinned;
+ const selectedTemplateId=v?.templateId,selectedVersionId=v?.id,selectedStatus=v?.status;
+ useEffect(()=>{let alive=true;
+  if(selectedVersionId)Promise.all([tasksApi.canonicalVersion(selectedTemplateId,selectedVersionId),selectedStatus==='PUBLISHED'?tasksApi.r13Policy(selectedVersionId):Promise.resolve(null)]).then(([d,p])=>{if(alive){setVersionDetails({key:versionKey,definition:d.data?.definition,pinned:p?.data?.config||null});}}).catch(e=>{if(alive){if([401,403].includes(e?.status))denied();else setError(e.message);}});
+  return()=>{alive=false;};
+ },[tasksApi,versionKey,selectedTemplateId,selectedVersionId,selectedStatus,denied]);
+ const routesSequence=useRef(0);
+ const invalidateRoutes=useCallback(()=>{routesSequence.current++;},[]);
+ useEffect(()=>invalidateRoutes,[invalidateRoutes]);
+ const changeVersion=id=>{invalidateRoutes();setChosen(id);setPolicy(blankPolicy());setAssignment({assigneeId:'',sellerIds:[],dueAt:'',reportDate:'',correctionOfTaskId:''});setBrands({});setRoutes({});setRouteLoading(false);};
+ const chooseSellers=async ids=>{
+  const n=++routesSequence.current;
+  setA('sellerIds',ids);setBrands(old=>Object.fromEntries(ids.map(id=>[id,old[id]||{walletAccountRef:'',threshold:'',destinationId:''}])));setRoutes({});setRouteLoading(true);
+  try{
+   const data=await Promise.all(ids.map(async id=>[id,(await tasksApi.r13Destinations(id)).data?.destinations||[]]));
+   if(n!==routesSequence.current)return;
+   setRoutes(Object.fromEntries(data));
+   // A previously selected destination is usable only when it still appears
+   // in the fresh scoped directory for this seller.
+   setBrands(old=>Object.fromEntries(data.map(([id,choices])=>[id,{...old[id],destinationId:choices.some(choice=>choice.id===old[id]?.destinationId)?old[id].destinationId:''}])));
+  }catch(e){if(n===routesSequence.current){setRoutes({});setBrands(old=>Object.fromEntries(Object.entries(old).map(([id,value])=>[id,{...value,destinationId:''}])));if([401,403].includes(e?.status))denied();else setError(e.message);}}
+  finally{if(n===routesSequence.current)setRouteLoading(false);}
+ };
  const cmd=useCommand(async r=>{if(r?.id)onOpen(r.id);await refresh();},denied);
  const publish=()=>cmd.run('publish',{expectedRevision:v.revision,processing:{profileKey:v.profileKey,currency:'INR',timeZone:'Asia/Kolkata',lagDays:ads?Number(policy.lagDays):1,cutoffLocal:policy.cutoffLocal,includeToday:ads?false:policy.includeToday,adsSource:ads?policy.adsSource:'NOT_APPLICABLE',walletMaxAgeMinutes:ads?Number(policy.walletMaxAgeMinutes):1440,allowIncomplete:policy.allowIncomplete,distributionRequired:policy.distributionRequired,materialChangePct:Number(policy.materialChangePct),asinLimit:Number(policy.asinLimit),fallbackQueue:policy.fallbackQueue}},b=>tasksApi.r13Publish(chosen,b));
  const assign=()=>{try{const brandConfigs=assignment.sellerIds.map(id=>({sellerId:id,walletAccountRef:ads?brands[id]?.walletAccountRef||null:null,walletThresholdMinor:ads&&brands[id]?.threshold?minor(brands[id].threshold):null,destinationId:brands[id]?.destinationId||null}));setError('');void cmd.run('assign',{expectedRevision:0,versionId:chosen,assigneeId:assignment.assigneeId,reviewerId:definition.policy.review.reviewerId,sellerIds:assignment.sellerIds,reportDate:assignment.reportDate,dueAtUtc:iso(assignment.dueAt),brandConfigs,correctionOfTaskId:assignment.correctionOfTaskId||null},tasksApi.r13Assign);}catch(e){setError(e.message);}};
@@ -94,7 +116,7 @@ function ManagerSetup({onOpen,denied}){
  <Button type="primary" loading={cmd.busy} disabled={!v.readiness?.policyComplete||!policy.cutoffLocal||!policy.materialChangePct||!policy.asinLimit||!policy.fallbackQueue||policy.allowIncomplete===null||policy.distributionRequired===null||(ads?(!policy.lagDays||!policy.adsSource||!policy.walletMaxAgeMinutes):policy.includeToday===null)} onClick={publish}>Publish reviewed report policy</Button></>}
  {v?.status==='PUBLISHED'&&pinned&&definition&&<>
  <Alert type="info" showIcon message={display(pinned.profileKey)} description={'Lag: '+pinned.lagDays+' day(s) | Cutoff: '+pinned.cutoffLocal+' IST | Distribution required: '+(pinned.distributionRequired?'Yes':'No')}/>
- <label className="r9-field">Assigned brand manager<Select value={assignment.assigneeId||undefined} options={people.filter(x=>x.canExecute&&definition.policy.assignment.assigneeIds.includes(x.id)).map(x=>({value:x.id,label:x.name}))} onChange={x=>setA('assigneeId',x)}/></label>
+ {definition.policy.assignment.strategy==='EXPLICIT'&&Array.isArray(definition.policy.assignment.assigneeIds)&&definition.policy.review.reviewerId?<> <label className="r9-field">Assigned brand manager<Select value={assignment.assigneeId||undefined} options={people.filter(x=>x.canExecute&&definition.policy.assignment.assigneeIds.includes(x.id)).map(x=>({value:x.id,label:x.name}))} onChange={x=>setA('assigneeId',x)}/></label>
  <div>Independent reviewer: {people.find(x=>x.id===definition.policy.review.reviewerId)?.name||definition.policy.review.reviewerId}</div>
  <div className="r9-two"><Field label="Report calendar date (IST)" type="date" value={assignment.reportDate} onChange={x=>setA('reportDate',x)}/><Field label="Assignment due" type="datetime-local" value={assignment.dueAt} onChange={x=>setA('dueAt',x)}/></div>
  <label className="r9-field">Assigned seller portfolio<TaskSellerSelect onDenied={denied} aria-label="Assigned seller scope" onRecords={rows=>setSellers(old=>mergeTaskSellers(old,rows,s=>({id:s.Id||s.id,name:s.Name||s.name})))} mode="multiple" value={assignment.sellerIds} options={sellers.map(s=>({value:s.id,label:s.name}))} onChange={chooseSellers}/></label>
@@ -104,7 +126,7 @@ function ManagerSetup({onOpen,denied}){
  {!routeLoading&&!(routes[id]||[]).length&&<Alert type="warning" message="No active WhatsApp or email conversation for this seller. Configure an actual R8 seller communication before required distribution."/>}
  </div></Card>)}
  <Field label="Correction of approved task ID (optional, same variant/date/portfolio)" value={assignment.correctionOfTaskId} onChange={x=>setA('correctionOfTaskId',x)}/>
- <Button type="primary" loading={cmd.busy} disabled={!assignment.assigneeId||!assignment.reportDate||!assignment.dueAt||!assignment.sellerIds.length||routeLoading||assignment.sellerIds.some(id=>(ads&&!brands[id]?.walletAccountRef)||(pinned.distributionRequired&&!brands[id]?.destinationId))} onClick={assign}>Assign daily business report</Button></>}
+ <Button type="primary" loading={cmd.busy} disabled={!assignment.assigneeId||!assignment.reportDate||!assignment.dueAt||!assignment.sellerIds.length||routeLoading||assignment.sellerIds.some(id=>(ads&&!brands[id]?.walletAccountRef)||(pinned.distributionRequired&&!brands[id]?.destinationId))} onClick={assign}>Assign daily business report</Button></>:<Alert showIcon type="info" message="Assign using the seller owner and current supervisor" description="Open this published template to create a task using its saved assignment policy. The employee and supervisor are resolved from the selected seller scope." action={<Link to={'/tasks/templates/'+encodeURIComponent(v.templateId)+'?version='+encodeURIComponent(v.id)}>Open published template</Link>}/>}</>}
  {error&&<Alert type="error" showIcon message={error}/>}
  {cmd.error&&<Alert type="error" showIcon message={cmd.error}/>}</div></Card>
  <Card title="Existing report occurrences">{tasks.length?tasks.map(t=><Button key={t.id} block onClick={()=>onOpen(t.id)}>{display(t.profileKey)} | {t.reportDate} | {display(t.status)} | {t.id}</Button>):<Empty description="No report occurrences"/>}</Card></div>;
@@ -182,17 +204,26 @@ function DeliveryDrawer({task,item,onClose,onDone,denied}){
 function RawTaskBoard({id,mode,denied,onBack}){
  const tasksApi=useWorkflowApi();
  const {hasPermission}=useAuth();
- const [data,setData]=useState(null),[error,setError]=useState(''),[loading,setLoading]=useState(false),[history,setHistory]=useState(''),[file,setFile]=useState(null),[editor,setEditor]=useState(null),[feedback,setFeedback]=useState(''),[filter,setFilter]=useState('ALL');
+ const [data,setData]=useState(null),[error,setError]=useState(''),[refreshing,setLoading]=useState(false),[outcome,setOutcome]=useState(null),[history,setHistory]=useState(''),[file,setFile]=useState(null),[editor,setEditor]=useState(null),[feedback,setFeedback]=useState(''),[filter,setFilter]=useState('ALL');
+ const readKey=JSON.stringify([id,mode,history]);
+ const loading=refreshing||outcome?.key!==readKey,fresh=outcome?.key===readKey&&outcome.ok&&!refreshing;
  const seq=useRef(0);
- const refresh=useCallback(async()=>{const n=++seq.current;setLoading(true);try{const r=await tasksApi.r13Task(id,{captureId:history||undefined});if(seq.current===n){setData(r.data);setError('');}}catch(e){if(seq.current===n){if([401,403].includes(e?.status)){setData(null);setEditor(null);denied();}else setError(e.message);}}finally{if(seq.current===n)setLoading(false);}},[id,history,denied]);
- useEffect(()=>{void refresh();return()=>{seq.current++;};},[refresh]);
+ const cancel=useCallback(()=>{seq.current++;},[]);
+ const load=useCallback(()=>{
+  const n=++seq.current;
+  return tasksApi.r13Task(id,{captureId:history||undefined}).then(r=>{if(seq.current===n){setData(r.data);setOutcome({key:readKey,ok:true});setError('');}})
+   .catch(e=>{if(seq.current===n){setOutcome({key:readKey,ok:false});if([401,403].includes(e?.status)){setData(null);setEditor(null);denied();}else setError(e.message);}})
+   .finally(()=>{if(seq.current===n)setLoading(false);});
+ },[tasksApi,id,history,readKey,denied]);
+ const refresh=useCallback(()=>{setLoading(true);return load();},[load]);
+ useEffect(()=>{void load();return cancel;},[load,cancel]);
  const cmd=useCommand(async r=>{if(r?.captureId){setHistory('');setFile(null);}await refresh();},denied);
  const chooseFile=async e=>{const f=e.target.files?.[0];if(!f)return;try{if(!f.name.toLowerCase().endsWith('.csv')||f.size>300000)throw Error('Select the reviewed normalized UTF-8 CSV up to 300 KB.');const raw=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await f.arrayBuffer());setFile({name:f.name,raw});setError('');}catch(e){setError(e.message);setFile(null);}};
  if(!data)return error?<Alert type="error" showIcon message={error}/>:<Spin/>;
  const {task,config,reportDate,capture,brands,submission,readiness,distribution}=data;
  const ads=task.profileKey==='ADS_WALLET_REPORT',isImport=ads&&config.adsSource==='NORMALIZED_ADBREW_CSV';
- const writable=mode==='employee'&&task.status==='IN_PROGRESS'&&(!capture||capture.latest);
- const shareAllowed=hasPermission('gms_tracker_export')&&(!ads||hasPermission('adsreport_export'))&&distribution.approved&&distribution.status!=='SUPERSEDED';
+ const writable=fresh&&mode==='employee'&&task.status==='IN_PROGRESS'&&(!capture||capture.latest);
+ const shareAllowed=fresh&&hasPermission('gms_tracker_export')&&(!ads||hasPermission('adsreport_export'))&&distribution.approved&&distribution.status!=='SUPERSEDED';
  const action={ASSIGNED:'ACCEPT',ACCEPTED:'START',REWORK:'RESTART_REWORK',IN_PROGRESS:'SUBMIT'}[task.status];
  const review=decision=>cmd.run('review:'+decision,versioned(task,{submissionId:submission.id,decision,feedback:feedback||null}),b=>tasksApi.r13Review(id,b));
  const exportFile=async item=>{try{const r=await tasksApi.r13Artifact(id,item.artifact.id);download(r.data.fileName,r.data.html,r.data.mediaType);}catch(e){if([401,403].includes(e?.status))denied();else setError(e.message);}};
@@ -203,7 +234,7 @@ function RawTaskBoard({id,mode,denied,onBack}){
  {error&&<Alert type="error" showIcon message={error}/>}
  {cmd.error&&<Alert type="error" showIcon message={cmd.error}/>}
  {data.correctionOfTaskId&&<Alert type="info" message={'Correction of approved task '+data.correctionOfTaskId}/>}
- {mode==='employee'&&action&&<Button type="primary" loading={cmd.busy} disabled={action==='SUBMIT'&&(!capture?.latest||!readiness.complete)} onClick={()=>cmd.run('lifecycle',versioned(task,{action}),b=>tasksApi.r13Command(id,b))}>{display(action)}</Button>}
+ {fresh&&mode==='employee'&&action&&<Button type="primary" loading={cmd.busy} disabled={action==='SUBMIT'&&(!capture?.latest||!readiness.complete)} onClick={()=>cmd.run('lifecycle',versioned(task,{action}),b=>tasksApi.r13Command(id,b))}>{display(action)}</Button>}
  {writable&&<Card data-task-section="capture" title="Capture exact report financial sources"><div className="r9-stack"><p>Reviewed report date {reportDate} | Lag {config.lagDays} day(s) | Cutoff {config.cutoffLocal} IST</p>
  {isImport&&<><Alert type="warning" showIcon message="Normalized Adbrew CSV only" description="This is the internal reviewed contract, not a certified native Adbrew export format. One exact source row per seller and selected performance date; blank metrics stay unknown."/><Button onClick={()=>download('retailops-adbrew-normalized.csv',HEADERS.join(',')+'\r\n','text/csv;charset=utf-8')}>Download normalized CSV header</Button><label className="r9-field">Normalized source CSV<input type="file" accept=".csv,text/csv" onChange={chooseFile}/></label>{file&&<Typography.Text>{file.name}</Typography.Text>}</>}
  <Button type="primary" loading={cmd.busy} disabled={isImport&&!file} onClick={()=>cmd.run('capture',versioned(task,{rawAds:isImport?file.raw:null}),b=>tasksApi.r13Capture(id,b))}>{cmd.retry?'Retry exact capture':'Capture daily report sources'}</Button>
@@ -224,7 +255,7 @@ function RawTaskBoard({id,mode,denied,onBack}){
  {x.artifact&&<Card data-task-section="delivery" size="small" title="Immutable seller share package"><Typography.Paragraph copyable style={{overflowWrap:'anywhere'}}>{x.artifact.hash}</Typography.Paragraph>{badge(x.deliveryState)}<div className="r9-buttons">{shareAllowed&&<Button onClick={()=>exportFile(x)}>Download approved printable report</Button>}{shareAllowed&&mode==='employee'&&x.brand.destinationId&&x.deliveryState!=='CONFIRMED_MANUAL'&&<Button type="primary" onClick={()=>setEditor({kind:'delivery',sellerId:x.brand.sellerId})}>Record delivery</Button>}</div><details><summary>Manual distribution history ({x.delivery.length})</summary>{x.delivery.map(e=><p key={e.id}>Attempt {e.data.attempt} | {display(e.data.kind)} | {stamp(e.data.occurredAtUtc)} | {e.data.receipt} | {e.data.note}</p>)}</details></Card>}
  </div></Card>)}
  {!shown.length&&<Empty description="No brands match this filter"/>}
- {mode==='review'&&submission&&task.status==='SUBMITTED'&&<Card data-task-section="review" title="Independent final report review"><Alert type="info" message="Approve exact report work and generated artifacts, not external delivery."/><Field label="Reviewer feedback" rows={3} value={feedback} onChange={setFeedback}/><div className="r9-buttons"><Button type="primary" loading={cmd.busy} onClick={()=>review('APPROVE_WORK')}>Approve report</Button><Button loading={cmd.busy} disabled={feedback.trim().length<8} onClick={()=>review('RETURN_REWORK')}>Return for rework</Button></div></Card>}
+ {fresh&&mode==='review'&&submission&&task.status==='SUBMITTED'&&<Card data-task-section="review" title="Independent final report review"><Alert type="info" message="Approve exact report work and generated artifacts, not external delivery."/><Field label="Reviewer feedback" rows={3} value={feedback} onChange={setFeedback}/><div className="r9-buttons"><Button type="primary" loading={cmd.busy} onClick={()=>review('APPROVE_WORK')}>Approve report</Button><Button loading={cmd.busy} disabled={feedback.trim().length<8} onClick={()=>review('RETURN_REWORK')}>Return for rework</Button></div></Card>}
  <Card size="small" title="Report submission history">{data.submissionHistory?.length?<Table size="small" rowKey="id" dataSource={data.submissionHistory} pagination={{pageSize:5}} columns={[{title:'Revision',dataIndex:'revision'},{title:'Submitted',render:(_,r)=>stamp(r.submittedAtUtc)},{title:'Review',render:(_,r)=>badge(r.reviewDecision||'PENDING_REVIEW')},{title:'Feedback',dataIndex:'feedback'}]}/>:<Empty description="No sealed reports yet"/>}</Card>
  {selected&&editor.kind==='preview'&&<Drawer open width="min(96vw,960px)" title={'Pinned source preview / '+selected.brand.sellerName} onClose={()=>setEditor(null)}><FinancialPreview source={selected.source.data}/><Card size="small" title="Seller-facing summary"><p>{selected.narrative?.data.shareSummary||'Not recorded'}</p></Card></Drawer>}
  {selected&&editor.kind==='wallet'&&writable&&<WalletDrawer task={task} item={selected} onClose={()=>setEditor(null)} onDone={refresh} denied={denied}/>}
@@ -244,13 +275,10 @@ export default function ReportsR13Page(){
  const {user,hasPermission}=useAuth(),[params,setParams]=useSearchParams(),navigate=useNavigate();
  const mode=modes.includes(params.get('mode'))?params.get('mode'):'employee';
  const selected=params.get('task')||'';
- const [state,setState]=useState('loading'),[tasks,setTasks]=useState([]),[err,setErr]=useState(''),[page,setPage]=useState(1),[more,setMore]=useState(false);
+ const [page,setPage]=useState(1);
  const actorId=user?.Id||user?.id||user?._id;
- const denied=useCallback(()=>{setState('denied');setTasks([]);},[]);
- useEffect(()=>{let alive=true;if(actorId)tasksApi.r13Status().then(r=>{if(alive)setState(r.data?.enabled?'ready':'disabled');}).catch(e=>{if(alive){setState([401,403].includes(e?.status)?'denied':'error');setErr(e?.message);}});return()=>{alive=false;};},[actorId]);
  const allowed=mode==='employee'||(mode==='review'&&hasPermission('tasks_approve'))||(mode==='management'&&hasPermission('tasks_manage'));
- const refresh=useCallback(async()=>{if(state!=='ready'||mode==='management'||!allowed)return;try{const r=await tasksApi.r13Tasks(mode,page,25);setTasks(r.data?.tasks||[]);setMore(!!r.data?.pagination?.hasMore);setErr('');}catch(e){if([401,403].includes(e?.status))denied();else setErr(e?.message);}},[state,mode,allowed,page,denied]);
- useEffect(()=>{void refresh();},[refresh]);
+ const {state,tasks,err,more,refresh,denied}=useSpecialistTasks({api:tasksApi,phase:'r13',actorId,mode,allowed,page});
  const open=id=>setParams({mode,task:id});
  if(state==='loading')return <Spin/>;
  if(state==='disabled')return <Alert showIcon type="info" message="Daily business reports are not enabled" description="Migration 135 and reviewed report policies, accounts and distribution routes are required."/>;

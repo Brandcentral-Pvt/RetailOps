@@ -11,26 +11,27 @@ import { CheckGroup, Field, Notice, NumberField, SelectField, TextAreaField, Tex
 
 function PersonField({ label, value, onChange, users, capability = 'canExecute', multiple, disabled, exclude = [], onDenied }) {
   const [search, setSearch] = useState('');
-  const [matches, setMatches] = useState(null);
-  const [page,setPage]=useState(1),[more,setMore]=useState(false),[loading,setLoading]=useState(false),[attempt,setAttempt]=useState(0);
-  const [error, setError] = useState(null);
+  const [result,setResult]=useState(null);
+  const [page,setPage]=useState(1),[attempt,setAttempt]=useState(0);
+  const key=JSON.stringify([search.trim(),page,attempt]),required=cleanTasksWorkspace||Boolean(search.trim());
+  const current=result?.key===key?result:null;
+  const matches=current?.rows||null,more=Boolean(current?.more),loading=required&&!current,error=current?.error||null;
   useEffect(() => {
-    if (!cleanTasksWorkspace&&!search.trim()) return undefined;
-    if(cleanTasksWorkspace){setLoading(true);setMatches(null);setError(null);}
+    if (!required) return undefined;
     let active = true;
     const controller = new AbortController();
     const timeout = setTimeout(() => {
       tasksApi.canonicalOptions({ search: search.trim(), page:cleanTasksWorkspace?page:1, limit:cleanTasksWorkspace?50:100 }, { signal: controller.signal })
-        .then(response => { if (active) { setMatches(response.data.users||[]); setMore(Boolean(response.data.pagination?.hasMore));setError(null); } })
-        .catch(failure => { if (active && failure.name !== 'AbortError') { if (isAccessLoss(failure)) onDenied(failure); else setError('The current directory could not be searched. Try again.'); } }).finally(()=>{if(active)setLoading(false);});
+        .then(response => { if (active) setResult({key,rows:response.data.users||[],more:Boolean(response.data.pagination?.hasMore)}); })
+        .catch(failure => { if (active&&!controller.signal.aborted) { setResult({key,error:'The current directory could not be searched. Try again.'});if(isAccessLoss(failure))onDenied(failure); } });
     }, 250);
     return () => { active = false; clearTimeout(timeout); controller.abort(); };
-  }, [search, onDenied, page, attempt]);
+  }, [search, onDenied, page, key, required]);
   const candidates = (cleanTasksWorkspace?matches||[]:search.trim() ? matches || [] : users).filter(user => capability === 'canOwn' ? user.canExecute || user.canManage : user[capability] === true);
   const selected = multiple ? value || [] : [value];
   const options = userOptions(candidates, selected).map(option => ({ ...option, disabled: exclude.includes(option.value) }));
-  if(cleanTasksWorkspace)return <div className="r19-stack"><Field label={label} help="Current directory results only. Portfolio access is rechecked on assignment.">{id=><AntSelect id={id} mode={multiple?'multiple':undefined} disabled={disabled} value={multiple?value||[]:value||undefined} options={options} loading={loading} showSearch filterOption={false} searchValue={search} onSearch={v=>{setSearch(v.slice(0,100));setPage(1);setMatches(null);}} onChange={v=>onChange(multiple?v:v||null)} allowClear maxTagCount="responsive" placeholder="Search active colleagues" style={{width:'100%'}}/>}</Field><Space wrap size={6}><AntButton size="small" disabled={disabled||loading||page===1} onClick={()=>setPage(p=>p-1)}>Previous people</AntButton><Typography.Text type="secondary">Page {page}</Typography.Text><AntButton size="small" disabled={disabled||loading||!more} onClick={()=>setPage(p=>p+1)}>Next people</AntButton>{error&&<AntButton size="small" onClick={()=>setAttempt(v=>v+1)}>Retry directory</AntButton>}</Space>{error&&<p role="alert" className="cts-help">{error}</p>}</div>;
-  return <div><div className="cts-search" style={{ width: '100%', minWidth: 0, marginBottom: 7 }}><Search size={14} /><Input className="cts-input" value={search} onChange={event => { setSearch(event.target.value); setMatches(null); }} disabled={disabled} placeholder="Find a colleague by name" aria-label={`Search ${label.toLowerCase()}`} /></div>
+  if(cleanTasksWorkspace)return <div className="r19-stack"><Field label={label} help="Current directory results only. Portfolio access is rechecked on assignment.">{id=><AntSelect id={id} mode={multiple?'multiple':undefined} disabled={disabled} value={multiple?value||[]:value||undefined} options={options} loading={loading} showSearch filterOption={false} searchValue={search} onSearch={v=>{setSearch(v.slice(0,100));setPage(1);setResult(null);}} onChange={v=>onChange(multiple?v:v||null)} allowClear maxTagCount="responsive" placeholder="Search active colleagues" style={{width:'100%'}}/>}</Field><Space wrap size={6}><AntButton size="small" disabled={disabled||loading||page===1} onClick={()=>setPage(p=>p-1)}>Previous people</AntButton><Typography.Text type="secondary">Page {page}</Typography.Text><AntButton size="small" disabled={disabled||loading||!more} onClick={()=>setPage(p=>p+1)}>Next people</AntButton>{error&&<AntButton size="small" onClick={()=>setAttempt(v=>v+1)}>Retry directory</AntButton>}</Space>{error&&<p role="alert" className="cts-help">{error}</p>}</div>;
+  return <div><div className="cts-search" style={{ width: '100%', minWidth: 0, marginBottom: 7 }}><Search size={14} /><Input className="cts-input" value={search} onChange={event => { setSearch(event.target.value); setResult(null); }} disabled={disabled} placeholder="Find a colleague by name" aria-label={`Search ${label.toLowerCase()}`} /></div>
     <SelectField label={label} value={value} onChange={onChange} options={options} disabled={disabled} multiple={multiple} help={multiple ? 'Hold Ctrl or Command to select several people. Portfolio access is checked when work is assigned.' : 'Current active people with task permissions. Portfolio access is checked when work is assigned.'} />
     {error && <p className="cts-help" role="alert">{error}</p>}
   </div>;
@@ -38,11 +39,13 @@ function PersonField({ label, value, onChange, users, capability = 'canExecute',
 
 
 function CalendarField({schedule,disabled,onSelect,onDenied}){
- const [page,setPage]=useState(1),[rows,setRows]=useState([]),[total,setTotal]=useState(0),[loading,setLoading]=useState(true),[error,setError]=useState(''),[attempt,setAttempt]=useState(0);
- useEffect(()=>{let active=true;setLoading(true);setRows([]);setError('');
-  tasksApi.r4Calendars(page,25).then(r=>{if(active){setRows(r.data.calendars||[]);setTotal(r.data.pagination?.total||0);}}).catch(e=>{if(active){setError(e.message||'Calendar directory unavailable.');if(isAccessLoss(e))onDenied(e);}}).finally(()=>{if(active)setLoading(false);});
+ const [page,setPage]=useState(1),[result,setResult]=useState(null),[attempt,setAttempt]=useState(0);
+ const key=JSON.stringify([page,attempt]),current=result?.key===key?result:null;
+ const rows=current?.rows||[],total=current?.total||0,loading=!current,error=current?.error||'';
+ useEffect(()=>{let active=true;
+  tasksApi.r4Calendars(page,25).then(r=>{if(active)setResult({key,rows:r.data.calendars||[],total:r.data.pagination?.total||0});}).catch(e=>{if(active){setResult({key,error:e.message||'Calendar directory unavailable.'});if(isAccessLoss(e))onDenied(e);}});
   return()=>{active=false;};
- },[page,attempt,onDenied]);
+ },[page,key,onDenied]);
  const options=rows.map(row=>({value:row.id,label:row.name+' / '+row.timeZone+' / revision '+row.revision}));
  if(schedule.calendarId&&!options.some(o=>o.value===schedule.calendarId))options.unshift({value:schedule.calendarId,label:schedule.calendarId+' (saved reference)',disabled:true});
  return <div className="r19-stack"><Field label={cleanTasksWorkspace?'Working calendar':'Approved business calendar'} help="The selected calendar supplies the time zone. No business hours or holidays are inferred.">{id=><AntSelect id={id} disabled={disabled||loading||Boolean(error)} value={schedule.calendarId||undefined} options={options} loading={loading} onChange={id=>{const calendar=rows.find(row=>row.id===id);if(calendar)onSelect(calendar);}} showSearch optionFilterProp="label" placeholder="Choose an approved calendar" style={{width:'100%'}}/>}</Field><Space wrap size={6}><AntButton size="small" disabled={disabled||loading||page===1} onClick={()=>setPage(p=>p-1)}>Previous calendars</AntButton><Typography.Text type="secondary">Page {page}</Typography.Text><AntButton size="small" disabled={disabled||loading||page*25>=total} onClick={()=>setPage(p=>p+1)}>Next calendars</AntButton><Link to="/tasks/management?mode=calendar">Manage calendars</Link></Space>{error&&<Notice title="Calendar directory unavailable" tone="warning" action={<AntButton size="small" onClick={()=>setAttempt(v=>v+1)}>Retry</AntButton>}>{error}</Notice>}</div>;

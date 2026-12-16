@@ -6,10 +6,11 @@ import ReportDateRangePicker from '../../../components/common/ReportDateRangePic
 import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {Alert,Button,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
 import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelect} from '../components/TaskWorkspaceUi';
-import {useSearchParams,useNavigate} from 'react-router-dom';
+import {Link,useSearchParams,useNavigate} from 'react-router-dom';
 import {useAuth} from '../../../contexts/AuthContext';
 import dayjs from 'dayjs';
 import {useDateRange} from '../../../contexts/DateRangeContext';
+import useSpecialistTasks from '../hooks/useSpecialistTasks';
 import {useWorkflowApi} from '../components/workflowApiContext';
 import './dfR9.css';
 const {TextArea}=Input;
@@ -60,14 +61,20 @@ const versioned=(task,payload)=>({expectedRevision:task.revision,...payload});
 
 function ManagerSetup({onOpen,denied}){
  const tasksApi=useWorkflowApi();
- const [versions,setVersions]=useState([]),[chosen,setChosen]=useState(''),[definition,setDefinition]=useState(null),[people,setPeople]=useState([]),[sellers,setSellers]=useState([]),[tasks,setTasks]=useState([]),[pinned,setPinned]=useState(null),[error,setError]=useState('');
+ const [versions,setVersions]=useState([]),[chosen,setChosen]=useState(''),[versionDetails,setVersionDetails]=useState(null),[people,setPeople]=useState([]),[sellers,setSellers]=useState([]),[tasks,setTasks]=useState([]),[error,setError]=useState('');
  const [policy,setPolicy]=useState({currency:'INR',rankMetric:'',cohortPercent:'',declinePercent:'',ratingThreshold:4,maxCatalogAgeMinutes:'',maxRangeDays:'',maxCatalogItems:'',includeAds:null,includeTargets:null,allowMissingTarget:null,manualChecks:[],fallbackQueue:''});
  const [assignment,setAssignment]=useState({assigneeId:'',sellerIds:[],dueAt:''});
  const set=(k,v)=>setPolicy(x=>({...x,[k]:v})),assignField=(k,v)=>setAssignment(x=>({...x,[k]:v}));
- const refresh=useCallback(async()=>{try{const [vs,ps,ss,ts]=await Promise.all([tasksApi.canonicalVersions({limit:100}),tasksApi.canonicalOptions({limit:100}),tasksApi.taskSellerSeed(),tasksApi.r12Tasks('management')]);setVersions((vs.data?.versions||[]).filter(x=>['TOP_ASIN_MONITORING','GMS_ANALYSIS'].includes(x.profileKey)));setPeople(ps.data?.users||[]);const list=ss.data?.sellers||ss.data?.items||ss.data||[];setSellers(Array.isArray(list)?list.filter(s=>(s.Marketplace||s.marketplace)==='amazon.in').map(s=>({id:s.Id||s.id,name:s.Name||s.name})):[]);setTasks(ts.data?.tasks||[]);setError('');}catch(e){if([401,403].includes(e?.status))denied();else setError(e.message);}},[denied]);
+ const refresh=useCallback(()=>Promise.all([tasksApi.canonicalVersions({limit:100}),tasksApi.canonicalOptions({limit:100}),tasksApi.taskSellerSeed(),tasksApi.r12Tasks('management')]).then(([vs,ps,ss,ts])=>{setVersions((vs.data?.versions||[]).filter(x=>['TOP_ASIN_MONITORING','GMS_ANALYSIS'].includes(x.profileKey)));setPeople(ps.data?.users||[]);const list=ss.data?.sellers||ss.data?.items||ss.data||[];setSellers(Array.isArray(list)?list.filter(s=>(s.Marketplace||s.marketplace)==='amazon.in').map(s=>({id:s.Id||s.id,name:s.Name||s.name})):[]);setTasks(ts.data?.tasks||[]);setError('');}).catch(e=>{if([401,403].includes(e?.status))denied();else setError(e.message);}),[tasksApi,denied]);
  useEffect(()=>{void refresh();},[refresh]);
  const v=versions.find(x=>x.id===chosen);
- useEffect(()=>{let alive=true;setDefinition(null);setPinned(null);if(v)Promise.all([tasksApi.canonicalVersion(v.templateId,v.id),v.status==='PUBLISHED'?tasksApi.r12Policy(v.id):Promise.resolve(null)]).then(([d,p])=>{if(alive){setDefinition(d.data?.definition);setPinned(p?.data?.config||null);setAssignment({assigneeId:'',sellerIds:[],dueAt:''});}}).catch(e=>{if(alive){if([401,403].includes(e?.status))denied();else setError(e.message);}});return()=>{alive=false;};},[v?.id,v?.status,denied]);
+ const versionKey=v?JSON.stringify([v.id,v.status,v.revision]):null;
+ const details=versionDetails?.key===versionKey?versionDetails:null,definition=details?.definition,pinned=details?.pinned;
+ const selectedTemplateId=v?.templateId,selectedVersionId=v?.id,selectedStatus=v?.status;
+ useEffect(()=>{let alive=true;
+  if(selectedVersionId)Promise.all([tasksApi.canonicalVersion(selectedTemplateId,selectedVersionId),selectedStatus==='PUBLISHED'?tasksApi.r12Policy(selectedVersionId):Promise.resolve(null)]).then(([d,p])=>{if(alive){setVersionDetails({key:versionKey,definition:d.data?.definition,pinned:p?.data?.config||null});setAssignment({assigneeId:'',sellerIds:[],dueAt:''});}}).catch(e=>{if(alive){if([401,403].includes(e?.status))denied();else setError(e.message);}});
+  return()=>{alive=false;};
+ },[tasksApi,versionKey,selectedTemplateId,selectedVersionId,selectedStatus,denied]);
  const cmd=useCommand(async r=>{if(r?.id)onOpen(r.id);await refresh();},denied);
  const publish=()=>cmd.run('publish',{expectedRevision:v.revision,processing:{...policy,...Object.fromEntries(['cohortPercent','declinePercent','maxCatalogAgeMinutes','maxRangeDays','maxCatalogItems'].map(k=>[k,Number(policy[k])]))}},b=>tasksApi.r12Publish(chosen,b));
  const assign=()=>cmd.run('assign',{expectedRevision:0,versionId:chosen,assigneeId:assignment.assigneeId,reviewerId:definition.policy.review.reviewerId,sellerIds:assignment.sellerIds,dueAtUtc:iso(assignment.dueAt)},tasksApi.r12Assign);
@@ -83,11 +90,11 @@ function ManagerSetup({onOpen,denied}){
  <Typography.Text type="secondary">Select only the checks appropriate to this reviewed cadence. Unknown checks must remain explicitly unresolved; no automatic LQS, forecast or provider verification is fabricated.</Typography.Text>
  <Button type="primary" disabled={!v.readiness?.policyComplete||!policy.rankMetric||!policy.fallbackQueue||!policy.cohortPercent||!policy.declinePercent||!policy.maxCatalogAgeMinutes||!policy.maxRangeDays||!policy.maxCatalogItems||[policy.includeAds,policy.includeTargets,policy.allowMissingTarget].some(x=>x===null)} loading={cmd.busy} onClick={publish}>Publish reviewed performance policy</Button></div>}
  {v?.status==='PUBLISHED'&&pinned&&definition&&<div className="r9-stack"><Alert showIcon type="info" message={'Pinned cohort: '+pinned.cohortPercent+'% / '+pinned.rankMetric} description={'Maximum reporting window: '+pinned.maxRangeDays+' days | Ads: '+(pinned.includeAds?'included':'not configured')+' | Targets: '+(pinned.includeTargets?'included':'not configured')}/>
- <label className="r9-field">Assigned brand manager<Select value={assignment.assigneeId||undefined} options={people.filter(x=>x.canExecute&&definition.policy.assignment.assigneeIds.includes(x.id)).map(x=>({value:x.id,label:x.name}))} onChange={x=>assignField('assigneeId',x)}/></label>
+ {definition.policy.assignment.strategy==='EXPLICIT'&&Array.isArray(definition.policy.assignment.assigneeIds)&&definition.policy.review.reviewerId?<> <label className="r9-field">Assigned brand manager<Select value={assignment.assigneeId||undefined} options={people.filter(x=>x.canExecute&&definition.policy.assignment.assigneeIds.includes(x.id)).map(x=>({value:x.id,label:x.name}))} onChange={x=>assignField('assigneeId',x)}/></label>
  <div>Independent reviewer: {people.find(x=>x.id===definition.policy.review.reviewerId)?.name||definition.policy.review.reviewerId}</div>
  <label className="r9-field">Assigned sellers<TaskSellerSelect onDenied={denied} aria-label="Assigned seller scope" mode="multiple" value={assignment.sellerIds} options={sellers.map(x=>({value:x.id,label:x.name}))} onChange={x=>assignField('sellerIds',x)}/></label>
  <Field label="Assignment due" type="datetime-local" value={assignment.dueAt} onChange={x=>assignField('dueAt',x)}/>
- <Button type="primary" loading={cmd.busy} disabled={!assignment.assigneeId||!assignment.sellerIds.length||!assignment.dueAt} onClick={assign}>Assign monitoring work</Button></div>}
+ <Button type="primary" loading={cmd.busy} disabled={!assignment.assigneeId||!assignment.sellerIds.length||!assignment.dueAt} onClick={assign}>Assign monitoring work</Button></>:<Alert showIcon type="info" message="Assign using the seller owner and current supervisor" description="Open this published template to create a task using its saved assignment policy. The employee and supervisor are resolved from the selected seller scope." action={<Link to={'/tasks/templates/'+encodeURIComponent(v.templateId)+'?version='+encodeURIComponent(v.id)}>Open published template</Link>}/>}</div>}
  {error&&<Alert type="error" message={error}/>}
  {cmd.error&&<Alert type="error" message={cmd.error}/>}</Card>
  <Card title="Existing performance assignments">{tasks.length?tasks.map(t=><Button key={t.id} block onClick={()=>onOpen(t.id)}>{t.title} | {display(t.status)}</Button>):<Empty description="No performance assignments"/>}</Card></div>;
@@ -151,38 +158,41 @@ function RawTaskBoard({id,mode,denied,onBack}){
  const globalRange=useDateRange();
  const {hasPermission}=useAuth();
  const [period,setPeriod]=useState({startDate:dateValue(globalRange.startDate),endDate:dateValue(globalRange.endDate)});
- const [data,setData]=useState(null),[err,setErr]=useState(''),[loading,setLoading]=useState(false),[page,setPage]=useState(1),[limit,setLimit]=useState(25),[filter,setFilter]=useState('ALL'),[seller,setSeller]=useState(''),[searchDraft,setSearchDraft]=useState(''),[search,setSearch]=useState(''),[history,setHistory]=useState(''),[detail,setDetail]=useState(null),[selected,setSelected]=useState([]),[bulkNote,setBulkNote]=useState(''),[feedback,setFeedback]=useState('');
+ const [data,setData]=useState(null),[err,setErr]=useState(''),[refreshing,setLoading]=useState(false),[outcome,setOutcome]=useState(null),[page,setPage]=useState(1),[limit,setLimit]=useState(25),[filter,setFilter]=useState('ALL'),[seller,setSeller]=useState(''),[searchDraft,setSearchDraft]=useState(''),[search,setSearch]=useState(''),[history,setHistory]=useState(''),[detail,setDetail]=useState(null),[selected,setSelected]=useState([]),[bulkNote,setBulkNote]=useState(''),[feedback,setFeedback]=useState('');
+ const readKey=JSON.stringify([id,mode,page,limit,filter,seller,search,history]);
+ const loading=refreshing||outcome?.key!==readKey,fresh=outcome?.key===readKey&&outcome.ok&&!refreshing;
  const seq=useRef(0);
- const refresh=useCallback(async()=>{
-   const n=++seq.current;setLoading(true);
-   try{
-     const params={page,limit,filter,sellerId:seller,search,snapshotId:history||undefined};
-     let result=await tasksApi.r12Task(id,params);
+ const cancel=useCallback(()=>{seq.current++;},[]);
+ const load=useCallback(()=>{
+   const n=++seq.current;
+   const params={page,limit,filter,sellerId:seller,search,snapshotId:history||undefined};
+   return tasksApi.r12Task(id,params).then(async result=>{
      if(mode==='review'&&['SUBMITTED','APPROVED'].includes(result.data.task.status))result=await tasksApi.r12Task(id,{page,limit,filter,sellerId:seller,search,sealed:true});
      if(seq.current!==n)return;
-     setData(result.data);setErr('');setSelected([]);
-   }catch(e){if(seq.current!==n)return;if([401,403].includes(e?.status)){setData(null);setDetail(null);denied();}else setErr(e.message);}
-   finally{if(seq.current===n)setLoading(false);}
- },[id,mode,page,limit,filter,seller,search,history,denied]);
- useEffect(()=>{void refresh();return()=>{seq.current++;};},[refresh]);
+     setData(result.data);setOutcome({key:readKey,ok:true});setErr('');setSelected([]);
+   }).catch(e=>{if(seq.current!==n)return;setOutcome({key:readKey,ok:false});if([401,403].includes(e?.status)){setData(null);setDetail(null);denied();}else setErr(e.message);})
+    .finally(()=>{if(seq.current===n)setLoading(false);});
+ },[tasksApi,id,mode,page,limit,filter,seller,search,history,readKey,denied]);
+ const refresh=useCallback(()=>{setLoading(true);return load();},[load]);
+ useEffect(()=>{void load();return cancel;},[load,cancel]);
  const cmd=useCommand(async r=>{if(r?.snapshotId){setHistory('');setPage(1);}await refresh();},denied);
  const resetPage=fn=>v=>{setPage(1);fn(v);};
  if(!data)return err?<Alert type="error" message={err}/>:<Spin/>;
  const {task,config,portfolio,snapshot,disposition,rows,pagination,submission}=data;
  const action={ASSIGNED:'ACCEPT',ACCEPTED:'START',REWORK:'RESTART_REWORK',IN_PROGRESS:'SUBMIT'}[task.status];
- const writable=mode==='employee'&&task.status==='IN_PROGRESS'&&snapshot?.latest===true;
+ const writable=fresh&&mode==='employee'&&task.status==='IN_PROGRESS'&&snapshot?.latest===true;
  const healthy=x=>!x.decision&&x.data.flags.length===0&&(x.data.kind==='SELLER'||config.manualChecks.length===0);
  const bulkSave=()=>cmd.run('bulk-disposition',versioned(task,{snapshotId:snapshot.id,decisions:rows.filter(x=>selected.includes(x.id)&&healthy(x)).map(x=>({subjectKey:x.data.subjectKey,disposition:'NO_ACTION',note:bulkNote,manualChecks:[],findings:[]}))}),b=>tasksApi.r12Decide(id,b));
  const review=decision=>cmd.run('review:'+decision,versioned(task,{decision,submissionId:submission.id,feedback:feedback||null}),b=>tasksApi.r12Review(id,b));
- const exportable=hasPermission('gms_tracker_export')&&(!config.includeAds||hasPermission('adsreport_export'));
+ const exportable=fresh&&hasPermission('gms_tracker_export')&&(!config.includeAds||hasPermission('adsreport_export'));
  const downloadSnapshot=async()=>{try{const result=await tasksApi.r12Export(id,{snapshotId:snapshot.id,sealed:!!submission});const url=URL.createObjectURL(new Blob([JSON.stringify(result.data,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='retailops-r12-'+snapshot.id+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(e){if([401,403].includes(e?.status))denied();else setErr(e.message);}};
  return <div className="r9-stack">
  <div className="r9-heading"><div><Button onClick={onBack}>Back</Button><Typography.Title level={4}>{task.title}</Typography.Title>{badge(task.status)} <Typography.Text type="secondary">Revision {task.revision} | {display(task.profileKey)}</Typography.Text></div><Button onClick={refresh} loading={loading}>Refresh</Button></div>
  <Alert showIcon type="info" message="Canonical GMS, Ads and target observations" description="Unknown and stale sources remain unresolved. Approval accepts monitoring work, not revenue recovery or an external incident closure."/>
  {err&&<Alert type="error" showIcon message={err}/>}
  {cmd.error&&<Alert type="error" showIcon message={cmd.error}/>}
- {mode==='employee'&&action&&<div className="r9-buttons"><Button type="primary" loading={cmd.busy} disabled={action==='SUBMIT'&&(!disposition?.complete||!snapshot?.latest)} onClick={()=>cmd.run('lifecycle',versioned(task,{action}),b=>tasksApi.r12Command(id,b))}>{display(action)}</Button></div>}
- {mode==='employee'&&task.status==='IN_PROGRESS'&&<Card data-task-section="capture" title="Capture reviewed reporting period"><div className="r9-stack">{cleanTasksWorkspace?<div className="r9-field"><label htmlFor="r12-report-period">Reporting dates</label><ReportDateRangePicker idPrefix="r12-report-period" ariaLabel="Task reporting dates" startDate={period.startDate} endDate={period.endDate} maxDays={config.maxRangeDays} onDateRangeChange={({startDate,endDate})=>setPeriod({startDate:dateValue(startDate),endDate:dateValue(endDate)})}/></div>:<div className="r9-two"><Field label="Start date" type="date" value={period.startDate} onChange={x=>setPeriod(old=>({...old,startDate:x}))}/><Field label="End date" type="date" value={period.endDate} onChange={x=>setPeriod(old=>({...old,endDate:x}))}/></div>}<div className="r9-buttons"><Button onClick={()=>setPeriod({startDate:dateValue(globalRange.startDate),endDate:dateValue(globalRange.endDate)})}>Use shared GMS date range</Button><Button type="primary" loading={cmd.busy} disabled={!period.startDate||!period.endDate||period.startDate>period.endDate} onClick={()=>cmd.run('capture',versioned(task,{period}),b=>tasksApi.r12Capture(id,b))}>{cmd.retry?'Retry exact capture':'Capture canonical source snapshot'}</Button></div><Typography.Text type="secondary">Maximum {config.maxRangeDays} days. A new capture preserves earlier observations and requires new dispositions. Comparison is the immediately preceding equal-length period.</Typography.Text></div></Card>}
+ {fresh&&mode==='employee'&&action&&<div className="r9-buttons"><Button type="primary" loading={cmd.busy} disabled={action==='SUBMIT'&&(!disposition?.complete||!snapshot?.latest)} onClick={()=>cmd.run('lifecycle',versioned(task,{action}),b=>tasksApi.r12Command(id,b))}>{display(action)}</Button></div>}
+ {fresh&&mode==='employee'&&task.status==='IN_PROGRESS'&&<Card data-task-section="capture" title="Capture reviewed reporting period"><div className="r9-stack">{cleanTasksWorkspace?<div className="r9-field"><label htmlFor="r12-report-period">Reporting dates</label><ReportDateRangePicker idPrefix="r12-report-period" ariaLabel="Task reporting dates" startDate={period.startDate} endDate={period.endDate} maxDays={config.maxRangeDays} onDateRangeChange={({startDate,endDate})=>setPeriod({startDate:dateValue(startDate),endDate:dateValue(endDate)})}/></div>:<div className="r9-two"><Field label="Start date" type="date" value={period.startDate} onChange={x=>setPeriod(old=>({...old,startDate:x}))}/><Field label="End date" type="date" value={period.endDate} onChange={x=>setPeriod(old=>({...old,endDate:x}))}/></div>}<div className="r9-buttons"><Button onClick={()=>setPeriod({startDate:dateValue(globalRange.startDate),endDate:dateValue(globalRange.endDate)})}>Use shared GMS date range</Button><Button type="primary" loading={cmd.busy} disabled={!period.startDate||!period.endDate||period.startDate>period.endDate} onClick={()=>cmd.run('capture',versioned(task,{period}),b=>tasksApi.r12Capture(id,b))}>{cmd.retry?'Retry exact capture':'Capture canonical source snapshot'}</Button></div><Typography.Text type="secondary">Maximum {config.maxRangeDays} days. A new capture preserves earlier observations and requires new dispositions. Comparison is the immediately preceding equal-length period.</Typography.Text></div></Card>}
  {!snapshot?<Empty description="No source snapshot has been captured"/>:<>
  <Card data-task-section="snapshot" size="small" title={submission?'Exact sealed work submission':'Pinned reporting snapshot'} extra={<div className="r9-buttons">{exportable&&<Button size="small" onClick={downloadSnapshot}>Export evidence JSON</Button>}{!submission&&<Select style={{minWidth:150}} value={history||'LATEST'} options={[{value:'LATEST',label:'Latest snapshot'},...data.history.map(h=>({value:h.id,label:'Revision '+h.revision+' / '+stamp(h.capturedAtUtc)}))]} onChange={resetPage(x=>setHistory(x==='LATEST'?'':x))}/>}</div>}>
  <p>Current: {snapshot.meta.window.current.from} to {snapshot.meta.window.current.to} | Previous: {snapshot.meta.window.previous.from} to {snapshot.meta.window.previous.to}</p><p>Captured {stamp(snapshot.meta.capturedAtUtc)} | INR | {snapshot.count} subjects</p><Typography.Paragraph copyable style={{overflowWrap:'anywhere'}}>Source hash: {snapshot.hash}</Typography.Paragraph>{submission&&<Typography.Paragraph copyable style={{overflowWrap:'anywhere'}}>Submission hash: {submission.hash}</Typography.Paragraph>}
@@ -209,7 +219,7 @@ function RawTaskBoard({id,mode,denied,onBack}){
  {title:'Disposition',width:185,render:(_,x)=><>{badge(x.decision?.data.disposition||'UNREVIEWED')}{x.decision?.data.ownerId&&<div>{x.decision.data.ownerId} | {stamp(x.decision.data.dueAtUtc)}</div>}</>},
  {title:'Action',fixed:'right',width:115,render:(_,x)=><Button size="small" onClick={()=>setDetail(x)}>{writable?'Review row':'Inspect'}</Button>}
  ]}/></div></Card>
- {mode==='review'&&submission&&task.status==='SUBMITTED'&&<Card title="Independent final review"><Field label="Review feedback" rows={3} value={feedback} onChange={setFeedback}/><div className="r9-buttons"><Button type="primary" loading={cmd.busy} onClick={()=>review('APPROVE_WORK')}>Approve work</Button><Button disabled={feedback.trim().length<8} loading={cmd.busy} onClick={()=>review('RETURN_REWORK')}>Return for rework</Button></div></Card>}
+ {fresh&&mode==='review'&&submission&&task.status==='SUBMITTED'&&<Card title="Independent final review"><Field label="Review feedback" rows={3} value={feedback} onChange={setFeedback}/><div className="r9-buttons"><Button type="primary" loading={cmd.busy} onClick={()=>review('APPROVE_WORK')}>Approve work</Button><Button disabled={feedback.trim().length<8} loading={cmd.busy} onClick={()=>review('RETURN_REWORK')}>Return for rework</Button></div></Card>}
  </>}
  {detail&&snapshot&&<DecisionDrawer key={snapshot.id+':'+detail.id} task={task} snapshot={snapshot} config={config} item={detail} readonly={!writable} onClose={()=>setDetail(null)} onDone={refresh} denied={denied}/>}
  </div>;
@@ -226,13 +236,10 @@ export default function PerformanceR12Page(){
  const {user,hasPermission}=useAuth(),[params,setParams]=useSearchParams(),navigate=useNavigate();
  const mode=modes.includes(params.get('mode'))?params.get('mode'):'employee';
  const selected=params.get('task')||'';
- const [state,setState]=useState('loading'),[tasks,setTasks]=useState([]),[err,setErr]=useState(''),[page,setPage]=useState(1),[more,setMore]=useState(false);
+ const [page,setPage]=useState(1);
  const actorId=user?.Id||user?.id||user?._id;
- const denied=useCallback(()=>{setState('denied');setTasks([]);},[]);
- useEffect(()=>{let alive=true;if(actorId)tasksApi.r12Status().then(r=>{if(alive)setState(r.data?.enabled?'ready':'disabled');}).catch(e=>{if(alive){setState([401,403].includes(e?.status)?'denied':'error');setErr(e?.message);}});return()=>{alive=false;};},[actorId]);
  const allowed=mode==='employee'||(mode==='review'&&hasPermission('tasks_approve'))||(mode==='management'&&hasPermission('tasks_manage'));
- const refresh=useCallback(async()=>{if(state!=='ready'||mode==='management'||!allowed)return;try{const r=await tasksApi.r12Tasks(mode,page,25);setTasks(r.data?.tasks||[]);setMore(!!r.data?.pagination?.hasMore);setErr('');}catch(e){if([401,403].includes(e?.status))denied();else setErr(e?.message);}},[state,mode,allowed,page,denied]);
- useEffect(()=>{void refresh();},[refresh]);
+ const {state,tasks,err,more,refresh,denied}=useSpecialistTasks({api:tasksApi,phase:'r12',actorId,mode,allowed,page});
  const open=id=>setParams({mode,task:id});
  if(state==='loading')return <Spin/>;
  if(state==='disabled')return <Alert showIcon type="info" message="Performance monitoring is not enabled" description="Migration 134 and reviewed financial source permissions and monitoring policies are required."/>;
