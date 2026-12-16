@@ -64,7 +64,7 @@ function ChangedAssignments({changes, api, onDenied}) {
     <summary>Seller assignments to review ({changes.length})</summary>
     <p>These sellers now have a different employee or supervisor. Their matching items are already attached to the tasks listed below.</p>
     <ul>{rows.map(row => <li key={JSON.stringify([row.taskId,row.sellerId])}>
-      <strong>{sellers.data?.[row.sellerId] || row.sellerId}</strong> · <button type="button" className="rs7-link" title={row.taskId} onClick={()=>setTaskId(row.taskId)}>Open task</button> · {row.matched} {row.matched===1?'match needs':'matches need'} review
+      <strong>{sellers.data?.[row.sellerId] || row.sellerId}</strong> · <button type="button" className="rs7-link" aria-label={'Open task '+row.taskId} onClick={()=>setTaskId(row.taskId)}>Task {row.taskId}</button> · {row.matched} {row.matched===1?'match needs':'matches need'} review
     </li>)}</ul>
     {pages > 1 && <nav className="rs7-pagination" aria-label="Assignment review pages">
       <button type="button" disabled={page===1} onClick={()=>setPage(page-1)}>Previous</button>

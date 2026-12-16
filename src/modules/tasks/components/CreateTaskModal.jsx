@@ -22,10 +22,12 @@ function ResultFields({value,onChange,disabled,minimum=0}){
  </div>;
 }
 function ReportFields({seller,name,value,onChange,ads,disabled,onDenied}){
- const [destinations,setDestinations]=useState([]),[error,setError]=useState(''),[loading,setLoading]=useState(true);
- useEffect(()=>{let live=true;setLoading(true);setError('');
-  tasksApi.r13Destinations(seller).then(r=>{if(live)setDestinations(r.data?.destinations||[]);}).catch(e=>{if(live){if(revoked(e))onDenied();else setError(e.message);}}).finally(()=>{if(live)setLoading(false);});
-  return()=>{live=false;};
+ const [result,setResult]=useState(null);
+ const current=result?.seller===seller?result:null;
+ const destinations=current?.destinations||[],error=current?.error||'',loading=!current;
+ useEffect(()=>{let live=true;const c=new AbortController();
+  tasksApi.r13Destinations(seller,{signal:c.signal}).then(r=>{if(live)setResult({seller,destinations:r.data?.destinations||[]});}).catch(e=>{if(live&&!c.signal.aborted){setResult({seller,error:e.message});if(revoked(e))onDenied();}});
+  return()=>{live=false;c.abort();};
  },[seller,onDenied]);
  return <div className="r23-activity"><strong>{name||seller}</strong><div className="r23-grid">
   {ads&&<><Field label="Advertising account reference" required><Input disabled={disabled} value={value.walletAccountRef||''} maxLength={100} onChange={e=>onChange('walletAccountRef',e.target.value)}/></Field>
@@ -34,46 +36,54 @@ function ReportFields({seller,name,value,onChange,ads,disabled,onDenied}){
  </div>{error&&<Alert type="error" message={error}/>}</div>;
 }
 export default function CreateTaskModal({onClose,onCreated,onDenied,initialTemplate=null,initialMode='TEMPLATE'}){
- const [mode,setMode]=useState(initialMode==='CUSTOM'&&!initialTemplate?'CUSTOM':'TEMPLATE'),[versions,setVersions]=useState([]),[version,setVersion]=useState(initialTemplate),[page,setPage]=useState(1),[search,setSearch]=useState(''),[total,setTotal]=useState(0),[versionBusy,setVersionBusy]=useState(false);
+ const [mode,setMode]=useState(initialMode==='CUSTOM'&&!initialTemplate?'CUSTOM':'TEMPLATE'),[versionResult,setVersionResult]=useState(null),[version,setVersion]=useState(initialTemplate),[page,setPage]=useState(1),[search,setSearch]=useState('');
  const [scope,setScope]=useState(initialTemplate?.scope||'SELLER'),[teamId,setTeamId]=useState('');
- const [sellerIds,setSellerIds]=useState([]),[routing,setRouting]=useState(null),[routeBusy,setRouteBusy]=useState(false),[worker,setWorker]=useState(''),[reviewer,setReviewer]=useState('');
+ const [sellerIds,setSellerIds]=useState([]),[routing,setRouting]=useState(null),[selection,setSelection]=useState(null);
  const [custom,setCustom]=useState(initialCustom),[extras,setExtras]=useState(()=>managementDefaults(initialTemplate)),[reportDate,setReportDate]=useState(''),[brands,setBrands]=useState({}),[due,setDue]=useState('');
- const [calendars,setCalendars]=useState([]),[calendarPage,setCalendarPage]=useState(1),[calendarTotal,setCalendarTotal]=useState(0),[calendarBusy,setCalendarBusy]=useState(false),[knownCalendar,setKnownCalendar]=useState(null);
+ const [calendarResult,setCalendarResult]=useState(null),[calendarPage,setCalendarPage]=useState(1),[knownCalendar,setKnownCalendar]=useState(null);
  const [error,setError]=useState(''),[busy,setBusy]=useState(false),[pending,setPending]=useState(null),[attempt,setAttempt]=useState(0);
  const locked=busy||!!pending,lock=useRef(false),alive=useRef(true);
  const fail=useCallback(e=>{if(revoked(e)){onDenied();return;}setError(e?.message||'Task creation is temporarily unavailable.');},[onDenied]);
  useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
  useEffect(()=>{if(!pending)return;const guard=e=>{e.preventDefault();e.returnValue='';};window.addEventListener('beforeunload',guard);return()=>window.removeEventListener('beforeunload',guard);},[pending]);
- useEffect(()=>{if(mode!=='TEMPLATE'||initialTemplate)return;let live=true;const c=new AbortController();setVersionBusy(true);setVersions([]);
-  tasksApi.r23Templates({page,limit:25,search},{signal:c.signal}).then(r=>{if(live){setVersions(r.data.templates);setTotal(r.data.pagination.total);}}).catch(e=>{if(live&&!c.signal.aborted)fail(e);}).finally(()=>{if(live)setVersionBusy(false);});
+ const versionKey=JSON.stringify([mode,page,search,attempt]),calendarKey=JSON.stringify([mode,calendarPage,attempt]);
+ const currentVersions=versionResult?.key===versionKey?versionResult:null,currentCalendars=calendarResult?.key===calendarKey?calendarResult:null;
+ const versions=currentVersions?.rows||[],total=currentVersions?.total||0,versionBusy=mode==='TEMPLATE'&&!initialTemplate&&!currentVersions;
+ const calendars=currentCalendars?.rows||[],calendarTotal=currentCalendars?.total||0,calendarBusy=mode==='CUSTOM'&&!currentCalendars;
+ useEffect(()=>{if(mode!=='TEMPLATE'||initialTemplate)return;let live=true;const c=new AbortController();
+  tasksApi.r23Templates({page,limit:25,search},{signal:c.signal}).then(r=>{if(live)setVersionResult({key:versionKey,rows:r.data.templates,total:r.data.pagination.total});}).catch(e=>{if(live&&!c.signal.aborted){setVersionResult({key:versionKey});fail(e);}});
   return()=>{live=false;c.abort();};
- },[mode,page,search,attempt,fail,initialTemplate]);
- useEffect(()=>{if(mode!=='CUSTOM')return;let live=true;setCalendarBusy(true);
-  tasksApi.r4Calendars(calendarPage,25).then(r=>{if(live){setCalendars(r.data.calendars||[]);setCalendarTotal(r.data.pagination?.total||0);}}).catch(e=>{if(live)fail(e);}).finally(()=>{if(live)setCalendarBusy(false);});
+ },[mode,page,search,versionKey,fail,initialTemplate]);
+ useEffect(()=>{if(mode!=='CUSTOM')return;let live=true;
+  tasksApi.r4Calendars(calendarPage,25).then(r=>{if(live)setCalendarResult({key:calendarKey,rows:r.data.calendars||[],total:r.data.pagination?.total||0});}).catch(e=>{if(live){setCalendarResult({key:calendarKey});fail(e);}});
   return()=>{live=false;};
- },[mode,calendarPage,attempt,fail]);
- const routeKey=JSON.stringify([mode,version?.id||null,scope,teamId,[...sellerIds].sort()]);
- useEffect(()=>{let live=true;const c=new AbortController();setRouting(null);setWorker('');setReviewer('');setRouteBusy(false);
-  if((scope==='TEAM'?!teamId:!sellerIds.length)||(mode==='TEMPLATE'&&!version))return()=>c.abort();
-  setRouteBusy(true);setError('');
+ },[mode,calendarPage,calendarKey,fail]);
+ const routeKey=JSON.stringify([mode,version?.id||null,scope,teamId,[...sellerIds].sort(),attempt]);
+ const routeRequired=(scope==='TEAM'?!!teamId:sellerIds.length>0)&&(mode!=='TEMPLATE'||!!version);
+ const current=routing?.key===routeKey?routing:null,routes=useMemo(()=>current?.routes||[],[current]);
+ const routeBusy=routeRequired&&!current;
+ const worker=selection?.key===routeKey?selection.worker:'',reviewer=selection?.key===routeKey?selection.reviewer:'';
+ const setReviewer=id=>setSelection(old=>({key:routeKey,worker:old?.key===routeKey?old.worker:'',reviewer:id}));
+ useEffect(()=>{let live=true;const c=new AbortController();
+  if(!routeRequired)return()=>c.abort();
   tasksApi.r23Routing(scope==='TEAM'?[]:sellerIds,mode==='TEMPLATE'?version.id:null,{signal:c.signal,...(scope==='TEAM'?{teamId}:{})}).then(r=>{
    if(!live||c.signal.aborted)return;
    const routes=r.data.routes;if(!Array.isArray(routes))throw Error('Invalid assignment options.');
-   setRouting({...r.data,key:routeKey});
+   setRouting({...r.data,key:routeKey});setError('');
    const workers=[...new Set(routes.map(x=>x.assigneeId))];
-   if(workers.length===1){setWorker(workers[0]);const supervisors=routes.filter(x=>x.assigneeId===workers[0]);if(supervisors.length===1)setReviewer(supervisors[0].reviewerId);}
-  }).catch(e=>{if(live&&!c.signal.aborted)fail(e);}).finally(()=>{if(live)setRouteBusy(false);});
+   const assignee=workers.length===1?workers[0]:'',supervisors=routes.filter(x=>x.assigneeId===assignee);
+   setSelection({key:routeKey,worker:assignee,reviewer:supervisors.length===1?supervisors[0].reviewerId:''});
+  }).catch(e=>{if(live&&!c.signal.aborted){setRouting({key:routeKey,routes:[]});fail(e);}});
   return()=>{live=false;c.abort();};
- },[routeKey,attempt,fail]);
- const current=routing?.key===routeKey?routing:null,routes=current?.routes||[];
+ },[routeKey,routeRequired,scope,sellerIds,mode,version?.id,teamId,fail]);
  const workers=useMemo(()=>[...new Map(routes.map(r=>[r.assigneeId,{value:r.assigneeId,label:r.assigneeName}])).values()],[routes]);
  const supervisors=routes.filter(r=>r.assigneeId===worker).map(r=>({value:r.reviewerId,label:r.reviewerName}));
  const validRoute=routes.some(r=>r.assigneeId===worker&&r.reviewerId===reviewer);
- const selectWorker=id=>{setWorker(id);const eligible=routes.filter(r=>r.assigneeId===id);setReviewer(eligible.length===1?eligible[0].reviewerId:'');};
+ const selectWorker=id=>{const eligible=routes.filter(r=>r.assigneeId===id);setSelection({key:routeKey,worker:id,reviewer:eligible.length===1?eligible[0].reviewerId:''});};
  const updateCustom=(k,v)=>setCustom(old=>({...old,[k]:v}));
  const updateExtra=(k,v)=>setExtras(old=>({...old,[k]:v}));
  const chooseVersion=id=>{const v=versions.find(x=>x.id===id)||null;setVersion(v);setScope(v?.scope||'SELLER');setSellerIds([]);setTeamId('');setBrands({});setReportDate('');setExtras(managementDefaults(v));};
- const chooseMode=v=>{setMode(v);setVersion(null);setScope('SELLER');setTeamId('');setSellerIds([]);setRouting(null);setWorker('');setReviewer('');setError('');setCustom(initialCustom());setExtras(initialExtra());setBrands({});setReportDate('');};
+ const chooseMode=v=>{setMode(v);setVersion(null);setScope('SELLER');setTeamId('');setSellerIds([]);setRouting(null);setSelection(null);setError('');setCustom(initialCustom());setExtras(initialExtra());setBrands({});setReportDate('');};
  const isManagement=mode==='TEMPLATE'&&version?.profileKey==='MANAGEMENT_REQUEST',ads=version?.profileKey==='ADS_WALLET_REPORT',report=mode==='TEMPLATE'&&(ads||version?.profileKey==='GMS_DAILY_REPORT');
  const completeCustom=custom.name.trim()&&custom.description.trim().length>=8&&custom.criteria.trim().length>=8&&custom.calendarId&&Number.isInteger(custom.workingMinutes)&&custom.workingMinutes>0&&Number.isInteger(custom.minimumEvidence)&&custom.deliverableLabel.trim().length>=5&&custom.activities.some(a=>a.required)&&custom.activities.every(a=>a.title.trim()&&a.instructions.trim());
  const completeExtras=!isManagement||(extras.objective.trim().length>=8&&extras.successCriteria.trim().length>=8&&extras.deliverableLabel.trim().length>=5&&Number.isInteger(extras.minimumEvidence)&&extras.minimumEvidence>=(version.minimumEvidence||0));

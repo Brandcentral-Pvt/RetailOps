@@ -8,6 +8,10 @@ on:
       - 'backend/**'
       - 'src/modules/tasks/**'
       - 'tests/task-*-phase5.spec.js'
+      - 'tests/tasks-r19-clean-workspace.spec.js'
+      - 'tests/tasks-rebuild-r15-cutover.spec.js'
+      - 'tests/tasks-rebuild-r4.spec.js'
+      - 'tests/tasks-rebuild-r5.spec.js'
       - 'package.json'
       - 'playwright.config.js'
       - '.github/workflows/tasks-replacement-phase5.yml'
@@ -83,8 +87,10 @@ jobs:
       - run: npm run test:tasks-consolidation
       - run: npm run build
       - run: npx playwright install --with-deps chromium
-      - name: Reviewer decisions and employee synchronization in the real application shell
-        run: npx playwright test tests/task-review-phase5.spec.js tests/task-employee-review-phase5.spec.js
+      - name: Canonical reviewer decisions, employee synchronization and retained review history
+        # R20/R29 retired the foundation employee/reviewer editor and its write APIs.
+        # Keep the SQL foundation gate above; exercise the current UI and archive.
+        run: npx playwright test tests/tasks-r19-clean-workspace.spec.js tests/tasks-rebuild-r4.spec.js tests/tasks-rebuild-r5.spec.js tests/tasks-rebuild-r15-cutover.spec.js
       - uses: actions/upload-artifact@v4
         if: always()
         with:
