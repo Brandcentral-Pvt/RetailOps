@@ -77,7 +77,7 @@ jobs:
         run: npx playwright test tests/tasks-rebuild-r6-execution.spec.js
       - name: Retain R6 verification browser traces
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tasks-r6-3-browser
           path: test-results/

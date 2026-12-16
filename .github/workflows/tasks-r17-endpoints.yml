@@ -28,7 +28,7 @@ jobs:
       - run: npm ci --prefix backend --no-audit --no-fund
       - run: node --test backend/testUtils/r18SchedulePolicy.node.cjs backend/testUtils/r17Persistence.node.cjs backend/testUtils/r16AmazonProcess.node.cjs src/modules/tasks/services/workspaceTransport.test.mjs
       - run: npm test --prefix backend -- --runInBand __tests__/routes/tasksR17EndpointMatrix.test.js __tests__/routes/tasksCleanWorkspaceRoutes.test.js __tests__/routes/tasksRebuildR2Routes.test.js __tests__/routes/tasksRebuildR3Routes.test.js __tests__/routes/tasksR14OperationsRoutes.test.js --json --outputFile=r17-http-results.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: r17-http-results
@@ -107,7 +107,7 @@ jobs:
         run: |
           set -o pipefail
           env "${{ matrix.flag }}=1" npm test -- --runInBand "__tests__/integration/${{ matrix.file }}" 2>&1 | tee "r17-${{ matrix.phase }}.log"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: r17-sql-${{ matrix.phase }}
