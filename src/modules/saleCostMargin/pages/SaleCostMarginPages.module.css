@@ -106,6 +106,18 @@
   overflow: auto;
 }
 
+.fixedCol {
+  background: #fff;
+  box-shadow: 2px 0 6px rgba(0, 0, 0, 0.08);
+  z-index: 2;
+}
+
+.fixedColHeader {
+  background: #fafafa;
+  box-shadow: 2px 0 6px rgba(0, 0, 0, 0.08);
+  z-index: 3;
+}
+
 @media (max-width: 640px) {
   .moduleLayout {
     padding: 12px;

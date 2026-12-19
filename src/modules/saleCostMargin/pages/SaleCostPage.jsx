@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
-import { Button, Descriptions, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Switch, Table, Tooltip, Typography, message } from 'antd';
-import { DeleteOutlined, DownloadOutlined, EditOutlined, EyeOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons';
+import { Button, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Switch, Table, Tooltip, Typography, message } from 'antd';
+import { DeleteOutlined, DownloadOutlined, EditOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons';
 import { useAuth } from '../../../contexts/AuthContext';
 import { useSaleCostData } from '../hooks/useSaleCostData';
 import { useMasterSkuFacets } from '../hooks/useMasterSkus';
-import { confirmSaleCostImport, getSaleCostRecord, previewSaleCostSheet } from '../services/saleCostMarginApi';
+import { confirmSaleCostImport, previewSaleCostSheet } from '../services/saleCostMarginApi';
 import { PageHeader } from '../components/PageHeader';
 import { UploadWizard } from '../components/UploadWizard';
 import { formatDateTime, formatMoney, formatPercent, textOrDash } from '../components/formatters';
@@ -52,32 +52,6 @@ const importSummary = result => [
   { label: 'Skipped rows', value: result.skipped },
 ];
 
-function DetailModal({ record, onClose }) {
-  if (!record) return null;
-  const items = [
-    ['Master SKU', record.masterSku], ['Product', textOrDash(record.productName)], ['ASIN', textOrDash(record.asinCode)],
-    ['Seller', textOrDash(record.sellerName)], ['Seller SKU', textOrDash(record.sellerSku)], ['Brand', textOrDash(record.brand)],
-    ['Category', textOrDash(record.category)], ['HSN', textOrDash(record.hsnCode)],
-    ...MONEY_FIELDS.map(([name, label]) => [label, money(record[name])]),
-    ...PERCENT_FIELDS.map(([name, label]) => [label, formatPercent(record[name])]),
-    ['Source file', textOrDash(record.sourceFileName)], ['Source row', textOrDash(record.sourceRowNumber)],
-    ['Uploaded', formatDateTime(record.createdAt)], ['Last edited', formatDateTime(record.updatedAt)],
-  ];
-  return (
-    <Modal open title={`Sale cost — ${record.masterSku}`} width={860} footer={null} onCancel={onClose}>
-      <Descriptions size="small" bordered column={2} items={items.map(([label, children]) => ({ key: label, label, children }))} />
-      {record.rawRow && (
-        <>
-          <Typography.Title level={5}>Row as uploaded</Typography.Title>
-          <div className={styles.rawRow}>
-            <Descriptions size="small" bordered column={2} items={Object.entries(record.rawRow).map(([label, value]) => ({ key: label, label, children: String(value) }))} />
-          </div>
-        </>
-      )}
-    </Modal>
-  );
-}
-
 export function SaleCostPage() {
   const { hasPermission } = useAuth();
   const canImport = hasPermission(PERMISSIONS.SALE_COST_IMPORT);
@@ -90,15 +64,6 @@ export function SaleCostPage() {
   const [editing, setEditing] = useState(null);
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [detail, setDetail] = useState(null);
-
-  const showDetail = async record => {
-    try {
-      setDetail((await getSaleCostRecord(record.id)).data);
-    } catch (error) {
-      message.error(error.message);
-    }
-  };
 
   const submitEdit = async () => {
     const values = await form.validateFields();
@@ -135,22 +100,32 @@ export function SaleCostPage() {
   };
 
   const columns = [
-    { title: 'Master SKU', dataIndex: 'masterSku', sorter: true, fixed: 'left', width: 190 },
-    { title: 'ASIN', dataIndex: 'asinCode', sorter: true, width: 130, render: textOrDash },
+    { title: 'Master SKU', dataIndex: 'masterSku', sorter: true, fixed: 'left', width: 190, className: styles.fixedCol, headerClassName: styles.fixedColHeader },
+    { title: 'ASIN', dataIndex: 'asinCode', sorter: true, fixed: 'left', width: 130, render: textOrDash, className: styles.fixedCol, headerClassName: styles.fixedColHeader },
     { title: 'Product', dataIndex: 'productName', sorter: true, ellipsis: true, width: 240, render: textOrDash },
     { title: 'Seller', dataIndex: 'sellerName', sorter: true, width: 150, render: textOrDash },
+    { title: 'SKU Number', dataIndex: 'sellerSku', sorter: true, width: 140, render: textOrDash },
+    { title: 'Category', dataIndex: 'category', sorter: true, width: 150, render: textOrDash },
+    { title: 'Brand', dataIndex: 'brand', sorter: true, width: 140, render: textOrDash },
+    { title: 'Type', dataIndex: 'type', sorter: true, width: 120, render: textOrDash },
+    { title: 'HSN', dataIndex: 'hsnCode', sorter: true, width: 100, render: textOrDash },
     { title: 'MRP', dataIndex: 'mrpPrice', sorter: true, align: 'right', width: 110, render: money },
     { title: 'Channel Price', dataIndex: 'channelPrice', sorter: true, align: 'right', width: 130, render: money },
-    { title: 'Purchase Margin', dataIndex: 'purchaseMarginPct', sorter: true, align: 'right', width: 140, render: formatPercent },
+    { title: 'Purchase Margin %', dataIndex: 'purchaseMarginPct', sorter: true, align: 'right', width: 140, render: formatPercent },
+    { title: 'Purchase Cost', dataIndex: 'purchaseCost', sorter: true, align: 'right', width: 130, render: money },
+    { title: 'Purchase Tax %', dataIndex: 'purchaseTaxPct', sorter: true, align: 'right', width: 120, render: formatPercent },
+    { title: 'Purchase Tax Amt', dataIndex: 'purchaseTaxAmt', sorter: true, align: 'right', width: 130, render: money },
     { title: 'Final Purchase Cost', dataIndex: 'finalPurchaseCost', sorter: true, align: 'right', width: 160, render: money },
-    { title: 'Sale Margin', dataIndex: 'saleMarginPct', sorter: true, align: 'right', width: 120, render: formatPercent },
+    { title: 'Sale Margin %', dataIndex: 'saleMarginPct', sorter: true, align: 'right', width: 120, render: formatPercent },
+    { title: 'Sale Cost', dataIndex: 'saleCost', sorter: true, align: 'right', width: 120, render: money },
+    { title: 'Sale Tax %', dataIndex: 'saleTaxPct', sorter: true, align: 'right', width: 120, render: formatPercent },
+    { title: 'Sale Tax Amt', dataIndex: 'saleTaxAmt', sorter: true, align: 'right', width: 130, render: money },
     { title: 'Final Sale Cost', dataIndex: 'finalSaleCost', sorter: true, align: 'right', width: 140, render: money },
     { title: 'Uploaded', dataIndex: 'createdAt', sorter: true, width: 150, render: formatDateTime },
     {
       title: 'Actions', key: 'actions', fixed: 'right', width: 130,
       render: (_, record) => (
         <Space>
-          <Tooltip title="Details"><Button type="text" icon={<EyeOutlined />} onClick={() => showDetail(record)} /></Tooltip>
           {canImport && <Tooltip title="Edit"><Button type="text" icon={<EditOutlined />} onClick={() => setEditing(record)} /></Tooltip>}
           {canDelete && (
             <Popconfirm title="Delete this sale cost record?" okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => remove(record)}>
@@ -167,14 +142,14 @@ export function SaleCostPage() {
   return (
     <div className={styles.pageContainer}>
       <PageHeader
-        title="Sale Cost"
+        title="Marketplace Cost"
         description="Costs and margins from the accounting panel sheet, per Master SKU and ASIN. The latest upload is shown for each product."
         error={list.error}
         actions={(
           <>
             <Button icon={<ReloadOutlined />} onClick={list.reloadAll}>Refresh</Button>
             {canExport && <Button icon={<DownloadOutlined />} loading={exporting} onClick={runExport}>Export</Button>}
-            {canImport && <Button type="primary" icon={<UploadOutlined />} onClick={() => setUploadOpen(true)}>Upload Sale Cost Sheet</Button>}
+            {canImport && <Button type="primary" icon={<UploadOutlined />} onClick={() => setUploadOpen(true)}>Upload Marketplace Cost Sheet</Button>}
           </>
         )}
       />
@@ -212,7 +187,7 @@ export function SaleCostPage() {
 
       <UploadWizard
         open={uploadOpen}
-        title="Upload Sale Cost Sheet"
+        title="Upload Marketplace Cost Sheet"
         hint="Accounting panel export (.xlsx, .xls or .csv, up to 20 MB). The header row is detected automatically."
         expectedColumns={SALE_COST_SHEET_COLUMNS}
         sampleColumns={SAMPLE_COLUMNS}
@@ -226,7 +201,7 @@ export function SaleCostPage() {
 
       <Modal
         open={Boolean(editing)}
-        title={`Edit sale cost — ${editing?.masterSku || ''}${editing?.asinCode ? ` / ${editing.asinCode}` : ''}`}
+        title={`Edit marketplace cost — ${editing?.masterSku || ''}${editing?.asinCode ? ` / ${editing.asinCode}` : ''}`}
         width={720}
         okText="Save"
         confirmLoading={saving}
@@ -249,8 +224,6 @@ export function SaleCostPage() {
           </div>
         </Form>
       </Modal>
-
-      <DetailModal record={detail} onClose={() => setDetail(null)} />
     </div>
   );
 }

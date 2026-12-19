@@ -41,7 +41,7 @@ export const TABS = {
 export const TABS_CONFIG = [
   { key: TABS.MASTER_SKU, label: 'Master SKU' },
   { key: TABS.VENDOR_CODES, label: 'Vendor Codes' },
-  { key: TABS.SALE_COST, label: 'Sale Cost' },
+  { key: TABS.SALE_COST, label: 'Marketplace Cost' },
   { key: TABS.PO_DF_COST, label: 'PO/DF Cost' },
   { key: TABS.ANALYTICS, label: 'Analytics' },
 ];
