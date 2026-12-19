@@ -149,6 +149,7 @@ const FIELD_CATEGORIES = [...new Set(ALL_ASIN_FIELDS.map(f => f.category))];
 // the snapshot before background reads and downloads so revoked access cannot
 // be recovered from a previously generated file.
 const catalogAccess = require('../services/asinCatalogAccess');
+const catalogRead = require('../services/catalogReadFilters');
 async function catalogExportScope(pool, user, params) {
     const { strictScope } = require('../services/adsCanonicalScope');
     if (!sellerSecurity.has(user, 'asinmanager_export')) throw sellerSecurity.deny('Catalog export permission required.');
@@ -311,116 +312,8 @@ async function processExportJob(downloadId, params, userId) {
         console.log(`🔍 [Export] Generated Where Clause: ${whereClause}`);
         if (asinIds.length > 0) console.log(`🔍 [Export] Specific ASINs requested: ${asinIds.length}`);
 
-        // Apply advanced filters (Always apply these even if specific sellers are selected)
         if (asinIds.length === 0) {
-            if (search) {
-                request.input('search', sql.NVarChar, `%${search}%`);
-                whereClause += ' AND (a.AsinCode LIKE @search OR a.Title LIKE @search OR a.Sku LIKE @search)';
-            }
-            if (status) {
-                request.input('status', sql.NVarChar, status);
-                whereClause += ' AND a.Status = @status';
-            }
-            if (category) {
-                request.input('category', sql.NVarChar, category);
-                whereClause += ' AND a.Category = @category';
-            }
-            if (brand) {
-                request.input('brand', sql.NVarChar, brand);
-                whereClause += ' AND a.Brand = @brand';
-            }
-            if (scrapeStatus) {
-                request.input('scrapeStatus', sql.NVarChar, scrapeStatus);
-                whereClause += ' AND a.ScrapeStatus = @scrapeStatus';
-            }
-            if (hasAplus !== undefined && hasAplus !== '' && hasAplus !== null) {
-                request.input('hasAplus', sql.Bit, (hasAplus === true || hasAplus === 'true') ? 1 : 0);
-                whereClause += ' AND a.HasAplus = @hasAplus';
-            }
-            if (buyBoxWin !== undefined && buyBoxWin !== '' && buyBoxWin !== null) {
-                request.input('ownBuyBox', sql.Bit, buyBoxWin === true || buyBoxWin === 'true');
-                whereClause += ` AND ${featuredOfferWinSql('a', {hasMerchantId: true})} = @ownBuyBox`;
-            }
-            if (priceDispute !== undefined && priceDispute !== '' && priceDispute !== null) {
-                if (priceDispute === 'true' || priceDispute === true) {
-                    whereClause += ' AND a.PriceDispute = 1';
-                } else {
-                    whereClause += ' AND (a.PriceDispute = 0 OR a.PriceDispute IS NULL)';
-                }
-            }
-            if (minPrice) {
-                request.input('minPrice', sql.Decimal(18, 2), parseFloat(minPrice));
-                whereClause += ' AND a.CurrentPrice >= @minPrice';
-            }
-            if (maxPrice) {
-                request.input('maxPrice', sql.Decimal(18, 2), parseFloat(maxPrice));
-                whereClause += ' AND a.CurrentPrice <= @maxPrice';
-            }
-            if (minBSR) {
-                request.input('minBSR', sql.Int, parseInt(minBSR));
-                whereClause += ' AND a.BSR >= @minBSR';
-            }
-            if (maxBSR) {
-                request.input('maxBSR', sql.Int, parseInt(maxBSR));
-                whereClause += ' AND a.BSR <= @maxBSR';
-            }
-            if (minLQS) {
-                request.input('minLQS', sql.Decimal(5, 2), parseFloat(minLQS));
-                whereClause += ' AND a.LQS >= @minLQS';
-            }
-            if (maxLQS) {
-                request.input('maxLQS', sql.Decimal(5, 2), parseFloat(maxLQS));
-                whereClause += ' AND a.LQS <= @maxLQS';
-            }
-            if (parentAsin) {
-                request.input('parentAsin', sql.NVarChar, parentAsin);
-                whereClause += ' AND a.ParentAsin = @parentAsin';
-            }
-            if (sku) {
-                request.input('skuFilter', sql.NVarChar, `%${sku}%`);
-                whereClause += ' AND a.Sku LIKE @skuFilter';
-            }
-            if (subBsrCategory) {
-                request.input('subBsrCategory', sql.NVarChar, `%${subBsrCategory}%`);
-                whereClause += ' AND a.SubBSRs LIKE @subBsrCategory';
-            }
-            if (minRating) {
-                request.input('minRating', sql.Decimal(3, 2), parseFloat(minRating));
-                whereClause += ' AND a.Rating >= @minRating';
-            }
-            if (maxRating) {
-                request.input('maxRating', sql.Decimal(3, 2), parseFloat(maxRating));
-                whereClause += ' AND a.Rating <= @maxRating';
-            }
-            if (minReviewCount) {
-                request.input('minReviewCount', sql.Int, parseInt(minReviewCount));
-                whereClause += ' AND a.ReviewCount >= @minReviewCount';
-            }
-            if (maxReviewCount) {
-                request.input('maxReviewCount', sql.Int, parseInt(maxReviewCount));
-                whereClause += ' AND a.ReviewCount <= @maxReviewCount';
-            }
-
-            // LQS Breakdown Filters
-            if (minTitleScore) { request.input('minTitleScore', sql.Float, parseFloat(minTitleScore)); whereClause += ' AND a.TitleScore >= @minTitleScore'; }
-            if (maxTitleScore) { request.input('maxTitleScore', sql.Float, parseFloat(maxTitleScore)); whereClause += ' AND a.TitleScore <= @maxTitleScore'; }
-            if (minBulletScore) { request.input('minBulletScore', sql.Float, parseFloat(minBulletScore)); whereClause += ' AND a.BulletScore >= @minBulletScore'; }
-            if (maxBulletScore) { request.input('maxBulletScore', sql.Float, parseFloat(maxBulletScore)); whereClause += ' AND a.BulletScore <= @maxBulletScore'; }
-            if (minImageScore) { request.input('minImageScore', sql.Float, parseFloat(minImageScore)); whereClause += ' AND a.ImageScore >= @minImageScore'; }
-            if (maxImageScore) { request.input('maxImageScore', sql.Float, parseFloat(maxImageScore)); whereClause += ' AND a.ImageScore <= @maxImageScore'; }
-            if (minDescriptionScore) { request.input('minDescScore', sql.Float, parseFloat(minDescriptionScore)); whereClause += ' AND a.DescriptionScore >= @minDescScore'; }
-            if (maxDescriptionScore) { request.input('maxDescScore', sql.Float, parseFloat(maxDescriptionScore)); whereClause += ' AND a.DescriptionScore <= @maxDescScore'; }
-
-            // Tags filter
-            if (tags && (Array.isArray(tags) ? tags.length > 0 : tags)) {
-                const tagList = Array.isArray(tags) ? tags : [tags];
-                tagList.forEach((t, i) => {
-                    const paramName = `tag_${i}`;
-                    request.input(paramName, sql.NVarChar, `%${t.trim()}%`);
-                    whereClause += ` AND a.Tags LIKE @${paramName}`;
-                });
-            }
-
+            whereClause += catalogRead.filter(request, sql, params);
             // Date Range — COALESCE for compatibility with NULL LastScrapedAt
             // 'today' and 'yesterday' skip date filter for ASIN export (show current data)
             if (dateRange === 'yesterday' || dateRange === 'today') {

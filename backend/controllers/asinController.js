@@ -6,6 +6,8 @@ const { currentOffer } = require('../utils/catalogOfferExport');
 const sellerSecurity = require('../services/sellerSecurity');
 const { explicitSeller } = require('../services/adsCanonicalScope');
 const catalogAccess = require('../services/asinCatalogAccess');
+const catalogIdentity = require('../services/catalogIdentity');
+const catalogRead = require('../services/catalogReadFilters');
 const catalogWinSql = featuredOfferWinSql('a', { hasMerchantId: true });
 const catalogWin = row => classifyFeaturedOffer({ merchantId: row.FeaturedOfferMerchantId, soldBy: row.SoldBy });
 const winLabel = value => value == null ? 'Unknown' : value ? 'Yes' : 'No';
@@ -135,264 +137,29 @@ const parseFlexibleDate = (val) => {
 exports.getAsins = async (req, res) => {
   try {
     await executeWithRetry(async () => {
-    const {
-      status, category, brand, search,
-      minPrice, maxPrice, minBSR, maxBSR, minLQS, maxLQS,
-      scrapeStatus, buyBoxWin, hasAplus, priceDispute,
-      page = 1, limit = 50, sortBy = 'CreatedAt', sortOrder = 'DESC'
-    } = req.query;
-
-    // Support fallback to params in case Express query object is immutable
-    const seller = req.params.sellerId || req.query.seller || req.query.sellerId;
-
-    const sellerRoute = Boolean(req.params.sellerId);
-    // The seller workspace pages a bounded filtered catalog. Preserve the
-    // legacy list contract for callers outside /asins/seller/:sellerId.
-    {
-      const validPositiveInt = (value, max) =>
-        (typeof value === 'string' || typeof value === 'number') &&
-        /^\d+$/.test(String(value)) && Number.isSafeInteger(Number(value)) &&
-        Number(value) >= 1 && Number(value) <= max;
-      if (!validPositiveInt(page, 1000000) || !validPositiveInt(limit, 100000)) {
-        return res.status(400).json({ error: 'Invalid seller catalog pagination.' });
-      }
-    }
-    let pageNum = parseInt(page);
-    const limitNum = Math.min(Number(limit), sellerRoute ? 200 : 1000);
+    const { sortBy = 'CreatedAt', sortOrder = 'DESC' } = req.query;
+    const seller = req.params?.sellerId || req.query.seller || req.query.sellerId;
+    const sellerRoute = Boolean(req.params?.sellerId);
+    const paging = catalogRead.pageSpec(req.query.page, req.query.limit, sellerRoute ? 200 : 1000);
+    let pageNum = paging.page;
+    const limitNum = paging.limit;
     let offset = (pageNum - 1) * limitNum;
-
-
     const pool = await getPool();
-    
-    // Helper to apply inputs to a request
-    const applyInputs = (reqObj) => {
-        catalogAccess.predicate(reqObj, sql, req.user, { seller, marketplace: req.query.marketplace });
-        if (status) reqObj.input('status', sql.NVarChar, status);
-        if (category) reqObj.input('category', sql.NVarChar, category);
-        if (brand) reqObj.input('brand', sql.NVarChar, brand);
-        if (scrapeStatus) reqObj.input('scrapeStatus', sql.NVarChar, scrapeStatus);
-        if (hasAplus !== undefined && hasAplus !== '') reqObj.input('hasAplus', sql.Bit, hasAplus === 'true' ? 1 : 0);
-
-        if (minPrice) reqObj.input('minPrice', sql.Decimal(18, 2), parseFloat(minPrice));
-        if (maxPrice) reqObj.input('maxPrice', sql.Decimal(18, 2), parseFloat(maxPrice));
-        if (minBSR) reqObj.input('minBSR', sql.Int, parseInt(minBSR));
-        if (maxBSR) reqObj.input('maxBSR', sql.Int, parseInt(maxBSR));
-        if (minLQS) reqObj.input('minLQS', sql.Decimal(5, 2), parseFloat(minLQS));
-        if (maxLQS) reqObj.input('maxLQS', sql.Decimal(5, 2), parseFloat(maxLQS));
-        if (req.query.parentAsin) reqObj.input('parentAsin', sql.NVarChar, req.query.parentAsin);
-        if (req.query.tag) reqObj.input('tag', sql.NVarChar, `%${req.query.tag}%`);
-        if (req.query.sku) reqObj.input('sku', sql.NVarChar, `%${req.query.sku}%`);
-        if (req.query.subBsrCategory) reqObj.input('subBsrCategory', sql.NVarChar, `%"${req.query.subBsrCategory}"%`);
-        if (req.query.minRating) reqObj.input('minRating', sql.Decimal(3, 2), parseFloat(req.query.minRating));
-        if (req.query.maxRating) reqObj.input('maxRating', sql.Decimal(3, 2), parseFloat(req.query.maxRating));
-        if (req.query.minReviewCount) reqObj.input('minReviewCount', sql.Int, parseInt(req.query.minReviewCount));
-        if (req.query.maxReviewCount) reqObj.input('maxReviewCount', sql.Int, parseInt(req.query.maxReviewCount));
-        if (req.query.minImagesCount) reqObj.input('minImagesCount', sql.Int, parseInt(req.query.minImagesCount));
-        if (req.query.maxImagesCount) reqObj.input('maxImagesCount', sql.Int, parseInt(req.query.maxImagesCount));
-        if (req.query.minBulletPoints) reqObj.input('minBulletPoints', sql.Int, parseInt(req.query.minBulletPoints));
-        if (req.query.maxBulletPoints) reqObj.input('maxBulletPoints', sql.Int, parseInt(req.query.maxBulletPoints));
-        if (req.query.minReleaseDate) reqObj.input('minReleaseDate', sql.DateTime2, new Date(req.query.minReleaseDate));
-        if (req.query.maxReleaseDate) {
-            const maxD = new Date(req.query.maxReleaseDate);
-            maxD.setHours(23, 59, 59, 999);
-            reqObj.input('maxReleaseDate', sql.DateTime2, maxD);
-        }
-        if (search) reqObj.input('search', sql.NVarChar, `%${search}%`);
-        
-        if (req.query.selectedTags) {
-            const tags = Array.isArray(req.query.selectedTags) ? req.query.selectedTags : req.query.selectedTags.split(',');
-            tags.forEach((tag, i) => {
-                reqObj.input(`selectedTag${i}`, sql.NVarChar, `%${tag.trim()}%`);
-            });
-        }
-        if (priceDispute !== undefined && priceDispute !== '') reqObj.input('priceDispute', sql.Bit, priceDispute === 'true' ? 1 : 0);
-        if (req.query.bsrTrend) reqObj.input('bsrTrend', sql.NVarChar, req.query.bsrTrend);
-        if (req.query.ratingTrend) reqObj.input('ratingTrend', sql.NVarChar, req.query.ratingTrend);
-        if (req.query.ads !== undefined && req.query.ads !== '') reqObj.input('ads', sql.Bit, req.query.ads === 'true' ? 1 : 0);
-        if (req.query.availabilityStatus) reqObj.input('availabilityStatus', sql.NVarChar, req.query.availabilityStatus);
-        if (req.query.manufacturer) reqObj.input('manufacturer', sql.NVarChar, `%${req.query.manufacturer}%`);
-        if (req.query.dealAccessType) reqObj.input('dealAccessType', sql.NVarChar, req.query.dealAccessType);
-        if (req.query.hasDeal !== undefined && req.query.hasDeal !== '') reqObj.input('hasDeal', sql.Bit, req.query.hasDeal === 'true' ? 1 : 0);
-        return reqObj;
-    };
-
-    // Bind the same predicate to both count and data requests.
-    const scopeRequest = pool.request();
-    let whereClause = 'WHERE 1=1' + catalogAccess.predicate(scopeRequest, sql, req.user, { seller, marketplace: req.query.marketplace });
-
-    // [1.5] Trend Filters
-    if (req.query.bsrTrend) whereClause += ' AND BsrTrend = @bsrTrend';
-    if (req.query.ratingTrend) whereClause += ' AND RatingTrend = @ratingTrend';
-
-    // [2] Filters
-    if (status) {
-      whereClause += ' AND a.Status = @status';
-    } else {
-      whereClause += " AND (a.Status IS NULL OR a.Status != 'Archived')";
-    }
-    if (category) whereClause += ' AND Category = @category';
-    if (brand) whereClause += ' AND s.Name = @brand';
-    if (scrapeStatus) whereClause += ' AND ScrapeStatus = @scrapeStatus';
-    if (hasAplus !== undefined && hasAplus !== '') whereClause += ' AND HasAplus = @hasAplus';
-    if (buyBoxWin !== undefined && buyBoxWin !== '') {
-      whereClause += ` AND ${catalogWinSql} = ${buyBoxWin === 'true' ? 1 : 0}`;
-    }
-    if (priceDispute !== undefined && priceDispute !== '') {
-      if (priceDispute === 'true') {
-        whereClause += ' AND a.PriceDispute = 1';
-      } else {
-        whereClause += ' AND (a.PriceDispute = 0 OR a.PriceDispute IS NULL)';
-      }
-    }
-
-    // [3] Numeric Ranges
-    if (minPrice) whereClause += ' AND CurrentPrice >= @minPrice';
-    if (maxPrice) whereClause += ' AND CurrentPrice <= @maxPrice';
-    if (minBSR) whereClause += ' AND BSR >= @minBSR';
-    if (maxBSR) whereClause += ' AND BSR <= @maxBSR';
-    if (minLQS) whereClause += ' AND LQS >= @minLQS';
-    if (maxLQS) whereClause += ' AND LQS <= @maxLQS';
-
-    if (req.query.parentAsin) whereClause += ' AND ParentAsin = @parentAsin';
-    if (req.query.tag) whereClause += ' AND Tags LIKE @tag';
-    if (req.query.selectedTags) {
-        const tags = Array.isArray(req.query.selectedTags) ? req.query.selectedTags : req.query.selectedTags.split(',');
-        tags.forEach((tag, i) => {
-            whereClause += ` AND Tags LIKE @selectedTag${i}`;
-        });
-    }
-    if (req.query.sku) whereClause += ' AND Sku LIKE @sku';
-    if (req.query.minRating) whereClause += ' AND Rating >= @minRating';
-    if (req.query.maxRating) whereClause += ' AND Rating <= @maxRating';
-    if (req.query.minReviewCount) whereClause += ' AND ReviewCount >= @minReviewCount';
-    if (req.query.maxReviewCount) whereClause += ' AND ReviewCount <= @maxReviewCount';
-    if (req.query.minImagesCount) {
-      whereClause += ' AND ImagesCount >= @minImagesCount';
-    }
-    if (req.query.maxImagesCount) {
-      whereClause += ' AND ImagesCount <= @maxImagesCount';
-    }
-
-    if (req.query.minBulletPoints) {
-      whereClause += ' AND BulletPoints >= @minBulletPoints';
-    }
-    if (req.query.maxBulletPoints) {
-      whereClause += ' AND BulletPoints <= @maxBulletPoints';
-    }
-
-    if (req.query.hasVideo !== undefined && req.query.hasVideo !== '') {
-      whereClause += req.query.hasVideo === 'true'
-        ? ' AND VideoCount > 0'
-        : ' AND (VideoCount = 0 OR VideoCount IS NULL)';
-    }
-    if (req.query.ads !== undefined && req.query.ads !== '') {
-      whereClause += req.query.ads === 'true'
-        ? ' AND a.Ads = 1'
-        : ' AND (a.Ads = 0 OR a.Ads IS NULL)';
-    }
-    if (req.query.availabilityStatus) {
-      const status = req.query.availabilityStatus;
-      // AvailabilityStatus holds different vocabularies per marketplace:
-      // Amazon writes "In Stock"/"Currently unavailable.", while the Ajio
-      // scraper writes the buy button text ("ADD TO BAG"/"OUT OF STOCK") or a
-      // canonical token ("InStock"). Match all of them so the filter actually
-      // returns those rows.
-      if (status === 'In Stock') {
-        whereClause += " AND (LOWER(a.AvailabilityStatus) LIKE '%in stock%' OR LOWER(a.AvailabilityStatus) LIKE '%instock%' OR LOWER(a.AvailabilityStatus) LIKE '%add to bag%' OR LOWER(a.AvailabilityStatus) LIKE '%add to cart%' OR LOWER(a.AvailabilityStatus) LIKE '%available%')";
-      } else if (status === 'Out of Stock') {
-        whereClause += " AND (LOWER(a.AvailabilityStatus) LIKE '%out of stock%' OR LOWER(a.AvailabilityStatus) LIKE '%outofstock%' OR LOWER(a.AvailabilityStatus) LIKE '%out_of_stock%' OR LOWER(a.AvailabilityStatus) LIKE '%unavailable%' OR LOWER(a.AvailabilityStatus) LIKE '%sold out%' OR LOWER(a.AvailabilityStatus) LIKE '%notify me%' OR LOWER(a.AvailabilityStatus) LIKE '%temporarily%')";
-      } else {
-        whereClause += ' AND LOWER(a.AvailabilityStatus) = LOWER(@availabilityStatus)';
-      }
-    }
-    if (req.query.manufacturer) {
-      whereClause += ' AND a.Manufacturer LIKE @manufacturer';
-    }
-    if (req.query.dealAccessType) {
-      if (req.query.dealAccessType === 'ALL') {
-        whereClause += " AND a.DealAccessType IS NOT NULL AND a.DealAccessType != ''";
-      } else {
-        whereClause += ' AND LOWER(a.DealAccessType) = LOWER(@dealAccessType)';
-      }
-    }
-
-    if (req.query.minTitleScore) {
-      whereClause += ' AND TitleScore >= @minTitleScore';
-    }
-    if (req.query.maxTitleScore) {
-      whereClause += ' AND TitleScore <= @maxTitleScore';
-    }
-    if (req.query.minBulletScore) {
-      whereClause += ' AND BulletScore >= @minBulletScore';
-    }
-    if (req.query.maxBulletScore) {
-      whereClause += ' AND BulletScore <= @maxBulletScore';
-    }
-    if (req.query.minImageScore) {
-      whereClause += ' AND ImageScore >= @minImageScore';
-    }
-    if (req.query.maxImageScore) {
-      whereClause += ' AND ImageScore <= @maxImageScore';
-    }
-    if (req.query.minDescriptionScore) {
-      whereClause += ' AND DescriptionScore >= @minDescriptionScore';
-    }
-    if (req.query.maxDescriptionScore) {
-      whereClause += ' AND DescriptionScore <= @maxDescriptionScore';
-    }
-
-    if (req.query.hasDeal !== undefined && req.query.hasDeal !== '') {
-      if (req.query.hasDeal === 'true') {
-        whereClause += " AND DealBadge IS NOT NULL AND DealBadge != '' AND DealBadge != 'No deal found'";
-      } else {
-        whereClause += " AND (DealBadge IS NULL OR DealBadge = '' OR DealBadge = 'No deal found')";
-      }
-    }
-    
-    if (req.query.subBsrCategory) {
-      whereClause += ' AND a.SubBsrCategories LIKE @subBsrCategory';
-    }
-
-    if (req.query.minReleaseDate) whereClause += ' AND ReleaseDate >= @minReleaseDate';
-    if (req.query.maxReleaseDate) whereClause += ' AND ReleaseDate <= @maxReleaseDate';
-
-    if (req.query.ageFilter) {
-      if (req.query.ageFilter === '30') whereClause += ' AND ReleaseDate >= DATEADD(day, -30, dbo.GetEnvDate())';
-      else if (req.query.ageFilter === '60') whereClause += ' AND ReleaseDate < DATEADD(day, -30, dbo.GetEnvDate()) AND ReleaseDate >= DATEADD(day, -60, dbo.GetEnvDate())';
-      else if (req.query.ageFilter === '90') whereClause += ' AND ReleaseDate < DATEADD(day, -60, dbo.GetEnvDate()) AND ReleaseDate >= DATEADD(day, -90, dbo.GetEnvDate())';
-      else if (req.query.ageFilter === '180') whereClause += ' AND ReleaseDate < DATEADD(day, -90, dbo.GetEnvDate()) AND ReleaseDate >= DATEADD(day, -180, dbo.GetEnvDate())';
-      else if (req.query.ageFilter === '365') whereClause += ' AND ReleaseDate < DATEADD(day, -180, dbo.GetEnvDate()) AND ReleaseDate >= DATEADD(day, -365, dbo.GetEnvDate())';
-      else if (req.query.ageFilter === '365+') whereClause += ' AND ReleaseDate < DATEADD(day, -365, dbo.GetEnvDate())';
-    }
-
-    // [4] Search
-    if (search) {
-      whereClause += ' AND (AsinCode LIKE @search OR Title LIKE @search OR Sku LIKE @search)';
-    }
-
-    // [5] Count Total
-    const countRequest = applyInputs(pool.request());
-    if (req.query.minTitleScore) countRequest.input('minTitleScore', sql.Float, parseFloat(req.query.minTitleScore));
-    if (req.query.maxTitleScore) countRequest.input('maxTitleScore', sql.Float, parseFloat(req.query.maxTitleScore));
-    if (req.query.minBulletScore) countRequest.input('minBulletScore', sql.Float, parseFloat(req.query.minBulletScore));
-    if (req.query.maxBulletScore) countRequest.input('maxBulletScore', sql.Float, parseFloat(req.query.maxBulletScore));
-    if (req.query.minImageScore) countRequest.input('minImageScore', sql.Float, parseFloat(req.query.minImageScore));
-    if (req.query.maxImageScore) countRequest.input('maxImageScore', sql.Float, parseFloat(req.query.maxImageScore));
-    if (req.query.minDescriptionScore) countRequest.input('minDescriptionScore', sql.Float, parseFloat(req.query.minDescriptionScore));
-    if (req.query.maxDescriptionScore) countRequest.input('maxDescriptionScore', sql.Float, parseFloat(req.query.maxDescriptionScore));
+    const applyInputs = request => 'WHERE 1=1' + catalogAccess.predicate(request, sql, req.user, {seller, marketplace:req.query.marketplace})
+      + catalogRead.filter(request, sql, req.query);
+    const countRequest = pool.request();
+    const whereClause = applyInputs(countRequest);
     const countResult = await countRequest.query(`SELECT COUNT(*) as total FROM Asins a JOIN Sellers s ON a.SellerId = s.Id ${whereClause}`);
     const total = countResult.recordset[0].total;
-    if (sellerRoute) {
-      pageNum = Math.min(pageNum, Math.max(1, Math.ceil(total / limitNum)));
-      offset = (pageNum - 1) * limitNum;
-    }
+    pageNum = Math.min(pageNum, Math.max(1, Math.ceil(total / limitNum)));
+    offset = (pageNum - 1) * limitNum;
 
     // [5b] Raw total count (no status filter) — accurate ASIN count matching seller stats
     const rawCountRequest = pool.request();
     const rawWhere = 'WHERE 1=1' + catalogAccess.predicate(rawCountRequest, sql, req.user, { seller, marketplace: req.query.marketplace });
     const rawCountResult = await rawCountRequest.query(`SELECT COUNT(*) as total FROM Asins a ${rawWhere}`);
     const rawTotal = rawCountResult.recordset[0].total;
-    const paginationTotal = sellerRoute ? total : rawTotal;
+    const paginationTotal = total;
 
     // [6] Fetch ASINs
     // Map sortBy from frontend names to SQL ORDER BY clause
@@ -426,18 +193,11 @@ exports.getAsins = async (req, res) => {
                     sortBy === 'dealStartTime' ? 'a.DealStartTime' :
                     sortBy === 'dealEndTime' ? 'a.DealEndTime' :
                     sortBy === 'dealAccessType' ? 'a.DealAccessType' : 'a.CreatedAt';
-        return `${col} ${sortOrder === 'asc' ? 'ASC' : 'DESC'}${sellerRoute ? ', a.Id ASC' : ''}`;
+        return `${col} ${sortOrder === 'asc' ? 'ASC' : 'DESC'}, a.Id ASC`;
     };
     
-    const dataRequest = applyInputs(pool.request());
-    if (req.query.minTitleScore) dataRequest.input('minTitleScore', sql.Float, parseFloat(req.query.minTitleScore));
-    if (req.query.maxTitleScore) dataRequest.input('maxTitleScore', sql.Float, parseFloat(req.query.maxTitleScore));
-    if (req.query.minBulletScore) dataRequest.input('minBulletScore', sql.Float, parseFloat(req.query.minBulletScore));
-    if (req.query.maxBulletScore) dataRequest.input('maxBulletScore', sql.Float, parseFloat(req.query.maxBulletScore));
-    if (req.query.minImageScore) dataRequest.input('minImageScore', sql.Float, parseFloat(req.query.minImageScore));
-    if (req.query.maxImageScore) dataRequest.input('maxImageScore', sql.Float, parseFloat(req.query.maxImageScore));
-    if (req.query.minDescriptionScore) dataRequest.input('minDescriptionScore', sql.Float, parseFloat(req.query.minDescriptionScore));
-    if (req.query.maxDescriptionScore) dataRequest.input('maxDescriptionScore', sql.Float, parseFloat(req.query.maxDescriptionScore));
+    const dataRequest = pool.request();
+    const dataWhere = applyInputs(dataRequest);
     const asinsResult = await dataRequest
         .input('offset', sql.Int, offset)
         .input('limit', sql.Int, limitNum)
@@ -446,7 +206,7 @@ exports.getAsins = async (req, res) => {
                    (SELECT SUM(ISNULL(g.OrderedUnits, 0)) FROM GmsDailyPerformance g WHERE ${catalogAccess.ownedFact()}) as TotalOrders
             FROM Asins a
             JOIN Sellers s ON a.SellerId = s.Id
-            ${whereClause}
+            ${dataWhere}
             ORDER BY ${getOrderBy()}
             OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY
         `);
@@ -455,7 +215,7 @@ exports.getAsins = async (req, res) => {
 
     if (asins.length === 0) {
       if (res.headersSent) return;
-      return res.json({ asins: [], ...(sellerRoute ? { catalogTotal: rawTotal } : {}), pagination: { page: pageNum, limit: limitNum, total: paginationTotal, totalPages: Math.ceil(paginationTotal / limitNum) } });
+      return res.json({ asins: [], catalogTotal: rawTotal, pagination: { page: pageNum, limit: limitNum, total: paginationTotal, totalPages: Math.ceil(paginationTotal / limitNum) } });
     }
 
     // [7] Fetch all history data IN PARALLEL to avoid sequential timeouts
@@ -842,18 +602,21 @@ exports.getAsins = async (req, res) => {
             totalOrders: parseInt(a.TotalOrders) || 0,
             monthlyOrders: monthlyOrdersMap[a.Id] || {},
             monthlyGmsRevenue: monthlyGmsRevenueMap[a.Id] || {},
+            totalGmsRevenue: Object.values(monthlyGmsRevenueMap[a.Id] || {}).reduce((sum,v)=>sum+Number(v||0),0),
             
             // Preserve original ID
             _id: a.Id,
             Id: a.Id,
-            SellerId: a.SellerId
+            SellerId: a.SellerId,
+            catalogIdentityDuplicate: Boolean(a.CatalogIdentityDuplicate)
         };
     });
 
-    const datesResult = await pool.request().query(`
-      SELECT DISTINCT TOP 7 Date 
-      FROM AsinHistory 
-      ORDER BY Date DESC
+    const datesRequest=pool.request();
+    const dateScope=catalogAccess.predicate(datesRequest,sql,req.user,{seller,marketplace:req.query.marketplace});
+    const datesResult = await datesRequest.query(`
+      SELECT DISTINCT TOP 7 h.Date FROM AsinHistory h JOIN Asins a ON a.Id=h.AsinId
+      WHERE 1=1 ${dateScope} ORDER BY h.Date DESC
     `);
     const globalHistoryDates = datesResult.recordset.map(r => {
       const d = r.Date;
@@ -869,7 +632,7 @@ exports.getAsins = async (req, res) => {
       asins: processedAsins,
       months: availableMonths,
       globalHistoryDates,
-      ...(sellerRoute ? { catalogTotal: rawTotal } : {}),
+      catalogTotal: rawTotal,
       pagination: {
         page: pageNum,
         limit: limitNum,
@@ -1132,16 +895,16 @@ exports.getAsinStats = async (req, res) => {
       SELECT 
         COUNT(*) as total,
         SUM(CASE WHEN Status = 'Active' THEN 1 ELSE 0 END) as active,
-        COUNT(DISTINCT Brand) as brandCount
+        COUNT(DISTINCT Brand) as brandCount, SUM(CASE WHEN CatalogIdentityDuplicate=1 THEN 1 ELSE 0 END) as duplicateRecords
       FROM Asins ${whereClause}
     `);
-    const { total, active, brandCount } = basicCounts.recordset[0];
+    const { total, active, brandCount, duplicateRecords } = basicCounts.recordset[0];
 
     // 2. CTE for Parent Aggregation (The Heavy Lifter)
     const combinedResult = await request.query(`
       WITH ParentAgg AS (
         SELECT 
-          CASE WHEN ParentAsin IS NOT NULL AND ParentAsin != '' THEN ParentAsin ELSE AsinCode END as ParentGroup,
+          ${catalogIdentity.parentKey()} as ParentGroup,
           MAX(Rating) as ParentRating,
           MAX(LQS) as ParentLQS,
           MIN(CASE WHEN BSR > 0 THEN BSR END) as ParentBSR,
@@ -1152,8 +915,8 @@ exports.getAsinStats = async (req, res) => {
           MAX(CASE WHEN BulletPoints > 0 THEN BulletPoints ELSE 0 END) as ParentBullets,
           MAX(ReviewCount) as ParentReviewCount
         FROM Asins a
-        ${whereClause}
-        GROUP BY CASE WHEN ParentAsin IS NOT NULL AND ParentAsin != '' THEN ParentAsin ELSE AsinCode END
+        ${whereClause} AND (a.Status IS NULL OR a.Status <> 'Archived') AND ${catalogIdentity.canonical()}
+        GROUP BY a.SellerId, ${catalogIdentity.parentKey()}
       )
       SELECT 
         COUNT(*) as totalParents,
@@ -1176,7 +939,7 @@ exports.getAsinStats = async (req, res) => {
     `);
 
     const stats = combinedResult.recordset[0];
-    const totalParents = stats.totalParents || 1;
+    const totalParents = stats.totalParents || 0;
 
     // 3. Status Breakdown
     const statusResult = await request.query(`SELECT Status, COUNT(*) as count FROM Asins ${whereClause} GROUP BY Status`);
@@ -1217,6 +980,7 @@ exports.getAsinStats = async (req, res) => {
       total,
       active,
       uniqueParents: totalParents,
+      duplicateRecords: duplicateRecords || 0,
       brandCount,
       statusBreakdown,
       avgLQS: stats.avgLQS?.toFixed(1) || '0.0',
@@ -1235,7 +999,7 @@ exports.getAsinStats = async (req, res) => {
       buyBoxRate: stats.knownBuyBoxParents ? ((stats.buyBoxWins || 0) / stats.knownBuyBoxParents * 100).toFixed(0) : null,
       knownBuyBoxParents: stats.knownBuyBoxParents || 0,
       withAplus: stats.withAplus || 0,
-      aplusRate: ((stats.withAplus || 0) / totalParents * 100).toFixed(0),
+      aplusRate: totalParents ? ((stats.withAplus || 0) / totalParents * 100).toFixed(0) : null,
       bestSellingAsins: bestSellingResult.recordset,
       reviewAnalysis: {
         currentWeek: currentWeekReviews,
@@ -1286,7 +1050,8 @@ async function updateSellerAsinCount(sellerId, io) {
  */
 exports.createAsin = async (req, res) => {
   try {
-    const { asinCode, seller, status, category, brand, title, imageUrl, sku } = req.body;
+    const { seller, status, category, brand, title, imageUrl, sku } = req.body;
+    let asinCode = req.body.asinCode;
     const pool = await getPool();
     const id = generateId();
 
@@ -1294,14 +1059,13 @@ exports.createAsin = async (req, res) => {
     if (typeof asinCode !== 'string' || !asinCode.trim() || asinCode.length > 30) throw sellerSecurity.invalid('Invalid catalog identifier.');
     await catalogAccess.withWrite(pool, sql, async tx => {
     const owner = await catalogAccess.lockSeller(tx, sql, req.user, seller);
-    const sellerMarketplace = owner.Marketplace;
-    if (/^amazon/i.test(sellerMarketplace) && !isUsableAsinCode((asinCode || '').toString().trim().toUpperCase())) {
-      throw sellerSecurity.invalid('Invalid ASIN format.');
-    }
-
+    asinCode = catalogIdentity.normalizeCode(asinCode,owner.Marketplace);
+    const existing=await catalogIdentity.findByCode(tx,sql,seller,asinCode);
+    if(existing.recordset.length)throw sellerSecurity.conflict('Catalog identifier already exists for this seller.');
     await tx.request()
       .input('id', sql.VarChar, id)
-      .input('asinCode', sql.VarChar, asinCode)
+      .input('asinCode', sql.NVarChar, asinCode)
+      .input('marketplace',sql.NVarChar,sellerSecurity.market(owner.Marketplace))
       .input('sellerId', sql.VarChar, seller)
       .input('sku', sql.NVarChar, sku || null)
       .input('status', sql.NVarChar, status || 'Active')
@@ -1310,8 +1074,8 @@ exports.createAsin = async (req, res) => {
       .input('title', sql.NVarChar, title || null)
       .input('imageUrl', sql.NVarChar, imageUrl || null)
       .query(`
-        INSERT INTO Asins (Id, AsinCode, SellerId, Sku, Status, Category, Brand, Title, ImageUrl, ScrapeStatus, CreatedAt, UpdatedAt)
-        VALUES (@id, @asinCode, @sellerId, @sku, @status, @category, @brand, @title, @imageUrl, 'PENDING', dbo.GetEnvDate(), dbo.GetEnvDate())
+        INSERT INTO Asins (Id, AsinCode, SellerId, Sku, Status, Category, Brand, Title, ImageUrl, Marketplace, ScrapeStatus, CreatedAt, UpdatedAt)
+        VALUES (@id, @asinCode, @sellerId, @sku, @status, @category, @brand, @title, @imageUrl, @marketplace, 'PENDING', dbo.GetEnvDate(), dbo.GetEnvDate())
       `);
 
     });
@@ -1322,7 +1086,7 @@ exports.createAsin = async (req, res) => {
     res.status(201).json({ _id: id, asinCode, seller, status: status || 'Active' });
   } catch (error) {
     if (error.message.includes('UNIQUE')) {
-      return res.status(400).json({ error: 'ASIN already exists for this seller' });
+      return res.status(409).json({ error: 'ASIN already exists for this seller' });
     }
     sellerSecurity.sendError(res, error);
   }
@@ -1704,7 +1468,7 @@ exports.bulkUploadAllSellers = async (req, res) => {
                 }
                 for (const row of accepted.sort((a, b) => a.key.localeCompare(b.key))) {
                     const found = await transaction.request().input('asin', sql.NVarChar(30), row.asin).input('sellerId', sql.VarChar(50), row.seller.Id)
-                        .query('SELECT Id,Status FROM dbo.Asins WITH(UPDLOCK,HOLDLOCK) WHERE AsinCode=@asin AND SellerId=@sellerId');
+                        .query('SELECT Id,Status FROM dbo.Asins WITH(UPDLOCK,HOLDLOCK) WHERE UPPER(LTRIM(RTRIM(AsinCode)))=@asin AND SellerId=@sellerId');
                     if (found.recordset.length > 1) {
                         errors.push({ row: row.row, asin: row.asin, reason: 'The existing catalog has duplicate records for this seller and identifier. Resolve them before importing this row.' });
                         continue;
@@ -1862,32 +1626,35 @@ exports.generateImages = async (req, res) => {
 exports.createAsins = async (req, res) => {
   try {
     const { asins, sellerId } = req.body;
-    if (!Array.isArray(asins) || !asins.length || asins.length > 500 || asins.some(item => !item || typeof item.asinCode !== "string" || !item.asinCode.trim() || item.asinCode.length > 30)) return res.status(400).json({ error: 'ASINs array required' });
-
+    if (!Array.isArray(asins) || !asins.length || asins.length > 500) throw sellerSecurity.invalid('Select between 1 and 500 catalog items.');
     const pool = await getPool();
 
     const validAsins = await catalogAccess.withWrite(pool, sql, async transaction => {
       const owner = await catalogAccess.lockSeller(transaction, sql, req.user, sellerId);
-      const records = /^amazon/i.test(owner.Marketplace)
-        ? asins.filter(item => isUsableAsinCode(item.asinCode.trim().toUpperCase()))
-        : asins;
-      for (const item of records) {
-         const id = generateId();
+      const created=[], errors=[], seen=new Set();
+      for (const [index,item] of asins.entries()) {
+        let code;
+        try { code=catalogIdentity.normalizeCode(item?.asinCode,owner.Marketplace); }
+        catch(error){errors.push({row:index+1,asin:item?.asinCode,reason:error.message});continue;}
+        if(seen.has(code)){errors.push({row:index+1,asin:code,reason:'Duplicate identifier in request.'});continue;}
+        seen.add(code);
+        if((await catalogIdentity.findByCode(transaction,sql,sellerId,code)).recordset.length){
+          errors.push({row:index+1,asin:code,reason:'Catalog identifier already exists.'});continue;
+        }
+        const id=generateId();
         await transaction.request()
-          .input('id', sql.VarChar, id)
-          .input('asin', sql.VarChar, item.asinCode)
-          .input('sellerId', sql.VarChar, sellerId)
-          .input('sku', sql.NVarChar, item.sku || null)
-          .query(`
-            INSERT INTO Asins (Id, AsinCode, SellerId, Sku, Status, ScrapeStatus, CreatedAt, UpdatedAt)
-            VALUES (@id, @asin, @sellerId, @sku, 'Active', 'PENDING', dbo.GetEnvDate(), dbo.GetEnvDate())
-          `);
+          .input('id',sql.VarChar,id).input('asin',sql.NVarChar,code).input('sellerId',sql.VarChar,sellerId)
+          .input('sku',sql.NVarChar,item.sku || null).input('marketplace',sql.NVarChar,sellerSecurity.market(owner.Marketplace))
+          .query(`INSERT INTO Asins(Id,AsinCode,SellerId,Sku,Marketplace,Status,ScrapeStatus,CreatedAt,UpdatedAt)
+            VALUES(@id,@asin,@sellerId,@sku,@marketplace,'Active','PENDING',dbo.GetEnvDate(),dbo.GetEnvDate())`);
+        created.push({id,asinCode:code});
       }
-      return records;
+      return {created,errors};
     });
 
     await updateSellerAsinCount(sellerId, req.app.get('io'));
-    res.json({ success: true, createdCount: validAsins.length, skipped: asins.length - validAsins.length });
+    if(validAsins.created.length) await queueCatalogChanges(req,sellerId,validAsins.created.map(r=>r.id));
+    res.json({ success: true, createdCount: validAsins.created.length, skipped: validAsins.errors.length, errors: validAsins.errors, created: validAsins.created });
   } catch (error) {
     sellerSecurity.sendError(res, error);
   }
@@ -2245,61 +2012,11 @@ exports.exportData = async (req, res) => {
       }
     }
     
-    // [3] Additional Filters (from req.body)
-    const { 
-      status, category, brand, scrapeStatus, hasAplus, buyBoxWin, priceDispute,
-      search, bsrTrend, ratingTrend, asinIds = []
-    } = req.body;
-
-    // Filter by specific ASIN IDs if provided
-    if (asinIds.length > 0) {
-      const inClause = buildInClause(request, 'exportAsin', asinIds);
-      whereClause += ` AND a.Id IN (${inClause})`;
-    }
-
-    if (status) {
-      request.input('status', sql.NVarChar, status);
-      whereClause += ' AND a.Status = @status';
-    }
-    if (category) {
-      request.input('category', sql.NVarChar, category);
-      whereClause += ' AND a.Category = @category';
-    }
-    if (brand) {
-      request.input('brand', sql.NVarChar, brand);
-      whereClause += ' AND s.Name = @brand';
-    }
-    if (scrapeStatus) {
-      request.input('scrapeStatus', sql.NVarChar, scrapeStatus);
-      whereClause += ' AND a.ScrapeStatus = @scrapeStatus';
-    }
-    if (hasAplus !== undefined && hasAplus !== '') {
-      request.input('hasAplus', sql.Bit, hasAplus === 'true' ? 1 : 0);
-      whereClause += ' AND a.HasAplus = @hasAplus';
-    }
-    if (buyBoxWin !== undefined && buyBoxWin !== '') {
-      request.input('buyBoxWin', sql.Bit, buyBoxWin === 'true' ? 1 : 0);
-      whereClause += ` AND ${catalogWinSql} = @buyBoxWin`;
-    }
-    if (bsrTrend) {
-      request.input('bsrTrend', sql.NVarChar, bsrTrend);
-      whereClause += ' AND a.BsrTrend = @bsrTrend';
-    }
-    if (ratingTrend) {
-      request.input('ratingTrend', sql.NVarChar, ratingTrend);
-      whereClause += ' AND a.RatingTrend = @ratingTrend';
-    }
-    if (priceDispute !== undefined && priceDispute !== '') {
-      if (priceDispute === 'true') {
-        whereClause += ' AND a.PriceDispute = 1';
-      } else {
-        whereClause += ' AND (a.PriceDispute = 0 OR a.PriceDispute IS NULL)';
-      }
-    }
-    if (search) {
-      request.input('search', sql.NVarChar, `%${search}%`);
-      whereClause += ' AND (a.AsinCode LIKE @search OR a.Title LIKE @search OR a.Sku LIKE @search)';
-    }
+    // Exact selection is intentional; otherwise use the same catalog filters as the grid.
+    if (req.body.asinIds !== undefined) {
+      const inClause=buildInClause(request,'exportAsin',catalogAccess.idsOf(req.body.asinIds));
+      whereClause+=` AND a.Id IN (${inClause})`;
+    } else whereClause+=catalogRead.filter(request,sql,req.body);
 
     // Fetch ASINs
     const query = `
@@ -2804,25 +2521,24 @@ exports.matchAsins = async (req, res) => {
       return res.json({ success: true, matchedIds: [] });
     }
 
-    const pool = await getPool();
-    const codesStr = asinCodes.join(',');
-
-    const result = await pool.request()
-      .input('sellerId', sql.VarChar, sellerId)
-      .input('codes', sql.NVarChar(sql.MAX), codesStr)
-      .query(`
-        SELECT Id 
-        FROM Asins WITH (NOLOCK)
-        WHERE SellerId = @sellerId 
-        AND AsinCode IN (SELECT LTRIM(RTRIM(value)) FROM STRING_SPLIT(@codes, ','))
+    explicitSeller(req.user,sellerId);
+    if(asinCodes.length>5000) throw sellerSecurity.invalid('Match at most 5000 catalog identifiers at a time.');
+    const pool=await getPool();
+    const seller=await sellerSecurity.checkedSeller({pool,sql,user:req.user,id:sellerId});
+    const codes=[...new Set(asinCodes.map(code=>catalogIdentity.normalizeCode(code,seller.Marketplace)))];
+    const result=await pool.request().input('sellerId',sql.VarChar,sellerId)
+      .input('codes',sql.NVarChar(sql.MAX),JSON.stringify(codes)).query(`
+        SELECT MIN(a.Id) AS Id,${catalogIdentity.codeSql()} AS code,COUNT(*) AS matches
+        FROM Asins a WHERE a.SellerId=@sellerId AND ${catalogIdentity.codeSql()} IN
+          (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@codes))
+        GROUP BY ${catalogIdentity.codeSql()}
       `);
-      
-    const matchedIds = result.recordset.map(row => row.Id);
-    
-    res.json({ success: true, matchedIds });
+    res.json({success:true,matchedIds:result.recordset.filter(r=>r.matches===1).map(r=>r.Id),
+      ambiguousCodes:result.recordset.filter(r=>r.matches>1).map(r=>r.code),
+      notFound:codes.filter(code=>!result.recordset.some(r=>r.code===code))});
   } catch (error) {
     console.error('matchAsins Error:', error);
-    res.status(500).json({ success: false, error: error.message });
+    sellerSecurity.sendError(res,error);
   }
 };
 
@@ -2833,7 +2549,7 @@ exports.matchAsins = async (req, res) => {
 exports.fullExport = async (req, res) => {
   try {
     const pool = await getPool();
-    const { sellerId, status, limit: limitParam } = req.query;
+    const { sellerId, limit: limitParam } = req.query;
     const limit = limitParam === undefined ? 200000 : Number(limitParam);
     if (!Number.isInteger(limit) || limit < 1 || limit > 200000) throw sellerSecurity.invalid('Invalid export limit.');
 
@@ -2845,10 +2561,7 @@ exports.fullExport = async (req, res) => {
       request.input('sellerId', sql.VarChar, sellerId);
       whereClause += ' AND a.SellerId = @sellerId';
     }
-    if (status) {
-      request.input('status', sql.NVarChar, status);
-      whereClause += ' AND a.Status = @status';
-    }
+    whereClause += catalogRead.filter(request,sql,req.query);
 
     const limitClause = limit > 0 ? `TOP ${limit}` : '';
 
@@ -2893,7 +2606,7 @@ exports.fullExport = async (req, res) => {
       FROM Asins a
       LEFT JOIN Sellers s ON a.SellerId = s.Id
       ${whereClause}
-      ORDER BY s.Name, a.AsinCode
+      ORDER BY s.Name, a.AsinCode, a.Id
     `);
 
     // Parse BuyBoxes JSON and build flat export rows
@@ -2974,129 +2687,80 @@ exports.fullExport = async (req, res) => {
 exports.getParentView = async (req, res) => {
   try {
     const pool = await getPool();
-    const { search, sortBy = 'totalRevenue', sortOrder = 'desc', page = 1, limit = 50 } = req.query;
-
-    const request = pool.request();
-    const applyScope = request => catalogAccess.predicate(request, sql, req.user, {
+    const paging = catalogRead.pageSpec(req.query.page, req.query.limit, 200);
+    const key = catalogIdentity.parentKey();
+    const where = request => 'WHERE 1=1' + catalogAccess.predicate(request, sql, req.user, {
       seller: req.query.seller || req.query.sellerId, marketplace: req.query.marketplace
-    });
-    const sellerFilter = applyScope(request);
-
-    // Parent ASIN catalog aggregation with GMS + ADS data (last 3 months)
-    const parentQuery = `
-      WITH ParentCatalog AS (
-        SELECT
-          a.ParentAsin as parentAsin,
-          MAX(a.Title) as title,
-          MAX(a.Brand) as brand,
-          a.SellerId as sellerId,
-          MAX(s.Name) as sellerName,
-          COUNT(DISTINCT a.AsinCode) as childCount,
-          AVG(a.Rating) as avgRating,
-          SUM(ISNULL(a.ReviewCount, 0)) as totalReviews,
-          AVG(a.LQS) as avgLqs,
-          SUM(CASE WHEN ${catalogWinSql} = 1 THEN 1 ELSE 0 END) as buyboxWins,
-          SUM(CASE WHEN a.HasAplus = 1 THEN 1 ELSE 0 END) as withAplus,
-          AVG(a.CurrentPrice) as avgPrice,
-          MIN(a.BSR) as bestBsr,
-          MAX(CASE WHEN a.Ads = 1 OR a.Ads = '1' THEN 1 ELSE 0 END) as hasAds
-        FROM Asins a
-        LEFT JOIN Sellers s ON a.SellerId = s.Id
-        WHERE a.ParentAsin IS NOT NULL AND a.ParentAsin <> '' ${sellerFilter}
-          ${search ? `AND (a.ParentAsin LIKE @pv_search OR a.Title LIKE @pv_search OR a.Brand LIKE @pv_search)` : ''}
-        GROUP BY a.SellerId, a.ParentAsin
-      ),
-      ParentGms AS (
-        SELECT
-          a.ParentAsin as parentAsin,
-          a.SellerId as sellerId,
-          SUM(ISNULL(g.OrderedRevenue, 0)) as totalRevenue,
-          SUM(ISNULL(g.OrderedUnits, 0)) as totalUnits,
-          SUM(ISNULL(g.ShippedRevenue, 0)) as shippedRevenue,
-          SUM(ISNULL(g.ShippedCOGS, 0)) as shippedCogs,
-          SUM(ISNULL(g.CustomerReturns, 0)) as customerReturns,
-          MAX(CASE WHEN g.OrderedRevenue > 0 THEN 1 ELSE 0 END) as hasGms
-        FROM GmsDailyPerformance g
-        INNER JOIN Asins a ON ${catalogAccess.ownedFact()}
-        WHERE a.ParentAsin IS NOT NULL AND a.ParentAsin <> '' ${sellerFilter}
-          ${search ? `AND (a.ParentAsin LIKE @pv_search OR a.Title LIKE @pv_search OR a.Brand LIKE @pv_search)` : ''}
-        GROUP BY a.SellerId, a.ParentAsin
+    }) + catalogRead.filter(request, sql, req.query) + ' AND ' + catalogIdentity.canonical();
+    const countRequest = pool.request();
+    const countWhere = where(countRequest);
+    const total = (await countRequest.query(`
+      SELECT COUNT(*) AS total FROM (SELECT a.SellerId, ${key} AS parentAsin
+        FROM Asins a JOIN Sellers s ON s.Id=a.SellerId ${countWhere}
+        GROUP BY a.SellerId,${key}) grouped
+    `)).recordset[0].total;
+    const page = Math.min(paging.page, Math.max(1,Math.ceil(total/paging.limit)));
+    const request = pool.request();
+    const dataWhere = where(request);
+    const sorts = {totalRevenue:'totalRevenue',totalUnits:'totalUnits',totalOrders:'totalUnits',
+      orders:'totalUnits',childCount:'childCount',rating:'avgRating',avgRating:'avgRating',
+      bsr:'bestBsr',bestBsr:'bestBsr',lqs:'avgLqs',avgLqs:'avgLqs',title:'title',
+      currentPrice:'avgPrice',avgPrice:'avgPrice',reviewCount:'totalReviews',profit:'profit',
+      asinCode:'parentAsin',parentAsin:'parentAsin',sellerBrand:'sellerName',lastLiveSyncAt:'lastLiveSyncAt',lastScraped:'lastLiveSyncAt'};
+    const sort = Object.hasOwn(sorts,req.query.sortBy) ? sorts[req.query.sortBy] : 'totalRevenue';
+    const dir = req.query.sortOrder==='asc'?'ASC':'DESC';
+    const result = await request.input('offset',sql.Int,(page-1)*paging.limit)
+      .input('limit',sql.Int,paging.limit).query(`
+      WITH Eligible AS (
+        SELECT a.Id,a.SellerId,${key} AS parentAsin
+        FROM Asins a JOIN Sellers s ON s.Id=a.SellerId ${dataWhere}
+      ), ParentCatalog AS (
+        SELECT e.parentAsin,e.SellerId AS sellerId,MAX(a.Title) AS title,MAX(a.Brand) AS brand,
+          MAX(s.Name) AS sellerName,MAX(s.Marketplace) AS marketplace,MAX(a.LastScrapedAt) AS lastLiveSyncAt,COUNT(*) AS childCount,AVG(a.Rating) AS avgRating,
+          SUM(ISNULL(a.ReviewCount,0)) AS totalReviews,AVG(a.LQS) AS avgLqs,
+          SUM(CASE WHEN ${catalogWinSql}=1 THEN 1 ELSE 0 END) AS buyboxWins,
+          COUNT(${catalogWinSql}) AS knownBuyboxCount,
+          SUM(CASE WHEN a.HasAplus=1 THEN 1 ELSE 0 END) AS withAplus,
+          AVG(a.CurrentPrice) AS avgPrice,MIN(CASE WHEN a.BSR>0 THEN a.BSR END) AS bestBsr,
+          MAX(CASE WHEN a.Ads=1 THEN 1 ELSE 0 END) AS hasAds
+        FROM Eligible e JOIN Asins a ON a.Id=e.Id JOIN Sellers s ON s.Id=e.SellerId
+        GROUP BY e.SellerId,e.parentAsin
+      ), ParentGms AS (
+        SELECT e.parentAsin,e.SellerId AS sellerId,
+          SUM(ISNULL(g.OrderedRevenue,0)) AS totalRevenue,SUM(ISNULL(g.OrderedUnits,0)) AS totalUnits,
+          SUM(ISNULL(g.ShippedRevenue,0)) AS shippedRevenue,SUM(ISNULL(g.ShippedCOGS,0)) AS shippedCogs,
+          SUM(ISNULL(g.CustomerReturns,0)) AS customerReturns,COUNT(*) AS hasGms
+        FROM Eligible e JOIN Asins a ON a.Id=e.Id JOIN GmsDailyPerformance g ON ${catalogAccess.ownedFact()}
+        GROUP BY e.SellerId,e.parentAsin
       )
-      SELECT
-        pc.*,
-        ISNULL(pg.totalRevenue, 0) as totalRevenue,
-        ISNULL(pg.totalUnits, 0) as totalUnits,
-        ISNULL(pg.shippedRevenue, 0) as shippedRevenue,
-        ISNULL(pg.shippedCogs, 0) as shippedCogs,
-        ISNULL(pg.customerReturns, 0) as customerReturns,
-        ISNULL(pg.hasGms, 0) as hasGms,
-        pc.hasAds as hasAds
-      FROM ParentCatalog pc
-      LEFT JOIN ParentGms pg ON pc.parentAsin = pg.parentAsin AND pc.sellerId = pg.sellerId
-    `;
-
-    if (search) {
-      request.input('pv_search', sql.NVarChar, `%${search}%`);
-    }
-
-    const result = await request.query(parentQuery);
-
-    // Fetch monthly GMS breakdown — needs fresh request for param reuse
-    const monthlyMap = {};
-    const monthlyRequest = pool.request();
-    const monthlyScope = applyScope(monthlyRequest);
-    const monthlyResult = await monthlyRequest.query(`
-      SELECT a.SellerId AS sellerId, a.ParentAsin AS parentAsin,
-        CONVERT(varchar(7), g.Date, 120) AS monthKey,
-        SUM(ISNULL(g.OrderedRevenue, 0)) AS revenue,
-        SUM(ISNULL(g.OrderedUnits, 0)) AS units,
-        SUM(ISNULL(g.ShippedRevenue, 0)) AS shipped
-      FROM GmsDailyPerformance g JOIN Asins a ON ${catalogAccess.ownedFact()}
-      WHERE a.ParentAsin IS NOT NULL AND a.ParentAsin <> '' ${monthlyScope}
-      GROUP BY a.SellerId, a.ParentAsin, CONVERT(varchar(7), g.Date, 120)
+      SELECT pc.*,ISNULL(pg.totalRevenue,0) AS totalRevenue,ISNULL(pg.totalUnits,0) AS totalUnits,
+        ISNULL(pg.shippedRevenue,0) AS shippedRevenue,ISNULL(pg.shippedCogs,0) AS shippedCogs,
+        ISNULL(pg.customerReturns,0) AS customerReturns,ISNULL(pg.hasGms,0) AS hasGms,
+        ISNULL(pg.shippedRevenue,0)-ISNULL(pg.shippedCogs,0) AS profit
+      FROM ParentCatalog pc LEFT JOIN ParentGms pg ON pg.sellerId=pc.sellerId AND pg.parentAsin=pc.parentAsin
+      ORDER BY ${sort} ${dir},pc.sellerId ASC${sort==='parentAsin'?'':',pc.parentAsin ASC'}
+      OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY
     `);
-    for (const r of monthlyResult.recordset) {
-      const key = JSON.stringify([r.sellerId, r.parentAsin]);
-      (monthlyMap[key] ||= {})[r.monthKey] = { revenue: r.revenue, units: r.units, shipped: r.shipped };
+    const monthlyMap = {};
+    if(result.recordset.length) {
+      const monthlyRequest=pool.request();
+      const monthlyWhere=where(monthlyRequest);
+      const rows=await monthlyRequest.input('parentPage',sql.NVarChar(sql.MAX),JSON.stringify(result.recordset.map(r=>({sellerId:r.sellerId,parentAsin:r.parentAsin})))).query(`
+        SELECT a.SellerId AS sellerId,${key} AS parentAsin,CONVERT(varchar(7),g.Date,120) AS monthKey,
+          SUM(ISNULL(g.OrderedRevenue,0)) AS revenue,SUM(ISNULL(g.OrderedUnits,0)) AS units,
+          SUM(ISNULL(g.ShippedRevenue,0)) AS shipped
+        FROM Asins a JOIN Sellers s ON s.Id=a.SellerId JOIN GmsDailyPerformance g ON ${catalogAccess.ownedFact()}
+        ${monthlyWhere} AND g.Date IS NOT NULL AND EXISTS (SELECT 1 FROM OPENJSON(@parentPage)
+          WITH (sellerId varchar(50),parentAsin nvarchar(30)) p
+          WHERE p.sellerId COLLATE DATABASE_DEFAULT=a.SellerId AND p.parentAsin COLLATE DATABASE_DEFAULT=${key})
+        GROUP BY a.SellerId,${key},CONVERT(varchar(7),g.Date,120)
+      `);
+      for(const r of rows.recordset) (monthlyMap[JSON.stringify([r.sellerId,r.parentAsin])]||={})[r.monthKey]={revenue:r.revenue,units:r.units,shipped:r.shipped};
     }
-
-    let parents = result.recordset.map(r => ({
-      ...r,
-      avgRating: r.avgRating ? parseFloat(r.avgRating.toFixed(2)) : 0,
-      avgLqs: r.avgLqs ? parseFloat(r.avgLqs.toFixed(1)) : 0,
-      avgPrice: r.avgPrice ? parseFloat(r.avgPrice.toFixed(2)) : 0,
-      profit: (r.shippedRevenue || 0) - (r.shippedCogs || 0),
-      returnRatio: (r.totalUnits || 0) > 0 ? ((r.customerReturns || 0) / (r.totalUnits || 0) * 100).toFixed(2) : 0,
-      hasGms: !!(r.hasGms),
-      hasAds: !!(r.hasAds),
-      monthlyGms: monthlyMap[JSON.stringify([r.sellerId, r.parentAsin])] || {}
-    }));
-
-    // Sort
-    const sortField = {
-      totalRevenue: 'totalRevenue', totalUnits: 'totalUnits', childCount: 'childCount',
-      avgRating: 'avgRating', bestBsr: 'bestBsr', avgLqs: 'avgLqs', title: 'title',
-      profit: 'profit',
-    }[sortBy] || 'totalRevenue';
-    const dir = sortOrder === 'asc' ? 1 : -1;
-    parents.sort((a, b) => {
-      const aVal = a[sortField] ?? 0;
-      const bVal = b[sortField] ?? 0;
-      if (typeof aVal === 'string') return aVal.localeCompare(bVal) * dir;
-      return (aVal - bVal) * dir;
-    });
-
-    const total = parents.length;
-    const pageNum = parseInt(page);
-    const limitNum = parseInt(limit);
-    const offset = (pageNum - 1) * limitNum;
-    const paged = parents.slice(offset, offset + limitNum);
-
-    res.json({
-      success: true,
-      data: paged,
-      pagination: { page: pageNum, limit: limitNum, total, totalPages: Math.ceil(total / limitNum) }
-    });
+    res.json({success:true,data:result.recordset.map(r=>({...r,hasGms:!!r.hasGms,hasAds:!!r.hasAds,
+      returnRatio:r.totalUnits>0?Number((r.customerReturns/r.totalUnits*100).toFixed(2)):null,
+      monthlyGms:monthlyMap[JSON.stringify([r.sellerId,r.parentAsin])]||{}})),
+      pagination:{page,limit:paging.limit,total,totalPages:Math.ceil(total/paging.limit)}});
   } catch (error) {
     console.error('getParentView Error:', error);
     sellerSecurity.sendError(res, error);
@@ -3110,24 +2774,31 @@ exports.getParentView = async (req, res) => {
 exports.getParentChildren = async (req, res) => {
   try {
     const pool = await getPool();
-    const { parentAsin } = req.params;
-
-    const request = pool.request().input('parentAsin', sql.NVarChar, parentAsin);
-    const scope = catalogAccess.predicate(request, sql, req.user, { seller: req.query.seller || req.query.sellerId, marketplace: req.query.marketplace, column: 'a.SellerId' });
-    const result = await request
-      .query(`
-        SELECT
-          a.Id, a.AsinCode, a.Title, a.CurrentPrice, a.Mrp, a.BSR,
-          a.Rating, a.ReviewCount, a.LQS, a.Status, a.Sku,
-          CAST(${catalogWinSql} AS bit) AS BuyBoxWin, a.FeaturedOfferMerchantId, a.HasAplus, a.SoldBy, a.AvailabilityStatus,
-          a.ImagesCount, a.Tags, a.ReleaseDate, a.UpdatedAt,
-          s.Name as sellerName
-        FROM Asins a
-        LEFT JOIN Sellers s ON a.SellerId = s.Id
-        WHERE a.ParentAsin = @parentAsin ${scope}
-        ORDER BY a.CurrentPrice ASC
-      `);
-
+    const parentAsin = req.params.parentAsin?.trim().toUpperCase();
+    if (!parentAsin || parentAsin.length>30) throw sellerSecurity.invalid('Invalid parent identifier.');
+    const seller = req.query.sellerId || req.query.seller;
+    if (!seller || seller==='all') throw sellerSecurity.invalid('Select the seller for this parent group.');
+    explicitSeller(req.user,seller);
+    const request = pool.request().input('childParentKey',sql.NVarChar,parentAsin);
+    const scope = catalogAccess.predicate(request,sql,req.user,{seller,marketplace:req.query.marketplace});
+    const filters = catalogRead.filter(request,sql,req.query);
+    const result = await request.query(`
+      SELECT a.Id,a.AsinCode,a.SellerId,${catalogIdentity.parentKey()} AS ParentAsin,
+        a.Title,a.Brand,a.CurrentPrice,a.Mrp,a.BSR,a.Rating,a.ReviewCount,a.LQS,a.Status,a.Sku,
+        CAST(${catalogWinSql} AS bit) AS BuyBoxWin,a.FeaturedOfferMerchantId,a.HasAplus,a.SoldBy,a.AvailabilityStatus,
+        a.ImagesCount,a.Tags,a.ReleaseDate,a.UpdatedAt,s.Name AS sellerName,s.Marketplace AS sellerMarketplace,
+        metrics.totalOrders,metrics.totalGmsRevenue,metrics.hasGms,
+        (SELECT CONVERT(varchar(7),g.Date,120) AS monthKey,SUM(ISNULL(g.OrderedUnits,0)) AS units,
+          SUM(ISNULL(g.OrderedRevenue,0)) AS revenue FROM GmsDailyPerformance g
+          WHERE ${catalogAccess.ownedFact()} AND g.Date IS NOT NULL GROUP BY CONVERT(varchar(7),g.Date,120) FOR JSON PATH) AS monthlyGms
+      FROM Asins a JOIN Sellers s ON s.Id=a.SellerId
+      OUTER APPLY (SELECT SUM(ISNULL(g.OrderedUnits,0)) AS totalOrders,
+        SUM(ISNULL(g.OrderedRevenue,0)) AS totalGmsRevenue,COUNT(*) AS hasGms
+        FROM GmsDailyPerformance g WHERE ${catalogAccess.ownedFact()}) metrics
+      WHERE ${catalogIdentity.parentKey()}=@childParentKey ${scope} ${filters}
+        AND ${catalogIdentity.canonical()}
+      ORDER BY a.CurrentPrice ASC,a.Id ASC
+    `);
     res.json({ success: true, data: result.recordset });
   } catch (error) {
     console.error('getParentChildren Error:', error);

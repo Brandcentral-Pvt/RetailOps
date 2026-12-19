@@ -27,6 +27,9 @@ on:
       - 'backend/services/oos/oosSyncService.js'
       - 'backend/services/catalogImportSecurity.js'
       - 'backend/services/catalogFileReader.js'
+      - 'backend/services/catalogIdentity.js'
+      - 'backend/services/catalogReadFilters.js'
+      - 'backend/migrations/163_catalog_identity.js'
       - 'backend/services/accessProfileService.js'
       - 'backend/services/adsCanonicalScope.js'
       - 'backend/services/adsCanonicalMetrics.js'
@@ -166,7 +169,7 @@ jobs:
           node --check backend/migrations/114_seller_live_sync_runs.js
           node --check src/components/sellers/sellerSyncPresentation.mjs
           node --check src/components/sellers/sellerPresentation.mjs
-          node --test backend/testUtils/liveInspectorFeaturedOffer.node.cjs backend/testUtils/enterpriseScraperScheduler.node.cjs backend/testUtils/featuredOffer.node.cjs backend/testUtils/sellersPhase1.contract.node.cjs backend/testUtils/sellersPhase2.contract.node.cjs backend/testUtils/sellersPhase3.catalog.node.cjs backend/testUtils/sellersPhaseAM1.catalog.node.cjs backend/testUtils/sellersPhase4.import.contract.node.cjs backend/testUtils/sellersPhase4.catalog.contract.node.cjs backend/testUtils/sellersPhase4.fileReader.node.cjs backend/testUtils/sellersPhase5.intelligence.node.cjs backend/testUtils/sellersPhase6.access.node.cjs backend/testUtils/sellersPhase6.scraper.node.cjs backend/testUtils/sellersPhase6.live.node.cjs
+          node --test backend/testUtils/liveInspectorFeaturedOffer.node.cjs backend/testUtils/enterpriseScraperScheduler.node.cjs backend/testUtils/featuredOffer.node.cjs backend/testUtils/sellersPhase1.contract.node.cjs backend/testUtils/sellersPhase2.contract.node.cjs backend/testUtils/sellersPhase3.catalog.node.cjs backend/testUtils/sellersPhaseAM1.catalog.node.cjs backend/testUtils/sellersPhaseAM2.catalog.node.cjs backend/testUtils/sellersPhase4.import.contract.node.cjs backend/testUtils/sellersPhase4.catalog.contract.node.cjs backend/testUtils/sellersPhase4.fileReader.node.cjs backend/testUtils/sellersPhase5.intelligence.node.cjs backend/testUtils/sellersPhase6.access.node.cjs backend/testUtils/sellersPhase6.scraper.node.cjs backend/testUtils/sellersPhase6.live.node.cjs
           node --test src/services/__tests__/buyBoxPresentation.test.mjs src/services/__tests__/sellerPresentation.test.mjs src/services/__tests__/sellerSourceLinks.test.mjs src/services/__tests__/sellerSyncPresentation.test.mjs src/services/__tests__/asinSyncAdmission.test.mjs
         env:
           ADS_TEST_XLSX_MODULE: '/tmp/sellers-test-xlsx/node_modules/xlsx'
@@ -191,7 +194,7 @@ jobs:
       - name: Install isolated SQL driver
         run: npm install --prefix /tmp/sellers-test-sql --ignore-scripts --no-audit --no-fund mssql@12.8.1
       - name: Verify seller reads, lifecycle, onboarding, intelligence and sync recovery against disposable SQL Server
-        run: node --test --test-concurrency=1 backend/testUtils/sellersPhase1.sql.node.cjs backend/testUtils/sellersPhase2.sql.node.cjs backend/testUtils/sellersPhaseAM1.catalog.sql.node.cjs backend/testUtils/sellersPhase4.import.sql.node.cjs backend/testUtils/sellersPhase5.intelligence.sql.node.cjs backend/testUtils/sellersPhase6.scraper.sql.node.cjs backend/testUtils/sellersPhase6.live.sql.node.cjs
+        run: node --test --test-concurrency=1 backend/testUtils/sellersPhase1.sql.node.cjs backend/testUtils/sellersPhase2.sql.node.cjs backend/testUtils/sellersPhaseAM1.catalog.sql.node.cjs backend/testUtils/sellersPhaseAM2.catalog.sql.node.cjs backend/testUtils/sellersPhase4.import.sql.node.cjs backend/testUtils/sellersPhase5.intelligence.sql.node.cjs backend/testUtils/sellersPhase6.scraper.sql.node.cjs backend/testUtils/sellersPhase6.live.sql.node.cjs
         env:
           ADS_SQL_SMOKE: '1'
           ADS_TEST_SQL_PASSWORD: 'SellersDisposable#2026!'

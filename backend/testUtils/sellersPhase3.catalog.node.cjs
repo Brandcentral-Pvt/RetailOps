@@ -163,14 +163,14 @@ test('seller path identity remains authoritative over a conflicting query seller
   assert.equal(response.body.asins[0].seller._id, 'seller-a');
 });
 
-test('global catalog consumers retain their existing pagination contract', async () => {
+test('global catalog consumers also report filtered totals and stable ordering', async () => {
   const harness = controllerHarness({ filteredTotal: 43, rawTotal: 127 });
   const response = await harness.read({ page: '1', limit: '500', sortBy: 'title', sortOrder: 'asc' }, { sellerRoute: false });
   assert.equal(response.statusCode, 200);
-  assert.deepEqual(response.body.pagination, { page: 1, limit: 500, total: 127, totalPages: 1 });
-  assert.equal(Object.hasOwn(response.body, 'catalogTotal'), false);
+  assert.deepEqual(response.body.pagination, { page: 1, limit: 500, total: 43, totalPages: 1 });
+  assert.equal(response.body.catalogTotal, 127);
   assert.equal(dataQuery(harness).inputs.limit, 500);
-  assert.doesNotMatch(dataQuery(harness).statement, /a\.Title ASC,\s*a\.Id ASC/);
+  assert.match(dataQuery(harness).statement, /a\.Title ASC,\s*a\.Id ASC/);
 });
 
 test('catalog filters and DTO use verified merchant IDs and leave price-only rows unknown', async () => {

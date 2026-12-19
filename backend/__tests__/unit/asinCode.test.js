@@ -25,13 +25,13 @@ describe('isScientificNotation', () => {
     expect(isScientificNotation(code)).toBe(true);
   });
 
-  test.each(['B0FP99TYDH', '0001234567', 'B0G3XQZTGP'])('leaves real code %s alone', (code) => {
+  test.each(['B0FP99TYDH', '0001234567', 'B0G3XQZTGP', 'B0HE123456'])('leaves real code %s alone', (code) => {
     expect(isScientificNotation(code)).toBe(false);
   });
 });
 
 describe('isUsableAsinCode', () => {
-  test.each(['B0FP99TYDH', 'B0G823KR7B', 'B0G3XQZTGP', 'B0H5CG14JW', '0001234567'])(
+  test.each(['B0FP99TYDH', 'B0G823KR7B', 'B0G3XQZTGP', 'B0H5CG14JW', 'B0HE123456', '0001234567'])(
     'accepts real 10-char ASIN %s', (code) => {
       expect(isUsableAsinCode(code)).toBe(true);
     }

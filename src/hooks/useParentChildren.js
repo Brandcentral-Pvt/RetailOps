@@ -17,6 +17,9 @@ function normaliseChild(row, parentAsin) {
     return undefined;
   };
 
+  let monthly=[];
+  try { monthly=typeof row.monthlyGms==='string'?JSON.parse(row.monthlyGms):row.monthlyGms || []; } catch { monthly=[]; }
+  if(!Array.isArray(monthly))monthly=[];
   return {
     _id: pick('Id', 'id', '_id'),
     _isChild: true,
@@ -27,6 +30,8 @@ function normaliseChild(row, parentAsin) {
     sku: pick('Sku', 'sku', 'SKU') || '',
     status: pick('Status', 'status') || 'Active',
     sellerName: pick('sellerName', 'SellerName') || '',
+    sellerId: pick('SellerId','sellerId'),
+    marketplace: pick('sellerMarketplace','Marketplace'),
     currentPrice: pick('CurrentPrice', 'currentPrice') || 0,
     mrp: pick('Mrp', 'mrp', 'MRP') || 0,
     uploadedPrice: pick('UploadedPrice', 'uploadedPrice') || 0,
@@ -45,7 +50,9 @@ function normaliseChild(row, parentAsin) {
     updatedAt: pick('UpdatedAt', 'updatedAt') || null,
 
     // Fields the grid reads but the children query does not return.
-    totalOrders: 0,
+    totalOrders: Number(row.totalOrders)||0,
+    totalGmsRevenue: Number(row.totalGmsRevenue)||0,
+    hasGms: !!row.hasGms,
     imageUrl: '',
     dealBadge: '',
     dealStartTime: null,
@@ -74,8 +81,8 @@ function normaliseChild(row, parentAsin) {
     bsrTrend: '',
     ratingTrend: '',
     soldBySec: '',
-    monthlyOrders: {},
-    monthlyGmsRevenue: {},
+    monthlyOrders: Object.fromEntries(monthly.map(m=>[m.monthKey,Number(m.units)||0])),
+    monthlyGmsRevenue: Object.fromEntries(monthly.map(m=>[m.monthKey,Number(m.revenue)||0])),
     monthlyGmsUnits: {}
   };
 }
@@ -86,9 +93,12 @@ function normaliseChild(row, parentAsin) {
  * Children are fetched lazily on first expand and then cached for the
  * session, so re-expanding is instant and repeat expansions cost nothing.
  */
-export function useParentChildren(scopeKey) {
+export function useParentChildren(scopeKey, filters = {}) {
+  const currentFilters = useRef(filters);
+  currentFilters.current = filters;
   const currentScope = useRef(scopeKey);
-  currentScope.current = scopeKey;
+  const generation = useRef(0);
+  if(currentScope.current !== scopeKey) { currentScope.current = scopeKey; generation.current++; }
   const [expandedParents, setExpandedParents] = useState(() => new Set());
   const [childrenByParent, setChildrenByParent] = useState({});
   const [loadingParents, setLoadingParents] = useState(() => new Set());
@@ -114,10 +124,11 @@ export function useParentChildren(scopeKey) {
     if (!willExpand || childrenByParent[key]) return;
 
     const requestedScope = currentScope.current;
+    const requestedGeneration = generation.current;
     setLoadingParents(prev => new Set(prev).add(key));
     try {
-      const res = await asinApi.getParentChildren(parentAsin, sellerId);
-      if (res.success && requestedScope === currentScope.current) {
+      const res = await asinApi.getParentChildren(parentAsin, sellerId, currentFilters.current);
+      if (res.success && requestedScope === currentScope.current && requestedGeneration === generation.current) {
         setChildrenByParent(prev => ({
           ...prev,
           [key]: (res.data || []).map(child => normaliseChild(child, parentAsin))
@@ -126,7 +137,7 @@ export function useParentChildren(scopeKey) {
     } catch (err) {
       console.error('Error fetching parent children:', err);
     } finally {
-      if (requestedScope === currentScope.current) setLoadingParents(prev => {
+      if (requestedScope === currentScope.current && requestedGeneration === generation.current) setLoadingParents(prev => {
         const next = new Set(prev);
         next.delete(key);
         return next;
@@ -136,6 +147,10 @@ export function useParentChildren(scopeKey) {
 
   const collapseAll = useCallback(() => {
     setExpandedParents(new Set());
+  }, []);
+  const invalidateChildren = useCallback(() => {
+    generation.current++;
+    setExpandedParents(new Set()); setChildrenByParent({}); setLoadingParents(new Set());
   }, []);
 
   /**
@@ -177,6 +192,7 @@ export function useParentChildren(scopeKey) {
     expandedCount,
     toggleParentExpand,
     collapseAll,
+    invalidateChildren,
     withExpandedChildren
   };
 }
