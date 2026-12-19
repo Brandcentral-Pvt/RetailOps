@@ -25,7 +25,7 @@ jobs:
       attempt: ${{ steps.gate.outputs.attempt }}
     steps:
       - name: Checkout exact target
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
@@ -46,7 +46,7 @@ jobs:
     environment: production
     steps:
       - name: Checkout exact approved revision
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.pre-deploy.outputs.sha }}
           persist-credentials: false
