@@ -112,8 +112,8 @@ test('sale cost grid shows current costs and the upload is validated before it i
   await expect(row).toContainText('22.50%');
   await expect(row).toContainText('01/12/2026 10:30');
 
-  await page.getByRole('button', { name: 'Upload Sale Cost Sheet' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Upload Sale Cost Sheet' });
+  await page.getByRole('button', { name: 'Upload Marketplace Cost Sheet' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Upload Marketplace Cost Sheet' });
   await expect(dialog.getByRole('button', { name: 'Validate file' })).toBeDisabled();
   await dialog.locator('input[type="file"]').setInputFiles(sheetFile);
   await dialog.getByRole('button', { name: 'Validate file' }).click();
@@ -137,8 +137,8 @@ test('sale cost grid shows current costs and the upload is validated before it i
 test('closing the dialog after validation discards the unconfirmed upload', async ({ page }) => {
   const state = await setup(page);
   await page.goto('/sale-cost-margin/sale-cost');
-  await page.getByRole('button', { name: 'Upload Sale Cost Sheet' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Upload Sale Cost Sheet' });
+  await page.getByRole('button', { name: 'Upload Marketplace Cost Sheet' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Upload Marketplace Cost Sheet' });
   await dialog.locator('input[type="file"]').setInputFiles(sheetFile);
   await dialog.getByRole('button', { name: 'Validate file' }).click();
   await expect(dialog.getByRole('button', { name: 'Import 2 valid rows' })).toBeVisible();
