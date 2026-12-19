@@ -95,8 +95,9 @@ module.exports = {
           SourceRowNumber INT NULL,
           CreatedAt DATETIME2 NOT NULL DEFAULT dbo.GetEnvDate(),
           UpdatedAt DATETIME2 NOT NULL DEFAULT dbo.GetEnvDate(),
-          CONSTRAINT FK_SaleCostData_MasterSku FOREIGN KEY (MasterSkuId) REFERENCES MasterSkus(Id),
-          CONSTRAINT FK_SaleCostData_Asin FOREIGN KEY (AsinCode) REFERENCES Asins(AsinCode)
+          -- No FK on AsinCode: Asins is unique on (AsinCode, SellerId), not AsinCode alone,
+          -- so it cannot be an FK target (SQL error 1776). Cost data is keyed by ASIN across sellers.
+          CONSTRAINT FK_SaleCostData_MasterSku FOREIGN KEY (MasterSkuId) REFERENCES MasterSkus(Id)
         );
         CREATE INDEX IX_SaleCostData_MasterSku ON SaleCostData(MasterSkuId);
         CREATE INDEX IX_SaleCostData_Asin ON SaleCostData(AsinCode);
@@ -130,8 +131,8 @@ module.exports = {
           SourceRowNumber INT NULL,
           CreatedAt DATETIME2 NOT NULL DEFAULT dbo.GetEnvDate(),
           UpdatedAt DATETIME2 NOT NULL DEFAULT dbo.GetEnvDate(),
-          CONSTRAINT FK_PoDfCostData_VendorCode FOREIGN KEY (VendorCodeId) REFERENCES VendorCodes(Id),
-          CONSTRAINT FK_PoDfCostData_Asin FOREIGN KEY (AsinCode) REFERENCES Asins(AsinCode)
+          -- No FK on AsinCode (see SaleCostData): Asins.AsinCode is not unique on its own.
+          CONSTRAINT FK_PoDfCostData_VendorCode FOREIGN KEY (VendorCodeId) REFERENCES VendorCodes(Id)
         );
         CREATE INDEX IX_PoDfCostData_Asin_Type ON PoDfCostData(AsinCode, CodeType); -- Critical composite index
         CREATE INDEX IX_PoDfCostData_VendorCode ON PoDfCostData(VendorCodeId);
