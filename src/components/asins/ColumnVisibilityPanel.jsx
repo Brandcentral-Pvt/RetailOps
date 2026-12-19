@@ -2,7 +2,8 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { 
   Drawer, 
   Button, 
-  Input, 
+  Input,
+  Select,
   Checkbox, 
   Tag, 
   Space, 
@@ -29,10 +30,13 @@ const { Text, Title } = Typography;
 const ColumnVisibilityPanel = ({ 
   isOpen, 
   onClose, 
-  visibleColumns: externalVisibleColumns, 
+  visibleColumns: externalVisibleColumns,
   onApply,
   allColumns = [],
-  columnCategories = []
+  columnCategories = [],
+  activePreset = 'custom',
+  columnPresets = [],
+  onApplyPreset
 }) => {
   const [localVisibleColumns, setLocalVisibleColumns] = useState([]);
   const [categoryFilter, setCategoryFilter] = useState('All');
@@ -194,6 +198,28 @@ const ColumnVisibilityPanel = ({
 
       {/* Toolbar */}
       <div className="search-container border-bottom">
+        {columnPresets.length > 0 && (
+          <div className="asin-column-preset">
+            <div>
+              <div className="asin-column-preset__label">View preset</div>
+              <div className="asin-column-preset__hint">Start with a task-focused set, then switch to Custom.</div>
+            </div>
+            <Select
+              aria-label="Column preset"
+              value={activePreset}
+              onChange={value => onApplyPreset?.(value)}
+              options={[
+                ...columnPresets.map(preset => ({ value: preset.key, label: preset.label })),
+                { value: 'custom', label: 'Custom' }
+              ]}
+              optionRender={option => {
+                const preset = columnPresets.find(item => item.key === option.value);
+                return preset ? <span title={preset.description}>{preset.label}</span> : option.label;
+              }}
+              style={{ minWidth: 132 }}
+            />
+          </div>
+        )}
         <Input
           prefix={<Search size={14} className="text-zinc-400 me-1" />}
           placeholder="Search for data fields..."

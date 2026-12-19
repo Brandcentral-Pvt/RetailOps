@@ -144,6 +144,19 @@ test.describe('asin manager toolbar', () => {
     await expect(page.getByRole('button', { name: 'Collapse summary', exact: true })).toBeVisible();
   });
 
+  test('exposes triage views, applied scope, and column presets', async ({ page }) => {
+    await mockApi(page);
+    await gotoAsinManager(page);
+
+    await expect(page.getByRole('region', { name: 'Triage views' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Price disputes', exact: true })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Applied ASIN scope' })).toContainText('No field filters or search applied.');
+
+    await page.getByRole('button', { name: 'Columns', exact: true }).click();
+    await expect(page.getByRole('combobox', { name: 'Column preset' })).toBeVisible();
+    await expect(page.getByText('Triage', { exact: true }).last()).toBeVisible();
+  });
+
   test('marketplace switcher offers every accessible marketplace', async ({ page }) => {
     await mockApi(page);
     await gotoAsinManager(page);
