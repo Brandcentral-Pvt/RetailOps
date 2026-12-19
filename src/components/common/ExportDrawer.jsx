@@ -149,6 +149,16 @@ export default function ExportDrawer({
       onClose={() => { if (!busy) onClose(); }}
       keyboard={!busy}
       mask={{ closable: !busy }}
+      styles={{
+        body: {
+          padding: 0,
+          background: 'var(--bg-secondary)',
+          overflowY: 'auto',
+          display: 'flex',
+          flexDirection: 'column',
+          minHeight: 0,
+        },
+      }}
       footer={
         footer || (
           <Flex justify="flex-end" gap={8}>
@@ -168,7 +178,7 @@ export default function ExportDrawer({
         )
       }
     >
-      <Form layout="vertical" requiredMark={false} disabled={busy}>
+      <Form layout="vertical" requiredMark={false} disabled={busy} style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
         {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} />}
 
         {!hideFormat && (

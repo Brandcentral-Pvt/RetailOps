@@ -897,20 +897,18 @@ const ExportAsinModal = ({
         .stat-chip .stat-lbl { font-size: 9px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.06em; margin-top: 1px; }
 
         /* Tabs */
-        .export-tabs { flex: 1; display: flex; flex-direction: column; overflow: hidden; min-height: 0; }
+        .export-tabs { flex: 1; display: flex; flex-direction: column; overflow: visible; min-height: 0; }
         .export-tabs .ant-tabs-nav { margin: 0; background: white; padding: 0 20px; border-bottom: 1px solid #f1f5f9; flex-shrink: 0; }
-        .export-tabs .ant-tabs-content-holder { flex: 1; overflow-y: auto; min-height: 0; }
+        .export-tabs .ant-tabs-content-holder { flex: 1; overflow: visible; min-height: 0; }
         .export-tabs .ant-tabs-content { height: 100%; min-height: 0; }
-        .export-tabs .ant-tabs-tabpane { height: 100%; display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
+        .export-tabs .ant-tabs-tabpane { height: 100%; display: flex; flex-direction: column; min-height: 0; overflow: visible; }
 
         /* Config scroll */
         .config-scroll {
-          flex: 1; overflow-y: auto; padding: 14px;
+          flex: 1; padding: 14px;
           display: flex; flex-direction: column; gap: 12px;
           min-height: 0;
         }
-        .config-scroll::-webkit-scrollbar { width: 4px; }
-        .config-scroll::-webkit-scrollbar-thumb { background: #e2e8f0; border-radius: 2px; }
 
         /* Cards */
         .ecard { border-radius: 12px; border: 1px solid #e2e8f0; background: white; }
