@@ -118,6 +118,27 @@
   z-index: 3;
 }
 
+/* Ensure scrolling content goes under fixed columns */
+.ant-table-container {
+  position: relative;
+}
+
+.ant-table-body {
+  z-index: 1;
+}
+
+.ant-table-header {
+  z-index: 2;
+}
+
+.ant-table-fixed-left {
+  z-index: 3;
+}
+
+.ant-table-fixed-left .ant-table-header {
+  z-index: 4;
+}
+
 @media (max-width: 640px) {
   .moduleLayout {
     padding: 12px;
