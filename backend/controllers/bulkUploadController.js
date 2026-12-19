@@ -22,7 +22,6 @@ const logImport = async record => {
 // schema requires its own identity and both catalog and seller identities.
 const writePriceHistory = async (transaction, asinId, asinCode, sellerId, price) => {
     await transaction.request()
-        .input('historyId', sql.VarChar(50), generateId())
         .input('asinId', sql.VarChar(50), asinId)
         .input('asinCode', sql.NVarChar(30), asinCode)
         .input('sellerId', sql.VarChar(50), sellerId)
@@ -32,8 +31,8 @@ const writePriceHistory = async (transaction, asinId, asinCode, sellerId, price)
             IF EXISTS (SELECT 1 FROM dbo.AsinHistory WITH (UPDLOCK,HOLDLOCK) WHERE AsinId = @asinId AND Date = @date)
                 UPDATE dbo.AsinHistory SET Price = @price WHERE AsinId = @asinId AND Date = @date
             ELSE
-                INSERT INTO dbo.AsinHistory (Id, AsinId, AsinCode, SellerId, Date, Price)
-                VALUES (@historyId, @asinId, @asinCode, @sellerId, @date, @price);
+                INSERT INTO dbo.AsinHistory (AsinId, AsinCode, SellerId, Date, Price)
+                VALUES (@asinId, @asinCode, @sellerId, @date, @price);
         `);
 };
 

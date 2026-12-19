@@ -1919,12 +1919,14 @@ exports.bulkUploadAllSellers = async (req, res) => {
                                 VALUES(@id,@asin,@sellerId,@sku,@parentAsin,@releaseDate,@price,@price,COALESCE(@status,'Active'),'PENDING',@brand,@marketplace,dbo.GetEnvDate(),dbo.GetEnvDate());`);
                         created++;
                     }
-                    if (row.price !== null) await transaction.request().input('asinId', sql.VarChar(50), id).input('price', sql.Decimal(18, 2), row.price)
-                        .input('historyId', sql.VarChar(50), generateId()).input('asinCode', sql.NVarChar(30), row.asin).input('sellerId', sql.VarChar(50), row.seller.Id)
-                        .query(`DECLARE @date date=CONVERT(date,dbo.GetEnvDate());
-                            IF EXISTS(SELECT 1 FROM dbo.AsinHistory WITH(UPDLOCK,HOLDLOCK) WHERE AsinId=@asinId AND Date=@date)
-                                UPDATE dbo.AsinHistory SET Price=@price WHERE AsinId=@asinId AND Date=@date;
-                            ELSE INSERT dbo.AsinHistory(Id,AsinId,AsinCode,SellerId,Date,Price) VALUES(@historyId,@asinId,@asinCode,@sellerId,@date,@price);`);
+                    if (row.price !== null) {
+                        await transaction.request().input('asinId', sql.VarChar(50), id).input('price', sql.Decimal(18, 2), row.price)
+                            .input('asinCode', sql.NVarChar(30), row.asin).input('sellerId', sql.VarChar(50), row.seller.Id)
+                            .query(`DECLARE @date date=CONVERT(date,dbo.GetEnvDate());
+                                IF EXISTS(SELECT 1 FROM dbo.AsinHistory WITH(UPDLOCK,HOLDLOCK) WHERE AsinId=@asinId AND Date=@date)
+                                    UPDATE dbo.AsinHistory SET Price=@price WHERE AsinId=@asinId AND Date=@date;
+                                ELSE INSERT dbo.AsinHistory(AsinId,AsinCode,SellerId,Date,Price) VALUES(@asinId,@asinCode,@sellerId,@date,@price);`);
+                    }
                 }
                 await transaction.commit();
             } catch (cause) { try { await transaction.rollback(); } catch {} throw cause; }
