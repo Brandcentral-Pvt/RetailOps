@@ -297,7 +297,6 @@ async function getCompleteMappedView(filters = {}, pool) {
   // CTE to get all ASINs for each Master SKU from both sale cost and PO/DF cost (via linked sellers)
   const from = `
     FROM dbo.MasterSkus ms
-    LEFT JOIN ${SALE_COST_SOURCE} sc ON sc.MasterSkuId = ms.Id AND sc.rn = 1
     -- Get all ASINs for this Master SKU from both sale cost and PO/DF cost (via linked sellers)
     LEFT JOIN (
       SELECT DISTINCT ms2.Id AS masterSkuId, sc2.AsinCode
