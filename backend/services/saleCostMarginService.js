@@ -289,17 +289,36 @@ async function getCompleteMappedView(filters = {}, pool) {
   }
   const bind = request => { for (const [name, type, value] of inputs) request.input(name, type, value); return request; };
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  // Use named CTEs instead of inline derived-table fragments. SQL Server needs
+  // an explicit outer scope for these joins; keeping it explicit also avoids
+  // alias-resolution failures when the query is extended with filters.
+  const ctes = `
+    WITH SaleCostRanked AS (
+      SELECT x.*, ROW_NUMBER() OVER (
+        PARTITION BY x.MasterSkuId, x.AsinCode ORDER BY x.CreatedAt DESC, x.Id DESC
+      ) AS rn
+      FROM dbo.SaleCostData AS x
+    ), PoDfRanked AS (
+      SELECT p.AsinCode, p.CodeType, p.CostPrice, p.CurrentCost, p.CostCurrency, p.ProposedEffectiveDate,
+             p.ReplenishmentStatus, vc.VendorCode, vc.VendorName,
+             ROW_NUMBER() OVER (
+               PARTITION BY p.AsinCode, p.CodeType ORDER BY p.CreatedAt DESC, p.ProposedEffectiveDate DESC, p.Id DESC
+             ) AS rn
+      FROM dbo.PoDfCostData AS p
+      JOIN dbo.VendorCodes AS vc ON vc.Id = p.VendorCodeId
+    )`;
   const from = `
-    FROM dbo.MasterSkus ms
-    LEFT JOIN ${SALE_COST_SOURCE} sc ON sc.MasterSkuId = ms.Id AND sc.rn = 1
-    LEFT JOIN ${PO_DF_LATEST_PER_ASIN} po ON po.AsinCode = sc.AsinCode AND po.CodeType = 'PO' AND po.rn = 1
-    LEFT JOIN ${PO_DF_LATEST_PER_ASIN} df ON df.AsinCode = sc.AsinCode AND df.CodeType = 'DF' AND df.rn = 1`;
+    FROM dbo.MasterSkus AS ms
+    LEFT JOIN SaleCostRanked AS sc ON sc.MasterSkuId = ms.Id AND sc.rn = 1
+    LEFT JOIN PoDfRanked AS po ON po.AsinCode = sc.AsinCode AND po.CodeType = 'PO' AND po.rn = 1
+    LEFT JOIN PoDfRanked AS df ON df.AsinCode = sc.AsinCode AND df.CodeType = 'DF' AND df.rn = 1`;
 
-  const count = await bind(pool.request()).query(`SELECT COUNT(*) AS total ${from} ${whereSql}`);
+  const count = await bind(pool.request()).query(`${ctes} SELECT COUNT(*) AS total ${from} ${whereSql}`);
   const data = await bind(pool.request())
     .input('offset', sql.Int, pg.offset)
     .input('limit', sql.Int, pg.limit)
     .query(`
+      ${ctes}
       SELECT
         ms.Id AS masterSkuId, ms.MasterSku AS masterSku, ms.ProductName AS productName,
         ms.Brand AS brand, ms.Category AS category, ms.Type AS type,
