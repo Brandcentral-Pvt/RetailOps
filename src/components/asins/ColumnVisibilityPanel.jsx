@@ -79,22 +79,6 @@ const ColumnVisibilityPanel = ({
     setLocalVisibleColumns(defaults);
   };
 
-  const isCategoryFullyVisible = (category) => {
-    const catCols = allColumns.filter(c => c.category === category && !c.required);
-    return catCols.every(c => localVisibleColumns.includes(c.key));
-  };
-
-  const handleToggleCategory = (category) => {
-    const makeVisible = !isCategoryFullyVisible(category);
-    const catKeys = allColumns.filter(c => c.category === category && !c.required).map(c => c.key);
-    
-    if (makeVisible) {
-      setLocalVisibleColumns(prev => [...new Set([...prev, ...catKeys])]);
-    } else {
-      setLocalVisibleColumns(prev => prev.filter(k => !catKeys.includes(k)));
-    }
-  };
-
   return (
     <Drawer
       title={
@@ -111,7 +95,7 @@ const ColumnVisibilityPanel = ({
       placement="right"
       onClose={onClose}
       open={isOpen}
-      size={420}
+      width="min(420px, 100vw)"
       extra={
         <Space>
           <Tooltip title="Reset to default columns">
@@ -180,6 +164,7 @@ const ColumnVisibilityPanel = ({
         }
         .category-pill {
           cursor: pointer;
+          font: inherit;
           transition: all 0.2s;
           border-radius: 100px;
           padding: 4px 12px;
@@ -220,20 +205,24 @@ const ColumnVisibilityPanel = ({
         />
         
         <div className="mt-3 d-flex gap-2 overflow-auto pb-1 custom-scrollbar">
-          <div 
+          <button
+            type="button"
             className={`category-pill ${categoryFilter === 'All' ? 'active' : ''}`}
+            aria-pressed={categoryFilter === 'All'}
             onClick={() => setCategoryFilter('All')}
           >
             All Fields
-          </div>
+          </button>
           {columnCategories.map(cat => (
-            <div
+            <button
+              type="button"
               key={cat}
               className={`category-pill ${categoryFilter === cat ? 'active' : ''}`}
+              aria-pressed={categoryFilter === cat}
               onClick={() => setCategoryFilter(cat)}
             >
               {cat}
-            </div>
+            </button>
           ))}
         </div>
       </div>
@@ -269,7 +258,7 @@ const ColumnVisibilityPanel = ({
       {/* Column List */}
       <div className="flex-grow-1 overflow-auto">
         {filteredColumns.length > 0 ? (
-          filteredColumns.map((col, idx) => {
+          filteredColumns.map(col => {
             const isVisible = localVisibleColumns.includes(col.key);
             const isRequired = col.required;
             

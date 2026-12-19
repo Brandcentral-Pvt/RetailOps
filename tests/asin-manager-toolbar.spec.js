@@ -83,7 +83,9 @@ async function mockApi(page, { permissions, roleName } = {}) {
       });
     }
     if (pathname.endsWith('/asins')) {
-      return json({ success: true, data: { asins, pagination, globalHistoryDates: [], months: [] } });
+      // asinApi.getAll resolves the raw response body; keep the fixture
+      // nonempty so toolbar assertions cannot pass against an empty grid.
+      return json({ asins, pagination, globalHistoryDates: [], months: [] });
     }
     return json({ success: true, data: {} });
   });
@@ -95,7 +97,7 @@ async function gotoAsinManager(page, width) {
   // The panel only exists once the page has actually rendered. This route
   // fires several API calls, so allow for slow CI rather than flaking.
   await expect(page.locator('[class*="toolbarActions"]')).toBeVisible({ timeout: 20000 });
-  await expect(page.getByRole('button', { name: /Collapse Overview|Expand Overview/ }).first())
+  await expect(page.getByRole('button', { name: /Collapse summary|Expand summary/ }).first())
     .toBeVisible({ timeout: 20000 });
 }
 
@@ -130,6 +132,17 @@ test.describe('asin manager toolbar', () => {
       expect(pageErrors).toEqual([]);
     });
   }
+
+  test('shows workspace scope and summary before the table', async ({ page }) => {
+    await mockApi(page);
+    await gotoAsinManager(page);
+
+    await expect(page.getByRole('heading', { name: 'ASIN Manager', exact: true })).toBeVisible();
+    await expect(page.getByText('Marketplace', { exact: true }).first()).toBeVisible();
+    await expect(page.getByText('All sellers', { exact: true })).toBeVisible();
+    await expect(page.getByText('CATALOG SUMMARY', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Collapse summary', exact: true })).toBeVisible();
+  });
 
   test('marketplace switcher offers every accessible marketplace', async ({ page }) => {
     await mockApi(page);
@@ -179,7 +192,6 @@ test.describe('asin manager toolbar', () => {
     await gotoAsinManager(page);
 
     for (const name of [
-      'Bulk optimization',
       'Export ASIN data',
       'Recalculate LQS',
       'Import ASIN data',
@@ -207,8 +219,8 @@ test.describe('asin manager toolbar', () => {
         .toBeLessThanOrEqual(34);
     }
 
-    const toggle = await page.getByRole('button', { name: /Overview$/ }).boundingBox();
-    expect(toggle.height, 'inline overview toggle is too small to tap')
+    const toggle = await page.getByRole('button', { name: /summary$/i }).boundingBox();
+    expect(toggle.height, 'summary toggle is too small to tap')
       .toBeGreaterThanOrEqual(24);
   });
 
@@ -219,8 +231,8 @@ test.describe('asin manager toolbar', () => {
       await mockApi(page);
       await gotoAsinManager(page);
 
-      const toggle = await page.getByRole('button', { name: /Overview$/ }).boundingBox();
-      expect(toggle.height, 'overview toggle should be 32px on a touch device')
+      const toggle = await page.getByRole('button', { name: /summary$/i }).boundingBox();
+      expect(toggle.height, 'summary toggle should be 32px on a touch device')
         .toBeGreaterThanOrEqual(32);
     });
   });

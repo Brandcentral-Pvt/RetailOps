@@ -82,6 +82,8 @@ import TrendBadge from '../components/asins/TrendBadge';
 import { useColumnVisibility } from '../hooks/useColumnVisibility';
 import ColumnVisibilityPanel from '../components/asins/ColumnVisibilityPanel';
 import AppliedFilterBadges from '../components/asins/AppliedFilterBadges';
+import AsinWorkspaceHeader from '../components/asins/AsinWorkspaceHeader';
+import AsinSummary from '../components/asins/AsinSummary';
 import { useAsinData } from '../hooks/useAsinData';
 import { useParentChildren } from '../hooks/useParentChildren';
 import {
@@ -330,6 +332,12 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
     return historyStructure.reduce((sum, w) => sum + w.dates.length, 0);
   }, [historyStructure]);
 
+  const latestTrendDateLabel = useMemo(() => {
+    const lastWeek = historyStructure?.[historyStructure.length - 1];
+    const lastDate = lastWeek?.dates?.[lastWeek.dates.length - 1];
+    return lastDate?.label || 'latest available';
+  }, [historyStructure]);
+
   const [priceTrendExpanded, setPriceTrendExpanded] = useState(false);
   const [bsrTrendExpanded, setBsrTrendExpanded] = useState(false);
   const [ratingTrendExpanded, setRatingTrendExpanded] = useState(false);
@@ -373,6 +381,33 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
     if (!isVisible('imageTrend')) return 0;
     return visibleHistoryCols;
   }, [isVisible, visibleHistoryCols]);
+
+  const visibleTableColumnCount = useMemo(() => {
+    const rowSpanColumns = [
+      'checkbox', 'asinCode', 'releaseDate', 'parentAsin', 'sellerBrand', 'sku', 'title',
+      'category', 'tags', 'manufacturer', 'availabilityStatus', 'dealBadge', 'dealStartTime',
+      'dealEndTime', 'dealAccessType', 'currentBuybox', 'mrp', 'price', 'discountPercentage',
+      'priceDispute', 'mainBsr', 'subBsr', 'bsrTrendStatus', 'rating', 'reviewCount',
+      'ratingBreakdown', 'ratingTrendStatus', 'video', 'imagesCount', 'bulletPoints', 'hasAplus',
+      'aplusDays'
+    ];
+    const baseCount = rowSpanColumns.reduce((count, key) => count + (isVisible(key) ? 1 : 0), 0);
+    const adsCount = isVisible('ads') ? 2 : 0; // Ads and GMS are separate columns.
+    const reviewTrendStatusCount = isVisible('reviewCount') ? 1 : 0;
+    const expandableCount = visibleOrdersCount + (gmsRevenueExpanded ? availableMonths.length + 1 : 0);
+    const trendCount = visiblePriceTrendCount + visibleBsrTrendCount + visibleRatingTrendCount + visibleReviewTrendCount + visibleImageTrendCount;
+    return Math.max(1, baseCount + adsCount + reviewTrendStatusCount + expandableCount + trendCount + 1); // + actions
+  }, [
+    availableMonths.length,
+    gmsRevenueExpanded,
+    isVisible,
+    visibleBsrTrendCount,
+    visibleImageTrendCount,
+    visibleOrdersCount,
+    visiblePriceTrendCount,
+    visibleRatingTrendCount,
+    visibleReviewTrendCount
+  ]);
 
   const getTransitionStyle = (isExpanded, index, totalCount, baseWidth = '42px') => {
     const isLast = index === totalCount - 1;
@@ -1590,7 +1625,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
         placement="right"
         onClose={() => setFilterPanelOpen(false)}
         open={filterPanelOpen}
-        width={400}
+        width="min(400px, 100vw)"
         styles={{
           header: { borderBottom: '1px solid var(--bg-active)', padding: '12px 20px' },
           body: { padding: 0, display: 'flex', flexDirection: 'column', background: '#fff' }
@@ -1754,7 +1789,17 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                   return (
                     <Tag
                       key={tag}
+                      className="asin-filter-toggle"
                       style={{ cursor: 'pointer', borderRadius: 100, fontSize: 10, fontWeight: 600, padding: '2px 10px', margin: 0, border: active ? '1px solid var(--text-primary)' : '1px solid var(--border-light)', background: active ? 'var(--text-primary)' : 'var(--bg-active)', color: active ? '#fff' : '#52525b' }}
+                      role="button"
+                      tabIndex={0}
+                      aria-pressed={active}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          event.currentTarget.click();
+                        }
+                      }}
                       onClick={() => {
                         const newTags = active ? filters.selectedTags.filter(t => t !== tag) : [...filters.selectedTags, tag];
                         setFilters({ ...filters, selectedTags: newTags });
@@ -1783,7 +1828,17 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
               ].map(opt => (
                 <Tag
                   key={opt.value}
+                  className="asin-filter-toggle"
                   style={{ cursor: 'pointer', borderRadius: 100, fontSize: 10, fontWeight: 600, padding: '2px 10px', margin: 0, border: filters.ageFilter === opt.value ? '1px solid var(--text-primary)' : '1px solid var(--border-light)', background: filters.ageFilter === opt.value ? 'var(--text-primary)' : 'var(--bg-active)', color: filters.ageFilter === opt.value ? '#fff' : '#52525b' }}
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={filters.ageFilter === opt.value}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      event.currentTarget.click();
+                    }
+                  }}
                   onClick={() => setFilters({ ...filters, ageFilter: filters.ageFilter === opt.value ? '' : opt.value })}
                 >
                   {opt.label}
@@ -1807,71 +1862,31 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
         </div>
       </Drawer>
 
-      {/* Relocated header actions to Table Toolbar for dense view UI */}
+      <div className="page-content asin-page-content flex-grow-1 d-flex flex-column overflow-hidden px-3 pb-3" style={{ minHeight: 0 }}>
+        <AsinWorkspaceHeader
+          marketplaceLabel={marketplaceOptions.find(option => option.value === activeMarketplace)?.label || 'All marketplaces'}
+          sellerLabel={selectedSeller ? (sellers.find(seller => seller._id === selectedSeller)?.name || 'Selected seller') : 'All sellers'}
+          viewLabel={viewMode === 'parent' ? 'Parent groups' : 'ASIN records'}
+          resultCount={viewMode === 'parent' ? parentPagination.total : pagination.total}
+          appliedFilterCount={appliedFilterCount}
+          appliedSearchQuery={appliedSearchQuery}
+          loading={loading}
+          operationLabel={repairStatus ? `Repairing data · ${repairStatus.processed || 0}/${repairStatus.total || 0}` : scrapeProgress ? `Refreshing data · ${scrapeProgress.processed || 0}/${scrapeProgress.total || 0}` : null}
+        />
 
-      {/* ANALYTICS MODULE AREA - RECTANGULAR PILLS STYLE */}
-      <div className="flex-shrink-0 overflow-hidden" style={{ maxHeight: showDashboard ? '52px' : '0px', transition: 'all 0.3s ease', opacity: showDashboard ? 1 : 0, pointerEvents: showDashboard ? 'auto' : 'none' }}>
-        <div className={`px-3 py-1 d-flex align-items-center gap-2 overflow-x-auto ${styles.customScrollbar}`} style={{ width: '100%' }}>
-          {kpis.map((kpi, idx) => (
-            <Tooltip key={idx} title={kpi.sub || null} placement="bottom" mouseEnterDelay={0.3}>
-              <div
-                className={`bg-white border shadow-sm d-flex align-items-center gap-2 px-3 ${styles.hoverUpMild}`}
-                style={{
-                  height: '32px',
-                  minWidth: 'max-content',
-                  flexShrink: 0,
-                  cursor: kpi.onClick ? 'pointer' : 'default',
-                  borderRadius: '6px',
-                  borderColor: 'var(--border-light)'
-                }}
-                onClick={kpi.onClick}
-              >
-                {/* Status Dot */}
-                <div
-                  style={{
-                    width: '6px',
-                    height: '6px',
-                    borderRadius: '50%',
-                    backgroundColor: kpi.color,
-                    flexShrink: 0
-                  }}
-                />
+        <AsinSummary kpis={kpis} open={showDashboard} onToggle={() => setShowDashboard(value => !value)} />
 
-                {/* Label */}
-                <span className="text-uppercase fw-bold" style={{ fontSize: '10px', letterSpacing: '0.03em', color: kpi.color, whiteSpace: 'nowrap' }}>
-                  {kpi.label}
-                </span>
-
-                {/* Value */}
-                <span className="fw-bolder ms-1" style={{ fontSize: 'var(--font-size-xs)', color: '#09090b' }}>
-                  {kpi.value}
-                </span>
-
-                {/* Inline sub hint */}
-                {kpi.sub && (
-                  <span style={{ fontSize: '9px', color: 'var(--text-muted)', whiteSpace: 'nowrap', marginLeft: '2px' }}>
-                    ({kpi.sub})
-                  </span>
-                )}
-              </div>
-            </Tooltip>
-          ))}
-        </div>
-      </div>
-
-      {/* Repair Progress simplified */}
-      {repairStatus && (
-        <div className="mt-2 py-1 px-3 bg-amber-50 border border-amber-100 rounded-2 d-flex align-items-center gap-3">
-          <span className="icon-[svg-spinners--eclipse] text-amber-500" style={{ fontSize: 12 }} aria-hidden="true" />
-          <span className="smallest text-amber-900 fw-bold text-uppercase tracking-wider" style={{ fontSize: '9px' }}>Data Repair</span>
-          <div className="flex-grow-1" style={{ height: '4px', background: '#fef3c7', borderRadius: '2px', overflow: 'hidden' }}>
-            <div style={{ height: '100%', background: 'var(--text-warning)', width: `${repairStatus.percentage}%`, transition: 'width 0.4s ease' }} />
+        {repairStatus && (
+          <div className="asin-repair-status" role="status" aria-live="polite">
+            <span className="icon-[svg-spinners--eclipse] asin-repair-status__spinner" aria-hidden="true" />
+            <span className="asin-repair-status__label">Data repair</span>
+            <div className="asin-repair-status__track" aria-hidden="true">
+              <div className="asin-repair-status__progress" style={{ width: `${repairStatus.percentage}%` }} />
+            </div>
+            <span className="asin-repair-status__count">{repairStatus.processed}/{repairStatus.total}</span>
           </div>
-          <span className="smallest text-amber-600 fw-bold" style={{ fontSize: '9px' }}>{repairStatus.processed}/{repairStatus.total}</span>
-        </div>
-      )}
+        )}
 
-      <div className="page-content flex-grow-1 d-flex flex-column overflow-hidden px-3 pb-3" style={{ minHeight: 0 }}>
         {/* Alerts & Errors row */}
         {error && (
           <div className="alert alert-danger border-0 shadow-sm rounded-3 py-2 px-3 mb-3 d-flex align-items-center gap-2" role="alert">
@@ -1891,16 +1906,6 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                 <span className="bg-light border text-secondary px-1.5 rounded-pill fw-semibold" style={{ fontSize: '10px', lineHeight: '18px' }}>
                   {(viewMode === "parent" ? parentPagination.total : pagination.total).toLocaleString()}
                 </span>
-                <button
-                  type="button"
-                  className={`${styles.collapseToggle} btn btn-ghost p-0 ms-1 rounded-circle text-secondary d-flex align-items-center justify-content-center`}
-                  onClick={() => setShowDashboard(!showDashboard)}
-                  aria-label={showDashboard ? 'Collapse Overview' : 'Expand Overview'}
-                  aria-expanded={showDashboard}
-                  title={showDashboard ? 'Collapse Overview' : 'Expand Overview'}
-                >
-                  {showDashboard ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-                </button>
               </span>
 
               {/* MARKETPLACE SWITCHER */}
@@ -2343,6 +2348,17 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
           )}
 
 
+          <div className="asin-table-guidance" role="note">
+            <span className="asin-table-guidance__primary">
+              <Table size={14} aria-hidden="true" />
+              Identity and actions stay pinned while metrics scroll horizontally.
+            </span>
+            <span className="asin-table-guidance__meta">
+              <Activity size={13} aria-hidden="true" />
+              Collapsed trend groups show the latest available value ({latestTrendDateLabel}); expand them for history.
+            </span>
+          </div>
+
           {/* Scrollable Table Container */}
           <div className={`asin-grid-scroll asin-grid-scroll--${rowDensity}`}>
             <table className="asin-grid" style={{ width: 'max-content', minWidth: '100%', tableLayout: 'fixed' }}>
@@ -2418,6 +2434,8 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                           onClick={(e) => { e.stopPropagation(); setOrdersExpanded(!ordersExpanded); }}
                           className="asin-grid__group-toggle btn btn-sm p-0 d-inline-flex align-items-center justify-content-center ms-1"
 
+                          aria-expanded={ordersExpanded}
+                          aria-label={ordersExpanded ? "Collapse monthly orders" : "Expand monthly orders"}
                           title={ordersExpanded ? "Collapse to Total" : "Expand to Monthly Orders"}
                         >
                           {ordersExpanded ? <ChevronLeft size={13} /> : <ChevronRight size={13} />}
@@ -2461,6 +2479,8 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                           onClick={(e) => { e.stopPropagation(); setPriceTrendExpanded(!priceTrendExpanded); }}
                           className="asin-grid__group-toggle btn btn-sm p-0 d-inline-flex align-items-center justify-content-center"
 
+                          aria-expanded={priceTrendExpanded}
+                          aria-label={priceTrendExpanded ? "Collapse price history" : "Expand price history"}
                           title={priceTrendExpanded ? "Collapse to Latest" : "Expand to 7 Days"}
                         >
                           {priceTrendExpanded ? <ChevronLeft size={13} /> : <ChevronRight size={13} />}
@@ -2485,6 +2505,8 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                           onClick={(e) => { e.stopPropagation(); setBsrTrendExpanded(!bsrTrendExpanded); }}
                           className="asin-grid__group-toggle btn btn-sm p-0 d-inline-flex align-items-center justify-content-center"
 
+                          aria-expanded={bsrTrendExpanded}
+                          aria-label={bsrTrendExpanded ? "Collapse BSR history" : "Expand BSR history"}
                           title={bsrTrendExpanded ? "Collapse to Latest" : "Expand to 7 Days"}
                         >
                           {bsrTrendExpanded ? <ChevronLeft size={13} /> : <ChevronRight size={13} />}
@@ -2519,6 +2541,8 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                           onClick={(e) => { e.stopPropagation(); setRatingTrendExpanded(!ratingTrendExpanded); }}
                           className="asin-grid__group-toggle btn btn-sm p-0 d-inline-flex align-items-center justify-content-center"
 
+                          aria-expanded={ratingTrendExpanded}
+                          aria-label={ratingTrendExpanded ? "Collapse rating history" : "Expand rating history"}
                           title={ratingTrendExpanded ? "Collapse to Latest" : "Expand to 7 Days"}
                         >
                           {ratingTrendExpanded ? <ChevronLeft size={13} /> : <ChevronRight size={13} />}
@@ -2536,6 +2560,8 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                           onClick={(e) => { e.stopPropagation(); setReviewTrendExpanded(!reviewTrendExpanded); }}
                           className="asin-grid__group-toggle btn btn-sm p-0 d-inline-flex align-items-center justify-content-center"
 
+                          aria-expanded={reviewTrendExpanded}
+                          aria-label={reviewTrendExpanded ? "Collapse review history" : "Expand review history"}
                           title={reviewTrendExpanded ? "Collapse to Latest" : "Expand to 7 Days"}
                         >
                           {reviewTrendExpanded ? <ChevronLeft size={13} /> : <ChevronRight size={13} />}
@@ -2564,6 +2590,8 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                           onClick={(e) => { e.stopPropagation(); setImageTrendExpanded(!imageTrendExpanded); }}
                           className="asin-grid__group-toggle btn btn-sm p-0 d-inline-flex align-items-center justify-content-center"
 
+                          aria-expanded={imageTrendExpanded}
+                          aria-label={imageTrendExpanded ? "Collapse image history" : "Expand image history"}
                           title={imageTrendExpanded ? "Collapse to Latest" : "Expand to 7 Days"}
                         >
                           {imageTrendExpanded ? <ChevronLeft size={13} /> : <ChevronRight size={13} />}
@@ -2786,12 +2814,16 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
               <tbody>
                 {filteredAsins.length === 0 ? (
                   <tr>
-                      <td colSpan={56} style={{ padding: '60px 0' }}>
+                      <td colSpan={visibleTableColumnCount} style={{ padding: '60px 0' }}>
                       <EmptyState
                         icon={Package}
-                        title="No ASINs Found"
-                        description="There are no ASINs matching the current filters or seller selection."
-                        action={hasPermission('asinmanager_manage') ? { label: 'Add ASINs', onClick: () => setShowAddModal(true) } : null}
+                        title={appliedFilterCount > 0 || appliedSearchQuery ? 'No matching ASINs' : 'No ASINs in this scope'}
+                        description={appliedFilterCount > 0 || appliedSearchQuery
+                          ? 'Try clearing a filter or broadening the search to see more catalog records.'
+                          : 'There are no catalog records for the current seller and marketplace scope.'}
+                        action={appliedFilterCount > 0 || appliedSearchQuery
+                          ? { label: 'Clear filters', onClick: resetAllFilters }
+                          : hasPermission('asinmanager_manage') ? { label: 'Add ASINs', onClick: () => setShowAddModal(true) } : null}
                       />
                     </td>
                   </tr>
@@ -3756,6 +3788,8 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                             <Button
                               type="text"
                               size="small"
+                              aria-label={`Actions for ${asin.asinCode || 'this row'}`}
+                              title={`Actions for ${asin.asinCode || 'this row'}`}
                               icon={<MoreHorizontal size={16} color="var(--text-muted)" />}
                               className="hover-bg-zinc-100 rounded-circle"
                               style={{ width: 28, height: 28, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
