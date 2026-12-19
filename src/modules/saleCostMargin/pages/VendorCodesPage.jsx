@@ -169,12 +169,15 @@ export function VendorCodesPage() {
         codeType: first.codeType,
         warehouseCode: first.warehouseCode,
       });
+      if (selectedSeller) {
+        form.setFieldsValue({ vendorName: selectedSeller.name });
+      }
     }
-  }, [editing, sellerCodeOptions, form]);
+  }, [editing, sellerCodeOptions, form, selectedSeller]);
 
   const onSellerChange = sellerId => {
     setSelectedSellerId(sellerId);
-    form.setFieldsValue({ vendorCode: '', codeType: '', warehouseCode: '' });
+    form.setFieldsValue({ vendorCode: '', codeType: '', warehouseCode: '', vendorName: '' });
     if (sellerCodeOptions.length > 0) {
       const first = sellerCodeOptions[0];
       form.setFieldsValue({
@@ -182,6 +185,10 @@ export function VendorCodesPage() {
         codeType: first.codeType,
         warehouseCode: first.warehouseCode,
       });
+    }
+    const seller = sellers.data?.find(s => s.id === sellerId);
+    if (seller) {
+      form.setFieldsValue({ vendorName: seller.name });
     }
   };
 
@@ -346,7 +353,11 @@ export function VendorCodesPage() {
               </Form.Item>
             </>
           )}
-          <Form.Item name="vendorName" label="Vendor name"><Input maxLength={255} /></Form.Item>
+          {selectedSeller && (
+            <Form.Item name="vendorName" label="Vendor name" valuePropName="value">
+              <Input disabled value={selectedSeller.name} style={{ backgroundColor: '#f5f5f5' }} />
+            </Form.Item>
+          )}
           <Form.Item name="warehouseCode" label="Warehouse code" rules={[{ max: 255 }]}>
             <Input placeholder="Optional, e.g. WH1" />
           </Form.Item>

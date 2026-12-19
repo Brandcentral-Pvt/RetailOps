@@ -187,13 +187,12 @@ test('a vendor code is registered with its PO/DF type', async ({ page }) => {
   await page.getByTitle('Codes Seller (SELLER-1)').click();
   await dialog.getByLabel('Seller code').click();
   await page.getByTitle('DF: SELDF').click();
-  await dialog.getByLabel('Vendor name').fill('SELDF Vendor');
   await dialog.getByRole('button', { name: 'Create' }).click();
 
   await expect(dialog).toBeHidden();
   const created = state.requests.find(r => r.api === '/vendor-codes' && r.method === 'POST');
-  expect(JSON.parse(created.body)).toMatchObject({ vendorCode: 'SELDF', codeType: 'DF', vendorName: 'SELDF Vendor' });
-  await expect(page.getByRole('row', { name: /SELDF/ })).toContainText('SELDF Vendor');
+  expect(JSON.parse(created.body)).toMatchObject({ vendorCode: 'SELDF', codeType: 'DF', vendorName: 'Codes Seller' });
+  await expect(page.getByRole('row', { name: /SELDF/ })).toContainText('Codes Seller');
   expect(state.pageErrors).toEqual([]);
 });
 
