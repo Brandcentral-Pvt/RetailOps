@@ -1,77 +1,34 @@
-export const SALE_COST_SHEET_COLUMNS = {
-  // Core identifiers
-  MASTER_SKU: 'Master SKU',
-  ASIN_NUMBER: 'ASIN Number',
-  MRP_PRICE: 'MRP Price',
-  CHANNEL_PRICE: 'Channel Price',
+export const CODE_TYPES = { PO: 'PO', DF: 'DF' };
 
-  // Purchase side
-  PURCHASE_MARGIN_PERCENT: 'Purchase Margin %',
-  PURCHASE_COST: 'Purchase Cost',
-  PURCHASE_TAX_PERCENT: 'Purchase Tax %',
-  PURCHASE_TAX_AMOUNT: 'Purchase Tax Amount',
-  PURCHASE_LANDED_COST: 'Purchase Landed Cost',
-
-  // Sale side
-  SALE_MARGIN_PERCENT: 'Sale Margin %',
-  SALE_COST: 'Sale Cost',
-  SALE_TAX_PERCENT: 'Sale Tax %',
-  SALE_TAX_AMOUNT: 'Sale Tax Amount',
-  SALE_LANDED_COST: 'Sale Landed Cost',
-};
-
-export const SALE_COST_SHEET_REQUIRED_COLUMNS = [
-  'Master SKU',
-  'ASIN Number',
+export const CODE_TYPE_OPTIONS = [
+  { label: 'PO (Purchase Order)', value: CODE_TYPES.PO },
+  { label: 'DF (Direct Fulfilment)', value: CODE_TYPES.DF },
 ];
 
-export const PO_DF_COST_SHEET_COLUMNS = {
-  VENDOR: 'Vendor',
-  ASIN: 'ASIN',
-  EAN_UPC: 'EAN/UPC',
-  MODEL_NUMBER: 'Model #',
-  COST: 'Cost',
-  PROPOSED_EFFECTIVE_DATE: 'Proposed Effective Date',
-};
-
-export const PO_DF_COST_SHEET_REQUIRED_COLUMNS = [
-  'Vendor',
-  'ASIN',
-  'Cost',
+/** How a PO/DF upload decides the type of each row. */
+export const UPLOAD_CODE_TYPE_OPTIONS = [
+  { label: 'Detect from vendor code', value: 'AUTO' },
+  { label: 'This file is PO cost', value: CODE_TYPES.PO },
+  { label: 'This file is DF cost', value: CODE_TYPES.DF },
 ];
 
-export const CODE_TYPES = {
-  PO: 'PO',
-  DF: 'DF',
+export const CODE_TYPE_COLORS = { PO: 'blue', DF: 'purple' };
+
+export const PERMISSIONS = {
+  SALE_COST_VIEW: 'sale_cost_margin_view',
+  SALE_COST_IMPORT: 'sale_cost_margin_import',
+  SALE_COST_EXPORT: 'sale_cost_margin_export',
+  SALE_COST_DELETE: 'sale_cost_margin_delete',
+  MANAGE_MASTER_SKU: 'sale_cost_margin_manage_master_sku',
+  PO_DF_VIEW: 'po_df_cost_view',
+  PO_DF_IMPORT: 'po_df_cost_import',
+  PO_DF_EXPORT: 'po_df_cost_export',
+  PO_DF_DELETE: 'po_df_cost_delete',
+  MANAGE_VENDOR_CODES: 'po_df_cost_manage_vendor_codes',
+  ANALYTICS_VIEW: 'sale_cost_analytics_view',
 };
 
-export const VENDOR_CODE_TYPES = ['PO', 'DF'];
-
-export const UPLOAD_STATUS = {
-  PENDING: 'pending',
-  PROCESSING: 'processing',
-  COMPLETED: 'completed',
-  FAILED: 'failed',
-};
-
-export const SALE_COST_UPLOAD_TYPES = {
-  SALE_COST: 'sale_cost',
-  PO_DF_COST: 'po_df_cost',
-};
-
-export const PAGE_SIZES = [25, 50, 100, 200];
-export const DEFAULT_PAGE_SIZE = 50;
-
-export const SORT_ORDERS = {
-  ASC: 'asc',
-  DESC: 'desc',
-};
-
-export const MARGIN_THRESHOLDS = {
-  LOW: 10,
-  MEDIUM: 25,
-  HIGH: 40,
-};
+export const MODULE_PATH = '/sale-cost-margin';
 
 export const TABS = {
   MASTER_SKU: 'master-sku',
@@ -82,19 +39,39 @@ export const TABS = {
 };
 
 export const TABS_CONFIG = [
-  { key: TABS.MASTER_SKU, label: 'Master SKU', icon: 'Package2' },
-  { key: TABS.VENDOR_CODES, label: 'Vendor Codes', icon: 'Key' },
-  { key: TABS.SALE_COST, label: 'Sale Cost', icon: 'DollarSign' },
-  { key: TABS.PO_DF_COST, label: 'PO/DF Cost', icon: 'Truck' },
-  { key: TABS.ANALYTICS, label: 'Analytics', icon: 'BarChart3' },
+  { key: TABS.MASTER_SKU, label: 'Master SKU' },
+  { key: TABS.VENDOR_CODES, label: 'Vendor Codes' },
+  { key: TABS.SALE_COST, label: 'Sale Cost' },
+  { key: TABS.PO_DF_COST, label: 'PO/DF Cost' },
+  { key: TABS.ANALYTICS, label: 'Analytics' },
 ];
 
-export const EXPORT_FORMATS = [
-  { value: 'xlsx', label: 'Excel (.xlsx)' },
-  { value: 'csv', label: 'CSV (.csv)' },
-];
+export const PAGE_SIZE_OPTIONS = [25, 50, 100, 200];
+export const DEFAULT_PAGE_SIZE = 50;
 
-export const DATE_FORMAT = 'YYYY-MM-DD';
-export const DATETIME_FORMAT = 'YYYY-MM-DD HH:mm:ss';
+/** Column headers the importers recognise, shown in the upload dialogs. */
+export const SALE_COST_SHEET_COLUMNS = {
+  required: ['Master SKU', 'Item Name'],
+  optional: [
+    'ASIN Number', 'Seller Name', 'SKU Number', 'Category', 'Brand', 'Type', 'HSN Number', 'MRP Price', 'Channel Price',
+    'Purchase Margin(%)', 'Purchase Cost', 'Purchase Tax(%)', 'Purchase Tax Amt', 'Final Purchase Cost',
+    'Sale Margin(%)', 'Sale Cost', 'Sale Tax(%)', 'Sale Tax Amt', 'Final Sale Cost',
+  ],
+};
 
-export const PREVIEW_ROW_LIMIT = 100;
+export const PO_DF_COST_SHEET_COLUMNS = {
+  required: ['Vendor', 'ASIN', 'Cost'],
+  optional: [
+    'EAN/UPC', 'Model #', 'Product Description', 'Replenishment Status', 'Proposed Effective Date (dd/MM/yyyy)',
+    'Current Cost', 'Current Cost Currency', 'Cost Currency',
+  ],
+};
+
+export const VENDOR_CODE_SHEET_COLUMNS = {
+  required: ['Vendor Code', 'Code Type'],
+  optional: ['Vendor Name'],
+};
+
+export const BATCH_STATUS_COLORS = {
+  PREVIEW: 'default', PROCESSING: 'processing', COMPLETED: 'success', PARTIAL: 'warning', FAILED: 'error',
+};

@@ -129,4 +129,5 @@ async function createTableIfMissing(pool, { name, columns, indexes = [] }) {
 
 module.exports = {
   sql, tableExists, indexExists, columnExists, columnTypeDdl, createTableIfMissing,
+  addColumn: async (pool, table, column, ddl) => pool.request().query(`ALTER TABLE dbo.${table} ADD ${column} ${ddl}`),
 };

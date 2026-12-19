@@ -262,14 +262,14 @@ function AppRoutes() {
                   <Route path="/webhooks" element={<ProtectedRoute routePath="/webhooks"><WebhookSettingsPage /></ProtectedRoute>} />
 
                   {/* Sale Cost Margin Module */}
-                  <Route element={<ProtectedRoute routePath="/sale-cost-margin"><SaleCostMarginModuleLayout /></ProtectedRoute>}>
-                    <Route path="/sale-cost-margin" element={<Navigate to="/sale-cost-margin/master-sku" replace />} />
-                    <Route path="/sale-cost-margin/master-sku" element={<ProtectedRoute routePath="/sale-cost-margin/master-sku"><SaleCostMarginModuleLayout /></ProtectedRoute>} />
-                    <Route path="/sale-cost-margin/vendor-codes" element={<ProtectedRoute routePath="/sale-cost-margin/vendor-codes"><SaleCostMarginModuleLayout /></ProtectedRoute>} />
-                    <Route path="/sale-cost-margin/sale-cost" element={<ProtectedRoute routePath="/sale-cost-margin/sale-cost"><SaleCostMarginModuleLayout /></ProtectedRoute>} />
-                    <Route path="/sale-cost-margin/po-df-cost" element={<ProtectedRoute routePath="/sale-cost-margin/po-df-cost"><SaleCostMarginModuleLayout /></ProtectedRoute>} />
-                    <Route path="/sale-cost-margin/analytics" element={<ProtectedRoute routePath="/sale-cost-margin/analytics"><SaleCostMarginModuleLayout /></ProtectedRoute>} />
-                  </Route>
+                  {/* The bare path opens the first tab the user may see; each tab is its own guarded route. */}
+                  <Route path="/sale-cost-margin" element={<ProtectedRoute routePath="/sale-cost-margin"><SaleCostMarginModuleLayout /></ProtectedRoute>} />
+                  <Route path="/sale-cost-margin/master-sku" element={<ProtectedRoute routePath="/sale-cost-margin/master-sku"><SaleCostMarginModuleLayout tab="master-sku" /></ProtectedRoute>} />
+                  <Route path="/sale-cost-margin/vendor-codes" element={<ProtectedRoute routePath="/sale-cost-margin/vendor-codes"><SaleCostMarginModuleLayout tab="vendor-codes" /></ProtectedRoute>} />
+                  <Route path="/sale-cost-margin/sale-cost" element={<ProtectedRoute routePath="/sale-cost-margin/sale-cost"><SaleCostMarginModuleLayout tab="sale-cost" /></ProtectedRoute>} />
+                  <Route path="/sale-cost-margin/po-df-cost" element={<ProtectedRoute routePath="/sale-cost-margin/po-df-cost"><SaleCostMarginModuleLayout tab="po-df-cost" /></ProtectedRoute>} />
+                  <Route path="/sale-cost-margin/analytics" element={<ProtectedRoute routePath="/sale-cost-margin/analytics"><SaleCostMarginModuleLayout tab="analytics" /></ProtectedRoute>} />
+
 
                   <Route path="/profile" element={<ProfilePage />} />
                   <Route path="/profile/:id" element={<ProfilePage />} />

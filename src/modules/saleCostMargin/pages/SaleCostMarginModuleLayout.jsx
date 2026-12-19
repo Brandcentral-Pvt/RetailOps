@@ -1,71 +1,50 @@
-import React, { useState, useCallback } from 'react';
-import { Tabs, Spin } from 'antd';
-import {
-  ProductOutlined, KeyOutlined, DollarCircleOutlined, TruckOutlined, BarChartOutlined,
-} from '@ant-design/icons';
+import React from 'react';
+import { Navigate, useNavigate } from 'react-router-dom';
+import { Tabs } from 'antd';
+import { BarChartOutlined, DollarCircleOutlined, KeyOutlined, ProductOutlined, TruckOutlined } from '@ant-design/icons';
+import { useAuth } from '../../../contexts/AuthContext';
+import { canAccessRoute } from '../../../navigation/navigationRegistry.mjs';
 import { MasterSkuPage } from './MasterSkuPage';
 import { VendorCodesPage } from './VendorCodesPage';
 import { SaleCostPage } from './SaleCostPage';
 import { PoDfCostPage } from './PoDfCostPage';
 import { AnalyticsPage } from './AnalyticsPage';
-import { TABS, TABS_CONFIG } from '../constants';
+import { MODULE_PATH, TABS, TABS_CONFIG } from '../constants';
 import styles from './SaleCostMarginPages.module.css';
 
-const { TabPane } = Tabs;
-
-// Icon components mapping
-const iconMap = {
-  Package2: ProductOutlined,
-  Key: KeyOutlined,
-  DollarSign: DollarCircleOutlined,
-  Truck: TruckOutlined,
-  BarChart3: BarChartOutlined,
+const TAB_VIEW = {
+  [TABS.MASTER_SKU]: { icon: <ProductOutlined />, page: <MasterSkuPage /> },
+  [TABS.VENDOR_CODES]: { icon: <KeyOutlined />, page: <VendorCodesPage /> },
+  [TABS.SALE_COST]: { icon: <DollarCircleOutlined />, page: <SaleCostPage /> },
+  [TABS.PO_DF_COST]: { icon: <TruckOutlined />, page: <PoDfCostPage /> },
+  [TABS.ANALYTICS]: { icon: <BarChartOutlined />, page: <AnalyticsPage /> },
 };
 
-export function SaleCostMarginModuleLayout() {
-  const [activeTab, setActiveTab] = useState(TABS.MASTER_SKU);
+/**
+ * Module shell. Each tab has its own route (/sale-cost-margin/<tab>), which
+ * passes `tab`; only the tabs the user's permissions allow are offered.
+ */
+export function SaleCostMarginModuleLayout({ tab }) {
+  const navigate = useNavigate();
+  const { user } = useAuth();
 
-  const handleTabChange = useCallback((key) => {
-    setActiveTab(key);
-  }, []);
+  const allowedTabs = TABS_CONFIG.filter(item => canAccessRoute(user, `${MODULE_PATH}/${item.key}`));
+  if (allowedTabs.length === 0) return <Navigate to="/unauthorized" replace />;
+  if (!allowedTabs.some(item => item.key === tab)) return <Navigate to={`${MODULE_PATH}/${allowedTabs[0].key}`} replace />;
 
   return (
     <div className={styles.moduleLayout}>
       <Tabs
-        activeKey={activeTab}
-        onChange={handleTabChange}
-        type="card"
-        items={TABS_CONFIG.map(tab => {
-          const IconComponent = iconMap[tab.icon];
-          return {
-            key: tab.key,
-            label: (
-              <span>
-                {IconComponent ? <IconComponent style={{ marginRight: 8 }} /> : null}
-                {tab.label}
-              </span>
-            ),
-            children: null, // Content rendered below based on activeTab
-          };
-        })}
-        className={styles.tabs}
-      >
-        <TabPane tab="" key={TABS.MASTER_SKU} className={styles.tabPane}>
-          <MasterSkuPage />
-        </TabPane>
-        <TabPane tab="" key={TABS.VENDOR_CODES} className={styles.tabPane}>
-          <VendorCodesPage />
-        </TabPane>
-        <TabPane tab="" key={TABS.SALE_COST} className={styles.tabPane}>
-          <SaleCostPage />
-        </TabPane>
-        <TabPane tab="" key={TABS.PO_DF_COST} className={styles.tabPane}>
-          <PoDfCostPage />
-        </TabPane>
-        <TabPane tab="" key={TABS.ANALYTICS} className={styles.tabPane}>
-          <AnalyticsPage />
-        </TabPane>
-      </Tabs>
+        activeKey={tab}
+        onChange={key => navigate(`${MODULE_PATH}/${key}`)}
+        destroyOnHidden
+        items={allowedTabs.map(item => ({
+          key: item.key,
+          label: item.label,
+          icon: TAB_VIEW[item.key].icon,
+          children: TAB_VIEW[item.key].page,
+        }))}
+      />
     </div>
   );
 }

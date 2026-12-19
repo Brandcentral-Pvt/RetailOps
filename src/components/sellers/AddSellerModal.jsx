@@ -40,6 +40,9 @@ function SellerForm({ onClose, onSave, isGlobalUser, initialData }) {
     email: initialData?.email || '',
     marketplace: normaliseMarket(initialData?.marketplace) || marketplaceOptions[0]?.value,
     sellerId: initialData?.sellerId || '',
+    poCode: initialData?.poCode || '',
+    dfCode: initialData?.dfCode || '',
+    warehouseCode: initialData?.warehouseCode || '',
     isActive: initialData ? initialData.status === 'Active' : true,
     assignedUserIds: initialManagers.map(managerId).filter(Boolean),
   };
@@ -76,15 +79,17 @@ function SellerForm({ onClose, onSave, isGlobalUser, initialData }) {
     return ()=>controller.abort();
   },[canSetTaskOwner,initialData?._id,routingAttempt]);
 
+  const taskRouteOptions = taskRoutes.options;
+  const currentTaskRoute = taskRoutes.current;
   const taskRouteChoices = useMemo(()=>{
-    const mapped = taskRoutes.options.map(pair=>({
+    const mapped = taskRouteOptions.map(pair=>({
       value:routeKey(pair),
       label:`${pair.assigneeName?.trim()||pair.assigneeId} · Supervisor: ${pair.reviewerName?.trim()||pair.reviewerId}`,
     }));
-    if(taskRoutes.current&&!mapped.some(item=>item.value===routeKey(taskRoutes.current)))
-      mapped.unshift({value:routeKey(taskRoutes.current),label:'Previous owner or supervisor mapping is no longer valid',disabled:true});
+    if(currentTaskRoute&&!mapped.some(item=>item.value===routeKey(currentTaskRoute)))
+      mapped.unshift({value:routeKey(currentTaskRoute),label:'Previous owner or supervisor mapping is no longer valid',disabled:true});
     return mapped;
-  },[taskRoutes]);
+  },[taskRouteOptions,currentTaskRoute]);
   const managerOptions = useMemo(() => {
     const choices = new Map(options.managers.map(manager => [managerId(manager), { value: managerId(manager), label: managerName(manager) }]));
     for (const manager of initialData?.managers || []) {
@@ -120,6 +125,9 @@ function SellerForm({ onClose, onSave, isGlobalUser, initialData }) {
         name: values.name.trim(),
         email: values.email?.trim() || '',
         status: values.isActive ? 'Active' : 'Paused',
+        poCode: values.poCode?.trim() || '',
+        dfCode: values.dfCode?.trim() || '',
+        warehouseCode: values.warehouseCode?.trim() || '',
       };
       if (!isEdit) {
         payload.marketplace = values.marketplace;
@@ -173,6 +181,21 @@ function SellerForm({ onClose, onSave, isGlobalUser, initialData }) {
               </Form.Item>
             </div>
             {isEdit && <p className={styles.fieldHint}>Marketplace and seller ID identify this storefront and cannot be changed here.</p>}
+          </section>
+          <section className={styles.formSection} aria-labelledby="seller-codes-heading">
+            <h3 id="seller-codes-heading">Vendor / warehouse codes</h3>
+            <p className={styles.fieldHint}>Optional codes used by the Sale Cost Margin module to identify this seller's PO/DF and warehouse rows.</p>
+            <div className={styles.fieldGrid}>
+              <Form.Item name="poCode" label="PO code">
+                <Input maxLength={100} placeholder="e.g. S61YH" autoComplete="off" />
+              </Form.Item>
+              <Form.Item name="dfCode" label="DF code">
+                <Input maxLength={100} placeholder="e.g. 6S822" autoComplete="off" />
+              </Form.Item>
+            </div>
+            <Form.Item name="warehouseCode" label="Warehouse code(s)">
+              <Input maxLength={255} placeholder="e.g. GGN1, DEL2" autoComplete="off" />
+            </Form.Item>
           </section>
           <section className={styles.formSection} aria-labelledby="seller-ownership-heading">
             <h3 id="seller-ownership-heading">Contact and ownership</h3>

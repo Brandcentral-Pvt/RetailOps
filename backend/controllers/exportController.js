@@ -671,10 +671,10 @@ async function processExportJob(downloadId, params, userId) {
             let fromClause = 'FROM Asins a LEFT JOIN Sellers s ON a.SellerId = s.Id';
             if (fields.includes('totalOrders')) {
                 fromClause += ` LEFT JOIN (
-                    SELECT SellerId, Asin, SUM(ISNULL(Orders, 0) + ISNULL(OrganicOrders, 0)) as totalOrders
+                    SELECT Asin, SUM(ISNULL(Orders, 0) + ISNULL(OrganicOrders, 0)) as totalOrders
                     FROM AdsPerformance
-                    GROUP BY SellerId, Asin
-                ) op ON a.AsinCode = op.Asin AND a.SellerId = op.SellerId`;
+                    GROUP BY Asin
+                ) op ON a.AsinCode = op.Asin`;
             }
 
             // Map headers

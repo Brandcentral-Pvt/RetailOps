@@ -1,18 +1,21 @@
 import { isDashboardGlobal } from '../utils/dashboardScope.mjs';
 import { buyBoxOwnershipLabel, featuredOffer } from '../utils/buyBoxPresentation.mjs';
-import { Spinner, LoadingIndicator } from "@/components/Spinner";
+import { LoadingIndicator } from "@/components/Spinner";
 import React, { useState, useEffect, useMemo, useCallback, Suspense, lazy, useRef } from 'react';
-import { Drawer, Button, Input, Select, Space, Typography, Badge, Segmented, Tooltip, Dropdown, Menu, Modal, Form, Tag, message } from 'antd';
+import { Button, Input, Select, Typography, Tooltip, Dropdown, Modal, Form, message } from 'antd';
 const { Text, Title } = Typography;
 const TablePagination = lazy(() => import('@mui/material/TablePagination'));
 import styles from './AsinManager.module.css';
 import KPICard from '../components/KPICard';
 import ProgressBar from '../components/common/ProgressBar';
-import EmptyState from '../components/common/EmptyState';
-import { LoadError } from '../components/LoadError';
-import { AsinManagerSkeleton } from '../components/ui/PageSkeletons';
-import { db } from '../services/db';
-import { asinApi, marketSyncApi, scraperApi, sellerApi, taskApi } from '../services/api';
+import AsinManagerSkeleton from '../components/asins/AsinManagerSkeleton';
+import AsinErrorState from '../components/asins/AsinErrorState';
+import AsinEmptyState from '../components/asins/AsinEmptyState';
+import AsinOperationStatus from '../components/asins/AsinOperationStatus';
+import AsinFilterDrawer from '../components/asins/AsinFilterDrawer';
+import AsinSelectionBar from '../components/asins/AsinSelectionBar';
+import AsinTableToolbar from '../components/asins/AsinTableToolbar';
+import { asinApi, marketSyncApi, scraperApi, sellerApi } from '../services/api';
 import { useNavigate } from 'react-router-dom';
 import { admitAsinLiveSync, admitAsinScrape, describeGlobalScrape, describeScrapeReceipt, retainUnconfirmedSelection } from '../components/asins/asinSyncAdmission.mjs';
 import InfiniteScrollSelect from '../components/common/InfiniteScrollSelect';
@@ -21,48 +24,30 @@ import {
   Package,
   Activity,
   Trophy,
-  AlertTriangle,
-  Zap,
   TrendingUp,
-  BarChart2,
   Star,
-  Plus,
   PlusCircle,
   Table,
   ChevronDown,
   ChevronUp,
-  Download,
   RefreshCw,
-  Search,
-  Scan,
   IndianRupee,
   ChevronRight,
-  ChevronsUp,
   ChevronLeft,
-  TrendingDown,
   Trash2,
   Sparkles,
   Image,
   Eye,
-  ListChecks,
-  FileUp,
-  LayoutGrid,
-  AlertCircle,
-  Clock,
   ExternalLink,
   Video,
   PlayCircle,
   PauseCircle,
   Award,
   Filter,
-  Tag as TagIcon,
-  SlidersHorizontal,
   Megaphone,
-  MoreVertical,
   MoreHorizontal,
   Edit3,
-  Upload,
-  Rows3
+  Upload
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useRefresh } from '../contexts/RefreshContext';
@@ -80,8 +65,10 @@ import TagsCell from '../components/asins/TagsCell';
 import BulkTagsModal from '../components/asins/BulkTagsModal';
 import TrendBadge from '../components/asins/TrendBadge';
 import { useColumnVisibility } from '../hooks/useColumnVisibility';
-import ColumnVisibilityPanel from '../components/asins/ColumnVisibilityPanel';
-import AppliedFilterBadges from '../components/asins/AppliedFilterBadges';
+import AsinWorkspaceHeader from '../components/asins/AsinWorkspaceHeader';
+import AsinSummary from '../components/asins/AsinSummary';
+import AsinScopeSummary from '../components/asins/AsinScopeSummary';
+import AsinTriageBar from '../components/asins/AsinTriageBar';
 import { useAsinData } from '../hooks/useAsinData';
 import { useParentChildren } from '../hooks/useParentChildren';
 import {
@@ -115,20 +102,17 @@ function isUnavailableStatus(asin) {
 
 const AsinManagerPage = () => {
   const navigate = useNavigate();
-    const { user, isAdmin, hasPermission } = useAuth();
+  const [renderTimestamp] = useState(() => Date.now());
+  const { user, isAdmin, hasPermission } = useAuth();
   const grants = user?.permissions || [];
   const canScrapeAll = hasPermission('scraping_manage') && isDashboardGlobal(user) && (grants.includes('*') || !grants.some(p => p.startsWith('marketplace_')));
   const canManageGlobalCatalog = hasPermission('asinmanager_manage') && isDashboardGlobal(user) && (grants.includes('*') || !grants.some(p => p.startsWith('marketplace_')));
-    const [showDashboard, setShowDashboard] = useState(true);
+    // Keep the catalog table as the primary surface; summary signals remain one click away.
+    const [showDashboard, setShowDashboard] = useState(false);
     const [newAsin, setNewAsin] = useState('');
     const [syncing, setSyncing] = useState(false);
     const [liveSyncing, setLiveSyncing] = useState(false);
     const [showAddModal, setShowAddModal] = useState(false);
-    const [showManualTaskModal, setShowManualTaskModal] = useState(false);
-    const [taskTitle, setTaskTitle] = useState('');
-    const [taskDescription, setTaskDescription] = useState('');
-    const [taskPriority, setTaskPriority] = useState('MEDIUM');
-    const [taskCategory, setTaskCategory] = useState('GENERAL_OPTIMIZATION');
 const [sortBy, setSortBy] = useState('lastLiveSyncAt');
   const [sortOrder, setSortOrder] = useState('desc');
   const [_scrapingIds, setScrapingIds] = useState(new Set());
@@ -151,9 +135,9 @@ const [sortBy, setSortBy] = useState('lastLiveSyncAt');
   const [rowDensity, setRowDensity] = useState(() => {
     try {
       const stored = localStorage.getItem('asin-table-density');
-      return DENSITY_ORDER.includes(stored) ? stored : 'comfortable';
+      return DENSITY_ORDER.includes(stored) ? stored : 'compact';
     } catch {
-      return 'comfortable';
+      return 'compact';
     }
   });
   const [selectedAsinForBsr, setSelectedAsinForBsr] = useState(null);
@@ -199,22 +183,21 @@ const [sortBy, setSortBy] = useState('lastLiveSyncAt');
       : accessibleMarketplaces),
     [accessibleMarketplaces]);
 
+  const permittedMarketplace = !canAccessAmazon && !canAccessMyntra && canAccessAjio
+    ? 'ajio'
+    : !canAccessAmazon && !canAccessAjio && canAccessMyntra
+      ? 'myntra'
+      : canAccessAmazon && !canAccessAjio && !canAccessMyntra
+        ? 'amazon.in'
+        : null;
+  const effectiveMarketplaceFilter = permittedMarketplace || marketplaceFilter;
+
   // The stored value can be stale (permissions changed, or a hand-edited
   // localStorage). Treat anything not offered here as unfiltered rather than
   // silently highlighting the wrong tab.
-  const activeMarketplace = accessibleMarketplaces.some(o => o.value === marketplaceFilter)
-    ? marketplaceFilter
+  const activeMarketplace = accessibleMarketplaces.some(o => o.value === effectiveMarketplaceFilter)
+    ? effectiveMarketplaceFilter
     : 'all';
-
-  useEffect(() => {
-    if (!canAccessAmazon && !canAccessMyntra && canAccessAjio && marketplaceFilter !== 'ajio') {
-      setMarketplaceFilter('ajio');
-    } else if (!canAccessAmazon && !canAccessAjio && canAccessMyntra && marketplaceFilter !== 'myntra') {
-      setMarketplaceFilter('myntra');
-    } else if (canAccessAmazon && !canAccessAjio && !canAccessMyntra && (marketplaceFilter === 'ajio' || marketplaceFilter === 'myntra' || marketplaceFilter === 'all')) {
-      setMarketplaceFilter('amazon.in');
-    }
-  }, [canAccessAmazon, canAccessAjio, canAccessMyntra, marketplaceFilter]);
 
 const [repairStatus, setRepairStatus] = useState(null);
     const [showExportModal, setShowExportModal] = useState(false);
@@ -225,20 +208,23 @@ const [repairStatus, setRepairStatus] = useState(null);
     visibleColumns,
     isVisible: baseIsVisible,
     updateVisibleColumns,
+    applyPreset,
+    activePreset,
+    columnPresets,
     allColumns,
     columnCategories
   } = useColumnVisibility();
 
   const isVisible = useCallback((key) => {
-    // Removed restriction for marketplaceFilter === 'ajio' to ensure parity with Amazon datatable.
+    // Removed restriction for effectiveMarketplaceFilter === 'ajio' to ensure parity with Amazon datatable.
 
     // For Amazon/General datatables: Show Deal Badge, but hide Discount Percentage as requested.
     // For Ajio: show the Discount % column since scraped discounts are core data there.
-    if (key === 'discountPercentage') return marketplaceFilter === 'ajio';
+    if (key === 'discountPercentage') return effectiveMarketplaceFilter === 'ajio';
     if (key === 'dealBadge') return true;
 
     return baseIsVisible(key);
-  }, [baseIsVisible, marketplaceFilter]);
+  }, [baseIsVisible, effectiveMarketplaceFilter]);
 
 const [showColumnPanel, setShowColumnPanel] = useState(false);
     const [showBulkTagsModal, setShowBulkTagsModal] = useState(false);
@@ -296,7 +282,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
     loadData, retry
   } = useAsinData({
     selectedSeller,
-    marketplaceFilter,
+    marketplaceFilter: effectiveMarketplaceFilter,
     appliedSearchQuery,
     appliedFilters,
     sortBy,
@@ -328,6 +314,12 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
     if (!historyStructure) return 0;
     // Since we now always show exactly the entries in historyStructure (7 days)
     return historyStructure.reduce((sum, w) => sum + w.dates.length, 0);
+  }, [historyStructure]);
+
+  const latestTrendDateLabel = useMemo(() => {
+    const lastWeek = historyStructure?.[historyStructure.length - 1];
+    const lastDate = lastWeek?.dates?.[lastWeek.dates.length - 1];
+    return lastDate?.label || 'latest available';
   }, [historyStructure]);
 
   const [priceTrendExpanded, setPriceTrendExpanded] = useState(false);
@@ -374,6 +366,33 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
     return visibleHistoryCols;
   }, [isVisible, visibleHistoryCols]);
 
+  const visibleTableColumnCount = useMemo(() => {
+    const rowSpanColumns = [
+      'checkbox', 'asinCode', 'releaseDate', 'parentAsin', 'sellerBrand', 'sku', 'title',
+      'category', 'tags', 'manufacturer', 'availabilityStatus', 'dealBadge', 'dealStartTime',
+      'dealEndTime', 'dealAccessType', 'currentBuybox', 'mrp', 'price', 'discountPercentage',
+      'priceDispute', 'mainBsr', 'subBsr', 'bsrTrendStatus', 'rating', 'reviewCount',
+      'ratingBreakdown', 'ratingTrendStatus', 'video', 'imagesCount', 'bulletPoints', 'hasAplus',
+      'aplusDays'
+    ];
+    const baseCount = rowSpanColumns.reduce((count, key) => count + (isVisible(key) ? 1 : 0), 0);
+    const adsCount = isVisible('ads') ? 2 : 0; // Ads and GMS are separate columns.
+    const reviewTrendStatusCount = isVisible('reviewCount') ? 1 : 0;
+    const expandableCount = visibleOrdersCount + (gmsRevenueExpanded ? availableMonths.length + 1 : 0);
+    const trendCount = visiblePriceTrendCount + visibleBsrTrendCount + visibleRatingTrendCount + visibleReviewTrendCount + visibleImageTrendCount;
+    return Math.max(1, baseCount + adsCount + reviewTrendStatusCount + expandableCount + trendCount + 1); // + actions
+  }, [
+    availableMonths.length,
+    gmsRevenueExpanded,
+    isVisible,
+    visibleBsrTrendCount,
+    visibleImageTrendCount,
+    visibleOrdersCount,
+    visiblePriceTrendCount,
+    visibleRatingTrendCount,
+    visibleReviewTrendCount
+  ]);
+
   const getTransitionStyle = (isExpanded, index, totalCount, baseWidth = '42px') => {
     const isLast = index === totalCount - 1;
     const isVisible = isExpanded || isLast;
@@ -401,9 +420,11 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
   const loading = viewMode === "parent" ? parentLoading : listLoading;
   const error = viewMode === "parent" ? parentError : listError;
   const parentToken = useRef(0);
-  const parentScopeKey = JSON.stringify([selectedSeller, marketplaceFilter, user?.Id || user?._id, appliedSearchQuery, appliedFilters, sortBy, sortOrder, viewMode]);
+  const parentScopeKey = JSON.stringify([selectedSeller, effectiveMarketplaceFilter, user?.Id || user?._id, appliedSearchQuery, appliedFilters, sortBy, sortOrder, viewMode]);
   const parentScopeRef = useRef(parentScopeKey);
-  parentScopeRef.current = parentScopeKey;
+  useEffect(() => {
+    parentScopeRef.current = parentScopeKey;
+  }, [parentScopeKey]);
   const [parentPagination, setParentPagination] = useState({ page: 1, limit: 50, total: 0, totalPages: 0 });
   const {
     expandedParents,
@@ -413,7 +434,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
     collapseAll,
     invalidateChildren,
     withExpandedChildren
-  } = useParentChildren(parentScopeKey, { ...appliedFilters, search: appliedSearchQuery, marketplace: marketplaceFilter === "all" ? undefined : marketplaceFilter });
+  } = useParentChildren(parentScopeKey, { ...appliedFilters, search: appliedSearchQuery, marketplace: effectiveMarketplaceFilter === "all" ? undefined : effectiveMarketplaceFilter });
   const [filters, setFilters] = useState({
     category: '',
     brand: '',
@@ -459,6 +480,8 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
     statuses: [],
     tags: []
   });
+  const [filterOptionsLoading, setFilterOptionsLoading] = useState(false);
+  const [filterOptionsError, setFilterOptionsError] = useState(null);
 
   // Explicit Apply Handlers
   const handleApplySearch = () => {
@@ -545,25 +568,67 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
   }, []);
 
 
-  const handleApplyFilters = () => {    setSelectedIds(new Set());
+  const handleResetStagedFilters = useCallback(() => {
+    setFilters({
+      category: '', brand: '', scrapeStatus: '',
+      parentAsin: '', sku: '', subBsrCategory: '',
+      minPrice: '', maxPrice: '', minBSR: '', maxBSR: '',
+      minRating: '', maxRating: '',
+      selectedTags: [],
+      buyBoxWin: '', hasAplus: '', hasVideo: '', hasDeal: '',
+      ageFilter: '', minReleaseDate: '', maxReleaseDate: '',
+      minReviewCount: '', maxReviewCount: '', minImagesCount: '', maxImagesCount: '',
+      minBulletPoints: '', maxBulletPoints: '',
+      bsrTrend: '', ratingTrend: '', historyDays: '', ads: '',
+      availabilityStatus: '', manufacturer: '', dealAccessType: '',
+      priceDispute: '', tag: ''
+    });
+  }, []);
+
+  const handleCancelFilters = useCallback(() => {
+    setFilters(prev => ({
+      ...prev,
+      ...appliedFilters,
+      selectedTags: [...(appliedFilters.selectedTags || [])]
+    }));
+    setFilterPanelOpen(false);
+  }, [appliedFilters]);
+
+  const handleApplyFilters = () => {
+    setSelectedIds(new Set());
     setAppliedFilters(filters);
     setFilterPanelOpen(false);
   };
 
-  // Fetch filter options when seller changes
-  useEffect(() => {
-    const fetchFilters = async () => {
-      try {
-        const res = await asinApi.getFilters(selectedSeller ? { seller: selectedSeller } : {});
-        // Merge rather than replace: the panel reads these lists directly, so a
-        // response that omits one key would leave it undefined and crash render.
-        if (res.success) setFilterOptions(prev => ({ ...prev, ...res.data }));
-      } catch (err) {
-        console.error('Error fetching filter options:', err);
-      }
-    };
-    fetchFilters();
+  const toggleTriageFilter = useCallback((key, value) => {
+    setSelectedIds(new Set());
+    setAppliedFilters(prev => ({ ...prev, [key]: prev[key] === value ? '' : value }));
+    setFilters(prev => ({ ...prev, [key]: prev[key] === value ? '' : value }));
+  }, []);
+
+  // Fetch filter options when seller changes. Keep the last successful option
+  // lists visible while a refresh runs, and expose a retry path in the drawer.
+  const loadFilterOptions = useCallback(async () => {
+    setFilterOptionsLoading(true);
+    setFilterOptionsError(null);
+    try {
+      const res = await asinApi.getFilters(selectedSeller ? { seller: selectedSeller } : {});
+      if (!res.success) throw new Error(res.message || 'Filter options could not be loaded.');
+      setFilterOptions(prev => ({ ...prev, ...res.data }));
+    } catch (err) {
+      console.error('Error fetching filter options:', err);
+      setFilterOptionsError(err.message || 'Filter options could not be loaded.');
+    } finally {
+      setFilterOptionsLoading(false);
+    }
   }, [selectedSeller]);
+
+  useEffect(() => {
+    const refreshOptions = async () => {
+      await loadFilterOptions();
+    };
+    refreshOptions();
+  }, [loadFilterOptions]);
 
   // Fetch all sellers once for badge labels
   useEffect(() => {
@@ -676,69 +741,6 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
     navigate('/rule-sets');
   };
 
-  const handleOpenTaskModal = () => {
-    if (selectedIds.size === 0) {
-      message.warning('Please select at least one ASIN');
-      return;
-    }
-    setTaskTitle('');
-    setTaskDescription('');
-    setTaskPriority('MEDIUM');
-    setTaskCategory('GENERAL_OPTIMIZATION');
-    setShowManualTaskModal(true);
-    setShowActionsDropdown(false);
-  };
-
-  const handleCreateManualTask = async () => {
-    if (!taskTitle.trim()) {
-      message.warning('Please enter a task title');
-      return;
-    }
-
-    const selectedAsinCodes = asins
-      .filter(a => selectedIds.has(a._id || a.Id))
-      .map(a => a.asinCode || a.AsinCode);
-
-    if (selectedAsinCodes.length === 0) {
-      message.warning('No valid ASIN codes found in selection.');
-      return;
-    }
-
-    const firstSelectedAsin = asins.find(a => selectedIds.has(a._id || a.Id));
-    const sellerId = firstSelectedAsin?.sellerId || firstSelectedAsin?.SellerId || null;
-
-    setLoading(true);
-    try {
-      const payload = {
-        title: taskTitle.trim(),
-        description: taskDescription.trim(),
-        priority: taskPriority,
-        type: taskCategory,
-        asins: selectedAsinCodes,
-        sellerId: sellerId
-      };
-
-      // DISABLED (2026-10-21): legacy Actions module removed — POST /api/actions
-      // (db.createAction) no longer exists.
-      // const res = await db.createAction(payload);
-      // if (res && (res.success || res.data)) {
-      //   message.success(`✅ Successfully created task for ${selectedAsinCodes.length} ASIN(s)!`);
-      //   setSelectedIds(new Set());
-      //   setShowManualTaskModal(false);
-      // } else {
-      //   message.error('Failed to create task: ' + (res?.message || 'Unknown error'));
-      // }
-      console.warn('[Actions] Task creation is disabled — the legacy Actions module was removed.');
-      message.info('Task creation is disabled.');
-      void payload;
-    } catch (err) {
-      console.error('Task creation error:', err);
-      message.error('Error creating task: ' + err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   // Removed client-side filteredAsins useMemo as we now use server-side search
   // Parent view interleaves lazily-loaded children beneath their parent row;
   // ASIN view has no parent markers so this is a pass-through.
@@ -753,7 +755,9 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
     [filteredAsins]
   );
 
-  useEffect(() => { setSelectedIds(new Set()); }, [selectedSeller, marketplaceFilter, viewMode, appliedFilters, appliedSearchQuery, sortBy, sortOrder, pagination.page]);
+  // Selection is intentionally page-local and must be cleared when the result scope changes.
+  // eslint-disable-next-line react-hooks/set-state-in-effect
+  useEffect(() => { setSelectedIds(new Set()); }, [selectedSeller, effectiveMarketplaceFilter, viewMode, appliedFilters, appliedSearchQuery, sortBy, sortOrder, pagination.page]);
 
   const handleToggleSelectAll = useCallback(() => {
     setSelectedIds(prev => {
@@ -775,7 +779,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
       const res = await asinApi.getParentView({
         ...appliedFilters,
         sellerId: selectedSeller,
-        marketplace: marketplaceFilter === "all" ? undefined : marketplaceFilter,
+        marketplace: effectiveMarketplaceFilter === "all" ? undefined : effectiveMarketplaceFilter,
         search: appliedSearchQuery,
         sortBy,
         sortOrder,
@@ -875,7 +879,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
     } finally {
       if (token === parentToken.current && requestedScope === parentScopeRef.current) setParentLoading(false);
     }
-  }, [selectedSeller, marketplaceFilter, appliedSearchQuery, appliedFilters, sortBy, sortOrder]);
+  }, [selectedSeller, effectiveMarketplaceFilter, appliedSearchQuery, appliedFilters, sortBy, sortOrder]);
 
   const handleSort = (field) => {
     const nextOrder = sortBy === field && sortOrder === 'desc' ? 'asc' : 'desc';
@@ -903,6 +907,28 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
       </button>
     );
   };
+
+  const handleRunAutoTags = useCallback(async () => {
+    try {
+      message.loading({ content: 'Running auto-tags...', key: 'auto-tags' });
+      const res = await asinApi.runAutoTags();
+      if (res.success) {
+        const d = res.data || {};
+        const pareto = d.pareto || {};
+        const top20 = d.top20ByGms || {};
+        const pd = d.priceDispute || {};
+        const age = d.ageTags || {};
+        message.success({
+          content: `Auto-tags done. Pareto: ${pareto.updated || 0} | Top20: ${top20.updated || 0} | PriceDispute: ${pd.updated || 0} | Age: ${age.updated || 0}`,
+          key: 'auto-tags',
+          duration: 5
+        });
+        loadData(pagination.page);
+      }
+    } catch (err) {
+      message.error({ content: 'Auto-tags failed: ' + err.message, key: 'auto-tags', duration: 4 });
+    }
+  }, [loadData, pagination.page]);
 
   const handleRecalculateLQS = async () => {
     const selectedArray = Array.from(selectedIds);
@@ -944,9 +970,12 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
 
   const { refreshCount } = useRefresh();
 
+  // Data loading intentionally updates request state from this effect when the view scope changes.
   useEffect(() => {
     if (viewMode === "parent") {
-      setParentData([]); setParentMonths([]); invalidateChildren();
+      invalidateChildren();
+      // The loader owns request/loading state for the selected parent scope.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       loadParentData(1, parentPagination.limit);
       loadData();
     } else loadData();
@@ -1039,8 +1068,8 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
   const fetchSellerDropdownData = useCallback(async (page = 1, search = '') => {
     try {
       const params = { page, limit: 1000, search };
-      if (marketplaceFilter && marketplaceFilter !== 'all') {
-        params.marketplace = marketplaceFilter;
+      if (effectiveMarketplaceFilter && effectiveMarketplaceFilter !== 'all') {
+        params.marketplace = effectiveMarketplaceFilter;
       }
       const response = await sellerApi.getAll(params);
       if (response.success) {
@@ -1054,12 +1083,14 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
       console.error('Error fetching sellers for dropdown:', err);
       return { data: [], hasMore: false };
     }
-  }, [marketplaceFilter]);
+  }, [effectiveMarketplaceFilter]);
 
   const appliedFilterCount = Object.values(appliedFilters).filter(v =>
     v !== '' && (!Array.isArray(v) || v.length > 0)
   ).length;
-
+  const stagedFilterCount = Object.keys(filters).filter(key => (
+    JSON.stringify(filters[key]) !== JSON.stringify(appliedFilters[key])
+  )).length;
   const kpis = useMemo(() => {
     if (stats) {
       const reviewChange = stats.reviewAnalysis?.currentVsPreviousChange || 0;
@@ -1269,122 +1300,6 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
     }
   };
 
-  const handleBulkCreateActions = async () => {
-    try {
-      const totalCount = stats?.total || asins.length;
-      const confirmed = await new Promise(resolve => {
-        Modal.confirm({ title: 'Confirm', content: `Auto-generate optimization tasks for ALL ${totalCount} ASINs? This will analyze every ASIN in the current filter.`, onOk: () => resolve(true), onCancel: () => resolve(false) });
-      });
-      if (!confirmed) return;
-
-      setSyncing(true);
-      // DISABLED (2026-10-21): legacy Actions module removed.
-      // const res = await db.createBulkActionsFromAnalysis();
-      // if (res && res.count > 0) {
-      //   message.success(`✅ Successfully generated ${res.count} bulk optimization tasks!`);
-      // } else if (res && res.success === false) {
-      //   message.error(`❌ Error: ${res.message || 'Failed to create tasks'}`);
-      // } else {
-      //   message.info('Analysis complete. All ASINs look good! No optimization actions needed.');
-      // }
-      message.info('Bulk optimization is disabled.');
-    } catch (err) {
-      console.error('Bulk task creation failed:', err);
-      message.error('Failed to create bulk tasks: ' + err.message);
-    } finally {
-      setSyncing(false);
-    }
-  };
-
-  const handleSelectedCreateActions = async () => {
-    try {
-      const selectedAsinIds = Array.from(selectedIds);
-      if (selectedAsinIds.length === 0) {
-        message.warning('Please select at least one ASIN first.');
-        return;
-      }
-
-      const confirmed = await new Promise(resolve => {
-        Modal.confirm({ title: 'Confirm', content: `Analyze ${selectedAsinIds.length} ASINs and generate optimization tasks?`, onOk: () => resolve(true), onCancel: () => resolve(false) });
-      });
-      if (!confirmed) return;
-
-      setSyncing(true);
-      const res = await taskApi.generate(selectedAsinIds);
-
-      if (res.success) {
-        message.success(`✅ Generated ${res.savedCount} optimization tasks from ${res.summary.analyzed} ASINs!\n\n` +
-          `By Category: ${JSON.stringify(res.summary.byCategory)}\n` +
-          `High Priority: ${res.summary.byPriority.High} | Medium: ${res.summary.byPriority.Medium}`);
-        clearSelection();
-      } else if (res && res.success === false) {
-        message.error(`❌ Error: ${res.message || 'Failed to create tasks'}`);
-      } else {
-        message.info('Selected ASINs analyzed. No immediate optimizations required for these specific items.');
-      }
-    } catch (err) {
-      console.error('Selected task creation failed:', err);
-      message.error('Failed to create selected tasks: ' + err.message);
-    } finally {
-      setSyncing(false);
-    }
-  };
-
-  const [aiAnalysisLoading, setAiAnalysisLoading] = useState(false);
-  const [aiAnalysisResult, setAiAnalysisResult] = useState(null);
-  const [showAiAnalysisModal, setShowAiAnalysisModal] = useState(false);
-
-  const handleAiListingAnalysis = async () => {
-    // DISABLED (2026-10-21): legacy Actions module removed — the AI listing analysis
-    // endpoint (/api/actions/ai-listing-analysis, db.analyzeListing) no longer exists.
-    message.info('AI listing analysis is disabled.');
-    return;
-    /* eslint-disable no-unreachable */
-    const selectedAsinIds = Array.from(selectedIds);
-    if (selectedAsinIds.length === 0) { message.warning('Please select ASINs first.'); return; }
-    if (selectedAsinIds.length > 5) { message.warning('AI analysis supports max 5 ASINs at a time for quality results.'); return; }
-
-    setAiAnalysisLoading(true);
-    setShowAiAnalysisModal(true);
-    setAiAnalysisResult(null);
-
-    try {
-      const results = [];
-      for (const asinId of selectedAsinIds) {
-        const res = await db.analyzeListing(asinId, false);
-        if (res?.success && res.data) {
-          results.push({ asinId, ...res.data });
-        }
-      }
-      setAiAnalysisResult(results);
-    } catch (err) {
-      console.error('AI analysis failed:', err);
-      setAiAnalysisResult([{ error: err.message || 'Analysis failed' }]);
-    } finally {
-      setAiAnalysisLoading(false);
-    }
-  };
-
-  const handleAiCreateTasks = async (asinId) => {
-    // DISABLED (2026-10-21): legacy Actions module removed — db.analyzeListing no longer exists.
-    message.info('Task creation is disabled.');
-    return;
-    /* eslint-disable no-unreachable */
-    try {
-      setSyncing(true);
-      const res = await db.analyzeListing(asinId, true);
-      if (res?.success && res.data?.createdTasks) {
-        message.success(`✅ Created ${res.data.tasksCount} optimization tasks`);
-        setShowAiAnalysisModal(false);
-        clearSelection();
-      }
-    } catch (err) {
-      message.error('Failed to create tasks: ' + err.message);
-    } finally {
-      setSyncing(false);
-    }
-  };
-
   const handleBulkSyncSelected = async () => {
     const selectedAsinIds = Array.from(selectedIds);
     if (selectedAsinIds.length === 0) return;
@@ -1532,12 +1447,18 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
     </div>
   );
 
-  if (!initialLoadComplete && loading && asins.length === 0) {
-    return <Spinner />;
+  if (!initialLoadComplete && loading && asins.length === 0 && parentData.length === 0) {
+    return <AsinManagerSkeleton />;
   }
 
   if (error && !loading && (viewMode === "parent" ? parentData : asins).length === 0) {
-    return <LoadError message={error} onRetry={viewMode === "parent" ? () => loadParentData(parentPagination.page,parentPagination.limit) : retry} />;
+    return (
+      <AsinErrorState
+        message={error}
+        scopeLabel={viewMode === 'parent' ? 'parent groups in the current scope' : 'ASINs in the current scope'}
+        onRetry={viewMode === "parent" ? () => loadParentData(parentPagination.page, parentPagination.limit) : retry}
+      />
+    );
   }
 
   const thStyle = {
@@ -1577,775 +1498,174 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
         </div>
       )}
 
-      {/* [Filter Sidebar/Drawer Overlay] — PREMIUM FULL-HEIGHT DRAWER */}
-      <Drawer
-        title={
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, margin: 0 }}>
-            <div style={{ background: 'var(--bg-active)', padding: 7, borderRadius: "var(--radius-md)", display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <SlidersHorizontal size={16} style={{ color: '#3f3f46' }} />
-            </div>
-            <span style={{ fontSize: 'var(--font-size-base)', fontWeight: 600, color: 'var(--text-primary)' }}>Filters</span>
-          </div>
-        }
-        placement="right"
-        onClose={() => setFilterPanelOpen(false)}
-        open={filterPanelOpen}
-        width={400}
-        styles={{
-          header: { borderBottom: '1px solid var(--bg-active)', padding: '12px 20px' },
-          body: { padding: 0, display: 'flex', flexDirection: 'column', background: '#fff' }
-        }}
-        extra={
-          <Button type="link" size="small" onClick={resetAllFilters} style={{ fontSize: 12, color: 'var(--text-danger)', fontWeight: 600, padding: 0 }}>
-            Reset All
-          </Button>
-        }
-      >
-        {/* Content - Scrollable */}
-        <div style={{ flex: 1, overflow: 'auto', padding: '16px 20px' }}>
+      <AsinFilterDrawer
+        isOpen={filterPanelOpen}
+        onClose={handleCancelFilters}
+        resetFilters={handleResetStagedFilters}
+        appliedFilterCount={appliedFilterCount}
+        filterOptionsLoading={filterOptionsLoading}
+        filterOptionsError={filterOptionsError}
+        loadFilterOptions={loadFilterOptions}
+        filters={filters}
+        setFilters={setFilters}
+        filterOptions={filterOptions}
+        tagSearch={tagSearch}
+        setTagSearch={setTagSearch}
+        handleApplyFilters={handleApplyFilters}
+      />
 
-          {/* SEARCH & BASIC */}
-          <div style={{ marginBottom: 24 }}>
-            <div style={{ fontSize: 10, fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 10 }}>Identity & Search</div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div>
-                <div style={{ fontSize: 'var(--font-size-xs)', fontWeight: 600, color: '#52525b', marginBottom: 4 }}>SKU</div>
-                <Input size="small" placeholder="Enter SKU..." value={filters.sku} onChange={(e) => setFilters({ ...filters, sku: e.target.value })} allowClear style={{ borderRadius: "var(--radius-md)" }} />
-              </div>
-              <div>
-                <div style={{ fontSize: 'var(--font-size-xs)', fontWeight: 600, color: '#52525b', marginBottom: 4 }}>Parent ASIN</div>
-                <Input size="small" placeholder="Enter Parent ASIN..." value={filters.parentAsin} onChange={(e) => setFilters({ ...filters, parentAsin: e.target.value })} allowClear style={{ borderRadius: "var(--radius-md)" }} />
-              </div>
-            </div>
-          </div>
+      <div className="page-content asin-page-content asin-page-content--table-focus flex-grow-1 d-flex flex-column overflow-hidden px-3 pb-3" style={{ minHeight: 0 }}>
+        <AsinWorkspaceHeader
+          marketplaceLabel={marketplaceOptions.find(option => option.value === activeMarketplace)?.label || 'All marketplaces'}
+          sellerLabel={selectedSeller ? (sellers.find(seller => seller._id === selectedSeller)?.name || 'Selected seller') : 'All sellers'}
+          viewLabel={viewMode === 'parent' ? 'Parent groups' : 'ASIN records'}
+          resultCount={viewMode === 'parent' ? parentPagination.total : pagination.total}
+          appliedFilterCount={appliedFilterCount}
+          appliedSearchQuery={appliedSearchQuery}
+          loading={loading}
+          operationLabel={repairStatus
+            ? `Repairing data · ${repairStatus.processed || 0}/${repairStatus.total || 0}`
+            : scrapeProgress
+              ? `Refreshing data · ${scrapeProgress.processed || 0}/${scrapeProgress.total || 0}`
+              : liveSyncing ? 'Live marketplace sync · running' : null}
+        />
 
-          <div style={{ height: 1, background: 'var(--bg-active)', margin: '0 -20px 24px' }} />
+        <AsinSummary kpis={kpis} open={showDashboard} onToggle={() => setShowDashboard(value => !value)} />
 
-          {/* ATTRIBUTES */}
-          <div style={{ marginBottom: 24 }}>
-            <div style={{ fontSize: 10, fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 10 }}>Product Attributes</div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div>
-                <div style={{ fontSize: 'var(--font-size-xs)', fontWeight: 600, color: '#52525b', marginBottom: 4 }}>Scrape Status</div>
-                <Select size="small" placeholder="All Statuses" value={filters.scrapeStatus || undefined} onChange={(v) => setFilters({ ...filters, scrapeStatus: v || '' })} allowClear showSearch optionFilterProp="label" style={{ width: '100%', borderRadius: "var(--radius-md)" }} options={(filterOptions.scrapeStatuses || []).map(s => ({ value: s, label: s }))} />
-              </div>
-              <div>
-                <div style={{ fontSize: 'var(--font-size-xs)', fontWeight: 600, color: '#52525b', marginBottom: 4 }}>Brand</div>
-                <Select size="small" placeholder="All Brands" value={filters.brand || undefined} onChange={(v) => setFilters({ ...filters, brand: v || '' })} allowClear showSearch optionFilterProp="label" style={{ width: '100%', borderRadius: "var(--radius-md)" }} options={filterOptions.brands.map(b => ({ value: b, label: b }))} />
-              </div>
-              <div>
-                <div style={{ fontSize: 'var(--font-size-xs)', fontWeight: 600, color: '#52525b', marginBottom: 4 }}>Category</div>
-                <Select size="small" placeholder="All Categories" value={filters.category || undefined} onChange={(v) => setFilters({ ...filters, category: v || '' })} allowClear showSearch optionFilterProp="label" style={{ width: '100%', borderRadius: "var(--radius-md)" }} options={filterOptions.categories.map(c => ({ value: c, label: c }))} />
-              </div>
-              <div>
-                <div style={{ fontSize: 'var(--font-size-xs)', fontWeight: 600, color: '#52525b', marginBottom: 4 }}>Sub BSR Category</div>
-                <Select size="small" placeholder="All Sub BSR Categories" value={filters.subBsrCategory || undefined} onChange={(v) => setFilters({ ...filters, subBsrCategory: v || '' })} allowClear showSearch optionFilterProp="label" style={{ width: '100%', borderRadius: "var(--radius-md)" }} options={(filterOptions.subBsrCategories || []).map(s => ({ value: s, label: s }))} />
-              </div>
-              <div>
-                <div style={{ fontSize: 'var(--font-size-xs)', fontWeight: 600, color: '#52525b', marginBottom: 4 }}>Manufacturer</div>
-                <Input size="small" placeholder="Search manufacturer..." value={filters.manufacturer} onChange={(e) => setFilters({ ...filters, manufacturer: e.target.value })} allowClear style={{ borderRadius: "var(--radius-md)" }} />
-              </div>
-            </div>
-          </div>
+        {repairStatus && (
+          <AsinOperationStatus
+            kind="repair"
+            status={repairStatus.status === 'failed' ? 'failed' : 'running'}
+            processed={repairStatus.processed}
+            total={repairStatus.total}
+            percentage={repairStatus.percentage}
+          />
+        )}
 
-          <div style={{ height: 1, background: 'var(--bg-active)', margin: '0 -20px 24px' }} />
-
-          {/* QUICK FLAGS */}
-          <div style={{ marginBottom: 24 }}>
-            <div style={{ fontSize: 10, fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 10 }}>Quick Flags</div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-              <div>
-                <div style={{ fontSize: 'var(--font-size-xs)', fontWeight: 600, color: '#52525b', marginBottom: 4 }}>BuyBox</div>
-                <Select size="small" placeholder="All" value={filters.buyBoxWin || undefined} onChange={(v) => setFilters({ ...filters, buyBoxWin: v || '' })} allowClear style={{ width: '100%', borderRadius: "var(--radius-md)" }} options={[{ value: 'true', label: 'Won (Own)' }, { value: 'false', label: 'Lost (Other)' }]} />
-              </div>
-              <div>
-                <div style={{ fontSize: 'var(--font-size-xs)', fontWeight: 600, color: '#52525b', marginBottom: 4 }}>A+ Content</div>
-                <Select size="small" placeholder="All" value={filters.hasAplus || undefined} onChange={(v) => setFilters({ ...filters, hasAplus: v || '' })} allowClear style={{ width: '100%', borderRadius: "var(--radius-md)" }} options={[{ value: 'true', label: 'Yes' }, { value: 'false', label: 'No' }]} />
-              </div>
-              <div>
-                <div style={{ fontSize: 'var(--font-size-xs)', fontWeight: 600, color: '#52525b', marginBottom: 4 }}>Video</div>
-                <Select size="small" placeholder="All" value={filters.hasVideo || undefined} onChange={(v) => setFilters({ ...filters, hasVideo: v || '' })} allowClear style={{ width: '100%', borderRadius: "var(--radius-md)" }} options={[{ value: 'true', label: 'Yes' }, { value: 'false', label: 'No' }]} />
-              </div>
-              <div>
-                <div style={{ fontSize: 'var(--font-size-xs)', fontWeight: 600, color: '#52525b', marginBottom: 4 }}>Active Deal</div>
-                <Select size="small" placeholder="All" value={filters.hasDeal || undefined} onChange={(v) => setFilters({ ...filters, hasDeal: v || '' })} allowClear style={{ width: '100%', borderRadius: "var(--radius-md)" }} options={[{ value: 'true', label: 'Yes' }, { value: 'false', label: 'No' }]} />
-              </div>
-              <div>
-                <div style={{ fontSize: 'var(--font-size-xs)', fontWeight: 600, color: '#52525b', marginBottom: 4 }}>Ads Active</div>
-                <Select size="small" placeholder="All" value={filters.ads || undefined} onChange={(v) => setFilters({ ...filters, ads: v || '' })} allowClear style={{ width: '100%', borderRadius: "var(--radius-md)" }} options={[{ value: 'true', label: 'Yes' }, { value: 'false', label: 'No' }]} />
-              </div>
-              <div>
-                <div style={{ fontSize: 'var(--font-size-xs)', fontWeight: 600, color: '#52525b', marginBottom: 4 }}>Availability</div>
-                <Select size="small" placeholder="All" value={filters.availabilityStatus || undefined} onChange={(v) => setFilters({ ...filters, availabilityStatus: v || '' })} allowClear style={{ width: '100%', borderRadius: "var(--radius-md)" }} options={[{ value: 'In Stock', label: 'In Stock' }, { value: 'Out of Stock', label: 'Out of Stock' }, { value: 'ADD TO BAG', label: 'Add to Bag' }, { value: 'ADD TO CART', label: 'Add to Cart' }, { value: 'OUT OF STOCK', label: 'Out of Stock label' }, { value: 'SOLD OUT', label: 'Sold Out' }, { value: 'NOTIFY ME', label: 'Notify Me' }, { value: 'Available', label: 'Available' }, { value: 'Currently unavailable.', label: 'Unavailable' }]} />
-              </div>
-              <div>
-                <div style={{ fontSize: 'var(--font-size-xs)', fontWeight: 600, color: '#52525b', marginBottom: 4 }}>Deal Type</div>
-                <Select size="small" placeholder="All" value={filters.dealAccessType || undefined} onChange={(v) => setFilters({ ...filters, dealAccessType: v || '' })} allowClear style={{ width: '100%', borderRadius: "var(--radius-md)" }} options={[{ value: 'ALL', label: 'ALL' }, { value: 'PRIME', label: 'PRIME' }]} />
-              </div>
-              <div>
-                <div style={{ fontSize: 'var(--font-size-xs)', fontWeight: 600, color: '#52525b', marginBottom: 4 }}>Price Dispute</div>
-                <Select size="small" placeholder="All ASINs" value={filters.priceDispute || undefined} onChange={(v) => setFilters({ ...filters, priceDispute: v || '' })} allowClear style={{ width: '100%', borderRadius: "var(--radius-md)" }} options={[{ value: 'true', label: 'Disputed Only' }, { value: 'false', label: 'Non-Disputed' }]} />
-              </div>
-            </div>
-          </div>
-
-          <div style={{ height: 1, background: 'var(--bg-active)', margin: '0 -20px 24px' }} />
-
-          {/* TRENDS & HISTORY */}
-          <div style={{ marginBottom: 24 }}>
-            <div style={{ fontSize: 10, fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 10 }}>Performance Trends</div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 10 }}>
-              <div>
-                <div style={{ fontSize: 'var(--font-size-xs)', fontWeight: 600, color: '#52525b', marginBottom: 4 }}>BSR Trend</div>
-                <Select size="small" placeholder="All Trends" value={filters.bsrTrend || undefined} onChange={(v) => setFilters({ ...filters, bsrTrend: v || '' })} allowClear style={{ width: '100%', borderRadius: "var(--radius-md)" }} options={[{ value: 'Grow', label: 'Growing' }, { value: 'Down', label: 'Down' }, { value: 'Stable', label: 'Stable' }]} />
-              </div>
-              <div>
-                <div style={{ fontSize: 'var(--font-size-xs)', fontWeight: 600, color: '#52525b', marginBottom: 4 }}>Rating Trend</div>
-                <Select size="small" placeholder="All Trends" value={filters.ratingTrend || undefined} onChange={(v) => setFilters({ ...filters, ratingTrend: v || '' })} allowClear style={{ width: '100%', borderRadius: "var(--radius-md)" }} options={[{ value: 'Grow', label: 'Growing' }, { value: 'Down', label: 'Down' }, { value: 'Stable', label: 'Stable' }]} />
-              </div>
-            </div>
-            <div>
-              <div style={{ fontSize: 'var(--font-size-xs)', fontWeight: 600, color: '#52525b', marginBottom: 4 }}>History Data Range</div>
-              <Select size="small" placeholder="Default: 14 Days" value={filters.historyDays || undefined} onChange={(v) => setFilters({ ...filters, historyDays: v || '' })} allowClear style={{ width: '100%', borderRadius: "var(--radius-md)" }} options={[{ value: '1', label: 'Today Only' }, { value: '7', label: 'Last 7 Days' }, { value: '14', label: 'Last 14 Days' }, { value: '30', label: 'Last 30 Days' }, { value: '90', label: 'Last 90 Days' }]} />
-            </div>
-          </div>
-
-          <div style={{ height: 1, background: 'var(--bg-active)', margin: '0 -20px 24px' }} />
-
-          {/* RANGES */}
-          <div style={{ marginBottom: 24 }}>
-            <div style={{ fontSize: 10, fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 10 }}>Metrics & Ranges</div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div>
-                <div style={{ fontSize: 'var(--font-size-xs)', fontWeight: 600, color: '#52525b', marginBottom: 4 }}>Price Range (₹)</div>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <Input size="small" type="number" placeholder="Min" value={filters.minPrice} onChange={(e) => setFilters({ ...filters, minPrice: e.target.value })} style={{ borderRadius: "var(--radius-md)", flex: 1 }} />
-                  <Input size="small" type="number" placeholder="Max" value={filters.maxPrice} onChange={(e) => setFilters({ ...filters, maxPrice: e.target.value })} style={{ borderRadius: "var(--radius-md)", flex: 1 }} />
-                </div>
-              </div>
-              <div>
-                <div style={{ fontSize: 'var(--font-size-xs)', fontWeight: 600, color: '#52525b', marginBottom: 4 }}>BSR Range</div>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <Input size="small" type="number" placeholder="Min" value={filters.minBSR} onChange={(e) => setFilters({ ...filters, minBSR: e.target.value })} style={{ borderRadius: "var(--radius-md)", flex: 1 }} />
-                  <Input size="small" type="number" placeholder="Max" value={filters.maxBSR} onChange={(e) => setFilters({ ...filters, maxBSR: e.target.value })} style={{ borderRadius: "var(--radius-md)", flex: 1 }} />
-                </div>
-              </div>
-              <div>
-                <div style={{ fontSize: 'var(--font-size-xs)', fontWeight: 600, color: '#52525b', marginBottom: 4 }}>Rating Range</div>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <Input size="small" type="number" step="0.1" placeholder="Min" value={filters.minRating} onChange={(e) => setFilters({ ...filters, minRating: e.target.value })} style={{ borderRadius: "var(--radius-md)", flex: 1 }} />
-                  <Input size="small" type="number" step="0.1" placeholder="Max" value={filters.maxRating} onChange={(e) => setFilters({ ...filters, maxRating: e.target.value })} style={{ borderRadius: "var(--radius-md)", flex: 1 }} />
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div style={{ height: 1, background: 'var(--bg-active)', margin: '0 -20px 24px' }} />
-
-          {/* TAGS */}
-          <div style={{ marginBottom: 24 }}>
-            <div style={{ fontSize: 10, fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 10 }}>Tags</div>
-            <Input.Search size="small" placeholder="Search tags..." value={tagSearch} onChange={(e) => setTagSearch(e.target.value)} style={{ borderRadius: "var(--radius-md)", marginBottom: 10 }} />
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-              {filterOptions.tags
-                .filter(t => typeof t === 'string' && t.toLowerCase().includes(tagSearch.toLowerCase()))
-                .map(tag => {
-                  const active = filters.selectedTags.includes(tag);
-                  return (
-                    <Tag
-                      key={tag}
-                      style={{ cursor: 'pointer', borderRadius: 100, fontSize: 10, fontWeight: 600, padding: '2px 10px', margin: 0, border: active ? '1px solid var(--text-primary)' : '1px solid var(--border-light)', background: active ? 'var(--text-primary)' : 'var(--bg-active)', color: active ? '#fff' : '#52525b' }}
-                      onClick={() => {
-                        const newTags = active ? filters.selectedTags.filter(t => t !== tag) : [...filters.selectedTags, tag];
-                        setFilters({ ...filters, selectedTags: newTags });
-                      }}
-                    >
-                      {tag}
-                    </Tag>
-                  );
-                })}
-            </div>
-          </div>
-
-          <div style={{ height: 1, background: 'var(--bg-active)', margin: '0 -20px 24px' }} />
-
-          {/* AGE FILTER */}
-          <div style={{ marginBottom: 24 }}>
-            <div style={{ fontSize: 10, fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 10 }}>Listing Age</div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 16 }}>
-              {[
-                { label: 'New (<30D)', value: '30' },
-                { label: '30-60D', value: '60' },
-                { label: '60-90D', value: '90' },
-                { label: '90-180D', value: '180' },
-                { label: '180-365D', value: '365' },
-                { label: '365+ Days', value: '365+' }
-              ].map(opt => (
-                <Tag
-                  key={opt.value}
-                  style={{ cursor: 'pointer', borderRadius: 100, fontSize: 10, fontWeight: 600, padding: '2px 10px', margin: 0, border: filters.ageFilter === opt.value ? '1px solid var(--text-primary)' : '1px solid var(--border-light)', background: filters.ageFilter === opt.value ? 'var(--text-primary)' : 'var(--bg-active)', color: filters.ageFilter === opt.value ? '#fff' : '#52525b' }}
-                  onClick={() => setFilters({ ...filters, ageFilter: filters.ageFilter === opt.value ? '' : opt.value })}
-                >
-                  {opt.label}
-                </Tag>
-              ))}
-            </div>
-            <div>
-              <div style={{ fontSize: 'var(--font-size-xs)', fontWeight: 600, color: '#52525b', marginBottom: 4 }}>Release Date Range</div>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <Input size="small" type="date" value={filters.minReleaseDate} onChange={(e) => setFilters({ ...filters, minReleaseDate: e.target.value })} style={{ borderRadius: "var(--radius-md)", flex: 1 }} />
-                <Input size="small" type="date" value={filters.maxReleaseDate} onChange={(e) => setFilters({ ...filters, maxReleaseDate: e.target.value })} style={{ borderRadius: "var(--radius-md)", flex: 1 }} />
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Footer */}
-        <div style={{ padding: '12px 20px', borderTop: '1px solid var(--bg-active)', background: '#fafafa', display: 'flex', gap: 8, flexShrink: 0 }}>
-          <Button size="small" block onClick={resetAllFilters} style={{ borderRadius: "var(--radius-md)", fontWeight: 600, height: 32 }}>Reset</Button>
-          <Button size="small" type="primary" block onClick={handleApplyFilters} style={{ borderRadius: "var(--radius-md)", fontWeight: 600, height: 32, background: 'var(--text-primary)', borderColor: 'var(--text-primary)' }}>Apply Filters</Button>
-        </div>
-      </Drawer>
-
-      {/* Relocated header actions to Table Toolbar for dense view UI */}
-
-      {/* ANALYTICS MODULE AREA - RECTANGULAR PILLS STYLE */}
-      <div className="flex-shrink-0 overflow-hidden" style={{ maxHeight: showDashboard ? '52px' : '0px', transition: 'all 0.3s ease', opacity: showDashboard ? 1 : 0, pointerEvents: showDashboard ? 'auto' : 'none' }}>
-        <div className={`px-3 py-1 d-flex align-items-center gap-2 overflow-x-auto ${styles.customScrollbar}`} style={{ width: '100%' }}>
-          {kpis.map((kpi, idx) => (
-            <Tooltip key={idx} title={kpi.sub || null} placement="bottom" mouseEnterDelay={0.3}>
-              <div
-                className={`bg-white border shadow-sm d-flex align-items-center gap-2 px-3 ${styles.hoverUpMild}`}
-                style={{
-                  height: '32px',
-                  minWidth: 'max-content',
-                  flexShrink: 0,
-                  cursor: kpi.onClick ? 'pointer' : 'default',
-                  borderRadius: '6px',
-                  borderColor: 'var(--border-light)'
-                }}
-                onClick={kpi.onClick}
-              >
-                {/* Status Dot */}
-                <div
-                  style={{
-                    width: '6px',
-                    height: '6px',
-                    borderRadius: '50%',
-                    backgroundColor: kpi.color,
-                    flexShrink: 0
-                  }}
-                />
-
-                {/* Label */}
-                <span className="text-uppercase fw-bold" style={{ fontSize: '10px', letterSpacing: '0.03em', color: kpi.color, whiteSpace: 'nowrap' }}>
-                  {kpi.label}
-                </span>
-
-                {/* Value */}
-                <span className="fw-bolder ms-1" style={{ fontSize: 'var(--font-size-xs)', color: '#09090b' }}>
-                  {kpi.value}
-                </span>
-
-                {/* Inline sub hint */}
-                {kpi.sub && (
-                  <span style={{ fontSize: '9px', color: 'var(--text-muted)', whiteSpace: 'nowrap', marginLeft: '2px' }}>
-                    ({kpi.sub})
-                  </span>
-                )}
-              </div>
-            </Tooltip>
-          ))}
-        </div>
-      </div>
-
-      {/* Repair Progress simplified */}
-      {repairStatus && (
-        <div className="mt-2 py-1 px-3 bg-amber-50 border border-amber-100 rounded-2 d-flex align-items-center gap-3">
-          <span className="icon-[svg-spinners--eclipse] text-amber-500" style={{ fontSize: 12 }} aria-hidden="true" />
-          <span className="smallest text-amber-900 fw-bold text-uppercase tracking-wider" style={{ fontSize: '9px' }}>Data Repair</span>
-          <div className="flex-grow-1" style={{ height: '4px', background: '#fef3c7', borderRadius: '2px', overflow: 'hidden' }}>
-            <div style={{ height: '100%', background: 'var(--text-warning)', width: `${repairStatus.percentage}%`, transition: 'width 0.4s ease' }} />
-          </div>
-          <span className="smallest text-amber-600 fw-bold" style={{ fontSize: '9px' }}>{repairStatus.processed}/{repairStatus.total}</span>
-        </div>
-      )}
-
-      <div className="page-content flex-grow-1 d-flex flex-column overflow-hidden px-3 pb-3" style={{ minHeight: 0 }}>
         {/* Alerts & Errors row */}
         {error && (
-          <div className="alert alert-danger border-0 shadow-sm rounded-3 py-2 px-3 mb-3 d-flex align-items-center gap-2" role="alert">
-            <AlertTriangle size={14} className="text-danger" />
-            <span className="fw-medium small text-danger-emphasis">{error}</span>
-          </div>
+          <AsinErrorState
+            compact
+            message={error}
+            hasStaleData={(viewMode === 'parent' ? parentData : asins).length > 0}
+            scopeLabel={viewMode === 'parent' ? 'parent groups in the current scope' : 'ASINs in the current scope'}
+            onRetry={viewMode === 'parent' ? () => loadParentData(parentPagination.page, parentPagination.limit) : retry}
+          />
         )}
 
         {/* ELEVATED MODULE CONTAINER */}
-        <div className="bg-white shadow-sm rounded-4 overflow-hidden flex-grow-1 d-flex flex-column border border-light-subtle position-relative">
+        <div
+          className="asin-results-panel bg-white shadow-sm rounded-4 overflow-hidden flex-grow-1 d-flex flex-column border border-light-subtle position-relative"
+          aria-busy={loading}
+          aria-label={viewMode === 'parent' ? 'Parent group data table' : 'ASIN data table'}
+        >
 
-          {/* Table Toolbar */}
-          <div className={`${styles.toolbar} border-bottom bg-white`}>
-            <div className={`${styles.toolbarLeft} d-flex align-items-center gap-2`}>
-              <span className={`${styles.inventoryLabel} text-uppercase d-flex align-items-center gap-1`}>
-                Inventory
-                <span className="bg-light border text-secondary px-1.5 rounded-pill fw-semibold" style={{ fontSize: '10px', lineHeight: '18px' }}>
-                  {(viewMode === "parent" ? parentPagination.total : pagination.total).toLocaleString()}
-                </span>
-                <button
-                  type="button"
-                  className={`${styles.collapseToggle} btn btn-ghost p-0 ms-1 rounded-circle text-secondary d-flex align-items-center justify-content-center`}
-                  onClick={() => setShowDashboard(!showDashboard)}
-                  aria-label={showDashboard ? 'Collapse Overview' : 'Expand Overview'}
-                  aria-expanded={showDashboard}
-                  title={showDashboard ? 'Collapse Overview' : 'Expand Overview'}
-                >
-                  {showDashboard ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-                </button>
-              </span>
+          <AsinTableToolbar
+            viewMode={viewMode}
+            setViewMode={setViewMode}
+            parentPagination={parentPagination}
+            pagination={pagination}
+            marketplaceOptions={marketplaceOptions}
+            activeMarketplace={activeMarketplace}
+            setMarketplaceFilter={setMarketplaceFilter}
+            selectedSeller={selectedSeller}
+            loadData={loadData}
+            searchQuery={searchQuery}
+            setSearchQuery={setSearchQuery}
+            handleApplySearch={handleApplySearch}
+            fetchSellerDropdownData={fetchSellerDropdownData}
+            setSelectedSeller={setSelectedSeller}
+            setShowAllBsrHistory={setShowAllBsrHistory}
+            setShowAllRatingHistory={setShowAllRatingHistory}
+            openRulesWorkspace={openRulesWorkspace}
+            hasPermission={hasPermission}
+            scrapeProgress={scrapeProgress}
+            syncing={syncing}
+            handleBulkScrape={handleBulkScrape}
+            canScrapeAll={canScrapeAll}
+            asins={asins}
+            liveSyncing={liveSyncing}
+            handleLiveSyncAll={handleLiveSyncAll}
+            canManageGlobalCatalog={canManageGlobalCatalog}
+            handleRunAutoTags={handleRunAutoTags}
+            filterPanelOpen={filterPanelOpen}
+            setFilterPanelOpen={setFilterPanelOpen}
+            appliedFilterCount={appliedFilterCount}
+            showColumnPanel={showColumnPanel}
+            setShowColumnPanel={setShowColumnPanel}
+            visibleColumns={visibleColumns}
+            updateVisibleColumns={updateVisibleColumns}
+            allColumns={allColumns}
+            columnCategories={columnCategories}
+            activePreset={activePreset}
+            columnPresets={columnPresets}
+            applyPreset={applyPreset}
+            rowDensity={rowDensity}
+            cycleRowDensity={cycleRowDensity}
+            DENSITY_LABELS={DENSITY_LABELS}
+            expandedCount={expandedCount}
+            collapseAll={collapseAll}
+            loading={loading}
+            handleRecalculateLQS={handleRecalculateLQS}
+            user={user}
+            setShowExportModal={setShowExportModal}
+            setShowBulkImportModal={setShowBulkImportModal}
+            setShowAddModal={setShowAddModal}
+          />
 
-              {/* MARKETPLACE SWITCHER */}
-              {marketplaceOptions.length > 0 && (
-                <Segmented
-                  className={styles.marketplaceSwitch}
-                  aria-label="Marketplace"
-                  value={activeMarketplace}
-                  onChange={(val) => {
-                    setMarketplaceFilter(val);
-                    loadData(1, pagination.limit, selectedSeller, val);
-                  }}
-                  options={marketplaceOptions}
-                />
-              )}
+          <AsinTriageBar appliedFilters={appliedFilters} onToggle={toggleTriageFilter} />
 
-              <Input.Search
-                placeholder="Search ASIN, SKU, Title..."
-                aria-label="Search ASINs"
-                enterButton="Find"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                onSearch={handleApplySearch}
-                className={styles.searchInput}
-              />
-              <div className={styles.sellerSelectWrapper}>
-                <InfiniteScrollSelect
-                  fetchData={fetchSellerDropdownData}
-                  value={selectedSeller}
-                  onSelect={(val) => {
-                    setSelectedSeller(val);
-                    loadData(1, pagination.limit, val);
-                  }}
-                  placeholder="All Sellers"
-                />
-              </div>
+          <AsinSelectionBar
+            selectedCount={selectedIds.size}
+            canManage={hasPermission('asinmanager_manage')}
+            onOpenTags={() => setShowBulkTagsModal(true)}
+            onMarkDispute={() => handleBulkPriceDispute(true)}
+            onResolveDispute={() => handleBulkPriceDispute(false)}
+            onRefreshCatalog={handleBulkSyncSelected}
+            refreshing={syncing}
+            onLiveSync={handleLiveSyncSelected}
+            liveSyncing={liveSyncing}
+            onClear={clearSelection}
+          />
 
-              {/* ACTIONS DROPDOWN */}
-              <Dropdown
-                menu={{
-                  items: [
-                    {
-                      key: 'filters-grp',
-                      type: 'group',
-                      label: 'QUICK FILTERS',
-                      children: [
-                        {
-                          key: 'price-dispute',
-                          label: appliedFilters.priceDispute === 'true' ? 'Show All Products' : 'Show Dispute Only',
-                          icon: <AlertTriangle size={14} className={appliedFilters.priceDispute === 'true' ? "text-amber-600" : "text-amber-400"} />,
-                          onClick: () => {
-                            const newFilters = { ...appliedFilters, priceDispute: appliedFilters.priceDispute === 'true' ? '' : 'true' };
-                            setAppliedFilters(newFilters);
-                            setFilters(newFilters);
-                            setFilterTrigger(t => t + 1);
-                          }
-                        },
-                        {
-                          key: 'bsr-trend',
-                          label: appliedFilters.bsrTrend === 'Down' ? 'Clear BSR Filter' : 'Show Falling BSR',
-                          icon: <TrendingDown size={14} className={appliedFilters.bsrTrend === 'Down' ? "text-rose-600" : "text-rose-400"} />,
-                          onClick: () => {
-                            const newFilters = { ...appliedFilters, bsrTrend: appliedFilters.bsrTrend === 'Down' ? '' : 'Down' };
-                            setAppliedFilters(newFilters);
-                            setFilters(newFilters);
-                            setFilterTrigger(t => t + 1);
-                          }
-                        },
-                        {
-                          key: 'rating-trend',
-                          label: appliedFilters.ratingTrend === 'Down' ? 'Clear Rating Filter' : 'Show Falling Ratings',
-                          icon: <Star size={14} className={appliedFilters.ratingTrend === 'Down' ? "text-amber-600" : "text-amber-400"} />,
-                          onClick: () => {
-                            const newFilters = { ...appliedFilters, ratingTrend: appliedFilters.ratingTrend === 'Down' ? '' : 'Down' };
-                            setAppliedFilters(newFilters);
-                            setFilters(newFilters);
-                            setFilterTrigger(t => t + 1);
-                          }
-                        }
-                      ]
-                    },
-                    { type: 'divider' },
-                    {
-                      key: 'views-grp',
-                      type: 'group',
-                      label: 'QUICK VIEWS',
-                      children: [
-                        {
-                          key: 'bsr-matrix',
-                          label: 'BSR Ranking Matrix',
-                          icon: <BarChart2 size={14} />,
-                          onClick: () => setShowAllBsrHistory(true)
-                        },
-                        {
-                          key: 'rating-analytics',
-                          label: 'Rating Analytics',
-                          icon: <LayoutGrid size={14} />,
-                          onClick: () => setShowAllRatingHistory(true)
-                        }
-                      ]
-                    },
-                    { type: 'divider' },
-                    {
-                      key: 'bulk-grp',
-                      type: 'group',
-                      label: (
-                        <div className="d-flex justify-content-between align-items-center w-100">
-                          <span>BULK ACTIONS</span>
-                          {selectedIds.size === 0 && <Tag style={{ fontSize: '9px', borderRadius: 'var(--radius-sm)' }}>SELECT ROWS</Tag>}
-                        </div>
-                      ),
-                      children: [
-                        {
-                          key: 'mark-dispute',
-                          label: 'Mark as Price Dispute',
-                          icon: <AlertTriangle size={14} className="text-amber-500" />,
-                          disabled: selectedIds.size === 0,
-                          onClick: () => handleBulkPriceDispute(true)
-                        },
-                        {
-                          key: 'resolve-dispute',
-                          label: 'Resolve Dispute',
-                          icon: <RefreshCw size={14} className="text-emerald-500" />,
-                          disabled: selectedIds.size === 0,
-                          onClick: () => handleBulkPriceDispute(false)
-                        },
-                        {
-                          key: 'open-rulesets',
-                          label: 'Open Rulesets workspace',
-                          icon: <PlayCircle size={14} />,
-                          disabled: !hasPermission('rules_view'),
-                          onClick: openRulesWorkspace
-                        },
-                        {
-                          key: 'create-task',
-                          label: 'Create Task for Selected',
-                          icon: <PlusCircle size={14} className="text-emerald-500" />,
-                          disabled: selectedIds.size === 0,
-                          onClick: handleOpenTaskModal
-                        }
-                      ]
-                    }
-                  ]
-                }}
-                trigger={['click']}
-                placement="bottomRight"
-              >
-                <Button
-                  icon={<MoreVertical size={14} />}
-                  aria-label="More actions"
-                  className={`${styles.toolbarButton} d-flex align-items-center gap-1 shadow-sm`}
-                >
-                  <span className={styles.btnLabel}>Actions</span>
-                </Button>
-              </Dropdown>
+          <AsinScopeSummary
+            marketplaceLabel={marketplaceOptions.find(option => option.value === activeMarketplace)?.label || 'All marketplaces'}
+            sellerLabel={selectedSeller ? (sellers.find(s => s._id === selectedSeller)?.name || 'Selected seller') : 'All sellers'}
+            viewLabel={viewMode === 'parent' ? 'Parent groups' : 'ASIN records'}
+            resultCount={viewMode === 'parent' ? parentPagination.total : pagination.total}
+            appliedFilters={appliedFilters}
+            appliedSearchQuery={appliedSearchQuery}
+            selectedSeller={selectedSeller}
+            sellerName={sellers.find(s => s._id === selectedSeller)?.name}
+            selectedCount={selectedIds.size}
+            stagedFilterCount={stagedFilterCount}
+            hasStagedSearch={searchQuery !== appliedSearchQuery}
+            onClearFilter={key => removeAppliedFilter(key)}
+            onClearTag={tag => removeAppliedFilter('selectedTags', tag)}
+            onClearSearch={() => { setAppliedSearchQuery(''); setSearchQuery(''); }}
+            onClearSeller={() => { setSelectedSeller(''); clearSelection(); }}
+            onClearAll={resetAllFilters}
+            onOpenFilters={() => setFilterPanelOpen(true)}
+          />
 
-              {/* Scrape Progress */}
-              {scrapeProgress && (
-                <div className={`${styles.progressChip} bg-light border rounded-2 px-2 d-flex align-items-center gap-2`}>
-                  <span className="icon-[svg-spinners--eclipse]" style={{ fontSize: 12, color: 'var(--text-danger)' }} aria-hidden="true" />
-                  <span className="fw-bold font-monospace small" style={{ color: 'var(--text-primary)' }}>{scrapeProgress.processed}/{scrapeProgress.total}</span>
-                </div>
-              )}
-
-              <div className={styles.toolbarSpacer} />
-
-              <div className={`${styles.toolbarActions} d-flex align-items-center gap-2`}>
-                <Segmented
-                  className={styles.viewModeSwitch}
-                  aria-label="Rows shown"
-                  value={viewMode}
-                  onChange={(val) => setViewMode(val)}
-                  options={[
-                    { label: 'ASINs', value: 'asin' },
-                    { label: 'Parents', value: 'parent' }
-                  ]}
-                />
-                <Button
-                  icon={syncing ? <span className="icon-[svg-spinners--eclipse]" style={{ fontSize: 14 }} aria-hidden="true" /> : <RefreshCw size={14} />}
-                  onClick={handleBulkScrape}
-                  disabled={syncing || !hasPermission('scraping_manage') || (!canScrapeAll && !asins.length)}
-                  aria-label={canScrapeAll ? 'Scrape all eligible sellers' : 'Scrape catalog records on this page'}
-                  className={`${styles.toolbarButton} d-flex align-items-center gap-2 shadow-sm`}
-                >
-                  <span className={styles.btnLabel}>{canScrapeAll ? 'Scrape all sellers' : 'Scrape this page'}</span>
-                </Button>
-
-                <Tooltip title="Live Sync (Amazon Creators API): refresh price, BSR, rating and stock for the ASINs shown">
-                  <Button
-                    icon={liveSyncing ? <span className="icon-[svg-spinners--eclipse]" style={{ fontSize: 14 }} aria-hidden="true" /> : <Zap size={14} />}
-                    onClick={handleLiveSyncAll}
-                    disabled={liveSyncing || syncing}
-                    aria-label="Live sync ASINs via the Amazon Creators API"
-                    className={`${styles.toolbarButton} d-flex align-items-center gap-2 shadow-sm`}
-                  >
-                    <span className={styles.btnLabel}>Live Sync</span>
-                  </Button>
-                </Tooltip>
-
-                {canManageGlobalCatalog && (
-                  <Tooltip title="Auto-tag: Pareto 80/20, Top 20 By GMS, Price Dispute, Age tags">
-                    <Button
-                      icon={<Sparkles size={14} />}
-                      onClick={async () => {
-                        try {
-                          message.loading({ content: 'Running auto-tags...', key: 'auto-tags' });
-                          const res = await asinApi.runAutoTags();
-                          if (res.success) {
-                            const d = res.data || {};
-                            const pareto = d.pareto || {};
-                            const top20 = d.top20ByGms || {};
-                            const pd = d.priceDispute || {};
-                            const age = d.ageTags || {};
-                            message.success({
-                              content: `Auto-tags done. Pareto: ${pareto.updated || 0} | Top20: ${top20.updated || 0} | PriceDispute: ${pd.updated || 0} | Age: ${age.updated || 0}`,
-                              key: 'auto-tags',
-                              duration: 5
-                            });
-                            loadData(pagination.page);
-                          }
-                        } catch (err) {
-                          message.error({ content: 'Auto-tags failed: ' + err.message, key: 'auto-tags', duration: 4 });
-                        }
-                      }}
-                      aria-label="Run auto-tags"
-                      className={`${styles.toolbarButton} d-flex align-items-center gap-2 shadow-sm`}
-                    >
-                      <span className={styles.btnLabel}>Auto Tags</span>
-                    </Button>
-                  </Tooltip>
-                )}
-
-                <Button
-                  onClick={() => setFilterPanelOpen(!filterPanelOpen)}
-                  type={filterPanelOpen ? 'primary' : 'default'}
-                  icon={<ListChecks size={14} />}
-                  aria-label={`Filters${appliedFilterCount > 0 ? ` (${appliedFilterCount})` : ''}`}
-                  className={`${styles.toolbarButton} d-flex align-items-center gap-2 shadow-sm`}
-                >
-                  <span className={styles.btnLabel}>
-                    Filters{appliedFilterCount > 0 ? ` (${appliedFilterCount})` : ''}
-                  </span>
-                  {appliedFilterCount > 0 && (
-                    <span className={styles.btnBadge}>{appliedFilterCount}</span>
-                  )}
-                </Button>
-
-                <div className="position-relative">
-                  <Button
-                    onClick={() => setShowColumnPanel(!showColumnPanel)}
-                    type={showColumnPanel ? 'primary' : 'default'}
-                    icon={<LayoutGrid size={14} />}
-                    aria-label="Columns"
-                    className={`${styles.toolbarButton} d-flex align-items-center gap-2 shadow-sm`}
-                  >
-                    <span className={styles.btnLabel}>Columns</span>
-                  </Button>
-
-                  <ColumnVisibilityPanel
-                    isOpen={showColumnPanel}
-                    onClose={() => setShowColumnPanel(false)}
-                    visibleColumns={visibleColumns}
-                    onApply={updateVisibleColumns}
-                    allColumns={allColumns}
-                    columnCategories={columnCategories}
-                  />
-                </div>
-
-                <Tooltip title={`Row density: ${rowDensity}`} placement="top">
-                  <Button
-                    onClick={cycleRowDensity}
-                    type="default"
-                    icon={<Rows3 size={14} />}
-                    aria-label={`Row density: ${DENSITY_LABELS[rowDensity]}`}
-                    className={`${styles.toolbarButton} d-flex align-items-center gap-2 shadow-sm`}
-                  >
-                    <span className={styles.btnLabel}>{DENSITY_LABELS[rowDensity]}</span>
-                  </Button>
-                </Tooltip>
-
-                <div className={`${styles.toolbarDivider} vr mx-1 text-secondary opacity-25`} style={{ height: '20px' }} />
-
-                {/* DISABLED (2026-10-21): legacy Actions module removed — bulk optimization retired.
-                {hasPermission('asinmanager_manage') && (
-                  <Tooltip title="Bulk Optimization">
-                    <Button
-                      onClick={handleBulkCreateActions}
-                      aria-label="Bulk optimization"
-                      disabled={asins.length === 0 || syncing}
-                      icon={<Zap size={14} style={{ color: 'var(--text-danger)' }} />}
-                      className={`${styles.iconButton} d-flex align-items-center justify-content-center shadow-sm`}
-                    />
-                  </Tooltip>
-                )} */}
-
-                {hasPermission('asinmanager_export') && (
-                  <Tooltip title="Export">
-                    <Button
-                      onClick={() => setShowExportModal(true)}
-                      aria-label="Export ASIN data"
-                      icon={<Download size={14} style={{ color: 'var(--text-primary)' }} />}
-                      className={`${styles.iconButton} d-flex align-items-center justify-content-center shadow-sm`}
-                    />
-                  </Tooltip>
-                )}
-
-                {viewMode === 'parent' && expandedCount > 0 && (
-                  <Tooltip title="Collapse all parents">
-                    <Button
-                      onClick={collapseAll}
-                      aria-label="Collapse all parent ASINs"
-                      icon={<ChevronsUp size={14} className="text-zinc-500" />}
-                      className={`${styles.iconButton} d-flex align-items-center justify-content-center shadow-sm`}
-                    />
-                  </Tooltip>
-                )}
-
-                {hasPermission('asinmanager_manage') && (
-                  <Tooltip title="Recalculate LQS">
-                    <Button
-                      onClick={handleRecalculateLQS}
-                      disabled={loading}
-                      aria-label="Recalculate LQS"
-                      icon={<RefreshCw size={14} className={loading ? 'text-zinc-400' : 'text-sky-600'} />}
-                      className={`${styles.iconButton} d-flex align-items-center justify-content-center shadow-sm`}
-                    />
-                  </Tooltip>
-                )}
-
-                {(user?.permissions?.includes('*') || user?.permissions?.includes('asinmanager_import')) && (
-                  <Tooltip title="Import">
-                    <Button
-                      onClick={() => setShowBulkImportModal(true)}
-                      aria-label="Import ASIN data"
-                      icon={<FileUp size={14} className="text-emerald-600" />}
-                      className={`${styles.iconButton} d-flex align-items-center justify-content-center shadow-sm`}
-                    />
-                  </Tooltip>
-                )}
-                {hasPermission('asinmanager_manage') && (
-                  <Tooltip title="Add ASIN">
-                    <Button
-                      onClick={() => setShowAddModal(true)}
-                      aria-label="Add ASIN"
-                      icon={<Plus size={14} className="text-indigo-600" />}
-                      className={`${styles.iconButton} d-flex align-items-center justify-content-center shadow-sm`}
-                    />
-                  </Tooltip>
-                )}
-              </div>
-            </div>
+          <div className="asin-table-guidance" role="note">
+            <span className="asin-table-guidance__primary">
+              <Table size={14} aria-hidden="true" />
+              Identity and actions stay pinned while metrics scroll horizontally.
+            </span>
+            <span className="asin-table-guidance__meta">
+              <Activity size={13} aria-hidden="true" />
+              Collapsed trend groups show the latest available value ({latestTrendDateLabel}); expand them for history.
+            </span>
           </div>
-
-          {/* SELECTION BAR - HIGHLIGHT MODE */}
-          {selectedIds.size > 0 && (
-            <div className="bg-indigo-50 px-3 py-2 border-bottom d-flex align-items-center gap-3 animate-in slide-in-from-top-2 duration-200" style={{ flexShrink: 0 }}>
-              <div className="d-flex align-items-center gap-2">
-                <div className="bg-indigo-600 text-white fw-bold rounded-circle d-flex align-items-center justify-content-center" style={{ width: '20px', height: '20px', fontSize: '10px' }}>
-                  {selectedIds.size}
-                </div>
-                <span className="small fw-bold text-indigo-900">items selected</span>
-              </div>
-              <div className="vr bg-indigo-200 opacity-50" style={{ height: '16px' }}></div>
-              <div className="d-flex align-items-center gap-2">
-                <button
-                  className="btn btn-sm btn-white border border-indigo-100 shadow-sm text-indigo-700 fw-bold rounded-2 d-flex align-items-center gap-1.5"
-                  onClick={() => setShowBulkTagsModal(true)}
-                  style={{ fontSize: 'var(--font-size-xs)' }}
-                >
-                  <TagIcon size={12} /> Tag
-                </button>
-                <button
-                  className="btn btn-sm btn-white border border-indigo-100 shadow-sm text-indigo-700 fw-bold rounded-2 d-flex align-items-center gap-1.5"
-                  onClick={handleBulkSyncSelected}
-                  disabled={syncing}
-                  style={{ fontSize: 'var(--font-size-xs)' }}
-                >
-                  {syncing ? <span className="icon-[svg-spinners--eclipse]" style={{ fontSize: 12 }} aria-hidden="true" /> : <RefreshCw size={12} />} Sync
-                </button>
-                <button
-                  className="btn btn-sm btn-white border shadow-sm fw-bold rounded-2 d-flex align-items-center gap-1.5"
-                  onClick={handleLiveSyncSelected}
-                  disabled={liveSyncing || syncing}
-                  title="Refresh price, BSR, rating and stock from the Amazon Creators API"
-                  style={{ fontSize: 'var(--font-size-xs)', borderColor: '#a7f3d0', color: '#047857', backgroundColor: '#ecfdf5' }}
-                >
-                  {liveSyncing ? <span className="icon-[svg-spinners--eclipse]" style={{ fontSize: 12 }} aria-hidden="true" /> : <Zap size={12} />} Live Sync
-                </button>
-                {/* DISABLED (2026-10-21): legacy Actions module removed — "Tasks" + "AI Analyze" retired.
-                <button
-                  className="btn btn-sm btn-white border border-indigo-100 shadow-sm text-indigo-700 fw-bold rounded-2 d-flex align-items-center gap-1.5"
-                  onClick={handleSelectedCreateActions}
-                  style={{ fontSize: 'var(--font-size-xs)' }}
-                >
-                  <Zap size={12} className="fill-indigo-700" /> Tasks
-                </button>
-                <button
-                  className="btn btn-sm btn-white border shadow-sm fw-bold rounded-2 d-flex align-items-center gap-1.5"
-                  onClick={handleAiListingAnalysis}
-                  disabled={aiAnalysisLoading}
-                  style={{ fontSize: 'var(--font-size-xs)', borderColor: '#c4b5fd', color: '#6d28d9', backgroundColor: '#f5f3ff' }}
-                >
-                  <Sparkles size={12} /> {aiAnalysisLoading ? 'Analyzing...' : 'AI Analyze'}
-                </button> */}
-              </div>
-              <button
-                className="btn btn-link text-indigo-600 fw-bold text-decoration-none ms-auto p-0"
-                style={{ fontSize: 'var(--font-size-xs)' }}
-                onClick={clearSelection}
-              >
-                Deselect All
-              </button>
-            </div>
-          )}
-
-          {/* APPLIED FILTERS BADGES */}
-          {(Object.values(appliedFilters).some(v => v !== '' && (!Array.isArray(v) || v.length > 0)) || appliedSearchQuery || selectedSeller) && (
-            <div className="border-bottom d-flex align-items-center flex-wrap gap-3" style={{ flexShrink: 0, padding: '8px 24px', backgroundColor: 'var(--bg-secondary)' }}>
-              <span className="text-secondary fw-bold text-uppercase tracking-wider" style={{ fontSize: '9px' }}>
-                Active Filters
-              </span>
-              <AppliedFilterBadges
-                appliedFilters={appliedFilters}
-                appliedSearchQuery={appliedSearchQuery}
-                selectedSeller={selectedSeller}
-                sellerName={sellers.find(s => s._id === selectedSeller)?.name}
-                onClearFilter={key => removeAppliedFilter(key)}
-                onClearTag={tag => removeAppliedFilter('selectedTags', tag)}
-                onClearSearch={() => { setAppliedSearchQuery(''); setSearchQuery(''); }}
-                onClearSeller={() => setSelectedSeller('')}
-              />
-              <button
-                className="btn btn-link text-danger text-decoration-none ms-auto fw-bold p-0"
-                style={{ fontSize: 'var(--font-size-xs)' }}
-                onClick={resetAllFilters}
-              >
-                Clear All
-              </button>
-            </div>
-          )}
-
 
           {/* Scrollable Table Container */}
           <div className={`asin-grid-scroll asin-grid-scroll--${rowDensity}`}>
-            <table className="asin-grid" style={{ width: 'max-content', minWidth: '100%', tableLayout: 'fixed' }}>
+            <table
+              className="asin-grid"
+              aria-label={viewMode === 'parent' ? 'Parent group catalog table' : 'ASIN catalog table'}
+              style={{ width: 'max-content', minWidth: '100%', tableLayout: 'fixed' }}
+            >
               <thead style={{ position: 'sticky', top: 0, zIndex: 20 }}>
                 <tr>
                   {isVisible('checkbox') && (
@@ -2361,7 +1681,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                   )}
                   {isVisible('asinCode') && (
                     <th rowSpan={2} style={{ ...thStyle, width: '110px', left: isVisible('checkbox') ? '40px' : '0px', zIndex: 21, background: 'var(--bg-secondary)', borderRight: '1px solid var(--border-light)', borderBottom: '2px solid var(--border-light)' }}>
-                      {renderSortableHeader(marketplaceFilter === 'ajio' ? 'JIOCODE' : 'ASIN ID', 'asinCode')}
+                      {renderSortableHeader(effectiveMarketplaceFilter === 'ajio' ? 'JIOCODE' : 'ASIN ID', 'asinCode')}
                     </th>
                   )}
                   {isVisible('releaseDate') && (
@@ -2418,6 +1738,8 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                           onClick={(e) => { e.stopPropagation(); setOrdersExpanded(!ordersExpanded); }}
                           className="asin-grid__group-toggle btn btn-sm p-0 d-inline-flex align-items-center justify-content-center ms-1"
 
+                          aria-expanded={ordersExpanded}
+                          aria-label={ordersExpanded ? "Collapse monthly orders" : "Expand monthly orders"}
                           title={ordersExpanded ? "Collapse to Total" : "Expand to Monthly Orders"}
                         >
                           {ordersExpanded ? <ChevronLeft size={13} /> : <ChevronRight size={13} />}
@@ -2439,7 +1761,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                   )}
                   {isVisible('price') && (
                     <th rowSpan={2} style={{ ...thStyle, width: '85px', textAlign: 'right' }}>
-                      {renderSortableHeader(marketplaceFilter === 'ajio' ? 'PRICE' : 'CHANNEL PRICE', 'uploadedPrice', 'right')}
+                      {renderSortableHeader(effectiveMarketplaceFilter === 'ajio' ? 'PRICE' : 'CHANNEL PRICE', 'uploadedPrice', 'right')}
                     </th>
                   )}
                   {isVisible('discountPercentage') && (
@@ -2461,6 +1783,8 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                           onClick={(e) => { e.stopPropagation(); setPriceTrendExpanded(!priceTrendExpanded); }}
                           className="asin-grid__group-toggle btn btn-sm p-0 d-inline-flex align-items-center justify-content-center"
 
+                          aria-expanded={priceTrendExpanded}
+                          aria-label={priceTrendExpanded ? "Collapse price history" : "Expand price history"}
                           title={priceTrendExpanded ? "Collapse to Latest" : "Expand to 7 Days"}
                         >
                           {priceTrendExpanded ? <ChevronLeft size={13} /> : <ChevronRight size={13} />}
@@ -2485,6 +1809,8 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                           onClick={(e) => { e.stopPropagation(); setBsrTrendExpanded(!bsrTrendExpanded); }}
                           className="asin-grid__group-toggle btn btn-sm p-0 d-inline-flex align-items-center justify-content-center"
 
+                          aria-expanded={bsrTrendExpanded}
+                          aria-label={bsrTrendExpanded ? "Collapse BSR history" : "Expand BSR history"}
                           title={bsrTrendExpanded ? "Collapse to Latest" : "Expand to 7 Days"}
                         >
                           {bsrTrendExpanded ? <ChevronLeft size={13} /> : <ChevronRight size={13} />}
@@ -2519,6 +1845,8 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                           onClick={(e) => { e.stopPropagation(); setRatingTrendExpanded(!ratingTrendExpanded); }}
                           className="asin-grid__group-toggle btn btn-sm p-0 d-inline-flex align-items-center justify-content-center"
 
+                          aria-expanded={ratingTrendExpanded}
+                          aria-label={ratingTrendExpanded ? "Collapse rating history" : "Expand rating history"}
                           title={ratingTrendExpanded ? "Collapse to Latest" : "Expand to 7 Days"}
                         >
                           {ratingTrendExpanded ? <ChevronLeft size={13} /> : <ChevronRight size={13} />}
@@ -2536,6 +1864,8 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                           onClick={(e) => { e.stopPropagation(); setReviewTrendExpanded(!reviewTrendExpanded); }}
                           className="asin-grid__group-toggle btn btn-sm p-0 d-inline-flex align-items-center justify-content-center"
 
+                          aria-expanded={reviewTrendExpanded}
+                          aria-label={reviewTrendExpanded ? "Collapse review history" : "Expand review history"}
                           title={reviewTrendExpanded ? "Collapse to Latest" : "Expand to 7 Days"}
                         >
                           {reviewTrendExpanded ? <ChevronLeft size={13} /> : <ChevronRight size={13} />}
@@ -2564,6 +1894,8 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                           onClick={(e) => { e.stopPropagation(); setImageTrendExpanded(!imageTrendExpanded); }}
                           className="asin-grid__group-toggle btn btn-sm p-0 d-inline-flex align-items-center justify-content-center"
 
+                          aria-expanded={imageTrendExpanded}
+                          aria-label={imageTrendExpanded ? "Collapse image history" : "Expand image history"}
                           title={imageTrendExpanded ? "Collapse to Latest" : "Expand to 7 Days"}
                         >
                           {imageTrendExpanded ? <ChevronLeft size={13} /> : <ChevronRight size={13} />}
@@ -2786,12 +2118,14 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
               <tbody>
                 {filteredAsins.length === 0 ? (
                   <tr>
-                      <td colSpan={56} style={{ padding: '60px 0' }}>
-                      <EmptyState
-                        icon={Package}
-                        title="No ASINs Found"
-                        description="There are no ASINs matching the current filters or seller selection."
-                        action={hasPermission('asinmanager_manage') ? { label: 'Add ASINs', onClick: () => setShowAddModal(true) } : null}
+                      <td colSpan={visibleTableColumnCount} style={{ padding: '60px 0' }}>
+                      <AsinEmptyState
+                        variant={viewMode === 'parent'
+                          ? 'parents'
+                          : appliedFilterCount > 0 || appliedSearchQuery ? 'matches' : 'catalog'}
+                        onAction={appliedFilterCount > 0 || appliedSearchQuery
+                          ? resetAllFilters
+                          : hasPermission('asinmanager_manage') ? () => setShowAddModal(true) : undefined}
                       />
                     </td>
                   </tr>
@@ -2814,7 +2148,15 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                     ].filter(Boolean).join(' ');
 
                     return (
-                      <tr key={asin._id || idx} className={rowClass}>
+                      <tr
+                        key={asin._id || idx}
+                        className={rowClass}
+                        data-row-kind={asin._isParent ? 'parent' : asin._isChild ? 'child' : 'asin'}
+                        aria-label={asin._isParent
+                          ? `Parent ASIN ${asin.asinCode}, ${asin.childCount || 0} child ASINs`
+                          : asin._isChild ? `Child ASIN ${asin.asinCode}` : `ASIN ${asin.asinCode}`}
+                        aria-busy={asin._isChildLoading || undefined}
+                      >
                         {isVisible('checkbox') && (
                           <td className="asin-grid__sticky asin-grid__sticky--select" style={{
                             ...tdStyle,
@@ -2836,21 +2178,6 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                                   aria-label={`Select ASIN ${asin.asinCode}`}
                                   style={{ cursor: 'pointer', verticalAlign: 'middle', width: '13px', height: '13px' }}
                                 />
-                                {asin._isParent && (
-                                  <span
-                                    aria-hidden="true"
-                                    title={`${asin.childCount || 0} child ASINs`}
-                                    style={{
-                                      display: 'inline-block',
-                                      marginTop: 1,
-                                      fontSize: '8px',
-                                      lineHeight: 1.2,
-                                      color: 'var(--text-muted)'
-                                    }}
-                                  >
-                                    {asin.childCount || 0}
-                                  </span>
-                                )}
                               </>
                             )}
                           </td>
@@ -2901,32 +2228,40 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                                         : <ChevronRight size={11} strokeWidth={3} />}
                                   </button>
                                 )}
-                                <button
-                                  type="button"
-                                  onClick={() => handleViewAsin(asin)}
-                                  title="View ASIN detail"
-                                  style={{
-                                    border: 0,
-                                    background: 'transparent',
-                                    padding: 0,
-                                    font: 'inherit',
-                                    fontWeight: 600,
-                                    color: 'inherit',
-                                    cursor: 'pointer',
-                                    overflow: 'hidden',
-                                    textOverflow: 'ellipsis',
-                                    whiteSpace: 'nowrap'
-                                  }}
-                                >
-                                  {asin.asinCode}
-                                  {asin.catalogIdentityDuplicate && <span className="ms-1 badge bg-warning text-dark" title="Legacy duplicate catalog identifier">Duplicate</span>}
-                                </button>
+                                {asin._isParent ? (
+                                  <span className="asin-parent-identity" title={`${asin.asinCode} parent group`}>
+                                    {asin.asinCode}
+                                    <span className="asin-parent-identity__label">Parent · {asin.childCount || 0}</span>
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleViewAsin(asin)}
+                                    title="View ASIN detail"
+                                    aria-label={`View details for ASIN ${asin.asinCode}`}
+                                    style={{
+                                      border: 0,
+                                      background: 'transparent',
+                                      padding: 0,
+                                      font: 'inherit',
+                                      fontWeight: 600,
+                                      color: 'inherit',
+                                      cursor: 'pointer',
+                                      overflow: 'hidden',
+                                      textOverflow: 'ellipsis',
+                                      whiteSpace: 'nowrap'
+                                    }}
+                                  >
+                                    {asin.asinCode}
+                                    {asin.catalogIdentityDuplicate && <span className="ms-1 badge bg-warning text-dark" title="Legacy duplicate catalog identifier">Duplicate</span>}
+                                  </button>
+                                )}
                               </span>
                               <a
-                                href={(asin.marketplace === 'ajio' || marketplaceFilter === 'ajio') ? (asin.pageUrl || `https://www.ajio.com/p/${asin.asinCode}`) : (asin.marketplace === 'myntra' || marketplaceFilter === 'myntra') ? (asin.pageUrl || 'https://www.myntra.com') : `https://www.amazon.in/dp/${asin.asinCode}`}
+                                href={(asin.marketplace === 'ajio' || effectiveMarketplaceFilter === 'ajio') ? (asin.pageUrl || `https://www.ajio.com/p/${asin.asinCode}`) : (asin.marketplace === 'myntra' || effectiveMarketplaceFilter === 'myntra') ? (asin.pageUrl || 'https://www.myntra.com') : `https://www.amazon.in/dp/${asin.asinCode}`}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                title={asin.marketplace === 'ajio' || marketplaceFilter === 'ajio' ? "Open on Ajio" : "Open on Amazon"}
+                                title={asin.marketplace === 'ajio' || effectiveMarketplaceFilter === 'ajio' ? "Open on Ajio" : "Open on Amazon"}
                                 style={{
                                   color: 'var(--text-muted)',
                                   display: 'flex',
@@ -2953,7 +2288,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                                 </span>
                                 <span className="badge bg-light text-zinc-500 border border-light" style={{ fontSize: '8px', padding: '2px 4px' }}>
                                   {(() => {
-                                    const days = Math.floor((Date.now() - new Date(asin.releaseDate)) / (1000 * 60 * 60 * 24));
+                                    const days = Math.floor((renderTimestamp - new Date(asin.releaseDate)) / (1000 * 60 * 60 * 24));
                                     if (days <= 30) return `${days}d`;
                                     if (days <= 60) return `${days}d⚡`;
                                     return `${Math.floor(days / 30)}m`;
@@ -2976,10 +2311,10 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                                   <>
                                     <span style={{ fontWeight: 600, color: 'var(--text-brand)' }}>{pAsin}</span>
                                     <a
-                                      href={(asin.marketplace === 'ajio' || marketplaceFilter === 'ajio') ? `https://www.ajio.com/p/${pAsin}` : (asin.marketplace === 'myntra' || marketplaceFilter === 'myntra') ? 'https://www.myntra.com' : `https://www.amazon.in/dp/${pAsin}`}
+                                      href={(asin.marketplace === 'ajio' || effectiveMarketplaceFilter === 'ajio') ? `https://www.ajio.com/p/${pAsin}` : (asin.marketplace === 'myntra' || effectiveMarketplaceFilter === 'myntra') ? 'https://www.myntra.com' : `https://www.amazon.in/dp/${pAsin}`}
                                       target="_blank"
                                       rel="noopener noreferrer"
-                                      title={asin.marketplace === 'ajio' || marketplaceFilter === 'ajio' ? "Open Parent on Ajio" : "Open Parent on Amazon"}
+                                      title={asin.marketplace === 'ajio' || effectiveMarketplaceFilter === 'ajio' ? "Open Parent on Ajio" : "Open Parent on Amazon"}
                                       style={{
                                         color: 'var(--text-muted)',
                                         display: 'flex',
@@ -3684,7 +3019,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                         {isVisible('aplusDays') && (
                           <td style={{ ...tdStyle, textAlign: 'center', fontWeight: 600, color: 'var(--text-danger)' }}>
                             {asin.aplusAbsentSince && !asin.hasAplus
-                              ? Math.floor((Date.now() - new Date(asin.aplusAbsentSince)) / (1000 * 60 * 60 * 24))
+                              ? Math.floor((renderTimestamp - new Date(asin.aplusAbsentSince)) / (1000 * 60 * 60 * 24))
                               : '-'}
                           </td>
                         )}
@@ -3756,6 +3091,8 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                             <Button
                               type="text"
                               size="small"
+                              aria-label={`Actions for ${asin.asinCode || 'this row'}`}
+                              title={`Actions for ${asin.asinCode || 'this row'}`}
                               icon={<MoreHorizontal size={16} color="var(--text-muted)" />}
                               className="hover-bg-zinc-100 rounded-circle"
                               style={{ width: 28, height: 28, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
@@ -3895,97 +3232,6 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
           </div>
         </Modal>
 
-        {/* MODERNIZED MANUAL TASK MODAL */}
-        <Modal
-          title={
-            <div>
-              <div className="d-flex align-items-center gap-2">
-                <PlusCircle size={18} className="text-emerald-500" />
-                <span style={{ fontWeight: 800 }}>Create Task for Selected ASINs</span>
-              </div>
-              <p className="m-0 mt-1 text-zinc-500 fw-medium" style={{ fontSize: 'var(--font-size-xs)' }}>
-                Assigning a custom task category-wise for {selectedIds.size} selected ASIN(s)
-              </p>
-            </div>
-          }
-          open={showManualTaskModal}
-          onCancel={() => setShowManualTaskModal(false)}
-          footer={[
-            <Button key="cancel" onClick={() => setShowManualTaskModal(false)}>
-              Cancel
-            </Button>,
-            <Button
-              key="submit"
-              type="primary"
-              loading={loading}
-              onClick={handleCreateManualTask}
-              style={{ background: 'var(--text-success)', borderColor: 'var(--text-success)', fontWeight: 600 }}
-            >
-              {loading ? 'Creating...' : 'Create Task'}
-            </Button>
-          ]}
-          width={540}
-          centered
-          styles={{
-            header: { borderBottom: '1px solid #f0f0f0', paddingBottom: 16 },
-            footer: { borderTop: '1px solid #f0f0f0', paddingTop: 16 }
-          }}
-        >
-          <div className="py-3">
-            <Form layout="vertical">
-              <Form.Item label={<span className="fw-bold text-zinc-600 text-uppercase tracking-wider" style={{ fontSize: '10px' }}>Task Title</span>}>
-                <Input
-                  value={taskTitle}
-                  onChange={(e) => setTaskTitle(e.target.value)}
-                  placeholder="e.g., Update listing bullet points"
-                  style={{ borderRadius: 'var(--radius-md)', padding: '8px 12px' }}
-                />
-              </Form.Item>
-              <Form.Item label={<span className="fw-bold text-zinc-600 text-uppercase tracking-wider" style={{ fontSize: '10px' }}>Task Description</span>}>
-                <Input.TextArea
-                  value={taskDescription}
-                  onChange={(e) => setTaskDescription(e.target.value)}
-                  placeholder="Describe the steps or requirements for this task..."
-                  rows={3}
-                  style={{ borderRadius: 'var(--radius-md)' }}
-                />
-              </Form.Item>
-              <div className="row">
-                <div className="col-md-6">
-                  <Form.Item label={<span className="fw-bold text-zinc-600 text-uppercase tracking-wider" style={{ fontSize: '10px' }}>Priority</span>}>
-                    <Select
-                      value={taskPriority}
-                      onChange={setTaskPriority}
-                      style={{ height: '40px' }}
-                    >
-                      <Select.Option value="LOW">Low</Select.Option>
-                      <Select.Option value="MEDIUM">Medium</Select.Option>
-                      <Select.Option value="HIGH">High</Select.Option>
-                      <Select.Option value="CRITICAL">Critical</Select.Option>
-                    </Select>
-                  </Form.Item>
-                </div>
-                <div className="col-md-6">
-                  <Form.Item label={<span className="fw-bold text-zinc-600 text-uppercase tracking-wider" style={{ fontSize: '10px' }}>Task Category</span>}>
-                    <Select
-                      value={taskCategory}
-                      onChange={setTaskCategory}
-                      style={{ height: '40px' }}
-                    >
-                      <Select.Option value="TITLE_OPTIMIZATION">Title Optimization</Select.Option>
-                      <Select.Option value="IMAGE_OPTIMIZATION">Image Optimization</Select.Option>
-                      <Select.Option value="DESCRIPTION_OPTIMIZATION">Description Optimization</Select.Option>
-                      <Select.Option value="A_PLUS_CONTENT">A+ Content Optimization</Select.Option>
-                      <Select.Option value="GENERAL_OPTIMIZATION">Listing Quality (LQS)</Select.Option>
-                      <Select.Option value="GENERAL">Custom General Task</Select.Option>
-                    </Select>
-                  </Form.Item>
-                </div>
-              </div>
-            </Form>
-          </div>
-        </Modal>
-
         {/* MODERNIZED UPLOAD MODAL */}
         <Modal
           title={
@@ -4098,73 +3344,6 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
         />
       )}
 
-      {/* AI Listing Analysis Modal */}
-      {showAiAnalysisModal && (
-        <div style={{ position: 'fixed', inset: 0, zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(15,23,42,0.6)', backdropFilter: 'blur(4px)' }}
-          onClick={() => !aiAnalysisLoading && setShowAiAnalysisModal(false)}>
-          <div style={{ background: '#fff', borderRadius: "var(--radius-xl)", width: '90%', maxWidth: 800, maxHeight: '85vh', overflow: 'hidden', boxShadow: '0 20px 60px rgba(0,0,0,0.2)' }}
-            onClick={e => e.stopPropagation()}>
-            <div style={{ padding: '16px 24px', borderBottom: '1px solid var(--border-light)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <div style={{ width: 32, height: 32, borderRadius: "var(--radius-md)", background: 'linear-gradient(135deg, #6d28d9, #1976D2)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                  <Sparkles size={16} color="#fff" />
-                </div>
-                <div>
-                  <div style={{ fontSize: 'var(--font-size-base)', fontWeight: 600, color: 'var(--text-primary)' }}>AI Listing Quality Analysis</div>
-                  <div style={{ fontSize: 'var(--font-size-xs)', color: 'var(--text-muted)' }}>Amazon policy compliance & optimization recommendations</div>
-                </div>
-              </div>
-              <button onClick={() => setShowAiAnalysisModal(false)} style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 4, color: 'var(--text-muted)', fontSize: 18 }}>×</button>
-            </div>
-            <div style={{ padding: 24, overflowY: 'auto', maxHeight: 'calc(85vh - 120px)' }}>
-              {aiAnalysisLoading && (
-                <div style={{ textAlign: 'center', padding: 40 }}>
-                  <div style={{ width: 48, height: 48, borderRadius: '50%', border: '3px solid var(--border-light)', borderTopColor: '#6d28d9', animation: 'spin 1s linear infinite', margin: '0 auto 16px' }} />
-                  <div style={{ fontSize: 'var(--font-size-sm)', fontWeight: 600, color: 'var(--text-secondary)' }}>AI is analyzing your listings against Amazon policies...</div>
-                  <div style={{ fontSize: 'var(--font-size-xs)', color: 'var(--text-muted)', marginTop: 4 }}>This may take 15-30 seconds per ASIN</div>
-                </div>
-              )}
-              {!aiAnalysisLoading && aiAnalysisResult && aiAnalysisResult.map((result, idx) => (
-                <div key={idx} style={{ marginBottom: 20, border: '1px solid var(--border-light)', borderRadius: "var(--radius-lg)", overflow: 'hidden' }}>
-                  {result.error ? (
-                    <div style={{ padding: 20, background: 'var(--bg-danger-subtle)', color: 'var(--text-danger)', fontSize: 12 }}>Error: {result.error}</div>
-                  ) : (
-                    <>
-                      <div style={{ padding: '12px 16px', background: 'var(--bg-secondary)', borderBottom: '1px solid var(--border-light)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <div>
-                          <span style={{ fontSize: 'var(--font-size-sm)', fontWeight: 600, color: 'var(--text-primary)' }}>Score: {result.overallScore}/100</span>
-                          <span style={{ fontSize: 'var(--font-size-xs)', color: 'var(--text-muted)', marginLeft: 8 }}>{result.summary}</span>
-                        </div>
-                        {/* DISABLED (2026-10-21): legacy Actions module removed — backend create-from-analysis retired.
-                        <button onClick={() => handleAiCreateTasks(result.asinId)}
-                          disabled={syncing}
-                          style={{ fontSize: 'var(--font-size-xs)', fontWeight: 600, padding: '4px 12px', borderRadius: 6, background: 'var(--text-primary)', color: '#fff', border: 'none', cursor: 'pointer' }}>
-                          {syncing ? 'Creating...' : 'Create Tasks'}
-                        </button> */}
-                      </div>
-                      {result.issues?.length > 0 && (
-                        <div style={{ padding: 12 }}>
-                          {result.issues.map((issue, i) => (
-                            <div key={i} style={{ padding: '8px 12px', background: issue.severity === 'critical' ? 'var(--bg-danger-subtle)' : issue.severity === 'high' ? 'var(--bg-warning-subtle)' : 'var(--bg-secondary)', borderLeft: `3px solid ${issue.severity === 'critical' ? 'var(--text-danger)' : issue.severity === 'high' ? 'var(--text-warning)' : 'var(--text-brand)'}`, borderRadius: 6, marginBottom: 8, fontSize: 12 }}>
-                              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                                <span style={{ fontWeight: 600, color: 'var(--text-primary)', textTransform: 'uppercase', fontSize: 10 }}>{issue.field} · {issue.severity}</span>
-                                <span style={{ fontSize: 10, fontWeight: 600, color: issue.priority === 'HIGH' ? 'var(--text-danger)' : 'var(--text-muted)' }}>{issue.priority}</span>
-                              </div>
-                              <div style={{ color: 'var(--text-secondary)', marginBottom: 2 }}>{issue.issue}</div>
-                              <div style={{ color: 'var(--text-success)', fontSize: 'var(--font-size-xs)' }}>→ {issue.recommendation}</div>
-                              {issue.amazonPolicy && <div style={{ color: 'var(--text-muted)', fontSize: 10, marginTop: 2 }}>Policy: {issue.amazonPolicy}</div>}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </>
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

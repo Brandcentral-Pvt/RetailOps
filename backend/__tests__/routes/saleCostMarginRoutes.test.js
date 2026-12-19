@@ -1,0 +1,180 @@
+'use strict';
+// Exercise the real Sale Cost Margin routes, validation and controller; services are mocked.
+const express = require('express');
+const request = require('supertest');
+const XLSX = require('xlsx');
+const fs = require('fs');
+
+let mockUser;
+const mockImport = {
+  BATCH_TYPES: { SALE_COST: 'SALE_COST', PO_DF_COST: 'PO_DF_COST' },
+  previewSaleCostSheet: jest.fn(), previewPoDfCostSheet: jest.fn(), confirmSaleCostImport: jest.fn(),
+  confirmPoDfCostImport: jest.fn(), listUploadBatches: jest.fn(), getUploadBatch: jest.fn(), cancelPreview: jest.fn(),
+};
+const mockSaleCost = { querySaleCostData: jest.fn(), exportSaleCostData: jest.fn(), updateSaleCost: jest.fn(), getSaleCostById: jest.fn(), getCompleteMappedView: jest.fn() };
+const mockPoDf = { getPoDfForAsin: jest.fn(), getPoDfComparison: jest.fn(), getPoDfCostById: jest.fn() };
+const mockMasterSku = { createMasterSku: jest.fn(), getMasterSkuById: jest.fn() };
+const mockVendor = { listVendorCodes: jest.fn(), getVendorCodesByType: jest.fn(), getVendorCodeById: jest.fn(), bulkImportVendorCodes: jest.fn() };
+
+jest.mock('../../database/db', () => ({ sql: {}, getPool: async () => ({}), generateId: () => 'test-id' }));
+jest.mock('../../utils/logger', () => ({ error: jest.fn(), warn: jest.fn(), info: jest.fn() }));
+jest.mock('../../middleware/auth', () => {
+  const allowed = (user, names) => names.some(name => user.permissions.includes('*') || user.permissions.includes(name));
+  return {
+    authenticate: (req, res, next) => { if (!mockUser) return res.sendStatus(401); req.user = mockUser; req.userId = mockUser.Id; next(); },
+    requirePermission: name => (req, res, next) => (allowed(req.user, [name]) ? next() : res.status(403).json({ success: false })),
+    requireAnyPermission: names => (req, res, next) => (allowed(req.user, names) ? next() : res.status(403).json({ success: false })),
+  };
+});
+jest.mock('../../services/saleCostImportService', () => mockImport);
+jest.mock('../../services/saleCostMarginService', () => mockSaleCost);
+jest.mock('../../services/poDfCostService', () => mockPoDf);
+jest.mock('../../services/masterSkuService', () => mockMasterSku);
+jest.mock('../../services/vendorCodeService', () => mockVendor);
+
+const { conflict } = require('../../services/saleCostErrors');
+const app = express();
+app.use(express.json({ limit: '10mb' }));
+app.use('/api/sale-cost-margin', require('../../routes/saleCostMarginRoutes'));
+const api = '/api/sale-cost-margin';
+const sheet = Buffer.from('Master SKU,Item Name\nA,B\n');
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockUser = { Id: 'u1', permissions: ['*'] };
+});
+
+test('requires authentication and the route permission', async () => {
+  mockUser = null;
+  expect((await request(app).get(`${api}/sale-cost`)).status).toBe(401);
+
+  mockUser = { Id: 'u1', permissions: ['sale_cost_margin_view'] };
+  mockSaleCost.querySaleCostData.mockResolvedValue({ data: [], pagination: { page: 1, limit: 50, total: 0, totalPages: 0 } });
+  expect((await request(app).get(`${api}/sale-cost`)).status).toBe(200);
+  expect((await request(app).get(`${api}/po-df-cost/asin/B000000001`)).status).toBe(403);
+  expect((await request(app).post(`${api}/upload/sale-cost/preview`).attach('file', sheet, 'a.csv')).status).toBe(403);
+  expect((await request(app).post(`${api}/sale-cost/export`).send({})).status).toBe(403);
+  expect(mockImport.previewSaleCostSheet).not.toHaveBeenCalled();
+});
+
+test('list filters are validated, typed and passed to the service', async () => {
+  mockSaleCost.querySaleCostData.mockResolvedValue({ data: [{ id: 'r1' }], pagination: { page: 2, limit: 25, total: 26, totalPages: 2 } });
+  const res = await request(app).get(`${api}/sale-cost?page=2&limit=25&sortOrder=ASC&brand=&latestOnly=false&unknown=x`);
+
+  expect(res.status).toBe(200);
+  expect(res.body).toEqual({ success: true, data: [{ id: 'r1' }], pagination: { page: 2, limit: 25, total: 26, totalPages: 2 } });
+  expect(mockSaleCost.querySaleCostData.mock.calls[0][0]).toEqual({ page: 2, limit: 25, sortOrder: 'asc', latestOnly: false });
+
+  const bad = await request(app).get(`${api}/sale-cost?limit=100000&dateFrom=yesterday`);
+  expect(bad.status).toBe(400);
+  expect(bad.body.code).toBe('validation_failed');
+  expect(bad.body.details.map(d => d.field).sort()).toEqual(['dateFrom', 'limit']);
+});
+
+test('static routes are not captured by /:id', async () => {
+  mockImport.listUploadBatches.mockResolvedValue({ data: [], pagination: {} });
+  mockVendor.getVendorCodesByType.mockResolvedValue({ PO: [], DF: [] });
+
+  expect((await request(app).get(`${api}/sale-cost/batches`)).status).toBe(200);
+  expect(mockImport.listUploadBatches.mock.calls[0][0]).toMatchObject({ batchType: 'SALE_COST' });
+  expect((await request(app).get(`${api}/po-df-cost/batches`)).status).toBe(200);
+  expect(mockImport.listUploadBatches.mock.calls[1][0]).toMatchObject({ batchType: 'PO_DF_COST' });
+  expect((await request(app).get(`${api}/vendor-codes/by-type`)).status).toBe(200);
+  expect(mockSaleCost.getSaleCostById).not.toHaveBeenCalled();
+  expect(mockVendor.getVendorCodeById).not.toHaveBeenCalled();
+});
+
+test('preview receives the uploaded file, its original name and the uploader; the temp file is removed', async () => {
+  let seen;
+  mockImport.previewSaleCostSheet.mockImplementation(async info => {
+    seen = { ...info, existed: fs.existsSync(info.filePath) };
+    return { batchId: 'b1', preview: { totalRows: 1, validRows: 1, invalidRows: 0 } };
+  });
+  const res = await request(app).post(`${api}/upload/sale-cost/preview`).attach('file', sheet, 'Sale Cost June.csv');
+
+  expect(res.status).toBe(200);
+  expect(res.body).toMatchObject({ success: true, batchId: 'b1', preview: { validRows: 1 } });
+  expect(seen).toMatchObject({ fileName: 'Sale Cost June.csv', userId: 'u1', existed: true });
+  await new Promise(resolve => setTimeout(resolve, 50));
+  expect(fs.existsSync(seen.filePath)).toBe(false);
+});
+
+test('uploads reject a missing file and unsupported file types', async () => {
+  expect((await request(app).post(`${api}/upload/sale-cost/preview`)).body.code).toBe('file_required');
+  const res = await request(app).post(`${api}/upload/po-df-cost/preview`).attach('file', Buffer.from('x'), 'notes.pdf');
+  expect(res.status).toBe(400);
+  expect(res.body.message).toMatch(/Excel/);
+  expect(mockImport.previewPoDfCostSheet).not.toHaveBeenCalled();
+});
+
+test('PO/DF preview takes PO, DF or AUTO (default) as the code type', async () => {
+  mockImport.previewPoDfCostSheet.mockResolvedValue({ batchId: 'b2', preview: {} });
+  await request(app).post(`${api}/upload/po-df-cost/preview`).field('codeType', 'df').attach('file', sheet, 'cost.xlsx');
+  await request(app).post(`${api}/upload/po-df-cost/preview`).attach('file', sheet, 'cost.xlsx');
+
+  expect(mockImport.previewPoDfCostSheet.mock.calls.map(call => call[0].codeType)).toEqual(['DF', 'AUTO']);
+  const bad = await request(app).post(`${api}/upload/po-df-cost/preview`).field('codeType', 'XX').attach('file', sheet, 'cost.xlsx');
+  expect(bad.status).toBe(400);
+});
+
+test('confirm needs an explicit confirmation and reports service conflicts with their status', async () => {
+  expect((await request(app).post(`${api}/upload/sale-cost/confirm`).send({ batchId: 'b1' })).status).toBe(400);
+  expect((await request(app).post(`${api}/upload/sale-cost/confirm`).send({ batchId: 'b1', confirm: false })).status).toBe(400);
+  expect(mockImport.confirmSaleCostImport).not.toHaveBeenCalled();
+
+  mockImport.confirmSaleCostImport.mockResolvedValue({ batchId: 'b1', processed: 420, skipped: 23, masterSkusCreated: 15 });
+  const ok = await request(app).post(`${api}/upload/sale-cost/confirm`).send({ batchId: 'b1', confirm: true });
+  expect(ok.body).toEqual({ success: true, batchId: 'b1', processed: 420, skipped: 23, masterSkusCreated: 15 });
+  expect(mockImport.confirmSaleCostImport.mock.calls[0][0]).toEqual({ batchId: 'b1', userId: 'u1' });
+
+  mockImport.confirmPoDfCostImport.mockRejectedValue(conflict('This upload is already completed', 'batch_not_in_preview'));
+  const again = await request(app).post(`${api}/upload/po-df-cost/confirm`).send({ batchId: 'b2', confirm: true });
+  expect(again.status).toBe(409);
+  expect(again.body).toEqual({ success: false, code: 'batch_not_in_preview', message: 'This upload is already completed' });
+});
+
+test('unexpected errors do not leak internal messages', async () => {
+  mockSaleCost.getCompleteMappedView.mockRejectedValue(new Error("Invalid column name 'p.AsinCode'"));
+  const res = await request(app).get(`${api}/mapped/complete-view`);
+
+  expect(res.status).toBe(500);
+  expect(res.body.code).toBe('internal_error');
+  expect(JSON.stringify(res.body)).not.toMatch(/AsinCode/);
+});
+
+test('export returns an Excel workbook built from the filtered rows', async () => {
+  mockSaleCost.exportSaleCostData.mockResolvedValue([{ 'Master SKU': 'A-1', 'MRP Price': 1999 }]);
+  const res = await request(app).post(`${api}/sale-cost/export`).send({ brand: 'Mahek', nonsense: 1 })
+    .buffer(true).parse((response, done) => { const chunks = []; response.on('data', c => chunks.push(c)); response.on('end', () => done(null, Buffer.concat(chunks))); });
+
+  expect(res.status).toBe(200);
+  expect(res.headers['content-type']).toMatch(/spreadsheetml/);
+  expect(res.headers['content-disposition']).toMatch(/sale-cost-data-\d{4}-\d{2}-\d{2}\.xlsx/);
+  expect(mockSaleCost.exportSaleCostData.mock.calls[0][0]).toEqual({ brand: 'Mahek' });
+  const workbook = XLSX.read(res.body, { type: 'buffer' });
+  expect(XLSX.utils.sheet_to_json(workbook.Sheets['Sale Cost'])).toEqual([{ 'Master SKU': 'A-1', 'MRP Price': 1999 }]);
+});
+
+test('write payloads are validated and normalised', async () => {
+  mockMasterSku.createMasterSku.mockResolvedValue({ id: 'm1', masterSku: 'A-1' });
+  expect((await request(app).post(`${api}/master-skus`).send({ productName: 'no code' })).status).toBe(400);
+  const created = await request(app).post(`${api}/master-skus`).send({ masterSku: '  A-1 ', weight: '1.5', isAdmin: true });
+  expect(created.status).toBe(201);
+  expect(mockMasterSku.createMasterSku.mock.calls[0][0]).toEqual({ masterSku: 'A-1', weight: 1.5 });
+
+  mockSaleCost.updateSaleCost.mockResolvedValue({ id: 'r1' });
+  expect((await request(app).put(`${api}/sale-cost/r1`).send({})).status).toBe(400);
+  expect((await request(app).put(`${api}/sale-cost/r1`).send({ mrpPrice: 'abc' })).status).toBe(400);
+  expect((await request(app).put(`${api}/sale-cost/r1`).send({ mrpPrice: 10, masterSkuId: 'other' })).status).toBe(200);
+  expect(mockSaleCost.updateSaleCost.mock.calls[0].slice(0, 2)).toEqual(['r1', { mrpPrice: 10 }]);
+});
+
+test('PO/DF lookups normalise the ASIN and split the comparison list', async () => {
+  mockPoDf.getPoDfForAsin.mockResolvedValue({ asinCode: 'B000000001', po: [], df: [], hasBoth: false });
+  mockPoDf.getPoDfComparison.mockResolvedValue([]);
+
+  expect((await request(app).get(`${api}/po-df-cost/asin/b000000001`)).status).toBe(200);
+  expect(mockPoDf.getPoDfForAsin.mock.calls[0][0]).toBe('B000000001');
+  await request(app).get(`${api}/analytics/po-df-comparison?asinCodes=B1, B2,&onlyBoth=true`);
+  expect(mockPoDf.getPoDfComparison.mock.calls[0][0]).toEqual({ asinCodes: ['B1', 'B2'], onlyBoth: true });
+});

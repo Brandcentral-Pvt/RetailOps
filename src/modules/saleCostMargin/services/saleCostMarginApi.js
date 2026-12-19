@@ -1,304 +1,132 @@
+// API client for /api/sale-cost-margin. The session lives in httpOnly cookies,
+// so every request is sent with credentials and no Authorization header.
 const API_BASE = import.meta.env?.VITE_API_URL || '/api';
+const ROOT = `${API_BASE}/sale-cost-margin`;
+const XLSX_MIME = 'spreadsheetml';
 
-const authHeaders = () => {
-  const token = localStorage.getItem('authToken');
-  return token ? { Authorization: `Bearer ${token}` } : {};
+export class SaleCostApiError extends Error {
+  constructor(message, { status, code, details, payload } = {}) {
+    super(message);
+    this.name = 'SaleCostApiError';
+    this.status = status;
+    this.code = code;
+    this.details = details;
+    this.payload = payload;
+  }
+}
+
+const toQuery = params => {
+  const entries = Object.entries(params || {}).filter(([, value]) => value !== undefined && value !== null && value !== '');
+  return entries.length ? `?${new URLSearchParams(entries).toString()}` : '';
 };
 
-async function call(path, { method = 'GET', body, signal, readTimeoutMs } = {}) {
-  const request = async scopedSignal => {
-    const res = await fetch(`${API_BASE}${path}`, {
-      method,
-      cache: 'no-store',
-      headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...authHeaders() },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-      ...(scopedSignal ? { signal: scopedSignal } : {}),
+async function request(path, { method = 'GET', query, body, form, signal, download = false } = {}) {
+  const response = await fetch(`${ROOT}${path}${toQuery(query)}`, {
+    method,
+    credentials: 'include',
+    cache: 'no-store',
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: form || (body ? JSON.stringify(body) : undefined),
+    signal,
+  });
+
+  const contentType = response.headers.get('content-type') || '';
+  if (download && response.ok) {
+    if (!contentType.includes(XLSX_MIME)) throw new SaleCostApiError('The server did not return an Excel file.', { status: 502 });
+    return response.blob();
+  }
+
+  let payload = null;
+  if (contentType.includes('application/json')) {
+    try { payload = await response.json(); } catch { payload = null; }
+  }
+  if (!response.ok || !payload || payload.success === false) {
+    const fallback = response.status === 403
+      ? 'You do not have permission to do this.'
+      : `Request failed (${response.status})`;
+    throw new SaleCostApiError(payload?.message || fallback, {
+      status: response.status, code: payload?.code, details: payload?.details, payload,
     });
-    let payload;
-    try { payload = await res.json(); } catch (err) { if (scopedSignal?.aborted) throw scopedSignal.reason || err; payload = null; }
-    return { res, payload };
-  };
-  return method === 'GET' && readTimeoutMs ? withReadDeadline(request, { signal, timeoutMs: readTimeoutMs }) : request(signal);
-}
-
-async function callForm(path, formData, { signal } = {}) {
-  const res = await fetch(`${API_BASE}${path}`, {
-    method: 'POST',
-    cache: 'no-store',
-    headers: authHeaders(),
-    body: formData,
-    ...(signal ? { signal } : {}),
-  });
-  let payload;
-  try { payload = await res.json(); } catch { payload = null; }
-  return { res, payload };
-}
-
-async function callDownload(path, { signal } = {}) {
-  const res = await fetch(`${API_BASE}${path}`, {
-    method: 'GET',
-    cache: 'no-store',
-    headers: authHeaders(),
-    ...(signal ? { signal } : {}),
-  });
-  if (!res.ok) {
-    const payload = await res.json().catch(() => ({}));
-    const error = new Error(payload?.error || `Download failed (${res.status})`);
-    error.status = res.status;
-    error.code = payload?.code;
-    error.payload = payload;
-    throw error;
   }
-  if ((res.headers?.get('content-type') || '').includes('text/html')) {
-    const error = new Error('Unexpected HTML download response.');
-    error.status = 502;
-    error.code = 'SALE_COST_INVALID_RESPONSE';
-    throw error;
-  }
-  return res.blob();
-}
-
-function uploadWithProgress(path, form, { signal, onProgress } = {}) {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', API_BASE + path);
-    for (const [key, value] of Object.entries(authHeaders())) xhr.setRequestHeader(key, value);
-    xhr.timeout = 180000;
-    const abort = () => xhr.abort();
-    const done = () => signal?.removeEventListener('abort', abort);
-    const fail = (message, status) => { done(); const e = Error(message); if (status) e.status = status; reject(e); };
-    if (signal?.aborted) { fail('Upload cancelled.'); return; }
-    signal?.addEventListener('abort', abort, { once: true });
-    xhr.upload.onprogress = e => { if (e.lengthComputable) onProgress?.(Math.min(100, Math.floor(e.loaded * 100 / e.total))); };
-    xhr.onload = () => {
-      done();
-      let payload;
-      try { payload = JSON.parse(xhr.responseText); } catch { payload = null; }
-      try { resolve({ res: { ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status }, payload }); } catch (e) { reject(e); }
-    };
-    xhr.onerror = () => fail('Upload result not confirmed. Retry the same file.');
-    xhr.ontimeout = () => fail('Upload result not confirmed. Retry the same file.', 408);
-    xhr.onabort = () => fail('Upload cancelled.');
-    try { xhr.send(form); } catch (e) { done(); reject(e); }
-  });
-}
-
-const query = params => new URLSearchParams(Object.entries(params || {}).filter(([, value]) => value !== undefined && value !== null && value !== '')).toString();
-const withQuery = (path, params) => { const q = query(params); return q ? `${path}?${q}` : path; };
-
-function withReadDeadline(request, { signal, timeoutMs }) {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      const err = new Error('Read timeout');
-      err.name = 'TimeoutError';
-      reject(err);
-    }, timeoutMs);
-    const abort = () => { clearTimeout(timer); reject(signal?.reason || new Error('Aborted')); };
-    signal?.addEventListener('abort', abort, { once: true });
-    request(signal).then(r => { clearTimeout(timer); resolve(r); }).catch(e => { clearTimeout(timer); reject(e); });
-  });
-}
-
-// ==================== Master SKU API ====================
-
-export async function listMasterSkus(params = {}, { signal, readTimeoutMs } = {}) {
-  const { res, payload } = await call(withQuery('/sale-cost-margin/master-skus', params), { signal, readTimeoutMs });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to fetch Master SKUs');
   return payload;
 }
 
-export async function getMasterSku(id, { signal, readTimeoutMs } = {}) {
-  const { res, payload } = await call(`/sale-cost-margin/master-skus/${encodeURIComponent(id)}`, { signal, readTimeoutMs });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to fetch Master SKU');
-  return payload;
-}
-
-export async function createMasterSku(data, { signal } = {}) {
-  const { res, payload } = await call('/sale-cost-margin/master-skus', { method: 'POST', body: data, signal });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to create Master SKU');
-  return payload;
-}
-
-export async function updateMasterSku(id, data, { signal } = {}) {
-  const { res, payload } = await call(`/sale-cost-margin/master-skus/${encodeURIComponent(id)}`, { method: 'PUT', body: data, signal });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to update Master SKU');
-  return payload;
-}
-
-export async function deleteMasterSku(id, { signal } = {}) {
-  const { res, payload } = await call(`/sale-cost-margin/master-skus/${encodeURIComponent(id)}`, { method: 'DELETE', signal });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to delete Master SKU');
-  return payload;
-}
-
-export async function bulkUpsertMasterSkus(data, { signal } = {}) {
-  const { res, payload } = await call('/sale-cost-margin/master-skus/bulk', { method: 'POST', body: data, signal });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to bulk upsert Master SKUs');
-  return payload;
-}
-
-// ==================== Vendor Codes API ====================
-
-export async function listVendorCodes(params = {}, { signal, readTimeoutMs } = {}) {
-  const { res, payload } = await call(withQuery('/sale-cost-margin/vendor-codes', params), { signal, readTimeoutMs });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to fetch Vendor Codes');
-  return payload;
-}
-
-export async function getVendorCode(id, { signal, readTimeoutMs } = {}) {
-  const { res, payload } = await call(`/sale-cost-margin/vendor-codes/${encodeURIComponent(id)}`, { signal, readTimeoutMs });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to fetch Vendor Code');
-  return payload;
-}
-
-export async function createVendorCode(data, { signal } = {}) {
-  const { res, payload } = await call('/sale-cost-margin/vendor-codes', { method: 'POST', body: data, signal });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to create Vendor Code');
-  return payload;
-}
-
-export async function updateVendorCode(id, data, { signal } = {}) {
-  const { res, payload } = await call(`/sale-cost-margin/vendor-codes/${encodeURIComponent(id)}`, { method: 'PUT', body: data, signal });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to update Vendor Code');
-  return payload;
-}
-
-export async function deleteVendorCode(id, { signal } = {}) {
-  const { res, payload } = await call(`/sale-cost-margin/vendor-codes/${encodeURIComponent(id)}`, { method: 'DELETE', signal });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to delete Vendor Code');
-  return payload;
-}
-
-export async function bulkImportVendorCodes(data, { signal } = {}) {
-  const { res, payload } = await call('/sale-cost-margin/vendor-codes/bulk', { method: 'POST', body: data, signal });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to bulk import Vendor Codes');
-  return payload;
-}
-
-export async function getVendorCodesByType(codeType, { signal, readTimeoutMs } = {}) {
-  const { res, payload } = await call(`/sale-cost-margin/vendor-codes/type/${encodeURIComponent(codeType)}`, { signal, readTimeoutMs });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to fetch Vendor Codes by type');
-  return payload;
-}
-
-// ==================== Sale Cost Data API ====================
-
-export async function listSaleCostData(params = {}, { signal, readTimeoutMs } = {}) {
-  const { res, payload } = await call(withQuery('/sale-cost-margin/sale-cost', params), { signal, readTimeoutMs });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to fetch Sale Cost Data');
-  return payload;
-}
-
-export async function getSaleCostData(id, { signal, readTimeoutMs } = {}) {
-  const { res, payload } = await call(`/sale-cost-margin/sale-cost/${encodeURIComponent(id)}`, { signal, readTimeoutMs });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to fetch Sale Cost Data');
-  return payload;
-}
-
-export async function deleteSaleCostData(id, { signal } = {}) {
-  const { res, payload } = await call(`/sale-cost-margin/sale-cost/${encodeURIComponent(id)}`, { method: 'DELETE', signal });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to delete Sale Cost Data');
-  return payload;
-}
-
-export async function previewSaleCostSheet(file, { signal, onProgress } = {}) {
+const fileForm = (file, fields = {}) => {
   const form = new FormData();
+  for (const [key, value] of Object.entries(fields)) if (value !== undefined && value !== null) form.append(key, value);
   form.append('file', file);
-  const { res, payload } = await callForm('/sale-cost-margin/upload/sale-cost/preview', form, { signal, onProgress });
-  if (!res.ok) throw new Error(payload?.message || payload?.error || 'Failed to preview Sale Cost Sheet');
-  return payload;
+  return form;
+};
+
+const id = value => encodeURIComponent(value);
+
+/** Save a downloaded blob under the given file name. */
+export function saveBlob(blob, fileName) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
 }
 
-export async function importSaleCostSheet(_file, batchId, { signal } = {}) {
-  const { res, payload } = await call('/sale-cost-margin/upload/sale-cost/confirm', { method: 'POST', body: { batchId }, signal });
-  if (!res.ok) throw new Error(payload?.message || 'Failed to confirm Sale Cost import');
-  return payload;
-}
+// ---------------------------------------------------------------- Master SKUs
 
-export async function getSaleCostUploadBatches(params = {}, { signal, readTimeoutMs } = {}) {
-  const { res, payload } = await call(withQuery('/sale-cost-margin/upload/batches', { ...params, batchType: params.batchType || 'SALE_COST' }), { signal, readTimeoutMs });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to fetch upload batches');
-  return payload;
-}
+export const listMasterSkus = (query, { signal } = {}) => request('/master-skus', { query, signal });
+export const getMasterSkuMapping = (masterSkuId, { signal } = {}) => request(`/master-skus/${id(masterSkuId)}/mapping`, { signal });
+export const listMasterSkuBrands = ({ signal } = {}) => request('/master-skus/brands', { signal });
+export const listMasterSkuCategories = ({ signal } = {}) => request('/master-skus/categories', { signal });
+export const createMasterSku = body => request('/master-skus', { method: 'POST', body });
+export const updateMasterSku = (masterSkuId, body) => request(`/master-skus/${id(masterSkuId)}`, { method: 'PUT', body });
+export const deleteMasterSku = masterSkuId => request(`/master-skus/${id(masterSkuId)}`, { method: 'DELETE' });
 
-export async function getMarginAnalysis(params = {}, { signal, readTimeoutMs } = {}) {
-  const { res, payload } = await call(withQuery('/sale-cost-margin/analytics/margin-analysis', params), { signal, readTimeoutMs });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to fetch margin analysis');
-  return payload;
-}
+// --------------------------------------------------------------- Vendor codes
 
-export async function getMasterSkuProfitability(params = {}, { signal, readTimeoutMs } = {}) {
-  const { res, payload } = await call(withQuery('/sale-cost-margin/analytics/master-sku-profitability', params), { signal, readTimeoutMs });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to fetch Master SKU profitability');
-  return payload;
-}
+export const listVendorCodes = (query, { signal } = {}) => request('/vendor-codes', { query, signal });
+export const getVendorCodesByType = ({ signal } = {}) => request('/vendor-codes/by-type', { signal });
+export const createVendorCode = body => request('/vendor-codes', { method: 'POST', body });
+export const updateVendorCode = (vendorCodeId, body) => request(`/vendor-codes/${id(vendorCodeId)}`, { method: 'PUT', body });
+export const deleteVendorCode = vendorCodeId => request(`/vendor-codes/${id(vendorCodeId)}`, { method: 'DELETE' });
+export const bulkImportVendorCodes = file => request('/vendor-codes/bulk', { method: 'POST', form: fileForm(file) });
 
-// ==================== PO/DF Cost Data API ====================
+// ------------------------------------------------------------------ Sale cost
 
-export async function listPoDfCostData(params = {}, { signal, readTimeoutMs } = {}) {
-  const { res, payload } = await call(withQuery('/sale-cost-margin/po-df-cost', params), { signal, readTimeoutMs });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to fetch PO/DF Cost Data');
-  return payload;
-}
+export const listSaleCostData = (query, { signal } = {}) => request('/sale-cost', { query, signal });
+export const getSaleCostRecord = recordId => request(`/sale-cost/${id(recordId)}`);
+export const updateSaleCostRecord = (recordId, body) => request(`/sale-cost/${id(recordId)}`, { method: 'PUT', body });
+export const deleteSaleCostRecord = recordId => request(`/sale-cost/${id(recordId)}`, { method: 'DELETE' });
+export const listSaleCostBatches = (query, { signal } = {}) => request('/sale-cost/batches', { query, signal });
+export const exportSaleCostData = filters => request('/sale-cost/export', { method: 'POST', body: filters || {}, download: true });
+export const previewSaleCostSheet = file => request('/upload/sale-cost/preview', { method: 'POST', form: fileForm(file) });
+export const confirmSaleCostImport = batchId => request('/upload/sale-cost/confirm', { method: 'POST', body: { batchId, confirm: true } });
 
-export async function getPoDfCostData(id, { signal, readTimeoutMs } = {}) {
-  const { res, payload } = await call(`/sale-cost-margin/po-df-cost/${encodeURIComponent(id)}`, { signal, readTimeoutMs });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to fetch PO/DF Cost Data');
-  return payload;
-}
+// ----------------------------------------------------------------- PO/DF cost
 
-export async function deletePoDfCostData(id, { signal } = {}) {
-  const { res, payload } = await call(`/sale-cost-margin/po-df-cost/${encodeURIComponent(id)}`, { method: 'DELETE', signal });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to delete PO/DF Cost Data');
-  return payload;
-}
+export const listPoDfCostData = (query, { signal } = {}) => request('/po-df-cost', { query, signal });
+export const getPoDfCostRecord = recordId => request(`/po-df-cost/${id(recordId)}`);
+export const getPoDfForAsin = asinCode => request(`/po-df-cost/asin/${id(asinCode)}`);
+export const updatePoDfCostRecord = (recordId, body) => request(`/po-df-cost/${id(recordId)}`, { method: 'PUT', body });
+export const deletePoDfCostRecord = recordId => request(`/po-df-cost/${id(recordId)}`, { method: 'DELETE' });
+export const listPoDfBatches = (query, { signal } = {}) => request('/po-df-cost/batches', { query, signal });
+export const exportPoDfCostData = filters => request('/po-df-cost/export', { method: 'POST', body: filters || {}, download: true });
+export const previewPoDfCostSheet = (file, codeType = 'AUTO') => request('/upload/po-df-cost/preview', { method: 'POST', form: fileForm(file, { codeType }) });
+export const confirmPoDfCostImport = batchId => request('/upload/po-df-cost/confirm', { method: 'POST', body: { batchId, confirm: true } });
 
-export async function previewPoDfCostSheet(file, { signal, onProgress } = {}) {
-  const form = new FormData();
-  form.append('file', file);
-  const { res, payload } = await callForm('/sale-cost-margin/upload/po-df-cost/preview', form, { signal, onProgress });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to preview PO/DF Cost Sheet');
-  return payload;
-}
+// -------------------------------------------------------------------- Uploads
 
-export async function importPoDfCostSheet(_file, batchId, { signal, codeType } = {}) {
-  const { res, payload } = await call('/sale-cost-margin/upload/po-df-cost/confirm', { method: 'POST', body: { batchId, codeType }, signal });
-  if (!res.ok) throw new Error(payload?.message || 'Failed to confirm PO/DF import');
-  return payload;
-}
+export const getUploadBatch = batchId => request(`/upload/batches/${id(batchId)}`);
+/** Discard a preview that was not confirmed. */
+export const cancelUploadPreview = batchId => request(`/upload/batches/${id(batchId)}`, { method: 'DELETE' });
 
-export async function getPoDfUploadBatches(params = {}, { signal, readTimeoutMs } = {}) {
-  const { res, payload } = await call(withQuery('/sale-cost-margin/upload/batches', { ...params, batchType: params.batchType || 'PO_DF_COST' }), { signal, readTimeoutMs });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to fetch PO/DF upload batches');
-  return payload;
-}
+// ------------------------------------------------------------------ Analytics
 
-export async function getPoDfForAsin(asinCode, { signal, readTimeoutMs } = {}) {
-  const { res, payload } = await call(`/sale-cost-margin/po-df-cost/asin/${encodeURIComponent(asinCode)}`, { signal, readTimeoutMs });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to fetch PO/DF for ASIN');
-  return payload;
-}
+export const getMarginAnalysis = (query, { signal } = {}) => request('/analytics/margin-analysis', { query, signal });
+export const getMasterSkuProfitability = (query, { signal } = {}) => request('/analytics/master-sku-profitability', { query, signal });
+export const getPoDfComparison = (query, { signal } = {}) => request('/analytics/po-df-comparison', { query, signal });
+export const getPoDfAnalytics = (query, { signal } = {}) => request('/analytics/po-df', { query, signal });
+export const getCompleteMappedView = (query, { signal } = {}) => request('/mapped/complete-view', { query, signal });
 
-export async function getPoDfComparison(params = {}, { signal, readTimeoutMs } = {}) {
-  const { res, payload } = await call(withQuery('/sale-cost-margin/analytics/po-df-comparison', params), { signal, readTimeoutMs });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to fetch PO/DF comparison');
-  return payload;
-}
-
-// ==================== Export API ====================
-
-export async function exportSaleCostData(params = {}, { signal } = {}) {
-  return callDownload(withQuery('/sale-cost-margin/sale-cost/export', params), { signal });
-}
-
-export async function exportPoDfCostData(params = {}, { signal } = {}) {
-  return callDownload(withQuery('/sale-cost-margin/po-df-cost/export', params), { signal });
-}
-
-export async function exportMasterSkus(params = {}, { signal } = {}) {
-  return callDownload(withQuery('/sale-cost-margin/master-skus/export', params), { signal });
-}
-
-export async function exportVendorCodes(params = {}, { signal } = {}) {
-  return callDownload(withQuery('/sale-cost-margin/vendor-codes/export', params), { signal });
-}
+export const listSellerCodes = ({ signal } = {}) => request('/seller-codes', { signal });
+export const listSellersWithCodes = ({ signal } = {}) => request('/sellers', { signal });
