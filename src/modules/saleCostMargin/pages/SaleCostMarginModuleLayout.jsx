@@ -1,7 +1,7 @@
 import React, { useState, useCallback } from 'react';
 import { Tabs, Spin } from 'antd';
 import {
-  PackageOutlined, KeyOutlined, DollarCircleOutlined, TruckOutlined, BarChartOutlined,
+  BoxOutlined, KeyOutlined, DollarCircleOutlined, TruckOutlined, BarChartOutlined,
 } from '@ant-design/icons';
 import { MasterSkuPage } from './MasterSkuPage';
 import { VendorCodesPage } from './VendorCodesPage';
@@ -15,7 +15,7 @@ const { TabPane } = Tabs;
 
 // Icon components mapping
 const iconMap = {
-  Package2: PackageOutlined,
+  Package2: BoxOutlined,
   Key: KeyOutlined,
   DollarSign: DollarCircleOutlined,
   Truck: TruckOutlined,

@@ -1,7 +1,7 @@
 import React, { useState, useCallback } from 'react';
 import {
   Table, Button, Input, Modal, Form, message, Tag, Space, Dropdown, Menu,
-  Pagination, Icon, Tooltip, Divider, Row, Col, Card, Switch,
+  Pagination, Tooltip, Divider, Row, Col, Card, Switch,
 } from 'antd';
 import {
   PlusOutlined, EditOutlined, DeleteOutlined, SearchOutlined, DownloadOutlined,
