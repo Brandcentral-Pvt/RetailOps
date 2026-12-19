@@ -369,6 +369,21 @@ const defaultPermissions = [
   { name: 'gms_tracker_import', displayName: 'GMS Tracker: Import', description: 'Upload CSV/Excel sheets into GMS Tracker', category: 'GMS Tracker', action: 'import' },
   { name: 'gms_tracker_export', displayName: 'GMS Tracker: Export', description: 'Export GMS Tracker data', category: 'GMS Tracker', action: 'export' },
   { name: 'gms_tracker_delete', displayName: 'GMS Tracker: Delete', description: 'Clear all GMS data (global scope only)', category: 'GMS Tracker', action: 'delete' },
+
+  // Sale Cost Margin & DF PO Cost Module
+  { name: 'sale_cost_margin_view', displayName: 'Sale Cost Margin: View', description: 'View sale cost, margin, and profitability data', category: 'Sale Cost Margin', action: 'view' },
+  { name: 'sale_cost_margin_import', displayName: 'Sale Cost Margin: Import', description: 'Upload sale cost sheets (accounting panel)', category: 'Sale Cost Margin', action: 'import' },
+  { name: 'sale_cost_margin_export', displayName: 'Sale Cost Margin: Export', description: 'Export sale cost margin data', category: 'Sale Cost Margin', action: 'export' },
+  { name: 'sale_cost_margin_delete', displayName: 'Sale Cost Margin: Delete', description: 'Delete sale cost records', category: 'Sale Cost Margin', action: 'delete' },
+  { name: 'sale_cost_margin_manage_master_sku', displayName: 'Sale Cost Margin: Manage Master SKU', description: 'Create and manage Master SKU registry', category: 'Sale Cost Margin', action: 'manage' },
+
+  { name: 'po_df_cost_view', displayName: 'PO/DF Cost: View', description: 'View PO and DF cost data from Amazon', category: 'PO/DF Cost', action: 'view' },
+  { name: 'po_df_cost_import', displayName: 'PO/DF Cost: Import', description: 'Upload PO/DF cost sheets (Amazon cost sheet)', category: 'PO/DF Cost', action: 'import' },
+  { name: 'po_df_cost_export', displayName: 'PO/DF Cost: Export', description: 'Export PO/DF cost data', category: 'PO/DF Cost', action: 'export' },
+  { name: 'po_df_cost_delete', displayName: 'PO/DF Cost: Delete', description: 'Delete PO/DF cost records', category: 'PO/DF Cost', action: 'delete' },
+  { name: 'po_df_cost_manage_vendor_codes', displayName: 'PO/DF Cost: Manage Vendor Codes', description: 'Manage vendor PO/DF code registry', category: 'PO/DF Cost', action: 'manage' },
+
+  { name: 'sale_cost_analytics_view', displayName: 'Sale Cost Analytics: View', description: 'View margin analysis, PO vs DF comparison, profitability dashboards', category: 'Sale Cost Margin', action: 'view' },
 ];
 
 const defaultRoles = [
@@ -463,12 +478,12 @@ exports.seedRolesAndPermissions = async (req, res) => {
     const permissionSets = {
       admin: allPermissions.map(p => p.Id),
       operational_manager: getPermIds(p => !['settings_manage', 'users_view', 'users_manage', 'roles_view', 'roles_manage', 'apikeys_manage'].includes(p.Name)),
-      'Brand Manager': getPermIds(p => ['seller_view', 'asinmanager_view', 'asinmanager_export', 'asinmanager_import', 'asintracker_view', 'keywords_view', 'keywords_export', 'tasks_view', 'tasks_manage', 'tasks_execute', 'targets_view', 'targets_create', 'targets_edit', 'gms_tracker_view', 'gms_tracker_import', 'gms_tracker_export', 'dashboard_view', 'alerts_view', 'chat_view', 'adsreport_view', 'adsreport_export', 'actions_view', 'skureport_view', 'parentreport_view', 'monthlyreport_view', 'inventoryreport_view'].includes(p.Name)),
+      'Brand Manager': getPermIds(p => ['seller_view', 'asinmanager_view', 'asinmanager_export', 'asinmanager_import', 'asintracker_view', 'keywords_view', 'keywords_export', 'tasks_view', 'tasks_manage', 'tasks_execute', 'targets_view', 'targets_create', 'targets_edit', 'gms_tracker_view', 'gms_tracker_import', 'gms_tracker_export', 'dashboard_view', 'alerts_view', 'chat_view', 'adsreport_view', 'adsreport_export', 'actions_view', 'skureport_view', 'parentreport_view', 'monthlyreport_view', 'inventoryreport_view', 'sale_cost_margin_view', 'sale_cost_margin_import', 'sale_cost_margin_export', 'sale_cost_margin_manage_master_sku', 'po_df_cost_view', 'po_df_cost_import', 'po_df_cost_export', 'po_df_cost_manage_vendor_codes', 'sale_cost_analytics_view'].includes(p.Name)),
       // Older databases use this spelling. Keep its baseline in sync until a
       // role-taxonomy migration can consolidate the two rows safely.
-      brand_manager: getPermIds(p => ['seller_view', 'asinmanager_view', 'asinmanager_export', 'asinmanager_import', 'asintracker_view', 'keywords_view', 'keywords_export', 'tasks_view', 'tasks_manage', 'tasks_execute', 'targets_view', 'targets_create', 'targets_edit', 'gms_tracker_view', 'gms_tracker_import', 'gms_tracker_export', 'dashboard_view', 'alerts_view', 'chat_view', 'adsreport_view', 'adsreport_export', 'actions_view', 'skureport_view', 'parentreport_view', 'monthlyreport_view', 'inventoryreport_view'].includes(p.Name)),
-      catalog_manager: getPermIds(p => ['seller_view', 'asinmanager_view', 'asinmanager_export', 'asintracker_view', 'keywords_view', 'keywords_export', 'tasks_view', 'tasks_manage', 'tasks_execute', 'targets_view', 'gms_tracker_view', 'dashboard_view', 'alerts_view', 'chat_view', 'inventoryreport_view'].includes(p.Name)),
-      listing_team: getPermIds(p => ['seller_view', 'asinmanager_view', 'asintracker_view', 'keywords_view', 'keywords_export', 'tasks_view', 'tasks_manage', 'tasks_execute', 'targets_view', 'gms_tracker_view', 'dashboard_view', 'alerts_view', 'chat_view', 'actions_view'].includes(p.Name)),
+      brand_manager: getPermIds(p => ['seller_view', 'asinmanager_view', 'asinmanager_export', 'asinmanager_import', 'asintracker_view', 'keywords_view', 'keywords_export', 'tasks_view', 'tasks_manage', 'tasks_execute', 'targets_view', 'targets_create', 'targets_edit', 'gms_tracker_view', 'gms_tracker_import', 'gms_tracker_export', 'dashboard_view', 'alerts_view', 'chat_view', 'adsreport_view', 'adsreport_export', 'actions_view', 'skureport_view', 'parentreport_view', 'monthlyreport_view', 'inventoryreport_view', 'sale_cost_margin_view', 'sale_cost_margin_import', 'sale_cost_margin_export', 'sale_cost_margin_manage_master_sku', 'po_df_cost_view', 'po_df_cost_import', 'po_df_cost_export', 'po_df_cost_manage_vendor_codes', 'sale_cost_analytics_view'].includes(p.Name)),
+      catalog_manager: getPermIds(p => ['seller_view', 'asinmanager_view', 'asinmanager_export', 'asintracker_view', 'keywords_view', 'keywords_export', 'tasks_view', 'tasks_manage', 'tasks_execute', 'targets_view', 'gms_tracker_view', 'dashboard_view', 'alerts_view', 'chat_view', 'inventoryreport_view', 'sale_cost_margin_view', 'sale_cost_margin_import', 'sale_cost_margin_export', 'po_df_cost_view', 'po_df_cost_import', 'po_df_cost_export', 'sale_cost_analytics_view'].includes(p.Name)),
+      listing_team: getPermIds(p => ['seller_view', 'asinmanager_view', 'asintracker_view', 'keywords_view', 'keywords_export', 'tasks_view', 'tasks_manage', 'tasks_execute', 'targets_view', 'gms_tracker_view', 'dashboard_view', 'alerts_view', 'chat_view', 'actions_view', 'sale_cost_margin_view', 'po_df_cost_view', 'sale_cost_analytics_view'].includes(p.Name)),
       seller_client: getPermIds(p => ['dashboard_view', 'alerts_view', 'asinmanager_view', 'asinmanager_export', 'asintracker_view', 'keywords_view', 'adsreport_view', 'adsreport_export', 'gms_tracker_view', 'gms_tracker_export', 'skureport_view', 'parentreport_view', 'monthlyreport_view', 'inventoryreport_view', 'targets_view', 'tasks_view', 'tasks_submit', 'tasks_approve', 'chat_view'].includes(p.Name)),
     };
 

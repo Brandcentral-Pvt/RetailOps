@@ -305,6 +305,52 @@ const policies={
     "all": [
       "rules_manage"
     ]
+  },
+  "/sale-cost-margin": {
+    "any": [
+      "sale_cost_margin_view",
+      "sale_cost_margin_import",
+      "sale_cost_margin_export",
+      "sale_cost_analytics_view",
+      "po_df_cost_view",
+      "po_df_cost_import",
+      "po_df_cost_export"
+    ]
+  },
+  "/sale-cost-margin/master-sku": {
+    "any": [
+      "sale_cost_margin_view",
+      "sale_cost_margin_import",
+      "sale_cost_margin_export",
+      "sale_cost_margin_manage_master_sku"
+    ]
+  },
+  "/sale-cost-margin/vendor-codes": {
+    "any": [
+      "po_df_cost_view",
+      "po_df_cost_import",
+      "po_df_cost_export",
+      "po_df_cost_manage_vendor_codes"
+    ]
+  },
+  "/sale-cost-margin/sale-cost": {
+    "any": [
+      "sale_cost_margin_view",
+      "sale_cost_margin_import",
+      "sale_cost_margin_export"
+    ]
+  },
+  "/sale-cost-margin/po-df-cost": {
+    "any": [
+      "po_df_cost_view",
+      "po_df_cost_import",
+      "po_df_cost_export"
+    ]
+  },
+  "/sale-cost-margin/analytics": {
+    "any": [
+      "sale_cost_analytics_view"
+    ]
   }
 };
 for(const policy of Object.values(policies)){if(policy.all)Object.freeze(policy.all);if(policy.any)Object.freeze(policy.any);Object.freeze(policy);}
@@ -567,6 +613,20 @@ export const NAVIGATION_ITEMS=Object.freeze([
     "icon": "Webhook",
     "section": "system",
     "aliases": []
+  },
+  {
+    "key": "sale-cost-margin",
+    "label": "Sale Cost Margin",
+    "path": "/sale-cost-margin",
+    "icon": "DollarSign",
+    "section": "intelligence",
+    "aliases": [
+      "/sale-cost-margin/master-sku",
+      "/sale-cost-margin/vendor-codes",
+      "/sale-cost-margin/sale-cost",
+      "/sale-cost-margin/po-df-cost",
+      "/sale-cost-margin/analytics"
+    ]
   }
 ].map(item=>Object.freeze({...item,aliases:Object.freeze(item.aliases)})));
 

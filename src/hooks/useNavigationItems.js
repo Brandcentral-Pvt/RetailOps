@@ -1,9 +1,9 @@
 import {useMemo} from 'react';
 import {useAuth} from '../contexts/AuthContext';
 import {visibleNavigation} from '../navigation/navigationRegistry.mjs';
-import {LayoutDashboard, Store, ListTodo, Package, BarChart3, Search, TrendingUp, Activity, ScanSearch, Zap, Clock, RefreshCcw, PieChart, Warehouse, Target, Calendar, Users, Map, KeyRound, Database, FolderOpen, Settings, Webhook} from '../icons/fluent';
+import {LayoutDashboard, Store, ListTodo, Package, BarChart3, Search, TrendingUp, Activity, ScanSearch, Zap, Clock, RefreshCcw, PieChart, Warehouse, Target, Calendar, Users, Map, KeyRound, Database, FolderOpen, Settings, Webhook, DollarSign} from '../icons/fluent';
 
-const icons=Object.freeze({LayoutDashboard, Store, ListTodo, Package, BarChart3, Search, TrendingUp, Activity, ScanSearch, Zap, Clock, RefreshCcw, PieChart, Warehouse, Target, Calendar, Users, Map, KeyRound, Database, FolderOpen, Settings, Webhook});
+const icons=Object.freeze({LayoutDashboard, Store, ListTodo, Package, BarChart3, Search, TrendingUp, Activity, ScanSearch, Zap, Clock, RefreshCcw, PieChart, Warehouse, Target, Calendar, Users, Map, KeyRound, Database, FolderOpen, Settings, Webhook, DollarSign});
 
 export function useNavigationItems(){
  const {user,loading,loadingPermissions}=useAuth();
