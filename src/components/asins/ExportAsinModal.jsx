@@ -475,22 +475,24 @@ const ExportAsinModal = ({
       closable={!exporting}
       className="export-drawer-v2"
       styles={{
-        wrapper: { width: 820 },
+        // Keep the desktop drawer at its designed width, but never let it push
+        // past the viewport on tablets and phones.
+        wrapper: { width: 'min(820px, 100vw)' },
         header: { padding: '14px 20px', borderBottom: '1px solid var(--border-light)' },
-        body:   { padding: 0, background: 'var(--bg-secondary)', overflow: 'hidden', display: 'flex', flexDirection: 'column' },
+        body:   { padding: 0, background: 'var(--bg-secondary)', overflow: 'hidden', display: 'flex', flexDirection: 'column', minHeight: 0 },
         footer: { padding: '12px 20px', borderTop: '1px solid var(--border-light)', background: 'white' },
       }}
       title={
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
-          <Space size={12}>
+        <div className="export-drawer-heading">
+          <Space size={12} className="export-drawer-title-group">
             <div className="drawer-icon"><Download size={17} /></div>
-            <div>
-              <div style={{ fontSize: 'var(--font-size-base)', fontWeight: 600, color: 'var(--text-primary)', lineHeight: 1.2 }}>Export Center</div>
-              <div style={{ fontSize: 'var(--font-size-xs)', color: 'var(--text-muted)', marginTop: 1 }}>Configure and download your product data</div>
+            <div className="export-drawer-title-copy">
+              <div className="export-drawer-title">Export Center</div>
+              <div className="export-drawer-subtitle">Configure and download your product data</div>
             </div>
           </Space>
           {step === 1 && (
-            <Space size={6}>
+            <Space size={6} className="export-drawer-stats">
               <div className="stat-chip">
                 <span className="stat-num">{selectedFields.length}</span>
                 <span className="stat-lbl">fields</span>
@@ -506,11 +508,11 @@ const ExportAsinModal = ({
         </div>
       }
       footer={step === 1 && activeTab === 'export' ? (
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <Text type="secondary" style={{ fontSize: 'var(--font-size-sm)' }}>
+        <div className="export-drawer-footer">
+          <Text type="secondary" className="export-drawer-summary">
             {selectedFields.length} fields · {exportType === 'selected' ? `${selectedIds.length} items` : 'filtered view'} · {exportFormat.toUpperCase()}
           </Text>
-          <Space>
+          <Space className="export-drawer-actions">
             <Button onClick={onClose} disabled={exporting}>Cancel</Button>
             <Button
               type="primary"
@@ -541,7 +543,7 @@ const ExportAsinModal = ({
               <div className="config-scroll">
 
                 {/* ─── 1 · SCOPE ───────────────────────────────────────────── */}
-                <Card className="ecard" size="small">
+                <Card className="ecard scope-card" size="small">
                   <div className="card-hdr">
                     <div className="step-dot">1</div>
                     <span className="card-title">Export Scope</span>
@@ -588,8 +590,9 @@ const ExportAsinModal = ({
                     <>
                       <Divider style={{ margin: '14px 0' }} />
 
-                      {/* Marketplace */}
-                      <div style={{ marginBottom: 10 }}>
+                      <div className="scope-details">
+                        {/* Marketplace */}
+                        <div className="scope-marketplace" style={{ marginBottom: 10 }}>
                         <div className="field-label">Marketplace</div>
                         <Segmented
                           block
@@ -605,7 +608,7 @@ const ExportAsinModal = ({
                       </div>
 
                       {/* Sellers */}
-                      <div style={{ marginBottom: 10 }}>
+                      <div className="scope-sellers" style={{ marginBottom: 10 }}>
                         <div className="field-label">
                           Sellers
                           {selectedSellerIds.length > 0 && (
@@ -639,7 +642,7 @@ const ExportAsinModal = ({
 
                       {/* Active filters */}
                       {activeFilterTags.length > 0 && (
-                        <div>
+                        <div className="active-filter-summary">
                           <div className="field-label">Active filters on this export</div>
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
                             {activeFilterTags.map(b => (
@@ -648,12 +651,13 @@ const ExportAsinModal = ({
                           </div>
                         </div>
                       )}
+                      </div>
                     </>
                   )}
                 </Card>
 
                 {/* ─── 2 · FIELDS ──────────────────────────────────────────── */}
-                <Card className="ecard" size="small">
+                <Card className="ecard fields-card" size="small">
                   <div className="card-hdr" style={{ marginBottom: 12 }}>
                     <div className="step-dot">2</div>
                     <span className="card-title">Data Fields</span>
@@ -750,7 +754,7 @@ const ExportAsinModal = ({
                 </Card>
 
                 {/* ─── 3 · FORMAT ──────────────────────────────────────────── */}
-                <Card className="ecard" size="small">
+                <Card className="ecard format-card" size="small">
                   <div className="card-hdr" style={{ marginBottom: 16 }}>
                     <div className="step-dot">3</div>
                     <span className="card-title">Output Format</span>
@@ -758,7 +762,7 @@ const ExportAsinModal = ({
 
                   <Row gutter={20}>
                     {/* Date range */}
-                    <Col span={14}>
+                    <Col xs={24} md={14}>
                       <div className="field-label" style={{ marginBottom: 8 }}>Timeframe</div>
                       <Radio.Group
                         value={dateOption}
@@ -790,7 +794,7 @@ const ExportAsinModal = ({
                     </Col>
 
                     {/* File format */}
-                    <Col span={10}>
+                    <Col xs={24} md={10}>
                       <div className="field-label" style={{ marginBottom: 8 }}>File Type</div>
                       <div style={{ display: 'flex', gap: 10 }}>
                         {[
@@ -898,13 +902,46 @@ const ExportAsinModal = ({
       {/* ─────────────────────────────────────────── STYLES */}
       <style>{`
         /* Drawer shell */
+        .export-drawer-v2 .ant-drawer-content-wrapper {
+          width: min(820px, 100vw) !important;
+          max-width: 100vw;
+        }
+        .export-drawer-v2 .ant-drawer-content,
+        .export-drawer-v2 .ant-drawer-body {
+          min-height: 0;
+        }
+        .export-drawer-v2 .ant-drawer-content { max-height: 100dvh; }
         .export-drawer-v2 .ant-drawer-header-title { flex: 1; min-width: 0; }
-        .export-drawer-v2 .ant-drawer-body { display: flex; flex-direction: column; overflow: hidden; min-height: 0; }
+        .export-drawer-v2 .ant-drawer-header { flex-shrink: 0; }
+        .export-drawer-v2 .ant-drawer-body {
+          display: flex; flex-direction: column; overflow: hidden; min-height: 0;
+        }
         .drawer-icon {
           width: 36px; height: 36px; border-radius: 10px;
           background: #f1f5f9; display: flex;
           align-items: center; justify-content: center; color: #0f172a; flex-shrink: 0;
         }
+        .export-drawer-heading {
+          display: flex; align-items: center; justify-content: space-between;
+          width: 100%; min-width: 0; gap: 12px;
+        }
+        .export-drawer-title-group { min-width: 0; }
+        .export-drawer-title-copy { min-width: 0; }
+        .export-drawer-title {
+          font-size: var(--font-size-base); font-weight: 600;
+          color: var(--text-primary); line-height: 1.2;
+        }
+        .export-drawer-subtitle {
+          font-size: var(--font-size-xs); color: var(--text-muted);
+          margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        .export-drawer-stats { flex-shrink: 0; }
+        .export-drawer-footer {
+          display: flex; justify-content: space-between; align-items: center;
+          gap: 12px; min-width: 0;
+        }
+        .export-drawer-summary { font-size: var(--font-size-sm); min-width: 0; }
+        .export-drawer-actions { flex-shrink: 0; }
 
         /* Stat chips in header */
         .stat-chip {
@@ -918,24 +955,41 @@ const ExportAsinModal = ({
 
         /* Tabs */
         .export-tabs { flex: 1; display: flex; flex-direction: column; overflow: hidden; min-height: 0; }
-        .export-tabs .ant-tabs-nav { margin: 0; background: white; padding: 0 20px; border-bottom: 1px solid #f1f5f9; flex-shrink: 0; }
+        .export-tabs .ant-tabs-nav {
+          margin: 0; background: white; padding: 0 20px;
+          border-bottom: 1px solid #f1f5f9; flex-shrink: 0;
+        }
         .export-tabs .ant-tabs-content-holder { flex: 1; overflow: hidden; min-height: 0; }
         .export-tabs .ant-tabs-content { height: 100%; min-height: 0; }
         .export-tabs .ant-tabs-tabpane { height: 100%; display: flex; flex-direction: column; min-height: 0; }
 
-        /* Config scroll */
+        /* Config scroll. The fields card is the flexible region: its own
+           field list scrolls, so the format card and export action remain
+           reachable at normal browser zoom instead of being pushed below the
+           drawer viewport by 100+ field options. */
         .config-scroll {
-          flex: 1; overflow-y: auto; padding: 14px;
+          flex: 1; overflow-y: auto; overflow-x: hidden; padding: 14px;
           display: flex; flex-direction: column; gap: 12px;
-          min-height: 0;
+          min-height: 0; scrollbar-gutter: stable;
         }
         .config-scroll::-webkit-scrollbar { width: 4px; }
         .config-scroll::-webkit-scrollbar-thumb { background: #e2e8f0; border-radius: 2px; }
 
         /* Cards */
-        .ecard { border-radius: 12px; border: 1px solid #e2e8f0; background: white; }
-        .ecard .ant-card-body { padding: 16px; }
-        .card-hdr { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+        .ecard { border-radius: 12px; border: 1px solid #e2e8f0; background: white; min-width: 0; }
+        .ecard .ant-card-body { padding: 16px; min-width: 0; }
+        .fields-card {
+          display: flex; flex: 1 1 auto; flex-direction: column;
+          min-height: 190px; overflow: hidden;
+        }
+        .fields-card .ant-card-body {
+          display: flex; flex: 1 1 auto; flex-direction: column;
+          min-height: 0; overflow: hidden;
+        }
+        .fields-card .field-grid {
+          flex: 1 1 auto; min-height: 120px; max-height: 480px;
+        }
+        .card-hdr { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; min-width: 0; }
         .step-dot {
           width: 20px; height: 20px; border-radius: 50%;
           background: #0f172a; color: white; font-size: 10px; font-weight: 800;
@@ -963,6 +1017,13 @@ const ExportAsinModal = ({
         /* Marketplace seg */
         .mkt-seg .ant-segmented-item { padding: 4px 16px; }
         .mkt-label { font-size: 12px; font-weight: 700; letter-spacing: 0.04em; color: #1e293b; }
+        .scope-details {
+          display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+          column-gap: 12px; min-width: 0;
+        }
+        .scope-details .scope-marketplace,
+        .scope-details .scope-sellers { min-width: 0; }
+        .scope-details .active-filter-summary { grid-column: 1 / -1; }
 
         /* Category pills */
         .cat-pills { display: flex; flex-wrap: wrap; gap: 5px; }
@@ -1038,6 +1099,7 @@ const ExportAsinModal = ({
         }
 
         /* Format cards */
+        .format-card .ant-row { row-gap: 12px; }
         .fmt-card {
           flex: 1; display: flex; flex-direction: column; align-items: center;
           padding: 14px 10px; border: 2px solid #e2e8f0; border-radius: 12px;
@@ -1078,6 +1140,70 @@ const ExportAsinModal = ({
           width: 72px; height: 72px; border-radius: 18px;
           background: #dbeafe; color: #2563eb;
           display: flex; align-items: center; justify-content: center;
+        }
+
+        /* The drawer keeps the desktop composition until the drawer itself is
+           narrow. At that point controls stack instead of shrinking into
+           unreadable three-column cells. */
+        @media (max-width: 700px) {
+          .export-drawer-v2 .ant-drawer-header { padding: 10px 12px !important; }
+          .export-drawer-v2 .ant-drawer-footer { padding: 10px 12px !important; }
+          .export-tabs .ant-tabs-nav { padding: 0 12px; }
+          .config-scroll { padding: 10px; gap: 10px; }
+          .ecard .ant-card-body { padding: 12px; }
+          .scope-details { display: block; }
+          .scope-details .scope-marketplace,
+          .scope-details .scope-sellers { margin-bottom: 10px !important; }
+          .scope-details .active-filter-summary { margin-top: 2px; }
+          .mkt-seg .ant-segmented-item { padding-inline: 8px; }
+          .seg-opt { gap: 6px; padding-inline: 2px; }
+          .seg-main { font-size: 12px; }
+          .card-hdr { flex-wrap: wrap; }
+          .fields-card .card-hdr > div:last-child {
+            flex: 1 0 100%; margin-left: 30px !important; justify-content: flex-start;
+          }
+          .field-grid { padding: 8px; }
+          .field-group .ant-col { flex: 0 0 50%; max-width: 50%; }
+          .fmt-card { padding: 10px 6px; }
+          .export-drawer-footer { flex-wrap: wrap; gap: 8px; }
+          .export-drawer-summary { flex: 1 0 100%; }
+          .export-drawer-actions { width: 100%; justify-content: flex-end; }
+        }
+
+        @media (max-width: 420px) {
+          .drawer-icon { width: 32px; height: 32px; }
+          .export-drawer-heading { align-items: flex-start; gap: 8px; }
+          .export-drawer-title-group { gap: 8px !important; }
+          .stat-chip { padding-inline: 7px; }
+          .stat-chip .stat-num { font-size: 13px; }
+          .export-tabs .ant-tabs-nav { padding: 0 8px; }
+          .config-scroll { padding: 8px; }
+          .field-group .ant-col { flex-basis: 100%; max-width: 100%; }
+          .date-btns .ant-radio-button-wrapper { padding-inline: 7px; }
+          .format-card .ant-row { margin-inline: 0 !important; }
+          .format-card .ant-col { padding-inline: 0 !important; }
+          .fmt-card { min-height: 98px; }
+        }
+
+        /* Keep the three configuration cards in view on a regular-height
+           desktop viewport. The field list remains fully usable because it
+           scrolls independently inside this bounded region. */
+        @media (max-height: 1000px) and (min-width: 701px) {
+          .fields-card .field-grid {
+            max-height: clamp(130px, calc(100dvh - 720px), 360px);
+          }
+        }
+
+        /* Short laptop/embedded-preview heights get a little more vertical
+           density while preserving the same information architecture. */
+        @media (max-height: 820px) and (min-width: 701px) {
+          .config-scroll { padding: 10px; gap: 8px; }
+          .ecard .ant-card-body { padding: 12px; }
+          .scope-card .ant-divider { margin: 10px 0 !important; }
+          .fields-card { min-height: 160px; }
+          .fields-card .field-grid { min-height: 90px; }
+          .format-card .card-hdr { margin-bottom: 10px !important; }
+          .fmt-card { padding-block: 10px; }
         }
       `}</style>
     </Drawer>
