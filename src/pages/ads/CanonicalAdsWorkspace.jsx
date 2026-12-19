@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, lazy, Suspense } from 'react';
-import { Alert, Button, Card, Drawer, Empty, Input, Select, Segmented, Form, Radio, Flex, Skeleton, Spin, Table, Tabs, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Drawer, Empty, Input, Select, Segmented, Radio, Skeleton, Spin, Table, Tabs, Tag, Typography } from 'antd';
 import {AppstoreOutlined,BarChartOutlined,BulbOutlined,DashboardOutlined,DownloadOutlined,FilterOutlined,HistoryOutlined,ReloadOutlined,SafetyCertificateOutlined,UploadOutlined,WalletOutlined} from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../../contexts/AuthContext';
@@ -8,6 +8,7 @@ import { useDateRange } from '../../contexts/DateRangeContext';
 import { usePageTitle } from '../../contexts/PageTitleContext';
 import { apiClient } from '../../lib/api-client';
 import AdsImportModal from '../../components/ads/AdsImportModal';
+import ExportDrawer from '../../components/common/ExportDrawer';
 import ReportDateRangePicker from '../../components/common/ReportDateRangePicker';
 import SellerSourceRoute from '../../components/common/SellerSourceRoute';
 import {AdsComparisonPanel,AdsOpportunityPanel,DeltaText} from './AdsPerformanceReview';
@@ -48,55 +49,9 @@ const PRESETS={
 const DEFAULT_SORT={performance:'totalSales',traffic:'clicks',efficiency:'spend',all:'totalSales'};
 const Field=({label,htmlFor,children})=><div className="ads-filter-field">{htmlFor?<label htmlFor={htmlFor}>{label}</label>:<span>{label}</span>}{children}</div>;
 function ViewNav({view,onChange}){
- return <nav className="ads-workspace-nav" aria-label="Ads workspace views">
+  return <nav className="ads-workspace-nav" aria-label="Ads workspace views">
   {VIEWS.map(([key,label,Icon])=><button type="button" key={key} aria-current={view===key?'page':undefined} data-testid={'ads-view-'+key} className={'ads-view-button'+(view===key?' active':'')} onClick={()=>onChange(key)}><Icon aria-hidden="true"/><span>{label}</span></button>)}
- </nav>;
-}
-function AdsExportDialog({open,onClose,initial,principal,onSubmit,busy,error}){
- const [draft,setDraft]=useState(initial);
- const [scope,setScope]=useState('current');
- const [dateMode,setDateMode]=useState('current');
- const [format,setFormat]=useState('xlsx');
- const change=(key,value)=>setDraft(old=>({...old,[key]:value}));
- const selectedSellers=Array.isArray(draft.sellerId)?draft.sellerId:draft.sellerId?[draft.sellerId]:[];
- const sellerId=selectedSellers.join(',')||undefined;
- const options=useQuery({queryKey:['ads-canonical',principal,'options',sellerId],queryFn:({signal})=>get('canonical-options',{sellerId},signal),enabled:open,staleTime:30000,retry:false,refetchOnWindowFocus:false});
- const choices=options.data||{};
- const days=(Date.parse(draft.endDate)-Date.parse(draft.startDate))/86400000+1;
- const validDates=dateMode==='all'||days>=1&&days<=366;
- const select=(label,key,values)=><Form.Item label={label}><Select aria-label={'Export '+label} allowClear showSearch optionFilterProp="label" placeholder={'All '+label.toLowerCase()+'s'} value={draft[key]} options={values} onChange={v=>change(key,v)} disabled={busy}/></Form.Item>;
- const setScopeMode=value=>{
-  setScope(value);
-  setDraft(old=>({...old,sellerId:value==='current'?initial.sellerId:undefined,brand:value==='current'?initial.brand:undefined,category:value==='current'?initial.category:undefined,currency:value==='current'?initial.currency:undefined,marketplace:value==='current'?initial.marketplace:undefined,search:value==='current'?initial.search:undefined}));
- };
- const selectSeller=v=>setDraft(old=>({...old,sellerId:v,brand:undefined,category:undefined,currency:undefined,marketplace:undefined}));
- const submit=()=>{const filters={...draft,sellerId,search:draft.search?.trim()||undefined};if(dateMode==='all'){delete filters.startDate;delete filters.endDate;filters.allHistory=true;}if(format==='csv'){filters.groupBy='asin';filters.granularity='day';}onSubmit(filters,format);};
- return <Drawer title="Export advertising report" open={open} width="min(560px, 100vw)" onClose={()=>{if(!busy)onClose();}} keyboard={!busy} mask={{closable:!busy}}
- footer={<Flex justify="flex-end" gap={8}><Button disabled={busy} onClick={onClose}>Cancel</Button><Button type="primary" icon={<DownloadOutlined/>} loading={busy} disabled={busy||!validDates||(scope==='custom'&&!sellerId)||(format==='xlsx'&&draft.groupBy==='parent'&&choices.parentAvailable!==true)} onClick={submit}>Queue {format==='xlsx'?'Excel':'CSV'} export</Button></Flex>}>
- <Form layout="vertical" requiredMark={false} disabled={busy}>
- {error&&<Alert type="error" showIcon message={error} style={{marginBottom:16}}/>}
- <Form.Item label="Report format"><Radio.Group value={format} onChange={e=>setFormat(e.target.value)}><Flex vertical gap={8}><Radio value="xlsx">Excel: complete data and analytics</Radio><Radio value="csv">CSV: complete daily source records</Radio></Flex></Radio.Group></Form.Item>
- <Alert type="info" showIcon message={format==='xlsx'?'Complete workbook':'Complete source CSV'} description={format==='xlsx'?'All 63 source fields, comparisons, portfolio analysis, opportunities, reconciliation, seller-wide budgets and targets where applicable. All matching rows, not just the visible page.':'All 63 source fields plus owner and import lineage for every matching stored row. Choose Excel for analytical worksheets.'} style={{marginBottom:16}}/>
- {format==='xlsx'&&<><Form.Item label="Entity grouping"><Segmented block value={draft.groupBy} onChange={v=>change('groupBy',v)} options={[{label:'ASIN',value:'asin'},{label:'Parent ASIN',value:'parent',disabled:choices.parentAvailable!==true},{label:'Seller',value:'seller'}]}/></Form.Item>
- <Form.Item label="Trend detail"><Segmented block value={draft.granularity} onChange={v=>change('granularity',v)} options={[{label:'Daily',value:'day'},{label:'Weekly',value:'week'},{label:'Monthly',value:'month'}]}/></Form.Item></>}
- <Form.Item label="Report dates"><Radio.Group value={dateMode} onChange={e=>{setDateMode(e.target.value);if(e.target.value==='current')setDraft(old=>({...old,startDate:initial.startDate,endDate:initial.endDate}));}}><Flex vertical gap={8}><Radio value="current">Current report range ({initial.startDate||'Not selected'} to {initial.endDate||'Not selected'})</Radio><Radio value="custom">Custom dates</Radio><Radio value="all">All available history</Radio></Flex></Radio.Group></Form.Item>
- {dateMode==='custom'&&<Form.Item label="Custom reporting dates"><ReportDateRangePicker idPrefix="ads-export-range" ariaLabel="Export reporting dates" startDate={draft.startDate} endDate={draft.endDate} maxDays={366} onDateRangeChange={v=>setDraft(old=>({...old,startDate:iso(v.startDate),endDate:iso(v.endDate)}))}/></Form.Item>}
- {!validDates&&<Alert type="warning" message="Select a valid range of up to 366 days." showIcon/>}
- {dateMode==='all'&&<Alert type="warning" showIcon message="All available stored history" description="No preceding comparison period is defined. Select custom dates for equal-length comparisons and seller-wide monthly budget analytics."/>}
- <Form.Item label="Seller and filter scope"><Radio.Group value={scope} onChange={e=>setScopeMode(e.target.value)}><Flex vertical gap={8}><Radio value="current">Use current page filters</Radio><Radio value="all">All authorized sellers (no catalog filters)</Radio><Radio value="custom">Choose seller and filters</Radio></Flex></Radio.Group></Form.Item>
- {scope==='custom'&&<>
- <Form.Item label="Sellers" required><Select aria-label="Export seller" mode="multiple" allowClear maxTagCount="responsive" showSearch optionFilterProp="label" value={selectedSellers} onChange={selectSeller} options={(choices.sellers||[]).map(s=>({value:s.id,label:s.name||s.id}))} placeholder="Select one or more sellers" loading={options.isFetching}/></Form.Item>
- {select('Brand','brand',(choices.brands||[]).map(v=>({value:v,label:v})))}
- {select('Category','category',(choices.categories||[]).map(v=>({value:v,label:v})))}
- {select('Marketplace','marketplace',(choices.marketplaces||[]).map(v=>({value:v,label:v})))}
- {select('Currency','currency',(choices.currencies||[]).map(v=>({value:v,label:v})))}
- <Form.Item label="Product search"><Input aria-label="Export product search" value={draft.search||''} maxLength={120} allowClear onChange={e=>change('search',e.target.value)} placeholder="ASIN, SKU or title"/></Form.Item>
- </>}
- {scope==='current'&&<Typography.Paragraph type="secondary">{[['Seller',draft.sellerId],['Brand',draft.brand],['Category',draft.category],['Marketplace',draft.marketplace],['Currency',draft.currency],['Search',draft.search]].filter(([,v])=>v).map(([k,v])=>k+': '+v).join(' · ')||'No additional filters; all authorized sellers.'}</Typography.Paragraph>}
- {options.isError&&<Alert type="error" message={errorText(options.error)} action={<Button onClick={()=>options.refetch()}>Retry</Button>}/>}
- {choices.truncated&&<Alert type="warning" message="Filter options are capped. Select a seller to narrow catalog choices."/>}
- <Alert type="info" showIcon message="Background export" description="Up to 2 million stored daily records and 250,000 comparison entities per job. Follow progress in Download Center; files expire according to the configured retention policy. Oversized jobs fail explicitly without truncation."/>
- </Form></Drawer>;
+  </nav>;
 }
 const exportErrorText=async e=>{
  let detail=e?.response?.data;
@@ -314,7 +269,24 @@ function ScopedAdsWorkspace({initialSellerId,initialMarketplace,initialCurrency}
                 {key:'history',label:'Daily history',children:<Card size="small" title="Daily report records"><TrendTable series={history.data.series||[]}/></Card>}
             ]}/>)}</Suspense>
         </Drawer>
-        {hasPermission(PERMISSIONS.ADSREPORT_EXPORT)&&exportConfig?.principal===principal&&<AdsExportDialog open initial={exportConfig.filters} principal={principal} onClose={()=>setExportConfig(null)} onSubmit={exportReport} busy={exportBusy} error={exportError}/>}
+        {hasPermission(PERMISSIONS.ADSREPORT_EXPORT)&&exportConfig?.principal===principal&&(
+          <ExportDrawer
+            open
+            title="Export advertising report"
+            width="min(560px, 100vw)"
+            initialFilters={exportConfig.filters}
+            sellerOptions={choices.sellers||[]}
+            showEntityGrouping
+            showTrendDetail
+            infoMessage="Complete workbook"
+            infoDescription="All 63 source fields, comparisons, portfolio analysis, opportunities, reconciliation, seller-wide budgets and targets where applicable. All matching rows, not just the visible page."
+            submitLabel="Queue Excel export"
+            onClose={()=>setExportConfig(null)}
+            onSubmit={exportReport}
+            busy={exportBusy}
+            error={exportError}
+          />
+        )}
         {hasPermission(PERMISSIONS.ADSREPORT_IMPORT)&&<AdsImportModal key={principal} isOpen={importOpen} initialTab={importTab} onClose={()=>setImportOpen(false)} onComplete={imported}/>}
     </div>;
 }

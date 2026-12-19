@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import {
-  Drawer, Tabs, Button, Select, Checkbox, Row, Col,
+  Tabs, Button, Select, Checkbox, Row, Col,
   Radio, Progress, Alert, Tag as AntTag, Space,
   Typography, Segmented, Divider, Input, Card, DatePicker,
 } from 'antd';
@@ -12,6 +12,7 @@ import {
   Image as ImageIcon, Layers, Clock,
 } from 'lucide-react';
 import { sellerApi, asinApi, exportApi } from '../../services/api';
+import ExportDrawer from '../../components/common/ExportDrawer';
 
 const { Text, Title, Paragraph } = Typography;
 const { RangePicker } = DatePicker;
@@ -469,43 +470,17 @@ const ExportAsinModal = ({
 
   // ── JSX ────────────────────────────────────────────────────────────────────
   return (
-    <Drawer
+    <ExportDrawer
       open={isOpen}
       onClose={() => { if (!exporting) onClose(); }}
-      closable={!exporting}
-      className="export-drawer-v2"
-      styles={{
-        wrapper: { width: 'min(860px, 94vw)' },
-        header: { padding: '14px 20px', borderBottom: '1px solid var(--border-light)' },
-        body:   { padding: 0, background: 'var(--bg-secondary)', overflow: 'hidden', display: 'flex', flexDirection: 'column' },
-        footer: { padding: '12px 20px', borderTop: '1px solid var(--border-light)', background: 'white' },
-      }}
-      title={
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
-          <Space size={12}>
-            <div className="drawer-icon"><Download size={17} /></div>
-            <div>
-              <div style={{ fontSize: 'var(--font-size-base)', fontWeight: 600, color: 'var(--text-primary)', lineHeight: 1.2 }}>Export Center</div>
-              <div style={{ fontSize: 'var(--font-size-xs)', color: 'var(--text-muted)', marginTop: 1 }}>Configure and download your product data</div>
-            </div>
-          </Space>
-          {step === 1 && (
-            <Space size={6}>
-              <div className="stat-chip">
-                <span className="stat-num">{selectedFields.length}</span>
-                <span className="stat-lbl">fields</span>
-              </div>
-              {exportType === 'selected' && (
-                <div className="stat-chip accent">
-                  <span className="stat-num">{selectedIds.length}</span>
-                  <span className="stat-lbl">selected</span>
-                </div>
-              )}
-            </Space>
-          )}
-        </div>
-      }
-      footer={step === 1 && activeTab === 'export' ? (
+      busy={exporting}
+      error={error}
+      title="Export Center"
+      width="min(860px, 94vw)"
+      hideFormat
+      hideDates
+      hideScope
+      footer={
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <Text type="secondary" style={{ fontSize: 'var(--font-size-sm)' }}>
             {selectedFields.length} fields · {exportType === 'selected' ? `${selectedIds.length} items` : 'filtered view'} · {exportFormat.toUpperCase()}
@@ -524,7 +499,12 @@ const ExportAsinModal = ({
             </Button>
           </Space>
         </div>
-      ) : null}
+      }
+      onSubmit={(filters, format) => {
+        // ExportDrawer's submit delegates to our handleExport which merges
+        // ExportDrawer filters with ASIN-specific fields, scope and date options.
+        handleExport();
+      }}
     >
       <Tabs
         activeKey={activeTab}
@@ -1080,7 +1060,7 @@ const ExportAsinModal = ({
           display: flex; align-items: center; justify-content: center;
         }
       `}</style>
-    </Drawer>
+    </ExportDrawer>
   );
 };
 
