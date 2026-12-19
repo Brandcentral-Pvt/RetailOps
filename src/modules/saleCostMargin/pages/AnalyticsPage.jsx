@@ -247,7 +247,7 @@ export function AnalyticsPage() {
                       ))}
                     </RechartsPie>
                     <Tooltip formatter={(value, name) => [`${value} SKUs`, name]} />
-                  </ResponsiveContainer>
+                  </RechartsPieChart>
                 </ResponsiveContainer>
               ) : (
                 <div className={styles.emptyState}>
