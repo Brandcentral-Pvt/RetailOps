@@ -179,6 +179,7 @@ export default function ImportSellerModal({ onClose, onComplete }) {
     { title: 'Seller details', key: 'seller', width: 290, render: (_, row) => <div className={styles.sellerCell}>
       <strong>{row.name || 'Name missing'}</strong><code>{row.sellerId || 'Seller ID missing'}</code>
       <span>{row.marketplace || 'Marketplace missing'}</span>{row.email && <span>{row.email}</span>}
+      {(row.poCode || row.dfCode || row.warehouseCode) && <span>{[row.poCode && `PO ${row.poCode}`, row.dfCode && `DF ${row.dfCode}`, row.warehouseCode && `WH ${row.warehouseCode}`].filter(Boolean).join(' · ')}</span>}
     </div> },
     { title: 'Account managers', key: 'managers', width: 220, render: (_, row) => row.managers?.length
       ? <ul className={styles.managerList}>{row.managers.map(manager => <li key={manager.id}><strong>{manager.name}</strong>{manager.email && <span>{manager.email}</span>}</li>)}</ul>
@@ -228,7 +229,7 @@ export default function ImportSellerModal({ onClose, onComplete }) {
             </div>
             <div className={styles.requirements}><h3>File requirements</h3><dl>
               <div><dt>Required columns</dt><dd><code>Store Name</code>, <code>Seller ID</code>, <code>Marketplace</code></dd></div>
-              <div><dt>Optional columns</dt><dd><code>Email</code>, <code>Manager IDs</code>, <code>Manager Emails</code></dd></div>
+              <div><dt>Optional columns</dt><dd><code>Email</code>, <code>Manager IDs</code>, <code>Manager Emails</code>, <code>PO Code</code>, <code>DF Code</code>, <code>Warehouse Code</code></dd></div>
               <div><dt>Marketplaces</dt><dd>amazon.in, ajio or myntra, within your marketplace access.</dd></div>
               <div><dt>Manager assignments</dt><dd>Use exact eligible manager IDs or emails. Separate multiple values with a semicolon. Leave both fields blank for no assignment.</dd></div>
             </dl><p>New sellers are active. Catalog uploads and synchronization are separate actions after onboarding.</p></div>

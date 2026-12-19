@@ -6,8 +6,8 @@ const security = require('./sellerSecurity');
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_ROWS = 1000;
-const HEADERS = ['Store Name', 'Seller ID', 'Marketplace', 'Email', 'Manager IDs', 'Manager Emails'];
-const ALIASES = { name: 'name', storename: 'name', sellerid: 'sellerId', marketplace: 'marketplace', email: 'email', managerids: 'managerIds', manageremails: 'managerEmails' };
+const HEADERS = ['Store Name', 'Seller ID', 'Marketplace', 'Email', 'Manager IDs', 'Manager Emails', 'PO Code', 'DF Code', 'Warehouse Code'];
+const ALIASES = { name: 'name', storename: 'name', sellerid: 'sellerId', marketplace: 'marketplace', email: 'email', managerids: 'managerIds', manageremails: 'managerEmails', pocode: 'poCode', dfcode: 'dfCode', warehousecode: 'warehouseCode' };
 class SellerImportError extends AdsScopeError {
   constructor(code, message, status = 400) { super(code, message, status); this.name = 'SellerImportError'; }
 }
@@ -40,12 +40,15 @@ function parseSellerCsv(input) {
     if (record.cells.every(cell => !cell.trim())) continue;
     if (rows.length >= MAX_ROWS) fail('row_limit', 'A seller import supports at most 1,000 nonblank rows. Split the file into smaller batches.');
     const at = field => (record.cells[columns[field]] || '').trim();
-    const row = { row: record.row, name: at('name'), sellerId: at('sellerId'), marketplace: security.market(at('marketplace')), email: at('email'), managerIds: [], managerEmails: [], errors: [] };
+    const row = { row: record.row, name: at('name'), sellerId: at('sellerId'), marketplace: security.market(at('marketplace')), email: at('email'), poCode: at('poCode'), dfCode: at('dfCode'), warehouseCode: at('warehouseCode'), managerIds: [], managerEmails: [], errors: [] };
     if (record.cells.length !== fields.length) row.errors.push(issue('', 'column_count', `Expected ${fields.length} columns; this row has ${record.cells.length}.`));
     if (row.name.length < 2 || row.name.length > 255 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(row.name)) row.errors.push(issue('name', 'invalid_name', 'Enter a store name containing 2 to 255 characters.'));
     if (!row.sellerId || row.sellerId.length > 100 || /[\u0000-\u001f\u007f]/.test(row.sellerId)) row.errors.push(issue('sellerId', 'invalid_seller_id', 'Enter an external seller ID containing 1 to 100 characters without control characters.'));
     if (!Object.hasOwn(security.MARKETPLACES, row.marketplace)) row.errors.push(issue('marketplace', 'invalid_marketplace', 'Use amazon.in, ajio or myntra.'));
     if (row.email && (row.email.length > 255 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(row.email))) row.errors.push(issue('email', 'invalid_email', 'Enter a valid contact email or leave the field empty.'));
+    for (const [field, max] of [['poCode', 100], ['dfCode', 100], ['warehouseCode', 255]]) {
+      if (row[field].length > max || /[\u0000-\u001f\u007f]/.test(row[field])) row.errors.push(issue(field, 'invalid_' + field, `Enter a ${field === 'warehouseCode' ? 'warehouse code' : field === 'poCode' ? 'PO code' : 'DF code'} of at most ${max} characters without control characters.`));
+    }
     for (const field of ['managerIds', 'managerEmails']) {
       const raw = at(field);
       row[field] = raw ? [...new Set(raw.split(';').map(value => value.trim()))] : [];

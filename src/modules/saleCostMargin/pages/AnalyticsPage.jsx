@@ -1,454 +1,189 @@
-import React, { useState, useCallback, useEffect, useMemo } from 'react';
-import dayjs from 'dayjs';
-import {
-  Row, Col, Card, Select, DatePicker, Button, Table, Tag, Space, Tabs, Spin,
-  Alert, Divider, Descriptions, message,
-} from 'antd';
-import {
-  LineChart, Line, BarChart, Bar, PieChart, Pie, Cell,
-  XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
-} from 'recharts';
-import {
-  DollarCircleOutlined, ShoppingCartOutlined, PercentageOutlined, RiseOutlined,
-  FallOutlined, MinusOutlined, BarChartOutlined, PieChartOutlined,
-  DownOutlined, UpOutlined, ReloadOutlined, FilterOutlined,
-} from '@ant-design/icons';
+import React, { useMemo } from 'react';
+import { Button, Card, Empty, Select, Statistic, Table, Tabs, Tag } from 'antd';
+import { ReloadOutlined } from '@ant-design/icons';
+import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useSaleCostAnalytics } from '../hooks/useSaleCostAnalytics';
-import { MARGIN_THRESHOLDS } from '../constants';
+import { PageHeader } from '../components/PageHeader';
+import { CompleteMappedView } from '../components/CompleteMappedView';
+import { formatDate, formatMoney, formatPercent, formatSignedMoney, textOrDash } from '../components/formatters';
+import { CODE_TYPE_COLORS } from '../constants';
 import styles from './SaleCostMarginPages.module.css';
 
-const { RangePicker } = DatePicker;
-const { TabPane } = Tabs;
-const { Option } = Select;
+const PO_COLOR = '#1677ff';
+const DF_COLOR = '#722ed1';
+const MARGIN_COLOR = '#13a8a8';
+const money = value => formatMoney(value);
+const numberSort = field => (a, b) => (a[field] ?? -Infinity) - (b[field] ?? -Infinity);
+const textSort = field => (a, b) => String(a[field] || '').localeCompare(String(b[field] || ''));
+
+const GROUP_COLUMNS = label => [
+  { title: label, dataIndex: label.toLowerCase(), sorter: textSort(label.toLowerCase()) },
+  { title: 'Records', dataIndex: 'recordCount', align: 'right', sorter: numberSort('recordCount') },
+  { title: 'Avg MRP', dataIndex: 'avgMrp', align: 'right', render: money, sorter: numberSort('avgMrp') },
+  { title: 'Avg Channel Price', dataIndex: 'avgAsp', align: 'right', render: money, sorter: numberSort('avgAsp') },
+  { title: 'Avg Final Purchase Cost', dataIndex: 'avgFinalPurchaseCost', align: 'right', render: money, sorter: numberSort('avgFinalPurchaseCost') },
+  { title: 'Avg Final Sale Cost', dataIndex: 'avgFinalSaleCost', align: 'right', render: money, sorter: numberSort('avgFinalSaleCost') },
+  { title: 'Avg Purchase Margin', dataIndex: 'avgPurchaseMarginPct', align: 'right', render: formatPercent, sorter: numberSort('avgPurchaseMarginPct') },
+  { title: 'Avg Sale Margin', dataIndex: 'avgSaleMarginPct', align: 'right', render: formatPercent, sorter: numberSort('avgSaleMarginPct') },
+];
+
+const PROFITABILITY_COLUMNS = [
+  { title: 'Master SKU', dataIndex: 'masterSku', fixed: 'left', width: 190, sorter: textSort('masterSku') },
+  { title: 'Product', dataIndex: 'productName', ellipsis: true, width: 240, render: textOrDash },
+  { title: 'Brand', dataIndex: 'brand', width: 130, render: textOrDash, sorter: textSort('brand') },
+  { title: 'Category', dataIndex: 'category', width: 140, render: textOrDash, sorter: textSort('category') },
+  { title: 'ASINs', dataIndex: 'asinCount', align: 'right', width: 90, sorter: numberSort('asinCount') },
+  { title: 'Avg MRP', dataIndex: 'avgMrp', align: 'right', width: 120, render: money, sorter: numberSort('avgMrp') },
+  { title: 'Avg Channel Price', dataIndex: 'avgAsp', align: 'right', width: 150, render: money, sorter: numberSort('avgAsp') },
+  { title: 'Avg Final Purchase Cost', dataIndex: 'avgFinalPurchaseCost', align: 'right', width: 190, render: money, sorter: numberSort('avgFinalPurchaseCost') },
+  { title: 'Avg Final Sale Cost', dataIndex: 'avgFinalSaleCost', align: 'right', width: 160, render: money, sorter: numberSort('avgFinalSaleCost') },
+  { title: 'Avg Purchase Margin', dataIndex: 'avgPurchaseMarginPct', align: 'right', width: 170, render: formatPercent, sorter: numberSort('avgPurchaseMarginPct') },
+  { title: 'Avg Sale Margin', dataIndex: 'avgSaleMarginPct', align: 'right', width: 140, render: formatPercent, sorter: numberSort('avgSaleMarginPct'), defaultSortOrder: 'descend' },
+  { title: 'Avg PO Cost', dataIndex: 'avgPoCost', align: 'right', width: 130, render: money, sorter: numberSort('avgPoCost') },
+  { title: 'Avg DF Cost', dataIndex: 'avgDfCost', align: 'right', width: 130, render: money, sorter: numberSort('avgDfCost') },
+];
+
+const vendorCell = (codeField, color) => (value, record) => (value === null || value === undefined
+  ? '-'
+  : <>{formatMoney(value, record.currency)} <Tag color={color}>{record[codeField]}</Tag></>);
+
+const COMPARISON_COLUMNS = [
+  { title: 'ASIN', dataIndex: 'asinCode', fixed: 'left', width: 140, sorter: textSort('asinCode') },
+  { title: 'Product', dataIndex: 'asinTitle', ellipsis: true, width: 300, render: textOrDash },
+  { title: 'PO Cost', dataIndex: 'poCost', align: 'right', width: 190, render: vendorCell('poVendorCode', CODE_TYPE_COLORS.PO), sorter: numberSort('poCost') },
+  { title: 'PO Effective', dataIndex: 'poEffectiveDate', width: 130, render: formatDate },
+  { title: 'DF Cost', dataIndex: 'dfCost', align: 'right', width: 190, render: vendorCell('dfVendorCode', CODE_TYPE_COLORS.DF), sorter: numberSort('dfCost') },
+  { title: 'DF Effective', dataIndex: 'dfEffectiveDate', width: 130, render: formatDate },
+  { title: 'DF − PO', dataIndex: 'difference', align: 'right', width: 130, render: (value, record) => formatSignedMoney(value, record.currency), sorter: numberSort('difference') },
+  { title: 'Difference %', dataIndex: 'differencePct', align: 'right', width: 130, render: formatPercent, sorter: numberSort('differencePct') },
+];
+
+function ChartCard({ title, hasData, children }) {
+  return (
+    <Card size="small" title={title}>
+      <div className={styles.chartContainer}>
+        {hasData ? <ResponsiveContainer width="100%" height="100%">{children}</ResponsiveContainer> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No data yet" />}
+      </div>
+    </Card>
+  );
+}
 
 export function AnalyticsPage() {
-  const {
-    marginAnalysis,
-    masterSkuProfitability,
-    poDfComparison,
-    loading,
-    error,
-    filters,
-    fetchMarginAnalysis,
-    fetchMasterSkuProfitability,
-    fetchPoDfComparison,
-    fetchAllAnalytics,
-    updateFilters,
-    setError,
-  } = useSaleCostAnalytics();
+  const analytics = useSaleCostAnalytics();
+  const { marginAnalysis, masterSkuProfitability, poDfComparison, poDfAnalytics } = analytics;
+  const summary = marginAnalysis?.summary;
 
-  const [dateRange, setDateRange] = useState([null, null]);
-  const [groupBy, setGroupBy] = useState('masterSku');
+  const brandOptions = analytics.brands;
+  const categoryOptions = analytics.categories;
+  const toOptions = values => values.map(value => ({ label: value, value }));
 
-  const handleDateChange = useCallback((dates) => {
-    if (dates && dates[0] && dates[1]) {
-      setDateRange(dates);
-      updateFilters({
-        startDate: dates[0].format('YYYY-MM-DD'),
-        endDate: dates[1].format('YYYY-MM-DD'),
-      });
-    }
-  }, [updateFilters]);
+  const bothCosts = useMemo(() => poDfComparison.filter(row => row.hasPo && row.hasDf), [poDfComparison]);
+  const comparisonChart = useMemo(
+    () => bothCosts.slice(0, 15).map(row => ({ asin: row.asinCode, 'PO cost': row.poCost, 'DF cost': row.dfCost })),
+    [bothCosts],
+  );
+  const poSummary = poDfAnalytics?.summary?.find(row => row.codeType === 'PO');
+  const dfSummary = poDfAnalytics?.summary?.find(row => row.codeType === 'DF');
 
-  const handleGroupByChange = useCallback((value) => {
-    setGroupBy(value);
-    updateFilters({ groupBy: value });
-  }, [updateFilters]);
-
-  const handleRefresh = useCallback(() => {
-    fetchAllAnalytics(filters);
-    message.success('Analytics refreshed');
-  }, [fetchAllAnalytics, filters]);
-
-  // Summary metrics
-  const metrics = useMemo(() => {
-    if (!marginAnalysis) return [];
-
-    return [
-      {
-        label: 'Avg Purchase Margin',
-        value: marginAnalysis.avgPurchaseMargin ? `${marginAnalysis.avgPurchaseMargin.toFixed(2)}%` : 'N/A',
-        icon: <PercentageOutlined style={{ color: '#1890ff' }} />,
-        trend: marginAnalysis.purchaseMarginTrend,
-      },
-      {
-        label: 'Avg Sale Margin',
-        value: marginAnalysis.avgSaleMargin ? `${marginAnalysis.avgSaleMargin.toFixed(2)}%` : 'N/A',
-        icon: <DollarCircleOutlined style={{ color: '#52c41a' }} />,
-        trend: marginAnalysis.saleMarginTrend,
-      },
-      {
-        label: 'Total Master SKUs',
-        value: marginAnalysis.totalMasterSkus || 0,
-        icon: <ShoppingCartOutlined style={{ color: '#722ed1' }} />,
-        trend: null,
-      },
-      {
-        label: 'Total ASINs',
-        value: marginAnalysis.totalAsins || 0,
-        icon: <BarChartOutlined style={{ color: '#fa8c16' }} />,
-        trend: null,
-      },
-    ];
-  }, [marginAnalysis]);
-
-  // Margin distribution for pie chart
-  const marginDistribution = useMemo(() => {
-    if (!masterSkuProfitability || !masterSkuProfitability.length) return [];
-
-    const ranges = [
-      { name: `< ${MARGIN_THRESHOLDS.LOW}%`, min: -Infinity, max: MARGIN_THRESHOLDS.LOW, color: '#ff4d4f' },
-      { name: `${MARGIN_THRESHOLDS.LOW}-${MARGIN_THRESHOLDS.MEDIUM}%`, min: MARGIN_THRESHOLDS.LOW, max: MARGIN_THRESHOLDS.MEDIUM, color: '#faad14' },
-      { name: `${MARGIN_THRESHOLDS.MEDIUM}-${MARGIN_THRESHOLDS.HIGH}%`, min: MARGIN_THRESHOLDS.MEDIUM, max: MARGIN_THRESHOLDS.HIGH, color: '#52c41a' },
-      { name: `> ${MARGIN_THRESHOLDS.HIGH}%`, min: MARGIN_THRESHOLDS.HIGH, max: Infinity, color: '#13c2c2' },
-    ];
-
-    return ranges.map(range => ({
-      ...range,
-      value: masterSkuProfitability.filter(item => {
-        const margin = item.saleMarginPercent || item.purchaseMarginPercent || 0;
-        return margin >= range.min && margin < range.max;
-      }).length,
-    })).filter(item => item.value > 0);
-  }, [masterSkuProfitability]);
-
-  // Top/Bottom performers
-  const topPerformers = useMemo(() => {
-    if (!masterSkuProfitability || !masterSkuProfitability.length) return [];
-    return [...masterSkuProfitability]
-      .sort((a, b) => (b.saleMarginPercent || 0) - (a.saleMarginPercent || 0))
-      .slice(0, 10);
-  }, [masterSkuProfitability]);
-
-  const bottomPerformers = useMemo(() => {
-    if (!masterSkuProfitability || !masterSkuProfitability.length) return [];
-    return [...masterSkuProfitability]
-      .sort((a, b) => (a.saleMarginPercent || 0) - (b.saleMarginPercent || 0))
-      .slice(0, 10);
-  }, [masterSkuProfitability]);
-
-  // PO vs DF comparison chart data
-  const poDfChartData = useMemo(() => {
-    if (!poDfComparison || !poDfComparison.length) return [];
-    return poDfComparison.slice(0, 20).map(item => ({
-      asin: item.asinCode || 'N/A',
-      poCost: Number(item.poCost) || 0,
-      dfCost: Number(item.dfCost) || 0,
-      difference: Number(item.difference) || 0,
-    }));
-  }, [poDfComparison]);
-
-  if (loading && !marginAnalysis) {
-    return (
-      <div className={styles.loadingContainer}>
-        <Spin size="large" tip="Loading analytics..." />
+  const overview = (
+    <div className={styles.pageContainer}>
+      <div className={styles.metricRow}>
+        <Card size="small"><Statistic title="Master SKUs with sale cost" value={summary?.totalMasterSkus ?? 0} /></Card>
+        <Card size="small"><Statistic title="ASINs with sale cost" value={summary?.totalAsins ?? 0} /></Card>
+        <Card size="small"><Statistic title="Avg purchase margin" value={formatPercent(summary?.avgPurchaseMarginPct)} /></Card>
+        <Card size="small"><Statistic title="Avg sale margin" value={formatPercent(summary?.avgSaleMarginPct)} /></Card>
+        <Card size="small"><Statistic title="Avg MRP" value={money(summary?.avgMrp)} /></Card>
+        <Card size="small"><Statistic title="Avg channel price" value={money(summary?.avgAsp)} /></Card>
+        <Card size="small"><Statistic title="Avg final purchase cost" value={money(summary?.avgFinalPurchaseCost)} /></Card>
+        <Card size="small"><Statistic title="Avg final sale cost" value={money(summary?.avgFinalSaleCost)} /></Card>
       </div>
-    );
-  }
+
+      <div className={styles.chartRow}>
+        <ChartCard title="Products by sale margin" hasData={(marginAnalysis?.marginDistribution || []).length > 0}>
+          <BarChart data={marginAnalysis?.marginDistribution || []}>
+            <CartesianGrid strokeDasharray="3 3" vertical={false} />
+            <XAxis dataKey="marginBand" />
+            <YAxis allowDecimals={false} />
+            <Tooltip />
+            <Bar dataKey="count" name="Products" fill={MARGIN_COLOR} />
+          </BarChart>
+        </ChartCard>
+        <ChartCard title="PO vs DF cost — largest differences" hasData={comparisonChart.length > 0}>
+          <BarChart data={comparisonChart} layout="vertical" margin={{ left: 24 }}>
+            <CartesianGrid strokeDasharray="3 3" horizontal={false} />
+            <XAxis type="number" />
+            <YAxis type="category" dataKey="asin" width={100} tick={{ fontSize: 11 }} />
+            <Tooltip formatter={value => money(value)} />
+            <Legend />
+            <Bar dataKey="PO cost" fill={PO_COLOR} />
+            <Bar dataKey="DF cost" fill={DF_COLOR} />
+          </BarChart>
+        </ChartCard>
+      </div>
+
+      <div className={styles.metricRow}>
+        <Card size="small"><Statistic title="ASINs with PO cost" value={poSummary?.uniqueAsins ?? 0} /></Card>
+        <Card size="small"><Statistic title="Avg PO cost" value={money(poSummary?.avgCostPrice)} /></Card>
+        <Card size="small"><Statistic title="ASINs with DF cost" value={dfSummary?.uniqueAsins ?? 0} /></Card>
+        <Card size="small"><Statistic title="Avg DF cost" value={money(dfSummary?.avgCostPrice)} /></Card>
+        <Card size="small"><Statistic title="ASINs with both" value={bothCosts.length} /></Card>
+      </div>
+
+      <Card size="small" title="By brand">
+        <Table size="small" rowKey="brand" columns={GROUP_COLUMNS('Brand')} dataSource={marginAnalysis?.byBrand || []} pagination={{ pageSize: 10, hideOnSinglePage: true }} scroll={{ x: 'max-content' }} />
+      </Card>
+      <Card size="small" title="By category">
+        <Table size="small" rowKey="category" columns={GROUP_COLUMNS('Category')} dataSource={marginAnalysis?.byCategory || []} pagination={{ pageSize: 10, hideOnSinglePage: true }} scroll={{ x: 'max-content' }} />
+      </Card>
+    </div>
+  );
 
   return (
     <div className={styles.pageContainer}>
-      <div className={styles.header}>
-        <div className={styles.headerLeft}>
-          <h2 className={styles.title}>Sale Cost Margin Analytics</h2>
-          <p className={styles.description}>Analyze margins, profitability, and PO/DF cost comparisons</p>
-        </div>
-        <div className={styles.headerRight}>
-          <Button icon={<ReloadOutlined />} onClick={handleRefresh}>Refresh</Button>
-        </div>
-      </div>
+      <PageHeader
+        title="Analytics"
+        description="Margins from the current sale cost data and PO vs DF cost per ASIN. Figures use the latest upload for each product."
+        error={analytics.error}
+        actions={<Button icon={<ReloadOutlined />} loading={analytics.loading} onClick={analytics.reload}>Refresh</Button>}
+      />
 
-      {/* Filters */}
-      <Card className={styles.filterCard} bordered={false}>
-        <Row gutter={16} align="bottom">
-          <Col xs={24} sm={12} md={6}>
-            <label style={{ display: 'block', marginBottom: 4, fontSize: 13, color: '#595959' }}>Date Range</label>
-            <RangePicker
-              value={dateRange}
-              onChange={handleDateChange}
-              style={{ width: '100%' }}
-              allowClear
-              ranges={{
-                Today: [dayjs(), dayjs()],
-                'This Week': [dayjs().startOf('week'), dayjs().endOf('week')],
-                'This Month': [dayjs().startOf('month'), dayjs().endOf('month')],
-                'Last Month': [dayjs().subtract(1, 'month').startOf('month'), dayjs().subtract(1, 'month').endOf('month')],
-              }}
-            />
-          </Col>
-          <Col xs={24} sm={12} md={6}>
-            <label style={{ display: 'block', marginBottom: 4, fontSize: 13, color: '#595959' }}>Group By</label>
-            <Select value={groupBy} onChange={handleGroupByChange} style={{ width: '100%' }}>
-              <Option value="masterSku">Master SKU</Option>
-              <Option value="asin">ASIN</Option>
-              <Option value="category">Category</Option>
-              <Option value="brand">Brand</Option>
-              <Option value="marketplace">Marketplace</Option>
-            </Select>
-          </Col>
-        </Row>
-      </Card>
-
-      {/* Key Metrics */}
-      <Row gutter={16} className={styles.metricRow}>
-        {metrics.map((metric, index) => (
-          <Col xs={24} sm={12} md={6} key={index}>
-            <Card className={styles.metricCard}>
-              <Row align="middle" gutter={8}>
-                <Col span={16}>
-                  <div className={styles.metricLabel}>{metric.label}</div>
-                  <div className={styles.metricValue}>{metric.value}</div>
-                  {metric.trend !== null && metric.trend !== undefined && (
-                    <Space style={{ marginTop: 4 }}>
-                        {metric.trend > 0 ? (
-                          <span style={{ color: '#52c41a' }}><UpOutlined /> {metric.trend.toFixed(1)}%</span>
-                        ) : metric.trend < 0 ? (
-                          <span style={{ color: '#ff4d4f' }}><DownOutlined /> {Math.abs(metric.trend).toFixed(1)}%</span>
-                        ) : (
-                          <span style={{ color: '#8c8c8c' }}><MinusOutlined /> 0%</span>
-                        )}
-                    </Space>
-                  )}
-                </Col>
-                <Col span={8} style={{ textAlign: 'right' }}>
-                  {metric.icon}
-                </Col>
-              </Row>
-            </Card>
-          </Col>
-        ))}
-      </Row>
-
-      {/* Charts Row 1 */}
-      <Row gutter={24} className={styles.analyticsGrid}>
-        <Col xs={24} lg={12}>
-          <Card className={styles.analyticsCard}>
-            <div className={styles.analyticsCardTitle}>
-              <PieChartOutlined /> Sale Margin Distribution
-            </div>
-            <div className={styles.chartContainer}>
-              {marginDistribution.length > 0 ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <RechartsPieChart>
-                    <RechartsPie
-                      data={marginDistribution}
-                      cx="50%"
-                      cy="50%"
-                      innerRadius={60}
-                      outerRadius={100}
-                      paddingAngle={2}
-                      dataKey="value"
-                      nameKey="name"
-                      label={({ name, value, percent }) => `${name}: ${value} (${(percent * 100).toFixed(1)}%)`}
-                      labelLine={false}
-                    >
-                      {marginDistribution.map((entry, index) => (
-                        <Cell key={`cell-${index}`} fill={entry.color} />
-                      ))}
-                    </RechartsPie>
-                    <Tooltip formatter={(value, name) => [`${value} SKUs`, name]} />
-                  </RechartsPieChart>
-                </ResponsiveContainer>
-              ) : (
-                <div className={styles.emptyState}>
-                  <PieChartOutlined className={styles.emptyStateIcon} />
-                  <p className={styles.emptyStateText}>No margin data available</p>
+      <Tabs
+        destroyOnHidden
+        items={[
+          {
+            key: 'overview',
+            label: 'Margin overview',
+            children: (
+              <div className={styles.pageContainer}>
+                <div className={styles.filterRow}>
+                  <Select allowClear showSearch placeholder="Brand" className={styles.select} options={toOptions(brandOptions)} value={analytics.filters.brand} onChange={brand => analytics.setFilters({ brand })} />
+                  <Select allowClear showSearch placeholder="Category" className={styles.select} options={toOptions(categoryOptions)} value={analytics.filters.category} onChange={category => analytics.setFilters({ category })} />
                 </div>
-              )}
-            </div>
-          </Card>
-        </Col>
-
-        <Col xs={24} lg={12}>
-          <Card className={styles.analyticsCard}>
-            <div className={styles.analyticsCardTitle}>
-              <BarChartOutlined /> PO vs DF Cost Comparison (Top 20)
-            </div>
-            <div className={styles.chartContainer}>
-              {poDfChartData.length > 0 ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={poDfChartData} layout="vertical">
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                    <XAxis type="number" tickFormatter={v => `₹${v.toFixed(0)}`} />
-                    <YAxis type="category" dataKey="asin" width={100} tick={{ fontSize: 11 }} />
-                    <Tooltip formatter={(value, name) => [`₹${value.toFixed(2)}`, name]} />
-                    <Legend />
-                    <Bar dataKey="poCost" name="PO Cost" fill="#1890ff" radius={[0, 4, 4, 0]} />
-                    <Bar dataKey="dfCost" name="DF Cost" fill="#722ed1" radius={[0, 4, 4, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              ) : (
-                <div className={styles.emptyState}>
-                  <BarChartOutlined className={styles.emptyStateIcon} />
-                  <p className={styles.emptyStateText}>No PO/DF comparison data available</p>
-                </div>
-              )}
-            </div>
-          </Card>
-        </Col>
-      </Row>
-
-      {/* Margin Trend Chart */}
-      {marginAnalysis?.marginTrend && marginAnalysis.marginTrend.length > 0 && (
-        <Row gutter={24} style={{ marginTop: 24 }}>
-          <Col xs={24}>
-            <Card className={styles.analyticsCard}>
-              <div className={styles.analyticsCardTitle}>
-                <LineChart /> Margin Trend Over Time
+                {overview}
               </div>
-              <div className={styles.chartContainer} style={{ height: 350 }}>
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={marginAnalysis.marginTrend}>
-                    <CartesianGrid strokeDasharray="3 3" />
-                    <XAxis dataKey="period" tick={{ fontSize: 11 }} />
-                    <YAxis tickFormatter={v => `${v.toFixed(1)}%`} />
-                    <Tooltip formatter={(value, name) => [`${value.toFixed(2)}%`, name]} />
-                    <Legend />
-                    <Line type="monotone" dataKey="avgPurchaseMargin" name="Avg Purchase Margin %" stroke="#1890ff" strokeWidth={2} dot={{ r: 4 }} />
-                    <Line type="monotone" dataKey="avgSaleMargin" name="Avg Sale Margin %" stroke="#52c41a" strokeWidth={2} dot={{ r: 4 }} />
-                  </LineChart>
-                </ResponsiveContainer>
-              </div>
-            </Card>
-          </Col>
-        </Row>
-      )}
-
-      {/* Tables Row */}
-      <Row gutter={24} style={{ marginTop: 24 }}>
-        <Col xs={24} lg={12}>
-          <Card className={styles.analyticsCard}>
-            <div className={styles.analyticsCardTitle}>
-              <RiseOutlined style={{ color: '#52c41a' }} /> Top 10 Performers (Sale Margin)
-            </div>
-            {topPerformers.length > 0 ? (
-              <Table
-                columns={[
-                  { title: 'Master SKU', dataIndex: 'masterSkuCode', key: 'masterSkuCode', width: 120 },
-                  { title: 'ASIN', dataIndex: 'asinCode', key: 'asinCode', width: 100 },
-                  { title: 'Sale Margin %', dataIndex: 'saleMarginPercent', key: 'saleMarginPercent', align: 'right', render: v => v ? `${v.toFixed(2)}%` : '-' },
-                  { title: 'Sale Landed Cost', dataIndex: 'saleLandedCost', key: 'saleLandedCost', align: 'right', render: v => v ? `₹${v.toFixed(2)}` : '-' },
-                ]}
-                dataSource={topPerformers}
-                pagination={false}
-                size="small"
-                bordered
-                scroll={{ x: 500 }}
-              />
-            ) : (
-              <div className={styles.emptyState} style={{ padding: 32 }}>
-                <RiseOutlined className={styles.emptyStateIcon} style={{ color: '#52c41a' }} />
-                <p className={styles.emptyStateText}>No data available</p>
-              </div>
-            )}
-          </Card>
-        </Col>
-
-        <Col xs={24} lg={12}>
-          <Card className={styles.analyticsCard}>
-            <div className={styles.analyticsCardTitle}>
-              <FallOutlined style={{ color: '#ff4d4f' }} /> Bottom 10 Performers (Sale Margin)
-            </div>
-            {bottomPerformers.length > 0 ? (
-              <Table
-                columns={[
-                  { title: 'Master SKU', dataIndex: 'masterSkuCode', key: 'masterSkuCode', width: 120 },
-                  { title: 'ASIN', dataIndex: 'asinCode', key: 'asinCode', width: 100 },
-                  { title: 'Sale Margin %', dataIndex: 'saleMarginPercent', key: 'saleMarginPercent', align: 'right', render: v => v ? `${v.toFixed(2)}%` : '-' },
-                  { title: 'Sale Landed Cost', dataIndex: 'saleLandedCost', key: 'saleLandedCost', align: 'right', render: v => v ? `₹${v.toFixed(2)}` : '-' },
-                ]}
-                dataSource={bottomPerformers}
-                pagination={false}
-                size="small"
-                bordered
-                scroll={{ x: 500 }}
-              />
-            ) : (
-              <div className={styles.emptyState} style={{ padding: 32 }}>
-                <FallOutlined className={styles.emptyStateIcon} style={{ color: '#ff4d4f' }} />
-                <p className={styles.emptyStateText}>No data available</p>
-              </div>
-            )}
-          </Card>
-        </Col>
-      </Row>
-
-      {/* PO/DF Comparison Table */}
-      {poDfComparison && poDfComparison.length > 0 && (
-        <Row gutter={24} style={{ marginTop: 24 }}>
-          <Col xs={24}>
-            <Card className={styles.analyticsCard}>
-              <div className={styles.analyticsCardTitle}>
-                <BarChartOutlined /> PO vs DF Detailed Comparison
-              </div>
-              <Table
-                className={styles.comparisonTable}
-                columns={[
-                  { title: 'ASIN', dataIndex: 'asinCode', key: 'asinCode', width: 130 },
-                  { title: 'Vendor', dataIndex: 'vendorName', key: 'vendorName', width: 150 },
-                  { title: 'Code Type', dataIndex: 'codeType', key: 'codeType', width: 80, render: v => <Tag color={v === 'PO' ? 'blue' : 'purple'}>{v}</Tag> },
-                  { title: 'PO Cost', dataIndex: 'poCost', key: 'poCost', align: 'right', width: 100, render: v => v ? `₹${Number(v).toFixed(2)}` : '-' },
-                  { title: 'DF Cost', dataIndex: 'dfCost', key: 'dfCost', align: 'right', width: 100, render: v => v ? `₹${Number(v).toFixed(2)}` : '-' },
-                  { title: 'Difference (DF - PO)', dataIndex: 'difference', key: 'difference', align: 'right', width: 140,
-                    render: (v) => {
-                      if (v === null || v === undefined) return '-';
-                      const num = Number(v);
-                      const color = num > 0 ? '#ff4d4f' : num < 0 ? '#52c41a' : '#8c8c8c';
-                      return <span style={{ color, fontWeight: 500 }}>{num >= 0 ? '+' : ''}₹{num.toFixed(2)}</span>;
-                    }
-                  },
-                  { title: 'Diff %', dataIndex: 'differencePercent', key: 'differencePercent', align: 'right', width: 100,
-                    render: (v) => {
-                      if (v === null || v === undefined) return '-';
-                      const num = Number(v);
-                      const color = num > 0 ? '#ff4d4f' : num < 0 ? '#52c41a' : '#8c8c8c';
-                      return <span style={{ color, fontWeight: 500 }}>{num >= 0 ? '+' : ''}{num.toFixed(2)}%</span>;
-                    }
-                  },
-                ]}
-                dataSource={poDfComparison}
-                pagination={{ pageSize: 20 }}
-                size="small"
-                bordered
-                scroll={{ x: 900 }}
-              />
-            </Card>
-          </Col>
-        </Row>
-      )}
-
-      {/* Master SKU Profitability Table */}
-      {masterSkuProfitability && masterSkuProfitability.length > 0 && (
-        <Row gutter={24} style={{ marginTop: 24 }}>
-          <Col xs={24}>
-            <Card className={styles.analyticsCard}>
-              <div className={styles.analyticsCardTitle}>
-                <ShoppingCartOutlined /> Master SKU Profitability Details
-              </div>
-              <Table
-                columns={[
-                  { title: 'Master SKU', dataIndex: 'masterSkuCode', key: 'masterSkuCode', width: 150, sorter: true },
-                  { title: 'Display Name', dataIndex: 'displayName', key: 'displayName', width: 180, sorter: true },
-                  { title: 'Category', dataIndex: 'category', key: 'category', width: 120, sorter: true },
-                  { title: 'Brand', dataIndex: 'brand', key: 'brand', width: 120, sorter: true },
-                  { title: 'ASIN Count', dataIndex: 'asinCount', key: 'asinCount', align: 'center', width: 100, sorter: true },
-                  { title: 'Avg Purchase Margin %', dataIndex: 'avgPurchaseMarginPercent', key: 'avgPurchaseMarginPercent', align: 'right', width: 140, sorter: true, render: v => v ? `${v.toFixed(2)}%` : '-' },
-                  { title: 'Avg Sale Margin %', dataIndex: 'avgSaleMarginPercent', key: 'avgSaleMarginPercent', align: 'right', width: 130, sorter: true, render: v => v ? `${v.toFixed(2)}%` : '-' },
-                  { title: 'Avg Purchase Landed Cost', dataIndex: 'avgPurchaseLandedCost', key: 'avgPurchaseLandedCost', align: 'right', width: 150, sorter: true, render: v => v ? `₹${v.toFixed(2)}` : '-' },
-                  { title: 'Avg Sale Landed Cost', dataIndex: 'avgSaleLandedCost', key: 'avgSaleLandedCost', align: 'right', width: 140, sorter: true, render: v => v ? `₹${v.toFixed(2)}` : '-' },
-                ]}
-                dataSource={masterSkuProfitability}
-                pagination={{ pageSize: 20 }}
-                size="small"
-                bordered
-                scroll={{ x: 1300 }}
-              />
-            </Card>
-          </Col>
-        </Row>
-      )}
-
-      {/* End of component */}
+            ),
+          },
+          {
+            key: 'profitability',
+            label: 'Master SKU profitability',
+            children: (
+              <Table size="small" rowKey="masterSkuId" loading={analytics.loading} columns={PROFITABILITY_COLUMNS} dataSource={masterSkuProfitability} scroll={{ x: 2000 }} pagination={{ pageSize: 25, showSizeChanger: true, showTotal: total => `${total} Master SKUs` }} />
+            ),
+          },
+          {
+            key: 'comparison',
+            label: 'PO vs DF comparison',
+            children: (
+              <Table size="small" rowKey="asinCode" loading={analytics.loading} columns={COMPARISON_COLUMNS} dataSource={poDfComparison} scroll={{ x: 1400 }} pagination={{ pageSize: 25, showSizeChanger: true, showTotal: total => `${total} ASINs` }} />
+            ),
+          },
+          {
+            key: 'mapped',
+            label: 'Complete mapped view',
+            children: <CompleteMappedView brands={brandOptions} categories={categoryOptions} />,
+          },
+        ]}
+      />
     </div>
   );
 }

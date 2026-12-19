@@ -1,399 +1,359 @@
 'use strict';
 
-const { sql, getPool, executeWithRetry } = require('../database/db');
-const { buildInClause } = require('../utils/sqlHelpers');
+const { sql } = require('../database/db');
+const { notFound, containsPattern, paging, pageInfo, orderBy } = require('./saleCostErrors');
 
 /**
- * Sale Cost Margin Query Service
- * Handles querying and analytics for sale cost data
+ * Sale Cost Margin query service: sale cost grid, margin analytics and the
+ * unified Master SKU / Sale Cost / PO / DF view.
+ *
+ * Uploads are kept as history, so "current" figures always come from the most
+ * recent row per Master SKU + ASIN (rn = 1 below). Listing a specific upload
+ * batch, or passing latestOnly=false, shows the stored rows as they are.
  */
 
-// Query sale cost data with filters
-async function querySaleCostData({
-  page = 1,
-  limit = 100,
-  masterSku,
-  asinCode,
-  sellerName,
-  brand,
-  category,
-  dateFrom,
-  dateTo,
-  sortBy = 'CreatedAt',
-  sortOrder = 'DESC'
-}, pool) {
-  const offset = (page - 1) * limit;
-  const request = pool.request();
+const SALE_COST_SOURCE = `(
+  SELECT x.*, ROW_NUMBER() OVER (
+    PARTITION BY x.MasterSkuId, x.AsinCode ORDER BY x.CreatedAt DESC, x.Id DESC
+  ) AS rn
+  FROM dbo.SaleCostData x
+)`;
 
-  let whereClause = 'WHERE 1=1';
+/** Most recent PO and DF cost per ASIN (one row per ASIN + code type). */
+const PO_DF_LATEST_PER_ASIN = `(
+  SELECT p.AsinCode, p.CodeType, p.CostPrice, p.CurrentCost, p.CostCurrency, p.ProposedEffectiveDate,
+         p.ReplenishmentStatus, vc.VendorCode, vc.VendorName,
+         ROW_NUMBER() OVER (
+           PARTITION BY p.AsinCode, p.CodeType ORDER BY p.CreatedAt DESC, p.ProposedEffectiveDate DESC, p.Id DESC
+         ) AS rn
+  FROM dbo.PoDfCostData p
+  JOIN dbo.VendorCodes vc ON vc.Id = p.VendorCodeId
+)`;
 
-  if (masterSku) {
-    whereClause += ' AND ms.MasterSku LIKE @masterSku';
-    request.input('masterSku', sql.NVarChar, `%${masterSku}%`);
-  }
-  if (asinCode) {
-    whereClause += ' AND sc.AsinCode = @asinCode';
-    request.input('asinCode', sql.VarChar, asinCode);
-  }
-  if (sellerName) {
-    whereClause += ' AND sc.SellerName LIKE @sellerName';
-    request.input('sellerName', sql.NVarChar, `%${sellerName}%`);
-  }
-  if (brand) {
-    whereClause += ' AND ms.Brand = @brand';
-    request.input('brand', sql.NVarChar, brand);
-  }
-  if (category) {
-    whereClause += ' AND ms.Category = @category';
-    request.input('category', sql.NVarChar, category);
-  }
-  if (dateFrom) {
-    whereClause += ' AND sc.CreatedAt >= @dateFrom';
-    request.input('dateFrom', sql.DateTime2, dateFrom);
-  }
-  if (dateTo) {
-    whereClause += ' AND sc.CreatedAt <= @dateTo';
-    request.input('dateTo', sql.DateTime2, dateTo);
-  }
+const SALE_COST_COLUMNS = `
+  sc.Id AS id, sc.MasterSkuId AS masterSkuId, ms.MasterSku AS masterSku, ms.ProductName AS productName,
+  ms.Brand AS brand, ms.Category AS category, ms.Type AS type, ms.HsnCode AS hsnCode,
+  sc.AsinCode AS asinCode, sc.SellerSku AS sellerSku, sc.SellerName AS sellerName,
+  sc.MrpPrice AS mrpPrice, sc.ChannelPrice AS channelPrice,
+  sc.PurchaseMarginPct AS purchaseMarginPct, sc.PurchaseCost AS purchaseCost, sc.PurchaseTaxPct AS purchaseTaxPct,
+  sc.PurchaseTaxAmt AS purchaseTaxAmt, sc.FinalPurchaseCost AS finalPurchaseCost,
+  sc.SaleMarginPct AS saleMarginPct, sc.SaleCost AS saleCost, sc.SaleTaxPct AS saleTaxPct,
+  sc.SaleTaxAmt AS saleTaxAmt, sc.FinalSaleCost AS finalSaleCost,
+  sc.UploadBatchId AS uploadBatchId, sc.SourceFileName AS sourceFileName, sc.SourceRowNumber AS sourceRowNumber,
+  sc.CreatedAt AS createdAt, sc.UpdatedAt AS updatedAt`;
 
-  const allowedSort = ['CreatedAt', 'UpdatedAt', 'mrpPrice', 'channelPrice', 'finalSaleCost', 'saleMarginPct', 'finalPurchaseCost', 'purchaseMarginPct'];
-  const safeSortBy = allowedSort.includes(sortBy) ? sortBy : 'CreatedAt';
-  const safeSortOrder = sortOrder.toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
+const SALE_COST_SORT = {
+  createdAt: 'sc.CreatedAt', updatedAt: 'sc.UpdatedAt', masterSku: 'ms.MasterSku', productName: 'ms.ProductName',
+  brand: 'ms.Brand', category: 'ms.Category', asinCode: 'sc.AsinCode', sellerName: 'sc.SellerName',
+  mrpPrice: 'sc.MrpPrice', channelPrice: 'sc.ChannelPrice',
+  purchaseMarginPct: 'sc.PurchaseMarginPct', purchaseCost: 'sc.PurchaseCost', finalPurchaseCost: 'sc.FinalPurchaseCost',
+  saleMarginPct: 'sc.SaleMarginPct', saleCost: 'sc.SaleCost', finalSaleCost: 'sc.FinalSaleCost',
+};
 
-  // Count total
-  const countResult = await request.query(`
-    SELECT COUNT(*) as total
-    FROM SaleCostData sc
-    JOIN MasterSkus ms ON sc.MasterSkuId = ms.Id
-    ${whereClause}
-  `);
-  const total = countResult.recordset[0].total;
+const isFalse = value => value === false || value === 'false' || value === '0';
 
-  // Get data with Master SKU info
-  const dataResult = await request
-    .input('offset', sql.Int, offset)
-    .input('limit', sql.Int, limit)
+/**
+ * WHERE clause + parameter binder shared by the grid, the export and the
+ * analytics, so they always describe the same set of rows.
+ */
+function saleCostFilter(filters = {}) {
+  const where = [];
+  const inputs = [];
+  const add = (clause, name, type, value) => { where.push(clause); inputs.push([name, type, value]); };
+
+  if (filters.search) {
+    add(`(ms.MasterSku LIKE @search ESCAPE '\\' OR ms.ProductName LIKE @search ESCAPE '\\' OR sc.AsinCode LIKE @search ESCAPE '\\' OR sc.SellerSku LIKE @search ESCAPE '\\')`,
+      'search', sql.NVarChar(300), containsPattern(filters.search));
+  }
+  if (filters.masterSku) add(`ms.MasterSku LIKE @masterSku ESCAPE '\\'`, 'masterSku', sql.NVarChar(300), containsPattern(filters.masterSku));
+  if (filters.masterSkuId) add('sc.MasterSkuId = @masterSkuId', 'masterSkuId', sql.VarChar(100), filters.masterSkuId);
+  if (filters.asinCode) add('sc.AsinCode = @asinCode', 'asinCode', sql.VarChar(50), String(filters.asinCode).trim().toUpperCase());
+  if (filters.sellerName) add(`sc.SellerName LIKE @sellerName ESCAPE '\\'`, 'sellerName', sql.NVarChar(300), containsPattern(filters.sellerName));
+  if (filters.brand) add('ms.Brand = @brand', 'brand', sql.NVarChar(255), filters.brand);
+  if (filters.category) add('ms.Category = @category', 'category', sql.NVarChar(255), filters.category);
+  if (filters.batchId) add('sc.UploadBatchId = @batchId', 'batchId', sql.VarChar(50), filters.batchId);
+  if (filters.dateFrom) add('sc.CreatedAt >= @dateFrom', 'dateFrom', sql.DateTime2, new Date(filters.dateFrom));
+  if (filters.dateTo) add('sc.CreatedAt < DATEADD(DAY, 1, CAST(@dateTo AS DATE))', 'dateTo', sql.DateTime2, new Date(filters.dateTo));
+
+  // A specific batch is shown as uploaded; everything else defaults to current values.
+  const latestOnly = !filters.batchId && !isFalse(filters.latestOnly);
+  if (latestOnly) where.push('sc.rn = 1');
+
+  return {
+    from: `FROM ${SALE_COST_SOURCE} sc JOIN dbo.MasterSkus ms ON ms.Id = sc.MasterSkuId`,
+    where: where.length ? `WHERE ${where.join(' AND ')}` : '',
+    bind: request => { for (const [name, type, value] of inputs) request.input(name, type, value); return request; },
+  };
+}
+
+async function querySaleCostData(filters = {}, pool) {
+  const pg = paging(filters, { defaultLimit: 50 });
+  const { from, where, bind } = saleCostFilter(filters);
+
+  const count = await bind(pool.request()).query(`SELECT COUNT(*) AS total ${from} ${where}`);
+  const data = await bind(pool.request())
+    .input('offset', sql.Int, pg.offset)
+    .input('limit', sql.Int, pg.limit)
     .query(`
-      SELECT
-        sc.*,
-        ms.MasterSku,
-        ms.ProductName,
-        ms.Brand,
-        ms.Category,
-        ms.Type,
-        ms.Color,
-        ms.Weight,
-        ms.WeightUnit
-      FROM SaleCostData sc
-      JOIN MasterSkus ms ON sc.MasterSkuId = ms.Id
-      ${whereClause}
-      ORDER BY sc.${safeSortBy} ${safeSortOrder}
+      SELECT ${SALE_COST_COLUMNS}
+      ${from} ${where}
+      ORDER BY ${orderBy(filters.sortBy, filters.sortOrder, SALE_COST_SORT, 'createdAt')}, sc.Id
       OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY
     `);
-
-  return {
-    data: dataResult.recordset,
-    pagination: { page, limit, total, totalPages: Math.ceil(total / limit) }
-  };
+  return { data: data.recordset, pagination: pageInfo(pg, count.recordset[0].total) };
 }
 
-// Get sale cost by ID
 async function getSaleCostById(id, pool) {
   const result = await pool.request()
-    .input('id', sql.VarChar, id)
+    .input('id', sql.VarChar(50), id)
     .query(`
-      SELECT
-        sc.*,
-        ms.MasterSku,
-        ms.ProductName,
-        ms.Brand,
-        ms.Category,
-        ms.Type,
-        ms.Color,
-        ms.Weight,
-        ms.WeightUnit,
-        ms.Dimensions
-      FROM SaleCostData sc
-      JOIN MasterSkus ms ON sc.MasterSkuId = ms.Id
+      SELECT ${SALE_COST_COLUMNS}, ms.Color AS color, ms.Weight AS weight, ms.WeightUnit AS weightUnit,
+             ms.Dimensions AS dimensions, sc.RawRow AS rawRow
+      FROM dbo.SaleCostData sc
+      JOIN dbo.MasterSkus ms ON ms.Id = sc.MasterSkuId
       WHERE sc.Id = @id
     `);
-  return result.recordset[0] || null;
+  const row = result.recordset[0];
+  if (!row) return null;
+  for (const key of ['dimensions', 'rawRow']) {
+    if (row[key]) { try { row[key] = JSON.parse(row[key]); } catch { /* keep the stored text */ } }
+  }
+  return row;
 }
 
-// Update sale cost record
+const SALE_COST_UPDATABLE = {
+  sellerName: ['SellerName', () => sql.NVarChar(255)],
+  sellerSku: ['SellerSku', () => sql.VarChar(100)],
+  mrpPrice: ['MrpPrice', () => sql.Decimal(18, 2)],
+  channelPrice: ['ChannelPrice', () => sql.Decimal(18, 2)],
+  purchaseMarginPct: ['PurchaseMarginPct', () => sql.Decimal(8, 4)],
+  purchaseCost: ['PurchaseCost', () => sql.Decimal(18, 2)],
+  purchaseTaxPct: ['PurchaseTaxPct', () => sql.Decimal(8, 4)],
+  purchaseTaxAmt: ['PurchaseTaxAmt', () => sql.Decimal(18, 2)],
+  finalPurchaseCost: ['FinalPurchaseCost', () => sql.Decimal(18, 2)],
+  saleMarginPct: ['SaleMarginPct', () => sql.Decimal(8, 4)],
+  saleCost: ['SaleCost', () => sql.Decimal(18, 2)],
+  saleTaxPct: ['SaleTaxPct', () => sql.Decimal(8, 4)],
+  saleTaxAmt: ['SaleTaxAmt', () => sql.Decimal(18, 2)],
+  finalSaleCost: ['FinalSaleCost', () => sql.Decimal(18, 2)],
+};
+
 async function updateSaleCost(id, updateData, pool) {
-  const allowedFields = [
-    'sellerName', 'sellerSku', 'mrpPrice', 'channelPrice',
-    'purchaseMarginPct', 'purchaseCost', 'purchaseTaxPct', 'purchaseTaxAmt', 'finalPurchaseCost',
-    'saleMarginPct', 'saleCost', 'saleTaxPct', 'saleTaxAmt', 'finalSaleCost'
-  ];
-
-  const updateFields = [];
-  const request = pool.request().input('id', sql.VarChar, id);
-
-  for (const field of allowedFields) {
-    if (updateData[field] !== undefined) {
-      const sqlField = field.replace(/([A-Z])/g, '_$1').toUpperCase(); // camelCase to UPPER_SNAKE_CASE
-      updateFields.push(`${sqlField} = @${field}`);
-      if (field.includes('Price') || field.includes('Cost') || field.includes('Amt') || field.includes('Final')) {
-        request.input(field, sql.Decimal(18,2), updateData[field]);
-      } else if (field.includes('Margin') || field.includes('Tax') || field.includes('Pct')) {
-        request.input(field, sql.Decimal(8,4), updateData[field]);
-      } else {
-        request.input(field, sql.NVarChar, updateData[field]);
-      }
-    }
+  const request = pool.request().input('id', sql.VarChar(50), id);
+  const sets = [];
+  for (const [field, [column, type]] of Object.entries(SALE_COST_UPDATABLE)) {
+    if (updateData[field] === undefined) continue;
+    sets.push(`${column} = @${field}`);
+    request.input(field, type(), updateData[field] === '' ? null : updateData[field]);
   }
-
-  if (updateFields.length === 0) return getSaleCostById(id, pool);
-
-  updateFields.push('UpdatedAt = dbo.GetEnvDate()');
-  await request.query(`UPDATE SaleCostData SET ${updateFields.join(', ')} WHERE Id = @id`);
-
-  return getSaleCostById(id, pool);
+  if (sets.length > 0) {
+    const result = await request.query(`UPDATE dbo.SaleCostData SET ${sets.join(', ')}, UpdatedAt = dbo.GetEnvDate() WHERE Id = @id`);
+    if (result.rowsAffected[0] === 0) throw notFound('Sale cost record not found');
+  }
+  const record = await getSaleCostById(id, pool);
+  if (!record) throw notFound('Sale cost record not found');
+  return record;
 }
 
-// Delete sale cost record
 async function deleteSaleCost(id, pool) {
-  const result = await pool.request()
-    .input('id', sql.VarChar, id)
-    .query('DELETE FROM SaleCostData WHERE Id = @id');
-  return result.rowsAffected[0] > 0;
+  const result = await pool.request().input('id', sql.VarChar(50), id).query('DELETE FROM dbo.SaleCostData WHERE Id = @id');
+  if (result.rowsAffected[0] === 0) throw notFound('Sale cost record not found');
+  return true;
 }
 
-// Get margin analysis analytics
-async function getMarginAnalysis({
-  masterSku,
-  asinCode,
-  sellerName,
-  brand,
-  category,
-  dateFrom,
-  dateTo
-}, pool) {
-  const request = pool.request();
+const MARGIN_BANDS = `CASE
+  WHEN sc.SaleMarginPct < 0 THEN 1 WHEN sc.SaleMarginPct < 10 THEN 2 WHEN sc.SaleMarginPct < 20 THEN 3
+  WHEN sc.SaleMarginPct < 30 THEN 4 WHEN sc.SaleMarginPct < 40 THEN 5 ELSE 6 END`;
+const MARGIN_BAND_LABELS = { 1: '< 0%', 2: '0-10%', 3: '10-20%', 4: '20-30%', 5: '30-40%', 6: '40%+' };
 
-  let whereClause = 'WHERE 1=1';
+/** Margin analysis over current sale cost rows: MRP vs ASP vs costs. */
+async function getMarginAnalysis(filters = {}, pool) {
+  const { from, where, bind } = saleCostFilter({ ...filters, latestOnly: true, batchId: undefined });
+  const run = query => bind(pool.request()).query(query);
+  const averages = `
+    AVG(CAST(sc.MrpPrice AS FLOAT)) AS avgMrp,
+    AVG(CAST(sc.ChannelPrice AS FLOAT)) AS avgAsp,
+    AVG(CAST(sc.FinalPurchaseCost AS FLOAT)) AS avgFinalPurchaseCost,
+    AVG(CAST(sc.FinalSaleCost AS FLOAT)) AS avgFinalSaleCost,
+    AVG(CAST(sc.PurchaseMarginPct AS FLOAT)) AS avgPurchaseMarginPct,
+    AVG(CAST(sc.SaleMarginPct AS FLOAT)) AS avgSaleMarginPct`;
 
-  if (masterSku) {
-    whereClause += ' AND ms.MasterSku LIKE @masterSku';
-    request.input('masterSku', sql.NVarChar, `%${masterSku}%`);
-  }
-  if (asinCode) {
-    whereClause += ' AND sc.AsinCode = @asinCode';
-    request.input('asinCode', sql.VarChar, asinCode);
-  }
-  if (sellerName) {
-    whereClause += ' AND sc.SellerName LIKE @sellerName';
-    request.input('sellerName', sql.NVarChar, `%${sellerName}%`);
-  }
-  if (brand) {
-    whereClause += ' AND ms.Brand = @brand';
-    request.input('brand', sql.NVarChar, brand);
-  }
-  if (category) {
-    whereClause += ' AND ms.Category = @category';
-    request.input('category', sql.NVarChar, category);
-  }
-  if (dateFrom) {
-    whereClause += ' AND sc.CreatedAt >= @dateFrom';
-    request.input('dateFrom', sql.DateTime2, dateFrom);
-  }
-  if (dateTo) {
-    whereClause += ' AND sc.CreatedAt <= @dateTo';
-    request.input('dateTo', sql.DateTime2, dateTo);
-  }
-
-  // Overall summary
-  const summaryResult = await request.query(`
-    SELECT
-      COUNT(*) as totalRecords,
-      AVG(CAST(sc.MrpPrice AS FLOAT)) as avgMrp,
-      AVG(CAST(sc.ChannelPrice AS FLOAT)) as avgAsp,
-      AVG(CAST(sc.FinalPurchaseCost AS FLOAT)) as avgPurchaseCost,
-      AVG(CAST(sc.FinalSaleCost AS FLOAT)) as avgSaleCost,
-      AVG(CAST(sc.PurchaseMarginPct AS FLOAT)) as avgPurchaseMarginPct,
-      AVG(CAST(sc.SaleMarginPct AS FLOAT)) as avgSaleMarginPct,
-      SUM(CAST(sc.MrpPrice AS FLOAT)) as totalMrp,
-      SUM(CAST(sc.ChannelPrice AS FLOAT)) as totalAsp,
-      SUM(CAST(sc.FinalPurchaseCost AS FLOAT)) as totalPurchaseCost,
-      SUM(CAST(sc.FinalSaleCost AS FLOAT)) as totalSaleCost
-    FROM SaleCostData sc
-    JOIN MasterSkus ms ON sc.MasterSkuId = ms.Id
-    ${whereClause}
-  `);
-
-  // By Brand
-  const byBrandResult = await request.query(`
-    SELECT
-      ms.Brand,
-      COUNT(*) as recordCount,
-      AVG(CAST(sc.MrpPrice AS FLOAT)) as avgMrp,
-      AVG(CAST(sc.ChannelPrice AS FLOAT)) as avgAsp,
-      AVG(CAST(sc.FinalSaleCost AS FLOAT)) as avgSaleCost,
-      AVG(CAST(sc.SaleMarginPct AS FLOAT)) as avgSaleMarginPct,
-      SUM(CAST(sc.FinalSaleCost AS FLOAT)) as totalSaleCost
-    FROM SaleCostData sc
-    JOIN MasterSkus ms ON sc.MasterSkuId = ms.Id
-    ${whereClause}
-    GROUP BY ms.Brand
-    ORDER BY totalSaleCost DESC
-  `);
-
-  // By Category
-  const byCategoryResult = await request.query(`
-    SELECT
-      ms.Category,
-      COUNT(*) as recordCount,
-      AVG(CAST(sc.MrpPrice AS FLOAT)) as avgMrp,
-      AVG(CAST(sc.ChannelPrice AS FLOAT)) as avgAsp,
-      AVG(CAST(sc.FinalSaleCost AS FLOAT)) as avgSaleCost,
-      AVG(CAST(sc.SaleMarginPct AS FLOAT)) as avgSaleMarginPct
-    FROM SaleCostData sc
-    JOIN MasterSkus ms ON sc.MasterSkuId = ms.Id
-    ${whereClause}
-    GROUP BY ms.Category
-    ORDER BY recordCount DESC
-  `);
-
-  // Margin distribution
-  const marginDistResult = await request.query(`
-    SELECT
-      CASE
-        WHEN sc.SaleMarginPct < 0 THEN '< 0%'
-        WHEN sc.SaleMarginPct < 10 THEN '0-10%'
-        WHEN sc.SaleMarginPct < 20 THEN '10-20%'
-        WHEN sc.SaleMarginPct < 30 THEN '20-30%'
-        WHEN sc.SaleMarginPct < 40 THEN '30-40%'
-        ELSE '40%+'
-      END as marginBand,
-      COUNT(*) as count
-    FROM SaleCostData sc
-    JOIN MasterSkus ms ON sc.MasterSkuId = ms.Id
-    ${whereClause}
-    AND sc.SaleMarginPct IS NOT NULL
-    GROUP BY
-      CASE
-        WHEN sc.SaleMarginPct < 0 THEN '< 0%'
-        WHEN sc.SaleMarginPct < 10 THEN '0-10%'
-        WHEN sc.SaleMarginPct < 20 THEN '10-20%'
-        WHEN sc.SaleMarginPct < 30 THEN '20-30%'
-        WHEN sc.SaleMarginPct < 40 THEN '30-40%'
-        ELSE '40%+'
-      END
-    ORDER BY marginBand
-  `);
+  const [summary, byBrand, byCategory, distribution] = await Promise.all([
+    run(`
+      SELECT COUNT(*) AS totalRecords, COUNT(DISTINCT sc.MasterSkuId) AS totalMasterSkus,
+             COUNT(DISTINCT sc.AsinCode) AS totalAsins, ${averages}
+      ${from} ${where}`),
+    run(`
+      SELECT COALESCE(ms.Brand, N'(No brand)') AS brand, COUNT(*) AS recordCount, ${averages}
+      ${from} ${where}
+      GROUP BY ms.Brand ORDER BY recordCount DESC`),
+    run(`
+      SELECT COALESCE(ms.Category, N'(No category)') AS category, COUNT(*) AS recordCount, ${averages}
+      ${from} ${where}
+      GROUP BY ms.Category ORDER BY recordCount DESC`),
+    run(`
+      SELECT ${MARGIN_BANDS} AS band, COUNT(*) AS count
+      ${from} ${where ? `${where} AND` : 'WHERE'} sc.SaleMarginPct IS NOT NULL
+      GROUP BY ${MARGIN_BANDS} ORDER BY band`),
+  ]);
 
   return {
-    summary: summaryResult.recordset[0],
-    byBrand: byBrandResult.recordset,
-    byCategory: byCategoryResult.recordset,
-    marginDistribution: marginDistResult.recordset
+    summary: summary.recordset[0],
+    byBrand: byBrand.recordset,
+    byCategory: byCategory.recordset,
+    marginDistribution: distribution.recordset.map(row => ({ marginBand: MARGIN_BAND_LABELS[row.band], count: row.count })),
   };
 }
 
-// Get Master SKU profitability (cross-marketplace)
-async function getMasterSkuProfitability({
-  masterSku,
-  brand,
-  category,
-  dateFrom,
-  dateTo
-}, pool) {
-  const request = pool.request();
-
-  let whereClause = 'WHERE 1=1';
-
-  if (masterSku) {
-    whereClause += ' AND ms.MasterSku LIKE @masterSku';
-    request.input('masterSku', sql.NVarChar, `%${masterSku}%`);
-  }
-  if (brand) {
-    whereClause += ' AND ms.Brand = @brand';
-    request.input('brand', sql.NVarChar, brand);
-  }
-  if (category) {
-    whereClause += ' AND ms.Category = @category';
-    request.input('category', sql.NVarChar, category);
-  }
-  if (dateFrom) {
-    whereClause += ' AND sc.CreatedAt >= @dateFrom';
-    request.input('dateFrom', sql.DateTime2, dateFrom);
-  }
-  if (dateTo) {
-    whereClause += ' AND sc.CreatedAt <= @dateTo';
-    request.input('dateTo', sql.DateTime2, dateTo);
-  }
-
-  const result = await request.query(`
-    SELECT
-      ms.Id as masterSkuId,
-      ms.MasterSku,
-      ms.ProductName,
-      ms.Brand,
-      ms.Category,
-      ms.Type,
-      COUNT(sc.Id) as saleCostRecords,
-      AVG(CAST(sc.MrpPrice AS FLOAT)) as avgMrp,
-      AVG(CAST(sc.ChannelPrice AS FLOAT)) as avgAsp,
-      AVG(CAST(sc.FinalPurchaseCost AS FLOAT)) as avgPurchaseCost,
-      AVG(CAST(sc.FinalSaleCost AS FLOAT)) as avgSaleCost,
-      AVG(CAST(sc.SaleMarginPct AS FLOAT)) as avgSaleMarginPct,
-      AVG(CAST(sc.PurchaseMarginPct AS FLOAT)) as avgPurchaseMarginPct,
-      MIN(CAST(sc.MrpPrice AS FLOAT)) as minMrp,
-      MAX(CAST(sc.MrpPrice AS FLOAT)) as maxMrp,
-      MIN(CAST(sc.ChannelPrice AS FLOAT)) as minAsp,
-      MAX(CAST(sc.ChannelPrice AS FLOAT)) as maxAsp,
-      -- Count distinct ASINs (marketplaces)
-      COUNT(DISTINCT sc.AsinCode) as marketplaceCount
-    FROM MasterSkus ms
-    LEFT JOIN SaleCostData sc ON ms.Id = sc.MasterSkuId ${whereClause.replace('WHERE 1=1', '').trim() ? 'AND' : ''} ${whereClause.replace('WHERE 1=1', '')}
-    GROUP BY ms.Id, ms.MasterSku, ms.ProductName, ms.Brand, ms.Category, ms.Type
-    HAVING COUNT(sc.Id) > 0
-    ORDER BY avgSaleMarginPct DESC
-  `);
-
+/** Profitability per Master SKU across its ASINs, with current PO/DF costs alongside. */
+async function getMasterSkuProfitability(filters = {}, pool) {
+  const { from, where, bind } = saleCostFilter({ ...filters, latestOnly: true, batchId: undefined });
+  const limit = Math.min(5000, Math.max(1, Number.parseInt(filters.limit, 10) || 1000));
+  const result = await bind(pool.request())
+    .input('limit', sql.Int, limit)
+    .query(`
+      SELECT TOP (@limit)
+        ms.Id AS masterSkuId, ms.MasterSku AS masterSku, ms.ProductName AS productName,
+        ms.Brand AS brand, ms.Category AS category, ms.Type AS type,
+        COUNT(*) AS saleCostRecords,
+        COUNT(DISTINCT sc.AsinCode) AS asinCount,
+        COUNT(DISTINCT sc.SellerName) AS sellerCount,
+        AVG(CAST(sc.MrpPrice AS FLOAT)) AS avgMrp,
+        AVG(CAST(sc.ChannelPrice AS FLOAT)) AS avgAsp,
+        MIN(CAST(sc.ChannelPrice AS FLOAT)) AS minAsp,
+        MAX(CAST(sc.ChannelPrice AS FLOAT)) AS maxAsp,
+        AVG(CAST(sc.FinalPurchaseCost AS FLOAT)) AS avgFinalPurchaseCost,
+        AVG(CAST(sc.FinalSaleCost AS FLOAT)) AS avgFinalSaleCost,
+        AVG(CAST(sc.PurchaseMarginPct AS FLOAT)) AS avgPurchaseMarginPct,
+        AVG(CAST(sc.SaleMarginPct AS FLOAT)) AS avgSaleMarginPct,
+        AVG(CAST(po.CostPrice AS FLOAT)) AS avgPoCost,
+        AVG(CAST(df.CostPrice AS FLOAT)) AS avgDfCost
+      ${from}
+      LEFT JOIN ${PO_DF_LATEST_PER_ASIN} po ON po.AsinCode = sc.AsinCode AND po.CodeType = 'PO' AND po.rn = 1
+      LEFT JOIN ${PO_DF_LATEST_PER_ASIN} df ON df.AsinCode = sc.AsinCode AND df.CodeType = 'DF' AND df.rn = 1
+      ${where}
+      GROUP BY ms.Id, ms.MasterSku, ms.ProductName, ms.Brand, ms.Category, ms.Type
+      ORDER BY avgSaleMarginPct DESC, ms.MasterSku
+    `);
   return result.recordset;
 }
 
-// Export sale cost data
-async function exportSaleCostData(filters, pool) {
-  const request = pool.request();
+const EXPORT_LIMIT = 100000;
 
-  let whereClause = 'WHERE 1=1';
-  // Apply same filters as querySaleCostData
-  // ... (same filter logic)
-
-  const result = await request.query(`
-    SELECT
-      ms.MasterSku,
-      ms.ProductName,
-      ms.Brand,
-      ms.Category,
-      ms.Type,
-      sc.SellerName,
-      sc.AsinCode,
-      sc.SellerSku,
-      sc.MrpPrice,
-      sc.ChannelPrice,
-      sc.PurchaseMarginPct,
-      sc.PurchaseCost,
-      sc.PurchaseTaxPct,
-      sc.PurchaseTaxAmt,
-      sc.FinalPurchaseCost,
-      sc.SaleMarginPct,
-      sc.SaleCost,
-      sc.SaleTaxPct,
-      sc.SaleTaxAmt,
-      sc.FinalSaleCost,
-      sc.UploadBatchId,
-      sc.CreatedAt
-    FROM SaleCostData sc
-    JOIN MasterSkus ms ON sc.MasterSkuId = ms.Id
-    ${whereClause}
-    ORDER BY sc.CreatedAt DESC
+/** Rows for the Excel export: the same filter as the grid, with sheet-style headers. */
+async function exportSaleCostData(filters = {}, pool) {
+  const { from, where, bind } = saleCostFilter(filters);
+  const result = await bind(pool.request()).query(`
+    SELECT TOP (${EXPORT_LIMIT})
+      sc.SellerName AS [Seller Name], ms.ProductName AS [Item Name], ms.Category AS [Category], ms.Brand AS [Brand],
+      ms.Type AS [Type], ms.MasterSku AS [Master SKU], sc.AsinCode AS [ASIN Number], sc.SellerSku AS [SKU Number],
+      ms.HsnCode AS [HSN Number], sc.MrpPrice AS [MRP Price], sc.ChannelPrice AS [Channel Price],
+      sc.PurchaseMarginPct AS [Purchase Margin(%)], sc.PurchaseCost AS [Purchase Cost],
+      sc.PurchaseTaxPct AS [Purchase Tax(%)], sc.PurchaseTaxAmt AS [Purchase Tax Amt],
+      sc.FinalPurchaseCost AS [Final Purchase Cost], sc.SaleMarginPct AS [Sale Margin(%)], sc.SaleCost AS [Sale Cost],
+      sc.SaleTaxPct AS [Sale Tax(%)], sc.SaleTaxAmt AS [Sale Tax Amt], sc.FinalSaleCost AS [Final Sale Cost],
+      sc.SourceFileName AS [Source File], sc.UploadBatchId AS [Upload Batch], sc.CreatedAt AS [Uploaded At]
+    ${from} ${where}
+    ORDER BY ms.MasterSku, sc.AsinCode, sc.CreatedAt DESC
   `);
+  return result.recordset;
+}
 
+const MAPPED_SORT = {
+  masterSku: 'ms.MasterSku', productName: 'ms.ProductName', brand: 'ms.Brand', category: 'ms.Category',
+  asinCode: 'sc.AsinCode', channelPrice: 'sc.ChannelPrice', finalSaleCost: 'sc.FinalSaleCost',
+  saleMarginPct: 'sc.SaleMarginPct', poCostPrice: 'po.CostPrice', dfCostPrice: 'df.CostPrice',
+};
+
+/**
+ * Unified view: every Master SKU with its current sale cost row(s) and the
+ * current PO and DF cost of the same ASIN. Master SKUs without sale cost data
+ * are included (with empty cost columns) so gaps are visible.
+ */
+async function getCompleteMappedView(filters = {}, pool) {
+  const pg = paging(filters, { defaultLimit: 100 });
+  const where = [];
+  const inputs = [];
+  const add = (clause, name, type, value) => { where.push(clause); inputs.push([name, type, value]); };
+
+  if (filters.search) {
+    add(`(ms.MasterSku LIKE @search ESCAPE '\\' OR ms.ProductName LIKE @search ESCAPE '\\' OR sc.AsinCode LIKE @search ESCAPE '\\')`,
+      'search', sql.NVarChar(300), containsPattern(filters.search));
+  }
+  if (filters.masterSku) add(`ms.MasterSku LIKE @masterSku ESCAPE '\\'`, 'masterSku', sql.NVarChar(300), containsPattern(filters.masterSku));
+  if (filters.asinCode) add('sc.AsinCode = @asinCode', 'asinCode', sql.VarChar(50), String(filters.asinCode).trim().toUpperCase());
+  if (filters.brand) add('ms.Brand = @brand', 'brand', sql.NVarChar(255), filters.brand);
+  if (filters.category) add('ms.Category = @category', 'category', sql.NVarChar(255), filters.category);
+  if (filters.vendorCode) {
+    add('(po.VendorCode = @vendorCode OR df.VendorCode = @vendorCode)', 'vendorCode', sql.NVarChar(50), String(filters.vendorCode).trim().toUpperCase());
+  }
+  const bind = request => { for (const [name, type, value] of inputs) request.input(name, type, value); return request; };
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const from = `
+    FROM dbo.MasterSkus ms
+    LEFT JOIN ${SALE_COST_SOURCE} sc ON sc.MasterSkuId = ms.Id AND sc.rn = 1
+    LEFT JOIN ${PO_DF_LATEST_PER_ASIN} po ON po.AsinCode = sc.AsinCode AND po.CodeType = 'PO' AND po.rn = 1
+    LEFT JOIN ${PO_DF_LATEST_PER_ASIN} df ON df.AsinCode = sc.AsinCode AND df.CodeType = 'DF' AND df.rn = 1`;
+
+  const count = await bind(pool.request()).query(`SELECT COUNT(*) AS total ${from} ${whereSql}`);
+  const data = await bind(pool.request())
+    .input('offset', sql.Int, pg.offset)
+    .input('limit', sql.Int, pg.limit)
+    .query(`
+      SELECT
+        ms.Id AS masterSkuId, ms.MasterSku AS masterSku, ms.ProductName AS productName,
+        ms.Brand AS brand, ms.Category AS category, ms.Type AS type,
+        sc.Id AS saleCostId, sc.AsinCode AS asinCode, sc.SellerName AS sellerName, sc.SellerSku AS sellerSku,
+        sc.MrpPrice AS mrpPrice, sc.ChannelPrice AS channelPrice,
+        sc.FinalPurchaseCost AS finalPurchaseCost, sc.FinalSaleCost AS finalSaleCost,
+        sc.PurchaseMarginPct AS purchaseMarginPct, sc.SaleMarginPct AS saleMarginPct,
+        sc.CreatedAt AS saleCostUploadedAt,
+        po.VendorCode AS poVendorCode, po.VendorName AS poVendorName, po.CostPrice AS poCostPrice,
+        po.CurrentCost AS poCurrentCost, po.ProposedEffectiveDate AS poEffectiveDate, po.ReplenishmentStatus AS poStatus,
+        df.VendorCode AS dfVendorCode, df.VendorName AS dfVendorName, df.CostPrice AS dfCostPrice,
+        df.CurrentCost AS dfCurrentCost, df.ProposedEffectiveDate AS dfEffectiveDate, df.ReplenishmentStatus AS dfStatus,
+        CASE WHEN po.CostPrice IS NOT NULL AND df.CostPrice IS NOT NULL THEN df.CostPrice - po.CostPrice END AS dfMinusPo
+      ${from} ${whereSql}
+      ORDER BY ${orderBy(filters.sortBy, filters.sortOrder || 'asc', MAPPED_SORT, 'masterSku')}, ms.Id, sc.Id
+      OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY
+    `);
+  return { data: data.recordset, pagination: pageInfo(pg, count.recordset[0].total) };
+}
+
+/** Current sale cost rows of one Master SKU with the PO/DF cost of each ASIN. */
+async function getMasterSkuMapping(masterSkuId, pool) {
+  const result = await pool.request()
+    .input('masterSkuId', sql.VarChar(100), masterSkuId)
+    .query(`
+      SELECT
+        sc.Id AS saleCostId, sc.AsinCode AS asinCode, sc.SellerName AS sellerName, sc.SellerSku AS sellerSku,
+        sc.MrpPrice AS mrpPrice, sc.ChannelPrice AS channelPrice,
+        sc.FinalPurchaseCost AS finalPurchaseCost, sc.FinalSaleCost AS finalSaleCost,
+        sc.SaleMarginPct AS saleMarginPct, sc.CreatedAt AS uploadedAt,
+        title.Title AS asinTitle,
+        po.VendorCode AS poVendorCode, po.CostPrice AS poCostPrice,
+        df.VendorCode AS dfVendorCode, df.CostPrice AS dfCostPrice
+      FROM ${SALE_COST_SOURCE} sc
+      OUTER APPLY (SELECT TOP 1 a.Title FROM dbo.Asins a WHERE a.AsinCode = sc.AsinCode ORDER BY a.Id) title
+      LEFT JOIN ${PO_DF_LATEST_PER_ASIN} po ON po.AsinCode = sc.AsinCode AND po.CodeType = 'PO' AND po.rn = 1
+      LEFT JOIN ${PO_DF_LATEST_PER_ASIN} df ON df.AsinCode = sc.AsinCode AND df.CodeType = 'DF' AND df.rn = 1
+      WHERE sc.MasterSkuId = @masterSkuId AND sc.rn = 1
+      ORDER BY sc.AsinCode
+    `);
+  return result.recordset;
+}
+
+async function listSellerCodes(pool) {
+  const result = await pool.request().query(`
+    SELECT Id AS id, Name AS name, SellerId AS sellerId, Marketplace AS marketplace,
+           PoCode AS poCode, DfCode AS dfCode, WarehouseCode AS warehouseCode, IsActive AS isActive
+    FROM dbo.Sellers
+    WHERE IsActive = 1
+      AND (NULLIF(LTRIM(RTRIM(PoCode)), '') IS NOT NULL
+        OR NULLIF(LTRIM(RTRIM(DfCode)), '') IS NOT NULL
+        OR NULLIF(LTRIM(RTRIM(WarehouseCode)), '') IS NOT NULL)
+    ORDER BY Name
+  `);
   return result.recordset;
 }
 
@@ -404,5 +364,8 @@ module.exports = {
   deleteSaleCost,
   getMarginAnalysis,
   getMasterSkuProfitability,
-  exportSaleCostData
+  exportSaleCostData,
+  getCompleteMappedView,
+  getMasterSkuMapping,
+  listSellerCodes,
 };

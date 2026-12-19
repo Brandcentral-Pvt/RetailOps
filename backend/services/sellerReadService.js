@@ -9,7 +9,8 @@ const SELECT_COLUMNS = `S.Id,S.Name,S.Email,S.Marketplace,S.SellerId,
  S.IsActive,S.IsPriority,S.[Plan],S.ScrapeLimit,S.CreatedAt,S.UpdatedAt,
  S.LastScrapedAt,S.LastSyncAt,S.LiveSyncEnabled,
  CASE WHEN NULLIF(S.LiveSyncClientId,'') IS NOT NULL
- AND NULLIF(S.LiveSyncClientSecret,'') IS NOT NULL THEN 1 ELSE 0 END AS LiveSyncConfigured`;
+ AND NULLIF(S.LiveSyncClientSecret,'') IS NOT NULL THEN 1 ELSE 0 END AS LiveSyncConfigured,
+ S.PoCode,S.DfCode,S.WarehouseCode`;
 
 // Only these constant expressions can enter ORDER BY. The immutable internal
 // ID is always the final ascending tie-breaker, including descending sorts.

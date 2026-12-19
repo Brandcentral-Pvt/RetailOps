@@ -102,6 +102,9 @@ export default function SellerTable({ sellers, loading, error, total, page, limi
         </div>;
       },
     },
+    { title: 'PO CODE', key: 'poCode', dataIndex: 'poCode', width: 120, ...sorted('poCode'), render: value => value ? <Tag color="blue">{value}</Tag> : <span className={styles.muted}>—</span> },
+    { title: 'DF CODE', key: 'dfCode', dataIndex: 'dfCode', width: 120, ...sorted('dfCode'), render: value => value ? <Tag color="purple">{value}</Tag> : <span className={styles.muted}>—</span> },
+    { title: 'WAREHOUSE CODE', key: 'warehouseCode', dataIndex: 'warehouseCode', width: 150, ...sorted('warehouseCode'), render: value => value ? <Tag>{value}</Tag> : <span className={styles.muted}>—</span> },
     { title: 'STATUS', key: 'status', dataIndex: 'status', width: 105, ...sorted('status'), render: status => <span className={`${styles.status} ${status === 'Active' ? styles.statusActive : styles.statusPaused}`}><span aria-hidden="true" />{status === 'Active' ? 'Active' : 'Paused'}</span> },
     {
       title: <span className={styles.srOnly}>Actions</span>, key: 'actions', width: 62, fixed: mobile ? undefined : 'right', className: mobile ? undefined : styles.pinnedCell, align: 'center',

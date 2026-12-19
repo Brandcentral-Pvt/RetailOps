@@ -811,7 +811,7 @@ const ExportAsinModal = ({
                       </div>
                     );
                   }) : <div className="asin-export-field-grid asin-export-flat-field-grid">{visibleFields.map(renderFieldChip)}</div>}
-                  {visibleFields.length === 0 && <div className="asin-export-no-fields">No fields match “{fieldSearch}”</div>}
+                  {visibleFields.length === 0 && <div className="asin-export-no-fields">No fields match "{fieldSearch}"</div>}
                 </div>
               </section>
 

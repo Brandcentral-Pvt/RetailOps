@@ -168,7 +168,8 @@ exports.getTaskOwnerOptions=async(req,res)=>{
 const FIELDS={
  name:['Name',sql.NVarChar],email:['Email',sql.NVarChar],marketplace:['Marketplace',sql.NVarChar],sellerId:['SellerId',sql.NVarChar],
  isActive:['IsActive',sql.Bit],isPriority:['IsPriority',sql.Bit],plan:['[Plan]',sql.NVarChar],scrapeLimit:['ScrapeLimit',sql.Int],
- liveSyncClientId:['LiveSyncClientId',sql.NVarChar],liveSyncClientSecret:['LiveSyncClientSecret',sql.NVarChar],partnerTag:['PartnerTag',sql.NVarChar],liveSyncEnabled:['LiveSyncEnabled',sql.Bit]
+ liveSyncClientId:['LiveSyncClientId',sql.NVarChar],liveSyncClientSecret:['LiveSyncClientSecret',sql.NVarChar],partnerTag:['PartnerTag',sql.NVarChar],liveSyncEnabled:['LiveSyncEnabled',sql.Bit],
+ poCode:['PoCode',sql.NVarChar],dfCode:['DfCode',sql.NVarChar],warehouseCode:['WarehouseCode',sql.NVarChar]
 };
 function bindWrite(request,values){
  const assignments=[],columns=[],params=[];
