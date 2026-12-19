@@ -379,4 +379,5 @@ module.exports = {
   getCompleteMappedView,
   getMasterSkuMapping,
   listSellerCodes,
+  listSellersWithCodes,
 };

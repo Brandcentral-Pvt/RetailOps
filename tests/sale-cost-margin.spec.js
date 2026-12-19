@@ -181,11 +181,11 @@ test('a vendor code is registered with its PO/DF type', async ({ page }) => {
   const state = await setup(page);
   await page.goto('/sale-cost-margin/vendor-codes');
 
-  await page.getByRole('button', { name: 'Add Vendor Code' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Add vendor code' });
-  await dialog.getByLabel('Seller').click();
+  await page.getByRole('button', { name: 'Add Seller Code' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add seller code' });
+  await dialog.getByRole('combobox', { name: '* Seller' }).click();
   await page.getByTitle('Codes Seller (SELLER-1)').click();
-  await dialog.getByLabel('Seller code').click();
+  await dialog.getByRole('combobox', { name: '* Seller code' }).click();
   await page.getByTitle('DF: SELDF').click();
   await dialog.getByRole('button', { name: 'Create' }).click();
 

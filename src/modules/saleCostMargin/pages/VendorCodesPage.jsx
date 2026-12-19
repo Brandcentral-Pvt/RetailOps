@@ -222,16 +222,16 @@ export function VendorCodesPage() {
   const remove = async record => {
     try {
       await list.remove(record.id);
-      message.success(`Vendor code ${record.vendorCode} (${record.codeType}) deleted`);
+      message.success(`Seller code ${record.vendorCode} (${record.codeType}) deleted`);
     } catch (error) {
       message.error(error.message);
     }
   };
 
   const columns = [
-    { title: 'Vendor Code', dataIndex: 'vendorCode', sorter: true, width: 160 },
+    { title: 'Seller Code', dataIndex: 'vendorCode', sorter: true, width: 160 },
     { title: 'Type', dataIndex: 'codeType', sorter: true, width: 90, render: value => <Tag color={CODE_TYPE_COLORS[value]}>{value}</Tag> },
-    { title: 'Vendor Name', dataIndex: 'vendorName', sorter: true, render: textOrDash },
+    { title: 'Seller Name', dataIndex: 'vendorName', sorter: true, render: textOrDash },
     { title: 'Status', dataIndex: 'isActive', sorter: true, width: 110, render: value => <Tag color={value ? 'success' : 'default'}>{value ? 'Active' : 'Inactive'}</Tag> },
     { title: 'Cost Records', dataIndex: 'costRecords', align: 'right', width: 130 },
     { title: 'Created', dataIndex: 'createdAt', sorter: true, width: 160, render: formatDateTime },
@@ -240,7 +240,7 @@ export function VendorCodesPage() {
       render: (_, record) => (
         <Space>
           <Tooltip title="Edit"><Button type="text" icon={<EditOutlined />} onClick={() => setEditing(record)} /></Tooltip>
-          <Popconfirm title={`Delete ${record.vendorCode} (${record.codeType})?`} description="A code with cost records cannot be deleted; deactivate it instead." okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => remove(record)}>
+          <Popconfirm title={`Delete ${record.vendorCode} (${record.codeType})?`} description="A seller code with cost records cannot be deleted; deactivate it instead." okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => remove(record)}>
             <Tooltip title="Delete"><Button type="text" danger icon={<DeleteOutlined />} /></Tooltip>
           </Popconfirm>
         </Space>
@@ -251,20 +251,20 @@ export function VendorCodesPage() {
   return (
     <div className={styles.pageContainer}>
       <PageHeader
-        title="Vendor Codes"
-        description="Register each Amazon vendor code as PO or DF. Cost uploads are checked against this list, and it decides whether a cost row is PO or DF."
+        title="Seller Codes"
+        description="Register each seller's PO/DF codes. Cost uploads are checked against this list, and it decides whether a cost row is PO or DF."
         error={list.error}
         actions={(
           <>
             <Button icon={<ReloadOutlined />} onClick={list.reload}>Refresh</Button>
             {canManage && <Button icon={<UploadOutlined />} onClick={() => setImportOpen(true)}>Import</Button>}
-            {canManage && <Button type="primary" icon={<PlusOutlined />} onClick={() => setEditing({})}>Add Vendor Code</Button>}
+            {canManage && <Button type="primary" icon={<PlusOutlined />} onClick={() => setEditing({})}>Add Seller Code</Button>}
           </>
         )}
       />
 
       <div className={styles.filterRow}>
-        <Input.Search allowClear placeholder="Search vendor code or name" className={styles.search} onSearch={value => list.setFilters({ search: value.trim() })} />
+        <Input.Search allowClear placeholder="Search seller code or name" className={styles.search} onSearch={value => list.setFilters({ search: value.trim() })} />
         <Select allowClear placeholder="PO or DF" className={styles.select} options={CODE_TYPE_OPTIONS} value={list.filters.codeType} onChange={codeType => list.setFilters({ codeType })} />
         <Select allowClear placeholder="Status" className={styles.select} options={STATUS_OPTIONS} value={list.filters.isActive} onChange={isActive => list.setFilters({ isActive })} />
       </div>
@@ -298,12 +298,12 @@ export function VendorCodesPage() {
         loading={list.loading}
         onChange={list.onTableChange}
         scroll={{ x: 900 }}
-        pagination={{ current: list.page, pageSize: list.pageSize, total: list.total, showSizeChanger: true, pageSizeOptions: PAGE_SIZE_OPTIONS, showTotal: total => `${total} vendor codes` }}
+        pagination={{ current: list.page, pageSize: list.pageSize, total: list.total, showSizeChanger: true, pageSizeOptions: PAGE_SIZE_OPTIONS, showTotal: total => `${total} seller codes` }}
       />
 
       <Modal
         open={editing !== null}
-        title={editing?.id ? 'Edit ' + editing.vendorCode + ' (' + editing.codeType + ')' : 'Add vendor code'}
+        title={editing?.id ? 'Edit seller code ' + editing.vendorCode + ' (' + editing.codeType + ')' : 'Add seller code'}
         okText={editing?.id ? 'Save' : 'Create'}
         confirmLoading={saving}
         onOk={submit}
@@ -322,7 +322,7 @@ export function VendorCodesPage() {
           </Form.Item>
           {selectedSeller && sellerCodeOptions.length > 0 ? (
             <>
-              <Form.Item name="sellerCode" label="Seller code" rules={[{ required: true, message: 'Select a seller code' }]} extra="Choose from the selected seller's PO/DF codes. Vendor code and type will be set automatically.">
+              <Form.Item name="sellerCode" label="Seller code" rules={[{ required: true, message: 'Select a seller code' }]} extra="Choose from the selected seller's PO/DF codes. Seller code and type will be set automatically.">
                 <Select
                   showSearch
                   placeholder="Select seller code (e.g. PO: SELPO)"
@@ -336,7 +336,7 @@ export function VendorCodesPage() {
             </>
           ) : selectedSeller ? (
             <>
-              <Form.Item name="vendorCode" label="Vendor code" normalize={value => value?.toUpperCase()} rules={[{ required: true, whitespace: true, message: 'Enter the vendor code' }, { max: 50 }]}>
+              <Form.Item name="vendorCode" label="Seller code" normalize={value => value?.toUpperCase()} rules={[{ required: true, whitespace: true, message: 'Enter the seller code' }, { max: 50 }]}>
                 <Input disabled={Boolean(editing?.id)} placeholder="e.g. KR8EV" />
               </Form.Item>
               <Form.Item name="codeType" label="Type" rules={[{ required: true, message: 'Choose PO or DF' }]} extra="Register the code once for PO and once for DF if it is used for both.">
@@ -345,7 +345,7 @@ export function VendorCodesPage() {
             </>
           ) : (
             <>
-              <Form.Item name="vendorCode" label="Vendor code" normalize={value => value?.toUpperCase()} rules={[{ required: true, whitespace: true, message: 'Enter the vendor code' }, { max: 50 }]}>
+              <Form.Item name="vendorCode" label="Seller code" normalize={value => value?.toUpperCase()} rules={[{ required: true, whitespace: true, message: 'Enter the seller code' }, { max: 50 }]}>
                 <Input disabled={Boolean(editing?.id)} placeholder="e.g. KR8EV" />
               </Form.Item>
               <Form.Item name="codeType" label="Type" rules={[{ required: true, message: 'Choose PO or DF' }]} extra="Register the code once for PO and once for DF if it is used for both.">
@@ -354,7 +354,7 @@ export function VendorCodesPage() {
             </>
           )}
           {selectedSeller && (
-            <Form.Item name="vendorName" label="Vendor name" valuePropName="value">
+            <Form.Item name="vendorName" label="Seller name" valuePropName="value">
               <Input disabled value={selectedSeller.name} style={{ backgroundColor: '#f5f5f5' }} />
             </Form.Item>
           )}
