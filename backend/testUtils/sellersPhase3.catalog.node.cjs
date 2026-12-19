@@ -126,7 +126,8 @@ test('seller catalog pagination uses the filtered count and clamps an obsolete p
   const query = dataQuery(harness);
   assert.equal(query.inputs.offset, 25);
   assert.equal(query.inputs.limit, 25);
-  assert.equal(query.inputs.seller, 'seller-a');
+  assert.deepEqual(JSON.parse(query.inputs.catalogIds), ['seller-a']);
+  assert.match(query.statement, /cs.Id=a.SellerId/);
   assert.equal(query.inputs.status, 'Active');
   assert.equal(query.inputs.search, '%Matching%');
   assert.match(query.statement, /ORDER BY a\.Title ASC,\s*a\.Id ASC/);
@@ -158,7 +159,7 @@ test('seller path identity remains authoritative over a conflicting query seller
   const harness = controllerHarness({ filteredTotal: 1, rawTotal: 1 });
   const response = await harness.read({ seller: 'foreign-seller', sellerId: 'foreign-seller' }, { user: { Id: 'manager', role: { name: 'brand_manager' }, assignedSellers: ['seller-a'] } });
   assert.equal(response.statusCode, 200);
-  assert.equal(dataQuery(harness).inputs.seller, 'seller-a');
+  assert.deepEqual(JSON.parse(dataQuery(harness).inputs.catalogIds), ['seller-a']);
   assert.equal(response.body.asins[0].seller._id, 'seller-a');
 });
 
@@ -200,14 +201,14 @@ test('full export scopes results to assigned sellers and marketplaces and uses t
   const exported = await harness.fullExport(user);
   assert.equal(exported.status, 200);
   assert.deepEqual(exported.rows.map(r => [r.BuyBoxSeller, r.BuyBoxPrice]), [['Cocoblu Retail', ''], ['Cocoblu Retail', 149]]);
-  assert.match(harness.queries[0].statement, /s\.Id IN \(SELECT value FROM OPENJSON\(@scopeIds/);
-  assert.match(harness.queries[0].statement, /OPENJSON\(@allowedMarkets/);
-  assert.equal(harness.queries[0].inputs.scopeIds, '["seller-a"]');
-  assert.equal(harness.queries[0].inputs.allowedMarkets, '["amazon.in"]');
+  assert.match(harness.queries[0].statement, /cs\.Id IN \(SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON\(@catalogIds/);
+  assert.match(harness.queries[0].statement, /OPENJSON\(@catalogMarkets/);
+  assert.equal(harness.queries[0].inputs.catalogIds, '["seller-a"]');
+  assert.equal(harness.queries[0].inputs.catalogMarkets, '["amazon.in"]');
   assert.equal((await harness.fullExport(user, {sellerId:'other'})).status, 403);
   assert.equal(harness.queries.length, 1);
   await harness.fullExport({...user, assignedSellers: []});
-  assert.match(harness.queries[1].statement, /WHERE 1=0/);
+  assert.match(harness.queries[1].statement, /WHERE 1=1 AND 1=0/);
   await harness.fullExport({role:{name:'admin'},permissions:['*']});
-  assert.doesNotMatch(harness.queries[2].statement, /@scopeIds|@allowedMarkets/);
+  assert.doesNotMatch(harness.queries[2].statement, /@catalogIds|@catalogMarkets/);
 });

@@ -58,7 +58,7 @@ class PlaywrightScraperRunner {
               AND (NULLIF(LTRIM(RTRIM(a.Marketplace)),'') IS NULL OR ${marketplaceSql('a')}='amazon.in')
               AND a.AsinCode IS NOT NULL AND a.AsinCode<>'' AND a.SellerPauseOwned=0
               AND (a.Status IS NULL OR a.Status NOT IN ('Archived','Inactive','Paused'))
-              ${onlyMissing ? "AND (a.Title IS NULL OR a.Title='' OR a.Title LIKE '%Amazon Product%' OR a.CurrentPrice=0 OR a.BSR=0 OR a.Rating IS NULL)" : ''}
+              ${onlyMissing ? "AND (a.Title IS NULL OR a.Title='' OR a.Title LIKE '%Amazon Product%' OR a.CurrentPrice=0 OR a.BSR=0 OR a.Rating IS NULL OR a.ImageUrl IS NULL OR a.ImageUrl='')" : ''}
             ORDER BY a.Id;`);
         return result.recordset;
     }

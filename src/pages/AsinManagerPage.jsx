@@ -118,6 +118,7 @@ const AsinManagerPage = () => {
     const { user, isAdmin, hasPermission } = useAuth();
   const grants = user?.permissions || [];
   const canScrapeAll = hasPermission('scraping_manage') && isDashboardGlobal(user) && (grants.includes('*') || !grants.some(p => p.startsWith('marketplace_')));
+  const canManageGlobalCatalog = hasPermission('asinmanager_manage') && isDashboardGlobal(user) && (grants.includes('*') || !grants.some(p => p.startsWith('marketplace_')));
     const [showDashboard, setShowDashboard] = useState(true);
     const [newAsin, setNewAsin] = useState('');
     const [syncing, setSyncing] = useState(false);
@@ -400,7 +401,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
     toggleParentExpand,
     collapseAll,
     withExpandedChildren
-  } = useParentChildren();
+  } = useParentChildren(JSON.stringify([selectedSeller, marketplaceFilter, user?.Id || user?._id]));
   const [filters, setFilters] = useState({
     category: '',
     brand: '',
@@ -587,6 +588,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
   };
 
   const handleViewAsin = (asin) => {
+    if (asin._isParent || asin._isChildLoading) return;
     setSelectedAsin(asin);
     setShowDetailModal(true);
   };
@@ -609,6 +611,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
   }, []);
 
   const handleViewTrends = (asin) => {
+    if (asin._isParent || asin._isChildLoading) return;
     setSelectedAsin(asin);
     setShowTrendsModal(true);
   };
@@ -732,12 +735,13 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
     [withExpandedChildren, viewMode, parentData, asins]
   );
 
-  // Parent rows stay selectable (their _id is a real Asins row); only the
-  // interleaved child and loading placeholders are excluded.
+  // Only real catalog records can enter a write selection.
   const selectableRows = useMemo(
-    () => filteredAsins.filter(a => a._id && !a._isChild && !a._isChildLoading),
+    () => filteredAsins.filter(a => a._id && !a._isParent && !a._isChild && !a._isChildLoading),
     [filteredAsins]
   );
+
+  useEffect(() => { setSelectedIds(new Set()); }, [selectedSeller, marketplaceFilter, viewMode]);
 
   const handleToggleSelectAll = useCallback(() => {
     setSelectedIds(prev => {
@@ -754,6 +758,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
     try {
       const res = await asinApi.getParentView({
         sellerId: selectedSeller,
+        marketplace: marketplaceFilter === "all" ? undefined : marketplaceFilter,
         search: appliedSearchQuery,
         sortBy,
         sortOrder,
@@ -763,7 +768,8 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
       if (res.success) {
         // Transform parent data into ASIN-shaped rows so the same table works
         const asinShaped = (res.data || []).map(p => ({
-          _id: p.parentAsin,
+          _id: JSON.stringify([p.sellerId, p.parentAsin]),
+          sellerId: p.sellerId,
           _isParent: true,
           asinCode: p.parentAsin,
           parentAsin: p.parentAsin,
@@ -843,7 +849,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
     } finally {
       // noop
     }
-  }, [selectedSeller, appliedSearchQuery, sortBy, sortOrder, setAvailableMonths]);
+  }, [selectedSeller, marketplaceFilter, appliedSearchQuery, sortBy, sortOrder, setAvailableMonths]);
 
 
   // Switch view mode and load appropriate data.
@@ -2075,7 +2081,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                   </Button>
                 </Tooltip>
 
-                {hasPermission('asinmanager_manage') && (
+                {canManageGlobalCatalog && (
                   <Tooltip title="Auto-tag: Pareto 80/20, Top 20 By GMS, Price Dispute, Age tags">
                     <Button
                       icon={<Sparkles size={14} />}
@@ -2802,7 +2808,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                           }}>
                             {asin._isChildLoading ? (
                               <span className="asin-inline-spinner" aria-hidden="true" />
-                            ) : asin._isChild ? null : (
+                            ) : (asin._isChild || asin._isParent) ? null : (
                               <>
                                 <input
                                   type="checkbox"
@@ -2850,9 +2856,9 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                                 {asin._isParent && (
                                   <button
                                     type="button"
-                                    onClick={e => { e.stopPropagation(); toggleParentExpand(asin.asinCode); }}
-                                    aria-expanded={expandedParents.has(asin.asinCode)}
-                                    aria-label={`${expandedParents.has(asin.asinCode) ? 'Collapse' : 'Expand'} children of ${asin.asinCode}`}
+                                    onClick={e => { e.stopPropagation(); toggleParentExpand(asin.asinCode, asin.sellerId, asin._id); }}
+                                    aria-expanded={expandedParents.has(asin._id)}
+                                    aria-label={`${expandedParents.has(asin._id) ? 'Collapse' : 'Expand'} children of ${asin.asinCode}`}
                                     title={`${asin.childCount || 0} child ASINs`}
                                     style={{
                                       display: 'inline-flex',
@@ -2871,7 +2877,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                                   >
                                     {loadingParents.has(asin.asinCode)
                                       ? <span className="asin-inline-spinner" aria-hidden="true" />
-                                      : expandedParents.has(asin.asinCode)
+                                      : expandedParents.has(asin._id)
                                         ? <ChevronDown size={11} strokeWidth={3} />
                                         : <ChevronRight size={11} strokeWidth={3} />}
                                   </button>
@@ -3678,12 +3684,14 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                               items: [
                                 {
                                   key: 'view',
+                                  disabled: asin._isParent,
                                   label: 'View Details',
                                   icon: <Eye size={14} className="text-blue-500" />,
                                   onClick: () => handleViewAsin(asin)
                                 },
                                 {
                                   key: 'trends',
+                                  disabled: asin._isParent,
                                   label: 'View Trends',
                                   icon: <TrendingUp size={14} className="text-indigo-500" />,
                                   onClick: () => handleViewTrends(asin)
@@ -3697,6 +3705,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                                 },
                                 {
                                     key: 'edit',
+                                    disabled: !hasPermission('asinmanager_manage') || asin._isParent,
                                     label: 'Edit ASIN',
                                     icon: <Edit3 size={14} className="text-amber-500" />,
                                     onClick: () => {
@@ -3705,6 +3714,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                                 },
                                 {
                                   key: 'toggle',
+                                  disabled: !hasPermission('asinmanager_manage') || asin._isParent,
                                   label: asin.status === 'Active' ? 'Deactivate' : 'Activate',
                                   icon: asin.status === 'Active' ? <PauseCircle size={14} className="text-zinc-500" /> : <PlayCircle size={14} className="text-emerald-500" />,
                                   onClick: () => handleToggleAsinStatus(asin._id, asin.status)
@@ -3712,6 +3722,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                                 isAdmin ? { type: 'divider' } : null,
                                 isAdmin ? {
                                   key: 'delete',
+                                  disabled: !hasPermission('asinmanager_manage') || asin._isParent,
                                   label: 'Delete ASIN',
                                   icon: <Trash2 size={14} className="text-rose-500" />,
                                   danger: true,

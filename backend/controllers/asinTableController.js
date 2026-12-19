@@ -1,3 +1,4 @@
+const sellerSecurity = require('../services/sellerSecurity');
 const asinTableService = require('../services/asinTableService');
 
 /**
@@ -21,6 +22,8 @@ class AsinTableController {
       // 1. Delegate to service for orchestration
       const result = await asinTableService.getAsinTableData({
         sellerId,
+        user: req.user,
+        marketplace: req.query.marketplace,
         search,
         category,
         page,
@@ -38,11 +41,7 @@ class AsinTableController {
 
     } catch (error) {
       console.error('[AsinTableController] Error fetching table data:', error);
-      res.status(500).json({
-        success: false,
-        message: 'Internal server error fetching ASIN intelligence',
-        error: error.message
-      });
+      sellerSecurity.sendError(res, error);
     }
   }
 }

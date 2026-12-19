@@ -13,9 +13,11 @@ const isImage=m=>['image/jpeg','image/png','image/webp'].includes(m);
 const stage={queued:'Ready to upload',uploading:'Uploading',scanning:'Checking file security and saving',done:'Uploaded',error:'Upload failed',uncertain:'Not confirmed'};
 export default function TaskEvidencePanel({model,selectedActivityKey,stale,locked,onDenied,onChanged,onAvailability}){
  const {task,mode,activities}=model;
- const [data,setData]=useState(null),[loading,setLoading]=useState(true),[error,setError]=useState(''),[scope,setScope]=useState(null),[queue,setQueue]=useState([]);
+ const [data,setData]=useState(null),[loading,setLoading]=useState(true),[error,setError]=useState(''),[selectedScope,setScope]=useState(null),[queue,setQueue]=useState([]);
  const [pending,setPending]=useState(null),[busy,setBusy]=useState(false),[download,setDownload]=useState(null),[preview,setPreview]=useState(null);
  const alive=useRef(true),generation=useRef(0),request=useRef(null),transfer=useRef(null),downloadRequest=useRef(null),lock=useRef(false);
+ const scope=activities.some(a=>a.key===selectedScope)?selectedScope:null;
+ if(selectedScope!==scope)setScope(scope);
  const current=data?.taskId===task.id&&data.mode===mode&&data.taskRevision===task.revision?data:null;
  const canMutate=Boolean(current&&!stale&&!locked&&!loading);
  const canUpload=Boolean(current?.canUpload&&canMutate);
@@ -28,24 +30,25 @@ export default function TaskEvidencePanel({model,selectedActivityKey,stale,locke
   generation.current++;request.current?.abort();transfer.current?.abort();downloadRequest.current?.abort();
   setData(null);setQueue([]);setPending(null);setPreview(null);onAvailability?.(false);onDenied();
  },[onDenied,onAvailability]);
- const refresh=useCallback(async()=>{
-  const n=++generation.current;request.current?.abort();const c=new AbortController();request.current=c;setLoading(true);setError('');
-  try{
-   const r=(await tasksApi.taskEvidence(task.id,mode,{signal:c.signal})).data;
+ const load=useCallback(()=>{
+  const n=++generation.current;request.current?.abort();const c=new AbortController();request.current=c;
+  return tasksApi.taskEvidence(task.id,mode,{signal:c.signal}).then(({data:r})=>{
    if(n!==generation.current||c.signal.aborted)return;
    if(r?.taskId!==task.id||r.mode!==mode||!Array.isArray(r.files)||!Array.isArray(r.formats)||!Number.isInteger(r.taskRevision))throw Error('Invalid evidence response.');
-   setData(r);setPreview(old=>old&&r.files.some(f=>f.id===old.id)?old:null);onAvailability?.(true);
-  }catch(e){if(n!==generation.current||c.signal.aborted)return;
+   setData(r);setError('');setPreview(old=>old&&r.files.some(f=>f.id===old.id)?old:null);onAvailability?.(true);
+  }).catch(e=>{if(n!==generation.current||c.signal.aborted)return;
    if(denied(e)){deny();return;}setData(null);setError(e.message||'Evidence is unavailable.');onAvailability?.(false);
-  }finally{if(n===generation.current&&!c.signal.aborted)setLoading(false);}
+  }).finally(()=>{if(n===generation.current&&!c.signal.aborted)setLoading(false);});
  },[task.id,mode,deny,onAvailability]);
- useEffect(()=>{alive.current=true;return()=>{alive.current=false;generation.current++;request.current?.abort();transfer.current?.abort();downloadRequest.current?.abort();};},[task.id,mode]);
+ const refresh=useCallback(()=>{setLoading(true);setError('');return load();},[load]);
+ const cancelRead=useCallback(()=>{generation.current++;request.current?.abort();},[]);
+ const cancelAll=useCallback(()=>{alive.current=false;cancelRead();transfer.current?.abort();downloadRequest.current?.abort();},[cancelRead]);
+ useEffect(()=>{alive.current=true;return cancelAll;},[task.id,mode,cancelAll]);
  useEffect(()=>{
-  void refresh();const visible=()=>{if(document.visibilityState==='visible'&&!lock.current)void refresh();};
+  void load();const visible=()=>{if(document.visibilityState==='visible'&&!lock.current)void refresh();};
   const timer=setInterval(visible,45000);document.addEventListener('visibilitychange',visible);
-  return()=>{generation.current++;request.current?.abort();clearInterval(timer);document.removeEventListener('visibilitychange',visible);};
- },[refresh,task.revision]);
- useEffect(()=>{if(scope!==null&&!activities.some(a=>a.key===scope))setScope(null);},[activities,scope]);
+  return()=>{cancelRead();clearInterval(timer);document.removeEventListener('visibilitychange',visible);};
+ },[load,refresh,task.revision,cancelRead]);
  const changeItem=(id,patch)=>setQueue(old=>old.map(q=>q.id===id?{...q,...patch}:q));
  const accept=(current?.formats||[]).map(f=>'.'+f).join(',');
  const availableSlots=Math.max(0,Math.min(current?.maxRoundFiles-current?.roundFiles||0,current?.maxFiles-current?.totalFiles||0));

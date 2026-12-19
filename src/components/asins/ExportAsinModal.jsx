@@ -378,7 +378,7 @@ const ExportAsinModal = ({
         if (toISODate(customDateRange[0]) !== toISODate(customDateRange[1])) isHistorical = true;
       }
 
-      const exportParams = { fields: selectedFields, format: exportFormat, dateRange: exportDateRange, sellerIds: selectedSellerIds, isHistorical };
+      const exportParams = { fields: selectedFields, format: exportFormat, dateRange: exportDateRange, sellerIds: selectedSellerIds, marketplace: marketplace === "all" ? undefined : marketplace === "amazon" ? "amazon.in" : marketplace, isHistorical };
 
       if (exportType === 'selected') {
         exportParams.asinIds = selectedIds;

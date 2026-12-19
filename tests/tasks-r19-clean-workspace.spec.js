@@ -527,6 +527,69 @@ test('R35 creation displays precise routing blockers and refreshes the selected 
  expect(creates).toBe(0);
 });
 
+for(const [path,endpoint,profile,policy] of [
+ ['listing-optimization','r11/listing','LISTING_MANUAL',{allowedFields:['title'],recheckMinutes:15}],
+ ['performance-monitoring','r12/performance','TOP_ASIN_MONITORING',{cohortPercent:80,rankMetric:'orderedRevenue',maxRangeDays:31,includeAds:true,includeTargets:false}],
+ ['daily-business-reports','r13/reports','GMS_DAILY_REPORT',{profileKey:'GMS_DAILY_REPORT',lagDays:1,cutoffLocal:'10:00',distributionRequired:false}],
+]){
+ test('RS27 published supervisor-routed template opens canonical assignment from '+path,async({page})=>{
+  const state=await mock(page);
+  const reply=(route,data)=>route.fulfill({status:200,json:{success:true,data}});
+  const version={id:'portfolio-v',templateId:'portfolio-template',name:'Portfolio workflow',version:1,revision:1,status:'PUBLISHED',profileKey:profile};
+  await page.route('**/api/tasks-workspace/core/versions?*',route=>reply(route,{versions:[version],pagination:{total:1}}));
+  await page.route('**/api/tasks-workspace/core/templates/portfolio-template/versions/portfolio-v',route=>reply(route,{definition:{policy:{assignment:{strategy:'SELLER_OWNER',assigneeIds:null},review:{routing:'SUPERVISOR',reviewerId:null}}}}));
+  await page.route('**/api/tasks-workspace/'+endpoint+'/status',route=>reply(route,{enabled:true}));
+  await page.route('**/api/tasks-workspace/'+endpoint+'/tasks?*',route=>reply(route,{tasks:[],pagination:{total:0}}));
+  await page.route('**/api/tasks-workspace/'+endpoint+'/templates/portfolio-v/policy',route=>reply(route,{config:policy}));
+  await page.goto('/tasks/'+path+'?mode=management');
+  const workspace=page.locator('.r9-workspace');
+  await workspace.getByRole('combobox').first().click();
+  await page.getByText(/^Portfolio workflow .*PUBLISHED$/).click();
+  await expect(workspace.getByText('Assign using the seller owner and current supervisor',{exact:true})).toBeVisible();
+  await expect(workspace.getByRole('link',{name:'Open published template'})).toHaveAttribute('href','/tasks/templates/portfolio-template?version=portfolio-v');
+  await expect(workspace.getByText('Assigned brand manager',{exact:true})).toHaveCount(0);
+  expect(state.calls.filter(c=>c.method!=='GET'&&c.p.startsWith('/api/tasks-workspace/'))).toEqual([]);
+ });
+}
+test('RS27 changing seller scope fences delayed assignment options and never creates work with the old owner',async({page})=>{
+ await mock(page);
+ const reply=(route,data)=>route.fulfill({status:200,json:{success:true,data}});
+ const template={id:'rs27-v',templateId:'rs27-template',name:'Buy Box recurring workflow',version:1,profileKey:'BUY_BOX_RECOVERY',scope:'SELLER',dynamicRouting:true,priority:'P1',minimumEvidence:0,activities:6};
+ await page.route('**/api/tasks-workspace/r23/templates?*',route=>reply(route,{templates:[template],pagination:{page:1,limit:25,total:1}}));
+ await page.route('**/api/tasks-workspace/sellers?*',route=>reply(route,{sellers:[{Id:'s1',Name:'First page seller',Marketplace:'amazon.in'},{Id:'s2',Name:'Second seller',Marketplace:'amazon.in'}],pagination:{page:1,limit:50,total:2}}));
+ let releaseOld,oldStarted=false,oldSettled=false,creates=[];
+ const delayed=new Promise(resolve=>{releaseOld=resolve;});
+ await page.route('**/api/tasks-workspace/r23/routing?*',async route=>{
+  const ids=new URL(route.request().url()).searchParams.get('sellerIds');
+  if(ids==='s1'){
+   oldStarted=true;await delayed;
+   try{await reply(route,{sellers:[{id:'s1',name:'First page seller'}],routes:[{assigneeId:'former',assigneeName:'Obsolete employee',reviewerId:'old-supervisor',reviewerName:'Obsolete supervisor'}]});}catch{/* Aborted stale request is expected. */}finally{oldSettled=true;}
+   return;
+  }
+  expect(ids.split(',').sort()).toEqual(['s1','s2']);
+  return reply(route,{sellers:[{id:'s1',name:'First page seller'},{id:'s2',name:'Second seller'}],routes:[{assigneeId:'worker',assigneeName:'Current employee',reviewerId:'reviewer',reviewerName:'Current supervisor'}]});
+ });
+ await page.route('**/api/tasks-workspace/r23/create',route=>{creates.push(route.request().postDataJSON());return reply(route,{id:'created',status:'ASSIGNED'});});
+ await page.goto('/tasks/operations');
+ await page.getByRole('button',{name:'Create task',exact:true}).click();
+ const modal=page.getByRole('dialog',{name:'Create task'});
+ await modal.getByRole('combobox').nth(0).click();await page.getByText('Buy Box recurring workflow (v1)',{exact:true}).click();
+ const sellers=modal.getByRole('combobox').nth(1);
+ await sellers.click();await page.getByText('First page seller (s1)',{exact:true}).click();
+ await expect.poll(()=>oldStarted).toBe(true);
+ await expect(modal.getByTestId('r23-create-submit')).toBeDisabled();
+ await page.getByText('Second seller (s2)',{exact:true}).click();await sellers.press('Escape');
+ await expect(modal.getByText('Current supervisor',{exact:true})).toBeVisible();
+ releaseOld();await expect.poll(()=>oldSettled).toBe(true);
+ await expect(modal.getByText('Obsolete supervisor',{exact:true})).toHaveCount(0);
+ await expect(modal.getByText('Current supervisor',{exact:true})).toBeVisible();
+ await modal.locator('input[type="datetime-local"]').fill(new Date(Date.now()+86400000).toISOString().slice(0,16));
+ expect(creates).toHaveLength(0);
+ await modal.getByTestId('r23-create-submit').click();
+ await expect(modal).toHaveCount(0);
+ expect(creates).toHaveLength(1);expect(creates[0]).toMatchObject({versionId:'rs27-v',sellerIds:['s1','s2'],assigneeId:'worker',reviewerId:'reviewer'});
+});
+
 test('R36 shared worklist renders names and scope for single-seller, group and internal tasks',async({page})=>{
  await page.setViewportSize({width:1600,height:960});
  await mock(page);await page.goto('/tasks/operations');

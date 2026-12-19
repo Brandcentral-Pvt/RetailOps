@@ -10,10 +10,10 @@ class AIGoalService {
   /**
    * Fetches a concise snapshot of a seller's current performance to provide context to the AI.
    */
-  async _getSellerContext(sellerId) {
+  async _getSellerContext(sellerId, user) {
     try {
       const data = await asinTableService.getAsinTableData({ 
-        sellerId, 
+        sellerId, user,
         limit: 5 
       });
       
@@ -34,10 +34,10 @@ class AIGoalService {
    * Generates a strategic preview from a raw user intent string.
    * Input: "Reach 1Cr GMS in 90 days"
    */
-  async generatePreview(intent, sellerId) {
+  async generatePreview(intent, sellerId, user) {
     console.log('[AI Goal Service] Generating Preview for intent:', intent);
     
-    const context = sellerId ? await this._getSellerContext(sellerId) : "No seller context provided.";
+    const context = sellerId ? await this._getSellerContext(sellerId, user) : "No seller context provided.";
     
     const prompt = `
       You are the Brandcentral growth engine.
@@ -73,8 +73,8 @@ class AIGoalService {
   /**
    * Generates a 4-week execution roadmap based on a confirmed goal.
    */
-  async generatePlan(goal, sellerId) {
-    const context = sellerId ? await this._getSellerContext(sellerId) : "No seller context provided.";
+  async generatePlan(goal, sellerId, user) {
+    const context = sellerId ? await this._getSellerContext(sellerId, user) : "No seller context provided.";
 
     const prompt = `
       Generate a 4-week actionable execution plan for this goal.

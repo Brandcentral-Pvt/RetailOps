@@ -5,6 +5,7 @@ const { classifyFeaturedOffer, featuredOfferWinSql } = require('../utils/buyBoxU
 const { currentOffer } = require('../utils/catalogOfferExport');
 const sellerSecurity = require('../services/sellerSecurity');
 const { explicitSeller } = require('../services/adsCanonicalScope');
+const catalogAccess = require('../services/asinCatalogAccess');
 const catalogWinSql = featuredOfferWinSql('a', { hasMerchantId: true });
 const catalogWin = row => classifyFeaturedOffer({ merchantId: row.FeaturedOfferMerchantId, soldBy: row.SoldBy });
 const winLabel = value => value == null ? 'Unknown' : value ? 'Yes' : 'No';
@@ -29,26 +30,8 @@ const SystemLogService = require('../services/SystemLogService');
 const { isUsableAsinCode } = require('../utils/asinUtils');
 
 // Lightweight short-lived in-memory cache for ASIN stats to protect database CPU
-const asinStatsCache = new Map();
-const STATS_CACHE_TTL_MS = 60 * 1000; // 1 minute TTL cache
-
-const getCachedAsinStats = (key) => {
-  const entry = asinStatsCache.get(key);
-  if (!entry) return null;
-  if (Date.now() - entry.timestamp > STATS_CACHE_TTL_MS) {
-    asinStatsCache.delete(key);
-    return null;
-  }
-  return entry.data;
-};
-
-const setCachedAsinStats = (key, data) => {
-  asinStatsCache.set(key, { data, timestamp: Date.now() });
-};
-
 const clearAsinStatsCache = () => {
   console.log('[STATS CACHE] Invalidation triggered - clearing cached ASIN stats.');
-  asinStatsCache.clear();
   try {
     const sellerController = require('./sellerController');
     if (sellerController && typeof sellerController.clearSellerCache === 'function') {
@@ -165,7 +148,7 @@ exports.getAsins = async (req, res) => {
     const sellerRoute = Boolean(req.params.sellerId);
     // The seller workspace pages a bounded filtered catalog. Preserve the
     // legacy list contract for callers outside /asins/seller/:sellerId.
-    if (sellerRoute) {
+    {
       const validPositiveInt = (value, max) =>
         (typeof value === 'string' || typeof value === 'number') &&
         /^\d+$/.test(String(value)) && Number.isSafeInteger(Number(value)) &&
@@ -175,18 +158,15 @@ exports.getAsins = async (req, res) => {
       }
     }
     let pageNum = parseInt(page);
-    const limitNum = sellerRoute ? Math.min(Number(limit), 200) : parseInt(limit);
+    const limitNum = Math.min(Number(limit), sellerRoute ? 200 : 1000);
     let offset = (pageNum - 1) * limitNum;
 
-    const roleName = req.user?.role?.name || req.user?.role;
-    const isGlobalUser = ['admin', 'super_admin', 'developer', 'operational_manager'].includes(roleName);
 
     const pool = await getPool();
     
     // Helper to apply inputs to a request
     const applyInputs = (reqObj) => {
-        if (seller) reqObj.input('seller', sql.VarChar, seller);
-        if (req.query.marketplace) reqObj.input('marketplace', sql.VarChar, req.query.marketplace);
+        catalogAccess.predicate(reqObj, sql, req.user, { seller, marketplace: req.query.marketplace });
         if (status) reqObj.input('status', sql.NVarChar, status);
         if (category) reqObj.input('category', sql.NVarChar, category);
         if (brand) reqObj.input('brand', sql.NVarChar, brand);
@@ -236,36 +216,9 @@ exports.getAsins = async (req, res) => {
         return reqObj;
     };
 
-    let whereClause = 'WHERE 1=1';
-    let allowedSellerIds = [];
-
-    // [1] User Scope / Seller Filtering
-    if (!isGlobalUser) {
-      allowedSellerIds = req.user.assignedSellers.map(s => (s._id || s).toString());
-      if (allowedSellerIds.length === 0) {
-        if (res.headersSent) return;
-        return res.json({ asins: [], ...(sellerRoute ? { catalogTotal: 0 } : {}), pagination: { page: sellerRoute ? 1 : pageNum, limit: limitNum, total: 0, ...(sellerRoute ? { totalPages: 0 } : {}) } });
-      }
-      
-      if (seller) {
-        const matchedSellerId = allowedSellerIds.find(id => id.toLowerCase() === seller.toLowerCase());
-        if (matchedSellerId) {
-          whereClause += ' AND a.SellerId = @seller';
-        } else {
-          if (res.headersSent) return;
-          return res.json({ asins: [], ...(sellerRoute ? { catalogTotal: 0 } : {}), pagination: { page: sellerRoute ? 1 : pageNum, limit: limitNum, total: 0, totalPages: 0 } });
-        }
-      } else {
-        const sellerPlaceholders = allowedSellerIds.map((_, i) => `@allowedSeller_${i}`).join(',');
-        whereClause += ` AND a.SellerId IN (${sellerPlaceholders})`;
-      }
-    } else if (seller) {
-      whereClause += ' AND a.SellerId = @seller';
-    }
-
-    if (req.query.marketplace) {
-      whereClause += ' AND s.Marketplace = @marketplace';
-    }
+    // Bind the same predicate to both count and data requests.
+    const scopeRequest = pool.request();
+    let whereClause = 'WHERE 1=1' + catalogAccess.predicate(scopeRequest, sql, req.user, { seller, marketplace: req.query.marketplace });
 
     // [1.5] Trend Filters
     if (req.query.bsrTrend) whereClause += ' AND BsrTrend = @bsrTrend';
@@ -419,9 +372,6 @@ exports.getAsins = async (req, res) => {
 
     // [5] Count Total
     const countRequest = applyInputs(pool.request());
-    if (!isGlobalUser && allowedSellerIds.length > 0) {
-      buildInClause(countRequest, 'allowedSeller', allowedSellerIds);
-    }
     if (req.query.minTitleScore) countRequest.input('minTitleScore', sql.Float, parseFloat(req.query.minTitleScore));
     if (req.query.maxTitleScore) countRequest.input('maxTitleScore', sql.Float, parseFloat(req.query.maxTitleScore));
     if (req.query.minBulletScore) countRequest.input('minBulletScore', sql.Float, parseFloat(req.query.minBulletScore));
@@ -439,15 +389,7 @@ exports.getAsins = async (req, res) => {
 
     // [5b] Raw total count (no status filter) — accurate ASIN count matching seller stats
     const rawCountRequest = pool.request();
-    let rawWhere = 'WHERE 1=1';
-    if (!isGlobalUser && allowedSellerIds.length > 0) {
-      const rawSellerClause = buildInClause(rawCountRequest, 'rawSeller', allowedSellerIds);
-      rawWhere += ` AND a.SellerId IN (${rawSellerClause})`;
-    }
-    if (seller) rawWhere += ' AND a.SellerId = @rawSeller';
-    if (req.query.marketplace) rawWhere += ' AND a.SellerId IN (SELECT Id FROM Sellers WHERE Marketplace = @rawMp)';
-    if (seller) rawCountRequest.input('rawSeller', sql.VarChar, seller);
-    if (req.query.marketplace) rawCountRequest.input('rawMp', sql.VarChar, req.query.marketplace);
+    const rawWhere = 'WHERE 1=1' + catalogAccess.predicate(rawCountRequest, sql, req.user, { seller, marketplace: req.query.marketplace });
     const rawCountResult = await rawCountRequest.query(`SELECT COUNT(*) as total FROM Asins a ${rawWhere}`);
     const rawTotal = rawCountResult.recordset[0].total;
     const paginationTotal = sellerRoute ? total : rawTotal;
@@ -476,7 +418,7 @@ exports.getAsins = async (req, res) => {
                     sortBy === 'videoCount' ? 'a.VideoCount' :
                     sortBy === 'imagesCount' ? 'a.ImagesCount' :
                     sortBy === 'hasAplus' ? 'a.HasAplus' :
-                    sortBy === 'orders' || sortBy === 'totalOrders' ? '(SELECT SUM(ISNULL(OrderedUnits, 0)) FROM GmsDailyPerformance WHERE Asin = a.AsinCode)' :
+                    sortBy === 'orders' || sortBy === 'totalOrders' ? `(SELECT SUM(ISNULL(g.OrderedUnits, 0)) FROM GmsDailyPerformance g WHERE ${catalogAccess.ownedFact()})` :
                     sortBy === 'lastLiveSyncAt' ? 'a.LastScrapedAt' :
                     sortBy === 'lastScraped' ? 'a.LastScrapedAt' :
                     sortBy === 'manufacturer' ? 'a.Manufacturer' :
@@ -488,9 +430,6 @@ exports.getAsins = async (req, res) => {
     };
     
     const dataRequest = applyInputs(pool.request());
-    if (!isGlobalUser && allowedSellerIds.length > 0) {
-      buildInClause(dataRequest, 'allowedSeller', allowedSellerIds);
-    }
     if (req.query.minTitleScore) dataRequest.input('minTitleScore', sql.Float, parseFloat(req.query.minTitleScore));
     if (req.query.maxTitleScore) dataRequest.input('maxTitleScore', sql.Float, parseFloat(req.query.maxTitleScore));
     if (req.query.minBulletScore) dataRequest.input('minBulletScore', sql.Float, parseFloat(req.query.minBulletScore));
@@ -504,9 +443,9 @@ exports.getAsins = async (req, res) => {
         .input('limit', sql.Int, limitNum)
         .query(`
             SELECT a.*, s.Name as sellerName, s.Marketplace as sellerMarketplace,
-                   (SELECT SUM(ISNULL(OrderedUnits, 0)) FROM GmsDailyPerformance WITH (NOLOCK) WHERE Asin = a.AsinCode) as TotalOrders
-            FROM Asins a WITH (NOLOCK)
-            JOIN Sellers s WITH (NOLOCK) ON a.SellerId = s.Id
+                   (SELECT SUM(ISNULL(g.OrderedUnits, 0)) FROM GmsDailyPerformance g WHERE ${catalogAccess.ownedFact()}) as TotalOrders
+            FROM Asins a
+            JOIN Sellers s ON a.SellerId = s.Id
             ${whereClause}
             ORDER BY ${getOrderBy()}
             OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY
@@ -520,9 +459,8 @@ exports.getAsins = async (req, res) => {
     }
 
     // [7] Fetch all history data IN PARALLEL to avoid sequential timeouts
-    const historyDays = parseInt(req.query.historyDays) || 14;
+    const historyDays = Math.min(365, Math.max(1, parseInt(req.query.historyDays, 10) || 14));
     const asinIdValues = asins.map(a => a.Id);
-    const asinCodeValues = asins.map(a => a.AsinCode);
 
     const histDailyReq = pool.request();
     const histWeekReq = pool.request();
@@ -531,7 +469,9 @@ exports.getAsins = async (req, res) => {
     const histAsinIds = buildInClause(histDailyReq, 'histAsin', asinIdValues);
     const histAsinIds2 = buildInClause(histWeekReq, 'histAsin', asinIdValues);
     const histAsinIds3 = buildInClause(histSubBsrReq, 'histAsin', asinIdValues);
-    const histAsinCodes = buildInClause(histOrdersReq, 'histCode', asinCodeValues);
+    const histOrderIds = buildInClause(histOrdersReq, 'histOrderId', asinIdValues);
+    const monthsRequest = pool.request();
+    const monthsScope = catalogAccess.predicate(monthsRequest, sql, req.user, { seller, marketplace: req.query.marketplace });
 
     const [dailyHistoryResult, weekHistoryResult, subBsrHistoryResult, monthsResult, monthlyOrdersResult, monthlyGmsRevenueResult] = await Promise.all([
       // [7.1] Daily History
@@ -559,35 +499,29 @@ exports.getAsins = async (req, res) => {
         AND Date >= DATEADD(day, -14, dbo.GetEnvDate())
         ORDER BY Date ASC, CreatedAt DESC
       `),
-      // [7.4] Available months (from GMS for orders)
-      pool.request().query(`
-        SELECT DISTINCT FORMAT(Date, 'yyyy-MM') as Month 
-        FROM GmsDailyPerformance WITH (NOLOCK)
-        WHERE Date IS NOT NULL
+      // [7.4] Month discovery is scoped to authorized catalog owners.
+      monthsRequest.query(`
+        SELECT DISTINCT CONVERT(varchar(7), g.Date, 120) AS Month
+        FROM GmsDailyPerformance g JOIN Asins a ON ${catalogAccess.ownedFact()}
+        WHERE g.Date IS NOT NULL ${monthsScope}
         ORDER BY Month ASC
       `),
-      // [7.5] Monthly orders (from GMS OrderedUnits)
+      // [7.5] Each financial response is keyed by internal catalog record ID.
       histOrdersReq.query(`
-        SELECT Asin, FORMAT(Date, 'yyyy-MM') as Month, SUM(ISNULL(OrderedUnits, 0)) as Orders
-        FROM GmsDailyPerformance WITH (NOLOCK)
-        WHERE Asin IN (${histAsinCodes})
-        AND Date IS NOT NULL
-        GROUP BY Asin, FORMAT(Date, 'yyyy-MM')
+        SELECT a.Id AS AsinId, CONVERT(varchar(7), g.Date, 120) AS Month, SUM(ISNULL(g.OrderedUnits, 0)) AS Orders
+        FROM GmsDailyPerformance g JOIN Asins a ON ${catalogAccess.ownedFact()}
+        WHERE a.Id IN (${histOrderIds}) AND g.Date IS NOT NULL
+        GROUP BY a.Id, CONVERT(varchar(7), g.Date, 120)
       `),
-      // [7.6] Monthly GMS revenue (from GmsDailyPerformance)
       (() => {
-        const req = pool.request();
-        if (asinCodeValues.length > 0) {
-          const inClause = buildInClause(req, 'gmsRevAsin', asinCodeValues);
-          return req.query(`
-            SELECT Asin, FORMAT(Date, 'yyyy-MM') as Month, SUM(ISNULL(OrderedRevenue, 0)) as Revenue
-            FROM GmsDailyPerformance WITH (NOLOCK)
-            WHERE Asin IN (${inClause})
-            AND Date IS NOT NULL
-            GROUP BY Asin, FORMAT(Date, 'yyyy-MM')
-          `);
-        }
-        return { recordset: [] };
+        const revenueRequest = pool.request();
+        const ids = buildInClause(revenueRequest, 'gmsRevId', asinIdValues);
+        return revenueRequest.query(`
+          SELECT a.Id AS AsinId, CONVERT(varchar(7), g.Date, 120) AS Month, SUM(ISNULL(g.OrderedRevenue, 0)) AS Revenue
+          FROM GmsDailyPerformance g JOIN Asins a ON ${catalogAccess.ownedFact()}
+          WHERE a.Id IN (${ids}) AND g.Date IS NOT NULL
+          GROUP BY a.Id, CONVERT(varchar(7), g.Date, 120)
+        `);
       })()
     ]);
 
@@ -639,17 +573,17 @@ exports.getAsins = async (req, res) => {
 
     const monthlyOrdersMap = {};
     monthlyOrdersResult.recordset.forEach(r => {
-      if (!monthlyOrdersMap[r.Asin]) monthlyOrdersMap[r.Asin] = {};
+      if (!monthlyOrdersMap[r.AsinId]) monthlyOrdersMap[r.AsinId] = {};
       const monthStr = r.Month instanceof Date ? r.Month.toISOString().split('T')[0] : r.Month;
-      monthlyOrdersMap[r.Asin][monthStr] = r.Orders;
+      monthlyOrdersMap[r.AsinId][monthStr] = r.Orders;
     });
 
     // Process monthly GMS revenue
     const monthlyGmsRevenueMap = {};
     monthlyGmsRevenueResult.recordset.forEach(r => {
-      if (!monthlyGmsRevenueMap[r.Asin]) monthlyGmsRevenueMap[r.Asin] = {};
+      if (!monthlyGmsRevenueMap[r.AsinId]) monthlyGmsRevenueMap[r.AsinId] = {};
       const monthStr = r.Month instanceof Date ? r.Month.toISOString().split('T')[0] : r.Month;
-      monthlyGmsRevenueMap[r.Asin][monthStr] = r.Revenue;
+      monthlyGmsRevenueMap[r.AsinId][monthStr] = r.Revenue;
     });
 
     // [8] Process for frontend
@@ -906,8 +840,8 @@ exports.getAsins = async (req, res) => {
             
             // Advertising orders
             totalOrders: parseInt(a.TotalOrders) || 0,
-            monthlyOrders: monthlyOrdersMap[a.AsinCode] || {},
-            monthlyGmsRevenue: monthlyGmsRevenueMap[a.AsinCode] || {},
+            monthlyOrders: monthlyOrdersMap[a.Id] || {},
+            monthlyGmsRevenue: monthlyGmsRevenueMap[a.Id] || {},
             
             // Preserve original ID
             _id: a.Id,
@@ -948,7 +882,7 @@ exports.getAsins = async (req, res) => {
   } catch (error) {
     console.error('getAsins Error:', error);
     if (!res.headersSent) {
-      res.status(500).json({ error: error.message });
+      sellerSecurity.sendError(res, error);
     }
   }
 };
@@ -977,13 +911,8 @@ exports.getAsin = async (req, res) => {
     const a = result.recordset[0];
 
     // User Scope Check
-    const roleName = req.user?.role?.name || req.user?.role;
-    const isGlobalUser = ['admin', 'super_admin', 'developer', 'operational_manager'].includes(roleName);
-    const isAssigned = isGlobalUser || (req.user && req.user.assignedSellers.some(s => (s._id || s).toString() === a.SellerId));
-
-    if (!isAssigned) {
-      return res.status(403).json({ error: 'Unauthorized access to ASIN details' });
-    }
+    explicitSeller(req.user, a.SellerId);
+    sellerSecurity.assertMarket(req.user, a.sellerMarketplace);
 
     // Map to Frontend Object
     let allOffers = [];
@@ -1120,7 +1049,7 @@ exports.getAsin = async (req, res) => {
 
     res.json(asin);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sellerSecurity.sendError(res, error);
   }
 };
 
@@ -1194,54 +1123,9 @@ exports.getAsinTrends = async (req, res) => {
  */
 exports.getAsinStats = async (req, res) => {
   try {
-    const { seller, marketplace } = req.query;
-    const roleName = req.user?.role?.name || req.user?.role;
-    const isGlobalUser = ['admin', 'super_admin', 'developer', 'operational_manager'].includes(roleName);
-
-    // Deterministic, secure cache key
-    const cacheKey = JSON.stringify({
-      seller,
-      marketplace,
-      roleName,
-      userId: req.user?._id || req.userId,
-      assignedSellers: (req.user?.assignedSellers || []).map(s => (s._id || s).toString())
-    });
-
-    const cachedData = getCachedAsinStats(cacheKey);
-    if (cachedData) {
-      console.log('[STATS CACHE] Cache HIT for key:', cacheKey);
-      return res.json(cachedData);
-    }
-
     const pool = await getPool();
     const request = pool.request();
-    let whereClause = 'WHERE 1=1';
-
-    if (!isGlobalUser) {
-      const allowedSellerIds = (req.user?.assignedSellers || []).map(s => (s._id || s).toString());
-      if (seller) {
-        const matchedSellerId = allowedSellerIds.find(id => id.toLowerCase() === seller.toLowerCase());
-        if (matchedSellerId) {
-          whereClause += ' AND SellerId = @seller';
-          request.input('seller', sql.VarChar, seller);
-        } else {
-          whereClause += ' AND 1=0';
-        }
-      } else if (allowedSellerIds.length > 0) {
-        const sellerInClause = buildInClause(request, 'allowedSeller', allowedSellerIds);
-        whereClause += ` AND SellerId IN (${sellerInClause})`;
-      } else {
-        whereClause += ' AND 1=0';
-      }
-    } else if (seller) {
-      whereClause += ' AND SellerId = @seller';
-      request.input('seller', sql.VarChar, seller);
-    }
-
-    if (req.query.marketplace) {
-      whereClause += ' AND SellerId IN (SELECT Id FROM Sellers WHERE Marketplace = @marketplace)';
-      request.input('marketplace', sql.VarChar, req.query.marketplace);
-    }
+    const whereClause = 'WHERE 1=1' + catalogAccess.predicate(request, sql, req.user, { seller: req.query.seller || req.query.sellerId, marketplace: req.query.marketplace, column: 'SellerId' });
 
     // 1. Basic Counts
     const basicCounts = await request.query(`
@@ -1360,11 +1244,10 @@ exports.getAsinStats = async (req, res) => {
       }
     };
 
-    setCachedAsinStats(cacheKey, statsResponse);
     res.json(statsResponse);
   } catch (error) {
     console.error('getAsinStats Error:', error);
-    res.status(500).json({ success: false, error: error.message });
+    sellerSecurity.sendError(res, error);
   }
 };
 
@@ -1407,25 +1290,16 @@ exports.createAsin = async (req, res) => {
     const pool = await getPool();
     const id = generateId();
 
-    // User Scope Check
-    const roleName = req.user?.role?.name || req.user?.role;
-    const isGlobalUser = isGlobalUserRole(roleName);
-    const isAssigned = isGlobalUser || (req.user && req.user.assignedSellers.some(s => (s._id || s).toString() === seller));
-
-    if (!isAssigned) {
-      return res.status(403).json({ error: 'Unauthorized to create ASIN for this seller' });
-    }
-
-    // Amazon sellers require a real ASIN — reject titles/EANs at the API edge.
-    const sellerMpResult = await pool.request()
-      .input('sellerId', sql.VarChar, seller)
-      .query('SELECT Marketplace FROM Sellers WHERE Id = @sellerId');
-    const sellerMarketplace = sellerMpResult.recordset[0]?.Marketplace || 'amazon.in';
+    catalogAccess.validateStatus(status);
+    if (typeof asinCode !== 'string' || !asinCode.trim() || asinCode.length > 30) throw sellerSecurity.invalid('Invalid catalog identifier.');
+    await catalogAccess.withWrite(pool, sql, async tx => {
+    const owner = await catalogAccess.lockSeller(tx, sql, req.user, seller);
+    const sellerMarketplace = owner.Marketplace;
     if (/^amazon/i.test(sellerMarketplace) && !isUsableAsinCode((asinCode || '').toString().trim().toUpperCase())) {
-      return res.status(400).json({ error: 'Invalid ASIN format' });
+      throw sellerSecurity.invalid('Invalid ASIN format.');
     }
 
-    await pool.request()
+    await tx.request()
       .input('id', sql.VarChar, id)
       .input('asinCode', sql.VarChar, asinCode)
       .input('sellerId', sql.VarChar, seller)
@@ -1440,16 +1314,17 @@ exports.createAsin = async (req, res) => {
         VALUES (@id, @asinCode, @sellerId, @sku, @status, @category, @brand, @title, @imageUrl, 'PENDING', dbo.GetEnvDate(), dbo.GetEnvDate())
       `);
 
+    });
     await updateSellerAsinCount(seller, req.app.get('io'));
 
     await queueCatalogChanges(req, seller, [id]);
 
-    res.status(201).json({ _id: id, asinCode, seller, status });
+    res.status(201).json({ _id: id, asinCode, seller, status: status || 'Active' });
   } catch (error) {
     if (error.message.includes('UNIQUE')) {
       return res.status(400).json({ error: 'ASIN already exists for this seller' });
     }
-    res.status(500).json({ error: error.message });
+    sellerSecurity.sendError(res, error);
   }
 };
 
@@ -1462,19 +1337,14 @@ exports.updateAsin = async (req, res) => {
     const { status, category, brand, title, imageUrl, sku, currentPrice, bsr, rating, reviewCount, priceDispute } = req.body;
     const pool = await getPool();
 
-    // Fetch existing for auth check
-    const existingResult = await pool.request().input('id', sql.VarChar, id).query('SELECT SellerId, Status FROM Asins WHERE Id = @id');
-    if (existingResult.recordset.length === 0) return res.status(404).json({ error: 'ASIN not found' });
-    const existing = existingResult.recordset[0];
-
-    // User Scope Check
-    const roleName = req.user?.role?.name || req.user?.role;
-    const isGlobalUser = isGlobalUserRole(roleName);
-    const isAssigned = isGlobalUser || (req.user && req.user.assignedSellers.some(s => (s._id || s).toString() === existing.SellerId));
-
-    if (!isAssigned) return res.status(403).json({ error: 'Unauthorized to update this ASIN' });
-
-    await pool.request()
+    catalogAccess.validateStatus(status);
+    catalogAccess.validateNumeric(currentPrice, 'price', 9999999999999999);
+    catalogAccess.validateNumeric(bsr, 'BSR', 2147483647, true);
+    catalogAccess.validateNumeric(rating, 'rating', 5);
+    catalogAccess.validateNumeric(reviewCount, 'review count', 2147483647, true);
+    const existing = await catalogAccess.withWrite(pool, sql, async tx => {
+    const [record] = await catalogAccess.lockRows(tx, sql, req.user, [id], { status });
+    await tx.request()
       .input('id', sql.VarChar, id)
       .input('sku', sql.NVarChar, sku !== undefined ? sku : null)
       .input('status', sql.NVarChar, status || null)
@@ -1482,10 +1352,10 @@ exports.updateAsin = async (req, res) => {
       .input('brand', sql.NVarChar, brand || null)
       .input('title', sql.NVarChar, title || null)
       .input('imageUrl', sql.NVarChar, imageUrl || null)
-      .input('price', sql.Decimal(18, 2), currentPrice || null)
-      .input('bsr', sql.Int, bsr || null)
-      .input('rating', sql.Decimal(3, 2), rating || null)
-      .input('reviews', sql.Int, reviewCount || null)
+      .input('price', sql.Decimal(18, 2), currentPrice ?? null)
+      .input('bsr', sql.Int, bsr ?? null)
+      .input('rating', sql.Decimal(3, 2), rating ?? null)
+      .input('reviews', sql.Int, reviewCount ?? null)
       .input('priceDispute', sql.Bit, priceDispute !== undefined ? (priceDispute === true || priceDispute === 1 || priceDispute === 'true' ? 1 : 0) : null)
       .query(`
         -- 1. Update the ASIN record
@@ -1534,6 +1404,8 @@ exports.updateAsin = async (req, res) => {
         END
       `);
 
+    return record;
+    });
     if (status && status !== existing.Status) {
       await updateSellerAsinCount(existing.SellerId, req.app.get('io'));
       await queueCatalogChanges(req, existing.SellerId, [id]);
@@ -1542,7 +1414,7 @@ exports.updateAsin = async (req, res) => {
     clearAsinStatsCache();
     res.json({ success: true });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sellerSecurity.sendError(res, error);
   }
 };
 
@@ -1560,16 +1432,17 @@ exports.deleteAsin = async (req, res) => {
       return res.status(403).json({ error: 'Only Super Administrators can delete ASINs' });
     }
 
-    const asinResult = await pool.request().input('id', sql.VarChar, id).query('SELECT SellerId FROM Asins WHERE Id = @id');
-    if (asinResult.recordset.length === 0) return res.status(404).json({ error: 'ASIN not found' });
-    const { SellerId } = asinResult.recordset[0];
-
-    await pool.request().input('id', sql.VarChar, id).query('DELETE FROM Asins WHERE Id = @id');
+    const SellerId = await catalogAccess.withWrite(pool, sql, async tx => {
+      const [record] = await catalogAccess.lockRows(tx, sql, req.user, [id]);
+      const deleted = await tx.request().input('id', sql.VarChar, id).query('DELETE FROM Asins WHERE Id = @id');
+      if (deleted.rowsAffected[0] !== 1) throw sellerSecurity.conflict('Catalog record changed.');
+      return record.SellerId;
+    });
     await updateSellerAsinCount(SellerId, req.app.get('io'));
 
     res.json({ message: 'ASIN deleted successfully' });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sellerSecurity.sendError(res, error);
   }
 };
 
@@ -1578,21 +1451,21 @@ exports.deleteAsin = async (req, res) => {
  */
 exports.bulkDeleteAsins = async (req, res) => {
   try {
-    const { ids } = req.body;
+    const ids = catalogAccess.idsOf(req.body.ids);
     if (!ids || !Array.isArray(ids) || ids.length === 0) return res.status(400).json({ error: 'IDs array required' });
 
     const roleName = req.user?.role?.name || req.user?.role;
     if (roleName !== 'admin') return res.status(403).json({ error: 'Only Super Administrators can delete ASINs' });
 
     const pool = await getPool();
-    const delRequest = pool.request();
-    const idList = buildInClause(delRequest, 'delId', ids);
-    const sellersResult = await delRequest.query(`SELECT DISTINCT SellerId FROM Asins WHERE Id IN (${idList})`);
-    const sellerIds = sellersResult.recordset.map(r => r.SellerId);
-
-    const delRequest2 = pool.request();
-    const idList2 = buildInClause(delRequest2, 'delId', ids);
-    await delRequest2.query(`DELETE FROM Asins WHERE Id IN (${idList2})`);
+    const sellerIds = await catalogAccess.withWrite(pool, sql, async tx => {
+      const rows = await catalogAccess.lockRows(tx, sql, req.user, ids);
+      const request = tx.request();
+      const idList = buildInClause(request, 'delId', ids);
+      const result = await request.query(`DELETE FROM Asins WHERE Id IN (${idList})`);
+      if(result.rowsAffected[0] !== ids.length) throw sellerSecurity.conflict('Catalog selection changed.');
+      return [...new Set(rows.map(row => row.SellerId))];
+    });
 
     for (const sellerId of sellerIds) {
       await updateSellerAsinCount(sellerId, req.app.get('io'));
@@ -1600,7 +1473,7 @@ exports.bulkDeleteAsins = async (req, res) => {
 
     res.json({ message: 'ASINs deleted successfully', deletedCount: ids.length });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sellerSecurity.sendError(res, error);
   }
 };
 
@@ -1612,29 +1485,7 @@ exports.searchAsins = async (req, res) => {
     const { q, seller } = req.query;
     const pool = await getPool();
     const request = pool.request();
-    let whereClause = 'WHERE 1=1';
-
-    const roleName = req.user?.role?.name || req.user?.role;
-    const isGlobalUser = isGlobalUserRole(roleName);
-
-    if (!isGlobalUser) {
-      const allowedSellerIds = req.user.assignedSellers.map(s => (s._id || s).toString());
-      if (seller) {
-        const matchedSellerId = allowedSellerIds.find(id => id.toLowerCase() === seller.toLowerCase());
-        if (matchedSellerId) {
-          whereClause += ' AND SellerId = @seller';
-          request.input('seller', sql.VarChar, seller);
-        } else {
-          whereClause += ' AND 1=0';
-        }
-      } else {
-        const sellerInClause = buildInClause(request, 'allowedSeller', allowedSellerIds);
-        whereClause += ` AND SellerId IN (${sellerInClause})`;
-      }
-    } else if (seller) {
-      whereClause += ' AND SellerId = @seller';
-      request.input('seller', sql.VarChar, seller);
-    }
+    let whereClause = 'WHERE 1=1' + catalogAccess.predicate(request, sql, req.user, { seller: req.query.seller || req.query.sellerId, marketplace: req.query.marketplace, column: 'a.SellerId' });
 
     if (q) {
       whereClause += ' AND (AsinCode LIKE @q OR Title LIKE @q OR Brand LIKE @q OR Sku LIKE @q)';
@@ -1658,7 +1509,7 @@ exports.searchAsins = async (req, res) => {
 
     res.json(asins);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sellerSecurity.sendError(res, error);
   }
 };
 
@@ -1671,20 +1522,12 @@ exports.getAsinBrands = async (req, res) => {
     const request = pool.request();
     let whereClause = 'WHERE Brand IS NOT NULL AND Brand != \'\'';
 
-    const roleName = req.user?.role?.name || req.user?.role;
-    const isGlobalUser = isGlobalUserRole(roleName);
-
-    if (!isGlobalUser) {
-      const allowedSellerIds = req.user.assignedSellers.map(s => (s._id || s).toString());
-      if (allowedSellerIds.length === 0) return res.json({ success: true, data: [] });
-      const sellerInClause = buildInClause(request, 'allowedSeller', allowedSellerIds);
-      whereClause += ` AND SellerId IN (${sellerInClause})`;
-    }
+    whereClause += catalogAccess.predicate(request, sql, req.user, { seller: req.query.seller || req.query.sellerId, marketplace: req.query.marketplace, column: 'SellerId' });
 
     const result = await request.query(`SELECT DISTINCT Brand FROM Asins ${whereClause} ORDER BY Brand ASC`);
     res.json({ success: true, data: result.recordset.map(r => r.Brand) });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    sellerSecurity.sendError(res, error);
   }
 };
 
@@ -1695,45 +1538,15 @@ exports.getAsinBrands = async (req, res) => {
 exports.getAsinFilterOptions = async (req, res) => {
   try {
     const pool = await getPool();
-    const request = pool.request();
-    let whereClause = 'WHERE 1=1';
-
-    const roleName = req.user?.role?.name || req.user?.role;
-    const isGlobalUser = isGlobalUserRole(roleName);
-
-    let allowedSellerIds = [];
-    if (!isGlobalUser) {
-      allowedSellerIds = (req.user?.assignedSellers || []).map(s => (s._id || s).toString());
-      if (allowedSellerIds.length === 0) {
-        return res.json({ 
-          success: true, 
-          data: { categories: [], brands: [], scrapeStatuses: [], statuses: [], subBsrCategories: [], tags: [] } 
-        });
-      }
-      const sellerPlaceholders = allowedSellerIds.map((_, i) => `@allowedSeller_${i}`).join(',');
-      whereClause += ` AND a.SellerId IN (${sellerPlaceholders})`;
-    }
-
-    if (req.query.seller) {
-      whereClause += ' AND a.SellerId = @sellerFilter';
-    }
-
     const catReq = pool.request();
     const brandReq = pool.request();
     const subBsrReq = pool.request();
     const tagsReq = pool.request();
-    if (!isGlobalUser && allowedSellerIds.length > 0) {
-      buildInClause(catReq, 'allowedSeller', allowedSellerIds);
-      buildInClause(brandReq, 'allowedSeller', allowedSellerIds);
-      buildInClause(subBsrReq, 'allowedSeller', allowedSellerIds);
-      buildInClause(tagsReq, 'allowedSeller', allowedSellerIds);
-    }
-    if (req.query.seller) {
-      catReq.input('sellerFilter', sql.VarChar, req.query.seller);
-      brandReq.input('sellerFilter', sql.VarChar, req.query.seller);
-      subBsrReq.input('sellerFilter', sql.VarChar, req.query.seller);
-      tagsReq.input('sellerFilter', sql.VarChar, req.query.seller);
-    }
+    const apply = request => catalogAccess.predicate(request, sql, req.user, {
+      seller: req.query.seller || req.query.sellerId, marketplace: req.query.marketplace
+    });
+    const whereClause = 'WHERE 1=1' + apply(catReq);
+    [brandReq, subBsrReq, tagsReq].forEach(apply);
 
     const [categoriesResult, brandsResult, subBsrResult, tagsResult] = await Promise.all([
       catReq.query(`SELECT DISTINCT Category FROM Asins a WITH (NOLOCK) ${whereClause} AND a.Category IS NOT NULL AND a.Category != '' ORDER BY Category ASC`),
@@ -1764,7 +1577,7 @@ exports.getAsinFilterOptions = async (req, res) => {
     });
   } catch (error) {
     console.error('getAsinFilterOptions Error:', error);
-    res.status(500).json({ success: false, error: error.message });
+    sellerSecurity.sendError(res, error);
   }
 };
 
@@ -1773,34 +1586,31 @@ exports.getAsinFilterOptions = async (req, res) => {
  */
 exports.repairIncompleteAsins = async (req, res) => {
   try {
-    const { sellerId } = req.params;
-    const userId = req.user._id || req.user.id;
-    const scraperRunner = require('../services/scraperRunner');
-    const result = await scraperRunner.startRepairJob(sellerId, userId);
-    res.json({ success: true, message: 'Repair job started successfully', ...result });
+    const sellerId = req.params.sellerId;
+    const userId = req.user.Id || req.user._id;
+    const runner = require('../services/playwrightScraperRunner');
+    const asins = await runner.getSellerAsins(sellerId, { onlyMissing: true });
+    if (!asins.length) return res.json({ success: true, accepted: false, count: 0, message: 'No eligible incomplete ASINs.' });
+    const result = await admitSellerScrape(sellerId, userId, { asinIds: asins.map(a => a.Id) });
+    res.json({ success: true, total: asins.length, ...result });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    if (error.status >= 400 && error.status < 500) return res.status(error.status).json({ success: false, error: error.message });
+    sellerSecurity.sendError(res, error);
   }
 };
 
-/**
- * Get Repair Job Status (SQL Version)
- */
 exports.getRepairJobStatus = async (req, res) => {
   try {
-    const { sellerId } = req.params;
-    const scraperRunner = require('../services/scraperRunner');
-    const status = await scraperRunner.getJobStatus(sellerId);
-    res.json({ success: true, status });
-  } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
-  }
+    const runner = require('../services/playwrightScraperRunner');
+    const pool = await getPool();
+    const match = (await pool.request().input('sellerId', sql.VarChar, req.params.sellerId)
+      .query("SELECT TOP 1 Id FROM dbo.ScrapeJobHistory WHERE TargetId=@sellerId AND JobType='SCRAPE' AND TargetType='BULK' ORDER BY CreatedAt DESC,Id DESC")).recordset[0];
+    if (!match) return res.json({ success: true, status: null });
+    const job = await runner.getJobStatus(match.Id);
+    res.json({ success: true, status: { ...job, total: job.totalAsins, processed: job.completedAsins + job.failedAsins + job.skippedAsins + job.cancelledAsins, failed: job.failedAsins } });
+  } catch (error) { sellerSecurity.sendError(res, error); }
 };
 
-
-/**
- * Import ASINs from CSV/Excel (SQL Version)
- */
 exports.importFromCsv = async (req, res) => {
     // Legacy callers use the same scoped catalog writer as the current dialog.
     return require('./bulkUploadController').catalogSync(req, res);
@@ -1986,16 +1796,14 @@ exports.updateWeekHistory = async (req, res) => {
     const weekData = req.body;
     const pool = await getPool();
 
-    // Check ASIN existence
-    const asinResult = await pool.request().input('id', sql.VarChar, id).query('SELECT Id FROM Asins WHERE Id = @id');
-    if (asinResult.recordset.length === 0) return res.status(404).json({ error: 'ASIN not found' });
-
+    await catalogAccess.withWrite(pool, sql, async tx => {
+      await catalogAccess.lockRows(tx, sql, req.user, [id]);
     // In SQL, we upsert into AsinWeekHistory
     // weekData has { date, price, bsr, rating, reviews, lqs, ... }
     const weekDate = new Date(weekData.date || new Date());
     weekDate.setHours(0, 0, 0, 0);
 
-    await pool.request()
+    await tx.request()
       .input('asinId', sql.VarChar, id)
       .input('date', sql.DateTime, weekDate)
       .input('price', sql.Decimal(18, 2), weekData.price || 0)
@@ -2017,9 +1825,10 @@ exports.updateWeekHistory = async (req, res) => {
         END
       `);
 
+    });
     res.json({ success: true });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sellerSecurity.sendError(res, error);
   }
 };
 
@@ -2055,25 +1864,16 @@ exports.generateImages = async (req, res) => {
 exports.createAsins = async (req, res) => {
   try {
     const { asins, sellerId } = req.body;
-    if (!asins || !Array.isArray(asins)) return res.status(400).json({ error: 'ASINs array required' });
+    if (!Array.isArray(asins) || !asins.length || asins.length > 500 || asins.some(item => !item || typeof item.asinCode !== "string" || !item.asinCode.trim() || item.asinCode.length > 30)) return res.status(400).json({ error: 'ASINs array required' });
 
     const pool = await getPool();
 
-    // Amazon sellers require real ASINs — drop titles/EANs before insert.
-    const sellerMpResult = await pool.request()
-      .input('sellerId', sql.VarChar, sellerId)
-      .query('SELECT Marketplace FROM Sellers WHERE Id = @sellerId');
-    const sellerMarketplace = sellerMpResult.recordset[0]?.Marketplace || 'amazon.in';
-    const isAmazonSeller = /^amazon/i.test(sellerMarketplace);
-    const validAsins = isAmazonSeller
-      ? asins.filter((item) => isUsableAsinCode((item?.asinCode || '').toString().trim().toUpperCase()))
-      : asins;
-
-    const transaction = new sql.Transaction(pool);
-    await transaction.begin();
-
-    try {
-      for (const item of validAsins) {
+    const validAsins = await catalogAccess.withWrite(pool, sql, async transaction => {
+      const owner = await catalogAccess.lockSeller(transaction, sql, req.user, sellerId);
+      const records = /^amazon/i.test(owner.Marketplace)
+        ? asins.filter(item => isUsableAsinCode(item.asinCode.trim().toUpperCase()))
+        : asins;
+      for (const item of records) {
          const id = generateId();
         await transaction.request()
           .input('id', sql.VarChar, id)
@@ -2085,16 +1885,13 @@ exports.createAsins = async (req, res) => {
             VALUES (@id, @asin, @sellerId, @sku, 'Active', 'PENDING', dbo.GetEnvDate(), dbo.GetEnvDate())
           `);
       }
-      await transaction.commit();
-    } catch (err) {
-      await transaction.rollback();
-      throw err;
-    }
+      return records;
+    });
 
     await updateSellerAsinCount(sellerId, req.app.get('io'));
     res.json({ success: true, createdCount: validAsins.length, skipped: asins.length - validAsins.length });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sellerSecurity.sendError(res, error);
   }
 };
 
@@ -2103,20 +1900,16 @@ exports.createAsins = async (req, res) => {
  */
 exports.bulkUpdateAsins = async (req, res) => {
   try {
-    const { ids, updates } = req.body;
+    const ids = catalogAccess.idsOf(req.body.ids);
+    const { updates } = req.body;
+    if (!updates || typeof updates !== 'object' || !Object.keys(updates).some(k => ['status','category','brand','priceDispute'].includes(k))) throw sellerSecurity.invalid('No catalog changes supplied.');
+    catalogAccess.validateStatus(updates.status);
     if (!ids || !Array.isArray(ids)) return res.status(400).json({ error: 'IDs array required' });
 
     const pool = await getPool();
-    const transaction = new sql.Transaction(pool);
-    await transaction.begin();
-
-    try {
+    const sellerIds = await catalogAccess.withWrite(pool, sql, async transaction => {
+      const rows = await catalogAccess.lockRows(transaction, sql, req.user, ids, { status: updates.status });
       const idPlaceholders = ids.map((_, i) => `@bulkId_${i}`).join(',');
-
-      const sellersReq = transaction.request();
-      buildInClause(sellersReq, 'bulkId', ids);
-      const sellersResult = await sellersReq.query(`SELECT DISTINCT SellerId FROM Asins WHERE Id IN (${idPlaceholders})`);
-      const sellerIds = sellersResult.recordset.map(r => r.SellerId);
 
       // Build SET clause
       const setParts = [];
@@ -2130,9 +1923,11 @@ exports.bulkUpdateAsins = async (req, res) => {
         request.input('priceDispute', sql.Bit, updates.priceDispute ? 1 : 0); 
       }
       
+      if (!setParts.length) throw sellerSecurity.invalid('No catalog changes supplied.');
       if (setParts.length > 0) {
         setParts.push('UpdatedAt = dbo.GetEnvDate()');
-        await request.query(`UPDATE Asins SET ${setParts.join(', ')} WHERE Id IN (${idPlaceholders})`);
+        const result = await request.query(`UPDATE Asins SET ${setParts.join(', ')} WHERE Id IN (${idPlaceholders})`);
+        if (result.rowsAffected[0] !== ids.length) throw sellerSecurity.conflict('Catalog selection changed.');
 
         // Handle tags for Price Dispute bulk update
         if (updates.priceDispute !== undefined) {
@@ -2166,20 +1961,22 @@ exports.bulkUpdateAsins = async (req, res) => {
         }
       }
 
-      await transaction.commit();
-      
-      for (const sellerId of sellerIds) {
-        await updateSellerAsinCount(sellerId, req.app.get('io'));
-        if (updates.status) await queueCatalogChanges(req, sellerId, ids);
+      return [...new Set(rows.map(row => row.SellerId))];
+    });
+    for (const sellerId of sellerIds) {
+      await updateSellerAsinCount(sellerId, req.app.get('io'));
+      // The automatic provider admission independently verifies scraping_manage.
+      if (updates.status) {
+        const matches = await pool.request().input('seller', sql.VarChar, sellerId)
+          .input('ids', sql.NVarChar(sql.MAX), JSON.stringify(ids))
+          .query('SELECT Id FROM Asins WHERE SellerId=@seller AND Id IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@ids))');
+        await queueCatalogChanges(req, sellerId, matches.recordset.map(row => row.Id));
       }
-    } catch (err) {
-      await transaction.rollback();
-      throw err;
     }
 
     res.json({ success: true, updatedCount: ids.length });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sellerSecurity.sendError(res, error);
   }
 };
 
@@ -2188,47 +1985,22 @@ exports.bulkUpdateAsins = async (req, res) => {
  */
 exports.recalculateLqs = async (req, res) => {
     try {
-        const { ids } = req.body;
+        const ids = req.body.ids;
         const pool = await getPool();
-        
-        let query = `
-            SELECT Id, Title, BulletPoints, ImagesUrls, HasAplus, Category, SellerId
-            FROM Asins
-        `;
-        
-        const request = pool.request();
-        
-        if (ids && Array.isArray(ids) && ids.length > 0) {
-            const idList = ids.map((id, i) => {
-                request.input(`id${i}`, sql.VarChar, id);
-                return `@id${i}`;
-            }).join(',');
-            query += ` WHERE Id IN (${idList})`;
-        } else {
-            // If no IDs provided, recalculate for all ASINs within user's scope
-            const roleName = req.user?.role?.name || req.user?.role;
-            const isGlobalUser = isGlobalUserRole(roleName);
-            
-            if (!isGlobalUser) {
-                const allowedSellerIds = req.user.assignedSellers.map(s => (s._id || s).toString());
-                if (allowedSellerIds.length === 0) {
-                    return res.json({ success: true, processedCount: 0 });
-                }
-                const sellerInClause = buildInClause(request, 'allowedSeller', allowedSellerIds);
-                query += ` WHERE SellerId IN (${sellerInClause})`;
-            }
-        }
-        
-        const result = await request.query(query);
-        const asins = result.recordset;
-        
-        let successCount = 0;
+        // Empty selection never grants whole-catalog mutation authority.
+        const selected = catalogAccess.idsOf(ids);
+        const successCount = await catalogAccess.withWrite(pool, sql, async tx => {
+        await catalogAccess.lockRows(tx, sql, req.user, selected);
+        const request = tx.request();
+        const list = buildInClause(request, 'recalc', selected);
+        const asins = (await request.query(`SELECT Id,Title,BulletPoints,Images,HasAplus,Category,SellerId,CurrentPrice,Rating,ReviewCount FROM Asins WHERE Id IN (${list})`)).recordset;
+        let processed = 0;
+
         
         // Process in small chunks to avoid long transactions
         for (const asin of asins) {
-            try {
-                const bulletPoints = tryParse(asin.BulletPoints, []);
-                const imageUrls = tryParse(asin.ImagesUrls, []);
+            const bulletPoints = tryParse(asin.BulletPoints, []);
+                const imageUrls = tryParse(asin.Images, []);
                 
                 // CDQ system disabled per user request, using standard LQS instead
                 const score = LQS.calculateLQS({
@@ -2246,7 +2018,7 @@ exports.recalculateLqs = async (req, res) => {
                 const grade = LQS.getGrade(score);
                 const issues = []; // Or populate from a standard issues generator if needed
                 
-                await pool.request()
+                await tx.request()
                     .input('id', sql.VarChar, asin.Id)
                     .input('lqsScore', sql.Decimal(5, 2), score)
                     .input('lqsGrade', sql.NVarChar(5), grade)
@@ -2269,16 +2041,14 @@ exports.recalculateLqs = async (req, res) => {
                         WHERE Id = @id
                     `);
                 
-                successCount++;
-            } catch (err) {
-                console.error(`Error recalculating LQS for ${asin.Id}:`, err.message);
-            }
+                processed++;
         }
-        
+        return processed;
+        });
         res.json({ success: true, processedCount: successCount });
     } catch (error) {
         console.error('Recalculate LQS Error:', error);
-        res.status(500).json({ error: error.message });
+        sellerSecurity.sendError(res, error);
     }
 };
 
@@ -2288,13 +2058,11 @@ exports.recalculateLqs = async (req, res) => {
 exports.bulkUpdateWeekHistory = async (req, res) => {
   try {
     const { updates } = req.body; // Array of { asinId, weekData }
-    if (!updates || !Array.isArray(updates)) return res.status(400).json({ error: 'Updates array required' });
+    if (!Array.isArray(updates) || !updates.length || updates.length > 500 || updates.some(u => !u?.weekData)) return res.status(400).json({ error: 'Updates array required' });
 
     const pool = await getPool();
-    const transaction = new sql.Transaction(pool);
-    await transaction.begin();
-
-    try {
+    await catalogAccess.withWrite(pool, sql, async transaction => {
+      await catalogAccess.lockRows(transaction, sql, req.user, updates.map(u => u.asinId));
       for (const update of updates) {
         const { asinId, weekData } = update;
         const weekDate = new Date(weekData.date || new Date());
@@ -2322,15 +2090,11 @@ exports.bulkUpdateWeekHistory = async (req, res) => {
             END
           `);
       }
-      await transaction.commit();
-    } catch (err) {
-      await transaction.rollback();
-      throw err;
-    }
+    });
 
     res.json({ success: true, updatedCount: updates.length });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    sellerSecurity.sendError(res, error);
   }
 };
 
@@ -2341,52 +2105,10 @@ exports.updateSellerAsinCount = updateSellerAsinCount;
  * Upload raw scraped ASIN data (Octoparse format)
  * Body: { sellerId, data: [rawText1, rawText2, ...] } OR multipart form
  */
-exports.uploadRawAsins = async (req, res) => {
-    try {
-        const { sellerId, data: rawDataArray } = req.body;
-        const userId = req.user.Id || req.user._id;
+exports.uploadRawAsins = async (_req, res) => res.status(410).json({
+    success: false, error: 'Legacy raw upload is retired. Use the seller catalog import or authorized Playwright synchronization.'
+});
 
-        if (!sellerId) {
-            return res.status(400).json({ error: 'sellerId is required' });
-        }
-
-        if (!Array.isArray(rawDataArray) || rawDataArray.length === 0) {
-            return res.status(400).json({ error: 'data array with raw scraped entries is required' });
-        }
-
-        const results = await AsinDataParser.bulkUpsertAsins(rawDataArray, sellerId);
-        const successCount = results.filter(r => r.success).length;
-        const errorCount = results.filter(r => !r.success).length;
-
-        // Update seller's scrape stats
-        const pool = await getPool();
-        await pool.request()
-            .input('sellerId', sql.VarChar, sellerId)
-            .input('count', sql.Int, successCount)
-            .query(`
-                UPDATE Sellers
-                SET ScrapeUsed = ScrapeUsed + @count,
-                    LastScrapedAt = dbo.GetEnvDate(),
-                    UpdatedAt = dbo.GetEnvDate()
-                WHERE Id = @sellerId
-            `);
-
-        res.json({
-            success: true,
-            message: `Processed ${rawDataArray.length} entries`,
-            stats: { total: rawDataArray.length, success: successCount, failed: errorCount },
-            results: results.slice(0, 10) // Return first 10 for debugging
-        });
-    } catch (error) {
-        console.error('Upload raw ASINs error:', error);
-        res.status(500).json({ error: error.message });
-    }
-};
-
-/**
- * POST /api/asins/parse-test
- * Test parsing without saving (for debugging)
- */
 exports.testParseRaw = async (req, res) => {
     try {
         const { rawData } = req.body;
@@ -2471,35 +2193,12 @@ exports.exportData = async (req, res) => {
     const request = pool.request();
 
     // Build WHERE clause
-    let whereClause = 'WHERE 1=1';
+    if (!Array.isArray(sellerIds) || (allSellers && sellerIds.length)) throw sellerSecurity.invalid('Select either all accessible sellers or specific sellers.');
+    let whereClause = 'WHERE 1=1' + catalogAccess.predicate(request, sql, req.user, {
+      seller: sellerIds.length ? sellerIds : undefined, marketplace: req.body.marketplace
+    });
 
-    // [1] User Scope / Permission check
-    if (!isGlobalUser) {
-      const allowedSellerIds = req.user.assignedSellers.map(s => (s._id || s.Id || s).toString());
-      if (allowedSellerIds.length === 0) {
-        return res.status(403).json({ success: false, error: 'No sellers assigned' });
-      }
-      
-      if (!allSellers && sellerIds.length > 0) {
-        const validIds = sellerIds.filter(id => allowedSellerIds.includes(id));
-        if (validIds.length === 0) {
-          const inClause = buildInClause(request, 'allowedSeller', allowedSellerIds);
-          whereClause += ` AND a.SellerId IN (${inClause})`;
-        } else {
-          const inClause = buildInClause(request, 'exportSeller', validIds);
-          whereClause += ` AND a.SellerId IN (${inClause})`;
-        }
-      } else {
-        const inClause = buildInClause(request, 'allowedSeller', allowedSellerIds);
-        whereClause += ` AND a.SellerId IN (${inClause})`;
-      }
-    } else {
-      // Admin/Global User
-      if (!allSellers && sellerIds.length > 0) {
-        const inClause = buildInClause(request, 'exportSeller', sellerIds);
-        whereClause += ` AND a.SellerId IN (${inClause})`;
-      }
-      
+    if (isGlobalUser) {
       // Manager filter (Global only)
       if (managerFilter === 'mine' && req.user) {
         const userSellers = await pool.request()
@@ -2772,7 +2471,7 @@ exports.exportData = async (req, res) => {
 
   } catch (error) {
     console.error('Export error:', error);
-    res.status(500).json({ success: false, error: error.message });
+    sellerSecurity.sendError(res, error);
   }
 };
 
@@ -3137,10 +2836,11 @@ exports.fullExport = async (req, res) => {
   try {
     const pool = await getPool();
     const { sellerId, status, limit: limitParam } = req.query;
-    const limit = Math.min(parseInt(limitParam) || 0, 200000);
+    const limit = limitParam === undefined ? 200000 : Number(limitParam);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200000) throw sellerSecurity.invalid('Invalid export limit.');
 
     const request = pool.request();
-    let whereClause = sellerSecurity.bindScope(request, sql, req.user, {}, 's') + ' AND a.AsinCode IS NOT NULL';
+    let whereClause = 'WHERE 1=1' + catalogAccess.predicate(request, sql, req.user, { seller: sellerId, marketplace: req.query.marketplace }) + ' AND a.AsinCode IS NOT NULL';
 
     if (sellerId) {
       explicitSeller(req.user, sellerId);
@@ -3278,21 +2978,11 @@ exports.getParentView = async (req, res) => {
     const pool = await getPool();
     const { search, sortBy = 'totalRevenue', sortOrder = 'desc', page = 1, limit = 50 } = req.query;
 
-    // RBAC
-    const roleName = req.user?.role?.Name || req.user?.role?.name || req.user?.role;
-    const isGlobalUser = ['admin', 'super_admin', 'developer', 'operational_manager'].includes(roleName);
-
     const request = pool.request();
-    let sellerFilter = '';
-
-    if (!isGlobalUser) {
-      const assignedIds = (req.user?.assignedSellers || []).map(s => (s._id || s).toString());
-      if (assignedIds.length === 0) {
-        return res.json({ success: true, data: [], total: 0 });
-      }
-      const ids = assignedIds;
-      sellerFilter = ` AND a.SellerId IN (${ids.map((id, i) => { request.input(`pv_s${i}`, sql.VarChar, id); return `@pv_s${i}`; }).join(',')})`;
-    }
+    const applyScope = request => catalogAccess.predicate(request, sql, req.user, {
+      seller: req.query.seller || req.query.sellerId, marketplace: req.query.marketplace
+    });
+    const sellerFilter = applyScope(request);
 
     // Parent ASIN catalog aggregation with GMS + ADS data (last 3 months)
     const parentQuery = `
@@ -3301,7 +2991,7 @@ exports.getParentView = async (req, res) => {
           a.ParentAsin as parentAsin,
           MAX(a.Title) as title,
           MAX(a.Brand) as brand,
-          MAX(a.SellerId) as sellerId,
+          a.SellerId as sellerId,
           MAX(s.Name) as sellerName,
           COUNT(DISTINCT a.AsinCode) as childCount,
           AVG(a.Rating) as avgRating,
@@ -3316,11 +3006,12 @@ exports.getParentView = async (req, res) => {
         LEFT JOIN Sellers s ON a.SellerId = s.Id
         WHERE a.ParentAsin IS NOT NULL AND a.ParentAsin <> '' ${sellerFilter}
           ${search ? `AND (a.ParentAsin LIKE @pv_search OR a.Title LIKE @pv_search OR a.Brand LIKE @pv_search)` : ''}
-        GROUP BY a.ParentAsin
+        GROUP BY a.SellerId, a.ParentAsin
       ),
       ParentGms AS (
         SELECT
           a.ParentAsin as parentAsin,
+          a.SellerId as sellerId,
           SUM(ISNULL(g.OrderedRevenue, 0)) as totalRevenue,
           SUM(ISNULL(g.OrderedUnits, 0)) as totalUnits,
           SUM(ISNULL(g.ShippedRevenue, 0)) as shippedRevenue,
@@ -3328,22 +3019,10 @@ exports.getParentView = async (req, res) => {
           SUM(ISNULL(g.CustomerReturns, 0)) as customerReturns,
           MAX(CASE WHEN g.OrderedRevenue > 0 THEN 1 ELSE 0 END) as hasGms
         FROM GmsDailyPerformance g
-        INNER JOIN Asins a ON g.Asin = a.AsinCode
+        INNER JOIN Asins a ON ${catalogAccess.ownedFact()}
         WHERE a.ParentAsin IS NOT NULL AND a.ParentAsin <> '' ${sellerFilter}
           ${search ? `AND (a.ParentAsin LIKE @pv_search OR a.Title LIKE @pv_search OR a.Brand LIKE @pv_search)` : ''}
-        GROUP BY a.ParentAsin
-      ),
-      ParentGmsMonthly AS (
-        SELECT
-          a.ParentAsin as parentAsin,
-          CONVERT(varchar(7), g.Date, 120) as monthKey,
-          SUM(ISNULL(g.OrderedRevenue, 0)) as revenue,
-          SUM(ISNULL(g.OrderedUnits, 0)) as units,
-          SUM(ISNULL(g.ShippedRevenue, 0)) as shipped
-        FROM GmsDailyPerformance g
-        INNER JOIN Asins a ON g.Asin = a.AsinCode
-        WHERE a.ParentAsin IS NOT NULL AND a.ParentAsin <> '' ${sellerFilter}
-        GROUP BY a.ParentAsin, CONVERT(varchar(7), g.Date, 120)
+        GROUP BY a.SellerId, a.ParentAsin
       )
       SELECT
         pc.*,
@@ -3355,7 +3034,7 @@ exports.getParentView = async (req, res) => {
         ISNULL(pg.hasGms, 0) as hasGms,
         pc.hasAds as hasAds
       FROM ParentCatalog pc
-      LEFT JOIN ParentGms pg ON pc.parentAsin = pg.parentAsin
+      LEFT JOIN ParentGms pg ON pc.parentAsin = pg.parentAsin AND pc.sellerId = pg.sellerId
     `;
 
     if (search) {
@@ -3367,56 +3046,20 @@ exports.getParentView = async (req, res) => {
     // Fetch monthly GMS breakdown — needs fresh request for param reuse
     const monthlyMap = {};
     const monthlyRequest = pool.request();
-    if (!isGlobalUser) {
-      const assignedIds = (req.user?.assignedSellers || []).map(s => (s._id || s).toString());
-      if (assignedIds.length > 0) {
-        assignedIds.forEach((id, i) => { monthlyRequest.input(`pv_ms${i}`, sql.VarChar, id); });
-        // Adjust monthly query to use new param names
-        const monthlyResult = await monthlyRequest.query(`
-          SELECT
-            a.ParentAsin as parentAsin,
-            CONVERT(varchar(7), g.Date, 120) as monthKey,
-            SUM(ISNULL(g.OrderedRevenue, 0)) as revenue,
-            SUM(ISNULL(g.OrderedUnits, 0)) as units,
-            SUM(ISNULL(g.ShippedRevenue, 0)) as shipped
-          FROM GmsDailyPerformance g
-          INNER JOIN Asins a ON g.Asin = a.AsinCode
-          WHERE a.ParentAsin IS NOT NULL AND a.ParentAsin <> ''
-            AND a.SellerId IN (${assignedIds.map((_, i) => `@pv_ms${i}`).join(',')})
-          GROUP BY a.ParentAsin, CONVERT(varchar(7), g.Date, 120)
-          ORDER BY a.ParentAsin, CONVERT(varchar(7), g.Date, 120)
-        `);
-        monthlyResult.recordset.forEach(r => {
-          if (!monthlyMap[r.parentAsin]) monthlyMap[r.parentAsin] = {};
-          monthlyMap[r.parentAsin][r.monthKey] = {
-            revenue: r.revenue || 0,
-            units: r.units || 0,
-            shipped: r.shipped || 0
-          };
-        });
-      }
-    } else {
-      const monthlyResult = await pool.request().query(`
-        SELECT
-          a.ParentAsin as parentAsin,
-          CONVERT(varchar(7), g.Date, 120) as monthKey,
-          SUM(ISNULL(g.OrderedRevenue, 0)) as revenue,
-          SUM(ISNULL(g.OrderedUnits, 0)) as units,
-          SUM(ISNULL(g.ShippedRevenue, 0)) as shipped
-        FROM GmsDailyPerformance g
-        INNER JOIN Asins a ON g.Asin = a.AsinCode
-        WHERE a.ParentAsin IS NOT NULL AND a.ParentAsin <> ''
-        GROUP BY a.ParentAsin, CONVERT(varchar(7), g.Date, 120)
-        ORDER BY a.ParentAsin, CONVERT(varchar(7), g.Date, 120)
-      `);
-      monthlyResult.recordset.forEach(r => {
-        if (!monthlyMap[r.parentAsin]) monthlyMap[r.parentAsin] = {};
-        monthlyMap[r.parentAsin][r.monthKey] = {
-          revenue: r.revenue || 0,
-          units: r.units || 0,
-          shipped: r.shipped || 0
-        };
-      });
+    const monthlyScope = applyScope(monthlyRequest);
+    const monthlyResult = await monthlyRequest.query(`
+      SELECT a.SellerId AS sellerId, a.ParentAsin AS parentAsin,
+        CONVERT(varchar(7), g.Date, 120) AS monthKey,
+        SUM(ISNULL(g.OrderedRevenue, 0)) AS revenue,
+        SUM(ISNULL(g.OrderedUnits, 0)) AS units,
+        SUM(ISNULL(g.ShippedRevenue, 0)) AS shipped
+      FROM GmsDailyPerformance g JOIN Asins a ON ${catalogAccess.ownedFact()}
+      WHERE a.ParentAsin IS NOT NULL AND a.ParentAsin <> '' ${monthlyScope}
+      GROUP BY a.SellerId, a.ParentAsin, CONVERT(varchar(7), g.Date, 120)
+    `);
+    for (const r of monthlyResult.recordset) {
+      const key = JSON.stringify([r.sellerId, r.parentAsin]);
+      (monthlyMap[key] ||= {})[r.monthKey] = { revenue: r.revenue, units: r.units, shipped: r.shipped };
     }
 
     let parents = result.recordset.map(r => ({
@@ -3428,7 +3071,7 @@ exports.getParentView = async (req, res) => {
       returnRatio: (r.totalUnits || 0) > 0 ? ((r.customerReturns || 0) / (r.totalUnits || 0) * 100).toFixed(2) : 0,
       hasGms: !!(r.hasGms),
       hasAds: !!(r.hasAds),
-      monthlyGms: monthlyMap[r.parentAsin] || {}
+      monthlyGms: monthlyMap[JSON.stringify([r.sellerId, r.parentAsin])] || {}
     }));
 
     // Sort
@@ -3458,7 +3101,7 @@ exports.getParentView = async (req, res) => {
     });
   } catch (error) {
     console.error('getParentView Error:', error);
-    res.status(500).json({ success: false, error: error.message });
+    sellerSecurity.sendError(res, error);
   }
 };
 
@@ -3471,8 +3114,9 @@ exports.getParentChildren = async (req, res) => {
     const pool = await getPool();
     const { parentAsin } = req.params;
 
-    const result = await pool.request()
-      .input('parentAsin', sql.NVarChar, parentAsin)
+    const request = pool.request().input('parentAsin', sql.NVarChar, parentAsin);
+    const scope = catalogAccess.predicate(request, sql, req.user, { seller: req.query.seller || req.query.sellerId, marketplace: req.query.marketplace, column: 'a.SellerId' });
+    const result = await request
       .query(`
         SELECT
           a.Id, a.AsinCode, a.Title, a.CurrentPrice, a.Mrp, a.BSR,
@@ -3482,14 +3126,14 @@ exports.getParentChildren = async (req, res) => {
           s.Name as sellerName
         FROM Asins a
         LEFT JOIN Sellers s ON a.SellerId = s.Id
-        WHERE a.ParentAsin = @parentAsin
+        WHERE a.ParentAsin = @parentAsin ${scope}
         ORDER BY a.CurrentPrice ASC
       `);
 
     res.json({ success: true, data: result.recordset });
   } catch (error) {
     console.error('getParentChildren Error:', error);
-    res.status(500).json({ success: false, error: error.message });
+    sellerSecurity.sendError(res, error);
   }
 };
 

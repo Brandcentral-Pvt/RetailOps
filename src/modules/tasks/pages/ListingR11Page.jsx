@@ -1,10 +1,11 @@
 import {TaskDetailEntry} from '../components/TaskDetailModal';
 import {useTaskDetail,useTaskDetailLock} from '../components/taskDetailContext';
-import React,{useCallback,useEffect,useState} from 'react';
+import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {Alert,Button,Checkbox,Empty,Input,Select,Spin,Tag,Typography} from 'antd';
 import {TaskTable as Table,TaskDrawer as Drawer,TaskCard as Card,TaskSellerSelect} from '../components/TaskWorkspaceUi';
-import {useSearchParams,useNavigate} from 'react-router-dom';
+import {Link,useSearchParams,useNavigate} from 'react-router-dom';
 import {useAuth} from '../../../contexts/AuthContext';
+import useSpecialistTasks from '../hooks/useSpecialistTasks';
 import {useWorkflowApi} from '../components/workflowApiContext';
 import './dfR9.css';
 const {TextArea}=Input;
@@ -69,14 +70,20 @@ function exportErrors(a){
 }
 function ManagerSetup({onOpen,denied}){
  const tasksApi=useWorkflowApi();
- const [versions,setVersions]=useState([]),[chosen,setChosen]=useState(''),[definition,setDefinition]=useState(null),[people,setPeople]=useState([]),[sellers,setSellers]=useState([]),[tasks,setTasks]=useState([]),[pinned,setPinned]=useState(null),[error,setError]=useState('');
+ const [versions,setVersions]=useState([]),[chosen,setChosen]=useState(''),[versionDetails,setVersionDetails]=useState(null),[people,setPeople]=useState([]),[sellers,setSellers]=useState([]),[tasks,setTasks]=useState([]),[error,setError]=useState('');
  const [policy,setPolicy]=useState({allowedFields:[],clearableFields:[],recheckMinutes:'',deadlineMinutes:'',maxRows:'',maxSourceAgeMinutes:'',fallbackQueue:''});
  const [assignment,setAssignment]=useState({assigneeId:'',sellerIds:[],dueAt:''});
  const set=(k,v)=>setPolicy(x=>({...x,[k]:v})),assignField=(k,v)=>setAssignment(x=>({...x,[k]:v}));
- const refresh=useCallback(async()=>{try{const [vs,ps,ss,ts]=await Promise.all([tasksApi.canonicalVersions({limit:100}),tasksApi.canonicalOptions({limit:100}),tasksApi.taskSellerSeed(),tasksApi.r11Tasks('management')]);setVersions((vs.data?.versions||[]).filter(x=>['LISTING_MANUAL','LISTING_BULK'].includes(x.profileKey)));setPeople(ps.data?.users||[]);const list=ss.data?.sellers||ss.data?.items||ss.data||[];setSellers(Array.isArray(list)?list.map(s=>({id:s.Id||s.id,name:s.Name||s.name})):[]);setTasks(ts.data?.tasks||[]);setError('');}catch(e){if([401,403].includes(e?.status))denied();else setError(e.message);}},[denied]);
+ const refresh=useCallback(()=>Promise.all([tasksApi.canonicalVersions({limit:100}),tasksApi.canonicalOptions({limit:100}),tasksApi.taskSellerSeed(),tasksApi.r11Tasks('management')]).then(([vs,ps,ss,ts])=>{setVersions((vs.data?.versions||[]).filter(x=>['LISTING_MANUAL','LISTING_BULK'].includes(x.profileKey)));setPeople(ps.data?.users||[]);const list=ss.data?.sellers||ss.data?.items||ss.data||[];setSellers(Array.isArray(list)?list.map(s=>({id:s.Id||s.id,name:s.Name||s.name})):[]);setTasks(ts.data?.tasks||[]);setError('');}).catch(e=>{if([401,403].includes(e?.status))denied();else setError(e.message);}),[tasksApi,denied]);
  useEffect(()=>{void refresh();},[refresh]);
  const v=versions.find(x=>x.id===chosen);
- useEffect(()=>{let alive=true;setDefinition(null);setPinned(null);if(v)Promise.all([tasksApi.canonicalVersion(v.templateId,v.id),v.status==='PUBLISHED'?tasksApi.r11Policy(v.id):Promise.resolve(null)]).then(([d,p])=>{if(alive){setDefinition(d.data?.definition);setPinned(p?.data?.config||null);setAssignment({assigneeId:'',sellerIds:[],dueAt:''});}}).catch(e=>{if(alive){if([401,403].includes(e?.status))denied();else setError(e.message);}});return()=>{alive=false;};},[v?.id,v?.status,denied]);
+ const versionKey=v?JSON.stringify([v.id,v.status,v.revision]):null;
+ const details=versionDetails?.key===versionKey?versionDetails:null,definition=details?.definition,pinned=details?.pinned;
+ const selectedTemplateId=v?.templateId,selectedVersionId=v?.id,selectedStatus=v?.status;
+ useEffect(()=>{let alive=true;
+  if(selectedVersionId)Promise.all([tasksApi.canonicalVersion(selectedTemplateId,selectedVersionId),selectedStatus==='PUBLISHED'?tasksApi.r11Policy(selectedVersionId):Promise.resolve(null)]).then(([d,p])=>{if(alive){setVersionDetails({key:versionKey,definition:d.data?.definition,pinned:p?.data?.config||null});setAssignment({assigneeId:'',sellerIds:[],dueAt:''});}}).catch(e=>{if(alive){if([401,403].includes(e?.status))denied();else setError(e.message);}});
+  return()=>{alive=false;};
+ },[tasksApi,versionKey,selectedTemplateId,selectedVersionId,selectedStatus,denied]);
  const cmd=useCommand(async r=>{if(r?.id)onOpen(r.id);await refresh();},denied);
  const publish=()=>cmd.run('publish',{expectedRevision:v.revision,processing:{...policy,recheckMinutes:Number(policy.recheckMinutes),deadlineMinutes:Number(policy.deadlineMinutes),maxRows:Number(policy.maxRows),maxSourceAgeMinutes:Number(policy.maxSourceAgeMinutes),schemaVersion:SCHEMA}},b=>tasksApi.r11Publish(chosen,b));
  const assign=()=>cmd.run('assign',{expectedRevision:0,versionId:chosen,assigneeId:assignment.assigneeId,reviewerId:definition.policy.review.reviewerId,sellerIds:assignment.sellerIds,dueAtUtc:iso(assignment.dueAt)},tasksApi.r11Assign);
@@ -89,11 +96,11 @@ function ManagerSetup({onOpen,denied}){
  <div className="r9-two">{[['recheckMinutes','First recheck (15 to 30 minutes)'],['deadlineMinutes','Verification deadline minutes'],['maxRows','Maximum rows (1 to 50)'],['maxSourceAgeMinutes','Before snapshot freshness minutes']].map(([k,label])=><Field key={k} label={label} type="number" value={policy[k]} onChange={x=>set(k,x)}/>)}<Field label="Reviewed escalation fallback queue" value={policy.fallbackQueue} onChange={x=>set('fallbackQueue',x)}/></div>
  <Button type="primary" disabled={!v.readiness?.policyComplete||!policy.allowedFields.length||!policy.fallbackQueue||!policy.recheckMinutes||!policy.deadlineMinutes||!policy.maxRows||!policy.maxSourceAgeMinutes} loading={cmd.busy} onClick={publish}>Publish reviewed listing policy</Button></div>}
  {v?.status==='PUBLISHED'&&pinned&&definition&&<div className="r9-stack"><Alert showIcon type="info" message={'Pinned fields: '+pinned.allowedFields.join(', ')} description={'First recheck: '+pinned.recheckMinutes+' minutes'}/>
- <label className="r9-field">Assigned brand manager<Select value={assignment.assigneeId||undefined} options={people.filter(x=>x.canExecute&&definition.policy.assignment.assigneeIds.includes(x.id)).map(x=>({value:x.id,label:x.name}))} onChange={x=>assignField('assigneeId',x)}/></label>
+ {definition.policy.assignment.strategy==='EXPLICIT'&&Array.isArray(definition.policy.assignment.assigneeIds)&&definition.policy.review.reviewerId?<> <label className="r9-field">Assigned brand manager<Select value={assignment.assigneeId||undefined} options={people.filter(x=>x.canExecute&&definition.policy.assignment.assigneeIds.includes(x.id)).map(x=>({value:x.id,label:x.name}))} onChange={x=>assignField('assigneeId',x)}/></label>
  <div>Independent reviewer: {people.find(x=>x.id===definition.policy.review.reviewerId)?.name||definition.policy.review.reviewerId}</div>
  <label className="r9-field">Assigned sellers<TaskSellerSelect onDenied={denied} aria-label="Assigned seller scope" mode="multiple" value={assignment.sellerIds} options={sellers.map(x=>({value:x.id,label:x.name}))} onChange={x=>assignField('sellerIds',x)}/></label>
  <Field label="Assignment due" type="datetime-local" value={assignment.dueAt} onChange={x=>assignField('dueAt',x)}/>
- <Button type="primary" loading={cmd.busy} disabled={!assignment.assigneeId||!assignment.sellerIds.length||!assignment.dueAt} onClick={assign}>Assign listing work</Button></div>}
+ <Button type="primary" loading={cmd.busy} disabled={!assignment.assigneeId||!assignment.sellerIds.length||!assignment.dueAt} onClick={assign}>Assign listing work</Button></>:<Alert showIcon type="info" message="Assign using the seller owner and current supervisor" description="Open this published template to create a task using its saved assignment policy. The employee and supervisor are resolved from the selected seller scope." action={<Link to={'/tasks/templates/'+encodeURIComponent(v.templateId)+'?version='+encodeURIComponent(v.id)}>Open published template</Link>}/>}</div>}
  {error&&<Alert type="error" message={error}/>}
  {cmd.error&&<Alert type="error" message={cmd.error}/>}</Card>
  <Card title="Existing listing assignments">{tasks.length?tasks.map(t=><Button key={t.id} block onClick={()=>onOpen(t.id)}>{t.title} | {display(t.status)}</Button>):<Empty description="No listing assignments"/>}</Card></div>;
@@ -227,9 +234,19 @@ function BatchCard({task,attempt:a,mode,readonly=false,superseded,onCorrect,onDo
 }
 function RawTaskBoard({id,mode,denied,onBack}){
  const tasksApi=useWorkflowApi();
- const [data,setData]=useState(null),[err,setErr]=useState(''),[editor,setEditor]=useState(null),[sealed,setSealed]=useState(null),[feedback,setFeedback]=useState('');
- const refresh=useCallback(async()=>{try{const r=await tasksApi.r11Task(id);setData(r.data);setErr('');if(mode==='review'&&['SUBMITTED','APPROVED'].includes(r.data.task.status)){const s=await tasksApi.r11Submission(id);setSealed(s.data);}else setSealed(null);}catch(e){if([401,403].includes(e?.status)){setData(null);setSealed(null);denied();}else setErr(e.message);}},[id,mode,denied]);
- useEffect(()=>{setData(null);setSealed(null);void refresh();},[refresh]);
+ const [result,setResult]=useState(null),[err,setErr]=useState(''),[editor,setEditor]=useState(null),[feedback,setFeedback]=useState('');
+ const identity=JSON.stringify([id,mode]),data=result?.key===identity?result.data:null,sealed=result?.key===identity?result.sealed:null;
+ const sequence=useRef(0);
+ const cancel=useCallback(()=>{sequence.current++;},[]);
+ const refresh=useCallback(()=>{
+  const n=++sequence.current;
+  return tasksApi.r11Task(id).then(async r=>{
+   const submission=mode==='review'&&['SUBMITTED','APPROVED'].includes(r.data.task.status)?await tasksApi.r11Submission(id):null;
+   if(n!==sequence.current)return;
+   setResult({key:identity,data:r.data,sealed:submission?.data||null});setErr('');
+  }).catch(e=>{if(n!==sequence.current)return;setResult(null);if([401,403].includes(e?.status))denied();else setErr(e.message);});
+ },[tasksApi,id,mode,identity,denied]);
+ useEffect(()=>{void refresh();return cancel;},[refresh,cancel]);
  const cmd=useCommand(async()=>{await refresh();},denied);
  if(!data)return err?<Alert type="error" message={err}/>:<Spin/>;
  const {task,config,portfolio,batches,disposition}=data;
@@ -259,13 +276,10 @@ export default function ListingR11Page(){
  const {user,hasPermission}=useAuth(),[params,setParams]=useSearchParams(),navigate=useNavigate();
  const mode=modes.includes(params.get('mode'))?params.get('mode'):'employee';
  const selected=params.get('task')||'';
- const [state,setState]=useState('loading'),[tasks,setTasks]=useState([]),[err,setErr]=useState(''),[page,setPage]=useState(1),[more,setMore]=useState(false);
+ const [page,setPage]=useState(1);
  const actorId=user?.Id||user?.id||user?._id;
- const denied=useCallback(()=>{setState('denied');setTasks([]);},[]);
- useEffect(()=>{let alive=true;if(actorId)tasksApi.r11Status().then(r=>{if(alive)setState(r.data?.enabled?'ready':'disabled');}).catch(e=>{if(alive){setState([401,403].includes(e?.status)?'denied':'error');setErr(e?.message);}});return()=>{alive=false;};},[actorId]);
  const allowed=mode==='employee'||(mode==='review'&&hasPermission('tasks_approve'))||(mode==='management'&&hasPermission('tasks_manage'));
- const refresh=useCallback(async()=>{if(state!=='ready'||mode==='management'||!allowed)return;try{const r=await tasksApi.r11Tasks(mode,page,25);setTasks(r.data?.tasks||[]);setMore(!!r.data?.pagination?.hasMore);setErr('');}catch(e){if([401,403].includes(e?.status))denied();else setErr(e?.message);}},[state,mode,allowed,page,denied]);
- useEffect(()=>{void refresh();},[refresh]);
+ const {state,tasks,err,more,refresh,denied}=useSpecialistTasks({api:tasksApi,phase:'r11',actorId,mode,allowed,page});
  const open=id=>setParams({mode,task:id});
  if(state==='loading')return <Spin/>;
  if(state==='disabled')return <Alert showIcon type="info" message="Listing optimization is not enabled" description="Migration 133 and reviewed listing field and source policies are required."/>;

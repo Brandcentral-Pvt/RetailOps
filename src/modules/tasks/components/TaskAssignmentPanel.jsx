@@ -13,18 +13,19 @@ export default function TaskAssignmentPanel({task,locked,onChanged,onDenied}){
  const lock=useRef(false),alive=useRef(true),generation=useRef(0),controller=useRef(null);
  useTaskDetailLock(busy||!!pending,'routing-command');
  useTaskDetailLock(!!reason.trim()&&!pending,'draft');
- const refresh=useCallback(async()=>{
-  const n=++generation.current;controller.current?.abort();const c=new AbortController();controller.current=c;setLoading(true);setError('');
-  try{
-   const [a,h]=await Promise.all([tasksApi.r25Options(task.id,{signal:c.signal}),tasksApi.r25History(task.id,{signal:c.signal})]);
+ const load=useCallback(()=>{
+  const n=++generation.current;controller.current?.abort();const c=new AbortController();controller.current=c;
+  return Promise.all([tasksApi.r25Options(task.id,{signal:c.signal}),tasksApi.r25History(task.id,{signal:c.signal})]).then(([a,h])=>{
    if(!alive.current||n!==generation.current||c.signal.aborted)return;
    if(a.data?.taskId!==task.id||!Array.isArray(a.data.routes)||!Array.isArray(h.data?.events))throw Error('Assignment details are unavailable.');
-   setOptions(a.data);setEvents(h.data.events);setWorker('');setReviewer('');
+   setOptions(a.data);setEvents(h.data.events);setError('');setWorker('');setReviewer('');
    if(!a.data.routes.length)setAction('CANCEL');
-  }catch(e){if(!alive.current||n!==generation.current||c.signal.aborted)return;setOptions(null);setEvents([]);if(denied(e))onDenied();else setError(e.message);}
-  finally{if(alive.current&&n===generation.current&&!c.signal.aborted)setLoading(false);}
+  }).catch(e=>{if(!alive.current||n!==generation.current||c.signal.aborted)return;setOptions(null);setEvents([]);if(denied(e))onDenied();else setError(e.message);})
+  .finally(()=>{if(alive.current&&n===generation.current&&!c.signal.aborted)setLoading(false);});
  },[task.id,onDenied]);
- useEffect(()=>{alive.current=true;void refresh();return()=>{alive.current=false;generation.current++;controller.current?.abort();};},[refresh,task.revision]);
+ const refresh=useCallback(()=>{setLoading(true);setError('');return load();},[load]);
+ const cancel=useCallback(()=>{alive.current=false;generation.current++;controller.current?.abort();},[]);
+ useEffect(()=>{alive.current=true;void load();return cancel;},[load,task.revision,cancel]);
  const current=options?.revision===task.revision?options:null,routes=current?.routes||[];
  const workers=[...new Map(routes.map(r=>[r.assigneeId,{value:r.assigneeId,label:r.assigneeName}])).values()];
  const reviewers=routes.filter(r=>r.assigneeId===worker).map(r=>({value:r.reviewerId,label:r.reviewerName}));
@@ -54,6 +55,6 @@ export default function TaskAssignmentPanel({task,locked,onChanged,onDenied}){
    <Space><Button danger={action==='CANCEL'} type="primary" disabled={!pending&&!ready} loading={busy} onClick={apply}>{pending?'Retry same command':action==='TRANSFER'?'Confirm reassignment':'Confirm cancellation'}</Button></Space>
   </div>:current?.reason&&<Alert type="info" showIcon message={current.reason}/>}
   {pending&&!current?.canCancel&&<Button type="primary" loading={busy} onClick={apply}>Retry same command</Button>}
-  {events.length>0&&<div className="r25-stack"><strong>Assignment history</strong>{events.map(e=><div key={e.revision} className="r25-event"><Space wrap><Tag>{e.action}</Tag><small>{taskStamp(e.createdAtUtc)}</small></Space><Typography.Text>{e.previousAssigneeId} → {e.assigneeId||'Cancelled'}{e.reviewerId?' / '+e.reviewerId:''}</Typography.Text><Typography.Text type="secondary">{e.reason}</Typography.Text></div>)}</div>}
+  {current&&events.length>0&&<div className="r25-stack"><strong>Assignment history</strong>{events.map(e=><div key={e.revision} className="r25-event"><Space wrap><Tag>{e.action}</Tag><small>{taskStamp(e.createdAtUtc)}</small></Space><Typography.Text>{e.previousAssigneeId} → {e.assigneeId||'Cancelled'}{e.reviewerId?' / '+e.reviewerId:''}</Typography.Text><Typography.Text type="secondary">{e.reason}</Typography.Text></div>)}</div>}
  </Card>;
 }
