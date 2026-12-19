@@ -67,13 +67,39 @@ async function insertVendorCode({ code, type, vendorName }, pool) {
   return id;
 }
 
-async function createVendorCode({ vendorCode, vendorName, codeType }, userId, pool) {
+async function createVendorCode({ vendorCode, vendorName, codeType, sellerId }, userId, pool) {
   const { code, type } = requireCodeAndType(vendorCode, codeType);
   const id = await insertVendorCode({ code, type, vendorName }, pool);
+
+  if (sellerId) {
+    const sellerResult = await pool.request()
+      .input('id', sql.VarChar(100), sellerId)
+      .query('SELECT PoCode, DfCode FROM dbo.Sellers WHERE Id = @id');
+    const seller = sellerResult.recordset[0];
+    if (seller) {
+      const currentPo = seller.PoCode || '';
+      const currentDf = seller.DfCode || '';
+      let newPo = currentPo, newDf = currentDf;
+      if (type === 'PO' && !currentPo.split(',').map(c => c.trim()).includes(code)) {
+        newPo = currentPo ? `${currentPo}, ${code}` : code;
+      }
+      if (type === 'DF' && !currentDf.split(',').map(c => c.trim()).includes(code)) {
+        newDf = currentDf ? `${currentDf}, ${code}` : code;
+      }
+      if (newPo !== currentPo || newDf !== currentDf) {
+        await pool.request()
+          .input('id', sql.VarChar(100), sellerId)
+          .input('poCode', sql.NVarChar(100), newPo)
+          .input('dfCode', sql.NVarChar(100), newDf)
+          .query('UPDATE dbo.Sellers SET PoCode = @poCode, DfCode = @dfCode, UpdatedAt = dbo.GetEnvDate() WHERE Id = @id');
+      }
+    }
+  }
+
   await SystemLogService.log({
     type: 'CREATE', entityType: 'VENDOR_CODE', entityId: id, user: userId,
     description: `Created vendor code: ${code} (${type})`,
-    metadata: { vendorCode: code, vendorName, codeType: type },
+    metadata: { vendorCode: code, vendorName, codeType: type, sellerId },
   });
   return getVendorCodeById(id, pool);
 }

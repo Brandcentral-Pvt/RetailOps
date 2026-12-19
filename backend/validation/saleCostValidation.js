@@ -83,6 +83,7 @@ const schemas = {
     vendorCode: Joi.string().trim().min(1).max(50).required(),
     vendorName: optionalText(255),
     codeType: codeType.required(),
+    sellerId: optionalText(100),
   }),
   vendorCodeUpdate: Joi.object({ vendorName: optionalText(255), isActive: Joi.boolean() }).min(1),
 

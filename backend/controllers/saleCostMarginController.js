@@ -123,6 +123,11 @@ exports.listSellerCodes = handle('listSellerCodes', async (req, res, pool) => {
   res.json({ success: true, data });
 });
 
+exports.listSellersWithCodes = handle('listSellersWithCodes', async (req, res, pool) => {
+  const data = await saleCostMarginService.listSellersWithCodes(pool);
+  res.json({ success: true, data });
+});
+
 exports.createMasterSku = handle('createMasterSku', async (req, res, pool) => {
   res.status(201).json({ success: true, data: await masterSkuService.createMasterSku(req.body, req.userId, pool) });
 });
@@ -161,7 +166,9 @@ exports.getVendorCodesByType = handle('getVendorCodesByType', async (req, res, p
 });
 
 exports.createVendorCode = handle('createVendorCode', async (req, res, pool) => {
-  res.status(201).json({ success: true, data: await vendorCodeService.createVendorCode(req.body, req.userId, pool) });
+  const { seller, ...body } = req.body;
+  const payload = seller ? { ...body, sellerId: seller } : body;
+  res.status(201).json({ success: true, data: await vendorCodeService.createVendorCode(payload, req.userId, pool) });
 });
 
 exports.bulkImportVendorCodes = handle('bulkImportVendorCodes', async (req, res, pool) => {

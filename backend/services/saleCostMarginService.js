@@ -357,6 +357,17 @@ async function listSellerCodes(pool) {
   return result.recordset;
 }
 
+async function listSellersWithCodes(pool) {
+  const result = await pool.request().query(`
+    SELECT Id AS id, Name AS name, SellerId AS sellerId, Marketplace AS marketplace,
+           PoCode AS poCode, DfCode AS dfCode, WarehouseCode AS warehouseCode, IsActive AS isActive
+    FROM dbo.Sellers
+    WHERE IsActive = 1
+    ORDER BY Name
+  `);
+  return result.recordset;
+}
+
 module.exports = {
   querySaleCostData,
   getSaleCostById,
@@ -368,4 +379,5 @@ module.exports = {
   getCompleteMappedView,
   getMasterSkuMapping,
   listSellerCodes,
+  listSellersWithCodes,
 };

@@ -3,7 +3,7 @@ import { Alert, Button, Form, Input, Modal, Popconfirm, Select, Space, Switch, T
 import { DeleteOutlined, EditOutlined, InboxOutlined, PlusOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons';
 import { useAuth } from '../../../contexts/AuthContext';
 import { useRemoteData } from '../hooks/useRemoteData';
-import { listSellerCodes } from '../services/saleCostMarginApi';
+import { listSellerCodes, listSellersWithCodes } from '../services/saleCostMarginApi';
 import { useVendorCodes } from '../hooks/useVendorCodes';
 import { PageHeader } from '../components/PageHeader';
 import { formatDateTime, textOrDash } from '../components/formatters';
@@ -12,35 +12,31 @@ import styles from './SaleCostMarginPages.module.css';
 
 const STATUS_OPTIONS = [{ label: 'Active', value: 'true' }, { label: 'Inactive', value: 'false' }];
 
-function parseSellerCodes(sellers) {
+function getSellerCodeOptions(seller) {
   const options = [];
-  if (!Array.isArray(sellers)) return options;
-  for (const s of sellers) {
-    if (!s.isActive) continue;
-    const sellerLabel = s.name || s.sellerId || 'Unknown';
-    if (s.poCode) {
-      const codes = String(s.poCode).split(',').map(c => c.trim()).filter(Boolean);
-      for (const code of codes) {
-        options.push({
-          value: `${code}|PO`,
-          label: `${sellerLabel} — PO: ${code}`,
-          vendorCode: code,
-          codeType: 'PO',
-          warehouseCode: s.warehouseCode || '',
-        });
-      }
+  if (!seller) return options;
+  if (seller.poCode) {
+    const codes = String(seller.poCode).split(',').map(c => c.trim()).filter(Boolean);
+    for (const code of codes) {
+      options.push({
+        value: `${code}|PO`,
+        label: `PO: ${code}`,
+        vendorCode: code,
+        codeType: 'PO',
+        warehouseCode: seller.warehouseCode || '',
+      });
     }
-    if (s.dfCode) {
-      const codes = String(s.dfCode).split(',').map(c => c.trim()).filter(Boolean);
-      for (const code of codes) {
-        options.push({
-          value: `${code}|DF`,
-          label: `${sellerLabel} — DF: ${code}`,
-          vendorCode: code,
-          codeType: 'DF',
-          warehouseCode: s.warehouseCode || '',
-        });
-      }
+  }
+  if (seller.dfCode) {
+    const codes = String(seller.dfCode).split(',').map(c => c.trim()).filter(Boolean);
+    for (const code of codes) {
+      options.push({
+        value: `${code}|DF`,
+        label: `DF: ${code}`,
+        vendorCode: code,
+        codeType: 'DF',
+        warehouseCode: seller.warehouseCode || '',
+      });
     }
   }
   return options;
@@ -128,18 +124,42 @@ function BulkImportModal({ open, onClose, onImport }) {
 }
 
 const loadSellerCodes = (_query, options) => listSellerCodes(options);
+const loadSellersWithCodes = (_query, options) => listSellersWithCodes(options);
 
 export function VendorCodesPage() {
   const { hasPermission } = useAuth();
   const canManage = hasPermission(PERMISSIONS.MANAGE_VENDOR_CODES);
+  const sellers = useRemoteData(loadSellersWithCodes, null);
   const sellerCodes = useRemoteData(loadSellerCodes, null);
   const list = useVendorCodes();
   const [form] = Form.useForm();
-  const [editing, setEditing] = useState(null); // null = closed, {} = new, record = edit
+  const [editing, setEditing] = useState(null);
   const [saving, setSaving] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [selectedSellerId, setSelectedSellerId] = useState(null);
 
-  const sellerCodeOptions = useMemo(() => parseSellerCodes(sellerCodes.data), [sellerCodes.data]);
+  const sellerOptions = useMemo(() => {
+    if (!Array.isArray(sellers.data)) return [];
+    return sellers.data.map(s => ({
+      value: s.id,
+      label: `${s.name} (${s.sellerId || 'No ID'})`,
+      ...s,
+    }));
+  }, [sellers.data]);
+
+  const selectedSeller = useMemo(() => {
+    return sellers.data?.find(s => s.id === selectedSellerId) || null;
+  }, [sellers.data, selectedSellerId]);
+
+  const sellerCodeOptions = useMemo(() => getSellerCodeOptions(selectedSeller), [selectedSeller]);
+
+  useEffect(() => {
+    if (!editing?.id) {
+      form.setFieldsValue({ vendorCode: '', codeType: '', warehouseCode: '' });
+      // Use a callback to avoid synchronous setState in effect
+      setTimeout(() => setSelectedSellerId(null), 0);
+    }
+  }, [editing, form]);
 
   useEffect(() => {
     if (!editing?.id && sellerCodeOptions.length > 0) {
@@ -149,8 +169,28 @@ export function VendorCodesPage() {
         codeType: first.codeType,
         warehouseCode: first.warehouseCode,
       });
+      if (selectedSeller) {
+        form.setFieldsValue({ vendorName: selectedSeller.name });
+      }
     }
-  }, [editing, sellerCodeOptions, form]);
+  }, [editing, sellerCodeOptions, form, selectedSeller]);
+
+  const onSellerChange = sellerId => {
+    setSelectedSellerId(sellerId);
+    form.setFieldsValue({ vendorCode: '', codeType: '', warehouseCode: '', vendorName: '' });
+    if (sellerCodeOptions.length > 0) {
+      const first = sellerCodeOptions[0];
+      form.setFieldsValue({
+        vendorCode: first.vendorCode,
+        codeType: first.codeType,
+        warehouseCode: first.warehouseCode,
+      });
+    }
+    const seller = sellers.data?.find(s => s.id === sellerId);
+    if (seller) {
+      form.setFieldsValue({ vendorName: seller.name });
+    }
+  };
 
   const onSellerCodeChange = value => {
     if (!value) return;
@@ -182,16 +222,16 @@ export function VendorCodesPage() {
   const remove = async record => {
     try {
       await list.remove(record.id);
-      message.success(`Vendor code ${record.vendorCode} (${record.codeType}) deleted`);
+      message.success(`Seller code ${record.vendorCode} (${record.codeType}) deleted`);
     } catch (error) {
       message.error(error.message);
     }
   };
 
   const columns = [
-    { title: 'Vendor Code', dataIndex: 'vendorCode', sorter: true, width: 160 },
+    { title: 'Seller Code', dataIndex: 'vendorCode', sorter: true, width: 160 },
     { title: 'Type', dataIndex: 'codeType', sorter: true, width: 90, render: value => <Tag color={CODE_TYPE_COLORS[value]}>{value}</Tag> },
-    { title: 'Vendor Name', dataIndex: 'vendorName', sorter: true, render: textOrDash },
+    { title: 'Seller Name', dataIndex: 'vendorName', sorter: true, render: textOrDash },
     { title: 'Status', dataIndex: 'isActive', sorter: true, width: 110, render: value => <Tag color={value ? 'success' : 'default'}>{value ? 'Active' : 'Inactive'}</Tag> },
     { title: 'Cost Records', dataIndex: 'costRecords', align: 'right', width: 130 },
     { title: 'Created', dataIndex: 'createdAt', sorter: true, width: 160, render: formatDateTime },
@@ -200,7 +240,7 @@ export function VendorCodesPage() {
       render: (_, record) => (
         <Space>
           <Tooltip title="Edit"><Button type="text" icon={<EditOutlined />} onClick={() => setEditing(record)} /></Tooltip>
-          <Popconfirm title={`Delete ${record.vendorCode} (${record.codeType})?`} description="A code with cost records cannot be deleted; deactivate it instead." okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => remove(record)}>
+          <Popconfirm title={`Delete ${record.vendorCode} (${record.codeType})?`} description="A seller code with cost records cannot be deleted; deactivate it instead." okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => remove(record)}>
             <Tooltip title="Delete"><Button type="text" danger icon={<DeleteOutlined />} /></Tooltip>
           </Popconfirm>
         </Space>
@@ -211,20 +251,20 @@ export function VendorCodesPage() {
   return (
     <div className={styles.pageContainer}>
       <PageHeader
-        title="Vendor Codes"
-        description="Register each Amazon vendor code as PO or DF. Cost uploads are checked against this list, and it decides whether a cost row is PO or DF."
+        title="Seller Codes"
+        description="Register each seller's PO/DF codes. Cost uploads are checked against this list, and it decides whether a cost row is PO or DF."
         error={list.error}
         actions={(
           <>
             <Button icon={<ReloadOutlined />} onClick={list.reload}>Refresh</Button>
             {canManage && <Button icon={<UploadOutlined />} onClick={() => setImportOpen(true)}>Import</Button>}
-            {canManage && <Button type="primary" icon={<PlusOutlined />} onClick={() => setEditing({})}>Add Vendor Code</Button>}
+            {canManage && <Button type="primary" icon={<PlusOutlined />} onClick={() => setEditing({})}>Add Seller Code</Button>}
           </>
         )}
       />
 
       <div className={styles.filterRow}>
-        <Input.Search allowClear placeholder="Search vendor code or name" className={styles.search} onSearch={value => list.setFilters({ search: value.trim() })} />
+        <Input.Search allowClear placeholder="Search seller code or name" className={styles.search} onSearch={value => list.setFilters({ search: value.trim() })} />
         <Select allowClear placeholder="PO or DF" className={styles.select} options={CODE_TYPE_OPTIONS} value={list.filters.codeType} onChange={codeType => list.setFilters({ codeType })} />
         <Select allowClear placeholder="Status" className={styles.select} options={STATUS_OPTIONS} value={list.filters.isActive} onChange={isActive => list.setFilters({ isActive })} />
       </div>
@@ -258,12 +298,12 @@ export function VendorCodesPage() {
         loading={list.loading}
         onChange={list.onTableChange}
         scroll={{ x: 900 }}
-        pagination={{ current: list.page, pageSize: list.pageSize, total: list.total, showSizeChanger: true, pageSizeOptions: PAGE_SIZE_OPTIONS, showTotal: total => `${total} vendor codes` }}
+        pagination={{ current: list.page, pageSize: list.pageSize, total: list.total, showSizeChanger: true, pageSizeOptions: PAGE_SIZE_OPTIONS, showTotal: total => `${total} seller codes` }}
       />
 
       <Modal
         open={editing !== null}
-        title={editing?.id ? `Edit ${editing.vendorCode} (${editing.codeType})` : 'Add vendor code'}
+        title={editing?.id ? 'Edit seller code ' + editing.vendorCode + ' (' + editing.codeType + ')' : 'Add seller code'}
         okText={editing?.id ? 'Save' : 'Create'}
         confirmLoading={saving}
         onOk={submit}
@@ -271,12 +311,21 @@ export function VendorCodesPage() {
         destroyOnHidden
       >
         <Form form={form} layout="vertical" preserve={false} initialValues={editing?.id ? editing : { isActive: true }}>
-          {sellerCodeOptions.length > 0 ? (
+          <Form.Item name="seller" label="Seller" rules={[{ required: true, message: 'Select a seller' }]} extra="Choose a seller from the database. Their PO/DF codes will be available below.">
+            <Select
+              showSearch
+              placeholder="Select seller"
+              options={sellerOptions.map(o => ({ label: o.label, value: o.value }))}
+              onChange={onSellerChange}
+              disabled={Boolean(editing?.id)}
+            />
+          </Form.Item>
+          {selectedSeller && sellerCodeOptions.length > 0 ? (
             <>
-              <Form.Item name="sellerCode" label="Seller code" rules={[{ required: true, message: 'Select a seller code' }]} extra="Choose from seller PO/DF codes. Vendor code and type will be set automatically.">
+              <Form.Item name="sellerCode" label="Seller code" rules={[{ required: true, message: 'Select a seller code' }]} extra="Choose from the selected seller's PO/DF codes. Seller code and type will be set automatically.">
                 <Select
                   showSearch
-                  placeholder="Select seller code (e.g. SELPO — PO)"
+                  placeholder="Select seller code (e.g. PO: SELPO)"
                   options={sellerCodeOptions.map(o => ({ label: o.label, value: o.value }))}
                   onChange={onSellerCodeChange}
                   disabled={Boolean(editing?.id)}
@@ -285,9 +334,18 @@ export function VendorCodesPage() {
               <Form.Item name="vendorCode" noStyle>{() => <Input type="hidden" />}</Form.Item>
               <Form.Item name="codeType" noStyle>{() => <Input type="hidden" />}</Form.Item>
             </>
+          ) : selectedSeller ? (
+            <>
+              <Form.Item name="vendorCode" label="Seller code" normalize={value => value?.toUpperCase()} rules={[{ required: true, whitespace: true, message: 'Enter the seller code' }, { max: 50 }]}>
+                <Input disabled={Boolean(editing?.id)} placeholder="e.g. KR8EV" />
+              </Form.Item>
+              <Form.Item name="codeType" label="Type" rules={[{ required: true, message: 'Choose PO or DF' }]} extra="Register the code once for PO and once for DF if it is used for both.">
+                <Select disabled={Boolean(editing?.id)} options={CODE_TYPE_OPTIONS} />
+              </Form.Item>
+            </>
           ) : (
             <>
-              <Form.Item name="vendorCode" label="Vendor code" normalize={value => value?.toUpperCase()} rules={[{ required: true, whitespace: true, message: 'Enter the vendor code' }, { max: 50 }]}>
+              <Form.Item name="vendorCode" label="Seller code" normalize={value => value?.toUpperCase()} rules={[{ required: true, whitespace: true, message: 'Enter the seller code' }, { max: 50 }]}>
                 <Input disabled={Boolean(editing?.id)} placeholder="e.g. KR8EV" />
               </Form.Item>
               <Form.Item name="codeType" label="Type" rules={[{ required: true, message: 'Choose PO or DF' }]} extra="Register the code once for PO and once for DF if it is used for both.">
@@ -295,7 +353,11 @@ export function VendorCodesPage() {
               </Form.Item>
             </>
           )}
-          <Form.Item name="vendorName" label="Vendor name"><Input maxLength={255} /></Form.Item>
+          {selectedSeller && (
+            <Form.Item name="vendorName" label="Seller name" valuePropName="value">
+              <Input disabled value={selectedSeller.name} style={{ backgroundColor: '#f5f5f5' }} />
+            </Form.Item>
+          )}
           <Form.Item name="warehouseCode" label="Warehouse code" rules={[{ max: 255 }]}>
             <Input placeholder="Optional, e.g. WH1" />
           </Form.Item>
