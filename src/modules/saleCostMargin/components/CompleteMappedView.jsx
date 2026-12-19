@@ -19,7 +19,7 @@ const vendorCost = (codeField, costField, dateField, color) => (_, record) => {
 };
 
 const COLUMNS = [
-  { title: 'Master SKU', dataIndex: 'masterSku', sorter: true, fixed: 'left', width: 190 },
+  { title: 'Master SKU', dataIndex: 'masterSku', sorter: true, width: 190 },
   { title: 'Product', dataIndex: 'productName', sorter: true, ellipsis: true, width: 240, render: textOrDash },
   { title: 'Brand', dataIndex: 'brand', sorter: true, width: 130, render: textOrDash },
   { title: 'ASIN', dataIndex: 'asinCode', sorter: true, width: 130, render: textOrDash },
@@ -51,13 +51,14 @@ export function CompleteMappedView({ brands = [], categories = [] }) {
         <Input.Search allowClear placeholder="Vendor code" className={styles.select} onSearch={value => list.setFilters({ vendorCode: value.trim() })} />
       </div>
       <Table
+        tableLayout="fixed"
         size="small"
         rowKey={record => `${record.masterSkuId}:${record.saleCostId || 'none'}`}
         columns={COLUMNS}
         dataSource={list.items}
         loading={list.loading}
         onChange={list.onTableChange}
-        scroll={{ x: 2000 }}
+        scroll={{ x: 1970 }}
         pagination={{ current: list.page, pageSize: list.pageSize, total: list.total, showSizeChanger: true, pageSizeOptions: PAGE_SIZE_OPTIONS, showTotal: total => `${total} rows` }}
       />
     </div>

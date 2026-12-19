@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Button, Descriptions, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Switch, Table, Tooltip, Typography, message } from 'antd';
 import { DeleteOutlined, DownloadOutlined, EditOutlined, EyeOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons';
 import { useAuth } from '../../../contexts/AuthContext';
@@ -91,6 +91,22 @@ export function SaleCostPage() {
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [detail, setDetail] = useState(null);
+  const tableShellRef = useRef(null);
+  const [tableWidth, setTableWidth] = useState(null);
+
+  useEffect(() => {
+    const node = tableShellRef.current;
+    if (!node) return undefined;
+    const measure = () => setTableWidth(Math.round(node.clientWidth));
+    measure();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    observer?.observe(node);
+    window.addEventListener('resize', measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, []);
 
   const showDetail = async record => {
     try {
@@ -134,9 +150,14 @@ export function SaleCostPage() {
     }
   };
 
+  // Keep product identity visible on wide screens. On narrow layouts release
+  // the pins so they do not consume the whole viewport, matching the GMS matrix.
+  const pinIdentity = tableWidth === null || tableWidth >= 680;
+  const pinnedCell = pinIdentity ? styles.pinnedCell : undefined;
+  const tableScrollX = Math.max(1690, tableWidth || 800);
   const columns = [
-    { title: 'Master SKU', dataIndex: 'masterSku', sorter: true, fixed: 'left', width: 190 },
-    { title: 'ASIN', dataIndex: 'asinCode', sorter: true, width: 130, render: textOrDash },
+    { title: 'Master SKU', dataIndex: 'masterSku', sorter: true, fixed: pinIdentity ? 'left' : undefined, className: pinnedCell, width: 190 },
+    { title: 'ASIN', dataIndex: 'asinCode', sorter: true, fixed: pinIdentity ? 'left' : undefined, className: pinnedCell, width: 130, render: textOrDash },
     { title: 'Product', dataIndex: 'productName', sorter: true, ellipsis: true, width: 240, render: textOrDash },
     { title: 'Seller', dataIndex: 'sellerName', sorter: true, width: 150, render: textOrDash },
     { title: 'MRP', dataIndex: 'mrpPrice', sorter: true, align: 'right', width: 110, render: money },
@@ -147,7 +168,7 @@ export function SaleCostPage() {
     { title: 'Final Sale Cost', dataIndex: 'finalSaleCost', sorter: true, align: 'right', width: 140, render: money },
     { title: 'Uploaded', dataIndex: 'createdAt', sorter: true, width: 150, render: formatDateTime },
     {
-      title: 'Actions', key: 'actions', fixed: 'right', width: 130,
+      title: 'Actions', key: 'actions', width: 130,
       render: (_, record) => (
         <Space>
           <Tooltip title="Details"><Button type="text" icon={<EyeOutlined />} onClick={() => showDetail(record)} /></Tooltip>
@@ -199,16 +220,19 @@ export function SaleCostPage() {
         </Tooltip>
       </div>
 
-      <Table
-        size="middle"
-        rowKey="id"
-        columns={columns}
-        dataSource={list.items}
-        loading={list.loading}
-        onChange={list.onTableChange}
-        scroll={{ x: 1900 }}
-        pagination={{ current: list.page, pageSize: list.pageSize, total: list.total, showSizeChanger: true, pageSizeOptions: PAGE_SIZE_OPTIONS, showTotal: total => `${total} records` }}
-      />
+      <div ref={tableShellRef} className={styles.tableShell}>
+        <Table
+          tableLayout="fixed"
+          size="middle"
+          rowKey="id"
+          columns={columns}
+          dataSource={list.items}
+          loading={list.loading}
+          onChange={list.onTableChange}
+          scroll={{ x: tableScrollX }}
+          pagination={{ current: list.page, pageSize: list.pageSize, total: list.total, showSizeChanger: true, pageSizeOptions: PAGE_SIZE_OPTIONS, showTotal: total => `${total} records` }}
+        />
+      </div>
 
       <UploadWizard
         open={uploadOpen}

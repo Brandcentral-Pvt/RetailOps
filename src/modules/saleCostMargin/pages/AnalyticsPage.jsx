@@ -28,7 +28,7 @@ const GROUP_COLUMNS = label => [
 ];
 
 const PROFITABILITY_COLUMNS = [
-  { title: 'Master SKU', dataIndex: 'masterSku', fixed: 'left', width: 190, sorter: textSort('masterSku') },
+  { title: 'Master SKU', dataIndex: 'masterSku', width: 190, sorter: textSort('masterSku') },
   { title: 'Product', dataIndex: 'productName', ellipsis: true, width: 240, render: textOrDash },
   { title: 'Brand', dataIndex: 'brand', width: 130, render: textOrDash, sorter: textSort('brand') },
   { title: 'Category', dataIndex: 'category', width: 140, render: textOrDash, sorter: textSort('category') },
@@ -48,7 +48,7 @@ const vendorCell = (codeField, color) => (value, record) => (value === null || v
   : <>{formatMoney(value, record.currency)} <Tag color={color}>{record[codeField]}</Tag></>);
 
 const COMPARISON_COLUMNS = [
-  { title: 'ASIN', dataIndex: 'asinCode', fixed: 'left', width: 140, sorter: textSort('asinCode') },
+  { title: 'ASIN', dataIndex: 'asinCode', width: 140, sorter: textSort('asinCode') },
   { title: 'Product', dataIndex: 'asinTitle', ellipsis: true, width: 300, render: textOrDash },
   { title: 'PO Cost', dataIndex: 'poCost', align: 'right', width: 190, render: vendorCell('poVendorCode', CODE_TYPE_COLORS.PO), sorter: numberSort('poCost') },
   { title: 'PO Effective', dataIndex: 'poEffectiveDate', width: 130, render: formatDate },
@@ -167,14 +167,14 @@ export function AnalyticsPage() {
             key: 'profitability',
             label: 'Master SKU profitability',
             children: (
-              <Table size="small" rowKey="masterSkuId" loading={analytics.loading} columns={PROFITABILITY_COLUMNS} dataSource={masterSkuProfitability} scroll={{ x: 2000 }} pagination={{ pageSize: 25, showSizeChanger: true, showTotal: total => `${total} Master SKUs` }} />
+              <Table tableLayout="fixed" size="small" rowKey="masterSkuId" loading={analytics.loading} columns={PROFITABILITY_COLUMNS} dataSource={masterSkuProfitability} scroll={{ x: 1980 }} pagination={{ pageSize: 25, showSizeChanger: true, showTotal: total => `${total} Master SKUs` }} />
             ),
           },
           {
             key: 'comparison',
             label: 'PO vs DF comparison',
             children: (
-              <Table size="small" rowKey="asinCode" loading={analytics.loading} columns={COMPARISON_COLUMNS} dataSource={poDfComparison} scroll={{ x: 1400 }} pagination={{ pageSize: 25, showSizeChanger: true, showTotal: total => `${total} ASINs` }} />
+              <Table tableLayout="fixed" size="small" rowKey="asinCode" loading={analytics.loading} columns={COMPARISON_COLUMNS} dataSource={poDfComparison} scroll={{ x: 1340 }} pagination={{ pageSize: 25, showSizeChanger: true, showTotal: total => `${total} ASINs` }} />
             ),
           },
           {
