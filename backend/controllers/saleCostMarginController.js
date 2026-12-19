@@ -123,6 +123,11 @@ exports.listSellerCodes = handle('listSellerCodes', async (req, res, pool) => {
   res.json({ success: true, data });
 });
 
+exports.listSellersWithCodes = handle('listSellersWithCodes', async (req, res, pool) => {
+  const data = await saleCostMarginService.listSellersWithCodes(pool);
+  res.json({ success: true, data });
+});
+
 exports.createMasterSku = handle('createMasterSku', async (req, res, pool) => {
   res.status(201).json({ success: true, data: await masterSkuService.createMasterSku(req.body, req.userId, pool) });
 });

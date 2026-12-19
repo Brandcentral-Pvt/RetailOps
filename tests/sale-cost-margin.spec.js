@@ -41,6 +41,7 @@ async function setup(page, { permissions = ALL } = {}) {
     if (api === '/master-skus/brands') return json({ success: true, data: ['Mahek'] });
     if (api === '/master-skus/categories') return json({ success: true, data: ['Apparel'] });
     if (api === '/seller-codes') return json({ success: true, data: state.sellerCodes });
+    if (api === '/sellers') return json({ success: true, data: state.sellerCodes });
     if (api === '/master-skus') return json(page1([{ id: 'm1', masterSku: 'SW.Mahek.Yellow.M', productName: 'Cotton Kurta Yellow M', brand: 'Mahek', category: 'Apparel', asinCount: 1, updatedAt: '2026-12-01T10:30:00.000Z' }]));
     if (api === '/master-skus/m1/mapping') return json({ success: true, data: state.mappingData });
     if (api === '/vendor-codes/by-type') return json({ success: true, data: { PO: [{ id: 'v1', vendorCode: 'TOTOX' }], DF: [{ id: 'v2', vendorCode: 'KR8EV' }] } });
@@ -182,8 +183,10 @@ test('a vendor code is registered with its PO/DF type', async ({ page }) => {
 
   await page.getByRole('button', { name: 'Add Vendor Code' }).click();
   const dialog = page.getByRole('dialog', { name: 'Add vendor code' });
+  await dialog.getByLabel('Seller').click();
+  await page.getByTitle('Codes Seller (SELLER-1)').click();
   await dialog.getByLabel('Seller code').click();
-  await page.getByTitle('Codes Seller — DF: SELDF').click();
+  await page.getByTitle('DF: SELDF').click();
   await dialog.getByLabel('Vendor name').fill('SELDF Vendor');
   await dialog.getByRole('button', { name: 'Create' }).click();
 

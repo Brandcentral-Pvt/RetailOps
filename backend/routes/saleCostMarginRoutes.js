@@ -24,6 +24,7 @@ router.get('/master-skus', requirePermission('sale_cost_margin_view'), validate(
 router.get('/master-skus/brands', requirePermission('sale_cost_margin_view'), controller.getMasterSkuBrands);
 router.get('/master-skus/categories', requirePermission('sale_cost_margin_view'), controller.getMasterSkuCategories);
 router.get('/seller-codes', requireAnyPermission(VIEW_ANY), controller.listSellerCodes);
+router.get('/sellers', requireAnyPermission(VIEW_ANY), controller.listSellersWithCodes);
 router.get('/master-skus/:id/mapping', requirePermission('sale_cost_margin_view'), validate('idParam', 'params'), controller.getMasterSkuMapping);
 router.get('/master-skus/:id', requirePermission('sale_cost_margin_view'), validate('idParam', 'params'), controller.getMasterSku);
 router.post('/master-skus', requirePermission('sale_cost_margin_manage_master_sku'), validate('masterSkuCreate'), controller.createMasterSku);

@@ -129,3 +129,4 @@ export const getPoDfAnalytics = (query, { signal } = {}) => request('/analytics/
 export const getCompleteMappedView = (query, { signal } = {}) => request('/mapped/complete-view', { query, signal });
 
 export const listSellerCodes = ({ signal } = {}) => request('/seller-codes', { signal });
+export const listSellersWithCodes = ({ signal } = {}) => request('/sellers', { signal });
