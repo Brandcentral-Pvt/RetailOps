@@ -313,11 +313,12 @@ async function getCompleteMappedView(filters = {}, pool) {
     LEFT JOIN ${PO_DF_LATEST_PER_ASIN} po ON po.AsinCode = allAsins.AsinCode AND po.CodeType = 'PO' AND po.rn = 1
     LEFT JOIN ${PO_DF_LATEST_PER_ASIN} df ON df.AsinCode = allAsins.AsinCode AND df.CodeType = 'DF' AND df.rn = 1`;
 
-  const count = await bind(pool.request()).query(`SELECT COUNT(*) AS total ${from} ${whereSql}`);
+  const count = await bind(pool.request()).query(`${ctes} SELECT COUNT(*) AS total ${from} ${whereSql}`);
   const data = await bind(pool.request())
     .input('offset', sql.Int, pg.offset)
     .input('limit', sql.Int, pg.limit)
     .query(`
+      ${ctes}
       SELECT
         ms.Id AS masterSkuId, ms.MasterSku AS masterSku, ms.ProductName AS productName,
         ms.Brand AS brand, ms.Category AS category, ms.Type AS type,
