@@ -166,7 +166,9 @@ exports.getVendorCodesByType = handle('getVendorCodesByType', async (req, res, p
 });
 
 exports.createVendorCode = handle('createVendorCode', async (req, res, pool) => {
-  res.status(201).json({ success: true, data: await vendorCodeService.createVendorCode(req.body, req.userId, pool) });
+  const { seller, ...body } = req.body;
+  const payload = seller ? { ...body, sellerId: seller } : body;
+  res.status(201).json({ success: true, data: await vendorCodeService.createVendorCode(payload, req.userId, pool) });
 });
 
 exports.bulkImportVendorCodes = handle('bulkImportVendorCodes', async (req, res, pool) => {
