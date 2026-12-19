@@ -50,6 +50,7 @@ export function PoDfCostPage() {
   const [importFile, setImportFile] = useState(null);
   const [previewData, setPreviewData] = useState(null);
   const [selectedBatchId, setSelectedBatchId] = useState('');
+  const [importCodeType, setImportCodeType] = useState('PO');
   const [importErrors, setImportErrors] = useState([]);
   const [asinDetailModalVisible, setAsinDetailModalVisible] = useState(false);
   const [selectedAsin, setSelectedAsin] = useState(null);
@@ -254,7 +255,7 @@ export function PoDfCostPage() {
     }
     try {
       const batchId = previewData.batchId || selectedBatchId;
-      await confirmImport(importFile, batchId);
+      await confirmImport(importFile, batchId, importCodeType);
       message.success('PO/DF Cost data imported successfully');
       setWizardVisible(false);
       setImportFile(null);
@@ -430,6 +431,9 @@ export function PoDfCostPage() {
           {wizardStep === 0 && (
             <div>
               <div className={styles.stepTitle}>Step 1: Upload File</div>
+              <label style={{ display: 'block', marginBottom: 12 }}>Cost type for this upload
+                <Select value={importCodeType} onChange={setImportCodeType} style={{ width: 180, marginLeft: 12 }} options={[{ value: 'PO', label: 'PO' }, { value: 'DF', label: 'DF' }]} />
+              </label>
               <div className={styles.importDropzone}>
                 <input
                   type="file"

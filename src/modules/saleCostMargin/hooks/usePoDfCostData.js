@@ -113,14 +113,12 @@ export function usePoDfCostData() {
     }
   }, []);
 
-  const confirmImport = useCallback(async (file, batchId) => {
+  const confirmImport = useCallback(async (file, batchId, codeType) => {
     setImporting(true);
     setError(null);
     setImportProgress(0);
     try {
-      const data = await importPoDfCostSheet(file, batchId, {
-        onProgress: (progress) => setImportProgress(progress),
-      });
+      const data = await importPoDfCostSheet(file, batchId, { codeType });
       await fetchPoDfCostData();
       await fetchBatches();
       setUploadPreview(null);

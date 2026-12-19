@@ -204,34 +204,31 @@ export async function deleteSaleCostData(id, { signal } = {}) {
 export async function previewSaleCostSheet(file, { signal, onProgress } = {}) {
   const form = new FormData();
   form.append('file', file);
-  const { res, payload } = await callForm('/sale-cost-margin/sale-cost/preview', form, { signal, onProgress });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to preview Sale Cost Sheet');
+  const { res, payload } = await callForm('/sale-cost-margin/upload/sale-cost/preview', form, { signal, onProgress });
+  if (!res.ok) throw new Error(payload?.message || payload?.error || 'Failed to preview Sale Cost Sheet');
   return payload;
 }
 
-export async function importSaleCostSheet(file, batchId, { signal, onProgress } = {}) {
-  const form = new FormData();
-  form.append('file', file);
-  form.append('batchId', batchId);
-  const { res, payload } = await callForm('/sale-cost-margin/sale-cost/import', form, { signal, onProgress });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to import Sale Cost Sheet');
+export async function importSaleCostSheet(_file, batchId, { signal } = {}) {
+  const { res, payload } = await call('/sale-cost-margin/upload/sale-cost/confirm', { method: 'POST', body: { batchId }, signal });
+  if (!res.ok) throw new Error(payload?.message || 'Failed to confirm Sale Cost import');
   return payload;
 }
 
 export async function getSaleCostUploadBatches(params = {}, { signal, readTimeoutMs } = {}) {
-  const { res, payload } = await call(withQuery('/sale-cost-margin/sale-cost/batches', params), { signal, readTimeoutMs });
+  const { res, payload } = await call(withQuery('/sale-cost-margin/upload/batches', { ...params, batchType: params.batchType || 'SALE_COST' }), { signal, readTimeoutMs });
   if (!res.ok) throw new Error(payload?.error || 'Failed to fetch upload batches');
   return payload;
 }
 
 export async function getMarginAnalysis(params = {}, { signal, readTimeoutMs } = {}) {
-  const { res, payload } = await call(withQuery('/sale-cost-margin/sale-cost/analysis/margin', params), { signal, readTimeoutMs });
+  const { res, payload } = await call(withQuery('/sale-cost-margin/analytics/margin-analysis', params), { signal, readTimeoutMs });
   if (!res.ok) throw new Error(payload?.error || 'Failed to fetch margin analysis');
   return payload;
 }
 
 export async function getMasterSkuProfitability(params = {}, { signal, readTimeoutMs } = {}) {
-  const { res, payload } = await call(withQuery('/sale-cost-margin/sale-cost/analysis/master-sku-profitability', params), { signal, readTimeoutMs });
+  const { res, payload } = await call(withQuery('/sale-cost-margin/analytics/master-sku-profitability', params), { signal, readTimeoutMs });
   if (!res.ok) throw new Error(payload?.error || 'Failed to fetch Master SKU profitability');
   return payload;
 }
@@ -259,22 +256,19 @@ export async function deletePoDfCostData(id, { signal } = {}) {
 export async function previewPoDfCostSheet(file, { signal, onProgress } = {}) {
   const form = new FormData();
   form.append('file', file);
-  const { res, payload } = await callForm('/sale-cost-margin/po-df-cost/preview', form, { signal, onProgress });
+  const { res, payload } = await callForm('/sale-cost-margin/upload/po-df-cost/preview', form, { signal, onProgress });
   if (!res.ok) throw new Error(payload?.error || 'Failed to preview PO/DF Cost Sheet');
   return payload;
 }
 
-export async function importPoDfCostSheet(file, batchId, { signal, onProgress } = {}) {
-  const form = new FormData();
-  form.append('file', file);
-  form.append('batchId', batchId);
-  const { res, payload } = await callForm('/sale-cost-margin/po-df-cost/import', form, { signal, onProgress });
-  if (!res.ok) throw new Error(payload?.error || 'Failed to import PO/DF Cost Sheet');
+export async function importPoDfCostSheet(_file, batchId, { signal, codeType } = {}) {
+  const { res, payload } = await call('/sale-cost-margin/upload/po-df-cost/confirm', { method: 'POST', body: { batchId, codeType }, signal });
+  if (!res.ok) throw new Error(payload?.message || 'Failed to confirm PO/DF import');
   return payload;
 }
 
 export async function getPoDfUploadBatches(params = {}, { signal, readTimeoutMs } = {}) {
-  const { res, payload } = await call(withQuery('/sale-cost-margin/po-df-cost/batches', params), { signal, readTimeoutMs });
+  const { res, payload } = await call(withQuery('/sale-cost-margin/upload/batches', { ...params, batchType: params.batchType || 'PO_DF_COST' }), { signal, readTimeoutMs });
   if (!res.ok) throw new Error(payload?.error || 'Failed to fetch PO/DF upload batches');
   return payload;
 }
@@ -286,7 +280,7 @@ export async function getPoDfForAsin(asinCode, { signal, readTimeoutMs } = {}) {
 }
 
 export async function getPoDfComparison(params = {}, { signal, readTimeoutMs } = {}) {
-  const { res, payload } = await call(withQuery('/sale-cost-margin/po-df-cost/analysis/comparison', params), { signal, readTimeoutMs });
+  const { res, payload } = await call(withQuery('/sale-cost-margin/analytics/po-df-comparison', params), { signal, readTimeoutMs });
   if (!res.ok) throw new Error(payload?.error || 'Failed to fetch PO/DF comparison');
   return payload;
 }

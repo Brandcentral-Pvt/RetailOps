@@ -52,8 +52,8 @@ async function querySaleCostData({
     request.input('dateFrom', sql.DateTime2, dateFrom);
   }
   if (dateTo) {
-    whereClause += ' AND sc.CreatedAt <= @dateTo';
-    request.input('dateTo', sql.DateTime2, dateTo);
+    whereClause += ' AND sc.CreatedAt < DATEADD(day, 1, @dateTo)';
+    request.input('dateTo', sql.Date, dateTo);
   }
 
   const allowedSort = ['CreatedAt', 'UpdatedAt', 'mrpPrice', 'channelPrice', 'finalSaleCost', 'saleMarginPct', 'finalPurchaseCost', 'purchaseMarginPct'];
@@ -130,11 +130,27 @@ async function updateSaleCost(id, updateData, pool) {
 
   const updateFields = [];
   const request = pool.request().input('id', sql.VarChar, id);
+  const numericFields = allowedFields.filter(field => field !== 'sellerName' && field !== 'sellerSku');
+  for (const field of numericFields) {
+    const value = updateData[field];
+    if (value === undefined || value === null) continue;
+    if (!Number.isFinite(Number(value))) throw new Error(`${field} must be numeric`);
+    if (!field.toLowerCase().includes('margin') && !field.toLowerCase().includes('pct') && Number(value) < 0) {
+      throw new Error(`${field} cannot be negative`);
+    }
+  }
 
   for (const field of allowedFields) {
     if (updateData[field] !== undefined) {
-      const sqlField = field.replace(/([A-Z])/g, '_$1').toUpperCase(); // camelCase to UPPER_SNAKE_CASE
-      updateFields.push(`${sqlField} = @${field}`);
+      const columnMap = {
+        sellerName: 'SellerName', sellerSku: 'SellerSku', mrpPrice: 'MrpPrice',
+        channelPrice: 'ChannelPrice', purchaseMarginPct: 'PurchaseMarginPct',
+        purchaseCost: 'PurchaseCost', purchaseTaxPct: 'PurchaseTaxPct',
+        purchaseTaxAmt: 'PurchaseTaxAmt', finalPurchaseCost: 'FinalPurchaseCost',
+        saleMarginPct: 'SaleMarginPct', saleCost: 'SaleCost', saleTaxPct: 'SaleTaxPct',
+        saleTaxAmt: 'SaleTaxAmt', finalSaleCost: 'FinalSaleCost'
+      };
+      updateFields.push(`${columnMap[field]} = @${field}`);
       if (field.includes('Price') || field.includes('Cost') || field.includes('Amt') || field.includes('Final')) {
         request.input(field, sql.Decimal(18,2), updateData[field]);
       } else if (field.includes('Margin') || field.includes('Tax') || field.includes('Pct')) {
@@ -200,8 +216,8 @@ async function getMarginAnalysis({
     request.input('dateFrom', sql.DateTime2, dateFrom);
   }
   if (dateTo) {
-    whereClause += ' AND sc.CreatedAt <= @dateTo';
-    request.input('dateTo', sql.DateTime2, dateTo);
+    whereClause += ' AND sc.CreatedAt < DATEADD(day, 1, @dateTo)';
+    request.input('dateTo', sql.Date, dateTo);
   }
 
   // Overall summary
@@ -321,8 +337,8 @@ async function getMasterSkuProfitability({
     request.input('dateFrom', sql.DateTime2, dateFrom);
   }
   if (dateTo) {
-    whereClause += ' AND sc.CreatedAt <= @dateTo';
-    request.input('dateTo', sql.DateTime2, dateTo);
+    whereClause += ' AND sc.CreatedAt < DATEADD(day, 1, @dateTo)';
+    request.input('dateTo', sql.Date, dateTo);
   }
 
   const result = await request.query(`
@@ -361,8 +377,14 @@ async function exportSaleCostData(filters, pool) {
   const request = pool.request();
 
   let whereClause = 'WHERE 1=1';
-  // Apply same filters as querySaleCostData
-  // ... (same filter logic)
+  if (filters.masterSku) { whereClause += ' AND ms.MasterSku LIKE @masterSku'; request.input('masterSku', sql.NVarChar, `%${filters.masterSku}%`); }
+  if (filters.asinCode) { whereClause += ' AND sc.AsinCode = @asinCode'; request.input('asinCode', sql.VarChar, filters.asinCode); }
+  if (filters.sellerName) { whereClause += ' AND sc.SellerName LIKE @sellerName'; request.input('sellerName', sql.NVarChar, `%${filters.sellerName}%`); }
+  if (filters.brand) { whereClause += ' AND ms.Brand = @brand'; request.input('brand', sql.NVarChar, filters.brand); }
+  if (filters.category) { whereClause += ' AND ms.Category = @category'; request.input('category', sql.NVarChar, filters.category); }
+  if (filters.batchId) { whereClause += ' AND sc.UploadBatchId = @batchId'; request.input('batchId', sql.VarChar, filters.batchId); }
+  if (filters.dateFrom) { whereClause += ' AND sc.CreatedAt >= @dateFrom'; request.input('dateFrom', sql.DateTime2, filters.dateFrom); }
+  if (filters.dateTo) { whereClause += ' AND sc.CreatedAt < DATEADD(day, 1, @dateTo)'; request.input('dateTo', sql.Date, filters.dateTo); }
 
   const result = await request.query(`
     SELECT

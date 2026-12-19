@@ -55,24 +55,30 @@ const PO_DF_COLUMN_MAP = {
 // Parse Excel file and return raw rows
 function parseExcelFile(filePath, sheetName = 0) {
   const workbook = XLSX.readFile(filePath);
-  const sheet = workbook.Sheets[typeof sheetName === 'number' ? workbook.SheetNames[sheetName] : sheetName];
-  return XLSX.utils.sheet_to_json(sheet, { defval: '' });
+  const resolvedName = typeof sheetName === 'number' ? workbook.SheetNames[sheetName] : sheetName;
+  const sheet = workbook.Sheets[resolvedName];
+  if (!sheet) throw new Error(`Worksheet not found: ${resolvedName}`);
+  return XLSX.utils.sheet_to_json(sheet, { defval: '', raw: false });
 }
 
 // Helper to find value in row by multiple possible keys
 function findValue(row, fields) {
   const keys = Object.keys(row);
-  const lowerFields = fields.map(f => f.toLowerCase());
-  const key = keys.find(k => lowerFields.includes(k.toLowerCase()));
+  const normalize = value => String(value).trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+  const normalizedFields = new Set(fields.map(normalize));
+  const key = keys.find(k => normalizedFields.has(normalize(k)));
   return key ? (row[key] ?? '').toString().trim() : null;
 }
 
 // Parse number from various formats
 function parseNumber(val) {
   if (val === null || val === undefined || val === '') return null;
-  const cleaned = val.toString().replace(/[^0-9.-]/g, '');
-  const parsed = parseFloat(cleaned);
-  return isNaN(parsed) ? null : parsed;
+  const text = String(val).trim();
+  if (!text) return null;
+  const normalized = text.replace(/[₹$€£,\s]/g, '').replace(/%$/, '');
+  if (!/^-?(?:\d+\.?\d*|\.\d+)$/.test(normalized)) return NaN;
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) ? parsed : NaN;
 }
 
 // Parse integer
@@ -92,7 +98,8 @@ function parseDateDDMMYYYY(val) {
   const month = parseInt(match[2], 10) - 1;
   const year = parseInt(match[3], 10);
   const date = new Date(year, month, day);
-  return isNaN(date.getTime()) ? null : date;
+  if (isNaN(date.getTime()) || date.getFullYear() !== year || date.getMonth() !== month || date.getDate() !== day) return null;
+  return date;
 }
 
 // Create upload batch record
@@ -151,6 +158,17 @@ async function updateUploadBatch(batchId, updates, pool) {
   }
 }
 
+async function claimPreviewBatch(batchId, batchType, userId, pool) {
+  const result = await pool.request()
+    .input('id', sql.VarChar, batchId)
+    .input('batchType', sql.NVarChar, batchType)
+    .input('userId', sql.VarChar, userId)
+    .query(`UPDATE SaleCostUploadBatches SET Status = 'PROCESSING'
+      WHERE Id = @id AND BatchType = @batchType AND Status = 'PREVIEW'
+      AND (UploadedBy IS NULL OR UploadedBy = @userId)`);
+  if (!result.rowsAffected?.[0]) throw new Error('Preview batch is unavailable, already confirmed, or not owned by this user');
+}
+
 // Get upload batch
 async function getUploadBatch(batchId, pool) {
   const result = await pool.request()
@@ -165,8 +183,8 @@ async function getUploadBatch(batchId, pool) {
 async function previewSaleCostSheet(filePath, userId, pool) {
   const rawRows = parseExcelFile(filePath);
 
-  // Skip header row (row 0 has column names)
-  const dataRows = rawRows.slice(1);
+  // sheet_to_json already consumes the first row as column headers.
+  const dataRows = rawRows;
 
   const batchId = await createUploadBatch({
     batchType: 'SALE_COST',
@@ -187,6 +205,11 @@ async function previewSaleCostSheet(filePath, userId, pool) {
       const masterSku = findValue(row, ['Master SKU', 'masterSku', 'MasterSku']);
       if (!masterSku) {
         errors.push({ row: rowNum, field: 'masterSku', message: 'Master SKU is required' });
+        continue;
+      }
+      const productName = findValue(row, ['Item Name', 'productName', 'ItemName']);
+      if (!productName) {
+        errors.push({ row: rowNum, field: 'productName', message: 'Item Name is required' });
         continue;
       }
 
@@ -211,7 +234,7 @@ async function previewSaleCostSheet(filePath, userId, pool) {
       const parsedRow = {
         rowNumber: rowNum,
         sellerName: findValue(row, ['Seller Name', 'sellerName', 'SellerName']),
-        productName: findValue(row, ['Item Name', 'productName', 'ItemName']),
+        productName,
         category: findValue(row, ['Category', 'category']),
         brand: findValue(row, ['Brand', 'brand']),
         type: findValue(row, ['Type', 'type']),
@@ -234,19 +257,29 @@ async function previewSaleCostSheet(filePath, userId, pool) {
       };
 
       // Verify calculations
+      let rowInvalid = !asinValid;
+      for (const field of ['mrpPrice', 'channelPrice', 'purchaseMarginPct', 'purchaseCost', 'purchaseTaxPct', 'purchaseTaxAmt', 'finalPurchaseCost', 'saleMarginPct', 'saleCost', 'saleTaxPct', 'saleTaxAmt', 'finalSaleCost']) {
+        if (Number.isNaN(parsedRow[field])) {
+          errors.push({ row: rowNum, field, message: 'Value must be a valid number' });
+          rowInvalid = true;
+        }
+      }
       if (parsedRow.purchaseCost !== null && parsedRow.purchaseTaxAmt !== null && parsedRow.finalPurchaseCost !== null) {
         const expected = (parsedRow.purchaseCost || 0) + (parsedRow.purchaseTaxAmt || 0);
         if (Math.abs(expected - parsedRow.finalPurchaseCost) > 0.01) {
           errors.push({ row: rowNum, field: 'finalPurchaseCost', message: `Calculation mismatch: Purchase Cost + Purchase Tax Amt (${expected}) != Final Purchase Cost (${parsedRow.finalPurchaseCost})` });
+          rowInvalid = true;
         }
       }
       if (parsedRow.saleCost !== null && parsedRow.saleTaxAmt !== null && parsedRow.finalSaleCost !== null) {
         const expected = (parsedRow.saleCost || 0) + (parsedRow.saleTaxAmt || 0);
         if (Math.abs(expected - parsedRow.finalSaleCost) > 0.01) {
           errors.push({ row: rowNum, field: 'finalSaleCost', message: `Calculation mismatch: Sale Cost + Sale Tax Amt (${expected}) != Final Sale Cost (${parsedRow.finalSaleCost})` });
+          rowInvalid = true;
         }
       }
 
+      if (rowInvalid) continue;
       validRows.push(parsedRow);
     } catch (e) {
       errors.push({ row: rowNum, field: 'general', message: e.message });
@@ -259,7 +292,7 @@ async function previewSaleCostSheet(filePath, userId, pool) {
     skippedRows: errors.length,
     errorRows: errors.length,
     errorDetails: errors,
-    previewData: { validRows: validRows.slice(0, 10), masterSkusToCreate: Array.from(masterSkusToCreate) }
+    previewData: { validRows, masterSkusToCreate: Array.from(masterSkusToCreate) }
   }, pool);
 
   return {
@@ -269,7 +302,8 @@ async function previewSaleCostSheet(filePath, userId, pool) {
     invalidRows: errors.length,
     errors: errors.slice(0, 50), // Limit error list
     sampleValidRows: validRows.slice(0, 10),
-    masterSkusToCreate: Array.from(masterSkusToCreate)
+    masterSkusToCreate: Array.from(masterSkusToCreate),
+    validRows
   };
 }
 
@@ -277,11 +311,19 @@ async function previewSaleCostSheet(filePath, userId, pool) {
  * PO/DF COST SHEET PREVIEW
  */
 async function previewPoDfCostSheet(filePath, userId, pool) {
-  // Amazon cost sheet has "Cost" sheet (index 1)
-  const rawRows = parseExcelFile(filePath, 'Cost');
-
-  // Rows 0-2 are headers/instructions, row 3 is column headers, data starts at row 4
-  const dataRows = rawRows.slice(4);
+  // Amazon workbooks often include introductory rows before the column header;
+  // CSV exports usually start directly with that header. Detect it rather than
+  // assuming a fixed row offset.
+  const workbook = XLSX.readFile(filePath);
+  const sheet = workbook.Sheets.Cost || workbook.Sheets[workbook.SheetNames[1]] || workbook.Sheets[workbook.SheetNames[0]];
+  if (!sheet) throw new Error('Cost worksheet not found');
+  const matrix = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', raw: false });
+  const headerIndex = matrix.findIndex(row => {
+    const headers = row.map(value => String(value).trim().toLowerCase());
+    return headers.includes('vendor') && headers.includes('asin') && headers.includes('cost');
+  });
+  if (headerIndex < 0) throw new Error('Could not find PO/DF column headers (Vendor, ASIN, Cost)');
+  const dataRows = XLSX.utils.sheet_to_json(sheet, { range: headerIndex, defval: '', raw: false });
 
   const batchId = await createUploadBatch({
     batchType: 'PO_DF_COST',
@@ -295,7 +337,7 @@ async function previewPoDfCostSheet(filePath, userId, pool) {
 
   for (let i = 0; i < dataRows.length; i++) {
     const row = dataRows[i];
-    const rowNum = i + 5; // Excel row number
+    const rowNum = headerIndex + i + 2; // Excel row number following detected header
 
     try {
       const vendorCode = findValue(row, ['Vendor', 'vendorCode', 'VendorCode']);
@@ -304,7 +346,8 @@ async function previewPoDfCostSheet(filePath, userId, pool) {
       const modelNumber = findValue(row, ['Model #', 'modelNumber', 'ModelNumber', 'Model']);
       const productDescription = findValue(row, ['Product Description', 'productDescription', 'ProductDescription', 'Description']);
       const replenishmentStatus = findValue(row, ['Replenishment Status', 'replenishmentStatus', 'ReplenishmentStatus', 'Status']);
-      const proposedEffectiveDate = parseDateDDMMYYYY(findValue(row, ['Proposed Effective Date (dd/MM/yyyy)', 'proposedEffectiveDate', 'ProposedEffectiveDate', 'EffectiveDate']));
+      const effectiveDateRaw = findValue(row, ['Proposed Effective Date (dd/MM/yyyy)', 'proposedEffectiveDate', 'ProposedEffectiveDate', 'EffectiveDate']);
+      const proposedEffectiveDate = parseDateDDMMYYYY(effectiveDateRaw);
       const currentCost = parseNumber(findValue(row, ['Current Cost', 'currentCost', 'CurrentCost']));
       const costPrice = parseNumber(findValue(row, ['Cost', 'costPrice', 'CostPrice']));
       const currentCostCurrency = findValue(row, ['Current Cost Currency', 'currentCostCurrency', 'CurrentCostCurrency']);
@@ -318,8 +361,21 @@ async function previewPoDfCostSheet(filePath, userId, pool) {
         errors.push({ row: rowNum, field: 'asinCode', message: 'ASIN is required' });
         continue;
       }
-      if (!costPrice && costPrice !== 0) {
-        errors.push({ row: rowNum, field: 'costPrice', message: 'Cost is required' });
+      if (costPrice === null || Number.isNaN(costPrice)) {
+        errors.push({ row: rowNum, field: 'costPrice', message: 'Cost is required and must be numeric' });
+        continue;
+      }
+      if (Number.isNaN(currentCost)) {
+        errors.push({ row: rowNum, field: 'currentCost', message: 'Current Cost must be numeric' });
+        continue;
+      }
+      if (effectiveDateRaw && !proposedEffectiveDate) {
+        errors.push({ row: rowNum, field: 'proposedEffectiveDate', message: 'Date must be a valid DD/MM/YYYY date' });
+        continue;
+      }
+      const invalidCurrency = [currentCostCurrency, costCurrency].some(currency => currency && !/^[A-Za-z]{3}$/.test(currency.trim()));
+      if (invalidCurrency) {
+        errors.push({ row: rowNum, field: 'currency', message: 'Currency must be a three-letter ISO code' });
         continue;
       }
 
@@ -346,8 +402,8 @@ async function previewPoDfCostSheet(filePath, userId, pool) {
         proposedEffectiveDate,
         currentCost,
         costPrice,
-        currentCostCurrency,
-        costCurrency
+        currentCostCurrency: currentCostCurrency?.toUpperCase() || null,
+        costCurrency: costCurrency?.toUpperCase() || null
       });
     } catch (e) {
       errors.push({ row: rowNum, field: 'general', message: e.message });
@@ -360,7 +416,7 @@ async function previewPoDfCostSheet(filePath, userId, pool) {
     skippedRows: errors.length,
     errorRows: errors.length,
     errorDetails: errors,
-    previewData: { validRows: validRows.slice(0, 10) }
+    previewData: { validRows }
   }, pool);
 
   return {
@@ -369,7 +425,8 @@ async function previewPoDfCostSheet(filePath, userId, pool) {
     validRows: validRows.length,
     invalidRows: errors.length,
     errors: errors.slice(0, 50),
-    sampleValidRows: validRows.slice(0, 10)
+    sampleValidRows: validRows.slice(0, 10),
+    validRows
   };
 }
 
@@ -379,55 +436,30 @@ async function previewPoDfCostSheet(filePath, userId, pool) {
  * This is for the accounting panel sheet which doesn't have PO/DF distinction
  */
 async function confirmSaleCostImport(batchId, userId, pool) {
-  const batch = await getUploadBatch(batchId, pool);
-  if (!batch) throw new Error('Batch not found');
-  if (batch.Status !== 'PREVIEW') throw new Error('Batch is not in preview state');
-
-  await updateUploadBatch(batchId, { status: 'PROCESSING' }, pool);
-
-  // Re-parse the file (in production, we'd store parsed data in batch)
-  // For now, we'll re-parse - in production, store previewData
-  const rawRows = parseExcelFile(batch.FileName); // This won't work - need to store file or parsed data
-  // TODO: Store parsed data in batch.PreviewData or temp table
-
-  // For now, return the structure - actual implementation would use stored preview data
-  return {
-    success: true,
-    batchId,
-    message: 'Implementation requires storing parsed preview data'
-  };
+  return importSaleCostFromFile(null, userId, pool, batchId);
 }
 
-/**
- * CONFIRM PO/DF COST IMPORT
- * Requires specifying codeType (PO or DF) for the entire upload or per vendor
- */
 async function confirmPoDfCostImport(batchId, codeType, userId, pool) {
-  const batch = await getUploadBatch(batchId, pool);
-  if (!batch) throw new Error('Batch not found');
-  if (batch.Status !== 'PREVIEW') throw new Error('Batch is not in preview state');
-
-  if (!['PO', 'DF'].includes(codeType.toUpperCase())) {
-    throw new Error('codeType must be PO or DF');
-  }
-
-  await updateUploadBatch(batchId, { status: 'PROCESSING' }, pool);
-
-  // In production, use stored preview data
-  // For now, return structure
-  return {
-    success: true,
-    batchId,
-    codeType: codeType.toUpperCase(),
-    message: 'Implementation requires storing parsed preview data'
-  };
+  return importPoDfCostFromFile(null, codeType, userId, pool, batchId);
 }
 
 /**
  * Full import with file re-processing (for when we don't store preview data)
  */
-async function importSaleCostFromFile(filePath, userId, pool) {
-  const preview = await previewSaleCostSheet(filePath, userId, pool);
+async function importSaleCostFromFile(filePath, userId, pool, existingBatchId = null) {
+  let preview;
+  let batch;
+  if (existingBatchId) {
+    batch = await getUploadBatch(existingBatchId, pool);
+    if (!batch || batch.BatchType !== 'SALE_COST') throw new Error('Sale cost preview batch not found');
+    if (batch.UploadedBy && batch.UploadedBy !== userId) throw new Error('You cannot confirm another user’s upload');
+    if (batch.Status !== 'PREVIEW') throw new Error('Batch is not in preview state');
+    const staged = JSON.parse(batch.PreviewData || '{}');
+    preview = { batchId: batch.Id, validRows: staged.validRows || [], invalidRows: batch.ErrorRows || 0, errors: JSON.parse(batch.ErrorDetails || '[]') };
+  } else {
+    preview = await previewSaleCostSheet(filePath, userId, pool);
+    batch = await getUploadBatch(preview.batchId, pool);
+  }
   const batchId = preview.batchId;
 
   if (preview.validRows === 0) {
@@ -435,13 +467,15 @@ async function importSaleCostFromFile(filePath, userId, pool) {
     return { success: false, ...preview };
   }
 
+  await claimPreviewBatch(batchId, 'SALE_COST', userId, pool);
+
   // Process valid rows
   let created = 0;
   let updated = 0;
   let masterSkusCreated = 0;
   const errors = [];
 
-  for (const row of preview.sampleValidRows) { // In reality, process all validRows
+  for (const row of preview.validRows) {
     try {
       // Find or create Master SKU
       const productData = {
@@ -546,11 +580,11 @@ async function importSaleCostFromFile(filePath, userId, pool) {
   }
 
   await updateUploadBatch(batchId, {
-    status: errors.length > 0 ? 'PARTIAL' : 'COMPLETED',
+    status: errors.length > 0 || preview.invalidRows > 0 ? 'PARTIAL' : 'COMPLETED',
     processedRows: created + updated,
-    skippedRows: preview.invalidRows,
-    errorRows: errors.length,
-    errorDetails: errors,
+    skippedRows: preview.invalidRows + errors.length,
+    errorRows: preview.invalidRows + errors.length,
+    errorDetails: [...preview.errors, ...errors],
     completedAt: new Date()
   }, pool);
 
@@ -565,8 +599,20 @@ async function importSaleCostFromFile(filePath, userId, pool) {
   return { success: true, batchId, created, updated, masterSkusCreated, errors: errors.length };
 }
 
-async function importPoDfCostFromFile(filePath, codeType, userId, pool) {
-  const preview = await previewPoDfCostSheet(filePath, userId, pool);
+async function importPoDfCostFromFile(filePath, codeType, userId, pool, existingBatchId = null) {
+  let preview;
+  let batch;
+  if (existingBatchId) {
+    batch = await getUploadBatch(existingBatchId, pool);
+    if (!batch || batch.BatchType !== 'PO_DF_COST') throw new Error('PO/DF preview batch not found');
+    if (batch.UploadedBy && batch.UploadedBy !== userId) throw new Error('You cannot confirm another user’s upload');
+    if (batch.Status !== 'PREVIEW') throw new Error('Batch is not in preview state');
+    const staged = JSON.parse(batch.PreviewData || '{}');
+    preview = { batchId: batch.Id, validRows: staged.validRows || [], invalidRows: batch.ErrorRows || 0, errors: JSON.parse(batch.ErrorDetails || '[]') };
+  } else {
+    preview = await previewPoDfCostSheet(filePath, userId, pool);
+    batch = await getUploadBatch(preview.batchId, pool);
+  }
   const batchId = preview.batchId;
 
   if (preview.validRows === 0) {
@@ -574,25 +620,34 @@ async function importPoDfCostFromFile(filePath, codeType, userId, pool) {
     return { success: false, ...preview };
   }
 
-  const type = codeType.toUpperCase();
+  const type = String(codeType || '').toUpperCase();
+  if (type && !['PO', 'DF'].includes(type)) throw new Error('codeType must be PO or DF');
+  await claimPreviewBatch(batchId, 'PO_DF_COST', userId, pool);
   let created = 0;
   let updated = 0;
   const errors = [];
 
-  for (const row of preview.sampleValidRows) { // In reality, process all validRows
+  for (const row of preview.validRows) {
     try {
       // Validate vendor code for this type
-      const vendorValidation = await vendorCodeService.validateVendorCode(row.vendorCode, type, pool);
-      if (!vendorValidation.valid) {
-        errors.push({ row: row.rowNumber, error: vendorValidation.error });
-        continue;
+      let rowType = type;
+      if (!rowType) {
+        const po = await vendorCodeService.validateVendorCode(row.vendorCode, 'PO', pool);
+        const df = await vendorCodeService.validateVendorCode(row.vendorCode, 'DF', pool);
+        if (po.valid === df.valid) {
+          errors.push({ row: row.rowNumber, error: po.valid ? 'Vendor code is registered for both PO and DF; choose a code type' : 'Vendor code not registered for PO/DF' });
+          continue;
+        }
+        rowType = po.valid ? 'PO' : 'DF';
       }
+      const vendorValidation = await vendorCodeService.validateVendorCode(row.vendorCode, rowType, pool);
+      if (!vendorValidation.valid) { errors.push({ row: row.rowNumber, error: vendorValidation.error }); continue; }
 
       // Upsert PoDfCostData (unique: VendorCodeId + AsinCode + CodeType + UploadBatchId)
       const existing = await pool.request()
         .input('vendorCodeId', sql.VarChar, vendorValidation.vendor.Id)
         .input('asinCode', sql.VarChar, row.asinCode)
-        .input('codeType', sql.NVarChar, type)
+        .input('codeType', sql.NVarChar, rowType)
         .input('batchId', sql.VarChar, batchId)
         .query('SELECT Id FROM PoDfCostData WHERE VendorCodeId = @vendorCodeId AND AsinCode = @asinCode AND CodeType = @codeType AND UploadBatchId = @batchId');
 
@@ -637,7 +692,7 @@ async function importPoDfCostFromFile(filePath, codeType, userId, pool) {
           .input('costPrice', sql.Decimal(18,4), row.costPrice)
           .input('currentCostCurrency', sql.Char(3), row.currentCostCurrency)
           .input('costCurrency', sql.Char(3), row.costCurrency)
-          .input('codeType', sql.NVarChar, type)
+          .input('codeType', sql.NVarChar, rowType)
           .input('batchId', sql.VarChar, batchId)
           .input('sourceFileName', sql.NVarChar, batch.FileName)
           .input('sourceRowNumber', sql.Int, row.rowNumber)
@@ -662,11 +717,11 @@ async function importPoDfCostFromFile(filePath, codeType, userId, pool) {
   }
 
   await updateUploadBatch(batchId, {
-    status: errors.length > 0 ? 'PARTIAL' : 'COMPLETED',
+    status: errors.length > 0 || preview.invalidRows > 0 ? 'PARTIAL' : 'COMPLETED',
     processedRows: created + updated,
-    skippedRows: preview.invalidRows,
-    errorRows: errors.length,
-    errorDetails: errors,
+    skippedRows: preview.invalidRows + errors.length,
+    errorRows: preview.invalidRows + errors.length,
+    errorDetails: [...preview.errors, ...errors],
     completedAt: new Date()
   }, pool);
 

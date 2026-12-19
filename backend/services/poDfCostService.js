@@ -385,7 +385,13 @@ async function exportPoDfCostData(filters, pool) {
   const request = pool.request();
 
   let whereClause = 'WHERE 1=1';
-  // Apply filters similar to queryPoDfCostData
+  if (filters.asinCode) { whereClause += ' AND p.AsinCode = @asinCode'; request.input('asinCode', sql.VarChar, filters.asinCode); }
+  if (filters.vendorCode) { whereClause += ' AND vc.VendorCode = @vendorCode'; request.input('vendorCode', sql.NVarChar, filters.vendorCode.toUpperCase()); }
+  if (filters.codeType) { whereClause += ' AND p.CodeType = @codeType'; request.input('codeType', sql.NVarChar, filters.codeType.toUpperCase()); }
+  if (filters.replenishmentStatus) { whereClause += ' AND p.ReplenishmentStatus = @replenishmentStatus'; request.input('replenishmentStatus', sql.NVarChar, filters.replenishmentStatus); }
+  if (filters.batchId) { whereClause += ' AND p.UploadBatchId = @batchId'; request.input('batchId', sql.VarChar, filters.batchId); }
+  if (filters.dateFrom) { whereClause += ' AND p.ProposedEffectiveDate >= @dateFrom'; request.input('dateFrom', sql.Date, filters.dateFrom); }
+  if (filters.dateTo) { whereClause += ' AND p.ProposedEffectiveDate <= @dateTo'; request.input('dateTo', sql.Date, filters.dateTo); }
 
   const result = await request.query(`
     SELECT

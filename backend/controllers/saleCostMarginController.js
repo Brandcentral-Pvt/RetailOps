@@ -12,6 +12,7 @@ const SystemLogService = require('../services/SystemLogService');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const XLSX = require('xlsx');
 const { randomUUID } = require('crypto');
 
 // Multer configuration for file uploads
@@ -51,6 +52,8 @@ const receiveFile = (req, res, next) => {
     next();
   });
 };
+
+exports.receiveFile = receiveFile;
 
 /**
  * ========== MASTER SKU ENDPOINTS ==========
@@ -350,11 +353,25 @@ exports.previewSaleCostUpload = async (req, res) => {
     // Clean up temp file
     if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
 
-    res.json({ success: true, ...preview });
+    const { validRows: _stagedRows, ...publicPreview } = preview;
+    res.json({ success: true, ...publicPreview });
   } catch (error) {
     if (req.file?.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
     console.error('[SaleCostMargin] previewSaleCostUpload error:', error);
     res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// Confirm a staged sale-cost preview without re-uploading the source file.
+exports.confirmSaleCostUpload = async (req, res) => {
+  try {
+    const { batchId } = req.body || {};
+    if (!batchId) return res.status(400).json({ success: false, message: 'batchId is required' });
+    const pool = await getPool();
+    const result = await saleCostImportService.confirmSaleCostImport(batchId, req.userId, pool);
+    res.json(result);
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
   }
 };
 
@@ -415,10 +432,14 @@ exports.getMasterSkuProfitability = async (req, res) => {
 exports.exportSaleCostData = async (req, res) => {
   try {
     const pool = await getPool();
-    const filters = req.body;
-
+    const filters = req.query || {};
     const data = await saleCostMarginService.exportSaleCostData(filters, pool);
-    res.json({ success: true, data });
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(data), 'Sale Cost');
+    const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', 'attachment; filename="sale-cost-export.xlsx"');
+    res.send(buffer);
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -515,11 +536,27 @@ exports.previewPoDfCostUpload = async (req, res) => {
     // Clean up temp file
     if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
 
-    res.json({ success: true, ...preview });
+    const { validRows: _stagedRows, ...publicPreview } = preview;
+    res.json({ success: true, ...publicPreview });
   } catch (error) {
     if (req.file?.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
     console.error('[SaleCostMargin] previewPoDfCostUpload error:', error);
     res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// Confirm a staged PO/DF preview.
+exports.confirmPoDfCostUpload = async (req, res) => {
+  try {
+    const { batchId, codeType } = req.body || {};
+    if (!batchId || !['PO', 'DF'].includes(String(codeType || '').toUpperCase())) {
+      return res.status(400).json({ success: false, message: 'batchId and codeType (PO or DF) are required' });
+    }
+    const pool = await getPool();
+    const result = await saleCostImportService.confirmPoDfCostImport(batchId, codeType, req.userId, pool);
+    res.json(result);
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
   }
 };
 
@@ -591,10 +628,14 @@ exports.getPoDfAnalytics = async (req, res) => {
 exports.exportPoDfCostData = async (req, res) => {
   try {
     const pool = await getPool();
-    const filters = req.body;
-
+    const filters = req.query || {};
     const data = await poDfCostService.exportPoDfCostData(filters, pool);
-    res.json({ success: true, data });
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(data), 'PO DF Cost');
+    const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', 'attachment; filename="po-df-cost-export.xlsx"');
+    res.send(buffer);
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -688,11 +729,11 @@ exports.getCompleteMappedView = async (req, res) => {
       request.input('masterSku', sql.NVarChar, `%${masterSku}%`);
     }
     if (asinCode) {
-      whereClause += ' AND (sc.AsinCode = @asinCode OR p.AsinCode = @asinCode)';
+      whereClause += ' AND sc.AsinCode = @asinCode';
       request.input('asinCode', sql.VarChar, asinCode);
     }
     if (vendorCode) {
-      whereClause += ' AND vc.VendorCode = @vendorCode';
+      whereClause += ` AND EXISTS (SELECT 1 FROM PoDfCostData pv JOIN VendorCodes vv ON vv.Id = pv.VendorCodeId WHERE pv.AsinCode = sc.AsinCode AND vv.VendorCode = @vendorCode)`;
       request.input('vendorCode', sql.NVarChar, vendorCode.toUpperCase());
     }
 
@@ -744,12 +785,22 @@ exports.getCompleteMappedView = async (req, res) => {
           vc_df.VendorName as DfVendorName
         FROM MasterSkus ms
         LEFT JOIN (
-          SELECT * FROM SaleCostData
-          WHERE Id IN (SELECT MAX(Id) FROM SaleCostData GROUP BY MasterSkuId, AsinCode)
+          SELECT ranked.* FROM (
+            SELECT sc0.*, ROW_NUMBER() OVER (PARTITION BY sc0.MasterSkuId, sc0.AsinCode ORDER BY sc0.CreatedAt DESC, sc0.UpdatedAt DESC, sc0.Id DESC) AS rn
+            FROM SaleCostData sc0
+          ) ranked WHERE ranked.rn = 1
         ) sc ON ms.Id = sc.MasterSkuId
-        LEFT JOIN PoDfCostData po ON sc.AsinCode = po.AsinCode AND po.CodeType = 'PO'
+        OUTER APPLY (
+          SELECT TOP 1 p0.* FROM PoDfCostData p0
+          WHERE p0.AsinCode = sc.AsinCode AND p0.CodeType = 'PO'
+          ORDER BY p0.ProposedEffectiveDate DESC, p0.CreatedAt DESC, p0.Id DESC
+        ) po
         LEFT JOIN VendorCodes vc_po ON po.VendorCodeId = vc_po.Id
-        LEFT JOIN PoDfCostData df ON sc.AsinCode = df.AsinCode AND df.CodeType = 'DF'
+        OUTER APPLY (
+          SELECT TOP 1 d0.* FROM PoDfCostData d0
+          WHERE d0.AsinCode = sc.AsinCode AND d0.CodeType = 'DF'
+          ORDER BY d0.ProposedEffectiveDate DESC, d0.CreatedAt DESC, d0.Id DESC
+        ) df
         LEFT JOIN VendorCodes vc_df ON df.VendorCodeId = vc_df.Id
         ${whereClause}
         ORDER BY ms.MasterSku
