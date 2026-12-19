@@ -475,7 +475,7 @@ const ExportAsinModal = ({
       closable={!exporting}
       className="export-drawer-v2"
       styles={{
-        wrapper: { width: 820 },
+        wrapper: { width: 'min(860px, 94vw)' },
         header: { padding: '14px 20px', borderBottom: '1px solid var(--border-light)' },
         body:   { padding: 0, background: 'var(--bg-secondary)', overflow: 'hidden', display: 'flex', flexDirection: 'column' },
         footer: { padding: '12px 20px', borderTop: '1px solid var(--border-light)', background: 'white' },
@@ -919,9 +919,9 @@ const ExportAsinModal = ({
         /* Tabs */
         .export-tabs { flex: 1; display: flex; flex-direction: column; overflow: hidden; min-height: 0; }
         .export-tabs .ant-tabs-nav { margin: 0; background: white; padding: 0 20px; border-bottom: 1px solid #f1f5f9; flex-shrink: 0; }
-        .export-tabs .ant-tabs-content-holder { flex: 1; overflow: hidden; min-height: 0; }
+        .export-tabs .ant-tabs-content-holder { flex: 1; overflow-y: auto; min-height: 0; }
         .export-tabs .ant-tabs-content { height: 100%; min-height: 0; }
-        .export-tabs .ant-tabs-tabpane { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+        .export-tabs .ant-tabs-tabpane { height: 100%; display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
 
         /* Config scroll */
         .config-scroll {
