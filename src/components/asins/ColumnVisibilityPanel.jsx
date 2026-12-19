@@ -2,7 +2,8 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { 
   Drawer, 
   Button, 
-  Input, 
+  Input,
+  Select,
   Checkbox, 
   Tag, 
   Space, 
@@ -29,10 +30,13 @@ const { Text, Title } = Typography;
 const ColumnVisibilityPanel = ({ 
   isOpen, 
   onClose, 
-  visibleColumns: externalVisibleColumns, 
+  visibleColumns: externalVisibleColumns,
   onApply,
   allColumns = [],
-  columnCategories = []
+  columnCategories = [],
+  activePreset = 'custom',
+  columnPresets = [],
+  onApplyPreset
 }) => {
   const [localVisibleColumns, setLocalVisibleColumns] = useState([]);
   const [categoryFilter, setCategoryFilter] = useState('All');
@@ -79,22 +83,6 @@ const ColumnVisibilityPanel = ({
     setLocalVisibleColumns(defaults);
   };
 
-  const isCategoryFullyVisible = (category) => {
-    const catCols = allColumns.filter(c => c.category === category && !c.required);
-    return catCols.every(c => localVisibleColumns.includes(c.key));
-  };
-
-  const handleToggleCategory = (category) => {
-    const makeVisible = !isCategoryFullyVisible(category);
-    const catKeys = allColumns.filter(c => c.category === category && !c.required).map(c => c.key);
-    
-    if (makeVisible) {
-      setLocalVisibleColumns(prev => [...new Set([...prev, ...catKeys])]);
-    } else {
-      setLocalVisibleColumns(prev => prev.filter(k => !catKeys.includes(k)));
-    }
-  };
-
   return (
     <Drawer
       title={
@@ -111,7 +99,7 @@ const ColumnVisibilityPanel = ({
       placement="right"
       onClose={onClose}
       open={isOpen}
-      size={420}
+      width="min(420px, 100vw)"
       extra={
         <Space>
           <Tooltip title="Reset to default columns">
@@ -180,6 +168,7 @@ const ColumnVisibilityPanel = ({
         }
         .category-pill {
           cursor: pointer;
+          font: inherit;
           transition: all 0.2s;
           border-radius: 100px;
           padding: 4px 12px;
@@ -209,6 +198,28 @@ const ColumnVisibilityPanel = ({
 
       {/* Toolbar */}
       <div className="search-container border-bottom">
+        {columnPresets.length > 0 && (
+          <div className="asin-column-preset">
+            <div>
+              <div className="asin-column-preset__label">View preset</div>
+              <div className="asin-column-preset__hint">Start with a task-focused set, then switch to Custom.</div>
+            </div>
+            <Select
+              aria-label="Column preset"
+              value={activePreset}
+              onChange={value => onApplyPreset?.(value)}
+              options={[
+                ...columnPresets.map(preset => ({ value: preset.key, label: preset.label })),
+                { value: 'custom', label: 'Custom' }
+              ]}
+              optionRender={option => {
+                const preset = columnPresets.find(item => item.key === option.value);
+                return preset ? <span title={preset.description}>{preset.label}</span> : option.label;
+              }}
+              style={{ minWidth: 132 }}
+            />
+          </div>
+        )}
         <Input
           prefix={<Search size={14} className="text-zinc-400 me-1" />}
           placeholder="Search for data fields..."
@@ -220,20 +231,24 @@ const ColumnVisibilityPanel = ({
         />
         
         <div className="mt-3 d-flex gap-2 overflow-auto pb-1 custom-scrollbar">
-          <div 
+          <button
+            type="button"
             className={`category-pill ${categoryFilter === 'All' ? 'active' : ''}`}
+            aria-pressed={categoryFilter === 'All'}
             onClick={() => setCategoryFilter('All')}
           >
             All Fields
-          </div>
+          </button>
           {columnCategories.map(cat => (
-            <div
+            <button
+              type="button"
               key={cat}
               className={`category-pill ${categoryFilter === cat ? 'active' : ''}`}
+              aria-pressed={categoryFilter === cat}
               onClick={() => setCategoryFilter(cat)}
             >
               {cat}
-            </div>
+            </button>
           ))}
         </div>
       </div>
@@ -269,7 +284,7 @@ const ColumnVisibilityPanel = ({
       {/* Column List */}
       <div className="flex-grow-1 overflow-auto">
         {filteredColumns.length > 0 ? (
-          filteredColumns.map((col, idx) => {
+          filteredColumns.map(col => {
             const isVisible = localVisibleColumns.includes(col.key);
             const isRequired = col.required;
             
