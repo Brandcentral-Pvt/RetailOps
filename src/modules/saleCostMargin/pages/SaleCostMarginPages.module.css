@@ -1,0 +1,361 @@
+.pageContainer {
+  padding: 24px;
+  background: #fff;
+  border-radius: 8px;
+  min-height: calc(100vh - 120px);
+}
+
+.header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  marginBottom: 24px;
+  flexWrap: wrap;
+  gap: 16px;
+}
+
+.headerLeft {
+  flex: 1;
+  minWidth: 200px;
+}
+
+.title {
+  margin: 0 0 4px 0;
+  fontSize: 24px;
+  fontWeight: 600;
+  color: #1f1f1f;
+}
+
+.description {
+  margin: 0;
+  color: #8c8c8c;
+  fontSize: 14px;
+}
+
+.headerRight {
+  display: flex;
+  gap: 12px;
+  flexWrap: wrap;
+}
+
+.searchBar {
+  marginBottom: 16px;
+}
+
+.tableCard {
+  boxShadow: 0 1px 2px rgba(0, 0, 0, 0.03), 0 1px 6px -1px rgba(0, 0, 0, 0.02), 0 2px 4px rgba(0, 0, 0, 0.02);
+}
+
+.table :global(.ant-table-thead > tr > th) {
+  background: #fafafa;
+  fontWeight: 600;
+  color: #595959;
+}
+
+.table :global(.ant-table-tbody > tr:hover > td) {
+  background: #f5f5f5;
+}
+
+.importModal {
+  padding: 8px 0;
+}
+
+.dropzoneLabel {
+  display: flex;
+  flexDirection: column;
+  alignItems: center;
+  justifyContent: center;
+  padding: 40px 24px;
+  border: 2px dashed #d9d9d9;
+  borderRadius: 8px;
+  cursor: pointer;
+  transition: all 0.3s;
+  textAlign: center;
+}
+
+.dropzoneLabel:hover {
+  borderColor: #1890ff;
+  backgroundColor: #f0f7ff;
+}
+
+.dropzoneLabel p {
+  margin: 0;
+  color: #595959;
+}
+
+.dropzoneHint {
+  fontSize: 12px;
+  color: #bfbfbf !important;
+  marginTop: 8px !important;
+}
+
+.selectedFile {
+  display: flex;
+  alignItems: center;
+  gap: 8px;
+  padding: 12px 16px;
+  marginTop: 16px;
+  background: #f5f5f5;
+  borderRadius: 6px;
+  color: #595959;
+  fontSize: 14px;
+}
+
+.previewSection {
+  marginTop: 24px;
+  paddingTop: 16px;
+}
+
+.uploadWizard {
+  padding: 8px 0;
+}
+
+.wizardStep {
+  marginBottom: 24px;
+}
+
+.stepTitle {
+  fontSize: 16px;
+  fontWeight: 600;
+  color: #1f1f1f;
+  marginBottom: 16px;
+  paddingBottom: 8px;
+  borderBottom: 1px solid #f0f0f0;
+}
+
+.previewTable {
+  marginBottom: 16px;
+}
+
+.previewTable :global(.ant-table-thead > tr > th) {
+  background: #fafafa;
+  fontWeight: 600;
+}
+
+.previewTable :global(.ant-table-tbody > tr > td) {
+  fontSize: 12px;
+}
+
+.errorRow {
+  background: #fff1f0 !important;
+}
+
+.errorCell {
+  color: #ff4d4f !important;
+}
+
+.warningRow {
+  background: #fffbe6 !important;
+}
+
+.summaryCards {
+  display: grid;
+  gridTemplateColumns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 16px;
+  marginBottom: 24px;
+}
+
+.summaryCard {
+  padding: 16px;
+  background: #fff;
+  borderRadius: 8px;
+  border: 1px solid #f0f0f0;
+}
+
+.summaryCardValue {
+  fontSize: 28px;
+  fontWeight: 600;
+  color: #1890ff;
+  lineHeight: 1;
+  marginBottom: 4px;
+}
+
+.summaryCardLabel {
+  fontSize: 13px;
+  color: #8c8c8c;
+}
+
+.analyticsGrid {
+  display: grid;
+  gridTemplateColumns: repeat(auto-fit, minmax(350px, 1fr));
+  gap: 24px;
+  marginBottom: 24px;
+}
+
+.analyticsCard {
+  background: #fff;
+  borderRadius: 8px;
+  border: 1px solid #f0f0f0;
+  padding: 20px;
+}
+
+.analyticsCardTitle {
+  fontSize: 16px;
+  fontWeight: 600;
+  color: #1f1f1f;
+  marginBottom: 16px;
+  paddingBottom: 12px;
+  borderBottom: 1px solid #f0f0f0;
+}
+
+.chartContainer {
+  height: 300px;
+  width: 100%;
+}
+
+.filterCard {
+  background: #fff;
+  borderRadius: 8px;
+  border: 1px solid #f0f0f0;
+  padding: 20px;
+  marginBottom: 24px;
+}
+
+.filterRow {
+  display: flex;
+  gap: 16px;
+  flexWrap: wrap;
+  alignItems: flex-end;
+}
+
+.filterItem {
+  flex: 1;
+  minWidth: 180px;
+}
+
+.actionButtons {
+  display: flex;
+  gap: 8px;
+  justifyContent: flex-end;
+  marginTop: 16px;
+  paddingTop: 16px;
+  borderTop: 1px solid #f0f0f0;
+}
+
+.tabContent {
+  padding: 16px 0;
+}
+
+.tabPane {
+  animation: fadeIn 0.3s ease;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.metricRow {
+  display: grid;
+  gridTemplateColumns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 16px;
+  marginBottom: 24px;
+}
+
+.metricCard {
+  padding: 16px;
+  background: #fff;
+  borderRadius: 8px;
+  border: 1px solid #f0f0f0;
+  textAlign: center;
+}
+
+.metricValue {
+  fontSize: 24px;
+  fontWeight: 600;
+  color: #1890ff;
+}
+
+.metricLabel {
+  fontSize: 12px;
+  color: #8c8c8c;
+  marginTop: 4px;
+}
+
+.comparisonTable {
+  marginTop: 16px;
+}
+
+.comparisonTable :global(.ant-table-thead > tr > th) {
+  background: #fafafa;
+  fontWeight: 600;
+  position: sticky;
+  top: 0;
+  zIndex: 1;
+}
+
+.positiveDiff {
+  color: #52c41a;
+  fontWeight: 500;
+}
+
+.negativeDiff {
+  color: #ff4d4f;
+  fontWeight: 500;
+}
+
+.neutralDiff {
+  color: #8c8c8c;
+}
+
+.statusBadge {
+  display: inline-flex;
+  alignItems: center;
+  gap: 4px;
+  padding: 2px 8px;
+  borderRadius: 4px;
+  fontSize: 12px;
+  fontWeight: 500;
+}
+
+.statusBadge.success {
+  background: #f6ffed;
+  color: #52c41a;
+}
+
+.statusBadge.warning {
+  background: #fffbe6;
+  color: #faad14;
+}
+
+.statusBadge.error {
+  background: #fff1f0;
+  color: #ff4d4f;
+}
+
+.statusBadge.processing {
+  background: #e6f7ff;
+  color: #1890ff;
+}
+
+.emptyState {
+  display: flex;
+  flexDirection: column;
+  alignItems: center;
+  justifyContent: center;
+  padding: 60px 24px;
+  color: #bfbfbf;
+  textAlign: center;
+}
+
+.emptyStateIcon {
+  fontSize: 48px;
+  marginBottom: 16px;
+  color: #d9d9d9;
+}
+
+.emptyStateText {
+  fontSize: 16px;
+  color: #8c8c8c;
+}
+
+.loadingContainer {
+  display: flex;
+  alignItems: center;
+  justifyContent: center;
+  padding: 60px 24px;
+}
+
+.exportButton {
+  marginLeft: 8px;
+}

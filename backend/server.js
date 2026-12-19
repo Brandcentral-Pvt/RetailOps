@@ -210,6 +210,7 @@ const keywordRoutes = require('./routes/keywordRoutes');
 const keywordAnalysisRoutes = require('./routes/keywordAnalysisRoutes');
 const scraperRoutes = require('./routes/scraperRoutes');
 const adsRoutes = require('./routes/adsRoutes');
+const saleCostMarginRoutes = require('./routes/saleCostMarginRoutes');
 
 // Maintenance mode — returns 503 for /api/* when MAINTENANCE_MODE=true
 app.use(require('./middleware/maintenanceMode'));
@@ -313,6 +314,7 @@ app.use('/api/oos', oosInventoryUploadRoutes);
 app.use('/api/inventory/daily', dailyInventoryRoutes);
 app.use('/api/inventory/task-context', inventoryTaskContextRoutes);
 app.use('/api', uploadRoutes);
+app.use('/api/sale-cost-margin', saleCostMarginRoutes);
 app.use('/api', alertsRoutes);
 app.use('/api/export', exportRoutes);
 app.use('/api', rulesetRoutes);
