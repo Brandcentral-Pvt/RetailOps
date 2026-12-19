@@ -231,7 +231,7 @@ export function VendorCodesPage() {
   const columns = [
     { title: 'Seller Code', dataIndex: 'vendorCode', sorter: true, width: 160 },
     { title: 'Type', dataIndex: 'codeType', sorter: true, width: 90, render: value => <Tag color={CODE_TYPE_COLORS[value]}>{value}</Tag> },
-    { title: 'Seller Name', dataIndex: 'vendorName', sorter: true, render: textOrDash },
+    { title: 'Seller Name', dataIndex: 'vendorName', sorter: true, width: 240, render: textOrDash },
     { title: 'Status', dataIndex: 'isActive', sorter: true, width: 110, render: value => <Tag color={value ? 'success' : 'default'}>{value ? 'Active' : 'Inactive'}</Tag> },
     { title: 'Cost Records', dataIndex: 'costRecords', align: 'right', width: 130 },
     { title: 'Created', dataIndex: 'createdAt', sorter: true, width: 160, render: formatDateTime },
@@ -291,13 +291,14 @@ export function VendorCodesPage() {
       )}
 
       <Table
+        tableLayout="fixed"
         size="middle"
         rowKey="id"
         columns={columns}
         dataSource={list.items}
         loading={list.loading}
         onChange={list.onTableChange}
-        scroll={{ x: 900 }}
+        scroll={{ x: 1000 }}
         pagination={{ current: list.page, pageSize: list.pageSize, total: list.total, showSizeChanger: true, pageSizeOptions: PAGE_SIZE_OPTIONS, showTotal: total => `${total} seller codes` }}
       />
 

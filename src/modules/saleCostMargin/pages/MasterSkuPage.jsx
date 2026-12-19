@@ -36,7 +36,7 @@ function MappingModal({ masterSku, onClose }) {
         columns={MAPPING_COLUMNS}
         dataSource={mappings}
         pagination={false}
-        scroll={{ x: 'max-content' }}
+        scroll={{ x: 1360 }}
         locale={{ emptyText: error || 'No sale cost rows are linked to this Master SKU yet' }}
       />
     </Modal>
@@ -80,7 +80,7 @@ export function MasterSkuPage() {
   };
 
   const columns = [
-    { title: 'Master SKU', dataIndex: 'masterSku', sorter: true, fixed: 'left', width: 200 },
+    { title: 'Master SKU', dataIndex: 'masterSku', sorter: true, width: 200 },
     { title: 'Product Name', dataIndex: 'productName', sorter: true, ellipsis: true, width: 280, render: textOrDash },
     { title: 'Brand', dataIndex: 'brand', sorter: true, width: 140, render: textOrDash },
     { title: 'Category', dataIndex: 'category', sorter: true, width: 150, render: textOrDash },
@@ -89,7 +89,7 @@ export function MasterSkuPage() {
     { title: 'ASINs', dataIndex: 'asinCount', align: 'right', width: 80 },
     { title: 'Updated', dataIndex: 'updatedAt', sorter: true, width: 150, render: formatDateTime },
     {
-      title: 'Actions', key: 'actions', fixed: 'right', width: 130,
+      title: 'Actions', key: 'actions', width: 130,
       render: (_, record) => (
         <Space>
           <Tooltip title="ASIN mappings"><Button type="text" icon={<LinkOutlined />} onClick={() => setMappingFor(record)} /></Tooltip>
@@ -125,6 +125,7 @@ export function MasterSkuPage() {
       </div>
 
       <Table
+        tableLayout="fixed"
         size="middle"
         rowKey="id"
         columns={columns}

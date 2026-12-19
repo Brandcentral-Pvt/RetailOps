@@ -162,7 +162,7 @@ export function PoDfCostPage() {
 
   const columns = [
     {
-      title: 'ASIN', dataIndex: 'asinCode', sorter: true, fixed: 'left', width: 140,
+      title: 'ASIN', dataIndex: 'asinCode', sorter: true, width: 140,
       render: value => <Button type="link" size="small" onClick={() => showAsin(value)}>{value}</Button>,
     },
     { title: 'Type', dataIndex: 'codeType', sorter: true, width: 80, render: typeTag },
@@ -176,7 +176,7 @@ export function PoDfCostPage() {
     { title: 'Replenishment', dataIndex: 'replenishmentStatus', sorter: true, width: 150, render: textOrDash },
     { title: 'Uploaded', dataIndex: 'createdAt', sorter: true, width: 150, render: formatDateTime },
     (canImport || canDelete) && {
-      title: 'Actions', key: 'actions', fixed: 'right', width: 100,
+      title: 'Actions', key: 'actions', width: 100,
       render: (_, record) => (
         <Space>
           {canImport && <Tooltip title="Edit"><Button type="text" icon={<EditOutlined />} onClick={() => setEditing(record)} /></Tooltip>}
@@ -226,13 +226,14 @@ export function PoDfCostPage() {
       </div>
 
       <Table
+        tableLayout="fixed"
         size="middle"
         rowKey="id"
         columns={columns}
         dataSource={list.items}
         loading={list.loading}
         onChange={list.onTableChange}
-        scroll={{ x: 1800 }}
+        scroll={{ x: 1730 }}
         pagination={{ current: list.page, pageSize: list.pageSize, total: list.total, showSizeChanger: true, pageSizeOptions: PAGE_SIZE_OPTIONS, showTotal: total => `${total} records` }}
       />
 
