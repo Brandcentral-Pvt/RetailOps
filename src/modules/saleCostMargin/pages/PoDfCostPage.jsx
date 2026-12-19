@@ -463,7 +463,7 @@ export function PoDfCostPage() {
                       <li key={key}><strong>{label}</strong> ({key})</li>
                     ))}
                   </ul>
-                  <p style={{ margin: 8px 0 0 }}><strong>Note:</strong> Same ASIN can appear twice - once for PO and once for DF. Vendor Code determines the type.</p>
+                  <p style={{ margin: '8px 0 0' }}><strong>Note:</strong> Same ASIN can appear twice - once for PO and once for DF. Vendor Code determines the type.</p>
                 </Alert>
               )}
             </div>
