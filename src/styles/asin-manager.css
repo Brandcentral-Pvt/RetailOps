@@ -22,6 +22,17 @@
   gap: var(--bc-space-2);
 }
 
+/* The catalog grid is the primary work surface. Keep the surrounding context
+   useful but compact so more real ASIN rows are visible without scrolling the
+   entire page. The summary remains available through its expand control. */
+.asin-page-content--table-focus {
+  gap: var(--bc-space-1-half);
+}
+
+.asin-results-panel {
+  min-height: 0;
+}
+
 .asin-workspace-header,
 .asin-summary {
   flex: 0 0 auto;
@@ -1216,6 +1227,43 @@
 .asin-table-guidance__meta {
   margin-left: auto;
   color: var(--bc-text-muted);
+}
+
+@media (min-width: 768px) {
+  .asin-page-content--table-focus .asin-workspace-header {
+    gap: var(--bc-space-2);
+    padding: var(--bc-space-3);
+  }
+
+  .asin-page-content--table-focus .asin-workspace-header__scope {
+    gap: var(--bc-space-1-half);
+    padding-top: var(--bc-space-2);
+  }
+
+  .asin-page-content--table-focus .asin-workspace-header__hint {
+    display: none;
+  }
+
+  .asin-page-content--table-focus .asin-summary {
+    padding: var(--bc-space-2);
+  }
+
+  .asin-page-content--table-focus .asin-scope-summary {
+    gap: var(--bc-space-1-half);
+    padding: var(--bc-space-2) var(--bc-space-3);
+  }
+
+  .asin-page-content--table-focus .asin-scope-summary__applied {
+    padding-top: var(--bc-space-1-half);
+  }
+
+  .asin-page-content--table-focus .asin-triage-bar {
+    padding-block: var(--bc-space-1-half);
+  }
+
+  .asin-page-content--table-focus .asin-table-guidance {
+    padding-block: var(--bc-space-1-half);
+  }
 }
 
 @media (pointer: coarse) {

@@ -77,7 +77,7 @@ export default function AsinTableToolbar({
           <div className={`${styles.toolbar} border-bottom bg-white`}>
             <div className={`${styles.toolbarLeft} d-flex align-items-center gap-2`}>
               <span className={`${styles.inventoryLabel} text-uppercase d-flex align-items-center gap-1`}>
-                Inventory
+                ASIN data table
                 <span className="bg-light border text-secondary px-1.5 rounded-pill fw-semibold" style={{ fontSize: '10px', lineHeight: '18px' }}>
                   {(viewMode === "parent" ? parentPagination.total : pagination.total).toLocaleString()}
                 </span>

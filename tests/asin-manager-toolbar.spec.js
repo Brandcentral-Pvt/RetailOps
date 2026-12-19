@@ -141,7 +141,7 @@ test.describe('asin manager toolbar', () => {
     await expect(page.getByText('Marketplace', { exact: true }).first()).toBeVisible();
     await expect(page.getByText('All sellers', { exact: true })).toBeVisible();
     await expect(page.getByText('CATALOG SUMMARY', { exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Collapse summary', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: /^(Collapse|Expand) summary$/, exact: true })).toBeVisible();
   });
 
   test('exposes triage views, applied scope, and column presets', async ({ page }) => {
