@@ -1,312 +1,177 @@
 'use strict';
 
-const { sql, getPool, generateId, executeWithRetry, withTransaction } = require('../database/db');
+const { sql, generateId } = require('../database/db');
+const { badRequest, notFound, conflict, containsPattern, paging, pageInfo, orderBy, isUniqueViolation } = require('./saleCostErrors');
 const SystemLogService = require('./SystemLogService');
 
 /**
- * Master SKU Service
- * Manages the cross-marketplace product identifier registry
+ * Master SKU registry: the cross-marketplace product identifier that sale
+ * cost rows hang off. Sale cost imports create and enrich Master SKUs
+ * themselves (saleCostImportService); this service is the manual CRUD.
  */
 
-// Find or create Master SKU by masterSku code
-async function findOrCreateMasterSku(masterSkuCode, productData = {}, pool) {
-  const masterSkuCodeTrimmed = masterSkuCode?.trim();
-  if (!masterSkuCodeTrimmed) {
-    throw new Error('Master SKU code is required');
-  }
+const COLUMNS = `
+  m.Id AS id, m.MasterSku AS masterSku, m.ProductName AS productName, m.Brand AS brand, m.Category AS category,
+  m.Type AS type, m.HsnCode AS hsnCode, m.Color AS color, m.Weight AS weight, m.WeightUnit AS weightUnit,
+  m.Dimensions AS dimensions, m.CreatedAt AS createdAt, m.UpdatedAt AS updatedAt`;
 
-  // Try to find existing
-  const existing = await pool.request()
-    .input('masterSku', sql.NVarChar, masterSkuCodeTrimmed)
-    .query('SELECT Id FROM MasterSkus WHERE MasterSku = @masterSku');
+const SORT = {
+  masterSku: 'm.MasterSku', productName: 'm.ProductName', brand: 'm.Brand', category: 'm.Category',
+  type: 'm.Type', createdAt: 'm.CreatedAt', updatedAt: 'm.UpdatedAt',
+};
 
-  if (existing.recordset.length > 0) {
-    // Update with any new product data if provided
-    const updateFields = [];
-    const request = pool.request().input('id', sql.VarChar, existing.recordset[0].Id);
+const FIELDS = {
+  productName: ['ProductName', () => sql.NVarChar(sql.MAX)],
+  brand: ['Brand', () => sql.NVarChar(255)],
+  category: ['Category', () => sql.NVarChar(255)],
+  type: ['Type', () => sql.NVarChar(100)],
+  hsnCode: ['HsnCode', () => sql.NVarChar(50)],
+  color: ['Color', () => sql.NVarChar(100)],
+  weight: ['Weight', () => sql.Decimal(10, 2)],
+  weightUnit: ['WeightUnit', () => sql.NVarChar(20)],
+  dimensions: ['Dimensions', () => sql.NVarChar(sql.MAX)],
+};
 
-    if (productData.productName) {
-      updateFields.push('ProductName = @productName');
-      request.input('productName', sql.NVarChar, productData.productName);
-    }
-    if (productData.brand) {
-      updateFields.push('Brand = @brand');
-      request.input('brand', sql.NVarChar, productData.brand);
-    }
-    if (productData.category) {
-      updateFields.push('Category = @category');
-      request.input('category', sql.NVarChar, productData.category);
-    }
-    if (productData.type) {
-      updateFields.push('Type = @type');
-      request.input('type', sql.NVarChar, productData.type);
-    }
-    if (productData.hsnCode) {
-      updateFields.push('HsnCode = @hsnCode');
-      request.input('hsnCode', sql.NVarChar, productData.hsnCode);
-    }
-    if (productData.color) {
-      updateFields.push('Color = @color');
-      request.input('color', sql.NVarChar, productData.color);
-    }
-    if (productData.weight) {
-      updateFields.push('Weight = @weight');
-      request.input('weight', sql.Decimal(10,2), productData.weight);
-    }
-    if (productData.weightUnit) {
-      updateFields.push('WeightUnit = @weightUnit');
-      request.input('weightUnit', sql.NVarChar, productData.weightUnit);
-    }
-    if (productData.dimensions) {
-      updateFields.push('Dimensions = @dimensions');
-      request.input('dimensions', sql.NVarChar, JSON.stringify(productData.dimensions));
-    }
+const blankToNull = value => (value === '' || value === undefined ? null : value);
+const storedValue = (field, value) => {
+  const clean = blankToNull(value);
+  if (field === 'dimensions' && clean !== null && typeof clean !== 'string') return JSON.stringify(clean);
+  return clean;
+};
 
-    if (updateFields.length > 0) {
-      updateFields.push('UpdatedAt = dbo.GetEnvDate()');
-      await request.query(`
-        UPDATE MasterSkus SET ${updateFields.join(', ')} WHERE Id = @id
-      `);
-    }
-
-    return { id: existing.recordset[0].Id, created: false };
-  }
-
-  // Create new
-  const id = generateId();
-  const dimensionsJson = productData.dimensions ? JSON.stringify(productData.dimensions) : null;
-
-  await pool.request()
-    .input('id', sql.VarChar, id)
-    .input('masterSku', sql.NVarChar, masterSkuCodeTrimmed)
-    .input('productName', sql.NVarChar, productData.productName || null)
-    .input('brand', sql.NVarChar, productData.brand || null)
-    .input('category', sql.NVarChar, productData.category || null)
-    .input('type', sql.NVarChar, productData.type || null)
-    .input('hsnCode', sql.NVarChar, productData.hsnCode || null)
-    .input('color', sql.NVarChar, productData.color || null)
-    .input('weight', sql.Decimal(10,2), productData.weight || null)
-    .input('weightUnit', sql.NVarChar, productData.weightUnit || null)
-    .input('dimensions', sql.NVarChar, dimensionsJson)
-    .query(`
-      INSERT INTO MasterSkus (Id, MasterSku, ProductName, Brand, Category, Type, HsnCode, Color, Weight, WeightUnit, Dimensions)
-      VALUES (@id, @masterSku, @productName, @brand, @category, @type, @hsnCode, @color, @weight, @weightUnit, @dimensions)
-    `);
-
-  return { id, created: true };
+function present(row) {
+  if (!row) return null;
+  if (row.dimensions) { try { row.dimensions = JSON.parse(row.dimensions); } catch { /* keep the stored text */ } }
+  return row;
 }
 
-// Get Master SKU by ID
 async function getMasterSkuById(id, pool) {
   const result = await pool.request()
-    .input('id', sql.VarChar, id)
-    .query('SELECT * FROM MasterSkus WHERE Id = @id');
-  return result.recordset[0] || null;
-}
-
-// Get Master SKU by MasterSku code
-async function getMasterSkuByCode(masterSku, pool) {
-  const result = await pool.request()
-    .input('masterSku', sql.NVarChar, masterSku)
-    .query('SELECT * FROM MasterSkus WHERE MasterSku = @masterSku');
-  return result.recordset[0] || null;
-}
-
-// List Master SKUs with pagination and filters
-async function listMasterSkus({ page = 1, limit = 50, search, brand, category, sortBy = 'CreatedAt', sortOrder = 'DESC' }, pool) {
-  const offset = (page - 1) * limit;
-  const request = pool.request();
-
-  let whereClause = 'WHERE 1=1';
-  const params = [];
-
-  if (search) {
-    whereClause += ' AND (MasterSku LIKE @search OR ProductName LIKE @search OR Brand LIKE @search)';
-    request.input('search', sql.NVarChar, `%${search}%`);
-  }
-  if (brand) {
-    whereClause += ' AND Brand = @brand';
-    request.input('brand', sql.NVarChar, brand);
-  }
-  if (category) {
-    whereClause += ' AND Category = @category';
-    request.input('category', sql.NVarChar, category);
-  }
-
-  // Validate sortBy
-  const allowedSort = ['MasterSku', 'ProductName', 'Brand', 'Category', 'Type', 'CreatedAt', 'UpdatedAt'];
-  const safeSortBy = allowedSort.includes(sortBy) ? sortBy : 'CreatedAt';
-  const safeSortOrder = sortOrder.toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
-
-  // Count total
-  const countResult = await request.query(`SELECT COUNT(*) as total FROM MasterSkus ${whereClause}`);
-  const total = countResult.recordset[0].total;
-
-  // Get data
-  const dataResult = await request
-    .input('offset', sql.Int, offset)
-    .input('limit', sql.Int, limit)
+    .input('id', sql.VarChar(100), id)
     .query(`
-      SELECT * FROM MasterSkus
-      ${whereClause}
-      ORDER BY ${safeSortBy} ${safeSortOrder}
+      SELECT ${COLUMNS},
+        (SELECT COUNT(*) FROM dbo.SaleCostData sc WHERE sc.MasterSkuId = m.Id) AS saleCostRecords
+      FROM dbo.MasterSkus m WHERE m.Id = @id
+    `);
+  return present(result.recordset[0]);
+}
+
+async function listMasterSkus(filters = {}, pool) {
+  const pg = paging(filters, { defaultLimit: 50 });
+  const where = [];
+  const inputs = [];
+  if (filters.search) {
+    where.push(`(m.MasterSku LIKE @search ESCAPE '\\' OR m.ProductName LIKE @search ESCAPE '\\' OR m.Brand LIKE @search ESCAPE '\\' OR m.Category LIKE @search ESCAPE '\\')`);
+    inputs.push(['search', sql.NVarChar(300), containsPattern(filters.search)]);
+  }
+  if (filters.brand) { where.push('m.Brand = @brand'); inputs.push(['brand', sql.NVarChar(255), filters.brand]); }
+  if (filters.category) { where.push('m.Category = @category'); inputs.push(['category', sql.NVarChar(255), filters.category]); }
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const bind = request => { for (const [name, type, value] of inputs) request.input(name, type, value); return request; };
+
+  const count = await bind(pool.request()).query(`SELECT COUNT(*) AS total FROM dbo.MasterSkus m ${whereSql}`);
+  const data = await bind(pool.request())
+    .input('offset', sql.Int, pg.offset)
+    .input('limit', sql.Int, pg.limit)
+    .query(`
+      SELECT ${COLUMNS},
+        (SELECT COUNT(DISTINCT sc.AsinCode) FROM dbo.SaleCostData sc WHERE sc.MasterSkuId = m.Id) AS asinCount
+      FROM dbo.MasterSkus m
+      ${whereSql}
+      ORDER BY ${orderBy(filters.sortBy, filters.sortOrder, SORT, 'createdAt')}, m.Id
       OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY
     `);
-
-  return {
-    data: dataResult.recordset,
-    pagination: {
-      page,
-      limit,
-      total,
-      totalPages: Math.ceil(total / limit)
-    }
-  };
+  return { data: data.recordset.map(present), pagination: pageInfo(pg, count.recordset[0].total) };
 }
 
-// Update Master SKU
-async function updateMasterSku(id, updateData, userId, pool) {
-  const existing = await getMasterSkuById(id, pool);
-  if (!existing) {
-    throw new Error('Master SKU not found');
+async function createMasterSku(input, userId, pool) {
+  const masterSku = String(input.masterSku || '').trim();
+  if (!masterSku) throw badRequest('Master SKU is required');
+
+  const id = generateId();
+  const request = pool.request().input('id', sql.VarChar(50), id).input('masterSku', sql.NVarChar(255), masterSku);
+  const columns = ['Id', 'MasterSku'];
+  const values = ['@id', '@masterSku'];
+  for (const [field, [column, type]] of Object.entries(FIELDS)) {
+    columns.push(column);
+    values.push(`@${field}`);
+    request.input(field, type(), storedValue(field, input[field]));
+  }
+  try {
+    await request.query(`INSERT dbo.MasterSkus (${columns.join(', ')}) VALUES (${values.join(', ')})`);
+  } catch (error) {
+    if (isUniqueViolation(error)) throw conflict(`Master SKU ${masterSku} already exists`, 'master_sku_exists');
+    throw error;
   }
 
-  const updateFields = [];
-  const request = pool.request().input('id', sql.VarChar, id);
-
-  const allowedFields = ['ProductName', 'Brand', 'Category', 'Type', 'HsnCode', 'Color', 'Weight', 'WeightUnit', 'Dimensions'];
-
-  for (const field of allowedFields) {
-    const camelField = field.charAt(0).toLowerCase() + field.slice(1);
-    if (updateData[camelField] !== undefined) {
-      updateFields.push(`${field} = @${camelField}`);
-      if (field === 'Dimensions') {
-        request.input(camelField, sql.NVarChar, updateData[camelField] ? JSON.stringify(updateData[camelField]) : null);
-      } else if (field === 'Weight') {
-        request.input(camelField, sql.Decimal(10,2), updateData[camelField]);
-      } else {
-        request.input(camelField, sql.NVarChar, updateData[camelField]);
-      }
-    }
-  }
-
-  if (updateFields.length === 0) {
-    return existing;
-  }
-
-  updateFields.push('UpdatedAt = dbo.GetEnvDate()');
-  await request.query(`
-    UPDATE MasterSkus SET ${updateFields.join(', ')} WHERE Id = @id
-  `);
-
-  // Log activity
   await SystemLogService.log({
-    type: 'UPDATE',
-    entityType: 'MASTER_SKU',
-    entityId: id,
-    user: userId,
-    description: `Updated Master SKU: ${existing.MasterSku}`,
-    metadata: { changes: updateData }
+    type: 'CREATE', entityType: 'MASTER_SKU', entityId: id, user: userId,
+    description: `Created Master SKU: ${masterSku}`,
   });
-
   return getMasterSkuById(id, pool);
 }
 
-// Delete Master SKU
+/** The Master SKU code itself is the product's identity and is not editable. */
+async function updateMasterSku(id, updateData, userId, pool) {
+  const existing = await getMasterSkuById(id, pool);
+  if (!existing) throw notFound('Master SKU not found');
+
+  const request = pool.request().input('id', sql.VarChar(100), id);
+  const sets = [];
+  for (const [field, [column, type]] of Object.entries(FIELDS)) {
+    if (updateData[field] === undefined) continue;
+    sets.push(`${column} = @${field}`);
+    request.input(field, type(), storedValue(field, updateData[field]));
+  }
+  if (sets.length === 0) return existing;
+
+  await request.query(`UPDATE dbo.MasterSkus SET ${sets.join(', ')}, UpdatedAt = dbo.GetEnvDate() WHERE Id = @id`);
+  await SystemLogService.log({
+    type: 'UPDATE', entityType: 'MASTER_SKU', entityId: id, user: userId,
+    description: `Updated Master SKU: ${existing.masterSku}`,
+    metadata: { changes: updateData },
+  });
+  return getMasterSkuById(id, pool);
+}
+
 async function deleteMasterSku(id, userId, pool) {
   const existing = await getMasterSkuById(id, pool);
-  if (!existing) {
-    throw new Error('Master SKU not found');
+  if (!existing) throw notFound('Master SKU not found');
+  if (existing.saleCostRecords > 0) {
+    throw conflict(`Cannot delete: Master SKU is referenced by ${existing.saleCostRecords} sale cost record(s)`, 'master_sku_in_use');
   }
 
-  // Check if referenced in SaleCostData
-  const refCheck = await pool.request()
-    .input('id', sql.VarChar, id)
-    .query('SELECT COUNT(*) as cnt FROM SaleCostData WHERE MasterSkuId = @id');
-
-  if (refCheck.recordset[0].cnt > 0) {
-    throw new Error(`Cannot delete: Master SKU is referenced by ${refCheck.recordset[0].cnt} sale cost records`);
+  try {
+    await pool.request().input('id', sql.VarChar(100), id).query('DELETE FROM dbo.MasterSkus WHERE Id = @id');
+  } catch (error) {
+    // A sale cost row arrived between the check and the delete.
+    if (error.number === 547) throw conflict('Cannot delete: Master SKU is referenced by sale cost records', 'master_sku_in_use');
+    throw error;
   }
-
-  await pool.request()
-    .input('id', sql.VarChar, id)
-    .query('DELETE FROM MasterSkus WHERE Id = @id');
-
-  // Log activity
   await SystemLogService.log({
-    type: 'DELETE',
-    entityType: 'MASTER_SKU',
-    entityId: id,
-    user: userId,
-    description: `Deleted Master SKU: ${existing.MasterSku}`,
-    metadata: { masterSku: existing.MasterSku }
+    type: 'DELETE', entityType: 'MASTER_SKU', entityId: id, user: userId,
+    description: `Deleted Master SKU: ${existing.masterSku}`,
+    metadata: { masterSku: existing.masterSku },
   });
-
   return { success: true };
 }
 
-// Get all brands (for filter dropdown)
 async function getAllBrands(pool) {
-  const result = await pool.request().query('SELECT DISTINCT Brand FROM MasterSkus WHERE Brand IS NOT NULL ORDER BY Brand');
-  return result.recordset.map(r => r.Brand);
+  const result = await pool.request().query("SELECT DISTINCT Brand FROM dbo.MasterSkus WHERE Brand IS NOT NULL AND Brand <> '' ORDER BY Brand");
+  return result.recordset.map(row => row.Brand);
 }
 
-// Get all categories (for filter dropdown)
 async function getAllCategories(pool) {
-  const result = await pool.request().query('SELECT DISTINCT Category FROM MasterSkus WHERE Category IS NOT NULL ORDER BY Category');
-  return result.recordset.map(r => r.Category);
-}
-
-// Bulk create/update Master SKUs from sale cost data
-async function bulkUpsertFromSaleCost(saleCostRows, pool) {
-  const results = { created: 0, updated: 0, errors: [] };
-
-  for (const row of saleCostRows) {
-    try {
-      const masterSku = row['Master SKU'] || row['masterSku'] || row['MasterSku'];
-      if (!masterSku) {
-        results.errors.push({ row, error: 'Missing Master SKU' });
-        continue;
-      }
-
-      const productData = {
-        productName: row['Item Name'] || row['itemName'] || row['ProductName'],
-        brand: row['Brand'] || row['brand'],
-        category: row['Category'] || row['category'],
-        type: row['Type'] || row['type'],
-        hsnCode: row['HSN Number'] || row['hsnCode'] || row['HSNNumber'],
-        color: row['Item Color'] || row['itemColor'] || row['Color'],
-        weight: parseFloat(row['Weight'] || row['weight']) || null,
-        weightUnit: row['Weight Unit'] || row['weightUnit'] || row['WeightUnit'],
-        dimensions: (row['Length'] || row['Width'] || row['Height']) ? {
-          length: parseFloat(row['Length'] || row['length']) || null,
-          lengthUnit: row['Length Unit'] || row['lengthUnit'] || row['LengthUnit'],
-          width: parseFloat(row['Width'] || row['width']) || null,
-          widthUnit: row['Width Unit'] || row['widthUnit'] || row['WidthUnit'],
-          height: parseFloat(row['Height'] || row['height']) || null,
-          heightUnit: row['Height Unit'] || row['heightUnit'] || row['HeightUnit']
-        } : null
-      };
-
-      const result = await findOrCreateMasterSku(masterSku, productData, pool);
-      if (result.created) results.created++;
-      else results.updated++;
-    } catch (e) {
-      results.errors.push({ row, error: e.message });
-    }
-  }
-
-  return results;
+  const result = await pool.request().query("SELECT DISTINCT Category FROM dbo.MasterSkus WHERE Category IS NOT NULL AND Category <> '' ORDER BY Category");
+  return result.recordset.map(row => row.Category);
 }
 
 module.exports = {
-  findOrCreateMasterSku,
   getMasterSkuById,
-  getMasterSkuByCode,
   listMasterSkus,
+  createMasterSku,
   updateMasterSku,
   deleteMasterSku,
   getAllBrands,
   getAllCategories,
-  bulkUpsertFromSaleCost
 };

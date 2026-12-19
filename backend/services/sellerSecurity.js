@@ -85,7 +85,7 @@ const CONFIG_FIELDS=['plan','scrapeLimit','liveSyncClientId','liveSyncClientSecr
 function validateWrite(user,body,{create=false}={}){
  if(!body||typeof body!=='object'||Array.isArray(body))throw invalid('Invalid seller payload.');
  const out={};
- const fields={name:255,email:255,marketplace:50,sellerId:100,plan:500,liveSyncClientId:500,liveSyncClientSecret:500,partnerTag:200};
+ const fields={name:255,email:255,marketplace:50,sellerId:100,plan:500,liveSyncClientId:500,liveSyncClientSecret:500,partnerTag:200,poCode:100,dfCode:100,warehouseCode:255};
  const allowed=new Set([...Object.keys(fields),'isActive','status','isPriority','liveSyncEnabled','scrapeLimit','assignedUserIds','taskRouting']);
  for(const k of Object.keys(body))if(!allowed.has(k))throw invalid('Unsupported seller field: '+k+'.');
  for(const [k,max] of Object.entries(fields)){
@@ -139,7 +139,7 @@ function validateWrite(user,body,{create=false}={}){
 function publicSeller(row,user){
  // Never spread database rows into a response. Credentials, settings and
  // future columns are excluded by default.
- const p={_id:row.Id,name:row.Name,marketplace:row.Marketplace,sellerId:row.SellerId,status:row.IsActive?'Active':'Inactive',isActive:!!row.IsActive,isPriority:!!row.IsPriority,plan:row.Plan,sellerPlan:row.Plan,scrapeLimit:row.ScrapeLimit,createdAt:row.CreatedAt,updatedAt:row.UpdatedAt,lastScraped:row.LastScrapedAt,lastSyncAt:row.LastSyncAt??null,liveSyncEnabled:!!row.LiveSyncEnabled,liveSyncConfigured:!!row.LiveSyncConfigured};
+ const p={_id:row.Id,name:row.Name,marketplace:row.Marketplace,sellerId:row.SellerId,status:row.IsActive?'Active':'Inactive',isActive:!!row.IsActive,isPriority:!!row.IsPriority,plan:row.Plan,sellerPlan:row.Plan,scrapeLimit:row.ScrapeLimit,createdAt:row.CreatedAt,updatedAt:row.UpdatedAt,lastScraped:row.LastScrapedAt,lastSyncAt:row.LastSyncAt??null,liveSyncEnabled:!!row.LiveSyncEnabled,liveSyncConfigured:!!row.LiveSyncConfigured,poCode:row.PoCode||'',dfCode:row.DfCode||'',warehouseCode:row.WarehouseCode||''};
  if(contactAllowed(user))p.email=row.Email||'';
  // Remote task identifiers are not credentials but are integration metadata.
  return p;

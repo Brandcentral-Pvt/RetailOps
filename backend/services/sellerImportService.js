@@ -55,6 +55,7 @@ function dto(batch, page = 1, limit = 50, includeRows = true) {
     const total = allRows.length, totalPages = Math.ceil(total / limit), effectivePage = Math.min(page, Math.max(1, totalPages));
     value.rows = allRows.slice((effectivePage - 1) * limit, effectivePage * limit).map(row => ({
       row: row.row, name: row.name, sellerId: row.sellerId, marketplace: row.marketplace, email: row.email,
+      poCode: row.poCode || '', dfCode: row.dfCode || '', warehouseCode: row.warehouseCode || '',
       managers: row.managers || [], errors: row.errors || [], ...(row.createdSellerId ? { createdSellerId: row.createdSellerId } : {})
     }));
     value.pagination = { page: effectivePage, limit, total, totalPages };
@@ -194,9 +195,9 @@ async function confirmImport({ pool, sql, user, id, resolveProfile }) {
     // Match the existing seller write path's 24-character internal identifiers.
     const created = rows.map(row => ({ ...row, createdSellerId: randomUUID().replace(/-/g, '').slice(0, 24) }));
     await tx.request().input('rows', jsonType(sql), JSON.stringify(created)).query(`
-      INSERT dbo.Sellers(Id,Name,SellerId,Marketplace,Email,IsActive,IsPriority,[Plan],ScrapeLimit,LiveSyncEnabled,CreatedAt,UpdatedAt)
-      SELECT Id,Name,SellerId,Marketplace,NULLIF(Email,''),1,0,'Starter',100,0,dbo.GetEnvDate(),dbo.GetEnvDate()
-      FROM OPENJSON(@rows) WITH(Id varchar(50) '$.createdSellerId',Name nvarchar(255) '$.name',SellerId nvarchar(100) '$.sellerId',Marketplace nvarchar(50) '$.marketplace',Email nvarchar(255) '$.email');
+      INSERT dbo.Sellers(Id,Name,SellerId,Marketplace,Email,PoCode,DfCode,WarehouseCode,IsActive,IsPriority,[Plan],ScrapeLimit,LiveSyncEnabled,CreatedAt,UpdatedAt)
+      SELECT Id,Name,SellerId,Marketplace,NULLIF(Email,''),NULLIF(PoCode,''),NULLIF(DfCode,''),NULLIF(WarehouseCode,''),1,0,'Starter',100,0,dbo.GetEnvDate(),dbo.GetEnvDate()
+      FROM OPENJSON(@rows) WITH(Id varchar(50) '$.createdSellerId',Name nvarchar(255) '$.name',SellerId nvarchar(100) '$.sellerId',Marketplace nvarchar(50) '$.marketplace',Email nvarchar(255) '$.email',PoCode nvarchar(100) '$.poCode',DfCode nvarchar(100) '$.dfCode',WarehouseCode nvarchar(255) '$.warehouseCode');
       INSERT dbo.UserSellers(UserId,SellerId)
       SELECT M.Id,R.Id FROM OPENJSON(@rows) WITH(Id varchar(50) '$.createdSellerId',Managers nvarchar(max) '$.managers' AS JSON) R
       CROSS APPLY OPENJSON(R.Managers) WITH(Id varchar(50) '$.id') M;`);

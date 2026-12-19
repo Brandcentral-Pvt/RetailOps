@@ -1,231 +1,36 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useCallback } from 'react';
+import { usePagedList } from './usePagedList';
+import { useRemoteData } from './useRemoteData';
 import {
-  listSaleCostData,
-  getSaleCostData,
-  deleteSaleCostData,
-  previewSaleCostSheet,
-  importSaleCostSheet,
-  getSaleCostUploadBatches,
-  getMarginAnalysis,
-  getMasterSkuProfitability,
-  exportSaleCostData,
+  listSaleCostData, listSaleCostBatches, updateSaleCostRecord, deleteSaleCostRecord, exportSaleCostData, saveBlob,
 } from '../services/saleCostMarginApi';
 
+const RECENT_BATCHES = { status: 'COMPLETED', limit: 50 };
+const loadBatches = async (query, options) => ({ data: (await listSaleCostBatches(query, options)).data });
+
 export function useSaleCostData() {
-  const [saleCostData, setSaleCostData] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(null);
-  const [pagination, setPagination] = useState({
-    page: 1,
-    pageSize: 50,
-    total: 0,
-    totalPages: 0,
-  });
-  const [filters, setFilters] = useState({
-    search: '',
-    masterSkuId: '',
-    asinCode: '',
-    batchId: '',
-    startDate: '',
-    endDate: '',
-    sortBy: 'createdAt',
-    sortOrder: 'desc',
-  });
-  const [uploadPreview, setUploadPreview] = useState(null);
-  const [importing, setImporting] = useState(false);
-  const [importProgress, setImportProgress] = useState(0);
-  const [batches, setBatches] = useState([]);
+  const list = usePagedList(listSaleCostData);
+  const batches = useRemoteData(loadBatches, RECENT_BATCHES);
+  const { reload, filters } = list;
+  const reloadBatches = batches.reload;
 
-  const fetchSaleCostData = useCallback(async (params = {}) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const queryParams = {
-        page: params.page || pagination.page,
-        pageSize: params.pageSize || pagination.pageSize,
-        search: params.search || filters.search,
-        masterSkuId: params.masterSkuId || filters.masterSkuId,
-        asinCode: params.asinCode || filters.asinCode,
-        batchId: params.batchId || filters.batchId,
-        startDate: params.startDate || filters.startDate,
-        endDate: params.endDate || filters.endDate,
-        sortBy: params.sortBy || filters.sortBy,
-        sortOrder: params.sortOrder || filters.sortOrder,
-      };
-      const data = await listSaleCostData(queryParams);
-      setSaleCostData(data.items || data);
-      if (data.pagination) {
-        setPagination(prev => ({ ...prev, ...data.pagination }));
-      }
-    } catch (err) {
-      setError(err.message);
-      setSaleCostData([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [pagination.page, pagination.pageSize, filters]);
+  const update = useCallback(async (id, values) => {
+    const payload = await updateSaleCostRecord(id, values);
+    reload();
+    return payload.data;
+  }, [reload]);
 
-  const fetchSaleCostItem = useCallback(async (id) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await getSaleCostData(id);
-      return data;
-    } catch (err) {
-      setError(err.message);
-      throw err;
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const remove = useCallback(async id => {
+    await deleteSaleCostRecord(id);
+    reload();
+  }, [reload]);
 
-  const removeSaleCostData = useCallback(async (id) => {
-    setError(null);
-    try {
-      await deleteSaleCostData(id);
-      await fetchSaleCostData();
-    } catch (err) {
-      setError(err.message);
-      throw err;
-    }
-  }, [fetchSaleCostData]);
+  /** Download the rows matching the current filters. */
+  const exportCurrent = useCallback(async () => {
+    saveBlob(await exportSaleCostData(filters), `sale-cost-data-${new Date().toISOString().slice(0, 10)}.xlsx`);
+  }, [filters]);
 
-  const previewUpload = useCallback(async (file) => {
-    setLoading(true);
-    setError(null);
-    setImportProgress(0);
-    try {
-      const data = await previewSaleCostSheet(file, {
-        onProgress: (progress) => setImportProgress(progress),
-      });
-      setUploadPreview(data);
-      return data;
-    } catch (err) {
-      setError(err.message);
-      setUploadPreview(null);
-      throw err;
-    } finally {
-      setLoading(false);
-      setImportProgress(0);
-    }
-  }, []);
+  const reloadAll = useCallback(() => { reload(); reloadBatches(); }, [reload, reloadBatches]);
 
-  const confirmImport = useCallback(async (file, batchId) => {
-    setImporting(true);
-    setError(null);
-    setImportProgress(0);
-    try {
-      const data = await importSaleCostSheet(file, batchId, {
-        onProgress: (progress) => setImportProgress(progress),
-      });
-      await fetchSaleCostData();
-      await fetchBatches();
-      setUploadPreview(null);
-      return data;
-    } catch (err) {
-      setError(err.message);
-      throw err;
-    } finally {
-      setImporting(false);
-      setImportProgress(0);
-    }
-  }, [fetchSaleCostData]);
-
-  const fetchBatches = useCallback(async () => {
-    try {
-      const data = await getSaleCostUploadBatches();
-      setBatches(data.items || data);
-    } catch (err) {
-      setError(err.message);
-    }
-  }, []);
-
-  const fetchMarginAnalysis = useCallback(async (params = {}) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await getMarginAnalysis(params);
-      return data;
-    } catch (err) {
-      setError(err.message);
-      throw err;
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  const fetchMasterSkuProfitability = useCallback(async (params = {}) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await getMasterSkuProfitability(params);
-      return data;
-    } catch (err) {
-      setError(err.message);
-      throw err;
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  const downloadExport = useCallback(async (params = {}) => {
-    setError(null);
-    try {
-      const blob = await exportSaleCostData(params);
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `sale-cost-data-${new Date().toISOString().split('T')[0]}.xlsx`;
-      document.body.appendChild(a);
-      a.click();
-      window.URL.revokeObjectURL(url);
-      document.body.removeChild(a);
-    } catch (err) {
-      setError(err.message);
-      throw err;
-    }
-  }, []);
-
-  const clearPreview = useCallback(() => {
-    setUploadPreview(null);
-    setImportProgress(0);
-  }, []);
-
-  const updateFilters = useCallback((newFilters) => {
-    setFilters(prev => ({ ...prev, ...newFilters }));
-  }, []);
-
-  const updatePagination = useCallback((newPagination) => {
-    setPagination(prev => ({ ...prev, ...newPagination }));
-  }, []);
-
-  useEffect(() => {
-    fetchSaleCostData();
-    fetchBatches();
-  }, []);
-
-  return {
-    saleCostData,
-    loading,
-    error,
-    pagination,
-    filters,
-    uploadPreview,
-    importing,
-    importProgress,
-    batches,
-    fetchSaleCostData,
-    fetchSaleCostItem,
-    removeSaleCostData,
-    previewUpload,
-    confirmImport,
-    fetchBatches,
-    fetchMarginAnalysis,
-    fetchMasterSkuProfitability,
-    downloadExport,
-    clearPreview,
-    updateFilters,
-    updatePagination,
-    setError,
-  };
+  return { ...list, batches: batches.data || [], update, remove, exportCurrent, reloadAll };
 }

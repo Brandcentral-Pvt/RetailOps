@@ -1,347 +1,171 @@
-import React, { useState, useCallback } from 'react';
-import {
-  Table, Button, Input, Modal, Form, message, Tag, Space, Dropdown, Menu,
-  Pagination, Tooltip, Divider, Row, Col, Card, Switch,
-} from 'antd';
-import {
-  PlusOutlined, EditOutlined, DeleteOutlined, SearchOutlined, DownloadOutlined,
-  UploadOutlined, FileExcelOutlined, ReloadOutlined, EllipsisOutlined,
-} from '@ant-design/icons';
-import { useMasterSkus } from '../hooks/useMasterSkus';
-import { TABS } from '../constants';
+import React, { useState } from 'react';
+import { Button, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Table, Tooltip, message } from 'antd';
+import { DeleteOutlined, EditOutlined, LinkOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
+import { useAuth } from '../../../contexts/AuthContext';
+import { useMasterSkus, useMasterSkuFacets } from '../hooks/useMasterSkus';
+import { useRemoteData } from '../hooks/useRemoteData';
+import { getMasterSkuMapping } from '../services/saleCostMarginApi';
+import { PageHeader } from '../components/PageHeader';
+import { formatDateTime, formatMoney, formatPercent, textOrDash } from '../components/formatters';
+import { PAGE_SIZE_OPTIONS, PERMISSIONS } from '../constants';
 import styles from './SaleCostMarginPages.module.css';
 
-const { Column } = Table;
-const { TextArea } = Input;
+const toOptions = values => values.map(value => ({ label: value, value }));
+const loadMapping = (masterSkuId, options) => getMasterSkuMapping(masterSkuId, options);
+
+const MAPPING_COLUMNS = [
+  { title: 'ASIN', dataIndex: 'asinCode', render: textOrDash },
+  { title: 'Title', dataIndex: 'asinTitle', ellipsis: true, render: textOrDash },
+  { title: 'Seller', dataIndex: 'sellerName', render: textOrDash },
+  { title: 'Channel Price', dataIndex: 'channelPrice', align: 'right', render: value => formatMoney(value) },
+  { title: 'Final Sale Cost', dataIndex: 'finalSaleCost', align: 'right', render: value => formatMoney(value) },
+  { title: 'Sale Margin', dataIndex: 'saleMarginPct', align: 'right', render: formatPercent },
+  { title: 'PO Cost', dataIndex: 'poCostPrice', align: 'right', render: value => formatMoney(value) },
+  { title: 'DF Cost', dataIndex: 'dfCostPrice', align: 'right', render: value => formatMoney(value) },
+];
+
+function MappingModal({ masterSku, onClose }) {
+  const { data, loading, error } = useRemoteData(loadMapping, masterSku?.id, { enabled: Boolean(masterSku) });
+  const mappings = masterSku && data && data.masterSku?.id === masterSku.id && Array.isArray(data.mappings) ? data.mappings : [];
+  return (
+    <Modal open={Boolean(masterSku)} title={`ASIN mappings — ${masterSku?.masterSku || ''}`} width={1000} footer={null} onCancel={onClose} destroyOnHidden>
+      <Table
+        size="small"
+        rowKey="saleCostId"
+        loading={loading}
+        columns={MAPPING_COLUMNS}
+        dataSource={mappings}
+        pagination={false}
+        scroll={{ x: 'max-content' }}
+        locale={{ emptyText: error || 'No sale cost rows are linked to this Master SKU yet' }}
+      />
+    </Modal>
+  );
+}
 
 export function MasterSkuPage() {
-  const {
-    masterSkus,
-    loading,
-    error,
-    pagination,
-    filters,
-    fetchMasterSkus,
-    fetchMasterSku,
-    addMasterSku,
-    editMasterSku,
-    removeMasterSku,
-    bulkImport,
-    updateFilters,
-    updatePagination,
-    setError,
-  } = useMasterSkus();
-
-  const [modalVisible, setModalVisible] = useState(false);
-  const [modalMode, setModalMode] = useState('create');
-  const [editingRecord, setEditingRecord] = useState(null);
+  const { hasPermission } = useAuth();
+  const canManage = hasPermission(PERMISSIONS.MANAGE_MASTER_SKU);
+  const list = useMasterSkus();
+  const facets = useMasterSkuFacets();
   const [form] = Form.useForm();
-  const [importModalVisible, setImportModalVisible] = useState(false);
-  const [importFile, setImportFile] = useState(null);
-  const [importPreview, setImportPreview] = useState(null);
+  const [editing, setEditing] = useState(null); // null = closed, {} = new, record = edit
+  const [saving, setSaving] = useState(false);
+  const [mappingFor, setMappingFor] = useState(null);
+
+  const openEditor = record => setEditing(record || {});
+
+  const submit = async () => {
+    const values = await form.validateFields();
+    setSaving(true);
+    try {
+      await list.save(editing.id, values);
+      message.success(editing.id ? 'Master SKU updated' : 'Master SKU created');
+      setEditing(null);
+      facets.reload();
+    } catch (error) {
+      message.error(error.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const remove = async record => {
+    try {
+      await list.remove(record.id);
+      message.success(`Master SKU ${record.masterSku} deleted`);
+    } catch (error) {
+      message.error(error.message);
+    }
+  };
 
   const columns = [
+    { title: 'Master SKU', dataIndex: 'masterSku', sorter: true, fixed: 'left', width: 200 },
+    { title: 'Product Name', dataIndex: 'productName', sorter: true, ellipsis: true, width: 280, render: textOrDash },
+    { title: 'Brand', dataIndex: 'brand', sorter: true, width: 140, render: textOrDash },
+    { title: 'Category', dataIndex: 'category', sorter: true, width: 150, render: textOrDash },
+    { title: 'Type', dataIndex: 'type', sorter: true, width: 120, render: textOrDash },
+    { title: 'HSN', dataIndex: 'hsnCode', width: 110, render: textOrDash },
+    { title: 'ASINs', dataIndex: 'asinCount', align: 'right', width: 80 },
+    { title: 'Updated', dataIndex: 'updatedAt', sorter: true, width: 150, render: formatDateTime },
     {
-      title: 'Master SKU',
-      dataIndex: 'masterSkuCode',
-      key: 'masterSkuCode',
-      width: 180,
-      sorter: true,
-      ellipsis: true,
-    },
-    {
-      title: 'Display Name',
-      dataIndex: 'displayName',
-      key: 'displayName',
-      width: 200,
-      sorter: true,
-      ellipsis: true,
-    },
-    {
-      title: 'Category',
-      dataIndex: 'category',
-      key: 'category',
-      width: 150,
-      sorter: true,
-      ellipsis: true,
-    },
-    {
-      title: 'Brand',
-      dataIndex: 'brand',
-      key: 'brand',
-      width: 150,
-      sorter: true,
-      ellipsis: true,
-    },
-    {
-      title: 'Default Marketplace',
-      dataIndex: 'defaultMarketplace',
-      key: 'defaultMarketplace',
-      width: 150,
-      sorter: true,
-      ellipsis: true,
-    },
-    {
-      title: 'Status',
-      dataIndex: 'isActive',
-      key: 'isActive',
-      width: 100,
-      render: (value) => (
-        <Tag color={value ? 'success' : 'default'}>
-          {value ? 'Active' : 'Inactive'}
-        </Tag>
-      ),
-    },
-    {
-      title: 'Created At',
-      dataIndex: 'createdAt',
-      key: 'createdAt',
-      width: 160,
-      sorter: true,
-      render: (value) => value ? new Date(value).toLocaleString() : '-',
-    },
-    {
-      title: 'Actions',
-      key: 'actions',
-      width: 120,
-      fixed: 'right',
+      title: 'Actions', key: 'actions', fixed: 'right', width: 130,
       render: (_, record) => (
         <Space>
-          <Tooltip title="Edit">
-            <a onClick={() => handleEdit(record)}><EditOutlined /></a>
-          </Tooltip>
-          <Tooltip title="Delete">
-            <a onClick={() => handleDelete(record)}><DeleteOutlined /></a>
-          </Tooltip>
+          <Tooltip title="ASIN mappings"><Button type="text" icon={<LinkOutlined />} onClick={() => setMappingFor(record)} /></Tooltip>
+          {canManage && <Tooltip title="Edit"><Button type="text" icon={<EditOutlined />} onClick={() => openEditor(record)} /></Tooltip>}
+          {canManage && (
+            <Popconfirm title={`Delete ${record.masterSku}?`} description="Only a Master SKU without sale cost rows can be deleted." okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => remove(record)}>
+              <Tooltip title="Delete"><Button type="text" danger icon={<DeleteOutlined />} /></Tooltip>
+            </Popconfirm>
+          )}
         </Space>
       ),
     },
   ];
 
-  const handleSearch = useCallback((value) => {
-    updateFilters({ search: value, page: 1 });
-    updatePagination({ page: 1 });
-  }, [updateFilters, updatePagination]);
-
-  const handleTableChange = useCallback((pagination, filters, sorter) => {
-    if (pagination) updatePagination({ page: pagination.current, pageSize: pagination.pageSize });
-    if (sorter && sorter.field) updateFilters({ sortBy: sorter.field, sortOrder: sorter.order?.replace('end', '') || 'asc' });
-  }, [updatePagination, updateFilters]);
-
-  const handleCreate = () => {
-    setModalMode('create');
-    setEditingRecord(null);
-    form.resetFields();
-    setModalVisible(true);
-  };
-
-  const handleEdit = (record) => {
-    setModalMode('edit');
-    setEditingRecord(record);
-    form.setFieldsValue({
-      masterSkuCode: record.masterSkuCode,
-      displayName: record.displayName || '',
-      category: record.category || '',
-      brand: record.brand || '',
-      defaultMarketplace: record.defaultMarketplace || '',
-      description: record.description || '',
-      isActive: record.isActive !== false,
-    });
-    setModalVisible(true);
-  };
-
-  const handleDelete = async (record) => {
-    try {
-      await removeMasterSku(record.id);
-      message.success('Master SKU deleted successfully');
-    } catch (err) {
-      message.error(err.message);
-    }
-  };
-
-  const handleSubmit = async (values) => {
-    try {
-      if (modalMode === 'create') {
-        await addMasterSku(values);
-        message.success('Master SKU created successfully');
-      } else {
-        await editMasterSku(editingRecord.id, values);
-        message.success('Master SKU updated successfully');
-      }
-      form.resetFields();
-      setModalVisible(false);
-    } catch (err) {
-      message.error(err.message);
-    }
-  };
-
-  const handleImport = () => {
-    setImportModalVisible(true);
-    setImportFile(null);
-    setImportPreview(null);
-  };
-
-  const handleFileChange = (e) => {
-    const file = e.target.files[0];
-    if (file) {
-      setImportFile(file);
-    }
-  };
-
-  const handlePreviewImport = async () => {
-    if (!importFile) {
-      message.warning('Please select a file first');
-      return;
-    }
-    try {
-      // This would call the bulk import preview endpoint
-      // For now we'll just simulate
-      message.info('Preview functionality to be implemented');
-    } catch (err) {
-      message.error(err.message);
-    }
-  };
-
-  const handleConfirmImport = async () => {
-    if (!importFile) {
-      message.warning('Please select a file first');
-      return;
-    }
-    try {
-      await bulkImport({ file: importFile });
-      message.success('Master SKUs imported successfully');
-      setImportModalVisible(false);
-    } catch (err) {
-      message.error(err.message);
-    }
-  };
-
-  const handleExport = async () => {
-    message.info('Export functionality to be implemented');
-  };
-
-  const handleRefresh = () => {
-    fetchMasterSkus();
-    message.success('Data refreshed');
-  };
-
   return (
     <div className={styles.pageContainer}>
-      <div className={styles.header}>
-        <div className={styles.headerLeft}>
-          <h2 className={styles.title}>Master SKU Management</h2>
-          <p className={styles.description}>Manage master SKU codes for cross-marketplace product mapping</p>
-        </div>
-        <div className={styles.headerRight}>
-          <Button icon={<DownloadOutlined />} onClick={handleExport}>Export</Button>
-          <Button icon={<UploadOutlined />} onClick={handleImport}>Import</Button>
-          <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>Add Master SKU</Button>
-          <Button icon={<ReloadOutlined />} onClick={handleRefresh}>Refresh</Button>
-        </div>
+      <PageHeader
+        title="Master SKUs"
+        description="One record per product across marketplaces. Sale cost uploads create and update them automatically."
+        error={list.error}
+        actions={(
+          <>
+            <Button icon={<ReloadOutlined />} onClick={list.reload}>Refresh</Button>
+            {canManage && <Button type="primary" icon={<PlusOutlined />} onClick={() => openEditor(null)}>Add Master SKU</Button>}
+          </>
+        )}
+      />
+
+      <div className={styles.filterRow}>
+        <Input.Search allowClear placeholder="Search SKU, product, brand, category" className={styles.search} onSearch={value => list.setFilters({ search: value.trim() })} />
+        <Select allowClear showSearch placeholder="Brand" className={styles.select} options={toOptions(facets.brands)} value={list.filters.brand} onChange={brand => list.setFilters({ brand })} />
+        <Select allowClear showSearch placeholder="Category" className={styles.select} options={toOptions(facets.categories)} value={list.filters.category} onChange={category => list.setFilters({ category })} />
       </div>
 
-      <div className={styles.searchBar}>
-        <Input.Search
-          placeholder="Search Master SKU, Display Name, Category, Brand..."
-          value={filters.search}
-          onChange={(e) => handleSearch(e.target.value)}
-          onSearch={(value) => handleSearch(value)}
-          enterButton
-          style={{ width: 300 }}
-        />
-      </div>
+      <Table
+        size="middle"
+        rowKey="id"
+        columns={columns}
+        dataSource={list.items}
+        loading={list.loading}
+        onChange={list.onTableChange}
+        scroll={{ x: 1360 }}
+        pagination={{ current: list.page, pageSize: list.pageSize, total: list.total, showSizeChanger: true, pageSizeOptions: PAGE_SIZE_OPTIONS, showTotal: total => `${total} Master SKUs` }}
+      />
 
-      <Card className={styles.tableCard} bordered={false}>
-        <Table
-          className={styles.table}
-          columns={columns}
-          dataSource={masterSkus}
-          rowKey="id"
-          loading={loading}
-          pagination={false}
-          onChange={handleTableChange}
-          scroll={{ x: 1300 }}
-        />
-        <Pagination
-          showTotal={total => `Total ${total} items`}
-          defaultPageSize={pagination.pageSize}
-          current={pagination.page}
-          total={pagination.total}
-          pageSizeOptions={['25', '50', '100', '200']}
-          showSizeChanger
-          onChange={(page) => updatePagination({ page })}
-          onShowSizeChange={(current, pageSize) => updatePagination({ page: current, pageSize })}
-        />
-      </Card>
-
-      {/* Create/Edit Modal */}
       <Modal
-        title={modalMode === 'create' ? 'Create Master SKU' : 'Edit Master SKU'}
-        open={modalVisible}
-        onCancel={() => { setModalVisible(false); form.resetFields(); }}
-        onOk={() => form.validateFields().then(handleSubmit).catch(() => {})}
-        width={600}
-        destroyOnClose
+        open={editing !== null}
+        title={editing?.id ? `Edit ${editing.masterSku}` : 'Add Master SKU'}
+        okText={editing?.id ? 'Save' : 'Create'}
+        confirmLoading={saving}
+        onOk={submit}
+        onCancel={() => setEditing(null)}
+        destroyOnHidden
       >
-        <Form form={form} layout="vertical">
-          <Form.Item name="masterSkuCode" label="Master SKU Code" rules={[{ required: true, message: 'Please enter Master SKU Code' }]}>
-            <Input placeholder="Enter Master SKU Code" disabled={modalMode === 'edit'} />
+        <Form form={form} layout="vertical" preserve={false} initialValues={editing || {}}>
+          <Form.Item name="masterSku" label="Master SKU" rules={[{ required: true, whitespace: true, message: 'Enter the Master SKU' }, { max: 255 }]}>
+            <Input disabled={Boolean(editing?.id)} placeholder="e.g. SW.Mahek.Yellow.M" />
           </Form.Item>
-          <Form.Item name="displayName" label="Display Name" rules={[{ required: true, message: 'Please enter Display Name' }]}>
-            <Input placeholder="Enter Display Name" />
-          </Form.Item>
-          <Form.Item name="category" label="Category">
-            <Input placeholder="Enter Category" />
-          </Form.Item>
-          <Form.Item name="brand" label="Brand">
-            <Input placeholder="Enter Brand" />
-          </Form.Item>
-          <Form.Item name="defaultMarketplace" label="Default Marketplace">
-            <Input placeholder="Enter Default Marketplace" />
-          </Form.Item>
-          <Form.Item name="description" label="Description">
-            <TextArea placeholder="Enter Description" rows={3} />
-          </Form.Item>
-          <Form.Item name="isActive" label="Status" valuePropName="checked">
-            <Switch checkedChildren="Active" unCheckedChildren="Inactive" defaultChecked />
-          </Form.Item>
+          <Form.Item name="productName" label="Product name"><Input maxLength={4000} /></Form.Item>
+          <Space size="middle" align="start">
+            <Form.Item name="brand" label="Brand"><Input maxLength={255} /></Form.Item>
+            <Form.Item name="category" label="Category"><Input maxLength={255} /></Form.Item>
+          </Space>
+          <Space size="middle" align="start">
+            <Form.Item name="type" label="Type"><Input maxLength={100} /></Form.Item>
+            <Form.Item name="hsnCode" label="HSN code"><Input maxLength={50} /></Form.Item>
+          </Space>
+          <Space size="middle" align="start">
+            <Form.Item name="color" label="Colour"><Input maxLength={100} /></Form.Item>
+            <Form.Item name="weight" label="Weight"><InputNumber min={0} /></Form.Item>
+            <Form.Item name="weightUnit" label="Weight unit"><Input maxLength={20} placeholder="g, kg" /></Form.Item>
+          </Space>
         </Form>
       </Modal>
 
-      {/* Import Modal */}
-      <Modal
-        title="Import Master SKUs"
-        open={importModalVisible}
-        onCancel={() => { setImportModalVisible(false); setImportFile(null); setImportPreview(null); }}
-        width={700}
-        footer={[
-          <Button key="back" onClick={() => { setImportModalVisible(false); setImportFile(null); setImportPreview(null); }}>Cancel</Button>,
-          <Button key="confirm" type="primary" loading={importing} onClick={handleConfirmImport}>Confirm Import</Button>,
-        ]}
-        destroyOnClose
-      >
-        <div className={styles.importModal}>
-          <div className={styles.importDropzone}>
-            <input type="file" accept=".xlsx,.xls,.csv" onChange={handleFileChange} style={{ display: 'none' }} id="master-sku-import" />
-            <label htmlFor="master-sku-import" className={styles.dropzoneLabel}>
-              <UploadOutlined style={{ fontSize: 32, color: '#1890ff', marginBottom: 16 }} />
-              <p>Click or drag Excel/CSV file here</p>
-              <p className={styles.dropzoneHint}>Supports .xlsx, .xls, .csv formats</p>
-            </label>
-            {importFile && (
-              <div className={styles.selectedFile}>
-                <FileExcelOutlined /> {importFile.name} ({(importFile.size / 1024).toFixed(1)} KB)
-              </div>
-            )}
-          </div>
-          {importPreview && (
-            <div className={styles.previewSection}>
-              <Divider>Preview</Divider>
-              <p>Preview functionality to be implemented</p>
-            </div>
-          )}
-        </div>
-      </Modal>
+      <MappingModal masterSku={mappingFor} onClose={() => setMappingFor(null)} />
     </div>
   );
 }
