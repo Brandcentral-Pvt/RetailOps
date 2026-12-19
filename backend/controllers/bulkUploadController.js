@@ -6,6 +6,7 @@ const AutoTagService = require('../services/autoTagService');
 const SystemLogService = require('../services/SystemLogService');
 const { normalizeAsin, isUsableAsinCode } = require('../utils/asinUtils');
 const sellerSecurity = require('../services/sellerSecurity');
+const identity = require('../services/catalogIdentity');
 const importSecurity = require('../services/catalogImportSecurity');
 const { readCatalogRows, getCatalogDateValue } = require('../services/catalogFileReader');
 const sourceRow = (row, index) => Number.isInteger(row?.__rowNum__) ? row.__rowNum__ + 1 : index + 2;
@@ -166,6 +167,7 @@ exports.catalogSync = async (req, res) => {
                     results.errors.push({ row: rowNumber, asin: childAsin, reason: 'Invalid ASIN format for Amazon seller.' });
                     continue;
                 }
+                try { childAsin=identity.normalizeCode(childAsin,rowMarketplace); } catch(error) { results.skipped++; results.errors.push({row:rowNumber,asin:childAsin,reason:error.message}); continue; }
                 if (seen.has(childAsin)) {
                     results.skipped++;
                     results.errors.push({ row: rowNumber, asin: childAsin, reason: 'Duplicate identifier in this file. The first valid row is retained.' });
@@ -183,8 +185,9 @@ exports.catalogSync = async (req, res) => {
                 const existingResult = await transaction.request()
                     .input('asin', sql.VarChar, childAsin)
                     .input('sellerId', sql.VarChar, rowSellerId)
-                    .query('SELECT Id, Tags FROM Asins WITH (UPDLOCK,HOLDLOCK) WHERE AsinCode = @asin AND SellerId = @sellerId');
+                    .query('SELECT Id, Tags FROM Asins WITH (UPDLOCK,HOLDLOCK) WHERE UPPER(LTRIM(RTRIM(AsinCode))) = @asin AND SellerId = @sellerId');
 
+                if (existingResult.recordset.length>1) { results.skipped++; results.errors.push({row:rowNumber,asin:childAsin,reason:'Multiple records match this identifier. Review duplicates before importing.'}); continue; }
                 const existing = existingResult.recordset[0];
 
                 if (existing) {
@@ -343,7 +346,7 @@ exports.ajioBulkImport = async (req, res) => {
             const seen = new Set();
             for (const [index, row] of data.entries()) {
                 // Robust extraction using expanded aliases
-                const articleCode = getValue(row, ['ASIN', 'Jio Code', 'JioCode', 'Jio_Code', 'Article Code Number', 'Article Code', 'ArticleCode', 'Product ID', 'Article_Code_Number', 'Article_Code', 'Product_ID', 'asin', 'Asin', 'Item Code', 'Style Code', 'Model No', 'Ref No', 'Article No', 'Product No', 'Article', 'Model', 'Ref', 'Product Code', 'Part Number', 'ItemCode', 'ProductCode', 'Style', 'Code', 'SKU', 'Seller SKU', 'SKU Number', 'SkuNumber', 'sku']).toString().trim().toUpperCase();
+                let articleCode = getValue(row, ['ASIN', 'Jio Code', 'JioCode', 'Jio_Code', 'Article Code Number', 'Article Code', 'ArticleCode', 'Product ID', 'Article_Code_Number', 'Article_Code', 'Product_ID', 'asin', 'Asin', 'Item Code', 'Style Code', 'Model No', 'Ref No', 'Article No', 'Product No', 'Article', 'Model', 'Ref', 'Product Code', 'Part Number', 'ItemCode', 'ProductCode', 'Style', 'Code', 'SKU', 'Seller SKU', 'SKU Number', 'SkuNumber', 'sku']).toString().trim().toUpperCase();
                 const skuNumber = getValue(row, ['SKU', 'Sku', 'sku', 'SKU Number', 'SKU_Number', 'Seller SKU', 'Seller_SKU', 'SkuNumber']).toString().trim();
                 const aspGross = getValue(row, ['Price', 'PPrice', 'price', 'ASP (GROSS)', 'ASP(GROSS)', 'ASP GROSS', 'ASP_GROSS', 'asp_gross', 'asp (gross)', 'MRP', 'Selling Price', 'Uploaded Price', 'selling_price']);
                 
@@ -365,6 +368,7 @@ exports.ajioBulkImport = async (req, res) => {
                     });
                     continue;
                 }
+                try { articleCode=identity.normalizeCode(articleCode,'ajio'); } catch(error) { results.skipped++; results.errors.push({row:rowNumber,asin:articleCode,reason:error.message}); continue; }
                 if (seen.has(articleCode)) {
                     results.skipped++;
                     results.errors.push({ row: rowNumber, asin: articleCode, reason: 'Duplicate identifier in this file. The first valid row is retained.' });
@@ -376,8 +380,9 @@ exports.ajioBulkImport = async (req, res) => {
                 const existingResult = await transaction.request()
                     .input('asin', sql.VarChar, articleCode)
                     .input('sellerId', sql.VarChar, sellerId)
-                    .query('SELECT Id FROM Asins WITH (UPDLOCK,HOLDLOCK) WHERE AsinCode = @asin AND SellerId = @sellerId');
+                    .query('SELECT Id FROM Asins WITH (UPDLOCK,HOLDLOCK) WHERE UPPER(LTRIM(RTRIM(AsinCode))) = @asin AND SellerId = @sellerId');
 
+                if (existingResult.recordset.length>1) { results.skipped++; results.errors.push({row:rowNumber,asin:articleCode,reason:'Multiple records match this identifier. Review duplicates before importing.'}); continue; }
                 const existing = existingResult.recordset[0];
 
                 if (existing) {
@@ -503,8 +508,9 @@ exports.tagsImport = async (req, res) => {
             await importSecurity.selectedSeller({ pool: transaction, sql, user: req.user, sellerId, lock: true });
             const found = await transaction.request().input('sellerId', sql.VarChar, sellerId)
                 .input('codes', sql.NVarChar(sql.MAX), JSON.stringify(codes))
-                .query('SELECT Id, AsinCode FROM Asins WITH (UPDLOCK,HOLDLOCK) WHERE SellerId=@sellerId AND AsinCode IN (SELECT value FROM OPENJSON(@codes))');
-            const byCode = new Map(found.recordset.map(row => [row.AsinCode.toUpperCase(), row.Id]));
+                .query('SELECT Id, AsinCode FROM Asins WITH (UPDLOCK,HOLDLOCK) WHERE SellerId=@sellerId AND UPPER(LTRIM(RTRIM(AsinCode))) IN (SELECT value COLLATE DATABASE_DEFAULT FROM OPENJSON(@codes))');
+            const byCode = new Map();
+            for (const row of found.recordset) { const code=row.AsinCode.trim().toUpperCase(); byCode.set(code,byCode.has(code)?null:row.Id); }
             const seen = new Set();
             for (let index = 0; index < data.length; index++) {
                 const source = data[index];
@@ -513,6 +519,7 @@ exports.tagsImport = async (req, res) => {
                 if (!code) { results.skipped++; issue('Missing ASIN code.'); continue; }
                 if (seen.has(code)) { results.skipped++; issue('Duplicate identifier in this file. The first valid row is retained.'); continue; }
                 const id = byCode.get(code);
+                if (byCode.has(code) && !id) { results.skipped++; issue('Multiple records match this identifier. Review duplicates before importing.'); continue; }
                 if (!id) { results.notFound++; results.skipped++; issue('ASIN was not found in the selected seller catalog.'); continue; }
                 const tags = getValue(source, ['Tags', 'Tag']).split(/[,|;\n]+/).map(tag => tag.trim()).filter(Boolean);
                 if (tags.some(tag => tag.length > 100) || tags.length > 100) {
