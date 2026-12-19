@@ -107,7 +107,8 @@ const AsinManagerPage = () => {
   const grants = user?.permissions || [];
   const canScrapeAll = hasPermission('scraping_manage') && isDashboardGlobal(user) && (grants.includes('*') || !grants.some(p => p.startsWith('marketplace_')));
   const canManageGlobalCatalog = hasPermission('asinmanager_manage') && isDashboardGlobal(user) && (grants.includes('*') || !grants.some(p => p.startsWith('marketplace_')));
-    const [showDashboard, setShowDashboard] = useState(true);
+    // Keep the catalog table as the primary surface; summary signals remain one click away.
+    const [showDashboard, setShowDashboard] = useState(false);
     const [newAsin, setNewAsin] = useState('');
     const [syncing, setSyncing] = useState(false);
     const [liveSyncing, setLiveSyncing] = useState(false);
@@ -134,9 +135,9 @@ const [sortBy, setSortBy] = useState('lastLiveSyncAt');
   const [rowDensity, setRowDensity] = useState(() => {
     try {
       const stored = localStorage.getItem('asin-table-density');
-      return DENSITY_ORDER.includes(stored) ? stored : 'comfortable';
+      return DENSITY_ORDER.includes(stored) ? stored : 'compact';
     } catch {
-      return 'comfortable';
+      return 'compact';
     }
   });
   const [selectedAsinForBsr, setSelectedAsinForBsr] = useState(null);
@@ -1513,7 +1514,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
         handleApplyFilters={handleApplyFilters}
       />
 
-      <div className="page-content asin-page-content flex-grow-1 d-flex flex-column overflow-hidden px-3 pb-3" style={{ minHeight: 0 }}>
+      <div className="page-content asin-page-content asin-page-content--table-focus flex-grow-1 d-flex flex-column overflow-hidden px-3 pb-3" style={{ minHeight: 0 }}>
         <AsinWorkspaceHeader
           marketplaceLabel={marketplaceOptions.find(option => option.value === activeMarketplace)?.label || 'All marketplaces'}
           sellerLabel={selectedSeller ? (sellers.find(seller => seller._id === selectedSeller)?.name || 'Selected seller') : 'All sellers'}
@@ -1554,9 +1555,9 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
 
         {/* ELEVATED MODULE CONTAINER */}
         <div
-          className="bg-white shadow-sm rounded-4 overflow-hidden flex-grow-1 d-flex flex-column border border-light-subtle position-relative"
+          className="asin-results-panel bg-white shadow-sm rounded-4 overflow-hidden flex-grow-1 d-flex flex-column border border-light-subtle position-relative"
           aria-busy={loading}
-          aria-label={viewMode === 'parent' ? 'Parent group results' : 'ASIN results'}
+          aria-label={viewMode === 'parent' ? 'Parent group data table' : 'ASIN data table'}
         >
 
           <AsinTableToolbar
