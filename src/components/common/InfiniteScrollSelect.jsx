@@ -20,7 +20,8 @@ const InfiniteScrollSelect = ({
     placeholder = "Select an option...",
     labelKey = 'name',
     valueKey = '_id',
-    disabled = false
+    disabled = false,
+    ariaLabel
 }) => {
     const [isOpen, setIsOpen] = useState(false);
     const [options, setOptions] = useState([]);
@@ -201,23 +202,37 @@ const InfiniteScrollSelect = ({
     return (
         <div ref={dropdownRef} className="infinite-select-container" style={{ position: 'relative', width: '100%' }}>
             {/* Display / Trigger */}
-            <div 
+            <div
                 ref={triggerRef}
                 className={`infinite-select-trigger ${isOpen ? 'active' : ''} ${disabled ? 'disabled' : ''}`}
+                role="combobox"
+                tabIndex={disabled ? -1 : 0}
+                aria-label={ariaLabel || placeholder}
+                aria-expanded={isOpen}
+                aria-haspopup="listbox"
+                aria-controls={isOpen ? 'infinite-select-options' : undefined}
                 onClick={handleToggle}
+                onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowDown') {
+                        event.preventDefault();
+                        handleToggle();
+                    }
+                }}
             >
                 <span className={`selected-value ${!selectedLabel ? 'select-placeholder' : ''}`}>
                     {selectedLabel || placeholder}
                 </span>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                     {selectedLabel && (
-                        <div 
-                            onClick={handleClear} 
-                            style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '2px', cursor: 'pointer', borderRadius: '50%' }}
+                        <button
+                            type="button"
+                            onClick={handleClear}
+                            aria-label={`Clear ${ariaLabel || placeholder}`}
+                            style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '2px', cursor: 'pointer', border: 0, background: 'transparent', borderRadius: '50%' }}
                             className="clear-icon-wrapper"
                         >
-                            <X size={12} className="clear-icon" />
-                        </div>
+                            <X size={12} className="clear-icon" aria-hidden="true" />
+                        </button>
                     )}
                     <ChevronDown size={14} className={`chevron ${isOpen ? 'rotate' : ''}`} />
                 </div>
@@ -240,7 +255,7 @@ const InfiniteScrollSelect = ({
                     </div>
 
                     {/* Options List */}
-                    <div className="options-list">
+                    <div id="infinite-select-options" className="options-list" role="listbox" aria-label={ariaLabel || placeholder}>
                         {loading && options.length === 0 ? (
                             <div className="initial-loader" style={{ padding: '30px', textAlign: 'center' }}>
                                 <span className="icon-[svg-spinners--eclipse] text-zinc-400 mx-auto" style={{ fontSize: 20 }} aria-hidden="true" />
@@ -249,10 +264,19 @@ const InfiniteScrollSelect = ({
                         ) : (
                             <>
                                 {options.map((item, index) => (
-                                    <div 
+                                    <div
                                         key={`${item[valueKey]}-${index}`}
                                         className={`option-item ${value === item[valueKey] ? 'selected' : ''}`}
+                                        role="option"
+                                        aria-selected={value === item[valueKey]}
+                                        tabIndex={0}
                                         onClick={() => handleItemClick(item)}
+                                        onKeyDown={(event) => {
+                                            if (event.key === 'Enter' || event.key === ' ') {
+                                                event.preventDefault();
+                                                handleItemClick(item);
+                                            }
+                                        }}
                                     >
                                         <span className="option-label">{item[labelKey]}</span>
                                         {value === item[valueKey] && <Check size={12} className="check-icon" />}

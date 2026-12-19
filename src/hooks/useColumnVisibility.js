@@ -92,6 +92,36 @@ export const ALL_COLUMNS = [
 
 export const COLUMN_CATEGORIES = [...new Set(ALL_COLUMNS.map(c => c.category))];
 
+// Named presets keep triage discoverable without taking away the persisted
+// custom column workspace. The grid still owns its existing render contract;
+// presets only provide a safe, curated set of keys to that contract.
+export const COLUMN_PRESETS = [
+  {
+    key: 'triage',
+    label: 'Triage',
+    description: 'Identity, commercial health and ranking signals',
+    keys: CURATED_DEFAULT_KEYS
+  },
+  {
+    key: 'commercial',
+    label: 'Commercial',
+    description: 'Price, deals, orders, GMS and BuyBox',
+    keys: ['checkbox', 'asinCode', 'title', 'sellerBrand', 'sku', 'price', 'mrp', 'discountPercentage', 'dealBadge', 'dealAccessType', 'totalOrders', 'currentBuybox', 'otherBuybox']
+  },
+  {
+    key: 'content',
+    label: 'Content quality',
+    description: 'Title, content coverage and listing freshness',
+    keys: ['checkbox', 'asinCode', 'title', 'sellerBrand', 'sku', 'category', 'imagesCount', 'imageTrend', 'bulletPoints', 'video', 'hasAplus', 'aplusDays', 'availabilityStatus']
+  },
+  {
+    key: 'trends',
+    label: 'Trends',
+    description: 'Latest values and historical trend groups',
+    keys: ['checkbox', 'asinCode', 'title', 'price', 'priceTrend', 'mainBsr', 'bsrTrendStatus', 'bsrTrend', 'rating', 'ratingTrendStatus', 'ratingTrend', 'reviewCount', 'reviewTrend', 'imageTrend']
+  }
+];
+
 function readStoredColumns() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -216,6 +246,20 @@ export function useColumnVisibility() {
     persistColumns(defaults);
   }, [isCatalogManager, allowedCategoriesForCatalogManager]);
 
+  const applyPreset = useCallback((presetKey) => {
+    const preset = COLUMN_PRESETS.find(item => item.key === presetKey);
+    if (!preset) return;
+    const allowed = isCatalogManager ? allowedCategoriesForCatalogManager : null;
+    const keys = preset.keys.filter(key => {
+      const column = ALL_COLUMNS.find(item => item.key === key);
+      return column && (!allowed || allowed.includes(column.category));
+    });
+    const requiredKeys = ALL_COLUMNS.filter(column => column.required).map(column => column.key);
+    const next = [...new Set([...keys, ...requiredKeys])];
+    setVisibleColumns(next);
+    persistColumns(next);
+  }, [isCatalogManager, allowedCategoriesForCatalogManager]);
+
   const selectAll = useCallback(() => {
     let all = ALL_COLUMNS.map(c => c.key);
     if (isCatalogManager) {
@@ -245,12 +289,24 @@ export function useColumnVisibility() {
     return visibleColumns;
   }, [visibleColumns, isCatalogManager, allowedCategoriesForCatalogManager]);
 
+  const activePreset = useMemo(() => {
+    const current = new Set(finalVisibleColumns);
+    const matching = COLUMN_PRESETS.find(preset => {
+      const expected = new Set(preset.keys);
+      return expected.size === current.size && [...expected].every(key => current.has(key));
+    });
+    return matching?.key || 'custom';
+  }, [finalVisibleColumns]);
+
   return {
     visibleColumns: finalVisibleColumns,
     isVisible,
     toggleColumn,
     toggleCategory,
     resetToDefaults,
+    applyPreset,
+    activePreset,
+    columnPresets: COLUMN_PRESETS,
     selectAll,
     updateVisibleColumns,
     visibleCount: finalVisibleColumns.length,
