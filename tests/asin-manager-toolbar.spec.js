@@ -157,6 +157,22 @@ test.describe('asin manager toolbar', () => {
     await expect(page.getByText('Triage', { exact: true }).last()).toBeVisible();
   });
 
+  test('filter drawer uses the progressive taxonomy and staged actions', async ({ page }) => {
+    await mockApi(page);
+    await gotoAsinManager(page);
+
+    await page.getByRole('button', { name: /^Filters/ }).click();
+    const drawer = page.locator('.ant-drawer').last();
+    await expect(drawer).toBeVisible();
+    for (const section of ['Identity', 'Issues/Freshness', 'Commercial', 'Content', 'Tags/Age']) {
+      await expect(drawer.getByText(section, { exact: true })).toBeVisible();
+    }
+    await expect(drawer.getByRole('button', { name: 'Reset', exact: true })).toBeVisible();
+    await expect(drawer.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible();
+    await expect(drawer.getByRole('button', { name: 'Apply Filters', exact: true })).toBeVisible();
+    await expect(drawer).toContainText('changes stay staged until you select Apply filters');
+  });
+
   test('marketplace switcher offers every accessible marketplace', async ({ page }) => {
     await mockApi(page);
     await gotoAsinManager(page);

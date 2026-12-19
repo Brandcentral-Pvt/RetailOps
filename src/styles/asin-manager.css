@@ -369,6 +369,108 @@
   font-weight: 650;
 }
 
+/* ----------------------------------------------------- Selection actions -- */
+
+.asin-selection-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--bc-space-3);
+  flex-wrap: wrap;
+  flex: 0 0 auto;
+  padding: var(--bc-space-2) var(--bc-space-3);
+  border-bottom: 1px solid var(--bc-border-focus);
+  background: var(--bc-status-info-bg);
+  color: var(--bc-text-brand);
+}
+
+.asin-selection-bar__count,
+.asin-selection-bar__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--bc-space-1-half);
+}
+
+.asin-selection-bar__count {
+  color: var(--bc-status-info-text);
+  font-size: var(--bc-text-xs);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.asin-selection-bar__badge {
+  display: grid;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  border-radius: var(--bc-radius-full);
+  background: var(--bc-text-brand);
+  color: var(--bc-text-inverse);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.asin-selection-bar__actions {
+  flex-wrap: wrap;
+}
+
+.asin-selection-bar__button,
+.asin-selection-bar__clear {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 4px var(--bc-space-2);
+  border: 1px solid var(--bc-border-focus);
+  border-radius: var(--bc-radius-md);
+  background: var(--bc-surface-card);
+  color: var(--bc-text-brand);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--bc-text-2xs);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.asin-selection-bar__button:hover:not(:disabled),
+.asin-selection-bar__clear:hover {
+  border-color: var(--bc-text-brand);
+  background: var(--bc-surface-hover);
+}
+
+.asin-selection-bar__button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.asin-selection-bar__button--warning {
+  border-color: var(--bc-status-warning);
+  color: var(--bc-status-warning-text);
+}
+
+.asin-selection-bar__button--success {
+  border-color: var(--bc-status-success);
+  color: var(--bc-status-success-text);
+}
+
+.asin-selection-bar__button--live {
+  border-color: var(--bc-status-success);
+  background: var(--bc-status-success-bg);
+  color: var(--bc-status-success-text);
+}
+
+.asin-selection-bar__clear {
+  margin-left: auto;
+  border-color: transparent;
+  background: transparent;
+  color: var(--bc-text-brand);
+}
+
+.asin-selection-bar__button:focus-visible,
+.asin-selection-bar__clear:focus-visible {
+  outline: 2px solid var(--bc-border-focus);
+  outline-offset: 2px;
+}
+
 /* ---------------------------------------------------- Scope communication -- */
 
 .asin-scope-summary {
