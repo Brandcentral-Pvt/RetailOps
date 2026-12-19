@@ -324,6 +324,12 @@
   .toolbar {
     padding: 10px;
   }
+  /* Primary operation names remain available on touch widths. The desktop
+     container query may hide labels, but mobile actions should not become a
+     row of unlabeled icons. */
+  .btnLabel {
+    display: inline;
+  }
   /* Icon-only controls stay a comfortable 32px; labelled buttons keep their
      text so they never get squeezed into an ellipsis. */
   .toolbarButton {

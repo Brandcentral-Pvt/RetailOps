@@ -1,6 +1,6 @@
 import { isDashboardGlobal } from '../utils/dashboardScope.mjs';
 import { buyBoxOwnershipLabel, featuredOffer } from '../utils/buyBoxPresentation.mjs';
-import { Spinner, LoadingIndicator } from "@/components/Spinner";
+import { LoadingIndicator } from "@/components/Spinner";
 import React, { useState, useEffect, useMemo, useCallback, Suspense, lazy, useRef } from 'react';
 import { Drawer, Button, Input, Select, Space, Typography, Badge, Segmented, Tooltip, Dropdown, Menu, Modal, Form, Tag, message } from 'antd';
 const { Text, Title } = Typography;
@@ -8,9 +8,10 @@ const TablePagination = lazy(() => import('@mui/material/TablePagination'));
 import styles from './AsinManager.module.css';
 import KPICard from '../components/KPICard';
 import ProgressBar from '../components/common/ProgressBar';
-import EmptyState from '../components/common/EmptyState';
-import { LoadError } from '../components/LoadError';
-import { AsinManagerSkeleton } from '../components/ui/PageSkeletons';
+import AsinManagerSkeleton from '../components/asins/AsinManagerSkeleton';
+import AsinErrorState from '../components/asins/AsinErrorState';
+import AsinEmptyState from '../components/asins/AsinEmptyState';
+import AsinOperationStatus from '../components/asins/AsinOperationStatus';
 import { db } from '../services/db';
 import { asinApi, marketSyncApi, scraperApi, sellerApi, taskApi } from '../services/api';
 import { useNavigate } from 'react-router-dom';
@@ -633,7 +634,10 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
   }, [selectedSeller]);
 
   useEffect(() => {
-    loadFilterOptions();
+    const refreshOptions = async () => {
+      await loadFilterOptions();
+    };
+    refreshOptions();
   }, [loadFilterOptions]);
 
   // Fetch all sellers once for badge labels
@@ -1605,12 +1609,18 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
     </div>
   );
 
-  if (!initialLoadComplete && loading && asins.length === 0) {
-    return <Spinner />;
+  if (!initialLoadComplete && loading && asins.length === 0 && parentData.length === 0) {
+    return <AsinManagerSkeleton />;
   }
 
   if (error && !loading && (viewMode === "parent" ? parentData : asins).length === 0) {
-    return <LoadError message={error} onRetry={viewMode === "parent" ? () => loadParentData(parentPagination.page,parentPagination.limit) : retry} />;
+    return (
+      <AsinErrorState
+        message={error}
+        scopeLabel={viewMode === 'parent' ? 'parent groups in the current scope' : 'ASINs in the current scope'}
+        onRetry={viewMode === "parent" ? () => loadParentData(parentPagination.page, parentPagination.limit) : retry}
+      />
+    );
   }
 
   const thStyle = {
@@ -1942,32 +1952,42 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
           appliedFilterCount={appliedFilterCount}
           appliedSearchQuery={appliedSearchQuery}
           loading={loading}
-          operationLabel={repairStatus ? `Repairing data · ${repairStatus.processed || 0}/${repairStatus.total || 0}` : scrapeProgress ? `Refreshing data · ${scrapeProgress.processed || 0}/${scrapeProgress.total || 0}` : null}
+          operationLabel={repairStatus
+            ? `Repairing data · ${repairStatus.processed || 0}/${repairStatus.total || 0}`
+            : scrapeProgress
+              ? `Refreshing data · ${scrapeProgress.processed || 0}/${scrapeProgress.total || 0}`
+              : liveSyncing ? 'Live marketplace sync · running' : null}
         />
 
         <AsinSummary kpis={kpis} open={showDashboard} onToggle={() => setShowDashboard(value => !value)} />
 
         {repairStatus && (
-          <div className="asin-repair-status" role="status" aria-live="polite">
-            <span className="icon-[svg-spinners--eclipse] asin-repair-status__spinner" aria-hidden="true" />
-            <span className="asin-repair-status__label">Data repair</span>
-            <div className="asin-repair-status__track" aria-hidden="true">
-              <div className="asin-repair-status__progress" style={{ width: `${repairStatus.percentage}%` }} />
-            </div>
-            <span className="asin-repair-status__count">{repairStatus.processed}/{repairStatus.total}</span>
-          </div>
+          <AsinOperationStatus
+            kind="repair"
+            status={repairStatus.status === 'failed' ? 'failed' : 'running'}
+            processed={repairStatus.processed}
+            total={repairStatus.total}
+            percentage={repairStatus.percentage}
+          />
         )}
 
         {/* Alerts & Errors row */}
         {error && (
-          <div className="alert alert-danger border-0 shadow-sm rounded-3 py-2 px-3 mb-3 d-flex align-items-center gap-2" role="alert">
-            <AlertTriangle size={14} className="text-danger" />
-            <span className="fw-medium small text-danger-emphasis">{error}</span>
-          </div>
+          <AsinErrorState
+            compact
+            message={error}
+            hasStaleData={(viewMode === 'parent' ? parentData : asins).length > 0}
+            scopeLabel={viewMode === 'parent' ? 'parent groups in the current scope' : 'ASINs in the current scope'}
+            onRetry={viewMode === 'parent' ? () => loadParentData(parentPagination.page, parentPagination.limit) : retry}
+          />
         )}
 
         {/* ELEVATED MODULE CONTAINER */}
-        <div className="bg-white shadow-sm rounded-4 overflow-hidden flex-grow-1 d-flex flex-column border border-light-subtle position-relative">
+        <div
+          className="bg-white shadow-sm rounded-4 overflow-hidden flex-grow-1 d-flex flex-column border border-light-subtle position-relative"
+          aria-busy={loading}
+          aria-label={viewMode === 'parent' ? 'Parent group results' : 'ASIN results'}
+        >
 
           {/* Table Toolbar */}
           <div className={`${styles.toolbar} border-bottom bg-white`}>
@@ -2011,6 +2031,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                     loadData(1, pagination.limit, val);
                   }}
                   placeholder="All Sellers"
+                  ariaLabel="Seller scope"
                 />
               </div>
 
@@ -2066,12 +2087,16 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                 </Button>
               </Dropdown>
 
-              {/* Scrape Progress */}
+              {/* Catalog refresh progress */}
               {scrapeProgress && (
-                <div className={`${styles.progressChip} bg-light border rounded-2 px-2 d-flex align-items-center gap-2`}>
-                  <span className="icon-[svg-spinners--eclipse]" style={{ fontSize: 12, color: 'var(--text-danger)' }} aria-hidden="true" />
-                  <span className="fw-bold font-monospace small" style={{ color: 'var(--text-primary)' }}>{scrapeProgress.processed}/{scrapeProgress.total}</span>
-                </div>
+                <AsinOperationStatus
+                  kind="scrape"
+                  status={scrapeProgress.status === 'failed' ? 'failed' : 'running'}
+                  processed={scrapeProgress.processed}
+                  total={scrapeProgress.total}
+                  percentage={scrapeProgress.percentage}
+                  compact
+                />
               )}
 
               <div className={styles.toolbarSpacer} />
@@ -2270,7 +2295,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
 
           {/* SELECTION BAR - HIGHLIGHT MODE */}
           {selectedIds.size > 0 && (
-            <div className="bg-indigo-50 px-3 py-2 border-bottom d-flex align-items-center gap-3 animate-in slide-in-from-top-2 duration-200" style={{ flexShrink: 0 }}>
+            <div className="bg-indigo-50 px-3 py-2 border-bottom d-flex align-items-center gap-3 animate-in slide-in-from-top-2 duration-200" style={{ flexShrink: 0 }} role="status" aria-live="polite">
               <div className="d-flex align-items-center gap-2">
                 <div className="bg-indigo-600 text-white fw-bold rounded-circle d-flex align-items-center justify-content-center" style={{ width: '20px', height: '20px', fontSize: '10px' }}>
                   {selectedIds.size}
@@ -2315,18 +2340,20 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                   className="btn btn-sm btn-white border border-indigo-100 shadow-sm text-indigo-700 fw-bold rounded-2 d-flex align-items-center gap-1.5"
                   onClick={handleBulkSyncSelected}
                   disabled={syncing}
+                  aria-label={`Refresh catalog data for ${selectedIds.size} selected ASINs`}
                   style={{ fontSize: 'var(--font-size-xs)' }}
                 >
-                  {syncing ? <span className="icon-[svg-spinners--eclipse]" style={{ fontSize: 12 }} aria-hidden="true" /> : <RefreshCw size={12} />} Sync
+                  {syncing ? <span className="icon-[svg-spinners--eclipse]" style={{ fontSize: 12 }} aria-hidden="true" /> : <RefreshCw size={12} />} Refresh catalog data
                 </button>
                 <button
                   className="btn btn-sm btn-white border shadow-sm fw-bold rounded-2 d-flex align-items-center gap-1.5"
                   onClick={handleLiveSyncSelected}
                   disabled={liveSyncing || syncing}
+                  aria-label={`Live marketplace sync for ${selectedIds.size} selected ASINs`}
                   title="Refresh price, BSR, rating and stock from the Amazon Creators API"
                   style={{ fontSize: 'var(--font-size-xs)', borderColor: '#a7f3d0', color: '#047857', backgroundColor: '#ecfdf5' }}
                 >
-                  {liveSyncing ? <span className="icon-[svg-spinners--eclipse]" style={{ fontSize: 12 }} aria-hidden="true" /> : <Zap size={12} />} Live Sync
+                  {liveSyncing ? <span className="icon-[svg-spinners--eclipse]" style={{ fontSize: 12 }} aria-hidden="true" /> : <Zap size={12} />} Live marketplace sync
                 </button>
                 {/* DISABLED (2026-10-21): legacy Actions module removed — "Tasks" + "AI Analyze" retired.
                 <button
@@ -2350,7 +2377,7 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                 style={{ fontSize: 'var(--font-size-xs)' }}
                 onClick={clearSelection}
               >
-                Deselect All
+                Deselect all
               </button>
             </div>
           )}
@@ -2388,7 +2415,11 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
 
           {/* Scrollable Table Container */}
           <div className={`asin-grid-scroll asin-grid-scroll--${rowDensity}`}>
-            <table className="asin-grid" style={{ width: 'max-content', minWidth: '100%', tableLayout: 'fixed' }}>
+            <table
+              className="asin-grid"
+              aria-label={viewMode === 'parent' ? 'Parent group catalog table' : 'ASIN catalog table'}
+              style={{ width: 'max-content', minWidth: '100%', tableLayout: 'fixed' }}
+            >
               <thead style={{ position: 'sticky', top: 0, zIndex: 20 }}>
                 <tr>
                   {isVisible('checkbox') && (
@@ -2842,15 +2873,13 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                 {filteredAsins.length === 0 ? (
                   <tr>
                       <td colSpan={visibleTableColumnCount} style={{ padding: '60px 0' }}>
-                      <EmptyState
-                        icon={Package}
-                        title={appliedFilterCount > 0 || appliedSearchQuery ? 'No matching ASINs' : 'No ASINs in this scope'}
-                        description={appliedFilterCount > 0 || appliedSearchQuery
-                          ? 'Try clearing a filter or broadening the search to see more catalog records.'
-                          : 'There are no catalog records for the current seller and marketplace scope.'}
-                        action={appliedFilterCount > 0 || appliedSearchQuery
-                          ? { label: 'Clear filters', onClick: resetAllFilters }
-                          : hasPermission('asinmanager_manage') ? { label: 'Add ASINs', onClick: () => setShowAddModal(true) } : null}
+                      <AsinEmptyState
+                        variant={viewMode === 'parent'
+                          ? 'parents'
+                          : appliedFilterCount > 0 || appliedSearchQuery ? 'matches' : 'catalog'}
+                        onAction={appliedFilterCount > 0 || appliedSearchQuery
+                          ? resetAllFilters
+                          : hasPermission('asinmanager_manage') ? () => setShowAddModal(true) : undefined}
                       />
                     </td>
                   </tr>
@@ -2873,7 +2902,15 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                     ].filter(Boolean).join(' ');
 
                     return (
-                      <tr key={asin._id || idx} className={rowClass}>
+                      <tr
+                        key={asin._id || idx}
+                        className={rowClass}
+                        data-row-kind={asin._isParent ? 'parent' : asin._isChild ? 'child' : 'asin'}
+                        aria-label={asin._isParent
+                          ? `Parent ASIN ${asin.asinCode}, ${asin.childCount || 0} child ASINs`
+                          : asin._isChild ? `Child ASIN ${asin.asinCode}` : `ASIN ${asin.asinCode}`}
+                        aria-busy={asin._isChildLoading || undefined}
+                      >
                         {isVisible('checkbox') && (
                           <td className="asin-grid__sticky asin-grid__sticky--select" style={{
                             ...tdStyle,
@@ -2895,21 +2932,6 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                                   aria-label={`Select ASIN ${asin.asinCode}`}
                                   style={{ cursor: 'pointer', verticalAlign: 'middle', width: '13px', height: '13px' }}
                                 />
-                                {asin._isParent && (
-                                  <span
-                                    aria-hidden="true"
-                                    title={`${asin.childCount || 0} child ASINs`}
-                                    style={{
-                                      display: 'inline-block',
-                                      marginTop: 1,
-                                      fontSize: '8px',
-                                      lineHeight: 1.2,
-                                      color: 'var(--text-muted)'
-                                    }}
-                                  >
-                                    {asin.childCount || 0}
-                                  </span>
-                                )}
                               </>
                             )}
                           </td>
@@ -2960,26 +2982,34 @@ const [showColumnPanel, setShowColumnPanel] = useState(false);
                                         : <ChevronRight size={11} strokeWidth={3} />}
                                   </button>
                                 )}
-                                <button
-                                  type="button"
-                                  onClick={() => handleViewAsin(asin)}
-                                  title="View ASIN detail"
-                                  style={{
-                                    border: 0,
-                                    background: 'transparent',
-                                    padding: 0,
-                                    font: 'inherit',
-                                    fontWeight: 600,
-                                    color: 'inherit',
-                                    cursor: 'pointer',
-                                    overflow: 'hidden',
-                                    textOverflow: 'ellipsis',
-                                    whiteSpace: 'nowrap'
-                                  }}
-                                >
-                                  {asin.asinCode}
-                                  {asin.catalogIdentityDuplicate && <span className="ms-1 badge bg-warning text-dark" title="Legacy duplicate catalog identifier">Duplicate</span>}
-                                </button>
+                                {asin._isParent ? (
+                                  <span className="asin-parent-identity" title={`${asin.asinCode} parent group`}>
+                                    {asin.asinCode}
+                                    <span className="asin-parent-identity__label">Parent · {asin.childCount || 0}</span>
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleViewAsin(asin)}
+                                    title="View ASIN detail"
+                                    aria-label={`View details for ASIN ${asin.asinCode}`}
+                                    style={{
+                                      border: 0,
+                                      background: 'transparent',
+                                      padding: 0,
+                                      font: 'inherit',
+                                      fontWeight: 600,
+                                      color: 'inherit',
+                                      cursor: 'pointer',
+                                      overflow: 'hidden',
+                                      textOverflow: 'ellipsis',
+                                      whiteSpace: 'nowrap'
+                                    }}
+                                  >
+                                    {asin.asinCode}
+                                    {asin.catalogIdentityDuplicate && <span className="ms-1 badge bg-warning text-dark" title="Legacy duplicate catalog identifier">Duplicate</span>}
+                                  </button>
+                                )}
                               </span>
                               <a
                                 href={(asin.marketplace === 'ajio' || marketplaceFilter === 'ajio') ? (asin.pageUrl || `https://www.ajio.com/p/${asin.asinCode}`) : (asin.marketplace === 'myntra' || marketplaceFilter === 'myntra') ? (asin.pageUrl || 'https://www.myntra.com') : `https://www.amazon.in/dp/${asin.asinCode}`}
