@@ -182,16 +182,15 @@ test('a vendor code is registered with its PO/DF type', async ({ page }) => {
 
   await page.getByRole('button', { name: 'Add Vendor Code' }).click();
   const dialog = page.getByRole('dialog', { name: 'Add vendor code' });
-  await dialog.getByLabel('Vendor code').fill('kr8ev');
-  await dialog.getByLabel('Type').click();
-  await page.getByTitle('DF (Direct Fulfilment)').last().click();
-  await dialog.getByLabel('Vendor name').fill('KR8 DF');
+  await dialog.getByLabel('Seller code').click();
+  await page.getByTitle('Codes Seller — DF: SELDF').click();
+  await dialog.getByLabel('Vendor name').fill('SELDF Vendor');
   await dialog.getByRole('button', { name: 'Create' }).click();
 
   await expect(dialog).toBeHidden();
   const created = state.requests.find(r => r.api === '/vendor-codes' && r.method === 'POST');
-  expect(JSON.parse(created.body)).toMatchObject({ vendorCode: 'KR8EV', codeType: 'DF', vendorName: 'KR8 DF' });
-  await expect(page.getByRole('row', { name: /KR8EV/ })).toContainText('KR8 DF');
+  expect(JSON.parse(created.body)).toMatchObject({ vendorCode: 'SELDF', codeType: 'DF', vendorName: 'SELDF Vendor' });
+  await expect(page.getByRole('row', { name: /SELDF/ })).toContainText('SELDF Vendor');
   expect(state.pageErrors).toEqual([]);
 });
 

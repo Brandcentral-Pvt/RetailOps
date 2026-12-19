@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { Alert, Button, Form, Input, Modal, Popconfirm, Select, Space, Switch, Table, Tag, Tooltip, Typography, Upload, message } from 'antd';
 import { DeleteOutlined, EditOutlined, InboxOutlined, PlusOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons';
 import { useAuth } from '../../../contexts/AuthContext';
@@ -11,6 +11,40 @@ import { CODE_TYPE_COLORS, CODE_TYPE_OPTIONS, PAGE_SIZE_OPTIONS, PERMISSIONS, VE
 import styles from './SaleCostMarginPages.module.css';
 
 const STATUS_OPTIONS = [{ label: 'Active', value: 'true' }, { label: 'Inactive', value: 'false' }];
+
+function parseSellerCodes(sellers) {
+  const options = [];
+  if (!Array.isArray(sellers)) return options;
+  for (const s of sellers) {
+    if (!s.isActive) continue;
+    const sellerLabel = s.name || s.sellerId || 'Unknown';
+    if (s.poCode) {
+      const codes = String(s.poCode).split(',').map(c => c.trim()).filter(Boolean);
+      for (const code of codes) {
+        options.push({
+          value: `${code}|PO`,
+          label: `${sellerLabel} — PO: ${code}`,
+          vendorCode: code,
+          codeType: 'PO',
+          warehouseCode: s.warehouseCode || '',
+        });
+      }
+    }
+    if (s.dfCode) {
+      const codes = String(s.dfCode).split(',').map(c => c.trim()).filter(Boolean);
+      for (const code of codes) {
+        options.push({
+          value: `${code}|DF`,
+          label: `${sellerLabel} — DF: ${code}`,
+          vendorCode: code,
+          codeType: 'DF',
+          warehouseCode: s.warehouseCode || '',
+        });
+      }
+    }
+  }
+  return options;
+}
 
 function BulkImportModal({ open, onClose, onImport }) {
   const [file, setFile] = useState(null);
@@ -104,6 +138,31 @@ export function VendorCodesPage() {
   const [editing, setEditing] = useState(null); // null = closed, {} = new, record = edit
   const [saving, setSaving] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+
+  const sellerCodeOptions = useMemo(() => parseSellerCodes(sellerCodes.data), [sellerCodes.data]);
+
+  useEffect(() => {
+    if (!editing?.id && sellerCodeOptions.length > 0) {
+      const first = sellerCodeOptions[0];
+      form.setFieldsValue({
+        vendorCode: first.vendorCode,
+        codeType: first.codeType,
+        warehouseCode: first.warehouseCode,
+      });
+    }
+  }, [editing, sellerCodeOptions, form]);
+
+  const onSellerCodeChange = value => {
+    if (!value) return;
+    const opt = sellerCodeOptions.find(o => o.value === value);
+    if (opt) {
+      form.setFieldsValue({
+        vendorCode: opt.vendorCode,
+        codeType: opt.codeType,
+        warehouseCode: opt.warehouseCode,
+      });
+    }
+  };
 
   const submit = async () => {
     const values = await form.validateFields();
@@ -212,13 +271,34 @@ export function VendorCodesPage() {
         destroyOnHidden
       >
         <Form form={form} layout="vertical" preserve={false} initialValues={editing?.id ? editing : { isActive: true }}>
-          <Form.Item name="vendorCode" label="Vendor code" normalize={value => value?.toUpperCase()} rules={[{ required: true, whitespace: true, message: 'Enter the vendor code' }, { max: 50 }]}>
-            <Input disabled={Boolean(editing?.id)} placeholder="e.g. KR8EV" />
-          </Form.Item>
-          <Form.Item name="codeType" label="Type" rules={[{ required: true, message: 'Choose PO or DF' }]} extra={editing?.id ? 'The code and its type cannot be changed once created.' : 'Register the code once for PO and once for DF if it is used for both.'}>
-            <Select disabled={Boolean(editing?.id)} options={CODE_TYPE_OPTIONS} />
-          </Form.Item>
+          {sellerCodeOptions.length > 0 ? (
+            <>
+              <Form.Item name="sellerCode" label="Seller code" rules={[{ required: true, message: 'Select a seller code' }]} extra="Choose from seller PO/DF codes. Vendor code and type will be set automatically.">
+                <Select
+                  showSearch
+                  placeholder="Select seller code (e.g. SELPO — PO)"
+                  options={sellerCodeOptions.map(o => ({ label: o.label, value: o.value }))}
+                  onChange={onSellerCodeChange}
+                  disabled={Boolean(editing?.id)}
+                />
+              </Form.Item>
+              <Form.Item name="vendorCode" noStyle>{() => <Input type="hidden" />}</Form.Item>
+              <Form.Item name="codeType" noStyle>{() => <Input type="hidden" />}</Form.Item>
+            </>
+          ) : (
+            <>
+              <Form.Item name="vendorCode" label="Vendor code" normalize={value => value?.toUpperCase()} rules={[{ required: true, whitespace: true, message: 'Enter the vendor code' }, { max: 50 }]}>
+                <Input disabled={Boolean(editing?.id)} placeholder="e.g. KR8EV" />
+              </Form.Item>
+              <Form.Item name="codeType" label="Type" rules={[{ required: true, message: 'Choose PO or DF' }]} extra="Register the code once for PO and once for DF if it is used for both.">
+                <Select disabled={Boolean(editing?.id)} options={CODE_TYPE_OPTIONS} />
+              </Form.Item>
+            </>
+          )}
           <Form.Item name="vendorName" label="Vendor name"><Input maxLength={255} /></Form.Item>
+          <Form.Item name="warehouseCode" label="Warehouse code" rules={[{ max: 255 }]}>
+            <Input placeholder="Optional, e.g. WH1" />
+          </Form.Item>
           {editing?.id && (
             <Form.Item name="isActive" label="Active" valuePropName="checked" extra="Uploads for an inactive vendor code are rejected.">
               <Switch />
