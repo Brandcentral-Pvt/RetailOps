@@ -98,6 +98,7 @@ const TeamManagementPage = lazy(() => import('./pages/TeamManagementPage'));
 const WebhookSettingsPage = lazy(() => import('./pages/WebhookSettingsPage'));
 const SetupWizardPage = lazy(() => import('./pages/SetupWizardPage'));
 const KeywordResearchPage = lazy(() => import('./pages/keywords/KeywordResearchPage'));
+
 const AmazonCreatorsTopSellers = lazy(() => import('./pages/AmazonCreatorsTopSellers'));
 // const AIChatPage = lazy(() => import('./pages/AIChatPage')); // Disabled: RetailOps AI
 
@@ -284,8 +285,6 @@ function AppRoutes() {
     </Suspense>
   );
 }
-
-
 
 function App() {
   return (

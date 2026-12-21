@@ -2,34 +2,46 @@
 
 const fs = require('fs');
 const os = require('os');
+const path = require('path');
 const { randomUUID } = require('crypto');
 const multer = require('multer');
 const XLSX = require('xlsx');
-const { getPool } = require('../database/db');
+const { sql, getPool } = require('../database/db');
 const logger = require('../utils/logger');
+const { notFound } = require('../services/saleCostErrors');
+const SystemLogService = require('../services/SystemLogService');
+
 const masterSkuService = require('../services/masterSkuService');
 const vendorCodeService = require('../services/vendorCodeService');
 const saleCostMarginService = require('../services/saleCostMarginService');
 const poDfCostService = require('../services/poDfCostService');
 const saleCostImportService = require('../services/saleCostImportService');
-const { notFound } = require('../services/saleCostErrors');
 
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
-/* ------------------------------------------------------------------ uploads */
+// Multer configuration for file uploads
+const uploadStorage = multer.diskStorage({
+  destination: (req, file, cb) => cb(null, os.tmpdir()),
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const safeExt = ['.xlsx', '.xls', '.csv'].includes(ext) ? ext : '';
+    cb(null, `retailops-salecost-${randomUUID()}${safeExt}`);
+  }
+});
+
+const fileFilter = (req, file, cb) => {
+  const ext = (file.originalname || '').toLowerCase();
+  if (ext.endsWith('.xlsx') || ext.endsWith('.xls') || ext.endsWith('.csv')) {
+    cb(null, true);
+  } else {
+    cb(new Error('Only Excel (.xlsx, .xls) and CSV files are accepted'), false);
+  }
+};
 
 const upload = multer({
-  storage: multer.diskStorage({
-    destination: (req, file, cb) => cb(null, os.tmpdir()),
-    filename: (req, file, cb) => cb(null, `retailops-salecost-${randomUUID()}`),
-  }),
-  fileFilter: (req, file, cb) => {
-    if (/\.(xlsx|xls|csv)$/i.test(file.originalname || '')) return cb(null, true);
-    const error = new Error('Only Excel (.xlsx, .xls) and CSV files are accepted');
-    error.code = 'UNSUPPORTED_FILE_TYPE';
-    cb(error);
-  },
+  storage: uploadStorage,
+  fileFilter,
   limits: { fileSize: MAX_UPLOAD_BYTES, files: 1 },
 });
 
@@ -44,22 +56,41 @@ exports.receiveFile = (req, res, next) => {
       return res.status(400).json({ success: false, code: 'invalid_upload', message });
     }
     if (!req.file) return res.status(400).json({ success: false, code: 'file_required', message: 'No file received' });
-    // Also covers requests rejected by later middleware (validation, permissions).
     res.on('close', () => removeUpload(req));
     next();
   });
 };
 
+exports.receiveFile = receiveFile;
+
 const removeUpload = req => {
   if (req.file?.path) fs.promises.unlink(req.file.path).catch(() => {});
 };
 
-/* ------------------------------------------------------------------ helpers */
+function cleanupTempFile(filePath) {
+  try {
+    if (filePath && fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  } catch {
+    // Best-effort cleanup
+  }
+}
 
-/**
- * Wrap a handler: resolve the pool, map service errors to their HTTP status,
- * keep internal error text out of responses and always remove the temp upload.
- */
+function sendWorkbook(res, rows, sheetName, filePrefix) {
+  const sheet = rows.length > 0
+    ? XLSX.utils.json_to_sheet(rows)
+    : XLSX.utils.aoa_to_sheet([['No records match the selected filters']]);
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, sheet, sheetName);
+  const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
+  const date = new Date().toISOString().slice(0, 10);
+  res.setHeader('Content-Type', XLSX_MIME);
+  res.setHeader('Content-Disposition', `attachment; filename="${filePrefix}-${date}.xlsx"`);
+  res.setHeader('X-Row-Count', String(rows.length));
+  res.send(buffer);
+}
+
+/* -------------------------------------------------------------- wrapper */
+
 const handle = (name, fn) => async (req, res) => {
   try {
     const pool = await getPool();
@@ -84,20 +115,6 @@ const handle = (name, fn) => async (req, res) => {
 
 const query = req => req.validatedQuery || {};
 const uploadInfo = req => ({ filePath: req.file.path, fileName: req.file.originalname, userId: req.userId });
-
-function sendWorkbook(res, rows, sheetName, filePrefix) {
-  const sheet = rows.length > 0
-    ? XLSX.utils.json_to_sheet(rows)
-    : XLSX.utils.aoa_to_sheet([['No records match the selected filters']]);
-  const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, sheet, sheetName);
-  const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
-  const date = new Date().toISOString().slice(0, 10);
-  res.setHeader('Content-Type', XLSX_MIME);
-  res.setHeader('Content-Disposition', `attachment; filename="${filePrefix}-${date}.xlsx"`);
-  res.setHeader('X-Row-Count', String(rows.length));
-  res.send(buffer);
-}
 
 /* -------------------------------------------------------------- master SKUs */
 
@@ -129,7 +146,15 @@ exports.listSellersWithCodes = handle('listSellersWithCodes', async (req, res, p
 });
 
 exports.createMasterSku = handle('createMasterSku', async (req, res, pool) => {
-  res.status(201).json({ success: true, data: await masterSkuService.createMasterSku(req.body, req.userId, pool) });
+  const result = await masterSkuService.createMasterSku(req.body, req.userId, pool);
+  await SystemLogService.log({
+    type: 'CREATE',
+    entityType: 'MASTER_SKU',
+    entityId: result.id,
+    user: req.userId,
+    description: `Created Master SKU: ${result.masterSku || result.masterSkuCode}`,
+  });
+  res.status(result.created ? 201 : 200).json({ success: true, data: result.record || result, created: result.created });
 });
 
 exports.updateMasterSku = handle('updateMasterSku', async (req, res, pool) => {
@@ -147,6 +172,18 @@ exports.getMasterSkuBrands = handle('getMasterSkuBrands', async (req, res, pool)
 
 exports.getMasterSkuCategories = handle('getMasterSkuCategories', async (req, res, pool) => {
   res.json({ success: true, data: await masterSkuService.getAllCategories(pool) });
+});
+
+exports.bulkImportMasterSkus = handle('bulkImportMasterSkus', async (req, res, pool) => {
+  const result = await masterSkuService.bulkImportMasterSkus(req.file.path, req.userId, pool);
+  cleanupTempFile(req.file.path);
+  res.json({ success: true, ...result });
+});
+
+exports.exportMasterSkus = handle('exportMasterSkus', async (req, res, pool) => {
+  const filters = { ...(req.query || {}), ...(req.body || {}) };
+  const rows = await masterSkuService.exportMasterSkus(filters, pool);
+  return sendWorkbook(res, rows, 'Master SKUs', 'master-skus');
 });
 
 /* ------------------------------------------------------------- vendor codes */
@@ -168,11 +205,28 @@ exports.getVendorCodesByType = handle('getVendorCodesByType', async (req, res, p
 exports.createVendorCode = handle('createVendorCode', async (req, res, pool) => {
   const { seller, ...body } = req.body;
   const payload = seller ? { ...body, sellerId: seller } : body;
-  res.status(201).json({ success: true, data: await vendorCodeService.createVendorCode(payload, req.userId, pool) });
+  const result = await vendorCodeService.createVendorCode(payload, req.userId, pool);
+  await SystemLogService.log({
+    type: 'CREATE',
+    entityType: 'VENDOR_CODE',
+    entityId: result.id,
+    user: req.userId,
+    description: `Created vendor code: ${result.vendorCode}`,
+  });
+  res.status(201).json({ success: true, data: result });
 });
 
 exports.bulkImportVendorCodes = handle('bulkImportVendorCodes', async (req, res, pool) => {
-  res.json({ success: true, ...(await vendorCodeService.bulkImportVendorCodes(req.file.path, req.userId, pool)) });
+  const result = await vendorCodeService.bulkImportVendorCodes(req.file.path, req.userId, pool);
+  cleanupTempFile(req.file.path);
+  await SystemLogService.log({
+    type: 'IMPORT',
+    entityType: 'VENDOR_CODES',
+    user: req.userId,
+    description: `Bulk imported vendor codes: ${result.created} created, ${result.updated} updated`,
+    metadata: result,
+  });
+  res.json({ success: true, ...result });
 });
 
 exports.updateVendorCode = handle('updateVendorCode', async (req, res, pool) => {
@@ -182,6 +236,16 @@ exports.updateVendorCode = handle('updateVendorCode', async (req, res, pool) => 
 exports.deleteVendorCode = handle('deleteVendorCode', async (req, res, pool) => {
   await vendorCodeService.deleteVendorCode(req.params.id, req.userId, pool);
   res.json({ success: true });
+});
+
+exports.exportVendorCodes = handle('exportVendorCodes', async (req, res, pool) => {
+  const filters = { ...(req.query || {}), ...(req.body || {}) };
+  const rows = await vendorCodeService.exportVendorCodes({
+    codeType: filters.codeType,
+    isActive: filters.isActive !== undefined && filters.isActive !== '' ? String(filters.isActive) === 'true' : undefined,
+    search: filters.search,
+  }, pool);
+  return sendWorkbook(res, rows, 'Vendor Codes', 'vendor-codes');
 });
 
 /* ---------------------------------------------------------------- sale cost */
@@ -279,16 +343,6 @@ exports.importPoDfCost = handle('importPoDfCost', async (req, res, pool) => {
   res.json({ success: true, ...result, errors: preview.preview.errors, warnings: preview.preview.warnings });
 });
 
-/* ---------------------------------------------------------------- analytics */
-
-exports.getMarginAnalysis = handle('getMarginAnalysis', async (req, res, pool) => {
-  res.json({ success: true, data: await saleCostMarginService.getMarginAnalysis(query(req), pool) });
-});
-
-exports.getMasterSkuProfitability = handle('getMasterSkuProfitability', async (req, res, pool) => {
-  res.json({ success: true, data: await saleCostMarginService.getMasterSkuProfitability(query(req), pool) });
-});
-
 exports.getPoDfComparison = handle('getPoDfComparison', async (req, res, pool) => {
   const { asinCodes, ...filters } = query(req);
   const list = asinCodes ? asinCodes.split(',').map(code => code.trim()).filter(Boolean) : [];
@@ -301,6 +355,14 @@ exports.getPoDfAnalytics = handle('getPoDfAnalytics', async (req, res, pool) => 
 
 exports.getAsinsWithBothPoAndDf = handle('getAsinsWithBothPoAndDf', async (req, res, pool) => {
   res.json({ success: true, data: await poDfCostService.getAsinsWithBothPoAndDf(pool) });
+});
+
+exports.getMarginAnalysis = handle('getMarginAnalysis', async (req, res, pool) => {
+  res.json({ success: true, data: await saleCostMarginService.getMarginAnalysis(query(req), pool) });
+});
+
+exports.getMasterSkuProfitability = handle('getMasterSkuProfitability', async (req, res, pool) => {
+  res.json({ success: true, data: await saleCostMarginService.getMasterSkuProfitability(query(req), pool) });
 });
 
 exports.getCompleteMappedView = handle('getCompleteMappedView', async (req, res, pool) => {
@@ -326,4 +388,3 @@ exports.getUploadBatch = handle('getUploadBatch', async (req, res, pool) => {
 
 exports.cancelUploadPreview = handle('cancelUploadPreview', async (req, res, pool) => {
   res.json({ success: true, ...(await saleCostImportService.cancelPreview(req.params.id, req.userId, pool)) });
-});

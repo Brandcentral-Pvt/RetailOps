@@ -1,6 +1,7 @@
 'use strict';
 
 const { sql } = require('../database/db');
+const { buildInClause } = require('../utils/sqlHelpers');
 const { notFound, containsPattern, paging, pageInfo, orderBy } = require('./saleCostErrors');
 
 /**
@@ -38,13 +39,42 @@ const PO_DF_SORT = {
   replenishmentStatus: 'p.ReplenishmentStatus',
 };
 
+const SORT_COLUMN_MAP = {
+  createdAt: 'p.CreatedAt',
+  CreatedAt: 'p.CreatedAt',
+  updatedAt: 'p.UpdatedAt',
+  UpdatedAt: 'p.UpdatedAt',
+  proposedEffectiveDate: 'p.ProposedEffectiveDate',
+  ProposedEffectiveDate: 'p.ProposedEffectiveDate',
+  cost: 'p.CostPrice',
+  costPrice: 'p.CostPrice',
+  CostPrice: 'p.CostPrice',
+  currentCost: 'p.CurrentCost',
+  CurrentCost: 'p.CurrentCost',
+  asinCode: 'p.AsinCode',
+  AsinCode: 'p.AsinCode',
+  codeType: 'p.CodeType',
+  CodeType: 'p.CodeType',
+  vendorCode: 'vc.VendorCode',
+  VendorCode: 'vc.VendorCode',
+  vendorName: 'vc.VendorName',
+  VendorName: 'vc.VendorName',
+  eanUpc: 'p.ExternalId',
+  ExternalId: 'p.ExternalId',
+  modelNumber: 'p.ModelNumber',
+  ModelNumber: 'p.ModelNumber',
+  batchId: 'p.UploadBatchId',
+  batchNumber: 'p.UploadBatchId',
+  UploadBatchId: 'p.UploadBatchId'
+};
+
 const isFalse = value => value === false || value === 'false' || value === '0';
 const upper = value => String(value).trim().toUpperCase();
 
 function poDfFilter(filters = {}) {
   const where = [];
   const inputs = [];
-  const add = (clause, name, type, value) => { where.push(clause); inputs.push([name, type, value]); };
+  const add = (clause, name, type, value) => { where.push(clause); inputs.push([name, type, value]); return add; };
 
   if (filters.search) {
     add(`(p.AsinCode LIKE @search ESCAPE '\\' OR vc.VendorCode LIKE @search ESCAPE '\\' OR p.ModelNumber LIKE @search ESCAPE '\\' OR p.ExternalId LIKE @search ESCAPE '\\' OR p.ProductDescription LIKE @search ESCAPE '\\')`,
@@ -103,14 +133,13 @@ async function getPoDfCostById(id, pool) {
   const result = await pool.request()
     .input('id', sql.VarChar(50), id)
     .query(`
-      SELECT ${PO_DF_COLUMNS}, ${ASIN_TITLE} AS asinTitle, p.RawRow AS rawRow
-      FROM dbo.PoDfCostData p
+      SELECT ${PO_DF_COLUMNS}, ${ASIN_TITLE} AS asinTitle
+      FROM ${PO_DF_SOURCE} p
       JOIN dbo.VendorCodes vc ON vc.Id = p.VendorCodeId
       WHERE p.Id = @id
     `);
   const row = result.recordset[0];
   if (!row) return null;
-  if (row.rawRow) { try { row.rawRow = JSON.parse(row.rawRow); } catch { /* keep the stored text */ } }
   return row;
 }
 
@@ -319,5 +348,5 @@ module.exports = {
   deletePoDfCost,
   getPoDfAnalytics,
   exportPoDfCostData,
-  getAsinsWithBothPoAndDf,
+  getAsinsWithBothPoAndDf
 };
