@@ -1,36 +1,53 @@
 import React, { useState, useCallback } from 'react';
 import {
-  Table, Button, Input, Modal, Form, message, Tag, Space, Select, Tooltip,
-  Pagination, Divider, Card, Switch,
+  Table,
+  Button,
+  Input,
+  Modal,
+  Form,
+  message,
+  Tag,
+  Space,
+  Select,
+  Tooltip,
+  Pagination,
+  Card,
+  Switch,
+  Popconfirm,
+  Alert,
 } from 'antd';
 import {
-  PlusOutlined, EditOutlined, DeleteOutlined, SearchOutlined, DownloadOutlined,
-  UploadOutlined, FileExcelOutlined, ReloadOutlined, FilterOutlined,
+  PlusOutlined,
+  EditOutlined,
+  DeleteOutlined,
+  DownloadOutlined,
+  UploadOutlined,
+  FileExcelOutlined,
+  ReloadOutlined,
 } from '@ant-design/icons';
 import { useVendorCodes } from '../hooks/useVendorCodes';
 import { CODE_TYPES } from '../constants';
 import styles from './SaleCostMarginPages.module.css';
 
-const { Column } = Table;
 const { Option } = Select;
 
 export function VendorCodesPage() {
   const {
     vendorCodes,
     loading,
+    importing,
     error,
     pagination,
     filters,
     codeTypes,
     fetchVendorCodes,
-    fetchVendorCode,
     addVendorCode,
     editVendorCode,
     removeVendorCode,
     bulkImport,
+    downloadExport,
     updateFilters,
     updatePagination,
-    setError,
   } = useVendorCodes();
 
   const [modalVisible, setModalVisible] = useState(false);
@@ -39,21 +56,22 @@ export function VendorCodesPage() {
   const [form] = Form.useForm();
   const [importModalVisible, setImportModalVisible] = useState(false);
   const [importFile, setImportFile] = useState(null);
+  const [searchInput, setSearchInput] = useState(filters.search);
 
   const columns = [
     {
       title: 'Vendor Code',
-      dataIndex: 'vendorCode',
-      key: 'vendorCode',
+      dataIndex: 'VendorCode',
+      key: 'VendorCode',
       width: 150,
       sorter: true,
       ellipsis: true,
     },
     {
       title: 'Code Type',
-      dataIndex: 'codeType',
-      key: 'codeType',
-      width: 100,
+      dataIndex: 'CodeType',
+      key: 'CodeType',
+      width: 110,
       sorter: true,
       render: (value) => (
         <Tag color={value === CODE_TYPES.PO ? 'blue' : value === CODE_TYPES.DF ? 'purple' : 'default'}>
@@ -63,76 +81,96 @@ export function VendorCodesPage() {
     },
     {
       title: 'Vendor Name',
-      dataIndex: 'vendorName',
-      key: 'vendorName',
+      dataIndex: 'VendorName',
+      key: 'VendorName',
       width: 200,
       sorter: true,
       ellipsis: true,
+      render: (value) => value || '-',
     },
     {
       title: 'Description',
-      dataIndex: 'description',
-      key: 'description',
-      width: 250,
-      sorter: false,
+      dataIndex: 'Description',
+      key: 'Description',
+      width: 240,
       ellipsis: true,
+      render: (value) => value || '-',
     },
     {
       title: 'Status',
-      dataIndex: 'isActive',
-      key: 'isActive',
+      dataIndex: 'IsActive',
+      key: 'IsActive',
       width: 100,
       render: (value) => (
-        <Tag color={value ? 'success' : 'default'}>
-          {value ? 'Active' : 'Inactive'}
+        <Tag color={value !== false ? 'success' : 'default'}>
+          {value !== false ? 'Active' : 'Inactive'}
         </Tag>
       ),
     },
     {
       title: 'Created At',
-      dataIndex: 'createdAt',
-      key: 'createdAt',
-      width: 160,
+      dataIndex: 'CreatedAt',
+      key: 'CreatedAt',
+      width: 170,
       sorter: true,
-      render: (value) => value ? new Date(value).toLocaleString() : '-',
+      render: (value) => (value ? new Date(value).toLocaleString() : '-'),
     },
     {
       title: 'Actions',
       key: 'actions',
-      width: 120,
+      width: 110,
       fixed: 'right',
       render: (_, record) => (
         <Space>
           <Tooltip title="Edit">
-            <a onClick={() => handleEdit(record)}><EditOutlined /></a>
+            <Button type="link" size="small" icon={<EditOutlined />} onClick={() => handleEdit(record)} />
           </Tooltip>
-          <Tooltip title="Delete">
-            <a onClick={() => handleDelete(record)}><DeleteOutlined /></a>
-          </Tooltip>
+          <Popconfirm
+            title="Delete this Vendor Code?"
+            onConfirm={() => handleDelete(record)}
+            okText="Delete"
+            okButtonProps={{ danger: true }}
+          >
+            <Tooltip title="Delete">
+              <Button type="link" size="small" danger icon={<DeleteOutlined />} />
+            </Tooltip>
+          </Popconfirm>
         </Space>
       ),
     },
   ];
 
-  const handleSearch = useCallback((value) => {
-    updateFilters({ search: value, page: 1 });
-    updatePagination({ page: 1 });
-  }, [updateFilters, updatePagination]);
+  const handleSearch = useCallback(
+    (value) => {
+      updateFilters({ search: value });
+    },
+    [updateFilters]
+  );
 
-  const handleCodeTypeChange = useCallback((value) => {
-    updateFilters({ codeType: value, page: 1 });
-    updatePagination({ page: 1 });
-  }, [updateFilters, updatePagination]);
+  const handleCodeTypeChange = useCallback(
+    (value) => {
+      updateFilters({ codeType: value || '' });
+    },
+    [updateFilters]
+  );
 
-  const handleTableChange = useCallback((pagination, filters, sorter) => {
-    if (pagination) updatePagination({ page: pagination.current, pageSize: pagination.pageSize });
-    if (sorter && sorter.field) updateFilters({ sortBy: sorter.field, sortOrder: sorter.order?.replace('end', '') || 'asc' });
-  }, [updatePagination, updateFilters]);
+  const handleTableChange = useCallback(
+    (_, __, sorter) => {
+      if (sorter && sorter.field) {
+        updateFilters({
+          sortBy: sorter.field,
+          sortOrder: sorter.order === 'descend' ? 'desc' : 'asc',
+        });
+      }
+    },
+    [updateFilters]
+  );
 
   const handleCreate = () => {
     setModalMode('create');
     setEditingRecord(null);
     form.resetFields();
+    form.setFieldsValue({ isActive: true });
     setModalVisible(true);
   };
 
@@ -140,18 +178,18 @@ export function VendorCodesPage() {
     setModalMode('edit');
     setEditingRecord(record);
     form.setFieldsValue({
-      vendorCode: record.vendorCode,
-      codeType: record.codeType,
-      vendorName: record.vendorName || '',
-      description: record.description || '',
-      isActive: record.isActive !== false,
+      vendorCode: record.VendorCode,
+      codeType: record.CodeType,
+      vendorName: record.VendorName || '',
+      description: record.Description || '',
+      isActive: record.IsActive !== false,
     });
     setModalVisible(true);
   };
 
   const handleDelete = async (record) => {
     try {
-      await removeVendorCode(record.id);
+      await removeVendorCode(record.Id);
       message.success('Vendor Code deleted successfully');
     } catch (err) {
       message.error(err.message);
@@ -164,7 +202,11 @@ export function VendorCodesPage() {
         await addVendorCode(values);
         message.success('Vendor Code created successfully');
       } else {
-        await editVendorCode(editingRecord.id, values);
+        await editVendorCode(editingRecord.Id, {
+          vendorName: values.vendorName,
+          description: values.description,
+          isActive: values.isActive,
+        });
         message.success('Vendor Code updated successfully');
       }
       form.resetFields();
@@ -180,10 +222,8 @@ export function VendorCodesPage() {
   };
 
   const handleFileChange = (e) => {
-    const file = e.target.files[0];
-    if (file) {
-      setImportFile(file);
-    }
+    const file = e.target.files?.[0];
+    if (file) setImportFile(file);
   };
 
   const handleConfirmImport = async () => {
@@ -192,16 +232,23 @@ export function VendorCodesPage() {
       return;
     }
     try {
-      await bulkImport({ file: importFile });
-      message.success('Vendor Codes imported successfully');
+      const result = await bulkImport(importFile);
+      message.success(
+        `Imported Vendor Codes: ${result?.created || 0} created, ${result?.updated || 0} updated, ${result?.skipped || 0} skipped`
+      );
       setImportModalVisible(false);
+      setImportFile(null);
     } catch (err) {
       message.error(err.message);
     }
   };
 
   const handleExport = async () => {
-    message.info('Export functionality to be implemented');
+    try {
+      await downloadExport();
+    } catch (err) {
+      message.error(err.message);
+    }
   };
 
   const handleRefresh = () => {
@@ -224,68 +271,81 @@ export function VendorCodesPage() {
         </div>
       </div>
 
+      {error && (
+        <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} closable />
+      )}
+
       <div className={styles.searchBar}>
         <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', alignItems: 'center' }}>
           <Input.Search
             placeholder="Search Vendor Code, Vendor Name..."
-            value={filters.search}
-            onChange={(e) => handleSearch(e.target.value)}
-            onSearch={(value) => handleSearch(value)}
+            value={searchInput}
+            onChange={(e) => {
+              setSearchInput(e.target.value);
+              if (!e.target.value) handleSearch('');
+            }}
+            onSearch={handleSearch}
+            allowClear
             enterButton
             style={{ width: 300 }}
           />
           <Select
             placeholder="Filter by Code Type"
-            value={filters.codeType}
+            value={filters.codeType || undefined}
             onChange={handleCodeTypeChange}
-            style={{ width: 160 }}
+            style={{ width: 190 }}
             allowClear
           >
-            {codeTypes.map(type => (
-              <Option key={type} value={type}>{type === CODE_TYPES.PO ? 'PO (Purchase Order)' : 'DF (Direct Fulfillment)'}</Option>
+            {codeTypes.map((type) => (
+              <Option key={type} value={type}>
+                {type === CODE_TYPES.PO ? 'PO (Purchase Order)' : 'DF (Direct Fulfillment)'}
+              </Option>
             ))}
           </Select>
         </div>
       </div>
 
-      <Card className={styles.tableCard} bordered={false}>
+      <Card className={styles.tableCard} variant="borderless">
         <Table
           className={styles.table}
           columns={columns}
           dataSource={vendorCodes}
-          rowKey="id"
+          rowKey="Id"
           loading={loading}
           pagination={false}
           onChange={handleTableChange}
-          scroll={{ x: 1100 }}
+          scroll={{ x: 1050 }}
         />
-        <Pagination
-          showTotal={total => `Total ${total} items`}
-          defaultPageSize={pagination.pageSize}
-          current={pagination.page}
-          total={pagination.total}
-          pageSizeOptions={['25', '50', '100', '200']}
-          showSizeChanger
-          onChange={(page) => updatePagination({ page })}
-          onShowSizeChange={(current, pageSize) => updatePagination({ page: current, pageSize })}
-        />
+        <div className={styles.paginationBar}>
+          <Pagination
+            showTotal={(total) => `Total ${total} items`}
+            pageSize={pagination.pageSize}
+            current={pagination.page}
+            total={pagination.total}
+            pageSizeOptions={['25', '50', '100', '200']}
+            showSizeChanger
+            onChange={(page, pageSize) => updatePagination({ page, pageSize })}
+          />
+        </div>
       </Card>
 
-      {/* Create/Edit Modal */}
       <Modal
         title={modalMode === 'create' ? 'Create Vendor Code' : 'Edit Vendor Code'}
         open={modalVisible}
-        onCancel={() => { setModalVisible(false); form.resetFields(); }}
+        onCancel={() => {
+          setModalVisible(false);
+          form.resetFields();
+        }}
         onOk={() => form.validateFields().then(handleSubmit).catch(() => {})}
         width={550}
-        destroyOnClose
+        destroyOnHidden
       >
         <Form form={form} layout="vertical">
           <Form.Item name="vendorCode" label="Vendor Code" rules={[{ required: true, message: 'Please enter Vendor Code' }]}>
             <Input placeholder="Enter Vendor Code" disabled={modalMode === 'edit'} />
           </Form.Item>
           <Form.Item name="codeType" label="Code Type" rules={[{ required: true, message: 'Please select Code Type' }]}>
-            <Select placeholder="Select Code Type">
+            <Select placeholder="Select Code Type" disabled={modalMode === 'edit'}>
               <Option value={CODE_TYPES.PO}>PO (Purchase Order)</Option>
               <Option value={CODE_TYPES.DF}>DF (Direct Fulfillment)</Option>
             </Select>
@@ -297,37 +357,39 @@ export function VendorCodesPage() {
             <Input.TextArea placeholder="Enter Description" rows={3} />
           </Form.Item>
           <Form.Item name="isActive" label="Status" valuePropName="checked">
-            <Switch checkedChildren="Active" unCheckedChildren="Inactive" defaultChecked />
+            <Switch checkedChildren="Active" unCheckedChildren="Inactive" />
           </Form.Item>
         </Form>
       </Modal>
 
-      {/* Import Modal */}
       <Modal
         title="Import Vendor Codes"
         open={importModalVisible}
-        onCancel={() => { setImportModalVisible(false); setImportFile(null); }}
-        width={700}
+        onCancel={() => {
+          setImportModalVisible(false);
+          setImportFile(null);
+        }}
+        width={650}
         footer={[
           <Button key="back" onClick={() => { setImportModalVisible(false); setImportFile(null); }}>Cancel</Button>,
-          <Button key="confirm" type="primary" onClick={handleConfirmImport}>Confirm Import</Button>,
+          <Button key="confirm" type="primary" loading={importing} disabled={!importFile} onClick={handleConfirmImport}>
+            Confirm Import
+          </Button>,
         ]}
-        destroyOnClose
+        destroyOnHidden
       >
         <div className={styles.importModal}>
-          <div className={styles.importDropzone}>
-            <input type="file" accept=".xlsx,.xls,.csv" onChange={handleFileChange} style={{ display: 'none' }} id="vendor-code-import" />
-            <label htmlFor="vendor-code-import" className={styles.dropzoneLabel}>
-              <UploadOutlined style={{ fontSize: 32, color: '#1890ff', marginBottom: 16 }} />
-              <p>Click or drag Excel/CSV file here</p>
-              <p className={styles.dropzoneHint}>Supports .xlsx, .xls, .csv formats</p>
-            </label>
-            {importFile && (
-              <div className={styles.selectedFile}>
-                <FileExcelOutlined /> {importFile.name} ({(importFile.size / 1024).toFixed(1)} KB)
-              </div>
-            )}
-          </div>
+          <input type="file" accept=".xlsx,.xls,.csv" onChange={handleFileChange} style={{ display: 'none' }} id="vendor-code-import" />
+          <label htmlFor="vendor-code-import" className={styles.dropzoneLabel}>
+            <UploadOutlined style={{ fontSize: 32, color: '#1890ff', marginBottom: 12 }} />
+            <p>Click to select Excel/CSV file</p>
+            <p className={styles.dropzoneHint}>Supports .xlsx, .xls, .csv formats (columns: VendorCode, VendorName, CodeType)</p>
+          </label>
+          {importFile && (
+            <div className={styles.selectedFile}>
+              <FileExcelOutlined /> {importFile.name} ({(importFile.size / 1024).toFixed(1)} KB)
+            </div>
+          )}
         </div>
       </Modal>
     </div>

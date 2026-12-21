@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import {
   listPoDfCostData,
   getPoDfCostData,
@@ -24,12 +24,12 @@ export function usePoDfCostData() {
   const [filters, setFilters] = useState({
     search: '',
     asinCode: '',
-    vendorCodeId: '',
+    vendorCode: '',
     codeType: '',
     batchId: '',
-    startDate: '',
-    endDate: '',
-    sortBy: 'createdAt',
+    dateFrom: '',
+    dateTo: '',
+    sortBy: 'CreatedAt',
     sortOrder: 'desc',
   });
   const [uploadPreview, setUploadPreview] = useState(null);
@@ -37,69 +37,77 @@ export function usePoDfCostData() {
   const [importProgress, setImportProgress] = useState(0);
   const [batches, setBatches] = useState([]);
   const [asinDetail, setAsinDetail] = useState(null);
+  const abortRef = useRef(null);
 
   const fetchPoDfCostData = useCallback(async (params = {}) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setLoading(true);
     setError(null);
     try {
       const queryParams = {
-        page: params.page || pagination.page,
-        pageSize: params.pageSize || pagination.pageSize,
-        search: params.search || filters.search,
-        asinCode: params.asinCode || filters.asinCode,
-        vendorCodeId: params.vendorCodeId || filters.vendorCodeId,
-        codeType: params.codeType || filters.codeType,
-        batchId: params.batchId || filters.batchId,
-        startDate: params.startDate || filters.startDate,
-        endDate: params.endDate || filters.endDate,
-        sortBy: params.sortBy || filters.sortBy,
-        sortOrder: params.sortOrder || filters.sortOrder,
+        page: params.page ?? pagination.page,
+        limit: params.pageSize ?? params.limit ?? pagination.pageSize,
+        search: params.search ?? filters.search,
+        asinCode: params.asinCode ?? filters.asinCode,
+        vendorCode: params.vendorCode ?? filters.vendorCode,
+        codeType: params.codeType ?? filters.codeType,
+        batchId: params.batchId ?? filters.batchId,
+        dateFrom: params.dateFrom ?? filters.dateFrom,
+        dateTo: params.dateTo ?? filters.dateTo,
+        sortBy: params.sortBy ?? filters.sortBy,
+        sortOrder: params.sortOrder ?? filters.sortOrder,
       };
-      const data = await listPoDfCostData(queryParams);
-      setPoDfCostData(data.items || data);
-      if (data.pagination) {
-        setPagination(prev => ({ ...prev, ...data.pagination }));
+      const payload = await listPoDfCostData(queryParams, { signal: controller.signal });
+      setPoDfCostData(Array.isArray(payload?.data) ? payload.data : []);
+      if (payload?.pagination) {
+        setPagination(prev => ({
+          ...prev,
+          page: payload.pagination.page ?? prev.page,
+          pageSize: payload.pagination.limit ?? payload.pagination.pageSize ?? prev.pageSize,
+          total: payload.pagination.total ?? 0,
+          totalPages: payload.pagination.totalPages ?? 0,
+        }));
       }
     } catch (err) {
+      if (err?.name === 'AbortError' || controller.signal.aborted) return;
       setError(err.message);
       setPoDfCostData([]);
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, [pagination.page, pagination.pageSize, filters]);
 
-  const fetchPoDfCostItem = useCallback(async (id) => {
-    setLoading(true);
-    setError(null);
+  const fetchBatches = useCallback(async () => {
     try {
-      const data = await getPoDfCostData(id);
-      return data;
+      const payload = await getPoDfUploadBatches({ limit: 100 });
+      setBatches(Array.isArray(payload?.data) ? payload.data : []);
     } catch (err) {
       setError(err.message);
-      throw err;
-    } finally {
-      setLoading(false);
     }
+  }, []);
+
+  const fetchPoDfCostItem = useCallback(async (id) => {
+    setError(null);
+    const payload = await getPoDfCostData(id);
+    return payload?.data ?? payload;
   }, []);
 
   const removePoDfCostData = useCallback(async (id) => {
     setError(null);
-    try {
-      await deletePoDfCostData(id);
-      await fetchPoDfCostData();
-    } catch (err) {
-      setError(err.message);
-      throw err;
-    }
+    await deletePoDfCostData(id);
+    await fetchPoDfCostData();
   }, [fetchPoDfCostData]);
 
-  const previewUpload = useCallback(async (file) => {
+  const previewUpload = useCallback(async (file, codeType) => {
     setLoading(true);
     setError(null);
     setImportProgress(0);
     try {
-      const data = await previewPoDfCostSheet(file, {
-        onProgress: (progress) => setImportProgress(progress),
+      const data = await previewPoDfCostSheet(file, codeType, {
+        onProgress: progress => setImportProgress(progress),
       });
       setUploadPreview(data);
       return data;
@@ -113,16 +121,15 @@ export function usePoDfCostData() {
     }
   }, []);
 
-  const confirmImport = useCallback(async (file, batchId) => {
+  const confirmImport = useCallback(async (file, codeType, batchId) => {
     setImporting(true);
     setError(null);
     setImportProgress(0);
     try {
-      const data = await importPoDfCostSheet(file, batchId, {
-        onProgress: (progress) => setImportProgress(progress),
+      const data = await importPoDfCostSheet(file, codeType, batchId, {
+        onProgress: progress => setImportProgress(progress),
       });
-      await fetchPoDfCostData();
-      await fetchBatches();
+      await Promise.all([fetchPoDfCostData({ page: 1 }), fetchBatches()]);
       setUploadPreview(null);
       return data;
     } catch (err) {
@@ -132,31 +139,14 @@ export function usePoDfCostData() {
       setImporting(false);
       setImportProgress(0);
     }
-  }, [fetchPoDfCostData]);
-
-  const fetchBatches = useCallback(async () => {
-    try {
-      const data = await getPoDfUploadBatches();
-      setBatches(data.items || data);
-    } catch (err) {
-      setError(err.message);
-    }
-  }, []);
+  }, [fetchPoDfCostData, fetchBatches]);
 
   const fetchPoDfForAsin = useCallback(async (asinCode) => {
-    setLoading(true);
     setError(null);
-    try {
-      const data = await getPoDfForAsin(asinCode);
-      setAsinDetail(data);
-      return data;
-    } catch (err) {
-      setError(err.message);
-      setAsinDetail(null);
-      throw err;
-    } finally {
-      setLoading(false);
-    }
+    const payload = await getPoDfForAsin(asinCode);
+    const detail = payload?.data ?? payload;
+    setAsinDetail(detail);
+    return detail;
   }, []);
 
   const clearAsinDetail = useCallback(() => {
@@ -164,36 +154,37 @@ export function usePoDfCostData() {
   }, []);
 
   const fetchPoDfComparison = useCallback(async (params = {}) => {
-    setLoading(true);
     setError(null);
-    try {
-      const data = await getPoDfComparison(params);
-      return data;
-    } catch (err) {
-      setError(err.message);
-      throw err;
-    } finally {
-      setLoading(false);
-    }
+    const payload = await getPoDfComparison({
+      asinCode: params.asinCode,
+      vendorCode: params.vendorCode,
+      codeType: params.codeType,
+      dateFrom: params.dateFrom,
+      dateTo: params.dateTo,
+    });
+    return Array.isArray(payload?.data) ? payload.data : [];
   }, []);
 
   const downloadExport = useCallback(async (params = {}) => {
     setError(null);
-    try {
-      const blob = await exportPoDfCostData(params);
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `po-df-cost-data-${new Date().toISOString().split('T')[0]}.xlsx`;
-      document.body.appendChild(a);
-      a.click();
-      window.URL.revokeObjectURL(url);
-      document.body.removeChild(a);
-    } catch (err) {
-      setError(err.message);
-      throw err;
-    }
-  }, []);
+    const blob = await exportPoDfCostData({
+      search: params.search ?? filters.search,
+      asinCode: params.asinCode ?? filters.asinCode,
+      vendorCode: params.vendorCode ?? filters.vendorCode,
+      codeType: params.codeType ?? filters.codeType,
+      batchId: params.batchId ?? filters.batchId,
+      dateFrom: params.dateFrom ?? filters.dateFrom,
+      dateTo: params.dateTo ?? filters.dateTo,
+    });
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `po-df-cost-data-${new Date().toISOString().split('T')[0]}.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+    window.URL.revokeObjectURL(url);
+    document.body.removeChild(a);
+  }, [filters]);
 
   const clearPreview = useCallback(() => {
     setUploadPreview(null);
@@ -202,6 +193,7 @@ export function usePoDfCostData() {
 
   const updateFilters = useCallback((newFilters) => {
     setFilters(prev => ({ ...prev, ...newFilters }));
+    setPagination(prev => ({ ...prev, page: 1 }));
   }, []);
 
   const updatePagination = useCallback((newPagination) => {
@@ -209,9 +201,27 @@ export function usePoDfCostData() {
   }, []);
 
   useEffect(() => {
-    fetchPoDfCostData();
-    fetchBatches();
-  }, []);
+    let active = true;
+    const timer = setTimeout(() => {
+      if (active) fetchPoDfCostData();
+    }, 0);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      abortRef.current?.abort();
+    };
+  }, [fetchPoDfCostData]);
+
+  useEffect(() => {
+    let active = true;
+    const timer = setTimeout(() => {
+      if (active) fetchBatches();
+    }, 0);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [fetchBatches]);
 
   return {
     poDfCostData,

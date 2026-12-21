@@ -1,102 +1,172 @@
 'use strict';
 
-const { sql, getPool, generateId, executeWithRetry, withTransaction } = require('../database/db');
+const { sql, generateId } = require('../database/db');
 const SystemLogService = require('./SystemLogService');
+const XLSX = require('xlsx');
 
 /**
  * Master SKU Service
  * Manages the cross-marketplace product identifier registry
  */
 
+const SORT_COLUMN_MAP = {
+  masterSku: 'MasterSku',
+  MasterSku: 'MasterSku',
+  masterSkuCode: 'MasterSku',
+  productName: 'ProductName',
+  ProductName: 'ProductName',
+  displayName: 'ProductName',
+  brand: 'Brand',
+  Brand: 'Brand',
+  category: 'Category',
+  Category: 'Category',
+  type: 'Type',
+  Type: 'Type',
+  defaultMarketplace: 'DefaultMarketplace',
+  DefaultMarketplace: 'DefaultMarketplace',
+  isActive: 'IsActive',
+  IsActive: 'IsActive',
+  createdAt: 'CreatedAt',
+  CreatedAt: 'CreatedAt',
+  updatedAt: 'UpdatedAt',
+  UpdatedAt: 'UpdatedAt'
+};
+
+function findValue(row, fields) {
+  const keys = Object.keys(row);
+  const lowerFields = fields.map(f => f.toLowerCase());
+  const key = keys.find(k => lowerFields.includes(k.trim().toLowerCase()));
+  return key ? (row[key] ?? '').toString().trim() : '';
+}
+
+function normalizeProductData(input = {}) {
+  const productName = input.productName ?? input.displayName;
+  const weightRaw = input.weight;
+  const weight = weightRaw === undefined || weightRaw === null || weightRaw === ''
+    ? undefined
+    : parseFloat(weightRaw);
+  return {
+    productName: productName !== undefined ? (productName || null) : undefined,
+    brand: input.brand !== undefined ? (input.brand || null) : undefined,
+    category: input.category !== undefined ? (input.category || null) : undefined,
+    type: input.type !== undefined ? (input.type || null) : undefined,
+    hsnCode: input.hsnCode !== undefined ? (input.hsnCode || null) : undefined,
+    defaultMarketplace: input.defaultMarketplace !== undefined ? (input.defaultMarketplace || null) : undefined,
+    description: input.description !== undefined ? (input.description || null) : undefined,
+    isActive: input.isActive !== undefined ? Boolean(input.isActive) : undefined,
+    color: input.color !== undefined ? (input.color || null) : undefined,
+    weight: weight !== undefined ? (Number.isNaN(weight) ? null : weight) : undefined,
+    weightUnit: input.weightUnit !== undefined ? (input.weightUnit || null) : undefined,
+    dimensions: input.dimensions !== undefined ? input.dimensions : undefined
+  };
+}
+
 // Find or create Master SKU by masterSku code
 async function findOrCreateMasterSku(masterSkuCode, productData = {}, pool) {
-  const masterSkuCodeTrimmed = masterSkuCode?.trim();
-  if (!masterSkuCodeTrimmed) {
+  const code = (masterSkuCode || '').toString().trim();
+  if (!code) {
     throw new Error('Master SKU code is required');
   }
 
-  // Try to find existing
+  const normalized = normalizeProductData(productData);
+
   const existing = await pool.request()
-    .input('masterSku', sql.NVarChar, masterSkuCodeTrimmed)
+    .input('masterSku', sql.NVarChar, code)
     .query('SELECT Id FROM MasterSkus WHERE MasterSku = @masterSku');
 
   if (existing.recordset.length > 0) {
-    // Update with any new product data if provided
     const updateFields = [];
     const request = pool.request().input('id', sql.VarChar, existing.recordset[0].Id);
 
-    if (productData.productName) {
+    if (normalized.productName) {
       updateFields.push('ProductName = @productName');
-      request.input('productName', sql.NVarChar, productData.productName);
+      request.input('productName', sql.NVarChar, normalized.productName);
     }
-    if (productData.brand) {
+    if (normalized.brand) {
       updateFields.push('Brand = @brand');
-      request.input('brand', sql.NVarChar, productData.brand);
+      request.input('brand', sql.NVarChar, normalized.brand);
     }
-    if (productData.category) {
+    if (normalized.category) {
       updateFields.push('Category = @category');
-      request.input('category', sql.NVarChar, productData.category);
+      request.input('category', sql.NVarChar, normalized.category);
     }
-    if (productData.type) {
+    if (normalized.type) {
       updateFields.push('Type = @type');
-      request.input('type', sql.NVarChar, productData.type);
+      request.input('type', sql.NVarChar, normalized.type);
     }
-    if (productData.hsnCode) {
+    if (normalized.hsnCode) {
       updateFields.push('HsnCode = @hsnCode');
-      request.input('hsnCode', sql.NVarChar, productData.hsnCode);
+      request.input('hsnCode', sql.NVarChar, normalized.hsnCode);
     }
-    if (productData.color) {
+    if (normalized.defaultMarketplace) {
+      updateFields.push('DefaultMarketplace = @defaultMarketplace');
+      request.input('defaultMarketplace', sql.NVarChar, normalized.defaultMarketplace);
+    }
+    if (normalized.description) {
+      updateFields.push('Description = @description');
+      request.input('description', sql.NVarChar, normalized.description);
+    }
+    if (normalized.isActive !== undefined) {
+      updateFields.push('IsActive = @isActive');
+      request.input('isActive', sql.Bit, normalized.isActive ? 1 : 0);
+    }
+    if (normalized.color) {
       updateFields.push('Color = @color');
-      request.input('color', sql.NVarChar, productData.color);
+      request.input('color', sql.NVarChar, normalized.color);
     }
-    if (productData.weight) {
+    if (normalized.weight !== undefined && normalized.weight !== null) {
       updateFields.push('Weight = @weight');
-      request.input('weight', sql.Decimal(10,2), productData.weight);
+      request.input('weight', sql.Decimal(10, 2), normalized.weight);
     }
-    if (productData.weightUnit) {
+    if (normalized.weightUnit) {
       updateFields.push('WeightUnit = @weightUnit');
-      request.input('weightUnit', sql.NVarChar, productData.weightUnit);
+      request.input('weightUnit', sql.NVarChar, normalized.weightUnit);
     }
-    if (productData.dimensions) {
+    if (normalized.dimensions) {
       updateFields.push('Dimensions = @dimensions');
-      request.input('dimensions', sql.NVarChar, JSON.stringify(productData.dimensions));
+      request.input('dimensions', sql.NVarChar, JSON.stringify(normalized.dimensions));
     }
 
     if (updateFields.length > 0) {
       updateFields.push('UpdatedAt = dbo.GetEnvDate()');
-      await request.query(`
-        UPDATE MasterSkus SET ${updateFields.join(', ')} WHERE Id = @id
-      `);
+      await request.query(`UPDATE MasterSkus SET ${updateFields.join(', ')} WHERE Id = @id`);
     }
 
     return { id: existing.recordset[0].Id, created: false };
   }
 
-  // Create new
   const id = generateId();
-  const dimensionsJson = productData.dimensions ? JSON.stringify(productData.dimensions) : null;
+  const dimensionsJson = normalized.dimensions ? JSON.stringify(normalized.dimensions) : null;
 
   await pool.request()
     .input('id', sql.VarChar, id)
-    .input('masterSku', sql.NVarChar, masterSkuCodeTrimmed)
-    .input('productName', sql.NVarChar, productData.productName || null)
-    .input('brand', sql.NVarChar, productData.brand || null)
-    .input('category', sql.NVarChar, productData.category || null)
-    .input('type', sql.NVarChar, productData.type || null)
-    .input('hsnCode', sql.NVarChar, productData.hsnCode || null)
-    .input('color', sql.NVarChar, productData.color || null)
-    .input('weight', sql.Decimal(10,2), productData.weight || null)
-    .input('weightUnit', sql.NVarChar, productData.weightUnit || null)
+    .input('masterSku', sql.NVarChar, code)
+    .input('productName', sql.NVarChar, normalized.productName ?? null)
+    .input('brand', sql.NVarChar, normalized.brand ?? null)
+    .input('category', sql.NVarChar, normalized.category ?? null)
+    .input('type', sql.NVarChar, normalized.type ?? null)
+    .input('hsnCode', sql.NVarChar, normalized.hsnCode ?? null)
+    .input('defaultMarketplace', sql.NVarChar, normalized.defaultMarketplace ?? null)
+    .input('description', sql.NVarChar, normalized.description ?? null)
+    .input('isActive', sql.Bit, normalized.isActive === undefined ? 1 : (normalized.isActive ? 1 : 0))
+    .input('color', sql.NVarChar, normalized.color ?? null)
+    .input('weight', sql.Decimal(10, 2), normalized.weight ?? null)
+    .input('weightUnit', sql.NVarChar, normalized.weightUnit ?? null)
     .input('dimensions', sql.NVarChar, dimensionsJson)
     .query(`
-      INSERT INTO MasterSkus (Id, MasterSku, ProductName, Brand, Category, Type, HsnCode, Color, Weight, WeightUnit, Dimensions)
-      VALUES (@id, @masterSku, @productName, @brand, @category, @type, @hsnCode, @color, @weight, @weightUnit, @dimensions)
+      INSERT INTO MasterSkus (
+        Id, MasterSku, ProductName, Brand, Category, Type, HsnCode,
+        DefaultMarketplace, Description, IsActive, Color, Weight, WeightUnit, Dimensions
+      )
+      VALUES (
+        @id, @masterSku, @productName, @brand, @category, @type, @hsnCode,
+        @defaultMarketplace, @description, @isActive, @color, @weight, @weightUnit, @dimensions
+      )
     `);
 
   return { id, created: true };
 }
 
-// Get Master SKU by ID
 async function getMasterSkuById(id, pool) {
   const result = await pool.request()
     .input('id', sql.VarChar, id)
@@ -104,7 +174,6 @@ async function getMasterSkuById(id, pool) {
   return result.recordset[0] || null;
 }
 
-// Get Master SKU by MasterSku code
 async function getMasterSkuByCode(masterSku, pool) {
   const result = await pool.request()
     .input('masterSku', sql.NVarChar, masterSku)
@@ -112,16 +181,11 @@ async function getMasterSkuByCode(masterSku, pool) {
   return result.recordset[0] || null;
 }
 
-// List Master SKUs with pagination and filters
-async function listMasterSkus({ page = 1, limit = 50, search, brand, category, sortBy = 'CreatedAt', sortOrder = 'DESC' }, pool) {
-  const offset = (page - 1) * limit;
-  const request = pool.request();
-
+function buildMasterSkuWhere({ search, brand, category }, request) {
   let whereClause = 'WHERE 1=1';
-  const params = [];
 
   if (search) {
-    whereClause += ' AND (MasterSku LIKE @search OR ProductName LIKE @search OR Brand LIKE @search)';
+    whereClause += ' AND (MasterSku LIKE @search OR ProductName LIKE @search OR Brand LIKE @search OR Category LIKE @search)';
     request.input('search', sql.NVarChar, `%${search}%`);
   }
   if (brand) {
@@ -133,19 +197,25 @@ async function listMasterSkus({ page = 1, limit = 50, search, brand, category, s
     request.input('category', sql.NVarChar, category);
   }
 
-  // Validate sortBy
-  const allowedSort = ['MasterSku', 'ProductName', 'Brand', 'Category', 'Type', 'CreatedAt', 'UpdatedAt'];
-  const safeSortBy = allowedSort.includes(sortBy) ? sortBy : 'CreatedAt';
-  const safeSortOrder = sortOrder.toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
+  return whereClause;
+}
 
-  // Count total
+async function listMasterSkus({ page = 1, limit = 50, search, brand, category, sortBy = 'CreatedAt', sortOrder = 'DESC' }, pool) {
+  const safePage = Math.max(1, parseInt(page, 10) || 1);
+  const safeLimit = Math.min(500, Math.max(1, parseInt(limit, 10) || 50));
+  const offset = (safePage - 1) * safeLimit;
+  const request = pool.request();
+  const whereClause = buildMasterSkuWhere({ search, brand, category }, request);
+
+  const safeSortBy = SORT_COLUMN_MAP[sortBy] || 'CreatedAt';
+  const safeSortOrder = String(sortOrder).toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
+
   const countResult = await request.query(`SELECT COUNT(*) as total FROM MasterSkus ${whereClause}`);
   const total = countResult.recordset[0].total;
 
-  // Get data
   const dataResult = await request
     .input('offset', sql.Int, offset)
-    .input('limit', sql.Int, limit)
+    .input('limit', sql.Int, safeLimit)
     .query(`
       SELECT * FROM MasterSkus
       ${whereClause}
@@ -156,38 +226,52 @@ async function listMasterSkus({ page = 1, limit = 50, search, brand, category, s
   return {
     data: dataResult.recordset,
     pagination: {
-      page,
-      limit,
+      page: safePage,
+      limit: safeLimit,
+      pageSize: safeLimit,
       total,
-      totalPages: Math.ceil(total / limit)
+      totalPages: Math.ceil(total / safeLimit)
     }
   };
 }
 
-// Update Master SKU
 async function updateMasterSku(id, updateData, userId, pool) {
   const existing = await getMasterSkuById(id, pool);
   if (!existing) {
     throw new Error('Master SKU not found');
   }
 
+  const normalized = normalizeProductData(updateData);
   const updateFields = [];
   const request = pool.request().input('id', sql.VarChar, id);
 
-  const allowedFields = ['ProductName', 'Brand', 'Category', 'Type', 'HsnCode', 'Color', 'Weight', 'WeightUnit', 'Dimensions'];
+  const fieldSpecs = [
+    ['productName', 'ProductName', sql.NVarChar],
+    ['brand', 'Brand', sql.NVarChar],
+    ['category', 'Category', sql.NVarChar],
+    ['type', 'Type', sql.NVarChar],
+    ['hsnCode', 'HsnCode', sql.NVarChar],
+    ['defaultMarketplace', 'DefaultMarketplace', sql.NVarChar],
+    ['description', 'Description', sql.NVarChar],
+    ['color', 'Color', sql.NVarChar],
+    ['weight', 'Weight', sql.Decimal(10, 2)],
+    ['weightUnit', 'WeightUnit', sql.NVarChar]
+  ];
 
-  for (const field of allowedFields) {
-    const camelField = field.charAt(0).toLowerCase() + field.slice(1);
-    if (updateData[camelField] !== undefined) {
-      updateFields.push(`${field} = @${camelField}`);
-      if (field === 'Dimensions') {
-        request.input(camelField, sql.NVarChar, updateData[camelField] ? JSON.stringify(updateData[camelField]) : null);
-      } else if (field === 'Weight') {
-        request.input(camelField, sql.Decimal(10,2), updateData[camelField]);
-      } else {
-        request.input(camelField, sql.NVarChar, updateData[camelField]);
-      }
+  for (const [key, col, type] of fieldSpecs) {
+    if (normalized[key] !== undefined) {
+      updateFields.push(`${col} = @${key}`);
+      request.input(key, type, normalized[key]);
     }
+  }
+
+  if (normalized.isActive !== undefined) {
+    updateFields.push('IsActive = @isActive');
+    request.input('isActive', sql.Bit, normalized.isActive ? 1 : 0);
+  }
+  if (normalized.dimensions !== undefined) {
+    updateFields.push('Dimensions = @dimensions');
+    request.input('dimensions', sql.NVarChar, normalized.dimensions ? JSON.stringify(normalized.dimensions) : null);
   }
 
   if (updateFields.length === 0) {
@@ -195,11 +279,8 @@ async function updateMasterSku(id, updateData, userId, pool) {
   }
 
   updateFields.push('UpdatedAt = dbo.GetEnvDate()');
-  await request.query(`
-    UPDATE MasterSkus SET ${updateFields.join(', ')} WHERE Id = @id
-  `);
+  await request.query(`UPDATE MasterSkus SET ${updateFields.join(', ')} WHERE Id = @id`);
 
-  // Log activity
   await SystemLogService.log({
     type: 'UPDATE',
     entityType: 'MASTER_SKU',
@@ -212,14 +293,12 @@ async function updateMasterSku(id, updateData, userId, pool) {
   return getMasterSkuById(id, pool);
 }
 
-// Delete Master SKU
 async function deleteMasterSku(id, userId, pool) {
   const existing = await getMasterSkuById(id, pool);
   if (!existing) {
     throw new Error('Master SKU not found');
   }
 
-  // Check if referenced in SaleCostData
   const refCheck = await pool.request()
     .input('id', sql.VarChar, id)
     .query('SELECT COUNT(*) as cnt FROM SaleCostData WHERE MasterSkuId = @id');
@@ -232,7 +311,6 @@ async function deleteMasterSku(id, userId, pool) {
     .input('id', sql.VarChar, id)
     .query('DELETE FROM MasterSkus WHERE Id = @id');
 
-  // Log activity
   await SystemLogService.log({
     type: 'DELETE',
     entityType: 'MASTER_SKU',
@@ -245,58 +323,98 @@ async function deleteMasterSku(id, userId, pool) {
   return { success: true };
 }
 
-// Get all brands (for filter dropdown)
 async function getAllBrands(pool) {
   const result = await pool.request().query('SELECT DISTINCT Brand FROM MasterSkus WHERE Brand IS NOT NULL ORDER BY Brand');
   return result.recordset.map(r => r.Brand);
 }
 
-// Get all categories (for filter dropdown)
 async function getAllCategories(pool) {
   const result = await pool.request().query('SELECT DISTINCT Category FROM MasterSkus WHERE Category IS NOT NULL ORDER BY Category');
   return result.recordset.map(r => r.Category);
 }
 
-// Bulk create/update Master SKUs from sale cost data
 async function bulkUpsertFromSaleCost(saleCostRows, pool) {
   const results = { created: 0, updated: 0, errors: [] };
 
-  for (const row of saleCostRows) {
+  for (let i = 0; i < saleCostRows.length; i++) {
+    const row = saleCostRows[i];
     try {
-      const masterSku = row['Master SKU'] || row['masterSku'] || row['MasterSku'];
+      const masterSku = findValue(row, ['Master SKU', 'MasterSku', 'masterSku', 'masterSkuCode', 'Master SKU Code']);
       if (!masterSku) {
-        results.errors.push({ row, error: 'Missing Master SKU' });
+        results.errors.push({ row: i + 2, error: 'Missing Master SKU' });
         continue;
       }
 
+      const lengthVal = parseFloat(findValue(row, ['Length', 'length']));
+      const widthVal = parseFloat(findValue(row, ['Width', 'width']));
+      const heightVal = parseFloat(findValue(row, ['Height', 'height']));
+      const hasDims = !Number.isNaN(lengthVal) || !Number.isNaN(widthVal) || !Number.isNaN(heightVal);
+      const isActiveRaw = findValue(row, ['IsActive', 'isActive', 'Status', 'status']);
+      const isActive = isActiveRaw ? !['false', '0', 'inactive', 'no'].includes(isActiveRaw.toLowerCase()) : undefined;
+
       const productData = {
-        productName: row['Item Name'] || row['itemName'] || row['ProductName'],
-        brand: row['Brand'] || row['brand'],
-        category: row['Category'] || row['category'],
-        type: row['Type'] || row['type'],
-        hsnCode: row['HSN Number'] || row['hsnCode'] || row['HSNNumber'],
-        color: row['Item Color'] || row['itemColor'] || row['Color'],
-        weight: parseFloat(row['Weight'] || row['weight']) || null,
-        weightUnit: row['Weight Unit'] || row['weightUnit'] || row['WeightUnit'],
-        dimensions: (row['Length'] || row['Width'] || row['Height']) ? {
-          length: parseFloat(row['Length'] || row['length']) || null,
-          lengthUnit: row['Length Unit'] || row['lengthUnit'] || row['LengthUnit'],
-          width: parseFloat(row['Width'] || row['width']) || null,
-          widthUnit: row['Width Unit'] || row['widthUnit'] || row['WidthUnit'],
-          height: parseFloat(row['Height'] || row['height']) || null,
-          heightUnit: row['Height Unit'] || row['heightUnit'] || row['HeightUnit']
-        } : null
+        productName: findValue(row, ['Item Name', 'ProductName', 'productName', 'Display Name', 'displayName']) || undefined,
+        brand: findValue(row, ['Brand', 'brand']) || undefined,
+        category: findValue(row, ['Category', 'category']) || undefined,
+        type: findValue(row, ['Type', 'type']) || undefined,
+        hsnCode: findValue(row, ['HSN Number', 'HSNNumber', 'hsnCode', 'HSN']) || undefined,
+        defaultMarketplace: findValue(row, ['Default Marketplace', 'defaultMarketplace', 'Marketplace']) || undefined,
+        description: findValue(row, ['Description', 'description']) || undefined,
+        isActive,
+        color: findValue(row, ['Item Color', 'itemColor', 'Color', 'color']) || undefined,
+        weight: findValue(row, ['Weight', 'weight']) || undefined,
+        weightUnit: findValue(row, ['Weight Unit', 'weightUnit', 'WeightUnit']) || undefined,
+        dimensions: hasDims ? {
+          length: Number.isNaN(lengthVal) ? null : lengthVal,
+          lengthUnit: findValue(row, ['Length Unit', 'lengthUnit', 'LengthUnit']) || null,
+          width: Number.isNaN(widthVal) ? null : widthVal,
+          widthUnit: findValue(row, ['Width Unit', 'widthUnit', 'WidthUnit']) || null,
+          height: Number.isNaN(heightVal) ? null : heightVal,
+          heightUnit: findValue(row, ['Height Unit', 'heightUnit', 'HeightUnit']) || null
+        } : undefined
       };
 
       const result = await findOrCreateMasterSku(masterSku, productData, pool);
       if (result.created) results.created++;
       else results.updated++;
     } catch (e) {
-      results.errors.push({ row, error: e.message });
+      results.errors.push({ row: i + 2, error: e.message });
     }
   }
 
   return results;
+}
+
+async function bulkImportMasterSkus(filePath, userId, pool) {
+  const workbook = XLSX.readFile(filePath);
+  const sheet = workbook.Sheets[workbook.SheetNames[0]];
+  const rows = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+  const results = await bulkUpsertFromSaleCost(rows, pool);
+
+  await SystemLogService.log({
+    type: 'IMPORT',
+    entityType: 'MASTER_SKUS',
+    user: userId,
+    description: `Bulk imported Master SKUs: ${results.created} created, ${results.updated} updated`,
+    metadata: { created: results.created, updated: results.updated, errors: results.errors.length }
+  });
+
+  return results;
+}
+
+async function exportMasterSkus(filters = {}, pool) {
+  const request = pool.request();
+  const whereClause = buildMasterSkuWhere(filters, request);
+  const result = await request.query(`
+    SELECT
+      MasterSku, ProductName, Brand, Category, Type, HsnCode,
+      DefaultMarketplace, Description, IsActive, Color, Weight, WeightUnit,
+      CreatedAt, UpdatedAt
+    FROM MasterSkus
+    ${whereClause}
+    ORDER BY MasterSku ASC
+  `);
+  return result.recordset;
 }
 
 module.exports = {
@@ -308,5 +426,7 @@ module.exports = {
   deleteMasterSku,
   getAllBrands,
   getAllCategories,
-  bulkUpsertFromSaleCost
+  bulkUpsertFromSaleCost,
+  bulkImportMasterSkus,
+  exportMasterSkus
 };

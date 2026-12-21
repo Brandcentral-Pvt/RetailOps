@@ -28,6 +28,17 @@ router.get('/master-skus/categories',
   controller.getMasterSkuCategories
 );
 
+router.get('/master-skus/export',
+  requirePermission('sale_cost_margin_export'),
+  controller.exportMasterSkus
+);
+
+router.post('/master-skus/bulk',
+  requirePermission('sale_cost_margin_manage_master_sku'),
+  controller.receiveFile,
+  controller.bulkImportMasterSkus
+);
+
 router.get('/master-skus/:id',
   requirePermission('sale_cost_margin_view'),
   controller.getMasterSku
@@ -63,6 +74,17 @@ router.get('/vendor-codes/by-type',
   controller.getVendorCodesByType
 );
 
+router.get('/vendor-codes/export',
+  requirePermission('po_df_cost_export'),
+  controller.exportVendorCodes
+);
+
+router.post('/vendor-codes/bulk',
+  requirePermission('po_df_cost_manage_vendor_codes'),
+  controller.receiveFile,
+  controller.bulkImportVendorCodes
+);
+
 router.get('/vendor-codes/:id',
   requirePermission('po_df_cost_view'),
   controller.getVendorCode
@@ -71,11 +93,6 @@ router.get('/vendor-codes/:id',
 router.post('/vendor-codes',
   requirePermission('po_df_cost_manage_vendor_codes'),
   controller.createVendorCode
-);
-
-router.post('/vendor-codes/bulk',
-  requirePermission('po_df_cost_manage_vendor_codes'),
-  controller.bulkImportVendorCodes
 );
 
 router.put('/vendor-codes/:id',
@@ -98,6 +115,16 @@ router.get('/sale-cost',
   controller.querySaleCostData
 );
 
+router.get('/sale-cost/export',
+  requirePermission('sale_cost_margin_export'),
+  controller.exportSaleCostData
+);
+
+router.post('/sale-cost/export',
+  requirePermission('sale_cost_margin_export'),
+  controller.exportSaleCostData
+);
+
 router.get('/sale-cost/:id',
   requirePermission('sale_cost_margin_view'),
   controller.getSaleCost
@@ -113,31 +140,17 @@ router.delete('/sale-cost/:id',
   controller.deleteSaleCost
 );
 
-// Upload endpoints
+// Sale Cost upload endpoints
 router.post('/upload/sale-cost/preview',
   requirePermission('sale_cost_margin_import'),
+  controller.receiveFile,
   controller.previewSaleCostUpload
 );
 
 router.post('/upload/sale-cost',
   requirePermission('sale_cost_margin_import'),
+  controller.receiveFile,
   controller.importSaleCost
-);
-
-// Analytics
-router.get('/analytics/margin-analysis',
-  requirePermission('sale_cost_analytics_view'),
-  controller.getMarginAnalysis
-);
-
-router.get('/analytics/master-sku-profitability',
-  requirePermission('sale_cost_analytics_view'),
-  controller.getMasterSkuProfitability
-);
-
-router.post('/sale-cost/export',
-  requirePermission('sale_cost_margin_export'),
-  controller.exportSaleCostData
 );
 
 /**
@@ -150,15 +163,25 @@ router.get('/po-df-cost',
   controller.queryPoDfCostData
 );
 
-router.get('/po-df-cost/:id',
-  requirePermission('po_df_cost_view'),
-  controller.getPoDfCost
+router.get('/po-df-cost/export',
+  requirePermission('po_df_cost_export'),
+  controller.exportPoDfCostData
+);
+
+router.post('/po-df-cost/export',
+  requirePermission('po_df_cost_export'),
+  controller.exportPoDfCostData
 );
 
 // Critical endpoint: Get both PO and DF for an ASIN
 router.get('/po-df-cost/asin/:asinCode',
   requirePermission('po_df_cost_view'),
   controller.getPoDfForAsin
+);
+
+router.get('/po-df-cost/:id',
+  requirePermission('po_df_cost_view'),
+  controller.getPoDfCost
 );
 
 router.put('/po-df-cost/:id',
@@ -171,18 +194,33 @@ router.delete('/po-df-cost/:id',
   controller.deletePoDfCost
 );
 
-// Upload endpoints
+// PO/DF upload endpoints
 router.post('/upload/po-df-cost/preview',
   requirePermission('po_df_cost_import'),
+  controller.receiveFile,
   controller.previewPoDfCostUpload
 );
 
 router.post('/upload/po-df-cost',
   requirePermission('po_df_cost_import'),
+  controller.receiveFile,
   controller.importPoDfCost
 );
 
-// Analytics
+/**
+ * ========== ANALYTICS ROUTES ==========
+ */
+
+router.get('/analytics/margin-analysis',
+  requirePermission('sale_cost_analytics_view'),
+  controller.getMarginAnalysis
+);
+
+router.get('/analytics/master-sku-profitability',
+  requirePermission('sale_cost_analytics_view'),
+  controller.getMasterSkuProfitability
+);
+
 router.get('/analytics/po-df-comparison',
   requirePermission('sale_cost_analytics_view'),
   controller.getPoDfComparison
@@ -196,11 +234,6 @@ router.get('/analytics/po-df',
 router.get('/analytics/asins-with-both-po-df',
   requirePermission('sale_cost_analytics_view'),
   controller.getAsinsWithBothPoAndDf
-);
-
-router.post('/po-df-cost/export',
-  requirePermission('po_df_cost_export'),
-  controller.exportPoDfCostData
 );
 
 /**

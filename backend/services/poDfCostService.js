@@ -1,6 +1,6 @@
 'use strict';
 
-const { sql, getPool, executeWithRetry } = require('../database/db');
+const { sql } = require('../database/db');
 const { buildInClause } = require('../utils/sqlHelpers');
 
 /**
@@ -8,54 +8,120 @@ const { buildInClause } = require('../utils/sqlHelpers');
  * Handles querying and analytics for PO/DF cost data
  */
 
-// Query PO/DF cost data with filters
+const SORT_COLUMN_MAP = {
+  createdAt: 'p.CreatedAt',
+  CreatedAt: 'p.CreatedAt',
+  updatedAt: 'p.UpdatedAt',
+  UpdatedAt: 'p.UpdatedAt',
+  proposedEffectiveDate: 'p.ProposedEffectiveDate',
+  ProposedEffectiveDate: 'p.ProposedEffectiveDate',
+  cost: 'p.CostPrice',
+  costPrice: 'p.CostPrice',
+  CostPrice: 'p.CostPrice',
+  currentCost: 'p.CurrentCost',
+  CurrentCost: 'p.CurrentCost',
+  asinCode: 'p.AsinCode',
+  AsinCode: 'p.AsinCode',
+  codeType: 'p.CodeType',
+  CodeType: 'p.CodeType',
+  vendorCode: 'vc.VendorCode',
+  VendorCode: 'vc.VendorCode',
+  vendorName: 'vc.VendorName',
+  VendorName: 'vc.VendorName',
+  eanUpc: 'p.ExternalId',
+  ExternalId: 'p.ExternalId',
+  modelNumber: 'p.ModelNumber',
+  ModelNumber: 'p.ModelNumber',
+  batchId: 'p.UploadBatchId',
+  batchNumber: 'p.UploadBatchId',
+  UploadBatchId: 'p.UploadBatchId'
+};
+
+function applyPoDfFilters({
+  search,
+  asinCode,
+  asinCodes,
+  vendorCode,
+  vendorCodeId,
+  codeType,
+  replenishmentStatus,
+  batchId,
+  dateFrom,
+  dateTo
+}, request) {
+  const conditions = [];
+
+  if (search) {
+    conditions.push('(p.AsinCode LIKE @search OR vc.VendorCode LIKE @search OR vc.VendorName LIKE @search OR p.ModelNumber LIKE @search OR p.ExternalId LIKE @search)');
+    request.input('search', sql.NVarChar, `%${search}%`);
+  }
+  if (asinCode) {
+    conditions.push('p.AsinCode = @asinCode');
+    request.input('asinCode', sql.VarChar, asinCode);
+  }
+  if (Array.isArray(asinCodes) && asinCodes.length > 0) {
+    const inClause = buildInClause(request, 'asin', asinCodes);
+    conditions.push(`p.AsinCode IN (${inClause})`);
+  }
+  if (vendorCode) {
+    conditions.push('vc.VendorCode = @vendorCode');
+    request.input('vendorCode', sql.NVarChar, String(vendorCode).toUpperCase());
+  }
+  if (vendorCodeId) {
+    conditions.push('p.VendorCodeId = @vendorCodeId');
+    request.input('vendorCodeId', sql.VarChar, vendorCodeId);
+  }
+  if (codeType) {
+    conditions.push('p.CodeType = @codeType');
+    request.input('codeType', sql.NVarChar, String(codeType).toUpperCase());
+  }
+  if (replenishmentStatus) {
+    conditions.push('p.ReplenishmentStatus = @replenishmentStatus');
+    request.input('replenishmentStatus', sql.NVarChar, replenishmentStatus);
+  }
+  if (batchId) {
+    conditions.push('p.UploadBatchId = @batchId');
+    request.input('batchId', sql.VarChar, batchId);
+  }
+  if (dateFrom) {
+    conditions.push('p.ProposedEffectiveDate >= @dateFrom');
+    request.input('dateFrom', sql.Date, dateFrom);
+  }
+  if (dateTo) {
+    conditions.push('p.ProposedEffectiveDate <= @dateTo');
+    request.input('dateTo', sql.Date, dateTo);
+  }
+
+  return conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : 'WHERE 1=1';
+}
+
 async function queryPoDfCostData({
   page = 1,
   limit = 100,
+  search,
   asinCode,
   vendorCode,
-  codeType, // 'PO' or 'DF'
+  vendorCodeId,
+  codeType,
   replenishmentStatus,
+  batchId,
   dateFrom,
   dateTo,
   sortBy = 'CreatedAt',
   sortOrder = 'DESC'
 }, pool) {
-  const offset = (page - 1) * limit;
+  const safePage = Math.max(1, parseInt(page, 10) || 1);
+  const safeLimit = Math.min(500, Math.max(1, parseInt(limit, 10) || 100));
+  const offset = (safePage - 1) * safeLimit;
   const request = pool.request();
 
-  let whereClause = 'WHERE 1=1';
+  const whereClause = applyPoDfFilters({
+    search, asinCode, vendorCode, vendorCodeId, codeType, replenishmentStatus, batchId, dateFrom, dateTo
+  }, request);
 
-  if (asinCode) {
-    whereClause += ' AND p.AsinCode = @asinCode';
-    request.input('asinCode', sql.VarChar, asinCode);
-  }
-  if (vendorCode) {
-    whereClause += ' AND vc.VendorCode = @vendorCode';
-    request.input('vendorCode', sql.NVarChar, vendorCode.toUpperCase());
-  }
-  if (codeType) {
-    whereClause += ' AND p.CodeType = @codeType';
-    request.input('codeType', sql.NVarChar, codeType.toUpperCase());
-  }
-  if (replenishmentStatus) {
-    whereClause += ' AND p.ReplenishmentStatus = @replenishmentStatus';
-    request.input('replenishmentStatus', sql.NVarChar, replenishmentStatus);
-  }
-  if (dateFrom) {
-    whereClause += ' AND p.ProposedEffectiveDate >= @dateFrom';
-    request.input('dateFrom', sql.Date, dateFrom);
-  }
-  if (dateTo) {
-    whereClause += ' AND p.ProposedEffectiveDate <= @dateTo';
-    request.input('dateTo', sql.Date, dateTo);
-  }
+  const safeSortCol = SORT_COLUMN_MAP[sortBy] || 'p.CreatedAt';
+  const safeSortOrder = String(sortOrder).toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
 
-  const allowedSort = ['CreatedAt', 'UpdatedAt', 'ProposedEffectiveDate', 'CostPrice', 'CurrentCost', 'AsinCode', 'VendorCode'];
-  const safeSortBy = allowedSort.includes(sortBy) ? sortBy : 'CreatedAt';
-  const safeSortOrder = sortOrder.toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
-
-  // Count total
   const countResult = await request.query(`
     SELECT COUNT(*) as total
     FROM PoDfCostData p
@@ -64,10 +130,9 @@ async function queryPoDfCostData({
   `);
   const total = countResult.recordset[0].total;
 
-  // Get data with Vendor Code info
   const dataResult = await request
     .input('offset', sql.Int, offset)
-    .input('limit', sql.Int, limit)
+    .input('limit', sql.Int, safeLimit)
     .query(`
       SELECT
         p.*,
@@ -75,22 +140,34 @@ async function queryPoDfCostData({
         vc.VendorName,
         vc.CodeType as VendorCodeType,
         a.Title as AsinTitle,
-        a.SellerId
+        a.SellerId,
+        b.FileName as BatchFileName
       FROM PoDfCostData p
       JOIN VendorCodes vc ON p.VendorCodeId = vc.Id
-      LEFT JOIN Asins a ON p.AsinCode = a.AsinCode
+      OUTER APPLY (
+        SELECT TOP 1 Title, SellerId
+        FROM Asins a
+        WHERE a.AsinCode = p.AsinCode
+        ORDER BY a.Id
+      ) a
+      LEFT JOIN SaleCostUploadBatches b ON p.UploadBatchId = b.Id
       ${whereClause}
-      ORDER BY p.${safeSortBy} ${safeSortOrder}
+      ORDER BY ${safeSortCol} ${safeSortOrder}
       OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY
     `);
 
   return {
     data: dataResult.recordset,
-    pagination: { page, limit, total, totalPages: Math.ceil(total / limit) }
+    pagination: {
+      page: safePage,
+      limit: safeLimit,
+      pageSize: safeLimit,
+      total,
+      totalPages: Math.ceil(total / safeLimit)
+    }
   };
 }
 
-// Get PO/DF cost by ID
 async function getPoDfCostById(id, pool) {
   const result = await pool.request()
     .input('id', sql.VarChar, id)
@@ -104,13 +181,17 @@ async function getPoDfCostById(id, pool) {
         a.SellerId
       FROM PoDfCostData p
       JOIN VendorCodes vc ON p.VendorCodeId = vc.Id
-      LEFT JOIN Asins a ON p.AsinCode = a.AsinCode
+      OUTER APPLY (
+        SELECT TOP 1 Title, SellerId
+        FROM Asins a
+        WHERE a.AsinCode = p.AsinCode
+        ORDER BY a.Id
+      ) a
       WHERE p.Id = @id
     `);
   return result.recordset[0] || null;
 }
 
-// Get both PO and DF for a specific ASIN (critical feature!)
 async function getPoDfForAsin(asinCode, pool) {
   const result = await pool.request()
     .input('asinCode', sql.VarChar, asinCode)
@@ -123,7 +204,7 @@ async function getPoDfForAsin(asinCode, pool) {
       FROM PoDfCostData p
       JOIN VendorCodes vc ON p.VendorCodeId = vc.Id
       WHERE p.AsinCode = @asinCode
-      ORDER BY p.CodeType, vc.VendorCode
+      ORDER BY p.CodeType, p.ProposedEffectiveDate DESC, p.CreatedAt DESC, vc.VendorCode
     `);
 
   const poRecords = result.recordset.filter(r => r.CodeType === 'PO');
@@ -137,35 +218,20 @@ async function getPoDfForAsin(asinCode, pool) {
   };
 }
 
-// Get PO vs DF comparison for ASINs
 async function getPoDfComparison({
+  asinCode,
   asinCodes,
   vendorCode,
+  vendorCodeId,
+  codeType,
   dateFrom,
   dateTo
 }, pool) {
   const request = pool.request();
+  const whereClause = applyPoDfFilters({
+    asinCode, asinCodes, vendorCode, vendorCodeId, codeType, dateFrom, dateTo
+  }, request);
 
-  let whereClause = 'WHERE 1=1';
-
-  if (asinCodes && asinCodes.length > 0) {
-    const inClause = buildInClause(request, 'asin', asinCodes);
-    whereClause += ` AND p.AsinCode IN (${inClause})`;
-  }
-  if (vendorCode) {
-    whereClause += ' AND vc.VendorCode = @vendorCode';
-    request.input('vendorCode', sql.NVarChar, vendorCode.toUpperCase());
-  }
-  if (dateFrom) {
-    whereClause += ' AND p.ProposedEffectiveDate >= @dateFrom';
-    request.input('dateFrom', sql.Date, dateFrom);
-  }
-  if (dateTo) {
-    whereClause += ' AND p.ProposedEffectiveDate <= @dateTo';
-    request.input('dateTo', sql.Date, dateTo);
-  }
-
-  // Get PO and DF side by side for comparison
   const result = await request.query(`
     SELECT
       p.AsinCode,
@@ -178,15 +244,20 @@ async function getPoDfComparison({
       p.ProposedEffectiveDate,
       p.ReplenishmentStatus,
       p.ModelNumber,
-      p.ExternalId
+      p.ExternalId,
+      p.CreatedAt
     FROM PoDfCostData p
     JOIN VendorCodes vc ON p.VendorCodeId = vc.Id
-    LEFT JOIN Asins a ON p.AsinCode = a.AsinCode
+    OUTER APPLY (
+      SELECT TOP 1 Title
+      FROM Asins a
+      WHERE a.AsinCode = p.AsinCode
+      ORDER BY a.Id
+    ) a
     ${whereClause}
-    ORDER BY p.AsinCode, p.CodeType, vc.VendorCode
+    ORDER BY p.AsinCode, p.CodeType, p.ProposedEffectiveDate DESC, p.CreatedAt DESC, vc.VendorCode
   `);
 
-  // Group by ASIN for comparison
   const comparison = {};
   for (const row of result.recordset) {
     if (!comparison[row.AsinCode]) {
@@ -204,52 +275,50 @@ async function getPoDfComparison({
     }
   }
 
-  // Calculate differences
-  const comparisonArray = Object.values(comparison).map(item => {
-    const poCost = item.po.reduce((sum, p) => sum + (p.CostPrice || 0), 0) / (item.po.length || 1);
-    const dfCost = item.df.reduce((sum, p) => sum + (p.CostPrice || 0), 0) / (item.df.length || 1);
+  return Object.values(comparison).map(item => {
+    const poCosts = item.po.map(p => Number(p.CostPrice)).filter(v => Number.isFinite(v));
+    const dfCosts = item.df.map(d => Number(d.CostPrice)).filter(v => Number.isFinite(v));
+    const avgPoCost = poCosts.length > 0 ? poCosts.reduce((s, v) => s + v, 0) / poCosts.length : null;
+    const avgDfCost = dfCosts.length > 0 ? dfCosts.reduce((s, v) => s + v, 0) / dfCosts.length : null;
+    const hasBoth = avgPoCost !== null && avgDfCost !== null;
+    const costDifference = hasBoth ? avgDfCost - avgPoCost : null;
+    const costDifferencePct = hasBoth && avgPoCost > 0 ? ((avgDfCost - avgPoCost) / avgPoCost) * 100 : null;
 
     return {
       ...item,
-      avgPoCost: poCost,
-      avgDfCost: dfCost,
-      costDifference: dfCost - poCost,
-      costDifferencePct: poCost > 0 ? ((dfCost - poCost) / poCost) * 100 : null,
+      avgPoCost,
+      avgDfCost,
+      costDifference,
+      costDifferencePct,
       hasPo: item.po.length > 0,
-      hasDf: item.df.length > 0
+      hasDf: item.df.length > 0,
+      hasBoth
     };
   });
-
-  return comparisonArray;
 }
 
-// Update PO/DF cost record
 async function updatePoDfCost(id, updateData, pool) {
-  const allowedFields = [
-    'externalId', 'modelNumber', 'productDescription', 'replenishmentStatus',
-    'proposedEffectiveDate', 'currentCost', 'costPrice',
-    'currentCostCurrency', 'costCurrency'
-  ];
+  const fieldSpecs = {
+    externalId: { col: 'ExternalId', type: sql.NVarChar },
+    modelNumber: { col: 'ModelNumber', type: sql.NVarChar },
+    productDescription: { col: 'ProductDescription', type: sql.NVarChar },
+    replenishmentStatus: { col: 'ReplenishmentStatus', type: sql.NVarChar },
+    proposedEffectiveDate: { col: 'ProposedEffectiveDate', type: sql.Date },
+    currentCost: { col: 'CurrentCost', type: sql.Decimal(18, 4) },
+    costPrice: { col: 'CostPrice', type: sql.Decimal(18, 4) },
+    currentCostCurrency: { col: 'CurrentCostCurrency', type: sql.Char(3) },
+    costCurrency: { col: 'CostCurrency', type: sql.Char(3) }
+  };
 
   const updateFields = [];
   const request = pool.request().input('id', sql.VarChar, id);
 
-  for (const field of allowedFields) {
+  for (const [field, spec] of Object.entries(fieldSpecs)) {
     if (updateData[field] !== undefined) {
-      updateFields.push(`${field} = @${field}`);
-      if (field === 'proposedEffectiveDate') {
-        request.input(field, sql.Date, updateData[field]);
-      } else if (field === 'currentCost' || field === 'costPrice') {
-        request.input(field, sql.Decimal(18,4), updateData[field]);
-      } else if (field === 'currentCostCurrency' || field === 'costCurrency') {
-        request.input(field, sql.Char(3), updateData[field]);
-      } else {
-        request.input(field, sql.NVarChar, updateData[field]);
-      }
+      updateFields.push(`${spec.col} = @${field}`);
+      request.input(field, spec.type, updateData[field]);
     }
   }
-
-  // Note: vendorCodeId, asinCode, codeType are immutable
 
   if (updateFields.length === 0) return getPoDfCostById(id, pool);
 
@@ -259,7 +328,6 @@ async function updatePoDfCost(id, updateData, pool) {
   return getPoDfCostById(id, pool);
 }
 
-// Delete PO/DF cost record
 async function deletePoDfCost(id, pool) {
   const result = await pool.request()
     .input('id', sql.VarChar, id)
@@ -267,7 +335,6 @@ async function deletePoDfCost(id, pool) {
   return result.rowsAffected[0] > 0;
 }
 
-// Get PO/DF analytics
 async function getPoDfAnalytics({
   vendorCode,
   codeType,
@@ -275,27 +342,8 @@ async function getPoDfAnalytics({
   dateTo
 }, pool) {
   const request = pool.request();
+  const whereClause = applyPoDfFilters({ vendorCode, codeType, dateFrom, dateTo }, request);
 
-  let whereClause = 'WHERE 1=1';
-
-  if (vendorCode) {
-    whereClause += ' AND vc.VendorCode = @vendorCode';
-    request.input('vendorCode', sql.NVarChar, vendorCode.toUpperCase());
-  }
-  if (codeType) {
-    whereClause += ' AND p.CodeType = @codeType';
-    request.input('codeType', sql.NVarChar, codeType.toUpperCase());
-  }
-  if (dateFrom) {
-    whereClause += ' AND p.ProposedEffectiveDate >= @dateFrom';
-    request.input('dateFrom', sql.Date, dateFrom);
-  }
-  if (dateTo) {
-    whereClause += ' AND p.ProposedEffectiveDate <= @dateTo';
-    request.input('dateTo', sql.Date, dateTo);
-  }
-
-  // Summary by code type
   const summaryResult = await request.query(`
     SELECT
       p.CodeType,
@@ -313,7 +361,6 @@ async function getPoDfAnalytics({
     GROUP BY p.CodeType
   `);
 
-  // By vendor
   const byVendorResult = await request.query(`
     SELECT
       vc.VendorCode,
@@ -330,7 +377,6 @@ async function getPoDfAnalytics({
     ORDER BY p.CodeType, totalCostPrice DESC
   `);
 
-  // By replenishment status
   const byStatusResult = await request.query(`
     SELECT
       p.ReplenishmentStatus,
@@ -345,31 +391,34 @@ async function getPoDfAnalytics({
     ORDER BY p.CodeType, recordCount DESC
   `);
 
-  // Cost distribution
   const costDistResult = await request.query(`
     SELECT
       p.CodeType,
-      CASE
-        WHEN p.CostPrice < 100 THEN '< 100'
-        WHEN p.CostPrice < 500 THEN '100-500'
-        WHEN p.CostPrice < 1000 THEN '500-1000'
-        WHEN p.CostPrice < 2000 THEN '1000-2000'
-        ELSE '2000+'
-      END as costBand,
+      band.costBand,
       COUNT(*) as count
     FROM PoDfCostData p
     JOIN VendorCodes vc ON p.VendorCodeId = vc.Id
+    CROSS APPLY (
+      SELECT
+        CASE
+          WHEN p.CostPrice < 100 THEN '< 100'
+          WHEN p.CostPrice < 500 THEN '100-500'
+          WHEN p.CostPrice < 1000 THEN '500-1000'
+          WHEN p.CostPrice < 2000 THEN '1000-2000'
+          ELSE '2000+'
+        END as costBand,
+        CASE
+          WHEN p.CostPrice < 100 THEN 1
+          WHEN p.CostPrice < 500 THEN 2
+          WHEN p.CostPrice < 1000 THEN 3
+          WHEN p.CostPrice < 2000 THEN 4
+          ELSE 5
+        END as bandOrder
+    ) band
     ${whereClause}
     AND p.CostPrice IS NOT NULL
-    GROUP BY p.CodeType,
-      CASE
-        WHEN p.CostPrice < 100 THEN '< 100'
-        WHEN p.CostPrice < 500 THEN '100-500'
-        WHEN p.CostPrice < 1000 THEN '500-1000'
-        WHEN p.CostPrice < 2000 THEN '1000-2000'
-        ELSE '2000+'
-      END
-    ORDER BY p.CodeType, costBand
+    GROUP BY p.CodeType, band.costBand, band.bandOrder
+    ORDER BY p.CodeType, band.bandOrder
   `);
 
   return {
@@ -380,12 +429,19 @@ async function getPoDfAnalytics({
   };
 }
 
-// Export PO/DF cost data
-async function exportPoDfCostData(filters, pool) {
+async function exportPoDfCostData(filters = {}, pool) {
   const request = pool.request();
-
-  let whereClause = 'WHERE 1=1';
-  // Apply filters similar to queryPoDfCostData
+  const whereClause = applyPoDfFilters({
+    search: filters.search,
+    asinCode: filters.asinCode,
+    vendorCode: filters.vendorCode,
+    vendorCodeId: filters.vendorCodeId,
+    codeType: filters.codeType,
+    replenishmentStatus: filters.replenishmentStatus,
+    batchId: filters.batchId,
+    dateFrom: filters.dateFrom || filters.startDate,
+    dateTo: filters.dateTo || filters.endDate
+  }, request);
 
   const result = await request.query(`
     SELECT
@@ -404,10 +460,16 @@ async function exportPoDfCostData(filters, pool) {
       p.CurrentCostCurrency,
       p.CostCurrency,
       p.UploadBatchId,
+      p.SourceFileName,
       p.CreatedAt
     FROM PoDfCostData p
     JOIN VendorCodes vc ON p.VendorCodeId = vc.Id
-    LEFT JOIN Asins a ON p.AsinCode = a.AsinCode
+    OUTER APPLY (
+      SELECT TOP 1 Title
+      FROM Asins a
+      WHERE a.AsinCode = p.AsinCode
+      ORDER BY a.Id
+    ) a
     ${whereClause}
     ORDER BY p.AsinCode, p.CodeType, vc.VendorCode
   `);
@@ -415,7 +477,6 @@ async function exportPoDfCostData(filters, pool) {
   return result.recordset;
 }
 
-// Get ASINs that have both PO and DF (for validation)
 async function getAsinsWithBothPoAndDf(pool) {
   const result = await pool.request().query(`
     SELECT
@@ -424,7 +485,12 @@ async function getAsinsWithBothPoAndDf(pool) {
       COUNT(CASE WHEN p.CodeType = 'PO' THEN 1 END) as poCount,
       COUNT(CASE WHEN p.CodeType = 'DF' THEN 1 END) as dfCount
     FROM PoDfCostData p
-    LEFT JOIN Asins a ON p.AsinCode = a.AsinCode
+    OUTER APPLY (
+      SELECT TOP 1 Title
+      FROM Asins a
+      WHERE a.AsinCode = p.AsinCode
+      ORDER BY a.Id
+    ) a
     GROUP BY p.AsinCode, a.Title
     HAVING COUNT(CASE WHEN p.CodeType = 'PO' THEN 1 END) > 0
        AND COUNT(CASE WHEN p.CodeType = 'DF' THEN 1 END) > 0

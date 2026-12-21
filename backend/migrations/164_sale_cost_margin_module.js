@@ -9,14 +9,17 @@
  * - Vendor PO/DF Codes registry (for validation)
  * - PO/DF Cost Data (from Amazon cost sheets) - supports same ASIN for PO and DF
  * - Upload Batches (audit trail)
+ *
+ * NOTE: dbo.Asins is uniquely indexed on (SellerId, CatalogIdentityKey), NOT on
+ * AsinCode alone (see migration 163_catalog_identity.js). Therefore AsinCode
+ * references in SaleCostData / PoDfCostData are indexed and validated at import
+ * time rather than constrained with a single-column FK to Asins(AsinCode).
  */
 
-const { tableExists, columnTypeDdl } = require('./_helpers');
+const { tableExists, columnExists, columnTypeDdl } = require('./_helpers');
 
 module.exports = {
   up: async (pool) => {
-    const sql = require('mssql');
-
     async function createIfMissing(name, createSql) {
       if (await tableExists(pool, name)) {
         console.log(`  - skip ${name} (exists)`);
@@ -25,6 +28,13 @@ module.exports = {
       await pool.request().query(typeof createSql === 'function' ? await createSql() : createSql);
       console.log(`  + created ${name}`);
       return true;
+    }
+
+    async function addColumnIfMissing(table, column, ddl) {
+      if (!(await columnExists(pool, table, column))) {
+        await pool.request().query(`ALTER TABLE dbo.${table} ADD ${column} ${ddl};`);
+        console.log(`  + added ${table}.${column}`);
+      }
     }
 
     // 1. Master SKUs - Cross-marketplace product identifier
@@ -37,6 +47,9 @@ module.exports = {
         Category NVARCHAR(255) NULL,
         Type NVARCHAR(100) NULL,
         HsnCode NVARCHAR(50) NULL,
+        DefaultMarketplace NVARCHAR(100) NULL,
+        Description NVARCHAR(MAX) NULL,
+        IsActive BIT NOT NULL DEFAULT 1,
         Color NVARCHAR(100) NULL,
         Weight DECIMAL(10,2) NULL,
         WeightUnit NVARCHAR(20) NULL,
@@ -48,6 +61,9 @@ module.exports = {
       CREATE INDEX IX_MasterSkus_Brand ON MasterSkus(Brand);
       CREATE INDEX IX_MasterSkus_Category ON MasterSkus(Category);
     `);
+    await addColumnIfMissing('MasterSkus', 'DefaultMarketplace', 'NVARCHAR(100) NULL');
+    await addColumnIfMissing('MasterSkus', 'Description', 'NVARCHAR(MAX) NULL');
+    await addColumnIfMissing('MasterSkus', 'IsActive', 'BIT NOT NULL CONSTRAINT DF_MasterSkus_IsActive DEFAULT (1) WITH VALUES');
 
     // 2. Vendor Codes - PO/DF validation registry
     await createIfMissing('VendorCodes', `
@@ -55,6 +71,7 @@ module.exports = {
         Id VARCHAR(50) PRIMARY KEY,
         VendorCode NVARCHAR(50) NOT NULL,
         VendorName NVARCHAR(255) NULL,
+        Description NVARCHAR(MAX) NULL,
         CodeType NVARCHAR(10) NOT NULL CHECK (CodeType IN ('PO', 'DF')),
         IsActive BIT NOT NULL DEFAULT 1,
         CreatedAt DATETIME2 NOT NULL DEFAULT dbo.GetEnvDate(),
@@ -64,12 +81,11 @@ module.exports = {
       CREATE INDEX IX_VendorCodes_Type ON VendorCodes(CodeType);
       CREATE INDEX IX_VendorCodes_Active ON VendorCodes(IsActive);
     `);
+    await addColumnIfMissing('VendorCodes', 'Description', 'NVARCHAR(MAX) NULL');
 
     // 3. Sale Cost Data - From Accounting Panel sheets
     await createIfMissing('SaleCostData', async () => {
-      const asinIdType = await columnTypeDdl(pool, 'Asins', 'Id');
-      const masterSkuIdType = await columnTypeDdl(pool, 'MasterSkus', 'Id');
-      const userIdType = await columnTypeDdl(pool, 'Users', 'Id');
+      const masterSkuIdType = (await columnTypeDdl(pool, 'MasterSkus', 'Id')) || 'VARCHAR(50)';
 
       return `
         CREATE TABLE SaleCostData (
@@ -95,8 +111,7 @@ module.exports = {
           SourceRowNumber INT NULL,
           CreatedAt DATETIME2 NOT NULL DEFAULT dbo.GetEnvDate(),
           UpdatedAt DATETIME2 NOT NULL DEFAULT dbo.GetEnvDate(),
-          CONSTRAINT FK_SaleCostData_MasterSku FOREIGN KEY (MasterSkuId) REFERENCES MasterSkus(Id),
-          CONSTRAINT FK_SaleCostData_Asin FOREIGN KEY (AsinCode) REFERENCES Asins(AsinCode)
+          CONSTRAINT FK_SaleCostData_MasterSku FOREIGN KEY (MasterSkuId) REFERENCES MasterSkus(Id)
         );
         CREATE INDEX IX_SaleCostData_MasterSku ON SaleCostData(MasterSkuId);
         CREATE INDEX IX_SaleCostData_Asin ON SaleCostData(AsinCode);
@@ -107,8 +122,7 @@ module.exports = {
 
     // 4. PO/DF Cost Data - From Amazon Cost sheets (supports same ASIN for PO and DF)
     await createIfMissing('PoDfCostData', async () => {
-      const asinIdType = await columnTypeDdl(pool, 'Asins', 'Id');
-      const vendorCodeIdType = await columnTypeDdl(pool, 'VendorCodes', 'Id');
+      const vendorCodeIdType = (await columnTypeDdl(pool, 'VendorCodes', 'Id')) || 'VARCHAR(50)';
 
       return `
         CREATE TABLE PoDfCostData (
@@ -130,8 +144,7 @@ module.exports = {
           SourceRowNumber INT NULL,
           CreatedAt DATETIME2 NOT NULL DEFAULT dbo.GetEnvDate(),
           UpdatedAt DATETIME2 NOT NULL DEFAULT dbo.GetEnvDate(),
-          CONSTRAINT FK_PoDfCostData_VendorCode FOREIGN KEY (VendorCodeId) REFERENCES VendorCodes(Id),
-          CONSTRAINT FK_PoDfCostData_Asin FOREIGN KEY (AsinCode) REFERENCES Asins(AsinCode)
+          CONSTRAINT FK_PoDfCostData_VendorCode FOREIGN KEY (VendorCodeId) REFERENCES VendorCodes(Id)
         );
         CREATE INDEX IX_PoDfCostData_Asin_Type ON PoDfCostData(AsinCode, CodeType); -- Critical composite index
         CREATE INDEX IX_PoDfCostData_VendorCode ON PoDfCostData(VendorCodeId);
@@ -143,13 +156,17 @@ module.exports = {
     // 5. Upload Batches - Audit trail for all imports
     await createIfMissing('SaleCostUploadBatches', async () => {
       const userIdType = await columnTypeDdl(pool, 'Users', 'Id');
+      const uploadedByCol = userIdType ? `UploadedBy ${userIdType} NULL` : 'UploadedBy VARCHAR(50) NULL';
+      const uploadedByFk = userIdType
+        ? ',\n          CONSTRAINT FK_SaleCostUploadBatches_User FOREIGN KEY (UploadedBy) REFERENCES Users(Id)'
+        : '';
 
       return `
         CREATE TABLE SaleCostUploadBatches (
           Id VARCHAR(50) PRIMARY KEY,
           BatchType NVARCHAR(20) NOT NULL CHECK (BatchType IN ('SALE_COST', 'PO_DF_COST', 'VENDOR_CODES', 'MASTER_SKUS')),
           FileName NVARCHAR(255) NULL,
-          UploadedBy ${userIdType} NULL,
+          ${uploadedByCol},
           Status NVARCHAR(20) NOT NULL DEFAULT 'PROCESSING' CHECK (Status IN ('PROCESSING', 'COMPLETED', 'FAILED', 'PARTIAL', 'PREVIEW')),
           TotalRows INT NOT NULL DEFAULT 0,
           ProcessedRows INT NOT NULL DEFAULT 0,
@@ -158,8 +175,7 @@ module.exports = {
           ErrorDetails NVARCHAR(MAX) NULL, -- JSON array of errors
           PreviewData NVARCHAR(MAX) NULL, -- JSON preview for confirmation step
           StartedAt DATETIME2 NOT NULL DEFAULT dbo.GetEnvDate(),
-          CompletedAt DATETIME2 NULL,
-          CONSTRAINT FK_SaleCostUploadBatches_User FOREIGN KEY (UploadedBy) REFERENCES Users(Id)
+          CompletedAt DATETIME2 NULL${uploadedByFk}
         );
         CREATE INDEX IX_SaleCostUploadBatches_Type ON SaleCostUploadBatches(BatchType);
         CREATE INDEX IX_SaleCostUploadBatches_User ON SaleCostUploadBatches(UploadedBy);
@@ -177,7 +193,6 @@ module.exports = {
     const tx = new sql.Transaction(pool);
     await tx.begin();
     try {
-      // Drop in reverse order due to FK constraints
       await tx.request().query('DROP TABLE IF EXISTS SaleCostData');
       await tx.request().query('DROP TABLE IF EXISTS PoDfCostData');
       await tx.request().query('DROP TABLE IF EXISTS VendorCodes');

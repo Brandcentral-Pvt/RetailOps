@@ -1,7 +1,12 @@
-import React, { useState, useCallback } from 'react';
-import { Tabs, Spin } from 'antd';
+import React, { useCallback, useMemo } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { Tabs } from 'antd';
 import {
-  PackageOutlined, KeyOutlined, DollarCircleOutlined, TruckOutlined, BarChartOutlined,
+  ProductOutlined,
+  KeyOutlined,
+  DollarCircleOutlined,
+  TruckOutlined,
+  BarChartOutlined,
 } from '@ant-design/icons';
 import { MasterSkuPage } from './MasterSkuPage';
 import { VendorCodesPage } from './VendorCodesPage';
@@ -11,23 +16,62 @@ import { AnalyticsPage } from './AnalyticsPage';
 import { TABS, TABS_CONFIG } from '../constants';
 import styles from './SaleCostMarginPages.module.css';
 
-const { TabPane } = Tabs;
-
-// Icon components mapping
 const iconMap = {
-  Package2: PackageOutlined,
+  Package2: ProductOutlined,
   Key: KeyOutlined,
   DollarSign: DollarCircleOutlined,
   Truck: TruckOutlined,
   BarChart3: BarChartOutlined,
 };
 
-export function SaleCostMarginModuleLayout() {
-  const [activeTab, setActiveTab] = useState(TABS.MASTER_SKU);
+const tabComponentMap = {
+  [TABS.MASTER_SKU]: MasterSkuPage,
+  [TABS.VENDOR_CODES]: VendorCodesPage,
+  [TABS.SALE_COST]: SaleCostPage,
+  [TABS.PO_DF_COST]: PoDfCostPage,
+  [TABS.ANALYTICS]: AnalyticsPage,
+};
 
-  const handleTabChange = useCallback((key) => {
-    setActiveTab(key);
-  }, []);
+const VALID_TAB_KEYS = new Set(Object.values(TABS));
+
+export function SaleCostMarginModuleLayout() {
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const activeTab = useMemo(() => {
+    const segment = location.pathname.split('/').filter(Boolean)[1];
+    return segment && VALID_TAB_KEYS.has(segment) ? segment : TABS.MASTER_SKU;
+  }, [location.pathname]);
+
+  const handleTabChange = useCallback(
+    (key) => {
+      navigate(`/sale-cost-margin/${key}`);
+    },
+    [navigate]
+  );
+
+  const items = useMemo(
+    () =>
+      TABS_CONFIG.map((tab) => {
+        const IconComponent = iconMap[tab.icon];
+        const TabComponent = tabComponentMap[tab.key];
+        return {
+          key: tab.key,
+          label: (
+            <span>
+              {IconComponent ? <IconComponent style={{ marginRight: 8 }} /> : null}
+              {tab.label}
+            </span>
+          ),
+          children: (
+            <div className={styles.tabPane}>
+              <TabComponent />
+            </div>
+          ),
+        };
+      }),
+    []
+  );
 
   return (
     <div className={styles.moduleLayout}>
@@ -35,37 +79,10 @@ export function SaleCostMarginModuleLayout() {
         activeKey={activeTab}
         onChange={handleTabChange}
         type="card"
-        items={TABS_CONFIG.map(tab => {
-          const IconComponent = iconMap[tab.icon];
-          return {
-            key: tab.key,
-            label: (
-              <span>
-                {IconComponent ? <IconComponent style={{ marginRight: 8 }} /> : null}
-                {tab.label}
-              </span>
-            ),
-            children: null, // Content rendered below based on activeTab
-          };
-        })}
+        items={items}
+        destroyOnHidden
         className={styles.tabs}
-      >
-        <TabPane tab="" key={TABS.MASTER_SKU} className={styles.tabPane}>
-          <MasterSkuPage />
-        </TabPane>
-        <TabPane tab="" key={TABS.VENDOR_CODES} className={styles.tabPane}>
-          <VendorCodesPage />
-        </TabPane>
-        <TabPane tab="" key={TABS.SALE_COST} className={styles.tabPane}>
-          <SaleCostPage />
-        </TabPane>
-        <TabPane tab="" key={TABS.PO_DF_COST} className={styles.tabPane}>
-          <PoDfCostPage />
-        </TabPane>
-        <TabPane tab="" key={TABS.ANALYTICS} className={styles.tabPane}>
-          <AnalyticsPage />
-        </TabPane>
-      </Tabs>
+      />
     </div>
   );
 }

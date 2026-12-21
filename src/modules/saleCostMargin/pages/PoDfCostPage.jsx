@@ -1,21 +1,45 @@
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
-  Table, Button, Input, Modal, Form, message, Tag, Space, Select, Tooltip,
-  Pagination, Divider, Card, Switch, Tabs, Steps, Progress, Alert, Descriptions,
+  Table,
+  Button,
+  Input,
+  Modal,
+  message,
+  Tag,
+  Space,
+  Select,
+  Tooltip,
+  Pagination,
+  Card,
+  Tabs,
+  Steps,
+  Progress,
+  Alert,
+  Popconfirm,
 } from 'antd';
 import {
-  PlusOutlined, EditOutlined, DeleteOutlined, SearchOutlined, DownloadOutlined,
-  UploadOutlined, FileExcelOutlined, ReloadOutlined, FilterOutlined,
-  CheckCircleOutlined, CloseCircleOutlined, ExclamationCircleOutlined,
-  EyeOutlined, StepBackwardOutlined, StepForwardOutlined, BarChartOutlined,
+  DeleteOutlined,
+  DownloadOutlined,
+  UploadOutlined,
+  FileExcelOutlined,
+  ReloadOutlined,
+  CheckCircleOutlined,
+  EyeOutlined,
+  StepBackwardOutlined,
+  StepForwardOutlined,
+  BarChartOutlined,
 } from '@ant-design/icons';
 import { usePoDfCostData } from '../hooks/usePoDfCostData';
 import { PO_DF_COST_SHEET_COLUMNS, CODE_TYPES, PAGE_SIZES } from '../constants';
 import styles from './SaleCostMarginPages.module.css';
 
-const { Column } = Table;
-const { TabPane } = Tabs;
-const { Step } = Steps;
+const formatCurrency = (value) =>
+  value !== null && value !== undefined && value !== '' ? `₹${Number(value).toFixed(2)}` : '-';
+
+const avgCost = (records) => {
+  const nums = (records || []).map((r) => Number(r.CostPrice)).filter((v) => Number.isFinite(v));
+  return nums.length > 0 ? nums.reduce((s, v) => s + v, 0) / nums.length : null;
+};
 
 export function PoDfCostPage() {
   const {
@@ -24,13 +48,11 @@ export function PoDfCostPage() {
     error,
     pagination,
     filters,
-    uploadPreview,
     importing,
     importProgress,
     batches,
     asinDetail,
     fetchPoDfCostData,
-    fetchPoDfCostItem,
     removePoDfCostData,
     previewUpload,
     confirmImport,
@@ -42,110 +64,116 @@ export function PoDfCostPage() {
     clearPreview,
     updateFilters,
     updatePagination,
-    setError,
   } = usePoDfCostData();
 
   const [wizardVisible, setWizardVisible] = useState(false);
   const [wizardStep, setWizardStep] = useState(0);
   const [importFile, setImportFile] = useState(null);
+  const [uploadCodeType, setUploadCodeType] = useState(CODE_TYPES.PO);
   const [previewData, setPreviewData] = useState(null);
-  const [selectedBatchId, setSelectedBatchId] = useState('');
   const [importErrors, setImportErrors] = useState([]);
+  const [searchInput, setSearchInput] = useState(filters.search);
   const [asinDetailModalVisible, setAsinDetailModalVisible] = useState(false);
   const [selectedAsin, setSelectedAsin] = useState(null);
+  const [comparisonModalVisible, setComparisonModalVisible] = useState(false);
+  const [comparisonData, setComparisonData] = useState([]);
+  const [comparisonLoading, setComparisonLoading] = useState(false);
 
   const columns = [
     {
       title: 'ASIN',
-      dataIndex: 'asinCode',
-      key: 'asinCode',
+      dataIndex: 'AsinCode',
+      key: 'AsinCode',
       width: 130,
       sorter: true,
       ellipsis: true,
-      render: (value, record) => (
-        <Tooltip title={value || ''}>
-          <a onClick={() => handleViewAsin(value)} style={{ fontWeight: 500, color: '#1890ff' }}>
+      render: (value) => (
+        <Tooltip title="View PO & DF records for this ASIN">
+          <Button type="link" size="small" style={{ padding: 0, fontWeight: 500 }} onClick={() => handleViewAsin(value)}>
             {value || '-'}
-          </a>
+          </Button>
         </Tooltip>
       ),
     },
     {
       title: 'Code Type',
-      dataIndex: 'codeType',
-      key: 'codeType',
+      dataIndex: 'CodeType',
+      key: 'CodeType',
       width: 100,
       sorter: true,
       render: (value) => (
         <Tag color={value === CODE_TYPES.PO ? 'blue' : value === CODE_TYPES.DF ? 'purple' : 'default'}>
-          {value === CODE_TYPES.PO ? 'PO' : value === CODE_TYPES.DF ? 'DF' : value}
+          {value}
         </Tag>
       ),
     },
     {
       title: 'Vendor Code',
-      dataIndex: 'vendorCode',
-      key: 'vendorCode',
+      dataIndex: 'VendorCode',
+      key: 'VendorCode',
       width: 130,
       sorter: true,
       ellipsis: true,
     },
     {
       title: 'Vendor Name',
-      dataIndex: 'vendorName',
-      key: 'vendorName',
+      dataIndex: 'VendorName',
+      key: 'VendorName',
       width: 180,
       sorter: true,
       ellipsis: true,
+      render: (v) => v || '-',
     },
     {
       title: 'EAN/UPC',
-      dataIndex: 'eanUpc',
-      key: 'eanUpc',
+      dataIndex: 'ExternalId',
+      key: 'ExternalId',
       width: 140,
       sorter: true,
       ellipsis: true,
+      render: (v) => v || '-',
     },
     {
       title: 'Model #',
-      dataIndex: 'modelNumber',
-      key: 'modelNumber',
+      dataIndex: 'ModelNumber',
+      key: 'ModelNumber',
       width: 140,
       sorter: true,
       ellipsis: true,
+      render: (v) => v || '-',
     },
     {
       title: 'Cost',
-      dataIndex: 'cost',
-      key: 'cost',
+      dataIndex: 'CostPrice',
+      key: 'CostPrice',
       width: 110,
       sorter: true,
       align: 'right',
-      render: (value) => value ? `₹${Number(value).toFixed(2)}` : '-',
+      render: formatCurrency,
     },
     {
       title: 'Proposed Effective Date',
-      dataIndex: 'proposedEffectiveDate',
-      key: 'proposedEffectiveDate',
-      width: 160,
+      dataIndex: 'ProposedEffectiveDate',
+      key: 'ProposedEffectiveDate',
+      width: 165,
       sorter: true,
-      render: (value) => value ? new Date(value).toLocaleDateString() : '-',
+      render: (value) => (value ? new Date(value).toLocaleDateString() : '-'),
     },
     {
       title: 'Batch',
-      dataIndex: 'batchNumber',
-      key: 'batchNumber',
-      width: 120,
-      sorter: true,
+      dataIndex: 'BatchFileName',
+      key: 'UploadBatchId',
+      width: 150,
       ellipsis: true,
+      render: (val, record) => val || record.UploadBatchId || '-',
     },
     {
       title: 'Created At',
-      dataIndex: 'createdAt',
-      key: 'createdAt',
-      width: 160,
+      dataIndex: 'CreatedAt',
+      key: 'CreatedAt',
+      width: 170,
       sorter: true,
-      render: (value) => value ? new Date(value).toLocaleString() : '-',
+      render: (value) => (value ? new Date(value).toLocaleString() : '-'),
     },
     {
       title: 'Actions',
@@ -155,42 +183,45 @@ export function PoDfCostPage() {
       render: (_, record) => (
         <Space>
           <Tooltip title="View ASIN Details">
-            <a onClick={() => handleViewAsin(record.asinCode)}><EyeOutlined /></a>
+            <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => handleViewAsin(record.AsinCode)} />
           </Tooltip>
-          <Tooltip title="Delete">
-            <a onClick={() => handleDelete(record)}><DeleteOutlined /></a>
-          </Tooltip>
+          <Popconfirm
+            title="Delete this PO/DF Cost record?"
+            onConfirm={() => handleDelete(record)}
+            okText="Delete"
+            okButtonProps={{ danger: true }}
+          >
+            <Tooltip title="Delete">
+              <Button type="link" size="small" danger icon={<DeleteOutlined />} />
+            </Tooltip>
+          </Popconfirm>
         </Space>
       ),
     },
   ];
 
-  const handleSearch = useCallback((value) => {
-    updateFilters({ search: value, page: 1 });
-    updatePagination({ page: 1 });
-  }, [updateFilters, updatePagination]);
+  const handleSearch = useCallback((value) => updateFilters({ search: value }), [updateFilters]);
+  const handleCodeTypeChange = useCallback((value) => updateFilters({ codeType: value || '' }), [updateFilters]);
+  const handleBatchChange = useCallback((value) => updateFilters({ batchId: value || '' }), [updateFilters]);
 
-  const handleCodeTypeChange = useCallback((value) => {
-    updateFilters({ codeType: value, page: 1 });
-    updatePagination({ page: 1 });
-  }, [updateFilters, updatePagination]);
-
-  const handleTableChange = useCallback((pagination, filters, sorter) => {
-    if (pagination) updatePagination({ page: pagination.current, pageSize: pagination.pageSize });
-    if (sorter && sorter.field) updateFilters({ sortBy: sorter.field, sortOrder: sorter.order?.replace('end', '') || 'asc' });
-  }, [updatePagination, updateFilters]);
-
-  const handleBatchChange = useCallback((value) => {
-    updateFilters({ batchId: value, page: 1 });
-    updatePagination({ page: 1 });
-  }, [updateFilters, updatePagination]);
+  const handleTableChange = useCallback(
+    (_, __, sorter) => {
+      if (sorter && sorter.field) {
+        updateFilters({
+          sortBy: sorter.field,
+          sortOrder: sorter.order === 'descend' ? 'desc' : 'asc',
+        });
+      }
+    },
+    [updateFilters]
+  );
 
   const handleViewAsin = async (asinCode) => {
     if (!asinCode) return;
     setSelectedAsin(asinCode);
+    setAsinDetailModalVisible(true);
     try {
       await fetchPoDfForAsin(asinCode);
-      setAsinDetailModalVisible(true);
     } catch (err) {
       message.error(err.message);
     }
@@ -198,24 +229,33 @@ export function PoDfCostPage() {
 
   const handleDelete = async (record) => {
     try {
-      await removePoDfCostData(record.id);
+      await removePoDfCostData(record.Id);
       message.success('PO/DF Cost record deleted successfully');
     } catch (err) {
       message.error(err.message);
     }
   };
 
-  const handleUploadClick = () => {
+  const resetWizard = () => {
+    setWizardVisible(false);
     setWizardStep(0);
-    setWizardVisible(true);
     setImportFile(null);
     setPreviewData(null);
     setImportErrors([]);
     clearPreview();
   };
 
+  const handleUploadClick = () => {
+    setWizardStep(0);
+    setImportFile(null);
+    setPreviewData(null);
+    setImportErrors([]);
+    clearPreview();
+    setWizardVisible(true);
+  };
+
   const handleFileChange = (e) => {
-    const file = e.target.files[0];
+    const file = e.target.files?.[0];
     if (file) {
       setImportFile(file);
       setPreviewData(null);
@@ -229,11 +269,13 @@ export function PoDfCostPage() {
       return;
     }
     try {
-      const data = await previewUpload(importFile);
+      const data = await previewUpload(importFile, uploadCodeType);
       setPreviewData(data);
-      if (data.errors && data.errors.length > 0) {
-        setImportErrors(data.errors);
-        message.warning(`Preview generated with ${data.errors.length} validation errors`);
+      const errs = Array.isArray(data?.errors) ? data.errors : [];
+      setImportErrors(errs);
+      setWizardStep(1);
+      if (errs.length > 0) {
+        message.warning(`Preview generated with ${errs.length} validation error(s)`);
       } else {
         message.success('Preview generated successfully');
       }
@@ -247,27 +289,14 @@ export function PoDfCostPage() {
       message.warning('Please preview the file first');
       return;
     }
-    if (importErrors.length > 0) {
-      if (!window.confirm(`There are ${importErrors.length} validation errors. Continue anyway?`)) {
-        return;
-      }
-    }
     try {
-      const batchId = previewData.batchId || selectedBatchId;
-      await confirmImport(importFile, batchId);
-      message.success('PO/DF Cost data imported successfully');
-      setWizardVisible(false);
-      setImportFile(null);
-      setPreviewData(null);
-      setImportErrors([]);
+      const result = await confirmImport(importFile, uploadCodeType, previewData.batchId);
+      message.success(
+        `Imported ${uploadCodeType} cost data: ${result?.created || 0} created, ${result?.updated || 0} updated`
+      );
+      resetWizard();
     } catch (err) {
       message.error(err.message);
-    }
-  };
-
-  const handleWizardPrev = () => {
-    if (wizardStep > 0) {
-      setWizardStep(wizardStep - 1);
     }
   };
 
@@ -275,13 +304,15 @@ export function PoDfCostPage() {
     if (wizardStep === 0) {
       handlePreview();
     } else if (wizardStep === 1) {
+      setWizardStep(2);
+    } else {
       handleConfirmImport();
     }
   };
 
   const handleExport = async () => {
     try {
-      await downloadExport(filters);
+      await downloadExport();
     } catch (err) {
       message.error(err.message);
     }
@@ -294,25 +325,23 @@ export function PoDfCostPage() {
   };
 
   const handleComparison = async () => {
+    setComparisonModalVisible(true);
+    setComparisonLoading(true);
     try {
-      const data = await fetchPoDfComparison(filters);
-      message.info('Comparison view to be implemented');
-      return data;
+      const rows = await fetchPoDfComparison({
+        asinCode: filters.asinCode,
+        vendorCode: filters.vendorCode,
+        codeType: filters.codeType,
+        dateFrom: filters.dateFrom,
+        dateTo: filters.dateTo,
+      });
+      setComparisonData(rows);
     } catch (err) {
       message.error(err.message);
+      setComparisonData([]);
+    } finally {
+      setComparisonLoading(false);
     }
-  };
-
-  const getPreviewColumns = () => {
-    if (!previewData?.preview) return [];
-    const sampleRow = previewData.preview[0];
-    return Object.keys(sampleRow || {}).map(key => ({
-      title: key,
-      dataIndex: key,
-      key: key,
-      width: 140,
-      ellipsis: true,
-    }));
   };
 
   const handleAsinDetailClose = () => {
@@ -320,6 +349,39 @@ export function PoDfCostPage() {
     setSelectedAsin(null);
     clearAsinDetail();
   };
+
+  const previewRows = previewData?.sampleValidRows || previewData?.preview || [];
+  const previewColumns = previewRows.length
+    ? Object.keys(previewRows[0]).map((key) => ({
+        title: key,
+        dataIndex: key,
+        key,
+        width: 135,
+        ellipsis: true,
+        render: (val) => (val === null || val === undefined || val === '' ? '-' : String(val)),
+      }))
+    : [];
+
+  const poRecords = Array.isArray(asinDetail?.po) ? asinDetail.po : [];
+  const dfRecords = Array.isArray(asinDetail?.df) ? asinDetail.df : [];
+  const avgPo = avgCost(poRecords);
+  const avgDf = avgCost(dfRecords);
+  const diffPoDf = avgPo !== null && avgDf !== null ? avgDf - avgPo : null;
+
+  const detailRecordColumns = [
+    { title: 'Vendor Code', dataIndex: 'VendorCode', key: 'VendorCode', width: 120 },
+    { title: 'Vendor Name', dataIndex: 'VendorName', key: 'VendorName', width: 170, render: (v) => v || '-' },
+    { title: 'Cost', dataIndex: 'CostPrice', key: 'CostPrice', width: 100, align: 'right', render: formatCurrency },
+    { title: 'EAN/UPC', dataIndex: 'ExternalId', key: 'ExternalId', width: 130, render: (v) => v || '-' },
+    { title: 'Model #', dataIndex: 'ModelNumber', key: 'ModelNumber', width: 120, render: (v) => v || '-' },
+    {
+      title: 'Effective Date',
+      dataIndex: 'ProposedEffectiveDate',
+      key: 'ProposedEffectiveDate',
+      width: 130,
+      render: (v) => (v ? new Date(v).toLocaleDateString() : '-'),
+    },
+  ];
 
   return (
     <div className={styles.pageContainer}>
@@ -336,22 +398,30 @@ export function PoDfCostPage() {
         </div>
       </div>
 
-      <Card className={styles.filterCard} bordered={false}>
+      {error && (
+        <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} closable />
+      )}
+
+      <Card className={styles.filterCard} variant="borderless">
         <div className={styles.filterRow}>
-          <div className={styles.filterItem} style={{ flex: '0 0 250px' }}>
+          <div className={styles.filterItem} style={{ flex: '0 0 280px' }}>
             <Input.Search
               placeholder="Search ASIN, Vendor Code, Model #..."
-              value={filters.search}
-              onChange={(e) => handleSearch(e.target.value)}
-              onSearch={(value) => handleSearch(value)}
+              value={searchInput}
+              onChange={(e) => {
+                setSearchInput(e.target.value);
+                if (!e.target.value) handleSearch('');
+              }}
+              onSearch={handleSearch}
+              allowClear
               enterButton
               style={{ width: '100%' }}
             />
           </div>
-          <div className={styles.filterItem} style={{ flex: '0 0 160px' }}>
+          <div className={styles.filterItem} style={{ flex: '0 0 190px' }}>
             <Select
               placeholder="Filter by Code Type"
-              value={filters.codeType}
+              value={filters.codeType || undefined}
               onChange={handleCodeTypeChange}
               style={{ width: '100%' }}
               allowClear
@@ -361,118 +431,151 @@ export function PoDfCostPage() {
               ]}
             />
           </div>
-          <div className={styles.filterItem} style={{ flex: '0 0 200px' }}>
+          <div className={styles.filterItem} style={{ flex: '0 0 250px' }}>
             <Select
               placeholder="Filter by Batch"
-              value={filters.batchId}
+              value={filters.batchId || undefined}
               onChange={handleBatchChange}
               style={{ width: '100%' }}
               allowClear
-              options={batches.map(b => ({ label: `Batch ${b.batchNumber} (${b.totalRows} rows)`, value: b.id }))}
+              options={batches.map((b) => ({
+                label: `${b.FileName || b.Id} (${b.TotalRows || 0} rows)`,
+                value: b.Id,
+              }))}
             />
           </div>
         </div>
       </Card>
 
-      <Card className={styles.tableCard} bordered={false}>
+      <Card className={styles.tableCard} variant="borderless">
         <Table
           className={styles.table}
           columns={columns}
           dataSource={poDfCostData}
-          rowKey="id"
+          rowKey="Id"
           loading={loading}
           pagination={false}
           onChange={handleTableChange}
-          scroll={{ x: 1500 }}
+          scroll={{ x: 1550 }}
         />
-        <Pagination
-          showTotal={total => `Total ${total} items`}
-          defaultPageSize={pagination.pageSize}
-          current={pagination.page}
-          total={pagination.total}
-          pageSizeOptions={PAGE_SIZES.map(String)}
-          showSizeChanger
-          onChange={(page) => updatePagination({ page })}
-          onShowSizeChange={(current, pageSize) => updatePagination({ page: current, pageSize })}
-        />
+        <div className={styles.paginationBar}>
+          <Pagination
+            showTotal={(total) => `Total ${total} items`}
+            pageSize={pagination.pageSize}
+            current={pagination.page}
+            total={pagination.total}
+            pageSizeOptions={PAGE_SIZES.map(String)}
+            showSizeChanger
+            onChange={(page, pageSize) => updatePagination({ page, pageSize })}
+          />
+        </div>
       </Card>
 
-      {/* Upload Wizard Modal */}
       <Modal
         title="Upload PO/DF Cost Sheet"
         open={wizardVisible}
-        onCancel={() => { setWizardVisible(false); setImportFile(null); setPreviewData(null); setImportErrors([]); clearPreview(); }}
-        width={900}
+        onCancel={resetWizard}
+        width={920}
         footer={[
-          <Button key="prev" onClick={handleWizardPrev} disabled={wizardStep === 0} icon={<StepBackwardOutlined />}>
+          <Button
+            key="prev"
+            onClick={() => setWizardStep((s) => Math.max(0, s - 1))}
+            disabled={wizardStep === 0 || importing}
+            icon={<StepBackwardOutlined />}
+          >
             Previous
           </Button>,
           <Button
             key="next"
             type="primary"
-            loading={importing}
+            loading={wizardStep === 2 ? importing : loading}
+            disabled={wizardStep === 0 ? (!importFile || !uploadCodeType) : (wizardStep === 2 && !previewData?.validRows)}
             onClick={handleWizardNext}
-            icon={wizardStep === 1 ? <CheckCircleOutlined /> : <StepForwardOutlined />}
+            icon={wizardStep === 2 ? <CheckCircleOutlined /> : <StepForwardOutlined />}
           >
-            {wizardStep === 0 ? 'Preview' : 'Confirm Import'}
+            {wizardStep === 0 ? 'Preview' : wizardStep === 1 ? 'Next' : 'Confirm Import'}
           </Button>,
         ]}
-        destroyOnClose
+        destroyOnHidden
         maskClosable={false}
       >
-        <Steps current={wizardStep} direction="vertical" className={styles.uploadWizard}>
-          <Step title="Upload File" description="Select and upload your PO/DF Cost Excel file" />
-          <Step title="Preview & Validate" description="Review the parsed data and fix any errors" />
-          <Step title="Confirm Import" description="Import the validated data into the database" />
-        </Steps>
+        <Steps
+          current={wizardStep}
+          className={styles.uploadWizard}
+          items={[
+            { title: 'Upload File', description: 'Choose type & file' },
+            { title: 'Preview & Validate', description: 'Review rows and errors' },
+            { title: 'Confirm Import', description: 'Save to database' },
+          ]}
+        />
 
         <div className={styles.wizardStep}>
           {wizardStep === 0 && (
             <div>
-              <div className={styles.stepTitle}>Step 1: Upload File</div>
-              <div className={styles.importDropzone}>
-                <input
-                  type="file"
-                  accept=".xlsx,.xls,.csv"
-                  onChange={handleFileChange}
-                  style={{ display: 'none' }}
-                  id="po-df-cost-import"
-                  disabled={importing}
+              <div className={styles.stepTitle}>Step 1: Select Sheet Type & Upload File</div>
+              <div style={{ marginBottom: 16 }}>
+                <label style={{ display: 'block', marginBottom: 6, fontWeight: 500 }}>Cost Sheet Type (Required)</label>
+                <Select
+                  value={uploadCodeType}
+                  onChange={(val) => {
+                    setUploadCodeType(val);
+                    setPreviewData(null);
+                    setImportErrors([]);
+                  }}
+                  style={{ width: 260 }}
+                  options={[
+                    { label: 'PO (Purchase Order)', value: CODE_TYPES.PO },
+                    { label: 'DF (Direct Fulfillment)', value: CODE_TYPES.DF },
+                  ]}
                 />
-                <label htmlFor="po-df-cost-import" className={styles.dropzoneLabel}>
-                  <UploadOutlined style={{ fontSize: 32, color: '#1890ff', marginBottom: 16 }} />
-                  <p>Click or drag PO/DF Cost Excel/CSV file here</p>
-                  <p className={styles.dropzoneHint}>Supports .xlsx, .xls, .csv formats. Headers expected in row 4 (Amazon format).</p>
-                </label>
-                {importFile && (
-                  <div className={styles.selectedFile}>
-                    <FileExcelOutlined /> {importFile.name} ({(importFile.size / 1024).toFixed(1)} KB)
-                  </div>
-                )}
               </div>
 
+              <input
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                onChange={handleFileChange}
+                style={{ display: 'none' }}
+                id="po-df-cost-import"
+                disabled={importing}
+              />
+              <label htmlFor="po-df-cost-import" className={styles.dropzoneLabel}>
+                <UploadOutlined style={{ fontSize: 32, color: '#1890ff', marginBottom: 12 }} />
+                <p>Click to select PO/DF Cost Excel/CSV file</p>
+                <p className={styles.dropzoneHint}>Supports Amazon Cost sheets (headers auto-detected) and flat CSV/XLSX files.</p>
+              </label>
               {importFile && (
-                <Alert
-                  message="Expected Columns (Amazon Cost Sheet Format)"
-                  type="info"
-                  showIcon
-                  style={{ marginTop: 16 }}
-                >
-                  <ul style={{ margin: 0, paddingLeft: 20 }}>
-                    {Object.entries(PO_DF_COST_SHEET_COLUMNS).map(([key, label]) => (
-                      <li key={key}><strong>{label}</strong> ({key})</li>
-                    ))}
-                  </ul>
-                  <p style={{ margin: 8px 0 0 }}><strong>Note:</strong> Same ASIN can appear twice - once for PO and once for DF. Vendor Code determines the type.</p>
-                </Alert>
+                <div className={styles.selectedFile}>
+                  <FileExcelOutlined /> {importFile.name} ({(importFile.size / 1024).toFixed(1)} KB)
+                </div>
               )}
+
+              <Alert
+                message="Expected Columns (Amazon Cost Sheet Format)"
+                type="info"
+                showIcon
+                style={{ marginTop: 16 }}
+                description={
+                  <div>
+                    <ul style={{ margin: 0, paddingLeft: 20, columns: 2 }}>
+                      {Object.entries(PO_DF_COST_SHEET_COLUMNS).map(([key, label]) => (
+                        <li key={key}>
+                          <strong>{label}</strong>
+                        </li>
+                      ))}
+                    </ul>
+                    <p style={{ margin: '8px 0 0' }}>
+                      <strong>Note:</strong> Same ASIN can exist in both PO and DF. Vendor codes must be registered under the selected type.
+                    </p>
+                  </div>
+                }
+              />
             </div>
           )}
 
           {wizardStep === 1 && (
             <div>
-              <div className={styles.stepTitle}>Step 2: Preview & Validate</div>
-              {previewData && (
+              <div className={styles.stepTitle}>Step 2: Preview & Validate ({uploadCodeType})</div>
+              {previewData ? (
                 <>
                   <div className={styles.summaryCards}>
                     <div className={styles.summaryCard}>
@@ -484,10 +587,13 @@ export function PoDfCostPage() {
                       <div className={styles.summaryCardLabel}>Valid Rows</div>
                     </div>
                     <div className={styles.summaryCard}>
-                      <div className={styles.summaryCardValue} style={{ color: importErrors.length > 0 ? '#ff4d4f' : '#52c41a' }}>
-                        {importErrors.length}
+                      <div
+                        className={styles.summaryCardValue}
+                        style={{ color: (previewData.invalidRows || 0) > 0 ? '#ff4d4f' : '#52c41a' }}
+                      >
+                        {previewData.invalidRows || 0}
                       </div>
-                      <div className={styles.summaryCardLabel}>Errors</div>
+                      <div className={styles.summaryCardLabel}>Skipped Rows</div>
                     </div>
                     <div className={styles.summaryCard}>
                       <div className={styles.summaryCardValue}>{previewData.poCount || 0}</div>
@@ -499,60 +605,57 @@ export function PoDfCostPage() {
                     </div>
                     <div className={styles.summaryCard}>
                       <div className={styles.summaryCardValue}>{previewData.newVendorCodes || 0}</div>
-                      <div className={styles.summaryCardLabel}>New Vendor Codes</div>
+                      <div className={styles.summaryCardLabel}>Unregistered Vendors</div>
                     </div>
                   </div>
 
                   {importErrors.length > 0 && (
                     <Alert
-                      message={`Found ${importErrors.length} validation errors`}
+                      message={`Found ${importErrors.length} validation error(s)`}
                       type="error"
                       showIcon
                       style={{ marginBottom: 16 }}
-                    >
-                      <div style={{ maxHeight: 200, overflow: 'auto' }}>
-                        {importErrors.slice(0, 50).map((err, idx) => (
-                          <div key={idx} style={{ fontSize: 12, color: '#ff4d4f', marginBottom: 4 }}>
-                            Row {err.row}: {err.message} - {err.field}
-                          </div>
-                        ))}
-                        {importErrors.length > 50 && (
-                          <div style={{ fontSize: 12, color: '#8c8c8c' }}>
-                            ... and {importErrors.length - 50} more errors
-                          </div>
-                        )}
-                      </div>
-                    </Alert>
+                      description={
+                        <div style={{ maxHeight: 180, overflow: 'auto' }}>
+                          {importErrors.slice(0, 50).map((err, idx) => (
+                            <div key={idx} style={{ fontSize: 12, color: '#cf1322', marginBottom: 4 }}>
+                              Row {err.row} ({err.field}): {err.message}
+                            </div>
+                          ))}
+                          {importErrors.length > 50 && (
+                            <div style={{ fontSize: 12, color: '#8c8c8c' }}>
+                              ... and {importErrors.length - 50} more errors
+                            </div>
+                          )}
+                        </div>
+                      }
+                    />
                   )}
 
                   <div className={styles.previewTable}>
                     <Table
-                      columns={getPreviewColumns()}
-                      dataSource={previewData.preview || []}
-                      rowKey={record => record.__rowId || Math.random()}
-                      pagination={{ pageSize: 20 }}
-                      scroll={{ x: 1200, y: 400 }}
+                      columns={previewColumns}
+                      dataSource={previewRows}
+                      rowKey={(record) => `${record.rowNumber}-${record.asinCode}-${record.vendorCode}`}
+                      pagination={{ pageSize: 10 }}
+                      scroll={{ x: 1200, y: 320 }}
                       bordered
                       size="small"
                     />
                   </div>
                 </>
-              )}
-              {!previewData && importFile && (
-                <Alert message="Click Preview to generate preview" type="warning" showIcon />
-              )}
-              {!importFile && (
-                <Alert message="Please go back and select a file first" type="warning" showIcon />
+              ) : (
+                <Alert message="Go back and click Preview first" type="warning" showIcon />
               )}
             </div>
           )}
 
           {wizardStep === 2 && (
             <div>
-              <div className={styles.stepTitle}>Step 3: Confirm Import</div>
+              <div className={styles.stepTitle}>Step 3: Confirm Import ({uploadCodeType})</div>
               <Alert
                 message="Ready to Import"
-                description="Click 'Confirm Import' to save the validated data to the database. This action cannot be undone."
+                description={`Click 'Confirm Import' to save all validated ${uploadCodeType} cost rows to the database.`}
                 type="info"
                 showIcon
                 style={{ marginBottom: 16 }}
@@ -560,132 +663,191 @@ export function PoDfCostPage() {
               {previewData && (
                 <div className={styles.summaryCards}>
                   <div className={styles.summaryCard}>
-                    <div className={styles.summaryCardValue}>{previewData.totalRows || 0}</div>
-                    <div className={styles.summaryCardLabel}>Rows to Import</div>
+                    <div className={styles.summaryCardValue}>{uploadCodeType}</div>
+                    <div className={styles.summaryCardLabel}>Code Type</div>
                   </div>
                   <div className={styles.summaryCard}>
                     <div className={styles.summaryCardValue}>{previewData.validRows || 0}</div>
-                    <div className={styles.summaryCardLabel}>Valid Rows</div>
+                    <div className={styles.summaryCardLabel}>Valid Rows to Import</div>
                   </div>
                   <div className={styles.summaryCard}>
-                    <div className={styles.summaryCardValue} style={{ color: importErrors.length > 0 ? '#ff4d4f' : '#52c41a' }}>
-                      {importErrors.length}
+                    <div
+                      className={styles.summaryCardValue}
+                      style={{ color: (previewData.invalidRows || 0) > 0 ? '#ff4d4f' : '#52c41a' }}
+                    >
+                      {previewData.invalidRows || 0}
                     </div>
-                    <div className={styles.summaryCardLabel}>Errors (will be skipped)</div>
-                  </div>
-                  <div className={styles.summaryCard}>
-                    <div className={styles.summaryCardValue}>{previewData.batchId ? `Batch #${previewData.batchId}` : 'New Batch'}</div>
-                    <div className={styles.summaryCardLabel}>Batch</div>
+                    <div className={styles.summaryCardLabel}>Skipped</div>
                   </div>
                 </div>
               )}
-              <Progress
-                type="line"
-                percent={importProgress}
-                strokeColor={importProgress === 100 ? '#52c41a' : '#1890ff'}
-                status={importing ? 'active' : importProgress === 100 ? 'success' : undefined}
-                showInfo={false}
-                style={{ width: '100%', marginTop: 16 }}
-              />
-              {importing && <p style={{ textAlign: 'center', marginTop: 8 }}>Importing... {importProgress}%</p>}
+              {(importing || importProgress > 0) && (
+                <>
+                  <Progress
+                    percent={importProgress}
+                    strokeColor={importProgress === 100 ? '#52c41a' : '#1890ff'}
+                    status={importing ? 'active' : importProgress === 100 ? 'success' : undefined}
+                    style={{ marginTop: 12 }}
+                  />
+                  {importing && <p style={{ textAlign: 'center', marginTop: 8 }}>Uploading & importing... {importProgress}%</p>}
+                </>
+              )}
             </div>
           )}
         </div>
       </Modal>
 
-      {/* ASIN Detail Modal */}
       <Modal
-        title={`ASIN Details: ${selectedAsin}`}
+        title={`ASIN Details: ${selectedAsin || ''}`}
         open={asinDetailModalVisible}
         onCancel={handleAsinDetailClose}
-        width={800}
-        destroyOnClose
+        footer={<Button onClick={handleAsinDetailClose}>Close</Button>}
+        width={880}
+        destroyOnHidden
       >
-        {asinDetail && (
+        {asinDetail ? (
           <div>
-            <div className={styles.summaryCards} style={{ marginBottom: 24 }}>
+            <div className={styles.summaryCards}>
               <div className={styles.summaryCard}>
-                <div className={styles.summaryCardValue}>{asinDetail.po ? '✓' : '✗'}</div>
-                <div className={styles.summaryCardLabel}>PO Record</div>
+                <div className={styles.summaryCardValue}>{poRecords.length}</div>
+                <div className={styles.summaryCardLabel}>PO Record(s)</div>
               </div>
               <div className={styles.summaryCard}>
-                <div className={styles.summaryCardValue}>{asinDetail.df ? '✓' : '✗'}</div>
-                <div className={styles.summaryCardLabel}>DF Record</div>
+                <div className={styles.summaryCardValue}>{dfRecords.length}</div>
+                <div className={styles.summaryCardLabel}>DF Record(s)</div>
               </div>
               <div className={styles.summaryCard}>
-                <div className={styles.summaryCardValue}>
-                  {asinDetail.po && asinDetail.df ? '₹' + (Number(asinDetail.df.cost) - Number(asinDetail.po.cost)).toFixed(2) : '-'}
-                </div>
-                <div className={styles.summaryCardLabel}>DF - PO Diff</div>
+                <div className={styles.summaryCardValue}>{formatCurrency(diffPoDf)}</div>
+                <div className={styles.summaryCardLabel}>Avg DF - Avg PO</div>
               </div>
             </div>
 
-            <Tabs defaultActiveKey="po">
-              <TabPane tab="PO Record" key="po">
-                {asinDetail.po ? (
-                  <Descriptions column={2} bordered layout="vertical" size="small">
-                    <Descriptions.Item label="Vendor Code">{asinDetail.po.vendorCode}</Descriptions.Item>
-                    <Descriptions.Item label="Vendor Name">{asinDetail.po.vendorName}</Descriptions.Item>
-                    <Descriptions.Item label="Cost">₹{Number(asinDetail.po.cost).toFixed(2)}</Descriptions.Item>
-                    <Descriptions.Item label="EAN/UPC">{asinDetail.po.eanUpc || '-'}</Descriptions.Item>
-                    <Descriptions.Item label="Model #">{asinDetail.po.modelNumber || '-'}</Descriptions.Item>
-                    <Descriptions.Item label="Proposed Effective Date">{asinDetail.po.proposedEffectiveDate ? new Date(asinDetail.po.proposedEffectiveDate).toLocaleDateString() : '-'}</Descriptions.Item>
-                    <Descriptions.Item label="Batch">{asinDetail.po.batchNumber || '-'}</Descriptions.Item>
-                    <Descriptions.Item label="Created At">{asinDetail.po.createdAt ? new Date(asinDetail.po.createdAt).toLocaleString() : '-'}</Descriptions.Item>
-                  </Descriptions>
-                ) : (
-                  <Alert message="No PO record found for this ASIN" type="warning" showIcon style={{ marginTop: 24 }} />
-                )}
-              </TabPane>
-              <TabPane tab="DF Record" key="df">
-                {asinDetail.df ? (
-                  <Descriptions column={2} bordered layout="vertical" size="small">
-                    <Descriptions.Item label="Vendor Code">{asinDetail.df.vendorCode}</Descriptions.Item>
-                    <Descriptions.Item label="Vendor Name">{asinDetail.df.vendorName}</Descriptions.Item>
-                    <Descriptions.Item label="Cost">₹{Number(asinDetail.df.cost).toFixed(2)}</Descriptions.Item>
-                    <Descriptions.Item label="EAN/UPC">{asinDetail.df.eanUpc || '-'}</Descriptions.Item>
-                    <Descriptions.Item label="Model #">{asinDetail.df.modelNumber || '-'}</Descriptions.Item>
-                    <Descriptions.Item label="Proposed Effective Date">{asinDetail.df.proposedEffectiveDate ? new Date(asinDetail.df.proposedEffectiveDate).toLocaleDateString() : '-'}</Descriptions.Item>
-                    <Descriptions.Item label="Batch">{asinDetail.df.batchNumber || '-'}</Descriptions.Item>
-                    <Descriptions.Item label="Created At">{asinDetail.df.createdAt ? new Date(asinDetail.df.createdAt).toLocaleString() : '-'}</Descriptions.Item>
-                  </Descriptions>
-                ) : (
-                  <Alert message="No DF record found for this ASIN" type="warning" showIcon style={{ marginTop: 24 }} />
-                )}
-              </TabPane>
-              <TabPane tab="Comparison" key="comparison">
-                {asinDetail.po && asinDetail.df ? (
-                  <Table
-                    columns={[
-                      { title: 'Field', dataIndex: 'field', key: 'field', width: 150 },
-                      { title: 'PO', dataIndex: 'po', key: 'po', width: 200 },
-                      { title: 'DF', dataIndex: 'df', key: 'df', width: 200 },
-                      { title: 'Difference', dataIndex: 'diff', key: 'diff', width: 150 },
-                    ]}
-                    dataSource={[
-                      { field: 'Vendor Code', po: asinDetail.po.vendorCode, df: asinDetail.df.vendorCode, diff: asinDetail.po.vendorCode === asinDetail.df.vendorCode ? 'Same' : 'Different' },
-                      { field: 'Vendor Name', po: asinDetail.po.vendorName, df: asinDetail.df.vendorName, diff: asinDetail.po.vendorName === asinDetail.df.vendorName ? 'Same' : 'Different' },
-                      { field: 'Cost', po: `₹${Number(asinDetail.po.cost).toFixed(2)}`, df: `₹${Number(asinDetail.df.cost).toFixed(2)}`, diff: `₹${(Number(asinDetail.df.cost) - Number(asinDetail.po.cost)).toFixed(2)}` },
-                      { field: 'EAN/UPC', po: asinDetail.po.eanUpc || '-', df: asinDetail.df.eanUpc || '-', diff: asinDetail.po.eanUpc === asinDetail.df.eanUpc ? 'Same' : 'Different' },
-                      { field: 'Model #', po: asinDetail.po.modelNumber || '-', df: asinDetail.df.modelNumber || '-', diff: asinDetail.po.modelNumber === asinDetail.df.modelNumber ? 'Same' : 'Different' },
-                      { field: 'Effective Date', po: asinDetail.po.proposedEffectiveDate ? new Date(asinDetail.po.proposedEffectiveDate).toLocaleDateString() : '-', df: asinDetail.df.proposedEffectiveDate ? new Date(asinDetail.df.proposedEffectiveDate).toLocaleDateString() : '-', diff: asinDetail.po.proposedEffectiveDate === asinDetail.df.proposedEffectiveDate ? 'Same' : 'Different' },
-                    ]}
-                    pagination={false}
-                    bordered
-                    size="small"
-                  />
-                ) : (
-                  <Alert message="Both PO and DF records required for comparison" type="info" showIcon style={{ marginTop: 24 }} />
-                )}
-              </TabPane>
-            </Tabs>
+            <Tabs
+              defaultActiveKey="po"
+              items={[
+                {
+                  key: 'po',
+                  label: `PO Records (${poRecords.length})`,
+                  children: poRecords.length > 0 ? (
+                    <Table columns={detailRecordColumns} dataSource={poRecords} rowKey="Id" pagination={false} size="small" bordered scroll={{ x: 760 }} />
+                  ) : (
+                    <Alert message="No PO records found for this ASIN" type="warning" showIcon />
+                  ),
+                },
+                {
+                  key: 'df',
+                  label: `DF Records (${dfRecords.length})`,
+                  children: dfRecords.length > 0 ? (
+                    <Table columns={detailRecordColumns} dataSource={dfRecords} rowKey="Id" pagination={false} size="small" bordered scroll={{ x: 760 }} />
+                  ) : (
+                    <Alert message="No DF records found for this ASIN" type="warning" showIcon />
+                  ),
+                },
+                {
+                  key: 'comparison',
+                  label: 'Comparison',
+                  children: avgPo !== null && avgDf !== null ? (
+                    <Table
+                      rowKey="metric"
+                      pagination={false}
+                      size="small"
+                      bordered
+                      columns={[
+                        { title: 'Metric', dataIndex: 'metric', key: 'metric' },
+                        { title: 'PO', dataIndex: 'po', key: 'po', align: 'right' },
+                        { title: 'DF', dataIndex: 'df', key: 'df', align: 'right' },
+                        { title: 'Diff (DF - PO)', dataIndex: 'diff', key: 'diff', align: 'right' },
+                      ]}
+                      dataSource={[
+                        {
+                          metric: 'Record Count',
+                          po: poRecords.length,
+                          df: dfRecords.length,
+                          diff: dfRecords.length - poRecords.length,
+                        },
+                        {
+                          metric: 'Average Cost',
+                          po: formatCurrency(avgPo),
+                          df: formatCurrency(avgDf),
+                          diff: formatCurrency(diffPoDf),
+                        },
+                        {
+                          metric: 'Difference %',
+                          po: '-',
+                          df: '-',
+                          diff: avgPo > 0 ? `${(((avgDf - avgPo) / avgPo) * 100).toFixed(2)}%` : '-',
+                        },
+                      ]}
+                    />
+                  ) : (
+                    <Alert message="Both PO and DF records are required for comparison" type="info" showIcon />
+                  ),
+                },
+              ]}
+            />
           </div>
+        ) : (
+          <div className={styles.loadingContainer}>Loading ASIN details...</div>
         )}
-        {!asinDetail && selectedAsin && (
-          <div className={styles.loadingContainer}>
-            Loading ASIN details...
-          </div>
-        )}
+      </Modal>
+
+      <Modal
+        title="PO vs DF Cost Comparison"
+        open={comparisonModalVisible}
+        onCancel={() => setComparisonModalVisible(false)}
+        footer={<Button onClick={() => setComparisonModalVisible(false)}>Close</Button>}
+        width={920}
+        destroyOnHidden
+      >
+        <Table
+          loading={comparisonLoading}
+          dataSource={comparisonData}
+          rowKey="asinCode"
+          size="small"
+          bordered
+          pagination={{ pageSize: 15 }}
+          scroll={{ x: 780 }}
+          columns={[
+            { title: 'ASIN', dataIndex: 'asinCode', key: 'asinCode', width: 130 },
+            { title: 'Avg PO Cost', dataIndex: 'avgPoCost', key: 'avgPoCost', align: 'right', width: 120, render: formatCurrency },
+            { title: 'Avg DF Cost', dataIndex: 'avgDfCost', key: 'avgDfCost', align: 'right', width: 120, render: formatCurrency },
+            {
+              title: 'DF - PO',
+              dataIndex: 'costDifference',
+              key: 'costDifference',
+              align: 'right',
+              width: 120,
+              render: (v) => {
+                if (v === null || v === undefined) return '-';
+                const num = Number(v);
+                return <span style={{ color: num > 0 ? '#ff4d4f' : num < 0 ? '#52c41a' : '#8c8c8c' }}>{num >= 0 ? '+' : ''}₹{num.toFixed(2)}</span>;
+              },
+            },
+            {
+              title: 'Diff %',
+              dataIndex: 'costDifferencePct',
+              key: 'costDifferencePct',
+              align: 'right',
+              width: 110,
+              render: (v) => {
+                if (v === null || v === undefined) return '-';
+                const num = Number(v);
+                return <span style={{ color: num > 0 ? '#ff4d4f' : num < 0 ? '#52c41a' : '#8c8c8c' }}>{num >= 0 ? '+' : ''}{num.toFixed(2)}%</span>;
+              },
+            },
+            {
+              title: 'Coverage',
+              key: 'coverage',
+              width: 140,
+              render: (_, r) => (
+                <Space size={4}>
+                  <Tag color={r.hasPo ? 'blue' : 'default'}>PO: {r.po?.length || 0}</Tag>
+                  <Tag color={r.hasDf ? 'purple' : 'default'}>DF: {r.df?.length || 0}</Tag>
+                </Space>
+              ),
+            },
+          ]}
+        />
       </Modal>
     </div>
   );

@@ -9,51 +9,57 @@
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
-  marginBottom: 24px;
-  flexWrap: wrap;
+  margin-bottom: 24px;
+  flex-wrap: wrap;
   gap: 16px;
 }
 
 .headerLeft {
   flex: 1;
-  minWidth: 200px;
+  min-width: 200px;
 }
 
 .title {
   margin: 0 0 4px 0;
-  fontSize: 24px;
-  fontWeight: 600;
+  font-size: 24px;
+  font-weight: 600;
   color: #1f1f1f;
 }
 
 .description {
   margin: 0;
   color: #8c8c8c;
-  fontSize: 14px;
+  font-size: 14px;
 }
 
 .headerRight {
   display: flex;
   gap: 12px;
-  flexWrap: wrap;
+  flex-wrap: wrap;
 }
 
 .searchBar {
-  marginBottom: 16px;
+  margin-bottom: 16px;
 }
 
 .tableCard {
-  boxShadow: 0 1px 2px rgba(0, 0, 0, 0.03), 0 1px 6px -1px rgba(0, 0, 0, 0.02), 0 2px 4px rgba(0, 0, 0, 0.02);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03), 0 1px 6px -1px rgba(0, 0, 0, 0.02), 0 2px 4px rgba(0, 0, 0, 0.02);
 }
 
 .table :global(.ant-table-thead > tr > th) {
   background: #fafafa;
-  fontWeight: 600;
+  font-weight: 600;
   color: #595959;
 }
 
 .table :global(.ant-table-tbody > tr:hover > td) {
   background: #f5f5f5;
+}
+
+.paginationBar {
+  margin-top: 16px;
+  display: flex;
+  justify-content: flex-end;
 }
 
 .importModal {
@@ -62,20 +68,20 @@
 
 .dropzoneLabel {
   display: flex;
-  flexDirection: column;
-  alignItems: center;
-  justifyContent: center;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   padding: 40px 24px;
   border: 2px dashed #d9d9d9;
-  borderRadius: 8px;
+  border-radius: 8px;
   cursor: pointer;
   transition: all 0.3s;
-  textAlign: center;
+  text-align: center;
 }
 
 .dropzoneLabel:hover {
-  borderColor: #1890ff;
-  backgroundColor: #f0f7ff;
+  border-color: #1890ff;
+  background-color: #f0f7ff;
 }
 
 .dropzoneLabel p {
@@ -84,56 +90,56 @@
 }
 
 .dropzoneHint {
-  fontSize: 12px;
-  color: #bfbfbf !important;
-  marginTop: 8px !important;
+  font-size: 12px;
+  color: #8c8c8c !important;
+  margin-top: 8px !important;
 }
 
 .selectedFile {
   display: flex;
-  alignItems: center;
+  align-items: center;
   gap: 8px;
   padding: 12px 16px;
-  marginTop: 16px;
+  margin-top: 16px;
   background: #f5f5f5;
-  borderRadius: 6px;
+  border-radius: 6px;
   color: #595959;
-  fontSize: 14px;
+  font-size: 14px;
 }
 
 .previewSection {
-  marginTop: 24px;
-  paddingTop: 16px;
+  margin-top: 24px;
+  padding-top: 16px;
 }
 
 .uploadWizard {
-  padding: 8px 0;
+  padding: 8px 0 20px 0;
 }
 
 .wizardStep {
-  marginBottom: 24px;
+  margin-bottom: 16px;
 }
 
 .stepTitle {
-  fontSize: 16px;
-  fontWeight: 600;
+  font-size: 16px;
+  font-weight: 600;
   color: #1f1f1f;
-  marginBottom: 16px;
-  paddingBottom: 8px;
-  borderBottom: 1px solid #f0f0f0;
+  margin-bottom: 16px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #f0f0f0;
 }
 
 .previewTable {
-  marginBottom: 16px;
+  margin-bottom: 16px;
 }
 
 .previewTable :global(.ant-table-thead > tr > th) {
   background: #fafafa;
-  fontWeight: 600;
+  font-weight: 600;
 }
 
 .previewTable :global(.ant-table-tbody > tr > td) {
-  fontSize: 12px;
+  font-size: 12px;
 }
 
 .errorRow {
@@ -150,52 +156,51 @@
 
 .summaryCards {
   display: grid;
-  gridTemplateColumns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: 16px;
-  marginBottom: 24px;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+  margin-bottom: 20px;
 }
 
 .summaryCard {
-  padding: 16px;
-  background: #fff;
-  borderRadius: 8px;
+  padding: 14px 16px;
+  background: #fafafa;
+  border-radius: 8px;
   border: 1px solid #f0f0f0;
 }
 
 .summaryCardValue {
-  fontSize: 28px;
-  fontWeight: 600;
+  font-size: 24px;
+  font-weight: 600;
   color: #1890ff;
-  lineHeight: 1;
-  marginBottom: 4px;
+  line-height: 1.2;
+  margin-bottom: 4px;
 }
 
 .summaryCardLabel {
-  fontSize: 13px;
+  font-size: 12px;
   color: #8c8c8c;
 }
 
 .analyticsGrid {
-  display: grid;
-  gridTemplateColumns: repeat(auto-fit, minmax(350px, 1fr));
-  gap: 24px;
-  marginBottom: 24px;
+  margin-bottom: 24px;
 }
 
 .analyticsCard {
   background: #fff;
-  borderRadius: 8px;
+  border-radius: 8px;
   border: 1px solid #f0f0f0;
-  padding: 20px;
 }
 
 .analyticsCardTitle {
-  fontSize: 16px;
-  fontWeight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 600;
   color: #1f1f1f;
-  marginBottom: 16px;
-  paddingBottom: 12px;
-  borderBottom: 1px solid #f0f0f0;
+  margin-bottom: 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #f0f0f0;
 }
 
 .chartContainer {
@@ -205,31 +210,38 @@
 
 .filterCard {
   background: #fff;
-  borderRadius: 8px;
+  border-radius: 8px;
   border: 1px solid #f0f0f0;
-  padding: 20px;
-  marginBottom: 24px;
+  margin-bottom: 20px;
 }
 
 .filterRow {
   display: flex;
   gap: 16px;
-  flexWrap: wrap;
-  alignItems: flex-end;
+  flex-wrap: wrap;
+  align-items: flex-end;
 }
 
 .filterItem {
   flex: 1;
-  minWidth: 180px;
+  min-width: 180px;
 }
 
 .actionButtons {
   display: flex;
   gap: 8px;
-  justifyContent: flex-end;
-  marginTop: 16px;
-  paddingTop: 16px;
-  borderTop: 1px solid #f0f0f0;
+  justify-content: flex-end;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid #f0f0f0;
+}
+
+.moduleLayout {
+  padding: 16px;
+}
+
+.tabs :global(.ant-tabs-nav) {
+  margin-bottom: 0;
 }
 
 .tabContent {
@@ -237,125 +249,83 @@
 }
 
 .tabPane {
-  animation: fadeIn 0.3s ease;
+  animation: fadeIn 0.25s ease;
 }
 
 @keyframes fadeIn {
-  from { opacity: 0; transform: translateY(8px); }
+  from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: translateY(0); }
 }
 
 .metricRow {
-  display: grid;
-  gridTemplateColumns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 16px;
-  marginBottom: 24px;
+  margin-bottom: 20px;
 }
 
 .metricCard {
-  padding: 16px;
-  background: #fff;
-  borderRadius: 8px;
+  border-radius: 8px;
   border: 1px solid #f0f0f0;
-  textAlign: center;
 }
 
 .metricValue {
-  fontSize: 24px;
-  fontWeight: 600;
+  font-size: 24px;
+  font-weight: 600;
   color: #1890ff;
 }
 
 .metricLabel {
-  fontSize: 12px;
+  font-size: 12px;
   color: #8c8c8c;
-  marginTop: 4px;
+  margin-bottom: 4px;
 }
 
 .comparisonTable {
-  marginTop: 16px;
+  margin-top: 12px;
 }
 
 .comparisonTable :global(.ant-table-thead > tr > th) {
   background: #fafafa;
-  fontWeight: 600;
-  position: sticky;
-  top: 0;
-  zIndex: 1;
+  font-weight: 600;
 }
 
 .positiveDiff {
   color: #52c41a;
-  fontWeight: 500;
+  font-weight: 500;
 }
 
 .negativeDiff {
   color: #ff4d4f;
-  fontWeight: 500;
+  font-weight: 500;
 }
 
 .neutralDiff {
   color: #8c8c8c;
 }
 
-.statusBadge {
-  display: inline-flex;
-  alignItems: center;
-  gap: 4px;
-  padding: 2px 8px;
-  borderRadius: 4px;
-  fontSize: 12px;
-  fontWeight: 500;
-}
-
-.statusBadge.success {
-  background: #f6ffed;
-  color: #52c41a;
-}
-
-.statusBadge.warning {
-  background: #fffbe6;
-  color: #faad14;
-}
-
-.statusBadge.error {
-  background: #fff1f0;
-  color: #ff4d4f;
-}
-
-.statusBadge.processing {
-  background: #e6f7ff;
-  color: #1890ff;
-}
-
 .emptyState {
   display: flex;
-  flexDirection: column;
-  alignItems: center;
-  justifyContent: center;
-  padding: 60px 24px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 48px 24px;
   color: #bfbfbf;
-  textAlign: center;
+  text-align: center;
 }
 
 .emptyStateIcon {
-  fontSize: 48px;
-  marginBottom: 16px;
+  font-size: 40px;
+  margin-bottom: 12px;
   color: #d9d9d9;
 }
 
 .emptyStateText {
-  fontSize: 16px;
+  font-size: 14px;
   color: #8c8c8c;
+  margin: 0;
 }
 
 .loadingContainer {
   display: flex;
-  alignItems: center;
-  justifyContent: center;
+  align-items: center;
+  justify-content: center;
   padding: 60px 24px;
-}
-
-.exportButton {
-  marginLeft: 8px;
 }

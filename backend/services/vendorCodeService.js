@@ -1,6 +1,6 @@
 'use strict';
 
-const { sql, getPool, generateId, executeWithRetry, withTransaction } = require('../database/db');
+const { sql, generateId } = require('../database/db');
 const SystemLogService = require('./SystemLogService');
 const XLSX = require('xlsx');
 
@@ -9,8 +9,48 @@ const XLSX = require('xlsx');
  * Manages PO/DF vendor codes for validation during Amazon cost sheet imports
  */
 
-// Create a vendor code
-async function createVendorCode({ vendorCode, vendorName, codeType }, userId, pool) {
+const SORT_COLUMN_MAP = {
+  vendorCode: 'VendorCode',
+  VendorCode: 'VendorCode',
+  vendorName: 'VendorName',
+  VendorName: 'VendorName',
+  codeType: 'CodeType',
+  CodeType: 'CodeType',
+  isActive: 'IsActive',
+  IsActive: 'IsActive',
+  createdAt: 'CreatedAt',
+  CreatedAt: 'CreatedAt',
+  updatedAt: 'UpdatedAt',
+  UpdatedAt: 'UpdatedAt'
+};
+
+function findValue(row, fields) {
+  const keys = Object.keys(row);
+  const lowerFields = fields.map(f => f.toLowerCase());
+  const key = keys.find(k => lowerFields.includes(k.trim().toLowerCase()));
+  return key ? (row[key] ?? '').toString().trim() : '';
+}
+
+function buildVendorWhere({ codeType, isActive, search }, request) {
+  let whereClause = 'WHERE 1=1';
+
+  if (codeType) {
+    whereClause += ' AND CodeType = @codeType';
+    request.input('codeType', sql.NVarChar, String(codeType).toUpperCase());
+  }
+  if (isActive !== undefined) {
+    whereClause += ' AND IsActive = @isActive';
+    request.input('isActive', sql.Bit, isActive ? 1 : 0);
+  }
+  if (search) {
+    whereClause += ' AND (VendorCode LIKE @search OR VendorName LIKE @search OR Description LIKE @search)';
+    request.input('search', sql.NVarChar, `%${search}%`);
+  }
+
+  return whereClause;
+}
+
+async function createVendorCode({ vendorCode, vendorName, description, codeType, isActive }, userId, pool) {
   const code = vendorCode?.trim().toUpperCase();
   const type = codeType?.toUpperCase();
 
@@ -19,7 +59,6 @@ async function createVendorCode({ vendorCode, vendorName, codeType }, userId, po
     throw new Error('CodeType must be PO or DF');
   }
 
-  // Check for duplicate
   const existing = await pool.request()
     .input('vendorCode', sql.NVarChar, code)
     .input('codeType', sql.NVarChar, type)
@@ -34,13 +73,14 @@ async function createVendorCode({ vendorCode, vendorName, codeType }, userId, po
     .input('id', sql.VarChar, id)
     .input('vendorCode', sql.NVarChar, code)
     .input('vendorName', sql.NVarChar, vendorName || null)
+    .input('description', sql.NVarChar, description || null)
     .input('codeType', sql.NVarChar, type)
+    .input('isActive', sql.Bit, isActive === undefined ? 1 : (isActive ? 1 : 0))
     .query(`
-      INSERT INTO VendorCodes (Id, VendorCode, VendorName, CodeType)
-      VALUES (@id, @vendorCode, @vendorName, @codeType)
+      INSERT INTO VendorCodes (Id, VendorCode, VendorName, Description, CodeType, IsActive)
+      VALUES (@id, @vendorCode, @vendorName, @description, @codeType, @isActive)
     `);
 
-  // Log activity
   await SystemLogService.log({
     type: 'CREATE',
     entityType: 'VENDOR_CODE',
@@ -53,7 +93,6 @@ async function createVendorCode({ vendorCode, vendorName, codeType }, userId, po
   return getVendorCodeById(id, pool);
 }
 
-// Get vendor code by ID
 async function getVendorCodeById(id, pool) {
   const result = await pool.request()
     .input('id', sql.VarChar, id)
@@ -61,7 +100,6 @@ async function getVendorCodeById(id, pool) {
   return result.recordset[0] || null;
 }
 
-// Get vendor code by code and type
 async function getVendorCodeByCodeAndType(vendorCode, codeType, pool) {
   const result = await pool.request()
     .input('vendorCode', sql.NVarChar, vendorCode.trim().toUpperCase())
@@ -70,7 +108,6 @@ async function getVendorCodeByCodeAndType(vendorCode, codeType, pool) {
   return result.recordset[0] || null;
 }
 
-// Validate vendor code exists for given type
 async function validateVendorCode(vendorCode, codeType, pool) {
   const code = vendorCode?.trim().toUpperCase();
   const type = codeType?.toUpperCase();
@@ -88,36 +125,22 @@ async function validateVendorCode(vendorCode, codeType, pool) {
   return { valid: true, vendor };
 }
 
-// List vendor codes with pagination
 async function listVendorCodes({ page = 1, limit = 100, codeType, isActive, search, sortBy = 'CreatedAt', sortOrder = 'DESC' }, pool) {
-  const offset = (page - 1) * limit;
+  const safePage = Math.max(1, parseInt(page, 10) || 1);
+  const safeLimit = Math.min(500, Math.max(1, parseInt(limit, 10) || 100));
+  const offset = (safePage - 1) * safeLimit;
   const request = pool.request();
+  const whereClause = buildVendorWhere({ codeType, isActive, search }, request);
 
-  let whereClause = 'WHERE 1=1';
-
-  if (codeType) {
-    whereClause += ' AND CodeType = @codeType';
-    request.input('codeType', sql.NVarChar, codeType.toUpperCase());
-  }
-  if (isActive !== undefined) {
-    whereClause += ' AND IsActive = @isActive';
-    request.input('isActive', sql.Bit, isActive ? 1 : 0);
-  }
-  if (search) {
-    whereClause += ' AND (VendorCode LIKE @search OR VendorName LIKE @search)';
-    request.input('search', sql.NVarChar, `%${search}%`);
-  }
-
-  const allowedSort = ['VendorCode', 'VendorName', 'CodeType', 'IsActive', 'CreatedAt'];
-  const safeSortBy = allowedSort.includes(sortBy) ? sortBy : 'CreatedAt';
-  const safeSortOrder = sortOrder.toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
+  const safeSortBy = SORT_COLUMN_MAP[sortBy] || 'CreatedAt';
+  const safeSortOrder = String(sortOrder).toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
 
   const countResult = await request.query(`SELECT COUNT(*) as total FROM VendorCodes ${whereClause}`);
   const total = countResult.recordset[0].total;
 
   const dataResult = await request
     .input('offset', sql.Int, offset)
-    .input('limit', sql.Int, limit)
+    .input('limit', sql.Int, safeLimit)
     .query(`
       SELECT * FROM VendorCodes
       ${whereClause}
@@ -127,11 +150,16 @@ async function listVendorCodes({ page = 1, limit = 100, codeType, isActive, sear
 
   return {
     data: dataResult.recordset,
-    pagination: { page, limit, total, totalPages: Math.ceil(total / limit) }
+    pagination: {
+      page: safePage,
+      limit: safeLimit,
+      pageSize: safeLimit,
+      total,
+      totalPages: Math.ceil(total / safeLimit)
+    }
   };
 }
 
-// Update vendor code
 async function updateVendorCode(id, updateData, userId, pool) {
   const existing = await getVendorCodeById(id, pool);
   if (!existing) throw new Error('Vendor code not found');
@@ -141,13 +169,16 @@ async function updateVendorCode(id, updateData, userId, pool) {
 
   if (updateData.vendorName !== undefined) {
     updateFields.push('VendorName = @vendorName');
-    request.input('vendorName', sql.NVarChar, updateData.vendorName);
+    request.input('vendorName', sql.NVarChar, updateData.vendorName || null);
+  }
+  if (updateData.description !== undefined) {
+    updateFields.push('Description = @description');
+    request.input('description', sql.NVarChar, updateData.description || null);
   }
   if (updateData.isActive !== undefined) {
     updateFields.push('IsActive = @isActive');
     request.input('isActive', sql.Bit, updateData.isActive ? 1 : 0);
   }
-  // Note: VendorCode and CodeType are immutable after creation
 
   if (updateFields.length === 0) return existing;
 
@@ -166,12 +197,10 @@ async function updateVendorCode(id, updateData, userId, pool) {
   return getVendorCodeById(id, pool);
 }
 
-// Delete vendor code
 async function deleteVendorCode(id, userId, pool) {
   const existing = await getVendorCodeById(id, pool);
   if (!existing) throw new Error('Vendor code not found');
 
-  // Check references
   const refCheck = await pool.request()
     .input('id', sql.VarChar, id)
     .query('SELECT COUNT(*) as cnt FROM PoDfCostData WHERE VendorCodeId = @id');
@@ -196,7 +225,6 @@ async function deleteVendorCode(id, userId, pool) {
   return { success: true };
 }
 
-// Bulk import vendor codes from Excel/CSV
 async function bulkImportVendorCodes(filePath, userId, pool) {
   const workbook = XLSX.readFile(filePath);
   const sheet = workbook.Sheets[workbook.SheetNames[0]];
@@ -204,12 +232,12 @@ async function bulkImportVendorCodes(filePath, userId, pool) {
 
   const results = { created: 0, updated: 0, skipped: 0, errors: [] };
 
-  // Expected columns: VendorCode, VendorName, CodeType (PO/DF)
   for (let i = 0; i < jsonData.length; i++) {
     const row = jsonData[i];
     try {
       const vendorCode = findValue(row, ['VendorCode', 'vendorCode', 'Vendor Code', 'vendor_code', 'Code']);
       const vendorName = findValue(row, ['VendorName', 'vendorName', 'Vendor Name', 'vendor_name', 'Name']);
+      const description = findValue(row, ['Description', 'description']);
       const codeType = findValue(row, ['CodeType', 'codeType', 'Code Type', 'code_type', 'Type']);
 
       if (!vendorCode || !codeType) {
@@ -227,15 +255,17 @@ async function bulkImportVendorCodes(filePath, userId, pool) {
 
       const existing = await getVendorCodeByCodeAndType(code, type, pool);
       if (existing) {
-        // Update vendor name if provided
-        if (vendorName && vendorName !== existing.VendorName) {
-          await updateVendorCode(existing.Id, { vendorName }, userId, pool);
+        const updates = {};
+        if (vendorName && vendorName !== existing.VendorName) updates.vendorName = vendorName;
+        if (description && description !== existing.Description) updates.description = description;
+        if (Object.keys(updates).length > 0) {
+          await updateVendorCode(existing.Id, updates, userId, pool);
           results.updated++;
         } else {
           results.skipped++;
         }
       } else {
-        await createVendorCode({ vendorCode: code, vendorName, codeType: type }, userId, pool);
+        await createVendorCode({ vendorCode: code, vendorName, description, codeType: type }, userId, pool);
         results.created++;
       }
     } catch (e) {
@@ -246,10 +276,9 @@ async function bulkImportVendorCodes(filePath, userId, pool) {
   return results;
 }
 
-// Get all vendor codes grouped by type (for dropdowns)
 async function getVendorCodesByType(pool) {
   const result = await pool.request().query(`
-    SELECT VendorCode, VendorName, CodeType FROM VendorCodes
+    SELECT Id, VendorCode, VendorName, CodeType FROM VendorCodes
     WHERE IsActive = 1
     ORDER BY CodeType, VendorCode
   `);
@@ -258,6 +287,7 @@ async function getVendorCodesByType(pool) {
   for (const row of result.recordset) {
     if (grouped[row.CodeType]) {
       grouped[row.CodeType].push({
+        id: row.Id,
         vendorCode: row.VendorCode,
         vendorName: row.VendorName
       });
@@ -266,12 +296,16 @@ async function getVendorCodesByType(pool) {
   return grouped;
 }
 
-// Helper to find value in row by multiple possible keys
-function findValue(row, fields) {
-  const keys = Object.keys(row);
-  const lowerFields = fields.map(f => f.toLowerCase());
-  const key = keys.find(k => lowerFields.includes(k.toLowerCase()));
-  return key ? (row[key] ?? '').toString().trim() : null;
+async function exportVendorCodes(filters = {}, pool) {
+  const request = pool.request();
+  const whereClause = buildVendorWhere(filters, request);
+  const result = await request.query(`
+    SELECT VendorCode, VendorName, CodeType, Description, IsActive, CreatedAt, UpdatedAt
+    FROM VendorCodes
+    ${whereClause}
+    ORDER BY CodeType, VendorCode
+  `);
+  return result.recordset;
 }
 
 module.exports = {
@@ -283,5 +317,6 @@ module.exports = {
   updateVendorCode,
   deleteVendorCode,
   bulkImportVendorCodes,
-  getVendorCodesByType
+  getVendorCodesByType,
+  exportVendorCodes
 };
