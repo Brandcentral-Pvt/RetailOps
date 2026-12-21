@@ -388,3 +388,4 @@ exports.getUploadBatch = handle('getUploadBatch', async (req, res, pool) => {
 
 exports.cancelUploadPreview = handle('cancelUploadPreview', async (req, res, pool) => {
   res.json({ success: true, ...(await saleCostImportService.cancelPreview(req.params.id, req.userId, pool)) });
+});
