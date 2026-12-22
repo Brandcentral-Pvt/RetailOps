@@ -53,7 +53,7 @@ export function CompleteMappedView({ brands = [], categories = [] }) {
       <Table
         tableLayout="fixed"
         size="small"
-        rowKey={record => `${record.masterSkuId}:${record.saleCostId || 'none'}`}
+        rowKey={record => `${record.masterSkuId}:${record.asinCode || 'no-asin'}:${record.saleCostId || 'none'}`}
         columns={COLUMNS}
         dataSource={list.items}
         loading={list.loading}

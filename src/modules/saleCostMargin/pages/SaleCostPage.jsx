@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Button, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Switch, Table, Tooltip, Typography, message } from 'antd';
 import { DeleteOutlined, DownloadOutlined, EditOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons';
 import { useAuth } from '../../../contexts/AuthContext';
@@ -64,6 +64,19 @@ export function SaleCostPage() {
   const [editing, setEditing] = useState(null);
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const tableShellRef = useRef(null);
+  const [tableWidth, setTableWidth] = useState(null);
+
+  useEffect(() => {
+    const el = tableShellRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(entries => {
+      const nextWidth = entries[0]?.contentRect?.width;
+      if (nextWidth) setTableWidth(Math.round(nextWidth));
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const submitEdit = async () => {
     const values = await form.validateFields();
@@ -105,8 +118,8 @@ export function SaleCostPage() {
   const pinnedCell = pinIdentity ? styles.pinnedCell : undefined;
   const tableScrollX = Math.max(1690, tableWidth || 800);
   const columns = [
-    { title: 'Master SKU', dataIndex: 'masterSku', sorter: true, fixed: 'left', width: 190, className: styles.fixedCol, headerClassName: styles.fixedColHeader },
-    { title: 'ASIN', dataIndex: 'asinCode', sorter: true, fixed: 'left', width: 130, render: textOrDash, className: styles.fixedCol, headerClassName: styles.fixedColHeader },
+    { title: 'Master SKU', dataIndex: 'masterSku', sorter: true, fixed: pinIdentity ? 'left' : undefined, width: 190, className: pinnedCell },
+    { title: 'ASIN', dataIndex: 'asinCode', sorter: true, fixed: pinIdentity ? 'left' : undefined, width: 130, render: textOrDash, className: pinnedCell },
     { title: 'Product', dataIndex: 'productName', sorter: true, ellipsis: true, width: 240, render: textOrDash },
     { title: 'Seller', dataIndex: 'sellerName', sorter: true, width: 150, render: textOrDash },
     { title: 'SKU Number', dataIndex: 'sellerSku', sorter: true, width: 140, render: textOrDash },

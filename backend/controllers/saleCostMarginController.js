@@ -16,6 +16,7 @@ const vendorCodeService = require('../services/vendorCodeService');
 const saleCostMarginService = require('../services/saleCostMarginService');
 const poDfCostService = require('../services/poDfCostService');
 const saleCostImportService = require('../services/saleCostImportService');
+const marginRuleService = require('../services/marginRuleService');
 
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -35,7 +36,9 @@ const fileFilter = (req, file, cb) => {
   if (ext.endsWith('.xlsx') || ext.endsWith('.xls') || ext.endsWith('.csv')) {
     cb(null, true);
   } else {
-    cb(new Error('Only Excel (.xlsx, .xls) and CSV files are accepted'), false);
+    const err = new Error('Only Excel (.xlsx, .xls) and CSV files are accepted');
+    err.code = 'UNSUPPORTED_FILE_TYPE';
+    cb(err, false);
   }
 };
 
@@ -61,8 +64,6 @@ exports.receiveFile = (req, res, next) => {
   });
 };
 
-exports.receiveFile = receiveFile;
-
 const removeUpload = req => {
   if (req.file?.path) fs.promises.unlink(req.file.path).catch(() => {});
 };
@@ -75,6 +76,8 @@ function cleanupTempFile(filePath) {
   }
 }
 
+const EXPORT_LIMIT = 100000;
+
 function sendWorkbook(res, rows, sheetName, filePrefix) {
   const sheet = rows.length > 0
     ? XLSX.utils.json_to_sheet(rows)
@@ -86,6 +89,7 @@ function sendWorkbook(res, rows, sheetName, filePrefix) {
   res.setHeader('Content-Type', XLSX_MIME);
   res.setHeader('Content-Disposition', `attachment; filename="${filePrefix}-${date}.xlsx"`);
   res.setHeader('X-Row-Count', String(rows.length));
+  if (rows.length >= EXPORT_LIMIT) res.setHeader('X-Export-Truncated', 'true');
   res.send(buffer);
 }
 
@@ -152,9 +156,9 @@ exports.createMasterSku = handle('createMasterSku', async (req, res, pool) => {
     entityType: 'MASTER_SKU',
     entityId: result.id,
     user: req.userId,
-    description: `Created Master SKU: ${result.masterSku || result.masterSkuCode}`,
+    description: `Created Master SKU: ${result.masterSku}`,
   });
-  res.status(result.created ? 201 : 200).json({ success: true, data: result.record || result, created: result.created });
+  res.status(201).json({ success: true, data: result });
 });
 
 exports.updateMasterSku = handle('updateMasterSku', async (req, res, pool) => {
@@ -181,8 +185,7 @@ exports.bulkImportMasterSkus = handle('bulkImportMasterSkus', async (req, res, p
 });
 
 exports.exportMasterSkus = handle('exportMasterSkus', async (req, res, pool) => {
-  const filters = { ...(req.query || {}), ...(req.body || {}) };
-  const rows = await masterSkuService.exportMasterSkus(filters, pool);
+  const rows = await masterSkuService.exportMasterSkus(query(req), pool);
   return sendWorkbook(res, rows, 'Master SKUs', 'master-skus');
 });
 
@@ -203,16 +206,7 @@ exports.getVendorCodesByType = handle('getVendorCodesByType', async (req, res, p
 });
 
 exports.createVendorCode = handle('createVendorCode', async (req, res, pool) => {
-  const { seller, ...body } = req.body;
-  const payload = seller ? { ...body, sellerId: seller } : body;
-  const result = await vendorCodeService.createVendorCode(payload, req.userId, pool);
-  await SystemLogService.log({
-    type: 'CREATE',
-    entityType: 'VENDOR_CODE',
-    entityId: result.id,
-    user: req.userId,
-    description: `Created vendor code: ${result.vendorCode}`,
-  });
+  const result = await vendorCodeService.createVendorCode(req.body, req.userId, pool);
   res.status(201).json({ success: true, data: result });
 });
 
@@ -239,12 +233,7 @@ exports.deleteVendorCode = handle('deleteVendorCode', async (req, res, pool) => 
 });
 
 exports.exportVendorCodes = handle('exportVendorCodes', async (req, res, pool) => {
-  const filters = { ...(req.query || {}), ...(req.body || {}) };
-  const rows = await vendorCodeService.exportVendorCodes({
-    codeType: filters.codeType,
-    isActive: filters.isActive !== undefined && filters.isActive !== '' ? String(filters.isActive) === 'true' : undefined,
-    search: filters.search,
-  }, pool);
+  const rows = await vendorCodeService.exportVendorCodes(query(req), pool);
   return sendWorkbook(res, rows, 'Vendor Codes', 'vendor-codes');
 });
 
@@ -261,11 +250,27 @@ exports.getSaleCost = handle('getSaleCost', async (req, res, pool) => {
 });
 
 exports.updateSaleCost = handle('updateSaleCost', async (req, res, pool) => {
-  res.json({ success: true, data: await saleCostMarginService.updateSaleCost(req.params.id, req.body, pool) });
+  const updated = await saleCostMarginService.updateSaleCost(req.params.id, req.body, pool);
+  await SystemLogService.log({
+    type: 'UPDATE',
+    entityType: 'SALE_COST_DATA',
+    entityId: req.params.id,
+    user: req.userId,
+    description: `Updated sale cost record: ${updated.masterSku || req.params.id}`,
+    metadata: { changes: req.body },
+  });
+  res.json({ success: true, data: updated });
 });
 
 exports.deleteSaleCost = handle('deleteSaleCost', async (req, res, pool) => {
   await saleCostMarginService.deleteSaleCost(req.params.id, pool);
+  await SystemLogService.log({
+    type: 'DELETE',
+    entityType: 'SALE_COST_DATA',
+    entityId: req.params.id,
+    user: req.userId,
+    description: `Deleted sale cost record: ${req.params.id}`,
+  });
   res.json({ success: true });
 });
 
@@ -310,11 +315,27 @@ exports.getPoDfForAsin = handle('getPoDfForAsin', async (req, res, pool) => {
 });
 
 exports.updatePoDfCost = handle('updatePoDfCost', async (req, res, pool) => {
-  res.json({ success: true, data: await poDfCostService.updatePoDfCost(req.params.id, req.body, pool) });
+  const updated = await poDfCostService.updatePoDfCost(req.params.id, req.body, pool);
+  await SystemLogService.log({
+    type: 'UPDATE',
+    entityType: 'PO_DF_COST_DATA',
+    entityId: req.params.id,
+    user: req.userId,
+    description: `Updated PO/DF cost record: ${updated.asinCode || req.params.id} (${updated.codeType || ''})`,
+    metadata: { changes: req.body },
+  });
+  res.json({ success: true, data: updated });
 });
 
 exports.deletePoDfCost = handle('deletePoDfCost', async (req, res, pool) => {
   await poDfCostService.deletePoDfCost(req.params.id, pool);
+  await SystemLogService.log({
+    type: 'DELETE',
+    entityType: 'PO_DF_COST_DATA',
+    entityId: req.params.id,
+    user: req.userId,
+    description: `Deleted PO/DF cost record: ${req.params.id}`,
+  });
   res.json({ success: true });
 });
 
@@ -388,4 +409,45 @@ exports.getUploadBatch = handle('getUploadBatch', async (req, res, pool) => {
 
 exports.cancelUploadPreview = handle('cancelUploadPreview', async (req, res, pool) => {
   res.json({ success: true, ...(await saleCostImportService.cancelPreview(req.params.id, req.userId, pool)) });
+});
+
+/* ------------------------------------------------------------- margin rules */
+
+exports.listMarginRules = handle('listMarginRules', async (req, res, pool) => {
+  res.json({ success: true, ...(await marginRuleService.listMarginRules(query(req), pool)) });
+});
+
+exports.getMarginRule = handle('getMarginRule', async (req, res, pool) => {
+  const rule = await marginRuleService.getMarginRuleById(req.params.id, pool);
+  if (!rule) throw notFound('Margin rule not found');
+  res.json({ success: true, data: rule });
+});
+
+exports.saveMarginStage = handle('saveMarginStage', async (req, res, pool) => {
+  const isCreate = !req.body.id;
+  const rule = await marginRuleService.saveMarginStage(req.body, req.userId, pool);
+  res.status(isCreate ? 201 : 200).json({ success: true, data: rule });
+});
+
+exports.submitMarginRule = handle('submitMarginRule', async (req, res, pool) => {
+  const rule = await marginRuleService.submitMarginRule(req.params.id, req.body || {}, req.userId, pool);
+  res.json({ success: true, data: rule });
+});
+
+exports.deleteMarginRule = handle('deleteMarginRule', async (req, res, pool) => {
+  await marginRuleService.deleteMarginRule(req.params.id, req.userId, pool);
+  res.json({ success: true });
+});
+
+exports.downloadMarginTemplate = handle('downloadMarginTemplate', async (req, res, pool) => {
+  const buffer = await marginRuleService.generateMarginTemplate(pool);
+  res.setHeader('Content-Type', XLSX_MIME);
+  res.setHeader('Content-Disposition', 'attachment; filename="margin-rules-template.xlsx"');
+  res.send(buffer);
+});
+
+exports.bulkImportMarginRules = handle('bulkImportMarginRules', async (req, res, pool) => {
+  const result = await marginRuleService.bulkImportMarginRules(req.file.path, req.userId, pool);
+  cleanupTempFile(req.file.path);
+  res.json({ success: true, ...result });
 });

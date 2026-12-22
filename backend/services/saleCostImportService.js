@@ -3,6 +3,7 @@
 const { sql, generateId } = require('../database/db');
 const { parseSheet } = require('./saleCostSheetParser');
 const { badRequest, forbidden, notFound, conflict, paging, pageInfo } = require('./saleCostErrors');
+const logger = require('../utils/logger');
 const SystemLogService = require('./SystemLogService');
 
 /**
@@ -100,7 +101,10 @@ async function loadVendorRegistry(pool) {
       }
     }
   } catch (e) {
-    // Sellers columns may not exist before migration 167; ignore.
+    // Sellers PO/DF columns may not exist before migration 167 (SQL error 207).
+    if (e.number !== 207) {
+      logger.warn('[SaleCostImport] Failed reading seller PO/DF codes', { error: e.message });
+    }
   }
   return registry;
 }
@@ -130,7 +134,7 @@ async function ensureVendorCode(pool, codeValue, codeType, vendorName) {
     .input('code', sql.NVarChar(50), code)
     .input('type', sql.NVarChar(10), type)
     .query('SELECT Id FROM dbo.VendorCodes WHERE VendorCode = @code AND CodeType = @type');
-  if (existing.recordset[0]) return existing.recordset[0];
+  if (existing.recordset[0]) return { id: existing.recordset[0].Id };
   const id = generateId();
   await pool.request()
     .input('id', sql.VarChar(50), id)

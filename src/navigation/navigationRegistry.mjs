@@ -333,6 +333,13 @@ const policies={
       "po_df_cost_manage_vendor_codes"
     ]
   },
+  "/sale-cost-margin/margins": {
+    "any": [
+      "sale_cost_margin_view",
+      "sale_cost_margin_import",
+      "sale_cost_margin_export"
+    ]
+  },
   "/sale-cost-margin/sale-cost": {
     "any": [
       "sale_cost_margin_view",
@@ -623,6 +630,7 @@ export const NAVIGATION_ITEMS=Object.freeze([
     "aliases": [
       "/sale-cost-margin/master-sku",
       "/sale-cost-margin/vendor-codes",
+      "/sale-cost-margin/margins",
       "/sale-cost-margin/sale-cost",
       "/sale-cost-margin/po-df-cost",
       "/sale-cost-margin/analytics"

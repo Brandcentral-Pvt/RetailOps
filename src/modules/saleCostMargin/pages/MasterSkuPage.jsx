@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { Button, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Table, Tooltip, message } from 'antd';
-import { DeleteOutlined, EditOutlined, LinkOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
+import { DeleteOutlined, DownloadOutlined, EditOutlined, LinkOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useAuth } from '../../../contexts/AuthContext';
 import { useMasterSkus, useMasterSkuFacets } from '../hooks/useMasterSkus';
 import { useRemoteData } from '../hooks/useRemoteData';
-import { getMasterSkuMapping } from '../services/saleCostMarginApi';
+import { exportMasterSkus, getMasterSkuMapping, saveBlob } from '../services/saleCostMarginApi';
 import { PageHeader } from '../components/PageHeader';
 import { formatDateTime, formatMoney, formatPercent, textOrDash } from '../components/formatters';
 import { PAGE_SIZE_OPTIONS, PERMISSIONS } from '../constants';
@@ -46,12 +46,25 @@ function MappingModal({ masterSku, onClose }) {
 export function MasterSkuPage() {
   const { hasPermission } = useAuth();
   const canManage = hasPermission(PERMISSIONS.MANAGE_MASTER_SKU);
+  const canExport = hasPermission(PERMISSIONS.SALE_COST_EXPORT);
   const list = useMasterSkus();
   const facets = useMasterSkuFacets();
   const [form] = Form.useForm();
   const [editing, setEditing] = useState(null); // null = closed, {} = new, record = edit
   const [saving, setSaving] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [mappingFor, setMappingFor] = useState(null);
+
+  const runExport = async () => {
+    setExporting(true);
+    try {
+      saveBlob(await exportMasterSkus(list.filters), `master-skus-${new Date().toISOString().slice(0, 10)}.xlsx`);
+    } catch (error) {
+      message.error(error.message);
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const openEditor = record => setEditing(record || {});
 
@@ -113,6 +126,7 @@ export function MasterSkuPage() {
         actions={(
           <>
             <Button icon={<ReloadOutlined />} onClick={list.reload}>Refresh</Button>
+            {canExport && <Button icon={<DownloadOutlined />} loading={exporting} onClick={runExport}>Export</Button>}
             {canManage && <Button type="primary" icon={<PlusOutlined />} onClick={() => openEditor(null)}>Add Master SKU</Button>}
           </>
         )}
