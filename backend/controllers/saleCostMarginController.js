@@ -61,8 +61,6 @@ exports.receiveFile = (req, res, next) => {
   });
 };
 
-exports.receiveFile = receiveFile;
-
 const removeUpload = req => {
   if (req.file?.path) fs.promises.unlink(req.file.path).catch(() => {});
 };

@@ -261,8 +261,11 @@ async function exportSaleCostData(filters = {}, pool) {
 
 const MAPPED_SORT = {
   masterSku: 'ms.MasterSku', productName: 'ms.ProductName', brand: 'ms.Brand', category: 'ms.Category',
-  asinCode: 'sc.AsinCode', channelPrice: 'sc.ChannelPrice', finalSaleCost: 'sc.FinalSaleCost',
+  asinCode: 'allAsins.AsinCode', channelPrice: 'sc.ChannelPrice', finalSaleCost: 'sc.FinalSaleCost',
   saleMarginPct: 'sc.SaleMarginPct', poCostPrice: 'po.CostPrice', dfCostPrice: 'df.CostPrice',
+  dfMinusPo: 'CASE WHEN po.CostPrice IS NOT NULL AND df.CostPrice IS NOT NULL THEN df.CostPrice - po.CostPrice END',
+  saleCostMinusPo: 'CASE WHEN sc.SaleCost IS NOT NULL AND po.CostPrice IS NOT NULL THEN sc.SaleCost - po.CostPrice END',
+  saleCostMinusDf: 'CASE WHEN sc.SaleCost IS NOT NULL AND df.CostPrice IS NOT NULL THEN sc.SaleCost - df.CostPrice END',
 };
 
 /**
@@ -294,44 +297,43 @@ async function getCompleteMappedView(filters = {}, pool) {
   const bind = request => { for (const [name, type, value] of inputs) request.input(name, type, value); return request; };
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
 
-  // CTE to get all ASINs for each Master SKU from both sale cost and PO/DF cost (via linked sellers)
+  // Get all ASINs for each Master SKU from both sale cost and PO/DF cost (via linked sellers)
   const from = `
     FROM dbo.MasterSkus ms
-    -- Get all ASINs for each Master SKU from both sale cost and PO/DF cost (via linked sellers)
     LEFT JOIN (
       SELECT DISTINCT ms2.Id AS masterSkuId, sc2.AsinCode
       FROM dbo.MasterSkus ms2
-      LEFT JOIN ${SALE_COST_SOURCE} sc2 ON sc2.MasterSkuId = ms2.Id AND sc2.rn = 1
+      LEFT JOIN ${SALE_COST_SOURCE} sc2 ON sc2.MasterSkuId = ms2.Id
       LEFT JOIN dbo.Asins a ON a.AsinCode = sc2.AsinCode
       LEFT JOIN dbo.Sellers s ON s.Id = a.SellerId
       LEFT JOIN dbo.VendorCodes vc ON (vc.CodeType = 'PO' AND ',' + s.PoCode + ',' LIKE '%,' + vc.VendorCode + ',%')
                                  OR (vc.CodeType = 'DF' AND ',' + s.DfCode + ',' LIKE '%,' + vc.VendorCode + ',%')
       LEFT JOIN dbo.PoDfCostData p ON p.VendorCodeId = vc.Id
-      WHERE ms2.Id = ms.Id
     ) allAsins ON allAsins.masterSkuId = ms.Id
-    LEFT JOIN ${SALE_COST_SOURCE} sc ON sc.MasterSkuId = ms.Id AND sc.rn = 1 AND sc.AsinCode = allAsins.AsinCode
-    LEFT JOIN ${PO_DF_LATEST_PER_ASIN} po ON po.AsinCode = allAsins.AsinCode AND po.CodeType = 'PO' AND po.rn = 1
-    LEFT JOIN ${PO_DF_LATEST_PER_ASIN} df ON df.AsinCode = allAsins.AsinCode AND df.CodeType = 'DF' AND df.rn = 1`;
+    LEFT JOIN ${SALE_COST_SOURCE} sc ON sc.MasterSkuId = ms.Id AND sc.AsinCode = allAsins.AsinCode
+    LEFT JOIN ${PO_DF_LATEST_PER_ASIN} po ON po.AsinCode = allAsins.AsinCode AND po.CodeType = 'PO'
+    LEFT JOIN ${PO_DF_LATEST_PER_ASIN} df ON df.AsinCode = allAsins.AsinCode AND df.CodeType = 'DF'`;
 
-  const count = await bind(pool.request()).query(`${ctes} SELECT COUNT(*) AS total ${from} ${whereSql}`);
+  const count = await bind(pool.request()).query(`SELECT COUNT(*) AS total ${from} ${whereSql}`);
   const data = await bind(pool.request())
     .input('offset', sql.Int, pg.offset)
     .input('limit', sql.Int, pg.limit)
     .query(`
-      ${ctes}
       SELECT
         ms.Id AS masterSkuId, ms.MasterSku AS masterSku, ms.ProductName AS productName,
         ms.Brand AS brand, ms.Category AS category, ms.Type AS type,
         sc.Id AS saleCostId, allAsins.AsinCode AS asinCode, sc.SellerName AS sellerName, sc.SellerSku AS sellerSku,
         sc.MrpPrice AS mrpPrice, sc.ChannelPrice AS channelPrice,
-        sc.FinalPurchaseCost AS finalPurchaseCost, sc.FinalSaleCost AS finalSaleCost,
+        sc.FinalPurchaseCost AS finalPurchaseCost, sc.SaleCost AS saleCost, sc.FinalSaleCost AS finalSaleCost,
         sc.PurchaseMarginPct AS purchaseMarginPct, sc.SaleMarginPct AS saleMarginPct,
         sc.CreatedAt AS saleCostUploadedAt,
         po.VendorCode AS poVendorCode, po.VendorName AS poVendorName, po.CostPrice AS poCostPrice,
         po.CurrentCost AS poCurrentCost, po.ProposedEffectiveDate AS poEffectiveDate, po.ReplenishmentStatus AS poStatus,
         df.VendorCode AS dfVendorCode, df.VendorName AS dfVendorName, df.CostPrice AS dfCostPrice,
         df.CurrentCost AS dfCurrentCost, df.ProposedEffectiveDate AS dfEffectiveDate, df.ReplenishmentStatus AS dfStatus,
-        CASE WHEN po.CostPrice IS NOT NULL AND df.CostPrice IS NOT NULL THEN df.CostPrice - po.CostPrice END AS dfMinusPo
+        CASE WHEN po.CostPrice IS NOT NULL AND df.CostPrice IS NOT NULL THEN df.CostPrice - po.CostPrice END AS dfMinusPo,
+        CASE WHEN sc.SaleCost IS NOT NULL AND po.CostPrice IS NOT NULL THEN sc.SaleCost - po.CostPrice END AS saleCostMinusPo,
+        CASE WHEN sc.SaleCost IS NOT NULL AND df.CostPrice IS NOT NULL THEN sc.SaleCost - df.CostPrice END AS saleCostMinusDf
       ${from} ${whereSql}
       ORDER BY ${orderBy(filters.sortBy, filters.sortOrder || 'asc', MAPPED_SORT, 'masterSku')}, ms.Id, allAsins.AsinCode
       OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY

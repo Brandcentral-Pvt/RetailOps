@@ -27,12 +27,21 @@ const COLUMNS = [
   { title: 'MRP', dataIndex: 'mrpPrice', align: 'right', width: 110, render: money },
   { title: 'Channel Price', dataIndex: 'channelPrice', sorter: true, align: 'right', width: 130, render: money },
   { title: 'Final Purchase Cost', dataIndex: 'finalPurchaseCost', align: 'right', width: 160, render: money },
+  { title: 'Sale Cost', dataIndex: 'saleCost', align: 'right', width: 120, render: money },
   { title: 'Final Sale Cost', dataIndex: 'finalSaleCost', sorter: true, align: 'right', width: 140, render: money },
   { title: 'Sale Margin', dataIndex: 'saleMarginPct', sorter: true, align: 'right', width: 120, render: formatPercent },
   { title: 'PO Cost', dataIndex: 'poCostPrice', sorter: true, align: 'right', width: 180, render: vendorCost('poVendorCode', 'poCostPrice', 'poEffectiveDate', CODE_TYPE_COLORS.PO) },
   { title: 'DF Cost', dataIndex: 'dfCostPrice', sorter: true, align: 'right', width: 180, render: vendorCost('dfVendorCode', 'dfCostPrice', 'dfEffectiveDate', CODE_TYPE_COLORS.DF) },
   {
     title: 'DF − PO', dataIndex: 'dfMinusPo', align: 'right', width: 120,
+    render: value => formatSignedMoney(value),
+  },
+  {
+    title: 'Sale Cost − PO', dataIndex: 'saleCostMinusPo', sorter: true, align: 'right', width: 150,
+    render: value => formatSignedMoney(value),
+  },
+  {
+    title: 'Sale Cost − DF', dataIndex: 'saleCostMinusDf', sorter: true, align: 'right', width: 150,
     render: value => formatSignedMoney(value),
   },
 ];
@@ -58,7 +67,7 @@ export function CompleteMappedView({ brands = [], categories = [] }) {
         dataSource={list.items}
         loading={list.loading}
         onChange={list.onTableChange}
-        scroll={{ x: 1970 }}
+        scroll={{ x: 2270 }}
         pagination={{ current: list.page, pageSize: list.pageSize, total: list.total, showSizeChanger: true, pageSizeOptions: PAGE_SIZE_OPTIONS, showTotal: total => `${total} rows` }}
       />
     </div>
