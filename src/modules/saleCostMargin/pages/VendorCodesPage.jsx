@@ -1,9 +1,9 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Alert, Button, Form, Input, Modal, Popconfirm, Select, Space, Switch, Table, Tag, Tooltip, Typography, Upload, message } from 'antd';
-import { DeleteOutlined, EditOutlined, InboxOutlined, PlusOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons';
+import { DeleteOutlined, DownloadOutlined, EditOutlined, InboxOutlined, PlusOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons';
 import { useAuth } from '../../../contexts/AuthContext';
 import { useRemoteData } from '../hooks/useRemoteData';
-import { listSellerCodes, listSellersWithCodes } from '../services/saleCostMarginApi';
+import { exportVendorCodes, listSellerCodes, listSellersWithCodes, saveBlob } from '../services/saleCostMarginApi';
 import { useVendorCodes } from '../hooks/useVendorCodes';
 import { PageHeader } from '../components/PageHeader';
 import { formatDateTime, textOrDash } from '../components/formatters';
@@ -129,12 +129,14 @@ const loadSellersWithCodes = (_query, options) => listSellersWithCodes(options);
 export function VendorCodesPage() {
   const { hasPermission } = useAuth();
   const canManage = hasPermission(PERMISSIONS.MANAGE_VENDOR_CODES);
+  const canExport = hasPermission(PERMISSIONS.PO_DF_EXPORT);
   const sellers = useRemoteData(loadSellersWithCodes, null);
   const sellerCodes = useRemoteData(loadSellerCodes, null);
   const list = useVendorCodes();
   const [form] = Form.useForm();
   const [editing, setEditing] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [selectedSellerId, setSelectedSellerId] = useState(null);
 
@@ -154,42 +156,23 @@ export function VendorCodesPage() {
   const sellerCodeOptions = useMemo(() => getSellerCodeOptions(selectedSeller), [selectedSeller]);
 
   useEffect(() => {
-    if (!editing?.id) {
-      form.setFieldsValue({ vendorCode: '', codeType: '', warehouseCode: '' });
-      // Use a callback to avoid synchronous setState in effect
+    if (editing === null) {
       setTimeout(() => setSelectedSellerId(null), 0);
     }
-  }, [editing, form]);
-
-  useEffect(() => {
-    if (!editing?.id && sellerCodeOptions.length > 0) {
-      const first = sellerCodeOptions[0];
-      form.setFieldsValue({
-        vendorCode: first.vendorCode,
-        codeType: first.codeType,
-        warehouseCode: first.warehouseCode,
-      });
-      if (selectedSeller) {
-        form.setFieldsValue({ vendorName: selectedSeller.name });
-      }
-    }
-  }, [editing, sellerCodeOptions, form, selectedSeller]);
+  }, [editing]);
 
   const onSellerChange = sellerId => {
     setSelectedSellerId(sellerId);
-    form.setFieldsValue({ vendorCode: '', codeType: '', warehouseCode: '', vendorName: '' });
-    if (sellerCodeOptions.length > 0) {
-      const first = sellerCodeOptions[0];
-      form.setFieldsValue({
-        vendorCode: first.vendorCode,
-        codeType: first.codeType,
-        warehouseCode: first.warehouseCode,
-      });
-    }
-    const seller = sellers.data?.find(s => s.id === sellerId);
-    if (seller) {
-      form.setFieldsValue({ vendorName: seller.name });
-    }
+    const seller = sellers.data?.find(s => s.id === sellerId) || null;
+    const options = getSellerCodeOptions(seller);
+    const first = options[0];
+    form.setFieldsValue({
+      sellerCode: first?.value || undefined,
+      vendorCode: first?.vendorCode || '',
+      codeType: first?.codeType || undefined,
+      warehouseCode: first?.warehouseCode || seller?.warehouseCode || '',
+      vendorName: seller?.name || '',
+    });
   };
 
   const onSellerCodeChange = value => {
@@ -208,14 +191,36 @@ export function VendorCodesPage() {
     const values = await form.validateFields();
     setSaving(true);
     try {
-      const body = editing.id ? { vendorName: values.vendorName || '', isActive: values.isActive } : values;
+      const body = editing.id
+        ? { vendorName: values.vendorName || '', description: values.description || '', isActive: values.isActive }
+        : {
+            vendorCode: values.vendorCode,
+            codeType: values.codeType,
+            vendorName: values.vendorName || '',
+            description: values.description || '',
+            sellerId: values.sellerId || undefined,
+            warehouseCode: values.warehouseCode || undefined,
+          };
       await list.save(editing.id, body);
       message.success(editing.id ? 'Vendor code updated' : 'Vendor code created');
       setEditing(null);
+      sellerCodes.reload();
+      sellers.reload();
     } catch (error) {
       message.error(error.message);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const runExport = async () => {
+    setExporting(true);
+    try {
+      saveBlob(await exportVendorCodes(list.filters), `vendor-codes-${new Date().toISOString().slice(0, 10)}.xlsx`);
+    } catch (error) {
+      message.error(error.message);
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -257,6 +262,7 @@ export function VendorCodesPage() {
         actions={(
           <>
             <Button icon={<ReloadOutlined />} onClick={list.reload}>Refresh</Button>
+            {canExport && <Button icon={<DownloadOutlined />} loading={exporting} onClick={runExport}>Export</Button>}
             {canManage && <Button icon={<UploadOutlined />} onClick={() => setImportOpen(true)}>Import</Button>}
             {canManage && <Button type="primary" icon={<PlusOutlined />} onClick={() => setEditing({})}>Add Seller Code</Button>}
           </>
@@ -312,9 +318,10 @@ export function VendorCodesPage() {
         destroyOnHidden
       >
         <Form form={form} layout="vertical" preserve={false} initialValues={editing?.id ? editing : { isActive: true }}>
-          <Form.Item name="seller" label="Seller" rules={[{ required: true, message: 'Select a seller' }]} extra="Choose a seller from the database. Their PO/DF codes will be available below.">
+          <Form.Item name="sellerId" label="Seller" rules={[{ required: !editing?.id, message: 'Select a seller' }]} extra="Choose a seller from the database. Their PO/DF codes will be available below.">
             <Select
               showSearch
+              optionFilterProp="label"
               placeholder="Select seller"
               options={sellerOptions.map(o => ({ label: o.label, value: o.value }))}
               onChange={onSellerChange}
@@ -354,11 +361,14 @@ export function VendorCodesPage() {
               </Form.Item>
             </>
           )}
-          {selectedSeller && (
-            <Form.Item name="vendorName" label="Seller name" valuePropName="value">
-              <Input disabled value={selectedSeller.name} style={{ backgroundColor: '#f5f5f5' }} />
+          {(selectedSeller || editing?.id) && (
+            <Form.Item name="vendorName" label="Seller name">
+              <Input disabled={!editing?.id} placeholder="Seller name" />
             </Form.Item>
           )}
+          <Form.Item name="description" label="Description" rules={[{ max: 4000 }]}>
+            <Input.TextArea rows={2} placeholder="Optional notes" />
+          </Form.Item>
           <Form.Item name="warehouseCode" label="Warehouse code" rules={[{ max: 255 }]}>
             <Input placeholder="Optional, e.g. WH1" />
           </Form.Item>

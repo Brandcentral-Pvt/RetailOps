@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { Button, Card, Empty, Select, Statistic, Table, Tabs, Tag } from 'antd';
+import { Button, Card, Empty, Select, Statistic, Table, Tabs, Tag, Typography } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useSaleCostAnalytics } from '../hooks/useSaleCostAnalytics';
@@ -158,6 +158,9 @@ export function AnalyticsPage() {
                 <div className={styles.filterRow}>
                   <Select allowClear showSearch placeholder="Brand" className={styles.select} options={toOptions(brandOptions)} value={analytics.filters.brand} onChange={brand => analytics.setFilters({ brand })} />
                   <Select allowClear showSearch placeholder="Category" className={styles.select} options={toOptions(categoryOptions)} value={analytics.filters.category} onChange={category => analytics.setFilters({ category })} />
+                  {(analytics.filters.brand || analytics.filters.category) && (
+                    <Typography.Text type="secondary">Filters apply to marketplace cost metrics only (PO/DF totals stay ASIN-wide).</Typography.Text>
+                  )}
                 </div>
                 {overview}
               </div>

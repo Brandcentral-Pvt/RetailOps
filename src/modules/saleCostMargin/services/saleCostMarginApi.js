@@ -81,6 +81,8 @@ export const listMasterSkuCategories = ({ signal } = {}) => request('/master-sku
 export const createMasterSku = body => request('/master-skus', { method: 'POST', body });
 export const updateMasterSku = (masterSkuId, body) => request(`/master-skus/${id(masterSkuId)}`, { method: 'PUT', body });
 export const deleteMasterSku = masterSkuId => request(`/master-skus/${id(masterSkuId)}`, { method: 'DELETE' });
+export const bulkImportMasterSkus = file => request('/master-skus/bulk', { method: 'POST', form: fileForm(file) });
+export const exportMasterSkus = query => request('/master-skus/export', { query, download: true });
 
 // --------------------------------------------------------------- Vendor codes
 
@@ -90,6 +92,7 @@ export const createVendorCode = body => request('/vendor-codes', { method: 'POST
 export const updateVendorCode = (vendorCodeId, body) => request(`/vendor-codes/${id(vendorCodeId)}`, { method: 'PUT', body });
 export const deleteVendorCode = vendorCodeId => request(`/vendor-codes/${id(vendorCodeId)}`, { method: 'DELETE' });
 export const bulkImportVendorCodes = file => request('/vendor-codes/bulk', { method: 'POST', form: fileForm(file) });
+export const exportVendorCodes = query => request('/vendor-codes/export', { query, download: true });
 
 // ------------------------------------------------------------------ Sale cost
 
@@ -126,7 +129,18 @@ export const getMarginAnalysis = (query, { signal } = {}) => request('/analytics
 export const getMasterSkuProfitability = (query, { signal } = {}) => request('/analytics/master-sku-profitability', { query, signal });
 export const getPoDfComparison = (query, { signal } = {}) => request('/analytics/po-df-comparison', { query, signal });
 export const getPoDfAnalytics = (query, { signal } = {}) => request('/analytics/po-df', { query, signal });
+export const getAsinsWithBothPoAndDf = ({ signal } = {}) => request('/analytics/asins-with-both-po-df', { signal });
 export const getCompleteMappedView = (query, { signal } = {}) => request('/mapped/complete-view', { query, signal });
 
 export const listSellerCodes = ({ signal } = {}) => request('/seller-codes', { signal });
 export const listSellersWithCodes = ({ signal } = {}) => request('/sellers', { signal });
+
+// ---------------------------------------------------------------- Margin rules
+
+export const listMarginRules = (query, { signal } = {}) => request('/margins', { query, signal });
+export const getMarginRule = (ruleId, { signal } = {}) => request(`/margins/${id(ruleId)}`, { signal });
+export const saveMarginStage = body => request('/margins/stage', { method: 'POST', body });
+export const submitMarginRule = (ruleId, body = {}) => request(`/margins/${id(ruleId)}/submit`, { method: 'POST', body });
+export const deleteMarginRule = ruleId => request(`/margins/${id(ruleId)}`, { method: 'DELETE' });
+export const downloadMarginTemplate = () => request('/margins/template', { download: true });
+export const bulkImportMarginRules = file => request('/margins/bulk', { method: 'POST', form: fileForm(file) });

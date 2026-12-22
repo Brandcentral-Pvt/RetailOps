@@ -23,46 +23,39 @@ const IMPORT_ANY = ['sale_cost_margin_import', 'po_df_cost_import'];
 router.get('/master-skus', requirePermission('sale_cost_margin_view'), validate('masterSkuList', 'query'), controller.listMasterSkus);
 router.get('/master-skus/brands', requirePermission('sale_cost_margin_view'), controller.getMasterSkuBrands);
 router.get('/master-skus/categories', requirePermission('sale_cost_margin_view'), controller.getMasterSkuCategories);
+router.get('/master-skus/export', requirePermission('sale_cost_margin_export'), validate('masterSkuExport', 'query'), controller.exportMasterSkus);
+router.post('/master-skus/bulk', requirePermission('sale_cost_margin_manage_master_sku'), controller.receiveFile, controller.bulkImportMasterSkus);
 router.get('/master-skus/:id/mapping', requirePermission('sale_cost_margin_view'), validate('idParam', 'params'), controller.getMasterSkuMapping);
 router.get('/master-skus/:id', requirePermission('sale_cost_margin_view'), validate('idParam', 'params'), controller.getMasterSku);
 router.post('/master-skus', requirePermission('sale_cost_margin_manage_master_sku'), validate('masterSkuCreate'), controller.createMasterSku);
 router.put('/master-skus/:id', requirePermission('sale_cost_margin_manage_master_sku'), validate('idParam', 'params'), validate('masterSkuUpdate'), controller.updateMasterSku);
 router.delete('/master-skus/:id', requirePermission('sale_cost_margin_manage_master_sku'), validate('idParam', 'params'), controller.deleteMasterSku);
 
-/* ---------- Master SKU export & bulk import ---------- */
-
-router.get('/master-skus/export',
-  requirePermission('sale_cost_margin_export'),
-  controller.exportMasterSkus
-);
-
-router.post('/master-skus/bulk',
-  requirePermission('sale_cost_margin_manage_master_sku'),
-  controller.receiveFile,
-  controller.bulkImportMasterSkus
-);
-
 /* ---------- Seller codes & sellers (cross-cutting read) ---------- */
 
 router.get('/seller-codes', requireAnyPermission(VIEW_ANY), controller.listSellerCodes);
 router.get('/sellers', requireAnyPermission(VIEW_ANY), controller.listSellersWithCodes);
 
+/* ---------- Margin rules (seller-wise purchase & sale slabs) ---------- */
+
+router.get('/margins/template', requirePermission('sale_cost_margin_view'), controller.downloadMarginTemplate);
+router.post('/margins/bulk', requirePermission('sale_cost_margin_import'), controller.receiveFile, controller.bulkImportMarginRules);
+router.post('/margins/stage', requirePermission('sale_cost_margin_import'), validate('marginStageSave'), controller.saveMarginStage);
+router.get('/margins', requirePermission('sale_cost_margin_view'), validate('marginList', 'query'), controller.listMarginRules);
+router.get('/margins/:id', requirePermission('sale_cost_margin_view'), validate('idParam', 'params'), controller.getMarginRule);
+router.post('/margins/:id/submit', requirePermission('sale_cost_margin_import'), validate('idParam', 'params'), validate('marginSubmit'), controller.submitMarginRule);
+router.delete('/margins/:id', requirePermission('sale_cost_margin_delete'), validate('idParam', 'params'), controller.deleteMarginRule);
+
 /* ---------- Vendor codes: po_df_cost_view / po_df_cost_manage_vendor_codes ---------- */
 
 router.get('/vendor-codes', requirePermission('po_df_cost_view'), validate('vendorCodeList', 'query'), controller.listVendorCodes);
 router.get('/vendor-codes/by-type', requirePermission('po_df_cost_view'), controller.getVendorCodesByType);
+router.get('/vendor-codes/export', requirePermission('po_df_cost_export'), validate('vendorCodeExport', 'query'), controller.exportVendorCodes);
 router.post('/vendor-codes/bulk', requirePermission('po_df_cost_manage_vendor_codes'), controller.receiveFile, controller.bulkImportVendorCodes);
 router.get('/vendor-codes/:id', requirePermission('po_df_cost_view'), validate('idParam', 'params'), controller.getVendorCode);
 router.post('/vendor-codes', requirePermission('po_df_cost_manage_vendor_codes'), validate('vendorCodeCreate'), controller.createVendorCode);
 router.put('/vendor-codes/:id', requirePermission('po_df_cost_manage_vendor_codes'), validate('idParam', 'params'), validate('vendorCodeUpdate'), controller.updateVendorCode);
 router.delete('/vendor-codes/:id', requirePermission('po_df_cost_manage_vendor_codes'), validate('idParam', 'params'), controller.deleteVendorCode);
-
-/* ---------- Vendor code export ---------- */
-
-router.get('/vendor-codes/export',
-  requirePermission('po_df_cost_export'),
-  controller.exportVendorCodes
-);
 
 /* ---------- Sale cost data: sale_cost_margin_view / _import / _export / _delete ---------- */
 

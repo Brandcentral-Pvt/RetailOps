@@ -70,22 +70,39 @@ const masterSkuAttributes = {
   dimensions,
 };
 
+const marginSlab = Joi.object({
+  fromPrice: Joi.number().min(0).max(1e14).required(),
+  toPrice: Joi.number().min(0).max(1e14).required(),
+  metricType: Joi.string().trim().uppercase().valid('RUPEE', 'PERCENT').required(),
+  marginValue: Joi.number().min(0).max(1e14).required(),
+  rupeeValue: Joi.any(),
+  percentValue: Joi.any(),
+});
+
 const schemas = {
   idParam: Joi.object({ id: id.required() }),
   asinParam: Joi.object({ asinCode: Joi.string().trim().uppercase().max(50).required() }),
 
   masterSkuList: Joi.object({ ...listBase, brand: saleCostFilters.brand, category: saleCostFilters.category }),
+  masterSkuExport: Joi.object({ search: listBase.search, brand: saleCostFilters.brand, category: saleCostFilters.category }),
   masterSkuCreate: Joi.object({ masterSku: Joi.string().trim().min(1).max(255).required(), ...masterSkuAttributes }),
   masterSkuUpdate: Joi.object(masterSkuAttributes).min(1),
 
   vendorCodeList: Joi.object({ ...listBase, codeType: codeType.allow(''), isActive: Joi.boolean() }),
+  vendorCodeExport: Joi.object({ search: listBase.search, codeType: codeType.allow(''), isActive: Joi.boolean() }),
   vendorCodeCreate: Joi.object({
     vendorCode: Joi.string().trim().min(1).max(50).required(),
     vendorName: optionalText(255),
+    description: optionalText(4000),
     codeType: codeType.required(),
     sellerId: optionalText(100),
+    warehouseCode: optionalText(255),
   }),
-  vendorCodeUpdate: Joi.object({ vendorName: optionalText(255), isActive: Joi.boolean() }).min(1),
+  vendorCodeUpdate: Joi.object({
+    vendorName: optionalText(255),
+    description: optionalText(4000),
+    isActive: Joi.boolean(),
+  }).min(1),
 
   saleCostList: Joi.object({ ...listBase, ...saleCostFilters }),
   saleCostExport: Joi.object(saleCostFilters),
@@ -125,6 +142,22 @@ const schemas = {
     masterSku: saleCostFilters.masterSku, asinCode: saleCostFilters.asinCode,
     brand: saleCostFilters.brand, category: saleCostFilters.category,
     vendorCode: poDfFilters.vendorCode,
+  }),
+
+  marginList: Joi.object({
+    ...listBase,
+    sellerId: id.allow(''),
+    status: Joi.string().trim().uppercase().valid('DRAFT', 'SUBMITTED').allow(''),
+  }),
+  marginStageSave: Joi.object({
+    id: id.allow('', null),
+    sellerId: id.allow('', null),
+    stage: Joi.string().trim().uppercase().valid('PURCHASE', 'SALE').required(),
+    slabs: Joi.array().items(marginSlab).min(1).max(200).required(),
+  }).or('id', 'sellerId'),
+  marginSubmit: Joi.object({
+    purchaseSlabs: Joi.array().items(marginSlab).min(1).max(200),
+    saleSlabs: Joi.array().items(marginSlab).min(1).max(200),
   }),
 };
 

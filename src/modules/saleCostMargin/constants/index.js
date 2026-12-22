@@ -33,6 +33,7 @@ export const MODULE_PATH = '/sale-cost-margin';
 export const TABS = {
   MASTER_SKU: 'master-sku',
   VENDOR_CODES: 'vendor-codes',
+  MARGINS: 'margins',
   SALE_COST: 'sale-cost',
   PO_DF_COST: 'po-df-cost',
   ANALYTICS: 'analytics',
@@ -41,6 +42,7 @@ export const TABS = {
 export const TABS_CONFIG = [
   { key: TABS.MASTER_SKU, label: 'Master SKU' },
   { key: TABS.VENDOR_CODES, label: 'Vendor Codes' },
+  { key: TABS.MARGINS, label: 'Margins' },
   { key: TABS.SALE_COST, label: 'Marketplace Cost' },
   { key: TABS.PO_DF_COST, label: 'PO/DF Cost' },
   { key: TABS.ANALYTICS, label: 'Analytics' },
@@ -74,4 +76,28 @@ export const VENDOR_CODE_SHEET_COLUMNS = {
 
 export const BATCH_STATUS_COLORS = {
   PREVIEW: 'default', PROCESSING: 'processing', COMPLETED: 'success', PARTIAL: 'warning', FAILED: 'error',
+};
+
+export const MARGIN_STAGES = { PURCHASE: 'PURCHASE', SALE: 'SALE' };
+
+export const MARGIN_METRICS = { RUPEE: 'RUPEE', PERCENT: 'PERCENT' };
+
+export const MARGIN_METRIC_OPTIONS = [
+  { label: '₹ Rupee', value: MARGIN_METRICS.RUPEE },
+  { label: '% Percent', value: MARGIN_METRICS.PERCENT },
+];
+
+export const MARGIN_STATUS_COLORS = {
+  DRAFT: 'gold',
+  SUBMITTED: 'success',
+};
+
+export const MARGIN_STATUS_OPTIONS = [
+  { label: 'Draft', value: 'DRAFT' },
+  { label: 'Submitted', value: 'SUBMITTED' },
+];
+
+export const MARGIN_TEMPLATE_COLUMNS = {
+  required: ['Seller Name', 'Margin Stage (PURCHASE/SALE)', 'From Price', 'To Price', 'Metric (RUPEE/PERCENT)', 'Value'],
+  optional: [],
 };

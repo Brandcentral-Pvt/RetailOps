@@ -191,23 +191,23 @@
 }
 
 /* Ensure scrolling content goes under fixed columns */
-.ant-table-container {
+.pageContainer :global(.ant-table-container) {
   position: relative;
 }
 
-.ant-table-body {
+.pageContainer :global(.ant-table-body) {
   z-index: 1;
 }
 
-.ant-table-header {
+.pageContainer :global(.ant-table-header) {
   z-index: 2;
 }
 
-.ant-table-fixed-left {
+.pageContainer :global(.ant-table-fixed-left) {
   z-index: 3;
 }
 
-.ant-table-fixed-left .ant-table-header {
+.pageContainer :global(.ant-table-fixed-left .ant-table-header) {
   z-index: 4;
 }
 
@@ -218,5 +218,54 @@
 
   .chartRow {
     grid-template-columns: 1fr;
+  }
+}
+
+/* Margin slab editor */
+.slabList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.slabHeaderRow,
+.slabRow {
+  display: grid;
+  grid-template-columns: minmax(110px, 1fr) minmax(110px, 1fr) 150px minmax(110px, 1fr) 36px;
+  gap: 10px;
+  align-items: center;
+}
+
+.slabHeaderRow {
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(0, 0, 0, 0.55);
+  padding: 0 2px;
+}
+
+.slabStageBanner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.slabSummaryChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+@media (max-width: 640px) {
+  .slabHeaderRow {
+    display: none;
+  }
+
+  .slabRow {
+    grid-template-columns: 1fr 1fr;
+    padding: 10px;
+    border: 1px solid #f0f0f0;
+    border-radius: 6px;
   }
 }

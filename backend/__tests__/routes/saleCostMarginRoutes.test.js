@@ -13,8 +13,8 @@ const mockImport = {
 };
 const mockSaleCost = { querySaleCostData: jest.fn(), exportSaleCostData: jest.fn(), updateSaleCost: jest.fn(), getSaleCostById: jest.fn(), getCompleteMappedView: jest.fn() };
 const mockPoDf = { getPoDfForAsin: jest.fn(), getPoDfComparison: jest.fn(), getPoDfCostById: jest.fn() };
-const mockMasterSku = { createMasterSku: jest.fn(), getMasterSkuById: jest.fn() };
-const mockVendor = { listVendorCodes: jest.fn(), getVendorCodesByType: jest.fn(), getVendorCodeById: jest.fn(), bulkImportVendorCodes: jest.fn() };
+const mockMasterSku = { createMasterSku: jest.fn(), getMasterSkuById: jest.fn(), exportMasterSkus: jest.fn() };
+const mockVendor = { listVendorCodes: jest.fn(), getVendorCodesByType: jest.fn(), getVendorCodeById: jest.fn(), bulkImportVendorCodes: jest.fn(), exportVendorCodes: jest.fn() };
 
 jest.mock('../../database/db', () => ({ sql: {}, getPool: async () => ({}), generateId: () => 'test-id' }));
 jest.mock('../../utils/logger', () => ({ error: jest.fn(), warn: jest.fn(), info: jest.fn() }));
@@ -81,6 +81,15 @@ test('static routes are not captured by /:id', async () => {
   expect(mockImport.listUploadBatches.mock.calls[1][0]).toMatchObject({ batchType: 'PO_DF_COST' });
   expect((await request(app).get(`${api}/vendor-codes/by-type`)).status).toBe(200);
   expect(mockSaleCost.getSaleCostById).not.toHaveBeenCalled();
+  expect(mockVendor.getVendorCodeById).not.toHaveBeenCalled();
+
+  mockMasterSku.exportMasterSkus.mockResolvedValue([]);
+  mockVendor.exportVendorCodes.mockResolvedValue([]);
+  expect((await request(app).get(`${api}/master-skus/export?brand=Acme`)).status).toBe(200);
+  expect((await request(app).get(`${api}/vendor-codes/export?codeType=PO`)).status).toBe(200);
+  expect(mockMasterSku.exportMasterSkus).toHaveBeenCalledWith({ brand: 'Acme' }, expect.anything());
+  expect(mockVendor.exportVendorCodes).toHaveBeenCalledWith({ codeType: 'PO' }, expect.anything());
+  expect(mockMasterSku.getMasterSkuById).not.toHaveBeenCalled();
   expect(mockVendor.getVendorCodeById).not.toHaveBeenCalled();
 });
 
