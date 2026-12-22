@@ -31,6 +31,8 @@ jest.mock('../../services/saleCostMarginService', () => mockSaleCost);
 jest.mock('../../services/poDfCostService', () => mockPoDf);
 jest.mock('../../services/masterSkuService', () => mockMasterSku);
 jest.mock('../../services/vendorCodeService', () => mockVendor);
+jest.mock('../../services/taxSlabService', () => ({}));
+jest.mock('../../services/marginRuleService', () => ({}));
 
 const { conflict } = require('../../services/saleCostErrors');
 const app = express();

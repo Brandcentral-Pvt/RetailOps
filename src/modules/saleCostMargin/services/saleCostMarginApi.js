@@ -144,3 +144,11 @@ export const submitMarginRule = (ruleId, body = {}) => request(`/margins/${id(ru
 export const deleteMarginRule = ruleId => request(`/margins/${id(ruleId)}`, { method: 'DELETE' });
 export const downloadMarginTemplate = () => request('/margins/template', { download: true });
 export const bulkImportMarginRules = file => request('/margins/bulk', { method: 'POST', form: fileForm(file) });
+
+// ------------------------------------------------------------------ Tax slabs
+
+export const listTaxSlabs = (query, { signal } = {}) => request('/tax-slabs', { query, signal });
+export const getTaxSlab = (slabId, { signal } = {}) => request(`/tax-slabs/${id(slabId)}`, { signal });
+export const createTaxSlab = body => request('/tax-slabs', { method: 'POST', body });
+export const updateTaxSlab = (slabId, body) => request(`/tax-slabs/${id(slabId)}`, { method: 'PUT', body });
+export const deleteTaxSlab = slabId => request(`/tax-slabs/${id(slabId)}`, { method: 'DELETE' });

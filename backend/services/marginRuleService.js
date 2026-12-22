@@ -718,6 +718,40 @@ async function bulkImportMarginRules(filePath, userId, pool) {
   };
 }
 
+async function getLatestSubmittedRulesBySellerIds(sellerIds, pool) {
+  const uniqueIds = [...new Set((sellerIds || []).filter(Boolean))];
+  if (uniqueIds.length === 0) return new Map();
+
+  const res = await pool.request()
+    .input('json', sql.NVarChar(sql.MAX), JSON.stringify(uniqueIds))
+    .query(`
+      WITH ranked AS (
+        SELECT
+          r.Id AS id, r.SellerId AS sellerId, r.SellerName AS sellerName, r.Status AS status,
+          r.PurchaseSavedAt AS purchaseSavedAt, r.SaleSavedAt AS saleSavedAt, r.SubmittedAt AS submittedAt,
+          r.CreatedAt AS createdAt, r.UpdatedAt AS updatedAt,
+          ROW_NUMBER() OVER (
+            PARTITION BY r.SellerId ORDER BY r.SubmittedAt DESC, r.UpdatedAt DESC, r.Id DESC
+          ) AS rn
+        FROM dbo.SaleCostMarginRules r
+        JOIN OPENJSON(@json) j ON r.SellerId = CAST(j.[value] AS VARCHAR(100)) COLLATE DATABASE_DEFAULT
+        WHERE r.Status = 'SUBMITTED'
+      )
+      SELECT id, sellerId, sellerName, status, purchaseSavedAt, saleSavedAt, submittedAt, createdAt, updatedAt
+      FROM ranked
+      WHERE rn = 1
+    `);
+
+  const rules = res.recordset;
+  if (rules.length === 0) return new Map();
+  const slabsByRule = await fetchSlabsForRules(rules.map(r => r.id), pool);
+  const bySeller = new Map();
+  for (const r of rules) {
+    bySeller.set(r.sellerId, shapeRule(r, slabsByRule.get(r.id) || []));
+  }
+  return bySeller;
+}
+
 module.exports = {
   STAGES,
   METRICS,
@@ -725,6 +759,7 @@ module.exports = {
   TEMPLATE_HEADERS,
   listMarginRules,
   getMarginRuleById,
+  getLatestSubmittedRulesBySellerIds,
   saveMarginStage,
   submitMarginRule,
   deleteMarginRule,

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Alert, Input, Select, Table, Tag } from 'antd';
+import { Alert, Input, Select, Table, Tag, Tooltip } from 'antd';
 import { usePagedList } from '../hooks/usePagedList';
 import { getCompleteMappedView } from '../services/saleCostMarginApi';
 import { formatDate, formatMoney, formatPercent, formatSignedMoney, textOrDash } from './formatters';
@@ -18,26 +18,182 @@ const vendorCost = (codeField, costField, dateField, color) => (_, record) => {
   );
 };
 
+const formatRuleExpr = (channelPrice, metricType, marginValue, baseAmount) => {
+  if (metricType === 'RUPEE') {
+    return `Channel Price ${money(channelPrice)} − ${money(marginValue)} = ${money(baseAmount)}`;
+  }
+  return `Channel Price ${money(channelPrice)} × (100 − ${Number(marginValue)}%) = ${money(baseAmount)}`;
+};
+
+const calcBaseCell = (prefix, label) => (_, record) => {
+  const matched = record[`${prefix}Matched`];
+  const base = record[`${prefix}Base`];
+  if (!matched || base === null || base === undefined) {
+    const tip = record.mappedSellerId
+      ? `No submitted ${label.toLowerCase()} margin slab matched for ${record.mappedSellerName || 'this seller'} at ${money(record.channelPrice)}.`
+      : 'No seller linked via ASIN.';
+    return <Tooltip title={tip}><span className={styles.muted}>-</span></Tooltip>;
+  }
+  const metric = record[`${prefix}MetricType`];
+  const val = record[`${prefix}MarginValue`];
+  const tagText = metric === 'RUPEE' ? `−₹${Number(val)}` : `−${Number(val)}%`;
+  const tip = formatRuleExpr(record.channelPrice, metric, val, base);
+  return (
+    <Tooltip title={tip}>
+      <span className={styles.calcMeta}>
+        <span>{money(base)}</span>
+        <Tag style={{ marginInlineEnd: 0 }}>{tagText}</Tag>
+      </span>
+    </Tooltip>
+  );
+};
+
+const calcGstCell = prefix => (_, record) => {
+  const matched = record[`${prefix}Matched`];
+  if (!matched) return <span className={styles.muted}>-</span>;
+  const applicable = record[`${prefix}TaxApplicable`];
+  const taxPct = record[`${prefix}TaxPct`];
+  const taxAmt = record[`${prefix}TaxAmt`];
+  const base = record[`${prefix}Base`];
+  const slabName = record[`${prefix}TaxSlabName`];
+  const tip = applicable
+    ? `GST slab ${slabName ? `"${slabName}" ` : ''}(${Number(taxPct)}%) on post-margin ${money(base)} = ${money(taxAmt)}`
+    : `No active GST slab matched post-margin ${money(base)} (GST not applicable).`;
+  return (
+    <Tooltip title={tip}>
+      <span className={styles.calcMeta}>
+        <span>{money(taxAmt)}</span>
+        {applicable ? <Tag color="blue" style={{ marginInlineEnd: 0 }}>{Number(taxPct)}%</Tag> : <Tag style={{ marginInlineEnd: 0 }}>No slab</Tag>}
+      </span>
+    </Tooltip>
+  );
+};
+
+const calcTotalCell = prefix => (_, record) => {
+  const total = record[`${prefix}WithTax`];
+  if (total === null || total === undefined) return <span className={styles.muted}>-</span>;
+  const base = record[`${prefix}Base`];
+  const taxAmt = record[`${prefix}TaxAmt`];
+  return (
+    <Tooltip title={`${money(base)} + GST ${money(taxAmt)} = ${money(total)}`}>
+      <span className={styles.calcStrong}>{money(total)}</span>
+    </Tooltip>
+  );
+};
+
+const signedDiffCell = tooltipText => value => {
+  if (value === null || value === undefined) return <span className={styles.muted}>-</span>;
+  const num = Number(value);
+  const cls = num > 0 ? styles.diffPositive : num < 0 ? styles.diffNegative : undefined;
+  return (
+    <Tooltip title={tooltipText}>
+      <span className={cls}>{formatSignedMoney(num)}</span>
+    </Tooltip>
+  );
+};
+
+const purchaseHeader = () => ({ className: styles.calcPurchaseHeader });
+const purchaseCell = () => ({ className: styles.calcPurchaseCell });
+const saleHeader = () => ({ className: styles.calcSaleHeader });
+const saleCell = () => ({ className: styles.calcSaleCell });
+const diffHeader = () => ({ className: styles.calcDiffHeader });
+const diffCell = () => ({ className: styles.calcDiffCell });
+
 const COLUMNS = [
-  { title: 'Master SKU', dataIndex: 'masterSku', sorter: true, width: 190 },
-  { title: 'Product', dataIndex: 'productName', sorter: true, ellipsis: true, width: 240, render: textOrDash },
-  { title: 'Brand', dataIndex: 'brand', sorter: true, width: 130, render: textOrDash },
-  { title: 'ASIN', dataIndex: 'asinCode', sorter: true, width: 130, render: textOrDash },
-  { title: 'Seller', dataIndex: 'sellerName', width: 140, render: textOrDash },
-  { title: 'MRP', dataIndex: 'mrpPrice', align: 'right', width: 110, render: money },
-  { title: 'Channel Price', dataIndex: 'channelPrice', sorter: true, align: 'right', width: 130, render: money },
-  { title: 'Final Purchase Cost', dataIndex: 'finalPurchaseCost', align: 'right', width: 160, render: money },
-  { title: 'Final Sale Cost', dataIndex: 'finalSaleCost', sorter: true, align: 'right', width: 140, render: money },
-  { title: 'Sale Margin', dataIndex: 'saleMarginPct', sorter: true, align: 'right', width: 120, render: formatPercent },
-  { title: 'PO Cost', dataIndex: 'poCostPrice', sorter: true, align: 'right', width: 180, render: vendorCost('poVendorCode', 'poCostPrice', 'poEffectiveDate', CODE_TYPE_COLORS.PO) },
-  { title: 'DF Cost', dataIndex: 'dfCostPrice', sorter: true, align: 'right', width: 180, render: vendorCost('dfVendorCode', 'dfCostPrice', 'dfEffectiveDate', CODE_TYPE_COLORS.DF) },
+  { title: 'Master SKU', dataIndex: 'masterSku', sorter: true, width: 180 },
+  { title: 'Product', dataIndex: 'productName', sorter: true, ellipsis: true, width: 220, render: textOrDash },
+  { title: 'Brand', dataIndex: 'brand', sorter: true, width: 120, render: textOrDash },
+  { title: 'ASIN', dataIndex: 'asinCode', sorter: true, width: 120, render: textOrDash },
   {
-    title: 'DF − PO', dataIndex: 'dfMinusPo', align: 'right', width: 120,
+    title: 'Seller Name', dataIndex: 'mappedSellerName', sorter: true, width: 170,
+    render: (value, record) => {
+      if (!value) return <span className={styles.muted}>-</span>;
+      return (
+        <div className={styles.sellerCell}>
+          <span>{value}</span>
+          {record.mappedMarketplace && <span className={styles.sellerSub}>{record.mappedMarketplace}</span>}
+        </div>
+      );
+    },
+  },
+  { title: 'Sheet Seller', dataIndex: 'sellerName', width: 140, ellipsis: true, render: textOrDash },
+  { title: 'MRP', dataIndex: 'mrpPrice', align: 'right', width: 100, render: money },
+  { title: 'Channel Price', dataIndex: 'channelPrice', sorter: true, align: 'right', width: 120, render: money },
+  { title: 'Final Purchase Cost', dataIndex: 'finalPurchaseCost', align: 'right', width: 140, render: money },
+  { title: 'Final Sale Cost', dataIndex: 'finalSaleCost', sorter: true, align: 'right', width: 130, render: money },
+  { title: 'Sale Margin', dataIndex: 'saleMarginPct', sorter: true, align: 'right', width: 105, render: formatPercent },
+  { title: 'PO Cost', dataIndex: 'poCostPrice', sorter: true, align: 'right', width: 165, render: vendorCost('poVendorCode', 'poCostPrice', 'poEffectiveDate', CODE_TYPE_COLORS.PO) },
+  { title: 'DF Cost', dataIndex: 'dfCostPrice', sorter: true, align: 'right', width: 165, render: vendorCost('dfVendorCode', 'dfCostPrice', 'dfEffectiveDate', CODE_TYPE_COLORS.DF) },
+  {
+    title: 'DF − PO', dataIndex: 'dfMinusPo', align: 'right', width: 115,
     render: value => formatSignedMoney(value),
+  },
+  {
+    title: 'Purchase Margin (Calc)',
+    onHeaderCell: purchaseHeader,
+    children: [
+      {
+        title: 'Calc Purchase', dataIndex: 'calcPurchaseBase', align: 'right', width: 145,
+        onHeaderCell: purchaseHeader, onCell: purchaseCell,
+        render: calcBaseCell('calcPurchase', 'Purchase'),
+      },
+      {
+        title: 'Purchase GST', dataIndex: 'calcPurchaseTaxAmt', align: 'right', width: 145,
+        onHeaderCell: purchaseHeader, onCell: purchaseCell,
+        render: calcGstCell('calcPurchase'),
+      },
+      {
+        title: 'Calc Purchase + Tax', dataIndex: 'calcPurchaseWithTax', align: 'right', width: 145,
+        onHeaderCell: purchaseHeader, onCell: purchaseCell,
+        render: calcTotalCell('calcPurchase'),
+      },
+    ],
+  },
+  {
+    title: 'Sale Margin (Calc)',
+    onHeaderCell: saleHeader,
+    children: [
+      {
+        title: 'Calc Sale', dataIndex: 'calcSaleBase', align: 'right', width: 145,
+        onHeaderCell: saleHeader, onCell: saleCell,
+        render: calcBaseCell('calcSale', 'Sale'),
+      },
+      {
+        title: 'Sale GST', dataIndex: 'calcSaleTaxAmt', align: 'right', width: 145,
+        onHeaderCell: saleHeader, onCell: saleCell,
+        render: calcGstCell('calcSale'),
+      },
+      {
+        title: 'Calc Sale + Tax', dataIndex: 'calcSaleWithTax', align: 'right', width: 145,
+        onHeaderCell: saleHeader, onCell: saleCell,
+        render: calcTotalCell('calcSale'),
+      },
+    ],
+  },
+  {
+    title: 'Calculated Differences',
+    onHeaderCell: diffHeader,
+    children: [
+      {
+        title: 'Calc Sale − Calc Pur', dataIndex: 'calcMarginDiff', align: 'right', width: 140,
+        onHeaderCell: diffHeader, onCell: diffCell,
+        render: signedDiffCell('Calculated Sale + Tax minus Calculated Purchase + Tax'),
+      },
+      {
+        title: 'Calc Pur − Final Pur', dataIndex: 'calcPurchaseVsFinalDiff', align: 'right', width: 140,
+        onHeaderCell: diffHeader, onCell: diffCell,
+        render: signedDiffCell('Calculated Purchase + Tax minus sheet Final Purchase Cost'),
+      },
+      {
+        title: 'Calc Sale − Final Sale', dataIndex: 'calcSaleVsFinalDiff', align: 'right', width: 140,
+        onHeaderCell: diffHeader, onCell: diffCell,
+        render: signedDiffCell('Calculated Sale + Tax minus sheet Final Sale Cost'),
+      },
+    ],
   },
 ];
 
-/** Master SKU + current sale cost + current PO and DF cost of the same ASIN, in one grid. */
+/** Master SKU + current sale cost + current PO and DF cost + live margin/GST calculations in one grid. */
 export function CompleteMappedView({ brands = [], categories = [] }) {
   const list = usePagedList(getCompleteMappedView);
 
@@ -45,20 +201,27 @@ export function CompleteMappedView({ brands = [], categories = [] }) {
     <div className={styles.pageContainer}>
       {list.error && <Alert type="error" showIcon title="Could not load the mapped view" description={list.error} />}
       <div className={styles.filterRow}>
-        <Input.Search allowClear placeholder="Search Master SKU, product, ASIN" className={styles.search} onSearch={value => list.setFilters({ search: value.trim() })} />
+        <Input.Search allowClear placeholder="Search Master SKU, product, ASIN, seller" className={styles.search} onSearch={value => list.setFilters({ search: value.trim() })} />
         <Select allowClear showSearch placeholder="Brand" className={styles.select} options={toOptions(brands)} value={list.filters.brand} onChange={brand => list.setFilters({ brand })} />
         <Select allowClear showSearch placeholder="Category" className={styles.select} options={toOptions(categories)} value={list.filters.category} onChange={category => list.setFilters({ category })} />
         <Input.Search allowClear placeholder="Vendor code" className={styles.select} onSearch={value => list.setFilters({ vendorCode: value.trim() })} />
       </div>
+      <div className={styles.calcLegend}>
+        <span className={`${styles.legendSwatch} ${styles.legendPurchase}`}>Purchase Margin (Calc)</span>
+        <span className={`${styles.legendSwatch} ${styles.legendSale}`}>Sale Margin (Calc)</span>
+        <span className={`${styles.legendSwatch} ${styles.legendDiff}`}>Differences</span>
+        <span>Computed live from Channel Price, submitted seller margin slabs, and active post-margin GST slabs (added on top).</span>
+      </div>
       <Table
         tableLayout="fixed"
         size="small"
+        bordered
         rowKey={record => `${record.masterSkuId}:${record.asinCode || 'no-asin'}:${record.saleCostId || 'none'}`}
         columns={COLUMNS}
         dataSource={list.items}
         loading={list.loading}
         onChange={list.onTableChange}
-        scroll={{ x: 1970 }}
+        scroll={{ x: 3280 }}
         pagination={{ current: list.page, pageSize: list.pageSize, total: list.total, showSizeChanger: true, pageSizeOptions: PAGE_SIZE_OPTIONS, showTotal: total => `${total} rows` }}
       />
     </div>

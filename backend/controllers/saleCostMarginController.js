@@ -17,6 +17,7 @@ const saleCostMarginService = require('../services/saleCostMarginService');
 const poDfCostService = require('../services/poDfCostService');
 const saleCostImportService = require('../services/saleCostImportService');
 const marginRuleService = require('../services/marginRuleService');
+const taxSlabService = require('../services/taxSlabService');
 
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -450,4 +451,31 @@ exports.bulkImportMarginRules = handle('bulkImportMarginRules', async (req, res,
   const result = await marginRuleService.bulkImportMarginRules(req.file.path, req.userId, pool);
   cleanupTempFile(req.file.path);
   res.json({ success: true, ...result });
+});
+
+/* --------------------------------------------------------------- tax slabs */
+
+exports.listTaxSlabs = handle('listTaxSlabs', async (req, res, pool) => {
+  res.json({ success: true, ...(await taxSlabService.listTaxSlabs(query(req), pool)) });
+});
+
+exports.getTaxSlab = handle('getTaxSlab', async (req, res, pool) => {
+  const slab = await taxSlabService.getTaxSlabById(req.params.id, pool);
+  if (!slab) throw notFound('Tax slab not found');
+  res.json({ success: true, data: slab });
+});
+
+exports.createTaxSlab = handle('createTaxSlab', async (req, res, pool) => {
+  const slab = await taxSlabService.createTaxSlab(req.body, req.userId, pool);
+  res.status(201).json({ success: true, data: slab });
+});
+
+exports.updateTaxSlab = handle('updateTaxSlab', async (req, res, pool) => {
+  const slab = await taxSlabService.updateTaxSlab(req.params.id, req.body, req.userId, pool);
+  res.json({ success: true, data: slab });
+});
+
+exports.deleteTaxSlab = handle('deleteTaxSlab', async (req, res, pool) => {
+  await taxSlabService.deleteTaxSlab(req.params.id, req.userId, pool);
+  res.json({ success: true });
 });

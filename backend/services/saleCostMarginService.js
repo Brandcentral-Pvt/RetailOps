@@ -2,6 +2,9 @@
 
 const { sql } = require('../database/db');
 const { notFound, containsPattern, paging, pageInfo, orderBy } = require('./saleCostErrors');
+const marginRuleService = require('./marginRuleService');
+const taxSlabService = require('./taxSlabService');
+const { calculateRowMargins } = require('./saleCostFormula');
 
 /**
  * Sale Cost Margin query service: sale cost grid, margin analytics and the
@@ -261,14 +264,15 @@ async function exportSaleCostData(filters = {}, pool) {
 
 const MAPPED_SORT = {
   masterSku: 'ms.MasterSku', productName: 'ms.ProductName', brand: 'ms.Brand', category: 'ms.Category',
-  asinCode: 'sc.AsinCode', channelPrice: 'sc.ChannelPrice', finalSaleCost: 'sc.FinalSaleCost',
-  saleMarginPct: 'sc.SaleMarginPct', poCostPrice: 'po.CostPrice', dfCostPrice: 'df.CostPrice',
+  asinCode: 'sc.AsinCode', mappedSellerName: 'mappedSeller.sellerName', channelPrice: 'sc.ChannelPrice',
+  finalSaleCost: 'sc.FinalSaleCost', saleMarginPct: 'sc.SaleMarginPct', poCostPrice: 'po.CostPrice', dfCostPrice: 'df.CostPrice',
 };
 
 /**
- * Unified view: every Master SKU with its current sale cost row(s) and the
- * current PO and DF cost of the same ASIN. Master SKUs without sale cost data
- * are included (with empty cost columns) so gaps are visible.
+ * Unified view: every Master SKU with its current sale cost row(s), the
+ * current PO and DF cost of the same ASIN, ASIN-mapped seller, and live
+ * calculated Purchase/Sale Margin + GST columns (Option A: GST added on top
+ * of the post-margin amount). Master SKUs without sale cost data stay visible.
  */
 async function getCompleteMappedView(filters = {}, pool) {
   const pg = paging(filters, { defaultLimit: 100 });
@@ -277,7 +281,7 @@ async function getCompleteMappedView(filters = {}, pool) {
   const add = (clause, name, type, value) => { where.push(clause); inputs.push([name, type, value]); };
 
   if (filters.search) {
-    add(`(ms.MasterSku LIKE @search ESCAPE '\\' OR ms.ProductName LIKE @search ESCAPE '\\' OR sc.AsinCode LIKE @search ESCAPE '\\')`,
+    add(`(ms.MasterSku LIKE @search ESCAPE '\\' OR ms.ProductName LIKE @search ESCAPE '\\' OR sc.AsinCode LIKE @search ESCAPE '\\' OR mappedSeller.sellerName LIKE @search ESCAPE '\\')`,
       'search', sql.NVarChar(300), containsPattern(filters.search));
   }
   if (filters.masterSku) add(`ms.MasterSku LIKE @masterSku ESCAPE '\\'`, 'masterSku', sql.NVarChar(300), containsPattern(filters.masterSku));
@@ -293,6 +297,15 @@ async function getCompleteMappedView(filters = {}, pool) {
   const from = `
     FROM dbo.MasterSkus ms
     LEFT JOIN ${SALE_COST_SOURCE} sc ON sc.MasterSkuId = ms.Id AND sc.rn = 1
+    OUTER APPLY (
+      SELECT TOP 1 s.Id AS sellerId, s.Name AS sellerName, a.Marketplace AS marketplace
+      FROM dbo.Asins a
+      JOIN dbo.Sellers s ON s.Id = a.SellerId
+      WHERE a.AsinCode = sc.AsinCode
+      ORDER BY CASE WHEN LOWER(a.Marketplace) = 'amazon.in' THEN 0 ELSE 1 END,
+               s.IsActive DESC,
+               a.Id
+    ) mappedSeller
     LEFT JOIN ${PO_DF_LATEST_PER_ASIN} po ON po.AsinCode = sc.AsinCode AND po.CodeType = 'PO' AND po.rn = 1
     LEFT JOIN ${PO_DF_LATEST_PER_ASIN} df ON df.AsinCode = sc.AsinCode AND df.CodeType = 'DF' AND df.rn = 1`;
 
@@ -305,6 +318,7 @@ async function getCompleteMappedView(filters = {}, pool) {
         ms.Id AS masterSkuId, ms.MasterSku AS masterSku, ms.ProductName AS productName,
         ms.Brand AS brand, ms.Category AS category, ms.Type AS type,
         sc.Id AS saleCostId, sc.AsinCode AS asinCode, sc.SellerName AS sellerName, sc.SellerSku AS sellerSku,
+        mappedSeller.sellerId AS mappedSellerId, mappedSeller.sellerName AS mappedSellerName, mappedSeller.marketplace AS mappedMarketplace,
         sc.MrpPrice AS mrpPrice, sc.ChannelPrice AS channelPrice,
         sc.FinalPurchaseCost AS finalPurchaseCost, sc.FinalSaleCost AS finalSaleCost,
         sc.PurchaseMarginPct AS purchaseMarginPct, sc.SaleMarginPct AS saleMarginPct,
@@ -318,7 +332,26 @@ async function getCompleteMappedView(filters = {}, pool) {
       ORDER BY ${orderBy(filters.sortBy, filters.sortOrder || 'asc', MAPPED_SORT, 'masterSku')}, ms.Id, sc.AsinCode
       OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY
     `);
-  return { data: data.recordset, pagination: pageInfo(pg, count.recordset[0].total) };
+
+  const rows = data.recordset;
+  const sellerIds = [...new Set(rows.map(r => r.mappedSellerId).filter(Boolean))];
+  const [rulesBySeller, taxSlabs] = await Promise.all([
+    sellerIds.length > 0 ? marginRuleService.getLatestSubmittedRulesBySellerIds(sellerIds, pool) : Promise.resolve(new Map()),
+    rows.length > 0 ? taxSlabService.listActiveTaxSlabs(pool) : Promise.resolve([]),
+  ]);
+
+  const enriched = rows.map(row => ({
+    ...row,
+    ...calculateRowMargins({
+      channelPrice: row.channelPrice,
+      finalPurchaseCost: row.finalPurchaseCost,
+      finalSaleCost: row.finalSaleCost,
+      marginRule: row.mappedSellerId ? rulesBySeller.get(row.mappedSellerId) : null,
+      taxSlabs,
+    }),
+  }));
+
+  return { data: enriched, pagination: pageInfo(pg, count.recordset[0].total) };
 }
 
 /** Current sale cost rows of one Master SKU with the PO/DF cost of each ASIN. */

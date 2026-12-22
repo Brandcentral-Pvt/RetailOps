@@ -46,6 +46,14 @@ router.get('/margins/:id', requirePermission('sale_cost_margin_view'), validate(
 router.post('/margins/:id/submit', requirePermission('sale_cost_margin_import'), validate('idParam', 'params'), validate('marginSubmit'), controller.submitMarginRule);
 router.delete('/margins/:id', requirePermission('sale_cost_margin_delete'), validate('idParam', 'params'), controller.deleteMarginRule);
 
+/* ---------- GST Tax Configuration slabs ---------- */
+
+router.get('/tax-slabs', requirePermission('sale_cost_margin_view'), validate('taxSlabList', 'query'), controller.listTaxSlabs);
+router.get('/tax-slabs/:id', requirePermission('sale_cost_margin_view'), validate('idParam', 'params'), controller.getTaxSlab);
+router.post('/tax-slabs', requirePermission('sale_cost_margin_import'), validate('taxSlabCreate'), controller.createTaxSlab);
+router.put('/tax-slabs/:id', requirePermission('sale_cost_margin_import'), validate('idParam', 'params'), validate('taxSlabUpdate'), controller.updateTaxSlab);
+router.delete('/tax-slabs/:id', requirePermission('sale_cost_margin_delete'), validate('idParam', 'params'), controller.deleteTaxSlab);
+
 /* ---------- Vendor codes: po_df_cost_view / po_df_cost_manage_vendor_codes ---------- */
 
 router.get('/vendor-codes', requirePermission('po_df_cost_view'), validate('vendorCodeList', 'query'), controller.listVendorCodes);
