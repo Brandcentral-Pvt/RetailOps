@@ -100,96 +100,30 @@ const diffHeader = () => ({ className: styles.calcDiffHeader });
 const diffCell = () => ({ className: styles.calcDiffCell });
 
 const COLUMNS = [
-  { title: 'Master SKU', dataIndex: 'masterSku', sorter: true, width: 180 },
-  { title: 'Product', dataIndex: 'productName', sorter: true, ellipsis: true, width: 220, render: textOrDash },
-  { title: 'Brand', dataIndex: 'brand', sorter: true, width: 120, render: textOrDash },
-  { title: 'ASIN', dataIndex: 'asinCode', sorter: true, width: 120, render: textOrDash },
-  {
-    title: 'Seller Name', dataIndex: 'mappedSellerName', sorter: true, width: 170,
-    render: (value, record) => {
-      if (!value) return <span className={styles.muted}>-</span>;
-      return (
-        <div className={styles.sellerCell}>
-          <span>{value}</span>
-          {record.mappedMarketplace && <span className={styles.sellerSub}>{record.mappedMarketplace}</span>}
-        </div>
-      );
-    },
-  },
-  { title: 'Sheet Seller', dataIndex: 'sellerName', width: 140, ellipsis: true, render: textOrDash },
-  { title: 'MRP', dataIndex: 'mrpPrice', align: 'right', width: 100, render: money },
-  { title: 'Channel Price', dataIndex: 'channelPrice', sorter: true, align: 'right', width: 120, render: money },
-  { title: 'Final Purchase Cost', dataIndex: 'finalPurchaseCost', align: 'right', width: 140, render: money },
-  { title: 'Final Sale Cost', dataIndex: 'finalSaleCost', sorter: true, align: 'right', width: 130, render: money },
-  { title: 'Sale Margin', dataIndex: 'saleMarginPct', sorter: true, align: 'right', width: 105, render: formatPercent },
-  { title: 'PO Cost', dataIndex: 'poCostPrice', sorter: true, align: 'right', width: 165, render: vendorCost('poVendorCode', 'poCostPrice', 'poEffectiveDate', CODE_TYPE_COLORS.PO) },
-  { title: 'DF Cost', dataIndex: 'dfCostPrice', sorter: true, align: 'right', width: 165, render: vendorCost('dfVendorCode', 'dfCostPrice', 'dfEffectiveDate', CODE_TYPE_COLORS.DF) },
+  { title: 'Master SKU', dataIndex: 'masterSku', sorter: true, width: 190 },
+  { title: 'Product', dataIndex: 'productName', sorter: true, ellipsis: true, width: 240, render: textOrDash },
+  { title: 'Brand', dataIndex: 'brand', sorter: true, width: 130, render: textOrDash },
+  { title: 'ASIN', dataIndex: 'asinCode', sorter: true, width: 130, render: textOrDash },
+  { title: 'Seller', dataIndex: 'sellerName', width: 140, render: textOrDash },
+  { title: 'MRP', dataIndex: 'mrpPrice', align: 'right', width: 110, render: money },
+  { title: 'Channel Price', dataIndex: 'channelPrice', sorter: true, align: 'right', width: 130, render: money },
+  { title: 'Final Purchase Cost', dataIndex: 'finalPurchaseCost', align: 'right', width: 160, render: money },
+  { title: 'Sale Cost', dataIndex: 'saleCost', align: 'right', width: 120, render: money },
+  { title: 'Final Sale Cost', dataIndex: 'finalSaleCost', sorter: true, align: 'right', width: 140, render: money },
+  { title: 'Sale Margin', dataIndex: 'saleMarginPct', sorter: true, align: 'right', width: 120, render: formatPercent },
+  { title: 'PO Cost', dataIndex: 'poCostPrice', sorter: true, align: 'right', width: 180, render: vendorCost('poVendorCode', 'poCostPrice', 'poEffectiveDate', CODE_TYPE_COLORS.PO) },
+  { title: 'DF Cost', dataIndex: 'dfCostPrice', sorter: true, align: 'right', width: 180, render: vendorCost('dfVendorCode', 'dfCostPrice', 'dfEffectiveDate', CODE_TYPE_COLORS.DF) },
   {
     title: 'DF − PO', dataIndex: 'dfMinusPo', align: 'right', width: 115,
     render: value => formatSignedMoney(value),
   },
   {
-    title: 'Purchase Margin (Calc)',
-    onHeaderCell: purchaseHeader,
-    children: [
-      {
-        title: 'Calc Purchase', dataIndex: 'calcPurchaseBase', align: 'right', width: 145,
-        onHeaderCell: purchaseHeader, onCell: purchaseCell,
-        render: calcBaseCell('calcPurchase', 'Purchase'),
-      },
-      {
-        title: 'Purchase GST', dataIndex: 'calcPurchaseTaxAmt', align: 'right', width: 145,
-        onHeaderCell: purchaseHeader, onCell: purchaseCell,
-        render: calcGstCell('calcPurchase'),
-      },
-      {
-        title: 'Calc Purchase + Tax', dataIndex: 'calcPurchaseWithTax', align: 'right', width: 145,
-        onHeaderCell: purchaseHeader, onCell: purchaseCell,
-        render: calcTotalCell('calcPurchase'),
-      },
-    ],
+    title: 'Sale Cost − PO', dataIndex: 'saleCostMinusPo', sorter: true, align: 'right', width: 150,
+    render: value => formatSignedMoney(value),
   },
   {
-    title: 'Sale Margin (Calc)',
-    onHeaderCell: saleHeader,
-    children: [
-      {
-        title: 'Calc Sale', dataIndex: 'calcSaleBase', align: 'right', width: 145,
-        onHeaderCell: saleHeader, onCell: saleCell,
-        render: calcBaseCell('calcSale', 'Sale'),
-      },
-      {
-        title: 'Sale GST', dataIndex: 'calcSaleTaxAmt', align: 'right', width: 145,
-        onHeaderCell: saleHeader, onCell: saleCell,
-        render: calcGstCell('calcSale'),
-      },
-      {
-        title: 'Calc Sale + Tax', dataIndex: 'calcSaleWithTax', align: 'right', width: 145,
-        onHeaderCell: saleHeader, onCell: saleCell,
-        render: calcTotalCell('calcSale'),
-      },
-    ],
-  },
-  {
-    title: 'Calculated Differences',
-    onHeaderCell: diffHeader,
-    children: [
-      {
-        title: 'Calc Sale − Calc Pur', dataIndex: 'calcMarginDiff', align: 'right', width: 140,
-        onHeaderCell: diffHeader, onCell: diffCell,
-        render: signedDiffCell('Calculated Sale + Tax minus Calculated Purchase + Tax'),
-      },
-      {
-        title: 'Calc Pur − Final Pur', dataIndex: 'calcPurchaseVsFinalDiff', align: 'right', width: 140,
-        onHeaderCell: diffHeader, onCell: diffCell,
-        render: signedDiffCell('Calculated Purchase + Tax minus sheet Final Purchase Cost'),
-      },
-      {
-        title: 'Calc Sale − Final Sale', dataIndex: 'calcSaleVsFinalDiff', align: 'right', width: 140,
-        onHeaderCell: diffHeader, onCell: diffCell,
-        render: signedDiffCell('Calculated Sale + Tax minus sheet Final Sale Cost'),
-      },
-    ],
+    title: 'Sale Cost − DF', dataIndex: 'saleCostMinusDf', sorter: true, align: 'right', width: 150,
+    render: value => formatSignedMoney(value),
   },
 ];
 
