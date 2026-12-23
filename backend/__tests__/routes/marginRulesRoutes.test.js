@@ -26,6 +26,7 @@ jest.mock('../../middleware/auth', () => {
   };
 });
 jest.mock('../../services/marginRuleService', () => mockMargins);
+jest.mock('../../services/taxSlabService', () => ({}));
 jest.mock('../../services/saleCostImportService', () => ({ BATCH_TYPES: { SALE_COST: 'SALE_COST', PO_DF_COST: 'PO_DF_COST' } }));
 jest.mock('../../services/saleCostMarginService', () => ({}));
 jest.mock('../../services/poDfCostService', () => ({}));

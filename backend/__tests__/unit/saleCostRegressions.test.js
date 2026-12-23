@@ -37,6 +37,8 @@ describe('saleCostMargin regression fixes', () => {
     expect(pool.queries[0].sqlText).not.toMatch(/undefined|allAsins|LIKE '%,'/);
     expect(pool.queries[1].sqlText).not.toMatch(/undefined|allAsins|LIKE '%,'/);
     expect(pool.queries[1].sqlText).toMatch(/po\.VendorCode = @vendorCode OR df\.VendorCode = @vendorCode/);
+    expect(pool.queries[1].sqlText).toMatch(/OUTER APPLY/);
+    expect(pool.queries[1].sqlText).toMatch(/mappedSeller\.sellerName AS mappedSellerName/);
   });
 
   test('validateVendorCode rejects inactive vendor codes', async () => {
@@ -56,5 +58,58 @@ describe('saleCostMargin regression fixes', () => {
     expect(row.id).toBe('p1');
     expect(pool.queries[0].sqlText).not.toMatch(/ROW_NUMBER\(\)/i);
     expect(pool.queries[0].sqlText).toMatch(/WHERE p\.Id = @id/);
+  });
+
+  test('getCompleteMappedView enriches rows with live margin rules and active GST slabs', async () => {
+    const pool = makePool(async sqlText => {
+      if (sqlText.includes('COUNT(*) AS total')) return { recordset: [{ total: 1 }] };
+      if (sqlText.includes('mappedSeller.sellerName AS mappedSellerName')) {
+        return {
+          recordset: [{
+            masterSkuId: 'm1', masterSku: 'SKU-1', asinCode: 'B0H2FBBBJV',
+            mappedSellerId: 's1', mappedSellerName: '101-BHARVITA', mappedMarketplace: 'amazon.in',
+            channelPrice: 1109, finalPurchaseCost: 700, finalSaleCost: 809.57,
+          }],
+        };
+      }
+      if (sqlText.includes('FROM dbo.SaleCostMarginRules')) {
+        return {
+          recordset: [{
+            id: 'r1', sellerId: 's1', status: 'SUBMITTED',
+          }],
+        };
+      }
+      if (sqlText.includes('FROM dbo.SaleCostMarginSlabs')) {
+        return {
+          recordset: [
+            { id: 'ps1', marginRuleId: 'r1', marginStage: 'PURCHASE', sortOrder: 0, fromPrice: 0, toPrice: 2000, metricType: 'RUPEE', marginValue: 409 },
+            { id: 'ss1', marginRuleId: 'r1', marginStage: 'SALE', sortOrder: 0, fromPrice: 0, toPrice: 2000, metricType: 'PERCENT', marginValue: 27 },
+          ],
+        };
+      }
+      if (sqlText.includes('FROM dbo.SaleCostTaxSlabs')) {
+        return {
+          recordset: [{ id: 't1', name: 'GST 5%', fromPrice: 0, toPrice: 1000, taxPct: 5, isActive: true }],
+        };
+      }
+      return { recordset: [] };
+    });
+
+    const result = await saleCostMarginService.getCompleteMappedView({ page: 1, limit: 25 }, pool);
+    expect(result.data).toHaveLength(1);
+    expect(result.data[0]).toMatchObject({
+      mappedSellerName: '101-BHARVITA',
+      calcPurchaseBase: 700,
+      calcPurchaseTaxPct: 5,
+      calcPurchaseTaxAmt: 35,
+      calcPurchaseWithTax: 735,
+      calcSaleBase: 809.57,
+      calcSaleTaxPct: 5,
+      calcSaleTaxAmt: 40.48,
+      calcSaleWithTax: 850.05,
+      calcMarginDiff: 115.05,
+      calcPurchaseVsFinalDiff: 35,
+      calcSaleVsFinalDiff: 40.48,
+    });
   });
 });

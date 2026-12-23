@@ -159,6 +159,27 @@ const schemas = {
     purchaseSlabs: Joi.array().items(marginSlab).min(1).max(200),
     saleSlabs: Joi.array().items(marginSlab).min(1).max(200),
   }),
+
+  taxSlabList: Joi.object({
+    ...listBase,
+    isActive: Joi.boolean(),
+  }),
+  taxSlabCreate: Joi.object({
+    name: optionalText(120),
+    fromPrice: Joi.number().min(0).max(1e14).required(),
+    toPrice: Joi.number().min(0).max(1e14).required(),
+    taxPct: Joi.number().min(0).max(100).required(),
+    isActive: Joi.boolean().default(true),
+    notes: optionalText(4000),
+  }),
+  taxSlabUpdate: Joi.object({
+    name: optionalText(120),
+    fromPrice: Joi.number().min(0).max(1e14),
+    toPrice: Joi.number().min(0).max(1e14),
+    taxPct: Joi.number().min(0).max(100),
+    isActive: Joi.boolean(),
+    notes: optionalText(4000),
+  }).min(1),
 };
 
 /** Drop empty-string filters so "no filter" and "" mean the same thing downstream. */

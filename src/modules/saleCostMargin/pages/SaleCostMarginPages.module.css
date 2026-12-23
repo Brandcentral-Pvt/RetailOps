@@ -269,3 +269,116 @@
     border-radius: 6px;
   }
 }
+
+/* Complete Mapped View: live-calculated margin, GST, and difference columns */
+.calcLegend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: rgba(0, 0, 0, 0.65);
+}
+
+.legendSwatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-weight: 500;
+}
+
+.legendPurchase {
+  background: #ccfbf1;
+  color: #115e59;
+  border: 1px solid #99f6e4;
+}
+
+.legendSale {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fde68a;
+}
+
+.legendDiff {
+  background: #e0e7ff;
+  color: #3730a3;
+  border: 1px solid #c7d2fe;
+}
+
+.pageContainer :global(.ant-table-thead > tr > th).calcPurchaseHeader {
+  background: #ccfbf1 !important;
+  color: #115e59 !important;
+  border-bottom: 1px solid #5eead4 !important;
+}
+
+.pageContainer :global(.ant-table-tbody > tr > td).calcPurchaseCell {
+  background: #f0fdfa !important;
+}
+
+.pageContainer :global(.ant-table-tbody > tr:hover > td).calcPurchaseCell {
+  background: #e0f7f3 !important;
+}
+
+.pageContainer :global(.ant-table-thead > tr > th).calcSaleHeader {
+  background: #fef3c7 !important;
+  color: #92400e !important;
+  border-bottom: 1px solid #fcd34d !important;
+}
+
+.pageContainer :global(.ant-table-tbody > tr > td).calcSaleCell {
+  background: #fffbeb !important;
+}
+
+.pageContainer :global(.ant-table-tbody > tr:hover > td).calcSaleCell {
+  background: #fef6d8 !important;
+}
+
+.pageContainer :global(.ant-table-thead > tr > th).calcDiffHeader {
+  background: #e0e7ff !important;
+  color: #3730a3 !important;
+  border-bottom: 1px solid #a5b4fc !important;
+}
+
+.pageContainer :global(.ant-table-tbody > tr > td).calcDiffCell {
+  background: #eef2ff !important;
+}
+
+.pageContainer :global(.ant-table-tbody > tr:hover > td).calcDiffCell {
+  background: #e4e9ff !important;
+}
+
+.calcStrong {
+  font-weight: 600;
+}
+
+.calcMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  justify-content: flex-end;
+  white-space: nowrap;
+}
+
+.diffPositive {
+  color: #047857;
+  font-weight: 600;
+}
+
+.diffNegative {
+  color: #b91c1c;
+  font-weight: 600;
+}
+
+.sellerCell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sellerSub {
+  font-size: 11px;
+  color: rgba(0, 0, 0, 0.45);
+}
