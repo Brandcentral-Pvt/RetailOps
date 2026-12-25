@@ -3,27 +3,19 @@ const router = express.Router();
 const webhookController = require('../controllers/webhookController');
 const { authenticate, requirePermission } = require('../middleware/auth');
 
-// All routes require authentication; admin-level for write operations
+router.use(authenticate);
+router.use(requirePermission('rules_manage'));
+router.use((_req, res, next) => {
+  res.set('Cache-Control', 'private, no-store');
+  next();
+});
 
-// GET /api/webhooks/events — list all event types (must come before /:id)
-router.get('/events', authenticate, requirePermission('dashboard_view'), webhookController.getEventTypes);
-
-// GET /api/webhooks/logs — delivery logs
-router.get('/logs', authenticate, requirePermission('dashboard_view'), webhookController.getWebhookLogs);
-
-// GET /api/webhooks — list all webhooks
-router.get('/', authenticate, requirePermission('dashboard_view'), webhookController.getWebhooks);
-
-// POST /api/webhooks — create new webhook
-router.post('/', authenticate, requirePermission('rules_manage'), webhookController.createWebhook);
-
-// POST /api/webhooks/:id/test — send test event
-router.post('/:id/test', authenticate, requirePermission('rules_manage'), webhookController.testWebhookById);
-
-// PUT /api/webhooks/:id — update webhook
-router.put('/:id', authenticate, requirePermission('rules_manage'), webhookController.updateWebhook);
-
-// DELETE /api/webhooks/:id — delete webhook
-router.delete('/:id', authenticate, requirePermission('rules_manage'), webhookController.deleteWebhook);
+router.get('/events', webhookController.getEventTypes);
+router.get('/logs', webhookController.getWebhookLogs);
+router.get('/', webhookController.getWebhooks);
+router.post('/', webhookController.createWebhook);
+router.post('/:id/test', webhookController.testWebhookById);
+router.put('/:id', webhookController.updateWebhook);
+router.delete('/:id', webhookController.deleteWebhook);
 
 module.exports = router;

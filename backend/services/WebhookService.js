@@ -6,9 +6,10 @@
  * Non-blocking — errors never crash the caller.
  */
 
+const dns = require('node:dns').promises;
+const net = require('node:net');
 const { sql, getPool, generateId } = require('../database/db');
 
-// Event label map for human-readable email subjects
 const EVENT_LABELS = {
   'task.created': 'Task Created',
   'task.assigned': 'Task Assigned',
@@ -34,47 +35,99 @@ const EVENT_LABELS = {
   'okr.objective_completed': 'Objective Completed 🏆',
 };
 
+function isPrivateIp(address) {
+  const family = net.isIP(address);
+  if (family === 4) {
+    const [a, b] = address.split('.').map(Number);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true; // link-local / cloud metadata
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    if (a >= 224) return true; // multicast / reserved
+    return false;
+  }
+  if (family === 6) {
+    const lower = address.toLowerCase();
+    if (lower === '::' || lower === '::1') return true;
+    if (lower.startsWith('fc') || lower.startsWith('fd')) return true; // ULA
+    if (lower.startsWith('fe8') || lower.startsWith('fe9') || lower.startsWith('fea') || lower.startsWith('feb')) return true; // link-local
+    if (lower.startsWith('ff')) return true; // multicast
+    if (lower.startsWith('::ffff:')) return isPrivateIp(lower.slice(7));
+    return false;
+  }
+  return true;
+}
+
 /**
- * Fire a webhook event to all subscribed Pabbly URLs.
- * @param {string} event  - e.g. 'task.assigned'
- * @param {object} data   - event-specific payload
+ * Validate an outbound webhook URL against SSRF risks.
+ * Requires HTTPS (unless ALLOW_HTTP_WEBHOOKS=true), rejects localhost/private/metadata IPs
+ * including after DNS resolution.
  */
+async function assertSafeWebhookUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl || '').trim());
+  } catch {
+    throw new Error('Invalid webhook URL');
+  }
+
+  const allowHttp = process.env.ALLOW_HTTP_WEBHOOKS === 'true';
+  if (parsed.protocol !== 'https:' && !(allowHttp && parsed.protocol === 'http:')) {
+    throw new Error('Webhook URL must use HTTPS');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Webhook URL must not contain embedded credentials');
+  }
+
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+    throw new Error('Webhook URL host is not allowed');
+  }
+
+  if (net.isIP(host)) {
+    if (isPrivateIp(host)) throw new Error('Webhook URL cannot target a private or loopback IP');
+    return parsed.toString();
+  }
+
+  const records = await dns.lookup(host, { all: true });
+  if (!records || records.length === 0) {
+    throw new Error('Webhook URL host could not be resolved');
+  }
+  for (const rec of records) {
+    if (isPrivateIp(rec.address)) {
+      throw new Error('Webhook URL resolves to a disallowed private or loopback IP');
+    }
+  }
+  return parsed.toString();
+}
+
+function safeHost(rawUrl) {
+  try { return new URL(rawUrl).host; } catch { return 'invalid-url'; }
+}
+
 async function fire(event, data = {}) {
-  // Run completely async — never block the caller
   setImmediate(async () => {
     try {
       const pool = await getPool();
-
-      // Fetch all active webhooks that subscribe to this event
-      const result = await pool.request()
-        .query(`SELECT * FROM Webhooks WHERE IsActive = 1`);
-
+      const result = await pool.request().query('SELECT * FROM Webhooks WHERE IsActive = 1');
       const webhooks = result.recordset;
       if (!webhooks || webhooks.length === 0) return;
 
       const payload = buildPayload(event, data);
-
       for (const webhook of webhooks) {
-        // Check if this webhook subscribes to this event
         let events = [];
         try { events = JSON.parse(webhook.Events || '[]'); } catch (_) { }
-
         const subscribesAll = events.includes('*') || events.length === 0;
-        const subscribes = subscribesAll || events.includes(event);
-        if (!subscribes) continue;
-
+        if (!subscribesAll && !events.includes(event)) continue;
         await deliverWithRetry(pool, webhook, payload, event);
       }
     } catch (err) {
-      // Silent — webhook errors must never crash the API
       console.error('[WebhookService] fire() error:', err.message);
     }
   });
 }
 
-/**
- * Build the standard Pabbly-compatible payload
- */
 function buildPayload(event, data) {
   return {
     event,
@@ -86,22 +139,22 @@ function buildPayload(event, data) {
   };
 }
 
-/**
- * Deliver payload to one webhook URL, retry up to 3 times
- */
 async function deliverWithRetry(pool, webhook, payload, event, attempt = 1) {
   const MAX_RETRIES = 3;
   const logId = generateId();
   let status = 0;
   let responseBody = '';
   const startedAt = Date.now();
+  let timeout = null;
 
   try {
+    const safeUrl = await assertSafeWebhookUrl(webhook.Url);
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 10000); // 10s timeout
+    timeout = setTimeout(() => controller.abort(), 10000);
 
-    const res = await fetch(webhook.Url, {
+    const res = await fetch(safeUrl, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         'User-Agent': 'RetailOps-Webhook/1.0',
@@ -112,13 +165,11 @@ async function deliverWithRetry(pool, webhook, payload, event, attempt = 1) {
       signal: controller.signal,
     });
 
-    clearTimeout(timeout);
     status = res.status;
     responseBody = await res.text().catch(() => '');
-
     const duration = Date.now() - startedAt;
 
-    // Log delivery
+    const ok = status >= 200 && status < 300;
     await logDelivery(pool, {
       id: logId,
       webhookId: webhook.Id,
@@ -127,38 +178,38 @@ async function deliverWithRetry(pool, webhook, payload, event, attempt = 1) {
       duration,
       responseBody: responseBody.slice(0, 500),
       attempt,
-      success: status >= 200 && status < 300,
+      success: ok,
     });
 
-    if (status < 200 || status >= 300) {
-      throw new Error(`HTTP ${status}`);
-    }
-
+    if (!ok) throw new Error(`HTTP ${status}`);
+    return { success: true, status, duration };
   } catch (err) {
-    console.error(`[WebhookService] Delivery failed (attempt ${attempt}/${MAX_RETRIES}) for ${webhook.Url}: ${err.message}`);
+    const isClientError = status >= 400 && status < 500;
+    console.error(`[WebhookService] Delivery failed (attempt ${attempt}/${MAX_RETRIES}) for webhook ${webhook.Id} (${safeHost(webhook.Url)}): ${err.message}`);
 
-    if (attempt < MAX_RETRIES) {
-      const delay = attempt * 2000; // 2s, 4s backoff
-      setTimeout(() => deliverWithRetry(pool, webhook, payload, event, attempt + 1), delay);
-    } else {
-      // Log final failure
+    if (!status) {
       await logDelivery(pool, {
-        id: logId + '_fail',
+        id: logId,
         webhookId: webhook.Id,
         event,
-        status: status || 0,
+        status: 0,
         duration: Date.now() - startedAt,
         responseBody: err.message.slice(0, 500),
         attempt,
         success: false,
-      }).catch(() => { });
+      });
     }
+
+    if (!isClientError && attempt < MAX_RETRIES) {
+      const delay = attempt * 2000;
+      setTimeout(() => deliverWithRetry(pool, webhook, payload, event, attempt + 1), delay);
+    }
+    return { success: false, status, message: err.message };
+  } finally {
+    if (timeout) clearTimeout(timeout);
   }
 }
 
-/**
- * Log a webhook delivery attempt to WebhookLogs table
- */
 async function logDelivery(pool, { id, webhookId, event, status, duration, responseBody, attempt, success }) {
   try {
     await pool.request()
@@ -175,13 +226,10 @@ async function logDelivery(pool, { id, webhookId, event, status, duration, respo
         VALUES (@Id, @WebhookId, @Event, @Status, @Duration, @Response, @Attempt, @Success, dbo.GetEnvDate())
       `);
   } catch (e) {
-    // Don't let log failures propagate
+    console.error('[WebhookService] logDelivery failed:', e.message);
   }
 }
 
-/**
- * Send a test payload to a specific webhook URL (used by settings page)
- */
 async function testWebhook(webhookId) {
   try {
     const pool = await getPool();
@@ -189,30 +237,29 @@ async function testWebhook(webhookId) {
       .input('id', sql.VarChar, webhookId)
       .query('SELECT * FROM Webhooks WHERE Id = @id');
 
-    if (!result.recordset[0]) throw new Error('Webhook not found');
+    if (!result.recordset[0]) return { success: false, message: 'Webhook not found' };
     const webhook = result.recordset[0];
 
     const testPayload = buildPayload('task.assigned', {
       id: 'TEST-001',
-      title: 'Nike India — Title Optimization (TEST)',
+      title: 'Sample Task — Title Optimization (TEST)',
       type: 'TITLE_OPTIMIZATION',
       priority: 'HIGH',
       status: 'PENDING',
       description: 'This is a test event from RetailOps webhook settings.',
-      seller: { name: 'Nike India', marketplace: 'Amazon.in' },
-      assignedTo: { name: 'Test User', email: 'chintan.patel@brandcentral.in' },
+      seller: { name: 'Sample Seller', marketplace: 'Amazon.in' },
+      assignedTo: { name: 'Test User', email: 'test@example.com' },
       createdBy: { name: 'Admin' },
       deadline: new Date(Date.now() + 7 * 86400000).toISOString().split('T')[0],
-      asinCount: 40,
+      asinCount: 10,
       dashboardUrl: process.env.FRONTEND_URL || 'https://data.brandcentral.in',
       isTest: true,
     });
 
-    await deliverWithRetry(pool, webhook, testPayload, 'task.assigned');
-    return { success: true };
+    return await deliverWithRetry(pool, webhook, testPayload, 'task.assigned');
   } catch (err) {
     return { success: false, message: err.message };
   }
 }
 
-module.exports = { fire, testWebhook, EVENT_LABELS };
+module.exports = { fire, testWebhook, assertSafeWebhookUrl, isPrivateIp, EVENT_LABELS };

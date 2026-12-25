@@ -9,6 +9,7 @@ jest.mock('../../middleware/auth', () => ({
     req.user = { Id: 'u-1' };
     next();
   },
+  requirePermission: () => (_req, _res, next) => next(),
 }));
 jest.mock('../../database/db', () => ({ sql: {}, getPool: jest.fn() }));
 jest.mock('../../services/trustedDeviceService', () => ({

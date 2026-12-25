@@ -19,20 +19,17 @@ const storage = multer.diskStorage({
 });
 
 const fileFilter = (req, file, cb) => {
-  const allowedTypes = [
+  const allowedMimes = [
     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     'application/vnd.ms-excel',
     'text/csv',
     'application/csv',
-    'application/json'
+    'application/json',
+    'application/octet-stream',
   ];
-
-  const ext = file.originalname.toLowerCase();
-  if (allowedTypes.includes(file.mimetype) ||
-    ext.endsWith('.csv') ||
-    ext.endsWith('.json') ||
-    ext.endsWith('.xlsx') ||
-    ext.endsWith('.xls')) {
+  const ext = (file.originalname || '').toLowerCase();
+  const hasAllowedExt = ext.endsWith('.csv') || ext.endsWith('.json') || ext.endsWith('.xlsx') || ext.endsWith('.xls');
+  if (hasAllowedExt && (!file.mimetype || allowedMimes.includes(file.mimetype))) {
     cb(null, true);
   } else {
     cb(new Error('Only Excel (.xlsx, .xls), CSV, and JSON files are accepted'), false);
@@ -49,7 +46,7 @@ const upload = multer({
   limits
 });
 
-router.post('/upload/upload-monthly', authenticate, upload.single('file'), uploadController.uploadMonthlyData);
+router.post('/upload/upload-monthly', authenticate, requirePermission('asinmanager_import'), upload.single('file'), uploadController.uploadMonthlyData);
 // Retire the unconfirmed legacy writer. New clients validate and explicitly confirm.
 router.post('/upload/upload-ads', authenticate, requirePermission('adsreport_import'), (_req,res) =>
   res.status(409).json({success:false,code:'ads_import_confirmation_required',message:'Validate the report and confirm through the canonical import workflow.'}));
@@ -86,7 +83,7 @@ router.get('/upload/ads-imports/:id', authenticate, adsJobPermission, adsJobs.ge
 router.get('/upload/ads-imports/:id/errors', authenticate, adsJobPermission, adsJobs.issues);
 router.post('/upload/ads-imports/:id/confirm', authenticate, adsJobPermission, adsImportLimiter, adsJobs.confirm);
 router.post('/upload/ads-imports/:id/cancel', authenticate, adsJobPermission, adsJobs.cancel);
-router.get('/upload/upload-stats', authenticate, uploadController.getUploadStats);
+router.get('/upload/upload-stats', authenticate, requirePermission('asinmanager_import'), uploadController.getUploadStats);
 
 // GMS reports use a separate bounded upload; files exist only until validation.
 const gmsUpload = multer({

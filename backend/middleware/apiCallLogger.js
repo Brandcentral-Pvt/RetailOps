@@ -5,11 +5,15 @@ const asyncLocalStorage = require('../utils/asyncStorage');
 function maskSensitiveData(obj) {
   if (!obj || typeof obj !== 'object') return obj;
   
-  const sensitiveKeys = ['password', 'token', 'accessToken', 'refreshToken', 'secret', 'key', 'apiKey'];
+  const sensitiveKeys = [
+    'password', 'pass', 'smtppass', 'token', 'accesstoken', 'refreshtoken',
+    'secret', 'key', 'apikey', 'authorization', 'cookie', 'otp', 'pin', 'credential',
+  ];
   const masked = Array.isArray(obj) ? [] : {};
   
   for (const [key, value] of Object.entries(obj)) {
-    if (sensitiveKeys.some(sk => key.toLowerCase().includes(sk))) {
+    const lk = key.toLowerCase();
+    if (sensitiveKeys.some(sk => lk.includes(sk))) {
       masked[key] = '********';
     } else if (typeof value === 'object' && value !== null) {
       masked[key] = maskSensitiveData(value);
@@ -18,6 +22,27 @@ function maskSensitiveData(obj) {
     }
   }
   
+  return masked;
+}
+
+function maskBodyForPath(path, body) {
+  if (!body || typeof body !== 'object') return body;
+  const masked = maskSensitiveData(body);
+  // Mask raw secret values on /api/keys and webhook URL tokens on /api/webhooks.
+  if (path.startsWith('/api/keys') && masked.value !== undefined) {
+    masked.value = '********';
+  }
+  if (path.startsWith('/api/webhooks') && typeof masked.url === 'string') {
+    try {
+      const parsed = new URL(masked.url);
+      masked.url = `${parsed.protocol}//${parsed.host}/[REDACTED]`;
+    } catch {
+      masked.url = '[REDACTED]';
+    }
+  }
+  if (path.startsWith('/api/settings') && masked.settings && typeof masked.settings === 'object') {
+    masked.settings = maskSensitiveData(masked.settings);
+  }
   return masked;
 }
 
@@ -177,14 +202,15 @@ module.exports = async (req, res, next) => {
 
       const duration = Date.now() - start;
 
+      const basePath = req.originalUrl.split('?')[0];
       const metadata = {
         method: req.method,
-        url: req.originalUrl,
+        url: req.query && Object.keys(req.query).length > 0 ? basePath : req.originalUrl,
         ip: req.ip || req.headers?.['x-forwarded-for'] || req.socket?.remoteAddress,
         durationMs: duration,
         statusCode: res.statusCode,
-        query: Object.keys(req.query).length > 0 ? req.query : undefined,
-        body: req.method !== 'GET' && req.body && Object.keys(req.body).length > 0 ? maskSensitiveData(req.body) : undefined
+        query: req.query && Object.keys(req.query).length > 0 ? maskSensitiveData(req.query) : undefined,
+        body: req.method !== 'GET' && req.body && Object.keys(req.body).length > 0 ? maskBodyForPath(basePath, req.body) : undefined
       };
 
       await SystemLogService.log({
