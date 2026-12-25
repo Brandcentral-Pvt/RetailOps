@@ -73,7 +73,8 @@ describe('saleCostMargin regression fixes', () => {
           recordset: [{
             masterSkuId: 'm1', masterSku: 'SKU-1', asinCode: 'B0H2FBBBJV',
             mappedSellerId: 's1', mappedSellerName: '101-BHARVITA', mappedMarketplace: 'amazon.in',
-            channelPrice: 1109, finalPurchaseCost: 700, finalSaleCost: 809.57,
+            channelPrice: 1109, purchaseCost: 660, saleCost: 771.02,
+            finalPurchaseCost: 700, finalSaleCost: 809.57,
             poCostPrice: 700, dfCostPrice: 680,
           }],
         };
@@ -105,6 +106,7 @@ describe('saleCostMargin regression fixes', () => {
     expect(result.data).toHaveLength(1);
     expect(result.data[0]).toMatchObject({
       mappedSellerName: '101-BHARVITA',
+      calcMarginRuleType: 'MANUAL',
       calcPurchaseWithTax: 700,
       calcPurchaseTaxPct: 5,
       calcPurchaseTaxAmt: 33.33,
@@ -113,13 +115,13 @@ describe('saleCostMargin regression fixes', () => {
       calcSaleTaxPct: 5,
       calcSaleTaxAmt: 38.55,
       calcSaleBase: 771.02,
-      calcMarginDiff: 109.57,
-      calcPurchaseVsFinalDiff: 0,
+      calcMarginDiff: 104.35,
+      calcPurchaseVsFinalDiff: 6.67,
       calcSaleVsFinalDiff: 0,
       calcSaleBaseMinusPo: 71.02,
       calcSaleBaseMinusDf: 91.02,
-      calcPurchaseBaseMinusPo: -33.33,
-      calcPurchaseBaseMinusDf: -13.33,
     });
+    expect(result.data[0]).not.toHaveProperty('calcPurchaseBaseMinusPo');
+    expect(result.data[0]).not.toHaveProperty('calcPurchaseBaseMinusDf');
   });
 });

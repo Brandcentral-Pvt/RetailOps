@@ -9,6 +9,7 @@ const mockMargins = {
   listMarginRules: jest.fn(),
   getMarginRuleById: jest.fn(),
   saveMarginStage: jest.fn(),
+  saveTpRule: jest.fn(),
   submitMarginRule: jest.fn(),
   deleteMarginRule: jest.fn(),
   generateMarginTemplate: jest.fn(),
@@ -103,4 +104,20 @@ test('bulk import accepts multipart spreadsheet upload', async () => {
   const res = await request(app).post(`${api}/margins/bulk`).attach('file', csv, 'margins.csv');
   expect(res.status).toBe(200);
   expect(res.body).toMatchObject({ success: true, created: 1, slabsSaved: 1 });
+});
+
+test('POST /margins/tp validates input, checks permissions, and is not shadowed by /:id', async () => {
+  expect((await request(app).post(`${api}/margins/tp`).send({})).status).toBe(400);
+
+  mockMargins.saveTpRule.mockResolvedValue({ id: 'tp1', sellerId: 's1', ruleType: 'TP', status: 'SUBMITTED' });
+  const created = await request(app).post(`${api}/margins/tp`).send({ sellerId: 's1' });
+  expect(created.status).toBe(201);
+  expect(created.body.data).toMatchObject({ id: 'tp1', ruleType: 'TP', status: 'SUBMITTED' });
+  expect(mockMargins.saveTpRule.mock.calls[0][1]).toBe('u1');
+
+  const updated = await request(app).post(`${api}/margins/tp`).send({ id: 'tp1' });
+  expect(updated.status).toBe(200);
+
+  mockUser = { Id: 'u2', permissions: ['sale_cost_margin_view'] };
+  expect((await request(app).post(`${api}/margins/tp`).send({ sellerId: 's1' })).status).toBe(403);
 });

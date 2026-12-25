@@ -19,10 +19,12 @@ const SystemLogService = require('./SystemLogService');
 const STAGES = ['PURCHASE', 'SALE'];
 const METRICS = ['RUPEE', 'PERCENT'];
 const STATUSES = ['DRAFT', 'SUBMITTED'];
+const RULE_TYPES = ['MANUAL', 'TP'];
 const MAX_BULK_ROWS = 5000;
 
 const SORT = {
   sellerName: 'r.SellerName',
+  ruleType: 'r.RuleType',
   status: 'r.Status',
   purchaseSavedAt: 'r.PurchaseSavedAt',
   saleSavedAt: 'r.SaleSavedAt',
@@ -138,6 +140,7 @@ function shapeRule(header, slabs = []) {
     .sort((a, b) => a.sortOrder - b.sortOrder || a.fromPrice - b.fromPrice);
   return {
     ...header,
+    ruleType: normalizeUpper(header.ruleType) === 'TP' ? 'TP' : 'MANUAL',
     purchaseSlabs,
     saleSlabs,
     purchaseSlabCount: purchaseSlabs.length,
@@ -224,6 +227,10 @@ async function listMarginRules(filters = {}, pool) {
     where.push('r.Status = @status');
     inputs.push(['status', sql.NVarChar(20), normalizeUpper(filters.status)]);
   }
+  if (filters.ruleType && RULE_TYPES.includes(normalizeUpper(filters.ruleType))) {
+    where.push('r.RuleType = @ruleType');
+    inputs.push(['ruleType', sql.NVarChar(20), normalizeUpper(filters.ruleType)]);
+  }
 
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const bind = req => {
@@ -237,7 +244,7 @@ async function listMarginRules(filters = {}, pool) {
     .input('limit', sql.Int, pg.limit)
     .query(`
       SELECT
-        r.Id AS id, r.SellerId AS sellerId, r.SellerName AS sellerName, r.Status AS status,
+        r.Id AS id, r.SellerId AS sellerId, r.SellerName AS sellerName, r.RuleType AS ruleType, r.Status AS status,
         r.PurchaseSavedAt AS purchaseSavedAt, r.SaleSavedAt AS saleSavedAt, r.SubmittedAt AS submittedAt,
         r.CreatedBy AS createdBy, r.UpdatedBy AS updatedBy, r.CreatedAt AS createdAt, r.UpdatedAt AS updatedAt
       FROM dbo.SaleCostMarginRules r
@@ -259,7 +266,7 @@ async function getMarginRuleById(id, pool) {
     .input('id', sql.VarChar(50), id)
     .query(`
       SELECT
-        r.Id AS id, r.SellerId AS sellerId, r.SellerName AS sellerName, r.Status AS status,
+        r.Id AS id, r.SellerId AS sellerId, r.SellerName AS sellerName, r.RuleType AS ruleType, r.Status AS status,
         r.PurchaseSavedAt AS purchaseSavedAt, r.SaleSavedAt AS saleSavedAt, r.SubmittedAt AS submittedAt,
         r.CreatedBy AS createdBy, r.UpdatedBy AS updatedBy, r.CreatedAt AS createdAt, r.UpdatedAt AS updatedAt
       FROM dbo.SaleCostMarginRules r
@@ -321,9 +328,9 @@ async function saveMarginStage({ id, sellerId, stage, slabs }, userId, pool) {
         .input('userId', sql.VarChar(100), userId || null)
         .query(`
           INSERT INTO dbo.SaleCostMarginRules
-            (Id, SellerId, SellerName, Status, ${savedAtColumn}, CreatedBy, UpdatedBy)
+            (Id, SellerId, SellerName, RuleType, Status, ${savedAtColumn}, CreatedBy, UpdatedBy)
           VALUES
-            (@id, @sellerId, @sellerName, 'DRAFT', dbo.GetEnvDate(), @userId, @userId)
+            (@id, @sellerId, @sellerName, 'MANUAL', 'DRAFT', dbo.GetEnvDate(), @userId, @userId)
         `);
     } else {
       await tx.request()
@@ -331,7 +338,7 @@ async function saveMarginStage({ id, sellerId, stage, slabs }, userId, pool) {
         .input('userId', sql.VarChar(100), userId || null)
         .query(`
           UPDATE dbo.SaleCostMarginRules
-          SET ${savedAtColumn} = dbo.GetEnvDate(), UpdatedBy = @userId, UpdatedAt = dbo.GetEnvDate()
+          SET RuleType = 'MANUAL', ${savedAtColumn} = dbo.GetEnvDate(), UpdatedBy = @userId, UpdatedAt = dbo.GetEnvDate()
           WHERE Id = @id
         `);
     }
@@ -380,6 +387,7 @@ async function submitMarginRule(id, { purchaseSlabs, saleSlabs } = {}, userId, p
       await replaceStageSlabs(tx, id, 'SALE', validatedSale);
     }
     const sets = [
+      "RuleType = 'MANUAL'",
       "Status = 'SUBMITTED'",
       'SubmittedAt = dbo.GetEnvDate()',
       'UpdatedBy = @userId',
@@ -404,6 +412,54 @@ async function submitMarginRule(id, { purchaseSlabs, saleSlabs } = {}, userId, p
   });
 
   return getMarginRuleById(id, pool);
+}
+
+async function saveTpRule({ id, sellerId }, userId, pool) {
+  let ruleId = id || null;
+  let seller = null;
+  const isNew = !id;
+
+  if (ruleId) {
+    const existing = await getMarginRuleById(ruleId, pool);
+    if (!existing) throw notFound('Margin rule not found');
+    seller = { id: existing.sellerId, name: existing.sellerName };
+    await pool.request()
+      .input('id', sql.VarChar(50), ruleId)
+      .input('userId', sql.VarChar(100), userId || null)
+      .query(`
+        UPDATE dbo.SaleCostMarginRules
+        SET RuleType = 'TP', Status = 'SUBMITTED', SubmittedAt = dbo.GetEnvDate(),
+            UpdatedBy = @userId, UpdatedAt = dbo.GetEnvDate()
+        WHERE Id = @id
+      `);
+  } else {
+    if (!sellerId) throw badRequest('Seller is required', 'seller_required');
+    seller = await findSellerById(sellerId, pool);
+    if (!seller) throw notFound('Selected seller not found');
+    ruleId = generateId();
+    await pool.request()
+      .input('id', sql.VarChar(50), ruleId)
+      .input('sellerId', sql.VarChar(100), seller.id)
+      .input('sellerName', sql.NVarChar(255), seller.name)
+      .input('userId', sql.VarChar(100), userId || null)
+      .query(`
+        INSERT INTO dbo.SaleCostMarginRules
+          (Id, SellerId, SellerName, RuleType, Status, SubmittedAt, CreatedBy, UpdatedBy)
+        VALUES
+          (@id, @sellerId, @sellerName, 'TP', 'SUBMITTED', dbo.GetEnvDate(), @userId, @userId)
+      `);
+  }
+
+  await SystemLogService.log({
+    type: isNew ? 'CREATE' : 'UPDATE',
+    entityType: 'SALE_COST_MARGIN_RULE',
+    entityId: ruleId,
+    user: userId,
+    description: `Set margin rule for ${seller.name} to TP (auto from cost sheet)`,
+    metadata: { sellerId: seller.id, ruleType: 'TP' },
+  });
+
+  return getMarginRuleById(ruleId, pool);
 }
 
 async function deleteMarginRule(id, userId, pool) {
@@ -727,7 +783,7 @@ async function getLatestSubmittedRulesBySellerIds(sellerIds, pool) {
     .query(`
       WITH ranked AS (
         SELECT
-          r.Id AS id, r.SellerId AS sellerId, r.SellerName AS sellerName, r.Status AS status,
+          r.Id AS id, r.SellerId AS sellerId, r.SellerName AS sellerName, r.RuleType AS ruleType, r.Status AS status,
           r.PurchaseSavedAt AS purchaseSavedAt, r.SaleSavedAt AS saleSavedAt, r.SubmittedAt AS submittedAt,
           r.CreatedAt AS createdAt, r.UpdatedAt AS updatedAt,
           ROW_NUMBER() OVER (
@@ -737,7 +793,7 @@ async function getLatestSubmittedRulesBySellerIds(sellerIds, pool) {
         JOIN OPENJSON(@json) j ON r.SellerId = CAST(j.[value] AS VARCHAR(100)) COLLATE DATABASE_DEFAULT
         WHERE r.Status = 'SUBMITTED'
       )
-      SELECT id, sellerId, sellerName, status, purchaseSavedAt, saleSavedAt, submittedAt, createdAt, updatedAt
+      SELECT id, sellerId, sellerName, ruleType, status, purchaseSavedAt, saleSavedAt, submittedAt, createdAt, updatedAt
       FROM ranked
       WHERE rn = 1
     `);
@@ -756,11 +812,13 @@ module.exports = {
   STAGES,
   METRICS,
   STATUSES,
+  RULE_TYPES,
   TEMPLATE_HEADERS,
   listMarginRules,
   getMarginRuleById,
   getLatestSubmittedRulesBySellerIds,
   saveMarginStage,
+  saveTpRule,
   submitMarginRule,
   deleteMarginRule,
   generateMarginTemplate,

@@ -41,6 +41,7 @@ router.get('/sellers', requireAnyPermission(VIEW_ANY), controller.listSellersWit
 router.get('/margins/template', requirePermission('sale_cost_margin_view'), controller.downloadMarginTemplate);
 router.post('/margins/bulk', requirePermission('sale_cost_margin_import'), controller.receiveFile, controller.bulkImportMarginRules);
 router.post('/margins/stage', requirePermission('sale_cost_margin_import'), validate('marginStageSave'), controller.saveMarginStage);
+router.post('/margins/tp', requirePermission('sale_cost_margin_import'), validate('marginTpSave'), controller.saveMarginTpRule);
 router.get('/margins', requirePermission('sale_cost_margin_view'), validate('marginList', 'query'), controller.listMarginRules);
 router.get('/margins/:id', requirePermission('sale_cost_margin_view'), validate('idParam', 'params'), controller.getMarginRule);
 router.post('/margins/:id/submit', requirePermission('sale_cost_margin_import'), validate('idParam', 'params'), validate('marginSubmit'), controller.submitMarginRule);

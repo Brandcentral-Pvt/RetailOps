@@ -3,26 +3,27 @@
 /**
  * Pure margin & GST calculation engine for Complete Mapped View.
  *
- * Formulas (per user specification):
- *   Step 1 — Match margin slab on Channel Price (inclusive range [fromPrice, toPrice]):
- *     - RUPEE   : withTaxAmount = ChannelPrice - marginValue
- *     - PERCENT : withTaxAmount = ChannelPrice * (100 - marginValue) / 100
+ * Modes (configured per seller in Margins tab):
+ *   - MANUAL: match seller's latest SUBMITTED price-range slab on Channel Price.
+ *             RUPEE   : withTaxAmount = ChannelPrice - marginValue
+ *             PERCENT : withTaxAmount = ChannelPrice * (100 - marginValue) / 100
+ *   - TP    : sheet-derived mode — no manual slabs; uses PurchaseMarginPct and
+ *             SaleMarginPct directly from the uploaded cost sheet row:
+ *             withTaxAmount = ChannelPrice * (100 - sheetMarginPct) / 100
  *
- *   Step 2 — Match active GST tax slab on Step 1 `withTaxAmount` (GST-inclusive extraction):
- *     - If a slab matches : taxAmt = withTaxAmount * (taxPct / (100 + taxPct)),
- *                           baseAmount (ex-GST) = withTaxAmount - taxAmt,
- *                           finalAmount (with tax) = withTaxAmount
- *     - If no slab matches: GST is not applicable (taxPct = 0, taxAmt = 0,
- *                           baseAmount = withTaxAmount, finalAmount = withTaxAmount)
+ * Step 2 — Match active GST tax slab on Step 1 `withTaxAmount` (GST-inclusive extraction):
+ *   - If a slab matches : taxAmt = withTaxAmount * (taxPct / (100 + taxPct)),
+ *                         baseAmount (ex-GST) = withTaxAmount - taxAmt,
+ *                         finalAmount (with tax) = withTaxAmount
+ *   - If no slab matches: GST is not applicable (taxPct = 0, taxAmt = 0,
+ *                         baseAmount = withTaxAmount, finalAmount = withTaxAmount)
  *
- *   Differences:
- *     - calcMarginDiff          = calcSaleWithTax - calcPurchaseWithTax
- *     - calcPurchaseVsFinalDiff = calcPurchaseWithTax - FinalPurchaseCost
- *     - calcSaleVsFinalDiff     = calcSaleWithTax - FinalSaleCost
- *     - calcSaleBaseMinusPo     = calcSaleBase - poCostPrice
- *     - calcSaleBaseMinusDf     = calcSaleBase - dfCostPrice
- *     - calcPurchaseBaseMinusPo = calcPurchaseBase - poCostPrice
- *     - calcPurchaseBaseMinusDf = calcPurchaseBase - dfCostPrice
+ * Differences (all ex-GST):
+ *   - calcMarginDiff          = calcSaleBase - calcPurchaseBase
+ *   - calcPurchaseVsFinalDiff = calcPurchaseBase - purchaseCost
+ *   - calcSaleVsFinalDiff     = calcSaleBase - saleCost
+ *   - calcSaleBaseMinusPo     = calcSaleBase - poCostPrice
+ *   - calcSaleBaseMinusDf     = calcSaleBase - dfCostPrice
  */
 
 const round2 = value => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
@@ -32,6 +33,18 @@ const toFinite = value => {
   const num = Number(value);
   return Number.isFinite(num) ? num : null;
 };
+
+const EMPTY_STAGE = Object.freeze({
+  matched: false,
+  metricType: null,
+  marginValue: null,
+  baseAmount: null,
+  taxApplicable: false,
+  taxSlabName: null,
+  taxPct: null,
+  taxAmt: null,
+  finalAmount: null,
+});
 
 function findMatchingSlab(slabs, price) {
   if (!Array.isArray(slabs) || slabs.length === 0 || price === null) return null;
@@ -45,35 +58,14 @@ function findMatchingSlab(slabs, price) {
   return null;
 }
 
-function computeOneStage(channelPrice, stageSlabs, taxSlabs) {
-  const cp = toFinite(channelPrice);
-  const empty = {
-    matched: false,
-    metricType: null,
-    marginValue: null,
-    baseAmount: null,
-    taxApplicable: false,
-    taxSlabName: null,
-    taxPct: null,
-    taxAmt: null,
-    finalAmount: null,
-  };
-  if (cp === null) return empty;
-
-  const marginSlab = findMatchingSlab(stageSlabs, cp);
-  if (!marginSlab) return empty;
-
-  const metricType = String(marginSlab.metricType || '').toUpperCase();
-  const marginValue = toFinite(marginSlab.marginValue);
-  if (marginValue === null) return empty;
-
+function finalizeStage(cp, metricType, marginValue, taxSlabs) {
   let withTaxAmount;
   if (metricType === 'RUPEE') {
     withTaxAmount = round2(cp - marginValue);
   } else if (metricType === 'PERCENT') {
     withTaxAmount = round2(cp * (100 - marginValue) / 100);
   } else {
-    return empty;
+    return { ...EMPTY_STAGE };
   }
 
   const taxSlab = findMatchingSlab(taxSlabs, withTaxAmount);
@@ -95,6 +87,27 @@ function computeOneStage(channelPrice, stageSlabs, taxSlabs) {
   };
 }
 
+function computeOneStage(channelPrice, stageSlabs, taxSlabs) {
+  const cp = toFinite(channelPrice);
+  if (cp === null) return { ...EMPTY_STAGE };
+
+  const marginSlab = findMatchingSlab(stageSlabs, cp);
+  if (!marginSlab) return { ...EMPTY_STAGE };
+
+  const metricType = String(marginSlab.metricType || '').toUpperCase();
+  const marginValue = toFinite(marginSlab.marginValue);
+  if (marginValue === null) return { ...EMPTY_STAGE };
+
+  return finalizeStage(cp, metricType, marginValue, taxSlabs);
+}
+
+function computeTpStage(channelPrice, sheetMarginPct, taxSlabs) {
+  const cp = toFinite(channelPrice);
+  const pct = toFinite(sheetMarginPct);
+  if (cp === null || pct === null) return { ...EMPTY_STAGE };
+  return finalizeStage(cp, 'PERCENT', pct, taxSlabs);
+}
+
 function diffOrNull(a, b) {
   const na = toFinite(a);
   const nb = toFinite(b);
@@ -104,18 +117,27 @@ function diffOrNull(a, b) {
 
 function calculateRowMargins({
   channelPrice,
-  finalPurchaseCost,
-  finalSaleCost,
+  purchaseCost = null,
+  saleCost = null,
+  purchaseMarginPct = null,
+  saleMarginPct = null,
   poCostPrice = null,
   dfCostPrice = null,
   marginRule,
   taxSlabs,
 }) {
-  const purchase = computeOneStage(channelPrice, marginRule?.purchaseSlabs, taxSlabs);
-  const sale = computeOneStage(channelPrice, marginRule?.saleSlabs, taxSlabs);
+  const ruleType = marginRule ? (String(marginRule.ruleType || '').toUpperCase() === 'TP' ? 'TP' : 'MANUAL') : null;
+  const purchase = ruleType === 'TP'
+    ? computeTpStage(channelPrice, purchaseMarginPct, taxSlabs)
+    : computeOneStage(channelPrice, marginRule?.purchaseSlabs, taxSlabs);
+  const sale = ruleType === 'TP'
+    ? computeTpStage(channelPrice, saleMarginPct, taxSlabs)
+    : computeOneStage(channelPrice, marginRule?.saleSlabs, taxSlabs);
 
   return {
     calcMarginRuleId: marginRule?.id || null,
+    calcMarginRuleType: ruleType,
+
     calcPurchaseMatched: purchase.matched,
     calcPurchaseMetricType: purchase.metricType,
     calcPurchaseMarginValue: purchase.marginValue,
@@ -136,14 +158,12 @@ function calculateRowMargins({
     calcSaleTaxAmt: sale.taxAmt,
     calcSaleWithTax: sale.finalAmount,
 
-    calcMarginDiff: diffOrNull(sale.finalAmount, purchase.finalAmount),
-    calcPurchaseVsFinalDiff: diffOrNull(purchase.finalAmount, finalPurchaseCost),
-    calcSaleVsFinalDiff: diffOrNull(sale.finalAmount, finalSaleCost),
+    calcMarginDiff: diffOrNull(sale.baseAmount, purchase.baseAmount),
+    calcPurchaseVsFinalDiff: diffOrNull(purchase.baseAmount, purchaseCost),
+    calcSaleVsFinalDiff: diffOrNull(sale.baseAmount, saleCost),
 
     calcSaleBaseMinusPo: diffOrNull(sale.baseAmount, poCostPrice),
     calcSaleBaseMinusDf: diffOrNull(sale.baseAmount, dfCostPrice),
-    calcPurchaseBaseMinusPo: diffOrNull(purchase.baseAmount, poCostPrice),
-    calcPurchaseBaseMinusDf: diffOrNull(purchase.baseAmount, dfCostPrice),
   };
 }
 
@@ -151,5 +171,6 @@ module.exports = {
   round2,
   findMatchingSlab,
   computeOneStage,
+  computeTpStage,
   calculateRowMargins,
 };

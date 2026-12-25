@@ -99,6 +99,18 @@ export const MARGIN_STATUS_OPTIONS = [
   { label: 'Submitted', value: 'SUBMITTED' },
 ];
 
+export const MARGIN_RULE_TYPES = { MANUAL: 'MANUAL', TP: 'TP' };
+
+export const MARGIN_RULE_TYPE_OPTIONS = [
+  { label: 'Manual (Price Slabs)', value: MARGIN_RULE_TYPES.MANUAL },
+  { label: 'TP (From Cost Sheet)', value: MARGIN_RULE_TYPES.TP },
+];
+
+export const MARGIN_RULE_TYPE_COLORS = {
+  MANUAL: 'default',
+  TP: 'cyan',
+};
+
 export const MARGIN_TEMPLATE_COLUMNS = {
   required: ['Seller Name', 'Margin Stage (PURCHASE/SALE)', 'From Price', 'To Price', 'Metric (RUPEE/PERCENT)', 'Value'],
   optional: [],
