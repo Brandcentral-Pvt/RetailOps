@@ -369,15 +369,18 @@ async function submitMarginRule(id, { purchaseSlabs, saleSlabs } = {}, userId, p
   const validatedPurchase = purchaseSlabs ? validateSlabs(purchaseSlabs, 'Purchase margin') : null;
   const validatedSale = saleSlabs ? validateSlabs(saleSlabs, 'Sale margin') : null;
 
+  const isTpPurchase = existing.ruleType === 'TP' && !validatedPurchase;
   const purchaseCount = validatedPurchase ? validatedPurchase.length : existing.purchaseSlabs.length;
   const saleCount = validatedSale ? validatedSale.length : existing.saleSlabs.length;
 
-  if (purchaseCount === 0) {
+  if (!isTpPurchase && purchaseCount === 0) {
     throw badRequest('Save Purchase margin ranges before final submit.', 'purchase_stage_missing');
   }
   if (saleCount === 0) {
     throw badRequest('Save Sale margin ranges before final submit.', 'sale_stage_missing');
   }
+
+  const nextRuleType = isTpPurchase ? 'TP' : 'MANUAL';
 
   await runInTransaction(pool, async tx => {
     if (validatedPurchase) {
@@ -387,7 +390,7 @@ async function submitMarginRule(id, { purchaseSlabs, saleSlabs } = {}, userId, p
       await replaceStageSlabs(tx, id, 'SALE', validatedSale);
     }
     const sets = [
-      "RuleType = 'MANUAL'",
+      'RuleType = @ruleType',
       "Status = 'SUBMITTED'",
       'SubmittedAt = dbo.GetEnvDate()',
       'UpdatedBy = @userId',
@@ -398,6 +401,7 @@ async function submitMarginRule(id, { purchaseSlabs, saleSlabs } = {}, userId, p
 
     await tx.request()
       .input('id', sql.VarChar(50), id)
+      .input('ruleType', sql.NVarChar(20), nextRuleType)
       .input('userId', sql.VarChar(100), userId || null)
       .query(`UPDATE dbo.SaleCostMarginRules SET ${sets.join(', ')} WHERE Id = @id`);
   });
@@ -407,8 +411,8 @@ async function submitMarginRule(id, { purchaseSlabs, saleSlabs } = {}, userId, p
     entityType: 'SALE_COST_MARGIN_RULE',
     entityId: id,
     user: userId,
-    description: `Submitted margin rule for ${existing.sellerName}`,
-    metadata: { sellerId: existing.sellerId, purchaseSlabs: purchaseCount, saleSlabs: saleCount },
+    description: `Submitted margin rule for ${existing.sellerName} (purchase: ${nextRuleType})`,
+    metadata: { sellerId: existing.sellerId, ruleType: nextRuleType, purchaseSlabs: purchaseCount, saleSlabs: saleCount },
   });
 
   return getMarginRuleById(id, pool);
@@ -423,12 +427,14 @@ async function saveTpRule({ id, sellerId }, userId, pool) {
     const existing = await getMarginRuleById(ruleId, pool);
     if (!existing) throw notFound('Margin rule not found');
     seller = { id: existing.sellerId, name: existing.sellerName };
+    const nextStatus = existing.status === 'SUBMITTED' && existing.saleSlabs.length > 0 ? 'SUBMITTED' : 'DRAFT';
     await pool.request()
       .input('id', sql.VarChar(50), ruleId)
+      .input('status', sql.NVarChar(20), nextStatus)
       .input('userId', sql.VarChar(100), userId || null)
       .query(`
         UPDATE dbo.SaleCostMarginRules
-        SET RuleType = 'TP', Status = 'SUBMITTED', SubmittedAt = dbo.GetEnvDate(),
+        SET RuleType = 'TP', Status = @status, PurchaseSavedAt = dbo.GetEnvDate(),
             UpdatedBy = @userId, UpdatedAt = dbo.GetEnvDate()
         WHERE Id = @id
       `);
@@ -444,9 +450,9 @@ async function saveTpRule({ id, sellerId }, userId, pool) {
       .input('userId', sql.VarChar(100), userId || null)
       .query(`
         INSERT INTO dbo.SaleCostMarginRules
-          (Id, SellerId, SellerName, RuleType, Status, SubmittedAt, CreatedBy, UpdatedBy)
+          (Id, SellerId, SellerName, RuleType, Status, PurchaseSavedAt, CreatedBy, UpdatedBy)
         VALUES
-          (@id, @sellerId, @sellerName, 'TP', 'SUBMITTED', dbo.GetEnvDate(), @userId, @userId)
+          (@id, @sellerId, @sellerName, 'TP', 'DRAFT', dbo.GetEnvDate(), @userId, @userId)
       `);
   }
 
@@ -455,7 +461,7 @@ async function saveTpRule({ id, sellerId }, userId, pool) {
     entityType: 'SALE_COST_MARGIN_RULE',
     entityId: ruleId,
     user: userId,
-    description: `Set margin rule for ${seller.name} to TP (auto from cost sheet)`,
+    description: `Set purchase margin for ${seller.name} to TP (auto from cost sheet)`,
     metadata: { sellerId: seller.id, ruleType: 'TP' },
   });
 

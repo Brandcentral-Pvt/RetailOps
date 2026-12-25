@@ -109,10 +109,10 @@ test('bulk import accepts multipart spreadsheet upload', async () => {
 test('POST /margins/tp validates input, checks permissions, and is not shadowed by /:id', async () => {
   expect((await request(app).post(`${api}/margins/tp`).send({})).status).toBe(400);
 
-  mockMargins.saveTpRule.mockResolvedValue({ id: 'tp1', sellerId: 's1', ruleType: 'TP', status: 'SUBMITTED' });
+  mockMargins.saveTpRule.mockResolvedValue({ id: 'tp1', sellerId: 's1', ruleType: 'TP', status: 'DRAFT' });
   const created = await request(app).post(`${api}/margins/tp`).send({ sellerId: 's1' });
   expect(created.status).toBe(201);
-  expect(created.body.data).toMatchObject({ id: 'tp1', ruleType: 'TP', status: 'SUBMITTED' });
+  expect(created.body.data).toMatchObject({ id: 'tp1', ruleType: 'TP', status: 'DRAFT' });
   expect(mockMargins.saveTpRule.mock.calls[0][1]).toBe('u1');
 
   const updated = await request(app).post(`${api}/margins/tp`).send({ id: 'tp1' });

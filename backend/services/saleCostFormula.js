@@ -3,13 +3,14 @@
 /**
  * Pure margin & GST calculation engine for Complete Mapped View.
  *
- * Modes (configured per seller in Margins tab):
- *   - MANUAL: match seller's latest SUBMITTED price-range slab on Channel Price.
+ * Modes (configured per seller in Margins tab — applies to Purchase Margin only;
+ * Sale Margin always uses manual price-range slabs):
+ *   - MANUAL: match seller's latest SUBMITTED purchase price-range slab on Channel Price.
  *             RUPEE   : withTaxAmount = ChannelPrice - marginValue
  *             PERCENT : withTaxAmount = ChannelPrice * (100 - marginValue) / 100
- *   - TP    : sheet-derived mode — no manual slabs; uses PurchaseMarginPct and
- *             SaleMarginPct directly from the uploaded cost sheet row:
- *             withTaxAmount = ChannelPrice * (100 - sheetMarginPct) / 100
+ *   - TP    : sheet-derived mode for Purchase Margin only — no manual purchase slabs;
+ *             uses PurchaseMarginPct directly from the uploaded cost sheet row:
+ *             withTaxAmount = ChannelPrice * (100 - purchaseMarginPct) / 100
  *
  * Step 2 — Match active GST tax slab on Step 1 `withTaxAmount` (GST-inclusive extraction):
  *   - If a slab matches : taxAmt = withTaxAmount * (taxPct / (100 + taxPct)),
@@ -130,9 +131,7 @@ function calculateRowMargins({
   const purchase = ruleType === 'TP'
     ? computeTpStage(channelPrice, purchaseMarginPct, taxSlabs)
     : computeOneStage(channelPrice, marginRule?.purchaseSlabs, taxSlabs);
-  const sale = ruleType === 'TP'
-    ? computeTpStage(channelPrice, saleMarginPct, taxSlabs)
-    : computeOneStage(channelPrice, marginRule?.saleSlabs, taxSlabs);
+  const sale = computeOneStage(channelPrice, marginRule?.saleSlabs, taxSlabs);
 
   return {
     calcMarginRuleId: marginRule?.id || null,
