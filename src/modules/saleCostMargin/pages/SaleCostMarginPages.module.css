@@ -307,6 +307,12 @@
   border: 1px solid #c7d2fe;
 }
 
+.legendPoDf {
+  background: #e0f2fe;
+  color: #075985;
+  border: 1px solid #bae6fd;
+}
+
 .pageContainer :global(.ant-table-thead > tr > th).calcPurchaseHeader {
   background: #ccfbf1 !important;
   color: #115e59 !important;
@@ -347,6 +353,20 @@
 
 .pageContainer :global(.ant-table-tbody > tr:hover > td).calcDiffCell {
   background: #e4e9ff !important;
+}
+
+.pageContainer :global(.ant-table-thead > tr > th).calcPoDfHeader {
+  background: #e0f2fe !important;
+  color: #075985 !important;
+  border-bottom: 1px solid #7dd3fc !important;
+}
+
+.pageContainer :global(.ant-table-tbody > tr > td).calcPoDfCell {
+  background: #f0f9ff !important;
+}
+
+.pageContainer :global(.ant-table-tbody > tr:hover > td).calcPoDfCell {
+  background: #e0f2fe !important;
 }
 
 .calcStrong {

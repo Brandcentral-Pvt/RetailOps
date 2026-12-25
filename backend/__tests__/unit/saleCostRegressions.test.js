@@ -39,6 +39,11 @@ describe('saleCostMargin regression fixes', () => {
     expect(pool.queries[1].sqlText).toMatch(/po\.VendorCode = @vendorCode OR df\.VendorCode = @vendorCode/);
     expect(pool.queries[1].sqlText).toMatch(/OUTER APPLY/);
     expect(pool.queries[1].sqlText).toMatch(/mappedSeller\.sellerName AS mappedSellerName/);
+    expect(pool.queries[1].sqlText).toMatch(/saleCostMinusPo/);
+    expect(pool.queries[1].sqlText).toMatch(/saleCostMinusDf/);
+    expect(pool.queries[1].sqlText).toMatch(/sc\.PurchaseCost AS purchaseCost/);
+    expect(pool.queries[1].sqlText).toMatch(/sc\.PurchaseTaxPct AS purchaseTaxPct/);
+    expect(pool.queries[1].sqlText).toMatch(/sc\.PurchaseTaxAmt AS purchaseTaxAmt/);
   });
 
   test('validateVendorCode rejects inactive vendor codes', async () => {
@@ -69,6 +74,7 @@ describe('saleCostMargin regression fixes', () => {
             masterSkuId: 'm1', masterSku: 'SKU-1', asinCode: 'B0H2FBBBJV',
             mappedSellerId: 's1', mappedSellerName: '101-BHARVITA', mappedMarketplace: 'amazon.in',
             channelPrice: 1109, finalPurchaseCost: 700, finalSaleCost: 809.57,
+            poCostPrice: 700, dfCostPrice: 680,
           }],
         };
       }
@@ -99,17 +105,21 @@ describe('saleCostMargin regression fixes', () => {
     expect(result.data).toHaveLength(1);
     expect(result.data[0]).toMatchObject({
       mappedSellerName: '101-BHARVITA',
-      calcPurchaseBase: 700,
+      calcPurchaseWithTax: 700,
       calcPurchaseTaxPct: 5,
-      calcPurchaseTaxAmt: 35,
-      calcPurchaseWithTax: 735,
-      calcSaleBase: 809.57,
+      calcPurchaseTaxAmt: 33.33,
+      calcPurchaseBase: 666.67,
+      calcSaleWithTax: 809.57,
       calcSaleTaxPct: 5,
-      calcSaleTaxAmt: 40.48,
-      calcSaleWithTax: 850.05,
-      calcMarginDiff: 115.05,
-      calcPurchaseVsFinalDiff: 35,
-      calcSaleVsFinalDiff: 40.48,
+      calcSaleTaxAmt: 38.55,
+      calcSaleBase: 771.02,
+      calcMarginDiff: 109.57,
+      calcPurchaseVsFinalDiff: 0,
+      calcSaleVsFinalDiff: 0,
+      calcSaleBaseMinusPo: 71.02,
+      calcSaleBaseMinusDf: 91.02,
+      calcPurchaseBaseMinusPo: -33.33,
+      calcPurchaseBaseMinusDf: -13.33,
     });
   });
 });

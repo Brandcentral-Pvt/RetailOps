@@ -264,8 +264,10 @@ async function exportSaleCostData(filters = {}, pool) {
 
 const MAPPED_SORT = {
   masterSku: 'ms.MasterSku', productName: 'ms.ProductName', brand: 'ms.Brand', category: 'ms.Category',
-  asinCode: 'allAsins.AsinCode', channelPrice: 'sc.ChannelPrice', finalSaleCost: 'sc.FinalSaleCost',
-  saleMarginPct: 'sc.SaleMarginPct', poCostPrice: 'po.CostPrice', dfCostPrice: 'df.CostPrice',
+  asinCode: 'sc.AsinCode', mappedSellerName: 'mappedSeller.sellerName', channelPrice: 'sc.ChannelPrice',
+  purchaseMarginPct: 'sc.PurchaseMarginPct', purchaseCost: 'sc.PurchaseCost',
+  purchaseTaxPct: 'sc.PurchaseTaxPct', purchaseTaxAmt: 'sc.PurchaseTaxAmt', finalPurchaseCost: 'sc.FinalPurchaseCost',
+  finalSaleCost: 'sc.FinalSaleCost', saleMarginPct: 'sc.SaleMarginPct', poCostPrice: 'po.CostPrice', dfCostPrice: 'df.CostPrice',
   dfMinusPo: 'CASE WHEN po.CostPrice IS NOT NULL AND df.CostPrice IS NOT NULL THEN df.CostPrice - po.CostPrice END',
   saleCostMinusPo: 'CASE WHEN sc.SaleCost IS NOT NULL AND po.CostPrice IS NOT NULL THEN sc.SaleCost - po.CostPrice END',
   saleCostMinusDf: 'CASE WHEN sc.SaleCost IS NOT NULL AND df.CostPrice IS NOT NULL THEN sc.SaleCost - df.CostPrice END',
@@ -274,8 +276,9 @@ const MAPPED_SORT = {
 /**
  * Unified view: every Master SKU with its current sale cost row(s), the
  * current PO and DF cost of the same ASIN, ASIN-mapped seller, and live
- * calculated Purchase/Sale Margin + GST columns (Option A: GST added on top
- * of the post-margin amount). Master SKUs without sale cost data stay visible.
+ * calculated Purchase/Sale Margin + GST columns (GST-inclusive extraction:
+ * taxAmt = withTax * GST% / (100 + GST%), ex-GST = withTax - taxAmt).
+ * Master SKUs without sale cost data stay visible.
  */
 async function getCompleteMappedView(filters = {}, pool) {
   const pg = paging(filters, { defaultLimit: 100 });
@@ -297,22 +300,20 @@ async function getCompleteMappedView(filters = {}, pool) {
   const bind = request => { for (const [name, type, value] of inputs) request.input(name, type, value); return request; };
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
 
-  // Get all ASINs for each Master SKU from both sale cost and PO/DF cost (via linked sellers)
   const from = `
     FROM dbo.MasterSkus ms
-    LEFT JOIN (
-      SELECT DISTINCT ms2.Id AS masterSkuId, sc2.AsinCode
-      FROM dbo.MasterSkus ms2
-      LEFT JOIN ${SALE_COST_SOURCE} sc2 ON sc2.MasterSkuId = ms2.Id
-      LEFT JOIN dbo.Asins a ON a.AsinCode = sc2.AsinCode
-      LEFT JOIN dbo.Sellers s ON s.Id = a.SellerId
-      LEFT JOIN dbo.VendorCodes vc ON (vc.CodeType = 'PO' AND ',' + s.PoCode + ',' LIKE '%,' + vc.VendorCode + ',%')
-                                 OR (vc.CodeType = 'DF' AND ',' + s.DfCode + ',' LIKE '%,' + vc.VendorCode + ',%')
-      LEFT JOIN dbo.PoDfCostData p ON p.VendorCodeId = vc.Id
-    ) allAsins ON allAsins.masterSkuId = ms.Id
-    LEFT JOIN ${SALE_COST_SOURCE} sc ON sc.MasterSkuId = ms.Id AND sc.AsinCode = allAsins.AsinCode
-    LEFT JOIN ${PO_DF_LATEST_PER_ASIN} po ON po.AsinCode = allAsins.AsinCode AND po.CodeType = 'PO'
-    LEFT JOIN ${PO_DF_LATEST_PER_ASIN} df ON df.AsinCode = allAsins.AsinCode AND df.CodeType = 'DF'`;
+    LEFT JOIN ${SALE_COST_SOURCE} sc ON sc.MasterSkuId = ms.Id AND sc.rn = 1
+    OUTER APPLY (
+      SELECT TOP 1 s.Id AS sellerId, s.Name AS sellerName, a.Marketplace AS marketplace
+      FROM dbo.Asins a
+      JOIN dbo.Sellers s ON s.Id = a.SellerId
+      WHERE a.AsinCode = sc.AsinCode
+      ORDER BY CASE WHEN LOWER(a.Marketplace) = 'amazon.in' THEN 0 ELSE 1 END,
+               s.IsActive DESC,
+               a.Id
+    ) mappedSeller
+    LEFT JOIN ${PO_DF_LATEST_PER_ASIN} po ON po.AsinCode = sc.AsinCode AND po.CodeType = 'PO' AND po.rn = 1
+    LEFT JOIN ${PO_DF_LATEST_PER_ASIN} df ON df.AsinCode = sc.AsinCode AND df.CodeType = 'DF' AND df.rn = 1`;
 
   const count = await bind(pool.request()).query(`SELECT COUNT(*) AS total ${from} ${whereSql}`);
   const data = await bind(pool.request())
@@ -325,8 +326,10 @@ async function getCompleteMappedView(filters = {}, pool) {
         sc.Id AS saleCostId, sc.AsinCode AS asinCode, sc.SellerName AS sellerName, sc.SellerSku AS sellerSku,
         mappedSeller.sellerId AS mappedSellerId, mappedSeller.sellerName AS mappedSellerName, mappedSeller.marketplace AS mappedMarketplace,
         sc.MrpPrice AS mrpPrice, sc.ChannelPrice AS channelPrice,
-        sc.FinalPurchaseCost AS finalPurchaseCost, sc.SaleCost AS saleCost, sc.FinalSaleCost AS finalSaleCost,
-        sc.PurchaseMarginPct AS purchaseMarginPct, sc.SaleMarginPct AS saleMarginPct,
+        sc.PurchaseMarginPct AS purchaseMarginPct, sc.PurchaseCost AS purchaseCost,
+        sc.PurchaseTaxPct AS purchaseTaxPct, sc.PurchaseTaxAmt AS purchaseTaxAmt,
+        sc.FinalPurchaseCost AS finalPurchaseCost,
+        sc.SaleMarginPct AS saleMarginPct, sc.SaleCost AS saleCost, sc.FinalSaleCost AS finalSaleCost,
         sc.CreatedAt AS saleCostUploadedAt,
         po.VendorCode AS poVendorCode, po.VendorName AS poVendorName, po.CostPrice AS poCostPrice,
         po.CurrentCost AS poCurrentCost, po.ProposedEffectiveDate AS poEffectiveDate, po.ReplenishmentStatus AS poStatus,
@@ -353,6 +356,8 @@ async function getCompleteMappedView(filters = {}, pool) {
       channelPrice: row.channelPrice,
       finalPurchaseCost: row.finalPurchaseCost,
       finalSaleCost: row.finalSaleCost,
+      poCostPrice: row.poCostPrice,
+      dfCostPrice: row.dfCostPrice,
       marginRule: row.mappedSellerId ? rulesBySeller.get(row.mappedSellerId) : null,
       taxSlabs,
     }),
