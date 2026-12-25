@@ -72,6 +72,10 @@ const schemas = {
     newPassword: passwordField,
   }),
 
+  adminResetPassword: Joi.object({
+    newPassword: passwordField,
+  }),
+
   requestPasswordChange: Joi.object({
     currentPassword: Joi.string().max(128).required(),
   }),

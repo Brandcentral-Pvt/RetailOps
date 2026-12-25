@@ -245,10 +245,11 @@ const UsersPage = () => {
 
     const inheritedSellers = useMemo(() => {
         return sellers.filter(s => {
+            const sid = s._id || s.id;
             return managers.some(m => {
                 const isSelectedBM = userFormData.brandManagers.includes(m._id || m.id);
                 if (!isSelectedBM) return false;
-                return (m.assignedSellers || []).includes(s._id || s.id);
+                return (m.assignedSellers || []).some(as => (as?._id || as?.id || as) === sid);
             });
         });
     }, [sellers, managers, userFormData.brandManagers]);
@@ -416,11 +417,12 @@ const UsersPage = () => {
             if (isLT) {
                 const ids = [];
                 sellers.forEach(s => {
+                    const sid = s._id || s.id;
                     const inherited = managers.some(m => {
                         if (!userFormData.brandManagers.includes(m._id || m.id)) return false;
-                        return (m.assignedSellers || []).includes(s._id || s.id);
+                        return (m.assignedSellers || []).some(as => (as?._id || as?.id || as) === sid);
                     });
-                    if (inherited) ids.push(s._id || s.id);
+                    if (inherited) ids.push(sid);
                 });
                 finalSellers = ids;
             }
@@ -431,6 +433,9 @@ const UsersPage = () => {
                 brandManagers: userFormData.brandManagers,
                 supervisors: userFormData.supervisors
             };
+            if (editingUser || !data.password) {
+                delete data.password;
+            }
 
             let result;
             if (editingUser) {
@@ -457,14 +462,16 @@ const UsersPage = () => {
                 messageApi.success('User created successfully');
 
                 const newUserId = result?.data?._id || result?.data?.id;
-                const actualPassword = userFormData.password || '';
-                if (newUserId) {
+                const actualPassword = userFormData.password || result?.data?.temporaryPassword || '';
+                if (newUserId && actualPassword) {
                     try {
                         await userApi.sendCredentials(newUserId, actualPassword);
                         messageApi.success('Credentials email sent');
                     } catch {
                         messageApi.warning('User created but credentials email failed');
                     }
+                } else if (newUserId) {
+                    messageApi.info('User created with a temporary password. Use Password Reset to set and share credentials.');
                 }
             }
             setShowUserModal(false);
@@ -491,6 +498,11 @@ const UsersPage = () => {
             if (emailForm.type === 'credentials') {
                 // Send credentials email using the dedicated endpoint
                 const password = emailUser?.password || userFormData?.password || '';
+                if (!password) {
+                    messageApi.warning('Enter or reset a password before sending credentials.');
+                    setSendingEmail(false);
+                    return;
+                }
                 result = await userApi.sendCredentials(emailUser._id || emailUser.id, password);
             } else {
                 // Send custom email

@@ -3,27 +3,32 @@ const { ADS_PERMISSIONS } = require('../database/adsPermissions');
 
 exports.getRoles = async (req, res) => {
   try {
-    const { page = 1, limit = 20, search, isActive } = req.query;
+    const rawPage = Number.parseInt(req.query.page, 10);
+    const rawLimit = Number.parseInt(req.query.limit, 10);
+    const page = Number.isFinite(rawPage) && rawPage >= 1 ? rawPage : 1;
+    const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(200, rawLimit) : 20;
+    const offset = (page - 1) * limit;
+    const { search, isActive } = req.query;
     const pool = await getPool();
 
-    const offset = (parseInt(page) - 1) * parseInt(limit);
-    let whereClauses = [];
-    const request = pool.request();
-
-    if (search) {
-      whereClauses.push('(Name LIKE @search OR DisplayName LIKE @search)');
-      request.input('search', sql.NVarChar, `%${search}%`);
-    }
-    if (isActive !== undefined) {
-      whereClauses.push('IsActive = @isActive');
-      request.input('isActive', sql.Bit, isActive === 'true' ? 1 : 0);
-    }
+    const whereClauses = [];
+    const bindFilters = request => {
+      if (search) {
+        request.input('search', sql.NVarChar, `%${search}%`);
+      }
+      if (isActive !== undefined) {
+        request.input('isActive', sql.Bit, isActive === 'true' ? 1 : 0);
+      }
+      return request;
+    };
+    if (search) whereClauses.push('(Name LIKE @search OR DisplayName LIKE @search)');
+    if (isActive !== undefined) whereClauses.push('IsActive = @isActive');
 
     const whereSql = whereClauses.length > 0 ? 'WHERE ' + whereClauses.join(' AND ') : '';
 
-    const rolesResult = await request
+    const rolesResult = await bindFilters(pool.request())
       .input('offset', sql.Int, offset)
-      .input('limit', sql.Int, parseInt(limit))
+      .input('limit', sql.Int, limit)
       .query(`
         SELECT * FROM Roles
         ${whereSql}
@@ -31,67 +36,69 @@ exports.getRoles = async (req, res) => {
         OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY
       `);
 
-    const totalResult = await pool.request().query(`SELECT COUNT(*) as Total FROM Roles ${whereSql}`);
+    const totalResult = await bindFilters(pool.request())
+      .query(`SELECT COUNT(*) as Total FROM Roles ${whereSql}`);
     const total = totalResult.recordset[0].Total;
 
     const roles = rolesResult.recordset;
+    const permsByRole = {};
 
-    // Fetch ALL permissions in a single query instead of N+1
-    const permReq = pool.request();
-    const roleIds = roles.map((r, i) => {
+    if (roles.length > 0) {
+      const permReq = pool.request();
+      const roleIds = roles.map((r, i) => {
         permReq.input(`roleId${i}`, sql.VarChar, r.Id);
         return `@roleId${i}`;
-    });
-    const allPermsResult = await permReq
-        .query(`SELECT P.*, RP.RoleId 
-                FROM Permissions P 
-                JOIN RolePermissions RP ON P.Id = RP.PermissionId 
+      });
+      const allPermsResult = await permReq
+        .query(`SELECT P.*, RP.RoleId
+                FROM Permissions P
+                JOIN RolePermissions RP ON P.Id = RP.PermissionId
                 WHERE RP.RoleId IN (${roleIds.join(',')})`);
-    
-    // Build permission map by roleId
-    const permsByRole = {};
-    allPermsResult.recordset.forEach(p => {
+
+      allPermsResult.recordset.forEach(p => {
         if (!permsByRole[p.RoleId]) permsByRole[p.RoleId] = [];
         permsByRole[p.RoleId].push(p);
-    });
+      });
+    }
 
     const enrichedRoles = roles.map(role => ({
-        _id: role.Id,
-        id: role.Id,
-        name: role.Name,
-        displayName: role.DisplayName,
-        description: role.Description,
-        level: role.Level || 0,
-        color: role.Color || '#4F46E5',
-        isSystem: role.IsSystem === 1 || role.IsSystem === true,
-        isActive: role.IsActive === 1 || role.IsActive === true,
-        createdAt: role.CreatedAt,
-        updatedAt: role.UpdatedAt,
-        permissions: (permsByRole[role.Id] || []).map(p => ({
-            _id: p.Id,
-            id: p.Id,
-            name: p.Name,
-            displayName: p.DisplayName,
-            description: p.Description,
-            category: p.Category,
-            action: p.Action
-        }))
+      _id: role.Id,
+      id: role.Id,
+      name: role.Name,
+      displayName: role.DisplayName,
+      description: role.Description,
+      level: role.Level || 0,
+      color: role.Color || '#4F46E5',
+      isSystem: role.IsSystem === 1 || role.IsSystem === true,
+      isActive: role.IsActive === 1 || role.IsActive === true,
+      createdAt: role.CreatedAt,
+      updatedAt: role.UpdatedAt,
+      permissions: (permsByRole[role.Id] || []).map(p => ({
+        _id: p.Id,
+        id: p.Id,
+        name: p.Name,
+        displayName: p.DisplayName,
+        description: p.Description,
+        category: p.Category,
+        action: p.Action
+      }))
     }));
 
     res.json({
       success: true,
       data: {
-        roles,
+        roles: enrichedRoles,
         pagination: {
-          page: parseInt(page),
-          limit: parseInt(limit),
+          page,
+          limit,
           total,
-          pages: Math.ceil(total / parseInt(limit)),
+          pages: Math.ceil(total / limit),
         },
       },
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    console.error('[roleController] getRoles error:', error.message);
+    res.status(500).json({ success: false, message: 'Unable to load roles' });
   }
 };
 
@@ -140,10 +147,14 @@ exports.getRole = async (req, res) => {
 
 exports.createRole = async (req, res) => {
   try {
-    const { name, displayName, description, permissions, level, color } = req.body;
+    const { name, displayName, description, permissions, level, color } = req.body || {};
+    if (!String(name || '').trim()) {
+      return res.status(400).json({ success: false, message: 'Role name is required' });
+    }
+    const cleanName = String(name).trim();
     const pool = await getPool();
 
-    const existing = await pool.request().input('name', sql.NVarChar, name).query('SELECT Id FROM Roles WHERE Name = @name');
+    const existing = await pool.request().input('name', sql.NVarChar, cleanName).query('SELECT Id FROM Roles WHERE Name = @name');
     if (existing.recordset.length > 0) return res.status(400).json({ success: false, message: 'Role exists' });
 
     const roleId = generateId();
@@ -152,10 +163,10 @@ exports.createRole = async (req, res) => {
     try {
       await transaction.request()
         .input('id', sql.VarChar, roleId)
-        .input('name', sql.NVarChar, name)
-        .input('dn', sql.NVarChar, displayName)
-        .input('desc', sql.NVarChar, description)
-        .input('lvl', sql.Int, level || 0)
+        .input('name', sql.NVarChar, cleanName)
+        .input('dn', sql.NVarChar, displayName || cleanName)
+        .input('desc', sql.NVarChar, description || null)
+        .input('lvl', sql.Int, Number.isFinite(Number(level)) ? Number(level) : 0)
         .input('clr', sql.NVarChar, color || '#4F46E5')
         .query(`
           INSERT INTO Roles (Id, Name, DisplayName, Description, Level, Color, IsSystem, IsActive, CreatedAt, UpdatedAt)
@@ -173,33 +184,42 @@ exports.createRole = async (req, res) => {
       throw err;
     }
 
-    res.status(201).json({ success: true, data: { Id: roleId, _id: roleId, Name: name } });
+    try { require('../services/socketService').getIo()?.emit('access_profile_changed'); } catch (_) {}
+    res.status(201).json({ success: true, data: { id: roleId, _id: roleId, name: cleanName } });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    console.error('[roleController] createRole error:', error.message);
+    res.status(500).json({ success: false, message: 'Unable to create role' });
   }
 };
 
 exports.updateRole = async (req, res) => {
   try {
     const { id } = req.params;
-    const { displayName, description, permissions, level, color, isActive } = req.body;
+    const { displayName, description, permissions, level, color, isActive } = req.body || {};
     const pool = await getPool();
 
     const roleResult = await pool.request().input('id', sql.VarChar, id).query('SELECT * FROM Roles WHERE Id = @id');
     if (roleResult.recordset.length === 0) return res.status(404).json({ success: false, message: 'Role not found' });
-    
+    const existingRole = roleResult.recordset[0];
+
+    const isSystemRole = Boolean(existingRole.IsSystem);
+    if (isSystemRole && isActive === false) {
+      return res.status(400).json({ success: false, message: 'Cannot deactivate system roles' });
+    }
+    const nextIsActive = isActive !== undefined ? (isActive ? 1 : 0) : (existingRole.IsActive ? 1 : 0);
+
     const transaction = new sql.Transaction(pool);
     await transaction.begin();
     try {
       await transaction.request()
         .input('id', sql.VarChar, id)
-        .input('dn', sql.NVarChar, displayName)
-        .input('desc', sql.NVarChar, description)
-        .input('lvl', sql.Int, level)
-        .input('clr', sql.NVarChar, color)
-        .input('active', sql.Bit, isActive !== undefined ? (isActive ? 1 : 0) : 1)
+        .input('dn', sql.NVarChar, displayName !== undefined ? displayName : null)
+        .input('desc', sql.NVarChar, description !== undefined ? description : null)
+        .input('lvl', sql.Int, level !== undefined ? Number(level) : null)
+        .input('clr', sql.NVarChar, color !== undefined ? color : null)
+        .input('active', sql.Bit, nextIsActive)
         .query(`
-          UPDATE Roles SET 
+          UPDATE Roles SET
             DisplayName = COALESCE(@dn, DisplayName),
             Description = COALESCE(@desc, Description),
             Level = COALESCE(@lvl, Level),
@@ -210,6 +230,15 @@ exports.updateRole = async (req, res) => {
         `);
 
       if (permissions && Array.isArray(permissions)) {
+        // Prevent stripping wildcard '*' permission from admin/super_admin system roles
+        if (isSystemRole && ['admin', 'super_admin'].includes(String(existingRole.Name || '').toLowerCase())) {
+          const wildcardRes = await transaction.request().query("SELECT Id FROM Permissions WHERE Name = '*'");
+          const wildcardId = wildcardRes.recordset[0]?.Id;
+          if (wildcardId && !permissions.includes(wildcardId)) {
+            await transaction.rollback();
+            return res.status(400).json({ success: false, message: 'Cannot remove wildcard permission from admin role' });
+          }
+        }
         await transaction.request().input('rid', sql.VarChar, id).query('DELETE FROM RolePermissions WHERE RoleId = @rid');
         for (const pId of permissions) {
           await transaction.request().input('rid', sql.VarChar, id).input('pid', sql.VarChar, pId).query('INSERT INTO RolePermissions (RoleId, PermissionId) VALUES (@rid, @pid)');
@@ -217,15 +246,15 @@ exports.updateRole = async (req, res) => {
       }
       await transaction.commit();
     } catch (err) {
-      await transaction.rollback();
+      await transaction.rollback().catch(() => {});
       throw err;
     }
 
-    // Publish invalidation only after the authorized transaction commits.
-    try{require('../services/socketService').getIo()?.emit('access_profile_changed');}catch(_){}
+    try { require('../services/socketService').getIo()?.emit('access_profile_changed'); } catch (_) {}
     res.json({ success: true });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    console.error('[roleController] updateRole error:', error.message);
+    res.status(500).json({ success: false, message: 'Unable to update role' });
   }
 };
 
@@ -235,15 +264,25 @@ exports.deleteRole = async (req, res) => {
     const pool = await getPool();
 
     const result = await pool.request().input('id', sql.VarChar, id).query('SELECT IsSystem FROM Roles WHERE Id = @id');
-    if (result.recordset.length === 0) return res.status(404).json({ success: false });
+    if (result.recordset.length === 0) return res.status(404).json({ success: false, message: 'Role not found' });
     if (result.recordset[0].IsSystem) return res.status(403).json({ success: false, message: 'Cannot delete system roles' });
+
+    const assignedRes = await pool.request().input('id', sql.VarChar, id).query('SELECT COUNT(*) AS cnt FROM Users WHERE RoleId = @id');
+    if (assignedRes.recordset[0]?.cnt > 0) {
+      return res.status(409).json({
+        success: false,
+        message: 'Reassign users holding this role before deleting it.',
+      });
+    }
 
     await pool.request().input('id', sql.VarChar, id).query('DELETE FROM RolePermissions WHERE RoleId = @id');
     await pool.request().input('id', sql.VarChar, id).query('DELETE FROM Roles WHERE Id = @id');
-    
+
+    try { require('../services/socketService').getIo()?.emit('access_profile_changed'); } catch (_) {}
     res.json({ success: true });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    console.error('[roleController] deleteRole error:', error.message);
+    res.status(500).json({ success: false, message: 'Unable to delete role' });
   }
 };
 

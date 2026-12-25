@@ -140,7 +140,10 @@ describe('System & Control RBAC & secret lockdown', () => {
   test('Roles write routes use roles_manage (not nonexistent roles_create/edit/delete)', async () => {
     expect((await request(app).post('/api/roles').send({ name: 'x' })).status).toBe(403);
     mockUser = { Id: 'r1', permissions: ['roles_manage'] };
-    mockQuery.mockResolvedValueOnce({ recordset: [{ IsSystem: 0 }] }).mockResolvedValue({});
+    mockQuery
+      .mockResolvedValueOnce({ recordset: [{ IsSystem: 0 }] })
+      .mockResolvedValueOnce({ recordset: [{ cnt: 0 }] })
+      .mockResolvedValue({});
     expect((await request(app).delete('/api/roles/custom-role')).status).toBe(200);
   });
 
