@@ -10,7 +10,7 @@ describe('saleCostFormula', () => {
 
   test('round2 handles floating-point edges cleanly', () => {
     expect(round2(1.005)).toBe(1.01);
-    expect(round2(809.57 * 5 / 100)).toBe(40.48);
+    expect(round2(809.57 * (5 / 105))).toBe(38.55);
   });
 
   test('findMatchingSlab uses inclusive bounds and handles missing/empty lists', () => {
@@ -21,7 +21,7 @@ describe('saleCostFormula', () => {
     expect(findMatchingSlab(taxSlabs, null)).toBeNull();
   });
 
-  test('PERCENT margin + Option A GST on live B0H2FBBBJV numbers (1109, 27% -> 809.57, +5% -> 850.05)', () => {
+  test('PERCENT margin + GST-inclusive extraction on live B0H2FBBBJV numbers (1109, 27% -> 809.57, 5% -> GST 38.55, ex-GST 771.02)', () => {
     const res = computeOneStage(
       1109,
       [{ fromPrice: 500, toPrice: 2000, metricType: 'PERCENT', marginValue: 27 }],
@@ -31,29 +31,29 @@ describe('saleCostFormula', () => {
       matched: true,
       metricType: 'PERCENT',
       marginValue: 27,
-      baseAmount: 809.57,
+      baseAmount: 771.02,
       taxApplicable: true,
       taxSlabName: 'GST 5%',
       taxPct: 5,
-      taxAmt: 40.48,
-      finalAmount: 850.05,
+      taxAmt: 38.55,
+      finalAmount: 809.57,
     });
   });
 
-  test('matches GST slab on post-margin amount, NOT raw ChannelPrice', () => {
+  test('matches GST slab on post-margin with-tax amount, NOT raw ChannelPrice', () => {
     // ChannelPrice 1200 would hit GST 12%, but after subtracting ₹250 margin -> 950 hits GST 5%
     const res = computeOneStage(
       1200,
       [{ fromPrice: 0, toPrice: 2000, metricType: 'RUPEE', marginValue: 250 }],
       taxSlabs
     );
-    expect(res.baseAmount).toBe(950);
+    expect(res.finalAmount).toBe(950);
     expect(res.taxPct).toBe(5);
-    expect(res.taxAmt).toBe(47.5);
-    expect(res.finalAmount).toBe(997.5);
+    expect(res.taxAmt).toBe(45.24);
+    expect(res.baseAmount).toBe(904.76);
   });
 
-  test('treats GST as not applicable (0%) when no tax slab matches post-margin amount', () => {
+  test('treats GST as not applicable (0%) when no tax slab matches post-margin with-tax amount', () => {
     const res = computeOneStage(
       10000,
       [{ fromPrice: 0, toPrice: 20000, metricType: 'RUPEE', marginValue: 1000 }],
@@ -86,18 +86,28 @@ describe('saleCostFormula', () => {
       channelPrice: 1109,
       finalPurchaseCost: 700,
       finalSaleCost: 809.57,
+      poCostPrice: 700,
+      dfCostPrice: 680,
       marginRule: {
         id: 'mr1',
-        purchaseSlabs: [{ fromPrice: 0, toPrice: 2000, metricType: 'RUPEE', marginValue: 409 }], // base 700 -> +5% = 735
-        saleSlabs: [{ fromPrice: 0, toPrice: 2000, metricType: 'PERCENT', marginValue: 27 }], // base 809.57 -> +5% = 850.05
+        purchaseSlabs: [{ fromPrice: 0, toPrice: 2000, metricType: 'RUPEE', marginValue: 409 }], // withTax 700 -> GST 33.33, ex-GST 666.67
+        saleSlabs: [{ fromPrice: 0, toPrice: 2000, metricType: 'PERCENT', marginValue: 27 }], // withTax 809.57 -> GST 38.55, ex-GST 771.02
       },
       taxSlabs,
     });
     expect(matched.calcMarginRuleId).toBe('mr1');
-    expect(matched.calcPurchaseWithTax).toBe(735);
-    expect(matched.calcSaleWithTax).toBe(850.05);
-    expect(matched.calcMarginDiff).toBe(115.05);
-    expect(matched.calcPurchaseVsFinalDiff).toBe(35);
-    expect(matched.calcSaleVsFinalDiff).toBe(40.48);
+    expect(matched.calcPurchaseWithTax).toBe(700);
+    expect(matched.calcPurchaseTaxAmt).toBe(33.33);
+    expect(matched.calcPurchaseBase).toBe(666.67);
+    expect(matched.calcSaleWithTax).toBe(809.57);
+    expect(matched.calcSaleTaxAmt).toBe(38.55);
+    expect(matched.calcSaleBase).toBe(771.02);
+    expect(matched.calcMarginDiff).toBe(109.57);
+    expect(matched.calcPurchaseVsFinalDiff).toBe(0);
+    expect(matched.calcSaleVsFinalDiff).toBe(0);
+    expect(matched.calcSaleBaseMinusPo).toBe(71.02);
+    expect(matched.calcSaleBaseMinusDf).toBe(91.02);
+    expect(matched.calcPurchaseBaseMinusPo).toBe(-33.33);
+    expect(matched.calcPurchaseBaseMinusDf).toBe(-13.33);
   });
 });

@@ -124,7 +124,7 @@ export function TaxConfigPage() {
         type="info"
         showIcon
         title="How GST slabs apply in Complete Mapped View"
-        description="Each row first computes the post-margin amount from Channel Price using the seller's latest submitted margin slab. The matching active GST slab is then looked up against that post-margin amount and added on top (tax = amount × GST% / 100, final = amount + tax). If no active slab matches, GST is treated as not applicable (0%)."
+        description="Each row first computes the post-margin with-tax amount from Channel Price using the seller's latest submitted margin slab. The matching active GST slab is then looked up against that with-tax amount and extracted as GST = withTax × (GST% / (100 + GST%)), ex-GST = withTax − GST. If no active slab matches, GST is treated as not applicable (0%)."
       />
 
       <div className={styles.filterRow}>
@@ -217,7 +217,7 @@ export function TaxConfigPage() {
           <Form.Item
             name="taxPct"
             label="GST Rate (%)"
-            extra="Applied on top of the post-margin amount (0–100%)."
+            extra="Extracted from the GST-inclusive post-margin amount (0–100%)."
             rules={[
               { required: true, message: 'Enter GST %' },
               { type: 'number', min: 0, max: 100, message: 'Must be between 0 and 100' },

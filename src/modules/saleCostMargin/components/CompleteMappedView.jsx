@@ -18,17 +18,17 @@ const vendorCost = (codeField, costField, dateField, color) => (_, record) => {
   );
 };
 
-const formatRuleExpr = (channelPrice, metricType, marginValue, baseAmount) => {
+const formatRuleExpr = (channelPrice, metricType, marginValue, withTaxAmount) => {
   if (metricType === 'RUPEE') {
-    return `Channel Price ${money(channelPrice)} − ${money(marginValue)} = ${money(baseAmount)}`;
+    return `Channel Price ${money(channelPrice)} − ${money(marginValue)} = ${money(withTaxAmount)}`;
   }
-  return `Channel Price ${money(channelPrice)} × (100 − ${Number(marginValue)}%) = ${money(baseAmount)}`;
+  return `Channel Price ${money(channelPrice)} × (100 − ${Number(marginValue)}%) = ${money(withTaxAmount)}`;
 };
 
-const calcBaseCell = (prefix, label) => (_, record) => {
+const calcWithTaxCell = (prefix, label) => (_, record) => {
   const matched = record[`${prefix}Matched`];
-  const base = record[`${prefix}Base`];
-  if (!matched || base === null || base === undefined) {
+  const total = record[`${prefix}WithTax`];
+  if (!matched || total === null || total === undefined) {
     const tip = record.mappedSellerId
       ? `No submitted ${label.toLowerCase()} margin slab matched for ${record.mappedSellerName || 'this seller'} at ${money(record.channelPrice)}.`
       : 'No seller linked via ASIN.';
@@ -37,11 +37,11 @@ const calcBaseCell = (prefix, label) => (_, record) => {
   const metric = record[`${prefix}MetricType`];
   const val = record[`${prefix}MarginValue`];
   const tagText = metric === 'RUPEE' ? `−₹${Number(val)}` : `−${Number(val)}%`;
-  const tip = formatRuleExpr(record.channelPrice, metric, val, base);
+  const tip = formatRuleExpr(record.channelPrice, metric, val, total);
   return (
     <Tooltip title={tip}>
       <span className={styles.calcMeta}>
-        <span>{money(base)}</span>
+        <span className={styles.calcStrong}>{money(total)}</span>
         <Tag style={{ marginInlineEnd: 0 }}>{tagText}</Tag>
       </span>
     </Tooltip>
@@ -54,11 +54,11 @@ const calcGstCell = prefix => (_, record) => {
   const applicable = record[`${prefix}TaxApplicable`];
   const taxPct = record[`${prefix}TaxPct`];
   const taxAmt = record[`${prefix}TaxAmt`];
-  const base = record[`${prefix}Base`];
+  const withTax = record[`${prefix}WithTax`];
   const slabName = record[`${prefix}TaxSlabName`];
   const tip = applicable
-    ? `GST slab ${slabName ? `"${slabName}" ` : ''}(${Number(taxPct)}%) on post-margin ${money(base)} = ${money(taxAmt)}`
-    : `No active GST slab matched post-margin ${money(base)} (GST not applicable).`;
+    ? `GST slab ${slabName ? `"${slabName}" ` : ''}(${Number(taxPct)}%): ${money(withTax)} × (${Number(taxPct)} / ${100 + Number(taxPct)}) = ${money(taxAmt)}`
+    : `No active GST slab matched ${money(withTax)} (GST not applicable).`;
   return (
     <Tooltip title={tip}>
       <span className={styles.calcMeta}>
@@ -69,14 +69,14 @@ const calcGstCell = prefix => (_, record) => {
   );
 };
 
-const calcTotalCell = prefix => (_, record) => {
-  const total = record[`${prefix}WithTax`];
-  if (total === null || total === undefined) return <span className={styles.muted}>-</span>;
+const calcExGstCell = prefix => (_, record) => {
   const base = record[`${prefix}Base`];
+  if (base === null || base === undefined) return <span className={styles.muted}>-</span>;
+  const withTax = record[`${prefix}WithTax`];
   const taxAmt = record[`${prefix}TaxAmt`];
   return (
-    <Tooltip title={`${money(base)} + GST ${money(taxAmt)} = ${money(total)}`}>
-      <span className={styles.calcStrong}>{money(total)}</span>
+    <Tooltip title={`${money(withTax)} − GST ${money(taxAmt)} = ${money(base)}`}>
+      <span>{money(base)}</span>
     </Tooltip>
   );
 };
@@ -98,32 +98,139 @@ const saleHeader = () => ({ className: styles.calcSaleHeader });
 const saleCell = () => ({ className: styles.calcSaleCell });
 const diffHeader = () => ({ className: styles.calcDiffHeader });
 const diffCell = () => ({ className: styles.calcDiffCell });
+const poDfHeader = () => ({ className: styles.calcPoDfHeader });
+const poDfCell = () => ({ className: styles.calcPoDfCell });
 
 const COLUMNS = [
-  { title: 'Master SKU', dataIndex: 'masterSku', sorter: true, width: 190 },
-  { title: 'Product', dataIndex: 'productName', sorter: true, ellipsis: true, width: 240, render: textOrDash },
-  { title: 'Brand', dataIndex: 'brand', sorter: true, width: 130, render: textOrDash },
-  { title: 'ASIN', dataIndex: 'asinCode', sorter: true, width: 130, render: textOrDash },
-  { title: 'Seller', dataIndex: 'sellerName', width: 140, render: textOrDash },
-  { title: 'MRP', dataIndex: 'mrpPrice', align: 'right', width: 110, render: money },
-  { title: 'Channel Price', dataIndex: 'channelPrice', sorter: true, align: 'right', width: 130, render: money },
-  { title: 'Final Purchase Cost', dataIndex: 'finalPurchaseCost', align: 'right', width: 160, render: money },
-  { title: 'Sale Cost', dataIndex: 'saleCost', align: 'right', width: 120, render: money },
-  { title: 'Final Sale Cost', dataIndex: 'finalSaleCost', sorter: true, align: 'right', width: 140, render: money },
-  { title: 'Sale Margin', dataIndex: 'saleMarginPct', sorter: true, align: 'right', width: 120, render: formatPercent },
-  { title: 'PO Cost', dataIndex: 'poCostPrice', sorter: true, align: 'right', width: 180, render: vendorCost('poVendorCode', 'poCostPrice', 'poEffectiveDate', CODE_TYPE_COLORS.PO) },
-  { title: 'DF Cost', dataIndex: 'dfCostPrice', sorter: true, align: 'right', width: 180, render: vendorCost('dfVendorCode', 'dfCostPrice', 'dfEffectiveDate', CODE_TYPE_COLORS.DF) },
+  { title: 'Master SKU', dataIndex: 'masterSku', sorter: true, width: 180 },
+  { title: 'Product', dataIndex: 'productName', sorter: true, ellipsis: true, width: 220, render: textOrDash },
+  { title: 'Brand', dataIndex: 'brand', sorter: true, width: 120, render: textOrDash },
+  { title: 'ASIN', dataIndex: 'asinCode', sorter: true, width: 120, render: textOrDash },
+  {
+    title: 'Seller Name', dataIndex: 'mappedSellerName', sorter: true, width: 170,
+    render: (value, record) => {
+      if (!value) return <span className={styles.muted}>-</span>;
+      return (
+        <div className={styles.sellerCell}>
+          <span>{value}</span>
+          {record.mappedMarketplace && <span className={styles.sellerSub}>{record.mappedMarketplace}</span>}
+        </div>
+      );
+    },
+  },
+  { title: 'Sheet Seller', dataIndex: 'sellerName', width: 140, ellipsis: true, render: textOrDash },
+  { title: 'MRP', dataIndex: 'mrpPrice', align: 'right', width: 100, render: money },
+  { title: 'Channel Price', dataIndex: 'channelPrice', sorter: true, align: 'right', width: 120, render: money },
+  { title: 'Purchase Margin', dataIndex: 'purchaseMarginPct', sorter: true, align: 'right', width: 125, render: formatPercent },
+  { title: 'Purchase Cost', dataIndex: 'purchaseCost', sorter: true, align: 'right', width: 120, render: money },
+  { title: 'Purchase Tax', dataIndex: 'purchaseTaxPct', sorter: true, align: 'right', width: 110, render: formatPercent },
+  { title: 'Purchase Tax Amt', dataIndex: 'purchaseTaxAmt', sorter: true, align: 'right', width: 130, render: money },
+  { title: 'Final Purchase Cost', dataIndex: 'finalPurchaseCost', sorter: true, align: 'right', width: 140, render: money },
+  { title: 'Sale Cost', dataIndex: 'saleCost', align: 'right', width: 115, render: money },
+  { title: 'Final Sale Cost', dataIndex: 'finalSaleCost', sorter: true, align: 'right', width: 130, render: money },
+  { title: 'Sale Margin', dataIndex: 'saleMarginPct', sorter: true, align: 'right', width: 105, render: formatPercent },
+  { title: 'PO Cost', dataIndex: 'poCostPrice', sorter: true, align: 'right', width: 165, render: vendorCost('poVendorCode', 'poCostPrice', 'poEffectiveDate', CODE_TYPE_COLORS.PO) },
+  { title: 'DF Cost', dataIndex: 'dfCostPrice', sorter: true, align: 'right', width: 165, render: vendorCost('dfVendorCode', 'dfCostPrice', 'dfEffectiveDate', CODE_TYPE_COLORS.DF) },
   {
     title: 'DF − PO', dataIndex: 'dfMinusPo', align: 'right', width: 115,
     render: value => formatSignedMoney(value),
   },
   {
-    title: 'Sale Cost − PO', dataIndex: 'saleCostMinusPo', sorter: true, align: 'right', width: 150,
+    title: 'Sale Cost − PO', dataIndex: 'saleCostMinusPo', sorter: true, align: 'right', width: 135,
     render: value => formatSignedMoney(value),
   },
   {
-    title: 'Sale Cost − DF', dataIndex: 'saleCostMinusDf', sorter: true, align: 'right', width: 150,
+    title: 'Sale Cost − DF', dataIndex: 'saleCostMinusDf', sorter: true, align: 'right', width: 135,
     render: value => formatSignedMoney(value),
+  },
+  {
+    title: 'Purchase Margin (Calc)',
+    onHeaderCell: purchaseHeader,
+    children: [
+      {
+        title: 'Calc Purchase (With Tax)', dataIndex: 'calcPurchaseWithTax', align: 'right', width: 155,
+        onHeaderCell: purchaseHeader, onCell: purchaseCell,
+        render: calcWithTaxCell('calcPurchase', 'Purchase'),
+      },
+      {
+        title: 'Purchase GST', dataIndex: 'calcPurchaseTaxAmt', align: 'right', width: 145,
+        onHeaderCell: purchaseHeader, onCell: purchaseCell,
+        render: calcGstCell('calcPurchase'),
+      },
+      {
+        title: 'Calc Purchase (Ex-GST)', dataIndex: 'calcPurchaseBase', align: 'right', width: 150,
+        onHeaderCell: purchaseHeader, onCell: purchaseCell,
+        render: calcExGstCell('calcPurchase'),
+      },
+    ],
+  },
+  {
+    title: 'Sale Margin (Calc)',
+    onHeaderCell: saleHeader,
+    children: [
+      {
+        title: 'Calc Sale (With Tax)', dataIndex: 'calcSaleWithTax', align: 'right', width: 155,
+        onHeaderCell: saleHeader, onCell: saleCell,
+        render: calcWithTaxCell('calcSale', 'Sale'),
+      },
+      {
+        title: 'Sale GST', dataIndex: 'calcSaleTaxAmt', align: 'right', width: 145,
+        onHeaderCell: saleHeader, onCell: saleCell,
+        render: calcGstCell('calcSale'),
+      },
+      {
+        title: 'Calc Sale (Ex-GST)', dataIndex: 'calcSaleBase', align: 'right', width: 150,
+        onHeaderCell: saleHeader, onCell: saleCell,
+        render: calcExGstCell('calcSale'),
+      },
+    ],
+  },
+  {
+    title: 'Calculated Differences',
+    onHeaderCell: diffHeader,
+    children: [
+      {
+        title: 'Calc Sale − Calc Pur', dataIndex: 'calcMarginDiff', align: 'right', width: 140,
+        onHeaderCell: diffHeader, onCell: diffCell,
+        render: signedDiffCell('Calculated Sale (With Tax) minus Calculated Purchase (With Tax)'),
+      },
+      {
+        title: 'Calc Pur − Final Pur', dataIndex: 'calcPurchaseVsFinalDiff', align: 'right', width: 140,
+        onHeaderCell: diffHeader, onCell: diffCell,
+        render: signedDiffCell('Calculated Purchase (With Tax) minus sheet Final Purchase Cost'),
+      },
+      {
+        title: 'Calc Sale − Final Sale', dataIndex: 'calcSaleVsFinalDiff', align: 'right', width: 140,
+        onHeaderCell: diffHeader, onCell: diffCell,
+        render: signedDiffCell('Calculated Sale (With Tax) minus sheet Final Sale Cost'),
+      },
+    ],
+  },
+  {
+    title: 'Calc vs PO/DF (Ex-GST)',
+    onHeaderCell: poDfHeader,
+    children: [
+      {
+        title: 'Calc Sale − PO', dataIndex: 'calcSaleBaseMinusPo', align: 'right', width: 135,
+        onHeaderCell: poDfHeader, onCell: poDfCell,
+        render: signedDiffCell('Calculated Sale (Ex-GST) minus PO Cost'),
+      },
+      {
+        title: 'Calc Sale − DF', dataIndex: 'calcSaleBaseMinusDf', align: 'right', width: 135,
+        onHeaderCell: poDfHeader, onCell: poDfCell,
+        render: signedDiffCell('Calculated Sale (Ex-GST) minus DF Cost'),
+      },
+      {
+        title: 'Calc Pur − PO', dataIndex: 'calcPurchaseBaseMinusPo', align: 'right', width: 135,
+        onHeaderCell: poDfHeader, onCell: poDfCell,
+        render: signedDiffCell('Calculated Purchase (Ex-GST) minus PO Cost'),
+      },
+      {
+        title: 'Calc Pur − DF', dataIndex: 'calcPurchaseBaseMinusDf', align: 'right', width: 135,
+        onHeaderCell: poDfHeader, onCell: poDfCell,
+        render: signedDiffCell('Calculated Purchase (Ex-GST) minus DF Cost'),
+      },
+    ],
   },
 ];
 
@@ -144,7 +251,8 @@ export function CompleteMappedView({ brands = [], categories = [] }) {
         <span className={`${styles.legendSwatch} ${styles.legendPurchase}`}>Purchase Margin (Calc)</span>
         <span className={`${styles.legendSwatch} ${styles.legendSale}`}>Sale Margin (Calc)</span>
         <span className={`${styles.legendSwatch} ${styles.legendDiff}`}>Differences</span>
-        <span>Computed live from Channel Price, submitted seller margin slabs, and active post-margin GST slabs (added on top).</span>
+        <span className={`${styles.legendSwatch} ${styles.legendPoDf}`}>Calc vs PO/DF (Ex-GST)</span>
+        <span>Computed live from Channel Price, submitted seller margin slabs, and active GST slabs (GST = withTax × GST% / (100 + GST%), ex-GST = withTax − GST).</span>
       </div>
       <Table
         tableLayout="fixed"
@@ -155,7 +263,7 @@ export function CompleteMappedView({ brands = [], categories = [] }) {
         dataSource={list.items}
         loading={list.loading}
         onChange={list.onTableChange}
-        scroll={{ x: 3280 }}
+        scroll={{ x: 4720 }}
         pagination={{ current: list.page, pageSize: list.pageSize, total: list.total, showSizeChanger: true, pageSizeOptions: PAGE_SIZE_OPTIONS, showTotal: total => `${total} rows` }}
       />
     </div>
