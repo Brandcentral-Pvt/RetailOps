@@ -18,10 +18,17 @@ async function readBackupMonitor(directory = DIRECTORY, at = Date.now()) {
   if (!time(host.checkedAt) || !time(host.trackingSince)) throw Error('Invalid backup probe');
   const names = (await fs.readdir(directory)).filter(s => /^run-[0-9a-f]{32}\.json$/.test(s));
   const runs = [];
+  let corrupt = 0;
   for (let i=0; i<names.length; i+=16) {
-    for (const [name,data] of await Promise.all(names.slice(i,i+16).map(async n=>[n,await load(directory,n)]))) {
-      if (!time(data.startedAt) || !time(data.updatedAt) || !filename(data.file) || !stages.includes(data.stage) ||
-          !['manual','scheduled','resume'].includes(data.trigger) || !['running','failed','succeeded'].includes(data.status)) throw Error('Invalid backup record');
+    const entries = await Promise.all(names.slice(i,i+16).map(async n => {
+      try { return [n, await load(directory, n)]; } catch { return [n, null]; }
+    }));
+    for (const [name,data] of entries) {
+      if (!data || !time(data.startedAt) || !time(data.updatedAt) || !filename(data.file) || !stages.includes(data.stage) ||
+          !['manual','scheduled','resume'].includes(data.trigger) || !['running','failed','succeeded'].includes(data.status)) {
+        corrupt++;
+        continue;
+      }
       const stale = data.status === 'running' && at-Date.parse(data.updatedAt)>120000;
       runs.push({id:name.slice(4,-5), file:data.file, trigger:data.trigger, stage:data.stage, status:stale?'stalled':data.status,
         startedAt:time(data.startedAt), updatedAt:time(data.updatedAt), endedAt:time(data.endedAt), bytes:number(data.bytes),
@@ -39,7 +46,7 @@ async function readBackupMonitor(directory = DIRECTORY, at = Date.now()) {
       probeStale:at-Date.parse(host.checkedAt)>2*HOUR, missed, nextAt:new Date(due+WEEK).toISOString() },
     drive:{checkedAt:time(host.driveCheckedAt), available:host.probeOk===true, count:number(host.driveCount), files:driveFiles},
     counts:{ attempts:runs.length, succeeded:runs.filter(r=>r.status==='succeeded').length, failed:runs.filter(r=>r.status==='failed').length,
-      stalled:runs.filter(r=>r.status==='stalled').length, running:runs.filter(r=>r.status==='running').length },
+      stalled:runs.filter(r=>r.status==='stalled').length, running:runs.filter(r=>r.status==='running').length, ...(corrupt > 0 ? { corrupt } : {}) },
     active:runs.find(r=>r.status==='running')||null, lastFailure:runs.find(r=>r.status==='failed')||null, history:runs.slice(0,50) };
 }
 module.exports = { readBackupMonitor };

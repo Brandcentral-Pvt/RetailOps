@@ -80,16 +80,25 @@ exports.updateSettings = async (req, res) => {
                     USING (SELECT @key AS [Key]) AS source
                     ON target.[Key] = source.[Key]
                     WHEN MATCHED THEN
-                        UPDATE SET Value = @val, UpdatedAt = dbo.GetEnvDate()
+                        UPDATE SET Value = @val, UpdatedBy = @updatedBy, UpdatedAt = dbo.GetEnvDate()
                     WHEN NOT MATCHED THEN
-                        INSERT ([Key], Value, Description, CreatedAt, UpdatedAt)
-                        VALUES (@key, @val, @desc, dbo.GetEnvDate(), dbo.GetEnvDate());
+                        INSERT ([Key], Value, Description, UpdatedBy, CreatedAt, UpdatedAt)
+                        VALUES (@key, @val, @desc, @updatedBy, dbo.GetEnvDate(), dbo.GetEnvDate());
                 `);
         }
 
-        // Dynamically trigger rescheduling if schedule settings were updated
-        const keys = Object.keys(settings);
-        if (keys.includes('AUTOMATION_SCHEDULE_TIME') || keys.includes('AUTOMATION_AJIO_SCHEDULE_TIME') || keys.includes('AUTOMATION_AMAZON_ENABLED') || keys.includes('AUTOMATION_AJIO_ENABLED')) {
+        // Dynamically trigger rescheduling if any schedule setting was updated
+        const SCHEDULE_KEYS = new Set([
+            'AUTOMATION_SCHEDULE_TIME',
+            'AUTOMATION_AJIO_SCHEDULE_TIME',
+            'AUTOMATION_AMAZON_ENABLED',
+            'AUTOMATION_AJIO_ENABLED',
+            'AUTOMATION_TIMEZONE',
+            'LIVE_SYNC_ENABLED',
+            'LIVE_SYNC_SCHEDULE_TIME',
+            'LIVE_SYNC_CONCURRENCY',
+        ]);
+        if (Object.keys(settings).some(k => SCHEDULE_KEYS.has(k))) {
             try {
                 const SchedulerService = require('../services/schedulerService');
                 // Use a non-blocking background invocation so response returns immediately
@@ -108,8 +117,35 @@ exports.updateSettings = async (req, res) => {
     }
 };
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function escapeHtml(value) {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
 exports.testEmail = async (req, res) => {
-    res.json({ success: true, message: 'Email test not implemented yet' });
+    try {
+        const to = String(req.body?.to || req.user?.Email || req.user?.email || '').trim();
+        if (!to || !EMAIL_RE.test(to)) {
+            return res.status(400).json({ success: false, message: 'A valid recipient email address is required.' });
+        }
+        const emailService = require('../services/emailService');
+        const safeActor = escapeHtml(req.user?.Email || req.user?.email || 'Administrator');
+        const result = await emailService.send({
+            to,
+            subject: 'RetailOps SMTP Test Email',
+            html: `<div style="font-family:Arial,sans-serif;max-width:560px"><h3>SMTP Test Successful</h3><p>This test message was sent from RetailOps System Settings by ${safeActor}.</p><p style="color:#64748b;font-size:12px">Timestamp: ${new Date().toISOString()}</p></div>`,
+        });
+        res.json({ success: true, message: 'Test email dispatched successfully.', data: { messageId: result?.messageId, to } });
+    } catch (error) {
+        console.error('Test email error:', error.message);
+        res.status(502).json({ success: false, message: 'Failed to send test email. Verify SMTP environment configuration.' });
+    }
 };
 
 /**

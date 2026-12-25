@@ -179,9 +179,16 @@ const ActivityLog = () => {
     useEffect(() => { fetchLogs(); }, [fetchLogs]);
     useEffect(()=>{
         if(!socket)return;
-        const invalidate=()=>{void fetchLogs();};
+        let timer = null;
+        const invalidate=()=>{
+            if (timer) clearTimeout(timer);
+            timer = setTimeout(() => { void fetchLogs(); }, 800);
+        };
         socket.on('system_log_changed',invalidate);
-        return ()=>{socket.off('system_log_changed',invalidate);};
+        return ()=>{
+            if (timer) clearTimeout(timer);
+            socket.off('system_log_changed',invalidate);
+        };
     },[socket,fetchLogs]);
 
     // OTP logs

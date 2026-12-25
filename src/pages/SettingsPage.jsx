@@ -533,7 +533,7 @@ const SettingsPage = () => {
                                     min={1}
                                     max={10}
                                 />
-                                <FieldHelp>Parallel sellers to sync simultaneously (1-10)</FieldHelp>
+                                <FieldHelp>Configured target (sync runs sequentially at 1 for API rate-limit safety)</FieldHelp>
                             </Col>
                         </Row>
                     </SectionCard>
@@ -592,13 +592,13 @@ const SettingsPage = () => {
                             <ToggleRow
                                 title="In-App Notifications"
                                 description="Show slide-in notifications within the application"
-                                checked={settings.notifications}
+                                checked={settings.notifications === true || settings.notifications === 'true'}
                                 onChange={checked => handleFieldChange('notifications', checked)}
                             />
                             <ToggleRow
                                 title="Daily Email Reports"
                                 description="Receive execution logs and summaries via email"
-                                checked={settings.emailReports}
+                                checked={settings.emailReports === true || settings.emailReports === 'true'}
                                 onChange={checked => handleFieldChange('emailReports', checked)}
                             />
                         </Space>

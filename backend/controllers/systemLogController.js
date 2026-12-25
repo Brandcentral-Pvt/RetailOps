@@ -15,21 +15,23 @@ exports.getLogs = async (req, res) => {
             hideNoise = 'true'
         } = req.query;
 
-        const pageNum = parseInt(page, 10) || 1;
-        const limitNum = Math.min(parseInt(limit, 10) || 50, 500);
+        const rawPage = Number.parseInt(page, 10);
+        const rawLimit = Number.parseInt(limit, 10);
+        const pageNum = Number.isFinite(rawPage) && rawPage >= 1 ? rawPage : 1;
+        const limitNum = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 500) : 50;
         const offset = (pageNum - 1) * limitNum;
 
         let whereClauses = [];
         const request = pool.request();
         let paramIdx = 0;
 
-        // Severity filter — hide low-importance noise by default
-        if (hideNoise === 'true') {
-            whereClauses.push(`(l.Severity IN ('HIGH', 'CRITICAL') OR (l.Type IN ('CREATE', 'UPDATE', 'DELETE', 'STATUS_CHANGE', 'IMPORT', 'LIVE_SYNC', 'LIVE_SYNC_TEST', 'SYSTEM_ERROR', 'AUTH_FAILURE', 'AUTH_SUCCESS', 'AUTH_LOGOUT', 'TARGET_UPDATE', 'TARGET_IMPORT', 'TARGET_DELETE', 'AUTOMATION_TASK') AND l.Type IS NOT NULL AND (l.Description IS NOT NULL AND l.Description != '')))`);
-        } else if (severity) {
+        // Severity filter — explicit severity always wins; otherwise hide low-importance noise by default
+        if (severity) {
             const p = `sev${paramIdx++}`;
-            request.input(p, sql.NVarChar, severity);
+            request.input(p, sql.NVarChar, String(severity).toUpperCase());
             whereClauses.push(`l.Severity = @${p}`);
+        } else if (hideNoise === 'true') {
+            whereClauses.push(`(l.Severity IN ('HIGH', 'CRITICAL') OR (l.Type IN ('CREATE', 'UPDATE', 'DELETE', 'STATUS_CHANGE', 'IMPORT', 'LIVE_SYNC', 'LIVE_SYNC_TEST', 'SYSTEM_ERROR', 'AUTH_FAILURE', 'AUTH_SUCCESS', 'AUTH_LOGOUT', 'TARGET_UPDATE', 'TARGET_IMPORT', 'TARGET_DELETE', 'AUTOMATION_TASK') AND l.Type IS NOT NULL AND (l.Description IS NOT NULL AND l.Description != '')))`);
         }
 
         // Type filter — when a specific type is selected, use ONLY that type
@@ -54,12 +56,12 @@ exports.getLogs = async (req, res) => {
         }
 
         // Date range
-        if (startDate) {
+        if (startDate && Number.isFinite(Date.parse(startDate))) {
             const p = `sd${paramIdx++}`;
             request.input(p, sql.DateTime2, new Date(startDate));
             whereClauses.push(`l.CreatedAt >= @${p}`);
         }
-        if (endDate) {
+        if (endDate && Number.isFinite(Date.parse(endDate))) {
             const p = `ed${paramIdx++}`;
             const d = new Date(endDate);
             d.setHours(23, 59, 59, 999);

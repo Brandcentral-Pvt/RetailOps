@@ -15,19 +15,34 @@ const colors = {running:'blue', succeeded:'green', failed:'red', stalled:'orange
 export default function BackupMonitorPage() {
   const [data,setData] = useState(null), [error,setError] = useState(''), [attempt,setAttempt] = useState(0);
   useEffect(()=>{
-    const controller = new AbortController(); let timer;
+    const controller = new AbortController();
+    let timer;
+    let stopPolling = false;
     async function poll() {
+      if (document.hidden) return;
       try {
         const response = await settingsApi.getBackupMonitor(controller.signal);
         if (!controller.signal.aborted) { setData(response.data); setError(''); }
       } catch (e) {
-        if (!controller.signal.aborted) { setData(null); setError(e.message || 'Backup status unavailable'); }
+        if (!controller.signal.aborted) {
+          setData(null);
+          setError(e.message || 'Backup status unavailable');
+          if (e?.status === 401 || e?.status === 403) {
+            stopPolling = true;
+            return;
+          }
+        }
       } finally {
-        if (!controller.signal.aborted) timer=setTimeout(poll,10000);
+        if (!controller.signal.aborted && !stopPolling && !document.hidden) timer=setTimeout(poll,10000);
       }
     }
+    const onVisibility = () => {
+      clearTimeout(timer);
+      if (!document.hidden && !stopPolling) poll();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
     poll();
-    return ()=>{controller.abort(); clearTimeout(timer);};
+    return ()=>{controller.abort(); clearTimeout(timer); document.removeEventListener('visibilitychange', onVisibility);};
   },[attempt]);
 
   const runColumns = [
@@ -52,6 +67,7 @@ export default function BackupMonitorPage() {
       </Card>
       {schedule.missed&&<Alert type="error" showIcon title="Missed Sunday backup" description="No scheduled run was recorded for the most recent due time."/>}
       {counts.stalled>0&&<Alert type="warning" showIcon title={`${counts.stalled} run(s) stopped reporting progress`} description="No heartbeat for more than two minutes. Check the host backup log before retrying."/>}
+      {counts.corrupt>0&&<Alert type="warning" showIcon title={`${counts.corrupt} unreadable run record(s) skipped`} description="Check the host backup monitor directory for malformed JSON files."/>}
       <Row gutter={[12,12]}>{[['Backup files on Drive',drive.count],['Successful runs',counts.succeeded],['Failed runs',counts.failed],['In progress',counts.running]].map(([label,n])=><Col xs={12} md={6} key={label}><Card><Statistic title={label} value={n??'Unknown'}/></Card></Col>)}</Row>
       <Card title="Current run">{active?<div role="status"><b>{stage[active.stage]}</b> · {active.file}<br/>
         Started {stamp(active.startedAt)} · Last heartbeat {stamp(active.updatedAt)}

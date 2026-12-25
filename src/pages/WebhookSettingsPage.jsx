@@ -46,6 +46,7 @@ export default function WebhookSettingsPage() {
   const [loading, setLoading]       = useState(true);
   const [testingId, setTestingId]   = useState(null);
   const [expandedId, setExpandedId] = useState(null);
+  const [webhookLogs, setWebhookLogs] = useState({});
   const [activeTab, setActiveTab]   = useState('webhooks'); // 'webhooks' | 'logs' | 'guide'
 
   // form state
@@ -91,7 +92,21 @@ export default function WebhookSettingsPage() {
     });
   };
 
-  const allSelected = form.events.includes('*') || form.events.length === events.length;
+  const allSelected = form.events.includes('*') || (events.length > 0 && form.events.length === events.length);
+
+  const toggleExpand = async (id) => {
+    if (expandedId === id) {
+      setExpandedId(null);
+      return;
+    }
+    setExpandedId(id);
+    try {
+      const res = await db.request(`/webhooks/logs?webhookId=${encodeURIComponent(id)}`, { method: 'GET' }, null);
+      setWebhookLogs(prev => ({ ...prev, [id]: res?.data || [] }));
+    } catch {
+      /* fallback to global logs filter */
+    }
+  };
 
   // ── CRUD ──
   const openCreate = () => {
@@ -130,8 +145,8 @@ export default function WebhookSettingsPage() {
       }
       setShowForm(false);
       loadAll();
-    } catch {
-      show('Failed to save webhook', 'error');
+    } catch (err) {
+      show(err?.message || 'Failed to save webhook', 'error');
     } finally {
       setSaving(false);
     }
@@ -293,7 +308,7 @@ export default function WebhookSettingsPage() {
                           {wh.isActive ? <XCircle size={13} /> : <CheckCircle2 size={13} />}
                         </button>
                         <button className="ws-btn ws-btn--sm ws-btn--danger" onClick={() => handleDelete(id)} title="Delete"><Trash2 size={13} /></button>
-                        <button className="ws-btn ws-btn--sm" onClick={() => setExpandedId(isExpanded ? null : id)}>
+                        <button className="ws-btn ws-btn--sm" onClick={() => toggleExpand(id)}>
                           {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                         </button>
                       </div>
@@ -301,7 +316,7 @@ export default function WebhookSettingsPage() {
                     {isExpanded && (
                       <div className="ws-card-expand">
                         <h4>Recent Deliveries</h4>
-                        <LogTable logs={logs.filter(l => l.WebhookId === id).slice(0,10)} />
+                        <LogTable logs={(webhookLogs[id] || logs.filter(l => l.WebhookId === id)).slice(0,10)} />
                       </div>
                     )}
                   </div>

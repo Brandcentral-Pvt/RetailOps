@@ -262,4 +262,24 @@ async function testWebhook(webhookId) {
   }
 }
 
-module.exports = { fire, testWebhook, assertSafeWebhookUrl, isPrivateIp, EVENT_LABELS };
+async function deliver(webhookId, event, data = {}) {
+  try {
+    const pool = await getPool();
+    const result = await pool.request()
+      .input('id', sql.VarChar, webhookId)
+      .query('SELECT * FROM Webhooks WHERE Id = @id AND IsActive = 1');
+
+    const webhook = result.recordset[0];
+    if (!webhook) {
+      return { success: false, message: 'Webhook not found or inactive' };
+    }
+
+    const payload = buildPayload(event, data);
+    return await deliverWithRetry(pool, webhook, payload, event);
+  } catch (err) {
+    console.error(`[WebhookService] deliver() failed for ${webhookId}:`, err.message);
+    return { success: false, message: err.message };
+  }
+}
+
+module.exports = { fire, deliver, testWebhook, assertSafeWebhookUrl, isPrivateIp, EVENT_LABELS };
