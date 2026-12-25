@@ -46,7 +46,8 @@ function MappingModal({ masterSku, onClose }) {
 export function MasterSkuPage() {
   const { hasPermission } = useAuth();
   const canManage = hasPermission(PERMISSIONS.MANAGE_MASTER_SKU);
-  const canExport = hasPermission(PERMISSIONS.SALE_COST_EXPORT);
+  const canExport = hasPermission(PERMISSIONS.MASTER_SKU_EXPORT);
+  const canDelete = hasPermission(PERMISSIONS.MASTER_SKU_DELETE);
   const list = useMasterSkus();
   const facets = useMasterSkuFacets();
   const [form] = Form.useForm();
@@ -107,7 +108,7 @@ export function MasterSkuPage() {
         <Space>
           <Tooltip title="ASIN mappings"><Button type="text" icon={<LinkOutlined />} onClick={() => setMappingFor(record)} /></Tooltip>
           {canManage && <Tooltip title="Edit"><Button type="text" icon={<EditOutlined />} onClick={() => openEditor(record)} /></Tooltip>}
-          {canManage && (
+          {canDelete && (
             <Popconfirm title={`Delete ${record.masterSku}?`} description="Only a Master SKU without sale cost rows can be deleted." okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => remove(record)}>
               <Tooltip title="Delete"><Button type="text" danger icon={<DeleteOutlined />} /></Tooltip>
             </Popconfirm>

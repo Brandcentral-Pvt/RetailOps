@@ -732,8 +732,10 @@ const renderSlabChips = slabs => {
 
 export function MarginsPage() {
   const { hasPermission } = useAuth();
-  const canImport = hasPermission(PERMISSIONS.SALE_COST_IMPORT);
-  const canDelete = hasPermission(PERMISSIONS.SALE_COST_DELETE);
+  const canManage = hasPermission(PERMISSIONS.MARGINS_MANAGE);
+  const canImport = hasPermission(PERMISSIONS.MARGINS_IMPORT);
+  const canDelete = hasPermission(PERMISSIONS.MARGINS_DELETE);
+  const canDownloadTemplate = hasPermission(PERMISSIONS.MARGINS_VIEW) || canImport;
   const sellers = useRemoteData(loadSellers, null);
   const list = useMarginRules();
 
@@ -846,7 +848,7 @@ export function MarginsPage() {
           <Tooltip title="View details">
             <Button type="text" icon={<EyeOutlined />} onClick={() => setViewing(record)} />
           </Tooltip>
-          {canImport && (
+          {canManage && (
             <Tooltip title={record.status === 'DRAFT' ? 'Resume draft' : 'Edit margins'}>
               <Button type="text" icon={<EditOutlined />} onClick={() => openWizard(record)} />
             </Tooltip>
@@ -877,15 +879,17 @@ export function MarginsPage() {
         actions={(
           <>
             <Button icon={<ReloadOutlined />} onClick={list.reload}>Refresh</Button>
-            <Button icon={<DownloadOutlined />} loading={downloadingTemplate} onClick={handleDownloadTemplate}>
-              Download Template
-            </Button>
+            {canDownloadTemplate && (
+              <Button icon={<DownloadOutlined />} loading={downloadingTemplate} onClick={handleDownloadTemplate}>
+                Download Template
+              </Button>
+            )}
             {canImport && (
               <Button icon={<UploadOutlined />} onClick={() => setImportOpen(true)}>
                 Bulk Import
               </Button>
             )}
-            {canImport && (
+            {canManage && (
               <Button type="primary" icon={<PlusOutlined />} onClick={() => openWizard(null)}>
                 Add Margin
               </Button>

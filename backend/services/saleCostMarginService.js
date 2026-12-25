@@ -273,15 +273,26 @@ const MAPPED_SORT = {
   saleCostMinusDf: 'CASE WHEN sc.SaleCost IS NOT NULL AND df.CostPrice IS NOT NULL THEN sc.SaleCost - df.CostPrice END',
 };
 
-/**
- * Unified view: every Master SKU with its current sale cost row(s), the
- * current PO and DF cost of the same ASIN, ASIN-mapped seller, and live
- * calculated Purchase/Sale Margin + GST columns (GST-inclusive extraction:
- * taxAmt = withTax * GST% / (100 + GST%), ex-GST = withTax - taxAmt).
- * Master SKUs without sale cost data stay visible.
- */
-async function getCompleteMappedView(filters = {}, pool) {
-  const pg = paging(filters, { defaultLimit: 100 });
+const MAPPED_SELECT = `
+  ms.Id AS masterSkuId, ms.MasterSku AS masterSku, ms.ProductName AS productName,
+  ms.Brand AS brand, ms.Category AS category, ms.Type AS type,
+  sc.Id AS saleCostId, sc.AsinCode AS asinCode, sc.SellerName AS sellerName, sc.SellerSku AS sellerSku,
+  mappedSeller.sellerId AS mappedSellerId, mappedSeller.sellerName AS mappedSellerName, mappedSeller.marketplace AS mappedMarketplace,
+  sc.MrpPrice AS mrpPrice, sc.ChannelPrice AS channelPrice,
+  sc.PurchaseMarginPct AS purchaseMarginPct, sc.PurchaseCost AS purchaseCost,
+  sc.PurchaseTaxPct AS purchaseTaxPct, sc.PurchaseTaxAmt AS purchaseTaxAmt,
+  sc.FinalPurchaseCost AS finalPurchaseCost,
+  sc.SaleMarginPct AS saleMarginPct, sc.SaleCost AS saleCost, sc.FinalSaleCost AS finalSaleCost,
+  sc.CreatedAt AS saleCostUploadedAt,
+  po.VendorCode AS poVendorCode, po.VendorName AS poVendorName, po.CostPrice AS poCostPrice,
+  po.CurrentCost AS poCurrentCost, po.ProposedEffectiveDate AS poEffectiveDate, po.ReplenishmentStatus AS poStatus,
+  df.VendorCode AS dfVendorCode, df.VendorName AS dfVendorName, df.CostPrice AS dfCostPrice,
+  df.CurrentCost AS dfCurrentCost, df.ProposedEffectiveDate AS dfEffectiveDate, df.ReplenishmentStatus AS dfStatus,
+  CASE WHEN po.CostPrice IS NOT NULL AND df.CostPrice IS NOT NULL THEN df.CostPrice - po.CostPrice END AS dfMinusPo,
+  CASE WHEN sc.SaleCost IS NOT NULL AND po.CostPrice IS NOT NULL THEN sc.SaleCost - po.CostPrice END AS saleCostMinusPo,
+  CASE WHEN sc.SaleCost IS NOT NULL AND df.CostPrice IS NOT NULL THEN sc.SaleCost - df.CostPrice END AS saleCostMinusDf`;
+
+function buildMappedViewQuery(filters = {}) {
   const where = [];
   const inputs = [];
   const add = (clause, name, type, value) => { where.push(clause); inputs.push([name, type, value]); };
@@ -299,7 +310,6 @@ async function getCompleteMappedView(filters = {}, pool) {
   }
   const bind = request => { for (const [name, type, value] of inputs) request.input(name, type, value); return request; };
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
-
   const from = `
     FROM dbo.MasterSkus ms
     LEFT JOIN ${SALE_COST_SOURCE} sc ON sc.MasterSkuId = ms.Id AND sc.rn = 1
@@ -314,43 +324,17 @@ async function getCompleteMappedView(filters = {}, pool) {
     ) mappedSeller
     LEFT JOIN ${PO_DF_LATEST_PER_ASIN} po ON po.AsinCode = sc.AsinCode AND po.CodeType = 'PO' AND po.rn = 1
     LEFT JOIN ${PO_DF_LATEST_PER_ASIN} df ON df.AsinCode = sc.AsinCode AND df.CodeType = 'DF' AND df.rn = 1`;
+  return { from, whereSql, bind };
+}
 
-  const count = await bind(pool.request()).query(`SELECT COUNT(*) AS total ${from} ${whereSql}`);
-  const data = await bind(pool.request())
-    .input('offset', sql.Int, pg.offset)
-    .input('limit', sql.Int, pg.limit)
-    .query(`
-      SELECT
-        ms.Id AS masterSkuId, ms.MasterSku AS masterSku, ms.ProductName AS productName,
-        ms.Brand AS brand, ms.Category AS category, ms.Type AS type,
-        sc.Id AS saleCostId, sc.AsinCode AS asinCode, sc.SellerName AS sellerName, sc.SellerSku AS sellerSku,
-        mappedSeller.sellerId AS mappedSellerId, mappedSeller.sellerName AS mappedSellerName, mappedSeller.marketplace AS mappedMarketplace,
-        sc.MrpPrice AS mrpPrice, sc.ChannelPrice AS channelPrice,
-        sc.PurchaseMarginPct AS purchaseMarginPct, sc.PurchaseCost AS purchaseCost,
-        sc.PurchaseTaxPct AS purchaseTaxPct, sc.PurchaseTaxAmt AS purchaseTaxAmt,
-        sc.FinalPurchaseCost AS finalPurchaseCost,
-        sc.SaleMarginPct AS saleMarginPct, sc.SaleCost AS saleCost, sc.FinalSaleCost AS finalSaleCost,
-        sc.CreatedAt AS saleCostUploadedAt,
-        po.VendorCode AS poVendorCode, po.VendorName AS poVendorName, po.CostPrice AS poCostPrice,
-        po.CurrentCost AS poCurrentCost, po.ProposedEffectiveDate AS poEffectiveDate, po.ReplenishmentStatus AS poStatus,
-        df.VendorCode AS dfVendorCode, df.VendorName AS dfVendorName, df.CostPrice AS dfCostPrice,
-        df.CurrentCost AS dfCurrentCost, df.ProposedEffectiveDate AS dfEffectiveDate, df.ReplenishmentStatus AS dfStatus,
-        CASE WHEN po.CostPrice IS NOT NULL AND df.CostPrice IS NOT NULL THEN df.CostPrice - po.CostPrice END AS dfMinusPo,
-        CASE WHEN sc.SaleCost IS NOT NULL AND po.CostPrice IS NOT NULL THEN sc.SaleCost - po.CostPrice END AS saleCostMinusPo,
-        CASE WHEN sc.SaleCost IS NOT NULL AND df.CostPrice IS NOT NULL THEN sc.SaleCost - df.CostPrice END AS saleCostMinusDf
-      ${from} ${whereSql}
-      ORDER BY ${orderBy(filters.sortBy, filters.sortOrder || 'asc', MAPPED_SORT, 'masterSku')}, ms.Id, sc.AsinCode
-      OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY
-    `);
-
-  const rows = data.recordset;
+async function enrichMappedRows(rows, pool) {
   const sellerIds = [...new Set(rows.map(r => r.mappedSellerId).filter(Boolean))];
   const [rulesBySeller, taxSlabs] = await Promise.all([
     sellerIds.length > 0 ? marginRuleService.getLatestSubmittedRulesBySellerIds(sellerIds, pool) : Promise.resolve(new Map()),
     rows.length > 0 ? taxSlabService.listActiveTaxSlabs(pool) : Promise.resolve([]),
   ]);
 
-  const enriched = rows.map(row => ({
+  return rows.map(row => ({
     ...row,
     ...calculateRowMargins({
       channelPrice: row.channelPrice,
@@ -364,8 +348,95 @@ async function getCompleteMappedView(filters = {}, pool) {
       taxSlabs,
     }),
   }));
+}
 
+const MAPPED_EXPORT_COLUMNS = [
+  ['masterSku', 'Master SKU'],
+  ['productName', 'Product'],
+  ['brand', 'Brand'],
+  ['asinCode', 'ASIN'],
+  ['mappedSellerName', 'Seller Name'],
+  ['mappedMarketplace', 'Marketplace'],
+  ['calcMarginRuleType', 'Purchase Margin Mode'],
+  ['sellerName', 'Sheet Seller'],
+  ['mrpPrice', 'MRP'],
+  ['channelPrice', 'Channel Price'],
+  ['purchaseMarginPct', 'Purchase Margin (%)'],
+  ['purchaseCost', 'Purchase Cost'],
+  ['purchaseTaxPct', 'Purchase Tax (%)'],
+  ['purchaseTaxAmt', 'Purchase Tax Amt'],
+  ['finalPurchaseCost', 'Final Purchase Cost'],
+  ['saleMarginPct', 'Sale Margin (%)'],
+  ['saleCost', 'Sale Cost'],
+  ['finalSaleCost', 'Final Sale Cost'],
+  ['poVendorCode', 'PO Vendor'],
+  ['poCostPrice', 'PO Cost'],
+  ['dfVendorCode', 'DF Vendor'],
+  ['dfCostPrice', 'DF Cost'],
+  ['dfMinusPo', 'DF - PO'],
+  ['saleCostMinusPo', 'Sale Cost - PO'],
+  ['saleCostMinusDf', 'Sale Cost - DF'],
+  ['calcPurchaseWithTax', 'Calc Purchase (With Tax)'],
+  ['calcPurchaseTaxPct', 'Purchase GST (%)'],
+  ['calcPurchaseTaxAmt', 'Purchase GST Amt'],
+  ['calcPurchaseBase', 'Calc Purchase (Ex-GST)'],
+  ['calcSaleWithTax', 'Calc Sale (With Tax)'],
+  ['calcSaleTaxPct', 'Sale GST (%)'],
+  ['calcSaleTaxAmt', 'Sale GST Amt'],
+  ['calcSaleBase', 'Calc Sale (Ex-GST)'],
+  ['calcMarginDiff', 'Calc Sale - Calc Pur (Ex-GST)'],
+  ['calcPurchaseVsFinalDiff', 'Calc Pur - Pur Cost (Ex-GST)'],
+  ['calcSaleVsFinalDiff', 'Calc Sale - Sale Cost (Ex-GST)'],
+  ['calcSaleBaseMinusPo', 'Calc Sale - PO (Ex-GST)'],
+  ['calcSaleBaseMinusDf', 'Calc Sale - DF (Ex-GST)'],
+];
+
+/**
+ * Unified view: every Master SKU with its current sale cost row(s), the
+ * current PO and DF cost of the same ASIN, ASIN-mapped seller, and live
+ * calculated Purchase/Sale Margin + GST columns (GST-inclusive extraction:
+ * taxAmt = withTax * GST% / (100 + GST%), ex-GST = withTax - taxAmt).
+ * Master SKUs without sale cost data stay visible.
+ */
+async function getCompleteMappedView(filters = {}, pool) {
+  const pg = paging(filters, { defaultLimit: 100 });
+  const { from, whereSql, bind } = buildMappedViewQuery(filters);
+
+  const count = await bind(pool.request()).query(`SELECT COUNT(*) AS total ${from} ${whereSql}`);
+  const data = await bind(pool.request())
+    .input('offset', sql.Int, pg.offset)
+    .input('limit', sql.Int, pg.limit)
+    .query(`
+      SELECT ${MAPPED_SELECT}
+      ${from} ${whereSql}
+      ORDER BY ${orderBy(filters.sortBy, filters.sortOrder || 'asc', MAPPED_SORT, 'masterSku')}, ms.Id, sc.AsinCode
+      OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY
+    `);
+
+  const enriched = await enrichMappedRows(data.recordset, pool);
   return { data: enriched, pagination: pageInfo(pg, count.recordset[0].total) };
+}
+
+async function exportCompleteMappedView(filters = {}, pool) {
+  const { from, whereSql, bind } = buildMappedViewQuery(filters);
+  const data = await bind(pool.request()).query(`
+    SELECT TOP (${EXPORT_LIMIT}) ${MAPPED_SELECT}
+    ${from} ${whereSql}
+    ORDER BY ${orderBy(filters.sortBy, filters.sortOrder || 'asc', MAPPED_SORT, 'masterSku')}, ms.Id, sc.AsinCode
+  `);
+
+  const enriched = await enrichMappedRows(data.recordset, pool);
+  const allowedKeys = new Set(Array.isArray(filters.columns) && filters.columns.length > 0 ? filters.columns : MAPPED_EXPORT_COLUMNS.map(([k]) => k));
+  const selectedColumns = MAPPED_EXPORT_COLUMNS.filter(([key]) => allowedKeys.has(key));
+  const finalColumns = selectedColumns.length > 0 ? selectedColumns : MAPPED_EXPORT_COLUMNS;
+
+  return enriched.map(row => {
+    const out = {};
+    for (const [key, label] of finalColumns) {
+      out[label] = row[key] === undefined ? null : row[key];
+    }
+    return out;
+  });
 }
 
 /** Current sale cost rows of one Master SKU with the PO/DF cost of each ASIN. */
@@ -425,6 +496,8 @@ module.exports = {
   getMasterSkuProfitability,
   exportSaleCostData,
   getCompleteMappedView,
+  exportCompleteMappedView,
+  MAPPED_EXPORT_COLUMNS,
   getMasterSkuMapping,
   listSellerCodes,
   listSellersWithCodes,

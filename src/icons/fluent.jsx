@@ -77,7 +77,7 @@ const ICON_MAP = {
   Layers: 'fluent:stack-20-filled',
   ShoppingBag: 'fluent:shopping-bag-20-filled',
   Zap: 'fluent:flash-20-filled',
-  DollarSign: 'fluent:currency-dollar-20-filled',
+  DollarSign: 'fluent:currency-20-filled',
   Webhook: 'fluent:plug-connected-20-filled',
   ClipboardList: 'fluent-color:clipboard-task-20',
   CheckSquare: 'fluent:checkmark-square-20-filled',

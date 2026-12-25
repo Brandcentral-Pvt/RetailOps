@@ -131,6 +131,7 @@ export const getPoDfComparison = (query, { signal } = {}) => request('/analytics
 export const getPoDfAnalytics = (query, { signal } = {}) => request('/analytics/po-df', { query, signal });
 export const getAsinsWithBothPoAndDf = ({ signal } = {}) => request('/analytics/asins-with-both-po-df', { signal });
 export const getCompleteMappedView = (query, { signal } = {}) => request('/mapped/complete-view', { query, signal });
+export const exportCompleteMappedView = body => request('/mapped/complete-view/export', { method: 'POST', body: body || {}, download: true });
 
 export const listSellerCodes = ({ signal } = {}) => request('/seller-codes', { signal });
 export const listSellersWithCodes = ({ signal } = {}) => request('/sellers', { signal });

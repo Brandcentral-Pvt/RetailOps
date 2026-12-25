@@ -20,8 +20,8 @@ const formatTaxPct = value => {
 
 export function TaxConfigPage() {
   const { hasPermission } = useAuth();
-  const canEdit = hasPermission(PERMISSIONS.SALE_COST_IMPORT);
-  const canDelete = hasPermission(PERMISSIONS.SALE_COST_DELETE);
+  const canEdit = hasPermission(PERMISSIONS.TAX_CONFIG_MANAGE);
+  const canDelete = hasPermission(PERMISSIONS.TAX_CONFIG_DELETE);
   const list = useTaxSlabs();
   const [form] = Form.useForm();
   const [editing, setEditing] = useState(null);
