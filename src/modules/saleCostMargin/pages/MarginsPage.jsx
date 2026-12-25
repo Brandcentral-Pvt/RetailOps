@@ -252,12 +252,19 @@ function MarginWizardModal({ open, initialRule, sellerOptions, existingRules, on
     }
     setBusy(true);
     try {
-      await onSaveTp({
+      const saved = await onSaveTp({
         id: ruleId || undefined,
         sellerId: ruleId ? undefined : sellerId,
       });
-      message.success('Seller configured as TP (auto from uploaded cost sheet)');
-      onClose();
+      setRuleId(saved.id);
+      setSellerId(saved.sellerId);
+      setPurchaseSavedAt(saved.purchaseSavedAt);
+      if (Array.isArray(saved.saleSlabs) && saved.saleSlabs.length > 0) {
+        setSaleSlabs(hydrateSlabs(saved.saleSlabs));
+      }
+      setSaleSavedAt(saved.saleSavedAt || null);
+      message.success('Purchase margin set to TP (auto from cost sheet)');
+      setStep(1);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -333,11 +340,13 @@ function MarginWizardModal({ open, initialRule, sellerOptions, existingRules, on
       setError('Save Purchase margin first.');
       return;
     }
-    const purchaseError = validateLocalSlabs(purchaseSlabs, 'Purchase margin');
-    if (purchaseError) {
-      setStep(0);
-      setError(purchaseError);
-      return;
+    if (!isTpMode) {
+      const purchaseError = validateLocalSlabs(purchaseSlabs, 'Purchase margin');
+      if (purchaseError) {
+        setStep(0);
+        setError(purchaseError);
+        return;
+      }
     }
     const saleError = validateLocalSlabs(saleSlabs, 'Sale margin');
     if (saleError) {
@@ -347,10 +356,13 @@ function MarginWizardModal({ open, initialRule, sellerOptions, existingRules, on
 
     setBusy(true);
     try {
-      await onSubmitFinal(ruleId, {
-        purchaseSlabs: toPayloadSlabs(purchaseSlabs),
-        saleSlabs: toPayloadSlabs(saleSlabs),
-      });
+      const payload = isTpMode
+        ? { saleSlabs: toPayloadSlabs(saleSlabs) }
+        : {
+            purchaseSlabs: toPayloadSlabs(purchaseSlabs),
+            saleSlabs: toPayloadSlabs(saleSlabs),
+          };
+      await onSubmitFinal(ruleId, payload);
       message.success('Margin record submitted');
       onClose();
     } catch (err) {
@@ -360,17 +372,16 @@ function MarginWizardModal({ open, initialRule, sellerOptions, existingRules, on
     }
   };
 
-  const footer = isTpMode
+  const footer = isPurchaseStage
     ? [
         <Button key="cancel" onClick={onClose} disabled={busy}>Cancel</Button>,
-        <Button key="save-tp" type="primary" icon={<CheckCircleOutlined />} loading={busy} onClick={handleSaveTp}>
-          Save TP Rule
-        </Button>,
-      ]
-    : isPurchaseStage
-    ? [
-        <Button key="cancel" onClick={onClose} disabled={busy}>Cancel</Button>,
-        <Button key="save-purchase" type="primary" icon={<SaveOutlined />} loading={busy} onClick={savePurchaseProgress}>
+        <Button
+          key="save-purchase"
+          type="primary"
+          icon={<SaveOutlined />}
+          loading={busy}
+          onClick={isTpMode ? handleSaveTp : savePurchaseProgress}
+        >
           Save & Next (Sale Margin)
         </Button>,
       ]
@@ -430,58 +441,55 @@ function MarginWizardModal({ open, initialRule, sellerOptions, existingRules, on
           )}
         </div>
 
-        <div>
-          <Typography.Text strong style={{ display: 'block', marginBottom: 6 }}>
-            Margin Type
-          </Typography.Text>
-          <Segmented
-            block
-            options={MARGIN_RULE_TYPE_OPTIONS}
-            value={ruleType}
-            onChange={value => { setRuleType(value); setError(null); }}
-            disabled={busy}
-          />
-        </div>
+        <Steps
+          current={step}
+          size="small"
+          onChange={nextStep => {
+            if (busy) return;
+            if (nextStep === 1 && !ruleId) {
+              setError('Save Purchase margin progress first to continue to Sale margin.');
+              return;
+            }
+            setError(null);
+            setStep(nextStep);
+          }}
+          items={[
+            {
+              title: 'Purchase Margin',
+              description: purchaseSavedAt ? (isTpMode ? 'TP saved' : 'Saved') : (isTpMode ? 'TP mode' : 'Price ranges'),
+            },
+            {
+              title: 'Sale Margin',
+              description: saleSavedAt ? 'Saved' : 'Price ranges & submit',
+            },
+          ]}
+        />
 
-        {isTpMode ? (
-          <>
-            {error && <Alert type="error" showIcon title={error} />}
-            <Alert
-              type="info"
-              showIcon
-              title="TP (Transfer Price — Auto from Cost Sheet)"
-              description="No manual price slabs are configured for this seller. Whenever a cost sheet is uploaded, any ASIN linked to this seller automatically takes its Purchase Margin % and Sale Margin % directly from the uploaded cost sheet for live GST and difference calculations in Complete Mapped View."
-            />
-          </>
-        ) : (
-          <>
-            <Steps
-              current={step}
-              size="small"
-              onChange={nextStep => {
-                if (busy) return;
-                if (nextStep === 1 && !ruleId) {
-                  setError('Save Purchase margin progress first to continue to Sale margin.');
-                  return;
-                }
-                setError(null);
-                setStep(nextStep);
-              }}
-              items={[
-                {
-                  title: 'Purchase Margin',
-                  description: purchaseSavedAt ? 'Saved' : 'Price ranges',
-                },
-                {
-                  title: 'Sale Margin',
-                  description: saleSavedAt ? 'Saved' : 'Price ranges & submit',
-                },
-              ]}
-            />
+        {error && <Alert type="error" showIcon title={error} />}
 
-            {error && <Alert type="error" showIcon title={error} />}
+        {isPurchaseStage ? (
+          <Space orientation="vertical" size="middle" className={styles.fullWidth}>
+            <div>
+              <Typography.Text strong style={{ display: 'block', marginBottom: 6 }}>
+                Purchase Margin Mode
+              </Typography.Text>
+              <Segmented
+                block
+                options={MARGIN_RULE_TYPE_OPTIONS}
+                value={ruleType}
+                onChange={value => { setRuleType(value); setError(null); }}
+                disabled={busy}
+              />
+            </div>
 
-            {isPurchaseStage ? (
+            {isTpMode ? (
+              <Alert
+                type="info"
+                showIcon
+                title="TP (Auto from uploaded cost sheet — Purchase Margin only)"
+                description="No manual purchase slabs are needed for this seller. Whenever a cost sheet is uploaded, any ASIN linked to this seller automatically uses Purchase Margin(%) from the uploaded sheet. Sale Margin in Step 2 still uses manual price ranges."
+              />
+            ) : (
               <SlabEditor
                 slabs={purchaseSlabs}
                 onChange={setPurchaseSlabs}
@@ -489,16 +497,16 @@ function MarginWizardModal({ open, initialRule, sellerOptions, existingRules, on
                 savedAt={purchaseSavedAt}
                 disabled={busy}
               />
-            ) : (
-              <SlabEditor
-                slabs={saleSlabs}
-                onChange={setSaleSlabs}
-                stageLabel="Step 2: Sale Margin"
-                savedAt={saleSavedAt}
-                disabled={busy}
-              />
             )}
-          </>
+          </Space>
+        ) : (
+          <SlabEditor
+            slabs={saleSlabs}
+            onChange={setSaleSlabs}
+            stageLabel="Step 2: Sale Margin"
+            savedAt={saleSavedAt}
+            disabled={busy}
+          />
         )}
       </Space>
     </Modal>
@@ -641,7 +649,7 @@ function ViewMarginModal({ record, onClose }) {
         <Space orientation="vertical" size="middle" className={styles.fullWidth}>
           <Descriptions bordered size="small" column={2}>
             <Descriptions.Item label="Seller">{record.sellerName}</Descriptions.Item>
-            <Descriptions.Item label="Type">
+            <Descriptions.Item label="Purchase Mode">
               <Tag color={MARGIN_RULE_TYPE_COLORS[record.ruleType] || 'default'}>
                 {record.ruleType === MARGIN_RULE_TYPES.TP ? 'TP (From Cost Sheet)' : 'Manual'}
               </Tag>
@@ -657,28 +665,31 @@ function ViewMarginModal({ record, onClose }) {
             <Descriptions.Item label="Last Updated" span={2}>{formatDateTime(record.updatedAt)}</Descriptions.Item>
           </Descriptions>
 
-          {record.ruleType === MARGIN_RULE_TYPES.TP ? (
-            <Alert
-              type="info"
-              showIcon
-              title="TP — Derived from uploaded cost sheet"
-              description="Purchase Margin % and Sale Margin % are automatically taken from uploaded cost sheets for ASINs belonging to this seller."
-            />
-          ) : (
-            <div className={styles.costPair}>
+          <div className={styles.costPair}>
             <div>
               <Typography.Text strong style={{ display: 'block', marginBottom: 8 }}>
-                Purchase Margin ({record.purchaseSlabs?.length || 0} ranges)
+                {record.ruleType === MARGIN_RULE_TYPES.TP
+                  ? 'Purchase Margin (TP)'
+                  : `Purchase Margin (${record.purchaseSlabs?.length || 0} ranges)`}
               </Typography.Text>
-              <Table
-                size="small"
-                bordered
-                rowKey="id"
-                pagination={false}
-                columns={VIEW_SLAB_COLUMNS}
-                dataSource={record.purchaseSlabs || []}
-                locale={{ emptyText: 'No purchase margin ranges saved yet' }}
-              />
+              {record.ruleType === MARGIN_RULE_TYPES.TP ? (
+                <Alert
+                  type="info"
+                  showIcon
+                  title="TP — Auto from uploaded cost sheet"
+                  description="Purchase Margin(%) is automatically taken from uploaded cost sheets for ASINs belonging to this seller."
+                />
+              ) : (
+                <Table
+                  size="small"
+                  bordered
+                  rowKey="id"
+                  pagination={false}
+                  columns={VIEW_SLAB_COLUMNS}
+                  dataSource={record.purchaseSlabs || []}
+                  locale={{ emptyText: 'No purchase margin ranges saved yet' }}
+                />
+              )}
             </div>
             <div>
               <Typography.Text strong style={{ display: 'block', marginBottom: 8 }}>
@@ -694,8 +705,7 @@ function ViewMarginModal({ record, onClose }) {
                 locale={{ emptyText: 'No sale margin ranges saved yet' }}
               />
             </div>
-            </div>
-          )}
+          </div>
         </Space>
       )}
     </Modal>
@@ -810,10 +820,7 @@ export function MarginsPage() {
       title: 'Sale Margin Slabs',
       dataIndex: 'saleSlabs',
       width: 280,
-      render: (slabs, record) =>
-        record.ruleType === MARGIN_RULE_TYPES.TP
-          ? <Tag color="cyan">Auto from sheet (%)</Tag>
-          : renderSlabChips(slabs),
+      render: renderSlabChips,
     },
     {
       title: 'Updated',

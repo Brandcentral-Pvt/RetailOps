@@ -125,20 +125,20 @@ describe('saleCostFormula', () => {
     expect(matched).not.toHaveProperty('calcPurchaseBaseMinusDf');
   });
 
-  test('TP rule auto-uses uploaded sheet purchaseMarginPct & saleMarginPct and reconciles to 0', () => {
+  test('TP rule auto-uses uploaded sheet purchaseMarginPct for Purchase only; Sale still uses manual saleSlabs', () => {
     const row = calculateRowMargins({
       channelPrice: 899,
       purchaseCost: 400.95,
       saleCost: 625.02,
       purchaseMarginPct: 53.17,
-      saleMarginPct: 27,
+      saleMarginPct: 10, // ignored in TP mode — Sale must use manual saleSlabs below
       poCostPrice: 625.02,
       dfCostPrice: 625.02,
       marginRule: {
         id: 'tp1',
         ruleType: 'TP',
         purchaseSlabs: [],
-        saleSlabs: [],
+        saleSlabs: [{ fromPrice: 0, toPrice: 2000, metricType: 'PERCENT', marginValue: 27 }],
       },
       taxSlabs,
     });
@@ -146,6 +146,7 @@ describe('saleCostFormula', () => {
     expect(row.calcPurchaseWithTax).toBe(421);
     expect(row.calcPurchaseTaxAmt).toBe(20.05);
     expect(row.calcPurchaseBase).toBe(400.95);
+    expect(row.calcSaleMarginValue).toBe(27);
     expect(row.calcSaleWithTax).toBe(656.27);
     expect(row.calcSaleTaxAmt).toBe(31.25);
     expect(row.calcSaleBase).toBe(625.02);
@@ -154,5 +155,16 @@ describe('saleCostFormula', () => {
     expect(row.calcSaleVsFinalDiff).toBe(0);
     expect(row.calcSaleBaseMinusPo).toBe(0);
     expect(row.calcSaleBaseMinusDf).toBe(0);
+
+    // If a TP rule has no manual saleSlabs yet, Sale remains unmatched
+    const withoutSaleSlabs = calculateRowMargins({
+      channelPrice: 899,
+      purchaseMarginPct: 53.17,
+      saleMarginPct: 27,
+      marginRule: { id: 'tp2', ruleType: 'TP', purchaseSlabs: [], saleSlabs: [] },
+      taxSlabs,
+    });
+    expect(withoutSaleSlabs.calcPurchaseMatched).toBe(true);
+    expect(withoutSaleSlabs.calcSaleMatched).toBe(false);
   });
 });

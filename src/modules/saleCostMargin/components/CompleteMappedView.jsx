@@ -28,7 +28,7 @@ const formatRuleExpr = (channelPrice, metricType, marginValue, withTaxAmount) =>
 const calcWithTaxCell = (prefix, label) => (_, record) => {
   const matched = record[`${prefix}Matched`];
   const total = record[`${prefix}WithTax`];
-  const isTp = record.calcMarginRuleType === 'TP';
+  const isTp = prefix === 'calcPurchase' && record.calcMarginRuleType === 'TP';
   if (!matched || total === null || total === undefined) {
     const tip = isTp
       ? `TP mode: no ${label.toLowerCase()} margin % found in the uploaded cost sheet.`
@@ -120,7 +120,11 @@ const COLUMNS = [
         <div className={styles.sellerCell}>
           <span>
             {value}{' '}
-            {record.calcMarginRuleType === 'TP' && <Tag color="cyan" style={{ marginInlineEnd: 0 }}>TP</Tag>}
+            {record.calcMarginRuleType === 'TP' && (
+              <Tooltip title="Purchase margin uses TP (auto from uploaded cost sheet); Sale margin uses manual slabs.">
+                <Tag color="cyan" style={{ marginInlineEnd: 0 }}>TP</Tag>
+              </Tooltip>
+            )}
           </span>
           {record.mappedMarketplace && <span className={styles.sellerSub}>{record.mappedMarketplace}</span>}
         </div>
