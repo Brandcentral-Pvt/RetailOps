@@ -118,6 +118,12 @@ test('POST /margins/tp validates input, checks permissions, and is not shadowed 
   const updated = await request(app).post(`${api}/margins/tp`).send({ id: 'tp1' });
   expect(updated.status).toBe(200);
 
-  mockUser = { Id: 'u2', permissions: ['sale_cost_margin_view'] };
+  mockUser = { Id: 'u2', permissions: ['margins_view'] };
   expect((await request(app).post(`${api}/margins/tp`).send({ sellerId: 's1' })).status).toBe(403);
+  expect((await request(app).delete(`${api}/margins/m1`)).status).toBe(403);
+  expect((await request(app).post(`${api}/margins/bulk`)).status).toBe(403);
+
+  mockUser = { Id: 'u3', permissions: ['margins_manage'] };
+  expect((await request(app).post(`${api}/margins/tp`).send({ sellerId: 's1' })).status).toBe(201);
+  expect((await request(app).delete(`${api}/margins/m1`)).status).toBe(403);
 });

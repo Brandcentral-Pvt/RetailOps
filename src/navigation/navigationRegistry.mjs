@@ -308,62 +308,50 @@ const policies={
   },
   "/sale-cost-margin": {
     "any": [
+      "master_sku_view",
+      "vendor_codes_view",
+      "margins_view",
+      "tax_config_view",
       "sale_cost_margin_view",
-      "sale_cost_margin_import",
-      "sale_cost_margin_export",
-      "sale_cost_analytics_view",
       "po_df_cost_view",
-      "po_df_cost_import",
-      "po_df_cost_export"
+      "sale_cost_analytics_view",
+      "mapped_view_view"
     ]
   },
   "/sale-cost-margin/master-sku": {
-    "any": [
-      "sale_cost_margin_view",
-      "sale_cost_margin_import",
-      "sale_cost_margin_export",
-      "sale_cost_margin_manage_master_sku"
+    "all": [
+      "master_sku_view"
     ]
   },
   "/sale-cost-margin/vendor-codes": {
-    "any": [
-      "po_df_cost_view",
-      "po_df_cost_import",
-      "po_df_cost_export",
-      "po_df_cost_manage_vendor_codes"
+    "all": [
+      "vendor_codes_view"
     ]
   },
   "/sale-cost-margin/margins": {
-    "any": [
-      "sale_cost_margin_view",
-      "sale_cost_margin_import",
-      "sale_cost_margin_export"
+    "all": [
+      "margins_view"
     ]
   },
   "/sale-cost-margin/tax-config": {
-    "any": [
-      "sale_cost_margin_view",
-      "sale_cost_margin_import",
-      "sale_cost_margin_export"
+    "all": [
+      "tax_config_view"
     ]
   },
   "/sale-cost-margin/sale-cost": {
-    "any": [
-      "sale_cost_margin_view",
-      "sale_cost_margin_import",
-      "sale_cost_margin_export"
+    "all": [
+      "sale_cost_margin_view"
     ]
   },
   "/sale-cost-margin/po-df-cost": {
-    "any": [
-      "po_df_cost_view",
-      "po_df_cost_import",
-      "po_df_cost_export"
+    "all": [
+      "po_df_cost_view"
     ]
   },
   "/sale-cost-margin/analytics": {
     "any": [
-      "sale_cost_analytics_view"
+      "sale_cost_analytics_view",
+      "mapped_view_view"
     ]
   }
 };

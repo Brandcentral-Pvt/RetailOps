@@ -16,16 +16,41 @@ export const CODE_TYPE_COLORS = { PO: 'blue', DF: 'purple' };
 
 export const PERMISSIONS = {
   SALE_COST_VIEW: 'sale_cost_margin_view',
+  SALE_COST_EDIT: 'sale_cost_margin_edit',
   SALE_COST_IMPORT: 'sale_cost_margin_import',
   SALE_COST_EXPORT: 'sale_cost_margin_export',
   SALE_COST_DELETE: 'sale_cost_margin_delete',
+
+  MASTER_SKU_VIEW: 'master_sku_view',
   MANAGE_MASTER_SKU: 'sale_cost_margin_manage_master_sku',
+  MASTER_SKU_IMPORT: 'master_sku_import',
+  MASTER_SKU_EXPORT: 'master_sku_export',
+  MASTER_SKU_DELETE: 'master_sku_delete',
+
+  MARGINS_VIEW: 'margins_view',
+  MARGINS_MANAGE: 'margins_manage',
+  MARGINS_IMPORT: 'margins_import',
+  MARGINS_DELETE: 'margins_delete',
+
+  TAX_CONFIG_VIEW: 'tax_config_view',
+  TAX_CONFIG_MANAGE: 'tax_config_manage',
+  TAX_CONFIG_DELETE: 'tax_config_delete',
+
   PO_DF_VIEW: 'po_df_cost_view',
+  PO_DF_EDIT: 'po_df_cost_edit',
   PO_DF_IMPORT: 'po_df_cost_import',
   PO_DF_EXPORT: 'po_df_cost_export',
   PO_DF_DELETE: 'po_df_cost_delete',
+
+  VENDOR_CODES_VIEW: 'vendor_codes_view',
   MANAGE_VENDOR_CODES: 'po_df_cost_manage_vendor_codes',
+  VENDOR_CODES_IMPORT: 'vendor_codes_import',
+  VENDOR_CODES_EXPORT: 'vendor_codes_export',
+  VENDOR_CODES_DELETE: 'vendor_codes_delete',
+
   ANALYTICS_VIEW: 'sale_cost_analytics_view',
+  MAPPED_VIEW_VIEW: 'mapped_view_view',
+  MAPPED_VIEW_EXPORT: 'mapped_view_export',
 };
 
 export const MODULE_PATH = '/sale-cost-margin';

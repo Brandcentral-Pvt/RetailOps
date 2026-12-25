@@ -1,9 +1,12 @@
-import React from 'react';
-import { Alert, Input, Select, Table, Tag, Tooltip } from 'antd';
+import React, { useState } from 'react';
+import { Alert, Button, Input, Select, Table, Tag, Tooltip } from 'antd';
+import { DownloadOutlined } from '@ant-design/icons';
+import { useAuth } from '../../../contexts/AuthContext';
 import { usePagedList } from '../hooks/usePagedList';
 import { getCompleteMappedView } from '../services/saleCostMarginApi';
+import { MappedViewExportModal } from './MappedViewExportModal';
 import { formatDate, formatMoney, formatPercent, formatSignedMoney, textOrDash } from './formatters';
-import { CODE_TYPE_COLORS, PAGE_SIZE_OPTIONS } from '../constants';
+import { CODE_TYPE_COLORS, PAGE_SIZE_OPTIONS, PERMISSIONS } from '../constants';
 import styles from '../pages/SaleCostMarginPages.module.css';
 
 const money = value => formatMoney(value);
@@ -239,7 +242,10 @@ const COLUMNS = [
 
 /** Master SKU + current sale cost + current PO and DF cost + live margin/GST calculations in one grid. */
 export function CompleteMappedView({ brands = [], categories = [] }) {
+  const { hasPermission } = useAuth();
+  const canExport = hasPermission(PERMISSIONS.MAPPED_VIEW_EXPORT);
   const list = usePagedList(getCompleteMappedView);
+  const [exportOpen, setExportOpen] = useState(false);
 
   return (
     <div className={styles.pageContainer}>
@@ -249,6 +255,15 @@ export function CompleteMappedView({ brands = [], categories = [] }) {
         <Select allowClear showSearch placeholder="Brand" className={styles.select} options={toOptions(brands)} value={list.filters.brand} onChange={brand => list.setFilters({ brand })} />
         <Select allowClear showSearch placeholder="Category" className={styles.select} options={toOptions(categories)} value={list.filters.category} onChange={category => list.setFilters({ category })} />
         <Input.Search allowClear placeholder="Vendor code" className={styles.select} onSearch={value => list.setFilters({ vendorCode: value.trim() })} />
+        {canExport && (
+          <Button
+            icon={<DownloadOutlined />}
+            onClick={() => setExportOpen(true)}
+            style={{ marginLeft: 'auto' }}
+          >
+            Export
+          </Button>
+        )}
       </div>
       <div className={styles.calcLegend}>
         <span className={`${styles.legendSwatch} ${styles.legendPurchase}`}>Purchase Margin (Calc)</span>
@@ -269,6 +284,14 @@ export function CompleteMappedView({ brands = [], categories = [] }) {
         scroll={{ x: 4465 }}
         pagination={{ current: list.page, pageSize: list.pageSize, total: list.total, showSizeChanger: true, pageSizeOptions: PAGE_SIZE_OPTIONS, showTotal: total => `${total} rows` }}
       />
+      {canExport && (
+        <MappedViewExportModal
+          open={exportOpen}
+          filters={list.filters}
+          totalRows={list.total}
+          onClose={() => setExportOpen(false)}
+        />
+      )}
     </div>
   );
 }

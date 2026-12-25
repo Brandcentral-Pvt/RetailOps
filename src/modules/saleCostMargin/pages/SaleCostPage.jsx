@@ -54,6 +54,7 @@ const importSummary = result => [
 
 export function SaleCostPage() {
   const { hasPermission } = useAuth();
+  const canEdit = hasPermission(PERMISSIONS.SALE_COST_EDIT);
   const canImport = hasPermission(PERMISSIONS.SALE_COST_IMPORT);
   const canExport = hasPermission(PERMISSIONS.SALE_COST_EXPORT);
   const canDelete = hasPermission(PERMISSIONS.SALE_COST_DELETE);
@@ -140,11 +141,11 @@ export function SaleCostPage() {
     { title: 'Sale Tax Amt', dataIndex: 'saleTaxAmt', sorter: true, align: 'right', width: 130, render: money },
     { title: 'Final Sale Cost', dataIndex: 'finalSaleCost', sorter: true, align: 'right', width: 140, render: money },
     { title: 'Uploaded', dataIndex: 'createdAt', sorter: true, width: 150, render: formatDateTime },
-    {
+    (canEdit || canDelete) && {
       title: 'Actions', key: 'actions', width: 130,
       render: (_, record) => (
         <Space>
-          {canImport && <Tooltip title="Edit"><Button type="text" icon={<EditOutlined />} onClick={() => setEditing(record)} /></Tooltip>}
+          {canEdit && <Tooltip title="Edit"><Button type="text" icon={<EditOutlined />} onClick={() => setEditing(record)} /></Tooltip>}
           {canDelete && (
             <Popconfirm title="Delete this sale cost record?" okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => remove(record)}>
               <Tooltip title="Delete"><Button type="text" danger icon={<DeleteOutlined />} /></Tooltip>
@@ -153,7 +154,7 @@ export function SaleCostPage() {
         </Space>
       ),
     },
-  ];
+  ].filter(Boolean);
 
   const showingHistory = list.filters.latestOnly === false;
 

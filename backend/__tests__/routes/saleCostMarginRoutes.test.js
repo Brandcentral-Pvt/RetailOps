@@ -11,7 +11,7 @@ const mockImport = {
   previewSaleCostSheet: jest.fn(), previewPoDfCostSheet: jest.fn(), confirmSaleCostImport: jest.fn(),
   confirmPoDfCostImport: jest.fn(), listUploadBatches: jest.fn(), getUploadBatch: jest.fn(), cancelPreview: jest.fn(),
 };
-const mockSaleCost = { querySaleCostData: jest.fn(), exportSaleCostData: jest.fn(), updateSaleCost: jest.fn(), getSaleCostById: jest.fn(), getCompleteMappedView: jest.fn() };
+const mockSaleCost = { querySaleCostData: jest.fn(), exportSaleCostData: jest.fn(), updateSaleCost: jest.fn(), getSaleCostById: jest.fn(), getCompleteMappedView: jest.fn(), exportCompleteMappedView: jest.fn() };
 const mockPoDf = { getPoDfForAsin: jest.fn(), getPoDfComparison: jest.fn(), getPoDfCostById: jest.fn() };
 const mockMasterSku = { createMasterSku: jest.fn(), getMasterSkuById: jest.fn(), exportMasterSkus: jest.fn() };
 const mockVendor = { listVendorCodes: jest.fn(), getVendorCodesByType: jest.fn(), getVendorCodeById: jest.fn(), bulkImportVendorCodes: jest.fn(), exportVendorCodes: jest.fn() };
@@ -178,6 +178,44 @@ test('write payloads are validated and normalised', async () => {
   expect((await request(app).put(`${api}/sale-cost/r1`).send({ mrpPrice: 'abc' })).status).toBe(400);
   expect((await request(app).put(`${api}/sale-cost/r1`).send({ mrpPrice: 10, masterSkuId: 'other' })).status).toBe(200);
   expect(mockSaleCost.updateSaleCost.mock.calls[0].slice(0, 2)).toEqual(['r1', { mrpPrice: 10 }]);
+});
+
+test('granular RBAC separates edit, import, export, delete, and mapped view export', async () => {
+  mockUser = { Id: 'u2', permissions: ['sale_cost_margin_import'] };
+  expect((await request(app).put(`${api}/sale-cost/r1`).send({ mrpPrice: 10 })).status).toBe(403);
+  expect((await request(app).get(`${api}/sale-cost`)).status).toBe(403);
+
+  mockUser = { Id: 'u3', permissions: ['sale_cost_margin_edit'] };
+  mockSaleCost.updateSaleCost.mockResolvedValue({ id: 'r1' });
+  expect((await request(app).put(`${api}/sale-cost/r1`).send({ mrpPrice: 10 })).status).toBe(200);
+
+  mockUser = { Id: 'u4', permissions: ['mapped_view_view'] };
+  mockSaleCost.getCompleteMappedView.mockResolvedValue({ data: [], pagination: {} });
+  expect((await request(app).get(`${api}/mapped/complete-view`)).status).toBe(200);
+  expect((await request(app).post(`${api}/mapped/complete-view/export`).send({})).status).toBe(403);
+
+  mockUser = { Id: 'u5', permissions: ['mapped_view_export'] };
+  mockSaleCost.exportCompleteMappedView.mockResolvedValue([{ 'Master SKU': 'SKU-1', 'Calc Sale - PO (Ex-GST)': 0 }]);
+  const exp = await request(app)
+    .post(`${api}/mapped/complete-view/export`)
+    .send({ brand: 'Acme', columns: ['masterSku', 'calcSaleBaseMinusPo'] })
+    .buffer(true)
+    .parse((response, done) => {
+      const chunks = [];
+      response.on('data', c => chunks.push(c));
+      response.on('end', () => done(null, Buffer.concat(chunks)));
+    });
+  expect(exp.status).toBe(200);
+  expect(exp.headers['content-type']).toMatch(/spreadsheetml/);
+  expect(exp.headers['content-disposition']).toMatch(/complete-mapped-view-\d{4}-\d{2}-\d{2}\.xlsx/);
+  expect(mockSaleCost.exportCompleteMappedView).toHaveBeenCalledWith(
+    { brand: 'Acme', columns: ['masterSku', 'calcSaleBaseMinusPo'] },
+    expect.anything()
+  );
+  const wb = XLSX.read(exp.body, { type: 'buffer' });
+  expect(XLSX.utils.sheet_to_json(wb.Sheets['Complete Mapped View'])).toEqual([
+    { 'Master SKU': 'SKU-1', 'Calc Sale - PO (Ex-GST)': 0 },
+  ]);
 });
 
 test('PO/DF lookups normalise the ASIN and split the comparison list', async () => {

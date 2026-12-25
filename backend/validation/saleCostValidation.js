@@ -143,6 +143,15 @@ const schemas = {
     brand: saleCostFilters.brand, category: saleCostFilters.category,
     vendorCode: poDfFilters.vendorCode,
   }),
+  mappedViewExport: Joi.object({
+    search: listBase.search,
+    sortBy: listBase.sortBy,
+    sortOrder: listBase.sortOrder,
+    masterSku: saleCostFilters.masterSku, asinCode: saleCostFilters.asinCode,
+    brand: saleCostFilters.brand, category: saleCostFilters.category,
+    vendorCode: poDfFilters.vendorCode,
+    columns: Joi.array().items(Joi.string().trim().max(60)).max(60),
+  }),
 
   marginList: Joi.object({
     ...listBase,

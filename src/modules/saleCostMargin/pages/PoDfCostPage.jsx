@@ -93,6 +93,7 @@ function AsinCostModal({ detail, onClose }) {
 
 export function PoDfCostPage() {
   const { hasPermission } = useAuth();
+  const canEdit = hasPermission(PERMISSIONS.PO_DF_EDIT);
   const canImport = hasPermission(PERMISSIONS.PO_DF_IMPORT);
   const canExport = hasPermission(PERMISSIONS.PO_DF_EXPORT);
   const canDelete = hasPermission(PERMISSIONS.PO_DF_DELETE);
@@ -175,11 +176,11 @@ export function PoDfCostPage() {
     { title: 'Effective Date', dataIndex: 'proposedEffectiveDate', sorter: true, width: 140, render: formatDate },
     { title: 'Replenishment', dataIndex: 'replenishmentStatus', sorter: true, width: 150, render: textOrDash },
     { title: 'Uploaded', dataIndex: 'createdAt', sorter: true, width: 150, render: formatDateTime },
-    (canImport || canDelete) && {
+    (canEdit || canDelete) && {
       title: 'Actions', key: 'actions', width: 100,
       render: (_, record) => (
         <Space>
-          {canImport && <Tooltip title="Edit"><Button type="text" icon={<EditOutlined />} onClick={() => setEditing(record)} /></Tooltip>}
+          {canEdit && <Tooltip title="Edit"><Button type="text" icon={<EditOutlined />} onClick={() => setEditing(record)} /></Tooltip>}
           {canDelete && (
             <Popconfirm title="Delete this cost record?" okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => remove(record)}>
               <Tooltip title="Delete"><Button type="text" danger icon={<DeleteOutlined />} /></Tooltip>

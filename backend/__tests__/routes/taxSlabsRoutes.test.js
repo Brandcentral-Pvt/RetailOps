@@ -66,7 +66,7 @@ test('CRUD lifecycle and validation on /tax-slabs', async () => {
 });
 
 test('permission checks restrict mutations on /tax-slabs', async () => {
-  mockUser = { Id: 'u2', permissions: ['sale_cost_margin_view'] };
+  mockUser = { Id: 'u2', permissions: ['tax_config_view'] };
   mockTax.listTaxSlabs.mockResolvedValue({ data: [], pagination: {} });
   expect((await request(app).get(`${api}/tax-slabs`)).status).toBe(200);
   expect((await request(app).post(`${api}/tax-slabs`).send({ fromPrice: 0, toPrice: 1000, taxPct: 5 })).status).toBe(403);

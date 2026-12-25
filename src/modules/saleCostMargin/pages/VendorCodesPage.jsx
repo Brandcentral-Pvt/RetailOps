@@ -129,7 +129,9 @@ const loadSellersWithCodes = (_query, options) => listSellersWithCodes(options);
 export function VendorCodesPage() {
   const { hasPermission } = useAuth();
   const canManage = hasPermission(PERMISSIONS.MANAGE_VENDOR_CODES);
-  const canExport = hasPermission(PERMISSIONS.PO_DF_EXPORT);
+  const canImport = hasPermission(PERMISSIONS.VENDOR_CODES_IMPORT);
+  const canExport = hasPermission(PERMISSIONS.VENDOR_CODES_EXPORT);
+  const canDelete = hasPermission(PERMISSIONS.VENDOR_CODES_DELETE);
   const sellers = useRemoteData(loadSellersWithCodes, null);
   const sellerCodes = useRemoteData(loadSellerCodes, null);
   const list = useVendorCodes();
@@ -240,14 +242,16 @@ export function VendorCodesPage() {
     { title: 'Status', dataIndex: 'isActive', sorter: true, width: 110, render: value => <Tag color={value ? 'success' : 'default'}>{value ? 'Active' : 'Inactive'}</Tag> },
     { title: 'Cost Records', dataIndex: 'costRecords', align: 'right', width: 130 },
     { title: 'Created', dataIndex: 'createdAt', sorter: true, width: 160, render: formatDateTime },
-    canManage && {
+    (canManage || canDelete) && {
       title: 'Actions', key: 'actions', width: 110,
       render: (_, record) => (
         <Space>
-          <Tooltip title="Edit"><Button type="text" icon={<EditOutlined />} onClick={() => setEditing(record)} /></Tooltip>
-          <Popconfirm title={`Delete ${record.vendorCode} (${record.codeType})?`} description="A seller code with cost records cannot be deleted; deactivate it instead." okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => remove(record)}>
-            <Tooltip title="Delete"><Button type="text" danger icon={<DeleteOutlined />} /></Tooltip>
-          </Popconfirm>
+          {canManage && <Tooltip title="Edit"><Button type="text" icon={<EditOutlined />} onClick={() => setEditing(record)} /></Tooltip>}
+          {canDelete && (
+            <Popconfirm title={`Delete ${record.vendorCode} (${record.codeType})?`} description="A seller code with cost records cannot be deleted; deactivate it instead." okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => remove(record)}>
+              <Tooltip title="Delete"><Button type="text" danger icon={<DeleteOutlined />} /></Tooltip>
+            </Popconfirm>
+          )}
         </Space>
       ),
     },
@@ -263,7 +267,7 @@ export function VendorCodesPage() {
           <>
             <Button icon={<ReloadOutlined />} onClick={list.reload}>Refresh</Button>
             {canExport && <Button icon={<DownloadOutlined />} loading={exporting} onClick={runExport}>Export</Button>}
-            {canManage && <Button icon={<UploadOutlined />} onClick={() => setImportOpen(true)}>Import</Button>}
+            {canImport && <Button icon={<UploadOutlined />} onClick={() => setImportOpen(true)}>Import</Button>}
             {canManage && <Button type="primary" icon={<PlusOutlined />} onClick={() => setEditing({})}>Add Seller Code</Button>}
           </>
         )}

@@ -391,6 +391,11 @@ exports.getCompleteMappedView = handle('getCompleteMappedView', async (req, res,
   res.json({ success: true, ...(await saleCostMarginService.getCompleteMappedView(query(req), pool)) });
 });
 
+exports.exportCompleteMappedView = handle('exportCompleteMappedView', async (req, res, pool) => {
+  const rows = await saleCostMarginService.exportCompleteMappedView(req.body || {}, pool);
+  sendWorkbook(res, rows, 'Complete Mapped View', 'complete-mapped-view');
+});
+
 /* ----------------------------------------------------------- upload batches */
 
 const listBatches = batchType => handle('listUploadBatches', async (req, res, pool) => {

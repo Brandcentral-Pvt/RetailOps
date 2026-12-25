@@ -2,11 +2,12 @@ import React, { useMemo } from 'react';
 import { Button, Card, Empty, Select, Statistic, Table, Tabs, Tag, Typography } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { useAuth } from '../../../contexts/AuthContext';
 import { useSaleCostAnalytics } from '../hooks/useSaleCostAnalytics';
 import { PageHeader } from '../components/PageHeader';
 import { CompleteMappedView } from '../components/CompleteMappedView';
 import { formatDate, formatMoney, formatPercent, formatSignedMoney, textOrDash } from '../components/formatters';
-import { CODE_TYPE_COLORS } from '../constants';
+import { CODE_TYPE_COLORS, PERMISSIONS } from '../constants';
 import styles from './SaleCostMarginPages.module.css';
 
 const PO_COLOR = '#1677ff';
@@ -69,7 +70,10 @@ function ChartCard({ title, hasData, children }) {
 }
 
 export function AnalyticsPage() {
-  const analytics = useSaleCostAnalytics();
+  const { hasPermission } = useAuth();
+  const canAnalytics = hasPermission(PERMISSIONS.ANALYTICS_VIEW);
+  const canMappedView = hasPermission(PERMISSIONS.MAPPED_VIEW_VIEW);
+  const analytics = useSaleCostAnalytics({ enabled: canAnalytics });
   const { marginAnalysis, masterSkuProfitability, poDfComparison, poDfAnalytics } = analytics;
   const summary = marginAnalysis?.summary;
 
@@ -144,47 +148,51 @@ export function AnalyticsPage() {
         title="Analytics"
         description="Margins from the current sale cost data and PO vs DF cost per ASIN. Figures use the latest upload for each product."
         error={analytics.error}
-        actions={<Button icon={<ReloadOutlined />} loading={analytics.loading} onClick={analytics.reload}>Refresh</Button>}
+        actions={canAnalytics ? <Button icon={<ReloadOutlined />} loading={analytics.loading} onClick={analytics.reload}>Refresh</Button> : null}
       />
 
       <Tabs
         destroyOnHidden
         items={[
-          {
-            key: 'overview',
-            label: 'Margin overview',
-            children: (
-              <div className={styles.pageContainer}>
-                <div className={styles.filterRow}>
-                  <Select allowClear showSearch placeholder="Brand" className={styles.select} options={toOptions(brandOptions)} value={analytics.filters.brand} onChange={brand => analytics.setFilters({ brand })} />
-                  <Select allowClear showSearch placeholder="Category" className={styles.select} options={toOptions(categoryOptions)} value={analytics.filters.category} onChange={category => analytics.setFilters({ category })} />
-                  {(analytics.filters.brand || analytics.filters.category) && (
-                    <Typography.Text type="secondary">Filters apply to marketplace cost metrics only (PO/DF totals stay ASIN-wide).</Typography.Text>
-                  )}
+          ...(canAnalytics ? [
+            {
+              key: 'overview',
+              label: 'Margin overview',
+              children: (
+                <div className={styles.pageContainer}>
+                  <div className={styles.filterRow}>
+                    <Select allowClear showSearch placeholder="Brand" className={styles.select} options={toOptions(brandOptions)} value={analytics.filters.brand} onChange={brand => analytics.setFilters({ brand })} />
+                    <Select allowClear showSearch placeholder="Category" className={styles.select} options={toOptions(categoryOptions)} value={analytics.filters.category} onChange={category => analytics.setFilters({ category })} />
+                    {(analytics.filters.brand || analytics.filters.category) && (
+                      <Typography.Text type="secondary">Filters apply to marketplace cost metrics only (PO/DF totals stay ASIN-wide).</Typography.Text>
+                    )}
+                  </div>
+                  {overview}
                 </div>
-                {overview}
-              </div>
-            ),
-          },
-          {
-            key: 'profitability',
-            label: 'Master SKU profitability',
-            children: (
-              <Table tableLayout="fixed" size="small" rowKey="masterSkuId" loading={analytics.loading} columns={PROFITABILITY_COLUMNS} dataSource={masterSkuProfitability} scroll={{ x: 1980 }} pagination={{ pageSize: 25, showSizeChanger: true, showTotal: total => `${total} Master SKUs` }} />
-            ),
-          },
-          {
-            key: 'comparison',
-            label: 'PO vs DF comparison',
-            children: (
-              <Table tableLayout="fixed" size="small" rowKey="asinCode" loading={analytics.loading} columns={COMPARISON_COLUMNS} dataSource={poDfComparison} scroll={{ x: 1340 }} pagination={{ pageSize: 25, showSizeChanger: true, showTotal: total => `${total} ASINs` }} />
-            ),
-          },
-          {
-            key: 'mapped',
-            label: 'Complete mapped view',
-            children: <CompleteMappedView brands={brandOptions} categories={categoryOptions} />,
-          },
+              ),
+            },
+            {
+              key: 'profitability',
+              label: 'Master SKU profitability',
+              children: (
+                <Table tableLayout="fixed" size="small" rowKey="masterSkuId" loading={analytics.loading} columns={PROFITABILITY_COLUMNS} dataSource={masterSkuProfitability} scroll={{ x: 1980 }} pagination={{ pageSize: 25, showSizeChanger: true, showTotal: total => `${total} Master SKUs` }} />
+              ),
+            },
+            {
+              key: 'comparison',
+              label: 'PO vs DF comparison',
+              children: (
+                <Table tableLayout="fixed" size="small" rowKey="asinCode" loading={analytics.loading} columns={COMPARISON_COLUMNS} dataSource={poDfComparison} scroll={{ x: 1340 }} pagination={{ pageSize: 25, showSizeChanger: true, showTotal: total => `${total} ASINs` }} />
+              ),
+            },
+          ] : []),
+          ...(canMappedView ? [
+            {
+              key: 'mapped',
+              label: 'Complete mapped view',
+              children: <CompleteMappedView brands={brandOptions} categories={categoryOptions} />,
+            },
+          ] : []),
         ]}
       />
     </div>
