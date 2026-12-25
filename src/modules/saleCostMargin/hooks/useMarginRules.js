@@ -4,6 +4,7 @@ import {
   listMarginRules,
   getMarginRule,
   saveMarginStage,
+  saveMarginTpRule,
   submitMarginRule,
   deleteMarginRule,
   bulkImportMarginRules,
@@ -22,6 +23,12 @@ export function useMarginRules() {
 
   const saveStage = useCallback(async body => {
     const payload = await saveMarginStage(body);
+    reload();
+    return payload.data;
+  }, [reload]);
+
+  const saveTp = useCallback(async body => {
+    const payload = await saveMarginTpRule(body);
     reload();
     return payload.data;
   }, [reload]);
@@ -48,5 +55,5 @@ export function useMarginRules() {
     saveBlob(blob, 'margin-rules-template.xlsx');
   }, []);
 
-  return { ...list, fetchOne, saveStage, submit, remove, bulkImport, downloadTemplate };
+  return { ...list, fetchOne, saveStage, saveTp, submit, remove, bulkImport, downloadTemplate };
 }

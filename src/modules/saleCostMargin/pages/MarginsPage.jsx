@@ -39,6 +39,9 @@ import { formatDateTime, formatMoney, formatPercent } from '../components/format
 import {
   MARGIN_METRICS,
   MARGIN_METRIC_OPTIONS,
+  MARGIN_RULE_TYPES,
+  MARGIN_RULE_TYPE_COLORS,
+  MARGIN_RULE_TYPE_OPTIONS,
   MARGIN_STAGES,
   MARGIN_STATUS_COLORS,
   MARGIN_STATUS_OPTIONS,
@@ -219,9 +222,12 @@ function SlabEditor({ slabs, onChange, stageLabel, savedAt, disabled }) {
   );
 }
 
-function MarginWizardModal({ open, initialRule, sellerOptions, existingRules, onOpenExisting, onSaveStage, onSubmitFinal, onClose }) {
+function MarginWizardModal({ open, initialRule, sellerOptions, existingRules, onOpenExisting, onSaveStage, onSaveTp, onSubmitFinal, onClose }) {
   const [ruleId, setRuleId] = useState(initialRule?.id || null);
   const [sellerId, setSellerId] = useState(initialRule?.sellerId || null);
+  const [ruleType, setRuleType] = useState(
+    initialRule?.ruleType === MARGIN_RULE_TYPES.TP ? MARGIN_RULE_TYPES.TP : MARGIN_RULE_TYPES.MANUAL
+  );
   const [step, setStep] = useState(() =>
     initialRule?.purchaseSavedAt && !initialRule?.saleSavedAt ? 1 : 0
   );
@@ -232,10 +238,32 @@ function MarginWizardModal({ open, initialRule, sellerOptions, existingRules, on
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
 
+  const isTpMode = ruleType === MARGIN_RULE_TYPES.TP;
   const isPurchaseStage = step === 0;
   const existingForSeller = !ruleId && sellerId
     ? (existingRules || []).find(r => r.sellerId === sellerId) || null
     : null;
+
+  const handleSaveTp = async () => {
+    setError(null);
+    if (!ruleId && !sellerId) {
+      setError('Select a seller before saving TP mode.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await onSaveTp({
+        id: ruleId || undefined,
+        sellerId: ruleId ? undefined : sellerId,
+      });
+      message.success('Seller configured as TP (auto from uploaded cost sheet)');
+      onClose();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const savePurchaseProgress = async () => {
     setError(null);
@@ -332,7 +360,14 @@ function MarginWizardModal({ open, initialRule, sellerOptions, existingRules, on
     }
   };
 
-  const footer = isPurchaseStage
+  const footer = isTpMode
+    ? [
+        <Button key="cancel" onClick={onClose} disabled={busy}>Cancel</Button>,
+        <Button key="save-tp" type="primary" icon={<CheckCircleOutlined />} loading={busy} onClick={handleSaveTp}>
+          Save TP Rule
+        </Button>,
+      ]
+    : isPurchaseStage
     ? [
         <Button key="cancel" onClick={onClose} disabled={busy}>Cancel</Button>,
         <Button key="save-purchase" type="primary" icon={<SaveOutlined />} loading={busy} onClick={savePurchaseProgress}>
@@ -395,48 +430,75 @@ function MarginWizardModal({ open, initialRule, sellerOptions, existingRules, on
           )}
         </div>
 
-        <Steps
-          current={step}
-          size="small"
-          onChange={nextStep => {
-            if (busy) return;
-            if (nextStep === 1 && !ruleId) {
-              setError('Save Purchase margin progress first to continue to Sale margin.');
-              return;
-            }
-            setError(null);
-            setStep(nextStep);
-          }}
-          items={[
-            {
-              title: 'Purchase Margin',
-              description: purchaseSavedAt ? 'Saved' : 'Price ranges',
-            },
-            {
-              title: 'Sale Margin',
-              description: saleSavedAt ? 'Saved' : 'Price ranges & submit',
-            },
-          ]}
-        />
-
-        {error && <Alert type="error" showIcon title={error} />}
-
-        {isPurchaseStage ? (
-          <SlabEditor
-            slabs={purchaseSlabs}
-            onChange={setPurchaseSlabs}
-            stageLabel="Step 1: Purchase Margin"
-            savedAt={purchaseSavedAt}
+        <div>
+          <Typography.Text strong style={{ display: 'block', marginBottom: 6 }}>
+            Margin Type
+          </Typography.Text>
+          <Segmented
+            block
+            options={MARGIN_RULE_TYPE_OPTIONS}
+            value={ruleType}
+            onChange={value => { setRuleType(value); setError(null); }}
             disabled={busy}
           />
+        </div>
+
+        {isTpMode ? (
+          <>
+            {error && <Alert type="error" showIcon title={error} />}
+            <Alert
+              type="info"
+              showIcon
+              title="TP (Transfer Price — Auto from Cost Sheet)"
+              description="No manual price slabs are configured for this seller. Whenever a cost sheet is uploaded, any ASIN linked to this seller automatically takes its Purchase Margin % and Sale Margin % directly from the uploaded cost sheet for live GST and difference calculations in Complete Mapped View."
+            />
+          </>
         ) : (
-          <SlabEditor
-            slabs={saleSlabs}
-            onChange={setSaleSlabs}
-            stageLabel="Step 2: Sale Margin"
-            savedAt={saleSavedAt}
-            disabled={busy}
-          />
+          <>
+            <Steps
+              current={step}
+              size="small"
+              onChange={nextStep => {
+                if (busy) return;
+                if (nextStep === 1 && !ruleId) {
+                  setError('Save Purchase margin progress first to continue to Sale margin.');
+                  return;
+                }
+                setError(null);
+                setStep(nextStep);
+              }}
+              items={[
+                {
+                  title: 'Purchase Margin',
+                  description: purchaseSavedAt ? 'Saved' : 'Price ranges',
+                },
+                {
+                  title: 'Sale Margin',
+                  description: saleSavedAt ? 'Saved' : 'Price ranges & submit',
+                },
+              ]}
+            />
+
+            {error && <Alert type="error" showIcon title={error} />}
+
+            {isPurchaseStage ? (
+              <SlabEditor
+                slabs={purchaseSlabs}
+                onChange={setPurchaseSlabs}
+                stageLabel="Step 1: Purchase Margin"
+                savedAt={purchaseSavedAt}
+                disabled={busy}
+              />
+            ) : (
+              <SlabEditor
+                slabs={saleSlabs}
+                onChange={setSaleSlabs}
+                stageLabel="Step 2: Sale Margin"
+                savedAt={saleSavedAt}
+                disabled={busy}
+              />
+            )}
+          </>
         )}
       </Space>
     </Modal>
@@ -579,18 +641,31 @@ function ViewMarginModal({ record, onClose }) {
         <Space orientation="vertical" size="middle" className={styles.fullWidth}>
           <Descriptions bordered size="small" column={2}>
             <Descriptions.Item label="Seller">{record.sellerName}</Descriptions.Item>
+            <Descriptions.Item label="Type">
+              <Tag color={MARGIN_RULE_TYPE_COLORS[record.ruleType] || 'default'}>
+                {record.ruleType === MARGIN_RULE_TYPES.TP ? 'TP (From Cost Sheet)' : 'Manual'}
+              </Tag>
+            </Descriptions.Item>
             <Descriptions.Item label="Status">
               <Tag color={MARGIN_STATUS_COLORS[record.status]}>
                 {record.status === 'SUBMITTED' ? 'Submitted' : 'Draft'}
               </Tag>
             </Descriptions.Item>
+            <Descriptions.Item label="Submitted At">{formatDateTime(record.submittedAt)}</Descriptions.Item>
             <Descriptions.Item label="Purchase Saved">{formatDateTime(record.purchaseSavedAt)}</Descriptions.Item>
             <Descriptions.Item label="Sale Saved">{formatDateTime(record.saleSavedAt)}</Descriptions.Item>
-            <Descriptions.Item label="Submitted At">{formatDateTime(record.submittedAt)}</Descriptions.Item>
-            <Descriptions.Item label="Last Updated">{formatDateTime(record.updatedAt)}</Descriptions.Item>
+            <Descriptions.Item label="Last Updated" span={2}>{formatDateTime(record.updatedAt)}</Descriptions.Item>
           </Descriptions>
 
-          <div className={styles.costPair}>
+          {record.ruleType === MARGIN_RULE_TYPES.TP ? (
+            <Alert
+              type="info"
+              showIcon
+              title="TP — Derived from uploaded cost sheet"
+              description="Purchase Margin % and Sale Margin % are automatically taken from uploaded cost sheets for ASINs belonging to this seller."
+            />
+          ) : (
+            <div className={styles.costPair}>
             <div>
               <Typography.Text strong style={{ display: 'block', marginBottom: 8 }}>
                 Purchase Margin ({record.purchaseSlabs?.length || 0} ranges)
@@ -619,7 +694,8 @@ function ViewMarginModal({ record, onClose }) {
                 locale={{ emptyText: 'No sale margin ranges saved yet' }}
               />
             </div>
-          </div>
+            </div>
+          )}
         </Space>
       )}
     </Modal>
@@ -700,6 +776,17 @@ export function MarginsPage() {
       width: 200,
     },
     {
+      title: 'Type',
+      dataIndex: 'ruleType',
+      sorter: true,
+      width: 100,
+      render: value => (
+        <Tag color={MARGIN_RULE_TYPE_COLORS[value] || 'default'}>
+          {value === MARGIN_RULE_TYPES.TP ? 'TP' : 'Manual'}
+        </Tag>
+      ),
+    },
+    {
       title: 'Status',
       dataIndex: 'status',
       sorter: true,
@@ -714,13 +801,19 @@ export function MarginsPage() {
       title: 'Purchase Margin Slabs',
       dataIndex: 'purchaseSlabs',
       width: 280,
-      render: renderSlabChips,
+      render: (slabs, record) =>
+        record.ruleType === MARGIN_RULE_TYPES.TP
+          ? <Tag color="cyan">Auto from sheet (%)</Tag>
+          : renderSlabChips(slabs),
     },
     {
       title: 'Sale Margin Slabs',
       dataIndex: 'saleSlabs',
       width: 280,
-      render: renderSlabChips,
+      render: (slabs, record) =>
+        record.ruleType === MARGIN_RULE_TYPES.TP
+          ? <Tag color="cyan">Auto from sheet (%)</Tag>
+          : renderSlabChips(slabs),
     },
     {
       title: 'Updated',
@@ -803,6 +896,14 @@ export function MarginsPage() {
         />
         <Select
           allowClear
+          placeholder="Type"
+          className={styles.select}
+          options={MARGIN_RULE_TYPE_OPTIONS}
+          value={list.filters.ruleType}
+          onChange={ruleType => list.setFilters({ ruleType })}
+        />
+        <Select
+          allowClear
           placeholder="Status"
           className={styles.select}
           options={MARGIN_STATUS_OPTIONS}
@@ -839,6 +940,7 @@ export function MarginsPage() {
           existingRules={list.items}
           onOpenExisting={existingRule => openWizard(existingRule)}
           onSaveStage={list.saveStage}
+          onSaveTp={list.saveTp}
           onSubmitFinal={list.submit}
           onClose={closeWizard}
         />

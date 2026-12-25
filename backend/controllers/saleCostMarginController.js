@@ -430,6 +430,12 @@ exports.saveMarginStage = handle('saveMarginStage', async (req, res, pool) => {
   res.status(isCreate ? 201 : 200).json({ success: true, data: rule });
 });
 
+exports.saveMarginTpRule = handle('saveMarginTpRule', async (req, res, pool) => {
+  const isCreate = !req.body.id;
+  const rule = await marginRuleService.saveTpRule(req.body, req.userId, pool);
+  res.status(isCreate ? 201 : 200).json({ success: true, data: rule });
+});
+
 exports.submitMarginRule = handle('submitMarginRule', async (req, res, pool) => {
   const rule = await marginRuleService.submitMarginRule(req.params.id, req.body || {}, req.userId, pool);
   res.json({ success: true, data: rule });

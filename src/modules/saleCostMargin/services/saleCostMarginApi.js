@@ -140,6 +140,7 @@ export const listSellersWithCodes = ({ signal } = {}) => request('/sellers', { s
 export const listMarginRules = (query, { signal } = {}) => request('/margins', { query, signal });
 export const getMarginRule = (ruleId, { signal } = {}) => request(`/margins/${id(ruleId)}`, { signal });
 export const saveMarginStage = body => request('/margins/stage', { method: 'POST', body });
+export const saveMarginTpRule = body => request('/margins/tp', { method: 'POST', body });
 export const submitMarginRule = (ruleId, body = {}) => request(`/margins/${id(ruleId)}/submit`, { method: 'POST', body });
 export const deleteMarginRule = ruleId => request(`/margins/${id(ruleId)}`, { method: 'DELETE' });
 export const downloadMarginTemplate = () => request('/margins/template', { download: true });

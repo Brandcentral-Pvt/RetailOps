@@ -147,6 +147,7 @@ const schemas = {
   marginList: Joi.object({
     ...listBase,
     sellerId: id.allow(''),
+    ruleType: Joi.string().trim().uppercase().valid('MANUAL', 'TP').allow(''),
     status: Joi.string().trim().uppercase().valid('DRAFT', 'SUBMITTED').allow(''),
   }),
   marginStageSave: Joi.object({
@@ -154,6 +155,10 @@ const schemas = {
     sellerId: id.allow('', null),
     stage: Joi.string().trim().uppercase().valid('PURCHASE', 'SALE').required(),
     slabs: Joi.array().items(marginSlab).min(1).max(200).required(),
+  }).or('id', 'sellerId'),
+  marginTpSave: Joi.object({
+    id: id.allow('', null),
+    sellerId: id.allow('', null),
   }).or('id', 'sellerId'),
   marginSubmit: Joi.object({
     purchaseSlabs: Joi.array().items(marginSlab).min(1).max(200),

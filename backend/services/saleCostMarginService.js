@@ -354,8 +354,10 @@ async function getCompleteMappedView(filters = {}, pool) {
     ...row,
     ...calculateRowMargins({
       channelPrice: row.channelPrice,
-      finalPurchaseCost: row.finalPurchaseCost,
-      finalSaleCost: row.finalSaleCost,
+      purchaseCost: row.purchaseCost,
+      saleCost: row.saleCost,
+      purchaseMarginPct: row.purchaseMarginPct,
+      saleMarginPct: row.saleMarginPct,
       poCostPrice: row.poCostPrice,
       dfCostPrice: row.dfCostPrice,
       marginRule: row.mappedSellerId ? rulesBySeller.get(row.mappedSellerId) : null,
