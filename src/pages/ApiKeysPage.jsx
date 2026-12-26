@@ -90,6 +90,11 @@ useEffect(() => { fetchKeys(); }, []);
         try {
             if (editingKey) {
                 await api.put(`/keys/${editingKey._id}`, formData);
+                setRevealedKeys(prev => {
+                    const updated = { ...prev };
+                    delete updated[editingKey._id];
+                    return updated;
+                });
             } else {
                 await api.post('/keys', formData);
             }
@@ -106,6 +111,11 @@ useEffect(() => { fetchKeys(); }, []);
         if (!window.confirm('Are you sure you want to delete this key?')) return;
         try {
             await api.delete(`/keys/${id}`);
+            setRevealedKeys(prev => {
+                const updated = { ...prev };
+                delete updated[id];
+                return updated;
+            });
             fetchKeys();
         } catch (err) {
             alert('Delete failed: ' + err.message);
@@ -164,12 +174,14 @@ useEffect(() => { fetchKeys(); }, []);
         setModalOpen(true);
     };
 
-    const handleCopy = (id, val) => {
-        if (!val) return;
+    const handleCopy = (id, val, isRevealed) => {
+        if (!isRevealed || !val) return;
         navigator.clipboard.writeText(val).catch(() => { });
         setCopiedId(id);
         setTimeout(() => setCopiedId(null), 2000);
     };
+
+    const activeCount = apiKeys.filter(k => k.isActive).length;
 
 return (
     <div className="container-fluid py-4">
@@ -214,7 +226,7 @@ return (
                 <div className="card-header bg-white border-bottom py-3 px-4 d-flex justify-content-between align-items-center">
                     <div>
                         <h5 className="mb-1 fw-bold text-dark">Configured Integrations</h5>
-                        <p className="mb-0 text-muted smallest">{apiKeys.length} active configurations</p>
+                        <p className="mb-0 text-muted smallest">{activeCount} active of {apiKeys.length} configurations</p>
                     </div>
                     <button
                         onClick={fetchKeys}
@@ -271,9 +283,11 @@ return (
                                                         {isRevealed ? <EyeOff size={14} /> : <Eye size={14} />}
                                                     </button>
                                                     <button
-                                                        onClick={() => handleCopy(key._id, displayValue)}
+                                                        onClick={() => handleCopy(key._id, displayValue, isRevealed)}
+                                                        disabled={!isRevealed}
                                                         className="btn btn-link p-0 text-muted hover-success transition-all"
-                                                        title="Copy"
+                                                        title={isRevealed ? "Copy" : "Reveal key before copying"}
+                                                        style={{ opacity: isRevealed ? 1 : 0.4, cursor: isRevealed ? 'pointer' : 'not-allowed' }}
                                                     >
                                                         {copiedId === key._id ? <Check size={14} className="text-success" /> : <Copy size={14} />}
                                                     </button>

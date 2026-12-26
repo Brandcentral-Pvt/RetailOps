@@ -154,7 +154,7 @@ const FileManagerPage = () => {
         try {
             if (section === 'asin-folders') {
                 if (currentAsin) {
-                    const data = await api.get(`/files/asin-folders/${currentAsin}`);
+                    const data = await api.get(`/files/asin-folders/${encodeURIComponent(currentAsin)}`);
                     setFiles(data.files || []);
                 } else {
                     const data = await api.get('/files/asin-folders');
@@ -198,10 +198,10 @@ const FileManagerPage = () => {
             const form = new FormData();
             selectedFiles.forEach(f => form.append('files', f));
             // Use raw fetch — api.post forces JSON which breaks multipart
-            const token = localStorage.getItem('authToken');
+            const apiBase = import.meta.env.VITE_API_URL || '/api';
             const res = await fetch(
-                `${import.meta.env.VITE_API_URL || '/api'}/files/upload`,
-                { method: 'POST', headers: token ? { Authorization: `Bearer ${token}` } : {}, body: form }
+                `${apiBase}/files/upload`,
+                { method: 'POST', credentials: 'include', body: form }
             );
             if (!res.ok) {
                 const err = await res.json().catch(() => ({}));
@@ -218,27 +218,76 @@ const FileManagerPage = () => {
         }
     };
 
+    const handleDownload = async (file) => {
+        const rawUrl = file?.url;
+        if (!rawUrl) return;
+        if (rawUrl.startsWith('/api/')) {
+            try {
+                const apiBase = import.meta.env.VITE_API_URL || '/api';
+                const resolvedUrl = rawUrl.replace(/^\/api(?=\/|$)/, apiBase);
+                const res = await fetch(resolvedUrl, { credentials: 'include' });
+                if (!res.ok) {
+                    const err = await res.json().catch(() => ({}));
+                    throw new Error(err.message || res.statusText);
+                }
+                const blob = await res.blob();
+                const blobUrl = URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.href = blobUrl;
+                link.download = file.originalName || file.name || 'download';
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
+                URL.revokeObjectURL(blobUrl);
+            } catch (err) {
+                alert('Download failed: ' + err.message);
+            }
+            return;
+        }
+        window.open(rawUrl, '_blank', 'noopener,noreferrer');
+    };
+
     const toggleStar = async (file) => {
-        await api.patch(`/files/${file._id}/star`);
-        fetchFiles();
+        try {
+            await api.patch(`/files/${file._id || file.id}/star`);
+            await fetchFiles();
+        } catch (err) {
+            alert('Failed to update star status: ' + err.message);
+        }
     };
     const trashFile = async (file) => {
-        await api.patch(`/files/${file._id}/trash`);
-        fetchFiles();
+        try {
+            await api.patch(`/files/${file._id || file.id}/trash`);
+            await fetchFiles();
+        } catch (err) {
+            alert('Failed to move file to trash: ' + err.message);
+        }
     };
     const restoreFile = async (file) => {
-        await api.patch(`/files/${file._id}/trash`);
-        fetchFiles();
+        try {
+            await api.patch(`/files/${file._id || file.id}/trash`);
+            await fetchFiles();
+        } catch (err) {
+            alert('Failed to restore file: ' + err.message);
+        }
     };
     const deleteFile = async (file) => {
         if (!window.confirm('Permanently delete this file? This cannot be undone.')) return;
-        await api.delete(`/files/${file._id}`);
-        fetchFiles();
+        try {
+            await api.delete(`/files/${file._id || file.id}`);
+            await fetchFiles();
+        } catch (err) {
+            alert('Failed to delete file: ' + err.message);
+        }
     };
     const renameFileSave = async (name) => {
-        await api.patch(`/files/${renameFile._id}/rename`, { name });
-        setRenameFile(null);
-        fetchFiles();
+        try {
+            await api.patch(`/files/${renameFile._id || renameFile.id}/rename`, { name });
+            setRenameFile(null);
+            await fetchFiles();
+        } catch (err) {
+            alert('Failed to rename file: ' + err.message);
+        }
     };
 
     const openCtx = (e, file) => {
@@ -250,14 +299,14 @@ const FileManagerPage = () => {
 
     /* Filter */
     const filtered = files.filter(f =>
-        f.originalName.toLowerCase().includes(search.toLowerCase())
+        (f.originalName || f.name || '').toLowerCase().includes(search.toLowerCase())
     );
 
     /* Context menu actions */
     const ctxActions = section !== 'trash' ? [
         { label: 'Rename', icon: <Pencil size={14} />, fn: (f) => setRenameFile(f) },
         { label: f => f.starred ? 'Unstar' : 'Star', icon: <Star size={14} />, fn: toggleStar },
-        { label: 'Download', icon: <Download size={14} />, fn: (f) => window.open(f.url) },
+        { label: 'Download', icon: <Download size={14} />, fn: handleDownload },
         { label: 'Move to Trash', icon: <Trash2 size={14} />, fn: trashFile, danger: true },
     ] : [
         { label: 'Restore', icon: <RotateCcw size={14} />, fn: restoreFile },
@@ -425,8 +474,10 @@ const FileManagerPage = () => {
                      ) : view === 'grid' ? (
                         /* ── Grid view */
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: '1rem' }}>
-                            {filtered.map(file => (
-                                <div key={file._id}
+                            {filtered.map(file => {
+                                const displayName = file.originalName || file.name || '';
+                                return (
+                                <div key={file._id || file.id}
                                     onContextMenu={e => openCtx(e, file)}
                                     style={{
                                         background: '#fff', borderRadius: "var(--radius-lg)",
@@ -454,7 +505,7 @@ const FileManagerPage = () => {
 
                                     <div style={{
                                         width: 52, height: 52, borderRadius: "var(--radius-lg)",
-                                        background: file.type === 'folder' ? '#F4F4F5' : `${TYPE_COLORS[getFileType(file.originalName)]}18`,
+                                        background: file.type === 'folder' ? '#F4F4F5' : `${TYPE_COLORS[getFileType(displayName)]}18`,
                                         display: 'flex', alignItems: 'center', justifyContent: 'center',
                                         overflow: 'hidden'
                                     }}>
@@ -463,18 +514,19 @@ const FileManagerPage = () => {
                                                 <img src={file.thumbnail} alt={file.name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                                             ) : <FolderOpen size={24} color="#71717A" />
                                         ) : (
-                                            <FileIcon name={file.originalName} url={file.url} size={52} />
+                                            <FileIcon name={displayName} url={file.url} size={52} />
                                         )}
                                     </div>
 
                                     <div 
                                         onClick={() => file.type === 'folder' && setCurrentAsin(file.id)}
                                         style={{ fontSize: 'var(--font-size-sm)', fontWeight: 600, color: '#18181B', textAlign: 'center', wordBreak: 'break-word', lineHeight: 1.3, cursor: file.type === 'folder' ? 'pointer' : 'default' }}>
-                                        {file.type === 'folder' ? file.name : (file.originalName.length > 22 ? file.originalName.slice(0, 20) + '…' : file.originalName)}
+                                        {file.type === 'folder' ? file.name : (displayName.length > 22 ? displayName.slice(0, 20) + '…' : displayName)}
                                     </div>
                                     <div style={{ fontSize: 'var(--font-size-xs)', color: '#A1A1AA' }}>{file.type === 'folder' ? `${file.count} images` : file.sizeLabel}</div>
                                 </div>
-                            ))}
+                                );
+                            })}
                         </div>
                     ) : (
                         /* ── List view */
@@ -500,7 +552,7 @@ const FileManagerPage = () => {
                                                     style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: file.type === 'folder' ? 'pointer' : 'default' }}>
                                                     <div style={{
                                                         width: 34, height: 34, borderRadius: "var(--radius-md)", flexShrink: 0,
-                                                        background: file.type === 'folder' ? '#F4F4F5' : `${TYPE_COLORS[getFileType(file.originalName)]}18`,
+                                                        background: file.type === 'folder' ? '#F4F4F5' : `${TYPE_COLORS[getFileType(file.originalName || file.name)]}18`,
                                                         display: 'flex', alignItems: 'center', justifyContent: 'center',
                                                         overflow: 'hidden'
                                                     }}>
@@ -509,7 +561,7 @@ const FileManagerPage = () => {
                                                                 <img src={file.thumbnail} alt={file.name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                                                             ) : <FolderOpen size={16} color="#71717A" />
                                                         ) : (
-                                                            <FileIcon name={file.originalName} url={file.url} size={34} />
+                                                            <FileIcon name={file.originalName || file.name} url={file.url} size={34} />
                                                         )}
                                                     </div>
                                                     <span style={{ fontSize: 'var(--font-size-sm)', fontWeight: 600, color: '#18181B' }}>{file.type === 'folder' ? file.name : file.originalName}</span>
@@ -528,7 +580,7 @@ const FileManagerPage = () => {
                                                                 style={{ background: 'none', border: 'none', cursor: 'pointer', color: file.starred ? '#FBBF24' : '#CBD5E1', padding: 4, borderRadius: 6 }}>
                                                                 <Star size={14} fill={file.starred ? '#FBBF24' : 'none'} />
                                                             </button>
-                                                            <button onClick={() => window.open(file.url)} title="Download"
+                                                            <button onClick={() => handleDownload(file)} title="Download"
                                                                 style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#94A3B8', padding: 4, borderRadius: 6 }}
                                                                 onMouseEnter={e => e.currentTarget.style.color = '#4F46E5'} onMouseLeave={e => e.currentTarget.style.color = '#94A3B8'}>
                                                                 <Download size={14} />

@@ -63,6 +63,7 @@ router.post('/upload', receiveFiles, fileController.uploadFiles);
 router.get('/', fileController.listFiles);
 router.get('/asin-folders', fileController.listAsinFolders);
 router.get('/asin-folders/:asin', fileController.getAsinFiles);
+router.get('/:id/download', fileController.downloadFile);
 router.patch('/:id/star', fileController.toggleStar);
 router.patch('/:id/trash', fileController.trashFile);
 router.patch('/:id/rename', fileController.renameFile);

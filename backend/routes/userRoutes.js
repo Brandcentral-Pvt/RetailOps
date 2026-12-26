@@ -26,7 +26,7 @@ router.delete('/:id', authenticate, requirePermission('users_manage'), userContr
 
 // User status and security
 router.put('/:id/toggle-status', authenticate, requirePermission('users_manage'), userController.toggleUserStatus);
-router.put('/:id/reset-password', authenticate, requirePermission('users_manage'), validate('changePassword'), userController.resetUserPassword);
+router.put('/:id/reset-password', authenticate, requirePermission('users_manage'), validate('adminResetPassword'), userController.resetUserPassword);
 router.post('/:id/force-password-reset', authenticate, requirePermission('users_manage'), userController.forcePasswordReset);
 
 // Admin send email

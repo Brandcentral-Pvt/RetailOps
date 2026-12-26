@@ -350,6 +350,38 @@ exports.getUser = async (req, res) => {
   }
 };
 
+const crypto = require('node:crypto');
+
+function hasWildcardActor(user) {
+  return Array.isArray(user?.permissions) && user.permissions.includes('*');
+}
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+async function assertCanAssignRoleAndOverrides(actor, roleId, extraPermissions, pool) {
+  if (hasWildcardActor(actor)) return null;
+  if (Array.isArray(extraPermissions) && extraPermissions.includes('*')) {
+    return 'Only full-access administrators can grant wildcard permissions.';
+  }
+  if (roleId) {
+    const roleCheck = await pool.request()
+      .input('rid', sql.VarChar, roleId)
+      .query('SELECT Name FROM Roles WHERE Id = @rid');
+    const rName = String(roleCheck.recordset[0]?.Name || '').toLowerCase();
+    if (rName === 'admin' || rName === 'super_admin') {
+      return 'Only full-access administrators can assign administrator roles.';
+    }
+  }
+  return null;
+}
+
 /**
  * Create user
  * POST /api/users
@@ -358,6 +390,9 @@ exports.createUser = async (req, res) => {
   try {
     const { email, password, firstName, lastName, phone, roleId, assignedSellerIds, extraPermissions, excludedPermissions, brandManagers } = req.body;
     const pool = await getPool();
+
+    const privilegeErr = await assertCanAssignRoleAndOverrides(req.user, roleId, extraPermissions, pool);
+    if (privilegeErr) return res.status(403).json({ success: false, message: privilegeErr });
 
     // Check if email exists
     const existing = await pool.request()
@@ -378,7 +413,9 @@ exports.createUser = async (req, res) => {
       }
     }
 
-    const hashedPassword = await bcrypt.hash(password || 'Welcome@123', 12);
+    const generatedTemp = !password;
+    const initialPassword = password || `${crypto.randomBytes(12).toString('base64url')}A1!`;
+    const hashedPassword = await bcrypt.hash(initialPassword, 12);
     const userId = generateId();
 
     const transaction = new sql.Transaction(pool);
@@ -393,11 +430,12 @@ exports.createUser = async (req, res) => {
         .input('ln', sql.NVarChar, lastName || null)
         .input('ph', sql.NVarChar, phone || null)
         .input('rid', sql.VarChar, roleId || null)
+        .input('forceReset', sql.Bit, generatedTemp ? 1 : 0)
         .input('extraPerms', sql.NVarChar, JSON.stringify(extraPermissions || []))
         .input('exclPerms', sql.NVarChar, JSON.stringify(excludedPermissions || []))
         .query(`
-          INSERT INTO Users (Id, Email, Password, FirstName, LastName, Phone, RoleId, IsActive, CreatedAt, UpdatedAt, ExtraPermissions, ExcludedPermissions)
-          VALUES (@id, @email, @password, @fn, @ln, @ph, @rid, 1, dbo.GetEnvDate(), dbo.GetEnvDate(), @extraPerms, @exclPerms)
+          INSERT INTO Users (Id, Email, Password, FirstName, LastName, Phone, RoleId, IsActive, ForcePasswordReset, CreatedAt, UpdatedAt, ExtraPermissions, ExcludedPermissions)
+          VALUES (@id, @email, @password, @fn, @ln, @ph, @rid, 1, @forceReset, dbo.GetEnvDate(), dbo.GetEnvDate(), @extraPerms, @exclPerms)
         `);
 
       // Assign sellers
@@ -437,7 +475,18 @@ exports.createUser = async (req, res) => {
       throw err;
     }
 
-    res.status(201).json({ success: true, data: { _id: userId, email } });
+    if (generatedTemp) {
+      res.setHeader('Cache-Control', 'private, no-store');
+    }
+    res.status(201).json({
+      success: true,
+      data: {
+        _id: userId,
+        id: userId,
+        email,
+        ...(generatedTemp ? { temporaryPassword: initialPassword } : {}),
+      },
+    });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -451,7 +500,15 @@ exports.updateUser = async (req, res) => {
   try {
     const { id } = req.params;
     const { firstName, lastName, phone, email, roleId, isActive, assignedSellerIds, extraPermissions, excludedPermissions, brandManagers } = req.body;
+    const currentUserId = (req.user?.Id || req.user?.id || req.user?._id || '').toString();
     const pool = await getPool();
+
+    if (isActive === false && id === currentUserId) {
+      return res.status(400).json({ success: false, message: 'Cannot deactivate your own account' });
+    }
+
+    const privilegeErr = await assertCanAssignRoleAndOverrides(req.user, roleId, extraPermissions, pool);
+    if (privilegeErr) return res.status(403).json({ success: false, message: privilegeErr });
 
     // Check user exists
     const userCheck = await pool.request()
@@ -460,6 +517,16 @@ exports.updateUser = async (req, res) => {
     
     if (userCheck.recordset.length === 0) {
       return res.status(404).json({ success: false, message: 'User not found' });
+    }
+
+    if (email !== undefined) {
+      const dupEmail = await pool.request()
+        .input('email', sql.NVarChar, email)
+        .input('id', sql.VarChar, id)
+        .query('SELECT Id FROM Users WHERE Email = @email AND Id <> @id');
+      if (dupEmail.recordset.length > 0) {
+        return res.status(400).json({ success: false, message: 'Email already registered to another user' });
+      }
     }
 
     const transaction = new sql.Transaction(pool);
@@ -574,16 +641,28 @@ exports.deleteUser = async (req, res) => {
     }
 
     const pool = await getPool();
-    
-    // Clean up related records
-    await pool.request().input('id', sql.VarChar, id).query('DELETE FROM UserSellers WHERE UserId = @id');
-    await pool.request().input('id', sql.VarChar, id).query('DELETE FROM UserSupervisors WHERE UserId = @id');
-    await pool.request().input('id', sql.VarChar, id).query('DELETE FROM UserBrandManagers WHERE UserId = @id OR ManagerId = @id');
-    await pool.request().input('id', sql.VarChar, id).query('DELETE FROM Users WHERE Id = @id');
+    const exists = await pool.request().input('id', sql.VarChar, id).query('SELECT Id FROM Users WHERE Id = @id');
+    if (exists.recordset.length === 0) {
+      return res.status(404).json({ success: false, message: 'User not found' });
+    }
+
+    const tx = new sql.Transaction(pool);
+    await tx.begin();
+    try {
+      await tx.request().input('id', sql.VarChar, id).query('DELETE FROM UserSellers WHERE UserId = @id');
+      await tx.request().input('id', sql.VarChar, id).query('DELETE FROM UserSupervisors WHERE UserId = @id OR SupervisorId = @id');
+      await tx.request().input('id', sql.VarChar, id).query('DELETE FROM UserBrandManagers WHERE UserId = @id OR BrandManagerId = @id');
+      await tx.request().input('id', sql.VarChar, id).query('DELETE FROM Users WHERE Id = @id');
+      await tx.commit();
+    } catch (err) {
+      await tx.rollback().catch(() => {});
+      throw err;
+    }
 
     res.json({ success: true, message: 'User deleted' });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    console.error('Delete user error:', error.message);
+    res.status(500).json({ success: false, message: 'Unable to delete user' });
   }
 };
 
@@ -638,13 +717,17 @@ exports.resetUserPassword = async (req, res) => {
 
     const hashed = await bcrypt.hash(newPassword, 12);
     
-    await pool.request()
+    const result = await pool.request()
       .input('id', sql.VarChar, id)
       .input('pw', sql.NVarChar, hashed)
       .query(`UPDATE Users SET Password = @pw, LoginAttempts = 0, LockUntil = NULL,
               ForcePasswordReset = 0, RefreshToken = NULL,
               PasswordChangedAt = dbo.GetEnvDate(),
               PasswordExpiresAt = DATEADD(day, 90, dbo.GetEnvDate()) WHERE Id = @id`);
+
+    if (!result.rowsAffected || result.rowsAffected[0] === 0) {
+      return res.status(404).json({ success: false, message: 'User not found' });
+    }
 
     // Revoke all sessions
     const tokenBlacklist = require('../services/tokenBlacklistService');
@@ -662,9 +745,13 @@ exports.forcePasswordReset = async (req, res) => {
     const pool = await getPool();
     
     // Clear refresh token to force logout
-    await pool.request()
+    const result = await pool.request()
       .input('id', sql.VarChar, id)
       .query('UPDATE Users SET ForcePasswordReset = 1, RefreshToken = NULL WHERE Id = @id');
+
+    if (!result.rowsAffected || result.rowsAffected[0] === 0) {
+      return res.status(404).json({ success: false, message: 'User not found' });
+    }
 
     // Revoke all tokens for this user
     const tokenBlacklist = require('../services/tokenBlacklistService');
@@ -884,38 +971,41 @@ exports.getManagers = async (req, res) => {
 
 exports.sendEmailToUser = async (req, res) => {
   try {
-    const { userId, subject, html, message } = req.body;
-    
-    if (!userId && !req.body.to) {
+    const { userId, subject, html, message } = req.body || {};
+
+    if (!userId && !req.body?.to) {
       return res.status(400).json({ success: false, message: 'User ID or recipient email required' });
     }
 
-    let to;
-    let userName = 'User';
-
-    if (req.body.to) {
-      to = req.body.to;
-    } else {
-      const pool = await getPool();
+    const pool = await getPool();
+    let user;
+    if (userId) {
       const userResult = await pool.request()
         .input('id', sql.VarChar, userId)
         .query('SELECT Email, FirstName, LastName FROM Users WHERE Id = @id');
-
-      if (userResult.recordset.length === 0) {
-        return res.status(404).json({ success: false, message: 'User not found' });
-      }
-
-      const user = userResult.recordset[0];
-      to = user.Email;
-      userName = user.FirstName || 'User';
+      user = userResult.recordset[0];
+    } else {
+      // Prevent open relay: recipient email must belong to an existing user.
+      const userResult = await pool.request()
+        .input('email', sql.NVarChar, String(req.body.to).trim())
+        .query('SELECT Email, FirstName, LastName FROM Users WHERE Email = @email');
+      user = userResult.recordset[0];
     }
 
-    const finalSubject = subject || 'Message from Super Admin';
-    const finalHtml = html || `
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User not found' });
+    }
+
+    const to = user.Email;
+    const safeName = escapeHtml(user.FirstName || 'User');
+    const safeMessage = escapeHtml(message || '').replace(/\n/g, '<br/>');
+    const finalSubject = String(subject || 'Message from Super Admin').slice(0, 200);
+    const allowRawHtml = hasWildcardActor(req.user) && Boolean(html);
+    const finalHtml = allowRawHtml ? html : `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
         <h2 style="color: #333;">Message from Super Admin</h2>
-        <p>Hello ${userName},</p>
-        <p>${message || ''}</p>
+        <p>Hello ${safeName},</p>
+        <p>${safeMessage}</p>
         <div style="margin-top: 30px; padding: 15px; background: #f5f5f5; border-radius: 5px;">
           <p style="margin: 0; font-size: 12px; color: #666;">Sent via RetailOps Dashboard</p>
         </div>
@@ -923,15 +1013,15 @@ exports.sendEmailToUser = async (req, res) => {
     `;
 
     const result = await emailService.send({ to, subject: finalSubject, html: finalHtml });
-    
-    res.json({ 
-      success: true, 
+
+    res.json({
+      success: true,
       message: 'Email sent successfully',
       data: { messageId: result.messageId, to }
     });
   } catch (error) {
-    console.error('Send email error:', error);
-    res.status(500).json({ success: false, message: error.message });
+    console.error('Send email error:', error.message);
+    res.status(500).json({ success: false, message: 'Unable to send email' });
   }
 };
 
@@ -941,8 +1031,8 @@ exports.sendEmailToUser = async (req, res) => {
  */
 exports.sendCredentials = async (req, res) => {
   try {
-    const { userId } = req.params;
-    const { password } = req.body;
+    const userId = req.params.id;
+    const { password } = req.body || {};
     
     if (!userId || !password) {
       return res.status(400).json({ success: false, message: 'User ID and password required' });

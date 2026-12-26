@@ -97,12 +97,9 @@ const RolesPage = () => {
             const response = await roleApi.getAll();
             if (response.success) {
                 const rolesData = response.data?.roles || response.data || [];
-                const allowedRoleNames = ['admin', 'operational_manager', 'brand manager', 'catalog_manager', 'listing_team'];
-                const filteredRoles = (Array.isArray(rolesData) ? rolesData : []).filter(r => 
-                    allowedRoleNames.includes((r.name || r.displayName || '').toString().toLowerCase())
-                );
-                setRoles(filteredRoles);
-                setMatrixRoles(JSON.parse(JSON.stringify(filteredRoles)));
+                const allRoles = Array.isArray(rolesData) ? rolesData : [];
+                setRoles(allRoles);
+                setMatrixRoles(JSON.parse(JSON.stringify(allRoles)));
             }
         } catch (error) {
             console.error('Failed to load roles:', error);
@@ -265,6 +262,7 @@ const RolesPage = () => {
                     description: role.description,
                     level: role.level,
                     color: role.color,
+                    isActive: role.isActive,
                     permissions: role.permissions?.map(p => p._id || p.id) || []
                 };
                 await roleApi.update(role._id || role.id, payload);
@@ -277,11 +275,18 @@ const RolesPage = () => {
             await loadRoles();
         } catch (error) {
             console.error('Failed to save matrix permissions:', error);
-            messageApi.error('Interactive matrix synchronization failure.');
+            messageApi.error(error.message || 'Interactive matrix synchronization failure.');
         } finally {
             setSavingMatrix(false);
         }
     };
+
+    const sortedMatrixRoles = useMemo(() => {
+        return [...matrixRoles].sort((a, b) => {
+            if ((b.level || 0) !== (a.level || 0)) return (b.level || 0) - (a.level || 0);
+            return (a.displayName || a.name || '').localeCompare(b.displayName || b.name || '');
+        });
+    }, [matrixRoles]);
 
     // Filter interactive permissions
     const filteredPermissionsGrouped = useMemo(() => {
@@ -675,33 +680,25 @@ const RolesPage = () => {
                                 <thead>
                                     <tr>
                                         <th style={{ width: '32%', textAlign: 'left', background: '#f8fafc' }}>System Module / Permission Key</th>
-                                        <th style={{ textAlign: 'center' }}>Super Admin</th>
-                                        <th style={{ textAlign: 'center' }}>Operational Mgr</th>
-                                        <th style={{ textAlign: 'center' }}>Brand Mgr</th>
-                                        <th style={{ textAlign: 'center' }}>Catalog Mgr</th>
-                                        <th style={{ textAlign: 'center' }}>Listing Team</th>
+                                        {sortedMatrixRoles.map(role => (
+                                            <th key={role._id || role.id} style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
+                                                {role.displayName || role.name}
+                                            </th>
+                                        ))}
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    {Object.entries(filteredPermissionsGrouped).map(([category, permsInCategory]) => {
-                                        const superAdminRole = matrixRoles.find(r => (r.name || '').toLowerCase() === 'admin');
-                                        const operationalManagerRole = matrixRoles.find(r => (r.name || '').toLowerCase() === 'operational_manager');
-                                        const brandManagerRole = matrixRoles.find(r => (r.name || '').toLowerCase() === 'brand manager');
-                                        const catalogManagerRole = matrixRoles.find(r => (r.name || '').toLowerCase() === 'catalog_manager');
-                                        const listingTeamRole = matrixRoles.find(r => (r.name || '').toLowerCase() === 'listing_team');
-
-                                        return (
+                                    {Object.entries(filteredPermissionsGrouped).map(([category, permsInCategory]) => (
                                             <React.Fragment key={category}>
                                                 <tr style={{ background: '#f8fafc' }}>
-                                                    <td colSpan={6} style={{ padding: '14px 16px', borderTop: '1px solid #e2e8f0' }}>
+                                                    <td colSpan={sortedMatrixRoles.length + 1} style={{ padding: '14px 16px', borderTop: '1px solid #e2e8f0' }}>
                                                         <Space size={8}>
                                                             <div style={{ display: 'flex', background: '#e0e7ff', padding: 5, borderRadius: 6, color: '#1976D2' }}><Shield size={12} /></div>
                                                             <span style={{ fontWeight: 800, fontSize: 12, textTransform: 'uppercase', letterSpacing: '0.03em', color: '#1e293b' }}>{category} Module Policies</span>
                                                         </Space>
                                                     </td>
                                                 </tr>
-                                                {permsInCategory.map(perm => {
-                                                    return (
+                                                {permsInCategory.map(perm => (
                                                         <tr key={perm._id || perm.id}>
                                                             <td>
                                                                 <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
@@ -712,42 +709,26 @@ const RolesPage = () => {
                                                                     </code>
                                                                 </div>
                                                             </td>
-                                                            {[
-                                                                { key: 'admin', role: superAdminRole },
-                                                                { key: 'operational_manager', role: operationalManagerRole },
-                                                                { key: 'brand manager', role: brandManagerRole },
-                                                                { key: 'catalog_manager', role: catalogManagerRole },
-                                                                { key: 'listing_team', role: listingTeamRole },
-                                                            ].map(col => {
-                                                                const rolePermIds = col.role?.permissions?.map(p => p._id || p.id || p) || [];
+                                                            {sortedMatrixRoles.map(role => {
+                                                                const roleId = role._id || role.id;
+                                                                const rolePermIds = role.permissions?.map(p => p._id || p.id || p) || [];
                                                                 const hasPerm = rolePermIds.includes(perm._id || perm.id);
-                                                                
-                                                                const isOperationalManager = false;
-                                                                const isRestrictedForOpManager = isOperationalManager && [
-                                                                    'settings_manage', 'apikeys_manage', 'users_view', 'users_manage', 'roles_view', 'roles_manage'
-                                                                ].includes(perm.name);
 
                                                                 return (
-                                                                    <td key={col.key} style={{ textAlign: 'center', verticalAlign: 'middle' }}>
-                                                                        {isRestrictedForOpManager ? (
-                                                                            <Tag color="error" style={{ fontSize: 9, fontWeight: 750, borderRadius: 6, margin: 0 }}>LOCKED</Tag>
-                                                                        ) : (
-                                                                            <div 
-                                                                                className={`matrix-cell-check ${hasPerm ? 'active' : ''}`}
-                                                                                onClick={() => col.role && handleToggleMatrixPermission(col.role._id || col.role.id, perm._id || perm.id)}
-                                                                            >
-                                                                                {hasPerm && <Check size={11} strokeWidth={3} className="text-white" />}
-                                                                            </div>
-                                                                        )}
+                                                                    <td key={roleId} style={{ textAlign: 'center', verticalAlign: 'middle' }}>
+                                                                        <div
+                                                                            className={`matrix-cell-check ${hasPerm ? 'active' : ''}`}
+                                                                            onClick={() => handleToggleMatrixPermission(roleId, perm._id || perm.id)}
+                                                                        >
+                                                                            {hasPerm && <Check size={11} strokeWidth={3} className="text-white" />}
+                                                                        </div>
                                                                     </td>
                                                                 );
                                                             })}
                                                         </tr>
-                                                    );
-                                                })}
+                                                ))}
                                             </React.Fragment>
-                                        );
-                                    })}
+                                    ))}
                                 </tbody>
                             </table>
                         </div>
