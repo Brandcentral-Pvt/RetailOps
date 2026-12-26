@@ -214,7 +214,7 @@ function AppRoutes() {
                    <Route path="/live-sync-tracker" element={<ProtectedRoute routePath="/live-sync-tracker"><LiveSyncPage /></ProtectedRoute>} />
                    <Route path="/live-data-inspector" element={<ProtectedRoute routePath="/live-data-inspector"><LiveSyncPage /></ProtectedRoute>} />
                    <Route path="/live-sync" element={<ProtectedRoute routePath="/live-sync"><LiveSyncPage /></ProtectedRoute>} />
-                  <Route path="/scheduled-runs" element={<ProtectedRoute routePath="/scheduled-runs"><ScheduledRunsPage /></ProtectedRoute>} />
+                  <Route path="/scheduled-runs" element={<ProtectedRoute routePath="/scheduled-runs"><ErrorBoundary><ScheduledRunsPage /></ErrorBoundary></ProtectedRoute>} />
                   <Route path="/sellers" element={<ProtectedRoute routePath="/sellers"><ErrorBoundary><SellersPage /></ErrorBoundary></ProtectedRoute>} />
                   <Route path="/seller-tracker" element={<ProtectedRoute routePath="/seller-tracker"><ErrorBoundary><SellerAsinTrackerPage /></ErrorBoundary></ProtectedRoute>} />
                   <Route path="/seller-tracker/:sellerId" element={<ProtectedRoute routePath="/seller-tracker/:sellerId"><ErrorBoundary><SellerAsinTrackerPage /></ErrorBoundary></ProtectedRoute>} />

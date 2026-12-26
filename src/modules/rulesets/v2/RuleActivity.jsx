@@ -64,7 +64,21 @@ export function RuleRuns({ rule, api, onDenied, onOpenRun, revision }) {
   const request = useCallback(options => api.runs(rule.id, { page, limit: PAGE_SIZE }, options), [api, rule.id, page]);
   const result = useRead([rule.id, page, revision].join(':'), request, onDenied);
   const {data,reload}=result;
-  useEffect(()=>{if(!data?.runs.some(run=>run.status==='RUNNING'))return;const timer=setTimeout(reload,10000);return ()=>clearTimeout(timer);},[data,reload]);
+  useEffect(() => {
+    if (!data?.runs.some(run => run.status === 'RUNNING')) return undefined;
+    let timer = null;
+    const schedule = () => {
+      if (timer) clearTimeout(timer);
+      if (!document.hidden) timer = setTimeout(reload, 10000);
+    };
+    const onVisibility = () => {
+      if (document.hidden) { if (timer) clearTimeout(timer); }
+      else reload();
+    };
+    schedule();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => { if (timer) clearTimeout(timer); document.removeEventListener('visibilitychange', onVisibility); };
+  }, [data, reload]);
   return <section className="rs7-section" aria-label="Rule runs">
     <div className="rs7-section-head rs16-history-heading"><h3>Run history</h3>
       <button type="button" className="rs7-link" onClick={result.reload}>Refresh runs</button></div>
@@ -150,8 +164,18 @@ export function RunResult({ rule, runId, schema, api, onDenied, onBack, canManag
   const { data: run, reload } = result;
   useEffect(() => {
     if (run?.status !== 'RUNNING') return undefined;
-    const timer = setTimeout(reload, 8000);
-    return () => clearTimeout(timer);
+    let timer = null;
+    const schedule = () => {
+      if (timer) clearTimeout(timer);
+      if (!document.hidden) timer = setTimeout(reload, 8000);
+    };
+    const onVisibility = () => {
+      if (document.hidden) { if (timer) clearTimeout(timer); }
+      else reload();
+    };
+    schedule();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => { if (timer) clearTimeout(timer); document.removeEventListener('visibilitychange', onVisibility); };
   }, [run, reload]);
   let sourceKey = run?.metadata?.source;
   if (sourceKey === 'STORED_CATALOG') sourceKey = 'AMAZON_CATALOG';

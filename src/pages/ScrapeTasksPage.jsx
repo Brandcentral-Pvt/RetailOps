@@ -54,11 +54,14 @@ const ScrapeTasksPage = () => {
   useEffect(() => {
     loadSyncTasks();
     pollingInterval.current = setInterval(() => {
-      loadSyncTasks(false);
+      if (!document.hidden) loadSyncTasks(false);
     }, 30000);
+    const onVisibility = () => { if (!document.hidden) loadSyncTasks(false); };
+    document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
       if (pollingInterval.current) clearInterval(pollingInterval.current);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);
 
@@ -118,6 +121,10 @@ const ScrapeTasksPage = () => {
       'QUEUED': { className: 'badge-idle', icon: Clock, label: 'Queued' },
       'RUNNING': { className: 'badge-running', icon: RefreshCcw, label: 'Running', spin: true },
       'COMPLETED': { className: 'badge-success', icon: CheckCircle, label: 'Completed' },
+      'PARTIAL': { className: 'badge-warning', icon: AlertTriangle, label: 'Partial' },
+      'SKIPPED': { className: 'badge-idle', icon: Clock, label: 'Skipped' },
+      'INTERRUPTED': { className: 'badge-warning', icon: AlertTriangle, label: 'Interrupted' },
+      'CANCELLING': { className: 'badge-warning', icon: RefreshCcw, label: 'Cancelling', spin: true },
       'STOPPED': { className: 'badge-warning', icon: PauseCircle, label: 'Stopped' },
       'PAUSED': { className: 'badge-warning', icon: PauseCircle, label: 'Paused' },
       'FAILED': { className: 'badge-danger', icon: AlertTriangle, label: 'Failed' },
@@ -134,6 +141,7 @@ const ScrapeTasksPage = () => {
   const formatDate = (dateStr) => {
     if (!dateStr) return 'Never';
     const date = new Date(dateStr);
+    if (Number.isNaN(date.getTime())) return '—';
     return date.toLocaleDateString() + ' ' + date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   };
 
@@ -322,7 +330,7 @@ const ScrapeTasksPage = () => {
                     <td>
                       <div className="d-flex align-items-center">
                         <div className="avatar-sm bg-primary text-white rounded-3 d-flex align-items-center justify-content-center me-3 avatar-glow" style={{ width: '38px', height: '38px', fontSize: '1rem', fontWeight: '700' }}>
-                          {task.sellerName.substring(0, 2).toUpperCase()}
+                          {(task.sellerName || task.sellerId || '?').substring(0, 2).toUpperCase()}
                         </div>
                         <div>
                           <div className="fw-bold text-dark" style={{ fontSize: '0.9rem' }}>{task.sellerName}</div>

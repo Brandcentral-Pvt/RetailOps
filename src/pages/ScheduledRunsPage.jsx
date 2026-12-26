@@ -1,5 +1,5 @@
 import { Spinner } from "@/components/Spinner";
-import React, { useState, useEffect, useMemo, Suspense, lazy, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, Suspense, lazy, useCallback, useRef } from 'react';
 import {
     PlayCircle,
     RefreshCw,
@@ -179,18 +179,32 @@ const ScheduledRunsPage = () => {
     const [selectedSeller, setSelectedSeller] = useState(null);
     const [sellerLogs, setSellerLogs] = useState([]);
     const [logsLoading, setLogsLoading] = useState(false);
+    const [logsError, setLogsError] = useState('');
+    const [runFilter, setRunFilter] = useState('');
+    const triggerTimerRef = useRef(null);
+
+    useEffect(() => () => {
+        if (triggerTimerRef.current) clearTimeout(triggerTimerRef.current);
+    }, []);
 
     const fetchData = useCallback(async (silent = false) => {
         if (!silent) setLoading(true);
         try {
-            const [runsRes, metricsRes, configRes] = await Promise.all([
-                scheduledRunsApi.getAll().catch(() => ({ success: false, data: [] })),
-                scheduledRunsApi.getSellerMetrics().catch(() => ({ success: false, data: [] })),
-                settingsApi.getScheduleConfig().catch(() => ({ success: false }))
+            const [runsRes, metricsRes, configRes] = await Promise.allSettled([
+                scheduledRunsApi.getAll(),
+                scheduledRunsApi.getSellerMetrics(),
+                settingsApi.getScheduleConfig()
             ]);
-            if (runsRes.success) setRuns(runsRes.data || []);
-            if (metricsRes.success) setMetrics(metricsRes.data || []);
-            setScheduleConfig(configRes.success ? configRes.data : null);
+            const failed = [];
+            if (runsRes.status === 'fulfilled' && runsRes.value?.success) setRuns(runsRes.value.data || []);
+            else failed.push('runs');
+            if (metricsRes.status === 'fulfilled' && metricsRes.value?.success) setMetrics(metricsRes.value.data || []);
+            else failed.push('seller metrics');
+            if (configRes.status === 'fulfilled' && configRes.value?.success) setScheduleConfig(configRes.value.data);
+            else { setScheduleConfig(null); failed.push('schedule config'); }
+            if (failed.length > 0 && !silent) {
+                setMessage({ type: 'error', text: `Failed to load: ${failed.join(', ')}.` });
+            }
         } catch (err) {
             setMessage({ type: 'error', text: err.message || 'Telemetry sync failed' });
         } finally {
@@ -204,10 +218,15 @@ const ScheduledRunsPage = () => {
         setSelectedSeller(seller);
         setLogsDrawerVisible(true);
         setLogsLoading(true);
+        setLogsError('');
+        setSellerLogs([]);
         try {
             const res = await scheduledRunsApi.getSellerLogs(seller.sellerId);
             if (res.success) setSellerLogs(res.data || []);
-        } catch { /* handled */ } finally { setLogsLoading(false); }
+            else setLogsError(res.message || 'Unable to load seller logs.');
+        } catch (err) {
+            setLogsError(err.message || 'Unable to load seller logs.');
+        } finally { setLogsLoading(false); }
     };
 
     const handleManualTrigger = async (marketplace = 'amazon') => {
@@ -217,12 +236,21 @@ const ScheduledRunsPage = () => {
             const res = await scheduledRunsApi.trigger(marketplace);
             if (res.success) {
                 setMessage({ type: 'success', text: `${marketplace.toUpperCase()} pipeline triggered. Execution in progress.` });
-                setTimeout(() => fetchData(true), 3000);
+                if (triggerTimerRef.current) clearTimeout(triggerTimerRef.current);
+                triggerTimerRef.current = setTimeout(() => fetchData(true), 3000);
+            } else {
+                setMessage({ type: 'error', text: res.message || `${marketplace.toUpperCase()} trigger failed` });
             }
         } catch (err) {
             setMessage({ type: 'error', text: err.message || `${marketplace.toUpperCase()} trigger failed` });
         } finally { setTriggering(false); }
     };
+
+    const filteredRuns = useMemo(() => {
+        const q = runFilter.trim().toLowerCase();
+        if (!q) return runs;
+        return runs.filter(r => String(r.Id || '').toLowerCase().includes(q) || String(r.Status || '').toLowerCase().includes(q));
+    }, [runs, runFilter]);
 
     // ─── Computed Stats ──────────────────────────────────────────
     const stats = useMemo(() => {
@@ -693,6 +721,8 @@ const ScheduledRunsPage = () => {
                             <Input
                                 placeholder="Filter by ID..."
                                 prefix={<Search size={13} style={{ color: tokens.text.tertiary }} />}
+                                value={runFilter}
+                                onChange={e => setRunFilter(e.target.value)}
                                 style={{ width: 200, borderRadius: tokens.radius.sm }}
                                 allowClear
                                 size="small"
@@ -701,7 +731,7 @@ const ScheduledRunsPage = () => {
                     </div>
                     <Table
                         columns={runColumns}
-                        dataSource={runs}
+                        dataSource={filteredRuns}
                         rowKey="Id"
                         loading={loading}
                         pagination={{ defaultPageSize: 15, showSizeChanger: true, showTotal: (total) => `${total} runs`, size: 'small' }}
@@ -774,7 +804,9 @@ const ScheduledRunsPage = () => {
                                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '16px 0' }}>
                                     <div>
                                         <Text strong style={{ fontSize: 'var(--font-size-sm)', display: 'block', color: tokens.text.primary }}>Ajio Pipeline</Text>
-                                        <Text style={{ fontSize: 'var(--font-size-xs)', color: tokens.text.tertiary }}>Currently disabled</Text>
+                                        <Text style={{ fontSize: 'var(--font-size-xs)', color: tokens.text.tertiary }}>
+                                            {scheduleConfig ? (scheduleConfig.ajioAutomationEnabled === true ? 'Daily catalog scrape' : 'Currently disabled') : 'Status unavailable'}
+                                        </Text>
                                     </div>
                                     <Tag style={{ margin: 0, fontWeight: 600, fontSize: 'var(--font-size-sm)', borderRadius: tokens.radius.sm, background: tokens.borderLight, color: tokens.text.tertiary, border: 'none' }}>
                                         <Clock size={11} style={{ marginRight: 4 }} />
@@ -983,6 +1015,8 @@ const ScheduledRunsPage = () => {
                     <div style={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center' }}>
                         <span className="icon-[svg-spinners--eclipse]" style={{ fontSize: 32, color: tokens.brand.primary }} aria-hidden="true" />
                     </div>
+                ) : logsError ? (
+                    <Alert type="error" showIcon message="Could not load seller logs" description={logsError} style={{ marginTop: '24px' }} />
                 ) : sellerLogs.length === 0 ? (
                     <Empty description="No logs found for this seller" style={{ marginTop: '80px' }} />
                 ) : (
@@ -1005,7 +1039,10 @@ const ScheduledRunsPage = () => {
                                                 {log.status}
                                             </Tag>
                                             <span style={{ fontSize: 'var(--font-size-xs)', color: tokens.text.tertiary }}>
-                                                {formatDistanceToNow(new Date(log.startTime || log.createdAt), { addSuffix: true })}
+                                                {(() => {
+                                                    const dt = new Date(log.startTime || log.createdAt);
+                                                    return Number.isNaN(dt.getTime()) ? '—' : formatDistanceToNow(dt, { addSuffix: true });
+                                                })()}
                                             </span>
                                         </div>
                                         <div style={{ fontSize: 'var(--font-size-sm)', color: tokens.text.secondary, display: 'flex', flexDirection: 'column', gap: '4px' }}>
