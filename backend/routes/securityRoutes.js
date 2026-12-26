@@ -1,33 +1,37 @@
 const express = require('express');
 const router = express.Router();
 const { sql, getPool } = require('../database/db');
-const { authenticate } = require('../middleware/auth');
+const { authenticate, requirePermission } = require('../middleware/auth');
 const trustedDeviceService = require('../services/trustedDeviceService');
 const { deviceFingerprint } = require('../utils/requestFingerprint');
 
-// OTP Audit Log (paginated)
-router.get('/otp-logs', authenticate, async (req, res) => {
+// OTP Audit Log (paginated — restricted to activitylogs_view)
+router.get('/otp-logs', authenticate, requirePermission('activitylogs_view'), async (req, res) => {
   try {
-    const { page = 1, limit = 50, action, status, email } = req.query;
-    const offset = (parseInt(page) - 1) * parseInt(limit);
+    const rawPage = Number.parseInt(req.query.page, 10);
+    const rawLimit = Number.parseInt(req.query.limit, 10);
+    const page = Number.isFinite(rawPage) && rawPage >= 1 ? rawPage : 1;
+    const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(200, rawLimit) : 50;
+    const offset = (page - 1) * limit;
+    const { action, status, email } = req.query;
     const pool = await getPool();
     const request = pool.request();
-    
+
     let whereClause = 'WHERE 1=1';
-    if (action) { whereClause += ' AND Action = @action'; request.input('action', sql.NVarChar, action); }
-    if (status) { whereClause += ' AND Status = @status'; request.input('status', sql.NVarChar, status); }
-    if (email) { whereClause += ' AND Email LIKE @email'; request.input('email', sql.NVarChar, `%${email}%`); }
-    
-    const countResult = await request.query(`SELECT COUNT(*) as total FROM OtpAuditLog ${whereClause}`);
+    if (action) { whereClause += ' AND ol.Action = @action'; request.input('action', sql.NVarChar, action); }
+    if (status) { whereClause += ' AND ol.Status = @status'; request.input('status', sql.NVarChar, status); }
+    if (email) { whereClause += ' AND ol.Email LIKE @email'; request.input('email', sql.NVarChar, `%${email}%`); }
+
+    const countResult = await request.query(`SELECT COUNT(*) as total FROM OtpAuditLog ol ${whereClause}`);
     const total = countResult.recordset[0].total;
-    
+
     const dataRequest = pool.request();
     if (action) dataRequest.input('action', sql.NVarChar, action);
     if (status) dataRequest.input('status', sql.NVarChar, status);
     if (email) dataRequest.input('email', sql.NVarChar, `%${email}%`);
     dataRequest.input('offset', sql.Int, offset);
-    dataRequest.input('limit', sql.Int, parseInt(limit));
-    
+    dataRequest.input('limit', sql.Int, limit);
+
     const data = await dataRequest.query(`
       SELECT ol.*, u.FirstName, u.LastName
       FROM OtpAuditLog ol
@@ -36,24 +40,26 @@ router.get('/otp-logs', authenticate, async (req, res) => {
       ORDER BY ol.CreatedAt DESC
       OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY
     `);
-    
-    // Stats for the same filters
+
     const statsReq = pool.request();
     if (action) statsReq.input('action', sql.NVarChar, action);
     if (status) statsReq.input('status', sql.NVarChar, status);
     if (email) statsReq.input('email', sql.NVarChar, `%${email}%`);
     const stats = await statsReq.query(`
-      SELECT 
+      SELECT
         COUNT(*) as total,
-        SUM(CASE WHEN Action = 'OTP_SENT' THEN 1 ELSE 0 END) as sent,
-        SUM(CASE WHEN Action = 'OTP_VERIFIED' OR Action = 'VERIFY' THEN 1 ELSE 0 END) as verified,
-        SUM(CASE WHEN Action = 'OTP_FAILED' OR Action = 'VERIFY_FAILED' THEN 1 ELSE 0 END) as failed
-      FROM OtpAuditLog
+        SUM(CASE WHEN ol.Action = 'OTP_SENT' THEN 1 ELSE 0 END) as sent,
+        SUM(CASE WHEN ol.Action = 'OTP_VERIFIED' OR ol.Action = 'VERIFY' THEN 1 ELSE 0 END) as verified,
+        SUM(CASE WHEN ol.Action = 'OTP_FAILED' OR ol.Action = 'VERIFY_FAILED' THEN 1 ELSE 0 END) as failed
+      FROM OtpAuditLog ol
       ${whereClause}
     `);
-    
-    res.json({ success: true, data: data.recordset, total, stats: stats.recordset[0], page: parseInt(page), limit: parseInt(limit) });
-  } catch (e) { res.status(500).json({ success: false, message: e.message }); }
+
+    res.json({ success: true, data: data.recordset, total, stats: stats.recordset[0], page, limit });
+  } catch (e) {
+    console.error('[SECURITY] OTP logs fetch failed:', e.message);
+    res.status(500).json({ success: false, message: 'Unable to load OTP audit logs' });
+  }
 });
 
 // Trusted Devices

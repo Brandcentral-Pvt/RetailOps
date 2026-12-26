@@ -3,8 +3,12 @@ const router = express.Router();
 const apiKeyController = require('../controllers/apiKeyController');
 const { authenticate: protect, requirePermission } = require('../middleware/auth');
 
-router.use(protect); // Protect all routes
-router.use(requirePermission('apikeys_manage')); // Enforce API Keys permission
+router.use(protect);
+router.use(requirePermission('apikeys_manage'));
+router.use((_req, res, next) => {
+  res.set('Cache-Control', 'private, no-store');
+  next();
+});
 
 router.get('/', apiKeyController.getKeys);
 router.post('/', apiKeyController.createKey);

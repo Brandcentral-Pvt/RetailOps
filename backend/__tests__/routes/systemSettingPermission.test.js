@@ -16,11 +16,11 @@ jest.mock('../../controllers/systemSettingController', () => ({
 jest.mock('../../services/backupMonitor', () => ({readBackupMonitor:jest.fn()}));
 const router = require('../../routes/systemSettingRoutes');
 
-test('backup monitoring and both settings writes require settings_manage', () => {
-  expect(mockRequirePermission).toHaveBeenCalledTimes(3);
-  expect(mockRequirePermission).toHaveBeenNthCalledWith(1, 'settings_manage');
-  expect(mockRequirePermission).toHaveBeenNthCalledWith(2, 'settings_manage');
-  expect(mockRequirePermission).toHaveBeenNthCalledWith(3, 'settings_manage');
+test('backup monitoring, settings reads, and both settings writes require settings_manage', () => {
+  expect(mockRequirePermission).toHaveBeenCalledTimes(5);
+  for (let i = 1; i <= 5; i++) {
+    expect(mockRequirePermission).toHaveBeenNthCalledWith(i, 'settings_manage');
+  }
 });
 
 test('only an authenticated settings manager reaches the read-only backup monitor', async () => {

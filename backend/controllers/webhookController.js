@@ -6,7 +6,16 @@
  */
 
 const { sql, getPool, generateId } = require('../database/db');
-const { testWebhook, EVENT_LABELS } = require('../services/WebhookService');
+const { testWebhook, assertSafeWebhookUrl, EVENT_LABELS } = require('../services/WebhookService');
+
+function parseEvents(raw) {
+  try {
+    const parsed = JSON.parse(raw || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
 
 /**
  * GET /api/webhooks
@@ -21,7 +30,7 @@ exports.getWebhooks = async (req, res) => {
     const webhooks = result.recordset.map(w => ({
       ...w,
       id: w.Id,
-      events: JSON.parse(w.Events || '[]'),
+      events: parseEvents(w.Events),
       isActive: Boolean(w.IsActive),
     }));
 
@@ -41,8 +50,11 @@ exports.createWebhook = async (req, res) => {
     const { name, url, events = ['*'], description = '' } = req.body;
     const userId = req.user?.Id || req.user?._id;
 
-    if (!url || !url.startsWith('http')) {
-      return res.status(400).json({ success: false, message: 'A valid HTTPS URL is required' });
+    let safeUrl;
+    try {
+      safeUrl = await assertSafeWebhookUrl(url);
+    } catch (urlErr) {
+      return res.status(400).json({ success: false, message: urlErr.message });
     }
 
     const pool = await getPool();
@@ -51,7 +63,7 @@ exports.createWebhook = async (req, res) => {
     await pool.request()
       .input('Id', sql.VarChar, id)
       .input('Name', sql.NVarChar, name || 'Unnamed Webhook')
-      .input('Url', sql.NVarChar, url)
+      .input('Url', sql.NVarChar, safeUrl)
       .input('Events', sql.NVarChar, JSON.stringify(events))
       .input('Description', sql.NVarChar, description)
       .input('IsActive', sql.Bit, 1)
@@ -91,7 +103,16 @@ exports.updateWebhook = async (req, res) => {
     let idx = 0;
 
     if (name !== undefined)        { updates.push(`Name = @p${idx}`);        request.input(`p${idx++}`, sql.NVarChar, name); }
-    if (url !== undefined)         { updates.push(`Url = @p${idx}`);         request.input(`p${idx++}`, sql.NVarChar, url); }
+    if (url !== undefined) {
+      let safeUrl;
+      try {
+        safeUrl = await assertSafeWebhookUrl(url);
+      } catch (urlErr) {
+        return res.status(400).json({ success: false, message: urlErr.message });
+      }
+      updates.push(`Url = @p${idx}`);
+      request.input(`p${idx++}`, sql.NVarChar, safeUrl);
+    }
     if (events !== undefined)      { updates.push(`Events = @p${idx}`);      request.input(`p${idx++}`, sql.NVarChar, JSON.stringify(events)); }
     if (description !== undefined) { updates.push(`Description = @p${idx}`); request.input(`p${idx++}`, sql.NVarChar, description); }
     if (isActive !== undefined)    { updates.push(`IsActive = @p${idx}`);    request.input(`p${idx++}`, sql.Bit, isActive ? 1 : 0); }
