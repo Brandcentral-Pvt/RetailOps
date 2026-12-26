@@ -445,16 +445,24 @@ export const roleApi = {
     const query = new URLSearchParams(params).toString();
     const res = await fetch(`${API_BASE}/roles?${query}`, {
       headers: { ...getAuthHeader() },
+      credentials: 'include',
     });
-    if (!res.ok) throw new Error('Failed to fetch roles');
+    if (!res.ok) {
+      const error = await res.json().catch(() => ({}));
+      throw new Error(error.message || 'Failed to fetch roles');
+    }
     return res.json();
   },
 
   getById: async (id) => {
     const res = await fetch(`${API_BASE}/roles/${id}`, {
       headers: { ...getAuthHeader() },
+      credentials: 'include',
     });
-    if (!res.ok) throw new Error('Failed to fetch role');
+    if (!res.ok) {
+      const error = await res.json().catch(() => ({}));
+      throw new Error(error.message || 'Failed to fetch role');
+    }
     return res.json();
   },
 
@@ -466,10 +474,11 @@ export const roleApi = {
     const res = await fetch(`${API_BASE}/roles`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+      credentials: 'include',
       body: JSON.stringify(data),
     });
     if (!res.ok) {
-      const error = await res.json();
+      const error = await res.json().catch(() => ({}));
       throw new Error(error.message || 'Failed to create role');
     }
     return res.json();
@@ -479,9 +488,13 @@ export const roleApi = {
     const res = await fetch(`${API_BASE}/roles/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+      credentials: 'include',
       body: JSON.stringify(data),
     });
-    if (!res.ok) throw new Error('Failed to update role');
+    if (!res.ok) {
+      const error = await res.json().catch(() => ({}));
+      throw new Error(error.message || 'Failed to update role');
+    }
     return res.json();
   },
 
@@ -489,8 +502,12 @@ export const roleApi = {
     const res = await fetch(`${API_BASE}/roles/${id}`, {
       method: 'DELETE',
       headers: { ...getAuthHeader() },
+      credentials: 'include',
     });
-    if (!res.ok) throw new Error('Failed to delete role');
+    if (!res.ok) {
+      const error = await res.json().catch(() => ({}));
+      throw new Error(error.message || 'Failed to delete role');
+    }
     return res.json();
   },
 };
@@ -1312,7 +1329,7 @@ const api = {
     const authHeader = getAuthHeader();
     const query = new URLSearchParams(params).toString();
     const url = `${API_BASE}${endpoint}${query ? `?${query}` : ''}`;
-    const res = await fetch(url, { headers: authHeader });
+    const res = await fetch(url, { headers: authHeader, credentials: 'include' });
     if (!res.ok) {
       const error = await res.json().catch(() => ({}));
       throw new Error(error.message || `Request failed: ${res.statusText}`);
@@ -1333,6 +1350,7 @@ const api = {
     const res = await fetch(`${API_BASE}${endpoint}`, {
       method: 'POST',
       headers,
+      credentials: 'include',
       body: isFormData ? data : JSON.stringify(data),
     });
     if (!res.ok) {
@@ -1355,6 +1373,7 @@ const api = {
     const res = await fetch(`${API_BASE}${endpoint}`, {
       method: 'PUT',
       headers,
+      credentials: 'include',
       body: isFormData ? data : JSON.stringify(data),
     });
     if (!res.ok) {
@@ -1367,6 +1386,7 @@ const api = {
     const res = await fetch(`${API_BASE}${endpoint}`, {
       method: 'DELETE',
       headers: { ...getAuthHeader() },
+      credentials: 'include',
     });
     if (!res.ok) {
       const error = await res.json().catch(() => ({}));
@@ -1382,6 +1402,7 @@ const api = {
         ...authHeader,
         'Content-Type': 'application/json',
       },
+      credentials: 'include',
       body: JSON.stringify(data),
     });
     if (!res.ok) {

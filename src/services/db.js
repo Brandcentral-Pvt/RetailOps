@@ -19,15 +19,14 @@ class DatabaseService {
    */
   async request(path, options = {}, fallback = null) {
     try {
-      const token = localStorage.getItem('authToken');
       const headers = {
         'Content-Type': 'application/json',
-        ...(token && { 'Authorization': `Bearer ${token}` }),
         ...options.headers
       };
 
       const res = await fetch(`${API_BASE}${path}`, {
         ...options,
+        credentials: 'include',
         headers,
       });
 

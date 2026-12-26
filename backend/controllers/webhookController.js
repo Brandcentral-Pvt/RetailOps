@@ -80,7 +80,7 @@ exports.createWebhook = async (req, res) => {
     const w = created.recordset[0];
     res.status(201).json({
       success: true,
-      data: { ...w, id: w.Id, events: JSON.parse(w.Events || '[]'), isActive: Boolean(w.IsActive) }
+      data: { ...w, id: w.Id, events: parseEvents(w.Events), isActive: Boolean(w.IsActive) }
     });
   } catch (err) {
     console.error('[webhookController] createWebhook error:', err.message);
@@ -136,7 +136,7 @@ exports.updateWebhook = async (req, res) => {
     const w = updated.recordset[0];
     res.json({
       success: true,
-      data: { ...w, id: w.Id, events: JSON.parse(w.Events || '[]'), isActive: Boolean(w.IsActive) }
+      data: { ...w, id: w.Id, events: parseEvents(w.Events), isActive: Boolean(w.IsActive) }
     });
   } catch (err) {
     console.error('[webhookController] updateWebhook error:', err.message);

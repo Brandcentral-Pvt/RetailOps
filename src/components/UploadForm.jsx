@@ -74,7 +74,7 @@ const UploadForm = () => {
         formData.append('file', file);
         formData.append('month', month);
         res = await axios.post(`${import.meta.env.VITE_API_URL || '/api'}/upload/upload-monthly`, formData, {
-          headers: { 'Authorization': `Bearer ${localStorage.getItem('authToken')}` }
+          withCredentials: true,
         });
         setUploadStatus({
           type: 'success',
@@ -87,7 +87,7 @@ const UploadForm = () => {
         formData.append('reportType', 'daily');
         
         const config = {
-          headers: { 'Authorization': `Bearer ${localStorage.getItem('authToken')}` }
+          withCredentials: true,
         };
         
         const backendUrl = `${import.meta.env.VITE_API_URL || '/api'}/upload/upload-ads`;
@@ -107,7 +107,7 @@ const UploadForm = () => {
       console.error("❌ Upload error:", err);
       setUploadStatus({
         type: 'error',
-        message: err.message || "❌ Upload failed. Please try again.",
+        message: err.response?.data?.message || err.message || "❌ Upload failed. Please try again.",
         details: err.response?.data
       });
     } finally {
@@ -160,7 +160,7 @@ const UploadForm = () => {
             Monthly Sales
           </button>
           <button 
-            className={`btn ${'btn-primary'}`}
+            className={`btn ${uploadType === 'ads' ? 'btn-primary' : 'btn-outline-primary'}`}
             onClick={() => {
               setUploadType('ads');
               setFile(null);

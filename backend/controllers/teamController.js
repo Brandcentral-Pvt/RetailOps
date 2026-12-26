@@ -1,5 +1,21 @@
 const { sql, getPool, generateId } = require('../database/db');
 
+function safeParseArray(raw) {
+    if (!raw) return [];
+    if (Array.isArray(raw)) return raw;
+    try {
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [];
+    } catch {
+        return [];
+    }
+}
+
+function hasTeamsManage(user) {
+    const perms = Array.isArray(user?.permissions) ? user.permissions : [];
+    return perms.includes('*') || perms.includes('teams_manage');
+}
+
 /**
  * Get all teams for current user (SQL Version)
  * Returns teams where user is either owner or member
@@ -37,7 +53,7 @@ exports.getTeams = async (req, res) => {
                 _id: m.UserId,
                 user: { _id: m.UserId, firstName: m.FirstName, lastName: m.LastName, email: m.Email, avatar: m.Avatar, role: m.userRole },
                 role: m.Role,
-                resourceAccess: m.ResourceAccess ? JSON.parse(m.ResourceAccess) : []
+                resourceAccess: safeParseArray(m.ResourceAccess)
             }));
 
             // Get stats
@@ -55,11 +71,13 @@ exports.getTeams = async (req, res) => {
                     WHERE tm.TeamId = @teamId
                 `);
 
-            const stats = statsResult.recordset[0];
+            const stats = statsResult.recordset[0] || { memberCount: 0, onlineCount: 0, sellerCount: 0 };
 
             return {
                 ...team,
                 _id: team.Id,
+                _memberCount: stats.memberCount || 0,
+                sellerCount: stats.sellerCount || 0,
                 owner: team.ManagerId ? {
                     _id: team.ManagerId,
                     firstName: team.ManagerFirstName,
@@ -73,8 +91,8 @@ exports.getTeams = async (req, res) => {
 
         res.json({ success: true, count: teams.length, data: teams });
     } catch (error) {
-        console.error('Get teams error:', error);
-        res.status(500).json({ success: false, message: error.message });
+        console.error('Get teams error:', error.message);
+        res.status(500).json({ success: false, message: 'Unable to load teams' });
     }
 };
 
@@ -83,7 +101,11 @@ exports.getTeams = async (req, res) => {
  */
 exports.createTeam = async (req, res) => {
     try {
-        const { name, description } = req.body;
+        const name = String(req.body?.name || '').trim();
+        const description = req.body?.description ? String(req.body.description).trim() : '';
+        if (!name) {
+            return res.status(400).json({ success: false, message: 'Team name is required' });
+        }
         const userId = req.user.Id || req.user._id;
         const pool = await getPool();
 
@@ -131,17 +153,20 @@ exports.createTeam = async (req, res) => {
             data: {
                 ...team,
                 _id: team.Id,
+                _memberCount: 1,
+                sellerCount: 0,
                 owner: team.ManagerId ? { _id: team.ManagerId, firstName: team.ManagerFirstName, lastName: team.ManagerLastName, email: team.ManagerEmail } : null,
                 members: [{
                     user: { _id: userId },
                     role: 'lead',
                     resourceAccess: []
-                }]
+                }],
+                stats: { memberCount: 1, onlineCount: 0, sellerCount: 0 }
             }
         });
     } catch (error) {
-        console.error('Create team error:', error);
-        res.status(500).json({ success: false, message: error.message });
+        console.error('Create team error:', error.message);
+        res.status(500).json({ success: false, message: 'Unable to create team' });
     }
 };
 
@@ -171,12 +196,13 @@ exports.getTeamMembers = async (req, res) => {
             role: m.userRole,
             isOnline: m.IsOnline,
             teamRole: m.Role,
-            resourceAccess: m.ResourceAccess ? JSON.parse(m.ResourceAccess) : []
+            resourceAccess: safeParseArray(m.ResourceAccess)
         }));
 
         res.json({ success: true, count: members.length, data: members });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        console.error('Get team members error:', error.message);
+        res.status(500).json({ success: false, message: 'Unable to load team members' });
     }
 };
 
@@ -186,16 +212,22 @@ exports.getTeamMembers = async (req, res) => {
 exports.addMember = async (req, res) => {
     try {
         const { id } = req.params;
-        const { userId, role = 'member', resourceAccess = [] } = req.body;
+        const { userId, role = 'member', resourceAccess = [] } = req.body || {};
+        if (!userId) {
+            return res.status(400).json({ success: false, message: 'User ID is required' });
+        }
         const pool = await getPool();
 
-        // Check if team exists and user is manager
+        // Verify team exists; allow either the team manager or teams_manage permission holders.
         const teamCheck = await pool.request()
             .input('teamId', sql.VarChar, id)
-            .input('managerId', sql.VarChar, req.user.Id || req.user._id)
-            .query("SELECT ManagerId FROM Teams WHERE Id = @teamId AND ManagerId = @managerId");
+            .query("SELECT Id, ManagerId FROM Teams WHERE Id = @teamId");
 
         if (teamCheck.recordset.length === 0) {
+            return res.status(404).json({ success: false, message: 'Team not found' });
+        }
+        const actorId = req.user.Id || req.user._id;
+        if (!hasTeamsManage(req.user) && teamCheck.recordset[0].ManagerId !== actorId) {
             return res.status(403).json({ success: false, message: 'Only team manager can add members' });
         }
 
@@ -203,7 +235,7 @@ exports.addMember = async (req, res) => {
             .input('TeamId', sql.VarChar, id)
             .input('UserId', sql.VarChar, userId)
             .input('Role', sql.NVarChar, role)
-            .input('ResourceAccess', sql.NVarChar, JSON.stringify(resourceAccess))
+            .input('ResourceAccess', sql.NVarChar, JSON.stringify(Array.isArray(resourceAccess) ? resourceAccess : []))
             .query(`
                 IF NOT EXISTS (SELECT 1 FROM TeamMembers WHERE TeamId = @TeamId AND UserId = @UserId)
                 BEGIN
@@ -214,7 +246,8 @@ exports.addMember = async (req, res) => {
 
         res.json({ success: true, message: 'Member added' });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        console.error('Add team member error:', error.message);
+        res.status(500).json({ success: false, message: 'Unable to add team member' });
     }
 };
 
@@ -282,18 +315,26 @@ exports.updateMember = async (req, res) => {
 exports.updateTeam = async (req, res) => {
     try {
         const { id } = req.params;
-        const { name, description } = req.body;
+        const name = String(req.body?.name || '').trim();
+        const description = req.body?.description ? String(req.body.description).trim() : '';
+        if (!name) {
+            return res.status(400).json({ success: false, message: 'Team name is required' });
+        }
         const pool = await getPool();
 
-        await pool.request()
+        const updateRes = await pool.request()
             .input('id', sql.VarChar, id)
             .input('name', sql.NVarChar, name)
-            .input('desc', sql.NVarChar, description || '')
+            .input('desc', sql.NVarChar, description)
             .query(`
                 UPDATE Teams 
                 SET Name = @name, Description = @desc, UpdatedAt = dbo.GetEnvDate()
                 WHERE Id = @id
             `);
+
+        if (updateRes.rowsAffected && updateRes.rowsAffected[0] === 0) {
+            return res.status(404).json({ success: false, message: 'Team not found' });
+        }
 
         const result = await pool.request()
             .input('id', sql.VarChar, id)
@@ -305,7 +346,8 @@ exports.updateTeam = async (req, res) => {
 
         res.json({ success: true, data: result.recordset[0] });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        console.error('Update team error:', error.message);
+        res.status(500).json({ success: false, message: 'Unable to update team' });
     }
 };
 

@@ -146,7 +146,7 @@ const TeamManagementPage = () => {
       messageApi.success('Team created successfully');
     } catch (err) {
       if (err?.errorFields) return;
-      messageApi.error(err?.response?.data?.message || 'Failed to create team');
+      messageApi.error(err?.response?.data?.message || err?.message || 'Failed to create team');
     } finally {
       setSaving(false);
     }
@@ -165,7 +165,7 @@ const TeamManagementPage = () => {
       messageApi.success('Team updated successfully');
     } catch (err) {
       if (err?.errorFields) return;
-      messageApi.error(err?.response?.data?.message || 'Failed to update team');
+      messageApi.error(err?.response?.data?.message || err?.message || 'Failed to update team');
     } finally {
       setSaving(false);
     }
@@ -182,7 +182,7 @@ const TeamManagementPage = () => {
       setEditTeamOpen(false);
       messageApi.success('Team deleted successfully');
     } catch (err) {
-      messageApi.error(err?.response?.data?.message || 'Failed to delete team');
+      messageApi.error(err?.response?.data?.message || err?.message || 'Failed to delete team');
     } finally {
       setDeleting(false);
     }
@@ -203,7 +203,7 @@ const TeamManagementPage = () => {
       messageApi.success('Member added successfully');
     } catch (err) {
       if (err?.errorFields) return;
-      messageApi.error(err?.response?.data?.message || 'Failed to add member');
+      messageApi.error(err?.response?.data?.message || err?.message || 'Failed to add member');
     } finally {
       setSaving(false);
     }
@@ -229,7 +229,7 @@ const TeamManagementPage = () => {
       messageApi.success('Member updated');
     } catch (err) {
       if (err?.errorFields) return;
-      messageApi.error(err?.response?.data?.message || 'Failed to update member');
+      messageApi.error(err?.response?.data?.message || err?.message || 'Failed to update member');
     } finally {
       setSaving(false);
     }
@@ -241,7 +241,7 @@ const TeamManagementPage = () => {
       fetchMembers(activeTeam._id);
       messageApi.success('Member removed');
     } catch (err) {
-      messageApi.error(err?.response?.data?.message || 'Failed to remove member');
+      messageApi.error(err?.response?.data?.message || err?.message || 'Failed to remove member');
     }
   };
 
@@ -255,7 +255,7 @@ const TeamManagementPage = () => {
   });
 
   const teamLeads = members.filter(m => (m.teamRole || m.role) === 'lead').length;
-  const sellersCount = sellers.length;
+  const sellersCount = activeTeam?.stats?.sellerCount ?? activeTeam?.sellerCount ?? sellers.length;
 
   // ── Table Columns ──────────────────────────────────────────────
   const memberColumns = [
@@ -438,7 +438,7 @@ const TeamManagementPage = () => {
                       </div>
                       <div style={{ fontSize: 10.5, color: '#94a3b8' }}>
                         <TeamOutlined style={{ marginRight: 3 }} />
-                        {team._memberCount !== undefined ? team._memberCount : '—'} members
+                        {(team._memberCount ?? team.stats?.memberCount ?? 0)} members
                       </div>
                     </div>
                     {activeTeam?._id === team._id && (
@@ -494,6 +494,9 @@ const TeamManagementPage = () => {
                     </Avatar>
                     <div>
                       <Space align="center">
+                        <Typography.Title level={4} style={{ margin: 0, color: '#0f172a' }}>
+                          {activeTeam.name || 'Unnamed Team'}
+                        </Typography.Title>
                         <Tag color="success" icon={<CheckCircleOutlined />}>Active</Tag>
                       </Space>
                       <Paragraph type="secondary" style={{ margin: '4px 0 0 0', fontSize: 'var(--font-size-sm)' }}>
@@ -590,7 +593,7 @@ const TeamManagementPage = () => {
                 <Table
                   columns={memberColumns}
                   dataSource={filteredMembers}
-                  rowKey={r => r._id || r.user?._id || Math.random()}
+                  rowKey={r => r._id || r.user?._id || r.email}
                   loading={membersLoading}
                   pagination={false}
                   locale={{ emptyText: <Empty description="No members in this team" style={{ padding: 32 }} /> }}

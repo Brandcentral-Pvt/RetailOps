@@ -1,8 +1,21 @@
 const { sql, getPool, generateId } = require('../database/db');
 const asyncLocalStorage = require('../utils/asyncStorage');
 
+const VALID_SEVERITIES = new Set(['INFO', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL']);
+
+function inferSeverity(type, explicitSeverity) {
+    if (explicitSeverity) {
+        const upper = String(explicitSeverity).toUpperCase();
+        if (VALID_SEVERITIES.has(upper)) return upper;
+    }
+    const upperType = String(type || '').toUpperCase();
+    if (upperType === 'SYSTEM_ERROR' || upperType === 'CRITICAL') return 'HIGH';
+    if (upperType === 'AUTH_FAILURE' || upperType === 'DELETE' || upperType === 'TARGET_DELETE') return 'MEDIUM';
+    return 'INFO';
+}
+
 class SystemLogService {
-    async log({ type, entityType, entityId, entityTitle, user, description, metadata }) {
+    async log({ type, severity, entityType, entityId, entityTitle, user, description, metadata }) {
         try {
             const store = asyncLocalStorage.getStore();
             if (store) {
@@ -11,10 +24,12 @@ class SystemLogService {
             const pool = await getPool();
             const id = generateId();
             const userId = user?.Id || user?._id || user;
+            const resolvedSeverity = inferSeverity(type, severity);
 
             await pool.request()
                 .input('Id', sql.VarChar, id)
                 .input('Type', sql.NVarChar, type)
+                .input('Severity', sql.NVarChar, resolvedSeverity)
                 .input('EntityType', sql.NVarChar, entityType)
                 .input('EntityId', sql.VarChar, entityId)
                 .input('EntityTitle', sql.NVarChar, entityTitle)
@@ -22,8 +37,8 @@ class SystemLogService {
                 .input('Description', sql.NVarChar, description)
                 .input('Metadata', sql.NVarChar, metadata ? JSON.stringify(metadata) : null)
                 .query(`
-                    INSERT INTO SystemLogs (Id, Type, EntityType, EntityId, EntityTitle, UserId, Description, Metadata, CreatedAt)
-                    VALUES (@Id, @Type, @EntityType, @EntityId, @EntityTitle, @UserId, @Description, @Metadata, dbo.GetEnvDate())
+                    INSERT INTO SystemLogs (Id, Type, Severity, EntityType, EntityId, EntityTitle, UserId, Description, Metadata, CreatedAt)
+                    VALUES (@Id, @Type, @Severity, @EntityType, @EntityId, @EntityTitle, @UserId, @Description, @Metadata, dbo.GetEnvDate())
                 `);
 
             // Emit log event through SocketService in real-time
@@ -47,10 +62,13 @@ class SystemLogService {
 
     async getLogs(filter = {}, limit = 100) {
         try {
+            const rawLimit = Number.parseInt(limit, 10);
+            const safeLimit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 500) : 100;
             const pool = await getPool();
             const result = await pool.request()
+                .input('limit', sql.Int, safeLimit)
                 .query(`
-                    SELECT TOP ${limit} l.*, u.FirstName, u.LastName, u.Email,
+                    SELECT TOP (@limit) l.*, u.FirstName, u.LastName, u.Email,
                            s.Name as SellerName
                     FROM SystemLogs l
                     LEFT JOIN Users u ON l.UserId = u.Id

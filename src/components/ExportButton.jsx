@@ -19,6 +19,7 @@ const ExportButton = ({ data, fileName = 'export', format = 'excel', className =
         { data },
         {
           responseType: 'blob',
+          withCredentials: true,
           headers: {
             'Content-Type': 'application/json'
           }
@@ -44,6 +45,15 @@ const ExportButton = ({ data, fileName = 'export', format = 'excel', className =
       setIsLoading(false);
     }
   };
+
+  if (!data) {
+    return (
+      <div className="text-muted small">
+        <i className="bi bi-info-circle me-2"></i>
+        Exports are available directly from individual data tables (ASINs, Sales, and Complete Mapped View).
+      </div>
+    );
+  }
 
   return (
     <button
