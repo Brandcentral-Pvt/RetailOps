@@ -81,7 +81,6 @@ export const listMasterSkuCategories = ({ signal } = {}) => request('/master-sku
 export const createMasterSku = body => request('/master-skus', { method: 'POST', body });
 export const updateMasterSku = (masterSkuId, body) => request(`/master-skus/${id(masterSkuId)}`, { method: 'PUT', body });
 export const deleteMasterSku = masterSkuId => request(`/master-skus/${id(masterSkuId)}`, { method: 'DELETE' });
-export const bulkImportMasterSkus = file => request('/master-skus/bulk', { method: 'POST', form: fileForm(file) });
 export const exportMasterSkus = query => request('/master-skus/export', { query, download: true });
 
 // --------------------------------------------------------------- Vendor codes

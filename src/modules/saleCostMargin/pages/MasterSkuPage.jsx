@@ -13,30 +13,39 @@ import styles from './SaleCostMarginPages.module.css';
 const toOptions = values => values.map(value => ({ label: value, value }));
 const loadMapping = (masterSkuId, options) => getMasterSkuMapping(masterSkuId, options);
 
-const MAPPING_COLUMNS = [
+const BASE_MAPPING_COLUMNS = [
   { title: 'ASIN', dataIndex: 'asinCode', render: textOrDash },
   { title: 'Title', dataIndex: 'asinTitle', ellipsis: true, render: textOrDash },
   { title: 'Seller', dataIndex: 'sellerName', render: textOrDash },
+];
+const SALE_COST_MAPPING_COLUMNS = [
   { title: 'Channel Price', dataIndex: 'channelPrice', align: 'right', render: value => formatMoney(value) },
   { title: 'Final Sale Cost', dataIndex: 'finalSaleCost', align: 'right', render: value => formatMoney(value) },
   { title: 'Sale Margin', dataIndex: 'saleMarginPct', align: 'right', render: formatPercent },
+];
+const PO_DF_MAPPING_COLUMNS = [
   { title: 'PO Cost', dataIndex: 'poCostPrice', align: 'right', render: value => formatMoney(value) },
   { title: 'DF Cost', dataIndex: 'dfCostPrice', align: 'right', render: value => formatMoney(value) },
 ];
 
-function MappingModal({ masterSku, onClose }) {
+function MappingModal({ masterSku, canViewSaleCost, canViewPoDf, onClose }) {
   const { data, loading, error } = useRemoteData(loadMapping, masterSku?.id, { enabled: Boolean(masterSku) });
   const mappings = masterSku && data && data.masterSku?.id === masterSku.id && Array.isArray(data.mappings) ? data.mappings : [];
+  const columns = [
+    ...BASE_MAPPING_COLUMNS,
+    ...(canViewSaleCost ? SALE_COST_MAPPING_COLUMNS : []),
+    ...(canViewPoDf ? PO_DF_MAPPING_COLUMNS : []),
+  ];
   return (
     <Modal open={Boolean(masterSku)} title={`ASIN mappings — ${masterSku?.masterSku || ''}`} width={1000} footer={null} onCancel={onClose} destroyOnHidden>
       <Table
         size="small"
         rowKey="saleCostId"
         loading={loading}
-        columns={MAPPING_COLUMNS}
+        columns={columns}
         dataSource={mappings}
         pagination={false}
-        scroll={{ x: 1360 }}
+        scroll={{ x: 'max-content' }}
         locale={{ emptyText: error || 'No sale cost rows are linked to this Master SKU yet' }}
       />
     </Modal>
@@ -48,6 +57,8 @@ export function MasterSkuPage() {
   const canManage = hasPermission(PERMISSIONS.MANAGE_MASTER_SKU);
   const canExport = hasPermission(PERMISSIONS.MASTER_SKU_EXPORT);
   const canDelete = hasPermission(PERMISSIONS.MASTER_SKU_DELETE);
+  const canViewSaleCost = hasPermission(PERMISSIONS.SALE_COST_VIEW);
+  const canViewPoDf = hasPermission(PERMISSIONS.PO_DF_VIEW);
   const list = useMasterSkus();
   const facets = useMasterSkuFacets();
   const [form] = Form.useForm();
@@ -181,7 +192,12 @@ export function MasterSkuPage() {
         </Form>
       </Modal>
 
-      <MappingModal masterSku={mappingFor} onClose={() => setMappingFor(null)} />
+      <MappingModal
+        masterSku={mappingFor}
+        canViewSaleCost={canViewSaleCost}
+        canViewPoDf={canViewPoDf}
+        onClose={() => setMappingFor(null)}
+      />
     </div>
   );
 }

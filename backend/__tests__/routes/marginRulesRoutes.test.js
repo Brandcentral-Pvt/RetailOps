@@ -18,6 +18,10 @@ const mockMargins = {
 
 jest.mock('../../database/db', () => ({ sql: {}, getPool: async () => ({}), generateId: () => 'test-id' }));
 jest.mock('../../utils/logger', () => ({ error: jest.fn(), warn: jest.fn(), info: jest.fn() }));
+jest.mock('../../middleware/rateLimiter', () => ({
+  TIERS: {},
+  createLimiter: () => (_req, _res, next) => next(),
+}));
 jest.mock('../../middleware/auth', () => {
   const allowed = (user, names) => names.some(name => user.permissions.includes('*') || user.permissions.includes(name));
   return {
@@ -98,9 +102,15 @@ test('final submit and permission checks work on /margins routes', async () => {
   expect((await request(app).delete(`${api}/margins/m1`)).status).toBe(403);
 });
 
-test('bulk import accepts multipart spreadsheet upload', async () => {
+test('bulk import accepts multipart spreadsheet upload and requires margins_view + margins_import', async () => {
   mockMargins.bulkImportMarginRules.mockResolvedValue({ totalRows: 1, created: 1, updated: 0, skipped: 0, slabsSaved: 1, errors: [] });
   const csv = Buffer.from('Seller Name,Margin Stage,From Price,To Price,Metric,Value\nAcme,PURCHASE,0,500,RUPEE,50\n');
+
+  mockUser = { Id: 'u-orphan', permissions: ['margins_import'] };
+  expect((await request(app).get(`${api}/margins/template`)).status).toBe(403);
+  expect((await request(app).post(`${api}/margins/bulk`).attach('file', csv, 'margins.csv')).status).toBe(403);
+
+  mockUser = { Id: 'u-ok', permissions: ['margins_view', 'margins_import'] };
   const res = await request(app).post(`${api}/margins/bulk`).attach('file', csv, 'margins.csv');
   expect(res.status).toBe(200);
   expect(res.body).toMatchObject({ success: true, created: 1, slabsSaved: 1 });
