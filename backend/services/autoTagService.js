@@ -174,8 +174,9 @@ class AutoTagService {
                 SELECT a.Id, a.AsinCode, a.Tags, a.Brand,
                     CAST(SUM(ISNULL(g.OrderedRevenue, 0)) AS FLOAT) as TotalGms
                 FROM GmsDailyPerformance g WITH (NOLOCK)
-                INNER JOIN Asins a WITH (NOLOCK) ON g.Asin = a.AsinCode
+                INNER JOIN Asins a WITH (NOLOCK) ON g.Asin = a.AsinCode AND g.SellerId = a.SellerId
                 WHERE g.Date >= DATEADD(MONTH, -@months, CAST(dbo.GetEnvDate() AS DATE))
+                    AND LOWER(LTRIM(RTRIM(g.StoreCode))) IN ('in', 'india', 'amazon.in', 'amazon_in', 'amazon india')
                     AND a.Status = 'Active'
                     AND a.Brand IS NOT NULL AND a.Brand <> ''
                 GROUP BY a.Id, a.AsinCode, a.Tags, a.Brand
@@ -300,8 +301,9 @@ class AutoTagService {
                 SELECT a.Id, a.AsinCode, a.Tags, a.Brand,
                     CAST(SUM(ISNULL(g.OrderedRevenue, 0)) AS FLOAT) as TotalGms
                 FROM GmsDailyPerformance g WITH (NOLOCK)
-                INNER JOIN Asins a WITH (NOLOCK) ON g.Asin = a.AsinCode
+                INNER JOIN Asins a WITH (NOLOCK) ON g.Asin = a.AsinCode AND g.SellerId = a.SellerId
                 WHERE g.Date >= DATEADD(MONTH, -@months, CAST(dbo.GetEnvDate() AS DATE))
+                    AND LOWER(LTRIM(RTRIM(g.StoreCode))) IN ('in', 'india', 'amazon.in', 'amazon_in', 'amazon india')
                     AND a.Status = 'Active'
                     AND a.Tags LIKE '%Top 80% Contributor%'
                     AND a.Brand IS NOT NULL AND a.Brand <> ''

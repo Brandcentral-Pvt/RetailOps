@@ -1,5 +1,30 @@
 const { sql, getPool } = require('../database/db');
 const SchedulerService = require('../services/schedulerService');
+const { isGlobalUserRole } = require('../utils/roleUtils');
+
+const VALID_MARKETPLACES = new Set(['amazon', 'ajio']);
+
+function getUserScope(user) {
+    const roleName = user?.role?.name || user?.role?.Name || user?.role;
+    const global = isGlobalUserRole(roleName);
+    const sellerIds = new Set(
+        (user?.assignedSellers || [])
+            .map(s => String(s?._id || s?.id || s || '').trim())
+            .filter(Boolean)
+    );
+    return { global, sellerIds };
+}
+
+function parseDetailsArray(raw) {
+    if (!raw) return [];
+    if (Array.isArray(raw)) return raw;
+    try {
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [];
+    } catch {
+        return [];
+    }
+}
 
 /**
  * Scheduled Run Controller
@@ -8,6 +33,7 @@ const SchedulerService = require('../services/schedulerService');
 class ScheduledRunController {
     async getScheduledRuns(req, res) {
         try {
+            const { global, sellerIds } = getUserScope(req.user);
             const pool = await getPool();
             const result = await pool.request().query(`
                 SELECT Id, StartTime, EndTime, Status, Details, CreatedAt, UpdatedAt
@@ -18,16 +44,11 @@ class ScheduledRunController {
             const runs = result.recordset.map(run => {
                 let totalInserted = 0;
                 let totalExpected = 0;
-                if (run.Details) {
-                    try {
-                        const details = typeof run.Details === 'string' ? JSON.parse(run.Details) : run.Details;
-                        if (Array.isArray(details)) {
-                            details.forEach(d => {
-                                totalInserted += (d.count || 0);
-                                totalExpected += (d.asinsCount || 0);
-                            });
-                        }
-                    } catch (e) {}
+                const details = parseDetailsArray(run.Details);
+                for (const d of details) {
+                    if (!global && (!d.sellerId || !sellerIds.has(String(d.sellerId)))) continue;
+                    totalInserted += (d.count || 0);
+                    totalExpected += (d.asinsCount || 0);
                 }
                 const { Details, ...rest } = run;
                 return {
@@ -46,7 +67,6 @@ class ScheduledRunController {
             res.status(500).json({
                 success: false,
                 message: 'Failed to fetch scheduled runs',
-                error: err.message
             });
         }
     }
@@ -57,6 +77,7 @@ class ScheduledRunController {
     async getScheduledRunDetails(req, res) {
         const { id } = req.params;
         try {
+            const { global, sellerIds } = getUserScope(req.user);
             const pool = await getPool();
             const result = await pool.request()
                 .input('id', sql.VarChar, id)
@@ -74,22 +95,16 @@ class ScheduledRunController {
             }
 
             const run = result.recordset[0];
-
-            // Parse details if it is a JSON string
-            let parsedDetails = [];
-            if (run.Details) {
-                try {
-                    parsedDetails = JSON.parse(run.Details);
-                } catch (jsonErr) {
-                    parsedDetails = run.Details;
-                }
-            }
+            const parsedDetails = parseDetailsArray(run.Details);
+            const scopedDetails = global
+                ? parsedDetails
+                : parsedDetails.filter(d => d && d.sellerId && sellerIds.has(String(d.sellerId)));
 
             res.json({
                 success: true,
                 data: {
                     ...run,
-                    Details: parsedDetails
+                    Details: scopedDetails
                 }
             });
         } catch (err) {
@@ -97,25 +112,40 @@ class ScheduledRunController {
             res.status(500).json({
                 success: false,
                 message: 'Failed to fetch scheduled run details',
-                error: err.message
             });
         }
     }
 
     /**
-     * Manually triggers the enterprise automation pipeline
+     * Manually triggers the enterprise automation pipeline (global operators only)
      */
     async triggerScheduledRun(req, res) {
         try {
-            const marketplace = req.query.marketplace || req.body.marketplace || 'amazon';
-            console.log(`🚀 [MANUAL TRIGGER] ${marketplace.toUpperCase()} Enterprise Pipeline requested by user...`);
+            const { global } = getUserScope(req.user);
+            if (!global) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Only global administrators can trigger full marketplace pipelines',
+                });
+            }
+
+            const rawMp = req.query?.marketplace ?? req.body?.marketplace ?? 'amazon';
+            if (typeof rawMp !== 'string') {
+                return res.status(400).json({ success: false, message: 'Invalid marketplace parameter' });
+            }
+            const marketplace = rawMp.trim().toLowerCase();
+            if (!VALID_MARKETPLACES.has(marketplace)) {
+                return res.status(400).json({ success: false, message: 'Marketplace must be amazon or ajio' });
+            }
+
+            console.log(`🚀 [MANUAL TRIGGER] ${marketplace.toUpperCase()} Enterprise Pipeline requested by user ${req.user?.Id || req.userId || 'unknown'}...`);
 
             // Trigger in the background to avoid HTTP timeout
             SchedulerService.runEnterprisePipeline(marketplace).catch(err => {
                 console.error(`❌ Manual enterprise pipeline failed in background for ${marketplace}:`, err.message);
             });
 
-            res.json({
+            res.status(202).json({
                 success: true,
                 message: `${marketplace.toUpperCase()} pipeline manually triggered in background. Monitor progress below.`
             });
@@ -124,7 +154,6 @@ class ScheduledRunController {
             res.status(500).json({
                 success: false,
                 message: 'Failed to trigger enterprise pipeline',
-                error: err.message
             });
         }
     }
@@ -132,80 +161,73 @@ class ScheduledRunController {
     /**
      * Get seller-level metrics aggregated from all scheduled runs
      */
-    async getSellerMetrics(req, res)
-        {
-            try {
-                const pool = await getPool();
-                const result = await pool.request().query(`
+    async getSellerMetrics(req, res) {
+        try {
+            const { global, sellerIds } = getUserScope(req.user);
+            if (!global && sellerIds.size === 0) {
+                return res.json({ success: true, data: [] });
+            }
+            const pool = await getPool();
+            const result = await pool.request().query(`
                 SELECT Details
                 FROM ScheduledRuns
                 ORDER BY StartTime ASC
             `);
 
-                const metrics = {};
+            const metrics = {};
 
-                for (let row of result.recordset) {
-                    if (row.Details) {
-                        let details;
-                        try {
-                            details = typeof row.Details === 'string' ? JSON.parse(row.Details) : row.Details;
-                        } catch (e) {
-                            continue;
-                        }
+            for (const row of result.recordset) {
+                const details = parseDetailsArray(row.Details);
+                for (const seller of details) {
+                    if (!seller || !seller.sellerId) continue;
+                    if (!global && !sellerIds.has(String(seller.sellerId))) continue;
 
-                        if (Array.isArray(details)) {
-                            for (let seller of details) {
-                                if (!seller.sellerId) continue;
+                    if (!metrics[seller.sellerId]) {
+                        metrics[seller.sellerId] = {
+                            sellerId: seller.sellerId,
+                            name: seller.name || 'Unknown',
+                            totalRuns: 0,
+                            totalInserted: 0,
+                            totalExpected: 0,
+                            failedRuns: 0,
+                            completedRuns: 0,
+                            runningRuns: 0,
+                            lastRunDate: null,
+                            lastRunStatus: null,
+                            lastRunDuration: null
+                        };
+                    }
 
-                                if (!metrics[seller.sellerId]) {
-                                    metrics[seller.sellerId] = {
-                                        sellerId: seller.sellerId,
-                                        name: seller.name || 'Unknown',
-                                        totalRuns: 0,
-                                        totalInserted: 0,
-                                        totalExpected: 0,
-                                        failedRuns: 0,
-                                        completedRuns: 0,
-                                        runningRuns: 0,
-                                        lastRunDate: null,
-                                        lastRunStatus: null,
-                                        lastRunDuration: null
-                                    };
-                                }
+                    const sm = metrics[seller.sellerId];
+                    sm.totalRuns++;
+                    sm.totalInserted += (seller.count || 0);
+                    sm.totalExpected += (seller.asinsCount || 0);
 
-                                const sm = metrics[seller.sellerId];
-                                sm.totalRuns++;
-                                sm.totalInserted += (seller.count || 0);
-                                sm.totalExpected += (seller.asinsCount || 0);
+                    if (seller.status === 'FAILED') sm.failedRuns++;
+                    else if (seller.status === 'COMPLETED') sm.completedRuns++;
+                    else if (seller.status === 'RUNNING') sm.runningRuns++;
 
-                                if (seller.status === 'FAILED') sm.failedRuns++;
-                                else if (seller.status === 'COMPLETED') sm.completedRuns++;
-                                else if (seller.status === 'RUNNING') sm.runningRuns++;
-
-                                // Update last run since query is sorted ASC (oldest to newest)
-                                sm.lastRunDate = seller.startTime || sm.lastRunDate;
-                                sm.lastRunStatus = seller.status || sm.lastRunStatus;
-                                if (seller.startTime && seller.endTime) {
-                                    sm.lastRunDuration = new Date(seller.endTime) - new Date(seller.startTime);
-                                }
-                            }
-                        }
+                    // Update last run since query is sorted ASC (oldest to newest)
+                    sm.lastRunDate = seller.startTime || sm.lastRunDate;
+                    sm.lastRunStatus = seller.status || sm.lastRunStatus;
+                    if (seller.startTime && seller.endTime) {
+                        sm.lastRunDuration = new Date(seller.endTime) - new Date(seller.startTime);
                     }
                 }
-
-                res.json({
-                    success: true,
-                    data: Object.values(metrics)
-                });
-            } catch (err) {
-                console.error('❌ Failed to get seller metrics:', err.message);
-                res.status(500).json({
-                    success: false,
-                    message: 'Failed to fetch seller metrics',
-                    error: err.message
-                });
             }
+
+            res.json({
+                success: true,
+                data: Object.values(metrics)
+            });
+        } catch (err) {
+            console.error('❌ Failed to get seller metrics:', err.message);
+            res.status(500).json({
+                success: false,
+                message: 'Failed to fetch seller metrics',
+            });
         }
+    }
 
     /**
      * Get detailed task logs for a specific seller from historical runs
@@ -213,6 +235,11 @@ class ScheduledRunController {
     async getSellerLogs(req, res) {
         const { sellerId } = req.params;
         try {
+            const { global, sellerIds } = getUserScope(req.user);
+            if (!global && !sellerIds.has(String(sellerId))) {
+                return res.status(403).json({ success: false, message: 'Seller access denied' });
+            }
+
             const pool = await getPool();
             const result = await pool.request().query(`
                 SELECT Id AS runId, Details, CreatedAt
@@ -222,30 +249,20 @@ class ScheduledRunController {
             
             const logs = [];
             
-            for (let row of result.recordset) {
-                if (row.Details) {
-                    let details;
-                    try {
-                        details = typeof row.Details === 'string' ? JSON.parse(row.Details) : row.Details;
-                    } catch (e) {
-                        continue;
-                    }
-                    
-                    if (Array.isArray(details)) {
-                        const sellerData = details.find(d => d.sellerId === sellerId);
-                        if (sellerData) {
-                            logs.push({
-                                runId: row.runId,
-                                createdAt: row.CreatedAt,
-                                startTime: sellerData.startTime,
-                                endTime: sellerData.endTime,
-                                status: sellerData.status,
-                                asinsCount: sellerData.asinsCount,
-                                count: sellerData.count,
-                                error: sellerData.error
-                            });
-                        }
-                    }
+            for (const row of result.recordset) {
+                const details = parseDetailsArray(row.Details);
+                const sellerData = details.find(d => d && d.sellerId === sellerId);
+                if (sellerData) {
+                    logs.push({
+                        runId: row.runId,
+                        createdAt: row.CreatedAt,
+                        startTime: sellerData.startTime,
+                        endTime: sellerData.endTime,
+                        status: sellerData.status,
+                        asinsCount: sellerData.asinsCount,
+                        count: sellerData.count,
+                        error: sellerData.error
+                    });
                 }
             }
             
@@ -261,7 +278,6 @@ class ScheduledRunController {
             res.status(500).json({
                 success: false,
                 message: 'Failed to fetch seller logs',
-                error: err.message
             });
         }
     }

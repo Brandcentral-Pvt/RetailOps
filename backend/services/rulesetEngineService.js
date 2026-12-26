@@ -358,14 +358,17 @@ async function applyAction(entity, action, type, sellerId, userId, matchedRule =
     case 'add_tag': {
       try {
         const tagValue = action.value || '';
-        if (tagValue && entity.asinCode) {
+        const targetSellerId = entity.sellerId || entity.SellerId || null;
+        if (tagValue && entity.asinCode && targetSellerId) {
           let currentTags = [];
           try {
             const tagResult = await pool.request()
               .input('asin', sql.NVarChar, entity.asinCode)
-              .query('SELECT Tags FROM Asins WHERE AsinCode = @asin');
+              .input('sellerId', sql.VarChar, targetSellerId)
+              .query('SELECT Tags FROM Asins WHERE AsinCode = @asin AND SellerId = @sellerId');
             if (tagResult.recordset.length > 0) {
-              currentTags = JSON.parse(tagResult.recordset[0].Tags || '[]');
+              const parsed = JSON.parse(tagResult.recordset[0].Tags || '[]');
+              currentTags = Array.isArray(parsed) ? parsed : [];
             }
           } catch (e) {}
 
@@ -373,12 +376,13 @@ async function applyAction(entity, action, type, sellerId, userId, matchedRule =
             currentTags.push(tagValue);
             await pool.request()
               .input('asin', sql.NVarChar, entity.asinCode)
+              .input('sellerId', sql.VarChar, targetSellerId)
               .input('tags', sql.NVarChar, JSON.stringify(currentTags))
-              .query('UPDATE Asins SET Tags = @tags WHERE AsinCode = @asin');
+              .query('UPDATE Asins SET Tags = @tags WHERE AsinCode = @asin AND SellerId = @sellerId');
           }
           results.push({ action: 'add_tag', status: 'success', tag: tagValue });
         } else {
-          results.push({ action: 'add_tag', status: 'skipped', reason: 'No tag value or ASIN' });
+          results.push({ action: 'add_tag', status: 'skipped', reason: 'No tag value, ASIN, or sellerId' });
         }
       } catch (err) {
         results.push({ action: 'add_tag', status: 'failed', error: err.message });
@@ -389,22 +393,26 @@ async function applyAction(entity, action, type, sellerId, userId, matchedRule =
     case 'remove_tag': {
       try {
         const tagValue = action.value || '';
-        if (tagValue && entity.asinCode) {
+        const targetSellerId = entity.sellerId || entity.SellerId || null;
+        if (tagValue && entity.asinCode && targetSellerId) {
           let currentTags = [];
           try {
             const tagResult = await pool.request()
               .input('asin', sql.NVarChar, entity.asinCode)
-              .query('SELECT Tags FROM Asins WHERE AsinCode = @asin');
+              .input('sellerId', sql.VarChar, targetSellerId)
+              .query('SELECT Tags FROM Asins WHERE AsinCode = @asin AND SellerId = @sellerId');
             if (tagResult.recordset.length > 0) {
-              currentTags = JSON.parse(tagResult.recordset[0].Tags || '[]');
+              const parsed = JSON.parse(tagResult.recordset[0].Tags || '[]');
+              currentTags = Array.isArray(parsed) ? parsed : [];
             }
           } catch (e) {}
 
           const newTags = currentTags.filter(t => t !== tagValue);
           await pool.request()
             .input('asin', sql.NVarChar, entity.asinCode)
+            .input('sellerId', sql.VarChar, targetSellerId)
             .input('tags', sql.NVarChar, JSON.stringify(newTags))
-            .query('UPDATE Asins SET Tags = @tags WHERE AsinCode = @asin');
+            .query('UPDATE Asins SET Tags = @tags WHERE AsinCode = @asin AND SellerId = @sellerId');
           results.push({ action: 'remove_tag', status: 'success', tag: tagValue });
         }
       } catch (err) {
@@ -415,14 +423,17 @@ async function applyAction(entity, action, type, sellerId, userId, matchedRule =
 
     case 'flag_review': {
       try {
-        if (entity.asinCode) {
+        const targetSellerId = entity.sellerId || entity.SellerId || null;
+        if (entity.asinCode && targetSellerId) {
           let currentTags = [];
           try {
             const tagResult = await pool.request()
               .input('asin', sql.NVarChar, entity.asinCode)
-              .query('SELECT Tags FROM Asins WHERE AsinCode = @asin');
+              .input('sellerId', sql.VarChar, targetSellerId)
+              .query('SELECT Tags FROM Asins WHERE AsinCode = @asin AND SellerId = @sellerId');
             if (tagResult.recordset.length > 0) {
-              currentTags = JSON.parse(tagResult.recordset[0].Tags || '[]');
+              const parsed = JSON.parse(tagResult.recordset[0].Tags || '[]');
+              currentTags = Array.isArray(parsed) ? parsed : [];
             }
           } catch (e) {}
 
@@ -430,8 +441,9 @@ async function applyAction(entity, action, type, sellerId, userId, matchedRule =
             currentTags.push('Needs Review');
             await pool.request()
               .input('asin', sql.NVarChar, entity.asinCode)
+              .input('sellerId', sql.VarChar, targetSellerId)
               .input('tags', sql.NVarChar, JSON.stringify(currentTags))
-              .query('UPDATE Asins SET Tags = @tags WHERE AsinCode = @asin');
+              .query('UPDATE Asins SET Tags = @tags WHERE AsinCode = @asin AND SellerId = @sellerId');
           }
           results.push({ action: 'flag_review', status: 'success' });
         }
