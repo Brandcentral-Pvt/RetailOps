@@ -66,11 +66,14 @@ const ScraperDashboardPage = () => {
   useEffect(() => {
     loadAll();
     pollingInterval.current = setInterval(() => {
-      loadAll(false);
+      if (!document.hidden) loadAll(false);
     }, 15000);
+    const onVisibility = () => { if (!document.hidden) loadAll(false); };
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       readVersion.current++;
       if (pollingInterval.current) clearInterval(pollingInterval.current);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [loadAll]);
 
@@ -342,7 +345,7 @@ const ScraperDashboardPage = () => {
                     <td>
                       <div className="d-flex align-items-center">
                         <div className="bg-primary text-white rounded-3 d-flex align-items-center justify-content-center me-3" style={{ width: '38px', height: '38px', fontSize: '1rem', fontWeight: '700' }}>
-                          {seller.sellerName.substring(0, 2).toUpperCase()}
+                          {(seller.sellerName || seller.sellerId || '?').substring(0, 2).toUpperCase()}
                         </div>
                         <div>
                           <div className="fw-bold text-dark" style={{ fontSize: '0.9rem' }}>{seller.sellerName}</div>

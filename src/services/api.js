@@ -226,67 +226,55 @@ export const marketSyncApi = {
   getStatus: async () => {
     const res = await fetch(`${API_BASE}/market-sync/status`, {
       headers: { ...getAuthHeader() },
+      credentials: 'include',
     });
-    if (!res.ok) throw new Error('Failed to fetch sync status');
-    return res.json();
+    return handleResponse(res, 'Failed to fetch sync status');
   },
 
   syncAsin: async (id) => {
-    const res = await fetch(`${API_BASE}/market-sync/sync/${id}`, {
+    const res = await fetch(`${API_BASE}/market-sync/sync/${encodeURIComponent(id)}`, {
       method: 'POST',
       headers: { ...getAuthHeader() },
+      credentials: 'include',
     });
-    if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error || 'Failed to trigger ASIN sync');
-    }
-    return res.json();
+    return handleResponse(res, 'Failed to trigger ASIN sync');
   },
 
   syncSellerAsins: async (sellerId, fullSync = false) => {
     const query = fullSync ? '?fullSync=true' : '';
-    const res = await fetch(`${API_BASE}/market-sync/sync-all/${sellerId}${query}`, {
+    const res = await fetch(`${API_BASE}/market-sync/sync-all/${encodeURIComponent(sellerId)}${query}`, {
       method: 'POST',
       headers: { ...getAuthHeader() },
+      credentials: 'include',
     });
-    if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error || 'Failed to trigger batch sync');
-    }
-    return res.json();
+    return handleResponse(res, 'Failed to trigger batch sync');
   },
 
   syncAll: async () => {
     const res = await fetch(`${API_BASE}/market-sync/sync-all`, {
       method: 'POST',
       headers: { ...getAuthHeader() },
+      credentials: 'include',
     });
-    if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error || 'Failed to trigger global sync');
-    }
-    return res.json();
+    return handleResponse(res, 'Failed to trigger global sync');
   },
 
   getSyncTasks: async () => {
     const res = await fetch(`${API_BASE}/market-sync/tasks`, {
       headers: { ...getAuthHeader() },
+      credentials: 'include',
     });
-    if (!res.ok) throw new Error('Failed to fetch global sync tasks');
-    return res.json();
+    return handleResponse(res, 'Failed to fetch global sync tasks');
   },
 
   bulkInjectJson: async (sellerId, data) => {
     const res = await fetch(`${API_BASE}/market-sync/bulk-inject-json`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+      credentials: 'include',
       body: JSON.stringify({ sellerId, data }),
     });
-    if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error || 'Failed to manually inject JSON data');
-    }
-    return res.json();
+    return handleResponse(res, 'Failed to manually inject JSON data');
   },
 
   triggerLiveSync: async (sellerId, { signal, retryRunId } = {}) => {
@@ -312,6 +300,7 @@ export const marketSyncApi = {
     const res = await fetch(`${API_BASE}/market-sync/sync-all-live`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+      credentials: 'include',
       body: JSON.stringify(options),
     });
     return handleResponse(res, 'Failed to trigger global live sync');
@@ -322,6 +311,7 @@ export const marketSyncApi = {
     const res = await fetch(`${API_BASE}/market-sync/sync-asins-live`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+      credentials: 'include',
       body: JSON.stringify({ asinIds }),
     });
     return handleResponse(res, 'Failed to trigger live sync');
@@ -342,6 +332,7 @@ export const marketSyncApi = {
     const res = await fetch(`${API_BASE}/market-sync/sync-all-live/abort`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+      credentials: 'include',
       body: JSON.stringify({ reason }),
     });
     return handleResponse(res, 'Failed to abort global live sync');
@@ -354,33 +345,33 @@ export const scheduledRunsApi = {
   getAll: async () => {
     const res = await fetch(`${API_BASE}/scheduled-runs`, {
       headers: { ...getAuthHeader() },
+      credentials: 'include',
     });
-    if (!res.ok) throw new Error('Failed to fetch scheduled runs');
-    return res.json();
+    return handleResponse(res, 'Failed to fetch scheduled runs');
   },
 
   getSellerMetrics: async () => {
     const res = await fetch(`${API_BASE}/scheduled-runs/seller-metrics`, {
       headers: { ...getAuthHeader() },
+      credentials: 'include',
     });
-    if (!res.ok) throw new Error('Failed to fetch scheduled run seller metrics');
-    return res.json();
+    return handleResponse(res, 'Failed to fetch scheduled run seller metrics');
   },
 
   getSellerLogs: async (sellerId) => {
-    const res = await fetch(`${API_BASE}/scheduled-runs/seller-logs/${sellerId}`, {
+    const res = await fetch(`${API_BASE}/scheduled-runs/seller-logs/${encodeURIComponent(sellerId)}`, {
       headers: { ...getAuthHeader() },
+      credentials: 'include',
     });
-    if (!res.ok) throw new Error('Failed to fetch seller logs');
-    return res.json();
+    return handleResponse(res, 'Failed to fetch seller logs');
   },
 
   getDetails: async (id) => {
-    const res = await fetch(`${API_BASE}/scheduled-runs/${id}`, {
+    const res = await fetch(`${API_BASE}/scheduled-runs/${encodeURIComponent(id)}`, {
       headers: { ...getAuthHeader() },
+      credentials: 'include',
     });
-    if (!res.ok) throw new Error('Failed to fetch scheduled run details');
-    return res.json();
+    return handleResponse(res, 'Failed to fetch scheduled run details');
   },
 
   trigger: async (marketplace) => {
@@ -390,9 +381,9 @@ export const scheduledRunsApi = {
     const res = await fetch(url, {
       method: 'POST',
       headers: { ...getAuthHeader() },
+      credentials: 'include',
     });
-    if (!res.ok) throw new Error('Failed to trigger scheduled run');
-    return res.json();
+    return handleResponse(res, 'Failed to trigger scheduled run');
   },
 };
 
@@ -1277,9 +1268,10 @@ export const settingsApi = {
   getScheduleConfig: async () => {
     const res = await fetch(`${API_BASE}/settings/schedule-config`, {
       headers: { ...getAuthHeader() },
+      credentials: 'include',
+      cache: 'no-store',
     });
-    if (!res.ok) throw new Error('Failed to fetch schedule config');
-    return res.json();
+    return handleResponse(res, 'Failed to fetch schedule config');
   },
 };
 
@@ -2051,80 +2043,65 @@ export const scraperApi = {
   getHealth: async () => {
     const res = await fetch(`${API_BASE}/scraper/health`, {
       headers: { ...getAuthHeader() },
+      credentials: 'include',
     });
-    if (!res.ok) throw new Error('Scraper health check failed');
-    return res.json();
+    return handleResponse(res, 'Scraper health check failed');
   },
 
   testScrape: async (asin) => {
     const res = await fetch(`${API_BASE}/scraper/test`, {
       method: 'POST',
       headers: { ...getAuthHeader(), 'Content-Type': 'application/json' },
+      credentials: 'include',
       body: JSON.stringify({ asin }),
     });
-    if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error || 'Test scrape failed');
-    }
-    return res.json();
+    return handleResponse(res, 'Test scrape failed');
   },
 
   startScrape: async ({ sellerId, asinIds = [], onlyMissing = false }) => {
     const res = await fetch(`${API_BASE}/scraper/scrape/start`, {
       method: 'POST',
       headers: { ...getAuthHeader(), 'Content-Type': 'application/json' },
+      credentials: 'include',
       body: JSON.stringify({ sellerId, asinIds, onlyMissing }),
     });
-    if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error || 'Failed to start scrape job');
-    }
-    return res.json();
+    return handleResponse(res, 'Failed to start scrape job');
   },
 
   startBulkScrape: async (asinIds = []) => {
     const res = await fetch(`${API_BASE}/scraper/scrape/start-bulk`, {
       method: 'POST',
       headers: { ...getAuthHeader(), 'Content-Type': 'application/json' },
+      credentials: 'include',
       body: JSON.stringify({ asinIds }),
     });
-    if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error || 'Failed to start bulk scrape');
-    }
-    return res.json();
+    return handleResponse(res, 'Failed to start bulk scrape');
   },
 
   getJobStatus: async (jobId) => {
-    const res = await fetch(`${API_BASE}/scraper/scrape/status/${jobId}`, {
+    const res = await fetch(`${API_BASE}/scraper/scrape/status/${encodeURIComponent(jobId)}`, {
       headers: { ...getAuthHeader() },
+      credentials: 'include',
     });
-    if (!res.ok) throw new Error('Failed to fetch job status');
-    return res.json();
+    return handleResponse(res, 'Failed to fetch job status');
   },
 
   cancelJob: async (jobId) => {
-    const res = await fetch(`${API_BASE}/scraper/scrape/cancel/${jobId}`, {
+    const res = await fetch(`${API_BASE}/scraper/scrape/cancel/${encodeURIComponent(jobId)}`, {
       method: 'POST',
       headers: { ...getAuthHeader() },
+      credentials: 'include',
     });
-    if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error || 'Failed to cancel job');
-    }
-    return res.json();
+    return handleResponse(res, 'Failed to cancel job');
   },
 
   retryJob: async (jobId) => {
-    const res = await fetch(`${API_BASE}/scraper/scrape/retry/${jobId}`, {
+    const res = await fetch(`${API_BASE}/scraper/scrape/retry/${encodeURIComponent(jobId)}`, {
       method: 'POST',
       headers: { ...getAuthHeader() },
+      credentials: 'include',
     });
-    if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error || 'Failed to retry job');
-    }
-    return res.json();
+    return handleResponse(res, 'Failed to retry job');
   },
 
   getJobs: async ({ limit = 20, status } = {}) => {
@@ -2133,61 +2110,58 @@ export const scraperApi = {
     if (status) params.set('status', status);
     const res = await fetch(`${API_BASE}/scraper/jobs?${params.toString()}`, {
       headers: { ...getAuthHeader() },
+      credentials: 'include',
     });
-    if (!res.ok) throw new Error('Failed to fetch jobs');
-    return res.json();
+    return handleResponse(res, 'Failed to fetch jobs');
   },
 
   getJobDetails: async (jobId) => {
-    const res = await fetch(`${API_BASE}/scraper/jobs/${jobId}/details`, {
+    const res = await fetch(`${API_BASE}/scraper/jobs/${encodeURIComponent(jobId)}/details`, {
       headers: { ...getAuthHeader() },
+      credentials: 'include',
     });
-    if (!res.ok) throw new Error('Failed to fetch job details');
-    return res.json();
+    return handleResponse(res, 'Failed to fetch job details');
   },
 
   getStats: async () => {
     const res = await fetch(`${API_BASE}/scraper/stats`, {
       headers: { ...getAuthHeader() },
+      credentials: 'include',
     });
-    if (!res.ok) throw new Error('Failed to fetch scraper stats');
-    return res.json();
+    return handleResponse(res, 'Failed to fetch scraper stats');
   },
 
   getSellersSummary: async () => {
     const res = await fetch(`${API_BASE}/scraper/sellers/summary`, {
       headers: { ...getAuthHeader() },
+      credentials: 'include',
     });
-    if (!res.ok) throw new Error('Failed to fetch sellers summary');
-    return res.json();
+    return handleResponse(res, 'Failed to fetch sellers summary');
   },
 
   syncSeller: async (sellerId, { asinIds = [], onlyMissing = false } = {}) => {
-    const res = await fetch(`${API_BASE}/scraper/sync-seller/${sellerId}`, {
+    const res = await fetch(`${API_BASE}/scraper/sync-seller/${encodeURIComponent(sellerId)}`, {
       method: 'POST',
       headers: { ...getAuthHeader(), 'Content-Type': 'application/json' },
+      credentials: 'include',
       body: JSON.stringify({ asinIds, onlyMissing }),
     });
-    if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error || 'Failed to start seller sync');
-    }
-    return res.json();
+    return handleResponse(res, 'Failed to start seller sync');
   },
 
   getSyncStatus: async (sellerId) => {
-      const res = await fetch(`${API_BASE}/scraper/sync-status/${sellerId}`, {
-        headers: { ...getAuthHeader() },
-      });
-      if (!res.ok) throw new Error('Failed to fetch sync status');
-      return res.json();
-    },
+    const res = await fetch(`${API_BASE}/scraper/sync-status/${encodeURIComponent(sellerId)}`, {
+      headers: { ...getAuthHeader() },
+      credentials: 'include',
+    });
+    return handleResponse(res, 'Failed to fetch sync status');
+  },
 
-    getAdaptiveConcurrency: async () => {
-      const res = await fetch(`${API_BASE}/scraper/adaptive-concurrency`, {
-        headers: { ...getAuthHeader() },
-      });
-      if (!res.ok) throw new Error('Failed to fetch adaptive concurrency stats');
-      return res.json();
-    },
-  };
+  getAdaptiveConcurrency: async () => {
+    const res = await fetch(`${API_BASE}/scraper/adaptive-concurrency`, {
+      headers: { ...getAuthHeader() },
+      credentials: 'include',
+    });
+    return handleResponse(res, 'Failed to fetch adaptive concurrency stats');
+  },
+};
