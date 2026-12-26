@@ -16,6 +16,18 @@ const { ScraperTracker } = require('./syncTracker');
  * Scheduler Service
  * Manages background jobs for the dashboard.
  */
+function buildDailyCronExpr(timeStr, fallback) {
+    if (typeof timeStr === 'string' && /^\d{1,2}:\d{2}$/.test(timeStr.trim())) {
+        const [hStr, mStr] = timeStr.trim().split(':');
+        const hour = Number.parseInt(hStr, 10);
+        const minute = Number.parseInt(mStr, 10);
+        if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
+            return `${minute} ${hour} * * *`;
+        }
+    }
+    return fallback;
+}
+
 class SchedulerService {
     constructor() {
         this.jobs = {};
@@ -140,37 +152,37 @@ class SchedulerService {
 
         // 1. Amazon Enterprise Pipeline
         if (amazonEnabled) {
-            let amazonCronExpr = '0 0 * * *';
-            if (scheduleTime && scheduleTime.includes(':')) {
-                const [hour, minute] = scheduleTime.split(':');
-                amazonCronExpr = `${parseInt(minute, 10)} ${parseInt(hour, 10)} * * *`;
-            }
+            const amazonCronExpr = buildDailyCronExpr(scheduleTime, '0 0 * * *');
 
             this.jobs.enterprisePipeline = cron.schedule(amazonCronExpr, async () => {
-                logger.info(`Cron triggering Amazon pipeline`);
-                await queueService.add(QUEUES.PIPELINE_RUN, { marketplace: 'amazon', options: {} }, {
-                    jobId: 'scheduled-amazon-' + Math.floor(Date.now() / 60000),
-                });
+                try {
+                    logger.info(`Cron triggering Amazon pipeline`);
+                    await queueService.add(QUEUES.PIPELINE_RUN, { marketplace: 'amazon', options: {} }, {
+                        jobId: 'scheduled-amazon-' + Math.floor(Date.now() / 60000),
+                    });
+                } catch (err) {
+                    logger.error('Failed to enqueue scheduled Amazon pipeline:', err.message);
+                }
             }, cronOptions);
-            logger.info(`Amazon Enterprise Pipeline scheduled at ${scheduleTime} in ${automationTimezone}`);
+            logger.info(`Amazon Enterprise Pipeline scheduled at ${scheduleTime} (${amazonCronExpr}) in ${automationTimezone}`);
         } else {
             logger.info('Amazon Automation is DISABLED');
         }
 
         if (ajioEnabled) {
-            let ajioCronExpr = '0 0 * * *';
-            if (ajioScheduleTime && ajioScheduleTime.includes(':')) {
-                const [hour, minute] = ajioScheduleTime.split(':');
-                ajioCronExpr = `${parseInt(minute, 10)} ${parseInt(hour, 10)} * * *`;
-            }
+            const ajioCronExpr = buildDailyCronExpr(ajioScheduleTime, '0 0 * * *');
 
             this.jobs.enterpriseAjioPipeline = cron.schedule(ajioCronExpr, async () => {
-                logger.info(`Cron triggering Ajio pipeline`);
-                await queueService.add(QUEUES.PIPELINE_RUN, { marketplace: 'ajio', options: {} }, {
-                    jobId: 'scheduled-ajio-' + Math.floor(Date.now() / 60000),
-                });
+                try {
+                    logger.info(`Cron triggering Ajio pipeline`);
+                    await queueService.add(QUEUES.PIPELINE_RUN, { marketplace: 'ajio', options: {} }, {
+                        jobId: 'scheduled-ajio-' + Math.floor(Date.now() / 60000),
+                    });
+                } catch (err) {
+                    logger.error('Failed to enqueue scheduled Ajio pipeline:', err.message);
+                }
             }, cronOptions);
-            logger.info(`Ajio Enterprise Pipeline scheduled at ${ajioScheduleTime} in ${automationTimezone}`);
+            logger.info(`Ajio Enterprise Pipeline scheduled at ${ajioScheduleTime} (${ajioCronExpr}) in ${automationTimezone}`);
         } else {
             logger.info('Ajio Automation is DISABLED');
         }
@@ -178,19 +190,19 @@ class SchedulerService {
         logger.info(`Live Sync schedule: ${liveSyncTime} (enabled: ${liveSyncEnabled}, concurrency: ${liveSyncConcurrency})`);
         
         if (liveSyncEnabled) {
-            let liveSyncCronExpr = '0 6 * * *';
-            if (liveSyncTime && liveSyncTime.includes(':')) {
-                const [hour, minute] = liveSyncTime.split(':');
-                liveSyncCronExpr = `${parseInt(minute, 10)} ${parseInt(hour, 10)} * * *`;
-            }
+            const liveSyncCronExpr = buildDailyCronExpr(liveSyncTime, '0 6 * * *');
             
             this.jobs.liveDataSync = cron.schedule(liveSyncCronExpr, async () => {
-                await this._runExclusive('cron:liveDataSync', 30 * 60 * 1000, async () => {
-                    logger.info('Cron triggering Live Data Sync');
-                    await queueService.add(QUEUES.MARKET_SYNC, { type: 'live', sellerId: '*', options: { concurrency: 1, maxRetries: 2 } });
-                });
+                try {
+                    await this._runExclusive('cron:liveDataSync', 30 * 60 * 1000, async () => {
+                        logger.info('Cron triggering Live Data Sync');
+                        await queueService.add(QUEUES.MARKET_SYNC, { type: 'live', sellerId: '*', options: { concurrency: 1, maxRetries: 2 } });
+                    });
+                } catch (err) {
+                    logger.error('Failed to enqueue scheduled Live Data Sync:', err.message);
+                }
             }, cronOptions);
-            logger.info(`Live Data Sync scheduled at ${liveSyncTime} in ${automationTimezone}`);
+            logger.info(`Live Data Sync scheduled at ${liveSyncTime} (${liveSyncCronExpr}) in ${automationTimezone}`);
         } else {
             logger.info('🛑 [Scheduler] Live Data Sync is DISABLED.');
         }
@@ -202,11 +214,7 @@ class SchedulerService {
         logger.info(`Scraper Sync schedule: ${scraperTime} (enabled: ${scraperEnabled})`);
         
         if (scraperEnabled && !(amazonEnabled && scraperTime === scheduleTime)) {
-            let scraperCronExpr = '5 0 * * *';
-            if (scraperTime && scraperTime.includes(':')) {
-                const [hour, minute] = scraperTime.split(':');
-                scraperCronExpr = `${parseInt(minute, 10)} ${parseInt(hour, 10)} * * *`;
-            }
+            const scraperCronExpr = buildDailyCronExpr(scraperTime, '5 0 * * *');
             
             this.jobs.playwrightScraperSync = cron.schedule(scraperCronExpr, async () => {
                 await this._withScrapeLock('amazon', async () => {
@@ -544,7 +552,7 @@ class SchedulerService {
         for (const marketplace of ['amazon', 'ajio']) {
             const runs = recordset.filter(r => market(r.marketplace) === market(marketplace));
             if (!runs.length) continue;
-            this._withScrapeLock(marketplace, async () => {
+            await this._withScrapeLock(marketplace, async () => {
                 for (const run of runs) await this._executeEnterpriseRun(marketplace, run.Id);
             }).catch(error => logger.error('Interrupted ' + marketplace + ' run could not resume:', error.message));
         }
@@ -685,8 +693,12 @@ class SchedulerService {
             const run = (await pool.request().input('id', sql.VarChar, runId)
                 .query("SELECT Details FROM dbo.ScheduledRuns WHERE Id=@id AND Status='RUNNING';")).recordset[0];
             if (!run) return { skipped: true, reason: 'run_finished' };
-            details = JSON.parse(run.Details);
-            if (!Array.isArray(details)) throw new Error('Invalid scheduled run seller history.');
+            try {
+                details = run.Details ? JSON.parse(run.Details) : [];
+            } catch {
+                details = [];
+            }
+            if (!Array.isArray(details)) details = [];
         }
         const sellers = (await pool.request().input('market', sql.VarChar, market(marketplace)).query(`
             SELECT s.Id,s.Name FROM dbo.Sellers s WHERE s.IsActive=1 AND ${marketplaceSql('s')}=@market

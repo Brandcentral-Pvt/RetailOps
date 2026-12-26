@@ -99,14 +99,17 @@ exports.updateSettings = async (req, res) => {
             'LIVE_SYNC_CONCURRENCY',
         ]);
         if (Object.keys(settings).some(k => SCHEDULE_KEYS.has(k))) {
-            try {
-                const SchedulerService = require('../services/schedulerService');
-                // Use a non-blocking background invocation so response returns immediately
-                SchedulerService.reschedule().catch(err => {
-                    console.error('❌ Error during background dynamic rescheduling:', err.message);
-                });
-            } catch (schedErr) {
-                console.error('❌ Scheduler reschedule import failed:', schedErr.message);
+            const isPrimaryWorker = process.env.NODE_APP_INSTANCE === undefined || process.env.NODE_APP_INSTANCE === '0';
+            if (isPrimaryWorker) {
+                try {
+                    const SchedulerService = require('../services/schedulerService');
+                    // Use a non-blocking background invocation so response returns immediately
+                    SchedulerService.reschedule().catch(err => {
+                        console.error('❌ Error during background dynamic rescheduling:', err.message);
+                    });
+                } catch (schedErr) {
+                    console.error('❌ Scheduler reschedule import failed:', schedErr.message);
+                }
             }
         }
 

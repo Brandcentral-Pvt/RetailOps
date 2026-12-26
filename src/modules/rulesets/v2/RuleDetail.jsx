@@ -5,6 +5,7 @@ import { allowedCommands, statusLabel } from './ruleDetailModel.mjs';
 import RuleVersionSummary from './RuleVersionSummary';
 import { RulePreviewResults } from './RuleEditor';
 import { revalidateWhenVisible } from './revalidateWhenVisible.mjs';
+import { createRequestId } from './requestId.mjs';
 
 const actions = {
   publish: { label: 'Publish version', confirm: 'Confirm publish' },
@@ -135,7 +136,7 @@ export default function RuleDetail({ rule, schema, canManage, api, onEdit, onCha
 
   function prepare(kind, retryBody) {
     if (!canManage || busy || pending) return;
-    const body = retryBody || { requestId: crypto.randomUUID(), expectedRevision: rule.revision,
+    const body = retryBody || { requestId: createRequestId(), expectedRevision: rule.revision,
       ...(kind === 'run' ? { expectedVersion: rule.publishedVersion } : {}) };
     setPending({ kind, body, description: commandDescription(kind, rule) });
     setUncertain(false);

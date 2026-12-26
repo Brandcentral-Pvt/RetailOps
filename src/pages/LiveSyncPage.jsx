@@ -1,5 +1,5 @@
 import { Spinner } from "@/components/Spinner";
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Card, Row, Col, Table, Tag, Typography, Space, Button, Progress, Empty, Tooltip, Tabs, Input, Checkbox, Select, message, Statistic, Badge } from 'antd';
 import {
   ReloadOutlined, DownloadOutlined, SearchOutlined, ThunderboltOutlined,
@@ -16,11 +16,6 @@ dayjs.extend(relativeTime);
 const { Text, Title } = Typography;
 const API_BASE = import.meta.env?.VITE_API_URL || '/api';
 
-const authHeaders = (extra) => {
-  const token = localStorage.getItem('authToken');
-  return token ? { Authorization: `Bearer ${token}`, ...extra } : { ...extra };
-};
-
 export default function LiveSyncPage() {
   // ── Sync Status State ──
   const [sellers, setSellers] = useState([]);
@@ -28,6 +23,22 @@ export default function LiveSyncPage() {
   const [lastRefresh, setLastRefresh] = useState(null);
   const [syncRunning, setSyncRunning] = useState(false);
   const [syncProgress, setSyncProgress] = useState(null);
+  const [activeRunId, setActiveRunId] = useState(null);
+  const pollIntervalRef = useRef(null);
+  const pollTimeoutRef = useRef(null);
+
+  const clearPollTimers = useCallback(() => {
+    if (pollIntervalRef.current) {
+      clearInterval(pollIntervalRef.current);
+      pollIntervalRef.current = null;
+    }
+    if (pollTimeoutRef.current) {
+      clearTimeout(pollTimeoutRef.current);
+      pollTimeoutRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearPollTimers, [clearPollTimers]);
 
   // ── Inspector State ──
   const [metrics, setMetrics] = useState([]);
@@ -44,16 +55,16 @@ export default function LiveSyncPage() {
   const loadSellers = useCallback(async () => {
     setLoadingSellers(true);
     try {
-      const res = await fetch(`${API_BASE}/live-sync-tracker/sellers`, { headers: authHeaders() }).then(r => r.json());
+      const res = await fetch(`${API_BASE}/live-sync-tracker/sellers`, { credentials: 'include' }).then(r => r.json());
       if (res.success) setSellers(res.data || []);
       setLastRefresh(new Date());
-    } catch { console.error; }
+    } catch (err) { console.error('Failed to load sellers:', err); }
     finally { setLoadingSellers(false); }
   }, []);
 
   const loadMetrics = useCallback(async () => {
     try {
-      const res = await fetch(`${API_BASE}/live-data/metrics`, { headers: authHeaders() }).then(r => r.json());
+      const res = await fetch(`${API_BASE}/live-data/metrics`, { credentials: 'include' }).then(r => r.json());
       if (res.success) { setMetrics(res.data); setSelectedMetrics(res.data.map(m => m.key)); }
     } catch { /* metrics endpoint may not exist */ }
   }, []);
@@ -70,46 +81,34 @@ export default function LiveSyncPage() {
   }, [sellers]);
 
   // ── Sync All ──
-  const handleSyncAll = async () => {
-    if (syncRunning) return;
-    setSyncRunning(true);
-    setSyncProgress({ status: 'STARTING', sellers: 0, asins: 0 });
-    try {
-      const res = await fetch(`${API_BASE}/market-sync/sync-all-live`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() },
-      }).then(r => r.json());
-      if (res.success) {
-        message.success('Global sync started! Progress updates will appear below.');
-        pollSyncStatus(res.runId);
-      } else {
-        message.error(res.error || 'Failed to start sync');
-        setSyncRunning(false);
-      }
-    } catch { message.error('Failed to start sync'); setSyncRunning(false); }
-  };
-
-  const pollSyncStatus = useCallback(async (runId) => {
-    const poll = setInterval(async () => {
+  const pollSyncStatus = useCallback((runId) => {
+    const safeRunId = typeof runId === 'string' && runId ? runId : null;
+    clearPollTimers();
+    const checkOnce = async () => {
       try {
-        const url = runId
-          ? `${API_BASE}/market-sync/sync-all-live/status?runId=${runId}`
+        const url = safeRunId
+          ? `${API_BASE}/market-sync/sync-all-live/status?runId=${encodeURIComponent(safeRunId)}`
           : `${API_BASE}/market-sync/sync-all-live/status`;
-        const res = await fetch(url, { headers: authHeaders() }).then(r => r.json());
+        const res = await fetch(url, { credentials: 'include' }).then(r => r.json());
         if (res.success) {
           setSyncProgress({
             status: res.isRunning ? 'RUNNING' : (res.summary?.aborted ? 'ABORTED' : 'COMPLETE'),
-            activeSyncs: res.activeSyncs || 0,
+            activeSyncs: res.activeSyncs || res.runningSellers || 0,
             syncs: res.syncs || [],
-            globalProgress: res.globalProgress || null,
+            globalProgress: res.globalProgress || (res.totalSellers !== undefined ? {
+              completedSellers: res.completedSellers,
+              totalSellers: res.totalSellers,
+              currentSeller: res.currentSeller,
+            } : null),
           });
-          // Check durable run status
-          if (!res.isRunning && res.summary) {
-            clearInterval(poll);
+          if (!res.isRunning) {
+            clearPollTimers();
             setSyncRunning(false);
-            loadSellers(); // Refresh data
-            if (res.summary.aborted) {
+            setActiveRunId(null);
+            loadSellers();
+            if (res.summary?.aborted) {
               message.warning(`Global live sync aborted: ${res.summary.abortReason || 'Unknown reason'}`);
-            } else if (res.summary.failed > 0) {
+            } else if ((res.summary?.failed || 0) > 0) {
               message.warning(`Global live sync completed with ${res.summary.failed} failed sellers`);
             } else {
               message.success('Global live sync completed!');
@@ -120,24 +119,41 @@ export default function LiveSyncPage() {
         }
       } catch (e) {
         console.error('Sync status poll failed:', e);
-        // Don't clear interval on transient errors, keep polling
       }
-    }, 5000);
-    // Stop polling after 2 hours max (safety net)
-    setTimeout(() => {
-      clearInterval(poll);
-      if (syncRunning) {
-        setSyncRunning(false);
-        message.error('Sync polling timeout — check backend logs');
-      }
+    };
+    void checkOnce();
+    pollIntervalRef.current = setInterval(checkOnce, 5000);
+    pollTimeoutRef.current = setTimeout(() => {
+      clearPollTimers();
+      setSyncRunning(false);
+      message.error('Sync polling timeout — check backend logs');
     }, 2 * 60 * 60 * 1000);
-  }, [loadSellers, syncRunning]);
+  }, [clearPollTimers, loadSellers]);
+
+  const handleSyncAll = async () => {
+    if (syncRunning) return;
+    setSyncRunning(true);
+    setSyncProgress({ status: 'STARTING', sellers: 0, asins: 0 });
+    try {
+      const res = await fetch(`${API_BASE}/market-sync/sync-all-live`, {
+        method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+      }).then(r => r.json());
+      if (res.success) {
+        setActiveRunId(res.runId || null);
+        message.success('Global sync started! Progress updates will appear below.');
+        pollSyncStatus(res.runId);
+      } else {
+        message.error(res.error || 'Failed to start sync');
+        setSyncRunning(false);
+      }
+    } catch { message.error('Failed to start sync'); setSyncRunning(false); }
+  };
 
   // ── Single Seller Sync ──
   const handleSyncSeller = async (sellerId) => {
     try {
-      const res = await fetch(`${API_BASE}/market-sync/sync/live/${sellerId}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() },
+      const res = await fetch(`${API_BASE}/market-sync/sync/live/${encodeURIComponent(sellerId)}`, {
+        method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
       }).then(r => r.json());
       if (res.success) message.success('Sync triggered for seller');
       else message.error(res.error || 'Sync failed');
@@ -152,7 +168,7 @@ export default function LiveSyncPage() {
     setInspectorLoading(true);
     try {
       const res = await fetch(`${API_BASE}/live-data/v2/fetch`, {
-        method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }),
+        method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ asins, metrics: selectedMetrics, ai: aiEnabled }),
       }).then(r => r.json());
       if (res.success) { setInspectorResults(res.data || []); message.success(`Fetched data for ${res.total} ASINs`); }
@@ -310,10 +326,12 @@ export default function LiveSyncPage() {
               <div style={{ flex: 1 }}>
                 <Text strong style={{ fontSize: 13, color: 'var(--bc-amber-700)' }}>Global Live Sync Running</Text>
                 <Text style={{ fontSize: 11, color: 'var(--bc-amber-600)', display: 'block' }}>
-                  {syncProgress.activeSyncs || 0} sellers syncing concurrently — updates appear in real-time
+                  {syncProgress.activeSyncs || 0} sellers syncing concurrently
+                  {syncProgress.globalProgress?.totalSellers ? ` · ${syncProgress.globalProgress.completedSellers || 0}/${syncProgress.globalProgress.totalSellers} done` : ''}
+                  {syncProgress.globalProgress?.currentSeller ? ` · Current: ${syncProgress.globalProgress.currentSeller}` : ''}
                 </Text>
               </div>
-              <Button size="small" onClick={pollSyncStatus} style={{ borderRadius: 'var(--bc-radius-md)' }}>Check Status</Button>
+              <Button size="small" onClick={() => pollSyncStatus(activeRunId)} style={{ borderRadius: 'var(--bc-radius-md)' }}>Check Status</Button>
             </div>
             {syncProgress.syncs && syncProgress.syncs.length > 0 && (
               <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap' }}>

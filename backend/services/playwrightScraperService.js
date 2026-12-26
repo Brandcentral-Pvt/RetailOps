@@ -64,20 +64,34 @@ class PlaywrightScraperService {
      */
     async getBrowser() {
         if (this.browser) return this.browser;
-        this.browser = await chromium.launch({
-            headless: this.headless,
-            executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
-            args: [
-                '--disable-blink-features=AutomationControlled',
-                '--disable-features=IsolateOrigins,site-per-process',
-                '--no-sandbox',
-                '--disable-dev-shm-usage',
-                '--disable-gpu',
-            ],
-            proxy: this.proxyUrl ? { server: this.proxyUrl } : undefined,
-        });
-        this.browser.on('disconnected', () => { this.browser = null; this._context = null; });
-        return this.browser;
+        if (this._browserPromise) return this._browserPromise;
+        this._browserPromise = (async () => {
+            const browser = await chromium.launch({
+                headless: this.headless,
+                executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
+                args: [
+                    '--disable-blink-features=AutomationControlled',
+                    '--disable-features=IsolateOrigins,site-per-process',
+                    '--no-sandbox',
+                    '--disable-dev-shm-usage',
+                    '--disable-gpu',
+                ],
+                proxy: this.proxyUrl ? { server: this.proxyUrl } : undefined,
+            });
+            browser.on('disconnected', () => {
+                if (this.browser === browser) {
+                    this.browser = null;
+                    this._context = null;
+                }
+            });
+            this.browser = browser;
+            return browser;
+        })();
+        try {
+            return await this._browserPromise;
+        } finally {
+            this._browserPromise = null;
+        }
     }
 
     /**
@@ -89,19 +103,28 @@ class PlaywrightScraperService {
     async getContext() {
         const browser = await this.getBrowser();
         if (this._context && this._context.browser() === browser) return this._context;
-        this._context = await browser.newContext({
-            userAgent: this._getRandomUserAgent(),
-            locale: 'en-IN',
-            viewport: { width: 1366, height: 768 },
-            extraHTTPHeaders: {
-                'Accept-Language': 'en-US,en;q=0.9',
-            },
-        });
-        await this._context.addInitScript(() => {
-            Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-            Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] });
-        });
-        return this._context;
+        if (this._contextPromise) return this._contextPromise;
+        this._contextPromise = (async () => {
+            const ctx = await browser.newContext({
+                userAgent: this._getRandomUserAgent(),
+                locale: 'en-IN',
+                viewport: { width: 1366, height: 768 },
+                extraHTTPHeaders: {
+                    'Accept-Language': 'en-US,en;q=0.9',
+                },
+            });
+            await ctx.addInitScript(() => {
+                Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+                Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] });
+            });
+            this._context = ctx;
+            return ctx;
+        })();
+        try {
+            return await this._contextPromise;
+        } finally {
+            this._contextPromise = null;
+        }
     }
 
     async close() {
@@ -124,7 +147,7 @@ class PlaywrightScraperService {
         // Periodic resource check: restart the browser if idle and either the
         // restart interval elapsed or memory exceeds thresholds. Guarded by
         // activePages so we never tear down in-flight navigations.
-        if (this.activePages.size === 0) {
+        if (this.busy === 0 && this.activePages.size === 0) {
             await this.maybeRestartBrowser();
             if (await this.checkMemoryPressure()) {
                 this.busy = 0;

@@ -48,7 +48,8 @@ function makeService({ sql, getPool, getRulesExecutionPool, getTaskWorkspaceRead
         grant(user, 'asinmanager_view') && canManageRuleTasks(user);
       const canDispatch = security.globalUser(user) && security.marketScope(user) === null &&
         grant(user, 'asinmanager_view') && grant(user, 'rules_manage');
-      const canReadAlerts = security.globalUser(user) && security.marketScope(user) === null && grant(user, 'asinmanager_view');
+      const canReadAlerts = security.globalUser(user) && security.marketScope(user) === null &&
+        grant(user, 'asinmanager_view') && grant(user, 'rules_manage');
       return { sources: available.map(publicSource), operators: contract.operators,
         actions: canConfigure ? contract.actions : canReadAlerts ? ['REPORT','SEND_ALERT'] : ['REPORT'],
         ...(canReadAlerts && { alertAction: { channel:'IN_APP', recipient:'RUN_ACTOR', frequency:'PER_MATCHING_RUN', sellerScopes:['ALL_ASSIGNED'], policy:alertLimits } }),
