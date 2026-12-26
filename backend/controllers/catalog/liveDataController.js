@@ -34,6 +34,29 @@ async function getRedis() {
 const JOB_PREFIX = 'ldi:job:';
 const JOB_RESULTS_PREFIX = 'ldi:results:';
 const JOB_TTL = 7200; // 2 hours
+const JOB_ID_RE = /^(?:v3job_|job_)\d+_[a-z0-9]{6}$/;
+const UPLOADS_ROOT = path.resolve(UPLOADS_DIR);
+
+function safeJobJsonPath(jobId) {
+    const id = String(jobId || '');
+    if (!JOB_ID_RE.test(id)) return null;
+    const fp = path.resolve(UPLOADS_ROOT, `${id}.json`);
+    if (!fp.startsWith(UPLOADS_ROOT + path.sep)) return null;
+    return fp;
+}
+
+function isAllowedJobActor(job, req) {
+    if (!job) return false;
+    const perms = Array.isArray(req.user?.permissions) ? req.user.permissions : [];
+    if (perms.includes('*')) return true;
+    const actorId = String(req.userId || req.user?.Id || req.user?._id || '');
+    return Boolean(actorId && job.ownerId && String(job.ownerId) === actorId);
+}
+
+function safeJsonParse(raw, fallback) {
+    if (!raw) return fallback;
+    try { return JSON.parse(raw); } catch { return fallback; }
+}
 // A 'processing' job with no heartbeat for this long is considered crashed
 // (server restart / PM2 kill). Live jobs heartbeat every 60s, so the default
 // gives 3 missed heartbeats before marking the job failed so its partial
@@ -45,32 +68,37 @@ async function saveJob(job) {
     job.updatedAt = new Date().toISOString();
     const { results, notFoundList, ...meta } = job;
     if (r) {
+        if (!JOB_ID_RE.test(String(job.id || ''))) throw new Error('Invalid job ID');
         await r.setex(JOB_PREFIX + job.id, JOB_TTL, JSON.stringify(meta));
         if (results && results.length > 0) {
             await r.setex(JOB_RESULTS_PREFIX + job.id + ':data', JOB_TTL, JSON.stringify(results));
         }
         if (notFoundList) await r.setex(JOB_RESULTS_PREFIX + job.id + ':nf', JOB_TTL, JSON.stringify(notFoundList));
     } else {
-        // Fallback to file-based storage
-        fs.writeFileSync(path.join(UPLOADS_DIR, job.id + '.json'), JSON.stringify({ meta, results, notFoundList }));
+        const fp = safeJobJsonPath(job.id);
+        if (!fp) throw new Error('Invalid job ID');
+        fs.writeFileSync(fp, JSON.stringify({ meta, results, notFoundList }));
     }
 }
 
 // Heartbeat: refresh only the job metadata (keeps a live job from being
 // stale-marked while it waits for a slot, backs off, or scrapes).
 async function touchJob(jobId) {
+    if (!JOB_ID_RE.test(String(jobId || ''))) return;
     const r = await getRedis();
     if (r) {
         const metaStr = await r.get(JOB_PREFIX + jobId);
         if (!metaStr) return;
-        const meta = JSON.parse(metaStr);
+        const meta = safeJsonParse(metaStr, null);
+        if (!meta) return;
         meta.updatedAt = new Date().toISOString();
         await r.setex(JOB_PREFIX + jobId, JOB_TTL, JSON.stringify(meta));
     } else {
-        const fp = path.join(UPLOADS_DIR, jobId + '.json');
-        if (!fs.existsSync(fp)) return;
+        const fp = safeJobJsonPath(jobId);
+        if (!fp || !fs.existsSync(fp)) return;
         try {
-            const data = JSON.parse(fs.readFileSync(fp, 'utf8'));
+            const data = safeJsonParse(fs.readFileSync(fp, 'utf8'), null);
+            if (!data?.meta) return;
             data.meta.updatedAt = new Date().toISOString();
             fs.writeFileSync(fp, JSON.stringify(data));
         } catch { }
@@ -88,22 +116,25 @@ async function markJobInterrupted(job) {
 }
 
 async function loadJob(jobId) {
+    if (!JOB_ID_RE.test(String(jobId || ''))) return null;
     const r = await getRedis();
     if (r) {
         const metaStr = await r.get(JOB_PREFIX + jobId);
         if (!metaStr) return null;
-        const meta = JSON.parse(metaStr);
+        const meta = safeJsonParse(metaStr, null);
+        if (!meta) return null;
         const dataStr = await r.get(JOB_RESULTS_PREFIX + jobId + ':data');
         const nfStr = await r.get(JOB_RESULTS_PREFIX + jobId + ':nf');
-        const job = { ...meta, results: dataStr ? JSON.parse(dataStr) : [], notFoundList: nfStr ? JSON.parse(nfStr) : [] };
+        const job = { ...meta, results: safeJsonParse(dataStr, []), notFoundList: safeJsonParse(nfStr, []) };
         if (job.status === 'processing' && (!job.updatedAt || Date.now() - Date.parse(job.updatedAt) > JOB_STALE_MS)) {
             await markJobInterrupted(job);
         }
         return job;
     } else {
-        const filePath = path.join(UPLOADS_DIR, jobId + '.json');
-        if (!fs.existsSync(filePath)) return null;
-        const data = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        const filePath = safeJobJsonPath(jobId);
+        if (!filePath || !fs.existsSync(filePath)) return null;
+        const data = safeJsonParse(fs.readFileSync(filePath, 'utf8'), null);
+        if (!data?.meta) return null;
         const job = { ...data.meta, results: data.results || [], notFoundList: data.notFoundList || [] };
         if (job.status === 'processing' && (!job.updatedAt || Date.now() - Date.parse(job.updatedAt) > JOB_STALE_MS)) {
             await markJobInterrupted(job);
@@ -113,11 +144,15 @@ async function loadJob(jobId) {
 }
 
 async function deleteJob(jobId) {
+    if (!JOB_ID_RE.test(String(jobId || ''))) return;
     const r = await getRedis();
     if (r) {
         await r.del(JOB_PREFIX + jobId, JOB_RESULTS_PREFIX + jobId + ':data', JOB_RESULTS_PREFIX + jobId + ':nf');
     } else {
-        try { fs.unlinkSync(path.join(UPLOADS_DIR, jobId + '.json')); } catch { }
+        const fp = safeJobJsonPath(jobId);
+        if (fp) {
+            try { fs.unlinkSync(fp); } catch { }
+        }
     }
 }
 
@@ -910,7 +945,7 @@ exports.fetchLiveData = async (req, res) => {
         });
     } catch (err) {
         console.error('Live data fetch error:', err.message);
-        res.status(500).json({ success: false, error: err.message });
+        res.status(500).json({ success: false, error: 'Live data fetch failed' });
     }
 };
 
@@ -922,7 +957,8 @@ exports.uploadAndProcess = async (req, res) => {
     try {
         if (!req.file) return res.status(400).json({ success: false, error: 'No file uploaded' });
 
-        const metrics = req.body.metrics ? (typeof req.body.metrics === 'string' ? JSON.parse(req.body.metrics) : req.body.metrics) : [];
+        const metrics = req.body.metrics ? (typeof req.body.metrics === 'string' ? safeJsonParse(req.body.metrics, null) : req.body.metrics) : [];
+        if (!Array.isArray(metrics)) return res.status(400).json({ success: false, error: 'Invalid metrics parameter' });
         const selectedMetrics = metrics.filter(m => AVAILABLE_METRICS.some(am => am.key === m));
         if (selectedMetrics.length === 0) return res.status(400).json({ success: false, error: 'No valid metrics selected' });
 
@@ -942,9 +978,12 @@ exports.uploadAndProcess = async (req, res) => {
         if (asinList.length === 0) return res.status(400).json({ success: false, error: 'No valid ASINs found in file.' });
         if (asinList.length > CONFIG.maxUploadAsins) return res.status(400).json({ success: false, error: `Maximum ${CONFIG.maxUploadAsins} ASINs per upload` });
 
-        const jobId = `${req.body._jobPrefix || 'job_'}${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const prefix = req.body._jobPrefix === 'v3job_' ? 'v3job_' : 'job_';
+        const jobId = `${prefix}${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         const job = {
-            id: jobId, status: 'processing', totalAsins: asinList.length,
+            id: jobId,
+            ownerId: String(req.userId || req.user?.Id || req.user?._id || ''),
+            status: 'processing', totalAsins: asinList.length,
             processed: 0, found: 0, notFound: 0, failed: 0,
             metrics: selectedMetrics, results: [], notFoundList: [],
             startedAt: new Date().toISOString(), completedAt: null, error: null,
@@ -957,7 +996,7 @@ exports.uploadAndProcess = async (req, res) => {
             console.error(`Job ${jobId} failed:`, err.message);
             const j = await loadJob(jobId);
             if (j && j.status === 'processing') {
-                j.status = 'failed'; j.error = err.message; j.completedAt = new Date().toISOString();
+                j.status = 'failed'; j.error = 'Job processing failed'; j.completedAt = new Date().toISOString();
                 await saveJob(j);
             }
             // Generate the partial data file from whatever was collected
@@ -975,80 +1014,103 @@ exports.uploadAndProcess = async (req, res) => {
         });
     } catch (err) {
         console.error('Upload error:', err.message);
-        res.status(500).json({ success: false, error: err.message });
+        res.status(500).json({ success: false, error: 'Upload processing failed' });
     }
 };
 
 exports.getProgress = async (req, res) => {
-    const job = await loadJob(req.params.jobId);
-    if (!job) return res.status(404).json({ success: false, error: 'Job not found' });
-    res.json({
-        success: true,
-        data: {
-            id: job.id, status: job.status, totalAsins: job.totalAsins,
-            processed: job.processed, found: job.found, notFound: job.notFound, failed: job.failed,
-            percent: job.totalAsins > 0 ? Math.round((job.processed / job.totalAsins) * 100) : 0,
-            startedAt: job.startedAt, completedAt: job.completedAt, error: job.error,
+    try {
+        if (!JOB_ID_RE.test(String(req.params.jobId || ''))) {
+            return res.status(404).json({ success: false, error: 'Job not found' });
         }
-    });
+        const job = await loadJob(req.params.jobId);
+        if (!job || !isAllowedJobActor(job, req)) return res.status(404).json({ success: false, error: 'Job not found' });
+        res.json({
+            success: true,
+            data: {
+                id: job.id, status: job.status, totalAsins: job.totalAsins,
+                processed: job.processed, found: job.found, notFound: job.notFound, failed: job.failed,
+                percent: job.totalAsins > 0 ? Math.round((job.processed / job.totalAsins) * 100) : 0,
+                startedAt: job.startedAt, completedAt: job.completedAt, error: job.error,
+            }
+        });
+    } catch (err) {
+        console.error('getProgress error:', err.message);
+        res.status(500).json({ success: false, error: 'Unable to load job progress' });
+    }
 };
 
 exports.getResults = async (req, res) => {
-    const job = await loadJob(req.params.jobId);
-    if (!job) return res.status(404).json({ success: false, error: 'Job not found' });
-    res.json({ success: true, data: job.results, notFound: job.notFoundList.length > 0 ? job.notFoundList : undefined, metrics: job.metrics, total: job.results.length });
+    try {
+        if (!JOB_ID_RE.test(String(req.params.jobId || ''))) {
+            return res.status(404).json({ success: false, error: 'Job not found' });
+        }
+        const job = await loadJob(req.params.jobId);
+        if (!job || !isAllowedJobActor(job, req)) return res.status(404).json({ success: false, error: 'Job not found' });
+        res.json({ success: true, data: job.results, notFound: job.notFoundList.length > 0 ? job.notFoundList : undefined, metrics: job.metrics, total: job.results.length });
+    } catch (err) {
+        console.error('getResults error:', err.message);
+        res.status(500).json({ success: false, error: 'Unable to load job results' });
+    }
 };
 
 exports.downloadResults = async (req, res) => {
-    const job = await loadJob(req.params.jobId);
-    if (!job) {
-        // Job record expired/lost — fall back to the generated data file on disk
-        const safeId = jobId_safe(req.params.jobId);
-        const candidates = [
-            path.join(UPLOADS_DIR, `live_data_${safeId}.xlsx`),
-            path.join(UPLOADS_DIR, `live_data_${safeId}_partial.xlsx`),
-        ];
-        const onDisk = candidates.find(fp => fs.existsSync(fp));
-        if (onDisk) {
-            const buf = await fs.promises.readFile(onDisk);
-            res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-            res.setHeader('Content-Disposition', `attachment; filename="live_data_${safeId}.xlsx"`);
-            return res.send(buf);
+    try {
+        const rawJobId = String(req.params.jobId || '');
+        if (!JOB_ID_RE.test(rawJobId)) {
+            return res.status(404).json({ success: false, error: 'Job not found' });
         }
-        return res.status(404).json({ success: false, error: 'Job not found' });
+        const job = await loadJob(rawJobId);
+        if (!job) {
+            return res.status(404).json({ success: false, error: 'Job not found' });
+        }
+        if (!isAllowedJobActor(job, req)) {
+            return res.status(404).json({ success: false, error: 'Job not found' });
+        }
+        if (job.status === 'processing') return res.status(400).json({ success: false, error: 'Job still processing' });
+        if (job.results.length === 0 && job.notFoundList.length === 0)
+            return res.status(400).json({ success: false, error: 'No results collected yet' });
+
+        // Works for completed, cancelled and failed/interrupted jobs — anything
+        // with data produces a file (partial when not completed).
+        const partial = job.status !== 'completed';
+        const { buf, filename } = buildJobWorkbook(job, partial);
+        res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+        res.send(buf);
+
+        logActivity('LIVE_DATA_DOWNLOAD', `Downloaded ${partial ? 'partial ' : ''}XLSX: ${job.results.length} ASINs from job ${job.id} (${job.status})`, {
+            ip: getClientIp(req), jobId: job.id, resultCount: job.results.length,
+            notFoundCount: job.notFoundList.length, status: job.status,
+        });
+    } catch (err) {
+        console.error('downloadResults error:', err.message);
+        res.status(500).json({ success: false, error: 'Unable to download job results' });
     }
-    if (job.status === 'processing') return res.status(400).json({ success: false, error: 'Job still processing' });
-    if (job.results.length === 0 && job.notFoundList.length === 0)
-        return res.status(400).json({ success: false, error: 'No results collected yet' });
-
-    // Works for completed, cancelled and failed/interrupted jobs — anything
-    // with data produces a file (partial when not completed).
-    const partial = job.status !== 'completed';
-    const { buf, filename } = buildJobWorkbook(job, partial);
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-    res.send(buf);
-
-    logActivity('LIVE_DATA_DOWNLOAD', `Downloaded ${partial ? 'partial ' : ''}XLSX: ${job.results.length} ASINs from job ${job.id} (${job.status})`, {
-        ip: getClientIp(req), jobId: job.id, resultCount: job.results.length,
-        notFoundCount: job.notFoundList.length, status: job.status,
-    });
 };
 
 exports.cancelJob = async (req, res) => {
-    const job = await loadJob(req.params.jobId);
-    if (!job) return res.status(404).json({ success: false, error: 'Job not found' });
-    if (job.status === 'completed') return res.json({ success: true, alreadyCompleted: true });
-    job.status = 'cancelled';
-    job.completedAt = job.completedAt || new Date().toISOString();
-    await saveJob(job);
-    // Generate the partial data file immediately on cancel
-    writeJobFile(job).catch(() => { });
-    res.json({ success: true, partialAvailable: job.results.length > 0 });
+    try {
+        if (!JOB_ID_RE.test(String(req.params.jobId || ''))) {
+            return res.status(404).json({ success: false, error: 'Job not found' });
+        }
+        const job = await loadJob(req.params.jobId);
+        if (!job || !isAllowedJobActor(job, req)) return res.status(404).json({ success: false, error: 'Job not found' });
+        if (job.status === 'completed') return res.json({ success: true, alreadyCompleted: true });
+        job.status = 'cancelled';
+        job.completedAt = job.completedAt || new Date().toISOString();
+        await saveJob(job);
+        // Generate the partial data file immediately on cancel
+        writeJobFile(job).catch(() => { });
+        res.json({ success: true, partialAvailable: job.results.length > 0 });
 
-    logActivity('LIVE_DATA_CANCEL', `Cancelled job ${job.id} at ${job.processed}/${job.totalAsins} ASINs`, {
-        ip: getClientIp(req), jobId: job.id, processed: job.processed, total: job.totalAsins,
-    });
+        logActivity('LIVE_DATA_CANCEL', `Cancelled job ${job.id} at ${job.processed}/${job.totalAsins} ASINs`, {
+            ip: getClientIp(req), jobId: job.id, processed: job.processed, total: job.totalAsins,
+        });
+    } catch (err) {
+        console.error('cancelJob error:', err.message);
+        res.status(500).json({ success: false, error: 'Unable to cancel job' });
+    }
 };
 
 // ── Background job processor ────────────────────────────────────────────
@@ -1245,14 +1307,16 @@ function requireSecondaryCred() {
 // ── V2: Locked to secondary credential only ──────────────────────────
 exports.fetchLiveDataV2 = async (req, res) => {
     if (!requireSecondaryCred())
-        return res.status(500).json({ success: false, error: 'V2 requires the secondary Creators API credential (CREATORS_API_CLIENT_ID_2 / CREATORS_API_CLIENT_SECRET_2).' });
+        return res.status(503).json({ success: false, error: 'V2 credential is not configured.' });
+    req.body = req.body || {};
     req.body.credId = 'secondary';
     return exports.fetchLiveData(req, res);
 };
 
 exports.uploadAndProcessV2 = async (req, res) => {
     if (!requireSecondaryCred())
-        return res.status(500).json({ success: false, error: 'V2 requires the secondary Creators API credential (CREATORS_API_CLIENT_ID_2 / CREATORS_API_CLIENT_SECRET_2).' });
+        return res.status(503).json({ success: false, error: 'V2 credential is not configured.' });
+    req.body = req.body || {};
     req.body._credId = 'secondary';
     return exports.uploadAndProcess(req, res);
 };
@@ -1262,7 +1326,7 @@ exports.getResultsV2 = (req, res) => exports.getResults(req, res);
 exports.downloadResultsV2 = (req, res) => exports.downloadResults(req, res);
 exports.cancelJobV2 = (req, res) => exports.cancelJob(req, res);
 
-// ── V3: No auth, locked to the tertiary (.env) credential ─────────────
+// ── V3: Locked to tertiary (.env) credential (auth + RBAC on routes) ───
 function requireV3Cred() {
     const cred = CreatorsApiCredentials.credentials.find(c => c.id === 'v3');
     if (!cred || !cred.clientId || !cred.clientSecret) {
@@ -1271,10 +1335,11 @@ function requireV3Cred() {
     return cred;
 }
 
-// V3 job ids carry a distinct prefix so the unauthenticated v3 endpoints
-// can never serve v1/v2 jobs (those are only reachable behind auth).
+// V3 job ids carry a distinct prefix and must match JOB_ID_RE so traversal
+// and cross-tier reads are rejected cleanly.
 function assertV3Job(req, res) {
-    if (!String(req.params.jobId || '').startsWith('v3job_')) {
+    const id = String(req.params.jobId || '');
+    if (!JOB_ID_RE.test(id) || !id.startsWith('v3job_')) {
         res.status(404).json({ success: false, error: 'Job not found' });
         return false;
     }
@@ -1283,14 +1348,16 @@ function assertV3Job(req, res) {
 
 exports.fetchLiveDataV3 = async (req, res) => {
     if (!requireV3Cred())
-        return res.status(500).json({ success: false, error: 'V3 requires the tertiary Creators API credential (CREATORS_API_CLIENT_ID_3 / CREATORS_API_CLIENT_SECRET_3).' });
+        return res.status(503).json({ success: false, error: 'V3 credential is not configured.' });
+    req.body = req.body || {};
     req.body.credId = 'v3';
     return exports.fetchLiveData(req, res);
 };
 
 exports.uploadAndProcessV3 = async (req, res) => {
     if (!requireV3Cred())
-        return res.status(500).json({ success: false, error: 'V3 requires the tertiary Creators API credential (CREATORS_API_CLIENT_ID_3 / CREATORS_API_CLIENT_SECRET_3).' });
+        return res.status(503).json({ success: false, error: 'V3 credential is not configured.' });
+    req.body = req.body || {};
     req.body._credId = 'v3';
     req.body._jobPrefix = 'v3job_';
     return exports.uploadAndProcess(req, res);

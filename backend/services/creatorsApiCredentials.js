@@ -125,7 +125,7 @@ class CreatorsApiCredentials {
     getStats() {
         return this.credentials.map(c => ({
             id: c.id,
-            clientId: c.clientId ? c.clientId.slice(0, 30) + '...' : 'NOT SET',
+            configured: Boolean(c.clientId),
             successCount: c.successCount,
             failCount: c.failCount,
             consecutiveErrors: c.consecutiveErrors,

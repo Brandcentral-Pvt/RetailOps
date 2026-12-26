@@ -49,6 +49,23 @@ exports.getAlerts = async (req, res) => {
     }
 };
 
+function safeJsonParse(raw, fallback) {
+    if (!raw) return fallback;
+    if (typeof raw !== 'string') return raw;
+    try { return JSON.parse(raw); } catch { return fallback; }
+}
+
+function getActorDisplayName(user) {
+    const full = `${user?.FirstName || ''} ${user?.LastName || ''}`.trim();
+    return full || user?.Email || user?.Id || user?._id || 'unknown';
+}
+
+function getAssignedSellerIds(user) {
+    return (user?.assignedSellers || [])
+        .map(s => String(s?._id || s?.id || s || '').trim())
+        .filter(Boolean);
+}
+
 /**
  * Get alert rules
  */
@@ -58,10 +75,15 @@ exports.getAlertRules = async (req, res) => {
         const isGlobalUser = isGlobalUserRole(roleName);
         const pool = await getPool();
 
-        let whereClause = isGlobalUser ? '' : "WHERE (ar.SellerId IS NULL OR ar.SellerId NOT LIKE '%') OR ar.SellerId IN (SELECT SellerId FROM UserSellers WHERE UserId = @userId)";
         const request = pool.request();
+        let whereClause = '';
         if (!isGlobalUser) {
-            request.input('userId', sql.VarChar, req.user.Id || req.user._id);
+            const assignedSellerIds = getAssignedSellerIds(req.user);
+            if (assignedSellerIds.length === 0) {
+                return res.json({ success: true, data: [] });
+            }
+            const inClause = buildInClause(request, 'arSeller', assignedSellerIds);
+            whereClause = `WHERE ar.SellerId IN (${inClause})`;
         }
 
         const result = await request.query(`
@@ -79,13 +101,14 @@ exports.getAlertRules = async (req, res) => {
             creator: r.CreatedBy,
             createdAt: r.CreatedAt,
             updatedAt: r.UpdatedAt,
-            condition: r.Condition ? JSON.parse(r.Condition) : {},
-            actions: r.Actions ? JSON.parse(r.Actions) : []
+            condition: safeJsonParse(r.Condition, {}),
+            actions: safeJsonParse(r.Actions, [])
         }));
 
         res.json({ success: true, data: rules });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        console.error('Error fetching alert rules:', error.message);
+        res.status(500).json({ success: false, message: 'Unable to load alert rules' });
     }
 };
 
@@ -94,18 +117,32 @@ exports.getAlertRules = async (req, res) => {
  */
 exports.createAlertRule = async (req, res) => {
     try {
-        const { name, type, condition, actions, sellerId } = req.body;
+        const { name, type, condition, actions, sellerId } = req.body || {};
+        if (!String(name || '').trim() || !String(type || '').trim()) {
+            return res.status(400).json({ success: false, message: 'Rule name and type are required' });
+        }
+        const roleName = req.user?.role?.name || req.user?.role;
+        const isGlobalUser = isGlobalUserRole(roleName);
+        const cleanSellerId = sellerId ? String(sellerId).trim() : null;
+
+        if (!isGlobalUser) {
+            const assignedSellerIds = getAssignedSellerIds(req.user);
+            if (!cleanSellerId || !assignedSellerIds.includes(cleanSellerId)) {
+                return res.status(403).json({ success: false, message: 'Seller access denied' });
+            }
+        }
+
         const userId = req.user.Id || req.user._id;
         const pool = await getPool();
         const id = generateId();
 
         await pool.request()
             .input('Id', sql.VarChar, id)
-            .input('Name', sql.NVarChar, name)
-            .input('Type', sql.NVarChar, type)
+            .input('Name', sql.NVarChar, String(name).trim())
+            .input('Type', sql.NVarChar, String(type).trim())
             .input('Condition', sql.NVarChar, JSON.stringify(condition || {}))
-            .input('Actions', sql.NVarChar, JSON.stringify(actions || []))
-            .input('SellerId', sql.VarChar, sellerId || null)
+            .input('Actions', sql.NVarChar, JSON.stringify(Array.isArray(actions) ? actions : []))
+            .input('SellerId', sql.VarChar, cleanSellerId)
             .input('IsActive', sql.Bit, 1)
             .input('CreatedBy', sql.VarChar, userId)
             .query(`
@@ -120,10 +157,18 @@ exports.createAlertRule = async (req, res) => {
         const rule = result.recordset[0];
         res.status(201).json({
             success: true,
-            data: { ...rule, _id: rule.Id, createdAt: rule.CreatedAt, updatedAt: rule.UpdatedAt }
+            data: {
+                ...rule,
+                _id: rule.Id,
+                condition: safeJsonParse(rule.Condition, {}),
+                actions: safeJsonParse(rule.Actions, []),
+                createdAt: rule.CreatedAt,
+                updatedAt: rule.UpdatedAt,
+            }
         });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        console.error('Error creating alert rule:', error.message);
+        res.status(500).json({ success: false, message: 'Unable to create alert rule' });
     }
 };
 
@@ -133,17 +178,37 @@ exports.createAlertRule = async (req, res) => {
 exports.updateAlertRule = async (req, res) => {
     try {
         const { id } = req.params;
-        const { name, type, condition, actions, sellerId, isActive } = req.body;
+        const { name, type, condition, actions, sellerId, isActive } = req.body || {};
+        const roleName = req.user?.role?.name || req.user?.role;
+        const isGlobalUser = isGlobalUserRole(roleName);
         const pool = await getPool();
+
+        const existingRes = await pool.request()
+            .input('id', sql.VarChar, id)
+            .query('SELECT Id, SellerId FROM AlertRules WHERE Id = @id');
+        const existing = existingRes.recordset[0];
+        if (!existing) {
+            return res.status(404).json({ success: false, message: 'Rule not found' });
+        }
+
+        if (!isGlobalUser) {
+            const assignedSellerIds = getAssignedSellerIds(req.user);
+            if (!existing.SellerId || !assignedSellerIds.includes(String(existing.SellerId))) {
+                return res.status(403).json({ success: false, message: 'Unauthorized to update this rule' });
+            }
+            if (sellerId !== undefined && (!sellerId || !assignedSellerIds.includes(String(sellerId)))) {
+                return res.status(403).json({ success: false, message: 'Seller access denied' });
+            }
+        }
 
         const updates = [];
         const request = pool.request();
         let idx = 0;
 
-        if (name) { updates.push(`Name = @p${idx++}`); request.input(`p${idx-1}`, sql.NVarChar, name); }
-        if (type) { updates.push(`Type = @p${idx++}`); request.input(`p${idx-1}`, sql.NVarChar, type); }
-        if (condition) { updates.push(`Condition = @p${idx++}`); request.input(`p${idx-1}`, sql.NVarChar, JSON.stringify(condition)); }
-        if (actions) { updates.push(`Actions = @p${idx++}`); request.input(`p${idx-1}`, sql.NVarChar, JSON.stringify(actions)); }
+        if (name !== undefined) { updates.push(`Name = @p${idx++}`); request.input(`p${idx-1}`, sql.NVarChar, String(name).trim()); }
+        if (type !== undefined) { updates.push(`Type = @p${idx++}`); request.input(`p${idx-1}`, sql.NVarChar, String(type).trim()); }
+        if (condition !== undefined) { updates.push(`Condition = @p${idx++}`); request.input(`p${idx-1}`, sql.NVarChar, JSON.stringify(condition)); }
+        if (actions !== undefined) { updates.push(`Actions = @p${idx++}`); request.input(`p${idx-1}`, sql.NVarChar, JSON.stringify(Array.isArray(actions) ? actions : [])); }
         if (sellerId !== undefined) { updates.push(`SellerId = @p${idx++}`); request.input(`p${idx-1}`, sql.VarChar, sellerId || null); }
         if (isActive !== undefined) { updates.push(`IsActive = @p${idx++}`); request.input(`p${idx-1}`, sql.Bit, isActive ? 1 : 0); }
 
@@ -165,9 +230,18 @@ exports.updateAlertRule = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Rule not found' });
         }
 
-        res.json({ success: true, data: { ...rule, _id: rule.Id } });
+        res.json({
+            success: true,
+            data: {
+                ...rule,
+                _id: rule.Id,
+                condition: safeJsonParse(rule.Condition, {}),
+                actions: safeJsonParse(rule.Actions, []),
+            },
+        });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        console.error('Error updating alert rule:', error.message);
+        res.status(500).json({ success: false, message: 'Unable to update alert rule' });
     }
 };
 
@@ -177,7 +251,23 @@ exports.updateAlertRule = async (req, res) => {
 exports.deleteAlertRule = async (req, res) => {
     try {
         const { id } = req.params;
+        const roleName = req.user?.role?.name || req.user?.role;
+        const isGlobalUser = isGlobalUserRole(roleName);
         const pool = await getPool();
+
+        const existingRes = await pool.request()
+            .input('id', sql.VarChar, id)
+            .query('SELECT Id, SellerId FROM AlertRules WHERE Id = @id');
+        const existing = existingRes.recordset[0];
+        if (!existing) {
+            return res.status(404).json({ success: false, message: 'Rule not found' });
+        }
+        if (!isGlobalUser) {
+            const assignedSellerIds = getAssignedSellerIds(req.user);
+            if (!existing.SellerId || !assignedSellerIds.includes(String(existing.SellerId))) {
+                return res.status(403).json({ success: false, message: 'Unauthorized to delete this rule' });
+            }
+        }
 
         await pool.request()
             .input('id', sql.VarChar, id)
@@ -185,6 +275,7 @@ exports.deleteAlertRule = async (req, res) => {
 
         res.json({ success: true, message: 'Alert rule deleted successfully' });
     } catch (error) {
+        console.error('Error deleting alert rule:', error.message);
         res.status(500).json({ success: false, message: 'Server error' });
     }
 };
@@ -195,11 +286,9 @@ exports.deleteAlertRule = async (req, res) => {
 exports.acknowledgeAlert = async (req, res) => {
     try {
         const { id } = req.params;
-        const { acknowledgedBy } = req.body;
-        const userId = req.user.Id || req.user._id;
         const pool = await getPool();
 
-        // Check if alert belongs to user's sellers (if not admin)
+        // Check if alert belongs to user's sellers (if not global)
         const roleName = req.user.role?.name || req.user.role;
         const isGlobalUser = isGlobalUserRole(roleName);
 
@@ -208,27 +297,36 @@ exports.acknowledgeAlert = async (req, res) => {
                 .input('id', sql.VarChar, id)
                 .query("SELECT SellerId FROM Alerts WHERE Id = @id");
 
-            if (alertResult.recordset.length === 0) return res.status(404).json({ error: 'Alert not found' });
+            if (alertResult.recordset.length === 0) {
+                return res.status(404).json({ success: false, message: 'Alert not found', error: 'Alert not found' });
+            }
 
             const sellerId = alertResult.recordset[0].SellerId;
-            const assignedSellers = (req.user.assignedSellers || []).map(s => (s._id || s).toString());
-            if (!assignedSellers.includes(sellerId)) {
-                return res.status(403).json({ error: 'Unauthorized to acknowledge this alert' });
+            const assignedSellers = getAssignedSellerIds(req.user);
+            if (!assignedSellers.includes(String(sellerId))) {
+                return res.status(403).json({ success: false, message: 'Unauthorized to acknowledge this alert', error: 'Unauthorized to acknowledge this alert' });
             }
         }
 
-        await pool.request()
+        // Ignore client-supplied acknowledgedBy to prevent audit-trail spoofing.
+        const actor = getActorDisplayName(req.user);
+        const result = await pool.request()
             .input('id', sql.VarChar, id)
-            .input('ackBy', sql.NVarChar, acknowledgedBy || req.user.name || 'unknown')
+            .input('ackBy', sql.NVarChar, actor)
             .query(`
                 UPDATE Alerts 
                 SET Acknowledged = 1, AcknowledgedBy = @ackBy, AcknowledgedAt = dbo.GetEnvDate()
                 WHERE Id = @id
             `);
 
+        if (result.rowsAffected && result.rowsAffected[0] === 0) {
+            return res.status(404).json({ success: false, message: 'Alert not found' });
+        }
+
         res.json({ success: true, message: 'Alert acknowledged' });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        console.error('Error acknowledging alert:', error.message);
+        res.status(500).json({ success: false, message: 'Unable to acknowledge alert' });
     }
 };
 
@@ -237,16 +335,15 @@ exports.acknowledgeAlert = async (req, res) => {
  */
 exports.acknowledgeAllAlerts = async (req, res) => {
     try {
-        const userId = req.user.Id || req.user._id;
         const roleName = req.user.role?.name || req.user.role;
         const isGlobalUser = isGlobalUserRole(roleName);
         const pool = await getPool();
 
         let updateSql = "UPDATE Alerts SET Acknowledged = 1, AcknowledgedBy = @ackBy, AcknowledgedAt = dbo.GetEnvDate() WHERE Acknowledged = 0";
-        const request = pool.request().input('ackBy', sql.NVarChar, req.user.name || 'unknown');
+        const request = pool.request().input('ackBy', sql.NVarChar, getActorDisplayName(req.user));
 
         if (!isGlobalUser) {
-            const assignedSellerIds = (req.user.assignedSellers || []).map(s => (s._id || s).toString());
+            const assignedSellerIds = getAssignedSellerIds(req.user);
             if (assignedSellerIds.length === 0) return res.json({ success: true, count: 0 });
             const inClause = buildInClause(request, 'ackSeller', assignedSellerIds);
             updateSql += ` AND SellerId IN (${inClause})`;
@@ -257,7 +354,8 @@ exports.acknowledgeAllAlerts = async (req, res) => {
 
         res.json({ success: true, count });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        console.error('Error acknowledging all alerts:', error.message);
+        res.status(500).json({ success: false, message: 'Unable to acknowledge alerts' });
     }
 };
 
@@ -266,7 +364,6 @@ exports.acknowledgeAllAlerts = async (req, res) => {
  */
 exports.getUnreadAlertCount = async (req, res) => {
     try {
-        const userId = req.user.Id || req.user._id;
         const roleName = req.user.role?.name || req.user.role;
         const isGlobalUser = isGlobalUserRole(roleName);
         const pool = await getPool();
@@ -275,7 +372,7 @@ exports.getUnreadAlertCount = async (req, res) => {
         const request = pool.request();
 
         if (!isGlobalUser) {
-            const assignedSellerIds = (req.user.assignedSellers || []).map(s => (s._id || s).toString());
+            const assignedSellerIds = getAssignedSellerIds(req.user);
             if (assignedSellerIds.length === 0) return res.json({ success: true, count: 0 });
             const inClause = buildInClause(request, 'unreadSeller', assignedSellerIds);
             whereClause += ` AND SellerId IN (${inClause})`;
@@ -284,7 +381,8 @@ exports.getUnreadAlertCount = async (req, res) => {
         const result = await request.query(`SELECT COUNT(*) as count FROM Alerts ${whereClause}`);
         res.json({ success: true, count: result.recordset[0].count });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        console.error('Error fetching unread alert count:', error.message);
+        res.status(500).json({ success: false, message: 'Unable to load alert count' });
     }
 };
 

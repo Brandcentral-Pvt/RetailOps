@@ -5,6 +5,9 @@ const aiTaskController = require('../controllers/aiTaskController');
 const aiRulesController = require('../controllers/aiRulesController');
 const nvidiaAiService = require('../services/nvidiaAiService');
 const { authenticate, requirePermission } = require('../middleware/auth');
+const { createLimiter } = require('../middleware/rateLimiter');
+
+const aiStrictLimiter = createLimiter('STRICT');
 
 /**
  * Brandcentral AI Strategy Routes
@@ -21,8 +24,8 @@ router.post('/generate-recovery-tasks', authenticate, aiTaskController.generateR
 // AI RULES LIFECYCLE (NVIDIA NIM)
 // Generation is permission-gated to match the ruleset write routes: any call
 // can be reviewed and saved by the caller, so it needs rules_manage.
-router.post('/rules/generate', authenticate, requirePermission('rules_manage'), aiRulesController.generateRules);
-router.post('/rules/explain', authenticate, requirePermission('rules_view'), aiRulesController.explainRules);
+router.post('/rules/generate', authenticate, requirePermission('rules_manage'), aiStrictLimiter, aiRulesController.generateRules);
+router.post('/rules/explain', authenticate, requirePermission('rules_view'), aiStrictLimiter, aiRulesController.explainRules);
 
 // ═══════════════════════════════════════════════════════════════
 // PRODUCT INTELLIGENCE (NVIDIA Vision AI)

@@ -67,7 +67,8 @@ exports.handleSyncComplete = async (req, res) => {
             data: updatedAsin
         });
     } catch (error) {
-        res.status(500).json({ success: false, error: error.message });
+        console.error('handleSyncComplete error:', error.message);
+        res.status(500).json({ success: false, error: 'Unable to update market metrics' });
     }
 };
 
@@ -308,8 +309,8 @@ exports.bulkInjectJson = async (req, res) => {
             count: updatedCount
         });
     } catch (error) {
-        console.error('Manual JSON Ingestion Error:', error);
-        res.status(500).json({ success: false, error: error.message });
+        console.error('Manual JSON Ingestion Error:', error.message);
+        res.status(500).json({ success: false, error: 'Manual ingestion failed' });
     }
 };
 
@@ -319,6 +320,11 @@ exports.bulkInjectJson = async (req, res) => {
 exports.syncAllLiveSync = async (req, res) => {
     try {
         const { sellerIds } = req.body || {};
+        if (sellerIds !== undefined && sellerIds !== null) {
+            if (!Array.isArray(sellerIds) || sellerIds.length > 500 || sellerIds.some(id => typeof id !== 'string' || !id.trim())) {
+                return res.status(400).json({ success: false, error: 'sellerIds must be an array of up to 500 valid seller IDs' });
+            }
+        }
 
         // The sync engine is the single source of truth for whether a run can
         // start (in-process flag + cross-PM2 lock). Await just the START — the
@@ -416,7 +422,8 @@ exports.getCreatorsRateStatus = async (req, res) => {
             gate: creatorsApiRateGate.getStatus(),
         });
     } catch (error) {
-        res.status(500).json({ success: false, error: error.message });
+        console.error('getCreatorsRateStatus error:', error.message);
+        res.status(500).json({ success: false, error: 'Unable to load API rate status' });
     }
 };
 

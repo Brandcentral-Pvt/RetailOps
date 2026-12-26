@@ -9,11 +9,11 @@ const { authenticate, requirePermission, requireAnyPermission } = require('../mi
 // frontend ProtectedRoute behavior.
 const DASHBOARD_ALERT_PERM = requireAnyPermission(['dashboard_view', 'targets_view']);
 
-// Alert routes
+// Alert routes (static /acknowledge-all MUST precede /:id)
 router.get('/alerts', authenticate, DASHBOARD_ALERT_PERM, alertsController.getAlerts);
 router.get('/alerts/count', authenticate, DASHBOARD_ALERT_PERM, alertsController.getUnreadAlertCount);
-router.patch('/alerts/:id', authenticate, DASHBOARD_ALERT_PERM, alertsController.acknowledgeAlert);
 router.patch('/alerts/acknowledge-all', authenticate, DASHBOARD_ALERT_PERM, alertsController.acknowledgeAllAlerts);
+router.patch('/alerts/:id', authenticate, DASHBOARD_ALERT_PERM, alertsController.acknowledgeAlert);
 
 // Alert rule routes
 router.get('/alert-rules', authenticate, requirePermission('rules_view'), alertsController.getAlertRules);

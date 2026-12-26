@@ -289,17 +289,10 @@ class AjioScraperService {
       headless: this.headless,
       args: [
         "--disable-blink-features=AutomationControlled",
-        "--disable-features=IsolateOrigins,site-per-process",
-        "--no-sandbox",
-        "--disable-dev-shm-usage",
-        "--disable-gpu",
-        "--disable-web-security",
         "--disable-features=IsolateOrigins,site-per-process,TranslateUI",
         "--no-sandbox",
         "--disable-dev-shm-usage",
         "--disable-gpu",
-        "--disable-web-security",
-        "--disable-features=IsolateOrigins,site-per-process,TranslateUI",
         "--disable-infobars",
         "--window-size=1366,768",
         "--start-maximized",
@@ -613,7 +606,7 @@ class AjioScraperService {
    * @throws {Error} after retries exhausted.
    */
   async scrapeProduct(productId, opts = {}) {
-    if (!productId) {
+    if (!productId || !/^[A-Za-z0-9_-]{5,32}$/.test(String(productId))) {
       throw new Error(`Invalid productId: ${productId}`);
     }
 
@@ -657,21 +650,25 @@ class AjioScraperService {
           : await this._extractFromPage(page, productId);
 
         if (!extracted.title) {
-          // Save HTML for debugging
-          try {
-            const html = await page.content();
-            const debugDir = path.join(__dirname, "../../debug");
-            if (!fs.existsSync(debugDir))
-              fs.mkdirSync(debugDir, { recursive: true });
-            const debugFile = path.join(
-              debugDir,
-              `ajio-${productId}-${Date.now()}.html`,
-            );
-            fs.writeFileSync(debugFile, html);
-            logger.warn(
-              `[AjioScraper] Title not found for ${productId}. HTML saved to ${debugFile}`,
-            );
-          } catch (e) {}
+          // Save HTML for debugging only when explicitly enabled
+          if (process.env.SCRAPER_DEBUG_HTML === 'true') {
+            try {
+              const html = await page.content();
+              const debugDir = path.resolve(__dirname, "../../debug");
+              if (!fs.existsSync(debugDir))
+                fs.mkdirSync(debugDir, { recursive: true });
+              const debugFile = path.resolve(
+                debugDir,
+                `ajio-${String(productId).replace(/[^A-Za-z0-9_-]/g, '')}-${Date.now()}.html`,
+              );
+              if (debugFile.startsWith(debugDir + path.sep)) {
+                fs.writeFileSync(debugFile, html);
+                logger.warn(
+                  `[AjioScraper] Title not found for ${productId}. HTML saved to ${debugFile}`,
+                );
+              }
+            } catch (e) {}
+          }
           throw new Error("TITLE_NOT_FOUND");
         }
 
@@ -2283,7 +2280,6 @@ const pd = product.productDetails || product;
           .concat([
             "LastScrapedAt = @scrapedAt",
             "ScrapeStatus = 'COMPLETED'",
-            "Status = 'Active'",
             "LastScrapeStatus = 'COMPLETED'",
             "LastScrapeError = NULL",
             "UpdatedAt = @scrapedAt",
@@ -2292,12 +2288,13 @@ const pd = product.productDetails || product;
         const dbUpdate = pool
           .request()
           .input("productId", sql.NVarChar, productId)
+          .input("sellerId", sql.VarChar, sellerId)
           .input("scrapedAt", sql.DateTime, new Date());
         Object.keys(updates).forEach((k, i) =>
           dbUpdate.input(`u${i}`, updates[k]),
         );
         await dbUpdate.query(
-          `UPDATE Asins SET ${setClause} WHERE AsinCode = @productId`,
+          `UPDATE Asins SET ${setClause} WHERE AsinCode = @productId AND SellerId = @sellerId AND SellerPauseOwned = 0 AND (Status IS NULL OR Status NOT IN ('Archived','Inactive','Paused'))`,
         );
 
         // Record today's snapshot so the 7-day price trend chart fills in (same
@@ -2359,14 +2356,14 @@ const pd = product.productDetails || product;
           await pool
             .request()
             .input("productId", sql.NVarChar, productRecord.AsinCode)
-            .input("error", sql.NVarChar, err.message).query(`
+            .input("sellerId", sql.VarChar, sellerId)
+            .input("error", sql.NVarChar, String(err.message || 'Scrape failed').slice(0, 300)).query(`
                             UPDATE Asins SET
                                 ScrapeStatus = 'FAILED',
                                 LastScrapeStatus = 'FAILED',
                                 LastScrapeError = @error,
-                                Status = 'Error',
                                 UpdatedAt = dbo.GetEnvDate()
-                            WHERE AsinCode = @productId
+                            WHERE AsinCode = @productId AND SellerId = @sellerId AND SellerPauseOwned = 0 AND (Status IS NULL OR Status NOT IN ('Archived','Inactive','Paused'))
                         `);
         } catch (dbErr) {
           logger.error(

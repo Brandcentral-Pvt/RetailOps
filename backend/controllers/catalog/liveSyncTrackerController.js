@@ -5,14 +5,42 @@
 const { sql, getPool } = require('../../database/db');
 const { assertSyncExecutionAccess, syncError } = require('../../services/sellerSyncExecutionAccess');
 const sellerSecurity = require('../../services/sellerSecurity');
+const { isGlobalUserRole } = require('../../utils/roleUtils');
+const { buildInClause } = require('../../utils/sqlHelpers');
+
+function getScopeInfo(user) {
+  const roleName = user?.role?.name || user?.role?.Name || user?.role;
+  const global = isGlobalUserRole(roleName);
+  const sellerIds = (user?.assignedSellers || [])
+    .map(s => String(s?._id || s?.id || s || '').trim())
+    .filter(Boolean);
+  return { global, sellerIds };
+}
 
 /**
  * GET /api/live-sync-tracker/overview
- * Complete overview of live sync status across all sellers
+ * Complete overview of live sync status across scoped sellers
  */
 exports.getOverview = async (req, res) => {
   try {
     const pool = await getPool();
+    const { global, sellerIds } = getScopeInfo(req.user);
+    if (!global && sellerIds.length === 0) {
+      return res.json({
+        success: true,
+        data: { overview: {}, asinStats: {}, byStatus: [], asinBySource: [] },
+      });
+    }
+
+    const reqOverview = pool.request();
+    const reqAsins = pool.request();
+    const reqByStatus = pool.request();
+    const reqBySource = pool.request();
+
+    const sellerFilter = global ? '' : `WHERE s.Id IN (${buildInClause(reqOverview, 'ovSeller', sellerIds)})`;
+    const asinFilter = global ? '' : `WHERE SellerId IN (${buildInClause(reqAsins, 'asSeller', sellerIds)})`;
+    const statusSellerFilter = global ? 'WHERE IsActive = 1' : `WHERE IsActive = 1 AND s.Id IN (${buildInClause(reqByStatus, 'stSeller', sellerIds)})`;
+    const sourceFilter = global ? '' : `WHERE SellerId IN (${buildInClause(reqBySource, 'srcSeller', sellerIds)})`;
 
     // Per-seller latest LIVE sync, one row per seller.
     const sellerLiveCte = `
@@ -28,12 +56,13 @@ exports.getOverview = async (req, res) => {
         SUM(CASE WHEN LiveSyncEnabled = 1 AND sl.SellerId IS NOT NULL THEN 1 ELSE 0 END) as syncedSellers,
         SUM(CASE WHEN LiveSyncEnabled = 0 OR LiveSyncEnabled IS NULL THEN 1 ELSE 0 END) as notEnabledSellers
       FROM Sellers s
-      LEFT JOIN SellerLive sl ON sl.SellerId = s.Id`;
+      LEFT JOIN SellerLive sl ON sl.SellerId = s.Id
+      ${sellerFilter}`;
 
-    const overview = await pool.request().query(sellerLiveCte);
+    const overview = await reqOverview.query(sellerLiveCte);
 
     // ASIN sync stats
-    const asinStats = await pool.request().query(`
+    const asinStats = await reqAsins.query(`
       SELECT
         COUNT(*) as totalAsins,
         SUM(CASE WHEN LastSyncSource = 'LIVE' THEN 1 ELSE 0 END) as liveSynced,
@@ -42,10 +71,11 @@ exports.getOverview = async (req, res) => {
         SUM(CASE WHEN LastScrapedAt IS NOT NULL THEN 1 ELSE 0 END) as hasLiveSyncDate,
         MAX(LastScrapedAt) as latestLiveSync
       FROM Asins
+      ${asinFilter}
     `);
 
     // Sellers by sync status
-    const byStatus = await pool.request().query(`
+    const byStatus = await reqByStatus.query(`
       WITH SellerLive AS (
         SELECT a.SellerId, MAX(a.LastScrapedAt) as LastLiveScrape
         FROM Asins a
@@ -61,7 +91,7 @@ exports.getOverview = async (req, res) => {
         COUNT(*) as sellerCount
       FROM Sellers s
       LEFT JOIN SellerLive sl ON sl.SellerId = s.Id
-      WHERE IsActive = 1
+      ${statusSellerFilter}
       GROUP BY
         CASE
           WHEN LiveSyncEnabled = 1 AND sl.SellerId IS NOT NULL THEN 'Synced'
@@ -71,11 +101,12 @@ exports.getOverview = async (req, res) => {
     `);
 
     // ASIN sync by source
-    const asinBySource = await pool.request().query(`
+    const asinBySource = await reqBySource.query(`
       SELECT
         ISNULL(LastSyncSource, 'None') as source,
         COUNT(*) as count
       FROM Asins
+      ${sourceFilter}
       GROUP BY LastSyncSource
       ORDER BY count DESC
     `);
@@ -90,8 +121,8 @@ exports.getOverview = async (req, res) => {
       }
     });
   } catch (err) {
-    console.error('Live sync tracker overview error:', err);
-    res.status(500).json({ success: false, error: err.message });
+    console.error('Live sync tracker overview error:', err.message);
+    res.status(500).json({ success: false, error: 'Unable to load sync overview' });
   }
 };
 
@@ -103,9 +134,16 @@ exports.getSellers = async (req, res) => {
   try {
     const pool = await getPool();
     const { marketplace, status } = req.query;
+    const { global, sellerIds } = getScopeInfo(req.user);
+    if (!global && sellerIds.length === 0) {
+      return res.json({ success: true, data: [], total: 0 });
+    }
 
     let where = 'WHERE 1=1';
     const req_ = pool.request();
+    if (!global) {
+      where += ` AND s.Id IN (${buildInClause(req_, 'lsSeller', sellerIds)})`;
+    }
     if (marketplace && marketplace !== 'all') { where += ' AND s.Marketplace = @mp'; req_.input('mp', sql.VarChar, marketplace); }
 
     const result = await req_.query(`
@@ -139,8 +177,8 @@ exports.getSellers = async (req, res) => {
 
     res.json({ success: true, data: filtered, total: filtered.length });
   } catch (err) {
-    console.error('Live sync tracker sellers error:', err);
-    res.status(500).json({ success: false, error: err.message });
+    console.error('Live sync tracker sellers error:', err.message);
+    res.status(500).json({ success: false, error: 'Unable to load seller sync status' });
   }
 };
 
@@ -152,6 +190,10 @@ exports.getSellerDetail = async (req, res) => {
   try {
     const pool = await getPool();
     const { sellerId } = req.params;
+    const { global, sellerIds } = getScopeInfo(req.user);
+    if (!global && !sellerIds.includes(String(sellerId))) {
+      return res.status(403).json({ success: false, error: 'Seller access denied' });
+    }
 
     const seller = await pool.request().input('sid', sql.VarChar, sellerId)
       .query(`SELECT Id, Name, Marketplace, LiveSyncEnabled,
@@ -201,34 +243,43 @@ exports.getSellerDetail = async (req, res) => {
       }
     });
   } catch (err) {
-    console.error('Live sync tracker seller detail error:', err);
-    res.status(500).json({ success: false, error: err.message });
+    console.error('Live sync tracker seller detail error:', err.message);
+    res.status(500).json({ success: false, error: 'Unable to load seller sync detail' });
   }
 };
 
 /**
  * GET /api/live-sync-tracker/activity
- * Recent live sync activity across all sellers
+ * Recent live sync activity across scoped sellers
  */
 exports.getActivity = async (req, res) => {
   try {
     const pool = await getPool();
-    const { limit = 50 } = req.query;
+    const { global, sellerIds } = getScopeInfo(req.user);
+    if (!global && sellerIds.length === 0) {
+      return res.json({ success: true, data: [] });
+    }
+    const rawLimit = Number.parseInt(req.query.limit, 10);
+    const safeLimit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 200) : 50;
 
-    const result = await pool.request().input('limit', sql.Int, parseInt(limit)).query(`
+    const req_ = pool.request().input('limit', sql.Int, safeLimit);
+    const scopeSql = global ? '' : `AND a.SellerId IN (${buildInClause(req_, 'actSeller', sellerIds)})`;
+
+    const result = await req_.query(`
       SELECT TOP (@limit)
         a.AsinCode, a.LastScrapedAt as LastLiveSyncAt, a.LastSyncSource, a.CurrentPrice, a.BSR, a.Rating,
         s.Name as SellerName, s.Id as SellerId
       FROM Asins a
       JOIN Sellers s ON a.SellerId = s.Id
       WHERE a.LastScrapedAt IS NOT NULL AND a.LastSyncSource = 'LIVE'
+      ${scopeSql}
       ORDER BY a.LastScrapedAt DESC
     `);
 
     res.json({ success: true, data: result.recordset || [] });
   } catch (err) {
-    console.error('Live sync tracker activity error:', err);
-    res.status(500).json({ success: false, error: err.message });
+    console.error('Live sync tracker activity error:', err.message);
+    res.status(500).json({ success: false, error: 'Unable to load sync activity' });
   }
 };
 

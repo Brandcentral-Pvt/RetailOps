@@ -8,6 +8,8 @@ const {
 
 const MAX_PROMPT_LENGTH = 2000;
 const MAX_EXISTING_RULES = 8;
+const MAX_SERIALIZED_BYTES = 16 * 1024;
+const ALLOWED_RULE_TYPES = new Set(['ASIN']);
 
 /**
  * POST /api/strategy/rules/generate
@@ -23,6 +25,10 @@ exports.generateRules = async (req, res) => {
     const { prompt, type = 'ASIN', existingRules = [], context = {} } = req.body || {};
 
     const cleanPrompt = typeof prompt === 'string' ? prompt.trim() : '';
+    const cleanType = ALLOWED_RULE_TYPES.has(type) ? type : 'ASIN';
+    const safeExisting = Array.isArray(existingRules) ? existingRules.slice(0, MAX_EXISTING_RULES) : [];
+    const safeSeller = typeof context?.seller === 'string' ? context.seller.trim().slice(0, 120) : undefined;
+    const safeCategory = typeof context?.category === 'string' ? context.category.trim().slice(0, 120) : undefined;
     if (!cleanPrompt) {
       return res.status(400).json({
         success: false,
@@ -33,6 +39,12 @@ exports.generateRules = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: `Request is too long. Keep it under ${MAX_PROMPT_LENGTH} characters.`,
+      });
+    }
+    if (Buffer.byteLength(JSON.stringify(safeExisting), 'utf8') > MAX_SERIALIZED_BYTES) {
+      return res.status(400).json({
+        success: false,
+        message: 'existingRules payload is too large.',
       });
     }
 
@@ -47,8 +59,8 @@ exports.generateRules = async (req, res) => {
     }
 
     const userContent = buildUserPrompt(
-      { prompt: cleanPrompt, seller: context?.seller, category: context?.category },
-      Array.isArray(existingRules) ? existingRules.slice(0, MAX_EXISTING_RULES) : []
+      { prompt: cleanPrompt, seller: safeSeller, category: safeCategory },
+      safeExisting
     );
 
     const raw = await nimService.chat(
@@ -87,7 +99,7 @@ exports.generateRules = async (req, res) => {
           ? generated.name.trim()
           : 'AI Generated Ruleset',
         description: typeof generated.description === 'string' ? generated.description : '',
-        type,
+        type: cleanType,
         isAutomated: generated.isAutomated !== false,
         runFrequency,
         runTime: typeof generated.runTime === 'string' && generated.runTime.trim()
@@ -102,7 +114,7 @@ exports.generateRules = async (req, res) => {
     console.error('[AI Rules] Generation error:', error.message);
     res.status(500).json({
       success: false,
-      message: error.message || 'AI rule generation failed. Please try again.',
+      message: 'AI rule generation failed. Please try again.',
     });
   }
 };
@@ -132,6 +144,11 @@ exports.explainRules = async (req, res) => {
     if (!Array.isArray(rules) || !rules.length) {
       return res.status(400).json({ success: false, message: 'rules array required' });
     }
+    const boundedRules = rules.slice(0, MAX_EXPLAIN_RULES);
+    const serializedRules = JSON.stringify(boundedRules, null, 2);
+    if (Buffer.byteLength(serializedRules, 'utf8') > MAX_SERIALIZED_BYTES) {
+      return res.status(400).json({ success: false, message: 'rules payload is too large.' });
+    }
 
     if (!nimService.isConfigured()) {
       // Graceful fallback: a plain text summary so the UI still works.
@@ -155,7 +172,7 @@ exports.explainRules = async (req, res) => {
         { role: 'system', content: EXPLAIN_SYSTEM_PROMPT },
         {
           role: 'user',
-          content: `Explain this ruleset:\n${JSON.stringify(rules.slice(0, MAX_EXPLAIN_RULES), null, 2)}`,
+          content: `Explain this ruleset:\n${serializedRules}`,
         },
       ],
       { temperature: 0.3, max_tokens: 500 }
@@ -164,6 +181,6 @@ exports.explainRules = async (req, res) => {
     res.json({ success: true, data: { explanation: content.trim() } });
   } catch (error) {
     console.error('[AI Rules] Explain error:', error.message);
-    res.status(500).json({ success: false, message: error.message });
+    res.status(500).json({ success: false, message: 'Unable to explain rules right now.' });
   }
 };
