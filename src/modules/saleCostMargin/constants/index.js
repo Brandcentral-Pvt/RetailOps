@@ -23,7 +23,6 @@ export const PERMISSIONS = {
 
   MASTER_SKU_VIEW: 'master_sku_view',
   MANAGE_MASTER_SKU: 'sale_cost_margin_manage_master_sku',
-  MASTER_SKU_IMPORT: 'master_sku_import',
   MASTER_SKU_EXPORT: 'master_sku_export',
   MASTER_SKU_DELETE: 'master_sku_delete',
 
@@ -56,23 +55,23 @@ export const PERMISSIONS = {
 export const MODULE_PATH = '/sale-cost-margin';
 
 export const TABS = {
-  MASTER_SKU: 'master-sku',
-  VENDOR_CODES: 'vendor-codes',
-  MARGINS: 'margins',
-  TAX_CONFIG: 'tax-config',
   SALE_COST: 'sale-cost',
   PO_DF_COST: 'po-df-cost',
   ANALYTICS: 'analytics',
+  MASTER_SKU: 'master-sku',
+  MARGINS: 'margins',
+  TAX_CONFIG: 'tax-config',
+  VENDOR_CODES: 'vendor-codes',
 };
 
 export const TABS_CONFIG = [
-  { key: TABS.MASTER_SKU, label: 'Master SKU' },
-  { key: TABS.VENDOR_CODES, label: 'Vendor Codes' },
-  { key: TABS.MARGINS, label: 'Margins' },
-  { key: TABS.TAX_CONFIG, label: 'Tax Config' },
   { key: TABS.SALE_COST, label: 'Marketplace Cost' },
   { key: TABS.PO_DF_COST, label: 'PO/DF Cost' },
   { key: TABS.ANALYTICS, label: 'Analytics' },
+  { key: TABS.MASTER_SKU, label: 'Master SKU' },
+  { key: TABS.MARGINS, label: 'Margins' },
+  { key: TABS.TAX_CONFIG, label: 'Tax Config' },
+  { key: TABS.VENDOR_CODES, label: 'Vendor Codes' },
 ];
 
 export const PAGE_SIZE_OPTIONS = [25, 50, 100, 200];

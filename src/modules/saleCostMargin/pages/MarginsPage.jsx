@@ -733,9 +733,10 @@ const renderSlabChips = slabs => {
 export function MarginsPage() {
   const { hasPermission } = useAuth();
   const canManage = hasPermission(PERMISSIONS.MARGINS_MANAGE);
-  const canImport = hasPermission(PERMISSIONS.MARGINS_IMPORT);
+  const canView = hasPermission(PERMISSIONS.MARGINS_VIEW);
+  const canImport = canView && hasPermission(PERMISSIONS.MARGINS_IMPORT);
   const canDelete = hasPermission(PERMISSIONS.MARGINS_DELETE);
-  const canDownloadTemplate = hasPermission(PERMISSIONS.MARGINS_VIEW) || canImport;
+  const canDownloadTemplate = canView;
   const sellers = useRemoteData(loadSellers, null);
   const list = useMarginRules();
 

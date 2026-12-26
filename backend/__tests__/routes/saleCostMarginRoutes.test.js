@@ -11,13 +11,21 @@ const mockImport = {
   previewSaleCostSheet: jest.fn(), previewPoDfCostSheet: jest.fn(), confirmSaleCostImport: jest.fn(),
   confirmPoDfCostImport: jest.fn(), listUploadBatches: jest.fn(), getUploadBatch: jest.fn(), cancelPreview: jest.fn(),
 };
-const mockSaleCost = { querySaleCostData: jest.fn(), exportSaleCostData: jest.fn(), updateSaleCost: jest.fn(), getSaleCostById: jest.fn(), getCompleteMappedView: jest.fn(), exportCompleteMappedView: jest.fn() };
-const mockPoDf = { getPoDfForAsin: jest.fn(), getPoDfComparison: jest.fn(), getPoDfCostById: jest.fn() };
+const mockSaleCost = {
+  querySaleCostData: jest.fn(), exportSaleCostData: jest.fn(), updateSaleCost: jest.fn(), getSaleCostById: jest.fn(),
+  getCompleteMappedView: jest.fn(), exportCompleteMappedView: jest.fn(),
+  getMasterSkuMapping: jest.fn(), listSellerCodes: jest.fn(), listSellersWithCodes: jest.fn(),
+};
+const mockPoDf = { queryPoDfCostData: jest.fn(), exportPoDfCostData: jest.fn(), getPoDfForAsin: jest.fn(), getPoDfComparison: jest.fn(), getPoDfCostById: jest.fn() };
 const mockMasterSku = { createMasterSku: jest.fn(), getMasterSkuById: jest.fn(), exportMasterSkus: jest.fn() };
 const mockVendor = { listVendorCodes: jest.fn(), getVendorCodesByType: jest.fn(), getVendorCodeById: jest.fn(), bulkImportVendorCodes: jest.fn(), exportVendorCodes: jest.fn() };
 
 jest.mock('../../database/db', () => ({ sql: {}, getPool: async () => ({}), generateId: () => 'test-id' }));
 jest.mock('../../utils/logger', () => ({ error: jest.fn(), warn: jest.fn(), info: jest.fn() }));
+jest.mock('../../middleware/rateLimiter', () => ({
+  TIERS: {},
+  createLimiter: () => (_req, _res, next) => next(),
+}));
 jest.mock('../../middleware/auth', () => {
   const allowed = (user, names) => names.some(name => user.permissions.includes('*') || user.permissions.includes(name));
   return {
@@ -195,6 +203,9 @@ test('granular RBAC separates edit, import, export, delete, and mapped view expo
   expect((await request(app).post(`${api}/mapped/complete-view/export`).send({})).status).toBe(403);
 
   mockUser = { Id: 'u5', permissions: ['mapped_view_export'] };
+  expect((await request(app).post(`${api}/mapped/complete-view/export`).send({})).status).toBe(403);
+
+  mockUser = { Id: 'u6', permissions: ['mapped_view_view', 'mapped_view_export'] };
   mockSaleCost.exportCompleteMappedView.mockResolvedValue([{ 'Master SKU': 'SKU-1', 'Calc Sale - PO (Ex-GST)': 0 }]);
   const exp = await request(app)
     .post(`${api}/mapped/complete-view/export`)
@@ -226,4 +237,98 @@ test('PO/DF lookups normalise the ASIN and split the comparison list', async () 
   expect(mockPoDf.getPoDfForAsin.mock.calls[0][0]).toBe('B000000001');
   await request(app).get(`${api}/analytics/po-df-comparison?asinCodes=B1, B2,&onlyBoth=true`);
   expect(mockPoDf.getPoDfComparison.mock.calls[0][0]).toEqual({ asinCodes: ['B1', 'B2'], onlyBoth: true });
+});
+
+test('separate Master SKU bulk import route is removed', async () => {
+  const res = await request(app).post(`${api}/master-skus/bulk`).attach('file', sheet, 'master.csv');
+  expect(res.status).toBe(404);
+});
+
+test('brand manager 6-perm baseline accesses only cost sheet & PO/DF view/import/export', async () => {
+  mockUser = {
+    Id: 'bm1',
+    permissions: [
+      'sale_cost_margin_view', 'sale_cost_margin_import', 'sale_cost_margin_export',
+      'po_df_cost_view', 'po_df_cost_import', 'po_df_cost_export',
+    ],
+  };
+  mockSaleCost.querySaleCostData.mockResolvedValue({ data: [], pagination: {} });
+  mockSaleCost.exportSaleCostData.mockResolvedValue([]);
+  mockPoDf.queryPoDfCostData.mockResolvedValue({ data: [], pagination: {} });
+  mockPoDf.exportPoDfCostData.mockResolvedValue([]);
+  mockImport.previewSaleCostSheet.mockResolvedValue({ batchId: 'b1', preview: { validRows: 0 } });
+  mockImport.previewPoDfCostSheet.mockResolvedValue({ batchId: 'b2', preview: { validRows: 0 } });
+
+  expect((await request(app).get(`${api}/sale-cost`)).status).toBe(200);
+  expect((await request(app).post(`${api}/upload/sale-cost/preview`).attach('file', sheet, 'sc.csv')).status).toBe(200);
+  expect((await request(app).post(`${api}/sale-cost/export`).send({})).status).toBe(200);
+  expect((await request(app).get(`${api}/po-df-cost`)).status).toBe(200);
+  expect((await request(app).post(`${api}/upload/po-df-cost/preview`).attach('file', sheet, 'pd.csv')).status).toBe(200);
+  expect((await request(app).post(`${api}/po-df-cost/export`).send({})).status).toBe(200);
+
+  // Blocked from edit, delete, config, master SKUs, vendor codes, analytics, and mapped view
+  expect((await request(app).put(`${api}/sale-cost/r1`).send({ mrpPrice: 10 })).status).toBe(403);
+  expect((await request(app).delete(`${api}/sale-cost/r1`)).status).toBe(403);
+  expect((await request(app).put(`${api}/po-df-cost/r1`).send({ costPrice: 10 })).status).toBe(403);
+  expect((await request(app).delete(`${api}/po-df-cost/r1`)).status).toBe(403);
+  expect((await request(app).get(`${api}/master-skus`)).status).toBe(403);
+  expect((await request(app).get(`${api}/vendor-codes`)).status).toBe(403);
+  expect((await request(app).get(`${api}/margins`)).status).toBe(403);
+  expect((await request(app).get(`${api}/tax-slabs`)).status).toBe(403);
+  expect((await request(app).get(`${api}/analytics/margin-analysis`)).status).toBe(403);
+  expect((await request(app).get(`${api}/mapped/complete-view`)).status).toBe(403);
+  expect((await request(app).post(`${api}/mapped/complete-view/export`).send({})).status).toBe(403);
+});
+
+test('upload batch list/read/cancel enforce domain permissions', async () => {
+  mockUser = { Id: 'u-po', permissions: ['po_df_cost_import'] };
+  mockImport.listUploadBatches.mockResolvedValue({ data: [], pagination: {} });
+  expect((await request(app).get(`${api}/upload/batches`)).status).toBe(200);
+  expect(mockImport.listUploadBatches.mock.calls[0][0]).toMatchObject({ batchType: 'PO_DF_COST' });
+  expect((await request(app).get(`${api}/upload/batches?batchType=SALE_COST`)).status).toBe(403);
+  expect((await request(app).get(`${api}/po-df-cost/batches`)).status).toBe(200);
+  expect((await request(app).get(`${api}/sale-cost/batches`)).status).toBe(403);
+
+  mockImport.getUploadBatch.mockResolvedValue({ id: 'b-sale', batchType: 'SALE_COST', status: 'PREVIEW' });
+  expect((await request(app).get(`${api}/upload/batches/b-sale`)).status).toBe(403);
+  expect((await request(app).delete(`${api}/upload/batches/b-sale`)).status).toBe(403);
+  expect(mockImport.cancelPreview).not.toHaveBeenCalled();
+
+  mockImport.getUploadBatch.mockResolvedValue({ id: 'b-po', batchType: 'PO_DF_COST', status: 'PREVIEW' });
+  mockImport.cancelPreview.mockResolvedValue({ cancelled: true });
+  expect((await request(app).get(`${api}/upload/batches/b-po`)).status).toBe(200);
+  expect((await request(app).delete(`${api}/upload/batches/b-po`)).status).toBe(200);
+  expect(mockImport.cancelPreview).toHaveBeenCalledWith('b-po', 'u-po', expect.anything());
+});
+
+test('master-sku mapping and seller lookups strip unauthorized cross-domain fields', async () => {
+  mockMasterSku.getMasterSkuById.mockResolvedValue({ id: 'm1', masterSku: 'SKU-1' });
+  mockSaleCost.getMasterSkuMapping.mockResolvedValue([{
+    saleCostId: 'sc1', asinCode: 'B000000001', sellerName: 'Acme', sellerSku: 'S1',
+    mrpPrice: 999, channelPrice: 799, finalPurchaseCost: 400, finalSaleCost: 500, saleMarginPct: 20,
+    poVendorCode: 'PO1', poCostPrice: 350, dfVendorCode: 'DF1', dfCostPrice: 380, uploadedAt: '2026-01-01', asinTitle: 'Prod',
+  }]);
+
+  mockUser = { Id: 'u-ms', permissions: ['master_sku_view'] };
+  const msOnly = await request(app).get(`${api}/master-skus/m1/mapping`);
+  expect(msOnly.status).toBe(200);
+  expect(msOnly.body.data.mappings[0]).not.toHaveProperty('channelPrice');
+  expect(msOnly.body.data.mappings[0]).not.toHaveProperty('finalPurchaseCost');
+  expect(msOnly.body.data.mappings[0]).not.toHaveProperty('poCostPrice');
+  expect(msOnly.body.data.mappings[0]).not.toHaveProperty('dfCostPrice');
+
+  mockUser = { Id: 'u-ms-sc', permissions: ['master_sku_view', 'sale_cost_margin_view'] };
+  const msSale = await request(app).get(`${api}/master-skus/m1/mapping`);
+  expect(msSale.body.data.mappings[0]).toHaveProperty('finalSaleCost', 500);
+  expect(msSale.body.data.mappings[0]).not.toHaveProperty('poCostPrice');
+
+  mockSaleCost.listSellersWithCodes.mockResolvedValue([{
+    id: 's1', name: 'Acme', sellerId: 'A1', marketplace: 'Amazon.in', isActive: true,
+    poCode: 'PO1', dfCode: 'DF1', warehouseCode: 'WH1',
+  }]);
+  mockUser = { Id: 'u-margins', permissions: ['margins_view'] };
+  expect((await request(app).get(`${api}/seller-codes`)).status).toBe(403);
+  const sellersRes = await request(app).get(`${api}/sellers`);
+  expect(sellersRes.status).toBe(200);
+  expect(sellersRes.body.data[0]).toEqual({ id: 's1', name: 'Acme', sellerId: 'A1', marketplace: 'Amazon.in', isActive: true });
 });

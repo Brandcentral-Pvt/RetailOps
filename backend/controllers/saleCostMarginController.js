@@ -8,7 +8,7 @@ const multer = require('multer');
 const XLSX = require('xlsx');
 const { sql, getPool } = require('../database/db');
 const logger = require('../utils/logger');
-const { notFound } = require('../services/saleCostErrors');
+const { notFound, forbidden } = require('../services/saleCostErrors');
 const SystemLogService = require('../services/SystemLogService');
 
 const masterSkuService = require('../services/masterSkuService');
@@ -120,6 +120,23 @@ const handle = (name, fn) => async (req, res) => {
 
 const query = req => req.validatedQuery || {};
 const uploadInfo = req => ({ filePath: req.file.path, fileName: req.file.originalname, userId: req.userId });
+const hasPerm = (req, name) => {
+  const perms = Array.isArray(req.user?.permissions) ? req.user.permissions : [];
+  return perms.includes('*') || perms.includes(name);
+};
+const canViewSaleCost = req => hasPerm(req, 'sale_cost_margin_view');
+const canViewPoDf = req => hasPerm(req, 'po_df_cost_view');
+const canAccessVendorCodes = req => hasPerm(req, 'vendor_codes_view') || canViewPoDf(req);
+const canViewBatchType = (req, batchType) => (
+  batchType === saleCostImportService.BATCH_TYPES.SALE_COST
+    ? hasPerm(req, 'sale_cost_margin_view') || hasPerm(req, 'sale_cost_margin_import')
+    : hasPerm(req, 'po_df_cost_view') || hasPerm(req, 'po_df_cost_import')
+);
+const canImportBatchType = (req, batchType) => (
+  batchType === saleCostImportService.BATCH_TYPES.SALE_COST
+    ? hasPerm(req, 'sale_cost_margin_import')
+    : hasPerm(req, 'po_df_cost_import')
+);
 
 /* -------------------------------------------------------------- master SKUs */
 
@@ -136,7 +153,30 @@ exports.getMasterSku = handle('getMasterSku', async (req, res, pool) => {
 exports.getMasterSkuMapping = handle('getMasterSkuMapping', async (req, res, pool) => {
   const masterSku = await masterSkuService.getMasterSkuById(req.params.id, pool);
   if (!masterSku) throw notFound('Master SKU not found');
-  const mappings = await saleCostMarginService.getMasterSkuMapping(req.params.id, pool);
+  const includeSaleCost = canViewSaleCost(req);
+  const includePoDf = canViewPoDf(req);
+  const rawMappings = await saleCostMarginService.getMasterSkuMapping(req.params.id, pool);
+  const mappings = rawMappings.map(row => ({
+    saleCostId: row.saleCostId,
+    asinCode: row.asinCode,
+    sellerName: row.sellerName,
+    sellerSku: row.sellerSku,
+    uploadedAt: row.uploadedAt,
+    asinTitle: row.asinTitle,
+    ...(includeSaleCost ? {
+      mrpPrice: row.mrpPrice,
+      channelPrice: row.channelPrice,
+      finalPurchaseCost: row.finalPurchaseCost,
+      finalSaleCost: row.finalSaleCost,
+      saleMarginPct: row.saleMarginPct,
+    } : {}),
+    ...(includePoDf ? {
+      poVendorCode: row.poVendorCode,
+      poCostPrice: row.poCostPrice,
+      dfVendorCode: row.dfVendorCode,
+      dfCostPrice: row.dfCostPrice,
+    } : {}),
+  }));
   res.json({ success: true, data: { masterSku, mappings } });
 });
 
@@ -146,7 +186,11 @@ exports.listSellerCodes = handle('listSellerCodes', async (req, res, pool) => {
 });
 
 exports.listSellersWithCodes = handle('listSellersWithCodes', async (req, res, pool) => {
-  const data = await saleCostMarginService.listSellersWithCodes(pool);
+  const includeCodes = canAccessVendorCodes(req);
+  const rows = await saleCostMarginService.listSellersWithCodes(pool);
+  const data = includeCodes
+    ? rows
+    : rows.map(({ id, name, sellerId, marketplace, isActive }) => ({ id, name, sellerId, marketplace, isActive }));
   res.json({ success: true, data });
 });
 
@@ -177,12 +221,6 @@ exports.getMasterSkuBrands = handle('getMasterSkuBrands', async (req, res, pool)
 
 exports.getMasterSkuCategories = handle('getMasterSkuCategories', async (req, res, pool) => {
   res.json({ success: true, data: await masterSkuService.getAllCategories(pool) });
-});
-
-exports.bulkImportMasterSkus = handle('bulkImportMasterSkus', async (req, res, pool) => {
-  const result = await masterSkuService.bulkImportMasterSkus(req.file.path, req.userId, pool);
-  cleanupTempFile(req.file.path);
-  res.json({ success: true, ...result });
 });
 
 exports.exportMasterSkus = handle('exportMasterSkus', async (req, res, pool) => {
@@ -399,8 +437,18 @@ exports.exportCompleteMappedView = handle('exportCompleteMappedView', async (req
 /* ----------------------------------------------------------- upload batches */
 
 const listBatches = batchType => handle('listUploadBatches', async (req, res, pool) => {
-  const filters = batchType ? { ...query(req), batchType } : query(req);
-  res.json({ success: true, ...(await saleCostImportService.listUploadBatches(filters, pool)) });
+  const q = query(req);
+  const effectiveType = batchType || q.batchType || null;
+  if (effectiveType) {
+    if (!canViewBatchType(req, effectiveType)) throw forbidden('Missing permission for this upload batch type');
+    return res.json({ success: true, ...(await saleCostImportService.listUploadBatches({ ...q, batchType: effectiveType }, pool)) });
+  }
+  const allowSale = canViewBatchType(req, saleCostImportService.BATCH_TYPES.SALE_COST);
+  const allowPoDf = canViewBatchType(req, saleCostImportService.BATCH_TYPES.PO_DF_COST);
+  const scopedType = allowSale && !allowPoDf
+    ? saleCostImportService.BATCH_TYPES.SALE_COST
+    : (!allowSale && allowPoDf ? saleCostImportService.BATCH_TYPES.PO_DF_COST : undefined);
+  res.json({ success: true, ...(await saleCostImportService.listUploadBatches({ ...q, ...(scopedType ? { batchType: scopedType } : {}) }, pool)) });
 });
 
 exports.listUploadBatches = listBatches(null);
@@ -410,10 +458,14 @@ exports.listPoDfBatches = listBatches(saleCostImportService.BATCH_TYPES.PO_DF_CO
 exports.getUploadBatch = handle('getUploadBatch', async (req, res, pool) => {
   const batch = await saleCostImportService.getUploadBatch(req.params.id, pool);
   if (!batch) throw notFound('Upload batch not found');
+  if (!canViewBatchType(req, batch.batchType)) throw forbidden('Missing permission for this upload batch type');
   res.json({ success: true, data: batch });
 });
 
 exports.cancelUploadPreview = handle('cancelUploadPreview', async (req, res, pool) => {
+  const batch = await saleCostImportService.getUploadBatch(req.params.id, pool);
+  if (!batch) throw notFound('Upload batch not found');
+  if (!canImportBatchType(req, batch.batchType)) throw forbidden('Missing permission to cancel this upload batch type');
   res.json({ success: true, ...(await saleCostImportService.cancelPreview(req.params.id, req.userId, pool)) });
 });
 

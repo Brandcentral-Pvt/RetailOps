@@ -623,13 +623,13 @@ export const NAVIGATION_ITEMS=Object.freeze([
     "icon": "DollarSign",
     "section": "intelligence",
     "aliases": [
-      "/sale-cost-margin/master-sku",
-      "/sale-cost-margin/vendor-codes",
-      "/sale-cost-margin/margins",
-      "/sale-cost-margin/tax-config",
       "/sale-cost-margin/sale-cost",
       "/sale-cost-margin/po-df-cost",
-      "/sale-cost-margin/analytics"
+      "/sale-cost-margin/analytics",
+      "/sale-cost-margin/master-sku",
+      "/sale-cost-margin/margins",
+      "/sale-cost-margin/tax-config",
+      "/sale-cost-margin/vendor-codes"
     ]
   }
 ].map(item=>Object.freeze({...item,aliases:Object.freeze(item.aliases)})));
