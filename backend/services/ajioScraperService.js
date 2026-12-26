@@ -285,7 +285,9 @@ class AjioScraperService {
    */
   async getBrowser() {
     if (this.browser) return this.browser;
-    this.browser = await chromium.launch({
+    if (this._browserPromise) return this._browserPromise;
+    this._browserPromise = (async () => {
+      const browser = await chromium.launch({
       headless: this.headless,
       args: [
         "--disable-blink-features=AutomationControlled",
@@ -309,11 +311,20 @@ class AjioScraperService {
       ],
       proxy: this.proxyUrl ? { server: this.proxyUrl } : undefined,
     });
-    this.browser.on("disconnected", () => {
-      this.browser = null;
-      this._context = null;
+    browser.on("disconnected", () => {
+      if (this.browser === browser) {
+        this.browser = null;
+        this._context = null;
+      }
     });
-    return this.browser;
+    this.browser = browser;
+    return browser;
+    })();
+    try {
+      return await this._browserPromise;
+    } finally {
+      this._browserPromise = null;
+    }
   }
 
   /**
@@ -399,15 +410,18 @@ class AjioScraperService {
       await new Promise((r) => setTimeout(r, waitTime));
     }
     this.busy++;
-    this.activePages.set(`${this.busy}`, {
+    this._pageSeq = (this._pageSeq || 0) + 1;
+    const token = `${Date.now()}_${this._pageSeq}`;
+    this.activePages.set(token, {
       createdAt: Date.now(),
       productId: null,
     });
+    return token;
   }
 
-  release(page) {
+  release(token) {
     this.busy = Math.max(0, this.busy - 1);
-    this.activePages.delete(page || "");
+    if (token) this.activePages.delete(token);
     this._cleanupOldPages();
   }
 
@@ -636,7 +650,7 @@ class AjioScraperService {
       }
       attempt++;
 
-      await this.acquire();
+      const slotToken = await this.acquire();
       let page = null;
       try {
         const context = await this.getContext();
@@ -690,7 +704,7 @@ class AjioScraperService {
         }
       } finally {
         if (page) await page.close().catch(() => {});
-        this.release();
+        this.release(slotToken);
       }
     }
 
@@ -1904,7 +1918,7 @@ const pd = product.productDetails || product;
             if (!txt)
               txt = await btns
                 .nth(i)
-                .evaluate((n) => n.textContent || "", { timeout: 3000 })
+                .evaluate((n) => n.textContent || "", undefined, { timeout: 3000 })
                 .catch(() => "");
             if (txt && txt.trim()) {
               const cleanColor = txt.trim().replace(/\s+/g, " ");

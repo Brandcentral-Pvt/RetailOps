@@ -1332,7 +1332,7 @@ const api = {
     const res = await fetch(url, { headers: authHeader, credentials: 'include' });
     if (!res.ok) {
       const error = await res.json().catch(() => ({}));
-      throw new Error(error.message || `Request failed: ${res.statusText}`);
+      throw new Error(error.message || error.error || `Request failed: ${res.statusText}`);
     }
     return res.json();
   },
@@ -1378,7 +1378,7 @@ const api = {
     });
     if (!res.ok) {
       const error = await res.json().catch(() => ({}));
-      throw new Error(error.message || `Request failed: ${res.statusText}`);
+      throw new Error(error.message || error.error || `Request failed: ${res.statusText}`);
     }
     return res.json();
   },
@@ -1390,7 +1390,7 @@ const api = {
     });
     if (!res.ok) {
       const error = await res.json().catch(() => ({}));
-      throw new Error(error.message || `Request failed: ${res.statusText}`);
+      throw new Error(error.message || error.error || `Request failed: ${res.statusText}`);
     }
     return res.json();
   },
@@ -1407,7 +1407,7 @@ const api = {
     });
     if (!res.ok) {
       const error = await res.json().catch(() => ({}));
-      throw new Error(error.message || `Request failed: ${res.statusText}`);
+      throw new Error(error.message || error.error || `Request failed: ${res.statusText}`);
     }
     return res.json();
   },
@@ -1617,7 +1617,7 @@ export const alertApi = {
     return api.post(`/alert-rules/${id}/execute`);
   },
   executeAllRules: async () => {
-    return api.post('/alert-rules/execute-all');
+    return api.post('/execute-all-rules');
   }
 };
 

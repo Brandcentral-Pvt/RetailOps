@@ -8,11 +8,13 @@ const passwordExpiryNotificationService = require('./passwordExpiryNotificationS
 class RecurringTaskScheduler {
     constructor() {
         this.job = null;
+        this.jobs = [];
         this.objectiveOnly = false;
     }
 
     start({objectiveOnly=false}={}) {
         this.objectiveOnly=objectiveOnly;
+        const cronOptions = { scheduled: true, timezone: process.env.AUTOMATION_TIMEZONE || 'Asia/Kolkata' };
         // Run every hour to check for recurring tasks
         this.job = cron.schedule('0 * * * *', async () => {
             try {
@@ -21,16 +23,20 @@ class RecurringTaskScheduler {
             } catch (err) {
                 console.error('Recurring task cycle failed:', err.message);
             }
-        });
+        }, cronOptions);
 
         // Run daily at 9 AM to check for expiring passwords
-        cron.schedule('0 9 * * *', async () => {
-            console.log('[PasswordExpiry] Running scheduled password expiry check...');
-            await passwordExpiryNotificationService.checkAndNotifyExpiringPasswords();
-        });
+        const passwordJob = cron.schedule('0 9 * * *', async () => {
+            try {
+                console.log('[PasswordExpiry] Running scheduled password expiry check...');
+                await passwordExpiryNotificationService.checkAndNotifyExpiringPasswords();
+            } catch (err) {
+                console.error('[PasswordExpiry] Scheduled check failed:', err.message);
+            }
+        }, cronOptions);
 
         // Run Keepa Seller ASIN auto-discovery every 12 hours
-        cron.schedule('0 */12 * * *', async () => {
+        const keepaJob = cron.schedule('0 */12 * * *', async () => {
             console.log('[Keepa] Running scheduled seller ASIN sync...');
             try {
                 if (!process.env.KEEPA_API_KEY) {
@@ -54,18 +60,21 @@ class RecurringTaskScheduler {
                 }
                 console.log('[Keepa] Scheduled sync complete');
             } catch (err) {
-                console.error('[Keepa] Scheduled sync error:', err);
+                console.error('[Keepa] Scheduled sync error:', err.message);
             }
-        });
+        }, cronOptions);
 
+        this.jobs = [this.job, passwordJob, keepaJob];
         console.log('Recurring task scheduler started');
     }
 
     stop() {
-        if (this.job) {
-            this.job.stop();
-            console.log('Recurring task scheduler stopped');
+        for (const job of this.jobs) {
+            try { job?.stop(); } catch { /* ignore */ }
         }
+        this.jobs = [];
+        this.job = null;
+        console.log('Recurring task scheduler stopped');
     }
 
     async processRecurringTasks() {
@@ -136,8 +145,9 @@ class RecurringTaskScheduler {
     calculateNextOccurrence(recurring) {
         if (!recurring.enabled) return null;
 
-        const now = new Date();
-        let nextDate = new Date(now);
+        const base = recurring.nextOccurrence ? new Date(recurring.nextOccurrence) : new Date();
+        const origin = Number.isFinite(base.getTime()) ? base : new Date();
+        let nextDate = new Date(origin);
 
         switch (recurring.frequency) {
             case 'DAILY':
@@ -145,12 +155,12 @@ class RecurringTaskScheduler {
                 break;
 
             case 'WEEKLY':
-                if (recurring.daysOfWeek && recurring.daysOfWeek.length > 0) {
-                    const currentDay = now.getDay();
-                    const sortedDays = recurring.daysOfWeek.sort((a, b) => a - b);
+                if (Array.isArray(recurring.daysOfWeek) && recurring.daysOfWeek.length > 0) {
+                    const currentDay = origin.getDay();
+                    const sortedDays = [...recurring.daysOfWeek].sort((a, b) => a - b);
 
                     let nextDay = sortedDays.find(day => day > currentDay);
-                    if (!nextDay) {
+                    if (nextDay === undefined) {
                         nextDay = sortedDays[0];
                         nextDate.setDate(nextDate.getDate() + 7);
                     }
@@ -162,16 +172,34 @@ class RecurringTaskScheduler {
                 }
                 break;
 
-            case 'MONTHLY':
+            case 'MONTHLY': {
+                const targetDay = origin.getDate();
+                nextDate.setDate(1);
                 nextDate.setMonth(nextDate.getMonth() + 1);
+                const lastDay = new Date(nextDate.getFullYear(), nextDate.getMonth() + 1, 0).getDate();
+                nextDate.setDate(Math.min(targetDay, lastDay));
                 break;
+            }
         }
 
         return nextDate;
     }
 
     async checkAndNotifyOverdueTasks() {
-        const { sendOverdueReminder } = require('./emailService');
+        const emailService = require('./emailService');
+        const sendReminder = typeof emailService.sendOverdueReminder === 'function'
+            ? (user, action) => emailService.sendOverdueReminder(user, action)
+            : async (user, action) => {
+                const safeTitle = String(action.Title || action.title || 'Overdue Task')
+                    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                const safeName = String(user.firstName || 'Team member')
+                    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                return emailService.send({
+                    to: user.email,
+                    subject: `Overdue Task Reminder: ${String(action.Title || action.title || 'Task').slice(0, 120)}`,
+                    html: `<p>Hello ${safeName},</p><p>The task <strong>${safeTitle}</strong> is overdue and requires attention.</p>`,
+                });
+            };
         const pool = await getPool();
         const result = await pool.request().query(`
             SELECT a.*, u.FirstName, u.LastName, u.Email FROM Actions a
@@ -204,7 +232,7 @@ class RecurringTaskScheduler {
                 }
                 // No database transaction spans the provider request. An
                 // already-admitted attempt can finish after a later cutover.
-                await sendOverdueReminder({ firstName: action.FirstName, lastName: action.LastName, email: action.Email }, action);
+                await sendReminder({ firstName: action.FirstName, lastName: action.LastName, email: action.Email }, action);
                 summary.sent++;
             } catch (err) {
                 if (taskRuntimeControl.isControlError(err)) {

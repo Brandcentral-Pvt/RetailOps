@@ -8,6 +8,7 @@ import RuleSellerSelect from './RuleSellerSelect';
 import {buildConfig, dateLimits, initialForm, sourceOptions, addMetricCondition, requiresAllAssigned, requiresAllAlertSellers} from './ruleEditorModel.mjs';
 import {revalidateWhenVisible} from './revalidateWhenVisible.mjs';
 import {conditionStats} from './ruleExperience.mjs';
+import {createRequestId} from './requestId.mjs';
 
 const counts = [['evaluated','Checked'],['matched','Matched'],['unmatched','Did not match'],['unknown','Unknown']];
 const actionLabel = { REPORT: 'Record matching products', CREATE_TASK: 'Create employee tasks', SEND_ALERT: 'Send in-app alert' };
@@ -45,8 +46,7 @@ export function RulePreviewResults({result,config,source}) {
   </section>;
 }
 
-const requestId = () => globalThis.crypto.randomUUID?.() ?? Array.from(
-  globalThis.crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2,'0')).join('');
+const requestId = createRequestId;
 
 function BuilderHeading({number,title,description}) {
   return <div className="rs16-builder-heading"><span aria-hidden="true">{number}</span><div><h3>{title}</h3><p>{description}</p></div></div>;

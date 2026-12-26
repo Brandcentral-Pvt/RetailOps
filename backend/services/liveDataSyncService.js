@@ -269,7 +269,7 @@ class LiveDataSyncService extends EventEmitter {
                 if (!sellerLock) throw syncError('seller_sync_provider_busy', safeMessage('seller_sync_provider_busy'), 409);
                 await this._assertRun();
                 const initial = await this._sellerRuns.items(run);
-                this.activeSyncs.set(run.sellerId, { runId: run.runId, status: 'RUNNING', totalAsins: initial.length });
+                this.activeSyncs.set(run.sellerId, { sellerId: run.sellerId, runId: run.runId, status: 'RUNNING', successCount: 0, totalAsins: initial.length });
                 this.emit('liveSync:started', { sellerId: run.sellerId, runId: run.runId, totalAsins: initial.length });
                 const batches = this._createBatches(initial, this._config.maxPerRequest);
                 const attempted = new Set();
@@ -505,22 +505,22 @@ class LiveDataSyncService extends EventEmitter {
         // Build the seller list FIRST so we can create the durable run record
         const pool = await getPool();
         const hardPredicate = asinCompletenessService.buildHardPredicate();
-        let sellersQuery = `
+        const request = pool.request();
+        let sellerFilterSql = '';
+        if (sellerIds && sellerIds.length > 0) {
+            sellerFilterSql = ` AND s.Id IN (${sellerIds.map((_, i) => `@sellerId${i}`).join(',')})`;
+            sellerIds.forEach((id, i) => request.input(`sellerId${i}`, sql.VarChar, id));
+        }
+        const sellersQuery = `
             SELECT s.Id, s.Name,
                    COUNT(a.Id) as AsinCount,
                    COUNT(a.Id) - ISNULL(SUM(CASE WHEN (${hardPredicate}) THEN 1 ELSE 0 END), 0) AS IncompleteCount
             FROM Sellers s
             JOIN Asins a ON a.SellerId = s.Id
             WHERE s.IsActive = 1 AND a.SellerPauseOwned=0 AND a.Status = 'Active' AND a.AsinCode LIKE 'B0%'
+            ${sellerFilterSql}
             GROUP BY s.Id, s.Name, s.SyncPriority
             HAVING COUNT(a.Id) > 0
-        `;
-        const request = pool.request();
-        if (sellerIds && sellerIds.length > 0) {
-            sellersQuery += ` AND s.Id IN (${sellerIds.map((_, i) => `@sellerId${i}`).join(',')})`;
-            sellerIds.forEach((id, i) => request.input(`sellerId${i}`, sql.VarChar, id));
-        }
-        sellersQuery += `
             ORDER BY ISNULL(s.SyncPriority, 999), s.Name
         `;
 

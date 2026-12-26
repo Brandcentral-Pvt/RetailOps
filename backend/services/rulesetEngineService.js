@@ -120,15 +120,16 @@ function evaluateCondition(condition, entity) {
     return false;
   }
 
-  // ── Boolean attributes (only when both sides are actually boolean) ──
-  const isEntityBool = typeof entityValue === 'boolean' || entityValue === 1 || entityValue === 0;
-  const boolValues = ['true', 'false', true, false, 1, 0, 'Yes', 'No', 'yes', 'no', 'Y', 'N', 'y', 'n'];
-  if (isEntityBool && boolValues.includes(value)) {
+  // ── Boolean attributes (only treat numeric 0/1 as booleans for equality checks) ──
+  const boolEqOps = new Set(['=', 'is', '≠', 'is not']);
+  const stringBoolValues = new Set(['true', 'false', 'Yes', 'No', 'yes', 'no', 'Y', 'N', 'y', 'n']);
+  const isStrictBoolEntity = typeof entityValue === 'boolean';
+  const isNumericFlag = (entityValue === 0 || entityValue === 1) && (typeof value === 'boolean' || stringBoolValues.has(value));
+  if (boolEqOps.has(operator) && (isStrictBoolEntity || isNumericFlag) && (typeof value === 'boolean' || stringBoolValues.has(value) || value === 0 || value === 1)) {
     const boolVal = value === 'true' || value === true || value === 1 || value === 'Yes' || value === 'yes' || value === 'Y' || value === 'y';
     const currentBool = entityValue === true || entityValue === 1;
     if (operator === '=' || operator === 'is') return currentBool === boolVal;
-    if (operator === '≠' || operator === 'is not') return currentBool !== boolVal;
-    return false;
+    return currentBool !== boolVal;
   }
 
   // ── List (tags array) ──

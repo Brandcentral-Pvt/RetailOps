@@ -3,6 +3,7 @@ import {useRead} from './useRuleDetailRead';
 import {failureLabel,ruleTime,statusLabel} from './ruleDetailModel.mjs';
 import {operationsContractCurrent} from './operationsViewModel.mjs';
 import {occurrenceReason} from './ruleTriggerModel.mjs';
+import {createRequestId} from './requestId.mjs';
 
 const PAGE_SIZE=25;
 const states={MANUAL:'Manual only',STOPPED:'Stopped',APPROVED:'Trigger approved',APPROVAL_REQUIRED:'Approval required',DISPATCH_DISABLED:'Dispatch disabled',PLANNING_ERROR:'Planning needs review'};
@@ -56,7 +57,7 @@ export default function RuleOperations({api,schema,onDenied,onOpen,onChanged,ref
   function prepare(rule,kind) {
     if(locked||!current||!schema?.automaticDispatch)return;
     if(kind==='stop'?!validRevision(rule.stopGeneration):kind==='pause'?(rule.ruleState!=='ACTIVE'||!validRevision(rule.revision)):!canActivate(rule))return;
-    const body=kind==='stop'?{expectedGeneration:rule.stopGeneration}:{requestId:crypto.randomUUID(),expectedRevision:rule.revision};
+    const body=kind==='stop'?{expectedGeneration:rule.stopGeneration}:{requestId:createRequestId(),expectedRevision:rule.revision};
     setPending({id:rule.id,name:rule.name,kind,body});setUncertain(false);setNotice('');
   }
   async function commit(){

@@ -53,6 +53,10 @@ function create(name, opts = {}) {
     logger.warn(`Queue [${name}] job ${job.id} stalled`, { queue: name, jobId: job.id });
   });
 
+  queue.on('error', (err) => {
+    logger.error(`Queue [${name}] Redis/client error`, { queue: name, error: err.message });
+  });
+
   queues[name] = queue;
   logger.info(`Queue [${name}] initialized`, {
     attempts: opts.attempts || 3,
