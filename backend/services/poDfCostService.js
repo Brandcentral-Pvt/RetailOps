@@ -2,6 +2,7 @@
 
 const { sql } = require('../database/db');
 const { notFound, containsPattern, paging, pageInfo, orderBy } = require('./saleCostErrors');
+const { poDfScopeClause, bindInputs } = require('./saleCostScope');
 
 /**
  * PO/DF Cost query service.
@@ -41,10 +42,16 @@ const PO_DF_SORT = {
 const isFalse = value => value === false || value === 'false' || value === '0';
 const upper = value => String(value).trim().toUpperCase();
 
-function poDfFilter(filters = {}) {
+function poDfFilter(filters = {}, scope = null) {
   const where = [];
   const inputs = [];
   const add = (clause, name, type, value) => { where.push(clause); inputs.push([name, type, value]); return add; };
+
+  const scopeSql = poDfScopeClause('p.AsinCode', 'vc.VendorCode', scope, 'pdScope');
+  if (scopeSql) {
+    where.push(scopeSql.clause);
+    inputs.push(...scopeSql.inputs);
+  }
 
   if (filters.search) {
     add(`(p.AsinCode LIKE @search ESCAPE '\\' OR vc.VendorCode LIKE @search ESCAPE '\\' OR p.ModelNumber LIKE @search ESCAPE '\\' OR p.ExternalId LIKE @search ESCAPE '\\' OR p.ProductDescription LIKE @search ESCAPE '\\')`,
@@ -73,9 +80,9 @@ function poDfFilter(filters = {}) {
   };
 }
 
-async function queryPoDfCostData(filters = {}, pool) {
+async function queryPoDfCostData(filters = {}, pool, scope = null) {
   const pg = paging(filters, { defaultLimit: 50 });
-  const { from, where, bind } = poDfFilter(filters);
+  const { from, where, bind } = poDfFilter(filters, scope);
 
   const count = await bind(pool.request()).query(`SELECT COUNT(*) AS total ${from} ${where}`);
   const data = await bind(pool.request())
@@ -112,15 +119,16 @@ async function getPoDfCostById(id, pool) {
 }
 
 /** Current PO and DF records of one ASIN, side by side. */
-async function getPoDfForAsin(asinCode, pool) {
+async function getPoDfForAsin(asinCode, pool, scope = null) {
   const code = upper(asinCode);
-  const result = await pool.request()
-    .input('asinCode', sql.VarChar(50), code)
-    .query(`
+  const scopeSql = poDfScopeClause('p.AsinCode', 'vc.VendorCode', scope, 'pdAsin');
+  const req = pool.request().input('asinCode', sql.VarChar(50), code);
+  if (scopeSql) bindInputs(req, scopeSql.inputs);
+  const result = await req.query(`
       SELECT ${PO_DF_COLUMNS}
       FROM ${PO_DF_SOURCE} p
       JOIN dbo.VendorCodes vc ON vc.Id = p.VendorCodeId
-      WHERE p.AsinCode = @asinCode AND p.rn = 1
+      WHERE p.AsinCode = @asinCode AND p.rn = 1${scopeSql ? ` AND ${scopeSql.clause}` : ''}
       ORDER BY p.CodeType, p.CreatedAt DESC, vc.VendorCode;
       SELECT TOP 1 a.Title AS asinTitle FROM dbo.Asins a WHERE a.AsinCode = @asinCode ORDER BY a.Id;
     `);
@@ -146,8 +154,8 @@ async function getPoDfForAsin(asinCode, pool) {
  * PO vs DF comparison: one row per ASIN with its current PO cost and DF cost.
  * When several vendors quote the same ASIN and type, the most recent upload is used.
  */
-async function getPoDfComparison(filters = {}, pool) {
-  const { from, where, bind } = poDfFilter({ ...filters, latestOnly: true, batchId: undefined });
+async function getPoDfComparison(filters = {}, pool, scope = null) {
+  const { from, where, bind } = poDfFilter({ ...filters, latestOnly: true, batchId: undefined }, scope);
   const limit = Math.min(5000, Math.max(1, Number.parseInt(filters.limit, 10) || 1000));
   const onlyBoth = filters.onlyBoth === true || filters.onlyBoth === 'true' || filters.onlyBoth === '1';
   const result = await bind(pool.request())
@@ -229,8 +237,8 @@ const COST_BANDS = `CASE
   WHEN p.CostPrice < 2000 THEN 4 ELSE 5 END`;
 const COST_BAND_LABELS = { 1: '< 100', 2: '100-500', 3: '500-1000', 4: '1000-2000', 5: '2000+' };
 
-async function getPoDfAnalytics(filters = {}, pool) {
-  const { from, where, bind } = poDfFilter({ ...filters, latestOnly: true, batchId: undefined });
+async function getPoDfAnalytics(filters = {}, pool, scope = null) {
+  const { from, where, bind } = poDfFilter({ ...filters, latestOnly: true, batchId: undefined }, scope);
   const run = query => bind(pool.request()).query(query);
   const and = where ? `${where} AND` : 'WHERE';
 
@@ -273,8 +281,8 @@ async function getPoDfAnalytics(filters = {}, pool) {
 const EXPORT_LIMIT = 100000;
 
 /** Rows for the Excel export: the same filter as the grid, with sheet-style headers. */
-async function exportPoDfCostData(filters = {}, pool) {
-  const { from, where, bind } = poDfFilter(filters);
+async function exportPoDfCostData(filters = {}, pool, scope = null) {
+  const { from, where, bind } = poDfFilter(filters, scope);
   const result = await bind(pool.request()).query(`
     SELECT TOP (${EXPORT_LIMIT})
       vc.VendorCode AS [Vendor], vc.VendorName AS [Vendor Name], p.CodeType AS [PO/DF], p.AsinCode AS [ASIN],
@@ -291,14 +299,18 @@ async function exportPoDfCostData(filters = {}, pool) {
 }
 
 /** ASINs that currently have both a PO and a DF cost. */
-async function getAsinsWithBothPoAndDf(pool) {
-  const result = await pool.request().query(`
+async function getAsinsWithBothPoAndDf(pool, scope = null) {
+  const scopeSql = poDfScopeClause('p.AsinCode', 'vc.VendorCode', scope, 'pdBoth');
+  const req = pool.request();
+  if (scopeSql) bindInputs(req, scopeSql.inputs);
+  const result = await req.query(`
     SELECT p.AsinCode AS asinCode,
            (SELECT TOP 1 a.Title FROM dbo.Asins a WHERE a.AsinCode = p.AsinCode ORDER BY a.Id) AS asinTitle,
            COUNT(CASE WHEN p.CodeType = 'PO' THEN 1 END) AS poCount,
            COUNT(CASE WHEN p.CodeType = 'DF' THEN 1 END) AS dfCount
     FROM ${PO_DF_SOURCE} p
-    WHERE p.rn = 1
+    JOIN dbo.VendorCodes vc ON vc.Id = p.VendorCodeId
+    WHERE p.rn = 1${scopeSql ? ` AND ${scopeSql.clause}` : ''}
     GROUP BY p.AsinCode
     HAVING COUNT(CASE WHEN p.CodeType = 'PO' THEN 1 END) > 0
        AND COUNT(CASE WHEN p.CodeType = 'DF' THEN 1 END) > 0

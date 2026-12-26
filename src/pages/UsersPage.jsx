@@ -1,14 +1,16 @@
 import { Spinner } from "@/components/Spinner";
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { userApi, roleApi } from '../services/api';
+import { useNavigate } from 'react-router-dom';
+import { userApi } from '../services/api';
 import { useSocket } from '../contexts/SocketContext';
+import { useAuth } from '../contexts/AuthContext';
 import {
     Users, Shield, UserPlus, Search, Pencil, Trash2, Mail, Phone,
     Clock, CheckCircle2, XCircle, Info, UserCheck, RefreshCw, Store, Check,
-    SlidersHorizontal, Lock, Plus, User, AlertCircle, Send, Eye, Briefcase
+    SlidersHorizontal, Lock, User, AlertCircle, Send, Eye, Briefcase
 } from 'lucide-react';
 import {
-    Button, Segmented, Table, Modal, Input, Row, Col,
+    Button, Table, Modal, Input, Row, Col,
     Typography, Tooltip, Select, Switch,
     notification, message as antdMessage, Popconfirm, Drawer
 } from 'antd';
@@ -183,19 +185,16 @@ const formatLastActive = (timestamp) => {
 };
 
 const UsersPage = () => {
+    const navigate = useNavigate();
+    const { hasPermission } = useAuth();
     const socket = useSocket();
     const [messageApi, messageContextHolder] = antdMessage.useMessage();
     const [notificationApi, notificationContextHolder] = notification.useNotification();
 
-    const [activeTab, setActiveTab] = useState('users');
     const [users, setUsers] = useState([]);
     const [roles, setRoles] = useState([]);
-    const [matrixRoles, setMatrixRoles] = useState([]);
-    const [matrixSaving, setMatrixSaving] = useState(false);
     const [sellers, setSellers] = useState([]);
     const [managers, setManagers] = useState([]);
-    const [groupedPermissions, setGroupedPermissions] = useState({});
-    const [allPermissions, setAllPermissions] = useState([]);
     const [loading, setLoading] = useState(true);
     const [searchText, setSearchText] = useState('');
     const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -206,7 +205,6 @@ const UsersPage = () => {
     const [totalRecords, setTotalRecords] = useState(0);
     const [serverActiveCount, setServerActiveCount] = useState(0);
     const [serverInactiveCount, setServerInactiveCount] = useState(0);
-    const [permissionSearch, setPermissionSearch] = useState('');
     const [showUserModal, setShowUserModal] = useState(false);
     const [editingUser, setEditingUser] = useState(null);
     const [prevAssignedSellers, setPrevAssignedSellers] = useState([]);
@@ -221,13 +219,8 @@ const UsersPage = () => {
     const [emailUser, setEmailUser] = useState(null);
     const [emailForm, setEmailForm] = useState({ subject: '', message: '' });
     const [sendingEmail, setSendingEmail] = useState(false);
-    const [showRoleModal, setShowRoleModal] = useState(false);
     const [showProfileDrawer, setShowProfileDrawer] = useState(false);
     const [profileUser, setProfileUser] = useState(null);
-    const [editingRole, setEditingRole] = useState(null);
-    const [roleFormData, setRoleFormData] = useState({
-        name: '', displayName: '', description: '', level: 30, color: '#1e293b'
-    });
 
     useEffect(() => {
         const handler = setTimeout(() => {
@@ -282,18 +275,10 @@ const UsersPage = () => {
 
     const loadRolesAndPerms = useCallback(async () => {
         try {
-            const [rolesRes, permsRes] = await Promise.all([
-                userApi.getRoles(), roleApi.getPermissions()
-            ]);
+            const rolesRes = await userApi.getRoles();
             if (rolesRes.success) {
                 const rolesData = rolesRes.data?.roles || rolesRes.data || [];
-                const allRoles = Array.isArray(rolesData) ? rolesData : [];
-                setRoles(allRoles);
-                setMatrixRoles(JSON.parse(JSON.stringify(allRoles)));
-            }
-            if (permsRes.success) {
-                setGroupedPermissions(permsRes.data?.groupedPermissions || {});
-                setAllPermissions(permsRes.data?.permissions || []);
+                setRoles(Array.isArray(rolesData) ? rolesData : []);
             }
         } catch (error) {
             console.error('Failed to load roles:', error);
@@ -524,136 +509,6 @@ const UsersPage = () => {
             setSendingEmail(false);
         }
     };
-
-    const handleToggleCellPermission = (roleId, permId) => {
-        setMatrixRoles(prev => prev.map(r => {
-            if ((r._id || r.id) === roleId) {
-                const ids = r.permissions?.map(p => p._id || p.id || p) || [];
-                const isAssigned = ids.includes(permId);
-                const updated = isAssigned ? ids.filter(id => id !== permId) : [...ids, permId];
-                const permsObjects = updated.map(id => {
-                    const found = allPermissions.find(p => p._id === id || p.id === id);
-                    return found || { id, _id: id };
-                });
-                return { ...r, permissions: permsObjects };
-            }
-            return r;
-        }));
-    };
-
-    const toPermissionIds = (permissions) =>
-        (permissions || []).map(p => p._id || p.id || p).filter(Boolean).sort();
-
-    // Some deployments return only `groupedPermissions`, so derive the total
-    // rather than rendering a misleading "2/0".
-    const totalPermissionCount = allPermissions.length || Object.values(groupedPermissions)
-        .reduce((sum, perms) => sum + (perms?.length || 0), 0);
-
-    // Roles whose edited permission set differs from what the server returned.
-    const dirtyRoleIds = useMemo(() => {
-        const dirty = new Set();
-        matrixRoles.forEach(edited => {
-            const id = edited._id || edited.id;
-            const original = roles.find(r => (r._id || r.id) === id);
-            const before = toPermissionIds(original?.permissions).join(',');
-            const after = toPermissionIds(edited.permissions).join(',');
-            if (before !== after) dirty.add(id);
-        });
-        return dirty;
-    }, [matrixRoles, roles]);
-
-    const hasUnsavedMatrixChanges = dirtyRoleIds.size > 0;
-
-    const handleDiscardMatrixChanges = useCallback(() => {
-        setMatrixRoles(prev => prev.map(edited => {
-            const id = edited._id || edited.id;
-            const original = roles.find(r => (r._id || r.id) === id);
-            return original ? { ...original } : edited;
-        }));
-    }, [roles]);
-
-    const handleSaveMatrixPermissions = async () => {
-        const changed = matrixRoles.filter(r => dirtyRoleIds.has(r._id || r.id));
-        if (changed.length === 0) return;
-
-        setMatrixSaving(true);
-        try {
-            for (const r of changed) {
-                const ids = toPermissionIds(r.permissions);
-                await roleApi.update(r._id || r.id, { permissions: ids });
-            }
-            notificationApi.success({
-                message: 'Permissions Saved',
-                description: `Updated ${changed.length} ${changed.length === 1 ? 'role' : 'roles'}.`,
-                placement: 'topRight'
-            });
-            await loadRolesAndPerms();
-        } catch (error) {
-            messageApi.error(error.message || 'Failed to save permissions');
-        } finally {
-            setMatrixSaving(false);
-        }
-    };
-
-    const handleOpenRoleModal = (role = null) => {
-        if (role) {
-            setEditingRole(role);
-            setRoleFormData({
-                name: role.name || '', displayName: role.displayName || '',
-                description: role.description || '', level: role.level || 30,
-                color: role.color || '#1e293b'
-            });
-        } else {
-            setEditingRole(null);
-            setRoleFormData({ name: '', displayName: '', description: '', level: 30, color: '#1e293b' });
-        }
-        setShowRoleModal(true);
-    };
-
-    const handleSaveRole = async () => {
-        if (!roleFormData.displayName) {
-            messageApi.warning('Display name is required');
-            return;
-        }
-        try {
-            const nameSlug = roleFormData.name || roleFormData.displayName.toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '');
-            const data = { ...roleFormData, name: nameSlug };
-            if (editingRole) {
-                await roleApi.update(editingRole._id || editingRole.id, data);
-                messageApi.success('Role updated');
-            } else {
-                await roleApi.create(data);
-                messageApi.success('Role created');
-            }
-            setShowRoleModal(false);
-            loadRolesAndPerms();
-        } catch (error) {
-            messageApi.error(error.message || 'Failed to save role');
-        }
-    };
-
-    const handleDeleteRole = async (roleId) => {
-        try {
-            await roleApi.delete(roleId);
-            messageApi.success('Role deleted');
-            loadRolesAndPerms();
-        } catch (error) {
-            messageApi.error(error.message || 'Failed to delete role');
-        }
-    };
-
-    const filteredGroupedPermissions = useMemo(() => {
-        if (!permissionSearch) return groupedPermissions;
-        const result = {};
-        Object.entries(groupedPermissions).forEach(([cat, perms]) => {
-            const filtered = perms.filter(p =>
-                p.displayName?.toLowerCase().includes(permissionSearch.toLowerCase()) ||
-                p.name?.toLowerCase().includes(permissionSearch.toLowerCase())
-            );
-            if (filtered.length > 0) result[cat] = filtered;
-        });
-        return result;
-    }, [groupedPermissions, permissionSearch]);
 
     const filteredSupervisors = useMemo(() => {
         const q = modalSearchSupervisor.toLowerCase();
@@ -1112,11 +967,30 @@ const UsersPage = () => {
                                 margin: 0,
                                 lineHeight: 1.5
                             }}>
-                                Manage users, roles and permissions across your team
+                                Manage user accounts, seller assignments, and account status.
                             </p>
                         </div>
 
                         <div style={{ display: 'flex', gap: 10, flexShrink: 0, flexWrap: 'wrap' }}>
+                            {hasPermission('roles_view') && (
+                                <Button
+                                    icon={<Shield size={14} />}
+                                    onClick={() => navigate('/roles')}
+                                    style={{
+                                        borderRadius: "var(--radius-md)",
+                                        fontWeight: 600,
+                                        fontSize: 'var(--font-size-sm)',
+                                        height: 38,
+                                        paddingInline: 16,
+                                        border: '1px solid var(--border-light)',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: 6
+                                    }}
+                                >
+                                    Roles & Permissions
+                                </Button>
+                            )}
                             <Button
                                 icon={<RefreshCw size={14} />}
                                 onClick={loadUsers}
@@ -1135,49 +1009,29 @@ const UsersPage = () => {
                             >
                                 Refresh
                             </Button>
-                            {activeTab === 'users' ? (
-                                <Button
-                                    type="primary"
-                                    icon={<UserPlus size={14} />}
-                                    onClick={() => handleOpenUserModal()}
-                                    style={{
-                                        borderRadius: "var(--radius-md)",
-                                        fontWeight: 600,
-                                        fontSize: 'var(--font-size-sm)',
-                                        height: 38,
-                                        paddingInline: 18,
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        gap: 6
-                                    }}
-                                >
-                                    Add User
-                                </Button>
-                            ) : (
-                                <Button
-                                    type="primary"
-                                    icon={<Plus size={14} />}
-                                    onClick={() => handleOpenRoleModal()}
-                                    style={{
-                                        borderRadius: "var(--radius-md)",
-                                        fontWeight: 600,
-                                        fontSize: 'var(--font-size-sm)',
-                                        height: 38,
-                                        paddingInline: 18,
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        gap: 6
-                                    }}
-                                >
-                                    Create Role
-                                </Button>
-                            )}
+                            <Button
+                                type="primary"
+                                icon={<UserPlus size={14} />}
+                                onClick={() => handleOpenUserModal()}
+                                style={{
+                                    borderRadius: "var(--radius-md)",
+                                    fontWeight: 600,
+                                    fontSize: 'var(--font-size-sm)',
+                                    height: 38,
+                                    paddingInline: 18,
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: 6
+                                }}
+                            >
+                                Add User
+                            </Button>
                         </div>
                     </div>
                 </div>
 
                 <div style={{ padding: '20px clamp(16px, 2.2vw, 28px)' }}>
-                    {/* Tab Switcher + Filters */}
+                    {/* Filters */}
                     <div style={{
                         background: 'var(--bg-secondary)',
                         borderRadius: "var(--radius-lg)",
@@ -1193,177 +1047,69 @@ const UsersPage = () => {
                             flexWrap: 'wrap',
                             gap: 16
                         }}>
-                            <Segmented
-                                value={activeTab}
-                                onChange={setActiveTab}
-                                options={[
-                                    {
-                                        label: (
-                                            <span style={{
-                                                display: 'inline-flex',
-                                                alignItems: 'center',
-                                                gap: 6,
-                                                fontSize: 'var(--font-size-sm)',
-                                                fontWeight: 600,
-                                                padding: '2px 4px'
-                                            }}>
-                                                <Users size={14} /> Members
-                                            </span>
-                                        ),
-                                        value: 'users'
-                                    },
-                                    {
-                                        label: (
-                                            <span style={{
-                                                display: 'inline-flex',
-                                                alignItems: 'center',
-                                                gap: 6,
-                                                fontSize: 'var(--font-size-sm)',
-                                                fontWeight: 600,
-                                                padding: '2px 4px'
-                                            }}>
-                                                <Lock size={14} /> Permissions
-                                            </span>
-                                        ),
-                                        value: 'roles'
-                                    }
-                                ]}
-                                style={{
-                                    background: 'var(--bg-tertiary)',
-                                    padding: 4,
-                                    borderRadius: "var(--radius-md)"
-                                }}
-                            />
-
-                            {activeTab === 'users' ? (
-                                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-                                    <Input
-                                        prefix={<Search size={14} style={{ color: 'var(--text-muted)' }} />}
-                                        placeholder="Search users..."
-                                        allowClear
-                                        value={searchText}
-                                        onChange={e => setSearchText(e.target.value)}
-                                        style={{
-                                            width: 260,
-                                            borderRadius: "var(--radius-md)",
-                                            height: 38
-                                        }}
-                                    />
-                                    <Select
-                                        placeholder="All Roles"
-                                        allowClear
-                                        value={selectedRole || undefined}
-                                        onChange={v => { setSelectedRole(v || ''); setCurrentPage(1); }}
-                                        style={{ width: 160 }}
-                                        size="middle"
-                                        suffixIcon={<SlidersHorizontal size={12} style={{ color: 'var(--text-muted)' }} />}
-                                    >
-                                        {roles.map(r => (
-                                            <Option key={r._id || r.id} value={r.name || r.id}>
-                                                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                                                    <span style={{
-                                                        width: 8,
-                                                        height: 8,
-                                                        borderRadius: '50%',
-                                                        background: r.color || 'var(--text-muted)',
-                                                        flexShrink: 0
-                                                    }} />
-                                                    <span>{r.displayName}</span>
-                                                </div>
-                                            </Option>
-                                        ))}
-                                    </Select>
-                                    <Select
-                                        placeholder="All Status"
-                                        allowClear
-                                        value={selectedStatus || undefined}
-                                        onChange={v => { setSelectedStatus(v !== undefined ? v : ''); setCurrentPage(1); }}
-                                        style={{ width: 140 }}
-                                        size="middle"
-                                    >
-                                        <Option value="true">
-                                            <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                                                <span style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--text-success)', flexShrink: 0 }} />
-                                                Active
-                                            </span>
+                            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+                                <Input
+                                    prefix={<Search size={14} style={{ color: 'var(--text-muted)' }} />}
+                                    placeholder="Search users..."
+                                    allowClear
+                                    value={searchText}
+                                    onChange={e => setSearchText(e.target.value)}
+                                    style={{
+                                        width: 260,
+                                        borderRadius: "var(--radius-md)",
+                                        height: 38
+                                    }}
+                                />
+                                <Select
+                                    placeholder="All Roles"
+                                    allowClear
+                                    value={selectedRole || undefined}
+                                    onChange={v => { setSelectedRole(v || ''); setCurrentPage(1); }}
+                                    style={{ width: 160 }}
+                                    size="middle"
+                                    suffixIcon={<SlidersHorizontal size={12} style={{ color: 'var(--text-muted)' }} />}
+                                >
+                                    {roles.map(r => (
+                                        <Option key={r._id || r.id} value={r.name || r.id}>
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                                <span style={{
+                                                    width: 8,
+                                                    height: 8,
+                                                    borderRadius: '50%',
+                                                    background: r.color || 'var(--text-muted)',
+                                                    flexShrink: 0
+                                                }} />
+                                                <span>{r.displayName}</span>
+                                            </div>
                                         </Option>
-                                        <Option value="false">
-                                            <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                                                <span style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--border-medium)', flexShrink: 0 }} />
-                                                Inactive
-                                            </span>
-                                        </Option>
-                                    </Select>
-                                </div>
-                            ) : (
-                                <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-                                    <Input
-                                        prefix={<Search size={14} style={{ color: 'var(--text-muted)' }} />}
-                                        placeholder="Search permissions..."
-                                        allowClear
-                                        value={permissionSearch}
-                                        onChange={e => setPermissionSearch(e.target.value)}
-                                        style={{ width: 240, borderRadius: "var(--radius-md)", height: 38 }}
-                                    />
-                                    <span
-                                        aria-live="polite"
-                                        style={{
-                                            display: 'inline-flex',
-                                            alignItems: 'center',
-                                            gap: 6,
-                                            fontSize: 'var(--font-size-sm)',
-                                            fontWeight: 600,
-                                            color: hasUnsavedMatrixChanges ? 'var(--text-warning)' : 'var(--text-muted)',
-                                            background: hasUnsavedMatrixChanges ? 'var(--bg-warning-subtle)' : 'transparent',
-                                            border: hasUnsavedMatrixChanges ? '1px solid var(--border-light)' : '1px solid transparent',
-                                            padding: '4px 10px',
-                                            borderRadius: "var(--radius-lg)"
-                                        }}
-                                    >
-                                        {hasUnsavedMatrixChanges
-                                            ? `${dirtyRoleIds.size} unsaved ${dirtyRoleIds.size === 1 ? 'change' : 'changes'}`
-                                            : 'All changes saved'}
-                                    </span>
-                                    <div style={{ display: 'flex', gap: 8 }}>
-                                        <Button
-                                            onClick={handleDiscardMatrixChanges}
-                                            disabled={!hasUnsavedMatrixChanges || matrixSaving}
-                                            style={{
-                                                borderRadius: "var(--radius-md)",
-                                                fontWeight: 600,
-                                                fontSize: 'var(--font-size-sm)',
-                                                height: 38
-                                            }}
-                                        >
-                                            Discard
-                                        </Button>
-                                        <Button
-                                            type="primary"
-                                            icon={<CheckCircle2 size={14} />}
-                                            loading={matrixSaving}
-                                            disabled={!hasUnsavedMatrixChanges}
-                                            onClick={handleSaveMatrixPermissions}
-                                            style={{
-                                                borderRadius: "var(--radius-md)",
-                                                fontWeight: 600,
-                                                fontSize: 'var(--font-size-sm)',
-                                                height: 38,
-                                                paddingInline: 16,
-                                                display: 'flex',
-                                                alignItems: 'center',
-                                                gap: 6
-                                            }}
-                                        >
-                                            Save Changes
-                                        </Button>
-                                    </div>
-                                </div>
-                            )}
+                                    ))}
+                                </Select>
+                                <Select
+                                    placeholder="All Status"
+                                    allowClear
+                                    value={selectedStatus || undefined}
+                                    onChange={v => { setSelectedStatus(v !== undefined ? v : ''); setCurrentPage(1); }}
+                                    style={{ width: 140 }}
+                                    size="middle"
+                                >
+                                    <Option value="true">
+                                        <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                            <span style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--text-success)', flexShrink: 0 }} />
+                                            Active
+                                        </span>
+                                    </Option>
+                                    <Option value="false">
+                                        <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                            <span style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--border-medium)', flexShrink: 0 }} />
+                                            Inactive
+                                        </span>
+                                    </Option>
+                                </Select>
+                            </div>
                         </div>
                     </div>
-                            {/* USERS TAB */}
-                            {activeTab === 'users' && (
-                        <>
+                    {/* USERS LIST */}
+                    <>
                             <div style={{
                                 display: 'grid',
                                 gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
@@ -1677,269 +1423,6 @@ const UsersPage = () => {
                                 />
                             </div>
                         </>
-                    )}
-
-                    {/* PERMISSIONS TAB */}
-                    {activeTab === 'roles' && (
-                        <>
-                            {Object.keys(filteredGroupedPermissions).length === 0 && (
-                                <div style={{
-                                    background: 'var(--bg-secondary)',
-                                    border: '1px solid var(--border-light)',
-                                    borderRadius: "var(--radius-lg)",
-                                    padding: '56px 24px',
-                                    textAlign: 'center'
-                                }}>
-                                    <div style={{
-                                        width: 64,
-                                        height: 64,
-                                        borderRadius: '50%',
-                                        background: 'var(--bg-tertiary)',
-                                        margin: '0 auto 16px',
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        justifyContent: 'center'
-                                    }}>
-                                        <Lock size={26} style={{ color: 'var(--text-muted)' }} />
-                                    </div>
-                                    <div style={{
-                                        fontSize: 'var(--font-size-lg)',
-                                        fontWeight: 600,
-                                        color: 'var(--text-primary)',
-                                        marginBottom: 6
-                                    }}>
-                                        {permissionSearch ? 'No matching permissions' : 'No permissions available'}
-                                    </div>
-                                    <div style={{ fontSize: 'var(--font-size-sm)', color: 'var(--text-muted)' }}>
-                                        {permissionSearch
-                                            ? `Nothing matches "${permissionSearch}". Try a different search term.`
-                                            : 'Permissions will appear here once they are defined for your roles.'}
-                                    </div>
-                                </div>
-                            )}
-                            {Object.entries(filteredGroupedPermissions).map(([category, perms]) => (
-                            <div key={category} style={{
-                                border: '1px solid var(--border-light)',
-                                borderRadius: "var(--radius-lg)",
-                                overflow: 'hidden',
-                                marginBottom: 16,
-                                boxShadow: 'var(--shadow-xs)',
-                                background: 'var(--bg-secondary)'
-                            }}>
-                                <div style={{
-                                    padding: '14px 20px',
-                                    borderBottom: '1px solid var(--bg-tertiary)',
-                                    background: 'var(--bg-hover)',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    gap: 10
-                                }}>
-                                    <div style={{
-                                        width: 28,
-                                        height: 28,
-                                        borderRadius: 6,
-                                        background: 'var(--bg-info-subtle)',
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        justifyContent: 'center'
-                                    }}>
-                                        <Shield size={14} style={{ color: 'var(--text-brand)' }} />
-                                    </div>
-                                    <span style={{
-                                        fontWeight: 600,
-                                        color: 'var(--text-primary)',
-                                        fontSize: 'var(--font-size-sm)',
-                                        textTransform: 'uppercase',
-                                        letterSpacing: '0.05em'
-                                    }}>
-                                        {category}
-                                    </span>
-                                    <span style={{
-                                        fontSize: 'var(--font-size-xs)',
-                                        fontWeight: 600,
-                                        color: 'var(--text-secondary)',
-                                        background: 'var(--bg-secondary)',
-                                        padding: '2px 10px',
-                                        borderRadius: "var(--radius-lg)",
-                                        border: '1px solid var(--border-light)'
-                                    }}>
-                                        {perms.length} {perms.length === 1 ? 'permission' : 'permissions'}
-                                    </span>
-                                </div>
-                                <div style={{ overflowX: 'auto' }}>
-                                    <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-                                        <thead>
-                                            <tr>
-                                                <th style={{
-                                                    width: 260,
-                                                    padding: '12px 20px',
-                                                    fontSize: 'var(--font-size-xs)',
-                                                    fontWeight: 600,
-                                                    color: 'var(--text-muted)',
-                                                    textAlign: 'left',
-                                                    background: 'var(--bg-hover)',
-                                                    textTransform: 'uppercase',
-                                                    letterSpacing: '0.05em',
-                                                    borderBottom: '1px solid var(--border-light)',
-                                                    position: 'sticky',
-                                                    left: 0,
-                                                    zIndex: 2
-                                                }}>
-                                                    Role
-                                                </th>
-                                                {perms.map(p => (
-                                                    <th key={p._id || p.id} style={{
-                                                        padding: '12px 14px',
-                                                        fontSize: 'var(--font-size-xs)',
-                                                        fontWeight: 600,
-                                                        color: 'var(--text-muted)',
-                                                        textAlign: 'center',
-                                                        minWidth: 130,
-                                                        borderLeft: '1px solid var(--bg-tertiary)',
-                                                        textTransform: 'uppercase',
-                                                        letterSpacing: '0.04em',
-                                                        background: 'var(--bg-hover)',
-                                                        borderBottom: '1px solid var(--border-light)'
-                                                    }}>
-                                                        <Tooltip title={p.name}>{p.displayName}</Tooltip>
-                                                    </th>
-                                                ))}
-                                            </tr>
-                                        </thead>
-                                        <tbody>
-                                            {matrixRoles.map(role => {
-                                                const rolePermIds = toPermissionIds(role.permissions);
-                                                const roleColor = role.color || getRoleColor(role.name);
-                                                const isDirty = dirtyRoleIds.has(role._id || role.id);
-                                                return (
-                                                    <tr
-                                                        key={role._id || role.id}
-                                                        style={{
-                                                            borderBottom: '1px solid var(--bg-tertiary)',
-                                                            transition: 'background 0.15s'
-                                                        }}
-                                                        onMouseEnter={(e) => e.currentTarget.style.background = 'var(--bg-hover)'}
-                                                        onMouseLeave={(e) => e.currentTarget.style.background = 'var(--bg-secondary)'}
-                                                    >
-                                                        <td style={{
-                                                            padding: '12px 20px',
-                                                            fontSize: 'var(--font-size-sm)',
-                                                            fontWeight: 600,
-                                                            color: 'var(--text-primary)',
-                                                            background: 'var(--bg-hover)',
-                                                            borderRight: '1px solid var(--border-light)',
-                                                            position: 'sticky',
-                                                            left: 0,
-                                                            zIndex: 1
-                                                        }}>
-                                                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                                                                <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                                                                    <span style={{
-                                                                        width: 8,
-                                                                        height: 8,
-                                                                        borderRadius: '50%',
-                                                                        background: roleColor,
-                                                                        flexShrink: 0
-                                                                    }} />
-                                                                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                                                        {role.displayName}
-                                                                    </span>
-                                                                    {isDirty && (
-                                                                        <Tooltip title="Unsaved permission changes">
-                                                                            <AlertCircle size={12} style={{ color: 'var(--text-warning)', flexShrink: 0 }} />
-                                                                        </Tooltip>
-                                                                    )}
-                                                                    <span style={{
-                                                                        fontSize: 'var(--font-size-xs)',
-                                                                        fontWeight: 600,
-                                                                        color: 'var(--text-muted)'
-                                                                    }}>
-                                                                        {rolePermIds.length}/{totalPermissionCount}
-                                                                    </span>
-                                                                </div>
-                                                                <div style={{ display: 'flex', gap: 4 }}>
-                                                                    <Button
-                                                                        type="text"
-                                                                        size="small"
-                                                                        aria-label={`Edit ${role.displayName} role`}
-                                                                        onClick={() => handleOpenRoleModal(role)}
-                                                                        icon={<Pencil size={12} />}
-                                                                        style={{ color: 'var(--text-secondary)' }}
-                                                                    />
-                                                                    {role.name !== 'super_admin' && (
-                                                                        <Popconfirm
-                                                                            title="Delete this role?"
-                                                                            description="Users with this role will lose permissions."
-                                                                            onConfirm={() => handleDeleteRole(role._id || role.id)}
-                                                                            okButtonProps={{ danger: true }}
-                                                                        >
-                                                                            <Button
-                                                                                type="text"
-                                                                                danger
-                                                                                size="small"
-                                                                                aria-label={`Delete ${role.displayName} role`}
-                                                                                icon={<Trash2 size={12} />}
-                                                                            />
-                                                                        </Popconfirm>
-                                                                    )}
-                                                                </div>
-                                                            </div>
-                                                        </td>
-                                                        {perms.map(perm => {
-                                                            const isAssigned = rolePermIds.includes(perm._id || perm.id);
-                                                            return (
-                                                                <td key={perm._id || perm.id} style={{
-                                                                    padding: '10px',
-                                                                    textAlign: 'center',
-                                                                    borderLeft: '1px solid var(--bg-tertiary)'
-                                                                }}>
-                                                                    <button
-                                                                        type="button"
-                                                                        role="checkbox"
-                                                                        aria-checked={isAssigned}
-                                                                        aria-label={`${perm.displayName} for ${role.displayName}`}
-                                                                        onClick={() => handleToggleCellPermission(role._id || role.id, perm._id || perm.id)}
-                                                                        style={{
-                                                                            width: 22,
-                                                                            height: 22,
-                                                                            padding: 0,
-                                                                            borderRadius: 6,
-                                                                            border: `2px solid ${isAssigned ? 'var(--text-success)' : 'var(--border-medium)'}`,
-                                                                            background: isAssigned ? 'var(--text-success)' : 'var(--bg-secondary)',
-                                                                            display: 'inline-flex',
-                                                                            alignItems: 'center',
-                                                                            justifyContent: 'center',
-                                                                            cursor: 'pointer',
-                                                                            transition: 'all 0.2s ease'
-                                                                        }}
-                                                                        onMouseEnter={(e) => {
-                                                                            if (!isAssigned) {
-                                                                                e.currentTarget.style.borderColor = 'var(--text-muted)';
-                                                                                e.currentTarget.style.background = 'var(--bg-hover)';
-                                                                            }
-                                                                        }}
-                                                                        onMouseLeave={(e) => {
-                                                                            if (!isAssigned) {
-                                                                                e.currentTarget.style.borderColor = 'var(--border-medium)';
-                                                                                e.currentTarget.style.background = 'var(--bg-secondary)';
-                                                                            }
-                                                                        }}
-                                                                    >
-                                                                        {isAssigned && <Check size={12} strokeWidth={3} color="var(--bc-white)" />}
-                                                                    </button>
-                                                                </td>
-                                                            );
-                                                        })}
-                                                    </tr>
-                                                );
-                                            })}
-                                        </tbody>
-                                    </table>
-                                </div>
-                            </div>
-                            ))}
-                        </>
-                    )}
                 </div>
 
                 {/* USER MODAL */}
@@ -2361,128 +1844,6 @@ const UsersPage = () => {
                                     </div>
                                 )}
                             </div>
-                        </div>
-                    </div>
-                </Modal>
-
-                {/* ROLE MODAL */}
-                <Modal
-                    title={
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                            <div style={{
-                                width: 36,
-                                height: 36,
-                                borderRadius: "var(--radius-md)",
-                                background: 'var(--bg-info-subtle)',
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                color: 'var(--text-brand)'
-                            }}>
-                                <Shield size={18} strokeWidth={2} />
-                            </div>
-                            <div>
-                                <div style={{ fontSize: 'var(--font-size-lg)', fontWeight: 600, color: 'var(--text-primary)' }}>
-                                    {editingRole ? 'Edit Role' : 'Create New Role'}
-                                </div>
-                                <div style={{ fontSize: 'var(--font-size-sm)', color: 'var(--text-secondary)', marginTop: 2 }}>
-                                    {editingRole ? 'Modify role configuration' : 'Define a new role'}
-                                </div>
-                            </div>
-                        </div>
-                    }
-                    open={showRoleModal}
-                    onCancel={() => setShowRoleModal(false)}
-                    centered
-                    destroyOnHidden
-                    width={500}
-                    footer={[
-                        <Button
-                            key="cancel"
-                            onClick={() => setShowRoleModal(false)}
-                            style={{ borderRadius: "var(--radius-md)", fontWeight: 600, fontSize: 'var(--font-size-sm)', height: 36 }}
-                        >
-                            Cancel
-                        </Button>,
-                        <Button
-                            key="save"
-                            type="primary"
-                            onClick={handleSaveRole}
-                            style={{
-                                borderRadius: "var(--radius-md)",
-                                fontWeight: 600,
-                                fontSize: 'var(--font-size-sm)',
-                                height: 36,
-                                background: 'var(--bg-brand)',
-                                border: 'none'
-                            }}
-                        >
-                            {editingRole ? 'Save Changes' : 'Create Role'}
-                        </Button>
-                    ]}
-                >
-                    <div style={{ padding: '12px 0' }}>
-                        <div style={{ marginBottom: 16 }}>
-                            <FieldLabel>Role Identifier</FieldLabel>
-                            <Input
-                                disabled={!!editingRole}
-                                placeholder="e.g. analyst_l2"
-                                value={roleFormData.name}
-                                onChange={e => setRoleFormData({ ...roleFormData, name: e.target.value })}
-                                style={{ borderRadius: "var(--radius-md)", height: 38 }}
-                            />
-                        </div>
-                        <div style={{ marginBottom: 16 }}>
-                            <FieldLabel>Display Name *</FieldLabel>
-                            <Input
-                                placeholder="e.g. Senior Analyst"
-                                value={roleFormData.displayName}
-                                onChange={e => setRoleFormData({ ...roleFormData, displayName: e.target.value })}
-                                style={{ borderRadius: "var(--radius-md)", height: 38 }}
-                            />
-                        </div>
-                        <Row gutter={12} style={{ marginBottom: 16 }}>
-                            <Col span={12}>
-                                <FieldLabel>Access Level (0-100)</FieldLabel>
-                                <Input
-                                    type="number"
-                                    min={0}
-                                    max={100}
-                                    value={roleFormData.level}
-                                    onChange={e => setRoleFormData({ ...roleFormData, level: parseInt(e.target.value) || 0 })}
-                                    style={{ borderRadius: "var(--radius-md)", height: 38 }}
-                                />
-                            </Col>
-                            <Col span={12}>
-                                <FieldLabel>Color</FieldLabel>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                                    <Input
-                                        type="color"
-                                        value={roleFormData.color}
-                                        onChange={e => setRoleFormData({ ...roleFormData, color: e.target.value })}
-                                        style={{
-                                            width: 50,
-                                            height: 38,
-                                            padding: 4,
-                                            cursor: 'pointer',
-                                            borderRadius: "var(--radius-md)"
-                                        }}
-                                    />
-                                    <span style={{ fontFamily: 'monospace', fontSize: 'var(--font-size-sm)', color: 'var(--text-secondary)' }}>
-                                        {roleFormData.color}
-                                    </span>
-                                </div>
-                            </Col>
-                        </Row>
-                        <div>
-                            <FieldLabel>Description</FieldLabel>
-                            <TextArea
-                                rows={3}
-                                placeholder="Describe role responsibilities..."
-                                value={roleFormData.description}
-                                onChange={e => setRoleFormData({ ...roleFormData, description: e.target.value })}
-                                style={{ borderRadius: "var(--radius-md)" }}
-                            />
                         </div>
                     </div>
                 </Modal>

@@ -4,6 +4,7 @@ const XLSX = require('xlsx');
 const { sql, generateId } = require('../database/db');
 const { badRequest, notFound, conflict, containsPattern, paging, pageInfo, orderBy, isUniqueViolation } = require('./saleCostErrors');
 const SystemLogService = require('./SystemLogService');
+const { masterSkuScopeClause, bindInputs } = require('./saleCostScope');
 
 /**
  * Master SKU registry: the cross-marketplace product identifier that sale
@@ -57,9 +58,14 @@ function findValue(row, fields) {
   return key ? (row[key] ?? '').toString().trim() : '';
 }
 
-function buildFilterClause(filters = {}) {
+function buildFilterClause(filters = {}, scope = null) {
   const where = [];
   const inputs = [];
+  const scopeSql = masterSkuScopeClause('m.Id', scope, 'msScope');
+  if (scopeSql) {
+    where.push(scopeSql.clause);
+    inputs.push(...scopeSql.inputs);
+  }
   if (filters.search) {
     where.push(`(m.MasterSku LIKE @search ESCAPE '\\' OR m.ProductName LIKE @search ESCAPE '\\' OR m.Brand LIKE @search ESCAPE '\\' OR m.Category LIKE @search ESCAPE '\\')`);
     inputs.push(['search', sql.NVarChar(300), containsPattern(filters.search)]);
@@ -92,9 +98,9 @@ async function getMasterSkuById(id, pool) {
   return present(result.recordset[0]);
 }
 
-async function listMasterSkus(filters = {}, pool) {
+async function listMasterSkus(filters = {}, pool, scope = null) {
   const pg = paging(filters, { defaultLimit: 50 });
-  const { whereSql, bind } = buildFilterClause(filters);
+  const { whereSql, bind } = buildFilterClause(filters, scope);
 
   const count = await bind(pool.request()).query(`SELECT COUNT(*) AS total FROM dbo.MasterSkus m ${whereSql}`);
   const data = await bind(pool.request())
@@ -184,13 +190,19 @@ async function deleteMasterSku(id, userId, pool) {
   return { success: true };
 }
 
-async function getAllBrands(pool) {
-  const result = await pool.request().query("SELECT DISTINCT Brand FROM dbo.MasterSkus WHERE Brand IS NOT NULL AND Brand <> '' ORDER BY Brand");
+async function getAllBrands(pool, scope = null) {
+  const scopeSql = masterSkuScopeClause('m.Id', scope, 'msBrand');
+  const req = pool.request();
+  if (scopeSql) bindInputs(req, scopeSql.inputs);
+  const result = await req.query(`SELECT DISTINCT m.Brand FROM dbo.MasterSkus m WHERE m.Brand IS NOT NULL AND m.Brand <> ''${scopeSql ? ` AND ${scopeSql.clause}` : ''} ORDER BY m.Brand`);
   return result.recordset.map(row => row.Brand);
 }
 
-async function getAllCategories(pool) {
-  const result = await pool.request().query("SELECT DISTINCT Category FROM dbo.MasterSkus WHERE Category IS NOT NULL AND Category <> '' ORDER BY Category");
+async function getAllCategories(pool, scope = null) {
+  const scopeSql = masterSkuScopeClause('m.Id', scope, 'msCat');
+  const req = pool.request();
+  if (scopeSql) bindInputs(req, scopeSql.inputs);
+  const result = await req.query(`SELECT DISTINCT m.Category FROM dbo.MasterSkus m WHERE m.Category IS NOT NULL AND m.Category <> ''${scopeSql ? ` AND ${scopeSql.clause}` : ''} ORDER BY m.Category`);
   return result.recordset.map(row => row.Category);
 }
 
@@ -265,8 +277,8 @@ async function bulkImportMasterSkus(filePath, userId, pool) {
   return results;
 }
 
-async function exportMasterSkus(filters = {}, pool) {
-  const { whereSql, bind } = buildFilterClause(filters);
+async function exportMasterSkus(filters = {}, pool, scope = null) {
+  const { whereSql, bind } = buildFilterClause(filters, scope);
   const result = await bind(pool.request()).query(`
     SELECT TOP (${EXPORT_LIMIT})
       m.MasterSku AS [Master SKU],

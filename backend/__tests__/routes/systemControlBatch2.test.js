@@ -111,6 +111,9 @@ describe('roleController Batch 2 fixes', () => {
           Id: 'p1', RoleId: 'r-custom', Name: 'roles_view', DisplayName: 'View Roles',
           Description: 'desc', Category: 'Roles', Action: 'view',
         }],
+      })
+      .mockResolvedValueOnce({
+        recordset: [{ RoleId: 'r-custom', UserCount: 4, ActiveUserCount: 3 }],
       });
 
     const res = await request(app).get('/api/roles?search=qa&isActive=true&page=-3&limit=999');
@@ -123,6 +126,8 @@ describe('roleController Batch 2 fixes', () => {
       displayName: 'QA Role',
       isSystem: false,
       isActive: true,
+      userCount: 4,
+      activeUserCount: 3,
     });
     expect(res.body.data.roles[0].permissions[0].name).toBe('roles_view');
     const countInputs = mockInputs[1].inputs.map(i => i.name);

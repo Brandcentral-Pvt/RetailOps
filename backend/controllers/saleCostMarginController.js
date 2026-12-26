@@ -18,6 +18,14 @@ const poDfCostService = require('../services/poDfCostService');
 const saleCostImportService = require('../services/saleCostImportService');
 const marginRuleService = require('../services/marginRuleService');
 const taxSlabService = require('../services/taxSlabService');
+const {
+  resolveSaleCostScope,
+  assertSellerAllowed,
+  assertAsinAllowed,
+  assertPoDfAllowed,
+  assertMasterSkuAllowed,
+  assertVendorCodeAllowed,
+} = require('../services/saleCostScope');
 
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -120,6 +128,7 @@ const handle = (name, fn) => async (req, res) => {
 
 const query = req => req.validatedQuery || {};
 const uploadInfo = req => ({ filePath: req.file.path, fileName: req.file.originalname, userId: req.userId });
+const scopeOf = req => resolveSaleCostScope(req.user);
 const hasPerm = (req, name) => {
   const perms = Array.isArray(req.user?.permissions) ? req.user.permissions : [];
   return perms.includes('*') || perms.includes(name);
@@ -141,21 +150,25 @@ const canImportBatchType = (req, batchType) => (
 /* -------------------------------------------------------------- master SKUs */
 
 exports.listMasterSkus = handle('listMasterSkus', async (req, res, pool) => {
-  res.json({ success: true, ...(await masterSkuService.listMasterSkus(query(req), pool)) });
+  res.json({ success: true, ...(await masterSkuService.listMasterSkus(query(req), pool, scopeOf(req))) });
 });
 
 exports.getMasterSku = handle('getMasterSku', async (req, res, pool) => {
+  const scope = scopeOf(req);
   const masterSku = await masterSkuService.getMasterSkuById(req.params.id, pool);
   if (!masterSku) throw notFound('Master SKU not found');
+  await assertMasterSkuAllowed(scope, req.params.id, pool);
   res.json({ success: true, data: masterSku });
 });
 
 exports.getMasterSkuMapping = handle('getMasterSkuMapping', async (req, res, pool) => {
+  const scope = scopeOf(req);
   const masterSku = await masterSkuService.getMasterSkuById(req.params.id, pool);
   if (!masterSku) throw notFound('Master SKU not found');
+  await assertMasterSkuAllowed(scope, req.params.id, pool);
   const includeSaleCost = canViewSaleCost(req);
   const includePoDf = canViewPoDf(req);
-  const rawMappings = await saleCostMarginService.getMasterSkuMapping(req.params.id, pool);
+  const rawMappings = await saleCostMarginService.getMasterSkuMapping(req.params.id, pool, scope);
   const mappings = rawMappings.map(row => ({
     saleCostId: row.saleCostId,
     asinCode: row.asinCode,
@@ -181,13 +194,13 @@ exports.getMasterSkuMapping = handle('getMasterSkuMapping', async (req, res, poo
 });
 
 exports.listSellerCodes = handle('listSellerCodes', async (req, res, pool) => {
-  const data = await saleCostMarginService.listSellerCodes(pool);
+  const data = await saleCostMarginService.listSellerCodes(pool, scopeOf(req));
   res.json({ success: true, data });
 });
 
 exports.listSellersWithCodes = handle('listSellersWithCodes', async (req, res, pool) => {
   const includeCodes = canAccessVendorCodes(req);
-  const rows = await saleCostMarginService.listSellersWithCodes(pool);
+  const rows = await saleCostMarginService.listSellersWithCodes(pool, scopeOf(req));
   const data = includeCodes
     ? rows
     : rows.map(({ id, name, sellerId, marketplace, isActive }) => ({ id, name, sellerId, marketplace, isActive }));
@@ -195,6 +208,8 @@ exports.listSellersWithCodes = handle('listSellersWithCodes', async (req, res, p
 });
 
 exports.createMasterSku = handle('createMasterSku', async (req, res, pool) => {
+  const scope = scopeOf(req);
+  if (!scope.isGlobal) throw forbidden('Only Super Admin, Operations Manager, or Supervisor can create unlinked Master SKUs.');
   const result = await masterSkuService.createMasterSku(req.body, req.userId, pool);
   await SystemLogService.log({
     type: 'CREATE',
@@ -207,49 +222,58 @@ exports.createMasterSku = handle('createMasterSku', async (req, res, pool) => {
 });
 
 exports.updateMasterSku = handle('updateMasterSku', async (req, res, pool) => {
+  await assertMasterSkuAllowed(scopeOf(req), req.params.id, pool);
   res.json({ success: true, data: await masterSkuService.updateMasterSku(req.params.id, req.body, req.userId, pool) });
 });
 
 exports.deleteMasterSku = handle('deleteMasterSku', async (req, res, pool) => {
+  await assertMasterSkuAllowed(scopeOf(req), req.params.id, pool);
   await masterSkuService.deleteMasterSku(req.params.id, req.userId, pool);
   res.json({ success: true });
 });
 
 exports.getMasterSkuBrands = handle('getMasterSkuBrands', async (req, res, pool) => {
-  res.json({ success: true, data: await masterSkuService.getAllBrands(pool) });
+  res.json({ success: true, data: await masterSkuService.getAllBrands(pool, scopeOf(req)) });
 });
 
 exports.getMasterSkuCategories = handle('getMasterSkuCategories', async (req, res, pool) => {
-  res.json({ success: true, data: await masterSkuService.getAllCategories(pool) });
+  res.json({ success: true, data: await masterSkuService.getAllCategories(pool, scopeOf(req)) });
 });
 
 exports.exportMasterSkus = handle('exportMasterSkus', async (req, res, pool) => {
-  const rows = await masterSkuService.exportMasterSkus(query(req), pool);
+  const rows = await masterSkuService.exportMasterSkus(query(req), pool, scopeOf(req));
   return sendWorkbook(res, rows, 'Master SKUs', 'master-skus');
 });
 
 /* ------------------------------------------------------------- vendor codes */
 
 exports.listVendorCodes = handle('listVendorCodes', async (req, res, pool) => {
-  res.json({ success: true, ...(await vendorCodeService.listVendorCodes(query(req), pool)) });
+  res.json({ success: true, ...(await vendorCodeService.listVendorCodes(query(req), pool, scopeOf(req))) });
 });
 
 exports.getVendorCode = handle('getVendorCode', async (req, res, pool) => {
   const vendorCode = await vendorCodeService.getVendorCodeById(req.params.id, pool);
   if (!vendorCode) throw notFound('Vendor code not found');
+  await assertVendorCodeAllowed(scopeOf(req), vendorCode.vendorCode, pool);
   res.json({ success: true, data: vendorCode });
 });
 
 exports.getVendorCodesByType = handle('getVendorCodesByType', async (req, res, pool) => {
-  res.json({ success: true, data: await vendorCodeService.getVendorCodesByType(pool) });
+  res.json({ success: true, data: await vendorCodeService.getVendorCodesByType(pool, scopeOf(req)) });
 });
 
 exports.createVendorCode = handle('createVendorCode', async (req, res, pool) => {
+  const scope = scopeOf(req);
+  if (!scope.isGlobal) {
+    assertSellerAllowed(scope, req.body?.sellerId);
+  }
   const result = await vendorCodeService.createVendorCode(req.body, req.userId, pool);
   res.status(201).json({ success: true, data: result });
 });
 
 exports.bulkImportVendorCodes = handle('bulkImportVendorCodes', async (req, res, pool) => {
+  const scope = scopeOf(req);
+  if (!scope.isGlobal) throw forbidden('Only Super Admin, Operations Manager, or Supervisor can bulk import vendor codes.');
   const result = await vendorCodeService.bulkImportVendorCodes(req.file.path, req.userId, pool);
   cleanupTempFile(req.file.path);
   await SystemLogService.log({
@@ -263,32 +287,42 @@ exports.bulkImportVendorCodes = handle('bulkImportVendorCodes', async (req, res,
 });
 
 exports.updateVendorCode = handle('updateVendorCode', async (req, res, pool) => {
+  const existing = await vendorCodeService.getVendorCodeById(req.params.id, pool);
+  if (!existing) throw notFound('Vendor code not found');
+  await assertVendorCodeAllowed(scopeOf(req), existing.vendorCode, pool);
   res.json({ success: true, data: await vendorCodeService.updateVendorCode(req.params.id, req.body, req.userId, pool) });
 });
 
 exports.deleteVendorCode = handle('deleteVendorCode', async (req, res, pool) => {
+  const existing = await vendorCodeService.getVendorCodeById(req.params.id, pool);
+  if (!existing) throw notFound('Vendor code not found');
+  await assertVendorCodeAllowed(scopeOf(req), existing.vendorCode, pool);
   await vendorCodeService.deleteVendorCode(req.params.id, req.userId, pool);
   res.json({ success: true });
 });
 
 exports.exportVendorCodes = handle('exportVendorCodes', async (req, res, pool) => {
-  const rows = await vendorCodeService.exportVendorCodes(query(req), pool);
+  const rows = await vendorCodeService.exportVendorCodes(query(req), pool, scopeOf(req));
   return sendWorkbook(res, rows, 'Vendor Codes', 'vendor-codes');
 });
 
 /* ---------------------------------------------------------------- sale cost */
 
 exports.querySaleCostData = handle('querySaleCostData', async (req, res, pool) => {
-  res.json({ success: true, ...(await saleCostMarginService.querySaleCostData(query(req), pool)) });
+  res.json({ success: true, ...(await saleCostMarginService.querySaleCostData(query(req), pool, scopeOf(req))) });
 });
 
 exports.getSaleCost = handle('getSaleCost', async (req, res, pool) => {
   const record = await saleCostMarginService.getSaleCostById(req.params.id, pool);
   if (!record) throw notFound('Sale cost record not found');
+  await assertAsinAllowed(scopeOf(req), record.asinCode, pool);
   res.json({ success: true, data: record });
 });
 
 exports.updateSaleCost = handle('updateSaleCost', async (req, res, pool) => {
+  const existing = await saleCostMarginService.getSaleCostById(req.params.id, pool);
+  if (!existing) throw notFound('Sale cost record not found');
+  await assertAsinAllowed(scopeOf(req), existing.asinCode, pool);
   const updated = await saleCostMarginService.updateSaleCost(req.params.id, req.body, pool);
   await SystemLogService.log({
     type: 'UPDATE',
@@ -302,6 +336,9 @@ exports.updateSaleCost = handle('updateSaleCost', async (req, res, pool) => {
 });
 
 exports.deleteSaleCost = handle('deleteSaleCost', async (req, res, pool) => {
+  const existing = await saleCostMarginService.getSaleCostById(req.params.id, pool);
+  if (!existing) throw notFound('Sale cost record not found');
+  await assertAsinAllowed(scopeOf(req), existing.asinCode, pool);
   await saleCostMarginService.deleteSaleCost(req.params.id, pool);
   await SystemLogService.log({
     type: 'DELETE',
@@ -314,7 +351,7 @@ exports.deleteSaleCost = handle('deleteSaleCost', async (req, res, pool) => {
 });
 
 exports.exportSaleCostData = handle('exportSaleCostData', async (req, res, pool) => {
-  sendWorkbook(res, await saleCostMarginService.exportSaleCostData(req.body, pool), 'Sale Cost', 'sale-cost-data');
+  sendWorkbook(res, await saleCostMarginService.exportSaleCostData(req.body, pool, scopeOf(req)), 'Sale Cost', 'sale-cost-data');
 });
 
 exports.previewSaleCostUpload = handle('previewSaleCostUpload', async (req, res, pool) => {
@@ -340,20 +377,24 @@ exports.importSaleCost = handle('importSaleCost', async (req, res, pool) => {
 /* --------------------------------------------------------------- PO/DF cost */
 
 exports.queryPoDfCostData = handle('queryPoDfCostData', async (req, res, pool) => {
-  res.json({ success: true, ...(await poDfCostService.queryPoDfCostData(query(req), pool)) });
+  res.json({ success: true, ...(await poDfCostService.queryPoDfCostData(query(req), pool, scopeOf(req))) });
 });
 
 exports.getPoDfCost = handle('getPoDfCost', async (req, res, pool) => {
   const record = await poDfCostService.getPoDfCostById(req.params.id, pool);
   if (!record) throw notFound('PO/DF cost record not found');
+  await assertPoDfAllowed(scopeOf(req), record.asinCode, record.vendorCode, pool);
   res.json({ success: true, data: record });
 });
 
 exports.getPoDfForAsin = handle('getPoDfForAsin', async (req, res, pool) => {
-  res.json({ success: true, data: await poDfCostService.getPoDfForAsin(req.params.asinCode, pool) });
+  res.json({ success: true, data: await poDfCostService.getPoDfForAsin(req.params.asinCode, pool, scopeOf(req)) });
 });
 
 exports.updatePoDfCost = handle('updatePoDfCost', async (req, res, pool) => {
+  const existing = await poDfCostService.getPoDfCostById(req.params.id, pool);
+  if (!existing) throw notFound('PO/DF cost record not found');
+  await assertPoDfAllowed(scopeOf(req), existing.asinCode, existing.vendorCode, pool);
   const updated = await poDfCostService.updatePoDfCost(req.params.id, req.body, pool);
   await SystemLogService.log({
     type: 'UPDATE',
@@ -367,6 +408,9 @@ exports.updatePoDfCost = handle('updatePoDfCost', async (req, res, pool) => {
 });
 
 exports.deletePoDfCost = handle('deletePoDfCost', async (req, res, pool) => {
+  const existing = await poDfCostService.getPoDfCostById(req.params.id, pool);
+  if (!existing) throw notFound('PO/DF cost record not found');
+  await assertPoDfAllowed(scopeOf(req), existing.asinCode, existing.vendorCode, pool);
   await poDfCostService.deletePoDfCost(req.params.id, pool);
   await SystemLogService.log({
     type: 'DELETE',
@@ -379,7 +423,7 @@ exports.deletePoDfCost = handle('deletePoDfCost', async (req, res, pool) => {
 });
 
 exports.exportPoDfCostData = handle('exportPoDfCostData', async (req, res, pool) => {
-  sendWorkbook(res, await poDfCostService.exportPoDfCostData(req.body, pool), 'PO-DF Cost', 'po-df-cost-data');
+  sendWorkbook(res, await poDfCostService.exportPoDfCostData(req.body, pool, scopeOf(req)), 'PO-DF Cost', 'po-df-cost-data');
 });
 
 exports.previewPoDfCostUpload = handle('previewPoDfCostUpload', async (req, res, pool) => {
@@ -406,31 +450,31 @@ exports.importPoDfCost = handle('importPoDfCost', async (req, res, pool) => {
 exports.getPoDfComparison = handle('getPoDfComparison', async (req, res, pool) => {
   const { asinCodes, ...filters } = query(req);
   const list = asinCodes ? asinCodes.split(',').map(code => code.trim()).filter(Boolean) : [];
-  res.json({ success: true, data: await poDfCostService.getPoDfComparison({ ...filters, asinCodes: list }, pool) });
+  res.json({ success: true, data: await poDfCostService.getPoDfComparison({ ...filters, asinCodes: list }, pool, scopeOf(req)) });
 });
 
 exports.getPoDfAnalytics = handle('getPoDfAnalytics', async (req, res, pool) => {
-  res.json({ success: true, data: await poDfCostService.getPoDfAnalytics(query(req), pool) });
+  res.json({ success: true, data: await poDfCostService.getPoDfAnalytics(query(req), pool, scopeOf(req)) });
 });
 
 exports.getAsinsWithBothPoAndDf = handle('getAsinsWithBothPoAndDf', async (req, res, pool) => {
-  res.json({ success: true, data: await poDfCostService.getAsinsWithBothPoAndDf(pool) });
+  res.json({ success: true, data: await poDfCostService.getAsinsWithBothPoAndDf(pool, scopeOf(req)) });
 });
 
 exports.getMarginAnalysis = handle('getMarginAnalysis', async (req, res, pool) => {
-  res.json({ success: true, data: await saleCostMarginService.getMarginAnalysis(query(req), pool) });
+  res.json({ success: true, data: await saleCostMarginService.getMarginAnalysis(query(req), pool, scopeOf(req)) });
 });
 
 exports.getMasterSkuProfitability = handle('getMasterSkuProfitability', async (req, res, pool) => {
-  res.json({ success: true, data: await saleCostMarginService.getMasterSkuProfitability(query(req), pool) });
+  res.json({ success: true, data: await saleCostMarginService.getMasterSkuProfitability(query(req), pool, scopeOf(req)) });
 });
 
 exports.getCompleteMappedView = handle('getCompleteMappedView', async (req, res, pool) => {
-  res.json({ success: true, ...(await saleCostMarginService.getCompleteMappedView(query(req), pool)) });
+  res.json({ success: true, ...(await saleCostMarginService.getCompleteMappedView(query(req), pool, scopeOf(req))) });
 });
 
 exports.exportCompleteMappedView = handle('exportCompleteMappedView', async (req, res, pool) => {
-  const rows = await saleCostMarginService.exportCompleteMappedView(req.body || {}, pool);
+  const rows = await saleCostMarginService.exportCompleteMappedView(req.body || {}, pool, scopeOf(req));
   sendWorkbook(res, rows, 'Complete Mapped View', 'complete-mapped-view');
 });
 
@@ -438,17 +482,18 @@ exports.exportCompleteMappedView = handle('exportCompleteMappedView', async (req
 
 const listBatches = batchType => handle('listUploadBatches', async (req, res, pool) => {
   const q = query(req);
+  const scope = scopeOf(req);
   const effectiveType = batchType || q.batchType || null;
   if (effectiveType) {
     if (!canViewBatchType(req, effectiveType)) throw forbidden('Missing permission for this upload batch type');
-    return res.json({ success: true, ...(await saleCostImportService.listUploadBatches({ ...q, batchType: effectiveType }, pool)) });
+    return res.json({ success: true, ...(await saleCostImportService.listUploadBatches({ ...q, batchType: effectiveType }, pool, scope)) });
   }
   const allowSale = canViewBatchType(req, saleCostImportService.BATCH_TYPES.SALE_COST);
   const allowPoDf = canViewBatchType(req, saleCostImportService.BATCH_TYPES.PO_DF_COST);
   const scopedType = allowSale && !allowPoDf
     ? saleCostImportService.BATCH_TYPES.SALE_COST
     : (!allowSale && allowPoDf ? saleCostImportService.BATCH_TYPES.PO_DF_COST : undefined);
-  res.json({ success: true, ...(await saleCostImportService.listUploadBatches({ ...q, ...(scopedType ? { batchType: scopedType } : {}) }, pool)) });
+  res.json({ success: true, ...(await saleCostImportService.listUploadBatches({ ...q, ...(scopedType ? { batchType: scopedType } : {}) }, pool, scope)) });
 });
 
 exports.listUploadBatches = listBatches(null);
@@ -456,49 +501,76 @@ exports.listSaleCostBatches = listBatches(saleCostImportService.BATCH_TYPES.SALE
 exports.listPoDfBatches = listBatches(saleCostImportService.BATCH_TYPES.PO_DF_COST);
 
 exports.getUploadBatch = handle('getUploadBatch', async (req, res, pool) => {
+  const scope = scopeOf(req);
   const batch = await saleCostImportService.getUploadBatch(req.params.id, pool);
   if (!batch) throw notFound('Upload batch not found');
   if (!canViewBatchType(req, batch.batchType)) throw forbidden('Missing permission for this upload batch type');
+  if (!scope.isGlobal && batch.uploadedBy !== scope.userId) throw forbidden('You do not have access to this upload batch.');
   res.json({ success: true, data: batch });
 });
 
 exports.cancelUploadPreview = handle('cancelUploadPreview', async (req, res, pool) => {
+  const scope = scopeOf(req);
   const batch = await saleCostImportService.getUploadBatch(req.params.id, pool);
   if (!batch) throw notFound('Upload batch not found');
   if (!canImportBatchType(req, batch.batchType)) throw forbidden('Missing permission to cancel this upload batch type');
+  if (!scope.isGlobal && batch.uploadedBy !== scope.userId) throw forbidden('You do not have access to this upload batch.');
   res.json({ success: true, ...(await saleCostImportService.cancelPreview(req.params.id, req.userId, pool)) });
 });
 
 /* ------------------------------------------------------------- margin rules */
 
 exports.listMarginRules = handle('listMarginRules', async (req, res, pool) => {
-  res.json({ success: true, ...(await marginRuleService.listMarginRules(query(req), pool)) });
+  res.json({ success: true, ...(await marginRuleService.listMarginRules(query(req), pool, scopeOf(req))) });
 });
 
 exports.getMarginRule = handle('getMarginRule', async (req, res, pool) => {
   const rule = await marginRuleService.getMarginRuleById(req.params.id, pool);
   if (!rule) throw notFound('Margin rule not found');
+  assertSellerAllowed(scopeOf(req), rule.sellerId);
   res.json({ success: true, data: rule });
 });
 
 exports.saveMarginStage = handle('saveMarginStage', async (req, res, pool) => {
+  const scope = scopeOf(req);
+  if (req.body.id) {
+    const existing = await marginRuleService.getMarginRuleById(req.body.id, pool);
+    if (!existing) throw notFound('Margin rule not found');
+    assertSellerAllowed(scope, existing.sellerId);
+  } else {
+    assertSellerAllowed(scope, req.body.sellerId);
+  }
   const isCreate = !req.body.id;
   const rule = await marginRuleService.saveMarginStage(req.body, req.userId, pool);
   res.status(isCreate ? 201 : 200).json({ success: true, data: rule });
 });
 
 exports.saveMarginTpRule = handle('saveMarginTpRule', async (req, res, pool) => {
+  const scope = scopeOf(req);
+  if (req.body.id) {
+    const existing = await marginRuleService.getMarginRuleById(req.body.id, pool);
+    if (!existing) throw notFound('Margin rule not found');
+    assertSellerAllowed(scope, existing.sellerId);
+  } else {
+    assertSellerAllowed(scope, req.body.sellerId);
+  }
   const isCreate = !req.body.id;
   const rule = await marginRuleService.saveTpRule(req.body, req.userId, pool);
   res.status(isCreate ? 201 : 200).json({ success: true, data: rule });
 });
 
 exports.submitMarginRule = handle('submitMarginRule', async (req, res, pool) => {
+  const existing = await marginRuleService.getMarginRuleById(req.params.id, pool);
+  if (!existing) throw notFound('Margin rule not found');
+  assertSellerAllowed(scopeOf(req), existing.sellerId);
   const rule = await marginRuleService.submitMarginRule(req.params.id, req.body || {}, req.userId, pool);
   res.json({ success: true, data: rule });
 });
 
 exports.deleteMarginRule = handle('deleteMarginRule', async (req, res, pool) => {
+  const existing = await marginRuleService.getMarginRuleById(req.params.id, pool);
+  if (!existing) throw notFound('Margin rule not found');
+  assertSellerAllowed(scopeOf(req), existing.sellerId);
   await marginRuleService.deleteMarginRule(req.params.id, req.userId, pool);
   res.json({ success: true });
 });
@@ -511,6 +583,8 @@ exports.downloadMarginTemplate = handle('downloadMarginTemplate', async (req, re
 });
 
 exports.bulkImportMarginRules = handle('bulkImportMarginRules', async (req, res, pool) => {
+  const scope = scopeOf(req);
+  if (!scope.isGlobal) throw forbidden('Only Super Admin, Operations Manager, or Supervisor can bulk import margin rules.');
   const result = await marginRuleService.bulkImportMarginRules(req.file.path, req.userId, pool);
   cleanupTempFile(req.file.path);
   res.json({ success: true, ...result });

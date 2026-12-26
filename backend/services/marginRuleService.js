@@ -4,6 +4,7 @@ const XLSX = require('xlsx');
 const { sql, generateId } = require('../database/db');
 const { badRequest, notFound, containsPattern, paging, pageInfo, orderBy } = require('./saleCostErrors');
 const SystemLogService = require('./SystemLogService');
+const { sellerIdInClause } = require('./saleCostScope');
 
 /**
  * Seller-wise margin rules and price-range slabs.
@@ -210,10 +211,16 @@ async function fetchSlabsForRules(ruleIds, pool) {
   return byRule;
 }
 
-async function listMarginRules(filters = {}, pool) {
+async function listMarginRules(filters = {}, pool, scope = null) {
   const pg = paging(filters, { defaultLimit: 50 });
   const where = [];
   const inputs = [];
+
+  const scopeSql = sellerIdInClause('r.SellerId', scope, 'mrScope');
+  if (scopeSql) {
+    where.push(scopeSql.clause);
+    inputs.push(...scopeSql.inputs);
+  }
 
   if (filters.search) {
     where.push(`r.SellerName LIKE @search ESCAPE '\\'`);
