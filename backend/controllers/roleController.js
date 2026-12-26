@@ -42,47 +42,71 @@ exports.getRoles = async (req, res) => {
 
     const roles = rolesResult.recordset;
     const permsByRole = {};
+    const userCountsByRole = {};
 
     if (roles.length > 0) {
       const permReq = pool.request();
+      const countReq = pool.request();
       const roleIds = roles.map((r, i) => {
         permReq.input(`roleId${i}`, sql.VarChar, r.Id);
+        countReq.input(`roleId${i}`, sql.VarChar, r.Id);
         return `@roleId${i}`;
       });
+      const inList = roleIds.join(',');
       const allPermsResult = await permReq
         .query(`SELECT P.*, RP.RoleId
                 FROM Permissions P
                 JOIN RolePermissions RP ON P.Id = RP.PermissionId
-                WHERE RP.RoleId IN (${roleIds.join(',')})`);
+                WHERE RP.RoleId IN (${inList})`);
 
       allPermsResult.recordset.forEach(p => {
         if (!permsByRole[p.RoleId]) permsByRole[p.RoleId] = [];
         permsByRole[p.RoleId].push(p);
       });
+
+      const userCountsResult = await countReq
+        .query(`SELECT RoleId,
+                       COUNT(*) AS UserCount,
+                       SUM(CASE WHEN IsActive = 1 THEN 1 ELSE 0 END) AS ActiveUserCount
+                FROM Users
+                WHERE RoleId IN (${inList})
+                GROUP BY RoleId`);
+
+      userCountsResult.recordset.forEach(row => {
+        userCountsByRole[row.RoleId] = {
+          userCount: Number(row.UserCount) || 0,
+          activeUserCount: Number(row.ActiveUserCount) || 0,
+        };
+      });
     }
 
-    const enrichedRoles = roles.map(role => ({
-      _id: role.Id,
-      id: role.Id,
-      name: role.Name,
-      displayName: role.DisplayName,
-      description: role.Description,
-      level: role.Level || 0,
-      color: role.Color || '#4F46E5',
-      isSystem: role.IsSystem === 1 || role.IsSystem === true,
-      isActive: role.IsActive === 1 || role.IsActive === true,
-      createdAt: role.CreatedAt,
-      updatedAt: role.UpdatedAt,
-      permissions: (permsByRole[role.Id] || []).map(p => ({
-        _id: p.Id,
-        id: p.Id,
-        name: p.Name,
-        displayName: p.DisplayName,
-        description: p.Description,
-        category: p.Category,
-        action: p.Action
-      }))
-    }));
+    const enrichedRoles = roles.map(role => {
+      const counts = userCountsByRole[role.Id] || { userCount: 0, activeUserCount: 0 };
+      return {
+        _id: role.Id,
+        id: role.Id,
+        name: role.Name,
+        displayName: role.DisplayName,
+        description: role.Description,
+        level: role.Level || 0,
+        color: role.Color || '#4F46E5',
+        isSystem: role.IsSystem === 1 || role.IsSystem === true,
+        isActive: role.IsActive === 1 || role.IsActive === true,
+        userCount: counts.userCount,
+        activeUserCount: counts.activeUserCount,
+        createdAt: role.CreatedAt,
+        updatedAt: role.UpdatedAt,
+        permissions: (permsByRole[role.Id] || []).map(p => ({
+          _id: p.Id,
+          id: p.Id,
+          name: p.Name,
+          displayName: p.DisplayName,
+          description: p.Description,
+          category: p.Category,
+          action: p.Action
+        }))
+      };
+    });
 
     res.json({
       success: true,
@@ -114,6 +138,10 @@ exports.getRole = async (req, res) => {
     const perms = await pool.request()
       .input('roleId', sql.VarChar, id)
       .query('SELECT P.* FROM Permissions P JOIN RolePermissions RP ON P.Id = RP.PermissionId WHERE RP.RoleId = @roleId');
+    const countRes = await pool.request()
+      .input('roleId', sql.VarChar, id)
+      .query('SELECT COUNT(*) AS UserCount, SUM(CASE WHEN IsActive = 1 THEN 1 ELSE 0 END) AS ActiveUserCount FROM Users WHERE RoleId = @roleId');
+    const counts = countRes.recordset[0] || {};
 
     res.json({
       success: true,
@@ -127,6 +155,8 @@ exports.getRole = async (req, res) => {
         color: role.Color || '#4F46E5',
         isSystem: role.IsSystem === 1 || role.IsSystem === true,
         isActive: role.IsActive === 1 || role.IsActive === true,
+        userCount: Number(counts.UserCount) || 0,
+        activeUserCount: Number(counts.ActiveUserCount) || 0,
         createdAt: role.CreatedAt,
         updatedAt: role.UpdatedAt,
         permissions: perms.recordset.map(p => ({
@@ -174,7 +204,8 @@ exports.createRole = async (req, res) => {
         `);
 
       if (permissions && Array.isArray(permissions)) {
-        for (const pId of permissions) {
+        const uniquePermIds = [...new Set(permissions.filter(Boolean).map(String))];
+        for (const pId of uniquePermIds) {
           await transaction.request().input('rid', sql.VarChar, roleId).input('pid', sql.VarChar, pId).query('INSERT INTO RolePermissions (RoleId, PermissionId) VALUES (@rid, @pid)');
         }
       }
@@ -230,17 +261,18 @@ exports.updateRole = async (req, res) => {
         `);
 
       if (permissions && Array.isArray(permissions)) {
+        const uniquePermIds = [...new Set(permissions.filter(Boolean).map(String))];
         // Prevent stripping wildcard '*' permission from admin/super_admin system roles
         if (isSystemRole && ['admin', 'super_admin'].includes(String(existingRole.Name || '').toLowerCase())) {
           const wildcardRes = await transaction.request().query("SELECT Id FROM Permissions WHERE Name = '*'");
           const wildcardId = wildcardRes.recordset[0]?.Id;
-          if (wildcardId && !permissions.includes(wildcardId)) {
+          if (wildcardId && !uniquePermIds.includes(String(wildcardId))) {
             await transaction.rollback();
             return res.status(400).json({ success: false, message: 'Cannot remove wildcard permission from admin role' });
           }
         }
         await transaction.request().input('rid', sql.VarChar, id).query('DELETE FROM RolePermissions WHERE RoleId = @rid');
-        for (const pId of permissions) {
+        for (const pId of uniquePermIds) {
           await transaction.request().input('rid', sql.VarChar, id).input('pid', sql.VarChar, pId).query('INSERT INTO RolePermissions (RoleId, PermissionId) VALUES (@rid, @pid)');
         }
       }

@@ -1,58 +1,27 @@
-// pages/AmazonCreatorsTopSellers.tsx
-//
-// Amazon Creators — Top Sellers by Category
-//
-// Picks a category, queries the Amazon Creators API (proxied via the
-// RetailOps backend) for the top sellers of that category, and shows each
-// seller's brand name, sold-by name and seller ID. Results are persisted to
-// browser IndexedDB so they survive reloads and work offline.
+// Live Amazon Creators & Keepa Category Rankings — Top Sellers.
+// Zero demo fallback: every browse node, ranking, and offer row comes straight
+// from /api/amazon-creators/* (Keepa best-sellers + Creators API GetItems).
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Button, Input, Select, Space, Typography, Tag, message, Table,
-  Divider, Tooltip
+  Alert, Button, Input, Select, Space, Table, Tag, Tooltip, Typography, message,
 } from 'antd';
+import { Copy, ExternalLink, RefreshCw, Search } from 'lucide-react';
+import AmazonRankingExport from '../components/AmazonRankingExport';
 import {
-  Search, RefreshCw, Database, HardDrive, Loader2, Copy, Cloud, CloudOff
-} from 'lucide-react';
-import { amazonCreatorsApi } from '../services/amazonCreatorsApi';
-import {
-  saveTopSellers,
-  getTopSellers,
-  listCached,
-  clearTopSellers,
-  clearAllTopSellers,
-  type AmazonTopSeller,
-  type CachedTopSellers,
-} from '../lib/idb';
+  catalogUrl,
+  loadOfferPage,
+  offerPageSize,
+  offerPageUrl,
+  readCatalog,
+  type BrowseNode,
+  type NodePage,
+  type Offer,
+  type RankedProduct,
+  type Ranking,
+} from '../services/amazonCreatorsApi';
 
 const { Text, Title } = Typography;
-const { Option } = Select;
-
-// ─── Common Amazon.in categories ─────────────────────────────────────────
-
-const COMMON_CATEGORIES = [
-  'Electronics',
-  'Clothing & Apparel',
-  'Home & Kitchen',
-  'Sports & Outdoors',
-  'Beauty & Personal Care',
-  'Books',
-  'Toys & Games',
-  'Grocery & Gourmet Foods',
-  'Automotive',
-  'Baby Products',
-  'Health & Household',
-  'Industrial & Scientific',
-  'Patio, Lawn & Garden',
-  'Tools & Home Improvement',
-  'Pet Supplies',
-  'Shoes',
-  'Watches',
-  'Luggage & Bags',
-  'Musical Instruments',
-  'Office Products',
-];
 
 const MARKETPLACES = [
   { label: 'Amazon.in (India)', value: 'www.amazon.in' },
@@ -60,505 +29,570 @@ const MARKETPLACES = [
   { label: 'Amazon.co.uk (UK)', value: 'www.amazon.co.uk' },
 ];
 
-const COUNTS = [50, 100, 200];
-const CUSTOM_OPTION = '__custom__';
+const COUNTS = [25, 50, 100];
 
-// ─── Helpers ─────────────────────────────────────────────────────────────
+type PickerLevel = {
+  parentId: string | null;
+  nodes: BrowseNode[];
+  nextOffset: number | null;
+  selectedId: string | null;
+  loading: boolean;
+  error: string;
+};
 
-function fmtDate(iso: string | undefined): string {
+function fmtDate(iso: string | null | undefined): string {
   if (!iso) return '—';
   try {
     return new Date(iso).toLocaleString(undefined, {
-      day: 'numeric', month: 'short', year: 'numeric',
-      hour: '2-digit', minute: '2-digit',
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
     });
   } catch {
     return iso;
   }
 }
 
-function copyToClipboard(text: string): Promise<void> {
-  return navigator.clipboard?.writeText(text) ?? Promise.resolve();
+function marketplaceProductUrl(marketplace: string, asin: string): string {
+  const host = MARKETPLACES.some(m => m.value === marketplace) ? marketplace : 'www.amazon.in';
+  return `https://${host}/dp/${encodeURIComponent(asin)}`;
 }
 
-// ─── Page ────────────────────────────────────────────────────────────────
+function levelLabel(index: number): string {
+  return index === 0 ? 'Department' : (index === 1 ? 'Subcategory' : `Subcategory ${index}`);
+}
 
 export default function AmazonCreatorsTopSellers() {
-  // ── Input state ──
-  const [category, setCategory] = useState('');
-  const [isCustom, setIsCustom] = useState(false);
-  const [marketplace, setMarketplace] = useState(MARKETPLACES[0].value);
-  const [count, setCount] = useState(100);
+  const [marketplace, setMarketplace] = useState<string>(MARKETPLACES[0].value);
+  const [count, setCount] = useState<number>(100);
+  const [levels, setLevels] = useState<PickerLevel[]>([]);
+  const [directNodeId, setDirectNodeId] = useState<string>('');
 
-  // ── UI state ──
-  const [loading, setLoading] = useState(false);
-  const [data, setData] = useState<AmazonTopSeller[]>([]);
-  const [source, setSource] = useState<'live' | 'demo' | null>(null);
-  const [fetchedAt, setFetchedAt] = useState<string>('');
-  const [cacheStatus, setCacheStatus] = useState<'idle' | 'saved' | 'loaded' | 'error'>('idle');
+  const [snapshot, setSnapshot] = useState<Ranking | null>(null);
+  const [rankingLoading, setRankingLoading] = useState(false);
+  const [rankingError, setRankingError] = useState('');
+  const [page, setPage] = useState(1);
   const [searchText, setSearchText] = useState('');
 
-  // ── Cached categories (IndexedDB) ──
-  const [cached, setCached] = useState<CachedTopSellers[]>([]);
+  const [offerPages, setOfferPages] = useState<Map<string, Offer[]>>(() => new Map());
+  const [pageOffersLoading, setPageOffersLoading] = useState(false);
+  const [pageOffersError, setPageOffersError] = useState('');
 
-  // Load cached results on mount
-  useEffect(() => {
-    (async () => {
-      try {
-        const rows = await listCached();
-        setCached(rows.slice().sort((a, b) => b.fetchedAt.localeCompare(a.fetchedAt)));
-      } catch (err) {
-        console.warn('[AmazonCreators] failed to list cache:', err);
-      }
-    })();
+  const offersCacheRef = useRef<Map<string, Offer[]>>(new Map());
+  const nodeAbortRef = useRef<AbortController | null>(null);
+  const rankAbortRef = useRef<AbortController | null>(null);
+  const offerAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => {
+    nodeAbortRef.current?.abort();
+    rankAbortRef.current?.abort();
+    offerAbortRef.current?.abort();
   }, []);
 
-  // ── Fetch top sellers ──
-  const fetchSellers = useCallback(async () => {
-    if (!category.trim()) {
-      message.warning('Please enter a category');
+  const fetchLevel = useCallback(async (
+    market: string,
+    parentId: string | null,
+    offset: number,
+    replaceFromIndex: number,
+    append = false,
+  ) => {
+    nodeAbortRef.current?.abort();
+    const controller = new AbortController();
+    nodeAbortRef.current = controller;
+
+    setLevels(prev => {
+      const next = prev.slice(0, replaceFromIndex + 1);
+      const current = next[replaceFromIndex];
+      next[replaceFromIndex] = append && current
+        ? { ...current, loading: true, error: '' }
+        : { parentId, nodes: [], nextOffset: null, selectedId: null, loading: true, error: '' };
+      return next;
+    });
+
+    try {
+      const params: Record<string, string> = { marketplace: market, offset: String(offset) };
+      if (parentId) params.parentId = parentId;
+      const result = await readCatalog<NodePage>(catalogUrl('browse-nodes', params), controller.signal);
+      if (controller.signal.aborted) return;
+
+      setLevels(prev => {
+        const next = [...prev];
+        if (!next[replaceFromIndex]) return prev;
+        const merged = append ? [...next[replaceFromIndex].nodes, ...result.nodes] : result.nodes;
+        next[replaceFromIndex] = {
+          ...next[replaceFromIndex],
+          nodes: merged,
+          nextOffset: result.nextOffset,
+          loading: false,
+          error: '',
+        };
+        return next;
+      });
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      const msg = err instanceof Error ? err.message : 'Unable to load categories.';
+      setLevels(prev => {
+        const next = [...prev];
+        if (!next[replaceFromIndex]) return prev;
+        next[replaceFromIndex] = { ...next[replaceFromIndex], loading: false, error: msg };
+        return next;
+      });
+    }
+  }, []);
+
+  // Load root departments whenever marketplace changes.
+  useEffect(() => {
+    setSnapshot(null);
+    setRankingError('');
+    setDirectNodeId('');
+    setSearchText('');
+    setPage(1);
+    offersCacheRef.current = new Map();
+    setOfferPages(new Map());
+    void fetchLevel(marketplace, null, 0, 0, false);
+  }, [marketplace, fetchLevel]);
+
+  const handleSelectNode = (levelIndex: number, nodeId: string | undefined) => {
+    setDirectNodeId('');
+    if (!nodeId) {
+      setLevels(prev => {
+        const next = prev.slice(0, levelIndex + 1);
+        next[levelIndex] = { ...next[levelIndex], selectedId: null };
+        return next;
+      });
       return;
     }
-    setLoading(true);
-    setCacheStatus('idle');
+
+    const level = levels[levelIndex];
+    const picked = level?.nodes.find(n => n.id === nodeId);
+    setLevels(prev => {
+      const next = prev.slice(0, levelIndex + 1);
+      next[levelIndex] = { ...next[levelIndex], selectedId: nodeId };
+      return next;
+    });
+
+    if (picked && picked.hasChildren !== false) {
+      void fetchLevel(marketplace, nodeId, 0, levelIndex + 1, false);
+    }
+  };
+
+  const selectedChain = useMemo(() => {
+    const chain: BrowseNode[] = [];
+    for (const lvl of levels) {
+      if (!lvl.selectedId) break;
+      const found = lvl.nodes.find(n => n.id === lvl.selectedId);
+      if (found) chain.push(found);
+    }
+    return chain;
+  }, [levels]);
+
+  const trimmedDirectId = directNodeId.trim();
+  const validDirectId = /^[1-9]\d{0,15}$/.test(trimmedDirectId) ? trimmedDirectId : '';
+  const selectedLeaf = selectedChain.length > 0 ? selectedChain[selectedChain.length - 1] : null;
+  const activeNodeId = validDirectId || selectedLeaf?.id || '';
+  const finalSubcategory = validDirectId ? `Node ${validDirectId}` : (selectedLeaf?.name || '');
+  const categoryPath = validDirectId
+    ? `Browse Node ${validDirectId}`
+    : selectedChain.map(n => n.name).join(' > ');
+
+  const fetchTopSellers = useCallback(async () => {
+    if (!activeNodeId) {
+      message.warning('Select a category or enter a numeric Amazon browse node ID.');
+      return;
+    }
+    rankAbortRef.current?.abort();
+    offerAbortRef.current?.abort();
+    const controller = new AbortController();
+    rankAbortRef.current = controller;
+
+    setRankingLoading(true);
+    setRankingError('');
+    setSnapshot(null);
+    setPage(1);
+    setSearchText('');
+    setPageOffersError('');
+    offersCacheRef.current = new Map();
+    setOfferPages(new Map());
+
     try {
-      const result = await amazonCreatorsApi.getTopSellersByCategory(
-        category.trim(), marketplace, count
+      const result = await readCatalog<Ranking>(
+        catalogUrl('top-sellers', {
+          marketplace,
+          nodeId: activeNodeId,
+          count: String(count),
+        }),
+        controller.signal,
       );
-      setData(result.sellers);
-      setSource(result.source);
-      setFetchedAt(result.fetchedAt);
-
-      // Persist to IndexedDB
-      try {
-        await saveTopSellers(result.category, result.marketplace, result.sellers, result.source);
-        const fresh = await listCached();
-        setCached(fresh.slice().sort((a, b) => b.fetchedAt.localeCompare(a.fetchedAt)));
-        setCacheStatus('saved');
-        message.success(
-          `Top ${result.count} sellers saved to IndexedDB${result.source === 'demo' ? ' (demo fallback)' : ''}`
-        );
-      } catch (err) {
-        console.warn('[AmazonCreators] IndexedDB save failed:', err);
-        setCacheStatus('error');
-        message.warning('Fetched data but IndexedDB save failed');
-      }
+      if (controller.signal.aborted) return;
+      setSnapshot(result);
     } catch (err) {
-      message.error(`Failed to load sellers: ${err instanceof Error ? err.message : err}`);
+      if (controller.signal.aborted) return;
+      setRankingError(err instanceof Error ? err.message : 'Unable to load top sellers.');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setRankingLoading(false);
     }
-  }, [category, marketplace, count]);
+  }, [activeNodeId, marketplace, count]);
 
-  // ── Load a cached result ──
-  const loadCached = useCallback(async (record: CachedTopSellers) => {
-    setLoading(true);
-    try {
-      setData(record.sellers);
-      setSource(record.source as 'live' | 'demo');
-      setFetchedAt(record.fetchedAt);
-      setCategory(record.category);
-      setMarketplace(record.marketplace);
-      setIsCustom(!COMMON_CATEGORIES.includes(record.category));
-      setCacheStatus('loaded');
-      message.info(`Loaded cached result for "${record.category}" from IndexedDB`);
-    } finally {
-      setLoading(false);
+  const products: RankedProduct[] = useMemo(
+    () => (snapshot ? snapshot.rows.map(row => ({ ...row, finalSubcategory })) : []),
+    [snapshot, finalSubcategory],
+  );
+
+  // Enrich the currently visible 10-row page via /api/amazon-creators/offer-details.
+  const currentPageRows = useMemo(() => {
+    if (!snapshot) return [];
+    const start = (page - 1) * offerPageSize;
+    return snapshot.rows.slice(start, start + offerPageSize);
+  }, [snapshot, page]);
+
+  useEffect(() => {
+    if (!snapshot || currentPageRows.length === 0) return;
+    const url = offerPageUrl(snapshot.marketplace, currentPageRows);
+    if (offersCacheRef.current.has(url)) return;
+
+    offerAbortRef.current?.abort();
+    const controller = new AbortController();
+    offerAbortRef.current = controller;
+
+    setPageOffersLoading(true);
+    setPageOffersError('');
+    loadOfferPage(url, offersCacheRef.current, controller.signal)
+      .then(() => {
+        if (!controller.signal.aborted) {
+          setOfferPages(new Map(offersCacheRef.current));
+        }
+      })
+      .catch(err => {
+        if (!controller.signal.aborted) {
+          setPageOffersError(err instanceof Error ? err.message : 'Listing details are unavailable.');
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setPageOffersLoading(false);
+      });
+  }, [snapshot, currentPageRows]);
+
+  // Flatten all loaded offer pages for instant table lookup & search.
+  const offersByAsin = useMemo(() => {
+    const map = new Map<string, Offer>();
+    for (const items of offerPages.values()) {
+      for (const item of items) map.set(item.asin, item);
     }
-  }, []);
+    return map;
+  }, [offerPages]);
 
-  // ── Filtered data ──
-  const filtered = useMemo(() => {
+  const tableRows = useMemo(() => {
     const q = searchText.trim().toLowerCase();
-    if (!q) return data;
-    return data.filter(
-      (s) =>
-        s.brandName.toLowerCase().includes(q) ||
-        s.soldByName.toLowerCase().includes(q) ||
-        s.sellerId.toLowerCase().includes(q) ||
-        (s.asin || '').toLowerCase().includes(q) ||
-        String(s.rank).includes(q)
+    const enriched = products.map(row => {
+      const offer = offersByAsin.get(row.asin);
+      return {
+        ...row,
+        title: offer?.title ?? null,
+        brand: offer?.brand ?? null,
+        soldBy: offer?.soldBy ?? null,
+        sellerId: offer?.sellerId ?? null,
+      };
+    });
+    if (!q) return enriched;
+    return enriched.filter(r =>
+      r.asin.toLowerCase().includes(q) ||
+      String(r.rank).includes(q) ||
+      (r.title || '').toLowerCase().includes(q) ||
+      (r.brand || '').toLowerCase().includes(q) ||
+      (r.soldBy || '').toLowerCase().includes(q) ||
+      (r.sellerId || '').toLowerCase().includes(q),
     );
-  }, [data, searchText]);
+  }, [products, offersByAsin, searchText]);
 
   const columns = useMemo(() => [
     {
       title: '#',
       dataIndex: 'rank',
       key: 'rank',
-      width: 60,
+      width: 64,
       align: 'center' as const,
-      render: (rank: number) => (
-        <span style={{ fontWeight: 700, color: '#475569' }}>{rank}</span>
+      render: (rank: number) => <span style={{ fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{rank}</span>,
+    },
+    {
+      title: 'Final subcategory',
+      dataIndex: 'finalSubcategory',
+      key: 'finalSubcategory',
+      width: 190,
+      ellipsis: true,
+    },
+    {
+      title: 'ASIN',
+      dataIndex: 'asin',
+      key: 'asin',
+      width: 140,
+      render: (asin: string) => (
+        <a
+          href={marketplaceProductUrl(snapshot?.marketplace || marketplace, asin)}
+          target="_blank"
+          rel="noopener noreferrer"
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontFamily: 'monospace', fontSize: 12 }}
+        >
+          {asin}
+          <ExternalLink size={11} />
+        </a>
       ),
+    },
+    {
+      title: 'Product',
+      dataIndex: 'title',
+      key: 'title',
+      ellipsis: true,
+      width: 300,
+      render: (val: string | null) => val || <Text type="secondary">{pageOffersLoading ? 'Loading…' : '—'}</Text>,
+    },
+    {
+      title: 'Brand',
+      dataIndex: 'brand',
+      key: 'brand',
+      width: 160,
+      render: (val: string | null) => val || <Text type="secondary">—</Text>,
+    },
+    {
+      title: 'Sold by',
+      dataIndex: 'soldBy',
+      key: 'soldBy',
+      width: 180,
+      render: (val: string | null) => val || <Text type="secondary">—</Text>,
     },
     {
       title: 'Seller ID',
       dataIndex: 'sellerId',
       key: 'sellerId',
-      width: 160,
-      render: (sellerId: string) => (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span style={{ fontWeight: 600, color: '#1e293b', fontSize: 12 }}>
-            {sellerId}
-          </span>
-          <Tooltip title="Copy seller ID">
-            <Button
-              size="small"
-              shape="circle"
-              icon={<Copy size={12} />}
-              onClick={(e) => {
-                e.stopPropagation();
-                copyToClipboard(sellerId).then(() => message.success('Copied seller ID'));
-              }}
-            />
-          </Tooltip>
-        </div>
-      ),
-    },
-    {
-      title: 'Brand Name',
-      dataIndex: 'brandName',
-      key: 'brandName',
-      minWidth: 180,
-      render: (brandName: string) => (
-        <span style={{ fontWeight: 600, color: '#1e293b' }}>{brandName}</span>
-      ),
-    },
-    {
-      title: 'Sold By',
-      dataIndex: 'soldByName',
-      key: 'soldByName',
-      minWidth: 170,
-      render: (soldByName: string) => (
-        <span style={{ color: '#475569' }}>{soldByName}</span>
-      ),
-    },
-    {
-      title: 'Sample ASIN',
-      dataIndex: 'asin',
-      key: 'asin',
-      width: 130,
-      render: (asin: string | undefined, record: AmazonTopSeller) => {
-        if (!asin) return <Text style={{ color: '#94a3b8' }}>—</Text>;
-        const url = `https://www.amazon.in/dp/${encodeURIComponent(asin)}`;
+      width: 170,
+      render: (sellerId: string | null) => {
+        if (!sellerId) return <Text type="secondary">—</Text>;
         return (
-          <a
-            href={url}
-            target="_blank"
-            rel="noopener noreferrer"
-            style={{ color: '#1976D2', textDecoration: 'underline', fontSize: 12 }}
-          >
-            {asin}
-          </a>
+          <Space size={6}>
+            <span style={{ fontFamily: 'monospace', fontSize: 12 }}>{sellerId}</span>
+            <Tooltip title="Copy seller ID">
+              <Button
+                type="text"
+                size="small"
+                aria-label="Copy seller ID"
+                icon={<Copy size={12} />}
+                onClick={() => {
+                  navigator.clipboard?.writeText(sellerId).then(() => message.success('Copied seller ID'));
+                }}
+              />
+            </Tooltip>
+          </Space>
         );
       },
     },
-  ], []);
+  ], [snapshot?.marketplace, marketplace, pageOffersLoading]);
 
-  // ── Category option nodes ──
-  const categoryOptions = useMemo(() => [
-    ...COMMON_CATEGORIES.map((c) => ({ label: c, value: c })),
-    { label: 'Custom category…', value: CUSTOM_OPTION },
-  ], []);
-
-  const handleCategoryChange = (value: string | null) => {
-    if (!value) return;
-    if (value === CUSTOM_OPTION) {
-      setIsCustom(true);
-      setCategory('');
-    } else {
-      setIsCustom(false);
-      setCategory(value);
-    }
-  };
-
-  // ── Actions ──
-  const clearCurrent = useCallback(() => {
-    setData([]);
-    setSource(null);
-    setFetchedAt('');
-    setCacheStatus('idle');
-    setSearchText('');
-  }, []);
-
-  const clearCacheAll = useCallback(async () => {
-    if (!window.confirm('Clear all cached Amazon Creators results from IndexedDB?')) return;
-    try {
-      await clearAllTopSellers();
-      setCached([]);
-      setCacheStatus('idle');
-      message.success('IndexedDB cache cleared');
-    } catch (err) {
-      message.error('Failed to clear cache');
-    }
-  }, []);
-
-  const removeCached = useCallback(async (id: string) => {
-    const record = cached.find((r) => r.id === id);
-    if (!record) return;
-    if (!window.confirm(`Remove cached result for "${record.category}"?`)) return;
-    try {
-      await clearTopSellers(record.category, record.marketplace);
-      setCached(cached.filter((r) => r.id !== id));
-      message.success('Cached result removed');
-    } catch (err) {
-      message.error('Failed to remove cached result');
-    }
-  }, [cached]);
-
-  // ─── Render ───
-  const hasData = data.length > 0;
+  const pickerError = levels.find(l => l.error)?.error || '';
 
   return (
-    <div
-      className="amazon-creators-container"
-      style={{
-        minHeight: 'calc(100vh - 60px)',
-        background: '#fafbfc',
-        flex: 1,
-        display: 'flex',
-        flexDirection: 'column',
-      }}
-    >
-      {/* ── Page Header ───────────────────────────────────────────── */}
-      <div style={{ background: '#fff', borderBottom: '1px solid #e2e8f0', padding: '20px 28px 16px' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 16 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16, paddingBottom: 24 }}>
+      <div style={{
+        background: 'var(--bg-secondary, #fff)',
+        border: '1px solid var(--border-light, #e2e8f0)',
+        borderRadius: 'var(--radius-lg, 10px)',
+        padding: '16px 20px',
+      }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 12, marginBottom: 14 }}>
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <Title level={3} style={{ margin: 0, fontSize: 20, fontWeight: 700, color: '#0f172a' }}>
-                Amazon Creators — Top Sellers
-              </Title>
-              <Tag color="purple" style={{ fontSize: 11, fontWeight: 600 }}>
-                IndexedDB storage
-              </Tag>
-            </div>
-            <p style={{ fontSize: 13, color: '#64748b', margin: 0, marginTop: 4, lineHeight: 1.5 }}>
-              Pick a category, fetch the top sellers from the Amazon Creators API, and view each
-              seller&apos;s brand name, sold-by name and seller ID. Results are saved to browser
-              IndexedDB and persist across reloads.
-            </p>
-          </div>
-
-          <Space size={8} wrap>
-            <Tooltip title="Clear current result">
-              <Button
-                size="small"
-                onClick={clearCurrent}
-                disabled={!hasData}
-                style={{ color: '#94a3b8', borderColor: '#e2e8f0' }}
-              >
-                Clear
-              </Button>
-            </Tooltip>
-            <Tooltip title="Clear all IndexedDB cache">
-              <Button size="small" onClick={clearCacheAll} danger>
-                Clear Cache
-              </Button>
-            </Tooltip>
-            <Tooltip title="Refresh">
-              <Button
-                icon={<RefreshCw size={14} />}
-                onClick={fetchSellers}
-                loading={loading}
-                disabled={!category.trim()}
-                style={{ fontWeight: 600 }}
-              >
-                Fetch Top Sellers
-              </Button>
-            </Tooltip>
-          </Space>
-        </div>
-      </div>
-
-      {/* ── Toolbar: category + marketplace + count ───────────────── */}
-      <div style={{ background: '#fff', padding: '16px 28px', borderBottom: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-          <Text style={{ fontSize: 11, color: '#94a3b8', fontWeight: 600, whiteSpace: 'nowrap' }}>
-            Category
-          </Text>
-          <Select
-            showSearch
-            optionFilterProp="children"
-            value={isCustom ? '' : category || undefined}
-            placeholder="Select or type a category"
-            onChange={handleCategoryChange}
-            onSearch={setCategory}
-            style={{ minWidth: 260 }}
-          >
-            {categoryOptions.map((opt) => (
-              <Option key={opt.value} value={opt.value} disabled={opt.value === CUSTOM_OPTION}>
-                {opt.label}
-              </Option>
-            ))}
-          </Select>
-          {isCustom && (
-            <>
-              <Input
-                placeholder="Type a custom category"
-                value={category}
-                onChange={(e) => setCategory(e.target.value)}
-                onPressEnter={fetchSellers}
-                allowClear
-                style={{ minWidth: 220, width: 260 }}
-              />
-              <Button
-                type="primary"
-                icon={<Search size={14} />}
-                onClick={fetchSellers}
-                loading={loading}
-                disabled={loading || !category.trim()}
-              >
-                Fetch
-              </Button>
-            </>
-          )}
-          {!isCustom && category && (
-            <Space size={8}>
-              <Button type="primary" icon={<Search size={14} />} onClick={fetchSellers} loading={loading} disabled={loading}>
-                Fetch Top {count} Sellers
-              </Button>
-              <Button size="small" onClick={() => setCategory('')}>
-                Change
-              </Button>
+            <Space size={8} align="center">
+              <Title level={4} style={{ margin: 0 }}>Amazon Creators — Top Sellers</Title>
+              <Tag color="green" style={{ margin: 0 }}>Live only</Tag>
             </Space>
-          )}
-          {!isCustom && !category && (
-            <Button type="primary" icon={<Search size={14} />} onClick={fetchSellers} loading={loading} disabled={loading || !category.trim()}>
-              Fetch Top Sellers
-            </Button>
-          )}
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
-          <Text style={{ fontSize: 11, color: '#94a3b8', fontWeight: 600, whiteSpace: 'nowrap' }}>
-            Marketplace
-          </Text>
-          <Select
-            value={marketplace}
-            onChange={setMarketplace}
-            options={MARKETPLACES.map((m) => ({ label: m.label, value: m.value }))}
-            style={{ width: 200 }}
-          />
-          <Text style={{ fontSize: 11, color: '#94a3b8', fontWeight: 600, whiteSpace: 'nowrap' }}>
-            Count
-          </Text>
-          <Select value={count} onChange={setCount} options={COUNTS.map((c) => ({ label: String(c), value: c }))} style={{ width: 100 }} />
-
-          <Divider orientation="vertical" style={{ margin: '0 8px' }} />
-          <Button ghost icon={<Database size={14} />} onClick={fetchSellers} loading={loading} disabled={loading || !category.trim()}>
-            Save to IndexedDB
+            <Text type="secondary" style={{ display: 'block', marginTop: 4, fontSize: 13 }}>
+              Browse an Amazon category node to load live best-seller rankings (Keepa) enriched with brand and Buy Box seller details (Amazon Creators API).
+            </Text>
+          </div>
+          <Button
+            type="primary"
+            icon={<Search size={14} />}
+            loading={rankingLoading}
+            disabled={!activeNodeId || rankingLoading}
+            onClick={fetchTopSellers}
+          >
+            Fetch top {count}
           </Button>
         </div>
-      </div>
 
-      {/* ── Source + cache status banner ──────────────────────────── */}
-      <div style={{ padding: '10px 28px', background: '#fff', borderBottom: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-        {hasData && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            {source === 'live' ? (
-              <span style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#2E7D32', fontWeight: 600, fontSize: 12 }}>
-                <Cloud size={14} /> Live (Amazon Creators API)
-              </span>
-            ) : (
-              <span style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#E65100', fontWeight: 600, fontSize: 12 }}>
-                <CloudOff size={14} /> Demo fallback
-              </span>
-            )}
-            <Tag style={{ fontSize: 11 }}> {data.length} sellers</Tag>
-            <Tag style={{ fontSize: 11, background: '#e0e7ff', border: '1px solid #a5b4fc', color: '#1976D2' }}> IndexedDB: saved</Tag>
-            {fetchedAt && (
-              <Text style={{ fontSize: 11, color: '#64748b' }}>Fetched {fmtDate(fetchedAt)}</Text>
-            )}
-          </div>
-        )}
-
-        {!hasData && cached.length > 0 && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <Text style={{ fontSize: 12, color: '#64748b', fontWeight: 600 }}>
-              Cached in IndexedDB:
+        <Space wrap size={[12, 10]} align="end">
+          <div>
+            <Text style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--text-muted, #64748b)', marginBottom: 4 }}>
+              Marketplace
             </Text>
-            {cached.slice(0, 6).map((record) => (
-              <Tag
-                key={record.id}
-                closable
-                onClose={(e) => {
-                  e.stopPropagation();
-                  removeCached(record.id);
-                }}
-                onClick={() => loadCached(record)}
-                style={{
-                  cursor: 'pointer',
-                  background: '#f1f5f9',
-                  border: '1px solid #e2e8f0',
-                  color: '#475569',
-                  fontSize: 11,
-                  fontWeight: 600,
-                }}
-              >
-                {record.category} ({record.marketplace.split('.')[0]})
-              </Tag>
-            ))}
-            {cached.length > 6 && (
-              <Tag style={{ fontSize: 11, background: '#e2e8f0', color: '#64748b' }}>+{cached.length - 6} more</Tag>
-            )}
+            <Select
+              value={marketplace}
+              onChange={setMarketplace}
+              options={MARKETPLACES}
+              style={{ width: 190 }}
+            />
           </div>
-        )}
-      </div>
 
-      {/* ── Data table ────────────────────────────────────────────── */}
-      <div style={{ padding: '20px 28px', background: '#fff', borderBottom: '1px solid #e2e8f0', flex: 1, overflow: 'auto' }}>
-        {!hasData && !loading && (
-          <div style={{ padding: '80px 24px', textAlign: 'center', background: '#fff', border: '1px dashed #e2e8f0', borderRadius: 8 }}>
-            <div style={{ width: 56, height: 56, borderRadius: '50%', background: '#f1f5f9', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 16px' }}>
-              <HardDrive size={24} color="#94a3b8" />
-            </div>
-            <div style={{ fontSize: 14, fontWeight: 600, color: '#475569', marginBottom: 4 }}>
-              No seller data yet
-            </div>
-            <div style={{ fontSize: 12, color: '#64748b', maxWidth: 320, margin: '0 auto' }}>
-              Select a category and fetch the top sellers. Results will appear here and be saved
-              to IndexedDB so they persist on reload.
-            </div>
-          </div>
-        )}
+          {levels.map((level, index) => {
+            if (index > 0 && level.nodes.length === 0 && !level.loading && !level.error) return null;
+            const label = levelLabel(index);
+            return (
+              <div key={`${level.parentId || 'root'}-${index}`}>
+                <label
+                  htmlFor={`browse-level-${index}`}
+                  style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--text-muted, #64748b)', marginBottom: 4 }}
+                >
+                  {label}
+                </label>
+                <Space size={4}>
+                  <Select
+                    id={`browse-level-${index}`}
+                    aria-label={label}
+                    showSearch
+                    allowClear
+                    loading={level.loading}
+                    optionFilterProp="label"
+                    placeholder={`Select ${label.toLowerCase()}`}
+                    value={level.selectedId || undefined}
+                    onChange={value => handleSelectNode(index, value)}
+                    style={{ width: 220 }}
+                    options={level.nodes.map(n => ({ value: n.id, label: n.name }))}
+                  />
+                  {level.nextOffset !== null && (
+                    <Button
+                      size="small"
+                      loading={level.loading}
+                      onClick={() => fetchLevel(marketplace, level.parentId, level.nextOffset!, index, true)}
+                    >
+                      More
+                    </Button>
+                  )}
+                </Space>
+              </div>
+            );
+          })}
 
-        {loading && !hasData && (
-          <div style={{ padding: '60px 24px', textAlign: 'center' }}>
-            <Loader2 style={{ color: '#1976D2', animation: 'spin 1s linear infinite', fontSize: 30 }} />
-            <div style={{ marginTop: 12, fontSize: 13, color: '#64748b' }}>Fetching top sellers…</div>
-          </div>
-        )}
-
-        {hasData && (
-          <div style={{ maxHeight: '70vh', overflow: 'auto', border: '1px solid #e2e8f0', borderRadius: 6, background: '#fff' }}>
-            <Input.Search
-              placeholder="Search by brand, sold-by, seller ID or ASIN…"
-              value={searchText}
-              onChange={(e) => setSearchText(e.target.value)}
+          <div>
+            <Text style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--text-muted, #64748b)', marginBottom: 4 }}>
+              Browse node ID (optional)
+            </Text>
+            <Input
               allowClear
-              style={{ width: 300, marginBottom: 10 }}
+              placeholder="e.g. 1968255031"
+              value={directNodeId}
+              onChange={e => setDirectNodeId(e.target.value.replace(/[^\d]/g, ''))}
+              onPressEnter={fetchTopSellers}
+              style={{ width: 160 }}
             />
-            <Table
-              rowKey="sellerId"
-              dataSource={filtered}
-              columns={columns}
-              pagination={{
-                pageSize: 25,
-                pageSizeOptions: [25, 50, 100],
-                showSizeChanger: true,
-                showTotal: (n: number) => `${n} sellers`,
-              }}
-              scroll={{ x: 'max-content' }}
-              size="small"
+          </div>
+
+          <div>
+            <Text style={{ display: 'block', fontSize: 11, fontWeight: 600, color: 'var(--text-muted, #64748b)', marginBottom: 4 }}>
+              Count
+            </Text>
+            <Select
+              value={count}
+              onChange={setCount}
+              options={COUNTS.map(c => ({ value: c, label: String(c) }))}
+              style={{ width: 90 }}
             />
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 12px', background: '#f8fafc', borderTop: '1px solid #e2e8f0', fontSize: 12, color: '#64748b' }}>
-              <Text>Showing {filtered.length} of {data.length} sellers</Text>
-              <Text>Source: {source === 'live' ? 'Live (Amazon Creators API)' : 'Demo fallback'} · Stored in IndexedDB</Text>
-            </div>
+          </div>
+        </Space>
+
+        {categoryPath && (
+          <div style={{ marginTop: 10, fontSize: 12, color: 'var(--text-muted, #64748b)' }}>
+            Selected: <Text strong>{categoryPath}</Text> ({activeNodeId})
           </div>
         )}
       </div>
+
+      {pickerError && (
+        <Alert
+          type="error"
+          showIcon
+          title="Could not load Amazon browse nodes"
+          description={pickerError}
+          action={
+            <Button size="small" onClick={() => fetchLevel(marketplace, null, 0, 0, false)}>
+              Retry
+            </Button>
+          }
+        />
+      )}
+
+      {rankingError && (
+        <Alert
+          type="error"
+          showIcon
+          title="Could not load live rankings"
+          description={rankingError}
+          action={
+            <Button size="small" icon={<RefreshCw size={12} />} onClick={fetchTopSellers}>
+              Retry
+            </Button>
+          }
+        />
+      )}
+
+      {pageOffersError && snapshot && (
+        <Alert
+          type="warning"
+          showIcon
+          title="Live ranking loaded, but listing details on this page could not be fetched"
+          description={pageOffersError}
+        />
+      )}
+
+      {snapshot && (
+        <div style={{
+          background: 'var(--bg-secondary, #fff)',
+          border: '1px solid var(--border-light, #e2e8f0)',
+          borderRadius: 'var(--radius-lg, 10px)',
+          padding: '16px 20px',
+        }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 12, marginBottom: 12 }}>
+            <div>
+              <Title level={5} style={{ margin: 0 }}>
+                {snapshot.rows.length} ranked products
+              </Title>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                Node {snapshot.nodeId} · Ranked at {fmtDate(snapshot.rankedAt)} · Fetched {fmtDate(snapshot.fetchedAt)}
+              </Text>
+            </div>
+            <Space wrap>
+              <Input.Search
+                allowClear
+                placeholder="Filter by ASIN, title, brand, seller..."
+                value={searchText}
+                onChange={e => setSearchText(e.target.value)}
+                style={{ width: 260 }}
+              />
+              <AmazonRankingExport
+                snapshot={snapshot}
+                products={products}
+                categoryPath={categoryPath}
+                pages={offersCacheRef.current}
+                waiting={rankingLoading}
+              />
+            </Space>
+          </div>
+
+          <Table
+            rowKey="asin"
+            size="small"
+            columns={columns}
+            dataSource={tableRows}
+            loading={pageOffersLoading && offersByAsin.size === 0}
+            scroll={{ x: 'max-content' }}
+            pagination={{
+              current: page,
+              pageSize: offerPageSize,
+              showSizeChanger: false,
+              onChange: nextPage => setPage(nextPage),
+              showTotal: n => `${n} products`,
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 }

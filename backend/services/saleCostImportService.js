@@ -191,16 +191,18 @@ async function createPreviewBatch(pool, { batchType, fileName, userId, summary, 
   return id;
 }
 
-async function listUploadBatches({ page, limit, batchType, status } = {}, pool) {
+async function listUploadBatches({ page, limit, batchType, status } = {}, pool, scope = null) {
   const pg = paging({ page, limit });
   const where = ['1 = 1'];
   const bind = request => {
     if (batchType) request.input('batchType', sql.NVarChar(20), batchType);
     if (status) request.input('status', sql.NVarChar(20), status);
+    if (scope && !scope.isGlobal) request.input('scopeUserId', sql.VarChar(100), scope.userId || '__none__');
     return request;
   };
   if (batchType) where.push('b.BatchType = @batchType');
   if (status) where.push('b.Status = @status');
+  if (scope && !scope.isGlobal) where.push('b.UploadedBy = @scopeUserId');
 
   const count = await bind(pool.request()).query(`SELECT COUNT(*) AS total FROM dbo.SaleCostUploadBatches b WHERE ${where.join(' AND ')}`);
   const data = await bind(pool.request())

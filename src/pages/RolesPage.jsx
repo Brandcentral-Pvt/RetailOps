@@ -1,898 +1,1111 @@
-import { Spinner } from "@/components/Spinner";
-import React, { useState, useEffect, useMemo } from 'react';
-import { roleApi } from '../services/api';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-    Shield, Plus, Pencil, Trash2, CheckCircle2, AlertTriangle, Check, X,
-    Settings, Users, Layout, FileText, BarChart3, Package, ShoppingCart,
-    Settings2, Database, Key, Bell, Search, DollarSign, TrendingUp, Warehouse,
-    MessageSquare, Zap, Info, AlertCircle, Lock
-} from 'lucide-react';
-import { PageLoader } from '@/components/application/loading-indicator/PageLoader';
-import {
-    Space, Button, Segmented, Table, Modal, Card, Statistic, Input, Row, Col,
-    Typography, Tag, Tooltip, Form, Select, Switch, Badge, Divider, notification, message as antdMessage
+  Alert, Button, Col, Drawer, Empty, Input, InputNumber, Popconfirm,
+  Row, Segmented, Select, Space, Switch, Table, Tag, Tooltip, Typography,
+  message as antdMessage, notification,
 } from 'antd';
+import {
+  Check, ChevronDown, ChevronRight, Copy, Lock, Pencil,
+  Plus, RefreshCw, Search, Shield, Trash2, Users,
+} from 'lucide-react';
+import { Spinner } from '@/components/Spinner';
+import { useSocket } from '../contexts/SocketContext';
+import { roleApi } from '../services/api';
+import styles from './RolesPage.module.css';
 
-const { Text, Title } = Typography;
-const { Option } = Select;
+const { Text } = Typography;
 const { TextArea } = Input;
 
-const getPriorityDescription = (level) => {
-    if (level >= 90) return 'Full Administrative Access';
-    if (level >= 70) return 'High Administrative Access';
-    if (level >= 50) return 'Team Management Access';
-    if (level >= 30) return 'Standard Access';
-    if (level >= 10) return 'Limited Access';
-    return 'Basic Access';
+const getPermId = perm => perm?._id || perm?.id || perm;
+const getRoleId = role => role?._id || role?.id;
+
+const getAccessTierLabel = level => {
+  if (level >= 90) return 'Administrative';
+  if (level >= 70) return 'Senior Operations';
+  if (level >= 50) return 'Management';
+  if (level >= 30) return 'Standard';
+  if (level >= 10) return 'Limited';
+  return 'Basic';
 };
 
-const getCategoryIcon = (category) => {
-    const icons = {
-        'Dashboard': BarChart3,
-        'Reports': FileText,
-        'SKU': Package,
-        'Seller': ShoppingCart,
-        'Scraping': Search,
-        'Settings': Settings2,
-        'Users': Users,
-        'Roles': Key,
-        'Inventory': Warehouse,
-        'Messaging': MessageSquare,
-        'Profit': DollarSign,
-        'Advertising': TrendingUp,
-        'Actions': Zap,
-        'Alerts': Bell,
-        'Default': Settings
-    };
-    const Icon = icons[category] || icons['Default'];
-    return Icon;
-};
+const isProtectedWildcardRole = role =>
+  Boolean(role?.isSystem) && ['admin', 'super_admin'].includes(String(role?.name || '').toLowerCase());
+
+const toSortedPermIds = permissions =>
+  [...new Set((permissions || []).map(getPermId).filter(Boolean).map(String))].sort();
+
+const slugifyRoleKey = value =>
+  String(value || '')
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, '_')
+    .replace(/[^a-z0-9_]/g, '');
+
+const emptyRoleForm = () => ({
+  name: '',
+  displayName: '',
+  description: '',
+  level: 30,
+  color: '#2563eb',
+  isActive: true,
+});
 
 const RolesPage = () => {
-    const [messageApi, messageContextHolder] = antdMessage.useMessage();
-    const [notificationApi, notificationContextHolder] = notification.useNotification();
+  const socket = useSocket();
+  const [messageApi, messageContextHolder] = antdMessage.useMessage();
+  const [notificationApi, notificationContextHolder] = notification.useNotification();
 
-    const [roles, setRoles] = useState([]);
-    const [permissions, setPermissions] = useState([]);
-    const [permissionsGrouped, setPermissionsGrouped] = useState({});
-    const [loading, setLoading] = useState(true);
-    const [showRoleModal, setShowRoleModal] = useState(false);
-    const [editingRole, setEditingRole] = useState(null);
-    const [selectedPermissions, setSelectedPermissions] = useState([]);
-    const [activeTab, setActiveTab] = useState('overview'); // 'overview' or 'matrix'
-    const [matrixRoles, setMatrixRoles] = useState([]);
-    const [savingMatrix, setSavingMatrix] = useState(false);
-    const [matrixSearch, setMatrixSearch] = useState('');
+  const [roles, setRoles] = useState([]);
+  const [permissions, setPermissions] = useState([]);
+  const [permissionsGrouped, setPermissionsGrouped] = useState({});
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
 
-    const [roleFormData, setRoleFormData] = useState({
-        name: '',
-        displayName: '',
-        description: '',
-        level: 10,
-        color: '#4F46E5',
-        permissions: [],
+  const [activeTab, setActiveTab] = useState('roles');
+  const [roleSearch, setRoleSearch] = useState('');
+  const [roleTypeFilter, setRoleTypeFilter] = useState('all');
+
+  const [matrixRoles, setMatrixRoles] = useState([]);
+  const [matrixSearch, setMatrixSearch] = useState('');
+  const [matrixCategoryFilter, setMatrixCategoryFilter] = useState('all');
+  const [collapsedCategories, setCollapsedCategories] = useState({});
+  const [savingMatrix, setSavingMatrix] = useState(false);
+
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [editingRole, setEditingRole] = useState(null);
+  const [savingRole, setSavingRole] = useState(false);
+  const [roleForm, setRoleForm] = useState(emptyRoleForm);
+  const [selectedPermIds, setSelectedPermIds] = useState([]);
+  const [drawerPermSearch, setDrawerPermSearch] = useState('');
+
+  const wildcardPerm = useMemo(
+    () => permissions.find(p => p.name === '*'),
+    [permissions],
+  );
+  const wildcardPermId = wildcardPerm ? String(getPermId(wildcardPerm)) : null;
+
+  const permIdToName = useMemo(() => {
+    const map = new Map();
+    permissions.forEach(p => map.set(String(getPermId(p)), p.name));
+    return map;
+  }, [permissions]);
+
+  const roleHasWildcard = useCallback(role => {
+    const perms = role?.permissions || [];
+    return perms.some(p => {
+      if (p?.name === '*') return true;
+      const id = String(getPermId(p));
+      return wildcardPermId && id === wildcardPermId;
     });
+  }, [wildcardPermId]);
 
-    // Group roles by priority
-    const groupedRoles = useMemo(() => {
-        const sorted = [...roles].sort((a, b) => {
-            if (b.level !== a.level) return b.level - a.level;
-            return (a.displayName || '').localeCompare(b.displayName || '');
-        });
-        
-        const groups = {};
-        sorted.forEach(role => {
-            const level = role.level;
-            if (!groups[level]) {
-                groups[level] = [];
-            }
-            groups[level].push(role);
-        });
-        return groups;
-    }, [roles]);
+  const dirtyRoleIds = useMemo(() => {
+    const dirty = new Set();
+    matrixRoles.forEach(edited => {
+      const id = getRoleId(edited);
+      const original = roles.find(r => getRoleId(r) === id);
+      const before = toSortedPermIds(original?.permissions).join(',');
+      const after = toSortedPermIds(edited.permissions).join(',');
+      if (before !== after) dirty.add(id);
+    });
+    return dirty;
+  }, [matrixRoles, roles]);
 
-    const loadRoles = async () => {
-        setLoading(true);
-        try {
-            const response = await roleApi.getAll();
-            if (response.success) {
-                const rolesData = response.data?.roles || response.data || [];
-                const allRoles = Array.isArray(rolesData) ? rolesData : [];
-                setRoles(allRoles);
-                setMatrixRoles(JSON.parse(JSON.stringify(allRoles)));
-            }
-        } catch (error) {
-            console.error('Failed to load roles:', error);
-            messageApi.error('Unable to fetch application roles registry.');
-        }
-        setLoading(false);
+  const hasUnsavedMatrixChanges = dirtyRoleIds.size > 0;
+
+  const loadData = useCallback(async ({ silent = false } = {}) => {
+    if (silent) setRefreshing(true);
+    else setLoading(true);
+    try {
+      const [rolesRes, permsRes] = await Promise.all([
+        roleApi.getAll({ limit: 200 }),
+        roleApi.getPermissions(),
+      ]);
+      if (rolesRes?.success) {
+        const list = Array.isArray(rolesRes.data?.roles)
+          ? rolesRes.data.roles
+          : (Array.isArray(rolesRes.data) ? rolesRes.data : []);
+        setRoles(list);
+        setMatrixRoles(JSON.parse(JSON.stringify(list)));
+      }
+      if (permsRes?.success) {
+        setPermissions(permsRes.data?.permissions || []);
+        setPermissionsGrouped(permsRes.data?.groupedPermissions || {});
+      }
+    } catch (error) {
+      messageApi.error(error.message || 'Unable to load roles and permissions.');
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [messageApi]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  // Refresh in real time when another admin updates roles, unless the user has local matrix edits.
+  useEffect(() => {
+    if (!socket) return undefined;
+    const handler = () => {
+      if (!hasUnsavedMatrixChanges) {
+        void loadData({ silent: true });
+      }
     };
+    socket.on('access_profile_changed', handler);
+    return () => socket.off('access_profile_changed', handler);
+  }, [socket, hasUnsavedMatrixChanges, loadData]);
 
-    const loadPermissions = async () => {
-        try {
-            const response = await roleApi.getPermissions();
-            if (response.success) {
-                setPermissions(response.data.permissions || []);
-                setPermissionsGrouped(response.data.groupedPermissions || {});
-            }
-        } catch (error) {
-            console.error('Failed to load permissions:', error);
-        }
+  // Warn before closing/reloading the browser tab with unsaved matrix edits.
+  useEffect(() => {
+    if (!hasUnsavedMatrixChanges) return undefined;
+    const onBeforeUnload = event => {
+      event.preventDefault();
+      event.returnValue = '';
     };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [hasUnsavedMatrixChanges]);
 
-    useEffect(() => {
-        loadRoles();
-        loadPermissions();
-    }, []);
+  const sortedRoles = useMemo(
+    () => [...roles].sort((a, b) => {
+      if ((b.level || 0) !== (a.level || 0)) return (b.level || 0) - (a.level || 0);
+      return (a.displayName || a.name || '').localeCompare(b.displayName || b.name || '');
+    }),
+    [roles],
+  );
 
-    const handleOpenRoleModal = (role = null) => {
-        if (role) {
-            setEditingRole(role);
-            setRoleFormData({
-                name: role.name || '',
-                displayName: role.displayName || '',
-                description: role.description || '',
-                level: role.level || 10,
-                color: role.color || '#4F46E5',
-                permissions: role.permissions?.map(p => p._id || p.id) || [],
-            });
-            setSelectedPermissions(role.permissions?.map(p => p._id || p.id) || []);
-        } else {
-            setEditingRole(null);
-            setRoleFormData({
-                name: '',
-                displayName: '',
-                description: '',
-                level: 10,
-                color: '#4F46E5',
-                permissions: [],
-            });
-            setSelectedPermissions([]);
-        }
-        setShowRoleModal(true);
-    };
+  const sortedMatrixRoles = useMemo(
+    () => [...matrixRoles].sort((a, b) => {
+      if ((b.level || 0) !== (a.level || 0)) return (b.level || 0) - (a.level || 0);
+      return (a.displayName || a.name || '').localeCompare(b.displayName || b.name || '');
+    }),
+    [matrixRoles],
+  );
 
-    const handleSaveRole = async () => {
-        if (!roleFormData.displayName) {
-            messageApi.warning('Role Display Label is required.');
-            return;
-        }
-        try {
-            const data = { ...roleFormData, permissions: selectedPermissions };
-            if (editingRole) {
-                await roleApi.update(editingRole._id || editingRole.id, data);
-                messageApi.success('Organization access capabilities configuration saved.');
-            } else {
-                await roleApi.create(data);
-                messageApi.success('Strategic organization role deployed successfully.');
-            }
-            setShowRoleModal(false);
-            loadRoles();
-        } catch (error) {
-            console.error('Failed to save role:', error);
-            messageApi.error(error.message || 'Strategic role configuration failure.');
-        }
-    };
+  const filteredRoles = useMemo(() => {
+    const q = roleSearch.trim().toLowerCase();
+    return sortedRoles.filter(role => {
+      if (roleTypeFilter === 'system' && !role.isSystem) return false;
+      if (roleTypeFilter === 'custom' && role.isSystem) return false;
+      if (!q) return true;
+      return (
+        String(role.displayName || '').toLowerCase().includes(q) ||
+        String(role.name || '').toLowerCase().includes(q) ||
+        String(role.description || '').toLowerCase().includes(q)
+      );
+    });
+  }, [sortedRoles, roleSearch, roleTypeFilter]);
 
-    const handleDeleteRole = (roleId) => {
-        Modal.confirm({
-            title: 'Retire Access Role?',
-            icon: <AlertCircle className="text-rose-500" size={20} />,
-            content: 'Decommissioning a configured access level cannot be undone. All attached entities will automatically assume default profiles.',
-            okText: 'Confirm Termination',
-            okType: 'danger',
-            centered: true,
-            mask: { closable: true },
-            onOk: async () => {
-                try {
-                    await roleApi.delete(roleId);
-                    messageApi.success('Security framework profile retired.');
-                    loadRoles();
-                } catch (error) {
-                    console.error('Failed to delete role:', error);
-                    messageApi.error(error.message || 'System error decommissioning role.');
-                }
-            }
-        });
-    };
+  const categories = useMemo(
+    () => Object.keys(permissionsGrouped).sort((a, b) => a.localeCompare(b)),
+    [permissionsGrouped],
+  );
 
-    const togglePermission = (permissionId) => {
-        setSelectedPermissions(prev =>
-            prev.includes(permissionId)
-                ? prev.filter(id => id !== permissionId)
-                : [...prev, permissionId]
+  const filteredMatrixCategories = useMemo(() => {
+    const q = matrixSearch.trim().toLowerCase();
+    const result = {};
+    categories.forEach(category => {
+      if (matrixCategoryFilter !== 'all' && category !== matrixCategoryFilter) return;
+      const list = (permissionsGrouped[category] || []).filter(p => {
+        if (!q) return true;
+        return (
+          String(p.displayName || '').toLowerCase().includes(q) ||
+          String(p.name || '').toLowerCase().includes(q) ||
+          String(p.description || '').toLowerCase().includes(q) ||
+          category.toLowerCase().includes(q)
         );
-    };
+      });
+      if (list.length > 0) result[category] = list;
+    });
+    return result;
+  }, [categories, permissionsGrouped, matrixCategoryFilter, matrixSearch]);
 
-    const toggleAllPermissions = (category) => {
-        const categoryPerms = permissionsGrouped[category] || [];
-        const categoryIds = categoryPerms.map(p => p._id || p.id);
-        const allSelected = categoryIds.every(id => selectedPermissions.includes(id));
+  const filteredDrawerCategories = useMemo(() => {
+    const q = drawerPermSearch.trim().toLowerCase();
+    const result = {};
+    categories.forEach(category => {
+      const list = (permissionsGrouped[category] || []).filter(p => {
+        if (!q) return true;
+        return (
+          String(p.displayName || '').toLowerCase().includes(q) ||
+          String(p.name || '').toLowerCase().includes(q) ||
+          String(p.description || '').toLowerCase().includes(q) ||
+          category.toLowerCase().includes(q)
+        );
+      });
+      if (list.length > 0) result[category] = list;
+    });
+    return result;
+  }, [categories, permissionsGrouped, drawerPermSearch]);
 
-        if (allSelected) {
-            setSelectedPermissions(prev => prev.filter(id => !categoryIds.includes(id)));
-        } else {
-            setSelectedPermissions(prev => [...new Set([...prev, ...categoryIds])]);
-        }
-    };
+  // Real data-quality notices (rendered only when issues actually exist).
+  const auditNotices = useMemo(() => {
+    const notices = [];
+    const byDisplay = new Map();
+    roles.forEach(r => {
+      const key = String(r.displayName || '').trim().toLowerCase();
+      if (!key) return;
+      if (!byDisplay.has(key)) byDisplay.set(key, []);
+      byDisplay.get(key).push(r);
+    });
+    const duplicates = [...byDisplay.values()].filter(group => group.length > 1);
+    if (duplicates.length > 0) {
+      const labels = duplicates
+        .map(group => `${group[0].displayName} (${group.map(r => r.name).join(', ')})`)
+        .join('; ');
+      notices.push(`Duplicate display names detected: ${labels}. Use the key and member counts to identify active roles.`);
+    }
+    const unexpectedWildcards = roles.filter(
+      r => roleHasWildcard(r) && !['admin', 'super_admin'].includes(String(r.name || '').toLowerCase()),
+    );
+    if (unexpectedWildcards.length > 0) {
+      const labels = unexpectedWildcards.map(r => `${r.displayName} (${r.name})`).join(', ');
+      notices.push(`Full-access wildcard (*) is currently enabled on non-admin role(s): ${labels}. This bypasses individual permission checks.`);
+    }
+    return notices;
+  }, [roles, roleHasWildcard]);
 
-    const getCategorySelectionCount = (category) => {
-        const categoryPerms = permissionsGrouped[category] || [];
-        const categoryIds = categoryPerms.map(p => p._id || p.id);
-        return categoryIds.filter(id => selectedPermissions.includes(id)).length;
-    };
+  const totalAssignedUsers = useMemo(
+    () => roles.reduce((sum, r) => sum + (Number(r.userCount) || 0), 0),
+    [roles],
+  );
 
-    const handleDisplayNameChange = (e) => {
-        const value = e.target.value;
-        setRoleFormData(prev => {
-            const newData = { ...prev, displayName: value };
-            if (!editingRole) {
-                newData.name = value.toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '');
-            }
-            return newData;
-        });
-    };
+  const openCreateDrawer = (templateRole = null) => {
+    setEditingRole(null);
+    setDrawerPermSearch('');
+    if (templateRole) {
+      const sourcePerms = toSortedPermIds(templateRole.permissions).filter(id => id !== wildcardPermId);
+      setRoleForm({
+        name: `${slugifyRoleKey(templateRole.name)}_copy`,
+        displayName: `${templateRole.displayName} Copy`,
+        description: templateRole.description || '',
+        level: templateRole.level ?? 30,
+        color: templateRole.color || '#2563eb',
+        isActive: true,
+      });
+      setSelectedPermIds(sourcePerms);
+    } else {
+      setRoleForm(emptyRoleForm());
+      setSelectedPermIds([]);
+    }
+    setDrawerOpen(true);
+  };
 
-    const handleToggleMatrixPermission = (roleId, permissionId) => {
-        setMatrixRoles(prevRoles => {
-            return prevRoles.map(role => {
-                if ((role._id || role.id) === roleId) {
-                    const permissionsList = role.permissions || [];
-                    const hasPerm = permissionsList.some(p => (p._id || p.id) === permissionId);
-                    let newPermissions = [];
-                    if (hasPerm) {
-                        newPermissions = permissionsList.filter(p => (p._id || p.id) !== permissionId);
-                    } else {
-                        const permDetails = permissions.find(p => (p._id || p.id) === permissionId);
-                        newPermissions = [...permissionsList, permDetails || { _id: permissionId, id: permissionId }];
-                    }
-                    return { ...role, permissions: newPermissions };
-                }
-                return role;
-            });
-        });
-    };
+  const openEditDrawer = role => {
+    setEditingRole(role);
+    setDrawerPermSearch('');
+    setRoleForm({
+      name: role.name || '',
+      displayName: role.displayName || '',
+      description: role.description || '',
+      level: role.level ?? 30,
+      color: role.color || '#2563eb',
+      isActive: role.isActive !== false,
+    });
+    setSelectedPermIds(toSortedPermIds(role.permissions));
+    setDrawerOpen(true);
+  };
 
-    const handleSaveMatrixPermissions = async () => {
-        setSavingMatrix(true);
-        try {
-            for (const role of matrixRoles) {
-                const payload = {
-                    displayName: role.displayName,
-                    description: role.description,
-                    level: role.level,
-                    color: role.color,
-                    isActive: role.isActive,
-                    permissions: role.permissions?.map(p => p._id || p.id) || []
-                };
-                await roleApi.update(role._id || role.id, payload);
-            }
-            notificationApi.success({
-                message: 'Matrix Deployment Synchronized',
-                description: 'Direct permission overrides successfully written to cloud and propagated instantly to operational profiles.',
-                placement: 'topRight'
-            });
-            await loadRoles();
-        } catch (error) {
-            console.error('Failed to save matrix permissions:', error);
-            messageApi.error(error.message || 'Interactive matrix synchronization failure.');
-        } finally {
-            setSavingMatrix(false);
-        }
-    };
+  const handleDisplayNameChange = value => {
+    setRoleForm(prev => ({
+      ...prev,
+      displayName: value,
+      ...(editingRole ? {} : { name: slugifyRoleKey(value) }),
+    }));
+  };
 
-    const sortedMatrixRoles = useMemo(() => {
-        return [...matrixRoles].sort((a, b) => {
-            if ((b.level || 0) !== (a.level || 0)) return (b.level || 0) - (a.level || 0);
-            return (a.displayName || a.name || '').localeCompare(b.displayName || b.name || '');
-        });
-    }, [matrixRoles]);
+  const handleToggleDrawerPerm = permId => {
+    const id = String(permId);
+    if (wildcardPermId && id === wildcardPermId && isProtectedWildcardRole(editingRole)) {
+      messageApi.info('Wildcard (*) cannot be removed from system admin roles.');
+      return;
+    }
+    setSelectedPermIds(prev => (prev.includes(id) ? prev.filter(p => p !== id) : [...prev, id]));
+  };
 
-    // Filter interactive permissions
-    const filteredPermissionsGrouped = useMemo(() => {
-        if (!matrixSearch) return permissionsGrouped;
-        const filtered = {};
-        Object.entries(permissionsGrouped).forEach(([cat, list]) => {
-            const matched = list.filter(p => 
-                p.displayName?.toLowerCase().includes(matrixSearch.toLowerCase()) ||
-                p.name?.toLowerCase().includes(matrixSearch.toLowerCase())
-            );
-            if (matched.length > 0) {
-                filtered[cat] = matched;
-            }
-        });
-        return filtered;
-    }, [permissionsGrouped, matrixSearch]);
+  const handleToggleDrawerCategory = (category, selectAll) => {
+    const catIds = (permissionsGrouped[category] || [])
+      .map(p => String(getPermId(p)))
+      .filter(id => !(id === wildcardPermId && isProtectedWildcardRole(editingRole)));
+    setSelectedPermIds(prev => {
+      if (selectAll) return [...new Set([...prev, ...catIds])];
+      const drop = new Set(catIds);
+      return prev.filter(id => !drop.has(id));
+    });
+  };
 
-    if (loading && roles.length === 0) {
-        return <Spinner />;
+  const handleSaveRole = async () => {
+    const displayName = roleForm.displayName.trim();
+    const key = (editingRole ? editingRole.name : (roleForm.name.trim() || slugifyRoleKey(displayName)));
+    if (!displayName) {
+      messageApi.warning('Display name is required.');
+      return;
+    }
+    if (!key) {
+      messageApi.warning('Role key is required.');
+      return;
     }
 
-    const priorityLevels = Object.keys(groupedRoles).sort((a, b) => Number(b) - Number(a));
+    setSavingRole(true);
+    try {
+      const payload = {
+        name: key,
+        displayName,
+        description: roleForm.description.trim(),
+        level: Number.isFinite(Number(roleForm.level)) ? Math.max(0, Math.min(100, Number(roleForm.level))) : 0,
+        color: roleForm.color || '#2563eb',
+        isActive: editingRole?.isSystem ? true : Boolean(roleForm.isActive),
+        permissions: selectedPermIds,
+      };
+      if (editingRole) {
+        await roleApi.update(getRoleId(editingRole), payload);
+        messageApi.success(`Saved changes to ${displayName}.`);
+      } else {
+        await roleApi.create(payload);
+        messageApi.success(`Created role ${displayName}.`);
+      }
+      setDrawerOpen(false);
+      await loadData({ silent: true });
+    } catch (error) {
+      messageApi.error(error.message || 'Unable to save role.');
+    } finally {
+      setSavingRole(false);
+    }
+  };
 
-    return (
-        <div className="roles-page-container">
-            {messageContextHolder}
-            {notificationContextHolder}
+  const handleDeleteRole = async role => {
+    try {
+      await roleApi.delete(getRoleId(role));
+      messageApi.success(`Deleted role ${role.displayName}.`);
+      await loadData({ silent: true });
+    } catch (error) {
+      messageApi.error(error.message || 'Unable to delete role.');
+    }
+  };
 
-            <style>{`
-                .roles-page-container {
-                    display: flex;
-                    flex-direction: column;
-                    height: calc(100vh - 60px);
-                    overflow: hidden;
-                    background-color: #f8fafc;
-                    margin: -1.5rem -2rem;
-                }
-                .roles-header {
-                    flex-shrink: 0;
-                    background: #ffffff;
-                    padding: 16px 24px;
-                    border-bottom: 1px solid #e2e8f0;
-                    display: flex;
-                    justify-content: space-between;
-                    align-items: center;
-                    z-index: 10;
-                }
-                .roles-scroll-content {
-                    flex: 1;
-                    overflow-y: auto;
-                    padding: 24px;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 24px;
-                }
-                .kpi-stat-card {
-                    border-radius: 16px !important;
-                    border: 1px solid #e2e8f0 !important;
-                    box-shadow: 0 1px 2px rgba(0,0,0,0.01) !important;
-                    transition: all 0.2s ease !important;
-                }
-                .kpi-stat-card:hover {
-                    transform: translateY(-2px);
-                    box-shadow: 0 8px 16px -4px rgba(0,0,0,0.04) !important;
-                }
-                .segmented-roles .ant-segmented-item-selected {
-                    background-color: #0f172a !important;
-                    color: #ffffff !important;
-                    font-weight: 650 !important;
-                }
-                .group-header-strip {
-                    display: flex;
-                    align-items: center;
-                    background: #f1f5f9;
-                    padding: 12px 20px;
-                    border-radius: 12px;
-                    border: 1px solid #e2e8f0;
-                    margin-bottom: 16px;
-                }
-                .role-blueprint-card {
-                    border-radius: 20px !important;
-                    border: 1.5px solid #e2e8f0 !important;
-                    transition: all 0.25s ease !important;
-                }
-                .role-blueprint-card:hover {
-                    border-color: #cbd5e1 !important;
-                    transform: translateY(-3px);
-                    box-shadow: 0 12px 24px -6px rgba(0,0,0,0.06) !important;
-                }
-                .matrix-card-wrapper {
-                    background: #ffffff;
-                    border: 1px solid #e2e8f0;
-                    border-radius: 20px;
-                    overflow: hidden;
-                    box-shadow: 0 1px 4px rgba(0,0,0,0.02);
-                }
-                .matrix-primary-table {
-                    width: 100%;
-                    border-collapse: collapse;
-                }
-                .matrix-primary-table th {
-                    background: #f8fafc;
-                    color: #475569;
-                    font-size: 12px;
-                    font-weight: 750;
-                    text-transform: uppercase;
-                    letter-spacing: 0.05em;
-                    padding: 14px 16px;
-                    border-bottom: 1.5px solid #e2e8f0;
-                }
-                .matrix-primary-table td {
-                    padding: 12px 16px;
-                    border-bottom: 1px solid #f1f5f9;
-                }
-                .matrix-cell-check {
-                    display: inline-flex;
-                    width: 20px;
-                    height: 20px;
-                    border-radius: 6px;
-                    border: 2px solid #cbd5e1;
-                    align-items: center;
-                    justify-content: center;
-                    cursor: pointer;
-                    transition: all 0.15s;
-                }
-                .matrix-cell-check.active {
-                    background: #2E7D32;
-                    border-color: #2E7D32;
-                    box-shadow: 0 2px 6px rgba(16, 185, 129, 0.2);
-                }
-                .glass-modal .ant-modal-content {
-                    border-radius: 24px !important;
-                    overflow: hidden !important;
-                }
-                .glass-modal .ant-modal-header {
-                    background: #f8fafc !important;
-                    border-bottom: 1px solid #f1f5f9 !important;
-                    padding: 20px 24px !important;
-                }
-                .glass-modal .ant-modal-footer {
-                    border-top: 1px solid #f1f5f9 !important;
-                    padding: 16px 24px !important;
-                }
-                .perm-picker-panel {
-                    border-radius: 16px;
-                    border: 1px solid #e2e8f0;
-                    overflow: hidden;
-                    background: #ffffff;
-                    height: 100%;
-                }
-                .perm-picker-panel .header {
-                    background: #fcfdfe;
-                    border-bottom: 1px solid #f1f5f9;
-                    padding: 10px 16px;
-                    display: flex;
-                    justify-content: space-between;
-                    align-items: center;
-                }
-                .perm-item-row {
-                    display: flex;
-                    align-items: center;
-                    padding: 8px 14px;
-                    margin: 4px 8px;
-                    border-radius: 8px;
-                    cursor: pointer;
-                    transition: all 0.1s;
-                }
-                .perm-item-row:hover {
-                    background: #f1f5f9;
-                }
-                .perm-item-row.selected {
-                    background: #f5f3ff;
-                }
-                @media (max-width: 768px) {
-                    .roles-header { flex-direction: column; align-items: stretch; gap: 12px; }
-                    .roles-page-container { height: auto; overflow: visible; margin: -0.75rem; }
-                }
-            `}</style>
+  const handleToggleMatrixPerm = (roleId, permId) => {
+    const targetRole = matrixRoles.find(r => getRoleId(r) === roleId);
+    const idStr = String(permId);
+    if (wildcardPermId && idStr === wildcardPermId && isProtectedWildcardRole(targetRole)) {
+      messageApi.info('Wildcard (*) cannot be removed from system admin roles.');
+      return;
+    }
+    setMatrixRoles(prev => prev.map(role => {
+      if (getRoleId(role) !== roleId) return role;
+      const current = role.permissions || [];
+      const exists = current.some(p => String(getPermId(p)) === idStr);
+      const next = exists
+        ? current.filter(p => String(getPermId(p)) !== idStr)
+        : [...current, permissions.find(p => String(getPermId(p)) === idStr) || { id: idStr, _id: idStr }];
+      return { ...role, permissions: next };
+    }));
+  };
 
-            {/* HEADER */}
-            <div className="roles-header">
-                <Space align="center" size={12}>
-                    <div style={{ background: '#F5F3FF', color: '#8B5CF6', padding: 8, borderRadius: 10, display: 'flex' }}>
-                        <Shield size={20} />
-                    </div>
-                    <div>
-                        <Text type="secondary" style={{ fontSize: 'var(--font-size-sm)' }}>Fine-tune permission logic across hierarchical enterprise access tiers.</Text>
-                    </div>
-                </Space>
-                <Button 
-                    type="primary" 
-                    icon={<Plus size={14} />} 
-                    shape="round"
-                    onClick={() => handleOpenRoleModal()}
-                    style={{ background: '#0f172a', borderColor: '#0f172a', fontWeight: 600, fontSize: 12 }}
-                >
-                    Deploy Custom Role
-                </Button>
-            </div>
-
-            {/* CONTENT SCROLLPAD */}
-            <div className="roles-scroll-content">
-                
-                {/* Stats Summary Cards */}
-                <Row gutter={[16, 16]}>
-                    <Col xs={12} sm={8}>
-                        <Card className="kpi-stat-card" variant="borderless">
-                            <Space align="start" size={16} style={{ width: '100%', justifyContent: 'space-between' }}>
-                                <Statistic title={<span style={{ color: '#64748b', fontSize: 'var(--font-size-xs)', fontWeight: 750, textTransform: 'uppercase' }}>Strategic Roles</span>} value={roles.length} styles={{ content: { color: '#0f172a', fontWeight: 800, fontSize: 22 } }} />
-                                <div style={{ width: 40, height: 40, borderRadius: 10, background: '#EEF2FF', color: '#4F46E5', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><Shield size={18} /></div>
-                            </Space>
-                        </Card>
-                    </Col>
-                    <Col xs={12} sm={8}>
-                        <Card className="kpi-stat-card" variant="borderless">
-                            <Space align="start" size={16} style={{ width: '100%', justifyContent: 'space-between' }}>
-                                <Statistic title={<span style={{ color: '#64748b', fontSize: 'var(--font-size-xs)', fontWeight: 750, textTransform: 'uppercase' }}>Secured Modules</span>} value={Object.keys(permissionsGrouped).length} styles={{ content: { color: '#9C27B0', fontWeight: 800, fontSize: 22 } }} />
-                                <div style={{ width: 40, height: 40, borderRadius: 10, background: '#F5F3FF', color: '#9C27B0', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><Key size={18} /></div>
-                            </Space>
-                        </Card>
-                    </Col>
-                    <Col xs={24} sm={8}>
-                        <Card className="kpi-stat-card" variant="borderless">
-                            <Space align="start" size={16} style={{ width: '100%', justifyContent: 'space-between' }}>
-                                <Statistic title={<span style={{ color: '#64748b', fontSize: 'var(--font-size-xs)', fontWeight: 750, textTransform: 'uppercase' }}>Mapped Capabilities</span>} value={permissions.length} styles={{ content: { color: '#E65100', fontWeight: 800, fontSize: 22 } }} />
-                                <div style={{ width: 40, height: 40, borderRadius: 10, background: '#FEF3C7', color: '#E65100', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><Lock size={18} /></div>
-                            </Space>
-                        </Card>
-                    </Col>
-                </Row>
-
-                {/* Secondary Nav and Sync Strip */}
-                <Card variant="borderless" styles={{ body: { padding: '12px 16px' } }} style={{ borderRadius: "var(--radius-xl)", border: '1px solid #e2e8f0', boxShadow: '0 1px 3px rgba(0,0,0,0.01)' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 16 }}>
-                        <Segmented
-                            className="segmented-roles"
-                            size="large"
-                            value={activeTab}
-                            onChange={v => setActiveTab(v)}
-                            style={{ background: '#f1f5f9', borderRadius: 10, padding: 3 }}
-                            options={[
-                                { label: <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '0 8px' }}><Layout size={13} /> <span>Blueprint Cards</span></div>, value: 'overview' },
-                                { label: <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '0 8px' }}><Lock size={13} /> <span>Direct Matrix</span></div>, value: 'matrix' }
-                            ]}
-                        />
-
-                        {activeTab === 'matrix' && (
-                            <div style={{ flex: 1, display: 'flex', gap: 8, maxWidth: 650, justifyContent: 'flex-end', alignItems: 'center' }}>
-                                <Input 
-                                    prefix={<Search size={13} style={{ color: '#94a3b8', marginRight: 4 }} />} 
-                                    placeholder="Query permissions matrix..." 
-                                    allowClear
-                                    value={matrixSearch}
-                                    onChange={e => setMatrixSearch(e.target.value)}
-                                    style={{ width: 240, borderRadius: "var(--radius-md)" }}
-                                />
-                                <Button 
-                                    type="primary"
-                                    icon={<CheckCircle2 size={14} />}
-                                    loading={savingMatrix}
-                                    onClick={handleSaveMatrixPermissions}
-                                    style={{ background: '#2E7D32', borderColor: '#2E7D32', fontWeight: 600, borderRadius: "var(--radius-md)" }}
-                                >
-                                    Commit & Sync Database
-                                </Button>
-                            </div>
-                        )}
-                    </div>
-                </Card>
-
-                {/* VIEWPORT: BLUEPRINT CARDS */}
-                {activeTab === 'overview' && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 32 }}>
-                        
-                        {/* Info Disclaimer */}
-                        <div style={{ display: 'flex', gap: 12, background: '#eff6ff', border: '1px solid #bfdbfe', padding: 16, borderRadius: "var(--radius-xl)" }}>
-                            <Info size={18} className="text-blue-600" style={{ marginTop: 2, flexShrink: 0 }} />
-                            <div>
-                                <strong style={{ display: 'block', color: '#1e40af', fontSize: 'var(--font-size-sm)', marginBottom: 2 }}>Hierarchical Priority Architecture</strong>
-                                <p style={{ color: '#1e3a8a', margin: 0, fontSize: 'var(--font-size-sm)', lineHeight: 1.5 }}>
-                                    Access scopes are regulated by technical priority thresholds. Highest priority (100) delegates administrative governance over core settings. Default configuration models operate under strict immutability protection.
-                                </p>
-                            </div>
-                        </div>
-
-                        {/* Loop Groups */}
-                        {priorityLevels.map(level => {
-                            const levelNum = Number(level);
-                            const rolesInGroup = groupedRoles[level] || [];
-                            const PriorityIcon = levelNum >= 70 ? Shield : levelNum >= 50 ? Users : Settings;
-                            
-                            return (
-                                <div key={level}>
-                                    <div className="group-header-strip">
-                                        <PriorityIcon size={16} style={{ color: '#1976D2', marginRight: 10 }} />
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                                            <span style={{ fontWeight: 800, color: '#0f172a', fontSize: 12 }}>Priority Index {level}</span>
-                                            <Divider orientation="vertical" style={{ borderColor: '#cbd5e1', margin: 0 }} />
-                                            <span style={{ fontSize: 'var(--font-size-sm)', color: '#64748b', fontWeight: 600 }}>{getPriorityDescription(levelNum)}</span>
-                                        </div>
-                                        <Badge count={`${rolesInGroup.length} Roles`} style={{ backgroundColor: '#e0e7ff', color: '#1976D2', boxShadow: 'none', marginLeft: 'auto', fontWeight: 600, fontSize: 'var(--font-size-xs)' }} />
-                                    </div>
-
-                                    <Row gutter={[16, 16]}>
-                                        {rolesInGroup.map(role => {
-                                            const roleColor = role.color || '#6b7280';
-                                            
-                                            return (
-                                                <Col key={role._id || role.id} xs={24} md={12} lg={8}>
-                                                    <Card className="role-blueprint-card" styles={{ body: { padding: 20 } }}>
-                                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 16 }}>
-                                                            <Tag 
-                                                                variant="filled" 
-                                                                style={{ 
-                                                                    backgroundColor: `${roleColor}15`, 
-                                                                    color: roleColor, 
-                                                                    borderRadius: 20, 
-                                                                    fontWeight: 800, 
-                                                                    fontSize: 10, 
-                                                                    padding: '2px 12px', 
-                                                                    border: `1px solid ${roleColor}20`
-                                                                }}
-                                                            >
-                                                                LEVEL {role.level}
-                                                            </Tag>
-                                                            <Space size={4}>
-                                                                <Tooltip title="Modify Definition">
-                                                                    <Button 
-                                                                        type="text" 
-                                                                        shape="circle" 
-                                                                        size="small" 
-                                                                        onClick={() => handleOpenRoleModal(role)}
-                                                                        icon={<Pencil size={13} className="text-slate-500" />} 
-                                                                    />
-                                                                </Tooltip>
-                                                                {!role.isSystem && (
-                                                                    <Tooltip title="Retire Definition">
-                                                                        <Button 
-                                                                            type="text" 
-                                                                            danger 
-                                                                            shape="circle" 
-                                                                            size="small" 
-                                                                            onClick={() => handleDeleteRole(role._id || role.id)}
-                                                                            icon={<Trash2 size={13} />} 
-                                                                        />
-                                                                    </Tooltip>
-                                                                )}
-                                                            </Space>
-                                                        </div>
-
-                                                        <div style={{ marginBottom: 12 }}>
-                                                            <h4 style={{ margin: '0 0 4px 0', fontWeight: 800, color: '#0f172a', fontSize: 15 }}>{role.displayName}</h4>
-                                                            <code style={{ fontSize: 10, color: '#64748b', backgroundColor: '#f1f5f9', padding: '2px 6px', borderRadius: "var(--radius-sm)", fontWeight: 600 }}>
-                                                                {role.name}
-                                                            </code>
-                                                        </div>
-
-                                                        <p style={{ color: '#64748b', fontSize: 'var(--font-size-sm)', lineHeight: 1.5, height: 36, overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', margin: '0 0 20px 0' }}>
-                                                            {role.description || 'Platform capabilities profile mapped to enterprise governance and operations access logs.'}
-                                                        </p>
-
-                                                        <Divider style={{ margin: '0 0 14px 0' }} />
-
-                                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                                            <Space size={6} style={{ color: '#1976D2', fontWeight: 600, fontSize: 'var(--font-size-sm)' }}>
-                                                                <Key size={12} />
-                                                                <span>{role.permissions?.length || 0} Rules Enabled</span>
-                                                            </Space>
-                                                            {role.isSystem && (
-                                                                <Tag color="success" icon={<CheckCircle2 size={9} style={{ verticalAlign: '-1px' }} />} style={{ fontSize: 9.5, fontWeight: 750, borderRadius: 6, margin: 0 }}>
-                                                                    SYSTEM
-                                                                </Tag>
-                                                            )}
-                                                        </div>
-                                                    </Card>
-                                                </Col>
-                                            );
-                                        })}
-                                    </Row>
-                                </div>
-                            );
-                        })}
-                    </div>
-                )}
-
-                {/* VIEWPORT: DIRECT MATRIX GRID */}
-                {activeTab === 'matrix' && (
-                    <div className="matrix-card-wrapper">
-                        <div style={{ overflowX: 'auto' }}>
-                            <table className="matrix-primary-table">
-                                <thead>
-                                    <tr>
-                                        <th style={{ width: '32%', textAlign: 'left', background: '#f8fafc' }}>System Module / Permission Key</th>
-                                        {sortedMatrixRoles.map(role => (
-                                            <th key={role._id || role.id} style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
-                                                {role.displayName || role.name}
-                                            </th>
-                                        ))}
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {Object.entries(filteredPermissionsGrouped).map(([category, permsInCategory]) => (
-                                            <React.Fragment key={category}>
-                                                <tr style={{ background: '#f8fafc' }}>
-                                                    <td colSpan={sortedMatrixRoles.length + 1} style={{ padding: '14px 16px', borderTop: '1px solid #e2e8f0' }}>
-                                                        <Space size={8}>
-                                                            <div style={{ display: 'flex', background: '#e0e7ff', padding: 5, borderRadius: 6, color: '#1976D2' }}><Shield size={12} /></div>
-                                                            <span style={{ fontWeight: 800, fontSize: 12, textTransform: 'uppercase', letterSpacing: '0.03em', color: '#1e293b' }}>{category} Module Policies</span>
-                                                        </Space>
-                                                    </td>
-                                                </tr>
-                                                {permsInCategory.map(perm => (
-                                                        <tr key={perm._id || perm.id}>
-                                                            <td>
-                                                                <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                                                                    <span style={{ fontWeight: 600, fontSize: 12, color: '#334155' }}>{perm.displayName}</span>
-                                                                    <span style={{ color: '#64748b', fontSize: 'var(--font-size-xs)' }}>{perm.description || `Grants capability to execute '${perm.displayName}' triggers.`}</span>
-                                                                    <code style={{ alignSelf: 'flex-start', fontSize: 9.5, color: '#94a3b8', background: '#f8fafc', padding: '1px 4px', borderRadius: "var(--radius-sm)", border: '1px solid #f1f5f9', marginTop: 2 }}>
-                                                                        {perm.name}
-                                                                    </code>
-                                                                </div>
-                                                            </td>
-                                                            {sortedMatrixRoles.map(role => {
-                                                                const roleId = role._id || role.id;
-                                                                const rolePermIds = role.permissions?.map(p => p._id || p.id || p) || [];
-                                                                const hasPerm = rolePermIds.includes(perm._id || perm.id);
-
-                                                                return (
-                                                                    <td key={roleId} style={{ textAlign: 'center', verticalAlign: 'middle' }}>
-                                                                        <div
-                                                                            className={`matrix-cell-check ${hasPerm ? 'active' : ''}`}
-                                                                            onClick={() => handleToggleMatrixPermission(roleId, perm._id || perm.id)}
-                                                                        >
-                                                                            {hasPerm && <Check size={11} strokeWidth={3} className="text-white" />}
-                                                                        </div>
-                                                                    </td>
-                                                                );
-                                                            })}
-                                                        </tr>
-                                                ))}
-                                            </React.Fragment>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-                )}
-            </div>
-
-            {/* DYNAMIC ROLE DESIGNER MODAL */}
-            <Modal
-                title={
-                    <Space align="center" size={12}>
-                        <div style={{ background: '#EEF2FF', color: '#4F46E5', padding: 6, borderRadius: "var(--radius-md)", display: 'flex' }}>
-                            <Shield size={16} />
-                        </div>
-                        <span style={{ fontWeight: 800 }}>{editingRole ? 'Modify Role Specifications' : 'Initialize Policy Blueprint'}</span>
-                    </Space>
-                }
-                open={showRoleModal}
-                onCancel={() => setShowRoleModal(false)}
-                centered
-                destroyOnHidden
-                width={950}
-                className="glass-modal"
-                footer={[
-                    <Button key="back" shape="round" onClick={() => setShowRoleModal(false)}>Discard</Button>,
-                    <Button 
-                        key="submit" 
-                        type="primary" 
-                        shape="round" 
-                        onClick={handleSaveRole}
-                        style={{ background: '#0f172a', borderColor: '#0f172a', fontWeight: 600 }}
-                    >
-                        {editingRole ? 'Save Definition' : 'Deploy Role'}
-                    </Button>
-                ]}
-            >
-                <div style={{ padding: '8px 0', maxHeight: '68vh', overflowY: 'auto', overflowX: 'hidden' }}>
-                    
-                    {/* Row 1: Core Attributes */}
-                    <Card variant="borderless" style={{ background: '#f8fafc', borderRadius: "var(--radius-xl)", border: '1px solid #e2e8f0', marginBottom: 24 }} styles={{ body: { padding: 16 } }}>
-                        <Row gutter={[16, 16]}>
-                            <Col span={8}>
-                                <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: '#475569', textTransform: 'uppercase', marginBottom: 6 }}>Technical Unique Key</label>
-                                <Input 
-                                    placeholder="e.g. support_tier_1" 
-                                    disabled={editingRole?.isSystem}
-                                    value={roleFormData.name}
-                                    onChange={e => setRoleFormData({ ...roleFormData, name: e.target.value })}
-                                    style={{ borderRadius: "var(--radius-md)" }}
-                                />
-                            </Col>
-                            <Col span={8}>
-                                <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: '#475569', textTransform: 'uppercase', marginBottom: 6 }}>Display Label *</label>
-                                <Input 
-                                    placeholder="e.g. Support Technician" 
-                                    value={roleFormData.displayName}
-                                    onChange={handleDisplayNameChange}
-                                    style={{ borderRadius: "var(--radius-md)" }}
-                                />
-                            </Col>
-                            <Col span={4}>
-                                <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: '#475569', textTransform: 'uppercase', marginBottom: 6 }}>Priority Index</label>
-                                <Input 
-                                    type="number" min={0} max={100}
-                                    value={roleFormData.level}
-                                    onChange={e => setRoleFormData({ ...roleFormData, level: parseInt(e.target.value) || 0 })}
-                                    style={{ borderRadius: "var(--radius-md)" }}
-                                />
-                            </Col>
-                            <Col span={4}>
-                                <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: '#475569', textTransform: 'uppercase', marginBottom: 6 }}>Color Scope</label>
-                                <div style={{ display: 'flex', gap: 8, alignItems: 'center', background: '#ffffff', border: '1px solid #d9d9d9', padding: '4px 8px', borderRadius: "var(--radius-md)", height: 36 }}>
-                                    <input 
-                                        type="color" 
-                                        value={roleFormData.color} 
-                                        onChange={e => setRoleFormData({ ...roleFormData, color: e.target.value })} 
-                                        style={{ width: 24, height: 24, border: 'none', cursor: 'pointer', padding: 0, background: 'transparent' }} 
-                                    />
-                                    <span style={{ fontSize: 'var(--font-size-xs)', fontFamily: 'monospace', color: '#64748b' }}>{roleFormData.color}</span>
-                                </div>
-                            </Col>
-                            <Col span={24}>
-                                <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: '#475569', textTransform: 'uppercase', marginBottom: 6 }}>Strategic Description</label>
-                                <TextArea 
-                                    rows={2} 
-                                    placeholder="Describe the scope of responsibilities assumed by entities of this role profile..."
-                                    value={roleFormData.description}
-                                    onChange={e => setRoleFormData({ ...roleFormData, description: e.target.value })}
-                                    style={{ borderRadius: "var(--radius-md)" }}
-                                />
-                            </Col>
-                        </Row>
-                    </Card>
-
-                    {/* Row 2: Permissions Selector Header */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16 }}>
-                        <span style={{ fontWeight: 800, fontSize: 12, color: '#0f172a' }}>Access Control Boundary Scopes</span>
-                        <Divider style={{ flex: 1, margin: 0 }} />
-                        <Badge count={`${selectedPermissions.length} Active Rules`} style={{ backgroundColor: '#1976D2', fontWeight: 750, fontSize: 'var(--font-size-xs)' }} />
-                    </div>
-
-                    {/* Row 3: Two-Column Grid of Modules */}
-                    <Row gutter={[16, 16]}>
-                        {Object.entries(permissionsGrouped).map(([cat, perms]) => {
-                            const CatIcon = getCategoryIcon(cat);
-                            const allSelected = perms.every(p => selectedPermissions.includes(p._id || p.id));
-                            const countSel = getCategorySelectionCount(cat);
-                            
-                            return (
-                                <Col key={cat} xs={24} lg={12}>
-                                    <div className="perm-picker-panel">
-                                        <div className="header">
-                                            <Space size={8}>
-                                                <div style={{ display: 'flex', background: '#e0e7ff', color: '#1976D2', padding: 5, borderRadius: 6 }}><CatIcon size={12} /></div>
-                                                <span style={{ fontWeight: 800, fontSize: 11, textTransform: 'uppercase', color: '#334155' }}>{cat} MODULE</span>
-                                            </Space>
-                                            <Button 
-                                                size="small" 
-                                                shape="round"
-                                                onClick={() => toggleAllPermissions(cat)}
-                                                style={{ fontSize: 10.5, fontWeight: 600 }}
-                                                icon={allSelected ? <X size={10} /> : <Check size={10} />}
-                                            >
-                                                {allSelected ? 'De-Select' : 'All'} ({countSel})
-                                            </Button>
-                                        </div>
-                                        <div style={{ maxHeight: 220, overflowY: 'auto', padding: '8px 0' }}>
-                                            {perms.map(p => {
-                                                const isSel = selectedPermissions.includes(p._id || p.id);
-                                                return (
-                                                    <div 
-                                                        key={p._id || p.id} 
-                                                        className={`perm-item-row ${isSel ? 'selected' : ''}`}
-                                                        onClick={() => togglePermission(p._id || p.id)}
-                                                    >
-                                                        <div 
-                                                            style={{ 
-                                                                width: 16, height: 16, borderRadius: "var(--radius-sm)", 
-                                                                border: `1.5px solid ${isSel ? '#1976D2' : '#cbd5e1'}`,
-                                                                background: isSel ? '#1976D2' : 'transparent',
-                                                                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                                                marginRight: 10, transition: 'all 0.1s'
-                                                            }}
-                                                        >
-                                                            {isSel && <Check size={10} strokeWidth={3} className="text-white" />}
-                                                        </div>
-                                                        <div style={{ display: 'flex', flexDirection: 'column' }}>
-                                                            <span style={{ fontSize: 'var(--font-size-sm)', fontWeight: 650, color: isSel ? '#312e81' : '#334155' }}>{p.displayName}</span>
-                                                        </div>
-                                                    </div>
-                                                );
-                                            })}
-                                        </div>
-                                    </div>
-                                </Col>
-                            );
-                        })}
-                    </Row>
-
-                </div>
-            </Modal>
-
-        </div>
+  const handleToggleMatrixCategoryForRole = (roleId, category) => {
+    const targetRole = matrixRoles.find(r => getRoleId(r) === roleId);
+    const protectedAdmin = isProtectedWildcardRole(targetRole);
+    const catPerms = (permissionsGrouped[category] || []).filter(
+      p => !(protectedAdmin && wildcardPermId && String(getPermId(p)) === wildcardPermId),
     );
+    if (catPerms.length === 0) return;
+
+    setMatrixRoles(prev => prev.map(role => {
+      if (getRoleId(role) !== roleId) return role;
+      const currentIds = new Set((role.permissions || []).map(p => String(getPermId(p))));
+      const allSelected = catPerms.every(p => currentIds.has(String(getPermId(p))));
+      if (allSelected) {
+        const drop = new Set(catPerms.map(p => String(getPermId(p))));
+        return {
+          ...role,
+          permissions: (role.permissions || []).filter(p => !drop.has(String(getPermId(p)))),
+        };
+      }
+      const additions = catPerms.filter(p => !currentIds.has(String(getPermId(p))));
+      return { ...role, permissions: [...(role.permissions || []), ...additions] };
+    }));
+  };
+
+  const handleDiscardMatrixChanges = () => {
+    setMatrixRoles(JSON.parse(JSON.stringify(roles)));
+  };
+
+  const handleSaveMatrixChanges = async () => {
+    const changed = matrixRoles.filter(r => dirtyRoleIds.has(getRoleId(r)));
+    if (changed.length === 0) return;
+    setSavingMatrix(true);
+    try {
+      for (const role of changed) {
+        await roleApi.update(getRoleId(role), {
+          permissions: toSortedPermIds(role.permissions),
+        });
+      }
+      notificationApi.success({
+        message: 'Permissions updated',
+        description: `Saved changes to ${changed.length} ${changed.length === 1 ? 'role' : 'roles'}.`,
+        placement: 'topRight',
+      });
+      await loadData({ silent: true });
+    } catch (error) {
+      messageApi.error(error.message || 'Unable to save permission changes.');
+    } finally {
+      setSavingMatrix(false);
+    }
+  };
+
+  const toggleCategoryCollapse = category => {
+    setCollapsedCategories(prev => ({ ...prev, [category]: !prev[category] }));
+  };
+
+  const totalPermCount = permissions.length;
+
+  const roleColumns = [
+    {
+      title: 'Role',
+      dataIndex: 'displayName',
+      key: 'displayName',
+      width: 280,
+      sorter: (a, b) => (a.displayName || '').localeCompare(b.displayName || ''),
+      render: (_, role) => (
+        <div className={styles.roleCell}>
+          <span className={styles.roleDot} style={{ background: role.color || '#64748b' }} />
+          <div className={styles.roleMeta}>
+            <div className={styles.roleTitleRow}>
+              <span className={styles.roleName}>{role.displayName || role.name}</span>
+              {role.isSystem ? <Tag style={{ margin: 0, fontSize: 11 }}>System</Tag> : <Tag color="blue" style={{ margin: 0, fontSize: 11 }}>Custom</Tag>}
+              {!role.isActive && <Tag color="default" style={{ margin: 0, fontSize: 11 }}>Inactive</Tag>}
+            </div>
+            {role.description && (
+              <Tooltip title={role.description}>
+                <span className={styles.roleDescription}>{role.description}</span>
+              </Tooltip>
+            )}
+          </div>
+        </div>
+      ),
+    },
+    {
+      title: 'Key',
+      dataIndex: 'name',
+      key: 'name',
+      width: 180,
+      render: name => <code className={styles.roleKey}>{name}</code>,
+    },
+    {
+      title: 'Level',
+      dataIndex: 'level',
+      key: 'level',
+      width: 120,
+      align: 'right',
+      sorter: (a, b) => (a.level || 0) - (b.level || 0),
+      render: level => (
+        <Tooltip title={getAccessTierLabel(level || 0)}>
+          <span style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>{level ?? 0}</span>
+        </Tooltip>
+      ),
+    },
+    {
+      title: 'Members',
+      dataIndex: 'userCount',
+      key: 'userCount',
+      width: 130,
+      align: 'right',
+      sorter: (a, b) => (a.userCount || 0) - (b.userCount || 0),
+      render: (_, role) => {
+        const total = Number(role.userCount) || 0;
+        const active = Number(role.activeUserCount) || 0;
+        return (
+          <div>
+            <span className={`${styles.memberCount} ${total === 0 ? styles.memberCountZero : ''}`}>
+              {total}
+            </span>
+            {total > 0 && active !== total && (
+              <span className={styles.memberSub}>{active} active</span>
+            )}
+          </div>
+        );
+      },
+    },
+    {
+      title: 'Permissions',
+      key: 'permissions',
+      width: 210,
+      sorter: (a, b) => (a.permissions?.length || 0) - (b.permissions?.length || 0),
+      render: (_, role) => {
+        const count = role.permissions?.length || 0;
+        const wildcard = roleHasWildcard(role);
+        const pct = wildcard ? 100 : (totalPermCount > 0 ? Math.min(100, Math.round((count / totalPermCount) * 100)) : 0);
+        return (
+          <div className={styles.permCell}>
+            <div className={styles.permCellTop}>
+              <span>{count} / {totalPermCount}</span>
+              {wildcard && <Tag color="red" style={{ margin: 0, fontSize: 10, lineHeight: '16px' }}>All (*)</Tag>}
+            </div>
+            <div className={styles.permBar}>
+              <div
+                className={styles.permBarFill}
+                style={{
+                  width: `${pct}%`,
+                  background: wildcard ? 'var(--text-danger, #dc2626)' : (role.color || 'var(--text-brand, #2563eb)'),
+                }}
+              />
+            </div>
+          </div>
+        );
+      },
+    },
+    {
+      title: 'Actions',
+      key: 'actions',
+      width: 130,
+      align: 'right',
+      render: (_, role) => {
+        const hasUsers = (Number(role.userCount) || 0) > 0;
+        const deleteDisabled = role.isSystem || hasUsers;
+        const deleteTip = role.isSystem
+          ? 'System roles cannot be deleted'
+          : (hasUsers ? 'Reassign members before deleting this role' : 'Delete role');
+        return (
+          <Space size={2}>
+            <Tooltip title="Edit role">
+              <Button
+                type="text"
+                size="small"
+                aria-label={`Edit ${role.displayName}`}
+                icon={<Pencil size={14} />}
+                onClick={() => openEditDrawer(role)}
+              />
+            </Tooltip>
+            <Tooltip title="Duplicate as custom role">
+              <Button
+                type="text"
+                size="small"
+                aria-label={`Duplicate ${role.displayName}`}
+                icon={<Copy size={14} />}
+                onClick={() => openCreateDrawer(role)}
+              />
+            </Tooltip>
+            {deleteDisabled ? (
+              <Tooltip title={deleteTip}>
+                <span>
+                  <Button
+                    type="text"
+                    size="small"
+                    danger
+                    disabled
+                    aria-label={`Delete ${role.displayName}`}
+                    icon={<Trash2 size={14} />}
+                  />
+                </span>
+              </Tooltip>
+            ) : (
+              <Popconfirm
+                title={`Delete ${role.displayName}?`}
+                description="This removes the custom role and its permission assignments."
+                okText="Delete"
+                okButtonProps={{ danger: true }}
+                onConfirm={() => handleDeleteRole(role)}
+              >
+                <Tooltip title="Delete role">
+                  <Button
+                    type="text"
+                    size="small"
+                    danger
+                    aria-label={`Delete ${role.displayName}`}
+                    icon={<Trash2 size={14} />}
+                  />
+                </Tooltip>
+              </Popconfirm>
+            )}
+          </Space>
+        );
+      },
+    },
+  ];
+
+  if (loading && roles.length === 0) {
+    return <Spinner />;
+  }
+
+  return (
+    <div className={styles.page}>
+      {messageContextHolder}
+      {notificationContextHolder}
+
+      <div className={styles.headerRow}>
+        <div className={styles.headerText}>
+          <p className={styles.subtitle}>
+            Manage role definitions, member assignments, and module permissions from one place.
+          </p>
+          <div className={styles.summaryRow}>
+            <span className={styles.summaryItem}><strong>{roles.length}</strong> roles</span>
+            <span className={styles.summaryItem}><strong>{totalAssignedUsers}</strong> assigned members</span>
+            <span className={styles.summaryItem}><strong>{categories.length}</strong> modules</span>
+            <span className={styles.summaryItem}><strong>{totalPermCount}</strong> permissions</span>
+          </div>
+        </div>
+
+        <div className={styles.headerActions}>
+          <Button
+            icon={<RefreshCw size={14} />}
+            loading={refreshing}
+            onClick={() => {
+              if (hasUnsavedMatrixChanges) {
+                messageApi.warning('Save or discard your unsaved matrix changes before refreshing.');
+                return;
+              }
+              loadData({ silent: true });
+            }}
+          >
+            Refresh
+          </Button>
+          <Button
+            type="primary"
+            icon={<Plus size={14} />}
+            onClick={() => openCreateDrawer()}
+          >
+            New role
+          </Button>
+        </div>
+      </div>
+
+      {auditNotices.length > 0 && (
+        <Alert
+          type="warning"
+          showIcon
+          title="Role configuration notices"
+          description={(
+            <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+              {auditNotices.map((note, idx) => <li key={idx}>{note}</li>)}
+            </ul>
+          )}
+        />
+      )}
+
+      <div className={styles.toolbar}>
+        <Segmented
+          value={activeTab}
+          onChange={setActiveTab}
+          options={[
+            {
+              label: <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><Shield size={13} /> Roles</span>,
+              value: 'roles',
+            },
+            {
+              label: (
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <Lock size={13} /> Permission matrix
+                  {hasUnsavedMatrixChanges && (
+                    <span className={styles.matrixDirtyDot} title="Unsaved changes" />
+                  )}
+                </span>
+              ),
+              value: 'matrix',
+            },
+          ]}
+        />
+
+        {activeTab === 'roles' ? (
+          <div className={styles.toolbarControls}>
+            <Input
+              allowClear
+              prefix={<Search size={14} style={{ color: 'var(--text-muted, #94a3b8)' }} />}
+              placeholder="Search roles..."
+              value={roleSearch}
+              onChange={e => setRoleSearch(e.target.value)}
+              className={styles.searchInput}
+            />
+            <Select
+              value={roleTypeFilter}
+              onChange={setRoleTypeFilter}
+              className={styles.filterSelect}
+              options={[
+                { value: 'all', label: 'All role types' },
+                { value: 'system', label: 'System roles' },
+                { value: 'custom', label: 'Custom roles' },
+              ]}
+            />
+          </div>
+        ) : (
+          <div className={styles.toolbarControls}>
+            <Input
+              allowClear
+              prefix={<Search size={14} style={{ color: 'var(--text-muted, #94a3b8)' }} />}
+              placeholder="Search permissions..."
+              value={matrixSearch}
+              onChange={e => setMatrixSearch(e.target.value)}
+              className={styles.searchInput}
+            />
+            <Select
+              value={matrixCategoryFilter}
+              onChange={setMatrixCategoryFilter}
+              className={styles.filterSelect}
+              options={[
+                { value: 'all', label: 'All modules' },
+                ...categories.map(cat => ({ value: cat, label: cat })),
+              ]}
+            />
+            <span className={`${styles.unsavedPill} ${hasUnsavedMatrixChanges ? styles.unsavedPillDirty : ''}`} aria-live="polite">
+              {hasUnsavedMatrixChanges
+                ? `${dirtyRoleIds.size} ${dirtyRoleIds.size === 1 ? 'role' : 'roles'} modified`
+                : 'All changes saved'}
+            </span>
+            <Button
+              disabled={!hasUnsavedMatrixChanges || savingMatrix}
+              onClick={handleDiscardMatrixChanges}
+            >
+              Discard
+            </Button>
+            <Button
+              type="primary"
+              loading={savingMatrix}
+              disabled={!hasUnsavedMatrixChanges}
+              onClick={handleSaveMatrixChanges}
+            >
+              Save changes
+            </Button>
+          </div>
+        )}
+      </div>
+
+      {activeTab === 'roles' && (
+        <div className={styles.surface}>
+          <Table
+            rowKey={getRoleId}
+            size="middle"
+            columns={roleColumns}
+            dataSource={filteredRoles}
+            pagination={false}
+            scroll={{ x: 960 }}
+            locale={{
+              emptyText: (
+                <div className={styles.emptyState}>
+                  <Empty description="No roles match the current filter" />
+                  {(roleSearch || roleTypeFilter !== 'all') && (
+                    <Button
+                      size="small"
+                      onClick={() => { setRoleSearch(''); setRoleTypeFilter('all'); }}
+                    >
+                      Clear filters
+                    </Button>
+                  )}
+                </div>
+              ),
+            }}
+          />
+        </div>
+      )}
+
+      {activeTab === 'matrix' && (
+        <div className={styles.surface}>
+          {Object.keys(filteredMatrixCategories).length === 0 ? (
+            <div className={styles.emptyState}>
+              <Empty description="No permissions match the current filter" />
+              <Button
+                size="small"
+                onClick={() => { setMatrixSearch(''); setMatrixCategoryFilter('all'); }}
+              >
+                Clear filters
+              </Button>
+            </div>
+          ) : (
+            <div className={styles.matrixScroll}>
+              <table className={styles.matrixTable}>
+                <thead>
+                  <tr>
+                    <th className={styles.matrixCorner}>Permission</th>
+                    {sortedMatrixRoles.map(role => {
+                      const roleId = getRoleId(role);
+                      const isDirty = dirtyRoleIds.has(roleId);
+                      const wildcard = roleHasWildcard(role);
+                      const memberCount = Number(role.userCount) || 0;
+                      return (
+                        <th key={roleId}>
+                          <div className={styles.matrixRoleHeader}>
+                            <span className={styles.matrixRoleTitle}>
+                              <span className={styles.matrixRoleDot} style={{ background: role.color || '#64748b' }} />
+                              <span>{role.displayName || role.name}</span>
+                              {isDirty && <span className={styles.matrixDirtyDot} title="Unsaved changes" />}
+                            </span>
+                            <span className={styles.matrixRoleSub}>{role.name}</span>
+                            <span className={styles.matrixRoleSub}>
+                              <Users size={10} style={{ verticalAlign: '-1px', marginRight: 3 }} />
+                              {memberCount}{wildcard ? ' · *' : ''}
+                            </span>
+                          </div>
+                        </th>
+                      );
+                    })}
+                  </tr>
+                </thead>
+                <tbody>
+                  {Object.entries(filteredMatrixCategories).map(([category, perms]) => {
+                    const isCollapsed = Boolean(collapsedCategories[category]) && !matrixSearch;
+                    return (
+                      <React.Fragment key={category}>
+                        <tr className={styles.matrixCategoryRow}>
+                          <td className={styles.matrixPermCell} style={{ background: 'var(--bg-hover, #f8fafc)' }}>
+                            <button
+                              type="button"
+                              className={styles.matrixCategoryBtn}
+                              onClick={() => toggleCategoryCollapse(category)}
+                            >
+                              {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+                              <span>{category}</span>
+                              <span className={styles.matrixCategoryCount}>({perms.length})</span>
+                            </button>
+                          </td>
+                          {sortedMatrixRoles.map(role => {
+                            const roleId = getRoleId(role);
+                            const roleIdsSet = new Set((role.permissions || []).map(p => String(getPermId(p))));
+                            const count = perms.filter(p => roleIdsSet.has(String(getPermId(p)))).length;
+                            const allSelected = count === perms.length;
+                            return (
+                              <td key={roleId} style={{ textAlign: 'center', borderLeft: '1px solid var(--bg-tertiary, #f1f5f9)' }}>
+                                <Tooltip title={`${allSelected ? 'Clear' : 'Select'} all ${category} permissions for ${role.displayName}`}>
+                                  <button
+                                    type="button"
+                                    className={styles.matrixCatActionBtn}
+                                    onClick={() => handleToggleMatrixCategoryForRole(roleId, category)}
+                                  >
+                                    {count}/{perms.length}
+                                  </button>
+                                </Tooltip>
+                              </td>
+                            );
+                          })}
+                        </tr>
+                        {!isCollapsed && perms.map(perm => {
+                          const permId = String(getPermId(perm));
+                          const isWildcard = perm.name === '*' || permIdToName.get(permId) === '*';
+                          return (
+                            <tr key={permId} className={styles.matrixPermRow}>
+                              <td className={styles.matrixPermCell}>
+                                <span className={styles.matrixPermTitle}>{perm.displayName}</span>
+                                {perm.description && (
+                                  <span className={styles.matrixPermDesc}>{perm.description}</span>
+                                )}
+                                <code className={styles.matrixPermKey}>{perm.name}</code>
+                              </td>
+                              {sortedMatrixRoles.map(role => {
+                                const roleId = getRoleId(role);
+                                const roleIdsSet = new Set((role.permissions || []).map(p => String(getPermId(p))));
+                                const checked = roleIdsSet.has(permId);
+                                const locked = isWildcard && isProtectedWildcardRole(role);
+                                const impliedByWildcard = !checked && !isWildcard && roleHasWildcard(role);
+                                return (
+                                  <td key={roleId} className={styles.matrixCheckCell}>
+                                    <Tooltip
+                                      title={
+                                        locked
+                                          ? 'Wildcard (*) is locked on system admin roles'
+                                          : (impliedByWildcard ? 'Granted indirectly via wildcard (*)' : '')
+                                      }
+                                    >
+                                      <button
+                                        type="button"
+                                        role="checkbox"
+                                        aria-checked={checked}
+                                        aria-label={`${perm.displayName} for ${role.displayName || role.name}`}
+                                        disabled={locked}
+                                        className={`${styles.checkBtn} ${checked ? styles.checkBtnActive : ''}`}
+                                        onClick={() => handleToggleMatrixPerm(roleId, permId)}
+                                      >
+                                        {checked && <Check size={12} strokeWidth={3} />}
+                                      </button>
+                                    </Tooltip>
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          );
+                        })}
+                      </React.Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      <Drawer
+        open={drawerOpen}
+        size={720}
+        onClose={() => !savingRole && setDrawerOpen(false)}
+        destroyOnHidden
+        title={editingRole ? `Edit role: ${editingRole.displayName}` : 'Create role'}
+        footer={(
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              {selectedPermIds.length} of {totalPermCount} permissions selected
+            </Text>
+            <Space>
+              <Button disabled={savingRole} onClick={() => setDrawerOpen(false)}>Cancel</Button>
+              <Button type="primary" loading={savingRole} onClick={handleSaveRole}>
+                {editingRole ? 'Save changes' : 'Create role'}
+              </Button>
+            </Space>
+          </div>
+        )}
+      >
+        <div className={styles.drawerBody}>
+          {editingRole && selectedPermIds.includes(wildcardPermId) && (
+            <Alert
+              type="warning"
+              showIcon
+              title="Wildcard (*) permission enabled"
+              description={
+                isProtectedWildcardRole(editingRole)
+                  ? 'This system admin role always retains wildcard (*) access across all endpoints.'
+                  : 'This role currently grants unrestricted access to all endpoints regardless of individual module toggles.'
+              }
+            />
+          )}
+
+          <div className={styles.drawerSection}>
+            <Row gutter={[12, 12]}>
+              <Col xs={24} sm={12}>
+                <label className={styles.drawerFieldLabel}>Display name *</label>
+                <Input
+                  value={roleForm.displayName}
+                  onChange={e => handleDisplayNameChange(e.target.value)}
+                  placeholder="e.g. Finance Analyst"
+                />
+              </Col>
+              <Col xs={24} sm={12}>
+                <label className={styles.drawerFieldLabel}>Role key</label>
+                <Input
+                  value={roleForm.name}
+                  disabled={Boolean(editingRole?.isSystem)}
+                  onChange={e => setRoleForm(prev => ({ ...prev, name: slugifyRoleKey(e.target.value) }))}
+                  placeholder="e.g. finance_analyst"
+                />
+              </Col>
+              <Col xs={12} sm={6}>
+                <label className={styles.drawerFieldLabel}>Level (0–100)</label>
+                <InputNumber
+                  min={0}
+                  max={100}
+                  value={roleForm.level}
+                  onChange={value => setRoleForm(prev => ({ ...prev, level: value ?? 0 }))}
+                  style={{ width: '100%' }}
+                />
+              </Col>
+              <Col xs={12} sm={8}>
+                <label className={styles.drawerFieldLabel}>Color</label>
+                <div className={styles.colorRow}>
+                  <input
+                    type="color"
+                    className={styles.colorInput}
+                    value={roleForm.color}
+                    onChange={e => setRoleForm(prev => ({ ...prev, color: e.target.value }))}
+                  />
+                  <code style={{ fontSize: 12, color: 'var(--text-secondary, #475569)' }}>{roleForm.color}</code>
+                </div>
+              </Col>
+              <Col xs={24} sm={10}>
+                <label className={styles.drawerFieldLabel}>Status</label>
+                <Space style={{ height: 32 }}>
+                  <Switch
+                    checked={editingRole?.isSystem ? true : roleForm.isActive}
+                    disabled={Boolean(editingRole?.isSystem)}
+                    onChange={checked => setRoleForm(prev => ({ ...prev, isActive: checked }))}
+                  />
+                  <Text style={{ fontSize: 13 }}>
+                    {editingRole?.isSystem ? 'Active (system role)' : (roleForm.isActive ? 'Active' : 'Inactive')}
+                  </Text>
+                </Space>
+              </Col>
+              <Col span={24}>
+                <label className={styles.drawerFieldLabel}>Description</label>
+                <TextArea
+                  rows={2}
+                  value={roleForm.description}
+                  onChange={e => setRoleForm(prev => ({ ...prev, description: e.target.value }))}
+                  placeholder="Briefly describe what members of this role should access."
+                />
+              </Col>
+            </Row>
+          </div>
+
+          <div>
+            <div className={styles.permSectionHeader}>
+              <Text strong>Module permissions</Text>
+              <Input
+                allowClear
+                prefix={<Search size={14} style={{ color: 'var(--text-muted, #94a3b8)' }} />}
+                placeholder="Filter permissions..."
+                value={drawerPermSearch}
+                onChange={e => setDrawerPermSearch(e.target.value)}
+                style={{ width: 240 }}
+              />
+            </div>
+
+            {Object.keys(filteredDrawerCategories).length === 0 ? (
+              <Empty description="No matching permissions" />
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                {Object.entries(filteredDrawerCategories).map(([category, perms]) => {
+                  const catIds = perms.map(p => String(getPermId(p)));
+                  const selectedCount = catIds.filter(id => selectedPermIds.includes(id)).length;
+                  const allSelected = selectedCount === catIds.length;
+                  return (
+                    <div key={category} className={styles.permGroupCard}>
+                      <div className={styles.permGroupHeader}>
+                        <Space size={8}>
+                          <Text strong style={{ fontSize: 13 }}>{category}</Text>
+                          <Text type="secondary" style={{ fontSize: 12 }}>
+                            {selectedCount}/{catIds.length}
+                          </Text>
+                        </Space>
+                        <Button
+                          size="small"
+                          type="link"
+                          onClick={() => handleToggleDrawerCategory(category, !allSelected)}
+                        >
+                          {allSelected ? 'Clear' : 'Select all'}
+                        </Button>
+                      </div>
+                      {perms.map(perm => {
+                        const id = String(getPermId(perm));
+                        const checked = selectedPermIds.includes(id);
+                        const locked = wildcardPermId === id && isProtectedWildcardRole(editingRole);
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            disabled={locked}
+                            onClick={() => handleToggleDrawerPerm(id)}
+                            className={`${styles.permOption} ${checked ? styles.permOptionSelected : ''}`}
+                          >
+                            <span
+                              className={`${styles.checkBtn} ${checked ? styles.checkBtnActive : ''}`}
+                              style={{ marginTop: 2, flexShrink: 0, pointerEvents: 'none' }}
+                            >
+                              {checked && <Check size={12} strokeWidth={3} />}
+                            </span>
+                            <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                              <span className={styles.matrixPermTitle}>{perm.displayName}</span>
+                              {perm.description && (
+                                <span className={styles.matrixPermDesc}>{perm.description}</span>
+                              )}
+                              <code className={styles.matrixPermKey}>{perm.name}</code>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      </Drawer>
+    </div>
+  );
 };
 
 export default RolesPage;

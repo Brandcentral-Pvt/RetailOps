@@ -211,6 +211,7 @@ const keywordAnalysisRoutes = require('./routes/keywordAnalysisRoutes');
 const scraperRoutes = require('./routes/scraperRoutes');
 const adsRoutes = require('./routes/adsRoutes');
 const saleCostMarginRoutes = require('./routes/saleCostMarginRoutes');
+const amazonCreatorsRoutes = require('./routes/amazonCreatorsRoutes');
 
 // Maintenance mode — returns 503 for /api/* when MAINTENANCE_MODE=true
 app.use(require('./middleware/maintenanceMode'));
@@ -363,6 +364,7 @@ if(!retiredTasksRuntime)app.use('/api/pems',pemsRoutes);
 app.use('/api/live-sync-tracker', liveSyncTrackerRoutes);
 app.use('/api/keywords', keywordRoutes);
 app.use('/api/keyword-analysis', keywordAnalysisRoutes);
+app.use('/api/amazon-creators', amazonCreatorsRoutes);
 
 // ✅ Mount LAST: growthExecutionRoutes registers wildcard /api routes
 // (GET /tasks, /goals/current, /analytics/performance, /insights). Mounted

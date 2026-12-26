@@ -51,7 +51,7 @@ const sheet = Buffer.from('Master SKU,Item Name\nA,B\n');
 
 beforeEach(() => {
   jest.clearAllMocks();
-  mockUser = { Id: 'u1', permissions: ['*'] };
+  mockUser = { Id: 'u1', role: { name: 'super_admin' }, permissions: ['*'] };
 });
 
 test('requires authentication and the route permission', async () => {
@@ -97,8 +97,8 @@ test('static routes are not captured by /:id', async () => {
   mockVendor.exportVendorCodes.mockResolvedValue([]);
   expect((await request(app).get(`${api}/master-skus/export?brand=Acme`)).status).toBe(200);
   expect((await request(app).get(`${api}/vendor-codes/export?codeType=PO`)).status).toBe(200);
-  expect(mockMasterSku.exportMasterSkus).toHaveBeenCalledWith({ brand: 'Acme' }, expect.anything());
-  expect(mockVendor.exportVendorCodes).toHaveBeenCalledWith({ codeType: 'PO' }, expect.anything());
+  expect(mockMasterSku.exportMasterSkus).toHaveBeenCalledWith({ brand: 'Acme' }, expect.anything(), { isGlobal: true, userId: 'u1', sellerIds: [] });
+  expect(mockVendor.exportVendorCodes).toHaveBeenCalledWith({ codeType: 'PO' }, expect.anything(), { isGlobal: true, userId: 'u1', sellerIds: [] });
   expect(mockMasterSku.getMasterSkuById).not.toHaveBeenCalled();
   expect(mockVendor.getVendorCodeById).not.toHaveBeenCalled();
 });
@@ -181,6 +181,7 @@ test('write payloads are validated and normalised', async () => {
   expect(created.status).toBe(201);
   expect(mockMasterSku.createMasterSku.mock.calls[0][0]).toEqual({ masterSku: 'A-1', weight: 1.5 });
 
+  mockSaleCost.getSaleCostById.mockResolvedValue({ id: 'r1', asinCode: 'B000000001' });
   mockSaleCost.updateSaleCost.mockResolvedValue({ id: 'r1' });
   expect((await request(app).put(`${api}/sale-cost/r1`).send({})).status).toBe(400);
   expect((await request(app).put(`${api}/sale-cost/r1`).send({ mrpPrice: 'abc' })).status).toBe(400);
@@ -193,7 +194,8 @@ test('granular RBAC separates edit, import, export, delete, and mapped view expo
   expect((await request(app).put(`${api}/sale-cost/r1`).send({ mrpPrice: 10 })).status).toBe(403);
   expect((await request(app).get(`${api}/sale-cost`)).status).toBe(403);
 
-  mockUser = { Id: 'u3', permissions: ['sale_cost_margin_edit'] };
+  mockUser = { Id: 'u3', role: { name: 'super_admin' }, permissions: ['sale_cost_margin_edit'] };
+  mockSaleCost.getSaleCostById.mockResolvedValue({ id: 'r1', asinCode: 'B000000001' });
   mockSaleCost.updateSaleCost.mockResolvedValue({ id: 'r1' });
   expect((await request(app).put(`${api}/sale-cost/r1`).send({ mrpPrice: 10 })).status).toBe(200);
 
@@ -221,7 +223,8 @@ test('granular RBAC separates edit, import, export, delete, and mapped view expo
   expect(exp.headers['content-disposition']).toMatch(/complete-mapped-view-\d{4}-\d{2}-\d{2}\.xlsx/);
   expect(mockSaleCost.exportCompleteMappedView).toHaveBeenCalledWith(
     { brand: 'Acme', columns: ['masterSku', 'calcSaleBaseMinusPo'] },
-    expect.anything()
+    expect.anything(),
+    { isGlobal: false, userId: 'u6', sellerIds: [] }
   );
   const wb = XLSX.read(exp.body, { type: 'buffer' });
   expect(XLSX.utils.sheet_to_json(wb.Sheets['Complete Mapped View'])).toEqual([
@@ -289,16 +292,44 @@ test('upload batch list/read/cancel enforce domain permissions', async () => {
   expect((await request(app).get(`${api}/po-df-cost/batches`)).status).toBe(200);
   expect((await request(app).get(`${api}/sale-cost/batches`)).status).toBe(403);
 
-  mockImport.getUploadBatch.mockResolvedValue({ id: 'b-sale', batchType: 'SALE_COST', status: 'PREVIEW' });
+  mockImport.getUploadBatch.mockResolvedValue({ id: 'b-sale', batchType: 'SALE_COST', status: 'PREVIEW', uploadedBy: 'u-po' });
   expect((await request(app).get(`${api}/upload/batches/b-sale`)).status).toBe(403);
   expect((await request(app).delete(`${api}/upload/batches/b-sale`)).status).toBe(403);
   expect(mockImport.cancelPreview).not.toHaveBeenCalled();
 
-  mockImport.getUploadBatch.mockResolvedValue({ id: 'b-po', batchType: 'PO_DF_COST', status: 'PREVIEW' });
+  mockImport.getUploadBatch.mockResolvedValue({ id: 'b-po-other', batchType: 'PO_DF_COST', status: 'PREVIEW', uploadedBy: 'someone-else' });
+  expect((await request(app).get(`${api}/upload/batches/b-po-other`)).status).toBe(403);
+  expect((await request(app).delete(`${api}/upload/batches/b-po-other`)).status).toBe(403);
+
+  mockImport.getUploadBatch.mockResolvedValue({ id: 'b-po', batchType: 'PO_DF_COST', status: 'PREVIEW', uploadedBy: 'u-po' });
   mockImport.cancelPreview.mockResolvedValue({ cancelled: true });
   expect((await request(app).get(`${api}/upload/batches/b-po`)).status).toBe(200);
   expect((await request(app).delete(`${api}/upload/batches/b-po`)).status).toBe(200);
   expect(mockImport.cancelPreview).toHaveBeenCalledWith('b-po', 'u-po', expect.anything());
+});
+
+test('seller scoping restricts non-global users and grants full scope to super_admin/operational_manager/supervisor', async () => {
+  const { resolveSaleCostScope } = require('../../services/saleCostScope');
+  expect(resolveSaleCostScope({ Id: 'a', role: { name: 'super_admin' } }).isGlobal).toBe(true);
+  expect(resolveSaleCostScope({ Id: 'b', role: { name: 'operational_manager' } }).isGlobal).toBe(true);
+  expect(resolveSaleCostScope({ Id: 'c', role: { name: 'supervisor' } }).isGlobal).toBe(true);
+  expect(resolveSaleCostScope({ Id: 'd', role: { name: 'brand_manager' }, assignedSellers: ['s1'] })).toEqual({
+    isGlobal: false,
+    userId: 'd',
+    sellerIds: ['s1'],
+  });
+
+  mockUser = { Id: 'bm-scoped', role: { name: 'brand_manager' }, assignedSellers: ['s1', 's2'], permissions: ['sale_cost_margin_view', 'sale_cost_margin_export', 'po_df_cost_view'] };
+  mockSaleCost.querySaleCostData.mockResolvedValue({ data: [], pagination: {} });
+  mockSaleCost.exportSaleCostData.mockResolvedValue([]);
+  mockPoDf.queryPoDfCostData.mockResolvedValue({ data: [], pagination: {} });
+
+  expect((await request(app).get(`${api}/sale-cost`)).status).toBe(200);
+  expect(mockSaleCost.querySaleCostData.mock.calls[0][2]).toEqual({ isGlobal: false, userId: 'bm-scoped', sellerIds: ['s1', 's2'] });
+  expect((await request(app).post(`${api}/sale-cost/export`).send({})).status).toBe(200);
+  expect(mockSaleCost.exportSaleCostData.mock.calls[0][2]).toEqual({ isGlobal: false, userId: 'bm-scoped', sellerIds: ['s1', 's2'] });
+  expect((await request(app).get(`${api}/po-df-cost`)).status).toBe(200);
+  expect(mockPoDf.queryPoDfCostData.mock.calls[0][2]).toEqual({ isGlobal: false, userId: 'bm-scoped', sellerIds: ['s1', 's2'] });
 });
 
 test('master-sku mapping and seller lookups strip unauthorized cross-domain fields', async () => {
@@ -309,7 +340,7 @@ test('master-sku mapping and seller lookups strip unauthorized cross-domain fiel
     poVendorCode: 'PO1', poCostPrice: 350, dfVendorCode: 'DF1', dfCostPrice: 380, uploadedAt: '2026-01-01', asinTitle: 'Prod',
   }]);
 
-  mockUser = { Id: 'u-ms', permissions: ['master_sku_view'] };
+  mockUser = { Id: 'u-ms', role: { name: 'super_admin' }, permissions: ['master_sku_view'] };
   const msOnly = await request(app).get(`${api}/master-skus/m1/mapping`);
   expect(msOnly.status).toBe(200);
   expect(msOnly.body.data.mappings[0]).not.toHaveProperty('channelPrice');
@@ -317,7 +348,7 @@ test('master-sku mapping and seller lookups strip unauthorized cross-domain fiel
   expect(msOnly.body.data.mappings[0]).not.toHaveProperty('poCostPrice');
   expect(msOnly.body.data.mappings[0]).not.toHaveProperty('dfCostPrice');
 
-  mockUser = { Id: 'u-ms-sc', permissions: ['master_sku_view', 'sale_cost_margin_view'] };
+  mockUser = { Id: 'u-ms-sc', role: { name: 'super_admin' }, permissions: ['master_sku_view', 'sale_cost_margin_view'] };
   const msSale = await request(app).get(`${api}/master-skus/m1/mapping`);
   expect(msSale.body.data.mappings[0]).toHaveProperty('finalSaleCost', 500);
   expect(msSale.body.data.mappings[0]).not.toHaveProperty('poCostPrice');
@@ -326,7 +357,7 @@ test('master-sku mapping and seller lookups strip unauthorized cross-domain fiel
     id: 's1', name: 'Acme', sellerId: 'A1', marketplace: 'Amazon.in', isActive: true,
     poCode: 'PO1', dfCode: 'DF1', warehouseCode: 'WH1',
   }]);
-  mockUser = { Id: 'u-margins', permissions: ['margins_view'] };
+  mockUser = { Id: 'u-margins', role: { name: 'super_admin' }, permissions: ['margins_view'] };
   expect((await request(app).get(`${api}/seller-codes`)).status).toBe(403);
   const sellersRes = await request(app).get(`${api}/sellers`);
   expect(sellersRes.status).toBe(200);

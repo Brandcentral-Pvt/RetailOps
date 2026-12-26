@@ -5,6 +5,7 @@ const { notFound, containsPattern, paging, pageInfo, orderBy } = require('./sale
 const marginRuleService = require('./marginRuleService');
 const taxSlabService = require('./taxSlabService');
 const { calculateRowMargins } = require('./saleCostFormula');
+const { asinScopeClause, sellerIdInClause, bindInputs } = require('./saleCostScope');
 
 /**
  * Sale Cost Margin query service: sale cost grid, margin analytics and the
@@ -59,10 +60,16 @@ const isFalse = value => value === false || value === 'false' || value === '0';
  * WHERE clause + parameter binder shared by the grid, the export and the
  * analytics, so they always describe the same set of rows.
  */
-function saleCostFilter(filters = {}) {
+function saleCostFilter(filters = {}, scope = null) {
   const where = [];
   const inputs = [];
   const add = (clause, name, type, value) => { where.push(clause); inputs.push([name, type, value]); };
+
+  const scopeSql = asinScopeClause('sc.AsinCode', scope, 'scAsin');
+  if (scopeSql) {
+    where.push(scopeSql.clause);
+    inputs.push(...scopeSql.inputs);
+  }
 
   if (filters.search) {
     add(`(ms.MasterSku LIKE @search ESCAPE '\\' OR ms.ProductName LIKE @search ESCAPE '\\' OR sc.AsinCode LIKE @search ESCAPE '\\' OR sc.SellerSku LIKE @search ESCAPE '\\')`,
@@ -89,9 +96,9 @@ function saleCostFilter(filters = {}) {
   };
 }
 
-async function querySaleCostData(filters = {}, pool) {
+async function querySaleCostData(filters = {}, pool, scope = null) {
   const pg = paging(filters, { defaultLimit: 50 });
-  const { from, where, bind } = saleCostFilter(filters);
+  const { from, where, bind } = saleCostFilter(filters, scope);
 
   const count = await bind(pool.request()).query(`SELECT COUNT(*) AS total ${from} ${where}`);
   const data = await bind(pool.request())
@@ -170,8 +177,8 @@ const MARGIN_BANDS = `CASE
 const MARGIN_BAND_LABELS = { 1: '< 0%', 2: '0-10%', 3: '10-20%', 4: '20-30%', 5: '30-40%', 6: '40%+' };
 
 /** Margin analysis over current sale cost rows: MRP vs ASP vs costs. */
-async function getMarginAnalysis(filters = {}, pool) {
-  const { from, where, bind } = saleCostFilter({ ...filters, latestOnly: true, batchId: undefined });
+async function getMarginAnalysis(filters = {}, pool, scope = null) {
+  const { from, where, bind } = saleCostFilter({ ...filters, latestOnly: true, batchId: undefined }, scope);
   const run = query => bind(pool.request()).query(query);
   const averages = `
     AVG(CAST(sc.MrpPrice AS FLOAT)) AS avgMrp,
@@ -209,8 +216,8 @@ async function getMarginAnalysis(filters = {}, pool) {
 }
 
 /** Profitability per Master SKU across its ASINs, with current PO/DF costs alongside. */
-async function getMasterSkuProfitability(filters = {}, pool) {
-  const { from, where, bind } = saleCostFilter({ ...filters, latestOnly: true, batchId: undefined });
+async function getMasterSkuProfitability(filters = {}, pool, scope = null) {
+  const { from, where, bind } = saleCostFilter({ ...filters, latestOnly: true, batchId: undefined }, scope);
   const limit = Math.min(5000, Math.max(1, Number.parseInt(filters.limit, 10) || 1000));
   const result = await bind(pool.request())
     .input('limit', sql.Int, limit)
@@ -244,8 +251,8 @@ async function getMasterSkuProfitability(filters = {}, pool) {
 const EXPORT_LIMIT = 100000;
 
 /** Rows for the Excel export: the same filter as the grid, with sheet-style headers. */
-async function exportSaleCostData(filters = {}, pool) {
-  const { from, where, bind } = saleCostFilter(filters);
+async function exportSaleCostData(filters = {}, pool, scope = null) {
+  const { from, where, bind } = saleCostFilter(filters, scope);
   const result = await bind(pool.request()).query(`
     SELECT TOP (${EXPORT_LIMIT})
       sc.SellerName AS [Seller Name], ms.ProductName AS [Item Name], ms.Category AS [Category], ms.Brand AS [Brand],
@@ -292,10 +299,16 @@ const MAPPED_SELECT = `
   CASE WHEN sc.SaleCost IS NOT NULL AND po.CostPrice IS NOT NULL THEN sc.SaleCost - po.CostPrice END AS saleCostMinusPo,
   CASE WHEN sc.SaleCost IS NOT NULL AND df.CostPrice IS NOT NULL THEN sc.SaleCost - df.CostPrice END AS saleCostMinusDf`;
 
-function buildMappedViewQuery(filters = {}) {
+function buildMappedViewQuery(filters = {}, scope = null) {
   const where = [];
   const inputs = [];
   const add = (clause, name, type, value) => { where.push(clause); inputs.push([name, type, value]); };
+
+  const scopeSql = asinScopeClause('sc.AsinCode', scope, 'mvAsin');
+  if (scopeSql) {
+    where.push(scopeSql.clause);
+    inputs.push(...scopeSql.inputs);
+  }
 
   if (filters.search) {
     add(`(ms.MasterSku LIKE @search ESCAPE '\\' OR ms.ProductName LIKE @search ESCAPE '\\' OR sc.AsinCode LIKE @search ESCAPE '\\' OR mappedSeller.sellerName LIKE @search ESCAPE '\\')`,
@@ -398,9 +411,9 @@ const MAPPED_EXPORT_COLUMNS = [
  * taxAmt = withTax * GST% / (100 + GST%), ex-GST = withTax - taxAmt).
  * Master SKUs without sale cost data stay visible.
  */
-async function getCompleteMappedView(filters = {}, pool) {
+async function getCompleteMappedView(filters = {}, pool, scope = null) {
   const pg = paging(filters, { defaultLimit: 100 });
-  const { from, whereSql, bind } = buildMappedViewQuery(filters);
+  const { from, whereSql, bind } = buildMappedViewQuery(filters, scope);
 
   const count = await bind(pool.request()).query(`SELECT COUNT(*) AS total ${from} ${whereSql}`);
   const data = await bind(pool.request())
@@ -417,8 +430,8 @@ async function getCompleteMappedView(filters = {}, pool) {
   return { data: enriched, pagination: pageInfo(pg, count.recordset[0].total) };
 }
 
-async function exportCompleteMappedView(filters = {}, pool) {
-  const { from, whereSql, bind } = buildMappedViewQuery(filters);
+async function exportCompleteMappedView(filters = {}, pool, scope = null) {
+  const { from, whereSql, bind } = buildMappedViewQuery(filters, scope);
   const data = await bind(pool.request()).query(`
     SELECT TOP (${EXPORT_LIMIT}) ${MAPPED_SELECT}
     ${from} ${whereSql}
@@ -440,10 +453,11 @@ async function exportCompleteMappedView(filters = {}, pool) {
 }
 
 /** Current sale cost rows of one Master SKU with the PO/DF cost of each ASIN. */
-async function getMasterSkuMapping(masterSkuId, pool) {
-  const result = await pool.request()
-    .input('masterSkuId', sql.VarChar(100), masterSkuId)
-    .query(`
+async function getMasterSkuMapping(masterSkuId, pool, scope = null) {
+  const scopeSql = asinScopeClause('sc.AsinCode', scope, 'mapAsin');
+  const req = pool.request().input('masterSkuId', sql.VarChar(100), masterSkuId);
+  if (scopeSql) bindInputs(req, scopeSql.inputs);
+  const result = await req.query(`
       SELECT
         sc.Id AS saleCostId, sc.AsinCode AS asinCode, sc.SellerName AS sellerName, sc.SellerSku AS sellerSku,
         sc.MrpPrice AS mrpPrice, sc.ChannelPrice AS channelPrice,
@@ -456,14 +470,17 @@ async function getMasterSkuMapping(masterSkuId, pool) {
       OUTER APPLY (SELECT TOP 1 a.Title FROM dbo.Asins a WHERE a.AsinCode = sc.AsinCode ORDER BY a.Id) title
       LEFT JOIN ${PO_DF_LATEST_PER_ASIN} po ON po.AsinCode = sc.AsinCode AND po.CodeType = 'PO' AND po.rn = 1
       LEFT JOIN ${PO_DF_LATEST_PER_ASIN} df ON df.AsinCode = sc.AsinCode AND df.CodeType = 'DF' AND df.rn = 1
-      WHERE sc.MasterSkuId = @masterSkuId AND sc.rn = 1
+      WHERE sc.MasterSkuId = @masterSkuId AND sc.rn = 1${scopeSql ? ` AND ${scopeSql.clause}` : ''}
       ORDER BY sc.AsinCode
     `);
   return result.recordset;
 }
 
-async function listSellerCodes(pool) {
-  const result = await pool.request().query(`
+async function listSellerCodes(pool, scope = null) {
+  const scopeSql = sellerIdInClause('Id', scope, 'slCode');
+  const req = pool.request();
+  if (scopeSql) bindInputs(req, scopeSql.inputs);
+  const result = await req.query(`
     SELECT Id AS id, Name AS name, SellerId AS sellerId, Marketplace AS marketplace,
            PoCode AS poCode, DfCode AS dfCode, WarehouseCode AS warehouseCode, IsActive AS isActive
     FROM dbo.Sellers
@@ -471,17 +488,22 @@ async function listSellerCodes(pool) {
       AND (NULLIF(LTRIM(RTRIM(PoCode)), '') IS NOT NULL
         OR NULLIF(LTRIM(RTRIM(DfCode)), '') IS NOT NULL
         OR NULLIF(LTRIM(RTRIM(WarehouseCode)), '') IS NOT NULL)
+      ${scopeSql ? `AND ${scopeSql.clause}` : ''}
     ORDER BY Name
   `);
   return result.recordset;
 }
 
-async function listSellersWithCodes(pool) {
-  const result = await pool.request().query(`
+async function listSellersWithCodes(pool, scope = null) {
+  const scopeSql = sellerIdInClause('Id', scope, 'slAll');
+  const req = pool.request();
+  if (scopeSql) bindInputs(req, scopeSql.inputs);
+  const result = await req.query(`
     SELECT Id AS id, Name AS name, SellerId AS sellerId, Marketplace AS marketplace,
            PoCode AS poCode, DfCode AS dfCode, WarehouseCode AS warehouseCode, IsActive AS isActive
     FROM dbo.Sellers
     WHERE IsActive = 1
+      ${scopeSql ? `AND ${scopeSql.clause}` : ''}
     ORDER BY Name
   `);
   return result.recordset;

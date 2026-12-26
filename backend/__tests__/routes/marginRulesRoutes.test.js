@@ -45,7 +45,7 @@ const api = '/api/sale-cost-margin';
 
 beforeEach(() => {
   jest.clearAllMocks();
-  mockUser = { Id: 'u1', permissions: ['*'] };
+  mockUser = { Id: 'u1', role: { name: 'super_admin' }, permissions: ['*'] };
 });
 
 test('template download returns an Excel workbook and is not shadowed by /:id', async () => {
@@ -88,6 +88,7 @@ test('saving purchase stage validates payload and returns 201 for new draft', as
 });
 
 test('final submit and permission checks work on /margins routes', async () => {
+  mockMargins.getMarginRuleById.mockResolvedValue({ id: 'm1', sellerId: 's1' });
   mockMargins.submitMarginRule.mockResolvedValue({ id: 'm1', status: 'SUBMITTED' });
   const ok = await request(app).post(`${api}/margins/m1/submit`).send({
     saleSlabs: [{ fromPrice: 0, toPrice: 500, metricType: 'PERCENT', marginValue: 15 }],
@@ -110,7 +111,10 @@ test('bulk import accepts multipart spreadsheet upload and requires margins_view
   expect((await request(app).get(`${api}/margins/template`)).status).toBe(403);
   expect((await request(app).post(`${api}/margins/bulk`).attach('file', csv, 'margins.csv')).status).toBe(403);
 
-  mockUser = { Id: 'u-ok', permissions: ['margins_view', 'margins_import'] };
+  mockUser = { Id: 'u-bm', role: { name: 'brand_manager' }, assignedSellers: ['s1'], permissions: ['margins_view', 'margins_import'] };
+  expect((await request(app).post(`${api}/margins/bulk`).attach('file', csv, 'margins.csv')).status).toBe(403);
+
+  mockUser = { Id: 'u-ok', role: { name: 'super_admin' }, permissions: ['margins_view', 'margins_import'] };
   const res = await request(app).post(`${api}/margins/bulk`).attach('file', csv, 'margins.csv');
   expect(res.status).toBe(200);
   expect(res.body).toMatchObject({ success: true, created: 1, slabsSaved: 1 });
@@ -125,6 +129,7 @@ test('POST /margins/tp validates input, checks permissions, and is not shadowed 
   expect(created.body.data).toMatchObject({ id: 'tp1', ruleType: 'TP', status: 'DRAFT' });
   expect(mockMargins.saveTpRule.mock.calls[0][1]).toBe('u1');
 
+  mockMargins.getMarginRuleById.mockResolvedValue({ id: 'tp1', sellerId: 's1' });
   const updated = await request(app).post(`${api}/margins/tp`).send({ id: 'tp1' });
   expect(updated.status).toBe(200);
 
@@ -133,7 +138,8 @@ test('POST /margins/tp validates input, checks permissions, and is not shadowed 
   expect((await request(app).delete(`${api}/margins/m1`)).status).toBe(403);
   expect((await request(app).post(`${api}/margins/bulk`)).status).toBe(403);
 
-  mockUser = { Id: 'u3', permissions: ['margins_manage'] };
+  mockUser = { Id: 'u3', role: { name: 'brand_manager' }, assignedSellers: ['s1'], permissions: ['margins_manage'] };
   expect((await request(app).post(`${api}/margins/tp`).send({ sellerId: 's1' })).status).toBe(201);
+  expect((await request(app).post(`${api}/margins/tp`).send({ sellerId: 's-other' })).status).toBe(403);
   expect((await request(app).delete(`${api}/margins/m1`)).status).toBe(403);
 });

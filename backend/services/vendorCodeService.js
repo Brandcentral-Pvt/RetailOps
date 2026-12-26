@@ -3,6 +3,7 @@
 const { sql, generateId } = require('../database/db');
 const { badRequest, notFound, conflict, containsPattern, paging, pageInfo, orderBy, isUniqueViolation } = require('./saleCostErrors');
 const SystemLogService = require('./SystemLogService');
+const { vendorCodeScopeClause, bindInputs } = require('./saleCostScope');
 const XLSX = require('xlsx');
 
 /**
@@ -55,9 +56,14 @@ function appendCodeToken(existingRaw, code) {
   return tokens.join(',');
 }
 
-function buildFilterClause(filters = {}) {
+function buildFilterClause(filters = {}, scope = null) {
   const where = [];
   const inputs = [];
+  const scopeSql = vendorCodeScopeClause('v.VendorCode', scope, 'vcScope');
+  if (scopeSql) {
+    where.push(scopeSql.clause);
+    inputs.push(...scopeSql.inputs);
+  }
   if (filters.codeType) {
     where.push('v.CodeType = @codeType');
     inputs.push(['codeType', sql.NVarChar(10), normalizeCode(filters.codeType)]);
@@ -174,9 +180,9 @@ async function validateVendorCode(vendorCode, codeType, pool) {
   return { valid: true, vendor };
 }
 
-async function listVendorCodes(filters = {}, pool) {
+async function listVendorCodes(filters = {}, pool, scope = null) {
   const pg = paging(filters, { defaultLimit: 100 });
-  const { whereSql, bind } = buildFilterClause(filters);
+  const { whereSql, bind } = buildFilterClause(filters, scope);
 
   const count = await bind(pool.request()).query(`SELECT COUNT(*) AS total FROM dbo.VendorCodes v ${whereSql}`);
   const data = await bind(pool.request())
@@ -324,10 +330,13 @@ async function bulkImportVendorCodes(filePath, userId, pool) {
 }
 
 /** Active vendor codes grouped by type, for dropdowns. */
-async function getVendorCodesByType(pool) {
-  const result = await pool.request().query(`
+async function getVendorCodesByType(pool, scope = null) {
+  const scopeSql = vendorCodeScopeClause('VendorCode', scope, 'vcType');
+  const req = pool.request();
+  if (scopeSql) bindInputs(req, scopeSql.inputs);
+  const result = await req.query(`
     SELECT Id, VendorCode, VendorName, CodeType FROM dbo.VendorCodes
-    WHERE IsActive = 1
+    WHERE IsActive = 1${scopeSql ? ` AND ${scopeSql.clause}` : ''}
     ORDER BY CodeType, VendorCode
   `);
   const grouped = { PO: [], DF: [] };
@@ -339,8 +348,8 @@ async function getVendorCodesByType(pool) {
   return grouped;
 }
 
-async function exportVendorCodes(filters = {}, pool) {
-  const { whereSql, bind } = buildFilterClause(filters);
+async function exportVendorCodes(filters = {}, pool, scope = null) {
+  const { whereSql, bind } = buildFilterClause(filters, scope);
   const result = await bind(pool.request()).query(`
     SELECT TOP (${EXPORT_LIMIT})
       v.VendorCode AS [Vendor Code],
