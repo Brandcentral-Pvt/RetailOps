@@ -523,21 +523,51 @@ class SchedulerService {
         await this.scheduleJobs();
     }
 
-    // The transaction holds only an application lock. All catalog writes and job
-    // admissions use their normal connections. SQL releases the lock on disconnect.
     async _withScrapeLock(marketplace, work) {
-        const tx = new sql.Transaction(await getPool());
-        await tx.begin();
+        const resource = 'RetailOps:scheduled-scrape:' + marketplace;
+        const mainPool = await getPool();
+        const lockPool = new sql.ConnectionPool({
+            ...mainPool.config,
+            pool: { ...(mainPool.config.pool || {}), min: 0, max: 1 }
+        });
+        await lockPool.connect();
+        let acquired = false;
+        let timedOut = false;
+        let timer;
         try {
-            const result = await tx.request().input('resource', sql.NVarChar(255), 'RetailOps:scheduled-scrape:' + marketplace).query(`
+            const result = await lockPool.request().input('resource', sql.NVarChar(255), resource).query(`
                 DECLARE @rc int;
-                EXEC @rc=sys.sp_getapplock @Resource=@resource,@LockMode='Exclusive',@LockOwner='Transaction',@LockTimeout=0;
+                EXEC @rc=sys.sp_getapplock @Resource=@resource,@LockMode='Exclusive',@LockOwner='Session',@LockTimeout=0;
                 SELECT @rc result;`);
             if (result.recordset[0].result === -1) return { success: false, skipped: true, reason: 'marketplace_busy' };
             if (result.recordset[0].result < 0) throw new Error('Could not acquire the scheduled scrape lock.');
-            return await work();
+            acquired = true;
+            const maxMs = Math.max(1000, Number.parseInt(process.env.SCRAPE_LOCK_MAX_MS || '14400000', 10) || 14400000);
+            const timeout = new Promise((_, reject) => {
+                timer = setTimeout(() => {
+                    timedOut = true;
+                    reject(new Error(`Scheduled scrape lock timed out after ${maxMs}ms (${resource})`));
+                }, maxMs);
+            });
+            return await Promise.race([Promise.resolve().then(work), timeout]);
+        } catch (err) {
+            if (timedOut) logger.error('Scheduled scrape lock watchdog fired; work may still be running:', err.message);
+            throw err;
         } finally {
-            await tx.rollback();
+            clearTimeout(timer);
+            if (acquired && !timedOut) {
+                try {
+                    await lockPool.request().input('resource', sql.NVarChar(255), resource)
+                        .query("EXEC sys.sp_releaseapplock @Resource=@resource,@LockOwner='Session';");
+                } catch (err) {
+                    logger.warn('Scheduled scrape lock release failed:', err.message);
+                }
+            }
+            try {
+                await lockPool.close();
+            } catch (err) {
+                logger.warn('Scheduled scrape lock connection close failed:', err.message);
+            }
         }
     }
 
