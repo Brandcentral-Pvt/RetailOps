@@ -172,15 +172,15 @@ async function schedulerFixture(statuses) {
   const noop = async () => {};
   const tracker = { startRun: noop, startSeller: noop, startJob: noop, updateJob: noop, updateSellerProgress: noop,
     completeSeller: async (...args) => sellerResults.push(args), completeRun: async (...args) => runResults.push(args) };
-  const pool = { request() { return { async query(query) {
+  const pool = { config: {}, request() { return { async query(query) {
     return { recordset: query.includes('SELECT Id FROM Sellers') ? [{ Id: 'seller-a' }] : [] };
   } }; } };
   const remaining = () => starts.length < statuses.length;
   const scheduler = isolated('../services/schedulerService.js', {
     'node-cron': { schedule: (expression, run) => ({ run, stop() {} }) },
-    '../database/db': { sql: { ...sql, Transaction: class {
-      async begin() {}
-      async rollback() {}
+    '../database/db': { sql: { ...sql, ConnectionPool: class {
+      async connect() {}
+      async close() {}
       request() { return { input() { return this; }, async query() { return { recordset:[{result:0}] }; } }; }
     } }, getPool: async () => pool },
     './sellerScrapeAdmission': {}, '../controllers/sellerAsinTrackerController': {}, './autoTagService': {},

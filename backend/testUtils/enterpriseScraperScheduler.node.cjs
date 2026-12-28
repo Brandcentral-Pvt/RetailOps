@@ -6,9 +6,9 @@ const Module = require('node:module');
 const path = require('node:path');
 
 function harness({ sellers = [], admit, wait, settings = [], resumedDetails, lockResult = 0 } = {}) {
-    const runs = [], jobs = [], enqueued = [], waits = [], admissions = [];
+    const runs = [], jobs = [], enqueued = [], waits = [], admissions = [], lockStatements = [];
     let released = 0;
-    const pool = { request() {
+    const pool = { config: {}, request() {
         const inputs = {};
         return { input(key, type, value) { inputs[key] = value; return this; }, async query(text) {
             if (text.includes('SELECT s.Id,s.Name')) {
@@ -22,10 +22,18 @@ function harness({ sellers = [], admit, wait, settings = [], resumedDetails, loc
             return {recordset:[]};
         } };
     } };
-    const sql = { NVarChar: () => {}, Transaction: class {
-        async begin() {}
-        request() { return { input() { return this; }, async query() { return {recordset:[{result:lockResult}]}; } }; }
-        async rollback() { released++; }
+    const sql = { NVarChar: () => {}, ConnectionPool: class {
+        constructor(config) { this.config = config; }
+        async connect() {}
+        request() {
+            const inputs = {};
+            return { input(key, type, value) { inputs[key] = value; return this; }, async query(text) {
+                lockStatements.push({ text, resource:inputs.resource });
+                if (text.includes('sp_getapplock')) return {recordset:[{result:lockResult}]};
+                return {recordset:[]};
+            } };
+        }
+        async close() { released++; }
     } };
     const stubs = {
         'node-cron': {schedule(expr, callback) {
@@ -51,7 +59,7 @@ function harness({ sellers = [], admit, wait, settings = [], resumedDetails, loc
         return stubs[name];
     };
     module._compile(fs.readFileSync(filename,'utf8'),filename);
-    return {service:module.exports,runs,jobs,enqueued,admissions,waits,get released() { return released; }};
+    return {service:module.exports,runs,jobs,enqueued,admissions,waits,lockStatements,get released() { return released; }};
 }
 
 test('enterprise Amazon waits for durable results and records a partial seller and run failure', async () => {
@@ -62,6 +70,10 @@ test('enterprise Amazon waits for durable results and records a partial seller a
     assert.equal(run.success,false);
     assert.equal(run.successful,1);
     assert.equal(h.released,1);
+    assert.equal(h.lockStatements.length,2);
+    assert.match(h.lockStatements[0].text,/@LockOwner='Session'/);
+    assert.equal(h.lockStatements[0].resource,'RetailOps:scheduled-scrape:amazon');
+    assert.match(h.lockStatements[1].text,/sp_releaseapplock @Resource=@resource,@LockOwner='Session'/);
     assert.deepEqual(h.admissions,[{id:'s1',actor:null},{id:'s2',actor:null}]);
     assert.deepEqual(h.waits.sort(),['job-s1','job-s2']);
     assert.equal(h.runs.at(-1).status,'FAILED');
@@ -98,8 +110,24 @@ test('another replica holding the market lock prevents any admissions', async ()
     const h = harness({lockResult:-1,sellers:[{Id:'s1'}]});
     assert.equal((await h.service.runEnterprisePipeline('amazon')).reason,'marketplace_busy');
     assert.equal(h.released,1);
+    assert.equal(h.lockStatements.length,1);
     assert.deepEqual(h.admissions,[]);
     assert.deepEqual(h.runs,[]);
+});
+
+test('a hung scrape cannot hold the lock past the watchdog and always closes its dedicated connection', async () => {
+    const prev = process.env.SCRAPE_LOCK_MAX_MS;
+    process.env.SCRAPE_LOCK_MAX_MS = '1000';
+    try {
+        const h = harness();
+        await assert.rejects(() => h.service._withScrapeLock('amazon', () => new Promise(() => {})), /Scheduled scrape lock timed out/);
+        assert.equal(h.released,1);
+        assert.equal(h.lockStatements.length,1);
+        assert.match(h.lockStatements[0].text,/@LockOwner='Session'/);
+    } finally {
+        if (prev === undefined) delete process.env.SCRAPE_LOCK_MAX_MS;
+        else process.env.SCRAPE_LOCK_MAX_MS = prev;
+    }
 });
 
 test('rescheduling replaces every cron handle and the configured enterprise tick uses one idempotent queue ID', async () => {
