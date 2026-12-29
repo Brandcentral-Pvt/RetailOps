@@ -72,7 +72,7 @@ exports.authenticate = async (req, res, next) => {
                U.RoleId, U.ExtraPermissions, U.ExcludedPermissions,
                U.PasswordExpiresAt, U.ForcePasswordReset, U.IsFirstLogin,
                U.SetupCompletedAt, U.SecurityPolicyAccepted, U.IsOnline, U.LastSeen,
-               R.Name AS RoleName, R.DisplayName AS RoleDisplayName
+               R.Name AS RoleName, R.DisplayName AS RoleDisplayName, R.IsActive AS RoleActive
         FROM Users U
         LEFT JOIN Roles R ON U.RoleId = R.Id
         WHERE U.Id = @id

@@ -27,6 +27,10 @@ function displayNameFrom(user) {
     ?? null;
 }
 
+function isActiveFlag(value) {
+  return value !== 0 && value !== false && value !== '0' && value !== 'false';
+}
+
 function canonicalRole(name) {
   const normalized = normalizeRoleName(name);
   // `super_admin` is an older database spelling. It is the same mobile
@@ -117,21 +121,28 @@ async function resolveRoleInfo(user, pool) {
       sourceName: String(existingName),
       name: canonicalRole(existingName),
       displayName: existingDisplayName || existingName || FALLBACK_ROLE.DisplayName,
+      isActive: isActiveFlag(user?.RoleActive ?? user?.IsActive),
     };
   }
 
   if (!user?.RoleId) {
-    return { sourceName: FALLBACK_ROLE.Name, name: FALLBACK_ROLE.Name, displayName: FALLBACK_ROLE.DisplayName };
+    return {
+      sourceName: FALLBACK_ROLE.Name,
+      name: FALLBACK_ROLE.Name,
+      displayName: FALLBACK_ROLE.DisplayName,
+      isActive: true,
+    };
   }
 
   const roleResult = await pool.request()
     .input('roleId', sql.VarChar, user.RoleId)
-    .query('SELECT Name, DisplayName FROM Roles WHERE Id = @roleId');
+    .query('SELECT Name, DisplayName, IsActive FROM Roles WHERE Id = @roleId');
   const row = roleResult.recordset[0] ?? FALLBACK_ROLE;
   return {
     sourceName: row.Name,
     name: canonicalRole(row.Name),
     displayName: row.DisplayName || row.Name || FALLBACK_ROLE.DisplayName,
+    isActive: isActiveFlag(row.IsActive),
   };
 }
 
@@ -207,12 +218,14 @@ async function resolveAccessProfile(user, pool, { includeSellers = false } = {})
   const allPermissions = needsOverrideLookup
     ? (await pool.request().query('SELECT Id, Name FROM Permissions')).recordset
     : rolePermissionsResult.recordset;
-  const permissions = resolveEffectivePermissions({
-    rolePermissions: rolePermissionsResult.recordset,
-    allPermissions,
-    extraPermissions: user?.ExtraPermissions,
-    excludedPermissions: user?.ExcludedPermissions,
-  });
+  const permissions = role.isActive
+    ? resolveEffectivePermissions({
+      rolePermissions: rolePermissionsResult.recordset,
+      allPermissions,
+      extraPermissions: user?.ExtraPermissions,
+      excludedPermissions: user?.ExcludedPermissions,
+    })
+    : [];
 
   const sellers = await resolveAssignedSellers(user, pool, role.name, { includeDetails: includeSellers });
   return {
@@ -222,6 +235,7 @@ async function resolveAccessProfile(user, pool, { includeSellers = false } = {})
       DisplayName: role.displayName,
       displayName: role.displayName,
       sourceRole: role.sourceName,
+      isActive: role.isActive,
     },
     permissions,
     assignedSellers: sellers.ids,

@@ -352,9 +352,7 @@ exports.getUser = async (req, res) => {
 
 const crypto = require('node:crypto');
 
-function hasWildcardActor(user) {
-  return Array.isArray(user?.permissions) && user.permissions.includes('*');
-}
+const { hasWildcardActor, assertPermissionCeiling } = require('../utils/roleUtils');
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -367,9 +365,8 @@ function escapeHtml(value) {
 
 async function assertCanAssignRoleAndOverrides(actor, roleId, extraPermissions, pool) {
   if (hasWildcardActor(actor)) return null;
-  if (Array.isArray(extraPermissions) && extraPermissions.includes('*')) {
-    return 'Only full-access administrators can grant wildcard permissions.';
-  }
+  const ceilingError = await assertPermissionCeiling(actor, extraPermissions, pool);
+  if (ceilingError) return ceilingError.message;
   if (roleId) {
     const roleCheck = await pool.request()
       .input('rid', sql.VarChar, roleId)

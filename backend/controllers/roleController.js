@@ -1,5 +1,22 @@
 const { sql, getPool, generateId } = require('../database/db');
 const { ADS_PERMISSIONS } = require('../database/adsPermissions');
+const SystemLogService = require('../services/SystemLogService');
+const { isReservedRoleKey, hasWildcardActor, assertPermissionCeiling } = require('../utils/roleUtils');
+
+const auditRoleChange = (type, actor, role, description) => {
+  try {
+    void SystemLogService.log({
+      type,
+      entityType: 'ROLE',
+      entityId: role?.id || role?.Id || role?.name || role?.Name,
+      entityTitle: role?.displayName || role?.DisplayName || role?.name || role?.Name,
+      user: actor?.Id || actor?.id || actor?._id || actor,
+      description,
+    });
+  } catch (error) {
+    console.warn('[roleController] audit log failed:', error.message);
+  }
+};
 
 exports.getRoles = async (req, res) => {
   try {
@@ -182,7 +199,16 @@ exports.createRole = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Role name is required' });
     }
     const cleanName = String(name).trim();
+    if (cleanName.length > 100 || /[\u0000-\u001f]/.test(cleanName)) {
+      return res.status(400).json({ success: false, message: 'Invalid role key' });
+    }
+    if (isReservedRoleKey(cleanName)) {
+      return res.status(400).json({ success: false, message: 'Role key is reserved by a system role or alias' });
+    }
     const pool = await getPool();
+
+    const ceilingError = await assertPermissionCeiling(req.user, permissions, pool);
+    if (ceilingError) return res.status(ceilingError.status).json({ success: false, message: ceilingError.message });
 
     const existing = await pool.request().input('name', sql.NVarChar, cleanName).query('SELECT Id FROM Roles WHERE Name = @name');
     if (existing.recordset.length > 0) return res.status(400).json({ success: false, message: 'Role exists' });
@@ -216,6 +242,7 @@ exports.createRole = async (req, res) => {
     }
 
     try { require('../services/socketService').getIo()?.emit('access_profile_changed'); } catch (_) {}
+    auditRoleChange('CREATE', req.user, { id: roleId, name: cleanName, displayName: displayName || cleanName }, `Created role "${cleanName}"`);
     res.status(201).json({ success: true, data: { id: roleId, _id: roleId, name: cleanName } });
   } catch (error) {
     console.error('[roleController] createRole error:', error.message);
@@ -237,6 +264,11 @@ exports.updateRole = async (req, res) => {
     if (isSystemRole && isActive === false) {
       return res.status(400).json({ success: false, message: 'Cannot deactivate system roles' });
     }
+    if (isSystemRole && !hasWildcardActor(req.user)) {
+      return res.status(403).json({ success: false, message: 'Only full-access administrators can modify system roles' });
+    }
+    const ceilingError = await assertPermissionCeiling(req.user, permissions, pool);
+    if (ceilingError) return res.status(ceilingError.status).json({ success: false, message: ceilingError.message });
     const nextIsActive = isActive !== undefined ? (isActive ? 1 : 0) : (existingRole.IsActive ? 1 : 0);
 
     const transaction = new sql.Transaction(pool);
@@ -283,6 +315,7 @@ exports.updateRole = async (req, res) => {
     }
 
     try { require('../services/socketService').getIo()?.emit('access_profile_changed'); } catch (_) {}
+    auditRoleChange('UPDATE', req.user, { id, name: existingRole.Name, displayName: displayName || existingRole.DisplayName }, `Updated role "${existingRole.Name}"`);
     res.json({ success: true });
   } catch (error) {
     console.error('[roleController] updateRole error:', error.message);
@@ -311,6 +344,7 @@ exports.deleteRole = async (req, res) => {
     await pool.request().input('id', sql.VarChar, id).query('DELETE FROM Roles WHERE Id = @id');
 
     try { require('../services/socketService').getIo()?.emit('access_profile_changed'); } catch (_) {}
+    auditRoleChange('DELETE', req.user, { id }, `Deleted custom role "${id}"`);
     res.json({ success: true });
   } catch (error) {
     console.error('[roleController] deleteRole error:', error.message);
@@ -531,6 +565,9 @@ const defaultRoles = [
 ];
 
 exports.seedRolesAndPermissions = async (req, res) => {
+  if (!hasWildcardActor(req.user)) {
+    return res.status(403).json({ success: false, message: 'Only full-access administrators can seed roles and permissions' });
+  }
   let transaction;
   try {
     const pool = await getPool();
@@ -556,9 +593,6 @@ exports.seedRolesAndPermissions = async (req, res) => {
             INSERT INTO Permissions (Id, Name, DisplayName, Description, Category, Action, CreatedAt)
             VALUES (@id, @name, @displayName, @description, @category, @action, dbo.GetEnvDate())
           `);
-        
-        // Small delay to prevent remote socket exhaustion
-        await new Promise(resolve => setTimeout(resolve, 100));
       }
     }
 
@@ -627,12 +661,11 @@ exports.seedRolesAndPermissions = async (req, res) => {
           .input('roleId', sql.VarChar, roleId)
           .input('permId', sql.VarChar, permId)
           .query('INSERT INTO RolePermissions (RoleId, PermissionId) VALUES (@roleId, @permId)');
-        
-        await new Promise(resolve => setTimeout(resolve, 50));
       }
     }
 
     await transaction.commit();
+    auditRoleChange('SEED', req.user, { id: 'roles', name: 'roles' }, 'Seeded roles and permissions');
     res.json({ success: true, message: 'Roles and permissions seeded successfully' });
   } catch (error) {
     if (transaction) await transaction.rollback().catch(() => {});

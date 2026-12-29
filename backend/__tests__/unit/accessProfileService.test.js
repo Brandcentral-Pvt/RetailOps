@@ -7,6 +7,7 @@ jest.mock('../../database/db', () => ({ sql: {} }));
 
 const {
   canonicalRole,
+  resolveAccessProfile,
   resolveEffectivePermissions,
   scopeForRole,
   toPublicUser,
@@ -39,6 +40,25 @@ describe('access profile resolution', () => {
     });
 
     expect(permissions).toEqual(['dashboard_view', 'tasks_manage']);
+  });
+
+  test('deactivating a role revokes all permissions including user overrides', async () => {
+    const pool = {
+      request() {
+        const req = { input() { return req; }, query: jest.fn(async sqlText => {
+          if (/FROM Roles/.test(sqlText)) return { recordset: [{ Name: 'admin', DisplayName: 'Super Admin', IsActive: 0 }] };
+          if (/SELECT P.Name/.test(sqlText)) return { recordset: [{ Name: '*' }] };
+          return { recordset: [] };
+        }) };
+        return req;
+      },
+    };
+    const profile = await resolveAccessProfile(
+      { RoleId: 'r-admin', ExtraPermissions: '["*"]' },
+      pool,
+    );
+    expect(profile.permissions).toEqual([]);
+    expect(profile.role.isActive).toBe(false);
   });
 
   test('public auth user omits credentials and raw override storage', () => {
