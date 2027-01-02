@@ -438,11 +438,7 @@ export const roleApi = {
       headers: { ...getAuthHeader() },
       credentials: 'include',
     });
-    if (!res.ok) {
-      const error = await res.json().catch(() => ({}));
-      throw new Error(error.message || 'Failed to fetch roles');
-    }
-    return res.json();
+    return handleResponse(res, 'Failed to fetch roles');
   },
 
   getById: async (id) => {
@@ -450,11 +446,7 @@ export const roleApi = {
       headers: { ...getAuthHeader() },
       credentials: 'include',
     });
-    if (!res.ok) {
-      const error = await res.json().catch(() => ({}));
-      throw new Error(error.message || 'Failed to fetch role');
-    }
-    return res.json();
+    return handleResponse(res, 'Failed to fetch role');
   },
 
   getPermissions: async () => {
@@ -468,11 +460,7 @@ export const roleApi = {
       credentials: 'include',
       body: JSON.stringify(data),
     });
-    if (!res.ok) {
-      const error = await res.json().catch(() => ({}));
-      throw new Error(error.message || 'Failed to create role');
-    }
-    return res.json();
+    return handleResponse(res, 'Failed to create role');
   },
 
   update: async (id, data) => {
@@ -482,11 +470,7 @@ export const roleApi = {
       credentials: 'include',
       body: JSON.stringify(data),
     });
-    if (!res.ok) {
-      const error = await res.json().catch(() => ({}));
-      throw new Error(error.message || 'Failed to update role');
-    }
-    return res.json();
+    return handleResponse(res, 'Failed to update role');
   },
 
   delete: async (id) => {
@@ -495,11 +479,7 @@ export const roleApi = {
       headers: { ...getAuthHeader() },
       credentials: 'include',
     });
-    if (!res.ok) {
-      const error = await res.json().catch(() => ({}));
-      throw new Error(error.message || 'Failed to delete role');
-    }
-    return res.json();
+    return handleResponse(res, 'Failed to delete role');
   },
 };
 

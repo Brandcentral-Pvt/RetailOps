@@ -147,6 +147,34 @@ describe('System & Control RBAC & secret lockdown', () => {
     expect((await request(app).delete('/api/roles/custom-role')).status).toBe(200);
   });
 
+  test('delegated roles_manage cannot grant wildcard by ID, escalate permissions, or use reserved role keys', async () => {
+    mockUser = { Id: 'r1', permissions: ['roles_manage', 'roles_view'] };
+    mockQuery.mockResolvedValue({
+      recordset: [{ Id: 'perm-star', Name: '*' }, { Id: 'perm-settings', Name: 'settings_manage' }],
+    });
+
+    const wildcardRes = await request(app).post('/api/roles').send({ name: 'qa_role', permissions: ['perm-star'] });
+    expect(wildcardRes.status).toBe(403);
+    expect(wildcardRes.body.message).toMatch(/wildcard/i);
+
+    const escalateRes = await request(app).post('/api/roles').send({ name: 'qa_role', permissions: ['perm-settings'] });
+    expect(escalateRes.status).toBe(403);
+    expect(escalateRes.body.message).toMatch(/permissions you do not hold/i);
+
+    const aliasRes = await request(app).post('/api/roles').send({ name: 'superadmin', permissions: ['roles_view'] });
+    expect(aliasRes.status).toBe(400);
+    expect(aliasRes.body.message).toMatch(/reserved/i);
+  });
+
+  test('only full-access administrators can modify system roles or seed roles', async () => {
+    mockUser = { Id: 'r1', permissions: ['roles_manage'] };
+    mockQuery.mockResolvedValue({ recordset: [{ Id: 'r-admin', Name: 'admin', IsSystem: 1, IsActive: 1 }] });
+    const updateRes = await request(app).put('/api/roles/r-admin').send({ displayName: 'Hacked' });
+    expect(updateRes.status).toBe(403);
+    const seedRes = await request(app).post('/api/roles/seed');
+    expect(seedRes.status).toBe(403);
+  });
+
   test('Teams creation requires teams_manage', async () => {
     expect((await request(app).post('/api/teams').send({ name: 'Unauthorized Team' })).status).toBe(403);
     expect((await request(app).get('/api/teams')).status).toBe(403);
